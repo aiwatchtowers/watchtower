@@ -48,6 +48,27 @@ final class BuiltinCallCardTests: XCTestCase {
         XCTAssertTrue(lines(compound).contains(.init(.secondary, "Several commands — each run needs your OK.")))
     }
 
+    /// A helper's call says who asked on a line of its own, whatever the card says about its rule, and is otherwise
+    /// the card it would be without that line.
+    func testAskedByIsItsOwnLineOnEveryCard() {
+        let cards = [
+            #","always_label":"Allow always “git log”","reason":"runs a command"#,
+            #","reason":"not one plain command a rule may cover: each run needs the owner's OK"#,
+            #","touches_credentials":true,"reason":"runs a command"#,
+            #","reason":"a path outside the chat's folders"#,
+            #","reason":""#
+        ]
+        let asker = AgentActionCard.BuiltinLine(.secondary, "Asked by: Read the acme notes")
+        for extra in cards {
+            let own = action("Bash", #"{"command":"git log"}"#, extra: extra + "\"")
+            let helpers = action("Bash", #"{"command":"git log"}"#, extra: extra + #"\nAsked by: Read the acme notes""#)
+            XCTAssertNil(BuiltinCallProposal(action: own)?.askedByLine)
+            XCTAssertEqual(lines(helpers).filter { $0 == asker }.count, 1, extra)
+            XCTAssertEqual(lines(helpers).filter { $0 != asker }, lines(own), extra)
+            XCTAssertEqual(buttons(helpers), buttons(own), extra)
+        }
+    }
+
     func testCredentialsLineHidesAlways() {
         let secret = action("Bash", #"{"command":"cat ~/.config/watchtower/config.yaml"}"#,
                             extra: #","always_label":"Allow any “cat” command always","touches_credentials":true"#)

@@ -1,3 +1,4 @@
+import ChatUI
 import SwiftUI
 import WatchtowerCore
 
@@ -137,9 +138,11 @@ private struct ReviewCommentRow: View {
                 .overlay(RoundedRectangle(cornerRadius: 4).strokeBorder(Color(nsColor: .separatorColor)))
             if text != comment.body {
                 Button("Save") {
-                    // A failure keeps the text and lands in lastError.
-                    let body = text
-                    Task { if (try? await model.editComment(id: comment.id, body: body)) != nil { editing = false } }
+                    ComposedText.commit {
+                        // A failure keeps the text and lands in lastError.
+                        let body = text
+                        Task { if (try? await model.editComment(id: comment.id, body: body)) != nil { editing = false } }
+                    }
                 }
                 .disabled(text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }

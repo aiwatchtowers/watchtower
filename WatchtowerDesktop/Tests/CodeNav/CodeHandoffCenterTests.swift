@@ -95,7 +95,7 @@ final class CodeHandoffCenterTests: XCTestCase {
         terminals.transcriptExists = { _ in false }
         let stored = stored
         agentStates = SessionAgentStateCenter(
-            dbPool: pool, terminalCenter: terminals, notifier: RecordingSessionNotifier(), defaults: defaults
+            dbPool: pool, terminalCenter: terminals, notifier: RecordingSessionNotifier()
         ) { try stored.agentStateRows($0) }
     }
 
@@ -395,7 +395,7 @@ final class CodeHandoffCenterTests: XCTestCase {
     /// each across such a move, still gets the answer its Return.
     func testProj12_ACompactWhileIdleKeepsTheReturn() async throws {
         agentStates = SessionAgentStateCenter(
-            dbPool: pool, terminalCenter: terminals, notifier: RecordingSessionNotifier(), defaults: defaults
+            dbPool: pool, terminalCenter: terminals, notifier: RecordingSessionNotifier()
         )
         let (_, vm, project) = try await makeHandoffFixture()
         let session = try await runningSession(vm, project)
@@ -557,6 +557,7 @@ final class CodeHandoffCenterTests: XCTestCase {
         let sent = await handoff.send(to: .newSession(.claude), workbenchID: project.id)
 
         XCTAssertTrue(sent)
+        await handoff.newSessionStart?.value
         let launch = try XCTUnwrap(processes.first?.launches.first)
         XCTAssertEqual(launch.environment.last, "\(TerminalLaunch.firstPromptEnv)=\(text)")
         XCTAssertFalse(launch.args.joined().contains("why save"))
@@ -566,6 +567,106 @@ final class CodeHandoffCenterTests: XCTestCase {
         XCTAssertEqual(vm.layout(projectID: project.id), expected)
         XCTAssertEqual(vm.layout(projectID: project.id).visiblePanes, [.files, .session(row.id)], "beside the editor")
         XCTAssertTrue(processes[0].inputs.isEmpty, "nothing is typed into a new session")
+    }
+
+    /// A new session of an agent no registry row has (an unknown configured
+    /// default) is refused by name: the sheet stays with the refusal, the
+    /// request is not closed as sent, nothing starts (spec P1, #2850).
+    func testANewSessionOfAnUnknownAgentKeepsTheSheetWithTheRefusal() async throws {
+        let (handoff, vm, project) = try await makeHandoffFixture()
+        handoff.handQuery("why", project: project, origin: CodeQuestionOrigin(path: "", line: 0, selection: nil))
+        let unknown = AgentKind(registryID: "sample-agent")
+
+        let sent = await handoff.send(to: .newSession(unknown), workbenchID: project.id)
+
+        XCTAssertFalse(sent)
+        XCTAssertNil(handoff.newSessionStart, "nothing starts")
+        XCTAssertNotNil(handoff.requests[project.id], "the sheet stays")
+        XCTAssertEqual(handoff.errors[project.id], AgentChoicePresentation.unknownDefaultAgentRefusal(unknown))
+        XCTAssertTrue(processes.isEmpty)
+        XCTAssertTrue(vm.terminalSessions[project.id]?.isEmpty ?? true, "no session row")
+    }
+
+    /// A start the organization's policy refuses (#608) keeps the sheet with
+    /// the policy's refusal: the request closes only when the start produced
+    /// a session (#2850).
+    func testANewSessionThePolicyRefusesKeepsTheSheetWithTheRefusal() async throws {
+        let (handoff, vm, project) = try await makeHandoffFixture()
+        let policy = ManagedPolicy.normalize(["AllowedAIProviders": ["claude"]])
+        let refusal = try XCTUnwrap(ConnectionTest.policyRefusal(provider: "codex", policy: policy),
+                                    "the fixture policy refuses codex")
+        vm.managedPolicy = { policy }
+        handoff.handQuery("why", project: project, origin: CodeQuestionOrigin(path: "", line: 0, selection: nil))
+
+        let sent = await handoff.send(to: .newSession(.codex), workbenchID: project.id)
+
+        XCTAssertFalse(sent)
+        XCTAssertNil(handoff.newSessionStart, "nothing starts")
+        XCTAssertNotNil(handoff.requests[project.id], "the sheet stays")
+        XCTAssertEqual(handoff.errors[project.id], refusal)
+        XCTAssertTrue(processes.isEmpty)
+        XCTAssertTrue(vm.terminalSessions[project.id]?.isEmpty ?? true, "no session row")
+    }
+
+    /// An accepted new session closes the sheet at once: the start (up to
+    /// Go's whole start wait) runs after it, never behind a modal sheet; its
+    /// later failures show in the session's own pane (#2850).
+    func testAnAcceptedNewSessionClosesTheSheetBeforeTheStartCompletes() async throws {
+        let (handoff, vm, project) = try await makeHandoffFixture()
+        vm.setLayout(filesAlone, projectID: project.id)
+        handoff.handQuery("why", project: project, origin: CodeQuestionOrigin(path: "", line: 0, selection: nil))
+        // Another start of this workbench holds the placement lock: the
+        // start can write and list its row, then waits on the lock and
+        // launches nothing until the test releases it.
+        let held = await PlacementLock.acquire(
+            path: GoSessionStartContract.lockPath(databasePath: pool.path, workbenchID: project.id), waitingUpTo: .zero)
+        let lock = try XCTUnwrap(held)
+        let sent = SentFlag()
+
+        let sending = Task { sent.value = await handoff.send(to: .newSession(.claude), workbenchID: project.id) }
+        // The start has gone as far as the held lock lets it: its row is
+        // listed and still preparing (the step before the lock). A Send that
+        // awaited the start would still be running here — no time wait.
+        // A refused Send ends the wait too, and fails below, never hangs.
+        await untilObserved {
+            (vm.terminalSessions[project.id]?.count == 1 && !vm.preparingSessions.isEmpty)
+                || handoff.errors[project.id] != nil
+        }
+        let returnedFirst = sent.value
+        let launchedUnderLock = !processes.isEmpty
+        lock.release()
+        await sending.value
+
+        XCTAssertTrue(returnedFirst, "Send returned true before the start reached the lock")
+        XCTAssertFalse(launchedUnderLock, "the held lock keeps the start from launching")
+        XCTAssertNil(handoff.requests[project.id], "the sheet closed")
+        XCTAssertNil(handoff.errors[project.id])
+        let start = try XCTUnwrap(handoff.newSessionStart)
+        await start.value
+        XCTAssertEqual(processes.count, 1, "one start")
+        XCTAssertEqual(vm.terminalSessions[project.id]?.count, 1, "one session row")
+    }
+
+    /// Send takes its switch ticket before the sheet closes: a session the
+    /// owner selects after Send, before the start ran, stays on screen —
+    /// the last action wins (#2850).
+    func testASelectionAfterSendWinsOverTheNewSession() async throws {
+        let (handoff, vm, project) = try await makeHandoffFixture()
+        let other = try await runningSession(vm, project)
+        vm.setLayout(filesAlone, projectID: project.id)
+        handoff.handQuery("why", project: project, origin: CodeQuestionOrigin(path: "", line: 0, selection: nil))
+
+        let sent = await handoff.send(to: .newSession(.claude), workbenchID: project.id)
+        // Its ticket is taken before its first await, before the start runs.
+        await vm.open(other)
+        let start = try XCTUnwrap(handoff.newSessionStart)
+        await start.value
+
+        XCTAssertTrue(sent)
+        let new = try XCTUnwrap(vm.terminalSessions[project.id]?.first { $0.id != other.id }, "the start ran")
+        let visible = vm.layout(projectID: project.id).visiblePanes
+        XCTAssertTrue(visible.contains(.session(other.id)), "the later selection stays: \(visible)")
+        XCTAssertFalse(visible.contains(.session(new.id)), "the earlier Send does not take the screen: \(visible)")
     }
 
     /// A session waiting on a permission prompt is never sent a Return —
@@ -630,7 +731,7 @@ final class CodeHandoffCenterTests: XCTestCase {
     /// with Codex the default a new session is Codex's.
     func testHandToSessionListsBothAgents() async throws {
         let (handoff, vm, project) = try await makeHandoffFixture()
-        terminals.codexLaunchArgs = { _ in CodexLaunchArgs(binary: "/Users/example/bin/codex", pathPrepend: "", args: []) }
+        terminals.agentLaunchArgs = { _, _ in AgentLaunchArgs(binary: "/Users/example/bin/codex", pathPrepend: "", args: []) }
         await vm.newSession(projectID: project.id, agent: .claude)
         await vm.newSession(projectID: project.id, agent: .codex)
         let kinds = handoff.choices(workbenchID: project.id).map(\.session.kind)
@@ -643,6 +744,7 @@ final class CodeHandoffCenterTests: XCTestCase {
         handoff.handQuery("why", project: project, origin: CodeQuestionOrigin(path: "", line: 0, selection: nil))
         let sent = await handoff.send(to: .newSession(.codex), workbenchID: project.id)
         XCTAssertTrue(sent)
+        await handoff.newSessionStart?.value
         let rows = try await pool.read { try TerminalSessionQueries.fetchForWorkbench($0, projectID: project.id) }
         XCTAssertEqual(rows.filter { $0.kind == .codex }.count, 2, "the hand-off started a Codex session")
     }
@@ -660,4 +762,10 @@ final class CodeHandoffCenterTests: XCTestCase {
         XCTAssertEqual(handoff.newSessionChoices(workbenchID: project.id).map(\.isAvailable), [true, false])
         XCTAssertEqual(handoff.defaultTarget(workbenchID: project.id), .newSession(.claude))
     }
+}
+
+/// Whether a Send returned true, read while its task may still run.
+@MainActor
+private final class SentFlag {
+    var value = false
 }

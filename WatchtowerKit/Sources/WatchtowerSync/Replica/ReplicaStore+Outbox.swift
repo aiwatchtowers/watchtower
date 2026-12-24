@@ -129,15 +129,21 @@ extension ReplicaStore {
         try writer.write { db in try Self.setMeta(db, Self.orderedActionsKey, "1") }
     }
 
-    /// The seq the next ordered action gets: 1 when none was drawn yet.
-    func nextActionSeq() throws -> UInt64 {
+    /// The seq the next ordered action gets: 1 when none was drawn yet. Every ordered action already in this outbox has
+    /// a lower one.
+    public func nextActionSeq() throws -> UInt64 {
         try writer.read { db in try Self.nextActionSeq(db) }
     }
 
     /// Inserts the row (`queued`, its epoch) and moves the counter from `seq` to `seq + 1` only if it still reads
-    /// `seq`; false = lost the race, nothing written.
+    /// `seq`; false = lost the race, nothing written. `alongside` runs in the same transaction, only when the row goes in.
     func insertOrderedAction(
-        _ action: ActionRequestPayload, entityRecordName: String?, sealed: CloudRecord, epoch: UInt32, seq: UInt64
+        _ action: ActionRequestPayload,
+        entityRecordName: String?,
+        sealed: CloudRecord,
+        epoch: UInt32,
+        seq: UInt64,
+        alongside: ((Database) throws -> Void)? = nil
     ) throws -> Bool {
         try writer.write { db in
             guard try Self.nextActionSeq(db) == seq else { return false }
@@ -153,6 +159,7 @@ extension ReplicaStore {
                     action.createdAt.timeIntervalSince1970, Int64(clamping: seq), Int64(epoch)
                 ])
             try Self.setMeta(db, Self.actionSeqNextKey, String(seq + 1))
+            try alongside?(db)
             return true
         }
     }
@@ -363,6 +370,18 @@ extension ReplicaStore {
                     WHERE action_id = ? AND (delivery IS NULL OR delivery NOT IN ('queued','sent'))
                     """,
                 arguments: [id])
+            return db.changesCount > 0
+        }
+    }
+
+    /// One Not delivered row's own Dismiss: removes the row only while it is still `undelivered`. A row the hub's
+    /// late echo settled meanwhile keeps its answer (a close refusal the session screen shows), and a row gone
+    /// already is a no-op: both return false.
+    @discardableResult
+    public func dismissUndelivered(id: String) throws -> Bool {
+        try writer.write { db in
+            try db.execute(
+                sql: "DELETE FROM pending_actions WHERE action_id = ? AND delivery = 'undelivered'", arguments: [id])
             return db.changesCount > 0
         }
     }

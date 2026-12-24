@@ -79,12 +79,15 @@ func (module) StoresTranscriptPath() bool                  { return adapter{}.St
 // (adapter.LegacyHookCommands, beside the hook table).
 func (module) LegacyHookCommands() []harness.LegacyHook { return adapter{}.LegacyHookCommands() }
 
-// LaunchRecipe is a new session's argv with the session id as a
-// placeholder: the same command LaunchCommand builds today. A resume and a
-// first prompt stay LaunchCommand's until the Desktop builds its argv from
-// the recipe (plan 2026-12-13-harness-modules-phase0, Task 10).
+// LaunchRecipe is the argv the Desktop fills for a new, a resumed and a
+// first-prompt session: the same commands LaunchCommand builds.
 func (module) LaunchRecipe() harness.LaunchRecipe {
-	return harness.LaunchRecipe{Binary: "claude", Args: []string{"--session-id", harness.PlaceholderSessionID}}
+	return harness.LaunchRecipe{
+		Binary:     "claude",
+		Args:       []string{"--session-id", harness.PlaceholderSessionID},
+		ResumeArgs: []string{"--resume", harness.PlaceholderResumeID},
+		Prompt:     harness.PromptPositional,
+	}
 }
 
 // LLM facet.

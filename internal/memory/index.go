@@ -56,6 +56,13 @@ func Reconcile(v *Vault, database *db.DB, logf func(string, ...any)) (Stats, err
 	return reconcile(context.Background(), v, database, logf)
 }
 
+// ReconcileContext is Reconcile honouring ctx between files, as the
+// pipeline's pass does (the always-on host's vault copy runs it under its
+// tick budget); a cancelled pass returns ctx.Err() and deletes no row.
+func ReconcileContext(ctx context.Context, v *Vault, database *db.DB, logf func(string, ...any)) (Stats, error) {
+	return reconcile(ctx, v, database, logf)
+}
+
 // reconcile is Reconcile under a run's ctx — the memory pipeline's entry, so a
 // daemon stop is honoured between files (a Reconcile ran 7.5 h on a bloated
 // vault on 2026-09-25, ctx-blind). A cancelled pass returns ctx.Err() before

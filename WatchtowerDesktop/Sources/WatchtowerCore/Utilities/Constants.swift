@@ -89,17 +89,34 @@ package enum Constants {
         return chat
     }
 
-    /// The AI provider id (`ai.provider` in config.yaml), defaulting to
-    /// `"claude"` when unset. The target chat's `toolsAvailable` derives from
-    /// this — under the app-wide Ollama provider the target chat is
-    /// draft-only (AGENT-04).
+    /// The AI provider id (`ai.provider` in config.yaml) as
+    /// `AIProvider.fromConfig` reads it: unset or empty is the registry's
+    /// primary provider, never a literal one. The target chat's
+    /// `toolsAvailable` derives from this — under the app-wide Ollama
+    /// provider the target chat is draft-only (AGENT-04).
     package nonisolated static func aiProviderID() -> String {
-        guard let data = FileManager.default.contents(atPath: configPath),
-              let str = String(data: data, encoding: .utf8),
-              let yaml = try? Yams.load(yaml: str) as? [String: Any],
-              let ai = yaml["ai"] as? [String: Any],
-              let provider = ai["provider"] as? String, !provider.isEmpty else { return "claude" }
-        return provider
+        aiProviderID(configText: FileManager.default.contents(atPath: configPath).flatMap {
+            String(data: $0, encoding: .utf8)
+        })
+    }
+
+    /// `aiProviderID()` of a config.yaml text (nil: no file).
+    package nonisolated static func aiProviderID(configText: String?) -> String {
+        let yaml = configText.flatMap { try? Yams.load(yaml: $0) as? [String: Any] }
+        let ai = yaml?["ai"] as? [String: Any]
+        return AIProvider.fromConfig(ai?["provider"] as? String).rawValue
+    }
+
+    /// The provider a CLI child started from this app runs on: `WATCHTOWER_AI_PROVIDER` when set (the child inherits
+    /// the app's environment, and Go's config reads that variable over the file), else `aiProviderID()`. Read as Go's
+    /// config reads it: an empty value counts as unset, any other is taken as it stands (no trimming).
+    package nonisolated static func cliAIProviderID(
+        environment: [String: String] = ProcessInfo.processInfo.environment
+    ) -> String {
+        if let provider = environment["WATCHTOWER_AI_PROVIDER"], !provider.isEmpty {
+            return provider
+        }
+        return aiProviderID()
     }
 
     /// The memory vault directory for the active workspace
@@ -247,7 +264,15 @@ package enum Constants {
     /// prewarm), else the app's own environment. Never runs the login
     /// shell, so the MainActor can call it without blocking.
     package nonisolated static func resolvedEnvironmentIfReady() -> [String: String] {
-        resolvedEnvironmentBox.get() ?? ProcessInfo.processInfo.environment
+        resolvedEnvironmentBox.get() ?? appEnvironment()
+    }
+
+    /// The app's own environment without any AI agent's marker: the base of
+    /// every child the app starts. Each child runs for the owner, and an app
+    /// launched from an agent's shell must not hand that shell's marker on —
+    /// the CLI would refuse the owner's own turn as an agent's (#3057).
+    package nonisolated static func appEnvironment() -> [String: String] {
+        withoutAgentMarkers(ProcessInfo.processInfo.environment)
     }
 
     /// `resolvedEnvironment()` without blocking the caller: the resolved
@@ -281,10 +306,11 @@ package enum Constants {
     /// with the shell's PATH and CODEX_HOME; answered is false when the shell
     /// timed out or printed no probe line.
     nonisolated private static func probeLoginShell() -> (env: [String: String], answered: Bool) {
-        var env = ProcessInfo.processInfo.environment
+        var env = appEnvironment()
         let shell = env["SHELL"] ?? "/bin/zsh"
         let pathProc = Process()
         pathProc.executableURL = URL(fileURLWithPath: shell)
+        pathProc.environment = env // the login scripts see no agent marker either
         let configDir = NSString("~/.config/watchtower").expandingTildeInPath
         try? FileManager.default.createDirectory(atPath: configDir, withIntermediateDirectories: true)
         pathProc.currentDirectoryURL = URL(fileURLWithPath: configDir)
@@ -305,7 +331,6 @@ package enum Constants {
         )
         if let fullPath = probed.path { env["PATH"] = fullPath }
         if let codexHome = probed.codexHome { env["CODEX_HOME"] = codexHome }
-        env = withoutAgentMarkers(env)
         // Ensure claude's nvm/fnm dir is in PATH (login-only shell may miss .zshrc).
         let nvmDirs = [
             NSHomeDirectory() + "/.nvm/versions/node",
@@ -331,12 +356,13 @@ package enum Constants {
     }
 
     /// The variables an AI coding agent's shell carries — keep in sync with
-    /// `agentEnvMarkers` in cmd/actions.go. The CLI refuses an approve or an
-    /// apply while any is set (AGENT-07), so the app, when launched from such
-    /// a shell, must not hand them to the `watchtower` it runs for the owner.
+    /// `aiconsent.AgentEnvMarkers` (internal/aiconsent). The CLI refuses an
+    /// approve, an apply or an owner's chat turn while any is set (AGENT-07),
+    /// so the app, when launched from such a shell, must not hand them to the
+    /// `watchtower` it runs for the owner.
     /// WATCHTOWER_AUTOMATION_RUN_ID marks a child an automation run started.
     package nonisolated static let agentEnvMarkers = [
-        "CLAUDECODE", "CODEX_THREAD_ID", "CODEX_SANDBOX", "WATCHTOWER_TERMINAL_SESSION_ID",
+        "CLAUDECODE", "CODEX_THREAD_ID", "CODEX_SANDBOX", "COPILOT_CLI", "WATCHTOWER_TERMINAL_SESSION_ID",
         "WATCHTOWER_AUTOMATION_RUN_ID"
     ]
 
@@ -367,16 +393,26 @@ package enum Constants {
         await loginEnvironmentResolver.resolve()
     }
 
-    /// The CLI binary shipped inside the app bundle. Live processes must not
-    /// run from this path — rebuilds overwrite it (see CLIBinaryStore).
-    package nonisolated static func bundledCLIPath() -> String? {
-        if let bundlePath = Bundle.main.executableURL?
-            .deletingLastPathComponent()
-            .appendingPathComponent("watchtower").path,
-           FileManager.default.isExecutableFile(atPath: bundlePath) {
-            return bundlePath
-        }
-        return nil
+    /// The CLI helper bundle's name, in `Contents/Helpers/` of the app and in
+    /// the store's `bin/` (database encryption, spec §5.3).
+    package static let cliHelperBundleName = "Watchtower CLI.app"
+    /// The helper bundle's executable, relative to the bundle.
+    package static let cliHelperExecutable = "Contents/MacOS/watchtower"
+
+    /// The CLI helper bundle shipped inside the app,
+    /// `Contents/Helpers/Watchtower CLI.app` — nil when it is absent or its
+    /// executable cannot run (`swift run`/`swift test` have no app bundle,
+    /// so resolution falls through to PATH). Live processes must not run
+    /// from it — rebuilds overwrite it (see CLIBinaryStore).
+    package nonisolated static func bundledCLIBundlePath(appBundle: URL = Bundle.main.bundleURL) -> String? {
+        let bundle = appBundle.appendingPathComponent("Contents/Helpers/\(cliHelperBundleName)").path
+        let executable = (bundle as NSString).appendingPathComponent(cliHelperExecutable)
+        return FileManager.default.isExecutableFile(atPath: executable) ? bundle : nil
+    }
+
+    /// The bundled CLI: the helper bundle's inner executable.
+    package nonisolated static func bundledCLIPath(appBundle: URL = Bundle.main.bundleURL) -> String? {
+        bundledCLIBundlePath(appBundle: appBundle).map { ($0 as NSString).appendingPathComponent(cliHelperExecutable) }
     }
 
     /// The `watchtower-ocr` helper shipped next to the bundled CLI (nil for

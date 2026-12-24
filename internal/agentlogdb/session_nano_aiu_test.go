@@ -13,12 +13,12 @@ import (
 	"watchtower/internal/db"
 )
 
-// Migration 00005 on a populated version-4 file adds reported_nano_aiu as
+// Migration 00007 on a populated version-6 file adds reported_nano_aiu as
 // NULL to every stored session and keeps the rows; its Down drops the
 // column and keeps them too.
-func TestMigration00005_SessionNanoAIU(t *testing.T) {
+func TestMigration00007_SessionNanoAIU(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "agentlog.db")
-	raw, err := db.OpenSidecar(path, migrationsUpTo(t, 4))
+	raw, err := db.OpenSidecar(path, migrationsUpTo(t, 6))
 	require.NoError(t, err)
 	old := &DB{raw}
 	_, err = old.ApplyAgentLogBatch(AgentLogBatch{
@@ -35,9 +35,9 @@ func TestMigration00005_SessionNanoAIU(t *testing.T) {
 	require.NoError(t, d.QueryRow(`SELECT reported_nano_aiu FROM agent_log_sessions WHERE session_uuid = 's1'`).Scan(&aiu))
 	assert.False(t, aiu.Valid, "a stored session has no reported total")
 
-	p, err := goose.NewProvider(goose.DialectSQLite3, d.DB, migrationsUpTo(t, 5), goose.WithDisableGlobalRegistry(true))
+	p, err := goose.NewProvider(goose.DialectSQLite3, d.DB, migrationsUpTo(t, 7), goose.WithDisableGlobalRegistry(true))
 	require.NoError(t, err)
-	_, err = p.DownTo(context.Background(), 4)
+	_, err = p.DownTo(context.Background(), 6)
 	require.NoError(t, err)
 	var n, cols int
 	require.NoError(t, d.QueryRow(`SELECT COUNT(*) FROM agent_log_sessions`).Scan(&n))

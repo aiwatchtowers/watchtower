@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"time"
 )
 
 // ChatLeaseOwner is the process kind that runs a chat turn.
@@ -154,16 +155,61 @@ FROM chat_turn_leases WHERE owner = ? AND owner_id = ? ORDER BY conversation_id`
 	return out, nil
 }
 
+// ChatStoppedReason is why a helper failed when its chat's session went away
+// under it: a lost session, or the app closing.
+const ChatStoppedReason = "the chat stopped before it finished"
+
 // MarkChatTurnSessionLost gives turnID's still-partial replies in conv the
 // session_lost error code (a turn whose runner died: the error card offers
-// Retry); the text is kept. It returns how many rows it marked.
-func (db *DB) MarkChatTurnSessionLost(conv int64, turnID string) (int64, error) {
-	res, err := db.Exec(`UPDATE chat_messages SET error_code = 'session_lost'
-WHERE conversation_id = ? AND turn_id = ? AND role = 'assistant' AND status = 'partial'`, conv, turnID)
+// Retry) and, in the same transaction, fails their helpers still running
+// (at is their end). The text is kept. It returns how many replies it marked.
+func (db *DB) MarkChatTurnSessionLost(conv int64, turnID string, at time.Time) (int64, error) {
+	var marked []int64
+	err := db.WithTx(func(tx *sql.Tx) error {
+		rows, err := tx.Query(`UPDATE chat_messages SET error_code = 'session_lost'
+WHERE conversation_id = ? AND turn_id = ? AND role = 'assistant' AND status = 'partial' RETURNING id`, conv, turnID)
+		if err != nil {
+			return err
+		}
+		defer func() { _ = rows.Close() }()
+		for rows.Next() {
+			var id int64
+			if err := rows.Scan(&id); err != nil {
+				return err
+			}
+			marked = append(marked, id)
+		}
+		if err := rows.Err(); err != nil {
+			return err
+		}
+		for _, id := range marked {
+			if err := CloseChatHelpersTx(tx, id, "failed", ChatStoppedReason,
+				float64(at.UnixNano())/1e9); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
 	if err != nil {
 		return 0, fmt.Errorf("mark chat turn session lost: %w", err)
 	}
-	return res.RowsAffected()
+	return int64(len(marked)), nil
+}
+
+// CloseChatHelpersTx ends the helpers of messageID still running with status
+// and reason, their open steps with them; at is the end, in Unix seconds. A
+// helper that already ended keeps its own end.
+func CloseChatHelpersTx(tx *sql.Tx, messageID int64, status, reason string, at float64) error {
+	if _, err := tx.Exec(`UPDATE chat_turn_helper_events SET waiting = 0, ended_at = ?
+WHERE kind = 'tool' AND ended_at IS NULL
+AND helper_id IN (SELECT id FROM chat_turn_helpers WHERE message_id = ? AND status = 'running')`, at, messageID); err != nil {
+		return fmt.Errorf("closing helper steps: %w", err)
+	}
+	if _, err := tx.Exec(`UPDATE chat_turn_helpers SET status = ?, error = ?, ended_at = ?
+WHERE message_id = ? AND status = 'running'`, status, reason, at, messageID); err != nil {
+		return fmt.Errorf("closing helpers: %w", err)
+	}
+	return nil
 }
 
 // FreshChatLeases lists the conversations whose lease heartbeat is at most

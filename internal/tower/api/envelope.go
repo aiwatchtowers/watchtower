@@ -54,6 +54,10 @@ const (
 	CodeReplyWaiting RefusalCode = "reply_waiting"
 	CodeNotPermitted RefusalCode = "not_permitted"
 	CodeUnsupported  RefusalCode = "unsupported"
+	// CodeNotHolder: a write of journalled data reached a host of an
+	// always-on hub link that does not hold the writer lease (AOH spec P1);
+	// nothing was written, and the phone resends it to the holder.
+	CodeNotHolder RefusalCode = "not_holder"
 )
 
 // EnumValues lists every RefusalCode (the generator's enum convention).
@@ -61,6 +65,7 @@ func (RefusalCode) EnumValues() []string {
 	return []string{
 		string(CodeNotFound), string(CodeChanged), string(CodeArgsChanged),
 		string(CodeReplyWaiting), string(CodeNotPermitted), string(CodeUnsupported),
+		string(CodeNotHolder),
 	}
 }
 

@@ -15,6 +15,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"watchtower/internal/llmusage"
+	"watchtower/internal/providers"
 	"watchtower/internal/sessions"
 )
 
@@ -241,4 +242,51 @@ func unrunnableCLI(t *testing.T, name string) string {
 	p := filepath.Join(t.TempDir(), name)
 	require.NoError(t, os.WriteFile(p, []byte("not a program"), 0o600))
 	return p
+}
+
+// TestAOHLegacyClaudeNotesHostReason: a claude call outside the routing
+// layer (fallback off, a pinned provider) still reaches the always-on hub's
+// host reason (Task 26): a refused route sets it, the next success clears.
+func TestAOHLegacyClaudeNotesHostReason(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	collectCalls(t)
+	t.Cleanup(func() { providers.NoteHostOutcome("claude", nil) })
+	refused := `{"type":"result","subtype":"error_during_execution","is_error":true,"result":"API Error: 403 {\"type\":\"forbidden\"}"}`
+	gen := NewClaudeGenerator("haiku", "opus", ledgerStub(t, refused, 1))
+	gen.SetIsolatedChild()
+	_, _, _, err := gen.Generate(context.Background(), "s", "u", "")
+	require.Error(t, err)
+	require.Equal(t, providers.ReasonRouteRefused, providers.LastHostReason("claude", ""), "err: %v", err)
+
+	ok := `{"type":"result","subtype":"success","result":"fine","usage":{"input_tokens":1,"output_tokens":1}}`
+	gen = NewClaudeGenerator("haiku", "opus", ledgerStub(t, ok, 0))
+	gen.SetIsolatedChild()
+	_, _, _, err = gen.Generate(context.Background(), "s", "u", "")
+	require.NoError(t, err)
+	require.Empty(t, providers.LastHostReason("claude", ""))
+}
+
+// cancelSink cancels the call's context while the ledger row is written:
+// a slow ledger write that outlives the call's deadline.
+type cancelSink struct{ cancel context.CancelFunc }
+
+func (s cancelSink) Write(llmusage.Call) error { s.cancel(); return nil }
+
+// TestAOHClaudeRefusalSurvivesSlowLedger: a real refusal is the host's
+// reason even when the call's context ends during the ledger write
+// (recordClaude notes before it writes).
+func TestAOHClaudeRefusalSurvivesSlowLedger(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Cleanup(func() { llmusage.SetSink(nil) })
+	providers.NoteHostOutcome("claude", nil)
+	t.Cleanup(func() { providers.NoteHostOutcome("claude", nil) })
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	llmusage.SetSink(cancelSink{cancel: cancel})
+	refused := `{"type":"result","subtype":"error_during_execution","is_error":true,"result":"API Error: 403 {\"type\":\"forbidden\"}"}`
+	gen := NewClaudeGenerator("haiku", "opus", ledgerStub(t, refused, 1))
+	gen.SetIsolatedChild()
+	_, _, _, err := gen.Generate(ctx, "s", "u", "")
+	require.Error(t, err)
+	require.Equal(t, providers.ReasonRouteRefused, providers.LastHostReason("claude", ""), "err: %v", err)
 }

@@ -9,7 +9,7 @@
 > read this file first. Any proposed change that would break a guard test or remove
 > a contract must be raised as a question before touching code.
 
-**Module:** `internal/llmusage/` (LLMUSAGE-01) + `internal/planusage/` + `internal/harness/claude/usage*.go` + `internal/db/plan_usage.go` + `cmd/usage_plan.go` + `cmd/plan_usage_daemon.go` + Desktop `PlanUsage*`
+**Module:** `internal/llmusage/` (LLMUSAGE-01) + `internal/planusage/` + `internal/harness/claude/usage*.go` + `internal/harness/claude/auth_status.go` + `internal/db/plan_usage.go` + `cmd/usage_plan.go` + `cmd/plan_usage_daemon.go` + Desktop `PlanUsage*`
 **Last full audit:** 2026-10-15
 
 ## PLANUSAGE-01 — Watchtower never reads, refreshes or writes Claude credentials
@@ -18,7 +18,7 @@
 
 **Observable:** Plan limits come only from the installed `claude` command's `get_usage` answer; no source reads the Claude Code Keychain item or credentials file, and no Watchtower code calls Anthropic's usage endpoint. The reader starts `claude` with a pinned argv in a neutral folder and writes only the one `get_usage` control request.
 
-The credential guard is the static scan `TestPlanUsage01_NoClaudeCredentialReader`: no non-test Go file of the module and no Swift file of a `*/Sources` tree names a Claude credential store, the token header or the usage endpoint. The one exception is `find-generic-password` in `internal/agentbrowser/keychain.go` only (the agent browser's cookie import reads a browser's Safe Storage key); `TestPlanUsage01_BrowserKeychainServicesOnly` pins that file to `security` reads whose `-s` service is a string literal from a fixed allowlist of browser Safe Storage names (no variable, format, concatenation or spread) and to naming no Claude marker. `TestPlanUsage01_ReaderArgvAndHome` guards the reader's argv, working folder, stdin and that it starts nothing besides `claude`; its decoys cannot see a read made from Go code.
+The credential guard is the static scan `TestPlanUsage01_NoClaudeCredentialReader`: no non-test Go file of the module and no Swift file of a `*/Sources` tree names a Claude credential store, the token header or the usage endpoint. The one exception is `find-generic-password` in `internal/agentbrowser/keychain.go` only (the agent browser's cookie import for a WebKit grant reads a browser's Safe Storage key); `TestPlanUsage01_BrowserKeychainServicesOnly` pins that file to `security` reads whose `-s` service is a string literal from a fixed allowlist of browser Safe Storage names (no variable, format, concatenation or spread) and to naming no Claude marker. `TestPlanUsage01_ReaderArgvAndHome` guards the reader's argv, working folder, stdin and that it starts nothing besides `claude`; its decoys cannot see a read made from Go code.
 
 **Why locked:** Claude Code's terms forbid collecting or intermediating Claude credentials.
 
@@ -74,6 +74,7 @@ The credential guard is the static scan `TestPlanUsage01_NoClaudeCredentialReade
 
 ## Changelog
 
+- 2026-12-14: the always-on host (AOH Task 26) runs a second claude child within PLANUSAGE-01: `claude.AuthRoute` runs `claude auth status --json` to read whether the CLI is on a plan, a key or signed out, for the host's `llm_route`; Watchtower still reads no credential file or keychain item and makes no request of its own. LLMUSAGE-01: `knownNonLLMExec` adds `claude.AuthRoute` (no model call). No guard relaxed.
 - 2026-12-13: PLANUSAGE-01 static scan exempts `find-generic-password` in `internal/agentbrowser/keychain.go` only (agent browser Chrome cookie import reads the browser's Safe Storage key; owner approved in ask #2441); new guard `TestPlanUsage01_BrowserKeychainServicesOnly` pins that file to literal browser Safe Storage services; Claude markers unchanged. LLMUSAGE-01 unchanged: `knownNonLLMExec` adds `agentbrowser.runCommand` (`security` reading that key, no model call).
 - 2026-12-02 (instant session start, #2544): LLMUSAGE-01 unchanged — `knownNonLLMExec` adds `cmd.workbenchSpareSpawn` (the detached `workbench worktree spare` prep: git and the workbench install, no model call); no guard relaxed.
 - 2026-12-02 (#2427, inbox redesign Task 20c, ask #1997): LLMUSAGE-01 unchanged, extended: `knownNonLLMExec` adds `hub.(*tuneRunner).command`, the hub spawning the daemon's own `ai query --persist --compose inbox_tuning` child for a phone Tune turn; that child records its model call itself, so the hub records nothing (no double count). No guard relaxed.
@@ -82,3 +83,4 @@ The credential guard is the static scan `TestPlanUsage01_NoClaudeCredentialReade
 - 2026-10-28: LLMUSAGE-01 added by the LLM usage ledger (spec `docs/superpowers/specs/2026-10-27-llm-usage-ledger-design.md`, note `docs/features/llm-usage-ledger.md`); the file also covers `internal/llmusage/`.
 - 2026-10-15: PLANUSAGE-03 wording — the key's reset time is rounded to the minute, past windows never notify; same contract.
 - 2026-10-15: file created with 3 contracts (PLANUSAGE-01..03), introduced by the Claude plan limits feature (spec `docs/superpowers/specs/2026-10-15-claude-plan-limits-design.md`).
+- 2026-12-19 (agent browser on WebKit, #3215 T13): no contract change — the Chrome engine is gone, but the cookie import stays: `internal/agentbrowser/keychain.go` is still the one exempt file and still reads only the literal `Chrome Safe Storage` service; `TestPlanUsage01_BrowserKeychainServicesOnly` is unchanged. LLMUSAGE-01's `knownNonLLMExec` keeps `agentbrowser.runCommand`.

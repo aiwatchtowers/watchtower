@@ -51,7 +51,7 @@ func Install(skillsDir string, ov Overlays) ([]SkillStatus, error) {
 		if err := adoptPlainCopy(skillsDir, s); err != nil {
 			return out, err
 		}
-		status, err := installSkill(skillsDir, ov.overlaid(s))
+		status, err := InstallSkill(skillsDir, ov.overlaid(s))
 		if err != nil {
 			return out, err
 		}
@@ -70,7 +70,7 @@ func InstallMissing(skillsDir string) ([]SkillStatus, error) {
 	for _, s := range skills {
 		st, err := StatusSkill(skillsDir, s)
 		if err == nil && st.State == StateMissing {
-			st, err = installSkill(skillsDir, s)
+			st, err = InstallSkill(skillsDir, s)
 		}
 		if err != nil {
 			return out, err
@@ -80,11 +80,11 @@ func InstallMissing(skillsDir string) ([]SkillStatus, error) {
 	return out, nil
 }
 
-// installSkill applies Install's decision for exactly one skill and returns
+// InstallSkill applies Install's decision for exactly one skill and returns
 // its resulting status. Kept separate from Install's loop so the crash-window
 // self-heal below can be exercised directly against a synthetic Skill in
 // tests, without needing the embedded pack to have multiple real versions.
-func installSkill(skillsDir string, s Skill) (SkillStatus, error) {
+func InstallSkill(skillsDir string, s Skill) (SkillStatus, error) {
 	dir := filepath.Join(skillsDir, s.Name)
 	file := filepath.Join(dir, "SKILL.md")
 

@@ -17,16 +17,18 @@ struct MainChatComposer: View {
             field: ChatComposerFieldConfig(
                 placeholder: placeholder,
                 maxHeight: maxHeight,
-                dictationTargetID: "chat.workspace",
                 attachUnavailableReason: chatVM.attachUnavailableReason,
                 pdfUnavailableReason: chatVM.pdfUnavailableReason,
-                focusRequest: chatVM.composerFocusRequest
+                focusRequest: chatVM.composerFocusRequest,
+                // One composer over every chat: each draft keeps its own chips and undo stack (#2833 I1).
+                chipsKey: "chat.workspace.\(chatVM.composerDraftKey)"
             ),
             routing: chatVM.routing,
             onAttachFiles: { chatVM.attachFiles($0) },
             onPasteData: { await chatVM.attachPasted($0, name: $1) },
             onSend: { Task { await chatVM.sendDraft() } },
-            attachmentError: chatVM.errorMessage
+            onEscape: { chatVM.closeHelperOrSteps() },
+            attachmentError: chatVM.shellError
         )
         .macComposerStyle()
         .onChange(of: chatVM.composer.draft) { old, new in

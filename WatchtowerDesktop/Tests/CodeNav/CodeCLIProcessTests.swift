@@ -173,6 +173,15 @@ final class CodeCLIProcessTests: XCTestCase {
         XCTAssertLessThan(priority, 31, "utility QoS lowers the scheduling priority below the default 31")
     }
 
+    /// A descriptor the spawn cannot map (macOS refuses 10 240 and up) fails
+    /// the launch: ignored, the child ran without a stdout and its output was
+    /// lost without a word.
+    func testADescriptorTheSpawnRefusesFailsTheLaunch() {
+        XCTAssertThrowsError(try SpawnFileActions(stdin: 0, stdout: 10_240, stderr: 2)) { error in
+            guard case CodeCLIProcess.LaunchError.spawn(EBADF) = error else { return XCTFail("\(error)") }
+        }
+    }
+
     func testAMissingExecutableIsNotFound() {
         XCTAssertThrowsError(try CodeCLIProcess.launch(executable: "/nonexistent/watchtower", arguments: [], environment: [:])) {
             XCTAssertEqual($0.localizedDescription, "The watchtower command-line tool was not found.")

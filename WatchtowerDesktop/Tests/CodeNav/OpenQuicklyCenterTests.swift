@@ -49,10 +49,12 @@ final class OpenQuicklyCenterTests: XCTestCase {
 
     /// A center over an index with no CLI (its run fails at once); the
     /// index is filled by hand.
-    private func makeCenter(askAIEnabled: Bool = OpenQuicklyAskAIFeature.isEnabled) -> (OpenQuicklyCenter, WorkbenchesViewModel) {
+    private func makeCenter(
+        askAIEnabled: Bool = OpenQuicklyAskAIFeature.isEnabled, presenter: (any OpenQuicklyPresenting)? = nil
+    ) -> (OpenQuicklyCenter, WorkbenchesViewModel) {
         let codeIndex = CodeIndexCenter(resolveExecutable: { nil }, rulesFile: CodeIndexCenter.testRulesFile)
         let center = OpenQuicklyCenter(
-            codeIndex: codeIndex, presenter: presenter, startSearch: searches.start, askAIEnabled: askAIEnabled
+            codeIndex: codeIndex, presenter: presenter ?? self.presenter, startSearch: searches.start, askAIEnabled: askAIEnabled
         )
         let vm = WorkbenchesViewModel(dbPool: pool, cli: nil, defaults: defaults)
         center.workbenches = vm
@@ -126,6 +128,39 @@ final class OpenQuicklyCenterTests: XCTestCase {
         XCTAssertEqual(session?.model.scope, .text)
         XCTAssertEqual(session?.model.query, "save", "the query stays")
         XCTAssertEqual(presenter.presented, 3)
+    }
+
+    /// The real panel, never on screen: the mic's popover and its "Open
+    /// Settings" keep it, another window closes it.
+    func testTheMicsPopoverAndSettingsKeepThePanel() throws {
+        var key: NSWindow?
+        var shown: NSPanel?
+        let controller = OpenQuicklyPanelController(
+            orderIn: { shown = $0 }, keyLoss: KeyLossRule(keyWindow: { key }, isAppActive: { true }, takeKey: { key = $0 }, schedule: { $0() })
+        )
+        let (center, _) = makeCenter(presenter: controller)
+        center.pageAppeared(project, root: root, window: nil)
+        center.present(scope: .all)
+        let panel = try XCTUnwrap(shown)
+        let resigned = Notification(name: NSWindow.didResignKeyNotification, object: panel)
+        let popover = NSWindow()
+        popover.isReleasedWhenClosed = false
+        popover.markAsDictationPopover()
+
+        key = popover
+        controller.windowDidResignKey(resigned)
+        XCTAssertNotNil(center.session)
+        key = nil
+        NotificationCenter.default.post(name: .dictationMayTakeFocus, object: nil)
+        controller.windowDidResignKey(resigned)
+        XCTAssertNotNil(center.session)
+        key = NSWindow()
+        NotificationCenter.default.post(name: NSApplication.didBecomeActiveNotification, object: nil)
+        XCTAssertTrue(key === panel, "back from Settings, whatever window macOS picked")
+        XCTAssertNotNil(center.session)
+        key = NSWindow()
+        controller.windowDidResignKey(resigned)
+        XCTAssertNil(center.session)
     }
 
     func testThePageLeavingClosesThePanel() {

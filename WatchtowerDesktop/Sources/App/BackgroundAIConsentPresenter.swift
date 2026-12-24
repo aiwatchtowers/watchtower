@@ -14,14 +14,16 @@ struct BackgroundAIConsentPresenter: ViewModifier {
         let state: BackgroundAIConsent.State
         let configUnreadable: Bool
         let releaseNotesPending: Bool
+        /// The sheet waits while the welcome tour is up.
+        let welcomeTourShown: Bool
     }
 
     private var inputs: Inputs {
         Inputs(
             state: appState.backgroundAI,
             configUnreadable: appState.backgroundAIConfigUnreadable,
-            releaseNotesPending: !appState.updateService.isWhatsNewSettled
-                || appState.updateService.installedRelease != nil
+            releaseNotesPending: appState.backgroundAIReleaseNotesPending,
+            welcomeTourShown: appState.isWelcomeTourShown
         )
     }
 

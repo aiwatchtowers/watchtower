@@ -93,7 +93,7 @@ func codexHookRow(h harness.Harness, stderr io.Writer, what string, open func() 
 	}
 	database, err := open()
 	if err != nil {
-		fmt.Fprintf(stderr, "watchtower: %s: %v\n", what, err)
+		fmt.Fprintf(stderr, "watchtower: %s: %s\n", what, hookErrorText(err))
 		return nil, db.TerminalSession{}, false
 	}
 	row, ok, err = resolveCodexHookRow(database, os.Getenv, agentkind.Kind(h.ID()))

@@ -1161,3 +1161,48 @@ func setZoneToken(t *testing.T, dir, zone string, since uint64) {
 		t.Fatal(err)
 	}
 }
+
+// bridgeProbe is a darwin probe whose files live under root, and put
+// installs an executable bridge into app under root.
+func bridgeProbe(t *testing.T) (hostkind.Probe, func(app string) string) {
+	t.Helper()
+	root := t.TempDir()
+	p := hostkind.Probe{GOOS: "darwin", Home: "/Users/owner", Stat: func(path string) (os.FileInfo, error) {
+		return os.Stat(filepath.Join(root, path))
+	}}
+	put := func(app string) string {
+		bin := filepath.Join(app, BridgeExecutable)
+		if err := os.MkdirAll(filepath.Join(root, filepath.Dir(bin)), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(root, bin), []byte("#!/bin/sh\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		return bin
+	}
+	return p, put
+}
+
+// TestFindBridge_FromNestedHelper: a CLI running from the helper bundle
+// inside the app (Contents/Helpers/Watchtower CLI.app) finds its own app's
+// bridge — the outermost .app — before the installed one.
+func TestFindBridge_FromNestedHelper(t *testing.T) {
+	p, put := bridgeProbe(t)
+	put("/Applications/Watchtower.app")
+	own := put("/Volumes/dev/Watchtower.app")
+	nested := "/Volumes/dev/Watchtower.app/Contents/Helpers/Watchtower CLI.app/Contents/MacOS/watchtower"
+	if got := findBridge(p, func() (string, error) { return nested, nil }); got != own {
+		t.Fatalf("nested helper: got %q, want %q", got, own)
+	}
+}
+
+// TestFindBridge_FromStoreSymlinkFallsBack: a CLI started from the binary
+// store (no bundle on its path) falls back to the installed app's bridge.
+func TestFindBridge_FromStoreSymlinkFallsBack(t *testing.T) {
+	p, put := bridgeProbe(t)
+	system := put("/Applications/Watchtower.app")
+	store := "/Users/owner/Library/Application Support/Watchtower/bin/watchtower"
+	if got := findBridge(p, func() (string, error) { return store, nil }); got != system {
+		t.Fatalf("store: got %q, want %q", got, system)
+	}
+}

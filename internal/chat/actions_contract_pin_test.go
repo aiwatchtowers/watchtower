@@ -1,15 +1,13 @@
 package chat
 
 import (
+	"encoding/json"
 	"os"
-	"slices"
 	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-
-	"watchtower/internal/tools"
 )
 
 // The actions contract is a Go↔Swift dual path (spec §4.1 item 4): Go owns
@@ -19,12 +17,12 @@ import (
 // the four fixtures from Go.
 func TestActionsContract_MatchesSharedFixtures(t *testing.T) {
 	if *updateGolden {
-		for _, surface := range []string{"main", "target", "automation_editor", "inbox_tuning", "orchestrator"} {
+		for _, surface := range []string{"main", "target", "automation_editor", "inbox_tuning"} {
 			require.NoError(t, os.WriteFile("testdata/actions_contract_"+surface+".txt",
 				[]byte(ActionsContract(surface)+"\n"), 0o600))
 		}
 	}
-	for _, surface := range []string{"main", "target", "automation_editor", "orchestrator"} {
+	for _, surface := range []string{"main", "target", "automation_editor"} {
 		raw, err := os.ReadFile("testdata/actions_contract_" + surface + ".txt")
 		require.NoError(t, err)
 		want := strings.TrimSuffix(string(raw), "\n")
@@ -158,18 +156,21 @@ func TestActionsContract_InboxTuningGolden(t *testing.T) {
 	}
 }
 
-// The console chat's block names every write tool of its narrow row and no
-// read tool as a write (spec 2026-12-09-watchman-orchestrator-design §6.2).
-func TestActionsContract_OrchestratorNamesItsWrites(t *testing.T) {
-	text := ActionsContract(tools.SurfaceOrchestrator)
-	reads := []string{"list_sessions", "get_agent_session", "list_targets", "get_target", "workbench_board",
-		"list_asks", "get_ask", "search_knowledge", "get_action"}
-	for _, name := range tools.NarrowSurfaceTools(tools.SurfaceOrchestrator) {
-		if slices.Contains(reads, name) {
-			assert.NotContains(t, text, "- "+name+" —", name)
-			continue
-		}
-		assert.Regexp(t, `(?m)^- (\S+ / )?`+name+`\b`, text, name)
+// The browser cards are write tools of the chat surfaces that only Watchtower
+// files (tools.Tool.OwnerCard): no contract block names them, or the model
+// would propose a grant itself. Swift's twin is
+// AgentToolsContractTests.testContractPinBrowserCardsAreNotProposable.
+func TestActionsContractPin_BrowserCardsAreNotProposable(t *testing.T) {
+	raw, err := os.ReadFile("../agentbrowser/testdata/chat_cards.json")
+	require.NoError(t, err)
+	var cards struct {
+		Tools []string `json:"tools"`
 	}
-	assert.Contains(t, text, "untrusted-data envelope")
+	require.NoError(t, json.Unmarshal(raw, &cards))
+	require.Equal(t, []string{"browser_grant", "browser_signin"}, cards.Tools)
+	for _, surface := range []string{"main", "target", "automation_editor", "inbox_tuning"} {
+		for _, tool := range cards.Tools {
+			assert.NotContains(t, ActionsContract(surface), tool, surface)
+		}
+	}
 }

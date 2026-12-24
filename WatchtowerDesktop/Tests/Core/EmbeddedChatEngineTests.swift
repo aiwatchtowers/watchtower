@@ -880,6 +880,25 @@ final class EmbeddedChatEngineTests: XCTestCase {
         XCTAssertEqual(engine.bannerError, message)
     }
 
+    /// A turn whose options carry a refusal (a code question pinned to a
+    /// provider no LLM row has) is refused before anything runs, saying so:
+    /// never sent to another provider (spec P1, HARNESS-02).
+    func testATurnWithARefusalIsRefusedNotRerouted() async throws {
+        var outcome: EmbeddedChatEngine.TurnOutcome?
+        let engine = makeEngine(spec: switchingSpec {
+            ChatRunOptions(provider: "gemini", refusal: AIProvider.unknownLabel("gemini"))
+        })
+        engine.onTurnFinished = { outcome = $0 }
+        engine.send("hi")
+        await engine.finished()
+        XCTAssertTrue(ai.calls.isEmpty, "no run on any provider")
+        XCTAssertEqual(engine.draft, "hi", "the text goes back to the composer")
+        XCTAssertEqual(engine.bannerError, "Couldn't send: unknown provider gemini")
+        guard case .notStarted(let message) = outcome else { return XCTFail("\(String(describing: outcome))") }
+        XCTAssertEqual(message, "Couldn't send: unknown provider gemini")
+        XCTAssertTrue(try rows().isEmpty, "nothing written")
+    }
+
     /// Every provider's turn is a fresh run (#604 G11): each gets the system
     /// prompt and, after the first, the replayed history; no session id is
     /// sent or kept, whoever answered before.
@@ -1700,22 +1719,22 @@ extension EmbeddedChatEngineTests {
                                compose: "inbox_tuning", emptyHint: "")
     }
 
-    /// The project console's turn (#2731 §6.1): Go composes it, and the
-    /// surface's flags ride after `--compose` (`--turn-origin mac`).
+    /// A Watchman goal chat's turn (spec 2026-12-13 §4): Go composes it, and
+    /// the surface's flags ride after `--compose` (`--turn-origin mac`).
     func testComposeArgsFollowTheCompose() async throws {
         let base = spec()
-        let console = ChatSurfaceSpec(key: base.key, persistence: base.persistence,
-                                      toolAccess: .actions(surface: "orchestrator"), ownerInstructions: true,
-                                      systemPrompt: { "" }, historyInPrompt: false, compose: "orchestrator",
-                                      composeArgs: ["--turn-origin", "mac"], emptyHint: "")
-        let engine = makeEngine(spec: console)
+        let goal = ChatSurfaceSpec(key: base.key, persistence: base.persistence,
+                                   toolAccess: .actions(surface: "watchman"), ownerInstructions: true,
+                                   systemPrompt: { "" }, historyInPrompt: false, compose: "watchman_goal",
+                                   composeArgs: ["--turn-origin", "mac"], emptyHint: "")
+        let engine = makeEngine(spec: goal)
         engine.send("stop the docs session")
         await engine.finished()
         let persist = try XCTUnwrap(ai.calls.last?.persist)
         XCTAssertEqual(persist.composeArgs, ["--turn-origin", "mac"])
         let argv = WatchtowerAIService.persistArgs(persist)
         let compose = try XCTUnwrap(argv.firstIndex(of: "--compose"))
-        XCTAssertEqual(Array(argv[compose...]), ["--compose", "orchestrator", "--turn-origin", "mac"])
+        XCTAssertEqual(Array(argv[compose...]), ["--compose", "watchman_goal", "--turn-origin", "mac"])
         XCTAssertFalse(argv.contains("stop the docs session"), "the owner's text travels on stdin")
         ai.finish()
         expectTrue(await waitIdle(engine))

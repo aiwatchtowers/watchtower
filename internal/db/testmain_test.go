@@ -21,6 +21,9 @@ import (
 // full migration (~15 s under -race on CI). A test about migrating a fresh
 // file opens it with openMigratingFresh instead.
 func TestMain(m *testing.M) {
+	if path := os.Getenv(lockProbeEnv); path != "" {
+		os.Exit(runLockProbe(path))
+	}
 	RegisterKindValidator(testKindValidator)
 	RegisterCoachDestinationCodec(testCoachCodec)
 	RegisterConnectorCallTools(testConnectorCallTools)
@@ -78,7 +81,7 @@ func openTestDB(t *testing.T) *DB {
 }
 
 // testLegacyCoachPairs stands in for the coach package's codec (built from
-// the harness modules' Coach facets): today's names and their 00235 pairs.
+// the harness modules' Coach facets): today's names and their 00258 pairs.
 var testLegacyCoachPairs = map[string][2]string{
 	"claude_settings_allow": {"settings_allow", "claude"},
 	"claude_md_user":        {"instructions_user", "claude"},

@@ -32,6 +32,7 @@ import (
 	"watchtower/internal/hub/transport/relay/relayv1"
 	"watchtower/internal/hub/wire"
 	"watchtower/internal/logcanary"
+	"watchtower/internal/notify"
 )
 
 // ---- the publisher and the pusher together (switch, burst) ----
@@ -433,10 +434,12 @@ type pushRig struct {
 	marked atomic.Pointer[[]secure.WorkAlertFields]
 }
 
-func startPushRig(t *testing.T) *pushRig {
+// startPushRig starts a relay hub whose ask_alert test source the phone
+// fills (raise); configure runs after the rig's own options.
+func startPushRig(t *testing.T, configure ...func(*Options)) *pushRig {
 	t.Helper()
 	pr := &pushRig{src: &pushSource{}}
-	pr.vouchRig = startOnRelay(t, false, func(o *Options) {
+	pr.vouchRig = startOnRelay(t, false, append([]func(*Options){func(o *Options) {
 		o.away = alwaysAway{}
 		o.Sources = func(*state.Store) []hubslices.Source { return []hubslices.Source{pr.src} }
 		o.Register = func(d *actions.Dispatcher) {
@@ -447,7 +450,7 @@ func startPushRig(t *testing.T) *pushRig {
 				return actions.Outcome{Status: wire.StatusApplied}
 			}, actions.KindOptions{Nudges: []string{string(hubslices.KindAskAlert)}})
 		}
-	})
+	}}, configure...)...)
 	pr.l = pr.link()
 	pr.admit(pr.l)
 	pr.phone = pr.device(t).RelayDeviceID
@@ -889,5 +892,58 @@ func TestAlertEpochForUnreadableReadsAsCurrent(t *testing.T) {
 	}
 	if e := epochFor(ph.ID().String()); e != 0 {
 		t.Fatalf("EpochFor over a closed sidecar = %d, want 0", e)
+	}
+}
+
+// TestPusher_AlwaysModeNoOwnerBack: under phone_mode always the pusher's
+// away input (modeAway) reads away at the Mac, so a push is sent, not
+// settled owner_back; under away mode the same push settles owner_back.
+func TestPusher_AlwaysModeNoOwnerBack(t *testing.T) {
+	for _, tc := range []struct {
+		mode    string
+		sent    bool
+		settled string
+	}{
+		{notify.PhoneModeAlways, true, "accepted"},
+		{notify.PhoneModeAway, false, "expired (owner_back)"},
+	} {
+		t.Run(tc.mode, func(t *testing.T) {
+			bubble(t, func(t *testing.T) {
+				st, err := state.Open(t.TempDir())
+				if err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() { _ = st.Close() })
+				id, err := identity.New()
+				if err != nil {
+					t.Fatal(err)
+				}
+				clock := &pushClock{now: time.Unix(1_800_000_000, 0).UTC(), waits: make(chan time.Duration, 16)}
+				kr, err := identity.NewKeyring(id, st, clock.Now)
+				if err != nil {
+					t.Fatal(err)
+				}
+				logs := logcanary.Capture(t)
+				device := linkTestPhone(t, st, "relay-phone-a")
+				send := &scriptedAlerts{calls: make(chan string, 4)}
+				p := alerts.New(alerts.Config{
+					Store: st, Sealer: secure.NewSealer(kr), Send: send, Clock: clock.Now, Timer: clock.Timer,
+					Targets: func(context.Context) ([]alerts.Target, error) {
+						return []alerts.Target{{DeviceID: device, RelayID: "relay-phone-a"}}, nil
+					},
+					Away: modeAway{inner: &fixedAwayInput{away: false}, mode: func() string { return tc.mode }},
+				})
+				if err := p.Start(context.Background()); err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(p.Stop)
+				p.Enqueue("ask-1", workAlert("ask-1"), clock.Now())
+				line := "push of ask-1 to " + device + ": " + tc.settled
+				eventually(t, line, func() bool { return strings.Contains(logs.String(), line) })
+				if got := send.sent(); (len(got) == 1) != tc.sent {
+					t.Fatalf("send_alert calls %v, want sent %v", got, tc.sent)
+				}
+			})
+		})
 	}
 }

@@ -54,12 +54,12 @@ struct SessionChatSubagentView: View {
             content
             // Always the row, empty or not: the run does not jump.
             // Nested subagents never enter the run; they are this screen's 👥 list.
-            WorkchatLiveLine(snapshot: live, error: liveError, loaded: liveLoaded,
-                             working: currentStatus != "finished" && isActive(), stateAt: nil,
-                             done: WorkchatLivePresentation.done(from: entries), paneKey: paneKey, memory: memory,
-                             feedLoaded: !loading, feedError: error,
-                             onRetry: { refreshID = UUID() }, onRetryList: { refreshID = UUID() },
-                             onOpenAgent: onOpenSubagent)
+            LiveWorkLine(snapshot: live.map(LiveWorkSnapshot.init), error: liveError, loaded: liveLoaded,
+                         working: currentStatus != "finished" && isActive(), stateAt: nil,
+                         done: WorkchatLivePresentation.done(from: entries), paneKey: paneKey, memory: memory,
+                         feedLoaded: !loading, feedError: error,
+                         onRetry: { refreshID = UUID() }, onRetryList: { refreshID = UUID() },
+                         onOpenAgent: onOpenSubagent)
         }
             .task(id: SessionSubagentFollowKey(follow: followKey, retry: refreshID, parentToolUseID: parentToolUseID)) {
                 await store.followSubagent(
@@ -130,7 +130,7 @@ struct SessionChatSubagentView: View {
                 AnyView(Text(title).font(.caption.weight(.semibold)).foregroundStyle(.secondary))
             }
         }
-        return ChatUI.ChatFeedView(messages: feed.messages, context: context)
+        return ChatUI.ChatFeedView(messages: feed.messages, context: context, reader: .none)
             .macChatStyle(hooks: .app, look: .workchat)
             .embeddedArtifactSheet($artifact)
     }

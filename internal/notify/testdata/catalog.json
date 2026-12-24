@@ -1,0 +1,294 @@
+{
+  "categories": [
+    {
+      "id": "agents",
+      "title": "Agents & Workbench"
+    },
+    {
+      "id": "meetings",
+      "title": "Meetings"
+    },
+    {
+      "id": "briefing",
+      "title": "Briefing & Decisions"
+    },
+    {
+      "id": "automations",
+      "title": "Automations"
+    },
+    {
+      "id": "targets",
+      "title": "Targets"
+    },
+    {
+      "id": "account",
+      "title": "Account & System"
+    }
+  ],
+  "kinds": [
+    {
+      "id": "agent.ask",
+      "category": "agents",
+      "title": "Agent asks a question or opens an ask",
+      "caption": "",
+      "mac_capable": true,
+      "phone_capable": true,
+      "default_mac": true,
+      "default_phone": true,
+      "locked_mac": false,
+      "hub_native": true
+    },
+    {
+      "id": "agent.permission",
+      "category": "agents",
+      "title": "Permission needed",
+      "caption": "",
+      "mac_capable": true,
+      "phone_capable": true,
+      "default_mac": true,
+      "default_phone": true,
+      "locked_mac": false,
+      "hub_native": true
+    },
+    {
+      "id": "agent.session_stopped",
+      "category": "agents",
+      "title": "Session stopped or finished",
+      "caption": "Stopped, finished, a goal reached or a check-in.",
+      "mac_capable": true,
+      "phone_capable": true,
+      "default_mac": true,
+      "default_phone": true,
+      "locked_mac": false,
+      "hub_native": true
+    },
+    {
+      "id": "agent.session_failed",
+      "category": "agents",
+      "title": "Session failed",
+      "caption": "",
+      "mac_capable": true,
+      "phone_capable": true,
+      "default_mac": true,
+      "default_phone": true,
+      "locked_mac": false,
+      "hub_native": true
+    },
+    {
+      "id": "agent.target_done",
+      "category": "agents",
+      "title": "Target done",
+      "caption": "",
+      "mac_capable": true,
+      "phone_capable": true,
+      "default_mac": true,
+      "default_phone": false,
+      "locked_mac": false,
+      "hub_native": false
+    },
+    {
+      "id": "agent.action_approval",
+      "category": "agents",
+      "title": "Action awaits approval",
+      "caption": "",
+      "mac_capable": true,
+      "phone_capable": true,
+      "default_mac": true,
+      "default_phone": false,
+      "locked_mac": false,
+      "hub_native": false
+    },
+    {
+      "id": "agent.chat_answer",
+      "category": "agents",
+      "title": "Chat answer ready",
+      "caption": "",
+      "mac_capable": false,
+      "phone_capable": true,
+      "default_mac": false,
+      "default_phone": true,
+      "locked_mac": false,
+      "hub_native": true
+    },
+    {
+      "id": "meeting.reminder",
+      "category": "meetings",
+      "title": "Meeting reminder",
+      "caption": "",
+      "mac_capable": true,
+      "phone_capable": true,
+      "default_mac": true,
+      "default_phone": false,
+      "locked_mac": false,
+      "hub_native": false
+    },
+    {
+      "id": "meeting.still_recording",
+      "category": "meetings",
+      "title": "Meeting ended — still recording",
+      "caption": "",
+      "mac_capable": true,
+      "phone_capable": true,
+      "default_mac": true,
+      "default_phone": false,
+      "locked_mac": true,
+      "hub_native": false
+    },
+    {
+      "id": "meeting.call_audio_silent",
+      "category": "meetings",
+      "title": "Call audio silent",
+      "caption": "Withdrawn when the call's audio comes back.",
+      "mac_capable": true,
+      "phone_capable": false,
+      "default_mac": true,
+      "default_phone": false,
+      "locked_mac": false,
+      "hub_native": false
+    },
+    {
+      "id": "meeting.transcript",
+      "category": "meetings",
+      "title": "Transcript ready / failed",
+      "caption": "",
+      "mac_capable": true,
+      "phone_capable": true,
+      "default_mac": true,
+      "default_phone": false,
+      "locked_mac": false,
+      "hub_native": false
+    },
+    {
+      "id": "meeting.voices_to_label",
+      "category": "meetings",
+      "title": "Voices to label",
+      "caption": "Also needs Voice recognition in Settings → Meetings.",
+      "mac_capable": true,
+      "phone_capable": true,
+      "default_mac": true,
+      "default_phone": false,
+      "locked_mac": false,
+      "hub_native": false
+    },
+    {
+      "id": "briefing.ready",
+      "category": "briefing",
+      "title": "Briefing ready",
+      "caption": "",
+      "mac_capable": true,
+      "phone_capable": true,
+      "default_mac": true,
+      "default_phone": false,
+      "locked_mac": false,
+      "hub_native": false
+    },
+    {
+      "id": "briefing.decision",
+      "category": "briefing",
+      "title": "New decision",
+      "caption": "",
+      "mac_capable": true,
+      "phone_capable": true,
+      "default_mac": true,
+      "default_phone": false,
+      "locked_mac": false,
+      "hub_native": false
+    },
+    {
+      "id": "automation.run",
+      "category": "automations",
+      "title": "Run finished",
+      "caption": "",
+      "mac_capable": true,
+      "phone_capable": true,
+      "default_mac": true,
+      "default_phone": false,
+      "locked_mac": false,
+      "hub_native": false
+    },
+    {
+      "id": "automation.disabled",
+      "category": "automations",
+      "title": "Automation turned off",
+      "caption": "",
+      "mac_capable": true,
+      "phone_capable": true,
+      "default_mac": true,
+      "default_phone": false,
+      "locked_mac": false,
+      "hub_native": false
+    },
+    {
+      "id": "targets.extract",
+      "category": "targets",
+      "title": "Extraction ready or failed",
+      "caption": "",
+      "mac_capable": true,
+      "phone_capable": false,
+      "default_mac": true,
+      "default_phone": false,
+      "locked_mac": false,
+      "hub_native": false
+    },
+    {
+      "id": "account.plan_limit",
+      "category": "account",
+      "title": "Plan limits",
+      "caption": "",
+      "mac_capable": true,
+      "phone_capable": true,
+      "default_mac": true,
+      "default_phone": false,
+      "locked_mac": false,
+      "hub_native": false
+    },
+    {
+      "id": "account.purge",
+      "category": "account",
+      "title": "Data removal after revoked access",
+      "caption": "",
+      "mac_capable": true,
+      "phone_capable": true,
+      "default_mac": true,
+      "default_phone": false,
+      "locked_mac": true,
+      "hub_native": false
+    },
+    {
+      "id": "account.update",
+      "category": "account",
+      "title": "Update available",
+      "caption": "",
+      "mac_capable": true,
+      "phone_capable": false,
+      "default_mac": true,
+      "default_phone": false,
+      "locked_mac": false,
+      "hub_native": false
+    },
+    {
+      "id": "account.phone_typing",
+      "category": "account",
+      "title": "A phone asks to type on this Mac",
+      "caption": "",
+      "mac_capable": true,
+      "phone_capable": false,
+      "default_mac": true,
+      "default_phone": false,
+      "locked_mac": false,
+      "hub_native": false
+    },
+    {
+      "id": "account.board_config",
+      "category": "account",
+      "title": "Jira board settings changed",
+      "caption": "",
+      "mac_capable": true,
+      "phone_capable": false,
+      "default_mac": true,
+      "default_phone": false,
+      "locked_mac": false,
+      "hub_native": false
+    }
+  ]
+}

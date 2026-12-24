@@ -331,7 +331,7 @@ func TestAMissingAgentFailsWithTheAgentsReason(t *testing.T) {
 		{"claude", "claude_not_found",
 			"Claude Code was not found on your login-shell PATH. Install it, or add it to PATH, then Restart."},
 		{"codex", "codex_not_found",
-			"Codex was not found. Install it, or set codex_path in Watchtower's config, then try again."},
+			"Codex was not found. Install it, or set agents.codex.path in Watchtower's config, then try again."},
 		// A value that is no agent kind of this version is refused as
 		// such, never read as another agent's (A7a).
 		{"gemini", "not_supported",

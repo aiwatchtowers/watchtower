@@ -6,7 +6,7 @@ import (
 	"sync"
 )
 
-// coach_proposals stores a destination as a neutral pair (00235):
+// coach_proposals stores a destination as a neutral pair (00258):
 // destination plus the harness id that owns it, NULL for the destinations no
 // harness owns. Go above this package and the coach's LLM tools keep the
 // names they used before (claude_md_user, repo_agents_md, …); the codec

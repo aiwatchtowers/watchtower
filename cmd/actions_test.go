@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -12,6 +13,9 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"watchtower/internal/chat"
+	"watchtower/internal/chat/connectorpolicy"
+	"watchtower/internal/config"
 	"watchtower/internal/db"
 	"watchtower/internal/ownerconfirm"
 	"watchtower/internal/tools"
@@ -871,4 +875,35 @@ func TestActionJSONToolClass(t *testing.T) {
 			t.Errorf("%s: tool_class %v (present %v), want %q", tc.tool, got, has, tc.class)
 		}
 	}
+}
+
+// `actions approve --always` on a compound card (the Mac's Allow always)
+// saves every rule the card offers, all in the approve's transaction
+// (#2874 T4). The row is the one the gate's real sink writes from a
+// decision offering two keys, so a sink that drops always_keys fails here.
+func TestActionsApproveAlways_SavesEveryKey(t *testing.T) {
+	database := writeActionsConfig(t)
+	reg := buildToolRegistry(&config.Config{ActiveWorkspace: "test"}, database)
+	sink := newRegistrySinkFor(reg, database, tools.Binding{Surface: "main", ConversationID: 7}, nil)
+	d := connectorpolicy.Decision{Verdict: connectorpolicy.Ask, Reason: "runs a command",
+		AlwaysKey:   connectorpolicy.AlwaysKey("Bash", "git log"),
+		AlwaysKeys:  []string{connectorpolicy.AlwaysKey("Bash", "git log"), connectorpolicy.AlwaysKey("Bash", "head")},
+		AlwaysLabel: "Allow always “git log”, “head”"}
+	id, err := sink.ProposeBuiltinCall(context.Background(), chat.BuiltinCall{TurnID: "t1", Tool: "Bash",
+		Input: json.RawMessage(`{"command":"git log | head"}`), Cwd: "/work/acme",
+		AlwaysKey: d.AlwaysKey, AlwaysKeys: d.AlwaysKeys, AlwaysLabel: d.AlwaysLabel, Reason: d.Reason})
+	require.NoError(t, err)
+	out, err := runActions(t, "approve", strconv.FormatInt(id, 10), "--always", "--args-sha256", seenDigest(t, database, id))
+	require.NoError(t, err, out)
+	assert.NotContains(t, out, "rule not saved")
+	row := actionRow(t, database, id)
+	assert.Equal(t, "approved", row.Status)
+	assert.JSONEq(t, `{"rule":"saved"}`, row.ResultJSON)
+	rules, err := database.ListChatToolRules()
+	require.NoError(t, err)
+	var got []string
+	for _, r := range rules {
+		got = append(got, r.Tool+" "+r.Pattern)
+	}
+	assert.Equal(t, []string{"Bash git log", "Bash head"}, got)
 }

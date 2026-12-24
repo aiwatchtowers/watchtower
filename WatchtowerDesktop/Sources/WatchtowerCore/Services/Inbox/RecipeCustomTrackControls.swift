@@ -15,9 +15,16 @@ import Foundation
 
     private let cli: AutomationsCLI
     private let direct: DirectCustomTrackControls
+    /// The start-form gate (`AutomationRunLauncher.bringOpenFormForward`).
+    private let formIsUp: @MainActor () -> Bool
 
-    package init(cli: AutomationsCLI, direct: DirectCustomTrackControls) {
+    package init(
+        cli: AutomationsCLI,
+        formIsUp: @escaping @MainActor () -> Bool = { false },
+        direct: DirectCustomTrackControls
+    ) {
         self.cli = cli
+        self.formIsUp = formIsUp
         self.direct = direct
     }
 
@@ -34,8 +41,11 @@ import Foundation
     }
 
     /// `automations run <automation> [--since …] --json`: queued for the next sync.
+    /// While a start form is up that form comes forward and nothing is
+    /// queued: the card says "Finish this form first" (D15).
     package func scan(_ track: Track, from: Date?) async throws {
         guard let automationID = track.automationID else { return try await direct.scan(track, from: from) }
+        if formIsUp() { throw AutomationRunLauncher.FormOpen() }
         _ = try await cli.runSince(automationID, since: from)
     }
 

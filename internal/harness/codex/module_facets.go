@@ -43,6 +43,12 @@ func (module) AnalyticsRoots(e harness.Env) []string {
 	return []string{filepath.Join(h, "sessions"), filepath.Join(h, "archived_sessions")}
 }
 
+// AnalyticsReport: Codex's own advice (rg and capped output in AGENTS.md),
+// and a provider that keeps its cache on rules of its own.
+func (module) AnalyticsReport() harness.AnalyticsReport {
+	return harness.AnalyticsReport{ShellReadText: ".codex", PauseKeepsCache: true}
+}
+
 // InstructionFiles is the instruction file Codex reads in a folder.
 func (module) InstructionFiles() []string { return []string{"AGENTS.md"} }
 

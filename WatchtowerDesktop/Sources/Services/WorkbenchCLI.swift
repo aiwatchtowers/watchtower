@@ -181,6 +181,11 @@ struct WorkbenchResynced: Decodable, Equatable {
     let legacyMCPRemoved: Bool
     let legacyHooksReplaced: Bool
     let legacyPermissionRules: Int
+    /// The MCP entry of the old agent browser, which the CLI no longer serves: taken
+    /// out, or what kept it there (an agent then sees a failed server). A CLI from
+    /// before that sends neither.
+    let oldBrowserRemoved: Bool
+    let oldBrowserError: String
     /// The workbench folder files' search index (#89). A CLI older than it sends
     /// none of these keys: nothing was indexed, nothing failed.
     let indexOK: Bool
@@ -243,6 +248,8 @@ struct WorkbenchResynced: Decodable, Equatable {
         case legacyMCPRemoved = "legacy_mcp_removed"
         case legacyHooksReplaced = "legacy_hooks_replaced"
         case legacyPermissionRules = "legacy_permission_rules"
+        case oldBrowserRemoved = "old_browser_removed"
+        case oldBrowserError = "old_browser_error"
         case folders
         case foldersError = "folders_error"
     }
@@ -266,6 +273,8 @@ struct WorkbenchResynced: Decodable, Equatable {
         legacyMCPRemoved = try c.decodeIfPresent(Bool.self, forKey: .legacyMCPRemoved) ?? false
         legacyHooksReplaced = try c.decodeIfPresent(Bool.self, forKey: .legacyHooksReplaced) ?? false
         legacyPermissionRules = try c.decodeIfPresent(Int.self, forKey: .legacyPermissionRules) ?? 0
+        oldBrowserRemoved = try c.decodeIfPresent(Bool.self, forKey: .oldBrowserRemoved) ?? false
+        oldBrowserError = try c.decodeIfPresent(String.self, forKey: .oldBrowserError) ?? ""
         codex = try c.decodeIfPresent(Codex.self, forKey: .codex)
         folders = try c.decodeIfPresent([Folder].self, forKey: .folders) ?? []
         foldersError = try c.decodeIfPresent(String.self, forKey: .foldersError) ?? ""
@@ -380,6 +389,10 @@ struct WorkbenchResynced: Decodable, Equatable {
         if legacyMCPRemoved {
             lines.append(Line(text: "Removed the old \(oldName) MCP server", problem: false))
         }
+        if oldBrowserRemoved { lines.append(Line(text: "Removed the old watchtower-browser MCP server", problem: false)) }
+        if !oldBrowserError.isEmpty {
+            lines.append(Line(text: "Removing the old agent browser failed: \(oldBrowserError)", problem: true))
+        }
         return lines
     }
 }
@@ -450,10 +463,13 @@ struct WorkbenchInstallStatus: Decodable, Equatable {
     /// The codex part (board #399, spec §4.5); nil from a CLI older than
     /// Codex support, which has no codex part to repair.
     let codex: Codex?
+    /// `agents[]` as the CLI sent it; nil from a CLI that predates it, whose
+    /// parts `agents` builds from the fields above.
+    private let wireAgents: [AgentPart]?
 
     /// `integrate status --json`'s `codex` object.
     struct Codex: Decodable, Equatable {
-        /// A codex binary was found (`codex_path`, then PATH).
+        /// A codex binary was found (`agents.codex.path`, then the legacy key, then PATH).
         let found: Bool
         /// The skill copy in `.agents/skills` is there (current or not).
         let skill: Bool
@@ -566,6 +582,7 @@ struct WorkbenchInstallStatus: Decodable, Equatable {
         case legacySkill = "legacy_skill"
         case currentMCP = "current_mcp"
         case groupPrompt = "group_prompt"
+        case agents
     }
 
     /// Without `currentMCP`: the current registration is taken to be `mcp`,
@@ -613,6 +630,7 @@ struct WorkbenchInstallStatus: Decodable, Equatable {
         codex: Codex? = nil
     ) {
         self.codex = codex
+        wireAgents = nil
         self.groupPrompt = groupPrompt
         self.legacy = legacy
         self.currentMCP = currentMCP
@@ -659,50 +677,238 @@ struct WorkbenchInstallStatus: Decodable, Equatable {
         groupPrompt = try c.decodeIfPresent(Bool.self, forKey: .groupPrompt) ?? true
         // A CLI older than Codex support has no codex part.
         codex = try c.decodeIfPresent(Codex.self, forKey: .codex)
+        // A CLI older than agents[] (#2850): the parts come from the fields above.
+        wireAgents = try c.decodeIfPresent([AgentPart].self, forKey: .agents)
     }
 
-    /// Whether Repair can fix something: the Claude Code part or the Codex
-    /// part.
+    /// Whether Repair can fix something: a part it can repair is broken
+    /// (`repairParts`). A broken part Repair cannot run leaves it off — the
+    /// install help says why (`unrepairableParts`).
     var needsRepair: Bool {
-        claudeNeedsRepair || codexNeedsRepair
+        !repairParts.isEmpty
     }
 
-    /// The Codex part was set up and broke since (`Codex.State.broken`):
+    /// The broken parts Repair runs, in the CLI's order. From a CLI that
+    /// predates `agents[]`: the older shape's broken parts, which the legacy
+    /// dispatch (`integrate claude-code` / `integrate codex`) repairs.
+    /// Otherwise a part with a `repair_argv` Repair may run that is broken —
+    /// or in a state this build does not know (`.unknown`) while the older
+    /// fields of the same status call its part broken.
+    var repairParts: [AgentPart] {
+        guard let wireAgents else { return legacyParts.filter { $0.state == .broken } }
+        return wireAgents.filter { $0.canRunRepair && isBroken($0) }
+    }
+
+    /// A part is broken, or in a state this build does not know while the
+    /// older fields of the same status call its part broken.
+    private func isBroken(_ part: AgentPart) -> Bool {
+        part.state == .broken
+            || (part.state == .unknown && legacyParts.contains { $0.id == part.id && $0.state == .broken })
+    }
+
+    /// The parts never set up that Repair sets up along the way (D5): found,
+    /// with an argv Repair may run. Only from `agents[]`; the legacy
+    /// dispatch has its own rule (`codexNeedsSetup`).
+    var setupParts: [AgentPart] {
+        (wireAgents ?? []).filter { $0.state == .notSetUp && $0.found && $0.canRunRepair }
+    }
+
+    /// Broken parts (`isBroken`, an unknown state the older fields call
+    /// broken included) Repair cannot fix: no `repair_argv`, or one it may
+    /// not run (`canRunRepair`). They do not turn Repair on.
+    var unrepairableParts: [AgentPart] {
+        (wireAgents ?? []).filter { !$0.canRunRepair && isBroken($0) }
+    }
+
+    /// Whether the status came from a CLI that sends `agents[]`; without it
+    /// Repair runs the legacy dispatch.
+    var hasAgentRows: Bool { wireAgents != nil }
+
+    /// The Codex part was set up and broke since (`isBroken`: broken, or a
+    /// state this build does not know that the older fields call broken):
     /// Repair, with the orange install icon. A part never set up is no
     /// repair — see `codexNeedsSetup`.
     var codexNeedsRepair: Bool {
-        codex?.state == .broken
+        codexPart.map(isBroken) ?? false
     }
 
     /// Codex is installed but this folder's Codex part was never set up (or
     /// its skill copy is gone): a neutral "Set up Codex", never the orange
     /// icon.
     var codexNeedsSetup: Bool {
-        codex?.state == .notSetUp
+        codexPart?.state == .notSetUp
     }
 
-    /// One agent's part of the folder's install.
-    struct AgentPart: Equatable {
+    /// The Codex row's own step from `agents[]`: its `repair_argv` when
+    /// Repair may run it and the part is broken or never set up
+    /// (`repairParts`/`setupParts`). nil without one, and from a CLI that
+    /// predates `agents[]` (the legacy `integrate codex` applies there).
+    var codexRowStep: AgentPart? {
+        (repairParts + setupParts).first { $0.id == Self.codexID }
+    }
+
+    /// Whether "Set up Codex" is offered: the part was never set up, and
+    /// with `agents[]` its row gives a step Repair may run.
+    var canSetUpCodex: Bool {
+        codexNeedsSetup && (!hasAgentRows || codexRowStep != nil)
+    }
+
+    /// The setup error of a Codex row that gives no step this build may
+    /// run: a repair for a broken part, a setup for one never set up.
+    var codexNoStepError: String {
+        codexNeedsRepair
+            ? "Codex needs repair: this watchtower gives no repair step for it."
+            : "Codex was not set up: this watchtower gives no setup step for it."
+    }
+
+    /// The ⋯ menu's Set up Codex help: what it does, or why it is disabled
+    /// (`codexNoStepError`).
+    var codexSetUpHelp: String {
+        canSetUpCodex
+            ? "Set this folder up for Codex sessions: the skill for Codex and the trust of Watchtower's hooks"
+            : codexNoStepError
+    }
+
+    /// Codex's registry id: the part "Set up Codex" and its notice are for.
+    static let codexID = "codex"
+
+    /// Codex's part: its `agents[]` row, or from a CLI that predates it the
+    /// `codex` object's.
+    private var codexPart: AgentPart? {
+        agentParts[AgentKind(registryID: Self.codexID)]
+    }
+
+    /// One agent's part of the folder's install: a row of `integrate status
+    /// --json`'s `agents[]` (Go `harness.WorkbenchPart`).
+    struct AgentPart: Decodable, Equatable {
+        /// The registry id; an id this build does not know stays its own
+        /// agent (P1), never another.
+        let id: String
         /// The agent's CLI is there to launch.
         let found: Bool
         /// The agent's skill copy is in the folder (current or not).
         let skill: Bool
+        /// nil: the agent has no MCP check, or it could not run.
+        let mcp: Bool? // swiftlint:disable:this discouraged_optional_boolean
         /// The skill copy knows the group first prompt (board #476).
         let groupPrompt: Bool
+        let state: State
+        let trustError: String?
+        /// The install tooltip's line, and a longer warning.
+        let summary: String
+        let notice: String?
+        /// The watchtower argv (no binary) that repairs the part.
+        let repairArgv: [String]
+
+        /// Repair runs only an `integrate` argv that installs: never another
+        /// command a status names, never one that removes the install.
+        var canRunRepair: Bool { Self.isRepairArgv(repairArgv) }
+
+        static func isRepairArgv(_ argv: [String]) -> Bool {
+            argv.first == "integrate" && !argv.contains { $0 == "remove" || $0.hasPrefix("--remove") }
+        }
+
+        init(
+            id: String,
+            found: Bool,
+            skill: Bool,
+            mcp: Bool? = nil, // swiftlint:disable:this discouraged_optional_boolean
+            groupPrompt: Bool,
+            state: State,
+            trustError: String? = nil,
+            summary: String = "",
+            notice: String? = nil,
+            repairArgv: [String] = []
+        ) {
+            self.id = id
+            self.found = found
+            self.skill = skill
+            self.mcp = mcp
+            self.groupPrompt = groupPrompt
+            self.state = state
+            self.trustError = trustError
+            self.summary = summary
+            self.notice = notice
+            self.repairArgv = repairArgv
+        }
+
+        enum State: Equatable, Decodable {
+            /// `.unknown`: a state a newer CLI adds. It is never ready and
+            /// never turns Repair on by itself (`repairParts`).
+            case absent, notSetUp, ready, broken, unknown
+
+            init(from decoder: Decoder) throws {
+                self = switch try decoder.singleValueContainer().decode(String.self) {
+                case "absent": .absent
+                case "not_set_up": .notSetUp
+                case "ready": .ready
+                case "broken": .broken
+                default: .unknown
+                }
+            }
+        }
+
+        enum CodingKeys: String, CodingKey {
+            case id, found, skill, mcp, state, summary, notice
+            case groupPrompt = "group_prompt"
+            case trustError = "trust_error"
+            case repairArgv = "repair_argv"
+        }
+
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            id = try c.decode(String.self, forKey: .id)
+            found = try c.decode(Bool.self, forKey: .found)
+            skill = try c.decode(Bool.self, forKey: .skill)
+            mcp = try c.decodeIfPresent(Bool.self, forKey: .mcp)
+            groupPrompt = try c.decodeIfPresent(Bool.self, forKey: .groupPrompt) ?? true
+            state = try c.decode(State.self, forKey: .state)
+            trustError = try c.decodeIfPresent(String.self, forKey: .trustError).flatMap { $0.isEmpty ? nil : $0 }
+            summary = try c.decodeIfPresent(String.self, forKey: .summary) ?? ""
+            notice = try c.decodeIfPresent(String.self, forKey: .notice).flatMap { $0.isEmpty ? nil : $0 }
+            repairArgv = try c.decodeIfPresent([String].self, forKey: .repairArgv) ?? []
+        }
     }
 
-    /// Each agent's part, decoded from the status's shape: Claude Code's is
-    /// the top level (`claude_found`, `skill`, `group_prompt`; the format
-    /// predates Codex), Codex's the `codex` object. A CLI older than Codex
-    /// support has no codex part. This is the decoder of the CLI's per-agent
-    /// JSON (an LLMTRANSPORT-01 `permanent:` kind of mapping, written as a
-    /// table the guard does not scan): consumers read a part, never the kind.
-    var agentParts: [AgentKind: AgentPart] {
-        var parts: [AgentKind: AgentPart] = [
-            .claude: AgentPart(found: claudeFound, skill: skill != "missing", groupPrompt: groupPrompt)
-        ]
-        if let codex { parts[.codex] = AgentPart(found: codex.found, skill: codex.skill, groupPrompt: codex.groupPrompt) }
+    /// Each agent's part, in the CLI's order: `agents[]`, or from a CLI that
+    /// predates it, the older shape — the session agent the format was
+    /// built for at the top level (`claude_found`, `skill`, `group_prompt`;
+    /// the format predates Codex) and the `codex` object, which a CLI older
+    /// than Codex support does not send.
+    var agents: [AgentPart] {
+        wireAgents ?? legacyParts
+    }
+
+    /// The older shape's parts, with Go's state rules (`devpack.Part`,
+    /// `codex.CodexStatus.Part`). The top level is the registry's primary
+    /// agent (`AgentKind.primary`), as the shape had it; the `codex` object
+    /// is Codex's.
+    private var legacyParts: [AgentPart] {
+        var parts: [AgentPart] = []
+        if let top = AgentRegistry.shared.primaryAgent?.id {
+            let state: AgentPart.State = claudeNeedsRepair ? .broken : claudeFound ? .ready : .absent
+            parts.append(AgentPart(id: top, found: claudeFound, skill: skill != "missing",
+                                   mcp: claudeFound ? mcp : nil, groupPrompt: groupPrompt, state: state))
+        }
+        if let codex {
+            let state: AgentPart.State = switch codex.state {
+            case .absent: .absent
+            case .notSetUp: .notSetUp
+            case .ready: .ready
+            case .broken: .broken
+            }
+            parts.append(AgentPart(id: "codex", found: codex.found, skill: codex.skill,
+                                   groupPrompt: codex.groupPrompt, state: state, trustError: codex.trustError,
+                                   summary: codex.summary))
+        }
         return parts
+    }
+
+    /// Each agent's part by kind (an LLMTRANSPORT-01 `permanent:` kind of
+    /// mapping, keyed by the wire's own id): consumers read a part, never
+    /// the kind.
+    var agentParts: [AgentKind: AgentPart] {
+        Dictionary(agents.map { (AgentKind(registryID: $0.id), $0) }) { first, _ in first }
     }
 
     /// Whether the skill the agent's session reads knows the group first
@@ -721,8 +927,16 @@ struct WorkbenchInstallStatus: Decodable, Equatable {
     /// The header's Codex setup control (board #399): nil unless codex is
     /// found and this folder's Codex part was never set up. Neutral by
     /// default; a warning only after a setup that failed (`failure`).
+    /// A row with no step to run is a state, not a failed run: the neutral
+    /// "Codex: not set up" over its setup error, and no "tries again".
     func codexSetupNotice(failure: String?) -> CodexSetupNotice? {
         guard codexNeedsSetup else { return nil }
+        guard canSetUpCodex else {
+            if let failure, failure != codexNoStepError {
+                return CodexSetupNotice(title: "Codex setup failed", help: failure, isWarning: true)
+            }
+            return CodexSetupNotice(title: "Codex: not set up", help: codexNoStepError, isWarning: false)
+        }
         guard let failure else {
             return CodexSetupNotice(
                 title: "Codex: not set up",
@@ -924,6 +1138,27 @@ enum WorkbenchCLIError: LocalizedError, Equatable {
     }
 }
 
+/// One write of the Worktrees section. `mode` takes the wire value
+/// (`remove_merged`); `off` and `on` take a detected row's canonical `path`.
+enum WorktreeCleanupChange: Equatable {
+    case mode(String)
+    case add(String)
+    case remove(String)
+    case off(String)
+    case on(String)
+
+    /// Values travel as `--flag=value`, so one starting with "-" is no flag.
+    var flag: String {
+        switch self {
+        case .mode(let wire): "--mode=\(WorktreeCleanupMode(rawValue: wire)?.flag ?? wire)"
+        case .add(let path): "--add=\(path)"
+        case .remove(let path): "--remove=\(path)"
+        case .off(let kind): "--off=\(kind)"
+        case .on(let kind): "--on=\(kind)"
+        }
+    }
+}
+
 /// The Workbench tab's CLI calls. Everything the Desktop does to the folder or
 /// to workbench rows it does not own goes through here — never a direct write.
 /// Folder paths travel as a single argv element (`Process` does no shell
@@ -981,6 +1216,14 @@ struct WorkbenchCLI {
         _ = try await runner.run(args: ["integrate", "codex", "--workbench", String(projectID)])
     }
 
+    /// One agent part's Repair: the `repair_argv` `integrate status` sent
+    /// for it (`AgentPart.canRunRepair` — an `integrate` command that does
+    /// not remove).
+    func runRepair(argv: [String]) async throws {
+        guard WorkbenchInstallStatus.AgentPart.isRepairArgv(argv) else { throw CocoaError(.featureUnsupported) }
+        _ = try await runner.run(args: argv)
+    }
+
     func status(projectID: Int64) async throws -> WorkbenchInstallStatus {
         let data = try await runner.run(args: ["integrate", "status", "--workbench", String(projectID), "--json"])
         return try JSONDecoder().decode(WorkbenchInstallStatus.self, from: data)
@@ -1021,6 +1264,30 @@ struct WorkbenchCLI {
     private func methodologyCall(projectID: Int64, extra: [String]) async throws -> WorkbenchMethodologyState {
         let data = try await runner.run(args: ["workbench", "methodology", String(projectID)] + extra + ["--json"])
         return try JSONDecoder().decode(WorkbenchMethodologyState.self, from: data)
+    }
+
+    // MARK: - Worktree cleanup (#2987)
+
+    /// `watchtower workbench worktree-cleanup <id> --json`.
+    func worktreeCleanup(projectID: Int64) async throws -> WorktreeCleanupSettings {
+        try await worktreeCleanupCall(projectID: projectID, extra: [])
+    }
+
+    /// One write; the answer is the stored state (a refused add carries
+    /// `refused` and writes nothing).
+    func setWorktreeCleanup(projectID: Int64, change: WorktreeCleanupChange) async throws -> WorktreeCleanupSettings {
+        try await worktreeCleanupCall(projectID: projectID, extra: [change.flag])
+    }
+
+    /// `--disk --json`: read-only, can take a while on a big repository.
+    func worktreeDisk(projectID: Int64) async throws -> WorktreeDisk {
+        let data = try await runner.run(args: ["workbench", "worktree-cleanup", String(projectID), "--disk", "--json"])
+        return try JSONDecoder().decode(WorktreeDisk.self, from: data)
+    }
+
+    private func worktreeCleanupCall(projectID: Int64, extra: [String]) async throws -> WorktreeCleanupSettings {
+        let data = try await runner.run(args: ["workbench", "worktree-cleanup", String(projectID)] + extra + ["--json"])
+        return try JSONDecoder().decode(WorktreeCleanupSettings.self, from: data)
     }
 
     // MARK: - Owner instructions (agent instructions, Task 9)
@@ -1403,7 +1670,7 @@ struct WorkbenchCLI {
     /// How to launch `agent` in workbench `workbenchID` (spec 2026-10-12
     /// §4.2): its binary, `PATH` prefix and argv. Exit 3 is "no binary for
     /// the agent", thrown as `WorkbenchCLIError.agentNotFound`.
-    func launchArgs(agent: AgentKind, workbenchID: Int64) async throws -> CodexLaunchArgs {
+    func launchArgs(agent: AgentKind, workbenchID: Int64) async throws -> AgentLaunchArgs {
         let data: Data
         do {
             data = try await runner.run(args: ["workbench", "launch-args", "--agent", agent.rawValue,
@@ -1411,7 +1678,7 @@ struct WorkbenchCLI {
         } catch CLIRunnerError.nonZeroExit(code: 3, _) {
             throw WorkbenchCLIError.agentNotFound(agent)
         }
-        return try JSONDecoder().decode(CodexLaunchArgs.self, from: data)
+        return try JSONDecoder().decode(AgentLaunchArgs.self, from: data)
     }
 
     /// Queues the spec reviewer for review ask `askID`. `force` re-runs a row

@@ -80,11 +80,12 @@ enum ChatFixture {
         refusal: String? = nil,
         list: ChatList? = list,
         mac: MacReachability = .online,
-        relayUnreachable: Bool = false
+        relayUnreachable: Bool = false,
+        aohHolds: Bool = false
     ) -> ChatsGateInputs {
         ChatsGateInputs(
             heartbeat: heartbeat, route: route, grant: grant, refusal: refusal, list: list, mac: mac,
-            relayUnreachable: relayUnreachable
+            relayUnreachable: relayUnreachable, aohHolds: aohHolds
         )
     }
 }

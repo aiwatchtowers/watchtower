@@ -1,3 +1,4 @@
+import ChatUI
 import SwiftUI
 import WatchtowerCore
 
@@ -178,7 +179,7 @@ struct PromoteSubItemSheet: View {
                 HStack {
                     Spacer()
                     Button {
-                        Task { await runRefine() }
+                        ComposedText.commit { Task { await runRefine() } }
                     } label: {
                         if isRefining {
                             HStack(spacing: 4) {
@@ -232,7 +233,7 @@ struct PromoteSubItemSheet: View {
         HStack {
             Spacer()
             Button {
-                Task { await runPromote() }
+                ComposedText.commit { Task { await runPromote() } }
             } label: {
                 if isPromoting {
                     HStack(spacing: 6) {

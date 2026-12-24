@@ -34,10 +34,25 @@ type fakeLinearWriter struct {
 	landed    map[string]linear.IssueRef
 	lookupErr error
 	lookups   []string
+	// landedComments holds comments Linear already has, by client id
+	// (FetchCommentRef); commentIDs records CreateCommentWithID's id.
+	landedComments map[string]linear.CommentRef
+	commentLookups []string
+	commentIDs     []string
 }
 
 func (f *fakeLinearWriter) calls() int {
-	return f.stateFetches + f.userFetches + len(f.creates) + len(f.updates) + len(f.comments) + len(f.refreshed) + len(f.lookups)
+	return f.stateFetches + f.userFetches + len(f.creates) + len(f.updates) + len(f.comments) + len(f.refreshed) +
+		len(f.lookups) + len(f.commentLookups)
+}
+
+func (f *fakeLinearWriter) FetchCommentRef(_ context.Context, id string) (linear.CommentRef, bool, error) {
+	f.commentLookups = append(f.commentLookups, id)
+	if f.lookupErr != nil {
+		return linear.CommentRef{}, false, f.lookupErr
+	}
+	ref, ok := f.landedComments[id]
+	return ref, ok, nil
 }
 
 func (f *fakeLinearWriter) FetchIssueRef(_ context.Context, id string) (linear.IssueRef, bool, error) {
@@ -75,6 +90,11 @@ func (f *fakeLinearWriter) UpdateIssue(_ context.Context, issueID string, in lin
 	f.updatedIDs = append(f.updatedIDs, issueID)
 	f.updates = append(f.updates, in)
 	return f.writeErr
+}
+
+func (f *fakeLinearWriter) CreateCommentWithID(ctx context.Context, id, issueID, body string) (string, error) {
+	f.commentIDs = append(f.commentIDs, id)
+	return f.CreateComment(ctx, issueID, body)
 }
 
 func (f *fakeLinearWriter) CreateComment(_ context.Context, _, body string) (string, error) {

@@ -179,7 +179,7 @@ func TestInstallCodex_Idempotent(t *testing.T) {
 	assert.Equal(t, 1, strings.Count(exclude, "/.agents/skills/"+devpack.FlowSkillName+"/"))
 	entries, err := os.ReadDir(filepath.Join(folder, ".agents", "skills"))
 	require.NoError(t, err)
-	assert.Len(t, entries, 2, "one copy each of the core and the preset")
+	assert.Len(t, entries, 3, "one copy each of the core, the preset and the browser skill")
 }
 
 func ptrTrue() *bool  { v := true; return &v }
@@ -381,6 +381,7 @@ func TestRemoveCodex_RemovesSkillExcludeAndNeverTrust(t *testing.T) {
 	sk, err := RemoveCodex(context.Background(), codexOpts(folder))
 	require.NoError(t, err)
 	assert.Equal(t, devpack.StateRemoved, sk.State)
+	assert.NoDirExists(t, filepath.Join(folder, ".agents", "skills", devpack.BrowserSkillName), "the browser skill copy goes too")
 	assert.NoDirExists(t, filepath.Join(folder, ".agents"), "an empty .agents goes")
 	assert.NotContains(t, readTestFile(t, filepath.Join(folder, ".git", "info", "exclude")), ".agents")
 	assert.Equal(t, stateBefore, fmt.Sprint(f.state), "removal never touches the shared hook trust (C4)")
@@ -393,6 +394,7 @@ func TestRemoveCodex_RemovesSkillExcludeAndNeverTrust(t *testing.T) {
 	_, err = RemoveCodex(context.Background(), codexOpts(folder))
 	require.NoError(t, err)
 	assert.NoDirExists(t, filepath.Join(folder, ".agents", "skills", devpack.WorkbenchSkillName))
+	assert.NoDirExists(t, filepath.Join(folder, ".agents", "skills", devpack.BrowserSkillName))
 	assert.FileExists(t, filepath.Join(folder, ".agents", "skills", "mine", "SKILL.md"))
 }
 

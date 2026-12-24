@@ -29,15 +29,16 @@ func TestStartRefusesANotLaunchableAgent(t *testing.T) {
 	assert.Zero(t, w.sessionCount())
 }
 
-// TestStartWithANotLaunchableDefaultRunsClaude: a default agent no start
-// can run (a hand-edited config) reads as Claude Code, as an unknown one.
-func TestStartWithANotLaunchableDefaultRunsClaude(t *testing.T) {
+// TestStartRefusesANotLaunchableDefault: a default agent no start can run
+// (a hand-edited config) is refused as an unknown one is, never run as
+// Claude Code (harness modules spec P1).
+func TestStartRefusesANotLaunchableDefault(t *testing.T) {
 	w := newWorld(t)
 	d := w.deps()
 	d.DefaultAgent = func() agentkind.Kind { return notLaunchableKind }
-	res, err := Begin(context.Background(), d, handlers.StartRequest{Workbench: w.wb, Target: ptr(w.target("Ship it"))})
-	require.NoError(t, err)
-	assert.Equal(t, "claude", w.row(res.SessionID).kind)
+	_, err := Begin(context.Background(), d, handlers.StartRequest{Workbench: w.wb, Target: ptr(w.target("Ship it"))})
+	require.ErrorContains(t, err, "not available yet")
+	assert.Zero(t, w.sessionCount())
 }
 
 // TestReopenRefusesANotLaunchableRow: open_existing on a target whose

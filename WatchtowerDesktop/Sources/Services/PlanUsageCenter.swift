@@ -4,13 +4,14 @@ import Observation
 import WatchtowerCore
 
 /// Delivers a plan limit banner; `NotificationService` in the app, a fake in tests.
-protocol PlanUsageNotifying {
+protocol PlanUsageNotifying: NoticeEmitOnly {
     func sendPlanUsageNotice(_ notice: PlanUsageNotice)
 }
 
 extension NotificationService: PlanUsageNotifying {}
 
-/// The Claude plan limits as the app shows them. The daemon poller writes
+/// The plan limits of every registry row with plan usage, as the app shows
+/// them. The daemon poller writes
 /// `plan_usage_status` from another process, so GRDB observation never fires:
 /// a 30 s poll re-reads it (the `WorkbenchNotificationCenter` shape).
 @MainActor
@@ -21,9 +22,8 @@ final class PlanUsageCenter {
     static let menuBarKey = "planUsage.showInMenuBar"
     static let featureID = "claude-plan-limits"
 
-    private var snapshots: [PlanUsageProvider: PlanUsageStatus] = [:]
-    var status: PlanUsageStatus? { snapshots[.claude] }
-    var codexStatus: PlanUsageStatus? { snapshots[.codex] }
+    /// The last read status of each provider.
+    private(set) var snapshots: [PlanUsageProvider: PlanUsageStatus] = [:]
     private(set) var readErrors: [PlanUsageProvider: PlansOperationError] = [:]
     private(set) var refreshErrors: [PlanUsageProvider: PlansOperationError] = [:]
     private(set) var refreshingProviders: Set<PlanUsageProvider> = []
@@ -50,18 +50,21 @@ final class PlanUsageCenter {
     private let now: () -> Date
     private let notifier: PlanUsageNotifying?
     private let defaults: UserDefaults
+    private let routes: NotificationRouting
 
     init(
         dbPool: DatabasePool,
         runner: CLIRunnerProtocol?,
         notifier: PlanUsageNotifying? = nil,
         defaults: UserDefaults = .standard,
+        routes: NotificationRouting = NotificationRoutesStore.shared,
         now: @escaping () -> Date = Date.init
     ) {
         self.dbPool = dbPool
         self.runner = runner
         self.notifier = notifier
         self.defaults = defaults
+        self.routes = routes
         self.now = now
         presentationNow = now()
     }
@@ -92,9 +95,11 @@ final class PlanUsageCenter {
         await reloadBackfillLine()
         guard !Task.isCancelled, epoch == generation else { return }
         presentationNow = now()
-        async let claude: Void = reload(.claude, expectedGeneration: epoch)
-        async let codex: Void = reload(.codex, expectedGeneration: epoch)
-        _ = await (claude, codex)
+        await withTaskGroup(of: Void.self) { group in
+            for provider in PlanUsageProvider.allCases {
+                group.addTask { await self.reload(provider, expectedGeneration: epoch) }
+            }
+        }
     }
 
     /// A successful Feature Manager load is current config evidence. Retained
@@ -171,14 +176,23 @@ final class PlanUsageCenter {
     /// Runs on every reload; the policy's `sent` set is the only dedupe. A
     /// window counts as sent once it is handed to the notifier, even if
     /// notifications are denied (the `sendSessionAgentNotice` precedent).
+    /// Refused on the Mac, a due notice is emitted for the phone only; a Mac
+    /// pause holds it (`sent` untouched, so it is posted once the pause
+    /// ends), any other refusal consumes it.
     private func notify(_ status: PlanUsageStatus) {
-        guard featureEnabled, let notifier, defaults.object(forKey: PlanUsageNoticePolicy.enabledKey) as? Bool ?? true else { return }
-        // A pause holds the notice back; `sent` is untouched, so one still due fires afterwards.
-        guard !NotificationPreferences.isPaused(defaults) else { return }
+        guard featureEnabled, let notifier else { return }
+        let at = now()
+        let gate = routes.decision(.accountPlanLimit, .mac, now: at)
         let sent = Set(defaults.stringArray(forKey: PlanUsageNoticePolicy.sentKey) ?? [])
-        let result = PlanUsageNoticePolicy.evaluate(status, sent: sent, now: now())
-        for notice in result.notices { notifier.sendPlanUsageNotice(notice) }
-        if result.sent != sent {
+        let result = PlanUsageNoticePolicy.evaluate(status, sent: sent, now: at)
+        for notice in result.notices {
+            if gate.deliver {
+                notifier.sendPlanUsageNotice(notice)
+            } else {
+                notifier.emitOnly(kind: .accountPlanLimit, request: NotificationService.planUsageRequest(notice))
+            }
+        }
+        if gate.reason != .paused, result.sent != sent {
             defaults.set(result.sent.sorted(), forKey: PlanUsageNoticePolicy.sentKey)
         }
     }
@@ -186,9 +200,11 @@ final class PlanUsageCenter {
     /// Asks the daemon-side poller for a fresh read now. A nonzero exit has
     /// still written the error state, so the reload runs either way.
     func refresh() async {
-        async let claude = refresh(.claude)
-        async let codex = refresh(.codex)
-        _ = await (claude, codex)
+        await withTaskGroup(of: Void.self) { group in
+            for provider in PlanUsageProvider.allCases {
+                group.addTask { _ = await self.refresh(provider) }
+            }
+        }
     }
 
     @discardableResult
@@ -239,14 +255,10 @@ final class PlanUsageCenter {
         }
     }
 
-    func samples(key: String, since: Date) async -> [PlanUsageSample] {
-        status?.history[key, default: []].filter { $0.takenAt >= since } ?? []
-    }
-
     /// "⚠︎ 5h 92% · 7d 59%", the same without the mark, or nil.
     func menuBarLabel(showText: Bool) -> String? {
         guard featureEnabled else { return nil }
-        do { return try PlansPresentation.menuBar(claude: status, codex: codexStatus, show: showText, now: presentationNow) } catch {
+        do { return try PlansPresentation.menuBar(snapshots, show: showText, now: presentationNow) } catch {
             NSLog("PlanUsageCenter: menu snapshot is invalid")
             return nil
         }
@@ -255,7 +267,7 @@ final class PlanUsageCenter {
     /// The session and weekly rows of the tray.
     var trayLines: [String] {
         guard featureEnabled else { return [] }
-        return [status, codexStatus].compactMap { $0 }.flatMap { status in
+        return PlanUsageProvider.allCases.compactMap(providerStatus).flatMap { status in
             do { return try PlansPresentation.tray(status, now: presentationNow) } catch {
                 NSLog("PlanUsageCenter: tray snapshot is invalid")
                 return []

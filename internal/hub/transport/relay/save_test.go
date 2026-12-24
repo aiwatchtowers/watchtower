@@ -312,3 +312,57 @@ func TestRelayTransport_SaveInterruptedMidWay(t *testing.T) {
 		})
 	}
 }
+
+// An item the relay refuses alone (RECORD_TOO_LARGE on a one-item request,
+// ATTACHMENT_TOO_LARGE on its upload) carries the refusing answer's
+// relay_now_ms as its RelayNow.
+func TestRelayTransport_SaveLoneRefusalCarriesRelayNow(t *testing.T) {
+	h := newHarness(t)
+	ctx := t.Context()
+	at := time.UnixMilli(1_800_000_000_000)
+	h.relay.SetNow(func() time.Time { return at })
+	h.relay.FailNext("save", relayv1.ErrorCode_ERROR_CODE_RECORD_TOO_LARGE)
+	h.relay.FailNext("save", relayv1.ErrorCode_ERROR_CODE_RECORD_TOO_LARGE)
+	out, err := h.tr.Save(ctx, h.items(t, 1, 2))
+	if err != nil {
+		t.Fatalf("save: %v", err)
+	}
+	if !errors.Is(out[0].Refused, transport.ErrRecordTooLarge) || !out[0].RelayNow.Equal(at) {
+		t.Errorf("lone RECORD_TOO_LARGE: %+v, want RelayNow %v", out[0], at)
+	}
+	rec, _ := h.sealAsset(t, h.assetDir, h.data)
+	h.relay.FailNext("create_upload", relayv1.ErrorCode_ERROR_CODE_ATTACHMENT_TOO_LARGE)
+	out, err = h.tr.Save(ctx, []transport.SaveItem{{Record: rec}})
+	if err != nil {
+		t.Fatalf("save with an attachment: %v", err)
+	}
+	if !errors.Is(out[0].Refused, transport.ErrRecordTooLarge) || !out[0].RelayNow.Equal(at) {
+		t.Errorf("upload ATTACHMENT_TOO_LARGE: %+v, want RelayNow %v", out[0], at)
+	}
+}
+
+// A delete's outcomes, a conflict's included, carry the answer's
+// relay_now_ms as RelayNow.
+func TestRelayTransport_DeleteOutcomesCarryRelayNow(t *testing.T) {
+	h := newHarness(t)
+	ctx := t.Context()
+	at := time.UnixMilli(1_800_000_000_000)
+	h.relay.SetNow(func() time.Time { return at })
+	a, b := h.seal(t, "target-1", `{}`), h.seal(t, "target-2", `{}`)
+	if out, err := h.tr.Save(ctx, []transport.SaveItem{{Record: a}, {Record: b}}); err != nil || !out[1].Saved {
+		t.Fatalf("save: %+v, %v", out, err)
+	}
+	out, err := h.tr.Delete(ctx, h.data, []transport.DeleteItem{
+		{Name: a.WireName(), Expect: transport.Expect{Mode: transport.ExpectSeq, Seq: 99}},
+		{Name: b.WireName()},
+	})
+	if err != nil || len(out) != 2 {
+		t.Fatalf("delete: %+v, %v", out, err)
+	}
+	if out[0].Conflict == nil || !out[0].RelayNow.Equal(at) {
+		t.Errorf("conflict: %+v, want RelayNow %v", out[0], at)
+	}
+	if !out[1].Saved || !out[1].RelayNow.Equal(at) {
+		t.Errorf("deleted: %+v, want RelayNow %v", out[1], at)
+	}
+}

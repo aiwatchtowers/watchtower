@@ -83,7 +83,7 @@ enum ApprovalCardShotFixtures {
                 card(row(tool: "create_target", args: targetArgs), context: "⚙ Release review · run #12")
             }),
             ("approval-save-automation", { AutomationShotFixtures.saveCard() })
-        ] + builtinCards
+        ] + builtinCards + browserCards
         return cards.map { name, make in
             DesignShot(name: name, size: NSSize(width: 560, height: 0)) {
                 AnyView(make().padding(Spacing.large).frame(maxWidth: .infinity, alignment: .topLeading).detailBackground())
@@ -116,6 +116,61 @@ enum ApprovalCardShotFixtures {
         -> AnyView {
         card(row(tool: BuiltinCallProposal.tool, external: true, args: args, status: status, result: result, error: error),
              always: true)
+    }
+
+    // MARK: - Agent browser cards (#3215, webkit-agent-browser mockup states 9 and 10)
+
+    private static func browserArgs(_ hosts: [String], _ reason: String) -> String {
+        let list = hosts.map { "\"\($0)\"" }.joined(separator: ", ")
+        return "{\"hosts\": [\(list)], \"instance_key\": \"chat:7\", \"reason\": \"\(reason)\"}"
+    }
+
+    private static func browserCard(
+        _ tool: String,
+        _ args: String,
+        status: String = "pending",
+        error: String = "",
+        panel: Bool = false
+    ) -> AnyView {
+        let closed = status == "failed" ? "2026-12-18T09:00:00Z" : ""
+        return AnyView(Card(
+            action: row(tool: tool, args: args, status: status, error: error, dismissed: closed), inFlight: false,
+            onApprove: {}, onReject: {}, onRetry: {}, onApproveEdited: { _ in }, onOpenBrowserPanel: panel ? { _ in } : nil
+        ))
+    }
+
+    /// The same card with **Edit sites** open on the whole list asked for.
+    private static func browserEditor(_ args: String) -> AnyView {
+        let action = row(tool: "browser_grant", args: args)
+        let hosts = BrowserCardProposal(action: action)?.hosts ?? []
+        let drafts = ChatUI.AgentActionCard.CardDrafts(
+            key: ChatUI.AgentActionCard.draftKey(action), sites: hosts.joined(separator: ", "))
+        return AnyView(ChatUI.AgentActionCard(
+            action: action, services: Card(action: action, inFlight: false, onApprove: {}, onReject: {}, onRetry: {},
+                                           onApproveEdited: { _ in }).services,
+            fallbackTitle: nil, drafts: drafts
+        )
+        .environment(\.chatUIStyle, DesignKitChatStyle())
+        .environment(\.chatHostText, .mac))
+    }
+
+    private static var browserCards: [(String, () -> AnyView)] {
+        let grant = browserArgs(["app.example.com", "example.net"], "check the invoice export")
+        let signin = browserArgs(["app.example.com"], "the export needs an account")
+        let long = browserArgs(
+            (1...24).map { "team-\($0).reports.example.com" },
+            String(repeating: "Compare **each** report with [the plan](https://example.com) and note what differs. ", count: 12))
+        return [
+            ("approval-browser-grant-pending", { browserCard("browser_grant", grant) }),
+            ("approval-browser-grant-long", { browserCard("browser_grant", long) }),
+            ("approval-browser-grant-editing", { browserEditor(long) }),
+            ("approval-browser-grant-allowed", { browserCard("browser_grant", grant, status: "applied") }),
+            ("approval-browser-grant-timed-out", {
+                browserCard("browser_grant", grant, status: "failed", error: "not answered within 15 minutes; ask again when needed")
+            }),
+            ("approval-browser-signin-pending", { browserCard("browser_signin", signin, panel: true) }),
+            ("approval-browser-signin-no-panel", { browserCard("browser_signin", signin) })
+        ]
     }
 
     private static var builtinCards: [(String, () -> AnyView)] {
@@ -190,7 +245,7 @@ enum ApprovalCardShotFixtures {
         let edited = proposal.inputJSON.replacingOccurrences(of: "ACME", with: "ACME-OPS")
         return AnyView(VStack(alignment: .leading, spacing: Spacing.regular) {
             card(action, editable: true, holds: true)
-            ConnectorCallDetails(proposal: proposal, draft: .constant(edited),
+            ConnectorCallDetails(proposal: proposal, draft: .constant(edited), draftKey: "shot",
                                  approval: proposal.approval(editedInput: edited))
         })
     }
@@ -203,12 +258,13 @@ enum ApprovalCardShotFixtures {
         result: String = "",
         error: String = "",
         turn: String = "t1",
-        id: Int64 = 41
+        id: Int64 = 41,
+        dismissed: String = ""
     ) -> AgentAction {
         AgentAction(row: Row([
             "id": id, "tool": tool, "external": external, "args_json": args, "status": status, "surface": "main",
             "conversation_id": 7, "turn_id": turn, "reason": "From the release thread", "result_json": result,
-            "error": error, "created_at": "2026-11-03T09:00:00Z"
+            "error": error, "created_at": "2026-11-03T09:00:00Z", "dismissed_at": dismissed
         ]))
     }
 
@@ -255,7 +311,7 @@ enum ApprovalCardShotFixtures {
                         """, arguments: [turn])
                 }
             }
-            let vm = ChatViewModel(client: ApprovalShotChatClient(), dbPool: pool)
+            let vm = ChatViewModel(client: ApprovalShotChatClient(), dbPool: pool, provider: .claude)
             chats.append(vm)
             let parts: [ChatPart] = messageTurns.isEmpty ? [] : zip(actions, ids).map { action, id in
                 ChatPart(kind: ChatPartKind.approval, payload: .object([

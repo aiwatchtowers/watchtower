@@ -144,7 +144,7 @@ final class TerminalLaunchFixtureTests: XCTestCase {
             folder: c.folder,
             mode: mode,
             rowID: c.row == 0 ? nil : c.row,
-            codex: c.codex.map { CodexLaunchArgs(binary: $0.binary, pathPrepend: $0.pathPrepend, args: $0.args) },
+            launchArgs: c.codex.map { AgentLaunchArgs(binary: $0.binary, pathPrepend: $0.pathPrepend, args: $0.args) },
             setup: c.setup.isEmpty ? nil : c.setup,
             automationRunID: c.automationRunID == 0 ? nil : c.automationRunID
         )

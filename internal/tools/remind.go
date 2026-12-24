@@ -45,10 +45,11 @@ func NewRemindMe() *Tool {
 		panic("remind_me schema: " + err.Error())
 	}
 	return &Tool{
-		Name:        "remind_me",
-		Description: "Set a reminder that resurfaces in the Inbox at a chosen time, optionally about one Slack message.",
-		InputSchema: schema,
-		Access:      AccessWrite,
+		Name:             "remind_me",
+		Description:      "Set a reminder that resurfaces in the Inbox at a chosen time, optionally about one Slack message.",
+		InputSchema:      schema,
+		Access:           AccessWrite,
+		NeedsWriterLease: true,
 		// The reaction path (REACT-02 binds the reacted message), every chat
 		// (spec 2026-12-03 §1) and automations (spec 2026-10-14 §6.1).
 		Surfaces: append(AllChatSurfaces(), "reaction", AutomationSurface),

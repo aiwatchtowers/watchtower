@@ -32,7 +32,7 @@ struct HandToSessionSheet: View {
                 set: { target = $0 }
             )) {
                 ForEach(choices) { choice in
-                    Text(label(choice))
+                    Text(Self.label(choice))
                         .tag(CodeHandoffTarget.session(choice.id))
                         .selectionDisabled(choice.isWaitingForApproval)
                 }
@@ -63,8 +63,10 @@ struct HandToSessionSheet: View {
         .frame(width: 480)
     }
 
-    private func label(_ choice: CodeHandoffSessionChoice) -> String {
-        let title = choice.session.title + (choice.session.kind == .codex ? " (Codex)" : "")
+    /// A row's label: the title, the agent's name after a session that is
+    /// not the primary agent's (as Codex's before the registry), its state.
+    static func label(_ choice: CodeHandoffSessionChoice) -> String {
+        let title = choice.session.title + (choice.session.kind.agent.flatMap { $0 == .primary ? nil : " (\($0.displayName))" } ?? "")
         guard !choice.isWaitingForApproval else { return title + " — waiting for a permission answer" }
         let caption = SessionStatePresentation.caption(for: choice.state).lowercased()
         return title + " — " + caption

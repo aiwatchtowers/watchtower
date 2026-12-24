@@ -52,21 +52,19 @@ struct WorkbenchHeaderControls: View {
         }
     }
 
-    /// Session / Board / Watchman, then the open file's tab: on = on
+    /// Session / Board, then the open file's tab: on = on
     /// screen (call 7). On a single pane they pick — an unlit tab replaces
     /// the pane, the lit one does nothing (`hideView` / `hideSessionViews`
     /// keep a single pane); in a split they toggle: on shows the view beside
     /// the other pane, off closes its pane. Session stands for every view of
     /// a session (terminal, Workchat, report, Changes, its Watchman view)
-    /// and comes back in the mode it was last shown in. Watchman is the
-    /// project's (#2731) and stays lit under Project setup, its screen;
-    /// clicking it there goes back to the feed. While another page screen
-    /// (Clean Up, Decisions) covers the workspace no tab is on, and clicking
+    /// and comes back in the mode it was last shown in. The project's
+    /// Watchman tab is gone (#3058). While a page screen (Project setup,
+    /// Clean Up, Decisions) covers the workspace no tab is on, and clicking
     /// one closes the screen and shows that view (spec 2026-10-26 §3.1).
     private var tabs: some View {
         let layout = vm.layout(projectID: project.id)
-        let screen = vm.pageScreen(projectID: project.id)
-        let covered = screen != nil
+        let covered = vm.pageCovered(projectID: project.id)
         return HStack(spacing: Spacing.tight) {
             tab("Session", systemImage: WorkspaceView.terminal.icon, isOn: !covered && layout.isShowingSessionView,
                 help: "Show the session — its terminal or Workchat, as last shown; in a split, beside the other pane") { on in
@@ -78,14 +76,6 @@ struct WorkbenchHeaderControls: View {
                 }
             }
             viewTab(.board, isOn: !covered && layout.isShowing(.board))
-            if screen == .projectSetup {
-                tab(WorkspaceView.console.title, systemImage: WorkspaceView.console.icon, isOn: true,
-                    help: WorkspaceView.console.help) { _ in
-                    vm.backToTheFeed(projectID: project.id)
-                }
-            } else {
-                viewTab(.console, isOn: !covered && layout.isShowing(.console))
-            }
             fileTab(isOn: !covered && layout.isShowing(.files))
         }
         .segmentCapsule()
@@ -227,8 +217,8 @@ struct WorkbenchHeaderControls: View {
                 } label: {
                     Label("Set up Codex", systemImage: "plus.circle")
                 }
-                .disabled(installing)
-                .help("Set this folder up for Codex sessions: the skill for Codex and the trust of Watchtower's hooks")
+                .disabled(installing || status?.canSetUpCodex != true)
+                .help(status?.codexSetUpHelp ?? "")
             }
             Button {
                 Task { await vm.resync(projectID: project.id) }
@@ -329,9 +319,11 @@ extension WorkbenchInstallStatus {
     /// What is installed and what is missing, for the install icons' and
     /// Repair install's help. A folder set up before the Workbench rename
     /// gets a line of its own: its old hooks and registration read as on.
-    /// The Codex line shows only once codex is found (D5: without it Codex
-    /// is skipped quietly) or when the CLI could not tell which codex to use
-    /// (a trust error).
+    /// Each other agent's line (its `agents[]` summary and notice; from an
+    /// older CLI, the `codex` object's) shows only once the agent is found
+    /// (D5: without it the agent is skipped quietly) or when the CLI could
+    /// not tell which binary to use (a trust error). A broken part Repair
+    /// cannot run says so.
     var repairHelp: String {
         "Skill \(skill) · hook \(hook ? "on" : "missing") · "
             + "drift hook \(stopHook ? "on" : "missing") · "
@@ -342,8 +334,25 @@ extension WorkbenchInstallStatus {
             + "outside-bench hook \(outsideTouch ? "on" : "missing") · "
             + "Watchman guard \(watchmanGuard ? "on" : "missing") · MCP \(mcp ? "on" : "missing")"
             + (legacy ? "\nSet up under the old Projects name — it no longer runs; Repair install migrates it" : "")
-            + (codex.flatMap { $0.found || $0.trustError != nil ? "\n" + $0.summary : nil } ?? "")
+            + otherAgentLines
             + (groupRulesNote.map { "\n" + $0 } ?? "")
+    }
+
+    private var otherAgentLines: String {
+        guard hasAgentRows else {
+            return codex.flatMap { $0.found || $0.trustError != nil ? "\n" + $0.summary : nil } ?? ""
+        }
+        let unrepairable = Set(unrepairableParts.map(\.id))
+        let lines = agents.enumerated().map { index, part in
+            let cannotRepair = unrepairable.contains(part.id)
+            let name = AgentKind(registryID: part.id).displayName
+            let why = cannotRepair ? "\n\(name) needs a fix Repair install cannot run from here — set it up again from a terminal" : ""
+            // The top part's state is the fields above; only its why line.
+            guard index > 0 else { return why }
+            guard part.found || part.trustError != nil || cannotRepair else { return "" }
+            return (part.summary.isEmpty ? "" : "\n" + part.summary) + (part.notice.map { "\n" + $0 } ?? "") + why
+        }
+        return lines.joined()
     }
 
     /// Board #476: a skill without the group rules gets a group's Work on It
@@ -366,7 +375,6 @@ extension WorkspaceView {
         switch self {
         case .board: "Show the Board (in a split, beside the terminal)"
         case .files: "Show the open files (in a split, beside the terminal)"
-        case .console: "Show the Watchman's feed for this project (in a split, beside the terminal)"
         case .analytics: "Agent time, cost and hints for this workbench"
         case .changes: "Review this session's branch"
         // The other session views are the strip's and the Session tab's, with help of their own.

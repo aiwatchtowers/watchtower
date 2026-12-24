@@ -51,7 +51,7 @@ struct TrayMenuView: View {
                 _ = appState.updateService.presentUpdateWindow?()
             },
             syncNowAction: {
-                Task { await appState.daemonManager.syncNow() }
+                Task { await appState.syncNowFromTray() }
             },
             syncPauseError: appState.syncPauseError,
             pauseAction: {
@@ -118,7 +118,7 @@ struct TrayMenuView: View {
 
     private var plansScreen: PlansScreenPresentation {
         appState.planUsageCenter?.screenPresentation ??
-            PlansScreenPresentation(claude: nil, codex: nil, refreshing: Set(PlanUsageProvider.allCases), now: .now)
+            PlansScreenPresentation(statuses: [:], refreshing: Set(PlanUsageProvider.allCases), now: .now)
     }
 
     private func openPlans() {
@@ -258,7 +258,7 @@ struct TrayMenuContent: View {
                 Button(WatchmanArmingCopy.trayHandAll, action: watchman.handAll).disabled(watchman.busy)
             }
             Divider()
-            // Shows the global ⌃⌥D (`GlobalHotKey`) beside the item (issue #288).
+            // Shows the global ⌃⌥D (`QuickCaptureHotKey`) beside the item (issue #288).
             Button("New Voice Idea", action: quickCaptureAction)
                 .keyboardShortcut("d", modifiers: [.control, .option])
             Divider()

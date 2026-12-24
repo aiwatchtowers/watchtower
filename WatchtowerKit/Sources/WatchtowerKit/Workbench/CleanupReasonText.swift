@@ -32,6 +32,7 @@ public enum CleanupReasonText {
         "session_recent": "the session was active a moment ago",
         "check_failed": "could not be checked",
         "contains_worktree": "holds a worktree",
+        "cleanup_setting": "kept by the workbench's cleanup setting",
         "not_this_session": "not made by this session",
         "existed_before_session": "existed before the session",
         "created_unknown": "could not tell who made it",

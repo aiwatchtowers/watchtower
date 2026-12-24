@@ -3,36 +3,45 @@ import SwiftUI
 import WatchtowerCore
 import WebKit
 
+/// The recipe's editor page and, under it, the dictation mic's strip.
+struct RecipeEditorView: View {
+    let buffer: RecipeBufferModel
+    let readOnly: Bool
+    let slug: String
+    /// False where the recipe is only shown. A form that is read-only while it saves keeps its strip.
+    var canEdit = true
+
+    var body: some View {
+        DictationWebEditor(showsStrip: canEdit) { webView in
+            RecipePageView(buffer: buffer, readOnly: readOnly, slug: slug, webView: webView)
+        }
+    }
+}
+
 /// The whole recipe file (frontmatter, description, script) in the bundled
 /// Monaco page (`CodeEditorWeb/`, the Files pane's page) — R-P3-10. One page,
 /// one model `automation-<id>` named `<slug>.md`, so the file highlights as
 /// Markdown and the script keeps its fence. Editable in the edit form,
 /// read-only in the confirmation sheet (`setReadOnly`). It reads and writes
 /// only `buffer`: no `CodeFilesCenter`, no disk.
-struct RecipeEditorView: NSViewRepresentable {
+struct RecipePageView: NSViewRepresentable {
     let buffer: RecipeBufferModel
     let readOnly: Bool
     /// The recipe's slug; only the model's name (and so its language) uses it.
     let slug: String
+    let webView: DictationWebView
 
     func makeCoordinator() -> Coordinator {
         Coordinator(buffer: buffer, readOnly: readOnly, path: "\(slug).md")
     }
 
-    func makeNSView(context: Context) -> WKWebView {
-        let config = WKWebViewConfiguration()
-        config.setURLSchemeHandler(CodeEditorSchemeHandler.shared, forURLScheme: CodeEditorSchemeHandler.scheme)
-        config.userContentController.add(WeakMessageHandler(context.coordinator), name: "wt")
-        let webView = WKWebView(frame: .zero, configuration: config)
-        // No white flash before Monaco paints its (dark) background.
-        webView.setValue(false, forKey: "drawsBackground")
-        webView.navigationDelegate = context.coordinator
-        context.coordinator.webView = webView
+    func makeNSView(context: Context) -> DictationWebView {
+        context.coordinator.attach(webView)
         webView.load(URLRequest(url: CodeEditorSchemeHandler.pageURL))
         return webView
     }
 
-    func updateNSView(_ webView: WKWebView, context: Context) {
+    func updateNSView(_ webView: DictationWebView, context: Context) {
         // Read here so a `reset` re-runs this (observation), even before the
         // page is ready.
         _ = buffer.revision
@@ -44,7 +53,7 @@ struct RecipeEditorView: NSViewRepresentable {
 
     /// The editor goes away: an edit the page has not sent yet (typed in the
     /// last 300 ms) reaches the buffer before the page is released.
-    static func dismantleNSView(_ webView: WKWebView, coordinator: Coordinator) {
+    static func dismantleNSView(_ webView: DictationWebView, coordinator: Coordinator) {
         coordinator.dismantle(webView)
     }
 
@@ -52,7 +61,7 @@ struct RecipeEditorView: NSViewRepresentable {
     final class Coordinator: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
         private(set) var buffer: RecipeBufferModel
         private(set) var path: String
-        weak var webView: WKWebView?
+        private(set) weak var webView: DictationWebView?
         private var readOnly: Bool
         private var state = RecipeEditorPageState()
         /// The buffer being let go after a rebind, while its model's unsent
@@ -68,6 +77,14 @@ struct RecipeEditorView: NSViewRepresentable {
             self.path = path
             super.init()
             registerFlush(on: buffer)
+        }
+
+        func attach(_ webView: DictationWebView) {
+            webView.navigationDelegate = self
+            webView.messageTarget = self
+            webView.textLength = { [weak self] in self?.buffer.text.utf16.count ?? 0 }
+            webView.bufferID = RecipeEditorPageState.modelID(buffer)
+            self.webView = webView
         }
 
         /// A save awaits this buffer's `flush()`: it pulls the page's
@@ -88,6 +105,7 @@ struct RecipeEditorView: NSViewRepresentable {
             for edit in edits where edit.id == modelID {
                 buffer.pageSent(text: edit.text, base: edit.base)
             }
+            if !edits.isEmpty { webView.textChanged() }
         }
 
         func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
@@ -105,6 +123,9 @@ struct RecipeEditorView: NSViewRepresentable {
                     return
                 }
                 target.pageSent(text: text, base: base)
+                if target === buffer { webView?.textChanged() }
+            case "editable":
+                webView?.hasEditableFocus = body["on"] as? Bool ?? false
             case "error":
                 buffer.pageError = (body["message"] as? String) ?? "The editor reported an error."
             default:
@@ -138,6 +159,7 @@ struct RecipeEditorView: NSViewRepresentable {
             let editable = retiring?.editable ?? !readOnly
             buffer = newBuffer
             path = newPath
+            webView?.bufferID = RecipeEditorPageState.modelID(newBuffer)
             registerFlush(on: newBuffer)
             generation += 1
             guard state.ready, let webView else {
@@ -177,19 +199,19 @@ struct RecipeEditorView: NSViewRepresentable {
             }
         }
 
-        func dismantle(_ webView: WKWebView) {
+        func dismantle(_ webView: DictationWebView) {
+            webView.hasEditableFocus = false
+            guard state.ready, !readOnly, retiring == nil else { return }
             let buffer = buffer
-            let takeEdits = state.ready && !readOnly && retiring == nil
             let modelID = RecipeEditorPageState.modelID(buffer)
             Task { @MainActor in
                 // `webView` and `buffer` are held by this task, not by the
                 // coordinator SwiftUI is releasing.
-                if takeEdits, let edits = await MonacoEditorView.Coordinator.takePending(from: webView) {
+                if let edits = await MonacoEditorView.Coordinator.takePending(from: webView) {
                     for edit in edits where edit.id == modelID {
                         buffer.pageSent(text: edit.text, base: edit.base)
                     }
                 }
-                webView.configuration.userContentController.removeScriptMessageHandler(forName: "wt")
             }
         }
 
@@ -212,6 +234,11 @@ struct RecipeEditorView: NSViewRepresentable {
             decisionHandler(allowed ? .allow : .cancel)
         }
 
+        /// A new page: what the old one said about its focus is over.
+        func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
+            self.webView?.hasEditableFocus = false
+        }
+
         func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: any Error) {
             buffer.pageError = "The editor could not load: \(error.localizedDescription)"
         }
@@ -223,6 +250,7 @@ struct RecipeEditorView: NSViewRepresentable {
         /// The page's process died: edits it had not sent are gone; reload.
         func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
             buffer.pageError = "The editor stopped and was restarted. Edits typed in the last moment may be lost."
+            self.webView?.hasEditableFocus = false
             state.pageLost()
             retiring = nil
             generation += 1
@@ -251,7 +279,8 @@ struct RecipeEditorView: NSViewRepresentable {
             contentHash: "preview"
         ),
         readOnly: true,
-        slug: "digest"
+        slug: "digest",
+        canEdit: false
     )
     .frame(width: 560, height: 320)
 }

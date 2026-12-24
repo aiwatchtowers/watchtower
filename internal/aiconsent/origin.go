@@ -3,6 +3,7 @@ package aiconsent
 import (
 	"context"
 	"errors"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -191,6 +192,36 @@ func ChildEnv(ctx context.Context) []string {
 		env = append(env, EnvAdmitted+"="+m.unit)
 	}
 	return env
+}
+
+// TerminalSessionEnv is the variable a Watchtower workbench terminal hands
+// its agent; it equals tools.TerminalSessionEnv (pinned there).
+const TerminalSessionEnv = "WATCHTOWER_TERMINAL_SESSION_ID"
+
+// AgentEnvMarkers are the variables an AI coding agent's shell carries:
+// Claude Code sets CLAUDECODE=1; Codex sets CODEX_THREAD_ID on every command
+// it runs and CODEX_SANDBOX when it runs one sandboxed; Copilot CLI sets
+// COPILOT_CLI=1 in every process it starts; a workbench terminal hands its
+// agent TerminalSessionEnv; a child an automation run starts
+// carries RunMarkerEnv. The CLI refuses an owner's decision while any is set
+// (cmd's refuseUnderAgent, AGENT-07), so a spawn serving the owner drops
+// them (WithoutAgentMarkers). The Desktop keeps the same list
+// (Constants.agentEnvMarkers).
+var AgentEnvMarkers = []string{"CLAUDECODE", "CODEX_THREAD_ID", "CODEX_SANDBOX", "COPILOT_CLI", TerminalSessionEnv, RunMarkerEnv}
+
+// WithoutAgentMarkers returns env without AgentEnvMarkers, for a spawn that
+// serves the owner's own turn even when the host was started from an agent's
+// shell.
+func WithoutAgentMarkers(env []string) []string {
+	out := make([]string, 0, len(env))
+	for _, kv := range env {
+		name, _, _ := strings.Cut(kv, "=")
+		if slices.Contains(AgentEnvMarkers, name) {
+			continue
+		}
+		out = append(out, kv)
+	}
+	return out
 }
 
 // OwnerEnv returns env without EnvOrigin and EnvAdmitted, for a spawn that

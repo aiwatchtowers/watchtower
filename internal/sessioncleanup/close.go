@@ -42,6 +42,7 @@ var closeGroups = map[string]CloseGroup{
 	ReasonLocked:               GroupKeptOnPurpose,
 	ReasonContainsWorktree:     GroupKeptOnPurpose,
 	ReasonDefaultBranchUnknown: GroupKeptOnPurpose,
+	ReasonCleanupSetting:       GroupKeptOnPurpose,
 
 	ReasonNotThisSession:       GroupNotOurs,
 	ReasonExistedBeforeSession: GroupNotOurs,

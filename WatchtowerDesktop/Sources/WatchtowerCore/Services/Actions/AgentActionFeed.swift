@@ -20,7 +20,11 @@ import os
 @MainActor
 @Observable
 package final class AgentActionFeed {
-    package private(set) var rows: [AgentAction] = []
+    package private(set) var rows: [AgentAction] = [] {
+        didSet { if rows != oldValue { onRowsChanged?() } }
+    }
+    /// The rows changed, whatever view draws them.
+    @ObservationIgnored package var onRowsChanged: (() -> Void)?
     package private(set) var inFlight: Set<Int64> = []
     /// The observation delivered its first rows since `start` (a test seam).
     package private(set) var hasObserved = false
@@ -81,7 +85,7 @@ package final class AgentActionFeed {
     /// it): a session-applied call (a built-in or connector call) never carries one, and a row whose args text does
     /// not name the key cannot — neither is decoded (a built-in call's args can be megabytes of file content).
     package nonisolated static func mayPinWorkbench(_ row: AgentAction) -> Bool {
-        row.tool != BuiltinCallProposal.tool && row.tool != ConnectorCallProposal.tool
+        row.tool != BuiltinCallProposal.tool && !ConnectorCallProposal.isConnectorCall(row)
             && row.argsJSON.contains("\"workbench_id\"")
     }
 
@@ -207,9 +211,12 @@ package final class AgentActionFeed {
     /// Proposals whose turn has no message to hang a card under — a stream that
     /// failed before any assistant text persisted leaves exactly this. Terminal
     /// rows are dropped: they need no decision, so surfacing them would only be
-    /// noise. Static and pure so the two chat lists share one rule.
+    /// noise. So is a browser card its own call closed (`failed` and
+    /// dismissed). Static and pure so the two chat lists share one rule.
     package static func unattached(rows: [AgentAction], messageTurnIDs: Set<String>) -> [AgentAction] {
-        rows.filter { !messageTurnIDs.contains($0.turnID) && !$0.isTerminal }
+        rows.filter {
+            !messageTurnIDs.contains($0.turnID) && !$0.isTerminal && !($0.isBrowserCard && !$0.dismissedAt.isEmpty)
+        }
     }
 
     /// `shownArgs` is the row's `args_json` exactly as the card rendered it:
@@ -325,8 +332,10 @@ package final class AgentActionFeed {
     @ObservationIgnored package var towerDecide: (@MainActor (TowerDecision, Int64) async -> String?)?
 
     /// The tower's twin of `run`: the row busy meanwhile, its own error kept
-    /// on its card, then a read.
+    /// on its card, then a read. A second press while the first is on its way
+    /// sends nothing.
     private func decide(_ verb: String, _ id: Int64, _ send: () async -> String?) async {
+        guard !inFlight.contains(id) else { return }
         rowErrors[id] = nil
         lastError = nil
         inFlight.insert(id)
@@ -340,9 +349,14 @@ package final class AgentActionFeed {
     /// own card, which offers Approve only while its chat session holds it
     /// and the call is readable. A Slack send is left to its own
     /// **Approve & send** too: the owner's text edits and workspace pick live
-    /// on its card, and a bulk approve of the stored args would drop them.
+    /// on its card, and a bulk approve of the stored args would drop them. So is a
+    /// browser card, which needs the owner's option, and a tool approved word for word (`wholeTextTools`), whose card
+    /// may offer no Approve. `ApproveAllRow.turn` counts the same rows.
     package func bulkApprovable(forTurn turnID: String) -> [AgentAction] {
-        cards(forTurn: turnID).filter { $0.isPending && !$0.isSessionApplied && $0.tool != SlackSendProposal.tool }
+        cards(forTurn: turnID).filter {
+            $0.isPending && !$0.isSessionApplied && $0.tool != SlackSendProposal.tool && !$0.isBrowserCard
+                && !ChatAgentAction.wholeTextTools.contains($0.tool)
+        }
     }
 
     /// One owner gesture over several rows: each row keeps its own error, so a
@@ -407,6 +421,7 @@ package final class AgentActionFeed {
     /// `lastError` is reset too — the `refresh()` below re-reports a read that
     /// still fails.
     private func run(_ verb: String, id: Int64, extra: [String] = [], errorVerb: String? = nil) async {
+        guard !inFlight.contains(id) else { return }
         let failedVerb = errorVerb ?? verb
         rowErrors[id] = nil
         lastError = nil

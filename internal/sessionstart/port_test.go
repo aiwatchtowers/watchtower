@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"log"
 	"os"
 	"path/filepath"
 	"slices"
@@ -533,4 +534,18 @@ func TestPortDeliverMarksErrorsBeforeTheHost(t *testing.T) {
 	_, err = p.Deliver(context.Background(), handlers.DeliverRequest{SessionID: sid, Run: info.Launch, Text: "x"})
 	require.Error(t, err)
 	assert.ErrorIs(t, err, askanswer.ErrDeliverNotSent)
+}
+
+// A conversation read that fails is logged before the line falls back to
+// the paste: native delivery never goes off with nothing to say why.
+func TestPortConversationReadFailureIsLogged(t *testing.T) {
+	d := db.OpenTestDB(t)
+	require.NoError(t, d.Close())
+	var buf bytes.Buffer
+	prev, flags := log.Writer(), log.Flags()
+	log.SetOutput(&buf)
+	t.Cleanup(func() { log.SetOutput(prev); log.SetFlags(flags) })
+	p := NewPort(Deps{DB: d}, nil)
+	assert.Empty(t, p.conversation(7))
+	assert.Contains(t, buf.String(), "session 7: conversation read failed")
 }

@@ -74,6 +74,13 @@ type workbenchResyncJSON struct {
 	LegacyHooksReplaced   bool   `json:"legacy_hooks_replaced"`
 	LegacyPermissionRules int    `json:"legacy_permission_rules"`
 
+	// The agent browser's first engine (up to v0.34) registered an MCP entry.
+	// OldBrowserRemoved: it went out of one folder at least; OldBrowserError:
+	// the folders it could not be taken out of. Neither makes the resync a
+	// failed one: the entry can only fail to start. Additive.
+	OldBrowserRemoved bool   `json:"old_browser_removed"`
+	OldBrowserError   string `json:"old_browser_error"`
+
 	// The search index of the folder's text files (PROJ-08: searchable from
 	// this workbench's sessions only). IndexSkipped: knowledge search is off.
 	IndexOK      bool   `json:"index_ok"`
@@ -187,6 +194,7 @@ func resyncWorkbench(ctx context.Context, database *db.DB, p *db.Workbench, know
 	if err := resyncOtherFolders(ctx, database, p, &res); err != nil {
 		errs = append(errs, err)
 	}
+	resyncOldBrowserEntries(ctx, database, p, &res)
 
 	// The folder's files are searchable at once rather than after the daemon's
 	// next knowledge cycle, which skips a privacy-protected folder entirely.
@@ -372,6 +380,12 @@ func printResyncReport(w io.Writer, p *db.Workbench, res workbenchResyncJSON) {
 	if res.FoldersError != "" {
 		fmt.Fprintf(w, "Other folders: FAILED — %s\n", res.FoldersError)
 	}
+	if res.OldBrowserRemoved {
+		fmt.Fprintln(w, "Old agent browser: its MCP server entry was removed")
+	}
+	if res.OldBrowserError != "" {
+		fmt.Fprintf(w, "Old agent browser: not removed — %s\n", res.OldBrowserError)
+	}
 	if res.Codex != nil {
 		fmt.Fprintln(w, "Codex integration:")
 		printCodexInstallBody(w, res.codex, res.codexErr)
@@ -388,4 +402,33 @@ func printResyncReport(w io.Writer, p *db.Workbench, res workbenchResyncJSON) {
 			fmt.Fprintf(w, "  incomplete — %s\n", res.SuggestionsError)
 		}
 	}
+}
+
+// resyncOldBrowserEntries takes the old `watchtower-browser` MCP entry out
+// of every live folder of the workbench, once per folder (the home folder
+// and each other one; removeOldBrowserEntry). A failure is named in the
+// result, never a failed resync: the entry can only fail to start, and the
+// install steps are already done.
+func resyncOldBrowserEntries(ctx context.Context, database *db.DB, p *db.Workbench, res *workbenchResyncJSON) {
+	var failed []string
+	paths := []string{p.FolderPath}
+	folders, err := database.WorkbenchFolders(ctx, p.ID, false)
+	if err != nil {
+		failed = append(failed, fmt.Sprintf("listing the workbench's folders: %v", err))
+	}
+	for _, f := range folders {
+		if !strings.EqualFold(f.FolderPath, p.FolderPath) {
+			paths = append(paths, f.FolderPath)
+		}
+	}
+	for _, path := range paths {
+		in := *p
+		in.FolderPath = path
+		removed, err := removeOldBrowserEntry(ctx, &in)
+		res.OldBrowserRemoved = res.OldBrowserRemoved || removed
+		if err != nil {
+			failed = append(failed, fmt.Sprintf("%s: %v", path, err))
+		}
+	}
+	res.OldBrowserError = strings.Join(failed, "; ")
 }

@@ -53,8 +53,8 @@ final class OwnerAsksViewModel {
         /// Not written: the ask was no longer open (withdrawn, superseded).
         case withdrawn
 
-        /// The text for a Claude Code session (`text(agent:)`).
-        var text: String { text(agent: .claude) }
+        /// The text for a session of the primary agent (`text(agent:)`).
+        var text: String { text(agent: .primary) }
 
         /// The text, naming the agent the line went to (nil: not known).
         func text(agent: AgentKind?) -> String {
@@ -65,19 +65,21 @@ final class OwnerAsksViewModel {
             case .delivered(.held): OwnerAsksViewModel.answerHeldNote(for: agent)
             case .delivered(.queued): OwnerAsksViewModel.answerQueuedNote
             case .delivered(.noSession): OwnerAsksViewModel.noSessionNote
+            case .delivered(.unknown): OwnerAsksViewModel.answerUnknownNote
             case .withdrawn: OwnerAsksViewModel.withdrawnNote
             }
         }
     }
 
-    /// The agent's name in the notes that name it (board #399): Codex by its
-    /// display name; Claude Code — or an agent not known — as "Claude", the
-    /// notes' wording before Codex.
+    /// The agent's name in the notes that name it (board #399): its row's
+    /// short tag ("Claude" for Claude Code, the notes' wording before
+    /// Codex). No agent named (nil) reads as the primary agent's, as before;
+    /// an id no session row has is "unknown agent <id>", never another's.
     nonisolated static func agentNoteName(_ agent: AgentKind?) -> String {
-        switch agent {
-        case .codex?: AgentKind.codex.displayName
-        case .claude?, nil: "Claude"
+        guard let agent else {
+            return AgentKind.primary.row.map { $0.tag.isEmpty ? $0.displayName : $0.tag } ?? "the agent"
         }
+        return agent.row.map { $0.tag.isEmpty ? $0.displayName : $0.tag } ?? AgentKind.unknownLabel(agent.rawValue)
     }
 
     /// The session pane's paste and clipboard hints of a comment's Send or a
@@ -85,27 +87,30 @@ final class OwnerAsksViewModel {
     nonisolated static func sentNote(into agent: AgentKind?) -> String {
         "Pasted into \(agentNoteName(agent)) — press Return to send"
     }
-    nonisolated static let sentNote = sentNote(into: .claude)
+    nonisolated static let sentNote = sentNote(into: .primary)
     /// The paste hint when the line shares the prompt with other text not
     /// sent — an answer left typed, a draft (`TerminalCenter.sharedPrompts`).
     nonisolated static func sentBesideTextNote(into agent: AgentKind?) -> String {
         "Pasted into \(agentNoteName(agent)) next to text not sent yet — press Return to send them together"
     }
-    nonisolated static let sentBesideTextNote = sentBesideTextNote(into: .claude)
+    nonisolated static let sentBesideTextNote = sentBesideTextNote(into: .primary)
     nonisolated static let copiedNote = "Prompt copied — press ⌘V in the terminal"
     nonisolated static func answerSentNote(to agent: AgentKind?) -> String {
         "Answer sent to \(agentNoteName(agent))"
     }
-    nonisolated static let answerSentNote = answerSentNote(to: .claude)
+    nonisolated static let answerSentNote = answerSentNote(to: .primary)
     /// An answer's line not sent yet (boards #364, #379): the drawer's
     /// notice and the session pane's hint (`TerminalCenter.answerHints`).
     nonisolated static func answerHeldNote(for agent: AgentKind?) -> String {
         "Answer saved — it goes to \(agentNoteName(agent)) once the permission prompt is resolved"
     }
-    nonisolated static let answerHeldNote = answerHeldNote(for: .claude)
+    nonisolated static let answerHeldNote = answerHeldNote(for: .primary)
     nonisolated static let answerStillHeldNote =
         "Still waiting for the permission prompt — Dismiss to send the answer through the session's brief instead"
     nonisolated static let answerQueuedNote = "Answer saved — sending after the previous answer"
+    /// The session's channel did not confirm the line (`.unknown`, P25):
+    /// it is not sent again; the answer is in the session's next brief.
+    nonisolated static let answerUnknownNote = "May not have reached the session. The answer is saved."
     nonisolated static let answerTypedNote = "Answer typed into the terminal — press Return to send"
     /// `answerTypedNote` when the prompt holds other text not sent too, such
     /// as a hand-off that crossed the answer (`TerminalCenter.sharedPrompts`).
@@ -147,8 +152,10 @@ final class OwnerAsksViewModel {
     /// The session each of those answers went to: a stall restart may have
     /// moved the ask after its card was read.
     private(set) var answeredSessions: [Int64: Int64] = [:]
-    /// The asks answered (or found withdrawn) from a Quick ask's row, as
-    /// they were, until their notice is dismissed (`quickNotices`).
+    /// The asks answered (or found withdrawn) from a Quick ask's row, and
+    /// any answer whose line may not have reached the session (`.unknown`:
+    /// the drawer closed, and no pane bar asks for a Return), as they were,
+    /// until their notice is dismissed (`quickNotices`).
     private(set) var quickAnswered: [Int64: OwnerAsk] = [:]
     /// Why the last read of a workbench's asks failed; the next read clears it.
     private(set) var loadErrors: [Int64: String] = [:]
@@ -1137,10 +1144,11 @@ final class OwnerAsksViewModel {
         // session it names (Go files it with none).
         if let sessionID = sessionAtWrite, ask.automationRunID == nil {
             delivery = await lineDelivery.deliverLine(line, key: .ask(askID), sessionID: sessionID) { [weak self] event in
-                self?.heldAnswerTried(event, askID: askID, sessionID: sessionID)
+                self?.heldAnswerTried(event, ask: ask, sessionID: sessionID)
             }
         }
         answerNotices[askID] = .delivered(delivery)
+        if delivery == .unknown { quickAnswered[askID] = ask }
         answeredSessions[askID] = sessionAtWrite
         if delivery != .noSession, let sessionID = sessionAtWrite {
             showHint(delivery, sessionID: sessionID)
@@ -1394,7 +1402,8 @@ final class OwnerAsksViewModel {
         return false
     }
 
-    /// What became of the workbench's Quick answers, oldest ask first, for
+    /// What became of the workbench's Quick answers (and of any answer that
+    /// may not have reached its session), oldest ask first, for
     /// the banner and the stack (the drawer shows its own): every notice
     /// but "sent" — a line held, queued, typed or copied, an answer left
     /// for the brief, an ask withdrawn under the tap. Until dismissed.
@@ -1419,7 +1428,8 @@ final class OwnerAsksViewModel {
 
     /// A held answer's line was tried again: its notice and the session's
     /// hint follow.
-    private func heldAnswerTried(_ event: SessionLineDelivery.HeldEvent, askID: Int64, sessionID: Int64) {
+    private func heldAnswerTried(_ event: SessionLineDelivery.HeldEvent, ask: OwnerAsk, sessionID: Int64) {
+        let askID = ask.id
         switch event {
         case .awaitingApproval:
             // Queued behind a line that went meanwhile, and now a
@@ -1432,8 +1442,10 @@ final class OwnerAsksViewModel {
             // Dismissing the held notice forgot where the answer went.
             answeredSessions[askID] = sessionID
             answerNotices[askID] = .delivered(delivery)
-            // Sent: its Quick notice, if any, has nothing left to say.
+            // Sent: its Quick notice, if any, has nothing left to say. Not
+            // confirmed: the notice says so wherever the answer was given.
             if delivery == .submitted { quickAnswered[askID] = nil }
+            if delivery == .unknown { quickAnswered[askID] = ask }
             showHint(delivery, sessionID: sessionID)
         }
     }
@@ -1456,7 +1468,8 @@ final class OwnerAsksViewModel {
         case .copied: .copied
         case .held: .held
         case .queued: .queued
-        case .submitted, .noSession: nil
+        // An unknown line asks for no Return: it may have arrived (P25).
+        case .submitted, .noSession, .unknown: nil
         }
         guard let hint, let center = terminalCenter else { return }
         center.showAnswerHint(hint, sessionID: sessionID)

@@ -613,3 +613,122 @@ func TestSessionHomeCWD(t *testing.T) {
 	require.NoError(t, err)
 	assert.Empty(t, cwd)
 }
+
+// #3171: an api_call's thinking_kept and inserts round-trip; a later
+// streaming copy without inserts keeps the stored ones, and thinking_kept
+// never falls back to 0.
+func TestApplyAgentLogBatch_InsertsAndThinkingKept(t *testing.T) {
+	d := openTestDB(t)
+	pid := testWorkbenchID
+	first := apiCall("s1", "m1:r1", 5)
+	first.ThinkingKept, first.Inserts = true, EncodeInserts(map[string]int64{"notifications": 1400, "agents": 7600, "hooks": 0})
+	later := apiCall("s1", "m1:r1", 40) // a streaming copy: no inserts, no request record seen
+	b := AgentLogBatch{File: AgentLogFile{Path: "/x/a.jsonl", Agent: "claude", ReadOffset: 100}, ExpectOffset: -1,
+		Sessions: []AgentLogSession{agentSession("s1", "2026-10-01T10:00:00Z", pid)},
+		Events:   []AgentLogEvent{first, later}}
+	ok, err := d.ApplyAgentLogBatch(b)
+	require.NoError(t, err)
+	require.True(t, ok)
+	evs, err := d.AgentReportEvents([]string{"s1"})
+	require.NoError(t, err)
+	require.Len(t, evs, 1)
+	assert.True(t, evs[0].ThinkingKept)
+	assert.Equal(t, map[string]int64{"notifications": 1400, "agents": 7600}, evs[0].Inserts)
+	assert.Equal(t, int64(40), evs[0].OutputTokens)
+}
+
+func TestEncodeDecodeInserts(t *testing.T) {
+	assert.Empty(t, EncodeInserts(nil))
+	assert.Empty(t, EncodeInserts(map[string]int64{"a": 0, "b": -1}))
+	assert.JSONEq(t, `{"a":1,"b":2}`, EncodeInserts(map[string]int64{"b": 2, "a": 1}))
+	assert.Nil(t, DecodeInserts(""))
+	assert.Nil(t, DecodeInserts("not json"))
+	assert.Nil(t, DecodeInserts(`{"a":0}`))
+	assert.Equal(t, map[string]int64{"a": 3}, DecodeInserts(`{"a":3,"b":-2}`))
+}
+
+func TestApplyAgentLogBatch_ForkReplayKeepsInserts(t *testing.T) {
+	d := openTestDB(t)
+	pid := testWorkbenchID
+	orig := apiCall("s1", "m1:r1", 5)
+	orig.Inserts = EncodeInserts(map[string]int64{"notifications": 1400})
+	ok, err := d.ApplyAgentLogBatch(AgentLogBatch{File: AgentLogFile{Path: "/x/a.jsonl", Agent: "claude", ReadOffset: 100}, ExpectOffset: -1,
+		Sessions: []AgentLogSession{agentSession("s1", "2026-10-01T10:00:00Z", pid)}, Events: []AgentLogEvent{orig}})
+	require.NoError(t, err)
+	require.True(t, ok)
+	fork := apiCall("s2", "m1:r1", 5) // a fork replays the call under a later session
+	fork.Inserts = EncodeInserts(map[string]int64{"hooks": 90})
+	ok, err = d.ApplyAgentLogBatch(AgentLogBatch{File: AgentLogFile{Path: "/x/b.jsonl", Agent: "claude", ReadOffset: 100}, ExpectOffset: -1,
+		Sessions: []AgentLogSession{agentSession("s2", "2026-10-02T10:00:00Z", pid)}, Events: []AgentLogEvent{fork}})
+	require.NoError(t, err)
+	require.True(t, ok)
+	evs, err := d.AgentReportEvents([]string{"s1"})
+	require.NoError(t, err)
+	require.Len(t, evs, 1)
+	assert.Equal(t, map[string]int64{"notifications": 1400}, evs[0].Inserts, "the owning session's inserts stay")
+
+	again := apiCall("s1", "m1:r1", 5) // the owner's own reread (a later parser) still updates them
+	again.Inserts = EncodeInserts(map[string]int64{"notifications": 1500})
+	ok, err = d.ApplyAgentLogBatch(AgentLogBatch{File: AgentLogFile{Path: "/x/a.jsonl", Agent: "claude", ReadOffset: 200}, ExpectOffset: 100,
+		Sessions: []AgentLogSession{agentSession("s1", "2026-10-01T10:00:00Z", pid)}, Events: []AgentLogEvent{again}})
+	require.NoError(t, err)
+	require.True(t, ok)
+	evs, err = d.AgentReportEvents([]string{"s1"})
+	require.NoError(t, err)
+	assert.Equal(t, map[string]int64{"notifications": 1500}, evs[0].Inserts)
+}
+
+func TestApplyAgentLogBatch_InsertsFollowTheOwner(t *testing.T) {
+	d := openTestDB(t)
+	apply := func(key, sid, started string, inserts map[string]int64) {
+		t.Helper()
+		e := apiCall(sid, key, 5)
+		e.Inserts = EncodeInserts(inserts)
+		ok, err := d.ApplyAgentLogBatch(AgentLogBatch{File: AgentLogFile{Path: "/x/" + sid + key + ".jsonl", Agent: "claude", ReadOffset: 100}, ExpectOffset: -1,
+			Sessions: []AgentLogSession{agentSession(sid, started, testWorkbenchID)}, Events: []AgentLogEvent{e}})
+		require.NoError(t, err)
+		require.True(t, ok)
+	}
+	stored := func(sid string) map[string]int64 {
+		t.Helper()
+		evs, err := d.AgentReportEvents([]string{sid})
+		require.NoError(t, err)
+		require.Len(t, evs, 1)
+		return evs[0].Inserts
+	}
+	apply("m1:r1", "s1", "2026-10-01T10:00:00Z", nil) // the owner's call had no inserts
+	apply("m1:r1", "s2", "2026-10-02T10:00:00Z", map[string]int64{"hooks": 90})
+	assert.Empty(t, stored("s1"), "a later fork never fills the owner's empty gap")
+
+	apply("m2:r2", "s4", "2026-10-04T10:00:00Z", map[string]int64{"hooks": 70}) // the fork is read first
+	apply("m2:r2", "s3", "2026-10-03T10:00:00Z", nil)                           // then the earlier session takes the row
+	assert.Empty(t, stored("s3"), "the new owner's value replaces the fork's, empty included")
+}
+
+func TestApplyAgentLogBatch_CarryCommitsWithOffset(t *testing.T) {
+	d := openTestDB(t)
+	f := AgentLogFile{Path: "/x/a.jsonl", Agent: "claude", ReadOffset: 100, Carry: `{"s1":{"keep":true}}`}
+	ok, err := d.ApplyAgentLogBatch(AgentLogBatch{File: f, ExpectOffset: -1})
+	require.NoError(t, err)
+	require.True(t, ok)
+	got, err := d.GetAgentLogFile(f.Path)
+	require.NoError(t, err)
+	assert.Equal(t, f.Carry, got.Carry)
+
+	f.ReadOffset, f.Carry = 200, ""
+	ok, err = d.ApplyAgentLogBatch(AgentLogBatch{File: f, ExpectOffset: 100})
+	require.NoError(t, err)
+	require.True(t, ok)
+	got, err = d.GetAgentLogFile(f.Path)
+	require.NoError(t, err)
+	assert.Empty(t, got.Carry, "a read that ends with nothing pending clears the carry")
+
+	f.ReadOffset, f.Carry = 300, `{"s1":{"keep":true}}`
+	ok, err = d.ApplyAgentLogBatch(AgentLogBatch{File: f, ExpectOffset: 100}) // lost the compare-and-set
+	require.NoError(t, err)
+	require.False(t, ok)
+	got, err = d.GetAgentLogFile(f.Path)
+	require.NoError(t, err)
+	assert.Equal(t, int64(200), got.ReadOffset)
+	assert.Empty(t, got.Carry, "a lost compare-and-set writes no carry")
+}

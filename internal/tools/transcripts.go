@@ -9,11 +9,11 @@ import (
 )
 
 type listTranscriptsArgs struct {
-	Query   string `json:"query,omitempty" jsonschema:"full-text search over transcript content; when set, returns ranked matches with a snippet instead of a plain listing (cannot be combined with event_id/from/to)"`
+	Query   string `json:"query,omitempty" jsonschema:"full-text search: ranked matches with a snippet instead of a listing; not with event_id/from/to"`
 	EventID string `json:"event_id,omitempty" jsonschema:"filter to one calendar event id"`
 	From    string `json:"from,omitempty" jsonschema:"only transcripts recorded on/after this date (YYYY-MM-DD)"`
 	To      string `json:"to,omitempty" jsonschema:"only transcripts recorded on/before this date (YYYY-MM-DD)"`
-	Limit   int    `json:"limit,omitempty" jsonschema:"max results, 0 = default (50), capped at 200"`
+	Limit   int    `json:"limit,omitempty" jsonschema:"0 = default (50), at most 200"`
 }
 
 type getTranscriptArgs struct {
@@ -60,9 +60,8 @@ type transcriptDetail struct {
 func NewListTranscripts() *Tool {
 	return &Tool{
 		Name: "list_transcripts",
-		Description: "List locally-recorded meeting transcripts (title, linked calendar event, " +
-			"recap summary). Use to find what was discussed/decided in a meeting; fetch full " +
-			"text with get_transcript.",
+		Description: "List recorded meeting transcripts (title, linked calendar event, recap summary) to find what a meeting " +
+			"discussed or decided; get_transcript has the full text.",
 		InputSchema: mustSchema[listTranscriptsArgs]("list_transcripts"),
 		Access:      AccessRead,
 		CompanyData: true,

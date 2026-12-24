@@ -52,7 +52,7 @@ func askStatus(t *testing.T, d *DB, id int64) (status, reason string) {
 
 func newTestSession(t *testing.T, d *DB, workbenchID int64) int64 {
 	t.Helper()
-	// Migration tests call this below 00232, where the id column still had
+	// Migration tests call this below 00255, where the id column still had
 	// its old name.
 	idCol := "agent_session_id"
 	if ok, err := d.HasColumns("terminal_sessions", idCol); err == nil && !ok {

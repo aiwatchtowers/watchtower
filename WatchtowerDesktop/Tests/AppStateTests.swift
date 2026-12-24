@@ -404,7 +404,9 @@ final class AppStateTests: XCTestCase {
     }
 
     private func screen(_ appState: AppState) -> NavigationRoot.Screen {
-        NavigationRoot.screen(isLoading: false, ambiguousWorkspaces: [], needsOnboarding: appState.needsOnboarding)
+        NavigationRoot.screen(
+            isLoading: false, ambiguousWorkspaces: [], databaseKeyFailure: nil, needsOnboarding: appState.needsOnboarding
+        )
     }
 
     /// GUARD: no UserDefaults at all (a new Mac, a wiped defaults domain) on
@@ -1492,6 +1494,36 @@ final class AppStateTests: XCTestCase {
         await appState.refreshConnectedSources()
         await appState.featureSuggestionCheck?.value
         return appState
+    }
+
+    /// The offer waits while the welcome tour covers the main window and
+    /// comes up once it closes.
+    func testFeatureSuggestionWaitsWhileTourShown() async throws {
+        let appState = AppState.isolated(featuresRunner: LiveFeaturesRunner(disabled: ["stream-digests", "next-step"]))
+        appState.databaseManager = dbManager
+        await appState.refreshConnectedSources()
+        appState.openWelcomeTour()
+        try await dbManager.dbPool.write { db in _ = try TestDatabase.insertJiraAccount(db) }
+        await appState.refreshConnectedSources()
+        await appState.featureSuggestionCheck?.value
+        XCTAssertFalse(appState.featureSuggestion.isEmpty, "the offer is waiting")
+        XCTAssertFalse(appState.showsFeatureSuggestion, "never over the tour")
+        appState.closeWelcomeTour(dontShowAgain: false)
+        XCTAssertTrue(appState.showsFeatureSuggestion)
+    }
+
+    /// The offer is up: the tour neither covers it nor pulls it away —
+    /// not from Help, not on its own.
+    func testTourWaitsWhileTheFeatureSuggestionIsUp() async throws {
+        let appState = try await appStateOffering(LiveFeaturesRunner(disabled: ["stream-digests", "next-step"]))
+        XCTAssertTrue(appState.showsFeatureSuggestion)
+        XCTAssertFalse(appState.canOpenWelcomeTour)
+        XCTAssertTrue(appState.welcomeTourAutoShowInputs.featureSuggestionDue)
+        appState.openWelcomeTour()
+        XCTAssertFalse(appState.isWelcomeTourShown)
+        appState.evaluateWelcomeTourAutoShow()
+        XCTAssertFalse(appState.isWelcomeTourShown)
+        XCTAssertTrue(appState.showsFeatureSuggestion, "the offer closes only through its own buttons")
     }
 
     /// The restart fails after the enables: the offer stays with the error;

@@ -121,7 +121,8 @@ struct MacDetailView: View {
                 link: link, store: session.store, now: now, pressedRelay: pressing == .chooseRelay || retriesUpgrade,
                 pressRefusal: pressRefusal
             ),
-            macName: name, ownDeviceID: link.deviceID, now: now
+            macName: name, ownDeviceID: link.deviceID, accountDeletedAt: env.relayDeletion?.accountDeletedAt,
+            accountReset: env.relayDeletion?.accountReset ?? false, now: now
         )
     }
 

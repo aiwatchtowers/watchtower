@@ -1,3 +1,4 @@
+import UserNotifications
 import XCTest
 import Observation
 import GRDB
@@ -64,8 +65,8 @@ final class PlansUsageCenterTests: XCTestCase {
         }
         let center = PlanUsageCenter(dbPool: pool, runner: nil)
         await center.reload()
-        XCTAssertNotNil(center.status)
-        XCTAssertNil(center.codexStatus)
+        XCTAssertNotNil(center.providerStatus(.claude))
+        XCTAssertNil(center.providerStatus(.codex))
         XCTAssertNil(center.readErrors[.claude])
         XCTAssertEqual(center.readErrors[.codex]?.code, "storage")
         XCTAssertEqual(center.loadedProviders, [.claude, .codex])
@@ -103,7 +104,7 @@ final class PlansUsageCenterTests: XCTestCase {
         center.stop()
         release.signal()
         await task.value
-        XCTAssertNil(center.status)
+        XCTAssertNil(center.providerStatus(.claude))
         XCTAssertFalse(center.loadedProviders.contains(.claude))
         XCTAssertEqual(center.presentationNow, stoppedAt, "a stopped provider read must not advance presentation time")
     }
@@ -152,8 +153,8 @@ final class PlansUsageCenterTests: XCTestCase {
         center.stop()
         release.signal()
         await task.value
-        XCTAssertNil(center.status)
-        XCTAssertNil(center.codexStatus)
+        XCTAssertNil(center.providerStatus(.claude))
+        XCTAssertNil(center.providerStatus(.codex))
         XCTAssertNil(center.backfillLine)
         XCTAssertTrue(center.loadedProviders.isEmpty)
         XCTAssertEqual(callbacks, 0)
@@ -290,6 +291,7 @@ final class PlansUsageCenterTests: XCTestCase {
     final class RecordingNotifier: PlanUsageNotifying {
         var notices: [PlanUsageNotice] = []
         func sendPlanUsageNotice(_ notice: PlanUsageNotice) { notices.append(notice) }
+        func emitOnly(kind: NotificationKind, request: UNNotificationRequest) {}
     }
 
     final class FeatureRunner: CLIRunnerProtocol {

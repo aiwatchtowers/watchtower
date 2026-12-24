@@ -75,7 +75,24 @@ type SessionCaps struct {
 	// scratchpad, <TMPDIR>/claude-<uid>/<slug>/<session uuid>/ (§2b).
 	// Claude Code's; Codex has neither.
 	ClaudeSessionFiles bool `json:"claude_session_files"`
+	// Wake: a direct message may resume a stopped session of this agent (agent
+	// bus, spec 2026-12-13-agent-bus-design). Claude Code's; Codex is not woken
+	// in v1.
+	Wake bool `json:"wake"`
+	// NativeRoute: the channel of its own through which the agent takes a
+	// line, past the terminal prompt (spec
+	// 2026-12-21-native-session-delivery): RouteMessagingSocket,
+	// RouteAppServer, or "" for an agent that has none.
+	NativeRoute string `json:"native_route"`
 }
+
+// The kinds of SessionCaps.NativeRoute. The values are stored in
+// agent_capabilities.json and sent to a running session host, so they keep
+// the names of the agents that brought them.
+const (
+	RouteMessagingSocket = "claude_socket"   // Claude Code's messaging socket
+	RouteAppServer       = "codex_appserver" // the app server a Codex run is attached to
+)
 
 // TakesLineWhileWorking reports whether a line may go into the session while
 // its agent works. Mid-turn input alone is not enough: every dialog that can

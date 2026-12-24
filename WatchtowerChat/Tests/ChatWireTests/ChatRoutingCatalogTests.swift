@@ -20,9 +20,9 @@ final class ChatRoutingCatalogTests: XCTestCase {
                        ProviderFallbackPreview.Pair(preferred: .init(id: "claude", name: "Claude"),
                                                     reserve: .init(id: "codex", name: "Codex")))
         XCTAssertEqual(catalog.provider("claude")?.caps,
-                       ChatProviderCaps(images: true, pdfs: true, readFolder: true, claudeAITools: true, chatGate: true))
+                       ChatProviderCaps(images: true, pdfs: true, readFolder: true, assistantConnectors: true, chatGate: true))
         XCTAssertEqual(catalog.provider("codex")?.caps,
-                       ChatProviderCaps(images: true, pdfs: false, readFolder: true, claudeAITools: false, chatGate: false))
+                       ChatProviderCaps(images: true, pdfs: false, readFolder: true, assistantConnectors: false, chatGate: false))
         let status = try XCTUnwrap(catalog.status)
         XCTAssertEqual(status.preferredProvider, "claude")
         XCTAssertTrue(status.enabled)
@@ -77,5 +77,18 @@ final class ChatRoutingCatalogTests: XCTestCase {
         XCTAssertEqual(catalog.providers.map(\.id), ["claude"])
         XCTAssertNil(catalog.status)
         XCTAssertEqual(catalog.statusError, "Couldn't read provider availability")
+    }
+
+    /// A routing row's assistant connectors read the neutral key; a tower
+    /// older than it sends only the legacy one, which still reads.
+    func testProviderReadsNeutralKeyThenLegacy() throws {
+        func provider(_ caps: String) throws -> ChatList.Routing.Provider {
+            try ChatWireCoder.makeDecoder().decode(ChatList.Routing.Provider.self,
+                                                   from: Data(("{\"id\":\"a\"" + caps + "}").utf8))
+        }
+        XCTAssertTrue(try provider(#","assistant_connectors":true"#).assistantConnectors)
+        XCTAssertFalse(try provider(#","assistant_connectors":false,"claude_ai_tools":true"#).assistantConnectors)
+        XCTAssertTrue(try provider(#","claude_ai_tools":true"#).assistantConnectors)
+        XCTAssertFalse(try provider("").assistantConnectors)
     }
 }

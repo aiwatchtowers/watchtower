@@ -28,7 +28,7 @@ Network/process work is outside SQL transactions. Context-aware reads and transa
 
 ## Storage and publication
 
-Migration 00115's Claude singleton/samples stay compatible. Migration 00176 adds `codex_plan_usage_status`, scoped `codex_plan_usage_samples`, and `plot_json TEXT NOT NULL DEFAULT '{}'` to both status tables. Samples are retained for 8 days. Migration 00234 folds the four tables into a provider-keyed pair: `plan_usage_status` has one row per provider (`provider` = the harness id, `claude` or `codex` today; Claude's row keeps `scope = ''` and `identity_known = 0`) and `plan_usage_samples` is keyed by `(provider, scope, limit_key, taken_at)`, Claude's samples under scope `''`. Each provider's writer touches and prunes only its own rows; Down rebuilds the four old tables from the claude and codex rows.
+Migration 00115's Claude singleton/samples stay compatible. Migration 00176 adds `codex_plan_usage_status`, scoped `codex_plan_usage_samples`, and `plot_json TEXT NOT NULL DEFAULT '{}'` to both status tables. Samples are retained for 8 days. Migration 00257 folds the four tables into a provider-keyed pair: `plan_usage_status` has one row per provider (`provider` = the harness id, `claude` or `codex` today; Claude's row keeps `scope = ''` and `identity_known = 0`) and `plan_usage_samples` is keyed by `(provider, scope, limit_key, taken_at)`, Claude's samples under scope `''`. Each provider's writer touches and prunes only its own rows; Down rebuilds the four old tables from the claude and codex rows.
 
 Codex publishes successful status and samples in one transaction. Claude retains samples-before-status; a status upsert publishes limits/fetched time/plot together. Reads select samples no later than published `fetched_at`, matching the current reset within ±60 seconds and starting at the last early reset (below); Codex also requires the current scope. Repeated publication is idempotent. Errors retain last-good diagnostic data, while presentation gates prevent drawing an old forecast.
 
@@ -52,7 +52,7 @@ The existing `planUsage.showInMenuBar` toggle/default controls both provider cou
 
 The main window's bottom status line (`StatusBarView`) shows the same `PlansPresentation.menuBar` text regardless of the menu bar toggle (hidden only when the feature is off or no provider has numbers); a click opens Usage → Plans.
 
-The popup keeps each provider's loading/error/empty/busy state, all current quota rows and independent refresh/retry actions. Quota/navigation actions open Plans. Claude notifications retain the existing once-per-kind/window ledger, pause handling and navigation route; Codex adds no system notifications. The persisted tab raw value remains `Claude plan`, displayed as **Plans**.
+The popup keeps each provider's loading/error/empty/busy state, all current quota rows and independent refresh/retry actions. Quota/navigation actions open Plans. Claude notifications retain the existing once-per-kind/window ledger, pause handling and navigation route; Codex adds no system notifications. Which rows notify comes from the registry (`plan_usage.notify`), but v1 supports only one notifying row: the ledger key stays `<kind>|<limit_key>|<resets_at>` (PLANUSAGE-03) and names no provider, so a second notifying row would share keys with the first. The persisted tab raw value remains `Claude plan`, displayed as **Plans**.
 
 ## CLI
 

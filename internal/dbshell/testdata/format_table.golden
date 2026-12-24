@@ -1,0 +1,5 @@
+id   name                  note                 score
+---  --------------------  -------------------  -----
+1    alpha                 NULL                 1.5
+22   béta                  tab\there\nnew line  -3
+333  back\slash "q" <tag>                       0.25

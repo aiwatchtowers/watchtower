@@ -105,8 +105,9 @@ enum ActionSummary {
             return "Run \(quoted(name, or: "an automation"))"
         case .inboxAct:
             return InboxPhoneText.verb(of: item.params).map(InboxPhoneText.inInbox) ?? InboxPhoneText.inboxAction
-        case .watchmanAct, .tuneTurn:
-            return item.kind == .tuneTurn ? orchestratorTurn(item.params) ?? fallback : watchman(item.params, snapshot: snapshot)
+        case .watchmanAct:
+            // An older console tap (orchestrator.undo, …; gone with #3058) reads as "A Watchman action".
+            return watchman(item.params, snapshot: snapshot)
         default:
             return watchmanMode(item, entity: entity, snapshot: snapshot) ?? fallback
         }
@@ -134,25 +135,12 @@ enum ActionSummary {
         }
     }
 
-    /// An orchestrator turn reads as the message it carries; another tune turn keeps the fallback.
-    private static func orchestratorTurn(_ params: [String: JSONValue]) -> String? {
-        guard let turn = try? OrchestratorTurnParams(wireParams: params),
-              turn.contextType == OrchestratorTurnParams.contextTypeName else { return nil }
-        return "Send \(quoted(clipped(oneLine(turn.text)), or: "a message")) to the Watchman"
-    }
-
     private static func watchman(_ params: [String: JSONValue], snapshot: WorkbenchReplicaSnapshot) -> String {
         if let save = try? WatchmanSettingsSetParams(wireParams: params), save.command == WatchmanSettingsSetParams.commandName {
             return "Save Watchman settings for \(quoted(snapshot.workbench(save.params.workbenchID)?.name, or: "a workbench"))"
         }
-        switch params["command"] {
-        case .string(OrchestratorActParams.Command.merged.rawValue): return "Tell Watchman a merge is done"
-        case .string(OrchestratorActParams.Command.undo.rawValue): return "Undo a Watchman action"
-        case .string(OrchestratorActParams.Command.confirm.rawValue): return "Answer a Watchman confirmation"
-        case .string(OrchestratorActParams.Command.clear.rawValue): return "Clear the Watchman chat"
-        case .string(OrchestratorActParams.Command.nowRefresh.rawValue): return "Refresh the Watchman's Now"
-        default: return "A Watchman action"
-        }
+        return params["command"] == .string(OrchestratorActParams.Command.merged.rawValue)
+            ? "Tell Watchman a merge is done" : "A Watchman action"
     }
 
     /// `owner_ask-109` → 109: everything after the first hyphen.
@@ -192,12 +180,14 @@ enum ActionSummary {
 }
 
 /// The Not delivered list (relay client Phase 1, mockup 5a): the actions that never reached the Mac, oldest first,
-/// each with its summary, time and why, and a Retry; Dismiss All behind a confirmation. Retry is disabled on a row
-/// while its retry runs, and a failed retry's message shows under that row only.
+/// each with its summary, time and why, and a Retry — or, on a row Retry may not send again (a close, a retired
+/// Watchman chat action), its own Dismiss; Dismiss All behind a confirmation. Retry is disabled on a row while its
+/// retry runs, and a failed retry's or dismiss's message shows under that row only.
 struct NotDeliveredModel {
     static let title = "Not delivered"
     static let retryTitle = "Retry"
     static let dismissAllTitle = "Dismiss All"
+    static let dismissTitle = "Dismiss"
     static let lockedRetryError = "Unlock your iPhone to retry."
     static let otherRetryError = "Couldn't retry. Try again."
     static let dismissErrorText = "Couldn't dismiss. Try again."
@@ -222,12 +212,26 @@ struct NotDeliveredModel {
             NotDeliveredRow(
                 id: item.id, summary: ActionSummary.text(for: item, snapshot: snapshot),
                 detail: Self.detail(item, mac: mac, sentenceMac: TowerText.sentenceName(macName), format: format),
-                isRetrying: retrying.contains(item.id), error: errors[item.id], canRetry: Self.retries(item.kind))
+                isRetrying: retrying.contains(item.id), error: errors[item.id], canRetry: Self.retries(item))
+        }
+    }
+
+    /// One row's Dismiss (a row without Retry): nil once the row is gone — removed now, or gone already (a Dismiss All, the
+    /// tower's settling, any other delete: `remove` finds nothing and returns false) — else `dismissErrorText`, and
+    /// the row stays as it was (the delete is one write; a failed one leaves the replica untouched).
+    static func dismissError(_ id: String, remove: (String) throws -> Bool) -> String? {
+        do {
+            _ = try remove(id)
+            return nil
+        } catch {
+            return dismissErrorText
         }
     }
 
     /// The line under a close, which has no Retry.
     static let closeAgain = "Close it again from the session"
+    /// The line under a retired Watchman chat action, which has no Retry.
+    static let consoleGone = "The Watchman chat is gone — dismiss it"
 
     /// Whether Retry may send the action again as it was. Not a close: sent again unseen it could stop an agent
     /// that started working since, so the owner closes again through the confirmation (phone session close).
@@ -235,10 +239,27 @@ struct NotDeliveredModel {
         kind != .sessionClose
     }
 
+    /// Whether Retry may send this row again: not a close, and not an action of the Watchman chat retired with #3058
+    /// (a message to it, an undo/confirm/clear/refresh tap) — an older tower would still run it, unseen here.
+    static func retries(_ item: OutboxItem) -> Bool {
+        retries(item.kind) && !retiredConsole(item)
+    }
+
+    /// A row of the retired Watchman chat: a `tune_turn` in its `orchestrator` context, or a `watchman_act` whose
+    /// command is one of the chat's `orchestrator.*` taps. A merge tap and a settings save are not.
+    static func retiredConsole(_ item: OutboxItem) -> Bool {
+        switch item.kind {
+        case .tuneTurn: item.params["context_type"] == .string("orchestrator")
+        case .watchmanAct: if case let .string(command)? = item.params["command"] { command.hasPrefix("orchestrator.") } else { false }
+        default: false
+        }
+    }
+
     /// A row's sub line: its time, plus why for a withdrawn one; for one the hub's move to Relay left behind (R32),
     /// only that. A close says to close it again.
     private static func detail(_ item: OutboxItem, mac: String, sentenceMac: String, format: RecordingsFormat) -> String {
         let line = reasonLine(item, mac: mac, sentenceMac: sentenceMac, format: format)
+        if retiredConsole(item) { return "\(line) · \(consoleGone)" }
         return retries(item.kind) ? line : "\(line) · \(closeAgain)"
     }
 
@@ -282,6 +303,7 @@ struct NotDeliveredRow: Equatable, Identifiable {
     let detail: String
     let isRetrying: Bool
     let error: String?
-    /// false for a close (`NotDeliveredModel.retries`): no Retry on the row.
+    /// false for a close or a retired Watchman chat action (`NotDeliveredModel.retries`): no Retry on the row, its
+    /// own Dismiss instead.
     let canRetry: Bool
 }

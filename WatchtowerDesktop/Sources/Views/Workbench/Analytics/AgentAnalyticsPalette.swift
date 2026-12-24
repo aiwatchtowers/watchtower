@@ -20,4 +20,24 @@ enum AgentAnalyticsPalette {
 
     /// The "N more" remainder.
     static let rest: Color = .gray
+
+    /// The spend categories' colours (`spend.categories` keys) and
+    /// Watchtower's own, standing for the mockup's blue, orange, aqua,
+    /// yellow and magenta; "Not measured" is grey.
+    static func color(forCategory key: String) -> Color {
+        switch key {
+        case "work": .blue
+        case "instructions": .orange
+        case "tooling": .teal
+        case "output": .yellow
+        case "watchtower": .pink
+        default: .gray
+        }
+    }
+
+    /// A cache-write column: new content is the write a growing context
+    /// needs anyway, so it is grey; every other reason is a re-write.
+    static func color(forCacheReason reason: String) -> Color {
+        reason == "new_content" ? rest : .blue
+    }
 }

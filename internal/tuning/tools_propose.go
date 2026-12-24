@@ -36,11 +36,10 @@ func ProposalTools(deps Deps) []*tools.Tool {
 	schema.Properties["signal"].Enum = signalEnum
 	return []*tools.Tool{{
 		Name: proposeToolName,
-		Description: "Propose one edit of the owner's LLM setup — a prompt addition, a skill, an instruction file, " +
-			"an allow rule, a pack overlay or a workbench repository file. It files a proposal card the owner " +
-			"accepts or declines; nothing changes until then. find must match whole lines exactly once; " +
-			"replace swaps them, after inserts lines after them (or appends when find is empty). Read the " +
-			"destination's text and list_coach_proposals first; a refusal says what to fix.",
+		Description: "Propose one edit of the owner's LLM setup (a prompt addition, skill, instruction file, allow " +
+			"rule, pack overlay or workbench repository file) as a card the owner accepts or declines; nothing " +
+			"changes until then. Read the destination's text and list_coach_proposals first; a refusal says what " +
+			"to fix.",
 		InputSchema: schema,
 		Access:      tools.AccessWrite,
 		Surfaces:    []string{tools.WorkbenchSurface},
@@ -76,20 +75,20 @@ var signalEnum = []any{agentreport.SignalRepeatRuns, agentreport.SignalFailStrea
 	agentreport.SignalInterrupts, agentreport.SignalSpecFindings, agentreport.SignalNone}
 
 type proposeArgs struct {
-	Destination string   `json:"destination" jsonschema:"where the edit goes: prompt_addition, chat, session, procedure, claude_md_user, claude_settings_allow, claude_skill_user, codex_skill_user, codex_agents_md_user, codex_rules_allow, pack_overlay, repo_claude_md, repo_agents_md, repo_claude_skill, repo_codex_skill, repo_workflow, or another agent's destination named by list_skills or get_agent_instructions (e.g. skill_user:copilot, instructions_repo:copilot)"`
+	Destination string   `json:"destination" jsonschema:"prompt_addition, chat, session, procedure, claude_md_user, claude_settings_allow, claude_skill_user, codex_skill_user, codex_agents_md_user, codex_rules_allow, pack_overlay, repo_claude_md, repo_agents_md, repo_claude_skill, repo_codex_skill, repo_workflow, or one list_skills or get_agent_instructions names (skill_user:<agent>)"`
 	WorkbenchID int64    `json:"workbench_id,omitempty" jsonschema:"the workbench of a per-workbench destination; a repository destination (repo_*, skill_repo:*, instructions_repo:*) defaults to this workbench"`
 	PromptID    string   `json:"prompt_id,omitempty" jsonschema:"the prompt of a prompt_addition, from list_prompts"`
 	Skill       string   `json:"skill,omitempty" jsonschema:"the skill of a skill or pack_overlay destination, from list_skills"`
 	Kind        string   `json:"kind" jsonschema:"add, cut or replace"`
 	Find        string   `json:"find,omitempty" jsonschema:"whole lines of the current text, matching exactly once; empty = append"`
-	Replace     string   `json:"replace,omitempty" jsonschema:"the text that takes find's place (or is appended when find is empty)"`
-	After       string   `json:"after,omitempty" jsonschema:"lines to insert after find (or append when find is empty); use replace or after, not both"`
+	Replace     string   `json:"replace,omitempty" jsonschema:"takes find's place (appended when find is empty)"`
+	After       string   `json:"after,omitempty" jsonschema:"lines inserted after find (appended when find is empty); not with replace"`
 	Title       string   `json:"title" jsonschema:"one line naming the change, shown on the card"`
 	Why         string   `json:"why" jsonschema:"why the owner's setup needs it, shown on the card"`
-	Metric      string   `json:"metric" jsonschema:"the workbench-wide metric shown next to the signal as context: corrections, task_cost, owner_loop or review_findings"`
-	Signal      string   `json:"signal" jsonschema:"the counter the edit should lower; a hint's Signal names it; none only when no counter can move with the edit"`
-	SignalArg   string   `json:"signal_arg,omitempty" jsonschema:"denied only: the shell verb or tool name whose denials the edit should lower (for example git); empty for every other signal"`
-	Refs        []string `json:"refs,omitempty" jsonschema:"evidence you cite: session refs s<id>, ask:<id>, round:<id>, hint:<id>@wb<id>; this terminal session is cited already"`
+	Metric      string   `json:"metric" jsonschema:"the workbench-wide context metric: corrections, task_cost, owner_loop or review_findings"`
+	Signal      string   `json:"signal" jsonschema:"the counter the edit should lower (a hint's Signal); none only when no counter can move"`
+	SignalArg   string   `json:"signal_arg,omitempty" jsonschema:"signal denied only: the shell verb or tool name whose denials it should lower (e.g. git)"`
+	Refs        []string `json:"refs,omitempty" jsonschema:"evidence: s<id>, ask:<id>, round:<id>, hint:<id>@wb<id>; this terminal session is cited already"`
 }
 
 // decodePropose reads the arguments and refuses the pair the coach cannot

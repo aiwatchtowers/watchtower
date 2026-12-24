@@ -98,6 +98,14 @@ type LLM interface {
 	ClassifyFailure(err error) providers.Failure
 }
 
+// Account is a harness whose CLI has credentials of its own: an API key
+// variable and a plan sign-in. The always-on host's key store and model
+// route read it through providers. A harness without one (a local server)
+// takes no key and has no route.
+type Account interface {
+	Account() providers.Account
+}
+
 // PlanUsage reads the owner's subscription usage.
 type PlanUsage interface {
 	ReadPlanUsage(ctx context.Context, e Env) ([]UsageBucket, error)
@@ -117,6 +125,19 @@ type UsageBucket struct {
 type Analytics interface {
 	// AnalyticsRoots are the directories the agentlog scanner walks.
 	AnalyticsRoots(e Env) []string
+	// AnalyticsReport is what the analytics report reads of the agent.
+	AnalyticsReport() AnalyticsReport
+}
+
+// AnalyticsReport is an agent's row of the analytics report's rules.
+type AnalyticsReport struct {
+	// ShellReadText is the suffix of the report's "code read through the
+	// shell" texts (c4.action, c4.finding) that name the agent's own way of
+	// reading code.
+	ShellReadText string
+	// PauseKeepsCache: the vendor keeps its prompt cache on rules of its
+	// own, so a write after a pause is no rewrite.
+	PauseKeepsCache bool
 }
 
 // Coach is where the agent coach may write instructions for the agent.

@@ -1,9 +1,11 @@
+import WatchtowerTestSupport
 import XCTest
 @testable import WatchtowerCore
 
-/// The Desktop's session adapters (`SessionAgent`, the twin of Go's
-/// `internal/sessionagent`): each kind's adapter, its wire name, input
-/// profile, start command and transcript lookup.
+/// The Desktop's session adapter (`DataSessionAgent` over the agent
+/// registry, the twin of Go's `internal/sessionagent`): each kind's wire
+/// name, input profile, start command and transcript lookup, pinned to Go's
+/// generated fixture.
 final class SessionAgentTests: XCTestCase {
     private let id = "0e5c5d2a-1b3c-4d5e-8f90-a1b2c3d4e5f6"
 
@@ -11,6 +13,28 @@ final class SessionAgentTests: XCTestCase {
         for kind in AgentKind.allCases {
             XCTAssertEqual(kind.session.kind, kind)
             XCTAssertEqual(kind.session.caps, AgentSessionCaps.of(kind))
+        }
+    }
+
+    /// Every session row's adapter equals the generated fixture's facts.
+    func testDecodedRegistryEqualsTheGeneratedFixture() throws {
+        XCTAssertEqual(AgentKind.allCases.map(\.rawValue), AgentFixtures.sessionKinds)
+        for kind in AgentKind.allCases {
+            let row = try XCTUnwrap(AgentFixtures.row(kind.rawValue), kind.rawValue)
+            let agent = kind.session
+            XCTAssertEqual(kind.displayName, row.displayName, kind.rawValue)
+            XCTAssertEqual(agent.wireAgent, row.wireAgent, kind.rawValue)
+            XCTAssertEqual(agent.notFoundMessage, row.notFoundMessage, kind.rawValue)
+            XCTAssertEqual(agent.notFoundReason, row.notFoundReason, kind.rawValue)
+            XCTAssertEqual(agent.inputProfile.newline, row.newline, kind.rawValue)
+            XCTAssertEqual(agent.setup.productName, row.productName, kind.rawValue)
+            XCTAssertEqual(agent.setup.pathKey, row.pathKey, kind.rawValue)
+            XCTAssertEqual(agent.setup.installCommand, row.installNative ?? "", kind.rawValue)
+            XCTAssertEqual(agent.setup.signInArguments, Array(row.loginArgv.dropFirst()), kind.rawValue)
+            XCTAssertEqual(agent.setup.loginHelpArguments, Array(row.loginHelpArgv.dropFirst()), kind.rawValue)
+            XCTAssertEqual(agent.setup.installDocsURL, row.docsURL, kind.rawValue)
+            XCTAssertEqual(agent.setup.nativeRoots, row.nativeRoots, kind.rawValue)
+            XCTAssertEqual(agent.setup.updates.count, row.updateKinds.count, kind.rawValue)
         }
     }
 
@@ -42,7 +66,7 @@ final class SessionAgentTests: XCTestCase {
         let codex = AgentKind.codex.session
         XCTAssertEqual(codex.launchCommand(AgentStart(sessionID: nil, prompt: prompt, resume: false, launchArgs: nil)),
                        AgentLaunchCommand(command: "exit 127", prompt: prompt, runs: false))
-        let args = CodexLaunchArgs(binary: "/opt/codex", pathPrepend: "/opt/node", args: ["-c", "a='b'"])
+        let args = AgentLaunchArgs(binary: "/opt/codex", pathPrepend: "/opt/node", args: ["-c", "a='b'"])
         XCTAssertEqual(
             codex.launchCommand(AgentStart(sessionID: nil, prompt: prompt, resume: false, launchArgs: args)),
             AgentLaunchCommand(
@@ -52,7 +76,7 @@ final class SessionAgentTests: XCTestCase {
                 prompt: prompt, runs: true
             )
         )
-        let bare = CodexLaunchArgs(binary: "codex", pathPrepend: "", args: [])
+        let bare = AgentLaunchArgs(binary: "codex", pathPrepend: "", args: [])
         XCTAssertEqual(
             codex.launchCommand(AgentStart(sessionID: id, prompt: nil, resume: true, launchArgs: bare)),
             AgentLaunchCommand(
@@ -69,8 +93,8 @@ final class SessionAgentTests: XCTestCase {
         var calls: [String] = []
         let home = URL(fileURLWithPath: "/Users/example/.codex")
         let lookups = AgentTranscriptLookups(
-            claude: { calls.append("claude \($0)"); return true },
-            codex: { calls.append("codex \($0) \($1 ?? "-") \($2?.path ?? "-")"); return false }
+            sessionFile: { calls.append("claude \($0)"); return true },
+            rollout: { calls.append("codex \($0) \($1 ?? "-") \($2?.path ?? "-")"); return false }
         )
         XCTAssertTrue(try AgentKind.claude.session.transcriptExists(id: id, storedPath: "/x", home: home, in: lookups))
         XCTAssertFalse(try AgentKind.codex.session.transcriptExists(id: id, storedPath: "/r.jsonl", home: home, in: lookups))

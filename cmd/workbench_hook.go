@@ -104,7 +104,7 @@ var hookHandlers = map[string]func(c hookCall){
 	},
 	harness.HookAskGuardPreToolUse: func(c hookCall) {
 		if c.caps().LaunchHooks {
-			runCodexAskGuardHook(c.h, c.cmd.InOrStdin(), c.cmd.OutOrStdout(), c.cmd.ErrOrStderr())
+			runCodexAskGuardHook(c.h, c.cmd.InOrStdin(), c.cmd.OutOrStdout())
 			return
 		}
 		runAskGuardHook(c.h, c.cmd.InOrStdin(), c.cmd.OutOrStdout(), c.workbench)
@@ -135,7 +135,7 @@ func runWorkbenchHook(cmd *cobra.Command, args []string) error {
 	stderr := cmd.ErrOrStderr()
 	h, err := hookAgentModule(workbenchHookFlagAgent)
 	if err != nil {
-		fmt.Fprintf(stderr, "watchtower: workbench hook skipped: %v\n", err)
+		fmt.Fprintf(stderr, "watchtower: workbench hook skipped: %s\n", hookErrorText(err))
 		return nil
 	}
 	if hookUnderForeignAgent(h) {
@@ -262,7 +262,7 @@ func legacyHookForms(verb string) (byAgent map[string]harness.Harness, byWorkben
 func runLegacyHook(cmd *cobra.Command, verb, rawAgent, workbench, event, what string) {
 	h, err := legacyHookModule(cmd, verb, rawAgent)
 	if err != nil {
-		fmt.Fprintf(cmd.ErrOrStderr(), "watchtower: %s: %v\n", what, err)
+		fmt.Fprintf(cmd.ErrOrStderr(), "watchtower: %s: %s\n", what, hookErrorText(err))
 		return
 	}
 	if hookUnderForeignAgent(h) {

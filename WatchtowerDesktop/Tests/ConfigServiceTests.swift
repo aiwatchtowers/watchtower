@@ -533,8 +533,8 @@ struct ConfigServiceTests {
         """)
         let svc = ConfigService(configPath: path)
         #expect(svc.activeWorkspace == "dev")
-        #expect(svc.claudePath == "/opt/claude")
-        #expect(svc.codexPath == "/opt/codex")
+        #expect(svc.agentPath("claude") == "/opt/claude")
+        #expect(svc.agentPath("codex") == "/opt/codex")
         #expect(svc.parseError == nil)
     }
 
@@ -1284,19 +1284,167 @@ struct ConfigServiceTests {
         #expect(ConfigService(configPath: path).workbenchDefaultAgent == .codex)
     }
 
-    /// Missing, empty, unknown or wrong-case values read Claude Code (Go's
-    /// `WorkbenchConfig.Agent()`), and a fresh config gains no section.
-    @Test("Default agent degenerate values read Claude Code")
+    /// Missing or empty values read Claude Code, the primary agent (Go's
+    /// `harness.DefaultID`), and a fresh config gains no section. An id no
+    /// session row has (unknown or wrong-case) stays that unknown kind,
+    /// refused where it would start (spec P1, Go's `harness.ErrUnknown`):
+    /// never read as Claude Code. A number or a boolean is read as the string
+    /// Go's config decoding makes of it (`3` → "3", `true` → "1"), so it is
+    /// an unknown id too, in both readers (#2850).
+    @Test("Default agent missing or empty reads Claude Code; unknown ids and non-strings stay unknown")
     func testDefaultAgentDegenerateValuesReadClaude() throws {
         for yaml in ["sync:\n  workers: 1", "workbench: {}", "workbench:\n  default_agent: \"\"",
-                     "workbench:\n  default_agent: Codex", "workbench:\n  default_agent: gemini",
-                     "workbench:\n  default_agent: 3", "workbench: codex"] {
+                     "workbench:\n  default_agent:", "workbench: codex"] {
             #expect(ConfigService(configPath: makeTempConfig(yaml)).workbenchDefaultAgent == .claude, "\(yaml)")
+        }
+        for (raw, id) in [("Codex", "Codex"), ("gemini", "gemini"), ("3", "3"), ("true", "1"), ("false", "0"), ("3.5", "3.5")] {
+            let path = makeTempConfig("workbench:\n  default_agent: \(raw)")
+            for agent in [ConfigService(configPath: path).workbenchDefaultAgent, ConfigService.readWorkbenchDefaultAgent(configPath: path)] {
+                #expect(agent.rawValue == id, "\(raw)")
+                #expect(!agent.isKnown, "\(raw) is no session agent")
+            }
         }
         let path = makeTempConfig("sync:\n  workers: 1")
         try ConfigService(configPath: path).save()
         let saved = try Yams.load(yaml: String(contentsOfFile: path, encoding: .utf8)) as? [String: Any]
         #expect(saved?["workbench"] == nil, "the Claude default writes nothing on a fresh config")
+    }
+
+    /// `!!binary` is decoded as UTF-8 text, as Go does; bytes that are no
+    /// UTF-8 text are an unknown id, refused, never the primary agent (#2850).
+    @Test("Default agent as binary reads its UTF-8 text; invalid UTF-8 stays unknown")
+    func testDefaultAgentBinaryValue() throws {
+        let path = makeTempConfig("workbench:\n  default_agent: !!binary Y29kZXg=")
+        for agent in [ConfigService(configPath: path).workbenchDefaultAgent, ConfigService.readWorkbenchDefaultAgent(configPath: path)] {
+            #expect(agent == .codex)
+        }
+        let bad = makeTempConfig("workbench:\n  default_agent: !!binary //79")
+        for agent in [ConfigService(configPath: bad).workbenchDefaultAgent, ConfigService.readWorkbenchDefaultAgent(configPath: bad)] {
+            #expect(!agent.isKnown)
+            #expect(agent != .primary)
+        }
+    }
+
+    /// `workbench.default_agent` matches in any case on both parts, as viper
+    /// reads it: `Workbench: {Default_Agent: codex}` is Codex, binary bytes
+    /// that are no text there are an unknown id an unrelated save refuses
+    /// to write over, an edit is written into the
+    /// file's own spelling, and the key twice in different cases is
+    /// ambiguous: an unknown id, an edit of it refuses the save, an
+    /// unrelated save keeps both keys (#2850).
+    @Test("Default agent keys match in any case; an ambiguous one is unknown and refuses an edit")
+    func testDefaultAgentKeysFoldCase() throws {
+        let path = makeTempConfig("Workbench:\n  Default_Agent: codex\n")
+        let svc = ConfigService(configPath: path)
+        #expect(svc.workbenchDefaultAgent == .codex)
+        #expect(ConfigService.readWorkbenchDefaultAgent(configPath: path) == .codex)
+        svc.workbenchDefaultAgent = .claude
+        try svc.save()
+        let saved = try #require(try Yams.load(yaml: String(contentsOfFile: path, encoding: .utf8)) as? [String: Any])
+        #expect((saved["Workbench"] as? [String: Any])?["Default_Agent"] as? String == "claude", "\(saved)")
+        #expect(saved["workbench"] == nil)
+
+        let binaryText = "Workbench:\n  Default_Agent: !!binary /w==\n"
+        let binary = makeTempConfig(binaryText)
+        let unknown = ConfigService(configPath: binary)
+        #expect(!unknown.workbenchDefaultAgent.isKnown)
+        unknown.syncWorkers = 3
+        #expect { try unknown.save() } throws: { error in
+            (error as? GoYAMLText.Unwritable)?.key == "Workbench.Default_Agent"
+        }
+        #expect(try String(contentsOfFile: binary, encoding: .utf8) == binaryText, "no write keeps bytes that are no text")
+
+        let original = "workbench:\n  default_agent: codex\n  Default_Agent: claude\n"
+        let twice = makeTempConfig(original)
+        let ambiguous = ConfigService(configPath: twice)
+        #expect(!ambiguous.workbenchDefaultAgent.isKnown)
+        #expect(ambiguous.workbenchDefaultAgent != .primary)
+        ambiguous.workbenchDefaultAgent = .codex
+        #expect(throws: ConfigUnreadableError.self) { try ambiguous.save() }
+        #expect(try String(contentsOfFile: twice, encoding: .utf8) == original)
+
+        let unrelated = ConfigService(configPath: twice)
+        unrelated.syncWorkers = 3
+        try unrelated.save()
+        let both = try #require(try Yams.load(yaml: String(contentsOfFile: twice, encoding: .utf8)) as? [String: Any])
+        let workbench = try #require(both["workbench"] as? [String: Any])
+        #expect(workbench["default_agent"] as? String == "codex" && workbench["Default_Agent"] as? String == "claude",
+                "an unrelated save keeps both keys as they were")
+        #expect(!unrelated.workbenchDefaultAgent.isKnown)
+    }
+
+    /// Every ConfigService writer keeps a `!!binary` default agent resolving
+    /// as before: the built-in parameters' Save writes its UTF-8 text too,
+    /// not the base64 text Yams's tag-less dump would leave (#2850).
+    @Test("A built-in parameters save keeps a binary default agent resolving as before")
+    func testBuiltinParametersSaveKeepsBinaryDefaultAgent() throws {
+        let path = makeTempConfig("workbench:\n  default_agent: !!binary Y29kZXg=\n")
+        try ConfigService(configPath: path).saveBuiltinParameters(["briefing.hour": "9"])
+        let text = try String(contentsOfFile: path, encoding: .utf8)
+        #expect(!text.contains("!!binary"), "\(text)")
+        #expect(ConfigService.readWorkbenchDefaultAgent(configPath: path) == .codex, "\(text)")
+    }
+
+    /// A save that did not edit the default agent never writes the model's
+    /// text of it (`goString`): the value Yams parsed from the re-read file
+    /// stays, and a value another writer (`watchtower config set`,
+    /// onboarding) put there since the load is kept. An edited value is
+    /// written (#2850).
+    @Test("An unrelated save keeps the default agent as read from disk; an edit writes it")
+    func testUnrelatedSaveKeepsDefaultAgentNode() throws {
+        let cases: [(raw: String, kept: (Any?) -> Bool)] = [
+            ("\"codex\"", { $0 as? String == "codex" }),
+            ("'gemini' # a comment", { $0 as? String == "gemini" }),
+            ("3", { $0 as? Int == 3 }),
+            ("yes", { $0 as? String != "1" && $0 != nil }),
+            // Yams drops the `!!binary` tag on dump, so the bytes are written
+            // as the text Go reads from them (`goString`): a fresh read after
+            // the Save resolves to the same agent as before it.
+            ("!!binary Y29kZXg=", { $0 as? String == "codex" })
+        ]
+        // Bytes that are no text (invalid UTF-8; a leading BOM Go keeps) are
+        // outside the writers' allowlist: the save refuses, file unchanged.
+        for raw in ["!!binary //79", "!!binary 77u/Y29kZXg="] {
+            let original = "workbench:\n  default_agent: \(raw)\nsync:\n  workers: 1\n"
+            let path = makeTempConfig(original)
+            let svc = ConfigService(configPath: path)
+            svc.syncWorkers = 2
+            #expect { try svc.save() } throws: { error in
+                (error as? GoYAMLText.Unwritable)?.key == "workbench.default_agent"
+            }
+            #expect(try String(contentsOfFile: path, encoding: .utf8) == original, "\(raw)")
+        }
+        for (raw, kept) in cases {
+            let path = makeTempConfig("workbench:\n  default_agent: \(raw)\n  other_key: kept\nsync:\n  workers: 1\n")
+            let svc = ConfigService(configPath: path)
+            svc.syncWorkers = 2
+            try svc.save()
+            let text = try String(contentsOfFile: path, encoding: .utf8)
+            let saved = try Yams.load(yaml: text) as? [String: Any]
+            let workbench = saved?["workbench"] as? [String: Any]
+            #expect(kept(workbench?["default_agent"]), "\(raw): \(text)")
+            #expect(!text.contains("!!binary"), "\(raw): \(text)")
+            let before = ConfigService.readWorkbenchDefaultAgent(configPath: makeTempConfig(
+                "workbench:\n  default_agent: \(raw)\n"))
+            #expect(ConfigService.readWorkbenchDefaultAgent(configPath: path) == before,
+                    "\(raw): a fresh read resolves as before the Save: \(text)")
+            #expect((saved?["sync"] as? [String: Any])?["workers"] as? Int == 2, "\(raw)")
+            #expect(workbench?["other_key"] as? String == "kept", "\(raw)")
+        }
+
+        let path = makeTempConfig("workbench:\n  default_agent: yes\n")
+        let svc = ConfigService(configPath: path)
+        try "workbench:\n  default_agent: gemini\n".write(toFile: path, atomically: true, encoding: .utf8)
+        svc.syncWorkers = 2
+        try svc.save()
+        var text = try String(contentsOfFile: path, encoding: .utf8)
+        #expect(text.contains("  default_agent: gemini\n"), "another writer's value since the load is kept: \(text)")
+        #expect(svc.workbenchDefaultAgent.rawValue == "gemini", "the model adopts what is on disk")
+
+        svc.workbenchDefaultAgent = .claude
+        try svc.save()
+        text = try String(contentsOfFile: path, encoding: .utf8)
+        #expect(text.contains("  default_agent: claude\n"), "an edited value is written: \(text)")
     }
 
     /// `privacy.purge_revoked_data` (board #601) is tri-state: absent stays
@@ -1341,14 +1489,14 @@ struct ConfigServiceTests {
 
         try "claude_path: /opt/b\n".write(toFile: path, atomically: true, encoding: .utf8)
         svc.reloadUnlessEdited()
-        #expect(svc.claudePath == "/opt/b", "a change on disk since the last load shows")
+        #expect(svc.agentPath("claude") == "/opt/b", "a change on disk since the last load shows")
 
-        svc.codexPath = "/opt/mine"
+        svc.setAgentPath("codex", "/opt/mine")
         #expect(svc.hasUnsavedEdits)
         try "claude_path: /opt/c\n".write(toFile: path, atomically: true, encoding: .utf8)
         svc.reloadUnlessEdited()
-        #expect(svc.codexPath == "/opt/mine", "an unsaved edit is kept")
-        #expect(svc.claudePath == "/opt/b")
+        #expect(svc.agentPath("codex") == "/opt/mine", "an unsaved edit is kept")
+        #expect(svc.agentPath("claude") == "/opt/b")
 
         try svc.save()
         #expect(!svc.hasUnsavedEdits, "saved: nothing waits")
@@ -1371,9 +1519,9 @@ struct ConfigServiceTests {
         try "calendar:\n  enabled: true\ngmail:\n  enabled: true\nclaude_path: /opt/new\n"
             .write(toFile: path, atomically: true, encoding: .utf8)
         svc.reloadUnlessEdited()
-        #expect(svc.claudePath == "/opt/new", "a later reload still runs")
+        #expect(svc.agentPath("claude") == "/opt/new", "a later reload still runs")
 
-        svc.codexPath = "/opt/mine"
+        svc.setAgentPath("codex", "/opt/mine")
         try "calendar:\n  enabled: false\ngmail:\n  enabled: true\n".write(toFile: path, atomically: true, encoding: .utf8)
         svc.adoptGoogleSyncSwitchesFromDisk()
         #expect(svc.hasUnsavedEdits, "the unsaved edit elsewhere still counts")

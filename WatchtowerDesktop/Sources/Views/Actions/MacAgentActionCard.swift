@@ -27,6 +27,8 @@ struct MacAgentActionCard: View {
     /// Allow always on a chat's built-in call (`builtin_tool_call`): approve and save the rule its card offers. Nil
     /// hides the button.
     var onApproveAlways: (() -> Void)?
+    /// Opens the browser panel of the chat a `browser_signin` card came from (#3215). Nil hides **Open the panel**.
+    var onOpenBrowserPanel: ((AgentAction) -> Void)?
     /// Names a workbench by id, for a chat's workbench-tool proposal whose args pin `workbench_id`. Nil shows "#<id>".
     var workbenchName: ((Int64) -> String?)?
     /// Re-consents a Slack account whose token lacks the send grant and returns why it failed, nil on success. Nil
@@ -48,7 +50,7 @@ struct MacAgentActionCard: View {
     var draftSessions: [String: AutomationDryRunSessions] = [:]
     /// Dismiss on a session call whose outcome is unknown (`ConnectorCallProposal.awaitsDismissal`). Nil hides it.
     var onDismiss: (() -> Void)?
-    /// A session-applied call (`claude_ai_connector_call`): whether the live chat session that proposed it still waits
+    /// A session-applied call (an assistant connector call): whether the live chat session that proposed it still waits
     /// on it. False shows "Chat session ended" and offers no Approve.
     var sessionHoldsCall = false
     /// The Inbox target button's state of this `create_target` proposal; nil elsewhere. When it is `.stuck` the card
@@ -76,11 +78,12 @@ struct MacAgentActionCard: View {
         let state = Self.state(inFlight: inFlight, gestureError: gestureError)
         let row = Self.targetRow(targetButtonState, status: action.status)
         let busy = inFlight
-        return ChatApprovalServices(
+        var services = ChatApprovalServices(
             decide: { _, answer in
                 switch answer {
                 case .approve(nil): approve()
                 case .approve(let patch?): approveEdited?(patch)
+                case .answer(let browser): if let patch = browser.patch { approveEdited?(patch) }
                 case .reject: reject()
                 }
             },
@@ -100,6 +103,8 @@ struct MacAgentActionCard: View {
             decisionOverride: { _ in Self.targetRowView(row, inFlight: busy, onTryAgain: retry) },
             workbenchName: workbenchName
         )
+        services.answersBrowserCards(openPanel: onOpenBrowserPanel, sendsAnswer: approveEdited != nil)
+        return services
     }
 
     // MARK: - The Mac's pieces
@@ -221,12 +226,16 @@ extension MacAgentActionCard {
             ConnectorCallProposal.canApprove(action, sessionHolds: sessionHolds)
                 && ConnectorCallProposal(action: action) != nil
         case let .slack(slack): slack.canApprove(text: slack.text, pick: nil)
-        case .plain: !ChatAgentAction.watchmanTools.contains(action.tool)
-        case .none: false
+        case .plain: !ChatAgentAction.wholeTextTools.contains(action.tool)
+        case .browser, .none: false
         }
         // A chat's built-in call takes no edits (Go refuses a patch): its row opens the card read-only instead.
-        let open: InboxRowActionsContent.ActionButton =
+        // A browser card is answered on the card itself.
+        let open: InboxRowActionsContent.ActionButton = if action.isBrowserCard {
+            .openCard
+        } else {
             action.tool == ChatAgentAction.builtinToolCallTool ? .viewCall : .edit
+        }
         return (approves ? [.approve] : []) + [.reject, open]
     }
 
@@ -237,7 +246,7 @@ extension MacAgentActionCard {
         if let builtin = BuiltinCallProposal.rowLine(for: action) { return builtin }
         let detail: [String] = if let connector = ConnectorCallProposal(action: action) {
             [connector.server, connector.toolName]
-        } else if action.tool == ConnectorCallProposal.tool {
+        } else if ConnectorCallProposal.isConnectorCall(action) {
             [] // unreadable: the card falls back to raw args, the row to the name
         } else if let slack = SlackSendProposal(action: action) {
             [slack.recipientLine, slack.text]
@@ -261,17 +270,22 @@ extension ChatApprovalServices {
         highlighted: ((AgentAction) -> Bool)? = nil,
         reconnectSlack: @escaping (Int64) async -> SlackReconnectOutcome,
         reconnectSlackWait: @escaping (Int64) -> MacAgentActionCard.SlackSignInWait?,
-        sessionHolds: @escaping (AgentAction) -> Bool
+        sessionHolds: @escaping (AgentAction) -> Bool,
+        openBrowserPanel: ((AgentAction) -> Void)? = nil
     ) -> ChatApprovalServices {
-        ChatApprovalServices(
-            resolve: { payload in feed.rows.first { $0.id == payload.id } },
+        // The digest of what the card showed (AGENT-07): the stored args of a loaded row, the payload's digest before
+        // it loads. A card without one offers no Approve.
+        let approve: (AgentAction, String?) -> Void = { action, patch in
+            guard let digest = action.approveDigest else { return }
+            Task { await feed.approve(action.id, digest: digest, patch: patch) }
+        }
+        var services = ChatApprovalServices(
+            // The row is what the owner acts on; only the feed knows that the engine calls an edit interrupted.
+            resolve: { payload in feed.rows.first { $0.id == payload.id }?.withServerFlags(of: payload) },
             decide: { action, answer in
                 switch answer {
-                case .approve(let patch):
-                    // The digest of what the card showed (AGENT-07): the stored args of a loaded row, the payload's
-                    // digest before it loads. A card without one offers no Approve.
-                    guard let digest = action.approveDigest else { return }
-                    Task { await feed.approve(action.id, digest: digest, patch: patch) }
+                case .approve(let patch): approve(action, patch)
+                case .answer(let browser): if let patch = browser.patch { approve(action, patch) }
                 case .reject:
                     Task { await feed.reject(action.id) }
                 }
@@ -298,5 +312,14 @@ extension ChatApprovalServices {
             },
             highlighted: highlighted
         )
+        services.answersBrowserCards(openPanel: openBrowserPanel, sendsAnswer: true)
+        return services
+    }
+
+    /// The agent browser's cards on the Mac: the browser panel is on this machine, and an answer goes out as a patch.
+    fileprivate mutating func answersBrowserCards(openPanel: ((AgentAction) -> Void)?, sendsAnswer: Bool) {
+        answersBrowserGrant = sendsAnswer
+        finishesBrowserSignin = sendsAnswer
+        openBrowserPanel = openPanel
     }
 }

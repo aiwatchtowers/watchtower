@@ -425,8 +425,15 @@ struct HubPairCLIStreamer: HubPairStreaming {
     let binaryPath: String
 
     func startPairing() async throws -> HubPairSession {
+        try await Self.launch(binaryPath: binaryPath, args: Self.args)
+    }
+
+    /// One `watchtower … --json --stream` child as a session: its stdout
+    /// lines, a line to its stdin, its failure once reaped, a stop to its
+    /// group (`aoh accept`, `aoh signin`, `aoh unlink` use it too).
+    static func launch(binaryPath: String, args: [String]) async throws -> HubPairSession {
         let environment = await Constants.resolvedEnvironmentAsync()
-        let process = try CodeCLIProcess.launch(executable: binaryPath, arguments: Self.args, environment: environment)
+        let process = try CodeCLIProcess.launch(executable: binaryPath, arguments: args, environment: environment)
         let output = process.output
         let lines = AsyncStream<String> { continuation in
             let reader = Task.detached {

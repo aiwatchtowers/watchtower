@@ -129,7 +129,7 @@ final class HomeQueriesCoachTests: XCTestCase {
             return (try Row.fetchOne(d, sql: "SELECT * FROM coach_proposals"), conv)
         }
         let p = CoachProposal(row: try XCTUnwrap(row))
-        XCTAssertEqual(p.destination, "claude_skill_user", "the 00235 pair reads under its old name")
+        XCTAssertEqual(p.destination, "claude_skill_user", "the 00258 pair reads under its old name")
         XCTAssertEqual(p.origin, "chat")
         XCTAssertEqual(p.skill, "review-pr")
         XCTAssertEqual(p.conversationID, conv)

@@ -158,6 +158,42 @@ func TestAgent05_SettleFromDraftOnlyAtTheSavedRevision(t *testing.T) {
 	assert.Equal(t, "pending", row.Status)
 }
 
+// ClaimAgentAction claims only the row as the caller read it: a retry that
+// read a failed row's error loses its claim when another apply claimed,
+// ran and failed the row again in between (the error moved), so the
+// decision it took from that error is never acted on.
+func TestAgentActions_ClaimRequiresTheErrorItSaw(t *testing.T) {
+	database := openTestDB(t)
+	id, err := database.InsertAgentAction(AgentAction{Tool: "create_target", ArgsJSON: `{}`})
+	require.NoError(t, err)
+	_, err = database.Exec(`UPDATE agent_actions SET status = 'approved' WHERE id = ?`, id)
+	require.NoError(t, err)
+	ok, err := database.TransitionAgentAction(id, []string{"approved"}, "failed", "", "not made: never attempted: x")
+	require.NoError(t, err)
+	require.True(t, ok)
+
+	// A claims as it read the row, runs and fails differently.
+	ok, err = database.ClaimAgentAction(id, []string{"approved", "failed"}, "not made: never attempted: x")
+	require.NoError(t, err)
+	require.True(t, ok)
+	row, err := database.GetAgentAction(id)
+	require.NoError(t, err)
+	assert.Equal(t, "executing", row.Status)
+	assert.Equal(t, "not made: never attempted: x", row.Error, "the claim keeps the error")
+	ok, err = database.TransitionAgentAction(id, []string{"executing"}, "failed", "", "context deadline exceeded")
+	require.NoError(t, err)
+	require.True(t, ok)
+
+	// B read the row before A: its claim no longer matches.
+	ok, err = database.ClaimAgentAction(id, []string{"approved", "failed"}, "not made: never attempted: x")
+	require.NoError(t, err)
+	assert.False(t, ok)
+	row, err = database.GetAgentAction(id)
+	require.NoError(t, err)
+	assert.Equal(t, "failed", row.Status)
+	assert.Equal(t, "context deadline exceeded", row.Error)
+}
+
 func TestToolTrust_DefaultAskAndUpsert(t *testing.T) {
 	database := openTestDB(t)
 	defer database.Close()

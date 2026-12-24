@@ -1,6 +1,7 @@
 import Foundation
 import os
 import StoreKit
+import UIKit
 
 /// The real store: StoreKit 2, one auto-renewable product. Unverified results never become a `RelayTransaction`.
 final class StoreKitRelayStore: RelaySubscriptionStore, @unchecked Sendable {
@@ -140,6 +141,23 @@ final class StoreKitRelayStore: RelaySubscriptionStore, @unchecked Sendable {
     static func holdsCurrentEntitlement(productID: String, now: Date, reads: RelayEntitlementReads = .live) async -> Bool {
         guard let entry = await reads.currentEntitlement(productID), entry.productID == productID else { return false }
         return await isCurrent(entry.transaction, now: now, inGracePeriod: entry.inGracePeriod)
+    }
+
+    /// Apple's subscriptions sheet over the active scene (D2, D4, D7). False when it could not show (no active scene,
+    /// StoreKit's error): the caller opens Apple's page instead.
+    @MainActor
+    static func showManageSubscriptions() async -> Bool {
+        let scene = UIApplication.shared.connectedScenes
+            .compactMap { $0 as? UIWindowScene }
+            .first { $0.activationState == .foregroundActive }
+        guard let scene else { return false }
+        do {
+            try await AppStore.showManageSubscriptions(in: scene)
+            return true
+        } catch {
+            logger.error("relay store: manage subscriptions did not show: \(error.localizedDescription, privacy: .public)")
+            return false
+        }
     }
 
     /// A transaction that is not revoked and is either before its expiry or, past it, in billing grace

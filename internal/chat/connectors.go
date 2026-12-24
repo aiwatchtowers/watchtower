@@ -252,6 +252,12 @@ func ReadConnectorsFile(path string) (ConnectorSnapshot, error) {
 	if err != nil {
 		return ConnectorSnapshot{}, fmt.Errorf("reading %s: %w", ConnectorsFileName, err)
 	}
+	return DecodeConnectorsFile(data)
+}
+
+// DecodeConnectorsFile decodes the sidecar's bytes (ReadConnectorsFile
+// without the read); keys it lacks read as zero values.
+func DecodeConnectorsFile(data []byte) (ConnectorSnapshot, error) {
 	var f connectorsFile
 	if err := json.Unmarshal(data, &f); err != nil {
 		return ConnectorSnapshot{}, fmt.Errorf("decoding %s: %w", ConnectorsFileName, err)

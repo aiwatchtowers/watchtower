@@ -23,7 +23,6 @@ final class PastingTextViewTests: XCTestCase {
     private var delegate: UndoDelegate!
     private var pasted: [(Data, String)] = []
     private var attachedFiles: [[URL]] = []
-    private var longPastes: [LongPaste] = []
 
     override func setUp() {
         super.setUp()
@@ -32,7 +31,6 @@ final class PastingTextViewTests: XCTestCase {
         delegate = UndoDelegate()
         pasted = []
         attachedFiles = []
-        longPastes = []
         inlinePastes = []
     }
 
@@ -55,7 +53,6 @@ final class PastingTextViewTests: XCTestCase {
                 return true
             }
             view.onAttachFiles = { self.attachedFiles.append($0) }
-            view.onLongTextPaste = { self.longPastes.append($0) }
         }
         return view
     }
@@ -126,77 +123,14 @@ final class PastingTextViewTests: XCTestCase {
         XCTAssertEqual(view.string, "hello")
     }
 
-    func testShortTextInsertsWithNoOffer() {
+    func testShortTextInserts() {
         pasteboard.setString("hello", forType: .string)
         let view = makeView()
         view.string = "say "
         view.setSelectedRange(NSRange(location: 4, length: 0))
         view.paste(nil)
         XCTAssertEqual(view.string, "say hello")
-        XCTAssertTrue(longPastes.isEmpty)
         XCTAssertTrue(pasted.isEmpty)
-    }
-
-    func testLongTextReportsTheInsertedText() throws {
-        let long = String(repeating: "x", count: PasteClassifier.longTextThreshold)
-        pasteboard.setString(long, forType: .string)
-        let view = makeView()
-        view.string = "see: "
-        view.setSelectedRange(NSRange(location: 5, length: 0))
-        view.paste(nil)
-        XCTAssertEqual(view.string, "see: " + long)
-        let paste = try XCTUnwrap(longPastes.first)
-        XCTAssertEqual(paste.text, long)
-        XCTAssertTrue(paste.isIntact())
-    }
-
-    func testAttachRemovesThePasteOnlyOnSuccessAndUndoRestoresIt() async throws {
-        let long = String(repeating: "y", count: PasteClassifier.longTextThreshold)
-        pasteboard.setString(long, forType: .string)
-        let view = makeView(undoable: true)
-        view.string = "a "
-        view.setSelectedRange(NSRange(location: 2, length: 0))
-        grouped { view.paste(nil) }
-        grouped { view.insertText(" b", replacementRange: NSRange(location: (view.string as NSString).length, length: 0)) }
-        let paste = try XCTUnwrap(longPastes.first)
-        await grouped {
-            await paste.attach { data, name in
-                XCTAssertEqual(name, PasteClassifier.pastedTextName)
-                XCTAssertEqual(data, Data(long.utf8))
-                return true
-            }
-        }
-        XCTAssertEqual(view.string, "a  b")
-        XCTAssertEqual(view.selectedRange(), NSRange(location: 2, length: 0))
-        delegate.undo.undo()
-        XCTAssertEqual(view.string, "a " + long + " b", "⌘Z puts the attached text back")
-    }
-
-    func testRefusedAttachKeepsTheText() async throws {
-        let long = String(repeating: "z", count: PasteClassifier.longTextThreshold)
-        pasteboard.setString(long, forType: .string)
-        let view = makeView()
-        view.paste(nil)
-        let paste = try XCTUnwrap(longPastes.first)
-        await paste.attach { _, _ in false }
-        XCTAssertEqual(view.string, long)
-    }
-
-    func testEditingThePastedRangeMakesTheOfferStale() async throws {
-        let long = String(repeating: "w", count: PasteClassifier.longTextThreshold)
-        pasteboard.setString(long, forType: .string)
-        let view = makeView()
-        view.paste(nil)
-        let paste = try XCTUnwrap(longPastes.first)
-        view.insertText("!", replacementRange: NSRange(location: 0, length: 0))
-        XCTAssertFalse(paste.isIntact(), "text before the paste shifted it: the offer is stale")
-        var attachCalls = 0
-        await paste.attach { _, _ in
-            attachCalls += 1
-            return true
-        }
-        XCTAssertEqual(attachCalls, 0, "a stale paste is never attached")
-        XCTAssertEqual(view.string, "!" + long)
     }
 
     // MARK: - Inline paste tokens (#2065 §6)
@@ -231,8 +165,8 @@ final class PastingTextViewTests: XCTestCase {
         XCTAssertEqual(view.selectedRange(), NSRange(location: 14, length: 0), "caret after the token")
     }
 
-    func testInlineLongTextPasteInsertsTokenNoOffer() async throws {
-        let long = String(repeating: "x\n", count: PasteClassifier.longTextThreshold / 2)
+    func testInlineLongTextPasteInsertsToken() async throws {
+        let long = String(repeating: "x\n", count: 5_000)
         pasteboard.setString(long, forType: .string)
         let view = makeInlineView(label: "[Pasted text #1 +5000 lines]")
 
@@ -240,13 +174,12 @@ final class PastingTextViewTests: XCTestCase {
 
         let inserted = await eventually { view.string == "[Pasted text #1 +5000 lines]" }
         XCTAssertTrue(inserted, String(view.string.prefix(40)))
-        XCTAssertTrue(longPastes.isEmpty, "no Attach-as-file offer")
         guard case let .text(text)? = inlinePastes.first else { return XCTFail("no text paste") }
         XCTAssertEqual(text, long)
     }
 
     func testSecondInlineTextPasteGoesOnItsOwnLine() async throws {
-        let long = String(repeating: "x\n", count: PasteClassifier.longTextThreshold / 2)
+        let long = String(repeating: "x\n", count: 5_000)
         pasteboard.setString(long, forType: .string)
         let view = makeInlineView(label: "[Pasted text #2 +5000 lines]")
         view.string = "[Pasted text #1 +5000 lines]"
@@ -261,7 +194,7 @@ final class PastingTextViewTests: XCTestCase {
     }
 
     func testInlinePasteBeforeATokenBreaksAfterItAndKeepsTheCaretOnItsLine() async throws {
-        let long = String(repeating: "x\n", count: PasteClassifier.longTextThreshold / 2)
+        let long = String(repeating: "x\n", count: 5_000)
         pasteboard.setString(long, forType: .string)
         let label = "[Pasted text #2 +5000 lines]"
         let view = makeInlineView(label: label)

@@ -22,35 +22,254 @@ struct SessionChatRoute: Hashable {
     }
 }
 
-/// The last finished chat open's numbers, kept in memory until the next
-/// `session_chat_request` of any chat carries them to the Mac, once.
+/// The last finished chat open's numbers until the next `session_chat_request`
+/// of any chat carries them to the Mac, once. With a store they are kept in the
+/// replica too (board #3119), so a process that dies before that request leaves
+/// them to the next one, which sends them marked `carried_over`.
+///
+/// Writers of the kept copy (`replica_meta.last_chat_open`): `record` stores it
+/// and `init` forgets one it cannot read, both on one serial queue off the main
+/// actor, in call order; the request that carries the numbers forgets the copy
+/// inside the transaction that inserts its outbox row, and only while the copy
+/// still holds those numbers (`ReplicaStore.forgetLastChatOpen`). A newer
+/// `record` always wins: queued before that transaction it is written first
+/// (the send awaits `flushed`) and no longer matches; queued after, it lands
+/// after the delete. A process that dies after the row's commit leaves no copy,
+/// so the numbers never go twice; one that dies before it leaves the copy to
+/// the next process. A later process reads the copy at its start and owns it
+/// from then on; the earlier one is gone by then.
 @MainActor
 final class SessionChatOpenTimings {
+    /// One return to the foreground and what its wake found so far. An open
+    /// takes the one in effect at its tap; a later return makes a new one.
+    @MainActor
+    final class Activation {
+        /// When it came, on the timings' clock.
+        let at: TimeInterval
+        fileprivate(set) var wakeMs: Int?
+        fileprivate(set) var wakeRead = SessionChatOpenTiming.WakeRead.running
+        fileprivate(set) var wakeSocket: SessionChatOpenTiming.WakeSocket?
+
+        fileprivate init(at: TimeInterval) { self.at = at }
+    }
+
+    /// An open's tap and the context in effect then.
+    struct Tap {
+        fileprivate let route: SessionChatRoute
+        fileprivate let at: TimeInterval
+        fileprivate let activation: Activation?
+        fileprivate let processAge: TimeInterval?
+        fileprivate let launchAge: TimeInterval?
+        fileprivate let skippedBefore: Int
+    }
+
     /// Numbers taken for a send, with the generation they were recorded in.
     struct Taken {
         let timing: SessionChatOpenTiming
+        /// The kept copy holding them, as stored (nil without a store): the send forgets it with its row.
+        let raw: String?
         fileprivate let generation: Int
     }
 
-    private(set) var last: SessionChatOpenTiming?
-    private var generation = 0
-
-    func record(_ timing: SessionChatOpenTiming) {
-        generation += 1
-        last = timing
+    /// The replica's copy, as stored: the numbers and the process (and record) that measured them.
+    private struct Kept: Codable {
+        let process: String
+        /// Makes each record's copy unique, so forgetting a sent copy never forgets a newer one with the same
+        /// numbers. Absent from a copy an earlier build kept.
+        let generation: Int?
+        let timing: SessionChatOpenTiming
     }
 
-    /// The numbers to send now; they are cleared.
+    /// A wake's numbers count for an open tapped at most this long after the return.
+    static let wakeWindow: TimeInterval = 60
+
+    private(set) var last: SessionChatOpenTiming?
+    /// The kept copy of `last`, as stored.
+    private var lastRaw: String?
+    private var generation = 0
+    /// Requests not queued, per chat, for this object's life; an open counts the ones after its tap.
+    private var skipped: [SessionChatRoute: Int] = [:]
+    /// The return to the foreground in effect: nil before the first one and while the app is away.
+    private(set) var activation: Activation?
+    private let store: ReplicaStore?
+    private let process: String
+    private let processAge: (() -> TimeInterval)?
+    private let launchAge: (() -> TimeInterval?)?
+    private let uptime: () -> TimeInterval
+    private let writes = DispatchQueue(label: "SessionChatOpenTimings.writes")
+    nonisolated private static let logger = Logger(subsystem: "WatchtowerMobile", category: "SessionChatTiming")
+
+    /// `store` keeps unsent numbers across processes (nil: memory only);
+    /// `process` names this process; `processAge` and `launchAge` (nil: not
+    /// sent) and `uptime` (monotonic) are its clocks. The app passes all of
+    /// them (`app(store:)`).
+    init(
+        store: ReplicaStore? = nil,
+        process: String = AppProcess.id,
+        processAge: (() -> TimeInterval)? = nil,
+        launchAge: (() -> TimeInterval?)? = nil,
+        uptime: @escaping () -> TimeInterval = AppProcess.elapsed
+    ) {
+        self.store = store
+        self.process = process
+        self.processAge = processAge
+        self.launchAge = launchAge
+        self.uptime = uptime
+        if let (timing, raw) = loadKept() { (last, lastRaw) = (timing, raw) }
+    }
+
+    /// The app's: kept in `store`, on this process's clocks (HubSession).
+    static func app(store: ReplicaStore) -> SessionChatOpenTimings {
+        SessionChatOpenTimings(store: store, processAge: AppProcess.age, launchAge: AppProcess.launchAge)
+    }
+
+    /// The app came back to the foreground (HubSession.setActive): the opens tapped from now on take this return.
+    @discardableResult
+    func noteActivated() -> Activation {
+        let activation = Activation(at: uptime())
+        self.activation = activation
+        return activation
+    }
+
+    /// The app left: a read still running then never ends for that return.
+    func noteLeft() {
+        if let activation, activation.wakeRead == .running { activation.wakeRead = .left }
+        activation = nil
+    }
+
+    /// That return's read of every zone ended now.
+    func noteWakeRead(_ activation: Activation) {
+        guard activation.wakeRead == .running else { return }
+        activation.wakeMs = Self.ms(uptime() - activation.at)
+        activation.wakeRead = .done
+    }
+
+    /// That return's read of every zone failed.
+    func noteWakeFailed(_ activation: Activation) {
+        if activation.wakeRead == .running { activation.wakeRead = .failed }
+    }
+
+    /// That return's read ended without reading every zone (a CloudKit throttle, a relay resync on hold): no
+    /// `wakeMs`, never a read claimed that did not run.
+    func noteWakeHeld(_ activation: Activation) {
+        if activation.wakeRead == .running { activation.wakeRead = .held }
+    }
+
+    /// That return ran no read: the last sync was recent, only the socket is checked.
+    func noteWakeSkipped(_ activation: Activation) {
+        if activation.wakeRead == .running { activation.wakeRead = .skippedRecent }
+    }
+
+    /// That return's socket check (nil: none ran, it was abandoned, or the transport has no socket).
+    func noteWakeSocket(_ verdict: SessionChatOpenTiming.WakeSocket?, for activation: Activation) {
+        if let verdict { activation.wakeSocket = verdict }
+    }
+
+    /// A request for `route` was not queued because this process's own earlier one still waited in the outbox.
+    func noteSkipped(_ route: SessionChatRoute) { skipped[route, default: 0] += 1 }
+
+    /// An open of `route` was tapped now: the context its numbers carry.
+    func tapped(_ route: SessionChatRoute) -> Tap {
+        Tap(
+            route: route, at: uptime(), activation: activation, processAge: processAge?(),
+            launchAge: launchAge.flatMap { $0() }, skippedBefore: skipped[route] ?? 0)
+    }
+
+    /// Records a finished open with its tap's context (nil: none): the process's age and the time since its launch at
+    /// the tap, the requests for its chat skipped since the tap, and the return in effect at the tap when it came
+    /// shortly before (how its wake stood now). The kept copy is written off the main actor.
+    func record(_ timing: SessionChatOpenTiming, tap: Tap? = nil) {
+        var timing = timing
+        if let tap {
+            timing.processAgeMs = tap.processAge.map(Self.ms)
+            timing.launchAgeMs = tap.launchAge.map(Self.ms)
+            let skippedSinceTap = (skipped[tap.route] ?? 0) - tap.skippedBefore
+            timing.requestsSkipped = skippedSinceTap > 0 ? skippedSinceTap : nil
+            if let activation = tap.activation {
+                let sinceActive = tap.at - activation.at
+                if sinceActive >= 0, sinceActive <= Self.wakeWindow {
+                    timing.sinceActiveMs = Self.ms(sinceActive)
+                    timing.wakeMs = activation.wakeMs
+                    timing.wakeRead = activation.wakeRead
+                    timing.wakeSocket = activation.wakeSocket
+                }
+            }
+        }
+        generation += 1
+        last = timing
+        guard store != nil else { return }
+        lastRaw = encoded(timing)
+        // A copy that cannot be encoded forgets the older one: those numbers are not the latest any more.
+        persist(lastRaw)
+    }
+
+    /// The numbers to send now; they are cleared in memory, the kept copy
+    /// stays until the send's row commits (or a newer open replaces it).
     func take() -> Taken? {
         guard let timing = last else { return nil }
         last = nil
-        return Taken(timing: timing, generation: generation)
+        return Taken(timing: timing, raw: lastRaw, generation: generation)
+    }
+
+    /// Waits until the kept-copy writes queued so far are in the replica.
+    func flushed() async {
+        guard store != nil else { return }
+        await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in writes.async { done.resume() } }
     }
 
     /// A send that did not go out gives the numbers back, unless a newer open
     /// was recorded since (then these are stale, whether or not it was sent).
+    /// Memory only: the kept copy was never forgotten.
     func putBack(_ taken: Taken) {
         if last == nil, generation == taken.generation { last = taken.timing }
+    }
+
+    private static func ms(_ seconds: TimeInterval) -> Int { Int((max(0, seconds) * 1_000).rounded()) }
+
+    private func encoded(_ timing: SessionChatOpenTiming) -> String? {
+        do {
+            let data = try RelayCoder.makeEncoder().encode(Kept(process: process, generation: generation, timing: timing))
+            return String(bytes: data, encoding: .utf8)
+        } catch {
+            Self.logger.error("chat open numbers not encoded: \(String(describing: error), privacy: .public)")
+            return nil
+        }
+    }
+
+    /// The kept copy and its numbers (marked carried over when another process kept them).
+    private func loadKept() -> (SessionChatOpenTiming, String)? {
+        guard let store else { return nil }
+        let raw: String
+        do {
+            guard let stored = try store.lastChatOpen() else { return nil }
+            raw = stored
+        } catch {
+            // The copy stays for a later read; this process starts without it.
+            Self.logger.error("kept chat open not read: \(String(describing: error), privacy: .public)")
+            return nil
+        }
+        do {
+            let kept = try RelayCoder.makeDecoder().decode(Kept.self, from: Data(raw.utf8))
+            return (kept.process == process ? kept.timing : kept.timing.carriedOverByLaterProcess(), raw)
+        } catch {
+            // Numbers only: a copy that cannot be read is dropped, the next open writes a new one.
+            Self.logger.error("kept chat open unreadable, dropped: \(String(describing: error), privacy: .public)")
+            persist(nil)
+            return nil
+        }
+    }
+
+    /// Stores `raw` as the kept copy (nil forgets it) on the serial write queue.
+    private func persist(_ raw: String?) {
+        guard let store else { return }
+        writes.async {
+            do {
+                try store.setLastChatOpen(raw)
+            } catch {
+                // The numbers still ride in memory; only a process death loses them now.
+                Self.logger.error("chat open numbers not kept: \(String(describing: error), privacy: .public)")
+            }
+        }
     }
 }
 
@@ -87,14 +306,27 @@ final class SessionChatRequester {
 
     /// The app's requester: one idempotent action through the outbox, the
     /// session's own record as its entity. A request for the same chat that
-    /// still waits in the outbox (the Mac was away) is not queued again: the
-    /// Mac would otherwise see a backlog of repeats once it is back.
+    /// this requester queued and that still waits in the outbox (the Mac was
+    /// away) is not queued again: the Mac would otherwise see a backlog of
+    /// repeats once it is back.
+    ///
+    /// Only a request this requester queued counts, told by its action id, not
+    /// by a time (board #3119): a row an earlier process left pending may sit
+    /// behind a socket that died with it, so a relaunched app asks at once, and
+    /// a wall clock stepped either way cannot make an old row look new or this
+    /// process's own rows look old. Both rows then reach the Mac, which takes a
+    /// repeat inside a watch as an extension of it (`ChatWatchRegistry.Watch`).
+    /// The queued row's age is read on `elapsed`, a monotonic clock that keeps
+    /// counting while the phone sleeps.
     static func sending(
         through outbox: ActionOutbox,
         store: ReplicaStore,
+        timings: SessionChatOpenTimings? = nil,
+        elapsed: @escaping () -> TimeInterval = AppProcess.elapsed,
         ticks: @escaping () -> AsyncStream<Void> = SessionChatRequester.clockTicks
     ) -> SessionChatRequester {
-        let timings = SessionChatOpenTimings()
+        let timings = timings ?? SessionChatOpenTimings()
+        let queuedHere = QueuedRequests()
         return SessionChatRequester(ticks: ticks, timings: timings) { route in
             let entity = SliceKind.terminalSession.recordName(id: String(route.sessionID))
             let base = SessionChatRequestParams(sessionID: route.sessionID, subagentID: route.agentID, toolUseID: route.toolUseID)
@@ -102,20 +334,33 @@ final class SessionChatRequester {
             // A queued request older than this would reach the Mac too late
             // to open a watch (it opens none past five minutes), so a fresh
             // one goes out beside it.
+            queuedHere.forgetOlder(than: elapsed() - Self.queuedRequestFreshness)
             let queued = try store.pendingActions(forEntity: entity).contains {
                 $0.state == .pending && $0.action.kind == SessionChatRequestParams.actionKind
-                    && Self.sameRoute($0.action.params, params)
-                    && Date().timeIntervalSince($0.createdAt) < Self.queuedRequestFreshness
+                    && Self.sameRoute($0.action.params, params) && queuedHere.contains($0.id)
             }
-            guard !queued else { return }
-            // The last open's numbers ride on this request once; a request that
+            guard !queued else {
+                timings.noteSkipped(route)
+                return
+            }
+            // The last open's numbers ride on this request once: their kept
+            // copy goes in the transaction that inserts the row, a request that
             // did not go out gives them back.
             let taken = timings.take()
             do {
                 let sent = try SessionChatRequestParams(
                     sessionID: route.sessionID, subagentID: route.agentID, toolUseID: route.toolUseID, lastOpen: taken?.timing
                 ).wireParams()
-                try await outbox.enqueue(kind: SessionChatRequestParams.actionKind, entityRecordName: entity, params: sent)
+                await timings.flushed()
+                let forget = taken?.raw.map { raw in
+                    { @Sendable (db: Database) throws in try ReplicaStore.forgetLastChatOpen(db, ifStill: raw) }
+                }
+                // Read before the enqueue, which stamps the row's `created_at` before its seal and save: a slow
+                // enqueue then ages the row from no later than its stamp, never past the freshness limit.
+                let queuedAt = elapsed()
+                let id = try await outbox.enqueue(
+                    kind: SessionChatRequestParams.actionKind, entityRecordName: entity, params: sent, alongside: forget)
+                queuedHere.note(id, at: queuedAt)
             } catch {
                 if let taken { timings.putBack(taken) }
                 throw error
@@ -182,6 +427,20 @@ final class SessionChatRequester {
     }
 }
 
+/// The `session_chat_request` rows one requester queued, by action id, with
+/// when it queued each on its monotonic clock.
+@MainActor
+private final class QueuedRequests {
+    private var queued: [String: TimeInterval] = [:]
+
+    func note(_ id: String, at time: TimeInterval) { queued[id] = time }
+
+    func contains(_ id: String) -> Bool { queued[id] != nil }
+
+    /// Rows queued before `time` no longer cover a repeat.
+    func forgetOlder(than time: TimeInterval) { queued = queued.filter { $0.value > time } }
+}
+
 /// Times a record's decode on the observation's reader thread.
 struct DecodeProbe: Sendable {
     let clock: @Sendable () -> TimeInterval
@@ -242,6 +501,8 @@ final class SessionChatViewModel {
     /// One screen open's numbers while it is measured.
     private struct OpenMeasurement {
         var start: TimeInterval?
+        /// The tap's context (board #3119), taken with `start`.
+        var tap: SessionChatOpenTimings.Tap?
         var finished = false
         /// When the record (never the kept copy) arrived.
         var tapToRecordMs: Int?
@@ -249,6 +510,12 @@ final class SessionChatViewModel {
         var decodeMs: Int?
         /// When the kept copy's newest bubble was drawn, before the record arrived.
         var keptFrameMs: Int?
+        /// The feed is on its way to a reading place: the end on screen is not yet what the chat opens at.
+        var awaitsPlace = false
+        /// When that end was drawn, for a place that is not reached.
+        var endFrameMs: Int?
+        /// That end was the kept copy's (#3463): the record may have replaced it by the time the place is given up.
+        var endFrameKept = false
         let decoded = OSAllocatedUnfairLock<Int?>(initialState: nil)
     }
 
@@ -329,7 +596,10 @@ final class SessionChatViewModel {
     func appeared() {
         shown = true
         // One measurement per screen: a return from a pushed subagent is not an open.
-        if open.start == nil { open.start = clock() }
+        if open.start == nil {
+            open.start = clock()
+            open.tap = requester.timings.tapped(SessionChatRoute(sessionID: sessionID, agentID: agentID, toolUseID: toolUseID))
+        }
         observe()
         requester.start(sessionID: sessionID, agentID: agentID, toolUseID: toolUseID)
         patience?.cancel()
@@ -345,6 +615,7 @@ final class SessionChatViewModel {
     /// The screen went away: stop asking.
     func disappeared() {
         shown = false
+        restoring(false)
         if open.start != nil, !open.finished {
             // A kept copy drawn before the record still counts as the first frame.
             finishOpen(firstFrameMs: open.keptFrameMs, abandonedMs: elapsedMs())
@@ -416,14 +687,41 @@ final class SessionChatViewModel {
     /// the open finishes when the record arrives.
     func newestBubbleAppeared() {
         guard open.start != nil, !open.finished else { return }
-        // The source is what is on screen: a record that arrived and went away
+        guard !open.awaitsPlace else {
+            if open.endFrameMs == nil {
+                open.endFrameMs = elapsedMs()
+                open.endFrameKept = keptAt != nil
+            }
+            return
+        }
+        frameDrawn(at: nil, kept: keptAt != nil)
+    }
+
+    /// The feed is on its way to a reading place, or stopped short of it: then the chat opened at its end, when that
+    /// was drawn.
+    func restoring(_ isRestoring: Bool) {
+        guard open.start != nil, !open.finished, isRestoring != open.awaitsPlace else { return }
+        open.awaitsPlace = isRestoring
+        if !isRestoring, let endFrameMs = open.endFrameMs { frameDrawn(at: endFrameMs, kept: open.endFrameKept) }
+    }
+
+    /// The chat opened at its place, whose newest bubble may never come on screen.
+    func placeReached() {
+        open.awaitsPlace = false
+        newestBubbleAppeared()
+    }
+
+    /// `ms`: when the frame was drawn, nil for now. `kept`: whether that frame was the kept copy's, as it stood when
+    /// the frame was drawn.
+    private func frameDrawn(at ms: Int?, kept: Bool) {
+        // The source is what was on screen at the frame: a record that arrived and went away
         // before its bubble was drawn leaves the kept copy's frame.
-        if keptAt != nil, open.keptFrameMs == nil {
-            open.keptFrameMs = elapsedMs()
+        if kept, open.keptFrameMs == nil {
+            open.keptFrameMs = ms ?? elapsedMs()
             timingSource = .kept
         }
         if open.tapToRecordMs != nil {
-            finishOpen(firstFrameMs: open.keptFrameMs ?? elapsedMs(), abandonedMs: nil)
+            finishOpen(firstFrameMs: open.keptFrameMs ?? ms ?? elapsedMs(), abandonedMs: nil)
         }
     }
 
@@ -501,7 +799,7 @@ final class SessionChatViewModel {
         abandoned_ms=\(Self.field(timing.abandonedMs), privacy: .public) \
         source=\(timing.source.rawValue, privacy: .public)
         """)
-        requester.timings.record(timing)
+        requester.timings.record(timing, tap: open.tap)
     }
 
     /// No record after the wait limit: the Mac may be asleep. The open stays measured.

@@ -758,6 +758,56 @@
         "record_name": "a-BBBBBBBB-0000-4000-8000-000000000002-10",
         "status": "pending"
       }
+    },
+    {
+      "name": "automation_run_with_input",
+      "json": {
+        "id": "A13",
+        "kind": "automation_run",
+        "entity_id": "3",
+        "params": {
+          "workbench_id": 7,
+          "confirmed": true,
+          "input": {
+            "project": "OPS",
+            "days_back": 7,
+            "ratio": 7.5,
+            "dry": true,
+            "note": "line one\nline two"
+          }
+        },
+        "created_at": 1730000000,
+        "status": "pending",
+        "device_id": "BBBBBBBB-0000-4000-8000-000000000002",
+        "hub_id": "AAAAAAAA-0000-4000-8000-000000000001",
+        "action_seq": 13
+      },
+      "expect": {
+        "id": "A13",
+        "kind": "automation_run",
+        "entity_id": "3",
+        "params": {
+          "workbench_id": 7,
+          "confirmed": true,
+          "input": {
+            "project": "OPS",
+            "days_back": 7,
+            "ratio": 7.5,
+            "dry": true,
+            "note": "line one\nline two"
+          }
+        },
+        "created_at": 1730000000,
+        "status": "pending",
+        "device_id": "BBBBBBBB-0000-4000-8000-000000000002",
+        "hub_id": "AAAAAAAA-0000-4000-8000-000000000001",
+        "action_seq": 13
+      },
+      "kit": {
+        "action_seq": 13,
+        "record_name": "a-BBBBBBBB-0000-4000-8000-000000000002-13",
+        "status": "pending"
+      }
     }
   ],
   "control": [
@@ -1837,6 +1887,55 @@
         "is_mac": true,
         "background_ai": "organization"
       }
+    },
+    {
+      "name": "aoh_link_and_reason",
+      "json": {
+        "accounts": [],
+        "aoh_link": {
+          "host_id": "host-aoh",
+          "peer_host_id": "host-mac",
+          "role": "aoh",
+          "workspace_link_id": "link-1"
+        },
+        "aoh_reason": "llm_login_expired",
+        "app_version": "1.0.0",
+        "enabled_at": 1730000000,
+        "flavor": "default",
+        "hub_id": "AAAAAAAA-0000-4000-8000-000000000001",
+        "hub_kind": "server",
+        "mac_name": "Test Hub",
+        "owner_user": "",
+        "relay_backlog": 0,
+        "sharing": "none",
+        "updated_at": 1730000100
+      },
+      "expect": {
+        "accounts": [],
+        "aoh_link": {
+          "host_id": "host-aoh",
+          "peer_host_id": "host-mac",
+          "role": "aoh",
+          "workspace_link_id": "link-1"
+        },
+        "aoh_reason": "llm_login_expired",
+        "app_version": "1.0.0",
+        "enabled_at": 1730000000,
+        "flavor": "default",
+        "hub_id": "AAAAAAAA-0000-4000-8000-000000000001",
+        "hub_kind": "server",
+        "mac_name": "Test Hub",
+        "owner_user": "",
+        "relay_backlog": 0,
+        "sharing": "none",
+        "updated_at": 1730000100
+      },
+      "kit": {
+        "recordings_offered": true,
+        "is_mac": false,
+        "aoh_reason": "llm_login_expired",
+        "aoh_link": ["link-1", "aoh", "host-aoh", "host-mac"]
+      }
     }
   ],
   "upload_echo": [
@@ -2449,8 +2548,13 @@
         "inbox_card",
         "inbox_folder",
         "orchestrator_feed",
-        "orchestrator_setup",
-        "orchestrator_chat"
+        "orchestrator_setup"
+      ]
+    },
+    {
+      "action_kind": "notifications_act",
+      "slice_kinds": [
+        "notification_settings"
       ]
     },
     {
@@ -2464,8 +2568,7 @@
       "slice_kinds": [
         "tune_feed",
         "orchestrator_feed",
-        "orchestrator_setup",
-        "orchestrator_chat"
+        "orchestrator_setup"
       ]
     },
     {
@@ -2476,6 +2579,12 @@
     },
     {
       "action_kind": "tune_feed_request",
+      "slice_kinds": [
+        "tune_feed"
+      ]
+    },
+    {
+      "action_kind": "tune_branch_select",
       "slice_kinds": [
         "tune_feed"
       ]
@@ -2760,6 +2869,12 @@
     {
       "verb": "approval",
       "approval_verb": "retry",
+      "idempotent": false,
+      "grant": "permissions"
+    },
+    {
+      "verb": "approval",
+      "approval_verb": "approve_all",
       "idempotent": false,
       "grant": "permissions"
     },

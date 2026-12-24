@@ -20,7 +20,20 @@ extension TerminalCenter {
         /// answer in time) before it said what it did: the line may be in
         /// the prompt, submitted or not. The pane asks for Return.
         case mayBeTyped
+        /// A line that may go through the run's own channel (`allowNative`)
+        /// that the channel did not confirm, or whose delivery broke after
+        /// the request went out: it may have reached the session. Never
+        /// sent again, never "typed", no paste hint (P25).
+        case unknown
         case noSession
+    }
+
+    /// The session's host may send a line through the run's own channel
+    /// (`native_line`): a native line then takes `SessionLineDelivery`'s
+    /// guard of its own, beside the paste's.
+    func nativeLine(_ sessionID: Int64) -> Bool {
+        guard states[sessionID] == .running, let process = processes[sessionID] else { return false }
+        return process.hostDelivers && process.nativeLine
     }
 
     /// "Hand to Claude Code" (spec 2026-10-02 §9.5) and every line the app
@@ -51,6 +64,8 @@ extension TerminalCenter {
         delay: Duration? = nil,
         holdIfPromptText: Bool = false,
         copyingWithoutPaste: Bool = true,
+        allowNative: Bool = false,
+        conversation: String = "",
         refresh: @escaping @MainActor () async -> Bool = { true },
         submitIf canSubmit: @escaping @MainActor () -> Bool
     ) async -> HandoffDelivery {
@@ -66,21 +81,22 @@ extension TerminalCenter {
                                      keepingFormatCharacters: keepingFormatCharacters, delay: delay,
                                      refresh: refresh, submitIf: canSubmit)
         }
+        let native = allowNative && process.nativeLine
         var line = SessionDeliverLine(
             id: "mac-\(UUID().uuidString)", text: text, keepLineBreaks: keepingLineBreaks,
-            keepFormat: keepingFormatCharacters, settle: delay, submitIf: false, holdIfPromptText: holdIfPromptText
+            keepFormat: keepingFormatCharacters, settle: delay, submitIf: false, holdIfPromptText: holdIfPromptText,
+            allowNative: native, conversation: native ? conversation : ""
         )
         let id = line.id
+        let startedRun = runs[sessionID] // PROJ-12: the run this line was meant for
         ownLines[id] = OwnLine(sessionID: sessionID, keysAtStart: ownerKeys[sessionID, default: 0])
-        delivering[sessionID, default: 0] += 1
-        defer {
-            delivering[sessionID, default: 1] -= 1
-            if delivering[sessionID] == 0 { delivering[sessionID] = nil }
-        }
-        // The next delivery replaces the bars of the last one.
-        clipboardHints.remove(sessionID)
-        dropPasteHint(sessionID)
-        answerHints[sessionID] = nil
+        // A native line writes nothing into the prompt while it waits for
+        // its confirmation: a paste does not wait for it (P9). Should the
+        // host paste it instead, the host's own pending Return holds the
+        // next line's Return, and its `pasted` event shows it.
+        countDelivering(sessionID, native: native, by: 1)
+        defer { countDelivering(sessionID, native: native, by: -1) }
+        replaceBars(sessionID, native: native)
         let endsInBackslash = Self.lineEndsInBackslash(line)
         if !canSubmit() {
             logWithheld(sessionID, "the session's state, before the paste")
@@ -99,8 +115,11 @@ extension TerminalCenter {
             if !reply.fresh { self?.logWithheld(sessionID, "the state read after the pause failed") }
             return reply
         }
-        let sameRun = processes[sessionID] === process
+        // The process object survives a restart: the run token tells the runs apart.
+        let sameRun = processes[sessionID] === process && runs[sessionID] == startedRun
+        let own = ownLines[id] // read before the reply applies it
         ownLineReplied(id, sessionID: sessionID, outcome: outcome, sameRun: sameRun, endsInBackslash: endsInBackslash)
+        nativeLineReplied(id, sessionID, native: native, outcome: outcome, sameRun: sameRun, own: own)
         switch outcome {
         case .submitted:
             return .submitted
@@ -121,9 +140,98 @@ extension TerminalCenter {
             logWithheld(sessionID, "the delivery's connection ended before the host answered")
             if sameRun { pasteHints.insert(sessionID) }
             return .mayBeTyped
+        case .unknown:
+            // It may have reached the session through its channel: no
+            // paste hint, no Return asked for, never sent again (P25).
+            logWithheld(sessionID, "the session's channel did not confirm the line")
+            return .unknown
         case .noSession:
             return .noSession
         }
+    }
+
+    /// The next delivery replaces the bars of the last one. A native line
+    /// writes nothing into the prompt: a line left typed there, or one
+    /// waiting on the clipboard, keeps its "press Return" bar; only an
+    /// answer's waiting bar (held, queued) goes, as that answer may be the
+    /// one going now.
+    private func replaceBars(_ sessionID: Int64, native: Bool) {
+        guard native else {
+            clipboardHints.remove(sessionID)
+            dropPasteHint(sessionID) // a bar cleared, nothing pasted yet: its `pasted` event follows
+            answerHints[sessionID] = nil
+            return
+        }
+        switch answerHints[sessionID] {
+        case .held?, .stillHeld?, .queued?: answerHints[sessionID] = nil
+        case .typed?, .copied?, nil: break
+        }
+    }
+
+    /// A native-capable line the host pasted after all (no usable channel)
+    /// and left typed — the channel never answers `typed`. The prompt now
+    /// holds it, so an earlier answer's typed or copied bar no longer
+    /// tells the owner what to do (it would hide this line's "press
+    /// Return"): it goes, and the line's own bar shows. An answer's waiting
+    /// bar set meanwhile stays.
+    /// The reply says what the line's `left_typed` event says, on another
+    /// connection, so it shows the hint unless the owner dismissed it or the
+    /// event stream went past the line: a paste after its `left_typed` (the
+    /// host sends a line's own `pasted` before that) is a later line's, and
+    /// has the last word (`LineEvent.pastedOver`), or the owner's dismissal
+    /// (`PasteHint.isFinal`) does. `own` is the delivery's
+    /// entry read before the reply applied it (nil: the prompt was cleared
+    /// meanwhile).
+    private func nativeLineReplied(
+        _ id: String, _ sessionID: Int64, native: Bool, outcome: DeliverOutcome, sameRun: Bool, own: OwnLine?
+    ) {
+        guard native, outcome == .typed, sameRun else { return }
+        switch answerHints[sessionID] {
+        case .typed?, .copied?: answerHints[sessionID] = nil
+        case .held?, .stillHeld?, .queued?, nil: break
+        }
+        // `own`, not the entry: the reply drops an entry its event applied, and
+        // with it the owner's dismissal of the hint that event showed.
+        guard let own, own.event != .pastedOver, !own.hint.isFinal else { return }
+        showPasteHint(sessionID, for: id)
+    }
+
+    /// Shows the paste hint ("press Return") for line `id`: the app's own
+    /// (`ownLines`), another client's, or nil from a host before the id.
+    /// Never over an ask's answer bar (`answerHints`), never again for an
+    /// own line whose hint the owner dismissed or an answer's typed bar took
+    /// over (`PasteHint.isFinal`).
+    private func showPasteHint(_ sessionID: Int64, for id: String?) {
+        guard answerHints[sessionID] == nil else { return }
+        if let id, let own = ownLines[id] {
+            guard !own.hint.isFinal else { return }
+            ownLines[id]?.hint = .shown
+        }
+        pasteHints.insert(sessionID)
+    }
+
+    /// The session's paste hint goes without the owner (a paste, the next
+    /// delivery, an answer's bar): an own line's shown hint is only cleared,
+    /// so its `left_typed` event, or its reply, may show it again. Only a
+    /// paste (`pasted`: a `pasted` event, the app's own paste) moves the
+    /// paste order on: a line whose `left_typed` came already is then past,
+    /// and its reply shows nothing. A bar cleared with nothing pasted (the
+    /// next delivery before its paste, an answer's bar, the owner's Dismiss
+    /// of another bar) leaves the order alone.
+    func clearPasteHint(_ sessionID: Int64, pasted: Bool) {
+        pasteHints.remove(sessionID)
+        for (id, own) in ownLines where own.sessionID == sessionID {
+            if own.hint == .shown { ownLines[id]?.hint = .cleared }
+            if pasted, own.event == .leftTyped { ownLines[id]?.event = .pastedOver }
+        }
+    }
+
+    /// A paste going to the session (`delivering`) — a native line never
+    /// counts (P9).
+    private func countDelivering(_ sessionID: Int64, native: Bool, by step: Int) {
+        guard !native else { return }
+        let count = delivering[sessionID, default: 0] + step
+        delivering[sessionID] = count > 0 ? count : nil
     }
 
     /// Why a v1-only host's line is not typed: no bracketed paste for a line that may not use the clipboard, or
@@ -159,7 +267,7 @@ extension TerminalCenter {
         switch outcome {
         case .typed where sameRun, .interrupted where sameRun:
             lineLeftTyped(sessionID, id: id, endsInBackslash: endsInBackslash)
-        case .typed, .interrupted, .submitted, .held, .noPasteMode, .noSession:
+        case .typed, .interrupted, .submitted, .held, .noPasteMode, .noSession, .unknown:
             ownLines[id] = nil
         }
     }
@@ -170,7 +278,7 @@ extension TerminalCenter {
         switch event.kind {
         case .pasted:
             clipboardHints.remove(sessionID)
-            dropPasteHint(sessionID)
+            dropPasteHint(sessionID, pasted: true)
         case .leftTyped:
             if event.id == nil {
                 // A host before the id: no event will name the app's lines. A reply still to
@@ -178,10 +286,13 @@ extension TerminalCenter {
                 // line (`\` unknown): a false hold at worst, never a false empty.
                 ownLines = ownLines.filter { $0.value.sessionID != sessionID || !$0.value.applied }
             }
+            // Before `lineLeftTyped`, which drops an entry the reply applied: the
+            // hint shows unless the owner dismissed it for this line (a `pasted`
+            // since the reply showed it only cleared it).
+            if let id = event.id { ownLines[id]?.event = .leftTyped }
+            showPasteHint(sessionID, for: event.id)
             lineLeftTyped(sessionID, id: event.id, endsInBackslash: event.endsInBackslash)
             if event.besideText { sharedPrompts.insert(sessionID) }
-            // An ask's answer shows its own bar (`answerHints`).
-            if answerHints[sessionID] == nil { pasteHints.insert(sessionID) }
         case .submitted:
             break
         }
@@ -218,14 +329,21 @@ extension TerminalCenter {
         NSLog("TerminalCenter: session %lld: Return withheld — %@", sessionID, reason)
     }
 
+    /// The owner closed the pane's bar: an own line whose paste hint it was
+    /// never shows it again (its later reply or `left_typed` event).
     func dismissClipboardHint(sessionID: Int64) {
+        if pasteHints.contains(sessionID) {
+            for (id, own) in ownLines where own.sessionID == sessionID && own.hint == .shown {
+                ownLines[id]?.hint = .dismissed
+            }
+        }
         clipboardHints.remove(sessionID)
         dropPasteHint(sessionID)
         answerHints[sessionID] = nil
     }
 
-    private func dropPasteHint(_ sessionID: Int64) {
-        pasteHints.remove(sessionID)
+    private func dropPasteHint(_ sessionID: Int64, pasted: Bool = false) {
+        clearPasteHint(sessionID, pasted: pasted)
         sharedPrompts.remove(sessionID)
     }
 
@@ -247,6 +365,34 @@ extension TerminalCenter {
         let sessionID: Int64
         let keysAtStart: Int
         var applied = false
+        /// The line's paste hint, from its reply or its `left_typed` event.
+        var hint = PasteHint.notShown
+        /// Where the session's event stream is with this line.
+        var event = LineEvent.pending
+    }
+
+    /// The event stream and one own line: its `left_typed` has not come
+    /// (`pending`), came (`leftTyped`), or a paste cleared the hint after it
+    /// (`pastedOver`: a later line's paste; the line's reply shows nothing).
+    enum LineEvent: Equatable {
+        case pending
+        case leftTyped
+        case pastedOver
+    }
+
+    /// One own line's paste hint. `cleared` (a paste, the next delivery) is
+    /// not `dismissed` (the owner closed the bar) nor `answered` (an answer's
+    /// typed bar asks for the line's Return in its place, so its Dismiss or
+    /// the owner's Return is the line's too): only these two keep the line's
+    /// later reply or `left_typed` event from showing it.
+    enum PasteHint: Equatable {
+        case notShown
+        case shown
+        case cleared
+        case dismissed
+        case answered
+
+        var isFinal: Bool { self == .dismissed || self == .answered }
     }
 
     /// The host left a line typed, or may have (`DraftModel.hostLeftTyped`), from its
@@ -275,10 +421,20 @@ extension TerminalCenter {
 
     /// An ask's answer line is waiting in or for a running session: its pane
     /// shows `hint` in place of the clipboard one. Never types anything.
+    /// A typed answer's bar asks for the Return of the line its reply left
+    /// typed, whose `left_typed` event has not come yet: that event then shows
+    /// no paste hint of its own, after the bar's Dismiss or the owner's
+    /// Return (`PasteHint.answered`).
     func showAnswerHint(_ hint: AnswerHint, sessionID: Int64) {
         guard states[sessionID] == .running else { return }
         clipboardHints.remove(sessionID)
-        pasteHints.remove(sessionID)
+        clearPasteHint(sessionID, pasted: false)
+        if hint == .typed {
+            for (id, own) in ownLines where own.sessionID == sessionID && own.applied && own.event == .pending
+                && !own.hint.isFinal {
+                ownLines[id]?.hint = .answered
+            }
+        }
         answerHints[sessionID] = hint
     }
 
@@ -291,7 +447,7 @@ extension TerminalCenter {
         // Taken out of `drafts` and compared by its length only, so the run's
         // buffer has one owner and a key appends to it in place, never copies it.
         var draft = drafts.removeValue(forKey: sessionID) ?? DraftModel()
-        let before = (draft.count, draft.exact, draft.holdsText)
+        let before = (draft.count, draft.exact, hasText: draft.holdsText)
         let inPause = runs[sessionID].map { pendingReturns.contains($0) && !ownerReturnsInPause.contains($0) } ?? false // line unsent
         let key = draft.feed(bytes, profile: inputProfile(sessionID), dialog: inputAnswersDialog(sessionID))
         switch key {
@@ -299,7 +455,11 @@ extension TerminalCenter {
             break
         case .submit:
             sharedPrompts.remove(sessionID)
-            if inPause, let run = runs[sessionID] { ownerReturnsInPause.insert(run) }
+            if let run = runs[sessionID] {
+                // An empty Return can confirm a startup prompt before the first message.
+                if before.hasText { setWorkchatStartupTerminal(false, sessionID: sessionID, run: run) }
+                if inPause { ownerReturnsInPause.insert(run) }
+            }
         case .edit where inPause:
             draft.markInexact()
         case .edit, .neutral:

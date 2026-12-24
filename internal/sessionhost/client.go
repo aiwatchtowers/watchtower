@@ -20,10 +20,35 @@ var ErrHostV1 = errors.New("sessionhost: a v1 host is running")
 // HelloOK's features (an adopted older host); nothing was sent.
 var ErrFeatureMissing = errors.New("sessionhost: the host does not serve this request")
 
+// ErrDeliverNotWritten is a Deliver that ended before a byte of its request
+// went out (its context done first, or the write failed with nothing
+// written): the host never saw the line and a retry may send it (#3436). A
+// partial write is not it, nor a request too large to send (ErrDeliverTooLarge).
+var ErrDeliverNotWritten = errors.New("sessionhost: the delivery was not written")
+
+// ErrDeliverTooLarge is a Deliver refused before any I/O because its request
+// does not fit one frame: nothing went out and no retry can send it. It
+// wraps ErrFrameTooLarge. An oversized reply read after the request went out
+// is ErrFrameTooLarge without it: the host may have taken the line (#3436).
+var ErrDeliverTooLarge = fmt.Errorf("sessionhost: the delivery is too large to send: %w", ErrFrameTooLarge)
+
 // HostError is an Error frame the host answered a request with.
-type HostError struct{ Message string }
+type HostError struct {
+	Message string
+	// Code and Run are the frame's ErrorMsg.Code and ErrorMsg.Run.
+	Code, Run string
+}
 
 func (e *HostError) Error() string { return "sessionhost: " + e.Message }
+
+// Is makes errors.Is(err, ErrRowRunning) match a row_running refusal.
+func (e *HostError) Is(target error) bool {
+	return target == ErrRowRunning && e.Code == ErrorRowRunning
+}
+
+// ErrRowRunning matches a Launch the host refused because the row already
+// has a live run (ErrorRowRunning); the *HostError's Run names it.
+var ErrRowRunning = errors.New("sessionhost: the session row already has a live run")
 
 // v1Refusal is how a v1 host refuses a v2 hello (its fixed message).
 const v1Refusal = "(host speaks 1)"
@@ -92,6 +117,9 @@ func (c *Client) Pid() int { return c.pid }
 // (FeaturePromptState); none from an older host.
 func (c *Client) Features() []string { return slices.Clone(c.features) }
 
+// Supports reports whether the host named feature in its HelloOK.
+func (c *Client) Supports(feature string) bool { return slices.Contains(c.features, feature) }
+
 // PromptState reads whether the prompt of a session's run holds text not
 // submitted; the host writes nothing to the PTY. A host whose HelloOK did
 // not name FeaturePromptState is never asked (it would skip the frame and
@@ -99,7 +127,7 @@ func (c *Client) Features() []string { return slices.Clone(c.features) }
 // carries the deadline (PromptStateTimeout); any failure leaves Known false,
 // which is never an empty prompt.
 func (c *Client) PromptState(ctx context.Context, m PromptStateMsg) (PromptStateReplyMsg, error) {
-	if !slices.Contains(c.features, FeaturePromptState) {
+	if !c.Supports(FeaturePromptState) {
 		return PromptStateReplyMsg{}, ErrFeatureMissing
 	}
 	_, p, err := c.roundTrip(ctx, PromptStateReq, encode(m), PromptStateReply)
@@ -111,6 +139,45 @@ func (c *Client) PromptState(ctx context.Context, m PromptStateMsg) (PromptState
 		return PromptStateReplyMsg{}, fmt.Errorf("prompt_state: %w", err)
 	}
 	return r, nil
+}
+
+// RegisterRoute gives the host the address of the input channel of the run
+// m.RunToken names. A refusal is a *HostError that holds one code alone,
+// ErrorUnknownRun, ErrorBadRoute or ErrorRouteRefused: the host's own text may
+// repeat a value of m.
+func (c *Client) RegisterRoute(ctx context.Context, m RegisterRouteMsg) error {
+	_, _, err := c.roundTrip(ctx, RegisterRoute, encode(m), RouteRegistered)
+	var refused *HostError
+	if errors.As(err, &refused) {
+		code := ErrorRouteRefused
+		if refused.Code == ErrorUnknownRun || refused.Code == ErrorBadRoute {
+			code = refused.Code
+		}
+		err = &HostError{Message: code, Code: code}
+	}
+	if err != nil {
+		return fmt.Errorf("register_route: %w", err)
+	}
+	return nil
+}
+
+// RouteThread reads the conversation registered for the live run runToken
+// names: "" when it has none or the token is not a live run's. A host whose
+// HelloOK did not name FeatureRouteThread is never asked: ErrFeatureMissing,
+// nothing written. The caller's ctx carries the deadline.
+func (c *Client) RouteThread(ctx context.Context, runToken string) (string, error) {
+	if !c.Supports(FeatureRouteThread) {
+		return "", ErrFeatureMissing
+	}
+	_, p, err := c.roundTrip(ctx, RouteThread, encode(RouteThreadMsg{RunToken: runToken}), RouteThreadReply)
+	if err != nil {
+		return "", fmt.Errorf("route_thread: %w", err)
+	}
+	var r RouteThreadReplyMsg
+	if err := json.Unmarshal(p, &r); err != nil {
+		return "", fmt.Errorf("route_thread: %w", err)
+	}
+	return r.Thread, nil
 }
 
 // Dead reports whether the connection is closed: Close was called, or a
@@ -285,7 +352,7 @@ func (c *Client) readUntilAny(want ...FrameType) (FrameType, []byte, error) {
 		if ft == Error {
 			var m ErrorMsg
 			_ = json.Unmarshal(rp, &m) // a malformed Error still fails the call
-			return ft, nil, &HostError{Message: m.Message}
+			return ft, nil, &HostError{Message: m.Message, Code: m.Code, Run: m.Run}
 		}
 	}
 }

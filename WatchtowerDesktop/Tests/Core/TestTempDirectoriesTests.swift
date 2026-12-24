@@ -80,4 +80,15 @@ struct TestTempDirectoriesTests {
         #expect(TestTempDirectories.shared.isRegistered(dir))
         try FileManager.default.removeItem(atPath: dir)
     }
+
+    /// XCTest keeps every test instance, and with it a pool in a property,
+    /// until the process ends: `cleanup` closes the pool, or a full run holds
+    /// over 10 240 descriptors and `posix_spawn` refuses the next pipe.
+    @Test("cleanup closes the pool a test still holds")
+    func cleanupClosesThePool() throws {
+        let (pool, path) = try TestDatabase.createPool()
+        TestDatabase.cleanup(path: path)
+        // The writer: its open connection would outlive the deleted file.
+        #expect(throws: DatabaseError.self) { try pool.write { try Int.fetchOne($0, sql: "SELECT 1") } }
+    }
 }

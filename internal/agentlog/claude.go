@@ -12,15 +12,17 @@ import (
 
 	"watchtower/internal/agentfiles"
 	"watchtower/internal/agentlogdb"
+	"watchtower/internal/peerorigin"
 )
 
 // ParserVersion is stamped on a Claude transcript's agent_log_files row;
 // bump it when parsing changes so present files are reparsed from 0
 // (idempotent keys, AGENTLOG-03). CodexParserVersion is a Codex rollout's
 // (spec 2026-11-03 §4.7, D56): 5 corrects the stored fresh-input and
-// cache-write split once without rereading Claude transcripts.
+// cache-write split once without rereading Claude transcripts. Claude 6: a
+// peer user record is a notification turn, not the owner's (native delivery).
 const (
-	ParserVersion      = 4
+	ParserVersion      = 6
 	CodexParserVersion = 5
 )
 
@@ -55,6 +57,7 @@ type claudeRecord struct {
 	GitBranch          string          `json:"gitBranch"`
 	RequestID          string          `json:"requestId"`
 	IsMeta             bool            `json:"isMeta"`
+	Origin             json.RawMessage `json:"origin"` // a peer's native line carries {"kind":"peer"}
 	IsSidechain        bool            `json:"isSidechain"`
 	IsAPIError         bool            `json:"isApiErrorMessage"`
 	APIErrorStatus     json.RawMessage `json:"apiErrorStatus"`
@@ -78,6 +81,14 @@ type claudeRecord struct {
 		System json.RawMessage `json:"system"`
 		Tools  json.RawMessage `json:"tools"`
 	} `json:"shape"`
+	Params *struct {
+		ContextManagement *struct {
+			Edits []struct {
+				Type string          `json:"type"`
+				Keep json.RawMessage `json:"keep"`
+			} `json:"edits"`
+		} `json:"context_management"`
+	} `json:"params"` // an api-request record: the request's parameters (no text is read)
 	Message claudeMessage `json:"message"`
 }
 
@@ -125,6 +136,11 @@ type ParseOptions struct {
 	// is complete); otherwise parts are the bytes stored so far, which this
 	// read continues until the lane's first call.
 	LaneBaseline func(sid string) (called bool, parts map[string]int64, err error)
+	// Carry is the state the previous read of this file left at the read's
+	// start offset (ParseResult.Carry, stored as agent_log_files.carry): the
+	// thinking mark and the inserts of a call whose request or inserts came
+	// before the offset and whose response after it. Ignored at offset 0.
+	Carry string
 	// MaxRows stops the parse after the line that brings the produced events
 	// plus tool results to MaxRows (0 = read to the end); More then says the
 	// input may hold further complete lines.
@@ -175,6 +191,10 @@ type ParseResult struct {
 	Skills       []string // every skill name known at the end of the parse (seed for the next slice)
 	PriorLoaded  bool     // PriorSkills was called: Skills includes the listings before the start
 	CodexLineage string   // the rollout's lineage at the end of the parse (seed for the next slice; ParseCodex only)
+	// Carry is what waits for a call at the end of the parse (seed for the
+	// next slice, and stored with the offset for the next read; ParseClaude
+	// only). '' = nothing.
+	Carry string
 	// CodexUsageMismatch counts the token lines of this parse whose fresh
 	// input came out negative (input − cached − cache write < 0): stored as
 	// 0 and counted, never floored silently (ParseCodex only).
@@ -212,9 +232,13 @@ var knownTypes = map[string]bool{
 func ParseClaude(r io.Reader, startOffset int64, o ParseOptions) (*ParseResult, error) {
 	p := &claudeParser{o: o, res: &ParseResult{Sessions: map[string]*agentlogdb.AgentLogSession{}, Unknown: map[string]int{}},
 		callIdx: map[string]int{}, toolIdx: map[string]int{}, skills: map[string]bool{},
-		lanes: map[string]*laneParts{}, fromStart: startOffset == 0}
+		lanes: map[string]*laneParts{}, fromStart: startOffset == 0,
+		keep: map[string]bool{}, pending: map[string]map[string]int64{}, last: map[string]string{}}
 	for _, n := range o.KnownSkills {
 		p.skills[n] = true
+	}
+	if startOffset > 0 && !decodeCarry(o.Carry, p.last, p.keep, p.pending) {
+		p.res.Unknown["carry"]++ // our own column gone bad: counted, and the read goes on without it
 	}
 	br := bufio.NewReaderSize(r, 64<<10)
 	off := startOffset
@@ -250,6 +274,7 @@ func ParseClaude(r io.Reader, startOffset int64, o ParseOptions) (*ParseResult, 
 	}
 	p.emitContextParts()
 	sort.Strings(p.res.Skills)
+	p.res.Carry = encodeCarry(p.last, p.keep, p.pending)
 	return p.res, nil
 }
 
@@ -268,6 +293,10 @@ type claudeParser struct {
 	lanes     map[string]*laneParts // session uuid → this file's lane baseline parts
 	laneOrder []string
 	fromStart bool // read from offset 0: the lanes' starts are in this read
+
+	keep    map[string]bool             // session uuid → its next call's request keeps every thinking block
+	pending map[string]map[string]int64 // session uuid → insert class → bytes since its last call
+	last    map[string]string           // session uuid → its last call's key
 
 	priorErr error // PriorSkills or LaneBaseline failed: the parse fails, the file is retried next scan
 }
@@ -332,6 +361,8 @@ func (p *claudeParser) handle(raw []byte, off int64) {
 		}
 	case "attachment":
 		p.attachment(rec)
+	case "api-request":
+		p.keep[rec.SessionID] = keepsAllThinking(rec)
 	case "api-request-shape":
 		if rec.Shape != nil {
 			p.addPart(rec.SessionID, "system", int64(len(rec.Shape.System)))
@@ -413,15 +444,27 @@ func (p *claudeParser) apiCall(rec claudeRecord, off int64) {
 	if u.OutputDetails != nil {
 		e.ThinkingTokens = u.OutputDetails.Thinking
 	}
-	p.closeLane(rec.SessionID)
-	if i, ok := p.callIdx[key]; ok {
+	if i, ok := p.callIdx[key]; ok { // a streaming copy: the inserts and the request were its call's
 		if u.Output >= p.res.Events[i].OutputTokens {
+			e.ThinkingKept, e.Inserts = p.res.Events[i].ThinkingKept, p.res.Events[i].Inserts
 			e.SessionUUID, e.TS, e.UUID, e.ParentUUID, e.PromptID = rec.SessionID, p.res.Events[i].TS, p.res.Events[i].UUID, p.res.Events[i].ParentUUID, p.res.Events[i].PromptID
 			e.AgentID, e.IsSidechain, e.SrcPath, e.SrcOffset = p.res.Events[i].AgentID, p.res.Events[i].IsSidechain, p.res.Events[i].SrcPath, p.res.Events[i].SrcOffset
 			p.res.Events[i] = e
 		}
 		return
 	}
+	if p.last[rec.SessionID] == key { // a copy of the previous read's last call: its gap is stored, this one waits
+		p.callIdx[key] = p.add(rec, off, e)
+		return
+	}
+	p.last[rec.SessionID] = key
+	if !p.baselineCall(rec.SessionID) { // what came before a lane's first call is its baseline
+		e.Inserts = agentlogdb.EncodeInserts(p.pending[rec.SessionID])
+	}
+	e.ThinkingKept = p.keep[rec.SessionID]
+	delete(p.pending, rec.SessionID)
+	delete(p.keep, rec.SessionID)
+	p.closeLane(rec.SessionID)
 	if s := p.res.Sessions[rec.SessionID]; s != nil {
 		s.Model = m.Model
 	}
@@ -429,7 +472,18 @@ func (p *claudeParser) apiCall(rec claudeRecord, off int64) {
 }
 
 func (p *claudeParser) user(rec claudeRecord, off int64) {
-	if rec.IsMeta || rec.IsCompactSummary || rec.Message.Role != "user" {
+	if rec.IsCompactSummary || rec.Message.Role != "user" {
+		return
+	}
+	if peerorigin.IsPeer(rec.Origin) { // another session's line (or the own subagent's): wakes an idle session like a notification, never the owner's turn
+		_, size := userText(rec.Message.Content)
+		p.add(rec, off, agentlogdb.AgentLogEvent{Key: p.recKey("owner_turn", rec, off), Kind: "owner_turn", Trigger: "notification"})
+		p.insert(rec.SessionID, InsertNotifications, size)
+		return
+	}
+	if rec.IsMeta { // text the harness added: an insert, never a turn
+		first, size := userText(rec.Message.Content)
+		p.insert(rec.SessionID, textClass(first), size)
 		return
 	}
 	var text string
@@ -437,7 +491,7 @@ func (p *claudeParser) user(rec claudeRecord, off int64) {
 		if strings.HasPrefix(text, "<local-command") {
 			return
 		}
-		p.add(rec, off, agentlogdb.AgentLogEvent{Key: p.recKey("owner_turn", rec, off), Kind: "owner_turn", Trigger: TurnTrigger(text)})
+		p.turn(rec, off, text, int64(len(text)))
 		p.slashSkill(rec, off, text) // Task 4
 		return
 	}
@@ -461,7 +515,115 @@ func (p *claudeParser) user(rec claudeRecord, off int64) {
 		p.toolResults(rec) // Task 4
 		return
 	}
-	p.add(rec, off, agentlogdb.AgentLogEvent{Key: p.recKey("owner_turn", rec, off), Kind: "owner_turn", Trigger: TurnTrigger(firstText)})
+	_, size := userText(rec.Message.Content)
+	p.turn(rec, off, firstText, size)
+}
+
+// turn adds an owner_turn; a system-injected one (a notification, a hook) is
+// also an insert of its size. The owner's own text is not: the growth left
+// after the measured sources is the owner's (agentreport).
+func (p *claudeParser) turn(rec claudeRecord, off int64, first string, size int64) {
+	trigger := TurnTrigger(first)
+	p.add(rec, off, agentlogdb.AgentLogEvent{Key: p.recKey("owner_turn", rec, off), Kind: "owner_turn", Trigger: trigger})
+	// A notification text the trigger does not know ("[SYSTEM NOTIFICATION",
+	// "Another Claude session sent …" outside a meta record) stays the
+	// owner's turn (AGENTLOG-06) but its bytes are still a notification.
+	if class := textClass(first); trigger == "notification" || trigger == "hook" || class == InsertNotifications {
+		p.insert(rec.SessionID, class, size)
+	}
+}
+
+// userText is a user message's first text and the bytes of all its text: a
+// string, or its text blocks.
+func userText(raw json.RawMessage) (string, int64) {
+	var s string
+	if json.Unmarshal(raw, &s) == nil {
+		return s, int64(len(s))
+	}
+	var blocks []struct {
+		Type string `json:"type"`
+		Text string `json:"text"`
+	}
+	if json.Unmarshal(raw, &blocks) != nil {
+		return "", 0
+	}
+	first, n, seen := "", int64(0), false
+	for _, b := range blocks {
+		if b.Type != "text" {
+			continue
+		}
+		if !seen {
+			first, seen = b.Text, true
+		}
+		n += int64(len(b.Text))
+	}
+	return first, n
+}
+
+// Insert classes: what entered a lane's context after its first call, besides
+// tool results (AgentLogEvent.Inserts). The baseline parts' names are reused
+// for the listings so a late baseline merges with its lane's parts.
+const (
+	InsertInstructions  = "instructions"   // CLAUDE.md and rules, nested memory, skill bodies
+	InsertSkills        = "skills"         // the skill listing
+	InsertAgents        = "agents"         // the agent listing
+	InsertMCP           = "mcp"            // MCP server instructions
+	InsertDeferredTools = "deferred_tools" // deferred tool names
+	InsertHooks         = "hooks"          // hook output and feedback
+	InsertNotifications = "notifications"  // task and sub-agent notifications, messages from other sessions
+	InsertOwner         = "owner"          // the owner's prompt queued while the agent worked
+	InsertOther         = "other"          // every other reminder and attachment
+)
+
+// textClass is the insert class of a text the harness added to a user turn,
+// told by how it starts.
+func textClass(text string) string {
+	text = strings.TrimLeft(text, " \t\r\n")
+	has := func(prefixes ...string) bool {
+		for _, pre := range prefixes {
+			if strings.HasPrefix(text, pre) {
+				return true
+			}
+		}
+		return false
+	}
+	switch {
+	case has("<task-notification>", "<agent-message", "Another Claude session sent", "The coordinator sent", "[SYSTEM NOTIFICATION"):
+		return InsertNotifications
+	case has("Base directory for this skill:", "(Reload of /"):
+		return InsertInstructions
+	case has("Stop hook feedback:"):
+		return InsertHooks
+	}
+	return InsertOther
+}
+
+// insert counts n bytes of class entering the session's lane before its next call.
+func (p *claudeParser) insert(sid, class string, n int64) {
+	if sid == "" || n <= 0 {
+		return
+	}
+	m := p.pending[sid]
+	if m == nil {
+		m = map[string]int64{}
+		p.pending[sid] = m
+	}
+	m[class] += n
+}
+
+// keepsAllThinking says whether an api-request keeps every earlier thinking
+// block in the context: a clear_thinking edit with keep "all".
+func keepsAllThinking(rec claudeRecord) bool {
+	if rec.Params == nil || rec.Params.ContextManagement == nil {
+		return false
+	}
+	for _, e := range rec.Params.ContextManagement.Edits {
+		var keep string
+		if strings.HasPrefix(e.Type, "clear_thinking") && json.Unmarshal(e.Keep, &keep) == nil && keep == "all" {
+			return true
+		}
+	}
+	return false
 }
 
 // TurnTrigger tells the owner's own turn from a system-injected one: a task or
@@ -482,8 +644,13 @@ func TurnTrigger(text string) string {
 
 func (p *claudeParser) attachment(rec claudeRecord) {
 	var a struct {
-		Type  string   `json:"type"`
-		Names []string `json:"names"`
+		Type        string   `json:"type"`
+		Names       []string `json:"names"`
+		CommandMode string   `json:"commandMode"`
+		IsMeta      bool     `json:"isMeta"`
+		Origin      *struct {
+			Kind string `json:"kind"`
+		} `json:"origin"`
 	}
 	if json.Unmarshal(rec.Attachment, &a) != nil {
 		return
@@ -492,7 +659,13 @@ func (p *claudeParser) attachment(rec claudeRecord) {
 	for _, r := range rec.Rendered {
 		size += int64(len(r.Content))
 	}
-	p.addPart(rec.SessionID, attachmentPart(a.Type), size)
+	if !p.addPart(rec.SessionID, attachmentPart(a.Type), size) {
+		mode := a.CommandMode
+		if mode == "prompt" && (rec.IsMeta || a.IsMeta || (a.Origin != nil && a.Origin.Kind != "human")) {
+			mode = "task-notification" // a peer or channel message queued as a prompt: not an owner line (sessionfeed.queuedPromptEntry)
+		}
+		p.insert(rec.SessionID, insertClass(a.Type, mode), size)
+	}
 	if a.Type != "skill_listing" {
 		return
 	}
@@ -524,6 +697,26 @@ func attachmentPart(typ string) string {
 	return "other"
 }
 
+// insertClass is the insert class of an attachment after a lane's first call.
+func insertClass(typ, commandMode string) string {
+	switch typ {
+	case "instructions", "nested_memory", "invoked_skills":
+		return InsertInstructions
+	case "queued_command":
+		switch commandMode {
+		case "task-notification":
+			return InsertNotifications
+		case "prompt":
+			return InsertOwner
+		}
+		return InsertOther
+	}
+	if part := attachmentPart(typ); part != "other" && part != "instructions" {
+		return part // skills, agents, mcp, deferred_tools, hooks
+	}
+	return InsertOther
+}
+
 // laneParts are the bytes per part a lane's context held before its first
 // API call; closed once that call is seen. stored marks a lane whose first
 // call an earlier read already stored: nothing of it is emitted.
@@ -544,24 +737,36 @@ func (p *claudeParser) newLane(sid string, l *laneParts) *laneParts {
 }
 
 // addPart adds n bytes to part of the session's lane in this file, until the
-// lane's first API call. In a read that does not start at offset 0 the lane
-// continues from the stored bytes (LaneBaseline) unless its first call is
-// already stored; without LaneBaseline such a read tracks nothing.
-func (p *claudeParser) addPart(sid, part string, n int64) {
+// lane's first API call, and reports whether it did. In a read that does not
+// start at offset 0 the lane continues from the stored bytes (LaneBaseline)
+// unless its first call is already stored; without LaneBaseline such a read
+// tracks nothing.
+func (p *claudeParser) addPart(sid, part string, n int64) bool {
 	if sid == "" {
-		return
+		return false
 	}
 	l := p.lanes[sid]
 	if l == nil {
 		l = p.newLane(sid, p.openLane(sid))
 	}
 	if l.closed {
-		return
+		return false
 	}
 	if _, ok := l.bytes[part]; !ok {
 		l.order = append(l.order, part)
 	}
 	l.bytes[part] += n
+	return true
+}
+
+// baselineCall says whether a new call of the session is its lane's first:
+// the lane is open in this read, or it is first seen at this call in a read
+// from offset 0.
+func (p *claudeParser) baselineCall(sid string) bool {
+	if l := p.lanes[sid]; l != nil {
+		return !l.closed
+	}
+	return p.fromStart
 }
 
 // openLane is the state of a lane first seen in this read: empty from

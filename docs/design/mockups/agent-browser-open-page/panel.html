@@ -1,0 +1,155 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Agent browser open pages</title>
+<meta name="claude:search" content="Layout mockup of the agent browser panel in Watchtower with nine states: pages load from any site, the owner browses freely, a script question, sign-in through another site, a sign-in window and blocked addresses.">
+<style>
+  :root { --bg:#f5f5f7; --pane:#ffffff; --line:#d9d9de; --muted:#6e6e73; --accent:#0a66d8; --warn:#b25e00; --ok:#1f8a3b; }
+  * { box-sizing: border-box; }
+  body { margin:0; padding:24px; background:#e9e9ee; font:13px -apple-system, "SF Pro Text", "Helvetica Neue", sans-serif; color:#1d1d1f; }
+  h1 { font-size:15px; margin:0 0 4px; }
+  p.note { margin:0 0 20px; color:var(--muted); max-width:900px; }
+  .state { margin-bottom:36px; }
+  .state > h2 { font-size:13px; margin:0 0 8px; color:var(--muted); font-weight:600; text-transform:uppercase; letter-spacing:.04em; }
+  .win { width:1180px; height:560px; display:flex; background:var(--bg); border:1px solid var(--line); border-radius:10px; overflow:hidden; box-shadow:0 6px 24px rgba(0,0,0,.08); }
+  .side { width:190px; border-right:1px solid var(--line); padding:12px 10px; background:#efeff3; }
+  .side .lbl { font-size:11px; color:var(--muted); margin:6px 0; }
+  .row { padding:6px 8px; border-radius:6px; margin-bottom:2px; display:flex; gap:6px; align-items:center; }
+  .row.sel { background:#dcdce3; }
+  .globe { font-size:11px; }
+  .term { flex:1; display:flex; flex-direction:column; min-width:0; }
+  .strip { height:34px; border-bottom:1px solid var(--line); display:flex; align-items:center; padding:0 12px; gap:10px; background:var(--pane); }
+  .strip b { font-weight:600; }
+  .chip { font-size:11px; padding:2px 7px; border-radius:10px; background:#eef3fd; color:var(--accent); }
+  .tty { flex:1; background:#1e1e22; color:#cfd2d6; font:12px Menlo, monospace; padding:12px; white-space:pre; overflow:hidden; }
+  .drawer { width:520px; border-left:1px solid var(--line); background:var(--pane); display:flex; flex-direction:column; }
+  .tabs { display:flex; gap:4px; padding:8px 10px 0; border-bottom:1px solid var(--line); }
+  .tab { padding:6px 10px; border-radius:6px 6px 0 0; color:var(--muted); }
+  .tab.on { background:var(--bg); color:#1d1d1f; font-weight:600; border:1px solid var(--line); border-bottom:none; }
+  .tab .dot { display:inline-block; width:6px; height:6px; border-radius:3px; background:#d33; margin-left:4px; vertical-align:middle; }
+  .bar { display:flex; align-items:center; gap:6px; padding:8px 10px; border-bottom:1px solid var(--line); }
+  .nav { width:24px; height:24px; border-radius:5px; display:flex; align-items:center; justify-content:center; color:var(--muted); border:1px solid var(--line); font-size:12px; }
+  .nav.off { opacity:.35; }
+  .url { flex:1; height:26px; border:1px solid var(--line); border-radius:6px; padding:4px 8px; color:#1d1d1f; background:#fafafa; white-space:nowrap; overflow:hidden; }
+  .url .host { font-weight:600; }
+  .url .path { color:var(--muted); }
+  .grant { font-size:11px; color:var(--muted); padding:0 10px 6px; }
+  .who { display:flex; align-items:center; gap:8px; padding:7px 10px; font-size:12px; border-bottom:1px solid var(--line); }
+  .who.agent { background:#eef3fd; color:var(--accent); }
+  .who.owner { background:#fff4e5; color:var(--warn); }
+  .who.signin { background:#fff4e5; color:var(--warn); }
+  .who .sp { flex:1; }
+  .btn { padding:3px 10px; border-radius:6px; border:1px solid var(--line); background:#fff; color:#1d1d1f; font-size:12px; }
+  .btn.pri { background:var(--accent); border-color:var(--accent); color:#fff; }
+  .page { flex:1; position:relative; background:#fff; overflow:hidden; padding:18px 20px; }
+  .page h3 { margin:0 0 10px; font-size:18px; }
+  .ph { height:10px; background:#ececf0; border-radius:4px; margin:8px 0; }
+  .ph.s { width:60%; } .ph.m { width:80%; }
+  .tbl { margin-top:14px; border:1px solid #e3e3e8; border-radius:6px; }
+  .tbl div { display:flex; border-bottom:1px solid #eee; padding:6px 8px; gap:20px; }
+  .tbl div span { flex:1; height:8px; background:#efeff2; border-radius:3px; margin-top:3px; }
+  .cursor { position:absolute; left:250px; top:205px; width:22px; height:22px; border:2px solid var(--accent); border-radius:11px; background:rgba(10,102,216,.12); }
+  .cursor:after { content:"agent: click e12"; position:absolute; left:26px; top:2px; font-size:11px; color:var(--accent); white-space:nowrap; }
+  .form { max-width:280px; margin:40px auto 0; }
+  .form .f { height:30px; border:1px solid #cfcfd6; border-radius:6px; margin:10px 0; }
+  .form .b { height:30px; border-radius:6px; background:#2b2b2f; }
+  .settings { width:640px; background:var(--pane); border:1px solid var(--line); border-radius:10px; padding:16px 18px; }
+  .settings h4 { margin:0 0 10px; font-size:13px; }
+  .set { display:flex; align-items:flex-start; gap:12px; padding:10px 0; border-top:1px solid #eee; }
+  .set .t { flex:1; }
+  .set .d { color:var(--muted); font-size:12px; margin-top:2px; }
+  .sw { width:34px; height:20px; border-radius:10px; background:var(--ok); position:relative; }
+  .sw:after { content:""; position:absolute; right:2px; top:2px; width:16px; height:16px; border-radius:8px; background:#fff; }
+  .err { width:640px; background:#1e1e22; color:#cfd2d6; font:12px Menlo, monospace; padding:12px; border-radius:8px; white-space:pre-wrap; }
+  .idp { margin:10px; padding:10px 12px; border:1px solid #f0c98a; background:#fff8ec; border-radius:8px; font-size:12px; }
+  .idp .acts { margin-top:8px; display:flex; gap:6px; }
+  .blocked { max-width:360px; margin:60px auto 0; text-align:center; color:var(--muted); }
+  .blocked b { color:#1d1d1f; display:block; font-size:15px; margin-bottom:6px; }
+  .chat { flex:1; display:flex; flex-direction:column; padding:14px 16px; gap:10px; background:var(--pane); min-width:0; }
+  .msg { max-width:520px; padding:8px 10px; border-radius:8px; background:#f1f1f4; }
+  .msg.me { align-self:flex-end; background:#e4eefc; }
+  .card { max-width:520px; border:1px solid var(--line); border-radius:8px; padding:10px 12px; background:#fff; }
+  .card .h { font-weight:600; margin-bottom:4px; }
+  .card .d { color:var(--muted); font-size:12px; margin-bottom:8px; }
+  .card .opts { display:flex; flex-wrap:wrap; gap:6px; }
+  .seg { display:flex; gap:2px; padding:8px 10px; border-bottom:1px solid var(--line); }
+  .seg span { padding:3px 10px; border-radius:6px; color:var(--muted); }
+  .seg span.on { background:var(--bg); color:#1d1d1f; font-weight:600; border:1px solid var(--line); }
+
+  body { padding:20px 16px; color-scheme:light; }
+  .grid { display:flex; flex-wrap:wrap; gap:28px 24px; align-items:flex-start; }
+  .state { width:520px; max-width:100%; margin:0; }
+  .state > h2 { text-transform:none; letter-spacing:0; color:#1d1d1f; font-size:14px; }
+  .state p { margin:8px 0 0; color:#4a4a4f; line-height:1.45; }
+  .drawer { width:100%; height:430px; border:1px solid var(--line); border-radius:10px; overflow:hidden; box-shadow:0 6px 24px rgba(0,0,0,.08); }
+  .who { flex-wrap:wrap; }
+  .hero { height:86px; border-radius:6px; background:linear-gradient(120deg,#2f6f8f,#8fc1b5); margin-bottom:12px; }
+  .frame { border:1px solid #cfcfd6; border-radius:6px; padding:12px; margin-top:14px; display:flex; gap:10px; align-items:center; max-width:300px; }
+  .frame i { width:20px; height:20px; border:1px solid #999; border-radius:3px; }
+  .ask { margin:10px; padding:12px; border:1px solid var(--line); background:var(--bg); border-radius:8px; }
+  .ask pre { font:12px Menlo, monospace; background:#fff; border:1px solid var(--line); border-radius:6px; padding:8px; margin:8px 0; white-space:pre-wrap; overflow-wrap:anywhere; max-height:120px; overflow:auto; }
+  .ask small { color:var(--muted); font-size:12px; }
+  .acts { display:flex; gap:6px; margin-top:8px; flex-wrap:wrap; }
+  .pop { position:absolute; inset:14px 34px; background:#fff; border:1px solid var(--line); border-radius:10px; box-shadow:0 10px 40px rgba(0,0,0,.3); display:flex; flex-direction:column; }
+  .btn.off { opacity:.4; }
+  .ask .why { display:block; margin-top:6px; }
+  .who .warn { flex-basis:100%; }
+  .dim { position:absolute; inset:0; background:rgba(0,0,0,.25); }
+</style>
+</head>
+<body>
+<h1>Agent browser: open pages, closed agent</h1>
+<p class="note">Layout to agree on before the spec. Sample data only. The panel is today's; new are the words of the line under the address, the status line on another site, the script question and the sign-in window.</p>
+<div class="grid">
+<section class="state"><h2>1 · Pages look the way they should</h2><div class="drawer">
+      <div class="tabs"><div class="tab on">Browser</div><div class="tab">Asks</div></div>
+      <div class="bar"><div class="nav">‹</div><div class="nav">›</div><div class="nav">↻</div><div class="url"><span class="host">app.example.com</span><span class="path">/plans</span></div></div>
+      <div class="grant">The agent works on: example.com · cookies: saved logins</div><div class="who agent">● The agent is using the browser<span class="sp"></span><span class="btn">Take over</span><span class="btn">Stop</span></div>
+      <div class="page"><div class="hero"></div><h3>Plans</h3><div class="ph m"></div><div class="ph s"></div><div class="frame"><i></i>I am not a robot</div></div></div><p>Scripts, styles, pictures and frames load from any public site. The line under the address says where the agent works. The agent does not read or click a frame of another site (here the captcha): it hears “[frame of another site: captcha.example.net]” and asks you to take over.</p></section>
+<section class="state"><h2>2 · You go anywhere</h2><div class="drawer">
+      <div class="tabs"><div class="tab on">Browser</div><div class="tab">Asks</div></div>
+      <div class="bar"><div class="nav">‹</div><div class="nav">›</div><div class="nav">↻</div><div class="url"><span class="host">accounts.example.net</span><span class="path">/choose</span></div></div>
+      <div class="grant">The agent works on: example.com</div><div class="who owner">✋ You are using the browser · hidden from the agent<span class="sp"></span><span class="btn pri">Give back to agent</span><span class="btn">Stop</span></div>
+      <div class="page"><div class="form"><div class="f"></div><div class="f"></div><div class="b"></div></div></div></div><p>While you have the wheel, links and typed addresses open without a question. No “Allow … for sign-in” prompt any more. On a site the agent has no access to, the status line says that it does not see it.</p></section>
+<section class="state"><h2>3 · You give the wheel back on another site</h2><div class="drawer">
+      <div class="tabs"><div class="tab on">Browser</div><div class="tab">Asks</div></div>
+      <div class="bar"><div class="nav">‹</div><div class="nav">›</div><div class="nav">↻</div><div class="url"><span class="host">accounts.example.net</span><span class="path">/choose</span></div></div>
+      <div class="grant">The agent works on: example.com</div><div class="who agent">● The agent is using the browser<span class="sp"></span><span class="btn">Take over</span><span class="btn">Stop</span></div>
+      <div class="page"><div class="blocked"><b>This page is closed</b>The agent works only on example.com, so accounts.example.net was closed when you gave the browser back.</div></div></div><p>The agent never gets that page. The wheel does not go back by itself after 2 minutes while you are on such a site, so a slow second factor does not lose your page.</p></section>
+<section class="state"><h2>4 · The agent wants to run its own script</h2><div class="drawer">
+      <div class="tabs"><div class="tab on">Browser</div><div class="tab">Asks</div></div>
+      <div class="bar"><div class="nav">‹</div><div class="nav">›</div><div class="nav">↻</div><div class="url"><span class="host">app.example.com</span><span class="path">/plans</span></div></div>
+      <div class="grant">The agent works on: example.com</div><div class="who agent">● The agent is using the browser<span class="sp"></span><span class="btn">Take over</span><span class="btn">Stop</span></div><div class="ask"><b>Let the agent run this script on app.example.com?</b><pre>[...document.querySelectorAll("tr")]
+  .map(r =&gt; r.innerText).join("\n")</pre><small>A script can send what is on this page to any site.</small><div class="acts"><span class="btn pri">Run once</span><span class="btn">Do not run</span></div></div>
+      <div class="page"><h3>Plans</h3><div class="ph m"></div><div class="ph s"></div></div></div><p>Asked every time, for a session and for the chat alike, here in the panel. Reading and clicking need no question. No answer in 90 seconds counts as no: the agent hears it and goes on without the script. The panel's chip gets a dot while a question waits.</p></section>
+<section class="state"><h2>5 · Sign-in through another company</h2><div class="drawer">
+      <div class="tabs"><div class="tab on">Browser</div><div class="tab">Asks</div></div>
+      <div class="bar"><div class="nav">‹</div><div class="nav">›</div><div class="nav">↻</div><div class="url"><span class="host">sso.example.net</span><span class="path">/login</span></div></div>
+      <div class="grant">The agent works on: app.example.com</div><div class="who signin">🔑 Sign in to app.example.com, then press Done<span class="sp"></span><span class="btn">Cancel</span><span class="btn pri">Done</span></div>
+      <div class="page"><div class="form"><div class="f"></div><div class="f"></div><div class="b"></div></div></div></div><p>The sign-in goes through as many sites as it needs, without a prompt at each. After Done the agent keeps only what the sign-in left on app.example.com; a page still on another site is closed.</p></section>
+<section class="state"><h2>6 · A site opens its sign-in in a small window</h2><div class="drawer">
+      <div class="tabs"><div class="tab on">Browser</div><div class="tab">Asks</div></div>
+      <div class="bar"><div class="nav">‹</div><div class="nav">›</div><div class="nav">↻</div><div class="url"><span class="host">app.example.com</span><span class="path">/signin</span></div></div>
+      <div class="grant">The agent works on: example.com</div><div class="who owner">✋ You are using the browser · the agent waits<span class="sp"></span><span class="btn pri">Give back to agent</span><span class="btn">Stop</span></div>
+      <div class="page"><div class="form"><div class="f"></div><div class="f"></div><div class="b"></div></div><div class="dim"></div><div class="pop"><div class="bar"><div class="url"><span class="host">accounts.example.net</span></div><span class="btn">Close</span></div><div class="page"><div class="form"><div class="f"></div><div class="f"></div><div class="b"></div></div></div></div></div></div><p>“Sign in with …” buttons often open a window that reports back to the page. Today it replaces the page, so such a sign-in cannot finish. It opens over the page, with its own address, only from your click, one at a time. The agent never sees it.</p></section>
+<section class="state"><h2>7 · What stays closed, for you too</h2><div class="drawer">
+      <div class="tabs"><div class="tab on">Browser</div><div class="tab">Asks</div></div>
+      <div class="bar"><div class="nav">‹</div><div class="nav">›</div><div class="nav">↻</div><div class="url"><span class="host">localhost:3000</span><span class="path">/</span></div></div>
+      <div class="grant">The agent works on: example.com</div><div class="who owner">✋ You are using the browser · the agent waits<span class="sp"></span><span class="btn pri">Give back to agent</span><span class="btn">Stop</span></div>
+      <div class="page"><div class="blocked"><b>Blocked: localhost:3000</b>This browser opens public sites only: no addresses on this Mac or your network, no other ports.</div></div></div><p>Localhost, IP addresses, non-standard ports and downloads. That holds for scripts, frames and pictures of a page as well.</p></section>
+<section class="state"><h2>8 · You took over while a script waits</h2><div class="drawer">
+      <div class="tabs"><div class="tab on">Browser</div><div class="tab">Asks</div></div>
+      <div class="bar"><div class="nav">‹</div><div class="nav">›</div><div class="nav">↻</div><div class="url"><span class="host">app.example.com</span><span class="path">/plans</span></div></div>
+      <div class="grant">The agent works on: example.com</div><div class="who owner">✋ You are using the browser · the agent waits<span class="sp"></span><span class="btn pri">Give back to agent</span><span class="btn">Stop</span></div><div class="ask"><b>Let the agent run this script on app.example.com?</b><pre>[...document.querySelectorAll("tr")]
+  .map(r =&gt; r.innerText).join("\n")</pre><small>A script can send what is on this page to any site.</small><div class="acts"><span class="btn pri off">Run once</span><span class="btn">Do not run</span></div><small class="why">Give the browser back to run this script</small></div>
+      <div class="page"><h3>Plans</h3><div class="ph m"></div><div class="ph s"></div></div></div><p>Run once waits until you give the browser back; Do not run works at once. The 90 seconds go on meanwhile.</p></section>
+<section class="state"><h2>9 · A script ran on the page you take over</h2><div class="drawer">
+      <div class="tabs"><div class="tab on">Browser</div><div class="tab">Asks</div></div>
+      <div class="bar"><div class="nav">‹</div><div class="nav">›</div><div class="nav">↻</div><div class="url"><span class="host">app.example.com</span><span class="path">/plans</span></div></div>
+      <div class="grant">The agent works on: example.com</div><div class="who owner">✋ You are using the browser · the agent waits<span class="sp"></span><span class="btn pri">Give back to agent</span><span class="btn">Stop</span><span class="warn">An agent's script ran on this page · reload it before you type a password</span></div>
+      <div class="page"><h3>Plans</h3><div class="ph m"></div><div class="ph s"></div></div></div><p>Shown only while you have the wheel. A reload, or any other new page, ends the script and removes the line.</p></section>
+</div>
+</body>
+</html>

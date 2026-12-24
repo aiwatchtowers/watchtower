@@ -28,6 +28,10 @@ protocol TerminalSessionProcess: AnyObject {
     /// False for a run in a v1-only host — one an app update left running —
     /// whose lines the app types itself (`sendInput`), as before v2.
     var hostDelivers: Bool { get }
+    /// The host may send a line through the run's own channel
+    /// (`native_line`, `SessionDeliverLine.allowNative`). False for a host
+    /// without the feature, and for a fake unless it says otherwise.
+    var nativeLine: Bool { get }
     /// The session host types `line` into the current run (PROJ-12; Go
     /// `sessionhost.Deliver`): one bracketed paste, then — only after the
     /// pause and `check`'s fresh answer — one Return of its own. The host
@@ -88,6 +92,7 @@ extension TerminalSessionProcess {
     var exitRequested: Bool { false }
     /// A test fake stands in for a v2 host unless it says otherwise.
     var hostDelivers: Bool { true }
+    var nativeLine: Bool { false }
 
     var onOwnerFocus: (() -> Void)? {
         get { nil }
@@ -129,6 +134,11 @@ struct SessionDeliverLine: Equatable {
     var submitIf: Bool
     /// Hold the line, nothing written, while the prompt holds text.
     var holdIfPromptText = false
+    /// The host may send it through the run's own channel
+    /// (`DeliverRequest.allowNative`); only set for a host with `native_line`.
+    var allowNative = false
+    /// The conversation id the row holds (`DeliverRequest.conversation`).
+    var conversation = ""
 }
 
 /// Process-group signalling seam, so tests never signal a real process.
@@ -178,6 +188,10 @@ final class TerminalCenter {
     /// (`liveIDs`), stopped by the pane's Stop, a close and Start fresh
     /// (`stopLiveHostRuns`), left running by an update's quit.
     private(set) var extraHostRuns: [Int64: [SessionHostSessionInfo]] = [:]
+    /// Rows a relaunch was refused for because their live run is in an
+    /// earlier session host (#3134): the pane offers the Stop of that run
+    /// (`stopLiveHostRuns`), which clears the row here.
+    var earlierHostRows: Set<Int64> = []
     /// Sessions whose last prompt went to the clipboard: the terminal pane
     /// shows the ⌘V hint until the owner dismisses it or the next delivery.
     var clipboardHints: Set<Int64> = []
@@ -198,6 +212,9 @@ final class TerminalCenter {
     /// The app's pre-checks read it, and Workchat observes it only while showing a startup
     /// terminal: a late state read must not hide a draft. The host owns delivery's final check.
     var drafts: [Int64: DraftModel] = [:]
+    /// The run whose first prompt Workchat is showing inline. Kept here with
+    /// the draft so both survive switching to another session and back.
+    private(set) var workchatStartupRuns: [Int64: Int] = [:]
     /// The session's draft model changed through the owner's keys.
     @ObservationIgnored var onDraftChanged: ((Int64) -> Void)?
     /// How many of the owner's key chunks each session's draft model read (`lineLeftTyped`).
@@ -282,19 +299,41 @@ final class TerminalCenter {
     /// a launch it cannot make ends with the reason in the pane
     /// (`HostedTerminalSession`).
     @ObservationIgnored private var sessionHostClient: SessionHostClient?
+    /// The session hosts at the sockets of earlier builds (#3134, owner ask
+    /// #2687): `/tmp`'s and the app's TMPDIR's
+    /// (`SessionHostPaths.legacySocketPaths`). A run one still holds blocks
+    /// a relaunch of its row, Start fresh stops it there, and placement
+    /// counts it. Only asked, never started (no CLI path).
+    @ObservationIgnored var legacySessionHosts: [SessionHostClient] = []
+    /// Whether something may serve a legacy socket: no file, or a file
+    /// nothing listens on, is no host. A seam for tests.
+    @ObservationIgnored var legacyHostListens: (String) -> Bool = { SessionHostPaths.socketListens($0) }
     @ObservationIgnored var shell: () -> String? = { ProcessInfo.processInfo.environment["SHELL"] }
-    /// Whether Claude Code has a transcript for a session id. A seam for tests.
+    /// Whether a "session_file" agent has a transcript for a session id. A seam for tests.
     @ObservationIgnored var transcriptExists: (String) -> Bool = { ClaudeTranscript.exists(sessionID: $0) }
-    /// Whether Codex has a rollout for a session id (`CodexRollout`), given
-    /// the path its SessionStart stored; throws when Codex's sessions folder
-    /// could not be listed. A seam for tests.
-    @ObservationIgnored var codexRolloutExists: (_ sessionID: String, _ storedPath: String?, _ codexHome: URL?) throws -> Bool = {
+    /// Whether a "rollout" agent has a rollout for a session id
+    /// (`CodexRollout`), given the path its SessionStart stored; throws when
+    /// its sessions folder could not be listed. A seam for tests.
+    @ObservationIgnored var rolloutExists: (_ sessionID: String, _ storedPath: String?, _ codexHome: URL?) throws -> Bool = {
         try CodexRollout.exists(sessionID: $0, storedPath: $1, codexHome: $2)
     }
-    /// `watchtower workbench launch-args` for a Codex session of a workbench
-    /// (`WorkbenchCLI.launchArgs`); nil when there is no CLI to ask.
-    @ObservationIgnored var codexLaunchArgs: ((_ workbenchID: Int64) async throws -> CodexLaunchArgs)?
-    /// Codex launches waiting for their `launch-args`, by row; a close
+    /// `watchtower workbench launch-args` for a `launch_via_cli` agent's
+    /// session of a workbench (`WorkbenchCLI.launchArgs`); nil when there is
+    /// no CLI to ask.
+    @ObservationIgnored var agentLaunchArgs: ((_ agent: AgentKind, _ workbenchID: Int64) async throws -> AgentLaunchArgs)?
+    /// Start fresh's row hooks per row (#2965), taken by the row's next
+    /// hosted launch: refused because another run older than Start fresh
+    /// holds the row (`stillOwns`), that launch stops the run, `reclaim`s
+    /// the conversation and goes once more, and a second refusal runs the
+    /// `undo` (`HostedTerminalSession.FreshStart`).
+    /// The caller drops an entry no launch took.
+    @ObservationIgnored var freshStartHooks: [Int64: FreshStartHooks] = [:]
+    struct FreshStartHooks {
+        let stillOwns: @MainActor () async -> Bool
+        let reclaim: @MainActor () async -> Bool
+        let undo: @MainActor () async -> Void
+    }
+    /// `launch_via_cli` launches waiting for their `launch-args`, by row; a close
     /// meanwhile drops the entry, and the launch then starts nothing.
     @ObservationIgnored private var pendingLaunches: [Int64: Int] = [:]
     /// Sessions whose last launch found no binary for their agent
@@ -448,6 +487,12 @@ final class TerminalCenter {
         processes[sessionID]
     }
 
+    func setWorkchatStartupTerminal(_ shown: Bool, sessionID: Int64, run: Int) {
+        guard runs[sessionID] == run else { return }
+        let shownRun = shown ? run : nil
+        if workchatStartupRuns[sessionID] != shownRun { workchatStartupRuns[sessionID] = shownRun }
+    }
+
     /// Sessions of `projectID` this center holds a process for (running or not).
     func sessionIDs(ofWorkbench projectID: Int64) -> Set<Int64> {
         Set(rows.values.filter { $0.projectID == projectID }.map(\.id))
@@ -593,13 +638,13 @@ final class TerminalCenter {
                                                       keepingFormatCharacters: keepingFormatCharacters) {
         case let .paste(bytes):
             clipboardHints.remove(sessionID)
-            pasteHints.remove(sessionID)
+            clearPasteHint(sessionID, pasted: true)
             process.sendInput(bytes)
             drafts[sessionID, default: DraftModel()].appPasted(endingInBackslash: DraftModel.pasteEndsInBackslash(bytes))
             return .sent
         case let .clipboard(text):
             copyToClipboard(text)
-            pasteHints.remove(sessionID)
+            clearPasteHint(sessionID, pasted: false)
             clipboardHints.insert(sessionID)
             return .copied
         }
@@ -750,11 +795,15 @@ final class TerminalCenter {
         return true
     }
 
-    /// The pause between a hand-off's paste and its Return in a Claude Code
-    /// session (`AgentInputProfile.pasteSettle`).
-    nonisolated static let submitDelay: Duration = AgentInputProfile.claude.pasteSettle
+    /// The pause between a hand-off's paste and its Return in a session of
+    /// the registry's primary agent (`AgentInputProfile.pasteSettle`).
+    nonisolated static var submitDelay: Duration { primaryAgentInput.pasteSettle }
     /// The same pause for an ask's answer (`AgentInputProfile.submitSettle`).
-    nonisolated static let answerSubmitDelay: Duration = AgentInputProfile.claude.submitSettle
+    nonisolated static var answerSubmitDelay: Duration { primaryAgentInput.submitSettle }
+    /// The primary agent's composer profile; `.unidentified` without one.
+    nonisolated static var primaryAgentInput: AgentInputProfile {
+        AgentInputProfile.for(.primary)
+    }
 
     /// The agent a session runs, from its row; nil for a shell or a session
     /// this center never started.
@@ -768,10 +817,11 @@ final class TerminalCenter {
         agent(of: sessionID).map(AgentInputProfile.for) ?? .unidentified
     }
 
-    /// `start`, first asking `launch-args` for a `codex` row (spec
-    /// 2026-10-12 §4.2, §7); any other row starts at once. A Codex launch
-    /// needs a workbench (its MCP server and hooks are the workbench's). No
-    /// `codex` found, or a failed call, launches nothing and says why in
+    /// `start`, first asking `launch-args` for a `launch_via_cli` agent's row
+    /// (spec 2026-10-12 §4.2, §7); any other row starts at once, its command
+    /// built from the registry recipe with no CLI call. Such a launch needs a
+    /// workbench (its MCP server and hooks are the workbench's). No binary
+    /// found, or a failed call, launches nothing and says why in
     /// the pane (`.unavailable`). A second call while one waits, or a close
     /// meanwhile, launches nothing. Returns the mode it launched.
     @discardableResult
@@ -779,10 +829,10 @@ final class TerminalCenter {
         _ session: TerminalSession,
         fresh: Bool,
         prompt: String? = nil,
-        codexResume: Bool? = nil, // swiftlint:disable:this discouraged_optional_boolean
+        resume: Bool? = nil, // swiftlint:disable:this discouraged_optional_boolean
         setup: String? = nil
     ) async -> TerminalLaunch.Mode? {
-        guard let agent = session.kind.agent, agent.session.caps.launchHooks else {
+        guard let agent = session.kind.agent, agent.row?.caps.launchViaCLI == true else {
             return start(session, fresh: fresh, prompt: prompt, setup: setup)
         }
         let id = session.id
@@ -793,16 +843,16 @@ final class TerminalCenter {
             states[id] = .unavailable("\(agent.displayName) sessions run in a workbench.")
             return nil
         }
-        guard let codexLaunchArgs else {
+        guard let agentLaunchArgs else {
             states[id] = .unavailable("\(agent.displayName) cannot be launched: the watchtower CLI is not available.")
             return nil
         }
         lastRun += 1
         let token = lastRun
         pendingLaunches[id] = token
-        let args: CodexLaunchArgs
+        let args: AgentLaunchArgs
         do {
-            args = try await codexLaunchArgs(workbenchID)
+            args = try await agentLaunchArgs(agent, workbenchID)
         } catch {
             guard pendingLaunches[id] == token else { return nil }
             pendingLaunches[id] = nil
@@ -813,7 +863,7 @@ final class TerminalCenter {
         }
         guard pendingLaunches[id] == token else { return nil }
         pendingLaunches[id] = nil
-        return start(session, fresh: fresh, prompt: prompt, codex: args, codexResume: codexResume, setup: setup)
+        return start(session, fresh: fresh, prompt: prompt, launchArgs: args, resume: resume, setup: setup)
     }
 
     /// Shows `session` as `.unavailable(reason)` without launching it: a
@@ -833,7 +883,7 @@ final class TerminalCenter {
     /// — always uses `--session-id` with the optional fixed `prompt`; either
     /// way the process gets the row id (`TerminalLaunch.sessionRowEnv`), so
     /// the project hook can store the id `/clear` moves Claude Code to. A
-    /// `codex` row runs `codex` as `launch` resolved it (`codex`): it resumes
+    /// `launch_via_cli` row runs its agent as `launch` resolved it (`launchArgs`): it resumes
     /// a stored id whose rollout exists, and otherwise starts a new Codex
     /// session (`newAgent` with no id; the caller drops the stored id first). A
     /// `shell` row runs the login shell alone. After an exit it relaunches in
@@ -846,8 +896,8 @@ final class TerminalCenter {
         _ session: TerminalSession,
         fresh: Bool,
         prompt: String? = nil,
-        codex: CodexLaunchArgs? = nil,
-        codexResume: Bool? = nil, // swiftlint:disable:this discouraged_optional_boolean
+        launchArgs: AgentLaunchArgs? = nil,
+        resume: Bool? = nil, // swiftlint:disable:this discouraged_optional_boolean
         setup: String? = nil
     ) -> TerminalLaunch.Mode? {
         let id = session.id
@@ -871,8 +921,8 @@ final class TerminalCenter {
             states[id] = .unavailable("The folder \(session.folderPath) no longer exists.")
             return nil
         }
-        guard let mode = mode(for: session, fresh: fresh, prompt: prompt, codexResume: codexResume) else { return nil }
-        if let agent = mode.agent, agent.session.caps.launchHooks, codex == nil {
+        guard let mode = mode(for: session, fresh: fresh, prompt: prompt, resume: resume) else { return nil }
+        if let agent = mode.agent, agent.row?.caps.launchViaCLI == true, launchArgs == nil {
             states[id] = .unavailable("\(agent.displayName) cannot be launched without its launch arguments.")
             return nil
         }
@@ -880,18 +930,18 @@ final class TerminalCenter {
             states[id] = .unavailable(Self.noSessionHostReason)
             return nil
         }
-        run(session, process: process, mode: mode, codex: codex, setup: setup)
+        run(session, process: process, mode: mode, launchArgs: launchArgs, setup: setup)
         return mode
     }
 
     /// The launch `start` makes for the row; nil (the row `.unavailable`)
     /// for the row of an agent whose id the app chooses
     /// (`AgentSessionCaps.appSessionID`) without a valid id. The row of an
-    /// agent that mints its own resumes as `codexResume` says when the caller
+    /// agent that mints its own resumes as `resume` says when the caller
     /// decided it (`resumesStoredID`, one walk of the transcript tree); else
     /// it looks for the transcript here.
     private func mode(
-        for session: TerminalSession, fresh: Bool, prompt: String?, codexResume: Bool? // swiftlint:disable:this discouraged_optional_boolean
+        for session: TerminalSession, fresh: Bool, prompt: String?, resume: Bool? // swiftlint:disable:this discouraged_optional_boolean
     ) -> TerminalLaunch.Mode? {
         guard let agent = session.kind.agent else { return .shell }
         if agent.session.caps.appSessionID {
@@ -903,7 +953,7 @@ final class TerminalCenter {
             return hasTranscript(session) ? .resumeAgent(agent, sessionID: uuid) : .newAgent(agent, sessionID: uuid, prompt: nil)
         }
         if !fresh, let id = session.agentSessionID, TerminalLaunch.isValidSessionID(id),
-           codexResume ?? hasTranscript(session) {
+           resume ?? hasTranscript(session) {
             return .resumeAgent(agent, sessionID: id)
         }
         return .newAgent(agent, sessionID: nil, prompt: fresh ? prompt : nil)
@@ -913,12 +963,19 @@ final class TerminalCenter {
         _ session: TerminalSession,
         process: any TerminalSessionProcess,
         mode: TerminalLaunch.Mode,
-        codex: CodexLaunchArgs?,
+        launchArgs: AgentLaunchArgs?,
         setup: String?
     ) {
         wire(process, session: session, startedAt: now())
+        if let hooks = freshStartHooks.removeValue(forKey: session.id), let hosted = process as? HostedTerminalSession {
+            let id = session.id
+            hosted.freshStart = .init(stillOwns: hooks.stillOwns, stopLive: { [weak self] run in
+                guard let self else { return Self.stopCancelledReason }
+                return await stopLiveHostRuns(of: id, only: run)
+            }, reclaim: hooks.reclaim, undo: hooks.undo)
+        }
         let runMarked = !droppedRunMarkers.contains(session.id)
-        process.start(.make(shell: shell(), folder: session.folderPath, mode: mode, rowID: session.id, codex: codex, setup: setup,
+        process.start(.make(shell: shell(), folder: session.folderPath, mode: mode, rowID: session.id, launchArgs: launchArgs, setup: setup,
                             automationRunID: runMarked ? session.automationRunID : nil,
                             originEnvironment: runMarked ? session.agentOriginEnvironment : []))
     }
@@ -933,6 +990,7 @@ final class TerminalCenter {
             guard let self else { return }
             // The owner's stop (the host's requested exit) is the app's too.
             let closedByApp = process.map { self.processes[id] !== $0 || $0.neverStarted || $0.exitRequested } ?? true
+            if let process, processes[id] === process { workchatStartupRuns[id] = nil }
             states[id] = .exited(code)
             hostLinks[id] = nil
             answerHints[id] = nil
@@ -969,6 +1027,7 @@ final class TerminalCenter {
         startedAt[id] = started
         lastRun += 1
         runs[id] = lastRun
+        workchatStartupRuns[id] = nil
         // A new run starts with an empty prompt: no line of the last run
         // waits for a Return there (board #389), and its host has no hint.
         clearPromptDraft(id)
@@ -1075,7 +1134,7 @@ final class TerminalCenter {
         strayStops = Task {
             await withTaskGroup(of: Void.self) { group in
                 for info in strays {
-                    group.addTask { @MainActor in await self.stopStray(info, host: host) }
+                    group.addTask { @MainActor in _ = await self.stopStray(info, host: host) }
                 }
             }
         }
@@ -1090,24 +1149,39 @@ final class TerminalCenter {
 
     /// Stops a hosted run nothing here shows — its row is gone, or the
     /// owner stopped a row's other run (`stopLiveHostRuns`) — the way
-    /// `close` stops a session, then forgets it in the host.
-    func stopStray(_ info: SessionHostSessionInfo, host: SessionHostClient) async {
+    /// `close` stops a session, then forgets it in the host. A cancelled
+    /// stop (Start fresh's retry under Keep Sessions and Quit, PROJ-20)
+    /// leaves a live run alone: cancelled before the hang-up it signals
+    /// nothing, and cancelled during the grace it never kills; it forgets
+    /// only a run that is gone. A run still alive after the kill and its
+    /// reap polls is not forgotten either. True only when the run is
+    /// confirmed gone (exited, or no pid to signal); false when it left the
+    /// run alone or the run outlived the kill.
+    @discardableResult
+    func stopStray(_ info: SessionHostSessionInfo, host: SessionHostClient) async -> Bool {
         let pid = pid_t(info.pid)
         if pid > 0 {
+            if Task.isCancelled { return false }
             signaller.signal(pid, SIGHUP)
             var waited: Duration = .zero
-            while waited < Self.killGrace, signaller.isAlive(pid) {
+            while waited < Self.killGrace, signaller.isAlive(pid), !Task.isCancelled {
                 await signaller.sleep(Self.pollStep)
                 waited += Self.pollStep
             }
+            if Task.isCancelled, signaller.isAlive(pid) { return false }
             if signaller.isAlive(pid) {
                 signaller.signal(pid, SIGKILL)
                 for _ in 0..<Self.reapPolls where signaller.isAlive(pid) {
                     await signaller.sleep(Self.pollStep)
                 }
             }
+            if signaller.isAlive(pid) {
+                NSLog("TerminalCenter: run %@ of session %lld is still alive after the kill", info.run, info.row)
+                return false
+            }
         }
         await forgetReaped(info, host: host)
+        return true
     }
 
     /// The group is gone, but the host may not have reaped the child yet
@@ -1278,6 +1352,7 @@ final class TerminalCenter {
         if extraHostRuns[sessionID] == nil { rows[sessionID] = nil }
         startedAt[sessionID] = nil
         runs[sessionID] = nil
+        workchatStartupRuns[sessionID] = nil
         clearPromptDraft(sessionID)
         ownerKeys[sessionID] = nil
         sentPromptHints[sessionID] = nil

@@ -36,7 +36,7 @@ since: 0.26.5
 
 Every AI call is routed to one of two tiers, and each provider has a model per tier.
 
-- **Light** is the cheap, fast tier for bounded jobs: channel digest batches, rollups, people batches, memory extraction, mail and Jira digests, dictation cleanup, reaction commands and chat titles.
+- **Light** is the cheap, fast tier for bounded jobs: channel digest batches, rollups, people batches, memory extraction, mail and Jira digests, reaction commands and chat titles.
 - **Strong** is for work where quality matters: briefings, day plans, recaps, tracks, idea consolidation and the chat.
 
 Defaults:
@@ -87,6 +87,8 @@ A healthy reserve stays with the chat after the preferred provider recovers. **U
 An automatic chat moves to the reserve at a quota limit even when it was offered claude.ai tools, which only Claude supplies. The chat then shows **claude.ai tools are unavailable with Codex. This chat continues without them.**, and the line stays while the chat uses that reserve, including after you reopen it. Switch back with **Use Claude** between turns to get the tools again. A started turn or a custom automation run is never repeated on the reserve; required attachments, explicit pins and your organization's policy still apply.
 
 To stop using the reserve, turn off **Use reserve when limits are reached** and save. Without it, chats never move to another provider. Future jobs use the preferred provider and active work finishes with its current settings; your model settings, chats, pending source data, usage and sign-ins stay in place.
+
+If you change the preferred provider later, the saved reserve may no longer pair with it. Settings then shows **Reserve … no longer pairs with the preferred provider, so automatic switching is off.** Press **Clear** and save, or pick another reserve. Other settings still save while this warning shows.
 
 ## What drives cost
 <!-- learn

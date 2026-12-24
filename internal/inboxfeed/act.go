@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"watchtower/internal/aoh/journal"
 	"watchtower/internal/automations"
 	"watchtower/internal/automations/blocks"
 	"watchtower/internal/automations/builtin"
@@ -32,8 +33,9 @@ type ActDeps struct {
 	// a target press, a track's make_task and a Reply.
 	Registry *tools.Registry
 	// RunNow queues a run of automation id now (the automation_run kind's
-	// function) and returns the run; a *CannotRunError is a refusal.
-	RunNow func(ctx context.Context, automationID int64) (int64, error)
+	// function) with the start form values the press carried (ActParams.Input,
+	// nil when none) and returns the run; a *CannotRunError is a refusal.
+	RunNow func(ctx context.Context, automationID int64, input json.RawMessage) (int64, error)
 	// Wake asks the automation executor to poll now (a reply press, the
 	// reminder approval hook).
 	Wake func()
@@ -46,13 +48,45 @@ type ActDeps struct {
 	// create_track that applied is watched at once, as the Mac's
 	// startWatchingIfTrack does; nil skips it.
 	StartWatch func(ctx context.Context, trackID int64) error
+	// Writer reports whether this host may write the journalled rows now
+	// (the always-on hub's writer lease, AOH spec §6.1): without it a
+	// reply press of a personal or built-in recipe's card is refused and
+	// the reminder's Needs approval fire queues nothing. nil = always
+	// (no workspace link).
+	Writer func() bool
+	// OnAOH reports whether this host is the workspace's always-on host:
+	// there a reply press of a workbench or slack:live recipe's card is
+	// refused, as `automations reply` refuses it (AUTO-10 amendment, Task
+	// 21). nil = never (no workspace link).
+	OnAOH func() bool
 }
+
+// writerAllows asks deps.Writer; nil allows.
+func (d ActDeps) writerAllows() bool { return d.Writer == nil || d.Writer() }
+
+// onAOH asks deps.OnAOH; nil is not the always-on host.
+func (d ActDeps) onAOH() bool { return d.OnAOH != nil && d.OnAOH() }
+
+// reasonAOHMacOnly is the refusal of a reply run of a workbench or
+// slack:live recipe on the always-on host (the CLI's errAOHMacOnly).
+const reasonAOHMacOnly = "this recipe runs only on your Mac, not on the always-on host; nothing was queued."
+
+// reasonAOHWriting is the refusal of a journalled run on a host without
+// the writer lease (the CLI's errAOHWriting, said to the phone or Mac).
+const reasonAOHWriting = "the always-on host is writing now — this host does not hold the writer lease; nothing was written."
 
 // CannotRunError is RunNow's refusal of an automation that cannot run now
 // (off, unconfirmed, no Run Now): nothing was queued.
-type CannotRunError struct{ Reason string }
+type CannotRunError struct {
+	Reason string
+	// Err is the refusal's cause when it has one, for errors.As (a
+	// *automations.MissingInputError: a start form nothing fills).
+	Err error
+}
 
 func (e *CannotRunError) Error() string { return e.Reason }
+
+func (e *CannotRunError) Unwrap() error { return e.Err }
 
 // manualResolveReason is the resolved_reason of the owner's Resolve, as
 // `watchtower inbox resolve` writes it.
@@ -64,11 +98,36 @@ func RegisterAct(r *tower.Registry, deps ActDeps) {
 		a := actor{deps: deps, c: c, req: req}
 		res, err := a.act(ctx)
 		return res, faultOf(req, err)
-	}, tower.Spec{ChangeTables: ChangeTables, IdempotentFor: ActIdempotent, GrantFor: ActGrant})
+	}, tower.Spec{ChangeTables: ChangeTables, IdempotentFor: ActIdempotent, GrantFor: ActGrant,
+		// The phone's gestures reach either host of an always-on hub link:
+		// only the writer lease's holder applies them (AOH spec P1), but an
+		// approval of a row that is never journalled is this host's alone.
+		Replicated: true, LocalFor: ActLocal})
+}
+
+// ActLocal is inbox.act's Spec.LocalFor (owner ask #2728): an approval verb
+// on an action card whose agent_actions row the always-on hub never
+// journals (a chat or workbench proposal, journal.AgentActionKeptLocal)
+// writes only that row and what its tool does, exactly as the Mac's own
+// press would, so it runs whatever the writer lease. Every other call, an
+// approval of a journalled row among them, is checked. An approve or retry
+// whose tool inserts a row journalled under a bare id is let through here
+// and refused by the handler itself without the lease, in its own words
+// (actor.insertFence, owner ask #2739).
+func ActLocal(ctx context.Context, c *tower.Ctx, params json.RawMessage) (bool, error) {
+	req, err := decodeAct(params)
+	if err != nil || req.Verb != api.ActApproval {
+		return false, err
+	}
+	kind, id, _, err := ParseCardID(req.Target)
+	if err != nil || kind != KindAction {
+		return false, nil //nolint:nilerr // not an action card: checked as usual
+	}
+	return journal.AgentActionKeptLocal(ctx, c.DB, id)
 }
 
 // ActIdempotent is inbox.act's Spec.IdempotentFor: every verb is a guarded
-// write but approve, retry, run_now and press. A press is a Reply's or a
+// write but approve, approve_all, retry, run_now and press. A press is a Reply's or a
 // target's, which the params cannot tell apart; the Reply's queues a run, so
 // every press is non-idempotent (a target press is guarded by its one open
 // proposal either way).
@@ -82,7 +141,7 @@ func ActIdempotent(params json.RawMessage) (bool, error) {
 		return false, nil
 	case api.ActApproval:
 		v := req.Params.ApprovalVerb
-		return v != api.ApprovalApprove && v != api.ApprovalRetry, nil
+		return v != api.ApprovalApprove && v != api.ApprovalRetry && v != api.ApprovalApproveAll, nil
 	default:
 		return true, nil
 	}
@@ -92,12 +151,17 @@ func ActIdempotent(params json.RawMessage) (bool, error) {
 const (
 	grantPermissions = "permissions"
 	grantTyping      = "typing"
+	// grantStartSessions is a Run Now with start form values: the grants the
+	// hub's automation_run needs (start sessions granted and allowed, and
+	// typing), since the phone types what the run reads.
+	grantStartSessions = "start_sessions"
 )
 
 // ActGrant is inbox.act's Spec.GrantFor (ask #1349): every owner gesture
-// from the hub needs a grant — permissions for approve, retry and dismiss of
-// an approval, make_task and a target press; typing for a Reply press and
-// reply_propose (a Reply needs typing). A press names its button's kind
+// from the hub needs a grant — permissions for approve, approve_all, retry
+// and dismiss of an approval, make_task and a target press; typing for a
+// Reply press and reply_propose (a Reply needs typing); start_sessions for a
+// Run Now that carries start form values (#2683). A press names its button's kind
 // (action_kind); one that does not takes permissions, the stricter. The
 // other verbs need none.
 func ActGrant(params json.RawMessage) (string, error) {
@@ -108,7 +172,7 @@ func ActGrant(params json.RawMessage) (string, error) {
 	switch req.Verb {
 	case api.ActApproval:
 		switch req.Params.ApprovalVerb {
-		case api.ApprovalApprove, api.ApprovalRetry, api.ApprovalDismiss:
+		case api.ApprovalApprove, api.ApprovalRetry, api.ApprovalDismiss, api.ApprovalApproveAll:
 			return grantPermissions, nil
 		default:
 		}
@@ -118,6 +182,10 @@ func ActGrant(params json.RawMessage) (string, error) {
 		}
 	case api.ActReplyPropose:
 		return grantTyping, nil
+	case api.ActRunNow:
+		if len(req.Params.Input) > 0 {
+			return grantStartSessions, nil
+		}
 	case api.ActPress:
 		if req.Params.ActionKind == db.InboxActionReply {
 			return grantTyping, nil
@@ -148,6 +216,20 @@ type actor struct {
 func (a actor) refuse(code api.RefusalCode, reason string) error { return refuse(a.req, code, reason) }
 
 func (a actor) unsupported() error { return a.refuse(api.CodeUnsupported, "") }
+
+// leaseFence is the writer-lease fence of the writes inbox.act makes
+// outside Ctx.Write — an approval's decision and Apply's claim through the
+// tools registry, a reminder's Done or Snooze — asked inside each write's
+// transaction (Ctx.HolderFence): a lease lost since the call's pre-check
+// refuses not_holder with nothing written. Only a call from the hub is
+// fenced, as Ctx.Write's re-check; nil over the socket, so those writes
+// stay the single autocommit statements they are on an unlinked install.
+func (a actor) leaseFence() func() error {
+	if a.c.Origin.Transport != "hub" {
+		return nil
+	}
+	return a.c.HolderFence
+}
 
 // ownerGesture admits an AGENT-07 owner gesture (the twin of a CLI verb
 // refused under agent markers and run only on the Desktop's confirmation):
@@ -374,6 +456,17 @@ func (a actor) pressReply(ctx context.Context, o *db.AutomationOutput, index int
 	if err := automations.RequireInboxReply(a.c.DB, auto); err != nil {
 		return api.ActResult{}, a.refuse(api.CodeUnsupported, "this card's automation no longer takes its buttons.")
 	}
+	// A workbench or slack:live recipe runs on the Mac only: on the
+	// always-on host its reply run would end unstarted.
+	workbench := auto.Scope == string(automations.ScopeWorkbench)
+	if (workbench || automations.AutomationSlackLive(auto)) && a.deps.onAOH() {
+		return api.ActResult{}, a.refuse(api.CodeUnsupported, reasonAOHMacOnly)
+	}
+	// A workbench recipe's reply run is local to this host (never
+	// journalled); any other recipe's run row waits for the lease holder.
+	if !workbench && !a.deps.writerAllows() {
+		return api.ActResult{}, a.refuse(api.CodeUnsupported, reasonAOHWriting)
+	}
 	res, err := a.write(ctx, func(tx *sql.Tx) (api.ActResult, error) {
 		runID, err := db.PressInboxOutputActionTx(tx, o.ID, index, a.req.Params.ContentHash, a.c.Now())
 		var pressed *db.AlreadyPressedError
@@ -455,18 +548,28 @@ func (a actor) runNow(ctx context.Context, outputID int64) (api.ActResult, error
 		return api.ActResult{}, a.refuse(api.CodeUnsupported, reasonNoService)
 	}
 	var automationID int64
-	err := a.c.DB.QueryRowContext(ctx, `SELECT automation_id FROM automation_outputs WHERE id = ? AND kind = 'inbox'`,
-		outputID).Scan(&automationID)
+	var name string
+	err := a.c.DB.QueryRowContext(ctx, `SELECT o.automation_id, COALESCE(NULLIF(a.name, ''), a.slug, '')
+		FROM automation_outputs o LEFT JOIN automations a ON a.id = o.automation_id
+		WHERE o.id = ? AND o.kind = 'inbox'`, outputID).Scan(&automationID, &name)
 	if errors.Is(err, sql.ErrNoRows) {
 		return api.ActResult{}, a.refuse(api.CodeNotFound, "")
 	}
 	if err != nil {
 		return api.ActResult{}, err
 	}
-	runID, err := a.deps.RunNow(ctx, automationID)
+	input := a.req.Params.Input
+	runID, err := a.deps.RunNow(ctx, automationID, input)
 	var cannot *CannotRunError
 	if errors.As(err, &cannot) {
-		return api.ActResult{}, a.refuse(api.CodeUnsupported, sentenceCase(cannot.Reason))
+		reason := cannot.Reason
+		var missing *automations.MissingInputError
+		if input == nil && a.c.Origin.Transport == "hub" && errors.As(err, &missing) {
+			// The phone sent no values: its card predates the form, or the
+			// phone does (D12).
+			reason = automations.MsgStartFormNeededOnPhone
+		}
+		return api.ActResult{}, a.refuse(api.CodeUnsupported, runNowReason(reason, name))
 	}
 	if err != nil {
 		return api.ActResult{}, err
@@ -676,6 +779,7 @@ func (a actor) makeTask(ctx context.Context, trackID int64) (api.ActResult, erro
 	if reg == nil {
 		return api.ActResult{}, a.refuse(api.CodeUnsupported, reasonNoService)
 	}
+	reg = reg.Fenced(a.leaseFence())
 	var owner int64
 	err := a.c.DB.QueryRowContext(ctx, `SELECT track_id FROM track_events WHERE id = ?`, eventID).Scan(&owner)
 	if errors.Is(err, sql.ErrNoRows) || (err == nil && owner != trackID) {
@@ -754,7 +858,8 @@ func (a actor) refIdea(ctx context.Context, id64 int64) (api.ActResult, error) {
 // and db.SnoozeReminder, each one short write of its own: their approval
 // hook runs after that commit (the Swift ReminderApprovalHook), so the
 // reminder writes have no Tx form. A handle without a hook (no daemon) runs
-// builtin.Fire itself. Done is guarded by its own UPDATE; a Snooze to the
+// builtin.Fire itself (only while this host may write: ActDeps.Writer).
+// Done is guarded by its own UPDATE; a Snooze to the
 // time already set is already.
 func (a actor) refReminder(_ context.Context, id int64) (api.ActResult, error) {
 	verb, until := a.req.Params.RefVerb, a.req.Params.Until
@@ -771,12 +876,12 @@ func (a actor) refReminder(_ context.Context, id int64) (api.ActResult, error) {
 	}
 	var changed bool
 	if verb == api.RefDone {
-		changed, err = a.c.DB.MarkReminderDone(id)
+		changed, err = a.c.DB.WithWriteFence(a.leaseFence()).MarkReminderDone(id)
 	} else {
 		if status == "pending" && remindAt == until {
 			return already, nil
 		}
-		changed, err = a.c.DB.SnoozeReminder(id, until)
+		changed, err = a.c.DB.WithWriteFence(a.leaseFence()).SnoozeReminder(id, until)
 	}
 	if err != nil {
 		return api.ActResult{}, err
@@ -788,7 +893,14 @@ func (a actor) refReminder(_ context.Context, id int64) (api.ActResult, error) {
 		}
 		return api.ActResult{}, a.refuse(api.CodeNotFound, "")
 	}
-	if !a.c.DB.HasApprovalHook() {
+	// Defence in depth: the daemon's tower handle always has an approval
+	// hook — towerActDeps installs cmd's (gated by aohWriterRefusal), which
+	// Daemon.installApprovalHook replaces at Run with the daemon's own
+	// (gated by leaseAllows("approval-hook")) — so this fallback Fire runs
+	// only for a handle built without one. The fire queues a run of the
+	// Needs approval built-in, a journalled row: without the writer lease
+	// it waits for the holder's approval sweep, as the hooks do.
+	if !a.c.DB.HasApprovalHook() && a.deps.writerAllows() {
 		if ferr := builtin.Fire(a.c.DB, db.ReminderRef(id), a.deps.Wake); ferr != nil {
 			log.Printf("inbox.act: approval hook for reminder %d: %v", id, ferr)
 		}
@@ -935,6 +1047,20 @@ func lowerFirst(s string) string {
 		return reasonChanged
 	}
 	return strings.ToLower(s[:1]) + s[1:]
+}
+
+// runNowReason is a Run Now refusal's reason in the sentence: one that
+// starts with the automation's name keeps its case, any other starts lower
+// case (sentenceCase).
+func runNowReason(reason, name string) string {
+	reason = strings.TrimSpace(reason)
+	if name == "" || !strings.HasPrefix(reason, name) {
+		return sentenceCase(reason)
+	}
+	if !strings.HasSuffix(reason, ".") {
+		reason += "."
+	}
+	return reason
 }
 
 // sentenceCase ends a reason with a full stop.

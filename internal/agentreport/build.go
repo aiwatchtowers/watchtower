@@ -96,6 +96,9 @@ type Overview struct {
 	Trouble     TroubleReport `json:"trouble"`
 	Tasks       []TaskRow     `json:"tasks"`
 	TasksMore   int           `json:"tasks_more"`
+	// Spend is filled by AddSpend on the report path only; BuildOverview
+	// leaves it empty (the coach never reads it).
+	Spend SpendReport `json:"spend"`
 	// TasksAgentMS and TasksCostUSD total every touched task, the ones past
 	// TasksMax included (the coach divides them by len(Tasks)+TasksMore).
 	TasksAgentMS      int64        `json:"-"`
@@ -105,6 +108,8 @@ type Overview struct {
 	// Signals are the period's coach signal counts (CountSignals).
 	Signals SignalCounts `json:"-"`
 	Import  ImportState  `json:"import"`
+	// period is the period's spend walk, kept for AddSpend.
+	period *DaySpend
 }
 
 // ImportState is how far the workbench's history import got (spec D6):
@@ -152,7 +157,11 @@ type built struct {
 }
 
 // assemble models every session of sessions; allEvents are keyed by uuid.
-func assemble(sessions []agentlogdb.AgentReportSession, allEvents map[string][]agentlogdb.AgentReportEvent) built {
+// A row counts its session's every call; the totals count the calls in
+// [from, to] only (zero = open; a ts that does not parse is inside), the
+// window the spend walk charges, so the spend categories add up to them.
+func assemble(sessions []agentlogdb.AgentReportSession, allEvents map[string][]agentlogdb.AgentReportEvent, from, to time.Time) built {
+	w := spendWalk{from: from, to: to}
 	b := built{
 		rows: []SessionRow{}, views: map[string]SessionView{}, events: map[string][]agentlogdb.AgentReportEvent{},
 		segments: map[string][]Segment{}, time: map[string]TimeSplit{}, subs: map[string]Subagents{}, lanes: map[string][]Lane{},
@@ -169,7 +178,6 @@ func assemble(sessions []agentlogdb.AgentReportSession, allEvents map[string][]a
 				calls++
 				row.CostUSD += e.CostUSD
 				if e.CostEstimated {
-					b.totals.CostEstimatedCalls++
 					row.CostEstimatedCalls++
 				}
 				in += e.InputTokens
@@ -177,6 +185,17 @@ func assemble(sessions []agentlogdb.AgentReportSession, allEvents map[string][]a
 				read += e.CacheReadTokens
 				w5m += e.CacheWrite5mTokens
 				w1h += e.CacheWrite1hTokens
+				if w.inWindow(e.TS) {
+					if e.CostEstimated {
+						b.totals.CostEstimatedCalls++
+					}
+					b.totals.CostUSD += e.CostUSD
+					b.totals.Tokens.Input += e.InputTokens
+					b.totals.Tokens.Output += e.OutputTokens
+					b.totals.Tokens.CacheRead += e.CacheReadTokens
+					b.totals.Tokens.CacheWrite5m += e.CacheWrite5mTokens
+					b.totals.Tokens.CacheWrite1h += e.CacheWrite1hTokens
+				}
 			case "compaction":
 				compactions++
 			case "pr_link":
@@ -189,12 +208,6 @@ func assemble(sessions []agentlogdb.AgentReportSession, allEvents map[string][]a
 			row.TokensNote = tokensNotReported(s.Agent)
 		}
 		b.totals.Sessions++
-		b.totals.CostUSD += row.CostUSD
-		b.totals.Tokens.Input += in
-		b.totals.Tokens.Output += out
-		b.totals.Tokens.CacheRead += read
-		b.totals.Tokens.CacheWrite5m += w5m
-		b.totals.Tokens.CacheWrite1h += w1h
 		if !s.OldFormat {
 			ts, segs := SessionTime(evs)
 			sa, lanes := SessionSubagents(evs)
@@ -281,7 +294,7 @@ func BuildOverview(main *db.DB, al *agentlogdb.DB, workbenchID int64, since, now
 	nowStr := now.UTC().Format(tsLayout)
 	// The unfiltered period's sessions decide agent_filter; a filter then
 	// keeps its agent's.
-	sessions, err := al.AgentReportSessions(workbenchID, sinceStr, "")
+	sessions, err := al.AgentReportSessions(workbenchID, sinceStr, nowStr, "")
 	if err != nil {
 		return nil, err
 	}
@@ -307,12 +320,14 @@ func BuildOverview(main *db.DB, al *agentlogdb.DB, workbenchID int64, since, now
 		return nil, err
 	}
 	allEvents := eventsByUUID(events)
-	b := assemble(sessions, allEvents)
+	b := assemble(sessions, allEvents, since, now)
 	wb, err := main.GetWorkbench(workbenchID)
 	if err != nil {
 		return nil, err
 	}
-	ov.Context, ov.Skills, err = loadBlocks(al, sessions, allEvents, wb.FolderPath)
+	var spend map[string]*DaySpend
+	var periodSpend *DaySpend
+	ov.Context, ov.Skills, spend, periodSpend, err = loadBlocks(al, sessions, allEvents, wb.FolderPath, since, now)
 	if err != nil {
 		return nil, err
 	}
@@ -338,8 +353,13 @@ func BuildOverview(main *db.DB, al *agentlogdb.DB, workbenchID int64, since, now
 	ov.Time.seal()
 	ov.Totals = b.totals
 	ov.Totals.ActiveMS, ov.Totals.AwayMS = ov.Time.ActiveMS, ov.Time.AwayMS
+	ov.period, ov.Spend = periodSpend, emptySpend()
 
-	ov.Models = nonNil(Models(flatten(allEvents)))
+	// The model rows count the calls the totals count: those in [since, now].
+	win := spendWalk{from: since, to: now}
+	ov.Models = nonNil(Models(slices.DeleteFunc(flatten(allEvents), func(e agentlogdb.AgentReportEvent) bool {
+		return !win.inWindow(e.TS)
+	})))
 	ov.Commands = nonNil(Commands(flatten(b.events)))
 	tasks := touched(Tasks(targets, b.segments, b.events, now))
 	ov.Tasks, ov.TasksMore = capTasks(tasks)
@@ -349,7 +369,7 @@ func BuildOverview(main *db.DB, al *agentlogdb.DB, workbenchID int64, since, now
 	}
 	hin := HintInput{Lang: lang, Context: ov.Context, Skills: ov.Skills, Trouble: ov.Trouble, Sessions: b.views,
 		Tasks:   tasks,
-		Targets: targets, Events: b.events, Since: since, Now: now}
+		Targets: targets, Events: b.events, Since: since, Now: now, Spend: spend}
 	ov.Signals = CountSignals(hin, hintSessions(hin))
 	hin.Signals = &ov.Signals
 	ov.Hints = nonNil(Hints(hin))
@@ -358,10 +378,13 @@ func BuildOverview(main *db.DB, al *agentlogdb.DB, workbenchID int64, since, now
 }
 
 // loadBlocks reads the baseline parts and the skill listing of the sessions
-// with the v2 facts and measures the context and skills blocks; folder is the
+// with the v2 facts and measures the context and skills blocks, the context
+// rows priced by the spend walk of the same sessions (attachContextCosts),
+// that walk per session, its calls in [from, to] (the hints C4–C5; zero =
+// open), and its sum over every session (the spend block); folder is the
 // workbench folder for the disk sizes ("" = none).
 func loadBlocks(al *agentlogdb.DB, sessions []agentlogdb.AgentReportSession, events map[string][]agentlogdb.AgentReportEvent,
-	folder string) (ContextReport, SkillsReport, error) {
+	folder string, from, to time.Time) (ContextReport, SkillsReport, map[string]*DaySpend, *DaySpend, error) {
 	var facts []string
 	for _, s := range sessions {
 		if s.Facts {
@@ -373,13 +396,16 @@ func loadBlocks(al *agentlogdb.DB, sessions []agentlogdb.AgentReportSession, eve
 	if len(facts) > 0 {
 		var err error
 		if parts, err = al.AgentReportContextParts(facts); err != nil {
-			return ContextReport{}, SkillsReport{}, err
+			return ContextReport{}, SkillsReport{}, nil, nil, err
 		}
 		if listing, err = al.AgentReportSkillListing(facts); err != nil {
-			return ContextReport{}, SkillsReport{}, err
+			return ContextReport{}, SkillsReport{}, nil, nil, err
 		}
 	}
-	return Context(sessions, events, parts, folder), Skills(sessions, events, parts, listing), nil
+	ctx := Context(sessions, events, parts, folder)
+	total, all, by := walkSpend(sessions, events, parts, listing, from, to)
+	attachContextCosts(&ctx, total)
+	return ctx, Skills(sessions, events, parts, listing), by, all, nil
 }
 
 // loadTrouble reads the subagents of the sessions with the v2 facts and
@@ -428,7 +454,7 @@ func capTasks(rows []TaskRow) ([]TaskRow, int) {
 // hints written in lang. Its lanes start with the main agent's (AgentID "")
 // unless the session is old-format.
 func BuildSession(main *db.DB, al *agentlogdb.DB, workbenchID int64, sessionUUID string, now time.Time, lang Lang) (*SessionDetail, error) {
-	all, err := al.AgentReportSessions(workbenchID, "", "")
+	all, err := al.AgentReportSessions(workbenchID, "", "", "")
 	if err != nil {
 		return nil, err
 	}
@@ -445,7 +471,7 @@ func BuildSession(main *db.DB, al *agentlogdb.DB, workbenchID int64, sessionUUID
 		return nil, err
 	}
 	by := eventsByUUID(events)
-	b := assemble(all[i:i+1], by)
+	b := assemble(all[i:i+1], by, time.Time{}, time.Time{})
 	det := &SessionDetail{Session: b.rows[0], Time: b.time[sessionUUID], Subagents: b.subs[sessionUUID],
 		Lanes: []Lane{}, Commands: nonNil(Commands(b.events[sessionUUID]))}
 	if segs, ok := b.segments[sessionUUID]; ok {
@@ -456,7 +482,8 @@ func BuildSession(main *db.DB, al *agentlogdb.DB, workbenchID int64, sessionUUID
 	if err != nil {
 		return nil, err
 	}
-	ctx, skills, err := loadBlocks(al, all[i:i+1], by, folder) // the folder: C1's open_file fix
+	// The whole session (no window): its C4–C5 scale over its own span.
+	ctx, skills, spend, _, err := loadBlocks(al, all[i:i+1], by, folder, time.Time{}, time.Time{}) // the folder: C1's open_file fix
 	if err != nil {
 		return nil, err
 	}
@@ -467,7 +494,7 @@ func BuildSession(main *db.DB, al *agentlogdb.DB, workbenchID int64, sessionUUID
 	ctx.Lead, skills.Lead, trouble.Lead = leads(lang, ctx, skills, trouble)
 	tasks := Tasks(targets, b.segments, b.events, now)
 	det.Hints = nonNil(Hints(HintInput{Lang: lang, Context: ctx, Skills: skills, Trouble: trouble, Sessions: b.views, Tasks: tasks,
-		Targets: targets, Events: b.events, Now: now}))
+		Targets: targets, Events: b.events, Now: now, Spend: spend, WholeSession: true}))
 	return det, nil
 }
 

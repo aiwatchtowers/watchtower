@@ -524,3 +524,29 @@ func TestApply_SettledRowIsNeverRetried(t *testing.T) {
 	assert.Equal(t, "failed", row.Status)
 	assert.Equal(t, reason, row.Error, "the close's reason survives a Retry")
 }
+
+// TestAskOnly_FilesCardDespiteExecuteTrust: an AskOnly binding (a Watchman
+// check-in, #3048 D4) files a pending card where the stored trust is
+// execute, and nothing runs; the same call without it runs at once.
+func TestAskOnly_FilesCardDespiteExecuteTrust(t *testing.T) {
+	d := openDB(t)
+	var executed []Call
+	reg := New(d)
+	require.NoError(t, reg.Register(newWorkbenchEchoTool(t, false, []string{"main"}, &executed)))
+	require.NoError(t, reg.SetTrust("pecho", "main", TrustExecute))
+
+	b := Binding{Surface: "main", AskOnly: true}
+	rc, err := reg.Propose(context.Background(), "pecho", json.RawMessage(pechoArgs), b)
+	require.NoError(t, err)
+	assert.Equal(t, "pending", rc.Status)
+	assert.Empty(t, executed, "a card runs nothing before the owner approves")
+	row, err := d.GetAgentAction(rc.ActionID)
+	require.NoError(t, err)
+	assert.Equal(t, "ask", row.TrustAtCreate)
+
+	b.AskOnly = false
+	rc, err = reg.Propose(context.Background(), "pecho", json.RawMessage(pechoArgs), b)
+	require.NoError(t, err)
+	assert.Equal(t, "applied", rc.Status)
+	assert.Len(t, executed, 1)
+}

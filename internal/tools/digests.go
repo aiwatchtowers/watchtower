@@ -13,9 +13,9 @@ type getTodayBriefingArgs struct{}
 
 type listDigestsArgs struct {
 	Type    string `json:"type,omitempty" jsonschema:"digest type: channel|daily|weekly"`
-	Channel string `json:"channel,omitempty" jsonschema:"Slack channel id to filter by, raw (C…) or namespaced (1:C…); a raw id matches that channel in every connected workspace"`
+	Channel string `json:"channel,omitempty" jsonschema:"Slack channel id, raw (C…, matches every connected workspace) or namespaced (1:C…)"`
 	Since   string `json:"since,omitempty" jsonschema:"only digests whose period starts on/after this date (YYYY-MM-DD or RFC3339)"`
-	Limit   int    `json:"limit,omitempty" jsonschema:"max results, 0 = default (50), capped at 200"`
+	Limit   int    `json:"limit,omitempty" jsonschema:"0 = default (50), at most 200"`
 }
 
 type getDigestArgs struct {

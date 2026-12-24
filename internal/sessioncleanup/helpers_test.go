@@ -8,11 +8,13 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
 	"watchtower/internal/db"
 	"watchtower/internal/gitbin"
+	"watchtower/internal/sessionhost"
 )
 
 // fixture is a repository on main pushed to a bare "remote" (origin, with
@@ -34,6 +36,32 @@ type fixture struct {
 	projects string
 	// clock is Deps.Clock; nil = the wall clock.
 	clock func() time.Time
+	// runs, runsErr and env (by pid) are Deps.SessionOf's answers; a pid
+	// without an entry is readable and has no session variable.
+	runs    []sessionhost.HostRun
+	runsErr error
+	env     map[int]envAnswer
+}
+
+// envAnswer is what the fixture answers for one process's environment.
+type envAnswer struct {
+	EnvSession
+	err error
+}
+
+// testScope is the fixture's workspace.
+const testScope = "acme"
+
+// sessionOf never reaches a session host or a real process.
+func (f *fixture) sessionOf() *SessionReads {
+	return &SessionReads{
+		Scope: testScope,
+		Runs:  func(context.Context) ([]sessionhost.HostRun, error) { return f.runs, f.runsErr },
+		Env: func(pid int) (EnvSession, error) {
+			a := f.env[pid]
+			return a.EnvSession, a.err
+		},
+	}
 }
 
 // stampBirth stands in for the filesystem birth time: a fixture's admin dir
@@ -141,7 +169,7 @@ func (f *fixture) deps() Deps {
 		birth = stampBirth
 	}
 	projects := f.projects
-	return Deps{Git: g, DB: f.store, Procs: f.procs, Home: f.home, WorktreeBirth: birth,
+	return Deps{Git: g, DB: f.store, Procs: f.procs, SessionOf: f.sessionOf(), Home: f.home, WorktreeBirth: birth,
 		ClaudeProjects: func() string { return projects }, Clock: f.clock}
 }
 
@@ -200,8 +228,9 @@ type fakeStore struct {
 	// bench is the workbench's live folders (BenchFolders), home first;
 	// nil = its home folder alone.
 	bench []string
-	// benchErr fails BenchFolders.
+	// benchErr fails BenchFolders; benchErrOf fails it for one workbench.
 	benchErr   error
+	benchErrOf map[int64]error
 	activity   []SessionActivity
 	rootOwners map[string][]int64
 	// ledgerOwners are the owners of every workbench's ledger
@@ -230,9 +259,55 @@ type fakeStore struct {
 	agentIDs          []db.AgentSessionID
 	uuidOwners        map[string][]int64
 	idsErr, ownersErr error
+	// afterActivityRead, when set, runs once after the first
+	// AllSessionActivity; activityOfErr fails every SessionActivityOf.
+	afterActivityRead func(*fakeStore)
+	activityOfErr     error
 	// afterSessionRead, when set, runs once after the first CleanupSession
 	// read: the database changing between two reads.
 	afterSessionRead func(*fakeStore)
+	// cleanupRows are the workbench's cache folder rows (WorktreeCleanup,
+	// default mode); cleanupErr fails the read; onCleanupRead runs before
+	// every read with its 1-based number (the list changing between an
+	// evaluation and a re-check).
+	cleanupRows   []db.CacheFolderRow
+	cleanupErr    error
+	cleanupReads  int
+	onCleanupRead func(n int, s *fakeStore)
+	// cleanupModes and cleanupRowsOf are per-workbench modes and rows
+	// (#2987); a workbench absent from cleanupModes has the default mode,
+	// one absent from cleanupRowsOf cleanupRows. goneWorkbenches read as
+	// db.ErrWorkbenchNotFound.
+	cleanupModes    map[int64]db.WorktreeCleanupMode
+	cleanupRowsOf   map[int64][]db.CacheFolderRow
+	goneWorkbenches map[int64]bool
+	// cleanupErrOf fails the read of one workbench's settings.
+	cleanupErrOf map[int64]error
+}
+
+func (s *fakeStore) WorktreeCleanup(_ context.Context, id int64) (db.WorktreeCleanupSettings, error) {
+	s.cleanupReads++
+	if s.onCleanupRead != nil {
+		s.onCleanupRead(s.cleanupReads, s)
+	}
+	if s.cleanupErr != nil {
+		return db.WorktreeCleanupSettings{}, s.cleanupErr
+	}
+	if s.goneWorkbenches[id] {
+		return db.WorktreeCleanupSettings{}, db.ErrWorkbenchNotFound
+	}
+	if err := s.cleanupErrOf[id]; err != nil {
+		return db.WorktreeCleanupSettings{}, err
+	}
+	rows, ok := s.cleanupRowsOf[id]
+	if !ok {
+		rows = s.cleanupRows
+	}
+	mode, set := s.cleanupModes[id]
+	if !set {
+		mode = db.CleanupRemoveMerged
+	}
+	return db.WorktreeCleanupSettings{Mode: mode, ModeIsDefault: !set, Rows: slices.Clone(rows)}, nil
 }
 
 func (s *fakeStore) CleanupSession(_ context.Context, id int64) (SessionInfo, error) {
@@ -288,6 +363,9 @@ func (s *fakeStore) BenchFolders(_ context.Context, id int64) ([]string, error) 
 	if s.benchErr != nil {
 		return nil, s.benchErr
 	}
+	if err := s.benchErrOf[id]; err != nil {
+		return nil, err
+	}
 	if s.bench == nil {
 		return []string{s.folders[id]}, nil
 	}
@@ -335,10 +413,18 @@ func (s *fakeStore) AllSessionActivity(context.Context) ([]SessionActivity, erro
 	if s.activityReads++; s.activityReads == s.activityFailAt {
 		return nil, errors.New("activity: database is locked")
 	}
-	return s.activity, nil
+	rows := slices.Clone(s.activity)
+	if after := s.afterActivityRead; after != nil {
+		s.afterActivityRead = nil
+		after(s)
+	}
+	return rows, nil
 }
 
 func (s *fakeStore) SessionActivityOf(_ context.Context, id int64) (SessionActivity, bool, error) {
+	if s.activityOfErr != nil {
+		return SessionActivity{}, false, s.activityOfErr
+	}
 	for _, a := range s.activity {
 		if a.ID == id {
 			return a, true, nil
@@ -363,7 +449,7 @@ type fakeProcs struct {
 
 func (p *fakeProcs) Scan(context.Context) ([]Proc, error) { return p.list, nil }
 
-func (p *fakeProcs) Terminate(pr Proc) error {
+func (p *fakeProcs) Terminate(pr Proc, _ ...syscall.Signal) error {
 	p.terminated = append(p.terminated, pr)
 	return nil
 }

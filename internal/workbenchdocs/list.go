@@ -43,10 +43,12 @@ var hiddenDirs = []string{
 	".claude/worktrees",
 	".claude/skills/" + devpack.WorkbenchSkillName,
 	".claude/skills/" + devpack.FlowSkillName,
+	".claude/skills/" + devpack.BrowserSkillName,
 	".claude/skills/" + devpack.LegacySkillName,
 	".codex",
 	".agents/skills/" + devpack.WorkbenchSkillName,
 	".agents/skills/" + devpack.FlowSkillName,
+	".agents/skills/" + devpack.BrowserSkillName,
 }
 
 // File is one text document of the folder.

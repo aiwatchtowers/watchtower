@@ -165,6 +165,26 @@ final class WorkbenchesViewModelPlacedCleanupTests: XCTestCase {
         XCTAssertNil(vm.placedCleanupRuns[row.id])
     }
 
+    /// The exit cleanup is automatic (#2987 §3.1): its plan and its apply
+    /// both carry `--automatic`, so Go keeps what the workbench's worktree
+    /// cleanup mode keeps.
+    func testPlacedExitCleanupIsAutomatic() async throws {
+        let runner = FakeSessionCleanupRunner(replies: [
+            .success(fullPlan),
+            .success(plan([item("worktree:\(worktree)", "worktree", done: true),
+                           item("branch:wt/x", "branch", done: true)], mode: "apply"))
+        ])
+        let vm = makeVM(runner)
+        let row = try await runningRow(finished: true)
+
+        try await exitAgent(vm, row)
+
+        XCTAssertEqual(runner.calls.count, 2, "the plan and the apply")
+        for call in runner.calls {
+            XCTAssertTrue(call.args.contains(SessionCleanupCenter.automaticFlag), "\(call.args)")
+        }
+    }
+
     /// The Clean Up screen showing the session's scope owns it: the
     /// natural-exit cleanup steps aside, and runs again once it closed.
     func testOpenScreenOnASessionSkipsItsAutomaticCleanup() async throws {

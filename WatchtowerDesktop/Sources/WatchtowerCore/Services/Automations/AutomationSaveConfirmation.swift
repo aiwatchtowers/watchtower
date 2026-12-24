@@ -4,7 +4,9 @@ import Foundation
 /// fields are one). AUTO-06: each one is on screen wherever a save or
 /// confirm press can land.
 package enum AutomationHashedField: String, CaseIterable, Hashable, Sendable {
-    case script, permissions, outputs, scope, trigger, missed, budget, concurrency, artifacts
+    /// `inputs`: the start form, hashed only when the recipe has one; no
+    /// step's boxes show it, so it is always in the pinned row.
+    case script, permissions, outputs, scope, trigger, missed, budget, concurrency, artifacts, inputs
 
     /// The field of a `validate`/`show` change (`budget_tokens` and
     /// `budget_minutes` are the budget); nil for one this does not know.
