@@ -32,8 +32,8 @@ test covered digests, recaps, memory pages and tracks only; tracks came out thin
   agent that sets out to get around that, for example by clearing its environment, is not stopped.
 - `watchtower ask` stops working while anything is ticked, even for other sources: it gives the model the whole
   database, which cannot be split by source. The chat replaces it.
-- If the local model fails on the same item several times, that item is skipped, as with Claude today. The settings
-  screen says how many were skipped.
+- If the local model fails three times on the same item, say one mail thread, that item is skipped and will be missing
+  from digests, memory or ideas. The settings screen says how many were skipped.
 
 **Not in v1.** Jira, Linear, Confluence and calendar checkboxes; per-channel or per-account choice; installing or
 starting the local server for you; labelling the data itself.
@@ -52,11 +52,12 @@ starting the local server for you; labelling the data itself.
 | D8 | Defaults: main switch off, no source ticked, battery off. On with no source ticked shows a warning | this spec, **for the owner's review** |
 | D9 | No reply schema, no local call: a tag whose reply is JSON has a schema before the feature ships | test of 2026-12-23, conversation |
 | D10 | Work the app started waits and is retried by itself; an action the owner pressed fails at once with the reason | this spec, **for the owner's review** |
-| D11 | Items the local model fails on are skipped after the existing limits, and counted on the settings screen | this spec, **for the owner's review** |
+| D11 | Items the local model fails on are skipped after a limit and counted on the settings screen. Mail, channel digests and ideas get a new limit of 3 attempts, for local calls only. **This amends contracts MEM-04 and IDEA-01**, which today never move past a failed mail thread or ideas unit | this spec, **for the owner's review** |
 | D12 | `watchtower ask` refuses while any source is ticked | this spec, **for the owner's review** |
 | D13 | Turning a source off sends its waiting work to Claude or Codex, after a confirmation | this spec, **for the owner's review** |
 
-If D5 is refused, the extra sources come as a follow-up spec. If any other decision marked for review is refused,
+If D5 is refused, the extra sources come as a follow-up spec. If D11 is refused, a failing item keeps its place as
+today and the status line names the pipeline that is stuck. If any other decision marked for review is refused,
 this spec is revised before a plan is written.
 
 ## 2. The table
@@ -110,16 +111,32 @@ a test that fails on a tag with no row, so a new AI call cannot ship without an 
     reported. Everything waits and the status line says so.
   - *Item too long*: the context is large enough but this prompt, with room for the reply, does not fit. Local servers
     may cut a long prompt without an error, so the prompt is estimated first and never sent. A batch is split in
-    half, down to one item. One item that still does not fit is a failed attempt of that item, and is skipped and
-    counted at the existing limit. A recap that does not fit says "This meeting is too long for the local model".
+    half, down to one item. One item that still does not fit is a failed attempt of that item (limits below). A
+    recap that does not fit says "This meeting is too long for the local model".
   - *Timeout*: a one-word check call follows. If the server does not answer it, the server is unavailable and
     everything waits. If it answers, the timeout is a failed attempt of that item.
   - A reply that ended because of the length limit counts as broken.
+- **Every local call has a limit.** Some pipelines have none today: they keep their place and repeat the same item. With
+  a weaker model one bad mail thread would stop that mailbox for good, and nothing would be counted.
+
+  | Calls | Limit |
+  |---|---|
+  | `tracks.extract_batch`, `media.*` | today's: 3 attempts |
+  | `memory.extract_episodes`, `memory.extract_episodes_batch` | today's: 3 in a batch, then 3 alone (MEM-04) |
+  | `customtrack.run`, `briefing.daily`, `people.reduce` | today's: 3 a day, then the next day |
+  | `digest.channel`, `digest.channel_batch` | **new:** 3 for one channel's window |
+  | `memory.extract_email_episodes`, `ideas.digest_email` | **new:** 3 for one mail thread |
+  | `ideas.consolidate` | **new:** 3 for one unit (a digest, a recap, a chat) |
+
+  A failed batch is split in half first, so good items get through and only a single item spends attempts. After the
+  third one the pipeline moves past that item, and it is counted as skipped. The new limits apply to local calls only;
+  Claude and Codex keep today's behaviour. The plan puts every remaining tag of section 2 into this table (a limit, or
+  "nothing to skip" for work that runs once), and a test fails on a tag that is missing.
 - **Battery.** On battery with the switch off, calls wait. The power state is read before each call.
-- **Where the state lives.** One goose migration adds `ai_local_state`: `kind` (`waiting` or `skipped`), `tag`, `item`,
-  `at`. Go writes it, from the daemon and the CLI commands; the Desktop only reads it. It holds ids, never raw text.
-  A `waiting` row goes away when its work succeeds. `skipped` rows feed the weekly count and are deleted after 30
-  days.
+- **Where the state lives.** One goose migration adds `ai_local_state`: `kind` (`waiting`, `failing` or `skipped`),
+  `tag`, `item`, `attempts`, `at`. Go writes it, from the daemon and the CLI commands; the Desktop only reads it. It
+  holds ids, never raw text. A `waiting` or `failing` row goes away when its work succeeds. `failing` rows count the
+  new limits. `skipped` rows feed the weekly count and are deleted after 30 days.
 - **Turning it off while work waits.** Unticking a source, or the main switch off, sends the waiting work the usual
   way, to Claude or Codex, on the next cycle; the daemon makes waiting recaps the same way. When something waits, the
   app asks first: "Waiting work will go to Claude or Codex." with **Turn Off** and **Cancel**.
@@ -132,7 +149,7 @@ a test that fails on a tag with no row, so a new AI call cannot ship without an 
 | One item too long for the model | Batch split; a single item that does not fit is skipped and counted at its limit | oversized item between two normal ones: both normal ones are processed |
 | Source unticked or switch off while work waits | After the confirmation the work goes the usual way, waiting recaps included | untick with a waiting recap |
 | A button pressed while background work is dense | Background starts nothing new; the button runs next | two-process lock test |
-| Broken, empty or cut reply | One immediate second try; then a failed attempt under the pipeline's existing rules. An item skipped at its limit is counted on the settings screen. Never re-sent to the cloud | broken-JSON stub, then a good reply; then broken twice |
+| Broken, empty or cut reply | One immediate second try; then a failed attempt, up to the limit in the table above. An item skipped at its limit is counted on the settings screen. Never re-sent to the cloud | broken-JSON stub, then a good reply; for each new limit, one bad item between two good ones: both good ones land, the bad one is skipped and counted after 3, and the same failure on a cloud call still keeps its place |
 | A recap the app started after a recording, model unavailable | Transcript is saved; the recap area says "Recap is waiting for the local model". The daemon runs it when the model is back, under the same background-AI consent; **Retry recap** runs it sooner | daemon retry, paused consent, view-model tests |
 | An action the owner pressed: meeting notes, chapters, follow-up, Retry recap, style sample, target extraction | Fails at once with the reason where that action shows errors today; nothing is queued | one CLI test per action |
 | Daemon and button retry the same recap | The lock serialises them; the second finds the recap done and stops | race test |
@@ -204,7 +221,7 @@ printing command is classified).
 | Contract | Effect |
 |---|---|
 | READ-01, READ-02 | Extended: each `CompanyData` tool also has a raw / filtered / processed mark |
-| MEM-04, IDEA-01 | Kept. Unavailable freezes the watermark and spends no attempt; a broken reply, an item too long and an item's own timeout count as failures do today |
+| MEM-04, IDEA-01 | **Amended, needs the owner's approval (D11).** For local calls only, a mail thread or an ideas unit that failed 3 times alone is passed and counted. Unavailable still freezes the watermark and spends no attempt. Cloud calls: unchanged, and today's guard tests stay as they are |
 | BGAI-01, BGAI-02 | Kept. A daemon retry of a recap is background work; a pressed button is not |
 | LLMTRANSPORT-01 | Kept. "Local" is a declared capability plus the two locks, not a provider name |
 | AUTO-01, AUTO-07 | Kept. The filter sits inside the tools a recipe already declares |
