@@ -58,7 +58,7 @@ func NewFeedReader(ctx context.Context, d *db.DB, e harness.Env) FeedReader {
 		if err != nil {
 			return nil, fmt.Errorf("session %d conversations: %w", s.ID, err)
 		}
-		feed, err := sessionfeed.Build(convs, nil, nil)
+		feed, err := sessionfeed.BuildContext(ctx, convs, nil, nil)
 		if err != nil {
 			return nil, fmt.Errorf("session %d feed: %w", s.ID, err)
 		}

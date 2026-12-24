@@ -9,6 +9,7 @@ import (
 	"watchtower/internal/agentkind"
 	"watchtower/internal/chatengine"
 	"watchtower/internal/db"
+	"watchtower/internal/harness"
 	"watchtower/internal/hub/actions/handlers"
 	"watchtower/internal/hub/platform"
 	"watchtower/internal/hub/slices"
@@ -51,7 +52,9 @@ type Config struct {
 	Active func() bool
 	// Activity (nil = none) reads what a session's agent does at the moment,
 	// for the watchman_session slice's progress.
-	Activity     watchmangoal.ActivityFunc
+	Activity watchmangoal.ActivityFunc
+	// AgentEnv is the session chat's Env (SessionChatOptions).
+	AgentEnv     harness.Env
 	OnChatChange func()
 	// OnReportChange and OnGitChange (nil = none) are the report runner's
 	// and the git refresher's OnChange.
@@ -299,7 +302,7 @@ func All(c Config) (*Set, error) {
 	if err != nil {
 		return nil, err
 	}
-	chat := SessionChat(c.Watches, c.DB, SessionChatOptions{Liveness: c.Live, Active: c.Active, OnChange: c.OnChatChange, Now: now})
+	chat := SessionChat(c.Watches, c.DB, SessionChatOptions{Env: c.AgentEnv, Liveness: c.Live, Active: c.Active, OnChange: c.OnChatChange, Now: now})
 
 	set.Report, set.Git, set.Chat, set.Timeline, set.Sessions = report, git, chat, timeline, sessions
 	set.Runners = []Runner{chat, report, git}

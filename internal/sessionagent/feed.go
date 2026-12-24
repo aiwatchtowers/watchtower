@@ -30,7 +30,7 @@ func ReadSession(ctx context.Context, d *db.DB, sessionID int64, toolUseID strin
 		return nil, err
 	}
 	if toolUseID != "" {
-		res, _, err := sessionfeed.FindSubagent(convs, toolUseID)
+		res, _, err := sessionfeed.FindSubagentContext(ctx, convs, toolUseID)
 		if err != nil {
 			return nil, err
 		}
@@ -40,7 +40,7 @@ func ReadSession(ctx context.Context, d *db.DB, sessionID int64, toolUseID strin
 	if sess.WorkbenchID.Valid {
 		lookup = sessionfeed.AskLookupFor(d, sess.WorkbenchID.Int64)
 	}
-	feed, err := sessionfeed.Build(convs, nil, lookup)
+	feed, err := sessionfeed.BuildContext(ctx, convs, nil, lookup)
 	if err != nil {
 		return nil, err
 	}

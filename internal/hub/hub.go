@@ -49,6 +49,7 @@ import (
 	"watchtower/internal/chatengine"
 	"watchtower/internal/config"
 	"watchtower/internal/db"
+	"watchtower/internal/harness"
 	"watchtower/internal/hub/actions"
 	"watchtower/internal/hub/actions/handlers"
 	"watchtower/internal/hub/hostkind"
@@ -222,6 +223,9 @@ type Options struct {
 	// Activity reads what a session's agent does at the moment, for the
 	// progress the phone gets; the slice redacts it. nil = no Now.
 	Activity watchmangoal.ActivityFunc
+	// AgentEnv is where the session chat finds the agents' transcripts and,
+	// for one read through its CLI, the binary (zero = the modules' defaults).
+	AgentEnv harness.Env
 	// PlanUsageEnabled reads the plan limits setting and UsageSpend builds
 	// the AI spend, for the usage slice (#2819). nil = enabled / no spend.
 	PlanUsageEnabled func() (bool, error)

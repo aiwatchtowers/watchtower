@@ -86,6 +86,7 @@ type liveReader struct {
 	stepIdx    map[string]int // step id -> index in steps
 	agents     map[string]*LiveAgent
 	codex      bool
+	pulled     bool // agents come whole from the module: no file to inspect
 	sidechain  bool
 	path       string
 	recognized bool
@@ -95,8 +96,11 @@ type liveReader struct {
 // LiveOf reads a bounded tail independently of the dialog cursor. A truncated
 // lifecycle is explicitly unknown. It never writes a transcript or database.
 func LiveOf(c Conversation, sidechain bool, now time.Time) (*Live, error) {
-	if err := c.known(); err != nil {
-		return nil, err
+	pulled, isPulled := pulledOf(c)
+	if !isPulled {
+		if err := c.known(); err != nil {
+			return nil, err
+		}
 	}
 	st, err := os.Lstat(c.Path)
 	if err != nil {
@@ -110,7 +114,7 @@ func LiveOf(c Conversation, sidechain bool, now time.Time) (*Live, error) {
 		return nil, err
 	}
 	live := &Live{ObservedAt: now.UTC(), Conversation: c.AgentSessionID, TurnActive: true, Agents: []LiveAgent{}, AgentsState: "known", Steps: []LiveAction{}}
-	r := liveReader{live: live, agents: map[string]*LiveAgent{}, codex: c.Rollout(), sidechain: sidechain, path: c.Path}
+	r := liveReader{live: live, agents: map[string]*LiveAgent{}, codex: c.Rollout() && !isPulled, pulled: isPulled, sidechain: sidechain, path: c.Path}
 	// A Claude main session's agents come from its sidecar metadata, which
 	// lists every agent it launched however long the transcript is; Codex and
 	// a sidechain see their agents only in the window.
@@ -124,12 +128,25 @@ func LiveOf(c Conversation, sidechain bool, now time.Time) (*Live, error) {
 	} else {
 		tail = nil
 	}
-	for _, line := range bytes.Split(tail, []byte{'\n'}) {
-		if c.Rollout() {
-			r.codexLine(line)
-		} else {
-			r.claudeLine(line)
+	read := r.claudeLine
+	if isPulled {
+		next := pulled.LiveLines(c)
+		read = func(line []byte) {
+			var e LiveEvent
+			if err == nil {
+				if e, err = next(line); err == nil {
+					r.pulledEvent(e)
+				}
+			}
 		}
+	} else if c.Rollout() {
+		read = r.codexLine
+	}
+	for _, line := range bytes.Split(tail, []byte{'\n'}) {
+		read(line)
+	}
+	if err != nil {
+		return nil, err
 	}
 	if !r.recognized {
 		return nil, fmt.Errorf("no supported activity records")
@@ -730,7 +747,7 @@ func (r *liveReader) reconcileAgents() {
 		// Claude main: statuses come from sidecars and finished agents sort
 		// last, so dropping only those leaves the working set complete. A
 		// Codex child can still turn running on inspection.
-		if r.codex || r.sidechain || r.agents[ids[maxLiveAgentCandidates]].Ref.Status != StatusFinished {
+		if r.codex || r.pulled || r.sidechain || r.agents[ids[maxLiveAgentCandidates]].Ref.Status != StatusFinished {
 			r.live.AgentsState = "unknown"
 		}
 		ids = ids[:maxLiveAgentCandidates]
@@ -739,7 +756,7 @@ func (r *liveReader) reconcileAgents() {
 	for _, id := range ids {
 		a := r.agents[id]
 		r.live.inspectedAgents++
-		if path, ok := r.agentPath(a.Ref); ok {
+		if path, ok := r.agentPath(a.Ref); ok && !r.pulled {
 			a.CanOpen = true
 			if !r.codex {
 				claudePaths[id] = path
