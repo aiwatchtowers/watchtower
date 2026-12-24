@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"net"
 	"os"
 	"path/filepath"
@@ -174,6 +175,24 @@ func TestSweepSessionDirs_SwappedUnderTheLock(t *testing.T) {
 			assert.DirExists(t, filepath.Join(sessions, "moved"))
 		})
 	}
+}
+
+// A folder that cannot be checked under the lock stays, and that is told.
+func TestSweepSessionDirs_CheckUnderTheLockFails(t *testing.T) {
+	w := newWorld(t)
+	sessions := filepath.Join(filepath.Dir(w.dbPath), "sessions")
+	dir := filepath.Join(sessions, "9001")
+	require.NoError(t, os.MkdirAll(dir, 0o700))
+	t.Cleanup(func() { _ = os.Chmod(sessions, 0o700) }) //nolint:gosec // G302: a folder
+	defer func(f func()) { beforeSweepRemove = f }(beforeSweepRemove)
+	beforeSweepRemove = func() { require.NoError(t, os.Chmod(sessions, 0o600)) } // no search: Lstat inside it fails
+	n, err := SweepSessionDirs(context.Background(), w.db, filepath.Dir(sessions), noRuns)
+	require.ErrorIs(t, err, fs.ErrPermission)
+	require.ErrorContains(t, err, "session 9001")
+	assert.NotContains(t, err.Error(), sessions)
+	assert.Zero(t, n)
+	require.NoError(t, os.Chmod(sessions, 0o700)) //nolint:gosec // G302: a folder
+	assert.DirExists(t, dir)
 }
 
 // A database that cannot be read, a missing folder and a sessions entry that

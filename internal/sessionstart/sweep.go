@@ -209,9 +209,18 @@ func removeSessionDir(root *os.Root, row int64) (bool, error) {
 	beforeSweepRemove()
 	// The delete goes by name: only while it still names the locked folder. A
 	// swap between this check and the delete is accepted.
-	if named, serr := root.Lstat(name); serr != nil {
-		return false, nil // gone or unreadable: a later sweep looks again
-	} else if locked, serr := dir.Stat(); serr != nil || !os.SameFile(locked, named) {
+	named, err := root.Lstat(name)
+	if errors.Is(err, fs.ErrNotExist) {
+		return false, nil // gone
+	}
+	if err != nil {
+		return false, fmt.Errorf("checking the folder of session %d: %w", row, err)
+	}
+	locked, err := dir.Stat()
+	if err != nil {
+		return false, fmt.Errorf("checking the locked folder of session %d: %w", row, err)
+	}
+	if !os.SameFile(locked, named) {
 		return false, nil // another folder took the name
 	}
 	if err := root.RemoveAll(name); err != nil {
