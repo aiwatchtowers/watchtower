@@ -1339,3 +1339,26 @@ func sessionNullText(s string) any {
 	}
 	return s
 }
+
+// RowAgentSessionIDs are the current agent session ids of every terminal session row,
+// closed, finished and delete-requested ones included: such a row can still
+// be reopened, so its per-session launch files are kept.
+func (db *DB) RowAgentSessionIDs() (map[string]bool, error) {
+	rows, err := db.Query(`SELECT agent_session_id FROM terminal_sessions WHERE COALESCE(agent_session_id, '') <> ''`)
+	if err != nil {
+		return nil, fmt.Errorf("reading the agent session ids: %w", err)
+	}
+	defer rows.Close()
+	ids := map[string]bool{}
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, fmt.Errorf("reading the agent session ids: %w", err)
+		}
+		ids[id] = true
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("reading the agent session ids: %w", err)
+	}
+	return ids, nil
+}
