@@ -56,10 +56,18 @@ func (e *proofEnv) localTurns(t *testing.T, conv int64) {
 // to a model on this Mac only.
 func sessionTurn(t *testing.T, e *proofEnv) {
 	t.Helper()
-	resetAISessionFlags(t)
 	policytest.Set(t, nil)
 	t.Setenv("ANTHROPIC_API_KEY", "test-key")
-	conv, err := e.d.GetChatConversation(proofChat(t, e, "", ""))
+	startSession(t, e, proofChat(t, e, "", ""), chat.Command{TurnID: "c", Text: "and now",
+		LocalText: "and now " + mark("slack", "attached") + mark("email", "attached") + mark("meetings", "attached")})
+	askServers(t, e)
+}
+
+// startSession sends c to a new session of chat id.
+func startSession(t *testing.T, e *proofEnv, id int64, c chat.Command) {
+	t.Helper()
+	resetAISessionFlags(t)
+	conv, err := e.d.GetChatConversation(id)
 	require.NoError(t, err)
 	cmd := &cobra.Command{}
 	cmd.SetErr(io.Discard)
@@ -72,9 +80,7 @@ func sessionTurn(t *testing.T, e *proofEnv) {
 	defer func() { _ = b.Close() }()
 	_, err = b.Start(t.Context())
 	require.NoError(t, err)
-	require.NoError(t, b.Turn(t.Context(), chat.Command{TurnID: "c", Text: "and now",
-		LocalText: "and now " + mark("slack", "attached") + mark("email", "attached") + mark("meetings", "attached")}, func(chat.Event) {}))
-	askServers(t, e)
+	require.NoError(t, b.Turn(t.Context(), c, func(chat.Event) {}))
 }
 
 // embeddedChat is a message in the chat of a meeting or an idea: a process of
@@ -125,7 +131,7 @@ func goalChat(t *testing.T, e *proofEnv) {
 }
 
 // mcpServerOf finds the Watchtower server a started agent was given: the JSON
-// of Claude's --mcp-config or Codex's mcp_servers override.
+// of Claude's --mcp-config or the mcp_servers of Codex's override or config.toml.
 func mcpServerOf(t *testing.T, s cloudStart) (args []string, ok bool) {
 	t.Helper()
 	if i := strings.Index(s.all, `{"mcpServers"`); i >= 0 {
@@ -146,7 +152,7 @@ func mcpServerOf(t *testing.T, s cloudStart) (args []string, ok bool) {
 	return args, true
 }
 
-var codexServerArgs = regexp.MustCompile(`mcp_servers=\{.*?args=(\["mcp"[^\]]*\])`)
+var codexServerArgs = regexp.MustCompile(`(?s)mcp_servers(?:=\{|\.watchtower\]).*?args ?= ?(\["mcp"[^\]]*\])`)
 
 // askServers starts the server each cloud agent was given, exactly as given,
 // and hands the agent what it answers: the agent reads the same.

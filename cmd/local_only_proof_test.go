@@ -35,9 +35,16 @@ import (
 // ticked alone, and with everything ticked while the local server is down.
 //
 //   - local_only_proof_calls_test.go: the AI calls of the table digest.LocalCallFor;
-//   - local_only_proof_tools_test.go: the tools and the servers that hand their
-//     answers to a cloud model, and the commands an agent runs;
-//   - local_only_proof_chats_test.go: chats, sessions and an automation's own calls.
+//   - local_only_proof_recipes_test.go: pictures, and what a recipe sends;
+//   - local_only_proof_tools_test.go: the read tools, in this program's own loop
+//     and through the servers an agent is given;
+//   - local_only_proof_commands_test.go: the commands an agent runs;
+//   - local_only_proof_chats_test.go: chats, ask, the session brief;
+//   - local_only_proof_processed_test.go: the calls that say they hold nothing
+//     raw, agent() and the owner's own connectors.
+//
+// A case skipped as a "known leak" is a finding of this proof: remove its mark
+// with the fix. The app's own prompts are in LocalOnlyPromptProofTests.
 //
 // Known limits of the design. They are not leaks and nothing here tests them:
 //   - what mcp() and shell() of a recipe return or are given: the server and the
@@ -346,6 +353,9 @@ type proofEnv struct {
 	local  *localModel
 	ids    map[string]int64
 	ticked []string
+	// printed is what the commands of the path printed: a coding agent may run
+	// any of them, and then its cloud model reads it.
+	printed strings.Builder
 }
 
 // proofRun says how a run is set up.
@@ -428,6 +438,7 @@ func (e *proofEnv) cliStdin(t *testing.T, stdin string, args ...string) (code in
 		c.SetErr(nil)
 	}
 	code, stdout, stderr := execKeyCLI(t, []*cobra.Command{cmd}, stdin, args...)
+	e.printed.WriteString(stdout + stderr)
 	return code, stdout + stderr
 }
 
