@@ -1,0 +1,60 @@
+package localonly
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"log"
+	"testing"
+
+	"watchtower/internal/aiconsent"
+	"watchtower/internal/db"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+func TestNoteCall(t *testing.T) {
+	const tag = "tracks.extract_batch"
+	wait := fmt.Errorf("batch AI generation failed: %w", &Waiting{Reason: ServerDown})
+	item := fmt.Errorf("batch AI generation failed: %w", &ItemError{Kind: BadReply})
+	background := aiconsent.WithAdmitted(context.Background(), "phase:test")
+	owner := aiconsent.WithOwnerStarted(context.Background())
+	ended, cancel := context.WithCancel(background)
+	cancel()
+
+	for name, tc := range map[string]struct {
+		ctx     context.Context
+		before  bool
+		err     error
+		waiting bool
+	}{
+		"a background wait writes the row":            {background, false, wait, true},
+		"also after the caller's context ended":       {ended, false, wait, true},
+		"an owner's action writes none":               {owner, false, wait, false},
+		"an owner's request the daemon runs does":     {WithBackgroundWait(owner), false, wait, true},
+		"a success clears it":                         {background, true, nil, false},
+		"a success after the caller's context ended":  {ended, true, nil, false},
+		"a failure at one item clears it":             {background, true, item, false},
+		"an owner's success clears it":                {owner, true, nil, false},
+		"an ordinary error leaves it":                 {background, true, errors.New("boom"), true},
+		"an ordinary error writes none":               {background, false, errors.New("boom"), false},
+		"an owner's wait leaves the background one's": {owner, true, wait, true},
+		"a success with nothing waiting":              {background, false, nil, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			d, err := db.Open(":memory:")
+			require.NoError(t, err)
+			t.Cleanup(func() { d.Close() })
+			logger := log.New(io.Discard, "", 0)
+			if tc.before {
+				NoteCall(background, d, logger.Printf, tag, wait)
+			}
+			NoteCall(tc.ctx, d, logger.Printf, tag, tc.err)
+			_, waiting, err := d.LocalWaitingSince()
+			require.NoError(t, err)
+			assert.Equal(t, tc.waiting, waiting)
+		})
+	}
+}
