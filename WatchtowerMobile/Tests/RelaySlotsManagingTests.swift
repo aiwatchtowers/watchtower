@@ -136,6 +136,19 @@ final class RelaySlotsManagingTests: XCTestCase {
         XCTAssertEqual(screen.title, RelaySlotsModel.emptyTitle)
     }
 
+    /// The Unlink alert was open when the wipe landed.
+    func testARemovalConfirmedAfterTheWipeDoesNothing() async {
+        model.host = host
+        relay.slots = ["dead-mac"]
+        await model.manageAccountSlots()
+        await model.dropRelayLinksInProgress()
+
+        await model.removeFromSlots("dead-mac")
+
+        XCTAssertEqual(relay.slots, ["dead-mac"])
+        XCTAssertEqual(model.relaySlots, RelaySlotsState(managing: true))
+    }
+
     func testAFailedReadOffersTryAgain() async {
         model.host = host
         relay.slots = ["dead-mac"]

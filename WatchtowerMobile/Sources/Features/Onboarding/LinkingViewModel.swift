@@ -1973,9 +1973,9 @@ extension LinkingViewModel {
     /// Remove on the slots screen (after its confirmation): a Mac linked on this iPhone is unlinked (farewell,
     /// then `remove_slot`); a Mac still finishing its link is cancelled; a Mac not on this iPhone only frees its
     /// slot. After a removal the link goes on: on the link screen with the same code while it is valid, from
-    /// Settings → Macs the confirmed link (vouch, promote).
+    /// Settings → Macs the confirmed link (vouch, promote); from the Relay card nothing does.
     func removeFromSlots(_ mac: String) async {
-        guard relaySlots.removing == nil else { return }
+        guard relaySlots.removing == nil, relaySlots.macs.contains(mac) else { return }
         if relaySlots.pinned[mac] == nil,
            let row = RelaySlotsModel(state: relaySlots, links: links, promoted: promotedLinks).rows.first(where: { $0.id == mac }) {
             relaySlots.pinned[mac] = RelaySlotsModel.Pinned(name: row.name, sub: row.sub, kind: row.kind)
@@ -2001,7 +2001,7 @@ extension LinkingViewModel {
         if let hubID = relaySlots.finishing {
             closeSlots()
             await tryAgain(hubID)
-        } else if let code = slotsCode {
+        } else if !relaySlots.managing, let code = slotsCode {
             slotsCode = nil
             guard !isExpired(code.payload) else {
                 phase = .failed(.expired)
