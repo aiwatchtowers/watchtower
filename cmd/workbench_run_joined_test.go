@@ -137,10 +137,12 @@ func TestAStartedRunIsMarkedInTheLaunchersDatabase(t *testing.T) {
 	assert.NotEmpty(t, since)
 }
 
-// The start's processes are over (finish answered) and the session goes on: a
-// hook of its plugin is recorded through the CLI, and a later open, again a
-// CLI call, finds the same run with that state instead of starting another.
-func TestARunOutlivesItsLauncher(t *testing.T) {
+// After the start is answered the run goes on in the session host: a later open
+// finds that run, with the state a hook command recorded meanwhile, instead of
+// starting another. The hook and finish run in this process with the launcher's
+// config, so this does not show a hook called from the run's own environment,
+// which reads the default config (target #3558).
+func TestAnOpenKeepsAHostedRunAndItsState(t *testing.T) {
 	database, dir, start := joinedStart(t)
 	row, finish := start()
 	require.NoError(t, finish())

@@ -1020,8 +1020,10 @@ extension WorkbenchesViewModel {
                         )
                     }
                 } catch {
+                    // Once only: the pane says that it was not given back.
                     NSLog("WorkbenchesViewModel: could not restore session %lld's conversation: %@",
                           replaced.id, error.localizedDescription)
+                    throw error
                 }
             }
         )

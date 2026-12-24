@@ -79,7 +79,8 @@ final class HostedTerminalSession: TerminalSessionProcess {
     ///
     /// A run the host took, retried or not, may still end before its agent
     /// starts, without its mark on the row (`runMark`): the `undo` runs then
-    /// too (`launchedFresh`).
+    /// too (`launchedFresh`). An `undo` that fails is not tried again: the
+    /// pane says that the previous conversation was not given back.
     ///
     /// The row's conversation id has these writers while a retry is in
     /// flight: Start fresh's own write and `reclaim` (before the launch),
@@ -115,7 +116,9 @@ final class HostedTerminalSession: TerminalSessionProcess {
         /// winner's conversation. nil for a launch with nothing prepared: it
         /// goes again as it is. Throws why it could not.
         var prepare: (@MainActor () async throws -> TerminalLaunch)?
-        let undo: @MainActor () async -> Void
+        /// Throws when the row could not be written; a row that is no longer
+        /// Start fresh's is no failure.
+        let undo: @MainActor () async throws -> Void
     }
 
     var freshStart: FreshStart?
@@ -145,8 +148,8 @@ final class HostedTerminalSession: TerminalSessionProcess {
     /// last `start` or `attach`: from then on a lost connection is a
     /// disconnect to recover from (#1086), never the run's end, until the
     /// host lists the run as exited or no longer lists it. Also set for a
-    /// Start fresh retry lost after its launch went out (`runLost`): the
-    /// host may hold that run.
+    /// Start fresh launch lost after it went out (`runLost`): the host may
+    /// hold that run.
     private var hostHeld = false
     /// The pane's link to the host for the current run (#1086).
     enum HostLink: Equatable {
@@ -462,9 +465,22 @@ final class HostedTerminalSession: TerminalSessionProcess {
         finishRun(code: nil, forget: false)
     }
 
-    /// Gives the replaced conversation back.
+    /// Gives the replaced conversation back, once. When that fails the row
+    /// stays on Start fresh's conversation, and the pane says so: at once, or
+    /// after the replay of the run it is about to show.
     private func undo(_ start: FreshStart) {
-        Task { await start.undo() }
+        Task {
+            do {
+                try await start.undo()
+            } catch {
+                let line = "The previous conversation was not given back: \(error.localizedDescription)"
+                if let held = lineAfterReplay {
+                    lineAfterReplay = "\(held)\r\n[Watchtower] \(line)"
+                } else {
+                    terminal.feed(text: "\r\n[Watchtower] \(line)\r\n")
+                }
+            }
+        }
     }
 
     /// `attach` within the current run (`lookUp`).
@@ -803,7 +819,7 @@ final class HostedTerminalSession: TerminalSessionProcess {
     /// the host no longer lists is gone, with `reason` shown in the pane.
     /// No answer is never an exit.
     ///
-    /// A Start fresh retry that went out but whose
+    /// A Start fresh launch, first or retried, that went out but whose
     /// Launched never came may run on in the host (PROJ-20 keeps a child
     /// through a disconnect): it is looked up like a held run, its undo
     /// pending (`lookUp` and `detach` decide it). A host
@@ -818,7 +834,7 @@ final class HostedTerminalSession: TerminalSessionProcess {
         Self.logger.error("hosted session lost: \(reason, privacy: .public)")
         let launchSent = requested
         closeTransport()
-        if launchSent, fresh?.retried == true { hostHeld = true }
+        if launchSent, fresh != nil { hostHeld = true }
         guard hostHeld, let key else {
             terminal.feed(text: "\r\n[Watchtower] \(reason)\r\n")
             finishRun(code: nil, forget: false)
@@ -1007,10 +1023,11 @@ final class HostedTerminalSession: TerminalSessionProcess {
         let record = markCheck.end(code: code, reached: !neverStarted || code != nil)
         // A Start fresh retry that ends before its child started (the host
         // refused the launch, the connection was lost before the launch went
-        // out, the host does not list the run) gives the replaced id back;
+        // out, the host does not list the run) gives the replaced id back, as
+        // does a first launch that went out and was lost (`runLost`);
         // `endFresh`, `detach` and `lookUp` finding the run clear `fresh`
         // first, and a bound run cleared it on Launched, so the undo runs once.
-        if let attempt = fresh, attempt.retried { undo(attempt.start) }
+        if let attempt = fresh, attempt.retried || hostHeld { undo(attempt.start) }
         fresh = nil
         // The run ended before its agent: nothing ran on Start fresh's
         // conversation, and the end is not the session's own.

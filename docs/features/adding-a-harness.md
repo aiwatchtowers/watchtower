@@ -151,7 +151,7 @@ change beyond its capability row.
    `TestARunThatCannotMarkItselfStartsNoAgent`,
    `TestRunStartedMarksTheLaunchersDatabase`,
    `TestStartHookPluginRunMarksItsOwnRowOnly`,
-   `TestAStartOverABusyDatabaseIsAFailedStart`, `TestARunOutlivesItsLauncher`,
+   `TestAStartOverABusyDatabaseIsAFailedStart`, `TestAnOpenKeepsAHostedRunAndItsState`,
    `TestAnUnmarkedRunForgottenBeforeTheNextLookIsAFailedStart`,
    `TestAMarkedRunsOwnExitIsNoFailedStart`, `TestWatchLaunchAsksTheMark`,
    `testAStartFreshWhoseRunLeftNoMarkUndoes`,

@@ -919,6 +919,7 @@ final class HostedTerminalSessionTests: XCTestCase {
         stopFailure: String? = nil,
         owns: Bool = true,
         unread: Bool = false,
+        undoFailure: String? = nil,
         mark: FakeRunMark? = nil,
         prepare: (@MainActor (FreshCalls) async throws -> TerminalLaunch)? = nil
     ) async throws -> (HostedTerminalSession, FakeSessionHostTransport, FreshCalls) {
@@ -943,7 +944,10 @@ final class HostedTerminalSessionTests: XCTestCase {
                 calls.transportsAtReclaim.append(self?.transports.count ?? -1)
                 return reclaimed
             },
-            undo: { calls.undos += 1 }
+            undo: {
+                calls.undos += 1
+                if let undoFailure { throw WorkbenchCLIError.refused(undoFailure) }
+            }
         )
         if let mark { session.runMark = { try mark.read() } }
         if let prepare { session.freshStart?.prepare = { try await prepare(calls) } }
@@ -1169,6 +1173,62 @@ final class HostedTerminalSessionTests: XCTestCase {
         first.push(.json(.error, SessionHostErrorMessage(message: "launch: no shell")))
         XCTAssertTrue(session.neverStarted)
         XCTAssertEqual(session.runRecord, .unreached)
+    }
+
+    /// The undo's write fails: the pane says that the previous conversation
+    /// was not given back, once, with no second try.
+    func testAnUndoThatFailsIsSaidInThePane() async throws {
+        let (session, first, calls) = try await freshSession(undoFailure: "the database is busy", mark: FakeRunMark(nil))
+        try launched(first, session: session)
+        first.push(.json(.exit, SessionHostExit(code: 119)))
+        await waitBounded { (try? self.paneText(session).contains("not given back")) == true }
+        let text = try paneText(session)
+        XCTAssertTrue(text.contains("The previous conversation was not given back: the database is busy"), text)
+        XCTAssertEqual(calls.undos, 1)
+    }
+
+    /// The same while the pane goes over to the winner's run, whose replay
+    /// clears the screen: the line comes after the replay.
+    func testAnUndoThatFailsBeforeAReplayIsSaidAfterIt() async throws {
+        let (session, first, calls) = try await freshSession(undoFailure: "the database is busy")
+        calls.unreadable = true
+        first.push(rowRunning("wake-run"))
+        await waitBounded { transports.count == 3 && calls.undos == 1 }
+        await session.connecting?.value
+        for _ in 0..<5 { await Task.yield() }
+        transports.last?.push(.json(.attached, SessionHostSessionInfo(
+            row: 7, run: "wake-run", pid: 4242, startedAtMs: 1, exited: false, code: nil
+        )))
+        transports.last?.push(SessionHostFrame(type: .output, payload: Array("\u{1B}[2J\u{1B}[H".utf8)))
+        await waitBounded { (try? self.paneText(session).contains("not given back")) == true }
+        let text = try paneText(session)
+        XCTAssertTrue(text.contains(HostedTerminalSession.freshRefusedLine), text)
+        XCTAssertTrue(text.contains("The previous conversation was not given back: the database is busy"), text)
+        session.detachFromHost()
+    }
+
+    /// The FIRST Start fresh launch went out and its connection dropped before
+    /// Launched: the host's list decides, as for the retry. Not listed: the
+    /// undo, once. Listed running: attached, no undo.
+    func testAFirstStartFreshLostBeforeLaunchedIsLookedUpByItsToken() async throws {
+        for running in [false, true] {
+            transports = []
+            let (session, first, calls) = try await freshSession()
+            var exits: [Int32?] = []
+            session.onExit = { exits.append($0) }
+            let key = try XCTUnwrap(session.key)
+            let info = SessionHostSessionInfo(row: key.row, run: key.run, pid: 5151, startedAtMs: 1, exited: false, code: nil)
+            transports[0].listed = running ? [info] : []
+            first.hangUp()
+            XCTAssertEqual(calls.undos, 0, "no undo before the host answered")
+            await session.settled()
+            if !running { await waitBounded { calls.undos == 1 } }
+            for _ in 0..<5 { await Task.yield() }
+            XCTAssertEqual(calls.undos, running ? 0 : 1)
+            XCTAssertEqual(exits, running ? [] : [nil])
+            XCTAssertEqual(transports.last?.sent.map(\.type), running ? [.hello, .attach] : first.sent.map(\.type))
+            session.detachFromHost()
+        }
     }
 
     /// #2965 round 5: the row was launched since Start fresh (a Go wake's

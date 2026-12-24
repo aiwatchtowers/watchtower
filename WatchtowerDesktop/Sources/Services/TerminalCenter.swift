@@ -338,7 +338,7 @@ final class TerminalCenter {
     struct FreshStartHooks {
         let stillOwns: @MainActor () async throws -> Bool
         let reclaim: @MainActor () async throws -> Bool
-        let undo: @MainActor () async -> Void
+        let undo: @MainActor () async throws -> Void
     }
     /// `launch_via_cli` launches waiting for their `launch-args`, by row; a close
     /// meanwhile drops the entry, and the launch then starts nothing.

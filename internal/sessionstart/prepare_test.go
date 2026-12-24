@@ -606,9 +606,8 @@ func TestStartWithoutOpenCodeMakesNothing(t *testing.T) {
 }
 
 // An open of a session that runs finds the same run: nothing is prepared,
-// marked or started again, and what the run's hooks wrote stays. (That a hook
-// of a run whose launcher ended is recorded is cmd's
-// TestARunOutlivesItsLauncher.)
+// marked or started again, and what the run's hooks wrote stays. (The same over
+// a real session host is cmd's TestAnOpenKeepsAHostedRunAndItsState.)
 func TestOpenCodeReopenKeepsTheLiveRun(t *testing.T) {
 	w := newWorld(t)
 	d := w.preparedDeps()

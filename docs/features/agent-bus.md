@@ -93,6 +93,8 @@ Start fresh's undo is a compare-and-set on (row id, the fresh conversation id, `
 - For an agent the CLI prepares per session (`caps.prepares_session`), the retry asks `launch-args --row` again after the reclaim (`FreshStart.prepare`): the winner's launch may have had the row's files made for its own conversation. Files that cannot be made → the pane says "Start fresh did not happen: <reason>", the undo runs, no launch. The row launched by another meanwhile (`stillOwns` is asked again) → that launch keeps the row: no run, no undo.
 - A row that cannot be read or written during the retry is not a lost row. Before the winner is stopped, the winner keeps running, its pane is shown and the undo runs; after, the pane says "Start fresh did not happen: <reason>" and the undo runs, no launch.
 - A Start fresh run that ended without its mark on the row (`docs/features/adding-a-harness.md` step 5) started no agent: the pane says so and the undo runs, for the first launch and the retry alike.
+- A Start fresh launch, first or retried, that went out and lost its connection before `Launched` is looked up in the host by its run token: listed → the pane goes on with that run (or its exit), no undo; not listed → the undo.
+- The undo is tried once. When its write fails, the row stays on Start fresh's conversation and the pane says "The previous conversation was not given back: <reason>" (nothing tries it again). A row launched since is no failure and says nothing (`testAnUndoThatFailsIsSaidInThePane`).
 - Codex rows: a focus-only reopen racing a pane exit may resume the pre-Start-fresh conversation once. Claude rows self-heal: the SessionStart hook stores the id the run really has.
 
 ## The owner's switch and log
