@@ -610,7 +610,7 @@ func TestLocalOnly_NoticeNamesEverySource(t *testing.T) {
 }
 
 // A recap composed from an Inbox message carries none of its text, so `catchup`
-// stays open: the ref's label is the trigger type. The model's answer is a stub.
+// stays open: the ref's label is the trigger type. A fake local server answers.
 func TestLocalOnly_CatchupRunPrintsNoSnippet(t *testing.T) {
 	f := newRawFixture(t)
 	day := func(hours int) string {
@@ -618,16 +618,15 @@ func TestLocalOnly_CatchupRunPrintsNoSnippet(t *testing.T) {
 	}
 	_, err := f.c.d.Exec(`UPDATE inbox_items SET created_at = ? WHERE id = ?`, day(36), f.ids["inbox slack"])
 	require.NoError(t, err)
-	answer, err := json.Marshal(`{"tldr":"One question","topics":[],"decisions":[],"meetings":[],"needs_you":[` +
-		`{"text":"Answer Bob","kind":"mention","refs":["inbox#` + f.ids["inbox slack"] + `"]}]}`)
-	require.NoError(t, err)
+	chats := localOllama(t, `{"tldr":"One question","topics":[],"decisions":[],"meetings":[],"needs_you":[`+
+		`{"text":"Answer Bob","kind":"mention","refs":["inbox#`+f.ids["inbox slack"]+`"]}]}`)
+	cloudCalled := filepath.Join(t.TempDir(), "called")
 	stub := filepath.Join(t.TempDir(), "claude")
-	require.NoError(t, os.WriteFile(stub, []byte("#!/bin/sh\ncat > /dev/null\ncat <<'__EOF__'\n"+
-		`{"type":"result","subtype":"success","result":`+string(answer)+`,"session_id":"s","usage":{"input_tokens":1,"output_tokens":1}}`+
-		"\n__EOF__\n"), 0o755))
+	require.NoError(t, os.WriteFile(stub, fmt.Appendf(nil, "#!/bin/sh\ntouch %q\nexit 1\n", cloudCalled), 0o755))
 	f.tick(t, true, config.LocalOnlySlack)
 	cfg, err := os.ReadFile(f.config)
 	require.NoError(t, err)
+	cfg = bytes.Replace(cfg, []byte("    model: qwen\n"), []byte("    model: qwen\n    on_battery: true\n"), 1)
 	require.NoError(t, os.WriteFile(f.config, fmt.Appendf(cfg, "claude_path: %q\n", stub), 0o600))
 	t.Setenv(agentEnvMarkers[0], "1")
 
@@ -635,6 +634,8 @@ func TestLocalOnly_CatchupRunPrintsNoSnippet(t *testing.T) {
 	require.Equal(t, 0, code, errOut)
 	var got catchupRunEnvelope
 	require.NoError(t, json.Unmarshal([]byte(out), &got), out)
+	assert.EqualValues(t, 1, chats.Load(), "the local model wrote the recap")
+	assert.NoFileExists(t, cloudCalled, "no cloud model was started")
 	require.Len(t, got.Body.NeedsYou, 1, "%s\n%s", out, errOut)
 	assert.Equal(t, "Answer Bob", got.Body.NeedsYou[0].Text)
 	require.Len(t, got.Body.NeedsYou[0].Refs, 1)

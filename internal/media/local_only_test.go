@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"regexp"
 	"slices"
@@ -95,6 +96,37 @@ func TestMedia_TickDuringThePassSkipsOnlyThatImage(t *testing.T) {
 	calls, _ := c.gen.calls()
 	assert.Equal(t, 2, calls)
 	assert.Empty(t, c.tempEntries())
+}
+
+// heldGen refuses Slack images the way the guard of ai.local_only does.
+type heldGen struct{ *pipeGen }
+
+func (g *heldGen) GenerateWithImage(ctx context.Context, s, u, path, mediaType string) (string, *digest.Usage, error) {
+	if slices.Contains(digest.RawSourcesFor(ctx), digest.RawSlack) {
+		// It is also a deferral, as the guard's error is.
+		return "", nil, fmt.Errorf("%w: %w", digest.ErrImageHeld, digest.ErrAICall)
+	}
+	return g.pipeGen.GenerateWithImage(ctx, s, u, path, mediaType)
+}
+
+func TestMedia_ImageRefusedForItsSourceKeepsItsRow(t *testing.T) {
+	c := newConfEnv(t)
+	c.p.Gen = &heldGen{c.gen}
+	slack := c.image("1:C1", "1758000000.000100", "F1", noisePNG(t, 64, 64, 1))
+	page := c.confluenceImage(2)
+	before := c.row(slack)
+
+	c.run()
+
+	assert.Equal(t, before, c.row(slack))
+	assert.Empty(t, c.nextTry(slack), "the refused image is not deferred")
+	assert.Equal(t, "ok", c.row(page).Status, "images of other sources go on")
+}
+
+func TestHiddenKinds(t *testing.T) {
+	assert.Empty(t, HiddenKinds(func(digest.RawSource) bool { return false }))
+	assert.Equal(t, []string{"gmail", "imap"}, HiddenKinds(func(s digest.RawSource) bool { return s == digest.RawEmail }))
+	assert.Equal(t, []string{"gmail", "imap", "slack"}, HiddenKinds(func(digest.RawSource) bool { return true }))
 }
 
 // nextTry is when a deferred row is listed again ("" = not deferred).

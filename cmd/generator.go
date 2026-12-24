@@ -74,7 +74,7 @@ func routedGenerator(cfg *config.Config, legacy digest.Generator, pool *sessions
 	snapshot := *cfg
 	snapshot.AI.Providers = maps.Clone(cfg.AI.Providers)
 	cfg = &snapshot
-	return providerrouting.WrapGenerator(cfg, legacy, func(provider string) digest.Generator {
+	return localGuard(cfg, providerrouting.WrapGenerator(cfg, legacy, func(provider string) digest.Generator {
 		leafConfig := *cfg
 		leafConfig.AI.Provider = provider
 		leaf := checkedGenerator(&leafConfig)
@@ -87,7 +87,7 @@ func routedGenerator(cfg *config.Config, legacy digest.Generator, pool *sessions
 			return pooled
 		}
 		return leaf
-	}, providerrouting.GeneratorOptions{Pinned: flagProvider != "" || aiFlagModel != "" || (cfg.AI.ConfiguredProvider != "" && cfg.AI.Provider != cfg.AI.ConfiguredProvider), Timeout: timeout})
+	}, providerrouting.GeneratorOptions{Pinned: flagProvider != "" || aiFlagModel != "" || (cfg.AI.ConfiguredProvider != "" && cfg.AI.Provider != cfg.AI.ConfiguredProvider), Timeout: timeout}))
 }
 
 // buildGenerator is the configured provider's generator, unchecked.
