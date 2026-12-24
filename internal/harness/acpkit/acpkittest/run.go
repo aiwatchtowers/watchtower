@@ -138,11 +138,13 @@ func newFake(t *testing.T, again bool) *Fake {
 // nudgeEvery is how often nudge opens the report.
 const nudgeEvery = 20 * time.Millisecond
 
-// nudge makes sure that the reader of the fifo at path sees its end. macOS loses
-// it now and then (about one run in 7 500) when the only writer opens the fifo
-// and closes it at once, and the reader waits for good. Another writer that
+// nudge brings back an end that the reader of the fifo at path has missed. macOS
+// loses it now and then (about one run in 7 500) when the only writer opens the
+// fifo and closes it at once, and the reader waits for good. Another writer that
 // leaves brings the end back, and changes nothing while a fake holds the fifo.
-// Call it with the fifo open for reading; the func it returns ends it.
+// Call it with the fifo open for reading; the func it returns ends it. It does
+// not help a reader that macOS leaves in open (one in some 500 000 under load):
+// a nudge before a fake is there would end the report too early.
 func nudge(path string) (stop func()) {
 	ended, done := make(chan struct{}), make(chan struct{})
 	go func() {
