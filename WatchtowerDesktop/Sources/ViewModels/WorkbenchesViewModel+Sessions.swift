@@ -1158,7 +1158,7 @@ extension WorkbenchesViewModel {
             Task.detached(priority: .utility) { store.remove(sessionID: id) }
         }
         guard let started = resumeStarts.removeValue(forKey: id) else { return }
-        if let code, code != 0, code != 127, terminalCenter?.runRecord(of: id) != .missing,
+        if let code, code != 0, code != 127, terminalCenter?.endedUnmarked(id) != true,
            now().timeIntervalSince(started) < Self.resumeFailureWindow {
             resumeFailed.insert(id)
         }

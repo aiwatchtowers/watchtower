@@ -141,6 +141,8 @@ change beyond its capability row.
    while its start is confirmed is not started ("This session was closed").
    The mark waits at most 1.5 s for the
    database, below the watch.
+   A Desktop attach during Go's watch starts a newer launch of the row: Go
+   still answers the error, but writes no `agent_error`.
    Limits: a run still going unmarked at the end of the watch (a slow login
    profile) is answered as running; if its mark then fails, the session is
    stopped, its pane ends with the reason, and the next open or wake starts

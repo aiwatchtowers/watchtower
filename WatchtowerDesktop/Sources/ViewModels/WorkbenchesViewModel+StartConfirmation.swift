@@ -61,7 +61,8 @@ extension WorkbenchesViewModel {
             await sleep(Self.startConfirmationPoll)
             record = center.runRecord(of: row.id)
         }
-        if record == .pending, await failed() { record = .missing } // Go's answer may land during the last sleep
+        // Go's answer may land during the last sleep, the pane's end during this read.
+        if record == .pending { record = await failed() ? .missing : center.runRecord(of: row.id) }
         // A close takes the process out first and the state last.
         if center.process(for: row.id) == nil, opened || center.states[row.id] == .running {
             throw TargetStartError.closedElsewhere

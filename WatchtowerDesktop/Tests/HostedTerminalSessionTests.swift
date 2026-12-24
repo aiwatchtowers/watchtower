@@ -900,8 +900,10 @@ final class HostedTerminalSessionTests: XCTestCase {
     private final class FakeRunMark {
         var value: String?
         var unreadable = false
+        private(set) var reads = 0
         init(_ value: String?) { self.value = value }
         func read() throws -> String? {
+            reads += 1
             if unreadable { throw WorkbenchCLIError.refused("the database is busy") }
             return value
         }
@@ -1218,6 +1220,9 @@ final class HostedTerminalSessionTests: XCTestCase {
                     pane.hangUp()
                 }
                 XCTAssertTrue(session.neverStarted)
+                let reads = mark.reads
+                XCTAssertFalse(session.endedUnmarked)
+                XCTAssertEqual(mark.reads, reads, "the pane's caption reads no row")
                 XCTAssertEqual(session.runRecord, old == nil ? .pending : .unknown)
                 mark.unreadable = true
                 XCTAssertEqual(session.runRecord, .pending, "asked again at the next look")
@@ -1257,6 +1262,25 @@ final class HostedTerminalSessionTests: XCTestCase {
             pane.push(.json(.exit, SessionHostExit(code: code)))
             XCTAssertEqual(session.runRecord, record, "\(code), marks: \(marks)")
         }
+    }
+
+    /// The same run marked, its attach lost before Attached: the run may go
+    /// on, so the pane's end is not the session's own (no placed cleanup).
+    func testAMarkedRunWhoseAttachIsLostIsNotOurEnd() async throws {
+        let mark = FakeRunMark("100")
+        let session = HostedTerminalSession(client: await connectedClient())
+        clock.drive(session)
+        session.runMark = { try mark.read() }
+        session.start(TerminalLaunch(executable: "/bin/zsh", args: ["-l"], currentDirectory: "/tmp/acme",
+                                     environment: ["WATCHTOWER_TERMINAL_SESSION_ID=7"], rowID: 7))
+        await session.connecting?.value
+        transports.last?.push(rowRunning("wake-run"))
+        await waitBounded { transports.count == 3 }
+        await session.connecting?.value
+        mark.value = "200"
+        try XCTUnwrap(transports.last).hangUp()
+        XCTAssertEqual(session.runRecord, .recorded)
+        XCTAssertTrue(session.neverStarted)
     }
 
     /// The undo's write fails: the pane says that the previous conversation

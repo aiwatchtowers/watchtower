@@ -165,7 +165,7 @@ struct TerminalSessionPane<NotStarted: View>: View {
                 host(center)
                 Divider()
                 HStack {
-                    let recorded = session.map { center.runRecord(of: $0.id) != .missing } ?? true
+                    let recorded = session.map { !center.endedUnmarked($0.id) } ?? true
                     Text(TerminalLaunch.exitMessage(code: code, agent: session?.kind.agent, recorded: recorded))
                         .font(.caption).foregroundStyle(.secondary)
                     Spacer()

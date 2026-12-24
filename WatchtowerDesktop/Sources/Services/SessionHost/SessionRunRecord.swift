@@ -26,7 +26,7 @@ struct SessionRunMarkCheck {
     /// know it: it did not ask for the run, or the row could not be read.
     private var before: String??
     /// This app launched the run; false for one it attached.
-    private var launched = false
+    private(set) var launched = false
     /// The answer about a run that is over, kept for the pane.
     private var ended: SessionRunRecord?
 
@@ -48,6 +48,9 @@ struct SessionRunMarkCheck {
     /// The launch was refused for a run of another client, attached instead.
     /// The mark read at the open stays: a later one is that run's.
     mutating func attachInstead() { launched = false }
+
+    /// The run is over without its mark. Kept, never read: a view asks it.
+    var endedUnmarked: Bool { ended == .missing }
 
     /// A row that cannot be read is asked again at the next look.
     var current: SessionRunRecord {

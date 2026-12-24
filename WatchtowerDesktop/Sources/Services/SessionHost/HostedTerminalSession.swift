@@ -130,6 +130,7 @@ final class HostedTerminalSession: TerminalSessionProcess {
         set { markCheck.read = newValue }
     }
     var runRecord: SessionRunRecord { markCheck.current }
+    var endedUnmarked: Bool { markCheck.endedUnmarked }
     /// The Start fresh the host's current run was launched for: `finishRun`
     /// undoes it when the run ends without its mark.
     private var launchedFresh: FreshStart?
@@ -1028,8 +1029,9 @@ final class HostedTerminalSession: TerminalSessionProcess {
         // `endFresh`, `detach` and `lookUp` finding the run clear `fresh`
         // first, and a bound run cleared it on Launched, so the undo runs once.
         // One whose run marked itself keeps its conversation, listed or not.
+        // An attached run's mark is another client's: its end is not ours.
         if record == .recorded {
-            neverStarted = false
+            if markCheck.launched { neverStarted = false }
         } else if let attempt = fresh, attempt.retried || hostHeld {
             undo(attempt.start)
         }

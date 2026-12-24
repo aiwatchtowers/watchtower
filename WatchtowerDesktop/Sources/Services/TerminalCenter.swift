@@ -86,6 +86,8 @@ protocol TerminalSessionProcess: AnyObject {
     /// What the row says of the current run, for an agent whose runs mark
     /// themselves before the agent starts; `.unknown` for any other.
     var runRecord: SessionRunRecord { get }
+    /// The run is over and `runRecord` is `.missing`, with no read of the row.
+    var endedUnmarked: Bool { get }
 }
 
 extension TerminalSessionProcess {
@@ -93,6 +95,7 @@ extension TerminalSessionProcess {
     var isHostWatched: Bool { false }
     var neverStarted: Bool { false }
     var runRecord: SessionRunRecord { .unknown }
+    var endedUnmarked: Bool { runRecord == .missing }
     var exitRequested: Bool { false }
     /// A test fake stands in for a v2 host unless it says otherwise.
     var hostDelivers: Bool { true }
@@ -1073,6 +1076,11 @@ final class TerminalCenter {
     /// (`TerminalSessionProcess.runRecord`).
     func runRecord(of sessionID: Int64) -> SessionRunRecord {
         processes[sessionID]?.runRecord ?? .unknown
+    }
+
+    /// The session's last run ended without its mark: no agent ran.
+    func endedUnmarked(_ sessionID: Int64) -> Bool {
+        processes[sessionID]?.endedUnmarked ?? false
     }
 
     // MARK: Reattach at launch (board #496)
