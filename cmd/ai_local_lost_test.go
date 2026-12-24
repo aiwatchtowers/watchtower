@@ -243,8 +243,8 @@ func TestAILocal_AHangingServerIsGivenUpAsAWhole(t *testing.T) {
 	aiLocalLookLimit = 50 * time.Millisecond
 	started := time.Now()
 	st := aiLocalStatus(t)
-	assert.Equal(t, "server_down", st.State)
-	assert.Equal(t, "Local server isn't running", st.Text)
+	assert.Equal(t, "server_slow", st.State)
+	assert.Equal(t, "Local server is slow to answer", st.Text)
 	require.True(t, aiLocalSet(t, "--model", "other").Saved)
 	assert.Less(t, time.Since(started), 5*time.Second)
 }

@@ -85,14 +85,27 @@ func (f localOnlyFile) heldBefore(enabled *bool) config.LocalOnlyConfig {
 }
 
 // unreadText is the status line of settings that cannot be read, with what
-// the owner can do.
-func (f localOnlyFile) unreadText() string {
-	hint := "Turn the switch off, then on again to repair them."
+// the owner can do on the settings screen. Turning the switch off is never the
+// first advice: it lets the waiting work go to the cloud. allowed: the
+// organization allows local AI; otherwise off is all that can be changed.
+func (f localOnlyFile) unreadText(allowed bool) string {
+	hint := "Change any setting here to repair them." // each goes with --enabled=true
 	switch {
 	case f.cfg == nil:
 		hint = "Open config.yaml and correct it."
+	case !allowed:
+		hint = localonly.Policy.Text() + "."
 	case f.kept.Model == "":
 		hint = "Choose a model to repair them, or turn the switch off."
+	}
+	return localonly.SettingsUnread.Text() + ". " + hint
+}
+
+// refusal is the answer to a call that does not say on or off.
+func (f localOnlyFile) refusal() string {
+	hint := "Add --enabled=true to repair them, or --enabled=false to turn the switch off"
+	if f.cfg == nil {
+		hint = "Open config.yaml and correct it"
 	}
 	return localonly.SettingsUnread.Text() + ". " + hint
 }

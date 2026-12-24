@@ -25,6 +25,9 @@ package struct LocalOnlyStatus: Decodable, Equatable, Sendable {
     }
 
     package var isReady: Bool { state == "ready" }
+    /// The file cannot be read as settings: the CLI takes only a change that
+    /// says on or off.
+    var isDamaged: Bool { state == "settings_unread" }
     /// Off, and the organization forbids turning it on: nothing can be changed.
     package var isLocked: Bool { !allowed && !enabled }
 
@@ -45,7 +48,7 @@ package struct LocalOnlyStatus: Decodable, Equatable, Sendable {
         switch change {
         case .enabled(true): allowed && !model.isEmpty
         case .enabled(false): true
-        case .source(_, false), .onBattery(false): enabled
+        case .source(_, false), .onBattery(false): enabled && (allowed || !isDamaged)
         case .source(_, true), .onBattery(true): enabled && allowed
         case .model, .server: allowed
         }
@@ -184,19 +187,23 @@ package final class LocalOnlySettingsModel {
     /// Writes `change`, or asks first (`confirmation`) when the CLI answers
     /// that waiting work would go to the cloud. An address still being typed
     /// is saved first, on its own: a refused one stays in the field with its
-    /// reason and holds up nothing.
+    /// reason and holds up nothing. The first model goes before it: damaged
+    /// settings take an address only with a model.
     package func change(_ change: LocalOnlyChange) async {
         var writes = [args(change)]
-        if !change.turnsOff, let typed = unsavedServer, change != .server(typed) { writes.insert(args(.server(typed)), at: 0) }
+        if !change.turnsOff, let typed = unsavedServer, change != .server(typed) {
+            var isFirstModel = false
+            if case .model = change { isFirstModel = status?.model.isEmpty == true }
+            writes.insert(args(.server(typed)), at: isFirstModel ? 1 : 0)
+        }
         await write(writes)
     }
 
-    /// Damaged settings take only a change that says on or off. The screen
-    /// shows them on, so any other change keeps them on.
+    /// The screen shows damaged settings on, so any other change than the
+    /// switch keeps them on and repairs them.
     private func args(_ change: LocalOnlyChange) -> [String] {
         if case .enabled = change { return change.args }
-        let isDamaged = status?.state == "settings_unread" && status?.allowed == true
-        return (isDamaged ? LocalOnlyChange.enabled(true).args : []) + change.args
+        return (status?.isDamaged == true ? LocalOnlyChange.enabled(true).args : []) + change.args
     }
 
     /// Saves the typed address, if it is not the saved one.

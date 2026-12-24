@@ -69,29 +69,34 @@ func CheckLocal(ctx context.Context, baseURL, model string) (State, error) {
 // CheckLoaded is CheckLocal without the loading, for a screen that is only
 // looked at: ContextTokens stays 0 while the model is not loaded.
 func CheckLoaded(ctx context.Context, baseURL, model string) (State, error) {
-	a := newNativeAPI(checkClient, baseURL)
-	st, err := a.checkOnThisMac(ctx, model)
-	if err != nil || !st.OnThisMac {
-		return st, err
-	}
-	st.ContextTokens, err = a.loadedContext(ctx, model)
+	_, st, err := Look(ctx, baseURL, model)
 	return st, err
 }
 
-// LocalModels lists the installed models that run on this Mac, cloud models
-// left out. An address that is not loopback has none and gets no request.
-func LocalModels(ctx context.Context, baseURL string) ([]string, error) {
-	models, _, err := newNativeAPI(checkClient, baseURL).installed(ctx)
-	if err != nil {
-		return nil, err
+// Look is CheckLoaded that also lists the installed models that run on this
+// Mac, cloud models left out, from one reading of the server's list. The names
+// are valid next to an error too. An address that is not loopback has none and
+// gets no request. With no model it only lists.
+func Look(ctx context.Context, baseURL, model string) (names []string, st State, err error) {
+	a := newNativeAPI(checkClient, baseURL)
+	models, local, err := a.installed(ctx)
+	if err != nil || !local {
+		return nil, st, err
 	}
-	var names []string
 	for _, m := range models {
 		if m.Name != "" && !m.isRemote() && !HasCloudName(m.Name) {
 			names = append(names, m.Name)
 		}
 	}
-	return names, nil
+	if model == "" {
+		return names, State{Reachable: true}, nil
+	}
+	st, err = a.describe(ctx, models, model)
+	if err != nil || !st.OnThisMac {
+		return names, st, err
+	}
+	st.ContextTokens, err = a.loadedContext(ctx, model)
+	return names, st, err
 }
 
 // installed reads the server's model list. An address that is not loopback is
@@ -117,12 +122,16 @@ func (a nativeAPI) installed(ctx context.Context) (models []listedModel, local b
 }
 
 func (a nativeAPI) checkOnThisMac(ctx context.Context, model string) (State, error) {
-	var st State
 	models, local, err := a.installed(ctx)
 	if err != nil || !local {
-		return st, err
+		return State{}, err
 	}
-	st.Reachable = true
+	return a.describe(ctx, models, model)
+}
+
+// describe finds model among the server's models and asks where it runs.
+func (a nativeAPI) describe(ctx context.Context, models []listedModel, model string) (State, error) {
+	st := State{Reachable: true}
 	remote := HasCloudName(model)
 	for _, m := range models {
 		if m.is(model) {

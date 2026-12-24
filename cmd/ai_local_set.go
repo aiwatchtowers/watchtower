@@ -169,7 +169,7 @@ func setLocalOnly(ctx context.Context, ch localOnlyChange, confirmed int) (aiLoc
 		return aiLocalSetJSON{}, err
 	}
 	if file.unclear && ch.enabled == nil {
-		return aiLocalSetJSON{}, errors.New(file.unreadText())
+		return aiLocalSetJSON{}, errors.New(file.refusal())
 	}
 	// A call that does not say on or off writes neither into a file without
 	// it, so nothing is let go either.

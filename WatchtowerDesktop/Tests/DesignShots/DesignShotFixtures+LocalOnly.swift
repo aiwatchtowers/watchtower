@@ -51,7 +51,8 @@ enum LocalOnlyShotFixtures {
         Sample(name: "policy-on", state: "policy", text: "Local AI is turned off by your organization" + since, allowed: false),
         Sample(name: "policy-off", state: "managed", text: "Managed by your organization", enabled: false, allowed: false),
         Sample(name: "settings-unread", state: "settings_unread",
-               text: "Watchtower's settings can't be read. Turn the switch off, then on again to repair them.")
+               text: "Watchtower's settings can't be read. Change any setting here to repair them. All sources stay on this Mac."),
+        Sample(name: "server-slow", state: "server_slow", text: "Local server is slow to answer")
     ]
 
     static var shots: [DesignShot] {

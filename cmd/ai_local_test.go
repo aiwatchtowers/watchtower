@@ -213,7 +213,7 @@ func TestAILocalStatus_UnreadableSettingsSayWhatToDo(t *testing.T) {
 	localOllama(t, "OK")
 	st := aiLocalStatus(t)
 	assert.Equal(t, "settings_unread", st.State)
-	assert.Equal(t, "Watchtower's settings can't be read. Turn the switch off, then on again to repair them.", st.Text)
+	assert.Equal(t, "Watchtower's settings can't be read. Change any setting here to repair them. All sources stay on this Mac.", st.Text)
 	assert.True(t, st.Enabled, "everything is held back")
 	assert.Equal(t, []string{"slack"}, st.Sources)
 
@@ -224,7 +224,7 @@ func TestAILocalStatus_UnreadableSettingsSayWhatToDo(t *testing.T) {
 	require.NoError(t, os.WriteFile(flagConfig, []byte("ai: [broken\nlocal_only: x\n"), 0o600))
 	st = aiLocalStatus(t)
 	assert.Equal(t, "settings_unread", st.State)
-	assert.Equal(t, "Watchtower's settings can't be read. Open config.yaml and correct it.", st.Text)
+	assert.Equal(t, "Watchtower's settings can't be read. Open config.yaml and correct it. All sources stay on this Mac.", st.Text)
 }
 
 func TestAILocalSet_WritesBothKeysAndKeepsTheRest(t *testing.T) {
@@ -248,7 +248,7 @@ func TestAILocalSet_RepairsADottedKey(t *testing.T) {
 
 	before := fileText(t)
 	_, err := runAILocal(t, "set", "--add-source", "email")
-	require.ErrorContains(t, err, "Turn the switch off, then on again", "the file says both on and off")
+	require.ErrorContains(t, err, "Add --enabled=true to repair them", "the file says both on and off")
 	assert.Equal(t, before, fileText(t))
 
 	require.True(t, aiLocalSet(t, "--enabled=true").Saved)

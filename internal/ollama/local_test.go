@@ -268,18 +268,18 @@ func TestCheckLoaded_NeverLoadsTheModel(t *testing.T) {
 	require.Equal(t, 65536, st.ContextTokens)
 }
 
-func TestLocalModels_LeavesOutCloudModels(t *testing.T) {
+func TestLook_LeavesOutCloudModels(t *testing.T) {
 	f := newFakeOllama()
 	f.tags = `{"models":[{"name":"acme:latest","model":"acme:latest"},{"name":"big:cloud","model":"big:cloud"},
 		{"name":"big:120b-cloud"},{"name":"proxied:latest","remote_host":"https://example.com"},
 		{"name":"alias:latest","remote_model":"big"},{"name":"small:7b","model":"small:7b"}]}`
-	models, err := LocalModels(context.Background(), f.start(t))
+	models, _, err := Look(context.Background(), f.start(t), "")
 	require.NoError(t, err)
 	require.Equal(t, []string{"acme:latest", "small:7b"}, models)
 }
 
-func TestLocalModels_AsksOnlyThisMac(t *testing.T) {
-	models, err := LocalModels(context.Background(), "http://192.0.2.1:11434")
+func TestLook_AsksOnlyThisMac(t *testing.T) {
+	models, _, err := Look(context.Background(), "http://192.0.2.1:11434", "")
 	require.NoError(t, err)
 	require.Empty(t, models)
 }

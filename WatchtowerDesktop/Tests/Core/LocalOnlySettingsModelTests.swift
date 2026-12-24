@@ -451,7 +451,40 @@ final class LocalOnlySettingsModelTests: XCTestCase {
         XCTAssertFalse(model.isTesting)
     }
 
+    /// Damaged settings take an address only once a model is chosen, so the
+    /// chosen model goes first: no refusal is left on screen, and the typed
+    /// address is saved too.
+    func testTheFirstModelIsSavedBeforeATypedServer() async {
+        cli.answer("status", status("settings_unread", "").replacingOccurrences(of: #""model":"qwen:latest""#, with: #""model":"""#))
+        cli.fail("set", stderr: "Error: Choose a local model first\n")
+        let model = await makeModel()
+        model.serverDraft = "http://127.0.0.1:2"
+        await model.commitServer()
+        XCTAssertEqual(model.errorLine, "Choose a local model first")
+
+        cli.answer("set", saved)
+        await model.change(.model("m"))
+        XCTAssertEqual(cli.sets.dropFirst(), [["--enabled=true", "--model=m"], ["--enabled=true", "--server=http://127.0.0.1:2"]])
+        XCTAssertNil(model.errorLine)
+        XCTAssertNil(model.serverDraft)
+    }
+
     // MARK: What may be changed
+
+    /// The status names these controls as the way to repair the settings.
+    func testDamagedSettingsCanBeChangedUnlessForbidden() {
+        var damaged = LocalOnlyStatus(state: "settings_unread", text: "", sources: ["slack"], model: "m")
+        let changes: [LocalOnlyChange] = [
+            .source("slack", false), .source("email", true), .model("x"), .server("http://127.0.0.1:1"), .onBattery(true), .onBattery(false)
+        ]
+        for change in changes { XCTAssertTrue(damaged.allows(change), "\(change)") }
+        damaged.model = ""
+        XCTAssertTrue(damaged.allows(.model("x")))
+        XCTAssertTrue(damaged.allows(.enabled(false)))
+        damaged.allowed = false
+        for change in changes { XCTAssertFalse(damaged.allows(change), "the CLI takes only off: \(change)") }
+        XCTAssertTrue(damaged.allows(.enabled(false)))
+    }
 
     func testTheSwitchCannotGoOnWithoutAModel() {
         var off = LocalOnlyStatus(state: "off", text: "", enabled: false)
