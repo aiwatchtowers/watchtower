@@ -61,6 +61,25 @@ func (db *DB) LocalWaiting(tag string) ([]LocalStateRow, error) {
 	return out, rows.Err()
 }
 
+// CountLocalWaiting counts the waiting items of each tag that has any.
+func (db *DB) CountLocalWaiting() (map[string]int, error) {
+	rows, err := db.Query(`SELECT tag, COUNT(*) FROM ai_local_state WHERE kind = 'waiting' GROUP BY tag`)
+	if err != nil {
+		return nil, fmt.Errorf("counting work waiting for the local model: %w", err)
+	}
+	defer rows.Close()
+	counts := map[string]int{}
+	for rows.Next() {
+		var tag string
+		var n int
+		if err := rows.Scan(&tag, &n); err != nil {
+			return nil, fmt.Errorf("counting work waiting for the local model: %w", err)
+		}
+		counts[tag] = n
+	}
+	return counts, rows.Err()
+}
+
 // LocalWaitingSince returns the earliest waiting time over all tags; false
 // when nothing waits.
 func (db *DB) LocalWaitingSince() (time.Time, bool, error) {

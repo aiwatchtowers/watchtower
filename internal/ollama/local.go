@@ -87,7 +87,7 @@ func LocalModels(ctx context.Context, baseURL string) ([]string, error) {
 	}
 	var names []string
 	for _, m := range models {
-		if m.Name != "" && !m.isRemote() && !hasCloudName(m.Name) {
+		if m.Name != "" && !m.isRemote() && !HasCloudName(m.Name) {
 			names = append(names, m.Name)
 		}
 	}
@@ -123,7 +123,7 @@ func (a nativeAPI) checkOnThisMac(ctx context.Context, model string) (State, err
 		return st, err
 	}
 	st.Reachable = true
-	remote := hasCloudName(model)
+	remote := HasCloudName(model)
 	for _, m := range models {
 		if m.is(model) {
 			st.Installed = true
@@ -222,9 +222,9 @@ func withTag(model string) string {
 	return model + ":latest"
 }
 
-// hasCloudName reports Ollama's naming of cloud models: "name:cloud",
+// HasCloudName reports Ollama's naming of cloud models: "name:cloud",
 // "name:size-cloud".
-func hasCloudName(model string) bool {
+func HasCloudName(model string) bool {
 	name := strings.TrimSuffix(strings.ToLower(model), ":latest")
 	return strings.HasSuffix(name, ":cloud") || strings.HasSuffix(name, "-cloud")
 }

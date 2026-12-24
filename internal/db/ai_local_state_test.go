@@ -35,6 +35,17 @@ func skipLocalItem(t *testing.T, d *DB, tag, item string, at time.Time) {
 	}
 }
 
+func TestLocalState_CountsWaitingItemsByTag(t *testing.T) {
+	d := openTestDB(t)
+	require.NoError(t, d.MarkLocalWaiting("meeting.recap", "1", localStateNow))
+	require.NoError(t, d.MarkLocalWaiting("meeting.recap", "2", localStateNow))
+	require.NoError(t, d.MarkLocalWaiting("briefing.daily", "", localStateNow))
+	skipLocalItem(t, d, "ideas.consolidate", "7", localStateNow)
+	counts, err := d.CountLocalWaiting()
+	require.NoError(t, err)
+	assert.Equal(t, map[string]int{"meeting.recap": 2, "briefing.daily": 1}, counts)
+}
+
 func TestLocalState_ThirdFailureSkipsAndFourthChangesNothing(t *testing.T) {
 	d := openTestDB(t)
 	for want := 1; want <= 2; want++ {
