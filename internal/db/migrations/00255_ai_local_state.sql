@@ -7,7 +7,8 @@
 --            last one.
 --   skipped: the third failure turned the failing row into this one, and the
 --            pipelines pass the item by; at = the time of the skip. The
---            item's waiting row goes with it.
+--            item's waiting row goes with it. An item that cannot fit the
+--            model is skipped at once, with attempts 0.
 -- A success deletes the item's waiting and failing rows. Failing and skipped
 -- rows are pruned 30 days after at; waiting rows never by age, they are a work
 -- queue.

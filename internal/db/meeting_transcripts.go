@@ -144,21 +144,46 @@ func (db *DB) ListMeetingTranscripts(f MeetingTranscriptFilter) ([]MeetingTransc
 // updated_at. It reports false when no row has that id. The knowledge index
 // re-renders the recording and the recaps it owns through the kb_dirty
 // trigger of migration 00164, so a recording turned private leaves the index
-// on the next pass (MEETPRIV-02).
+// on the next pass (MEETPRIV-02). Turned private, it no longer waits for the
+// local model either (MEETPRIV-01).
 func (db *DB) SetMeetingTranscriptPrivate(id int64, private bool) (bool, error) {
-	res, err := db.Exec(`
+	fail := func(err error) (bool, error) {
+		return false, fmt.Errorf("setting meeting transcript %d private: %w", id, err)
+	}
+	tx, err := db.Begin()
+	if err != nil {
+		return fail(err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	res, err := tx.Exec(`
 		UPDATE meeting_transcripts
 		SET private = ?, updated_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now')
 		WHERE id = ?
 	`, private, id)
 	if err != nil {
-		return false, fmt.Errorf("setting meeting transcript %d private: %w", id, err)
+		return fail(err)
 	}
 	n, err := res.RowsAffected()
 	if err != nil {
-		return false, fmt.Errorf("reading meeting transcript %d private update: %w", id, err)
+		return fail(err)
+	}
+	if private {
+		if err := dropTranscriptLocalState(tx, id); err != nil {
+			return fail(err)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return fail(err)
 	}
 	return n > 0, nil
+}
+
+// dropTranscriptLocalState forgets that the recording's recap or chapters wait
+// for the local model or were given up on.
+func dropTranscriptLocalState(tx *sql.Tx, id int64) error {
+	_, err := tx.Exec(`DELETE FROM ai_local_state
+		WHERE tag IN ('meeting.recap', 'meeting.chapters') AND item = CAST(? AS TEXT)`, id)
+	return err
 }
 
 // SetMeetingTranscriptSummary stores the recap JSON for an ad-hoc transcript
@@ -274,7 +299,7 @@ func (db *DB) ClearMeetingTranscriptAudio(id int64) error {
 // DeleteMeetingTranscriptTx is the Desktop's MeetingTranscriptQueries.delete
 // (the meetings.delete tower command), inside the caller's transaction: the
 // recording's newest "meeting" chat conversation and its messages, then the
-// transcript row. meeting_recaps are left to the schema (a public recording's
+// transcript row and its ai_local_state rows. meeting_recaps are left to the schema (a public recording's
 // recap only loses its transcript_id; migration 00164's trigger deletes a
 // private recording's recaps, MEETPRIV-02). found is false when no such
 // recording exists; audioPath is the file for the caller to remove after the
@@ -304,6 +329,9 @@ ORDER BY updated_at DESC LIMIT 1`, fmt.Sprint(id)).Scan(&conv)
 		return false, "", nil, fmt.Errorf("delete meeting transcript: %w", err)
 	}
 	if _, err := tx.Exec(`DELETE FROM meeting_transcripts WHERE id = ?`, id); err != nil {
+		return false, "", nil, fmt.Errorf("delete meeting transcript: %w", err)
+	}
+	if err := dropTranscriptLocalState(tx, id); err != nil {
 		return false, "", nil, fmt.Errorf("delete meeting transcript: %w", err)
 	}
 	return true, audio.String, chats, nil
