@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"strings"
 	"time"
 
@@ -536,6 +537,7 @@ func (p *Pipeline) mineStreamTopics(ctx context.Context, promptID, what, block, 
 	}
 
 	ctx = digest.WithSource(ctx, promptID)
+	local := p.staysLocal(ctx, promptID)
 	reply, usage, _, err := p.generator.Generate(ctx, system, block, "")
 	localonly.NoteCall(ctx, p.db, p.logf, promptID, err)
 	p.accumulateUsage(usage)
@@ -543,25 +545,41 @@ func (p *Pipeline) mineStreamTopics(ctx context.Context, promptID, what, block, 
 		return nil, fmt.Errorf("generating %s: %w", promptID, err)
 	}
 
+	topics, proposed, err := p.readStreamTopics(promptID, what, reply, renderedTags)
+	if err == nil && local && proposed > 0 && len(topics) == 0 {
+		// Dropping them all is the end of it for a cloud reply (IDEA-02); the
+		// local model gets its attempts to cite what it was shown.
+		err = errNothingShownCited
+	}
+	if err != nil {
+		return nil, p.localBadReply(ctx, promptID, local, err)
+	}
+	return topics, nil
+}
+
+// readStreamTopics parses a stage-1 reply: the topics that survived ref
+// validation, and how many candidates the reply proposed.
+func (p *Pipeline) readStreamTopics(promptID, what, reply string, renderedTags map[string]bool) (topics []streamTopic, proposed int, err error) {
 	raw, err := prompts.ExtractJSONObject(reply)
 	if err != nil {
-		return nil, fmt.Errorf("extracting %s JSON: %w", promptID, err)
+		return nil, 0, fmt.Errorf("extracting %s JSON: %w", promptID, err)
 	}
 	var parsed streamTopics
 	if err := json.Unmarshal([]byte(raw), &parsed); err != nil {
-		return nil, fmt.Errorf("parsing %s JSON: %w", promptID, err)
+		return nil, 0, fmt.Errorf("parsing %s JSON: %w", promptID, err)
 	}
 	if parsed.Topics == nil {
-		return nil, fmt.Errorf("%s reply has no \"topics\" key", promptID)
+		return nil, 0, fmt.Errorf("%s reply has no \"topics\" key", promptID)
 	}
-	topics := validateRefs(*parsed.Topics, renderedTags)
+	topics = validateRefs(*parsed.Topics, renderedTags)
 	// Log what validation threw away, so "the model found nothing" and "the
 	// model found topics but every ref was rejected" read differently in the
 	// log.
-	if proposed, kept := countCandidates(*parsed.Topics), countCandidates(topics); kept < proposed {
+	proposed = countCandidates(*parsed.Topics)
+	if kept := countCandidates(topics); kept < proposed {
 		p.logf("ideas: %s: dropped %d of %d proposed candidates whose ref is not among the rendered tags", what, proposed-kept, proposed)
 	}
-	return topics, nil
+	return topics, proposed, nil
 }
 
 func countCandidates(topics []streamTopic) int {
@@ -627,38 +645,58 @@ func (p *Pipeline) runEmailDigests(ctx context.Context) error {
 // single timestamp. Both escapes are logged: they are the only two ways a
 // stage-1 prompt exceeds ideas.max_prompt_chars, and an operator who set the
 // cap too low should be able to see why.
-func (p *Pipeline) renderEmailWindow(mb mailbox, msgs []db.GmailExtractMessage, budget int) (string, map[string]bool, emailWindow) {
-	threads := groupThreads(msgs)
-	block, tags := renderEmailBlock(mb, threads, budget, 0)
-	if len(block) > budget {
-		p.logf("ideas: %s: thread %s alone renders %d chars, over the %d-char ideas.max_prompt_chars cap — rendered anyway so this window is mined instead of stalling",
-			mb.what(), emailThreadTag(mb, threads[0].threadID), len(block), budget)
+//
+// It returns the threads the block holds. threads are all threads of msgs; those
+// with a tag in passed (passedMail) stay out of the block, and the window claims
+// them as if they were in it.
+func (p *Pipeline) renderEmailWindow(mb mailbox, msgs []db.GmailExtractMessage, threads []emailThread, passed map[string]bool, budget int) ([]emailThread, emailWindow) {
+	var live []emailThread
+	for _, th := range threads {
+		if !passed[emailThreadTag(mb, th.threadID)] {
+			live = append(live, th)
+		}
 	}
-	win := renderedEmailWindow(msgs, renderedEmailMessages(mb, threads, tags))
+	render := func(drainThrough float64) (blockLen int, shown []emailThread, claimed map[string]bool) {
+		block, tags := renderEmailBlock(mb, live, budget, drainThrough)
+		for _, th := range live {
+			if tags[emailThreadTag(mb, th.threadID)] {
+				shown = append(shown, th)
+			}
+		}
+		maps.Copy(tags, passed)
+		return len(block), shown, tags
+	}
+
+	blockLen, shown, claimed := render(0)
+	if blockLen > budget {
+		p.logf("ideas: %s: thread %s alone renders %d chars, over the %d-char ideas.max_prompt_chars cap — rendered anyway so this window is mined instead of stalling",
+			mb.what(), emailThreadTag(mb, live[0].threadID), blockLen, budget)
+	}
+	win := renderedEmailWindow(msgs, renderedEmailMessages(mb, threads, claimed))
 	if win.ok {
-		return block, tags, win
+		return shown, win
 	}
 
 	// The cut landed inside one timestamp, and internal_date is
 	// second-granular, so several threads sharing a second is ordinary. No
 	// floor below that second is claimable, so render the whole group rather
 	// than stall — the loader already drains its own LIMIT cut this way.
-	block, tags = renderEmailBlock(mb, threads, budget, win.boundaryTS)
+	blockLen, shown, claimed = render(win.boundaryTS)
 	p.logf("ideas: %s: the %d-char ideas.max_prompt_chars cap cut inside second %.0f — rendered that whole group (%d chars) so the floor can pass it",
-		mb.what(), budget, win.boundaryTS, len(block))
+		mb.what(), budget, win.boundaryTS, blockLen)
 
-	drained := renderedEmailWindow(msgs, renderedEmailMessages(mb, threads, tags))
+	drained := renderedEmailWindow(msgs, renderedEmailMessages(mb, threads, claimed))
 	if drained.ok {
-		return block, tags, drained
+		return shown, drained
 	}
 	// More than maxTieDrainUnits threads share that second. The floor passes it
 	// anyway — the alternative is a pass that can never move — so this is the
 	// one branch where material is genuinely lost, and it is a fault, not a
 	// statistic: the ceiling is sized so ordinary traffic cannot reach it.
 	p.logf("ideas: ERROR: %s account %d: %d thread(s) sharing second %.0f were NOT rendered — the boundary drain stopped at %s; the floor passes that second, so they will not be mined",
-		mb.source, mb.id, countUnrenderedEmailTies(mb, threads, tags, win.boundaryTS), win.boundaryTS,
-		drainCeilings(len(block)))
-	return block, tags, emailWindow{minTS: msgs[0].TSUnix, maxTS: win.boundaryTS, ok: true}
+		mb.source, mb.id, countUnrenderedEmailTies(mb, threads, claimed, win.boundaryTS), win.boundaryTS,
+		drainCeilings(blockLen))
+	return shown, emailWindow{minTS: msgs[0].TSUnix, maxTS: win.boundaryTS, ok: true}
 }
 
 // initEmailFloor stamps a never-initialized mailbox's ideas floor at its
@@ -696,14 +734,14 @@ func (p *Pipeline) runEmailDigestAccount(ctx context.Context, mb mailbox, bound 
 	if floor == 0 {
 		return p.initEmailFloor(mb)
 	}
-	reached, err := p.emailDigestPass(ctx, mb, floor, bound)
-	if err != nil || reached == floor || digest.RoutingEnabled(p.generator, ctx) {
-		return err
+	reached, passErr := p.emailDigestPass(ctx, mb, floor, bound)
+	if reached == floor || digest.RoutingEnabled(p.generator, ctx) {
+		return passErr
 	}
 	if err := p.setMailFloor(mb, reached); err != nil {
-		return fmt.Errorf("advancing ideas email floor: %w", err)
+		return errors.Join(passErr, fmt.Errorf("advancing ideas email floor: %w", err))
 	}
-	return nil
+	return passErr
 }
 
 // emailDigestPass mines one window of the account's mail above floor
@@ -711,6 +749,10 @@ func (p *Pipeline) runEmailDigestAccount(ctx context.Context, mb mailbox, bound 
 // floor itself when there was nothing to mine. Routed passes atomically commit
 // output, completion and a monotonic live floor. Legacy passes leave persistence
 // to the caller. Historical drains never lower the live floor.
+//
+// A cloud pass is all or nothing. When the local model fails at a thread, or
+// goes away between two calls, the pass commits what was mined before that point
+// and returns the floor reached together with the error (minedPrefix).
 func (p *Pipeline) emailDigestPass(ctx context.Context, mb mailbox, floor float64, bound time.Time) (float64, error) {
 	ctx, bound, window, err := p.prepareExtraction(ctx, mb.source, mb.id, fmt.Sprint(floor), bound)
 	if err != nil {
@@ -736,8 +778,9 @@ func (p *Pipeline) emailDigestPass(ctx context.Context, mb mailbox, floor float6
 		return floor, p.completeEmptyExtraction(ctx, fmt.Sprint(floor))
 	}
 
-	budget := p.maxPromptChars()
-	block, tags, win := p.renderEmailWindow(mb, msgs, budget)
+	threads := groupThreads(msgs)
+	passed := p.passedMail(ctx, mb, threads)
+	shown, win := p.renderEmailWindow(mb, msgs, threads, passed, p.maxPromptChars())
 	if !win.ok {
 		// Unreachable: the drain leaves every message at the boundary
 		// timestamp rendered, so a non-empty msgs always yields a window. Fail
@@ -745,20 +788,21 @@ func (p *Pipeline) emailDigestPass(ctx context.Context, mb mailbox, floor float6
 		// is ever broken.
 		return floor, fmt.Errorf("no thread rendered from %d %s messages", len(msgs), mb.source)
 	}
-	minTS, maxTS := win.minTS, win.maxTS
 
-	what := mb.what()
-	if err := digest.Preflight(digest.WithSource(ctx, "ideas.digest_email"), p.generator); err != nil {
+	if err := digest.Preflight(digest.WithSource(ctx, prompts.IdeasDigestEmail), p.generator); err != nil {
 		return floor, err
 	}
-	topics, err := p.mineStreamTopics(ctx, "ideas.digest_email", what, block, mb.refPrefix(), tags)
-	if err != nil {
-		return floor, err
+	topics, done, mineErr := p.mineMail(ctx, mb, shown, passed)
+	if mineErr != nil {
+		if topics, win = minedPrefix(mb, msgs, threads, done, topics); !win.ok {
+			return floor, mineErr
+		}
 	}
+	minTS, maxTS := win.minTS, win.maxTS
 
 	scope, err := p.mailScope(mb)
 	if err != nil {
-		return floor, err
+		return floor, errors.Join(mineErr, err)
 	}
 	if err := p.commitExtraction(ctx, db.StreamDigest{
 		Source:     mb.source,
@@ -766,13 +810,13 @@ func (p *Pipeline) emailDigestPass(ctx context.Context, mb mailbox, floor float6
 		Scope:      scope,
 		PeriodFrom: time.Unix(int64(minTS), 0).UTC().Format(time.RFC3339),
 		PeriodTo:   time.Unix(int64(maxTS), 0).UTC().Format(time.RFC3339),
-	}, topics, what, fmt.Sprint(maxTS)); err != nil {
-		return floor, err
+	}, topics, mb.what(), fmt.Sprint(maxTS)); err != nil {
+		return floor, errors.Join(mineErr, err)
 	}
 
 	// maxTS is the newest RENDERED message, never the newest loaded one: a
 	// thread the budget dropped stays above the floor and is mined next run.
-	return maxTS, nil
+	return maxTS, mineErr
 }
 
 // oneLine collapses a body of text to a single line for a compact excerpt.

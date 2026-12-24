@@ -210,13 +210,17 @@ func (p *Pipeline) runStage1Passes(ctx context.Context, to time.Time, boxes []ma
 		firstErr = errors.Join(firstErr, err)
 	}
 	for _, mb := range boxes {
-		if floor, ok := floors.email[mb]; ok {
-			reached, err := p.emailDigestPass(ctx, mb, floor, to)
-			floors.email[mb] = reached
-			note(mb.what(), err)
-		} else {
-			note(mb.what(), p.runEmailDigestAccount(ctx, mb, to))
+		if floors.localFailed[mb] {
+			continue
 		}
+		var err error
+		if floor, ok := floors.email[mb]; ok {
+			floors.email[mb], err = p.emailDigestPass(ctx, mb, floor, to)
+		} else {
+			err = p.runEmailDigestAccount(ctx, mb, to)
+		}
+		note(mb.what(), err)
+		floors.localFailed[mb] = errors.Is(err, digest.ErrLocalRetry)
 	}
 	for _, acct := range jiraAccounts {
 		what := fmt.Sprintf("jira account %d", acct.ID)
@@ -253,14 +257,14 @@ func (p *Pipeline) drainConsolidate(ctx context.Context, from, to time.Time, ws 
 		}
 
 		cProposed, cDeduped, floorsMoved, softErr := p.consolidateCycle(ctx, from, to, ws, prompt)
+		proposed += cProposed
+		mentionsDeduped += cDeduped
 		if softErr != nil {
 			p.logf("ideas: backfill consolidate pass: %v", softErr)
 			firstErr = errors.Join(firstErr, softErr)
 			erroredOut = true
 			break // an erroring pass says nothing about convergence — stop draining
 		}
-		proposed += cProposed
-		mentionsDeduped += cDeduped
 		if consolidateConverged(cProposed, cDeduped, floorsMoved) {
 			converged = true
 			break
@@ -283,14 +287,12 @@ func consolidateConverged(proposed, mentionsDeduped int, floorsMoved bool) bool 
 // consolidateCycle runs one consolidate call from the in-memory workspace
 // floors ws (which it advances) and reports whether they moved —
 // drainConsolidate's single-cycle unit. softErr is an ordinary consolidate
-// failure, which the caller joins with any earlier failures.
+// failure, which the caller joins with any earlier failures; the counts beside
+// it are of the parts the local model finished first.
 func (p *Pipeline) consolidateCycle(ctx context.Context, from, to time.Time, ws *workspaceFloors, prompt string) (proposed, mentionsDeduped int, floorsMoved bool, softErr error) {
 	before := *ws
-	proposed, mentionsDeduped, err := p.consolidate(ctx, from, to, ws, prompt)
-	if err != nil {
-		return 0, 0, false, err
-	}
-	return proposed, mentionsDeduped, *ws != before, nil
+	proposed, mentionsDeduped, softErr = p.consolidate(ctx, from, to, ws, prompt)
+	return proposed, mentionsDeduped, *ws != before, softErr
 }
 
 // SetBackfillMaxCyclesForTest overrides the Backfill per-phase cycle budget
@@ -315,6 +317,9 @@ type backfillFloors struct {
 	ws    workspaceFloors
 	email map[mailbox]float64
 	jira  map[int64]string
+	// localFailed are the mailboxes with a thread the local model failed at in
+	// this run. They get no further pass in it: one attempt per thread and run.
+	localFailed map[mailbox]bool
 }
 
 // backfillStartFloors is Backfill's step 2 (spec §3): the digest and
@@ -344,6 +349,8 @@ func (p *Pipeline) backfillStartFloors(from, to time.Time, saved workspaceFloors
 		ws:    workspaceFloors{topic: newDigestFloor, stream: saved.stream, transcript: newTranscriptFloor, chat: saved.chat},
 		email: map[mailbox]float64{},
 		jira:  map[int64]string{},
+
+		localFailed: map[mailbox]bool{},
 	}
 
 	for _, mb := range boxes {

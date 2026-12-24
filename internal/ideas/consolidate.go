@@ -74,6 +74,10 @@ type consolidateInput struct {
 	validRefs                                                   map[string][]string // ref -> every source it was rendered under
 	block                                                       string
 	included                                                    int
+	units                                                       []string // the ids of the included units
+	// cutAtFailing: the input ends before or after a unit that has to go alone
+	// (unitPlan), not at the budget.
+	cutAtFailing bool
 	// chatTurns is who said each rendered chat ref and when (mentionRow).
 	chatTurns map[string]chatTurnMeta
 	// memFloors, when set (Backfill), holds the floors this run started from
@@ -187,56 +191,89 @@ func (p *Pipeline) runConsolidate(ctx context.Context) (proposed, mentionsDedupe
 // advances instead (after a committed apply), writing no stored floor. prompt,
 // when non-empty, overrides the consolidate template for this call only (a
 // parameter, never a field: the pipeline is shared with phaseStreamDigests).
+//
+// A cloud run is one call. The local model may need several, each committing its
+// part of the input (consolidate_local_limit.go), so the counts can be above
+// zero next to an error.
 func (p *Pipeline) consolidate(ctx context.Context, from, to time.Time, mem *workspaceFloors, prompt string) (proposed, mentionsDeduped int, err error) {
 	if p.generator == nil {
 		return 0, 0, nil
 	}
 
-	in, err := p.gatherConsolidateInput(p.maxPromptChars(), from, to, mem)
-	if err != nil {
-		return 0, 0, fmt.Errorf("gathering consolidate input: %w", err)
-	}
-	if in.included == 0 {
-		// Nothing rendered — no AI call. But units may still have been
-		// CONSUMED (empty stage-1 rows, stale recap-less transcripts, a unit
-		// too big to ever fit): their floors have to land, or every future
-		// run re-reads the same inert material forever.
-		if err := persistFloorsOnly(p.db, in); err != nil {
-			return 0, 0, err
+	var run localRun
+	for {
+		in, err := p.gatherUnits(p.maxPromptChars(), from, to, mem, p.planUnits(ctx, run.limit))
+		if err != nil {
+			return proposed, mentionsDeduped, fmt.Errorf("gathering consolidate input: %w", err)
 		}
-		in.commitMemFloors()
-		return 0, 0, nil
+		if in.included == 0 {
+			// Nothing rendered — no AI call. But units may still have been
+			// CONSUMED (empty stage-1 rows, stale recap-less transcripts, a unit
+			// too big to ever fit): their floors have to land, or every future
+			// run re-reads the same inert material forever.
+			return proposed, mentionsDeduped, p.consumeWithoutOps(in)
+		}
+		run.begin(in)
+		created, deduped, registryShown, err := p.consolidateUnits(ctx, in, run.registryCap, prompt)
+		proposed += created
+		mentionsDeduped += deduped
+		if err != nil {
+			again, err := p.afterUnitFailure(ctx, &run, in, registryShown, err)
+			if err != nil {
+				return proposed, mentionsDeduped, err
+			}
+			if again {
+				continue
+			}
+		}
+		if run.finish(in) {
+			return proposed, mentionsDeduped, nil
+		}
 	}
+}
 
+// consumeWithoutOps moves the floors past an input that brings no ops.
+func (p *Pipeline) consumeWithoutOps(in *consolidateInput) error {
+	if err := persistFloorsOnly(p.db, in); err != nil {
+		return err
+	}
+	in.commitMemFloors()
+	return nil
+}
+
+// consolidateUnits is one call: it asks the model about the gathered input and
+// applies its ops. registryCap limits the registry of a local prompt
+// (localRun.registryCap); registryShown is how many entries the prompt had.
+func (p *Pipeline) consolidateUnits(ctx context.Context, in *consolidateInput, registryCap int, prompt string) (proposed, mentionsDeduped, registryShown int, err error) {
 	registry, err := p.db.ListIdeasForPrompt()
 	if err != nil {
-		return 0, 0, fmt.Errorf("listing registry for prompt: %w", err)
+		return 0, 0, 0, fmt.Errorf("listing registry for prompt: %w", err)
 	}
+	local := p.staysLocal(ctx, prompts.IdeasConsolidate)
+	callCtx := digest.WithSource(ctx, prompts.IdeasConsolidate)
+	if limit := max(registryCap, 0); local && registryCap != 0 && len(registry) > limit {
+		registry = registry[:limit] // the newest: the listing starts with them
+		callCtx = localonly.WithShortened(callCtx)
+	}
+	registryShown = len(registry)
 
 	tmpl := p.getPrompt(prompts.IdeasConsolidate, prompt)
 	system := fmt.Sprintf(tmpl, prompts.Directive(p.language()))
 	userMsg := buildConsolidateUserMessage(registry, buildPreferencesBlock(p.db), in.block)
 
-	reply, usage, _, err := p.generator.Generate(digest.WithSource(ctx, "ideas.consolidate"), system, userMsg, "")
-	localonly.NoteCall(ctx, p.db, p.logf, "ideas.consolidate", err)
+	reply, usage, _, err := p.generator.Generate(callCtx, system, userMsg, "")
+	localonly.NoteCall(ctx, p.db, p.logf, prompts.IdeasConsolidate, err)
 	p.accumulateUsage(usage)
 	if err != nil {
-		return 0, 0, fmt.Errorf("consolidate AI call: %w", err)
+		return 0, 0, registryShown, fmt.Errorf("consolidate AI call: %w", err)
 	}
 
-	raw, err := prompts.ExtractJSONObject(reply)
+	ops, err := parseConsolidateReply(reply)
+	if err == nil && local && in.citesOnlyInvented(ops) {
+		err = errNothingShownCited
+	}
 	if err != nil {
-		return 0, 0, fmt.Errorf("extracting consolidate JSON: %w", err)
-	}
-	var res consolidateResult
-	if err := json.Unmarshal([]byte(raw), &res); err != nil {
-		return 0, 0, fmt.Errorf("parsing consolidate JSON: %w", err)
-	}
-	if res.Ops == nil {
-		// Valid JSON that answers nothing is a model failure, not an empty
-		// verdict — treat it exactly like malformed JSON: no commit, no floor
-		// advance, so the material comes back next run.
-		return 0, 0, fmt.Errorf("consolidate reply has no \"ops\" key")
+		return 0, 0, registryShown, p.localBadReply(ctx, prompts.IdeasConsolidate, local, err)
 	}
 
 	// Parsing succeeded — only now do we start mutating (compose.go:123
@@ -246,11 +283,12 @@ func (p *Pipeline) consolidate(ctx context.Context, from, to time.Time, mem *wor
 		registryByID[idea.ID] = idea
 	}
 
-	proposed, refsRejected, mentionsDeduped, err := applyConsolidateOps(p.db, *res.Ops, registryByID, in)
+	proposed, refsRejected, mentionsDeduped, err := applyConsolidateOps(p.db, ops, registryByID, in)
 	if err != nil {
-		return 0, 0, err
+		return 0, 0, registryShown, err
 	}
 	in.commitMemFloors()
+	p.clearLocalUnits(in)
 	if refsRejected > 0 {
 		p.refsRejected += refsRejected
 		p.logf("ideas: consolidate dropped %d invented ref(s)", refsRejected)
@@ -258,7 +296,25 @@ func (p *Pipeline) consolidate(ctx context.Context, from, to time.Time, mem *wor
 	if mentionsDeduped > 0 {
 		p.logf("ideas: consolidate deduped %d already-mined mention(s)", mentionsDeduped)
 	}
-	return proposed, mentionsDeduped, nil
+	return proposed, mentionsDeduped, registryShown, nil
+}
+
+func parseConsolidateReply(reply string) ([]consolidateOp, error) {
+	raw, err := prompts.ExtractJSONObject(reply)
+	if err != nil {
+		return nil, fmt.Errorf("extracting consolidate JSON: %w", err)
+	}
+	var res consolidateResult
+	if err := json.Unmarshal([]byte(raw), &res); err != nil {
+		return nil, fmt.Errorf("parsing consolidate JSON: %w", err)
+	}
+	if res.Ops == nil {
+		// Valid JSON that answers nothing is a model failure, not an empty
+		// verdict — treat it exactly like malformed JSON: no commit, no floor
+		// advance, so the material comes back next run.
+		return nil, fmt.Errorf("consolidate reply has no \"ops\" key")
+	}
+	return *res.Ops, nil
 }
 
 // maxPromptChars returns the configured input-assembly budget, falling back
@@ -284,6 +340,11 @@ func (p *Pipeline) maxPromptChars() int {
 // (IDEA-01). mem, when non-nil (Backfill), replaces the stored floors as the
 // starting point and is what the run advances.
 func (p *Pipeline) gatherConsolidateInput(maxChars int, from, to time.Time, mem *workspaceFloors) (*consolidateInput, error) {
+	return p.gatherUnits(maxChars, from, to, mem, unitPlan{})
+}
+
+// gatherUnits is gatherConsolidateInput under a plan for the local model.
+func (p *Pipeline) gatherUnits(maxChars int, from, to time.Time, mem *workspaceFloors, plan unitPlan) (*consolidateInput, error) {
 	var topicFloor, streamFloor, transcriptFloor, chatFloor int64
 	if mem != nil {
 		topicFloor, streamFloor, transcriptFloor, chatFloor = mem.topic, mem.stream, mem.transcript, mem.chat
@@ -326,7 +387,7 @@ func (p *Pipeline) gatherConsolidateInput(maxChars int, from, to time.Time, mem 
 		maxTopicID: topicFloor, maxStreamID: streamFloor, maxTranscriptID: transcriptFloor, maxChatID: chatFloor,
 		validRefs: map[string][]string{}, memFloors: mem,
 	}
-	m := newMaterialAssembler(p, in, maxChars)
+	m := newMaterialAssembler(p, in, maxChars, plan)
 	if err := m.addTopics(topics); err != nil {
 		return nil, err
 	}
@@ -370,10 +431,11 @@ type materialAssembler struct {
 	maxChars int
 	budget   int
 	stopped  bool
+	plan     unitPlan
 }
 
-func newMaterialAssembler(p *Pipeline, in *consolidateInput, maxChars int) *materialAssembler {
-	return &materialAssembler{p: p, in: in, maxChars: maxChars, budget: maxChars}
+func newMaterialAssembler(p *Pipeline, in *consolidateInput, maxChars int, plan unitPlan) *materialAssembler {
+	return &materialAssembler{p: p, in: in, maxChars: maxChars, budget: maxChars, plan: plan}
 }
 
 // include appends a rendered unit if it still fits the budget. An empty
@@ -382,7 +444,8 @@ func newMaterialAssembler(p *Pipeline, in *consolidateInput, maxChars int) *mate
 // bigger than the WHOLE budget can never fit in any run, so it is skipped
 // and consumed rather than left wedging the floor forever. Once stopped is
 // set it stays set: no later, possibly-smaller unit is allowed to jump the
-// queue.
+// queue. The plan for the local model stops the input early in the same way, and
+// a unit it passes over is consumed like an oversized one.
 func (m *materialAssembler) include(id, unit string, refs map[string]string) bool {
 	if unit == "" {
 		return true
@@ -394,13 +457,23 @@ func (m *materialAssembler) include(id, unit string, refs map[string]string) boo
 		m.p.logf("ideas: consolidate skipping oversized unit %s (%d chars > %d budget)", id, len(unit), m.maxChars)
 		return true
 	}
-	if len(unit) > m.budget {
+	if m.plan.skipped != nil && m.plan.skipped(id) {
+		return true
+	}
+	if len(unit) > m.budget || (m.plan.limit > 0 && m.in.included == m.plan.limit) {
 		m.stopped = true
 		return false
+	}
+	if m.plan.failing[id] {
+		m.stopped, m.in.cutAtFailing = true, true
+		if m.in.included > 0 {
+			return false
+		}
 	}
 	m.b.WriteString(unit)
 	m.budget -= len(unit)
 	m.in.included++
+	m.in.units = append(m.in.units, id)
 	for ref, src := range refs {
 		m.in.addValidRef(ref, src)
 	}

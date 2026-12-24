@@ -61,6 +61,10 @@ type Pipeline struct {
 	// lastPromptNote is "" or the sentence saying the last consolidate fell
 	// back to the built-in template (see LastPromptNote).
 	lastPromptNote string
+
+	// mailBatch is, per mailbox, the most threads the next local pass puts in a
+	// call, set when a halved one was cut short (mailBatches).
+	mailBatch map[mailbox]int
 }
 
 // New creates a new ideas pipeline.
