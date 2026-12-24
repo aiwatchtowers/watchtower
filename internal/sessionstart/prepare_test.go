@@ -1,0 +1,248 @@
+package sessionstart
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"watchtower/internal/agentkind"
+	"watchtower/internal/db"
+	"watchtower/internal/devpack"
+	"watchtower/internal/harness"
+	"watchtower/internal/harness/opencode"
+	"watchtower/internal/harness/opencode/opencodetest"
+	"watchtower/internal/hub/actions/handlers"
+	"watchtower/internal/providers/caps"
+	"watchtower/internal/sessionhost"
+	"watchtower/internal/workbenchfolders"
+)
+
+// preparedDeps are deps of a start of an agent with session files of its own.
+// Its stub writes its argv, then the config folder and session id of its
+// environment, and stays up. The owner's config folder is a temp one.
+func (w *world) preparedDeps() Deps {
+	w.t.Helper()
+	opencodetest.KnownProvider(w.t)
+	home := w.t.TempDir()
+	w.t.Setenv("HOME", home)
+	w.t.Setenv("XDG_CONFIG_HOME", "")
+	w.t.Setenv("OPENCODE_CONFIG_DIR", "")
+	bin := filepath.Join(w.stub, "bin", "agent2")
+	writeScript(w.t, bin, "out='"+w.stub+"'\nrow=\"$"+SessionRowEnv+"\"\n"+
+		"printf '%s\\n' \"$@\" > \"$out/argv.$row\"\n"+
+		"printf '%s\\n%s' \"$OPENCODE_CONFIG_DIR\" \"$WATCHTOWER_SESSION_ID\" > \"$out/env.$row\"\n"+
+		"stty raw -echo\nexec cat >> \"$out/pty.$row\"\n")
+	d := w.deps()
+	d.DefaultAgent = func() agentkind.Kind { return agentkind.Kind(opencode.ID) }
+	d.LaunchArgs = func(_ context.Context, agent agentkind.Kind, _ int64) (devpack.LaunchArgs, error) {
+		if agent != agentkind.Kind(opencode.ID) {
+			return devpack.LaunchArgs{}, errors.New("asked for " + string(agent))
+		}
+		return devpack.LaunchArgs{Binary: bin, Args: []string{"--standalone"}, SessionFlag: "-s", PromptFlag: "-p"}, nil
+	}
+	return d
+}
+
+func (w *world) sessionDir(row int64) string {
+	return filepath.Join(filepath.Dir(w.dbPath), "sessions", strconv.FormatInt(row, 10), string(opencode.ID))
+}
+
+// The id is minted in the agent's own format and stored on the row before
+// anything starts, so the first hook call already finds it; the files of the
+// session are written and its environment names them. A reopen starts the same
+// session again under the same id, with no prompt.
+func TestStartPreparesTheSession(t *testing.T) {
+	w := newWorld(t)
+	d := w.preparedDeps()
+	tid := w.target("Ship it")
+	// The owner's config folder is named in the login profile only.
+	owner := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(owner, "opencode.json"), []byte(`{"model":"acme/m1"}`), 0o600))
+	d.LoginEnv = func() map[string]string { return map[string]string{"OPENCODE_CONFIG_DIR": owner} }
+	res, err := Begin(context.Background(), d, handlers.StartRequest{Workbench: w.wb, Target: ptr(tid), Place: "folder"})
+	require.NoError(t, err)
+	id := w.row(res.SessionID).claudeID
+	require.True(t, harness.ValidSessionID(opencode.ID, id), id)
+	require.False(t, IsValidSessionID(id))
+	// Watchtower's skills in the folder are read even when OpenCode's
+	// .claude compat is off; a missing skills folder is left out.
+	skills := filepath.Join(w.row(res.SessionID).folder, ".claude", "skills")
+	require.NoError(t, os.MkdirAll(skills, 0o755))
+
+	require.NoError(t, Finish(context.Background(), d, res.SessionID, "folder", "", false))
+	info := w.launched(res.SessionID)
+	dir := w.sessionDir(res.SessionID)
+	var cfg struct {
+		Model  string   `json:"model"`
+		Skills []string `json:"skills"`
+	}
+	data, err := os.ReadFile(filepath.Join(dir, "opencode.json"))
+	require.NoError(t, err)
+	require.NoError(t, json.Unmarshal(data, &cfg))
+	assert.Equal(t, "acme/m1", cfg.Model)
+	assert.Equal(t, []string{skills}, cfg.Skills)
+	assert.Equal(t, dir+"\n"+id, w.stubFile("env", res.SessionID))
+	assert.Equal(t, "--standalone\n-s\n"+id+"\n-p\n"+WorkOnPrompt(tid, false, true), w.stubFile("argv", res.SessionID))
+	assert.Equal(t, id, w.row(res.SessionID).claudeID)
+
+	w.reapAll()
+	require.NoError(t, os.Remove(filepath.Join(w.stub, "pty."+strconv.FormatInt(res.SessionID, 10))))
+	// The plugin's report of the first run does not count for the second.
+	silent := func() bool {
+		_, silent, err := db.SilentHookPlugin(context.Background(), w.db, res.SessionID)
+		require.NoError(t, err)
+		return silent
+	}
+	require.NoError(t, w.db.RecordHookPluginHeartbeat(res.SessionID, w.wb, id, d.now(), ""))
+	require.False(t, silent())
+	again, err := Start(context.Background(), d, handlers.StartRequest{Workbench: w.wb, Target: ptr(tid), OpenExisting: true})
+	require.NoError(t, err)
+	assert.True(t, silent())
+	assert.Equal(t, res.SessionID, again.SessionID)
+	assert.NotEqual(t, info.Launch, w.launched(res.SessionID).Launch)
+	assert.Equal(t, "--standalone\n-s\n"+id, w.stubFile("argv", res.SessionID))
+}
+
+// Files that cannot be written launch nothing: the row keeps its id and says
+// why, without the content of any file. Once the cause is gone the next open
+// launches it.
+func TestPrepareFailureLaunchesNothing(t *testing.T) {
+	w := newWorld(t)
+	d := w.preparedDeps()
+	tid := w.target("Ship it")
+	blocked := filepath.Join(filepath.Dir(w.dbPath), "sessions")
+	require.NoError(t, os.WriteFile(blocked, []byte("in the way"), 0o600))
+
+	res, err := Begin(context.Background(), d, handlers.StartRequest{Workbench: w.wb, Target: ptr(tid), Place: "folder"})
+	require.NoError(t, err)
+	id := w.row(res.SessionID).claudeID
+	err = Finish(context.Background(), d, res.SessionID, "folder", "", false)
+	require.ErrorContains(t, err, "did not launch")
+	r := w.row(res.SessionID)
+	assert.True(t, strings.HasPrefix(r.agentError, "the session's files could not be prepared: "), r.agentError)
+	assert.NotContains(t, r.agentError, "in the way")
+	assert.True(t, r.failed)
+	assert.Equal(t, id, r.claudeID)
+	_, live := findRun(w.list(), sessionhost.Scope(w.dbPath), res.SessionID)
+	assert.False(t, live)
+
+	require.NoError(t, os.Remove(blocked))
+	_, err = Start(context.Background(), d, handlers.StartRequest{Workbench: w.wb, Target: ptr(tid), OpenExisting: true})
+	require.NoError(t, err)
+	w.launched(res.SessionID)
+	assert.Contains(t, w.stubFile("argv", res.SessionID), id)
+}
+
+// The Desktop's `launch-args --row` and a start of this process can prepare
+// one row at once: both succeed and leave one complete folder, the row's id is
+// untouched, and the agent starts once.
+func TestPrepareSessionBesideAStart(t *testing.T) {
+	w := newWorld(t)
+	d := w.preparedDeps()
+	res, err := Begin(context.Background(), d, handlers.StartRequest{Workbench: w.wb, Target: ptr(w.target("Ship it")), Place: "folder"})
+	require.NoError(t, err)
+	r := w.row(res.SessionID)
+	in := harness.PrepareInput{Workspace: filepath.Dir(w.dbPath), Row: res.SessionID, SessionID: r.claudeID, HookBinary: d.CLIPath}
+	var wg sync.WaitGroup
+	errs := make([]error, 4)
+	for i := range errs {
+		wg.Go(func() { _, errs[i] = PrepareSession(context.Background(), r.kind, r.folder, in, w.wb) })
+	}
+	finish := Finish(context.Background(), d, res.SessionID, "folder", "", false)
+	wg.Wait()
+	require.NoError(t, finish)
+	require.NoError(t, errors.Join(errs...))
+	w.launched(res.SessionID)
+	dir := w.sessionDir(res.SessionID)
+	assert.Equal(t, dir+"\n"+r.claudeID, w.stubFile("env", res.SessionID))
+	entries, err := os.ReadDir(dir)
+	require.NoError(t, err)
+	var names []string
+	for _, e := range entries {
+		names = append(names, e.Name())
+	}
+	assert.Equal(t, []string{"opencode.json", "plugins"}, names, "no half-written file is left")
+	assert.FileExists(t, filepath.Join(dir, "plugins", "watchtower", "index.ts"))
+	assert.Equal(t, r.claudeID, w.row(res.SessionID).claudeID)
+}
+
+// Neither a shell nor an agent without files of its own gets any.
+func TestPrepareSession_NothingForTheOthers(t *testing.T) {
+	ws := t.TempDir()
+	for _, agent := range []string{"", "shell", "claude", "codex"} {
+		env, err := PrepareSession(t.Context(), agent, ws, harness.PrepareInput{Workspace: ws, Row: 1}, 1)
+		require.NoError(t, err, agent)
+		assert.Empty(t, env, agent)
+	}
+	entries, err := os.ReadDir(ws)
+	require.NoError(t, err)
+	assert.Empty(t, entries)
+}
+
+// The provider policy is asked before anything else: until OpenCode is a
+// known AI provider a start of it is refused, and no row or file is made.
+func TestStartRefusesAnUnknownProvider(t *testing.T) {
+	w := newWorld(t)
+	d := w.preparedDeps()
+	caps.SetRegistryView(caps.RegistryView{}) // preparedDeps' cleanup puts the registry's back
+	_, err := Begin(context.Background(), d, handlers.StartRequest{Workbench: w.wb, Target: ptr(w.target("Ship it")), Place: "folder"})
+	require.EqualError(t, err, `unknown AI provider "opencode"`)
+	assert.NoDirExists(t, filepath.Join(filepath.Dir(w.dbPath), "sessions"))
+	var n int
+	require.NoError(t, w.db.QueryRow(`SELECT count(*) FROM terminal_sessions`).Scan(&n))
+	assert.Zero(t, n)
+}
+
+// A start Watchman makes never runs an agent whose tool calls nothing checks
+// against its limits: refused before the row exists, the agent named, and no
+// other agent picked, whether it was asked for by name or is the default. The
+// same start by the owner runs.
+func TestWatchmanStartRefusesAnUnguardedAgent(t *testing.T) {
+	w := newWorld(t)
+	d := w.preparedDeps()
+	watchman := WithWatchmanStart(context.Background())
+	for _, agent := range []string{"", string(opencode.ID)} {
+		_, err := Begin(watchman, d, handlers.StartRequest{Workbench: w.wb, Target: ptr(w.target("Ship it " + agent)), Agent: agent, Place: "folder"})
+		var refusal *workbenchfolders.Refusal
+		require.ErrorAs(t, err, &refusal, agent)
+		assert.Equal(t, CodeAgentUnguarded, refusal.Code)
+		assert.Equal(t, string(opencode.ID), refusal.Agent)
+		// The check before a claim answers as the start does.
+		assert.Equal(t, err, newPort(d, nil).CheckWatchmanStart(context.Background(), agent))
+		assert.Contains(t, err.Error(), "Watchman can't start sessions of OpenCode: nothing checks OpenCode's tool calls")
+		assert.NotContains(t, err.Error(), "another agent", "setting one does not help a request that names its agent")
+	}
+	var n int
+	require.NoError(t, w.db.QueryRow(`SELECT count(*) FROM terminal_sessions`).Scan(&n))
+	assert.Zero(t, n)
+	assert.NoDirExists(t, filepath.Join(filepath.Dir(w.dbPath), "sessions"))
+
+	res, err := Begin(context.Background(), d, handlers.StartRequest{Workbench: w.wb, Target: ptr(w.target("By hand")), Place: "folder"})
+	require.NoError(t, err)
+	assert.Equal(t, string(opencode.ID), w.row(res.SessionID).kind)
+	assert.False(t, IsWatchmanStart(context.Background()))
+	assert.True(t, IsWatchmanStart(watchman))
+}
+
+// The check follows the default agent as it is set now, and leaves every
+// other refusal to the start itself.
+func TestCheckWatchmanStart(t *testing.T) {
+	def := opencode.ID
+	d := newWorld(t).preparedDeps()
+	d.DefaultAgent = func() agentkind.Kind { return agentkind.Kind(def) }
+	p := newPort(d, nil)
+	require.Error(t, p.CheckWatchmanStart(context.Background(), ""))
+	assert.NoError(t, p.CheckWatchmanStart(context.Background(), "claude"))
+	assert.NoError(t, p.CheckWatchmanStart(context.Background(), "no-such-agent"))
+	def = "claude"
+	assert.NoError(t, p.CheckWatchmanStart(context.Background(), ""))
+}

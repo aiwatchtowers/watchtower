@@ -47,6 +47,11 @@
 
 - **`<db dir>/chat_turns/<conv>.lock`**: one empty flock file per Inbox Tune conversation, beside the database file (`chatstore.TurnLocksDirName`, `TurnLockPath`/`TurnLockPathFor`, which resolves the database path with `realpath` first). It carries no content: the name is the conversation id. The folder is created 0700 by the composed `ai query --compose inbox_tuning` child (Mac panel or hub), which holds the flock for its turn ([tuning-chat.md](tuning-chat.md)); the kernel frees it when the child dies. The Mac only probes it (`ChatTurnLockProbe`, `O_RDONLY|O_CLOEXEC` without `O_CREAT`) and never creates the file or the folder; a missing file reads as free. `chat.delete` of a Tune chat removes its lock file after the commit.
 
+## Session folders (2026-12-21, #3393)
+
+- **`<workspace>/sessions/<row>/<agent>/`**: the files a session of an agent with a `harness.SessionPreparer` needs before it starts (today the OpenCode config folder). Written by both launch paths under `<workspace>/sessions/<row>/prepare.lock`. The config in it is a copy of the owner's own with our entries added, so it can hold provider keys: 0600 from its creation, folders 0700, and no error, log or terminal line carries its content.
+- **Removed** once the session row is gone: a Go delete (the phone's or the hub's close, `workbench delete`) removes it right after the delete commits (`sessionstart.RemoveSessionDirs`); the Desktop deletes rows in Swift, so the daemon sweeps the folders of deleted rows at its start and every 10 minutes (`sessionstart.SweepSessionDirs`). A folder a launch holds or a session still runs in stays for the next pass; an unreadable database or session host removes nothing.
+
 ## Not in Stage A
 
 Stage B (spec §4; needs #603 Stage 2, the key): the sealed-file primitive and FILES-02, new recordings (S1, S2) and chat attachments (S8) sealed, `hubstate.db` keyed (S11), the memory vault in the database for new installs (G1, S10), and tokens and credentials into the encrypted database. Stage C (needs #603 Stage 3): the one-time step (spec §3) for existing installs, which also deletes the pre-redaction `watchtower.log*`/`daemon.log*` copies.

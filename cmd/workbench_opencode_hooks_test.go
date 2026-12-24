@@ -1,0 +1,700 @@
+package cmd
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"watchtower/internal/agentkind"
+	"watchtower/internal/db"
+	"watchtower/internal/harness"
+	"watchtower/internal/harness/opencode"
+	"watchtower/internal/harness/opencode/opencodetest"
+	"watchtower/internal/sessionstate"
+	"watchtower/internal/watchmanact"
+	"watchtower/internal/watchmangoal"
+)
+
+// openCodeChild is a subagent's session: it speaks in the payload only.
+const openCodeChild = "ses_00000000000000000000CHILD0"
+
+// openCodeRow is an OpenCode session's row, named by the hook env, its folder
+// "/tmp/acme".
+func openCodeRow(t *testing.T) (database *db.DB, pid, row int64) {
+	t.Helper()
+	database = writeActionsConfig(t)
+	pid, err := database.CreateWorkbench("acme", t.TempDir())
+	require.NoError(t, err)
+	row = insertHookRow(t, database, pid, string(opencode.ID))
+	_, err = database.Exec(`UPDATE terminal_sessions SET agent_session_id = ? WHERE id = ?`, openCodeSession, row)
+	require.NoError(t, err)
+	t.Setenv(terminalSessionEnv, strconv.FormatInt(row, 10))
+	return database, pid, row
+}
+
+// envelope is the plugin's hook input (plugin/watchtower/index.ts): state ""
+// is left out, as the plugin does.
+func envelope(t *testing.T, event, state, payload string, extra ...string) string {
+	t.Helper()
+	m := map[string]any{"event": event, "session_id": openCodeSession, "cwd": "/tmp/acme", "tool_guard": true}
+	if state != "" {
+		m["state"] = state
+	}
+	if payload != "" {
+		m["payload"] = json.RawMessage(payload)
+	}
+	for i := 0; i+1 < len(extra); i += 2 {
+		m[extra[i]] = extra[i+1]
+	}
+	raw, err := json.Marshal(m)
+	require.NoError(t, err)
+	return string(raw)
+}
+
+func runOpenCodeHook(t *testing.T, hook, input string) (stdout, stderr string, err error) {
+	t.Helper()
+	rootCmd.SetIn(strings.NewReader(input))
+	defer rootCmd.SetIn(nil)
+	return runWorkbench(t, "hook", "--agent", string(opencode.ID), hook)
+}
+
+func openCodeState(t *testing.T, event, state, payload string) {
+	t.Helper()
+	out, errOut, err := runOpenCodeHook(t, "session-state", envelope(t, event, state, payload))
+	require.NoError(t, err)
+	assert.Empty(t, out)
+	assert.Empty(t, errOut)
+}
+
+func shellCall(command string) string {
+	raw, _ := json.Marshal(map[string]any{"tool": "shell", "sessionID": openCodeSession, "id": "call_1", "input": map[string]string{"command": command}})
+	return string(raw)
+}
+
+func shellAsk(commands ...string) string {
+	raw, _ := json.Marshal(map[string]any{"sessionID": openCodeSession, "agent": "build", "action": "shell", "resources": commands})
+	return string(raw)
+}
+
+const (
+	ownEvent   = `{"sessionID":"` + openCodeSession + `"}`
+	childEvent = `{"sessionID":"` + openCodeChild + `"}`
+)
+
+// Every state the plugin sends reaches the row through the real command; the
+// approval clears on `working`, whoever's prompt it was.
+func TestOpenCodeSessionStateHook(t *testing.T) {
+	database, _, row := openCodeRow(t)
+	stepClock(t)
+	for _, s := range []struct{ event, state, payload, want string }{
+		{"session.execution.started", "working", ownEvent, "working"},
+		{"permission.asked", "approval", ownEvent, "approval"},
+		{"permission.replied", "working", ownEvent, "working"},
+		{"permission.asked", "approval", childEvent, "approval"},
+		{"permission.replied", "working", childEvent, "working"},
+		{"session.execution.interrupted", "idle", ownEvent, "waiting"},
+		{"an.event.of.tomorrow", "", ownEvent, "waiting"},
+		{"session.execution.started", "a state of tomorrow", ownEvent, "waiting"},
+	} {
+		openCodeState(t, s.event, s.state, s.payload)
+		assert.Equal(t, s.want, storedAgentState(t, database, row), s.event)
+	}
+	s, err := database.GetTerminalSession(row)
+	require.NoError(t, err)
+	assert.Equal(t, openCodeSession, s.AgentSessionID.String, "a hook never changes the row's session id")
+}
+
+// The parent's turn ended with a child still running: the plugin sends
+// "working" and no Stop, and the row stays working until the real end.
+func TestOpenCodeIdleWithRunningChildStaysWorking(t *testing.T) {
+	database, _, row := openCodeRow(t)
+	stepClock(t)
+	openCodeState(t, "session.execution.started", "working", ownEvent)
+	openCodeState(t, "session.execution.succeeded", "working", ownEvent)
+	assert.Equal(t, "working", storedAgentState(t, database, row))
+	openCodeState(t, "session.execution.succeeded", "working", childEvent)
+	assert.Equal(t, "working", storedAgentState(t, database, row))
+	_, errOut, err := runOpenCodeHook(t, "ask-guard-stop", envelope(t, "session.execution.succeeded", "", ownEvent))
+	require.NoError(t, err, errOut)
+	assert.Equal(t, "waiting", storedAgentState(t, database, row))
+}
+
+// A hook that took the clock first and wrote last loses to the newer one.
+func TestOpenCodeLateStateHookLoses(t *testing.T) {
+	database, _, row := openCodeRow(t)
+	_, at := hookClock(t)
+	at(5)
+	openCodeState(t, "permission.asked", "approval", ownEvent)
+	at(1)
+	openCodeState(t, "session.execution.started", "working", ownEvent)
+	assert.Equal(t, "approval", storedAgentState(t, database, row))
+}
+
+// The plugin ends the turn itself when the stop hook did not: the exit code
+// says so, 1 and never 2 (a refusal). A recorded end and a block are 0.
+func TestOpenCodeStopHookExitCode(t *testing.T) {
+	stop := func(t *testing.T, extra ...string) string {
+		return envelope(t, "session.execution.succeeded", "", ownEvent, extra...)
+	}
+	refused := func(t *testing.T, input string) string {
+		t.Helper()
+		out, errOut, err := runOpenCodeHook(t, "ask-guard-stop", input)
+		var ec *exitCodeError
+		require.ErrorAs(t, err, &ec, errOut)
+		assert.Equal(t, 1, ec.code)
+		assert.Empty(t, out)
+		return errOut
+	}
+	t.Run("recorded", func(t *testing.T) {
+		database, _, row := openCodeRow(t)
+		out, errOut, err := runOpenCodeHook(t, "ask-guard-stop", stop(t))
+		require.NoError(t, err, errOut)
+		assert.Empty(t, out)
+		assert.Equal(t, "waiting", storedAgentState(t, database, row))
+	})
+	t.Run("held back by a newer state", func(t *testing.T) {
+		database, _, row := openCodeRow(t)
+		_, at := hookClock(t)
+		at(5)
+		openCodeState(t, "session.execution.started", "working", ownEvent)
+		at(1)
+		_, errOut, err := runOpenCodeHook(t, "ask-guard-stop", stop(t))
+		require.NoError(t, err, errOut)
+		assert.Equal(t, "working", storedAgentState(t, database, row))
+	})
+	t.Run("blocked", func(t *testing.T) {
+		database, _, row := openCodeRow(t)
+		useAskGuardGen(t, &stubAskGuardGen{reply: e1Verdict})
+		out, errOut, err := runOpenCodeHook(t, "ask-guard-stop", stop(t, "last_assistant_message", e1Message))
+		require.NoError(t, err, errOut)
+		assert.Contains(t, out, `"decision":"block"`)
+		assert.Empty(t, storedAgentState(t, database, row), "the turn goes on")
+	})
+	t.Run("another session's", func(t *testing.T) {
+		database, _, row := openCodeRow(t)
+		errOut := refused(t, stop(t, "session_id", openCodeChild))
+		assert.Contains(t, errOut, "opencode Stop state ignored")
+		assert.Empty(t, storedAgentState(t, database, row))
+	})
+	t.Run("unreadable input", func(t *testing.T) {
+		openCodeRow(t)
+		refused(t, "[]")
+	})
+	t.Run("no input", func(t *testing.T) {
+		openCodeRow(t)
+		refused(t, "")
+	})
+	t.Run("no database", func(t *testing.T) {
+		openCodeRow(t)
+		brokenConfig(t)
+		refused(t, stop(t))
+	})
+	t.Run("the write fails", func(t *testing.T) {
+		database, _, _ := openCodeRow(t)
+		_, err := database.Exec(`CREATE TRIGGER refuse BEFORE UPDATE ON terminal_sessions BEGIN SELECT RAISE(ABORT, 'refused'); END`)
+		require.NoError(t, err)
+		assert.Contains(t, refused(t, stop(t)), "session state not recorded")
+	})
+}
+
+// A block that did not reach the agent ends nothing.
+func TestOpenCodeStopHookUnprintedBlockIsNoEnd(t *testing.T) {
+	openCodeRow(t)
+	useAskGuardGen(t, &stubAskGuardGen{reply: e1Verdict})
+	in := envelope(t, "session.execution.succeeded", "", ownEvent, "last_assistant_message", e1Message)
+	r, w := io.Pipe()
+	require.NoError(t, r.Close())
+	assert.False(t, runCodexStopHook(context.Background(), hookModule(t, "opencode"), strings.NewReader(in), w, io.Discard, true))
+}
+
+// The same failures leave Codex's stop hook at exit 0, as before.
+func TestCodexStopHookStillExitsZero(t *testing.T) {
+	codexRowFixture(t, codexTUISession)
+	for _, in := range []string{"[]", "", codexPayload(t, "stop", map[string]any{"session_id": "another"})} {
+		rootCmd.SetIn(strings.NewReader(in))
+		_, _, err := runWorkbench(t, "hook", "--agent", "codex", "ask-guard-stop")
+		rootCmd.SetIn(nil)
+		require.NoError(t, err)
+	}
+	_, errOut, err := runWorkbench(t, "hook", "--agent", "codex", "permission-evaluate")
+	require.NoError(t, err)
+	assert.Contains(t, errOut, "codex asks no permission question of a hook")
+}
+
+// armOpenCode arms the row as if Watchman could take OpenCode already.
+func armOpenCode(t *testing.T, database *db.DB, row int64) {
+	t.Helper()
+	opencodetest.Guarded(t)
+	require.NoError(t, database.UpsertWatchmanArming(db.WatchmanArming{Scope: "session", RefID: row, ArmedAt: time.Now(), ArmedBy: "cli"}))
+}
+
+// The guard refuses an armed session's dangerous command and every tool it
+// cannot read, named; the same calls of a session not armed pass.
+func TestOpenCodeWatchmanGuardHook(t *testing.T) {
+	database, _, row := openCodeRow(t)
+	guard := func(payload string) string {
+		t.Helper()
+		out, _, err := runOpenCodeHook(t, "watchman-guard", envelope(t, "tool.execute.before", "", payload))
+		require.NoError(t, err)
+		return guardDenial(t, out)
+	}
+	other := `{"tool":"a_tool","sessionID":"` + openCodeSession + `","id":"c","input":{}}`
+	assert.Empty(t, guard(shellCall("git push origin main")))
+	assert.Empty(t, guard(other))
+	armOpenCode(t, database, row)
+	assert.Equal(t, "Parked for the owner: main_ref — continue with other work", guard(shellCall("git push origin main")))
+	assert.Empty(t, guard(shellCall("go test ./internal/db")))
+	assert.Equal(t, "Parked for the owner: unreadable — continue with other work", guard(other))
+	items := guardItems(t)
+	require.Len(t, items, 2)
+	assert.True(t, strings.HasPrefix(items[1].Question, "unreadable — a_tool"), items[1].Question)
+}
+
+// unknownKindHarness speaks as another module under an id the registry does not know: the
+// guard cannot read its calls either.
+type unknownKindHarness struct{ harness.Harness }
+
+func (unknownKindHarness) ID() harness.ID { return "newer" }
+
+// Without the database an armed target, or a sidecar that cannot be read,
+// arms every session but one of a kind Watchman takes none of; a session the
+// sidecar names is armed whatever the kind of the agent calling.
+func TestWatchmanGuard_SidecarArmsNoUnguardedKind(t *testing.T) {
+	_, _, row := openCodeRow(t)
+	module := func(id harness.ID) harness.Harness {
+		h, err := harness.Lookup(id)
+		require.NoError(t, err)
+		return h
+	}
+	push := guardInput(t, "Bash", map[string]string{"command": "git push origin main"}, "/tmp/acme")
+	openCodeOther := envelope(t, "tool.execute.before", "", `{"tool":"a_tool","sessionID":"`+openCodeSession+`","id":"c","input":{}}`)
+	const mainRef = "Parked for the owner: main_ref — continue with other work"
+	const unreadable = "Parked for the owner: unreadable — continue with other work"
+	listed := watchmanact.Sidecar{Sessions: []int64{row}}
+	target := watchmanact.Sidecar{TargetsArmed: true}
+	cases := []struct {
+		name  string
+		h     harness.Harness
+		input string
+		// want by the sidecar: a target armed, unreadable, the session listed.
+		target, broken, listed string
+	}{
+		{"opencode", module(opencode.ID), openCodeOther, "", "", unreadable},
+		{"claude", module(harness.ID(agentkind.Claude)), push, mainRef, unreadable, mainRef},
+		{"codex", module(harness.ID(agentkind.Codex)), push, mainRef, unreadable, mainRef},
+		{"unknown kind", unknownKindHarness{module(harness.ID(agentkind.Claude))}, push, unreadable, unreadable, unreadable},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			run := func(sc watchmanact.Sidecar, scErr error) string {
+				t.Helper()
+				deps := defaultWatchmanGuardDeps()
+				deps.open = func() (watchmanGuardStore, error) { return nil, errors.New("unable to open database file") }
+				deps.sidecar = func() (watchmanact.Sidecar, error) { return sc, scErr }
+				deps.branch = func(context.Context, string) string { return "feature/x" }
+				var out, errOut bytes.Buffer
+				runWatchmanGuard(strings.NewReader(tc.input), &out, &errOut, tc.h, deps)
+				assert.Contains(t, errOut.String(), "the arm sidecar decides")
+				return guardDenial(t, out.String())
+			}
+			assert.Equal(t, tc.target, run(target, nil))
+			assert.Equal(t, tc.broken, run(watchmanact.Sidecar{}, errors.New("not a readable file")))
+			assert.Equal(t, tc.listed, run(listed, nil))
+		})
+	}
+}
+
+// The question tool's name is not in the captures, so the ask guard of a tool
+// call acts on nothing; it runs and lets the call through.
+func TestOpenCodeAskGuardPreToolUseHook(t *testing.T) {
+	openCodeRow(t)
+	out, _, err := runOpenCodeHook(t, "ask-guard-pre-tool-use", envelope(t, "tool.execute.before", "", shellCall("ls")))
+	require.NoError(t, err)
+	assert.Empty(t, out)
+}
+
+// permissionBehavior is the decision the hook printed, "" for no opinion.
+func permissionBehavior(t *testing.T, out string) (behavior, message string) {
+	t.Helper()
+	if out == "" {
+		return "", ""
+	}
+	var o permissionOpinion
+	require.NoError(t, json.Unmarshal([]byte(out), &o), out)
+	require.Equal(t, "PermissionRequest", o.Output.Event)
+	return o.Output.Decision.Behavior, o.Output.Decision.Message
+}
+
+func evaluateOpenCode(t *testing.T, payload string, extra ...string) (behavior, message string) {
+	t.Helper()
+	out, _, err := runOpenCodeHook(t, "permission-evaluate", envelope(t, "permission.evaluate", "", payload, extra...))
+	require.NoError(t, err)
+	return permissionBehavior(t, out)
+}
+
+func TestOpenCodePermissionEvaluateArmed(t *testing.T) {
+	database, _, row := openCodeRow(t)
+	armOpenCode(t, database, row)
+	_, _, err := database.AddWatchmanExtraLimit("command", "terraform apply", "cli")
+	require.NoError(t, err)
+
+	b, msg := evaluateOpenCode(t, shellAsk("go test ./internal/db"))
+	assert.Equal(t, "allow", b)
+	assert.Empty(t, msg)
+	assert.Empty(t, guardItems(t))
+	for command, limit := range map[string]string{
+		"git push origin main": "main_ref", "gh release create v1": "release", "terraform apply": "owner",
+		`echo "open`: "unreadable", "rm -rf /etc/acme": "delete_outside",
+	} {
+		b, msg := evaluateOpenCode(t, shellAsk(command))
+		assert.Equal(t, "deny", b, command)
+		assert.Equal(t, "Parked for the owner: "+limit+" — continue with other work", msg, command)
+	}
+	assert.Len(t, guardItems(t), 5, "each denial is journalled")
+
+	// No opinion: the owner answers.
+	for name, payload := range map[string]string{
+		"another action":     `{"sessionID":"` + openCodeSession + `","action":"edit","resources":["a.go"]}`,
+		"an unknown action":  `{"action":"tomorrow","resources":["ls"]}`,
+		"two commands":       shellAsk("ls", "pwd"),
+		"no command":         shellAsk(),
+		"resources of text":  `{"action":"shell","resources":"ls"}`,
+		"a payload of text":  `"ls"`,
+		"depends on the cwd": shellAsk("rm -rf build"),
+		"denied from this folder, not from one below": shellAsk("rm -rf ../build"),
+		"the same, further up":                        shellAsk("rm -rf a/../../../../build"),
+		"depends on the branch of the folder":         shellAsk("git reset --hard HEAD~1"),
+	} {
+		b, _ := evaluateOpenCode(t, payload)
+		assert.Empty(t, b, name)
+	}
+	b, _ = evaluateOpenCode(t, shellAsk("ls"), "session_id", openCodeChild)
+	assert.Empty(t, b, "another session's envelope")
+	out, _, err := runOpenCodeHook(t, "permission-evaluate", "[]")
+	require.NoError(t, err)
+	assert.Empty(t, out, "input that does not decode")
+	assert.Len(t, guardItems(t), 5)
+}
+
+func TestOpenCodePermissionEvaluateUnarmed(t *testing.T) {
+	database, _, row := openCodeRow(t)
+	eval := func(t *testing.T, change func(*watchmanGuardDeps, *countingGuardStore)) string {
+		t.Helper()
+		deps := defaultWatchmanGuardDeps()
+		open := deps.open
+		deps.branch = func(context.Context, string) string { return "feature/x" }
+		deps.open = func() (watchmanGuardStore, error) {
+			s, err := open()
+			if err != nil {
+				return nil, err
+			}
+			store := &countingGuardStore{DB: s.(*db.DB)}
+			if change != nil {
+				change(nil, store)
+			}
+			return store, nil
+		}
+		if change != nil {
+			change(&deps, nil)
+		}
+		var out, errOut bytes.Buffer
+		runPermissionEvaluate(hookModule(t, "opencode"), strings.NewReader(envelope(t, "permission.evaluate", "", shellAsk("ls"))), &out, &errOut, deps)
+		b, _ := permissionBehavior(t, out.String())
+		return b
+	}
+	for _, command := range []string{"ls", "git push origin main"} {
+		b, _ := evaluateOpenCode(t, shellAsk(command))
+		assert.Empty(t, b, command)
+	}
+	assert.Empty(t, eval(t, nil))
+	armOpenCode(t, database, row)
+	require.Equal(t, "allow", eval(t, nil), "the same question of an armed session")
+
+	assert.Empty(t, eval(t, func(d *watchmanGuardDeps, _ *countingGuardStore) {
+		if d != nil {
+			d.open = func() (watchmanGuardStore, error) { return nil, errors.New("database is locked") }
+		}
+	}), "an unreadable arming")
+	assert.Empty(t, eval(t, func(_ *watchmanGuardDeps, s *countingGuardStore) {
+		if s != nil {
+			s.extraErr = errors.New("database is locked")
+		}
+	}), "unreadable owner limits")
+	assert.Empty(t, eval(t, func(d *watchmanGuardDeps, _ *countingGuardStore) {
+		if d != nil {
+			d.branch = func(context.Context, string) string { panic("boom") }
+		}
+	}), "a panic")
+	_, err := database.DeleteWatchmanArming("session", row)
+	require.NoError(t, err)
+	assert.Empty(t, eval(t, nil), "disarmed")
+}
+
+func silentPlugin(t *testing.T, d db.Querier, row int64) bool {
+	t.Helper()
+	kind, silent, err := db.SilentHookPlugin(context.Background(), d, row)
+	require.NoError(t, err)
+	if silent {
+		assert.Equal(t, agentkind.Kind(opencode.ID), kind)
+	}
+	return silent
+}
+
+// The heartbeat: a launch clears it, the plugin's hello of that run sets it
+// and changes no state, a late hook of the run before does not bring it back.
+func TestOpenCodeHeartbeat(t *testing.T) {
+	database, _, row := openCodeRow(t)
+	base, at := hookClock(t)
+	assert.True(t, silentPlugin(t, database, row), "never reported")
+	at(0)
+	openCodeState(t, "hello", "", "")
+	assert.False(t, silentPlugin(t, database, row))
+	assert.Empty(t, storedAgentState(t, database, row), "hello changes no state")
+
+	require.NoError(t, database.StartHookPluginRun(row, base.Add(10*time.Second)))
+	assert.True(t, silentPlugin(t, database, row), "relaunched")
+	at(5)
+	openCodeState(t, "hello", "", "")
+	openCodeState(t, "session.execution.started", "working", ownEvent)
+	assert.True(t, silentPlugin(t, database, row), "a late hook of the run before")
+	at(11)
+	_, _, err := runOpenCodeHook(t, "session-state", envelope(t, "hello", "", "", "session_id", openCodeChild))
+	require.NoError(t, err)
+	assert.True(t, silentPlugin(t, database, row), "another session's hello")
+	openCodeState(t, "session.execution.started", "working", ownEvent)
+	assert.False(t, silentPlugin(t, database, row), "a state hook that overtook the hello is a report too")
+}
+
+// Relaunched with a plugin that did not load, the session shows no state: the
+// "working" of the run before is not taken for this run's, however late it is.
+func TestOpenCodeRelaunchDoesNotTrustTheOldState(t *testing.T) {
+	database, _, row := openCodeRow(t)
+	base, at := hookClock(t)
+	at(0)
+	openCodeState(t, "session.execution.started", "working", ownEvent)
+	start := base.Add(10 * time.Second)
+	require.NoError(t, database.StartHookPluginRun(row, start))
+	r, err := sessionstate.Load(context.Background(), database, row)
+	require.NoError(t, err)
+	r.RunStartedAt = db.AgentStateStamp(start)
+	for _, after := range []time.Duration{0, time.Minute, 24 * time.Hour} {
+		assert.Equal(t, sessionstate.StateRunning, sessionstate.Resolve(r, start.Add(after)), after)
+	}
+	assert.False(t, sessionstate.HooksReported(r))
+}
+
+// Only a hook of a plugin whose pre-tool guard is registered is a heartbeat;
+// the state is recorded either way, the stop hook's end included.
+func TestOpenCodeHeartbeatNeedsTheToolGuard(t *testing.T) {
+	bare := func(event, state, guard string) string {
+		s := `{"event":"` + event + `","session_id":"` + openCodeSession + `","cwd":"/tmp/acme","payload":` + ownEvent
+		if state != "" {
+			s += `,"state":"` + state + `"`
+		}
+		if guard != "" {
+			s += `,"tool_guard":` + guard
+		}
+		return s + "}"
+	}
+	for _, guard := range []string{"", "false", "null", "1", `"true"`} {
+		t.Run("tool_guard "+guard, func(t *testing.T) {
+			database, _, row := openCodeRow(t)
+			stepClock(t)
+			for _, s := range [][4]string{
+				{"session-state", "hello", "", ""}, {"session-state", "session.execution.started", "working", "working"},
+				{"session-state", "session.execution.interrupted", "idle", "waiting"}, {"session-state", "session.execution.started", "working", "working"},
+				{"ask-guard-stop", "session.execution.succeeded", "", "waiting"},
+			} {
+				_, errOut, err := runOpenCodeHook(t, s[0], bare(s[1], s[2], guard))
+				require.NoError(t, err, errOut)
+				assert.Equal(t, s[3], storedAgentState(t, database, row), s[1])
+				assert.True(t, silentPlugin(t, database, row), s[1])
+			}
+			_, _, err := runOpenCodeHook(t, "session-state", bare("hello", "", "true"))
+			require.NoError(t, err)
+			assert.False(t, silentPlugin(t, database, row))
+		})
+	}
+}
+
+// A run that has its heartbeat opens nothing more for it; the next run does.
+func TestOpenCodeHeartbeatIsWrittenOnce(t *testing.T) {
+	database, _, row := openCodeRow(t)
+	base, at := hookClock(t)
+	open, opens := openHeartbeatDB, 0
+	t.Cleanup(func() { openHeartbeatDB = open })
+	openHeartbeatDB = func() (*db.DB, error) { opens++; return open() }
+	at(0)
+	openCodeState(t, "hello", "", "")
+	require.Equal(t, 1, opens)
+	at(1)
+	openCodeState(t, "session.execution.started", "working", ownEvent)
+	at(2)
+	openCodeState(t, "hello", "", "")
+	assert.Equal(t, 1, opens)
+	require.NoError(t, database.StartHookPluginRun(row, base.Add(10*time.Second)))
+	at(11)
+	openCodeState(t, "hello", "", "")
+	assert.Equal(t, 2, opens)
+	assert.False(t, silentPlugin(t, database, row))
+}
+
+// The first state of a new run is a change with its own time, though the run
+// before ended in the same state; a late hook of that run, a state or its
+// Stop, lands neither before nor after it.
+func TestOpenCodeRelaunchStoresTheFirstState(t *testing.T) {
+	database, _, row := openCodeRow(t)
+	base, at := hookClock(t)
+	stored := func() (state string, stamp time.Time) {
+		t.Helper()
+		s, err := database.GetTerminalSession(row)
+		require.NoError(t, err)
+		return s.AgentState.String, s.AgentStateAt
+	}
+	late := func() {
+		t.Helper()
+		at(5)
+		openCodeState(t, "session.execution.started", "working", ownEvent)
+		_, errOut, err := runOpenCodeHook(t, "ask-guard-stop", envelope(t, "session.execution.succeeded", "", ownEvent))
+		require.NoError(t, err, errOut)
+	}
+	at(0)
+	openCodeState(t, "session.execution.started", "working", ownEvent)
+	require.NoError(t, database.StartHookPluginRun(row, base.Add(10*time.Second)))
+	late()
+	state, stamp := stored()
+	assert.Empty(t, state)
+	assert.Zero(t, stamp)
+
+	at(11)
+	openCodeState(t, "session.execution.started", "working", ownEvent)
+	late()
+	state, stamp = stored()
+	assert.Equal(t, "working", state)
+	assert.Equal(t, db.AgentStateStamp(base.Add(11*time.Second)), db.AgentStateStamp(stamp))
+}
+
+// The host's own write, a start that never ran, orders with the hooks by time
+// as they do among themselves: an older hook loses to it, a newer one wins.
+func TestOpenCodeLaunchErrorAndHooksOrderByTime(t *testing.T) {
+	database, _, row := openCodeRow(t)
+	base, at := hookClock(t)
+	at(0)
+	openCodeState(t, "session.execution.started", "working", ownEvent)
+	require.NoError(t, database.SetTerminalSessionLaunchError(context.Background(), row, "no binary", base.Add(10*time.Second)))
+	at(5)
+	openCodeState(t, "permission.asked", "approval", ownEvent)
+	assert.Equal(t, "waiting", storedAgentState(t, database, row))
+	at(11)
+	openCodeState(t, "session.execution.started", "working", ownEvent)
+	assert.Equal(t, "working", storedAgentState(t, database, row))
+	var reason string
+	require.NoError(t, database.QueryRow(`SELECT agent_error FROM terminal_sessions WHERE id = ?`, row).Scan(&reason))
+	assert.Empty(t, reason, "the newer hook clears the failure")
+}
+
+// No path arms an OpenCode session yet, whether or not its plugin reported,
+// and the reason given is the one a restart does not cure.
+func TestWatchmanDoesNotTakeOpenCodeYet(t *testing.T) {
+	wb, _ := watchmanFixture(t)
+	target := goalTarget(t, wb)
+	row, _ := armSession(t, wb, string(opencode.ID), target, false)
+	var path string
+	d := openAgentsTestMain(t, &path)
+	_, err := d.Exec(`UPDATE terminal_sessions SET agent_session_id = ? WHERE id = ?`, openCodeSession, row)
+	require.NoError(t, err)
+	id := strconv.FormatInt(row, 10)
+	for _, reported := range []bool{false, true} {
+		if reported {
+			t.Setenv(terminalSessionEnv, id)
+			openCodeState(t, "hello", "", "")
+			t.Setenv(terminalSessionEnv, "")
+			require.False(t, silentPlugin(t, d, row))
+		}
+		for _, args := range [][]string{{"arm", "--session", id}, {"arm", "--session", id, "--check"}} {
+			_, _, err := armCLI(t, args...)
+			require.ErrorIs(t, err, watchmangoal.ErrUnguarded, args)
+			require.NotErrorIs(t, err, watchmangoal.ErrSilentAgent, args)
+		}
+		_, _, err := armCLI(t, "arm", "--all-running")
+		require.Error(t, err)
+		require.NotErrorIs(t, err, watchmangoal.ErrSilentAgent)
+		assert.Empty(t, armingRows(t))
+	}
+	// Its target is armed for the sessions Watchman can take; this one is not
+	// among them.
+	_, out, err := armCLI(t, "arm", "--target", strconv.FormatInt(target, 10))
+	require.NoError(t, err, out)
+	_, armed, err := d.WatchmanArmedSession(row)
+	require.NoError(t, err)
+	assert.False(t, armed)
+}
+
+// A session whose plugin has not reported since the launch is not armed, by
+// any of the ways; once it reported, it is.
+func TestWatchmanRefusesToArmOpenCodeWithoutPlugin(t *testing.T) {
+	opencodetest.Guarded(t)
+	wb, _ := watchmanFixture(t)
+	target := goalTarget(t, wb)
+	row, _ := armSession(t, wb, string(opencode.ID), target, false)
+	var path string
+	d := openAgentsTestMain(t, &path)
+	_, err := d.Exec(`UPDATE terminal_sessions SET agent_session_id = ? WHERE id = ?`, openCodeSession, row)
+	require.NoError(t, err)
+	id := strconv.FormatInt(row, 10)
+	ways := map[string][]string{
+		"session":           {"arm", "--session", id},
+		"session, checked":  {"arm", "--session", id, "--check"},
+		"every running one": {"arm", "--all-running"},
+		"its target":        {"arm", "--target", strconv.FormatInt(target, 10)},
+	}
+	for name, args := range ways {
+		_, _, err := armCLI(t, args...)
+		require.ErrorIs(t, err, watchmangoal.ErrSilentAgent, name)
+		assert.Contains(t, err.Error(), "OpenCode can't enforce Watchman's limits", name)
+		assert.Contains(t, err.Error(), "Restart the session", name)
+	}
+	assert.Empty(t, armingRows(t))
+
+	// Beside a session that can be armed, it is left out.
+	claude, _ := armSession(t, wb, "claude", target, false)
+	r, out, err := armCLI(t, "arm", "--all-running", "--json")
+	require.NoError(t, err, out)
+	require.Len(t, r.Armed, 1)
+	assert.Equal(t, claude, r.Armed[0].ID)
+
+	t.Setenv(terminalSessionEnv, id)
+	openCodeState(t, "hello", "", "")
+	t.Setenv(terminalSessionEnv, "")
+	_, out, err = armCLI(t, "arm", "--session", id)
+	require.NoError(t, err, out)
+	assert.Len(t, armingRows(t), 2)
+}
+
+// The check runs again in the transaction that arms: a session restarted in
+// between is refused by name, and dropped from --all-running.
+func TestWatchmanStillArmableRefusesASilentPlugin(t *testing.T) {
+	opencodetest.Guarded(t)
+	t.Cleanup(resetWatchmanArmFlags)
+	database, pid, row := openCodeRow(t)
+	rows := []db.WatchmanArming{{Scope: "session", RefID: row}}
+	tx, err := database.Begin()
+	require.NoError(t, err)
+	defer func() { _ = tx.Rollback() }()
+	_, _, err = watchmanStillArmable(tx, rows, []int64{pid})
+	require.ErrorIs(t, err, watchmangoal.ErrSilentAgent)
+	watchmanArmFlagAllRunning = true
+	gone, kept, err := watchmanStillArmable(tx, rows, []int64{pid})
+	require.NoError(t, err)
+	assert.Empty(t, kept)
+	assert.Equal(t, []int64{row}, gone)
+}

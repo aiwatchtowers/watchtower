@@ -76,6 +76,7 @@ var lookupByID = map[string]allowedRead{
 	"internal/db/terminal_sessions.go:DB.TerminalTranscriptPath":               {1, "one row by id"},
 	"internal/db/terminal_sessions.go:DB.PlacedSessions":                       {1, "a workbench delete cleans every placed row's worktree, deleting rows included"},
 	"internal/db/terminal_sessions.go:DB.HeldWorktreeBranches":                 {1, "a deleting row still reserves its worktree branch name"},
+	"internal/db/terminal_sessions.go:DB.WorkbenchSessionIDs":                  {1, "a workbench delete removes every row's session folder, deleting rows included (the cascade takes them all)"},
 	"internal/db/terminal_sessions.go:DB.TerminalAgentCwd":                     {1, "one row by id (hooks)"},
 	"internal/db/terminal_sessions.go:DB.TakeChatQuestion":                     {1, "one row by id in the escalation's write"},
 	"internal/db/terminal_sessions.go:DB.TerminalDeleteRequestedAt":            {1, "one row by id: when its terminal had ended, for its own cleanup (auto cleanup §2a)"},
@@ -87,6 +88,9 @@ var lookupByID = map[string]allowedRead{
 	"internal/db/workbench_agent_analytics.go:DB.CodexTerminalSessionIDs":      {1, "agent analytics: a transcript uuid to its row (spec §4)"},
 	"internal/db/workbench_agent_analytics.go:DB.WorkbenchCodexSessions":       {1, "agent analytics ingest: a deleting row's spend is still real (spec §4)"},
 	"internal/db/watchman_autofinish.go:watchmanMergeFolderTx":                 {1, "a new merge item's own session's folder by id, stored on the item at queue time: a deleting session's approved branch still lives in its folder"},
+	// sessionstart: a session folder's own row by id; a deleting row still
+	// owns its folder, which goes only once the row is gone.
+	"internal/sessionstart/sweep.go:sessionDirs": {1, "one folder's row by id: a deleting row keeps its folder until the cascade"},
 	// session report: by id, and summaries the Desktop shows on a Not fully
 	// cleaned row; the phone joins them only to the sessions its filtered
 	// terminal_session slice publishes.

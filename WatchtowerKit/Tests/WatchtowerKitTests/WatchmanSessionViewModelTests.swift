@@ -26,6 +26,30 @@ final class WatchmanSessionViewModelTests: XCTestCase {
         XCTAssertTrue(phone.model.canHandOver)
     }
 
+    /// The Mac's rule (`TerminalSession.Kind.canBeHandedToWatchman`): only an agent the registry says Watchman takes.
+    func testOnlyAnAgentWatchmanTakesIsOffered() throws {
+        let phone = Phone()
+        phone.model.receive(record: Phone.record(revision: 3))
+        for (agent, offered) in [("claude_code", true), ("codex_cli", true), ("opencode", false), ("newer", false), ("", false)] {
+            phone.model.receive(agent: .init(rawValue: agent))
+            XCTAssertEqual(phone.model.canHandOver, offered, agent)
+            phone.model.openHandOver(targetText: "Export")
+            XCTAssertEqual(phone.model.form != nil, offered, agent)
+            phone.model.closeForm()
+        }
+        phone.model.receive(agent: nil)
+        XCTAssertFalse(phone.model.canHandOver, "its record is not here yet")
+    }
+
+    /// An agent it cannot take now may be held already (an older tower): that stays in sight, with Take back.
+    func testAHeldSessionShowsWhateverItsAgent() {
+        let phone = Phone()
+        phone.model.receive(agent: .init(rawValue: "newer"))
+        phone.model.receive(record: Phone.record(armed: true, revision: 3))
+        XCTAssertEqual(phone.model.screen, .watchman)
+        XCTAssertTrue(phone.model.canTakeBack)
+    }
+
     /// A tower from before the slice: today's screen, and nothing of Watchman on it.
     func testOlderMacKeepsWorkchatWithoutEntry() {
         let phone = Phone()
@@ -1223,6 +1247,22 @@ final class WatchmanSessionViewModelTests: XCTestCase {
         XCTAssertNil(phone.model.reachedGoal)
         phone.model.receive(record: Phone.record(revision: 4))
         XCTAssertNil(phone.model.reachedGoal)
+    }
+
+    /// "New goal…" opens the hand-over: without one to open there is no button.
+    func testTheReachedCardOffersANewGoalOnlyWithAHandOver() async {
+        let phone = Phone()
+        phone.model.receive(record: Phone.record(revision: 3, reachedAt: Date(timeIntervalSince1970: 1_764_999_000)))
+        XCTAssertEqual(phone.model.reachedActions, [.finish, .newGoal])
+        for agent in ["opencode", "newer"] {
+            phone.model.receive(agent: .init(rawValue: agent))
+            XCTAssertNotNil(phone.model.reachedGoal)
+            XCTAssertEqual(phone.model.reachedActions, [.finish], agent)
+        }
+        phone.model.receive(agent: nil)
+        XCTAssertEqual(phone.model.reachedActions, [.finish], "its terminal_session record is not here yet")
+        phone.model.receive(agent: .codexCLI)
+        XCTAssertEqual(phone.model.reachedActions, [.finish, .newGoal])
     }
 
     /// A row of another session is none of this one's business.

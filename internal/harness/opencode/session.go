@@ -5,6 +5,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"watchtower/internal/agentkind"
@@ -15,16 +16,18 @@ import (
 	"watchtower/internal/terminal"
 )
 
-// adapter is OpenCode as a workbench session agent. The launch, the hooks,
-// the transcript and the pull signals are not here yet: each answers that
-// there is none.
+// adapter is OpenCode as a workbench session agent. Its hooks
+// are the session plugin's (normalize.go). The transcript and the pull
+// signals are not here yet: each answers that there is none.
 type adapter struct{}
 
 func (adapter) Kind() sessionagent.Kind { return agentkind.Kind(ID) }
 
-func (adapter) HookSpecs() []sessionagent.HookSpec { return nil }
+func (adapter) HookSpecs() []sessionagent.HookSpec {
+	return append([]sessionagent.HookSpec(nil), hookSpecs...)
+}
 
-func (adapter) Normalize(raw []byte) (sessionagent.Event, error) { return harness.DecodeEvent(raw) }
+func (adapter) Normalize(raw []byte) (sessionagent.Event, error) { return normalize(raw) }
 
 // Home is OpenCode's data folder: the Env override, else
 // $XDG_DATA_HOME/opencode when absolute, else ~/.local/share/opencode.
@@ -64,11 +67,13 @@ func (adapter) Watch() (sessionagent.Puller, bool) { return nil, false }
 
 func (adapter) NewProgramStatus() sessionagent.ProgramStatus { return nil }
 
-// Caps is only what works today: the app chooses the session id. Every
-// signal and every phone input stays off until the task that brings it.
+// Caps is only what works today: the app chooses the session id, and the
+// plugin's hooks report the state. Every signal and every phone input stays
+// off until the task that brings it.
 func (adapter) Caps() sessionagent.Caps {
 	return sessionagent.Caps{
-		StateEvents:   []string{},
+		LaunchHooks:   true,
+		StateEvents:   []string{"UserPromptSubmit", "PostToolUse", "PermissionRequest", "Interrupt", "Stop"},
 		FailureSignal: sessionagent.SignalNone, InterruptSignal: sessionagent.SignalNone,
 		AppSessionID: true,
 	}
@@ -82,15 +87,49 @@ func (adapter) ComposerNewline() []byte { return []byte{0x0A} }
 // ComposerExactBackspace: Backspace erases one character (L0-6).
 func (adapter) ComposerExactBackspace() bool { return true }
 
-// LaunchCommand has no launch to run yet: the start ends 127, the
-// not-found path. A bare `opencode` would run without the workbench's
-// tools and brief.
+// loginCommand is the login shell's command: /bin/sh reads the script from
+// sessionagent.LaunchScriptEnv, so only /bin/sh ever parses values.
+const loginCommand = `exec /bin/sh -c 'eval "$` + sessionagent.LaunchScriptEnv + `"'`
+
+// LaunchCommand runs OpenCode as `workbench launch-args` resolved it
+// (s.Binary), TerminalLaunch's twin for an agent with a session flag. A new
+// session and a resume take the same `-s <id>`: OpenCode continues the
+// session or creates it under that id. PrepareSession's notice line is
+// printed first and unset; its exports are evaluated after the login
+// profile, so a profile's OPENCODE_CONFIG_DIR never replaces the session's. With no binary the start exits 127, the not-found
+// path: a bare `opencode` would run without the workbench's tools.
 func (adapter) LaunchCommand(s sessionagent.Start) sessionagent.LaunchCommand {
-	cmd := sessionagent.LaunchCommand{Command: "exit 127"}
-	if !s.Resume {
-		cmd.Prompt = s.Prompt
+	var prompt *string
+	if !s.Resume && s.Prompt != nil {
+		p := *s.Prompt
+		if strings.HasPrefix(p, "-") {
+			p = " " + p // else read as a flag
+		}
+		prompt = &p
 	}
-	return cmd
+	if s.Binary == nil {
+		return sessionagent.LaunchCommand{Command: "exit 127", Prompt: prompt}
+	}
+	notice := `"$` + harness.LaunchNoticeEnv + `"`
+	script := `[ -z ` + notice + ` ] || printf '%s\n' ` + notice + `; eval "$` + harness.LaunchExportsEnv + `"; `
+	if s.Binary.PathPrepend != "" {
+		script += "PATH=" + sessionagent.ShellQuote(s.Binary.PathPrepend) + `:"$PATH" `
+	}
+	words := []string{"exec", "env", "-u", sessionagent.FirstPromptEnv, "-u", sessionagent.LaunchScriptEnv,
+		"-u", harness.LaunchNoticeEnv, "-u", harness.LaunchExportsEnv, sessionagent.ShellQuote(s.Binary.Binary)}
+	for _, a := range s.Binary.Args {
+		words = append(words, sessionagent.ShellQuote(a))
+	}
+	words = append(words, sessionagent.ShellQuote(s.Binary.SessionFlag), sessionagent.ShellQuote(s.SessionID))
+	if prompt != nil {
+		words = append(words, sessionagent.ShellQuote(s.Binary.PromptFlag), `"$`+sessionagent.FirstPromptEnv+`"`)
+	}
+	return sessionagent.LaunchCommand{
+		Command: loginCommand,
+		Env:     []string{sessionagent.LaunchScriptEnv + "=" + script + strings.Join(words, " ")},
+		Prompt:  prompt,
+		Runs:    true,
+	}
 }
 
 func (adapter) NotFoundReason() string { return "agent_not_found" }

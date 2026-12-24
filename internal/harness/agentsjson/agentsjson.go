@@ -82,6 +82,8 @@ type Caps struct {
 	LaunchViaCLI        bool                 `json:"launch_via_cli"`
 	AssistantConnectors bool                 `json:"assistant_connectors"`
 	Quota               bool                 `json:"quota"`
+	// Unguarded: Watchman takes no session of it (harness.Caps.Unguarded).
+	Unguarded bool `json:"unguarded"`
 }
 
 // Setup is how the module's CLI is installed and signed in to; Found,
@@ -209,7 +211,7 @@ func rows() []Row {
 		r := Row{ID: string(h.ID()), Label: info.Label, DisplayName: info.DisplayName, ProductName: info.ProductName,
 			Tag: info.Tag, Icon: info.Icon, Tint: info.Tint, DocsURL: info.DocsURL, WireAgent: info.WireAgent,
 			Roles: Roles{Session: session, LLM: llm},
-			Caps:  Caps{LaunchViaCLI: c.LaunchViaCLI, AssistantConnectors: c.AssistantConnectors, Quota: c.Quota}}
+			Caps:  Caps{LaunchViaCLI: c.LaunchViaCLI, AssistantConnectors: c.AssistantConnectors, Quota: c.Quota, Unguarded: c.Unguarded}}
 		if session {
 			sc := c.Session
 			r.Caps.Session = &sc

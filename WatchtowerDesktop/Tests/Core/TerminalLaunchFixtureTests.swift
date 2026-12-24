@@ -9,7 +9,7 @@ import XCTest
 /// Every case in the file must give the same launch here and in Go.
 final class TerminalLaunchFixtureTests: XCTestCase {
     struct Mode: Codable {
-        /// "claude", "codex", or "" for a shell.
+        /// "claude", "codex", "opencode", or "" for a shell.
         let agent: String
         let sessionID: String
         let prompt: String?
@@ -25,10 +25,15 @@ final class TerminalLaunchFixtureTests: XCTestCase {
         let binary: String
         let pathPrepend: String
         let args: [String]
+        /// nil for an agent without them, so its cases stay as they are.
+        var sessionFlag: String?
+        var promptFlag: String?
 
         enum CodingKeys: String, CodingKey {
             case binary, args
             case pathPrepend = "path_prepend"
+            case sessionFlag = "session_flag"
+            case promptFlag = "prompt_flag"
         }
     }
 
@@ -65,6 +70,9 @@ final class TerminalLaunchFixtureTests: XCTestCase {
         pathPrepend: "/opt/co'dex/bin",
         args: ["-c", "check_for_update_on_startup=false", "-c", "mcp_servers.w.args=['mcp']"]
     )
+    private static let flagID = "ses_0123456789ABCDEFGHIJKLMNOP"
+    private static let flagArgs = Codex(binary: "/opt/o'code/bin/opencode", pathPrepend: "/opt/o'code/bin",
+                                        args: ["--standalone"], sessionFlag: "-s", promptFlag: "-p")
     private static let setup = "npm ci && echo 'ready'"
 
     private static func input(
@@ -86,6 +94,10 @@ final class TerminalLaunchFixtureTests: XCTestCase {
 
     private static func codex(_ prompt: String? = nil) -> Mode {
         Mode(agent: "codex", sessionID: "", prompt: prompt, resume: false)
+    }
+
+    private static func flagged(_ prompt: String? = nil, resume: Bool = false) -> Mode {
+        Mode(agent: "opencode", sessionID: flagID, prompt: prompt, resume: resume)
     }
 
     private static let resumeClaude = Mode(agent: "claude", sessionID: claudeID, prompt: nil, resume: true)
@@ -123,7 +135,11 @@ final class TerminalLaunchFixtureTests: XCTestCase {
         input("automation run on a new claude", mode: claude("go"), automationRunID: 41),
         input("automation run on a resume", mode: resumeClaude, automationRunID: 41),
         input("automation run on a codex start with setup", mode: codex(), codex: codexArgs, setup: setup,
-              automationRunID: 41)
+              automationRunID: 41),
+        input("opencode new, no prompt", mode: flagged(), codex: flagArgs),
+        input("opencode new, prompt starting with a dash", mode: flagged("-s 'x'"), codex: flagArgs, setup: setup),
+        input("opencode resume", mode: flagged(resume: true), codex: flagArgs),
+        input("opencode new without launch args", mode: flagged("go"))
     ]
 
     static func make(_ c: Case) throws -> Want {
@@ -144,7 +160,10 @@ final class TerminalLaunchFixtureTests: XCTestCase {
             folder: c.folder,
             mode: mode,
             rowID: c.row == 0 ? nil : c.row,
-            launchArgs: c.codex.map { AgentLaunchArgs(binary: $0.binary, pathPrepend: $0.pathPrepend, args: $0.args) },
+            launchArgs: c.codex.map {
+                AgentLaunchArgs(binary: $0.binary, pathPrepend: $0.pathPrepend, args: $0.args,
+                                sessionFlag: $0.sessionFlag ?? "", promptFlag: $0.promptFlag ?? "")
+            },
             setup: c.setup.isEmpty ? nil : c.setup,
             automationRunID: c.automationRunID == 0 ? nil : c.automationRunID
         )

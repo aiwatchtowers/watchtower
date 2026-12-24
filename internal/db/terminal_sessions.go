@@ -317,6 +317,28 @@ func (db *DB) ClearTerminalDeleteRequested(ctx context.Context, id int64, stamp 
 	return nil
 }
 
+// WorkbenchSessionIDs is every session row of workbench workbenchID, by id
+// (the rows its delete takes with it).
+func (db *DB) WorkbenchSessionIDs(ctx context.Context, workbenchID int64) ([]int64, error) {
+	rows, err := db.QueryContext(ctx, `SELECT id FROM terminal_sessions WHERE project_id = ? ORDER BY id`, workbenchID)
+	if err != nil {
+		return nil, fmt.Errorf("listing the sessions of workbench %d: %w", workbenchID, err)
+	}
+	defer func() { _ = rows.Close() }()
+	var ids []int64
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, fmt.Errorf("listing the sessions of workbench %d: %w", workbenchID, err)
+		}
+		ids = append(ids, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("listing the sessions of workbench %d: %w", workbenchID, err)
+	}
+	return ids, nil
+}
+
 // DeleteMarkedTerminalSession deletes row id of a clean phone close, only
 // while it still carries the close's stamp. False when the mark was cleared
 // or replaced meanwhile (a Mac Resume), or the row is gone.
@@ -604,7 +626,10 @@ type AgentOrder struct {
 // newer state; order.Stop over a tool run's `working` is the one exception,
 // and keeps the later stored time), with onlyFrom set the stored state is
 // onlyFrom, with order.NotOverApproval the stored state is not `approval`,
-// and order's turn guard holds. The background agent count
+// and order's turn guard holds. A row whose hooks our plugin runs
+// (agentkind.Descriptor.HookPlugin) also refuses a write stamped before its
+// last launch: StartHookPluginRun left no stored time to lose to. The
+// background agent count
 // (board #411) follows the state: a `working` NULLs agent_background and
 // agent_background_at (a main turn began, or a subagent's tool result
 // outranks background); the Stop's `waiting` stores order.Background and order.Shells
@@ -710,7 +735,8 @@ func (db *DB) SetTerminalAgentState(id, workbenchID int64, sessionID, state stri
 		  AND (? = 0 OR agent_state IS NOT 'approval')
 		  AND (? = 0 OR agent_turn_end IS ?)
 		  AND (? = '' OR (agent_state = 'approval' AND finished_at IS NULL AND agent_failed_at IS NULL
-		                  AND agent_state_at = ? AND agent_transcript_path = ? AND `+approvalTurnExpr+` = ?))`,
+		                  AND agent_state_at = ? AND agent_transcript_path = ? AND `+approvalTurnExpr+` = ?))
+		  AND (kind NOT IN `+agentkind.SQLHookPlugins()+` OR COALESCE(`+runStartExpr+` <= ?, 1))`,
 		state, order.ApprovalTurnID, order.ApprovalTurnID, stamp, stamp,
 		failed, state, stamp, stamp, failedAt, failed, state, agentError,
 		toolRun, turnEnd, order.TurnEnd, keepBackground, keepShells, background, keepBackground, keepShells, backgroundAt,
@@ -718,7 +744,7 @@ func (db *DB) SetTerminalAgentState(id, workbenchID int64, sessionID, state stri
 		state, fromPrompt,
 		order.Cwd, stamp, stamp, order.Cwd, order.Cwd, stamp, stamp, stamp,
 		id, workbenchID, sessionID, state, failed, agentError,
-		state, fromPrompt, state, keepShells, background, shells, turnEnd, order.TurnEnd, state, order.ApprovalTurnID, stamp, stop, onlyFrom, onlyFrom, notOverApproval, seenTurn, order.SeenTurnEnd, expectedTurn, expectedStateAt, expectedPath, expectedTurn)
+		state, fromPrompt, state, keepShells, background, shells, turnEnd, order.TurnEnd, state, order.ApprovalTurnID, stamp, stop, onlyFrom, onlyFrom, notOverApproval, seenTurn, order.SeenTurnEnd, expectedTurn, expectedStateAt, expectedPath, expectedTurn, stamp)
 	if err != nil {
 		return false, fmt.Errorf("setting terminal session %d agent state: %w", id, err)
 	}

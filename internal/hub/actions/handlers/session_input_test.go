@@ -152,6 +152,23 @@ type linePort struct {
 	forgets     [][2]uint64
 	forgetErr   error
 	stallForget bool
+	// removed is each RemoveSessionFolder's row, rowThere whether the row
+	// was still in the database at that call.
+	removed  []int64
+	rowThere []bool
+	db       interface{ QueryRow(string, ...any) *sql.Row }
+}
+
+func (p *linePort) RemoveSessionFolder(_ context.Context, id int64) error {
+	var there bool
+	if p.db != nil {
+		_ = p.db.QueryRow(`SELECT EXISTS(SELECT 1 FROM terminal_sessions WHERE id = ?)`, id).Scan(&there)
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.removed = append(p.removed, id)
+	p.rowThere = append(p.rowThere, there)
+	return nil
 }
 
 func (p *linePort) ForgetLaunch(ctx context.Context, id int64, launch uint64) error {
@@ -338,7 +355,7 @@ func newLineEnv(t *testing.T) *lineEnv {
 	}
 	t.Cleanup(func() { _ = st.Close() })
 	e.store = st
-	le := &lineEnv{env: e, lp: &linePort{fakePort: e.port}, clock: &lineClock{now: time.Now()}, echoes: &lineEchoes{},
+	le := &lineEnv{env: e, lp: &linePort{fakePort: e.port, db: e.db}, clock: &lineClock{now: time.Now()}, echoes: &lineEchoes{},
 		sealer: &lineSealer{}, uploads: t.TempDir()}
 	e.linkDevice(true, false, false)
 	e.h = le.register()

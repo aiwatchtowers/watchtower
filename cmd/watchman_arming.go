@@ -14,6 +14,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"watchtower/internal/agentkind"
 	"watchtower/internal/agentlogdb"
 	"watchtower/internal/config"
 	"watchtower/internal/db"
@@ -613,7 +614,7 @@ func watchmanStillArmable(tx *sql.Tx, rows []db.WatchmanArming, workbenches []in
 		}
 		var workbench sql.NullInt64
 		err = tx.QueryRow(`SELECT project_id FROM terminal_sessions
-			WHERE id = ? AND finished_at IS NULL AND kind <> 'shell' AND `+db.NotDeletingSQL, r.RefID).Scan(&workbench)
+			WHERE id = ? AND finished_at IS NULL AND kind <> 'shell' AND `+db.NotDeletingSQL+agentkind.SQLGuarded("kind"), r.RefID).Scan(&workbench)
 		switch {
 		case errors.Is(err, sql.ErrNoRows):
 			gone = append(gone, r.RefID)
@@ -622,6 +623,15 @@ func watchmanStillArmable(tx *sql.Tx, rows []db.WatchmanArming, workbenches []in
 		case !workbench.Valid || !slices.Contains(workbenches, workbench.Int64):
 			gone = append(gone, r.RefID)
 		default:
+			// Restarted since the preparation, and its plugin is not there yet.
+			err := watchmangoal.Enforced(context.Background(), tx, r.RefID)
+			if errors.Is(err, watchmangoal.ErrSilentAgent) && watchmanArmFlagAllRunning {
+				gone = append(gone, r.RefID)
+				continue
+			}
+			if err != nil {
+				return nil, nil, err
+			}
 			kept = append(kept, workbench.Int64)
 		}
 	}
@@ -739,18 +749,31 @@ func watchmanArmRows(database *db.DB) (rows []db.WatchmanArming, targets, workbe
 		if wb == 0 {
 			return nil, nil, nil, fmt.Errorf("target %d is not on a workbench", watchmanArmFlagTarget)
 		}
+		if err := watchmanTargetEnforced(database, wb, watchmanArmFlagTarget); err != nil {
+			return nil, nil, nil, err
+		}
 		return []db.WatchmanArming{{Scope: "target", RefID: watchmanArmFlagTarget}}, []int64{watchmanArmFlagTarget}, []int64{wb}, nil
 	}
 	live, err := database.WatchmanLiveSessions()
 	if err != nil {
 		return nil, nil, nil, err
 	}
+	var silent error
 	for _, s := range live {
 		if !watchmanArmFlagAllRunning && s.SessionID != watchmanArmFlagSession {
 			continue
 		}
 		if len(watchmanArmFlagOnly) > 0 && !slices.Contains(watchmanArmFlagOnly, s.SessionID) {
 			continue
+		}
+		// --all-running takes the sessions it can, as with a kind Watchman
+		// cannot take; a named one is refused with the reason.
+		if err := watchmangoal.Enforced(context.Background(), database, s.SessionID); err != nil {
+			if watchmanArmFlagAllRunning && errors.Is(err, watchmangoal.ErrSilentAgent) {
+				silent = err
+				continue
+			}
+			return nil, nil, nil, err
 		}
 		rows = append(rows, db.WatchmanArming{Scope: "session", RefID: s.SessionID})
 		targets = append(targets, s.TargetID)
@@ -766,11 +789,42 @@ func watchmanArmRows(database *db.DB) (rows []db.WatchmanArming, targets, workbe
 	case watchmanArmFlagAllRunning && watchmanArmFlagCheck:
 		// --check only reads: no running session is an answer (sessions: []).
 		return nil, nil, nil, nil
+	case watchmanArmFlagAllRunning && silent != nil:
+		return nil, nil, nil, silent
 	case watchmanArmFlagAllRunning:
 		return nil, nil, nil, errors.New("no running workbench agent session to hand to Watchman")
 	default:
+		if row, err := database.GetTerminalSession(watchmanArmFlagSession); err == nil && agentkind.Kind(row.Kind).Unguarded() {
+			return nil, nil, nil, watchmangoal.ErrUnguarded
+		}
 		return nil, nil, nil, fmt.Errorf("session %d is not a running workbench agent session", watchmanArmFlagSession)
 	}
+}
+
+// watchmanTargetEnforced refuses to arm a target while a live session under
+// it is one Watchman's limits would not hold in (watchmangoal.Enforced).
+func watchmanTargetEnforced(database *db.DB, workbench, target int64) error {
+	live, err := database.WatchmanLiveSessions()
+	if err != nil {
+		return err
+	}
+	for _, s := range live {
+		if s.WorkbenchID != workbench || s.TargetID == 0 {
+			continue
+		}
+		silent := watchmangoal.Enforced(context.Background(), database, s.SessionID)
+		if silent == nil {
+			continue
+		}
+		covered, err := database.InTicketSubtree(workbench, target, s.TargetID)
+		if err != nil {
+			return err
+		}
+		if covered {
+			return fmt.Errorf("session %d: %w", s.SessionID, silent)
+		}
+	}
+	return nil
 }
 
 // watchmanTurnedOn follows a committed arm that turned Watchman or Agent

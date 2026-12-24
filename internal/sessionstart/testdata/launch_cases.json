@@ -826,5 +826,144 @@
       "executable" : "/bin/zsh",
       "row" : 7
     }
+  },
+  {
+    "automation_run_id" : 0,
+    "codex" : {
+      "args" : [
+        "--standalone"
+      ],
+      "binary" : "/opt/o'code/bin/opencode",
+      "path_prepend" : "/opt/o'code/bin",
+      "prompt_flag" : "-p",
+      "session_flag" : "-s"
+    },
+    "folder" : "/work/acme",
+    "mode" : {
+      "agent" : "opencode",
+      "resume" : false,
+      "session_id" : "ses_0123456789ABCDEFGHIJKLMNOP"
+    },
+    "name" : "opencode new, no prompt",
+    "row" : 7,
+    "setup" : "",
+    "shell" : "/bin/zsh",
+    "want" : {
+      "args" : [
+        "-l",
+        "-c",
+        "exec /bin/sh -c 'eval \"$WATCHTOWER_CODEX_COMMAND\"'"
+      ],
+      "dir" : "/work/acme",
+      "env" : [
+        "WATCHTOWER_TERMINAL_SESSION_ID=7",
+        "WATCHTOWER_CODEX_COMMAND=[ -z \"$WATCHTOWER_LAUNCH_NOTICE\" ] || printf '%s\\n' \"$WATCHTOWER_LAUNCH_NOTICE\"; eval \"$WATCHTOWER_LAUNCH_EXPORTS\"; PATH='/opt/o'\\''code/bin':\"$PATH\" exec env -u WATCHTOWER_FIRST_PROMPT -u WATCHTOWER_CODEX_COMMAND -u WATCHTOWER_LAUNCH_NOTICE -u WATCHTOWER_LAUNCH_EXPORTS '/opt/o'\\''code/bin/opencode' '--standalone' '-s' 'ses_0123456789ABCDEFGHIJKLMNOP'"
+      ],
+      "executable" : "/bin/zsh",
+      "row" : 7
+    }
+  },
+  {
+    "automation_run_id" : 0,
+    "codex" : {
+      "args" : [
+        "--standalone"
+      ],
+      "binary" : "/opt/o'code/bin/opencode",
+      "path_prepend" : "/opt/o'code/bin",
+      "prompt_flag" : "-p",
+      "session_flag" : "-s"
+    },
+    "folder" : "/work/acme",
+    "mode" : {
+      "agent" : "opencode",
+      "prompt" : "-s 'x'",
+      "resume" : false,
+      "session_id" : "ses_0123456789ABCDEFGHIJKLMNOP"
+    },
+    "name" : "opencode new, prompt starting with a dash",
+    "row" : 7,
+    "setup" : "npm ci && echo 'ready'",
+    "shell" : "/bin/zsh",
+    "want" : {
+      "args" : [
+        "-l",
+        "-c",
+        "/bin/sh -c 'echo \"watchtower: running the worktree setup command…\"; ( eval \"$WATCHTOWER_WORKTREE_SETUP\" ); s=$?; [ \"$s\" -eq 0 ] || echo \"watchtower: the worktree setup command failed (exit $s); starting the agent anyway.\"'; exec /bin/sh -c 'eval \"$WATCHTOWER_CODEX_COMMAND\"'"
+      ],
+      "dir" : "/work/acme",
+      "env" : [
+        "WATCHTOWER_TERMINAL_SESSION_ID=7",
+        "WATCHTOWER_CODEX_COMMAND=[ -z \"$WATCHTOWER_LAUNCH_NOTICE\" ] || printf '%s\\n' \"$WATCHTOWER_LAUNCH_NOTICE\"; eval \"$WATCHTOWER_LAUNCH_EXPORTS\"; PATH='/opt/o'\\''code/bin':\"$PATH\" exec env -u WATCHTOWER_FIRST_PROMPT -u WATCHTOWER_CODEX_COMMAND -u WATCHTOWER_LAUNCH_NOTICE -u WATCHTOWER_LAUNCH_EXPORTS '/opt/o'\\''code/bin/opencode' '--standalone' '-s' 'ses_0123456789ABCDEFGHIJKLMNOP' '-p' \"$WATCHTOWER_FIRST_PROMPT\"",
+        "WATCHTOWER_FIRST_PROMPT= -s 'x'",
+        "WATCHTOWER_WORKTREE_SETUP=npm ci && echo 'ready'"
+      ],
+      "executable" : "/bin/zsh",
+      "row" : 7
+    }
+  },
+  {
+    "automation_run_id" : 0,
+    "codex" : {
+      "args" : [
+        "--standalone"
+      ],
+      "binary" : "/opt/o'code/bin/opencode",
+      "path_prepend" : "/opt/o'code/bin",
+      "prompt_flag" : "-p",
+      "session_flag" : "-s"
+    },
+    "folder" : "/work/acme",
+    "mode" : {
+      "agent" : "opencode",
+      "resume" : true,
+      "session_id" : "ses_0123456789ABCDEFGHIJKLMNOP"
+    },
+    "name" : "opencode resume",
+    "row" : 7,
+    "setup" : "",
+    "shell" : "/bin/zsh",
+    "want" : {
+      "args" : [
+        "-l",
+        "-c",
+        "exec /bin/sh -c 'eval \"$WATCHTOWER_CODEX_COMMAND\"'"
+      ],
+      "dir" : "/work/acme",
+      "env" : [
+        "WATCHTOWER_TERMINAL_SESSION_ID=7",
+        "WATCHTOWER_CODEX_COMMAND=[ -z \"$WATCHTOWER_LAUNCH_NOTICE\" ] || printf '%s\\n' \"$WATCHTOWER_LAUNCH_NOTICE\"; eval \"$WATCHTOWER_LAUNCH_EXPORTS\"; PATH='/opt/o'\\''code/bin':\"$PATH\" exec env -u WATCHTOWER_FIRST_PROMPT -u WATCHTOWER_CODEX_COMMAND -u WATCHTOWER_LAUNCH_NOTICE -u WATCHTOWER_LAUNCH_EXPORTS '/opt/o'\\''code/bin/opencode' '--standalone' '-s' 'ses_0123456789ABCDEFGHIJKLMNOP'"
+      ],
+      "executable" : "/bin/zsh",
+      "row" : 7
+    }
+  },
+  {
+    "automation_run_id" : 0,
+    "folder" : "/work/acme",
+    "mode" : {
+      "agent" : "opencode",
+      "prompt" : "go",
+      "resume" : false,
+      "session_id" : "ses_0123456789ABCDEFGHIJKLMNOP"
+    },
+    "name" : "opencode new without launch args",
+    "row" : 7,
+    "setup" : "",
+    "shell" : "/bin/zsh",
+    "want" : {
+      "args" : [
+        "-l",
+        "-c",
+        "exit 127"
+      ],
+      "dir" : "/work/acme",
+      "env" : [
+        "WATCHTOWER_TERMINAL_SESSION_ID=7",
+        "WATCHTOWER_FIRST_PROMPT=go"
+      ],
+      "executable" : "/bin/zsh",
+      "row" : 7
+    }
   }
 ]

@@ -281,7 +281,7 @@ func recordHookAgentState(h harness.Harness, stdin io.Reader, stderr io.Writer, 
 	default:
 		err = recordAgentEvent(database, rowID, workbenchID, in, agentStateWrite{state: state, at: at, turn: turn})
 	}
-	recordSessionLedger(database, stderr, rowID, workbenchID, in.SessionID, in.Cwd, at, turn.lock)
+	recordSessionLedger(database, stderr, rowID, workbenchID, h.ID(), in.SessionID, in.Cwd, at, turn.lock)
 	return err
 }
 
@@ -323,15 +323,58 @@ func runCodexSessionStateHook(h harness.Harness, stdin io.Reader, stderr io.Writ
 		}
 	}()
 	at := hookNow()
-	row, in, ok := readCodexHook(h, stdin, stderr, "session state not recorded", sessionStateInputWait,
-		sessionStateStdinLimit, openHookDB)
+	plugin, reported := h.Caps().HookPlugin, false
+	row, in, ok := readLaunchHookLook(h, stdin, stderr, "session state not recorded", sessionStateInputWait,
+		sessionStateStdinLimit, openHookDB, func(database *db.DB, row db.TerminalSession) {
+			if plugin {
+				cwd, err := database.TerminalAgentCwd(row.ID)
+				reported = err == nil && !cwd.At.IsZero() // unread: record it (again)
+			}
+		})
 	if !ok {
 		return
 	}
 	if launchStateEvent(h, in.Event) {
 		noteForeignCodexSession(stderr, row, in.SessionID, in.Event)
 	}
-	reportStateHookError(stderr, recordCodexHookState(h, stderr, row, in, at))
+	err := recordCodexHookState(h, stderr, row, in, at)
+	if plugin && !reported {
+		err = errors.Join(err, recordHookPluginHeartbeat(row, in, at))
+	}
+	reportStateHookError(stderr, err)
+}
+
+// openHeartbeatDB is a variable so a test can count the opens.
+var openHeartbeatDB = openHookDB
+
+// recordHookPluginHeartbeat records that the session's plugin is there
+// (db.RecordHookPluginHeartbeat), from any state hook of the row's own
+// session, its state-less hello included, that says the plugin's pre-tool
+// guard is registered. A state write that carried the folder has already set
+// it. Another session's hook says nothing.
+func recordHookPluginHeartbeat(row db.TerminalSession, in hookEvent, at time.Time) error {
+	if !in.ToolGuard || in.SessionID == "" || in.SessionID != row.AgentSessionID.String {
+		return nil
+	}
+	database, err := openHeartbeatDB()
+	if err != nil {
+		return err
+	}
+	defer database.Close()
+	if err := database.SetBusyTimeout(sessionRecordBusyTimeout); err != nil {
+		return err
+	}
+	return database.RecordHookPluginHeartbeat(row.ID, row.WorkbenchID.Int64, in.SessionID, at, hookPath(in.Cwd))
+}
+
+// launchHookCwd is the folder a state write of a launch-hook agent carries.
+// The write stamps agent_cwd_at with it, a HookPlugin agent's heartbeat: a
+// hook of a plugin without its pre-tool guard carries none.
+func launchHookCwd(row db.TerminalSession, in hookEvent, event, agentID string) string {
+	if agentkind.Kind(row.Kind).HookPlugin() && !in.ToolGuard {
+		return ""
+	}
+	return hookCwd(event, agentID, in.Cwd)
 }
 
 // recordCodexHookState records a Codex state event of row's session (spec
@@ -356,7 +399,7 @@ func recordCodexHookState(h harness.Harness, stderr io.Writer, row db.TerminalSe
 	rowID, workbenchID := row.ID, row.WorkbenchID.Int64
 	state, _ := agentStateFor(in.Event, "")
 	turn, subagentToolRun := toolRunTurnOf(in)
-	turn.cwd = hookCwd(in.Event, in.AgentID, in.Cwd)
+	turn.cwd = launchHookCwd(row, in, in.Event, in.AgentID)
 	turn.transcriptPath = ""
 	if in.Event == "PermissionRequest" {
 		turn.codexPermissionRequest = true
@@ -381,7 +424,7 @@ func recordCodexHookState(h harness.Harness, stderr io.Writer, row db.TerminalSe
 	if _, clearErr := database.ClearAgentWatchIssue(rowID); clearErr != nil {
 		err = errors.Join(err, clearErr)
 	}
-	recordSessionLedger(database, stderr, rowID, workbenchID, in.SessionID, in.Cwd, at, turn.lock)
+	recordSessionLedger(database, stderr, rowID, workbenchID, h.ID(), in.SessionID, in.Cwd, at, turn.lock)
 	return err
 }
 
@@ -414,7 +457,7 @@ func recordCodexPrompt(database *db.DB, rowID, workbenchID int64, in hookEvent, 
 // (codexBackgroundCount) and its SubagentStart records the turn only.
 func recordAgentTurn(database *db.DB, rowID, workbenchID int64, in hookEvent, at time.Time, agent agentkind.Kind,
 	lock hookLockWait) error {
-	if !terminal.IsSessionID(in.SessionID) {
+	if !harness.ValidSessionID(harness.ID(agent), in.SessionID) {
 		return fmt.Errorf("the hook input carries no session id (%q)", briefClip(in.SessionID, 40))
 	}
 	start := in.Event == "SubagentStart"
@@ -869,19 +912,28 @@ func stopEndsToolRun(row *db.TerminalSession, turn hookTurn) bool {
 // `claude -p` the agent starts inherits the env var but has its own session
 // id, and must not move the row. nil, nil when the row is gone (deleted while
 // its terminal ran) or belongs to another workbench, kind or conversation;
-// a codex row with no id yet matches no conversation (spec I6).
+// a codex row with no id yet matches no conversation (spec I6). An id that is
+// no session id at all — neither a UUID nor, for the row's agent, its own
+// format — is an error.
 func hookSessionRow(database *db.DB, rowID, workbenchID int64, sessionID string) (*db.TerminalSession, error) {
-	if !terminal.IsSessionID(sessionID) {
-		return nil, fmt.Errorf("the hook input carries no session id (%q)", briefClip(sessionID, 40))
+	noID := func() error {
+		return fmt.Errorf("the hook input carries no session id (%q)", briefClip(sessionID, 40))
 	}
 	row, err := database.GetTerminalSession(rowID)
 	if errors.Is(err, db.ErrTerminalSessionNotFound) {
+		if !slices.ContainsFunc(harness.All(), func(h harness.Harness) bool { return harness.ValidSessionID(h.ID(), sessionID) }) {
+			return nil, noID()
+		}
 		return nil, nil
 	}
 	if err != nil {
 		return nil, err
 	}
-	if row.WorkbenchID.Int64 != workbenchID || !agentkind.IsAgent(row.Kind) || row.AgentSessionID.String != sessionID {
+	own := harness.ValidSessionID(harness.ID(row.Kind), sessionID)
+	if !own && !terminal.IsSessionID(sessionID) {
+		return nil, noID()
+	}
+	if !own || row.WorkbenchID.Int64 != workbenchID || !agentkind.IsAgent(row.Kind) || row.AgentSessionID.String != sessionID {
 		return nil, nil
 	}
 	return row, nil

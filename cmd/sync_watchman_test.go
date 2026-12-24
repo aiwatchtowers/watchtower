@@ -3,23 +3,28 @@ package cmd
 import (
 	"context"
 	"errors"
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"watchtower/internal/agentkind"
+	"watchtower/internal/config"
 	"watchtower/internal/hub/actions/handlers"
 	"watchtower/internal/sessionstart"
 	"watchtower/internal/watchmanact"
 )
 
 type fakeWatchmanPort struct {
-	req     handlers.StartRequest
-	stopErr error
+	req      handlers.StartRequest
+	stopErr  error
+	watchman bool
 }
 
-func (f *fakeWatchmanPort) Start(_ context.Context, r handlers.StartRequest) (handlers.StartResult, error) {
-	f.req = r
+func (f *fakeWatchmanPort) Start(ctx context.Context, r handlers.StartRequest) (handlers.StartResult, error) {
+	f.req, f.watchman = r, sessionstart.IsWatchmanStart(ctx)
 	return handlers.StartResult{SessionID: 42}, nil
 }
 
@@ -48,6 +53,7 @@ func TestWatchmanStarts_StartPassesTargetAndBrief(t *testing.T) {
 	assert.EqualValues(t, 9, *port.req.Target)
 	assert.Equal(t, "go on", port.req.Brief)
 	assert.Empty(t, port.req.Dir)
+	assert.True(t, port.watchman, "an Unguarded agent is refused to Watchman's start")
 }
 
 func TestWatchmanStarts_StartInPassesPlace(t *testing.T) {
@@ -63,4 +69,33 @@ func TestWatchmanStarts_StartInPassesPlace(t *testing.T) {
 	assert.Equal(t, "/tmp/acme", port.req.Dir)
 	assert.Equal(t, "codex", port.req.Agent)
 	assert.EqualValues(t, 3, port.req.FolderID)
+	assert.True(t, port.watchman, "an Unguarded agent is refused to Watchman's start")
+}
+
+// Watchman's starts follow a default agent set while the daemon runs; an
+// unreadable file leaves the one the daemon started with.
+func TestCurrentDefaultAgent(t *testing.T) {
+	old := flagConfig
+	t.Cleanup(func() { flagConfig = old })
+	flagConfig = filepath.Join(t.TempDir(), "config.yaml")
+	write := func(text string) { require.NoError(t, os.WriteFile(flagConfig, []byte(text), 0o600)) }
+	started := &config.Config{Workbench: config.WorkbenchConfig{DefaultAgent: "claude"}}
+	agent := currentDefaultAgent(started)
+
+	write("workbench:\n  default_agent: codex\n")
+	assert.Equal(t, agentkind.Codex, agent())
+	write("workbench:\n  default_agent: claude\n")
+	assert.Equal(t, agentkind.Claude, agent())
+	write("workbench: [")
+	assert.Equal(t, agentkind.Claude, agent())
+
+	started.Workbench.DefaultAgent = "codex" // not the built-in default
+	write("workbench: [")
+	assert.Equal(t, agentkind.Codex, agent())
+	write("")
+	assert.Equal(t, agentkind.Codex, agent(), "empty")
+	write("\n \n")
+	assert.Equal(t, agentkind.Codex, agent(), "blank")
+	require.NoError(t, os.Remove(flagConfig))
+	assert.Equal(t, agentkind.Codex, agent(), "missing")
 }

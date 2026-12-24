@@ -24,9 +24,10 @@ import (
 // finds its module through the modules' LegacyHookCommands and calls the
 // same handler, so their behaviour is unchanged.
 //
-// A hook never fails the agent's turn: an unknown agent or event, a flag
-// that does not parse, or an event the agent cannot serve is one stderr line
-// and exit 0, before stdin is read. An empty --agent is the configured
+// Only the stop hook of a HookPlugin agent has an exit code: its plugin, not
+// the agent, reads it (errStopNotRecorded). Any other hook never fails: an
+// unknown agent or event, a flag that does not parse, or an event the agent
+// cannot serve is one stderr line and exit 0, before stdin is read. An empty --agent is the configured
 // default agent (P1); any other id, whitespace included, must be a module.
 var workbenchHookCmd = &cobra.Command{
 	Use:   "hook <event>",
@@ -35,7 +36,8 @@ var workbenchHookCmd = &cobra.Command{
 		"when empty): " + strings.Join(harness.HookEvents(), ", ") + ".\n" +
 		"An agent whose hooks are installed into the folder takes --workbench N; an agent whose\n" +
 		"hooks arrive with its launch flags finds its row through WATCHTOWER_TERMINAL_SESSION_ID.\n" +
-		"It always exits 0; a hook it cannot run is one line on stderr.",
+		"It exits 0, and a hook it cannot run is one line on stderr; only a stop hook a plugin of\n" +
+		"ours runs exits 1 when it neither ended nor blocked the turn.",
 	Hidden:            true,
 	PersistentPreRunE: func(*cobra.Command, []string) error { return nil },
 	Args:              cobra.ArbitraryArgs,
@@ -66,6 +68,9 @@ type hookCall struct {
 	cmd       *cobra.Command
 	h         harness.Harness
 	workbench string
+	// failed is set by a stop hook that neither ended nor blocked the turn.
+	// Only runWorkbenchHook reads it, for an agent whose plugin waits for it.
+	failed *bool
 }
 
 func (c hookCall) ctx() context.Context {
@@ -97,7 +102,10 @@ var hookHandlers = map[string]func(c hookCall){
 	},
 	harness.HookAskGuardStop: func(c hookCall) {
 		if c.caps().LaunchHooks {
-			runCodexStopHook(c.ctx(), c.h, c.cmd.InOrStdin(), c.cmd.OutOrStdout(), c.cmd.ErrOrStderr(), true)
+			ended := runCodexStopHook(c.ctx(), c.h, c.cmd.InOrStdin(), c.cmd.OutOrStdout(), c.cmd.ErrOrStderr(), true)
+			if !ended && c.failed != nil {
+				*c.failed = true
+			}
 			return
 		}
 		runAskGuardStop(c.ctx(), c.h, c.cmd.InOrStdin(), c.cmd.OutOrStdout(), c.cmd.ErrOrStderr(), c.workbench)
@@ -116,6 +124,9 @@ var hookHandlers = map[string]func(c hookCall){
 		ctx, stop := signal.NotifyContext(c.ctx(), syscall.SIGTERM, os.Interrupt)
 		defer stop()
 		runPermissionWaitHook(ctx, c.h, c.cmd.InOrStdin(), c.cmd.OutOrStdout(), c.cmd.ErrOrStderr(), c.workbench)
+	},
+	harness.HookPermissionEvaluate: func(c hookCall) {
+		runPermissionEvaluate(c.h, c.cmd.InOrStdin(), c.cmd.OutOrStdout(), c.cmd.ErrOrStderr(), defaultWatchmanGuardDeps())
 	},
 	harness.HookSessionState: func(c hookCall) {
 		if c.caps().LaunchHooks {
@@ -156,12 +167,22 @@ func runWorkbenchHook(cmd *cobra.Command, args []string) error {
 		fmt.Fprintf(stderr, "watchtower: workbench hook skipped: %s\n", why)
 		return nil
 	}
-	run(hookCall{cmd: cmd, h: h, workbench: workbenchHookFlagWorkbench})
+	failed := false
+	run(hookCall{cmd: cmd, h: h, workbench: workbenchHookFlagWorkbench, failed: &failed})
+	if failed && h.Caps().HookPlugin {
+		cmd.SilenceErrors, cmd.SilenceUsage = true, true // stderr has the reason
+		return errStopNotRecorded
+	}
 	return nil
 }
 
+// errStopNotRecorded is exit 1, never 2: 2 is a refusal the plugin sends
+// back to the agent.
+var errStopNotRecorded = &exitCodeError{code: 1, err: errors.New("the turn's end was not recorded")}
+
 // hookUnserved says why module h cannot run event, "" when it can: a
-// permission prompt is held only by a PermissionWait agent, and the
+// permission prompt is held only by a PermissionWait agent, a permission
+// question is asked only by a HookPlugin agent's plugin, and the
 // outside-touch count is a folder hook's (it names the workbench), so a
 // launch-hook agent has none.
 func hookUnserved(h harness.Harness, event string) string {
@@ -169,6 +190,8 @@ func hookUnserved(h harness.Harness, event string) string {
 	switch {
 	case event == harness.HookPermissionWait && !caps.PermissionWait:
 		return string(h.ID()) + " cannot hold a permission prompt"
+	case event == harness.HookPermissionEvaluate && !h.Caps().HookPlugin:
+		return string(h.ID()) + " asks no permission question of a hook"
 	case event == harness.HookOutsideTouch && caps.LaunchHooks:
 		return string(h.ID()) + " hooks have no " + event + " event (it is a folder hook's)"
 	}

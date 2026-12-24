@@ -1611,12 +1611,14 @@ struct WorkbenchCLI {
 
     /// How to launch `agent` in workbench `workbenchID` (spec 2026-10-12
     /// §4.2): its binary, `PATH` prefix and argv. Exit 3 is "no binary for
-    /// the agent", thrown as `WorkbenchCLIError.agentNotFound`.
-    func launchArgs(agent: AgentKind, workbenchID: Int64) async throws -> AgentLaunchArgs {
+    /// the agent", thrown as `WorkbenchCLIError.agentNotFound`. For an agent
+    /// whose sessions need files of their own the call also writes those of
+    /// session `rowID`; exit 1 when it could not.
+    func launchArgs(agent: AgentKind, workbenchID: Int64, rowID: Int64) async throws -> AgentLaunchArgs {
         let data: Data
         do {
             data = try await runner.run(args: ["workbench", "launch-args", "--agent", agent.rawValue,
-                                               "--workbench", String(workbenchID), "--json"])
+                                               "--workbench", String(workbenchID), "--row", String(rowID), "--json"])
         } catch CLIRunnerError.nonZeroExit(code: 3, _) {
             throw WorkbenchCLIError.agentNotFound(agent)
         }

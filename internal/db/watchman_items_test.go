@@ -669,7 +669,7 @@ func TestPromoteWatchmanHandover_DecidingItemBecomesHandover(t *testing.T) {
 func TestDoneWatchmanItemsWithError_ListsAndClears(t *testing.T) {
 	d := openTestDB(t)
 	wmTestWorkbench(t, d, 1)
-	id := wmQueueAsk(t, d, 5)
+	id := wmQueueAsk(t, d, mustInsertAsk(t, d, OwnerAsk{WorkbenchID: 1, Kind: "question", Title: "t"}))
 	_, err := d.Exec(`UPDATE watchman_items SET kind = 'handover', session_id = 77 WHERE id = ?`, id)
 	require.NoError(t, err)
 	wmArmSession(t, d, 77) // the claim requires the arming
@@ -721,11 +721,43 @@ func TestWatchmanItemArmed_SessionOrTargetAncestor(t *testing.T) {
 	require.True(t, armed, "the session armed directly")
 }
 
+// A start once refused for an unguarded agent is not claimed while another
+// handover's start on the target is under way; one never refused is.
+func TestClaimWatchmanItemStep_OneStartPerTarget(t *testing.T) {
+	d, wb, _, leaf := driveFixture(t)
+	owed := func() int64 {
+		ref := mustInsertAsk(t, d, OwnerAsk{WorkbenchID: wb, Kind: "question", Title: "t"})
+		res, err := d.Exec(`INSERT INTO watchman_items (workbench_id, target_id, kind, ref_kind, ref_id, state, outcome, error, created_at, decided_at)
+			VALUES (?, ?, 'handover', 'ask', ?, 'done', 'answered', ?, '2026-12-01T10:00:00Z', '2026-12-01T10:00:00Z')`, wb, leaf, ref, WatchmanStartPending)
+		require.NoError(t, err)
+		id, _ := res.LastInsertId()
+		return id
+	}
+	claim := func(id int64) bool {
+		_, claimed, err := d.ClaimWatchmanItemStep(id, WatchmanStartPending, WatchmanStartClaimed)
+		require.NoError(t, err)
+		return claimed
+	}
+	first, second, refused := owed(), owed(), owed()
+	_, err := d.Exec(`INSERT INTO watchman_items (workbench_id, target_id, kind, ref_kind, ref_id, state, outcome, delivery, created_at)
+		VALUES (?, ?, 'drive', 'start', 1, 'done', 'superseded', ?, '2026-12-01T10:00:00Z')`,
+		wb, leaf, watchmanRefusalKey(WatchmanRefusedHandover, refused, "")+"acme")
+	require.NoError(t, err)
+	require.True(t, claim(first))
+	require.False(t, claim(refused), "another start on the target is under way")
+	require.True(t, claim(second), "never refused")
+	for _, id := range []int64{first, second} {
+		_, err = d.SetWatchmanItemError(id, WatchmanStartClaimed, WatchmanHandoverMayHaveStarted)
+		require.NoError(t, err)
+	}
+	require.True(t, claim(refused))
+}
+
 // The claim re-checks the arming in its own statement: no row, no claim.
 func TestClaimWatchmanItemStep_NeedsTheArming(t *testing.T) {
 	d := openTestDB(t)
 	wmTestWorkbench(t, d, 1)
-	id := wmQueueAsk(t, d, 5)
+	id := wmQueueAsk(t, d, mustInsertAsk(t, d, OwnerAsk{WorkbenchID: 1, Kind: "question", Title: "t"}))
 	_, err := d.Exec(`UPDATE watchman_items SET kind = 'handover', session_id = 77, state = 'done', outcome = 'answered', error = ? WHERE id = ?`,
 		WatchmanStartPending, id)
 	require.NoError(t, err)

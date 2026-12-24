@@ -30,7 +30,7 @@ extension TerminalCenter {
     /// be listed, so the caller does not drop the id on it.
     func resumesStoredID(_ session: TerminalSession, home: URL?) throws -> Bool {
         guard let agent = session.kind.agent?.session, !agent.caps.appSessionID,
-              let id = session.agentSessionID, TerminalLaunch.isValidSessionID(id) else {
+              let id = session.agentSessionID, agent.isValidSessionID(id) else {
             return false
         }
         return try agent.transcriptExists(id: id, storedPath: session.transcriptPath, home: home, in: transcriptLookups)

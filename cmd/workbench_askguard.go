@@ -153,7 +153,7 @@ func writeToolDenial(stdout io.Writer, reason string) {
 // prints nothing on stdout, so the tool runs (PROJ-13).
 func runCodexAskGuardHook(h harness.Harness, stdin io.Reader, stdout, stderr io.Writer) {
 	defer func() { _ = recover() }()
-	row, in, ok := readCodexHook(h, stdin, stderr, "ask guard skipped", askGuardInputWait, hookStdinLimit, openAskGuardDB)
+	row, in, ok := readLaunchHook(h, stdin, stderr, "ask guard skipped", askGuardInputWait, hookStdinLimit, openAskGuardDB)
 	if !ok || in.ToolName != codexAskGuardTool {
 		return
 	}

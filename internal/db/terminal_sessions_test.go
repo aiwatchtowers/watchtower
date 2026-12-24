@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -2573,5 +2574,25 @@ func TestDeleteMarkedTerminalSession_OnlyItsOwnStamp(t *testing.T) {
 	}
 	if _, err := d.GetTerminalSession(id); !errors.Is(err, ErrTerminalSessionNotFound) {
 		t.Fatalf("the row stayed: %v", err)
+	}
+}
+
+// A workbench's session rows, every kind, and no other workbench's.
+func TestWorkbenchSessionIDs(t *testing.T) {
+	d := openTestDB(t)
+	a := closeRow(t, d)
+	var wb int64
+	if err := d.QueryRow(`SELECT project_id FROM terminal_sessions WHERE id = ?`, a).Scan(&wb); err != nil {
+		t.Fatal(err)
+	}
+	res, err := d.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path) VALUES (?, 'claude', 'Ship', '/tmp/acme')`, wb)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, _ := res.LastInsertId()
+	closeRow(t, d) // another workbench
+	got, err := d.WorkbenchSessionIDs(t.Context(), wb)
+	if err != nil || !slices.Equal(got, []int64{a, b}) {
+		t.Fatalf("ids = %v, %v; want [%d %d]", got, err, a, b)
 	}
 }

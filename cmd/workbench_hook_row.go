@@ -78,8 +78,8 @@ func noteForeignCodexSession(w io.Writer, row db.TerminalSession, incoming, what
 	if !row.AgentSessionID.Valid || stored == "" || incoming == "" || incoming == stored {
 		return
 	}
-	fmt.Fprintf(w, "watchtower: codex %s ignored: terminal session %d stores session %s, the hook came from session %s\n",
-		what, row.ID, stored, briefClip(incoming, 40))
+	fmt.Fprintf(w, "watchtower: %s %s ignored: terminal session %d stores session %s, the hook came from session %s\n",
+		row.Kind, what, row.ID, stored, briefClip(incoming, 40))
 }
 
 // codexHookRow opens the database with open and resolves the Codex row the
@@ -114,16 +114,26 @@ func openHookDB() (*db.DB, error) {
 	return database, err
 }
 
-// readCodexHook resolves the Codex row a state, Stop or ask-guard hook runs
+// readLaunchHook resolves the Codex row a state, Stop or ask-guard hook runs
 // in, then reads its event (at most limit bytes, waiting at most wait). It
 // records nothing: the Codex event mapping (spec §6.3, §6.4) consumes the
 // row and event it returns. ok is false when there is no row or no event; a
 // real failure is one stderr line prefixed with what.
-func readCodexHook(h harness.Harness, stdin io.Reader, stderr io.Writer, what string, wait time.Duration, limit int64,
+func readLaunchHook(h harness.Harness, stdin io.Reader, stderr io.Writer, what string, wait time.Duration, limit int64,
 	open func() (*db.DB, error)) (row db.TerminalSession, ev hookEvent, ok bool) {
+	return readLaunchHookLook(h, stdin, stderr, what, wait, limit, open, nil)
+}
+
+// readLaunchHookLook is readLaunchHook with one more read (look) on the
+// database it opened for the row, so the caller opens none of its own for it.
+func readLaunchHookLook(h harness.Harness, stdin io.Reader, stderr io.Writer, what string, wait time.Duration, limit int64,
+	open func() (*db.DB, error), look func(*db.DB, db.TerminalSession)) (row db.TerminalSession, ev hookEvent, ok bool) {
 	database, row, ok := codexHookRow(h, stderr, what, open)
 	if !ok {
 		return db.TerminalSession{}, hookEvent{}, false
+	}
+	if look != nil {
+		look(database, row)
 	}
 	_ = database.Close()
 	ctx, cancel := context.WithTimeout(context.Background(), wait)

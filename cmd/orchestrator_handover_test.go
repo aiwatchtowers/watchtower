@@ -16,9 +16,11 @@ import (
 
 	"watchtower/internal/config"
 	"watchtower/internal/db"
+	"watchtower/internal/harness/opencode/opencodetest"
 	internalmcp "watchtower/internal/mcp"
 	"watchtower/internal/orchestrator"
 	"watchtower/internal/tools"
+	"watchtower/internal/workbenchfolders"
 )
 
 // handOverFx is the console chat's server for the owner's Mac turn t2 on a
@@ -178,4 +180,17 @@ func TestOrchestratorTurnOn_StdoutStaysClean(t *testing.T) {
 	var on int
 	require.NoError(t, fx.d.QueryRow(`SELECT COUNT(*) FROM watchman_workbenches WHERE workbench_id = ?`, fx.wb).Scan(&on))
 	assert.Equal(t, 1, on)
+}
+
+// The Watchman chat's start_session is Watchman's start: an agent nothing
+// guards is refused before anything else is read (the workbench named here
+// does not exist, so an unmarked start would fail on it instead).
+func TestOrchestratorStart_IsWatchmansStart(t *testing.T) {
+	opencodetest.KnownProvider(t)
+	fx := newOrchestratorFx(t)
+	deps := orchestratorToolDeps(&config.Config{ActiveWorkspace: "test-ws"}, fx.d)
+	_, err := deps.Start(context.Background(), orchestrator.StartRequest{WorkbenchID: fx.wb + 1000, Agent: "opencode", Brief: "b"})
+	var refusal *workbenchfolders.Refusal
+	require.ErrorAs(t, err, &refusal)
+	assert.Equal(t, workbenchfolders.CodeAgentUnguarded, refusal.Code)
 }

@@ -57,6 +57,17 @@ type Caps struct {
 	// LaunchViaCLI: the Desktop asks the CLI for the session's launch argv
 	// (`launch-args`) instead of filling a recipe itself.
 	LaunchViaCLI bool
+	// Unguarded: the harness's sessions run without Watchman's guard on
+	// their tool calls, so Watchman can never be armed for one, neither
+	// itself nor under an armed target (db.WatchmanArmedSessions).
+	Unguarded bool
+	// HookPlugin: a plugin of ours, loaded into each session, runs the
+	// harness's hooks. It is the only thing that asks HookPermissionEvaluate,
+	// it reads the stop hook's exit code (non-zero = the turn's end was not
+	// recorded), and Watchman takes a session only once its plugin reported
+	// after the launch (db.SilentHookPlugin): a plugin that did not load
+	// checks no tool call.
+	HookPlugin bool
 	// AssistantConnectors: the harness reaches the owner's claude.ai-style
 	// assistant connectors (Slack Live, chat connectors).
 	AssistantConnectors bool

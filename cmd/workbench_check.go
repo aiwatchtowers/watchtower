@@ -489,24 +489,27 @@ func runStopHook(ctx context.Context, h harness.Harness, stdin io.Reader, stdout
 
 // runCodexStopHook serves the current combined Stop and the drift check
 // still registered on older launches. Only the combined decision owns the
-// session's transition to waiting.
-func runCodexStopHook(ctx context.Context, h harness.Harness, stdin io.Reader, stdout, stderr io.Writer, withAskGuard bool) {
+// session's transition to waiting. ended says it did its part: the row's end
+// was written (or held back by a newer event), or the block was printed. A
+// HookPlugin agent's plugin reads it as the exit code; no other agent does.
+func runCodexStopHook(ctx context.Context, h harness.Harness, stdin io.Reader, stdout, stderr io.Writer, withAskGuard bool) (ended bool) {
 	defer func() {
 		if r := recover(); r != nil {
+			ended = false
 			fmt.Fprintf(stderr, "watchtower: board drift check failed: %v\n", r)
 		}
 	}()
 	at := hookNow()
-	row, in, ok := readCodexHook(h, stdin, stderr, "board drift check skipped", stopHookStdinWait,
+	row, in, ok := readLaunchHook(h, stdin, stderr, "board drift check skipped", stopHookStdinWait,
 		sessionStateStdinLimit, openHookDB)
 	if !ok {
-		return
+		return false
 	}
 	noteForeignCodexSession(stderr, row, in.SessionID, "Stop state")
 	cfg, database, err := openJiraCmdDB()
 	if err != nil {
 		fmt.Fprintf(stderr, "watchtower: board drift check skipped%s: %v\n", stopStateLost(in.SessionID), err)
-		return
+		return false
 	}
 	defer database.Close()
 	if !withAskGuard {
@@ -515,14 +518,29 @@ func runCodexStopHook(ctx context.Context, h harness.Harness, stdin io.Reader, s
 		if !in.StopHookActive {
 			stopHookDrift(ctx, stdout, stderr, database, row.WorkbenchID.Int64, driftCacheDir(cfg))
 		}
-		return
+		return true
 	}
-	if codexCombinedStopBlocked(ctx, stdout, stderr, cfg, database, row, in, at) {
-		return
+	out := &printedWriter{w: stdout}
+	if codexCombinedStopBlocked(ctx, out, stderr, cfg, database, row, in, at) {
+		return out.printed // false: interrupted, or the block did not reach the agent
 	}
 	if err := recordCodexStopState(database, row, in, at); err != nil {
 		fmt.Fprintf(stderr, "watchtower: session state not recorded: %v\n", err)
+		return false
 	}
+	return in.SessionID != "" && in.SessionID == row.AgentSessionID.String // another session's Stop wrote nothing
+}
+
+// printedWriter remembers whether everything written to w got there.
+type printedWriter struct {
+	w       io.Writer
+	printed bool
+}
+
+func (p *printedWriter) Write(b []byte) (int, error) {
+	n, err := p.w.Write(b)
+	p.printed = err == nil
+	return n, err //nolint:wrapcheck // a pass-through
 }
 
 // recordCodexStopState records the Stop's "waiting" on row with the open
@@ -537,7 +555,7 @@ func recordCodexStopState(database *db.DB, row db.TerminalSession, in hookEvent,
 	if err != nil {
 		return err
 	}
-	turn := hookTurn{stop: true, cwd: hookCwd("Stop", "", in.Cwd)}
+	turn := hookTurn{stop: true, cwd: launchHookCwd(row, in, "Stop", "")}
 	if n := codexBackgroundCount(turns); n > 0 {
 		turn.background = sql.NullInt64{Int64: n, Valid: true}
 	}

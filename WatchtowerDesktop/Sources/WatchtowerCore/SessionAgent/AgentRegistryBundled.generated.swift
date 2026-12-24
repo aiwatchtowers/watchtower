@@ -88,7 +88,13 @@ enum AgentRegistryBundled {
       "claude_session_files": false
     },
     "opencode": {
-      "state_events": [],
+      "state_events": [
+        "UserPromptSubmit",
+        "PostToolUse",
+        "PermissionRequest",
+        "Interrupt",
+        "Stop"
+      ],
       "failure_signal": "none",
       "interrupt_signal": "none",
       "idle_signal": false,
@@ -100,7 +106,7 @@ enum AgentRegistryBundled {
       "compressed_transcript": false,
       "subagent_feed": false,
       "analytics": false,
-      "launch_hooks": false,
+      "launch_hooks": true,
       "background_tasks": false,
       "app_session_id": true,
       "analytics_context": false,
@@ -181,7 +187,8 @@ enum AgentRegistryBundled {
         },
         "launch_via_cli": false,
         "assistant_connectors": true,
-        "quota": true
+        "quota": true,
+        "unguarded": false
       },
       "setup": {
         "version": null,
@@ -359,7 +366,8 @@ enum AgentRegistryBundled {
         },
         "launch_via_cli": true,
         "assistant_connectors": false,
-        "quota": true
+        "quota": true,
+        "unguarded": false
       },
       "setup": {
         "version": null,
@@ -477,7 +485,8 @@ enum AgentRegistryBundled {
         },
         "launch_via_cli": false,
         "assistant_connectors": false,
-        "quota": false
+        "quota": false,
+        "unguarded": false
       },
       "setup": {
         "version": null,
@@ -518,7 +527,13 @@ enum AgentRegistryBundled {
       },
       "caps": {
         "session": {
-          "state_events": [],
+          "state_events": [
+            "UserPromptSubmit",
+            "PostToolUse",
+            "PermissionRequest",
+            "Interrupt",
+            "Stop"
+          ],
           "failure_signal": "none",
           "interrupt_signal": "none",
           "idle_signal": false,
@@ -530,15 +545,16 @@ enum AgentRegistryBundled {
           "compressed_transcript": false,
           "subagent_feed": false,
           "analytics": false,
-          "launch_hooks": false,
+          "launch_hooks": true,
           "background_tasks": false,
           "app_session_id": true,
           "analytics_context": false,
           "claude_session_files": false
         },
-        "launch_via_cli": false,
+        "launch_via_cli": true,
         "assistant_connectors": false,
-        "quota": false
+        "quota": false,
+        "unguarded": true
       },
       "setup": {
         "version": null,
@@ -594,7 +610,11 @@ enum AgentRegistryBundled {
         "env_scrub": [],
         "path_probe_dirs": [
           ".opencode/bin/"
-        ]
+        ],
+        "session_id": {
+          "prefix": "ses_",
+          "random": 26
+        }
       },
       "plan_usage": {
         "has_usage": false,

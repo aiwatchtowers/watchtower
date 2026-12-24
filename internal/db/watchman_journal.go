@@ -47,7 +47,7 @@ func (db *DB) WatchmanWaitingForLearning(workbenchID int64) (int, error) {
 		         OR (watchman_items.kind = 'handover' AND a.status IN ('answered', 'delivered')
 		             AND EXISTS (SELECT 1 FROM watchman_items t WHERE t.ref_kind = 'ask' AND t.ref_id = a.id
 		                         AND t.kind != 'handover' AND t.state = 'done' AND t.outcome = 'answered')))))
-		  AND `+watchmanItemArmedSQL, workbenchID).Scan(&n); err != nil {
+		  AND `+watchmanItemArmedSQL(), workbenchID).Scan(&n); err != nil {
 		return 0, fmt.Errorf("counting the watchman items waiting for learning on workbench %d: %w", workbenchID, err)
 	}
 	return n, nil

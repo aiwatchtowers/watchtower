@@ -118,6 +118,16 @@ type SessionProfile struct {
 	// PathProbeDirs are the install roots, relative to the home folder,
 	// the Desktop's binary lookup probes.
 	PathProbeDirs []string `json:"path_probe_dirs"`
+	// SessionID is the agent's session id format; nil is a lowercase
+	// canonical UUID.
+	SessionID *SessionIDFormat `json:"session_id,omitempty"`
+}
+
+// SessionIDFormat is a session id of Prefix and exactly Random characters of
+// 0-9A-Za-z.
+type SessionIDFormat struct {
+	Prefix string `json:"prefix"`
+	Random int    `json:"random"`
 }
 
 // InputProfile is the agent's composer keys: Submit sends the prompt,
@@ -190,11 +200,20 @@ type CLILauncher interface {
 }
 
 // LaunchArgs is a CLILauncher's answer: the binary, its directory to put
-// in front of PATH, and the flags the caller appends the prompt to.
+// in front of PATH, the flags, and how the caller appends the session id
+// and the prompt to them.
 type LaunchArgs struct {
 	Binary      string   `json:"binary"`
 	PathPrepend string   `json:"path_prepend"`
 	Args        []string `json:"args"`
+	// SessionFlag and PromptFlag say how the caller appends the session id
+	// (on a start and on a resume alike) and the first prompt: each behind
+	// its flag. Empty: `resume <id>` on a resume only, the prompt after `--`.
+	SessionFlag string `json:"session_flag,omitempty"`
+	PromptFlag  string `json:"prompt_flag,omitempty"`
+	// Env is what a SessionPreparer's PrepareSession returned for the row the
+	// caller named.
+	Env []string `json:"env,omitempty"`
 }
 
 // ErrBinaryNotFound means no binary of the agent could be resolved.

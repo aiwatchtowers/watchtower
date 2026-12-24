@@ -56,6 +56,9 @@ package struct AgentRow: Decodable, Equatable, Sendable {
         package var launchViaCLI: Bool = false
         package var assistantConnectors: Bool = false
         package var quota: Bool = false
+        /// Nothing checks its tool calls against Watchman's limits yet:
+        /// Watchman takes no session of it (Go's `harness.Caps.Unguarded`).
+        package var unguarded: Bool = false
 
         init() {}
 
@@ -65,6 +68,7 @@ package struct AgentRow: Decodable, Equatable, Sendable {
             launchViaCLI = c.value("launch_via_cli", false)
             assistantConnectors = c.value("assistant_connectors", false)
             quota = c.value("quota", false)
+            unguarded = c.value("unguarded", false)
         }
     }
 
@@ -156,6 +160,8 @@ package struct AgentRow: Decodable, Equatable, Sendable {
         package var envScrub: [String]
         /// Folders, relative to the home folder, that the vendor's installer owns.
         package var pathProbeDirs: [String]
+        /// The agent's session id format; nil is a lowercase canonical UUID.
+        package var sessionID: SessionIDFormat?
 
         package init(from decoder: Decoder) throws {
             let c = try decoder.container(keyedBy: AnyKey.self)
@@ -165,6 +171,29 @@ package struct AgentRow: Decodable, Equatable, Sendable {
             settingsDirs = c.value("settings_dirs", [])
             envScrub = c.value("env_scrub", [])
             pathProbeDirs = c.value("path_probe_dirs", [])
+            sessionID = c.optional("session_id")
+        }
+    }
+
+    /// A session id of `prefix` and exactly `random` characters of 0-9A-Za-z
+    /// (Go `harness.SessionIDFormat`).
+    package struct SessionIDFormat: Decodable, Equatable, Sendable {
+        package var prefix: String
+        package var random: Int
+
+        private static let alphabet = Array("0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz".unicodeScalars)
+
+        /// Checked by scalar: a letter with a combining mark is no letter.
+        package func isValid(_ id: String) -> Bool {
+            let scalars = Array(id.unicodeScalars), start = Array(prefix.unicodeScalars)
+            return random > 0 && scalars.count == start.count + random && scalars.starts(with: start)
+                && scalars.dropFirst(start.count).allSatisfy(Self.alphabet.contains)
+        }
+
+        package func newID() -> String {
+            var id = prefix
+            for _ in 0..<max(random, 0) { id.unicodeScalars.append(Self.alphabet[Int.random(in: Self.alphabet.indices)]) }
+            return id
         }
     }
 

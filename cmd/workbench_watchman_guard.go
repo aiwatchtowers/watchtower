@@ -14,6 +14,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"watchtower/internal/agentkind"
 	"watchtower/internal/db"
 	"watchtower/internal/harness"
 	"watchtower/internal/watchman"
@@ -29,9 +30,6 @@ const (
 	watchmanGuardReadBudget = 500 * time.Millisecond
 	watchmanGuardBusy       = 500 * time.Millisecond
 	watchmanGuardGitWait    = 500 * time.Millisecond
-	// watchmanGuardLineRunes caps one denial's line in the journal, so a
-	// few fit the item's question.
-	watchmanGuardLineRunes = 400
 )
 
 var (
@@ -186,7 +184,9 @@ func (g *watchmanGuardRun) deny(limit watchman.HardLimit) {
 // database, or a sidecar marked limits-unavailable), a sidecar that exists
 // but cannot be read, a panic. The database not read within
 // watchmanGuardReadBudget → the arm sidecar decides (with the owner's
-// limits it carries), and nothing is journalled.
+// limits it carries), and nothing is journalled. There an armed target or an
+// unreadable sidecar means armed, except for a kind Watchman takes no session
+// of (agentkind.Kind.Unguarded): that one is armed only when it is listed.
 func runWatchmanGuard(stdin io.Reader, stdout, stderr io.Writer, h harness.Harness, deps watchmanGuardDeps) {
 	rowID, ok, err := terminalSessionRowID()
 	if !ok || err != nil {
@@ -233,12 +233,17 @@ func runWatchmanGuard(stdin io.Reader, stdout, stderr io.Writer, h harness.Harne
 	dir := in.Cwd
 	if read.err != nil {
 		fmt.Fprintf(stderr, "watchtower: watchman guard: %v; the arm sidecar decides\n", read.err)
+		// Watchman takes no session of an unguarded kind, so only a session the
+		// sidecar names (another agent's, this one run inside it) is armed.
+		neverArmed := agentkind.Kind(h.ID()).Unguarded()
 		sc, err := deps.sidecar()
-		if err != nil { // a sidecar that is there but cannot be read: armed, unreadable
+		if err != nil && neverArmed {
+			fmt.Fprintf(stderr, "watchtower: watchman guard: %v\n", err)
+		} else if err != nil { // a sidecar that is there but cannot be read: armed, unreadable
 			fmt.Fprintf(stderr, "watchtower: watchman guard: %v\n", err)
 			g.armed, unreadable = true, true
 		} else {
-			g.armed = slices.Contains(sc.Sessions, rowID) || sc.TargetsArmed
+			g.armed = slices.Contains(sc.Sessions, rowID) || (sc.TargetsArmed && !neverArmed)
 			unreadable = unreadable || sc.LimitsUnavailable // not all the owner's limits are in it
 		}
 		ask.Worktrees, extra = sidecarWorktreesOf(sc, in.Cwd), sc.Limits
@@ -260,7 +265,7 @@ func runWatchmanGuard(stdin io.Reader, stdout, stderr io.Writer, h harness.Harne
 			fmt.Fprintf(stderr, "watchtower: watchman guard: the hook input: %v\n", inErr)
 		}
 		deny, limit = true, watchman.LimitUnreadable
-		ask.Tool, ask.Summary = cmp.Or(in.ToolName, "(unknown tool)"), "the hook input or the owner's limits could not be read"
+		ask.Tool, ask.Summary = cmp.Or(in.ToolName, in.UnreadTool, "(unknown tool)"), "the hook input or the owner's limits could not be read"
 	} else {
 		ask.Tool, ask.Summary = in.ToolName, watchmanGuardSummary(in)
 		if filepath.IsAbs(in.Cwd) {
@@ -280,12 +285,8 @@ func runWatchmanGuard(stdin io.Reader, stdout, stderr io.Writer, h harness.Harne
 	if read.err != nil {
 		return
 	}
-	line := fmt.Sprintf("%s — %s: %s", limit, ask.Tool, strings.Join(strings.Fields(watchman.Redact(ask.Summary)), " "))
-	err = read.store.ParkWatchmanGuard(db.WatchmanItem{
-		WorkbenchID: read.session.WorkbenchID, SessionID: rowID, TargetID: read.session.TargetID,
-		Question: watchman.Clip(line, watchmanGuardLineRunes), ParkReason: string(limit),
-	}, deps.now())
-	if err != nil {
+	item := watchmanact.GuardItem(read.session, limit, ask.Tool, ask.Summary)
+	if err := read.store.ParkWatchmanGuard(item, deps.now()); err != nil {
 		fmt.Fprintf(stderr, "watchtower: watchman guard: the denial was not journalled: %v\n", err)
 	}
 }

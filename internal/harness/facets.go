@@ -74,6 +74,7 @@ const (
 	HookAskGuardPreToolUse = "ask-guard-pre-tool-use" // PreToolUse: the agent's own ask tool denied
 	HookWatchmanGuard      = "watchman-guard"         // PreToolUse: Watchman's hard limits
 	HookPermissionWait     = "permission-wait"        // PermissionRequest held for the phone's answer
+	HookPermissionEvaluate = "permission-evaluate"    // a permission question answered from Watchman's limits while armed
 	HookSessionState       = "session-state"          // the row's state from every state event
 	HookOutsideTouch       = "outside-touch"          // PostToolUse: repositories outside the bench
 )
@@ -81,7 +82,49 @@ const (
 // HookEvents is every generic hook, in a fixed order.
 func HookEvents() []string {
 	return []string{HookBrief, HookCheck, HookAskGuardStop, HookAskGuardPreToolUse, HookWatchmanGuard,
-		HookPermissionWait, HookSessionState, HookOutsideTouch}
+		HookPermissionWait, HookPermissionEvaluate, HookSessionState, HookOutsideTouch}
+}
+
+// SessionPreparer is a module whose sessions need files of their own on disk
+// before the agent starts. Both launch paths call it for every start and
+// resume: sessionstart before the run reaches the session host, and
+// `workbench launch-args --row N` for a start the Desktop makes.
+type SessionPreparer interface {
+	// PrepareSession writes what the session needs and returns the NAME=value
+	// entries its process starts with. It may run again for the same row, and
+	// at the same time in another process. An error refuses the launch; its
+	// text carries no content of the owner's files.
+	PrepareSession(ctx context.Context, s PrepareInput) (env []string, err error)
+}
+
+// LaunchNoticeEnv is a PrepareSession entry for the person, not the agent: a
+// line the start command prints before the agent runs and then unsets.
+const LaunchNoticeEnv = "WATCHTOWER_LAUNCH_NOTICE"
+
+// LaunchExportsEnv is a PrepareSession entry of shell text, `export
+// NAME='value' …`, that the start command evaluates after the login profile
+// and then unsets: values a profile must not replace reach the agent under
+// their own names this way.
+const LaunchExportsEnv = "WATCHTOWER_LAUNCH_EXPORTS"
+
+// PrepareInput is one session about to start.
+type PrepareInput struct {
+	// Workspace is the folder the session folders live under: the one that
+	// holds the database.
+	Workspace string
+	Row       int64
+	// SessionID is the row's agent session id (ValidSessionID).
+	SessionID string
+	// HookBinary is the watchtower binary the agent's hooks and its workbench
+	// MCP server run; MCPArgs is that server's arguments.
+	HookBinary string
+	MCPArgs    []string
+	// SkillDirs are skill folders the agent reads beyond the owner's own.
+	SkillDirs []string
+	// LoginEnv is the environment of the owner's login shell, which the
+	// session's shell has too (nil, or a nil map when it could not be read:
+	// this process's environment stands for it).
+	LoginEnv func() map[string]string
 }
 
 // Feed reads the agent's transcripts into the Workchat feed.

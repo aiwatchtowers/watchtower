@@ -30,6 +30,12 @@ type Descriptor struct {
 	Label string
 	// DisplayName is the kind's product name for UI and brief text.
 	DisplayName string
+	// Unguarded: nothing checks the kind's tool calls against Watchman's
+	// hard limits yet, so none of its sessions is ever armed.
+	Unguarded bool
+	// HookPlugin: a plugin of ours, loaded into each session, runs the kind's
+	// hooks (harness.Caps.HookPlugin).
+	HookPlugin bool
 }
 
 // registry is every agent kind, in display order. The session adapter of
@@ -168,4 +174,45 @@ func SQLKinds() string {
 		quoted[i] = "'" + string(d.Kind) + "'"
 	}
 	return "(" + strings.Join(quoted, ",") + ")"
+}
+
+// Unguarded reports whether the kind's sessions can never be armed
+// (Descriptor.Unguarded).
+func (k Kind) Unguarded() bool {
+	d, _ := lookup(string(k))
+	return d.Unguarded
+}
+
+// HookPlugin reports whether a plugin of ours runs the kind's hooks
+// (Descriptor.HookPlugin).
+func (k Kind) HookPlugin() bool {
+	d, _ := lookup(string(k))
+	return d.HookPlugin
+}
+
+// SQLHookPlugins is the kinds whose hooks a plugin of ours runs, as an SQL
+// list literal; an empty list, which no kind is in, when there is none.
+func SQLHookPlugins() string {
+	var quoted []string
+	for _, d := range descriptors() {
+		if d.HookPlugin {
+			quoted = append(quoted, "'"+string(d.Kind)+"'")
+		}
+	}
+	return "(" + strings.Join(quoted, ",") + ")"
+}
+
+// SQLGuarded is the condition " AND <column> NOT IN (…)" that leaves out the
+// kinds Watchman cannot take (Descriptor.Unguarded); "" when there is none.
+func SQLGuarded(column string) string {
+	var quoted []string
+	for _, d := range descriptors() {
+		if d.Unguarded {
+			quoted = append(quoted, "'"+string(d.Kind)+"'")
+		}
+	}
+	if len(quoted) == 0 {
+		return ""
+	}
+	return " AND " + column + " NOT IN (" + strings.Join(quoted, ",") + ")"
 }

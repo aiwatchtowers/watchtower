@@ -52,6 +52,10 @@ package struct TerminalSession: Codable, FetchableRecord, Identifiable, Equatabl
         /// Whether this is a coding-agent session (Claude Code or Codex) rather than a shell.
         package var isAgent: Bool { agent != nil }
 
+        /// Whether Watchman can take this session: an agent whose tool calls
+        /// are checked against its limits (Go refuses any other).
+        package var canBeHandedToWatchman: Bool { agent?.row?.caps.unguarded == false }
+
         /// Whether the session strip offers this session's Terminal/Workchat,
         /// Report and Review, ⌃` swaps its modes, and the header's Session and
         /// Changes may open on it: every kind but a shell, which has no

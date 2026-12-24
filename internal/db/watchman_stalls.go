@@ -470,7 +470,7 @@ func (db *DB) DeleteWatchmanStall(sessionID int64) error {
 // acts for: taken back, finished, ended or being deleted (the arming rule of
 // armedSessionsFrom). n is how many went.
 func (db *DB) PruneWatchmanStalls() (n int64, err error) {
-	res, err := db.Exec(`DELETE FROM watchman_stalls WHERE session_id NOT IN (SELECT id FROM (` + armedSessionsFrom + `))`)
+	res, err := db.Exec(`DELETE FROM watchman_stalls WHERE session_id NOT IN (SELECT id FROM (` + armedSessionsFrom() + `))`)
 	if err != nil {
 		return 0, fmt.Errorf("pruning watchman stalls: %w", err)
 	}
@@ -589,7 +589,7 @@ func insertWatchmanStallItem(tx *sql.Tx, sessionID, targetID, workbenchID int64,
 func (db *DB) ParkWatchmanStall(row WatchmanStallRow, targetID, workbenchID int64, reason string, at time.Time) (parked bool, err error) {
 	err = db.WithTx(func(tx *sql.Tx) error {
 		var n int
-		if err := tx.QueryRow(`SELECT COUNT(*) FROM (`+armedSessionsFrom+` AND ts.id = ?)`, row.SessionID).Scan(&n); err != nil {
+		if err := tx.QueryRow(`SELECT COUNT(*) FROM (`+armedSessionsFrom()+` AND ts.id = ?)`, row.SessionID).Scan(&n); err != nil {
 			return err //nolint:wrapcheck // wrapped below
 		}
 		if n == 0 {

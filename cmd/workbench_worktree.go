@@ -214,9 +214,10 @@ func installIntegrationParts(ctx context.Context, id int64, folder string, agent
 		cfg = &config.Config{}
 	}
 	// Codex's launch hooks need their trust step in the new folder; a
-	// Claude-only worktree skips it, any other (or no) agent gets it.
+	// Claude-only worktree and an agent whose plugin runs its hooks skip it,
+	// any other (or no) agent gets it.
 	a, known := sessionagent.For(agent)
-	needsLaunchHookTrust := !known || a.Caps().LaunchHooks
+	needsLaunchHookTrust := !known || (a.Caps().LaunchHooks && !agent.HookPlugin())
 	if needsLaunchHookTrust && codex.CodexFound(cfg, codexFindBinary) {
 		ctx, cancel := codexShutdownContext(ctx)
 		defer cancel()

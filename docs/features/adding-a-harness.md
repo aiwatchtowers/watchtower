@@ -61,6 +61,55 @@ change beyond its capability row.
    hashes read the exact lines).
 5. **Start**: a launch command, a not-found reason and message, and a wire
    value for the phone.
+   An agent whose session id is not a UUID declares its format
+   (`SessionProfile.SessionID`, a prefix and a count of characters): every
+   check (`harness.ValidSessionID`) and every new id, Go and Swift, follow
+   it. An agent that needs files of its own before it starts implements
+   `harness.SessionPreparer`: `sessionstart` and `workbench launch-args
+   --row N` (the Desktop's starts) both call it for a start and a resume,
+   under the row's lock (`<workspace>/sessions/<row>/prepare.lock`), and the
+   entries it returns join the process's environment, never its command
+   line. A refused prepare starts nothing: the row keeps its id and gets
+   the refusal as its `agent_error`. A Go path that deletes a row removes
+   its folder right after the delete commits
+   (`sessionstart.RemoveSessionDirs`); the daemon sweeps the folders of
+   deleted rows at its start and every 10 minutes
+   (`sessionstart.SweepSessionDirs`), which covers the Desktop's deletes. A
+   running session's folder is never removed. Until its hooks map tool
+   calls for the guard, the module sets `Caps.Unguarded`: Watchman takes
+   none of its sessions and refuses to start one (`agent_unguarded`). The
+   agent the start would run is asked on every pass, before anything is
+   claimed: a refusal is no failed start, and writes one card per (target,
+   cause, item, agent) or parks the requesting item. A request that runs the
+   default agent (a drive, an umbrella session, a handover's next session)
+   starts on the pass after the owner sets another default agent, unless
+   its reason ended meanwhile. A fix or a stall restart runs its own
+   session's agent: another default does not start it, and it stays parked
+   for the owner. A fix with no such agent (the session's kind is not
+   known, its row is gone, or an umbrella's final merge item) runs the
+   default one: it waits with one card and starts after the switch
+   (`docs/features/watchman.md`, "One start path").
+   An agent whose hooks run in a plugin of ours, loaded into each session,
+   sets `Caps.HookPlugin` (with `LaunchHooks`). Three things follow: a stop
+   hook that recorded nothing exits non-zero, never 2, so the plugin can
+   retry (every other agent's hook exits 0 as before); only such an agent
+   may call `permission-evaluate`, whose silence means "ask the owner"; and
+   Watchman takes a session only after a `session-state` hook of its plugin
+   came in since the launch (`db.SilentHookPlugin`). That heartbeat counts
+   only with `harness.Event.ToolGuard`, the plugin's word that its hook
+   before a tool is registered; the state is recorded without it too. The
+   heartbeat is written once per run. Its `Normalize` maps only the tools a
+   capture shows; an unknown one sets `harness.Event.UnreadTool`, which an
+   armed session is denied. `Caps.Unguarded` stands beside `HookPlugin` until
+   the tools an agent needs are mapped, and its refusal comes first, since a
+   restart would not help. OpenCode is there today: only its `shell` tool is
+   mapped (#3542). The state writes of such an agent order by time: the host
+   writes only at a launch (`db.StartHookPluginRun` clears the state) and for
+   a start that never ran (`db.SetTerminalSessionLaunchError`), a plugin's
+   hook stamped before either loses to it, a later one wins
+   (`TestOpenCodeRelaunchStoresTheFirstState`,
+   `TestOpenCodeLaunchErrorAndHooksOrderByTime`; among the hooks
+   `TestOpenCodeLateStateHookLoses`).
 6. **Schema**: nothing. Since migration 00232 `terminal_sessions.kind`
    names no agent; the kind validator that `internal/harness/all` installs
    (`db.ValidateKind`) admits every registered module with a session and

@@ -11,7 +11,7 @@ import (
 
 	"watchtower/internal/db"
 	"watchtower/internal/gitdir"
-	"watchtower/internal/terminal"
+	"watchtower/internal/harness"
 )
 
 // recordSessionLedger records, on the session of row rowID, the worktree
@@ -28,9 +28,9 @@ import (
 // (one hook process).
 // Its write waits for the lock as the event's state write did (lock: the
 // async hook's budget, board #988).
-func recordSessionLedger(database *db.DB, stderr io.Writer, rowID, workbenchID int64, sessionID, cwd string, at time.Time,
+func recordSessionLedger(database *db.DB, stderr io.Writer, rowID, workbenchID int64, agent harness.ID, sessionID, cwd string, at time.Time,
 	lock hookLockWait) {
-	if !terminal.IsSessionID(sessionID) {
+	if !harness.ValidSessionID(agent, sessionID) {
 		return // the state write already reported it
 	}
 	path := hookPath(cwd)

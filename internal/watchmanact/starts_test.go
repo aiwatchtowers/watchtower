@@ -15,12 +15,14 @@ import (
 	"watchtower/internal/askanswer"
 	"watchtower/internal/db"
 	"watchtower/internal/logredact"
+	"watchtower/internal/workbenchfolders"
 )
 
 // startEnv is a twinEnv whose target is armed itself, with a fake clock and
 // a scripted StartSession.
 type startEnv struct {
 	*twinEnv
+	aborts   int // the triggers abort made
 	now      time.Time
 	startErr error
 	calls    int
@@ -777,4 +779,300 @@ func TestStart_FailedStartCardKeepsTheFullReason(t *testing.T) {
 	cards := e.driveCards(db.WatchmanCardStartFailed)
 	require.Len(t, cards, 1)
 	assert.Contains(t, cards[0].ParkReason, "/planted-dir/planted-file")
+}
+
+// unguarded refuses every start of kind while *agent is it, as the wired
+// check does.
+func (e *startEnv) unguarded(agent *string, kind string) *workbenchfolders.Refusal {
+	refusal := &workbenchfolders.Refusal{Code: workbenchfolders.CodeAgentUnguarded, Agent: kind, Detail: "Watchman can't start sessions of " + kind}
+	e.twin.d.CheckAgent = func(_ context.Context, asked string) error {
+		if asked == "" {
+			asked = *agent
+		}
+		if asked == kind {
+			return refusal
+		}
+		return nil
+	}
+	return refusal
+}
+
+// abort makes every write of kind (a trigger's "INSERT ON t") fail, as a
+// crash in the middle of its transaction would leave it; mend undoes it.
+func (e *startEnv) abort(kind string) {
+	e.t.Helper()
+	e.aborts++
+	_, err := e.db.Exec(fmt.Sprintf(`CREATE TRIGGER abort_%d BEFORE %s BEGIN SELECT RAISE(ABORT, 'crash'); END`, e.aborts, kind))
+	e.must(err)
+}
+
+func (e *startEnv) mend() {
+	e.t.Helper()
+	for ; e.aborts > 0; e.aborts-- {
+		_, err := e.db.Exec(fmt.Sprintf(`DROP TRIGGER abort_%d`, e.aborts))
+		e.must(err)
+	}
+}
+
+func (e *startEnv) startRows() (n int) {
+	e.t.Helper()
+	e.must(e.db.QueryRow(`SELECT COUNT(*) FROM watchman_starts`).Scan(&n))
+	return n
+}
+
+// A start of an agent nothing guards is refused on every pass and leaves one
+// card, no claim and no failed start.
+func TestStart_UnguardedAgentRefusal(t *testing.T) {
+	const kind = "acme"
+	t.Run("one card over many passes, then only the default agent changes", func(t *testing.T) {
+		e := newStartEnv(t)
+		agent := kind
+		refusal := e.unguarded(&agent, kind)
+		for _, later := range []time.Duration{0, time.Second, StartRetryAfter, startWindow + time.Hour} {
+			e.now = e.now.Add(later)
+			for range MaxStartsPerDay + 1 {
+				assert.False(t, e.mustStart(e.req(0)), "after %s", later)
+			}
+		}
+		assert.Zero(t, e.calls, "refused before a claim")
+		assert.Zero(t, e.startRows())
+		cards := e.driveCards(db.WatchmanCardStartFailed)
+		require.Len(t, cards, 1)
+		assert.Equal(t, "parked", cards[0].Outcome)
+		assert.Equal(t, startFailedPrefix+refusal.Error()+defaultAgentHint, cards[0].ParkReason)
+		assert.Empty(t, e.driveCards(db.WatchmanCardCap))
+
+		agent = "claude" // the same second, no re-arm
+		assert.True(t, e.mustStart(e.req(0)))
+		assert.Equal(t, "superseded", e.driveCards(db.WatchmanCardStartFailed)[0].Outcome, "the stale card is closed")
+
+		agent = kind // a new refusal is told anew
+		assert.False(t, e.mustStart(e.req(0)))
+		cards = e.driveCards(db.WatchmanCardStartFailed)
+		require.Len(t, cards, 2)
+		assert.Equal(t, "parked", cards[1].Outcome)
+	})
+	t.Run("a closed card stays closed", func(t *testing.T) {
+		e := newStartEnv(t)
+		agent := kind
+		_ = e.unguarded(&agent, kind)
+		_, carded, err := e.twin.canStartCarded(context.Background(), e.req(0))
+		require.NoError(t, err)
+		assert.True(t, carded)
+		_, err = e.db.Exec(`UPDATE watchman_items SET owner_done_at = ? WHERE kind = 'drive'`, e.now.Format(time.RFC3339))
+		e.must(err)
+		for range 3 {
+			e.now = e.now.Add(startWindow)
+			_, carded, err = e.twin.canStartCarded(context.Background(), e.req(0))
+			require.NoError(t, err)
+			assert.False(t, carded, "no open card stands for the request")
+		}
+		assert.Len(t, e.driveCards(db.WatchmanCardStartFailed), 1)
+	})
+	t.Run("one card per cause and agent", func(t *testing.T) {
+		e := newStartEnv(t)
+		e.twin.d.StartSessionIn = func(context.Context, StartPlace) (int64, error) {
+			panic("a refused agent was started")
+		}
+		agent := kind
+		_ = e.unguarded(&agent, kind)
+		restart := e.req(0)
+		restart.Cause, restart.Agent = db.WatchmanStartRestart, kind
+		for range 2 {
+			assert.False(t, e.mustStart(e.req(0)))
+			assert.False(t, e.mustStart(restart))
+		}
+		require.Len(t, e.driveCards(db.WatchmanCardStartFailed), 2)
+		agent = "claude"
+		assert.True(t, e.mustStart(e.req(0)))
+		cards := e.driveCards(db.WatchmanCardStartFailed)
+		assert.Equal(t, []string{"superseded", "parked"}, []string{cards[0].Outcome, cards[1].Outcome},
+			"the restart's agent is still refused")
+		assert.NotContains(t, cards[1].ParkReason, "default agent", "a switch of the default does not start it")
+	})
+	// The default agent goes from one unguarded agent to another: the card of
+	// the first is ended with the card of the second, and back again.
+	t.Run("another unguarded agent takes the card over", func(t *testing.T) {
+		e := newStartEnv(t)
+		agent := kind
+		e.twin.d.CheckAgent = func(context.Context, string) error {
+			return &workbenchfolders.Refusal{Code: workbenchfolders.CodeAgentUnguarded, Agent: agent, Detail: "not " + agent}
+		}
+		assert.False(t, e.mustStart(e.req(0)))
+		other := e.req(0)
+		other.Cause = db.WatchmanStartFix // another request keeps its card
+		assert.False(t, e.mustStart(other))
+		open := func() (texts []string) {
+			for _, c := range e.driveCards(db.WatchmanCardStartFailed) {
+				if c.Outcome == "parked" {
+					texts = append(texts, c.ParkReason)
+				}
+			}
+			return texts
+		}
+		text := func(a string) string {
+			return startFailedPrefix + workbenchfolders.CodeAgentUnguarded + ": not " + a + defaultAgentHint
+		}
+		agent = "other"
+		for range 2 {
+			assert.False(t, e.mustStart(e.req(0)))
+			assert.Equal(t, []string{text(kind), text("other")}, open())
+		}
+		// The owner closes the second card; the first agent's refusal is told anew.
+		_, err := e.db.Exec(`UPDATE watchman_items SET owner_done_at = ? WHERE park_reason = ?`, e.now.Format(time.RFC3339), text("other"))
+		e.must(err)
+		agent = kind
+		assert.False(t, e.mustStart(e.req(0)))
+		assert.Equal(t, []string{text(kind), text(kind)}, open())
+	})
+	// The old card's end and the new card are one write.
+	t.Run("the first card stays when the second is not written", func(t *testing.T) {
+		e := newStartEnv(t)
+		agent := kind
+		e.twin.d.CheckAgent = func(context.Context, string) error {
+			return &workbenchfolders.Refusal{Code: workbenchfolders.CodeAgentUnguarded, Agent: agent, Detail: "no"}
+		}
+		assert.False(t, e.mustStart(e.req(0)))
+		agent = "other"
+		e.abort("INSERT ON watchman_items")
+		e.failStart(e.req(0))
+		cards := e.driveCards(db.WatchmanCardStartFailed)
+		require.Len(t, cards, 1)
+		assert.Equal(t, "parked", cards[0].Outcome)
+	})
+	// The refusal's settling fails after the claim: the claim goes on its
+	// own, so the next pass asks again at once. Only when that fails too does
+	// the claim stay, and it costs one wait and one slot of the cap.
+	t.Run("the settling fails", func(t *testing.T) {
+		for _, stuck := range []bool{false, true} {
+			e := newStartEnv(t)
+			e.startErr = &workbenchfolders.Refusal{Code: workbenchfolders.CodeAgentUnguarded, Agent: kind, Detail: "no"}
+			e.abort("INSERT ON watchman_items")
+			if stuck {
+				e.abort("DELETE ON watchman_starts")
+			}
+			e.failStart(e.req(0))
+			e.mend()
+			e.startErr = nil
+			if !stuck {
+				assert.Zero(t, e.startRows())
+				assert.True(t, e.mustStart(e.req(0)), "no wait")
+				continue
+			}
+			assert.Equal(t, 1, e.startRows())
+			assert.False(t, e.mustStart(e.req(0)))
+			e.now = e.now.Add(StartRetryAfter)
+			assert.True(t, e.mustStart(e.req(0)), "one wait, then it starts")
+		}
+	})
+	// The start's mark and the end of its refusal cards are one write.
+	t.Run("the mark and the cards", func(t *testing.T) {
+		e := newStartEnv(t)
+		agent := kind
+		_ = e.unguarded(&agent, kind)
+		assert.False(t, e.mustStart(e.req(0)))
+		agent = "claude"
+		e.abort("UPDATE OF outcome ON watchman_items")
+		started, sid, err := e.twin.startForTarget(context.Background(), e.req(0))
+		assert.True(t, started)
+		assert.NotZero(t, sid)
+		require.Error(t, err)
+		var ok int
+		e.must(e.db.QueryRow(`SELECT ok FROM watchman_starts`).Scan(&ok))
+		assert.Zero(t, ok, "not marked made while its card says it was refused")
+		assert.Equal(t, "parked", e.driveCards(db.WatchmanCardStartFailed)[0].Outcome)
+	})
+	// The daemon dies between the refusal and the card: nothing is kept but
+	// the refusal itself, so the next pass writes the card.
+	t.Run("crash before the card", func(t *testing.T) {
+		e := newStartEnv(t)
+		agent := kind
+		_ = e.unguarded(&agent, kind)
+		_, err := e.db.Exec(`CREATE TRIGGER crash BEFORE INSERT ON watchman_items BEGIN SELECT RAISE(ABORT, 'crash'); END`)
+		e.must(err)
+		e.failStart(e.req(0))
+		assert.Empty(t, e.driveCards(db.WatchmanCardStartFailed))
+		assert.Zero(t, e.startRows(), "no retry state")
+		_, err = e.db.Exec(`DROP TRIGGER crash`)
+		e.must(err)
+		assert.False(t, e.mustStart(e.req(0)))
+		assert.Len(t, e.driveCards(db.WatchmanCardStartFailed), 1)
+		agent = "claude"
+		assert.True(t, e.mustStart(e.req(0)), "and no wait after it")
+	})
+	// The default agent changes between the check and the start: the start's
+	// own refusal wins and its claim is dropped, also while the daemon stops.
+	t.Run("refused by the start itself", func(t *testing.T) {
+		e := newStartEnv(t)
+		ctx, cancel := context.WithCancel(context.Background())
+		start := e.twin.d.StartSession
+		e.twin.d.StartSession = func(c context.Context, wb, target int64, brief string) (int64, error) {
+			cancel()
+			return start(c, wb, target, brief)
+		}
+		e.startErr = &workbenchfolders.Refusal{Code: workbenchfolders.CodeAgentUnguarded, Agent: kind, Detail: "no"}
+		ok, _, err := e.twin.startForTarget(ctx, e.req(0))
+		require.NoError(t, err)
+		assert.False(t, ok)
+		assert.Zero(t, e.startRows())
+		assert.False(t, e.mustStart(e.req(0)))
+		assert.Equal(t, 2, e.calls)
+		assert.Len(t, e.driveCards(db.WatchmanCardStartFailed), 1)
+		e.startErr = nil
+		assert.True(t, e.mustStart(e.req(0)), "no wait")
+	})
+	t.Run("the target taken back", func(t *testing.T) {
+		e := newStartEnv(t)
+		e.twin.d.StartSession = func(context.Context, int64, int64, string) (int64, error) {
+			_, err := e.db.DeleteWatchmanArming("target", e.target)
+			e.must(err)
+			return 0, &workbenchfolders.Refusal{Code: workbenchfolders.CodeAgentUnguarded, Agent: kind, Detail: "no"}
+		}
+		assert.False(t, e.mustStart(e.req(0)))
+		assert.Zero(t, e.startRows())
+		assert.Empty(t, e.driveCards(db.WatchmanCardStartFailed))
+	})
+	t.Run("an item without a park is superseded by the card", func(t *testing.T) {
+		e := newStartEnv(t)
+		item := e.mergeItem(1)
+		agent := kind
+		_ = e.unguarded(&agent, kind)
+		assert.False(t, e.mustStart(e.req(item)))
+		assert.Equal(t, "superseded", e.item(item).Outcome)
+		assert.Len(t, e.driveCards(db.WatchmanCardStartFailed), 1)
+	})
+	t.Run("an item parks once", func(t *testing.T) {
+		e := newStartEnv(t)
+		item := e.mergeItem(1)
+		agent := kind
+		refusal := e.unguarded(&agent, kind)
+		r := e.req(item)
+		r.Cause, r.FailPark, r.Agent = db.WatchmanStartFix, "the PR could not be fixed: lint", kind
+		e.twin.d.StartSessionIn = func(ctx context.Context, p StartPlace) (int64, error) {
+			return e.twin.d.StartSession(ctx, p.WorkbenchID, p.TargetID, p.Brief)
+		}
+		assert.False(t, e.mustStart(r))
+		parked := e.item(item)
+		assert.Equal(t, "parked", parked.Outcome)
+		assert.Equal(t, r.FailPark+" (the session did not start: "+refusal.Error()+")", parked.ParkReason)
+		e.now = e.now.Add(StartRetryAfter)
+		_, carded, err := e.twin.canStartCarded(context.Background(), r)
+		require.NoError(t, err)
+		assert.False(t, carded, "parked already")
+		assert.Equal(t, parked, e.item(item))
+		assert.Empty(t, e.driveCards(db.WatchmanCardStartFailed))
+		assert.Zero(t, e.startRows())
+	})
+	// Another failure stays a failure: the key is retried after StartRetryAfter.
+	t.Run("other failures retry", func(t *testing.T) {
+		e := newStartEnv(t)
+		e.startErr = errors.New("host refused")
+		_, err := e.start(e.req(0))
+		require.Error(t, err)
+		assert.False(t, e.mustStart(e.req(0)), "not at once")
+		e.now = e.now.Add(StartRetryAfter)
+		e.startErr = nil
+		assert.True(t, e.mustStart(e.req(0)))
+		assert.Equal(t, 2, e.calls)
+	})
 }

@@ -66,6 +66,16 @@ package struct AgentKind: RawRepresentable, Hashable, Sendable {
     /// Every agent kind as an SQL list, `('a','b')`, so no query spells the
     /// list by hand.
     package static var sqlKinds: String {
-        "(" + allCases.map { "'\($0.rawValue)'" }.joined(separator: ",") + ")"
+        sqlList(allCases)
+    }
+
+    /// The kinds Watchman takes no session of, as an SQL list; `()`, which
+    /// SQLite reads as no value, when there is none.
+    package static var sqlUnguardedKinds: String {
+        sqlList(allCases.filter { $0.row?.caps.unguarded == true })
+    }
+
+    private static func sqlList(_ kinds: [Self]) -> String {
+        "(" + kinds.map { "'\($0.rawValue)'" }.joined(separator: ",") + ")"
     }
 }
