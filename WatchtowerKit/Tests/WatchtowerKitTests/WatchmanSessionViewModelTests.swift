@@ -1249,6 +1249,22 @@ final class WatchmanSessionViewModelTests: XCTestCase {
         XCTAssertNil(phone.model.reachedGoal)
     }
 
+    /// "New goal…" opens the hand-over: without one to open there is no button.
+    func testTheReachedCardOffersANewGoalOnlyWithAHandOver() async {
+        let phone = Phone()
+        phone.model.receive(record: Phone.record(revision: 3, reachedAt: Date(timeIntervalSince1970: 1_764_999_000)))
+        XCTAssertEqual(phone.model.reachedActions, [.finish, .newGoal])
+        for agent in ["opencode", "newer"] {
+            phone.model.receive(agent: .init(rawValue: agent))
+            XCTAssertNotNil(phone.model.reachedGoal)
+            XCTAssertEqual(phone.model.reachedActions, [.finish], agent)
+        }
+        phone.model.receive(agent: nil)
+        XCTAssertEqual(phone.model.reachedActions, [.finish], "its terminal_session record is not here yet")
+        phone.model.receive(agent: .codexCLI)
+        XCTAssertEqual(phone.model.reachedActions, [.finish, .newGoal])
+    }
+
     /// A row of another session is none of this one's business.
     func testOtherSessionsRowsAreIgnored() async {
         let phone = Phone()

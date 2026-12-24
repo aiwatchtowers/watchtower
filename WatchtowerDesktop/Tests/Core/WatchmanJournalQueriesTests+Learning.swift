@@ -25,25 +25,52 @@ extension WatchmanJournalQueriesTests {
         let kinds = AgentKind.allCases.map(TerminalSession.Kind.init)
         let unguarded = try XCTUnwrap(kinds.first { !$0.canBeHandedToWatchman }, "no unguarded agent left: drop this test")
         for (scope, ref) in [("session", 10), ("target", 5)] {
-            var item: [String: Any] = [
-                "workbench_id": 1,
-                "projects": [["id": 1, "name": "acme", "folder_path": "/tmp/acme"]],
-                "targets": [["id": 5, "project_id": 1, "text": "Ship the export", "level": "custom", "custom_label": "project",
-                             "period_start": "2026-11-20", "period_end": "2026-11-20", "source_type": "chat"]],
-                "watchman_arming": [["scope": scope, "ref_id": ref, "armed_at": "2026-11-20T08:00:00Z", "armed_by": "cli"]],
-                "watchman_workbenches": [["workbench_id": 1, "enabled_at": "2026-11-20T08:00:00Z"]],
-                "owner_asks": [["id": 1, "project_id": 1, "session_id": 10, "kind": "question", "title": "Which store?", "status": "open"]],
-                "watchman_items": [["id": 1, "workbench_id": 1, "session_id": 10, "target_id": 5, "kind": "ask", "ref_kind": "ask",
-                                    "ref_id": 1, "state": "queued", "created_at": "2026-11-20T09:00:00Z"]]
-            ]
+            var item = Self.armedQuestion(scope: scope, ref: ref)
             for (kind, want) in [(TerminalSession.Kind.claude, 1), (unguarded, 0)] {
-                item["terminal_sessions"] = [["id": 10, "project_id": 1, "kind": kind.rawValue, "agent_session_id": "uuid",
-                                              "title": "New session", "folder_path": "/tmp/acme", "target_id": 5]]
+                item["terminal_sessions"] = Self.session(kind)
                 let (count, byWorkbench) = try Self.waiting(item)
                 XCTAssertEqual(count, want, "\(kind.rawValue) armed by its \(scope)")
                 XCTAssertEqual(byWorkbench[1] ?? 0, want, "\(kind.rawValue) armed by its \(scope), by workbench")
             }
         }
+    }
+
+    /// The app reads the registry again while it runs: the next count goes by the kinds of that answer.
+    @MainActor
+    func testWaitingForLearningFollowsAReplacedRegistry() throws {
+        let saved = AgentRegistry.shared.snapshot
+        defer { AgentRegistry.shared.replace(saved) }
+        var item = Self.armedQuestion(scope: "session", ref: 10)
+        item["terminal_sessions"] = Self.session(.codex)
+        for (unguarded, want) in [(false, 1), (true, 0), (false, 1)] {
+            var snapshot = AgentRegistry.bundled
+            let codex = try XCTUnwrap(snapshot.rows.firstIndex { $0.id == "codex" })
+            snapshot.rows[codex].caps.unguarded = unguarded
+            AgentRegistry.shared.replace(snapshot)
+            let (count, byWorkbench) = try Self.waiting(item)
+            XCTAssertEqual(count, want, "unguarded: \(unguarded)")
+            XCTAssertEqual(byWorkbench[1] ?? 0, want, "unguarded: \(unguarded), by workbench")
+        }
+    }
+
+    /// An open question of session 10 on target 5, armed by one row, in a workbench still learning.
+    private static func armedQuestion(scope: String, ref: Int) -> [String: Any] {
+        [
+            "workbench_id": 1,
+            "projects": [["id": 1, "name": "acme", "folder_path": "/tmp/acme"]],
+            "targets": [["id": 5, "project_id": 1, "text": "Ship the export", "level": "custom", "custom_label": "project",
+                         "period_start": "2026-11-20", "period_end": "2026-11-20", "source_type": "chat"]],
+            "watchman_arming": [["scope": scope, "ref_id": ref, "armed_at": "2026-11-20T08:00:00Z", "armed_by": "cli"]],
+            "watchman_workbenches": [["workbench_id": 1, "enabled_at": "2026-11-20T08:00:00Z"]],
+            "owner_asks": [["id": 1, "project_id": 1, "session_id": 10, "kind": "question", "title": "Which store?", "status": "open"]],
+            "watchman_items": [["id": 1, "workbench_id": 1, "session_id": 10, "target_id": 5, "kind": "ask", "ref_kind": "ask",
+                                "ref_id": 1, "state": "queued", "created_at": "2026-11-20T09:00:00Z"]]
+        ]
+    }
+
+    private static func session(_ kind: TerminalSession.Kind) -> [[String: Any]] {
+        [["id": 10, "project_id": 1, "kind": kind.rawValue, "agent_session_id": "uuid",
+          "title": "New session", "folder_path": "/tmp/acme", "target_id": 5]]
     }
 
     private static func sharedCases() throws -> [[String: Any]] {

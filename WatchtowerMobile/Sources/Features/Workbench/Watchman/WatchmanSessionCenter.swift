@@ -23,6 +23,13 @@ final class WatchmanSessionCenter {
     private var state = State()
     private var observation: ResilientObservation?
 
+    /// The two fields of a `terminal_session` record read here, on every change of the replica.
+    private struct SessionAgent: SliceMirror {
+        static let sliceKind = SliceKind.terminalSession
+        let id: Int64
+        let agent: TerminalSessionState.Agent
+    }
+
     struct State: Equatable {
         var records: [Int64: WatchmanSession] = [:]
         var agents: [Int64: TerminalSessionState.Agent] = [:]
@@ -124,7 +131,7 @@ final class WatchmanSessionCenter {
             state.records[record.sessionID] = record
         }
         for payload in try store.payloads(of: .terminalSession, from: db) {
-            guard let session = try? TerminalSessionState.decode(payload: payload) else { continue }
+            guard let session = try? SessionAgent.decode(payload: payload) else { continue }
             state.agents[session.id] = session.agent
         }
         let kinds = WatchmanSessionViewModel.kinds.union(WatchmanFeedbackModel.kinds)

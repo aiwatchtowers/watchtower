@@ -307,8 +307,10 @@ package enum WatchmanJournalQueries {
         """
 
     /// Go's `armedSessionsFrom` (its ids): the live sessions, of a kind
-    /// Watchman takes, armed directly or under an armed target.
-    private static let armedSessions = """
+    /// Watchman takes, armed directly or under an armed target. Computed: the
+    /// registry's answer may change which kinds those are while the app runs.
+    private static var armedSessions: String {
+        """
         WITH RECURSIVE sub(id) AS (
             SELECT ref_id FROM watchman_arming WHERE scope = 'target'
             UNION
@@ -320,6 +322,7 @@ package enum WatchmanJournalQueries {
           AND (EXISTS (SELECT 1 FROM watchman_arming a WHERE a.scope = 'session' AND a.ref_id = ts.id)
                OR ts.target_id IN (SELECT id FROM sub))
         """
+    }
 
     /// The WHERE of Go's `WatchmanWaitingForLearning` over `watchman_items`
     /// joined to its `watchman_workbenches` row `w`, but the workbench: a
@@ -327,7 +330,8 @@ package enum WatchmanJournalQueries {
     /// relevance or drive), its workbench still learning (`db.WatchmanLearningSQL`), its wait point
     /// still waiting (an ask-bound item's ask open, or a handover whose ask
     /// the twin answered), its session armed (`watchmanItemArmedSQL`).
-    private static let waitingForLearningSQL = """
+    private static var waitingForLearningSQL: String {
+        """
         watchman_items.state = 'queued'
           AND watchman_items.kind NOT IN ('permission', 'stall', 'merge', 'relevance', 'drive')
           AND (w.learned_through IS NULL OR EXISTS (SELECT 1 FROM watchman_precedents p
@@ -345,6 +349,7 @@ package enum WatchmanJournalQueries {
                       IN (\(armedTargets)), 0)
                ELSE watchman_items.session_id IN (SELECT id FROM (\(armedSessions))) END)
         """
+    }
 
     private static func gaps(_ db: Database, endingAfter start: Date) throws -> [ClosedRange<Date>] {
         let rows = try Row.fetchAll(db, sql: """

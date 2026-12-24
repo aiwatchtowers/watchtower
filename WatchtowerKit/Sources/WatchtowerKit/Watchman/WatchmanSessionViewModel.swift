@@ -179,6 +179,16 @@ public final class WatchmanSessionViewModel {
         return record.goal
     }
 
+    public enum ReachedAction: Hashable, Sendable { case finish, newGoal, progress }
+
+    /// The goal-reached card's buttons, in order: a new goal is a hand-over, so only when that is offered.
+    public var reachedActions: [ReachedAction] {
+        var actions: [ReachedAction] = [.finish]
+        if canHandOver { actions.append(.newGoal) }
+        if record?.progress != nil { actions.append(.progress) }
+        return actions
+    }
+
     /// A task of the progress; nil once it is gone.
     public func item(_ targetID: Int64) -> WatchmanProgress.Item? {
         record?.progress?.items.first { $0.targetID == targetID }
