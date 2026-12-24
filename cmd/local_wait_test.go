@@ -51,6 +51,7 @@ var localAnswers = map[string]localAnswer{
 	"tracks generate":        {shown: "the terminal: no button starts it"},
 	"tracks scan":            {shown: "the scan's error"},
 
+	"ai local test":                    {why: "one fixed made-up prompt, and its answer is the reason itself"},
 	"ai query":                         {why: "a chat: its prompts and tools leave the raw content of a ticked source out"},
 	"ai session":                       {why: "a chat: its prompts and tools leave the raw content of a ticked source out"},
 	"ai test":                          {why: "a fixed connection test"},

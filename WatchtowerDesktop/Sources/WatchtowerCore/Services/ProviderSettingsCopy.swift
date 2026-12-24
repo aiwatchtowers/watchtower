@@ -4,9 +4,10 @@ package enum ProviderSettingsCopy {
     package static let strong = "Strong model"
     package static let defaultModel = "Provider default"
     package static let workers = "Workers"
-    package static let server = "Server URL"
+    package static let server = "Local provider"
     package static let defaultOllamaURL = "http://localhost:11434"
-    package static let localExplanation = "Any OpenAI-compatible server: Ollama, LM Studio, vLLM. Reserve is unavailable for local providers."
+    package static let localExplanation = "Any OpenAI-compatible server: Ollama, LM Studio, vLLM. Reserve is unavailable for local providers. "
+        + "Its address is Local server, under On This Mac Only."
     package static let autoDetect = "Auto-detect"
     package static func path(_ id: String) -> String { ProviderConnection.name(id) + " CLI path" }
     package static func provider(_ id: String, allowed: Bool) -> String {
