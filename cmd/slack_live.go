@@ -78,6 +78,7 @@ func runSlackLiveProbe(cmd *cobra.Command, _ []string) error {
 	now := time.Now()
 
 	out := slackLiveJSON{Provider: provider, Teams: []string{}}
+	cfg = withCurrentLocalOnly(cfg)
 	// While Slack is kept on this Mac an earlier ok must not stand.
 	if ifOlder > 0 && !cfg.AI.LocalOnly.Covers(config.LocalOnlySlack) {
 		if rows, err := database.ListSlackLiveStatus(); err == nil {

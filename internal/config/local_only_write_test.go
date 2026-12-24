@@ -145,6 +145,7 @@ func TestSalvageLocalOnly(t *testing.T) {
 		"never set":         {"sync:\n  workers: 1\n", LocalOnlyConfig{}, true},
 		"unknown source":    {"ai:\n  local_only:\n    enabled: true\n    model: m\n    sources: [slack, jira]\n", LocalOnlyConfig{Enabled: true, Model: "m", Sources: []string{"slack"}}, true},
 		"no model":          {"ai:\n  local_only:\n    enabled: true\n    sources: [email]\n", LocalOnlyConfig{Enabled: true, Sources: []string{"email"}}, true},
+		"ticks as text":     {"ai:\n  local_only:\n    enabled: true\n    sources: slack,email\n", LocalOnlyConfig{Enabled: true, Sources: []string{"slack", "email"}}, true},
 		"on and off":        {"ai:\n  local_only:\n    enabled: true\n    sources: [slack]\nai.local_only.enabled: false\n", LocalOnlyConfig{Sources: []string{"slack"}}, false},
 		"not a bool":        {"ai:\n  local_only:\n    enabled: maybe\n", LocalOnlyConfig{}, false},
 		"ticks add up":      {"ai:\n  local_only:\n    enabled: true\n    sources: [email]\n  Local_Only:\n    enabled: true\n    sources: [slack]\n", LocalOnlyConfig{Enabled: true, Sources: []string{"slack", "email"}}, true},
@@ -160,14 +161,14 @@ func TestSalvageLocalOnly(t *testing.T) {
 	}
 }
 
-func TestReplaceIfUnchanged(t *testing.T) {
+func TestSaveLocalOnly(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "new", "config.yaml")
 	ok := func() error { return nil }
-	require.NoError(t, ReplaceIfUnchanged(path, nil, []byte("a: 1\n"), ok), "a missing file is an empty one")
+	require.NoError(t, SaveLocalOnly(path, nil, []byte("a: 1\n"), ok), "a missing file is an empty one")
 
-	require.ErrorIs(t, ReplaceIfUnchanged(path, []byte("a: 0\n"), []byte("a: 2\n"), ok), ErrConfigChanged)
+	require.ErrorIs(t, SaveLocalOnly(path, []byte("a: 0\n"), []byte("a: 2\n"), ok), ErrConfigChanged)
 	stop := errors.New("stop")
-	require.ErrorIs(t, ReplaceIfUnchanged(path, []byte("a: 1\n"), []byte("a: 2\n"), func() error { return stop }), stop)
+	require.ErrorIs(t, SaveLocalOnly(path, []byte("a: 1\n"), []byte("a: 2\n"), func() error { return stop }), stop)
 	got, err := os.ReadFile(path)
 	require.NoError(t, err)
 	assert.Equal(t, "a: 1\n", string(got))

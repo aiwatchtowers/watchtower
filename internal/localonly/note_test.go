@@ -65,9 +65,9 @@ func TestNoteCall(t *testing.T) {
 				NoteCall(background, d, logger.Printf, tag, wait)
 			}
 			NoteCall(tc.ctx, d, logger.Printf, tag, tc.err)
-			_, waiting, err := d.LocalWaitingSince()
+			waiting, err := d.LocalWaitingByTag()
 			require.NoError(t, err)
-			assert.Equal(t, tc.waiting, waiting)
+			assert.Equal(t, tc.waiting, len(waiting) > 0)
 		})
 	}
 }
@@ -83,7 +83,7 @@ func TestNoteCall_AnItemFailingThreeTimesIsNotWaiting(t *testing.T) {
 	for _, err := range []error{&Waiting{Reason: ServerDown}, item, item, item} {
 		NoteCall(ctx, d, t.Logf, "memory.extract", err)
 	}
-	_, waiting, err := d.LocalWaitingSince()
+	waiting, err := d.LocalWaitingByTag()
 	require.NoError(t, err)
-	assert.False(t, waiting)
+	assert.Empty(t, waiting)
 }

@@ -489,6 +489,7 @@ func runAIQuery(cmd *cobra.Command, args []string) error {
 		cfg.ActiveWorkspace = flagWorkspace
 	}
 	applyProviderOverride(cfg)
+	cfg = withCurrentLocalOnly(cfg) // a file that lost the setting is not off
 	if err := cfg.ValidateWorkspace(); err != nil {
 		emitError(enc, fmt.Sprintf("invalid config: %v", err))
 		return nil

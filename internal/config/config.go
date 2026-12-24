@@ -13,6 +13,7 @@ import (
 	"runtime"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -660,6 +661,12 @@ func LoadBytes(raw []byte) (*Config, error) {
 	var localOnly LocalOnlyConfig
 	if err := v.UnmarshalKey("ai.local_only", &localOnly); err != nil {
 		return nil, fmt.Errorf("unmarshaling ai.local_only: %w", err)
+	}
+	// Viper takes "" for off and any number for on.
+	if enabled := v.Get("ai.local_only.enabled"); enabled != nil {
+		if _, err := strconv.ParseBool(fmt.Sprint(enabled)); err != nil {
+			return nil, invalidValue("config.yaml: ai.local_only.enabled is not true or false")
+		}
 	}
 
 	// Env var bindings
