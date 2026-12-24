@@ -26,6 +26,7 @@ final class AgentKindRegistryTests: XCTestCase {
             XCTAssertEqual(row.roles.session && row.session != nil, fixture.session, fixture.id)
             XCTAssertEqual(row.caps.launchViaCLI, fixture.launchViaCLI, fixture.id)
             XCTAssertEqual(row.caps.unguarded, fixture.unguarded, fixture.id)
+            XCTAssertEqual(row.caps.preparesSession, fixture.preparesSession, fixture.id)
             XCTAssertEqual(row.launch?.binary, fixture.launchBinary, fixture.id)
             XCTAssertEqual(row.copy.permissionPrompt, fixture.permissionPrompt, fixture.id)
         }
