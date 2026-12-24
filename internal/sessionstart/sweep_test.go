@@ -183,7 +183,7 @@ func TestSweepSessionDirs_CheckUnderTheLockFails(t *testing.T) {
 	sessions := filepath.Join(filepath.Dir(w.dbPath), "sessions")
 	dir := filepath.Join(sessions, "9001")
 	require.NoError(t, os.MkdirAll(dir, 0o700))
-	t.Cleanup(func() { _ = os.Chmod(sessions, 0o700) }) //nolint:gosec // G302: a folder
+	t.Cleanup(func() { _ = os.Chmod(sessions, 0o700) })
 	defer func(f func()) { beforeSweepRemove = f }(beforeSweepRemove)
 	beforeSweepRemove = func() { require.NoError(t, os.Chmod(sessions, 0o600)) } // no search: Lstat inside it fails
 	n, err := SweepSessionDirs(context.Background(), w.db, filepath.Dir(sessions), noRuns)
@@ -191,7 +191,7 @@ func TestSweepSessionDirs_CheckUnderTheLockFails(t *testing.T) {
 	require.ErrorContains(t, err, "session 9001")
 	assert.NotContains(t, err.Error(), sessions)
 	assert.Zero(t, n)
-	require.NoError(t, os.Chmod(sessions, 0o700)) //nolint:gosec // G302: a folder
+	require.NoError(t, os.Chmod(sessions, 0o700))
 	assert.DirExists(t, dir)
 }
 
