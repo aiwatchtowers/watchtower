@@ -20,6 +20,7 @@ import (
 )
 
 func routedSessionBackend(cmd *cobra.Command, cfg *config.Config, database *db.DB, dbPath string, conv *db.ChatConversation, turnFile string, project *db.ChatProjectContext, projectID int64, mcpArgs []string, cancel context.CancelFunc) (chat.Backend, error) {
+	noteLocalOnly(localOnlyPath(), cfg.AI.LocalOnly) // a file cut later must not read as the switch off
 	configuredPreferred := cfg.AI.ConfiguredProviderID()
 	mode := conv.RoutingMode
 	if mode == "" {

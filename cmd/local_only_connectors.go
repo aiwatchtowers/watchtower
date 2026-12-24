@@ -18,10 +18,10 @@ import (
 // the agent-run commands: local_only_guard.go.
 
 // currentLocalOnly is the setting as the file has it now, for processes that
-// outlive a change of it. A file that cannot be read keeps every source on this
-// Mac.
+// outlive a change of it. Where the file does not say (readLocalOnly's rule),
+// every source is kept on this Mac.
 func currentLocalOnly() config.LocalOnlyConfig {
-	cfg, err := config.Load(flagConfig)
+	ai, err := localOnlySettings()
 	if err != nil {
 		all := config.LocalOnlyConfig{Enabled: true}
 		for _, s := range localOnlySources {
@@ -29,7 +29,7 @@ func currentLocalOnly() config.LocalOnlyConfig {
 		}
 		return all
 	}
-	return cfg.AI.LocalOnly
+	return ai.LocalOnly
 }
 
 // tickedSources are the sources rule keeps on this Mac, in display order.
@@ -45,6 +45,7 @@ func tickedSources(rule config.LocalOnlyConfig) []string {
 
 // withCurrentLocalOnly is cfg with the setting read anew.
 func withCurrentLocalOnly(cfg *config.Config) *config.Config {
+	noteLocalOnly(localOnlyPath(), cfg.AI.LocalOnly)
 	fresh := *cfg
 	fresh.AI.LocalOnly = currentLocalOnly()
 	return &fresh

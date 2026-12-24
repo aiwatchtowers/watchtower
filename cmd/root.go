@@ -336,5 +336,6 @@ func runREPL(cmd *cobra.Command, args []string) error {
 // the long-lived checkedAIClient routes it. The call's ctx and the current
 // state decide (spec §4.3); a source ticked meanwhile refuses the call too.
 func replAIProvider(cfg *config.Config) ai.Provider {
+	noteLocalOnly(localOnlyPath(), cfg.AI.LocalOnly) // a file cut later must not read as the switch off
 	return wholeDatabaseProvider{policyCheckedProvider{inner: checkedAIClient(cfg, cfg.DBPath()), provider: cfg.AI.Provider}}
 }

@@ -55,57 +55,92 @@ while IFS= read -r line; do
 done
 `
 
-// The main chat went from the local model to Claude.
-func TestLocalOnly_SessionLeavesOutLocalTurns(t *testing.T) {
-	for _, ticked := range []bool{true, false} {
-		t.Run(fmt.Sprintf("ticked=%v", ticked), func(t *testing.T) {
-			cleanup := setupWatchTestEnv(t)
-			t.Cleanup(cleanup)
-			resetAISessionFlags(t)
-			policytest.Set(t, nil)
-			sent := filepath.Join(t.TempDir(), "stdin")
-			t.Setenv("LOCAL_ONLY_STDIN", sent)
-			data, err := os.ReadFile(flagConfig)
-			require.NoError(t, err)
-			require.NoError(t, os.WriteFile(flagConfig, append(data, []byte("\n"+tickedYAML(ticked, "slack"))...), 0o600))
-			cfg, err := config.Load(flagConfig)
-			require.NoError(t, err)
-			cfg.AI.Provider = "claude"
-			cfg.ClaudePath = filepath.Join(t.TempDir(), "claude")
-			require.NoError(t, os.WriteFile(cfg.ClaudePath, []byte(stdinSessionClaude), 0o755))
-			dbPath := filepath.Join(t.TempDir(), "chat.db")
-			database, err := db.Open(dbPath)
-			require.NoError(t, err)
-			t.Cleanup(func() { _ = database.Close() })
-			_, err = database.Exec(`INSERT INTO chat_conversations(id,created_at,updated_at) VALUES(1,1,1)`)
-			require.NoError(t, err)
-			seedLocalTurn(t, database, 1)
-			_, err = database.Exec(`UPDATE chat_conversations SET active_leaf_message_id=93 WHERE id=1`)
-			require.NoError(t, err)
-			conv, err := database.GetChatConversation(1)
-			require.NoError(t, err)
-			cmd := &cobra.Command{}
-			cmd.SetErr(io.Discard)
-			cmd.Flags().String("model", "", "")
-			b, err := routedSessionBackend(cmd, cfg, database, dbPath, conv, "", nil, 0, nil, func() {})
-			require.NoError(t, err)
-			t.Cleanup(func() { _ = b.Close() })
-			_, err = b.Start(context.Background())
-			require.NoError(t, err)
+// stdinSessionCodex is stdinSessionClaude for codex, a process per turn.
+const stdinSessionCodex = `#!/bin/sh
+if [ "$1" = --version ]; then echo 'codex-cli 0.166.0'; exit; fi
+cat >> "$LOCAL_ONLY_STDIN"
+printf '%s\n' '{"type":"item.completed","item":{"type":"agent_message","text":"ok"}}' '{"type":"turn.completed","usage":{"input_tokens":1,"output_tokens":1}}'
+`
 
-			var evs []chat.Event
-			require.NoError(t, b.Turn(context.Background(), chat.Command{TurnID: "c", Text: "next question"}, func(e chat.Event) { evs = append(evs, e) }))
-			got, err := os.ReadFile(sent)
-			require.NoError(t, err)
-			assert.Contains(t, string(got), "cloud answer")
-			if ticked {
-				assert.NotContains(t, string(got), "RAW-MARKER")
-				assert.Equal(t, 1, strings.Count(eventsText(evs), localTurnsLine))
-			} else {
-				assert.Contains(t, string(got), "RAW-MARKER")
-				assert.NotContains(t, eventsText(evs), localTurnsLine)
-			}
-		})
+// The main chat goes from the local model to a cloud one, by the chat's model
+// picker (the engine passes --provider) or by a changed default, alone or with
+// a reserve. A tick between two turns of the warm session rebuilds it, and that
+// replay leaves the turns out too.
+func TestLocalOnly_SessionLeavesOutLocalTurns(t *testing.T) {
+	for _, provider := range []string{"claude", "codex"} {
+		for _, how := range []string{"picker", "default", "default with a reserve"} {
+			t.Run(provider+" "+how, func(t *testing.T) {
+				cleanup := setupWatchTestEnv(t)
+				t.Cleanup(cleanup)
+				resetAISessionFlags(t)
+				policytest.Set(t, nil)
+				t.Setenv("ANTHROPIC_API_KEY", "test-key")
+				sent := filepath.Join(t.TempDir(), "stdin")
+				t.Setenv("LOCAL_ONLY_STDIN", sent)
+				oldProvider := flagProvider
+				flagProvider = ""
+				t.Cleanup(func() { flagProvider = oldProvider })
+				before, err := os.ReadFile(flagConfig)
+				require.NoError(t, err)
+				tick := func(on bool) {
+					body := string(before) + "\n" + tickedYAML(on, "slack")
+					require.NoError(t, os.WriteFile(flagConfig, []byte(body), 0o600))
+				}
+				tick(false)
+				cfg, err := config.Load(flagConfig)
+				require.NoError(t, err)
+				cfg.AI.Provider, cfg.AI.ConfiguredProvider = provider, provider
+				bin := t.TempDir()
+				cfg.ClaudePath, cfg.CodexPath = filepath.Join(bin, "claude"), filepath.Join(bin, "codex")
+				require.NoError(t, os.WriteFile(cfg.ClaudePath, []byte(stdinSessionClaude), 0o755))
+				require.NoError(t, os.WriteFile(cfg.CodexPath, []byte(stdinSessionCodex), 0o755))
+				switch how {
+				case "picker":
+					flagProvider = provider
+				case "default with a reserve":
+					reserve := map[string]string{"claude": "codex", "codex": "claude"}[provider]
+					cfg.AI.Fallback = config.AIFallbackConfig{Enabled: true, Provider: reserve}
+				}
+				dbPath := filepath.Join(t.TempDir(), "chat.db")
+				database, err := db.Open(dbPath)
+				require.NoError(t, err)
+				t.Cleanup(func() { _ = database.Close() })
+				_, err = database.Exec(`INSERT INTO chat_conversations(id,created_at,updated_at,actual_provider) VALUES(1,1,1,'ollama')`)
+				require.NoError(t, err)
+				seedLocalTurn(t, database, 1)
+				_, err = database.Exec(`UPDATE chat_conversations SET active_leaf_message_id=93 WHERE id=1`)
+				require.NoError(t, err)
+				conv, err := database.GetChatConversation(1)
+				require.NoError(t, err)
+				cmd := &cobra.Command{}
+				cmd.SetErr(io.Discard)
+				cmd.Flags().String("model", "", "")
+				b, err := routedSessionBackend(cmd, cfg, database, dbPath, conv, "", nil, 0, nil, func() {})
+				require.NoError(t, err)
+				t.Cleanup(func() { _ = b.Close() })
+				_, err = b.Start(context.Background())
+				require.NoError(t, err)
+				turn := func(id string) (prompt, reply string) {
+					_ = os.Remove(sent)
+					var evs []chat.Event
+					require.NoError(t, b.Turn(context.Background(), chat.Command{TurnID: id, Text: "next question"}, func(e chat.Event) { evs = append(evs, e) }))
+					got, err := os.ReadFile(sent)
+					require.NoError(t, err)
+					return string(got), eventsText(evs)
+				}
+
+				prompt, reply := turn("c")
+				assert.Contains(t, prompt, "cloud answer")
+				assert.Contains(t, prompt, "RAW-MARKER", "nothing is ticked")
+				assert.NotContains(t, reply, localTurnsLine)
+
+				tick(true)
+				prompt, reply = turn("d")
+				assert.Contains(t, prompt, "cloud answer")
+				assert.NotContains(t, prompt, "RAW-MARKER")
+				assert.Equal(t, 1, strings.Count(reply, localTurnsLine), reply)
+			})
+		}
 	}
 }
 

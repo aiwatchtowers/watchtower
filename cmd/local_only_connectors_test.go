@@ -62,6 +62,8 @@ func TestCurrentLocalOnly_UnreadableMeansEverySource(t *testing.T) {
 
 	for name, body := range map[string]string{
 		"broken file":    "ai: [",
+		"empty file":     "",
+		"cut file":       "ai:\n  provider: claude\n",
 		"unknown source": tickedYAML(true, "jira"),
 		"two spellings":  tickedYAML(false, "slack") + "ai.local_only.enabled: true\n",
 	} {
@@ -71,8 +73,20 @@ func TestCurrentLocalOnly_UnreadableMeansEverySource(t *testing.T) {
 		}
 	}
 
+	require.NoError(t, os.Remove(path))
+	assert.Len(t, tickedSources(currentLocalOnly()), 3, "the file is gone")
+
 	require.NoError(t, os.WriteFile(path, []byte(tickedYAML(false, "slack")), 0o600))
 	assert.False(t, currentLocalOnly().Covers(config.LocalOnlySlack), "the switch is off")
+}
+
+// A process that never saw the switch on is not held up by a file broken
+// elsewhere.
+func TestCurrentLocalOnly_BrokenElsewhereIsAsBefore(t *testing.T) {
+	path := localOnlyConfigFile(t, "ai: [")
+	assert.Empty(t, tickedSources(currentLocalOnly()))
+	require.NoError(t, os.WriteFile(path, []byte("ai: [\nlocal_only"), 0o600))
+	assert.Len(t, tickedSources(currentLocalOnly()), 3)
 }
 
 func TestEffectiveDisabledConnectors(t *testing.T) {
