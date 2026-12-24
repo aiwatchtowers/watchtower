@@ -88,6 +88,8 @@ type RunResult struct {
 	Coverage     Coverage
 	RefsRejected int
 	Error        string
+	// Wait is set when Error is the local model not being available.
+	Wait *localonly.Waiting
 }
 
 // Run builds and persists one recap.
@@ -318,8 +320,8 @@ func (p *Pipeline) finish(res RunResult, tldr string, body Body, u *digest.Usage
 // it, so — the rule finish upholds — the caller is told with a Go error rather
 // than handed a "failed" result nothing backs.
 func (p *Pipeline) failRun(res RunResult, cause error) (RunResult, error) {
-	if wait := localonly.AsWait(cause); wait != nil {
-		cause = wait // the row shows the reason alone
+	if res.Wait = localonly.AsWait(cause); res.Wait != nil {
+		cause = res.Wait // the row shows the reason alone
 	}
 	res.Status, res.Error = statusFailed, cause.Error()
 	if err := p.db.FailCatchupRecap(res.RecapID, jsonString(res.Coverage), cause.Error()); err != nil {

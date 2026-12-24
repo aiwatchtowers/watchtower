@@ -358,6 +358,8 @@ final class CatchUpViewModel {
         parseEnvelope: Bool = true
     ) -> String? {
         if result.exitCode != 0 {
+            let failure = CLIRunnerError.nonZeroExit(code: result.exitCode, stderr: result.stderr)
+            if let reason = failure.localWaitReason { return reason }
             return result.stderr.isEmpty
                 ? "\(label) (exit \(result.exitCode))"
                 : String(result.stderr.prefix(300))

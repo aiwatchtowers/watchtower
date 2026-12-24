@@ -11,6 +11,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"watchtower/internal/db"
+	"watchtower/internal/localonly"
 	"watchtower/internal/prompts"
 )
 
@@ -146,6 +147,34 @@ func TestSubmitTopicFeedback_FailedRegenerationStillReportsItsRecap(t *testing.T
 	require.NoError(t, err)
 	assert.Equal(t, "failed", r.Status)
 	assert.NotEmpty(t, r.Error)
+}
+
+// The owner's correction needs the local model: the caller gets the reason, and
+// what the owner said is kept.
+func TestSubmitTopicFeedback_LocalModelDownKeepsTheCorrection(t *testing.T) {
+	gen := &mockGenerator{}
+	p, d := newPipeline(t, gen, &fakeTopUp{})
+	recapID := seedReadyRecap(t, d, seedDigest(t, d, 1500, 1900))
+	gen.fn = func(_, _ string) string { // the learn call; the next one composes
+		gen.err = &localonly.Waiting{Reason: localonly.ServerDown}
+		return strings.Replace(learnMuteRule, `"regenerate":false`, `"regenerate":true`, 1)
+	}
+
+	newID, err := p.SubmitTopicFeedback(context.Background(), recapID, 0, -1, "the title is misleading")
+	var wait *localonly.Waiting
+	require.ErrorAs(t, err, &wait)
+	require.Greater(t, newID, int64(0))
+
+	r, err := d.GetCatchupRecap(newID)
+	require.NoError(t, err)
+	assert.Equal(t, "failed", r.Status)
+	assert.Equal(t, wait.Error(), r.Error)
+	var comment string
+	require.NoError(t, d.QueryRow(`SELECT comment FROM feedback WHERE entity_type = 'catchup_theme'`).Scan(&comment))
+	assert.Equal(t, "the title is misleading", comment)
+	rules, err := d.ListLearnedRulesByPipeline("digest", 10)
+	require.NoError(t, err)
+	assert.Len(t, rules, 1)
 }
 
 // Everything that would leave a feedback row pointing at nothing is rejected

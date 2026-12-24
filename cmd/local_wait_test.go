@@ -33,6 +33,7 @@ var localAnswers = map[string]localAnswer{
 	"automations dry-run":    {shown: "the run's error"},
 	"automations preview":    {shown: "the run's error"},
 	"briefing generate":      {shown: "the briefing's error"},
+	"catchup feedback":       {shown: "the Catch-Up screen's error"},
 	"catchup run":            {shown: "the failed run"},
 	"digest generate":        {shown: "the terminal: no button starts it"},
 	"ideas mine":             {shown: "the ideas page's error"},
@@ -51,12 +52,11 @@ var localAnswers = map[string]localAnswer{
 	"ai session":                       {why: "a chat: its prompts and tools leave the raw content of a ticked source out"},
 	"ai test":                          {why: "a fixed connection test"},
 	"ask":                              {why: "refuses while a source is ticked"},
-	"catchup feedback":                 {why: "a finished recap topic and the owner's comment"},
 	"chat title":                       {why: "the first exchange of a chat"},
 	"coach run":                        {why: "the owner's instructions and session lines"},
 	"day-plan generate":                {why: "briefing items, targets, calendar and issues"},
 	"digest summary":                   {why: "finished digests"},
-	"inbox generate":                   {why: "makes no model call: detection is by rules"},
+	"inbox generate":                   {why: "detection is by rules; the sync it may start first leaves waiting digests for later"},
 	"jira boards analyze":              {why: "Jira data, outside the three sources"},
 	"jira fields discover":             {why: "Jira data, outside the three sources"},
 	"jira fields map":                  {why: "Jira data, outside the three sources"},
@@ -107,7 +107,8 @@ const localDown = "Local server isn't running"
 // local server is down. Its cloud provider is a stub that leaves a mark.
 type waitCLI struct {
 	*c3CLI
-	cloudMark string
+	cloudMark  string
+	cloudReply string // the file with the stub's reply
 }
 
 func newWaitCLI(t *testing.T) *waitCLI {
@@ -132,8 +133,9 @@ func (w *waitCLI) keepOnThisMac(t *testing.T) {
 	dir := t.TempDir()
 	w.cloudMark = filepath.Join(dir, "called")
 	stub := filepath.Join(dir, "claude")
-	require.NoError(t, os.WriteFile(stub, []byte("#!/bin/sh\necho called >> '"+w.cloudMark+"'\n"+
-		`echo '{"type":"result","subtype":"success","result":"[]","session_id":"s","usage":{"input_tokens":1,"output_tokens":1}}'`+"\n"), 0o700))
+	w.cloudReply = filepath.Join(dir, "reply.json")
+	w.cloudSays(t, "[]")
+	require.NoError(t, os.WriteFile(stub, []byte("#!/bin/sh\necho called >> '"+w.cloudMark+"'\ncat '"+w.cloudReply+"'\n"), 0o700))
 	body := fmt.Sprintf(`active_workspace: test
 claude_path: %q
 digest: {enabled: true, language: English, min_messages: 1}
@@ -149,6 +151,15 @@ ai:
   local_only: {enabled: true, on_battery: true, model: qwen, sources: [slack, email, meetings]}
 `, stub, db.CurrentSchemaFormat)
 	require.NoError(t, os.WriteFile(flagConfig, []byte(body), 0o600))
+}
+
+// cloudSays sets the text the cloud stub answers with.
+func (w *waitCLI) cloudSays(t *testing.T, text string) {
+	t.Helper()
+	reply, err := json.Marshal(map[string]any{"type": "result", "subtype": "success", "result": text, "session_id": "s",
+		"usage": map[string]int{"input_tokens": 1, "output_tokens": 1}})
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(w.cloudReply, append(reply, '\n'), 0o600))
 }
 
 func (w *waitCLI) exec(t *testing.T, query string, args ...any) {
@@ -241,6 +252,16 @@ var localWaitCases = []localWaitCase{
 		w.moved(t, morningBriefID)
 		return nil
 	}},
+	{command: "catchup feedback", prepare: func(t *testing.T, w *waitCLI) []string {
+		seedTracksDigest(t, w.d)
+		now := float64(time.Now().Add(time.Hour).Unix())
+		id, err := w.d.InsertCatchupRecap(now-86400, now, 0)
+		require.NoError(t, err)
+		require.NoError(t, w.d.FinishCatchupRecap(id, "quiet", `{"topics":[{"title":"Plan","narrative":"n","priority":"low","refs":[]}]}`,
+			"{}", "", 0, 0, 0))
+		w.cloudSays(t, `{"rules":[],"regenerate":true}`)
+		return []string{fmt.Sprint(id), "--topic", "0", "--rating", "down", "--comment", "the title is misleading"}
+	}, cloudCalls: 1, stores: []string{"feedback"}},
 	{command: "catchup run", prepare: func(t *testing.T, w *waitCLI) []string {
 		seedTracksDigest(t, w.d)
 		return []string{"--preset", "today", "--json"}

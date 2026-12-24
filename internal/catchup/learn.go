@@ -20,7 +20,9 @@ import (
 // a low-confidence signal only — no rule is derived and no AI call is made.
 //
 // It returns the id of the recap the regeneration produced, or 0 when nothing
-// was regenerated.
+// was regenerated. A regeneration that failed is that recap's own error, except
+// that a local model that is not available is returned too
+// (*localonly.Waiting); the rating and the rules are stored by then.
 func (p *Pipeline) SubmitTopicFeedback(ctx context.Context, recapID int64, topicIdx, rating int, comment string) (int64, error) {
 	// Everything is validated before the first write, so a mistyped id or index
 	// never leaves a feedback row pointing at nothing (and never reports success).
@@ -86,6 +88,9 @@ func (p *Pipeline) SubmitTopicFeedback(ctx context.Context, recapID int64, topic
 		return 0, nil
 	}
 	res, err := p.Run(ctx, RunOptions{RegenOfID: recapID, Correction: comment})
+	if err == nil && res.Wait != nil {
+		return res.RecapID, res.Wait
+	}
 	return res.RecapID, err
 }
 
