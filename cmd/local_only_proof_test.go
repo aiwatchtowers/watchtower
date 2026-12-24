@@ -43,8 +43,8 @@ import (
 //   - local_only_proof_processed_test.go: the calls that say they hold nothing
 //     raw, agent() and the owner's own connectors.
 //
-// A case skipped as a "known leak" is a finding of this proof: remove its mark
-// with the fix. The app's own prompts are in LocalOnlyPromptProofTests.
+// No case is skipped: a new leak is fixed, not marked. The app's own prompts are
+// in LocalOnlyPromptProofTests.
 //
 // Checked by other tests, not by a marker here: Slack Live and Codex's apps
 // (TestLocalOnly_SlackLiveOff) and the interactive REPL, whose turns are those

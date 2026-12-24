@@ -127,11 +127,6 @@ type proofPath struct {
 	// noLocal: a call no model on this Mac takes (agents, images); it waits or
 	// is refused, so no local payload is expected.
 	noLocal bool
-	// printLeak names a finding about what the command prints, checked and
-	// skipped apart from the calls.
-	printLeak string
-	// leak names a finding: the path's case is skipped until it is fixed.
-	leak string
 }
 
 func command(args ...string) func(*testing.T, *proofEnv) {
@@ -177,10 +172,6 @@ func waitingRecaps(t *testing.T, e *proofEnv) {
 	}
 }
 
-// memoryLogLeak is finding 2 of the proof.
-const memoryLogLeak = "finding 2: a batch of mail that failed or waits logs the subjects of its threads (internal/memory/gmail_extract.go, " +
-	"batchChannelNames); `memory consolidate` prints that log and `logs` prints the daemon's, to an agent too"
-
 // callPaths run the owner's command (or the pipeline) behind every raw call.
 var callPaths = []proofPath{
 	{name: "digest generate", run: func(t *testing.T, e *proofEnv) {
@@ -216,10 +207,10 @@ var callPaths = []proofPath{
 		e.cli(t, "people", "generate")
 	}, tags: []string{"people.reduce"}, shows: []string{"slack/person"}},
 	{name: "profile style-sample", run: command("profile", "style-sample"), tags: []string{"inbox.style_sample"}, shows: []string{"slack/message"}},
-	{name: "memory consolidate", printLeak: memoryLogLeak, run: command("memory", "consolidate"),
+	{name: "memory consolidate", run: command("memory", "consolidate"),
 		tags:  []string{"memory.extract_episodes", "memory.extract_email_episodes"},
 		shows: []string{"email/body", "email/subject", "slack/message"}},
-	{name: "memory consolidate, two channels", printLeak: memoryLogLeak, run: func(t *testing.T, e *proofEnv) {
+	{name: "memory consolidate, two channels", run: func(t *testing.T, e *proofEnv) {
 		secondChannel(t, e)
 		e.cli(t, "memory", "consolidate")
 	}, tags: []string{"memory.extract_episodes_batch"}, shows: []string{"slack/finance", "slack/message"}},
@@ -351,9 +342,6 @@ func scanTrack(t *testing.T, e *proofEnv, args ...string) {
 // prove runs p three ways: nothing ticked, each source it showed ticked alone,
 // and every source ticked while the local server does not answer.
 func prove(t *testing.T, p proofPath, provider string) {
-	if p.leak != "" {
-		t.Skip("known leak: " + p.leak)
-	}
 	require.NotEmpty(t, p.shows, "a path that shows no marker proves nothing")
 	at := func(name string, r proofRun, check func(t *testing.T, e *proofEnv, sent string)) {
 		t.Run(name, func(t *testing.T) {
@@ -372,9 +360,6 @@ func prove(t *testing.T, p proofPath, provider string) {
 	closed := func(t *testing.T, e *proofEnv, sent string) {
 		t.Helper()
 		t.Run("printed", func(t *testing.T) {
-			if p.printLeak != "" {
-				t.Skip("known leak: " + p.printLeak)
-			}
 			assert.Empty(t, marksOf(marksIn(e.printed.String()), e.ticked...), "the command printed raw text of %v", e.ticked)
 		})
 		assert.Empty(t, marksOf(marksIn(sent), e.ticked...), "raw text of %v left this Mac in calls %v", e.ticked, e.cloud.calls.cloudTags())
