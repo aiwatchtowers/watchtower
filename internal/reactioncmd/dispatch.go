@@ -128,8 +128,9 @@ func normaliseOutcome(out Outcome) Outcome {
 // prompt as the system prompt ("" = the prompt store's reaction-command
 // prompt) and proposes the action on the reaction surface. With StepFinalize
 // the Outcome carries the terminal status (dispatched/failed); StepRelease
-// marks a TRANSIENT failure (with Wait when the model is not available) that produced no action (the pipeline releases the
-// row so the next poll retries), StepStrand one whose outcome is unknown.
+// marks a TRANSIENT failure (with Wait when the model is not available) that
+// produced no action (the pipeline releases the row so the next poll retries),
+// StepStrand one whose outcome is unknown.
 func (p *Pipeline) DispatchWith(ctx context.Context, d Dispatch, prompt string) (out Outcome) {
 	if d.tool == nil {
 		return Outcome{Status: "failed", Detail: "dispatch: no resolved tool", Step: StepFinalize}
