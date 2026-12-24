@@ -93,6 +93,11 @@ extension HostedStack {
         accessibilityStrings(in: root) { $0.accessibilityValue }
     }
 
+    /// The values of the elements labelled `label` under `root`: not the scroll bar's own percent.
+    static func accessibilityValues(in root: UIView, labelled label: String) -> [String] {
+        accessibilityStrings(in: root) { $0.accessibilityLabel == label ? $0.accessibilityValue : nil }
+    }
+
     /// Every accessibility identifier under `root`.
     static func accessibilityIdentifiers(in root: UIView) -> [String] {
         // SwiftUI's elements answer the identification selector without declaring the protocol.

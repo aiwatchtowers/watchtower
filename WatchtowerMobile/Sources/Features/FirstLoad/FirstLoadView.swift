@@ -357,7 +357,7 @@ private struct FirstLoadRowView: View {
 }
 
 /// A bar with no known end: a third of it goes from side to side. Under Reduce Motion it stands in the middle.
-private struct MovingBar: View {
+struct MovingBar: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var atEnd = false
 
