@@ -75,6 +75,21 @@ final class PairingSheetGrantsTests: XCTestCase {
         XCTAssertTrue(grants.startSessions)
     }
 
+    /// One grant on at a time, so no two keys can be swapped (starting sessions needs typing).
+    func testGrantsJSONNamesEachGrant() throws {
+        let cases: [([PairingGrants.Kind], Set<String>)] = [
+            ([], []), ([.chat], ["chat"]), ([.typing], ["typing"]),
+            ([.typing, .startSessions], ["typing", "start_sessions"]), ([.permissions], ["permissions"])
+        ]
+        for (on, keys) in cases {
+            var grants = PairingGrants(chat: false, typing: false, startSessions: false, permissions: false)
+            for grant in on { grants.set(grant, true) }
+            let decoded = try JSONDecoder().decode([String: Bool].self, from: Data(grants.json.utf8))
+            XCTAssertEqual(Set(decoded.keys), ["chat", "typing", "start_sessions", "permissions"])
+            XCTAssertEqual(Set(decoded.filter(\.value).keys), keys, "\(on)")
+        }
+    }
+
     func testSASLineDecodesTypingRequested() async throws {
         let streamer = FakePairStreamer()
         let pairing = MobilePairingModel(streamer: streamer) { _ in withUnsafeCurrentTask { $0?.cancel() } }
@@ -92,7 +107,7 @@ final class PairingSheetGrantsTests: XCTestCase {
 
     func testLinkedRowMissingShowsLoading() async throws {
         var refreshes = 0
-        let pairing = MobilePairingModel(streamer: nil, phoneLookup: { _ in nil }, onLinked: { refreshes += 1 })
+        let pairing = MobilePairingModel(streamer: nil, phoneLookup: { _, _ in nil }, onLinked: { refreshes += 1 })
         pairing.receive(sas)
         pairing.receive(linked)
         pairing.receive(linked)
@@ -121,6 +136,73 @@ final class PairingSheetGrantsTests: XCTestCase {
         XCTAssertFalse(texts.contains(MobileSettingsModel.loadingText), "\(texts)")
         XCTAssertTrue(texts.contains(MobileSettingsModel.typingLabel(row)), "\(texts)")
         XCTAssertTrue(texts.contains(MobileSettingsModel.chatTitle), "\(texts)")
+    }
+
+    /// Holds each `hub phones` call after its answer is taken, until one `release()`.
+    private func holdPhoneReads() -> () -> Void {
+        let (stream, continuation) = AsyncStream.makeStream(of: Void.self)
+        cli.onRun = { args in
+            guard args == MobileHubCLI.phonesArgs else { return }
+            for await _ in stream { break }
+        }
+        return { continuation.yield() }
+    }
+
+    private var phoneReads: Int { cli.invocations.count { $0 == MobileHubCLI.phonesArgs } }
+
+    private func phoneWith(typing: Bool) -> String {
+        phone(typing: typing, permissions: false, startGranted: false, chat: true)
+    }
+
+    func testRelinkShowsLoadingUntilTheReadAfterTheLink() async throws {
+        let (model, pairing) = try await settings(phoneWith(typing: false))
+        let release = holdPhoneReads()
+        cli.phones(MobileHubFixture.list(phoneWith(typing: true)))
+        pairing.receive(PairLineFixture.sas(linkedBefore: true))
+        pairing.receive(linked)
+        XCTAssertNil(pairing.linkedPhone, "the row read before the link has the old grants")
+        await waitForCondition { self.phoneReads == 2 }
+        XCTAssertNil(pairing.linkedPhone, "the read is not in yet")
+        let texts = try texts(MobilePairingSheet(model: pairing, settings: model) {})
+        XCTAssertTrue(texts.contains(MobileSettingsModel.loadingText), "\(texts)")
+
+        release()
+        await untilObserved { pairing.linkedPhone != nil }
+        XCTAssertEqual(pairing.linkedPhone?.typing, true, "the grants after the link")
+    }
+
+    func testAReadInFlightAtTheLinkDoesNotCount() async throws {
+        let (model, pairing) = try await settings(phoneWith(typing: false))
+        let release = holdPhoneReads()
+        let inFlight = Task { await model.load() }
+        await waitForCondition { self.phoneReads == 2 }
+        cli.phones(MobileHubFixture.list(phoneWith(typing: true)))
+        pairing.receive(PairLineFixture.sas(linkedBefore: true))
+        pairing.receive(linked)
+        await pairing.linkedRefresh?.value // returns at once: a read is in flight
+
+        release()
+        await waitForCondition { self.phoneReads == 3 }
+        XCTAssertEqual(model.phoneRow(id: "AAAA0001")?.typing, false, "Settings shows the read in flight")
+        XCTAssertNil(pairing.linkedPhone, "that read started before the link")
+
+        release()
+        await inFlight.value
+        XCTAssertEqual(pairing.linkedPhone?.typing, true, "the queued read")
+    }
+
+    func testAFailedReadAfterTheLinkKeepsLoading() async throws {
+        let (model, pairing) = try await settings(phoneWith(typing: false))
+        cli.fail(MobileHubCLI.phonesArgs, stderr: "Error: hub not answering")
+        pairing.receive(PairLineFixture.sas(linkedBefore: true))
+        pairing.receive(linked)
+        XCTAssertNil(pairing.linkedPhone, "the row read before the link")
+        await pairing.linkedRefresh?.value
+        XCTAssertNil(pairing.linkedPhone, "the read failed")
+
+        cli.phones(MobileHubFixture.list(phoneWith(typing: true)))
+        await model.load()
+        XCTAssertEqual(pairing.linkedPhone?.typing, true)
     }
 
     func testLinkedRowMatchesIdCaseInsensitively() async throws {

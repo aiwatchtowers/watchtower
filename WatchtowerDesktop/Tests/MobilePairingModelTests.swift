@@ -628,7 +628,15 @@ final class MobilePairingModelTests: XCTestCase {
         let cases = [
             ("no key", #"{"event":"sas","device_id":"AAAA0001","name":"Phone A","code":"4827","request":"r1"}"#),
             ("null", PairLineFixture.sas(request, grants: "null")),
-            ("a key missing", PairLineFixture.sas(request, grants: #"{"chat":true,"typing":false,"start_sessions":false}"#))
+            ("a key missing", PairLineFixture.sas(request, grants: #"{"chat":true,"typing":false,"start_sessions":false}"#)),
+            ("a text value", PairLineFixture.sas(
+                request, grants: #"{"chat":true,"typing":"false","start_sessions":false,"permissions":false}"#
+            )),
+            ("a number value", PairLineFixture.sas(
+                request, grants: #"{"chat":1,"typing":false,"start_sessions":false,"permissions":false}"#
+            )),
+            ("a text", PairLineFixture.sas(request, grants: #""all""#)),
+            ("a list", PairLineFixture.sas(request, grants: "[true]"))
         ]
         for (name, sas) in cases {
             let streamer = FakePairStreamer()
@@ -642,6 +650,7 @@ final class MobilePairingModelTests: XCTestCase {
             // The lines after it are queued already when the sheet fails.
             let later = [#"{"event":"refused","reason":"expired_code"}"#, #"{"event":"linked","device_id":"AAAA0001"}"#]
             for line in [sas] + later { session.push(line) }
+            session.end() // so the reader ends even when the sheet does not fail
             await reader.value
             for line in later { model.receive(line) } // and fed directly
             await model.linkedRefresh?.value
@@ -652,6 +661,16 @@ final class MobilePairingModelTests: XCTestCase {
             XCTAssertEqual(refreshes, 0, name)
             XCTAssertNil(model.choice, name)
         }
+    }
+
+    /// The hub refuses starting sessions without typing, so the choice never starts there.
+    func testStartingGrantsDropStartSessionsWithoutTyping() async throws {
+        let grants = #"{"chat":true,"typing":false,"start_sessions":true,"permissions":true}"#
+        let (model, session) = try await asking(PairLineFixture.sas(request, grants: grants))
+        XCTAssertEqual(model.choice, PairingGrants(chat: true, typing: false, startSessions: false, permissions: true))
+        model.confirm(true, answering: try XCTUnwrap(model.question))
+        XCTAssertEqual(session.sent.count, 1)
+        XCTAssertTrue(session.sent[0].contains(#""start_sessions":false"#), session.sent[0])
     }
 
     func testAFailedLinkShowsTheErrorAndNoGrants() async throws {

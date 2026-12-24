@@ -114,6 +114,10 @@ final class MobileSettingsModel {
     nonisolated static let startingRefreshInterval: Duration = .seconds(5)
 
     private(set) var state: State = .loading
+    /// The number (in `readsStarted`) of the last read whose phones were shown.
+    private(set) var shownRead = 0
+    /// Hub reads started so far; the pairing sheet notes it when a phone links.
+    @ObservationIgnored private(set) var readsStarted = 0
     private(set) var recordingsOn = false
     /// False once the hub refused `on` for want of a transcriber: the switch is off-only.
     private(set) var recordingsAvailable = true
@@ -226,6 +230,7 @@ final class MobileSettingsModel {
     }
 
     private func readOnce() async {
+        readsStarted += 1
         if let adopting = adoption?.adoptionState, adopting.isShown {
             state = .adoption(adopting)
             canLink = false
@@ -244,6 +249,7 @@ final class MobileSettingsModel {
             // failed recordings and changes nothing else.
             let jobs = try? await cli.recordingJobs()
             present(status: status, phones: phones, jobs: jobs)
+            shownRead = readsStarted // reads run one at a time, so this is its own number
             await alwaysOnHost?.load(hubOn: true, iCloud: status.transport == "cloudkit")
         } catch is CancellationError {
             // The tab went away mid-read: what it shows stays.
@@ -479,6 +485,12 @@ final class MobileSettingsModel {
         return rows.first { $0.id.caseInsensitiveCompare(id) == .orderedSame }
     }
 
+    /// The phone's row once a read started after `mark` (a `readsStarted`) has
+    /// succeeded: an earlier read may have fetched the phones before the link.
+    func phoneRow(id: String, readAfter mark: Int) -> PhoneRow? {
+        shownRead > mark ? phoneRow(id: id) : nil
+    }
+
     // MARK: - Confirmations (today's flow: Allow… asks first, Revoke at once)
 
     func requestAllow(_ phone: PhoneRow) { pendingAllow = phone }
@@ -524,7 +536,8 @@ final class MobileSettingsModel {
         pairing = MobilePairingModel(
             streamer: pairStreamer, macName: macName,
             relayOnlyWarning: { [weak self] in self?.relayOnlyCodeWarning },
-            phoneLookup: { [weak self] in self?.phoneRow(id: $0) },
+            readMark: { [weak self] in self?.readsStarted ?? 0 },
+            phoneLookup: { [weak self] in self?.phoneRow(id: $0, readAfter: $1) },
             onLinked: { [weak self] in await self?.load() },
             now: now, sleep: sleep
         )

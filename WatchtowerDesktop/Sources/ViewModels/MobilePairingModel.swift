@@ -127,9 +127,13 @@ final class MobilePairingModel: Identifiable {
     /// screen is not relabelled, the next one is).
     private(set) var relayOnlyWarning: String?
     @ObservationIgnored private let relayOnlyProvider: @MainActor () -> String?
-    /// The phone's row in Settings → Mobile's last read (nil before it has
-    /// one); it reads the settings model, so the sheet follows its refreshes.
-    @ObservationIgnored private let phoneLookup: @MainActor (String) -> MobileSettingsModel.PhoneRow?
+    /// Settings → Mobile's count of started hub reads, taken on `linked`.
+    @ObservationIgnored private let readMark: @MainActor () -> Int
+    /// The phone's row from a Settings → Mobile read started after the given
+    /// mark (nil before one succeeded); it reads the settings model, so the
+    /// sheet follows its refreshes.
+    @ObservationIgnored private let phoneLookup: @MainActor (String, Int) -> MobileSettingsModel.PhoneRow?
+    @ObservationIgnored private var linkedMark = 0
     /// Runs once on `linked`: Settings → Mobile reads the phones again.
     @ObservationIgnored private let onLinked: @MainActor () async -> Void
     /// The read `onLinked` started (tests await it).
@@ -165,10 +169,11 @@ final class MobilePairingModel: Identifiable {
         )
     }
 
-    /// The linked phone's row (only in `.linked`); nil until Settings has read it ("Loading…").
+    /// The linked phone's row (only in `.linked`); nil until a read Settings
+    /// started after the link has it ("Loading…"): an older row has the old grants.
     var linkedPhone: MobileSettingsModel.PhoneRow? {
         guard case let .linked(_, deviceID) = step else { return nil }
-        return phoneLookup(deviceID)
+        return phoneLookup(deviceID, linkedMark)
     }
     /// The code is on screen: the QR shows, with its countdown.
     var showsCode: Bool {
@@ -195,7 +200,8 @@ final class MobilePairingModel: Identifiable {
         streamer: (any HubPairStreaming)?,
         macName: String = "",
         relayOnlyWarning: @escaping @MainActor () -> String? = { nil },
-        phoneLookup: @escaping @MainActor (String) -> MobileSettingsModel.PhoneRow? = { _ in nil },
+        readMark: @escaping @MainActor () -> Int = { 0 },
+        phoneLookup: @escaping @MainActor (String, Int) -> MobileSettingsModel.PhoneRow? = { _, _ in nil },
         onLinked: @escaping @MainActor () async -> Void = {},
         now: @escaping () -> Date = { Date() },
         sleep: @escaping @Sendable (Duration) async -> Void = { try? await Task.sleep(for: $0) }
@@ -204,6 +210,7 @@ final class MobilePairingModel: Identifiable {
         self.macName = macName
         self.relayOnlyProvider = relayOnlyWarning
         self.relayOnlyWarning = relayOnlyWarning()
+        self.readMark = readMark
         self.phoneLookup = phoneLookup
         self.onLinked = onLinked
         self.now = now
@@ -337,28 +344,32 @@ final class MobilePairingModel: Identifiable {
         let deviceID: String?
         /// The phone's hello asks to type (#2865); absent from an older CLI.
         let typingRequested: Bool? // swiftlint:disable:this discouraged_optional_boolean
-        /// What the phone starts with; absent or incomplete from an older hub.
+        /// What the phone starts with; absent or unusable from an older hub.
         let grants: Grants?
         let linkedBefore: Bool? // swiftlint:disable:this discouraged_optional_boolean
 
-        /// Every key optional, so a partial object still decodes the line.
+        /// Never fails to decode, so bad grants do not lose the whole line.
         struct Grants: Decodable {
-            // swiftlint:disable discouraged_optional_boolean
-            let chat: Bool?
-            let typing: Bool?
-            let startSessions: Bool?
-            let permissions: Bool?
-            // swiftlint:enable discouraged_optional_boolean
+            /// Nil unless the hub said all four, each as a bool. Starting
+            /// sessions counts only with typing: the hub refuses it alone.
+            let usable: PairingGrants?
 
             enum CodingKeys: String, CodingKey {
                 case chat, typing, permissions
                 case startSessions = "start_sessions"
             }
 
-            /// Nil unless the hub said all four.
-            var complete: PairingGrants? {
-                guard let chat, let typing, let startSessions, let permissions else { return nil }
-                return PairingGrants(chat: chat, typing: typing, startSessions: startSessions, permissions: permissions)
+            init(from decoder: any Decoder) {
+                guard let keys = try? decoder.container(keyedBy: CodingKeys.self),
+                      let chat = try? keys.decode(Bool.self, forKey: .chat),
+                      let typing = try? keys.decode(Bool.self, forKey: .typing),
+                      let startSessions = try? keys.decode(Bool.self, forKey: .startSessions),
+                      let permissions = try? keys.decode(Bool.self, forKey: .permissions)
+                else {
+                    usable = nil
+                    return
+                }
+                usable = PairingGrants(chat: chat, typing: typing, startSessions: startSessions && typing, permissions: permissions)
             }
         }
 
@@ -389,13 +400,14 @@ final class MobilePairingModel: Identifiable {
         case "waiting":
             if case .qr = step { step = .waiting }
         case "sas":
-            guard let starting = line.grants?.complete else {
+            guard let starting = line.grants?.usable else {
                 failOnOldHub()
                 return
             }
             ask(line, starting: starting)
         case "linked":
             if let id = line.deviceID, !id.isEmpty { deviceID = id }
+            if linkedRefresh == nil { linkedMark = readMark() }
             finish(.linked(phone: phone, deviceID: deviceID))
             guard linkedRefresh == nil else { return }
             linkedRefresh = Task { [onLinked] in await onLinked() }

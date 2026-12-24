@@ -232,7 +232,7 @@ enum MobileSettingsShotFixtures {
         )
         settings.present(status: running(), phones: pairingPhones(shot), jobs: nil)
         let model = MobilePairingModel(
-            streamer: nil, macName: mac, relayOnlyWarning: { relayOnly }, phoneLookup: { settings.phoneRow(id: $0) },
+            streamer: nil, macName: mac, relayOnlyWarning: { relayOnly }, phoneLookup: { id, _ in settings.phoneRow(id: id) },
             now: { now }, sleep: parked
         )
         let warnedSAS = sasLine(#","moves_to_relay":true"#)
