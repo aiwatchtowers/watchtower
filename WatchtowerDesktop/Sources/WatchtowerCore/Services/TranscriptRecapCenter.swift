@@ -8,59 +8,63 @@ import Observation
 @Observable
 package final class TranscriptRecapCenter {
     package private(set) var retrying: Set<Int64> = []
+    /// Runs ended so far, by recording. Every screen that shows the recording
+    /// reads it again on a change: the one that started the run may be gone.
+    package private(set) var ended: [Int64: Int] = [:]
+    private var errors = GenerationErrors()
+
     /// Why the last retry brought no recap.
-    package private(set) var lastError: [Int64: String] = [:]
-    /// What went wrong at the save besides the wait for the local model.
-    private var saveError: [Int64: String] = [:]
-    /// The errors of `lastError` that a recap answers: there was none then.
-    @ObservationIgnored private var failedWithoutRecap: Set<Int64> = []
+    package var lastError: [Int64: String] { errors.ofRuns }
 
     package init() {}
 
     /// Starts `transcript recap <id>`; does nothing while one runs. The
     /// command exits 0 also when no recap was made, with the reason in its
-    /// answer. `hasRecap`: a recap is on screen now. `onFinished` fires on
-    /// every end.
+    /// answer. `hasOwnRecap`: the recording has a recap of its own now, not
+    /// another source's. `waits` reads whether it waits for the local model,
+    /// once the run failed.
     package func retry(
         transcriptID: Int64,
         service: TranscriptSaveService,
-        hasRecap: Bool,
-        onFinished: @escaping @MainActor () -> Void
+        hasOwnRecap: Bool,
+        waits: @escaping @Sendable () async -> Bool
     ) {
         guard retrying.insert(transcriptID).inserted else { return }
-        lastError[transcriptID] = nil
-        saveError[transcriptID] = nil
-        failedWithoutRecap.remove(transcriptID)
+        errors.forget(transcriptID)
         Task {
+            var error: String?
             do {
                 let result = try await service.retryRecap(transcriptID: transcriptID)
                 if !result.recapOK {
-                    lastError[transcriptID] = result.recapError.isEmpty ? "The recap could not be made" : result.recapError
+                    error = result.recapError.isEmpty ? "The recap could not be made" : result.recapError
                 }
-            } catch {
-                lastError[transcriptID] = error.localizedDescription
+            } catch let failure {
+                error = failure.localizedDescription
             }
-            if lastError[transcriptID] != nil, !hasRecap { failedWithoutRecap.insert(transcriptID) }
+            if let error {
+                let waited = await waits()
+                errors.runFailed(transcriptID, error, wasMissing: !hasOwnRecap, waited: waited)
+            }
             retrying.remove(transcriptID)
-            onFinished()
+            ended[transcriptID, default: 0] += 1
         }
     }
 
     /// The app saved a recording. A recap that waits may have failed for
     /// another reason too (the database refused it), which its row does not say.
     package func saved(_ result: TranscriptSaveResult) {
-        saveError[result.transcriptID] = result.recapErrorBesideWait
+        errors.saved(result.transcriptID, error: result.recapErrorBesideWait)
     }
 
-    /// A screen shows a recap of the recording: the reason why there was none
-    /// is out of date.
-    package func recapShown(transcriptID: Int64) {
-        guard failedWithoutRecap.remove(transcriptID) != nil else { return }
-        lastError[transcriptID] = nil
+    /// A screen read the recording: drops an error that is out of date.
+    package func seen(transcriptID: Int64, hasOwnRecap: Bool, state: RecordingLocalState?, isPrivate: Bool) {
+        if errors.isOver(transcriptID, hasOwn: hasOwnRecap, waits: state?.recap == .waiting, isPrivate: isPrivate) {
+            errors.forget(transcriptID)
+        }
     }
 
-    /// The error line of the recap area. The save's error goes with the wait.
+    /// The error line of the recap area.
     package func error(_ transcriptID: Int64, state: RecordingLocalState?) -> String? {
-        lastError[transcriptID] ?? (state?.recap == .waiting ? saveError[transcriptID] : nil)
+        errors.text(transcriptID, waits: state?.recap == .waiting)
     }
 }

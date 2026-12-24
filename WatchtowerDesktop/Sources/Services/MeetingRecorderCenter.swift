@@ -1822,6 +1822,9 @@ final class MeetingRecorderCenter {
             } else if result.recapWaiting {
                 // The daemon makes it later: nothing for the owner to retry.
                 readyTitle = "\(title) — transcript saved, recap is waiting for the local model"
+            } else if result.recapTooLong || (result.recapOK && result.chaptersTooLong) {
+                // A retry would end the same way.
+                readyTitle = "\(title) — transcript saved, the meeting is too long for the local model"
             } else if !result.recapOK {
                 readyTitle = result.recapSkipped
                     ? "\(title) — transcript saved (too short for recap)"

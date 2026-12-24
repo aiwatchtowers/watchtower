@@ -81,6 +81,19 @@ final class RecordingLocalStateTests: XCTestCase {
         XCTAssertNil(waiting.chaptersLine(hasRecap: true, hasChapters: true))
     }
 
+    /// The same file holds Go to them (internal/localonly/wait_test.go).
+    func testTheItemTextsAreGos() throws {
+        let fixture = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent() // Core
+            .deletingLastPathComponent() // Tests
+            .deletingLastPathComponent() // WatchtowerDesktop
+            .deletingLastPathComponent() // repo root
+            .appendingPathComponent("internal/localonly/testdata/item_texts.json")
+        let texts = try JSONDecoder().decode([String: String].self, from: Data(contentsOf: fixture))
+        XCTAssertEqual(texts["too_long"], LocalItemText.tooLong)
+        XCTAssertEqual(texts["bad_reply"], LocalItemText.unusableAnswer)
+    }
+
     func testOneLineWhenBothWaitForTheSameReason() {
         let both = RecordingLocalState(recap: .tooLong, chapters: .tooLong)
         XCTAssertNil(both.chaptersLine(hasRecap: false, hasChapters: false))

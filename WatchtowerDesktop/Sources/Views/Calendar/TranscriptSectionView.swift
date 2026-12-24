@@ -16,10 +16,15 @@ struct TranscriptSectionView: View {
     @State private var transcripts: [MeetingTranscript] = []
     /// Why a recording's recap is missing (`ai_local_state`).
     @State private var localStates: [Int64: RecordingLocalState] = [:]
+    /// The recordings with a recap of their own, not only their event's.
+    @State private var ownRecaps: Set<Int64> = []
     @State private var errorMessage: String?
 
+    static let bottomGap: CGFloat = 20
+
     var body: some View {
-        Group {
+        // Not a Group: an empty one runs no `onAppear`, so nothing would ever load.
+        VStack(alignment: .leading, spacing: 0) {
             if !transcripts.isEmpty {
                 VStack(alignment: .leading, spacing: 10) {
                     HStack(spacing: 6) {
@@ -39,10 +44,18 @@ struct TranscriptSectionView: View {
                         transcriptRow(transcript)
                     }
                 }
+                // The host's gap, here so that an event without recordings has none.
+                .padding(.bottom, Self.bottomGap)
             }
         }
         .onAppear(perform: load)
         .onChange(of: hasRecap) { load() }
+        // A run for one of these ended, whichever screen started it.
+        .onChange(of: appState.transcriptRecapCenter.ended) { before, now in
+            guard transcripts.compactMap(\.id).contains(where: { before[$0] != now[$0] }) else { return }
+            load()
+            onChanged()
+        }
         .followsLocalWaits(localStates, in: appState.databaseManager) {
             load()
             onChanged()
@@ -174,10 +187,9 @@ struct TranscriptSectionView: View {
             return
         }
         appState.transcriptRecapCenter.retry(
-            transcriptID: id, service: TranscriptSaveService(runner: runner), hasRecap: showsRecap(transcript)
-        ) {
-            load()
-            onChanged()
+            transcriptID: id, service: TranscriptSaveService(runner: runner), hasOwnRecap: ownRecaps.contains(id)
+        ) { [pool = appState.databaseManager?.dbPool] in
+            await RecordingLocalStateQueries.current(pool, transcriptID: id)?.recap == .waiting
         }
     }
 
@@ -203,12 +215,18 @@ struct TranscriptSectionView: View {
     private func load() {
         guard let db = appState.databaseManager else { return }
         do {
-            (transcripts, localStates) = try db.dbPool.read { conn in
+            (transcripts, localStates, ownRecaps) = try db.dbPool.read { conn in
                 let rows = try MeetingTranscriptQueries.fetchForEvent(conn, eventID: eventID)
-                return (rows, try RecordingLocalStateQueries.fetch(conn, transcriptIDs: rows.compactMap(\.id)))
+                let ids = rows.compactMap(\.id)
+                let own = try ids.filter { try MeetingRecapQueries.fetch(conn, transcriptID: $0) != nil }
+                    + rows.filter { $0.parsedSummary != nil }.compactMap(\.id)
+                return (rows, try RecordingLocalStateQueries.fetch(conn, transcriptIDs: ids), Set(own))
             }
-            for case let (id?, true) in transcripts.map({ ($0.id, showsRecap($0)) }) {
-                appState.transcriptRecapCenter.recapShown(transcriptID: id)
+            for transcript in transcripts {
+                guard let id = transcript.id else { continue }
+                appState.transcriptRecapCenter.seen(
+                    transcriptID: id, hasOwnRecap: ownRecaps.contains(id),
+                    state: localStates[id], isPrivate: transcript.isPrivate)
             }
         } catch {
             // Render-nothing on failure, but never silently: an empty section

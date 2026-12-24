@@ -173,6 +173,11 @@ func TestTranscriptSave_AutoTellsAWaitFromAFailure(t *testing.T) {
 			assert.Equal(t, tc.recap, waitingItems(t, d, prompts.MeetingRecap))
 			assert.Equal(t, tc.chapters, waitingItems(t, d, prompts.MeetingChapters))
 			assert.Equal(t, len(tc.chapters) > 0, env["chapters_waiting"] == true, "the key follows the row")
+			if name == "too long" { // the Desktop's notification finds it by this text
+				text := (&localonly.ItemError{Kind: localonly.TooLong}).Error()
+				assert.Contains(t, env["recap_error"], text)
+				assert.Contains(t, env["chapters_error"], text)
+			}
 		})
 	}
 }

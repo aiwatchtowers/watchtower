@@ -46,7 +46,10 @@ extension AppState {
             }
         }
 
-        meetingRecorderCenter.onSaved = { [transcriptRecapCenter] in transcriptRecapCenter.saved($0) }
+        meetingRecorderCenter.onSaved = { [transcriptRecapCenter, transcriptChaptersCenter] in
+            transcriptRecapCenter.saved($0)
+            transcriptChaptersCenter.saved($0)
+        }
 
         // Recordings not yet saved live in `pending_transcripts` (#604 S3/S4):
         // with the pool open the recorder records them there, and recovers

@@ -48,6 +48,8 @@ struct RecordingDetailView: View {
     @State private var utterances: [TranscriptUtterance]?
     @State private var linkedEvent: CalendarQueries.EventLink?
     @State private var recapContent: MeetingRecap.Content?
+    /// False also while `recapContent` is the event's, from another source.
+    @State private var hasOwnRecap = false
     /// The recap the meeting chat's prompt carries
     /// (`MeetingChatSurface.recapContent`): unlike `recapContent`, never an
     /// event recap a private recording owns (MEETPRIV-02).
@@ -180,6 +182,8 @@ struct RecordingDetailView: View {
             Task { await load() }
             onChanged()
         }
+        .onChange(of: appState.transcriptRecapCenter.ended, reloadAfterRun)
+        .onChange(of: appState.transcriptChaptersCenter.ended, reloadAfterRun)
         .sheet(isPresented: Binding(
             get: { followup != nil },
             set: { if !$0 { followup = nil } }
@@ -230,7 +234,7 @@ struct RecordingDetailView: View {
                 recapError: recapCenter.error(transcriptID, state: localState),
                 onGenerateChapters: generateChapters,
                 isGeneratingChapters: chaptersCenter.generating.contains(transcriptID),
-                chaptersError: chaptersCenter.lastError[transcriptID],
+                chaptersError: chaptersCenter.error(transcriptID, state: localState),
                 onOpenChapter: openChapterInTranscript,
                 onConvertActionItem: convertActionItem,
                 onFollowup: generateFollowup)
@@ -447,8 +451,12 @@ struct RecordingDetailView: View {
             let eventRecapContent = loaded.recap?.recap.parsed
             recapContent = eventRecapContent ?? loaded.row?.parsedSummary
             chatRecapContent = loaded.chatRecap
-            if recapContent != nil { appState.transcriptRecapCenter.recapShown(transcriptID: transcriptID) }
-            if chapters != nil { appState.transcriptChaptersCenter.chaptersShown(transcriptID: transcriptID) }
+            hasOwnRecap = loaded.recap?.ownedByRecording == true || loaded.row?.parsedSummary != nil
+            let isPrivate = loaded.row?.isPrivate == true
+            appState.transcriptRecapCenter.seen(
+                transcriptID: transcriptID, hasOwnRecap: hasOwnRecap, state: localState, isPrivate: isPrivate)
+            appState.transcriptChaptersCenter.seen(
+                transcriptID: transcriptID, hasChapters: chapters != nil, state: localState, isPrivate: isPrivate)
             // An exact source-text match means the event recap WAS generated
             // from this recording's own transcript; anything else (including
             // no event recap at all, or a recap row whose recap_json failed
@@ -593,11 +601,16 @@ struct RecordingDetailView: View {
             return
         }
         appState.transcriptRecapCenter.retry(
-            transcriptID: transcriptID, service: service, hasRecap: recapContent != nil
-        ) {
-            Task { await load() }
-            onChanged()
+            transcriptID: transcriptID, service: service, hasOwnRecap: hasOwnRecap
+        ) { [transcriptID, pool = appState.databaseManager?.dbPool] in
+            await RecordingLocalStateQueries.current(pool, transcriptID: transcriptID)?.recap == .waiting
         }
+    }
+
+    /// A run for this recording ended, whichever screen started it.
+    private func reloadAfterRun(_ before: [Int64: Int], _ now: [Int64: Int]) {
+        guard before[transcriptID] != now[transcriptID] else { return }
+        Task { await load() }
     }
 
     private func generateChapters() {
@@ -606,12 +619,11 @@ struct RecordingDetailView: View {
             errorMessage = "watchtower CLI not found"
             return
         }
-        appState.transcriptChaptersCenter.generate(
-            transcriptID: transcriptID, service: service, hasChapters: chapters != nil
-        ) {
-            Task { await load() }
-            onChanged()
+        let waits: @Sendable () async -> Bool = { [transcriptID, pool = appState.databaseManager?.dbPool] in
+            await RecordingLocalStateQueries.current(pool, transcriptID: transcriptID)?.chapters == .waiting
         }
+        appState.transcriptChaptersCenter.generate(
+            transcriptID: transcriptID, service: service, hasChapters: chapters != nil, waits: waits)
     }
 
     /// Chapter → transcript jump: scroll target = the first non-deleted

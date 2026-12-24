@@ -184,7 +184,11 @@ final class MeetingRecorderCenterTests: MeetingRecorderTestCase {
             (#""recap_ok":true,"recap_error":"","chapters_ok":false,"chapters_error":"out of time","chapters_waiting":true"#,
              "Ad hoc — transcript saved, chapters are waiting for the local model"),
             (#""recap_ok":true,"recap_error":"","chapters_ok":false,"chapters_error":"boom""#,
-             "Ad hoc — transcript saved, chapters need retry")
+             "Ad hoc — transcript saved, chapters need retry"),
+            (#""recap_ok":false,"recap_error":"AI generation: The text is too long for the local model","chapters_ok":false"#,
+             "Ad hoc — transcript saved, the meeting is too long for the local model"),
+            (#""recap_ok":true,"recap_error":"","chapters_ok":false,"chapters_error":"The text is too long for the local model""#,
+             "Ad hoc — transcript saved, the meeting is too long for the local model")
         ]
         for (fields, title) in cases {
             let audio = try makeDummyAudioFile()

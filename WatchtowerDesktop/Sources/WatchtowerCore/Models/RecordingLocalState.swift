@@ -44,9 +44,15 @@ package struct RecordingLocalState: Equatable, Sendable {
         switch reason {
         case .waiting: waiting
         case .tooLong: "This meeting is too long for the local model"
-        // Go's text of the same failure (internal/localonly/wait.go, BadReply).
-        case .unusableAnswer: "The local model's answer can't be used"
+        case .unusableAnswer: LocalItemText.unusableAnswer
         case .noAnswer: "The AI model took too long to answer"
         }
     }
+}
+
+/// Go's texts of a failure of the local model at one recording
+/// (`localonly.ItemError`), held to it by internal/localonly/testdata/item_texts.json.
+package enum LocalItemText {
+    package static let tooLong = "The text is too long for the local model"
+    package static let unusableAnswer = "The local model's answer can't be used"
 }

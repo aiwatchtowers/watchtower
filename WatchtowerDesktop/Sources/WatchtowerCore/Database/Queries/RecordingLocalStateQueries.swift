@@ -27,6 +27,17 @@ package enum RecordingLocalStateQueries {
         return states
     }
 
+    /// One recording's state now, for the end of a failed run. A failed read
+    /// is logged and says nothing.
+    package static func current(_ db: DatabasePool?, transcriptID: Int64) async -> RecordingLocalState? {
+        do {
+            return try await db?.read { try fetch($0, transcriptIDs: [transcriptID]) }[transcriptID]
+        } catch {
+            NSLog("RecordingLocalStateQueries: reading recording %lld failed: %@", transcriptID, String(describing: error))
+            return nil
+        }
+    }
+
     /// The attempts of a skipped row say why: Go's `db.TranscriptTooLong` (0),
     /// `TranscriptFailed` (1) and `TranscriptNoAnswer` (3).
     private static func reason(kind: String, attempts: Int) -> RecordingLocalState.Reason {

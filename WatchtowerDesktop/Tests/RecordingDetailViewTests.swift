@@ -59,6 +59,11 @@ final class RecordingDetailViewTests: XCTestCase {
             view.rootView = AnyView(pane.environment(appState))
         }
 
+        /// The event's page, with its recordings under the recap.
+        func showEvent(_ id: String) {
+            view.rootView = AnyView(MeetingNotesView(eventID: id).environment(appState))
+        }
+
         func close() {
             window.close()
             TestDatabase.cleanup(path: path)
@@ -141,8 +146,8 @@ final class RecordingDetailViewTests: XCTestCase {
 
         /// Lets the main actor run until `condition` holds, for a bounded
         /// number of turns: it counts turns, not time.
-        func until(_ name: String, _ condition: () async throws -> Bool) async rethrows {
-            for _ in 0..<200_000 {
+        func until(_ name: String, turns: Int = 200_000, _ condition: () async throws -> Bool) async rethrows {
+            for _ in 0..<turns {
                 if try await condition() { return }
                 view.layoutSubtreeIfNeeded()
                 await Task.yield()
@@ -383,11 +388,12 @@ final class RecordingDetailViewTests: XCTestCase {
         pane.runner = recapAnswer(ok: false, error: "Local server isn't running")
         pane.show(1)
         try await pane.press("Generate recap")
-        await pane.until("the reason is shown") { pane.shows("Local server isn't running") }
+        await pane.until("the reason is shown", turns: 5_000) { pane.shows("Local server isn't running") }
     }
 
     private let waitingLine = "Recap is waiting for the local model"
     private let recapJSON = #"{"summary":"Agreed on dates","key_decisions":[],"action_items":[],"open_questions":[]}"#
+    private let segmentsJSON = #"[{"idx":0,"start_sec":0,"end_sec":1,"speaker":"Speaker 1","text":"text","deleted":false}]"#
 
     private func markWaiting(_ pane: Pane, _ tag: String = "meeting.recap") async throws {
         try await pane.manager.dbPool.write {
@@ -408,7 +414,7 @@ final class RecordingDetailViewTests: XCTestCase {
         pane.runner = recapAnswer(ok: false, error: "Waiting for power")
         pane.show(1)
         try await pane.press("Retry recap")
-        await pane.until("the reason is shown") { pane.shows("Waiting for power") }
+        await pane.until("the reason is shown", turns: 5_000) { pane.shows("Waiting for power") }
         XCTAssertTrue(pane.shows(waitingLine))
         XCTAssertFalse(pane.shows("No recap yet"))
 
@@ -417,7 +423,7 @@ final class RecordingDetailViewTests: XCTestCase {
             try $0.execute(sql: "UPDATE meeting_transcripts SET summary_json = ? WHERE id = 1", arguments: [recapJSON])
         }
         tick.yield()
-        await pane.until("the recap is shown") { pane.shows("Agreed on dates") }
+        await pane.until("the recap is shown", turns: 5_000) { pane.shows("Agreed on dates") }
         XCTAssertFalse(pane.shows(waitingLine))
         XCTAssertFalse(pane.shows("Waiting for power"))
     }
@@ -435,12 +441,145 @@ final class RecordingDetailViewTests: XCTestCase {
         pane.leaveMeeting()
 
         pane.show(1)
-        await pane.until("the button is back") { pane.button("Generate recap") != .absent }
+        await pane.until("the button is back", turns: 5_000) { pane.button("Generate recap") != .absent }
         XCTAssertEqual(pane.button("Generate recap"), .disabled)
         open.yield()
-        await pane.until("the reason is shown") { pane.shows("Waiting for power") }
+        await pane.until("the reason is shown", turns: 5_000) { pane.shows("Waiting for power") }
         XCTAssertEqual(pane.button("Generate recap"), .enabled)
         XCTAssertEqual(runner.invocations.count, 1)
+    }
+
+    /// The successful twin: the pane opened during the run shows the recap.
+    func testARecapMadeUnderAnotherPaneReachesTheNewOne() async throws {
+        let pane = try await Pane()
+        defer { pane.close() }
+        let (gate, open) = AsyncStream<Void>.makeStream()
+        let runner = recapAnswer(ok: true)
+        runner.onRun = { _ in for await _ in gate { break } }
+        pane.runner = runner
+        pane.show(1)
+        try await pane.press("Generate recap")
+        pane.leaveMeeting()
+
+        pane.show(1)
+        await pane.until("the button is back", turns: 5_000) { pane.button("Generate recap") == .disabled }
+        await pane.settle()
+        try await pane.manager.dbPool.write {
+            try $0.execute(sql: "UPDATE meeting_transcripts SET summary_json = ? WHERE id = 1", arguments: [recapJSON])
+        }
+        open.yield()
+        await pane.until("the recap is shown", turns: 5_000) { pane.shows("Agreed on dates") }
+    }
+
+    func testChaptersMadeUnderAnotherPaneReachTheNewOne() async throws {
+        let pane = try await Pane()
+        defer { pane.close() }
+        try await pane.manager.dbPool.write {
+            try $0.execute(sql: "UPDATE meeting_transcripts SET segments_json = ? WHERE id = 1", arguments: [segmentsJSON])
+        }
+        let (gate, open) = AsyncStream<Void>.makeStream()
+        let runner = FakeCLIRunner(stdout: Data(#"{"transcript_id":1,"chapters_json":"{}"}"#.utf8))
+        runner.onRun = { _ in for await _ in gate { break } }
+        pane.runner = runner
+        pane.show(1)
+        try await pane.press("Generate chapters")
+        pane.leaveMeeting()
+
+        pane.show(1)
+        await pane.until("the button is back", turns: 5_000) { pane.button("Generate chapters") == .disabled }
+        await pane.settle()
+        let chapters = #"{"overall_summary":"Budget agreed","chapters":[{"title":"Budget","start_sec":0,"end_sec":1,"#
+            + #""participants":[],"summary":"s","decisions":[],"action_items":[],"open_questions":[]}]}"#
+        try await pane.manager.dbPool.write {
+            try $0.execute(sql: "UPDATE meeting_transcripts SET chapters_json = ? WHERE id = 1", arguments: [chapters])
+        }
+        open.yield()
+        await pane.until("the chapters are shown", turns: 5_000) { pane.shows("Budget agreed") }
+    }
+
+    /// The event has a recap of another source, and this recording's own
+    /// waits: the reason of a failed retry stays with the wait, no longer.
+    func testTheReasonBesideAnotherSourcesRecapGoesWithTheWait() async throws {
+        let pane = try await Pane()
+        defer { pane.close() }
+        try await pane.manager.dbPool.write { db in
+            try TestDatabase.insertCalendarEvent(db, id: "evt_1")
+            try TestDatabase.insertMeetingRecap(db, eventID: "evt_1", sourceText: "pasted")
+            try db.execute(sql: "UPDATE meeting_transcripts SET event_id = 'evt_1' WHERE id = 1")
+        }
+        try await markWaiting(pane)
+        try await markWaiting(pane, "meeting.chapters")
+        let (ticks, tick) = AsyncStream<Void>.makeStream()
+        pane.waitPause = { for await _ in ticks { break } }
+        var changes = 0
+        pane.onChanged = { changes += 1 }
+        pane.runner = recapAnswer(ok: false, error: "Waiting for power")
+        pane.show(1)
+        try await pane.press("Retry recap")
+        await pane.until("the reason is shown", turns: 5_000) { pane.shows("Waiting for power") }
+        await pane.settle()
+
+        let before = changes
+        try await pane.manager.dbPool.write { try $0.execute(sql: "DELETE FROM ai_local_state WHERE tag = 'meeting.chapters'") }
+        tick.yield()
+        await pane.until("the pane read the rows") { changes > before }
+        await pane.settle()
+        XCTAssertTrue(pane.shows(waitingLine))
+        XCTAssertTrue(pane.shows("Waiting for power"), "the recap is still missing")
+
+        try await pane.manager.dbPool.write {
+            try $0.execute(sql: "DELETE FROM ai_local_state")
+            try $0.execute(sql: "UPDATE meeting_transcripts SET summary_json = ? WHERE id = 1", arguments: [recapJSON])
+        }
+        tick.yield()
+        await pane.until("the line is gone", turns: 5_000) { !pane.shows(waitingLine) }
+        await pane.settle()
+        XCTAssertFalse(pane.shows("Waiting for power"))
+    }
+
+    // MARK: - The event's page
+
+    /// A run started on the recording's page ends while the event's is open.
+    func testARecapMadeFromAnotherScreenReachesTheEventsPage() async throws {
+        let pane = try await Pane()
+        defer { pane.close() }
+        try await pane.manager.dbPool.write { db in
+            try TestDatabase.insertCalendarEvent(db, id: "evt_1")
+            try db.execute(sql: "UPDATE meeting_transcripts SET event_id = 'evt_1' WHERE id = 1")
+        }
+        pane.showEvent("evt_1")
+        await pane.until("the recording is listed", turns: 5_000) { pane.shows("Recordings") }
+        try await pane.manager.dbPool.write {
+            try TestDatabase.insertMeetingRecap($0, eventID: "evt_1", transcriptID: 1, recapJSON: recapJSON)
+        }
+        await endARetry(pane)
+        await pane.until("the recap is shown", turns: 5_000) { pane.shows("Agreed on dates") }
+    }
+
+    /// A result that arrives reads the page again; an action item that is in
+    /// the notes already must not be offered a second time.
+    func testAnAddedActionItemStaysAddedWhenThePageIsReadAgain() async throws {
+        let pane = try await Pane()
+        defer { pane.close() }
+        try await pane.manager.dbPool.write { db in
+            try TestDatabase.insertCalendarEvent(db, id: "evt_1")
+            try TestDatabase.insertMeetingRecap(db, eventID: "evt_1")
+            try db.execute(sql: "UPDATE meeting_transcripts SET event_id = 'evt_1' WHERE id = 1")
+        }
+        pane.showEvent("evt_1")
+        try await pane.press("+ to notes")
+        await pane.until("the item is marked", turns: 5_000) { pane.shows("Added") }
+        await endARetry(pane)
+        await pane.settle()
+        XCTAssertTrue(pane.shows("Added"))
+        XCTAssertEqual(pane.button("+ to notes"), .absent)
+    }
+
+    /// Another screen's retry of recording 1, run to its end.
+    private func endARetry(_ pane: Pane) async {
+        let center = pane.appState.transcriptRecapCenter
+        center.retry(transcriptID: 1, service: service(recapAnswer(ok: true)), hasOwnRecap: false) { false }
+        await pane.until("the retry ended") { center.ended[1] == 1 }
     }
 
     func testAPrivateRecordingShowsNoWaitingLine() async throws {
@@ -449,7 +588,7 @@ final class RecordingDetailViewTests: XCTestCase {
         try await markWaiting(pane)
         try await pane.manager.dbPool.write { try $0.execute(sql: "UPDATE meeting_transcripts SET private = 1 WHERE id = 1") }
         pane.show(1)
-        await pane.until("the recap area is shown") { pane.shows("No recap yet") }
+        await pane.until("the recap area is shown", turns: 5_000) { pane.shows("No recap yet") }
         XCTAssertFalse(pane.shows(waitingLine))
     }
 
@@ -459,23 +598,21 @@ final class RecordingDetailViewTests: XCTestCase {
         defer { pane.close() }
         try await pane.manager.dbPool.write {
             try $0.execute(sql: """
-                UPDATE meeting_transcripts SET summary_json = ?,
-                    segments_json = '[{"idx":0,"start_sec":0,"end_sec":1,"speaker":"Speaker 1","text":"text","deleted":false}]'
-                WHERE id = 1
-                """, arguments: [recapJSON])
+                UPDATE meeting_transcripts SET summary_json = ?, segments_json = ? WHERE id = 1
+                """, arguments: [recapJSON, segmentsJSON])
         }
         try await markWaiting(pane, "meeting.chapters")
         let refusal = "2026/12/24 10:00:00 a log line\nLocal server isn't running\n"
         pane.runner = FakeCLIRunner(error: CLIRunnerError.nonZeroExit(code: 1, stderr: refusal))
         pane.show(1)
-        await pane.until("the chapters' line is shown") { pane.shows("Chapters are waiting for the local model") }
+        await pane.until("the chapters' line is shown", turns: 5_000) { pane.shows("Chapters are waiting for the local model") }
         XCTAssertFalse(pane.shows(waitingLine))
         XCTAssertTrue(pane.shows("Agreed on dates"))
         try await pane.press("Generate chapters")
-        await pane.until("the chapters' reason is shown") { pane.shows("Local server isn't running") }
+        await pane.until("the chapters' reason is shown", turns: 5_000) { pane.shows("Local server isn't running") }
 
         try await pane.open(.notes)
         try await pane.press("Generate")
-        await pane.until("the notes' reason is shown") { pane.shows("Local server isn't running") }
+        await pane.until("the notes' reason is shown", turns: 5_000) { pane.shows("Local server isn't running") }
     }
 }

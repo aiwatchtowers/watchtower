@@ -76,6 +76,21 @@ package struct TranscriptSaveResult: Decodable, Equatable {
         recapWaiting && !CLIRunnerError.localWaitTexts.contains(recapError) ? recapError : nil
     }
 
+    /// The same for the chapters. What holds up the recap is given as theirs
+    /// too, and is the recap's to show.
+    package var chaptersErrorBesideWait: String? {
+        guard chaptersWaiting, !recapWaiting, let chaptersError,
+              !CLIRunnerError.localWaitTexts.contains(chaptersError) else { return nil }
+        return chaptersError
+    }
+
+    /// The recap does not fit the local model: a retry ends the same way until
+    /// another model is chosen. Go's text may have others around it.
+    package var recapTooLong: Bool { !recapOK && recapError.contains(LocalItemText.tooLong) }
+    package var chaptersTooLong: Bool {
+        chapters == .failed && chaptersError?.contains(LocalItemText.tooLong) == true
+    }
+
     package init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         transcriptID = try container.decode(Int64.self, forKey: .transcriptID)
