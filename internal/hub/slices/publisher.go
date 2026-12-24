@@ -994,22 +994,10 @@ func (p *Publisher) Cycle(ctx context.Context, kinds []Kind) (CycleReport, error
 		if newlyLinked && !beforeCount {
 			p.countFill(ctx)
 		}
-		k := todo[i]
-		// A PublishNow that came in while the earlier kinds were saved goes
-		// next, ahead of the kinds still waiting (an applied action's
-		// answer is not held to the end of a full diff); a kind already
-		// tried this cycle waits for Run. Before the count only firstOfFill
-		// kinds join; another keeps its mark and joins right after it.
 		if i > 0 {
-			if extra := p.takeNowDuring(todo[:i], func(k Kind) bool {
-				return joinable(linked, k) && (!beforeCount || slices.Contains(firstOfFill, k))
-			}); len(extra) > 0 {
-				rep.Joined = append(rep.Joined, extra...)
-				rest := slices.DeleteFunc(slices.Clone(todo[i:]), func(k Kind) bool { return slices.Contains(extra, k) })
-				todo = append(append(todo[:i:i], extra...), rest...)
-				k = todo[i]
-			}
+			todo = p.joinNow(todo, i, linked, beforeCount, &rep)
 		}
+		k := todo[i]
 		srcs := p.sourcesOf(k)
 		now := p.clock()
 		if last, ok := p.lastWrite[k]; ok && now.Sub(last) < p.spacing {
@@ -1078,6 +1066,23 @@ func (p *Publisher) Cycle(ctx context.Context, kinds []Kind) (CycleReport, error
 	p.endFill()
 	p.notePublished(tried, published)
 	return rep, errors.Join(errs...)
+}
+
+// joinNow puts the kinds of a PublishNow that came in while todo[:i] were
+// saved next, ahead of the kinds still waiting (an applied action's answer is
+// not held to the end of a full diff); a kind already tried this cycle waits
+// for Run. Before the count only firstOfFill kinds join; another keeps its
+// mark and joins right after it.
+func (p *Publisher) joinNow(todo []Kind, i int, linked, beforeCount bool, rep *CycleReport) []Kind {
+	extra := p.takeNowDuring(todo[:i], func(k Kind) bool {
+		return joinable(linked, k) && (!beforeCount || slices.Contains(firstOfFill, k))
+	})
+	if len(extra) == 0 {
+		return todo
+	}
+	rep.Joined = append(rep.Joined, extra...)
+	rest := slices.DeleteFunc(slices.Clone(todo[i:]), func(k Kind) bool { return slices.Contains(extra, k) })
+	return append(append(todo[:i:i], extra...), rest...)
 }
 
 // notePublished moves LastPublishAt (the heartbeat's last_publish_at) to
