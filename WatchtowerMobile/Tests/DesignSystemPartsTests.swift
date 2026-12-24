@@ -292,4 +292,17 @@ extension DesignSystemTests {
         XCTAssertEqual(SmallSwitchStyle.trackFill(isOn: true), PhoneTone.green.color)
         XCTAssertEqual(SmallSwitchStyle.trackFill(isOn: false), Fill.card)
     }
+
+    // MARK: - StepRow at large text (#3573)
+
+    /// The mark stands centred in a column of a fixed width: at the largest text it must not reach the step's text.
+    @MainActor
+    func testTheStepMarkStaysOffTheTextAtTheLargestSize() {
+        for state in [StepRow.State.done, .current, .waiting, .todo, .failed] {
+            let icon = UIHostingController(rootView: StepRowIcon(state: state).dynamicTypeSize(.accessibility5))
+            let width = icon.sizeThatFits(in: CGSize(width: 1_000, height: 1_000)).width
+            XCTAssertGreaterThan(width, 0)
+            XCTAssertLessThan((width - PhoneMetrics.stepColumn) / 2, Spacing.medium, "\(state): \(width) pt wide")
+        }
+    }
 }
