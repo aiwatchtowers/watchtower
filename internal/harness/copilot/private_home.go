@@ -143,7 +143,7 @@ func ownerHomes(e harness.Env, env []string) []string {
 // apartFromOwner refuses a base that is, holds or lies in one of owners,
 // links resolved: a sweep there would delete the owner's sessions.
 func apartFromOwner(base string, owners []string) error {
-	real, err := resolved(base)
+	ours, err := resolved(base)
 	if err != nil {
 		return err
 	}
@@ -155,7 +155,7 @@ func apartFromOwner(base string, owners []string) error {
 		if err != nil {
 			return err
 		}
-		if within(real, theirs) || within(theirs, real) {
+		if within(ours, theirs) || within(theirs, ours) {
 			return errors.New("the private folder and the owner's own Copilot folder are not apart")
 		}
 	}
@@ -166,9 +166,9 @@ func apartFromOwner(base string, owners []string) error {
 func resolved(path string) (string, error) {
 	rest := ""
 	for p := filepath.Clean(path); ; p = filepath.Dir(p) {
-		real, err := filepath.EvalSymlinks(p)
+		target, err := filepath.EvalSymlinks(p)
 		if err == nil {
-			return filepath.Join(real, rest), nil
+			return filepath.Join(target, rest), nil
 		}
 		if !errors.Is(err, fs.ErrNotExist) || filepath.Dir(p) == p {
 			return "", fmt.Errorf("resolving a folder: %w", err)

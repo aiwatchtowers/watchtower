@@ -52,8 +52,8 @@ func (w *toolWatch) refuse(why string) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	if w.refused == nil {
-		w.refused = failure(providers.InvalidOutput, fmt.Errorf(
-			"Copilot stopped before the end of its answer (%w): %s. Try again", ErrToolRefused, why)) //nolint:staticcheck // ST1005: starts with the product name
+		err := fmt.Errorf("Copilot stopped before the end of its answer (%w): %s. Try again", ErrToolRefused, why) //nolint:staticcheck // ST1005: starts with the product name
+		w.refused = failure(providers.InvalidOutput, err)
 	}
 }
 

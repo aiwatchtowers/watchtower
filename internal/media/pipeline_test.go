@@ -1139,9 +1139,14 @@ func TestPipeline_FinishFailureCountsAnAttempt(t *testing.T) {
 // alike, as the pipeline's bounded generator returns it.
 func installationFault(t *testing.T) error {
 	t.Helper()
-	gen, ok := digest.ImageCapable(digest.WithCallTimeout(copilot.NewGenerator("", "", &config.Config{}), time.Minute), context.Background())
+	bin := filepath.Join(t.TempDir(), "copilot")
+	require.NoError(t, os.WriteFile(bin, []byte("#!/bin/sh\nexit 1\n"), 0o700))
+	cfg := &config.Config{Agents: map[string]config.AgentConfig{"copilot": {Path: bin}}}
+	image := filepath.Join(t.TempDir(), "x.png")
+	require.NoError(t, os.WriteFile(image, noisePNG(t, 8, 8, 1), 0o600))
+	gen, ok := digest.ImageCapable(digest.WithCallTimeout(copilot.NewGenerator("", "", cfg), time.Minute), context.Background())
 	require.True(t, ok)
-	_, _, err := gen.GenerateWithImage(digest.WithWorkDir(context.Background(), t.TempDir()), "s", "u", "x.png", "image/png")
+	_, _, err := gen.GenerateWithImage(digest.WithWorkDir(context.Background(), t.TempDir()), "s", "u", image, "image/png")
 	require.ErrorIs(t, err, copilot.ErrIsolationUnavailable)
 	return err
 }

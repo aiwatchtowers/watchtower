@@ -575,7 +575,10 @@ func TestHistoryBackfill_SlackRollupLockContentionIsHold(t *testing.T) {
 // to put the private home in.
 func installationFault(t *testing.T) error {
 	t.Helper()
-	gen := digest.WithCallTimeout(copilot.NewGenerator("", "", &config.Config{}), time.Minute)
+	bin := filepath.Join(t.TempDir(), "copilot")
+	require.NoError(t, os.WriteFile(bin, []byte("#!/bin/sh\nexit 1\n"), 0o700))
+	cfg := &config.Config{Agents: map[string]config.AgentConfig{"copilot": {Path: bin}}}
+	gen := digest.WithCallTimeout(copilot.NewGenerator("", "", cfg), time.Minute)
 	_, _, _, err := gen.Generate(context.Background(), "s", "u", "")
 	require.ErrorIs(t, err, copilot.ErrIsolationUnavailable)
 	var failure *providers.Failure

@@ -41,8 +41,10 @@ func copilotConfig() *config.Config {
 		Agents: map[string]config.AgentConfig{"copilot": {Path: bins.copilot}}}
 }
 
+// copilotClient always mounts the watchtower server, as the chat does:
+// without it a tool step fails the call. The fake never starts it.
 func copilotClient(r *run) *copilot.Client {
-	c := copilot.NewClient(fakeModel, r.mcpDB(), copilotConfig())
+	c := copilot.NewClient(fakeModel, filepath.Join(r.dir, "mcp.db"), copilotConfig())
 	c.EmitToolEvents()
 	return c
 }

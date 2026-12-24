@@ -4,7 +4,6 @@
 #! stdin-has session/new
 {"jsonrpc":"2.0","id":2,"result":{"sessionId":"00000000-0000-4000-8000-000000000001","configOptions":[{"type":"select","id":"allow_all","name":"Permissions","category":"permissions","currentValue":"off","options":[{"value":"off","name":"Manual"},{"value":"on","name":"Allow All"}]}]}}
 #! stdin-has session/prompt
-{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"00000000-0000-4000-8000-000000000001","update":{"sessionUpdate":"tool_call","toolCallId":"call_1","title":"list_targets","kind":"other","status":"pending","rawInput":{}}}}
-#! emit {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"00000000-0000-4000-8000-000000000001","update":{"sessionUpdate":"tool_call_update","toolCallId":"call_1","status":"completed","rawOutput":{"content":"{{pad:4194304}}"}}}}
+#! emit {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"00000000-0000-4000-8000-000000000001","update":{"sessionUpdate":"agent_thought_chunk","content":{"type":"text","text":"{{pad:4194304}}"}}}}
 {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"00000000-0000-4000-8000-000000000001","update":{"sessionUpdate":"agent_message_chunk","messageId":"m1","content":{"type":"text","text":"After the big line."}}}}
 {"jsonrpc":"2.0","id":3,"result":{"stopReason":"end_turn","usage":{"inputTokens":7,"outputTokens":20,"totalTokens":1027,"thoughtTokens":0,"cachedReadTokens":1000,"cachedWriteTokens":0}}}
