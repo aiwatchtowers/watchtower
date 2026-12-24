@@ -15,6 +15,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -232,8 +233,10 @@ func (p *Pipeline) runGmailExtract(ctx context.Context, runID int64, stepOffset 
 // batching small threads into one AI call. The watermark advances only behind
 // committed thread batches (MEM-04); a per-batch AI/lookup failure freezes
 // every thread in that batch and re-extracts next run, never failing the run
-// (batch isolation, the Slack extractor's contract). Returns the number of
-// Gmail batch pipeline_steps rows recorded for this account.
+// (batch isolation, the Slack extractor's contract). A batch the local model
+// failed at is halved instead, and a thread it failed at three times is passed
+// over (gmail_local_limit.go). Returns the number of Gmail batch
+// pipeline_steps rows recorded for this account.
 func (p *Pipeline) runGmailExtractAccount(ctx context.Context, runID int64, stepOffset int, mailReg *provenanceRegistry, accountID int64, acc *usageAccumulator, stats *RunStats) (int, error) {
 	wm, err := p.db.MemoryGmailWatermark(accountID)
 	if err != nil {
@@ -263,38 +266,59 @@ func (p *Pipeline) runGmailExtractAccount(ctx context.Context, runID int64, step
 			tsUnix: t.tsUnix,
 		}
 	}
-	done := make([]bool, len(threads))
-	current := wm
+	failing := p.localMailFailing()
+	done, alone := p.planLocalMail(ctx, accountID, threads, failing)
+	current := p.advanceGmailWatermark(accountID, windows, done, wm)
 
-	batches := groupWindowsIntoBatches(windows,
+	batches := batchWindowsWithSolo(windows, alone,
 		orDefault(p.cfg.BatchMaxChannels, 20), orDefault(p.cfg.BatchMaxMessages, 1500))
+	batches = slices.DeleteFunc(batches, func(idxs []int) bool { return done[idxs[0]] }) // passed over
 
 	recorded := 0
-	for bi, idxs := range batches {
+	for len(batches) > 0 {
 		if ctx.Err() != nil {
-			p.logf("memory: gmail extraction interrupted, %d threads left for account %d next run", remainingWindows(batches[bi:]), accountID)
+			p.logf("memory: gmail extraction interrupted, %d threads left for account %d next run", remainingWindows(batches), accountID)
 			break
 		}
+		idxs := batches[0]
 		start := time.Now()
 		episodes, usage, werr := p.extractGmailBatch(ctx, runID, mailReg, threads, idxs)
 		acc.add(usage)
 		if stats.waits(werr) {
-			return recorded, fmt.Errorf("%d threads left for the next run: %w", remainingWindows(batches[bi:]), werr)
+			return recorded, fmt.Errorf("%d threads left for the next run: %w", remainingWindows(batches), werr)
+		}
+		batches = batches[1:]
+		halved := len(idxs) > 1 && localonly.IsItemError(werr)
+		if halved {
+			p.logf("memory: gmail extract batch [%s] account %d: %v; trying its halves", batchChannelNames(windows, idxs), accountID, werr)
+			mid := len(idxs) / 2
+			batches = slices.Insert(batches, 0, idxs[:mid], idxs[mid:])
+			if localonly.NotSent(werr) {
+				continue // too long for the local model: no call was made
+			}
 		}
 		status := "done"
-		if werr != nil {
-			status = "error"
-			stats.GmailThreadsFailed += len(idxs)
-			p.logf("memory: gmail extract batch [%s] account %d: %v", batchChannelNames(windows, idxs), accountID, werr)
-		} else {
+		switch {
+		case werr == nil:
 			for _, i := range idxs {
 				done[i] = true
+				p.clearLocalMailFailures(accountID, threads[i], failing)
 			}
 			stats.GmailEpisodes += episodes
 			current = p.advanceGmailWatermark(accountID, windows, done, current)
+		case halved:
+			status = "error" // its threads are still to come
+		case len(idxs) == 1 && p.countLocalMailFailure(accountID, threads[idxs[0]], werr):
+			status = "skipped"
+			done[idxs[0]] = true
+			current = p.advanceGmailWatermark(accountID, windows, done, current)
+		default:
+			status = "error"
+			stats.GmailThreadsFailed += len(idxs)
+			p.logf("memory: gmail extract batch [%s] account %d: %v", batchChannelNames(windows, idxs), accountID, werr)
 		}
-		p.recordBatchStep(runID, stepOffset+bi+1, stepOffset+len(batches), status, windows, idxs, usage, start)
 		recorded++
+		p.recordBatchStep(runID, stepOffset+recorded, stepOffset+recorded+len(batches), status, windows, idxs, usage, start)
 	}
 	return recorded, nil
 }
