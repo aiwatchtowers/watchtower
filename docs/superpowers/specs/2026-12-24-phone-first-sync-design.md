@@ -123,12 +123,21 @@ percent waits. The two numbers beside it are always the real ones.
 | Relay, older hub (heartbeat here, no capability) | nothing more |
 | iCloud | the heartbeat is in the replica (no copy exists there, so the capability is ignored) |
 
-With no heartbeat in the replica yet, the load is never over. With an older hub the end can come early for the first
-phone, because that hub cannot say it is still writing; the rest arrives in the open Inbox, as today.
+With no heartbeat in the replica yet, the load is never over. With an older hub or over iCloud the end can come early for the
+first phone, because nothing says the hub is still writing; the rest arrives in the open Inbox, as today.
 
 When the end comes with `missing`, the screen stays with the gap. After Open now the strip says "Some data is not
 loaded yet"; a tap opens the screen. The mark is removed, and the strip with it, when `missing` becomes empty or the
 owner taps **Open Inbox**.
+
+**Screens that take the heartbeat as "the data is here".** The heartbeat now comes before the bulk, so each reader of
+"heartbeat present" was checked:
+
+| Reader | Verdict |
+|---|---|
+| Settings → Notifications (`hubDataArrived`): a missing settings record with a heartbeat reads as an old Mac, "Update Watchtower on your Mac" | changes. The line shows only when the heartbeat has no `first_load` capability: a hub that has it always knows the settings record, so a missing one is late or in `missing`, not old. Until the record comes, the usual footer and disabled rows. No state to keep, so it also holds after Open Inbox, a restart and over iCloud |
+| Chats, Inbox tab and its badge, Inbox tuning | stay: they read capabilities from the heartbeat itself, and the grant is published before it |
+| Link check (`AppRoot.checkLink`): no grant and a heartbeat newer than the link means the phone was removed | stays: `UrgentKinds` still go first, so the grant is before the heartbeat, as today |
 
 **Slow** counts 30 s from the last movement: a page, an attachment (`loadProgressAt`) or a new applied row.
 **Stopped** is a failed last fetch with none running. Try again starts a fetch; the normal background retry also
@@ -142,6 +151,7 @@ clears it. iOS network state comes from `NWPathMonitor` behind a protocol, only 
 | Hub restarts mid-fill | `ready` is false again; the first full diff publishes the rest and sets it. That hub sends no count until ready, and the phone keeps the one it has | T1, T7 |
 | Hub restarts while a source is still broken | its copies are ignored until it is ready again, so the gap stays | T3, T5 |
 | One source or one record's build is broken | `ready` after 2 minutes, the kind in `missing`, the gap on screen | T1, T5 |
+| Notification settings are late or their source is broken after Open now | the usual footer, rows disabled; no request to update a new Mac | T6 |
 | One record is refused for good | skipped, the load ends | T1, T7 |
 | The whole relay refuses (quota, lapsed entitlement) | not ready until it accepts again: Slow or Stopped, Open now works | T1, T4 |
 | Copy lost, or skipped because the phone's key epoch is not confirmed | retries, then the next restamp. Until then a moving bar, or 99% | T2 |
@@ -183,6 +193,7 @@ Found by grep; none has been run against this change yet.
 | `ReplicaStoreHeartbeatTests`, `RelayFeedTests`, `TransportStoreTests` | stay |
 | `LinkingViewModelTests`, `LinkingRotationTests`, `RelayLinkingTests`, `RelayLinkingE2ETests`, `AppRootWiringTests` | stay: the `.linked` phase and `finish()` keep their meaning |
 | `InboxRootLayoutTests.testSectionOrder` | stays: the strip is part of the header, not a new section |
+| `NotificationsSettingsWiringTests` | the update-line assertions stay for a hub without the capability; its input is renamed from "data arrived" to "older hub" (compile) |
 | `HubSessionLoadProgressTests`, `ReplicaFreshnessTests` | stay |
 | `ScreenshotTourTests` | the "Linked" shot is replaced by the new ones |
 
@@ -204,8 +215,9 @@ Found by grep; none has been run against this change yet.
 | 10 | The gap: no tick, no auto-open, Open Inbox | T5 | hosted view with `missing` |
 | 11 | No auto-lock while loading, restored on close, stop and background | T5 | fake idle timer |
 | 12 | Strip in the Inbox, tap reopens, gone at the end or after unlink; right tower with two loads | T6 strip | hosted Inbox tests, two towers |
-| 13 | Whole path: empty hub, first phone, fill during the pull, end | T7 | end-to-end over the fake relay; screenshots of the six frames |
-| 14 | Notes and the user guide describe it | T8 docs | `go test ./docs/guide` |
+| 13 | Notification settings never ask to update a hub that has `first_load` | T6 | heartbeat with the capability and no record: usual footer, also after Open Inbox; without the capability: the update line |
+| 14 | Whole path: empty hub, first phone, fill during the pull, end | T7 | end-to-end over the fake relay; screenshots of the six frames |
+| 15 | Notes and the user guide describe it | T8 docs | `go test ./docs/guide` |
 
 Order: T1 → T2; T3 → T4 → T5 and T6; T2, T5 and T6 → T7 → T8. T3 needs only the wire shape above, so it can run beside T1.
 
@@ -229,7 +241,7 @@ My calls, not in the mockup, to check while reading:
 - With an older version on the Mac, or over iCloud, the phone cannot name a broken source: the row says "Nothing here
   yet" and the Inbox opens by itself.
 - A re-scan of a tower already linked shows "Linked to Acme Mac" for a second and opens the Inbox.
-- With an older version on the Mac the screen can close before everything has arrived.
+- With an older version on the Mac, or over iCloud, the screen can close before everything has arrived.
 - The Inbox row is hidden when policy turns the Inbox off.
 - The iPhone does not lock by itself while the screen loads.
 
