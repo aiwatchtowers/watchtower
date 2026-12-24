@@ -83,7 +83,7 @@ Account groups differ: Slack, Google, Jira and Linear list with `accounts`, the 
 | `watchtower people` (`people exclude --user <id>` and `people include --user <id>` stop and restore a person's card, as in the app), `trends`, `users`, `channels` | [People](../features/people.md), trends (no weekly digest is generated today), synced users and channels |
 | `watchtower channels exclude <name>`, `channels include <name>` | **Stop syncing** and **Sync again** on a Slack channel from the terminal, as in [Statistics](../features/statistics.md); a name (`#` optional) or `--id <id>`, `--json` for scripts |
 | `watchtower meeting-prep [event-id\|next]` | Meeting preparation |
-| `watchtower ask "<question>"` | Ask the assistant a question from the terminal |
+| `watchtower ask "<question>"` | Ask the assistant a question from the terminal. Refused while a source is ticked in [On This Mac Only](../concepts/ai-providers-and-cost.md#keep-slack-mail-or-meetings-on-this-mac); ask in the app's chat instead |
 | `watchtower kb search <query>`, `kb status`, `kb reindex` | The [knowledge index](../features/search-and-knowledge.md) |
 | `watchtower memory` | The [assistant memory](../features/memory.md) vault |
 | `watchtower feedback <good\|bad> <type> <id>` | Rate generated content |
@@ -178,6 +178,9 @@ Commands for an [always-on host](../start/always-on-host.md). Add `--json` to `s
 | `watchtower ai background status [--json]` | Whether [background AI](../concepts/features-on-and-off.md#paused-is-not-off-background-ai) may run and who decided: you, nobody yet, or your organization (`effective`, `reason`, `answer`, `policy`) |
 | `watchtower ai background allow [--yes]` | Let Watchtower run AI on its own. On a terminal it shows what runs and asks **Allow background AI? [y/N]**; without a terminal it needs `--yes`. Refused when your organization turned background AI off. Wakes the running daemon |
 | `watchtower ai background pause` | Pause it; sync and everything you start yourself keep running |
+| `watchtower ai local status [--json]` | The state of [On This Mac Only](../concepts/ai-providers-and-cost.md#keep-slack-mail-or-meetings-on-this-mac): what is ticked, whether the local model can work, what waits |
+| `watchtower ai local test [--json]` | One short prompt on the local model, with its context size |
+| `watchtower ai local set` | Change it: `--enabled`, `--add-source`, `--remove-source` (`slack`, `email`, `meetings`), `--model`, `--server`, `--on-battery`. When waiting work would go to Claude or Codex it changes nothing and names the number to pass with `--confirm-waiting`. Refused in a coding agent's shell |
 | `watchtower ai which --provider claude\|codex --json` | The claude or codex executable Watchtower would run (`provider`, `path`, `found`); the Desktop app asks it, and offers **Connect with Claude** or **Codex** only for one it finds |
 | `watchtower ai query --tools connect --connect-service <service> --connect-mode browser\|words\|probe` | One turn of the [connect assistant](../features/connect-with-an-agent.md), run by the app: only that service's connect tools (and Claude in Chrome in `browser` mode, limited to the playbook's sites); refused for a provider that can't guide a connection or that your organization blocks |
 | `watchtower usage plan` | Claude plan limits (5-hour, weekly) |
@@ -186,7 +189,9 @@ Commands for an [always-on host](../start/always-on-host.md). Add `--json` to `s
 | `watchtower prompts`, `tune` | Prompt templates and feedback-based tuning |
 | `--provider claude\|codex\|ollama` | Per-command provider override |
 
-`terminal` and `chat` are helpers the Desktop app calls; `ai` is too, apart from `ai models` and `ai background`.
+`terminal` and `chat` are helpers the Desktop app calls; `ai` is too, apart from `ai models`, `ai background` and `ai local`.
+
+While a source is ticked in On This Mac Only, a coding agent's shell does not get its raw text. `inbox`, `inbox show`, `inbox task`, `meeting-prep transcript show` and `export`, `automations outputs` and `db shell` are refused there; `kb search`, `tracks show`, `actions list` and a few others leave the text out and say so. Your own terminal works as before.
 
 A daemon started without the app (a [headless host](../features/headless-host.md) included) keeps background AI paused until you run `watchtower ai background allow`; `watchtower status` prints a **Background AI:** line. `config set ai.background_runs` is refused: use `ai background`.
 
