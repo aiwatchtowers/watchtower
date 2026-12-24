@@ -107,6 +107,8 @@ public final class WatchmanSessionViewModel {
     public let sessionID: Int64
     /// Nil until the tower publishes one; an older tower never does.
     public private(set) var record: WatchmanSession?
+    /// The agent the session runs, from its `terminal_session` record; nil until that is here.
+    public private(set) var agent: TerminalSessionState.Agent?
     /// The open sheet.
     public private(set) var form: WatchmanGoalForm?
     public private(set) var toast: Toast?
@@ -154,7 +156,12 @@ public final class WatchmanSessionViewModel {
     /// A session Watchman has without a goal (handed over before goals) stays in the workchat.
     public var screen: Screen { record?.armed == true && record?.goal != nil ? .watchman : .workchat }
     public var showsWatchmanButton: Bool { record?.armed == true }
-    public var canHandOver: Bool { record?.armed == false && !isWriting(.watchmanHandOver, .watchmanUndoTakeBack) }
+    /// The tower refuses a session whose agent Watchman cannot take, so none is offered for it, nor before the session's
+    /// own record says which agent it runs.
+    public var canHandOver: Bool {
+        guard let agent, AgentSessionCapabilities.canBeHandedToWatchman(wireAgent: agent.rawValue) else { return false }
+        return record?.armed == false && !isWriting(.watchmanHandOver, .watchmanUndoTakeBack)
+    }
     public var canEditGoal: Bool { record?.armed == true && !isWriting(.watchmanHandOver, .watchmanGoalSet, .watchmanGoalEdit) }
     public var canEditInstruction: Bool {
         record?.hasOwnArming == true && record?.goal != nil && !isWriting(.watchmanHandOver, .watchmanInstructionEdit)
@@ -267,6 +274,10 @@ public final class WatchmanSessionViewModel {
     public func dismissNotice() { notice = nil }
 
     // MARK: - What arrives
+
+    public func receive(agent fresh: TerminalSessionState.Agent?) {
+        if fresh != agent { agent = fresh }
+    }
 
     public func receive(record fresh: WatchmanSession?) {
         guard fresh != record else { return }

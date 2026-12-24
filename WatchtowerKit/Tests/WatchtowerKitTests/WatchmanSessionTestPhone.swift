@@ -27,7 +27,7 @@ final class WatchmanSessionTestPhone {
     private(set) lazy var model = makeModel()
 
     func makeModel() -> WatchmanSessionViewModel {
-        WatchmanSessionViewModel(
+        let model = WatchmanSessionViewModel(
             sessionID: Self.sessionID,
             link: .init(
                 send: { [weak self] id, kind, entity, params in
@@ -43,6 +43,8 @@ final class WatchmanSessionTestPhone {
             now: { [clock] in clock.now },
             wait: { [clock] in try await clock.wait(until: $0) }
         )
+        model.receive(agent: .claudeCode)
+        return model
     }
 
     nonisolated static func record(
