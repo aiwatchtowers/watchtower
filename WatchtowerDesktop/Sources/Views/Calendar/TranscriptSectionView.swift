@@ -19,6 +19,8 @@ struct TranscriptSectionView: View {
     /// The recordings with a recap of their own, not only their event's.
     @State private var ownRecaps: Set<Int64> = []
     @State private var errorMessage: String?
+    /// Reads begun so far; only the last one's rows are shown.
+    @State private var loads = 0
 
     static let bottomGap: CGFloat = 20
 
@@ -87,13 +89,7 @@ struct TranscriptSectionView: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
 
-                ScrollView {
-                    Text(transcript.transcriptText)
-                        .font(.callout)
-                        .textSelection(.enabled)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                }
-                .frame(maxHeight: 300)
+                TranscriptTextBox(transcript: transcript)
 
                 TranscriptAudioControl(transcript: transcript, center: appState.audioPlaybackCenter)
 
@@ -214,24 +210,61 @@ struct TranscriptSectionView: View {
 
     private func load() {
         guard let db = appState.databaseManager else { return }
-        do {
-            (transcripts, localStates, ownRecaps) = try db.dbPool.read { conn in
-                let rows = try MeetingTranscriptQueries.fetchForEvent(conn, eventID: eventID)
-                let ids = rows.compactMap(\.id)
-                let own = try ids.filter { try MeetingRecapQueries.fetch(conn, transcriptID: $0) != nil }
-                    + rows.filter { $0.parsedSummary != nil }.compactMap(\.id)
-                return (rows, try RecordingLocalStateQueries.fetch(conn, transcriptIDs: ids), Set(own))
+        let eventID = eventID
+        loads += 1
+        let turn = loads
+        Task {
+            do {
+                let loaded = try await db.dbPool.read { conn in
+                    let rows = try MeetingTranscriptQueries.fetchForEvent(conn, eventID: eventID)
+                    let ids = rows.compactMap(\.id)
+                    let own = try ids.filter { try MeetingRecapQueries.fetch(conn, transcriptID: $0) != nil }
+                        + rows.filter { $0.parsedSummary != nil }.compactMap(\.id)
+                    return (rows, try RecordingLocalStateQueries.fetch(conn, transcriptIDs: ids), Set(own))
+                }
+                guard turn == loads else { return } // a later read has newer rows
+                (transcripts, localStates, ownRecaps) = loaded
+                for transcript in transcripts {
+                    guard let id = transcript.id else { continue }
+                    appState.transcriptRecapCenter.seen(
+                        transcriptID: id, hasOwnRecap: ownRecaps.contains(id),
+                        state: localStates[id], isPrivate: transcript.isPrivate)
+                }
+            } catch {
+                // Render-nothing on failure, but never silently: an empty section
+                // and a failed read must be distinguishable in the logs.
+                print("TranscriptSectionView load failed: \(error)")
             }
-            for transcript in transcripts {
-                guard let id = transcript.id else { continue }
-                appState.transcriptRecapCenter.seen(
-                    transcriptID: id, hasOwnRecap: ownRecaps.contains(id),
-                    state: localStates[id], isPrivate: transcript.isPrivate)
+        }
+    }
+}
+
+/// A recording's text, read once its row is open (`fetchForEvent` leaves it out).
+private struct TranscriptTextBox: View {
+    let transcript: MeetingTranscript
+
+    @Environment(AppState.self) private var appState
+    @State private var text = ""
+    @State private var errorMessage: String?
+
+    var body: some View {
+        ScrollView {
+            Text(errorMessage ?? text)
+                .font(.callout)
+                .foregroundStyle(errorMessage == nil ? AnyShapeStyle(.primary) : AnyShapeStyle(Tone.error))
+                .textSelection(.enabled)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .frame(maxHeight: 300)
+        .task(id: transcript.updatedAt) {
+            guard let id = transcript.id, let db = appState.databaseManager else { return }
+            do {
+                text = try await db.dbPool.read { try MeetingTranscriptQueries.fetchText($0, id: id) } ?? ""
+                errorMessage = nil
+            } catch is CancellationError { // the row was closed
+            } catch {
+                errorMessage = error.localizedDescription
             }
-        } catch {
-            // Render-nothing on failure, but never silently: an empty section
-            // and a failed read must be distinguishable in the logs.
-            print("TranscriptSectionView load failed: \(error)")
         }
     }
 }

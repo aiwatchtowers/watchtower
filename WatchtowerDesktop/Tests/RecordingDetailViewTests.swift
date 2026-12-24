@@ -61,7 +61,41 @@ final class RecordingDetailViewTests: XCTestCase {
 
         /// The event's page, with its recordings under the recap.
         func showEvent(_ id: String) {
-            view.rootView = AnyView(MeetingNotesView(eventID: id).environment(appState))
+            view.rootView = AnyView(
+                MeetingNotesView(eventID: id)
+                    .padding()
+                    .environment(appState)
+                    .frame(maxHeight: .infinity, alignment: .top)
+                    .background(Color(nsColor: .windowBackgroundColor)))
+        }
+
+        /// Opens or closes a disclosure row, counted from the top.
+        func toggleRow(_ index: Int) throws {
+            setAssistiveClient(true)
+            defer { setAssistiveClient(false) }
+            var left = index
+            let row = element {
+                guard $0.accessibilityRole?() == .disclosureTriangle else { return false }
+                left -= 1
+                return left < 0
+            }
+            XCTAssertEqual(try XCTUnwrap(row).accessibilityPerformPress?(), true)
+        }
+
+        /// Writes what is on screen, light and dark, when a run asks for shots.
+        func saveShots(_ name: String, height: CGFloat) async throws {
+            guard let dir = ProcessInfo.processInfo.environment["DESKTOP_SHOTS_DIR"] else { return }
+            let area = NSRect(x: 0, y: 0, width: view.bounds.width, height: height)
+            for (suffix, appearance) in [("light", NSAppearance.Name.aqua), ("dark", .darkAqua)] {
+                window.appearance = NSAppearance(named: appearance)
+                view.layoutSubtreeIfNeeded()
+                // Only here, for the picture: a row opens with an animation.
+                try await Task.sleep(for: .seconds(1))
+                let bitmap = try XCTUnwrap(view.bitmapImageRepForCachingDisplay(in: area))
+                view.cacheDisplay(in: area, to: bitmap)
+                let png = try XCTUnwrap(bitmap.representation(using: .png, properties: [:]))
+                try png.write(to: URL(fileURLWithPath: dir).appendingPathComponent("\(name)-\(suffix).png"))
+            }
         }
 
         func close() {
@@ -573,6 +607,55 @@ final class RecordingDetailViewTests: XCTestCase {
         await pane.settle()
         XCTAssertTrue(pane.shows("Added"))
         XCTAssertEqual(pane.button("+ to notes"), .absent)
+    }
+
+    /// Two quick clicks, or a page that is behind: the item is in the notes.
+    func testAnActionItemAlreadyInTheNotesIsNotAddedAgain() async throws {
+        let pane = try await Pane()
+        defer { pane.close() }
+        try await pane.manager.dbPool.write { db in
+            try TestDatabase.insertCalendarEvent(db, id: "evt_1")
+            try TestDatabase.insertMeetingRecap(db, eventID: "evt_1")
+        }
+        pane.showEvent("evt_1")
+        await pane.until("the item is offered", turns: 5_000) { pane.button("+ to notes") == .enabled }
+        try await pane.manager.dbPool.write {
+            _ = try MeetingNoteQueries.create($0, eventID: "evt_1", type: .note, text: "ship it", sortOrder: 0)
+        }
+        try await pane.press("+ to notes")
+        await pane.until("the item is marked", turns: 5_000) { pane.shows("Added") }
+        let notes = try await pane.manager.dbPool.read { try MeetingNoteQueries.fetchForEvent($0, eventID: "evt_1") }
+        XCTAssertEqual(notes.map(\.text), ["ship it"])
+    }
+
+    /// The recordings under an event, a private one and an ordinary one. The
+    /// text of a recording is read when its row opens.
+    func testThePrivateRecordingUnderAnEventOffersNoRecap() async throws {
+        let pane = try await Pane()
+        defer { pane.close() }
+        try await pane.manager.dbPool.write { db in
+            try TestDatabase.insertCalendarEvent(db, id: "evt_1")
+            try db.execute(sql: """
+                UPDATE meeting_transcripts SET event_id = 'evt_1', private = (id = 2), duration_sec = id * 900,
+                    created_at = '2026-12-24T1' || id || ':00:00Z',
+                    transcript_text = CASE id WHEN 1 THEN 'The budget is agreed.' ELSE 'Between us only.' END
+                """)
+        }
+        pane.showEvent("evt_1")
+        await pane.until("the recordings are listed", turns: 5_000) { pane.shows("Recordings") }
+        XCTAssertTrue(pane.shows("Private recording"))
+        XCTAssertFalse(pane.shows("Between us only."))
+
+        try pane.toggleRow(0) // the newest first: the private one
+        await pane.until("the private text is shown", turns: 5_000) { pane.shows("Between us only.") }
+        XCTAssertTrue(pane.shows(PrivateRecordingCopy.notSentToAI))
+        XCTAssertEqual(pane.button("Retry recap"), .absent)
+        XCTAssertFalse(pane.shows("The budget is agreed."))
+
+        try pane.toggleRow(1)
+        await pane.until("the ordinary text is shown", turns: 5_000) { pane.shows("The budget is agreed.") }
+        XCTAssertEqual(pane.button("Retry recap"), .enabled)
+        try await pane.saveShots("event-recordings", height: 620)
     }
 
     /// Another screen's retry of recording 1, run to its end.
