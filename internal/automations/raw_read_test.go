@@ -72,13 +72,23 @@ func TestTool_AgentKnowsRawTextRead(t *testing.T) {
 // A run resumed after a restart gets the read's answer from its log, and agent()
 // still knows of it.
 func TestTool_ResumedRunRemembersRawTextRead(t *testing.T) {
+	testResumedRunRemembers(t, `tool("list_messages", {query: "acme"})`, 1)
+}
+
+// So it does after an agent() on this Mac that read by itself.
+func TestAgent_ResumedRunRemembersRawTextRead(t *testing.T) {
+	testResumedRunRemembers(t, `agent("read")`, 2)
+}
+
+func testResumedRunRemembers(t *testing.T, read string, agents int) {
+	t.Helper()
 	synctest.Test(t, func(t *testing.T) {
-		agent := &automationstest.FakeAgent{}
+		agent := &automationstest.FakeAgent{Result: automations.AgentResult{RawRead: []string{"slack"}}}
 		w := newWriteFixtureOpts(t, exOpts{backends: rawToolBackends(agent)})
 		if err := w.reg.Register(tools.NewListMessages()); err != nil {
 			t.Fatal(err)
 		}
-		a := w.seedText(t, "raw", strings.ReplaceAll(rawToolRecipe(`tool("list_messages", {query: "acme"});
+		a := w.seedText(t, "raw", strings.ReplaceAll(rawToolRecipe(read+`;
 tool("create_target", {text: "Reply to acme", reason: "scheduled"}, {wait: true});
 agent("a"); return 1`), "tool:list_emails", "tool:list_messages"), false)
 		id := w.enqueue(t, a, db.TriggerManual)
@@ -93,10 +103,38 @@ agent("a"); return 1`), "tool:list_emails", "tool:list_messages"), false)
 		if r := w.waitEnded(t, id); r.Status != db.RunSucceeded {
 			t.Fatalf("run = %s (%s)", r.Status, r.Error)
 		}
-		if reqs := agent.Requests(); len(reqs) != 1 || !slices.Equal(reqs[0].RawSources, []string{"slack"}) {
+		if reqs := agent.Requests(); len(reqs) != agents || !slices.Equal(reqs[agents-1].RawSources, []string{"slack"}) {
 			t.Errorf("requests = %+v; want raw source slack", reqs)
 		}
 	})
+}
+
+// What an agent() read is kept in its step's summary, failed calls included. A
+// summary too long to keep whole counts as any source; one with no read as none.
+func TestAgent_StepKeepsWhatTheAgentRead(t *testing.T) {
+	email := []string{"email"}
+	for _, tc := range []struct {
+		name   string
+		result automations.AgentResult
+		err    error
+		want   []string
+	}{
+		{"read", automations.AgentResult{Text: "ok", RawRead: email}, nil, email},
+		{"read and failed", automations.AgentResult{RawRead: email}, errors.New("stopped"), email},
+		{"read nothing", automations.AgentResult{Text: "ok"}, nil, nil},
+		{"failed before a read", automations.AgentResult{}, errors.New("stopped"), nil},
+		{"clipped", automations.AgentResult{Text: strings.Repeat("\x01", 2000), RawRead: email}, nil, tools.AllLocalSources()},
+	} {
+		agent := &automationstest.FakeAgent{Result: tc.result, Err: tc.err}
+		f := newExFixture(t, exOpts{backends: rawToolBackends(agent)})
+		a := f.seedText(t, "raw", rawToolRecipe(`for (const s of ["a", "b"]) { try { agent(s) } catch (e) {} } return 1`), false)
+		id := f.enqueue(t, a, db.TriggerManual)
+		f.step(t, 1)
+		f.wantRun(t, id, db.RunSucceeded, "")
+		if reqs := agent.Requests(); len(reqs) != 2 || reqs[0].RawSources != nil || !slices.Equal(reqs[1].RawSources, tc.want) {
+			t.Errorf("%s: requests = %+v; want the second with raw sources %v", tc.name, reqs, tc.want)
+		}
+	}
 }
 
 // session() starts a cloud agent, so after a read of a source kept on this Mac
@@ -136,12 +174,13 @@ func TestSession_RefusedAfterAToolReadKeptText(t *testing.T) {
 	}
 }
 
-// A live run is refused before the Desktop is asked for a session.
+// A live run is refused before the Desktop is asked for a session, also when the
+// prompt is only what llm() made of the text.
 func TestSession_RefusedBeforeTheDesktopIsAsked(t *testing.T) {
 	s := newSessFixture(t, "claude")
 	markRaw(s.reg)
 	s.reg.Hidden = []string{"email"}
-	a := s.seedSession(t, []string{"session:start", "tool:list_emails"}, "", `tool("list_emails"); return session({prompt: "x"}).status`)
+	a := s.seedSession(t, []string{"session:start", "tool:list_emails", "llm:light"}, "", `const s = llm("Sum up: " + JSON.stringify(tool("list_emails"))); return session({prompt: s}).status`)
 	id := s.enqueue(t, a, db.TriggerManual)
 	s.step(t, 1)
 	if r := s.run(t, id); r.Status != db.RunFailed || !strings.Contains(r.Error, "Email is kept on this Mac") {

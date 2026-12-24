@@ -131,8 +131,8 @@ var PrimitiveRawSources = map[string][]string{
 }
 
 // rawSourcesRead lists the sources whose raw text the run's script may hold:
-// what a primitive (PrimitiveRawSources) or a tool() read of its own
-// (stepRawSources) can return. The script runs on this Mac, so it reads a source
+// what a primitive (PrimitiveRawSources) or a tool() read of its own can return,
+// and what an agent() on this Mac read before it answered. The script runs on this Mac, so it reads a source
 // kept here; from then on the run sends nothing to a cloud model while the owner
 // keeps that source (agent()'s runner and session() refuse; llm() goes to the
 // local model by its own tag).
@@ -160,7 +160,11 @@ func stepRawSources(s db.AutomationRunStep, reg ToolRegistry) []string {
 	if sources, ok := PrimitiveRawSources[s.Name]; ok {
 		return sources
 	}
-	if s.Kind != StepKindTool {
+	switch s.Kind {
+	case StepKindTool:
+	case StepKindAgent:
+		return agentStepRawSources(s.ResultSummary)
+	default:
 		return nil
 	}
 	if reg != nil {

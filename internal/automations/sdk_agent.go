@@ -2,6 +2,7 @@ package automations
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"math"
@@ -283,6 +284,10 @@ func runAgent(env *Env, b Backends, step *Step, req agentCall) (any, error) {
 		}
 	}
 	if err != nil {
+		if len(res.RawRead) > 0 { // the script sees the error, which may quote what was read
+			step.Finish(db.StepFinish{Status: StepError, Error: err.Error(),
+				ResultSummary: marshalForStep(map[string]any{agentRawSources: res.RawRead})})
+		}
 		return nil, err
 	}
 	actions, err := b.DB.AgentActionIDsAfter(tools.AutomationContextType, binding.ContextID, floor)
@@ -296,8 +301,36 @@ func runAgent(env *Env, b Backends, step *Step, req agentCall) (any, error) {
 	if ar.SlackLive && res.SlackLiveUnavailable != "" {
 		summary["slack_live_unavailable"] = res.SlackLiveUnavailable
 	}
+	if len(res.RawRead) > 0 {
+		summary[agentRawSources] = res.RawRead
+	}
 	step.Finish(db.StepFinish{Status: StepOK, ResultSummary: marshalForStep(summary)})
 	return map[string]any{"text": res.Text, "actions": actions}, nil
+}
+
+// agentRawSources is the key of an agent step's summary that holds
+// AgentResult.RawRead.
+const agentRawSources = "raw_sources"
+
+// agentStepRawSources reads it back. A summary that does not parse was clipped
+// at StepClipBytes, so what the agent read is not known: any source counts.
+func agentStepRawSources(summary string) []string {
+	if summary == "" {
+		return nil // it failed before it read, or has not ended
+	}
+	var fields map[string]json.RawMessage
+	if json.Unmarshal([]byte(summary), &fields) != nil {
+		return tools.AllLocalSources()
+	}
+	raw, ok := fields[agentRawSources]
+	if !ok {
+		return nil
+	}
+	var sources []string
+	if json.Unmarshal(raw, &sources) != nil {
+		return tools.AllLocalSources()
+	}
+	return sources
 }
 
 // slackLiveDeniedSummary is the agent step's record of the Slack connector

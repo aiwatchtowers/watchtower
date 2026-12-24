@@ -105,6 +105,9 @@ type Options struct {
 	// While one of them is kept on this Mac, no request goes to a model that
 	// is not confirmed to run here.
 	RawInput []string
+	// OnRawRead learns, right before the read, which sources' raw text a tool
+	// read as a model on this Mac can return: the answer may then quote it.
+	OnRawRead func(sources []string)
 }
 
 // NewClient builds a runtime-B client. baseURL is the OpenAI-compatible server
@@ -360,6 +363,9 @@ func (c *Client) dispatch(ctx context.Context, call oaToolCall, ext mountedExter
 		result = rc
 	default:
 		turn.readRaw = turn.readRaw || turn.binding.LocalModel
+		if turn.binding.LocalModel && c.opts.OnRawRead != nil && len(t.RawSources) > 0 {
+			c.opts.OnRawRead(t.RawSources)
+		}
 		data, err := c.reg.CallRead(ctx, name, args, turn.binding)
 		if err != nil {
 			return errJSON(err.Error())
