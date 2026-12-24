@@ -303,6 +303,7 @@ private final class SubmittingTextView: NSTextView, DictationMicRoom {
     /// A held key's auto-repeat is taken and dropped: one press sends once.
     private func submit(_ event: NSEvent) {
         guard !event.isARepeat else { return }
+        DictationSession.shared.stop()
         let shift = event.modifierFlags.intersection(.deviceIndependentFlagsMask).contains(.shift)
         if shift, let onShiftSubmit { onShiftSubmit() } else { onSubmit?() }
         if leavesOnSubmit { window?.makeFirstResponder(nil) }
