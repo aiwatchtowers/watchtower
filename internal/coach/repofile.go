@@ -62,7 +62,8 @@ func (repoNotGitError) Is(target error) bool { return target == ErrRepoNotGit }
 
 // RepoRelPath is the file of a repository destination, relative to the
 // workbench folder, with forward slashes: the only place the five paths are
-// spelled. ok is false for another destination or a bad skill name.
+// spelled (a harness file's folder is its module's). ok is false for another
+// destination or a bad skill name.
 func RepoRelPath(dest, skill string) (string, bool) {
 	switch dest {
 	case DestRepoClaudeMD:
@@ -80,6 +81,9 @@ func RepoRelPath(dest, skill string) (string, bool) {
 			top = ".agents"
 		}
 		return path.Join(top, "skills", skill, "SKILL.md"), true
+	}
+	if f, ok := harnessFileOf(dest); ok {
+		return f.repoRel(skill)
 	}
 	return "", false
 }
@@ -130,7 +134,7 @@ var creatableRepoDestinations = map[string]bool{DestRepoClaudeMD: true, DestRepo
 func repoFileOf(folder, dest, skill string) (userFile, error) {
 	rel, ok := RepoRelPath(dest, skill)
 	if !ok {
-		if skillDestinations[dest] {
+		if isSkill(dest) {
 			return userFile{}, errBadSkillName
 		}
 		return userFile{}, errNotSupported
@@ -148,8 +152,11 @@ func repoFileOf(folder, dest, skill string) (userFile, error) {
 		u.kind = repoWorkflowKind
 	default:
 		u.kind = skillFileKind
+		if !isSkill(dest) { // a harness file of a repository: AGENTS.md
+			u.kind = repoAgentsMDKind
+		}
 	}
-	u.create = creatableRepoDestinations[dest]
+	u.create = isCreatableRepoFile(dest)
 	return u, nil
 }
 
@@ -182,7 +189,7 @@ func (a *Applier) checkRepo(p db.CoachProposal) error {
 // any other destination, and when the folder or the branch cannot be read —
 // the file is written by then, so a failed read never undoes it (spec §4.3a).
 func (a *Applier) writtenBranch(p db.CoachProposal) string {
-	if !repoDestinations[p.Destination] {
+	if !isRepoFile(p.Destination) {
 		return ""
 	}
 	folder, err := repoFolder(a.DB, p.WorkbenchID)

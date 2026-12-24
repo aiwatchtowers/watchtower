@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -637,4 +638,68 @@ func TestGetAgentInstructions_SymlinkedFolderMissingFile(t *testing.T) {
 	require.NotNil(t, wf)
 	assert.NotEmpty(t, wf["error"])
 	assert.Nil(t, wf["git"])
+}
+
+// OpenCode's skills and instructions through every tuning tool: the paths and
+// destinations read, and a proposal with each destination written open with
+// the text the file has. No file changes before Accept.
+func TestTuningTools_OpenCode(t *testing.T) {
+	f := proposeFixture(t)
+	dir := f.repoWorkbench(t, map[string]string{
+		".opencode/skills/deploy/SKILL.md": "Deploy it.\n",
+		"AGENTS.md":                        "Shared.\n",
+	})
+	config := filepath.Join(f.home, ".config", "opencode")
+
+	assert.Nil(t, find(f.rows(t, "get_agent_instructions", `{}`),
+		map[string]any{"destination": "instructions_user:opencode"}), "no config folder: OpenCode is not in use")
+
+	put(t, filepath.Join(config, "skills", "acme", "SKILL.md"), "Alpha.\n")
+	rows := f.rows(t, "list_skills", `{}`)
+	home := find(rows, map[string]any{"agent": "opencode", "scope": "home", "name": "acme"})
+	require.NotNil(t, home)
+	assert.Equal(t, "skill_user:opencode", home["destination"])
+	assert.Equal(t, "~/.config/opencode/skills/acme/SKILL.md", home["path"])
+	repo := find(rows, map[string]any{"agent": "opencode", "scope": "workbench", "name": "deploy"})
+	require.NotNil(t, repo)
+	assert.Equal(t, "skill_repo:opencode", repo["destination"])
+	assert.Equal(t, ".opencode/skills/deploy/SKILL.md", repo["path"])
+
+	for args, want := range map[string][3]string{
+		`{"agent":"opencode","name":"acme"}`: {"Alpha.\n", "skill_user:opencode", "~/.config/opencode/skills/acme/SKILL.md"},
+		`{"agent":"opencode","name":"deploy","scope":"workbench"}`: {"Deploy it.\n", "skill_repo:opencode",
+			".opencode/skills/deploy/SKILL.md"},
+	} {
+		out, err := f.call(t, "get_skill", args)
+		require.NoError(t, err, args)
+		assert.Equal(t, want, [3]string{fmt.Sprint(out["text"]), fmt.Sprint(out["destination"]), fmt.Sprint(out["path"])})
+		assert.InDelta(t, coach.BudgetOf(want[1], want[0]), out["budget_runes"], 0)
+	}
+
+	row := find(f.rows(t, "get_agent_instructions", `{}`), map[string]any{"destination": "instructions_user:opencode"})
+	require.NotNil(t, row)
+	assert.Equal(t, false, row["exists"])
+	assert.Equal(t, "~/.config/opencode/AGENTS.md", row["path"])
+
+	for _, c := range []struct{ dest, skill, after string }{
+		{"instructions_user:opencode", "", "New rule."},
+		{"skill_user:opencode", "acme", "Alpha.\nNew rule."},
+		{"instructions_repo:opencode", "", "Shared.\nNew rule."},
+		{"skill_repo:opencode", "deploy", "Deploy it.\nNew rule."},
+	} {
+		args := skillEdit(map[string]any{"destination": c.dest, "skill": c.skill, "kind": "add", "find": "", "replace": "New rule."})
+		rc, err := f.propose(0, args)
+		require.NoError(t, err, c.dest)
+		require.Equal(t, "applied", rc.Status, rc.Message)
+		ps, err := f.d.ListCoachProposals("open")
+		require.NoError(t, err)
+		i := slices.IndexFunc(ps, func(p db.CoachProposal) bool { return p.Destination == c.dest })
+		require.GreaterOrEqual(t, i, 0, c.dest)
+		assert.Equal(t, c.after, ps[i].AfterText)
+		assert.Equal(t, coach.IsRepoDestination(c.dest), ps[i].WorkbenchID == f.wb, c.dest)
+	}
+	assert.NoFileExists(t, filepath.Join(config, "AGENTS.md"))
+	raw, err := os.ReadFile(filepath.Join(dir, "AGENTS.md"))
+	require.NoError(t, err)
+	assert.Equal(t, "Shared.\n", string(raw))
 }

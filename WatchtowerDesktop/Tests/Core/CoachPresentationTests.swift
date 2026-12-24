@@ -52,7 +52,9 @@ final class CoachPresentationTests: XCTestCase {
             ("skill_user", "claude", "claude_skill_user"), ("instructions_repo", "claude", "repo_claude_md"),
             ("skill_repo", "claude", "repo_claude_skill"), ("instructions_user", "codex", "codex_agents_md_user"),
             ("skill_user", "codex", "codex_skill_user"), ("rules_allow", "codex", "codex_rules_allow"),
-            ("instructions_repo", "codex", "repo_agents_md"), ("skill_repo", "codex", "repo_codex_skill")
+            ("instructions_repo", "codex", "repo_agents_md"), ("skill_repo", "codex", "repo_codex_skill"),
+            ("instructions_user", "opencode", "instructions_user:opencode"),
+            ("skill_repo", "opencode", "skill_repo:opencode")
         ]
         for (dest, harness, name) in cases {
             XCTAssertEqual(CoachProposal.destinationName(dest, harness: harness), name, "\(dest)/\(harness ?? "-")")
@@ -246,6 +248,8 @@ final class CoachPresentationTests: XCTestCase {
         XCTAssertEqual(try decoded("claude_skill_user", skill: nil).destinationLabel, "Claude skill")
         XCTAssertEqual(try decoded("codex_agents_md_user", skill: nil).destinationLabel, "Codex AGENTS.md")
         XCTAssertEqual(try decoded("codex_rules_allow", skill: nil).destinationLabel, "Codex rules")
+        XCTAssertEqual(try decoded("skill_user:opencode", skill: "lint").destinationLabel, "OpenCode skill · lint")
+        XCTAssertEqual(try decoded("instructions_user:opencode", skill: nil).destinationLabel, "OpenCode AGENTS.md")
         XCTAssertNil(try decoded("session", skill: nil).skill)
     }
 
@@ -255,6 +259,9 @@ final class CoachPresentationTests: XCTestCase {
             ("repo_agents_md", nil, "Workbench AGENTS.md", "AGENTS.md"),
             ("repo_claude_skill", "review-pr", "Workbench Claude skill · review-pr", ".claude/skills/review-pr/SKILL.md"),
             ("repo_codex_skill", "review-pr", "Workbench Codex skill · review-pr", ".agents/skills/review-pr/SKILL.md"),
+            ("instructions_repo:opencode", nil, "Workbench AGENTS.md", "AGENTS.md"),
+            ("skill_repo:opencode", "review-pr", "Workbench OpenCode skill · review-pr",
+             ".opencode/skills/review-pr/SKILL.md"),
             ("repo_workflow", nil, "Workbench workflow.md", ".watchtower/workflow.md"),
             ("repo_claude_skill", nil, "Workbench Claude skill", nil)
         ]

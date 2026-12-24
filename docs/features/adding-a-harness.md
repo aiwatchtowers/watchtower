@@ -204,7 +204,11 @@ change beyond its capability row.
    sign-in without a run), `ScreenRelay` (its screen starts behind
    `workbench <verb>`; hooks ask `Active`), `GatedChild` (the PATH of a chat
    child the permission gate answers for; required with `Caps.LLM.ChatGate`), `UserMCP` (its CLI registers MCP
-   servers for the user), and `Analytics.AnalyticsReport` (the report's
+   servers for the user), `CoachFolders` (a `Coach` whose files are plain
+   `AGENTS.md` and `skills/<name>/SKILL.md` in its own folders: name them, and
+   the coach's and the tuning session's destinations need no code of their
+   own; the Desktop's `legacyNames` and labels and the pinned set of
+   `TestCOACH01_HarnessDestinationsArePinned` do), and `Analytics.AnalyticsReport` (the report's
    per-agent advice text and cache rule).
 11. **Swift**: the Desktop's `AgentKind` case (in the registry's order) and
    its session adapter (`WatchtowerCore/SessionAgent/`, the one exhaustive

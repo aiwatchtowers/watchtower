@@ -75,8 +75,8 @@ var signalEnum = []any{agentreport.SignalRepeatRuns, agentreport.SignalFailStrea
 	agentreport.SignalInterrupts, agentreport.SignalSpecFindings, agentreport.SignalNone}
 
 type proposeArgs struct {
-	Destination string   `json:"destination" jsonschema:"prompt_addition, chat, session, procedure, claude_md_user, claude_settings_allow, claude_skill_user, codex_skill_user, codex_agents_md_user, codex_rules_allow, pack_overlay, repo_claude_md, repo_agents_md, repo_claude_skill, repo_codex_skill or repo_workflow"`
-	WorkbenchID int64    `json:"workbench_id,omitempty" jsonschema:"the workbench of a per-workbench destination; a repo_* destination defaults to this workbench"`
+	Destination string   `json:"destination" jsonschema:"prompt_addition, chat, session, procedure, claude_md_user, claude_settings_allow, claude_skill_user, codex_skill_user, codex_agents_md_user, codex_rules_allow, pack_overlay, repo_claude_md, repo_agents_md, repo_claude_skill, repo_codex_skill or repo_workflow; for OpenCode instructions_user:opencode, skill_user:opencode, skill_repo:opencode or instructions_repo:opencode (the same AGENTS.md as repo_agents_md, measured on OpenCode sessions)"`
+	WorkbenchID int64    `json:"workbench_id,omitempty" jsonschema:"the workbench of a per-workbench destination; a repo_* or *_repo:* destination defaults to this workbench"`
 	PromptID    string   `json:"prompt_id,omitempty" jsonschema:"the prompt of a prompt_addition, from list_prompts"`
 	Skill       string   `json:"skill,omitempty" jsonschema:"the skill of a skill or pack_overlay destination, from list_skills"`
 	Kind        string   `json:"kind" jsonschema:"add, cut or replace"`

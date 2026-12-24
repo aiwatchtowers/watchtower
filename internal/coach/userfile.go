@@ -48,6 +48,8 @@ type Env struct {
 	Home string
 	// CodexHome is Codex's home ($CODEX_HOME); "" = <Home>/.codex.
 	CodexHome string
+	// LoginEnv is Applier.LoginEnv.
+	LoginEnv func() map[string]string
 	// RepoState is Applier.RepoState: no default here, so a nil one refuses
 	// every repository file proposal (never filed unchecked).
 	RepoState func(folder, rel string) (RepoFileState, error)
@@ -300,7 +302,7 @@ func userFileOf(e Env, dest, skill string) (userFile, error) {
 	if e.Home == "" {
 		return userFile{}, errors.New("no home folder")
 	}
-	if skillDestinations[dest] {
+	if isSkill(dest) {
 		if err := checkSkillName(skill); err != nil {
 			return userFile{}, err
 		}
@@ -329,6 +331,9 @@ func userFileOf(e Env, dest, skill string) (userFile, error) {
 			return userFile{}, err
 		}
 		return under(codexRulesKind, e.codexHome(), d.CoachRulesRel(), false)
+	}
+	if f, ok := harnessFileOf(dest); ok && !f.repo() {
+		return f.userFile(e, skill)
 	}
 	return userFile{}, errNotSupported
 }

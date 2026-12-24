@@ -46,10 +46,34 @@ type skillKind struct {
 	repoTop    string
 }
 
-// skillKinds has a row for every agentkind (TestSkillKinds_EveryAgent).
-var skillKinds = map[agentkind.Kind]skillKind{
-	agentkind.Claude: {agentkind.Claude, coach.DestClaudeSkillUser, coach.DestRepoClaudeSkill, ".claude"},
-	agentkind.Codex:  {agentkind.Codex, coach.DestCodexSkillUser, coach.DestRepoCodexSkill, ".agents"},
+// skillKinds has a row for every agentkind (TestSkillKinds_EveryAgent): the
+// two the coach has rules for and every harness file agent. Read it through
+// skillKindOf: a module may register after this package's variables are set.
+var skillKinds = allSkillKinds()
+
+func allSkillKinds() map[agentkind.Kind]skillKind {
+	out := map[agentkind.Kind]skillKind{
+		agentkind.Claude: {agentkind.Claude, coach.DestClaudeSkillUser, coach.DestRepoClaudeSkill, ".claude"},
+		agentkind.Codex:  {agentkind.Codex, coach.DestCodexSkillUser, coach.DestRepoCodexSkill, ".agents"},
+	}
+	for _, f := range coach.HarnessFolders(coach.Env{}) {
+		k := folderSkills(f)
+		out[k.agent] = k
+	}
+	return out
+}
+
+// folderSkills is a harness file agent's skill kind.
+func folderSkills(f coach.HarnessFolder) skillKind {
+	return skillKind{agentkind.Kind(f.Agent), f.SkillUser, f.SkillRepo, f.Repo}
+}
+
+func skillKindOf(agent agentkind.Kind) (skillKind, bool) {
+	k, ok := skillKinds[agent]
+	if !ok {
+		k, ok = allSkillKinds()[agent]
+	}
+	return k, ok
 }
 
 // unreadableSkills is the note of a skills folder that exists but could not
@@ -71,14 +95,14 @@ func skillTools(deps Deps) []*tools.Tool {
 	return []*tools.Tool{
 		readTool[listSkillsArgs]("list_skills",
 			"List the owner's skills: global Claude Code (~/.claude/skills) and Codex (~/.agents/skills, the Codex "+
-				"home's) skills, Watchtower's pack skills with the owner's overlay lines, and the workbench folder's "+
-				".claude/skills and .agents/skills. destination is what propose_tuning_edit takes; a row without one "+
+				"home's) skills, OpenCode's (its config folder's skills), Watchtower's pack skills with the owner's "+
+				"overlay lines, and the workbench folder's .claude/skills, .agents/skills and .opencode/skills. destination is what propose_tuning_edit takes; a row without one "+
 				"cannot be proposed (its note says why).",
 			func(_ context.Context, d *db.DB, b tools.Binding, a listSkillsArgs) (any, error) {
 				return listSkills(d, deps, b, a.WorkbenchID)
 			}),
 		readTool[getSkillArgs]("get_skill",
-			"Read one skill's text and the most runes an edit may leave in it. agent claude, codex or watchtower "+
+			"Read one skill's text and the most runes an edit may leave in it. agent claude, codex, opencode or watchtower "+
 				"(a pack skill: the shipped text with the owner's overlay); scope home (default) or workbench "+
 				"(the workbench folder's copy).",
 			func(_ context.Context, d *db.DB, b tools.Binding, a getSkillArgs) (any, error) {
@@ -86,6 +110,7 @@ func skillTools(deps Deps) []*tools.Tool {
 			}),
 		readTool[listSkillsArgs]("get_agent_instructions",
 			"Read the owner's agent instructions with each one's budget: ~/.claude/CLAUDE.md, the Codex AGENTS.md, "+
+				"the AGENTS.md of OpenCode's config folder (when it has one), "+
 				"the Claude Code allow list, the Codex rules file, and the workbench folder's CLAUDE.md, AGENTS.md "+
 				"and .watchtower/workflow.md with their git state (clean, changed or not_git).",
 			func(_ context.Context, d *db.DB, b tools.Binding, a listSkillsArgs) (any, error) {
@@ -110,7 +135,7 @@ type listSkillsArgs struct {
 }
 
 type getSkillArgs struct {
-	Agent       string `json:"agent" jsonschema:"claude, codex or watchtower"`
+	Agent       string `json:"agent" jsonschema:"claude, codex, opencode or watchtower"`
 	Name        string `json:"name" jsonschema:"the skill's folder name, from list_skills"`
 	Scope       string `json:"scope,omitempty" jsonschema:"home (default) or workbench; a pack skill takes none"`
 	WorkbenchID int64  `json:"workbench_id,omitempty" jsonschema:"with scope workbench: the workbench; omit for this workbench"`
@@ -181,6 +206,19 @@ func listSkills(d *db.DB, deps Deps, b tools.Binding, wbArg int64) ([]skillRow, 
 			out = append(out, row)
 		}
 	}
+	workbenchKinds := []skillKind{claude, codex}
+	for _, f := range coach.HarnessFolders(env) {
+		k := folderSkills(f)
+		workbenchKinds = append(workbenchKinds, k)
+		names, ok := skillNames(f.User, "skills")
+		if !ok {
+			unreadable(k, scopeHome, homePath(env.Home, filepath.Join(f.User, "skills")))
+		}
+		for _, name := range names {
+			out = append(out, skillRow{Agent: f.Agent, Scope: scopeHome, Name: name,
+				Path: homePath(env.Home, f.SkillPath(name)), Destination: k.home})
+		}
+	}
 	overlays, err := d.AllSkillPackOverlays()
 	if err != nil {
 		return nil, err
@@ -200,7 +238,7 @@ func listSkills(d *db.DB, deps Deps, b tools.Binding, wbArg int64) ([]skillRow, 
 	if err != nil {
 		return nil, err
 	}
-	for _, k := range []skillKind{claude, codex} {
+	for _, k := range workbenchKinds {
 		sub := filepath.Join(k.repoTop, "skills")
 		if fi, err := os.Lstat(folder); err != nil || !fi.IsDir() {
 			out = append(out, skillRow{Agent: string(k.agent), Scope: scopeWorkbench, Path: filepath.ToSlash(sub),
@@ -268,7 +306,7 @@ func getSkill(d *db.DB, deps Deps, b tools.Binding, a getSkillArgs) (*skillText,
 	}
 	switch {
 	case a.Agent != agentWatchtower && !agentkind.IsAgent(a.Agent):
-		return nil, &tools.ValidationError{Msg: fmt.Sprintf("invalid agent %q: must be claude, codex or watchtower", a.Agent)}
+		return nil, &tools.ValidationError{Msg: fmt.Sprintf("invalid agent %q: must be %s or watchtower", a.Agent, agentNames())}
 	case a.Scope != scopeHome && a.Scope != scopeWorkbench && a.Scope != scopePack:
 		return nil, &tools.ValidationError{Msg: fmt.Sprintf("invalid scope %q: must be home, workbench or (agent watchtower) pack", a.Scope)}
 	}
@@ -287,7 +325,7 @@ func getSkill(d *db.DB, deps Deps, b tools.Binding, a getSkillArgs) (*skillText,
 	if slices.Contains(devpack.PackSkillNames(), a.Name) {
 		return nil, &tools.ValidationError{Msg: a.Name + " is a Watchtower pack skill: read it with agent watchtower"}
 	}
-	k, ok := skillKinds[agentkind.Kind(a.Agent)]
+	k, ok := skillKindOf(agentkind.Kind(a.Agent))
 	if !ok {
 		return nil, &tools.ValidationError{Msg: fmt.Sprintf("agent %s has no skill folders", a.Agent)}
 	}
@@ -304,21 +342,40 @@ func getSkill(d *db.DB, deps Deps, b tools.Binding, a getSkillArgs) (*skillText,
 		row.Destination = k.repo
 		row.Path, _ = coach.RepoRelPath(k.repo, a.Name) // the name passed the skill-name check above
 	} else {
-		// The Claude skill's path, or the one Codex copy (none when the skill
-		// is in neither or both Codex folders: the read says which).
-		if k.home == coach.DestCodexSkillUser {
-			if p, ok := coach.CodexSkillPath(env, a.Name); ok {
-				row.Path = homePath(env.Home, p)
-			}
-		} else {
-			row.Path = homePath(env.Home, coach.ClaudeSkillPath(env, a.Name))
-		}
+		row.Path = homeSkillPath(env, k, a.Name)
 	}
 	cur, err := coach.ReadText(d, env, row.Destination, wb, "", a.Name)
 	if err != nil {
 		return nil, &tools.ValidationError{Msg: fmt.Sprintf("skill %s cannot be read: %v", a.Name, err), Err: err}
 	}
 	return &skillText{skillRow: row, Text: cur.Text, BudgetRunes: cur.Budget}, nil
+}
+
+// homeSkillPath is the path a home skill's row shows: the Claude skill's, the
+// one Codex copy ("" when the skill is in neither or both Codex folders: the
+// read says which), or the one in a harness file agent's folder.
+func homeSkillPath(env coach.Env, k skillKind, name string) string {
+	if k.home == coach.DestCodexSkillUser {
+		if p, ok := coach.CodexSkillPath(env, name); ok {
+			return homePath(env.Home, p)
+		}
+		return ""
+	}
+	for _, f := range coach.HarnessFolders(env) {
+		if f.SkillUser == k.home {
+			return homePath(env.Home, f.SkillPath(name))
+		}
+	}
+	return homePath(env.Home, coach.ClaudeSkillPath(env, name))
+}
+
+// agentNames lists the agents for an error: "claude, codex, …".
+func agentNames() string {
+	var names []string
+	for _, k := range agentkind.All() {
+		names = append(names, string(k))
+	}
+	return strings.Join(names, ", ")
 }
 
 // packSkill is a pack skill as an install renders it: the shipped text with
@@ -380,7 +437,8 @@ const (
 	gitNotGit  = "not_git"
 )
 
-// agentInstructions is get_agent_instructions: the four home texts, then the
+// agentInstructions is get_agent_instructions: the four home texts, the
+// AGENTS.md of each harness file agent whose config folder exists, then the
 // workbench folder's three (when the chat has a workbench).
 func agentInstructions(d *db.DB, deps Deps, b tools.Binding, wbArg int64) ([]instructionRow, error) {
 	env, err := deps.coachEnv()
@@ -389,12 +447,18 @@ func agentInstructions(d *db.DB, deps Deps, b tools.Binding, wbArg int64) ([]ins
 	}
 	codexHome := codexHomeOf(env.Home, env.CodexHome)
 	out := []instructionRow{}
-	for _, h := range []struct{ dest, path string }{
+	home := []struct{ dest, path string }{
 		{coach.DestClaudeMDUser, filepath.Join(env.Home, ".claude", "CLAUDE.md")},
 		{coach.DestCodexAgentsMDUser, filepath.Join(codexHome, "AGENTS.md")},
 		{coach.DestSettingsAllow, filepath.Join(env.Home, ".claude", "settings.json")},
 		{coach.DestCodexRulesAllow, filepath.Join(codexHome, "rules", "default.rules")},
-	} {
+	}
+	for _, f := range coach.HarnessFolders(env) {
+		if fi, err := os.Stat(f.User); err == nil && fi.IsDir() { // else the agent is not in use here
+			home = append(home, struct{ dest, path string }{f.InstructionsUser, filepath.Join(f.User, "AGENTS.md")})
+		}
+	}
+	for _, h := range home {
 		row := instructionRow{Destination: h.dest, Path: homePath(env.Home, h.path)}
 		readInto(&row, h.path, func() (coach.CurrentText, error) { return coach.ReadText(d, env, h.dest, 0, "", "") })
 		out = append(out, row)

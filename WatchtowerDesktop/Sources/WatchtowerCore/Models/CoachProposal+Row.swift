@@ -43,6 +43,10 @@ extension CoachProposal {
         "skill_user/codex": "codex_skill_user",
         "rules_allow/codex": "codex_rules_allow",
         "instructions_repo/codex": "repo_agents_md",
-        "skill_repo/codex": "repo_codex_skill"
+        "skill_repo/codex": "repo_codex_skill",
+        "instructions_user/opencode": "instructions_user:opencode",
+        "skill_user/opencode": "skill_user:opencode",
+        "instructions_repo/opencode": "instructions_repo:opencode",
+        "skill_repo/opencode": "skill_repo:opencode"
     ]
 }

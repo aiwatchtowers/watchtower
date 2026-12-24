@@ -874,7 +874,7 @@
       }
     },
     {
-      "description": "List the owner's skills: global Claude Code (~/.claude/skills) and Codex (~/.agents/skills, the Codex home's) skills, Watchtower's pack skills with the owner's overlay lines, and the workbench folder's .claude/skills and .agents/skills. destination is what propose_tuning_edit takes; a row without one cannot be proposed (its note says why).",
+      "description": "List the owner's skills: global Claude Code (~/.claude/skills) and Codex (~/.agents/skills, the Codex home's) skills, OpenCode's (its config folder's skills), Watchtower's pack skills with the owner's overlay lines, and the workbench folder's .claude/skills, .agents/skills and .opencode/skills. destination is what propose_tuning_edit takes; a row without one cannot be proposed (its note says why).",
       "name": "list_skills",
       "schema": {
         "type": "object",
@@ -888,14 +888,14 @@
       }
     },
     {
-      "description": "Read one skill's text and the most runes an edit may leave in it. agent claude, codex or watchtower (a pack skill: the shipped text with the owner's overlay); scope home (default) or workbench (the workbench folder's copy).",
+      "description": "Read one skill's text and the most runes an edit may leave in it. agent claude, codex, opencode or watchtower (a pack skill: the shipped text with the owner's overlay); scope home (default) or workbench (the workbench folder's copy).",
       "name": "get_skill",
       "schema": {
         "type": "object",
         "properties": {
           "agent": {
             "type": "string",
-            "description": "claude, codex or watchtower"
+            "description": "claude, codex, opencode or watchtower"
           },
           "name": {
             "type": "string",
@@ -918,7 +918,7 @@
       }
     },
     {
-      "description": "Read the owner's agent instructions with each one's budget: ~/.claude/CLAUDE.md, the Codex AGENTS.md, the Claude Code allow list, the Codex rules file, and the workbench folder's CLAUDE.md, AGENTS.md and .watchtower/workflow.md with their git state (clean, changed or not_git).",
+      "description": "Read the owner's agent instructions with each one's budget: ~/.claude/CLAUDE.md, the Codex AGENTS.md, the AGENTS.md of OpenCode's config folder (when it has one), the Claude Code allow list, the Codex rules file, and the workbench folder's CLAUDE.md, AGENTS.md and .watchtower/workflow.md with their git state (clean, changed or not_git).",
       "name": "get_agent_instructions",
       "schema": {
         "type": "object",
@@ -965,11 +965,11 @@
         "properties": {
           "destination": {
             "type": "string",
-            "description": "prompt_addition, chat, session, procedure, claude_md_user, claude_settings_allow, claude_skill_user, codex_skill_user, codex_agents_md_user, codex_rules_allow, pack_overlay, repo_claude_md, repo_agents_md, repo_claude_skill, repo_codex_skill or repo_workflow"
+            "description": "prompt_addition, chat, session, procedure, claude_md_user, claude_settings_allow, claude_skill_user, codex_skill_user, codex_agents_md_user, codex_rules_allow, pack_overlay, repo_claude_md, repo_agents_md, repo_claude_skill, repo_codex_skill or repo_workflow; for OpenCode instructions_user:opencode, skill_user:opencode, skill_repo:opencode or instructions_repo:opencode (the same AGENTS.md as repo_agents_md, measured on OpenCode sessions)"
           },
           "workbench_id": {
             "type": "integer",
-            "description": "the workbench of a per-workbench destination; a repo_* destination defaults to this workbench"
+            "description": "the workbench of a per-workbench destination; a repo_* or *_repo:* destination defaults to this workbench"
           },
           "prompt_id": {
             "type": "string",

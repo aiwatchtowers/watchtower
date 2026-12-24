@@ -54,11 +54,8 @@ func ownerConfigDir(loginEnv func() map[string]string) string {
 			get = func(name string) string { return m[name] }
 		}
 	}
-	if v := get(configDirEnv); filepath.IsAbs(v) && !sessionFolder(v) {
-		return filepath.Clean(v)
-	}
-	if v := get("XDG_CONFIG_HOME"); filepath.IsAbs(v) {
-		return filepath.Join(v, bareName)
+	if dir := movedConfigDir(get); dir != "" {
+		return dir
 	}
 	home := get("HOME")
 	if !filepath.IsAbs(home) {
@@ -67,7 +64,21 @@ func ownerConfigDir(loginEnv func() map[string]string) string {
 			return ""
 		}
 	}
-	return filepath.Join(home, ".config", bareName)
+	return defaultConfigDir(home)
+}
+
+func defaultConfigDir(home string) string { return filepath.Join(home, ".config", bareName) }
+
+// movedConfigDir is the config folder the environment names, "" for the
+// default one.
+func movedConfigDir(get func(string) string) string {
+	if v := get(configDirEnv); filepath.IsAbs(v) && !sessionFolder(v) {
+		return filepath.Clean(v)
+	}
+	if v := get("XDG_CONFIG_HOME"); filepath.IsAbs(v) {
+		return filepath.Join(v, bareName)
+	}
+	return ""
 }
 
 // sessionFolder reports a path that is, or links to, a session's config

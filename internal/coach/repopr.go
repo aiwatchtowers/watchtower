@@ -193,7 +193,7 @@ func repoRel(p db.CoachProposal) (string, error) {
 	if ok {
 		return rel, nil
 	}
-	if skillDestinations[p.Destination] {
+	if isSkill(p.Destination) {
 		return "", errBadSkillName
 	}
 	return "", errNotSupported
@@ -231,7 +231,7 @@ func (a *Applier) acceptPR(p db.CoachProposal, folder, edited string, baseline d
 	prURL, branch, err := a.RepoPublish(folder, RepoPublishReq{
 		ID: id, Rel: rel, Before: p.BeforeText, After: after,
 		Branch:    fmt.Sprintf("coach/proposal-%d", id),
-		MayCreate: creatableRepoDestinations[p.Destination],
+		MayCreate: isCreatableRepoFile(p.Destination),
 		Title:     p.Title,
 		Body:      p.Why + fmt.Sprintf("\n\n_Opened by the Watchtower coach on your Accept (proposal %d)._", id),
 	})
@@ -283,7 +283,7 @@ func (a *Applier) rollbackPR(p db.CoachProposal) (revertURL, diff string, err er
 			Branch:  fmt.Sprintf("coach/revert-%d", id),
 			Title:   "Revert: " + p.Title,
 			Body:    fmt.Sprintf("Reverts %s — rolled back in Watchtower (coach proposal %d).", p.PRURL, id),
-			Delete:  p.BeforeText == "" && creatableRepoDestinations[p.Destination],
+			Delete:  p.BeforeText == "" && isCreatableRepoFile(p.Destination),
 			Reverts: p.PRURL,
 		})
 		var bd *BaseDiffersError
