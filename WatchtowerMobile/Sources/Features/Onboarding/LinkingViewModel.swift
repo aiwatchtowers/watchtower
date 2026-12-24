@@ -385,12 +385,12 @@ final class LinkingViewModel {
         await host?.requestNotificationPermission()
     }
 
-    /// "Linked to <Mac name>" → the notification prompt → the Inbox.
+    /// "Linked to <Mac name>" → the Inbox, then the notification prompt: an alert tapped while it is open wins.
     func finish() async {
         guard case .linked = phase else { return }
         phase = .idle
-        await host?.requestNotificationPermission()
         host?.openInbox()
+        await host?.requestNotificationPermission()
     }
 
     /// Steps 3–5 for a valid code.
@@ -1841,8 +1841,10 @@ extension LinkingViewModel {
         store.removePromoted(link.hubID)
         resumer.forget(link.hubID)
         refreshLinks()
-        // Finished behind the tabs (a resume, Try Again): its screen now. What is on screen wins, `finishPromoted`'s too.
-        if phase == .idle { showLinked(hubID: link.hubID, macName: link.macName) }
+        switch phase { // finished later (a resume, Try Again): its screen now, in place of another tower's
+        case .idle, .linked: showLinked(hubID: link.hubID, macName: link.macName)
+        default: break // a scan, a check or a failure stays
+        }
         return .linked
     }
 

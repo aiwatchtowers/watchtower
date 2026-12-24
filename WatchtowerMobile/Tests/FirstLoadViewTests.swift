@@ -425,14 +425,44 @@ final class FirstLoadViewTests: XCTestCase {
         XCTAssertEqual(root.env.session(hubID)?.firstLoad?.openedEarly, false, "pending, for the strip")
     }
 
-    func testTheFirstOfTwoFinishedLinksGetsTheScreen() async throws {
+    /// Two links in one resume: the screen is of the newly linked tower, the one on screen behind it.
+    func testTheNewlyLinkedOfTwoFinishedLinksGetsTheScreen() async throws {
         let root = try liveRoot(finishing: [Finishing(hubID, mac), Finishing(TestHub.home, "Home Mac")])
 
         await root.becameActive().value
 
         XCTAssertEqual(Set(root.linking.links.map(\.hubID)), [hubID, TestHub.home], "both finished")
-        XCTAssertEqual(root.linking.phase, .linked(macName: mac))
-        XCTAssertEqual(root.linking.linkedHubID, hubID)
+        XCTAssertEqual(root.linking.phase, .linked(macName: "Home Mac"))
+        XCTAssertEqual(root.linking.linkedHubID, TestHub.home)
+        XCTAssertEqual(root.env.activeHubID, TestHub.home)
+        XCTAssertEqual(root.env.session(hubID)?.firstLoad?.openedEarly, false, "the first one's load is still pending")
+    }
+
+    /// A restored screen gives way to a link that finishes later, and Open now is then about the new tower only.
+    func testALateLinkReplacesARestoredScreen() async throws {
+        let root = try liveRoot(linked: [(hubID, mac)], finishing: [Finishing(TestHub.home, "Home Mac")]) {
+            try $0.store.beginFirstLoad(link: "nonce-1")
+        }
+        let launch = root.launch { [] }
+        XCTAssertEqual(root.linking.phase, .linked(macName: mac), "restored")
+
+        await launch.value
+
+        XCTAssertEqual(root.linking.phase, .linked(macName: "Home Mac"))
+        XCTAssertEqual(root.linking.linkedHubID, TestHub.home)
+        root.env.navigation.tab = .chats
+        let host = HostedStack(AppRootView(root: root), env: root.env, linking: root.linking)
+        defer { host.close() }
+        try await settle(host) { WorkbenchHostedDemo.labels().contains("Linked to Home Mac") }
+
+        XCTAssertTrue(WorkbenchHostedDemo.activate("Open now"))
+        try await settle(host) { root.linking.phase == .idle }
+        await turnAWhile(host)
+
+        XCTAssertEqual(root.env.session(TestHub.home)?.firstLoad?.openedEarly, true)
+        XCTAssertEqual(root.env.session(hubID)?.firstLoad?.openedEarly, false, "neither opened early nor ended")
+        XCTAssertEqual(root.env.activeHubID, TestHub.home)
+        XCTAssertEqual(root.env.navigation.tab, .inbox)
     }
 
     /// Settings → Towers is pushed on a tab: the screen comes up over it.
@@ -505,6 +535,24 @@ final class FirstLoadViewTests: XCTestCase {
         XCTAssertEqual(root.env.navigation.tab, .workbench, "not the Inbox")
         XCTAssertEqual(root.env.navigation.workbenchPath.count, 1)
         XCTAssertEqual(root.env.session(hubID)?.firstLoad?.openedEarly, true)
+    }
+
+    /// The screen closed and iOS still asks about notifications: an alert tapped then keeps its screen.
+    func testATapDuringThePermissionRequestWins() async throws {
+        let root = try liveRoot { try $0.store.beginFirstLoad(link: "nonce-1") }
+        await root.launch { [] }.value
+        let gate = Gate()
+        root.promptForNotifications = { await gate.wait() }
+        let finish = Task { await root.linking.finish() }
+        for _ in 0..<1_000 where !gate.isWaiting { await Task.yield() }
+        XCTAssertTrue(gate.isWaiting, "the request is open")
+
+        root.open(.session(hubID: hubID, sessionID: 11))
+        gate.open()
+        await finish.value
+
+        XCTAssertEqual(root.env.navigation.tab, .workbench, "not the Inbox")
+        XCTAssertEqual(root.env.navigation.workbenchPath.count, 1)
     }
 
     func testATapForAMissingTowerLeavesTheScreen() async throws {

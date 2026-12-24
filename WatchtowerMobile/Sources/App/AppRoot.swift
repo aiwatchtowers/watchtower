@@ -393,7 +393,7 @@ final class AppRoot {
     }
 
     /// The app closed during the first sync: its screen comes back before the tabs show, unless the owner had opened
-    /// them (#3549). A link that resumes then takes the screen over.
+    /// them (#3549). A link that finishes after that takes the screen over.
     private func showPendingFirstLoad() {
         guard let hubID = env.activeHubID, env.session(hubID)?.firstLoad?.openedEarly == false,
               let row = linkedHubs().first(where: { $0.hubID == hubID && $0.state == .linked }) else { return }
