@@ -18,7 +18,7 @@ func TestReplySchemas_Daily(t *testing.T) {
 		`"coaching":[{"text":"Ask early","related_user_id":"U1","category":"process"}]}`
 	schematest.Full(t, s, sample, "attention.source_id", "attention.suggest_target",
 		"your_day.track_id", "your_day.target_id", "your_day.due_date", "your_day.ownership",
-		"what_happened.digest_id", "coaching.related_user_id")
+		"what_happened.digest_id", "team_pulse.user_id", "coaching.related_user_id")
 
 	got, err := parseBriefingResult(sample)
 	require.NoError(t, err)

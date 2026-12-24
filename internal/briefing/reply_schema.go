@@ -17,7 +17,6 @@ func ReplySchemas() map[string]*jsonschema.Schema {
 	replyschema.Optional(s, "your_day.ownership") // the prompt does not ask for it
 	replyschema.Enum(s, "what_happened.item_type", "decision", "summary", "topic")
 	replyschema.Enum(s, "what_happened.importance", "high", "medium", "low")
-	replyschema.Require(s, "team_pulse.user_id")
 	replyschema.Enum(s, "team_pulse.signal_type", "highlight", "conflict")
 	replyschema.Enum(s, "coaching.category", "communication", "delegation", "conflict", "process")
 	return map[string]*jsonschema.Schema{"briefing.daily": s}

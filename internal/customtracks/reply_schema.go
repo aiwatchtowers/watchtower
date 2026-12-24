@@ -35,7 +35,10 @@ func ReplySchemas() map[string]*jsonschema.Schema {
 
 func scanSchema() *jsonschema.Schema {
 	s := replyschema.For[aiOutput]()
-	replyschema.Enum(s, "events.source_type", "digest", "track", "inbox", "slack", "jira", "calendar", "decision")
+	// The prompt's list, then the other types a watch recipe's extra items
+	// carry (automations.TrackScanSourceTypes).
+	replyschema.Enum(s, "events.source_type",
+		"digest", "track", "inbox", "slack", "jira", "calendar", "decision", "email", "linear")
 
 	decision := replyschema.For[eventDecision]()
 	replyschema.Enum(decision, "importance", "high", "medium", "low")

@@ -7,6 +7,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"watchtower/internal/automations"
 	"watchtower/internal/replyschema/schematest"
 )
 
@@ -40,6 +41,10 @@ func TestReplySchemas_Run(t *testing.T) {
 	}
 
 	schematest.Accepts(t, s, `{"events":[]}`)
+	// A watch recipe's extra items reach the prompt under these types.
+	for _, source := range automations.TrackScanSourceTypes {
+		schematest.Accepts(t, s, strings.Replace(sample, `"source_type":"digest"`, `"source_type":"`+source+`"`, 1))
+	}
 	for _, bad := range []string{
 		`{}`,
 		`{"type":"delete","reason":"Why"}`,
