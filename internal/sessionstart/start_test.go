@@ -51,7 +51,8 @@ type world struct {
 	// watched is every database a launch asked the host to watch
 	// (Options.CodexWatch), in order.
 	watched []string
-	// onRunStarted: see runStartedCLI.
+	// refuseMark, onRunStarted: see runStartedCLI.
+	refuseMark   bool
 	onRunStarted func(row int64) error
 }
 

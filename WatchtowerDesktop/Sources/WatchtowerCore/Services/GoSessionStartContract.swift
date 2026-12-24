@@ -14,16 +14,11 @@ package enum GoSessionStartContract {
     package static let agentNotFoundExit: Int32 = 3
 
     /// A run's exit code when it could not record its own start: its agent
-    /// never started (Go's `harness.RunNotMarkedExit`).
+    /// never started (Go's `harness.RunNotMarkedExit`). An agent may exit
+    /// with it too: the run's mark on the row decides, not this code.
     package static let runNotMarkedExit: Int32 = 119
-    /// agent_error of a row whose run ended so.
+    /// agent_error of a row whose run ended without that record.
     package static let runNotMarkedReason = "Watchtower could not record the session's launch"
-
-    /// `code` ended a run whose agent never started. Only an agent whose run
-    /// records its own start ends so: another's 119 is its own exit.
-    package static func launchNotRecorded(code: Int32?, agent: AgentKind?) -> Bool {
-        code == runNotMarkedExit && agent?.row?.caps.preparesSession == true
-    }
 
     /// agent_error when the agent's binary is missing.
     package static func agentNotFoundReason(_ agent: String) -> String { "\(agent) was not found" }

@@ -836,7 +836,7 @@ extension WorkbenchesViewModel {
         if checkLaunch {
             // The row may still read as it was before: nothing launched.
             if let refusal { throw TargetStartError.failed(refusal) }
-            try launchCheck(row)
+            try await launchCheck(row)
         }
         return row
     }
@@ -1141,7 +1141,7 @@ extension WorkbenchesViewModel {
     /// `--session-id` when no transcript was found) that exits non-zero within
     /// `resumeFailureWindow` of launch is a failed resume. 127 is not: Claude
     /// Code was not found, and Start fresh would fail the same way. Nor is a
-    /// run that could not record its own start: no agent ran. An exit Watchtower
+    /// run that ended without the record of its start: no agent ran. An exit Watchtower
     /// did not cause (`closedByApp` false) also starts the automatic cleanup of
     /// a finished placed session (`startPlacedCleanup`), which decides itself whether the row
     /// qualifies.
@@ -1155,8 +1155,7 @@ extension WorkbenchesViewModel {
             Task.detached(priority: .utility) { store.remove(sessionID: id) }
         }
         guard let started = resumeStarts.removeValue(forKey: id) else { return }
-        let agent = terminalCenter?.agent(of: id)
-        if let code, code != 0, code != 127, !GoSessionStartContract.launchNotRecorded(code: code, agent: agent),
+        if let code, code != 0, code != 127, terminalCenter?.runRecord(of: id) != .missing,
            now().timeIntervalSince(started) < Self.resumeFailureWindow {
             resumeFailed.insert(id)
         }
@@ -1361,7 +1360,7 @@ extension WorkbenchesViewModel {
                 + setup.trimmingCharacters(in: .whitespacesAndNewlines)
             setStartNotice(line, projectID: projectID, start: start, appending: true)
         }
-        if checkLaunch { try launchCheck(row) }
+        if checkLaunch { try await launchCheck(row) }
         return row
     }
 
@@ -1519,7 +1518,7 @@ extension WorkbenchesViewModel {
         placeInLayout(row, fresh: true, placement: placement, ticket: ticket)
         await loadSessions(projectID: projectID)
         if isLatest, let previous, previous != id { await refreshTitle(sessionID: previous) }
-        if checkLaunch { try goLaunchCheck(row, outcome: outcome, agent: agent) }
+        if checkLaunch { try await goLaunchCheck(row, outcome: outcome, agent: agent, wait: wait) }
         return row
     }
 
@@ -1634,23 +1633,6 @@ extension WorkbenchesViewModel {
         return .failed(message)
     }
 
-    /// `launchCheck` for a Go start: a missing agent — Go's reason, or a run
-    /// that exited 127 at once — is `agentNotFound`; a run that could not
-    /// record its own start is a failed start.
-    private func goLaunchCheck(_ row: TerminalSession, outcome: GoLaunchOutcome, agent: AgentKind) throws {
-        switch outcome {
-        case let .failed(reason) where reason == GoSessionStartContract.agentNotFoundReason(agent.rawValue):
-            throw TargetStartError.agentNotFound(agent)
-        case let .launched(info) where info.exited && info.code == 127:
-            throw TargetStartError.agentNotFound(agent)
-        case let .launched(info) where info.exited
-            && GoSessionStartContract.launchNotRecorded(code: info.code.map { Int32(clamping: $0) }, agent: agent):
-            throw TargetStartError.failed(GoSessionStartContract.runNotMarkedReason)
-        default:
-            try launchCheck(row)
-        }
-    }
-
     /// The pane line of a start Go could not finish: a missing agent as the
     /// Swift launch shows it (`TerminalLaunch.exitMessage`), else Go's reason
     /// after the app's prefix, as the host-down line is.
@@ -1691,28 +1673,6 @@ extension WorkbenchesViewModel {
             let message = "Could not create a terminal session: \(error.localizedDescription)"
             reportStartError(message, projectID: new.projectID, ticket: ticket)
             throw TargetStartError.failed(message)
-        }
-    }
-
-    /// A launch `TerminalCenter` refused (`.unavailable`: the folder is
-    /// gone, no valid Claude session id) or could not make (no center) is
-    /// the caller's failure, thrown, never a success. It is only logged: a
-    /// background session has no pane to show it, and an on-screen one
-    /// shows `.unavailable` in its pane already.
-    private func launchCheck(_ row: TerminalSession) throws {
-        guard let failure = launchFailure(row) else { return }
-        NSLog("WorkbenchesViewModel: session %lld did not launch: %@", row.id, failure)
-        if let agent = terminalCenter?.missingAgent[row.id] { throw TargetStartError.agentNotFound(agent) }
-        throw TargetStartError.failed(failure)
-    }
-
-    /// Why `row`'s launch did not run — no process state (no terminal center,
-    /// or it never started) or a launch `TerminalCenter` refused — else nil.
-    private func launchFailure(_ row: TerminalSession) -> String? {
-        switch terminalCenter?.states[row.id] {
-        case nil: "Session #\(row.id) did not start."
-        case let .unavailable(reason)?: reason
-        default: nil
         }
     }
 

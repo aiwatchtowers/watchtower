@@ -484,6 +484,17 @@ package enum TerminalSessionQueries {
         )
     }
 
+    /// The mark the row's latest marked run left before its agent started
+    /// (Go's `StartHookPluginRun`; `SessionRunMark` is its reader there); nil
+    /// when there is none or the row is gone. Only a new run writes another
+    /// value: a hook of a run keeps it or clears it.
+    package static func runMark(_ db: Database, id: Int64) throws -> String? {
+        try String.fetchOne(db, sql: """
+            SELECT CASE WHEN json_valid(agent_turns) THEN CAST(json_extract(agent_turns, '$.since') AS TEXT) END
+            FROM terminal_sessions WHERE id = ?
+            """, arguments: [id])
+    }
+
     /// Undoes a Start fresh that never launched (#2965): the replaced
     /// conversation id, transcript path and `agent_turns` (the run mark the
     /// agent bus reads as "this conversation ran", so a message to the row

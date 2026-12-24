@@ -48,6 +48,8 @@ final class WorkbenchesViewModelSessionsTests: XCTestCase {
     private var defaults: UserDefaults!
     var folder: URL!
     var processes: [FakeTerminalSession] = []
+    /// What the row says of a new process's run.
+    var newRunRecord = SessionRunRecord.unknown
     var center: TerminalCenter!
     private var transcripts = true
     private var titleCalls: [Int64] = []
@@ -65,6 +67,7 @@ final class WorkbenchesViewModelSessionsTests: XCTestCase {
         titleResult = .success(.init(title: "", written: false))
         center = TerminalCenter { [weak self] in
             let process = FakeTerminalSession(pid: 0)
+            process.runRecord = self?.newRunRecord ?? .unknown
             self?.processes.append(process)
             return process
         }

@@ -2325,6 +2325,44 @@ func TestSetTerminalSessionLaunchErrorIsAFailedWaiting(t *testing.T) {
 	}
 }
 
+// The error of one launch is written while the row is still that launch's;
+// launched again, moved to another conversation or gone, nothing is written.
+func TestSetSessionLaunchErrorIsItsOwnLaunchsOnly(t *testing.T) {
+	d := openTestDB(t)
+	id := newAgentStateRow(t, d, newTestWorkbench(t, d), "claude", "uuid-l")
+	at := time.Date(2026, 10, 31, 12, 0, 0, 0, time.UTC)
+	if _, err := d.Exec(`UPDATE terminal_sessions SET launch_gen = 3, finished_at = '2026-10-31T11:00:00Z' WHERE id = ?`, id); err != nil {
+		t.Fatal(err)
+	}
+	set := func(row int64, l SessionLaunch, keep bool) (reason string, finished bool) {
+		t.Helper()
+		if err := d.SetSessionLaunchError(t.Context(), row, l, "x", at, keep); err != nil {
+			t.Fatal(err)
+		}
+		if err := d.QueryRow(`SELECT COALESCE(agent_error, ''), finished_at IS NOT NULL FROM terminal_sessions WHERE id = ?`, id).
+			Scan(&reason, &finished); err != nil {
+			t.Fatal(err)
+		}
+		return reason, finished
+	}
+	own := SessionLaunch{Gen: 3, Conversation: "uuid-l"}
+	for name, reason := range map[string]string{
+		"an older launch":      func() string { r, _ := set(id, SessionLaunch{Gen: 2, Conversation: "uuid-l"}, false); return r }(),
+		"another conversation": func() string { r, _ := set(id, SessionLaunch{Gen: 3}, false); return r }(),
+		"a gone row":           func() string { r, _ := set(id+100, own, false); return r }(),
+	} {
+		if reason != "" {
+			t.Fatalf("%s wrote %q", name, reason)
+		}
+	}
+	if reason, finished := set(id, own, true); reason != "x" || !finished {
+		t.Fatalf("a wake's own launch: %q, finished %v", reason, finished)
+	}
+	if reason, finished := set(id, own, false); reason != "x" || finished {
+		t.Fatalf("its own launch: %q, finished %v", reason, finished)
+	}
+}
+
 // Board #1019: an interrupt's `waiting` stores its turn end in the same
 // UPDATE, under the tool run's SeenTurnEnd guard and the time order, and
 // clears agent_tool_run; held back, it moves neither.

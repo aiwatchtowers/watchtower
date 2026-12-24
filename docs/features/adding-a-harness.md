@@ -111,23 +111,39 @@ change beyond its capability row.
    `harness.LaunchExportsEnv`, `db.StartHookPluginRun`, which clears the
    state and refuses a row that is gone, being deleted or on another
    conversation than `--session`; `--db` is the launcher's database, since
-   the run's environment does not name its config) and the launcher writes only for a start that
-   never ran
-   (`db.SetTerminalSessionLaunchError`); a plugin's hook stamped before
+   the run's environment does not name its config) and the launcher writes
+   only for a start that never ran; a plugin's hook stamped before
    either loses to it, a later one wins. The launcher never marks the run:
    of two launchers of one row the session host starts one, and the refused
    one leaves the live run's state and files usable, since the plugin file
    holds no session id (it is in the run's environment). A run that cannot
    mark itself says so and starts no agent, exit 119
-   (`harness.RunNotMarkedExit`). The launch watch of the Go launchers reads
-   that code: the start fails with `agent_error` "Watchtower could not record
-   the session's launch", a wake is failed. The Desktop reads it on the run's
-   exit: the pane says so, a Start fresh gives the replaced conversation back,
-   and the row can be started again. The mark waits at most 1.5 s for the
-   database, below the 3 s watch. Limit: a login profile slow enough to put
-   the failure after the watch leaves a Go start or a wake answered as
-   running; the session is then stopped, its pane ends with the reason, and
-   the next open or wake starts it again. The code counts only for an agent
+   (`harness.RunNotMarkedExit`). A start is confirmed by the mark on the
+   row, never by the code: `db.SessionRunMark` (`agent_turns.$.since`, the
+   Desktop's `TerminalSessionQueries.runMark`) is read right before the
+   launch and again after the host's answer about the run. A new mark: the
+   agent started, and any later exit, 119 too, is its own. The run over, or
+   gone from the host's list whoever forgot it, without a new mark: a failed
+   start, whatever its code. The Go launchers' watch (3 s) then answers an
+   error and writes `agent_error` "Watchtower could not record the session's
+   launch" on the row, only while the row is still on that launch and its
+   conversation (`db.SetSessionLaunchError`); a wake is failed. The Desktop
+   applies the rule to the run of its pane (`SessionRunRecord`): the pane
+   says so, a Start fresh gives the replaced conversation back, the end is no
+   failed resume. An automation's or a target's start, and a background
+   reopen, wait up to 3 s for the mark, the pane's end or Go's answer on the
+   row (`confirmStart`). When the row cannot be read at the end of a run, the
+   pane goes by exit 119 alone. The mark waits at most 1.5 s for the
+   database, below the watch.
+   Limits: a run still going unmarked at the end of the watch (a slow login
+   profile) is answered as running; if its mark then fails, the session is
+   stopped, its pane ends with the reason, and the next open or wake starts
+   it again. A row launched again between the end of a run and the look at it
+   is not proof of the older run: Go answers that start as failed and leaves
+   the row alone; the Desktop's pane, which compares marks only, may take the
+   newer run's mark for its own and then undoes nothing. An app that opens on
+   a run it did not launch has no mark from before it: a marked row says
+   nothing and its end is an ordinary exit. The rule covers only an agent
    whose module prepares its sessions (`harness.SessionPreparer`,
    `caps.prepares_session` of `agents --json`), which is also what makes the
    Desktop's Start fresh retry ask `launch-args` again
@@ -136,7 +152,11 @@ change beyond its capability row.
    `TestRunStartedMarksTheLaunchersDatabase`,
    `TestStartHookPluginRunMarksItsOwnRowOnly`,
    `TestAStartOverABusyDatabaseIsAFailedStart`, `TestARunOutlivesItsLauncher`,
-   `testAStartFreshWhoseRunIsNotRecordedUndoes`,
+   `TestAnUnmarkedRunForgottenBeforeTheNextLookIsAFailedStart`,
+   `TestAMarkedRunsOwnExitIsNoFailedStart`, `TestWatchLaunchAsksTheMark`,
+   `testAStartFreshWhoseRunLeftNoMarkUndoes`,
+   `testAStartIsConfirmedByTheRunsMark`,
+   `testABackgroundReopenIsConfirmedByTheRunsMark`,
    `TestOpenCodeRelaunchStoresTheFirstState`,
    `TestOpenCodeLaunchErrorAndHooksOrderByTime`; among the hooks
    `TestOpenCodeLateStateHookLoses`).

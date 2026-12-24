@@ -607,6 +607,7 @@ final class SessionHostV2ClientTests: XCTestCase {
             return AgentLaunchArgs(binary: "/Users/example/bin/agent", pathPrepend: "", args: [], env: ["PREPARED=\(asked.count)"])
         }
         var undos = 0
+        center.runMark = { _ in "100" } // an older run's, never this one's
         center.freshStartHooks[s.id] = .init(stillOwns: { true }, reclaim: { true }, undo: { undos += 1 })
         await center.launch(s, fresh: true)
         let hosted = try XCTUnwrap(center.process(for: s.id) as? HostedTerminalSession)
@@ -626,7 +627,7 @@ final class SessionHostV2ClientTests: XCTestCase {
 
     /// An agent the CLI prepares per session: the center asks `launch-args`
     /// for the row again, and the retry runs with that answer's environment,
-    /// not the refused launch's. A run that then could not record its start
+    /// not the refused launch's. A run that then ends without its mark
     /// gives the replaced conversation back.
     func testAStartFreshRetryAsksForItsLaunchArgsAgain() async throws {
         let preparing = try XCTUnwrap(AgentKind.allCases.first { $0.row?.caps.preparesSession == true })

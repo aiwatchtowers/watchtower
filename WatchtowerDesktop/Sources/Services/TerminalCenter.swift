@@ -83,12 +83,16 @@ protocol TerminalSessionProcess: AnyObject {
     /// The current run never reached a process (the session host could
     /// not be reached or started): its exit is not the session's own.
     var neverStarted: Bool { get }
+    /// What the row says of the current run, for an agent whose runs mark
+    /// themselves before the agent starts; `.unknown` for any other.
+    var runRecord: SessionRunRecord { get }
 }
 
 extension TerminalSessionProcess {
     var isHosted: Bool { false }
     var isHostWatched: Bool { false }
     var neverStarted: Bool { false }
+    var runRecord: SessionRunRecord { .unknown }
     var exitRequested: Bool { false }
     /// A test fake stands in for a v2 host unless it says otherwise.
     var hostDelivers: Bool { true }
@@ -321,6 +325,9 @@ final class TerminalCenter {
     /// session of a workbench (`WorkbenchCLI.launchArgs`), which also writes
     /// the files the row's session needs; nil when there is no CLI to ask.
     @ObservationIgnored var agentLaunchArgs: ((_ agent: AgentKind, _ workbenchID: Int64, _ rowID: Int64) async throws -> AgentLaunchArgs)?
+    /// The mark a row's latest run left before its agent started
+    /// (`TerminalSessionQueries.runMark`), for the agents whose runs do.
+    @ObservationIgnored var runMark: ((_ rowID: Int64) throws -> String?)?
     /// Start fresh's row hooks per row (#2965), taken by the row's next
     /// hosted launch: refused because another run older than Start fresh
     /// holds the row (`stillOwns`), that launch stops the run, `reclaim`s
@@ -1023,8 +1030,8 @@ final class TerminalCenter {
         }
         process.onOwnerInput = { [weak self] bytes in self?.ownerInput(id, bytes) }
         hostLinks[id] = nil
-        (process as? HostedTerminalSession)?.notRecordedExit =
-            session.kind.agent?.row?.caps.preparesSession == true ? GoSessionStartContract.runNotMarkedExit : nil
+        let marks = session.kind.agent?.row?.caps.preparesSession == true
+        (process as? HostedTerminalSession)?.runMark = marks ? runMark.map { read in { try read(id) } } : nil
         (process as? HostedTerminalSession)?.onHostLinkChange = { [weak self, weak process] link in
             guard let self, let process, processes[id] === process else { return }
             hostLinks[id] = link == .connected ? nil : link
@@ -1060,6 +1067,12 @@ final class TerminalCenter {
         pasteHints.remove(id)
         sentPromptHints[id] = nil
         states[id] = .running
+    }
+
+    /// What the row says of the session's current or last run
+    /// (`TerminalSessionProcess.runRecord`).
+    func runRecord(of sessionID: Int64) -> SessionRunRecord {
+        processes[sessionID]?.runRecord ?? .unknown
     }
 
     // MARK: Reattach at launch (board #496)

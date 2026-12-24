@@ -112,8 +112,8 @@ const LaunchNoticeEnv = "WATCHTOWER_LAUNCH_NOTICE"
 const LaunchExportsEnv = "WATCHTOWER_LAUNCH_EXPORTS"
 
 // RunNotMarkedExit is the exit code of a run whose LaunchExportsEnv could not
-// mark it: no agent started. Its own code, so that a launcher that watches the
-// run answers a failed launch; never the shell's 127 (no agent binary).
+// mark it: no agent started. Never the shell's 127 (no agent binary).
+// An agent may exit with it too: a launcher asks the row's mark, not the code.
 const RunNotMarkedExit = 119
 
 // PrepareInput is one session about to start.

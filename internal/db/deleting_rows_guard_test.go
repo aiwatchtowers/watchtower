@@ -78,6 +78,7 @@ var lookupByID = map[string]allowedRead{
 	"internal/db/terminal_sessions.go:DB.PlacedSessions":                       {1, "a workbench delete cleans every placed row's worktree, deleting rows included"},
 	"internal/db/terminal_sessions.go:DB.HeldWorktreeBranches":                 {1, "a deleting row still reserves its worktree branch name"},
 	"internal/db/terminal_sessions.go:DB.WorkbenchSessionIDs":                  {1, "a workbench delete removes every row's session folder, deleting rows included (the cascade takes them all)"},
+	"internal/db/terminal_sessions.go:DB.SessionRunMark":                       {1, "one row by id: the launcher asks its own launch's mark, also while the row is being deleted (sessionstart then stops the run)"},
 	"internal/db/terminal_sessions.go:DB.TerminalAgentCwd":                     {1, "one row by id (hooks)"},
 	"internal/db/terminal_sessions.go:DB.TakeChatQuestion":                     {1, "one row by id in the escalation's write"},
 	"internal/db/terminal_sessions.go:DB.TerminalDeleteRequestedAt":            {1, "one row by id: when its terminal had ended, for its own cleanup (auto cleanup §2a)"},

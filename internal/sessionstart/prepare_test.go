@@ -2,6 +2,7 @@ package sessionstart
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -60,8 +61,9 @@ func (w *world) preparedDeps() Deps {
 
 // runStartedCLI is the watchtower binary of the prepared sessions: `workbench
 // run-started --row N --session ID --db PATH` marks the run in the test's
-// database, over HTTP since that database is this process's own. w.onRunStarted runs after the mark,
-// before the agent starts, and may refuse.
+// database, over HTTP since that database is this process's own. While
+// w.refuseMark is set it marks nothing and fails, as over a database that
+// stays locked. w.onRunStarted runs after the mark, before the agent starts.
 func (w *world) runStartedCLI() string {
 	w.t.Helper()
 	srv := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
@@ -71,12 +73,15 @@ func (w *world) runStartedCLI() string {
 		if want := " --db " + w.dbPath; err == nil && !strings.HasSuffix(r.FormValue("args"), want) {
 			err = fmt.Errorf("%q does not name the launcher's database%s", r.FormValue("args"), want)
 		}
+		w.mu.Lock()
+		then, refuse := w.onRunStarted, w.refuseMark
+		w.mu.Unlock()
+		if err == nil && refuse {
+			err = errors.New("database is locked")
+		}
 		if err == nil {
 			err = w.db.StartHookPluginRun(row, id, time.Now())
 		}
-		w.mu.Lock()
-		then := w.onRunStarted
-		w.mu.Unlock()
 		if err == nil && then != nil {
 			err = then(row)
 		}
@@ -94,6 +99,28 @@ func (w *world) setOnRunStarted(f func(row int64) error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	w.onRunStarted = f
+}
+
+func (w *world) setRefuseMark(on bool) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.refuseMark = on
+}
+
+// overAndForgotten waits until row's run is over and forgets it in the host,
+// as an attached Desktop pane does; true when there was one.
+func (w *world) overAndForgotten(row int64) bool {
+	w.t.Helper()
+	info, ok := findRun(w.list(), sessionhost.Scope(w.dbPath), row)
+	if !ok {
+		return false
+	}
+	eventually(w.t, "the run is over", func() bool {
+		info, _ = findRun(w.list(), sessionhost.Scope(w.dbPath), row)
+		return info.Exited
+	})
+	require.NoError(w.t, w.client().Forget(context.Background(), row, info.Run))
+	return true
 }
 
 // working is a hook of row's live run: OpenCode is at work.
@@ -266,7 +293,7 @@ func TestARunThatCannotMarkItselfStartsNoAgent(t *testing.T) {
 	d := w.preparedDeps()
 	d.LaunchWatch = time.Hour // ends with the run
 	tid := w.target("Ship it")
-	w.setOnRunStarted(func(int64) error { return errors.New("database is locked") })
+	w.setRefuseMark(true)
 	_, err := Start(context.Background(), d, handlers.StartRequest{Workbench: w.wb, Target: ptr(tid), Place: "folder"})
 	require.ErrorIs(t, err, ErrRunNotMarked)
 	var id int64
@@ -285,7 +312,7 @@ func TestARunThatCannotMarkItselfStartsNoAgent(t *testing.T) {
 	assert.Equal(t, handlers.StartResult{SessionID: id, State: StateFailed}, res)
 	assert.Equal(t, RunNotMarkedReason, w.row(id).agentError)
 
-	w.setOnRunStarted(nil)
+	w.setRefuseMark(false)
 	d.LaunchWatch = 0
 	_, err = Start(context.Background(), d, handlers.StartRequest{Workbench: w.wb, Target: ptr(tid), OpenExisting: true})
 	require.NoError(t, err)
@@ -293,22 +320,171 @@ func TestARunThatCannotMarkItselfStartsNoAgent(t *testing.T) {
 	assert.Empty(t, w.row(id).agentError)
 }
 
-// The code means a failed mark only for an agent whose launch marks itself:
-// any other agent's own exit with it is the session's end.
-func TestWatchLaunchReadsTheMarkCodeOfPreparedAgentsOnly(t *testing.T) {
+// The run ends unmarked and an attached Desktop forgets it before the
+// launcher's first look: a new start, a reopen and a wake all fail, and the
+// row says why. A finished sub-session stays finished after the failed wake.
+func TestAnUnmarkedRunForgottenBeforeTheNextLookIsAFailedStart(t *testing.T) {
 	w := newWorld(t)
-	d := w.deps()
+	d := w.preparedDeps()
 	d.LaunchWatch = time.Hour // ends with the run
-	res, err := Begin(context.Background(), d, handlers.StartRequest{Workbench: w.wb, Target: ptr(w.target("Ship it")), Agent: "claude", Place: "folder"})
+	forgotten := 0
+	d.beforeWatchPoll = func(row int64) {
+		if w.overAndForgotten(row) {
+			forgotten++
+		}
+	}
+	tid := w.target("Ship it")
+	w.setRefuseMark(true)
+	_, err := Start(context.Background(), d, handlers.StartRequest{Workbench: w.wb, Target: ptr(tid), Place: "folder"})
+	require.ErrorIs(t, err, ErrRunNotMarked)
+	var id int64
+	require.NoError(t, w.db.QueryRow(`SELECT id FROM terminal_sessions`).Scan(&id))
+	assert.Equal(t, 1, forgotten)
+	assert.Equal(t, RunNotMarkedReason, w.row(id).agentError)
+
+	_, err = w.db.Exec(`UPDATE terminal_sessions SET agent_error = '', finished_at = '2026-11-18T09:00:00Z' WHERE id = ?`, id)
 	require.NoError(t, err)
+	p := NewPort(d, nil)
+	t.Cleanup(func() { _ = p.Close() })
+	err = p.Wake(context.Background(), id, WakeGuard{
+		Admit: func(context.Context, map[int64]bool) (bool, error) { return true, nil },
+	})
+	require.ErrorIs(t, err, ErrRunNotMarked)
+	assert.Equal(t, 2, forgotten)
+	assert.Equal(t, RunNotMarkedReason, w.row(id).agentError)
+	var finished sql.NullString
+	require.NoError(t, w.db.QueryRow(`SELECT finished_at FROM terminal_sessions WHERE id = ?`, id).Scan(&finished))
+	assert.True(t, finished.Valid)
+
+	res, err := Start(context.Background(), d, handlers.StartRequest{Workbench: w.wb, Target: ptr(tid), OpenExisting: true})
+	require.ErrorIs(t, err, ErrRunNotMarked)
+	assert.Equal(t, handlers.StartResult{SessionID: id, State: StateFailed}, res)
+	assert.Equal(t, 3, forgotten)
+}
+
+// A run that marked itself started: its own exit is the session's end,
+// harness.RunNotMarkedExit too, and a run forgotten before the next look as
+// well. For a new start, a reopen and a wake over the mark of the run before.
+func TestAMarkedRunsOwnExitIsNoFailedStart(t *testing.T) {
+	w := newWorld(t)
+	d := w.preparedDeps()
+	bin := filepath.Join(t.TempDir(), "agent2")
+	writeScript(t, bin, "exit "+strconv.Itoa(harness.RunNotMarkedExit)+"\n")
+	d.LaunchArgs = func(context.Context, agentkind.Kind, int64) (devpack.LaunchArgs, error) {
+		return devpack.LaunchArgs{Binary: bin, SessionFlag: "-s", PromptFlag: "-p"}, nil
+	}
+	d.LaunchWatch = time.Hour // ends with the run
+	tid := w.target("Ship it")
+	res, err := Start(context.Background(), d, handlers.StartRequest{Workbench: w.wb, Target: ptr(tid), Place: "folder"})
+	require.NoError(t, err)
+	run, ok := findRun(w.list(), sessionhost.Scope(w.dbPath), res.SessionID)
+	require.True(t, ok)
+	require.NotNil(t, run.Code)
+	assert.Equal(t, harness.RunNotMarkedExit, *run.Code)
+	assert.Empty(t, w.row(res.SessionID).agentError)
+
+	d.beforeWatchPoll = func(row int64) { w.overAndForgotten(row) }
+	_, err = Start(context.Background(), d, handlers.StartRequest{Workbench: w.wb, Target: ptr(tid), OpenExisting: true})
+	require.NoError(t, err)
+	p := NewPort(d, nil)
+	t.Cleanup(func() { _ = p.Close() })
+	err = p.Wake(context.Background(), res.SessionID, WakeGuard{
+		Admit: func(context.Context, map[int64]bool) (bool, error) { return true, nil },
+	})
+	require.ErrorIs(t, err, ErrResumeEnded, "the wake's own rule for a run that is over at once, as for any agent")
+	assert.Empty(t, w.row(res.SessionID).agentError)
+}
+
+// The mark is asked of the agents that prepare a session only: any other
+// agent's exit with the code, and its run gone from the host, is the
+// session's end. For OpenCode a mark counts when it is not the one read
+// before the launch and the row was not launched again since; the failure of
+// an older launch leaves the newer one's row alone.
+func TestWatchLaunchAsksTheMark(t *testing.T) {
+	w := newWorld(t)
+	d := w.preparedDeps()
+	d.LaunchWatch = time.Hour // ends with the run
+	res, err := Begin(context.Background(), d, handlers.StartRequest{Workbench: w.wb, Target: ptr(w.target("Ship it")), Place: "folder"})
+	require.NoError(t, err)
+	row, id := res.SessionID, w.row(res.SessionID).claudeID
 	c := w.client()
-	_, err = c.Launch(context.Background(), sessionhost.LaunchReq{Row: res.SessionID, Run: "r", Executable: "/bin/sh",
+	_, err = c.Launch(context.Background(), sessionhost.LaunchReq{Row: row, Run: "r", Executable: "/bin/sh",
 		Args: []string{"-c", "exit " + strconv.Itoa(harness.RunNotMarkedExit)}, Cwd: w.folder, Cols: 80, Rows: 24,
 		Scope: sessionhost.Scope(w.dbPath)})
 	require.NoError(t, err)
-	require.NoError(t, watchLaunch(context.Background(), d, c, res.SessionID, "r", "claude"))
+	gen, before, err := w.db.SessionRunMark(context.Background(), row)
+	require.NoError(t, err)
+	require.Empty(t, before)
+	run := launchedRun{row: row, id: "r", of: db.SessionLaunch{Gen: gen, Conversation: id}}
+	watch := func(run launchedRun, agent agentkind.Kind) error {
+		return watchLaunch(context.Background(), d, c, run, agent)
+	}
+	gone := run
+	gone.id = "gone"
+
+	require.NoError(t, watch(run, "claude"))
+	require.NoError(t, watch(gone, "claude"))
+	assert.Empty(t, w.row(row).agentError)
+
+	older := run
+	older.of.Gen--
+	require.ErrorIs(t, watch(older, agentkind.Kind(opencode.ID)), ErrRunNotMarked)
+	older = run
+	older.of.Conversation = "ses_before"
+	require.ErrorIs(t, watch(older, agentkind.Kind(opencode.ID)), ErrRunNotMarked)
+	assert.Empty(t, w.row(row).agentError, "a newer launch owns the row")
+	require.ErrorIs(t, watch(gone, agentkind.Kind(opencode.ID)), ErrRunNotMarked)
+	assert.Equal(t, RunNotMarkedReason, w.row(row).agentError)
+
+	require.NoError(t, w.db.StartHookPluginRun(row, id, time.Now()))
+	require.NoError(t, watch(run, agentkind.Kind(opencode.ID)))
+	require.NoError(t, watch(gone, agentkind.Kind(opencode.ID)))
+	assert.Empty(t, w.row(row).agentError)
+	older = run
+	older.of.Gen--
+	require.ErrorIs(t, watch(older, agentkind.Kind(opencode.ID)), ErrRunNotMarked, "the mark may be the newer launch's")
+	_, older.mark, err = w.db.SessionRunMark(context.Background(), row)
+	require.NoError(t, err)
+	older.of.Gen = gen
+	require.ErrorIs(t, watch(older, agentkind.Kind(opencode.ID)), ErrRunNotMarked, "the mark of the run before")
+}
+
+// The host closes while the launch is watched: without the mark by the end
+// of the watch the start failed, with it the agent started.
+func TestAHostThatClosedUnderTheWatch(t *testing.T) {
+	w := newWorld(t)
+	d := w.preparedDeps()
+	d.LaunchWatch = time.Millisecond
+	res, err := Begin(context.Background(), d, handlers.StartRequest{Workbench: w.wb, Target: ptr(w.target("Ship it")), Place: "folder"})
+	require.NoError(t, err)
+	row, id := res.SessionID, w.row(res.SessionID).claudeID
+	c := w.client()
+	require.NoError(t, c.Close())
+	gen, _, err := w.db.SessionRunMark(context.Background(), row)
+	require.NoError(t, err)
+	run := launchedRun{row: row, id: "r", of: db.SessionLaunch{Gen: gen, Conversation: id}}
+
+	require.ErrorIs(t, watchLaunch(context.Background(), d, c, run, agentkind.Kind(opencode.ID)), ErrRunNotMarked)
+	assert.Equal(t, RunNotMarkedReason, w.row(row).agentError)
+	require.NoError(t, w.db.StartHookPluginRun(row, id, time.Now()))
+	require.NoError(t, watchLaunch(context.Background(), d, c, run, agentkind.Kind(opencode.ID)))
+	assert.Empty(t, w.row(row).agentError)
+}
+
+// A run still on its way to the mark when the watch ends (a slow login
+// profile) counts as started: the documented limit.
+func TestARunThatIsNotYetMarkedAtTheEndOfTheWatchRuns(t *testing.T) {
+	w := newWorld(t)
+	d := w.preparedDeps()
+	d.LaunchWatch = time.Millisecond
+	res, err := Begin(context.Background(), d, handlers.StartRequest{Workbench: w.wb, Target: ptr(w.target("Ship it")), Place: "folder"})
+	require.NoError(t, err)
+	c := w.client()
+	_, err = c.Launch(context.Background(), sessionhost.LaunchReq{Row: res.SessionID, Run: "r", Executable: "/bin/sh",
+		Args: []string{"-c", "exec cat"}, Cwd: w.folder, Cols: 80, Rows: 24, Scope: sessionhost.Scope(w.dbPath)})
+	require.NoError(t, err)
+	require.NoError(t, watchLaunch(context.Background(), d, c, launchedRun{row: res.SessionID, id: "r"}, agentkind.Kind(opencode.ID)))
 	assert.Empty(t, w.row(res.SessionID).agentError)
-	require.ErrorIs(t, watchLaunch(context.Background(), d, c, res.SessionID, "r", agentkind.Kind(opencode.ID)), ErrRunNotMarked)
 }
 
 // Files that cannot be written launch nothing: the row keeps its id and says

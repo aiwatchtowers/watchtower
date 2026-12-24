@@ -29,8 +29,8 @@ const (
 	// {"error": AgentNotFoundClass, "agent": …} on stdout.
 	AgentNotFoundExit  = 3
 	AgentNotFoundClass = "agent_not_found"
-	// RunNotMarkedReason is agent_error when the run could not mark itself
-	// and ended with harness.RunNotMarkedExit before its agent started.
+	// RunNotMarkedReason is agent_error when the run was over without having
+	// marked itself on the row: its agent never started.
 	RunNotMarkedReason = "Watchtower could not record the session's launch"
 )
 

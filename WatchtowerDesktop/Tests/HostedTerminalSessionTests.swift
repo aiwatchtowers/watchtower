@@ -895,6 +895,18 @@ final class HostedTerminalSessionTests: XCTestCase {
         ))
     }
 
+    /// The row's run mark, as an agent's runs write it.
+    @MainActor
+    private final class FakeRunMark {
+        var value: String?
+        var unreadable = false
+        init(_ value: String?) { self.value = value }
+        func read() throws -> String? {
+            if unreadable { throw WorkbenchCLIError.refused("the database is busy") }
+            return value
+        }
+    }
+
     /// A Start fresh session; `calls` counts its hooks. `holdStop` holds
     /// the winner's stop until `calls.stopGate` resumes; `reclaimed` is the
     /// row's answer to the retry's reclaim; `stopFailure` is the stop's
@@ -907,6 +919,7 @@ final class HostedTerminalSessionTests: XCTestCase {
         stopFailure: String? = nil,
         owns: Bool = true,
         unread: Bool = false,
+        mark: FakeRunMark? = nil,
         prepare: (@MainActor (FreshCalls) async throws -> TerminalLaunch)? = nil
     ) async throws -> (HostedTerminalSession, FakeSessionHostTransport, FreshCalls) {
         let calls = FreshCalls()
@@ -932,6 +945,7 @@ final class HostedTerminalSessionTests: XCTestCase {
             },
             undo: { calls.undos += 1 }
         )
+        if let mark { session.runMark = { try mark.read() } }
         if let prepare { session.freshStart?.prepare = { try await prepare(calls) } }
         session.start(TerminalLaunch(executable: "/bin/zsh", args: ["-l"], currentDirectory: "/tmp/acme",
                                      environment: ["WATCHTOWER_TERMINAL_SESSION_ID=7"], rowID: 7))
@@ -1090,38 +1104,71 @@ final class HostedTerminalSessionTests: XCTestCase {
         session.detachFromHost()
     }
 
-    /// The host ran the launch, but the run could not record its own start,
-    /// so no agent ran: the replaced conversation comes back, once, and the
-    /// end is no session's end (no cleanup). The same after a dropped
-    /// connection. The run's later exits, and any other code, undo nothing.
-    func testAStartFreshWhoseRunIsNotRecordedUndoes() async throws {
-        for (code, notRecorded) in [(119, true), (1, false)] {
-            let (session, first, calls) = try await freshSession()
-            session.notRecordedExit = 119
-            var exits: [Int32?] = []
-            session.onExit = { [weak session] in
-                exits.append($0)
-                XCTAssertEqual(session?.neverStarted, notRecorded)
+    /// The host ran the launch, but the run ended without its mark on the row,
+    /// whatever its code: no agent ran. The replaced conversation comes back,
+    /// once, and the end is no session's end (no cleanup). An older run's mark
+    /// is not this run's. A run that marked itself ends as any other, the code
+    /// of an unmarked run included: nothing is undone.
+    func testAStartFreshWhoseRunLeftNoMarkUndoes() async throws {
+        for (code, marks) in [(119, false), (1, false), (119, true), (1, true)] {
+            for old in ["100", nil] {
+                let mark = FakeRunMark(old)
+                let (session, first, calls) = try await freshSession(mark: mark)
+                var exits: [Int32?] = []
+                session.onExit = { [weak session] in
+                    exits.append($0)
+                    XCTAssertEqual(session?.neverStarted, !marks)
+                }
+                try launched(first, session: session)
+                XCTAssertFalse(session.neverStarted)
+                XCTAssertEqual(session.runRecord, .pending)
+                if marks { mark.value = "200" }
+                first.push(.json(.exit, SessionHostExit(code: code)))
+                XCTAssertEqual(exits, [Int32(code)])
+                if !marks { await waitBounded { calls.undos == 1 } }
+                for _ in 0..<5 { await Task.yield() }
+                XCTAssertEqual(calls.undos, marks ? 0 : 1)
+                mark.value = "300"
+                XCTAssertEqual(session.runRecord, marks ? .recorded : .missing, "the answer stays: a later run's mark is not this run's")
             }
-            try launched(first, session: session)
-            XCTAssertFalse(session.neverStarted)
-            first.push(.json(.exit, SessionHostExit(code: code)))
-            XCTAssertEqual(exits, [Int32(code)])
-            if notRecorded { await waitBounded { calls.undos == 1 } }
-            for _ in 0..<5 { await Task.yield() }
-            XCTAssertEqual(calls.undos, notRecorded ? 1 : 0)
         }
     }
 
-    /// The code is only the preparing agent's: without `notRecordedExit` a
-    /// Start fresh that ends with it stays on its conversation.
+    /// The row cannot be read when the run ends: the code of a run that could
+    /// not mark itself is all there is to go by, and any other code says
+    /// nothing.
+    func testAnUnreadableRowFallsBackToTheCode() async throws {
+        for (code, record) in [(119, SessionRunRecord.missing), (1, .unknown)] {
+            let mark = FakeRunMark(nil)
+            let (session, first, calls) = try await freshSession(mark: mark)
+            try launched(first, session: session)
+            mark.unreadable = true
+            first.push(.json(.exit, SessionHostExit(code: code)))
+            XCTAssertEqual(session.runRecord, record)
+            for _ in 0..<5 { await Task.yield() }
+            XCTAssertEqual(calls.undos, record == .missing ? 1 : 0)
+        }
+    }
+
+    /// Another agent's runs leave no mark: its 119 is its own exit, and a
+    /// Start fresh stays on its conversation.
     func testAnotherAgentsExitWithThatCodeUndoesNothing() async throws {
         let (session, first, calls) = try await freshSession()
         try launched(first, session: session)
         first.push(.json(.exit, SessionHostExit(code: 119)))
         for _ in 0..<5 { await Task.yield() }
         XCTAssertFalse(session.neverStarted)
+        XCTAssertEqual(session.runRecord, .unknown)
         XCTAssertEqual(calls.undos, 0)
+    }
+
+    /// A launch that never reached the host is no unmarked run: the pane has
+    /// its own reason.
+    func testALaunchThatNeverReachedTheHostIsUnreached() async throws {
+        let (session, first, _) = try await freshSession(mark: FakeRunMark("100"))
+        first.push(.json(.error, SessionHostErrorMessage(message: "launch: no shell")))
+        XCTAssertTrue(session.neverStarted)
+        XCTAssertEqual(session.runRecord, .unreached)
     }
 
     /// #2965 round 5: the row was launched since Start fresh (a Go wake's
