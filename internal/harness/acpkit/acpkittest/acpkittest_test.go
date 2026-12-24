@@ -204,7 +204,7 @@ func TestACPKitTestNudgeFreesAReader(t *testing.T) {
 	defer nudge(path)()
 	select {
 	case err := <-read:
-		if err != io.EOF {
+		if !errors.Is(err, io.EOF) {
 			t.Errorf("read = %v, want the end", err)
 		}
 	case <-time.After(10 * time.Second):
