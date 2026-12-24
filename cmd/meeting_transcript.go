@@ -722,7 +722,7 @@ func printTranscriptEnvelope(cmd *cobra.Command, database *db.DB, id int64, reca
 }
 
 func runTranscriptList(cmd *cobra.Command, _ []string) error {
-	_, database, err := transcriptEnv()
+	cfg, database, err := transcriptEnv()
 	if err != nil {
 		return err
 	}
@@ -733,11 +733,16 @@ func runTranscriptList(cmd *cobra.Command, _ []string) error {
 		return err
 	}
 
+	hidden := rawHiddenFromAgent(cfg, config.LocalOnlyMeetings)
+	hiddenCount := 0
 	out := make([]map[string]any, 0, len(rows))
 	for _, tr := range rows {
 		eventID := ""
 		if tr.EventID.Valid {
 			eventID = tr.EventID.String
+		}
+		if len(hidden) > 0 && hideText(&tr.TranscriptText) {
+			hiddenCount++
 		}
 		snippet := []rune(tr.TranscriptText)
 		if len(snippet) > 200 {
@@ -753,6 +758,7 @@ func runTranscriptList(cmd *cobra.Command, _ []string) error {
 			"snippet":      string(snippet),
 		})
 	}
+	noteRawHidden(cmd, hiddenCount, hidden)
 
 	enc := json.NewEncoder(cmd.OutOrStdout())
 	enc.SetIndent("", "  ")
@@ -765,11 +771,14 @@ func runTranscriptShow(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("invalid transcript id %q: %w", args[0], err)
 	}
 
-	_, database, err := transcriptEnv()
+	cfg, database, err := transcriptEnv()
 	if err != nil {
 		return err
 	}
 	defer database.Close()
+	if err := refuseRawForAgent(cfg, config.LocalOnlyMeetings); err != nil {
+		return err
+	}
 
 	tr, err := database.GetMeetingTranscript(id)
 	if err != nil {

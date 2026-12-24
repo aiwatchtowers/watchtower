@@ -407,7 +407,8 @@ func runTracksShow(cmd *cobra.Command, args []string) error {
 	out := cmd.OutOrStdout()
 	printTrackHeader(out, track)
 	printTrackParticipants(out, track)
-	printTrackSourceRefs(out, database, track)
+	hidden := rawHiddenFromAgent(cfg, config.LocalOnlySlack)
+	noteRawHidden(cmd, printTrackSourceRefs(out, database, track, len(hidden) > 0), hidden)
 	printTrackSubItems(out, track)
 	printTrackDecisions(out, track)
 	printTrackChannelsAndTags(out, database, track)
@@ -458,9 +459,11 @@ func printTrackParticipants(out io.Writer, track *db.Track) {
 	}
 }
 
-func printTrackSourceRefs(out io.Writer, database *db.DB, track *db.Track) {
+// printTrackSourceRefs prints the messages the track came from. hideQuotes
+// leaves their text out; it returns how many it left out.
+func printTrackSourceRefs(out io.Writer, database *db.DB, track *db.Track, hideQuotes bool) int {
 	if track.SourceRefs == "" || track.SourceRefs == "[]" {
-		return
+		return 0
 	}
 	type sourceRef struct {
 		TS        string `json:"ts"`
@@ -472,11 +475,15 @@ func printTrackSourceRefs(out io.Writer, database *db.DB, track *db.Track) {
 	}
 	var refs []sourceRef
 	if json.Unmarshal([]byte(track.SourceRefs), &refs) != nil || len(refs) == 0 {
-		return
+		return 0
 	}
+	hidden := 0
 	fmt.Fprintf(out, "\nSource Refs:\n")
 	for _, r := range refs {
 		if r.Author != "" && r.Text != "" {
+			if hideQuotes && hideText(&r.Text) {
+				hidden++
+			}
 			chName := r.ChannelID
 			if ch, chErr := database.GetChannelByID(r.ChannelID); chErr == nil && ch != nil && ch.Name != "" {
 				chName = "#" + ch.Name
@@ -486,6 +493,7 @@ func printTrackSourceRefs(out io.Writer, database *db.DB, track *db.Track) {
 			fmt.Fprintf(out, "  digest=%d topic=%d channel=%s\n", r.DigestID, r.TopicID, r.ChannelID)
 		}
 	}
+	return hidden
 }
 
 func printTrackSubItems(out io.Writer, track *db.Track) {

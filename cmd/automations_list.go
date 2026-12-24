@@ -148,7 +148,7 @@ func runAutomationsRuns(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return err
 	}
-	_, database, err := openAutomationsCmd()
+	cfg, database, err := openAutomationsCmd()
 	if err != nil {
 		return err
 	}
@@ -163,6 +163,9 @@ func runAutomationsRuns(cmd *cobra.Command, args []string) error {
 	runs, err := database.ListAutomationRuns(id, limit)
 	if err != nil {
 		return err
+	}
+	if hidden := rawHiddenFromAgent(cfg); len(hidden) > 0 {
+		noteRawHidden(cmd, hideRunText(runs), hidden)
 	}
 	w := cmd.OutOrStdout()
 	if autoFlags.JSON {
@@ -190,7 +193,7 @@ func runAutomationsSteps(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return err
 	}
-	_, database, err := openAutomationsCmd()
+	cfg, database, err := openAutomationsCmd()
 	if err != nil {
 		return err
 	}
@@ -201,6 +204,9 @@ func runAutomationsSteps(cmd *cobra.Command, args []string) error {
 	steps, err := database.ListAutomationRunSteps(runID)
 	if err != nil {
 		return err
+	}
+	if hidden := rawHiddenFromAgent(cfg); len(hidden) > 0 {
+		noteRawHidden(cmd, hideStepText(steps), hidden)
 	}
 	if autoFlags.JSON {
 		return writeJSON(cmd.OutOrStdout(), newAutomationStepsJSON(steps))
@@ -227,11 +233,14 @@ func printAutomationSteps(cmd *cobra.Command, steps []db.AutomationRunStep) {
 }
 
 func runAutomationsOutputs(cmd *cobra.Command, _ []string) error {
-	_, database, err := openAutomationsCmd()
+	cfg, database, err := openAutomationsCmd()
 	if err != nil {
 		return err
 	}
 	defer database.Close()
+	if err := refuseRawForAgent(cfg); err != nil {
+		return err
+	}
 	limit := autoFlags.Limit
 	if limit <= 0 {
 		limit = defaultAutomationsListLimit
