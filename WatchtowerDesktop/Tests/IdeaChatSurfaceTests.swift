@@ -247,6 +247,46 @@ final class IdeaChatSurfaceTests: XCTestCase {
         XCTAssertTrue(block.contains("(none recorded)"), block)
     }
 
+    /// On This Mac Only: the quotes of a ticked source leave the prompt, who
+    /// said it, when and the ref stay.
+    func testLocalOnlyDropsTheQuotesOfTickedSources() async throws {
+        let idea = try makeIdea(essence: "Ship on Monday")
+        let quotes = [("slack", "slack words"), ("gmail", "mail words"), ("jira", "jira words"), ("chat", "chat words")]
+        let mentions = quotes.map { (source: String, quote: String) in
+            IdeaMention(row: Row(["id": 1, "idea_id": idea.id, "source": source, "ref": "R-\(source)", "quote": quote,
+                                  "author": "Ann", "said_at": "2026-10-01"] as [String: (any DatabaseValueConvertible)?]))
+        }
+        func prompt(_ localOnly: LocalOnlySettings) -> String {
+            IdeaChatSurface.buildSystemPrompt(idea: idea, mentions: mentions, dbPool: dbManager.dbPool, skillsDir: nil,
+                                              localOnly: localOnly)
+        }
+        let kept = prompt(.init(ticked: [.slack]))
+        XCTAssertTrue(kept.contains("""
+        Essence: Ship on Monday
+
+        === MENTIONS ===
+        - [Ann at 2026-10-01] (ref: R-slack)
+        - [Ann at 2026-10-01] mail words (ref: R-gmail)
+        - [Ann at 2026-10-01] jira words (ref: R-jira)
+        - [Ann at 2026-10-01] (ref: R-chat)
+        \(LocalOnlySettings.notice([.slack]))
+
+        """), kept)
+        XCTAssertFalse(kept.contains("list_messages"), kept)
+        let mail = prompt(.init(ticked: [.email]))
+        XCTAssertFalse(mail.contains("mail words"))
+        XCTAssertTrue(mail.contains("slack words") && mail.contains("- list_messages — "))
+
+        let off = prompt(.off)
+        XCTAssertTrue(off.contains("- [Ann at 2026-10-01] chat words (ref: R-chat)\n\n=== WHO THE OWNER IS ==="), off)
+        XCTAssertTrue(off.contains("""
+        for Russian word forms.
+        - list_messages — search/list the user's Slack messages by person, channel, and/or keyword.
+        - get_person / list_people
+        """), off)
+        XCTAssertFalse(off.contains("kept on this Mac"))
+    }
+
     // MARK: - Helpers
 
     private func makeMention(ideaID: Int64, quote: String) throws -> IdeaMention {

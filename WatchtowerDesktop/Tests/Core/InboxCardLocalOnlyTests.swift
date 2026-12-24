@@ -1,0 +1,100 @@
+import GRDB
+import XCTest
+@testable import WatchtowerCore
+
+/// On This Mac Only (`ai.local_only`): what Discuss in Chat and Hand to
+/// Agent… carry of a card whose source is ticked.
+final class InboxCardLocalOnlyTests: XCTestCase {
+    private let slackNotice = LocalOnlySettings.notice([.slack])
+
+    private func message(trigger: String, snippet: String, place: String) -> InboxCardSubject {
+        let item = InboxItem(row: Row(["id": 9, "trigger_type": trigger, "snippet": snippet, "why_matters": "Blocks the launch",
+                                       "thread_digest": "They wait for a date", "permalink": "https://example.com/m/9"]
+            as [String: (any DatabaseValueConvertible)?]))
+        return InboxCardSubject(message: HomeFeedInboxRow(item: item, stamp: Date(), who: "Ann", whereText: place))
+    }
+
+    private func texts(_ subject: InboxCardSubject, _ localOnly: LocalOnlySettings) -> [String] {
+        [InboxCardTexts.attachmentMarkdown(subject, localOnly: localOnly),
+         InboxCardTexts.handToAgentTask(subject, localOnly: localOnly)]
+    }
+
+    func testAMessageLosesItsSnippetAndKeepsTheRest() {
+        let subject = message(trigger: "mention", snippet: "raw words", place: "#eng")
+        for text in texts(subject, .init(ticked: [.slack])) {
+            XCTAssertFalse(text.contains("raw words"), text)
+            for kept in ["Ann in #eng", "Why it matters: Blocks the launch", "Thread: They wait for a date",
+                         "https://example.com/m/9", slackNotice] {
+                XCTAssertTrue(text.contains(kept), "\(kept) in \(text)")
+            }
+        }
+        for localOnly in [LocalOnlySettings.off, .init(ticked: [.email, .meetings])] {
+            for text in texts(subject, localOnly) {
+                XCTAssertTrue(text.contains("Ann in #eng\n\n") && text.contains("raw words\n\nWhy it matters: Blocks"), text)
+                XCTAssertFalse(text.contains("kept on this Mac"), text)
+            }
+        }
+    }
+
+    /// A mail's place is its subject, cut from the snippet: raw text too.
+    func testAMailLosesItsSubjectAndSnippet() {
+        let subject = message(trigger: "email_received", snippet: "Raw subject — raw words", place: "Raw subject")
+        let email = LocalOnlySettings(ticked: [.email])
+        for text in texts(subject, email) + [InboxCardTexts.discussMessage(subject, localOnly: email)] {
+            XCTAssertFalse(text.lowercased().contains("raw subject"), text)
+            XCTAssertFalse(text.contains("raw words"), text)
+            XCTAssertTrue(text.contains("Ann"), text)
+        }
+        XCTAssertEqual(InboxCardTexts.discussMessage(subject, localOnly: .init(ticked: [.slack])),
+                       "Let's discuss the Inbox card \"Ann in Raw subject\".")
+    }
+
+    func testAnIdeaLosesTheQuotesOfTickedSources() {
+        let idea = Idea(row: Row(["id": 4, "kind": "decision", "title": "Move to weekly", "essence": "Weekly cadence"]
+            as [String: (any DatabaseValueConvertible)?]))
+        let mentions = [("slack", "slack words"), ("jira", "jira words"), ("meeting", "spoken words")].map { source, quote in
+            IdeaMention(row: Row(["id": 1, "idea_id": 4, "source": source, "quote": quote, "author": "Bo"]
+                as [String: (any DatabaseValueConvertible)?]))
+        }
+        let subject = InboxCardSubject(idea: idea, mentions: mentions)
+        XCTAssertEqual(subject.body(under: .init(ticked: [.slack])), """
+        Weekly cadence
+
+        Mentions
+        - Bo (Slack)
+        - Bo (Jira): jira words
+        - Bo (Meeting): spoken words
+
+        \(slackNotice)
+        """)
+        XCTAssertEqual(subject.body(under: .off), subject.body)
+        XCTAssertTrue(subject.body.hasSuffix("- Bo (Slack): slack words\n- Bo (Jira): jira words\n- Bo (Meeting): spoken words"))
+    }
+
+    /// An automation's output and a proposal may quote any source.
+    func testAutomationOutputLosesItsBodyWhileAnythingIsTicked() {
+        let card = AutomationOutputCard(id: 5, automationID: 1, automationName: "Mail summary", runID: 42,
+                                        title: "Two threads need you", body: "raw words", priority: "medium",
+                                        createdAt: Date(), link: "https://example.com/t/1")
+        let proposal = InboxCardSubject(selection: .proposal(3), title: "Reply to Ann", provenance: "p", body: "raw words")
+        let ticked = LocalOnlySettings(ticked: [.meetings])
+        for text in texts(proposal, ticked) + texts(InboxCardSubject(card), ticked) + [
+            InboxCardTexts.attachmentMarkdown(card, localOnly: ticked),
+            InboxCardTexts.handToAgentTask(card, localOnly: ticked),
+            InboxCardTexts.agentActionTask(card, task: "Fix it", localOnly: ticked)
+        ] {
+            XCTAssertFalse(text.contains("raw words"), text)
+            XCTAssertTrue(text.contains(LocalOnlySettings.notice([.meetings])), text)
+        }
+        XCTAssertTrue(InboxCardTexts.attachmentMarkdown(card, localOnly: .off).hasSuffix("\n\nraw words"))
+        XCTAssertTrue(InboxCardTexts.agentActionTask(card, task: "Fix it", localOnly: .off).contains("raw words"))
+    }
+
+    /// The day and a track hold AI summaries only: they stay whole.
+    func testSummariesStay() {
+        let day = InboxCardSubject(selection: .day("2026-10-22"), title: "t", provenance: "p", body: "a summary")
+        XCTAssertEqual(day.body(under: .everything), "a summary")
+        let track = InboxCardSubject(selection: .track(1), title: "t", provenance: "p", body: "a summary")
+        XCTAssertEqual(track.body(under: .everything), "a summary")
+    }
+}

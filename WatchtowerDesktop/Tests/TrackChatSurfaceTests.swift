@@ -59,6 +59,35 @@ final class TrackChatSurfaceTests: XCTestCase {
         XCTAssertEqual(engine.messages.last?.message.text, "the latest")
     }
 
+    /// On This Mac Only: the track is AI text and stays; with Slack ticked the
+    /// prompt says why instead of sending the assistant to the messages.
+    func testLocalOnlySlackDropsTheHintToReadMessages() async throws {
+        let track = try makeTrack()
+        func prompt(_ localOnly: LocalOnlySettings) -> String {
+            TrackChatSurface.buildSystemPrompt(track: track, dbPool: dbManager.dbPool, memoryChatEnabled: false,
+                                               memoryVaultDir: nil, skillsDir: nil, localOnly: localOnly)
+        }
+        let kept = prompt(.init(ticked: [.slack]))
+        XCTAssertFalse(kept.contains("list_messages"), kept)
+        XCTAssertTrue(kept.contains("Text: \(track.text)\n"))
+        XCTAssertTrue(kept.contains(LocalOnlySettings.notice([.slack])))
+
+        let off = prompt(.off)
+        XCTAssertEqual(off, prompt(.init(ticked: [.email, .meetings])))
+        XCTAssertFalse(off.contains("kept on this Mac"))
+        XCTAssertTrue(off.contains("""
+        for Russian word forms.
+        - list_messages — search/list the user's Slack messages by person, channel, and/or keyword, \
+        newest first. Pass this track's channel ids (listed above) as `channel` to scan its traffic.
+        - get_person / list_people
+        """), off)
+        XCTAssertTrue(off.contains("""
+        not "link" or "click here"
+        - list_messages returns channel_id, ts, and thread_ts for every message, so you can always build correct links
+        -
+        """), off)
+    }
+
     /// The question card is taught on this surface too (spec 2026-10-02).
     func testSystemPromptTeachesTheQuestionCard() async throws {
         let track = try makeTrack()

@@ -37,8 +37,9 @@ struct InboxCommonRow<Trailing: View>: View {
     let link: URL?
     /// "Open source", or the kind's own ("Open in Slack").
     let openLabel: String
-    /// Discuss in Chat's first message (an automation card keeps its own text).
-    let discussMessage: String
+    /// Discuss in Chat's first message when it is not the subject's, built at
+    /// the press (an automation card keeps its own text).
+    let discussMessage: String?
     /// The screens a `watchtower-nav://` link may open.
     let navScreens: Set<String>
     let workbenches: [Workbench]
@@ -64,7 +65,7 @@ struct InboxCommonRow<Trailing: View>: View {
         self.subject = subject
         self.link = link
         self.openLabel = openLabel
-        self.discussMessage = discussMessage ?? InboxCardTexts.discussMessage(subject)
+        self.discussMessage = discussMessage
         self.navScreens = navScreens
         self.workbenches = workbenches
         self.isWriting = isWriting
@@ -84,7 +85,7 @@ struct InboxCommonRow<Trailing: View>: View {
                         .help(link.absoluteString)
                 }
                 Button("Discuss in Chat") {
-                    onCommand(.chat(subject, message: discussMessage))
+                    onCommand(.chat(subject, message: discussMessage ?? InboxCardTexts.discussMessage(subject)))
                 }
                 if showsHandToAgent {
                     Button("Hand to Agent…", action: handToAgent)

@@ -76,28 +76,33 @@ package enum InboxCardTexts {
     /// too) made one space, is the first line (the target's title); the card
     /// itself, automation output that may quote anyone, is fenced after
     /// `dataNotice` with a fence no backtick run inside can close.
-    package static func handToAgentTask(_ card: AutomationOutputCard) -> String {
-        handToAgentTask(InboxCardSubject(card))
+    ///
+    /// Every text here that goes to a chat or an agent leaves out what stays
+    /// on this Mac; `localOnly` is read at the press, never kept from a render.
+    package static func handToAgentTask(_ card: AutomationOutputCard, localOnly: LocalOnlySettings = .current()) -> String {
+        handToAgentTask(InboxCardSubject(card), localOnly: localOnly)
     }
 
     /// Hand to Agent…'s task for a card of any kind: the lead line
     /// (`taskLead`: fixed text except on an automation card), the
     /// provenance, the kind's data notice and the fenced title, body and
     /// source. The title appears only inside the fence on every other kind.
-    package static func handToAgentTask(_ subject: InboxCardSubject) -> String {
-        fencedTask(lead: subject.taskLead, subject: subject)
+    package static func handToAgentTask(_ subject: InboxCardSubject, localOnly: LocalOnlySettings = .current()) -> String {
+        fencedTask(lead: subject.taskLead, subject: subject, localOnly: localOnly)
     }
 
     /// Discuss in Chat's first message for a card of any kind.
-    package static func discussMessage(_ subject: InboxCardSubject) -> String {
-        "Let's discuss the Inbox card \"\(flattened(subject.title))\"."
+    package static func discussMessage(_ subject: InboxCardSubject, localOnly: LocalOnlySettings = .current()) -> String {
+        "Let's discuss the Inbox card \"\(flattened(subject.title(under: localOnly)))\"."
     }
 
     /// An Agent action's task: the recipe's task first (its first line is
     /// the target's title), then the same provenance line, `dataNotice` and
     /// fenced card as Hand to Agent…, so the agent reads the card as data.
-    package static func agentActionTask(_ card: AutomationOutputCard, task: String) -> String {
-        fencedTask(lead: task, subject: InboxCardSubject(card))
+    package static func agentActionTask(
+        _ card: AutomationOutputCard, task: String, localOnly: LocalOnlySettings = .current()
+    ) -> String {
+        fencedTask(lead: task, subject: InboxCardSubject(card), localOnly: localOnly)
     }
 
     /// The most of an Agent task its button's help shows, in characters.
@@ -118,8 +123,8 @@ package enum InboxCardTexts {
         return text.isEmpty ? lead : "\(lead). Task:\n\(text)"
     }
 
-    private static func fencedTask(lead: String, subject: InboxCardSubject) -> String {
-        var data = [subject.title, subject.body]
+    private static func fencedTask(lead: String, subject: InboxCardSubject, localOnly: LocalOnlySettings) -> String {
+        var data = [subject.title(under: localOnly), subject.body(under: localOnly)]
         if !subject.link.isEmpty { data.append("Source: \(subject.link)") }
         let inner = data.filter { !$0.isEmpty }.joined(separator: "\n\n")
         let fence = String(repeating: "`", count: max(3, longestBacktickRun(inner) + 1))
@@ -146,18 +151,20 @@ package enum InboxCardTexts {
     }
 
     /// A card of any kind as a chat attachment.
-    package static func attachmentMarkdown(_ subject: InboxCardSubject) -> String {
-        var parts = ["# \(subject.title)", subject.provenance]
+    package static func attachmentMarkdown(_ subject: InboxCardSubject, localOnly: LocalOnlySettings = .current()) -> String {
+        var parts = ["# \(subject.title(under: localOnly))", subject.provenance]
         if !subject.link.isEmpty { parts.append("Source: \(subject.link)") }
-        if !subject.body.isEmpty { parts.append(subject.body) }
+        let body = subject.body(under: localOnly)
+        if !body.isEmpty { parts.append(body) }
         return parts.joined(separator: "\n\n")
     }
 
     /// The card as a chat attachment.
-    package static func attachmentMarkdown(_ card: AutomationOutputCard) -> String {
+    package static func attachmentMarkdown(_ card: AutomationOutputCard, localOnly: LocalOnlySettings = .current()) -> String {
         var parts = ["# \(card.title)", "ϟ \(card.automationName) · run #\(card.runID)"]
         if !card.link.isEmpty { parts.append("Source: \(card.link)") }
-        if !card.body.isEmpty { parts.append(card.body) }
+        let body = InboxCardSubject(card).body(under: localOnly)
+        if !body.isEmpty { parts.append(body) }
         return parts.joined(separator: "\n\n")
     }
 
