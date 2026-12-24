@@ -823,10 +823,18 @@ const select = (ref, wanted) => {
 
 const activity = { last: performance.now(), count: 0 };
 let isWatching = false;
+// The time a page takes to load is no quiet: what its `load` listeners set going comes after.
+addEventListener('load', () => { activity.last = performance.now(); });
+
+// A turn of the page's timers: one set now comes after every timer already due, and one set
+// in that turn after what those timers set, as the move to an address a script gave.
+const timerTurn = () => new Promise(done => setTimeout(() => setTimeout(done, 0), 0));
 
 // Counts what changes from now on; answers how often and for how long nothing has.
 // `start` begins anew, before an action; `lateTime` is the time for a late address, in ms.
-const quiet = (start, lateTime) => {
+// Otherwise it answers after a turn of the page's timers: however late the page runs, what
+// was due by then has run, and WebKit has heard of a page it leads to before the answer.
+const quiet = async (start, lateTime) => {
   if (!isWatching) {
     isWatching = true;
     const note = () => {
@@ -836,6 +844,7 @@ const quiet = (start, lateTime) => {
     new MutationObserver(note).observe(document, { subtree: true, childList: true, attributes: true, characterData: true });
     for (const kind of ['input', 'change']) call(document, 'addEventListener', kind, note, true);
   }
+  if (!start) await timerTurn();
   if (start) {
     activity.last = performance.now();
     [late.isOver, late.time] = [null, lateTime];

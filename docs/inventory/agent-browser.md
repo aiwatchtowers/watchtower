@@ -12,7 +12,7 @@
 > break a guard test or remove a contract must be raised as a question before touching code.
 
 **Module:** `WatchtowerDesktop/Sources/Services/AgentBrowser/` (the browser: a WebKit view in the Desktop, its grants' end and its boundary) + `internal/agentbrowser/` (the verbs, the grant reader, the audit) + `internal/browserwire/` (the socket between them) + `internal/db/browser.go` + `internal/db/migrations/00230_agent_browser.sql` + `internal/db/migrations/00231_browser_sign_ins.sql` + `internal/db/migrations/00246_browser_grants_v2.sql` + `internal/db/migrations/00247_projects_agent_browser.sql` + `cmd/browser.go` + `cmd/browser_verbs.go` + `internal/tools/browser_request.go` + `internal/devpack/browser.go` + the grant refusals in `internal/orchestrator/` (`answer_ask`) and `internal/watchmanact/` (`handle`)
-**Last full audit:** 2026-12-13 (BROWSER-02, 03, 04 and 07 revised 2026-12-22)
+**Last full audit:** 2026-12-13 (BROWSER-02, 03, 04 and 07 revised 2026-12-22; BROWSER-02 guard added 2026-12-23)
 
 Feature note: [docs/features/agent-browser.md](../features/agent-browser.md). Spec: `docs/superpowers/specs/2026-12-18-webkit-agent-browser-design.md` (the engine, the grants' end, the verbs), on top of `docs/superpowers/specs/2026-12-12-agent-browser-design.md`; open pages and the script question: `docs/superpowers/specs/2026-12-21-agent-browser-open-page-boundary-design.md`.
 
@@ -99,6 +99,7 @@ The Desktop takes the domains from the grant's row in the database, never from t
 - `WatchtowerDesktop/Tests/AgentBrowser/BrowserCommandTests.swift::testClickFollowsALink`
 - `WatchtowerDesktop/Tests/AgentBrowser/BrowserCommandGuardTests.swift::testActThatEndsOnASigninPageTellsNothingOfIt`
 - `WatchtowerDesktop/Tests/AgentBrowser/BrowserCommandGuardTests.swift::testOpenThatEndsOnASigninPageTellsNothingOfIt`
+- `WatchtowerDesktop/Tests/AgentBrowser/BrowserCommandGuardTests.swift::testOpenWhosePageRedirectsWhileALookWaitsTellsNothingOfIt`
 - `WatchtowerDesktop/Tests/AgentBrowser/BrowserAddressTests.swift::testRulesAndAddressAgree`
 - `WatchtowerDesktop/Tests/AgentBrowser/BrowserAddressTests.swift::testNothingReachesThisMac`
 - `WatchtowerDesktop/Tests/AgentBrowser/BrowserBoundarySigninTests.swift::testOwnerRedirectToAClosedAddressBlocked`

@@ -53,6 +53,10 @@ final class BrowserBoundary: NSObject, BrowserBoundaryApplying {
         var leaving = 0
         /// One let through that is either, until what follows tells.
         var unclear: (url: URL, since: ContinuousClock.Instant)?
+        /// A page let through that takes the page away and has not started yet: WebKit
+        /// starts it a while later, and meanwhile tells nothing of it. Only its own start,
+        /// commit or failure ends it, or the page's end; nothing tells of one WebKit drops.
+        var starting: (url: URL, since: ContinuousClock.Instant)?
         var committed = 0
         /// What became of the page `load` asked for last, and which call that was.
         var asked = (id: 0, fate: Fate.coming)
@@ -78,8 +82,25 @@ final class BrowserBoundary: NSObject, BrowserBoundaryApplying {
 
     private(set) var loads = Loads()
 
+    /// The time of `mayLeave` and `isStarting` (a seam for tests).
+    var now: () -> ContinuousClock.Instant = { .now }
+
     /// Whether the page may be about to leave. Nothing follows one the page gave up.
-    var mayLeave: Bool { loads.unclear.map { $0.since.duration(to: .now) < .seconds(1) } ?? false }
+    var mayLeave: Bool { loads.unclear.map { $0.since.duration(to: now()) < .seconds(1) } ?? false }
+
+    /// Whether a page let through is about to start. One that WebKit drops unsaid is
+    /// given up after a while.
+    var isStarting: Bool { loads.starting.map { $0.since.duration(to: now()) < .seconds(1) } ?? false }
+
+    /// What WebKit says of `url`: the page let through has started, come or failed. Not
+    /// what it says of another, an earlier one say.
+    /// Known limits, which the 1 s bound of `isStarting` covers: a start is matched by the
+    /// view's address (WebKit gives no navigation for a page's own before it starts), and
+    /// a failure or commit of an earlier try at the same address ends the mark as well.
+    private func isDone(_ url: URL?) {
+        guard let url, loads.starting?.url == url else { return }
+        loads.starting = nil
+    }
 
     /// What `load` asked for last, while its fate is open.
     private var coming: Coming?
@@ -327,6 +348,7 @@ final class BrowserBoundary: NSObject, BrowserBoundaryApplying {
     }
 
     private func endPage(of view: WKWebView) {
+        loads.starting = nil
         guard canEndPage else { return view.stopLoading() }
         isEndingPage = true
         defer { isEndingPage = false }
@@ -361,6 +383,7 @@ final class BrowserBoundary: NSObject, BrowserBoundaryApplying {
         let isOver = coming.map { $0.hasRival } ?? (instance?.wheel.holder == .owner)
         ends(.lost)
         guard !isOver else { return }
+        loads.starting = nil
         instance?.webView.stopLoading()
     }
 
@@ -368,6 +391,7 @@ final class BrowserBoundary: NSObject, BrowserBoundaryApplying {
         guard let instance, instance.closed == nil, domains != nil else { return }
         let view = instance.webView
         guard mayLoad(url, inMainFrame: true) else {
+            loads.starting = nil
             view.stopLoading()
             return showBlocked(url, in: view)
         }
@@ -454,9 +478,12 @@ final class BrowserBoundary: NSObject, BrowserBoundaryApplying {
             coming?.hasRival = true
         }
         switch course {
-        case .load: loads.leaving += 1
+        case .load:
+            loads.leaving += 1
+            // A redirect is of a page that has started already.
+            if !isRedirect { loads.starting = (url, now()) }
         case .move: break
-        case .unclear: loads.unclear = (url, .now)
+        case .unclear: loads.unclear = (url, now())
         }
     }
 
@@ -596,6 +623,7 @@ extension BrowserBoundary: WKNavigationDelegate {
         }
         loads.leaving += 1
         loads.unclear = nil
+        isDone(webView.url)
         instance?.facts.didStart()
     }
 
@@ -610,6 +638,7 @@ extension BrowserBoundary: WKNavigationDelegate {
     func webView(_ webView: WKWebView, didCommit navigation: WKNavigation?) {
         guard webView === instance?.webView else { return }
         loads.committed += 1
+        isDone(Self.committedURL(of: webView) ?? webView.backForwardList.currentItem?.url)
         (frames, scriptRan) = ([], scripts.running > 0)
         // The page before it may still commit after the app's own was asked for.
         let notice = notice.flatMap { navigation != nil && navigation === $0.page ? $0 : nil }
@@ -663,6 +692,7 @@ extension BrowserBoundary: WKNavigationDelegate {
         guard view === instance?.webView else { return }
         let url = (error as NSError).userInfo[NSURLErrorFailingURLErrorKey] as? URL
         if url == nil || url == underWay { underWay = nil }
+        isDone(url)
         if let coming {
             // An earlier one gave way to it.
             guard coming.page === navigation else { return }
@@ -675,7 +705,10 @@ extension BrowserBoundary: WKNavigationDelegate {
     }
 
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
-        guard webView === instance?.webView, !isEndingPage else { return }
+        guard webView === instance?.webView else { return }
+        // What was on its way went with the process.
+        loads.starting = nil
+        guard !isEndingPage else { return }
         instance?.webContentProcessDidTerminate()
     }
 }

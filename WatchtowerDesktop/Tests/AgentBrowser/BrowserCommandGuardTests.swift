@@ -203,6 +203,52 @@ final class BrowserCommandGuardTests: XCTestCase {
         try await assertNoSecret(answer, browser)
     }
 
+    /// The race of the test before, made to happen each time: the page counts as quiet at
+    /// once, and its redirect is set, already due, while a look whether it is at rest waits
+    /// in the page (behind a timer of the page that waits for the network). The look must
+    /// not answer before the redirect is known.
+    func testOpenWhosePageRedirectsWhileALookWaitsTellsNothingOfIt() async throws {
+        let browser = try await fixture(window: false)
+        serveSecret(browser)
+        browser.proxy.serve("allowed.example.com/hold", .init(body: "", held: true))
+        browser.proxy.serve("allowed.example.com/away", .html("""
+            <script>onload = () => setTimeout(() => {
+              const wait = new XMLHttpRequest();
+              wait.open('GET', '/hold', false);
+              wait.send();
+              setTimeout(() => { location.href = '\(Self.secretPage)' }, 0);
+            }, 0)</script>
+            """))
+        // Only a look sent once the page waits for the network: it runs after the timer that
+        // waits, so the redirect is due by then. One the page ran before that timer may answer
+        // before the redirect is known, and rightly: the redirect was not due when it ran.
+        // Such a look, still out when the page waits, is ended by its time limit, which the
+        // test's clock passes at once; the next one counts.
+        let proxy = browser.proxy, time = BrowserTestTime(), looks = Looks()
+        browser.host.commands.use(time)
+        browser.host.commands.quiet = .zero
+        browser.host.commands.probing = { [proxy, looks] in if proxy.contacted("/hold") { looks.counted += 1 } }
+        let call = Task { [looks] in
+            defer { looks.isOver = true }
+            return try await browser.command("open", ["url": "http://allowed.example.com/away"])
+        }
+        await eventually("a look goes to the page that waits") {
+            if looks.counted == 0, !looks.isOver, !looks.isPassed, proxy.contacted("/hold") {
+                looks.isPassed = true
+                time.jump(by: .seconds(2))
+            }
+            return looks.counted > 0 || looks.isOver
+        }
+        guard looks.counted > 0 else {
+            proxy.release()
+            return XCTFail("open ended before a look went to the page that waits: \((try? await call.value)?.line ?? "")")
+        }
+        browser.instance.wheel.takeOver()
+        browser.proxy.release()
+        let answer = try await call.value
+        try await assertNoSecret(answer, browser)
+    }
+
     func testDialogOfAForeignFrameIsDropped() async throws {
         let browser = try await fixture(window: false)
         serveSecret(browser)
@@ -1064,4 +1110,13 @@ private enum InputRecorder {
         for (method, implementation) in before { method_setImplementation(method, implementation) }
         (before, seen) = ([], [])
     }
+}
+
+/// The looks whether the page is at rest that count, and whether the command is over.
+@MainActor
+private final class Looks {
+    var counted = 0
+    var isOver = false
+    /// The clock went past the time limit of a look that does not count.
+    var isPassed = false
 }

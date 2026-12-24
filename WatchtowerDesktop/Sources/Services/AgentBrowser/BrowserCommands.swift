@@ -40,6 +40,10 @@ final class BrowserCommands: BrowserCommandHandler {
     var clock: () -> ContinuousClock.Instant = { .now }
     /// How a command's run sleeps until a time of `clock`'s (a seam for tests, with `clock`).
     var sleep: BrowserRun.Sleep = BrowserRun.realSleep
+    /// How long a page is still before a command takes it as at rest (a seam for tests).
+    var quiet = BrowserSettle.quiet
+    /// As a look whether the page is at rest goes to it (a seam for tests).
+    var probing: () -> Void = {}
     /// What time it is for the second in which keys that had come may still end (a
     /// seam for tests, which let that second pass without waiting for it).
     var keyClock: () -> ContinuousClock.Instant = { .now }
@@ -187,7 +191,9 @@ final class BrowserCommands: BrowserCommandHandler {
         _ = instance.takeDialogs()
         guard let boundary = instance.boundary as? BrowserBoundary else { throw Failure(.failed, "the browser has no boundary") }
         let grant = try grant(of: instance)
-        let run = BrowserRun(instance, boundary, until: deadline, duringSignin: duringSignin, now: clock, sleep: sleep)
+        let run = BrowserRun(
+            instance, boundary, until: deadline, duringSignin: duringSignin, now: clock, sleep: sleep, quiet: quiet, probing: probing
+        )
         defer { run.endScript() }
         do {
             let answer = try await op(run, grant)
