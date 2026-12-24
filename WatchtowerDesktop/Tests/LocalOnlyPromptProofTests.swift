@@ -32,9 +32,6 @@ final class LocalOnlyPromptProofTests: XCTestCase {
     private struct Path {
         let name: String
         let markers: [Marker]
-        /// The number of the finding this path is, with the reason. Its ticked
-        /// runs are left out until the fix.
-        var leak: String?
         /// Everything the cloud model is given.
         let sent: (LocalOnlyPromptProofTests) async throws -> String
     }
@@ -93,9 +90,13 @@ final class LocalOnlyPromptProofTests: XCTestCase {
             return test.handedOn(subject) + message
         },
         Path(name: "a chat the local model answered", markers: [Marker("MARK-localreply")]) { try await $0.replay() },
-        Path(name: "task made of a briefing item", markers: [Marker("MARK-snippet", .slack)],
-             leak: "finding 3: TargetPrefillBuilder.fromInbox copies the message into the task's intent, which goes to the "
-                + "task's chat, the next step and an agent's brief") { try await $0.briefingTask() }
+        Path(name: "task made of a briefing item", markers: [Marker("MARK-snippet", .slack)]) {
+            try await $0.briefingTask(trigger: "mention", snippet: "MARK-snippet")
+        },
+        Path(name: "task made of a briefing item on a mail",
+             markers: [Marker("MARK-mail", .email), Marker("MARK-subject", .email)]) {
+            try await $0.briefingTask(trigger: "email_received", snippet: "MARK-subject — MARK-mail")
+        }
     ]
 
     private static let quotes = [
@@ -115,7 +116,7 @@ final class LocalOnlyPromptProofTests: XCTestCase {
     }
 
     func testATickedSourceLeavesNoMarker() async throws {
-        for path in Self.paths where path.leak == nil {
+        for path in Self.paths {
             for source in Source.allCases {
                 let sent = try await run(path, LocalOnlyConfigFile.on(source.rawValue))
                 XCTAssertFalse(sent.isEmpty, path.name)
@@ -129,22 +130,12 @@ final class LocalOnlyPromptProofTests: XCTestCase {
 
     /// The setting was on, then the file is cut: everything stays here.
     func testACutConfigFileLeavesNoMarker() async throws {
-        for path in Self.paths where path.leak == nil {
+        for path in Self.paths {
             let sent = try await run(path, LocalOnlyConfigFile.on("slack, email, meetings"), then: "ai:\n")
             for marker in path.markers {
                 XCTAssertFalse(sent.contains(marker.text), "\(path.name): \(marker.text)")
             }
         }
-    }
-
-    /// Fails once a finding is fixed: then take its mark off the table.
-    func testKnownLeaks() async throws {
-        let leaks = Self.paths.filter { $0.leak != nil }
-        for path in leaks {
-            let sent = try await run(path, LocalOnlyConfigFile.on("slack, email, meetings"))
-            XCTAssertTrue(path.markers.contains { sent.contains($0.text) }, "\(path.name) no longer leaks")
-        }
-        if !leaks.isEmpty { throw XCTSkip(leaks.map { "\($0.name): \($0.leak ?? "")" }.joined(separator: "\n")) }
     }
 
     // MARK: - Nothing is missing
@@ -287,11 +278,11 @@ final class LocalOnlyPromptProofTests: XCTestCase {
     }
 
     /// The chat of the task a briefing item's Make a Task made.
-    private func briefingTask() async throws -> String {
+    private func briefingTask(trigger: String, snippet: String) async throws -> String {
         let appState = AppState.isolated()
         appState.databaseManager = manager
         let briefing = try await pool.write { db in
-            try TestDatabase.insertInboxItem(db, snippet: "MARK-snippet")
+            try TestDatabase.insertInboxItem(db, triggerType: trigger, snippet: snippet)
             let id = db.lastInsertedRowID
             try TestDatabase.insertBriefing(
                 db, date: "2026-10-22", attention: #"[{"text":"Answer Ann","source_type":"inbox","source_id":"\#(id)"}]"#)

@@ -549,6 +549,36 @@ func TestLocalOnly_InboxTaskCopiesNothing(t *testing.T) {
 	assert.Zero(t, n)
 }
 
+// The owner's own `inbox task` makes the task, without the words of a source
+// kept on this Mac: the task's chat and an agent's brief read its text.
+func TestLocalOnly_OwnersInboxTaskLeavesTheMessageOut(t *testing.T) {
+	for _, tc := range []struct {
+		item, raw string
+		ticked    []string
+		kept      bool
+	}{
+		{item: "inbox slack", raw: rawSlack},
+		{item: "inbox slack", raw: rawSlack, ticked: []string{config.LocalOnlySlack}, kept: true},
+		{item: "inbox slack", raw: rawSlack, ticked: []string{config.LocalOnlyEmail}},
+		{item: "inbox email", raw: rawEmail, ticked: []string{config.LocalOnlyEmail}, kept: true},
+	} {
+		t.Run(fmt.Sprint(tc.item, " ", tc.ticked), func(t *testing.T) {
+			f := newRawFixture(t)
+			f.tick(t, true, tc.ticked...)
+			clearAgentMarkers(t)
+			code, _, errOut := f.run(t, "inbox", "task", f.ids[tc.item])
+			require.Equal(t, 0, code, errOut)
+			var text string
+			require.NoError(t, f.c.d.QueryRow(`SELECT text FROM targets`).Scan(&text))
+			if tc.kept {
+				assert.Equal(t, "Inbox message #"+f.ids[tc.item], text)
+			} else {
+				assert.Equal(t, tc.raw, text)
+			}
+		})
+	}
+}
+
 func TestLocalOnly_ActionsRejectHidesTheRow(t *testing.T) {
 	f := newRawFixture(t)
 	f.tick(t, true, config.LocalOnlySlack)

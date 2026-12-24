@@ -244,6 +244,13 @@ func inboxTriggerSource(trigger string) (local string, ok bool) {
 	return "", true
 }
 
+// InboxSnippetKept reports whether the snippet of an inbox item with this
+// trigger quotes one of the kept sources (none = nothing is kept).
+func InboxSnippetKept(trigger string, kept []string) bool {
+	source, raw := inboxTriggerSource(trigger)
+	return raw && len(kept) > 0 && (source == "" || slices.Contains(kept, source))
+}
+
 // trackRefKeys are the fields of a track's source ref that point at a message
 // or a digest without quoting it.
 var trackRefKeys = []string{"ts", "thread_ts", "channel_id", "author", "digest_id", "topic_id"}
