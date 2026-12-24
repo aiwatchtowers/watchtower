@@ -1,5 +1,6 @@
 import XCTest
 @testable import WatchtowerCore
+import WatchtowerTestSupport
 
 @MainActor
 final class OnboardingGoalsModelTests: XCTestCase {
@@ -670,5 +671,104 @@ final class OnboardingGoalsModelTests: XCTestCase {
         await model.prepareGoalsStep(configuredLanguage: nil)
         _ = await model.submit(hasSlackAccount: false)
         XCTAssertEqual(spy.calls, ["workspace init", "history 3", "language Russian"])
+    }
+
+    // MARK: - The provider is a known agent that cannot start yet
+
+    /// Registers `sample-agent`, launch-pending unless told otherwise; the
+    /// registry is put back after the test.
+    private func registerSample(launchPending: String = "not built yet") {
+        let saved = AgentRegistry.shared.snapshot
+        addTeardownBlock { AgentRegistry.shared.replace(saved) }
+        AgentRegistry.shared.replace(.bundled(adding: "sample-agent", displayName: "Sample", launchPending: launchPending))
+    }
+
+    /// A model over the real check with the launch-pending `sample-agent`
+    /// configured; `answers` maps a tested provider ("" = the configured
+    /// one) to its `ai test` result, an agent without one is not installed.
+    private func pendingAgentModel(
+        _ answers: @escaping @MainActor () -> [String: OnboardingAgentTestResult]
+    ) -> OnboardingGoalsModel {
+        registerSample()
+        spy.configured = "sample-agent"
+        return makeModel {
+            let now = await answers()
+            return await OnboardingAgentCheck.run(OnboardingAgentProbes(
+                configuredProvider: "sample-agent",
+                allowed: { _ in true },
+                locate: { now[$0.rawValue] == nil ? .notFound : .found("/opt/bin/\($0.rawValue)") },
+                resolve: { $0 },
+                help: { _, _ in nil },
+                test: { provider, _ in now[provider ?? ""] ?? OnboardingAgentTestResult(ok: false) },
+                home: "/Users/acme"
+            ))
+        }
+    }
+
+    private var savedAgents: [String] { spy.calls.filter { $0.hasPrefix("agent ") } }
+
+    func testPendingAgentProviderWorkingContinuesWithNoOtherAgent() async {
+        let model = pendingAgentModel { ["": .init(ok: true)] }
+        await model.prepareGoalsStep(configuredLanguage: nil)
+        XCTAssertTrue(model.canContinue)
+        XCTAssertFalse(model.agentChoice.showsTiles)
+        let route = await model.submit(hasSlackAccount: true)
+        XCTAssertNotNil(route)
+        XCTAssertEqual(savedAgents, [])
+    }
+
+    func testPendingAgentProviderIsKeptWhenAnotherAgentIsReady() async {
+        let model = pendingAgentModel { ["": .init(ok: true), "claude": .init(ok: true)] }
+        await model.prepareGoalsStep(configuredLanguage: nil)
+        let route = await model.submit(hasSlackAccount: true)
+        XCTAssertNotNil(route)
+        XCTAssertEqual(savedAgents, [], "the owner picked nothing")
+    }
+
+    /// A failed or interrupted check preselects nothing: only the owner's
+    /// pick replaces the provider.
+    func testPendingAgentProviderFailingIsReplacedOnlyByAPick() async {
+        for code in ["transport", "timeout", "cli", nil] {
+            spy.calls = []
+            let model = pendingAgentModel { ["": .init(ok: false, errorCode: code), "claude": .init(ok: true)] }
+            await model.prepareGoalsStep(configuredLanguage: nil)
+            XCTAssertTrue(model.agentChoice.showsTiles)
+            XCTAssertNil(model.agentChoice.selected)
+            XCTAssertFalse(model.canContinue)
+            let blocked = await model.submit(hasSlackAccount: true)
+            XCTAssertNil(blocked)
+            XCTAssertEqual(spy.calls, [])
+
+            model.pickAgent(.claude)
+            let route = await model.submit(hasSlackAccount: true)
+            XCTAssertNotNil(route)
+            XCTAssertEqual(savedAgents, ["agent claude"])
+        }
+    }
+
+    func testPendingAgentProviderRecoversOnTheNextCheck() async {
+        var works = false
+        let model = pendingAgentModel { ["": .init(ok: works), "claude": .init(ok: true)] }
+        await model.prepareGoalsStep(configuredLanguage: nil)
+        XCTAssertFalse(model.canContinue)
+        works = true
+        await model.windowBecameActive()
+        XCTAssertTrue(model.canContinue)
+        _ = await model.submit(hasSlackAccount: true)
+        XCTAssertEqual(savedAgents, [])
+    }
+
+    /// The provider changed in Settings after the check preselected an agent.
+    func testPendingAgentProviderSetAfterTheCheckIsKept() async {
+        spy.configured = nil
+        registerSample()
+        let model = await readyModel()
+        XCTAssertEqual(model.agentChoice.selected, .claude)
+        spy.configured = "sample-agent"
+        _ = await model.submit(hasSlackAccount: true)
+        XCTAssertEqual(savedAgents, [])
+        model.pickAgent(.claude)
+        _ = await model.submit(hasSlackAccount: true)
+        XCTAssertEqual(savedAgents, ["agent claude"])
     }
 }
