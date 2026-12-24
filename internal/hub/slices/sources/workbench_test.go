@@ -291,14 +291,14 @@ func TestWorkbenchDefaultAgentFollowsTheSetting(t *testing.T) {
 
 // A default agent no start can run yet (copilot until its launch is built,
 // harness.LaunchPending) is published as itself: a phone start of it is
-// refused with the reason, never run as Claude Code. One no kind has stays
-// Claude Code's value.
+// refused with the reason, never run as Claude Code. So is one no kind has,
+// published as written; only an empty setting is Claude Code's value.
 func TestWorkbenchDefaultAgentNotLaunchableIsItself(t *testing.T) {
 	d := db.OpenTestDB(t)
 	insertWorkbench(t, d, "Acme", home+"/Projects/acme")
 	for _, c := range []struct{ kind, want string }{
 		{"copilot", sessionagent.MustFor("copilot").WireAgent()},
-		{"gemini", "claude_code"},
+		{"gemini", "gemini"},
 		{"", "claude_code"},
 	} {
 		src := Workbench(d, WorkbenchOptions{Home: home, DefaultAgent: func() agentkind.Kind { return agentkind.Kind(c.kind) }})

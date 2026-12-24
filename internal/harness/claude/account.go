@@ -22,10 +22,9 @@ func (module) Account() providers.Account {
 // RichPATH). The stored key the calls also get is not passed: a
 // stored key is the key route before the CLI is asked.
 //
-// The binary and PATH lookups may run a login shell with no deadline of
-// their own (read once per process, shared with the daemon's claude
-// calls), so the ask waits for them only until ctx ends: a hung shell
-// costs one goroutine for the process, never a stuck refresh.
+// The binary and PATH lookups may run a login shell bounded only by its own
+// timeout, not by ctx (read once per process, shared with the daemon's
+// claude calls), so the ask waits for them only until ctx ends.
 func askSignIn(ctx context.Context, path string) (string, error) {
 	return signInLookups.ask(ctx, path)
 }

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"io/fs"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -291,6 +292,70 @@ func TestLiveProbesShareOneBudget(t *testing.T) {
 	require.Len(t, deadlines, 2)
 	assert.False(t, deadlines[0].IsZero(), "a probe with no deadline")
 	assert.Equal(t, deadlines[0], deadlines[1])
+}
+
+// orderProbe is setupProbe that records its calls in order.
+type orderProbe struct {
+	setupProbe
+	calls     *[]string
+	auth      *time.Time
+	lookedUp  *time.Time
+	slowStart time.Duration
+}
+
+func (p orderProbe) Setup() harness.Setup { return p }
+func (p orderProbe) Binary(e harness.Env) (string, string) {
+	*p.calls = append(*p.calls, "binary")
+	time.Sleep(p.slowStart)
+	*p.lookedUp = time.Now()
+	return p.setupProbe.Binary(e)
+}
+
+func (p orderProbe) AuthStatus(ctx context.Context, _ harness.Env) harness.AuthState {
+	*p.calls = append(*p.calls, "auth")
+	*p.auth, _ = ctx.Deadline()
+	return harness.AuthSignedIn
+}
+
+type secondOrderProbe struct{ orderProbe }
+
+func (secondOrderProbe) ID() harness.ID         { return "setup-probe-2" }
+func (p secondOrderProbe) Setup() harness.Setup { return p }
+
+// The sign-in budget starts once every binary is looked up: a slow lookup
+// takes none of it.
+func TestLiveLookupsSpendNoSignInBudget(t *testing.T) {
+	lookups, calls := 0, []string{}
+	var deadline, lookedUp time.Time
+	p := orderProbe{setupProbe{lookups: &lookups}, &calls, &deadline, &lookedUp, 20 * time.Millisecond}
+	t.Cleanup(harness.RegisterTemporary(p))
+	t.Cleanup(harness.RegisterTemporary(secondOrderProbe{p}))
+	Live(context.Background(), noBinaries(t))
+	assert.Equal(t, []string{"binary", "binary", "auth", "auth"}, calls)
+	assert.GreaterOrEqual(t, deadline.Sub(lookedUp), authBudget)
+}
+
+// lookupLimit covers every login shell the modules' lookups may run, each at
+// its full timeout. A child process counts them (each module reads its shell
+// once per process), with a login shell that only logs its start.
+func TestLookupLimitCoversEveryLoginShell(t *testing.T) {
+	const child = "WT_TEST_LOOKUP_CHILD"
+	if os.Getenv(child) != "" {
+		LivePaths(harness.Env{})
+		return
+	}
+	dir := t.TempDir()
+	log, shell := filepath.Join(dir, "log"), filepath.Join(dir, "shell")
+	require.NoError(t, os.WriteFile(shell, []byte("#!/bin/sh\necho run >> '"+log+"'\nexit 1\n"), 0o700))
+	cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestLookupLimitCoversEveryLoginShell$")
+	cmd.Env = append(os.Environ(), child+"=1", "SHELL="+shell, "PATH="+dir, "HOME="+dir)
+	out, err := cmd.CombinedOutput()
+	require.NoError(t, err, "%s", out)
+	runs, err := os.ReadFile(log)
+	require.NoError(t, err, "no lookup ran the login shell")
+	n := strings.Count(string(runs), "run")
+	// Fewer than the limit counts where a CLI is installed in a system folder.
+	assert.LessOrEqual(t, n, int(lookupLimit/(harness.LoginShellTimeout+harness.LoginShellReap)))
 }
 
 // A probe that hangs past the budget reads unknown, its processes are

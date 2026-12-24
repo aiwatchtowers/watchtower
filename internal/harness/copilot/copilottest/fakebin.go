@@ -16,6 +16,7 @@ import (
 	"sync/atomic"
 	"syscall"
 	"testing"
+	"time"
 )
 
 // Fake is how the fake binary behaves.
@@ -48,6 +49,10 @@ type Bin struct {
 	// seen is the last pid read, for the cleanup.
 	seen atomic.Int64
 }
+
+// exitedTimeout bounds Exited: a killed group is gone in milliseconds, so
+// only a process left alive reaches it. Tests shorten it.
+var exitedTimeout = 10 * time.Second
 
 // released is the line Release writes; Started answers it with an error.
 const released = "released"
@@ -155,22 +160,39 @@ func (b *Bin) Release() {
 // Exited blocks until every process of a ready fake has exited (the
 // pipe's EOF once the test's end is closed, as the fake and its child
 // hold its write end), so a test proves the group dead with no wall-clock
-// wait. Call it after Started; it closes the test's end of the pipe.
+// wait on the passing path. Processes still alive after exitedTimeout are
+// an error, so a broken kill fails the test and Write's cleanup still runs.
+// Call it after Started; it closes the test's end of the pipe.
 func (b *Bin) Exited() error {
 	// Non-blocking open: a reader end needs no writer to open.
 	r, err := os.OpenFile(b.PIDFile, os.O_RDONLY|syscall.O_NONBLOCK, 0)
 	if err != nil {
 		return err
 	}
-	defer r.Close()
 	if err := syscall.SetNonblock(int(r.Fd()), false); err != nil {
+		_ = r.Close()
 		return err
 	}
 	if err := b.keeper.Close(); err != nil {
+		_ = r.Close()
 		return err
 	}
-	_, err = io.Copy(io.Discard, r)
-	return err
+	// A blocking pipe takes no read deadline. A read still waiting past the
+	// timeout ends when Write's cleanup kills the group.
+	eof := make(chan error, 1)
+	go func() {
+		defer r.Close()
+		_, err := io.Copy(io.Discard, r)
+		eof <- err
+	}()
+	timer := time.NewTimer(exitedTimeout)
+	defer timer.Stop()
+	select {
+	case err := <-eof:
+		return err
+	case <-timer.C:
+		return fmt.Errorf("copilottest: a process of the fake is still running after %s", exitedTimeout)
+	}
 }
 
 func (b *Bin) parsePID(raw []byte) (int, error) {

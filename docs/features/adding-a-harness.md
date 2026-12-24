@@ -170,9 +170,13 @@ native}, login {argv}, auth {state, detail}}`: `install` comes from `Setup.Insta
 (null for a way the module does not offer), `login.argv` is `Setup.LoginArgv` as the
 module declares it, command name first, with no binary lookup; `version` and
 `auth.detail` are null (nothing probes them yet). `found`, `path` and `auth` are the
-live document's only: one `Setup.Binary` and one `AuthStatus` per module, all under one
-shared 10 s budget (`authBudget`): a probe past it reads `unknown` and the other rows stay,
-inside the Desktop's 20 s `AgentRegistryLoader.timeout`. `launch_pending` is the reason of
+live document's only: every module's `Setup.Binary` first, then one `AuthStatus` each under
+one shared 10 s budget (`authBudget`), which the lookups spend nothing of: a probe past it
+reads `unknown` and the other rows stay. A lookup that runs a login shell runs it through
+`harness.LoginShellOutput` or a bound like it (killed with its process group after
+`harness.LoginShellTimeout`, 5 s, then read as a failed lookup). All lookups together take
+at most `lookupLimit` (24 s: four login shells); a module that adds a login shell raises it,
+and the Desktop's `AgentRegistryLoader.timeout` (40 s) stays above both sums. `launch_pending` is the reason of
 `harness.LaunchPending`, `""` for an agent that can start: the Desktop's choice lists offer
 only `AgentKind.launchable`, and a configured default that is pending is refused with the
 reason, never run as another agent. The same

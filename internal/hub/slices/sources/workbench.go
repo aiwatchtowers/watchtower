@@ -257,11 +257,15 @@ func displayPath(path, home string) string {
 }
 
 // wireAgent is TerminalSessionSlice.wireAgent: the Kit's agent raw value
-// (sessionagent.Adapter.WireAgent); a value that is no agent kind reads as
-// Claude Code's, the Kit's default.
+// (sessionagent.Adapter.WireAgent). An id no agent kind has is sent as
+// written, never as another agent's (HARNESS-02): the Kit decodes the agent
+// as an open value and the phone shows it raw. Only "" is Claude Code's.
 func wireAgent(k agentkind.Kind) string {
 	if a, ok := sessionagent.For(k); ok {
 		return a.WireAgent()
+	}
+	if k != "" {
+		return string(k)
 	}
 	return "claude_code"
 }

@@ -158,10 +158,15 @@ func withPrimary(d Doc) Doc {
 }
 
 // authBudget is how long all sign-in probes of one Live may take together,
-// binary lookups included. A signed-in Copilot probe takes about 7 s
-// (testdata/capture-1.0.125); the Desktop's AgentRegistryLoader.timeout
-// must stay well above it. Tests shorten it.
+// counted once every binary is looked up. A signed-in Copilot probe takes
+// about 7 s (testdata/capture-1.0.125). Tests shorten it.
 var authBudget = 10 * time.Second
+
+// lookupLimit is the longest the binary lookups of one Live take: four login
+// shells (Claude Code one, Codex two, Copilot one), each killed after
+// harness.LoginShellTimeout plus LoginShellReap. The Desktop's
+// AgentRegistryLoader.timeout must stay above lookupLimit plus authBudget.
+const lookupLimit = 24 * time.Second
 
 // Live is the registry as this machine sees it: the configured defaults and
 // each module's binary and sign-in state, read through e.
@@ -173,10 +178,6 @@ func Live(ctx context.Context, e harness.Env) Doc { return live(ctx, e, true) }
 func LivePaths(e harness.Env) Doc { return live(context.Background(), e, false) }
 
 func live(ctx context.Context, e harness.Env, auth bool) Doc {
-	// A probe past the budget ends as unknown (Setup.AuthStatus reads ctx),
-	// so one hung CLI never costs the caller the other rows.
-	ctx, cancel := context.WithTimeout(ctx, authBudget)
-	defer cancel()
 	d := Static()
 	if h, err := harness.Resolve("", e.Config); err == nil {
 		d.DefaultAgent = string(h.ID())
@@ -193,10 +194,24 @@ func live(ctx context.Context, e harness.Env, auth bool) Doc {
 		if found {
 			s.Path = path
 		}
-		if auth {
-			s.Auth = &Auth{State: string(h.Setup().AuthStatus(ctx, e))}
-		}
 	})
+	if !auth {
+		return d
+	}
+	// The binaries are known (each module keeps its login shell's answer), so
+	// a slow lookup takes nothing from the probes. A probe past the budget
+	// ends as unknown (Setup.AuthStatus reads ctx): one hung CLI never costs
+	// the caller the other rows.
+	ctx, cancel := context.WithTimeout(ctx, authBudget)
+	defer cancel()
+	for i := range d.Harnesses {
+		r := &d.Harnesses[i]
+		h, err := harness.Lookup(harness.ID(r.ID))
+		if err != nil || h.Setup() == nil {
+			continue
+		}
+		r.Setup.Auth = &Auth{State: string(h.Setup().AuthStatus(ctx, e))}
+	}
 	return d
 }
 

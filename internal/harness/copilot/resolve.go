@@ -13,6 +13,8 @@ import (
 	"sync"
 	"syscall"
 	"time"
+
+	"watchtower/internal/harness"
 )
 
 // The binary lookup mirrors the codex module's (codex/resolve.go): a GUI or
@@ -28,7 +30,7 @@ var (
 	// ones (Homebrew on Apple silicon and Intel). Tests replace it.
 	systemBinDirs = []string{"/opt/homebrew/bin", "/usr/local/bin"}
 	// loginShellTimeout bounds the login shell a slow profile would hang.
-	loginShellTimeout = 5 * time.Second
+	loginShellTimeout = harness.LoginShellTimeout
 )
 
 // findBinary is the copilot binary on richPATH; "" when none is found.

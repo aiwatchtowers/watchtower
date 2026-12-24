@@ -2,12 +2,14 @@ package automations_test
 
 import (
 	"context"
+	"strconv"
 	"strings"
 	"testing"
 	"testing/synctest"
 
 	"watchtower/internal/agentkind"
 	"watchtower/internal/automations"
+	"watchtower/internal/automations/automationstest"
 	"watchtower/internal/db"
 	_ "watchtower/internal/harness/copilot" // a registered kind whose launch is not built yet
 )
@@ -40,6 +42,47 @@ func TestSession_NotLaunchableDefaultRefused(t *testing.T) {
 	if st.Status != automations.StepError || st.Name != "copilot" || !strings.Contains(st.Error, "NotAvailable") ||
 		!strings.Contains(st.Error, reason) {
 		t.Fatalf("step = %s %s %q; want copilot refused as NotAvailable with %q", st.Name, st.Status, st.Error, reason)
+	}
+}
+
+// An unknown default agent (a typo, a wrong case, a removed module) is
+// refused by its id, never run as Claude Code. Only an empty one is Claude's
+// (TestWorkbenchResolver_ResolvesFolderProtectionAndAgent).
+func TestHARNESS02_SessionUnknownDefaultRefused(t *testing.T) {
+	for _, def := range []string{"sample-agent", "Codex"} {
+		t.Run(def, func(t *testing.T) {
+			rep := sessDryRunDefault(t, def, []string{"session:start"}, `session({prompt: "x"})`, sessWorkbenchScope)
+			st := onlySessionStep(t, rep.Steps)
+			if st.Status != automations.StepError || st.Name != def || !strings.Contains(st.Error, "NotAvailable") ||
+				!strings.Contains(st.Error, strconv.Quote(def)) {
+				t.Fatalf("step = %s %s %q; want %s refused as NotAvailable by its id", st.Name, st.Status, st.Error, def)
+			}
+		})
+	}
+}
+
+// shell() needs only the workbench's folder: it runs with a default agent
+// session() refuses, an unknown or a not launchable one.
+func TestShell_RunsWithARefusedDefaultAgent(t *testing.T) {
+	for _, def := range []string{"sample-agent", "copilot"} {
+		t.Run(def, func(t *testing.T) {
+			d := db.OpenTestDB(t)
+			wb, _ := newWorkbench(t, d)
+			r := automations.NewWorkbenchResolver(d, func() string { return def }, func(string) bool { return false })
+			info, err := r.Workbench(context.Background(), wb)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if info.DefaultAgent != def {
+				t.Fatalf("default agent = %q; want %q kept", info.DefaultAgent, def)
+			}
+			info.ID, info.Folder = shellWorkbenchID, shellFolder(t)
+			out := runShell(t, `return shell("pwd").stdout`, shellCase{perms: []string{`shell:"pwd"`}, shell: realShell(),
+				wb: &automationstest.FakeWorkbench{Info: info}}).out
+			if out != info.Folder+"\n" {
+				t.Fatalf("shell(pwd) = %q; want it run in %s", out, info.Folder)
+			}
+		})
 	}
 }
 

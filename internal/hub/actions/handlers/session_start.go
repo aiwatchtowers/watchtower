@@ -11,6 +11,7 @@ import (
 	"github.com/rivo/uniseg"
 
 	"watchtower/internal/agentkind"
+	"watchtower/internal/harness"
 	"watchtower/internal/hub/actions"
 	"watchtower/internal/hub/wire"
 	"watchtower/internal/sessionagent"
@@ -234,6 +235,9 @@ func startFailed(err error) actions.Outcome {
 	switch {
 	case errors.As(err, &pending):
 		return failed(reasonNotSupported, pending.Error())
+	case errors.Is(err, harness.ErrUnknown):
+		// The tower's default agent is an id this version has no agent for.
+		return failed(reasonNotSupported, err.Error())
 	case errors.As(err, &missing):
 		// A value that is no agent kind of this version is refused as such,
 		// never read as another agent's.

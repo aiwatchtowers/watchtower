@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"watchtower/internal/harness"
 	"watchtower/internal/providers"
 )
 
@@ -25,6 +26,10 @@ var (
 
 	cachedPATH   string
 	cachedPATHMu sync.Once
+
+	// loginShellTimeout bounds each login shell a lookup runs; past it the
+	// lookup falls back as on a failed one. Tests shorten it.
+	loginShellTimeout = harness.LoginShellTimeout
 )
 
 // FindBinary looks up the Claude CLI binary.
@@ -199,11 +204,11 @@ func loginShellWhich(name string) string {
 	}
 	sh := loginShell()
 	// L1 fix: removed -i (interactive) flag — login shell (-l) is sufficient for PATH
-	out, err := exec.Command(sh, "-l", "-c", "which "+name).Output()
+	out, err := harness.LoginShellOutput(sh, "which "+name, loginShellTimeout)
 	if err != nil {
 		return ""
 	}
-	p := strings.TrimSpace(string(out))
+	p := strings.TrimSpace(out)
 	if p == "" {
 		return ""
 	}
@@ -216,11 +221,11 @@ func loginShellWhich(name string) string {
 // loginShellPATH gets the full PATH from a login interactive shell.
 func loginShellPATH() string {
 	sh := loginShell()
-	out, err := exec.Command(sh, "-l", "-c", "echo $PATH").Output()
+	out, err := harness.LoginShellOutput(sh, "echo $PATH", loginShellTimeout)
 	if err != nil {
 		return ""
 	}
-	p := strings.TrimSpace(string(out))
+	p := strings.TrimSpace(out)
 	if p == "" || p == os.Getenv("PATH") {
 		return ""
 	}

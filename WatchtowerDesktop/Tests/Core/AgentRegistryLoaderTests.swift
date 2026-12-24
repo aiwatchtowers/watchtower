@@ -99,17 +99,19 @@ final class AgentRegistryLoaderTests: XCTestCase {
         XCTAssertTrue(logged.isEmpty)
     }
 
-    /// A hung sign-in probe must end inside the CLI (its row says unknown),
-    /// not cost every row: Go's shared probe budget, plus what the CLI needs
-    /// to start and to reap the probe, fits in this timeout.
+    /// Hung login shells and a hung sign-in probe must end inside the CLI
+    /// (the row says unknown), not cost every row: Go's lookup limit and its
+    /// shared probe budget, plus what the CLI needs to start and to reap the
+    /// probe, fit in this timeout.
     func testTheTimeoutLeavesRoomForGosProbeBudget() throws {
         var root = URL(fileURLWithPath: #filePath)
         for _ in 0..<4 { root.deleteLastPathComponent() }
         let source = root.appendingPathComponent("internal/harness/agentsjson/agentsjson.go")
         let text = try String(contentsOf: source, encoding: .utf8)
-        let match = try XCTUnwrap(text.firstMatch(of: #/var authBudget = (\d+) \* time\.Second/#), "authBudget moved")
-        let budget = try XCTUnwrap(TimeInterval(match.1))
-        XCTAssertGreaterThanOrEqual(AgentRegistryLoader.timeout, budget + 5)
+        let lookups = try XCTUnwrap(text.firstMatch(of: #/const lookupLimit = (\d+) \* time\.Second/#), "lookupLimit moved")
+        let probes = try XCTUnwrap(text.firstMatch(of: #/var authBudget = (\d+) \* time\.Second/#), "authBudget moved")
+        let worst = try XCTUnwrap(TimeInterval(lookups.1)) + XCTUnwrap(TimeInterval(probes.1))
+        XCTAssertGreaterThanOrEqual(AgentRegistryLoader.timeout, worst + 5)
     }
 
     /// `launch_pending` from the answer; a row without it (an agent this
