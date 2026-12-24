@@ -77,6 +77,13 @@ type fakeSessions struct {
 	closes      [][2]int64
 	notifyErr   error
 	notifyPanic bool
+	// removeErr is RemoveFolder's answer, removePanic makes it panic;
+	// removed are its calls, removedLive whether the row still stood then
+	// (it must not: after the delete).
+	removeErr   error
+	removePanic bool
+	removed     []int64
+	removedLive []bool
 	// runPanic makes Run panic (close_session's re-checks past its mark).
 	runPanic bool
 	notified [][2]int64
@@ -209,6 +216,16 @@ func (f *fakeSessions) deps() ToolDeps {
 				panic("notice bug")
 			}
 			return f.notifyErr
+		},
+		RemoveFolder: func(ctx context.Context, id int64) error {
+			f.hit("remove_folder")
+			_, err := f.d.TerminalDeleteRequestedAt(ctx, id)
+			f.removed = append(f.removed, id)
+			f.removedLive = append(f.removedLive, !errors.Is(err, db.ErrTerminalSessionNotFound))
+			if f.removePanic {
+				panic("folder bug")
+			}
+			return f.removeErr
 		},
 		WakeLearner: func() { f.learnerWakes++ },
 		ChatsGone: func(ids []int64) {

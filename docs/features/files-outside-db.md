@@ -50,7 +50,7 @@
 ## Session folders (2026-12-21, #3393)
 
 - **`<workspace>/sessions/<row>/<agent>/`**: the files a session of an agent with a `harness.SessionPreparer` needs before it starts (today the OpenCode config folder). Written by both launch paths under `<workspace>/sessions/<row>/prepare.lock`. The config in it is a copy of the owner's own with our entries added, so it can hold provider keys: 0600 from its creation, folders 0700, and no error, log or terminal line carries its content.
-- **Removed** once the session row is gone: a Go delete (the phone's or the hub's close, `workbench delete`) removes it right after the delete commits (`sessionstart.RemoveSessionDirs`); the Desktop deletes rows in Swift, so the daemon sweeps the folders of deleted rows at its start and every 10 minutes (`sessionstart.SweepSessionDirs`). A folder a launch holds or a session still runs in stays for the next pass; an unreadable database or session host removes nothing.
+- **Removed** once the session row is gone: a Go delete (the phone's or the hub's close, the Watchman chat's `close_session`, `workbench delete`) removes it right after the delete commits (`sessionstart.RemoveSessionDirs`); the Desktop deletes rows in Swift, so the daemon sweeps the folders of deleted rows at its start and every 10 minutes (`sessionstart.SweepSessionDirs`). A folder a launch holds or a session still runs in stays for the next pass; an unreadable database or session host removes nothing.
 
 ## Session reopen locks (2026-12-13, agent bus #2965)
 

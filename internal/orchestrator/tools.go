@@ -72,6 +72,11 @@ type ToolDeps struct {
 	// session_closed, step 5): best effort, bounded at 1 s; its error is
 	// logged, never the action's.
 	NotifyClosed func(ctx context.Context, workbenchID, sessionID int64) error
+	// RemoveFolder removes a closed session's own folder once its row is
+	// gone (sessionstart.RemoveSessionDirs), nil when this process has no
+	// session host: best effort, its error is logged. The daemon's sweep
+	// takes a folder this left.
+	RemoveFolder func(ctx context.Context, sessionID int64) error
 	// WakeLearner, WakeMessages and WakeAutomations nudge the daemon's
 	// learner, its session-message deliverer and its automation runner; nil
 	// = the next tick.

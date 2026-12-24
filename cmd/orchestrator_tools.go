@@ -79,6 +79,9 @@ func orchestratorToolDeps(cfg *config.Config, database *db.DB) orchestrator.Tool
 		NotifyClosed: func(ctx context.Context, workbenchID, sessionID int64) error {
 			return notifySessionClosed(ctx, hubWriteDir, hub.DialContext, workbenchID, sessionID)
 		},
+		RemoveFolder: func(ctx context.Context, sessionID int64) error {
+			return portOf().RemoveSessionFolder(ctx, sessionID)
+		},
 		WakeMessages:    func() { wakeSessionMessages(cfg) },
 		WakeAutomations: func() { _, _ = wakeAutomations(cfg) },
 		Now:             time.Now,

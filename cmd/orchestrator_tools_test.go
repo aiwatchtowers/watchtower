@@ -2,6 +2,8 @@ package cmd
 
 import (
 	"context"
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -10,6 +12,7 @@ import (
 	"watchtower/internal/config"
 	"watchtower/internal/harness/opencode/opencodetest"
 	"watchtower/internal/orchestrator"
+	"watchtower/internal/sessionhost"
 	"watchtower/internal/watchmanact"
 	"watchtower/internal/workbenchfolders"
 )
@@ -53,4 +56,18 @@ func TestOrchestratorStart_IsWatchmansStart(t *testing.T) {
 	var refusal *workbenchfolders.Refusal
 	require.ErrorAs(t, err, &refusal)
 	assert.Equal(t, workbenchfolders.CodeAgentUnguarded, refusal.Code)
+}
+
+// close_session removes the closed session's own folder through this
+// process's session port: with no host there is no run to keep it for.
+func TestOrchestratorRemoveFolder_TakesTheDeletedSessionsFolder(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv(sessionhost.SocketEnv, filepath.Join(t.TempDir(), "none.sock"))
+	fx := newOrchestratorFx(t)
+	cfg := &config.Config{ActiveWorkspace: "test-ws"}
+	folder := filepath.Join(filepath.Dir(cfg.DBPath()), "sessions", "9001")
+	require.NoError(t, os.MkdirAll(filepath.Join(folder, "opencode"), 0o700))
+	deps := orchestratorToolDeps(cfg, fx.d)
+	require.NoError(t, deps.RemoveFolder(context.Background(), 9001))
+	assert.NoDirExists(t, folder)
 }

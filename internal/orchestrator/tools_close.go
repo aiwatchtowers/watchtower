@@ -31,6 +31,10 @@ const closeClearTimeout = 10 * time.Second
 // notifyClosedTimeout bounds the hub notice (spec §3.6 step 5).
 const notifyClosedTimeout = time.Second
 
+// removeFolderTimeout bounds the removal of the closed session's own
+// folder, which asks the session host for its runs first.
+const removeFolderTimeout = 10 * time.Second
+
 // closeSessionTool is the Watchman goal chat's close (spec
 // 2026-12-13-watchman-chat-session-control §3.6): the phone close's steps
 // (internal/hub/actions/handlers/session_close.go) on a session of the
@@ -245,12 +249,16 @@ func settleMarked(ctx context.Context, d *db.DB, deps ToolDeps, wb, id int64, st
 	return sessionResult{}, out.Summary, true, nil
 }
 
-// closed is a close whose row is gone: the Desktop hears of it (5), best
-// effort.
+// closed is a close whose row is gone: the Desktop hears of it (5) and the
+// session's own folder goes, both best effort.
 func closed(ctx context.Context, deps ToolDeps, wb, id int64, summary string) sessionResult {
 	if err := notifyClosed(ctx, deps, wb, id); err != nil {
 		// Not the action's failure: the Desktop's reload drops the row.
 		log.Printf("orchestrator: close_session: telling the Desktop #%d closed failed (%T)", id, err)
+	}
+	if err := removeFolder(ctx, deps, id); err != nil {
+		// Not the action's failure either: the daemon's sweep takes the folder.
+		log.Printf("orchestrator: close_session: removing #%d's folder failed (%T)", id, err)
 	}
 	line := fmt.Sprintf("Closed #%d", id)
 	if summary = strings.TrimSpace(summary); summary != "" {
@@ -275,6 +283,23 @@ func notifyClosed(ctx context.Context, deps ToolDeps, wb, id int64) (err error) 
 	nctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), notifyClosedTimeout)
 	defer cancel()
 	return deps.NotifyClosed(nctx, wb, id)
+}
+
+// removeFolder is deps.RemoveFolder on a context of its own, bounded by
+// removeFolderTimeout; a panic in it is an error, as in notifyClosed.
+func removeFolder(ctx context.Context, deps ToolDeps, id int64) (err error) {
+	if deps.RemoveFolder == nil {
+		return nil
+	}
+	defer func() {
+		if p := recover(); p != nil {
+			log.Printf("orchestrator: close_session's folder removal panicked (%T)\n%s", p, debug.Stack())
+			err = errors.New("the folder removal panicked")
+		}
+	}()
+	rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), removeFolderTimeout)
+	defer cancel()
+	return deps.RemoveFolder(rctx, id)
 }
 
 // kept is a close that leaves the row: its mark taken back, the row shown
