@@ -66,14 +66,15 @@ extension TestDatabase {
         kind: String = "llm",
         name: String = "",
         argsJSON: String = "",
+        resultSummary: String = "",
         status: String = "ok",
         permission: String = "",
         sessionID: Int64? = nil
     ) throws -> Int64 {
         try db.execute(sql: """
-            INSERT INTO automation_run_steps (run_id, seq, kind, name, args_json, status, permission, session_id)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-            """, arguments: [runID, seq, kind, name, argsJSON, status, permission, sessionID])
+            INSERT INTO automation_run_steps (run_id, seq, kind, name, args_json, result_summary, status, permission, session_id)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """, arguments: [runID, seq, kind, name, argsJSON, resultSummary, status, permission, sessionID])
         return db.lastInsertedRowID
     }
 

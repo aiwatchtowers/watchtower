@@ -9,7 +9,7 @@ import Yams
 /// loader refuses.
 package struct LocalOnlySettings: Equatable, Sendable {
     /// In display order, with the names Settings gives them.
-    package enum Source: String, CaseIterable, Sendable {
+    package enum Source: String, CaseIterable, Decodable, Sendable {
         case slack, email, meetings
 
         package var name: String { rawValue.capitalized }
@@ -54,6 +54,35 @@ package struct LocalOnlySettings: Equatable, Sendable {
         }
         return names.dropLast().joined(separator: ", ")
             + " and \(last) are kept on this Mac, so their raw content isn't available here. Summaries are."
+    }
+
+    /// A source an automation run may hold raw text of, and the step it came by
+    /// (Go: `rawRead`).
+    package struct ScriptRead: Decodable, Equatable, Sendable {
+        package let source: Source
+        package let by: String
+
+        package init(source: Source, by: String) {
+            self.source = source
+            self.by = by
+        }
+    }
+
+    /// Why a run that made `reads` may not use a cloud model now; nil when it
+    /// may (Go: `tools.KeptAfterRead`, the same words).
+    package func refusal(after reads: [ScriptRead]) -> String? {
+        let kept = reads.filter { covers($0.source) }
+        let sources = Source.allCases.filter { source in kept.contains { $0.source == source } }.map(\.name)
+        guard !sources.isEmpty else { return nil }
+        var steps: [String] = []
+        for read in kept where !steps.contains(read.by) { steps.append(read.by) }
+        func list(_ words: [String]) -> String {
+            words.count < 2 ? words.joined() : words.dropLast().joined(separator: ", ") + " and " + words[words.count - 1]
+        }
+        let (verb, pronoun) = sources.count > 1 ? ("are", "them") : ("is", "it")
+        return "\(list(sources)) \(verb) kept on this Mac, and this run may have read \(pronoun) with \(list(steps)), "
+            + "so it can no longer use a cloud model. Use llm(), which runs on this Mac, or untick \(list(sources)) "
+            + "in Settings → AI → On This Mac Only."
     }
 
     /// The file `current()` reads inside a test's `$testConfigPath.withValue`.

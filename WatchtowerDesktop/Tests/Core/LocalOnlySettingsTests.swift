@@ -172,4 +172,22 @@ final class LocalOnlySettingsTests: XCTestCase {
         XCTAssertEqual(LocalOnlySettings.notice([.slack, .email, .meetings]),
                        "Slack, Email and Meetings are kept on this Mac, so their raw content isn't available here. Summaries are.")
     }
+
+    /// Go's `tools.KeptAfterRead`, word for word (`TestKeptAfterRead`).
+    func testRefusalAfterReads() {
+        let reads: [LocalOnlySettings.ScriptRead] = [
+            .init(source: .meetings, by: "search_knowledge"), .init(source: .slack, by: "agent()"),
+            .init(source: .email, by: "list_emails")
+        ]
+        XCTAssertEqual(LocalOnlySettings(ticked: [.email]).refusal(after: reads),
+                       "Email is kept on this Mac, and this run may have read it with list_emails, so it can no longer use a "
+                           + "cloud model. Use llm(), which runs on this Mac, or untick Email in Settings → AI → On This Mac Only.")
+        XCTAssertEqual(LocalOnlySettings(ticked: [.slack, .meetings]).refusal(after: reads),
+                       "Slack and Meetings are kept on this Mac, and this run may have read them with search_knowledge and "
+                           + "agent(), so it can no longer use a cloud model. Use llm(), which runs on this Mac, or untick "
+                           + "Slack and Meetings in Settings → AI → On This Mac Only.")
+        XCTAssertNil(LocalOnlySettings(ticked: [.slack]).refusal(after: [.init(source: .email, by: "list_emails")]))
+        XCTAssertNil(LocalOnlySettings.off.refusal(after: reads))
+        XCTAssertNil(LocalOnlySettings.everything.refusal(after: []))
+    }
 }
