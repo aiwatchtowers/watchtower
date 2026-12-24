@@ -38,6 +38,7 @@ import (
 	"watchtower/internal/kb"
 	"watchtower/internal/linear"
 	"watchtower/internal/media"
+	"watchtower/internal/meeting"
 	"watchtower/internal/memory"
 	"watchtower/internal/oauthclient"
 
@@ -189,6 +190,7 @@ type Daemon struct {
 	pdrIncomplete    map[int64]int       // incomplete PDR runs in a row per account, in memory
 	externalSync     ExternalSyncRunner
 	mediaPipe        *media.Pipeline
+	meetingPipe      *meeting.Pipeline
 	// sweepLinkMedia is the media phase's link-row sweep; nil =
 	// mediaPipe.Sweep. A seam so tests can make it fail.
 	sweepLinkMedia  func(context.Context) (int64, error)
@@ -855,6 +857,8 @@ func (d *Daemon) runSync(ctx, fetchCtx context.Context) {
 	d.phaseTranscriptAudioCleanup()
 	// Before the index, so this cycle's descriptions are searchable now.
 	d.aiPhase(ctx, "media", d.phaseMediaDescribe)
+	d.aohPhaseEnd() // ungated, and a local model takes minutes over each
+	d.aiPhase(ctx, "waiting-recaps", d.phaseWaitingRecaps)
 	d.phaseKnowledgeIndex(ctx)
 	// Watchman's learning, profiles and weekly backtest (background AI).
 	d.phaseWatchmanAI(ctx)
