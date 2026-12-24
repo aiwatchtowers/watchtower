@@ -59,7 +59,7 @@ func TestAOHStatusReasons(t *testing.T) {
 			assert.Equal(t, hub.AOHLLMRouteKey, s.LLMRoute)
 			assert.Equal(t, "on", s.BackgroundAI)
 			assert.Equal(t, journal.HostStatus{Name: "aoh-1", Kind: hub.AOHKindServer, Version: "2.0.0", Reasons: []string{},
-				LLMRoute: hub.AOHLLMRouteKey, BackgroundAI: "on"}, r)
+				LLMRoute: hub.AOHLLMRouteKey, BackgroundAI: "on", LocalOnly: true}, r)
 		}},
 		{"aoh relay down since", link.RoleAOH, func(in *aohStatusInput) {
 			in.Snap.Status.Reasons = []string{host.ReasonRelayUnreachable}
