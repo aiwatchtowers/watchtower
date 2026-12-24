@@ -24,6 +24,10 @@ package struct AgentKind: RawRepresentable, Hashable, Sendable {
         AgentRegistry.shared.sessionRows.map { Self(registryID: $0.id) }
     }
 
+    /// The kinds a start may pick, in the registry's order: what every choice
+    /// list offers (Go's `agentkind.LaunchableNames`).
+    package static var launchable: [Self] { allCases.filter { $0.launchRefusal == nil } }
+
     /// The owner's configured default agent (`default_agent`, Go's
     /// `harness.Resolve("", cfg)` once `agents --json` answers). Use it only
     /// where the owner's choice is meant; a place that means "the agent the
@@ -44,6 +48,15 @@ package struct AgentKind: RawRepresentable, Hashable, Sendable {
 
     /// Whether a session row has this id.
     package var isKnown: Bool { row != nil }
+
+    /// Why a session of a known agent is refused, word for word Go's
+    /// `agentkind.NotLaunchableError`: its terminal launch is not built yet
+    /// (`launch_pending`). Nil when it can start, and for an unknown agent,
+    /// which has its own refusal.
+    package var launchRefusal: String? {
+        guard let row, !row.launchPending.isEmpty else { return nil }
+        return "\(row.displayName) sessions are not available yet in this version: \(row.launchPending)"
+    }
 
     /// The agent's product name, as the UI shows it; "unknown agent <id>"
     /// for an id no session row has.

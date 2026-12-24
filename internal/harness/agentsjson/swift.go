@@ -191,8 +191,8 @@ var swiftKeywords = map[string]bool{
 // and fails on one missing here.
 var swiftReservedMembers = map[string]bool{
 	// AgentKind
-	"allCases": true, "defaultAgent": true, "primary": true, "sqlKinds": true, "unknownLabel": true,
-	"unsupportedRefusal": true,
+	"allCases": true, "defaultAgent": true, "launchable": true, "primary": true, "sqlKinds": true,
+	"unknownLabel": true, "unsupportedRefusal": true,
 	// TerminalSession.Kind
 	"agent": true, "shell": true, "unsupported": true, "unsupportedMessage": true,
 	// AIProvider, PlanUsageProvider

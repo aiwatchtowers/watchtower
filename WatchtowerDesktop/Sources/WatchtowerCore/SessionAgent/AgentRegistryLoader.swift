@@ -32,8 +32,11 @@ package final class AgentRegistryLoader {
         case stopped
     }
 
-    /// `agents --json` reads no database and no network: far below this.
-    package static let timeout: TimeInterval = 10
+    /// `agents --json` reads no database, but an agent's sign-in probe may
+    /// run its CLI and reach the network. Go ends all probes after one shared
+    /// 10 s (`agentsjson.authBudget`) and reports them unknown; this stays
+    /// well above it, so a hung probe never costs the other rows.
+    package static let timeout: TimeInterval = 20
     static let args = ["agents", "--json"]
 
     private let registry: AgentRegistry

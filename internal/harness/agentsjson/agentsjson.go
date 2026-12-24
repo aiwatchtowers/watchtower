@@ -15,6 +15,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"time"
 
 	"watchtower/internal/agentkind"
 	"watchtower/internal/config"
@@ -56,6 +57,10 @@ type Row struct {
 	Caps        Caps                    `json:"caps"`
 	Setup       Setup                   `json:"setup"`
 	Session     *harness.SessionProfile `json:"session,omitempty"`
+	// LaunchPending is why no session of this agent can be started yet, ""
+	// for one that can (harness.LaunchPending). Never omitted: a reader that
+	// fills missing keys from an older bundled row must see the "".
+	LaunchPending string `json:"launch_pending"`
 	// Launch is the session argv recipe of a module the Desktop launches
 	// itself; nil for one it asks `workbench launch-args` for, or that runs
 	// no session.
@@ -152,6 +157,12 @@ func withPrimary(d Doc) Doc {
 	return d
 }
 
+// authBudget is how long all sign-in probes of one Live may take together,
+// binary lookups included. A signed-in Copilot probe takes about 7 s
+// (testdata/capture-1.0.125); the Desktop's AgentRegistryLoader.timeout
+// must stay well above it. Tests shorten it.
+var authBudget = 10 * time.Second
+
 // Live is the registry as this machine sees it: the configured defaults and
 // each module's binary and sign-in state, read through e.
 func Live(ctx context.Context, e harness.Env) Doc { return live(ctx, e, true) }
@@ -162,6 +173,10 @@ func Live(ctx context.Context, e harness.Env) Doc { return live(ctx, e, true) }
 func LivePaths(e harness.Env) Doc { return live(context.Background(), e, false) }
 
 func live(ctx context.Context, e harness.Env, auth bool) Doc {
+	// A probe past the budget ends as unknown (Setup.AuthStatus reads ctx),
+	// so one hung CLI never costs the caller the other rows.
+	ctx, cancel := context.WithTimeout(ctx, authBudget)
+	defer cancel()
 	d := Static()
 	if h, err := harness.Resolve("", e.Config); err == nil {
 		d.DefaultAgent = string(h.ID())
@@ -195,6 +210,9 @@ func rows(live func(harness.Harness, *Setup)) []Row {
 			Tag: info.Tag, Icon: info.Icon, Tint: info.Tint, DocsURL: info.DocsURL, WireAgent: info.WireAgent,
 			Roles: Roles{Session: session, LLM: llm},
 			Caps:  Caps{LaunchViaCLI: c.LaunchViaCLI, AssistantConnectors: c.AssistantConnectors, Quota: c.Quota}}
+		if p, ok := harness.As[harness.LaunchPending](h); ok {
+			r.LaunchPending = p.LaunchPending()
+		}
 		if session {
 			sc := c.Session
 			r.Caps.Session = &sc

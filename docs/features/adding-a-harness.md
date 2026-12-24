@@ -163,14 +163,19 @@ primary_agent, primary_provider, harnesses[]}` built from the registered modules
 `primary_agent`/`primary_provider` are the registry's first session agent and first LLM
 provider, whatever is configured — what the Desktop reads where it once named Claude Code
 (`AgentKind.primary`, `AgentRegistry.primaryProvider`). Each row: descriptive row, roles, caps,
-`setup`, session profile, launch recipe, plan-usage row, copy and `tool_classes`
+`setup`, session profile, `launch_pending`, launch recipe, plan-usage row, copy and `tool_classes`
 (tool name → neutral class). The bare `agents` command skips the root's schema check
 and opens no database. `setup` is `{found, path, version, install {brew_cask, npm,
 native}, login {argv}, auth {state, detail}}`: `install` comes from `Setup.InstallRecipe`
 (null for a way the module does not offer), `login.argv` is `Setup.LoginArgv` as the
 module declares it, command name first, with no binary lookup; `version` and
 `auth.detail` are null (nothing probes them yet). `found`, `path` and `auth` are the
-live document's only: one `Setup.Binary` and one `AuthStatus` per module. The same
+live document's only: one `Setup.Binary` and one `AuthStatus` per module, all under one
+shared 10 s budget (`authBudget`): a probe past it reads `unknown` and the other rows stay,
+inside the Desktop's 20 s `AgentRegistryLoader.timeout`. `launch_pending` is the reason of
+`harness.LaunchPending`, `""` for an agent that can start: the Desktop's choice lists offer
+only `AgentKind.launchable`, and a configured default that is pending is refused with the
+reason, never run as another agent. The same
 document without them is bundled as `agent_capabilities.json`
 (`make gen-agents`; `TestGenAgentsUpToDate` and `make gen-interface-check` fail on a
 stale copy).

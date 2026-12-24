@@ -9,13 +9,17 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"watchtower/internal/agentkind"
 	"watchtower/internal/config"
 	"watchtower/internal/harness"
 	_ "watchtower/internal/harness/all"
+	"watchtower/internal/harness/copilot"
+	"watchtower/internal/harness/copilot/copilottest"
 )
 
 // The bundled agent_capabilities.json (both copies) and the Desktop's two
@@ -258,6 +262,96 @@ func (noAuthProbe) AuthStatus(context.Context, harness.Env) harness.AuthState {
 	panic("LivePaths asked for the sign-in state")
 }
 
+// deadlineProbe is setupProbe that records the deadline its probe gets.
+type deadlineProbe struct {
+	setupProbe
+	deadlines *[]time.Time
+}
+
+func (p deadlineProbe) Setup() harness.Setup { return p }
+func (p deadlineProbe) AuthStatus(ctx context.Context, _ harness.Env) harness.AuthState {
+	d, _ := ctx.Deadline()
+	*p.deadlines = append(*p.deadlines, d)
+	return harness.AuthSignedIn
+}
+
+type secondDeadlineProbe struct{ deadlineProbe }
+
+func (secondDeadlineProbe) ID() harness.ID         { return "setup-probe-2" }
+func (p secondDeadlineProbe) Setup() harness.Setup { return p }
+
+// Every sign-in probe of one document shares one budget: they end together,
+// however many modules probe.
+func TestLiveProbesShareOneBudget(t *testing.T) {
+	lookups, deadlines := 0, []time.Time{}
+	p := deadlineProbe{setupProbe{lookups: &lookups}, &deadlines}
+	t.Cleanup(harness.RegisterTemporary(p))
+	t.Cleanup(harness.RegisterTemporary(secondDeadlineProbe{p}))
+	Live(context.Background(), noBinaries(t))
+	require.Len(t, deadlines, 2)
+	assert.False(t, deadlines[0].IsZero(), "a probe with no deadline")
+	assert.Equal(t, deadlines[0], deadlines[1])
+}
+
+// A probe that hangs past the budget reads unknown, its processes are
+// killed, and every other row keeps its live state.
+func TestLiveHungProbeKeepsTheOtherRows(t *testing.T) {
+	prev := authBudget
+	authBudget = 300 * time.Millisecond
+	t.Cleanup(func() { authBudget = prev })
+	lookups := 0
+	t.Cleanup(harness.RegisterTemporary(setupProbe{lookups: &lookups}))
+	bin := copilottest.Write(t, copilottest.Fake{Hang: true}, true)
+	e := noBinaries(t)
+	o := e.Overrides[copilot.ID]
+	o.Binary = func() (string, error) { return bin.Path, nil }
+	e.Overrides[copilot.ID] = o
+
+	start := time.Now()
+	d := Live(context.Background(), e)
+	// Far above the budget and below the module's own probe timeout.
+	assert.Less(t, time.Since(start), 8*time.Second)
+	for _, r := range d.Harnesses {
+		require.NotNil(t, r.Setup.Auth, r.ID)
+		switch r.ID {
+		case string(copilot.ID):
+			assert.Equal(t, string(harness.AuthUnknown), r.Setup.Auth.State)
+			assert.Equal(t, bin.Path, r.Setup.Path)
+		case "setup-probe":
+			assert.Equal(t, string(harness.AuthSignedIn), r.Setup.Auth.State)
+			assert.Equal(t, "/opt/example/bin/probe-cli", r.Setup.Path)
+		}
+	}
+	assert.Len(t, d.Harnesses, len(harness.All()))
+	bin.Release()
+	if _, err := bin.Started(); err != nil {
+		t.Skip("the budget ended before the fake started: no process to check")
+	}
+	require.NoError(t, bin.Exited(), "a process of the hung probe is still running")
+}
+
+// The row says why a registered session agent cannot be started yet, "" for
+// one that can: always present, so the Desktop never fills it from its
+// bundled row once the launch is built.
+func TestRowsCarryTheLaunchState(t *testing.T) {
+	rows := map[string]Row{}
+	for _, r := range Static().Harnesses {
+		rows[r.ID] = r
+	}
+	for _, k := range agentkind.Registry() {
+		assert.Equal(t, k.NotLaunchable, rows[string(k.Kind)].LaunchPending, k.Kind)
+	}
+	b, err := Marshal(Static())
+	require.NoError(t, err)
+	var doc struct {
+		Harnesses []map[string]any `json:"harnesses"`
+	}
+	require.NoError(t, json.Unmarshal(b, &doc))
+	for _, r := range doc.Harnesses {
+		assert.Contains(t, r, "launch_pending", r["id"])
+	}
+}
+
 // The primary agent and provider are the first registered module with the
 // role, whatever the owner configured: the Desktop's stand-in for "the
 // built-in first agent", where the default is the owner's choice.
@@ -280,9 +374,9 @@ func TestPrimaryIsTheRegistrysFirstNotTheConfigured(t *testing.T) {
 	cfg := &config.Config{}
 	cfg.Workbench.DefaultAgent = "codex"
 	cfg.AI.Provider = "codex"
-	t.Setenv("PATH", t.TempDir())
-	t.Setenv("HOME", t.TempDir())
-	live := Live(context.Background(), harness.Env{Config: cfg})
+	e := noBinaries(t)
+	e.Config = cfg
+	live := Live(context.Background(), e)
 	assert.Equal(t, "codex", live.DefaultAgent)
 	assert.Equal(t, firstSession, live.PrimaryAgent)
 	assert.Equal(t, firstLLM, live.PrimaryProvider)
