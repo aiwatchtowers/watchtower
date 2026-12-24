@@ -1,0 +1,243 @@
+package ollama
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"slices"
+	"strings"
+	"time"
+
+	"watchtower/internal/logredact"
+	"watchtower/internal/netsec"
+)
+
+// quickCheckTimeout bounds each check that only reads the server's state.
+// Loading the model is not one of them: it runs as long as the caller allows.
+const quickCheckTimeout = 10 * time.Second
+
+// maxNativeAnswer bounds a native endpoint's answer. /api/show carries the
+// model's license and template, so it is far above a usual answer.
+const maxNativeAnswer = 16 << 20
+
+// State is what a check found out. It is valid next to an error too: what
+// could not be confirmed stays false or 0.
+type State struct {
+	Reachable bool // an Ollama server listed its models at the address
+	Installed bool // the server lists the model
+	// OnThisMac is true only when the address is loopback and the server
+	// described the model with no sign of it running elsewhere.
+	OnThisMac bool
+	// ContextTokens is the context the loaded model runs with, which is
+	// often smaller than the model's own maximum. 0 when unknown.
+	ContextTokens int
+}
+
+// checkClient sends the checks' requests.
+var checkClient = &http.Client{
+	Transport: localClient.Transport,
+	// Any redirect is an unexpected answer here, reported by its status.
+	CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+}
+
+// CheckOnThisMac reports whether model on the Ollama server at baseURL runs on
+// this Mac. It guards raw text, so it fails closed: an answer it cannot read
+// never gives OnThisMac. It does not load the model, so ContextTokens stays 0
+// and it is cheap enough to run right before each call: a cloud model can
+// appear under the same name at any time.
+//
+// A server that is down, or is not Ollama, is State{} with an error. An
+// address that is not loopback is State{} with no error, and gets no request.
+// The address is used exactly as the chat calls use it, so one they cannot
+// work with (ending in /v1) does not pass here either.
+func CheckOnThisMac(ctx context.Context, baseURL, model string) (State, error) {
+	return newNativeAPI(checkClient, baseURL).checkOnThisMac(ctx, model)
+}
+
+// CheckLocal is CheckOnThisMac plus the context size. Reading the size loads
+// the model, which can take a minute and a lot of memory, so that happens only
+// for a model that is on this Mac.
+func CheckLocal(ctx context.Context, baseURL, model string) (State, error) {
+	return newNativeAPI(checkClient, baseURL).checkLocal(ctx, model)
+}
+
+func (a nativeAPI) checkOnThisMac(ctx context.Context, model string) (State, error) {
+	var st State
+	u, err := url.Parse(a.root)
+	if err != nil {
+		return st, fmt.Errorf("parsing the ollama address: %w", err)
+	}
+	if !netsec.IsLoopbackHost(u.Hostname()) {
+		return st, nil
+	}
+
+	var tags struct {
+		Models []listedModel `json:"models"`
+	}
+	if err := a.quickCall(ctx, http.MethodGet, "/api/tags", nil, &tags); err != nil {
+		return st, err
+	}
+	if tags.Models == nil {
+		return st, errors.New("ollama /api/tags: the answer has no model list")
+	}
+	st.Reachable = true
+	remote := hasCloudName(model)
+	for _, m := range tags.Models {
+		if m.is(model) {
+			st.Installed = true
+			remote = remote || m.isRemote()
+		}
+	}
+	if !st.Installed || remote {
+		return st, nil
+	}
+
+	var show struct {
+		remoteMark
+		ModelInfo map[string]json.RawMessage `json:"model_info"`
+	}
+	if err := a.quickCall(ctx, http.MethodPost, "/api/show", map[string]any{"model": model}, &show); err != nil {
+		return st, err
+	}
+	if show.isRemote() {
+		return st, nil
+	}
+	// Without a description, a missing cloud mark proves nothing.
+	if len(show.ModelInfo) == 0 {
+		return st, errors.New("ollama /api/show: the answer does not describe the model")
+	}
+	st.OnThisMac = true
+	return st, nil
+}
+
+func (a nativeAPI) checkLocal(ctx context.Context, model string) (State, error) {
+	st, err := a.checkOnThisMac(ctx, model)
+	if err != nil || !st.OnThisMac {
+		return st, err
+	}
+
+	// A generate call without a prompt only loads the model.
+	var load struct {
+		Error string `json:"error"`
+	}
+	if err := a.call(ctx, http.MethodPost, "/api/generate", map[string]any{"model": model, "stream": false}, &load); err != nil {
+		return st, err
+	}
+	if load.Error != "" {
+		return st, logredact.Errorf("ollama /api/generate: loading the model failed: %s", logredact.Text(load.Error))
+	}
+	var running struct {
+		Models []struct {
+			listedModel
+			ContextLength int `json:"context_length"`
+		} `json:"models"`
+	}
+	if err := a.quickCall(ctx, http.MethodGet, "/api/ps", nil, &running); err != nil {
+		return st, err
+	}
+	for _, m := range running.Models {
+		// Listed twice, either copy may answer: count on the smaller one.
+		if m.is(model) && m.ContextLength > 0 && (st.ContextTokens == 0 || m.ContextLength < st.ContextTokens) {
+			st.ContextTokens = m.ContextLength
+		}
+	}
+	return st, nil
+}
+
+// remoteMark holds the fields Ollama sets on a model it proxies to another
+// server.
+type remoteMark struct {
+	RemoteHost  string `json:"remote_host"`
+	RemoteModel string `json:"remote_model"`
+}
+
+func (r remoteMark) isRemote() bool { return r.RemoteHost != "" || r.RemoteModel != "" }
+
+// listedModel is one entry of /api/tags or /api/ps.
+type listedModel struct {
+	remoteMark
+	Name  string `json:"name"`
+	Model string `json:"model"`
+}
+
+func (m listedModel) is(model string) bool {
+	return slices.Contains([]string{m.Name, m.Model}, withTag(model))
+}
+
+// withTag adds the tag Ollama assumes when a model's name has none.
+func withTag(model string) string {
+	if strings.Contains(model[strings.LastIndex(model, "/")+1:], ":") {
+		return model
+	}
+	return model + ":latest"
+}
+
+// hasCloudName reports Ollama's naming of cloud models: "name:cloud",
+// "name:size-cloud".
+func hasCloudName(model string) bool {
+	name := strings.TrimSuffix(strings.ToLower(model), ":latest")
+	return strings.HasSuffix(name, ":cloud") || strings.HasSuffix(name, "-cloud")
+}
+
+// nativeAPI calls Ollama's own endpoints, which live at the server's root
+// and not under the OpenAI-compatible /v1.
+type nativeAPI struct {
+	client *http.Client
+	root   string
+}
+
+func newNativeAPI(client *http.Client, baseURL string) nativeAPI {
+	if baseURL == "" {
+		baseURL = DefaultBaseURL
+	}
+	return nativeAPI{client: client, root: strings.TrimRight(baseURL, "/")}
+}
+
+func (a nativeAPI) quickCall(ctx context.Context, method, path string, in, out any) error {
+	ctx, cancel := context.WithTimeout(ctx, quickCheckTimeout)
+	defer cancel()
+	return a.call(ctx, method, path, in, out)
+}
+
+// call sends in as JSON (nil: no body) and decodes the answer into out.
+func (a nativeAPI) call(ctx context.Context, method, path string, in, out any) error {
+	var body io.Reader
+	if in != nil {
+		b, err := json.Marshal(in)
+		if err != nil {
+			return fmt.Errorf("ollama %s: marshaling request: %w", path, err)
+		}
+		body = bytes.NewReader(b)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, a.root+path, body)
+	if err != nil {
+		return fmt.Errorf("ollama %s: creating request: %w", path, err)
+	}
+	if in != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+
+	resp, err := a.client.Do(req)
+	if err != nil {
+		return fmt.Errorf("ollama %s: %w", path, err)
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		b, _ := io.ReadAll(io.LimitReader(resp.Body, 1024))
+		return logredact.Errorf("ollama %s returned HTTP %d: %s", path, resp.StatusCode, logredact.Text(b))
+	}
+	b, err := io.ReadAll(io.LimitReader(resp.Body, maxNativeAnswer))
+	if err != nil {
+		return fmt.Errorf("ollama %s: reading the answer: %w", path, err)
+	}
+	if err := json.Unmarshal(b, out); err != nil {
+		return fmt.Errorf("ollama %s: decoding the answer: %w", path, err)
+	}
+	return nil
+}
