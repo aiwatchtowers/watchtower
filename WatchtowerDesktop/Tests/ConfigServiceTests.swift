@@ -271,6 +271,28 @@ struct ConfigServiceTests {
         #expect(text.contains("poll_interval"), "the rest of the snapshot is kept")
     }
 
+    /// A cached `enabled: false` would turn off protection the CLI turned on
+    /// after the last reload; without the section the daemon keeps holding.
+    @Test("Save after config.yaml was deleted does not write the cached ai.local_only back", arguments: [
+        "ai: {provider: claude, local_only: {enabled: false, model: m}}\nsync: {poll_interval: 5m}\n",
+        "AI: {provider: claude, Local_Only: {enabled: false}, local_only: {enabled: false}}\nsync: {poll_interval: 5m}\n",
+        "ai: {provider: claude, local_only.enabled: false}\nsync: {poll_interval: 5m}\n",
+        "ai: {provider: claude}\nAI.local_only: {enabled: false}\nai.Local_Only.enabled: false\nsync: {poll_interval: 5m}\n"
+    ])
+    func testSaveAfterTheFileWentDropsTheCachedLocalOnly(before: String) throws {
+        let path = makeTempConfig(before)
+        let service = ConfigService(configPath: path)
+        try FileManager.default.removeItem(atPath: path)
+        try service.save()
+        let text = try String(contentsOfFile: path, encoding: .utf8)
+        #expect(!text.lowercased().contains("local_only"), "\(text)")
+        #expect(text.contains("poll_interval"), "the rest of the snapshot is kept")
+
+        try FileManager.default.removeItem(atPath: path)
+        try service.saveBuiltinParameters(["briefing.hour": "9"])
+        #expect(try !String(contentsOfFile: path, encoding: .utf8).lowercased().contains("local_only"))
+    }
+
     @Test("Save over a config that exists but does not parse throws and writes nothing")
     func testSaveRefusesUnparsableConfig() throws {
         let path = makeTempConfig("ai: {background_runs: allowed}\nsync: {workers: 2}\n")
@@ -683,6 +705,45 @@ struct ConfigServiceTests {
         #expect(svc2.aiModelStrong == nil, "cleared tier override must be removed from yaml")
         #expect(svc2.aiOllamaURL == "http://box:11434", "untouched keys survive the save merge")
         #expect(svc2.aiModel == "legacy-model", "legacy ai.model is preserved, not rewritten")
+    }
+
+    @Test("Save never writes ai.ollama_url or ai.local_only: `watchtower ai local set` does")
+    func saveLeavesTheLocalServerAlone() throws {
+        let path = makeTempConfig("""
+        ai:
+          ollama_url: http://localhost:1
+        """)
+        let svc = ConfigService(configPath: path)
+        try Data("""
+        ai:
+          ollama_url: http://localhost:2
+          local_only:
+            enabled: true
+            model: local-model
+            sources: [slack]
+        """.utf8).write(to: URL(fileURLWithPath: path))
+        svc.syncInterval = "20m"
+        try svc.save()
+
+        let yaml = try Yams.load(yaml: String(contentsOfFile: path, encoding: .utf8)) as? [String: Any]
+        let ai = yaml?["ai"] as? [String: Any]
+        #expect(ai?["ollama_url"] as? String == "http://localhost:2", "the address set in the meantime stays")
+        let local = ai?["local_only"] as? [String: Any]
+        #expect(local?["enabled"] as? Bool == true)
+        #expect(local?["sources"] as? [String] == ["slack"])
+    }
+
+    @Test("The local server's address is re-read on its own; unsaved edits stay")
+    func reloadOllamaURL() throws {
+        let path = makeTempConfig("ai:\n  ollama_url: http://localhost:1\n")
+        let svc = ConfigService(configPath: path)
+        svc.aiWorkers = 7
+        try Data("ai:\n  ollama_url: http://localhost:2\n".utf8).write(to: URL(fileURLWithPath: path))
+        svc.reloadOllamaURL()
+        #expect(svc.aiOllamaURL == "http://localhost:2")
+        #expect(svc.aiWorkers == 7)
+        svc.aiWorkers = nil
+        #expect(!svc.hasUnsavedEdits, "the address is no edit")
     }
 
     @Test("Save does not invent ai.models on a config that has none")

@@ -289,6 +289,11 @@ final class DesignShotsTests: XCTestCase {
         try renderShots(PlanLimitsNoTokenShotFixtures.shots)
     }
 
+    /// Settings' On This Mac Only section, every state (spec 2026-12-24).
+    func testLocalOnlyShotsRender() throws {
+        try renderShots(LocalOnlyShotFixtures.shots)
+    }
+
     /// The Slack Full / Live screens spec's mockups (#1779).
     func testBackgroundAIConsentShotsRender() throws {
         try renderShots(BackgroundAIConsentShotFixtures.shots)

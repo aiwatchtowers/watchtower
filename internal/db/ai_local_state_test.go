@@ -50,6 +50,19 @@ func TestLocalFailing_ListsOneTagsFailingItems(t *testing.T) {
 	assert.Equal(t, []string{"a", "b"}, items)
 }
 
+func TestLocalState_WaitingByTag(t *testing.T) {
+	d := openTestDB(t)
+	require.NoError(t, d.MarkLocalWaiting("meeting.recap", "1", localStateNow))
+	require.NoError(t, d.MarkLocalWaiting("meeting.recap", "2", localStateNow.Add(-time.Hour)))
+	require.NoError(t, d.MarkLocalWaiting("briefing.daily", "", localStateNow))
+	skipLocalItem(t, d, "ideas.consolidate", "7", localStateNow)
+	got, err := d.LocalWaitingByTag()
+	require.NoError(t, err)
+	assert.Equal(t, map[string]LocalWaitingTag{
+		"meeting.recap": {Rows: 2, Since: localStateNow.Add(-time.Hour)}, "briefing.daily": {Rows: 1, Since: localStateNow},
+	}, got)
+}
+
 func TestLocalState_ThirdFailureSkipsAndFourthChangesNothing(t *testing.T) {
 	d := openTestDB(t)
 	for want := 1; want <= 2; want++ {

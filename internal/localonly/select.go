@@ -34,8 +34,10 @@ type Deps struct {
 	Consent   func(ctx context.Context) error // background-AI consent
 	Allowed   func() error                    // the organization's policy on local AI
 	OnBattery func() (bool, error)
-	// CheckLocal and CheckOnThisMac are ollama's functions of these names.
+	// CheckLocal, CheckLoaded and CheckOnThisMac are ollama's functions of
+	// these names.
 	CheckLocal     func(ctx context.Context, baseURL, model string) (ollama.State, error)
+	CheckLoaded    func(ctx context.Context, baseURL, model string) (ollama.State, error)
 	CheckOnThisMac func(ctx context.Context, baseURL, model string) (ollama.State, error)
 	NewLocal       func(baseURL, model string) digest.Generator
 	Logf           func(format string, args ...any)
@@ -53,6 +55,9 @@ func (d Deps) withDefaults() Deps {
 	}
 	if d.CheckLocal == nil {
 		d.CheckLocal = ollama.CheckLocal
+	}
+	if d.CheckLoaded == nil {
+		d.CheckLoaded = ollama.CheckLoaded
 	}
 	if d.CheckOnThisMac == nil {
 		d.CheckOnThisMac = ollama.CheckOnThisMac
