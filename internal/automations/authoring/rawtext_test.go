@@ -99,11 +99,31 @@ func TestHideDryRun_EveryTextField(t *testing.T) {
 	tool := &tools.Tool{Name: "probe", Access: tools.AccessRead, InputSchema: draftSchema(),
 		Execute: func(_ context.Context, _ *db.DB, call tools.Call) (any, error) {
 			run := &DraftDryRun{Status: "failed", Error: rawMarker,
-				Steps: []DraftStep{{Args: rawMarker, Result: rawMarker, Error: rawMarker}},
+				Steps: []DraftStep{{Name: rawMarker, Permission: "tool:" + rawMarker, Args: rawMarker, Result: rawMarker, Error: rawMarker}},
 				Outputs: []DraftOutput{{Title: rawMarker, Body: rawMarker, Key: rawMarker, Folder: rawMarker,
 					Blocks: raw, Actions: raw}}}
-			hideDryRun(call, run)
+			hideDryRun(Deps{}, call, run)
 			return run, nil
 		}}
 	assert.NotContains(t, rawRead(t, d, tool, `{"recipe_text":"x"}`, tools.Binding{}, "email"), rawMarker)
+}
+
+// tool() and mcp() journal the name they were given, so a script can put text
+// there. The chat's model sees a name only when a tool or a primitive has it.
+func TestDraftAutomation_StepNamesCarryNoKeptText(t *testing.T) {
+	f := newDraftFixture(t)
+	seedConversations(t, f.d, 1)
+	f.fakeReg.ReadResults["list_targets"] = rawMarker
+	b := tools.Binding{Surface: tools.AutomationEditorSurface, ConversationID: 1}
+	args, err := json.Marshal(map[string]any{"recipe_text": recipeText([]string{"tool:list_targets"}, "",
+		`var s = tool("list_targets", {}); for (var f of [function () { tool(s) }, function () { mcp(s, "x") }, function () { mcp("x", s) }]) { try { f() } catch (e) {} } return 1`)})
+	require.NoError(t, err)
+
+	open := rawRead(t, f.d, f.cacheTool(t.TempDir()), string(args), b)
+	require.Contains(t, open, `"name":"`+rawMarker)
+
+	hidden := rawRead(t, f.d, f.cacheTool(t.TempDir()), string(args), b, "slack")
+	assert.NotContains(t, hidden, rawMarker)
+	assert.Contains(t, hidden, `"name":"list_targets"`)
+	assert.Contains(t, hidden, `"permission":"tool:list_targets"`)
 }

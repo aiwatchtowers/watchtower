@@ -214,22 +214,30 @@ func draft(ctx context.Context, d Deps, call tools.Call) (*DraftResult, error) {
 	if err != nil {
 		return nil, err
 	}
-	hideDryRun(call, res.DryRun)
+	hideDryRun(d, call, res.DryRun)
 	return res, nil
 }
 
 // hideDryRun drops from the dry run what the chat's model may not read: all the
 // text the script produced, whose source is not known. The Draft panel keeps it
-// (cacheDraft ran before): the owner reads it, not a model.
-func hideDryRun(call tools.Call, run *DraftDryRun) {
+// (cacheDraft ran before): the owner reads it, not a model. A step's name and
+// permission stay only when a tool or a primitive has them.
+func hideDryRun(d Deps, call tools.Call, run *DraftDryRun) {
 	if run == nil || len(call.HiddenSources()) == 0 || run.Status == dryRunRefused {
 		return // a refused draft did not run; its error is a fixed text
 	}
 	call.HideRaw(&run.Error, "")
+	reg := d.backends().Registry
 	for i := range run.Steps {
 		s := &run.Steps[i]
 		for _, text := range []*string{&s.Args, &s.Result, &s.Error} {
 			call.HideRaw(text, "")
+		}
+		if !automations.KnownStepName(s.Name, reg) {
+			call.HideRaw(&s.Name, "")
+		}
+		if !automations.KnownStepPermission(s.Permission, reg) {
+			call.HideRaw(&s.Permission, "")
 		}
 	}
 	for i := range run.Outputs {

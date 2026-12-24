@@ -276,6 +276,9 @@ func newRawFixture(t *testing.T) *rawFixture {
 		VALUES (?, 1, 'tool', 'list_messages', ?, ?, 'ok')`, f.ids["run"], `{"q":"`+rawSlack+`"}`, rawSlack)
 	exec(`INSERT INTO automation_run_steps (run_id, seq, kind, name, status, error)
 		VALUES (?, 2, 'tool', 'get_email', 'error', ?)`, f.ids["run"], rawSlack)
+	// tool(name) and mcp(server, tool) journal what the script gave them.
+	exec(`INSERT INTO automation_run_steps (run_id, seq, kind, name, status, permission) VALUES (?, 3, 'mcp', ?, 'denied', ?)`,
+		f.ids["run"], rawSlack+"/x", "mcp:"+rawSlack+"/x")
 	exec(`INSERT INTO automation_outputs (automation_id, run_id, kind, title, body) VALUES (?, ?, 'inbox', ?, ?)`,
 		a.ID, f.ids["run"], rawSlack, rawSlack)
 
@@ -350,8 +353,8 @@ func (f *rawFixture) cases() []rawCase {
 		{args: []string{"actions", "show", id["action"], "--json"}, source: slack, raw: rawSlack, keep: "claude_ai_connector_call", hidden: 1},
 		{args: []string{"automations", "runs", id["automation"]}, source: slack, raw: rawSlack, keep: "failed", hidden: 2},
 		{args: []string{"automations", "runs", id["automation"], "--json"}, source: slack, raw: rawSlack, keep: `"succeeded"`, hidden: 2},
-		{args: []string{"automations", "steps", id["run"]}, source: slack, raw: rawSlack, keep: "list_messages", hidden: 2},
-		{args: []string{"automations", "steps", id["run"], "--json"}, source: meetings, raw: rawSlack, keep: "get_email", hidden: 2},
+		{args: []string{"automations", "steps", id["run"]}, source: slack, raw: rawSlack, keep: "list_messages", hidden: 3},
+		{args: []string{"automations", "steps", id["run"], "--json"}, source: meetings, raw: rawSlack, keep: "get_email", hidden: 3},
 		{args: []string{"automations", "dry-run", id["automation"]}, source: slack, raw: rawSlack, keep: "succeeded", hidden: 1},
 	}
 }

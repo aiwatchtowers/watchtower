@@ -9,6 +9,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"watchtower/internal/aiconsent"
+	"watchtower/internal/automations"
 	"watchtower/internal/config"
 	"watchtower/internal/db"
 	"watchtower/internal/kb"
@@ -128,13 +129,21 @@ func hideRunText(runs []db.AutomationRun) int {
 	return n
 }
 
-// hideStepText drops from run steps what the script read or passed on.
-func hideStepText(steps []db.AutomationRunStep) int {
+// hideStepText drops from run steps what the script read or passed on. A step's
+// name and permission can be the script's words too, so they stay only when a
+// tool of reg or a primitive has them.
+func hideStepText(steps []db.AutomationRunStep, reg automations.ToolRegistry) int {
 	n := 0
 	for i := range steps {
 		s := &steps[i]
-		args := hideJSON(&s.ArgsJSON)
-		if hideText(&s.ResultSummary, &s.Error) || args {
+		hid := hideJSON(&s.ArgsJSON)
+		if !automations.KnownStepName(s.Name, reg) {
+			hid = hideText(&s.Name) || hid
+		}
+		if !automations.KnownStepPermission(s.Permission, reg) {
+			hid = hideText(&s.Permission) || hid
+		}
+		if hideText(&s.ResultSummary, &s.Error) || hid {
 			n++
 		}
 	}
