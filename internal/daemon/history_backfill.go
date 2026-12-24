@@ -320,17 +320,13 @@ func backfillErr(err error) error {
 // transientErr reports a failure that says nothing about the chunk's data:
 // an incomplete Slack search (rate limit, partial pages), digest-lock
 // contention, a transport-level AI failure (digest.ErrAICall), a failure the
-// digests give up on themselves (digest.ErrLocalRetry), a timeout, the network (dial, DNS, reset, a cut body), a busy database, and a Gmail
-// or token-endpoint 429/5xx or quota 403. A chunk failure made of several
-// errors (digest.ChunkErrors) is transient only when every one of them is:
-// one data error makes it a strike (F8).
+// digests count and give up on themselves (digest.ErrLocalRetry), a timeout,
+// the network (dial, DNS, reset, a cut body), a busy database, and a Gmail or
+// token-endpoint 429/5xx or quota 403. A chunk failure made of several errors
+// (digest.ChunkErrors) is transient only when every one of them is, each
+// judged alone: one data error makes it a strike (F8), a wait beside a counted
+// failure does not.
 func transientErr(err error) bool {
-	// A typed wait joined with an ordinary cause must not inherit the wait's
-	// legacy ErrAICall marker and hide the material/storage error.
-	if hasProviderWait(err) {
-		return digest.ProviderDeferred(err)
-	}
-
 	var chunk *digest.ChunkErrors
 	if errors.As(err, &chunk) && len(chunk.Errs) > 0 {
 		for _, e := range chunk.Errs {
@@ -339,6 +335,11 @@ func transientErr(err error) bool {
 			}
 		}
 		return true
+	}
+	// A typed wait joined with an ordinary cause must not inherit the wait's
+	// legacy ErrAICall marker and hide the material/storage error.
+	if hasProviderWait(err) {
+		return digest.ProviderDeferred(err)
 	}
 	var gmailErr *gmail.StatusError
 	return errors.Is(err, sync.ErrBackfillIncomplete) ||

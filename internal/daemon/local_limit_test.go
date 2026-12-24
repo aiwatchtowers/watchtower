@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -68,6 +70,87 @@ func TestHistoryBackfill_LocalItemFailureHoldsTheChunk(t *testing.T) {
 type fetchedSource struct{ slackSource }
 
 func (fetchedSource) Fetch(context.Context, time.Time, time.Time) error { return nil }
+
+// scriptedChannels answers for the channels whose messages (<name>-<n>) it is
+// shown: a wait when one of them is away, a bad reply when one is bad. It
+// fails every batch, so each channel ends up in a call of its own.
+type scriptedChannels struct {
+	countingGenerator
+	bad, away []string
+}
+
+func (g *scriptedChannels) Generate(ctx context.Context, system, user, model string) (string, *digest.Usage, string, error) {
+	shown := func(names []string) bool {
+		return slices.ContainsFunc(names, func(name string) bool { return strings.Contains(system+user, name+"-") })
+	}
+	tag, _ := digest.SourceFromContext(ctx)
+	if tag == "digest.channel_batch" {
+		return "", nil, "", errBadItem
+	}
+	if tag == "digest.channel" && shown(g.away) {
+		return "", nil, "", &localonly.Waiting{Reason: localonly.OnBattery}
+	}
+	if tag == "digest.channel" && shown(g.bad) {
+		return "", nil, "", errBadItem
+	}
+	return g.countingGenerator.Generate(ctx, system, user, model)
+}
+
+// Neither a counted failure of the local model nor a wait says anything about
+// the chunk, so a call that meets both does not strike it either.
+func TestHistoryBackfill_ItemFailureBesideAWaitHoldsTheChunk(t *testing.T) {
+	d, database, _ := newBackfillDaemon(t)
+	d.config.Digest = config.DigestConfig{Enabled: true, MinMessages: 3}
+	from, to := seedBackfillChunk(t, database) // 1:C1 "alpha"
+	for i, name := range []string{"beta", "gamma"} {
+		id := fmt.Sprintf("1:C%d", i+3)
+		require.NoError(t, database.UpsertChannel(db.Channel{ID: id, Name: name, Type: "public"}))
+		for n := range 5 {
+			require.NoError(t, database.UpsertMessage(db.Message{
+				ChannelID: id, TS: fmt.Sprintf("%d.%06d", from.Unix()+3600+int64(n*60), n),
+				UserID: "U1", Text: fmt.Sprintf("%s-%d", name, n),
+			}))
+		}
+	}
+	gen := &scriptedChannels{bad: []string{"alpha", "beta"}}
+	d.SetDigestPipeline(digest.New(database, d.config, gen, d.logger))
+	_, err := database.StartHistoryBackfill("slack", 1, float64(from.Unix()), float64(to.Unix()), time.Now())
+	require.NoError(t, err)
+	runner := &historybackfill.Runner{
+		Store:   database,
+		Sources: []historybackfill.Source{fetchedSource{slackSource{id: 1, d: d}}},
+		Account: func(string, int64) historybackfill.AccountState { return historybackfill.AccountOK },
+		Budget:  time.Minute, Now: time.Now, Logger: d.logger,
+	}
+	step := func() db.HistoryBackfill {
+		t.Helper()
+		require.NoError(t, runner.Step(context.Background()))
+		rows, err := database.ListHistoryBackfills()
+		require.NoError(t, err)
+		require.Len(t, rows, 1)
+		return rows[0]
+	}
+
+	// The model goes away after the first bad channel of each run.
+	for run, away := range [][]string{{"beta", "gamma"}, {"beta", "gamma"}, {"gamma"}} {
+		gen.away = away
+		row := step()
+		assert.Equal(t, "running", row.Status, "run %d", run+1)
+		assert.Zero(t, row.ChunkFailures, "run %d", run+1)
+		assert.NotNil(t, row.HeldSince, "run %d", run+1)
+	}
+	assert.Equal(t, 1, countSkipped(t, database), "alpha had its three attempts")
+
+	gen.away = nil
+	step()
+	row := step()
+	assert.Equal(t, "done", row.Status)
+	assert.Empty(t, row.LastError)
+	assert.Equal(t, 2, countSkipped(t, database))
+	digests, err := database.GetDigests(db.DigestFilter{ChannelID: "1:C4", Type: "channel"})
+	require.NoError(t, err)
+	assert.Len(t, digests, 1, "the healthy channel has its digest")
+}
 
 func TestHistoryBackfill_ChunkPassesOnceTheChannelIsSkipped(t *testing.T) {
 	d, database, _ := newBackfillDaemon(t)
