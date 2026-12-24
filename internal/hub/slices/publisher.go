@@ -147,6 +147,11 @@ type Config struct {
 	// line. It runs on the publisher's cycle, under cycleMu, so it must not
 	// block nor call back into the publisher.
 	OnSaved func(kind Kind, id string, at time.Time, unchanged bool)
+	// OnFirstLoad (nil = none) is called when the first load's count is
+	// taken, its Ready turns true or its Missing changes (FirstLoad has
+	// them). It runs on the publisher's cycle, under cycleMu, so it must not
+	// block nor call back into the publisher (FirstLoad alone is safe).
+	OnFirstLoad func()
 	// Away is the work-alert policy's owner-away input Resignal re-checks
 	// (nil = always away; an error reads as away).
 	Away platform.Away
@@ -266,6 +271,8 @@ type Publisher struct {
 	// resignal holds the alert keys Resignal asked to signal on CloudKit,
 	// kept until a cycle saved the alert with its signal or found it gone.
 	resignal map[string]bool
+	// fill is the first load's state; Cycle alone writes it (first_load.go).
+	fill fillState
 
 	// repEpoch is the epoch the last publish read (0 before the first) and
 	// rep the rotation republish being counted (nil for none); both under
@@ -871,7 +878,9 @@ func (p *Publisher) Run(ctx context.Context) error {
 // its wire name, and each record gone from its source deleted. Without a
 // linked phone only UnlinkedKinds are diffed; the first cycle that sees a
 // phone linked after one that saw none diffs every kind, so the new phone
-// gets the whole window, and repeats that until such a cycle completes. A
+// gets the whole window, and repeats that until such a cycle completes; it
+// publishes the heartbeat right after the urgent kinds and counts the rest
+// before publishing it (FirstLoad). A
 // kind written less than the spacing ago is not read and comes back in
 // Deferred. A record that cannot be sealed or is refused is skipped (logged
 // once per payload); a source error skips its kind. A kind whose save or
@@ -917,6 +926,7 @@ func (p *Publisher) Cycle(ctx context.Context, kinds []Kind) (CycleReport, error
 	if !linked {
 		p.unlinkedSeen = true
 	}
+	p.beginFill(linked)
 	in := func(k Kind) bool {
 		switch {
 		case !linked:
@@ -927,8 +937,12 @@ func (p *Publisher) Cycle(ctx context.Context, kinds []Kind) (CycleReport, error
 			return slices.Contains(kinds, k)
 		}
 	}
+	order := publishOrder
+	if newlyLinked {
+		order = fillOrder
+	}
 	var todo []Kind
-	for _, k := range publishOrder {
+	for _, k := range order {
 		if in(k) && len(p.sourcesOf(k)) > 0 {
 			todo = append(todo, k)
 		}
@@ -946,6 +960,9 @@ func (p *Publisher) Cycle(ctx context.Context, kinds []Kind) (CycleReport, error
 		tried, published int
 	)
 	for i := 0; i < len(todo); i++ {
+		if newlyLinked && !slices.ContainsFunc(todo[i:], func(k Kind) bool { return slices.Contains(firstOfFill, k) }) {
+			p.countFill(ctx) // once per fill
+		}
 		k := todo[i]
 		// A PublishNow that came in while the earlier kinds were saved goes
 		// next, ahead of the kinds still waiting (an applied action's
@@ -979,6 +996,7 @@ func (p *Publisher) Cycle(ctx context.Context, kinds []Kind) (CycleReport, error
 		if !errors.Is(err, errEpochMoved) {
 			p.noteKindOutcome(k, err == nil && !slices.Contains(rep.Failed, k) && len(rep.Skipped) == skipped, now)
 		}
+		p.noteFill(ctx, k, slices.Contains(rep.Failed, k), err)
 		if wrote {
 			p.lastWrite[k] = now
 			if err == nil {
@@ -1020,6 +1038,7 @@ func (p *Publisher) Cycle(ctx context.Context, kinds []Kind) (CycleReport, error
 	if newlyLinked && len(errs) == 0 {
 		p.unlinkedSeen = false
 	}
+	p.endFill()
 	p.notePublished(tried, published)
 	return rep, errors.Join(errs...)
 }
@@ -1091,6 +1110,7 @@ func (p *Publisher) publishKind(ctx context.Context, k Kind, srcs []Source, rep 
 		return false, err
 	}
 	p.trackEpoch(epoch)
+	p.fillEpoch(epoch)
 	known, err := p.c.Store.SliceHashes(string(k))
 	if err != nil {
 		return false, err
