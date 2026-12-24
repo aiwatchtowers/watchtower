@@ -319,8 +319,8 @@ func backfillErr(err error) error {
 
 // transientErr reports a failure that says nothing about the chunk's data:
 // an incomplete Slack search (rate limit, partial pages), digest-lock
-// contention, a transport-level AI failure (digest.ErrAICall), a timeout,
-// the network (dial, DNS, reset, a cut body), a busy database, and a Gmail
+// contention, a transport-level AI failure (digest.ErrAICall), a failure the
+// digests give up on themselves (digest.ErrLocalRetry), a timeout, the network (dial, DNS, reset, a cut body), a busy database, and a Gmail
 // or token-endpoint 429/5xx or quota 403. A chunk failure made of several
 // errors (digest.ChunkErrors) is transient only when every one of them is:
 // one data error makes it a strike (F8).
@@ -344,6 +344,7 @@ func transientErr(err error) bool {
 	return errors.Is(err, sync.ErrBackfillIncomplete) ||
 		errors.Is(err, digest.ErrDigestLocked) ||
 		errors.Is(err, digest.ErrAICall) ||
+		errors.Is(err, digest.ErrLocalRetry) ||
 		errors.Is(err, context.DeadlineExceeded) ||
 		errors.Is(err, io.ErrUnexpectedEOF) ||
 		digest.NetworkFailure(err) ||

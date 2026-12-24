@@ -91,6 +91,10 @@ type ItemError struct {
 
 func (e *ItemError) Error() string { return itemTexts[e.Kind] }
 
+// LocalItemFailure lets package digest, which this one builds on, know the
+// error; sent is whether the model was given the prompt.
+func (e *ItemError) LocalItemFailure() (sent bool) { return e.Sent }
+
 // NotSent reports whether err says that no model was given the prompt, so the
 // call used no tokens.
 func NotSent(err error) bool {
