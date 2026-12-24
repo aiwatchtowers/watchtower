@@ -2,6 +2,7 @@
 package config
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -635,12 +636,25 @@ func Load(configPath string) (*Config, error) {
 	v.SetConfigFile(configPath)
 	v.SetConfigType("yaml")
 
-	if err := v.ReadInConfig(); err != nil {
-		// Missing config file is OK — use defaults
-		var configNotFound viper.ConfigFileNotFoundError
-		if !errors.As(err, &configNotFound) && !os.IsNotExist(err) {
-			return nil, fmt.Errorf("reading config: %w", err)
-		}
+	// One read for viper and the ambiguity check, so both see the same bytes.
+	// Missing config file is OK — use defaults
+	raw, err := os.ReadFile(configPath)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return nil, fmt.Errorf("reading config: %w", err)
+	}
+	if err := v.ReadConfig(bytes.NewReader(raw)); err != nil {
+		return nil, fmt.Errorf("reading config: %w", err)
+	}
+	if err := CheckLocalOnlyUnambiguous(raw); err != nil {
+		return nil, err
+	}
+
+	// ai.local_only is read before the environment is bound: only the file
+	// decides it, so a variable set for one command (by an agent in the
+	// terminal, say) cannot switch the protection off.
+	var localOnly LocalOnlyConfig
+	if err := v.UnmarshalKey("ai.local_only", &localOnly); err != nil {
+		return nil, fmt.Errorf("unmarshaling ai.local_only: %w", err)
 	}
 
 	// Env var bindings
@@ -659,6 +673,7 @@ func Load(configPath string) (*Config, error) {
 	}
 	// Snapshot the yaml provider before any --provider flag mutation.
 	cfg.AI.ConfiguredProvider = cfg.AI.Provider
+	cfg.AI.LocalOnly = localOnly
 	cfg.AI.PreserveEmptyModelBuckets(v.GetStringMap("ai.providers"))
 	if err := cfg.AI.Validate(); err != nil {
 		return nil, err

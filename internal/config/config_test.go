@@ -236,6 +236,49 @@ func TestLoad_InvalidLocalOnlyFails(t *testing.T) {
 	require.ErrorAs(t, err, &invalid)
 }
 
+func TestLoad_LocalOnlyIgnoresTheEnvironment(t *testing.T) {
+	// Every key is in the file: viper overrides only the keys it knows.
+	path := writeTestConfig(t,
+		"ai:\n  local_only:\n    enabled: true\n    sources: [slack]\n    model: local-model\n    on_battery: false\n")
+	for env, value := range map[string]string{
+		"WATCHTOWER_AI_LOCAL_ONLY_ENABLED":    "false",
+		"WATCHTOWER_AI_LOCAL_ONLY_SOURCES":    "email",
+		"WATCHTOWER_AI_LOCAL_ONLY_MODEL":      "other-model",
+		"WATCHTOWER_AI_LOCAL_ONLY_ON_BATTERY": "true",
+		"WATCHTOWER_AI_LOCAL_ONLY":            "x",
+		"WATCHTOWER_AI":                       "x",
+	} {
+		t.Run(env, func(t *testing.T) {
+			t.Setenv(env, value)
+			cfg, err := Load(path)
+			require.NoError(t, err)
+			assert.Equal(t, LocalOnlyConfig{
+				Enabled: true, Sources: []string{LocalOnlySlack}, Model: "local-model",
+			}, cfg.AI.LocalOnly)
+		})
+	}
+}
+
+func TestLoad_AmbiguousLocalOnlyIsRefused(t *testing.T) {
+	const on = "ai:\n  local_only:\n    enabled: true\n    sources: [slack]\n    model: local-model\n"
+	for name, body := range map[string]string{
+		"key":           on + "    Enabled: false\n",
+		"section":       on + "  Local_Only:\n    enabled: false\n",
+		"ai section":    on + "AI:\n  local_only:\n    enabled: false\n",
+		"no exact case": "ai:\n  local_only:\n    Model: a\n    MODEL: b\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := Load(writeTestConfig(t, body))
+			var invalid *InvalidValueError
+			require.ErrorAs(t, err, &invalid)
+			assert.Contains(t, err.Error(), "more than once")
+		})
+	}
+	cfg, err := Load(writeTestConfig(t, "AI:\n  Local_Only:\n    Enabled: true\n    Model: local-model\n"))
+	require.NoError(t, err, "one spelling, whatever its case, is not ambiguous")
+	assert.True(t, cfg.AI.LocalOnly.Enabled)
+}
+
 func TestValidate_Valid(t *testing.T) {
 	cfg := &Config{
 		ActiveWorkspace: "test",

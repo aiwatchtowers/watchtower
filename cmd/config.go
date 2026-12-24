@@ -537,9 +537,13 @@ func writeConfigAtomic(lk *config.WriteLock, v *viper.Viper, configPath string) 
 		return fmt.Errorf("writing config %s: %w", configPath, config.ErrWriteNotLocked)
 	}
 	// Viper folded keys that differ only in case when it read the file: an
-	// ambiguous background AI answer is refused, never persisted folded.
+	// ambiguous background AI answer or local-only section is refused, never
+	// persisted folded.
 	if raw, err := os.ReadFile(configPath); err == nil {
 		if err := aiconsent.CheckUnambiguous(raw); err != nil {
+			return fmt.Errorf("writing config %s: %w", configPath, err)
+		}
+		if err := config.CheckLocalOnlyUnambiguous(raw); err != nil {
 			return fmt.Errorf("writing config %s: %w", configPath, err)
 		}
 	} else if !errors.Is(err, fs.ErrNotExist) {
