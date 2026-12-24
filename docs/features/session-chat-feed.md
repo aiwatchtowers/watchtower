@@ -116,7 +116,7 @@ A harness module that implements `sessionfeed.PulledFeed` (`ReadConversation`, `
 
 **A log that is behind is followed.** When the export's last entry is not in the log, the cursor says so (`behind`), and the chat is exported again once a minute until an export ends with an entry the log has. A hole in the middle, once filled, starts no more exports. A caller gets a replacement only when what the export has over the log changed since its cursor (`digest`); an export that brings nothing new sends nothing.
 
-**An answer still being written.** An export can be ahead of the log in the last answer, because the plugin logs a text when it is complete. When that answer has no completion time in the export and the log has seen it begin, the difference is left to the log and is no reason to export. If the log then stands still, one more check runs every 5 minutes (`midwayEvery`), in case the plugin died in the middle of it.
+**An answer still being written.** An export can be ahead of the log in the last answer, because the plugin logs a text when it is complete. When that answer has no completion time in the export and the log has seen it begin, its very last text and its running subagents are left to the log and are no reason to export; an earlier text of it that the log lost is shown from the export. If the log then stands still, one more check runs every 5 minutes (`midwayEvery`), in case the plugin died in the middle of it.
 
 **Merge.** The export never deletes what the log gave.
 

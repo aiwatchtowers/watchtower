@@ -85,7 +85,7 @@ func merge(exp, log *mapper) view {
 	}
 	v.entries = append(v.entries, between[len(out)]...)
 	if extra {
-		v.digest = max(1, int64(sum.Sum64()&math.MaxInt64)) //nolint:gosec // 63 bits
+		v.digest = max(1, int64(sum.Sum64()&math.MaxInt64))
 	}
 	return v
 }
@@ -128,15 +128,15 @@ func twinsOf(exp, log *mapper) map[string]int {
 	return twins
 }
 
-// settle ends an export's read against the log: an answer still being written
-// is left to a log that saw it begin, and what the export could not read is
-// lost only when the log has no copy. midway reports the first, lost counts
-// the second.
+// settle ends an export's read against the log: what is still being written
+// of an answer is left to a log that saw it begin, and what the export could
+// not read is lost only when the log has no copy. midway reports the first,
+// lost counts the second.
 func (m *mapper) settle(log *mapper) (midway bool, lost int) {
 	if _, named := log.said[m.open]; named {
 		kept := m.entries[:0:0]
 		for _, e := range m.entries {
-			if _, flux := m.touched[e.ID]; flux {
+			if _, changing := m.flux[e.ID]; changing {
 				i, ok := log.idx[e.ID]
 				if !ok {
 					midway = true
@@ -160,7 +160,6 @@ func (m *mapper) settle(log *mapper) (midway bool, lost int) {
 			}
 		}
 	}
-	m.touched = nil
 	return midway, lost
 }
 

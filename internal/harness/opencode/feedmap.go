@@ -130,6 +130,9 @@ type mapper struct {
 	// is its last answer when that is still being written.
 	lost [][]string
 	open string
+	// flux are the entries of open that may still change: its very last text
+	// and the subagents that run.
+	flux map[string]struct{}
 	// said are the answers the log named, true once it had a text of one.
 	said map[string]bool
 	// touched are the entries put since it was last emptied; nil keeps none.
@@ -486,13 +489,10 @@ func (m *mapper) exported(e exportMessage) {
 	case "user", "synthetic":
 		if ok = ok && e.Text != nil; ok {
 			e.message.Text = *e.Text
-			touched := m.touched
-			m.touched = nil // they are no part of an answer
 			m.message(e.ID, e.Type, e.message, when)
-			m.touched = touched
 		}
 	case "assistant":
-		m.open, m.touched = "", map[string]struct{}{}
+		m.open, m.flux = "", map[string]struct{}{}
 		if e.Time.Completed == 0 {
 			m.open = e.ID
 		}
@@ -526,7 +526,7 @@ func (m *mapper) odd(ids ...string) {
 // could not read: a text's own, else the message's.
 func (m *mapper) answer(id string, items []json.RawMessage, when time.Time) (lost []string) {
 	ordinal, known := 0, 0
-	for _, raw := range items {
+	for i, raw := range items {
 		var it exportItem
 		err := json.Unmarshal(raw, &it)
 		if it.Type == "text" && (err != nil || it.Text == nil) {
@@ -549,10 +549,16 @@ func (m *mapper) answer(id string, items []json.RawMessage, when time.Time) (los
 		switch it.Type {
 		case "text":
 			m.text(id, ordinal, *it.Text, itemAt)
+			if i == len(items)-1 {
+				m.flux[textID(id, ordinal)] = struct{}{}
+			}
 			ordinal++
 		case "tool":
 			if it.Name == subagentTool && it.State.Metadata.SessionID != "" {
 				m.subagent(call{name: it.Name, input: it.State.Input, at: itemAt}, it.State.Metadata, itemAt)
+				if runStatus(it.State.Metadata.Status) == sessionfeed.StatusRunning {
+					m.flux[markerPrefix+it.State.Metadata.SessionID] = struct{}{}
+				}
 			}
 		case "reasoning":
 		default:

@@ -311,6 +311,19 @@ func TestOpenCodeFeedStreamingIsNotBehind(t *testing.T) {
 		assert.Zero(t, c.replaced)
 		assert.False(t, c.last.Partial)
 	})
+	t.Run("a text of it the log lost", func(t *testing.T) {
+		eachCaller(t, func(t *testing.T, g *feedRig, c *caller) {
+			g.write(t, typed(16, "msg_1", "go"), step(17, "msg_2"),
+				strings.Replace(said(19, "msg_2", "second"), `"ordinal":0`, `"ordinal":1`, 1))
+			g.exports(t, exportTyped("msg_1", "go"),
+				strings.Replace(exportSaying("msg_2", "first"), `}]}`, `},{"type":"text","text":"second"},{"type":"text","text":"half a sen"}]}`, 1))
+			c.read(t)
+			c.poll(t, 2*rereadEvery)
+			assert.Subset(t, c.texts(), []string{"owner: go", "agent: first", "agent: second"})
+			assert.NotContains(t, c.texts(), "agent: half a sen", "only what is being written is left to the log")
+			assert.False(t, c.last.Partial)
+		})
+	})
 	t.Run("the answer ends during the export", func(t *testing.T) {
 		g := newFeedRig(t, nil)
 		g.exports(t, exportTyped("msg_1", "go"), exportSaying("msg_2", "half a sen"))
