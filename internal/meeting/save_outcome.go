@@ -189,8 +189,9 @@ func recordingFailed(err error) bool {
 	if localonly.IsItemError(err) {
 		return true
 	}
-	if errors.Is(err, digest.ErrAICall) || digest.ProviderDeferred(err) || errors.Is(err, aiconsent.ErrPaused) ||
-		errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+	var refused *localonly.CloudOnly // no model was asked
+	if errors.As(err, &refused) || errors.Is(err, digest.ErrAICall) || digest.ProviderDeferred(err) ||
+		errors.Is(err, aiconsent.ErrPaused) || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 		return false
 	}
 	// Any other category is a provider that serves nobody now: login, policy,

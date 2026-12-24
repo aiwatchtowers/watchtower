@@ -201,9 +201,10 @@ func TestRetryWaiting_ALocalFailureIsFinalAtOnce(t *testing.T) {
 		reply string
 		why   int
 	}{
-		"too long":   {on: func() error { return &localonly.ItemError{Kind: localonly.TooLong} }, why: db.TranscriptTooLong},
-		"bad reply":  {on: func() error { return &localonly.ItemError{Kind: localonly.BadReply} }, why: db.TranscriptFailed},
-		"unreadable": {reply: "not json", why: db.TranscriptFailed},
+		"too long":                {on: func() error { return &localonly.ItemError{Kind: localonly.TooLong} }, why: db.TranscriptTooLong},
+		"not sent for its length": {on: func() error { return &localonly.ItemError{Kind: localonly.TooLong, Limit: 100} }, why: db.TranscriptTooLong},
+		"bad reply":               {on: func() error { return &localonly.ItemError{Kind: localonly.BadReply} }, why: db.TranscriptFailed},
+		"unreadable":              {reply: "not json", why: db.TranscriptFailed},
 	} {
 		t.Run(name, func(t *testing.T) {
 			forBothTags(t, func(t *testing.T, r *savedRig, tag string) {
@@ -231,6 +232,8 @@ func TestRetryWaiting_AnUnusableProviderKeepsTheRow(t *testing.T) {
 		// A connection that timed out matches context.DeadlineExceeded too.
 		"no connection in time": digest.WithCause(fmt.Errorf("dial: %w", context.DeadlineExceeded), digest.ErrAICall),
 		// Only the cap on daemon calls counts, not a timeout the provider reports.
+		// Nobody was asked: the prompt may not leave and has no local form.
+		"refused as cloud only":  &localonly.CloudOnly{Sources: []string{"meetings"}},
 		"provider's own timeout": digest.WithCause(providers.WithFailure("claude", providers.Timeout, errors.New("timeout_error")), digest.ErrAICall),
 	} {
 		t.Run(name, func(t *testing.T) {
