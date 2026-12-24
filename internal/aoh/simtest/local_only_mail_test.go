@@ -127,7 +127,8 @@ func TestAOHLocalOnly_HostWithoutTheModelSendsNoMail(t *testing.T) {
 		assert.True(t, digest.ProviderDeferred(got.streams), "%v", got.streams)
 		assert.True(t, digest.ProviderDeferred(got.ideas), "%v", got.ideas)
 		assert.True(t, digest.ProviderDeferred(got.memory), "%v", got.memory)
-		assert.Equal(t, db.RunFailed, got.run.Status, got.run.Error)
+		assert.Equal(t, db.RunFailed, got.run.Status)
+		assert.Contains(t, got.run.Error, "isn't on this Mac", "for want of the model, and for nothing else")
 	}
 	assert.Empty(t, w.cloud[pi].tags, "no cloud model saw the text")
 	assert.Equal(t, piBefore, w.marks(w.gate.pi))

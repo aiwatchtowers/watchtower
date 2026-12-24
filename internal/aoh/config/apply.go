@@ -109,6 +109,10 @@ func Applied(hubDir string) (bool, error) {
 	return st.Once || (st.Sum != "" && !st.Partial), err
 }
 
+// Unlinked tells the applier, after its last tick, that no primary decides for
+// this host any more.
+func (a *Applier) Unlinked() { wtconfig.ReleaseLocalOnly(a.ConfigPath) }
+
 // Tick pulls the zone's changes and applies the config record when it
 // is new here or the last apply was partial.
 func (a *Applier) Tick(ctx context.Context, t transport.Transport) error {
@@ -121,6 +125,7 @@ func (a *Applier) Tick(ctx context.Context, t transport.Transport) error {
 		return err
 	}
 	if a.env == nil {
+		wtconfig.ReleaseLocalOnly(a.ConfigPath)
 		return nil
 	}
 	plain, err := peer.Open(a.Keys, peer.ConfigName, a.env)

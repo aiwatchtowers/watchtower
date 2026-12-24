@@ -54,8 +54,13 @@ func ReadLocalOnlyCopy(configPath string) *LocalOnlyCopy {
 
 // localOnlyNotWritten holds the config files that could not take an "on" or an
 // "unread" and may still say off. ReadLocalOnly refuses them in this process,
-// the one that does the host's work, until a write succeeds.
+// the one that does the host's work, until a write succeeds or
+// ReleaseLocalOnly.
 var localOnlyNotWritten sync.Map
+
+// ReleaseLocalOnly forgets a failed WriteLocalOnlyCopy: there is no copy of a
+// primary any more, and the file decides again.
+func ReleaseLocalOnly(configPath string) { localOnlyNotWritten.Delete(writeLockKey(configPath)) }
 
 var errLocalOnlyNotWritten = errors.New("the primary host's setting could not be written to the config file")
 

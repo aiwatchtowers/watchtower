@@ -380,6 +380,11 @@ func (s *aohRunnerStarter) start() (err error) {
 			// closes done when the daemon stops).
 			// The flock goes first: a start let in by started=false
 			// must find it free, not fail and wait aohRunnerRetry.
+			for _, k := range c.Tickers {
+				if u, ok := k.(interface{ Unlinked() }); ok { // the config applier
+					u.Unlinked()
+				}
+			}
 			s.d.SetWriterLease(nil)
 			unlock()
 			s.started.Store(false)

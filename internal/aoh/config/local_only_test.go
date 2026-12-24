@@ -9,7 +9,9 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"watchtower/internal/aoh/peer"
 	wtconfig "watchtower/internal/config"
+	"watchtower/internal/hub/transport"
 )
 
 const (
@@ -215,6 +217,70 @@ func TestAOHConfigLocalOnlyThatCannotBeWritten(t *testing.T) {
 	require.NoError(t, os.Chmod(dir, 0o700))
 	require.NoError(t, w.app.Tick(t.Context(), w.f))
 	assert.True(t, aohKeeps(t, w).Covers("slack"), "it does not wait for the retry")
+}
+
+// Once no primary decides for this host any more, a write that failed for one
+// holds nothing: the host's own file does.
+func TestAOHConfigLocalOnlyHoldEndsWithTheRecord(t *testing.T) {
+	for name, end := range map[string]func(t *testing.T, w *world){
+		"record deleted": func(t *testing.T, w *world) {
+			_, err := w.f.Delete(t.Context(), w.zone, []transport.DeleteItem{{Name: peer.ConfigName}})
+			require.NoError(t, err)
+			require.NoError(t, w.app.Tick(t.Context(), w.f))
+		},
+		"unlinked": func(_ *testing.T, w *world) { w.app.Unlinked() },
+	} {
+		t.Run(name, func(t *testing.T) {
+			w := newWorld(t)
+			writeFile(t, w.mac.env.ConfigPath, keepsSlack)
+			writeFile(t, w.aoh.env.ConfigPath, keepsNone)
+			require.NoError(t, w.pub.Tick(t.Context(), w.saved))
+			dir := filepath.Dir(w.aoh.env.ConfigPath)
+			require.NoError(t, os.Chmod(dir, 0o500))
+			t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
+			require.Error(t, w.app.Tick(t.Context(), w.f))
+			require.True(t, aohHeld(w))
+			end(t, w)
+			assert.False(t, aohKeeps(t, w).Enabled)
+		})
+	}
+}
+
+// Equal ticks leave the file and the marker alone and restart nothing, also in
+// a daemon that started in between.
+func TestAOHConfigLocalOnlyEqualTicksDoNothing(t *testing.T) {
+	for name, setting := range map[string]string{"on": keepsSlack, "off": keepsNone, "unread": acme} {
+		t.Run(name, func(t *testing.T) {
+			w := newWorld(t)
+			restarts := 0
+			w.app.Restart = func(string) { restarts++ }
+			path := w.aoh.env.ConfigPath
+			writeFile(t, w.mac.env.ConfigPath, setting)
+			if name == "unread" {
+				writeFile(t, w.mac.env.ConfigPath+markerFile, "")
+			}
+			writeFile(t, path, acme+"ai:\n  local_only: {enabled: "+map[bool]string{true: "false", false: "true"}[name != "off"]+
+				", model: other, sources: [email]}\n")
+			w.sync(t)
+			require.Equal(t, 1, restarts)
+			require.Equal(t, name == "unread", aohHeld(w))
+			before, err := os.Stat(path)
+			require.NoError(t, err)
+
+			again := &Applier{Env: w.app.Env, HubDir: w.app.HubDir, Zone: w.app.Zone, Keys: w.app.Keys, Mapper: w.app.Mapper,
+				Logf: w.app.Logf, Now: w.app.Now, Restart: w.app.Restart, RemoveAccount: w.app.RemoveAccount}
+			for _, a := range []*Applier{w.app, w.app, again, again} {
+				require.NoError(t, a.Tick(t.Context(), w.f))
+			}
+			after, err := os.Stat(path)
+			require.NoError(t, err)
+			assert.True(t, os.SameFile(before, after), "a write would replace the file")
+			assert.Equal(t, 1, restarts)
+			assert.Equal(t, name == "unread", aohHeld(w))
+			_, err = os.Stat(path + markerFile)
+			assert.Equal(t, name != "off", err == nil)
+		})
+	}
 }
 
 // What a newer primary may say and this build cannot write would leave a
