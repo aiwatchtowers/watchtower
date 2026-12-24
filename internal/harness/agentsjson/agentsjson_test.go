@@ -350,9 +350,32 @@ func TestLivePathsHungLoginShellIsCapped(t *testing.T) {
 	require.NoError(t, hung.Gone())
 }
 
+// The sign-in probes get the binaries the lookups found: Live starts no
+// login shell beyond LivePaths' ones.
+func TestLiveProbesStartNoLoginShell(t *testing.T) {
+	log := filepath.Join(t.TempDir(), "log")
+	harnesstest.SetLoginShell(t, "echo run >> '"+log+"'\nexit 1\n")
+	// Only Claude Code's and Codex's own lookups run, and neither's sign-in
+	// state starts a process: no real CLI can run.
+	e := noBinaries(t)
+	delete(e.Overrides, "claude")
+	delete(e.Overrides, "codex")
+	require.Contains(t, e.Overrides, copilot.ID)
+	runs := func(list func()) int {
+		require.NoError(t, os.WriteFile(log, nil, 0o600))
+		list()
+		b, err := os.ReadFile(log)
+		require.NoError(t, err)
+		return strings.Count(string(b), "run")
+	}
+	paths := runs(func() { LivePaths(t.Context(), e) })
+	require.Positive(t, paths, "no lookup ran the login shell")
+	assert.Equal(t, paths, runs(func() { Live(t.Context(), e) }))
+}
+
 // lookupLimit covers every login shell the modules' lookups may run, each at
-// its full timeout. A child process counts them (each module reads its shell
-// once per process), with a login shell that only logs its start.
+// its full timeout. A child process runs them, with a login shell that only
+// logs its start.
 func TestLookupLimitCoversEveryLoginShell(t *testing.T) {
 	const child = "WT_TEST_LOOKUP_CHILD"
 	if os.Getenv(child) != "" {

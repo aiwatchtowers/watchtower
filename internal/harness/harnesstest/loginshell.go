@@ -33,9 +33,10 @@ func SetLoginShell(t *testing.T, body string) (dir string) {
 // holds the shell's stdout. Each run and child holds a pipe open while alive.
 type HungShell struct {
 	Dir    string // HOME and PATH, as SetLoginShell's
-	pids   string
+	pids   string // of each run and its child
 	alive  *os.File
 	keeper *os.File
+	gone   bool
 }
 
 // hungShellWait bounds each wait for a process of a HungShell.
@@ -64,14 +65,20 @@ func SetHungLoginShell(t *testing.T) *HungShell {
 	s.alive = open(syscall.O_RDONLY)
 	s.keeper = open(syscall.O_WRONLY)
 	t.Cleanup(func() {
+		if s.gone {
+			return // nothing is left, and the pids may be others' by now
+		}
 		s.Kill()
-		_ = s.keeper.Close()
+		if err := s.Gone(); err != nil {
+			t.Errorf("after the kill: %v", err)
+		}
 	})
-	s.Dir = SetLoginShell(t, "echo $$ >> '"+s.pids+"'\nexec 3> '"+fifo+"'\n/bin/sleep 600 &\necho up >&3\nwait\n")
+	s.Dir = SetLoginShell(t, "echo $$ >> '"+s.pids+"'\nexec 3> '"+fifo+"'\n/bin/sleep 600 &\necho $! >> '"+s.pids+"'\necho up >&3\nwait\n")
 	return s
 }
 
-// Kill kills every run of the shell with its group.
+// Kill kills every run of the shell with its group, and its child by its own
+// pid: a run that leads no group would leave it behind.
 func (s *HungShell) Kill() {
 	b, _ := os.ReadFile(s.pids)
 	for f := range strings.FieldsSeq(string(b)) {
@@ -90,15 +97,18 @@ func (s *HungShell) Started() error {
 	})
 }
 
-// Gone waits until no run and no child of one is left; call it once, last.
+// Gone waits until no run and no child of one is left; call it last. After
+// an error the test's cleanup kills them and waits again.
 func (s *HungShell) Gone() error {
-	if err := s.keeper.Close(); err != nil {
+	if err := s.keeper.Close(); err != nil && !errors.Is(err, os.ErrClosed) {
 		return err
 	}
-	return bounded("a process of the login shell is still running", func() error {
+	err := bounded("a process of the login shell is still running", func() error {
 		_, err := io.Copy(io.Discard, s.alive)
 		return err
 	})
+	s.gone = err == nil
+	return err
 }
 
 // Join waits for a lookup that must end by itself. Past the deadline it

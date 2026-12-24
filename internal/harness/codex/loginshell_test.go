@@ -74,12 +74,8 @@ func TestFindBinary_WaitsForASlowLoginShell(t *testing.T) {
 		t.Errorf("loginShellWhich = %q, want %q", got, want)
 	}
 	// A codex installed in a system folder of this machine is found first.
-	for _, dir := range []string{"/opt/homebrew/bin", "/usr/local/bin"} {
-		p := filepath.Join(dir, "codex")
-		if _, err := os.Stat(p); err == nil {
-			want = p
-			break
-		}
+	if p, err := lookPathIn("codex", "/opt/homebrew/bin:/usr/local/bin"); err == nil {
+		want = p
 	}
 	if got := FindBinary(""); got != want {
 		t.Fatalf("FindBinary = %q, want %q", got, want)
