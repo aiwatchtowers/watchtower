@@ -43,6 +43,16 @@ final class HostedStack {
         return until()
     }
 
+    /// Turns the run loop and yields, so SwiftUI's own tasks and the test's both run, until `condition` holds.
+    func settle(_ condition: () -> Bool, file: StaticString = #filePath, line: UInt = #line) async throws {
+        for _ in 0..<500 {
+            if pump(until: condition) { return }
+            await Task.yield()
+        }
+        XCTFail("condition not met: \(Self.accessibilityLabels(in: window))", file: file, line: line)
+        throw CancellationError()
+    }
+
     /// The first navigation controller in the window's view controllers, breadth first.
     var navigationController: UINavigationController? {
         var queue = window.rootViewController.map { [$0] } ?? []

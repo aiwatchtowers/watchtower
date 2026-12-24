@@ -42,6 +42,7 @@ final class HubSessionFirstLoadTests: XCTestCase {
         holdLaunch: Bool = false
     ) async throws -> Wired {
         let (remote, poll, slow, path) = (RemoteFetchRecorder(), TickSleeper(), ManualTestClock(), FakeNetworkPath())
+        let makeNetworkPath: @Sendable () -> any NetworkPathReading = { path }
         remote.holding = holdLaunch
         let replicaPath = try replicaPath ?? makeReplicaPath()
         let keys = try TestE2E.phoneStore(epochs: epochs)
@@ -59,11 +60,8 @@ final class HubSessionFirstLoadTests: XCTestCase {
             startsActive: true,
             uploadRetriesAllowed: false,
             remoteReach: { try await remote.reaching($0) },
-            sleep: { wait in
-                guard wait == HubSession.firstLoadSlowAfter else { return try await poll.sleep(wait) }
-                try await slow.sleep(until: slow.now.advanced(by: wait), tolerance: nil)
-            },
-            makeNetworkPath: { path }
+            sleep: FirstLoadRecords.sleep(poll: poll, slow: slow),
+            makeNetworkPath: makeNetworkPath
         )
         addTeardownBlock { @MainActor in
             remote.release()
@@ -104,24 +102,12 @@ final class HubSessionFirstLoadTests: XCTestCase {
 
     /// `kind` records with these numbers, sealed under `epoch` and saved into the data zone; not read yet.
     private func save(_ kind: SliceKind, _ numbers: Range<Int>, epoch: UInt32 = 3, in wired: Wired) async throws {
-        let first = TestPhone.nextSeqBlock()
-        try await wired.transport.save(try numbers.enumerated().map { offset, number in
-            let slice = SliceRecord(kind: kind, id: "\(kind.rawValue)-\(number)", modifiedAt: Date(), payload: Data("{}".utf8))
-            return try TestE2E.sealedDataRecord(CloudRecordFactory.record(for: slice), epoch: epoch, seq: first + UInt64(offset))
-        })
+        try await wired.transport.save(try FirstLoadRecords.slices(kind, numbers, epoch: epoch))
     }
 
     /// The hub's heartbeat in the data zone.
     private func saveHeartbeat(epoch: UInt32 = 3, firstLoad: String? = "on", inbox: String? = "on", in wired: Wired) async throws {
-        let now = Date(timeIntervalSince1970: Date().timeIntervalSince1970.rounded(.down))
-        let beat = HeartbeatPayload(
-            updatedAt: now, appVersion: "1", hubID: TestE2E.hubID.uuidString, macName: "Acme Mac", flavor: .default,
-            lastPublishAt: now, lastRelayAt: now, relayBacklog: 0, accounts: [], enabledAt: now, ownerUser: "",
-            sharing: .none, capabilities: HeartbeatCapabilities(inbox: inbox, firstLoad: firstLoad))
-        try await wired.transport.save([
-            try TestE2E.sealedDataRecord(
-                CloudRecordFactory.record(for: beat, modifiedAt: now), epoch: epoch, seq: TestPhone.nextSeqBlock())
-        ])
+        try await wired.transport.save([try FirstLoadRecords.heartbeat(epoch: epoch, firstLoad: firstLoad, inbox: inbox)])
     }
 
     /// The hub's heartbeat copy with its word on the first load, in this phone's mailbox; not read yet.
@@ -133,24 +119,8 @@ final class HubSessionFirstLoadTests: XCTestCase {
         sealedAt: UInt32 = 4,
         in wired: Wired
     ) async throws {
-        let numbers = kinds.map { Dictionary(uniqueKeysWithValues: $0.map { ($0.key.rawValue, $0.value) }) }
-        let hint = FirstLoadHint(
-            link: Self.link, epoch: epoch, ready: ready, kinds: numbers, missing: missing?.map(\.rawValue))
-        let json = try XCTUnwrap(String(bytes: try JSONEncoder().encode(hint), encoding: .utf8))
-        let keys = TestE2E.hub(epoch: sealedAt, firstSeq: TestPhone.nextSeqBlock())
-        let named = try await TestPhone.transport().heartbeatCopyWireName()
-        let wire = try XCTUnwrap(named)
-        let frame = InnerFrame(
-            kind: RelayRecordKind.heartbeat.rawValue, id: "heartbeat",
-            payload: Data("{\"updated_at\":\(Int(Date().timeIntervalSince1970)),\"first_load\":\(json)}".utf8))
-        let envelope = try EnvelopeSealer.sealSymmetric(
-            frame, envelopeClass: .relayToPhone,
-            key: try keys.relayKey(.hubToPhone, deviceID: TestE2E.deviceID, epoch: sealedAt),
-            hubID: TestE2E.hubID, senderID: TestE2E.hubID, epoch: sealedAt, seq: try keys.nextSeq(),
-            context: EnvelopeContext(zone: .relay, wireName: wire), signer: nil)
-        try await wired.transport.save([
-            CloudRecord(recordName: wire, zone: .relay, kind: WireKind.envelope, modifiedAt: Date(), payload: envelope)
-        ])
+        let hint = FirstLoadRecords.hint(link: Self.link, epoch: epoch, ready: ready, kinds: kinds, missing: missing)
+        try await wired.transport.save([try await FirstLoadRecords.heartbeatCopy(hint, sealedAt: sealedAt)])
     }
 
     /// The transport's page handler for what was just saved.
@@ -1193,30 +1163,6 @@ final class HubSessionFirstLoadTests: XCTestCase {
         wired.session.refreshFirstLoad()
         XCTAssertEqual(try state(wired), shown)
         try await wired.session.store.writer.write { try $0.execute(sql: "ALTER TABLE slice_records_away RENAME TO slice_records") }
-    }
-}
-
-/// The network path a test sets.
-private final class FakeNetworkPath: NetworkPathReading {
-    private struct State {
-        var isOffline = false
-        var body: (@Sendable () -> Void)?
-    }
-
-    private let state = OSAllocatedUnfairLock(initialState: State())
-
-    var isOffline: Bool { state.withLock { $0.isOffline } }
-
-    func onChange(_ body: @escaping @Sendable () -> Void) {
-        state.withLock { $0.body = body }
-    }
-
-    func set(offline: Bool) {
-        let body = state.withLock { state in
-            state.isOffline = offline
-            return state.body
-        }
-        body?()
     }
 }
 

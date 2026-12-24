@@ -33,6 +33,17 @@ final class FirstLoadStripTests: XCTestCase {
         XCTAssertEqual(values(host, title), ["62%"])
     }
 
+    /// VoiceOver reads the percent as the strip's value; the bar inside must not say it again as an element of its own.
+    func testThePercentIsReadOnce() async throws {
+        let stage = try await makeStage()
+        stage.session.firstLoad = load(.loading, openedEarly: true)
+        let host = stage.host()
+        defer { host.close() }
+        try await settle(host) { self.labels(host).contains(self.title) }
+
+        XCTAssertEqual(labels(host).filter { $0.contains("percent") }, [])
+    }
+
     /// The first-load screen says it all while it is up.
     func testNoStripWhileTheFirstLoadScreenIsUp() async throws {
         let stage = try await makeStage()
@@ -194,12 +205,7 @@ final class FirstLoadStripTests: XCTestCase {
 
     /// Turns the run loop and yields, so SwiftUI's own tasks and the test's both run, until `condition` holds.
     private func settle(_ host: HostedStack, _ condition: () -> Bool) async throws {
-        for _ in 0..<500 {
-            if host.pump(until: condition) { return }
-            await Task.yield()
-        }
-        XCTFail("condition not met: \(labels(host))")
-        throw CancellationError()
+        try await host.settle(condition)
     }
 
     /// Turns enough for whatever was started to end, for a test that nothing more happens.

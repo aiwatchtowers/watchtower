@@ -165,6 +165,16 @@ final class FirstLoadViewTests: XCTestCase {
         XCTAssertTrue(HostedStack.accessibilityLabels(in: host.window).contains("Open now"))
     }
 
+    /// The mark stands centred in a column of a fixed width: at the largest text it must not reach the row's title.
+    func testLargestTextKeepsTheMarkOffTheTitle() {
+        for mark in [FirstLoadRowMark.current, .waiting, .done, .empty, .missing] {
+            let icon = UIHostingController(rootView: FirstLoadMarkIcon(mark: mark).dynamicTypeSize(.accessibility5))
+            let width = icon.sizeThatFits(in: CGSize(width: 1_000, height: 1_000)).width
+            XCTAssertGreaterThan(width, 0)
+            XCTAssertLessThan((width - PhoneMetrics.stepColumn) / 2, Spacing.medium, "\(mark): \(width) pt wide")
+        }
+    }
+
     // MARK: - Closing
 
     func testEndOpensTheInbox() async throws {
@@ -727,12 +737,7 @@ extension FirstLoadViewTests {
 
     /// Turns the run loop and yields, so SwiftUI's own tasks and the test's both run, until `condition` holds.
     private static func turn(_ host: HostedStack, _ condition: () -> Bool) async throws {
-        for _ in 0..<500 {
-            if host.pump(until: condition) { return }
-            await Task.yield()
-        }
-        XCTFail("condition not met: \(HostedStack.accessibilityLabels(in: host.window))")
-        throw CancellationError()
+        try await host.settle(condition)
     }
 
     private func progress(
