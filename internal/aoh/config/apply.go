@@ -132,9 +132,8 @@ func (a *Applier) Tick(ctx context.Context, t transport.Transport) error {
 		return err
 	}
 	// First, so nothing below makes this host work without the protection, and
-	// on every tick, before the hashes: the primary owns this setting, and a
-	// build that did not know the field has stored the hash of a record whose
-	// setting it skipped.
+	// on every tick, before the hashes: the primary owns this setting, whatever
+	// this host's own file has come to say.
 	localChanged, localErr := wtconfig.WriteLocalOnlyCopy(a.ConfigPath, rec.LocalOnly)
 	// The guard reads the file before each call; the restart is for what the
 	// daemon reads only at its start.

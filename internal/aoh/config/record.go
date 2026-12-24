@@ -61,8 +61,7 @@ type Record struct {
 	// LocalOnly is On This Mac Only (ai.local_only); nil when the switch was
 	// never used on the primary, and then the AOH keeps what it has. It is no
 	// key: it has a value for "cannot be read", so nothing else in the record
-	// waits for it, and an AOH of a build that does not know it skips the
-	// field where it would refuse the key.
+	// waits for it.
 	LocalOnly *wtconfig.LocalOnlyCopy `json:"local_only,omitempty"`
 	// Tables holds every Config-class table's rows, column → value, in
 	// natural-key order. prompts holds only the customised prompts;
