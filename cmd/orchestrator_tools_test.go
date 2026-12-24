@@ -9,6 +9,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"watchtower/internal/agentkind"
 	"watchtower/internal/config"
 	"watchtower/internal/harness/opencode/opencodetest"
 	"watchtower/internal/orchestrator"
@@ -56,6 +57,28 @@ func TestOrchestratorStart_IsWatchmansStart(t *testing.T) {
 	var refusal *workbenchfolders.Refusal
 	require.ErrorAs(t, err, &refusal)
 	assert.Equal(t, workbenchfolders.CodeAgentUnguarded, refusal.Code)
+}
+
+// restart_session asks the same rule before its stop: the wired check
+// refuses an agent nothing guards and passes the others.
+func TestOrchestratorCheckAgent_IsWatchmansStartsRule(t *testing.T) {
+	opencodetest.KnownProvider(t)
+	fx := newOrchestratorFx(t)
+	deps := orchestratorToolDeps(&config.Config{ActiveWorkspace: "test-ws"}, fx.d)
+	require.NotNil(t, deps.CheckAgent)
+	var unguarded int
+	for _, kind := range agentkind.All() {
+		err := deps.CheckAgent(context.Background(), string(kind))
+		if !kind.Unguarded() {
+			require.NoError(t, err, kind)
+			continue
+		}
+		unguarded++
+		var refusal *workbenchfolders.Refusal
+		require.ErrorAs(t, err, &refusal, kind)
+		assert.Equal(t, workbenchfolders.CodeAgentUnguarded, refusal.Code)
+	}
+	assert.NotZero(t, unguarded, "no agent to refuse")
 }
 
 // close_session removes the closed session's own folder through this

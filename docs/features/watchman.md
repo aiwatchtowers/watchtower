@@ -455,7 +455,7 @@ The goal chat sees its goal's **session tree** and can list, stop, restart, star
 - **Undo** is the opposite tool (restart for a stop); a message and a close have no undo, and `close_session` offers no Retry (`no_retry_tools.json`, Swift `noRetryTools`).
 - **Accepted races and parked items** (each ruling in the SDD ledger, cost in brackets):
   - The 6-live-sub-session limit is not under `start_session`'s process-local lock: two starts at once can pass it [a 7th live sub-session].
-  - A restart is stop then start, not atomic; the window leaves "stopped, not started again" [one manual restart].
+  - A restart is stop then start, not atomic; what would refuse the start (a parent being removed, the folder, an agent Watchman may not start) is asked first and stops nothing; the window leaves "stopped, not started again" [one manual restart].
   - A held line is not bound to a launch [a restarted run receives it]; a card stays `applied` when its line later fails to type [owner sees a queued line that never typed].
   - An owner's `ask` card is not rebound at apply when its target moved to another workbench; the tree check still refuses a session outside the goal's tree at apply [an Approve after a move acts in the new tree]. The no-workbench pin (hint omitted) is the same class.
   - The grace for a `starting` child is 5 min from a launch stamp that restart also writes; a failed Desktop reopen writes `last_active_at`, so it can block the parent's close for up to 5 min (decision #151) [wait and retry].

@@ -63,6 +63,11 @@ type ToolDeps struct {
 	// restart_session runs it before its stop, so a start that would be
 	// refused stops nothing. nil = no pre-check; the start still checks.
 	CheckFolder func(ctx context.Context, wb, folderID int64, sub bool) error
+	// CheckAgent is the refusal a Watchman start of agent would get for its
+	// having no guard (sessionstart.Port.CheckWatchmanStart), nothing
+	// started. restart_session asks it before its stop, as CheckFolder. nil
+	// = no pre-check; the start still checks.
+	CheckAgent func(ctx context.Context, agent string) error
 	// Close is close_session's cleanup (spec 2026-12-13 §3.6 step 3): the
 	// phone close's own (cmd: daemonSessionClose under closeCleanupLock) on
 	// a stopped session this close has marked. The tool takes the mark and

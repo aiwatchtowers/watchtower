@@ -403,6 +403,13 @@ func runRestart(ctx context.Context, d *db.DB, deps ToolDeps, a sessionArgs, cal
 			return nil, fmt.Errorf("%w; nothing was stopped", err)
 		}
 	}
+	// This start is Watchman's: an agent it may not start is refused here,
+	// before the stop too.
+	if deps.CheckAgent != nil {
+		if err := deps.CheckAgent(ctx, old.Kind); err != nil {
+			return nil, fmt.Errorf("%w; nothing was stopped", err)
+		}
+	}
 	run, running, err := runOf(ctx, deps, a.SessionID)
 	if err != nil {
 		return nil, err

@@ -49,14 +49,17 @@ type fakeSessions struct {
 	// folderErr is CheckFolder's answer; folderChecks its calls' sub flags.
 	folderErr    error
 	folderChecks []bool
-	delivery     string // the answer's delivery; "" = as the Answerer said
-	starts       []StartRequest
-	startIns     []watchmanact.StartPlace
-	stops        [][2]int64
-	answers      int
-	wakes        int
-	probe        func(where string) // called inside every effect
-	seq          int
+	// agentErr is CheckAgent's answer; agentChecks the agents it was asked of.
+	agentErr    error
+	agentChecks []string
+	delivery    string // the answer's delivery; "" = as the Answerer said
+	starts      []StartRequest
+	startIns    []watchmanact.StartPlace
+	stops       [][2]int64
+	answers     int
+	wakes       int
+	probe       func(where string) // called inside every effect
+	seq         int
 
 	// learnerWakes counts WakeLearner's calls.
 	learnerWakes int
@@ -176,6 +179,11 @@ func (f *fakeSessions) deps() ToolDeps {
 			f.hit("check_folder")
 			f.folderChecks = append(f.folderChecks, sub)
 			return f.folderErr
+		},
+		CheckAgent: func(_ context.Context, agent string) error {
+			f.hit("check_agent")
+			f.agentChecks = append(f.agentChecks, agent)
+			return f.agentErr
 		},
 		Stop: func(_ context.Context, id int64, launch uint64) error {
 			f.hit("stop")
