@@ -55,11 +55,15 @@ func localRetry(err error) error { return fmt.Errorf("%w (%w)", err, ErrLocalRet
 // localItem is the channel's window in ai_local_state. It starts with the
 // namespaced channel id, by which an account purge finds it. The window of a
 // channel without a mark has no fixed start (it moves with the clock), so it
-// is 0; a real mark never is.
+// is 0; a real mark never is. A backfill can open a window where the ordinary
+// run does, over other messages, so its items are its own.
 func (e batchEntry) localItem() string {
 	since := int64(e.since)
 	if e.unmarked {
 		since = 0
+	}
+	if e.backfill {
+		return fmt.Sprintf("%s@backfill:%d", e.channelID, since)
 	}
 	return fmt.Sprintf("%s@%d", e.channelID, since)
 }
@@ -215,6 +219,7 @@ func (p *Pipeline) clearLocalFailures(e batchEntry) {
 // so this can be so on every run. Its channels then go alone in the next one.
 func (p *Pipeline) halve(ctx context.Context, batch []batchEntry, cause error, total int, agg *batchAggregator, nowUnix float64) (deferred bool) {
 	mid := len(batch) / 2
+	left := 0
 	for _, half := range [][]batchEntry{batch[:mid], batch[mid:]} {
 		if !deferred && ctx.Err() == nil && agg.takeCall() {
 			deferred = p.processEntries(ctx, half, total, agg, nowUnix)
@@ -223,9 +228,17 @@ func (p *Pipeline) halve(ctx context.Context, batch []batchEntry, cause error, t
 		for _, e := range half {
 			p.sendAlone(e.localItem())
 		}
-		if !deferred { // else the wait is what the run reports
+		left += len(half)
+		if deferred { // the wait is what the run reports
+			agg.completed.Add(int32(len(half)))
+		} else {
 			p.failBatch(half, localRetry(cause), agg)
 		}
+	}
+	if left > 0 && p.OnProgress != nil {
+		p.lastStepMu.Lock()
+		p.OnProgress(int(agg.completed.Load()), total, fmt.Sprintf("%d channels left for the next run", left))
+		p.lastStepMu.Unlock()
 	}
 	return deferred
 }

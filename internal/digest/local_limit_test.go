@@ -149,7 +149,7 @@ func TestLocalLimit_BadChannelIsSkippedOnTheThirdRun(t *testing.T) {
 	assert.Zero(t, r.attempts("gamma"), "a failed batch blames no channel")
 
 	// The clock moves the first-run lookback; the channel is still the same item.
-	time.Sleep(1100 * time.Millisecond)
+	r.p.now = func() time.Time { return time.Now().Add(time.Minute) }
 	_, err = r.run()
 	require.Error(t, err, "nothing else to digest: the run failed")
 	assert.Equal(t, 2, r.attempts("poison"))
@@ -307,9 +307,32 @@ func TestLocalLimit_ModelGoesAwayWhileHalving(t *testing.T) {
 		}
 		return testProviderWait{}
 	}
+	var done, total int
+	r.p.OnProgress = func(d, n int, _ string) { done, total = d, n }
 	_, err = r.run()
 	require.True(t, ProviderDeferred(err), "%v", err)
 	assert.Len(t, r.gen.took(), 2, "the other half is not tried")
+	assert.Equal(t, 4, total)
+	assert.Equal(t, total, done, "the progress does not stop short")
+}
+
+// A backfill and the ordinary run can open a window at the same second. Each
+// has its own attempts at it.
+func TestLocalLimit_BackfillAndOrdinaryRunCountApart(t *testing.T) {
+	from, to := backfillRange()
+	r := newLimitRig(t, from+3600)
+	r.gen.bad["poison"] = errBadReply
+	for range 3 {
+		_, _, _ = r.p.RunBackfillWindow(context.Background(), 1, from, to)
+	}
+	require.Equal(t, 1, r.skipped())
+	require.Equal(t, 3, r.attempts("poison"))
+
+	r.p.SinceOverride = from
+	_, err := r.run()
+	require.NoError(t, err, "the other channels have their digests")
+	assert.Equal(t, 1, r.skipped())
+	assert.Equal(t, 4, r.attempts("poison"), "its first attempt, not the end")
 }
 
 // With no calls left in the run's budget a failed batch is not halved; its

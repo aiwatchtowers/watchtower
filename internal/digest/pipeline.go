@@ -201,6 +201,8 @@ type Pipeline struct {
 		ProcessDigestDecision(digestID int, channelID string, decisionText string) (int, error)
 	}
 
+	now func() time.Time // the end of a run's channel windows; tests set it
+
 	// alone holds the channel windows (batchEntry.localItem) that get a call of
 	// their own, and where they are cut (0: nowhere); see goesAlone and
 	// resumeAt. aloneMu guards it: batch workers write concurrently.
@@ -295,6 +297,7 @@ func New(database *db.DB, cfg *config.Config, gen Generator, logger *log.Logger)
 		cfg:       cfg,
 		generator: gen,
 		logger:    logger,
+		now:       time.Now,
 	}
 }
 
@@ -549,7 +552,7 @@ func (p *Pipeline) RunChannelDigests(ctx context.Context) (int, *Usage, error) {
 	if err := Preflight(WithSource(ctx, "digest.channel_batch"), p.generator); err != nil {
 		return 0, nil, err
 	}
-	nowUnix := float64(time.Now().Unix())
+	nowUnix := float64(p.now().Unix())
 
 	// `digest generate --since` is the operator escape hatch: it overrides every
 	// channel's own high-water mark with one uniform window.
@@ -947,6 +950,7 @@ func (p *Pipeline) buildBatchEntry(w channelWindow, nowUnix float64) (batchEntry
 		since:             w.since,
 		afterSince:        w.afterSince,
 		unmarked:          w.unmarked,
+		backfill:          p.backfill != nil,
 		consideredThrough: consideredThrough,
 		msgs:              msgs,
 		visibleCount:      visible,
@@ -2109,6 +2113,7 @@ type batchEntry struct {
 	since       float64
 	afterSince  bool // see channelWindow
 	unmarked    bool // see channelWindow
+	backfill    bool // built by a backfill (backfillScope)
 	alone       bool // see goesAlone
 	// behind: the entry is a piece of a window too long for the local model,
 	// so more may follow it (catchUp).
