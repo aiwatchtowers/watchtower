@@ -21,11 +21,9 @@ package enum LocalOnlyMarker {
     /// happens: the next read tries again.
     package static func keep(for configPath: String) throws {
         guard !exists(for: configPath) else { return }
-        try ConfigFileLock.ifFree(configPath: configPath) {
+        try ConfigFileLock.ifFree(configPath: configPath) { token in
             guard LocalOnlySettings.saysOn(configPath: configPath) else { return }
-            let fd = open(path(for: configPath), O_WRONLY | O_CREAT | O_CLOEXEC, 0o600)
-            guard fd >= 0 else { throw ConfigFileLock.LockError.system(errno) }
-            close(fd)
+            try ConfigFileWriter.createLocalOnlyMarker(configPath: configPath, token: token)
         }
     }
 
