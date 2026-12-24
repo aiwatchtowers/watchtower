@@ -153,6 +153,24 @@ func TestHidden_StaleIdeaDocumentStaysHidden(t *testing.T) {
 	}
 }
 
+// A merged idea stays hidden after the next index run too: its quotes live on
+// in the idea it was merged into.
+func TestHidden_MergedIdeaStaysHiddenWhenReindexed(t *testing.T) {
+	ctx := context.Background()
+	d := db.OpenTestDB(t)
+	seedHidden(t, d)
+	require.NoError(t, withTx(ctx, d, func(tx *sql.Tx) error { _, err := db.MergeIdeaTx(tx, 1, 7); return err }))
+	_, err := Reindex(ctx, d, []string{"idea"}, testNow())
+	require.NoError(t, err)
+	_, err = GetDocument(ctx, d, "idea:1", DocOptions{})
+	require.NoError(t, err)
+	for _, ref := range []string{"idea:1", "idea:7"} {
+		_, err = GetDocument(ctx, d, ref, DocOptions{Hidden: []string{config.LocalOnlySlack}})
+		var kept *HiddenError
+		require.ErrorAs(t, err, &kept, ref)
+	}
+}
+
 // Every index source and every source an idea can quote is classified, so a new
 // one cannot be added without deciding whose raw text it holds. Until then it
 // counts as raw text of any source.
