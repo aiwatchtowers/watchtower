@@ -25,9 +25,13 @@ func localStateTime(at time.Time) string {
 }
 
 // MarkLocalWaiting records that an item waits for the local model. A repeat
-// keeps the earliest time.
+// keeps the earliest time. A skipped item is left alone: its waiting row would
+// never go. Failures are never recorded with an empty item, so the row of a
+// whole tag (item "") is not affected.
 func (db *DB) MarkLocalWaiting(tag, item string, at time.Time) error {
-	if _, err := db.Exec(`INSERT INTO ai_local_state (kind, tag, item, at) VALUES ('waiting', ?, ?, ?)
+	if _, err := db.Exec(`INSERT INTO ai_local_state (kind, tag, item, at)
+		SELECT 'waiting', ?1, ?2, ?3
+		WHERE NOT EXISTS (SELECT 1 FROM ai_local_state WHERE kind = 'skipped' AND tag = ?1 AND item = ?2)
 		ON CONFLICT(kind, tag, item) DO UPDATE SET at = MIN(at, excluded.at)`, tag, item, localStateTime(at)); err != nil {
 		return fmt.Errorf("marking %s %q as waiting for the local model: %w", tag, item, err)
 	}

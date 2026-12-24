@@ -99,9 +99,22 @@ func TestLocalState_ClearRemovesWaitingAndFailingOnly(t *testing.T) {
 	assert.Equal(t, 1, attempts, "a success starts the count over")
 
 	skipLocalItem(t, d, "digest.channel", "c", localStateNow)
-	require.NoError(t, d.MarkLocalWaiting("digest.channel", "c", localStateNow))
 	require.NoError(t, d.ClearLocalState("digest.channel", "c"))
 	assert.Equal(t, []string{"skipped"}, localStateKinds(t, d, "digest.channel", "c"))
+}
+
+func TestLocalState_SkippedItemNeverWaits(t *testing.T) {
+	d := openTestDB(t)
+	skipLocalItem(t, d, "digest.channel", "a", localStateNow)
+	require.NoError(t, d.MarkLocalWaiting("digest.channel", "a", localStateNow))
+	assert.Equal(t, []string{"skipped"}, localStateKinds(t, d, "digest.channel", "a"))
+
+	// The tag's other items, the tag itself and the same item of another tag
+	// still wait.
+	for _, k := range [][2]string{{"digest.channel", "b"}, {"digest.channel", ""}, {"memory.extract", "a"}} {
+		require.NoError(t, d.MarkLocalWaiting(k[0], k[1], localStateNow))
+		assert.Equal(t, []string{"waiting"}, localStateKinds(t, d, k[0], k[1]))
+	}
 }
 
 func TestLocalState_EarliestWaitingTimeWins(t *testing.T) {
