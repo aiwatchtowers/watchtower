@@ -55,7 +55,9 @@ var ErrRecordTooLarge = errors.New("aoh config: the settings do not fit the conf
 type Record struct {
 	Format int `json:"format"`
 	// Keys maps each RecordKeyPaths entry config.yaml sets to the YAML
-	// text of its value; an absent path is unset on the AOH.
+	// text of its value; an absent path is unset on the AOH. It also holds
+	// On This Mac Only (wtconfig.LocalOnlyKeyPaths) once the switch was used
+	// on the primary; without it the AOH keeps what it has.
 	Keys map[string]string `json:"keys"`
 	// Tables holds every Config-class table's rows, column → value, in
 	// natural-key order. prompts holds only the customised prompts;
@@ -95,7 +97,8 @@ const (
 // workspaces and their Slack tokens, active_workspace, the hub, db,
 // privacy, transcripts and workbench sections, the CLI paths, the Ollama
 // URL, the chat's claude.ai switches, the sync loop's own cadence, the
-// Jira site binding, and the legacy features.* block.
+// Jira site binding, and the legacy features.* block. ai.local_only is not
+// here since its absence must not unset it: see Record.Keys.
 var RecordKeyPaths = []string{
 	"ai.provider", "ai.model", "ai.models", "ai.providers", "ai.fallback", "ai.context_budget", "ai.workers",
 	"sync.initial_history_days", "sync.backfill_days", "sync.sync_threads",

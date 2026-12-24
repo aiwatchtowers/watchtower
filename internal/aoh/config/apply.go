@@ -229,8 +229,8 @@ func (a *Applier) logf(format string, args ...any) {
 	}
 }
 
-// Apply applies rec here, each step atomic on its own: the recipe files
-// (each by rename), config.yaml (under its write lock, by rename), the
+// Apply applies rec here, each step atomic on its own: On This Mac Only (in
+// config.yaml), the recipe files (each by rename), the rest of config.yaml (under its write lock, by rename), the
 // owner's account removals (each its own idempotent removal), then every
 // table (one transaction). An error stops it; the caller has not recorded the
 // record as applied, so the next tick applies it again from the start and
@@ -238,13 +238,29 @@ func (a *Applier) logf(format string, args ...any) {
 // the steps before it did.
 func (a *Applier) Apply(ctx context.Context, rec Record) (Result, error) {
 	var res Result
-	var err error
+	localOnly, keys := map[string]string{}, map[string]string{}
+	for path, value := range rec.Keys {
+		if slices.Contains(wtconfig.LocalOnlyKeyPaths, path) {
+			localOnly[path] = value
+		} else {
+			keys[path] = value
+		}
+	}
+	// First, so no failure below leaves raw text going to the cloud. The guard
+	// reads the file before each call: this needs no restart.
+	localChanged, err := wtconfig.WriteLocalOnlyKeys(a.ConfigPath, localOnly)
+	if err != nil {
+		return res, fmt.Errorf("aoh config: %w", err)
+	}
+	res.ConfigChanged = localChanged
 	if res.RecipesWritten, res.RecipesRemoved, res.BuiltinsChanged, err = writeRecipes(a.WorkspaceDir, rec.Recipes); err != nil {
 		return res, err
 	}
-	if res.ConfigChanged, err = wtconfig.WriteKeys(a.ConfigPath, RecordKeyPaths, rec.Keys); err != nil {
+	keysChanged, err := wtconfig.WriteKeys(a.ConfigPath, RecordKeyPaths, keys)
+	if err != nil {
 		return res, fmt.Errorf("aoh config: %w", err)
 	}
+	res.ConfigChanged = localChanged || keysChanged
 	res.keysDone = true
 	// Removals before the tables: an account removed here resolves gone, so
 	// its rows are left out in this same apply rather than mapped onto it

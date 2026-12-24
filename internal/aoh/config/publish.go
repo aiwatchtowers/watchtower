@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -111,13 +112,20 @@ func (p *Publisher) logf(format string, args ...any) {
 	}
 }
 
-// Build reads the primary's settings into a record.
+// Build reads the primary's settings into a record. While On This Mac Only is
+// damaged or lost there is none: a record without it would leave an AOH that
+// has not had it yet sending raw text to the cloud. The zone keeps the last
+// one, and a new AOH does not start to work without a first one.
 func Build(ctx context.Context, env Env, keys journal.AccountKeys) (Record, error) {
 	rec := Record{Format: Format, Tables: map[string][]map[string]any{}}
-	var err error
+	localOnly, err := wtconfig.LocalOnlyKeys(env.ConfigPath)
+	if err != nil {
+		return Record{}, fmt.Errorf("aoh config: %w", err)
+	}
 	if rec.Keys, err = wtconfig.ReadKeys(env.ConfigPath, RecordKeyPaths); err != nil {
 		return Record{}, fmt.Errorf("aoh config: %w", err)
 	}
+	maps.Copy(rec.Keys, localOnly)
 	if rec.Recipes, err = readRecipes(env.WorkspaceDir); err != nil {
 		return Record{}, err
 	}
