@@ -271,6 +271,28 @@ struct ConfigServiceTests {
         #expect(text.contains("poll_interval"), "the rest of the snapshot is kept")
     }
 
+    /// A cached `enabled: false` would turn off protection the CLI turned on
+    /// after the last reload; without the section the daemon keeps holding.
+    @Test("Save after config.yaml was deleted does not write the cached ai.local_only back", arguments: [
+        "ai: {provider: claude, local_only: {enabled: false, model: m}}\nsync: {poll_interval: 5m}\n",
+        "AI: {provider: claude, Local_Only: {enabled: false}, local_only: {enabled: false}}\nsync: {poll_interval: 5m}\n",
+        "ai: {provider: claude, local_only.enabled: false}\nsync: {poll_interval: 5m}\n",
+        "ai: {provider: claude}\nAI.local_only: {enabled: false}\nai.Local_Only.enabled: false\nsync: {poll_interval: 5m}\n"
+    ])
+    func testSaveAfterTheFileWentDropsTheCachedLocalOnly(before: String) throws {
+        let path = makeTempConfig(before)
+        let service = ConfigService(configPath: path)
+        try FileManager.default.removeItem(atPath: path)
+        try service.save()
+        let text = try String(contentsOfFile: path, encoding: .utf8)
+        #expect(!text.lowercased().contains("local_only"), "\(text)")
+        #expect(text.contains("poll_interval"), "the rest of the snapshot is kept")
+
+        try FileManager.default.removeItem(atPath: path)
+        try service.saveBuiltinParameters(["briefing.hour": "9"])
+        #expect(try !String(contentsOfFile: path, encoding: .utf8).lowercased().contains("local_only"))
+    }
+
     @Test("Save over a config that exists but does not parse throws and writes nothing")
     func testSaveRefusesUnparsableConfig() throws {
         let path = makeTempConfig("ai: {background_runs: allowed}\nsync: {workers: 2}\n")

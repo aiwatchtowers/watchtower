@@ -11,11 +11,17 @@ import WatchtowerCore
 /// provider form).
 struct LocalOnlySettingsSection: View {
     @Environment(AppState.self) private var appState: AppState?
+    /// A closed Settings window does not always send `onDisappear`.
+    @State private var window = WindowPresence.onScreen
 
     var body: some View {
         if let model = appState?.localOnlySettings {
             LocalOnlySettingsForm(model: model)
-                .task { await model.refresh() }
+                .background(WindowVisibilityReader(presence: $window))
+                .task(id: window == .gone) {
+                    if window == .gone { model.closed() } else { await model.opened() }
+                }
+                .onDisappear { model.closed() }
                 .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
                     Task { await model.refresh() }
                 }
@@ -107,8 +113,8 @@ struct LocalOnlySettingsForm: View {
             if status.isLocked {
                 ManagedByOrganizationBadge()
             } else {
-                Text(model.line.text)
-                    .foregroundStyle(model.line.isReady ? Tone.success : Tone.warning)
+                Text(status.text)
+                    .foregroundStyle(statusColor(status))
                     .fixedSize(horizontal: false, vertical: true)
             }
             Spacer(minLength: Spacing.medium)
@@ -117,9 +123,18 @@ struct LocalOnlySettingsForm: View {
                 .buttonStyle(.kitSecondary)
                 .disabled(!status.enabled || !status.allowed || model.isTesting || model.isSaving)
         }
+        if let failure = model.testFailure {
+            Text(failure).font(.caption).foregroundStyle(Tone.warning).textSelection(.enabled)
+        }
         if let skipped = status.skippedLine {
             Text(skipped).font(.caption).foregroundStyle(.secondary)
         }
+    }
+
+    /// Off is no warning, also when its line says why there is no model.
+    private func statusColor(_ status: LocalOnlyStatus) -> Color {
+        guard status.enabled else { return .secondary }
+        return status.isReady ? Tone.success : Tone.warning
     }
 
     private func isOff(_ status: LocalOnlyStatus, _ change: LocalOnlyChange) -> Bool {

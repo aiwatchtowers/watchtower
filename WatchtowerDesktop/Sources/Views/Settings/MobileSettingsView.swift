@@ -529,7 +529,7 @@ private struct MobileSettingsDialogs: ViewModifier {
 /// Reports where the hosting window is (on screen, covered, or ordered out):
 /// a closed Settings window is ordered out, which SwiftUI does not always
 /// answer with `onDisappear`.
-private struct WindowVisibilityReader: NSViewRepresentable {
+struct WindowVisibilityReader: NSViewRepresentable {
     @Binding var presence: WindowPresence
 
     func makeNSView(context: Context) -> WindowVisibilityView {

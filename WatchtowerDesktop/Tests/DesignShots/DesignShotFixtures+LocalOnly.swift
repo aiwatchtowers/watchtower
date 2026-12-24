@@ -18,11 +18,13 @@ enum LocalOnlyShotFixtures {
         var sources = #"["slack","email"]"#
         var skipped = 0
         var allowed = true
+        var models = #"["local-model:30b"]"#
+        var model: String?
 
         var json: String {
             """
-            {"state":"\(state)","text":"\(text)","skipped_week":\(skipped),"models":["local-model:30b"],"enabled":\(enabled),
-             "sources":\(enabled ? sources : "[]"),"model":"\(enabled ? "local-model:30b" : "")","server":"http://127.0.0.1:11434",
+            {"state":"\(state)","text":"\(text)","skipped_week":\(skipped),"models":\(models),"enabled":\(enabled),
+             "sources":\(enabled ? sources : "[]"),"model":"\(model ?? (enabled ? "local-model:30b" : ""))","server":"http://127.0.0.1:11434",
              "on_battery":false,"allowed":\(allowed)}
             """
         }
@@ -33,6 +35,12 @@ enum LocalOnlyShotFixtures {
     private static let samples = [
         Sample(name: "off", state: "off", text: "", enabled: false),
         Sample(name: "ready", state: "ready", text: "Ready"),
+        Sample(name: "off-no-models", state: "off", text: "Local server isn't running", enabled: false, models: "[]"),
+        Sample(name: "server-down-day", state: "server_down",
+               text: "Local server isn't running · work has been waiting since Dec 22, 14:20"),
+        Sample(name: "settings-lost", state: "settings_unread",
+               text: "Watchtower's settings can't be read. Choose a model to repair them, or turn the switch off.",
+               sources: #"["slack","email","meetings"]"#, model: ""),
         Sample(name: "no-source", state: "no_source", text: "Choose at least one source: nothing is protected yet", sources: "[]"),
         Sample(name: "skipped", state: "ready", text: "Ready", skipped: 3),
         Sample(name: "server-down", state: "server_down", text: "Local server isn't running" + since),
@@ -55,6 +63,11 @@ enum LocalOnlyShotFixtures {
                 await model.change(.server("http://192.0.2.1:11434"))
                 return model
             },
+            shot("test-failed") {
+                let model = await model(ShotLocalCLI(status: samples[1].json))
+                await model.test()
+                return model
+            },
             shot("unreadable") { await model(ShotLocalCLI(status: nil)) }
         ]
     }
@@ -68,12 +81,13 @@ enum LocalOnlyShotFixtures {
 
     private static func model(_ cli: ShotLocalCLI) async -> LocalOnlySettingsModel {
         let model = LocalOnlySettingsModel(makeRunner: { cli }, configPath: { "config.yaml" })
-        await model.refresh()
+        await model.opened()
         return model
     }
 }
 
-/// `ai local status` answers `status` (nil: it fails), `set` refuses.
+/// `ai local status` answers `status` (nil: it fails), `set` refuses, `test`
+/// ends at its limit.
 private struct ShotLocalCLI: CLIRunnerProtocol {
     let status: String?
 
@@ -82,6 +96,7 @@ private struct ShotLocalCLI: CLIRunnerProtocol {
             let refusal = "Error: The server http://192.0.2.1:11434 isn't on this Mac, so it can't be used while data must stay here"
             throw CLIRunnerError.nonZeroExit(code: 1, stderr: refusal)
         }
+        if args.contains("test") { return Data(#"{"ok":false,"text":"The test took too long and was stopped"}"#.utf8) }
         guard let status else { throw CLIRunnerError.nonZeroExit(code: 1, stderr: "") }
         return Data(status.utf8)
     }

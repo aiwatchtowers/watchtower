@@ -12,9 +12,12 @@ private final class LocalCLI: CLIRunnerProtocol, @unchecked Sendable {
     private var origins: [CLIOrigin] = []
     private var answers: [String: [Result<String, Error>]] = [:]
     private var held: Set<String> = []
+    private var limits: [TimeInterval?] = []
+    private var serverRefusal: String?
 
     var calls: [[String]] { lock.withLock { recorded } }
     var modelOrigins: [CLIOrigin] { lock.withLock { origins } }
+    var timeouts: [TimeInterval?] { lock.withLock { limits } }
     var sets: [[String]] { calls.filter { $0[4] == "set" }.map { Array($0.dropFirst(6)) } }
 
     /// The next answers of `verb`; the last one repeats.
@@ -25,6 +28,9 @@ private final class LocalCLI: CLIRunnerProtocol, @unchecked Sendable {
     func fail(_ verb: String, stderr: String) {
         lock.withLock { answers[verb] = [.failure(CLIRunnerError.nonZeroExit(code: 1, stderr: stderr))] }
     }
+
+    /// Every `set --server` fails with `reason`; other changes do not.
+    func refuseServer(_ reason: String) { lock.withLock { serverRefusal = reason } }
 
     func hold(_ verb: String) { lock.withLock { _ = held.insert(verb) } }
     func release(_ verb: String) {
@@ -41,8 +47,11 @@ private final class LocalCLI: CLIRunnerProtocol, @unchecked Sendable {
         return try await answered(args)
     }
 
-    func runModel(args: [String], origin: CLIOrigin, timeout _: TimeInterval?, stdin _: Data?) async throws -> Data {
-        lock.withLock { origins.append(origin) }
+    func runModel(args: [String], origin: CLIOrigin, timeout: TimeInterval?, stdin _: Data?) async throws -> Data {
+        lock.withLock {
+            origins.append(origin)
+            limits.append(timeout)
+        }
         return try await answered(args)
     }
 
@@ -50,13 +59,22 @@ private final class LocalCLI: CLIRunnerProtocol, @unchecked Sendable {
         let verb = args[4]
         let answer = lock.withLock { () -> Result<String, Error> in
             recorded.append(args)
+            if let serverRefusal, args.contains(where: { $0.hasPrefix("--server=") }) {
+                return .failure(CLIRunnerError.nonZeroExit(code: 1, stderr: "Error: \(serverRefusal)\n"))
+            }
             guard var list = answers[verb], let first = list.first else { return .success("{}") }
             if list.count > 1 { list.removeFirst() }
             answers[verb] = list
             return first
         }
         signal.changed()
-        await signal.until { [self] in !lock.withLock { held.contains(verb) } }
+        // A cancelled call ends, as the real runner's child process does.
+        await withTaskCancellationHandler {
+            await signal.until { [self] in !lock.withLock { held.contains(verb) } }
+        } onCancel: { [self] in
+            release(verb)
+        }
+        try Task.checkCancellation()
         return Data(try answer.get().utf8)
     }
 }
@@ -83,7 +101,7 @@ final class LocalOnlySettingsModelTests: XCTestCase {
     private func makeModel() async -> LocalOnlySettingsModel {
         let cli = cli
         let model = LocalOnlySettingsModel(makeRunner: { cli }, configPath: { "/c.yaml" }, onSaved: { [weak self] in self?.saves += 1 })
-        await model.refresh()
+        await model.opened()
         return model
     }
 
@@ -91,8 +109,8 @@ final class LocalOnlySettingsModelTests: XCTestCase {
         cli.answer("status", status(skipped: 3))
         let model = await makeModel()
         XCTAssertEqual(cli.calls, [["--config", "/c.yaml", "ai", "local", "status", "--json"]])
-        XCTAssertEqual(model.line.text, "Ready")
-        XCTAssertTrue(model.line.isReady)
+        XCTAssertEqual(model.status?.text, "Ready")
+        XCTAssertEqual(model.status?.isReady, true)
         XCTAssertEqual(model.status?.skippedLine, "3 items skipped this week")
     }
 
@@ -197,7 +215,7 @@ final class LocalOnlySettingsModelTests: XCTestCase {
         XCTAssertEqual(model.status?.state, "off")
     }
 
-    func testTheTypedServerIsSavedOnceAndGoesWithTheNextChange() async {
+    func testTheTypedServerIsSavedOnceAndBeforeTheNextChange() async {
         cli.answer("status", status())
         cli.answer("set", saved)
         let model = await makeModel()
@@ -211,7 +229,8 @@ final class LocalOnlySettingsModelTests: XCTestCase {
         XCTAssertNil(model.serverDraft)
         model.serverDraft = "http://127.0.0.1:2"
         await model.change(.enabled(true))
-        XCTAssertEqual(cli.sets, [["--server=http://127.0.0.1:1"], ["--enabled=true", "--server=http://127.0.0.1:2"]])
+        XCTAssertEqual(cli.sets, [["--server=http://127.0.0.1:1"], ["--server=http://127.0.0.1:2"], ["--enabled=true"]])
+        XCTAssertNil(model.serverDraft)
     }
 
     func testARefusedServerStaysTypedAndDoesNotHoldUpTurningOff() async {
@@ -227,16 +246,140 @@ final class LocalOnlySettingsModelTests: XCTestCase {
         XCTAssertEqual(cli.sets.last, ["--enabled=false"])
     }
 
-    func testATestIsTheOwnersAndItsFailureLastsAsLongAsTheState() async {
-        cli.answer("status", status("server_down", "Local server isn't running · work has been waiting since 14:20"))
-        cli.answer("test", #"{"ok":false,"text":"Local server isn't running","context_tokens":0}"#)
+    func testARefusedServerDoesNotBlockOtherChanges() async {
+        cli.answer("status", status())
+        cli.answer("set", saved)
+        cli.refuseServer("The server http://192.0.2.1:1 isn't on this Mac")
+        let model = await makeModel()
+        model.serverDraft = "http://192.0.2.1:1"
+        await model.change(.source("email", true))
+        XCTAssertEqual(cli.sets, [["--server=http://192.0.2.1:1"], ["--add-source", "email"]])
+        XCTAssertEqual(saves, 1)
+        XCTAssertEqual(model.errorLine, "The server http://192.0.2.1:1 isn't on this Mac")
+        XCTAssertEqual(model.serverDraft, "http://192.0.2.1:1")
+        XCTAssertFalse(model.isSaving)
+    }
+
+    // MARK: Test
+
+    private let failed = #"{"ok":false,"text":"Local server isn't running","context_tokens":0}"#
+    private let passed = #"{"ok":true,"text":"Ready","context_tokens":32768}"#
+
+    func testATestIsTheOwnersAndHasALimit() async {
+        cli.answer("status", status())
+        cli.answer("test", passed)
         let model = await makeModel()
         await model.test()
         XCTAssertEqual(cli.modelOrigins, [.owner])
-        XCTAssertEqual(model.line.text, "Local server isn't running")
+        XCTAssertEqual(cli.timeouts, [330], "a little over the CLI's own 5 minutes")
+        XCTAssertNil(model.testFailure)
+    }
+
+    func testAFailedTestIsALineOfItsOwnUntilTheNextStatus() async {
         cli.answer("status", status())
+        cli.answer("set", saved)
+        cli.answer("test", failed)
+        let model = await makeModel()
+        await model.test()
+        XCTAssertEqual(model.testFailure, "Local server isn't running")
+        XCTAssertEqual(model.status?.text, "Ready")
         await model.refresh()
-        XCTAssertEqual(model.line.text, "Ready")
+        XCTAssertNil(model.testFailure, "the same state, read again")
+
+        await model.test()
+        XCTAssertNotNil(model.testFailure)
+        await model.change(.onBattery(true))
+        XCTAssertNil(model.testFailure)
+
+        await model.test()
+        XCTAssertNotNil(model.testFailure)
+        cli.answer("test", passed)
+        await model.test()
+        XCTAssertNil(model.testFailure)
+    }
+
+    func testAFailedTestNeverReplacesTheReasonAndTheWaitingTime() async {
+        let line = "Local server isn't running · work has been waiting since 14:20"
+        cli.answer("status", status("server_down", line))
+        cli.answer("test", failed)
+        let model = await makeModel()
+        await model.test()
+        XCTAssertEqual(model.status?.text, line)
+        XCTAssertNil(model.testFailure, "the status says the same already")
+    }
+
+    func testATestUsesTheAddressTheFieldShows() async {
+        cli.answer("status", status())
+        cli.answer("set", saved)
+        cli.answer("test", passed)
+        let model = await makeModel()
+        model.serverDraft = "http://127.0.0.1:2"
+        await model.test()
+        XCTAssertEqual(cli.calls.map { $0[4] }, ["status", "set", "status", "test", "status"])
+
+        cli.refuseServer("The server http://192.0.2.1:1 isn't on this Mac")
+        model.serverDraft = "http://192.0.2.1:1"
+        await model.test()
+        XCTAssertEqual(cli.modelOrigins.count, 1, "never an address the owner does not see")
+        XCTAssertEqual(model.errorLine, "The server http://192.0.2.1:1 isn't on this Mac")
+        XCTAssertFalse(model.isTesting)
+    }
+
+    func testClosingEndsATestAndASecondPressStartsNone() async {
+        cli.answer("status", status())
+        let model = await makeModel()
+        cli.hold("test")
+        let test = Task { await model.test() }
+        await cli.untilCalled("test")
+        await model.test()
+        XCTAssertEqual(cli.modelOrigins.count, 1)
+        model.closed()
+        await test.value // the held call ends only by being cancelled
+        XCTAssertFalse(model.isTesting)
+        XCTAssertNil(model.testFailure)
+        XCTAssertNil(model.errorLine)
+    }
+
+    // MARK: Closing with a question open
+
+    func testClosingDropsTheQuestion() async {
+        cli.answer("status", status())
+        cli.answer("set", asks(2))
+        let model = await makeModel()
+        await model.change(.enabled(false))
+        XCTAssertNotNil(model.confirmation)
+        model.closed()
+        XCTAssertNil(model.confirmation)
+        await model.opened()
+        XCTAssertNil(model.confirmation)
+        XCTAssertEqual(cli.sets, [["--enabled=false"]], "nothing was confirmed")
+        XCTAssertEqual(model.status?.enabled, true)
+    }
+
+    func testAQuestionThatComesAfterClosingIsDropped() async {
+        cli.answer("status", status())
+        cli.answer("set", asks(2))
+        let model = await makeModel()
+        cli.hold("set")
+        let change = Task { await model.change(.enabled(false)) }
+        await cli.untilCalled("set")
+        model.closed()
+        cli.release("set")
+        await change.value
+        XCTAssertNil(model.confirmation)
+        XCTAssertEqual(saves, 0)
+    }
+
+    // MARK: Damaged settings
+
+    /// The CLI takes only a call that says on or off, and the screen shows the
+    /// switch on: every other change keeps it on.
+    func testAChangeOfDamagedSettingsSaysTheSwitchIsOn() async {
+        cli.answer("status", status("settings_unread", "Watchtower's settings can't be read."))
+        cli.answer("set", saved)
+        let model = await makeModel()
+        for change in [LocalOnlyChange.model("m"), .source("email", false), .enabled(false)] { await model.change(change) }
+        XCTAssertEqual(cli.sets, [["--enabled=true", "--model=m"], ["--enabled=true", "--remove-source", "email"], ["--enabled=false"]])
     }
 
     func testATestOfOlderSettingsIsDropped() async {
@@ -251,7 +394,7 @@ final class LocalOnlySettingsModelTests: XCTestCase {
         await model.change(.model("other"))
         cli.release("test")
         await test.value
-        XCTAssertEqual(model.line.text, "Ready")
+        XCTAssertNil(model.testFailure)
         XCTAssertFalse(model.isTesting)
     }
 

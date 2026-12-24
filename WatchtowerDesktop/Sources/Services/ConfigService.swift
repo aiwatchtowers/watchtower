@@ -710,19 +710,37 @@ final class ConfigService {
         return out
     }
 
+    /// `yaml` without On This Mac Only (`ai.local_only`), in every spelling
+    /// and key case Go looks for: a snapshot's `enabled: false` would turn off
+    /// protection that was turned on since. While the file does not say it,
+    /// the daemon goes on holding what it held.
+    static func withoutLocalOnly(_ yaml: [String: Any]) -> [String: Any] {
+        func drop(_ section: String, from map: [String: Any]) -> [String: Any] {
+            map.filter { key, _ in
+                let key = key.lowercased()
+                return key != section && !key.hasPrefix(section + ".")
+            }
+        }
+        var out = drop("ai.local_only", from: yaml)
+        for (key, value) in out where key.lowercased() == "ai" {
+            if let ai = value as? [String: Any] { out[key] = drop("local_only", from: ai) }
+        }
+        return out
+    }
+
     /// Re-reads the file inside the config write lock (`ConfigFileLock`),
     /// lets `change` edit it and writes the whole file through
     /// `ConfigFileWriter` (owner-only: it holds tokens). Returns what was
     /// written. Reading inside the lock, not the `rawYAML` snapshot of the
     /// last reload(), keeps the sections another process wrote meanwhile
     /// (`watchtower jira login`, `ai background allow`, …); `rawYAML` is the
-    /// fallback only when the file is gone, without `ai.background_runs`. A file that exists but cannot be
-    /// read or parsed throws `ConfigUnreadableError` and is not written: a
+    /// fallback only when the file is gone, without `ai.background_runs` and
+    /// `ai.local_only`. A file that exists but cannot be read or parsed throws `ConfigUnreadableError` and is not written: a
     /// snapshot would drop the keys only the file holds.
     private func writeLocked(_ change: (inout [String: Any]) throws -> Void) throws -> [String: Any] {
         var written: [String: Any] = [:]
         try fileAccess.withLock(configPath) { token in
-            var yaml = try lockedYAMLOnDisk() ?? Self.withoutBackgroundRuns(rawYAML)
+            var yaml = try lockedYAMLOnDisk() ?? Self.withoutLocalOnly(Self.withoutBackgroundRuns(rawYAML))
             try change(&yaml)
             try fileAccess.writeConfigFile(try Yams.dump(object: yaml, allowUnicode: true), configPath, token)
             written = yaml

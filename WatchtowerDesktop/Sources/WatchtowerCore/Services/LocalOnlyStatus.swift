@@ -119,9 +119,15 @@ package final class LocalOnlySettingsModel {
     /// The server field's text while it differs from the saved address.
     package var serverDraft: String?
     package var confirmation: Confirmation?
+    /// Why the last test failed, until the next look at the state. A line of
+    /// its own: the status line keeps its reason and waiting time. Nil when
+    /// that line gives the same reason.
+    package private(set) var testFailure: String?
 
-    /// A failed test, shown while the state it was made in lasts.
-    private var failedTest: (text: String, state: String?)?
+    /// The section is on screen. A question that comes after it closed is
+    /// dropped: nothing was changed, and nobody would answer it.
+    @ObservationIgnored private var isOpen = false
+    @ObservationIgnored private var testRun: Task<Void, Never>?
     /// Counts reads and writes: a read that a later one overtook is dropped.
     @ObservationIgnored private var generation = 0
     /// Counts saved changes: a test of the settings before one is dropped.
@@ -138,11 +144,16 @@ package final class LocalOnlySettingsModel {
         self.onSaved = onSaved
     }
 
-    /// The status line: a failed test's reason while it still applies, else
-    /// the state's.
-    package var line: (text: String, isReady: Bool) {
-        if let failedTest, failedTest.state == status?.state { return (failedTest.text, false) }
-        return (status?.text ?? "", status?.isReady ?? false)
+    package func opened() async {
+        isOpen = true
+        await refresh()
+    }
+
+    /// A write under way goes on; a test does not (its process ends).
+    package func closed() {
+        isOpen = false
+        confirmation = nil
+        testRun?.cancel()
     }
 
     package func refresh() async {
@@ -158,20 +169,33 @@ package final class LocalOnlySettingsModel {
             let read = try JSONDecoder().decode(LocalOnlyStatus.self, from: data)
             guard mine == generation else { return }
             status = read
+            testFailure = nil
             if clearsError { errorLine = nil }
         } catch {
-            guard mine == generation else { return }
+            // Cancelled: the section closed, and reads again when it opens.
+            guard mine == generation, !Task.isCancelled else { return }
+            testFailure = nil
             status = nil // what is saved is not known, so nothing is claimed
             errorLine = Self.reason(error)
         }
     }
 
     /// Writes `change`, or asks first (`confirmation`) when the CLI answers
-    /// that waiting work would go to the cloud.
+    /// that waiting work would go to the cloud. An address still being typed
+    /// is saved first, on its own: a refused one stays in the field with its
+    /// reason and holds up nothing.
     package func change(_ change: LocalOnlyChange) async {
-        var args = change.args
-        if !change.turnsOff, let typed = unsavedServer, change != .server(typed) { args += LocalOnlyChange.server(typed).args }
-        await write(args)
+        var writes = [args(change)]
+        if !change.turnsOff, let typed = unsavedServer, change != .server(typed) { writes.insert(args(.server(typed)), at: 0) }
+        await write(writes)
+    }
+
+    /// Damaged settings take only a change that says on or off. The screen
+    /// shows them on, so any other change keeps them on.
+    private func args(_ change: LocalOnlyChange) -> [String] {
+        if case .enabled = change { return change.args }
+        let isDamaged = status?.state == "settings_unread" && status?.allowed == true
+        return (isDamaged ? LocalOnlyChange.enabled(true).args : []) + change.args
     }
 
     /// Saves the typed address, if it is not the saved one.
@@ -185,7 +209,7 @@ package final class LocalOnlySettingsModel {
 
     package func confirm(_ asked: Confirmation) async {
         confirmation = nil
-        await write(asked.args, confirmed: asked.waiting)
+        await write([asked.args], confirmed: asked.waiting)
     }
 
     private var unsavedServer: String? {
@@ -198,27 +222,33 @@ package final class LocalOnlySettingsModel {
         let waiting: Int
     }
 
-    private func write(_ args: [String], confirmed: Int? = nil) async {
+    /// Makes the `writes` one after another, then reads the state once.
+    private func write(_ writes: [[String]], confirmed: Int? = nil) async {
         guard !isSaving else { return }
         isSaving = true
         defer { isSaving = false }
         errorLine = nil
-        do {
-            let allowed = confirmed.map { ["--confirm-waiting", String($0)] } ?? []
-            let data = try await makeRunner().run(args: command("set") + args + allowed)
-            let answer = try JSONDecoder().decode(SetAnswer.self, from: data)
-            if answer.saved {
-                changes += 1
-                failedTest = nil
-                if args.contains(where: { $0.hasPrefix("--server=") }) { serverDraft = nil }
-                onSaved()
-            } else {
-                confirmation = Confirmation(args: args, waiting: answer.waiting)
+        for args in writes {
+            do {
+                try await set(args, confirmed: confirmed)
+            } catch {
+                errorLine = Self.reason(error)
             }
-        } catch {
-            errorLine = Self.reason(error)
         }
         await read(clearsError: false)
+    }
+
+    private func set(_ args: [String], confirmed: Int?) async throws {
+        let allowed = confirmed.map { ["--confirm-waiting", String($0)] } ?? []
+        let data = try await makeRunner().run(args: command("set") + args + allowed)
+        let answer = try JSONDecoder().decode(SetAnswer.self, from: data)
+        if answer.saved {
+            changes += 1
+            if args.contains(where: { $0.hasPrefix("--server=") }) { serverDraft = nil }
+            onSaved()
+        } else if isOpen {
+            confirmation = Confirmation(args: args, waiting: answer.waiting)
+        }
     }
 
     private struct TestAnswer: Decodable {
@@ -226,25 +256,40 @@ package final class LocalOnlySettingsModel {
         let text: String
     }
 
-    /// Runs one made-up prompt on the local model.
+    /// The CLI stops a test after 5 minutes and says so; this one is for a CLI
+    /// that does not.
+    private static let testLimit: TimeInterval = 330
+
+    /// Runs one made-up prompt on the local model at the address the field
+    /// shows, which is saved first; a refused one is not tested.
     package func test() async {
         guard !isTesting else { return }
         isTesting = true
         defer { isTesting = false }
-        failedTest = nil
+        testFailure = nil
         errorLine = nil
+        await commitServer()
+        guard unsavedServer == nil, isOpen else { return }
+        let run = Task { await runTest() }
+        testRun = run
+        await run.value
+        testRun = nil
+    }
+
+    private func runTest() async {
         let before = changes
         var failure: String?
         do {
-            let data = try await makeRunner().runModel(args: command("test"), origin: .owner, timeout: nil, stdin: nil)
+            let data = try await makeRunner().runModel(args: command("test"), origin: .owner, timeout: Self.testLimit, stdin: nil)
             let answer = try JSONDecoder().decode(TestAnswer.self, from: data)
             failure = answer.ok ? nil : answer.text
         } catch {
             failure = Self.reason(error)
         }
-        guard before == changes, !isSaving else { return }
+        guard before == changes, !isSaving, !Task.isCancelled else { return }
         await read(clearsError: true) // the model is loaded now, so its context is known
-        if let failure, before == changes { failedTest = (failure, status?.state) }
+        guard let failure, before == changes, !Task.isCancelled else { return }
+        if status?.text.hasPrefix(failure) != true { testFailure = failure }
     }
 
     private func command(_ verb: String) -> [String] {
