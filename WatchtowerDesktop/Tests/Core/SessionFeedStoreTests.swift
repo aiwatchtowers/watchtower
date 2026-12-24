@@ -21,7 +21,11 @@ final class SessionFeedStoreTests: XCTestCase {
     }
 
     private func payload(
-        cursor: String = "c1", entries: String = "", subagents: String = "", activity: String = "null", before: String? = nil,
+        cursor: String = "c1",
+        entries: String = "",
+        subagents: String = "",
+        activity: String = "null",
+        before: String? = nil,
         replaced: String? = nil
     ) -> String {
         let beforeKey = (before.map { #","before":"\#($0)""# } ?? "") + (replaced.map { #","replaced":["\#($0)"]"# } ?? "")
@@ -296,7 +300,8 @@ final class SessionFeedStoreTests: XCTestCase {
             entry(id, kind).replacingOccurrences(of: #""conversation":"main""#, with: #""conversation":"\#(conversation)""#)
         }
         let runner = FakeRunner([
-            .success(payload(entries: [of("a", "a1"), of("a", "a2"), of("b", "b:sep", "separator"), of("b", "b2")].joined(separator: ","), before: "a1")),
+            .success(payload(entries: [of("a", "a1"), of("a", "a2"), of("b", "b:sep", "separator"), of("b", "b2")]
+                .joined(separator: ","), before: "a1")),
             .success(payload(cursor: "c2", entries: [of("b", "b1"), of("b", "b2"), of("c", "c:sep", "separator"), of("c", "c1")]
                 .joined(separator: ","), replaced: "b")),
             .success(payload(cursor: "c3", entries: of("d", "d1"), replaced: "d"))

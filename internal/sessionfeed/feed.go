@@ -110,8 +110,8 @@ type Feed struct {
 	Partial bool
 }
 
-// ErrPartialPage: the entry an earlier page ends at is not in what could be
-// read of the chat just now. Asking again can answer.
+// ErrPartialPage is an earlier page whose end is not in what could be read of
+// the chat just now. Asking again can answer.
 var ErrPartialPage = errors.New("the chat could not be read in full, so its earlier page is not known now")
 
 // Build assembles the chat of the conversations in ledger order. With after,
