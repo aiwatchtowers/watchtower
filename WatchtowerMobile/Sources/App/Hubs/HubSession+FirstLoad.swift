@@ -1,6 +1,27 @@
 import Foundation
 import WatchtowerSync
 
+/// The fetches by what they read. The transport joins a fetch to a pull already running, so one counts only as far
+/// back as the oldest fetch still waiting on the remote when it began (`since`): its read may be that one's.
+struct FullReads {
+    /// The latest `since` of a fetch that read every zone to its end and applied it.
+    var last = 0
+    /// `since` by the serial of each fetch begun and not back from the remote yet.
+    private var waiting: [Int: Int] = [:]
+
+    var isWaiting: Bool { !waiting.isEmpty }
+
+    /// Returns the fetch's `since`.
+    mutating func began(_ serial: Int) -> Int {
+        let since = waiting.values.reduce(serial, min)
+        waiting[serial] = since
+        return since
+    }
+
+    /// The remote answered, either way. Returns the fetch's `since`; 0 for one that never began.
+    mutating func ended(_ serial: Int) -> Int { waiting.removeValue(forKey: serial) ?? 0 }
+}
+
 /// What the session remembers of the pending first load between two looks at the store. In memory only: after a
 /// restart the first successful fetch counts for both moments, and the percent and Open now come from the mark.
 struct FirstLoadTracker {
@@ -18,6 +39,9 @@ struct FirstLoadTracker {
     let link: String
     /// The last fetch begun when the mark was first seen: only a later one counts.
     let markSerial: Int
+    /// No full fetch began since the mark: the session starts one itself (`refreshFirstLoad`), unless the launch or
+    /// the return does. Taken back as one begins, so a failed one is not repeated.
+    var owesFetch = true
     var ready: Ready?
     /// The transport holds the whole data zone, as it said after the last fetch or apply.
     var loadComplete = false
@@ -90,7 +114,7 @@ extension HubSession {
     /// Something of the load arrived (a page, an attachment): the 30 s start again. The numbers follow with the apply;
     /// only a load shown as slow is worked out here, so a page of many attachments reads the store once.
     func noteFirstLoadMoved() {
-        guard let wasSlow = firstLoadTracker?.isSlow else { return }
+        guard !stopped, let wasSlow = firstLoadTracker?.isSlow else { return }
         restartFirstLoadSlowCount()
         if wasSlow {
             refreshFirstLoad()
@@ -100,13 +124,16 @@ extension HubSession {
     }
 
     /// A fetch succeeded. Only one that read every zone to its end counts for a first load: not one the transport
-    /// held, nor one of a relay on an App Attest hold, which answers with no error too.
-    func noteFirstLoadRead(_ reach: PullReach, serial: Int) {
-        if reach == .read, relayUnansweredSince == nil { lastReadFetch = max(lastReadFetch, serial) }
+    /// held, nor one of a relay on an App Attest hold, which answers with no error too, nor a push's, which may read
+    /// only the zones the push named, or nothing.
+    func noteFirstLoadRead(_ reach: PullReach, depth: RemoteFetchDepth, since: Int) {
+        if depth == .full, reach == .read, relayUnansweredSince == nil { fullReads.last = max(fullReads.last, since) }
     }
 
     /// A fetch began: whether the buffer holds the whole zone is known again when it ends.
-    func noteFirstLoadFetchBegan() {
+    func noteFirstLoadFetchBegan(_ serial: Int, depth: RemoteFetchDepth) {
+        let since = fullReads.began(serial)
+        if depth == .full, let mark = firstLoadTracker?.markSerial, since > mark { firstLoadTracker?.owesFetch = false }
         firstLoadTracker?.loadComplete = false
         refreshFirstLoad()
     }
@@ -120,22 +147,19 @@ extension HubSession {
         refreshFirstLoad()
     }
 
-    /// Works `firstLoad` out again and publishes it. Starts the one fetch the end may still need.
+    /// Works `firstLoad` out again and publishes it. Starts the link's own fetch, and the one the end may still need.
     func refreshFirstLoad() {
         guard !stopped else { return }
-        let mark: FirstLoadMark
-        let hint: FirstLoadHint?
-        let counts: [String: Int]
+        let stored: FirstLoadSnapshot
         do {
-            guard let stored = try store.firstLoadMark() else { return dropFirstLoad() }
-            mark = stored
-            hint = try store.firstLoadHint(link: mark.link)
-            counts = try store.sliceCounts(sinceEpoch: mark.sinceEpoch ?? 0)
+            guard let snapshot = try store.firstLoadSnapshot() else { return dropFirstLoad() }
+            stored = snapshot
         } catch {
             // The last state stays; the next page or fetch reads again.
             Self.logger.error("first load: state not read: \(error.localizedDescription, privacy: .public)")
             return
         }
+        let (mark, hint, counts) = (stored.mark, stored.hint, stored.counts)
         if firstLoadTracker?.link != mark.link { trackFirstLoad(mark) }
         guard var tracker = firstLoadTracker else { return }
         if tracker.isFinished { return finishFirstLoad() }
@@ -148,7 +172,8 @@ extension HubSession {
             guard end.onRelay, end.capabilityOn, let hint, hint.missing?.isEmpty == false else { return finishFirstLoad() }
             tracker.gap = hint
         }
-        let asks = asksForFetch(end, tracker)
+        let asks = canFetchForFirstLoad && (tracker.owesFetch || asksForFetch(end, tracker))
+        // One fetch serves the link and a ready hint already here.
         if asks { tracker.ready?.askedForFetch = true }
 
         let (received, total) = FirstLoadRules.received(counts: counts, hint: hint)
@@ -159,6 +184,8 @@ extension HubSession {
 
         if moved { restartFirstLoadSlowCount() }
         let phase = firstLoadPhase()
+        // The 30 s start again with the retry.
+        if case .stopped = phase { restartFirstLoadSlowCount() }
         publishFirstLoad(FirstLoadProgress(
             phase: phase, received: received, total: total, percent: percent,
             rows: FirstLoadRules.rows(
@@ -205,9 +232,9 @@ extension HubSession {
     }
 
     /// A ready hint with another epoch or another list of missing kinds is a new moment; a hint not ready (the fill
-    /// started again after a key rotation) takes the moment away, and a higher epoch the gap of the earlier fill.
+    /// started again after a key rotation) takes the moment away, and with a higher epoch the gap of the earlier fill.
     private func noteReady(_ hint: FirstLoadHint?, in tracker: inout FirstLoadTracker) {
-        if let gap = tracker.gap, let hint, hint.epoch > gap.epoch { tracker.gap = nil }
+        if let gap = tracker.gap, let hint, !hint.ready, hint.epoch > gap.epoch { tracker.gap = nil }
         guard let hint, hint.ready else {
             tracker.ready = nil
             return
@@ -220,7 +247,11 @@ extension HubSession {
     /// Whether new rows came since the last look; they say which sections still get some (the rows with no count).
     private func noteCounts(_ counts: [String: Int], since: UInt32, in tracker: inout FirstLoadTracker) -> Bool {
         defer { tracker.counts = (since, counts) }
-        guard let last = tracker.counts, last.since == since else { return false }
+        guard let last = tracker.counts, last.since == since else {
+            // Other rows count from here on: what the earlier ones settled says nothing of them.
+            tracker.settled = []
+            return false
+        }
         let grown = Set(counts.filter { $0.value > last.kinds[$0.key] ?? 0 }.keys)
         guard !grown.isEmpty else { return false }
         for section in FirstLoadSection.allCases {
@@ -237,10 +268,15 @@ extension HubSession {
         let succeeded = lastFetchError == nil
         return FirstLoadEndInput(
             onRelay: route.map { Self.transportKind(of: $0) == .relay } ?? false,
-            fetchedSinceMark: succeeded && lastReadFetch > tracker.markSerial,
+            fetchedSinceMark: succeeded && fullReads.last > tracker.markSerial,
             loadComplete: tracker.loadComplete, heartbeatHere: heartbeat != nil,
             capabilityOn: heartbeat?.capabilities?.firstLoadOn == true,
-            fetchedSinceReady: tracker.ready.map { succeeded && lastReadFetch > $0.serial } ?? false, hint: hint)
+            fetchedSinceReady: tracker.ready.map { succeeded && fullReads.last > $0.serial } ?? false, hint: hint)
+    }
+
+    /// Whether a fetch started now would count: none runs that it could join, in the foreground, after the boot.
+    private var canFetchForFirstLoad: Bool {
+        runningFetch == nil && !fullReads.isWaiting && isActive && isBootstrapped
     }
 
     /// Whether the end waits for nothing but a fetch: the hub is ready, and what brought that word (a mailbox page,
@@ -248,7 +284,7 @@ extension HubSession {
     /// the rest to the safety poll and Try again. The same fetch serves the mark, when none ran since the link.
     private func asksForFetch(_ end: FirstLoadEndInput, _ tracker: FirstLoadTracker) -> Bool {
         guard end.onRelay, end.capabilityOn, let ready = tracker.ready, !ready.askedForFetch, !end.fetchedSinceReady,
-              lastFetchError == nil, runningFetch == nil, isActive, isBootstrapped else { return false }
+              lastFetchError == nil else { return false }
         var fetched = end
         (fetched.fetchedSinceMark, fetched.fetchedSinceReady) = (true, true)
         return FirstLoadRules.hasEnded(fetched)

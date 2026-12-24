@@ -403,8 +403,8 @@ final class HubSession {
     @ObservationIgnored let now: @Sendable () -> Date
     /// Fetches begun so far: a push is served by any fetch begun after it.
     @ObservationIgnored private(set) var fetchSerial = 0
-    /// The serial of the last fetch that read every zone to its end and applied it.
-    @ObservationIgnored var lastReadFetch = 0
+    /// Which fetches read every zone to its end, and since when (`HubSession+FirstLoad`).
+    @ObservationIgnored var fullReads = FullReads()
     @ObservationIgnored private(set) var runningFetch: (serial: Int, task: Task<FetchOutcome, Never>)?
     @ObservationIgnored private var lastFinishedFetch: (serial: Int, outcome: FetchOutcome)?
     /// The one follow-up fetch for pushes that arrived while a fetch ran,
@@ -1206,7 +1206,7 @@ final class HubSession {
             return outcome
         }
         runningFetch = (serial, task)
-        noteFirstLoadFetchBegan()
+        noteFirstLoadFetchBegan(serial, depth: depth)
         return task
     }
 
@@ -1238,6 +1238,7 @@ final class HubSession {
             if let activation, !(error is CancellationError) { chatRequests.timings.noteWakeFailed(activation) }
         }
         fetchesAwaitingRemote -= 1
+        let readSince = fullReads.ended(serial)
         // The last fetch off CloudKit settles a skipped engine-run apply:
         // its own hydrate covers it, a failure applies it here.
         let owed = applyOwed && fetchesAwaitingRemote == 0
@@ -1273,7 +1274,7 @@ final class HubSession {
         let fetchedAt = now()
         lastSyncAt = fetchedAt
         lastFetchError = nil
-        noteFirstLoadRead(reach, serial: serial)
+        noteFirstLoadRead(reach, depth: depth, since: readSince)
         loadProgressAt = nil
         sweepDeliveredAlerts(fetchedAt: fetchedAt)
         await postSharedAlerts()

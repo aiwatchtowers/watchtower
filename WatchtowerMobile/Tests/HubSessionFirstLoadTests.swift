@@ -90,6 +90,18 @@ final class HubSessionFirstLoadTests: XCTestCase {
         try await idle(wired)
     }
 
+    /// The link's mark, and the end of the one fetch it starts.
+    private func begin(_ wired: Wired) async throws {
+        try wired.session.beginFirstLoad(link: Self.link)
+        await wired.session.waitForFetches()
+    }
+
+    /// Lets the held fetches go on and holds the ones to come.
+    private func releaseHeld(_ wired: Wired) {
+        wired.remote.release()
+        wired.remote.holding = true
+    }
+
     /// `kind` records with these numbers, sealed under `epoch` and saved into the data zone; not read yet.
     private func save(_ kind: SliceKind, _ numbers: Range<Int>, epoch: UInt32 = 3, in wired: Wired) async throws {
         let first = TestPhone.nextSeqBlock()
@@ -150,9 +162,9 @@ final class HubSessionFirstLoadTests: XCTestCase {
         try XCTUnwrap(wired.session.firstLoad, "no first load pending")
     }
 
-    /// The running fetch's reach is held.
-    private func held(_ wired: Wired) async throws {
-        try await pollBounded({ wired.remote.heldCount == 1 }, "no fetch is held")
+    /// `count` fetches wait on the remote.
+    private func held(_ wired: Wired, _ count: Int = 1) async throws {
+        try await pollBounded({ wired.remote.heldCount == count }, "not \(count) held fetches")
     }
 
     /// The slow timer sleeps, `left` before its end.
@@ -175,7 +187,7 @@ final class HubSessionFirstLoadTests: XCTestCase {
 
     func testPagesMoveTheNumbers() async throws {
         let wired = try await makeWired()
-        try wired.session.beginFirstLoad(link: Self.link)
+        try await begin(wired)
         XCTAssertEqual(try state(wired).phase, .loading)
         XCTAssertNil(try state(wired).total, "no word from the Mac yet")
         try await saveHint(kinds: [.workbench: 4, .inboxCard: 6], in: wired)
@@ -204,7 +216,7 @@ final class HubSessionFirstLoadTests: XCTestCase {
     /// With no count the rows settle by what the pages bring.
     func testARowWithNoCountSettlesWhenAPageBringsItNothing() async throws {
         let wired = try await makeWired()
-        try wired.session.beginFirstLoad(link: Self.link)
+        try await begin(wired)
         try await save(.workbench, 0..<1, in: wired)
         await page(wired)
         XCTAssertEqual(try state(wired).rows.map(\.state), [.loading, .loading, .loading])
@@ -219,7 +231,7 @@ final class HubSessionFirstLoadTests: XCTestCase {
     /// Rows stored before their keys came are counted once they open, with no fetch.
     func testRowsOpenedLaterMoveTheNumbers() async throws {
         let wired = try await makeWired(epochs: [1, 2])
-        try wired.session.beginFirstLoad(link: Self.link)
+        try await begin(wired)
         try await saveHint(kinds: [.workbench: 4], sealedAt: 2, in: wired)
         try await save(.workbench, 0..<2, in: wired)
         await page(wired, .relay)
@@ -244,7 +256,7 @@ final class HubSessionFirstLoadTests: XCTestCase {
         try await saveHeartbeat(epoch: 2, in: wired)
         try await tick(wired)
 
-        try wired.session.beginFirstLoad(link: Self.link)
+        try await begin(wired)
         try await saveHint(kinds: [.workbench: 3, .inboxCard: 2], in: wired)
         await page(wired, .relay)
         XCTAssertEqual(try state(wired).received, 0)
@@ -259,9 +271,69 @@ final class HubSessionFirstLoadTests: XCTestCase {
         XCTAssertEqual(try state(wired).percent, 20)
     }
 
+    /// The first hint comes between two reads of one look: the old rows are never counted against its total.
+    func testAHintCommittedDuringALookNeverCountsTheOldRows() async throws {
+        let wired = try await makeWired()
+        try await save(.workbench, 0..<3, epoch: 2, in: wired)
+        try await tick(wired)
+        try await begin(wired)
+        XCTAssertEqual(try state(wired).received, 3, "no hint yet: every row")
+
+        let store = wired.session.store
+        let hint = FirstLoadHint(link: Self.link, epoch: 3, ready: false, kinds: ["workbench": 3], missing: nil)
+        // After the mark is read: before the next read's snapshot when there is one, else within the same one.
+        let steps = OSAllocatedUnfairLock(initialState: (markRead: false, committed: false))
+        try await store.reader.read { db in
+            db.trace { event in
+                let sql = event.expandedDescription
+                let isDue = steps.withLock { steps in
+                    if sql.contains("first_load_mark") { steps.markRead = true }
+                    guard steps.markRead, !steps.committed, sql.contains("BEGIN") || sql.contains("first_load_hint")
+                    else { return false }
+                    steps.committed = true
+                    return true
+                }
+                guard isDue else { return }
+                // The feed's own commit, on the writer while this reader waits.
+                let written = DispatchSemaphore(value: 0)
+                DispatchQueue.global().async {
+                    do {
+                        try store.noteFirstLoadHint(hint)
+                    } catch {
+                        XCTFail("the hint was not stored: \(error)")
+                    }
+                    written.signal()
+                }
+                written.wait()
+            }
+        }
+        wired.session.refreshFirstLoad()
+        XCTAssertTrue(steps.withLock { $0.committed }, "the hint came during the look")
+        wired.session.refreshFirstLoad()
+        XCTAssertEqual(try state(wired).received, 0)
+        XCTAssertEqual(try state(wired).total, 3)
+        XCTAssertEqual(try state(wired).percent, 0)
+        XCTAssertEqual(try store.firstLoadMark()?.percent, 0)
+    }
+
+    /// A section settled by an earlier link's rows is not done once the first hint says which rows count.
+    func testTheFirstHintUnsettlesTheOldRows() async throws {
+        let wired = try await makeWired()
+        try await begin(wired)
+        try await save(.workbench, 0..<1, epoch: 2, in: wired)
+        await page(wired)
+        try await save(.inboxCard, 0..<1, epoch: 2, in: wired)
+        await page(wired)
+        XCTAssertEqual(try state(wired).rows.map(\.state), [.done, .loading, .loading])
+        try await saveHint(kinds: nil, in: wired)
+        await page(wired, .relay)
+        XCTAssertEqual(try state(wired).received, 0)
+        XCTAssertEqual(try state(wired).rows.map(\.state), [.loading, .loading, .loading])
+    }
+
     func testARotationMidLoadKeepsTheNumbers() async throws {
         let wired = try await makeWired()
-        try wired.session.beginFirstLoad(link: Self.link)
+        try await begin(wired)
         try await saveHint(kinds: [.workbenchTarget: 2_000], in: wired)
         await page(wired, .relay)
         try await save(.workbenchTarget, 0..<1_240, in: wired)
@@ -282,7 +354,7 @@ final class HubSessionFirstLoadTests: XCTestCase {
 
     func testRestartKeepsThePercentAndTheFlag() async throws {
         let first = try await makeWired()
-        try first.session.beginFirstLoad(link: Self.link)
+        try await begin(first)
         try await saveHeartbeat(inbox: InboxCapability.policyOff, in: first)
         try await save(.workbench, 0..<6, in: first)
         try await saveHint(kinds: [.workbench: 10], in: first)
@@ -331,6 +403,7 @@ final class HubSessionFirstLoadTests: XCTestCase {
         }
 
         try session.beginFirstLoad(link: Self.link)
+        await session.waitForFetches()
         try hint(ready: false)
         try await bed.publishRelayHeartbeat(updatedAt: Date(), firstLoad: "on")
         try await save(0..<2)
@@ -359,7 +432,7 @@ final class HubSessionFirstLoadTests: XCTestCase {
 
     func testReadyAfterTheLastDataPageFetchesOnceMore() async throws {
         let wired = try await makeWired()
-        try wired.session.beginFirstLoad(link: Self.link)
+        try await begin(wired)
         try await saveHeartbeat(in: wired)
         let before = wired.remote.fullCount
         wired.remote.holding = true
@@ -390,7 +463,7 @@ final class HubSessionFirstLoadTests: XCTestCase {
 
     func testReadyOverTheSocketStartsAFetch() async throws {
         let wired = try await makeWired()
-        try wired.session.beginFirstLoad(link: Self.link)
+        try await begin(wired)
         try await saveHeartbeat(in: wired)
         try await save(.workbench, 0..<2, in: wired)
         try await saveHint(kinds: [.workbench: 3], in: wired)
@@ -406,22 +479,21 @@ final class HubSessionFirstLoadTests: XCTestCase {
         XCTAssertNil(wired.session.firstLoad, "over: the rows short of the total do not hold it")
     }
 
-    /// The link itself starts no fetch: over a live socket the hub's word may come before any ran.
+    /// The hub's word may come before the mark: the link's own fetch serves both.
     func testReadyWithNoFetchSinceTheLinkStartsOneForBoth() async throws {
         let wired = try await makeWired()
         try await saveHeartbeat(in: wired)
-        try wired.session.beginFirstLoad(link: Self.link)
-        let before = wired.remote.fullCount
         try await saveHint(ready: true, kinds: [.workbench: 3], in: wired)
         await wired.session.applyBuffered()
-        await wired.session.waitForFetches()
+        let before = wired.remote.fullCount
+        try await begin(wired)
         XCTAssertEqual(wired.remote.fullCount, before + 1)
         XCTAssertNil(wired.session.firstLoad)
     }
 
     func testTheExtraFetchFails() async throws {
         let wired = try await makeWired()
-        try wired.session.beginFirstLoad(link: Self.link)
+        try await begin(wired)
         try await saveHeartbeat(in: wired)
         try await tick(wired)
         let before = wired.remote.fullCount
@@ -447,8 +519,8 @@ final class HubSessionFirstLoadTests: XCTestCase {
     func testAHeldReadIsNotTheEnd() async throws {
         let wired = try await makeWired(relay: false)
         try await saveHeartbeat(in: wired)
-        try wired.session.beginFirstLoad(link: Self.link)
         wired.remote.reach = .held
+        try await begin(wired)
         try await tick(wired)
         XCTAssertEqual(try state(wired).phase, .loading)
         wired.remote.reach = .read
@@ -462,18 +534,21 @@ final class HubSessionFirstLoadTests: XCTestCase {
         try await saveHeartbeat(epoch: 2, in: wired)
         try await tick(wired)
 
+        wired.remote.holding = true
         try wired.session.beginFirstLoad(link: Self.link)
         XCTAssertEqual(try state(wired).phase, .loading, "old rows and an old heartbeat are no end")
+        try await held(wired)
         await wired.session.applyBuffered()
-        XCTAssertEqual(try state(wired).phase, .loading, "no fetch since the link")
-        try await tick(wired)
+        XCTAssertEqual(try state(wired).phase, .loading, "no fetch since the link has ended")
+        wired.remote.release()
+        await wired.session.waitForFetches()
         XCTAssertNil(wired.session.firstLoad)
         XCTAssertNil(try wired.session.store.firstLoadMark())
     }
 
     func testRelayRefusalIsNotTheEnd() async throws {
         let wired = try await makeWired()
-        try wired.session.beginFirstLoad(link: Self.link)
+        try await begin(wired)
         try await saveHeartbeat(in: wired)
         try await saveHint(kinds: [.workbench: 3], in: wired)
         // Ten minutes of the safety poll, all successful: the relay takes no more records from the Mac.
@@ -496,11 +571,214 @@ final class HubSessionFirstLoadTests: XCTestCase {
         XCTAssertNil(try wired.session.store.firstLoadMark())
     }
 
+    // MARK: - Which fetch counts
+
+    /// A push fetch may read only the zones the push named, or nothing: on iCloud nothing else would tell.
+    func testAPushFetchIsNotTheEnd() async throws {
+        let wired = try await makeWired(relay: false)
+        try await saveHeartbeat(epoch: 2, in: wired)
+        try await tick(wired)
+        wired.remote.failing = true
+        try await begin(wired)
+        wired.remote.failing = false
+
+        _ = await wired.session.handlePush(inForeground: true)
+        XCTAssertEqual(wired.remote.pushCount, 1)
+        XCTAssertNil(wired.session.lastFetchError, "the push fetch succeeded")
+        XCTAssertEqual(wired.session.firstLoad?.phase, .loading, "a push read no whole zone")
+
+        _ = await wired.session.refresh(.pull)
+        XCTAssertNil(wired.session.firstLoad)
+    }
+
+    /// The transport joins a fetch to a pull already running: that read began before the mark.
+    func testAFetchThatJoinsAnOlderReadIsNotTheEnd() async throws {
+        let wired = try await makeWired(relay: false)
+        try await saveHeartbeat(epoch: 2, in: wired)
+        try await tick(wired)
+        wired.remote.holding = true
+        let older = Task { await wired.session.refresh(.pull) }
+        try await held(wired)
+        try wired.session.beginFirstLoad(link: Self.link)
+        let joined = Task { await wired.session.refresh(.pull) }
+        try await held(wired, 2)
+
+        releaseHeld(wired)
+        _ = await older.value
+        _ = await joined.value
+        try await held(wired)
+        XCTAssertEqual(wired.session.firstLoad?.phase, .loading, "both read from before the link")
+        wired.remote.release()
+        await wired.session.waitForFetches()
+        XCTAssertNil(wired.session.firstLoad)
+    }
+
+    /// The same for the hub's ready word: a read begun before it may have passed what came with it.
+    func testAFetchThatJoinsAReadOlderThanReadyIsNotTheEnd() async throws {
+        let wired = try await makeWired()
+        try await begin(wired)
+        try await saveHeartbeat(in: wired)
+        wired.remote.holding = true
+        let before = wired.remote.fullCount
+        let older = Task { await wired.session.refresh(.pull) }
+        try await held(wired)
+        try await saveHint(ready: true, kinds: [.workbench: 3], in: wired)
+        await page(wired, .relay)
+        let joined = Task { await wired.session.refresh(.pull) }
+        try await held(wired, 2)
+
+        releaseHeld(wired)
+        _ = await older.value
+        _ = await joined.value
+        try await held(wired)
+        XCTAssertNotNil(wired.session.firstLoad, "both read from before the word")
+        wired.remote.release()
+        await wired.session.waitForFetches()
+        XCTAssertNil(wired.session.firstLoad)
+        XCTAssertEqual(wired.remote.fullCount, before + 3)
+    }
+
+    /// A fetch running at the link reads from before it: only the next one, which the link starts, counts.
+    func testAFetchHeldAtTheLinkIsNotTheEnd() async throws {
+        let wired = try await makeWired(relay: false)
+        try await saveHeartbeat(epoch: 2, in: wired)
+        try await tick(wired)
+        let before = wired.remote.fullCount
+        wired.remote.holding = true
+        let older = Task { await wired.session.refresh(.pull) }
+        try await held(wired)
+        try wired.session.beginFirstLoad(link: Self.link)
+
+        releaseHeld(wired)
+        _ = await older.value
+        XCTAssertEqual(wired.session.firstLoad?.phase, .loading, "the older fetch ended, the load did not")
+        try await held(wired)
+        XCTAssertEqual(wired.remote.fullCount, before + 2, "one of its own, after the older one")
+        wired.remote.release()
+        await wired.session.waitForFetches()
+        XCTAssertNil(wired.session.firstLoad)
+        XCTAssertEqual(wired.remote.fullCount, before + 2)
+    }
+
+    // MARK: - The link's own fetch
+
+    /// With nothing to load the screen goes with this fetch, not with the safety poll's.
+    func testTheLinkStartsOneFetchOnEveryRoute() async throws {
+        for relay in [false, true] {
+            let wired = try await makeWired(relay: relay)
+            // An older hub on the relay: it says nothing of a first load.
+            try await saveHeartbeat(firstLoad: nil, in: wired)
+            let before = wired.remote.fullCount
+            try await begin(wired)
+            XCTAssertEqual(wired.remote.fullCount, before + 1, "relay: \(relay)")
+            XCTAssertNil(wired.session.firstLoad, "relay: \(relay)")
+            XCTAssertTrue(wired.session.isLooping)
+            XCTAssertEqual(wired.poll.waitingCount, 1, "the safety poll never fetched")
+        }
+    }
+
+    func testTheLinksFetchFails() async throws {
+        let wired = try await makeWired()
+        // A ready word is here too: it asks for no second fetch.
+        try await saveHeartbeat(in: wired)
+        try await saveHint(ready: true, kinds: [.workbench: 3], in: wired)
+        await wired.session.applyBuffered()
+        let before = wired.remote.fullCount
+        wired.remote.failing = true
+        try await begin(wired)
+        XCTAssertEqual(try state(wired).phase, .stopped(offline: false))
+        XCTAssertEqual(wired.remote.fullCount, before + 1)
+
+        wired.session.refreshFirstLoad()
+        await wired.session.applyBuffered()
+        await wired.session.waitForFetches()
+        XCTAssertEqual(wired.remote.fullCount, before + 1, "no loop")
+
+        wired.remote.failing = false
+        await wired.session.retryFirstLoad()
+        XCTAssertNil(wired.session.firstLoad)
+        XCTAssertEqual(wired.remote.fullCount, before + 2)
+    }
+
+    /// The link's fetch fails with no word from the hub: Stopped, and nothing more by itself.
+    func testTheLinksFetchFailsOverICloud() async throws {
+        let wired = try await makeWired(relay: false)
+        let before = wired.remote.fullCount
+        wired.remote.failing = true
+        try await begin(wired)
+        XCTAssertEqual(try state(wired).phase, .stopped(offline: false))
+        wired.session.refreshFirstLoad()
+        await wired.session.waitForFetches()
+        XCTAssertEqual(wired.remote.fullCount, before + 1)
+    }
+
+    func testTheLaunchFetchIsTheLinksOwn() async throws {
+        let wired = try await makeWired(relay: false, holdLaunch: true)
+        XCTAssertEqual(wired.session.fetchSerial, 0, "the launch fetch has not begun")
+        try wired.session.beginFirstLoad(link: Self.link)
+        try await held(wired)
+        try await saveHeartbeat(in: wired)
+        wired.remote.release()
+        try await idle(wired)
+        XCTAssertEqual(wired.remote.fullCount, 1, "no second fetch")
+        XCTAssertNil(wired.session.firstLoad)
+    }
+
+    func testALinkDuringTheLaunchFetchGetsAFetchAfterTheBoot() async throws {
+        let wired = try await makeWired(relay: false, holdLaunch: true)
+        try await held(wired)
+        try await saveHeartbeat(in: wired)
+        try wired.session.beginFirstLoad(link: Self.link)
+        releaseHeld(wired)
+        try await held(wired)
+        XCTAssertTrue(wired.session.isBootstrapped)
+        XCTAssertEqual(wired.session.firstLoad?.phase, .loading, "the launch fetch began before the link")
+        wired.remote.release()
+        await wired.session.waitForFetches()
+        XCTAssertNil(wired.session.firstLoad)
+        XCTAssertEqual(wired.remote.fullCount, 2)
+    }
+
+    /// Linked while away: nothing until the return, whose one fetch is the link's, however recent the last sync.
+    func testALinkInTheBackgroundWaitsForTheReturn() async throws {
+        let wired = try await makeWired(relay: false)
+        try await saveHeartbeat(in: wired)
+        let before = wired.remote.fullCount
+        wired.session.setActive(false)
+        try await begin(wired)
+        XCTAssertEqual(wired.remote.fullCount, before, "nothing while away")
+        XCTAssertEqual(try state(wired).phase, .loading)
+
+        wired.session.setActive(true)
+        await wired.session.waitForFetches()
+        XCTAssertEqual(wired.remote.fullCount, before + 1)
+        XCTAssertNil(wired.session.firstLoad)
+    }
+
+    /// A return that fetches anyway (nothing was read yet) starts no second fetch for the link.
+    func testTheReturnsOwnFetchIsTheLinks() async throws {
+        let wired = try await makeWired(relay: false, holdLaunch: true)
+        try await held(wired)
+        wired.remote.failing = true
+        wired.remote.release()
+        try await idle(wired)
+        wired.remote.failing = false
+        XCTAssertNil(wired.session.lastSyncAt)
+        try await saveHeartbeat(in: wired)
+        wired.session.setActive(false)
+        try await begin(wired)
+        let before = wired.remote.fullCount
+        wired.session.setActive(true)
+        await wired.session.waitForFetches()
+        XCTAssertEqual(wired.remote.fullCount, before + 1)
+        XCTAssertNil(wired.session.firstLoad)
+    }
+
     // MARK: - Slow and Stopped
 
     func testSlowAfter30SecondsAndBack() async throws {
         let wired = try await makeWired()
-        try wired.session.beginFirstLoad(link: Self.link)
+        try await begin(wired)
         try await slowTimerSleeps(wired)
         wired.slow.advance(by: .seconds(29))
         XCTAssertTrue(wired.slow.hasSleeper(within: .seconds(1)), "one second left")
@@ -527,7 +805,7 @@ final class HubSessionFirstLoadTests: XCTestCase {
 
     func testStoppedAndRetry() async throws {
         let wired = try await makeWired()
-        try wired.session.beginFirstLoad(link: Self.link)
+        try await begin(wired)
         try await saveHint(kinds: [.workbench: 4], in: wired)
         try await save(.workbench, 0..<2, in: wired)
         try await tick(wired)
@@ -555,7 +833,7 @@ final class HubSessionFirstLoadTests: XCTestCase {
 
     func testBackgroundStopsTheTimer() async throws {
         let wired = try await makeWired()
-        try wired.session.beginFirstLoad(link: Self.link)
+        try await begin(wired)
         try await slowTimerSleeps(wired)
         wired.session.setActive(false)
         XCTAssertFalse(wired.slow.hasSleeper(within: HubSession.firstLoadSlowAfter), "no count while away")
@@ -570,12 +848,42 @@ final class HubSessionFirstLoadTests: XCTestCase {
         try await pollBounded({ wired.session.firstLoad?.phase == .slow }, "the return did not start the count")
     }
 
+    /// The 30 s start again with the retry, also when the load was slow before it stopped.
+    func testARetryAfterASlowLoadIsNotSlow() async throws {
+        let wired = try await makeWired()
+        try await begin(wired)
+        try await slowTimerSleeps(wired)
+        wired.slow.advance(by: .seconds(30))
+        try await pollBounded({ wired.session.firstLoad?.phase == .slow }, "30 s with nothing new are not slow")
+        wired.remote.failing = true
+        try await tick(wired)
+        XCTAssertEqual(try state(wired).phase, .stopped(offline: false))
+
+        (wired.remote.failing, wired.remote.holding) = (false, true)
+        let retry = Task { await wired.session.retryFirstLoad() }
+        try await held(wired)
+        XCTAssertEqual(try state(wired).phase, .loading)
+        try await slowTimerSleeps(wired)
+        wired.remote.release()
+        await retry.value
+        XCTAssertEqual(try state(wired).phase, .loading)
+    }
+
+    func testALatePageAfterTheStopStartsNoTimer() async throws {
+        let wired = try await makeWired()
+        try await begin(wired)
+        wired.session.stop()
+        XCTAssertNotNil(wired.session.firstLoadTracker)
+        wired.session.noteLoadProgress()
+        XCTAssertNil(wired.session.firstLoadTracker?.slowTimer)
+    }
+
     // MARK: - The gap
 
     /// The load ended with the Inbox cards missing.
     private func makeGap() async throws -> Wired {
         let wired = try await makeWired()
-        try wired.session.beginFirstLoad(link: Self.link)
+        try await begin(wired)
         try await saveHeartbeat(in: wired)
         try await save(.workbench, 0..<1, in: wired)
         try await saveHint(ready: true, kinds: [.workbench: 1, .inboxCard: 1], missing: [.inboxCard], in: wired)
@@ -603,6 +911,24 @@ final class HubSessionFirstLoadTests: XCTestCase {
         XCTAssertNil(wired.session.firstLoad)
         XCTAssertEqual(try wired.session.store.sliceCounts(sinceEpoch: 0)["inbox_card"], 1)
         XCTAssertEqual(wired.remote.fullCount, before + 1)
+    }
+
+    /// The key changed under the gap: a ready word of the new one keeps it until its fetch, a not-ready one ends it.
+    func testAHigherEpochAndTheGap() async throws {
+        let ready = try await makeGap()
+        ready.remote.holding = true
+        try await saveHint(epoch: 4, ready: true, kinds: [.workbench: 1, .inboxCard: 1], in: ready)
+        await ready.session.applyBuffered()
+        try await held(ready)
+        XCTAssertEqual(try state(ready).phase, .gap, "until the fetch succeeds")
+        ready.remote.release()
+        await ready.session.waitForFetches()
+        XCTAssertNil(ready.session.firstLoad)
+
+        let refill = try await makeGap()
+        try await saveHint(epoch: 4, kinds: [.workbench: 1, .inboxCard: 1], in: refill)
+        await refill.session.applyBuffered()
+        XCTAssertEqual(try state(refill).phase, .loading, "the fill runs again")
     }
 
     func testAFailedFetchKeepsTheGap() async throws {
@@ -654,7 +980,7 @@ final class HubSessionFirstLoadTests: XCTestCase {
 
     func testAFailedWriteKeepsThePercentAndTheFlagOnScreen() async throws {
         let wired = try await makeWired()
-        try wired.session.beginFirstLoad(link: Self.link)
+        try await begin(wired)
         try await saveHint(kinds: [.workbench: 4], in: wired)
         await page(wired, .relay)
         try failMark("INSERT", in: wired.session)
@@ -674,7 +1000,7 @@ final class HubSessionFirstLoadTests: XCTestCase {
 
     func testAMarkThatCannotBeRemovedNeverBringsTheScreenBack() async throws {
         let wired = try await makeWired(relay: false)
-        try wired.session.beginFirstLoad(link: Self.link)
+        try await begin(wired)
         try await saveHeartbeat(in: wired)
         try failMark("DELETE", in: wired.session)
         try await tick(wired)
@@ -691,7 +1017,7 @@ final class HubSessionFirstLoadTests: XCTestCase {
     /// The store cannot be read (a locked file): the last state stays on screen.
     func testAFailedReadKeepsTheLastState() async throws {
         let wired = try await makeWired()
-        try wired.session.beginFirstLoad(link: Self.link)
+        try await begin(wired)
         let shown = try state(wired)
         try await wired.session.store.writer.write { try $0.execute(sql: "ALTER TABLE slice_records RENAME TO slice_records_away") }
         wired.session.refreshFirstLoad()

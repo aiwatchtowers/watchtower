@@ -259,5 +259,17 @@ final class FirstLoadStoreTests: XCTestCase {
 
         XCTAssertEqual(try store.sliceCounts(sinceEpoch: 0), ["workbench": 2, "inbox_card": 1])
         XCTAssertEqual(try store.sliceCounts(sinceEpoch: 3), ["workbench": 2])
+
+        XCTAssertNil(try store.firstLoadSnapshot(), "no mark")
+        try store.beginFirstLoad(link: linkA)
+        var mark = FirstLoadMark(link: linkA, sinceEpoch: nil, percent: 0, openedEarly: false)
+        XCTAssertEqual(
+            try store.firstLoadSnapshot(),
+            FirstLoadSnapshot(mark: mark, hint: nil, counts: ["workbench": 2, "inbox_card": 1]))
+        try store.noteFirstLoadHint(hint(linkA, epoch: 3))
+        mark.sinceEpoch = 3
+        XCTAssertEqual(
+            try store.firstLoadSnapshot(),
+            FirstLoadSnapshot(mark: mark, hint: hint(linkA, epoch: 3), counts: ["workbench": 2]))
     }
 }
