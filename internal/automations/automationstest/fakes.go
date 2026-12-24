@@ -13,10 +13,12 @@ import (
 )
 
 // FakeCall is one Generate call a FakeGenerator received; Source is the
-// ctx's digest.WithSource tag ("" when untagged).
+// ctx's digest.WithSource tag ("" when untagged), HasSchema whether the ctx
+// carried a reply schema (digest.WithReplySchema).
 type FakeCall struct {
 	SystemPrompt, UserMessage, SessionID string
 	Source                               string
+	HasSchema                            bool
 }
 
 // FakeGenerator is a digest.Generator that records its calls. Call i replies
@@ -41,7 +43,7 @@ func (g *FakeGenerator) Generate(ctx context.Context, systemPrompt, userMessage,
 	defer g.mu.Unlock()
 	i := len(g.Calls)
 	source, _ := digest.SourceFromContext(ctx)
-	g.Calls = append(g.Calls, FakeCall{SystemPrompt: systemPrompt, UserMessage: userMessage, SessionID: sessionID, Source: source})
+	g.Calls = append(g.Calls, FakeCall{SystemPrompt: systemPrompt, UserMessage: userMessage, SessionID: sessionID, Source: source, HasSchema: digest.ReplySchemaFrom(ctx) != nil})
 	var reply string
 	if n := len(g.Replies); n > 0 {
 		reply = g.Replies[min(i, n-1)]

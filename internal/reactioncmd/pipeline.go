@@ -384,8 +384,8 @@ func (p *Pipeline) newDispatch(c candidate, tool *tools.Tool, prefixes *prefixCa
 // thread is the thread's lines (threadContext); the first maxThreadLines go
 // into the brief. system is the system prompt. usage is the call's (nil when
 // the generator reported none).
-func (p *Pipeline) compose(ctx context.Context, c candidate, toolName string, thread []string, system string) (args json.RawMessage, usage *digest.Usage, transient bool, err error) {
-	choices := p.issueChoices(toolName)
+func (p *Pipeline) compose(ctx context.Context, c candidate, tool *tools.Tool, thread []string, system string) (args json.RawMessage, usage *digest.Usage, transient bool, err error) {
+	choices := p.issueChoices(tool.Name)
 	threadLines := thread[:min(len(thread), maxThreadLines)]
 	// The daemon runs in the owner's TZ (the create_target due precedent), so
 	// time.Local is the owner's zone — both the date and the clock below are
@@ -393,8 +393,10 @@ func (p *Pipeline) compose(ctx context.Context, c candidate, toolName string, th
 	now := time.Now()
 	today := now.Format("2006-01-02")
 	ownerNow := now.Format("2006-01-02T15:04:05-07:00 (MST)")
-	userMsg := buildComposeUserMessage(toolName, c, argGuide(toolName), threadLines, choices, today, ownerNow, prompts.Directive(p.language()))
+	userMsg := buildComposeUserMessage(tool.Name, c, argGuide(tool.Name), threadLines, choices, today, ownerNow, prompts.Directive(p.language()))
 
+	// A local model is held to this tool's arguments, not to any tool's.
+	ctx = digest.WithReplySchema(ctx, CommandSchema(tool))
 	reply, usage, _, err := p.generator.Generate(digest.WithSource(ctx, prompts.ReactionCommand), system, userMsg, "")
 	if err != nil {
 		return nil, usage, true, err

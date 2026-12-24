@@ -168,7 +168,7 @@ func runLLM(env *Env, b Backends, step *Step, req llmCall) (any, error) {
 		}
 	}
 	user := llmUserMessage(req)
-	reply, err := generateMetered(env, b, step, req.tier, user)
+	reply, err := generateMetered(env, b, step, req.tier, user, schema)
 	if err != nil || schema == nil {
 		return reply, err
 	}
@@ -178,7 +178,7 @@ func runLLM(env *Env, b Backends, step *Step, req llmCall) (any, error) {
 	}
 	retry := user + "\n\nYour previous reply was not accepted: " + verr.Error() +
 		"\nReply again with only the JSON value."
-	if reply, err = generateMetered(env, b, step, req.tier, retry); err != nil {
+	if reply, err = generateMetered(env, b, step, req.tier, retry, schema); err != nil {
 		return nil, err
 	}
 	if v, verr = parseReply(reply, schema); verr != nil {
@@ -250,9 +250,13 @@ func stripCodeFence(s string) string {
 }
 
 // generateMetered preserves one SDK step across physical attempts and schema retries.
-func generateMetered(env *Env, b Backends, step *Step, tier, user string) (string, error) {
+// schema (nil for free text) goes along for a local model, which is held to it.
+func generateMetered(env *Env, b Backends, step *Step, tier, user string, schema *jsonschema.Resolved) (string, error) {
 	var reply string
 	err := env.meteredAttempts(step, func(ctx context.Context) (ModelUsage, error) {
+		if schema != nil {
+			ctx = digest.WithReplySchema(ctx, schema.Schema())
+		}
 		r, usage, err := generateTier(ctx, b.Generator, tier, user)
 		if err != nil {
 			u := modelUsage(usage, len(llmSystemPrompt)+len(user), len(r))
