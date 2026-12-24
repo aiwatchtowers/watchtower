@@ -52,21 +52,19 @@ struct WorkbenchHeaderControls: View {
         }
     }
 
-    /// Session / Board / Watchman, then the open file's tab: on = on
+    /// Session / Board, then the open file's tab: on = on
     /// screen (call 7). On a single pane they pick — an unlit tab replaces
     /// the pane, the lit one does nothing (`hideView` / `hideSessionViews`
     /// keep a single pane); in a split they toggle: on shows the view beside
     /// the other pane, off closes its pane. Session stands for every view of
     /// a session (terminal, Workchat, report, Changes, its Watchman view)
-    /// and comes back in the mode it was last shown in. Watchman is the
-    /// project's (#2731) and stays lit under Project setup, its screen;
-    /// clicking it there goes back to the feed. While another page screen
-    /// (Clean Up, Decisions) covers the workspace no tab is on, and clicking
+    /// and comes back in the mode it was last shown in. The project's
+    /// Watchman tab is gone (#3058). While a page screen (Project setup,
+    /// Clean Up, Decisions) covers the workspace no tab is on, and clicking
     /// one closes the screen and shows that view (spec 2026-10-26 §3.1).
     private var tabs: some View {
         let layout = vm.layout(projectID: project.id)
-        let screen = vm.pageScreen(projectID: project.id)
-        let covered = screen != nil
+        let covered = vm.pageCovered(projectID: project.id)
         return HStack(spacing: Spacing.tight) {
             tab("Session", systemImage: WorkspaceView.terminal.icon, isOn: !covered && layout.isShowingSessionView,
                 help: "Show the session — its terminal or Workchat, as last shown; in a split, beside the other pane") { on in
@@ -78,14 +76,6 @@ struct WorkbenchHeaderControls: View {
                 }
             }
             viewTab(.board, isOn: !covered && layout.isShowing(.board))
-            if screen == .projectSetup {
-                tab(WorkspaceView.console.title, systemImage: WorkspaceView.console.icon, isOn: true,
-                    help: WorkspaceView.console.help) { _ in
-                    vm.backToTheFeed(projectID: project.id)
-                }
-            } else {
-                viewTab(.console, isOn: !covered && layout.isShowing(.console))
-            }
             fileTab(isOn: !covered && layout.isShowing(.files))
         }
         .segmentCapsule()
@@ -385,7 +375,6 @@ extension WorkspaceView {
         switch self {
         case .board: "Show the Board (in a split, beside the terminal)"
         case .files: "Show the open files (in a split, beside the terminal)"
-        case .console: "Show the Watchman's feed for this project (in a split, beside the terminal)"
         case .analytics: "Agent time, cost and hints for this workbench"
         case .changes: "Review this session's branch"
         // The other session views are the strip's and the Session tab's, with help of their own.

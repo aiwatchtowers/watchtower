@@ -28,6 +28,7 @@ struct SpecReviewWrapUpView: View {
                 if !model.orphans.isEmpty || !model.orphanThreads.isEmpty { orphanList }
                 CommentTextEditor(
                     text: Binding(get: { model.note }, set: { model.note = $0 }),
+                    draftKey: model.ask.id,
                     placeholder: "Note for the author (optional)",
                     minHeight: CommentTextEditor.formMinHeight,
                     maxHeight: CommentTextEditor.formMaxHeight

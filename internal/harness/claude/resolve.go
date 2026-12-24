@@ -8,10 +8,15 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
+	"testing"
 	"time"
+
+	"watchtower/internal/providers"
 )
 
 var (
@@ -75,6 +80,9 @@ const KeepStartFolderEnv = "CLAUDE_BASH_MAINTAIN_PROJECT_WORKING_DIR=1"
 // Claude CLI shebang can resolve `node` even from a macOS .app bundle.
 // The result is cached after the first call.
 func RichPATH() string {
+	if p := richPATHForTest.Load(); p != nil {
+		return *p
+	}
 	cachedPATHMu.Do(func() {
 		// Merge the login-shell PATH (nvm, fnm, volta init) with the well-known
 		// dirs rather than trusting either source alone: a non-interactive
@@ -274,4 +282,88 @@ func parseLoginShellEnv(out []byte) map[string]string {
 		}
 	}
 	return env
+}
+
+// AbsolutePATH is p with every empty or relative entry dropped (".",
+// "node_modules/.bin"): the PATH a gated chat child gets, so a bare program
+// name never runs a file in the folder its shell stands in (#2874).
+func AbsolutePATH(p string) string {
+	var parts []string
+	for e := range strings.SplitSeq(p, ":") {
+		if filepath.IsAbs(e) {
+			parts = append(parts, e)
+		}
+	}
+	return strings.Join(parts, ":")
+}
+
+// richPATHForTest, when set, is what RichPATH returns (SetRichPATHForTest).
+var richPATHForTest atomic.Pointer[string]
+
+// SetRichPATHForTest makes RichPATH return p until the test ends.
+func SetRichPATHForTest(t testing.TB, p string) {
+	if !testing.Testing() {
+		panic("claude.SetRichPATHForTest called outside a test binary")
+	}
+	prev := richPATHForTest.Swap(&p)
+	t.Cleanup(func() { richPATHForTest.Store(prev) })
+}
+
+// GatedChildEnvDrop names the variables a gated chat child never gets
+// (#2874): CDPATH would send the leading "cd sub" the Bash gate placed in
+// the chat's folder elsewhere, GREP_OPTIONS adds options to every grep
+// (BSD grep), MAGIC points file at a magic file (a relative one read from
+// the cd folder), POSIXLY_CORRECT makes GNU tools stop reading options at
+// the first operand. Unset, not empty: file fails on an empty MAGIC, and
+// GNU tools honour POSIXLY_CORRECT set to anything.
+var GatedChildEnvDrop = []string{"CDPATH", "GREP_OPTIONS", "MAGIC", "POSIXLY_CORRECT"}
+
+// GitNoOptionalLocksEnv is appended to a gated chat child's environment
+// after WithoutEnv dropped any inherited GIT_OPTIONAL_LOCKS: git status and
+// other read subcommands then never refresh and write .git/index in a
+// repository only a Read rule reaches (#2874).
+const GitNoOptionalLocksEnv = "GIT_OPTIONAL_LOCKS=0"
+
+// WithoutEnv is a copy of env with every entry for one of keys left out
+// ("KEY=…", or a bare "KEY").
+func WithoutEnv(env []string, keys []string) []string {
+	out := make([]string, 0, len(env))
+	for _, e := range env {
+		name, _, _ := strings.Cut(e, "=")
+		if !slices.Contains(keys, name) {
+			out = append(out, e)
+		}
+	}
+	return out
+}
+
+// inheritedEnv is base, or for a nil base this process's environment plus
+// the stored API key (`aoh llm set-key`), last, so it wins. A replaced
+// environment (a probe, agent()'s allowlist) stays as its caller built it:
+// an empty one is an empty non-nil slice.
+func inheritedEnv(base []string) []string {
+	if base != nil {
+		return base
+	}
+	return append(os.Environ(), providers.ChildAPIKeyEnv(string(ID))...)
+}
+
+// ChildEnv is a claude child's environment: base (nil = this process's) without
+// the drop variables, its PATH the rich PATH.
+func ChildEnv(base []string, drop ...string) []string {
+	return append(WithoutEnv(inheritedEnv(base), append(drop, "PATH")), "PATH="+RichPATH())
+}
+
+// GatedChildEnv is a gated chat child's environment: base (nil = this
+// process's) with the rich PATH in place of its own, then extra (a later
+// entry of a key wins), without the drop variables. It keeps its shell in the
+// start folder (KeepStartFolderEnv), gets only the absolute PATH entries (a
+// relative one would run a file of a cd folder, #2874) and none of
+// GatedChildEnvDrop, so a leading `cd` and the programs after it run as the
+// Bash gate read them, and GIT_OPTIONAL_LOCKS=0 (git never refreshes
+// .git/index).
+func GatedChildEnv(base, extra, drop []string) []string {
+	env := append(WithoutEnv(inheritedEnv(base), []string{"PATH"}), "PATH="+AbsolutePATH(RichPATH()), KeepStartFolderEnv)
+	drop = slices.Concat(GatedChildEnvDrop, []string{"GIT_OPTIONAL_LOCKS"}, drop)
+	return append(WithoutEnv(append(env, extra...), drop), GitNoOptionalLocksEnv)
 }

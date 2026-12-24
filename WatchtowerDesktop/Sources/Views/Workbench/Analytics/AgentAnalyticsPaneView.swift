@@ -53,6 +53,14 @@ struct AgentAnalyticsPaneView: View {
                     actions: actions
                 )
                 .task(id: sessionUUID) { center?.loadSession(workbench: project.id, uuid: sessionUUID) }
+            } else if historyShown {
+                AgentAnalyticsHistoryView(
+                    state: center?.history.state ?? .loading,
+                    staleError: center?.history.staleError,
+                    center: center?.history,
+                    workbench: project.id,
+                    agent: agent
+                ) { vm.analyticsHistory.remove(project.id) }
             } else {
                 AgentAnalyticsOverviewView(
                     state: .make(overview: center?.overviews[project.id],
@@ -70,8 +78,7 @@ struct AgentAnalyticsPaneView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .onAppear {
-            center?.show(workbench: project.id, period: period.wrappedValue, agent: agent.wrappedValue)
-            syncCoach()
+            showOverview()
             // `tuningShown` already hides the panel; this also forgets it,
             // so turning analytics back on does not reopen it.
             if analyticsOff { closeTuning() }
@@ -80,13 +87,30 @@ struct AgentAnalyticsPaneView: View {
             center?.hide(workbench: project.id)
             vm.coach?.hide(workbench: project.id)
         }
-        .onChange(of: query) { _, new in
-            center?.show(workbench: project.id, period: new.period, agent: new.agent)
-            syncCoach()
-        }
+        .onChange(of: query) { _, _ in showOverview() }
+        // History pauses the overview's runs (one CLI call per tick); the
+        // overview reloads on return.
+        .onChange(of: historyShown) { _, _ in showOverview() }
         .onChange(of: analyticsOn) { _, _ in syncCoach() }
         .onChange(of: analyticsOff) { _, off in
             if off { closeTuning() }
+        }
+    }
+
+    /// The History screen covers the overview (a session detail wins).
+    private var historyShown: Bool {
+        vm.analyticsHistory.contains(project.id) && vm.analyticsSession[project.id] == nil
+    }
+
+    /// The overview and the coach run while the overview is what the pane
+    /// shows; History pauses both.
+    private func showOverview() {
+        if historyShown {
+            vm.agentAnalytics?.hide(workbench: project.id)
+            vm.coach?.hide(workbench: project.id)
+        } else {
+            vm.agentAnalytics?.show(workbench: project.id, period: period.wrappedValue, agent: agent.wrappedValue)
+            syncCoach()
         }
     }
 
@@ -116,7 +140,7 @@ struct AgentAnalyticsPaneView: View {
     }
 
     private func syncCoach() {
-        if analyticsOn {
+        if analyticsOn, !historyShown {
             vm.coach?.show(workbench: project.id, period: period.wrappedValue, agent: agent.wrappedValue)
         } else {
             vm.coach?.hide(workbench: project.id)
@@ -163,6 +187,7 @@ struct AgentAnalyticsPaneView: View {
             tune: toggleTuning,
             tuneOn: vm.tuningOpen.contains(id),
             retry: { center?.retry(workbench: id) },
+            openHistory: { vm.analyticsHistory.insert(id) },
             asksWaiting: !vm.asks.stack(projectID: id).asks.isEmpty
         )
     }
@@ -186,6 +211,9 @@ struct AgentAnalyticsActions {
     var tuneOn = false
     /// Retry on the report's error line: the overview runs once more.
     var retry: () -> Void = {}
+    /// **History…** on the tiles row: the workbench's spend over weeks and
+    /// months; nil hides the button.
+    var openHistory: (() -> Void)?
     /// Whether an ask of the workbench waits now (Open Waiting for You is
     /// off without one).
     let asksWaiting: Bool

@@ -12,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"watchtower/internal/db"
 	"watchtower/internal/gitbin"
 	"watchtower/internal/sessionagent"
 	"watchtower/internal/workbenchgit"
@@ -55,6 +56,22 @@ type Request struct {
 	// in it is kept (process_running), as in a sweep. The daemon's
 	// automatic apply sets it (#2131): no owner action asked for it.
 	NoTerminate bool
+	// StopProcesses are the keys (procKey) of the holders the owner
+	// confirmed: an apply stops them before it cleans up (stopConfirmed).
+	// Only the command's --stop-process sets it; NoTerminate wins over it.
+	StopProcesses []string
+	// orphansBefore, set by stopConfirmed, are the keys of the orphans that
+	// were there before the stop and hold no worktree: the only ones the
+	// cleanup after it may signal (orphansIn). nil = no stop, every orphan
+	// as before.
+	orphansBefore map[string]bool
+	// Automatic marks a session plan or apply no owner asked for — the
+	// Desktop's cleanup when a placed session's agent exits (workbench
+	// cleanup --automatic): it obeys the workbench's cleanup mode as the
+	// daemon's do (keepWorktrees). The plan and the apply are two runs;
+	// each reads the mode afresh, so the apply's read wins over a switch
+	// the owner made in between. Never with Sweep (the owner's Clean Up).
+	Automatic bool
 	// RequireEnded: the apply acts only while the session's finish stands
 	// and it is not being deleted — checked on the facts read under the
 	// repository locks, and again before each removal and prune; a session
@@ -110,6 +127,28 @@ type Request struct {
 	// (W2), read afresh by every evaluation and re-check: the repository
 	// pass's owners (#2402).
 	allOwners bool
+	// keepWorktrees marks the daemon's automatic apply (autoApply,
+	// passBatch); with Automatic, the only requests that obey the
+	// workbench's cleanup mode (#2987 D6, automatic()): a worktree or
+	// branch whose mode (settingsOf) is not remove_merged is kept as
+	// cleanup_setting, and every re-check before a removal or a prune
+	// reads the mode again. Explicit applies never set either.
+	keepWorktrees bool
+	// repoWorkbenches, in the repository pass, are every workbench whose
+	// live folders are in the repository: a worktree no session recorded
+	// follows the strictest of their modes and the union of their cache
+	// lists (#2987 D12). nil = the request's workbench alone (the
+	// owner's sweep adds the workbenches of the repository's recorded
+	// worktrees, loadSettings).
+	repoWorkbenches []int64
+	// repoIncomplete: discovery could not read every workbench, so
+	// repoWorkbenches may miss one; a worktree or branch that follows the
+	// repository's workbenches is left alone (mode leave, fail closed).
+	repoIncomplete bool
+	// settingsRoots are worktree roots, listed no more, whose settings a
+	// re-check must read too: the worktrees this apply removed, whose
+	// branches follow them (branchMode).
+	settingsRoots []string
 	// liveNow, when set, re-reads the session host's live runs for every
 	// re-check (applier.fresh): a session the host started since
 	// LiveSessions was read counts. An error fails the re-check. The
@@ -117,6 +156,9 @@ type Request struct {
 	// (liveClear); a quiet session's automatic apply, right before each
 	// destructive step, for the session itself (quietStillStands).
 	liveNow func(ctx context.Context) ([]int64, error)
+	// stoppedLive are the ids stopConfirmed took out of LiveSessions: live
+	// again as soon as the session is no longer over (reopened).
+	stoppedLive []int64
 	// repoKey, when set, is the git common dir whose cleanup lock the
 	// caller holds (the repository pass): an evaluation whose folder now
 	// resolves to another repository fails (errRepositoryMoved).
@@ -178,7 +220,12 @@ type builder struct {
 	// so a worktree is walked once there and once more right before
 	// `git worktree remove`.
 	walked map[string]string
-	walkMu sync.Mutex // guards walked and judged: worktrees are checked concurrently
+	walkMu sync.Mutex // guards walked, judged and gitErr: worktrees are checked concurrently
+	// evaluated are the items of evaluate (nil = it did not run), and gitErr
+	// the first failure of git that a worktree's or a branch's catch met:
+	// what the listing of holders reads (holdersOf).
+	evaluated []Item
+	gitErr    error
 	// judged is, per root, the lock W3 let pass (merged and idle): the only
 	// lock an apply may then unlock (unlock.go).
 	judged map[string]lockSeen
@@ -202,7 +249,245 @@ type builder struct {
 	// subset of worktrees that stay.
 	checkedOutIn      map[string]string
 	checkedOutStaying map[string]string
+
+	// settings is the request's workbench's worktree cleanup settings (mode
+	// and cache folders, #2987), read with the facts: a fresh builder of a
+	// re-check reads them again. Zero for a standalone terminal.
+	settings db.WorktreeCleanupSettings
+	// wbSettings, in a sweep, is the settings of every workbench a listed
+	// worktree may follow (settingsOf), by id, read with the facts.
+	wbSettings map[int64]db.WorktreeCleanupSettings
+	// goneWorkbenches are owners' workbenches deleted since (no settings):
+	// their worktrees follow the repository's workbenches.
+	goneWorkbenches map[int64]bool
+	// removedRoots, in a branch's re-check, are the worktrees of the apply
+	// by their branch: a branch whose worktree went follows its mode.
+	removedRoots map[string]string
+	// settingsOwners, in a sweep, are the sessions of every workbench that
+	// recorded each root (resolved): rootOwners in the repository pass,
+	// read across workbenches in the owner's sweep, whose rootOwners are
+	// its own workbench's alone.
+	settingsOwners map[string][]int64
+	// sweepBenches, in the owner's sweep, are the repository's workbenches
+	// as far as it can tell: its own and those of the sessions that
+	// recorded a listed worktree.
+	sweepBenches []int64
 }
+
+// cacheSet is the cache set worktree w follows (spec §3.1–§3.2).
+func (b *builder) cacheSet(w worktree) CacheSet {
+	_, cs := b.settingsOf(w)
+	return cs
+}
+
+// settingsOf is the cleanup mode and the cache set worktree w follows
+// (spec §3.1, D12). Session mode: the applied session's workbench. A
+// sweep: the workbenches of the sessions that recorded w; a worktree no
+// session of a known workbench recorded (an agent's or a hand-made one),
+// or one an owner of an unknown workbench recorded, also follows every
+// workbench of the repository (repoWorkbenches). Several workbenches: the
+// strictest mode and the union of their cache lists. A standalone
+// terminal's owner has no settings and adds none. w.Root "" asks for the
+// repository's (a branch no worktree holds).
+func (b *builder) settingsOf(w worktree) (db.WorktreeCleanupMode, CacheSet) {
+	if !b.req.Sweep {
+		return effectiveMode(b.settings.Mode), cacheSetOf(b.settings)
+	}
+	ids, viaRepo := b.settingsIDs(w.Root)
+	if len(ids) == 0 {
+		return db.CleanupRemoveMerged, CacheSet{}
+	}
+	mode := db.CleanupRemoveMerged
+	if viaRepo && b.req.repoIncomplete {
+		mode = db.CleanupLeave // a workbench of the repository may be missing
+	}
+	var all []db.WorktreeCleanupSettings
+	for _, id := range ids {
+		s, ok := b.wbSettings[id]
+		if !ok {
+			// Never read (cannot happen: loadSettings reads every id this
+			// asks for): fail closed, nothing automatic touches it.
+			mode = db.CleanupLeave
+			continue
+		}
+		mode = stricterMode(mode, effectiveMode(s.Mode))
+		all = append(all, s)
+	}
+	return mode, cacheSetOf(all...)
+}
+
+// settingsIDs are the workbench ids whose settings root follows in a sweep
+// (settingsOf), each once, and whether the repository's workbenches are
+// among them.
+func (b *builder) settingsIDs(root string) ([]int64, bool) {
+	var ids []int64
+	add := func(id int64) {
+		if id != 0 && !slices.Contains(ids, id) {
+			ids = append(ids, id)
+		}
+	}
+	owners := b.settingsOwners
+	if owners == nil {
+		owners = b.rootOwners
+	}
+	unknown := len(owners[root]) == 0
+	for _, sid := range owners[root] {
+		a, ok := b.activity[sid]
+		if !ok || b.goneWorkbenches[a.WorkbenchID] {
+			unknown = true // its row or its workbench is gone: not known
+			continue
+		}
+		add(a.WorkbenchID)
+	}
+	viaRepo := unknown || len(ids) == 0
+	if viaRepo {
+		for _, id := range b.repoWorkbenchIDs() {
+			add(id)
+		}
+	}
+	return ids, viaRepo
+}
+
+// repoWorkbenchIDs are the workbenches of the repository (repoWorkbenches),
+// or the request's alone.
+func (b *builder) repoWorkbenchIDs() []int64 {
+	if len(b.req.repoWorkbenches) > 0 {
+		return b.req.repoWorkbenches
+	}
+	if len(b.sweepBenches) > 0 {
+		return b.sweepBenches
+	}
+	if b.req.WorkbenchID != 0 {
+		return []int64{b.req.WorkbenchID}
+	}
+	return nil
+}
+
+// loadSettings reads, in a sweep, the settings of every workbench a listed
+// worktree may follow (settingsIDs), the repository's workbenches always
+// (root ""). A failed read fails the evaluation (F6/F7: an apply stops
+// before any removal). An owner's workbench deleted since the session ran
+// has no settings: its worktrees follow the repository's workbenches
+// instead, which the first root read.
+func (b *builder) loadSettings(ctx context.Context) error {
+	b.wbSettings, b.goneWorkbenches = map[int64]db.WorktreeCleanupSettings{}, map[int64]bool{}
+	if b.req.WorkbenchID != 0 {
+		b.wbSettings[b.req.WorkbenchID] = b.settings
+	}
+	roots := []string{""}
+	for _, w := range b.repo.worktrees {
+		roots = append(roots, w.Root)
+	}
+	for _, r := range b.req.settingsRoots {
+		roots = append(roots, resolvePath(r))
+	}
+	if err := b.loadSweepOwners(ctx, roots); err != nil {
+		return err
+	}
+	for _, root := range roots {
+		ids, _ := b.settingsIDs(root)
+		for _, id := range ids {
+			if _, ok := b.wbSettings[id]; ok {
+				continue
+			}
+			s, err := b.deps.DB.WorktreeCleanup(ctx, id)
+			if errors.Is(err, db.ErrWorkbenchNotFound) && id != b.req.WorkbenchID &&
+				!slices.Contains(b.req.repoWorkbenches, id) {
+				b.goneWorkbenches[id] = true
+				continue
+			}
+			if err != nil {
+				return settingsReadError(id, err)
+			}
+			b.wbSettings[id] = s
+		}
+	}
+	// A workbench deleted since its session ran is none of the repository's.
+	b.sweepBenches = slices.DeleteFunc(b.sweepBenches, func(id int64) bool { return b.goneWorkbenches[id] })
+	return nil
+}
+
+// loadSweepOwners, in the owner's sweep (its rootOwners are its own
+// workbench's sessions only), reads the sessions of every workbench that
+// recorded each root, and takes the repository's workbenches as its own
+// and those of the sessions that recorded a listed worktree (D12; a
+// workbench of the repository no session of which recorded one is not
+// seen). The repository pass reads the owners across workbenches already.
+func (b *builder) loadSweepOwners(ctx context.Context, roots []string) error {
+	if b.req.allOwners {
+		return nil
+	}
+	owners, err := b.deps.DB.SessionWorktreeOwners(ctx)
+	if err != nil {
+		return fmt.Errorf("reading the session worktree owners: %w", err)
+	}
+	b.settingsOwners = map[string][]int64{}
+	for root, ids := range owners {
+		key := resolvePath(root)
+		for _, id := range ids {
+			if !slices.Contains(b.settingsOwners[key], id) {
+				b.settingsOwners[key] = append(b.settingsOwners[key], id)
+			}
+		}
+	}
+	b.sweepBenches = nil
+	if b.req.WorkbenchID != 0 {
+		b.sweepBenches = append(b.sweepBenches, b.req.WorkbenchID)
+	}
+	for _, root := range roots {
+		for _, sid := range b.settingsOwners[root] {
+			if wb := b.activity[sid].WorkbenchID; wb != 0 && !slices.Contains(b.sweepBenches, wb) {
+				b.sweepBenches = append(b.sweepBenches, wb)
+			}
+		}
+	}
+	return nil
+}
+
+// automatic: the request obeys the workbench's cleanup mode — the
+// daemon's applies (keepWorktrees) and a CLI caller's Automatic.
+func (r Request) automatic() bool {
+	return r.keepWorktrees || r.Automatic
+}
+
+// errSettingsUnreadable: a workbench's worktree cleanup settings could not
+// be read. The evaluation fails (F6/F7), and a prune's re-check that meets
+// it stops an automatic apply (haltPrune).
+var errSettingsUnreadable = errors.New("could not be read")
+
+// settingsReadError is the failed read of workbench id's settings.
+func settingsReadError(id int64, err error) error {
+	return fmt.Errorf("workbench %d worktree cleanup settings %w: %w", id, errSettingsUnreadable, err)
+}
+
+// effectiveMode is a stored mode as the engine obeys it: none (a
+// standalone terminal) is remove_merged, an unknown value leave (fail
+// closed: nothing automatic touches the worktree).
+func effectiveMode(m db.WorktreeCleanupMode) db.WorktreeCleanupMode {
+	switch {
+	case m == "":
+		return db.CleanupRemoveMerged
+	case !m.Valid():
+		return db.CleanupLeave
+	}
+	return m
+}
+
+// modeRank orders the modes from the least to the most strict.
+var modeRank = map[db.WorktreeCleanupMode]int{db.CleanupRemoveMerged: 0, db.CleanupCachesOnly: 1, db.CleanupLeave: 2}
+
+// stricterMode is the stricter of two effective modes: leave over
+// caches_only over remove_merged.
+func stricterMode(x, y db.WorktreeCleanupMode) db.WorktreeCleanupMode {
+	if modeRank[y] > modeRank[x] {
+		return y
+	}
+	return x
+}
+
+// errSettingChanged: a re-check found the workbench's cleanup setting no
+// longer lets an automatic apply take its next step (spec §3.1).
+var errSettingChanged = errors.New("the workbench's cleanup setting changed")
 
 // PlanResult evaluates the request and returns the plan as the command
 // prints it: a plan-mode Result naming the workbench the session belongs
@@ -232,6 +517,7 @@ func (b *builder) evaluate(ctx context.Context) Plan {
 	items = append(items, b.branchItems(ctx, items)...)
 	items = append(items, b.leftoverItems(ctx)...)
 	items = append(items, b.extraItems(ctx, items)...)
+	b.evaluated = append([]Item{}, items...)
 	return Plan{Items: items, DefaultBranch: b.repo.defaultBranch, Notes: append([]string{}, b.notes...)}
 }
 
@@ -269,7 +555,15 @@ func newBuilder(ctx context.Context, d Deps, r Request) (*builder, error) {
 		return nil, fmt.Errorf("%w: %s, not one of %s", errRepositoryMoved, b.repo.commonDir,
 			strings.Join(sc.locked, ", "))
 	}
-	return b, b.loadFacts(ctx)
+	if err := b.loadFacts(ctx); err != nil {
+		return b, err
+	}
+	for _, id := range r.stoppedLive {
+		if !sessionOver(b.activity[id]) {
+			b.live[id] = true
+		}
+	}
+	return b, nil
 }
 
 func clockNow(d Deps) time.Time {
@@ -377,8 +671,19 @@ func (b *builder) loadFacts(ctx context.Context) error {
 	if b.procs, err = b.deps.Procs.Scan(ctx); err != nil {
 		return fmt.Errorf("scanning processes: %w", err)
 	}
+	// F7: settings that cannot be read fail the evaluation, so an apply
+	// stops before any removal (fail closed: an unread list could hide an
+	// off kind).
+	if b.req.WorkbenchID != 0 {
+		if b.settings, err = b.deps.DB.WorktreeCleanup(ctx, b.req.WorkbenchID); err != nil {
+			return settingsReadError(b.req.WorkbenchID, err)
+		}
+	}
 	if b.req.Sweep {
-		return b.loadOwners(ctx)
+		if err := b.loadOwners(ctx); err != nil {
+			return err
+		}
+		return b.loadSettings(ctx)
 	}
 	return b.loadObserved(ctx)
 }
@@ -821,11 +1126,20 @@ func (b *builder) evaluateWorktree(ctx context.Context, w worktree) Item {
 	for _, c := range b.worktreeCatches(w) {
 		reason, detail, err := c(ctx, b, w)
 		if err != nil {
+			b.noteGitFailure(err)
 			reason, detail = ReasonCheckFailed, err.Error()
 		}
 		if reason != "" {
 			it.Action, it.Reason, it.Detail = ActionKeep, reason, detail
 			break
+		}
+	}
+	if it.Action == ActionRemove && b.req.automatic() {
+		if mode, _ := b.settingsOf(w); mode != db.CleanupRemoveMerged {
+			// The workbench keeps its worktrees: under caches_only its
+			// caches may still go; under leave (an automatic session plan
+			// or apply, or a switch mid-pass) nothing does.
+			it.Action, it.Reason, it.Detail = ActionKeep, ReasonCleanupSetting, string(mode)
 		}
 	}
 	markFailure(ctx, &it) // a check that could not be made, as it is recorded
@@ -847,6 +1161,19 @@ func (b *builder) evaluateWorktree(ctx context.Context, w worktree) Item {
 		it.Merged = b.repo.isMerged(ctx, head)
 	}
 	return it
+}
+
+// noteGitFailure keeps the first catch error that is a failed run of git.
+func (b *builder) noteGitFailure(err error) {
+	var failed *gitReadError
+	if !errors.As(err, &failed) {
+		return
+	}
+	b.walkMu.Lock()
+	defer b.walkMu.Unlock()
+	if b.gitErr == nil {
+		b.gitErr = err
+	}
 }
 
 // ownerHint is the most recently active session that recorded root, or
@@ -958,6 +1285,18 @@ func sortedKeys(set map[string]bool) []string {
 	return out
 }
 
+// branchMode is the cleanup mode branch br follows: its worktree's when
+// one holds it or held it until this apply removed it (the sweep), else
+// the request's or the repository's (settingsOf).
+func (b *builder) branchMode(br branchRef) db.WorktreeCleanupMode {
+	root, ok := b.checkedOutIn[br.Name]
+	if !ok {
+		root = b.removedRoots[br.Name]
+	}
+	mode, _ := b.settingsOf(worktree{Root: root})
+	return mode
+}
+
 func (b *builder) evaluateBranch(ctx context.Context, br branchRef) Item {
 	it := Item{Key: b.branchKey(br.Name), Kind: KindBranch, Name: br.Name, Branch: br.Name, Action: ActionRemove,
 		BytesKnown: true}
@@ -967,11 +1306,17 @@ func (b *builder) evaluateBranch(ctx context.Context, br branchRef) Item {
 	for _, c := range b.branchCatches() {
 		reason, detail, err := c(ctx, b, br)
 		if err != nil {
+			b.noteGitFailure(err)
 			reason, detail = ReasonCheckFailed, err.Error()
 		}
 		if reason != "" {
 			it.Action, it.Reason, it.Detail = ActionKeep, reason, detail
 			break
+		}
+	}
+	if it.Action == ActionRemove && b.req.automatic() {
+		if mode := b.branchMode(br); mode != db.CleanupRemoveMerged {
+			it.Action, it.Reason, it.Detail = ActionKeep, ReasonCleanupSetting, string(mode)
 		}
 	}
 	markFailure(ctx, &it)
@@ -1038,7 +1383,7 @@ func sizedPath(it Item) string {
 }
 
 func (b *builder) orphanItems(root string) []Item {
-	orphans, _ := OrphansIn(b.procs, []string{root}, b.self)
+	orphans, _ := b.req.orphansIn(b.procs, root, b.self)
 	items := make([]Item, 0, len(orphans))
 	for _, p := range orphans {
 		items = append(items, Item{Key: procKey(p), Kind: KindProcess,

@@ -15,8 +15,6 @@ Ordered delivery starts when the linked hub supports it. Until then, your phone 
 ### Over Relay
 <!-- learn: none -->
 
-Relay isn't in the current version of Watchtower for iPhone.
-
 While the relay gives no answer, **Inbox** shows "Relay unavailable for 3 min. Your changes wait on this iPhone." above **Waiting to send**. The rows stay queued and go out in order when the relay is back, or over iCloud after **Switch Work Mac to iCloud**, which appears at 10 minutes.
 
 When your subscription ends and the Mac moves to iCloud, changes the Mac had not confirmed go out again over iCloud. If the Mac stays on Relay because another subscribed phone uses it, they land under **Not delivered** with "Work Mac runs over Relay now". See [iPhone: Relay](iphone-relay.md).
@@ -46,7 +44,9 @@ since: 0.26.4
 
 ### Retry or dismiss
 <!-- learn: none -->
-Each row in the **Not delivered** list has **Retry**, which sends that change again, after anything you did since. While it runs the button is off. If it fails, the reason shows under that row: "Unlock your iPhone to retry." or "Couldn't retry. Try again."
+Most rows in the **Not delivered** list have **Retry**, which sends that change again, after anything you did since. While it runs the button is off. If it fails, the reason shows under that row: "Unlock your iPhone to retry." or "Couldn't retry. Try again."
+
+A row that can't be sent again has its own **Dismiss** instead, which removes only that row. That is a session close ("Close it again from the session") or a message to the retired Watchman chat ("The Watchman chat is gone — dismiss it"). Dismiss leaves a late answer from your tower untouched; a refused close shows on the session screen. If dismissing fails, "Couldn't dismiss. Try again." shows under that row.
 
 **Dismiss All** drops every listed change for good, after you confirm ("Dismiss 2 actions? They won't be sent."). If that fails, the phone says "Couldn't dismiss. Try again."
 

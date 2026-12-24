@@ -121,6 +121,14 @@ final class AppRoot {
     @ObservationIgnored private let upgradeClock: @MainActor () -> Date
     nonisolated private static let logger = Logger(subsystem: "WatchtowerMobile", category: "AppRoot")
 
+    /// The iOS notification permission now; tests replace it.
+    @ObservationIgnored var notificationStatus: @MainActor () async -> UNAuthorizationStatus = {
+        await UNUserNotificationCenter.current().notificationSettings().authorizationStatus
+    }
+
+    /// The running permission read (a test awaits it).
+    @ObservationIgnored private(set) var notificationNote: Task<Void, Never>?
+
     init(
         env: AppEnvironment,
         registry: HubRegistry,
@@ -244,11 +252,12 @@ final class AppRoot {
             now: Date()
         )
         // The process's one relay session (built on first use, never while the relay is off) and the transports on it.
-        let relay = AppEnvironment.liveRelay()
+        let relay = AppEnvironment.liveRelay(defaults: defaults)
         let transports = TransportFactory.live(relay: relay)
         let factory = HubSessionFactory.live(paths: paths, keys: keys, transports: transports)
         let env = try AppEnvironment.live(
-            registry: registry, paths: paths, factory: factory, identity: identity, defaults: defaults, relay: relay
+            registry: registry, paths: paths, factory: factory, identity: identity, defaults: defaults, relay: relay,
+            workspaceKeys: AOHWorkspaceKeys(keys: keys, store: try PhoneKeychain.workspaceKeyRing())
         )
         let relayConfig = RelayConfig.from(bundle: .main)
         let productID = relayConfig.productID
@@ -258,6 +267,7 @@ final class AppRoot {
             return await StoreKitRelayStore.holdsCurrentEntitlement(productID: productID, now: Date())
         }
         let linkOps = HostedRelayLinkOps(relay: relay) { await entitlementRead() }
+        env.relayEntitlement = { await entitlementRead.answer() }
         let root = AppRoot(
             env: env,
             registry: registry,
@@ -309,14 +319,22 @@ final class AppRoot {
         )
     }
 
-    /// Builds and starts the Relay account center, only while the relay is available: with an empty origin `makeStore`
-    /// is never called, so nothing touches StoreKit.
+    /// Builds and starts the Relay account center and the account's deletion, only while the relay is available: with
+    /// an empty origin `makeStore` is never called, so nothing touches StoreKit.
     func wireRelayAccount(makeStore: () -> (any RelaySubscriptionStore)?) {
         guard case .available = env.relay.availability, let store = makeStore() else { return }
-        let center = RelayAccountCenter(link: .live(env.relay), store: store, defaults: defaults) { [weak env] in
+        let targets: @MainActor () -> [any RelayLapseTarget] = { [weak env] in
             env.map { Array($0.sessions.values) } ?? []
         }
+        let center = RelayAccountCenter(link: .live(env.relay), store: store, defaults: defaults, targets: targets)
+        let deletion = RelayAccountDeletion(
+            link: .live(env.relay), towers: RelayDeletionLinks(linking: linking, targets: targets), defaults: defaults
+        )
+        deletion.center = center
+        center.onAccountDeleted = { [weak deletion] in await deletion?.accountWasDeleted() }
+        linking.onRelayAccountDeleted = { [weak deletion] in await deletion?.accountWasDeleted() }
         env.relayAccount = center
+        env.relayDeletion = deletion
         linking.followSubscription(center)
         center.start()
     }
@@ -328,6 +346,8 @@ final class AppRoot {
         let registrar = RelayPushRegistrar.live(relay: env.relay, environment: environment)
         relayPush = registrar
         env.relayAccount?.pushRegistrar = registrar
+        env.relayDeletion?.pushRegistrar = registrar
+        registrar.onAccountDeleted = { [weak env] in await env?.relayDeletion?.accountWasDeleted() }
     }
 
     /// The launch's clean-up: links saved before encryption go first (their
@@ -396,11 +416,14 @@ final class AppRoot {
     func becameActive() -> Task<Void, Never> {
         env.relayAccount?.foreground()
         relayPush?.foreground()
+        noteNotificationPermission()
         if let farewellRetry { return farewellRetry }
         let retry = Task {
             await launched?.value
             if !isDemo {
                 let endWork = startWork?("hub-farewells")
+                // A pending deletion first: its relay farewells are its own, and a wipe drops what is kept.
+                await env.relayDeletion?.resume()
                 await linking.retryFarewells()
                 // A Relay Mac's farewell first, then its slot removal; then the confirmed links go on.
                 await linking.retrySlotRemovals()
@@ -413,6 +436,20 @@ final class AppRoot {
         }
         farewellRetry = retry
         return retry
+    }
+
+    /// Reads the iOS notification permission (each activation, the first one is the launch's) and tells every hub's
+    /// settings, which send it when it changed. The demo has no Mac to tell. A read that has not finished when the next
+    /// activation starts is replaced: the newer read is the one that counts.
+    private func noteNotificationPermission() {
+        guard !isDemo else { return }
+        notificationNote?.cancel()
+        notificationNote = Task { [weak self] in
+            guard let self else { return }
+            let status = await notificationStatus()
+            guard !Task.isCancelled else { return }
+            await env.noteNotificationPermission(status)
+        }
     }
 
     /// The term of every relay-only link the relay refuses (relay client Phase 5, Task 17), in the foreground only
@@ -459,10 +496,12 @@ final class AppRoot {
     private func wire(_ session: HubSession) {
         let hubID = session.hubID
         session.linkOnRow = { [weak self] in self?.followerLink(hubID: hubID) }
+        session.readLinkOnRow = { [weak self] in try self?.followerLinkThrowing(hubID: hubID) }
         session.writeLinkOnRow = { [weak self] link in self?.persistRoute(link) ?? false }
         session.onLinkSignal = { [weak self] signal in self?.handle(signal, hubID: hubID) }
         session.onFetched = { [weak self, weak session] in
             self?.checkLink(hubID: hubID)
+            self?.env.workspaceFetched(hubID: hubID)
             // A pending upgrade goes on at the feed's cadence while the app is active (at most every 30 s).
             if session?.isActive == true {
                 session?.relayUpgrader?.resumeAfterFetch()
@@ -721,6 +760,7 @@ final class AppRoot {
         loggedUnreadableGrants.remove(hubID)
         DeviceSettings.removeChoices(of: hubID, defaults: defaults)
         env.boardFolds.forget(hubID: hubID)
+        env.readingPlaces.remove(scope: hubID)
         if filesFree {
             do {
                 try paths.removeHubFiles(hubID)
@@ -1079,15 +1119,21 @@ extension AppRoot: LinkHost {
         // The new link supersedes an old unlink this hub never heard.
         dropFarewell(record.hubID)
         env.nameHubs(linkedHubs())
-        session.deviceSettings.adoptUnlinkedChoices()
+        let settings = session.deviceSettings
+        settings.adoptUnlinkedChoices()
+        settings.linkResetTheHubsCopy()
         // The held recordings of this hub are in its replica before the
         // device goes on: the upload of the waiting ones starts at once.
         _ = await session.adoption?.value
         await session.setLinkedDevice(device, writesAllowed: true)
         env.activate(record.hubID)
-        // The hub's switch starts on with every link, and the hello carries none it keeps. The link screen waits on
-        // this function, so only the save is awaited: a dead network holds the send, not the screen.
-        if !session.deviceSettings.workAlerts, await session.deviceSettings.sendWorkAlertsChange() {
+        // The hub's switch starts on and its notifications_off false with every link, and the hello carries neither.
+        // A switch that is off, or notifications already denied, is written now. The link screen waits on this
+        // function, so only the saves are awaited: a dead network holds the send, not the screen.
+        let wroteAlerts = settings.workAlerts ? false : await settings.sendWorkAlertsChange()
+        // Skipped when the alerts write carried the permission.
+        let wrotePermission = await settings.saveNotificationChange()
+        if wroteAlerts || wrotePermission {
             Task { [sendLinkedQueue] in await sendLinkedQueue(session) }
         }
     }
@@ -1328,10 +1374,15 @@ extension AppRoot: TransportRequestHost {
 // MARK: - Following the hub's transport (relay client Phase 3 Task 11)
 
 extension AppRoot: TransportFollowerHost {
+    /// The linked row's link, nil when the hub has none; throws when the registry cannot be read.
+    func followerLinkThrowing(hubID: String) throws -> LinkRecord? {
+        guard let row = try registry.row(hubID), row.state == .linked else { return nil }
+        return row.link
+    }
+
     func followerLink(hubID: String) -> LinkRecord? {
         do {
-            guard let row = try registry.row(hubID), row.state == .linked else { return nil }
-            return row.link
+            return try followerLinkThrowing(hubID: hubID)
         } catch {
             Self.logger.error("hub row unreadable for the transport follower: \(error.localizedDescription, privacy: .public)")
             return nil
@@ -1425,6 +1476,8 @@ extension AppRoot: TransportFollowerHost {
         do {
             guard let fresh = try registry.row(hubID), fresh.state == .linked, env.session(hubID) === old else { return }
             old.closeDatabases()
+            // The old route's queue may still hold the last device record: the new route writes it again.
+            old.deviceSettings.forgetTheLastWrite()
             let session = try AppEnvironment.makeSession(for: fresh, factory: factory, identity: identity)
             wire(session)
             env.add(session)

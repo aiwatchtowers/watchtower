@@ -6,14 +6,13 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
 
 	"github.com/spf13/cobra"
 
-	"watchtower/internal/config"
 	"watchtower/internal/db"
 	"watchtower/internal/devpack"
+	"watchtower/internal/harness"
 	"watchtower/internal/harness/claude"
 )
 
@@ -34,7 +33,7 @@ agent's configuration, and 'integrate remove' undoes exactly what it wrote.`,
 
 var integrateClaudeCodeCmd = &cobra.Command{
 	Use:   "claude-code",
-	Short: "Register the MCP server and install the skill pack for Claude Code",
+	Short: "Register the MCP servers and install the skill pack for Claude Code",
 	RunE:  runIntegrateClaudeCode,
 }
 
@@ -62,7 +61,7 @@ var integrateStatusCmd = &cobra.Command{
 
 var integrateRemoveCmd = &cobra.Command{
 	Use:   "remove",
-	Short: "Remove the skill pack (and unregister the MCP server)",
+	Short: "Remove the skill pack (and unregister the MCP servers)",
 	RunE:  runIntegrateRemove,
 }
 
@@ -107,9 +106,6 @@ func init() {
 	// A package var's initializer runs before any init(), so this replaces
 	// cmd/workbench.go's no-op default.
 	workbenchRemoveInstall = removeWorkbenchInstall
-	workbenchRemoveDeletedBrowser = func(ctx context.Context, cfg *config.Config, p *db.Workbench) error {
-		return removeWorkbenchBrowser(ctx, cfg, p, true)
-	}
 }
 
 // resolveSkillsDir turns --scope/--path into one directory. An explicit path
@@ -242,24 +238,30 @@ func runIntegrateRemove(cmd *cobra.Command, args []string) error {
 		return nil
 	}
 
-	claudeBin := claudeFindBinary()
-	if _, err := exec.LookPath(claudeBin); err != nil {
-		// The skill pack removal above already happened; the absence of the
-		// claude CLI just means we cannot also unregister the MCP server
-		// ourselves. Report and continue rather than failing the command.
-		fmt.Println("\nclaude CLI not found — remove the MCP server yourself with:")
-		fmt.Println("  claude mcp remove watchtower")
-		return nil //nolint:nilerr // a missing claude CLI is reported, not a failure
-	}
-	out, err := exec.Command(claudeBin, "mcp", "remove", "watchtower").CombinedOutput()
+	return unregisterUserMCP()
+}
+
+// unregisterUserMCP takes the MCP servers registerMCPWithClaudeCode registers
+// out again. The skill pack removal already happened; a missing CLI or a
+// failed removal is reported with the command to run, not failed.
+func unregisterUserMCP() error {
+	reg, cli, err := userMCPRegistrar()
 	if err != nil {
-		fmt.Printf("\nCould not unregister the MCP server (%v). Remove it with:\n", err)
-		fmt.Println("  claude mcp remove watchtower")
-		fmt.Printf("%s\n", out)
-		return nil
+		return err
 	}
-	fmt.Println("\nMCP server unregistered.")
+	reg.UnregisterUserMCP(os.Stdout, cli)
 	return nil
+}
+
+// userMCPRegistrar is the one harness module whose CLI registers MCP servers
+// for the user (harness.UserMCP), and that harness's own executable.
+func userMCPRegistrar() (reg harness.UserMCP, cli string, err error) {
+	for _, h := range harness.With[harness.UserMCP]() {
+		reg, _ := harness.As[harness.UserMCP](h)
+		cli, _ := h.Setup().Binary(agentSeamsEnv(nil))
+		return reg, cli, nil
+	}
+	return nil, "", errors.New("no harness module registers MCP servers for the user")
 }
 
 // shouldTouchMCP decides whether "integrate claude-code" should also
@@ -345,44 +347,18 @@ func skillStateNote(state devpack.State) string {
 	}
 }
 
-// registerMCPWithClaudeCode registers this binary as the watchtower MCP
-// server. When the claude CLI is absent we print the exact command instead of
-// failing: the skills are already installed and useful, and the user may be
+// registerMCPWithClaudeCode registers this binary as every MCP server the
+// module names. A missing CLI prints the exact commands instead of failing:
+// the skills are already installed and useful, and the user may be
 // configuring a different client.
 func registerMCPWithClaudeCode() error {
 	bin, err := os.Executable()
 	if err != nil {
 		return fmt.Errorf("determining the watchtower binary path: %w", err)
 	}
-	claudeBin := claudeFindBinary()
-	if _, err := exec.LookPath(claudeBin); err != nil {
-		// The skills are already installed and useful on their own, and the
-		// user may be configuring a different client — report the command
-		// they'd need instead of failing the whole integrate step.
-		fmt.Println("\nclaude CLI not found. Register the MCP server yourself with:")
-		fmt.Printf("  claude mcp add watchtower -- %s mcp\n", bin)
-		return nil //nolint:nilerr // a missing claude CLI is reported, not a failure
-	}
-	out, err := exec.Command(claudeBin, "mcp", "add", "watchtower", "--", bin, "mcp").CombinedOutput()
+	reg, cli, err := userMCPRegistrar()
 	if err != nil {
-		var exitErr *exec.ExitError
-		if errors.As(err, &exitErr) {
-			// claude mcp add's exit code and output do not distinguish
-			// "already registered" from a malformed invocation, a corrupted
-			// config, or a permissions problem — so say plainly that this
-			// did NOT succeed rather than guessing which one it was. The
-			// skill pack install above already succeeded and the message
-			// below is actionable, so the command still exits 0 instead of
-			// failing the whole invocation over the MCP half alone — but
-			// nothing here reads as success.
-			fmt.Printf("\nMCP registration did not succeed (%v):\n%s\n", err, out)
-			fmt.Println("The most common cause is that watchtower is already registered. Check with:")
-			fmt.Println("  claude mcp list")
-			fmt.Printf("If it is not registered, run:\n  claude mcp add watchtower -- %s mcp\n", bin)
-			return nil
-		}
-		return fmt.Errorf("registering the MCP server: %w", err)
+		return err
 	}
-	fmt.Printf("\nMCP server registered: %s mcp\n", bin)
-	return nil
+	return reg.RegisterUserMCP(os.Stdout, cli, bin)
 }

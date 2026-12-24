@@ -125,6 +125,7 @@ package enum LLMPurposeNames {
             ("watchman.judge", "Watchman — backtest judge"),
             ("watchman.draft", "Watchman — goal draft"),
             ("watchman.relevance", "Watchman — task relevance"),
+            ("watchman.checkin", "Watchman — check-ins"),
             ("orchestrator.now", "Watchman — project Now"),
             ("orchestrator.chat", "Watchman — project chat")
         ]),

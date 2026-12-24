@@ -198,6 +198,75 @@ final class WorkbenchesViewModelPlacementTests: XCTestCase {
         XCTAssertNil(vm.startNotice[p])
     }
 
+    /// A row of the workbench in its folder, not running here, whose live
+    /// run an earlier session host holds (#3134); `answers: false` = that
+    /// host listens but does not answer.
+    private func earlierHostRow(_ p: Int64, vm: WorkbenchesViewModel, answers: Bool = true) async throws {
+        let folder = acme
+        let row = try await pool.write { db in
+            try TerminalSessionQueries.create(db, .init(
+                projectID: p, kind: .claude, title: "live", folderPath: folder,
+                agentSessionID: UUID().uuidString.lowercased()
+            ))
+        }
+        _ = await vm.loadSessions(projectID: p)
+        center.legacySessionHosts = [
+            SessionHostClient(socketPath: "/tmp/wt-earlier.sock", cliPath: { nil }, makeTransport: { _ in
+                let transport = FakeSessionHostTransport()
+                transport.listed = [SessionHostSessionInfo(row: row.id, run: "r", pid: 7, startedAtMs: 1, exited: false, code: nil)]
+                if !answers { transport.openError = CocoaError(.fileReadUnknown) }
+                return transport
+            })
+        ]
+        center.legacyHostListens = { _ in true }
+        XCTAssertFalse(center.liveAgentIDs.contains(row.id), "not running here")
+    }
+
+    /// An agent live in the folder through an earlier session host
+    /// occupies it: the new session gets a worktree.
+    func testARunInAnEarlierHostOccupiesTheFolder() async throws {
+        let p = try await workbench()
+        let runner = PlacementRunner(workbenchID: p, worktree: worktree)
+        let vm = await makeVM(runner)
+        try await earlierHostRow(p, vm: vm)
+
+        await vm.newSession(projectID: p)
+
+        XCTAssertEqual(runner.createdNames, ["session-2"])
+        let started = try await firstStarted(p)
+        XCTAssertEqual(started.folderPath, worktree)
+    }
+
+    /// An earlier session host that does not answer may hold an agent in
+    /// the folder: the folder counts as taken.
+    func testAnEarlierHostThatDoesNotAnswerCountsTheFolderTaken() async throws {
+        let p = try await workbench()
+        let runner = PlacementRunner(workbenchID: p, worktree: worktree)
+        let vm = await makeVM(runner)
+        try await earlierHostRow(p, vm: vm, answers: false)
+
+        await vm.newSession(projectID: p)
+
+        XCTAssertEqual(runner.createdNames.count, 1, "a worktree was made")
+        let started = try await firstStarted(p)
+        XCTAssertEqual(started.folderPath, worktree)
+    }
+
+    /// Without an earlier host listening, the folder stays free.
+    func testWithoutAnEarlierHostTheFolderIsFree() async throws {
+        let p = try await workbench()
+        let runner = PlacementRunner(workbenchID: p, worktree: worktree)
+        let vm = await makeVM(runner)
+        try await earlierHostRow(p, vm: vm)
+        center.legacyHostListens = { _ in false }
+
+        await vm.newSession(projectID: p)
+
+        XCTAssertEqual(runner.createdNames, [])
+        let started = try await firstStarted(p)
+        XCTAssertEqual(started.folderPath, acme)
+    }
+
     func testAPlacedLiveSessionDoesNotOccupyTheFolder() async throws {
         let p = try await workbench()
         let runner = PlacementRunner(workbenchID: p, worktree: worktree)

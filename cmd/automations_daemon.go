@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"context"
 	"log"
 
 	"watchtower/internal/automations"
@@ -19,7 +20,7 @@ import (
 // executor. runSyncDaemon skips it only when the one-time upgrade step failed
 // (pauseAutomationsTurnedOff).
 func wireAutomations(d *daemon.Daemon, cfg *config.Config, database *db.DB, gen digest.Generator, logger *log.Logger) {
-	sched, exec := newDaemonAutomations(cfg, database, gen, logger)
+	sched, exec := newDaemonAutomations(cfg, database, gen, logger, d.AutomationsLease(), d.AutomationsLeaseNow(), d.AutomationsShipThrough())
 	d.SetAutomations(sched, exec)
 	d.SetAutomationEvents(automations.NewBus(database, automations.RealClock{}, exec.Wake, logger))
 }
@@ -32,13 +33,20 @@ func wireAutomations(d *daemon.Daemon, cfg *config.Config, database *db.DB, gen 
 // automationBackends with the daemon's generator, both logging to the
 // daemon logger. A run the scheduler queues wakes the executor. Both hold
 // their work while the Mac is in a Power Nap dark wake (powerstate.Probe,
-// #880).
-func newDaemonAutomations(cfg *config.Config, database *db.DB, gen digest.Generator, logger *log.Logger) (*automations.Scheduler, *automations.Executor) {
+// #880), and on an always-on hub link while this host does not hold the
+// writer lease (lease; nil without a link), and on the always-on host they
+// leave the primary-only recipes alone (automations.HostLease, Task 21). A
+// journalled run's end asks leaseNow, the gate's in-memory answer, under
+// the end's write lock (ExecutorOptions.LeaseNow; nil without a link); an
+// External effect of a journalled run waits for its begun record to ship
+// (ship, the host runner's barrier: ExecutorOptions.ShipThrough, Task 20).
+func newDaemonAutomations(cfg *config.Config, database *db.DB, gen digest.Generator, logger *log.Logger, lease, leaseNow func() automations.HostLease, ship func(context.Context, []db.JournalRow, int64) error) (*automations.Scheduler, *automations.Executor) {
 	clock := automations.RealClock{}
-	exec := automations.NewExecutor(database, routingBackends(cfg, database, gen), automations.ExecutorOptions{Logger: logger, FullWake: powerstate.Probe})
+	exec := automations.NewExecutor(database, routingBackends(cfg, database, gen), automations.ExecutorOptions{Logger: logger, FullWake: powerstate.Probe, Lease: lease, LeaseNow: leaseNow, ShipThrough: ship})
 	ix := automations.NewIndexer(database, cfg.WorkspaceDir(), clock)
 	sched := automations.NewScheduler(database, ix, clock, exec.Wake)
 	sched.SetLogger(logger)
 	sched.SetFullWakeProbe(powerstate.Probe)
+	sched.SetLeaseProbe(lease)
 	return sched, exec
 }

@@ -28,6 +28,10 @@ const (
 	// (the phone calls a hub stale after 35 min); a change in its accounts
 	// restamps it at once.
 	HeartbeatInterval = 15 * time.Minute
+	// AOHHeartbeatInterval is HeartbeatInterval on a linked always-on host:
+	// the phone calls such a host Away after 5 min without a heartbeat
+	// (AOH UI spec D8), so it restamps well inside that.
+	AOHHeartbeatInterval = 2 * time.Minute
 )
 
 // HeartbeatFacts is what the heartbeat carries besides its stamp. Accounts
@@ -65,7 +69,16 @@ type HeartbeatFacts struct {
 	// BackgroundAI is a wire.BackgroundAI* value ("" or nil: absent); a
 	// change restamps the heartbeat at once, as caps does (#1886).
 	BackgroundAI func() string
-	Clock        func() time.Time
+	// AOHReason is the heartbeat's aoh_reason ("" or nil: absent); a
+	// change restamps the heartbeat at once.
+	AOHReason func() string
+	// AOHLink is the heartbeat's aoh_link (nil, or a nil result: absent); a
+	// change restamps the heartbeat at once.
+	AOHLink func() *wire.HeartbeatAOHLink
+	// AOHHost says this hub is a linked always-on host (nil: it is not):
+	// it restamps every AOHHeartbeatInterval.
+	AOHHost func() bool
+	Clock   func() time.Time
 }
 
 // HeartbeatSource is the hub's liveness record, record "heartbeat". It is
@@ -93,6 +106,8 @@ type heartbeatSource struct {
 	caps     wire.HeartbeatCapabilities // what the current payload carries (zero = none)
 	stuck    time.Time                  // the stuck_since the current payload carries (zero = none)
 	bgAI     string                     // the background_ai the current payload carries ("" = none)
+	aoh      string                     // the aoh_reason the current payload carries ("" = none)
+	aohLink  wire.HeartbeatAOHLink      // the aoh_link the current payload carries (zero = none)
 	payload  []byte
 	stamped  time.Time
 	failing  bool // the accounts read failed last time (logged once per streak)
@@ -162,13 +177,33 @@ func (h *heartbeatSource) Items(ctx context.Context) ([]Item, error) {
 	if h.f.BackgroundAI != nil {
 		bgAI = h.f.BackgroundAI()
 	}
-	changed = changed || caps != h.caps || !stuck.Equal(h.stuck) || bgAI != h.bgAI
-	if h.payload == nil || changed || now.Sub(h.stamped) >= HeartbeatInterval {
-		payload, err := wire.Marshal(h.build(now, accounts, caps, stuck, bgAI))
+	var aoh string
+	if h.f.AOHReason != nil {
+		aoh = h.f.AOHReason()
+	}
+	var aohLink wire.HeartbeatAOHLink
+	if h.f.AOHLink != nil {
+		if l := h.f.AOHLink(); l != nil {
+			aohLink = *l
+		}
+	}
+	changed = changed || caps != h.caps || !stuck.Equal(h.stuck) || bgAI != h.bgAI || aoh != h.aoh || aohLink != h.aohLink
+	every := HeartbeatInterval
+	if h.f.AOHHost != nil && h.f.AOHHost() {
+		every = AOHHeartbeatInterval
+	}
+	if h.payload == nil || changed || now.Sub(h.stamped) >= every {
+		hb := h.build(now, accounts, caps, stuck, bgAI)
+		hb.AOHReason = aoh
+		if aohLink != (wire.HeartbeatAOHLink{}) {
+			l := aohLink
+			hb.AOHLink = &l
+		}
+		payload, err := wire.Marshal(hb)
 		if err != nil {
 			return nil, fmt.Errorf("slices: encoding the heartbeat: %w", err)
 		}
-		h.payload, h.accounts, h.caps, h.stuck, h.bgAI, h.stamped = payload, accounts, caps, stuck, bgAI, now
+		h.payload, h.accounts, h.caps, h.stuck, h.bgAI, h.aoh, h.aohLink, h.stamped = payload, accounts, caps, stuck, bgAI, aoh, aohLink, now
 	}
 	return []Item{{Payload: h.payload}}, nil
 }

@@ -342,3 +342,19 @@ func TestSettingsSet_RefusesNullInBatch(t *testing.T) {
 	require.Equal(t, api.StatusOK, resp.Status, resp.Refusal)
 	assert.Empty(t, storedSettings(t, d, wb), "an explicit empty value goes back to the default")
 }
+
+func TestWatchmanSettingsSet_CheckinEvery(t *testing.T) {
+	tw, d, wb := settingsTower(t)
+	value := func() string {
+		var v string
+		require.NoError(t, d.QueryRow(`SELECT COALESCE((SELECT value FROM watchman_project_settings
+			WHERE workbench_id = ? AND key = 'checkin_every'), '')`, wb).Scan(&v))
+		return v
+	}
+	five, one := "5h", "1h"
+	requireRefused(t, callSettings(t, tw, phoneAllowed, "watchman.settings_set", settingsParams("c1", wb, "checkin_every", &five, nil)), api.CodeUnsupported)
+	assert.Empty(t, value())
+	resp := callSettings(t, tw, phoneAllowed, "watchman.settings_set", settingsParams("c2", wb, "checkin_every", &one, nil))
+	require.Equal(t, api.StatusOK, resp.Status, string(resp.Result))
+	assert.Equal(t, "1h", value())
+}

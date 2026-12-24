@@ -471,7 +471,7 @@ func runStopHook(ctx context.Context, h harness.Harness, stdin io.Reader, stdout
 		// timeout still bounds the whole run).
 		var cfg *config.Config
 		if cfg, database, err = openJiraCmdDB(); err != nil {
-			fmt.Fprintf(stderr, "watchtower: board drift check skipped%s: %v\n", stopStateLost(in.SessionID), err)
+			fmt.Fprintf(stderr, "watchtower: board drift check skipped%s: %s\n", stopStateLost(in.SessionID), hookErrorText(err))
 			return
 		}
 		cacheDir = driftCacheDir(cfg)
@@ -508,7 +508,7 @@ func runCodexStopHook(ctx context.Context, h harness.Harness, stdin io.Reader, s
 	noteForeignCodexSession(stderr, row, in.SessionID, "Stop state")
 	cfg, database, err := openJiraCmdDB()
 	if err != nil {
-		fmt.Fprintf(stderr, "watchtower: board drift check skipped%s: %v\n", stopStateLost(in.SessionID), err)
+		fmt.Fprintf(stderr, "watchtower: board drift check skipped%s: %s\n", stopStateLost(in.SessionID), hookErrorText(err))
 		return false
 	}
 	defer database.Close()
@@ -525,7 +525,7 @@ func runCodexStopHook(ctx context.Context, h harness.Harness, stdin io.Reader, s
 		return out.printed // false: interrupted, or the block did not reach the agent
 	}
 	if err := recordCodexStopState(database, row, in, at); err != nil {
-		fmt.Fprintf(stderr, "watchtower: session state not recorded: %v\n", err)
+		fmt.Fprintf(stderr, "watchtower: session state not recorded: %s\n", hookErrorText(err))
 		return false
 	}
 	return in.SessionID != "" && in.SessionID == row.AgentSessionID.String // another session's Stop wrote nothing
@@ -643,7 +643,7 @@ func stopHookDriftReason(ctx context.Context, stderr io.Writer, database *db.DB,
 	case errors.Is(err, db.ErrWorkbenchNotFound):
 		return "" // a deleted workbench's leftover hook: nothing to say
 	case err != nil:
-		fmt.Fprintf(stderr, "watchtower: board drift check skipped: %v\n", err)
+		fmt.Fprintf(stderr, "watchtower: board drift check skipped: %s\n", hookErrorText(err))
 		return ""
 	case rep.Incomplete:
 		fmt.Fprintf(stderr, "watchtower: board drift check ran out of time after %s; only part of the board was checked\n", stopHookBudget)
@@ -708,7 +708,7 @@ func recordStopAgentState(stderr io.Writer, database *db.DB, workbenchID int64, 
 		err = writeStopAgentState(stderr, database, rowID, workbenchID, in, at)
 	}
 	if err != nil {
-		fmt.Fprintf(stderr, "watchtower: session state not recorded: %v\n", err)
+		fmt.Fprintf(stderr, "watchtower: session state not recorded: %s\n", hookErrorText(err))
 	}
 }
 
@@ -780,9 +780,16 @@ func readHookInputLimit[T any](ctx context.Context, stdin io.Reader, limit int64
 	}
 }
 
+// stopHookBoardSection is the watchtower-workbench section the Stop hook
+// sends the agent to; the v31 body leaves it out, so the agent reads it on
+// demand with load_skill (spec 2026-12-17). A folder that kept an edited older
+// skill still has it in its own text, so the reason names both.
+const stopHookBoardSection = "Keeping the board in step with git"
+
 func stopHookReason(id int64, findings []workbenchcheck.Finding) string {
 	lines := []string{fmt.Sprintf("Watchtower: the board of workbench %d disagrees with git. Fix the board before you finish "+
-		"(update_target; the %s skill's \"Keeping the board in step with git\"):", id, devpack.WorkbenchSkillName)}
+		"(update_target; the skill's section %q, from your skill text or with load_skill %s, section %q):",
+		id, stopHookBoardSection, devpack.WorkbenchSkillName, stopHookBoardSection)}
 	for i, f := range findings {
 		if i == stopHookMaxFindings {
 			lines = append(lines, fmt.Sprintf("- … %d more (watchtower workbench check --workbench %d)", len(findings)-i, id))

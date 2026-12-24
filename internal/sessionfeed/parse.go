@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"watchtower/internal/agentfiles"
+	"watchtower/internal/peerorigin"
 )
 
 const (
@@ -42,10 +43,15 @@ const (
 	// deliveryNoticePattern is the lines the agent-message deliverer types
 	// into a sender's session about its message, in their exact producer
 	// formats: sessionmsg.FailureLine ("[Message to #N not delivered: …",
-	// "[Message to a deleted session not delivered: …") and TypedLine
-	// ("[Message to #N was typed into the session but not submitted…").
+	// "[Message to a deleted session not delivered: …"; FolderGoneLine and
+	// WakeFailedLine are FailureLines), TypedLine ("[Message to #N was
+	// typed into the session but not submitted…") and WaitingLine
+	// ("[Message to #N waits for its next run: …").
+	// It also covers sessionmsg.ParentNoticeLine, the parent's notice about
+	// a sub-session's line that may be lost ("[A line about sub-session #N
+	// may not have reached you: …").
 	// Watchtower's words; "[Message to #release] …" is the owner's.
-	deliveryNoticePattern = `\[Message to (?:#\d+|a deleted session) (?:not delivered: |was typed into the session but not submitted)`
+	deliveryNoticePattern = `(?:\[Message to (?:#\d+|a deleted session) (?:not delivered: |was typed into the session but not submitted|waits for its next run: )|\[A line about sub-session #\d+ may not have reached you: )`
 	BriefPrefix           = "Watchtower workbench #"
 	interruptStart        = "[Request interrupted"
 	// askAnswerPattern is the ask answer line (asks.DeliveryLine).
@@ -115,6 +121,7 @@ type record struct {
 	IsMeta      bool            `json:"isMeta"`
 	IsSidechain bool            `json:"isSidechain"`
 	IsCompact   bool            `json:"isCompactSummary"`
+	Origin      json.RawMessage `json:"origin"`
 	Attachment  json.RawMessage `json:"attachment"`
 	Message     struct {
 		ID      string          `json:"id"`
@@ -265,7 +272,7 @@ func (st *state) handle(rec record, decodeErr error) {
 		}
 		st.assistant(rec, at)
 	case "attachment":
-		if e, ok := st.queuedOwnerEntry(rec); ok {
+		if e, ok := st.queuedPromptEntry(rec); ok {
 			e.At, e.Conversation = at, conv
 			res.Entries = append(res.Entries, e)
 			return
@@ -282,7 +289,17 @@ func (st *state) handle(rec record, decodeErr error) {
 
 // handleUser appends the owner-side entry of a user record, if it has one.
 func (st *state) handleUser(rec record, at time.Time) {
-	if rec.IsMeta || rec.IsCompact || rec.IsSidechain != st.sidechain {
+	if rec.IsCompact || rec.IsSidechain != st.sidechain {
+		return
+	}
+	if peerorigin.IsPeer(rec.Origin) { // meta or not: a native line, never the owner's
+		if e, ok := peerRecordEntry(rec); ok && !st.sidechain {
+			e.At, e.Conversation = at, st.conv
+			st.res.Entries = append(st.res.Entries, e)
+		}
+		return
+	}
+	if rec.IsMeta {
 		return
 	}
 	// one decode of the content for all three readers
@@ -308,35 +325,103 @@ func (st *state) handleUser(rec record, at time.Time) {
 	}
 }
 
-// queuedOwnerEntry turns a queued_command attachment (an owner line Claude
-// Code took mid-turn; no user record is written for it) into the owner entry
-// a user record would have produced. Other origins and meta records are not
-// owner lines.
-func (st *state) queuedOwnerEntry(rec record) (Entry, bool) {
-	if rec.IsMeta || rec.IsSidechain != st.sidechain {
+// queuedPromptEntry turns a queued_command attachment (a line Claude Code took
+// mid-turn; no user record is written for it) into the entry a user record
+// would have produced: the owner's line, or, for a peer origin, a native line
+// from another session. Other origins and meta records are not shown. The
+// prompt is the sent line verbatim, so it is never unwrapped.
+func (st *state) queuedPromptEntry(rec record) (Entry, bool) {
+	if rec.IsSidechain != st.sidechain {
 		return Entry{}, false
 	}
 	var att struct {
-		Type        string `json:"type"`
-		CommandMode string `json:"commandMode"`
-		Origin      *struct {
-			Kind string `json:"kind"`
-		} `json:"origin"`
-		IsMeta bool            `json:"isMeta"`
-		Prompt json.RawMessage `json:"prompt"`
+		Type        string          `json:"type"`
+		CommandMode string          `json:"commandMode"`
+		Origin      json.RawMessage `json:"origin"`
+		IsMeta      bool            `json:"isMeta"`
+		Prompt      json.RawMessage `json:"prompt"`
 	}
-	if json.Unmarshal(rec.Attachment, &att) != nil || att.Type != "queued_command" ||
-		att.CommandMode != "prompt" || att.IsMeta || (att.Origin != nil && att.Origin.Kind != "human") {
+	if json.Unmarshal(rec.Attachment, &att) != nil || att.Type != "queued_command" || att.CommandMode != "prompt" {
 		return Entry{}, false
 	}
 	text, ok := userText(att.Prompt)
 	if !ok {
 		return Entry{}, false
 	}
+	if peerorigin.IsPeer(att.Origin) { // a native line taken mid-turn
+		return peerEntry(rec.UUID, att.Origin, text, false)
+	}
+	var kind struct {
+		Kind string `json:"kind"`
+	}
+	if len(att.Origin) > 0 && string(att.Origin) != "null" {
+		if json.Unmarshal(att.Origin, &kind) != nil || kind.Kind != "human" {
+			return Entry{}, false
+		}
+	}
+	if rec.IsMeta || att.IsMeta {
+		return Entry{}, false
+	}
 	return ClassifyUserText(rec.UUID, text)
 }
 
+// peerRecordEntry is the entry of a user record Claude wrote for a message
+// from another session (a native delivery). The line is classified as a
+// pasted one is; text that no marker knows is another agent's line, and
+// nothing a peer record gives is ever an owner entry.
+func peerRecordEntry(rec record) (Entry, bool) {
+	c, _, ok := decodeUserContent(rec.Message.Content)
+	if !ok {
+		return Entry{}, false
+	}
+	return peerEntry(rec.UUID, rec.Origin, strings.Join(c.texts, "\n"), true)
+}
+
+// peerEntry classifies one peer line. wrapped is true for a user record (the
+// harness wraps the line in its envelope) and false for a queued attachment
+// (the line verbatim). The session's own subagent hand-back is no message from
+// another session and gives no entry; a <cross-session-message> shows its
+// inner text, never its tag with the socket path.
+func peerEntry(uuid string, origin json.RawMessage, text string, wrapped bool) (Entry, bool) {
+	if peerorigin.IsOwnSubagent(origin) {
+		return Entry{}, false
+	}
+	line, ok := strings.TrimSpace(text), true
+	if wrapped {
+		line, ok = peerorigin.Unwrap(origin, text)
+	}
+	if !ok || line == "" {
+		return Entry{}, false
+	}
+	if peerorigin.IsCrossSession(origin) { // only a record the harness wrote for it, never a line that looks so
+		if m := crossSessionPattern.FindStringSubmatch(line); m != nil {
+			if line = strings.TrimSpace(m[1]); line == "" {
+				return Entry{}, false
+			}
+		}
+	}
+	e, ok := ClassifyUserText(uuid, line)
+	if ok && e.Kind == KindOwner {
+		e.Kind = KindPeer
+		e.Peer = &PeerRef{Direction: PeerIn, Kind: PeerMessage, Title: unknownPeerTitle}
+	}
+	return e, ok
+}
+
+// crossSessionPattern is Claude's own SendMessage from another session: the
+// whole line is one tag whose attribute holds a socket path.
+var crossSessionPattern = regexp.MustCompile(`(?s)\A<cross-session-message\b[^>]*>(.*)</cross-session-message>\z`)
+
+// unknownPeerTitle names the sender of a native line no marker identifies.
+const unknownPeerTitle = "another session"
+
 func userEntry(rec record) (Entry, bool) {
+	if peerorigin.IsPeer(rec.Origin) {
+		return peerRecordEntry(rec)
+	}
+	if rec.IsMeta {
+		return Entry{}, false
+	}
 	if es := userEntries(rec); len(es) > 0 {
 		return es[0], true
 	}

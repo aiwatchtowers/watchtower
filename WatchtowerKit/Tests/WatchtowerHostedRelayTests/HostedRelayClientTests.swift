@@ -1,4 +1,5 @@
 import Foundation
+import os
 import WatchtowerHostedRelay
 import WatchtowerHostedRelayTesting
 import WatchtowerRelayProto
@@ -32,6 +33,48 @@ final class HostedRelayClientTests: XCTestCase {
         XCTAssertEqual(register.nonce, ScriptedRelayHTTP.nonce)
         let accountID = await harness.client.accountID
         XCTAssertEqual(accountID, "acme-account")
+    }
+
+    /// A deletion that starts while the register's challenge is in flight: the register POST is never sent (#3349).
+    func testABlockWrittenDuringTheChallengeSendsNoRegister() async throws {
+        let blocked = OSAllocatedUnfairLock(initialState: false)
+        let isBlocked: @Sendable () -> Bool = { blocked.withLock { $0 } }
+        let harness = try RelayClientHarness(storedKey: false, registrationBlocked: isBlocked)
+        harness.http.gate("challenge")
+        let call = Task { try await harness.client.register() }
+        await harness.http.waitForGated(1)
+
+        blocked.withLock { $0 = true }
+        harness.http.release()
+
+        do {
+            _ = try await call.value
+            XCTFail("expected a refusal")
+        } catch {
+            XCTAssertEqual(error as? RelayRegistrationBlocked, RelayRegistrationBlocked())
+        }
+        XCTAssertEqual(harness.http.ops, ["challenge"])
+    }
+
+    /// A deletion that starts during an UNAVAILABLE wait: the retry sends no second register (#3349).
+    func testABlockWrittenDuringAnUnavailableWaitSendsNoRetry() async throws {
+        let blocked = OSAllocatedUnfairLock(initialState: false)
+        let isBlocked: @Sendable () -> Bool = { blocked.withLock { $0 } }
+        let harness = try RelayClientHarness(storedKey: false, registrationBlocked: isBlocked)
+        harness.http.script("register", [.error(.unavailable)])
+        let call = Task { try await harness.client.register() }
+        await harness.clock.manual.waitForSleepers(1)
+
+        blocked.withLock { $0 = true }
+        harness.clock.manual.advance(by: .milliseconds(500))
+
+        do {
+            _ = try await call.value
+            XCTFail("expected a refusal")
+        } catch {
+            XCTAssertEqual(error as? RelayRegistrationBlocked, RelayRegistrationBlocked())
+        }
+        XCTAssertEqual(harness.http.requests("register").count, 1)
     }
 
     func testLoginUnsupportedVersion() async throws {

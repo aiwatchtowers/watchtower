@@ -36,7 +36,7 @@ since: 0.26.5
 
 Every AI call is routed to one of two tiers, and each provider has a model per tier.
 
-- **Light** is the cheap, fast tier for bounded jobs: channel digest batches, rollups, people batches, memory extraction, mail and Jira digests, dictation cleanup, reaction commands and chat titles.
+- **Light** is the cheap, fast tier for bounded jobs: channel digest batches, rollups, people batches, memory extraction, mail and Jira digests, reaction commands and chat titles.
 - **Strong** is for work where quality matters: briefings, day plans, recaps, tracks, idea consolidation and the chat.
 
 Defaults:

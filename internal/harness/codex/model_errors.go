@@ -143,7 +143,12 @@ func runError(model string, output []byte, err error, stderr, codexBin string) e
 func eventTurnError(model string, failure *CodexError) error {
 	cause := turnError(model, failure.Message)
 	if failure.Code == "" && failure.Type == "" {
-		return cause
+		// A bare HTTP status types the failure (401/403/429/5xx) only when
+		// the message did not already (a usage limit, a refused model).
+		var typed *providers.Failure
+		if failure.Status == 0 || (errors.As(cause, &typed) && typed.Category != providers.Unknown) {
+			return cause
+		}
 	}
 	return providers.TerminalFailure("codex", providers.FailureDetail{Type: failure.Type, Code: failure.Code, Message: failure.Message, ResetsAt: failure.ResetsAt}, failure.Status, cause)
 }

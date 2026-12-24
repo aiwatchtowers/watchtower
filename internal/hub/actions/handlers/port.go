@@ -15,6 +15,7 @@ const (
 	DeliverHeld        = askanswer.DeliverHeld
 	DeliverNoSession   = askanswer.DeliverNoSession
 	DeliverNoPasteMode = askanswer.DeliverNoPasteMode
+	DeliverUnknown     = askanswer.DeliverUnknown
 )
 
 type (

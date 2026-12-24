@@ -31,8 +31,9 @@ func flagValue(argv []string, flag string) (string, bool) {
 	return argv[i+1], true
 }
 
-// TestOrchestratorRunner_HubTurnIsNeverMac: a turn the hub runs for the
-// orchestrator chat is always a phone turn, with the device's grants as the
+// TestOrchestratorRunner_HubTurnIsNeverMac: a turn the hub runs for a
+// Watchman goal chat (spec 2026-12-13-watchman-chat-session-control §4; the
+// project console it was written for went in #3058) is always a phone turn, with the device's grants as the
 // child starts — all sixteen combinations of the four device bits, against a
 // computed expectation (start_sessions needs the owner's grant, the device's
 // allow and typing) — an unreadable record as no --turn-grants at all, which
@@ -68,13 +69,16 @@ func TestOrchestratorRunner_HubTurnIsNeverMac(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			g := newTuneRunnerRig(t)
 			g.r.c.Devices = c.devices
-			cmd, _, err := g.r.command(handlers.TuneTurn{ConversationID: 5, ContextType: "orchestrator", ContextID: "31",
+			cmd, _, err := g.r.command(handlers.TuneTurn{ConversationID: 5, ContextType: "watchman_goal", ContextID: "31",
 				TurnID: "hub-K", Text: "x", Device: "dev-1", SentAt: sent})
 			if err != nil {
 				t.Fatal(err)
 			}
 			if origin, _ := flagValue(cmd.Args, "--turn-origin"); origin != "phone" {
 				t.Fatalf("--turn-origin %q, want phone; argv %q", origin, cmd.Args)
+			}
+			if slices.Contains(cmd.Args, "mac") {
+				t.Fatalf("a hub turn names the Mac: %q", cmd.Args)
 			}
 			grants, ok := flagValue(cmd.Args, "--turn-grants")
 			if c.want == "" && ok || c.want != "" && grants != c.want {
@@ -85,16 +89,16 @@ func TestOrchestratorRunner_HubTurnIsNeverMac(t *testing.T) {
 			}
 		})
 	}
-	// Only the orchestrator chat carries the access flags.
+	// The Inbox Tune chat carries no access flags.
 	g := newTuneRunnerRig(t)
-	g.r.c.Devices = fakeDevices{linked: true, d: state.Device{TypingAllowed: true}}
-	cmd, _, err := g.r.command(handlers.TuneTurn{ConversationID: 5, ContextType: "watchman_goal", ContextID: "31", TurnID: "hub-K", Text: "x", SentAt: sent})
+	cmd, _, err := g.r.command(handlers.TuneTurn{ConversationID: 6, ContextType: "inbox_tuning", ContextID: "3", TurnID: "hub-T",
+		Text: "x", Device: "dev-1", SentAt: sent})
 	if err != nil {
 		t.Fatal(err)
 	}
 	for _, f := range []string{"--turn-origin", "--turn-grants", "--turn-sent-at"} {
 		if slices.Contains(cmd.Args, f) {
-			t.Fatalf("a watchman_goal turn carries %s: %q", f, cmd.Args)
+			t.Fatalf("an inbox_tuning turn carries %s: %q", f, cmd.Args)
 		}
 	}
 }
@@ -122,7 +126,7 @@ func TestOrchestratorRunner_RevokedChatIsRefusedAtSpawn(t *testing.T) {
 			g.r.c.Devices = c.devices
 			forked := false
 			g.r.beforeFork = func() { forked = true }
-			_, err := g.r.Start(context.Background(), handlers.TuneTurn{ConversationID: 5, ContextType: "orchestrator",
+			_, err := g.r.Start(context.Background(), handlers.TuneTurn{ConversationID: 5, ContextType: "watchman_goal",
 				ContextID: "31", TurnID: "hub-K", Text: "x", Device: "dev-1", SentAt: time.Now()})
 			if !errors.Is(err, c.want) {
 				t.Fatalf("Start = %v, want %v", err, c.want)

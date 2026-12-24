@@ -185,7 +185,7 @@ struct AutomationEditorPanel: View {
             EmbeddedChatView(
                 engine: chat.engine,
                 placeholder: "Change something — e.g. 'also at 14:00', 'only from my team'",
-                dictationTargetID: "chat.automationEditor.\(chat.conversationID)",
+                chipsKey: "chat.automationEditor.\(chat.conversationID)",
                 autoFocus: true,
                 accessory: { item in proposals(chat, for: item) },
                 footer: { chatFooter(chat) }

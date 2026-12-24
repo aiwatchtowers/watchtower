@@ -3,11 +3,13 @@ package inboxfeed
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"fmt"
 	"strconv"
 	"strings"
 	"time"
 
+	"watchtower/internal/db"
 	"watchtower/internal/tower/api"
 )
 
@@ -99,6 +101,9 @@ func ParseCardID(id string) (kind string, num int64, date string, err error) {
 type output struct {
 	ID, AutomationID, RunID int64
 	Name, BuiltinID         string
+	// Inputs is its recipe's start form (automations.inputs_json); "" for
+	// none.
+	Inputs                  string
 	Title, Body, Priority   string
 	BlocksJSON, ContentHash string
 	Living, Unread          bool
@@ -115,13 +120,23 @@ type output struct {
 	Recipe recipeState
 }
 
+// startFormSQL is the start form a card's Run Now opens (automations a's
+// inputs_json), empty when it opens none: no form, a value that is not a JSON
+// array, or a recipe whose Run Now takes no values — a built-in, or a watch
+// recipe (sync trigger) whose slot run uses the defaults.
+const startFormSQL = `CASE
+		WHEN a.origin = '` + db.OriginBuiltin + `' OR a.trigger_kind = '` + db.TriggerKindSync + `' OR NOT json_valid(a.inputs_json) THEN ''
+		WHEN json_type(a.inputs_json) != 'array' OR json_array_length(a.inputs_json) = 0 THEN ''
+		ELSE a.inputs_json END`
+
 // readOutputs reads the open inbox outputs (neither done nor dismissed,
 // read or not), the most recently changed first.
 func readOutputs(ctx context.Context, tx *sql.Tx) ([]output, error) {
 	rows, err := tx.QueryContext(ctx, `SELECT o.id, o.automation_id, o.run_id, o.title, o.body, o.priority,
 			o.created_at, o.read_at IS NULL, o.blocks_json, o.output_key IS NOT NULL, o.content_hash,
 			COALESCE(o.written_at, ''), COALESCE(o.changed_at, ''),
-			COALESCE(NULLIF(a.name, ''), a.slug), COALESCE(a.builtin_id, ''), f.folder_id,
+			COALESCE(NULLIF(a.name, ''), a.slug), COALESCE(a.builtin_id, ''),
+			`+startFormSQL+`, f.folder_id,
 			o.actions_json, o.link, o.pressed_action, o.pressed_run_id,
 			a.parse_error != '', a.removed_at IS NOT NULL,
 			a.parse_error = '' AND a.removed_at IS NULL AND a.confirmed_hash != a.approval_hash,
@@ -141,7 +156,7 @@ func readOutputs(ctx context.Context, tx *sql.Tx) ([]output, error) {
 		var created, written, changed string
 		if err := rows.Scan(&o.ID, &o.AutomationID, &o.RunID, &o.Title, &o.Body, &o.Priority,
 			&created, &o.Unread, &o.BlocksJSON, &o.Living, &o.ContentHash, &written, &changed,
-			&o.Name, &o.BuiltinID, &o.FolderID, &o.ActionsJSON, &o.Link, &o.PressedAction, &o.PressedRunID,
+			&o.Name, &o.BuiltinID, &o.Inputs, &o.FolderID, &o.ActionsJSON, &o.Link, &o.PressedAction, &o.PressedRunID,
 			&o.Recipe.parseError, &o.Recipe.removed, &o.Recipe.needsConfirmation, &o.Recipe.runnable); err != nil {
 			return nil, fmt.Errorf("inboxfeed: reading an artifact: %w", err)
 		}
@@ -263,6 +278,9 @@ func (s *snapshot) artifactCard(o output, folder int64) api.Card {
 		Automation:   &api.CardAutomation{ID: o.AutomationID, Name: o.Name, BuiltinID: o.BuiltinID, RunID: o.RunID},
 		Blocks:       o.BlocksJSON, Body: o.Body, Link: o.Link, ContentHash: o.ContentHash,
 		Actions: s.cardActions(o, s.now), RefFacts: s.refState.refFacts(refs, texts),
+	}
+	if o.Inputs != "" {
+		c.Automation.Inputs = json.RawMessage(o.Inputs)
 	}
 	if len(c.Blocks) > MaxBlocksBytes {
 		c.CardKind, c.Blocks, c.Actions = api.CardNotice, "", []api.CardAction{}

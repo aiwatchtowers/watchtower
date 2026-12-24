@@ -1,8 +1,15 @@
 package agentlog
 
 import (
+	"bytes"
+	"encoding/base64"
 	"encoding/json"
+	"image"
+	"image/gif"
+	"image/jpeg"
+	"image/png"
 	"maps"
+	"math/rand/v2"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -295,4 +302,70 @@ func TestParseClaude_DenialKind(t *testing.T) {
 		"t3": "denied/user-rejected", "t4": "denied/user-rejected", "t5": "denied/other"}, got)
 	b, _ := json.Marshal(r)
 	assert.NotContains(t, string(b), "SENTINEL")
+}
+
+// pngBase64 is a w×h PNG, base64-encoded as a tool_result image carries it.
+func pngBase64(t *testing.T, w, h int) string {
+	t.Helper()
+	var buf bytes.Buffer
+	require.NoError(t, png.Encode(&buf, image.NewGray(image.Rect(0, 0, w, h))))
+	return base64.StdEncoding.EncodeToString(buf.Bytes())
+}
+
+// #3171: an image block is measured by its pixels as the API counts them
+// (long edge scaled to imageMaxEdge, then w*h/750 tokens, at most
+// imageMaxTokens) and given as bytes at imageBytesPerToken; an image
+// whose header does not decode, and a tool_reference, stay unmeasured.
+func TestResultSize_Images(t *testing.T) {
+	img := func(data string) map[string]any {
+		return map[string]any{"type": "image", "source": map[string]any{"type": "base64", "media_type": "image/png", "data": data}}
+	}
+	size := func(blocks ...map[string]any) *int64 {
+		b, err := json.Marshal(blocks)
+		require.NoError(t, err)
+		return ResultSize(b)
+	}
+	small := size(img(pngBase64(t, 300, 250))) // 75 000 px / 750 = 100 tokens
+	require.NotNil(t, small, "an image alone is measured")
+	assert.Equal(t, int64(100*imageBytesPerToken), *small)
+
+	big := size(img(pngBase64(t, 3136, 1568))) // long edge 1568 → 1568×784 / 750 = 1639 tokens, over the cap
+	require.NotNil(t, big)
+	assert.Equal(t, int64(imageMaxTokens*imageBytesPerToken), *big)
+
+	mixed := size(map[string]any{"type": "text", "text": "abc"}, img(pngBase64(t, 300, 250)))
+	require.NotNil(t, mixed)
+	assert.Equal(t, int64(3+100*imageBytesPerToken), *mixed)
+
+	// A real screenshot is megabytes: only the header prefix is decoded.
+	noisy := image.NewGray(image.Rect(0, 0, 300, 250))
+	rnd := rand.New(rand.NewPCG(1, 2)) // fixed seed: the same bytes every run
+	for i := range noisy.Pix {
+		noisy.Pix[i] = uint8(rnd.UintN(256))
+	}
+	var buf bytes.Buffer
+	require.NoError(t, png.Encode(&buf, noisy))
+	data := base64.StdEncoding.EncodeToString(buf.Bytes())
+	require.Greater(t, len(data), imageHeaderBytes, "the fixture must pass the decoded prefix")
+	long := size(img(data))
+	require.NotNil(t, long)
+	assert.Equal(t, int64(100*imageBytesPerToken), *long)
+
+	encoded := func(enc func(*bytes.Buffer) error) string {
+		var b bytes.Buffer
+		require.NoError(t, enc(&b))
+		return base64.StdEncoding.EncodeToString(b.Bytes())
+	}
+	gray := image.NewGray(image.Rect(0, 0, 300, 250))
+	for name, data := range map[string]string{
+		"jpeg": encoded(func(b *bytes.Buffer) error { return jpeg.Encode(b, gray, nil) }),
+		"gif":  encoded(func(b *bytes.Buffer) error { return gif.Encode(b, gray, nil) }),
+	} {
+		got := size(img(data))
+		require.NotNil(t, got, name)
+		assert.Equal(t, int64(100*imageBytesPerToken), *got, name)
+	}
+
+	assert.Nil(t, size(img("AAAA")), "a header that does not decode: not measured")
+	assert.Nil(t, size(map[string]any{"type": "tool_reference", "tool_name": "Read"}), "a tool reference: not measured")
 }

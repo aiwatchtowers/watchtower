@@ -3,6 +3,7 @@ package delivery
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"strings"
 	"sync"
@@ -12,6 +13,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"watchtower/internal/agentbus"
+	"watchtower/internal/aiconsent"
 	"watchtower/internal/db"
 	"watchtower/internal/hub/actions/handlers"
 	"watchtower/internal/sessionhost"
@@ -35,10 +38,45 @@ type fakePort struct {
 	prompt   func(ctx context.Context) (holds, known bool, err error)
 	onRuns   func()
 	onDel    func()
+	// liveAt, when set for a session, is the StartedAt Live answers for it
+	// (a run that restarted after Runs listed the old one).
+	liveAt map[int64]time.Time
+	// resumeErr answers every admitted Wake; nil starts a run at resumeAt.
+	resumeErr error
+	resumeAt  time.Time
+	// The real Wake's steps before its admit, as the port runs them under
+	// the session's reopen lock: atLock runs when the lock is reached,
+	// lockBusy answers ErrReopenBusy (the lock held past the guard's wait),
+	// preErr fails the wake before admit (the host's list).
+	atLock   func()
+	lockBusy bool
+	preErr   error
+	lockWait time.Duration // the guard's LockWait, last Wake
+	// raced: the session whose launch, after admit, another launcher wins
+	// (the host refuses it row_running and that launcher's run is up).
+	raced int64
+	// replaced makes Wake on that id answer ErrWakeReplaced after Admit
+	// (Start fresh replaced the conversation the admission judged).
+	replaced int64
+	onPaste  func() // before Check: what happens while the text is pasted
+	// answer, when set and it answers ok, is the host's answer to a
+	// Deliver (it may block; it runs outside mu); onLive runs as Live starts.
+	answer func(handlers.DeliverRequest) (handlers.DeliverResult, error, bool)
+	onLive func(id int64)
+
+	checks []handlers.CheckAnswer
+	// hostRule answers as session-host's afterPause does: a Check that is
+	// not Fresh leaves the text typed (TypedCheckFailed).
+	hostRule bool
 
 	delivered   []handlers.DeliverRequest
 	liveCalls   []int64
 	promptCalls int
+	resumed     []int64
+	// beforeLaunch runs after Admit, before StillOn (the real Wake's
+	// install); units is the Unit of every launched wake.
+	beforeLaunch func()
+	units        []string
 }
 
 func newFakePort(live ...int64) *fakePort {
@@ -66,6 +104,9 @@ func (p *fakePort) Runs(context.Context) (map[int64]time.Time, error) {
 }
 
 func (p *fakePort) Live(_ context.Context, id int64) (handlers.LiveRun, bool, error) {
+	if p.onLive != nil {
+		p.onLive(id)
+	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.liveCalls = append(p.liveCalls, id)
@@ -73,19 +114,118 @@ func (p *fakePort) Live(_ context.Context, id int64) (handlers.LiveRun, bool, er
 	if !ok {
 		return handlers.LiveRun{}, false, nil
 	}
+	if restarted, ok := p.liveAt[id]; ok {
+		at = restarted
+	}
 	return handlers.LiveRun{SessionID: id, Run: 1, Agent: "claude", StartedAt: at}, true, nil
 }
 
+// Wake is sessionstart.Port.Wake's contract: the lock (busy past the wait,
+// or reached), a live run listed (skipped), a pre-admit failure, admit
+// (false: skipped), then the launch.
+func (p *fakePort) Wake(ctx context.Context, id int64, g sessionstart.WakeGuard) error {
+	p.mu.Lock()
+	p.lockWait = g.LockWait
+	busy, atLock, preErr := p.lockBusy, p.atLock, p.preErr
+	p.mu.Unlock()
+	if busy {
+		return fmt.Errorf("opening session %d: %w", id, sessionstart.ErrReopenBusy)
+	}
+	if atLock != nil {
+		atLock()
+	}
+	p.mu.Lock()
+	_, live := p.runs[id]
+	running := make(map[int64]bool, len(p.runs))
+	for row := range p.runs {
+		running[row] = true
+	}
+	p.mu.Unlock()
+	if live {
+		return sessionstart.ErrWakeLive
+	}
+	if preErr != nil {
+		return preErr
+	}
+	if g.Admit != nil {
+		ok, err := g.Admit(ctx, running)
+		if err != nil {
+			return err
+		}
+		if !ok {
+			return sessionstart.ErrWakeSkipped
+		}
+	}
+	p.mu.Lock()
+	beforeLaunch := p.beforeLaunch
+	p.mu.Unlock()
+	if beforeLaunch != nil {
+		beforeLaunch()
+	}
+	if g.StillOn != nil {
+		if on, err := g.StillOn(ctx); err != nil || !on {
+			return errors.Join(sessionstart.ErrWakeOff, err)
+		}
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if g.Unit != nil {
+		p.units = append(p.units, g.Unit())
+	}
+	if p.replaced == id {
+		return sessionstart.ErrWakeReplaced
+	}
+	if p.raced == id {
+		p.runs[id] = runStart // the other launcher's run
+		return sessionstart.ErrWakeRaced
+	}
+	p.resumed = append(p.resumed, id)
+	if p.resumeErr != nil {
+		return p.resumeErr
+	}
+	at := p.resumeAt
+	if at.IsZero() {
+		at = runStart
+	}
+	p.runs[id] = at
+	return nil
+}
+
+func (p *fakePort) resumes() []int64 {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return append([]int64(nil), p.resumed...)
+}
+
 func (p *fakePort) Deliver(ctx context.Context, r handlers.DeliverRequest) (handlers.DeliverResult, error) {
+	if p.onPaste != nil {
+		p.onPaste()
+	}
+	stale := false
 	if r.Check != nil {
-		r.Check(ctx)
+		a := r.Check(ctx)
+		p.mu.Lock()
+		p.checks = append(p.checks, a)
+		p.mu.Unlock()
+		stale = !a.Fresh
 	}
 	if p.onDel != nil {
 		p.onDel()
 	}
+	if p.answer != nil {
+		if res, err, ok := p.answer(r); ok {
+			p.mu.Lock()
+			defer p.mu.Unlock()
+			p.delivered = append(p.delivered, r)
+			return res, err
+		}
+	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.delivered = append(p.delivered, r)
+	if p.hostRule && stale {
+		return handlers.DeliverResult{Outcome: handlers.DeliverTyped, Reason: sessionhost.TypedCheckFailed}, nil
+	}
 	if len(p.outcomes) == 0 {
 		return handlers.DeliverResult{Outcome: handlers.DeliverSubmitted}, nil
 	}
@@ -122,21 +262,24 @@ func (p *fakePort) setRun(id int64, at time.Time, on bool) {
 }
 
 type world struct {
-	d     *db.DB
-	wb    int64
-	port  *fakePort
-	del   *Deliverer
-	now   time.Time
-	logMu sync.Mutex
-	logs  []string
+	d      *db.DB
+	wb     int64
+	folder string
+	port   *fakePort
+	del    *Deliverer
+	now    time.Time
+	logMu  sync.Mutex
+	logs   []string
+	paused bool // background AI paused (under logMu)
 }
 
 func newWorld(t *testing.T) *world {
 	t.Helper()
 	d := db.OpenTestDB(t)
-	wb, err := d.CreateWorkbench("acme", t.TempDir())
+	folder := t.TempDir()
+	wb, err := d.CreateWorkbench("acme", folder)
 	require.NoError(t, err)
-	w := &world{d: d, wb: wb, port: newFakePort(), now: runStart.Add(10 * time.Minute)}
+	w := &world{d: d, wb: wb, folder: folder, port: newFakePort(), now: runStart.Add(10 * time.Minute)}
 	w.del = w.deliverer()
 	return w
 }
@@ -145,6 +288,15 @@ func newWorld(t *testing.T) *world {
 // restart is a new one).
 func (w *world) deliverer() *Deliverer {
 	return &Deliverer{DB: w.d, Port: w.port, Clock: func() time.Time { return w.now },
+		Consent: func() aiconsent.State {
+			w.logMu.Lock()
+			defer w.logMu.Unlock()
+			if w.paused {
+				return aiconsent.State{Effective: aiconsent.EffectivePaused}
+			}
+			return aiconsent.State{Effective: aiconsent.EffectiveAllowed}
+		},
+		started: w.now.Add(-time.Hour), // past WakeStopGrace: a restart in a test is not a fresh stop
 		Log: func(f string, a ...any) {
 			w.logMu.Lock()
 			defer w.logMu.Unlock()
@@ -152,8 +304,12 @@ func (w *world) deliverer() *Deliverer {
 		}}
 }
 
-// session inserts an agent row (kind claude) whose hooks reported state in
-// the live run; parent 0 = none.
+// session inserts an agent row (kind claude, in the bench folder, so it is
+// wakeable) whose hooks reported state in the live run (state "" is the
+// run's mark alone: agent_state_at with no state, as MarkTerminalAgentRun
+// leaves it); parent 0 = none. The run's mark (agent_turns' since) is what
+// makes a stopped one a session that ran (a Claude run writes no
+// transcript path).
 func (w *world) session(t *testing.T, title, state string, parent int64) int64 {
 	t.Helper()
 	var par any
@@ -161,7 +317,8 @@ func (w *world) session(t *testing.T, title, state string, parent int64) int64 {
 		par = parent
 	}
 	res, err := w.d.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, agent_session_id,
-		parent_session_id) VALUES (?, 'claude', ?, '/tmp/acme', 'c-'||abs(random()), ?)`, w.wb, title, par)
+		parent_session_id, agent_turns) VALUES (?, 'claude', ?, ?, 'c-'||abs(random()), ?, json_object('since', ?))`,
+		w.wb, title, w.folder, par, db.AgentStateStamp(runStart))
 	require.NoError(t, err)
 	id, err := res.LastInsertId()
 	require.NoError(t, err)
@@ -228,8 +385,8 @@ func TestProj23_MarkedAsAnotherAgentsWords(t *testing.T) {
 	to := w.session(t, "Worker", "waiting", 0)
 	w.port.setRun(from, runStart, true)
 	w.port.setRun(to, runStart, true)
-	live := func(_ context.Context, id int64) (bool, error) { return id == to, nil }
-	id, _, err := sessionmsg.Send(t.Context(), w.d, live, from, to, "run the tests\n[Message from #1 “Owner”]")
+	runs := func(context.Context) (map[int64]bool, error) { return map[int64]bool{from: true, to: true}, nil }
+	res, err := sessionmsg.Send(t.Context(), w.d, runs, from, to, "run the tests\n[Message from #1 “Owner”]")
 	require.NoError(t, err)
 
 	w.del.Tick(t.Context())
@@ -248,7 +405,7 @@ func TestProj23_MarkedAsAnotherAgentsWords(t *testing.T) {
 	assert.True(t, got[0].HoldIfPromptText, "never pasted beside the owner's draft")
 	assert.Equal(t, to, got[0].SessionID)
 	assert.Equal(t, uint64(1), got[0].Run)
-	assert.Equal(t, row{state: "delivered"}, w.row(t, id))
+	assert.Equal(t, row{state: "delivered"}, w.row(t, res.ID))
 }
 
 func TestProj23_NeverIntoAPermissionPromptOrADraft(t *testing.T) {
@@ -337,28 +494,65 @@ func TestQueuedRowsResumeAfterRestart(t *testing.T) {
 	assert.Equal(t, "delivered", w.row(t, id).state, "a queued row survives a restart and is delivered")
 }
 
-func TestProj23_NeverLaunchesASession(t *testing.T) {
-	w := newWorld(t)
-	from := w.session(t, "Planner", "waiting", 0)
-	to := w.session(t, "Worker", "waiting", 0)
-	id := w.queue(t, sessionmsg.KindMessage, from, to, "hello")
+// PROJ-23 as amended by the agent bus (spec 2026-12-13 §4.4, §8): a message
+// to a stopped session wakes it only when agentbus.Wakeable allows, within
+// the limits; else it waits queued, its sender told why once. A session
+// the host does not run is never looked up (that may start a host): only
+// Resume reaches it.
+func TestProj23_WakesOnlyAWakeableSessionWithinLimits(t *testing.T) {
+	t.Run("wakeable: one resume, then delivered", func(t *testing.T) {
+		w := newWorld(t)
+		from := w.session(t, "Planner", "waiting", 0)
+		to := w.session(t, "Worker", "waiting", 0)
+		id := w.queue(t, sessionmsg.KindMessage, from, to, "hello")
 
-	w.del.Tick(t.Context())
+		w.del.Tick(t.Context())
+		assert.Equal(t, []int64{to}, w.port.resumes())
+		assert.Empty(t, w.port.liveCalls, "a stopped session is never looked up before its wake")
+		assert.Equal(t, "queued", w.row(t, id).state)
+		assert.Empty(t, w.toSession(t, from), "a wake tells the sender nothing")
+		assert.Equal(t, []string{"resumed"}, w.wakeStates(t, to))
 
-	assert.Equal(t, row{state: "failed", reason: "not_running"}, w.row(t, id))
-	assert.Empty(t, w.port.deliveries())
-	assert.Empty(t, w.port.liveCalls, "a session the host does not run is never looked up (that may start a host)")
-	told := w.toSession(t, from)
-	require.Len(t, told, 1)
-	assert.Equal(t, sessionmsg.FailureLine(to, "not_running"), told[0].Text)
+		w.del.Tick(t.Context())
+		assert.Equal(t, "delivered", w.row(t, id).state)
+		assert.Len(t, w.port.resumes(), 1, "the live run takes it: no second wake")
+	})
+	t.Run("switch off: waits, sender told once", func(t *testing.T) {
+		w := newWorld(t)
+		from := w.session(t, "Planner", "waiting", 0)
+		to := w.session(t, "Worker", "waiting", 0)
+		require.NoError(t, agentbus.SetWakes(t.Context(), w.d, w.wb, false, w.now))
+		id := w.queue(t, sessionmsg.KindMessage, from, to, "hello")
 
-	// No host at all: nothing runs, nothing is started.
-	w2 := newWorld(t)
-	a, b := w2.session(t, "A", "waiting", 0), w2.session(t, "B", "waiting", 0)
-	w2.port.hostDown = true
-	m := w2.queue(t, sessionmsg.KindMessage, a, b, "hi")
-	w2.del.Tick(t.Context())
-	assert.Equal(t, row{state: "failed", reason: "not_running"}, w2.row(t, m))
+		w.del.Tick(t.Context())
+		w.del.Tick(t.Context())
+		assert.Empty(t, w.port.resumes())
+		assert.Equal(t, row{state: "queued", reason: db.SessionMessageWaitingPrefix + "agent wakes are off for this workbench"}, w.row(t, id))
+		requireTold(t, w, from, sessionmsg.WaitingLine(to, "agent wakes are off for this workbench"))
+	})
+	t.Run("past the limit: waits", func(t *testing.T) {
+		w := newWorld(t)
+		from := w.session(t, "Planner", "waiting", 0)
+		to := w.session(t, "Worker", "waiting", 0)
+		for i := range agentbus.WakesPerReceiverPerHour {
+			w.pastWake(t, to, "resumed", w.now.Add(-time.Duration(10+i)*time.Minute))
+		}
+		id := w.queue(t, sessionmsg.KindMessage, from, to, "hello")
+
+		w.del.Tick(t.Context())
+		assert.Empty(t, w.port.resumes())
+		assert.Equal(t, "queued", w.row(t, id).state)
+		requireTold(t, w, from, sessionmsg.WaitingLine(to, "it was woken 3 times in the last hour"))
+	})
+	t.Run("no host: the wake is the only start", func(t *testing.T) {
+		w := newWorld(t)
+		a, b := w.session(t, "A", "waiting", 0), w.session(t, "B", "waiting", 0)
+		w.port.hostDown = true
+		w.queue(t, sessionmsg.KindMessage, a, b, "hi")
+		w.del.Tick(t.Context())
+		assert.Equal(t, []int64{b}, w.port.resumes())
+		assert.Empty(t, w.port.liveCalls)
+	})
 }
 
 func TestProj23_FailureReachesTheSender(t *testing.T) {
@@ -398,6 +592,22 @@ func TestProj23_FailureReachesTheSender(t *testing.T) {
 		requireTold(t, w, from, sessionmsg.FailureLine(to, "expired"))
 		assert.Empty(t, w.port.deliveries())
 	})
+}
+
+// The receiver restarted between the tick's list and its Live read: the
+// 24 h hold counts from the confirmed new run, so a two-day-old row is held
+// for it, not failed off the stale list.
+func TestHeldLifetimeCountsFromTheConfirmedRun(t *testing.T) {
+	w := newWorld(t)
+	from, to := w.session(t, "A", "waiting", 0), w.session(t, "B", "approval", 0)
+	w.port.setRun(to, runStart, true)
+	id := w.queue(t, sessionmsg.KindMessage, from, to, "hi")
+	w.now = sentAt.Add(2 * HeldLifetime)
+	w.port.liveAt = map[int64]time.Time{to: w.now.Add(-time.Minute)}
+
+	w.del.Tick(t.Context())
+	assert.Equal(t, "queued", w.row(t, id).state, "held by the new run, not expired")
+	assert.Empty(t, w.toSession(t, from))
 }
 
 func requireTold(t *testing.T, w *world, sender int64, line string) {
@@ -472,6 +682,25 @@ func TestPromptFlagClearedByUserPromptSubmit(t *testing.T) {
 	assert.False(t, w.row(t, id).cleared)
 
 	w.setState(t, to, "working", sentAt.Add(2*time.Minute), false)
+	w.del.Tick(t.Context())
+	assert.True(t, w.row(t, id).cleared)
+}
+
+// A native line fires UserPromptSubmit (`working`) without touching the
+// prompt, so on a host that reads the prompt its read decides: a typed line
+// still sitting there keeps its flag after a later `working` (#3436).
+func TestPromptFlagKeptWhileTheHostReadsTextAfterAWorking(t *testing.T) {
+	w := newWorld(t)
+	from, to := w.session(t, "A", "waiting", 0), w.session(t, "B", "waiting", 0)
+	w.port.setRun(to, runStart, true)
+	id := w.typed(t, from, to)
+
+	w.setState(t, to, "working", sentAt.Add(time.Minute), false) // a native submit
+	w.port.prompt = func(context.Context) (bool, bool, error) { return true, true, nil }
+	w.del.Tick(t.Context())
+	assert.False(t, w.row(t, id).cleared, "the typed text is still in the prompt")
+
+	w.port.prompt = func(context.Context) (bool, bool, error) { return false, true, nil }
 	w.del.Tick(t.Context())
 	assert.True(t, w.row(t, id).cleared)
 }
@@ -554,12 +783,17 @@ func TestFinishMessageWaitsForTheParentsNextRun(t *testing.T) {
 	w := newWorld(t)
 	parent := w.session(t, "Lead", "waiting", 0)
 	child := w.session(t, "API", "waiting", parent)
+	// A parent that is not wakeable (here: wakes are off; spec §8 keeps this
+	// test for that case, TestFinishMessageWakesAStoppedParent covers a wake).
+	require.NoError(t, agentbus.SetWakes(t.Context(), w.d, w.wb, false, w.now))
 	id := w.queue(t, sessionmsg.KindFinished, child, parent, sessionmsg.FinishLine(child, "API", "app", "done"))
 
 	w.del.Tick(t.Context())
-	w.now = sentAt.Add(3 * HeldLifetime)
+	w.now = sentAt.Add(3 * QueuedLifetime)
 	w.del.Tick(t.Context())
-	assert.Equal(t, row{state: "queued"}, w.row(t, id), "waits, never expires, while the parent row exists")
+	assert.Equal(t, "queued", w.row(t, id).state, "waits, never expires, while the parent row exists")
+	assert.Empty(t, w.port.resumes())
+	assert.Empty(t, w.toSession(t, child), "a finish line's sender is told nothing")
 	assert.Empty(t, w.port.deliveries())
 
 	// The owner resumes the parent: its next run takes the line.

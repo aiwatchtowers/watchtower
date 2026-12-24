@@ -20,6 +20,7 @@ import (
 	"watchtower/internal/config"
 	"watchtower/internal/db"
 	"watchtower/internal/devpack"
+	"watchtower/internal/skills"
 	"watchtower/internal/workbenchcheck"
 )
 
@@ -101,7 +102,7 @@ func TestProj07_StopHookBlocksOnceWithTheDrift(t *testing.T) {
 	assert.Equal(t, "block", got.Decision)
 	assert.Contains(t, got.Reason, "#"+strconv.FormatInt(tid, 10))
 	assert.Contains(t, got.Reason, "branch merged is merged into main")
-	assert.Contains(t, got.Reason, `the watchtower-workbench skill's "Keeping the board in step with git"`)
+	assert.Contains(t, got.Reason, `load_skill watchtower-workbench, section "Keeping the board in step with git"`)
 	assert.NotContains(t, got.Reason, "watchtower-project")
 
 	// Claude Code is already continuing because of this hook: never block again.
@@ -114,7 +115,7 @@ func TestProj07_StopHookBlocksOnceWithTheDrift(t *testing.T) {
 	var viaCobra stopHookOutput
 	require.NoError(t, json.Unmarshal([]byte(stdout), &viaCobra), "one decision JSON object: %q", stdout)
 	assert.Equal(t, "block", viaCobra.Decision)
-	assert.Contains(t, viaCobra.Reason, "the watchtower-workbench skill's")
+	assert.Contains(t, viaCobra.Reason, "load_skill watchtower-workbench, section")
 
 	// Fixed board: silent.
 	require.NoError(t, database.UpdateTargetStatus(int(tid), "done"))
@@ -199,7 +200,7 @@ func TestProjectBrief_ShowsTheBoardDrift(t *testing.T) {
 	database := writeActionsConfig(t)
 	folder := driftRepo(t)
 	pid, tid := driftWorkbench(t, database, folder, "merged")
-	brief := loadWorkbenchBrief(pid, io.Discard, "claude")
+	brief := loadWorkbenchBrief(pid, io.Discard, "claude", "")
 	assert.Contains(t, brief, "Board drift")
 	assert.Contains(t, brief, "#"+strconv.FormatInt(tid, 10)+` "Feature" [in_progress]: branch merged is merged into main`)
 	assert.LessOrEqual(t, len([]rune(brief)), briefMaxChars)
@@ -220,7 +221,7 @@ func TestProjectBrief_DriftChecksOpenTargetsOnly(t *testing.T) {
 	require.Len(t, rep.Findings, 1, "the full check still sees it")
 	assert.Equal(t, workbenchcheck.KindDoneUnmerged, rep.Findings[0].Kind)
 
-	assert.NotContains(t, loadWorkbenchBrief(pid, io.Discard, "claude"), "Board drift")
+	assert.NotContains(t, loadWorkbenchBrief(pid, io.Discard, "claude", ""), "Board drift")
 }
 
 // benchFolderAt puts folder on workbench pid as its second folder and
@@ -266,7 +267,7 @@ func TestProj07_CheckRunsInTheTargetsFolder(t *testing.T) {
 	rep = checkJSON(t, pid)
 	require.Len(t, rep.Findings, 1)
 	assert.Equal(t, workbenchcheck.KindBranchMissing, rep.Findings[0].Kind, "in hub: hub has no branch merged")
-	assert.Contains(t, loadWorkbenchBrief(pid, io.Discard, "claude"), "branch merged is found neither locally nor on origin")
+	assert.Contains(t, loadWorkbenchBrief(pid, io.Discard, "claude", ""), "branch merged is found neither locally nor on origin")
 }
 
 // A home folder gone from disk no longer stops the check: it is reported as
@@ -352,7 +353,7 @@ func TestProj07_RemovedFolderInTheBriefAndTheStopHook(t *testing.T) {
 	rep := checkJSON(t, pid)
 	require.Len(t, rep.Findings, 1)
 	assert.Equal(t, workbenchcheck.KindFolderRemoved, rep.Findings[0].Kind, "no git verdict from app for hub's target")
-	assert.Contains(t, loadWorkbenchBrief(pid, io.Discard, "claude"), "folder removed: "+gone)
+	assert.Contains(t, loadWorkbenchBrief(pid, io.Discard, "claude", ""), "folder removed: "+gone)
 	assert.Empty(t, stopHook(t, pid, `{"stop_hook_active":false}`), "folder removed never stops a turn")
 }
 
@@ -731,4 +732,12 @@ func TestWithoutCacheNotes(t *testing.T) {
 	in := []string{"keep", "/other: drift cache not saved: disk full; every check runs in full", "drift cache not saved: x; every check runs in full", "also keep"}
 	assert.Equal(t, []string{"keep", "also keep"}, withoutCacheNotes(in))
 	assert.Equal(t, []string{}, withoutCacheNotes(nil))
+}
+
+// Spec 2026-12-17: the section the Stop hook names is one load_skill serves.
+func TestStopHookReason_NamesTheBoardSection(t *testing.T) {
+	reason := stopHookReason(1, nil)
+	assert.Contains(t, reason, `load_skill watchtower-workbench, section "`+stopHookBoardSection+`"`)
+	_, ok := skills.Section(string(devpack.WorkbenchGuide()), stopHookBoardSection)
+	assert.True(t, ok, "the guide has no section %q", stopHookBoardSection)
 }

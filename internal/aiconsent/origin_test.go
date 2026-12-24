@@ -309,3 +309,15 @@ func repoRoot(t *testing.T) string {
 		dir = parent
 	}
 }
+
+// TestWithoutAgentMarkers: every agent marker goes (CLAUDECODE among them),
+// a name that only starts like one and every other entry stay.
+func TestWithoutAgentMarkers(t *testing.T) {
+	env := []string{"CLAUDECODE=1", "CODEX_THREAD_ID=t", "CODEX_SANDBOX=seatbelt", TerminalSessionEnv + "=4", RunMarkerEnv + "=7",
+		"CLAUDECODE_EXTRA=x", "HOME=/home/u", "PATH=/bin"}
+	got := WithoutAgentMarkers(env)
+	want := []string{"CLAUDECODE_EXTRA=x", "HOME=/home/u", "PATH=/bin"}
+	if !slices.Equal(got, want) {
+		t.Fatalf("WithoutAgentMarkers = %q, want %q", got, want)
+	}
+}

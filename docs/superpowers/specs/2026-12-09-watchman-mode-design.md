@@ -181,6 +181,8 @@ plus a GRDB observation of `watchman_arming`, so a hand-over or Take back made
 on the phone or by goal reached flips the Mac pane within a second instead of
 the 30 s poll.
 
+> Note (2026-12-13): the goal chat's three cards, their delivery by the daemon only and the three-tool set below are superseded by `2026-12-13-watchman-chat-session-control.md` (ten tools, no card per step, ask #2543).
+
 **Main area — the chat with Watchman.** An embedded chat on a composing surface
 (`ChatRunOptions.compose`, like Inbox Tune): `context_type = 'watchman_goal'`,
 `context_id = target id` — one conversation per goal, so every session armed on

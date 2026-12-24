@@ -34,6 +34,8 @@ extension AgentActionCard {
 struct SlackSendEditor: View {
     let proposal: SlackSendProposal
     @Binding var text: String
+    /// `AgentActionCard.draftKey` of the row the text belongs to.
+    let draftKey: String
     @Binding var pick: Int?
 
     var body: some View {
@@ -48,8 +50,7 @@ struct SlackSendEditor: View {
                 .slackWorkspacePickerStyle()
                 .accessibilityIdentifier("agentAction.slackWorkspace")
             }
-            TextEditor(text: $text)
-                .font(.callout)
+            editor
                 .frame(minHeight: 60, maxHeight: 180)
                 .scrollContentBackground(.hidden)
                 .padding(Spacing.small)
@@ -64,6 +65,14 @@ struct SlackSendEditor: View {
                     .font(.caption).foregroundStyle(.secondary)
             }
         }
+    }
+
+    private var editor: some View {
+        #if os(macOS)
+        ApprovalTextEditor(text: $text, draftKey: draftKey, font: .preferredFont(forTextStyle: .callout), isProse: true)
+        #else
+        TextEditor(text: $text).font(.callout)
+        #endif
     }
 }
 

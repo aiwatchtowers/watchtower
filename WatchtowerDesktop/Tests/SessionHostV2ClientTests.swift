@@ -19,6 +19,8 @@ final class SessionHostV2ClientTests: XCTestCase {
     /// The next transports answer as a v1 host does (an Error frame to
     /// Hello v2, then a closed connection).
     private var v1Host = false
+    /// The features the next transports' HelloOK names (nil = none).
+    private var hostFeatures: [String]?
     private var lastClient: SessionHostClient?
     private var folder: URL!
     private var queue: DatabaseQueue!
@@ -27,6 +29,7 @@ final class SessionHostV2ClientTests: XCTestCase {
         transports = []
         hostVersion = SessionHostHello.protocolVersion
         v1Host = false
+        hostFeatures = nil
         lastClient = nil
         folder = FileManager.default.temporaryDirectory.appendingPathComponent("wt v2 \(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
@@ -45,6 +48,7 @@ final class SessionHostV2ClientTests: XCTestCase {
             let transport = FakeSessionHostTransport()
             transport.helloVersion = self?.hostVersion ?? SessionHostHello.protocolVersion
             transport.v1Host = self?.v1Host ?? false
+            transport.helloFeatures = self?.hostFeatures
             self?.transports.append(transport)
             return transport
         })
@@ -242,6 +246,119 @@ final class SessionHostV2ClientTests: XCTestCase {
         connection.push(.json(.error, SessionHostErrorMessage(message: "deliver: empty text")))
         let delivery = await sending.value
         XCTAssertEqual(delivery, .noSession)
+    }
+
+    // MARK: - Native lines (P25)
+
+    /// A client whose control connection read the host's features.
+    private func nativeClient(native: Bool) async -> SessionHostClient {
+        hostFeatures = native ? [SessionHostHello.nativeLineFeature] : []
+        let client = makeClient()
+        let running = await client.ensureRunning()
+        XCTAssertTrue(running)
+        XCTAssertEqual(client.hostSendsNative, native)
+        return client
+    }
+
+    private func request(native: Bool) -> DeliverRequest {
+        DeliverRequest(row: 1, run: "r", launch: 3, text: "Ask #7 answered", submitIf: true,
+                       allowNative: native, conversation: native ? "conv-1" : "")
+    }
+
+    private static func idle() -> DeliverCheckReply { DeliverCheckReply(fresh: true, canSubmit: true) }
+
+    /// A host that does not announce `native_line` gets today's paste
+    /// request: no allow_native, no conversation.
+    func testDeliverDropsAllowNativeForAnOldHost() async throws {
+        let old = await nativeClient(native: false)
+        let pasting = Task { try await old.deliver(self.request(native: true)) { Self.idle() } }
+        let connection = try await deliverTransport()
+        let sent = try XCTUnwrap(connection.sent(.deliver).first).decoded(DeliverRequest.self)
+        XCTAssertFalse(sent.allowNative)
+        XCTAssertEqual(sent.conversation, "")
+        connection.push(.json(.delivered, DeliveredMessage(id: sent.id, outcome: "submitted")))
+        let outcome = try await pasting.value
+        XCTAssertEqual(outcome, .submitted)
+
+        transports = []
+        let current = await nativeClient(native: true)
+        let native = Task { try await current.deliver(self.request(native: true)) { Self.idle() } }
+        let nativeConnection = try await deliverTransport()
+        let nativeSent = try XCTUnwrap(nativeConnection.sent(.deliver).first).decoded(DeliverRequest.self)
+        XCTAssertTrue(nativeSent.allowNative)
+        XCTAssertEqual(nativeSent.conversation, "conv-1")
+        nativeConnection.push(.json(.delivered, DeliveredMessage(id: nativeSent.id, outcome: "submitted")))
+        let nativeOutcome = try await native.value
+        XCTAssertEqual(nativeOutcome, .submitted)
+    }
+
+    func testNativeDeliverWaits30Seconds() async throws {
+        let client = await nativeClient(native: true)
+        let clock = DeliverTestClock()
+        client.deliverSleep = { await clock.sleep($0) }
+        let sending = Task { try await client.deliver(self.request(native: true)) { Self.idle() } }
+        let connection = try await deliverTransport()
+        await waitUntil { !clock.slept.isEmpty }
+        XCTAssertEqual(clock.slept, [.seconds(30)])
+        connection.push(.json(.delivered, DeliveredMessage(id: try deliverID(connection), outcome: "submitted")))
+        let outcome = try await sending.value
+        XCTAssertEqual(outcome, .submitted)
+        clock.fire()
+    }
+
+    func testPasteDeliverStillWaits15Seconds() async throws {
+        let client = await nativeClient(native: true)
+        let clock = DeliverTestClock()
+        client.deliverSleep = { await clock.sleep($0) }
+        let sending = Task { try await client.deliver(self.request(native: false)) { Self.idle() } }
+        let connection = try await deliverTransport()
+        await waitUntil { !clock.slept.isEmpty }
+        XCTAssertEqual(clock.slept, [.seconds(15)])
+        connection.push(.json(.delivered, DeliveredMessage(id: try deliverID(connection), outcome: "typed")))
+        let outcome = try await sending.value
+        XCTAssertEqual(outcome, .typed)
+        clock.fire()
+    }
+
+    /// A native request that went out and then lost its connection, or got
+    /// no answer in 30 s, may have reached the session: `.unknown`.
+    func testBrokenNativeDeliverIsUnknown() async throws {
+        let client = await nativeClient(native: true)
+        let clock = DeliverTestClock()
+        client.deliverSleep = { await clock.sleep($0) }
+
+        let dropped = Task { try await client.deliver(self.request(native: true)) { Self.idle() } }
+        let first = try await deliverTransport()
+        first.hangUp()
+        let droppedOutcome = try await dropped.value
+        XCTAssertEqual(droppedOutcome, .unknown, "a closed connection")
+
+        transports = []
+        let silent = Task { try await client.deliver(self.request(native: true)) { Self.idle() } }
+        _ = try await deliverTransport()
+        await waitUntil { clock.waiting == 2 }
+        clock.fire()
+        let silentOutcome = try await silent.value
+        XCTAssertEqual(silentOutcome, .unknown, "no answer within the 30 s limit")
+    }
+
+    /// A paste request keeps today's `deliveryInterrupted`, and so does a
+    /// native one sent to a host without `native_line` (it went as a paste).
+    func testBrokenPasteDeliverIsInterrupted() async throws {
+        for (native, hostNative) in [(false, true), (true, false)] {
+            transports = []
+            let client = await nativeClient(native: hostNative)
+            let sending = Task { try await client.deliver(self.request(native: native)) { Self.idle() } }
+            let connection = try await deliverTransport()
+            connection.hangUp()
+            do {
+                _ = try await sending.value
+                XCTFail("allow_native \(native), host native_line \(hostNative): want deliveryInterrupted")
+            } catch SessionHostError.deliveryInterrupted {
+            } catch {
+                XCTFail("allow_native \(native), host native_line \(hostNative): \(error)")
+            }
+        }
     }
 
     // MARK: - Deliver
@@ -512,5 +629,27 @@ final class SessionHostV2ClientTests: XCTestCase {
 
         let hint = try XCTUnwrap(transport.sent(.promptHint).first).decoded(SessionHostPromptHint.self)
         XCTAssertEqual(hint, SessionHostPromptHint(row: s.id, run: try XCTUnwrap(hosted.key).run, dialog: true))
+    }
+}
+
+/// The delivery watchdog's clock: records each limit and suspends until
+/// `fire` (no wall-clock wait).
+@MainActor
+private final class DeliverTestClock {
+    private(set) var slept: [Duration] = []
+    private var waiters: [CheckedContinuation<Void, Never>] = []
+    /// Sleeps begun, fired or not.
+    var waiting: Int { slept.count }
+
+    func sleep(_ duration: Duration) async {
+        slept.append(duration)
+        await withCheckedContinuation { waiters.append($0) }
+    }
+
+    /// Every pending sleep ends.
+    func fire() {
+        let woken = waiters
+        waiters = []
+        woken.forEach { $0.resume() }
     }
 }

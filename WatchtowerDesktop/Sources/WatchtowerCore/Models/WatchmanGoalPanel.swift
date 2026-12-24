@@ -181,9 +181,18 @@ package enum WatchmanChatMark: Equatable, Sendable {
     /// The goal-reached report; `handedAt` is when the goal was handed over
     /// (the key's last part, Go's `handedSince`), nil when the key has none.
     case goalReached(handedAt: Date?)
+    /// The owner-role row that starts a progress report (`watchman:checkin:<goal>:<slot>`): never drawn, its reply is.
+    case checkin
     case note
 
     package static let prefix = "watchman:"
+    /// Go's `CheckinTriggerKeyPrefix`.
+    package static let checkinPrefix = "watchman:checkin:"
+
+    /// The owner-role row that starts a progress report, known from the row itself (no notes read needed).
+    package static func isCheckinTrigger(_ message: ChatMessageRecord) -> Bool {
+        message.isUser && (message.clientKey?.hasPrefix(checkinPrefix) ?? false)
+    }
 
     package init?(clientKey: String) {
         guard clientKey.hasPrefix(Self.prefix) else { return nil }
@@ -195,6 +204,7 @@ package enum WatchmanChatMark: Equatable, Sendable {
         case "reached":
             let since = parts.dropFirst(4).first.flatMap { Int64($0) }.flatMap { $0 > 0 ? $0 : nil }
             self = .goalReached(handedAt: since.map { Date(timeIntervalSince1970: TimeInterval($0)) })
+        case "checkin": self = .checkin
         default: self = .note
         }
     }

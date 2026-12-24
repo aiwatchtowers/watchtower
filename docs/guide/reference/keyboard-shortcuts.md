@@ -36,13 +36,15 @@ since: 0.24.0
 action: hotkey:quick-run
 -->
 <!-- learn
-id: shortcuts-voice-idea
+id: shortcuts-voice-idea-save
 title: Capture a voice idea anywhere
-text: Press **⌃⌥D** anywhere in macOS, say the idea, and Quick Capture saves it without the window.
+text: Press **⌃⌥D** in any app, say the idea (macOS dictation must be on) or type it, and press **Save**.
 area: meetings
 level: next
 kind: shortcut
-since: 0.24.0
+since: next
+replaces: [shortcuts-voice-idea]
+changed: Quick Capture now uses macOS dictation and saves only when you press Save.
 action: hotkey:quick-capture
 -->
 <!-- learn

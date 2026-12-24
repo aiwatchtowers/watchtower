@@ -729,7 +729,7 @@
   },
   "tools": [
     {
-      "description": "Read the agent analytics report of one workbench (agents report JSON): totals, time, subagents, models, commands, hints, context, skills (used rows and never_used), trouble, tasks and sessions. days 0 = the whole retention, at most 90; agent claude or codex narrows it to one agent. sections picks the sections to return (all when omitted); limit cuts every list section to that many rows (default 50, at most 200; the rest is counted in \u003csection\u003e_more). A result too big for one read is refused with each section's size: ask again for fewer sections.",
+      "description": "Read one workbench's agent analytics report (agents report JSON): totals, time, subagents, models, commands, hints, context, skills (used rows and never_used), trouble, tasks and sessions. Rows past limit are counted in \u003csection\u003e_more. Too big for one read: refused with each section's size; ask for fewer sections.",
       "name": "get_agent_report",
       "schema": {
         "type": "object",
@@ -768,7 +768,7 @@
       }
     },
     {
-      "description": "List one workbench's agent sessions in a period with their cost, time and PRs (the sessions section of get_agent_report, newest first), limit rows (default 50, at most 200; the rest counted in sessions_more). Open one with get_agent_session.",
+      "description": "List one workbench's agent sessions in a period, newest first, with cost, time and PRs (get_agent_report's sessions section); rows past limit are counted in sessions_more.",
       "name": "list_agent_sessions",
       "schema": {
         "type": "object",
@@ -874,7 +874,7 @@
       }
     },
     {
-      "description": "List the owner's skills: global Claude Code skills (~/.claude/skills), global Codex skills (~/.agents/skills and the Codex home's skills), Watchtower's pack skills with the owner's overlay lines, and the workbench folder's .claude/skills and .agents/skills. destination is what propose_tuning_edit takes for that skill; a row without one cannot be proposed (its note says why). Open one with get_skill.",
+      "description": "List the owner's skills: global Claude Code (~/.claude/skills) and Codex (~/.agents/skills, the Codex home's) skills, Watchtower's pack skills with the owner's overlay lines, and the workbench folder's .claude/skills and .agents/skills. destination is what propose_tuning_edit takes; a row without one cannot be proposed (its note says why).",
       "name": "list_skills",
       "schema": {
         "type": "object",
@@ -932,7 +932,7 @@
       }
     },
     {
-      "description": "List the coach's proposals — open, accepted, declined, rolled back — newest first, without their texts, so you never propose an edit that is already open, accepted or declined. Narrow with destination and skill; limit defaults to 50 (at most 100). Pass id for one proposal with its before and after texts. Each row carries the 14-day measure: metric, baseline, verdict (works, no_effect, too_little_data, not_measured (the coach cannot count that edit), or empty while measuring), verdict_value, decided_at, measure_from (a repo_* edit is measured from the owner's commit; empty = not committed yet) and reverts_id (a cut of that proposal). In Analytics → Accepted edits the dot is grey for a rolled_back proposal whatever its verdict; otherwise green for verdict works, grey for no_effect, a hollow ring for not_measured, and yellow for the rest: still measuring, waiting for the owner's commit, or too_little_data. Each row also names the signal the edit is judged on: signal, signal_arg, signal_label (empty on a row filed before coach v2), and the context_baseline and context_value of its context metric.",
+      "description": "List the coach's proposals (open, accepted, declined, rolled back), newest first, without texts, so you never re-propose one. Rows carry the 14-day measure (metric, baseline; verdict works, no_effect, too_little_data, not_measured = cannot be counted, or empty while measuring; verdict_value, decided_at; measure_from: a repo_* edit counts from the owner's commit, empty = not committed; reverts_id: a cut of that proposal), the signal it is judged on (signal, signal_arg, signal_label; empty before coach v2) and context_baseline/context_value. Analytics → Accepted edits dot: grey for rolled_back whatever its verdict, or no_effect; green for works, hollow ring for not_measured, else yellow.",
       "name": "list_coach_proposals",
       "schema": {
         "type": "object",
@@ -958,14 +958,14 @@
       }
     },
     {
-      "description": "Propose one edit of the owner's LLM setup — a prompt addition, a skill, an instruction file, an allow rule, a pack overlay or a workbench repository file. It files a proposal card the owner accepts or declines; nothing changes until then. find must match whole lines exactly once; replace swaps them, after inserts lines after them (or appends when find is empty). Read the destination's text and list_coach_proposals first; a refusal says what to fix.",
+      "description": "Propose one edit of the owner's LLM setup (a prompt addition, skill, instruction file, allow rule, pack overlay or workbench repository file) as a card the owner accepts or declines; nothing changes until then. Read the destination's text and list_coach_proposals first; a refusal says what to fix.",
       "name": "propose_tuning_edit",
       "schema": {
         "type": "object",
         "properties": {
           "destination": {
             "type": "string",
-            "description": "where the edit goes: prompt_addition, chat, session, procedure, claude_md_user, claude_settings_allow, claude_skill_user, codex_skill_user, codex_agents_md_user, codex_rules_allow, pack_overlay, repo_claude_md, repo_agents_md, repo_claude_skill, repo_codex_skill or repo_workflow"
+            "description": "prompt_addition, chat, session, procedure, claude_md_user, claude_settings_allow, claude_skill_user, codex_skill_user, codex_agents_md_user, codex_rules_allow, pack_overlay, repo_claude_md, repo_agents_md, repo_claude_skill, repo_codex_skill or repo_workflow"
           },
           "workbench_id": {
             "type": "integer",
@@ -989,11 +989,11 @@
           },
           "replace": {
             "type": "string",
-            "description": "the text that takes find's place (or is appended when find is empty)"
+            "description": "takes find's place (appended when find is empty)"
           },
           "after": {
             "type": "string",
-            "description": "lines to insert after find (or append when find is empty); use replace or after, not both"
+            "description": "lines inserted after find (appended when find is empty); not with replace"
           },
           "title": {
             "type": "string",
@@ -1005,11 +1005,11 @@
           },
           "metric": {
             "type": "string",
-            "description": "the workbench-wide metric shown next to the signal as context: corrections, task_cost, owner_loop or review_findings"
+            "description": "the workbench-wide context metric: corrections, task_cost, owner_loop or review_findings"
           },
           "signal": {
             "type": "string",
-            "description": "the counter the edit should lower; a hint's Signal names it; none only when no counter can move with the edit",
+            "description": "the counter the edit should lower (a hint's Signal); none only when no counter can move",
             "enum": [
               "repeat_runs",
               "fail_streaks",
@@ -1025,7 +1025,7 @@
           },
           "signal_arg": {
             "type": "string",
-            "description": "denied only: the shell verb or tool name whose denials the edit should lower (for example git); empty for every other signal"
+            "description": "signal denied only: the shell verb or tool name whose denials it should lower (e.g. git)"
           },
           "refs": {
             "type": [
@@ -1035,7 +1035,7 @@
             "items": {
               "type": "string"
             },
-            "description": "evidence you cite: session refs s\u003cid\u003e, ask:\u003cid\u003e, round:\u003cid\u003e, hint:\u003cid\u003e@wb\u003cid\u003e; this terminal session is cited already"
+            "description": "evidence: s\u003cid\u003e, ask:\u003cid\u003e, round:\u003cid\u003e, hint:\u003cid\u003e@wb\u003cid\u003e; this terminal session is cited already"
           }
         },
         "required": [

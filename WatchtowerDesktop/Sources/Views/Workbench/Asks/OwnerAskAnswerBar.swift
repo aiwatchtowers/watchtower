@@ -1,3 +1,4 @@
+import ChatUI
 import SwiftUI
 import WatchtowerCore
 
@@ -44,7 +45,10 @@ struct OwnerAskAnswerBar: View {
             // Dismiss lines up with their buttons, not with the pair.
             HStack(alignment: ask.isOpen && specReview != nil ? .bottom : .center, spacing: Spacing.regular) {
                 if ask.isOpen {
-                    Button("Dismiss") { asks.dismiss(ask) }
+                    Button("Dismiss") {
+                        ComposedText.commit()
+                        asks.dismiss(ask)
+                    }
                         .disabled(answering)
                         .help("Close this ask without answering; the agent goes on without it. Your note goes with it")
                     Spacer()
@@ -70,7 +74,10 @@ struct OwnerAskAnswerBar: View {
 
     @ViewBuilder
     private func answerButton(_ action: OwnerAskPresentation.AnswerAction, enabled: Bool) -> some View {
-        let button = Button(action.label) { asks.press(action, on: ask) }
+        let button = Button(action.label) {
+            ComposedText.commit()
+            asks.press(action, on: ask)
+        }
             .disabled(!enabled)
             // Not a `.keyboardShortcut`: SwiftUI runs one before the
             // focused view, so it would take ⌘↩ from every field of the

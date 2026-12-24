@@ -4,7 +4,7 @@ import GRDB
 /// Independent reads of published provider snapshots. Go owns writes.
 package enum PlanUsageQueries {
     package static func status(_ db: Database, provider: PlanUsageProvider) throws -> PlanUsageStatus? {
-        // One row per provider, keyed by its harness id (00234).
+        // One row per provider, keyed by its harness id (00257).
         guard let row = try Row.fetchOne(db, sql: "SELECT * FROM plan_usage_status WHERE provider = ?",
                                          arguments: [provider.rawValue]) else { return nil }
         let state: String = row["state"]

@@ -54,7 +54,7 @@ final class ChatUISourceScanTests: XCTestCase {
     func testChat05FallbackAndArtifactActionsOnlyOpenOrCopy() throws {
         let files = [
             "Parts/FallbackPartView.swift",
-            "Parts/ArtifactPartView.swift",
+            "Parts/ArtifactPartView.swift", "Parts/EditedArtifactCard.swift",
             "Parts/PublishedLinkPartView.swift",
             // The row every chat draws (main, embedded, Workchat, phone) and the question card that posts the owner's
             // picked answers through the screen (unified chat T12).
@@ -113,9 +113,13 @@ final class ChatUISourceScanTests: XCTestCase {
         let files = composer + [
             "Platform/macOS/ChatComposerTextInput.swift",
             "Platform/macOS/ComposerFileInput.swift",
-            "Platform/macOS/LongPasteOffer.swift",
             "Platform/macOS/AppActivation.swift",
-            "Platform/iOS/ComposerTextField.swift",
+            "Platform/macOS/PastingTextView.swift",
+            "Platform/macOS/PastingTextView+Chips.swift",
+            "Platform/macOS/DictationMicStrip.swift",
+            "Platform/macOS/ComposerChipPopover.swift",
+            "Platform/iOS/PhoneComposerTextView.swift",
+            "Platform/iOS/ComposerChipSheet.swift",
             "Platform/iOS/PastingUITextView.swift",
             "Platform/iOS/PhoneComposerFileInput.swift",
             "Platform/iOS/PhoneAppActivation.swift"

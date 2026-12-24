@@ -11,7 +11,10 @@ extension ChatFeed.Message {
     private var flatFieldParts: [ChatPart] {
         var out: [ChatPart] = []
         if !text.isEmpty {
-            out.append(.flat(ChatPartKind.text, TextPayload(text: text, textCut: textCut), text))
+            // The payload the wire's coders would make of `{text, text_cut}`, built without their JSON round trip: a page of
+            // earlier messages derives sixty of these at once on the phone.
+            let payload: ChatJSONValue = .object(["text": .string(text), "text_cut": .bool(textCut)])
+            out.append(ChatPart(kind: ChatPartKind.text, payload: payload, fallback: ChatPartFallback(text: text)))
         }
         for attachment in attachments {
             let line = "Attachment: \(attachment.name) (\(attachment.mime), \(Self.byteSize(attachment.size)))"
@@ -118,11 +121,6 @@ extension ChatPart {
         )
         return ChatPart(kind: kind, payload: value, fallback: ChatPartFallback(text: fallback, actions: actions))
     }
-}
-
-private struct TextPayload: Encodable {
-    let text: String
-    let textCut: Bool
 }
 
 /// A step as Go writes it: `ok` absent while the call runs.

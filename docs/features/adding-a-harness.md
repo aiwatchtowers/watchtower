@@ -110,7 +110,7 @@ change beyond its capability row.
    (`TestOpenCodeRelaunchStoresTheFirstState`,
    `TestOpenCodeLaunchErrorAndHooksOrderByTime`; among the hooks
    `TestOpenCodeLateStateHookLoses`).
-6. **Schema**: nothing. Since migration 00232 `terminal_sessions.kind`
+6. **Schema**: nothing. Since migration 00255 `terminal_sessions.kind`
    names no agent; the kind validator that `internal/harness/all` installs
    (`db.ValidateKind`) admits every registered module with a session and
    refuses the rest, so no migration is written for a new harness.
@@ -120,7 +120,15 @@ change beyond its capability row.
    with `Session`, including `installed`), then
    `go test ./internal/transporttest -update`. Every session scenario
    resolves to pass, unsupported (asserted, never skipped) or an open gap.
-9. **Swift**: the Desktop's `AgentKind` case (in the registry's order) and
+9. **Native route** (optional; none means every line is pasted): set `Caps.NativeRoute` in the adapter (and its `native_route` in `agent_capabilities.json`, with the Kit copy) (`""`, `claude_socket` or `codex_appserver`; today's kinds are in `internal/sessionagent/caps.go`). A new kind of route adds a constant there, and the module implements the `harness.NativeLines` facet: `LineAddressComplete` and `NewLineRoute`, whose `harness.LineRoute` has `Send(ctx, to, text)` returning sent, not-sent or unknown, and `LateConfirmed() bool` (`internal/harness/lineroute.go`; `Register` refuses a module with one of the two alone). The host finds the module by the kind (`routeFor` in `internal/sessionhost/native.go`) and hands it a `Dial` that opens only a socket of the same user. The agent's address reaches the host through `RegisterRoute` with the run's `WATCHTOWER_RUN_TOKEN` and `WATCHTOWER_RUN_HOST_SOCKET`: from its SessionStart hook (`registerRoute` in `cmd/workbench_register_route.go`), or from a wrapper like `workbench codex-run` when the hook cannot know the address. The route's conversation must be the row's conversation, or the line pastes. The route's tests follow the two modules' `line_route_test.go`: confirmation, refusal before any byte, an unconfirmed line (`unknown`), and the late confirmation. Spec and live checks: `docs/features/workbench.md`, "Native session delivery".
+10. **Smaller facets** (`internal/harness/`; implement one only when the
+   agent has the thing): `Account` (the API key variable and how to read a
+   sign-in without a run), `ScreenRelay` (its screen starts behind
+   `workbench <verb>`; hooks ask `Active`), `GatedChild` (the PATH of a chat
+   child the permission gate answers for; required with `Caps.LLM.ChatGate`), `UserMCP` (its CLI registers MCP
+   servers for the user), and `Analytics.AnalyticsReport` (the report's
+   per-agent advice text and cache rule).
+11. **Swift**: the Desktop's `AgentKind` case (in the registry's order) and
    its session adapter (`WatchtowerCore/SessionAgent/`, the one exhaustive
    switch in `AgentKind.session`), and the Kit's
    `TerminalSessionState.Agent.knownValues` (the `wire_agent`). Copy the

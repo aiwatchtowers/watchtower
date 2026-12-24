@@ -21,6 +21,7 @@ func (c capsOverride) ID() harness.ID { return c.id }
 func (c capsOverride) Caps() harness.Caps {
 	session := c.Harness.Caps().Session
 	session.AppSessionID = c.appID
+	session.NativeRoute = "" // the fake implements no NativeLines
 	return harness.Caps{Session: session}
 }
 

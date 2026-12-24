@@ -25,13 +25,14 @@ func PathFor(mainDBPath string) string {
 	return filepath.Join(filepath.Dir(mainDBPath), "agentlog.db")
 }
 
-// Open opens (creating and migrating if needed) the agentlog.db at path.
+// Open opens (creating and migrating if needed) the agentlog.db at path,
+// with the workspace's database key (db.Keyed).
 func Open(path string) (*DB, error) {
 	migrations, err := fs.Sub(migrationsFS, "migrations")
 	if err != nil {
 		return nil, err
 	}
-	d, err := db.OpenSidecar(path, migrations)
+	d, err := db.OpenSidecar(path, migrations, db.Keyed())
 	if err != nil {
 		return nil, fmt.Errorf("opening %s: %w", path, err)
 	}

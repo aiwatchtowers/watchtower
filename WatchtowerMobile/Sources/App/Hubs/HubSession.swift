@@ -171,6 +171,9 @@ final class HubSession {
     let store: ReplicaStore
     let backend: SessionBackend
     let outbox: ActionOutbox
+    /// The cutoff of the relay actions this session owes a listing (`LinkRecord.relayActionsOwed`, F4), taken at init
+    /// before anything could queue: the saved one, else the outbox's next seq. nil when the link it opened on owed none.
+    let relayActionsCutoff: UInt64?
     /// `session_report_request` on opening a session detail, throttled per
     /// session for the app's lifetime.
     let reportRequests: SessionReportRequester
@@ -201,6 +204,8 @@ final class HubSession {
     /// This hub's Inbox (mobile Inbox spec §7): the tab's tower client over the replica and the outbox.
     let inbox: InboxCenter
     let watchman: HubWatchman
+    /// Settings → Notifications: the shared settings and the phone's writes to them.
+    let notificationSettings: NotificationSettingsCenter
     /// The chat uploads waiting for their echo (the Kit's uploader keeps no ledger).
     @ObservationIgnored let chatUploads: ChatUploadLedger
     /// The workbench images uploading for a workchat line, a session start or a new target (`stagedImages`).
@@ -333,6 +338,11 @@ final class HubSession {
     @ObservationIgnored private(set) var fetchCycles = 0
 
     @ObservationIgnored private let transport: any CloudSyncTransport & Sendable
+    /// The demo hub's sealing transport over the in-memory one (nil off the demo): the launch seed and the demo chat
+    /// hub write through it, so one seq allocator orders both.
+    @ObservationIgnored private let demoSealing: SecureTransport?
+    /// The demo Mac's chat engine (#3353): answers the Chats tab with no Mac (nil off the demo).
+    @ObservationIgnored let demoChats: DemoChatHub?
     /// `transport` when it has a lifecycle and live events (nil for an in-memory stand-in).
     @ObservationIgnored private let liveTransport: (any LiveTransport)?
     /// A background boot on the relay left `liveTransport.start()` to the first activation.
@@ -373,10 +383,10 @@ final class HubSession {
     @ObservationIgnored private let energy: EnergyCounter?
     /// Reaches CloudKit before each fetch hydrates; nil for a transport
     /// without an engine (the in-memory demo).
-    @ObservationIgnored private let remoteFetch: (@Sendable (RemoteFetchDepth) async throws -> Void)?
+    @ObservationIgnored private let remoteFetch: (@Sendable (RemoteFetchDepth) async throws -> PullReach)?
     /// Brings the live transport's socket up on the return to the foreground, before its fetch reads (live
     /// link R6); nil for a transport without one.
-    @ObservationIgnored private let wake: (@Sendable () async -> Void)?
+    @ObservationIgnored private let wake: (@Sendable () async -> RelayWakeVerdict?)?
     /// When the app last became active: the start of the next `wake_ms` sample (live link R7).
     @ObservationIgnored var activatedAt: Date?
     /// The serial of the last fetch begun for a return to the foreground: cancelled when the app leaves again.
@@ -431,6 +441,9 @@ final class HubSession {
     /// Adopts the held recordings of this session's hub
     /// (`adoptHeld`), started by the init; the launch sweep waits for it.
     @ObservationIgnored private(set) var adoption: Task<HeldAdoption, Never>?
+    /// Test seam (board #3119): awaited by the boot right after the launch fetch ended, before its sweeps. A test
+    /// sets it while the launch fetch is held, to act between the two; nil (the app) waits for nothing.
+    @ObservationIgnored var afterLaunchFetch: (@MainActor () async -> Void)?
     /// The boot (seed or engine start, first fetch, recovery) is done.
     @ObservationIgnored private(set) var isBootstrapped = false
     @ObservationIgnored private(set) var stopped = false
@@ -451,6 +464,9 @@ final class HubSession {
     /// rebuilt on it, so a session leaving the relay offers no more meanwhile; its `leftTransport` holds a fetched
     /// merge's reseal back until the left mailbox is drained. nil: the session's own route, nothing left.
     @ObservationIgnored var linkOnRow: (@MainActor () -> LinkRecord?)?
+    /// The same row read so that a failed read is told from no link (set by `AppRoot.wire`): throws when the registry
+    /// cannot be read. nil: `linkOnRow` stands in (it cannot fail).
+    @ObservationIgnored var readLinkOnRow: (@MainActor () throws -> LinkRecord?)?
     /// Saves the hub's registry row's link in one write (set by `AppRoot.wire`, the follower's `persistRoute`): the
     /// term mark an answered account read sets or clears, and the term's first read. false when it was not written.
     @ObservationIgnored var writeLinkOnRow: (@MainActor (LinkRecord) -> Bool)?
@@ -476,7 +492,7 @@ final class HubSession {
     /// of the foreground-return rule. `remoteFetch` replaces the CloudKit
     /// reach of each fetch (tests); nil derives it from a
     /// `CloudKitTransport` (none for any other transport). `wake` replaces
-    /// the live transport's wake on the return to the foreground (tests). `linkedDevice`
+    /// the live transport's wake on the return to the foreground (tests); it returns the socket's verdict, nil when it has none. `linkedDevice`
     /// is the saved link (the demo kind is always `DemoSeed.device`). `keys` is the phone's
     /// E2E key material; nil: the demo pairing on the demo kind, none on
     /// the live backend. Keys whose store holds no device id yet, or whose
@@ -524,7 +540,8 @@ final class HubSession {
         makeRecorder: ((RecordingUploader) throws -> PhoneRecorderController)? = nil,
         now: @escaping @Sendable () -> Date = { Date() },
         remoteFetch: (@Sendable (RemoteFetchDepth) async throws -> Void)? = nil,
-        wake: (@Sendable () async -> Void)? = nil,
+        remoteReach: (@Sendable (RemoteFetchDepth) async throws -> PullReach)? = nil,
+        wake: (@Sendable () async -> RelayWakeVerdict?)? = nil,
         sleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) },
         energy: EnergyCounter? = nil,
         startWork: BackgroundWork.Starter? = nil
@@ -566,8 +583,9 @@ final class HubSession {
         // Each fetch reaches CloudKit once (`remoteFetch`); the hydrator and
         // the feed then read what that buffered, so neither pulls on its own.
         // An in-memory stand-in has no engine and gets nil.
-        (self.remoteFetch, self.wake) = (remoteFetch ?? Self.cloudReach(transport), wake ?? liveTransport.map { live in { await live.wake() } })
-        let keyboxSignal = KeyboxSignal()
+        // The chat opens' numbers carry this process's wake (board #3119); kept in the replica until sent.
+        let (openTimings, keyboxSignal) = (SessionChatOpenTimings.app(store: store), KeyboxSignal())
+        (self.remoteFetch, self.wake) = (Self.reach(remoteReach, remoteFetch, else: transport), wake ?? liveTransport.map(Self.wake))
         self.keyboxSignal = keyboxSignal
         // Labelled: a trailing closure would bind to `pull`, the first closure parameter.
         try Self.restartPendingLoad(transport, store)
@@ -575,28 +593,27 @@ final class HubSession {
         self.hydrator = hydrator
         // The route decides a queued control's outer bound (the hosted relay's mailbox TTL; none on CloudKit); the
         // session's clock times the 24 h withdrawal.
+        // A link that owes its relay actions a listing (#3349, C4/F4) starts its outbox held: nothing flushes before the
+        // listing (`listRelayActionsOwed`), even an action queued while it runs.
+        relayActionsCutoff = Self.owedCutoff(link, store)
         let outbox = ActionOutbox(
-            transport: secure, store: store, deviceID: device?.deviceID, route: route ?? .cloudKit(.private), now: now)
+            transport: secure, store: store, deviceID: device?.deviceID, route: route ?? .cloudKit(.private),
+            heldUntilListed: link?.relayActionsOwed == true, now: now)
         self.outbox = outbox
         reportRequests = SessionReportRequester.sending(through: outbox)
-        chatRequests = SessionChatRequester.sending(through: outbox, store: store)
+        chatRequests = SessionChatRequester.sending(through: outbox, store: store, timings: openTimings)
         (overlays, boardWriter, askAnswerer) = Self.makeWriters(outbox: outbox, store: store, drafts: askDrafts, hubID: hubID, route: route)
         sessionStarts = SessionStarter.sending(through: outbox, store: store)
         sessionInputs = SessionInputSender.sending(through: outbox, store: store)
-        (chats, chatUploads) = Self.makeChats(outbox, secure, hubID: hubID, copyPath: chatCopyPath, device: device?.deviceID, route, liveTransport)
+        let hydrateAfterEcho = Self.hydrateAfterEcho(hydrator)
+        (demoSealing, demoChats) = Self.makeDemoChats(
+            demoKeys ? transport : nil, defaults: defaults, hubID: hubID, hydrate: hydrateAfterEcho)
+        (chats, chatUploads) = Self.makeChats(
+            outbox, secure, demo: demoChats, hubID: hubID, copyPath: chatCopyPath, device: device?.deviceID,
+            route, liveTransport)
         workbenchUploads = Self.makeWorkbenchUploads(secure, hubID: hubID, route: route, live: liveTransport)
         inbox = InboxCenter(transport: HubTransport(store: store, outbox: outbox))
-        watchman = HubWatchman(store: store, outbox: outbox, now: now, sleep: sleep)
-        // An `applied` echo clears the queued row; hydrating right behind it
-        // (from what the same fetch buffered) lands the Mac's authoritative
-        // change at the same moment.
-        let hydrateAfterEcho: @Sendable () async -> Void = { [hydrator] in
-            do {
-                _ = try await hydrator.hydrateFresh()
-            } catch {
-                Self.logger.warning("post-echo hydrate failed: \(error.localizedDescription, privacy: .public)")
-            }
-        }
+        (watchman, notificationSettings) = Self.makeSettings(store: store, outbox: outbox, now: now, sleep: sleep)
         // D8: sealed recordings inherit the folder's class C; each capture sets its own class.
         let recordings = try recordingsDirectory ?? PhoneRecorderController.defaultDirectory()
         try FileProtection.protectDirectory(recordings)
@@ -624,6 +641,18 @@ final class HubSession {
         observeOutboxBacklog()
 
         startBoot(startWork, notifications: notifications)
+    }
+
+    /// An `applied` echo clears the queued row; hydrating right behind it (from what the same fetch buffered) lands
+    /// the Mac's authoritative change at the same moment.
+    private static func hydrateAfterEcho(_ hydrator: ReplicaHydrator) -> @Sendable () async -> Void {
+        { [hydrator] in
+            do {
+                _ = try await hydrator.hydrateFresh()
+            } catch {
+                logger.warning("post-echo hydrate failed: \(error.localizedDescription, privacy: .public)")
+            }
+        }
     }
 
     /// Takes this hub's settled alerts out of Notification Center after a successful fetch or engine apply, even
@@ -684,7 +713,7 @@ final class HubSession {
     }
 
     /// Posts a shared-scope hub's new work alerts after a fetch or engine apply, in the background too (a silent
-    /// push is when they matter); the phone's "When work stops" switch decides.
+    /// push is when they matter); the phone's "Notifications on this iPhone" switch decides.
     private func postSharedAlerts() async {
         await sharedAlerts?.postNew(enabled: deviceSettings.workAlerts)
     }
@@ -765,6 +794,14 @@ final class HubSession {
         )
     }
 
+    /// The cutoff of the relay actions a link owes a listing (F4): the saved one, else the outbox's next seq now,
+    /// before this session can queue anything; nil when it owes none (or the seq could not be read: the listing reads
+    /// it then).
+    nonisolated static func owedCutoff(_ link: LinkRecord?, _ store: ReplicaStore) -> UInt64? {
+        guard let link, link.relayActionsOwed else { return nil }
+        return link.relayActionsBelow ?? (try? store.nextActionSeq())
+    }
+
     /// Whether a link reseals its own bytes across epochs (ask #1066): on route `.relay`, or once it has moved routes
     /// (`switchedAt`, or a transport left to drain). nil route and link (the demo): no.
     nonisolated static func resealsAcrossEpochs(route: HubRoute?, link: LinkRecord?) -> Bool {
@@ -773,19 +810,36 @@ final class HubSession {
         return link.switchedAt != nil || link.leftTransport != nil
     }
 
-    /// A `CloudKitTransport`'s reach for each fetch (`RemoteFetchDepth`);
-    /// nil for any other transport (it has no engine).
+    /// A test's stand-in reach: `reach`, or `fetch` taken as one that always reads (one of them, never both); else
+    /// `transport`'s own reach (`cloudReach`).
+    private static func reach(
+        _ reach: (@Sendable (RemoteFetchDepth) async throws -> PullReach)?,
+        _ fetch: (@Sendable (RemoteFetchDepth) async throws -> Void)?,
+        else transport: any CloudSyncTransport
+    ) -> (@Sendable (RemoteFetchDepth) async throws -> PullReach)? {
+        precondition(reach == nil || fetch == nil, "a stand-in reach is either remoteFetch or remoteReach")
+        if let reach { return reach }
+        guard let fetch else { return cloudReach(transport) }
+        return { @Sendable depth in
+            try await fetch(depth)
+            return .read
+        }
+    }
+
+    /// A live transport's reach for each fetch (`RemoteFetchDepth`), saying whether a full one read every zone
+    /// (board #3119: a throttle or a resync on hold is `.held`); nil for any other transport (it has no engine).
     private static func cloudReach(
         _ transport: any CloudSyncTransport
-    ) -> (@Sendable (RemoteFetchDepth) async throws -> Void)? {
+    ) -> (@Sendable (RemoteFetchDepth) async throws -> PullReach)? {
         let grace = pushEngineGrace
         return (transport as? any LiveTransport).map { cloud in
             { @Sendable depth in
                 switch depth {
                 case .full:
-                    try await cloud.pull()
+                    return try await cloud.pullReporting()
                 case let .push(since, pollOnFallback):
                     try await cloud.fetchForPush(since: since, grace: grace, pollOnFallback: pollOnFallback)
+                    return .read
                 }
             }
         }
@@ -830,6 +884,14 @@ final class HubSession {
         endBootWork = nil
     }
 
+    /// The return a full launch fetch served (board #3119): an activation before the boot ended runs no foreground
+    /// fetch of its own (the boot's loop starts without one), so the launch read is its read. Taken at the read's
+    /// end, so a return during the read counts too; one already marked (left, skipped) is left as it is.
+    private func launchActivation(_ trigger: FetchTrigger, _ depth: RemoteFetchDepth) -> SessionChatOpenTimings.Activation? {
+        guard trigger == .launch, case .full = depth else { return nil }
+        return chatRequests.timings.activation
+    }
+
     /// The launch fetch, begun right after the transport started, so a push
     /// that arrived before it is served by it (`handlePush`). In the
     /// foreground it takes the full reach; a launch into the background for
@@ -859,6 +921,8 @@ final class HubSession {
 
     /// Demo seed or engine start: everything before the first fetch.
     private func startTransport() async {
+        // Before anything flushes: relay actions a deletion's move left owed are listed as Not delivered (#3349).
+        await listRelayActionsOwed()
         // Before any fetch: the feed's `resend_from` needs both ids (with the device id the init set), or it
         // throws and the feed keeps its token, stalling every later action.
         await outbox.setHubID(hubID)
@@ -874,7 +938,7 @@ final class HubSession {
         await outbox.setAppliedObserver(
             Self.appliedObserver(
                 askAnswerer: askAnswerer, sessionStarts: sessionStarts, sessionInputs: sessionInputs, boardWriter: boardWriter,
-                chats: chats, inbox: inbox, watchman: watchman, overlays: overlays
+                chats: chats, inbox: inbox, watchman: watchman, notifications: notificationSettings, overlays: overlays
             )
         )
         // The chats' prefetch asks this session whether the hub answers, never a screen.
@@ -899,7 +963,7 @@ final class HubSession {
                 // for this hub (a relaunch's seed must be newer than the
                 // replica's rows).
                 let hub = DemoSeed.hub(id: hubID) ?? DemoSeed.primary
-                let sealing = DemoSeed.hubTransport(
+                let sealing = demoSealing ?? DemoSeed.hubTransport(
                     inner: transport, seq: DemoSeed.hubSeq(defaults: defaults, now: Date(), hubID: hub.hubID)
                 )
                 try await DemoSeed.load(into: sealing, hub: hub)
@@ -952,6 +1016,7 @@ final class HubSession {
     /// at once, the launch sweeps, then the safety poll.
     private func bootstrap() async {
         _ = await launchFetchTask?.value
+        await afterLaunchFetch?()
         // An action the Mac never answered within 24 h is failed locally, so
         // the queued count never counts it forever.
         do {
@@ -977,8 +1042,11 @@ final class HubSession {
         // The launch fetch just ran: the safety poll waits a full interval.
         // A light launch (a push launched the app) whose scene turned active
         // during the boot still owes the full fetch: `setActive` could not
-        // start it before the boot ended, so it runs now.
-        restartLoop(firstCycle: fullFetchOwed ? .foreground : nil)
+        // start it before the boot ended, so it runs now. So does a return
+        // that came after the launch read ended (board #3119): no fetch
+        // served it, and its numbers would say `running` until it left.
+        let unserved = isActive && chatRequests.timings.activation?.wakeRead == .running
+        restartLoop(firstCycle: fullFetchOwed || unserved ? .foreground : nil)
     }
 
     /// The device recorder: the microphone, recordings in Application
@@ -1135,17 +1203,24 @@ final class HubSession {
         var remoteError: (any Error)?
         fetchesAwaitingRemote += 1
         let pageAppliedBefore = pageApplied
+        // The return this fetch reads for: its wake's verdict and read go to it, never to a later one.
+        var activation = trigger == .foreground ? chatRequests.timings.activation : nil
         if trigger == .foreground {
             // The socket is checked first (at most the 300 ms ping; a silent one is dropped, the reads go over HTTPS).
-            if let wake { await Self.untilCancelled(wake) }
+            if let wake { await wakeNoting(wake, for: activation) }
         }
         do {
             // The app left during the wake (`setActive(false)` cancelled this fetch): nothing is read.
             try Task.checkCancellation()
-            try await remoteFetch?(depth)
-            if trigger == .foreground { recordWake() }
+            let reach = try await remoteFetch?(depth) ?? .read
+            activation = activation ?? launchActivation(trigger, depth)
+            if trigger == .foreground || activation != nil {
+                recordWake(activation, reach: reach, trigger: trigger)
+            }
         } catch {
             remoteError = error
+            activation = activation ?? launchActivation(trigger, depth)
+            if let activation, !(error is CancellationError) { chatRequests.timings.noteWakeFailed(activation) }
         }
         fetchesAwaitingRemote -= 1
         // The last fetch off CloudKit settles a skipped engine-run apply:
@@ -1269,6 +1344,7 @@ final class HubSession {
             // The return's wake and reads stop with the app (live link R6): the next return reads again from the
             // stored cursors.
             activatedAt = nil
+            chatRequests.timings.noteLeft()
             if let foreground = foregroundFetch, runningFetch?.serial == foreground {
                 runningFetch?.task.cancel()
                 // The return's full fetch did not finish: it stays owed, so the next return reads in full
@@ -1279,6 +1355,7 @@ final class HubSession {
             return
         }
         activatedAt = now()
+        let activation = chatRequests.timings.noteActivated()
         noteForegroundLoad()
         startOwedRelay()
         // A relay feed parked while away reads again on the return (relay client Phase 5).
@@ -1294,10 +1371,12 @@ final class HubSession {
         }
         let recent = !fullFetchOwed && (lastSyncAt.map { now().timeIntervalSince($0) < SessionCadence.foregroundRefetchAfter(role: role) } ?? false)
         restartLoop(firstCycle: recent ? nil : .foreground)
+        // No fetch, so no read for the chat opens' numbers: marked, never left looking like one still running.
+        if recent { chatRequests.timings.noteWakeSkipped(activation) }
         if recent, isBootstrapped {
             Task { await applyBuffered() }
-            // No fetch: the socket is still checked, so live events keep coming.
-            if let wake { Task { await wake() } }
+            // The socket is still checked, so live events keep coming.
+            if let wake { Task { await wakeNoting(wake, for: activation) } }
         }
     }
 
@@ -1573,6 +1652,13 @@ final class HubSession {
     /// queue, then the old row's Dismiss.
     func retry(actionID: String) async throws {
         _ = try await outbox.retry(id: actionID)
+    }
+
+    /// Dismiss on one Not delivered row (one without Retry): only while it is still Not delivered — a row the
+    /// hub's late echo settled keeps its answer, and a row gone already is a no-op (both false).
+    @discardableResult
+    func dismissUndelivered(actionID: String) throws -> Bool {
+        try store.dismissUndelivered(id: actionID)
     }
 
     /// Dismiss All on the Not delivered list.

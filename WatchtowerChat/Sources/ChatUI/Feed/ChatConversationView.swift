@@ -13,6 +13,10 @@ public struct ChatConversationView: View {
     var composerFiles: ChatComposerShellFiles?
     var focusMessageID: Int64?
     var routing: ChatRoutingModel?
+    var readingPlace: ChatReadingPlace?
+    var isInSight = true
+    /// The message to show first was handed to the conversation. A screen that comes back shows its reading place.
+    @State private var tookFocus = false
 
     public init(
         conversation: ChatConversationModel,
@@ -26,7 +30,7 @@ public struct ChatConversationView: View {
 
     /// With the shell's attach button and pasted files (the phone's + and pasted images), the shell's own files in the
     /// composer's chips (`ChatComposerView.shellFiles`), a message to show first (a search hit: the feed pages back to
-    /// it and scrolls to it) and the routing pill.
+    /// it and scrolls to it), the routing pill, where the reader left the chat and whether the screen can be seen.
     public init(
         conversation: ChatConversationModel,
         composer: ChatComposerModel,
@@ -35,7 +39,9 @@ public struct ChatConversationView: View {
         onPasteData: ((Data, String) async -> Bool)?,
         composerFiles: ChatComposerShellFiles?,
         focusMessageID: Int64?,
-        routing: ChatRoutingModel? = nil
+        routing: ChatRoutingModel? = nil,
+        readingPlace: ChatReadingPlace? = nil,
+        isInSight: Bool = true
     ) {
         self.conversation = conversation
         self.composer = composer
@@ -45,26 +51,43 @@ public struct ChatConversationView: View {
         self.composerFiles = composerFiles
         self.focusMessageID = focusMessageID
         self.routing = routing
+        self.readingPlace = readingPlace
+        self.isInSight = isInSight
     }
+
+    /// Where the phone's chat field keeps its chips across a rebuild (#2833 D8).
+    static let chipsKey = "phone.chats"
 
     public var body: some View {
         VStack(spacing: 0) {
-            ChatFeedView(messages: conversation.messages, context: feedContext)
-            ChatComposerView(model: composer, field: ChatComposerFieldConfig(placeholder: composer.placeholder),
+            ChatFeedView(messages: conversation.messages, context: feedContext,
+                         reader: conversation.readerSignals(of: composer))
+            ChatComposerView(model: composer,
+                             field: ChatComposerFieldConfig(placeholder: composer.placeholder, chipsKey: Self.chipsKey),
                              attachButton: attachButton, routing: routing, onPasteData: onPasteData,
                              shellFiles: composerFiles)
         }
         .onAppear {
-            if let focusMessageID { conversation.focusMessageID = focusMessageID }
+            if let focusMessageID, !tookFocus { conversation.focusMessageID = focusMessageID }
+            tookFocus = true
             conversation.start()
         }
-        .task(id: conversation.messages.first?.id) { await conversation.followFocus() }
+        // The shell shows another hit in the chat that is already open.
+        .onChange(of: focusMessageID) { _, hit in if let hit { conversation.focusMessageID = hit } }
+        .task(id: conversation.focusKey) { await conversation.followFocus() }
         .onDisappear { conversation.stop() }
         .task(id: conversation.readKey) { await conversation.markRead() }
     }
 
     private var feedContext: ChatFeedContext {
-        conversation.feedContext(composer: composer, partActions: partActions)
+        var context = conversation.feedContext(composer: composer, partActions: partActions)
+        context.readingPlace = readingPlace
+        context.isInSight = isInSight
+        // A hit chosen since then is not this one.
+        context.onFocusApplied = { [conversation, focus = context.focusMessageID] in
+            if conversation.focusMessageID == focus { conversation.focusMessageID = nil }
+        }
+        return context
     }
 }
 
@@ -98,6 +121,28 @@ extension ChatConversationModel {
             runningTurnID: conversation.runningTurnID
         )
         context.conversationID = conversation.conversationID
+        var follow = ChatFeedFollow(conversationID: conversation.conversationID)
+        follow.anchorsBottom = true
+        context.follow = follow
+        context.isWaitingForSlot = conversation.feed?.conversation.lease?.waitingSlot == true
+        context.loadEarlierPage = { await conversation.loadEarlier(quietly: true) }
+        context.onReadHold = { conversation.holdsRead = $0 }
+        // A hit chosen since then is not this one.
+        context.onFocusAbandoned = { [focus = conversation.focusMessageID] in
+            if conversation.focusMessageID == focus { conversation.abandonFocus() }
+        }
+        context.provisional = provisional(of: composer)
         return context
+    }
+
+    /// The composer's provisional bubble as the feed draws it: once due, until the feed has its message. Applied, it
+    /// reads "picked up" whatever the client says (the phone forgets its pending send as the echo lands, a frame
+    /// before the feed has the row); else the client's stage, the host named in the client's own words (a first
+    /// send's chat has no id yet, so no hold says it then).
+    public func provisional(of composer: ChatComposerModel) -> ChatFeedProvisional? {
+        guard let turn = composer.provisional, composer.provisionalIsDue,
+              !ChatProvisionalTurn.isMatched(turn, in: messages) else { return nil }
+        let stage = turn.isApplied ? .received : client.sendStage(clientKey: turn.clientKey)
+        return ChatFeedProvisional(turn: turn, caption: ChatProvisionalTurn.caption(stage, waitingLine: client.waitingForHostLine))
     }
 }

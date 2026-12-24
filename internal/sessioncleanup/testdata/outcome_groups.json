@@ -4,6 +4,7 @@
   "check_failed": "could_not",
   "checked_out": "not_ours",
   "claude_home": "not_ours",
+  "cleanup_setting": "kept_on_purpose",
   "contains_worktree": "kept_on_purpose",
   "created_unknown": "not_ours",
   "default_branch": "not_ours",

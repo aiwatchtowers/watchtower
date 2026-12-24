@@ -155,17 +155,6 @@ func stdioTransport(ctx context.Context, spec ServerSpec) (*mcp.CommandTransport
 	return &mcp.CommandTransport{Command: cmd}, stderr
 }
 
-// StdioCommand is the command ListToolDefs and CallTool start a stdio
-// server with — rich PATH, the spec's env, a neutral cwd, its own process
-// group (killed when ctx ends), a short stderr head buffer — unstarted, for
-// a caller that runs the server itself (the agent browser's @playwright/mcp
-// child). The caller may change its env and stdio before Start and owns
-// the group from then on.
-func StdioCommand(ctx context.Context, spec ServerSpec) *exec.Cmd {
-	t, _ := stdioTransport(ctx, spec)
-	return t.Command
-}
-
 // lookPathIn resolves a bare command name against path the way the vendor
 // CLI's spawn would; a name with a slash, or one not found, is returned as
 // is (exec then reports the error).

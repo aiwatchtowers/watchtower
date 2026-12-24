@@ -47,6 +47,14 @@ type claudeLine struct {
 	Model string `json:"model"`
 }
 
+// parent is the Agent call a helper's line belongs to; "" for the chat's own.
+func (l claudeLine) parent() string {
+	if l.ParentToolUseID == nil {
+		return ""
+	}
+	return *l.ParentToolUseID
+}
+
 type claudeUsage struct {
 	InputTokens   int `json:"input_tokens"`
 	OutputTokens  int `json:"output_tokens"`
@@ -89,6 +97,12 @@ type claudeContent struct {
 	ToolUseID string          `json:"tool_use_id"`
 	Content   json.RawMessage `json:"content"`
 	IsError   bool            `json:"is_error"`
+	// Text, and ID, Name and Input (a tool_use), are read only from a
+	// helper's lines: the chat's own come as stream events.
+	Text  string          `json:"text"`
+	ID    string          `json:"id"`
+	Name  string          `json:"name"`
+	Input json.RawMessage `json:"input"`
 }
 
 // blocks decodes the message content leniently: a plain-string content (or an
@@ -146,7 +160,8 @@ type pendingBlock struct {
 // text_delta per token, tool_start when a tool_use block closes (with its
 // accumulated input JSON), tool_end per tool_result, usage + turn_done (or a
 // turn error) per result. Thinking blocks, full assistant messages and
-// subagent events are dropped. Safe for concurrent use: the backend feeds it
+// helpers' stream events are dropped; a helper's own messages become helper_*
+// events (claude_helpers.go). Safe for concurrent use: the backend feeds it
 // from its reader goroutine and marks interrupts from Cancel.
 type ClaudeTranslator struct {
 	limits        claude.LimitTracker
@@ -158,6 +173,10 @@ type ClaudeTranslator struct {
 	toolNames   map[string]string   // tool_use id → display name
 	calls       map[string]toolCall // tool_use id → raw name and input, until its result
 	hidden      map[string]bool     // tool_use ids of Claude-internal tools
+	helpers     map[string]*helper  // the turn's helpers, by their Agent call
+	agents      map[string]string   // the CLI's agent id → that call
+	stale       map[string]bool     // earlier turns' helpers and their open calls
+	waits       map[string]toolCall // the turn's calls that asked the owner, as their request said
 	model       string
 	sessionID   string
 	interrupted bool
@@ -190,7 +209,8 @@ type ClaudeTranslator struct {
 // NewClaudeTranslator returns a translator stamping events with turnID().
 func NewClaudeTranslator(turnID func() string) *ClaudeTranslator {
 	return &ClaudeTranslator{turnID: turnID, blocks: map[int]*pendingBlock{},
-		toolNames: map[string]string{}, calls: map[string]toolCall{}, hidden: map[string]bool{}}
+		toolNames: map[string]string{}, calls: map[string]toolCall{}, hidden: map[string]bool{},
+		helpers: map[string]*helper{}, agents: map[string]string{}, stale: map[string]bool{}, waits: map[string]toolCall{}}
 }
 
 // MarkInterrupted records that an interrupt was requested for the running
@@ -215,8 +235,8 @@ func (t *ClaudeTranslator) MarkLineSkipped() {
 // skipped line.
 const lostResultSummary = "claude's report of this tool's result could not be read"
 
-// closeLost ends every call still open after a skipped line: a failed
-// tool_end each (in id order), and their ids for the gate.
+// closeLost ends every call still open after a skipped line, the helpers'
+// included: a failed end each (in id order), and their ids for the gate.
 func (t *ClaudeTranslator) closeLost() ([]Event, []string) {
 	if !t.lineSkipped {
 		return nil, nil
@@ -230,7 +250,8 @@ func (t *ClaudeTranslator) closeLost() ([]Event, []string) {
 		events = append(events, Event{Type: EventToolEnd, TurnID: t.turnID(), ID: id, OK: &ok, Summary: lostResultSummary})
 	}
 	clear(t.hidden)
-	return events, ids
+	helperEvents, helperIDs := t.loseHelperSteps()
+	return append(events, helperEvents...), append(ids, helperIDs...)
 }
 
 // SessionID is the most recent Claude session id seen on any line.
@@ -287,9 +308,14 @@ func (t *ClaudeTranslator) translate(line []byte) (fedLine, *llmusage.Call, erro
 	}
 	l.limit = t.limits.Observe(line)
 	f := fedLine{sessionID: l.SessionID}
+	if isHelperLine(l) { // first, whatever its type: never the chat's own (CHAT-02)
+		var err error
+		f.events, f.results, err = t.helperLine(l, line)
+		return f, nil, err
+	}
 	switch l.Type {
 	case "stream_event":
-		if l.Event != nil && (l.ParentToolUseID == nil || *l.ParentToolUseID == "") {
+		if l.Event != nil {
 			f.events = t.streamEvent(l.Event)
 		}
 	case "user":
@@ -461,33 +487,42 @@ func (t *ClaudeTranslator) toolResults(m *claudeMessage) ([]Event, []toolResult)
 			delete(t.hidden, c.ToolUseID)
 			continue
 		}
-		text := ai.ToolResultText(c.Content)
 		call := t.calls[c.ToolUseID]
 		delete(t.calls, c.ToolUseID)
-		ok := !c.IsError
-		res := toolResult{toolUseID: c.ToolUseID, text: text, isError: c.IsError}
-		var summary string
-		var sources []Source
-		switch src, fresh, published := publishedLink(call, text); {
-		case ok && published:
-			summary, sources = truncateRunes("Published "+src.Title, SummaryMaxRunes), []Source{src}
-			if fresh {
-				res.newLink = src.URL
-			}
-		case ok:
-			summary, sources = SummarizeToolResult(t.toolNames[c.ToolUseID], text)
-		default:
-			summary = truncateRunes(collapseSpace(text), SummaryMaxRunes)
-		}
+		end, res := readToolResult(c, call, t.toolNames[c.ToolUseID])
+		end.TurnID = t.turnID()
 		results = append(results, res)
-		out = append(out, Event{Type: EventToolEnd, TurnID: t.turnID(), ID: c.ToolUseID, OK: &ok,
-			Summary: summary, Sources: sources})
+		out = append(out, t.helperCallResult(c.ToolUseID, res.text, res.isError)...)
+		out = append(out, end)
 	}
 	return out, results
 }
 
-// result ends the turn: its usage event (the split from tokens, the ledger
-// call's numbers, when the line carries usage), then turn_done or error.
+// readToolResult is the tool_end of call (shown as name) and its result for
+// the gate.
+func readToolResult(c claudeContent, call toolCall, name string) (Event, toolResult) {
+	text := ai.ToolResultText(c.Content)
+	ok := !c.IsError
+	res := toolResult{toolUseID: c.ToolUseID, text: text, isError: c.IsError}
+	var summary string
+	var sources []Source
+	switch src, fresh, published := publishedLink(call, text); {
+	case ok && published:
+		summary, sources = truncateRunes("Published "+src.Title, SummaryMaxRunes), []Source{src}
+		if fresh {
+			res.newLink = src.URL
+		}
+	case ok:
+		summary, sources = SummarizeToolResult(name, text)
+	default:
+		summary = truncateRunes(collapseSpace(text), SummaryMaxRunes)
+	}
+	return Event{Type: EventToolEnd, ID: c.ToolUseID, OK: &ok, Summary: summary, Sources: sources}, res
+}
+
+// result ends the turn: the helpers still running, its usage event (the
+// split from tokens, the ledger call's numbers, when the line carries usage),
+// then turn_done or error.
 func (t *ClaudeTranslator) result(l claudeLine, tokens llmusage.Tokens) []Event {
 	turnID := t.turnID()
 	interrupted := t.interrupted
@@ -499,11 +534,13 @@ func (t *ClaudeTranslator) result(l claudeLine, tokens llmusage.Tokens) []Event 
 	if l.Usage != nil {
 		usage = usageEvent(turnID, t.model, tokens)
 	}
+	success := l.Subtype == "success" && !l.IsError
+	events := append(t.endHelpers(interrupted && !success), usage)
 	switch {
-	case l.Subtype == "success" && !l.IsError:
-		return []Event{usage, {Type: EventTurnDone, TurnID: turnID, Status: StatusComplete, SessionID: t.sessionID}}
+	case success:
+		return append(events, Event{Type: EventTurnDone, TurnID: turnID, Status: StatusComplete, SessionID: t.sessionID})
 	case interrupted:
-		return []Event{usage, {Type: EventTurnDone, TurnID: turnID, Status: StatusInterrupted, SessionID: t.sessionID}}
+		return append(events, Event{Type: EventTurnDone, TurnID: turnID, Status: StatusInterrupted, SessionID: t.sessionID})
 	default:
 		msg := strings.TrimSpace(l.Result)
 		if msg == "" {
@@ -518,7 +555,7 @@ func (t *ClaudeTranslator) result(l claudeLine, tokens llmusage.Tokens) []Event 
 		code, retry := ClassifyClaudeError(msg)
 		event := errorEvent(turnID, code, msg, retry)
 		event.Cause = cause
-		return []Event{usage, event}
+		return append(events, event)
 	}
 }
 
@@ -725,6 +762,7 @@ func (t *ClaudeTranslator) startTurn() {
 	t.mu.Lock()
 	t.interrupted = false
 	t.lineSkipped = false
+	t.forgetHelpers() // before the calls: an Agent call still open goes stale
 	clear(t.calls)
 	clear(t.hidden)
 	t.mu.Unlock()

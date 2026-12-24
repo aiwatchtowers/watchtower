@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"reflect"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
@@ -232,6 +234,34 @@ func TestInboxAct_PatchFromTheHubIsNotPermitted(t *testing.T) {
 	}
 }
 
+// BROWSER-04: the Mac's press on a browser card is the owner's answer, and is
+// stored as such though the card's buttons do not say so.
+func TestInboxAct_BrowserCardAnswerIsTheOwners(t *testing.T) {
+	d, _, reg := approvalRig(t, nil)
+	if err := reg.Register(tools.NewBrowserGrantCard()); err != nil {
+		t.Fatal(err)
+	}
+	args := `{"hosts":["example.com"],"reason":"r","instance_key":"chat:1"}`
+	id, err := d.InsertAgentAction(db.AgentAction{Tool: db.BrowserGrantCardTool, Surface: "main", ArgsJSON: args})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tw := actTower(d, actNow, ActDeps{Registry: reg, Background: func(fn func()) { fn() }})
+	patch := api.ActParams{ApprovalVerb: api.ApprovalApprove, ArgsSHA256: tools.ArgsSHA256(args),
+		Patch: json.RawMessage(`{"answer":{"answers":[{"id":"access","labels":["Allow, no cookies"],"other":""}]}}`)}
+	resp := callAct(t, tw, actParams(t, fmt.Sprintf("a%d", id), api.ActApproval, patch), socket)
+	if res := actResult(t, resp); res.Status != "applied" {
+		t.Fatalf("result %+v, want applied", res)
+	}
+	row, err := d.GetAgentAction(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(row.ArgsJSON, `"answered_by":"owner"`) {
+		t.Errorf("args %s, want the owner's mark", row.ArgsJSON)
+	}
+}
+
 func TestInboxAct_RejectAndRetryAndDismiss(t *testing.T) {
 	d, _, reg := approvalRig(t, nil)
 	tw := actTower(d, actNow, ActDeps{Registry: reg})
@@ -345,7 +375,7 @@ func TestInboxAct_ReplyPressQueuesTheRun(t *testing.T) {
 		t.Errorf("%d wakes, want 1", wakes)
 	}
 	// The same request again answers its stored result; a new press is already.
-	if again := actResult(t, callAct(t, tw, p, socket)); again != res {
+	if again := actResult(t, callAct(t, tw, p, socket)); !reflect.DeepEqual(again, res) {
 		t.Errorf("resend %+v, want the stored %+v", again, res)
 	}
 	second := actResult(t, callAct(t, tw, actParams(t, "o1", api.ActPress, api.ActParams{ContentHash: "h1", Index: &index, ActionKind: "reply"}), socket))
@@ -383,7 +413,7 @@ func TestInboxAct_RunNowIsNonIdempotent(t *testing.T) {
 		`INSERT INTO automation_outputs (id, automation_id, run_id, kind, title, body, content_hash) VALUES (1, 1, 1, 'inbox', 'C', 'b', 'h1')`,
 	})
 	calls := 0
-	runNow := func(_ context.Context, id int64) (int64, error) {
+	runNow := func(_ context.Context, id int64, _ json.RawMessage) (int64, error) {
 		calls++
 		if id != 1 {
 			t.Errorf("RunNow(%d), want automation 1", id)
@@ -403,14 +433,14 @@ func TestInboxAct_RunNowIsNonIdempotent(t *testing.T) {
 		t.Errorf("ledger %q %v, want done", state, err)
 	}
 	// A refusal is recorded too: its resend answers the same refusal.
-	tw = actTower(d, actNow, ActDeps{RunNow: func(context.Context, int64) (int64, error) {
+	tw = actTower(d, actNow, ActDeps{RunNow: func(context.Context, int64, json.RawMessage) (int64, error) {
 		calls++
 		return 0, &CannotRunError{Reason: "Digest is off — turn it on first"}
 	}})
 	p = actParams(t, "o1", api.ActRunNow, api.ActParams{})
 	for range 2 {
 		resp := callAct(t, tw, p, socket)
-		if resp.Status != api.StatusRefused || resp.Refusal.Sentence != "Couldn't run it now: digest is off — turn it on first." {
+		if resp.Status != api.StatusRefused || resp.Refusal.Sentence != "Couldn't run it now: Digest is off — turn it on first." {
 			t.Errorf("got %s %+v", resp.Status, resp.Refusal)
 		}
 	}
@@ -421,6 +451,55 @@ func TestInboxAct_RunNowIsNonIdempotent(t *testing.T) {
 	resp := callAct(t, actTower(d, actNow, ActDeps{}), actParams(t, "o1", api.ActRunNow, api.ActParams{}), socket)
 	if resp.Status != api.StatusRefused || resp.Refusal.Code != api.CodeUnsupported {
 		t.Errorf("no RunNow: %s %+v, want unsupported", resp.Status, resp.Refusal)
+	}
+}
+
+// #2683, D7: the phone's start form values reach RunNow as sent; a press
+// without them passes nil (the D12 rule is RunNow's).
+func TestInboxRunNowCarriesInput(t *testing.T) {
+	d := seeded(t, []string{
+		`INSERT INTO automations (id, slug, scope, path, name, enabled, origin) VALUES (1, 'deploy', 'personal', '/r/d.md', 'Deploy', 1, 'owner')`,
+		`INSERT INTO automation_runs (id, automation_id, trigger, status) VALUES (1, 1, 'manual', 'succeeded')`,
+		`INSERT INTO automation_outputs (id, automation_id, run_id, kind, title, body, content_hash) VALUES (1, 1, 1, 'inbox', 'C', 'b', 'h1')`,
+	})
+	var got []json.RawMessage
+	tw := actTower(d, actNow, ActDeps{RunNow: func(_ context.Context, _ int64, input json.RawMessage) (int64, error) {
+		got = append(got, input)
+		return int64(len(got)), nil
+	}})
+	const values = `{"project":"OPS"}`
+	actResult(t, callAct(t, tw, actParams(t, "o1", api.ActRunNow, api.ActParams{Input: json.RawMessage(values)}), socket))
+	actResult(t, callAct(t, tw, actParams(t, "o1", api.ActRunNow, api.ActParams{}), socket))
+	if len(got) != 2 || string(got[0]) != values || got[1] != nil {
+		t.Errorf("RunNow inputs = %q, want [%s <nil>]", got, values)
+	}
+}
+
+// #2683, D12: a Run Now without values on a form whose required field has
+// no default. From the phone (the hub) the sentence says why — a card or a
+// phone older than the form — and what to do; a local caller keeps the
+// validator's text. The automation's name keeps its capital either way.
+func TestInboxRunNowMissingInputSentences(t *testing.T) {
+	d := seeded(t, []string{
+		`INSERT INTO automations (id, slug, scope, path, name, enabled, origin) VALUES (1, 'release', 'personal', '/r/r.md', 'Release', 1, 'owner')`,
+		`INSERT INTO automation_runs (id, automation_id, trigger, status) VALUES (1, 1, 'manual', 'succeeded')`,
+		`INSERT INTO automation_outputs (id, automation_id, run_id, kind, title, body, content_hash) VALUES (1, 1, 1, 'inbox', 'C', 'b', 'h1')`,
+	})
+	tw := actTower(d, actNow, ActDeps{RunNow: func(context.Context, int64, json.RawMessage) (int64, error) {
+		missing := fmt.Errorf("Release %w", &automations.MissingInputError{Label: "Project"})
+		return 0, &CannotRunError{Reason: missing.Error(), Err: missing}
+	}})
+	for _, c := range []struct {
+		origin tower.Origin
+		want   string
+	}{
+		{hub, "Couldn't run it now: this automation now needs its start form — refresh and try again, or update Watchtower on the iPhone."},
+		{socket, "Couldn't run it now: Release needs its start form: Project."},
+	} {
+		resp := callAct(t, tw, actParams(t, "o1", api.ActRunNow, api.ActParams{}), c.origin)
+		if resp.Status != api.StatusRefused || resp.Refusal.Code != api.CodeUnsupported || resp.Refusal.Sentence != c.want {
+			t.Errorf("%s: %s %+v, want %q", c.origin.Transport, resp.Status, resp.Refusal, c.want)
+		}
 	}
 }
 
@@ -483,11 +562,13 @@ func TestActIdempotentAndGrantTables(t *testing.T) {
 		{api.ActPress, api.ActParams{Index: &index, ActionKind: "target"}, false, "permissions"},
 		{api.ActPress, api.ActParams{Index: &index}, false, "permissions"},
 		{api.ActRunNow, api.ActParams{}, false, ""},
+		{api.ActRunNow, api.ActParams{Input: json.RawMessage(`{"project":"OPS"}`)}, false, "start_sessions"},
 		{api.ActReplyPropose, api.ActParams{Text: "hi"}, true, "typing"},
 		{api.ActApproval, api.ActParams{ApprovalVerb: api.ApprovalApprove}, false, "permissions"},
 		{api.ActApproval, api.ActParams{ApprovalVerb: api.ApprovalRetry}, false, "permissions"},
 		{api.ActApproval, api.ActParams{ApprovalVerb: api.ApprovalDismiss}, true, "permissions"},
 		{api.ActApproval, api.ActParams{ApprovalVerb: api.ApprovalReject}, true, ""},
+		{api.ActApproval, api.ActParams{ApprovalVerb: api.ApprovalApproveAll}, false, "permissions"},
 	}
 	// Every ref verb: guarded; only make_task (actions propose --approve)
 	// needs a grant.

@@ -327,8 +327,11 @@ func dialWS(t *testing.T, srv *relaytest.Server, device string) *websocket.Conn 
 // dialWSHello is dialWS that also returns the relay's HelloOk.
 func dialWSHello(t *testing.T, srv *relaytest.Server, device string) (*websocket.Conn, *relayv1.HelloOk) {
 	t.Helper()
-	ws, _, err := websocket.Dial(t.Context(), "ws"+strings.TrimPrefix(srv.URL, "http")+"/v1/ws",
+	ws, res, err := websocket.Dial(t.Context(), "ws"+strings.TrimPrefix(srv.URL, "http")+"/v1/ws",
 		&websocket.DialOptions{HTTPClient: srv.HTTPClient()})
+	if res != nil && res.Body != nil {
+		_ = res.Body.Close()
+	}
 	if err != nil {
 		t.Fatal(err)
 	}

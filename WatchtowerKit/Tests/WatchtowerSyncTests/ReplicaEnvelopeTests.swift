@@ -460,6 +460,21 @@ final class ReplicaEnvelopeTests: XCTestCase {
         XCTAssertEqual(try reopened.envelopeSeqCeiling(), 2_048)
     }
 
+    /// #3119: unsent chat open numbers outlive the process (a reopen), and nil forgets them.
+    func testTheLastChatOpenSurvivesAReopenAndNilForgetsIt() throws {
+        let path = try tempDirectory().appendingPathComponent("replica.sqlite").path
+        do {
+            let store = try ReplicaStore(path: path, opener: TestE2E.opener())
+            XCTAssertNil(try store.lastChatOpen())
+            try store.setLastChatOpen(#"{"a":1}"#)
+            try store.setLastChatOpen(#"{"a":2}"#)
+        }
+        let reopened = try ReplicaStore(path: path, opener: TestE2E.opener())
+        XCTAssertEqual(try reopened.lastChatOpen(), #"{"a":2}"#)
+        try reopened.setLastChatOpen(nil)
+        XCTAssertNil(try reopened.lastChatOpen())
+    }
+
     func testAFormatOneStoreIsWipedOnOpenButKeepsTheRecordingLedger() throws {
         let path = try tempDirectory().appendingPathComponent("replica.sqlite").path
         let pending = try RelayCoder.makeEncoder().encode(

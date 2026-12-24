@@ -18,11 +18,12 @@ final class NotesSaveChainTests: XCTestCase {
     ) {
         let (previous, ticket) = chain.enqueue(recording)
         chain.last = Task {
-            await previous?.value
-            guard chain.isNewest(ticket, for: recording) else { return }
+            _ = await previous?.value
+            guard chain.isNewest(ticket, for: recording) else { return true }
             started?()
             await hold?.value
             written(draft)
+            return true
         }
     }
 
@@ -56,5 +57,28 @@ final class NotesSaveChainTests: XCTestCase {
         await chain.last?.value
 
         XCTAssertEqual(written, ["seven", "eight"])
+    }
+
+    /// A run waits for the save of its own recording, and only a failure
+    /// that is still that recording's newest save is dropped.
+    func testEachRecordingHasItsOwnLastSave() async {
+        let chain = NotesSaveChain()
+        let (_, failed) = chain.enqueue(7)
+        chain.last = Task { false }
+        let (_, landed) = chain.enqueue(8)
+        chain.last = Task { true }
+
+        let seven = await chain.save(for: 7)?.value
+        let eight = await chain.save(for: 8)?.value
+        XCTAssertEqual(seven, false)
+        XCTAssertEqual(eight, true)
+        XCTAssertNil(chain.save(for: 9))
+
+        chain.dropFailed(failed, for: 7)
+        XCTAssertNil(chain.save(for: 7), "nothing is left to wait for")
+        _ = chain.enqueue(8)
+        chain.last = Task { true }
+        chain.dropFailed(landed, for: 8)
+        XCTAssertNotNil(chain.save(for: 8), "a newer save took its place")
     }
 }

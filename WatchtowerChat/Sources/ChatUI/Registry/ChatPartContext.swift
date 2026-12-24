@@ -17,6 +17,9 @@ public struct ChatPartActions {
     public var continueStopped: (Int64) -> Void
     /// Opens an artifact in the viewer: the Mac's inspector, the phone's sheet.
     public var openArtifact: (ChatArtifactContent) -> Void
+    /// Opens one version of an artifact in a host that can show any of them (the Mac main chat's panel): its key and
+    /// version. Nil elsewhere: there the viewer shows the text the feed carries, through `openArtifact`.
+    public var openArtifactVersion: ((_ key: String, _ version: Int) -> Void)?
     /// Opens the sources list of a reply.
     public var openSources: ([ChatSource]) -> Void
     /// What an approval card may do (`AgentActionCard`): the Mac's `actions approve|reject` (D12), the phone's hub.
@@ -31,6 +34,13 @@ public struct ChatPartActions {
     public var offersContinue = true
     /// Whether a reply shows its sources pill; off for a chat with no sources list to open (embedded chats).
     public var showsSources = true
+    /// Whether `openArtifact` shows a viewer that follows the artifact as it is written (the Mac main chat's panel):
+    /// only then does a card still being written open. Everywhere else the viewer is a snapshot, so the card waits.
+    public var followsLiveArtifacts = false
+    /// Opens the feed of the helper with this id, from the step that started it (the Mac main chat); nil: no step opens.
+    public var openHelper: ((Int64) -> Void)?
+    /// Whether a reply's steps stand as they are, oldest first, with no "Worked · N steps" fold (a helper's feed).
+    public var showsStepsInFull = false
 
     public init(
         sendFixedText: @escaping (String) -> Void = { _ in },
@@ -69,6 +79,9 @@ public struct ChatPartContext {
     public var answerText: String?
     /// The turn running now: an approval card it waits on is outlined.
     public var runningTurnID: String?
+    /// This message is the reply the running turn writes (not any reply while some turn runs): an empty one shows
+    /// "Thinking…".
+    public var isTurnRunning = false
     public var actions: ChatPartActions
     /// The feed colours the agent's text (`ChatFeedContext.agentTextHighlighting`); nil keeps it plain.
     public var agentTextHighlighting: AgentTextHighlighting?

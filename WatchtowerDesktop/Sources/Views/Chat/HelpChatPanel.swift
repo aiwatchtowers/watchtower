@@ -14,34 +14,41 @@ struct HelpChatPanel: View {
         VStack(spacing: 0) {
             header
             Divider()
-            ChatThreadView(chatVM: chatVM, ownerName: appState.owner.displayName)
-            if let line = chatVM.composer.stateLine {
-                ChatStateLineView(content: line) { chatVM.conversation.performStateAction() }
-                    .padding(.horizontal, Spacing.medium)
+            ChatHelperCover(chatVM: chatVM) {
+                ChatThreadView(chatVM: chatVM, ownerName: appState.owner.displayName)
+                ChatLiveLine(chatVM: chatVM)
+                if let line = chatVM.composer.stateLine {
+                    ChatStateLineView(content: line) { chatVM.conversation.performStateAction() }
+                        .padding(.horizontal, Spacing.medium)
+                }
+                if !chatVM.composer.visibleQueued.isEmpty {
+                    QueuedMessagesView(messages: chatVM.composer.visibleQueued, caption: chatVM.composer.queueCaption,
+                                       onEdit: { chatVM.composer.editQueued($0) },
+                                       onRemove: { chatVM.composer.removeQueued($0) })
+                }
+                // Refusals and the queue's lines, as the main chat's composer shows them.
+                ChatComposerBar(status: chatVM.composer.statusNotice.map(ChatComposerStatus.error), input: ChatComposerField(
+                    text: Binding(get: { chatVM.composer.typedDraft }, set: { chatVM.composer.typedDraft = $0 }),
+                    isStreaming: chatVM.isBusy,
+                    config: ChatComposerFieldConfig(
+                        placeholder: "Ask how Watchtower works…",
+                        maxHeight: 120,
+                        autoFocus: true,
+                        focusRequest: chatVM.composerFocusRequest,
+                        // Sent while the assistant answers, a message queues behind the turn (`ChatComposerModel`).
+                        sendBlocked: !chatVM.composer.canSend,
+                        sendWhileStreaming: true,
+                        // The main chat's composer, its draft on screen: New (the landing) is another draft (#2833 I1).
+                        chipsKey: "chat.help.\(chatVM.composerDraftKey)",
+                        overLimit: !chatVM.composer.fits
+                    ),
+                    onSend: send,
+                    onStop: chatVM.conversation.canStop ? { chatVM.stop() } : nil,
+                    // Esc closes an open helper or the live steps first, then stops a running answer, then closes the panel.
+                    onEscape: escape
+                ))
+                .macComposerStyle()
             }
-            if !chatVM.composer.queued.isEmpty {
-                QueuedMessagesView(messages: chatVM.composer.queued, caption: chatVM.composer.queueCaption,
-                                   onEdit: { chatVM.composer.editQueued($0) },
-                                   onRemove: { chatVM.composer.removeQueued($0) })
-            }
-            // Refusals and the queue's lines, as the main chat's composer shows them.
-            ChatComposerBar(status: chatVM.composer.statusNotice.map(ChatComposerStatus.error), input: ChatComposerField(
-                text: Binding(get: { chatVM.composer.draft }, set: { chatVM.composer.draft = $0 }),
-                isStreaming: chatVM.isBusy,
-                config: ChatComposerFieldConfig(
-                    placeholder: "Ask how Watchtower works…",
-                    maxHeight: 120,
-                    autoFocus: true,
-                    // Sent while the assistant answers, a message queues behind the turn (`ChatComposerModel`).
-                    sendBlocked: !chatVM.composer.canSend,
-                    sendWhileStreaming: true
-                ),
-                onSend: send,
-                onStop: chatVM.conversation.canStop ? { chatVM.stop() } : nil,
-                // Esc stops a running answer first, then closes the panel.
-                onEscape: escape
-            ))
-            .macComposerStyle()
         }
         .frame(width: 420, height: 560)
         .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12))
@@ -77,6 +84,7 @@ struct HelpChatPanel: View {
     }
 
     private func escape() {
+        if chatVM.closeHelperOrSteps() { return }
         if chatVM.conversation.isTurnRunning { chatVM.stop() } else { close() }
     }
 

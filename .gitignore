@@ -7,7 +7,10 @@ WatchtowerMobile/DerivedData/
 build.next/
 build.old/
 build-mobile/
+build-appstore/
 build-release/
+# scripts/lint-go.sh: this checkout's Go lint build cache
+/.build/go-lint/
 WatchtowerDesktop/.build/
 WatchtowerChatText/.build/
 WatchtowerInterface/.build/

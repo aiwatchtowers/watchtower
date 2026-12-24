@@ -505,7 +505,7 @@ func runAskGuardStop(parent context.Context, h harness.Harness, stdin io.Reader,
 	if !ok {
 		return
 	}
-	if askGuardWorkbenchGone(cfg.DBPath(), workbenchID) {
+	if askGuardWorkbenchGone(stderr, cfg.DBPath(), workbenchID) {
 		return // a deleted workbench's leftover hook: nothing to say, no model call
 	}
 	rowID, inSession := askGuardSessionRow(stderr, in.SessionID)
@@ -638,10 +638,11 @@ type askGuardSession struct {
 // askGuardWorkbenchGone reports whether workbench id certainly no longer
 // exists, read without migrating and under askGuardBusyTimeout (query_only).
 // A database that cannot be opened or read is not "gone": the guard goes on
-// and reads the owner as away.
-func askGuardWorkbenchGone(dbPath string, id int64) bool {
+// and reads the owner as away. A key failure prints its sentence on stderr.
+func askGuardWorkbenchGone(stderr io.Writer, dbPath string, id int64) bool {
 	database, err := db.OpenExisting(dbPath, askGuardBusyTimeout)
 	if err != nil {
+		printHookKeyError(stderr, err)
 		return false
 	}
 	defer database.Close()
