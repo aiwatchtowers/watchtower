@@ -140,7 +140,7 @@ func TestStartSessionRunsInTheNamedFolder(t *testing.T) {
 func TestStartSessionSchemaNamesTheAgents(t *testing.T) {
 	schema := NewStartSession(nil, SessionDeps{}).InputSchema
 	require.Contains(t, schema.Properties, "agent")
-	assert.Equal(t, agentkind.Choices("or")+" (default: the agent of this session)", schema.Properties["agent"].Description)
+	assert.Equal(t, agentkind.Choices("or")+" (default: this session's agent)", schema.Properties["agent"].Description)
 }
 
 func TestStartSessionBriefStartsWithTheHeader(t *testing.T) {
