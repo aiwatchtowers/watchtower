@@ -98,7 +98,7 @@ func (r *reader) read(ctx context.Context, c sessionfeed.Conversation, after *se
 	if fits {
 		p.again(r.now())
 		m.earlier = earlierIn(f, c.AgentSessionID, p.off)
-		if err := p.scan(ctx, f, m, &r.lines); err != nil {
+		if err := p.scanAt(ctx, r.now(), f, m, &r.lines); err != nil {
 			return nil, err
 		}
 	}
@@ -116,7 +116,7 @@ func (r *reader) read(ctx context.Context, c sessionfeed.Conversation, after *se
 		}
 		p.exported, p.unchecked, p.owed = o.p.exported, o.p.unchecked, o.p.owed
 		if o.exported {
-			p.behind, p.midway, p.digest = o.p.behind, o.p.midway, o.p.digest
+			p.behind, p.digest, p.midway, p.stirred = o.p.behind, o.p.digest, o.p.midway, o.p.stirred
 		}
 	case p.wants() && c.Env == nil && p.exported == 0:
 		p.owed = true
@@ -319,7 +319,7 @@ func (r *reader) run(ctx context.Context, ch *chat, req request) (outcome, error
 		// Another log: it is read from its start, over the entries there are.
 		ch.p = logPos{seq: -1, exported: ch.p.exported, digest: ch.p.digest, owed: true, unchecked: true}
 	}
-	if err := ch.p.scan(ctx, f, ch.log, &r.lines); err != nil {
+	if err := ch.p.scanAt(ctx, r.now(), f, ch.log, &r.lines); err != nil {
 		return outcome{}, err
 	}
 	ch.p.owed = ch.p.owed || req.owed
@@ -375,13 +375,18 @@ func (r *reader) rebuild(ctx context.Context, ch *chat, f *os.File, req request)
 		ch.p.owed, ch.format = true, errors.Is(err, errFormat)
 	default:
 		ch.p.owed, ch.p.unchecked = false, false
-		ch.log.skipped, ch.log.unknown, ch.log.touched = 0, map[string]int{}, map[string]struct{}{}
+		ch.p.exported = ended // whatever becomes of the log below
+		ch.log.exportEnded()
 		if err := ch.p.scan(context.WithoutCancel(ctx), f, ch.log, &r.lines); err != nil {
 			ch.p.owed = true // the export is lost with it: the next read asks again
 			return err
 		}
 		ch.exp = m
-		ch.p.midway, ch.lost = m.settle(ch.log)
+		midway, lost := m.settle(ch.log)
+		ch.lost, ch.p.midway, ch.p.stirred = lost, 0, 0
+		if midway {
+			ch.p.midway = answerKey(m.open)
+		}
 		v := merge(ch.exp, ch.log)
 		ch.p.behind, ch.p.digest = v.behind, v.digest
 		if ch.lost > 0 {

@@ -137,6 +137,8 @@ type mapper struct {
 	said map[string]bool
 	// touched are the entries put since it was last emptied; nil keeps none.
 	touched map[string]struct{}
+	// known is how many entries it had when the last export ended.
+	known int
 	// earlier maps the part of the log before a cursor, asked once and only
 	// for a call or a marker the lines after it do not carry.
 	earlier func() *mapper

@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"hash/fnv"
 	"io"
 	"os"
 	"strconv"
@@ -53,24 +54,25 @@ type logPos struct {
 	// behind: an export had more after the last entry of the log, which is
 	// followed through the export until it has caught up.
 	behind bool
-	// midway: an export had more of the answer being written, and the log
-	// has not gone on since.
-	midway bool
-	digest int64 // what the last export had over the log (view.digest)
-	seen   int64 // when the cursor was given out (Unix seconds)
+	// midway names the answer an export had more of than the log while it was
+	// being written (answerKey), until the log has its end; 0 none. stirred
+	// is when the log last went on since.
+	midway, stirred int64
+	digest          int64 // what the last export had over the log (view.digest)
+	seen            int64 // when the cursor was given out (Unix seconds)
 }
 
 func start() logPos { return logPos{seq: -1, unchecked: true} }
 
 func (p logPos) mark() string {
 	flags := 0
-	for i, f := range []bool{p.owed, p.failed, p.truncated, p.unchecked, p.behind, p.midway} {
+	for i, f := range []bool{p.owed, p.failed, p.truncated, p.unchecked, p.behind} {
 		if f {
 			flags |= 1 << i
 		}
 	}
 	var b strings.Builder
-	for i, n := range []int64{p.seq + 1, p.back, p.exported, int64(flags), p.digest, p.seen} {
+	for i, n := range []int64{p.seq + 1, p.back, p.exported, int64(flags), p.digest, p.seen, p.midway, p.stirred} {
 		if i > 0 {
 			b.WriteByte('.')
 		}
@@ -79,22 +81,55 @@ func (p logPos) mark() string {
 	return b.String()
 }
 
+// scanAt is scan at now: a log that went on in the middle of an answer
+// starts the wait for its end again.
+func (p *logPos) scanAt(ctx context.Context, now time.Time, f *os.File, m *mapper, lines *atomic.Int64) error {
+	seq := p.seq
+	err := p.scan(ctx, f, m, lines)
+	if p.midway != 0 && p.seq != seq {
+		p.stirred = now.Unix()
+	}
+	return err
+}
+
+// answerKey is an answer's id in a cursor, never 0.
+func answerKey(id string) int64 {
+	h := fnv.New32a()
+	_, _ = io.WriteString(h, id) // a hash takes every write
+	return max(1, int64(h.Sum32()))
+}
+
+// ends reports that nothing more comes of the answer: its own end, or the
+// turn's.
+func (l logLine) ends(answer int64) bool {
+	switch l.Type {
+	case "session.execution.succeeded", "session.execution.failed", "session.execution.interrupted":
+		return true
+	case "session.step.ended", "session.step.failed":
+		var d struct {
+			Message string `json:"assistantMessageID"`
+		}
+		return json.Unmarshal(l.Data, &d) == nil && answerKey(d.Message) == answer
+	}
+	return false
+}
+
 // again asks for a check where one export was not the last word: nobody read
 // the chat for a while, so it is opened again, or the log stands still in the
 // middle of an answer.
 func (p *logPos) again(now time.Time) {
 	p.unchecked = p.unchecked || p.seen > 0 && now.Sub(time.Unix(p.seen, 0)) >= reopened ||
-		p.midway && now.Sub(time.Unix(p.exported, 0)) >= midwayEvery
+		p.midway != 0 && now.Sub(time.Unix(max(p.exported, p.stirred), 0)) >= midwayEvery
 }
 
 // positionOf reads a cursor back; false when its mark is not mark's. A mark
 // of four parts is an older Watchtower's: it goes on, with a check.
 func positionOf(c sessionfeed.Cursor) (logPos, bool) {
 	parts := strings.Split(c.Mark, ".")
-	if len(parts) != 6 && len(parts) != 4 || c.Offset < 0 {
+	if len(parts) != 8 && len(parts) != 4 || c.Offset < 0 {
 		return start(), false
 	}
-	var n [6]int64
+	var n [8]int64
 	for i, s := range parts {
 		v, err := strconv.ParseInt(s, 10, 64)
 		if err != nil || v < 0 {
@@ -102,12 +137,12 @@ func positionOf(c sessionfeed.Cursor) (logPos, bool) {
 		}
 		n[i] = v
 	}
-	if n[0] > maxSeq+1 || n[1] > c.Offset || (n[0] == 0) != (n[1] == 0) || n[3] > 63 {
+	if n[0] > maxSeq+1 || n[1] > c.Offset || (n[0] == 0) != (n[1] == 0) || n[3] > 31 {
 		return start(), false
 	}
 	return logPos{off: c.Offset, seq: n[0] - 1, back: n[1], exported: n[2],
 		owed: n[3]&1 != 0, failed: n[3]&2 != 0, truncated: n[3]&4 != 0, unchecked: n[3]&8 != 0 || len(parts) == 4,
-		behind: n[3]&16 != 0, midway: n[3]&32 != 0, digest: n[4], seen: n[5]}, true
+		behind: n[3]&16 != 0, digest: n[4], seen: n[5], midway: n[6], stirred: n[7]}, true
 }
 
 // openLog opens the log for reading. The agent can write beside it, so a
@@ -220,7 +255,9 @@ func (p *logPos) scan(ctx context.Context, f *os.File, m *mapper, lines *atomic.
 		if seq > p.seq {
 			p.seq, p.back = seq, p.off-lineStart
 		}
-		p.midway = false
+		if p.midway != 0 && l.ends(p.midway) {
+			p.midway, p.stirred = 0, 0
+		}
 		m.event(l)
 	}
 }
