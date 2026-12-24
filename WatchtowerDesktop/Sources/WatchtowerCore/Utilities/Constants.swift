@@ -6,8 +6,18 @@ package enum Constants {
     /// an isolated config.yaml instead of the real one, without touching it —
     /// mirrors ConfigService's existing test-friendly `init(configPath:)`.
     package static let configPathEnv = "WATCHTOWER_CONFIG_PATH"
-    package static let configPath = ProcessInfo.processInfo.environment[configPathEnv]
+    package static let configPath = configFileNamed(in: ProcessInfo.processInfo.environment)
         ?? NSString("~/.config/watchtower/config.yaml").expandingTildeInPath
+
+    /// The config file `env` names, absolute: a relative one is the app's own
+    /// folder's, and a child starts in another. nil when unset or empty (Go:
+    /// `defaultConfigPath`).
+    package nonisolated static func configFileNamed(
+        in env: [String: String], folder: String = FileManager.default.currentDirectoryPath
+    ) -> String? {
+        guard let path = env[configPathEnv], !path.isEmpty else { return nil }
+        return path.hasPrefix("/") ? path : folder + "/" + path
+    }
 
     package static let databasePath = NSString("~/.local/share/watchtower").expandingTildeInPath
     package static let bundleID = "com.watchtower.desktop"
@@ -266,9 +276,14 @@ package enum Constants {
     /// The app's own environment without any AI agent's marker: the base of
     /// every child the app starts. Each child runs for the owner, and an app
     /// launched from an agent's shell must not hand that shell's marker on —
-    /// the CLI would refuse the owner's own turn as an agent's (#3057).
-    package nonisolated static func appEnvironment() -> [String: String] {
-        withoutAgentMarkers(ProcessInfo.processInfo.environment)
+    /// the CLI would refuse the owner's own turn as an agent's (#3057). The
+    /// config file goes absolute, so a child reads the app's one.
+    package nonisolated static func appEnvironment(
+        _ raw: [String: String] = ProcessInfo.processInfo.environment
+    ) -> [String: String] {
+        var env = withoutAgentMarkers(raw)
+        env[configPathEnv] = configFileNamed(in: raw)
+        return env
     }
 
     /// `resolvedEnvironment()` without blocking the caller: the resolved

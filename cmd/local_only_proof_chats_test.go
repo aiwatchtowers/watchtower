@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
@@ -18,6 +19,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"watchtower/internal/chat"
+	"watchtower/internal/config"
 	"watchtower/internal/db"
 	"watchtower/internal/policy/policytest"
 	"watchtower/internal/watchmangoal"
@@ -255,6 +257,35 @@ func TestLocalOnlyProof_ChatsClaude(t *testing.T) {
 func TestLocalOnlyProof_ChatsCodex(t *testing.T) {
 	for _, p := range chatPaths {
 		t.Run(p.name, func(t *testing.T) { prove(t, p, "codex") })
+	}
+}
+
+// --config names the built-in file while WATCHTOWER_CONFIG_PATH, which a child
+// inherits, names another: the agent's server judges by the parent's file.
+func TestLocalOnlyProof_TheParentsFileDecides(t *testing.T) {
+	slack := []string{config.LocalOnlySlack}
+	for name, tc := range map[string]struct{ parent, variable []string }{
+		"Slack ticked in the parent's file":   {parent: slack},
+		"Slack ticked in the variable's file": {variable: slack},
+	} {
+		for path, run := range map[string]func(*testing.T, *proofEnv){"chat session": sessionTurn, "Jira analyzers": jiraAnalyzer} {
+			t.Run(path+", "+name, func(t *testing.T) {
+				e := newProofEnv(t, proofRun{provider: "claude", ticked: tc.variable}, nil)
+				t.Setenv(configPathEnv, flagConfig)
+				flagConfig = builtinConfigPath() // writeActionsConfig gave the test a home of its own and restores the flag
+				require.NoError(t, os.MkdirAll(filepath.Dir(flagConfig), 0o700))
+				e.ticked = tc.parent
+				e.tick(t, proofRun{provider: "claude", ticked: tc.parent})
+				run(t, e)
+				got := marksIn(joinStarts(e.cloud.starts(t)))
+				if len(tc.parent) > 0 {
+					assert.Empty(t, marksOf(got, slack...))
+					assert.Contains(t, got, "meetings/transcript")
+				} else {
+					assert.Contains(t, got, "slack/message")
+				}
+			})
+		}
 	}
 }
 

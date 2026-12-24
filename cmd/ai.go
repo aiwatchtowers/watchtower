@@ -1142,8 +1142,8 @@ func chatMCPArgs() []string {
 
 // configScopeArgs hands this process's --config and --workspace to a child
 // `watchtower` (an agent's MCP server, a chat session), so it reads the same
-// workspace's database and judges by the same On This Mac Only setting; the
-// built-in default file is left out. One named by WATCHTOWER_CONFIG_PATH goes
+// workspace's database and judges by the same On This Mac Only setting; a file
+// the child finds by itself is left out. One named by WATCHTOWER_CONFIG_PATH goes
 // too: codex starts MCP servers with a filtered environment. --workspace is a
 // name, not a path.
 func configScopeArgs() []string {
@@ -1159,8 +1159,8 @@ func configScopeArgs() []string {
 
 // configScopeEnv hands the config file on in the environment, for a child
 // whose command line is not ours: a workbench session, whose stored hooks and
-// MCP registration name no config, and a recipe's shell command. nil = the
-// built-in default file.
+// MCP registration name no config, and a recipe's shell command. nil = the child
+// finds the file by itself.
 func configScopeEnv() []string {
 	if path := otherConfigPath(); path != "" {
 		return []string{configPathEnv + "=" + path}
@@ -1168,12 +1168,14 @@ func configScopeEnv() []string {
 	return nil
 }
 
-// otherConfigPath is this process's config file, "" for the built-in default.
-// The child may start in another folder, so a relative path is joined to this
-// process's working folder; an absolute one goes as given (never cleaned:
-// through a symlink, "a/link/.." is not "a").
+// otherConfigPath is this process's config file, "" when a child comes to the
+// same one by itself: the built-in default, and no WATCHTOWER_CONFIG_PATH in
+// the environment it inherits that names another. The child may start in
+// another folder, so a relative path is joined to this process's working
+// folder; an absolute one goes as given (never cleaned: through a symlink,
+// "a/link/.." is not "a").
 func otherConfigPath() string {
-	if flagConfig == "" || flagConfig == builtinConfigPath() {
+	if flagConfig == "" || flagConfig == builtinConfigPath() && flagConfig == defaultConfigPath() {
 		return ""
 	}
 	if !filepath.IsAbs(flagConfig) {

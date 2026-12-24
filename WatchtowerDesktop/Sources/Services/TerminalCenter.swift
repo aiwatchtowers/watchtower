@@ -1946,7 +1946,7 @@ extension TerminalLaunch {
     /// own entries. A config file the app was pointed at goes along (Go:
     /// `configScopeEnv`): the session's hooks and MCP server judge by it what
     /// stays on this Mac.
-    func processEnvironment(app: [String: String] = ProcessInfo.processInfo.environment) -> [String] {
+    func processEnvironment(app: [String: String] = Constants.appEnvironment()) -> [String] {
         var processEnvironment = Terminal.getEnvironmentVariables(termName: "xterm-256color")
         processEnvironment.append("SHELL=\(executable)")
         if let path = app[Constants.configPathEnv] { processEnvironment.append("\(Constants.configPathEnv)=\(path)") }

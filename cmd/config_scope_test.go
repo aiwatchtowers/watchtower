@@ -49,19 +49,21 @@ func TestConfigScope_EveryChildGetsTheConfigFile(t *testing.T) {
 	}
 
 	other := filepath.Join(t.TempDir(), "config.yaml")
-	check := func(how string) {
+	check := func(how, want string) {
 		for name, args := range argv {
-			assert.Equal(t, other, argAfter(args(t), "--config"), "%s, %s", name, how)
+			assert.Equal(t, want, argAfter(args(t), "--config"), "%s, %s", name, how)
 		}
 		for name, vars := range env {
-			assert.Equal(t, []string{configPathEnv + "=" + other}, vars(t), "%s, %s", name, how)
+			assert.Equal(t, []string{configPathEnv + "=" + want}, vars(t), "%s, %s", name, how)
 		}
 	}
 	flagConfig = other
-	check("--config")
+	check("--config", other)
 	t.Setenv(configPathEnv, other)
 	flagConfig = defaultConfigPath()
-	check("WATCHTOWER_CONFIG_PATH: codex hides it from the servers it starts")
+	check("WATCHTOWER_CONFIG_PATH: codex hides it from the servers it starts", other)
+	flagConfig = builtinConfigPath()
+	check("--config names the built-in file, WATCHTOWER_CONFIG_PATH another: a child inherits the variable", flagConfig)
 }
 
 // The unit of the background service does not carry the installing shell's
