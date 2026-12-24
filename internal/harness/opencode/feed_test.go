@@ -35,13 +35,42 @@ type feedRig struct {
 	c    sessionfeed.Conversation
 	bin  string
 	path string
+
+	timers []*fakeTimer
+}
+
+type fakeTimer struct {
+	d       time.Duration
+	fire    func()
+	stopped bool
+}
+
+// idle is the end of every idle timer still set.
+func (g *feedRig) idle() {
+	for _, t := range g.timers {
+		if !t.stopped {
+			t.fire()
+		}
+	}
+	g.timers = nil
+}
+
+func (g *feedRig) after(d time.Duration, f func()) func() {
+	t := &fakeTimer{d: d, fire: f}
+	g.timers = append(g.timers, t)
+	return func() { t.stopped = true }
+}
+
+// slow makes every export take d of the test's clock.
+func (g *feedRig) slow(d time.Duration) {
+	g.r.bound = func(ctx context.Context, _ time.Duration) (context.Context, context.CancelFunc) {
+		g.at = g.at.Add(d)
+		return context.WithCancel(ctx)
+	}
 }
 
 func newFeedRig(t *testing.T, script opencodetest.Script) *feedRig {
 	t.Helper()
-	old := loginEnv
-	loginEnv = func() []string { return nil }
-	t.Cleanup(func() { loginEnv = old })
 	g := &feedRig{at: time.Unix(1_800_000_000, 0), bin: opencodetest.FakeBinary(t, script)}
 	dir := filepath.Join(t.TempDir(), "sessions", "12", "opencode")
 	require.NoError(t, os.MkdirAll(dir, 0o700))
@@ -51,6 +80,8 @@ func newFeedRig(t *testing.T, script opencodetest.Script) *feedRig {
 	g.r = newReader()
 	g.r.now = func() time.Time { return g.at }
 	g.r.pause = func(context.Context, time.Duration) error { return nil }
+	g.r.after = g.after
+	g.r.login = func() []string { return nil }
 	return g
 }
 
@@ -78,7 +109,7 @@ func (g *feedRig) read(t *testing.T, after *sessionfeed.Cursor) *sessionfeed.Res
 // restart is the reader of another process.
 func (g *feedRig) restart() {
 	r := newReader()
-	r.now, r.pause, r.timeout, r.limit = g.r.now, g.r.pause, g.r.timeout, g.r.limit
+	r.now, r.pause, r.timeout, r.limit, r.bound, r.after, r.login = g.r.now, g.r.pause, g.r.timeout, g.r.limit, g.r.bound, g.r.after, g.r.login
 	g.r = r
 }
 
@@ -149,6 +180,12 @@ func exportSaid(id, text string) string {
 	return fmt.Sprintf(`{"id":%q,"type":"assistant","time":{"created":1797275000000},"content":[{"type":"text","text":%q}]}`, id, text)
 }
 
+func exportTyped(id, text string) string {
+	return fmt.Sprintf(`{"id":%q,"type":"user","time":{"created":1797275000000},"text":%q,"files":[],"agents":[]}`, id, text)
+}
+
+const readable = "event: OpenCode's transcript is readable again"
+
 const problem = "event: Couldn't read OpenCode's transcript"
 
 func TestOpenCodeFeedMapsTheRecordedLog(t *testing.T) {
@@ -179,6 +216,7 @@ func TestOpenCodeFeedMapsTheRecordedLog(t *testing.T) {
 
 func TestOpenCodeFeedPartialLine(t *testing.T) {
 	g := newFeedRig(t, nil)
+	g.c.Env = nil
 	last := said(18, "msg_2", "done")
 	g.write(t, typed(16, "msg_1", "go"), ev(17, "session.execution.started", `{}`), last[:len(last)/2])
 	res := g.read(t, nil)
@@ -196,32 +234,29 @@ func TestOpenCodeFeedPartialLine(t *testing.T) {
 	assert.Empty(t, opencodetest.Calls(t, g.bin))
 }
 
-// Each odd line costs itself or one export, never a panic, an error or a
-// loop of exports.
+// Each odd line costs itself, never a panic, an error or more than the one
+// export every chat that is read on gets.
 func TestOpenCodeFeedOddLines(t *testing.T) {
 	long := `{"type":"session.text.ended","x":"` + strings.Repeat("a", sessionfeed.MaxLineBytes) + "\"}\n"
-	for name, tc := range map[string]struct {
-		line    string
-		exports int
-	}{
-		"not json":              {"{{{\n", 0},
-		"empty":                 {"\n", 0},
-		"null":                  {"null\n", 0},
-		"another shape":         {`{"type":7,"durable":"x"}` + "\n", 0},
-		"negative seq":          {ev(-4, "session.text.ended", `{}`), 0},
-		"no data":               {ev(17, "session.text.ended", `null`), 0},
-		"data of another shape": {ev(17, "session.text.ended", `[1]`), 0},
-		"an id that is a path":  {said(17, "../../x", "no"), 0},
-		"time past the years":   {strings.Replace(ev(17, "session.execution.started", `{}`), `"created":`, `"created":99999`, 1), 0},
-		"unknown type":          {ev(17, "session.new.thing", `{}`), 0},
-		"another session":       {evOf("ses_9999", 700, 1, "session.text.ended", `{"assistantMessageID":"msg_8","text":"no"}`), 0},
-		"over-long line":        {long, 0},
-		"a huge seq":            {ev(1<<52, "session.execution.started", `{}`), 1},
-		"a seq past any count":  {ev(1<<62, "session.execution.started", `{}`), 0},
+	for name, line := range map[string]string{
+		"not json":              "{{{\n",
+		"empty":                 "\n",
+		"null":                  "null\n",
+		"another shape":         `{"type":7,"durable":"x"}` + "\n",
+		"negative seq":          ev(-4, "session.text.ended", `{}`),
+		"no data":               ev(17, "session.text.ended", `null`),
+		"data of another shape": ev(17, "session.text.ended", `[1]`),
+		"an id that is a path":  said(17, "../../x", "no"),
+		"time past the years":   strings.Replace(ev(17, "session.execution.started", `{}`), `"created":`, `"created":99999`, 1),
+		"unknown type":          ev(17, "session.new.thing", `{}`),
+		"another session":       evOf("ses_9999", 700, 1, "session.text.ended", `{"assistantMessageID":"msg_8","text":"no"}`),
+		"over-long line":        long,
+		"a huge seq":            ev(1<<52, "session.execution.started", `{}`),
+		"a seq past any count":  ev(1<<62, "session.execution.started", `{}`),
 	} {
 		t.Run(name, func(t *testing.T) {
-			g := newFeedRig(t, opencodetest.Script{exportCall: {Stdout: exportOf(exportSaid("msg_1", "from the export"))}})
-			g.write(t, typed(16, "msg_1", "go"), tc.line, said(17, "msg_2", "done"))
+			g := newFeedRig(t, opencodetest.Script{exportCall: {Stdout: exportOf(exportTyped("msg_1", "go"), exportSaid("msg_2", "done"))}})
+			g.write(t, typed(16, "msg_1", "go"), line, said(17, "msg_2", "done"))
 			res := g.read(t, nil)
 			_, err := json.Marshal(res.Entries)
 			require.NoError(t, err)
@@ -230,10 +265,8 @@ func TestOpenCodeFeedOddLines(t *testing.T) {
 				res = g.read(t, cursorOf(res))
 				g.at = g.at.Add(2 * time.Minute)
 			}
-			assert.Len(t, opencodetest.Calls(t, g.bin), tc.exports)
-			if tc.exports == 0 {
-				assert.Equal(t, []string{"owner: go", "agent: done"}, texts(g.read(t, nil)))
-			}
+			assert.Len(t, opencodetest.Calls(t, g.bin), 1)
+			assert.Equal(t, []string{"owner: go", "agent: done"}, texts(g.read(t, nil)))
 		})
 	}
 }
@@ -251,6 +284,7 @@ func TestOpenCodeFeedSeqGapRereads(t *testing.T) {
 		res = g.read(t, cursorOf(res))
 		assert.Equal(t, rebuilt, texts(res))
 		assert.False(t, res.Partial)
+		assert.True(t, res.Replaced)
 		g.add(t, said(21, "msg_4", "three"))
 		g.at = g.at.Add(time.Hour)
 		assert.Equal(t, []string{"agent: three"}, texts(g.read(t, cursorOf(res))), "the log is read on from where the export left it")
@@ -278,7 +312,9 @@ func TestOpenCodeFeedSeqGapRereads(t *testing.T) {
 		res := g.read(t, nil)
 		g.write(t, whole[0])
 		g.restart()
-		assert.Equal(t, rebuilt, texts(g.read(t, cursorOf(res))))
+		res = g.read(t, cursorOf(res))
+		assert.Equal(t, rebuilt, texts(res))
+		assert.True(t, res.Replaced)
 		assert.Len(t, opencodetest.Calls(t, g.bin), 1)
 	})
 	t.Run("the log is a link", func(t *testing.T) {
@@ -288,29 +324,45 @@ func TestOpenCodeFeedSeqGapRereads(t *testing.T) {
 		require.NoError(t, os.Symlink(other, g.path))
 		assert.Equal(t, rebuilt, texts(g.read(t, nil)))
 	})
-	t.Run("a session that never started", func(t *testing.T) {
-		g := newFeedRig(t, opencodetest.Script{exportCall: {Stderr: "Session not found: ses_0000\n"}})
-		for range 3 {
+	for name, step := range map[string]opencodetest.Step{
+		"a session that never started": {Stderr: "Session not found: ses_0000\n", Exit: 1},
+		"an export without messages":   {Stdout: exportOf()},
+	} {
+		t.Run(name, func(t *testing.T) {
+			g := newFeedRig(t, opencodetest.Script{exportCall: step})
 			res := g.read(t, nil)
-			assert.Empty(t, res.Entries)
-			assert.False(t, res.Partial)
-			g.at = g.at.Add(time.Hour)
-		}
-		assert.Len(t, opencodetest.Calls(t, g.bin), 1)
-	})
+			for i := range 3 {
+				assert.Empty(t, res.Entries)
+				assert.False(t, res.Partial)
+				assert.Len(t, opencodetest.Calls(t, g.bin), i+1, "one look a minute, for as long as nothing is there")
+				g.at = g.at.Add(rereadEvery - time.Second)
+				res = g.read(t, cursorOf(res))
+				assert.Len(t, opencodetest.Calls(t, g.bin), i+1)
+				g.at = g.at.Add(time.Second)
+				g.restart()
+				res = g.read(t, cursorOf(res))
+			}
+			env := envFor(opencodetest.FakeBinary(t, export))
+			g.c.Env = &env
+			g.at = g.at.Add(rereadEvery)
+			res = g.read(t, cursorOf(res))
+			assert.Equal(t, rebuilt, texts(res), "it started without a log")
+			assert.True(t, res.Replaced)
+		})
+	}
 	t.Run("no program may be started", func(t *testing.T) {
 		g := newFeedRig(t, export)
 		g.c.Env = nil
 		g.write(t, whole[0], whole[2])
 		res := g.read(t, nil)
-		assert.Equal(t, []string{"owner: go", "agent: two"}, texts(res))
+		assert.Equal(t, []string{"owner: go", "agent: two", problem}, texts(res))
 		assert.True(t, res.Partial)
 		assert.Empty(t, opencodetest.Calls(t, g.bin))
 	})
 }
 
 // A failed export keeps what is there, says so once, and is started again
-// only a minute after its last start.
+// only a minute after its end.
 func TestOpenCodeFeedExportFails(t *testing.T) {
 	for name, step := range map[string]opencodetest.Step{
 		"exits 1":                  {Stdout: exportOf(exportSaid("msg_9", "no")), Exit: 1},
@@ -328,7 +380,8 @@ func TestOpenCodeFeedExportFails(t *testing.T) {
 			res := g.read(t, nil)
 			g.add(t, said(19, "msg_2", "after the gap"))
 			res = g.read(t, cursorOf(res))
-			assert.Equal(t, []string{"owner: go", "agent: after the gap", problem}, texts(res))
+			assert.Equal(t, []string{"agent: after the gap", problem}, texts(res))
+			assert.False(t, res.Replaced)
 			assert.True(t, res.Partial)
 			calls := func(n int) { t.Helper(); assert.Len(t, opencodetest.Calls(t, g.bin), n) }
 			calls(1)
@@ -362,7 +415,7 @@ func TestOpenCodeFeedFailureOutlivesTheLog(t *testing.T) {
 	assert.Len(t, opencodetest.Calls(t, g.bin), 1)
 	g.at = g.at.Add(rereadEvery)
 	res = g.read(t, cursorOf(res))
-	assert.Equal(t, []string{"owner: again"}, texts(res), "the second failure is not said again")
+	assert.Empty(t, res.Entries, "the second failure is not said again")
 	assert.Len(t, opencodetest.Calls(t, g.bin), 2)
 }
 
@@ -380,6 +433,7 @@ func TestOpenCodeFeedExportRecovers(t *testing.T) {
 	assert.Equal(t, id, last.ID)
 	assert.Equal(t, "OpenCode's transcript is readable again", last.Title)
 	assert.False(t, res.Partial)
+	assert.True(t, res.Replaced)
 	assert.Equal(t, []string{"agent: late"}, texts(g.read(t, nil)))
 }
 
@@ -414,6 +468,30 @@ func TestOpenCodeFeedExportHangs(t *testing.T) {
 		cancel()
 		assert.ErrorIs(t, <-got, context.Canceled)
 		h.WaitGone()
+		// The next read, at the same moment, owes nothing to the one that left.
+		env := envFor(opencodetest.FakeBinary(t, opencodetest.Script{exportCall: {Stdout: exportOf(exportSaid("msg_2", "whole"))}}))
+		g.c.Env = &env
+		res := g.read(t, nil)
+		assert.Equal(t, []string{"agent: whole"}, texts(res))
+		assert.False(t, res.Partial)
+	})
+	t.Run("the caller of an empty chat leaves", func(t *testing.T) {
+		g := newFeedRig(t, opencodetest.Script{exportCall: {Hang: true}})
+		ctx, cancel := context.WithCancel(t.Context())
+		got := make(chan error, 1)
+		go func() { _, err := g.r.read(ctx, g.c, nil); got <- err }()
+		h := opencodetest.WaitHang(t, g.bin)
+		cancel()
+		assert.ErrorIs(t, <-got, context.Canceled)
+		h.WaitGone()
+		mute := g.c
+		mute.Env = nil
+		res, err := g.r.read(t.Context(), mute, nil)
+		require.NoError(t, err)
+		assert.Equal(t, []string{problem}, texts(res), "a chat that may be there is not shown as an empty one")
+		env := envFor(opencodetest.FakeBinary(t, opencodetest.Script{exportCall: {Stdout: exportOf(exportSaid("msg_2", "whole"))}}))
+		g.c.Env = &env
+		assert.Equal(t, []string{"agent: whole"}, texts(g.read(t, nil)))
 	})
 	t.Run("a child holds its output", func(t *testing.T) {
 		g := newFeedRig(t, opencodetest.Script{exportCall: {Stdout: exportOf(exportSaid("msg_2", "late")), LeaveChild: true}})
@@ -433,7 +511,7 @@ func TestOpenCodeFeedExportEnvironment(t *testing.T) {
 	t.Setenv("WATCHTOWER_SESSION_ID", "ses_0000")
 	t.Setenv("OPENCODE_CONFIG_DIR", "/owner")
 	t.Setenv("ACME_FROM", "process")
-	loginEnv = func() []string {
+	g.r.login = func() []string {
 		return []string{"ACME_FROM=login", "OPENCODE_CONFIG_DIR=/profile", "WATCHTOWER_X=1", "PWD=/x"}
 	}
 	g.read(t, nil)
@@ -500,6 +578,9 @@ func TestOpenCodeFeedCursorResume(t *testing.T) {
 	export := opencodetest.Script{exportCall: {Stdout: exportOf(exportSaid("msg_9", "rebuilt"))}}
 	resume := func(t *testing.T, g *feedRig, between func()) *sessionfeed.Result {
 		t.Helper()
+		env := g.c.Env
+		g.c.Env = nil // these are about the log alone
+		defer func() { g.c.Env = env }()
 		g.write(t, log...)
 		res := g.read(t, nil)
 		between()
@@ -512,7 +593,6 @@ func TestOpenCodeFeedCursorResume(t *testing.T) {
 		g := newFeedRig(t, export)
 		res := resume(t, g, func() { g.add(t, typed(19, "msg_3", "more")) })
 		assert.Equal(t, []string{"owner: more"}, texts(res))
-		assert.Empty(t, g.read(t, cursorOf(res)).Entries)
 		assert.Empty(t, opencodetest.Calls(t, g.bin))
 	})
 	t.Run("resume after PrepareSession", func(t *testing.T) {
@@ -529,6 +609,7 @@ func TestOpenCodeFeedCursorResume(t *testing.T) {
 		g := newFeedRig(t, export)
 		res := resume(t, g, func() { g.add(t, log[1], log[2], typed(19, "msg_3", "more")) })
 		assert.Equal(t, []string{"agent: one", "owner: more"}, texts(res), "the same ids again")
+		g.c.Env = nil
 		assert.Equal(t, []string{"owner: go", "agent: one", "owner: more"}, texts(g.read(t, nil)))
 		assert.Empty(t, opencodetest.Calls(t, g.bin))
 	})
@@ -539,14 +620,19 @@ func TestOpenCodeFeedCursorResume(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			g := newFeedRig(t, export)
-			res := resume(t, g, func() {
+			g.write(t, log...)
+			res := g.read(t, nil)
+			func() {
 				if body == nil {
 					require.NoError(t, os.Remove(g.path))
 					return
 				}
 				g.write(t, body...)
-			})
+			}()
+			g.restart()
+			res = g.read(t, cursorOf(res))
 			assert.Equal(t, []string{"agent: rebuilt"}, texts(res))
+			assert.True(t, res.Replaced)
 			assert.Empty(t, g.read(t, cursorOf(res)).Entries)
 			assert.Len(t, opencodetest.Calls(t, g.bin), 1)
 		})
@@ -625,7 +711,7 @@ func TestOpenCodeFeedSharedReadMayExport(t *testing.T) {
 		<-joined
 	}
 	close(release)
-	assert.ElementsMatch(t, [][]string{{}, {"agent: rebuilt"}, {"agent: rebuilt"}}, [][]string{<-got, <-got, <-got})
+	assert.ElementsMatch(t, [][]string{{problem}, {"agent: rebuilt"}, {"agent: rebuilt"}}, [][]string{<-got, <-got, <-got})
 }
 
 // A waiter that leaves does not take the read from the others.
@@ -676,6 +762,7 @@ func TestOpenCodeFeedEntriesAreCopies(t *testing.T) {
 
 func TestOpenCodeFeedLargeLogMapsOnlyNew(t *testing.T) {
 	g := newFeedRig(t, nil)
+	g.c.Env = nil
 	var b strings.Builder
 	b.WriteString(typed(16, "msg_1", "go"))
 	const lines = 20_000
@@ -702,6 +789,7 @@ const (
 
 func TestOpenCodeFeedSubagents(t *testing.T) {
 	g := newFeedRig(t, nil)
+	g.c.Env = nil
 	g.write(t, typed(16, "msg_1", "go"), ev(17, "session.execution.started", `{}`),
 		ev(18, "session.tool.input.started", `{"id":"call_1","name":"subagent"}`), ev(19, "session.tool.called", subCalled),
 		ev(20, "session.tool.success", subDone))
@@ -777,62 +865,11 @@ func TestOpenCodeFeedExportMapping(t *testing.T) {
 	assert.Equal(t, []string{exportCall, childCall}, opencodetest.Calls(t, g.bin))
 }
 
-// An open subagent is polled by one process after another: the session's
-// stamp keeps their exports ten seconds apart.
-func TestOpenCodeFeedSubagentThrottle(t *testing.T) {
-	g := newFeedRig(t, opencodetest.Script{childCall: {Stdout: golden(t, "L0-5-export-child.json")}})
-	var waits []time.Duration
-	g.r.pause = func(_ context.Context, d time.Duration) error { waits = append(waits, d); return nil }
-	stamp := filepath.Join(filepath.Dir(filepath.Dir(g.path)), stampName)
-	open := func() {
-		t.Helper()
-		g.restart()
-		_, err := g.r.subagent(t.Context(), g.c, "opencode:ses_0001")
-		require.NoError(t, err)
-	}
-	open()
-	st, err := os.Stat(stamp)
-	require.NoError(t, err)
-	assert.Zero(t, st.Size())
-	g.at = g.at.Add(4 * time.Second)
-	open()
-	assert.Equal(t, []time.Duration{6 * time.Second}, waits)
-	require.NoError(t, os.Chtimes(stamp, g.at.Add(time.Hour), g.at.Add(time.Hour)))
-	open()
-	assert.Len(t, waits, 1, "a stamp from the future is not waited for")
-
-	target := filepath.Join(t.TempDir(), "theirs")
-	require.NoError(t, os.Remove(stamp))
-	require.NoError(t, os.Symlink(target, stamp))
-	open()
-	assert.NoFileExists(t, target, "a link in the stamp's place is replaced, never followed")
-
-	g.r.pause = func(context.Context, time.Duration) error { return context.Canceled }
-	r := g.r
-	g.restart()
-	g.r.pause = r.pause
-	_, err = g.r.subagent(t.Context(), g.c, "opencode:ses_0001")
-	assert.ErrorIs(t, err, context.Canceled)
-	assert.Len(t, opencodetest.Calls(t, g.bin), 4)
-}
-
 func TestOpenCodeFeedSubagentUnknown(t *testing.T) {
 	g := newFeedRig(t, opencodetest.Script{childCall: {Stdout: "Session not found: ses_0001\n"}})
 	res, err := g.r.subagent(t.Context(), g.c, "opencode:ses_0001")
 	require.NoError(t, err)
 	assert.Nil(t, res)
-}
-
-func TestOpenCodeFeedSubagentFails(t *testing.T) {
-	g := newFeedRig(t, opencodetest.Script{childCall: {Exit: 1}})
-	for range 3 {
-		_, err := g.r.subagent(t.Context(), g.c, "opencode:ses_0001")
-		assert.Error(t, err)
-	}
-	assert.Len(t, opencodetest.Calls(t, g.bin), 1, "one failure answers for its ten seconds")
-	g.c.Env = nil
-	_, err := g.r.subagent(t.Context(), g.c, "opencode:ses_0002")
-	assert.Error(t, err)
 }
 
 func TestOpenCodeFeedLive(t *testing.T) {

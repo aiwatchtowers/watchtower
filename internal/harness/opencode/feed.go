@@ -10,11 +10,10 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
-	"strings"
 	"sync"
 	"sync/atomic"
-	"syscall"
 	"time"
 
 	"watchtower/internal/agentfiles"
@@ -23,24 +22,14 @@ import (
 
 const (
 	exportTimeout = 15 * time.Second
-	// rereadEvery is the least time between two exports of one chat, by when
-	// they started and whatever came of them; the cursor carries it from one
-	// process to the next.
+	// rereadEvery is the least time between two exports of one chat, from
+	// the end of the last one and whatever came of it. It holds within one
+	// process and, through the cursor, for the reads that follow it in others.
 	rereadEvery = time.Minute
-	// kidEvery is the same for a subagent's chat, which only the export has.
-	// Its processes share it through the stamp file.
-	kidEvery = 10 * time.Second
-	// stampName is beside the session's config folder; it is empty, its
-	// time is what counts.
-	stampName = "feed-export.stamp"
-	maxChats  = 16
 )
 
-// errSubagent is a subagent's chat that could not be read.
-var errSubagent = errors.New("couldn't read OpenCode's transcript of this agent")
-
 // theFeed is the process's reader: a long-lived host's chats stay parsed in
-// it, in memory only.
+// it, in memory only and only while they are read (feedhold.go).
 var theFeed = newReader()
 
 // reader reads OpenCode chats: the plugin's event log, and OpenCode's own
@@ -49,20 +38,30 @@ type reader struct {
 	now     func() time.Time
 	timeout time.Duration
 	limit   int64
+	maxHeld int64
 	bound   func(context.Context, time.Duration) (context.Context, context.CancelFunc)
 	pause   func(context.Context, time.Duration) error
-	lines   atomic.Int64 // log lines decoded
-	onRun   func()       // a read of a whole chat starts; for tests
-	onJoin  func()       // a caller waits for one; for tests
+	after   func(time.Duration, func()) (stop func())
+	lines   atomic.Int64    // log lines decoded
+	login   func() []string // the login shell environment
+	onRun   func()          // a read of a whole chat starts; for tests
+	onJoin  func()          // a caller waits for one; for tests
 
 	mu    sync.Mutex
 	chats map[string]*chat
 	kids  map[string]*kid
+	held  map[*held]struct{} // the chats and kids no read is using
+	tick  int64
+	// behind names the chats whose log an export has shown to miss
+	// something: what a first read of them needs an export for. It holds no
+	// text and outlives the chats.
+	behind map[string]struct{}
 }
 
 func newReader() *reader {
-	return &reader{now: time.Now, timeout: exportTimeout, limit: maxExport, bound: context.WithTimeout, pause: pause,
-		onRun: func() {}, onJoin: func() {}, chats: map[string]*chat{}, kids: map[string]*kid{}}
+	return &reader{now: time.Now, timeout: exportTimeout, limit: maxExport, maxHeld: maxHeld, bound: context.WithTimeout, pause: pause, login: loginEnv,
+		after: after, onRun: func() {}, onJoin: func() {}, chats: map[string]*chat{}, kids: map[string]*kid{},
+		held: map[*held]struct{}{}, behind: map[string]struct{}{}}
 }
 
 func pause(ctx context.Context, d time.Duration) error {
@@ -76,71 +75,89 @@ func pause(ctx context.Context, d time.Duration) error {
 	}
 }
 
-// read is c's entries after the cursor, all of them for nil.
+// read is c's entries after the cursor, all of them for nil. A cursor that
+// cannot go on, or a chat an export knows more of than the caller was given,
+// is answered with the whole chat, marked as a replacement.
 func (r *reader) read(ctx context.Context, c sessionfeed.Conversation, after *sessionfeed.Cursor) (*sessionfeed.Result, error) {
 	if !feedID.MatchString(c.AgentSessionID) {
 		return &sessionfeed.Result{}, nil
 	}
 	if after == nil {
-		return r.whole(ctx, request{c: c})
+		o, err := r.whole(ctx, request{c: c, follow: c.FollowUp})
+		if err != nil {
+			return nil, err
+		}
+		return r.answer(c, o, false), nil
 	}
 	p, ok := positionOf(*after)
 	f := openLog(c.Path)
 	if f != nil {
 		defer func() { _ = f.Close() }()
 	}
-	if !ok || !p.fits(f, c.AgentSessionID) {
-		// The log is not the one the cursor was made from.
-		return r.reread(ctx, request{c: c, force: true, exported: p.exported, failed: p.failed})
-	}
-	owed := p.owed
+	fits := ok && p.fits(f, c.AgentSessionID)
 	m := newMapper(c.AgentSessionID)
-	m.earlier = earlierIn(f, c.AgentSessionID, p.off)
-	if err := p.scan(ctx, f, m, &r.lines); err != nil {
-		return nil, err
+	if fits {
+		m.earlier = earlierIn(f, c.AgentSessionID, p.off)
+		if err := p.scan(ctx, f, m, &r.lines); err != nil {
+			return nil, err
+		}
 	}
-	if p.wants() && c.Env != nil && r.due(p.exported) {
-		return r.reread(ctx, request{c: c, force: owed, exported: p.exported, failed: p.failed})
+	var o outcome
+	switch {
+	case !fits, (p.wants() || p.unchecked) && c.Env != nil && r.due(p.exported):
+		var err error
+		if o, err = r.whole(ctx, request{c: c, follow: true, known: !fits || p.seq >= 0, owed: !fits || p.owed, exported: p.exported}); err != nil {
+			return nil, err
+		}
+		complete := !o.p.owed && len(o.m.entries) > 0
+		if !fits || complete && (p.wants() || o.behind) {
+			res := r.answer(c, o, p.failed)
+			res.Replaced = complete
+			return res, nil
+		}
+		p.exported, p.unchecked, p.owed = o.p.exported, o.p.unchecked, o.p.owed
+	case p.wants() && c.Env == nil && p.exported == 0:
+		p.owed = true
 	}
-	p.owed = p.owed || p.wants() && c.Env == nil
-	return result(m, p), nil
-}
-
-// reread is the whole chat for a caller whose cursor cannot go on. One that
-// was told of a failure (req.failed) is not told again, but of its end.
-func (r *reader) reread(ctx context.Context, req request) (*sessionfeed.Result, error) {
-	res, err := r.whole(ctx, req)
-	if err != nil || !req.failed {
-		return res, err
-	}
-	id := req.c.AgentSessionID + problemSuffix
-	n := len(res.Entries)
-	res.Entries = slices.DeleteFunc(res.Entries, func(e sessionfeed.Entry) bool { return e.ID == id })
-	if n == len(res.Entries) && !res.Partial {
-		res.Entries = append(res.Entries, sessionfeed.Entry{ID: id, Kind: sessionfeed.KindEvent, At: r.now().UTC(),
-			Title: "OpenCode's transcript is readable again", Conversation: req.c.AgentSessionID})
-	}
-	return res, nil
+	return r.answer(c, outcome{m: m, p: p, since: o.since, format: o.format}, p.failed), nil
 }
 
 const problemSuffix = ":feed-error"
 
-// wants reports that only an export can complete what p's reader has: a hole
-// in the log, a log that ended, or a chat it has nothing of.
-func (p logPos) wants() bool {
-	return p.owed || p.truncated || (p.seq < 0 && (p.exported == 0 || p.unlogged))
+// answer is o for one caller, as its own copies. A chat with a known hole
+// carries one entry that says so, unless the caller was told already; one
+// that was told is told of the end.
+func (r *reader) answer(c sessionfeed.Conversation, o outcome, told bool) *sessionfeed.Result {
+	p := o.p
+	p.failed = p.owed
+	res := copyOf(&sessionfeed.Result{Entries: o.m.entries, Offset: p.off, Mark: p.mark(), Skipped: o.m.skipped, Unknown: o.m.unknown, Partial: p.owed})
+	if p.owed == told {
+		return res
+	}
+	e := sessionfeed.Entry{Title: "OpenCode's transcript is readable again", At: r.now().UTC()}
+	if p.owed {
+		e = sessionfeed.Entry{Title: "Couldn't read OpenCode's transcript",
+			Text: "Part of this chat may be missing here; the terminal has all of it. Watchtower tries again by itself."}
+		if o.format {
+			e = formatEntry()
+		}
+		if e.At = o.since; e.At.IsZero() {
+			e.At = r.now().UTC()
+		}
+	}
+	e.ID, e.Kind, e.Conversation = c.AgentSessionID+problemSuffix, sessionfeed.KindEvent, c.AgentSessionID
+	res.Entries = append(res.Entries, e)
+	return res
 }
 
-// due reports that an export last started at exported may be started again.
+// wants reports that only an export can complete what p's reader has: a hole
+// in the log, a log that ended, or a chat it has nothing of.
+func (p logPos) wants() bool { return p.owed || p.truncated || p.seq < 0 }
+
+// due reports that an export that last ended at exported may run again.
 func (r *reader) due(exported int64) bool {
 	since := r.now().Sub(time.Unix(exported, 0))
 	return exported == 0 || since < 0 || since >= rereadEvery
-}
-
-// result is m's entries, as the caller's own copies.
-func result(m *mapper, p logPos) *sessionfeed.Result {
-	return copyOf(&sessionfeed.Result{Entries: m.entries, Offset: p.off, Mark: p.mark(), Skipped: m.skipped,
-		Unknown: m.unknown, Partial: p.wants()})
 }
 
 func copyOf(of *sessionfeed.Result) *sessionfeed.Result {
@@ -163,19 +180,32 @@ func copyOf(of *sessionfeed.Result) *sessionfeed.Result {
 // request is one read of a whole chat.
 type request struct {
 	c        sessionfeed.Conversation
-	force    bool  // the caller's cursor did not fit: only an export settles it
+	follow   bool  // the caller reads on in a chat it has shown
+	known    bool  // the caller has seen entries of it: an export without any is wrong
+	owed     bool  // what the caller has misses something, or its cursor did not fit
 	exported int64 // when the caller's cursor knows of an export
-	failed   bool  // and that it was told of a failed one
+}
+
+// outcome is a chat as one read left it.
+type outcome struct {
+	m      *mapper // entries, skipped and unknown only; never changed again
+	p      logPos
+	behind bool      // an export knew more than the log
+	since  time.Time // the chat has had a hole since
+	format bool      // because the export's format is unknown
 }
 
 // chat is one conversation read so far. One flight at a time changes it.
 type chat struct {
-	used          time.Time
+	held
+	key           string
 	running, next *flight
 	m             *mapper
 	p             logPos
-	failedAt      time.Time
-	badFormat     bool
+	reads         int
+	behind        bool
+	since         time.Time
+	format        bool
 }
 
 // flight is one read of the whole chat with everybody who waits for it.
@@ -185,7 +215,7 @@ type flight struct {
 	cancel  context.CancelFunc
 	waiters int
 	done    chan struct{}
-	res     *sessionfeed.Result
+	out     outcome
 	err     error
 }
 
@@ -193,7 +223,7 @@ type flight struct {
 // one runs shares the next, which starts when that one ends. An export and
 // the tail reads of a chat are thus never side by side, and the entries an
 // export rebuilt replace the ones read before it.
-func (r *reader) whole(ctx context.Context, req request) (*sessionfeed.Result, error) {
+func (r *reader) whole(ctx context.Context, req request) (outcome, error) {
 	r.mu.Lock()
 	ch := r.chatOf(req.c)
 	f, starts := ch.next, false
@@ -206,9 +236,10 @@ func (r *reader) whole(ctx context.Context, req request) (*sessionfeed.Result, e
 			ch.next = f
 		}
 	}
-	req.force = req.force || f.req.force
+	req.follow = req.follow || f.req.follow
+	req.known = req.known || f.req.known
+	req.owed = req.owed || f.req.owed
 	req.exported = max(req.exported, f.req.exported)
-	req.failed = req.failed || f.req.failed
 	if req.c.Env == nil {
 		req.c.Env = f.req.c.Env // one that may ask the CLI asks for all
 	}
@@ -218,17 +249,10 @@ func (r *reader) whole(ctx context.Context, req request) (*sessionfeed.Result, e
 	if starts {
 		go r.fly(ch, f)
 	}
-	return r.wait(ctx, ch, f)
-}
-
-func (r *reader) wait(ctx context.Context, ch *chat, f *flight) (*sessionfeed.Result, error) {
 	r.onJoin()
 	select {
 	case <-f.done:
-		if f.err != nil {
-			return nil, f.err
-		}
-		return copyOf(f.res), nil
+		return f.out, f.err
 	case <-ctx.Done():
 		r.mu.Lock()
 		if f.waiters--; f.waiters == 0 {
@@ -238,7 +262,7 @@ func (r *reader) wait(ctx context.Context, ch *chat, f *flight) (*sessionfeed.Re
 			}
 		}
 		r.mu.Unlock()
-		return nil, ctx.Err()
+		return outcome{}, ctx.Err()
 	}
 }
 
@@ -246,40 +270,43 @@ func (r *reader) wait(ctx context.Context, ch *chat, f *flight) (*sessionfeed.Re
 func (r *reader) fly(ch *chat, f *flight) {
 	for f != nil {
 		r.onRun()
-		f.res, f.err = r.run(f.ctx, ch, f.req)
+		f.out, f.err = r.run(f.ctx, ch, f.req)
 		f.cancel()
+		done := f.done
 		r.mu.Lock()
-		close(f.done)
 		ch.running, ch.next = ch.next, nil
 		f = ch.running
+		if ch.behind {
+			r.noteBehind(ch.key)
+		}
+		if f == nil && r.chats[ch.key] == ch {
+			r.hold(&ch.held, ch.m.size(), func() { delete(r.chats, ch.key) })
+		}
+		close(done)
 		r.mu.Unlock()
 	}
 }
 
-// chatOf is c's chat; the one idle longest makes room. r.mu is held.
+// chatOf is c's chat, taken for a read. r.mu is held.
 func (r *reader) chatOf(c sessionfeed.Conversation) *chat {
-	key := c.Path + "\x00" + c.AgentSessionID
+	key := chatKey(c, c.AgentSessionID)
 	ch := r.chats[key]
 	if ch == nil {
-		if len(r.chats) >= maxChats {
-			oldest := ""
-			for k, o := range r.chats {
-				if o.running == nil && (oldest == "" || o.used.Before(r.chats[oldest].used)) {
-					oldest = k
-				}
-			}
-			delete(r.chats, oldest)
-		}
-		ch = &chat{m: newMapper(c.AgentSessionID), p: start()}
+		ch = &chat{key: key, m: newMapper(c.AgentSessionID), p: start()}
+		_, ch.behind = r.behind[key]
+		ch.p.owed = ch.behind
 		r.chats[key] = ch
 	}
-	ch.used = r.now()
+	r.take(&ch.held)
 	return ch
 }
 
-// run reads the log on and, when only an export has the rest and one is due,
-// the export.
-func (r *reader) run(ctx context.Context, ch *chat, req request) (*sessionfeed.Result, error) {
+func chatKey(c sessionfeed.Conversation, id string) string { return c.Path + "\x00" + id }
+
+// run reads the log on and, when only an export has the rest or can say that
+// there is none, and one is due, the export. A chat's first read leaves out
+// the second reason: it shows a whole log at once.
+func (r *reader) run(ctx context.Context, ch *chat, req request) (outcome, error) {
 	c := req.c
 	f := openLog(c.Path)
 	if f != nil {
@@ -288,161 +315,84 @@ func (r *reader) run(ctx context.Context, ch *chat, req request) (*sessionfeed.R
 	if !ch.p.fits(f, c.AgentSessionID) {
 		// Another log: it is read from its start over the entries there are,
 		// which stand until an export replaces them.
-		ch.p = logPos{seq: -1, exported: ch.p.exported, failed: ch.p.failed, owed: true}
+		ch.p = logPos{seq: -1, exported: ch.p.exported, owed: true, unchecked: true}
 	}
 	if err := ch.p.scan(ctx, f, ch.m, &r.lines); err != nil {
-		return nil, err
+		return outcome{}, err
 	}
-	ch.p.owed = ch.p.owed || req.force
+	ch.p.owed = ch.p.owed || req.owed
 	if now := r.now().Unix(); req.exported > ch.p.exported && req.exported <= now {
 		ch.p.exported = req.exported
 	}
-	if req.failed && ch.p.owed && !ch.p.failed {
-		ch.p.failed, ch.failedAt = true, r.now().UTC() // another process's failure, not over yet
-	}
-	fetched := false // the export of this very read has all there is
 	switch {
-	case !ch.p.wants():
+	case !ch.p.wants() && (!ch.p.unchecked || !req.follow && ch.reads == 0):
 	case c.Env == nil:
-		ch.p.owed = true
+		ch.p.owed = ch.p.owed || ch.p.wants() && ch.p.exported == 0
 	case r.due(ch.p.exported):
-		if err := r.rebuild(ctx, ch, c); err != nil {
-			return nil, err
+		if err := r.rebuild(ctx, ch, f, req); err != nil {
+			return outcome{}, err
 		}
-		fetched = !ch.p.failed
 	}
-	res := result(ch.m, ch.p)
-	res.Partial = res.Partial && !fetched
-	if ch.p.failed {
-		e := sessionfeed.Entry{Title: "Couldn't read OpenCode's transcript",
-			Text: "Part of this chat may be missing here; the terminal has all of it. Watchtower tries again by itself."}
-		if ch.badFormat {
-			e = formatEntry()
-		}
-		e.ID, e.Kind, e.At, e.Conversation = c.AgentSessionID+problemSuffix, sessionfeed.KindEvent, ch.failedAt, c.AgentSessionID
-		res.Entries = append(res.Entries, e)
+	switch {
+	case !ch.p.owed:
+		ch.since, ch.format = time.Time{}, false
+	case ch.since.IsZero():
+		ch.since = r.now().UTC()
 	}
-	return res, nil
+	ch.reads++
+	m := &mapper{entries: copyOf(&sessionfeed.Result{Entries: ch.m.entries}).Entries, skipped: ch.m.skipped, unknown: maps.Clone(ch.m.unknown)}
+	return outcome{m: m, p: ch.p, behind: ch.behind, since: ch.since, format: ch.format}, nil
 }
 
 // rebuild replaces ch's entries with the export's; a failed export leaves
-// them. The log is read on from where it was before the export started, so
-// what came meanwhile is mapped again onto the same ids. The error is ctx's.
-func (r *reader) rebuild(ctx context.Context, ch *chat, c sessionfeed.Conversation) error {
-	ch.p.exported = r.now().Unix()
-	m := newMapper(c.AgentSessionID)
-	_, err := r.export(ctx, *c.Env, filepath.Dir(c.Path), c.AgentSessionID, m)
-	switch {
-	case ctx.Err() != nil:
+// them, and one that was cancelled leaves ch as it was. What was logged
+// meanwhile is read on over both, onto the same ids: they differ only when
+// the log misses something. The error is ctx's.
+func (r *reader) rebuild(ctx context.Context, ch *chat, f *os.File, req request) error {
+	m := newMapper(req.c.AgentSessionID)
+	_, err := r.export(ctx, *req.c.Env, filepath.Dir(req.c.Path), req.c.AgentSessionID, m)
+	if ctx.Err() != nil {
 		return ctx.Err()
-	case errors.Is(err, errNoSession) && ch.p.seq < 0 && len(ch.m.entries) == 0:
-		ch.p.owed, ch.p.failed = false, false // it has not started yet
-	case err != nil:
-		if !ch.p.failed {
-			ch.failedAt = r.now().UTC()
-		}
-		ch.p.owed, ch.p.failed, ch.badFormat = true, true, errors.Is(err, errFormat)
-	default:
-		m.calls = ch.m.calls
-		ch.m = m
-		ch.p.owed, ch.p.failed = false, false
-		ch.p.unlogged = ch.p.seq < 0 && len(m.entries) > 0
 	}
-	return nil
-}
-
-// kid is a subagent's chat as last exported, good for kidEvery.
-type kid struct {
-	at     time.Time
-	parent string
-	res    *sessionfeed.Result
-	err    error
-}
-
-// subagent is the chat of the child session whose marker in c is id.
-func (r *reader) subagent(ctx context.Context, c sessionfeed.Conversation, id string) (*sessionfeed.Result, error) {
-	child, ok := strings.CutPrefix(id, markerPrefix)
-	if !ok || !feedID.MatchString(child) || !feedID.MatchString(c.AgentSessionID) {
-		return nil, nil
-	}
-	key := c.Path + "\x00" + child
-	k := r.kidOf(key)
-	if k == nil {
-		if c.Env == nil {
-			return nil, errSubagent
-		}
-		stamp := filepath.Join(filepath.Dir(filepath.Dir(c.Path)), stampName)
-		if err := r.throttle(ctx, stamp); err != nil {
-			return nil, err
-		}
-		if k = r.kidOf(key); k == nil {
-			r.stamp(stamp)
-			k = &kid{at: r.now()}
-			m := newMapper(child)
-			m.child = true
-			info, err := r.export(ctx, *c.Env, filepath.Dir(c.Path), child, m)
-			if ctx.Err() != nil {
-				return nil, ctx.Err()
-			}
-			if k.parent = info.ParentID; err != nil && !errors.Is(err, errNoSession) {
-				k.err = errSubagent
-			} else {
-				k.res = result(m, start())
-			}
-			r.mu.Lock()
-			maps.DeleteFunc(r.kids, func(_ string, o *kid) bool { return !r.fresh(o) })
-			r.kids[key] = k
-			r.mu.Unlock()
-		}
+	ended := r.now().Unix()
+	if err == nil && len(m.entries) == 0 {
+		err = errNoSession
 	}
 	switch {
-	case k.err != nil:
-		return nil, k.err
-	case k.parent != c.AgentSessionID:
-		return nil, nil // another conversation's
+	case errors.Is(err, errNoSession) && !req.known && ch.p.seq < 0 && len(ch.m.entries) == 0:
+		ch.p.owed, ch.behind = false, false // it has not started yet; the next export looks again
+	case err != nil:
+		ch.p.owed, ch.format = true, errors.Is(err, errFormat)
+	default:
+		m.calls = maps.Clone(ch.m.calls)
+		p, lines := ch.p, &atomic.Int64{}
+		p.owed, p.unchecked = false, false
+		tail := p
+		if err := p.scan(ctx, f, m, &r.lines); err != nil {
+			return err
+		}
+		if err := tail.scan(ctx, f, ch.m, lines); err != nil {
+			return err
+		}
+		ch.behind = ch.behind || ch.p.owed || !sameChat(ch.m.entries, m.entries)
+		ch.m, ch.p = m, p
 	}
-	return copyOf(k.res), nil
-}
-
-func (r *reader) fresh(k *kid) bool {
-	age := r.now().Sub(k.at)
-	return age >= 0 && age < kidEvery
-}
-
-func (r *reader) kidOf(key string) *kid {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if k := r.kids[key]; k != nil && r.fresh(k) {
-		return k
-	}
+	ch.p.exported = ended
 	return nil
 }
 
-// throttle waits until kidEvery after the session's last subagent export, by
-// the stamp. Only a file's time counts, and not one from the future.
-func (r *reader) throttle(ctx context.Context, stamp string) error {
-	st, err := os.Lstat(stamp)
-	if err != nil || !st.Mode().IsRegular() {
-		return nil //nolint:nilerr // no stamp: nothing to wait for
-	}
-	if age := r.now().Sub(st.ModTime()); age >= 0 && age < kidEvery {
-		return r.pause(ctx, kidEvery-age)
-	}
-	return nil
-}
-
-// stamp notes the start of a subagent export. A new file each time: what
-// the agent put in its place is never followed. One that cannot be written
-// throttles nothing.
-func (r *reader) stamp(path string) {
-	_ = os.Remove(path)
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY|syscall.O_NOFOLLOW, 0o600)
-	if err != nil {
-		return
-	}
-	now := syscall.NsecToTimeval(r.now().UnixNano())
-	_ = syscall.Futimes(int(f.Fd()), []syscall.Timeval{now, now})
-	_ = f.Close()
+// sameChat reports that a and b show the same; their times come from other
+// events and may differ.
+func sameChat(a, b []sessionfeed.Entry) bool {
+	return slices.EqualFunc(a, b, func(x, y sessionfeed.Entry) bool {
+		x.At, y.At = time.Time{}, time.Time{}
+		if x.Subagent != nil && y.Subagent != nil {
+			sx, sy := *x.Subagent, *y.Subagent
+			sx.StartedAt, sy.StartedAt = time.Time{}, time.Time{}
+			x.Subagent, y.Subagent = &sx, &sy
+		}
+		return reflect.DeepEqual(x, y)
+	})
 }
 
 // PulledFeed: the module reads its chats itself (sessionfeed).

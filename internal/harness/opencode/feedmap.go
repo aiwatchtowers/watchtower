@@ -120,6 +120,9 @@ type mapper struct {
 	calls   map[string]call
 	unknown map[string]int
 	skipped int
+	// total and bad count an export's messages: those whose fields the mapper
+	// needs are missing or of another shape are bad.
+	total, bad int
 	// earlier maps the part of the log before a cursor, asked once and only
 	// for a call or a marker the lines after it do not carry.
 	earlier func() *mapper
@@ -419,19 +422,20 @@ func first(ss ...string) string {
 // exportMessage is one message of `session export`.
 type exportMessage struct {
 	message
-	ID   string `json:"id"`
-	Type string `json:"type"`
+	Text *string `json:"text"` // over message's: a missing text is another format
+	ID   string  `json:"id"`
+	Type string  `json:"type"`
 	Time struct {
 		Created int64 `json:"created"`
 	} `json:"time"`
-	Content []json.RawMessage `json:"content"`
+	Content *[]json.RawMessage `json:"content"`
 }
 
 // exportItem is one content item of an assistant message.
 type exportItem struct {
-	Type  string `json:"type"`
-	Text  string `json:"text"`
-	Name  string `json:"name"`
+	Type  string  `json:"type"`
+	Text  *string `json:"text"`
+	Name  string  `json:"name"`
 	State struct {
 		Input    json.RawMessage `json:"input"`
 		Metadata toolMetadata    `json:"metadata"`
@@ -444,40 +448,48 @@ type exportItem struct {
 // exported maps one message of the export, with the ids the log's events
 // give the same text.
 func (m *mapper) exported(e exportMessage) {
-	when := at(e.Time.Created)
+	if e.Type == "idle" {
+		return
+	}
+	m.total++
+	when, ok := at(e.Time.Created), feedID.MatchString(e.ID)
 	switch e.Type {
-	case "idle":
-		return
 	case "user", "synthetic":
-		if !feedID.MatchString(e.ID) {
-			m.skipped++
-			return
+		if ok = ok && e.Text != nil; ok {
+			e.message.Text = *e.Text
+			m.message(e.ID, e.Type, e.message, when)
 		}
-		m.message(e.ID, e.Type, e.message, when)
-		return
 	case "assistant":
+		ok = ok && e.Content != nil && m.answer(e.ID, *e.Content, when)
 	default:
 		m.unknownKind("export:" + e.Type)
+		m.bad++
 		return
 	}
-	if !feedID.MatchString(e.ID) {
+	if !ok {
 		m.skipped++
-		return
+		m.bad++
 	}
-	ordinal := 0
-	for _, raw := range e.Content {
+}
+
+// answer maps an assistant message's items; false when their shape is not
+// the one the mapper knows.
+func (m *mapper) answer(id string, items []json.RawMessage, when time.Time) bool {
+	ordinal, known, odd := 0, 0, 0
+	for _, raw := range items {
 		var it exportItem
-		if json.Unmarshal(raw, &it) != nil {
-			m.skipped++
+		if json.Unmarshal(raw, &it) != nil || (it.Type == "text" && it.Text == nil) {
+			odd++
 			continue
 		}
 		itemAt := at(it.Time.Created)
 		if itemAt.IsZero() {
 			itemAt = when
 		}
+		known++
 		switch it.Type {
 		case "text":
-			m.text(e.ID, ordinal, it.Text, itemAt)
+			m.text(id, ordinal, *it.Text, itemAt)
 			ordinal++
 		case "tool":
 			if it.Name == subagentTool && it.State.Metadata.SessionID != "" {
@@ -485,7 +497,9 @@ func (m *mapper) exported(e exportMessage) {
 			}
 		case "reasoning":
 		default:
+			known--
 			m.unknownKind("export:" + it.Type)
 		}
 	}
+	return odd == 0 && (known > 0 || len(items) == 0)
 }

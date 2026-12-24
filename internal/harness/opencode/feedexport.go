@@ -13,6 +13,7 @@ import (
 	"strings"
 	"sync"
 	"syscall"
+	"time"
 
 	"watchtower/internal/harness"
 )
@@ -37,23 +38,44 @@ type exportInfo struct {
 // reader's time and size limits. dir is the session's config folder. Errors
 // carry nothing the CLI printed.
 func (r *reader) export(ctx context.Context, env harness.Env, dir, id string, m *mapper) (exportInfo, error) {
-	bin, _ := setup{}.Binary(env)
-	if bin == "" {
-		return exportInfo{}, errExport
-	}
 	grace := pipeGraceOf(ctx)
 	ctx, cancel := r.bound(ctx, r.timeout)
 	defer cancel()
+	bin := within(ctx, func() string { return setup{}.binary(ctx, env) })
+	if bin == "" && ctx.Err() == nil {
+		return exportInfo{}, errExport
+	}
+	vars := within(ctx, r.login)
+	if ctx.Err() != nil {
+		return exportInfo{}, ctx.Err()
+	}
 	var info exportInfo
-	err := runExport(ctx, bin, exportEnv(bin, dir), id, func(out io.Reader) error {
+	err := runExport(ctx, bin, exportEnv(bin, dir, vars), id, func(out io.Reader) error {
 		var err error
 		info, err = decodeExport(io.LimitReader(out, r.limit), m)
 		return err
 	}, func(cmd *exec.Cmd) { cmd.WaitDelay = grace })
-	if err == nil && info.ID != id {
+	switch {
+	case err != nil:
+	case info.ID != id:
 		err = errExport
+	case m.bad > 0 && 2*m.bad >= m.total:
+		err = errFormat // renamed fields, not a few odd messages
 	}
 	return info, err
+}
+
+// within is f's answer, or the zero value once ctx ends: the login shell and
+// the lock of who asked it first do not hold the caller. f goes on, under
+// its own bound.
+func within[T any](ctx context.Context, f func() T) (v T) {
+	got := make(chan T, 1)
+	go func() { got <- f() }()
+	select {
+	case v = <-got:
+	case <-ctx.Done():
+	}
+	return v
 }
 
 // runExport starts the export in a process group of its own, gives its
@@ -168,6 +190,8 @@ func decodeMessages(dec *json.Decoder, m *mapper) error {
 		if err := dec.Decode(&msg); err != nil {
 			if errors.Is(shapeError(err), errFormat) {
 				m.skipped++ // the decoder is past it: one message lost
+				m.total++
+				m.bad++
 				continue
 			}
 			return errExport
@@ -192,7 +216,7 @@ func shapeError(err error) error {
 // shell's, as the launch evaluates it, with the session's config folder. No
 // WATCHTOWER_ name is passed on: with the session's id the plugin would load
 // as a second writer of the log.
-func exportEnv(bin, dir string) []string {
+func exportEnv(bin, dir string, login []string) []string {
 	home, _ := os.UserHomeDir()
 	vars, order := map[string]string{}, []string{}
 	add := func(kvs []string) {
@@ -208,7 +232,7 @@ func exportEnv(bin, dir string) []string {
 		}
 	}
 	add(os.Environ())
-	for _, kv := range loginEnv() {
+	for _, kv := range login {
 		switch k, _, _ := strings.Cut(kv, "="); k {
 		case "PWD", "OLDPWD", "SHLVL", "_":
 		default:
@@ -226,23 +250,32 @@ func exportEnv(bin, dir string) []string {
 
 // loginEnv is the login shell's environment: a Mac app starts with a minimal
 // one, and a profile can move OpenCode's data folder. It is read once per
-// process, again only after a shell that failed. Tests replace it.
-var loginEnv = func() func() []string {
+// process; a shell that failed is asked again after loginRetry.
+var loginEnv = loginEnvOf(time.Now, func() []string {
+	shell := os.Getenv("SHELL")
+	if shell == "" {
+		shell = "/bin/sh"
+	}
+	return loginShellEnv(context.Background(), shell)
+})
+
+const loginRetry = 10 * time.Minute
+
+func loginEnvOf(now func() time.Time, ask func() []string) func() []string {
 	var mu sync.Mutex
 	var got []string
+	var failed time.Time
 	return func() []string {
 		mu.Lock()
 		defer mu.Unlock()
-		if got == nil {
-			shell := os.Getenv("SHELL")
-			if shell == "" {
-				shell = "/bin/sh"
+		if got == nil && (failed.IsZero() || now().Sub(failed) >= loginRetry) {
+			if got = ask(); got == nil {
+				failed = now()
 			}
-			got = loginShellEnv(context.Background(), shell)
 		}
 		return got
 	}
-}()
+}
 
 const envMarker = "__watchtower_env__"
 

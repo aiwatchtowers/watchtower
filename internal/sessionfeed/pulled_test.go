@@ -210,11 +210,12 @@ func TestPulledFeedEarlierPage(t *testing.T) {
 	require.NoError(t, err)
 	_, _, err = BuildTailContext(t.Context(), convs, nil, nil, "b", 1)
 	require.NoError(t, err)
-	assert.Equal(t, []bool{false, true}, follow)
-	assert.False(t, convs[0].FollowUp, "the caller's own list is not changed")
+	assert.Equal(t, []bool{false, false}, follow, "the first answer has the page")
 
 	_, _, err = BuildTailContext(t.Context(), convs, nil, nil, "gone", 1)
 	require.ErrorIs(t, err, ErrPartialPage)
+	assert.Equal(t, []bool{false, false, false, true}, follow)
+	assert.False(t, convs[0].FollowUp, "the caller's own list is not changed")
 	assert.NotContains(t, err.Error(), "no such entry", "the app ends its paging for good on that text")
 	partial = false
 	_, _, err = BuildTailContext(t.Context(), convs, nil, nil, "gone", 1)

@@ -142,7 +142,7 @@ func resumeStatus(read feedReader, raw []byte, want *sessionfeed.Feed) string {
 }
 
 // gapStatus: with a record lost the feed is whole again once the CLI may be
-// asked. Every record is tried whose loss costs an entry.
+// asked. Every record is tried whose loss changes the feed.
 func gapStatus(alone, asking feedReader, raw []byte, want *sessionfeed.Feed) string {
 	lines := bytes.SplitAfter(bytes.TrimRight(raw, "\n"), []byte("\n"))
 	tried := 0
@@ -153,7 +153,7 @@ func gapStatus(alone, asking feedReader, raw []byte, want *sessionfeed.Feed) str
 		if err != nil {
 			return fmt.Sprintf("the feed fails without record %d: %v", i+1, err)
 		}
-		if len(f.Entries) >= len(want.Entries) {
+		if bytes.Equal(entriesJSON(f), entriesJSON(want)) {
 			continue
 		}
 		tried++
@@ -162,11 +162,11 @@ func gapStatus(alone, asking feedReader, raw []byte, want *sessionfeed.Feed) str
 		case err != nil:
 			return fmt.Sprintf("the feed fails on the lost record %d: %v", i+1, err)
 		case !bytes.Equal(entriesJSON(f), entriesJSON(want)):
-			return fmt.Sprintf("the entry of the lost record %d is not fetched", i+1)
+			return fmt.Sprintf("the feed without the lost record %d is not whole again", i+1)
 		}
 	}
 	if tried == 0 {
-		return "no lost record costs the recorded transcript an entry"
+		return "no lost record changes the recorded transcript's feed"
 	}
 	return statusPass
 }

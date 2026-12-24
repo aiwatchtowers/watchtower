@@ -34,8 +34,8 @@ type Conversation struct {
 	// Env is where a PulledFeed finds its CLI, set by the module's adapter;
 	// nil when no program may be started for this conversation.
 	Env *harness.Env
-	// FollowUp tells a PulledFeed that the caller reads on in a chat it has
-	// shown already (an earlier page).
+	// FollowUp tells a PulledFeed that the caller has shown entries of this
+	// chat that the last answer lacked (BuildTailContext).
 	FollowUp bool
 }
 
@@ -143,17 +143,21 @@ func BuildTail(convs []Conversation, after *Cursor, asks AskLookup, before strin
 
 // BuildTailContext is BuildTail under ctx, as BuildContext.
 func BuildTailContext(ctx context.Context, convs []Conversation, after *Cursor, asks AskLookup, before string, n int) (*Feed, string, error) {
-	if before != "" {
-		convs = slices.Clone(convs)
-		for i := range convs {
-			convs[i].FollowUp = true
-		}
-	}
 	feed, dirs, err := build(ctx, convs, after, asks)
 	if err != nil {
 		return nil, "", err
 	}
 	start, end, err := tailBounds(feed.Entries, before, n)
+	if errors.Is(err, errNoEntry) && slices.ContainsFunc(convs, Conversation.Pulled) {
+		convs = slices.Clone(convs)
+		for i := range convs {
+			convs[i].FollowUp = true
+		}
+		if feed, dirs, err = build(ctx, convs, after, asks); err != nil {
+			return nil, "", err
+		}
+		start, end, err = tailBounds(feed.Entries, before, n)
+	}
 	if err != nil {
 		if feed.Partial && errors.Is(err, errNoEntry) {
 			err = ErrPartialPage

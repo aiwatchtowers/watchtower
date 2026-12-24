@@ -36,18 +36,20 @@ type logPos struct {
 	// seq is the highest seq read, -1 for none; back is how far before off
 	// its line starts: that line is what a cursor is checked against.
 	seq, back int64
-	exported  int64 // when an export was last started (Unix seconds), 0 never
+	exported  int64 // when an export last ended (Unix seconds), 0 never
 	owed      bool  // the entries miss something only an export has
-	failed    bool  // and the reader said that it could not be read
+	failed    bool  // and the cursor's caller was told so
 	truncated bool  // the plugin stopped writing the log
-	unlogged  bool  // the export has a chat of which the log has nothing
+	// unchecked: no export has said yet whether the log has everything. A
+	// plugin that died leaves a log that only looks whole.
+	unchecked bool
 }
 
-func start() logPos { return logPos{seq: -1} }
+func start() logPos { return logPos{seq: -1, unchecked: true} }
 
 func (p logPos) mark() string {
 	flags := 0
-	for i, f := range []bool{p.owed, p.failed, p.truncated, p.unlogged} {
+	for i, f := range []bool{p.owed, p.failed, p.truncated, p.unchecked} {
 		if f {
 			flags |= 1 << i
 		}
@@ -80,7 +82,7 @@ func positionOf(c sessionfeed.Cursor) (logPos, bool) {
 		return start(), false
 	}
 	return logPos{off: c.Offset, seq: n[0] - 1, back: n[1], exported: n[2],
-		owed: n[3]&1 != 0, failed: n[3]&2 != 0, truncated: n[3]&4 != 0, unlogged: n[3]&8 != 0}, true
+		owed: n[3]&1 != 0, failed: n[3]&2 != 0, truncated: n[3]&4 != 0, unchecked: n[3]&8 != 0}, true
 }
 
 // openLog opens the log for reading. The agent can write beside it, so a
@@ -185,7 +187,6 @@ func (p *logPos) scan(ctx context.Context, f *os.File, m *mapper, lines *atomic.
 		switch {
 		case p.seq < 0:
 			p.owed = p.owed || (seq != 0 && (seq > headSeq || l.Type != "session.inbox.enqueued"))
-			p.unlogged = false
 		case seq > p.seq+1:
 			p.owed = true
 		}
