@@ -1,0 +1,101 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><title>Local model setup</title><style>
+/* Hash: #dark, #ollama, #models, #download, #unavailable; combine as #dark-models. */
+:root{--bg:#ececec;--card:#fff;--t:#1d1d1f;--s:#6e6e73;--l:#d8d8dc;--a:#0a6cff;--w:#a35400;--g:#1f7a35;--f:#f4f4f6;--sel:#e7f0ff}
+body.dark{--bg:#1e1e20;--card:#2a2a2d;--t:#f2f2f4;--s:#a1a1a8;--l:#434348;--a:#3d8bff;--w:#ffb454;--g:#5fd07a;--f:#333337;--sel:#26364f}
+*{box-sizing:border-box}
+body{margin:0;padding:24px;background:var(--bg);color:var(--t);font:13px/1.45 -apple-system,sans-serif;width:1012px}
+h1{font-size:16px;margin:0 0 14px}.grp{margin-bottom:34px}
+.grid{display:grid;grid-template-columns:repeat(2,470px);gap:24px;align-items:start}
+h2{font-size:12px;color:var(--s);margin:0 0 8px;font-weight:500}
+.c{background:var(--card);border:1px solid var(--l);border-radius:10px;padding:16px}h3{margin:0 0 12px;font-size:13px}
+.sheet{box-shadow:0 6px 22px rgba(0,0,0,.16)}
+.step{color:var(--s);font-size:11px;margin-bottom:2px}.sheet h3{font-size:15px;margin-bottom:8px}
+p{margin:0 0 10px}
+.r{display:flex;justify-content:space-between;align-items:center;margin:10px 0;gap:12px}.s{color:var(--s);font-size:11px}
+.sw{width:32px;height:18px;border-radius:9px;background:var(--l);position:relative;flex:none}.sw:after{content:"";position:absolute;width:14px;height:14px;border-radius:7px;background:#fff;top:2px;left:2px}
+.on{background:var(--a)}.on:after{left:16px}.k{display:flex;gap:20px;margin:10px 0}
+.b{display:inline-block;width:13px;height:13px;border:1px solid var(--s);border-radius:3px;margin-right:6px;vertical-align:-2px;font:11px/12px sans-serif;text-align:center;color:#fff}
+.b.x{background:var(--a);border-color:var(--a)}
+.f{border:1px solid var(--l);border-radius:5px;padding:4px 8px;width:250px;flex:none}
+.bt{display:inline-block;border:1px solid var(--l);border-radius:5px;padding:3px 12px;white-space:nowrap}
+.p{background:var(--a);border-color:var(--a);color:#fff}
+.w{color:var(--w)}.g{color:var(--g)}.o{opacity:.45}
+.foot{display:flex;justify-content:flex-end;gap:8px;margin-top:16px}.foot .left{margin-right:auto}
+.m{display:grid;grid-template-columns:16px 1fr auto;gap:4px 10px;padding:9px 10px;border-radius:8px;background:var(--f);margin-bottom:6px}
+.m.sel{background:var(--sel)}.m .n{font-weight:600}.m .d{grid-column:2/4;color:var(--s);font-size:12px}
+.rd{width:13px;height:13px;border:1px solid var(--s);border-radius:50%;margin-top:3px}.sel .rd{border:4px solid var(--a)}
+.tag{display:inline-block;border-radius:9px;padding:0 7px;font-size:11px;font-weight:500;border:1px solid var(--l);color:var(--s);margin-left:6px}
+.tag.rec{color:var(--g);border-color:var(--g)}
+.bar{height:6px;border-radius:3px;background:var(--l);overflow:hidden;margin:12px 0 6px}.bar i{display:block;height:100%;background:var(--a)}
+.spin{display:inline-block;width:11px;height:11px;border:2px solid var(--l);border-top-color:var(--s);border-radius:50%;margin-right:7px;vertical-align:-1px}
+table{border-collapse:collapse;width:100%}td{padding:4px 8px 4px 0;vertical-align:top}td:first-child{color:var(--s);white-space:nowrap}
+.note{display:flex;gap:10px;align-items:flex-start}.ic{width:30px;height:30px;border-radius:7px;background:var(--a);flex:none}
+</style><body><div id="root"></div><script>
+const row=(l,r,c="")=>`<div class="r ${c}"><span>${l}</span>${r}</div>`;
+const bt=(t,c="")=>`<span class="bt ${c}">${t}</span>`;
+const foot=(left,...r)=>`<div class="foot">${left?`<span class="left">${left}</span>`:""}${r.join("")}</div>`;
+const sheet=(step,title,body)=>`<div class="c sheet">${step?`<div class="step">Step ${step} of 3</div>`:""}<h3>${title}</h3>${body}</div>`;
+const srcs=(n,dim)=>`<div class="k ${dim?"o":""}">${["Slack","Email","Meetings"].map((s,i)=>`<span><i class="b ${i<n?"x":""}">${i<n?"✓":""}</i>${s}</span>`).join("")}</div>`;
+const field=t=>`<span class="f">${t}</span>`;
+// The settings section. o: on, model row, unavailable choice, warning, status, extra lines.
+const section=({on=0,ticks=0,model,cloud=0,status="",cls="",extra="",org=0})=>`<div class="c ${org?"o":""}"><h3>On This Mac Only</h3>
+${row("Process selected data on this Mac only",`<i class="sw ${on?"on":""}"></i>`)}${srcs(ticks,!on)}
+${row("Local model",model)}${row("Local server",field("http://127.0.0.1:11434"))}
+${row("Run on battery power",'<i class="sw"></i>',on?"":"o")}
+${row("When the local model is unavailable",`<span class="f" style="width:200px">${cloud?"Send to Claude or Codex":"Wait"} ⌄</span>`,on?"":"o")}
+${cloud?`<p class="w">Ticked data can leave this Mac: raw text from Slack and Email goes to Claude or Codex when the local model has been missing for 30 minutes.</p>`:""}
+${row(`<span class="${cls}">${status}</span>`,bt("Test",on?"":"o"))}${extra}</div>`;
+const chosen=`<span>${bt("Set Up…")} <span class="f" style="display:inline-block;width:180px">Muse Glimmer 1.5 ⌄</span></span>`;
+const M={
+muse:["Muse Glimmer 1.5","19 GB download · 32 GB memory or more","The most accurate in our tests. Slower."],
+qwen:["Qwen 4 35B","36 GB download · 64 GB memory or more","The fastest in our tests. Sometimes puts Chinese characters into answers."],
+gemma:["Gemma 4 12B","8 GB download · 16 GB memory or more","Smaller and simpler."],
+q9:["Qwen 3.5 9B","7 GB download · 16 GB memory or more","The smallest here. Expect weaker summaries."]};
+const mod=(k,sel,tags="",over="",dim=0)=>`<div class="m ${sel?"sel":""} ${dim?"o":""}"><i class="rd"></i><span><span class="n">${M[k][0]}</span>${tags}</span><span></span><span class="d">${over||M[k][2]}<br>${M[k][1]}</span></div>`;
+const rec='<span class="tag rec">Recommended</span>',un='<span class="tag">Not tested by us</span>',inst='<span class="tag">Installed</span>',tight='<span class="tag">Tight on this Mac</span>';
+const mac=(m,d)=>`<p class="s" style="margin-top:10px">This Mac: ${m} GB memory, ${d} GB free. For another model, add it in Ollama and choose it under Local model.</p>`;
+const pick="Choose a model",dl=(p,t)=>`<div class="bar"><i style="width:${p}%"></i></div><p class="s">${t}</p>`;
+const G=[
+["ollama","Setup, step 1: Ollama",[
+["Settings, no model yet",section({model:bt("Set Up Local Model…","p"),status:'<span class="s">Set up a local model to turn this on</span>'})],
+["Ollama not found",sheet(1,"Install Ollama","<p>Ollama is a free app that runs AI models on this Mac. Download it from its site, install it and open it. Watchtower finds it by itself.</p><p class='s'><i class='spin'></i>Looking for Ollama</p>"+foot("",bt("Cancel"),bt("Open ollama.com","p")))],
+["Installed, not running",sheet(1,"Open Ollama","<p>Ollama is installed on this Mac but isn't running.</p>"+foot("",bt("Cancel"),bt("Open Ollama","p")))],
+["It did not start within 30 seconds",sheet(1,"Open Ollama","<p class='w'>Ollama didn't start.</p><p>Open it from your Applications folder. If it shows a message, answer it there.</p><p class='s'><i class='spin'></i>Looking for Ollama</p>"+foot("",bt("Cancel"),bt("Try Again","p")))],
+["The address names another computer",sheet(1,"Use Ollama on this Mac","<p>The server address is <b>http://192.0.2.10:11434</b>, which is another computer. Ticked data may only go to a model on this Mac.</p><p class='s'>The Ollama provider in AI settings uses the same address and changes with it.</p>"+foot("",bt("Cancel"),bt("Use This Mac","p")))],
+["Something else answers at the address",sheet(1,"Ollama doesn't answer","<p class='w'>Another program answers at http://127.0.0.1:11434.</p><p>Quit that program, or enter Ollama's address under Local server.</p>"+foot("",bt("Cancel"),bt("Check Again","p")))],
+["Turned off by the organization, before setup",section({org:1,model:bt("Set Up Local Model…"),status:"Managed by your organization"})],
+["Turned off by the organization, during setup",sheet(0,"Local AI is turned off by your organization","<p>Setup can't go on. Nothing was changed.</p>"+foot("",bt("Close","p")))],
+]],
+["models","Setup, step 2: the model",[
+["Mac with 48 GB or more (here 64 GB)",sheet(2,pick,mod("muse",1,rec)+mod("qwen",0)+mod("gemma",0,un)+mod("q9",0,un)+mac(64,412)+foot("",bt("Cancel"),bt("Download 19 GB","p")))],
+["Mac with 32 GB",sheet(2,pick,mod("gemma",1,'<span class="tag rec">Fits this Mac</span>'+un)+mod("muse",0,tight,"The most accurate in our tests. Other apps may slow down while it works.")+mod("q9",0,un)+mod("qwen",0,"","Needs more memory than this Mac has.",1)+mac(32,180)+foot("",bt("Cancel"),bt("Download 8 GB","p")))],
+["Mac with 16 GB: nothing is recommended",sheet(2,pick,"<p class='w'>This Mac has little memory for a local model. These two may run, but other apps can slow down.</p>"+mod("q9",0,un+tight)+mod("gemma",0,un+tight)+mod("muse",0,"","Needs more memory than this Mac has.",1)+mod("qwen",0,"","Needs more memory than this Mac has.",1)+mac(16,95)+foot("",bt("Cancel"),bt("Download","p o")))],
+["Not enough disk space",sheet(2,pick,mod("muse",1,rec)+mod("qwen",0)+mod("gemma",0,un)+mod("q9",0,un)+"<p class='w'>Muse Glimmer 1.5 needs 29 GB of free space, and this Mac has 12 GB. Free some space or choose a smaller model.</p>"+foot("",bt("Cancel"),bt("Check Again"),bt("Download 19 GB","p o")))],
+["Already on this Mac",sheet(2,pick,mod("muse",1,rec+inst)+mod("qwen",0)+mod("gemma",0,un)+mod("q9",0,un)+mac(64,393)+foot("",bt("Cancel"),bt("Use This Model","p")))],
+["Ollama is too old for the model",sheet(2,"Update Ollama","<p>Muse Glimmer 1.5 needs Ollama 0.40.25 or newer. This Mac has 0.40.10.</p><p>Install the new version from the site. Watchtower goes on when it is running.</p><p class='s'><i class='spin'></i>Waiting for the new version</p>"+foot(bt("Choose Another Model"),bt("Cancel"),bt("Open ollama.com","p")))],
+]],
+["download","Setup, steps 2 and 3: download and test",[
+["Downloading",sheet(2,"Downloading Muse Glimmer 1.5",dl(43,"8.2 of 19 GB · about 6 minutes left")+"<p>You can close this window. The download goes on while Watchtower is open.</p>"+foot(bt("Cancel Download"),bt("Close","p")))],
+["The same download in Settings, window closed",section({model:`<span><span class="s" style="font-size:13px"><i class="spin"></i>Downloading · 43%</span> &nbsp;${bt("Show")}</span>`,status:'<span class="s">Set up a local model to turn this on</span>'})],
+["Watchtower was closed during the download",sheet(2,"Download stopped",dl(43,"8.2 of 19 GB")+"<p>Watchtower was closed before the download finished. If Ollama was restarted too, it may start over.</p>"+foot(bt("Choose Another Model"),bt("Cancel"),bt("Continue","p")))],
+["No internet",sheet(2,"Download stopped",dl(43,"8.2 of 19 GB")+"<p class='w'>There is no internet connection.</p><p>What is already downloaded is kept.</p>"+foot(bt("Choose Another Model"),bt("Cancel"),bt("Try Again","p")))],
+["Download failed for another reason",sheet(2,"Download failed","<p class='w'>Ollama couldn't download Muse Glimmer 1.5.</p><p class='s'>Ollama's message: write error: no space left on device</p>"+foot(bt("Choose Another Model"),bt("Cancel"),bt("Try Again","p")))],
+["Testing",sheet(3,"Testing Muse Glimmer 1.5","<p><i class='spin'></i>Asking the model a short made-up question. The first start can take a few minutes.</p>"+foot("",bt("Cancel")))],
+["The test failed",sheet(3,"Muse Glimmer 1.5 doesn't work yet","<p class='w'>The model didn't answer in time.</p><p>Quit apps that use a lot of memory and try again, or choose a smaller model. Your settings were not changed.</p>"+foot(bt("Choose Another Model"),bt("Cancel"),bt("Try Again","p")))],
+["Done",sheet(3,"Muse Glimmer 1.5 is ready","<p class='g'>The model answered and is now your local model.</p><p>Nothing else changes until you turn on <b>Process selected data on this Mac only</b> and tick what stays here.</p>"+foot("",bt("Done","p")))],
+]],
+["unavailable","When the local model is unavailable",[
+["Wait (default): as today",section({on:1,ticks:2,model:chosen,cls:"w",status:"Local server isn't running · work has been waiting since 14:20"})],
+["Choosing “Send to Claude or Codex” asks first",sheet(0,"Let ticked data leave this Mac?","<p>When the local server or model has been missing for 30 minutes, Watchtower will send raw text from Slack and Email to Claude or Codex. Work that is already waiting goes too.</p><p>What was sent can't be taken back.</p>"+foot("",bt("Allow Sending"),bt("Keep Waiting","p")))],
+["Sending allowed, local model works",section({on:1,ticks:2,model:chosen,cloud:1,cls:"g",status:"Ready"})],
+["Sending allowed, first 30 minutes",section({on:1,ticks:2,model:chosen,cloud:1,cls:"w",status:"Local server isn't running · work goes to Claude or Codex from 14:50"})],
+["Sending now",section({on:1,ticks:2,model:chosen,cloud:1,cls:"w",status:"Local server isn't running · work has been going to Claude or Codex since 14:50",extra:row('<span class="s">14 items sent to Claude or Codex this week</span>',bt("Show"))})],
+["Sending allowed, on battery: still waits",section({on:1,ticks:2,model:chosen,cloud:1,cls:"w",status:"Waiting for power · work has been waiting since 14:20"})],
+["Show: what was sent",sheet(0,"Sent to Claude or Codex",`<table><tr><td>Dec 24, 15:10</td><td>Email summary</td><td>Email</td><td>Claude</td></tr><tr><td>Dec 24, 14:52</td><td>Daily briefing</td><td>Slack, Email</td><td>Claude</td></tr><tr><td>Dec 24, 14:51</td><td>Channel digest</td><td>Slack</td><td>Codex</td></tr><tr><td>Dec 24, 14:50</td><td>Channel digest</td><td>Slack</td><td>Claude</td></tr></table><p class="s" style="margin-top:8px">Kept for 30 days. The text itself is not kept here.</p>`+foot("",bt("Close","p")))],
+["One notification when sending starts",`<div class="c sheet note"><i class="ic"></i><div><b>Slack and Email text is going to Claude or Codex</b><br>The local server isn't running. Open Ollama to keep the data on this Mac.</div></div>`],
+]]];
+function draw(){const h=location.hash.slice(1).split("-");document.body.className=h.includes("dark")?"dark":"";
+const only=G.filter(g=>h.includes(g[0]));
+root.innerHTML=(only.length?only:G).map(([,t,s])=>`<div class="grp"><h1>${t}</h1><div class="grid">${s.map(([n,x])=>`<section><h2>${n}</h2>${x}</section>`).join("")}</div></div>`).join("")}
+onhashchange=draw;draw();
+</script></body></html>
