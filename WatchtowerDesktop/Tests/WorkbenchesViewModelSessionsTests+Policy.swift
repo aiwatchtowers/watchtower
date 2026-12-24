@@ -105,4 +105,34 @@ extension WorkbenchesViewModelSessionsTests {
             XCTAssertEqual(looks, record == .pending ? WorkbenchesViewModel.startConfirmationPolls : 2, "\(record)")
         }
     }
+
+    /// A session closed or deleted while its start is being confirmed is not
+    /// a started one.
+    func testASessionClosedDuringTheConfirmationIsNotStarted() async throws {
+        let preparing = try XCTUnwrap(AgentKind.allCases.first { $0.row?.caps.preparesSession == true })
+        let p = try await workbenchWithFolder()
+        for deletes in [false, true] {
+            let row = try await insertSession(.init(
+                projectID: p, kind: XCTUnwrap(TerminalSession.Kind(rawValue: preparing.rawValue)), title: "s", folderPath: acme,
+                agentSessionID: XCTUnwrap(preparing.session.newSessionID())
+            ))
+            let vm = makeVM()
+            center.agentLaunchArgs = { _, _, _ in AgentLaunchArgs(binary: "/Users/example/bin/agent", pathPrepend: "", args: []) }
+            newRunRecord = .pending
+            var looks = 0
+            vm.startConfirmationSleep = { [weak self] _ in
+                looks += 1
+                guard looks == 2 else { return }
+                if deletes { await vm.delete(row) } else { await self?.center.close(sessionID: row.id) }
+            }
+            var thrown: WorkbenchesViewModel.TargetStartError?
+            do {
+                _ = try await vm.resume(row, placement: .background)
+            } catch let error as WorkbenchesViewModel.TargetStartError {
+                thrown = error
+            }
+            XCTAssertEqual(thrown, .closedElsewhere, "deletes: \(deletes)")
+            XCTAssertEqual(looks, 2)
+        }
+    }
 }

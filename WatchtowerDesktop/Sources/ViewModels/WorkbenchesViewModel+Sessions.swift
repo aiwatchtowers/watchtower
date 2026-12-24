@@ -74,7 +74,8 @@ extension WorkbenchesViewModel {
         /// The iPhone is closing this session (the hub marked its row and
         /// has not decided): it does not resume.
         case closingElsewhere
-        /// The row is gone: the iPhone closed it.
+        /// The row is gone: the iPhone closed it; or the session was closed
+        /// while its start was being confirmed (`confirmStart`).
         case closedElsewhere
     }
 

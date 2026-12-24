@@ -1175,6 +1175,90 @@ final class HostedTerminalSessionTests: XCTestCase {
         XCTAssertEqual(session.runRecord, .unreached)
     }
 
+    /// A first Start fresh lost before Launched whose run marked itself and
+    /// ended with its host: the agent ran on the new conversation, which
+    /// stays. Without a new mark the launch never happened.
+    func testALostStartFreshWhoseRunMarkedItselfUndoesNothing() async throws {
+        for marks in [true, false] {
+            transports = []
+            let mark = FakeRunMark("100")
+            let (session, first, calls) = try await freshSession(mark: mark)
+            var exits: [Int32?] = []
+            session.onExit = { [weak session] in
+                exits.append($0)
+                XCTAssertEqual(session?.neverStarted, !marks)
+            }
+            if marks { mark.value = "200" }
+            transports[0].listed = []
+            first.hangUp()
+            await waitBounded { exits.count == 1 }
+            for _ in 0..<5 { await Task.yield() }
+            XCTAssertEqual(exits, [nil])
+            XCTAssertEqual(session.runRecord, marks ? .recorded : .unreached)
+            XCTAssertEqual(calls.undos, marks ? 0 : 1)
+        }
+    }
+
+    /// Only the pane's attach failed, not the run the host lists: the row
+    /// goes on answering for it, and an absent or unread mark is no failure.
+    func testAFailedAttachIsNoFailedStart() async throws {
+        for refused in [false, true] {
+            for old in ["100", nil] {
+                transports = []
+                let mark = FakeRunMark(old)
+                let session = HostedTerminalSession(client: await connectedClient())
+                clock.drive(session)
+                session.runMark = { try mark.read() }
+                session.attach(SessionHostSessionInfo(row: 7, run: "go-run", pid: 4242, startedAtMs: 1, exited: false, code: nil))
+                await session.connecting?.value
+                let pane = try XCTUnwrap(transports.last)
+                if refused {
+                    pane.push(.json(.error, SessionHostErrorMessage(message: "attach: refused")))
+                } else {
+                    pane.hangUp()
+                }
+                XCTAssertTrue(session.neverStarted)
+                XCTAssertEqual(session.runRecord, old == nil ? .pending : .unknown)
+                mark.unreadable = true
+                XCTAssertEqual(session.runRecord, .pending, "asked again at the next look")
+                mark.unreadable = false
+                mark.value = "200"
+                XCTAssertEqual(session.runRecord, .unknown, "marked: not a failed start")
+            }
+        }
+    }
+
+    /// A launch refused for another client's run attaches it: the mark read
+    /// at the open is compared, so the start waits for the run's own. One
+    /// that marked before the open is never called failed, but by its code.
+    func testARunAttachedInsteadWaitsForItsMark() async throws {
+        for (code, marks, record) in [(1, false, SessionRunRecord.unknown), (119, false, .missing), (1, true, .recorded), (119, true, .recorded)] {
+            transports = []
+            let mark = FakeRunMark("100")
+            let session = HostedTerminalSession(client: await connectedClient())
+            clock.drive(session)
+            session.runMark = { try mark.read() }
+            session.start(TerminalLaunch(executable: "/bin/zsh", args: ["-l"], currentDirectory: "/tmp/acme",
+                                         environment: ["WATCHTOWER_TERMINAL_SESSION_ID=7"], rowID: 7))
+            await session.connecting?.value
+            transports.last?.push(rowRunning("wake-run"))
+            await waitBounded { transports.count == 3 }
+            await session.connecting?.value
+            let pane = try XCTUnwrap(transports.last)
+            XCTAssertEqual(pane.sent.map(\.type), [.hello, .attach])
+            pane.push(.json(.attached, SessionHostSessionInfo(
+                row: 7, run: "wake-run", pid: 4242, startedAtMs: 1, exited: false, code: nil
+            )))
+            XCTAssertEqual(session.runRecord, .pending, "the older mark is no answer")
+            if marks {
+                mark.value = "200"
+                XCTAssertEqual(session.runRecord, .recorded)
+            }
+            pane.push(.json(.exit, SessionHostExit(code: code)))
+            XCTAssertEqual(session.runRecord, record, "\(code), marks: \(marks)")
+        }
+    }
+
     /// The undo's write fails: the pane says that the previous conversation
     /// was not given back, once, with no second try.
     func testAnUndoThatFailsIsSaidInThePane() async throws {

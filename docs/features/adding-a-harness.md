@@ -132,16 +132,25 @@ change beyond its capability row.
    says so, a Start fresh gives the replaced conversation back, the end is no
    failed resume. An automation's or a target's start, and a background
    reopen, wait up to 3 s for the mark, the pane's end or Go's answer on the
-   row (`confirmStart`). When the row cannot be read at the end of a run, the
-   pane goes by exit 119 alone. The mark waits at most 1.5 s for the
+   row (`confirmStart`). A row that cannot be read is asked again until the
+   run or the watch ends; then
+   exit 119 alone says that no agent ran. Only a launch of the app's own can
+   be answered as never reached: an attach that fails says nothing of its
+   run, and a launch whose answer was lost has run when the row has a new
+   mark (a Start fresh then undoes nothing). A session closed or deleted
+   while its start is confirmed is not started ("This session was closed").
+   The mark waits at most 1.5 s for the
    database, below the watch.
    Limits: a run still going unmarked at the end of the watch (a slow login
    profile) is answered as running; if its mark then fails, the session is
    stopped, its pane ends with the reason, and the next open or wake starts
-   it again. A row launched again between the end of a run and the look at it
-   is not proof of the older run: Go answers that start as failed and leaves
-   the row alone; the Desktop's pane, which compares marks only, may take the
-   newer run's mark for its own and then undoes nothing. An app that opens on
+   it again. A changed mark means started whatever launch wrote it: the mark
+   of a newer run may be taken for that of the run asked for, by Go and by
+   the Desktop, and nothing is undone. A Desktop launch refused for another
+   client's live run attaches that run and compares its mark with the one
+   read at the open: a run that marked itself before the open is answered as
+   running at the end of the watch, and its end, but for exit 119, as an
+   ordinary one. An app that opens on
    a run it did not launch has no mark from before it: a marked row says
    nothing and its end is an ordinary exit. The rule covers only an agent
    whose module prepares its sessions (`harness.SessionPreparer`,
@@ -154,9 +163,14 @@ change beyond its capability row.
    `TestAStartOverABusyDatabaseIsAFailedStart`, `TestAnOpenKeepsAHostedRunAndItsState`,
    `TestAnUnmarkedRunForgottenBeforeTheNextLookIsAFailedStart`,
    `TestAMarkedRunsOwnExitIsNoFailedStart`, `TestWatchLaunchAsksTheMark`,
+   `TestAnUnreadableMarkIsAskedAgain`, `TestTheMarkBeforeALaunchThatCannotBeRead`,
+   `TestAFailedLaunchLeavesTheNewerOnesRowAlone`,
    `testAStartFreshWhoseRunLeftNoMarkUndoes`,
    `testAStartIsConfirmedByTheRunsMark`,
    `testABackgroundReopenIsConfirmedByTheRunsMark`,
+   `testALostStartFreshWhoseRunMarkedItselfUndoesNothing`,
+   `testAFailedAttachIsNoFailedStart`, `testARunAttachedInsteadWaitsForItsMark`,
+   `testASessionClosedDuringTheConfirmationIsNotStarted`,
    `TestOpenCodeRelaunchStoresTheFirstState`,
    `TestOpenCodeLaunchErrorAndHooksOrderByTime`; among the hooks
    `TestOpenCodeLateStateHookLoses`).

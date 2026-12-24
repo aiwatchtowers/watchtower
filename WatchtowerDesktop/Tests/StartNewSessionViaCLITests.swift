@@ -206,11 +206,11 @@ final class StartNewSessionViaCLITests: XCTestCase {
     /// by what comes of it, for an automation and a target alike. Over without
     /// the mark, by the pane (whatever its code) or by Go's answer on the row:
     /// a failed start. Marked: started, whatever its later exit. Still going
-    /// unmarked after the last look: running.
+    /// unmarked after the last look, or only its pane lost: running.
     func testAStartIsConfirmedByTheRunsMark() async throws {
         let preparing = try XCTUnwrap(AgentKind.allCases.first { $0.row?.caps.preparesSession == true })
         vm.readDefaultAgent = { preparing }
-        enum Then: CaseIterable { case exits119, exits1, goSaysSo, marks, marksAndExits119, nothing }
+        enum Then: CaseIterable { case exits119, exits1, goSaysSo, goSaysSoLast, paneLost, marks, marksAndExits119, nothing }
         let notMarked = WorkbenchesViewModel.TargetStartError.failed(GoSessionStartContract.runNotMarkedReason)
         let run = try await automationRun()
         for byTarget in [false, true] {
@@ -218,6 +218,9 @@ final class StartNewSessionViaCLITests: XCTestCase {
                 onSleep = { [weak self] id, n in
                     guard let self else { return }
                     if n == 1 { launchRun(row: id) }
+                    if then == .goSaysSoLast, n == 1 + WorkbenchesViewModel.startConfirmationPolls {
+                        await recordOnRow(id, failure: GoSessionStartContract.runNotMarkedReason)
+                    }
                     guard n == 3 else { return }
                     switch then {
                     case .exits119: await paneRun(id)?.push(.json(.exit, SessionHostExit(code: 119)))
@@ -227,7 +230,10 @@ final class StartNewSessionViaCLITests: XCTestCase {
                     case .marksAndExits119:
                         await mark(id)
                         await paneRun(id)?.push(.json(.exit, SessionHostExit(code: 119)))
-                    case .nothing: break
+                    case .paneLost:
+                        await (center.process(for: id) as? HostedTerminalSession)?.connecting?.value
+                        transports.last { !$0.sent(.attach).isEmpty }?.hangUp()
+                    case .goSaysSoLast, .nothing: break
                     }
                 }
                 var thrown: WorkbenchesViewModel.TargetStartError?
@@ -247,7 +253,7 @@ final class StartNewSessionViaCLITests: XCTestCase {
                 } catch let error as WorkbenchesViewModel.TargetStartError {
                     thrown = error
                 }
-                let fails = [.exits119, .exits1, .goSaysSo].contains(then)
+                let fails = [.exits119, .exits1, .goSaysSo, .goSaysSoLast].contains(then)
                 XCTAssertEqual(thrown, fails ? notMarked : nil, "\(then), target: \(byTarget)")
                 let id = try XCTUnwrap(runner.startedIDs.last)
                 XCTAssertGreaterThanOrEqual(sleeps[id] ?? 0, 3, "\(then): the first look at a running run is no answer")

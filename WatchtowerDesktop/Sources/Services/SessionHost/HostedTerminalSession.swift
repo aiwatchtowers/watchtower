@@ -333,7 +333,7 @@ final class HostedTerminalSession: TerminalSessionProcess {
         // `connect` clears a pending hang-up: a pane closed before the
         // refusal still hangs the attached run up once its pid arrives.
         let pending = hangUpOnBind
-        markCheck.begin(launching: false)
+        markCheck.attachInstead()
         connect(key) { .json(.attach, key) }
         hangUpOnBind = pending
     }
@@ -1027,7 +1027,12 @@ final class HostedTerminalSession: TerminalSessionProcess {
         // does a first launch that went out and was lost (`runLost`);
         // `endFresh`, `detach` and `lookUp` finding the run clear `fresh`
         // first, and a bound run cleared it on Launched, so the undo runs once.
-        if let attempt = fresh, attempt.retried || hostHeld { undo(attempt.start) }
+        // One whose run marked itself keeps its conversation, listed or not.
+        if record == .recorded {
+            neverStarted = false
+        } else if let attempt = fresh, attempt.retried || hostHeld {
+            undo(attempt.start)
+        }
         fresh = nil
         // The run ended before its agent: nothing ran on Start fresh's
         // conversation, and the end is not the session's own.

@@ -42,7 +42,8 @@ extension WorkbenchesViewModel {
     /// (`SessionRunRecord`); any other run passes at once. The mark says that
     /// it started; over without one, or `failed`, says that no agent ran. A
     /// run still going unmarked after the last look counts as running (a slow
-    /// login profile), unless the host had listed it as exited.
+    /// login profile), unless the host had listed it as exited. A session closed or
+    /// deleted meanwhile is not a started one.
     private func confirmStart(
         _ row: TerminalSession,
         listedExited: Bool = false,
@@ -50,6 +51,7 @@ extension WorkbenchesViewModel {
         failed: @MainActor () async -> Bool
     ) async throws {
         guard let center = terminalCenter else { return }
+        let opened = center.process(for: row.id) != nil
         var record = center.runRecord(of: row.id)
         for _ in 0..<Self.startConfirmationPolls where record == .pending {
             if await failed() {
@@ -58,6 +60,11 @@ extension WorkbenchesViewModel {
             }
             await sleep(Self.startConfirmationPoll)
             record = center.runRecord(of: row.id)
+        }
+        if record == .pending, await failed() { record = .missing } // Go's answer may land during the last sleep
+        // A close takes the process out first and the state last.
+        if center.process(for: row.id) == nil, opened || center.states[row.id] == .running {
+            throw TargetStartError.closedElsewhere
         }
         switch record {
         case .missing: throw notStarted(row, GoSessionStartContract.runNotMarkedReason)
