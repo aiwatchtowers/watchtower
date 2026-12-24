@@ -63,7 +63,6 @@ func markOn(t *testing.T) {
 // read no config file yet.
 func forgetLocalOnly() {
 	localOnlySeenOn.Delete(flagConfig)
-	localOnlySeenTicked.Delete(flagConfig)
 }
 
 func TestLocalOnlyMarker_WhatANewProcessKeepsHere(t *testing.T) {
@@ -208,4 +207,44 @@ func TestLocalOnlyMarker_AIQuery(t *testing.T) {
 	evs := runQuery(t, query(t, "next question", ptr("next question"), "SYSTEM"), "ai", "query", "--config", e.cfg, "--db-path", e.dbPath,
 		"--events", "v2", "--prompt-stdin", "--persist", "--conversation", fmt.Sprint(conv), "--turn", "t1")
 	assert.Contains(t, eventsText(evs), localTurnsLine)
+}
+
+// A file that says on and has no list of sources is damaged: all of them are
+// held, shown as ticked, and kept by the repair.
+func TestAILocal_OnWithoutTheListIsDamaged(t *testing.T) {
+	for name, list := range map[string]string{"no key": "", "no value": "    sources:\n"} {
+		t.Run(name, func(t *testing.T) {
+			d, _ := aiLocalFixture(t, "  local_only:\n    enabled: true\n    model: qwen\n"+list)
+			localOllama(t, "OK")
+			require.NoError(t, d.MarkLocalWaiting("meeting.recap", "1", time.Now()))
+			st := aiLocalStatus(t)
+			assert.Equal(t, "settings_unread", st.State)
+			assert.Equal(t, []string{"slack", "email", "meetings"}, st.Sources)
+			assert.True(t, aiLocalSet(t, "--enabled=false").NeedsConfirmation)
+			assert.True(t, aiLocalSet(t, "--remove-source", "meetings").NeedsConfirmation)
+
+			require.True(t, aiLocalSet(t, "--on-battery=true").Saved)
+			assert.Equal(t, []string{"slack", "email", "meetings"}, savedLocalOnly(t).Sources)
+			assert.Equal(t, "ready", aiLocalStatus(t).State)
+		})
+	}
+}
+
+// The first switch on writes the empty list, so it is not taken for damage.
+func TestAILocalSet_TheFirstOnHasNothingTicked(t *testing.T) {
+	for name, calls := range map[string][][]string{
+		"screen: the model, then the switch": {{"--model", "qwen"}, {"--enabled=true"}},
+		"one call":                           {{"--enabled=true", "--model", "qwen"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			aiLocalFixture(t, "")
+			localOllama(t, "OK")
+			for _, args := range calls {
+				require.True(t, aiLocalSet(t, args...).Saved)
+				assert.Contains(t, fileText(t), "sources: []")
+			}
+			assert.Equal(t, "no_source", aiLocalStatus(t).State)
+			assert.Empty(t, keptRawSources())
+		})
+	}
 }

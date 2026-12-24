@@ -17,6 +17,9 @@
     {"name": "on, unknown source", "config": "ai:\n  local_only:\n    enabled: true\n    model: local-model\n    sources: [jira]\n", "marked": ["slack", "email", "meetings"], "unmarked": ["slack", "email", "meetings"], "on": false},
     {"name": "on", "config": "ai:\n  local_only:\n    enabled: true\n    model: local-model\n    sources: [slack]\n", "marked": ["slack"], "unmarked": ["slack"], "on": true},
     {"name": "on, nothing ticked", "config": "ai:\n  local_only:\n    enabled: true\n    model: local-model\n    sources: []\n", "marked": [], "unmarked": [], "on": true},
+    {"name": "on without the list", "config": "ai:\n  local_only:\n    enabled: true\n    model: local-model\n", "marked": ["slack", "email", "meetings"], "unmarked": ["slack", "email", "meetings"], "on": false},
+    {"name": "on, list without a value", "config": "ai:\n  local_only:\n    enabled: true\n    model: local-model\n    sources:\n", "marked": ["slack", "email", "meetings"], "unmarked": ["slack", "email", "meetings"], "on": false},
+    {"name": "off without the list", "config": "ai:\n  local_only:\n    enabled: false\n    model: local-model\n", "marked": [], "unmarked": [], "on": false},
     {"name": "off by hand", "config": "ai:\n  local_only:\n    enabled: false\n    model: local-model\n    sources: [slack]\n", "marked": [], "unmarked": [], "on": false}
   ]
 }

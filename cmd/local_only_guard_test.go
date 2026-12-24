@@ -298,7 +298,6 @@ func newRawFixture(t *testing.T) *rawFixture {
 func (f *rawFixture) tick(t *testing.T, enabled bool, sources ...string) {
 	t.Helper()
 	localOnlySeenOn.Delete(f.config)
-	localOnlySeenTicked.Delete(f.config)
 	_ = os.Remove(f.config + markerSuffix)
 	body := fmt.Sprintf("active_workspace: test\ndb:\n  schema_format: %d\n", db.CurrentSchemaFormat)
 	if len(sources) > 0 {

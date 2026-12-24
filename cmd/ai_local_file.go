@@ -29,8 +29,9 @@ type localOnlyFile struct {
 	// unclear: the file is damaged and does not say whether the switch is on.
 	// Only a call that says it may change such settings.
 	unclear bool
-	// lost: the file does not say it, yet the marker beside it says that the
-	// switch was on. Every process holds everything.
+	// lost: a part of the settings is gone. The file does not say whether the
+	// switch is on, yet the marker beside it says that it was; or it says on and
+	// has no list of sources. Every process holds everything.
 	lost bool
 }
 
@@ -56,9 +57,12 @@ func readLocalOnlyFile(path string) (localOnlyFile, error) {
 	}
 	if !said && config.LocalOnlyMarked(path) {
 		f.lost, f.unclear = true, true
-		if len(f.kept.Sources) == 0 {
-			f.kept.Sources = everythingHeld().Sources
-		}
+	}
+	if _, listed := config.LocalOnlySpelled(raw); kept.Enabled && !listed {
+		f.lost = true
+	}
+	if f.lost && len(f.kept.Sources) == 0 {
+		f.kept.Sources = everythingHeld().Sources
 	}
 	return f, nil
 }

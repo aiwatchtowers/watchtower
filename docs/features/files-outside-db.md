@@ -66,7 +66,7 @@
 - **Writers**: any process that reads "on" while the marker is missing (`config.KeepLocalOnlyMarker`, `LocalOnlyMarker.keep`); a failure never fails the read and is logged once. `ai local set --enabled=true` writes it before the settings and refuses when it cannot.
 - **When it is removed**: when `ai local set` has written settings that say off. "Remove everything" removes it with its folder. No reader removes it.
 - **Races**: every write and removal happens under config.yaml's write lock. A reader does not wait for the lock, and under it reads the file again: only a file that still says on gets a marker, so a reader late by an off does not bring it back.
-- **Limit**: the marker does not say which sources were ticked. In a process that starts anew, a file that says on and has no `sources` key reads as on with nothing ticked.
+- **No list of sources**: the marker does not say which sources were ticked. A file that says on and has no `sources` value is damaged, marker or not, so everything is held; `sources: []`, which `ai local set` writes, is nothing ticked.
 
 ## Not in Stage A
 

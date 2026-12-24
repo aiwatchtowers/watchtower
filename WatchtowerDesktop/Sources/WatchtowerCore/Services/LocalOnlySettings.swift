@@ -107,18 +107,16 @@ package struct LocalOnlySettings: Equatable, Sendable {
     /// the switch being off (Go: `readLocalOnly`). `LocalOnlyMarker` says the same
     /// to an app that starts later.
     package static func current(configPath path: String) -> Self {
-        let before = seen.withLock { $0[path] ?? Seen() }
-        let wasOn = before.on || LocalOnlyMarker.exists(for: path)
+        let wasOn = seenOn.withLock { $0.contains(path) } || LocalOnlyMarker.exists(for: path)
         guard let data = FileManager.default.contents(atPath: path) else {
             // A missing file is an install with the defaults.
             return wasOn || FileManager.default.fileExists(atPath: path) ? .everything : .off
         }
         do {
             let file = try read(data)
-            if wasOn && !file.saysEnabled || before.ticked && file.enabled && !file.saysSources { return .everything }
+            if wasOn && !file.saysEnabled { return .everything }
             if file.enabled {
-                let ticked = !file.settings.ticked.isEmpty
-                seen.withLock { $0[path] = Seen(on: true, ticked: $0[path]?.ticked == true || ticked) }
+                seenOn.withLock { _ = $0.insert(path) }
                 LocalOnlyMarker.keepOrLog(for: path)
             }
             return file.settings
@@ -138,24 +136,18 @@ package struct LocalOnlySettings: Equatable, Sendable {
 
     // MARK: - Reading
 
-    /// What this process has read in a file so far: the switch on, a source ticked.
-    private struct Seen {
-        var on = false
-        var ticked = false
-    }
-
-    /// By the file's path, so a test's own file starts anew.
-    private static let seen = OSAllocatedUnfairLock(initialState: [String: Seen]())
+    /// The files this process has read with the switch on. By path, so a test's
+    /// own file starts anew.
+    private static let seenOn = OSAllocatedUnfairLock(initialState: Set<String>())
 
     private struct Refused: Error {}
 
-    /// A file that decodes. `saysEnabled`, `saysSources`: it gives the key a
-    /// value (Go: `config.LocalOnlySpelled`).
+    /// A file that decodes. `saysEnabled`: it gives the key a value (Go:
+    /// `config.LocalOnlySpelled`).
     private struct File {
         var settings = LocalOnlySettings.off
         var enabled = false
         var saysEnabled = false
-        var saysSources = false
     }
 
     private static func read(_ data: Data) throws -> File {
@@ -172,10 +164,10 @@ package struct LocalOnlySettings: Equatable, Sendable {
             return source
         }
         let model = try scalar(section["model"]).trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !enabled || !model.isEmpty else { throw Refused() }
         func says(_ key: String) -> Bool { section[key].map { !($0 is NSNull) } ?? false }
-        return File(settings: enabled ? Self(ticked: sources) : .off, enabled: enabled,
-                    saysEnabled: says("enabled"), saysSources: says("sources"))
+        // "sources: []" is nothing ticked; no list at all is a damaged file.
+        guard !enabled || (!model.isEmpty && says("sources")) else { throw Refused() }
+        return File(settings: enabled ? Self(ticked: sources) : .off, enabled: enabled, saysEnabled: says("enabled"))
     }
 
     /// The one `local_only:` section under the one `ai:`, its keys in lower
