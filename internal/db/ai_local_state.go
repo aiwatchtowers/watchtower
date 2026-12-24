@@ -152,32 +152,6 @@ func (db *DB) RecordLocalFailure(tag, item string, at time.Time) (attempts int, 
 	return attempts, skipped, nil
 }
 
-// SkipLocalItem gives up on an item at once: it cannot fit the local model, so
-// another attempt would end the same way. Its attempts are 0, which tells it
-// from an item given up on after localFailureLimit failures.
-func (db *DB) SkipLocalItem(tag, item string, at time.Time) error {
-	fail := func(err error) error {
-		return fmt.Errorf("giving up on %s %q for the local model: %w", tag, item, err)
-	}
-	tx, err := db.Begin()
-	if err != nil {
-		return fail(err)
-	}
-	defer func() { _ = tx.Rollback() }()
-	if _, err := tx.Exec(`DELETE FROM ai_local_state
-		WHERE kind IN ('waiting', 'failing') AND tag = ? AND item = ?`, tag, item); err != nil {
-		return fail(err)
-	}
-	if _, err := tx.Exec(`INSERT INTO ai_local_state (kind, tag, item, at) VALUES ('skipped', ?, ?, ?)
-		ON CONFLICT(kind, tag, item) DO NOTHING`, tag, item, localStateTime(at)); err != nil {
-		return fail(err)
-	}
-	if err := tx.Commit(); err != nil {
-		return fail(err)
-	}
-	return nil
-}
-
 // IsLocalSkipped reports whether the local model gave up on the item.
 func (db *DB) IsLocalSkipped(tag, item string) (bool, error) {
 	var skipped bool

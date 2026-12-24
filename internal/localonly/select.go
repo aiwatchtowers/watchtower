@@ -163,6 +163,10 @@ func (g guard) Generate(ctx context.Context, system, user, session string) (stri
 		return "", nil, "", err
 	}
 	if !stays {
+		// One that queues for a worker asks again (cmd's policyCheckedGenerator).
+		if err := digest.CheckSend(ctx); err != nil {
+			return "", nil, "", err
+		}
 		return g.cloud.Generate(ctx, system, user, session)
 	}
 	text, usage, err := g.generateLocal(ctx, ai, system, user)

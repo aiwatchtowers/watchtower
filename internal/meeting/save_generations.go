@@ -2,6 +2,7 @@ package meeting
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -15,7 +16,6 @@ import (
 	"watchtower/internal/db"
 	"watchtower/internal/digest"
 	"watchtower/internal/fsutil"
-	"watchtower/internal/localonly"
 	"watchtower/internal/logredact"
 	"watchtower/internal/prompts"
 )
@@ -23,6 +23,10 @@ import (
 // ErrGenerating says that another process is making the same result of the
 // same recording right now.
 var ErrGenerating = errors.New("this is already being generated for the recording")
+
+// ErrTranscriptChanged says that the recording was edited while a result was
+// made from its old text. Nothing is stored.
+var ErrTranscriptChanged = errors.New("the transcript changed while this was being generated, please try again")
 
 // generationWait is how long an owner's action waits for such a run.
 var generationWait = 10 * time.Minute
@@ -47,13 +51,21 @@ func TranscriptForAI(database *db.DB, id int64) (*db.MeetingTranscript, error) {
 	if err != nil {
 		return nil, err
 	}
-	if tr == nil {
-		return nil, unusable{fmt.Errorf("transcript %d not found", id)}
-	}
-	if tr.Private {
-		return nil, unusable{fmt.Errorf("recording %d is private", id)}
+	if err := sharable(tr, id); err != nil {
+		return nil, err
 	}
 	return tr, nil
+}
+
+// sharable refuses recording id when it is gone (tr is nil) or private.
+func sharable(tr *db.MeetingTranscript, id int64) error {
+	if tr == nil {
+		return unusable{fmt.Errorf("transcript %d not found", id)}
+	}
+	if tr.Private {
+		return unusable{fmt.Errorf("recording %d is private", id)}
+	}
+	return nil
 }
 
 // generation is a result that is made and stored for a saved recording: its
@@ -63,14 +75,19 @@ type generation struct {
 	name string // of the lock file
 	// check refuses a recording this cannot be made from; nil checks nothing.
 	check func(tr *db.MeetingTranscript) error
-	done  func(d *db.DB, tr *db.MeetingTranscript) (bool, error)
-	make  func(p *Pipeline, ctx context.Context, tr *db.MeetingTranscript) error
+	// text is the part of the recording the prompt is built from.
+	text func(tr *db.MeetingTranscript) string
+	done func(d *db.DB, tr *db.MeetingTranscript) (bool, error)
+	make func(p *Pipeline, ctx context.Context, g generation, tr *db.MeetingTranscript) error
 }
 
 var (
-	recapGeneration = generation{tag: prompts.MeetingRecap, name: "recap", done: recapDone, make: (*Pipeline).makeRecap}
+	recapGeneration = generation{tag: prompts.MeetingRecap, name: "recap",
+		text: func(tr *db.MeetingTranscript) string { return tr.TranscriptText },
+		done: recapDone, make: (*Pipeline).makeRecap}
 
 	chaptersGeneration = generation{tag: prompts.MeetingChapters, name: "chapters",
+		text:  func(tr *db.MeetingTranscript) string { return tr.SegmentsJSON.String },
 		check: func(tr *db.MeetingTranscript) error { _, err := chapterUtterances(tr); return err },
 		done:  func(_ *db.DB, tr *db.MeetingTranscript) (bool, error) { return tr.ChaptersJSON.Valid, nil },
 		make:  (*Pipeline).makeChapters}
@@ -101,21 +118,22 @@ func (p *Pipeline) warnf(format string, args ...any) {
 // alone; without, it makes a new one, unless another process finished the
 // first one while this one waited for it.
 func (p *Pipeline) GenerateAndStoreRecap(ctx context.Context, transcriptID int64, skipIfDone bool) error {
-	_, err := p.generate(ctx, recapGeneration, transcriptID, skipIfDone)
-	return err
+	return p.generate(ctx, recapGeneration, transcriptID, skipIfDone)
 }
 
 // GenerateAndStoreChapters is GenerateAndStoreRecap for the chapters. They
 // need per-utterance segments.
 func (p *Pipeline) GenerateAndStoreChapters(ctx context.Context, transcriptID int64, skipIfDone bool) error {
-	_, err := p.generate(ctx, chaptersGeneration, transcriptID, skipIfDone)
-	return err
+	return p.generate(ctx, chaptersGeneration, transcriptID, skipIfDone)
 }
 
-// generate runs g once across all processes. tried is true once a model may
-// have been asked. A result, or a recording that can have none, ends the wait
-// for the local model whoever started the run.
-func (p *Pipeline) generate(ctx context.Context, g generation, id int64, skipIfDone bool) (tried bool, err error) {
+// sendTries is how often a prompt is built before edits that keep arriving
+// while it waits for the model end the run.
+const sendTries = 3
+
+// generate runs g once across all processes. A result, or a recording that can
+// have none, ends the wait for the local model whoever started the run.
+func (p *Pipeline) generate(ctx context.Context, g generation, id int64, skipIfDone bool) (err error) {
 	defer func() {
 		if err == nil || isUnusable(err) {
 			if clearErr := p.db.ClearLocalState(g.tag, strconv.FormatInt(id, 10)); clearErr != nil {
@@ -125,25 +143,63 @@ func (p *Pipeline) generate(ctx context.Context, g generation, id int64, skipIfD
 	}()
 	tr, err := p.usable(g, id)
 	if err != nil {
-		return false, err
+		return err
 	}
 	wasDone, doneErr := g.done(p.db, tr)
 	unlock, err := p.lockGeneration(ctx, g, id)
 	if err != nil {
-		return false, err
+		return err
 	}
 	defer unlock()
 	// Read again: another process may have worked on it until now.
 	if tr, err = p.usable(g, id); err != nil {
-		return false, err
+		return err
 	}
 	switch done, err := g.done(p.db, tr); {
 	case err != nil && skipIfDone:
-		return false, err
+		return err
 	case err == nil && done && (skipIfDone || (doneErr == nil && !wasDone)):
-		return false, nil
+		return nil
 	}
-	return true, g.make(p, ctx, tr)
+	for try := 1; ; try++ {
+		built := tr
+		err = g.make(p, digest.WithSendCheck(ctx, func() error {
+			if err := p.unchanged(g, built); err != nil {
+				return refusedSend{err}
+			}
+			return nil
+		}), g, built)
+		var refused refusedSend
+		if try == sendTries || !errors.As(err, &refused) || !errors.Is(err, ErrTranscriptChanged) {
+			return err
+		}
+		// Edited while the prompt waited for the model: build it anew.
+		if tr, err = p.usable(g, id); err != nil {
+			return err
+		}
+	}
+}
+
+// unchanged is nil while the recording may still be sent and its text is the
+// one built was made from.
+func (p *Pipeline) unchanged(g generation, built *db.MeetingTranscript) error {
+	now, err := p.db.GetMeetingTranscript(built.ID)
+	if err != nil {
+		return err
+	}
+	return g.stillFrom(built, now)
+}
+
+// stillFrom checks now, the recording as it is stored, against tr, which a
+// prompt was built from.
+func (g generation) stillFrom(tr, now *db.MeetingTranscript) error {
+	if err := sharable(now, tr.ID); err != nil {
+		return err
+	}
+	if g.text(tr) != g.text(now) {
+		return ErrTranscriptChanged
+	}
+	return nil
 }
 
 func (p *Pipeline) usable(g generation, id int64) (*db.MeetingTranscript, error) {
@@ -164,25 +220,36 @@ func (p *Pipeline) generationLockPath(g generation, id int64) (string, error) {
 
 // lockGeneration keeps every other process from making the same result. The
 // owner's action waits for one that runs; background work comes back later.
+//
+// The lock only prevents a second result. Where it cannot be taken at all, the
+// owner's action goes on without it.
 func (p *Pipeline) lockGeneration(ctx context.Context, g generation, id int64) (unlock func(), err error) {
 	path, err := p.generationLockPath(g, id)
-	if err != nil {
-		return nil, err
-	}
 	if runsInBackground(ctx) {
+		if err != nil {
+			return nil, err
+		}
 		unlock, ok, err := fsutil.TryLockFile(path)
 		if err == nil && !ok {
 			err = ErrGenerating
 		}
 		return unlock, err
 	}
-	wait, cancel := context.WithTimeout(ctx, generationWait)
-	defer cancel()
-	unlock, err = fsutil.LockFile(wait, path)
-	if err != nil && ctx.Err() == nil && wait.Err() != nil {
-		err = ErrGenerating
+	if err == nil {
+		wait, cancel := context.WithTimeout(ctx, generationWait)
+		defer cancel()
+		unlock, err = fsutil.LockFile(wait, path)
+		switch {
+		case err == nil:
+			return unlock, nil
+		case ctx.Err() != nil:
+			return nil, err
+		case wait.Err() != nil:
+			return nil, ErrGenerating
+		}
 	}
-	return unlock, err
+	p.warnf("generating without the recording's lock: %v", err)
+	return func() {}, nil
 }
 
 func runsInBackground(ctx context.Context) bool {
@@ -206,7 +273,10 @@ func (p *Pipeline) startRun(ctx context.Context, name string) func(items int, us
 		if usage != nil {
 			in, out, api = usage.InputTokens(), usage.OutputTokens(), usage.TotalAPITokens()
 		}
-		if err != nil {
+		switch {
+		case errors.Is(err, aiconsent.ErrPaused) || isUnusable(err) || errors.Is(err, ErrTranscriptChanged):
+			items = 0 // the owner's doing: a skip, not a failure
+		case err != nil:
 			errMsg = logredact.Full(err)
 		}
 		if err := p.db.CompletePipelineRun(runID, items, in, out, 0, api, nil, nil, errMsg); err != nil {
@@ -215,26 +285,11 @@ func (p *Pipeline) startRun(ctx context.Context, name string) func(items int, us
 	}
 }
 
-// refresh reads again what may have changed during a model call, which can
-// take many minutes: the event the recording is linked to, its own recap copy
-// and its chapters. A recording deleted meanwhile is an error.
-func (p *Pipeline) refresh(tr *db.MeetingTranscript) error {
-	now, err := p.db.GetMeetingTranscript(tr.ID)
-	if err != nil {
-		p.warnf("%v", err)
-		return nil
-	}
-	if now == nil {
-		return unusable{fmt.Errorf("transcript %d not found", tr.ID)}
-	}
-	tr.EventID, tr.SummaryJSON, tr.ChaptersJSON = now.EventID, now.SummaryJSON, now.ChaptersJSON
-	return nil
-}
-
-func (p *Pipeline) makeRecap(ctx context.Context, tr *db.MeetingTranscript) error {
+func (p *Pipeline) makeRecap(ctx context.Context, g generation, tr *db.MeetingTranscript) error {
 	complete := p.startRun(ctx, "meeting_transcript")
 	res, usage, err := p.GenerateTranscriptRecap(ctx, tr.EventID.String, tr.TranscriptText)
 	if err != nil {
+		err = callFailed(err)
 		complete(0, nil, err)
 		return err
 	}
@@ -243,10 +298,25 @@ func (p *Pipeline) makeRecap(ctx context.Context, tr *db.MeetingTranscript) erro
 		complete(0, nil, err)
 		return fmt.Errorf("marshalling recap: %w", err)
 	}
-	if err = p.refresh(tr); err == nil {
-		err = p.storeRecap(tr, string(recapJSON))
-	}
+	err = p.storeRecap(g, tr, string(recapJSON))
 	complete(1, usage, err)
+	return err
+}
+
+// store runs write in one transaction with the check that the recording may
+// still have a result made from tr: a call can take many minutes, and the
+// owner may have deleted, closed or edited it since. now is the recording as
+// it is stored.
+func (p *Pipeline) store(g generation, tr *db.MeetingTranscript, write func(tx *sql.Tx, now *db.MeetingTranscript) error) error {
+	err := p.db.WithMeetingTranscriptTx(tr.ID, func(tx *sql.Tx, now *db.MeetingTranscript) error {
+		if err := g.stillFrom(tr, now); err != nil {
+			return err
+		}
+		return write(tx, now)
+	})
+	if err != nil && !isUnusable(err) && !errors.Is(err, ErrTranscriptChanged) {
+		p.warnf("the %s of recording %d was made but could not be stored: %v", g.name, tr.ID, err)
+	}
 	return err
 }
 
@@ -267,26 +337,36 @@ func (p *Pipeline) makeRecap(ctx context.Context, tr *db.MeetingTranscript) erro
 // When the recap lands in meeting_recaps and the recording also holds its own
 // summary_json copy, that copy (and its summary_updated_at stamp, which the
 // Swift hint reads for such a row) is refreshed in the same transaction
-// (db.WriteTranscriptRecap), so the two never diverge.
+// (db.WriteTranscriptRecapTx), so the two never diverge.
 // A failed lookup falls back to summary_json with a warning — never an
 // overwrite.
-func (p *Pipeline) storeRecap(tr *db.MeetingTranscript, recapJSON string) error {
-	own, err := p.db.GetMeetingRecapByTranscript(tr.ID)
-	if err != nil {
-		p.warnf("checking transcript %d's own recap (falling back to summary_json): %v", tr.ID, err)
-		return p.db.SetMeetingTranscriptSummary(tr.ID, recapJSON)
-	}
-	eventID := tr.EventID.String
+func (p *Pipeline) storeRecap(g generation, tr *db.MeetingTranscript, recapJSON string) error {
 	row := db.TranscriptRecapRow{
-		EventID: eventID, TranscriptID: tr.ID, SourceText: tr.TranscriptText,
-		RecapJSON: recapJSON, SyncSummary: tr.SummaryJSON.Valid,
+		EventID: tr.EventID.String, TranscriptID: tr.ID, SourceText: tr.TranscriptText, RecapJSON: recapJSON,
 	}
-	if own != nil {
-		row.OwnRecapID = own.ID
-	} else if eventID == "" || !p.eventHasNoRecap(eventID) {
-		return p.db.SetMeetingTranscriptSummary(tr.ID, recapJSON)
+	// The event may have been linked or deleted during the call.
+	if now, err := p.db.GetMeetingTranscript(tr.ID); err != nil {
+		return err
+	} else if now != nil {
+		row.EventID = now.EventID.String
 	}
-	return p.db.WriteTranscriptRecap(row)
+	inRecaps := false
+	own, err := p.db.GetMeetingRecapByTranscript(tr.ID)
+	switch {
+	case err != nil:
+		p.warnf("checking transcript %d's own recap (falling back to summary_json): %v", tr.ID, err)
+	case own != nil:
+		row.OwnRecapID, inRecaps = own.ID, true
+	default:
+		inRecaps = row.EventID != "" && p.eventHasNoRecap(row.EventID)
+	}
+	return p.store(g, tr, func(tx *sql.Tx, now *db.MeetingTranscript) error {
+		if !inRecaps {
+			return db.SetMeetingTranscriptSummaryTx(tx, tr.ID, recapJSON)
+		}
+		row.SyncSummary = now.SummaryJSON.Valid
+		return db.WriteTranscriptRecapTx(tx, row)
+	})
 }
 
 // eventHasNoRecap reports whether the event has no meeting_recaps row yet. A
@@ -312,7 +392,7 @@ func chapterUtterances(tr *db.MeetingTranscript) ([]TranscriptUtterance, error) 
 	return utterances, nil
 }
 
-func (p *Pipeline) makeChapters(ctx context.Context, tr *db.MeetingTranscript) error {
+func (p *Pipeline) makeChapters(ctx context.Context, g generation, tr *db.MeetingTranscript) error {
 	utterances, err := chapterUtterances(tr)
 	if err != nil {
 		return err
@@ -320,10 +400,11 @@ func (p *Pipeline) makeChapters(ctx context.Context, tr *db.MeetingTranscript) e
 	complete := p.startRun(ctx, "meeting_chapters")
 	res, usage, err := p.GenerateTranscriptChapters(ctx, tr.EventID.String, utterances, tr.DurationSec)
 	if err != nil {
+		err = callFailed(err)
 		complete(0, nil, err)
 		return err
 	}
-	if err := p.storeChapters(tr, res); err != nil {
+	if err := p.storeChapters(g, tr, res); err != nil {
 		complete(0, nil, err)
 		return err
 	}
@@ -331,94 +412,20 @@ func (p *Pipeline) makeChapters(ctx context.Context, tr *db.MeetingTranscript) e
 	return nil
 }
 
-func (p *Pipeline) storeChapters(tr *db.MeetingTranscript, res *ChaptersResult) error {
-	if err := p.refresh(tr); err != nil {
-		return err
-	}
-	// Regeneration must not silently wipe Action-item→Target links: stamps
-	// from the previous chapters are re-keyed onto matching items in the new
-	// ones (the Target rows themselves always survive).
-	if tr.ChaptersJSON.Valid {
-		if old, parseErr := ParseChapters([]byte(tr.ChaptersJSON.String)); parseErr == nil {
-			CarryConvertedTargets(old, res)
+func (p *Pipeline) storeChapters(g generation, tr *db.MeetingTranscript, res *ChaptersResult) error {
+	return p.store(g, tr, func(tx *sql.Tx, now *db.MeetingTranscript) error {
+		// Regeneration must not silently wipe Action-item→Target links: stamps
+		// from the previous chapters are re-keyed onto matching items in the new
+		// ones (the Target rows themselves always survive).
+		if now.ChaptersJSON.Valid {
+			if old, parseErr := ParseChapters([]byte(now.ChaptersJSON.String)); parseErr == nil {
+				CarryConvertedTargets(old, res)
+			}
 		}
-	}
-	chaptersJSON, err := json.Marshal(res)
-	if err != nil {
-		return fmt.Errorf("marshalling chapters: %w", err)
-	}
-	return p.db.SetMeetingTranscriptChapters(tr.ID, string(chaptersJSON))
-}
-
-// KeepForLater records how the app's own generation of tag after a save ended
-// with err. Work that waits for the local model gets a row, from which the
-// daemon makes it (RetryWaiting), and is reported as waiting. A meeting too
-// long for the model is remembered as given up on.
-func (p *Pipeline) KeepForLater(tag string, transcriptID int64, err error) (waiting bool) {
-	item := strconv.FormatInt(transcriptID, 10)
-	if tooLong(err) {
-		p.giveUp(tag, item)
-		return false
-	}
-	if localonly.AsWait(err) == nil {
-		return false
-	}
-	// The recording may have been deleted or turned private meanwhile.
-	if _, err := TranscriptForAI(p.db, transcriptID); err != nil {
-		p.warnf("%v", err)
-		return false
-	}
-	if err := p.db.MarkLocalWaiting(tag, item, time.Now()); err != nil {
-		p.warnf("%v", err)
-		return false
-	}
-	return true
-}
-
-func tooLong(err error) bool {
-	var item *localonly.ItemError
-	return errors.As(err, &item) && item.Kind == localonly.TooLong
-}
-
-func (p *Pipeline) giveUp(tag, item string) {
-	if err := p.db.SkipLocalItem(tag, item, time.Now()); err != nil {
-		p.warnf("%v", err)
-	}
-}
-
-// RetryWaiting makes a recap or chapters (tag) that waited for the local
-// model, on whatever model the settings name now. The row stays when the work
-// still has to wait (digest.ProviderDeferred, aiconsent.ErrPaused, a cancel),
-// when another process is at it (ErrGenerating) and when the recording could
-// not be read. Otherwise it ends: the local model gets three attempts, at a
-// meeting too long for it one, and the cloud one, as after a save.
-func (p *Pipeline) RetryWaiting(ctx context.Context, tag string, transcriptID int64) error {
-	g := recapGeneration
-	if tag == chaptersGeneration.tag {
-		g = chaptersGeneration
-	}
-	local := digest.StaysLocal(digest.WithSource(ctx, tag), p.generator)
-	tried, err := p.generate(ctx, g, transcriptID, true)
-	if err == nil || !tried || isUnusable(err) || ctx.Err() != nil ||
-		digest.ProviderDeferred(err) || errors.Is(err, aiconsent.ErrPaused) {
-		return err
-	}
-	item := strconv.FormatInt(transcriptID, 10)
-	switch {
-	case tooLong(err):
-		p.giveUp(tag, item)
-	case local || localonly.IsItemError(err):
-		attempts, skipped, recordErr := p.db.RecordLocalFailure(tag, item, time.Now())
-		if recordErr != nil {
-			return errors.Join(err, recordErr)
+		chaptersJSON, err := json.Marshal(res)
+		if err != nil {
+			return fmt.Errorf("marshalling chapters: %w", err)
 		}
-		if skipped {
-			return fmt.Errorf("the local model failed %d times, giving up: %w", attempts, err)
-		}
-	default:
-		if clearErr := p.db.ClearLocalState(tag, item); clearErr != nil {
-			return errors.Join(err, clearErr)
-		}
-	}
-	return err
+		return db.SetMeetingTranscriptChaptersTx(tx, tr.ID, string(chaptersJSON))
+	})
 }

@@ -399,20 +399,26 @@ func runSaveGenerations(ctx context.Context, database *db.DB, cfg *config.Config
 		ctx = localonly.WithoutQueue(ctx)
 	}
 	pipe := transcriptPipeline(database, cfg, errOut)
+	if auto {
+		pipe.KeepUntilDone(ctx, prompts.MeetingRecap, id)
+		if hasSegments {
+			pipe.KeepUntilDone(ctx, prompts.MeetingChapters, id)
+		}
+	}
 	recapErr = pipe.GenerateAndStoreRecap(ctx, id, false)
-	if auto && pipe.KeepForLater(prompts.MeetingRecap, id, recapErr) {
+	if auto && pipe.KeepForLater(ctx, prompts.MeetingRecap, id, recapErr) {
 		skip = saveRecapWaits
 	}
 	// Chapters are generated automatically only when segments exist (they
 	// carry the timecodes the chapterizer needs). A failure leaves
 	// chapters_json NULL; retry via `transcript chapters <id>`.
 	if hasSegments {
-		chaptersErr := recapErr // the model the recap waits for is the chapters' too
+		chaptersErr := recapErr // what the recap waits for holds up the chapters too
 		if skip != saveRecapWaits {
 			chaptersErr = pipe.GenerateAndStoreChapters(ctx, id, false)
 		}
 		if auto {
-			pipe.KeepForLater(prompts.MeetingChapters, id, chaptersErr)
+			pipe.KeepForLater(ctx, prompts.MeetingChapters, id, chaptersErr)
 		}
 		chaptersOutcome = &chaptersErr
 	}

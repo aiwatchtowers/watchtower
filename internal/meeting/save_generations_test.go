@@ -1,6 +1,7 @@
 package meeting
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"errors"
@@ -20,6 +21,7 @@ import (
 	"watchtower/internal/localonly"
 	"watchtower/internal/prompts"
 	"watchtower/internal/providerrouting"
+	"watchtower/internal/providers"
 )
 
 const (
@@ -33,16 +35,22 @@ type savedGen struct {
 	local bool
 	calls atomic.Int32
 	on    func() error
+	user  string // the last prompt
+	reply string // instead of the good one
 }
 
 func (g *savedGen) StaysLocal(context.Context) bool { return g.local }
 
-func (g *savedGen) Generate(ctx context.Context, _, _, _ string) (string, *digest.Usage, string, error) {
+func (g *savedGen) Generate(ctx context.Context, _, user, _ string) (string, *digest.Usage, string, error) {
 	g.calls.Add(1)
+	g.user = user
 	if g.on != nil {
 		if err := g.on(); err != nil {
 			return "", nil, "", err
 		}
+	}
+	if g.reply != "" {
+		return g.reply, nil, "", nil
 	}
 	if tag, _ := digest.SourceFromContext(ctx); tag == prompts.MeetingChapters {
 		return savedChaptersReply, nil, "", nil
@@ -185,31 +193,82 @@ func (r *savedRig) skipped(t *testing.T, tag string) int {
 	return attempts
 }
 
-func TestRetryWaiting_ALocalFailureEndsAfterThree(t *testing.T) {
-	for name, failure := range map[string]error{
-		"bad reply": &localonly.ItemError{Kind: localonly.BadReply}, "ordinary error": errors.New("broken"),
+// digest.LimitOnce: a working local model gets one try, and the reason stays.
+func TestRetryWaiting_ALocalFailureIsFinalAtOnce(t *testing.T) {
+	for name, tc := range map[string]struct {
+		on    func() error
+		reply string
+		why   int
+	}{
+		"too long":   {on: func() error { return &localonly.ItemError{Kind: localonly.TooLong} }, why: db.TranscriptTooLong},
+		"bad reply":  {on: func() error { return &localonly.ItemError{Kind: localonly.BadReply} }, why: db.TranscriptFailed},
+		"timed out":  {on: func() error { return &localonly.ItemError{Kind: localonly.TimedOut} }, why: db.TranscriptFailed},
+		"unreadable": {reply: "not json", why: db.TranscriptFailed},
 	} {
 		t.Run(name, func(t *testing.T) {
 			forBothTags(t, func(t *testing.T, r *savedRig, tag string) {
-				r.gen.on = func() error { return failure }
-				for range 2 {
-					require.Error(t, r.pipe.RetryWaiting(daemonCtx, tag, r.id))
-					assert.True(t, r.waits(t, tag))
-				}
-				require.Error(t, r.pipe.RetryWaiting(daemonCtx, tag, r.id))
+				r.gen.on, r.gen.reply = tc.on, tc.reply
+				err := r.pipe.RetryWaiting(daemonCtx, tag, r.id)
+				require.Error(t, err)
+				assert.False(t, StopsPass(err))
 				assert.False(t, r.waits(t, tag))
-				assert.Equal(t, 3, r.skipped(t, tag))
+				assert.Equal(t, tc.why, r.skipped(t, tag))
+
+				r.gen.on, r.gen.reply = nil, ""
+				require.NoError(t, r.press(tag), "the owner can still ask for it")
+				assert.NotEmpty(t, r.result(t, tag))
 			})
 		})
 	}
 }
 
-func TestRetryWaiting_TooLongIsFinalAtOnce(t *testing.T) {
+// Trouble that is not the recording's keeps the row and ends the pass.
+func TestRetryWaiting_AnUnusableProviderKeepsTheRow(t *testing.T) {
+	for name, failure := range map[string]error{
+		"unreachable": digest.WithCause(errors.New("connection refused"), digest.ErrAICall),
+		"login":       providers.WithFailure("claude", providers.Auth, errors.New("no")),
+		"policy":      providers.WithFailure("claude", providers.Policy, errors.New("no")),
+	} {
+		t.Run(name, func(t *testing.T) {
+			forBothTags(t, func(t *testing.T, r *savedRig, tag string) {
+				r.gen.local = false
+				r.gen.on = func() error { return failure }
+				err := r.pipe.RetryWaiting(daemonCtx, tag, r.id)
+				require.ErrorIs(t, err, failure)
+				assert.True(t, StopsPass(err))
+				assert.True(t, r.waits(t, tag))
+			})
+		})
+	}
+}
+
+// A result that cannot be written is no failure of the model.
+func TestRetryWaiting_AFailedWriteKeepsTheRow(t *testing.T) {
+	for _, local := range []bool{true, false} {
+		forBothTags(t, func(t *testing.T, r *savedRig, tag string) {
+			_, err := r.db.Exec(`CREATE TRIGGER full BEFORE UPDATE OF summary_json, chapters_json ON meeting_transcripts
+				BEGIN SELECT RAISE(ABORT, 'disk full'); END`)
+			require.NoError(t, err)
+			r.gen.local = local
+			var warnings bytes.Buffer
+			r.pipe.SetWarnings(&warnings)
+			err = r.pipe.RetryWaiting(daemonCtx, tag, r.id)
+			require.ErrorContains(t, err, "disk full")
+			assert.True(t, StopsPass(err), "the next one could not be stored either")
+			assert.Contains(t, warnings.String(), "could not be stored")
+			assert.True(t, r.waits(t, tag))
+			assert.Equal(t, -1, r.skipped(t, tag))
+		})
+	}
+}
+
+func TestRetryWaiting_APauseIsNoFailedRun(t *testing.T) {
 	forBothTags(t, func(t *testing.T, r *savedRig, tag string) {
-		r.gen.on = func() error { return &localonly.ItemError{Kind: localonly.TooLong} }
-		require.Error(t, r.pipe.RetryWaiting(daemonCtx, tag, r.id))
-		assert.False(t, r.waits(t, tag))
-		assert.Zero(t, r.skipped(t, tag))
+		r.gen.on = func() error { return aiconsent.ErrPaused }
+		require.ErrorIs(t, r.pipe.RetryWaiting(daemonCtx, tag, r.id), aiconsent.ErrPaused)
+		var failed int
+		require.NoError(t, r.db.QueryRow(`SELECT COUNT(*) FROM pipeline_runs WHERE status <> 'done' OR error_msg <> ''`).Scan(&failed))
+		assert.Zero(t, failed)
 	})
 }
 
@@ -345,33 +404,58 @@ func TestKeepForLater(t *testing.T) {
 		require.NoError(t, err)
 		return r
 	}
+	keep := func(r *savedRig, err error) bool {
+		return r.pipe.KeepForLater(buttonCtx, prompts.MeetingRecap, r.id, err)
+	}
 	t.Run("a wait leaves a row", func(t *testing.T) {
 		r := fresh(t)
-		assert.True(t, r.pipe.KeepForLater(prompts.MeetingRecap, r.id, serverDown))
+		assert.True(t, keep(r, serverDown))
 		assert.True(t, r.waits(t, prompts.MeetingRecap))
 	})
-	t.Run("too long is remembered", func(t *testing.T) {
-		r := fresh(t)
-		assert.False(t, r.pipe.KeepForLater(prompts.MeetingRecap, r.id, &localonly.ItemError{Kind: localonly.TooLong}))
-		assert.False(t, r.waits(t, prompts.MeetingRecap))
-		assert.Zero(t, r.skipped(t, prompts.MeetingRecap))
-	})
+	for kind, why := range map[localonly.ItemKind]int{
+		localonly.TooLong: db.TranscriptTooLong, localonly.BadReply: db.TranscriptFailed} {
+		t.Run(string(kind)+" is remembered", func(t *testing.T) {
+			r := fresh(t)
+			assert.False(t, keep(r, callError{&localonly.ItemError{Kind: kind}}))
+			assert.False(t, r.waits(t, prompts.MeetingRecap))
+			assert.Equal(t, why, r.skipped(t, prompts.MeetingRecap))
+		})
+	}
 	for name, other := range map[string]error{
-		"success": nil, "ordinary error": errors.New("broken"), "quota": &providerrouting.Deferred{Provider: "claude"},
-		"bad reply": &localonly.ItemError{Kind: localonly.BadReply},
+		"success": nil, "ordinary error": callError{errors.New("broken")},
+		"quota": callError{&providerrouting.Deferred{Provider: "claude"}},
 	} {
 		t.Run(name+" leaves none", func(t *testing.T) {
 			r := fresh(t)
-			assert.False(t, r.pipe.KeepForLater(prompts.MeetingRecap, r.id, other))
+			assert.False(t, keep(r, other))
 			assert.False(t, r.waits(t, prompts.MeetingRecap))
 			assert.Equal(t, -1, r.skipped(t, prompts.MeetingRecap))
 		})
 	}
 	t.Run("a recording that turned private leaves none", func(t *testing.T) {
-		r := fresh(t)
-		_, err := r.db.SetMeetingTranscriptPrivate(r.id, true)
+		for _, err := range []error{serverDown, callError{&localonly.ItemError{Kind: localonly.TooLong}}} {
+			r := fresh(t)
+			require.NoError(t, turnPrivate(r))
+			assert.False(t, keep(r, err))
+			assert.False(t, r.waits(t, prompts.MeetingRecap))
+			assert.Equal(t, -1, r.skipped(t, prompts.MeetingRecap))
+		}
+	})
+}
+
+// The row is there during the local call, for a restart in the middle of it.
+func TestKeepUntilDone(t *testing.T) {
+	forBothTags(t, func(t *testing.T, r *savedRig, tag string) {
+		_, err := r.db.Exec(`DELETE FROM ai_local_state`)
 		require.NoError(t, err)
-		assert.False(t, r.pipe.KeepForLater(prompts.MeetingRecap, r.id, serverDown))
-		assert.False(t, r.waits(t, prompts.MeetingRecap))
+		r.gen.local = false
+		r.pipe.KeepUntilDone(buttonCtx, tag, r.id)
+		assert.False(t, r.waits(t, tag), "a cloud call leaves no row")
+
+		r.gen.local = true
+		r.pipe.KeepUntilDone(buttonCtx, tag, r.id)
+		r.gen.on = func() error { assert.True(t, r.waits(t, tag)); return nil }
+		require.NoError(t, r.press(tag))
+		assert.False(t, r.waits(t, tag))
 	})
 }

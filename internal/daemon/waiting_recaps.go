@@ -65,11 +65,10 @@ func (d *Daemon) makeWaiting(ctx context.Context, tag, item string) (goOn bool) 
 	switch {
 	case err == nil:
 		d.logger.Printf("waiting recaps: %s of recording %d is done", tag, id)
-	case digest.ProviderDeferred(err) || errors.Is(err, aiconsent.ErrPaused) || ctx.Err() != nil:
-		return false
-	case errors.Is(err, meeting.ErrGenerating):
-	default:
+	case digest.ProviderDeferred(err) || errors.Is(err, aiconsent.ErrPaused) || errors.Is(err, meeting.ErrGenerating):
+		// Nothing went wrong: the work waits on.
+	case ctx.Err() == nil:
 		d.logger.Printf("waiting recaps: %s of recording %d: %s", tag, id, logredact.Full(err))
 	}
-	return true
+	return !meeting.StopsPass(err)
 }

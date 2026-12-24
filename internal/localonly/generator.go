@@ -248,6 +248,9 @@ func (c *localCall) try(ctx context.Context) (string, *digest.Usage, error) {
 	if err := c.ready(st, err); err != nil {
 		return "", nil, err
 	}
+	if err := digest.CheckSend(ctx); err != nil {
+		return "", nil, err
+	}
 	// The options, even empty, also keep the request on this Mac: no proxy, no
 	// redirect, only a loopback peer; and they report a cut reply.
 	c.sent = true

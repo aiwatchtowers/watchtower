@@ -11,6 +11,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"watchtower/internal/db"
+	"watchtower/internal/digest"
 	"watchtower/internal/localonly"
 	"watchtower/internal/meeting"
 	"watchtower/internal/prompts"
@@ -125,4 +126,17 @@ func TestWaitingRecaps_BudgetEndsThePass(t *testing.T) {
 	d.phaseWaitingRecaps(asBackground())
 	assert.Empty(t, gen.calls)
 	assert.Equal(t, 2, meetingWaits(t, database))
+}
+
+// A provider that serves nobody says nothing about a recording: with Meetings
+// unticked, one offline cycle must not drop the rows.
+func TestWaitingRecaps_AnUnreachableProviderKeepsEveryRow(t *testing.T) {
+	gen := &tagGenerator{reply: waitingReplies, err: map[string]error{
+		prompts.MeetingRecap: digest.WithCause(errors.New("connection refused"), digest.ErrAICall)}}
+	d, database := waitingRecapsDaemon(t, newFakeConsent(consentAllowed), gen)
+	seedWaitingRecording(t, database, time.Now())
+	seedWaitingRecording(t, database, time.Now())
+	d.phaseWaitingRecaps(asBackground())
+	assert.Equal(t, map[string]int{prompts.MeetingRecap: 1}, gen.calls, "one failure ends the pass")
+	assert.Equal(t, 4, meetingWaits(t, database))
 }

@@ -3,6 +3,7 @@ package db
 import (
 	"strconv"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -20,7 +21,7 @@ func recordingWithLocalState(t *testing.T, d *DB) (id int64, item string) {
 		_, _, err := d.RecordLocalFailure("meeting.recap", item, localStateNow)
 		require.NoError(t, err)
 	}
-	require.NoError(t, d.SkipLocalItem("meeting.chapters", item, localStateNow))
+	require.NoError(t, d.SkipTranscript("meeting.chapters", id, TranscriptTooLong, localStateNow))
 	return id, item
 }
 
@@ -56,24 +57,49 @@ func TestLocalState_GoesWhenARecordingTurnsPrivate(t *testing.T) {
 	assert.Empty(t, localStateKinds(t, d, "meeting.chapters", item))
 }
 
-// An item that cannot fit is given up on at once. Its attempts stay 0, by
-// which a screen tells it from one that failed localFailureLimit times.
-func TestLocalState_SkipLocalItemIsFinalAtOnce(t *testing.T) {
+func TestLocalState_SkipTranscriptKeepsTheReason(t *testing.T) {
 	d := openTestDB(t)
-	require.NoError(t, d.MarkLocalWaiting("t", "a", localStateNow))
-	_, _, err := d.RecordLocalFailure("t", "a", localStateNow)
+	id, item := recordingWithLocalState(t, d)
+	for _, why := range []int{TranscriptFailed, TranscriptTooLong} {
+		require.NoError(t, d.SkipTranscript("meeting.recap", id, why, localStateNow))
+		assert.Equal(t, []string{"skipped"}, localStateKinds(t, d, "meeting.recap", item))
+		var attempts int
+		require.NoError(t, d.QueryRow(`SELECT attempts FROM ai_local_state WHERE tag = 'meeting.recap'`).Scan(&attempts))
+		assert.Equal(t, why, attempts)
+	}
+	waits, err := d.MarkTranscriptWaiting("meeting.recap", id, localStateNow)
 	require.NoError(t, err)
+	assert.False(t, waits, "given up on: nothing waits")
+}
 
-	require.NoError(t, d.SkipLocalItem("t", "a", localStateNow))
-	assert.Equal(t, []string{"skipped"}, localStateKinds(t, d, "t", "a"))
-	attempts, skipped, err := d.RecordLocalFailure("t", "a", localStateNow)
+func TestLocalState_APrivateOrGoneRecordingGetsNoRow(t *testing.T) {
+	d := openTestDB(t)
+	id, err := d.InsertMeetingTranscript(MeetingTranscript{Title: "Sync", TranscriptText: "text", Private: true})
 	require.NoError(t, err)
-	assert.True(t, skipped)
-	assert.Zero(t, attempts)
+	for _, id := range []int64{id, id + 1} {
+		waits, err := d.MarkTranscriptWaiting("meeting.recap", id, localStateNow)
+		require.NoError(t, err)
+		assert.False(t, waits)
+		require.NoError(t, d.SkipTranscript("meeting.recap", id, TranscriptFailed, localStateNow))
+	}
+	var rows int
+	require.NoError(t, d.QueryRow(`SELECT COUNT(*) FROM ai_local_state`).Scan(&rows))
+	assert.Zero(t, rows)
+}
 
-	skipLocalItem(t, d, "t", "b", localStateNow)
-	require.NoError(t, d.SkipLocalItem("t", "b", localStateNow))
-	attempts, _, err = d.RecordLocalFailure("t", "b", localStateNow)
+func TestLocalState_MarkTranscriptWaitingKeepsTheEarliestTime(t *testing.T) {
+	d := openTestDB(t)
+	id, err := d.InsertMeetingTranscript(MeetingTranscript{Title: "Sync", TranscriptText: "text"})
 	require.NoError(t, err)
-	assert.Equal(t, localFailureLimit, attempts, "an item given up on earlier stays as it is")
+	for _, at := range []time.Time{localStateNow, localStateNow.Add(time.Hour)} {
+		waits, err := d.MarkTranscriptWaiting("meeting.recap", id, at)
+		require.NoError(t, err)
+		assert.True(t, waits)
+	}
+	rows, err := d.LocalWaiting("meeting.recap")
+	require.NoError(t, err)
+	assert.Equal(t, []LocalStateRow{{Tag: "meeting.recap", Item: strconv.FormatInt(id, 10), At: localStateNow}}, rows)
+	waits, err := d.IsTranscriptWaiting("meeting.recap", id)
+	require.NoError(t, err)
+	assert.True(t, waits)
 }

@@ -103,6 +103,9 @@ func (g policyCheckedGenerator) Generate(ctx context.Context, systemPrompt, user
 	if err := providers.Allowed(g.provider); err != nil {
 		return "", nil, "", err
 	}
+	if err := digest.CheckSend(ctx); err != nil {
+		return "", nil, "", err
+	}
 	return g.inner.Generate(ctx, systemPrompt, userMessage, sessionID)
 }
 

@@ -178,20 +178,18 @@ func (db *DB) SetMeetingTranscriptPrivate(id int64, private bool) (bool, error) 
 	return n > 0, nil
 }
 
-// dropTranscriptLocalState forgets that the recording's recap or chapters wait
-// for the local model or were given up on.
-func dropTranscriptLocalState(tx *sql.Tx, id int64) error {
-	_, err := tx.Exec(`DELETE FROM ai_local_state
-		WHERE tag IN ('meeting.recap', 'meeting.chapters') AND item = CAST(? AS TEXT)`, id)
-	return err
-}
-
 // SetMeetingTranscriptSummary stores the recap JSON for an ad-hoc transcript
 // and bumps updated_at plus summary_updated_at — the recap's own generation
 // stamp, which the Desktop compares with speaker_names_changed_at to offer a
 // recap regeneration (updated_at can't: a speaker relabel bumps it too).
 func (db *DB) SetMeetingTranscriptSummary(id int64, summaryJSON string) error {
 	return setMeetingTranscriptSummary(db, id, summaryJSON)
+}
+
+// SetMeetingTranscriptSummaryTx is SetMeetingTranscriptSummary in the caller's
+// transaction.
+func SetMeetingTranscriptSummaryTx(tx *sql.Tx, id int64, summaryJSON string) error {
+	return setMeetingTranscriptSummary(tx, id, summaryJSON)
 }
 
 func setMeetingTranscriptSummary(q recapExecer, id int64, summaryJSON string) error {
@@ -224,7 +222,17 @@ func (db *DB) SetMeetingTranscriptNotes(id int64, notesMD string) error {
 // SetMeetingTranscriptChapters stores the AI-generated chapters JSON for a
 // transcript and bumps updated_at.
 func (db *DB) SetMeetingTranscriptChapters(id int64, chaptersJSON string) error {
-	_, err := db.Exec(`
+	return setMeetingTranscriptChapters(db, id, chaptersJSON)
+}
+
+// SetMeetingTranscriptChaptersTx is SetMeetingTranscriptChapters in the
+// caller's transaction.
+func SetMeetingTranscriptChaptersTx(tx *sql.Tx, id int64, chaptersJSON string) error {
+	return setMeetingTranscriptChapters(tx, id, chaptersJSON)
+}
+
+func setMeetingTranscriptChapters(q recapExecer, id int64, chaptersJSON string) error {
+	_, err := q.Exec(`
 		UPDATE meeting_transcripts
 		SET chapters_json = ?, updated_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now')
 		WHERE id = ?

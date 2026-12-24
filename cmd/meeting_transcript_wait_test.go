@@ -3,6 +3,7 @@ package cmd
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"strings"
@@ -18,6 +19,7 @@ import (
 	"watchtower/internal/digest"
 	"watchtower/internal/localonly"
 	"watchtower/internal/meeting"
+	"watchtower/internal/policy/policytest"
 	"watchtower/internal/prompts"
 )
 
@@ -170,6 +172,54 @@ func (f genFunc) Generate(ctx context.Context, _, _, _ string) (string, *digest.
 	tag, _ := digest.SourceFromContext(ctx)
 	text, err := f(tag)
 	return text, nil, "", err
+}
+
+// localGen is a generator whose calls stay on this Mac.
+type localGen struct{ genFunc }
+
+func (localGen) StaysLocal(context.Context) bool { return true }
+
+// A restart in the middle of a local call must leave rows for the daemon.
+func TestTranscriptSave_AutoWritesTheRowsBeforeTheCall(t *testing.T) {
+	for _, auto := range []bool{true, false} {
+		cleanup := setupWatchTestEnv(t)
+		defer cleanup()
+		during := -1
+		stubTranscriptGenerator(t, localGen{func(tag string) (string, error) {
+			if tag == prompts.MeetingChapters {
+				return savedChapters, nil
+			}
+			d, err := openDBFromConfig()
+			require.NoError(t, err)
+			defer d.Close()
+			during = allTableCounts(t, d)["ai_local_state"]
+			return transcriptMockRecapJSON, nil
+		}})
+		flags, want := []string{}, 0
+		if auto {
+			flags, want = []string{"--auto"}, 2
+		}
+		env := saveRecording(t, longMeeting, flags...)
+		assert.Equal(t, want, during, "auto=%v", auto)
+		assert.Equal(t, true, env["recap_ok"])
+		assert.Equal(t, true, env["chapters_ok"])
+		assert.NotContains(t, env, "recap_waiting")
+		d, err := openDBFromConfig()
+		require.NoError(t, err)
+		assert.Zero(t, allTableCounts(t, d)["ai_local_state"], "the results took the rows with them")
+		require.NoError(t, d.Close())
+	}
+}
+
+// The daemon's cloud calls queue for a worker: the leaf asks again after it.
+func TestPolicyCheckedGenerator_AsksTheSendCheck(t *testing.T) {
+	policytest.Set(t, nil)
+	inner := &countingGenerator{}
+	closed := errors.New("closed")
+	ctx := digest.WithSendCheck(aiconsent.WithOwnerStarted(context.Background()), func() error { return closed })
+	_, _, _, err := policyCheckedGenerator{inner: inner, provider: "claude"}.Generate(ctx, "", "", "")
+	require.ErrorIs(t, err, closed)
+	assert.Zero(t, inner.calls)
 }
 
 // The settings ask before a recap that really waits goes to the cloud, and
