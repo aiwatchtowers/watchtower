@@ -25,7 +25,7 @@ const quickCheckTimeout = 10 * time.Second
 // model's license and template, so it is far above a usual answer.
 const maxNativeAnswer = 16 << 20
 
-// State is what CheckLocal found out. It is valid next to an error too: what
+// State is what a check found out. It is valid next to an error too: what
 // could not be confirmed stays false or 0.
 type State struct {
 	Reachable bool // an Ollama server listed its models at the address
@@ -38,44 +38,48 @@ type State struct {
 	ContextTokens int
 }
 
-// CheckLocal reports whether model on the Ollama server at baseURL runs on
-// this Mac, and with how much context. It guards raw text, so it fails
-// closed: an answer it cannot read never gives OnThisMac.
+// checkClient sends the checks' requests.
+var checkClient = &http.Client{
+	Transport: localClient.Transport,
+	// Any redirect is an unexpected answer here, reported by its status.
+	CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+}
+
+// CheckOnThisMac reports whether model on the Ollama server at baseURL runs on
+// this Mac. It guards raw text, so it fails closed: an answer it cannot read
+// never gives OnThisMac. It does not load the model, so ContextTokens stays 0
+// and it is cheap enough to run right before each call: a cloud model can
+// appear under the same name at any time.
 //
 // A server that is down, or is not Ollama, is State{} with an error. An
 // address that is not loopback is State{} with no error, and gets no request.
 // The address is used exactly as the chat calls use it, so one they cannot
 // work with (ending in /v1) does not pass here either.
-//
-// Reading the context size loads the model, which can take a minute and a lot
-// of memory, so that happens only once every other check has passed.
-func CheckLocal(ctx context.Context, baseURL, model string) (State, error) {
-	client := &http.Client{
-		Transport: localClient.Transport,
-		// Any redirect is an unexpected answer here, reported by its status.
-		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-	}
-	return checkLocal(ctx, client, baseURL, model)
+func CheckOnThisMac(ctx context.Context, baseURL, model string) (State, error) {
+	return newNativeAPI(checkClient, baseURL).checkOnThisMac(ctx, model)
 }
 
-func checkLocal(ctx context.Context, client *http.Client, baseURL, model string) (State, error) {
+// CheckLocal is CheckOnThisMac plus the context size. Reading the size loads
+// the model, which can take a minute and a lot of memory, so that happens only
+// for a model that is on this Mac.
+func CheckLocal(ctx context.Context, baseURL, model string) (State, error) {
+	return newNativeAPI(checkClient, baseURL).checkLocal(ctx, model)
+}
+
+func (a nativeAPI) checkOnThisMac(ctx context.Context, model string) (State, error) {
 	var st State
-	if baseURL == "" {
-		baseURL = DefaultBaseURL
-	}
-	u, err := url.Parse(baseURL)
+	u, err := url.Parse(a.root)
 	if err != nil {
 		return st, fmt.Errorf("parsing the ollama address: %w", err)
 	}
 	if !netsec.IsLoopbackHost(u.Hostname()) {
 		return st, nil
 	}
-	api := nativeAPI{client: client, root: strings.TrimRight(baseURL, "/")}
 
 	var tags struct {
 		Models []listedModel `json:"models"`
 	}
-	if err := api.quickCall(ctx, http.MethodGet, "/api/tags", nil, &tags); err != nil {
+	if err := a.quickCall(ctx, http.MethodGet, "/api/tags", nil, &tags); err != nil {
 		return st, err
 	}
 	if tags.Models == nil {
@@ -97,7 +101,7 @@ func checkLocal(ctx context.Context, client *http.Client, baseURL, model string)
 		remoteMark
 		ModelInfo map[string]json.RawMessage `json:"model_info"`
 	}
-	if err := api.quickCall(ctx, http.MethodPost, "/api/show", map[string]any{"model": model}, &show); err != nil {
+	if err := a.quickCall(ctx, http.MethodPost, "/api/show", map[string]any{"model": model}, &show); err != nil {
 		return st, err
 	}
 	if show.isRemote() {
@@ -108,12 +112,20 @@ func checkLocal(ctx context.Context, client *http.Client, baseURL, model string)
 		return st, errors.New("ollama /api/show: the answer does not describe the model")
 	}
 	st.OnThisMac = true
+	return st, nil
+}
+
+func (a nativeAPI) checkLocal(ctx context.Context, model string) (State, error) {
+	st, err := a.checkOnThisMac(ctx, model)
+	if err != nil || !st.OnThisMac {
+		return st, err
+	}
 
 	// A generate call without a prompt only loads the model.
 	var load struct {
 		Error string `json:"error"`
 	}
-	if err := api.call(ctx, http.MethodPost, "/api/generate", map[string]any{"model": model, "stream": false}, &load); err != nil {
+	if err := a.call(ctx, http.MethodPost, "/api/generate", map[string]any{"model": model, "stream": false}, &load); err != nil {
 		return st, err
 	}
 	if load.Error != "" {
@@ -125,7 +137,7 @@ func checkLocal(ctx context.Context, client *http.Client, baseURL, model string)
 			ContextLength int `json:"context_length"`
 		} `json:"models"`
 	}
-	if err := api.quickCall(ctx, http.MethodGet, "/api/ps", nil, &running); err != nil {
+	if err := a.quickCall(ctx, http.MethodGet, "/api/ps", nil, &running); err != nil {
 		return st, err
 	}
 	for _, m := range running.Models {
@@ -177,6 +189,13 @@ func hasCloudName(model string) bool {
 type nativeAPI struct {
 	client *http.Client
 	root   string
+}
+
+func newNativeAPI(client *http.Client, baseURL string) nativeAPI {
+	if baseURL == "" {
+		baseURL = DefaultBaseURL
+	}
+	return nativeAPI{client: client, root: strings.TrimRight(baseURL, "/")}
 }
 
 func (a nativeAPI) quickCall(ctx context.Context, method, path string, in, out any) error {

@@ -215,7 +215,7 @@ func TestCheckLocal_RemoteOrLookAlikeHostGetsNoRequest(t *testing.T) {
 	} {
 		t.Run(base, func(t *testing.T) {
 			transport := &countRequests{}
-			st, err := checkLocal(context.Background(), &http.Client{Transport: transport}, base, "acme")
+			st, err := newNativeAPI(&http.Client{Transport: transport}, base).checkLocal(context.Background(), "acme")
 			require.NoError(t, err)
 			require.Equal(t, State{}, st)
 			require.Empty(t, transport.hosts)
@@ -230,7 +230,7 @@ func TestCheckLocal_LoopbackSpellingsAreAsked(t *testing.T) {
 	} {
 		t.Run(base, func(t *testing.T) {
 			transport := &countRequests{}
-			_, err := checkLocal(context.Background(), &http.Client{Transport: transport}, base, "acme")
+			_, err := newNativeAPI(&http.Client{Transport: transport}, base).checkLocal(context.Background(), "acme")
 			require.ErrorIs(t, err, io.ErrUnexpectedEOF)
 			require.Equal(t, []string{host}, transport.hosts)
 		})
@@ -243,6 +243,50 @@ func TestCheckLocal_ServerDown(t *testing.T) {
 	st, err := CheckLocal(context.Background(), srv.URL, "acme")
 	require.Error(t, err)
 	require.Equal(t, State{}, st)
+}
+
+func TestCheckOnThisMac_OnlyAsksAboutTheModel(t *testing.T) {
+	f := newFakeOllama()
+	st, err := CheckOnThisMac(context.Background(), f.start(t), "acme")
+	require.NoError(t, err)
+	require.Equal(t, State{Reachable: true, Installed: true, OnThisMac: true}, st)
+	require.Equal(t, []string{"GET /api/tags", "POST /api/show"}, f.seen())
+}
+
+func TestCheckOnThisMac_SeesAModelThatBecameACloudOne(t *testing.T) {
+	for name, change := range map[string]func(*fakeOllama){
+		"in tags": func(f *fakeOllama) {
+			f.tags = `{"models":[{"name":"acme:latest","remote_host":"https://example.com"}]}`
+		},
+		"in show": func(f *fakeOllama) { f.show = `{"model_info":{"a":1},"remote_model":"acme"}` },
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFakeOllama()
+			base := f.start(t)
+			st, err := CheckLocal(context.Background(), base, "acme")
+			require.NoError(t, err)
+			require.True(t, st.OnThisMac)
+
+			f.mu.Lock()
+			change(f)
+			f.mu.Unlock()
+			st, err = CheckOnThisMac(context.Background(), base, "acme")
+			require.NoError(t, err)
+			require.Equal(t, State{Reachable: true, Installed: true}, st)
+		})
+	}
+}
+
+func TestCheckOnThisMac_DoesNotFollowRedirects(t *testing.T) {
+	for _, path := range []string{"/api/tags", "/api/show"} {
+		other := newFakeOllama()
+		f := newFakeOllama()
+		f.redirectTo, f.redirectPath = other.start(t), path
+		st, err := CheckOnThisMac(context.Background(), f.start(t), "acme")
+		require.ErrorContains(t, err, path+" returned HTTP 307")
+		require.False(t, st.OnThisMac)
+		require.Empty(t, other.seen())
+	}
 }
 
 func TestCheckLocal_ModelRunningTwiceUsesTheSmallerContext(t *testing.T) {

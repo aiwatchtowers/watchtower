@@ -46,6 +46,9 @@ func TestLocalRequests_NeverUseAProxy(t *testing.T) {
 			st, err := CheckLocal(context.Background(), withHost(f.start(t)), "acme")
 			require.NoError(t, err)
 			require.True(t, st.OnThisMac)
+			st, err = CheckOnThisMac(context.Background(), withHost(f.start(t)), "acme")
+			require.NoError(t, err)
+			require.True(t, st.OnThisMac)
 
 			for name, call := range chatCalls {
 				answer := okReply
@@ -95,10 +98,13 @@ func TestLocalRequests_SendNothingToAPeerElsewhere(t *testing.T) {
 	st, err := CheckLocal(context.Background(), base, "acme")
 	require.ErrorContains(t, err, "not on this Mac")
 	require.Equal(t, State{}, st)
+	st, err = CheckOnThisMac(context.Background(), base, "acme")
+	require.ErrorContains(t, err, "not on this Mac")
+	require.Equal(t, State{}, st)
 	for name, call := range chatCalls {
 		require.ErrorContains(t, call(WithCallOptions(context.Background(), CallOptions{}), base), "not on this Mac", name)
 	}
-	require.Equal(t, int32(1+len(chatCalls)), dials.Load(), "each request reached the dialer")
+	require.Equal(t, int32(2+len(chatCalls)), dials.Load(), "each request reached the dialer")
 	require.Zero(t, writes.Load())
 
 	require.Error(t, chatCalls["Generate"](context.Background(), base))
