@@ -217,5 +217,11 @@ custom_rules:
     included: '.*/Sources/(Views|App)/.*\.swift'
     message: 'Use semantic system colours.'
     severity: error
+  kit_no_bound_placeholder:
+    name: 'kit_no_bound_placeholder'
+    regex: '\.isEmpty\s*\{\s*Text\([^\n]*\)(\s*\.[^\n]*)*?\s*\.allowsHitTesting\(false\)'
+    included: '.*/Sources/(Views|App)/.*\.swift'
+    message: 'Use EditorPlaceholder (ChatUI): dictated text is not in the binding yet, so this one stays under it.'
+    severity: error
 
 reporter: xcode

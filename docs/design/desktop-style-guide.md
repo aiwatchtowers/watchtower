@@ -96,6 +96,7 @@ New code under `Sources/Views/` and `Sources/App/` (not `DesignKit/`) fails `mak
 | `kit_no_raw_metrics` | numeric literals in `.padding`, `spacing:`, `cornerRadius:`, `.cornerRadius(…)`, `.font(.system(size:))` | eleven paddings and ten radii is how screens drift; use `Spacing`, `Radius`, `IconSize` |
 | `kit_no_color_opacity` | `Color.x.opacity(0.n)` fills and tints | use `Fill` and `ChipTint` (the view `.opacity` for dimming is fine) |
 | `kit_no_rgb_color` | `Color(red:)`, `Color(hex)`, `NSColor(calibratedRed:)` | semantic system colours adapt to light and dark |
+| `kit_no_bound_placeholder` | `if text.isEmpty { Text(…).allowsHitTesting(false) }` over a field | dictated text is not in the binding yet, so it is drawn over the placeholder; use `EditorPlaceholder` (ChatUI) |
 
 Lint cannot see layout. Reviewers also check: panels not pop-ups, one prominent action, no row dividers, empty states present.
 

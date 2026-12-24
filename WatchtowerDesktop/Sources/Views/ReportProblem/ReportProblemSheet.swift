@@ -137,12 +137,9 @@ struct ReportProblemSheet: View {
                     .accessibilityLabel(Copy.fieldLabel)
                     .scrollContentBackground(.hidden)
                     .frame(height: Self.fieldHeight)
-                if model.text.isEmpty {
-                    Text(Copy.fieldPlaceholder)
-                        .foregroundStyle(.tertiary)
-                        .padding(.leading, Spacing.small)
-                        .allowsHitTesting(false)
-                }
+                EditorPlaceholder(Copy.fieldPlaceholder, isEmpty: model.text.isEmpty)
+                    .foregroundStyle(.tertiary)
+                    .padding(.leading, Spacing.small)
             }
             .padding(Spacing.regular)
             .card()

@@ -52,14 +52,11 @@ struct CommentTextEditor: View {
                             onFocus: onFocus, onCancel: onCancel, onEndEditing: onEndEditing, focusRequest: focusRequest)
             .frame(height: min(max(contentHeight, minHeight), maxHeight))
             .overlay(alignment: .topLeading) {
-                if text.isEmpty, !placeholder.isEmpty {
-                    Text(placeholder)
-                        .foregroundStyle(.tertiary)
-                        .padding(.leading, CommentNSTextEditor.inset.width + CommentNSTextEditor.linePadding)
-                        .padding(.top, CommentNSTextEditor.inset.height)
-                        .padding(.trailing, DictationMicMetrics.room)
-                        .allowsHitTesting(false)
-                }
+                EditorPlaceholder(placeholder, isEmpty: text.isEmpty)
+                    .foregroundStyle(.tertiary)
+                    .padding(.leading, CommentNSTextEditor.inset.width + CommentNSTextEditor.linePadding)
+                    .padding(.top, CommentNSTextEditor.inset.height)
+                    .padding(.trailing, DictationMicMetrics.room)
             }
             .background(RoundedRectangle(cornerRadius: cornerRadius).fill(wellColor))
             .overlay(
