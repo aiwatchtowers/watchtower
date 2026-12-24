@@ -74,6 +74,68 @@ final class RelaySlotsManagingTests: XCTestCase {
         XCTAssertEqual(model.relaySlots.macs, ["m2"])
     }
 
+    /// It went to iCloud after a Relay link: its route names no relay Mac, its slot is still taken.
+    func testALinkedTowerThatWentToICloudFreesItsSlotToo() async {
+        var record = LinkRecord(
+            hubID: "hub-work", macName: "Work Mac", scope: .private, ownerName: "", userRecordName: "", nonce: "n",
+            dataShareURL: nil, relayShareURL: nil, deviceID: TestE2E.deviceID.uuidString, linkedAt: Date()
+        )
+        record.setRelay(mac: linkedMac.deviceID)
+        record.setCloudKit(left: nil)
+        host.seed(record)
+        model.host = host
+        relay.slots = [linkedMac.deviceID]
+        await model.manageAccountSlots()
+        XCTAssertEqual(screen.rows.map(\.name), ["Work Mac"])
+
+        await model.removeFromSlots(linkedMac.deviceID)
+
+        XCTAssertEqual(host.removedHubIDs, ["hub-work"])
+        XCTAssertEqual(relay.slots, [])
+        XCTAssertEqual(model.relaySlots.macs, [])
+    }
+
+    func testAReadOfAClosedScreenDoesNotFillTheNextOne() async {
+        model.host = host
+        relay.slots = ["dead-mac"]
+        relay.park("accountState")
+        let first = Task { await model.manageAccountSlots() }
+        await poll({ relay.isParked("accountState") }, "the first read runs")
+        model.closeSlots()
+        model.relaySlots = RelaySlotsState(loading: true, managing: true, read: UUID())
+        let reopened = model.relaySlots
+
+        relay.release("accountState")
+        await first.value
+
+        XCTAssertEqual(model.relaySlots, reopened)
+    }
+
+    func testAFailedReadForAFinishingLinkKeepsItsLinkOnTryAgain() async {
+        model.host = host
+        relay.slots = ["m1", "m2", "m3"]
+        relay.fail("accountState", with: HostedRelayPairing.Refusal.unreachable)
+        await model.manageSlots(for: "hub-work")
+        XCTAssertNotNil(screen.retryTitle)
+
+        await model.reloadSlots()
+
+        XCTAssertEqual(model.relaySlots.finishing, "hub-work")
+        XCTAssertFalse(model.relaySlots.managing)
+        XCTAssertEqual(model.relaySlots.macs, ["m1", "m2", "m3"])
+    }
+
+    func testTheAccountsWipeEmptiesTheScreen() async {
+        model.host = host
+        relay.slots = ["dead-mac"]
+        await model.manageAccountSlots()
+
+        await model.dropRelayLinksInProgress()
+
+        XCTAssertEqual(model.relaySlots, RelaySlotsState(managing: true))
+        XCTAssertEqual(screen.title, RelaySlotsModel.emptyTitle)
+    }
+
     func testAFailedReadOffersTryAgain() async {
         model.host = host
         relay.slots = ["dead-mac"]
@@ -81,7 +143,7 @@ final class RelaySlotsManagingTests: XCTestCase {
 
         await model.manageAccountSlots()
 
-        XCTAssertEqual(screen.title, RelaySlotsModel.unreadTitle)
+        XCTAssertEqual(screen.title, "Couldn't reach Relay.")
         XCTAssertFalse(screen.isLoading)
 
         await model.reloadSlots()

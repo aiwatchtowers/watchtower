@@ -84,8 +84,8 @@ final class RelaySlotsModelTests: XCTestCase {
             model(RelaySlotsState(loading: true, managing: true)).title,
             "These towers use your Relay subscription. Remove one you no longer use.", "not empty before the answer"
         )
-        let unread = model(RelaySlotsState(managing: true, unread: true))
-        XCTAssertEqual(unread.title, "Couldn't load the towers. Check your connection and try again.")
+        let unread = model(RelaySlotsState(managing: true, noAnswer: .attestation))
+        XCTAssertEqual(unread.title, "Couldn't verify this iPhone with Apple. Try again later.")
         XCTAssertEqual(unread.retryTitle, "Try Again")
     }
 

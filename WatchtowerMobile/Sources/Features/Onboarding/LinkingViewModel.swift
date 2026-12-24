@@ -92,7 +92,7 @@ final class LinkingViewModel {
     /// The confirmed Relay links still finishing (`LinkStore.promoted`), oldest first, refreshed with `links`.
     private(set) var promotedLinks: [PromotedLink] = []
     /// The slots screen's state: the Macs in this account's slots and the removal running or failed.
-    private(set) var relaySlots = RelaySlotsState()
+    var relaySlots = RelaySlotsState()
     /// Finishes the confirmed Relay links (Settings → Macs reads its running and failed hubs).
     let resumer: PromotedLinkResumer
 
@@ -1250,8 +1250,9 @@ final class LinkingViewModel {
     /// An unlink of `row`: its farewell, the hub removed, and for a Relay link its slot freed afterwards (R14:
     /// once the farewell left the queue or was kept, `remove_slot`; a failure is kept for a retry at launch). An
     /// iCloud link whose upgrade to the relay got its slot (`add_slot`, Phase 3b Task 19) frees it the same way.
-    /// Returns whether the slot is free (true for an iCloud link that holds none).
-    private func unlinkRow(_ row: HubRow, atTerm: Bool = false) async -> Bool {
+    /// `slot` is the slot the owner chose to free, whatever the link's route: a Mac that went to iCloud may still hold
+    /// it. Returns whether the slot is free (true for an iCloud link that holds none).
+    private func unlinkRow(_ row: HubRow, atTerm: Bool = false, slot: String? = nil) async -> Bool {
         // The owner's removal also takes the hub's promoted entry this build cannot read (#1499), first: a kill
         // after it leaves the row to unlink again, and nothing a later build could resume.
         store.removeUnreadablePromoted(row.hubID)
@@ -1265,7 +1266,7 @@ final class LinkingViewModel {
         } else {
             report(LinkNotice.after(wipe, macName: name), removed: row.hubID)
         }
-        guard row.state == .linked, let mac = Self.slotToFree(row.link) else { return true }
+        guard let mac = slot ?? (row.state == .linked ? Self.slotToFree(row.link) : nil) else { return true }
         if wipe.farewellOut, case .hostedRelay = row.link.route {
             await pauseForTheFarewell(beforeFreeing: mac)
             if localLinkNames(mac) { // linked again meanwhile: the slot is that link's
@@ -1983,14 +1984,13 @@ extension LinkingViewModel {
         relaySlots.failed = nil
         let freed: Bool
         if let row = links.first(where: { $0.link.relayMacDeviceID == mac }) {
-            freed = await unlinkRow(row)
+            freed = await unlinkRow(row, slot: mac)
         } else if let promoted = store.promoted.values.first(where: { $0.macDeviceID == mac }) {
             freed = await cancelPromoted(promoted.hubID)
         } else {
             freed = await removeRelaySlot(mac, keepOnFailure: false)
         }
-        // The screen went meanwhile (its host view left with the last Mac): no screen takes this answer.
-        guard relaySlots.removing == mac else { return }
+        guard relaySlots.removing == mac else { return } // the screen went meanwhile (its host view left with the last Mac)
         relaySlots.removing = nil
         guard freed else {
             relaySlots.failed = mac
@@ -2027,21 +2027,22 @@ extension LinkingViewModel {
 
     /// Try Again after the slots could not be read.
     func reloadSlots() async {
-        guard relaySlots.unread else { return }
+        guard relaySlots.noAnswer != nil else { return }
         await readSlots(into: RelaySlotsState(finishing: relaySlots.finishing, managing: relaySlots.managing))
     }
 
     private func readSlots(into opened: RelaySlotsState) async {
         let read = UUID()
         relaySlots = opened
-        relaySlots.loading = true
-        relaySlots.read = read
-        let macs = try? await relay.accountState().macs
-        if macs == nil { Self.logger.notice("relay account state unread for the slots screen") }
-        guard relaySlots.read == read else { return }
-        relaySlots.macs = macs ?? []
-        relaySlots.unread = macs == nil
-        relaySlots.loading = false
+        (relaySlots.loading, relaySlots.read) = (true, read)
+        var answer = opened
+        do {
+            answer.macs = try await relay.accountState().macs
+        } catch {
+            answer.noAnswer = RelayNoAnswer(error)
+            Self.logger.notice("slots screen: account unread, \(answer.noAnswer?.line ?? "", privacy: .public)")
+        }
+        if relaySlots.read == read { relaySlots = answer }
     }
 
     /// Leaves the slots screen (its Cancel, or the sheet dismissed).

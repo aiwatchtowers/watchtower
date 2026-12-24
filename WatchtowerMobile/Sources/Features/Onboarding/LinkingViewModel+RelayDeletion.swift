@@ -44,8 +44,11 @@ extension LinkingViewModel {
     /// goes with its keys and session, with no farewell and no slot freed (the account's slots went with it). A pending
     /// link through a Relay pairing slot goes too (its keys may have arrived: the launch would confirm it). Nothing
     /// resumes them afterwards, so no foreground makes a new identity for them.
+    ///
+    /// The slots screen open from the Relay card empties: its towers were the deleted account's.
     func dropRelayLinksInProgress() async {
         relayWipes += 1
+        if relaySlots.managing { relaySlots = RelaySlotsState(managing: true) }
         if let pending = store.pending, pending.relaySlot != nil, store.promoted[pending.link.hubID] == nil {
             let hubID = pending.link.hubID
             store.pending = nil

@@ -16,7 +16,7 @@ A subscribed iPhone newly linking a Mac on iCloud links over Relay. An older Mac
 
 If other phones use the Mac over iCloud, it warns first: "Linking this iPhone moves Work Mac to Relay. iPhones linked over iCloud without Relay lose their connection until they subscribe." After **Link**, the Mac moves once Relay confirms the phone pays: in seconds, or up to 5 minutes after a recent switch; until Relay answers it stays on iCloud, and the phone is linked either way. If the Mac's iCloud is off or restricted, only a subscribed iPhone can link it; Settings → **Mobile** and the link code say so.
 
-A phone with no subscription gets no updates from a Mac on Relay. An unreachable Relay never switches a Mac by itself: changes wait on the phone until it is back or you switch (except a phone whose subscription ended, below).
+A phone with no subscription gets no updates from a Mac on Relay. An unreachable Relay never switches a Mac by itself: changes wait on the phone until it's back or you switch (except a phone whose subscription ended, below).
 
 A Mac moves back to iCloud on its own in two ways. When it hears that a subscription ended, it moves if no other subscribed phone holds it, whether or not those phones work over iCloud. If it never hears, it moves only after Relay has listed no subscribed phone for it on two checks 5 minutes apart, and only when every linked phone also works over iCloud; a Relay-only phone keeps it on Relay until the Mac hears after all (a refused write, Relay's notice, or the phone's request), and then it moves by the first rule and that phone loses its connection until you link it again.
 
@@ -48,7 +48,7 @@ A hub with no iCloud path (a Linux box) says "This hub works over Relay only".
 ### Remove a tower you no longer use
 <!-- learn: none -->
 
-On the Relay card (the welcome screen has it too), tap **Towers on this subscription**, then **Remove**. "A tower not on this iPhone" has no link here, such as an old computer's.
+On the Relay card (welcome screen too), tap **Towers on this subscription**, then **Remove**. "A tower not on this iPhone" isn't linked here, like an old computer. One linked here is unlinked too.
 
 ### Move Relay to a new iPhone
 <!-- learn: none -->
@@ -65,11 +65,11 @@ The old iPhone says the subscription moved and goes back to iCloud. After 3 move
 <!-- learn: none -->
 
 - **"The App Store didn't finish. Nothing changed; you can try again."** Press **Load the Price** if the price is gone, then subscribe again.
-- **"Couldn't reach Relay."** ("You weren't charged." after a purchase) Check your connection and press **Try Again**.
+- **"Couldn't reach Relay."** ("You weren't charged." after a purchase) Check your connection, press **Try Again**.
 - **"Couldn't verify this iPhone with Apple."** or **"Something went wrong with Relay."** Try again later.
 - **"You're subscribed. Relay turns on as soon as Watchtower reaches it."** Relay hasn't confirmed your purchase, or Watchtower couldn't check your subscription after it or a restore. **Try Again** checks now; opening the app retries. No second **Subscribe** shows meanwhile; if Relay hasn't heard of a charge, **Towers** and **Connection** also say "Your purchase isn't confirmed yet."
 - **The App Store sheet closed as if you cancelled, but Apple charged you.** It goes on: the screen shows **Confirming with Relay…**, then the answer.
-- **"Waiting for approval. Relay turns on when it's approved."** Someone must approve it (Ask to Buy).
+- **"Waiting for approval. Relay turns on when it's approved."** Someone must approve it (such as Ask to Buy).
 - **"Relay couldn't confirm this purchase. Try Restore Purchases."** Press it. If it still fails, **Manage Subscription** cancels it at Apple, and [Apple's refund page](https://reportaproblem.apple.com) refunds it.
 - **"Relay can't take purchases right now. You're not charged again; try again later."** Or cancel and ask for a refund as above.
 - **"No subscription found on this Apple ID."** Check the Apple ID.

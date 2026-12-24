@@ -66,7 +66,6 @@ struct RelaySlotsModel: Equatable {
     static let doneTitle = "Done"
     static let managingTitle = "These towers use your Relay subscription. Remove one you no longer use."
     static let emptyTitle = "No towers use your Relay subscription."
-    static let unreadTitle = "Couldn't load the towers. Check your connection and try again."
     static let footnote = "Up to \(replacementsPer30Days) replacements in 30 days."
     static let failedTitle = "Couldn't remove the tower. Try again."
     static let unknownMacName = "A tower not on this iPhone"
@@ -91,7 +90,7 @@ struct RelaySlotsModel: Equatable {
         isLoading = state.loading
         navigationTitle = state.managing ? Self.managingNavigationTitle : Self.navigationTitle
         closeTitle = state.managing ? Self.doneTitle : Self.cancelTitle
-        retryTitle = state.unread ? Action.tryAgain.title : nil
+        retryTitle = state.noAnswer != nil ? Action.tryAgain.title : nil
         rows = state.macs.map { mac in
             let kind: Kind
             let name: String
@@ -120,7 +119,7 @@ struct RelaySlotsModel: Equatable {
     }
 
     private static func title(_ state: RelaySlotsState) -> String {
-        if state.unread { return unreadTitle }
+        if let noAnswer = state.noAnswer { return noAnswer.line }
         if state.failed != nil { return failedTitle }
         guard state.managing else {
             return "Your subscription already has \(HostedRelayLimits.maxMacSlots) towers. Remove one to add this tower over Relay."
@@ -180,8 +179,8 @@ struct RelaySlotsState: Equatable {
     var loading = false
     /// Opened from the Relay card at any count (#3548): a removal only frees the slot, no link goes on after it.
     var managing = false
-    /// The account state could not be read.
-    var unread = false
+    /// Why the account state could not be read; nil while it was, or is being read.
+    var noAnswer: RelayNoAnswer?
     /// The read that fills this screen: one that answers after the screen closed or opened again changes nothing.
     var read: UUID?
 }
