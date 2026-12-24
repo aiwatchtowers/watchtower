@@ -1,7 +1,8 @@
 # Local model setup and the "unavailable" choice: notes for the spec
 
 Mockup: `index.html` (`#dark` for dark), shots beside it. Extends the spec of 2026-12-24 (its D6). Owner's decision: ask #1380.
-*Proposal* = not decided yet.
+*Proposal* = not decided yet. **Since 2026-12-25 the spec `docs/superpowers/specs/2026-12-25-local-llm-setup-design.md` decides;
+where these notes differ, it wins.** Added with it: nine states, and the names of work in the list as the Usage screen has them.
 
 ## 1. Setup
 
