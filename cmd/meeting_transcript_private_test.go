@@ -481,3 +481,53 @@ func TestTranscriptExport_MarkdownEventTitle(t *testing.T) {
 	assert.Contains(t, md, "привет")
 	assert.Contains(t, warn, "warning: looking up calendar event E1")
 }
+
+// The exception to "always allowed" (owner ask #1355): with Meetings kept on
+// this Mac an agent's export fails before the record is read and creates no
+// file, also when the setting cannot be read. Anyone else's export works.
+func TestMeetPriv05_ExportRefusedToAgentWhileMeetingsStayLocal(t *testing.T) {
+	f := newRawFixture(t)
+	export := func(t *testing.T, id string) (int, string, string) {
+		t.Helper()
+		path := filepath.Join(t.TempDir(), "call.txt")
+		code, out, errOut := f.run(t, "meeting-prep", "transcript", "export", id, "--format", "txt", "--output", path)
+		assert.Empty(t, out)
+		return code, errOut, path
+	}
+	id := f.ids["transcript"]
+	for _, tc := range []struct {
+		name    string
+		agent   bool
+		config  func()
+		refused bool
+	}{
+		{"agent, Meetings ticked", true, func() { f.tick(t, true, "meetings") }, true},
+		{"agent, setting unreadable", true, func() { require.NoError(t, os.WriteFile(f.config, []byte("ai: [broken\n"), 0o600)) }, true},
+		{"agent, switch off", true, func() { f.tick(t, false, "meetings") }, false},
+		{"agent, only Slack ticked", true, func() { f.tick(t, true, "slack") }, false},
+		{"owner, Meetings ticked", false, func() { f.tick(t, true, "meetings") }, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tc.config()
+			if tc.agent {
+				t.Setenv(agentEnvMarkers[0], "1")
+			}
+			code, errOut, path := export(t, id)
+			if tc.refused {
+				assert.Equal(t, 1, code)
+				assert.NoFileExists(t, path)
+				assert.NotContains(t, errOut, rawMeeting)
+				return
+			}
+			require.Equal(t, 0, code, errOut)
+			assert.FileExists(t, path)
+		})
+	}
+	t.Run("refused before the record is read", func(t *testing.T) {
+		f.tick(t, true, "meetings")
+		t.Setenv(agentEnvMarkers[0], "1")
+		_, errOut, _ := export(t, "999")
+		assert.Contains(t, errOut, "Meetings is kept on this Mac")
+		assert.NotContains(t, errOut, "not found")
+	})
+}

@@ -321,3 +321,22 @@ func TestWithoutAgentMarkers(t *testing.T) {
 		t.Fatalf("WithoutAgentMarkers = %q, want %q", got, want)
 	}
 }
+
+// TestUnderAgent: each marker alone makes the process an agent's; an empty one
+// does not.
+func TestUnderAgent(t *testing.T) {
+	for _, name := range AgentEnvMarkers {
+		t.Setenv(name, "")
+	}
+	if UnderAgent() || AgentMarker() != "" {
+		t.Fatalf("UnderAgent = true with every marker empty (%q)", AgentMarker())
+	}
+	for _, name := range AgentEnvMarkers {
+		t.Run(name, func(t *testing.T) {
+			t.Setenv(name, "1")
+			if !UnderAgent() || AgentMarker() != name {
+				t.Fatalf("UnderAgent = %v, AgentMarker = %q, want true and %q", UnderAgent(), AgentMarker(), name)
+			}
+		})
+	}
+}

@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"os"
 	"slices"
 	"strconv"
 	"strings"
@@ -247,6 +246,9 @@ func runActionsList(cmd *cobra.Command, _ []string) error {
 	if err != nil {
 		return err
 	}
+	if err := actionsForReader(cmd, rows); err != nil {
+		return err
+	}
 	if actionsFlagJSON {
 		out := make([]actionJSON, 0, len(rows))
 		for _, r := range rows {
@@ -277,10 +279,14 @@ func runActionsShow(cmd *cobra.Command, args []string) error {
 	if row == nil {
 		return fmt.Errorf("no action #%d", id)
 	}
-	if actionsFlagJSON {
-		return writeJSON(cmd.OutOrStdout(), toActionJSON(*row))
+	shown, err := actionForReader(cmd, *row)
+	if err != nil {
+		return err
 	}
-	printAction(cmd.OutOrStdout(), *row)
+	if actionsFlagJSON {
+		return writeJSON(cmd.OutOrStdout(), toActionJSON(shown))
+	}
+	printAction(cmd.OutOrStdout(), shown)
 	return nil
 }
 
@@ -456,11 +462,17 @@ func decideAndMaybeApply(cmd *cobra.Command, idArg, to string, execute bool) err
 	if row == nil {
 		return fmt.Errorf("no action #%d", id)
 	}
-	env.Action = toActionJSON(*row)
+	// Of the verbs that come here an agent may run only reject, which leaves
+	// env.Error empty: the row is all there is to hide.
+	shown, err := actionForReader(cmd, *row)
+	if err != nil {
+		return err
+	}
+	env.Action = toActionJSON(shown)
 	if actionsFlagJSON {
 		return writeJSON(cmd.OutOrStdout(), env)
 	}
-	printAction(cmd.OutOrStdout(), *row)
+	printAction(cmd.OutOrStdout(), shown)
 	if env.Warning != "" {
 		fmt.Fprintf(cmd.OutOrStdout(), "  warning: %s\n", env.Warning)
 	}
@@ -547,11 +559,9 @@ var agentEnvMarkers = aiconsent.AgentEnvMarkers
 // the set_session_target tool). The Desktop's buttons are the path.
 // Reject and the read verbs stay open.
 func refuseUnderAgent(verb string) error {
-	for _, name := range agentEnvMarkers {
-		if os.Getenv(name) != "" {
-			return fmt.Errorf("refusing to %s under an AI agent (%s is set): the owner decides in Watchtower Desktop "+
-				"(or runs this from a plain Terminal)", verb, name)
-		}
+	if name := aiconsent.AgentMarker(); name != "" {
+		return fmt.Errorf("refusing to %s under an AI agent (%s is set): the owner decides in Watchtower Desktop "+
+			"(or runs this from a plain Terminal)", verb, name)
 	}
 	return nil
 }
