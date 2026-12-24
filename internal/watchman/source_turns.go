@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"maps"
 	"math"
 	"sort"
 	"strconv"
@@ -92,6 +93,14 @@ func (f turnFeed) index(p turnPos, gone int) int {
 	return gone
 }
 
+// last is the feed's last owner turn, or the place before its first entry.
+func (f turnFeed) last(sid int64) turnPos {
+	if len(f.items) == 0 {
+		return turnPos{sid: sid, idx: -1}
+	}
+	return f.items[len(f.items)-1].pos
+}
+
 type turnItem struct {
 	pos turnPos
 	p   db.WatchmanPrecedent
@@ -124,17 +133,10 @@ func (s turnSource) Next(ctx context.Context, d *db.DB, workbenchID int64, curso
 	if limit <= 0 {
 		return nil, cursor, false, nil
 	}
-	all, err := d.ListWorkbenchTerminalSessionsSince(time.Time{})
+	sessions, err := ownerSessions(d, workbenchID)
 	if err != nil {
-		return nil, "", false, fmt.Errorf("watchman turns of workbench %d: %w", workbenchID, err)
+		return nil, "", false, err
 	}
-	var sessions []db.RecentWorkbenchSession // ascending id
-	for _, rs := range all {
-		if rs.WorkbenchID == workbenchID && !rs.ByAutomation {
-			sessions = append(sessions, rs)
-		}
-	}
-	sort.Slice(sessions, func(i, j int) bool { return sessions[i].ID < sessions[j].ID })
 	recent := func(rs db.RecentWorkbenchSession) bool { return s.now().Sub(rs.LastActiveAt) < turnReadGrace }
 
 	type feedResult struct {
@@ -151,13 +153,7 @@ func (s turnSource) Next(ctx context.Context, d *db.DB, workbenchID int64, curso
 		return r.feed, r.err
 	}
 	var out []db.WatchmanPrecedent
-	next := func() string {
-		c := hi.String() + "|" + lo.String()
-		if loDone {
-			c = hi.String() + "|" + turnBackfillDone
-		}
-		return c + formatTurnMarks(marks, hi.sid)
-	}
+	next := func() string { return formatTurnCursor(hi, lo, loDone, marks) }
 
 	if has {
 		listed := map[int64]db.RecentWorkbenchSession{}
@@ -220,11 +216,10 @@ func (s turnSource) Next(ctx context.Context, d *db.DB, workbenchID int64, curso
 		}
 		// Read to the end: an older session idle past the grace, or gone,
 		// leaves the list.
-		for sid := range marks {
-			if rs, ok := listed[sid]; !ok || !recent(rs) {
-				delete(marks, sid)
-			}
-		}
+		maps.DeleteFunc(marks, func(sid int64, _ turnPos) bool {
+			rs, ok := listed[sid]
+			return !ok || !recent(rs)
+		})
 		if loDone {
 			return out, next(), true, nil
 		}
@@ -268,10 +263,7 @@ func (s turnSource) Next(ctx context.Context, d *db.DB, workbenchID int64, curso
 		items := feed.items
 		if has && rs.ID < hi.sid && !tracked && recent(rs) {
 			// Still running: its later turns come after what is read here.
-			marks[rs.ID] = turnPos{sid: rs.ID, idx: -1}
-			if len(items) > 0 {
-				marks[rs.ID] = items[len(items)-1].pos
-			}
+			marks[rs.ID] = feed.last(rs.ID)
 		}
 		before := math.MaxInt
 		if has && rs.ID == lo.sid {
@@ -297,14 +289,44 @@ func (s turnSource) Next(ctx context.Context, d *db.DB, workbenchID int64, curso
 	if !has {
 		// No turn to mark, but sessions to leave alone from now on.
 		hi = turnPos{sid: givenUp, idx: -1}
-		for _, rs := range sessions {
-			if rs.ID < hi.sid && recent(rs) {
-				marks[rs.ID] = turnPos{sid: rs.ID, idx: -1}
-			}
-		}
+		markSessionsBelow(marks, sessions, givenUp, recent)
 	}
 	loDone = true
 	return out, next(), true, nil
+}
+
+// ownerSessions are the workbench's sessions the owner started, in id order.
+func ownerSessions(d *db.DB, workbenchID int64) ([]db.RecentWorkbenchSession, error) {
+	all, err := d.ListWorkbenchTerminalSessionsSince(time.Time{})
+	if err != nil {
+		return nil, fmt.Errorf("watchman turns of workbench %d: %w", workbenchID, err)
+	}
+	var sessions []db.RecentWorkbenchSession
+	for _, rs := range all {
+		if rs.WorkbenchID == workbenchID && !rs.ByAutomation {
+			sessions = append(sessions, rs)
+		}
+	}
+	sort.Slice(sessions, func(i, j int) bool { return sessions[i].ID < sessions[j].ID })
+	return sessions, nil
+}
+
+// markSessionsBelow marks every recent session below sid as not read yet.
+func markSessionsBelow(marks map[int64]turnPos, sessions []db.RecentWorkbenchSession, sid int64, recent func(db.RecentWorkbenchSession) bool) {
+	for _, rs := range sessions {
+		if rs.ID < sid && recent(rs) {
+			marks[rs.ID] = turnPos{sid: rs.ID, idx: -1}
+		}
+	}
+}
+
+// formatTurnCursor is the cursor Next describes.
+func formatTurnCursor(hi, lo turnPos, loDone bool, marks map[int64]turnPos) string {
+	c := hi.String() + "|" + lo.String()
+	if loDone {
+		c = hi.String() + "|" + turnBackfillDone
+	}
+	return c + formatTurnMarks(marks, hi.sid)
 }
 
 // formatTurnMarks is the cursor's third part for the tracked sessions below
