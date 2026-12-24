@@ -10,6 +10,7 @@ import (
 	"watchtower/internal/config"
 	"watchtower/internal/db"
 	"watchtower/internal/digest"
+	"watchtower/internal/localonly"
 	"watchtower/internal/prompts"
 )
 
@@ -262,6 +263,9 @@ func (p *Pipeline) runTopUp(ctx context.Context, opts RunOptions, w Window) Cove
 	}
 	switch {
 	case firstErr != nil:
+		if wait := localonly.AsWait(firstErr); wait != nil {
+			firstErr = wait
+		}
 		cov.Topup, cov.TopupError = "failed", firstErr.Error()
 	case ran:
 		cov.Topup = "ok"
@@ -314,6 +318,9 @@ func (p *Pipeline) finish(res RunResult, tldr string, body Body, u *digest.Usage
 // it, so — the rule finish upholds — the caller is told with a Go error rather
 // than handed a "failed" result nothing backs.
 func (p *Pipeline) failRun(res RunResult, cause error) (RunResult, error) {
+	if wait := localonly.AsWait(cause); wait != nil {
+		cause = wait // the row shows the reason alone
+	}
 	res.Status, res.Error = statusFailed, cause.Error()
 	if err := p.db.FailCatchupRecap(res.RecapID, jsonString(res.Coverage), cause.Error()); err != nil {
 		return RunResult{RecapID: res.RecapID, Window: res.Window},
