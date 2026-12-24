@@ -222,6 +222,12 @@ public struct HeartbeatCapabilities: Codable, Equatable, Sendable {
     /// The hub's `inbox.act` honours the phone's `press_id` (#3277): "on" while the Inbox is on; absent from an older
     /// hub, whose phone does not resend a press under the same id.
     public let pressIDs: String?
+    /// The hub sends the first-load hint in the phone's heartbeat copy (#3549): "on"; absent from an older hub, which
+    /// never sends one.
+    public let firstLoad: String?
+
+    /// The hub sends the first-load hint.
+    public var firstLoadOn: Bool { firstLoad == "on" }
 
     /// The hub dedupes Inbox presses by `press_id`.
     public var pressIDsOn: Bool { pressIDs == "on" }
@@ -249,6 +255,7 @@ public struct HeartbeatCapabilities: Codable, Equatable, Sendable {
         case inboxTune
         case builtinAlways
         case pressIDs = "pressIds"
+        case firstLoad
     }
 
     public init(
@@ -260,7 +267,8 @@ public struct HeartbeatCapabilities: Codable, Equatable, Sendable {
         chatActions: String? = nil,
         inboxTune: String? = nil,
         builtinAlways: String? = nil,
-        pressIDs: String? = nil
+        pressIDs: String? = nil,
+        firstLoad: String? = nil
     ) {
         self.recordings = recordings
         self.chat = chat
@@ -271,6 +279,7 @@ public struct HeartbeatCapabilities: Codable, Equatable, Sendable {
         self.inboxTune = inboxTune
         self.builtinAlways = builtinAlways
         self.pressIDs = pressIDs
+        self.firstLoad = firstLoad
     }
 }
 
