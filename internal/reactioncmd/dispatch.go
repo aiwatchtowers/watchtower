@@ -4,8 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	"watchtower/internal/digest"
+	"watchtower/internal/localonly"
 	"watchtower/internal/prompts"
 	"watchtower/internal/tools"
 )
@@ -147,11 +149,17 @@ func (p *Pipeline) DispatchWith(ctx context.Context, d Dispatch, prompt string) 
 		if digest.ProviderDeferred(err) {
 			return Outcome{Step: StepRelease, Wait: err} // Run logs it once
 		}
+		if localonly.IsItemError(err) {
+			return p.countLocalFailure(c, err)
+		}
 		if transient {
 			p.logf("reaction-commands: transient compose failure for :%s: (%s), will retry: %v", c.Emoji, tool.Name, err)
 			return Outcome{Step: StepRelease}
 		}
 		return Outcome{Status: "failed", Detail: "compose: " + err.Error(), Step: StepFinalize}
+	}
+	if err := p.db.ClearLocalState(prompts.ReactionCommand, localItem(c)); err != nil {
+		p.logf("reaction-commands: :%s: %v", c.Emoji, err)
 	}
 	// Surface "reaction" keeps these proposals out of any chat conversation;
 	// the External-never-auto-execute rule (AGENT-03) and trust per tool and
@@ -182,6 +190,27 @@ func (p *Pipeline) DispatchWith(ctx context.Context, d Dispatch, prompt string) 
 		return p.afterProposeError(c, tool.Name, binding.ContextID, floor, err)
 	}
 	return Outcome{Status: "dispatched", ActionID: receipt.ActionID, Step: StepFinalize}
+}
+
+// localItem is the command in ai_local_state. It starts with the namespaced
+// channel id, by which an account purge finds it.
+func localItem(c candidate) string { return c.ChannelID + "@" + c.MessageTS + ":" + c.Emoji }
+
+// countLocalFailure counts a failure of the local model at this command. It is
+// released for the next poll, and after the last attempt finalized failed: the
+// model works, so another try would end the same way (REACT-03).
+func (p *Pipeline) countLocalFailure(c candidate, cause error) Outcome {
+	attempts, skipped, err := p.db.RecordLocalFailure(prompts.ReactionCommand, localItem(c), time.Now())
+	if err != nil {
+		p.logf("reaction-commands: :%s:, will retry: %v", c.Emoji, errors.Join(cause, err))
+		return Outcome{Step: StepRelease}
+	}
+	if !skipped {
+		p.logf("reaction-commands: the local model failed at :%s: (attempt %d), will retry: %v", c.Emoji, attempts, cause)
+		return Outcome{Step: StepRelease}
+	}
+	return Outcome{Status: "failed", Step: StepFinalize,
+		Detail: fmt.Sprintf("compose: the local model failed %d times: %v", attempts, cause)}
 }
 
 // afterProposeError classifies a non-validation Propose error. Propose can fail
