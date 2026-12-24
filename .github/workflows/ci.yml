@@ -646,7 +646,8 @@ jobs:
     # macos-26-intel, a separate pool whose image carries the same Xcode
     # 26.4.1 (actions/runner-images, images/macos/macos-26-Readme.md). The
     # job caches no build, so the two architectures share nothing. There it
-    # takes ~25 min against ~14 on arm64 (run 51485586879), hence the longer
+    # takes ~25 min (run 51485586879) against ~14 on arm64 (run 51462593378,
+    # attempt 4), hence the longer
     # limit. Mobile App stays on arm64: its simulator suite ran ~25x slower on
     # Intel and timed out; Swift Test and Swift UI Tests build mlx-swift,
     # which has no x86_64 macOS build.

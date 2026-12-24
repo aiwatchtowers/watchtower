@@ -532,6 +532,21 @@ else
     note_fail "ci.yml jobs not on a GitHub-hosted runner: got '$not_hosted', want '$want'"
 fi
 
+# Swift Lint + Kit Test moves to the Intel pool on a rerun, with a longer limit
+# there (#3438): arm64 for 30 min on attempt 1, Intel for 45 after.
+lint_pool=$(awk '
+    /^  swift-lint:[[:space:]]*$/ { in_job = 1; next }
+    /^  [A-Za-z0-9_-]+:[[:space:]]*$/ { in_job = 0 }
+    in_job && /^    (runs-on|timeout-minutes):/ { print }
+' "$CI_YML")
+want_pool="    runs-on: \${{ fromJSON(github.run_attempt) > 1 && 'macos-26-intel' || 'macos-26' }}
+    timeout-minutes: \${{ fromJSON(github.run_attempt) > 1 && 45 || 30 }}"
+if [ "$lint_pool" = "$want_pool" ]; then
+    echo "ok: a rerun of swift-lint goes to the Intel pool"
+else
+    note_fail "swift-lint's runner and limit: got '$lint_pool', want '$want_pool'"
+fi
+
 if [ "$FAILURES" -gt 0 ]; then
     echo "$FAILURES failure(s)"
     exit 1
