@@ -1,12 +1,15 @@
+#if os(macOS)
 import Foundation
 
 /// WebKit's link preconnect (#1203). When a page activates a link, WebKit
 /// opens a connection to the link's host before the navigation policy is
 /// asked and outside the content rules, so even a cancelled navigation —
 /// a script's `a.click()` on a link that is detached, inside a shadow root
-/// or anywhere else — carries text out in a host name. The sandboxed html
-/// views (the Mac's `SandboxedHTMLView`, the phone's
-/// `SandboxedArtifactWebView`) turn it off in their preferences.
+/// or anywhere else — carries text out in a host name. The Mac's sandboxed
+/// html views turn it off in their preferences.
+///
+/// Mac only: App Store review refuses private API (guideline 2.5.1) and scans the binary for selector names, so
+/// none of this is compiled for iOS (#3347); the phone's artifact viewer runs without JavaScript instead.
 ///
 /// No public API: it takes a `WKPreferences` as an `NSObject` and reaches
 /// the experimental-feature switch through its selectors, so this package
@@ -72,3 +75,4 @@ public enum WebKitLinkPreconnect {
         return unsafeBitCast(preferences.method(for: getter), to: Getter.self)(preferences, getter, feature)
     }
 }
+#endif

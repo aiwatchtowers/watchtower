@@ -3965,6 +3965,14 @@ Entry format:
 - rule-gap (candidate, dim 8): *a new field a Go `api` answer carries for the owner (an error, a note) has a Swift reader in the same change; grep the generated type's property in Sources, not only in Tests.*
 - rule-gap (candidate, dim 5, recurrence of AGENT-05 parity): *a new tool that creates rows checks its sibling creator's reclaim guard (`SourceID "action:<id>"` + `TargetForAction`) and copies it; "all-or-nothing in one tx" is not reclaim-safety.*
 - rule-gap (useful, existing): §9 swallowed error plus Review process "invariant asserted in a comment". This caught the pre-existing swallow in `updateTargetOn`, now inside a Tx whose doc promises all-or-nothing.
+
+## 2026-12-21 — wt/3347-ios-webkit-api-features-setenabled (board #3347, ask #2819: private `WKPreferences` selectors compiled for macOS only, the phone's html artifacts run no page JavaScript; 7 files +157/−44; panel: prosecutor (7) + codex (3); pr-review-toolkit unavailable; judge verified by reading, no runs) — verdict: changes-needed
+
+- contested: F1/C1 (a static `<a>` in the markup still preconnects when the owner taps it, with page JS off). Upheld as major: main's switch covered it, a listener measured the connection, and the inventory entry called the change a strengthening. "No script can click" is not "no link is activated". [6/8]
+- false-positive: codex C3 (`firstHit()` waits without a bound). The repo bans wall-clock guards in tests, and `make mobile-test` already fails a hung test through `MOBILE_TEST_LIMIT`. [7]
+- miss: no lane listed what else the removed switch covered. The feature is WebKit's `LinkPreconnect`, so a `<link rel="preconnect">` in the markup (no tap, no script) needs a listener measurement of its own; unmeasured at this round, raised by the judge. [6/8]
+- weak-dimension: 7 — an "absence" test (no title, zero hits) that the error page would also pass; assert that the page under test is really shown.
+- rule-gap (candidate, dim 6/8): *a change that replaces a platform switch with another barrier lists every path the switch covered (script click, owner's tap, markup-only hints) and measures each against a listener with a control; covering the path the old test exercised is not enough.*
 - outcome: TBD
 
 ## 2026-12-16 — feature/3123-lean-agent-context (PR #1254, umbrella final vs 808d29046: workbench skill pack v30 = lean SKILL.md core + `internal/workbenchguide` topics behind the session-only `workbench_guide` read tool, shorter MCP tool/property descriptions with schemas unchanged; 73 files +4902/−449; panel: prosecutor (7) + codex (4); pr-review-toolkit unavailable; judge verified by reading, no runs) — verdict: changes-needed
