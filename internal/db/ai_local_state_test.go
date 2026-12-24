@@ -88,10 +88,9 @@ func TestLocalState_ThirdFailureSkipsAndFourthChangesNothing(t *testing.T) {
 	require.NoError(t, err)
 	assert.True(t, isSkipped)
 	assert.Equal(t, []string{"skipped"}, localStateKinds(t, d, "memory.extract", "a"))
-	since, waiting, err := d.LocalWaitingSince()
+	waiting, err := d.LocalWaitingByTag()
 	require.NoError(t, err)
-	assert.True(t, waiting)
-	assert.Equal(t, localStateNow, since)
+	assert.Equal(t, map[string]LocalWaitingTag{"memory.extract": {Rows: 1, Since: localStateNow}}, waiting)
 
 	attempts, skipped, err = d.RecordLocalFailure("memory.extract", "a", third.Add(time.Hour))
 	require.NoError(t, err)
@@ -147,16 +146,16 @@ func TestLocalState_SkippedItemNeverWaits(t *testing.T) {
 
 func TestLocalState_EarliestWaitingTimeWins(t *testing.T) {
 	d := openTestDB(t)
-	_, waiting, err := d.LocalWaitingSince()
+	waiting, err := d.LocalWaitingByTag()
 	require.NoError(t, err)
-	assert.False(t, waiting)
+	assert.Empty(t, waiting)
 
 	// A failing item is not waiting work.
 	_, _, err = d.RecordLocalFailure("digest.channel", "x", localStateNow.Add(-24*time.Hour))
 	require.NoError(t, err)
-	_, waiting, err = d.LocalWaitingSince()
+	waiting, err = d.LocalWaitingByTag()
 	require.NoError(t, err)
-	assert.False(t, waiting)
+	assert.Empty(t, waiting)
 
 	// The zone of the caller's time does not matter.
 	east := time.FixedZone("east", 3*3600)
@@ -172,15 +171,17 @@ func TestLocalState_EarliestWaitingTimeWins(t *testing.T) {
 		{Tag: "meeting.recap", Item: "2", At: localStateNow.Add(time.Hour)},
 	}, rows)
 
-	since, waiting, err := d.LocalWaitingSince()
+	waiting, err = d.LocalWaitingByTag()
 	require.NoError(t, err)
-	assert.True(t, waiting)
-	assert.Equal(t, localStateNow.Add(-time.Hour), since)
+	assert.Equal(t, map[string]LocalWaitingTag{
+		"meeting.recap":  {Rows: 2, Since: localStateNow},
+		"digest.channel": {Rows: 1, Since: localStateNow.Add(-time.Hour)},
+	}, waiting)
 
 	require.NoError(t, d.MarkLocalWaiting("meeting.recap", "2", localStateNow.Add(-2*time.Hour)))
-	since, _, err = d.LocalWaitingSince()
+	waiting, err = d.LocalWaitingByTag()
 	require.NoError(t, err)
-	assert.Equal(t, localStateNow.Add(-2*time.Hour), since, "an earlier time replaces a later one")
+	assert.Equal(t, localStateNow.Add(-2*time.Hour), waiting["meeting.recap"].Since, "an earlier time replaces a later one")
 }
 
 // The daemon and a CLI command may fail on one item at the same time.

@@ -15,6 +15,9 @@ import (
 // in a process that never saw it on. It is written and removed only under the
 // config's write lock. The Desktop's LocalOnlyMarker is the same.
 
+// ErrLocalOnlyMarker is a marker that could not be written.
+var ErrLocalOnlyMarker = errors.New("writing the On This Mac Only marker")
+
 // localOnlyMarker is the marker's path for the config file at configPath.
 func localOnlyMarker(configPath string) string { return configPath + ".local-only" }
 
@@ -39,13 +42,13 @@ func KeepLocalOnlyMarker(configPath string) error {
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil // the folder is gone, and the switch with it
 	} else if err != nil {
-		return fmt.Errorf("writing the On This Mac Only marker: %w", err)
+		return fmt.Errorf("%w: %w", ErrLocalOnlyMarker, err)
 	}
 	defer f.Close()
 	if err := flockRetry(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); errors.Is(err, syscall.EWOULDBLOCK) {
 		return nil
 	} else if err != nil {
-		return fmt.Errorf("writing the On This Mac Only marker: %w", err)
+		return fmt.Errorf("%w: %w", ErrLocalOnlyMarker, err)
 	}
 	defer func() { _ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN) }()
 	raw, err := os.ReadFile(configPath)
@@ -61,7 +64,7 @@ func KeepLocalOnlyMarker(configPath string) error {
 func createLocalOnlyMarker(marker string) error {
 	f, err := os.OpenFile(marker, os.O_CREATE|os.O_WRONLY, 0o600)
 	if err != nil {
-		return fmt.Errorf("writing the On This Mac Only marker: %w", err)
+		return fmt.Errorf("%w: %w", ErrLocalOnlyMarker, err)
 	}
 	return f.Close()
 }

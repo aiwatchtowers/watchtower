@@ -212,6 +212,10 @@ func setLocalOnly(ctx context.Context, ch localOnlyChange, confirmed int) (aiLoc
 		result.NeedsConfirmation = true
 		return result, nil
 	}
+	if errors.Is(err, config.ErrLocalOnlyMarker) {
+		stderrLogf("%v", err)
+		return aiLocalSetJSON{}, errors.New("Couldn't turn this on: Watchtower can't write to its settings folder.") //nolint:staticcheck // ST1005: shown on the settings screen
+	}
 	if err != nil {
 		return aiLocalSetJSON{}, err
 	}

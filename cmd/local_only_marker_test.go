@@ -175,7 +175,7 @@ func TestAILocalSet_OnIsRefusedWithoutTheMarker(t *testing.T) {
 	require.NoError(t, os.Chmod(dir, 0o500)) // a folder nothing can be written to
 	t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
 	_, err := runAILocal(t, "set", "--enabled=true")
-	require.ErrorContains(t, err, "marker")
+	require.EqualError(t, err, "Couldn't turn this on: Watchtower can't write to its settings folder.")
 	assert.Equal(t, before, fileText(t))
 }
 

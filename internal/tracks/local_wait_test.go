@@ -70,9 +70,9 @@ func TestRunForWindow_WaitStopsTheRunAndChargesNothing(t *testing.T) {
 			}
 			assert.Equal(t, tc.calls, gen.calls)
 			assert.Equal(t, tc.owed, retryDigestCount(t, database) > 0)
-			_, waiting, err := database.LocalWaitingSince()
+			waiting, err := database.LocalWaitingByTag()
 			require.NoError(t, err)
-			assert.Equal(t, tc.waiting, waiting)
+			assert.Equal(t, tc.waiting, len(waiting) > 0)
 		})
 	}
 }

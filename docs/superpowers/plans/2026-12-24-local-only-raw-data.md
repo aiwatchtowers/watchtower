@@ -69,7 +69,7 @@
 
 **Interfaces — produces** (table `kind`, `tag`, `item`, `attempts`, `at`; unique on `kind, tag, item`; CHECK on the three kinds):
 - `MarkLocalWaiting(tag, item string, at time.Time) error` — keeps the earliest `at`
-- `LocalWaiting(tag string) ([]LocalStateRow, error)`; `LocalWaitingSince() (time.Time, bool, error)`
+- `LocalWaiting(tag string) ([]LocalStateRow, error)`
 - `RecordLocalFailure(tag, item string, at time.Time) (attempts int, skipped bool, err error)` — the third failure turns the row into `skipped`
 - `IsLocalSkipped(tag, item string) (bool, error)`; `ClearLocalState(tag, item string) error`
 - `CountLocalSkipped(since time.Time) (int, error)`; `PruneLocalState(before time.Time) error` (30 days, called by the daemon)

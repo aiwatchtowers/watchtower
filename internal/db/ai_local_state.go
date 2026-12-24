@@ -91,23 +91,6 @@ func (db *DB) LocalWaitingByTag() (map[string]LocalWaitingTag, error) {
 	return out, rows.Err()
 }
 
-// LocalWaitingSince returns the earliest waiting time over all tags; false
-// when nothing waits.
-func (db *DB) LocalWaitingSince() (time.Time, bool, error) {
-	var at sql.NullString
-	if err := db.QueryRow(`SELECT MIN(at) FROM ai_local_state WHERE kind = 'waiting'`).Scan(&at); err != nil {
-		return time.Time{}, false, fmt.Errorf("reading since when work waits for the local model: %w", err)
-	}
-	if !at.Valid {
-		return time.Time{}, false, nil
-	}
-	since, err := time.Parse(time.RFC3339, at.String)
-	if err != nil {
-		return time.Time{}, false, fmt.Errorf("reading since when work waits for the local model: %w", err)
-	}
-	return since, true, nil
-}
-
 // RecordLocalFailure counts one failed attempt of the local model at an item.
 // The failure that reaches localFailureLimit turns the item's failing row into
 // a skipped one and drops its waiting row: nothing waits for work given up on.
