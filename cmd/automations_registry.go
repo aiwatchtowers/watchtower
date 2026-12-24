@@ -67,9 +67,9 @@ func automationAuthoringDeps(cfg *config.Config, database *db.DB, budget *tools.
 // CLAUDECODE) or of a workbench/Codex agent; the model call it starts is
 // the automation's, not that agent's.
 func automationsAuthoringGenerator(cfg *config.Config) digest.Generator {
-	gen := cliGenerator(cfg)
+	gen := cliBoundedGenerator(cfg)
 	if s, ok := gen.(interface{ SetIsolatedChild(...string) }); ok {
 		s.SetIsolatedChild(agentEnvMarkers...)
 	}
-	return digest.WithCallTimeout(gen, digest.DaemonAICallTimeout)
+	return gen
 }

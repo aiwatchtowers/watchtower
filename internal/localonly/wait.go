@@ -1,0 +1,121 @@
+package localonly
+
+import (
+	"errors"
+
+	"watchtower/internal/digest"
+)
+
+// Reason says why a call that must stay on this Mac cannot run now.
+type Reason string
+
+const (
+	ServerDown      Reason = "server_down"
+	ModelMissing    Reason = "model_missing"
+	NotThisMac      Reason = "not_this_mac"
+	ContextTooSmall Reason = "context_too_small"
+	OnBattery       Reason = "on_battery"
+	Policy          Reason = "policy"
+	Busy            Reason = "busy"
+	// ImageHeld: an image of a source that stays on this Mac. No local model
+	// takes images, so it waits until the source is unticked.
+	ImageHeld Reason = "image_held"
+	// SettingsUnread: the setting cannot be read, so nothing says that the
+	// call may leave this Mac.
+	SettingsUnread Reason = "settings_unread"
+)
+
+var reasonTexts = map[Reason]string{
+	ServerDown:      "Local server isn't running",
+	ModelMissing:    "Model isn't installed",
+	NotThisMac:      "Server or model isn't on this Mac",
+	ContextTooSmall: "Local model's context is too small",
+	OnBattery:       "Waiting for power",
+	Policy:          "Local AI is turned off by your organization",
+	Busy:            "The local model is busy",
+	ImageHeld:       "The local model takes no images",
+	SettingsUnread:  "Watchtower's settings can't be read",
+}
+
+// Text is the reason as the owner reads it.
+func (r Reason) Text() string { return reasonTexts[r] }
+
+// Waiting is a call that must stay on this Mac and cannot run now. The work
+// waits: no attempt is spent, and it never goes to the cloud.
+//
+// Its text is the reason alone, and it unwraps to digest.ErrAICall only: Cause
+// stays out of the chain, where a deadline or a transport failure would make
+// the checks for those answer before digest.ProviderDeferred does.
+type Waiting struct {
+	Reason Reason
+	Cause  error // what was found out, for the log; may be nil
+	Sent   bool  // the local model was given the prompt before this came up
+}
+
+func (w *Waiting) Error() string { return w.Reason.Text() }
+
+// Unwrap implements errors.Unwrap.
+func (w *Waiting) Unwrap() error { return digest.ErrAICall }
+
+// ProviderDeferred makes digest.ProviderDeferred true.
+func (w *Waiting) ProviderDeferred() bool { return true }
+
+// Is matches digest.ErrImageHeld for a held image.
+func (w *Waiting) Is(target error) bool {
+	return w.Reason == ImageHeld && target == digest.ErrImageHeld
+}
+
+// ItemKind says what is wrong with one item.
+type ItemKind string
+
+const (
+	TooLong  ItemKind = "too_long"  // the prompt does not fit the model
+	TimedOut ItemKind = "timed_out" // no reply in time from a server that works
+	BadReply ItemKind = "bad_reply" // broken, empty or cut, twice
+)
+
+var itemTexts = map[ItemKind]string{
+	TooLong:  "The text is too long for the local model",
+	TimedOut: "The local model took too long to answer",
+	BadReply: "The local model's answer can't be used",
+}
+
+// ItemError is a failure of the local model at this one item: the server
+// works, so it counts as an attempt at the item. Like Waiting, it keeps Cause
+// out of the chain: a deadline there would read as an outage.
+type ItemError struct {
+	Kind  ItemKind
+	Cause error
+	Sent  bool // the local model was given the prompt
+}
+
+func (e *ItemError) Error() string { return itemTexts[e.Kind] }
+
+// NotSent reports whether err says that no model was given the prompt, so the
+// call used no tokens.
+func NotSent(err error) bool {
+	var wait *Waiting
+	if errors.As(err, &wait) {
+		return !wait.Sent
+	}
+	var item *ItemError
+	return errors.As(err, &item) && !item.Sent
+}
+
+// markSent notes on a Waiting or an ItemError that the model had the prompt.
+func markSent(err error) {
+	var wait *Waiting
+	var item *ItemError
+	if errors.As(err, &wait) {
+		wait.Sent = true
+	} else if errors.As(err, &item) {
+		item.Sent = true
+	}
+}
+
+// IsItemError reports whether err holds a failure of the local model at one
+// item. A cloud call never returns one.
+func IsItemError(err error) bool {
+	var item *ItemError
+	return errors.As(err, &item)
+}

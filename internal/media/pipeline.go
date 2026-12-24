@@ -54,6 +54,19 @@ func withItemSource(ctx context.Context, parentKind string) context.Context {
 	return digest.WithRawSources(ctx, src...)
 }
 
+// HiddenKinds returns the parent kinds, sorted, whose images hold a raw source
+// that hides reports: what HiddenParentKinds gives for a setting.
+func HiddenKinds(hides func(digest.RawSource) bool) []string {
+	var kinds []string
+	for kind, src := range parentKindSources {
+		if slices.ContainsFunc(src, hides) {
+			kinds = append(kinds, kind)
+		}
+	}
+	slices.Sort(kinds)
+	return kinds
+}
+
 // Pipeline is the media describe pass: it works the pending media_items
 // image rows, owner items first, into stored descriptions. Bytes land only
 // in <WorkspaceDir>/tmp/media and are removed before the item's result is
@@ -203,8 +216,9 @@ type outcome struct {
 	// soon: the row waits for a row the pass lists now (a reference's
 	// target), so it is not deferred; it is worked again next cycle.
 	soon bool
-	// held: the item's kind was hidden just before its model call. The row is
-	// left untouched; the next listing leaves it out.
+	// held: the item's kind was hidden just before its model call, or the
+	// generator refused the image for its source (digest.ErrImageHeld). The
+	// row is left untouched; the next listing leaves it out.
 	held bool
 	// asked: the model was called for the item, so its result is stored even
 	// when the kind was hidden meanwhile.
@@ -444,6 +458,9 @@ func (r *run) describeBody(ctx context.Context, it db.MediaItem, body io.Reader)
 	d, usage, err := callModel(withItemSource(ctx, it.ParentKind), describeTimeout, func(ctx context.Context) (Description, *digest.Usage, error) {
 		return DescribeImage(digest.WithWorkDir(ctx, r.dir), r.ig, r.p.Prompts, send, mt)
 	})
+	if errors.Is(err, digest.ErrImageHeld) {
+		return outcome{held: true} // the model never saw it
+	}
 	if err != nil {
 		return outcome{asked: true, fail: err, usage: usage}
 	}
