@@ -253,6 +253,37 @@ func TestCheckOnThisMac_OnlyAsksAboutTheModel(t *testing.T) {
 	require.Equal(t, []string{"GET /api/tags", "POST /api/show"}, f.seen())
 }
 
+func TestCheckLoaded_NeverLoadsTheModel(t *testing.T) {
+	f := newFakeOllama()
+	url := f.start(t)
+	st, err := CheckLoaded(context.Background(), url, "acme")
+	require.NoError(t, err)
+	require.Equal(t, State{Reachable: true, Installed: true, OnThisMac: true}, st, "not loaded: the context size is unknown")
+	require.NotContains(t, f.seen(), "POST /api/generate")
+
+	_, err = CheckLocal(context.Background(), url, "acme")
+	require.NoError(t, err)
+	st, err = CheckLoaded(context.Background(), url, "acme")
+	require.NoError(t, err)
+	require.Equal(t, 65536, st.ContextTokens)
+}
+
+func TestLocalModels_LeavesOutCloudModels(t *testing.T) {
+	f := newFakeOllama()
+	f.tags = `{"models":[{"name":"acme:latest","model":"acme:latest"},{"name":"big:cloud","model":"big:cloud"},
+		{"name":"big:120b-cloud"},{"name":"proxied:latest","remote_host":"https://example.com"},
+		{"name":"alias:latest","remote_model":"big"},{"name":"small:7b","model":"small:7b"}]}`
+	models, err := LocalModels(context.Background(), f.start(t))
+	require.NoError(t, err)
+	require.Equal(t, []string{"acme:latest", "small:7b"}, models)
+}
+
+func TestLocalModels_AsksOnlyThisMac(t *testing.T) {
+	models, err := LocalModels(context.Background(), "http://192.0.2.1:11434")
+	require.NoError(t, err)
+	require.Empty(t, models)
+}
+
 func TestCheckOnThisMac_SeesAModelThatBecameACloudOne(t *testing.T) {
 	for name, change := range map[string]func(*fakeOllama){
 		"in tags": func(f *fakeOllama) {
