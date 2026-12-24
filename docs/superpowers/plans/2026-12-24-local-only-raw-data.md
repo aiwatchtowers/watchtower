@@ -72,7 +72,7 @@
 - `LocalWaiting(tag string) ([]LocalStateRow, error)`; `LocalWaitingSince() (time.Time, bool, error)`
 - `RecordLocalFailure(tag, item string, at time.Time) (attempts int, skipped bool, err error)` — the third failure turns the row into `skipped`
 - `IsLocalSkipped(tag, item string) (bool, error)`; `ClearLocalState(tag, item string) error`
-- `CountLocalSkipped(since time.Time) (int, error)`; `PruneLocalSkipped(before time.Time) error` (30 days, called by the daemon)
+- `CountLocalSkipped(since time.Time) (int, error)`; `PruneLocalState(before time.Time) error` (30 days, called by the daemon)
 
 - [ ] Failing tests: third failure skips and the fourth changes nothing; success clears `waiting` and `failing`; earliest waiting time wins; prune keeps a 29-day row and removes a 31-day one.
 - [ ] Implement, regenerate snapshots, `go test ./internal/db`. Commit.

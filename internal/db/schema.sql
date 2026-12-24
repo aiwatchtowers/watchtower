@@ -4968,3 +4968,13 @@ CREATE TABLE IF NOT EXISTS notification_events (
   created_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_notification_events_created ON notification_events(created_at, key);
+
+-- ai_local_state: work kept for the local model ("On This Mac Only", see 00255). Holds ids and counts, never text of messages. kind: waiting (model unavailable; at = the earliest wait), failing (attempts so far; at = the last failure), skipped (given up on after 3 failures; at = the time of the skip). Failing and skipped rows are deleted 30 days after at, waiting rows never by age. tag = the AI call's tag, item = an id its pipeline chooses ('' = the whole tag), at = UTC '2006-01-02T15:04:05Z'.
+CREATE TABLE IF NOT EXISTS ai_local_state (
+    kind     TEXT NOT NULL CHECK (kind IN ('waiting', 'failing', 'skipped')),
+    tag      TEXT NOT NULL,
+    item     TEXT NOT NULL,
+    attempts INTEGER NOT NULL DEFAULT 0,
+    at       TEXT NOT NULL,
+    PRIMARY KEY (kind, tag, item)
+);

@@ -3007,6 +3007,14 @@ CREATE TABLE IF NOT EXISTS notification_events (
   deeplink   TEXT NOT NULL DEFAULT '',
   created_at TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS ai_local_state (
+    kind     TEXT NOT NULL CHECK (kind IN ('waiting', 'failing', 'skipped')),
+    tag      TEXT NOT NULL,
+    item     TEXT NOT NULL,
+    attempts INTEGER NOT NULL DEFAULT 0,
+    at       TEXT NOT NULL,
+    PRIMARY KEY (kind, tag, item)
+);
 CREATE TABLE IF NOT EXISTS handback_log (
     id             INTEGER PRIMARY KEY AUTOINCREMENT,
     tbl            TEXT NOT NULL,

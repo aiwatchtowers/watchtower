@@ -415,7 +415,7 @@ func (c *Client) chat(ctx context.Context, msgs []oaMessage, oaTools []oaTool, o
 	ok := false
 	defer func() { recordModelCall(ctx, c.model, start, msgs, &out, ok) }()
 
-	resp, err := c.httpc.Do(req)
+	resp, err := ollama.Do(c.httpc, req)
 	if err != nil {
 		return nil, providers.OllamaRequestFailure(fmt.Errorf("model request failed: %w", err))
 	}
