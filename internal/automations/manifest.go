@@ -148,21 +148,25 @@ func rawReads(j *Journal, reg ToolRegistry) []rawRead {
 	var out []rawRead
 	for _, s := range j.Steps() {
 		for _, src := range stepRawSources(s, reg) {
-			if !slices.ContainsFunc(out, func(r rawRead) bool { return r.source == src }) {
-				out = append(out, rawRead{source: src, by: readerLabel(s, reg)})
+			if !slices.ContainsFunc(out, func(r rawRead) bool { return r.Source == src }) {
+				out = append(out, rawRead{Source: src, By: readerLabel(s, reg)})
 			}
 		}
 	}
 	return out
 }
 
-// rawRead is one source the script may hold raw text of, and the step it came by.
-type rawRead struct{ source, by string }
+// rawRead is one source the script may hold raw text of, and the step it came
+// by. A waiting session() step stores the run's in its summary (sessionRawReads).
+type rawRead struct {
+	Source string `json:"source"`
+	By     string `json:"by"`
+}
 
 func sourcesOf(reads []rawRead) []string {
 	var out []string
 	for _, r := range reads {
-		out = append(out, r.source)
+		out = append(out, r.Source)
 	}
 	return out
 }
@@ -171,7 +175,7 @@ func sourcesOf(reads []rawRead) []string {
 func carriedSources(reads []rawRead) []digest.RawSource {
 	var out []digest.RawSource
 	for _, r := range reads {
-		out = append(out, digest.RawSource(r.source))
+		out = append(out, digest.RawSource(r.Source))
 	}
 	return out
 }
@@ -205,8 +209,8 @@ func keptRefusal(name, call string, err error, reads []rawRead) error {
 	}
 	var by []string
 	for _, r := range reads {
-		if slices.Contains(sources, r.source) && !slices.Contains(by, r.by) {
-			by = append(by, r.by)
+		if slices.Contains(sources, r.Source) && !slices.Contains(by, r.By) {
+			by = append(by, r.By)
 		}
 	}
 	if len(by) == 0 {

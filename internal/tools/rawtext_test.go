@@ -258,6 +258,17 @@ func TestKeptOnThisMac(t *testing.T) {
 		KeptOnThisMac("meetings", "email", "slack"))
 }
 
+// The Desktop words the same refusal (LocalOnlySettings.keptAfterRead); its
+// test holds the same two texts.
+func TestKeptAfterRead(t *testing.T) {
+	assert.Equal(t, "Email is kept on this Mac, and this run may have read it with list_emails, so it can no longer use a cloud model. "+
+		"Use llm(), which runs on this Mac, or untick Email in Settings → AI → On This Mac Only.",
+		KeptAfterRead([]string{"email"}, []string{"list_emails"}))
+	assert.Equal(t, "Slack and Meetings are kept on this Mac, and this run may have read them with search_knowledge and agent(), so it can no longer use a cloud model. "+
+		"Use llm(), which runs on this Mac, or untick Slack and Meetings in Settings → AI → On This Mac Only.",
+		KeptAfterRead([]string{"meetings", "slack"}, []string{"search_knowledge", "agent()"}))
+}
+
 // READ-01's second half: a CompanyData tool says what it does with raw text.
 func TestRead01_RawMarkRequired(t *testing.T) {
 	schema := &jsonschema.Schema{Type: "object"}

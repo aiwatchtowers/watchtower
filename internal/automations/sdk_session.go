@@ -262,7 +262,7 @@ func runSession(env *Env, b Backends, step *Step, req sessionCall) (any, error) 
 	if env.Wait == nil || b.DB == nil || env.Run == nil {
 		return nil, notAvailable("session() needs the automation executor")
 	}
-	if err := step.Mark(StepWaiting, db.StepFinish{}); err != nil {
+	if err := step.Mark(StepWaiting, db.StepFinish{ResultSummary: sessionRawReads(reads)}); err != nil {
 		return nil, err
 	}
 	w := &sessionWait{db: b.DB, runID: env.Run.ID, stepID: step.ID(), noWait: req.wait == sessionWaitNone}
@@ -274,6 +274,17 @@ func runSession(env *Env, b Backends, step *Step, req sessionCall) (any, error) 
 	}
 	step.Finish(db.StepFinish{Status: StepOK, SessionID: w.sessionID, ResultSummary: marshalForStep(w.out)})
 	return w.out, nil
+}
+
+// sessionRawReads is the summary of a session() step that waits for the app:
+// what the run read, "" for nothing. The wait can last days, so the Desktop
+// checks it against the setting again when it starts the session
+// (AutomationSessionCenter, which reads this shape).
+func sessionRawReads(reads []rawRead) string {
+	if len(reads) == 0 {
+		return ""
+	}
+	return marshalForStep(map[string]any{"raw_reads": reads})
 }
 
 // sessionWait is one session() call's wait: for the Desktop's launch (the
