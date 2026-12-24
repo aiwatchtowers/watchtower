@@ -100,9 +100,9 @@ final class LinkingViewModel {
     @ObservationIgnored weak var host: (any LinkHost)? {
         didSet { refreshLinks() }
     }
-    /// `ACCOUNT_DELETED` from a slot removal: the relay account deletion's wipe (`RelayAccountDeletion.accountWasDeleted`).
+    /// `ACCOUNT_DELETED` from a slot removal or the slots list's read: the relay account deletion's wipe (`RelayAccountDeletion.accountWasDeleted`).
     @ObservationIgnored var onRelayAccountDeleted: (@MainActor () async -> Void)?
-    /// The account wipes seen (`dropRelayLinksInProgress`): a removal's late answer from before one wipes nothing.
+    /// The account wipes seen (`dropRelayLinksInProgress`): a late answer from before one wipes nothing.
     @ObservationIgnored var relayWipes = 0
     @ObservationIgnored private let access: any LinkAccess
     @ObservationIgnored let store: LinkStore
@@ -1966,9 +1966,11 @@ extension LinkingViewModel {
     /// Remove on the slots screen (after its confirmation): a Mac linked on this iPhone is unlinked (farewell,
     /// then `remove_slot`); a Mac still finishing its link is cancelled; a Mac not on this iPhone only frees its
     /// slot. After a removal the link goes on: on the link screen with the same code while it is valid, from
-    /// Settings → Macs the confirmed link (vouch, promote); from the Relay card nothing does.
-    func removeFromSlots(_ mac: String) async {
+    /// Settings → Macs the confirmed link (vouch, promote); from the Relay card nothing does. `confirmed`: the row's kind
+    /// when the owner pressed; a Mac linked here since is not unlinked on it (`stillConfirmed`).
+    func removeFromSlots(_ mac: String, confirmed: RelaySlotsModel.Kind? = nil) async {
         guard relaySlots.removing == nil, !relaySlots.managing || relaySlots.macs.contains(mac) else { return }
+        guard confirmed.map({ stillConfirmed($0, for: mac) }) ?? true else { return }
         if relaySlots.pinned[mac] == nil,
            let row = RelaySlotsModel(state: relaySlots, links: links, promoted: promotedLinks).rows.first(where: { $0.id == mac }) {
             relaySlots.pinned[mac] = RelaySlotsModel.Pinned(name: row.name, sub: row.sub, kind: row.kind)

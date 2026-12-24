@@ -52,6 +52,8 @@ struct RelaySlotsModel: Equatable {
     /// The confirmation before a Remove (for a Mac not on this iPhone only from the Relay card).
     struct Ask: Identifiable, Equatable {
         let mac: String
+        /// The row's kind it was asked for.
+        let kind: Kind
         let title: String
         let message: String?
         let confirm: String
@@ -118,6 +120,13 @@ struct RelaySlotsModel: Equatable {
         }
     }
 
+    /// What Remove does now for the Mac `mac`.
+    static func kind(of mac: String, links: [HubRow], promoted: [PromotedLink]) -> Kind {
+        if let row = links.first(where: { $0.link.names(relayMac: mac) }) { return .linkedHere(hubID: row.hubID) }
+        if let link = promoted.first(where: { $0.macDeviceID == mac }) { return .finishing(hubID: link.hubID) }
+        return .unknown
+    }
+
     private static func title(_ state: RelaySlotsState) -> String {
         if let noAnswer = state.noAnswer { return noAnswer.line }
         if state.failed != nil { return failedTitle }
@@ -144,19 +153,19 @@ struct RelaySlotsModel: Equatable {
         switch row.kind {
         case .linkedHere:
             return Ask(
-                mac: row.id, title: "Unlink \(row.name)?",
+                mac: row.id, kind: row.kind, title: "Unlink \(row.name)?",
                 message: "This phone forgets the tower's data. Changes still waiting for the tower are not sent.",
                 confirm: "Unlink", keep: "Cancel"
             )
         case .finishing:
             return Ask(
-                mac: row.id, title: MacsModel.cancelQuestion(row.name), message: nil,
+                mac: row.id, kind: row.kind, title: MacsModel.cancelQuestion(row.name), message: nil,
                 confirm: MacsModel.cancelLink, keep: MacsModel.keepTrying
             )
         case .unknown:
             guard managing else { return nil }
             return Ask(
-                mac: row.id, title: "Remove this tower from Relay?",
+                mac: row.id, kind: row.kind, title: "Remove this tower from Relay?",
                 message: "It isn't linked on this iPhone. If you still use it, you can link it again with a new code.",
                 confirm: Action.remove.title, keep: cancelTitle
             )

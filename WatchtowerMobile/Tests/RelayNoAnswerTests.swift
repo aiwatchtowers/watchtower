@@ -29,7 +29,9 @@ final class RelayNoAnswerTests: XCTestCase {
             (RelayRegistrationFailed(refusal: .unreachable), .unreachable),
             (RelayRegistrationFailed(refusal: .attestationBackoff(until: until)), .attestation),
             (RelayRegistrationFailed(refusal: .updateRequired), .updateRequired),
-            (RelayRegistrationFailed(refusal: nil), .failed)
+            (RelayRegistrationFailed(refusal: nil), .failed),
+            (RelayRegistrationFailed(refusal: nil, cause: HostedRelayError.attestation(.notSupported)), .attestation),
+            (RelayRegistrationFailed(refusal: nil, cause: HostedRelayError.server(code: .forbidden, retryAfter: nil)), .failed)
         ]
         for (error, reason) in table {
             XCTAssertEqual(RelayNoAnswer(error), reason, "\(error)")

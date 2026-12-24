@@ -4010,3 +4010,13 @@ Entry format:
 - rule-gap (candidate, dim 6): *a fix whose comment names a framework mechanism ("X ignores Y") greps for the other uses of Y in the same tree and either fixes them or files them.*
 - rule-gap (candidate, dim 7, phone): *a hosted UIKit layout test uses `HostedStack` (or the same animations-off, `.distantPast` pump), never `RunLoop.run(before: now + Δ)` loops.*
 - outcome: TBD
+
+## 2026-12-24 — wt/session-8-3-followups (#3550: the slots screen names and wholly unlinks an iCloud link still moving to Relay, a failed registration says its refusal, `ACCOUNT_DELETED` on the list's read runs the wipe; #3557: the phone's workspace fixture closes its databases; 10 files, mostly tests; panel: prosecutor (6) + codex (3); pr-review-toolkit unavailable; judge verified by reading, no runs) — verdict: approve (minors only)
+
+- contested: codex P1 (the alert passes only the Mac id, so "not linked on this iPhone" can become a full unlink if an upgrade records the id meanwhile). Cut to minor. The shape predates the branch, and a listed Mac is already in a slot, so the upgrade goes from `addingSlot` to `setRelayIdentity` with no relay call between: the diff widens the window by almost nothing. The confirmation still should not authorise more than it said. [6]
+- false-positive: none refuted. The kept-removal half of the `names` vs `mayHoldSlot` finding is intended (the link wins); the slot leak behind it is in `slotToFree`, on main too. [6]
+- miss: none by lane. Both lanes traced past the error the test injects at the protocol seam: `accountState()` registers first, and that wrapper drops the cause. [6/7]
+- weak-dimension: 7. The read's test fails the fake `accountState` with the raw relay error, a shape the production op throws only for a phone that is already registered.
+- rule-gap (candidate, dim 9): *an error wrapper that maps its cause to an optional (`refusal: nil` for "anything else") keeps the cause; a reader that branches on one specific error (`meansDeleted`) is checked against every wrapper the call can throw.*
+- rule-gap (candidate, dim 6): *a confirmation carries what it confirmed (the row's kind and link), not only an id matched again at press time.*
+- outcome: TBD

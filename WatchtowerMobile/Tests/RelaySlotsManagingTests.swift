@@ -141,10 +141,53 @@ final class RelaySlotsManagingTests: XCTestCase {
 
     /// Two writers of one slot: a removal kept from an older link, and a move to Relay that names the same Mac. The
     /// link on this iPhone wins.
-    func testAMovingTowerNamesItsMacSoAKeptRemovalLeavesItsSlot() {
+    func testAMovingTowerNamesItsMacSoAKeptRemovalLeavesItsSlot() async {
         seedMovingTower()
-        XCTAssertTrue(model.localLinkNames(linkedMac.deviceID))
-        XCTAssertFalse(model.localLinkNames("m2"))
+        relay.slots = [linkedMac.deviceID, "m2"]
+        host.slotRemovals = [linkedMac.deviceID, "m2"]
+
+        await model.retrySlotRemovals()
+
+        XCTAssertEqual(relay.slots, [linkedMac.deviceID], "only the dead tower's slot goes")
+        XCTAssertTrue(host.slotRemovals.isEmpty)
+        XCTAssertEqual(relay.count("removeSlot"), 1)
+    }
+
+    /// The owner confirmed "It isn't linked on this iPhone"; the move to Relay named the Mac while the alert was open.
+    func testARemovalConfirmedForAnUnlinkedTowerNeverUnlinksOne() async {
+        model.host = host
+        relay.slots = [linkedMac.deviceID]
+        await model.manageAccountSlots()
+        XCTAssertEqual(screen.rows.map(\.kind), [.unknown])
+
+        seedMovingTower()
+        await model.removeFromSlots(linkedMac.deviceID, confirmed: .unknown)
+
+        XCTAssertTrue(host.removedHubIDs.isEmpty)
+        XCTAssertEqual(relay.slots, [linkedMac.deviceID])
+        XCTAssertNil(model.relaySlots.removing)
+        XCTAssertEqual(screen.rows.map(\.kind), [.linkedHere(hubID: "hub-work")], "the row asks its own question now")
+
+        await model.removeFromSlots(linkedMac.deviceID, confirmed: .linkedHere(hubID: "hub-work"))
+        XCTAssertEqual(host.removedHubIDs, ["hub-work"])
+        XCTAssertEqual(relay.slots, [])
+    }
+
+    /// The same after a failure: Try Again asks nothing, and its row kept the kind that was confirmed.
+    func testATryAgainForAnUnlinkedTowerNeverUnlinksOne() async {
+        model.host = host
+        relay.slots = [linkedMac.deviceID]
+        relay.fail("removeSlot", with: HostedRelayPairing.Refusal.unreachable)
+        await model.manageAccountSlots()
+        await model.removeFromSlots(linkedMac.deviceID, confirmed: .unknown)
+        XCTAssertEqual(screen.rows.map(\.action), [.tryAgain])
+
+        seedMovingTower()
+        await model.removeFromSlots(linkedMac.deviceID, confirmed: .unknown)
+
+        XCTAssertTrue(host.removedHubIDs.isEmpty)
+        XCTAssertEqual(screen.rows.map(\.kind), [.linkedHere(hubID: "hub-work")])
+        XCTAssertEqual(screen.rows.map(\.action), [.remove], "it asks again")
     }
 
     // MARK: - The account was deleted elsewhere (#3550)
@@ -165,6 +208,17 @@ final class RelaySlotsManagingTests: XCTestCase {
         await poll({ wipes == 1 }, "the wipe runs")
         await poll({ model.relaySlots == RelaySlotsState(managing: true) }, "the screen ends empty")
         XCTAssertEqual(screen.title, RelaySlotsModel.emptyTitle)
+    }
+
+    /// Manage Macs of a finishing link: the wipe takes the link, so its sheet closes (`finishing` nil) and offers nothing.
+    func testAReadOfADeletedAccountClosesAFinishingLinksScreen() async {
+        model.host = host
+        model.onRelayAccountDeleted = { [weak model] in await model?.dropRelayLinksInProgress() }
+        relay.fail("accountState", with: RelayRegistrationFailed(refusal: nil, cause: deleted))
+
+        await model.manageSlots(for: "hub-work")
+
+        await poll({ model.relaySlots == RelaySlotsState() }, "the wipe closes the screen")
     }
 
     /// The answer is of the account already wiped, not of one bought or restored since.

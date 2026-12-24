@@ -13,9 +13,10 @@ enum RelayNoAnswer: Equatable {
     case failed
 
     /// `error` as the Kit's account and pairing calls throw it: a refusal, or the client's own error they do not map.
-    /// A failed registration says its own refusal.
+    /// A failed registration says its own refusal, else its cause.
     init(_ error: any Error) {
-        self = switch (error as? RelayRegistrationFailed)?.refusal ?? error {
+        let registration = error as? RelayRegistrationFailed
+        self = switch registration?.refusal ?? registration?.cause ?? error {
         case RelaySubmitRefusal.unreachable, HostedRelayPairing.Refusal.unreachable, HostedRelayError.unreachable,
              HostedRelayError.server(code: .unavailable, _): .unreachable
         case HostedRelayError.undecodable(let status) where (500..<600).contains(status): .unreachable

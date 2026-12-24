@@ -41,6 +41,17 @@ extension LinkingViewModel {
             || store.pending?.link.names(relayMac: mac) == true
     }
 
+    /// Whether a Remove confirmed for a row of `kind` still does what it said. A link to `mac` made or named since (an
+    /// upgrade that took the slot while the alert was open) is not ended on it: the row drops its failure and asks again.
+    /// A link that went since leaves only its slot to free, which was confirmed too.
+    func stillConfirmed(_ kind: RelaySlotsModel.Kind, for mac: String) -> Bool {
+        let now = RelaySlotsModel.kind(of: mac, links: links, promoted: promotedLinks)
+        guard now != .unknown, now != kind else { return true }
+        relaySlots.pinned[mac] = nil
+        if relaySlots.failed == mac { relaySlots.failed = nil }
+        return false
+    }
+
     /// A Mac the deletion told, unlinked on a Refused: its slot freed the way an unlink frees it, after the farewell's
     /// read pause with the removal kept first (a kill there frees it at the next launch). A Mac linked again meanwhile
     /// keeps its slot. True once the slot is free.
@@ -59,9 +70,14 @@ extension LinkingViewModel {
     /// resumes them afterwards, so no foreground makes a new identity for them.
     ///
     /// The slots screen open from the Relay card empties: its towers were the deleted account's.
+    /// One open for a finishing link (Manage Macs) closes: the link went.
     func dropRelayLinksInProgress() async {
         relayWipes += 1
-        if relaySlots.managing { relaySlots = RelaySlotsState(managing: true) }
+        if relaySlots.managing {
+            relaySlots = RelaySlotsState(managing: true)
+        } else if relaySlots.finishing != nil {
+            relaySlots = RelaySlotsState()
+        }
         if let pending = store.pending, pending.relaySlot != nil, store.promoted[pending.link.hubID] == nil {
             let hubID = pending.link.hubID
             store.pending = nil
