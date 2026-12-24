@@ -18,7 +18,7 @@ import (
 )
 
 // acpCLI is a fake `copilot --acp` that logs its COPILOT_HOME, then answers
-// one turn. It ends with its stdin.
+// one turn; it only marks our MCP server as started. It ends with its stdin.
 func acpCLI(t *testing.T, dir, name string) (bin, log string) {
 	t.Helper()
 	require.NoError(t, os.MkdirAll(dir, 0o700))
@@ -29,6 +29,8 @@ echo prompt > "$COPILOT_HOME/session-store.db"
 while IFS= read -r line; do
 printf '%s\n' "$line" >> '` + log + `.requests'
 id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
+ready=$(printf '%s' "$line" | sed -n 's/.*"--ready-file","\([^"]*\)".*/\1/p')
+if [ -n "$ready" ]; then : > "$ready"; fi
 case "$line" in
 *'"method":"initialize"'*) printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":1,"agentCapabilities":{}}}\n' "$id" ;;
 *'"method":"session/new"'*) printf '{"jsonrpc":"2.0","id":%s,"result":{"sessionId":"s","configOptions":[{"type":"select","id":"allow_all","name":"Permissions","currentValue":"off","options":[{"value":"off","name":"Manual"}]}]}}\n' "$id" ;;
@@ -114,8 +116,12 @@ func TestCopilotChatWriteToolsOnlyPropose(t *testing.T) {
 	}
 	require.Len(t, opened.Params.McpServers, 1)
 	args := opened.Params.McpServers[0].Args
-	require.Equal(t, append([]string{"mcp", "--db-path", dbPath}, chatMCPArgs()...), args)
+	last := len(args) - 1
+	require.Equal(t, append(append([]string{"mcp", "--db-path", dbPath}, chatMCPArgs()...), "--ready-file"), args[:last])
 
+	// The call's folder is gone with the call.
+	ready := filepath.Join(t.TempDir(), "ready")
+	args[last] = ready
 	server := startCLI(t, args...)
 	for _, line := range []string{
 		`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"t","version":"1"}}}`,
@@ -133,6 +139,7 @@ func TestCopilotChatWriteToolsOnlyPropose(t *testing.T) {
 		}
 	}
 	require.Contains(t, reply, `do not claim it is done`)
+	require.FileExists(t, ready)
 	actions, err := database.ListAgentActions(db.AgentActionFilter{ConversationID: 7})
 	require.NoError(t, err)
 	require.Len(t, actions, 1)

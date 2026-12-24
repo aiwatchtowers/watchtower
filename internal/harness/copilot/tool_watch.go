@@ -4,18 +4,23 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log"
 	"strings"
 	"sync"
 
 	"watchtower/internal/ai"
+	"watchtower/internal/digest"
 	"watchtower/internal/harness/acpkit"
+	"watchtower/internal/logredact"
 	"watchtower/internal/providers"
 )
 
 // ErrToolRefused is in the error of a call that ended because Copilot was
 // not let do something.
 var ErrToolRefused = errors.New("tool_refused")
+
+// ErrToolsNotStarted is in the error of a call whose MCP server, ours, was not
+// there for the answer.
+var ErrToolsNotStarted = errors.New("tools_not_started")
 
 // Copilot's own notices, which it sends as a part of the answer (captures
 // permission/reject.jsonl and unknown-tool.jsonl).
@@ -30,6 +35,10 @@ const (
 //
 // A request names no server, and its title is the server's own choice, so
 // there is nothing a gate could trust.
+//
+// v1 limit: the kit passes no tool step on before its first status update, so
+// a call without tools is ended there or at the turn's end, not when Copilot
+// announces the step. One that stays pending ends with the call's deadline.
 type toolWatch struct {
 	tools   string // the name in --available-tools
 	mounted bool   // our server has it
@@ -37,7 +46,8 @@ type toolWatch struct {
 	shown, cut bool // for pass alone
 
 	mu      sync.Mutex
-	refused error
+	failed  error
+	noTools bool // failed is ErrToolsNotStarted
 }
 
 var _ acpkit.PermissionGate = (*toolWatch)(nil)
@@ -51,17 +61,48 @@ func (w *toolWatch) Decide(context.Context, acpkit.PermissionRequest) (bool, err
 func (w *toolWatch) refuse(why string) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	if w.refused == nil {
+	if w.failed == nil {
 		err := fmt.Errorf("Copilot stopped before the end of its answer (%w): %s. Try again", ErrToolRefused, why) //nolint:staticcheck // ST1005: starts with the product name
-		w.refused = failure(providers.InvalidOutput, err)
+		w.failed = failure(providers.InvalidOutput, err)
 	}
+}
+
+// missingTools handles Copilot's notice that it does not know the name in
+// --available-tools. Without our server nothing has the name and the notice is
+// expected. With it, the answer would come without our tools. Copilot waits for
+// a slow server without the notice (seen with 5 s); one that exits at once gives
+// no notice either, which is why turn looks for the ready file too.
+func (w *toolWatch) missingTools() {
+	if w.mounted {
+		w.toolsNotStarted()
+	}
+}
+
+// toolsNotStarted fails the call as an outage, so the item it was made for is
+// not charged.
+func (w *toolWatch) toolsNotStarted() {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.failed == nil {
+		w.noTools = true
+		w.failed = providers.WithFailure(string(ID), providers.Transport, digest.WithCause(logredact.Errorf(
+			"Watchtower's tools did not start in Copilot (%w). Try again", ErrToolsNotStarted), digest.ErrAICall))
+	}
+}
+
+// stop tells whether the turn must end now. Not at a refusal with our server
+// mounted: Copilot ends that turn itself, after our answer went out.
+func (w *toolWatch) stop() bool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.failed != nil && (w.noTools || !w.mounted)
 }
 
 // err is why the call fails whatever its answer; nil while all is well.
 func (w *toolWatch) err() error {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	return w.refused
+	return w.failed
 }
 
 // pass is c as the caller sees it: without Copilot's notices, and with our
@@ -72,9 +113,7 @@ func (w *toolWatch) pass(c ai.StreamChunk) (_ ai.StreamChunk, show bool) {
 		w.refuse("it asked for a permission that Watchtower does not give")
 		return c, false
 	case fmt.Sprintf(unknownToolNotice, w.tools):
-		if w.mounted {
-			log.Printf("copilot: the watchtower MCP server did not start, the answer comes without its tools")
-		}
+		w.missingTools()
 		w.cut = true
 		return c, false
 	}

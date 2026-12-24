@@ -161,13 +161,8 @@ func loginShellWhich(name string) string { return loginShellWhichIn(nil, name) }
 
 // loginShellWhichIn is loginShellWhich with its shell ended at l.
 func loginShellWhichIn(l *harness.LoginShellLimit, name string) string {
-	for _, c := range name {
-		if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_') {
-			return ""
-		}
-	}
 	sh := loginShell()
-	out, err := harness.LoginShellOutput(l, sh, "which "+name)
+	out, err := harness.LoginShellWhich(l, sh, name)
 	if err != nil {
 		return ""
 	}
@@ -186,7 +181,7 @@ func loginShellPATH() string { return loginShellPATHIn(nil) }
 // loginShellPATHIn is loginShellPATH with its shell ended at l.
 func loginShellPATHIn(l *harness.LoginShellLimit) string {
 	sh := loginShell()
-	out, err := harness.LoginShellOutput(l, sh, "echo $PATH")
+	out, err := harness.LoginShellPATH(l, sh)
 	if err != nil {
 		return ""
 	}

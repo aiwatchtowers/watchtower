@@ -159,6 +159,10 @@ var (
 	// mcpFlagAutomationReadyFile is touched once the automation server
 	// accepted its binding and serves (the agent() runner's startup record).
 	mcpFlagAutomationReadyFile string
+	// mcpFlagReadyFile is created once a client has the server
+	// (internalmcp.WithReadyFile), in any database mode. Unlike the one above it
+	// proves the MCP handshake, not only an accepted start.
+	mcpFlagReadyFile string
 	// mcpFlagConnect is `--connect <service>`: the connect assistant's
 	// tools only (runMCPConnect).
 	mcpFlagConnect string
@@ -182,6 +186,7 @@ func init() {
 	mcpCmd.Flags().BoolVar(&mcpFlagChatBrowser, "chat-browser", false, "offer browser_request to --chat's big chat: --surface main without --context-type (a Claude chat)")
 	mcpCmd.Flags().Int64Var(&mcpFlagAutomationRun, "automation-run", 0, "--surface automation: the running automation run whose agent() child this server serves")
 	mcpCmd.Flags().StringVar(&mcpFlagAutomationReadyFile, "automation-ready-file", "", "--surface automation: a file created once the server accepted the run's binding and serves")
+	mcpCmd.Flags().StringVar(&mcpFlagReadyFile, "ready-file", "", "a file created once an MCP client has finished the handshake with this server")
 	mcpCmd.Flags().StringSliceVar(&mcpFlagAutomationTools, "automation-tools", nil, "--surface automation: the tools the agent() call asked for (comma-separated)")
 	mcpCmd.Flags().StringVar(&mcpFlagAgent, "agent", "", "workbench mode: the coding agent of the session ("+agentkind.LaunchChoices("|")+"); labels its comments when no terminal session names it")
 	mcpCmd.Flags().StringVar(&mcpFlagConnect, "connect", "", "connect assistant mode: only the connect tools of this service's playbooks, forwarded to the Watchtower app's connect run (never for external clients)")
@@ -821,6 +826,7 @@ func runMCP(cmd *cobra.Command, args []string) error {
 		// One read budget per agent session (READ-01): chat and automation
 		// bindings key on their conversation or run, everything else here.
 		internalmcp.WithReadSession(mcpProcessSessionKey(os.Getenv, os.Getpid())),
+		internalmcp.WithReadyFile(mcpFlagReadyFile),
 	}
 	modeOpts, err := mcpModeOptions(cfg, database, turn, turnFunc)
 	if err != nil {

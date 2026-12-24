@@ -40,21 +40,28 @@ import (
 var sessionOptions = map[string]string{"allow_all": "off"}
 
 // launchArgs is the command line of a call; ACP has no model option (C0
-// capture 0.6), so the model is a flag.
+// capture 0.6), so the model is a flag, left out for "auto": that is what
+// Copilot does without it.
+//
+// --no-auto-update: every call has a new home, and a call without the flag
+// downloaded a whole package (471 MB). With it Copilot runs the installed
+// version, also when the owner's cache has a newer one. The terminal sessions
+// keep the owner's setting.
 //
 // tools is the name of our MCP server when mounted. With it allowed and the
 // only one available, its tools run unasked and every built-in is gone
 // (captures permission/allow.jsonl); the match is exact. Without a server
-// tools is a name that nothing has. That Copilot then offers no tool at all
-// is NOT proven, and its help names no empty list, so toolWatch ends such a
-// call at its first tool step. The deny rules win over any allow.
+// tools is a name that nothing has, and Copilot offers no tool then: its
+// session.tool_baseline event is an empty list on 1.0.126 and 1.0.129
+// (capture row 0.10). toolWatch still ends such a call at a tool step, for a
+// version that differs. The deny rules win over any allow.
 //
-// --disallow-temp-dir is a second barrier only: that it does not lock a call
-// out of its own folder, which is under the temp folder, is seen for
-// session/new alone, not for a prompt.
+// --disallow-temp-dir is no barrier to count on: with the call's folder under
+// the temp folder, Copilot's view tool read files there all the same. It stays
+// because every capture has it. What keeps files unread is the tool list.
 func launchArgs(bin, model, tools string, mounted bool) []string {
-	argv := []string{bin, "--acp", "--disable-builtin-mcps"}
-	if model != "" {
+	argv := []string{bin, "--acp", "--disable-builtin-mcps", "--no-auto-update"}
+	if model != "" && model != "auto" {
 		argv = append(argv, "--model", model)
 	}
 	argv = append(argv, "--sync-session=off", "--disallow-temp-dir", "--deny-tool=shell", "--deny-tool=write")
@@ -134,14 +141,16 @@ func turn(ctx context.Context, r turnRequest, out chan<- ai.StreamChunk) (turnRe
 		defer own.remove() // after conn.Close: the process group is gone by then
 		home = own.path
 	}
-	env = append(env, homeVar+"="+home)
+	env = append(env, homeVar+"="+home, tempVar+"="+filepath.Join(dir, "tmp"))
 
+	ready := filepath.Join(dir, "mcp-ready") // our server creates it at its handshake
 	watch := &toolWatch{tools: serverName()}
 	var servers []acpkit.MCPServer
 	if r.server != nil {
 		watch.mounted = true
 		server := *r.server
 		server.Name = watch.tools
+		server.Args = append(slices.Clone(server.Args), "--ready-file", ready)
 		servers = append(servers, server)
 	}
 	turnCtx, cancel := context.WithCancel(ctx)
@@ -164,8 +173,8 @@ func turn(ctx context.Context, r turnRequest, out chan<- ai.StreamChunk) (turnRe
 			if c, show := watch.pass(c); show {
 				out <- c
 			}
-			if watch.err() != nil && !watch.mounted {
-				cancel() // a tool may be running; nothing of this turn counts
+			if watch.stop() {
+				cancel()
 			}
 		}
 	})
@@ -173,13 +182,21 @@ func turn(ctx context.Context, r turnRequest, out chan<- ai.StreamChunk) (turnRe
 	close(chunks)
 	relay.Wait()
 	res.tokens = readUsage(answer.Usage)
-	if refused := watch.err(); refused != nil && ctx.Err() == nil {
-		return res, refused
+	if failed := watch.err(); failed != nil && ctx.Err() == nil {
+		return res, failed
 	}
 	if err != nil {
 		return fail(err)
 	}
-	return res, stopError(answer.StopReason)
+	if err := stopError(answer.StopReason); err != nil {
+		return res, err
+	}
+	if watch.mounted {
+		if _, err := os.Stat(ready); err != nil {
+			watch.toolsNotStarted()
+		}
+	}
+	return res, watch.err()
 }
 
 // homeRefused tells whether Copilot refused to work in the private home of
@@ -424,9 +441,11 @@ func (c *Client) request(system, user string) turnRequest {
 	return r
 }
 
-// watchtowerServer is `watchtower mcp` on the client's database. It gets the
-// owner's COPILOT_HOME back ("" = none): in the call's own a Watchtower would
-// take that one for the owner's.
+// watchtowerServer is `watchtower mcp` on the client's database. It gets two of
+// the owner's variables back ("" = none), since Copilot hands down its own
+// environment: COPILOT_HOME, as a Watchtower would take the call's for the
+// owner's, and TMPDIR, as what our server puts there (a held folder that
+// another process reads or sweeps) is not the call's and must not go with it.
 func (c *Client) watchtowerServer() *acpkit.MCPServer {
 	bin, err := os.Executable()
 	if err != nil {
@@ -436,7 +455,7 @@ func (c *Client) watchtowerServer() *acpkit.MCPServer {
 	if base == nil {
 		base = os.Environ()
 	}
-	env := map[string]string{homeVar: envValue(base, homeVar)}
+	env := map[string]string{homeVar: envValue(base, homeVar), tempVar: envValue(base, tempVar)}
 	for _, kv := range base {
 		if name, v, _ := strings.Cut(kv, "="); slices.Contains(c.mcpEnvVars, name) {
 			env[name] = v

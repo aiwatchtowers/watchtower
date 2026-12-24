@@ -29,15 +29,34 @@ func writeShell(t *testing.T, body string) string {
 }
 
 // The command runs in a login shell and its stdout comes back.
-func TestLoginShellOutput(t *testing.T) {
+func TestLoginShell_Lookups(t *testing.T) {
 	for name, l := range limits() {
 		t.Run(name, func(t *testing.T) {
-			got, err := harness.LoginShellOutput(l, writeShell(t, `printf '%s|' "$@"`), "echo hi")
-			if err != nil || got != "-l|-c|echo hi|" {
+			got, err := harness.LoginShellPATH(l, writeShell(t, `printf '%s|' "$@"`))
+			if err != nil || got != "-l|-c|echo $PATH|" {
 				t.Fatalf("output = %q, %v", got, err)
 			}
-			if got, err := harness.LoginShellOutput(l, writeShell(t, "echo x; exit 3\n"), "echo hi"); err == nil || got != "" {
+			if got, err := harness.LoginShellPATH(l, writeShell(t, "echo x; exit 3\n")); err == nil || got != "" {
 				t.Fatalf("a failed shell answered %q, %v", got, err)
+			}
+		})
+	}
+}
+
+// Only the lookup of a bare name runs: a name cannot carry a command.
+func TestLoginShellWhich_BareNameOnly(t *testing.T) {
+	shell := writeShell(t, `printf '%s|' "$@"`)
+	for name, l := range limits() {
+		t.Run(name, func(t *testing.T) {
+			for _, bin := range []string{"claude", "codex", "my_tool-2"} {
+				if got, err := harness.LoginShellWhich(l, shell, bin); err != nil || got != "-l|-c|which "+bin+"|" {
+					t.Errorf("%s: %q, %v", bin, got, err)
+				}
+			}
+			for _, bad := range []string{"", "-a", "x; claude -p hi", "x\nclaude", "$(claude)", "`claude`", "x&y", "x|y", "a b", "../x", "/bin/x", "x>y", "é"} {
+				if got, err := harness.LoginShellWhich(l, shell, bad); err == nil || got != "" {
+					t.Errorf("%q ran: %q", bad, got)
+				}
 			}
 		})
 	}
@@ -45,7 +64,7 @@ func TestLoginShellOutput(t *testing.T) {
 
 // A profile that leaves a background process on the shell's stdout does not
 // cost the answer: the shell itself exited well.
-func TestLoginShellOutput_BackgroundChildKeepsTheAnswer(t *testing.T) {
+func TestLoginShell_BackgroundChildKeepsTheAnswer(t *testing.T) {
 	for name, l := range limits() {
 		t.Run(name, func(t *testing.T) {
 			pidFile := filepath.Join(t.TempDir(), "pid")
@@ -56,7 +75,7 @@ func TestLoginShellOutput_BackgroundChildKeepsTheAnswer(t *testing.T) {
 					_ = syscall.Kill(pid, syscall.SIGKILL)
 				}
 			})
-			got, err := harness.LoginShellOutput(l, shell, "echo $PATH")
+			got, err := harness.LoginShellPATH(l, shell)
 			if err != nil || strings.TrimSpace(got) != "/opt/example/bin" {
 				t.Fatalf("output = %q, %v; want the shell's answer", got, err)
 			}
@@ -67,11 +86,11 @@ func TestLoginShellOutput_BackgroundChildKeepsTheAnswer(t *testing.T) {
 // Without a limit nothing here would kill the shell on a Ctrl-C, so it stays
 // in this process's group, which the terminal signals. With one it leads its
 // own group.
-func TestLoginShellOutput_ProcessGroup(t *testing.T) {
+func TestLoginShell_ProcessGroup(t *testing.T) {
 	shell := writeShell(t, "echo $$ $(/bin/ps -o pgid= -p $$)\n")
 	for name, l := range limits() {
 		t.Run(name, func(t *testing.T) {
-			out, err := harness.LoginShellOutput(l, shell, "")
+			out, err := harness.LoginShellPATH(l, shell)
 			f := strings.Fields(out)
 			if err != nil || len(f) != 2 {
 				t.Fatalf("output = %q, %v", out, err)
@@ -89,7 +108,7 @@ func TestLoginShellOutput_ProcessGroup(t *testing.T) {
 
 // A hung login shell ends with its limit, by the timeout or by the caller's
 // context, and so does the child that holds its stdout.
-func TestLoginShellOutput_HangKillsTheGroup(t *testing.T) {
+func TestLoginShell_HangKillsTheGroup(t *testing.T) {
 	for _, c := range []struct {
 		name    string
 		timeout time.Duration
@@ -103,7 +122,7 @@ func TestLoginShellOutput_HangKillsTheGroup(t *testing.T) {
 			done := make(chan struct{})
 			go func() {
 				defer close(done)
-				out, err = harness.LoginShellOutput(&harness.LoginShellLimit{Ctx: ctx, Timeout: c.timeout}, os.Getenv("SHELL"), "echo $PATH")
+				out, err = harness.LoginShellPATH(&harness.LoginShellLimit{Ctx: ctx, Timeout: c.timeout}, os.Getenv("SHELL"))
 			}()
 			if c.name == "cancel" {
 				if err := hung.Started(); err != nil {

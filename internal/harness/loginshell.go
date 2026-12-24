@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"os/exec"
+	"regexp"
 	"syscall"
 	"time"
 )
@@ -22,13 +23,31 @@ type LoginShellLimit struct {
 	Timeout time.Duration
 }
 
-// LoginShellOutput is the stdout of `<shell> -l -c <command>`.
+// LoginShellPATH is what `echo $PATH` prints in a login shell.
+func LoginShellPATH(l *LoginShellLimit, shell string) (string, error) {
+	return loginShellOutput(l, shell, "echo $PATH")
+}
+
+// LoginShellWhich is what `which <name>` prints in a login shell. Anything but
+// a bare binary name is refused before the shell starts.
+func LoginShellWhich(l *LoginShellLimit, shell, name string) (string, error) {
+	if !bareName.MatchString(name) {
+		return "", errors.New("not a bare binary name")
+	}
+	return loginShellOutput(l, shell, "which "+name)
+}
+
+var bareName = regexp.MustCompile(`\A[A-Za-z0-9_][A-Za-z0-9_-]*\z`)
+
+// loginShellOutput is the stdout of `<shell> -l -c <command>`. Unexported on
+// purpose: the usage ledger's guard (LLMUSAGE-01) exempts it, so no other
+// package may choose the command, which could be a model call.
 //
 // With no limit (nil) the shell takes as long as its profile needs and stays
 // in this process's group, so a terminal's Ctrl-C reaches it. With one it
 // leads its own group, killed whole at the limit: whoever sets the limit
 // cancels Ctx on a signal, since the terminal's no longer reaches the shell.
-func LoginShellOutput(l *LoginShellLimit, shell, command string) (string, error) {
+func loginShellOutput(l *LoginShellLimit, shell, command string) (string, error) {
 	args := []string{"-l", "-c", command}
 	cmd := exec.Command(shell, args...)
 	if l != nil {

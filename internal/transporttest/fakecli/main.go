@@ -64,6 +64,9 @@ const (
 	exitFixture = 96
 )
 
+// readyFileRE finds `watchtower mcp --ready-file` in a session/new request.
+var readyFileRE = regexp.MustCompile(`"session/new".*"--ready-file","([^"]+)"`)
+
 var padRE = regexp.MustCompile(`\{\{pad:(\d+)\}\}`)
 
 func main() {
@@ -256,6 +259,12 @@ func appendRollout(line string) {
 func waitStdin(r *bufio.Reader, want string) {
 	for {
 		line, err := r.ReadString('\n')
+		if m := readyFileRE.FindStringSubmatch(line); m != nil {
+			// The watchtower server of this ACP session came up.
+			if err := os.WriteFile(m[1], nil, 0o600); err != nil {
+				fail(exitFixture, "fakecli: ready file: %v", err)
+			}
+		}
 		if strings.Contains(line, want) {
 			return
 		}

@@ -37,7 +37,7 @@ Reserved, read and shown only (`reserved_not_enforced`): `RequireDatabaseEncrypt
 - `MobileSync = off` disables the hub, which deletes its zones and forgets the linked phones: loosening the policy later starts the hub again (when the owner's toggle is on), but the phone must be paired again.
 - A forbidden source's assistant tools refuse at their client factories (`jiraAccountClient` for Jira and Confluence, Linear writes, `slackSenderFactory` for `send_slack_message` and `output.slack`), and the reaction poll (`phaseReactionCommands`, `reaction-commands poll`) skips a forbidden Slack and clears the event seed stamps, so reactions placed while it was forbidden never fire later.
 - Resuming a running terminal of a forbidden agent shows it; starting its process (resume, fresh) is refused.
-- **Copilot's own organization policy (2026-12-24, #3035).** An LLM call inherits few `COPILOT_*` variables (`keptVars` in `internal/harness/copilot/isolation.go`). The Enterprise host, the proxy settings, the opt-out of updates and `COPILOT_CLI_POLICY_HELPER_FAILURE_MODE` stay; the ones that widen what a call may do (`COPILOT_ALLOW_ALL`, `COPILOT_PROVIDER*`, …) go. Settings in the owner's `~/.copilot` do not reach a call: it runs in a home of its own.
+- **Copilot's own organization policy (2026-12-24, #3035).** An LLM call inherits few `COPILOT_*` variables (`keptVars` in `internal/harness/copilot/isolation.go`). The Enterprise host, the proxy settings and `COPILOT_CLI_POLICY_HELPER_FAILURE_MODE` stay; the ones that widen what a call may do (`COPILOT_ALLOW_ALL`, `COPILOT_PROVIDER*`, …) go. Settings in the owner's `~/.copilot` do not reach a call: it runs in a home of its own. A call never updates the CLI (`--no-auto-update`).
 
 ## Manual checks
 

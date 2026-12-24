@@ -131,7 +131,12 @@ older than the mechanism below.)
    its own and removes it (`private_home.go`). A permission request gets a
    refusal, and a refused turn is an error, never an empty or half answer.
    Our MCP server may run unasked, since its write tools only file a proposal
-   for the owner's card (AGENT-01). `Options.ConnectionTest` marks `ai test`,
+   for the owner's card (AGENT-01). A CLI can answer without our tools when
+   that server did not start: `watchtower mcp --ready-file <path>` creates the
+   file at the MCP handshake, and the example fails a call without it
+   (`tools_not_started`). v1 limit: such a call leaves one small file with our
+   tool definitions in Copilot's own cache
+   ([files-outside-db.md](files-outside-db.md)). `Options.ConnectionTest` marks `ai test`,
    which runs before a workspace exists.
 4. **Failures**: a classifier that types its failures
    (`providers.Failure` categories, each mapped by `chat.CodeForFailure`);
@@ -201,7 +206,7 @@ live document's only: every module's `Setup.Binary` first, then one `AuthStatus`
 one shared 10 s budget (`authBudget`), which the lookups spend nothing of: a probe past it
 reads `unknown` and the other rows stay. The `agents` command alone caps the login shells of
 its lookups, through `Env.LoginShell`: a module whose lookup runs one passes that limit to
-`harness.LoginShellOutput`, which kills the shell with its process group after
+`harness.LoginShellPATH` or `LoginShellWhich`, which kill the shell with its process group after
 `harness.LoginShellTimeout` (5 s) or when the command's context ends; it then reads as a failed
 lookup, and the module keeps no answer of a limited lookup. Without a limit (the daemon, every
 start) Claude Code's and Codex's lookups wait for the shell however slow the profile is;

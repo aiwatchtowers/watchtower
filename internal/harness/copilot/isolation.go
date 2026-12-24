@@ -19,7 +19,10 @@ import (
 // with that home.
 var ErrIsolationUnavailable = errors.New("isolation_unavailable")
 
-const homeVar = "COPILOT_HOME"
+const (
+	homeVar = "COPILOT_HOME"
+	tempVar = "TMPDIR"
+)
 
 // isolationError types cause as a call that could not be isolated.
 func isolationError(cause string) error {
@@ -30,8 +33,8 @@ func isolationError(cause string) error {
 
 // keptVars are the only COPILOT_ variables a call inherits: the token (never
 // read here), the GitHub host of an Enterprise sign-in, the network's proxy
-// settings, the owner's opt-out of updates, and a switch that can only make
-// the organization's policy stricter.
+// settings, and a switch that can only make the organization's policy
+// stricter. COPILOT_AUTO_UPDATE is not needed: launchArgs turns updates off.
 //
 // Every other one goes, so that a call does not take from the environment
 // what the private home keeps out: COPILOT_ALLOW_ALL (no permission asked),
@@ -42,7 +45,7 @@ func isolationError(cause string) error {
 var keptVars = map[string]bool{
 	"COPILOT_GITHUB_TOKEN": true, "COPILOT_GH_HOST": true,
 	"COPILOT_SYSTEM_PROXY": true, "COPILOT_PROXY_KERBEROS": true, "COPILOT_PAC_EVALUATION_TIMEOUT_MS": true,
-	"COPILOT_AUTO_UPDATE": true, "COPILOT_CLI_POLICY_HELPER_FAILURE_MODE": true,
+	"COPILOT_CLI_POLICY_HELPER_FAILURE_MODE": true,
 }
 
 // childEnv is base for a Copilot child: the rich PATH, the origin of ctx, no
@@ -74,8 +77,10 @@ func envValue(env []string, name string) string {
 }
 
 // callFolder is a fresh 0700 folder for one call, under root ("" = the temp
-// folder), with the empty folder work in it for Copilot to run in: it reads
-// there without asking, and its AGENTS.md too.
+// folder). In it are the empty folder work for Copilot to run in, as it reads
+// there without asking, its AGENTS.md too, and the folder tmp, its TMPDIR:
+// Copilot leaves a copy of a sent image there (acp-resource-*.png, mode 0644),
+// which now goes with the call's folder.
 //
 // A killed process leaves it. In the temp folder the stale-temp sweep knows
 // the name and passes over a held one; under a media root its own sweep
@@ -93,6 +98,9 @@ func callFolder(root string) (dir, work string, remove func(), err error) {
 	work = filepath.Join(dir, "work")
 	if err == nil {
 		err = os.Mkdir(work, 0o700)
+	}
+	if err == nil {
+		err = os.Mkdir(filepath.Join(dir, "tmp"), 0o700)
 	}
 	if err != nil {
 		remove()

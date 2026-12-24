@@ -62,12 +62,8 @@ func newCallHome(e harness.Env, env []string) (*callHome, error) {
 	if err := fsutil.MakePrivateDir(base); err != nil {
 		return nil, err
 	}
-	parent, err := os.OpenRoot(base)
+	parent, err := openRealDir(base)
 	if err != nil {
-		return nil, err
-	}
-	if err := sameDir(parent, base); err != nil {
-		_ = parent.Close()
 		return nil, err
 	}
 	sweepHomes(parent)
@@ -194,6 +190,20 @@ func within(child, parent string) bool {
 			return false
 		}
 	}
+}
+
+// openRealDir opens the folder at path. os.OpenRoot follows a link there, and
+// the folder can be swapped after an earlier check, so what opened is checked.
+func openRealDir(path string) (*os.Root, error) {
+	root, err := os.OpenRoot(path)
+	if err != nil {
+		return nil, err
+	}
+	if err := sameDir(root, path); err != nil {
+		_ = root.Close()
+		return nil, err
+	}
+	return root, nil
 }
 
 // sameDir is why root is not the folder at path; nil when it is.

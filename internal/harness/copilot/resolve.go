@@ -139,7 +139,7 @@ func readLoginPATH(shell string) string {
 }
 
 func readLoginPATHIn(l *harness.LoginShellLimit, shell string) string {
-	out, err := harness.LoginShellOutput(l, shell, "echo $PATH")
+	out, err := harness.LoginShellPATH(l, shell)
 	if err != nil {
 		return ""
 	}

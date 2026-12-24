@@ -27,7 +27,8 @@ type fakeCopilot struct {
 	cfg  *config.Config
 	home string // the owner's Copilot home
 	log  string
-	fill string // a file; when it exists each launch writes a prompt into its home, as Copilot does
+	fill string // a file; when it exists each launch writes a prompt into its home and an image into its TMPDIR, as Copilot does
+	temp string // the pid and the TMPDIR of each launch that did
 }
 
 // installFake puts a copilot that execs argv where the config finds it.
@@ -39,7 +40,7 @@ func installFake(t *testing.T, argv []string) *fakeCopilot {
 	for _, name := range append(slices.Clone(tokenVars), terminalSessionEnv) {
 		t.Setenv(name, "")
 	}
-	f := &fakeCopilot{home: filepath.Join(root, "home", ".copilot"), log: filepath.Join(root, "launches"), fill: filepath.Join(root, "fill")}
+	f := &fakeCopilot{home: filepath.Join(root, "home", ".copilot"), log: filepath.Join(root, "launches"), fill: filepath.Join(root, "fill"), temp: filepath.Join(root, "temp")}
 	if err := os.MkdirAll(f.home, 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -50,7 +51,7 @@ func installFake(t *testing.T, argv []string) *fakeCopilot {
 	script := "#!/bin/sh\n" +
 		`echo "args=$* home=${COPILOT_HOME} session=${` + terminalSessionEnv + `} origin=${` + aiconsent.EnvOrigin + `} files=$(ls -A | wc -l | tr -d ' ')" >> '` + f.log + "'\n" +
 		"if [ -e '" + f.fill + "' ]; then d=\"${COPILOT_HOME:-$HOME/.copilot}\"; mkdir -p \"$d/session-state/s\"; " +
-		`for n in session-state/s/events.jsonl session-store.db session-store.db-wal; do echo prompt > "$d/$n"; done; fi` + "\n" +
+		`for n in session-state/s/events.jsonl session-store.db session-store.db-wal; do echo prompt > "$d/$n"; done; echo image > "$TMPDIR/acp-resource-1.png"; echo "$$ $TMPDIR" >> '` + f.temp + `'; fi` + "\n" +
 		"exec " + strings.Join(quoted, " ") + "\n"
 	bin := filepath.Join(root, "copilot")
 	if err := os.WriteFile(bin, []byte(script), 0o700); err != nil {
@@ -115,17 +116,27 @@ func rpcError(text string) string {
 
 // scripted is a fakeCopilot that answers each request, by method, with the
 // given lines and appends every line it reads to the returned file; "refused"
-// answers our refusal of a permission. It ends with its stdin.
+// answers our refusal of a permission. %ID% is the request's id, %SERVER% the
+// name our MCP server got. That server comes up at once; with the answer
+// "server" set to "slow" it is ready only at the prompt, with "exits" never. It
+// ends with its stdin.
 func scripted(t *testing.T, answers map[string]string) (f *fakeCopilot, got string) {
 	t.Helper()
 	all := map[string]string{"initialize": helloAnswer, "session/new": newAnswer, "session/prompt": turnAnswer}
 	for method, text := range answers {
 		all[method] = text
 	}
+	server := all["server"]
+	delete(all, "server")
 	dir := t.TempDir()
 	got = filepath.Join(dir, "got")
 	script := `while IFS= read -r line; do printf '%s\n' "$line" >> '` + got + `'
 id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
+name=$(printf '%s' "$line" | sed -n 's/.*"name":"\(watchtower_[0-9a-f]*\)".*/\1/p')
+server=${name:-$server}
+file=$(printf '%s' "$line" | sed -n 's/.*"--ready-file","\([^"]*\)".*/\1/p')
+ready=${file:-$ready}
+case "` + server + `:$line" in slow:*'"method":"session/prompt"'*|:*) if [ -n "$ready" ]; then : > "$ready"; fi ;; esac
 case "$line" in
 `
 	n := 0
@@ -139,7 +150,7 @@ case "$line" in
 		if method == "refused" {
 			match = `"optionId":"reject_once"`
 		}
-		script += `*'` + match + `'*) sed "s/%ID%/$id/" '` + file + "' ;;\n"
+		script += `*'` + match + `'*) sed "s/%ID%/$id/;s/%SERVER%/$server/" '` + file + "' ;;\n"
 	}
 	return installFake(t, []string{"/bin/sh", "-c", script + "esac; done"}), got
 }
@@ -203,7 +214,7 @@ func TestCopilotBackgroundUsesPrivateHome(t *testing.T) {
 	}
 	got := f.launches(t)
 	if len(got) != 1 || !strings.Contains(got[0], " session= origin=background files=0") || filepath.Dir(homeOf(got[0])) != f.privateHome() ||
-		!strings.HasPrefix(got[0], "args=--acp --disable-builtin-mcps --model ") {
+		!strings.HasPrefix(got[0], "args=--acp --disable-builtin-mcps --no-auto-update --model ") {
 		t.Errorf("launches %q", got)
 	}
 	info, err := os.Stat(f.privateHome())
@@ -455,10 +466,10 @@ func TestCopilotEmptyAnswerIsNoSuccess(t *testing.T) {
 
 // Of COPILOT_ variables a call gets its own home and those of keptVars.
 func TestCopilotChildEnv(t *testing.T) {
-	kept := []string{"COPILOT_GITHUB_TOKEN=t", "COPILOT_GH_HOST=h", "GH_HOST=h", "GH_TOKEN=t", "HTTPS_PROXY=p", "NO_PROXY=p", "COPILOT_SYSTEM_PROXY=0", "COPILOT_AUTO_UPDATE=false"}
+	kept := []string{"COPILOT_GITHUB_TOKEN=t", "COPILOT_GH_HOST=h", "GH_HOST=h", "GH_TOKEN=t", "HTTPS_PROXY=p", "NO_PROXY=p", "COPILOT_SYSTEM_PROXY=0"}
 	dropped := []string{
 		"COPILOT_HOME=x", "COPILOT_ALLOW_ALL=true", "COPILOT_PROVIDER_BASE_URL=x", "COPILOT_PROVIDERS_CONFIG=x", "COPILOT_MODEL=x", "COPILOT_OFFLINE=true",
-		"COPILOT_CUSTOM_INSTRUCTIONS_DIRS=x", "COPILOT_SKILLS_DIRS=x", "COPILOT_OTEL_ENABLED=true", "COPILOT_HOOK_X=x", "COPILOT_NEW_ONE=x",
+		"COPILOT_CUSTOM_INSTRUCTIONS_DIRS=x", "COPILOT_SKILLS_DIRS=x", "COPILOT_OTEL_ENABLED=true", "COPILOT_HOOK_X=x", "COPILOT_NEW_ONE=x", "COPILOT_AUTO_UPDATE=true",
 	}
 	env := childEnv(ctxFor(t), slices.Concat(kept, dropped))
 	for _, kv := range kept {

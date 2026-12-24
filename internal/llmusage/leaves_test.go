@@ -59,7 +59,7 @@ var knownNonLLMExec = map[string]string{
 	"codewalk.gitListFiles":              "git ls-files",
 	"codex.codexVersion":                 "codex --version probe",
 	"codex.appServerProcess":             "codex app-server for hook trust and quota reads, no model call",
-	"harness.LoginShellOutput":           "login shell `echo $PATH` / `which <binary>` for the Claude, Codex and Copilot binary lookups, no model call",
+	"harness.loginShellOutput":           "unexported; its callers LoginShellPATH and LoginShellWhich run only `echo $PATH` and `which <bare binary name>`, for the binary lookups, no model call",
 	"copilot.probeAuth":                  "copilot sessions list --remote --json: the sign-in probe, lists the account's remote sessions, no model call",
 	"daemon.runPSLocaleIndependent":      "ps -p",
 	"externalmcp.stdioTransport":         "starts an owner Quick Connection's MCP server (a tool server, not an LLM) to list its tools",

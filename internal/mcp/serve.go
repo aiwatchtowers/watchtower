@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"log"
 	"os"
 	"sync/atomic"
 	"time"
@@ -35,6 +36,17 @@ const protocol20250618 = "2025-06-18"
 // stopGrace for that.
 func (srv *Server) ServeStdio(ctx context.Context) error {
 	return srv.serve(ctx, os.Stdin, stdoutCloser{os.Stdout})
+}
+
+// markReady creates the ready file. A failure is only logged: the server works,
+// and the caller that misses the file fails its own call.
+func (srv *Server) markReady() {
+	if srv.readyFile == "" {
+		return
+	}
+	if err := os.WriteFile(srv.readyFile, nil, 0o600); err != nil {
+		log.Printf("mcp: writing the ready file: %v", err)
+	}
 }
 
 func (srv *Server) serve(ctx context.Context, in io.ReadCloser, out io.WriteCloser) error {
@@ -68,6 +80,9 @@ func (srv *Server) serve(ctx context.Context, in io.ReadCloser, out io.WriteClos
 			res, err := next(callCtx, method, req)
 			if init, ok := res.(*mcpsdk.InitializeResult); ok && init != nil && init.ProtocolVersion >= protocol20250618 {
 				noBatches.Store(true)
+			}
+			if err == nil && method == "notifications/initialized" {
+				srv.markReady()
 			}
 			return res, err
 		}

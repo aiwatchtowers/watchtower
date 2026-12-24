@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"watchtower/internal/ai"
+	"watchtower/internal/digest"
 	"watchtower/internal/logredact"
 	"watchtower/internal/providers"
 )
@@ -46,6 +47,8 @@ func TestCopilotToolsServer(t *testing.T) {
 	f, got := scripted(t, nil)
 	t.Setenv("WT_TEST_SOCKET", "sock")
 	t.Setenv(homeVar, "/owner/copilot")
+	temp := t.TempDir()
+	t.Setenv(tempVar, temp)
 	c := NewClient("auto", "x.db", f.cfg)
 	c.SetMCPArgs([]string{"--chat"})
 	c.SetMCPEnvVars([]string{"WT_TEST_SOCKET", "WT_TEST_UNSET"})
@@ -55,8 +58,8 @@ func TestCopilotToolsServer(t *testing.T) {
 		}
 	}
 	raw, _ := os.ReadFile(got)
-	if s := string(raw); !strings.Contains(s, `"args":["mcp","--db-path","x.db","--chat"]`) || !strings.Contains(s, `{"name":"WT_TEST_SOCKET","value":"sock"}`) ||
-		!strings.Contains(s, `{"name":"COPILOT_HOME","value":"/owner/copilot"}`) || strings.Contains(s, "WT_TEST_UNSET") {
+	if s := string(raw); !strings.Contains(s, `"args":["mcp","--db-path","x.db","--chat","--ready-file","`+temp+`/wt-agent-call-`) || !strings.Contains(s, `{"name":"WT_TEST_SOCKET","value":"sock"}`) ||
+		!strings.Contains(s, `{"name":"COPILOT_HOME","value":"/owner/copilot"}`) || !strings.Contains(s, `{"name":"TMPDIR","value":"`+temp+`"}`) || strings.Contains(s, "WT_TEST_UNSET") {
 		t.Errorf("session/new %s", s)
 	}
 	names := regexp.MustCompile(`"name":"(watchtower_[0-9a-f]{12})"`).FindAllStringSubmatch(string(raw), -1)
@@ -66,7 +69,7 @@ func TestCopilotToolsServer(t *testing.T) {
 	}
 	for i, l := range launches {
 		name := names[i][1]
-		if want := "args=--acp --disable-builtin-mcps --model auto --sync-session=off --disallow-temp-dir --deny-tool=shell --deny-tool=write" +
+		if want := "args=--acp --disable-builtin-mcps --no-auto-update --sync-session=off --disallow-temp-dir --deny-tool=shell --deny-tool=write" +
 			" --allow-tool=" + name + " --available-tools=" + name + " home="; !strings.HasPrefix(l, want) {
 			t.Errorf("launch %q, want %q", l, want)
 		}
@@ -188,6 +191,62 @@ func TestCopilotToolNamesAreTheOtherProviders(t *testing.T) {
 	}
 	if w.err() != nil {
 		t.Error(w.err())
+	}
+}
+
+// The model is a flag only when somebody chose one: "auto" is Copilot's own
+// default.
+func TestCopilotModelFlagOnlyForAChosenModel(t *testing.T) {
+	for model, want := range map[string]string{"": "", "auto": "", "gpt-x": "--model gpt-x"} {
+		argv := strings.Join(launchArgs("copilot", model, "w", true), " ")
+		if got := strings.Contains(argv, "--model"); got != (want != "") || !strings.Contains(argv, want) {
+			t.Errorf("model %q: %s", model, argv)
+		}
+	}
+}
+
+// Without our server the notice is expected (the test below). With it our
+// tools are missing: the call fails as an outage and is not charged to the
+// item it was made for.
+func TestCopilotToolsThatDidNotStartFailTheCall(t *testing.T) {
+	for name, answers := range map[string]map[string]string{
+		// The turn never ends on its own.
+		"notice": {"session/prompt": says("", `Info: Unknown tool name in the tool allowlist: \"%SERVER%\"`)},
+		// A server that exits at once gives no notice, only an answer without tools.
+		"no notice": {"server": "exits"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f, _ := scripted(t, answers)
+			wantToolsNotStarted(t, f)
+		})
+	}
+}
+
+func wantToolsNotStarted(t *testing.T, f *fakeCopilot) {
+	t.Helper()
+	calls := ledger(t)
+	_, _, err := NewClient("auto", "x.db", f.cfg).QuerySync(ctxFor(t), "", "hi", "")
+	if got := failureOf(t, err); got.Category != providers.Transport || !errors.Is(err, ErrToolsNotStarted) || !errors.Is(err, digest.ErrAICall) {
+		t.Errorf("%s %v, want an outage", got.Category, err)
+	}
+	if text := logredact.Full(err); !strings.Contains(text, "Watchtower's tools did not start") {
+		t.Errorf("text %q", text)
+	}
+	if rows := calls(); len(rows) != 1 || rows[0].OK {
+		t.Errorf("ledger %+v, want one failed row", rows)
+	}
+}
+
+// Copilot waits for a server that is slow to start, and so does the check.
+// A call without a server has nothing to wait for.
+func TestCopilotToolsThatStartedLateAreFine(t *testing.T) {
+	f, _ := scripted(t, map[string]string{"server": "slow"})
+	if text, _, err := NewClient("auto", "x.db", f.cfg).QuerySync(ctxFor(t), "", "hi", ""); err != nil || text != "Hello" {
+		t.Errorf("answer %q, %v", text, err)
+	}
+	f, _ = scripted(t, map[string]string{"server": "exits"})
+	if text, err := generateOn(t, f); err != nil || text != "Hello" {
+		t.Errorf("without a server: answer %q, %v", text, err)
 	}
 }
 

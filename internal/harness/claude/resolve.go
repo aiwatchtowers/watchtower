@@ -200,15 +200,9 @@ func loginShellWhich(name string) string { return loginShellWhichIn(nil, name) }
 
 // loginShellWhichIn is loginShellWhich with its shell ended at l.
 func loginShellWhichIn(l *harness.LoginShellLimit, name string) string {
-	// Reject anything that isn't a simple binary name to prevent injection.
-	for _, c := range name {
-		if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_') {
-			return ""
-		}
-	}
 	sh := loginShell()
 	// L1 fix: removed -i (interactive) flag — login shell (-l) is sufficient for PATH
-	out, err := harness.LoginShellOutput(l, sh, "which "+name)
+	out, err := harness.LoginShellWhich(l, sh, name)
 	if err != nil {
 		return ""
 	}
@@ -225,7 +219,7 @@ func loginShellWhichIn(l *harness.LoginShellLimit, name string) string {
 // loginShellPATH gets the full PATH from a login interactive shell.
 func loginShellPATH() string {
 	sh := loginShell()
-	out, err := harness.LoginShellOutput(nil, sh, "echo $PATH")
+	out, err := harness.LoginShellPATH(nil, sh)
 	if err != nil {
 		return ""
 	}

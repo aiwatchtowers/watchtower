@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -291,4 +292,27 @@ func TestServe_StdoutGone(t *testing.T) {
 	_, err := fmt.Fprintln(stdin, `{"jsonrpc":"2.0","id":1,"method":"ping"}`)
 	require.NoError(t, err)
 	require.Error(t, recv(t, served))
+}
+
+// The ready file says that a client has the server, not that it was started.
+func TestServeReadyFileOnlyAfterTheHandshake(t *testing.T) {
+	ready := filepath.Join(t.TempDir(), "ready")
+	srv := NewServer(seedDB(t), WithReadyFile(ready))
+	in, stdin := io.Pipe()
+	stdout, out := io.Pipe()
+	ctx, stop := context.WithCancel(context.Background())
+	go func() { _ = srv.serve(ctx, in, out); _ = out.Close() }()
+	t.Cleanup(func() { stop(); _ = stdout.Close(); _ = stdin.Close() })
+	replies := bufio.NewScanner(stdout)
+	send := func(line string) {
+		_, err := fmt.Fprintln(stdin, line)
+		require.NoError(t, err)
+	}
+	send(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"t","version":"1"}}}`)
+	require.True(t, replies.Scan())
+	require.NoFileExists(t, ready)
+	send(`{"jsonrpc":"2.0","method":"notifications/initialized"}`)
+	send(`{"jsonrpc":"2.0","id":2,"method":"tools/list"}`)
+	require.True(t, replies.Scan())
+	require.FileExists(t, ready)
 }

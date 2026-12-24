@@ -9,12 +9,15 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
 	"watchtower/internal/aiconsent"
 	"watchtower/internal/config"
+	"watchtower/internal/digest"
 	"watchtower/internal/fsutil"
 	"watchtower/internal/harness"
 	"watchtower/internal/logredact"
@@ -247,6 +250,34 @@ func TestCopilotSweepFollowsNoLink(t *testing.T) {
 	wantHomes(t, outside, "session-state", "session-store.db")
 }
 
+// os.OpenRoot follows a link at its own path, and the folder can be swapped
+// just before it: what opens must be the real folder at that path.
+func TestCopilotOpensOnlyTheRealFolder(t *testing.T) {
+	dir, outside := t.TempDir(), t.TempDir()
+	if root, err := openRealDir(dir); err != nil {
+		t.Fatal(err)
+	} else {
+		defer func() { _ = root.Close() }()
+		if err := os.Rename(dir, dir+"-old"); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Mkdir(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if sameDir(root, dir) == nil {
+			t.Error("a replaced folder passed")
+		}
+	}
+	link := filepath.Join(t.TempDir(), "link")
+	if err := os.Symlink(outside, link); err != nil {
+		t.Fatal(err)
+	}
+	if root, err := openRealDir(link); err == nil {
+		_ = root.Close()
+		t.Error("a link was opened")
+	}
+}
+
 // Two sweeps and a new home at the same time: a call never gets a folder that
 // another one removes.
 func TestCopilotHomesInParallel(t *testing.T) {
@@ -409,6 +440,119 @@ func TestCopilotCallFolderIsKnownToTheSweeps(t *testing.T) {
 	if !strings.HasPrefix(filepath.Base(media), "media-") {
 		t.Errorf("%s: the media sweep does not know it", filepath.Base(media))
 	}
+}
+
+// tempOf is the TMPDIR of f's only launch, whose process group ends with t.
+func tempOf(t *testing.T, f *fakeCopilot) string {
+	t.Helper()
+	raw, err := os.ReadFile(f.temp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id, temp, _ := strings.Cut(strings.TrimSpace(string(raw)), " ")
+	pid, err := strconv.Atoi(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = syscall.Kill(-pid, syscall.SIGKILL) })
+	return temp
+}
+
+// envDieInCall makes this test binary a Watchtower that dies in a call to the
+// Copilot of this path.
+const envDieInCall = "WT_TEST_DIE_IN_CALL"
+
+// Copilot leaves a copy of a sent image in its temp folder. That one is the
+// call's own: it goes with the call, and after a kill with the sweep.
+func TestCopilotTempFilesGoWithTheCall(t *testing.T) {
+	if bin := os.Getenv(envDieInCall); bin != "" {
+		cfg := &config.Config{ActiveWorkspace: "acme", Agents: map[string]config.AgentConfig{string(ID): {Path: bin}}}
+		chunks, errs, _ := NewClient("auto", "", cfg).Query(ctxFor(t), "", "hi", "")
+		if _, ok := <-chunks; !ok {
+			t.Fatal(<-errs)
+		}
+		_, _ = os.Stdout.WriteString("answering\n")
+		_, _ = os.Stdin.Read(make([]byte, 1)) // until killed, or the parent is gone
+		return
+	}
+	wantTemp := func(t *testing.T, f *fakeCopilot, root, prefix string) {
+		t.Helper()
+		if got := tempOf(t, f); !strings.HasPrefix(got, filepath.Join(root, prefix)) || filepath.Base(got) != "tmp" {
+			t.Errorf("TMPDIR %q, want one in %s of %s", got, prefix, root)
+		}
+	}
+	unfinished := map[string]string{"session/prompt": says("m1", "Hello")}
+	setup := func(t *testing.T, answers map[string]string) (*fakeCopilot, string) {
+		f, _ := scripted(t, answers)
+		f.writesHome(t)
+		temp := t.TempDir()
+		t.Setenv(tempVar, temp)
+		return f, temp
+	}
+	t.Run("answered", func(t *testing.T) {
+		f, temp := setup(t, nil)
+		if _, err := generateOn(t, f); err != nil {
+			t.Fatal(logredact.Full(err))
+		}
+		wantTemp(t, f, temp, "wt-agent-call-")
+		wantHomes(t, temp)
+	})
+	t.Run("image", func(t *testing.T) {
+		f, temp := setup(t, nil)
+		root := filepath.Join(t.TempDir(), "media")
+		image := filepath.Join(t.TempDir(), "a.png")
+		if err := os.WriteFile(image, []byte("\x89PNG\r\n\x1a\n0000"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := NewGenerator("", "", f.cfg).GenerateWithImage(digest.WithWorkDir(ctxFor(t), root), "", "hi", image, ""); err != nil {
+			t.Fatal(logredact.Full(err))
+		}
+		wantTemp(t, f, root, "media-call-")
+		wantHomes(t, root)
+		wantHomes(t, temp)
+	})
+	t.Run("cancelled", func(t *testing.T) {
+		f, temp := setup(t, unfinished)
+		ctx, cancel := context.WithCancel(ctxFor(t))
+		defer cancel()
+		chunks, errs, _ := NewClient("auto", "", f.cfg).Query(ctx, "", "hi", "")
+		<-chunks
+		wantHomes(t, tempOf(t, f), "acp-resource-1.png")
+		cancel()
+		if got := failureOf(t, <-errs); got.Category != providers.Cancelled {
+			t.Errorf("category %q", got.Category)
+		}
+		wantHomes(t, temp)
+	})
+	t.Run("killed", func(t *testing.T) {
+		f, temp := setup(t, unfinished)
+		child := exec.Command(os.Args[0], "-test.run=^TestCopilotTempFilesGoWithTheCall$")
+		child.Env = append(os.Environ(), envDieInCall+"="+f.cfg.Agents[string(ID)].Path)
+		stdin, err := child.StdinPipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = stdin.Close() }()
+		stdout, err := child.StdoutPipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := child.Start(); err != nil {
+			t.Fatal(err)
+		}
+		kill := func() { _ = child.Process.Kill(); _ = child.Wait() }
+		t.Cleanup(kill)
+		if line, err := bufio.NewReader(stdout).ReadString('\n'); line != "answering\n" {
+			t.Fatalf("child said %q, %v", line, err)
+		}
+		kill()
+		wantTemp(t, f, temp, "wt-agent-call-")
+		wantHomes(t, tempOf(t, f), "acp-resource-1.png")
+		if n, err := fsutil.SweepStaleTemp(time.Minute, time.Now().Add(time.Hour)); n != 1 || err != nil {
+			t.Errorf("the sweep took %d, %v", n, err)
+		}
+		wantHomes(t, temp)
+	})
 }
 
 // TestCopilotEveryCallIsInTheLedger: one row per call, however it ends and
