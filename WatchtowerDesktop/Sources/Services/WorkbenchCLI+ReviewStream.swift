@@ -11,8 +11,12 @@ struct CLIStreamedRun: Sendable {
         let status: Int32
         /// Killed by a signal; a child can also exit with 128 or more by itself.
         var signaled = false
-        /// When the child itself was seen to exit; nil when the runner does not say.
+        /// When the child's own exit was noticed; nil when the runner does not say.
         var at: ContinuousClock.Instant?
+        /// The size of the kept end of stderr (at most its last 8 KB), as text.
+        var stderrTailBytes = 0
+        /// The errno of a failed wait: `status` is then not to be trusted.
+        var waitErrno: Int32?
     }
 
     let output: AsyncStream<Data>
@@ -20,6 +24,22 @@ struct CLIStreamedRun: Sendable {
     /// of its own that holds stderr delays the answer, not `Exit.at`).
     let exit: @Sendable () async -> Exit
     let stop: @Sendable () -> Void
+}
+
+extension CLIStreamedRun {
+    init(_ process: CodeCLIProcess) {
+        self.init(
+            output: process.output,
+            exit: {
+                let exit = await process.exitStatus
+                return Exit(
+                    status: exit.status, signaled: exit.signaled, at: process.exitedAt,
+                    stderrTailBytes: exit.stderr.utf8.count, waitErrno: exit.waitErrno
+                )
+            },
+            stop: { process.terminateGroup() }
+        )
+    }
 }
 
 /// Starts a `watchtower` command whose stdout is read as it arrives. The
@@ -37,41 +57,48 @@ extension ProcessCLIRunner: CLIStreamingRunner {
             executable: binaryPath, arguments: args,
             environment: origin.environment(await Constants.resolvedEnvironmentAsync())
         )
-        return CLIStreamedRun(
-            output: process.output,
-            exit: {
-                let exit = await process.exitStatus
-                return CLIStreamedRun.Exit(status: exit.status, signaled: exit.signaled, at: process.exitedAt)
-            },
-            stop: { process.terminateGroup() }
-        )
+        return CLIStreamedRun(process)
     }
 }
 
 /// A streamed overview that ended without its envelope: killed, crashed, or
 /// cut mid-line (tech spec §3.5, Review Focus 5). It says what the run did in
 /// counts and times only, never content, a path or an argument (FILES-01).
+///
+/// Every time runs from the start of the launch, the environment lookup
+/// included. `stdoutRead` and `exitNoticed` are when this process saw the two
+/// events, on different threads: a small gap or a swapped order between them
+/// means nothing.
 struct ReviewStreamEnded: Error, Equatable, CustomDebugStringConvertible {
     /// The exit status, or 128 + the signal when `signaled`.
     let exitStatus: Int32
     let signaled: Bool
+    /// The errno of a failed wait: the exit status is then not to be trusted.
+    let waitErrno: Int32?
     let stdoutBytes: Int
     /// Lines that arrived with their newline, the unreadable ones included.
     let completeLines: Int
     let unreadableLines: Int
-    /// From the start of the launch (the environment lookup included) to stdout's EOF.
-    let stdoutEnded: Duration
-    /// From the same start to the child's own exit; nil = not known.
-    let processExited: Duration?
+    /// The size of the kept end of stderr (at most its last 8 KB), as text.
+    let stderrTailBytes: Int
+    /// The child was spawned: the lookup and the spawn itself are behind it.
+    let launched: Duration
+    /// The last of stdout was decoded here, at or after the pipe's EOF.
+    let stdoutRead: Duration
+    /// The child's own exit was noticed, at or after the exit; nil = not known.
+    let exitNoticed: Duration?
 
     var debugDescription: String {
-        let exit = signaled ? "killed by signal \(exitStatus - 128)" : "exit status \(exitStatus)"
-        let exited = processExited.map(Self.seconds) ?? "unknown"
+        var exit = signaled ? "killed by signal \(exitStatus - 128)" : "exit status \(exitStatus)"
+        if let waitErrno { exit += ", wait failed (errno \(waitErrno))" }
+        let noticed = exitNoticed.map { "after \(Self.milliseconds($0))" } ?? "at an unknown time"
         return "ReviewStreamEnded(\(exit), stdout \(stdoutBytes) bytes, \(completeLines) complete lines, "
-            + "\(unreadableLines) unreadable, stdout ended after \(Self.seconds(stdoutEnded)), process exited after \(exited))"
+            + "\(unreadableLines) unreadable, stderr tail \(stderrTailBytes) bytes, "
+            + "launched after \(Self.milliseconds(launched)), stdout read to its end after \(Self.milliseconds(stdoutRead)), "
+            + "exit noticed \(noticed))"
     }
 
-    private static func seconds(_ duration: Duration) -> String {
+    private static func milliseconds(_ duration: Duration) -> String {
         "\(duration.components.seconds * 1000 + duration.components.attoseconds / 1_000_000_000_000_000) ms"
     }
 }
@@ -142,8 +169,9 @@ extension WorkbenchCLI {
                     // The owner's overview: the review view they opened or its Generate.
                     let started = now()
                     let run = try await streamer.stream(args: args, origin: .owner)
+                    let launched = now() - started
                     box.set(run.stop)
-                    try await Self.pump(run, started: started, now: now, into: continuation)
+                    try await Self.pump(run, started: started, launched: launched, now: now, into: continuation)
                 } catch {
                     continuation.finish(throwing: error)
                 }
@@ -165,6 +193,7 @@ extension WorkbenchCLI {
     private static func pump(
         _ run: CLIStreamedRun,
         started: ContinuousClock.Instant,
+        launched: Duration,
         now: @Sendable () -> ContinuousClock.Instant,
         into continuation: AsyncThrowingStream<ReviewStreamEvent, Error>.Continuation
     ) async throws {
@@ -180,7 +209,7 @@ extension WorkbenchCLI {
                 continuation.yield(event)
             }
         }
-        let stdoutEnded = now()
+        let stdoutRead = now() - started
         let exit = await run.exit()
         let status = exit.status
         // An exit that is not 0 is logged even after the envelope (the outcome stays the envelope's).
@@ -194,10 +223,11 @@ extension WorkbenchCLI {
         }
         guard sawFinal else {
             throw ReviewStreamEnded(
-                exitStatus: status, signaled: exit.signaled,
+                exitStatus: status, signaled: exit.signaled, waitErrno: exit.waitErrno,
                 stdoutBytes: stdoutBytes, completeLines: completeLines,
                 unreadableLines: decoder.unreadable.values.reduce(0, +),
-                stdoutEnded: stdoutEnded - started, processExited: exit.at.map { $0 - started }
+                stderrTailBytes: exit.stderrTailBytes,
+                launched: launched, stdoutRead: stdoutRead, exitNoticed: exit.at.map { $0 - started }
             )
         }
         continuation.finish()

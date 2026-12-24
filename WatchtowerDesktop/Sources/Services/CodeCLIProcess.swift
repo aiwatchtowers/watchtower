@@ -16,6 +16,9 @@ final class CodeCLIProcess: @unchecked Sendable {
         let status: Int32
         let signaled: Bool
         let stderr: String
+        /// The errno of a wait that failed: `status` is then not to be
+        /// trusted (0 when the child could not be reaped). nil = waited fine.
+        var waitErrno: Int32?
 
         var succeeded: Bool { !signaled && status == 0 }
 
@@ -72,12 +75,12 @@ final class CodeCLIProcess: @unchecked Sendable {
         let reapedFlag = ReapedFlag()
         reaped = reapedFlag
         exitTask = Task.detached {
-            let status = await ProcessPipes.offPool { Self.reap(pid, marking: reapedFlag) }
+            let (status, waitErrno) = await ProcessPipes.offPool { Self.reap(pid, marking: reapedFlag) }
             let err = await stderrRead.value.suffix(Self.stderrCap)
             // Lossy on purpose: a message with a bad byte is still a message.
             // swiftlint:disable:next optional_data_string_conversion
             let text = String(decoding: err, as: UTF8.self)
-            return Exit(status: Self.exitCode(status), signaled: Self.wasSignaled(status), stderr: text)
+            return Exit(status: Self.exitCode(status), signaled: Self.wasSignaled(status), stderr: text, waitErrno: waitErrno)
         }
     }
 
@@ -164,8 +167,9 @@ final class CodeCLIProcess: @unchecked Sendable {
         get async { await exitTask.value }
     }
 
-    /// When the child itself was seen to exit (its stderr may stay open
-    /// longer, held by a child of its own); set by the time `exitStatus` returns.
+    /// When the child's own exit was noticed, a little after it happened (its
+    /// stderr may stay open longer, held by a child of its own); set by the
+    /// time `exitStatus` returns. After a failed wait it is when that failed.
     var exitedAt: ContinuousClock.Instant? { reaped.setAt }
 
     /// Decodes stdout as JSON lines off the main actor and hands each
@@ -214,14 +218,19 @@ final class CodeCLIProcess: @unchecked Sendable {
     // MARK: Spawn plumbing
 
     /// Waits for the exit without reaping (the pid stays ours), marks it,
-    /// then reaps.
-    private static func reap(_ pid: pid_t, marking flag: ReapedFlag) -> Int32 {
+    /// then reaps. `waitErrno` is the last wait's failure other than EINTR.
+    private static func reap(_ pid: pid_t, marking flag: ReapedFlag) -> (status: Int32, waitErrno: Int32?) {
+        var waitErrno: Int32?
         var info = siginfo_t()
-        while waitid(P_PID, id_t(pid), &info, WEXITED | WNOWAIT) == -1, errno == EINTR {}
+        while waitid(P_PID, id_t(pid), &info, WEXITED | WNOWAIT) == -1 {
+            if errno != EINTR { waitErrno = errno; break }
+        }
         flag.set()
         var status: Int32 = 0
-        while waitpid(pid, &status, 0) == -1, errno == EINTR {}
-        return status
+        while waitpid(pid, &status, 0) == -1 {
+            if errno != EINTR { waitErrno = errno; break }
+        }
+        return (status, waitErrno)
     }
 
     private static func wasSignaled(_ status: Int32) -> Bool {

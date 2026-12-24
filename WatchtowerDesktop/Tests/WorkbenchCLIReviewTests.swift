@@ -203,13 +203,16 @@ final class WorkbenchCLIReviewTests: XCTestCase {
     }
 
     /// A run that ends without its envelope says how it ended (#3572): a
-    /// failed exit with nothing on stdout.
+    /// failed exit with nothing on stdout, and how much it left on stderr.
     func testAStreamThatFailsWithNoOutputSaysItsExitStatus() async throws {
-        let ended = try await endedStream(stub: "exit 3")
+        let ended = try await endedStream(stub: "echo oops >&2; exit 3")
         XCTAssertEqual(ended.exitStatus, 3)
         XCTAssertFalse(ended.signaled)
         XCTAssertEqual([ended.stdoutBytes, ended.completeLines, ended.unreadableLines], [0, 0, 0])
-        XCTAssertNotNil(ended.processExited)
+        XCTAssertNil(ended.waitErrno)
+        XCTAssertEqual(ended.stderrTailBytes, 5)
+        XCTAssertFalse(String(reflecting: ended).contains("oops"), "a size, never the text")
+        XCTAssertNotNil(ended.exitNoticed)
     }
 
     /// Bytes without a newline are counted, but are no line.
@@ -233,32 +236,90 @@ final class WorkbenchCLIReviewTests: XCTestCase {
         XCTAssertTrue(String(reflecting: exited).contains("exit status 137"), String(reflecting: exited))
     }
 
-    /// stdout's end and the child's own exit are two times, on an injected clock.
-    func testAnEndedStreamSaysWhenStdoutEndedAndWhenTheProcessExited() async throws {
-        let base = ContinuousClock.now
-        let instants = OSAllocatedUnfairLock(initialState: [base, base + .milliseconds(250)])
-        let (output, continuation) = AsyncStream<Data>.makeStream()
-        continuation.finish()
-        let runner = RecordingCLIRunner(output: "")
-        runner.streamed = CLIStreamedRun(
-            output: output,
-            exit: { .init(status: 0, at: base + .milliseconds(30_250)) },
-            stop: {}
-        )
-        let stream = WorkbenchCLI(runner: runner).reviewOverviewStream(projectID: 1, roundID: 7) {
-            instants.withLock { $0.removeFirst() }
+    /// The launch, stdout's end and the child's own exit are three times, on
+    /// an injected clock.
+    func testAnEndedStreamSaysItsTimes() async throws {
+        let ended = try await scriptedEnd { base in
+            .init(status: 0, at: base + .milliseconds(30_250), stderrTailBytes: 12)
         }
-        let ended = try await endOf(stream)
-        XCTAssertEqual(ended.stdoutEnded, .milliseconds(250))
-        XCTAssertEqual(ended.processExited, .milliseconds(30_250))
+        XCTAssertEqual(ended.launched, .milliseconds(100))
+        XCTAssertEqual(ended.stdoutRead, .milliseconds(250))
+        XCTAssertEqual(ended.exitNoticed, .milliseconds(30_250))
         XCTAssertEqual(
             String(reflecting: ended),
-            "ReviewStreamEnded(exit status 0, stdout 0 bytes, 0 complete lines, 0 unreadable, "
-                + "stdout ended after 250 ms, process exited after 30250 ms)"
+            "ReviewStreamEnded(exit status 0, stdout 0 bytes, 0 complete lines, 0 unreadable, stderr tail 12 bytes, "
+                + "launched after 100 ms, stdout read to its end after 250 ms, exit noticed after 30250 ms)"
         )
         // What a plain `localizedDescription` is built from is what it was without the fields.
         XCTAssertEqual((ended as NSError).code, 1)
         XCTAssertTrue((ended as NSError).userInfo.isEmpty)
+    }
+
+    /// A child that could not be waited for does not read as a clean exit.
+    func testAStreamWhoseWaitFailedSaysSo() async throws {
+        let ended = try await scriptedEnd { _ in .init(status: 0, waitErrno: ECHILD) }
+        XCTAssertEqual(ended.exitStatus, 0)
+        XCTAssertTrue(String(reflecting: ended).contains("(exit status 0, wait failed (errno \(ECHILD)), "), String(reflecting: ended))
+        XCTAssertTrue(String(reflecting: ended).hasSuffix("exit noticed at an unknown time)"), String(reflecting: ended))
+    }
+
+    /// The exit's time is the leader's own, not the later one at which a
+    /// grandchild lets go of stderr and `exit()` returns. The order is made,
+    /// not measured: the grandchild waits on a FIFO this test writes to only
+    /// once the leader's exit was noticed.
+    func testTheExitTimeDoesNotWaitForAGrandchildHoldingStderr() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("wt-stream-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        addTeardownBlock { try? FileManager.default.removeItem(at: dir) }
+        let gate = dir.appendingPathComponent("gate").path
+        XCTAssertEqual(mkfifo(gate, 0o600), 0)
+        // Read and write: the open does not wait for the grandchild's end.
+        let release = try XCTUnwrap(FileHandle(forUpdatingAtPath: gate))
+        defer { try? release.close() }
+        let process = try CodeCLIProcess.launch(
+            executable: "/bin/sh",
+            arguments: ["-c", #"(read -r line < "$0"; echo late >&2) > /dev/null & exit 4"#, gate],
+            environment: ["PATH": "/usr/bin:/bin"]
+        )
+        let group = process.pid
+        addTeardownBlock { try await Self.endGroup(group) }
+
+        let run = CLIStreamedRun(process)
+        for _ in 0..<300 where process.exitedAt == nil {
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        let noticed = try XCTUnwrap(process.exitedAt, "the leader's exit is noticed while stderr is still held")
+        try release.write(contentsOf: Data("go\n".utf8))
+
+        let exit = await run.exit()
+        XCTAssertEqual(exit, .init(status: 4, at: noticed, stderrTailBytes: 5), "`exit()` waited for the grandchild's `late`")
+    }
+
+    /// The end of a run with no child: launched 100 ms and stdout read 250 ms
+    /// after the start, then `exit`, given the start.
+    private func scriptedEnd(
+        exit: @escaping @Sendable (ContinuousClock.Instant) -> CLIStreamedRun.Exit
+    ) async throws -> ReviewStreamEnded {
+        let base = ContinuousClock.now
+        let instants = OSAllocatedUnfairLock(initialState: [base, base + .milliseconds(100), base + .milliseconds(250)])
+        let (output, continuation) = AsyncStream<Data>.makeStream()
+        continuation.finish()
+        let runner = RecordingCLIRunner(output: "")
+        runner.streamed = CLIStreamedRun(output: output, exit: { exit(base) }, stop: {})
+        return try await endOf(WorkbenchCLI(runner: runner).reviewOverviewStream(projectID: 1, roundID: 7) {
+            instants.withLock { $0.removeFirst() }
+        })
+    }
+
+    /// Kills what is left of a stub's process group and sees it gone; a group
+    /// already gone is not signalled.
+    private static func endGroup(_ group: pid_t) async throws {
+        for _ in 0..<300 {
+            guard killpg(group, 0) == 0 else { break }
+            _ = killpg(group, SIGKILL)
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        XCTAssertNotEqual(killpg(group, 0), 0, "the stub's group is gone")
     }
 
     /// Runs `stub` as the overview's child and returns how its stream ended.
@@ -274,11 +335,7 @@ final class WorkbenchCLIReviewTests: XCTestCase {
                   let group = pid_t(text.trimmingCharacters(in: .whitespacesAndNewlines)) else {
                 return XCTFail("the stub never wrote its pid")
             }
-            for _ in 0..<300 {
-                guard killpg(group, SIGKILL) == 0 else { break }
-                try await Task.sleep(nanoseconds: 10_000_000)
-            }
-            XCTAssertNotEqual(killpg(group, 0), 0, "the stub's group is gone")
+            try await Self.endGroup(group)
         }
         try """
         #!/bin/sh
