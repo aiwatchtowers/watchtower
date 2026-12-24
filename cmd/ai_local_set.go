@@ -5,9 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io/fs"
 	"net/url"
-	"os"
 	"slices"
 	"strings"
 
@@ -165,16 +163,22 @@ func setLocalOnly(ctx context.Context, ch localOnlyChange, confirmed int) (aiLoc
 		return aiLocalSetJSON{}, errors.New(localonly.Policy.Text())
 	}
 	path := localOnlyPath()
-	raw, err := os.ReadFile(path)
-	if err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return aiLocalSetJSON{}, fmt.Errorf("reading config: %w", err)
-	}
-	kept, held, err := localOnlyBefore(raw, ch.enabled != nil)
+	file, err := readLocalOnlyFile(path)
 	if err != nil {
 		return aiLocalSetJSON{}, err
 	}
+	if file.unclear && ch.enabled == nil {
+		return aiLocalSetJSON{}, errors.New(file.unreadText())
+	}
+	// A call that does not say on or off writes neither into a file without
+	// it, so nothing is let go either.
+	say, held := file.said || ch.enabled != nil, config.LocalOnlyConfig{}
+	if say {
+		held = file.heldBefore(ch.enabled)
+	}
+	kept := file.kept
 	after := ch.apply(kept)
-	next, err := config.RewriteLocalOnly(raw, after, ch.server)
+	next, err := config.RewriteLocalOnly(file.raw, after, say, ch.server)
 	if err != nil {
 		return aiLocalSetJSON{}, err
 	}
@@ -196,7 +200,7 @@ func setLocalOnly(ctx context.Context, ch localOnlyChange, confirmed int) (aiLoc
 	count, done := workLetGo(cfg, held, after)
 	defer done()
 	result := aiLocalSetJSON{}
-	err = config.ReplaceIfUnchanged(path, raw, next, func() error {
+	err = config.ReplaceIfUnchanged(path, file.raw, next, func() error {
 		if result.Waiting = count(); result.Waiting > confirmed {
 			return errWaitingWork
 		}
@@ -210,25 +214,6 @@ func setLocalOnly(ctx context.Context, ch localOnlyChange, confirmed int) (aiLoc
 		return aiLocalSetJSON{}, err
 	}
 	return aiLocalSetJSON{Saved: true}, nil
-}
-
-// localOnlyBefore reads the settings a change starts from. held is what the
-// guard keeps on this Mac under them: everything, while they are damaged.
-// Damaged settings that do not say whether the switch is on can only be
-// changed by a call that says it (saysEnabled).
-func localOnlyBefore(raw []byte, saysEnabled bool) (kept, held config.LocalOnlyConfig, err error) {
-	if cfg, err := config.LoadBytes(raw); err == nil {
-		return cfg.AI.LocalOnly, cfg.AI.LocalOnly, nil
-	}
-	kept, known := config.SalvageLocalOnly(raw)
-	if !known && !saysEnabled {
-		return kept, held, errors.New(localonly.SettingsUnread.Text() + ". " + repairLocalOnlyHint)
-	}
-	held.Enabled = true
-	for _, s := range localOnlySources {
-		held.Sources = append(held.Sources, s.id)
-	}
-	return kept, held, nil
 }
 
 // checkOnThisMac refuses a server or a model that is known to be elsewhere.
@@ -249,6 +234,8 @@ func checkOnThisMac(ctx context.Context, ai config.AIConfig, server *string) err
 	if aiLocalDeps.CheckOnThisMac != nil {
 		check = aiLocalDeps.CheckOnThisMac
 	}
+	ctx, cancel := context.WithTimeout(ctx, aiLocalLookLimit)
+	defer cancel()
 	st, err := check(ctx, ai.OllamaURL, model)
 	if ollama.HasCloudName(model) || (err == nil && st.Installed && !st.OnThisMac) {
 		return fmt.Errorf("The model %s isn't on this Mac: it runs in the cloud", model) //nolint:staticcheck // ST1005: shown on the settings screen

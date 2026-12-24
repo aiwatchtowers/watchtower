@@ -44,10 +44,12 @@ func ReplaceIfUnchanged(path string, read, next []byte, last func() error) error
 
 // RewriteLocalOnly returns a config.yaml's bytes with c as ai.local_only, in
 // one section that spells every key, and with ollamaURL, when given, as
-// ai.ollama_url ("" drops the key). Every other spelling of these keys goes,
+// ai.ollama_url ("" drops the key). Without sayEnabled the file does not say
+// enabled: a daemon that saw the switch on takes only a written off as off, so
+// one that nobody chose must not appear. Every other spelling of these keys goes,
 // so a file that LoadBytes refuses for its ai.local_only is repaired and none
 // can override the new values. All else keeps its place, case and comments.
-func RewriteLocalOnly(data []byte, c LocalOnlyConfig, ollamaURL *string) ([]byte, error) {
+func RewriteLocalOnly(data []byte, c LocalOnlyConfig, sayEnabled bool, ollamaURL *string) ([]byte, error) {
 	doc, comments, err := configDocument(data)
 	if err != nil {
 		return nil, err
@@ -65,11 +67,18 @@ func RewriteLocalOnly(data []byte, c LocalOnlyConfig, ollamaURL *string) ([]byte
 	if section == nil || section.Kind != yaml.MappingNode {
 		section = &yaml.Node{Kind: yaml.MappingNode, Tag: "!!map"}
 	}
+	if sayEnabled {
+		if err := setYAMLKey(section, "enabled", c.Enabled); err != nil {
+			return nil, err
+		}
+	} else {
+		dropYAMLKeys(section, func(key string) bool { return key == "enabled" })
+	}
 	for _, kv := range []struct {
 		key   string
 		value any
 	}{
-		{"enabled", c.Enabled}, {"sources", append([]string{}, c.Sources...)}, {"model", c.Model}, {"on_battery", c.OnBattery},
+		{"sources", append([]string{}, c.Sources...)}, {"model", c.Model}, {"on_battery", c.OnBattery},
 	} {
 		if err := setYAMLKey(section, kv.key, kv.value); err != nil {
 			return nil, err
@@ -229,12 +238,12 @@ func dropYAMLKeys(m *yaml.Node, drop func(key string) bool) {
 
 // SalvageLocalOnly reads what it can of ai.local_only from bytes LoadBytes
 // refuses, over all its spellings: every known source any of them ticks, and
-// the values they agree on. known is false when they do not say clearly
-// whether the switch is on; no spelling at all is a clear off.
-func SalvageLocalOnly(data []byte) (c LocalOnlyConfig, known bool) {
+// the values they agree on. said: they say whether the switch is on. clean is
+// false when they are there and do not say it, or cannot be read.
+func SalvageLocalOnly(data []byte) (c LocalOnlyConfig, said, clean bool) {
 	var root map[string]any
 	if yaml.Unmarshal(data, &root) != nil {
-		return c, false
+		return c, false, false
 	}
 	values := map[string][]any{}
 	sections := 0
@@ -278,8 +287,8 @@ func SalvageLocalOnly(data []byte) (c LocalOnlyConfig, known bool) {
 	}
 	battery, ok := agreedBool(values["on_battery"])
 	c.OnBattery = ok && battery
-	c.Enabled, known = agreedBool(values["enabled"])
-	return c, known || sections == 0
+	c.Enabled, said = agreedBool(values["enabled"])
+	return c, said, said || sections == 0
 }
 
 func ticks(v any, source string) bool {

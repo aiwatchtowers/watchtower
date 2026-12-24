@@ -5,24 +5,23 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"os"
+	"net/url"
 	"time"
 
 	"github.com/spf13/cobra"
 
 	"watchtower/internal/aiconsent"
 	"watchtower/internal/config"
-	"watchtower/internal/db"
 	"watchtower/internal/digest"
 	"watchtower/internal/localonly"
 	"watchtower/internal/media"
+	"watchtower/internal/netsec"
 	"watchtower/internal/ollama"
 	"watchtower/internal/providers"
 )
 
 // The `ai local` verbs work while config.yaml's ai.local_only is damaged, which
-// the schema-upgrade pre-run would refuse; openLocalWork looks after the
-// database itself.
+// the schema-upgrade pre-run would refuse. They only read the database.
 var aiLocalCmd = &cobra.Command{
 	Use:               "local",
 	Short:             "Process selected data on this Mac only",
@@ -50,6 +49,17 @@ var aiLocalFlagJSON bool
 var aiLocalDeps localonly.Deps
 
 const chooseLocalModel = "Choose a local model first"
+
+// aiLocalNow is the clock, whose zone is the owner's; tests set it.
+var aiLocalNow = time.Now
+
+var (
+	// aiLocalLookLimit bounds all questions one command asks the server to
+	// find out its state.
+	aiLocalLookLimit = 5 * time.Second
+	// aiLocalTestLimit bounds a whole test, loading the model included.
+	aiLocalTestLimit = 5 * time.Minute
+)
 
 func init() {
 	aiCmd.AddCommand(aiLocalCmd)
@@ -91,7 +101,7 @@ func runAILocalStatus(cmd *cobra.Command, _ []string) error {
 		return json.NewEncoder(cmd.OutOrStdout()).Encode(st)
 	}
 	line := st.Text
-	if st.State == localOff {
+	if line == "" {
 		line = "Off"
 	}
 	if st.Enabled && st.SkippedWeek > 0 {
@@ -106,53 +116,74 @@ func runAILocalStatus(cmd *cobra.Command, _ []string) error {
 
 func readLocalStatus(ctx context.Context) aiLocalStatusJSON {
 	st := aiLocalStatusJSON{Models: []string{}, Allowed: providers.Allowed("ollama") == nil}
-	ai, unread := localOnlySettings()
-	cfg, repairable := (*config.Config)(nil), false
-	if unread != nil {
-		cfg, repairable = repairedLocalOnly()
-		if cfg != nil {
-			ai = cfg.AI
-		}
+	ctx, cancel := context.WithTimeout(ctx, aiLocalLookLimit)
+	defer cancel()
+	_, refused := localOnlySettings() // the guard's own reading
+	file, err := readLocalOnlyFile(localOnlyPath())
+	unread := refused != nil || file.lost || err != nil
+	ai := config.AIConfig{}
+	if file.cfg != nil {
+		ai = file.cfg.AI
+	}
+	ai.LocalOnly = file.kept
+	if unread {
 		ai.LocalOnly.Enabled = true // the guard holds everything back
-	} else if loaded, err := config.Load(flagConfig); err == nil {
-		cfg = loaded
 	}
 	setting := ai.LocalOnly
 	st.Enabled, st.Model, st.Server, st.OnBattery = setting.Enabled, setting.Model, ai.OllamaURL, setting.OnBattery
 	st.Sources = append([]string{}, setting.Sources...)
+	var listErr error
 	if st.Allowed && ai.OllamaURL != "" {
-		// A server that does not answer lists none; the state says so.
-		if models, err := ollama.LocalModels(ctx, ai.OllamaURL); err == nil {
-			st.Models = append(st.Models, models...)
-		}
+		var models []string
+		models, listErr = ollama.LocalModels(ctx, ai.OllamaURL)
+		st.Models = append(st.Models, models...)
 	}
-	since, err := st.readWork(cfg, setting)
+	since, err := st.readWork(file.cfg, setting)
 	if err != nil {
 		st.WorkError = err.Error()
 	}
 
-	st.State, st.Text = localStateOf(ctx, ai, st.Allowed)
-	if unread != nil {
-		st.State = string(localonly.SettingsUnread)
-		st.Text = localonly.SettingsUnread.Text() + ". "
-		if repairable {
-			st.Text += repairLocalOnlyHint
-		} else {
-			st.Text += "Open config.yaml and correct it."
-		}
+	if unread {
+		st.State, st.Text = string(localonly.SettingsUnread), file.unreadText()
 		return st
 	}
+	st.State, st.Text = localStateOf(ctx, ai, st.Allowed)
 	switch st.State {
-	case localOff, localManaged, localReady, localNoSource:
+	case localOff:
+		if setting.Model == "" && len(st.Models) == 0 {
+			st.Text = noModelsText(ai.OllamaURL, listErr)
+		}
+	case localManaged, localReady, localNoSource:
 	default:
 		if !since.IsZero() {
-			st.Text += " · work has been waiting since " + since.Local().Format("15:04")
+			st.Text += " · work has been waiting since " + sinceText(since, aiLocalNow())
 		}
 	}
 	return st
 }
 
-const repairLocalOnlyHint = "Turn the switch off, then on again to repair them."
+// noModelsText says why there is no model to choose, which leaves the switch
+// impossible to turn on.
+func noModelsText(server string, listErr error) string {
+	u, err := url.Parse(server)
+	switch {
+	case err == nil && !netsec.IsLoopbackHost(u.Hostname()):
+		return localonly.NotThisMac.Text()
+	case listErr != nil:
+		return localonly.ServerDown.Text()
+	}
+	return localonly.ModelMissing.Text()
+}
+
+// sinceText is the time in now's zone, with the day when it is another one,
+// in the Desktop's short form (TimeFormatting.shortDateTime).
+func sinceText(since, now time.Time) string {
+	since = since.In(now.Location())
+	if since.Format(time.DateOnly) == now.Format(time.DateOnly) {
+		return since.Format("15:04")
+	}
+	return since.Format("Jan 2, 15:04")
+}
 
 // localStateOf is the state and its text for settings that can be read.
 func localStateOf(ctx context.Context, ai config.AIConfig, allowed bool) (state, text string) {
@@ -177,27 +208,6 @@ func localStateOf(ctx context.Context, ai config.AIConfig, allowed bool) (state,
 	return string(localonly.ServerDown), localonly.ServerDown.Text() // the look was cancelled
 }
 
-// repairedLocalOnly is the config with what can be saved of a damaged
-// ai.local_only; false when the damage is elsewhere in the file.
-func repairedLocalOnly() (*config.Config, bool) {
-	raw, err := os.ReadFile(localOnlyPath())
-	if err != nil {
-		return nil, false
-	}
-	kept, _ := config.SalvageLocalOnly(raw)
-	off := kept
-	off.Enabled = false
-	repaired, err := config.RewriteLocalOnly(raw, off, nil)
-	if err != nil {
-		return nil, false
-	}
-	cfg, err := config.LoadBytes(repaired)
-	if err != nil {
-		return nil, false
-	}
-	return cfg, true
-}
-
 // readWork fills in what waits, is held or was skipped, and returns since when
 // work waits (zero: nothing does).
 func (st *aiLocalStatusJSON) readWork(cfg *config.Config, setting config.LocalOnlyConfig) (time.Time, error) {
@@ -216,38 +226,12 @@ func (st *aiLocalStatusJSON) readWork(cfg *config.Config, setting config.LocalOn
 	if st.HeldImages, err = database.CountHeldMedia(media.HiddenKinds(coveredBy(setting))); err != nil {
 		return since, err
 	}
-	st.SkippedWeek, err = database.CountLocalSkipped(time.Now().AddDate(0, 0, -7))
+	st.SkippedWeek, err = database.CountLocalSkipped(aiLocalNow().AddDate(0, 0, -7))
 	return since, err
 }
 
 func coveredBy(setting config.LocalOnlyConfig) func(digest.RawSource) bool {
 	return func(s digest.RawSource) bool { return setting.Covers(string(s)) }
-}
-
-// openLocalWork opens the workspace's database, nil when there is none that
-// could hold waiting work: no workspace yet, no file, or one from before the
-// tables existed. It creates and upgrades nothing.
-func openLocalWork(cfg *config.Config) (*db.DB, error) {
-	if cfg == nil {
-		return nil, errors.New("the workspace is not known: config.yaml can't be read")
-	}
-	if flagWorkspace != "" {
-		cfg.ActiveWorkspace = flagWorkspace
-	}
-	if err := cfg.ValidateWorkspace(); err != nil {
-		if errors.Is(err, config.ErrNoWorkspace) {
-			return nil, nil
-		}
-		return nil, err
-	}
-	if _, err := os.Stat(cfg.DBPath()); errors.Is(err, os.ErrNotExist) || cfg.DB.SchemaFormat < db.CurrentSchemaFormat {
-		return nil, nil
-	}
-	database, err := db.Open(cfg.DBPath())
-	if err != nil {
-		return nil, fmt.Errorf("opening database: %w", err)
-	}
-	return database, nil
 }
 
 // aiLocalTestJSON is `ai local test --json`. A failed test exits 0 with OK
@@ -284,9 +268,18 @@ func aiLocalTest(ctx context.Context) aiLocalTestJSON {
 		return aiLocalTestJSON{Text: err.Error()}
 	}
 	wireLLMUsage(cfg)
-	ctx, shutdown := notifyShutdownContext(ctx, stderrLogf)
+	// A cancel, not a deadline: a local call outlives its caller's deadline.
+	errTooLong := errors.New("The test took too long and was stopped") //nolint:staticcheck // ST1005: shown on the settings screen
+	limited, stop := context.WithCancelCause(ctx)
+	defer stop(nil)
+	timer := time.AfterFunc(aiLocalTestLimit, func() { stop(errTooLong) })
+	defer timer.Stop()
+	run, shutdown := notifyShutdownContext(limited, stderrLogf)
 	defer shutdown()
-	tokens, err := localonly.Test(aiconsent.WithOwnerStarted(ctx), cfg, ai, aiLocalDeps)
+	tokens, err := localonly.Test(aiconsent.WithOwnerStarted(run), cfg, ai, aiLocalDeps)
+	if err != nil && errors.Is(context.Cause(limited), errTooLong) {
+		err = errTooLong
+	}
 	if err != nil {
 		return aiLocalTestJSON{Text: err.Error(), ContextTokens: tokens}
 	}

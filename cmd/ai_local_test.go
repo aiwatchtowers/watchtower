@@ -34,6 +34,8 @@ func aiLocalFixture(t *testing.T, ai string) (*db.DB, string) {
 	clearAgentMarkers(t)
 	t.Setenv("HOME", t.TempDir())
 	oldConfig, oldDeps := flagConfig, aiLocalDeps
+	oldNow, oldLook, oldTest := aiLocalNow, aiLocalLookLimit, aiLocalTestLimit
+	t.Cleanup(func() { aiLocalNow, aiLocalLookLimit, aiLocalTestLimit = oldNow, oldLook, oldTest })
 	t.Cleanup(func() { flagConfig, aiLocalDeps = oldConfig, oldDeps })
 	aiLocalDeps = localonly.Deps{OnBattery: func() (bool, error) { return false, nil }}
 	flagConfig = filepath.Join(t.TempDir(), "config.yaml")
@@ -111,8 +113,9 @@ func holdImage(t *testing.T, d *db.DB) {
 }
 
 func TestAILocalStatus_EveryState(t *testing.T) {
-	at := time.Now().Add(-time.Hour)
-	since := " · work has been waiting since " + at.Local().Format("15:04")
+	now := time.Date(2030, 3, 10, 15, 20, 0, 0, time.FixedZone("test", 5*3600))
+	at := now.Add(-time.Hour)
+	const since = " · work has been waiting since 14:20"
 	forbid := map[string]any{policy.KeyAllowedAIProviders: []any{"claude"}}
 	server := func(state ollama.State, err error) func() {
 		return func() {
@@ -125,7 +128,7 @@ func TestAILocalStatus_EveryState(t *testing.T) {
 		policy      map[string]any
 		state, text string
 	}{
-		"off":                {"", nil, nil, "off", ""},
+		"off":                {section(false), nil, nil, "off", ""},
 		"ready":              {section(true, "slack"), nil, nil, "ready", "Ready"},
 		"no source":          {section(true), nil, nil, "no_source", "Choose at least one source: nothing is protected yet"},
 		"server stopped":     {section(true, "slack"), server(ollama.State{}, errors.New("refused")), nil, "server_down", "Local server isn't running" + since},
@@ -139,6 +142,7 @@ func TestAILocalStatus_EveryState(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			d, _ := aiLocalFixture(t, tc.ai)
 			localOllama(t, "OK")
+			aiLocalNow = func() time.Time { return now }
 			policytest.Set(t, tc.policy)
 			require.NoError(t, d.MarkLocalWaiting("meeting.recap", "1", at))
 			if tc.prepare != nil {
@@ -226,7 +230,7 @@ func TestAILocalStatus_UnreadableSettingsSayWhatToDo(t *testing.T) {
 func TestAILocalSet_WritesBothKeysAndKeepsTheRest(t *testing.T) {
 	aiLocalFixture(t, "  provider: claude # mine\n  background_runs: allowed\n")
 	localOllama(t, "OK")
-	require.True(t, aiLocalSet(t, "--model", "qwen").Saved)
+	require.True(t, aiLocalSet(t, "--enabled=false", "--model", "qwen").Saved)
 	assert.Contains(t, fileText(t), "enabled: false")
 	assert.Contains(t, fileText(t), "sources: []")
 	require.True(t, aiLocalSet(t, "--enabled=true").Saved)

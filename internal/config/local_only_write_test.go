@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -27,7 +28,7 @@ AI:
 digest:
   enabled: true
 `
-	out, err := RewriteLocalOnly([]byte(before), tickedSlack, nil)
+	out, err := RewriteLocalOnly([]byte(before), tickedSlack, true, nil)
 	require.NoError(t, err)
 	assert.Equal(t, `# mine
 active_workspace: Acme
@@ -55,7 +56,7 @@ func TestRewriteLocalOnly_AlwaysSpellsBothKeys(t *testing.T) {
 		"empty ai": "ai:\n", "empty section": "ai:\n  local_only:\n",
 	} {
 		t.Run(name, func(t *testing.T) {
-			out, err := RewriteLocalOnly([]byte(before), LocalOnlyConfig{}, nil)
+			out, err := RewriteLocalOnly([]byte(before), LocalOnlyConfig{}, true, nil)
 			require.NoError(t, err)
 			enabled, sources := LocalOnlySpelled(out)
 			assert.True(t, enabled)
@@ -67,6 +68,15 @@ func TestRewriteLocalOnly_AlwaysSpellsBothKeys(t *testing.T) {
 				assert.Contains(t, string(out), "# mine")
 			}
 		})
+	}
+}
+
+func TestRewriteLocalOnly_CanLeaveTheSwitchUnsaid(t *testing.T) {
+	for _, before := range []string{"", "ai:\n  local_only:\n    Enabled:\n    model: m\n"} {
+		out, err := RewriteLocalOnly([]byte(before), LocalOnlyConfig{Model: "local-model"}, false, nil)
+		require.NoError(t, err)
+		assert.NotContains(t, strings.ToLower(string(out)), "enabled")
+		assert.Contains(t, string(out), "model: local-model")
 	}
 }
 
@@ -87,7 +97,7 @@ func TestRewriteLocalOnly_RepairsTheSection(t *testing.T) {
 		"not a bool":           "ai:\n  local_only:\n    enabled: [x]\n",
 	} {
 		t.Run(name, func(t *testing.T) {
-			out, err := RewriteLocalOnly([]byte(before), tickedSlack, nil)
+			out, err := RewriteLocalOnly([]byte(before), tickedSlack, true, nil)
 			require.NoError(t, err)
 			cfg, err := LoadBytes(out)
 			require.NoError(t, err)
@@ -102,7 +112,7 @@ func TestRewriteLocalOnly_RefusesWhatItCannotCarryOver(t *testing.T) {
 		"ai is a word": "ai: claude\n", "a list": "- a\n", "ai by reference": "x: &x\n  provider: claude\nai: *x\n",
 	} {
 		t.Run(name, func(t *testing.T) {
-			_, err := RewriteLocalOnly([]byte(before), tickedSlack, nil)
+			_, err := RewriteLocalOnly([]byte(before), tickedSlack, true, nil)
 			require.Error(t, err)
 		})
 	}
@@ -110,7 +120,7 @@ func TestRewriteLocalOnly_RefusesWhatItCannotCarryOver(t *testing.T) {
 
 func TestRewriteLocalOnly_SetsTheServerInOnePlace(t *testing.T) {
 	url := "http://127.0.0.1:1234"
-	out, err := RewriteLocalOnly([]byte("ai.ollama_url: http://a\nai:\n  Ollama_URL: http://b\n"), LocalOnlyConfig{}, &url)
+	out, err := RewriteLocalOnly([]byte("ai.ollama_url: http://a\nai:\n  Ollama_URL: http://b\n"), LocalOnlyConfig{}, true, &url)
 	require.NoError(t, err)
 	cfg, err := LoadBytes(out)
 	require.NoError(t, err)
@@ -119,7 +129,7 @@ func TestRewriteLocalOnly_SetsTheServerInOnePlace(t *testing.T) {
 	assert.NotContains(t, string(out), "http://b")
 
 	empty := ""
-	out, err = RewriteLocalOnly(out, LocalOnlyConfig{}, &empty)
+	out, err = RewriteLocalOnly(out, LocalOnlyConfig{}, true, &empty)
 	require.NoError(t, err)
 	cfg, err = LoadBytes(out)
 	require.NoError(t, err)
@@ -142,8 +152,9 @@ func TestSalvageLocalOnly(t *testing.T) {
 		"not YAML":          {"ai: [broken\n", LocalOnlyConfig{}, false},
 	} {
 		t.Run(name, func(t *testing.T) {
-			got, known := SalvageLocalOnly([]byte(tc.yaml))
-			assert.Equal(t, tc.known, known)
+			got, said, clean := SalvageLocalOnly([]byte(tc.yaml))
+			assert.Equal(t, tc.known, clean)
+			assert.Equal(t, tc.known && name != "never set", said)
 			assert.Equal(t, tc.want, got)
 		})
 	}
