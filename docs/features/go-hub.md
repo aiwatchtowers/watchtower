@@ -601,7 +601,7 @@ decisions asks #843, #851, #956; the plan's Global Constraints are the contract)
     they hold. A yes with a missing key is refused by the hub as `bad_request` (`ControlRequest.UnmarshalJSON`); on the
     CLI's stdin such a line is never a yes (`readPairConfirm` reads it as any malformed line, a no).
     `start_sessions` without `typing` is `bad_request` too (`link.ErrStartNeedsTyping`). A refusal as `bad_request`
-    changes nothing; a socket client whose stream stays open may answer again. `hub pair` does not: `pairStream` ends
+    changes nothing; a socket client whose stream stays open may answer again. `hub pair --stream` does not: `pairStream` ends
     with "the hub refused the request as malformed", and the closing stream retires a CloudKit code it issued
     (`hubRuntime.abandonCode`: its waiting phones read `not_confirmed`), while a request under a relay code waits until
     the code expires or another replaces it.
