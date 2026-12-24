@@ -1558,6 +1558,8 @@ final class MobileSettingsModelTests: XCTestCase {
             "Sources/ViewModels/MobileSettingsModel+Indicators.swift",
             "Sources/ViewModels/MobileHubCLI.swift", "Sources/ViewModels/MobilePairingModel.swift",
             "Sources/Views/Settings/MobileSettingsView.swift", "Sources/Views/Settings/MobileLinkSheet.swift",
+            "Sources/ViewModels/PairingGrants.swift", "Sources/Views/Settings/MobilePairingGrantsChoice.swift",
+            "Sources/Views/Settings/MobilePairingResult.swift",
             "Sources/App/AppState+MobileSettings.swift"
         ] {
             for literal in try swiftStringLiterals(in: file, keepSymbols: true) {

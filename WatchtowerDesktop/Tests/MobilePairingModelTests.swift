@@ -526,8 +526,8 @@ final class MobilePairingModelTests: XCTestCase {
         let (model, session) = try await asking(PairLineFixture.sas(request, code: "0513"))
         XCTAssertEqual(model.choice, newPhone, "the hub's starting grants")
         XCTAssertFalse(model.isLocked)
-        model.setGrant(.typing, true)
         let shown = try XCTUnwrap(model.question)
+        model.setGrant(.typing, true, answering: shown)
         model.confirm(true, answering: shown)
         model.confirm(true, answering: shown)
         model.confirm(false, answering: shown)
@@ -538,8 +538,8 @@ final class MobilePairingModelTests: XCTestCase {
 
         let chosen = model.choice
         for grant in PairingGrants.Kind.allCases {
-            model.setGrant(grant, true)
-            model.setGrant(grant, false)
+            model.setGrant(grant, true, answering: shown)
+            model.setGrant(grant, false, answering: shown)
         }
         XCTAssertEqual(model.choice, chosen, "the switches are locked")
         XCTAssertEqual(chosen?.typing, true)
@@ -547,8 +547,8 @@ final class MobilePairingModelTests: XCTestCase {
 
     func testRefuseLocksAndSendsNoGrants() async throws {
         let (model, session) = try await asking(PairLineFixture.sas(request))
-        model.setGrant(.typing, true)
         let shown = try XCTUnwrap(model.question)
+        model.setGrant(.typing, true, answering: shown)
         model.confirm(false, answering: shown)
         model.confirm(true, answering: shown)
         XCTAssertEqual(session.sent, [#"{"code":"4827","confirm":false,"moves_to_relay":false,"request":"r1"}"#])
@@ -557,14 +557,26 @@ final class MobilePairingModelTests: XCTestCase {
 
     func testSetGrantOutsideTheCodeStepDoesNothing() {
         let model = Model(streamer: nil)
-        model.setGrant(.typing, true)
+        model.setGrant(.typing, true, answering: Model.Question(code: "", movesToRelay: false, request: ""))
         XCTAssertNil(model.choice)
+    }
+
+    /// A switch pressed on the old drawing does not change the newer question's choice.
+    func testASwitchOfAReplacedQuestionChangesNothing() async throws {
+        let (model, _) = try await asking(PairLineFixture.sas(request))
+        let old = try XCTUnwrap(model.question)
+        model.receive(PairLineFixture.sas(#","request":"r2""#))
+        model.setGrant(.typing, true, answering: old)
+        XCTAssertEqual(model.choice, newPhone, "the newer question's own values")
+
+        model.setGrant(.typing, true, answering: try XCTUnwrap(model.question))
+        XCTAssertEqual(model.choice, PairingGrants(chat: true, typing: true, startSessions: false, permissions: false))
     }
 
     func testANewQuestionResetsTheChoice() async throws {
         for locked in [false, true] {
             let (model, _) = try await asking(PairLineFixture.sas(request))
-            model.setGrant(.permissions, true)
+            model.setGrant(.permissions, true, answering: try XCTUnwrap(model.question))
             if locked { model.confirm(true, answering: try XCTUnwrap(model.question)) }
             XCTAssertEqual(model.isLocked, locked)
 
@@ -583,14 +595,14 @@ final class MobilePairingModelTests: XCTestCase {
     /// One phone's choice never carries over to another phone, whatever the rest of the line says.
     func testAnotherPhoneResetsTheChoice() async throws {
         let (model, _) = try await asking(PairLineFixture.sas())
-        model.setGrant(.typing, true)
+        model.setGrant(.typing, true, answering: try XCTUnwrap(model.question))
         model.receive(PairLineFixture.sas(id: "BBBB0002"))
         XCTAssertEqual(model.choice, newPhone)
     }
 
     func testAReprintKeepsTheChoice() async throws {
         let (model, session) = try await asking(PairLineFixture.sas(request))
-        model.setGrant(.typing, true)
+        model.setGrant(.typing, true, answering: try XCTUnwrap(model.question))
         let chosen = PairingGrants(chat: true, typing: true, startSessions: false, permissions: false)
         func shows(_ phone: String, line: UInt = #line) {
             XCTAssertEqual(model.step, asked("4827", phone: phone), line: line)
@@ -611,7 +623,7 @@ final class MobilePairingModelTests: XCTestCase {
     /// Without a request id a reprint may be a question the hub asks again.
     func testAReprintWithoutARequestUnlocksWithTheChoiceKept() async throws {
         let (model, session) = try await asking(PairLineFixture.sas(#","request":"""#))
-        model.setGrant(.typing, true)
+        model.setGrant(.typing, true, answering: try XCTUnwrap(model.question))
         let chosen = model.choice
         model.confirm(true, answering: try XCTUnwrap(model.question))
         model.receive(PairLineFixture.sas(#","request":"""#))

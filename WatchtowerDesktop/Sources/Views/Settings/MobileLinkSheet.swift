@@ -76,11 +76,11 @@ struct MobilePairingSheet: View {
                 .font(.largeTitle.weight(.semibold))
                 .monospacedDigit()
                 .kerning(Spacing.small)
-            if let choice = model.choice {
+            if let choice = model.choice, let shown = model.question {
                 MobilePairingGrantsChoice(
                     grants: choice, typingRequested: typingRequested, linkedBefore: linkedBefore,
-                    isLocked: model.isLocked, onSet: model.setGrant
-                )
+                    isLocked: model.isLocked
+                ) { model.setGrant($0, $1, answering: shown) }
             }
             codeButtons
         case let .linked(phone, _):

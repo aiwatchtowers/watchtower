@@ -147,8 +147,9 @@ final class MobilePairingModel: Identifiable {
         let request: String
     }
 
-    /// The question on screen (only in `.sas`). Link and Refuse capture it
-    /// when the sheet is drawn and hand it back to `confirm`.
+    /// The question on screen (only in `.sas`). The switches, Link and Refuse
+    /// capture it when the sheet is drawn and hand it back to `setGrant` and
+    /// `confirm`.
     private(set) var question: Question?
     /// The grants the switches show (only in `.sas`): the hub's starting
     /// values, then the owner's changes. Link sends them.
@@ -247,9 +248,11 @@ final class MobilePairingModel: Identifiable {
         }
     }
 
-    /// Turns one switch of the code step; does nothing once an answer is out or outside `.sas`.
-    func setGrant(_ grant: PairingGrants.Kind, _ on: Bool) {
-        guard !isLocked else { return }
+    /// Turns one switch of the code step drawn for `shown`. Like `confirm`, it
+    /// does nothing once an answer is out, outside `.sas`, or when a newer
+    /// `sas` line replaced the question: its switches start from its own values.
+    func setGrant(_ grant: PairingGrants.Kind, _ on: Bool, answering shown: Question) {
+        guard case .sas = step, !isLocked, question == shown else { return }
         choice?.set(grant, on)
     }
 

@@ -287,9 +287,9 @@ enum MobileSettingsShotFixtures {
     private static func codeStep(_ shot: Pairing, _ model: MobilePairingModel) {
         let relink = [.sasRelink, .sasRelinkNarrow].contains(shot)
         model.receive(sasLine(shot == .sasAsksTyping ? #","typing_requested":true"# : "", relink: relink))
-        guard [.linking, .linkingNarrow].contains(shot) else { return }
-        model.setGrant(.typing, true)
-        model.setGrant(.permissions, true)
+        guard [.linking, .linkingNarrow].contains(shot), let shown = model.question else { return }
+        model.setGrant(.typing, true, answering: shown)
+        model.setGrant(.permissions, true, answering: shown)
         model.markSent(.link)
     }
 

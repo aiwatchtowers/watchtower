@@ -123,7 +123,7 @@ final class PairingSheetGrantsTests: XCTestCase {
             ["Chat", "Ask the AI from the phone"], ["Typing into sessions", Self.typingAskedCaption],
             ["Starting sessions", "Needs typing"], ["Permission prompts", "Approves commands, one at a time"]
         ], "each switch for VoiceOver")
-        pairing.setGrant(.typing, true)
+        pairing.setGrant(.typing, true, answering: try XCTUnwrap(pairing.question))
         XCTAssertEqual(try texts(sheet), codeStep(typing: Self.typingCaption, start: Self.startCaption), "and may")
 
         let saved = #"{"chat":true,"typing":true,"start_sessions":true,"permissions":false}"#
@@ -155,6 +155,18 @@ final class PairingSheetGrantsTests: XCTestCase {
         try sheet.inspect().find(button: "Link").tap()
         XCTAssertEqual(try switches(sheet).map { $0.isDisabled() }, [true, true, true, true], "locked")
         XCTAssertEqual(session.sent.count, 1)
+    }
+
+    /// The switches write for the question they were drawn for.
+    func testASwitchDrawnBeforeANewerCodeChangesNothing() async throws {
+        let (pairing, _) = try await asking()
+        let sheet = MobilePairingSheet(model: pairing) {}
+        let drawn = try switches(sheet)
+        pairing.receive(PairLineFixture.sas(#","request":"r2""#))
+        try drawn[1].tap()
+        XCTAssertEqual(pairing.choice, PairingGrants(chat: true, typing: false, startSessions: false, permissions: false))
+        try switches(sheet)[1].tap()
+        XCTAssertEqual(pairing.choice?.typing, true, "drawn again")
     }
 
     /// A pairing whose stream shows the code, its answers recorded.
@@ -227,12 +239,13 @@ final class PairingSheetGrantsTests: XCTestCase {
 
         model.present(failure: "Error: hub not answering")
         try assertLoading(pairing, "no stale row")
+        withExtendedLifetime(model) {} // the sheet reads Settings weakly
     }
 
     func testLinkedStepShowsOnlyStoredGrants() async throws {
         let (model, pairing) = try await settings()
         pairing.receive(sas)
-        pairing.setGrant(.typing, true)
+        pairing.setGrant(.typing, true, answering: try XCTUnwrap(pairing.question))
         pairing.markSent(.link)
         pairing.receive(linked)
         try assertLoading(pairing, "not read yet")
@@ -352,6 +365,7 @@ final class PairingSheetGrantsTests: XCTestCase {
         release()
         await inFlight.value
         XCTAssertEqual(pairing.linkedPhone?.typing, true, "the queued read")
+        withExtendedLifetime(model) {} // the sheet reads Settings weakly
     }
 
     func testAFailedReadAfterTheLinkKeepsLoading() async throws {
