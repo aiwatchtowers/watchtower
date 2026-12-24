@@ -1,9 +1,11 @@
 package daemon
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -15,7 +17,10 @@ import (
 	"watchtower/internal/localonly"
 	"watchtower/internal/meeting"
 	"watchtower/internal/prompts"
+	"watchtower/internal/providers"
 )
+
+var waitingMeetingTags = []string{prompts.MeetingRecap, prompts.MeetingChapters}
 
 var waitingReplies = map[string]string{
 	prompts.MeetingRecap:    `{"summary":"agreed","key_decisions":[],"action_items":[],"open_questions":[]}`,
@@ -139,4 +144,69 @@ func TestWaitingRecaps_AnUnreachableProviderKeepsEveryRow(t *testing.T) {
 	d.phaseWaitingRecaps(asBackground())
 	assert.Equal(t, map[string]int{prompts.MeetingRecap: 1}, gen.calls, "one failure ends the pass")
 	assert.Equal(t, 4, meetingWaits(t, database))
+}
+
+// slowOnce times out on the one recording whose text holds "endless", after
+// more time than a pass has.
+type slowOnce struct {
+	tagGenerator
+	timeout error
+	slow    int
+}
+
+func (g *slowOnce) Generate(ctx context.Context, system, user, session string) (string, *digest.Usage, string, error) {
+	if strings.Contains(user, "endless") {
+		g.slow++
+		time.Sleep(2 * waitingRecapsBudget)
+		return "", nil, "", g.timeout
+	}
+	return g.tagGenerator.Generate(ctx, system, user, session)
+}
+
+// A recording that times out each time uses up a whole pass, so the next pass
+// begins with another one.
+func TestWaitingRecaps_ATimeoutDoesNotBlockTheQueue(t *testing.T) {
+	for name, tc := range map[string]struct {
+		timeout   error
+		slow      int
+		stillWait int
+	}{
+		"local model": {&localonly.ItemError{Kind: localonly.TimedOut, Sent: true}, 8, 2},
+		// The probe after the timeout got no answer in time either.
+		"local model, hung": {&localonly.Waiting{Reason: localonly.ServerDown, Sent: true}, 8, 2},
+		"cloud model":       {providers.WithFailure("", providers.Timeout, digest.WithCause(context.DeadlineExceeded, digest.ErrAICall)), 6, 0},
+	} {
+		t.Run(name, func(t *testing.T) {
+			gen := &slowOnce{tagGenerator: tagGenerator{reply: waitingReplies}, timeout: tc.timeout}
+			d, database := waitingRecapsDaemon(t, newFakeConsent(consentAllowed), nil)
+			d.SetMeetingPipeline(meeting.New(database, d.config, gen, d.logger))
+			slow := seedWaitingRecording(t, database, time.Now().Add(-time.Hour))
+			_, err := database.Exec(`UPDATE meeting_transcripts SET transcript_text = 'endless',
+				segments_json = replace(segments_json, 'we agreed the budget', 'endless') WHERE id = ?`, slow)
+			require.NoError(t, err)
+			good := seedWaitingRecording(t, database, time.Now())
+			old := waitingRecapsBudget
+			waitingRecapsBudget = 20 * time.Millisecond
+			t.Cleanup(func() { waitingRecapsBudget = old })
+
+			for range 4 {
+				d.phaseWaitingRecaps(asBackground())
+			}
+			tr, err := database.GetMeetingTranscript(good)
+			require.NoError(t, err)
+			assert.Contains(t, tr.SummaryJSON.String, "agreed")
+			assert.Contains(t, tr.ChaptersJSON.String, "Budget")
+
+			for gen.slow < tc.slow {
+				before := gen.slow
+				d.phaseWaitingRecaps(asBackground())
+				require.Greater(t, gen.slow, before, "it is tried again")
+			}
+			d.phaseWaitingRecaps(asBackground())
+			assert.Equal(t, tc.stillWait, meetingWaits(t, database))
+			if tc.stillWait == 0 {
+				assert.Equal(t, tc.slow, gen.slow, "three paid calls for each result")
+			}
+		})
+	}
 }

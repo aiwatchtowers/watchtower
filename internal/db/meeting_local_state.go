@@ -8,11 +8,13 @@ import (
 	"time"
 )
 
-// The attempts of a skipped meeting.recap or meeting.chapters row: why the
-// local model did not make the result. Both are final after one try.
+// The attempts of a skipped meeting.recap or meeting.chapters row: why no
+// model made the result. The local model gets one try. Only the cloud model's
+// timeouts are counted, so the third value is their number.
 const (
-	TranscriptTooLong = 0 // the recording does not fit the model
-	TranscriptFailed  = 1 // no usable answer, or none in time
+	TranscriptTooLong  = 0 // the recording does not fit the local model
+	TranscriptFailed   = 1 // the local model gave no usable answer
+	TranscriptNoAnswer = localFailureLimit
 )
 
 // transcriptSharable is true while recording ?2 exists and is not private.
@@ -45,6 +47,65 @@ func (db *DB) IsTranscriptWaiting(tag string, id int64) (waits bool, err error) 
 		return false, fmt.Errorf("checking whether %s of recording %d waits: %w", tag, id, err)
 	}
 	return waits, nil
+}
+
+// WaitingTranscripts returns the waiting recaps and chapters in the order to
+// make them. Those not tried yet come first, recaps before chapters and the
+// longest waiting before the others; then the one tried longest ago, so that
+// one that uses up its pass each time does not hold up the rest.
+func (db *DB) WaitingTranscripts() ([]LocalStateRow, error) {
+	rows, err := db.Query(`SELECT w.tag, w.item, w.at FROM ai_local_state w
+		LEFT JOIN ai_local_state tried ON tried.kind = 'failing' AND tried.tag = w.tag AND tried.item = w.item
+		WHERE w.kind = 'waiting' AND w.tag IN ('meeting.recap', 'meeting.chapters')
+		ORDER BY COALESCE(tried.at, ''), w.tag = 'meeting.chapters', w.at, w.item`)
+	if err != nil {
+		return nil, fmt.Errorf("listing the waiting recaps and chapters: %w", err)
+	}
+	defer rows.Close()
+	return scanLocalWaiting(rows)
+}
+
+// TranscriptTried notes that a waiting recap or chapters used up a call, for
+// the order of WaitingTranscripts: its failing row gets the time and counts
+// nothing. Without a waiting row it does nothing.
+func (db *DB) TranscriptTried(tag string, id int64, at time.Time) error {
+	if _, err := db.Exec(`INSERT INTO ai_local_state (kind, tag, item, attempts, at)
+		SELECT 'failing', tag, item, 0, ?3 FROM ai_local_state
+		WHERE kind = 'waiting' AND tag = ?1 AND item = CAST(?2 AS TEXT)
+		ON CONFLICT(kind, tag, item) DO UPDATE SET at = excluded.at`, tag, id, localStateTime(at)); err != nil {
+		return fmt.Errorf("noting a try of %s of recording %d: %w", tag, id, err)
+	}
+	return nil
+}
+
+// TranscriptTimedOut is RecordLocalFailure for a cloud call that gave no
+// answer in time. Without a waiting row (never written, or gone with a
+// recording closed or deleted during the call) it does nothing.
+func (db *DB) TranscriptTimedOut(tag string, id int64, at time.Time) error {
+	fail := func(err error) error {
+		return fmt.Errorf("counting a timeout of %s of recording %d: %w", tag, id, err)
+	}
+	tx, err := db.Begin()
+	if err != nil {
+		return fail(err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	item := strconv.FormatInt(id, 10)
+	var waits bool
+	if err := tx.QueryRow(`SELECT EXISTS (SELECT 1 FROM ai_local_state
+		WHERE kind = 'waiting' AND tag = ? AND item = ?)`, tag, item).Scan(&waits); err != nil {
+		return fail(err)
+	}
+	if !waits {
+		return nil
+	}
+	if _, _, err := recordLocalFailureTx(tx, tag, item, at); err != nil {
+		return fail(err)
+	}
+	if err := tx.Commit(); err != nil {
+		return fail(err)
+	}
+	return nil
 }
 
 // SkipTranscript gives up on a recording's recap or chapters after one try of

@@ -52,14 +52,22 @@ func (g guard) notBusy(ctx context.Context) error {
 // lock takes the call lock. The owner's action goes first and waits at most
 // ownerWait; background work waits as long as it takes, until run ends.
 func (g guard) lock(run context.Context) (unlock func(), err error) {
-	if !queues(run) {
+	origin, _ := aiconsent.OriginOf(run)
+	owner := origin == aiconsent.OriginOwner
+	switch {
+	case !queues(run):
 		var ok bool
-		if unlock, ok, err = fsutil.TryLockFile(filepath.Join(g.dir, lockFile)); err == nil && !ok {
+		if owner {
+			unlock, ok, err = fsutil.TryLockFile(filepath.Join(g.dir, lockFile))
+		} else {
+			unlock, ok, err = g.tryForBackground()
+		}
+		if err == nil && !ok {
 			err = errInUse
 		}
-	} else if origin, _ := aiconsent.OriginOf(run); origin == aiconsent.OriginOwner {
+	case owner:
 		unlock, err = g.lockForOwner(run)
-	} else {
+	default:
 		unlock, err = g.lockForBackground(run)
 	}
 	if run.Err() != nil {
@@ -87,21 +95,8 @@ func (g guard) lockForOwner(run context.Context) (func(), error) {
 
 func (g guard) lockForBackground(run context.Context) (func(), error) {
 	for {
-		unlock, ok, err := fsutil.TryLockFile(filepath.Join(g.dir, lockFile))
-		if err != nil {
-			return nil, err
-		}
-		if ok {
-			// Asked with the call lock held: an owner's action that comes later
-			// waits for this one call only.
-			ownerWaits, err := fsutil.ProbeLockFile(filepath.Join(g.dir, ownerLockFile))
-			if err == nil && !ownerWaits {
-				return unlock, nil
-			}
-			unlock()
-			if err != nil {
-				return nil, err
-			}
+		if unlock, ok, err := g.tryForBackground(); err != nil || ok {
+			return unlock, err
 		}
 		select {
 		case <-run.Done():
@@ -109,4 +104,21 @@ func (g guard) lockForBackground(run context.Context) (func(), error) {
 		case <-time.After(lockPoll):
 		}
 	}
+}
+
+// tryForBackground takes the call lock unless a call runs or an owner's action
+// waits for it.
+func (g guard) tryForBackground() (unlock func(), ok bool, err error) {
+	unlock, ok, err = fsutil.TryLockFile(filepath.Join(g.dir, lockFile))
+	if err != nil || !ok {
+		return nil, false, err
+	}
+	// Asked with the call lock held: an owner's action that comes later waits
+	// for this one call only.
+	ownerWaits, err := fsutil.ProbeLockFile(filepath.Join(g.dir, ownerLockFile))
+	if err != nil || ownerWaits {
+		unlock()
+		return nil, false, err
+	}
+	return unlock, true, nil
 }

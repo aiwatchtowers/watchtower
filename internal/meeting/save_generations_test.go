@@ -5,6 +5,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"strconv"
 	"sync/atomic"
 	"testing"
@@ -202,7 +203,6 @@ func TestRetryWaiting_ALocalFailureIsFinalAtOnce(t *testing.T) {
 	}{
 		"too long":   {on: func() error { return &localonly.ItemError{Kind: localonly.TooLong} }, why: db.TranscriptTooLong},
 		"bad reply":  {on: func() error { return &localonly.ItemError{Kind: localonly.BadReply} }, why: db.TranscriptFailed},
-		"timed out":  {on: func() error { return &localonly.ItemError{Kind: localonly.TimedOut} }, why: db.TranscriptFailed},
 		"unreadable": {reply: "not json", why: db.TranscriptFailed},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -228,15 +228,22 @@ func TestRetryWaiting_AnUnusableProviderKeepsTheRow(t *testing.T) {
 		"unreachable": digest.WithCause(errors.New("connection refused"), digest.ErrAICall),
 		"login":       providers.WithFailure("claude", providers.Auth, errors.New("no")),
 		"policy":      providers.WithFailure("claude", providers.Policy, errors.New("no")),
+		// A connection that timed out matches context.DeadlineExceeded too.
+		"no connection in time": digest.WithCause(fmt.Errorf("dial: %w", context.DeadlineExceeded), digest.ErrAICall),
 	} {
 		t.Run(name, func(t *testing.T) {
 			forBothTags(t, func(t *testing.T, r *savedRig, tag string) {
 				r.gen.local = false
 				r.gen.on = func() error { return failure }
-				err := r.pipe.RetryWaiting(daemonCtx, tag, r.id)
-				require.ErrorIs(t, err, failure)
-				assert.True(t, StopsPass(err))
+				for range 4 {
+					err := r.pipe.RetryWaiting(daemonCtx, tag, r.id)
+					require.ErrorIs(t, err, failure)
+					assert.True(t, StopsPass(err))
+				}
 				assert.True(t, r.waits(t, tag))
+				failing, err := r.db.LocalFailing(tag)
+				require.NoError(t, err)
+				assert.Empty(t, failing)
 			})
 		})
 	}
@@ -432,6 +439,18 @@ func TestKeepForLater(t *testing.T) {
 			assert.Equal(t, -1, r.skipped(t, prompts.MeetingRecap))
 		})
 	}
+	t.Run("a local timeout waits on", func(t *testing.T) {
+		r := fresh(t)
+		assert.True(t, keep(r, callError{&localonly.ItemError{Kind: localonly.TimedOut, Sent: true}}))
+		assert.True(t, r.waits(t, prompts.MeetingRecap))
+	})
+	t.Run("a cloud timeout is not counted: the daemon makes no call for it", func(t *testing.T) {
+		r := fresh(t)
+		assert.False(t, keep(r, callError{providers.WithFailure("", providers.Timeout, context.DeadlineExceeded)}))
+		var rows int
+		require.NoError(t, r.db.QueryRow(`SELECT COUNT(*) FROM ai_local_state`).Scan(&rows))
+		assert.Zero(t, rows)
+	})
 	t.Run("a recording that turned private leaves none", func(t *testing.T) {
 		for _, err := range []error{serverDown, callError{&localonly.ItemError{Kind: localonly.TooLong}}} {
 			r := fresh(t)

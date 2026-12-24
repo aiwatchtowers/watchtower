@@ -24,8 +24,8 @@ import (
 // same recording right now.
 var ErrGenerating = errors.New("this is already being generated for the recording")
 
-// ErrTranscriptChanged says that the recording was edited while a result was
-// made from its old text. Nothing is stored.
+// ErrTranscriptChanged says that the recording was edited while its prompt
+// waited for the model, each time it was built (sendTries). Nothing was sent.
 var ErrTranscriptChanged = errors.New("the transcript changed while this was being generated, please try again")
 
 // generationWait is how long an owner's action waits for such a run.
@@ -257,15 +257,19 @@ func runsInBackground(ctx context.Context) bool {
 	return origin == aiconsent.OriginBackground
 }
 
-// startRun opens a pipeline_runs row and returns the func that closes it.
-// Failures of either are only warned about.
-func (p *Pipeline) startRun(ctx context.Context, name string) func(items int, usage *digest.Usage, err error) {
+// startRun opens a pipeline_runs row and returns the func that closes it. A
+// database that refuses the row would refuse the result too, so background
+// work ends there, before a call is paid for; the owner's action goes on.
+func (p *Pipeline) startRun(ctx context.Context, name string) (complete func(items int, usage *digest.Usage, err error), err error) {
 	source := "cli"
 	if runsInBackground(ctx) {
 		source = "daemon"
 	}
 	runID, err := p.db.CreatePipelineRun(name, source, "auto")
 	if err != nil {
+		if runsInBackground(ctx) {
+			return nil, err
+		}
 		p.warnf("recording %s pipeline run: %v", name, err)
 	}
 	return func(items int, usage *digest.Usage, err error) {
@@ -282,11 +286,14 @@ func (p *Pipeline) startRun(ctx context.Context, name string) func(items int, us
 		if err := p.db.CompletePipelineRun(runID, items, in, out, 0, api, nil, nil, errMsg); err != nil {
 			p.warnf("completing %s pipeline run %d: %v", name, runID, err)
 		}
-	}
+	}, nil
 }
 
 func (p *Pipeline) makeRecap(ctx context.Context, g generation, tr *db.MeetingTranscript) error {
-	complete := p.startRun(ctx, "meeting_transcript")
+	complete, err := p.startRun(ctx, "meeting_transcript")
+	if err != nil {
+		return err
+	}
 	res, usage, err := p.GenerateTranscriptRecap(ctx, tr.EventID.String, tr.TranscriptText)
 	if err != nil {
 		err = callFailed(err)
@@ -304,17 +311,18 @@ func (p *Pipeline) makeRecap(ctx context.Context, g generation, tr *db.MeetingTr
 }
 
 // store runs write in one transaction with the check that the recording may
-// still have a result made from tr: a call can take many minutes, and the
-// owner may have deleted, closed or edited it since. now is the recording as
-// it is stored.
+// still have a result: a call can take many minutes, and the owner may have
+// deleted or closed it since. A text edited since refuses nothing: naming a
+// speaker meanwhile is usual, and the call is paid for. now is the recording
+// as it is stored.
 func (p *Pipeline) store(g generation, tr *db.MeetingTranscript, write func(tx *sql.Tx, now *db.MeetingTranscript) error) error {
 	err := p.db.WithMeetingTranscriptTx(tr.ID, func(tx *sql.Tx, now *db.MeetingTranscript) error {
-		if err := g.stillFrom(tr, now); err != nil {
+		if err := sharable(now, tr.ID); err != nil {
 			return err
 		}
 		return write(tx, now)
 	})
-	if err != nil && !isUnusable(err) && !errors.Is(err, ErrTranscriptChanged) {
+	if err != nil && !isUnusable(err) {
 		p.warnf("the %s of recording %d was made but could not be stored: %v", g.name, tr.ID, err)
 	}
 	return err
@@ -397,7 +405,10 @@ func (p *Pipeline) makeChapters(ctx context.Context, g generation, tr *db.Meetin
 	if err != nil {
 		return err
 	}
-	complete := p.startRun(ctx, "meeting_chapters")
+	complete, err := p.startRun(ctx, "meeting_chapters")
+	if err != nil {
+		return err
+	}
 	res, usage, err := p.GenerateTranscriptChapters(ctx, tr.EventID.String, utterances, tr.DurationSec)
 	if err != nil {
 		err = callFailed(err)

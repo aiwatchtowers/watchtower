@@ -19,6 +19,7 @@ import (
 	"watchtower/internal/localonly"
 	"watchtower/internal/ollama"
 	"watchtower/internal/prompts"
+	"watchtower/internal/providers"
 )
 
 // The owner's edits of a recording, each done behind the generation's back.
@@ -51,17 +52,31 @@ func TestGenerateAndStore_APrivateFlipDuringTheCallStoresNothing(t *testing.T) {
 	})
 }
 
-func TestGenerateAndStore_AnEditDuringTheCallStoresNothing(t *testing.T) {
-	forBothTags(t, func(t *testing.T, r *savedRig, tag string) {
-		r.gen.on = func() error { return editIt(r) }
-		require.ErrorContains(t, r.press(tag), "the transcript changed")
-		assert.Empty(t, r.result(t, tag))
-		assert.True(t, r.waits(t, tag), "the next pass makes it from the new text")
-
-		r.gen.on = nil
-		require.NoError(t, r.pipe.RetryWaiting(daemonCtx, tag, r.id))
-		assert.NotEmpty(t, r.result(t, tag))
-	})
+// Naming a speaker while the recap is made is usual, and the call is paid for:
+// the result is stored with the text it was made from. The first case is the
+// one with nothing ticked.
+func TestGenerateAndStore_AnEditDuringTheCallKeepsTheResult(t *testing.T) {
+	for _, local := range []bool{false, true} {
+		t.Run(fmt.Sprintf("local=%v", local), func(t *testing.T) {
+			forBothTags(t, func(t *testing.T, r *savedRig, tag string) {
+				seedTestEvent(t, r.db)
+				_, err := r.db.Exec(`UPDATE meeting_transcripts SET event_id = 'evt1'`)
+				require.NoError(t, err)
+				r.gen.local = local
+				r.gen.on = func() error { return editIt(r) }
+				require.NoError(t, r.press(tag))
+				assert.EqualValues(t, 1, r.gen.calls.Load())
+				assert.False(t, r.waits(t, tag))
+				if tag == prompts.MeetingChapters {
+					assert.NotEmpty(t, r.result(t, tag))
+					return
+				}
+				var source string
+				require.NoError(t, r.db.QueryRow(`SELECT source_text FROM meeting_recaps WHERE transcript_id = ?`, r.id).Scan(&source))
+				assert.Equal(t, "we agreed the budget", source)
+			})
+		})
+	}
 }
 
 // localRig puts the real guard of the local model in front of the rig's
@@ -156,6 +171,119 @@ func TestGenerateAndStore_WithoutALockFolder(t *testing.T) {
 		assert.True(t, r.waits(t, tag))
 
 		require.NoError(t, r.press(tag), "the lock only prevents a second result")
+		assert.NotEmpty(t, r.result(t, tag))
+	})
+}
+
+// slowCloud is a cloud generator whose calls run into the daemon's cap.
+func (r *savedRig) slowCloud() *Pipeline {
+	r.gen.local = false
+	r.gen.on = func() error {
+		time.Sleep(20 * time.Millisecond)
+		return errors.New("signal: killed")
+	}
+	return New(r.db, r.pipe.cfg, digest.WithCallTimeout(r.gen, time.Millisecond), nil)
+}
+
+// A cloud call that never ends in time is paid for each time, so three such
+// calls are all the daemon makes by itself.
+func TestRetryWaiting_TheThirdCloudTimeoutIsTheLast(t *testing.T) {
+	forBothTags(t, func(t *testing.T, r *savedRig, tag string) {
+		capped := r.slowCloud()
+		for try := 1; try <= 3; try++ {
+			assert.True(t, r.waits(t, tag), "before try %d", try)
+			err := capped.RetryWaiting(daemonCtx, tag, r.id)
+			require.ErrorIs(t, err, context.DeadlineExceeded)
+			assert.True(t, StopsPass(err), "the pass has no time left")
+		}
+		assert.False(t, r.waits(t, tag))
+		assert.Equal(t, 3, r.skipped(t, tag))
+
+		r.gen.on = nil
+		require.NoError(t, r.press(tag), "the owner can still ask for it")
+		assert.NotEmpty(t, r.result(t, tag))
+	})
+}
+
+func TestRetryWaiting_ASuccessForgetsTheTimeouts(t *testing.T) {
+	forBothTags(t, func(t *testing.T, r *savedRig, tag string) {
+		require.Error(t, r.slowCloud().RetryWaiting(daemonCtx, tag, r.id))
+		failing, err := r.db.LocalFailing(tag)
+		require.NoError(t, err)
+		assert.Len(t, failing, 1)
+
+		r.gen.on = nil
+		require.NoError(t, r.pipe.RetryWaiting(daemonCtx, tag, r.id))
+		failing, err = r.db.LocalFailing(tag)
+		require.NoError(t, err)
+		assert.Empty(t, failing)
+	})
+}
+
+// The local model costs nothing, and a slow day is no fault of the recording.
+func TestRetryWaiting_ALocalTimeoutIsNeverFinal(t *testing.T) {
+	forBothTags(t, func(t *testing.T, r *savedRig, tag string) {
+		r.gen.on = func() error { return &localonly.ItemError{Kind: localonly.TimedOut, Sent: true} }
+		for range 5 {
+			require.Error(t, r.pipe.RetryWaiting(daemonCtx, tag, r.id))
+		}
+		assert.True(t, r.waits(t, tag))
+		assert.Equal(t, -1, r.skipped(t, tag))
+	})
+}
+
+func TestRetryWaiting_ATimeoutOfAClosedRecordingLeavesNoRow(t *testing.T) {
+	for name, tc := range map[string]struct {
+		local bool
+		err   error
+	}{
+		"local": {true, &localonly.ItemError{Kind: localonly.TimedOut, Sent: true}},
+		"cloud": {false, providers.WithFailure("", providers.Timeout, context.DeadlineExceeded)},
+	} {
+		t.Run(name, func(t *testing.T) {
+			forBothTags(t, func(t *testing.T, r *savedRig, tag string) {
+				r.gen.local = tc.local
+				r.gen.on = func() error {
+					require.NoError(t, turnPrivate(r))
+					return tc.err
+				}
+				require.Error(t, r.pipe.RetryWaiting(daemonCtx, tag, r.id))
+				var rows int
+				require.NoError(t, r.db.QueryRow(`SELECT COUNT(*) FROM ai_local_state`).Scan(&rows))
+				assert.Zero(t, rows)
+			})
+		})
+	}
+}
+
+// How a call ended decides whether it is paid for again: when that cannot be
+// written, no other call is made.
+func TestRetryWaiting_AnOutcomeThatCannotBeWrittenEndsThePass(t *testing.T) {
+	forBothTags(t, func(t *testing.T, r *savedRig, tag string) {
+		_, err := r.db.Exec(`CREATE TRIGGER full BEFORE DELETE ON ai_local_state
+			BEGIN SELECT RAISE(ABORT, 'disk full'); END`)
+		require.NoError(t, err)
+		r.gen.local = false
+		r.gen.on = func() error { return errors.New("broken") }
+		err = r.pipe.RetryWaiting(daemonCtx, tag, r.id)
+		require.ErrorContains(t, err, "broken")
+		require.ErrorContains(t, err, "disk full")
+		assert.True(t, StopsPass(err))
+	})
+}
+
+func TestGenerateAndStore_ARunThatCannotBeRecorded(t *testing.T) {
+	forBothTags(t, func(t *testing.T, r *savedRig, tag string) {
+		_, err := r.db.Exec(`CREATE TRIGGER full BEFORE INSERT ON pipeline_runs
+			BEGIN SELECT RAISE(ABORT, 'disk full'); END`)
+		require.NoError(t, err)
+		err = r.pipe.RetryWaiting(daemonCtx, tag, r.id)
+		require.ErrorContains(t, err, "disk full")
+		assert.True(t, StopsPass(err))
+		assert.Zero(t, r.gen.calls.Load(), "the result could not be stored either")
+		assert.True(t, r.waits(t, tag))
+
+		require.NoError(t, r.press(tag), "the owner's action goes on")
 		assert.NotEmpty(t, r.result(t, tag))
 	})
 }

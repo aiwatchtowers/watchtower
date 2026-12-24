@@ -10,42 +10,33 @@ import (
 	"watchtower/internal/digest"
 	"watchtower/internal/logredact"
 	"watchtower/internal/meeting"
-	"watchtower/internal/prompts"
 )
 
 // waitingRecapsBudget bounds one cycle's pass (checked before each result; a
 // started one finishes).
 var waitingRecapsBudget = 10 * time.Minute
 
-// waitingMeetingTags are the calls whose waiting rows the phase works off.
-var waitingMeetingTags = []string{prompts.MeetingRecap, prompts.MeetingChapters}
-
 // SetMeetingPipeline sets the pipeline that makes the recaps and chapters
 // left waiting for the local model. nil disables the phase.
 func (d *Daemon) SetMeetingPipeline(p *meeting.Pipeline) { d.meetingPipe = p }
 
 // phaseWaitingRecaps makes the recaps, then the chapters, that waited for the
-// local model when their recordings were saved, the longest waiting first.
-// With Meetings no longer ticked the cloud model makes them. Without rows it
+// local model when their recordings were saved, the longest waiting first and
+// those that timed out before last (db.WaitingTranscripts). With Meetings no longer ticked the cloud model makes them. Without rows it
 // calls no model and writes nothing.
 func (d *Daemon) phaseWaitingRecaps(ctx context.Context) {
 	if d.meetingPipe == nil || d.db == nil {
 		return
 	}
 	end := time.Now().Add(waitingRecapsBudget)
-	for _, tag := range waitingMeetingTags {
-		rows, err := d.db.LocalWaiting(tag)
-		if err != nil {
-			d.logger.Printf("waiting recaps: %v", err)
+	rows, err := d.db.WaitingTranscripts()
+	if err != nil {
+		d.logger.Printf("waiting recaps: %v", err)
+		return
+	}
+	for _, row := range rows {
+		if ctx.Err() != nil || !time.Now().Before(end) || !d.makeWaiting(ctx, row.Tag, row.Item) {
 			return
-		}
-		for _, row := range rows {
-			if ctx.Err() != nil || !time.Now().Before(end) {
-				return
-			}
-			if !d.makeWaiting(ctx, tag, row.Item) {
-				return
-			}
 		}
 	}
 }

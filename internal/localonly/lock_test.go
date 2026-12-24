@@ -134,6 +134,26 @@ func TestLock_WithoutQueueABusyModelIsNotWaitedFor(t *testing.T) {
 	})
 }
 
+// Between two calls the model is free for a moment, and a waiting button
+// takes it.
+func TestLock_WithoutQueueBackgroundWorkLetsAButtonGoFirst(t *testing.T) {
+	r := newRig(t, config.LocalOnlyMeetings)
+	g := r.wrap()
+	synctest.Test(t, func(t *testing.T) {
+		unlock, err := fsutil.LockFile(context.Background(), r.lockPath(ownerLockFile))
+		require.NoError(t, err)
+		start := time.Now()
+		_, err = call(WithoutQueue(background("meeting.recap")), g)
+		requireWaiting(t, r, err, Busy)
+		assert.Zero(t, time.Since(start))
+		assert.Empty(t, r.local.tags())
+		unlock()
+
+		_, err = call(WithoutQueue(background("meeting.recap")), g)
+		assert.NoError(t, err, "the refused call left the model free")
+	})
+}
+
 func TestLock_CancelEndsTheWait(t *testing.T) {
 	for name, tagged := range map[string]context.Context{
 		"background": background("digest.channel"), "button": button("digest.channel"),

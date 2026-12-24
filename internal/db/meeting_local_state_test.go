@@ -87,6 +87,62 @@ func TestLocalState_APrivateOrGoneRecordingGetsNoRow(t *testing.T) {
 	assert.Zero(t, rows)
 }
 
+func TestLocalState_WaitingTranscriptsOrder(t *testing.T) {
+	d := openTestDB(t)
+	at := func(minutes int) time.Time { return localStateNow.Add(time.Duration(minutes) * time.Minute) }
+	for id := int64(1); id <= 3; id++ {
+		_, err := d.InsertMeetingTranscript(MeetingTranscript{Title: "Sync", TranscriptText: "text"})
+		require.NoError(t, err)
+		for _, tag := range []string{"meeting.chapters", "meeting.recap"} {
+			_, err := d.MarkTranscriptWaiting(tag, id, at(-int(id)))
+			require.NoError(t, err)
+		}
+	}
+	require.NoError(t, d.MarkLocalWaiting("digest.channel", "1", at(-9)))
+	order := func() (out []string) {
+		rows, err := d.WaitingTranscripts()
+		require.NoError(t, err)
+		for _, r := range rows {
+			out = append(out, r.Tag+" "+r.Item)
+		}
+		return out
+	}
+	assert.Equal(t, []string{"meeting.recap 3", "meeting.recap 2", "meeting.recap 1",
+		"meeting.chapters 3", "meeting.chapters 2", "meeting.chapters 1"}, order())
+
+	require.NoError(t, d.TranscriptTried("meeting.recap", 3, at(1)))
+	require.NoError(t, d.TranscriptTimedOut("meeting.chapters", 3, at(2)))
+	require.NoError(t, d.TranscriptTried("meeting.recap", 2, at(3)))
+	assert.Equal(t, []string{"meeting.recap 1", "meeting.chapters 2", "meeting.chapters 1",
+		"meeting.recap 3", "meeting.chapters 3", "meeting.recap 2"}, order(), "the last tried goes last")
+	require.NoError(t, d.TranscriptTried("meeting.recap", 3, at(4)))
+	assert.Equal(t, "meeting.recap 3", order()[5])
+}
+
+func TestLocalState_OnlyTimeoutsOfWaitingTranscriptsCount(t *testing.T) {
+	d := openTestDB(t)
+	id, err := d.InsertMeetingTranscript(MeetingTranscript{Title: "Sync", TranscriptText: "text"})
+	require.NoError(t, err)
+	item := strconv.FormatInt(id, 10)
+	require.NoError(t, d.TranscriptTried("meeting.recap", id, localStateNow))
+	require.NoError(t, d.TranscriptTimedOut("meeting.recap", id, localStateNow))
+	assert.Empty(t, localStateKinds(t, d, "meeting.recap", item), "nothing waits")
+
+	_, err = d.MarkTranscriptWaiting("meeting.recap", id, localStateNow)
+	require.NoError(t, err)
+	for range localFailureLimit {
+		assert.Contains(t, localStateKinds(t, d, "meeting.recap", item), "waiting")
+		for range 2 {
+			require.NoError(t, d.TranscriptTried("meeting.recap", id, localStateNow))
+		}
+		require.NoError(t, d.TranscriptTimedOut("meeting.recap", id, localStateNow))
+	}
+	assert.Equal(t, []string{"skipped"}, localStateKinds(t, d, "meeting.recap", item))
+	var attempts int
+	require.NoError(t, d.QueryRow(`SELECT attempts FROM ai_local_state`).Scan(&attempts))
+	assert.Equal(t, TranscriptNoAnswer, attempts)
+}
+
 func TestLocalState_MarkTranscriptWaitingKeepsTheEarliestTime(t *testing.T) {
 	d := openTestDB(t)
 	id, err := d.InsertMeetingTranscript(MeetingTranscript{Title: "Sync", TranscriptText: "text"})
