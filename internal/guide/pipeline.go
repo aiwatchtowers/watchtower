@@ -153,8 +153,9 @@ func (p *Pipeline) LastOutcome() RunOutcome {
 
 // LocalWait is why the last Run left out people the batch call had no card
 // for: their own call has to wait for the local model. Nil when it left out
-// none, or when the batch call itself failed (Run's error then says that). For
-// the owner's command: a scheduled run counts as done without these people.
+// none, when the batch call itself failed, or when the run ended with another
+// error (Run's error then says that). For the owner's command: a scheduled run
+// counts as done without these people.
 func (p *Pipeline) LocalWait() error { return p.localWait }
 
 // SetPromptStore sets an optional prompt store for loading customized prompts.
@@ -422,6 +423,7 @@ func (p *Pipeline) RunForWindow(ctx context.Context, from, to float64) (int, err
 	// the first of them needed that call.
 	var localWaits int
 	var batchErr error
+	var omittedWait error // LocalWait, once the run ends without another error
 	waits := func(userID string, ferr, cause error) bool {
 		var wait *localonly.Waiting
 		if !errors.As(ferr, &wait) {
@@ -430,7 +432,7 @@ func (p *Pipeline) RunForWindow(ctx context.Context, from, to float64) (int, err
 		if localWaits == 0 {
 			batchErr = cause
 			if errors.Is(cause, errOmitted) {
-				p.localWait = wait
+				omittedWait = wait
 			}
 		}
 		localWaits++
@@ -645,6 +647,7 @@ func (p *Pipeline) RunForWindow(ctx context.Context, from, to float64) (int, err
 		return total, fmt.Errorf("people cards interrupted after %d of %d user(s): %w", total, totalUsers, err)
 	}
 	if localWaits > 0 {
+		p.localWait = omittedWait
 		p.logger.Printf("people: %d user(s) wait for the local model; no card", localWaits)
 		if aiCards == 0 {
 			// Without a card the run is a failed attempt at the batch, not a

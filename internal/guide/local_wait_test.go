@@ -116,6 +116,24 @@ func TestPeople_NoCardAndLocalWaitIsTheBatchError(t *testing.T) {
 	}
 }
 
+// A run that ended with another error says that error, not who waits.
+func TestPeople_LocalWaitDoesNotHideAnotherError(t *testing.T) {
+	database := testDB(t)
+	from, to := seedFullDataUsers(t, database)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	gen := &splitGenerator{batchReply: batchCardJSON("1:U1", "1:U3"), reduceErr: &localonly.Waiting{Reason: localonly.ServerDown}}
+	p := New(database, testConfig(), gen, testLogger())
+	p.OnProgress = func(_, _ int, status string) {
+		if strings.Contains(status, localonly.ServerDown.Text()) {
+			cancel()
+		}
+	}
+	_, err := p.RunForWindow(ctx, from, to)
+	require.ErrorIs(t, err, context.Canceled)
+	assert.NoError(t, p.LocalWait())
+}
+
 func TestPeople_DeferredBatchStillStopsTheRun(t *testing.T) {
 	for name, wait := range map[string]error{
 		"settings unread": &localonly.Waiting{Reason: localonly.SettingsUnread},
