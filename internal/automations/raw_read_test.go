@@ -238,7 +238,7 @@ func TestSession_RequestCarriesWhatTheRunRead(t *testing.T) {
 			if ok, err := s.d.EndAutomationSessionStep(p.StepID, db.SessionStepLaunchFailed, refusal); err != nil || !ok {
 				t.Fatalf("end = %v, %v", ok, err)
 			}
-			if r := s.finish(t, runID, db.RunFailed, db.ErrKindScript);!strings.Contains(r.Error, refusal) {
+			if r := s.finish(t, runID, db.RunFailed, db.ErrKindScript); !strings.Contains(r.Error, refusal) {
 				t.Errorf("run error = %q; want the Desktop's refusal", r.Error)
 			}
 		})

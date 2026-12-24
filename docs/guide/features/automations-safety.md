@@ -56,7 +56,9 @@ A run waiting on you pauses and resumes after you decide. After its pause timeou
 ### Recipes that read a source kept on this Mac
 <!-- learn: none -->
 
-While Slack, Email or Meetings is ticked under **On This Mac Only**, a recipe still reads it, and its `llm()` calls run on your local model. After that read, or after an `agent()` step on your local model that read it, the run sends nothing to a cloud model: `agent()` works only with a model on this Mac, and `session()` fails with "Slack is kept on this Mac…". Put such a step before the read, or in a recipe of its own.
+While Slack, Email or Meetings is ticked under **On This Mac Only**, a recipe still reads it, and its `llm()` calls run on your local model. After that read, or after an `agent()` step on your local model that read it, the run sends nothing to a cloud model: `agent()` works only with a model on this Mac, and `session()` and the `plan.compose()` step fail with "Slack is kept on this Mac…". The message names the step that read the source. Put the failing step before the read or in a recipe of its own, use `llm()` instead, or untick the source. A session that waits for the app is checked once more when it starts.
+
+This covers models only. What a recipe passes to `mcp()` or `shell()` goes to that server or command, so check those steps before you confirm the recipe.
 
 ### Auto grants
 <!-- learn
