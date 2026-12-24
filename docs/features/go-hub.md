@@ -1183,7 +1183,8 @@ never shown.
     kinds once and counts the items, then publishes the rest. A source whose read fails is left out. The urgent kinds
     and the heartbeat are counted from `slice_state` (`Store.SliceCounts`), and so is every kind once ready, or in a
     fill that a rotation began after a ready one. `device_grant` is never counted: the zone holds a keybox per phone and
-    a phone stores only its own, so two phones would never reach the total. Another transport's zone sends no count until it is full.
+    a phone stores only its own, so two phones would never reach the total. Another transport's zone sends no count until
+    it is full.
   - **Ready.** Cleared by a cycle with no phone linked, a key rotation or a changed transport; right after a rotation
     or a switch `FirstLoad()` already says false. A kind goes through, or holds `ready`:
 

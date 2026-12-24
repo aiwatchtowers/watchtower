@@ -386,8 +386,9 @@ final class LinkingViewModel {
     }
 
     /// "Linked to <Mac name>" → the Inbox, then the notification prompt: an alert tapped while it is open wins.
-    func finish() async {
-        guard case .linked = phase else { return }
+    /// `hubID`: the tower whose screen closes; another tower's screen stays. Nil closes whichever is up.
+    func finish(hubID: String? = nil) async {
+        guard case .linked = phase, hubID == nil || hubID == linkedHubID else { return }
         phase = .idle
         host?.openInbox()
         await host?.requestNotificationPermission()

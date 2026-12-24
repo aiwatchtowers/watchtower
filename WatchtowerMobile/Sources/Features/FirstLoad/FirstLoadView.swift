@@ -86,8 +86,9 @@ struct FirstLoadView: View {
     }
 
     /// On a task of its own: the view's ends as the phase leaves `.linked`, before the Inbox opens.
+    /// By the time it runs another tower's screen may be up, so it names its own.
     private func close() {
-        Task { await linking.finish() }
+        Task { await linking.finish(hubID: hubID) }
     }
 }
 

@@ -220,6 +220,36 @@ final class FirstLoadViewTests: XCTestCase {
         try await stage.settle(host) { stage.root.env.navigation.tab == .inbox }
     }
 
+    /// A link finishes between the tap and the close: the screen up now is the new tower's. The late close neither takes
+    /// it down nor asks for notifications; the new screen asks when it comes up and again when it closes.
+    func testALateCloseLeavesAnotherTowersScreen() async throws {
+        let bench = try await LinkBench.linked(self)
+        let (model, linkHost) = (bench.model, bench.host)
+        let stage = try makeStage(load: progress(.loading))
+        model.dismiss()
+        model.showFirstLoad(hubID: stage.session.hubID, macName: "Home Mac")
+        let old = HostedStack(stage.view(hubID: stage.session.hubID), env: stage.root.env, linking: model)
+        try await settle(old) { HostedStack.accessibilityLabels(in: old.window).contains("Open now") }
+        await model.open(try bench.url())
+        XCTAssertEqual(model.linkedHubID, hubID, "the other tower's link is done")
+
+        XCTAssertTrue(WorkbenchHostedDemo.activate("Open now"))
+        await turnAWhile(old)
+        old.close()
+
+        XCTAssertEqual(model.phase, .linked(macName: mac))
+        XCTAssertEqual(model.linkedHubID, hubID)
+        XCTAssertEqual(linkHost.openedInbox, 0)
+        XCTAssertEqual(linkHost.permissionRequests, 0)
+
+        // No session of the new tower here, so its screen closes at once.
+        let new = HostedStack(stage.view(hubID: hubID), env: stage.root.env, linking: model)
+        defer { new.close() }
+        try await settle(new) { linkHost.permissionRequests == 2 }
+        XCTAssertEqual(model.phase, .idle)
+        XCTAssertEqual(linkHost.openedInbox, 1)
+    }
+
     /// Also the mark that could not be written: never a stuck screen.
     func testNothingToLoadWaitsOneSecond() async throws {
         let stage = try makeStage(load: nil)
