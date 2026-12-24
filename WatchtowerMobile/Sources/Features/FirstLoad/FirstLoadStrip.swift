@@ -6,6 +6,7 @@ struct FirstLoadStrip: View {
     static let loadingTitle = "Getting your data"
     static let gapTitle = "Some data is not loaded yet"
 
+    @Environment(\.dynamicTypeSize) private var typeSize
     let progress: FirstLoadProgress
     let open: () -> Void
 
@@ -23,6 +24,8 @@ struct FirstLoadStrip: View {
                 .font(TypeScale.meta)
                 .foregroundStyle(.secondary)
             }
+            // At these sizes the strip fills its height, and its bar would stand right under the header's text.
+            .padding(.top, typeSize.isAccessibilitySize ? Spacing.regular : 0)
             .frame(minHeight: PhoneMetrics.minTouch)
             .contentShape(Rectangle())
         }

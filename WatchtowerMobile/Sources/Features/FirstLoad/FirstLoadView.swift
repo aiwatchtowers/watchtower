@@ -331,7 +331,7 @@ private struct FirstLoadRowView: View {
 
     var body: some View {
         HStack(spacing: Spacing.medium) {
-            icon.frame(width: PhoneMetrics.stepColumn)
+            FirstLoadMarkIcon(mark: mark).frame(width: PhoneMetrics.stepColumn)
             VStack(alignment: .leading, spacing: Spacing.tight) {
                 Text(row.section.title)
                     .font(.body)
@@ -346,13 +346,21 @@ private struct FirstLoadRowView: View {
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("\(row.section.title), \(mark.spoken)")
     }
+}
 
-    @ViewBuilder private var icon: some View {
-        if let symbol = mark.symbol {
-            Image(systemName: symbol).foregroundStyle(mark.color)
-        } else {
-            ProgressView()
+/// A row's mark. Its column has a fixed width, so it stops growing before the accessibility text sizes.
+struct FirstLoadMarkIcon: View {
+    let mark: FirstLoadRowMark
+
+    var body: some View {
+        Group {
+            if let symbol = mark.symbol {
+                Image(systemName: symbol).foregroundStyle(mark.color)
+            } else {
+                ProgressView()
+            }
         }
+        .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
     }
 }
 
