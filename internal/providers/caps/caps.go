@@ -85,7 +85,8 @@ func (c Capabilities) MarshalJSON() ([]byte, error) {
 	}{plain(c), c.AssistantConnectors})
 }
 
-// table is every provider's row, by provider id.
+// table is every provider's row, by provider id: the ones written here, and
+// the ones the harness modules declare themselves (module_rows.go).
 var table = map[string]Capabilities{
 	"claude": {Tools: ToolsWithConnections, ToolEvents: true, TextStream: "token", Usage: "split",
 		CostReported: true, Images: true, PDFs: true, WebSearch: true, ReadFolder: ReadFolderTools,
@@ -100,12 +101,6 @@ var table = map[string]Capabilities{
 	// the watchtower tools and the Quick Connections.
 	"ollama": {Tools: ToolsWithConnections, ToolEvents: true, TextStream: "token", Usage: "totals",
 		ReadFolder: ReadFolderNone, TurnCap: "native", Interrupt: "kill_turn", Connect: ConnectNone},
-	// No Quick Connections: an ACP agent takes a server whole, so its tools
-	// cannot be narrowed to the owner's list. No ReservePeer: never a default
-	// fallback. No Connect: that Copilot runs our MCP tools without asking
-	// for a permission is not proven, and a request is refused.
-	"copilot": {Tools: ToolsWatchtower, ToolEvents: true, TextStream: "token", Usage: "split",
-		Images: true, ReadFolder: ReadFolderNone, TurnCap: "none", Interrupt: "kill_turn", Connect: ConnectNone},
 }
 
 // For is id's row; false for an unknown id.

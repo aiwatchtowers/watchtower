@@ -50,27 +50,19 @@ type Provider struct {
 	// 2026-11-17-background-ai-consent-design.md §5.1).
 	Subscription Subscription `json:"-"`
 	// RevisionWhenUsed keeps the provider out of RoutingRevision until the
-	// config names it or its models. Set it on every provider added from now
-	// on: without it, each stored revision would change with the release.
+	// config names it or its models: without it, each stored revision would
+	// change with the release that adds the provider. Every row a module
+	// declares has it (moduleProvider).
 	RevisionWhenUsed bool `json:"-"`
 }
 
 // Subscription is how the consent text names a provider that runs on the
 // owner's own plan.
-type Subscription struct {
-	// AgentName is the agent the owner runs ("Claude Code").
-	AgentName string
-	// Plan is the plan its runs draw on ("your Claude subscription").
-	Plan string
-	// Usage completes "These runs use …": the plan and the limits the runs
-	// count toward.
-	Usage string
-	// Limit names whose usage limit a switch to the reserve follows
-	// ("Claude's").
-	Limit string
-}
+type Subscription = caps.Subscription
 
-// registry order is the display order in UIs.
+// registry order is the display order in UIs. The rows here are followed by
+// the ones the harness modules declare themselves (caps.ModuleRows): a new
+// provider adds none here.
 var registry = []Provider{
 	{
 		ID:            "claude",
@@ -120,30 +112,24 @@ var registry = []Provider{
 		ReportName:   "Ollama",
 		ReportOption: "Ollama (or another local server)",
 	},
-	{
-		ID:          "copilot",
-		DisplayName: "GitHub Copilot",
-		Kind:        "cli",
-		// "auto" lets Copilot pick: the models depend on the owner's plan and
-		// organization, and the CLI has no command that lists them.
-		DefaultLight:  "auto",
-		DefaultStrong: "auto",
-		ReportName:    "GitHub Copilot",
-		ReportOption:  "GitHub Copilot",
-		Subscription: Subscription{
-			AgentName: "GitHub Copilot",
-			Plan:      "your GitHub Copilot plan",
-			Usage: "your own GitHub Copilot plan and count toward its usage limits, " +
-				"the same as when you use GitHub Copilot yourself",
-			Limit: "GitHub Copilot's",
-		},
-		RevisionWhenUsed: true,
-	},
 }
 
-// init fills each row's Caps from the capability table by its id; a
-// registry id without a row is a bug, caught at start.
+// moduleProvider is the registry row of a module's own row.
+func moduleProvider(r caps.ModuleRow) Provider {
+	return Provider{
+		ID: r.ID, DisplayName: r.DisplayName, Kind: r.Kind, DefaultLight: r.DefaultLight, DefaultStrong: r.DefaultStrong,
+		LiveModels: r.LiveModels, KnownModels: r.KnownModels, ReportName: r.ReportName, ReportOption: r.ReportOption,
+		Subscription: r.Subscription, RevisionWhenUsed: true,
+	}
+}
+
+// init adds the modules' rows (package caps refuses a second row for an id),
+// then fills each row's Caps from the capability table by its id; a registry
+// id without a row is a bug, caught at start.
 func init() {
+	for _, r := range caps.ModuleRows() {
+		registry = append(registry, moduleProvider(r))
+	}
 	for i := range registry {
 		c, ok := caps.For(registry[i].ID)
 		if !ok {

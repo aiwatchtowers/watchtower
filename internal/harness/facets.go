@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"watchtower/internal/providers"
+	"watchtower/internal/providers/caps"
 )
 
 // The facets are the optional roles a module plays. A consumer asks for one
@@ -96,6 +97,15 @@ type Feed interface {
 type LLM interface {
 	// ClassifyFailure types a failed call for the fallback and the chat.
 	ClassifyFailure(err error) providers.Failure
+}
+
+// ProviderRow is an LLM harness that declares its own row of the provider
+// registry (its ID and Caps come from the module). `make gen-agents` writes
+// the rows of all such modules into internal/providers/caps/module_rows.json,
+// where the provider tables read them. The first three modules have rows
+// written by hand and no such facet; every new LLM harness has it.
+type ProviderRow interface {
+	ProviderRow() caps.ModuleRow
 }
 
 // Account is a harness whose CLI has credentials of its own: an API key

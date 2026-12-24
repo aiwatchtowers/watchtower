@@ -4,6 +4,7 @@ import (
 	"maps"
 
 	"watchtower/internal/harness"
+	"watchtower/internal/harness/llmclient"
 	"watchtower/internal/providers/caps"
 )
 
@@ -21,7 +22,7 @@ func New() harness.Harness { return Module{} }
 
 // Module is the Copilot harness. Task C1 gives it Setup, Task C2 the
 // session agent (session.go), Task C3 the feed (feed_events.go), Task C7 the
-// LLM transport (llm.go).
+// LLM transport (llm.go, clients.go).
 type Module struct{}
 
 // ID implements harness.Harness.
@@ -41,14 +42,41 @@ func (Module) Info() harness.Info {
 	}
 }
 
-// Caps implements harness.Harness: the session agent's caps and the
-// transport's row.
+// llmCaps is the transport's capability row.
+//
+// No Quick Connections: an ACP agent takes a server whole, so its tools
+// cannot be narrowed to the owner's list. No ReservePeer: never a default
+// fallback. No Connect: that Copilot runs our MCP tools without asking for a
+// permission is not proven, and a request is refused.
+var llmCaps = caps.Capabilities{Tools: caps.ToolsWatchtower, ToolEvents: true, TextStream: "token", Usage: "split",
+	Images: true, ReadFolder: caps.ReadFolderNone, TurnCap: "none", Interrupt: "kill_turn", Connect: caps.ConnectNone}
+
+// Caps implements harness.Harness.
 func (Module) Caps() harness.Caps {
-	llm, ok := caps.For(string(ID))
-	if !ok {
-		panic("copilot: no transport capability row")
+	return harness.Caps{LLM: llmCaps, Session: adapter{}.Caps(), Unsupported: maps.Clone(unsupported)}
+}
+
+// ProviderRow implements harness.ProviderRow; run `make gen-agents` after a
+// change here or in llmCaps.
+func (Module) ProviderRow() caps.ModuleRow {
+	const name = "GitHub Copilot"
+	return caps.ModuleRow{
+		DisplayName: name,
+		Kind:        "cli",
+		// "auto" lets Copilot pick: the models depend on the owner's plan and
+		// organization, and the CLI has no command that lists them.
+		DefaultLight:  "auto",
+		DefaultStrong: "auto",
+		ReportName:    name,
+		ReportOption:  name,
+		Subscription: caps.Subscription{
+			AgentName: name,
+			Plan:      "your GitHub Copilot plan",
+			Usage: "your own GitHub Copilot plan and count toward its usage limits, " +
+				"the same as when you use GitHub Copilot yourself",
+			Limit: "GitHub Copilot's",
+		},
 	}
-	return harness.Caps{LLM: llm, Session: adapter{}.Caps(), Unsupported: maps.Clone(unsupported)}
 }
 
 // Setup implements harness.Harness.
@@ -97,4 +125,6 @@ func (Module) LaunchPending() string { return "its terminal launch is not built 
 var (
 	_ harness.LaunchPending = Module{}
 	_ harness.LLM           = Module{}
+	_ harness.ProviderRow   = Module{}
+	_ llmclient.Builder     = Module{}
 )

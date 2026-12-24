@@ -1,7 +1,8 @@
 // Package agentsjson builds the harness registry's JSON for the Swift side
 // (spec 2026-12-13-harness-modules-design "Data to Swift"): the document
-// `watchtower agents --json` prints, and the bundled
-// agent_capabilities.json `make gen-agents` writes. Every value comes from
+// `watchtower agents --json` prints, and the files `make gen-agents` writes:
+// the bundled agent_capabilities.json, and for the Go provider tables the
+// modules' own provider rows. Every value comes from
 // a registered module (harness.Info, Caps, Setup and Presentation); this
 // package names no harness.
 package agentsjson
@@ -278,14 +279,7 @@ func Capabilities() ([]byte, error) {
 		f.Kinds = append(f.Kinds, kindRow{Kind: string(k.Kind), Label: k.Label, DisplayName: k.DisplayName, WireAgent: a.WireAgent()})
 		f.Agents[string(k.Kind)] = a.Caps()
 	}
-	var buf bytes.Buffer
-	enc := json.NewEncoder(&buf)
-	enc.SetEscapeHTML(false)
-	enc.SetIndent("", "  ")
-	if err := enc.Encode(f); err != nil {
-		return nil, err
-	}
-	return buf.Bytes(), nil
+	return indented(f)
 }
 
 // CapabilitiesFiles are the bundled file's paths under the repository root.
@@ -294,9 +288,37 @@ var CapabilitiesFiles = []string{
 	filepath.Join("WatchtowerKit", "Sources", "WatchtowerKit", "Resources", "agent_capabilities.json"),
 }
 
+// ModuleRowsFile is the rows of the modules that declare their own provider
+// row, by its path under the repository root.
+var ModuleRowsFile = filepath.Join("internal", "providers", "caps", "module_rows.json")
+
+// moduleRows is ModuleRowsFile's bytes: every registered module with the
+// ProviderRow facet, in registration order.
+func moduleRows() ([]byte, error) {
+	rows := []caps.ModuleRow{}
+	for _, h := range harness.With[harness.ProviderRow]() {
+		p, _ := harness.As[harness.ProviderRow](h)
+		r := p.ProviderRow()
+		r.ID, r.Caps = string(h.ID()), h.Caps().LLM
+		rows = append(rows, r)
+	}
+	return indented(rows)
+}
+
+func indented(v any) ([]byte, error) {
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	enc.SetIndent("", "  ")
+	if err := enc.Encode(v); err != nil {
+		return nil, err
+	}
+	return buf.Bytes(), nil
+}
+
 // GeneratedFiles is every file `make gen-agents` writes, by its path under
-// the repository root: both bundled JSON copies and the Desktop's two Swift
-// files.
+// the repository root: both bundled JSON copies, the modules' provider rows
+// and the Desktop's two Swift files.
 func GeneratedFiles() (map[string][]byte, error) {
 	capabilities, err := Capabilities()
 	if err != nil {
@@ -310,7 +332,11 @@ func GeneratedFiles() (map[string][]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	out := map[string][]byte{SwiftBundledFile: bundled, SwiftFixtureFile: fixture}
+	rows, err := moduleRows()
+	if err != nil {
+		return nil, err
+	}
+	out := map[string][]byte{ModuleRowsFile: rows, SwiftBundledFile: bundled, SwiftFixtureFile: fixture}
 	for _, rel := range CapabilitiesFiles {
 		out[rel] = capabilities
 	}
@@ -319,7 +345,7 @@ func GeneratedFiles() (map[string][]byte, error) {
 
 // GeneratedPaths is GeneratedFiles' paths in Sync's order.
 func GeneratedPaths() []string {
-	return append(slices.Clone(CapabilitiesFiles), SwiftBundledFile, SwiftFixtureFile)
+	return append(slices.Clone(CapabilitiesFiles), ModuleRowsFile, SwiftBundledFile, SwiftFixtureFile)
 }
 
 // Sync compares every generated file under root with GeneratedFiles and
