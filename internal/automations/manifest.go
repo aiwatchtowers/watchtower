@@ -121,8 +121,7 @@ var PrimitiveUsesAI = map[string]bool{
 // raw text it hands to the script (ids of config ai.local_only.sources; nil =
 // none: it returns ids, counts and statuses). The script needs the text for its
 // own artifact, so the primitive returns it even for a source kept on this Mac;
-// an agent() step of the same run is then refused on a cloud model
-// (AgentRequest.RawSources). An approval can quote any source.
+// rawSourcesRead has what follows from it. An approval can quote any source.
 // TestBuiltin_EveryPrimitiveDeclaresRawSources fails on a primitive missing here.
 var PrimitiveRawSources = map[string][]string{
 	"brief.compose": nil, "plan.compose": nil, "tracks.extract": nil, "ideas.consolidate": nil,
@@ -131,19 +130,45 @@ var PrimitiveRawSources = map[string][]string{
 	PrimitiveApprovalsList:    tools.AllLocalSources(),
 }
 
-// rawSourcesRead lists the sources whose raw text the run's script received
-// from a primitive. It reads the journal, which holds a resumed run's stored
-// steps too, so a restart does not forget it.
-func rawSourcesRead(j *Journal) []string {
+// rawSourcesRead lists the sources whose raw text the run's script may hold:
+// what a primitive (PrimitiveRawSources) or a tool() read of its own
+// (stepRawSources) can return. The script runs on this Mac, so it reads a source
+// kept here; from then on the run sends nothing to a cloud model while the owner
+// keeps that source (agent()'s runner and session() refuse; llm() goes to the
+// local model by its own tag).
+//
+// It reads the journal: a step is there before its call runs, so an answer, an
+// empty one and an error count alike, and a resumed run's stored steps are there
+// too, so a restart does not forget it.
+func rawSourcesRead(j *Journal, reg ToolRegistry) []string {
 	var out []string
 	for _, s := range j.Steps() {
-		for _, src := range PrimitiveRawSources[s.Name] {
+		for _, src := range stepRawSources(s, reg) {
 			if !slices.Contains(out, src) {
 				out = append(out, src)
 			}
 		}
 	}
 	return out
+}
+
+// stepRawSources are the sources whose raw text step s can have handed to the
+// script. A tool says so itself (Tool.RawSources), whatever this one answer
+// held; one the registry no longer knows (a run resumed after an update) counts
+// as returning any.
+func stepRawSources(s db.AutomationRunStep, reg ToolRegistry) []string {
+	if sources, ok := PrimitiveRawSources[s.Name]; ok {
+		return sources
+	}
+	if s.Kind != StepKindTool {
+		return nil
+	}
+	if reg != nil {
+		if t, ok := reg.Get(s.Name); ok {
+			return t.RawSources
+		}
+	}
+	return tools.AllLocalSources()
 }
 
 // ReadPrimitiveNames are the built-in primitives that only read: they take

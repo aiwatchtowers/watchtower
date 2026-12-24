@@ -1,0 +1,153 @@
+package automations_test
+
+import (
+	"context"
+	"errors"
+	"slices"
+	"strings"
+	"testing"
+	"testing/synctest"
+
+	"watchtower/internal/automations"
+	"watchtower/internal/automations/automationstest"
+	"watchtower/internal/db"
+	"watchtower/internal/tools"
+)
+
+// markRaw makes list_emails of reg a tool that returns Email's raw text.
+func markRaw(reg *automationstest.FakeRegistry) {
+	t := *reg.Tools["list_emails"]
+	t.RawText, t.RawSources = tools.RawRefuse, []string{"email"}
+	reg.Tools["list_emails"] = &t
+}
+
+func rawToolBackends(agent automations.AgentRunner) func(f *exFixture, b *automations.Backends) {
+	return func(f *exFixture, b *automations.Backends) {
+		markRaw(f.reg)
+		b.Agent = agent
+	}
+}
+
+const rawToolPerms = "permissions:\n  - tool:list_emails\n  - tool:list_targets\n  - tool:create_target\n  - agent:run\n  - llm:light\n"
+
+func rawToolRecipe(script string) string {
+	return "---\nname: Raw read\ntrigger:\n  manual: true\n" + rawToolPerms + "outputs: [report]\n---\nReads mail.\n\n```js\n" + script + "\n```\n"
+}
+
+// The script reads as a reader on this Mac, and agent() learns of every source
+// it read before, a failed read included; a tool with no raw text marks nothing.
+func TestTool_AgentKnowsRawTextRead(t *testing.T) {
+	for _, tc := range []struct {
+		script  string
+		readErr error
+		want    []string
+	}{
+		{script: `agent("a"); tool("list_emails"); return 1`},
+		{script: `tool("list_targets"); agent("a"); return 1`},
+		{script: `tool("list_emails"); agent("a"); return 1`, want: []string{"email"}},
+		{script: `tool("list_emails"); tool("list_targets"); llm("x"); agent("a"); return 1`, want: []string{"email"}},
+		{script: `let s; try { tool("list_emails") } catch (e) { s = e.message } agent("a " + s); return 1`,
+			readErr: errors.New("mail 7 says: secret"), want: []string{"email"}},
+	} {
+		agent := &automationstest.FakeAgent{}
+		f := newExFixture(t, exOpts{backends: rawToolBackends(agent)})
+		f.reg.ReadErrors = map[string]error{"list_emails": tc.readErr}
+		a := f.seedText(t, "raw", rawToolRecipe(tc.script), false)
+		id := f.enqueue(t, a, db.TriggerManual)
+		f.step(t, 1)
+		f.wantRun(t, id, db.RunSucceeded, "")
+		if reqs := agent.Requests(); len(reqs) != 1 || !slices.Equal(reqs[0].RawSources, tc.want) {
+			t.Errorf("%s: requests = %+v; want raw sources %v", tc.script, reqs, tc.want)
+		} else if reqs[0].Binding.LocalModel {
+			t.Errorf("%s: agent() is bound as a model on this Mac", tc.script)
+		}
+		for _, r := range f.reg.ReadCalls() {
+			if !r.Binding.LocalModel {
+				t.Errorf("%s: %s was read for a cloud model", tc.script, r.Name)
+			}
+		}
+	}
+}
+
+// A run resumed after a restart gets the read's answer from its log, and agent()
+// still knows of it.
+func TestTool_ResumedRunRemembersRawTextRead(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		agent := &automationstest.FakeAgent{}
+		w := newWriteFixtureOpts(t, exOpts{backends: rawToolBackends(agent)})
+		if err := w.reg.Register(tools.NewListMessages()); err != nil {
+			t.Fatal(err)
+		}
+		a := w.seedText(t, "raw", strings.ReplaceAll(rawToolRecipe(`tool("list_messages", {query: "acme"});
+tool("create_target", {text: "Reply to acme", reason: "scheduled"}, {wait: true});
+agent("a"); return 1`), "tool:list_emails", "tool:list_messages"), false)
+		id := w.enqueue(t, a, db.TriggerManual)
+		w.stopWhileWaiting(t, id)
+		action := w.onlyAction(t)
+		w.restart()
+		stop := runExecutor(t, w.exFixture)
+		defer stop()
+		w.waitStatus(t, id, db.RunWaiting)
+		w.approveAndApply(t, action.ID)
+		w.e.Wake()
+		if r := w.waitEnded(t, id); r.Status != db.RunSucceeded {
+			t.Fatalf("run = %s (%s)", r.Status, r.Error)
+		}
+		if reqs := agent.Requests(); len(reqs) != 1 || !slices.Equal(reqs[0].RawSources, []string{"slack"}) {
+			t.Errorf("requests = %+v; want raw source slack", reqs)
+		}
+	})
+}
+
+// session() starts a cloud agent, so after a read of a source kept on this Mac
+// it is refused, in a dry run too.
+func TestSession_RefusedAfterAToolReadKeptText(t *testing.T) {
+	const read = `tool("list_emails"); return session({prompt: "x"}).status`
+	const start = `const s = session({prompt: "x", wait: "none"}); tool("list_emails"); return s.status`
+	for _, tc := range []struct {
+		name, script string
+		hidden       []string
+		refused      bool
+	}{
+		{"kept", read, []string{"email"}, true},
+		{"another source kept", read, []string{"slack"}, false},
+		{"nothing kept", read, nil, false},
+		{"started before the read", start, []string{"email"}, false},
+	} {
+		d := db.OpenTestDB(t)
+		wb, _ := newWorkbench(t, d)
+		r, err := automations.ParseRecipe("review", []byte(sessRecipeText([]string{"session:start", "tool:list_emails"}, "", tc.script)), sessWorkbenchScope(wb))
+		if err != nil {
+			t.Fatal(err)
+		}
+		reg := fakeTools()
+		markRaw(reg)
+		reg.Hidden = tc.hidden
+		rep, err := automations.DryRunInMemory(context.Background(), automations.Backends{DB: d, Registry: reg,
+			Clock:     automationstest.NewFakeClock(exStart),
+			Workbench: automations.NewWorkbenchResolver(d, func() string { return "claude" }, func(string) bool { return false })}, r, automations.DryRunOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		refused := rep.Status == db.RunFailed && strings.Contains(rep.Error, "session(): Email is kept on this Mac")
+		if refused != tc.refused || !refused && rep.Status != db.RunSucceeded {
+			t.Errorf("%s: %s (%s); want refused %v", tc.name, rep.Status, rep.Error, tc.refused)
+		}
+	}
+}
+
+// A live run is refused before the Desktop is asked for a session.
+func TestSession_RefusedBeforeTheDesktopIsAsked(t *testing.T) {
+	s := newSessFixture(t, "claude")
+	markRaw(s.reg)
+	s.reg.Hidden = []string{"email"}
+	a := s.seedSession(t, []string{"session:start", "tool:list_emails"}, "", `tool("list_emails"); return session({prompt: "x"}).status`)
+	id := s.enqueue(t, a, db.TriggerManual)
+	s.step(t, 1)
+	if r := s.run(t, id); r.Status != db.RunFailed || !strings.Contains(r.Error, "Email is kept on this Mac") {
+		t.Fatalf("run = %s (%s); want it refused", r.Status, r.Error)
+	}
+	if pending, err := s.d.PendingAutomationSessionSteps(); err != nil || len(pending) != 0 {
+		t.Errorf("pending = %+v, %v; want none", pending, err)
+	}
+}

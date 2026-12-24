@@ -24,6 +24,9 @@ type ToolRegistry interface {
 	// ReadExternal runs an mcp() call inside the run's read budget
 	// (READ-01): counted like a company-data tool() read, one audit line.
 	ReadExternal(b tools.Binding, name string, fn func() (size int, err error)) error
+	// HiddenFor returns the sources whose raw text a cloud model may not get
+	// right now (On This Mac Only).
+	HiddenFor(b tools.Binding) []string
 }
 
 var _ ToolRegistry = (*tools.Registry)(nil)
@@ -76,8 +79,8 @@ type AgentRequest struct {
 	Manifest        *Manifest
 	BeforeModelCall func() error
 	AfterModelCall  func(in, out int)
-	// RawSources are the sources whose raw text the script read through a
-	// primitive, so Instruction may carry it (PrimitiveRawSources). While the
+	// RawSources are the sources whose raw text the script read before this
+	// call, so Instruction may carry it (rawSourcesRead). While the
 	// owner keeps one of them on this Mac, a runner sends the instruction to a
 	// model on this Mac or refuses the call before anything starts.
 	RawSources []string

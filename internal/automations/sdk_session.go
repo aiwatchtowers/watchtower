@@ -14,6 +14,7 @@ import (
 	"watchtower/internal/agentkind"
 	"watchtower/internal/db"
 	"watchtower/internal/policy"
+	"watchtower/internal/tools"
 )
 
 // StepKindSession is the journal kind of a session() call.
@@ -242,6 +243,17 @@ func runSession(env *Env, b Backends, step *Step, req sessionCall) (any, error) 
 	// forbids (#608) is never asked of the Desktop.
 	if p := policy.Current(); !p.ProviderAllowed(req.agent) {
 		return nil, PolicyError(p.ProviderError(req.agent))
+	}
+	// Its agent is a cloud one, and the prompt may carry what the script read. A
+	// resumed run's session that already started has its prompt.
+	if link, ok := step.Resumed(); !ok || link.SessionID == 0 {
+		var hidden []string
+		if b.Registry != nil {
+			hidden = b.Registry.HiddenFor(env.Binding())
+		}
+		if err := tools.RefuseKept(rawSourcesRead(env.Journal, b.Registry), hidden); err != nil {
+			return nil, &SDKError{Name: ErrNameTool, Message: "session(): " + err.Error()}
+		}
 	}
 	if env.DryRun {
 		return dryRunResult(step, req.stepArgs()), nil

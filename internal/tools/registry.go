@@ -147,8 +147,10 @@ type Binding struct {
 	// LocalModel says the model reading the answer runs on this Mac, so a
 	// source kept on this Mac is not hidden from it. False means a cloud
 	// model. Set only by the in-process runtime-B loops, for one turn, after
-	// ollama.CheckOnThisMac passed for that turn's model (agentloop); never
-	// from a flag. Not persisted.
+	// ollama.CheckOnThisMac passed for that turn's model (agentloop), and by a
+	// recipe script's own tool() read, which no model sees (automations'
+	// readTool; the run's later cloud calls are refused); never from a flag.
+	// Not persisted.
 	LocalModel bool
 	// AutomationRunID is the automation run a call is made for. Set only by
 	// the automations executor (with Surface AutomationSurface), never with

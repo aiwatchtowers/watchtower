@@ -102,8 +102,13 @@ func admitTool(env *Env, b Backends, step *Step, req toolCall) (*tools.Tool, err
 // readTool calls a read tool through the registry with the run's binding,
 // after ClampListLimit. A registry ValidationError is a ValidationError to
 // the script; every other failure is a ToolError.
+//
+// The reader is the script, on this Mac: it gets the text of a source kept here,
+// and the run is marked by the step itself (rawSourcesRead).
 func readTool(env *Env, b Backends, t *tools.Tool, args json.RawMessage) (any, error) {
-	res, err := b.Registry.CallRead(env.Ctx, t.Name, ClampListLimit(t, args), env.Binding())
+	binding := env.Binding()
+	binding.LocalModel = true
+	res, err := b.Registry.CallRead(env.Ctx, t.Name, ClampListLimit(t, args), binding)
 	if err != nil {
 		return nil, registryError(t, err)
 	}

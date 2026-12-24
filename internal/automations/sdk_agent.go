@@ -251,7 +251,7 @@ func runAgent(env *Env, b Backends, step *Step, req agentCall) (any, error) {
 	ar := AgentRequest{
 		Instruction: req.instruction, Tools: req.effective, DryRun: env.DryRun, Tier: req.tier,
 		Budget: req.budget, Deadline: req.deadline, Binding: binding, RunID: binding.AutomationRunID, Manifest: m,
-		RawSources: rawSourcesRead(env.Journal),
+		RawSources: rawSourcesRead(env.Journal, b.Registry),
 		SlackLive:  m.SlackLive(),
 		BeforeModelCall: func() error {
 			if spent.in+spent.out >= int64(req.budget.Tokens) {
