@@ -79,7 +79,7 @@ The Claude plan never holds backfill work (owner, ask #655, 2026-10-26; BACKFILL
 When every `slack` row is `done` or `off` and at least one is `done`, the runner calls `OnSlackDone(ctx, floor)` on each Step (floor = lowest floor of the done rows). The daemon's `onSlackBackfillDone` (`internal/daemon/history_backfill.go`) then runs:
 
 1. `inbox.Pipeline.BackfillMentions(floor)` when `inbox.enabled` — older mentions land as items and the normal auto-archive rules close the old ones.
-2. People cards over the window, `RunForWindow(floor, now)`, when `people.enabled` and `digest.enabled` (a `pipeline_runs` row `people-backfill`); the 7-day cadence is untouched.
+2. People cards over the window, `RunForWindow(floor, now)`, when `people.enabled` and `digest.enabled` (a `pipeline_runs` row `people-backfill`); the 7-day cadence is untouched. A failed run spends one of the day's three people attempts, shared with the scheduled people phase; once they are spent the run is due again the next day. Waiting for the local model or a provider's quota spends none.
 
 Only when both succeed does it write the stamp `<workspace>/history_backfill_hooks_done.txt`. Until then every cycle retries (the phase keeps running while the stamp is unset and a slack row is done); once stamped the hook returns at once. A hook error is only logged. The hooks run under the runner's budget context and not at all once the rows used the budget up.
 

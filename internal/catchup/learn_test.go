@@ -11,6 +11,8 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"watchtower/internal/db"
+	"watchtower/internal/digest"
+	"watchtower/internal/localonly"
 	"watchtower/internal/prompts"
 )
 
@@ -146,6 +148,143 @@ func TestSubmitTopicFeedback_FailedRegenerationStillReportsItsRecap(t *testing.T
 	require.NoError(t, err)
 	assert.Equal(t, "failed", r.Status)
 	assert.NotEmpty(t, r.Error)
+}
+
+// The owner's correction needs the local model: the caller gets the reason, and
+// what the owner said is kept.
+func TestSubmitTopicFeedback_LocalModelDownKeepsTheCorrection(t *testing.T) {
+	gen := &mockGenerator{}
+	p, d := newPipeline(t, gen, &fakeTopUp{})
+	recapID := seedReadyRecap(t, d, seedDigest(t, d, 1500, 1900))
+	gen.fn = func(_, _ string) string { // the learn call; the next one composes
+		gen.err = &localonly.Waiting{Reason: localonly.ServerDown}
+		return strings.Replace(learnMuteRule, `"regenerate":false`, `"regenerate":true`, 1)
+	}
+
+	newID, err := p.SubmitTopicFeedback(context.Background(), recapID, 0, -1, "the title is misleading")
+	var wait *localonly.Waiting
+	require.ErrorAs(t, err, &wait)
+	require.Greater(t, newID, int64(0))
+
+	r, err := d.GetCatchupRecap(newID)
+	require.NoError(t, err)
+	assert.Equal(t, "failed", r.Status)
+	assert.Equal(t, wait.Error(), r.Error)
+	var comment string
+	require.NoError(t, d.QueryRow(`SELECT comment FROM feedback WHERE entity_type = 'catchup_theme'`).Scan(&comment))
+	assert.Equal(t, "the title is misleading", comment)
+	rules, err := d.ListLearnedRulesByPipeline("digest", 10)
+	require.NoError(t, err)
+	assert.Len(t, rules, 1)
+}
+
+// regenFixture is a ready recap rated with a correction whose rebuild fails
+// while down is set. learned counts the learn calls, corrected the composes
+// that were given the correction.
+type regenFixture struct {
+	p                  *Pipeline
+	d                  *db.DB
+	recapID            int64
+	down               error
+	learned, corrected int
+}
+
+const correction = "the title is misleading"
+
+func newRegenFixture(t *testing.T) *regenFixture {
+	t.Helper()
+	f := &regenFixture{down: &localonly.Waiting{Reason: localonly.ServerDown}}
+	gen := &mockGenerator{}
+	f.p, f.d = newPipeline(t, gen, &fakeTopUp{})
+	digestID := seedDigest(t, f.d, 1500, 1900)
+	f.recapID = seedReadyRecap(t, f.d, digestID)
+	f.p.gen = generatorFunc(func(system, user string) (string, error) {
+		if strings.HasPrefix(system, prompts.Defaults[prompts.CatchupLearn]) {
+			f.learned++
+			return `{"rules":[],"regenerate":true}`, nil
+		}
+		if strings.Contains(user, "OPERATOR CORRECTION: "+correction) {
+			f.corrected++
+		}
+		return fmt.Sprintf(composeOK, digestID), f.down
+	})
+	return f
+}
+
+type generatorFunc func(system, user string) (string, error)
+
+func (g generatorFunc) Generate(_ context.Context, system, user, _ string) (string, *digest.Usage, string, error) {
+	out, err := g(system, user)
+	return out, &digest.Usage{}, "", err
+}
+
+func (f *regenFixture) submit(t *testing.T) (int64, error) {
+	t.Helper()
+	return f.p.SubmitTopicFeedback(context.Background(), f.recapID, 0, -1, correction)
+}
+
+func (f *regenFixture) feedbackRows(t *testing.T) int {
+	t.Helper()
+	rows, err := f.d.GetFeedback(db.FeedbackFilter{EntityType: "catchup_theme"})
+	require.NoError(t, err)
+	return len(rows)
+}
+
+func TestSubmitTopicFeedback_RepeatFinishesTheCorrection(t *testing.T) {
+	f := newRegenFixture(t)
+	for range 2 {
+		_, err := f.submit(t)
+		require.Error(t, err)
+	}
+	assert.Equal(t, 1, f.feedbackRows(t), "the same correction is stored once")
+	assert.Equal(t, 1, f.learned, "what succeeded is not run again")
+	assert.Equal(t, 2, f.corrected)
+
+	f.down = nil
+	id, err := f.submit(t)
+	require.NoError(t, err)
+	r, err := f.d.GetCatchupRecap(id)
+	require.NoError(t, err)
+	assert.Equal(t, "ready", r.Status)
+	assert.Equal(t, 3, f.corrected)
+	assert.Equal(t, 1, f.feedbackRows(t))
+	assert.Equal(t, 1, f.learned)
+
+	// Nothing is left to finish: the same words are a new request.
+	_, err = f.submit(t)
+	require.NoError(t, err)
+	assert.Equal(t, 2, f.learned)
+}
+
+// A rating in between, or a change of mind, is stored as before.
+func TestSubmitTopicFeedback_OnlyTheNewestRowIsARepeat(t *testing.T) {
+	f := newRegenFixture(t)
+	for _, rating := range []int{1, 1, -1, 1} {
+		_, err := f.p.SubmitTopicFeedback(context.Background(), f.recapID, 0, rating, "")
+		require.NoError(t, err)
+	}
+	assert.Equal(t, 3, f.feedbackRows(t))
+}
+
+// Retry on a failed rebuild sends no comment: the rebuild keeps its own.
+func TestRun_RetryOfAFailedRegenKeepsTheCorrection(t *testing.T) {
+	f := newRegenFixture(t)
+	failed, err := f.submit(t)
+	require.Error(t, err)
+	again, err := f.p.Run(context.Background(), RunOptions{RegenOfID: failed})
+	require.NoError(t, err)
+	require.Equal(t, "failed", again.Status)
+	assert.Equal(t, 2, f.corrected)
+
+	f.down = nil
+	done, err := f.p.Run(context.Background(), RunOptions{RegenOfID: again.RecapID})
+	require.NoError(t, err)
+	assert.Equal(t, "ready", done.Status)
+	assert.Equal(t, 3, f.corrected, "also after a second failure")
+
+	_, err = f.p.Run(context.Background(), RunOptions{RegenOfID: done.RecapID})
+	require.NoError(t, err)
+	assert.Equal(t, 3, f.corrected, "a finished recap is rebuilt from scratch")
 }
 
 // Everything that would leave a feedback row pointing at nothing is rejected

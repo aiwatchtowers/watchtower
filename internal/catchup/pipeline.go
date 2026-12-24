@@ -10,6 +10,7 @@ import (
 	"watchtower/internal/config"
 	"watchtower/internal/db"
 	"watchtower/internal/digest"
+	"watchtower/internal/localonly"
 	"watchtower/internal/prompts"
 )
 
@@ -87,6 +88,8 @@ type RunResult struct {
 	Coverage     Coverage
 	RefsRejected int
 	Error        string
+	// Wait is set when Error is the local model not being available.
+	Wait *localonly.Waiting
 }
 
 // Run builds and persists one recap.
@@ -99,7 +102,10 @@ type RunResult struct {
 // something the operator can look at and retry rather than a lost run.
 func (p *Pipeline) Run(ctx context.Context, opts RunOptions) (RunResult, error) {
 	p.reapStaleRecaps()
-	w, err := p.resolveRunWindow(opts)
+	w, unapplied, err := p.resolveRunWindow(opts)
+	if opts.Correction == "" {
+		opts.Correction = unapplied
+	}
 	if err != nil {
 		return RunResult{}, err
 	}
@@ -112,6 +118,7 @@ func (p *Pipeline) Run(ctx context.Context, opts RunOptions) (RunResult, error) 
 	res := RunResult{RecapID: id, Status: statusReady, Window: w}
 	res.Coverage = p.runTopUp(ctx, opts, w)
 	res.Coverage.WindowTruncated = w.Truncated
+	res.Coverage.Correction = opts.Correction
 
 	g, err := p.gather(from, to)
 	if err != nil {
@@ -196,39 +203,45 @@ func (p *Pipeline) reapStaleRecaps() {
 }
 
 // resolveRunWindow picks the window this run covers. A regen reuses its source
-// recap's window verbatim so the correction is applied to the same material.
-func (p *Pipeline) resolveRunWindow(opts RunOptions) (Window, error) {
+// recap's window verbatim so the correction is applied to the same material;
+// unapplied is the correction a failed source recap was to apply.
+func (p *Pipeline) resolveRunWindow(opts RunOptions) (w Window, unapplied string, err error) {
 	if opts.RegenOfID > 0 {
 		// Mirrors the preset/custom exclusivity: a window the caller asked for
 		// would be silently ignored, so it is rejected instead.
 		if opts.Spec.Preset != "" || !opts.Spec.From.IsZero() || !opts.Spec.To.IsZero() {
-			return Window{}, fmt.Errorf("%w: a regen reuses its source recap's window; --preset/--from/--to are not allowed", ErrWindow)
+			return Window{}, "", fmt.Errorf("%w: a regen reuses its source recap's window; --preset/--from/--to are not allowed", ErrWindow)
 		}
 		src, err := p.db.GetCatchupRecap(opts.RegenOfID)
 		if err != nil {
-			return Window{}, err
+			return Window{}, "", err
 		}
-		// The truncation flag lives only in the source's coverage; carry it so
-		// a regenerated capped recap still says so. An unreadable coverage
-		// record just loses the flag — the window itself is what matters.
+		// The truncation flag and the correction live only in the source's
+		// coverage; carry the flag so a regenerated capped recap still says so.
+		// An unreadable coverage record just loses both — the window itself is
+		// what matters.
 		var srcCov Coverage
 		if src.CoverageJSON != "" {
 			if err := json.Unmarshal([]byte(src.CoverageJSON), &srcCov); err != nil {
 				p.logf("catchup: decoding recap %d coverage for regen: %v", src.ID, err)
 			}
 		}
+		if src.Status == statusFailed {
+			unapplied = srcCov.Correction
+		}
 		return Window{
 			From:      time.Unix(int64(src.PeriodFrom), 0),
 			To:        time.Unix(int64(src.PeriodTo), 0),
 			Source:    "regen",
 			Truncated: srcCov.WindowTruncated,
-		}, nil
+		}, unapplied, nil
 	}
 	lastAck, err := p.db.LastAcknowledgedCatchupTo()
 	if err != nil {
 		p.logf("catchup: reading the last acknowledged window failed, falling back to the default start: %v", err)
 	}
-	return ResolveWindow(opts.Spec, p.now(), lastAck)
+	w, err = ResolveWindow(opts.Spec, p.now(), lastAck)
+	return w, "", err
 }
 
 // runTopUp refreshes the digests feeding a still-open window so a recap asked
@@ -262,6 +275,9 @@ func (p *Pipeline) runTopUp(ctx context.Context, opts RunOptions, w Window) Cove
 	}
 	switch {
 	case firstErr != nil:
+		if wait := localonly.AsWait(firstErr); wait != nil {
+			firstErr = wait
+		}
 		cov.Topup, cov.TopupError = "failed", firstErr.Error()
 	case ran:
 		cov.Topup = "ok"
@@ -314,6 +330,9 @@ func (p *Pipeline) finish(res RunResult, tldr string, body Body, u *digest.Usage
 // it, so — the rule finish upholds — the caller is told with a Go error rather
 // than handed a "failed" result nothing backs.
 func (p *Pipeline) failRun(res RunResult, cause error) (RunResult, error) {
+	if res.Wait = localonly.AsWait(cause); res.Wait != nil {
+		cause = res.Wait // the row shows the reason alone
+	}
 	res.Status, res.Error = statusFailed, cause.Error()
 	if err := p.db.FailCatchupRecap(res.RecapID, jsonString(res.Coverage), cause.Error()); err != nil {
 		return RunResult{RecapID: res.RecapID, Window: res.Window},

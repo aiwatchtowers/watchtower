@@ -18,6 +18,7 @@ import (
 	"watchtower/internal/db"
 	"watchtower/internal/digest"
 	"watchtower/internal/features"
+	"watchtower/internal/localonly"
 	"watchtower/internal/memory"
 	"watchtower/internal/prompts"
 
@@ -634,6 +635,9 @@ func runMemoryConsolidate(cmd *cobra.Command, _ []string) error {
 	}
 	if q := stats.Reconciled.Quarantined; q > 0 {
 		fmt.Fprintf(out, "Warning: %d vault file(s) quarantined during reconcile (parse/index failure — see warnings above).\n", q)
+	}
+	if wait := localonly.AsWait(stats.Waits); wait != nil {
+		return wait // what was extracted before it is stored
 	}
 	return nil
 }

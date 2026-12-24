@@ -18,6 +18,7 @@ import (
 	"watchtower/internal/db"
 	"watchtower/internal/digest"
 	"watchtower/internal/jirakey"
+	"watchtower/internal/localonly"
 	"watchtower/internal/logredact"
 	"watchtower/internal/prompts"
 	watchtowerslack "watchtower/internal/slack"
@@ -507,7 +508,7 @@ func (p *Pipeline) extractFromDigests(ctx context.Context, owner db.Owner, fresh
 	// silent nil here would skip every digest of the failed window forever.
 	switch {
 	case res.aborted != nil:
-		// Shutdown is not a batch failure, but the window is unfinished either way.
+		// Neither a shutdown nor a wait for the model is a batch failure, but the window is unfinished either way.
 		return res.stored, res, fmt.Errorf("track extraction interrupted after %d of %d batch(es): %w",
 			res.succeeded+res.failed, len(batches), res.aborted)
 	case res.succeeded == 0 && res.failed > 0:
@@ -808,7 +809,7 @@ type trackBatchResult struct {
 	succeeded int
 	failed    int
 	lastErr   error
-	aborted   error // non-nil when the loop stopped early because ctx was cancelled
+	aborted   error // non-nil when the loop stopped early: ctx was cancelled, or the model call has to wait
 	// Digest ids of the batches that stored/failed, for the retry set.
 	succeededDigests []int
 	failedDigests    []int
@@ -847,6 +848,12 @@ func (p *Pipeline) runTrackBatches(ctx context.Context, batches [][]digestEntry,
 			// window would report "all N batch(es) failed" on a clean Ctrl-C.
 			if ctxErr := ctx.Err(); ctxErr != nil {
 				res.aborted = ctxErr
+				break
+			}
+			// The model is away, so the next batches would wait too. Stopping as
+			// interrupted charges this batch nothing and keeps the watermark.
+			if digest.ProviderDeferred(err) {
+				res.aborted = err
 				break
 			}
 			res.failed++
@@ -1249,6 +1256,7 @@ func (p *Pipeline) generateBatchTracks(ctx context.Context, entries []digestEntr
 
 	systemPrompt, userMessage := digest.SplitPromptAtData(prompt)
 	raw, usage, _, err := p.generator.Generate(digest.WithSource(ctx, "tracks.extract_batch"), systemPrompt, userMessage, "")
+	localonly.NoteCall(ctx, p.db, p.logger.Printf, "tracks.extract_batch", err)
 	if err != nil {
 		return 0, fmt.Errorf("batch AI generation failed: %w", err)
 	}

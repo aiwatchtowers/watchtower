@@ -234,8 +234,9 @@ func (d *Daemon) historyBackfillHooksDone() bool {
 // is done: the mention backfill and a people-card run over [floor, now]. The
 // runner calls it on every Step while that holds; the stamp file makes it
 // run-once, and is written only when both succeeded, so a failure is retried
-// on the next Step. Neither touches lastPeople nor the attempt budgets. The
-// runner calls it under its budget ctx.
+// on the next Step. The people run leaves lastPeople alone, but shares the
+// day's people attempts with phasePeopleCards: once they are spent it is due
+// again tomorrow. The runner calls it under its budget ctx.
 func (d *Daemon) onSlackBackfillDone(ctx context.Context, floor time.Time) error {
 	if d.historyBackfillHooksDone() {
 		return nil
@@ -252,6 +253,10 @@ func (d *Daemon) onSlackBackfillDone(ctx context.Context, floor time.Time) error
 		}
 	}
 	if d.config.People.Enabled && d.config.Digest.Enabled && d.peoplePipe != nil {
+		date := time.Now().Format(time.DateOnly)
+		if d.peopleAttemptsExhausted(date) {
+			return firstErr // no stamp: the people run is still due
+		}
 		d.trackedPipelineRun("people-backfill", func() pipelineRunStats {
 			inTok0, outTok0, cost0, totalAPI0 := d.peoplePipe.AccumulatedUsage()
 			n, err := d.peoplePipe.RunForWindow(ctx, float64(floor.Unix()), float64(time.Now().Unix()))
@@ -266,6 +271,8 @@ func (d *Daemon) onSlackBackfillDone(ctx context.Context, floor time.Time) error
 			reportErr := err
 			if isLoopCancelErr(ctx, err) {
 				reportErr = nil // cancelled, not failed: no stamp, retried on a later Step
+			} else if err != nil && !digest.ProviderDeferred(err) {
+				d.recordPeopleAttempt(date)
 			}
 			inTok, outTok, cost, totalAPI := d.peoplePipe.AccumulatedUsage()
 			return pipelineRunStats{items: n, inTok: inTok - inTok0, outTok: outTok - outTok0,

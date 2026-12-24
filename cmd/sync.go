@@ -2663,7 +2663,7 @@ func runPostSyncPipelines(ctx context.Context, database *db.DB, cfg *config.Conf
 	}
 	n, usage, err := pipe.Run(ctx)
 	if err != nil {
-		digestSpinner.Stop(fmt.Sprintf("Digest error: %v", err))
+		digestSpinner.Stop(fmt.Sprintf("Digest error: %v", reasonAlone(err)))
 	} else if n > 0 {
 		if usage != nil && (usage.InputTokens() > 0 || usage.OutputTokens() > 0) {
 			digestSpinner.Stop(fmt.Sprintf("Generated %d digest(s) (%d+%d tokens)",
@@ -2688,8 +2688,14 @@ func runPostSyncPipelines(ctx context.Context, database *db.DB, cfg *config.Conf
 			peopleSpinner.UpdateProgress(done, total, status)
 		}
 		pn, err := peoplePipe.Run(ctx)
-		if err != nil {
-			peopleSpinner.Stop(fmt.Sprintf("People cards error: %v", err))
+		wait := peoplePipe.LocalWait()
+		if wait != nil {
+			err = wait
+		}
+		if wait != nil && pn > 0 {
+			peopleSpinner.Stop(fmt.Sprintf("Generated %d people card(s); others wait: %v", pn, wait))
+		} else if err != nil {
+			peopleSpinner.Stop(fmt.Sprintf("People cards error: %v", reasonAlone(err)))
 		} else if pn > 0 {
 			peopleSpinner.Stop(fmt.Sprintf("Generated %d people card(s)", pn))
 		} else {
