@@ -52,7 +52,7 @@ done_when: iphone.paired
 2. Under **Phones**, press **Link a phone…**. A QR code shows for 10 minutes.
 3. On the iPhone, tap **Scan the code on your tower** (or scan with the Camera app) and aim it at the code.
 4. Check the phone's four-digit code matches the Mac's, choose [what it may do](../reference/settings.md#mobile), then click **Link** (or **Refuse**).
-5. The phone shows **Linked to <Mac name>**. **Continue** asks for notifications and opens **Inbox**.
+5. The phone shows **Linked to <Mac name>** and runs the [first sync](iphone-first-sync.md).
 
 On the Mac's Apple ID, the phone syncs via private iCloud. With another, it joins the two folders the Mac shares. Failed phone recordings wait under **Recordings** (**Retry**, **Discard…**).
 
