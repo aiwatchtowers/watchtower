@@ -21,7 +21,9 @@ import (
 // primitiveModelCalls are the tags of the model calls each primitive makes with
 // the script's text in the prompt. A new primitive needs its entry here; a tag
 // with no raw source in digest's table has no local model, so the call is
-// refused once the script read a ticked source.
+// refused once the script read a ticked source. The list is kept by hand: a
+// second model call added inside a primitive does not fail the test, but it is
+// no leak, since the guard decides for the real call.
 var primitiveModelCalls = map[string][]string{
 	"brief.compose":     {"briefing.daily"},
 	"plan.compose":      {"day_plan.generate"},

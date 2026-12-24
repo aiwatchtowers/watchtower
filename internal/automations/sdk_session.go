@@ -277,12 +277,13 @@ func runSession(env *Env, b Backends, step *Step, req sessionCall) (any, error) 
 }
 
 // sessionRawReads is the summary of a session() step that waits for the app:
-// what the run read, "" for nothing. The wait can last days, so the Desktop
-// checks it against the setting again when it starts the session
-// (AutomationSessionCenter, which reads this shape).
+// what the run read, an empty list for nothing. The wait can last days, so the
+// Desktop checks it against the setting again when it starts the session
+// (AutomationSessionCenter, which reads this shape). A step with no summary is
+// from before this, and the Desktop counts it as having read every source.
 func sessionRawReads(reads []rawRead) string {
-	if len(reads) == 0 {
-		return ""
+	if reads == nil {
+		reads = []rawRead{} // [] rather than null
 	}
 	return marshalForStep(map[string]any{"raw_reads": reads})
 }

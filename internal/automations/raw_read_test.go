@@ -219,13 +219,33 @@ func TestSession_RefusedBeforeTheDesktopIsAsked(t *testing.T) {
 	}
 }
 
+// The engine's own words are shown; anything like them that is not on the list
+// can be the script's.
+func TestKnownStep_EngineWords(t *testing.T) {
+	for _, name := range []string{"log", "light", "strong"} {
+		if !automations.KnownStepName(name, nil) {
+			t.Errorf("name %q is hidden", name)
+		}
+	}
+	for _, entry := range []string{"llm:light", "llm:strong"} {
+		if !automations.KnownStepPermission(entry, nil) {
+			t.Errorf("permission %q is hidden", entry)
+		}
+	}
+	for _, word := range []string{"", "light ", "llm:secret", "mcp:log/light"} {
+		if automations.KnownStepName(word, nil) || automations.KnownStepPermission(word, nil) {
+			t.Errorf("%q is shown", word)
+		}
+	}
+}
+
 // The wait for the app can last days, so the request carries what the run read:
 // the Desktop checks it against the setting as it is when it starts the session,
 // and its refusal is the run's error. AutomationQueries reads the same shape.
 func TestSession_RequestCarriesWhatTheRunRead(t *testing.T) {
 	for script, want := range map[string]string{
 		`tool("list_emails"); return session({prompt: "x"}).status`: `{"raw_reads":[{"source":"email","by":"list_emails"}]}`,
-		`return session({prompt: "x"}).status`:                      ``,
+		`return session({prompt: "x"}).status`:                      `{"raw_reads":[]}`,
 	} {
 		synctest.Test(t, func(t *testing.T) {
 			s := newSessFixture(t, "claude")

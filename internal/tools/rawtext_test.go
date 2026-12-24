@@ -277,7 +277,7 @@ func TestKeptOnThisMac(t *testing.T) {
 		KeptOnThisMac("meetings", "email", "slack"))
 }
 
-// The Desktop words the same refusal (LocalOnlySettings.keptAfterRead); its
+// The Desktop words the same refusal (LocalOnlySettings.refusal(after:)); its
 // test holds the same two texts.
 func TestKeptAfterRead(t *testing.T) {
 	assert.Equal(t, "Email is kept on this Mac, and this run may have read it with list_emails, so it can no longer use a cloud model. "+

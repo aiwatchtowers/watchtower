@@ -242,11 +242,15 @@ func stepRawSources(s db.AutomationRunStep, reg ToolRegistry) []string {
 	return tools.AllLocalSources()
 }
 
-// KnownStepName reports whether a step's name is a registered tool's or a
-// primitive's. Any other name can be the script's own words: tool(name) and
-// mcp(server, tool) journal what they were given.
+// engineStepWords are step names and permissions the engine itself writes for
+// log() and llm().
+var engineStepWords = []string{"log", "light", "strong", "llm:light", "llm:strong"}
+
+// KnownStepName reports whether a step's name is a registered tool's, a
+// primitive's or one of engineStepWords. Any other name can be the script's own
+// words: tool(name) and mcp(server, tool) journal what they were given.
 func KnownStepName(name string, reg ToolRegistry) bool {
-	if slices.Contains(sdkPrimitiveNames, name) {
+	if slices.Contains(sdkPrimitiveNames, name) || slices.Contains(engineStepWords, name) {
 		return true
 	}
 	if reg == nil {
@@ -262,7 +266,7 @@ func KnownStepPermission(entry string, reg ToolRegistry) bool {
 	if name, ok := strings.CutPrefix(entry, kindTool+":"); ok {
 		return KnownStepName(name, reg)
 	}
-	return slices.ContainsFunc(sdkPrimitiveNames, func(name string) bool { return CapabilityForPrimitive(name) == entry })
+	return slices.Contains(engineStepWords, entry) || slices.ContainsFunc(sdkPrimitiveNames, func(name string) bool { return CapabilityForPrimitive(name) == entry })
 }
 
 // ReadPrimitiveNames are the built-in primitives that only read: they take
