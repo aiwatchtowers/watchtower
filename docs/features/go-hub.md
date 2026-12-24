@@ -602,8 +602,8 @@ decisions asks #843, #851, #956; the plan's Global Constraints are the contract)
     CLI's stdin such a line is never a yes (`readPairConfirm` reads it as any malformed line, a no).
     A yes with `grants` must also name the `request` they were chosen for: without it the hub answers `bad_request`
     (`hubRuntime.confirm`), because its fallback to the stream's newest request could save the choice for a request that
-    replaced the one shown. The CLI fills `request` from its last `sas` line, or sends nothing after a replacement
-    (`pairConfirmRequest`). A no, and a yes without `grants`, may still leave it out.
+    replaced the one shown. The CLI fills `request` from its last `sas` line, or, after a replacement, sends
+    nothing for an answer that names none (`pairConfirmRequest`). A no, and a yes without `grants`, may still leave it out.
     `start_sessions` without `typing` is `bad_request` too (`link.ErrStartNeedsTyping`). A refusal as `bad_request`
     changes nothing; a socket client whose stream stays open may answer again. `hub pair --stream` does not: `pairStream` ends
     with "the hub refused the request as malformed", and the closing stream retires a CloudKit code it issued
