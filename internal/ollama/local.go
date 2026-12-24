@@ -45,6 +45,19 @@ var checkClient = &http.Client{
 	CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 }
 
+// CheckAddress refuses a base URL the client cannot call; "" is the default
+// address. It sends no request.
+func CheckAddress(baseURL string) error {
+	if baseURL == "" {
+		return nil
+	}
+	u, err := url.Parse(baseURL)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" {
+		return fmt.Errorf("%q is not a server address: it starts with http:// or https://", baseURL)
+	}
+	return nil
+}
+
 // CheckOnThisMac reports whether model on the Ollama server at baseURL runs on
 // this Mac. It guards raw text, so it fails closed: an answer it cannot read
 // never gives OnThisMac. It does not load the model, so ContextTokens stays 0

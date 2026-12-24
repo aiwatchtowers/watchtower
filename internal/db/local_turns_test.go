@@ -6,6 +6,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"watchtower/internal/providers/caps"
 )
 
 // tickLocalOnly answers LeaveOutLocalTurns with *ticked for the test.
@@ -39,6 +41,24 @@ func TestWithoutLocalTurns(t *testing.T) {
 		kept = append(kept, r.text)
 	}
 	assert.Equal(t, []string{"unanswered", "Action applied", "cloud question", "cloud answer", "waiting"}, kept)
+}
+
+// NotLocalChatReply says in SQL what LocalChatReply says in Go, for every
+// provider and for a message without one.
+func TestNotLocalChatReply_AgreesWithGo(t *testing.T) {
+	d := openTestDB(t)
+	conv := insertChatConversation(t, d, "target", "7")
+	for _, provider := range append(caps.IDs(), "") {
+		for _, role := range []string{"user", "assistant"} {
+			id := insertChatMessage(t, d, conv, role, "text", 1)
+			answeredBy(t, d, id, provider)
+			var kept bool
+			require.NoError(t, d.QueryRow(`SELECT `+NotLocalChatReply+` FROM chat_messages m WHERE m.id = ?`, id).Scan(&kept))
+			assert.Equal(t, !LocalChatReply(role, provider), kept, "%s %q", role, provider)
+		}
+	}
+	assert.True(t, LocalChatReply("assistant", "ollama"))
+	assert.False(t, LocalChatReply("assistant", "claude"))
 }
 
 // TestLocalTurns_StayOutOfCloudReaders: every reader that feeds a cloud model

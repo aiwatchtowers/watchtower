@@ -19,6 +19,7 @@ import (
 	"watchtower/internal/config"
 	"watchtower/internal/db"
 	"watchtower/internal/digest"
+	"watchtower/internal/ollama"
 	"watchtower/internal/providers"
 	"watchtower/internal/slacklive"
 	"watchtower/internal/specreview"
@@ -52,6 +53,9 @@ type transportWiring struct {
 	// --tools chat, or the chat built-ins off) inside the chat's file
 	// sandbox; nil = the transport has its own (codex's read-only sandbox).
 	readFolderSandbox func(q ai.Provider, folder string, warn io.Writer) (ai.Provider, error)
+	// onThisMac checks that the transport's server runs model on this Mac;
+	// what it cannot confirm is false. nil = its models never run here.
+	onThisMac func(ctx context.Context, cfg *config.Config, model string) bool
 }
 
 // queryGateWiring is what a one-shot chat run's gate is built from.
@@ -90,7 +94,7 @@ var wirings = map[string]transportWiring{
 	"claude": {newChatBackend: newClaudeChatBackend, newAgentClient: newClaudeAgentClient, slackLive: claudeSlackLiveWiring,
 		queryChatGate: newClaudeQueryChatGate, readFolderSandbox: sandboxClaudeReadFolder},
 	"codex":  {newChatBackend: newCodexChatBackend, newAgentClient: newCodexAgentClient, slackLive: codexSlackLiveWiring},
-	"ollama": {newChatBackend: newRuntimeBChatBackend},
+	"ollama": {newChatBackend: newRuntimeBChatBackend, onThisMac: ollamaOnThisMac},
 }
 
 // wiringFor is provider id's wiring. An unknown or empty id is the default
@@ -124,6 +128,11 @@ func slackLiveProviders() []string {
 	}
 	slices.Sort(ids)
 	return ids
+}
+
+func ollamaOnThisMac(ctx context.Context, cfg *config.Config, model string) bool {
+	st, err := ollama.CheckOnThisMac(ctx, cfg.AI.OllamaURL, model)
+	return err == nil && st.OnThisMac
 }
 
 // quickConnectionEnv is the environment a provider's child carries the
