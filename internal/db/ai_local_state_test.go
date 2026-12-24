@@ -1,6 +1,7 @@
 package db
 
 import (
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -47,6 +48,9 @@ func TestLocalState_ThirdFailureSkipsAndFourthChangesNothing(t *testing.T) {
 	}
 	assert.Equal(t, []string{"failing"}, localStateKinds(t, d, "memory.extract", "a"))
 
+	// Work given up on no longer waits; other waiting work does.
+	require.NoError(t, d.MarkLocalWaiting("memory.extract", "a", localStateNow.Add(-time.Hour)))
+	require.NoError(t, d.MarkLocalWaiting("memory.extract", "other", localStateNow))
 	third := localStateNow.Add(time.Hour)
 	attempts, skipped, err := d.RecordLocalFailure("memory.extract", "a", third)
 	require.NoError(t, err)
@@ -56,6 +60,10 @@ func TestLocalState_ThirdFailureSkipsAndFourthChangesNothing(t *testing.T) {
 	require.NoError(t, err)
 	assert.True(t, isSkipped)
 	assert.Equal(t, []string{"skipped"}, localStateKinds(t, d, "memory.extract", "a"))
+	since, waiting, err := d.LocalWaitingSince()
+	require.NoError(t, err)
+	assert.True(t, waiting)
+	assert.Equal(t, localStateNow, since)
 
 	attempts, skipped, err = d.RecordLocalFailure("memory.extract", "a", third.Add(time.Hour))
 	require.NoError(t, err)
@@ -63,7 +71,7 @@ func TestLocalState_ThirdFailureSkipsAndFourthChangesNothing(t *testing.T) {
 	assert.True(t, skipped)
 	assert.Equal(t, []string{"skipped"}, localStateKinds(t, d, "memory.extract", "a"))
 	var at string
-	require.NoError(t, d.QueryRow(`SELECT at FROM ai_local_state`).Scan(&at))
+	require.NoError(t, d.QueryRow(`SELECT at FROM ai_local_state WHERE kind = 'skipped'`).Scan(&at))
 	assert.Equal(t, "2026-03-10T13:00:00Z", at, "the time of the skip stays")
 
 	// Another item, and the same item under another tag, count on their own.
@@ -134,6 +142,39 @@ func TestLocalState_EarliestWaitingTimeWins(t *testing.T) {
 	assert.Equal(t, localStateNow.Add(-2*time.Hour), since, "an earlier time replaces a later one")
 }
 
+// The daemon and a CLI command may fail on one item at the same time.
+func TestLocalState_ConcurrentFailuresSkipOnce(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "watchtower.db")
+	var handles []*DB
+	for range 2 {
+		d, err := Open(path)
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = d.Close() })
+		handles = append(handles, d)
+	}
+	const callsPerHandle = 4
+	start := make(chan struct{})
+	errs := make(chan error, callsPerHandle*len(handles))
+	for _, d := range handles {
+		for range callsPerHandle {
+			go func() {
+				<-start
+				_, _, err := d.RecordLocalFailure("digest.channel", "a", localStateNow)
+				errs <- err
+			}()
+		}
+	}
+	close(start)
+	for range cap(errs) {
+		assert.NoError(t, <-errs)
+	}
+
+	assert.Equal(t, []string{"skipped"}, localStateKinds(t, handles[0], "digest.channel", "a"))
+	var attempts int
+	require.NoError(t, handles[1].QueryRow(`SELECT attempts FROM ai_local_state`).Scan(&attempts))
+	assert.Equal(t, 3, attempts)
+}
+
 func TestLocalState_PruneAndCountSkipped(t *testing.T) {
 	d := openTestDB(t)
 	day := 24 * time.Hour
@@ -142,18 +183,24 @@ func TestLocalState_PruneAndCountSkipped(t *testing.T) {
 	skipLocalItem(t, d, "digest.channel", "29d", localStateNow.Add(-29*day))
 	skipLocalItem(t, d, "digest.channel", "1d", localStateNow.Add(-day))
 	require.NoError(t, d.MarkLocalWaiting("digest.channel", "waiting", old))
-	_, _, err := d.RecordLocalFailure("digest.channel", "failing", old)
+	_, _, err := d.RecordLocalFailure("digest.channel", "failing 31d", old)
 	require.NoError(t, err)
+	// Its last failure counts, not its first.
+	for _, age := range []time.Duration{31 * day, 29 * day} {
+		_, _, err = d.RecordLocalFailure("digest.channel", "failing 29d", localStateNow.Add(-age))
+		require.NoError(t, err)
+	}
 
 	n, err := d.CountLocalSkipped(localStateNow.Add(-7 * day))
 	require.NoError(t, err)
 	assert.Equal(t, 1, n)
 
-	require.NoError(t, d.PruneLocalSkipped(localStateNow.Add(-30*day)))
+	require.NoError(t, d.PruneLocalState(localStateNow.Add(-30*day)))
 	assert.Empty(t, localStateKinds(t, d, "digest.channel", "31d"))
 	assert.Equal(t, []string{"skipped"}, localStateKinds(t, d, "digest.channel", "29d"))
 	assert.Equal(t, []string{"waiting"}, localStateKinds(t, d, "digest.channel", "waiting"))
-	assert.Equal(t, []string{"failing"}, localStateKinds(t, d, "digest.channel", "failing"))
+	assert.Empty(t, localStateKinds(t, d, "digest.channel", "failing 31d"))
+	assert.Equal(t, []string{"failing"}, localStateKinds(t, d, "digest.channel", "failing 29d"))
 	n, err = d.CountLocalSkipped(old)
 	require.NoError(t, err)
 	assert.Equal(t, 2, n)

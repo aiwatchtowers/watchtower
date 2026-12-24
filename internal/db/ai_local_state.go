@@ -76,7 +76,8 @@ func (db *DB) LocalWaitingSince() (time.Time, bool, error) {
 
 // RecordLocalFailure counts one failed attempt of the local model at an item.
 // The failure that reaches localFailureLimit turns the item's failing row into
-// a skipped one; a further call on a skipped item changes nothing.
+// a skipped one and drops its waiting row: nothing waits for work given up on.
+// A further call on a skipped item changes nothing.
 func (db *DB) RecordLocalFailure(tag, item string, at time.Time) (attempts int, skipped bool, err error) {
 	fail := func(err error) (int, bool, error) {
 		return 0, false, fmt.Errorf("recording a local model failure of %s %q: %w", tag, item, err)
@@ -103,6 +104,10 @@ func (db *DB) RecordLocalFailure(tag, item string, at time.Time) (attempts int, 
 	if attempts >= localFailureLimit {
 		if _, err := tx.Exec(`UPDATE ai_local_state SET kind = 'skipped'
 			WHERE kind = 'failing' AND tag = ? AND item = ?`, tag, item); err != nil {
+			return fail(err)
+		}
+		if _, err := tx.Exec(`DELETE FROM ai_local_state
+			WHERE kind = 'waiting' AND tag = ? AND item = ?`, tag, item); err != nil {
 			return fail(err)
 		}
 		skipped = true
@@ -143,11 +148,12 @@ func (db *DB) CountLocalSkipped(since time.Time) (int, error) {
 	return n, nil
 }
 
-// PruneLocalSkipped deletes the skipped rows older than before. Waiting and
-// failing rows have no age limit: they go when their work succeeds.
-func (db *DB) PruneLocalSkipped(before time.Time) error {
-	if _, err := db.Exec(`DELETE FROM ai_local_state WHERE kind = 'skipped' AND at < ?`, localStateTime(before)); err != nil {
-		return fmt.Errorf("pruning items the local model skipped: %w", err)
+// PruneLocalState deletes the skipped and failing rows older than before. A
+// failing row's time is its last failure, so an item that still fails stays.
+// Waiting rows are a work queue and have no age limit.
+func (db *DB) PruneLocalState(before time.Time) error {
+	if _, err := db.Exec(`DELETE FROM ai_local_state WHERE kind IN ('skipped', 'failing') AND at < ?`, localStateTime(before)); err != nil {
+		return fmt.Errorf("pruning the local model state: %w", err)
 	}
 	return nil
 }

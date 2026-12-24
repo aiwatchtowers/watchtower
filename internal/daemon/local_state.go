@@ -6,14 +6,14 @@ import (
 )
 
 const (
-	// localStatePruneEvery is how often the skipped items are pruned.
+	// localStatePruneEvery is how often ai_local_state is pruned.
 	localStatePruneEvery = 24 * time.Hour
-	// localSkippedKeep is how long an item the local model gave up on stays
-	// recorded.
-	localSkippedKeep = 30 * 24 * time.Hour
+	// localStateKeep is how long an item the local model failed at or gave
+	// up on stays recorded.
+	localStateKeep = 30 * 24 * time.Hour
 )
 
-// phaseLocalState deletes, once a day, the old skipped rows of
+// phaseLocalState deletes, once a day, the old skipped and failing rows of
 // ai_local_state. A failure is logged and retried the next cycle.
 func (d *Daemon) phaseLocalState(ctx context.Context) {
 	if d.db == nil || ctx.Err() != nil {
@@ -23,7 +23,7 @@ func (d *Daemon) phaseLocalState(ctx context.Context) {
 	if !d.lastLocalStatePrune.IsZero() && now.Sub(d.lastLocalStatePrune) < localStatePruneEvery {
 		return
 	}
-	if err := d.db.PruneLocalSkipped(now.Add(-localSkippedKeep)); err != nil {
+	if err := d.db.PruneLocalState(now.Add(-localStateKeep)); err != nil {
 		d.logger.Printf("local model state: %v", err)
 		return
 	}

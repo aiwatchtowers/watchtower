@@ -3,11 +3,14 @@
 -- 2026-12-24-local-only-raw-data-design.md). One row per kind, AI call tag and
 -- item:
 --   waiting: the local model was unavailable; at = the earliest time it waited.
---   failing: the item itself failed; attempts counts the failures.
+--   failing: the item itself failed; attempts counts the failures, at = the
+--            last one.
 --   skipped: the third failure turned the failing row into this one, and the
---            pipelines pass the item by; at = the time of the skip. Deleted
---            after 30 days. The only kind pruned by age.
--- A success deletes the item's waiting and failing rows.
+--            pipelines pass the item by; at = the time of the skip. The
+--            item's waiting row goes with it.
+-- A success deletes the item's waiting and failing rows. Failing and skipped
+-- rows are pruned 30 days after at; waiting rows never by age, they are a work
+-- queue.
 --
 -- The table holds ids and counts, never text of messages.
 --
