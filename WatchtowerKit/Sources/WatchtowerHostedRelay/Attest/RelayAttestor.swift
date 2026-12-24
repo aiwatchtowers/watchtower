@@ -37,7 +37,8 @@ public enum HostedRelayAttestError: Error, Equatable, Sendable {
 /// The only caller of `generateAssertion`. Login and `vouch_hub` assertions share the server's
 /// counter, and a later assertion reaching the server first makes the earlier one fail (proto
 /// README "Client rules (phone)"), so each runs inside `withAssertionTurn`: one at a time, the
-/// next generated only after the previous request was answered.
+/// next generated only after the previous request was answered. `register` takes the turn too: it may replace the
+/// stored key, so the three writers of the key id (register, login, vouch) never overlap.
 public actor RelayAttestor {
     private static let logger = Logger(subsystem: "WatchtowerKit", category: "HostedRelay")
 
@@ -91,15 +92,15 @@ public actor RelayAttestor {
             return attestation
         } catch {
             let failure = AppAttestFailure.classify(error)
-            guard failure == .invalidKey else { throw transient("generateAssertion", failure) }
-            Self.logger.info("app attest generateAssertion: invalid key, attesting a new one")
+            guard failure.discardsKey else { throw transient("generateAssertion", failure) }
+            Self.logger.info("app attest generateAssertion: \(Self.code(failure), privacy: .public), attesting a new key")
             await keys.setKeyID(nil)
             return try await freshAttestation(clientDataHash: clientDataHash)
         }
     }
 
     /// For `vouch_hub`: an assertion by the stored key over the vouch `clientDataHash`. Called inside
-    /// `withAssertionTurn`. No stored key, or `invalidKey` (the key is then discarded), throws
+    /// `withAssertionTurn`. No stored key, or one that cannot sign (`discardsKey`; it is then discarded), throws
     /// `NoAssertionKey`: the caller logs in again, which attests afresh (lost-key path), and retries.
     public func vouchAssertion(clientDataHash: Data) async throws -> Relay_V1_Attestation {
         guard attest.isSupported else { throw HostedRelayAttestError.notSupported }
@@ -112,14 +113,14 @@ public actor RelayAttestor {
             return attestation
         } catch {
             let failure = AppAttestFailure.classify(error)
-            guard failure == .invalidKey else { throw transient("generateAssertion", failure) }
-            Self.logger.info("app attest generateAssertion: invalid key, attesting a new one at the next login")
+            guard failure.discardsKey else { throw transient("generateAssertion", failure) }
+            Self.logger.info("app attest generateAssertion: \(Self.code(failure), privacy: .public), attesting a new key at the next login")
             await keys.setKeyID(nil)
             throw NoAssertionKey()
         }
     }
 
-    /// Runs `body` (an assertion and the request that carries it) when no other body runs, in the
+    /// Runs `body` (an assertion or a register's attestation, and the request that carries it) when no other body runs, in the
     /// order the callers came. The body must not wait for another turn (a login inside a vouch's
     /// turn would wait forever).
     public func withAssertionTurn<T: Sendable>(_ body: @Sendable () async throws -> T) async throws -> T {
@@ -168,8 +169,8 @@ public actor RelayAttestor {
         return .seconds(min(1 << exponent, 300))
     }
 
-    /// generateKey when no key is stored, then attestKey; an `invalidKey`
-    /// discards the key and tries once more with a new one.
+    /// generateKey when no key is stored, then attestKey; an `invalidKey`, or the `invalidInput` of a key attested
+    /// before (a phone that registers again), discards the key and tries once more with a new one.
     private func freshAttestation(clientDataHash: Data) async throws -> Relay_V1_Attestation {
         var regenerated = false
         while true {
@@ -184,10 +185,10 @@ public actor RelayAttestor {
                 return attestation
             } catch {
                 let failure = AppAttestFailure.classify(error)
-                // An invalid key is never reused; serverUnavailable keeps it (Apple: reuse the key).
-                if failure == .invalidKey { await keys.setKeyID(nil) }
-                guard failure == .invalidKey, !regenerated else { throw transient("attestKey", failure) }
-                Self.logger.info("app attest attestKey: invalid key, generating a new one")
+                // An invalid or already attested key is never reused; serverUnavailable keeps it (Apple: reuse the key).
+                if failure.discardsKey { await keys.setKeyID(nil) }
+                guard failure.discardsKey, !regenerated else { throw transient("attestKey", failure) }
+                Self.logger.info("app attest attestKey: \(Self.code(failure), privacy: .public), generating a new key")
                 regenerated = true
             }
         }
@@ -214,6 +215,7 @@ public actor RelayAttestor {
     private static func code(_ failure: AppAttestFailure) -> String {
         switch failure {
         case .invalidKey: return "invalid_key"
+        case .invalidInput: return "invalid_input"
         case .serverUnavailable: return "server_unavailable"
         case .other(let code): return code
         }

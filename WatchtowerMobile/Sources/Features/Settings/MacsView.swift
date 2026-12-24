@@ -47,7 +47,8 @@ struct MacsView: View {
         guard let center else { return nil }
         return RelayCardModel(
             availability: availability, phase: center.phase, unconfirmedPurchase: center.unconfirmed != nil,
-            deletion: deletion?.state ?? .idle, hasIdentity: hasIdentity, subscription: subscription
+            deletion: deletion?.state ?? .idle, hasIdentity: hasIdentity, subscription: subscription,
+            noAnswer: center.readNoAnswer
         )
     }
 

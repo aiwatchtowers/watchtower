@@ -25,7 +25,7 @@ typealias RelayAccountAnswer = (paying: Bool, macs: [String])
 /// |---|---|---|---|
 /// | hub on iCloud, offers Relay | available | yes, but every slot holds another Mac, and iCloud is usable | `.cloudKit` |
 /// | offers Relay | available | yes | `.relay` (also for a hub on iCloud) |
-/// | offers Relay | available | none (unreachable, backoff), device entitled | `.refuse(.relayUnreachable)` |
+/// | offers Relay | available | none, device entitled | `.refuse` with its reason (`RelayNoAnswer`: `.relayUnreachable`, `.relayNotVerified`, `.relayFailed`) |
 /// | hub on iCloud | available | none (a failed registration included, even one asking for an update), device not entitled | `.cloudKit` |
 /// | hub on iCloud | available | a registration asking for an update, device entitled | `.refuse(.updateApp)` |
 /// | offers Relay | available | `.updateRequired` (on a hub on iCloud: of the read, not of the registration) | `.refuse(.updateApp)` |
@@ -46,12 +46,12 @@ enum LinkRoutePolicy {
     ) async -> LinkRoute {
         await route(
             code, relay: relay, entitled: entitled, iCloudUsable: { true },
-            account: { await paying().map { (paying: $0, macs: []) }.mapError(AccountFailure.refused) }
+            account: { await paying().map { (paying: $0, macs: []) }.mapError { .refused($0) } }
         )
     }
 
     /// `account` is asked only when the code offers Relay and the relay is available. On a hub on Relay, an answer
-    /// that is not a definite yes or no refuses with `.relayUnreachable`: it is never read as "not paying". On a hub
+    /// that is not a definite yes or no refuses with its reason: it is never read as "not paying". On a hub
     /// on iCloud it does so only when `entitled` (the device's StoreKit entitlement, read only then) says this phone
     /// pays; otherwise the phone links over iCloud as before. A paying phone whose slots all hold other Macs links an
     /// iCloud hub over iCloud rather than stop at the slots screen, but only when `iCloudUsable` (asked only then):
@@ -80,7 +80,7 @@ enum LinkRoutePolicy {
             // A registration that failed (an update asked for included) is a read without an answer: the free
             // iCloud path stays open (#2488); a phone that pays is told what stops it.
             case .failure(.notRegistered(.updateRequired)): return await entitled() ? .refuse(.updateApp) : .cloudKit
-            case .failure: return await entitled() ? .refuse(.relayUnreachable) : .cloudKit
+            case .failure(let failure): return await entitled() ? .refuse(failure.reason.linkFailure) : .cloudKit
             }
         }
         guard code.offersRelay, let mac = code.relayDeviceID,
@@ -92,7 +92,7 @@ enum LinkRoutePolicy {
         case let .success(answer): return answer.paying ? .relay(mac: mac, authPub: authPub) : cannotUse
         case .failure(.refused(.notPaying)): return cannotUse
         case .failure(.refused(.updateRequired)), .failure(.notRegistered(.updateRequired)): return .refuse(.updateApp)
-        case .failure: return .refuse(.relayUnreachable)
+        case .failure(let failure): return .refuse(failure.reason.linkFailure)
         }
     }
 
@@ -108,8 +108,8 @@ enum LinkRoutePolicy {
         code.offersRelay && (code.transports.map { $0.contains("relay") } ?? true) && code.switchesToRelay
     }
 
-    /// The paying check over the relay's account state. Only `.updateRequired` keeps its meaning; every other
-    /// failure, mapped or not, is transient (`.unreachable`).
+    /// The paying check over the relay's account state. A failure the pairing does not map is transient (`.unreachable`):
+    /// its readers only ask whether the answer is definite.
     static func paying(_ accountState: () async throws -> RelayAccountAnswer) async -> Result<Bool, HostedRelayPairing.Refusal> {
         await account(accountState).map(\.paying).mapError(\.refusal)
     }
@@ -121,36 +121,41 @@ enum LinkRoutePolicy {
             return .success(try await accountState())
         } catch let failed as RelayRegistrationFailed {
             return .failure(.notRegistered(failed.refusal))
-        } catch HostedRelayPairing.Refusal.updateRequired {
-            return .failure(.refused(.updateRequired))
         } catch HostedRelayPairing.Refusal.notPaying {
             return .success((paying: false, macs: []))
         } catch {
-            return .failure(.refused(.unreachable))
+            return .failure(.refused(error as? HostedRelayPairing.Refusal))
         }
     }
 
-    /// Why the route's account read has no answer.
+    /// Why the route's account read has no answer. A nil refusal: the relay answered something the pairing does not map, or
+    /// this iPhone failed before the call.
     enum AccountFailure: Error, Equatable {
         /// The read (or its login) failed.
-        case refused(HostedRelayPairing.Refusal)
+        case refused(HostedRelayPairing.Refusal?)
         /// The phone's registration before its first read failed (#2488): on a hub on iCloud it never blocks the
         /// iCloud path, not even when it asks for an update.
-        case notRegistered(HostedRelayPairing.Refusal)
+        case notRegistered(HostedRelayPairing.Refusal?)
 
-        var refusal: HostedRelayPairing.Refusal {
+        private var mapped: HostedRelayPairing.Refusal? {
             switch self {
             case let .refused(refusal), let .notRegistered(refusal): refusal
             }
         }
+
+        var refusal: HostedRelayPairing.Refusal { mapped ?? .unreachable }
+
+        /// What the link screen says.
+        var reason: RelayNoAnswer { mapped.map { RelayNoAnswer($0) } ?? .failed }
     }
 }
 
 /// The phone's registration on the relay, run once before its first account read, failed with `refusal`
-/// (`.updateRequired` when App Attest or the relay asks for an update, `.attestationBackoff` with its end, else
-/// `.unreachable`). Routing unwraps it (`LinkRoutePolicy.account`); every other reader of the account maps `refusal`.
+/// (`.updateRequired` when App Attest or the relay asks for an update, `.attestationBackoff` with its end, `.unreachable`
+/// when the relay did not answer, nil for anything else). Routing unwraps it (`LinkRoutePolicy.account`); every other
+/// reader of the account maps `refusal`.
 struct RelayRegistrationFailed: Error {
-    let refusal: HostedRelayPairing.Refusal
+    let refusal: HostedRelayPairing.Refusal?
 }
 
 /// StoreKit's word on this device's Relay subscription (#3349): held, definitely none, or no answer (a read that timed

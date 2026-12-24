@@ -906,13 +906,17 @@ final class RelayLinkingTests: XCTestCase {
         XCTAssertFalse(try keysHeld())
     }
 
-    func testOpenUnreachableIsRelayUnreachable() async throws {
-        for (error, failure) in [
-            (HostedRelayPairing.Refusal.unreachable, LinkFailure.relayUnreachable),
-            (.attestationBackoff(until: start), .relayUnreachable),
-            (.updateRequired, .updateApp),
-            (.replacementLimit, .relayUnreachable)
-        ] {
+    func testARefusedOpenSaysWhyAndOnlyNoAnswerIsUnreachable() async throws {
+        let cases: [(any Error, LinkFailure)] = [
+            (HostedRelayPairing.Refusal.unreachable, .relayUnreachable),
+            (HostedRelayPairing.Refusal.attestationBackoff(until: start), .relayNotVerified),
+            (HostedRelayPairing.Refusal.updateRequired, .updateApp),
+            (HostedRelayPairing.Refusal.replacementLimit, .relayFailed),
+            (HostedRelayError.server(code: .forbidden, retryAfter: nil), .relayFailed),
+            (HostedRelayError.attestation(.notSupported), .relayNotVerified),
+            (HostedRelayError.server(code: .notFound, retryAfter: nil), .macNotOnRelay(macName: "build-box"))
+        ]
+        for (error, failure) in cases {
             relay.fail("open", with: error)
             let model = makeModel()
             await model.open(relayCode().url())

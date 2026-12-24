@@ -160,8 +160,8 @@ final class OrangeToneTests: XCTestCase {
     func testTheRelayLinkingScreensNeverDrawOrange() {
         let failures: [LinkFailure] = [
             .expired, .signIn, .cannotShare, .noAnswer, .refused, .updateApp, .updateMac, .iCloud("offline"), .local("disk"),
-            .tooManyMacs, .needsRelay(macName: "build-box"), .relayUnreachable, .macOnRelay(macName: "Work Mac"),
-            .macNotOnRelay(macName: "build-box")
+            .tooManyMacs, .needsRelay(macName: "build-box"), .relayUnreachable, .relayNotVerified, .relayFailed,
+            .macOnRelay(macName: "Work Mac"), .macNotOnRelay(macName: "build-box")
         ]
         var uses = failures.flatMap(\.toneUses)
         let now = Date()

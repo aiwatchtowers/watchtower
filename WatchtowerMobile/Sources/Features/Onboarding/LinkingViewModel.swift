@@ -1772,12 +1772,12 @@ extension LinkingViewModel {
         case .notPaying: .needsRelay(macName: code.macName)
         case .updateRequired: .updateApp
         case .pairingExpired: .expired
-        case .replacementLimit, .slotsFull, .unreachable, .attestationBackoff: .relayUnreachable
+        case let refusal?: RelayNoAnswer(refusal).linkFailure
         case nil:
             if case HostedRelayError.server(code: .notFound, _)? = error as? HostedRelayError {
                 .macNotOnRelay(macName: code.macName)
             } else {
-                .relayUnreachable
+                RelayNoAnswer(error).linkFailure
             }
         }
     }
