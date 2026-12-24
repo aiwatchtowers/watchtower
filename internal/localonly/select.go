@@ -144,6 +144,13 @@ func (g guard) staysHere(ctx context.Context) (ai config.AIConfig, stays bool, e
 	return ai, slices.ContainsFunc(raw, func(s digest.RawSource) bool { return ai.LocalOnly.Covers(string(s)) }), nil
 }
 
+// StaysLocal lets pipelines plan their calls (digest.StaysLocal). Generate
+// decides anew.
+func (g guard) StaysLocal(ctx context.Context) bool {
+	_, stays, err := g.staysHere(ctx)
+	return err == nil && stays
+}
+
 // Generate implements digest.Generator.
 func (g guard) Generate(ctx context.Context, system, user, session string) (string, *digest.Usage, string, error) {
 	ai, stays, err := g.staysHere(ctx)

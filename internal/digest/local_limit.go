@@ -10,7 +10,8 @@ import (
 
 // A local model that works but cannot do one channel (too long, no usable
 // reply) must not hold up the others: a failed batch is halved down to that
-// channel, and after its third failure the channel's window is passed over.
+// channel, a window that is too long is cut (local_split.go), and after the
+// third failure at the start of a window what was sent of it is passed over.
 // Only failures of the local model count (ai_local_state); every other failed
 // call keeps its channels due, as it always did.
 
@@ -27,11 +28,26 @@ var ErrLocalRetry = errors.New("tried again on the next run")
 // asks the error itself, as ProviderDeferred does: localonly builds on this
 // package.
 func localItemFailure(err error) (failed, sent bool) {
-	var item interface{ LocalItemFailure() (sent bool) }
+	var item localItemError
 	if !errors.As(err, &item) {
 		return false, false
 	}
-	return true, item.LocalItemFailure()
+	_, sent = item.LocalItemFailure()
+	return true, sent
+}
+
+// tooLongForLocal reports whether the prompt did not fit the local model.
+func tooLongForLocal(err error) bool {
+	var item localItemError
+	if !errors.As(err, &item) {
+		return false
+	}
+	tooLong, _ := item.LocalItemFailure()
+	return tooLong
+}
+
+type localItemError interface {
+	LocalItemFailure() (tooLong, sent bool)
 }
 
 func localRetry(err error) error { return fmt.Errorf("%w (%w)", err, ErrLocalRetry) }
@@ -51,19 +67,34 @@ func (e batchEntry) localItem() string {
 // goesAlone reports whether the entry gets a call of its own: the local model
 // failed at it, or at a batch with it that was not halved.
 func (p *Pipeline) goesAlone(e batchEntry) bool {
+	_, alone := p.aloneThrough(e)
+	return alone
+}
+
+// aloneThrough also returns where the entry is to be cut, 0 for nowhere.
+func (p *Pipeline) aloneThrough(e batchEntry) (tsUnix float64, alone bool) {
 	p.aloneMu.Lock()
 	defer p.aloneMu.Unlock()
-	return p.alone[e.localItem()]
+	tsUnix, alone = p.alone[e.localItem()]
+	return tsUnix, alone
 }
 
 func (p *Pipeline) sendAlone(items ...string) {
+	for _, item := range items {
+		p.resumeAt(item, 0)
+	}
+}
+
+// resumeAt sends the item alone the next time, cut at tsUnix when that is not
+// 0; a cut known before stays.
+func (p *Pipeline) resumeAt(item string, tsUnix float64) {
 	p.aloneMu.Lock()
 	defer p.aloneMu.Unlock()
 	if p.alone == nil {
-		p.alone = map[string]bool{}
+		p.alone = map[string]float64{}
 	}
-	for _, item := range items {
-		p.alone[item] = true
+	if _, known := p.alone[item]; !known || tsUnix > 0 {
+		p.alone[item] = tsUnix
 	}
 }
 
@@ -83,11 +114,28 @@ func (p *Pipeline) loadLocalFailures() {
 	p.sendAlone(items...)
 }
 
+// planLocal applies to entries bound for the local model what earlier runs
+// found out: which go alone, where they are cut, which are passed over.
+func (p *Pipeline) planLocal(entries []batchEntry) []batchEntry {
+	entries = p.passSkipped(entries)
+	for i, e := range entries {
+		through, alone := p.aloneThrough(e)
+		if through > 0 {
+			e = e.through(through)
+		}
+		e.alone = alone
+		entries[i] = e
+	}
+	return entries
+}
+
 // passSkipped drops the windows already passed over from a history backfill.
-// Its marks last one call, so a chunk that is run again would send them again.
-// `slack backfill` does send them: the owner asked for the range anew.
+// Its marks last one call, so a chunk that is run again would send them again;
+// the receipt of stampSkipped says how far the skip went. `slack backfill`
+// does send them: the owner asked for the range anew.
 func (p *Pipeline) passSkipped(entries []batchEntry) []batchEntry {
-	if p.backfill == nil || p.backfill.only != nil {
+	b := p.backfill
+	if b == nil || b.only != nil {
 		return entries
 	}
 	return slices.DeleteFunc(entries, func(e batchEntry) bool {
@@ -95,11 +143,29 @@ func (p *Pipeline) passSkipped(entries []batchEntry) []batchEntry {
 		if err != nil {
 			p.logger.Printf("digest: warning: %v", err)
 		}
-		if skipped {
-			p.stampConsidered(e.channelID, e.consideredThrough)
+		if !skipped {
+			return false
 		}
-		return skipped
+		receipts, err := p.db.HistoryBackfillConsidered(b.accountID, b.from, b.to)
+		if err != nil {
+			p.logger.Printf("digest: warning: reading how far channel %s was passed over: %v", e.channelID, err)
+		}
+		if receipts[e.channelID] <= e.since {
+			return false
+		}
+		p.stampConsidered(e.channelID, receipts[e.channelID])
+		return true
 	})
+}
+
+// stampSkipped moves the channel's mark past an entry that is given up on.
+func (p *Pipeline) stampSkipped(e batchEntry) {
+	if b := p.backfill; b != nil && b.only == nil && !b.durable {
+		if err := p.db.SetHistoryBackfillConsidered(b.accountID, e.channelID, b.from, b.to, e.consideredThrough); err != nil {
+			p.logger.Printf("digest: warning: recording how far channel %s was passed over: %v", e.channelID, err)
+		}
+	}
+	p.stampConsidered(e.channelID, e.consideredThrough)
 }
 
 // countLocalFailure counts err as an attempt at the entry when it is a failure
@@ -107,7 +173,7 @@ func (p *Pipeline) passSkipped(entries []batchEntry) []batchEntry {
 // the last attempt and the entry is passed over. Its messages stay stored and
 // searchable, and the next ones start a window with attempts of its own.
 func (p *Pipeline) countLocalFailure(e batchEntry, err error) error {
-	if failed, _ := localItemFailure(err); !failed {
+	if failed, _ := localItemFailure(err); !failed || errors.Is(err, ErrLocalRetry) {
 		return err
 	}
 	item := e.localItem()
@@ -116,13 +182,17 @@ func (p *Pipeline) countLocalFailure(e batchEntry, err error) error {
 		return errors.Join(err, recordErr)
 	}
 	if !skipped {
-		p.sendAlone(item)
+		cut := 0.0
+		if e.behind {
+			cut = e.consideredThrough // the same piece again
+		}
+		p.resumeAt(item, cut)
 		return localRetry(err)
 	}
 	p.logger.Printf("digest: channel %s: the local model failed %d times, passing over %d message(s): %v",
 		e.channelID, attempts, len(e.msgs), err)
 	p.forgetAlone(item)
-	p.stampConsidered(e.channelID, e.consideredThrough)
+	p.stampSkipped(e)
 	return nil
 }
 

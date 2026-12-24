@@ -20,10 +20,11 @@ import (
 
 // itemFailure stands in for localonly.ItemError, which this package cannot
 // import.
-type itemFailure struct{ sent bool }
+type itemFailure struct{ tooLong, sent bool }
 
-func (itemFailure) Error() string            { return "the local model's answer can't be used" }
-func (f itemFailure) LocalItemFailure() bool { return f.sent }
+func (itemFailure) Error() string { return "the local model's answer can't be used" }
+
+func (f itemFailure) LocalItemFailure() (tooLong, sent bool) { return f.tooLong, f.sent }
 
 var errBadReply = itemFailure{sent: true}
 
@@ -36,7 +37,10 @@ type limitGenerator struct {
 	bad   map[string]error
 	calls []string                       // the names in each call, joined
 	on    func(n int, seen string) error // decides before bad, when set
+	cloud bool                           // the calls do not stay on this Mac
 }
+
+func (g *limitGenerator) StaysLocal(context.Context) bool { return !g.cloud }
 
 func (g *limitGenerator) Generate(ctx context.Context, system, user, _ string) (string, *Usage, string, error) {
 	g.mu.Lock()
@@ -255,6 +259,26 @@ func TestLocalLimit_FailedChannelGoesAlone(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, 2, n)
 	assert.ElementsMatch(t, []string{"poison", "alpha beta"}, r.gen.took())
+}
+
+// Once the switch is off, a count left over changes no cloud call.
+func TestLocalLimit_LeftoverCountCostsNoCloudCall(t *testing.T) {
+	r := newLimitRig(t, hourAgo())
+	r.gen.bad["poison"] = errBadReply
+	_, err := r.run()
+	require.NoError(t, err)
+	require.Equal(t, 1, r.attempts("poison"))
+	r.gen.took()
+
+	r.gen.cloud = true
+	delete(r.gen.bad, "poison")
+	for _, name := range []string{"alpha", "beta"} {
+		seedRangeMessages(t, r.db, r.gen.ids[name], name, hourAgo()+1800, 5)
+	}
+	_, err = r.run()
+	require.NoError(t, err)
+	assert.Equal(t, []string{"alpha beta poison"}, r.gen.took())
+	assert.Zero(t, r.attempts("poison"), "the digest clears it")
 }
 
 func TestLocalLimit_ModelGoesAwayWhileHalving(t *testing.T) {

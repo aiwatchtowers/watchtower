@@ -202,10 +202,10 @@ type Pipeline struct {
 	}
 
 	// alone holds the channel windows (batchEntry.localItem) that get a call of
-	// their own; see goesAlone. aloneMu guards it: batch workers write
-	// concurrently.
+	// their own, and where they are cut (0: nowhere); see goesAlone and
+	// resumeAt. aloneMu guards it: batch workers write concurrently.
 	aloneMu sync.Mutex
-	alone   map[string]bool
+	alone   map[string]float64
 
 	// backfill is non-nil only while RunBackfillWindow runs (under the digest
 	// lock); see backfillScope.
@@ -746,13 +746,15 @@ func (p *Pipeline) runChannelWindows(ctx context.Context, windows []channelWindo
 
 	entries := p.buildBatchEntries(windows, nowUnix)
 	entries = p.applyDigestCooldown(entries)
-	entries = p.passSkipped(entries)
+	p.loadLocalFailures()
+	if StaysLocal(WithSource(ctx, localItemTag), p.generator) {
+		entries = p.planLocal(entries)
+	}
 	if len(entries) == 0 {
 		p.logger.Println("digest: no channels with visible messages")
 		return 0, nil, nil
 	}
 
-	p.loadLocalFailures()
 	batches := p.planChannelBatches(entries)
 
 	total := len(entries)
@@ -943,6 +945,7 @@ func (p *Pipeline) buildBatchEntry(w channelWindow, nowUnix float64) (batchEntry
 		channelID:         channelID,
 		channelName:       p.channelName(channelID),
 		since:             w.since,
+		afterSince:        w.afterSince,
 		unmarked:          w.unmarked,
 		consideredThrough: consideredThrough,
 		msgs:              msgs,
@@ -1081,7 +1084,7 @@ func (p *Pipeline) planChannelBatches(entries []batchEntry) [][]batchEntry {
 	var highEntries, medEntries, lowEntries []batchEntry
 	for _, e := range entries {
 		switch {
-		case e.visibleCount > config.DefaultBatchHighActivityThreshold || p.goesAlone(e):
+		case e.visibleCount > config.DefaultBatchHighActivityThreshold || e.alone:
 			highEntries = append(highEntries, e)
 		case e.visibleCount >= config.DefaultBatchLowActivityThreshold:
 			medEntries = append(medEntries, e)
@@ -1133,8 +1136,29 @@ type batchAggregator struct {
 	errorsMu  sync.Mutex
 	errors    []error
 	// spare is what is left of the run's budget of model calls
-	// (DefaultMaxBatchesPerRun) for halving batches.
-	spare atomic.Int32
+	// (DefaultMaxBatchesPerRun) for halving batches and for catchUp.
+	spare    atomic.Int32
+	deferred atomic.Bool // a call waits for a model
+	behindMu sync.Mutex
+	behind   []channelWindow // what follows the pieces done; see catchUp
+}
+
+// addBehind notes the window after e when e is a piece of a longer one.
+func (a *batchAggregator) addBehind(e batchEntry) {
+	if !e.behind {
+		return
+	}
+	a.behindMu.Lock()
+	defer a.behindMu.Unlock()
+	a.behind = append(a.behind, channelWindow{channelID: e.channelID, since: e.consideredThrough, afterSince: e.afterSince})
+}
+
+func (a *batchAggregator) takeBehind() []channelWindow {
+	a.behindMu.Lock()
+	defer a.behindMu.Unlock()
+	windows := a.behind
+	a.behind = nil
+	return windows
 }
 
 // takeCall claims one more model call for the run; false when none is left.
@@ -1170,28 +1194,12 @@ func (a *batchAggregator) recordError(err error) {
 // dispatchChannelBatches runs worker goroutines over batches and aggregates
 // per-window results into a single Usage + count.
 func (p *Pipeline) dispatchChannelBatches(ctx context.Context, batches [][]batchEntry, total, workers int, nowUnix float64) (int, *Usage, error) {
-	batchCh := make(chan []batchEntry, len(batches))
-	for _, b := range batches {
-		batchCh <- b
-	}
-	close(batchCh)
-
 	agg := &batchAggregator{}
 	agg.spare.Store(int32(max(config.DefaultMaxBatchesPerRun-len(batches), 0)))
-	var wg sync.WaitGroup
-	for range min(workers, len(batches)) {
-		wg.Go(func() {
-			for batch := range batchCh {
-				if ctx.Err() != nil {
-					return
-				}
-				p.processEntries(ctx, batch, total, agg, nowUnix)
-			}
-		})
-	}
-	wg.Wait()
+	p.runBatches(ctx, batches, total, workers, agg, nowUnix)
+	p.catchUp(ctx, total, workers, agg, nowUnix)
 
-	totalUsage := &Usage{Tokens: agg.usage} // every worker is done (wg.Wait)
+	totalUsage := &Usage{Tokens: agg.usage} // every worker is done (runBatches)
 
 	gen := int(agg.generated.Load())
 	errs := int(agg.errCount.Load())
@@ -1209,6 +1217,30 @@ func (p *Pipeline) dispatchChannelBatches(ctx context.Context, batches [][]batch
 	}
 
 	return gen, totalUsage, nil
+}
+
+// runBatches runs the batches on worker goroutines and waits for them.
+func (p *Pipeline) runBatches(ctx context.Context, batches [][]batchEntry, total, workers int, agg *batchAggregator, nowUnix float64) {
+	batchCh := make(chan []batchEntry, len(batches))
+	for _, b := range batches {
+		batchCh <- b
+	}
+	close(batchCh)
+
+	var wg sync.WaitGroup
+	for range min(workers, len(batches)) {
+		wg.Go(func() {
+			for batch := range batchCh {
+				if ctx.Err() != nil {
+					return
+				}
+				if p.processEntries(ctx, batch, total, agg, nowUnix) {
+					agg.deferred.Store(true)
+				}
+			}
+		})
+	}
+	wg.Wait()
 }
 
 // processEntries runs one batch and reports whether a call of it waits for a
@@ -1236,13 +1268,15 @@ func (p *Pipeline) processSingleEntry(ctx context.Context, e batchEntry, total i
 	p.lastStepMu.Unlock()
 
 	stepStart := time.Now()
-	result, usage, pv, err := p.generateChannelDigest(ctx, e.channelID, e.channelName, e.msgs, sinceUnix, nowUnix)
+	e, result, usage, pv, err := p.generateFitting(ctx, e, agg, nowUnix)
 	if err != nil {
 		p.logger.Printf("digest: error generating digest for channel %s: %v", e.channelID, err)
 		agg.refundUnsent(err)
 		if failure := p.countLocalFailure(e, err); failure != nil {
 			agg.recordError(failure)
 			p.markBackfillFailed(failure, e.channelID)
+		} else {
+			agg.addBehind(e)
 		}
 		done := int(agg.completed.Add(1))
 		if p.OnProgress != nil {
@@ -1274,6 +1308,7 @@ func (p *Pipeline) processSingleEntry(ctx context.Context, e batchEntry, total i
 	p.updatePeriodBounds(sinceUnix, lastMsgTS)
 	p.stampConsidered(e.channelID, e.consideredThrough)
 	p.clearLocalFailures(e)
+	agg.addBehind(e)
 
 	p.lastStepMu.Lock()
 	p.LastStepMessageCount = len(e.msgs)
@@ -2072,7 +2107,12 @@ type batchEntry struct {
 	channelID   string
 	channelName string
 	since       float64
+	afterSince  bool // see channelWindow
 	unmarked    bool // see channelWindow
+	alone       bool // see goesAlone
+	// behind: the entry is a piece of a window too long for the local model,
+	// so more may follow it (catchUp).
+	behind bool
 	// consideredThrough is the mark to stamp once this entry's AI call returns:
 	// the newest message rendered, except where that would not advance the
 	// window (see buildBatchEntry).
