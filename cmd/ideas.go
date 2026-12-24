@@ -3,6 +3,7 @@ package cmd
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -351,7 +352,7 @@ func runIdeasMineWith(ctx context.Context, cfg *config.Config, pipe *ideas.Pipel
 	var digestWait *localonly.Waiting
 	if cfg.Streams.Enabled {
 		if err := pipe.RunStreamDigests(ctx); err != nil {
-			digestWait = localonly.AsWait(err)
+			errors.As(err, &digestWait) // also beside another pass's own failure, which is logged
 			logger.Printf("stream-digests error: %v", err)
 		}
 	}

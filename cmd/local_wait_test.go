@@ -1,9 +1,12 @@
 package cmd
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"io"
+	"log"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
@@ -198,6 +201,8 @@ type localWaitCase struct {
 	// inOutput: the command succeeds and its output carries the failure, as
 	// for any other failure.
 	inOutput func(t *testing.T, stdout string) string
+	// says is what the output must tell beside the reason.
+	says []string
 	// cloudCalls counts the run's calls that hold no raw text.
 	cloudCalls int
 	// stores are the tables the run fills before its model call.
@@ -284,6 +289,12 @@ var localWaitCases = []localWaitCase{
 		cliBuiltinGenerator = cliPooledGenerator
 		return nil
 	}},
+	{command: "ideas mine", name: "mail, and another pass fails", prepare: func(t *testing.T, w *waitCLI) []string {
+		seedIdeasMail(t, w.c3CLI, time.Now().Add(-3*time.Hour))
+		cliBuiltinGenerator = cliPooledGenerator
+		w.exec(t, `ALTER TABLE linear_accounts RENAME TO linear_accounts_hidden`)
+		return nil
+	}, says: []string{"proposed=0"}},
 	{command: "ideas mine", name: "through the recipe", prepare: func(t *testing.T, w *waitCLI) []string {
 		w.ideaTopic(t)
 		w.moved(t, ideaFinderID)
@@ -346,6 +357,11 @@ var localWaitCases = []localWaitCase{
 		w.peopleMessages(t)
 		return nil
 	}, cloudCalls: 1},
+	{command: "people generate", name: "some cards made", prepare: func(t *testing.T, w *waitCLI) []string {
+		w.peopleMessages(t)
+		w.cloudSays(t, onePeopleCard)
+		return nil
+	}, says: []string{"Generated 1 people card(s)."}, cloudCalls: 2, stores: []string{"people_cards", "people_card_summaries"}},
 	{command: "people generate", name: "with progress", prepare: func(t *testing.T, w *waitCLI) []string {
 		w.peopleMessages(t)
 		return []string{"--progress-json"}
@@ -367,7 +383,7 @@ var localWaitCases = []localWaitCase{
 		w.d, _ = slackBackfillEnv(t, "T_HOME")
 		w.keepOnThisMac(t)
 		return []string{"--account", "1", "--from", "2026-03-13", "--to", "2026-03-13"}
-	}, stores: []string{"channels", "messages", "users"}},
+	}, says: []string{"the messages are saved", "--to 2026-03-13"}, stores: []string{"channels", "messages", "users"}},
 	{command: "targets extract", prepare: args("--text", "please send the report by Friday")},
 	{command: "tracks generate", name: "before the move", prepare: func(t *testing.T, w *waitCLI) []string {
 		seedTracksDigest(t, w.d)
@@ -403,10 +419,46 @@ func (w *waitCLI) ideaTopic(t *testing.T) {
 func (w *waitCLI) peopleMessages(t *testing.T) {
 	t.Helper()
 	base := time.Now().AddDate(0, 0, -2)
-	for i := range 40 {
-		require.NoError(t, w.d.UpsertMessage(db.Message{ChannelID: "C1", UserID: []string{"U001", "U002"}[i%2],
-			Text: "please review <@U001>", TS: fmt.Sprintf("%d.000100", base.Unix()+int64(i))}))
+	w.exec(t, `UPDATE slack_accounts SET current_user_id = '1:U001'`)
+	for _, id := range []string{"1:U001", "1:U002"} {
+		require.NoError(t, w.d.UpsertUser(db.User{ID: id, Name: id}))
 	}
+	for i := range 40 {
+		require.NoError(t, w.d.UpsertMessage(db.Message{ChannelID: "C1", UserID: []string{"1:U001", "1:U002"}[i%2],
+			Text: "please review <@U001> <@U002>", TS: fmt.Sprintf("%d.000100", base.Unix()+int64(i))}))
+	}
+}
+
+// onePeopleCard is a people batch reply that leaves the owner out.
+const onePeopleCard = `[{"user_id":"1:U002","summary":"s","communication_style":"driver","decision_role":"contributor"}]`
+
+func TestLocalOnly_PeopleGenerateRecordsTheCardsItMade(t *testing.T) {
+	w := newWaitCLI(t)
+	w.peopleMessages(t)
+	w.cloudSays(t, onePeopleCard)
+	code, _, _ := execKeyCLI(t, []*cobra.Command{peopleGenerateCmd}, "", "people", "generate")
+	require.Equal(t, 1, code)
+	var items, tokens int
+	var msg string
+	require.NoError(t, w.d.QueryRow(`SELECT items_found, input_tokens, error_msg FROM pipeline_runs WHERE pipeline = 'people'`).
+		Scan(&items, &tokens, &msg))
+	assert.Equal(t, 1, items)
+	assert.Positive(t, tokens)
+	assert.Contains(t, msg, localDown)
+}
+
+// The pipelines after a sync say which work waits, also beside cards that
+// were made.
+func TestLocalOnly_PostSyncPipelinesSayWhatWaits(t *testing.T) {
+	w := newWaitCLI(t)
+	w.messages(t, 5)
+	w.peopleMessages(t)
+	w.cloudSays(t, onePeopleCard)
+	w.exec(t, `INSERT INTO digests (channel_id, type, period_from, period_to, summary, message_count, model, situations) VALUES ('C1', 'channel', ?, ?, 's', 5, 'm', '[{"topic":"plan","type":"review","participants":[{"user_id":"1:U002","role":"author"}]}]')`,
+		time.Now().AddDate(0, 0, -3).Unix(), time.Now().AddDate(0, 0, -2).Unix())
+	out := captureStdout(t, func() { runPostSyncPipelines(context.Background(), w.d, w.cfg, log.New(io.Discard, "", 0)) })
+	assert.Contains(t, out, "Digest error: "+localDown)
+	assert.Contains(t, out, "Generated 1 people card(s); others wait: "+localDown)
 }
 
 // localWaitBookkeeping are the tables a failed run may write to: the runs
@@ -441,6 +493,9 @@ func TestLocalOnly_OwnerCommandsFailWithTheReason(t *testing.T) {
 				if !strings.HasPrefix(localAnswers[c.command].shown, "the terminal") {
 					assert.Contains(t, stderr[:min(len(stderr), 300)], localDown, "the app shows 300 characters of stderr")
 				}
+			}
+			for _, s := range c.says {
+				assert.Contains(t, stdout, s)
 			}
 			calls, err := os.ReadFile(w.cloudMark)
 			if !os.IsNotExist(err) {
