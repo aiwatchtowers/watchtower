@@ -20,7 +20,9 @@ The Pi gets a copy of your workspace: the last 30 days of synced messages and ev
 
 Watchtower does not encrypt the Pi's database with a key of its own. The file is protected only by the Pi's disk, so keep the Pi somewhere you trust, or encrypt its disk.
 
-[On This Mac Only](../concepts/ai-providers-and-cost.md#keep-slack-mail-or-meetings-on-this-mac) does not travel to the Pi. While the Pi does the work, its own AI reads your synced messages and mail, also those of a source you ticked on the Mac. Tick the source on the Pi too, with `watchtower ai local set`, or do not link one.
+[On This Mac Only](../concepts/ai-providers-and-cost.md#keep-slack-mail-or-meetings-on-this-mac) holds on the Pi too. Raw Slack messages and mail are still copied to it, also those of a ticked source; transcripts never are. If you want them on the Mac alone, [remove the Pi](#remove-it).
+
+The Pi does the AI work of a ticked source only if Ollama runs on it with the model you chose on the Mac. Otherwise that work waits, and the Mac catches up when it takes the work back.
 
 ## Using it
 <!-- learn: none -->

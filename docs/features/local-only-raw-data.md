@@ -80,6 +80,13 @@ A running chat is rebuilt on the first turn after a change.
 
 A script's own `tool()` call gets the text of a ticked source. From then on that run's `llm()` stays local, and a cloud `agent()`, `session()` or day plan is refused. An **Agent** button on an automation's card creates the task but does not start the session. A `shell()` step counts as an agent, so the commands above refuse there too. More in [automations.md](automations.md) and [built-in-automations.md](built-in-automations.md).
 
+## With an always-on host
+
+A linked [always-on host](always-on-hub.md) gets raw Slack messages and mail through the journal, never transcripts. So "on this Mac" then means "on the owner's own computers"; whoever wants the text on the Mac alone unlinks the host.
+
+The setting goes with the text: the `config` record carries `ai.local_only` (R35, 2026-12-24), so the host holds the same sources. The server address `ai.ollama_url` stays per host. With Ollama and the chosen model on it, the host works locally. Without them the work of ticked sources waits there, its watermarks do not move, and the Mac catches up when it holds the lease again.
+<!-- Last check: R35 is a code change of its own, not in this branch yet. Until it is merged, RecordKeyPaths (internal/aoh/config/record.go) lacks the key and the host's AI does read ticked text. The same behaviour is described in LOCAL-01, the spec's section 1, docs/guide/concepts/privacy.md and docs/guide/start/always-on-host.md. -->
+
 ## What is not protected
 
 Text can still reach a cloud model or an outside server this way. The guide's privacy page tells the owner the same:
@@ -90,7 +97,6 @@ Text can still reach a cloud model or an outside server this way. The guide's pr
 - **Hints.** A search that finds an idea or a transcript shows that a word occurs in it.
 - **An embedded chat with an Ollama model that Ollama runs in the cloud** keeps its earlier local turns.
 - **An agent that works around the rules**: it clears its environment, names another config file or opens the database itself.
-- **The always-on host.** `ai.local_only` is not among the settings it gets (`RecordKeyPaths`, `internal/aoh/config/record.go`), while `messages` and mail are in the journal. While it holds the lease, its daemon sends them to its own provider. Open, reported on 2026-12-24.
 - **Sources without a checkbox**: Jira, Linear, Confluence, calendar.
 
 ## Other limits

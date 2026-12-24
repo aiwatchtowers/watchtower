@@ -32,7 +32,8 @@
 3. What the owner types, pastes or presses for, and a target that already holds message text.
 4. Quick Connections and an automation's own `mcp()` and `shell()` arguments: they go to the server or command the owner gave them to.
 5. An agent that works around the rules: one that clears its environment markers, names another config file or opens the database itself. The rules keep text out of the ordinary paths; they are not a sandbox.
-6. A linked always-on host: the setting does not reach it, while synced messages and mail do. **Open, reported on 2026-12-24.** Until it is decided, the switch must be set on that host too.
+
+**The owner's always-on host** counts as the owner's own computer, not as an exception: raw Slack messages and mail are copied to it (transcripts never are), and the setting goes with them in the `config` record. There the work of a ticked source runs on that host's own local model, or waits. (2026-12-24, ruling R35. **Last check:** the code change and its guard tests are not in this branch yet; add the tests below when they are.)
 
 **Why locked:** The owner ticks a source because its text may not leave this Mac. One path that quietly falls back to the cloud breaks that promise, and nobody would see it happen.
 

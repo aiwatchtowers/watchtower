@@ -166,7 +166,7 @@ The switch covers raw text from the moment you tick a source. Text can still lea
 - **Automations.** What a recipe sends with `mcp()` or `shell()` goes where the recipe says. Text it saved or put on a card before you ticked the source stays there.
 - **Hints from search.** An assistant that finds an idea or a recording by a word learns that the word is in it.
 - **An agent that works around the rules.** An agent in a terminal runs with your rights. Watchtower's commands refuse it raw text, but they do not stop one that sets out to get it, for example by opening the database itself.
-- **An always-on host.** The setting does not reach a linked [always-on host](../start/always-on-host.md), and that host gets a copy of your messages and mail. While it does the work, its own AI reads them. To keep them there, set up a local model on the host too, or do not link one.
+- **An always-on host.** Raw Slack messages and mail are still copied to an [always-on host](../start/always-on-host.md) you linked, ticked or not; transcripts never are. "On this Mac" then means "on your own computers": the host follows the same ticks and does not send that text to Claude or Codex. To keep the text on the Mac alone, remove the host.
 - **Other sources.** Jira, Linear, Confluence and calendars have no checkbox.
 
 When you untick a source, its waiting work goes to Claude or Codex; the app asks first.

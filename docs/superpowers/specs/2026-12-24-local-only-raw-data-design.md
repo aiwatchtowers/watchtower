@@ -37,8 +37,10 @@ test covered digests, recaps, memory pages and tracks only; tracks came out thin
   database, which cannot be split by source. The chat replaces it.
 - If the local model fails three times on the same item, say one mail thread, that item is skipped and will be missing
   from digests, memory or ideas. The settings screen says how many were skipped.
-- (2026-12-24, open) A linked always-on host does not get this setting, but it does get a copy of synced messages and
-  mail. While it holds the work, its own AI reads them. Whether the setting should travel is not decided.
+- (2026-12-24, R35) A linked always-on host still gets a copy of raw Slack messages and mail, never of transcripts.
+  "On this Mac" then means "on your own computers". The setting travels with the copy: without a local model of its
+  own, the host leaves the work of ticked sources waiting, and the Mac catches up when it takes the work back. Whoever
+  wants the text on the Mac alone unlinks the host.
 
 **Not in v1.** Jira, Linear, Confluence and calendar checkboxes; per-channel or per-account choice; installing or
 starting the local server for you; labelling the data itself.
