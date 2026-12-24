@@ -225,6 +225,7 @@ type Daemon struct {
 	lastCoachFailed     time.Time // when the coach's last run failed (retried a day later)
 	lastCoachCommits    time.Time // when the coach's daily commit check last ran (in memory: a restart checks again)
 	lastLLMPrune        time.Time // when phaseLLMLedger last pruned llm_calls (once per day)
+	lastLocalStatePrune time.Time // when phaseLocalState last pruned ai_local_state (once per day)
 	lastIdeasLockSkip   time.Time // when phaseIdeas last LOGGED a lock-held skip (GB7 — throttles the log line, not the skip itself)
 	lastStreams         time.Time // when the stage-1 stream digests last ran (throttled by streams.interval_hours, decoupled from ideas.enabled)
 	lastStreamsLockSkip time.Time // when phaseStreamDigests last LOGGED a lock-held skip (the lastIdeasLockSkip precedent)
@@ -740,6 +741,7 @@ func (d *Daemon) runSync(ctx, fetchCtx context.Context) {
 	// First of all: this cycle's AI usage counts the calls other processes
 	// spooled since the last one.
 	d.phaseLLMLedger(ctx)
+	d.phaseLocalState(ctx)
 	// Every cycle, before the fetches: the keep-awake hold while anything
 	// is handed to Watchman, the arm sidecar, the slept-through gaps.
 	d.phaseWatchmanUpkeep(ctx)

@@ -1133,6 +1133,7 @@ var Tables = map[string]TableSpec{
 	"external_connections":      {Class: HostLocal}, // each host signs its own Quick Connections in (spec §3 mcp(), Task 24)
 	"external_connection_tools": {Class: HostLocal}, // each host lists its own Quick Connection tools
 	"media_state":               {Class: HostLocal}, // the media phase runs per host
+	"ai_local_state":            {Class: HostLocal}, // work waiting for, or failed on, this host's own local model
 	"meeting_prep_cache":        {Class: HostLocal}, // cache
 	// the outbox of notices this host detected, read by this host's own
 	// hub and pruned after 7 days; a peer's rows would push them twice
