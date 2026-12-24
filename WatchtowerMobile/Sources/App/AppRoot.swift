@@ -126,6 +126,11 @@ final class AppRoot {
         await UNUserNotificationCenter.current().notificationSettings().authorizationStatus
     }
 
+    /// iOS's own prompt; tests replace it, so none stays on their simulator.
+    @ObservationIgnored var promptForNotifications: @MainActor () async throws -> Void = {
+        _ = try await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge])
+    }
+
     /// The running permission read (a test awaits it).
     @ObservationIgnored private(set) var notificationNote: Task<Void, Never>?
 
@@ -367,6 +372,7 @@ final class AppRoot {
     /// `launch(pendingHubID:)` keeping every hub `keeping` names: the pending link's and the confirmed Relay links'.
     @discardableResult
     func launch(keeping: @escaping @MainActor () -> Set<String>) -> Task<Void, Never> {
+        showPendingFirstLoad()
         let pass = Task { [linking, registry, paths, factory, startWork] in
             await linking.dropUnencryptedLinks()
             let end = startWork?("hub-orphans")
@@ -384,6 +390,14 @@ final class AppRoot {
         }
         launched = whole
         return whole
+    }
+
+    /// The app closed during the first sync: its screen comes back before the tabs show, unless the owner had opened
+    /// them (#3549). A link that resumes then takes the screen over.
+    private func showPendingFirstLoad() {
+        guard let hubID = env.activeHubID, env.session(hubID)?.firstLoad?.openedEarly == false,
+              let row = linkedHubs().first(where: { $0.hubID == hubID && $0.state == .linked }) else { return }
+        linking.showFirstLoad(hubID: hubID, macName: row.link.macName)
     }
 
     /// At launch: links saved before encryption are dropped (scan again),
@@ -1317,7 +1331,7 @@ extension AppRoot: LinkHost {
 
     func requestNotificationPermission() async {
         do {
-            _ = try await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge])
+            try await promptForNotifications()
         } catch {
             Self.logger.warning("notification permission request failed: \(error.localizedDescription, privacy: .public)")
         }
