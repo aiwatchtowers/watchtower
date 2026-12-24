@@ -160,7 +160,7 @@ through the handlers' guarded writes. Migrations (`internal/hub/state/migrations
   `pending_devices.app_version`. Model and version are written at link (the pending row carries the hello's) and
   refreshed by the phone's device record (an empty value keeps the stored one); `Store.SavePhoneContacts(hubWide,
   devices)` writes each phone's `last_contact_at` (never moving it back) with `hub_meta`'s hub-wide contact each daemon
-  cycle, and `Config.Contact(device, at)` feeds it. A re-link keeps the phone's stored grants.
+  cycle, and `Config.Contact(device, at)` feeds it. A re-link keeps the phone's stored grants unless the confirm carries `grants` ("Grants chosen before Link" below).
 - `00022_device_notifications_off` (#2837) — `devices.notifications_off INTEGER NOT NULL DEFAULT 0`, written only from the
   phone's `device` record.
 
@@ -601,7 +601,10 @@ decisions asks #843, #851, #956; the plan's Global Constraints are the contract)
     they hold. A yes with a missing key is refused by the hub as `bad_request` (`ControlRequest.UnmarshalJSON`); on the
     CLI's stdin such a line is never a yes (`readPairConfirm` reads it as any malformed line, a no).
     `start_sessions` without `typing` is `bad_request` too (`link.ErrStartNeedsTyping`). A refusal as `bad_request`
-    changes nothing and the request waits.
+    changes nothing; a socket client whose stream stays open may answer again. `hub pair` does not: `pairStream` ends
+    with "the hub refused the request as malformed", and the closing stream retires a CloudKit code it issued
+    (`hubRuntime.abandonCode`: its waiting phones read `not_confirmed`), while a request under a relay code waits until
+    the code expires or another replaces it.
   - **One transaction.** `Center.ConfirmRequest` writes the four grants and `decided_at` in the transaction that links
     (`saveGrantsTx`): a failed write links nothing, and a refusal, `code_changed`, an expired or used code and a
     repeated confirm write none. It also clears `permissions_requested`, which belongs to the old link, so a reset

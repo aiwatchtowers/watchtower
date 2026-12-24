@@ -110,18 +110,18 @@ kind: feature
 since: 0.26.2
 -->
 <!-- learn
-id: iphone-type-into-sessions
+id: iphone-type-from-phone
 title: Type into a session from the phone
-text: Turn on **Type into sessions from this phone** and **Allow…** it on the Mac to send a session a line.
+text: Turn on **Type into sessions from this phone**, allow it on the Mac, then send a session a line.
+changed: The Mac can now allow typing while you link the phone.
+replaces: [iphone-type-into-sessions]
 area: iphone
 level: power
 kind: feature
-since: 0.24.0
+since: next
 -->
 
-Allow it on the Mac, when linking or later with **Allow…** on the phone's row. Either way, typing and permission prompts also need their iPhone switch, off at first.
-
-Three switches under **Apps → Settings → Workbench**:
+Three switches on the phone, under **Apps → Settings → Workbench**, also need the Mac's permission, given when linking or later with **Allow…**. The typing and permission switches start off either way.
 
 - **Start sessions from this phone** starts a session on the Mac's default agent: from a target, or from the Workbench's **New session** with **No target** and a task you type, which names it. The Mac must allow typing and **Starting sessions**; until then **Start session** stays off and says why.
 - **Type into sessions from this phone** sends a line to a running session. Until allowed, the Mac's row shows **Asks to type into sessions**. **Revoke** takes it back.
