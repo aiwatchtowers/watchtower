@@ -202,6 +202,30 @@ func TestIdeas01_LocalMailThreadSkippedAfterThree(t *testing.T) {
 	assert.Empty(t, r.gen.took())
 }
 
+// routedLimitGen is limitGen behind provider routing: passes keep extraction
+// windows then, and the commit of a window moves the floor.
+type routedLimitGen struct{ *limitGen }
+
+func (routedLimitGen) RoutingPreflight(context.Context) error { return nil }
+
+// The part committed next to a failed thread completes a window that ends
+// there, never the whole one.
+func TestIdeas01_RoutedMailThreadSkippedAfterThree(t *testing.T) {
+	r := newMailRig(t, "alpha", "beta", "poison", "gamma")
+	r.p.generator = routedLimitGen{r.gen}
+	require.True(t, digest.RoutingEnabled(r.p.generator))
+	r.gen.bad["poison"] = badReply()
+	for range 2 {
+		require.ErrorIs(t, r.run(), digest.ErrLocalRetry)
+		assert.Equal(t, 2, r.floor())
+		assert.Equal(t, []string{"alpha beta"}, r.digests())
+	}
+	require.NoError(t, r.run())
+	assert.Equal(t, 4, r.floor())
+	assert.Equal(t, []string{"alpha beta", "gamma"}, r.digests())
+	assert.Equal(t, []string{fmt.Sprintf("skipped gmail:%d:thr-poison@m-poison 3", r.acct)}, r.rows())
+}
+
 func TestIdeas01_LocalImapMessageSkippedAfterThree(t *testing.T) {
 	d := newTestDB(t)
 	base := time.Now().Add(-time.Hour).Truncate(time.Second)

@@ -123,7 +123,7 @@ func (db *DB) DeleteEmailAccount(id int64) error {
 	if err != nil {
 		return fmt.Errorf("deleting email account %d: %w", id, err)
 	}
-	defer tx.Rollback() //nolint:errcheck
+	defer tx.Rollback()
 	lo, hi := prefixRange(fmt.Sprintf("imap:%d:", id))
 	if _, err := tx.Exec(`DELETE FROM ai_local_state WHERE tag = 'ideas.digest_email' AND item >= ? AND item < ?`, lo, hi); err != nil {
 		return fmt.Errorf("deleting the local model state of email account %d: %w", id, err)
