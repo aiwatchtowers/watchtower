@@ -56,7 +56,7 @@ The stdin line of `hub pair --json --stream` and `ControlRequest` for `confirm` 
 
 ### 3. The hub saves the link and the grants together
 
-`Center.ConfirmRequest` gains the optional grants. Its other callers (`Confirm`, `ConfirmLinked`) pass none. When it links and grants are given, the same transaction, after `linkPending`, sets `chat_allowed`, `typing_allowed`, `start_sessions_granted`, `permissions_allowed` and `decided_at = now`. The phone therefore never has a published grant record with other values: the `device_grant` slice is published after the commit.
+`Center.ConfirmRequest` gains the optional grants. Its other callers (`Confirm`, `ConfirmLinked`) pass none. When it links and grants are given, the same transaction, after `linkPending`, sets `chat_allowed`, `typing_allowed`, `start_sessions_granted`, `permissions_allowed` and `decided_at = now`. It also clears `permissions_requested`: the hello carries no permission request, so the stored one belongs to the old link, and a reset phone's first record ("not asked") would otherwise count as a withdrawal and take the grant just given (plan review, ask #3013). The phone therefore never has a published grant record with other values: the `device_grant` slice is published after the commit.
 
 After the commit:
 
@@ -77,7 +77,7 @@ Nothing is written on a refusal, on `code_changed`, on an expired or used code, 
 - A `sas` without `grants` stops the stream and shows the failure of A2.
 - `previewLookup` and `PairingGrantsPreview.make(stored:)` go away, with `MobileSettingsModel.pairingPhoneRow` if nothing else uses it.
 
-Views: `MobilePairingGrantsPreview` becomes the box "What this phone may do" with the mockup's copy. The warning that Link moves this Mac to Relay (`relayMoveWarning`, #2191), which the mockup does not draw, stays where it is, above the code, on a new phone and a re-link, and stays while the step is locked, because it describes what that Link does. The sheet grows with its content, as today; nothing scrolls. The linked step replaces `MobilePhoneGrantsView` with the read-only result: "Allowed" and the list, or "Only viewing the board and sessions", then the alerts, work alerts and in-touch lines, and "Change access in Settings → Mobile.". The result is drawn from the phone's row as Settings reads it after `linked`, never from what the sheet sent; until that read succeeds it says "Loading…". `MobilePhoneGrantsView` stays for the Settings row.
+Views: `MobilePairingGrantsPreview` becomes the box "What this phone may do" with the mockup's copy. The warning that Link moves this Mac to Relay (`relayMoveWarning`, #2191), which the mockup does not draw, stays where it is, above the code, on a new phone and a re-link, and stays while the step is locked, because it describes what that Link does. The sheet grows with its content, as today; nothing scrolls. The linked step replaces `MobilePhoneGrantsView` with the read-only result: "Allowed" and the list, or "Only viewing the board and sessions", then the alerts, work alerts and in-touch lines, and "Change access in Settings → Mobile.". When typing or permission prompts are allowed, it adds "Typing and permission prompts also need their own switch on the iPhone.", because both switches are off on a new phone and the Mac's grant alone does nothing (plan review, ask #3013). The result is drawn from the phone's row as Settings reads it after `linked`, never from what the sheet sent; until that read succeeds it says "Loading…". `MobilePhoneGrantsView` stays for the Settings row.
 
 ## Who writes the grants, and who wins
 
@@ -87,7 +87,7 @@ All writes are `BEGIN IMMEDIATE` transactions; the later commit wins.
 |---|---|
 | `Center.Allow` (`hub allow`, Settings row) | Before Link: Link overwrites it with what the sheet shows. After Link: it wins. |
 | `hub.AllowOffline` (`hub allow` with no hub running) | Cannot overlap: pairing needs a running hub. |
-| Device record (`Center.rewrite`: the phone withdraws its typing or permission request) | Before Link: Link wins, the owner's explicit choice. After Link: it can only revoke, as today. It never grants. |
+| Device record (`Center.rewrite`: the phone withdraws its typing or permission request) | Before Link: Link wins, the owner's explicit choice. After Link: it can only revoke, as today. It never grants. A permission request stored by the old link is cleared by Link, so the first record cannot revoke on it. |
 | Another request of the same phone | The answer is bound to the request id; the older answer is `code_changed` and writes nothing. |
 | `Unlink` | After Link: the row and its grants go. Before Link: if the request still waits, Link creates the phone with the values shown; if not, `no_request`. |
 | Terminal pairing (no grants) | Writes no grant: defaults or stored values, `decided_at` kept. |
@@ -108,12 +108,14 @@ Go tests are in `internal/hub/link` (L), `internal/hub` (H) and `cmd` (C). Swift
 | Typing asked for and left off | No typing ask; without grants the ask is still raised | L `TestNoTypingAskAfterTheOwnersChoice` | T1 |
 | `Allow` before and after Link | The later commit's value stands | L `TestLinkAndAllowLastWriteWins` | T1 |
 | Phone withdraws typing after Link | Revoked, as today | L `TestAPhoneCanStillWithdrawChosenTyping` | T1 |
+| Re-link of a reset phone with permission prompts allowed; its first record asks for none | The grant stays | L `TestAStaleRequestDoesNotTakeChosenPermissions` | T1 |
 | Starting values: new phone, stored row, start grant without typing | As the table in §1 | L `TestSASEventCarriesStartingGrants` | T1 |
 | Chat turned off by a re-link | Chat kinds republished past the backoff | H `TestLinkWithGrantsRepublishesChat` | T1 |
 | Hub restarts after `sas`, before Link | The stream ends, the sheet fails, nothing is saved | existing M stream-end test, extended with no box on `failed` | T3 |
 | Hub or app closes after Link was sent | Linked with all chosen grants, or not linked: one transaction. Settings reads the truth on its next load | L `TestAFailedGrantWriteLinksNothing`, M `testDismissingWhileLinkingStopsQuietly` | T1, T3 |
 | `linked` never arrives | Done and Esc close the sheet at any time (M `testTheLockedStepCanBeClosed`). Left open, the CLI ends after 1 min with `expired_code`, as today; if the hub did link, Settings shows the phone on close | existing C pairing timeout tests, M above | T2, T3 |
 | Hub older than the CLI | A yes with grants ends with "the hub is out of date", nothing sent | C `TestHubPairGrantsNeedAHubThatTakesThem` | T2 |
+| A `sas` whose `grants` lacks a key (a faulty hub, not only an old one) | The sheet fails with the old-hub text and sends nothing: it never guesses a starting value. The Go hub always writes all four keys | M `testASASWithoutGrantsSaysTheHubIsOld` | T3 |
 | `grants` with a missing key | A no | C `TestHubPairPartialGrantsIsANo` | T2 |
 | Grants reach the hub unchanged | All four values, each in both states | C `TestHubPairStreamPassesTheChosenGrants` | T2 |
 | CLI or hub without `grants` on `sas` | The sheet fails with the A2 text and sends nothing | M `testASASWithoutGrantsSaysTheHubIsOld` | T3 |
@@ -147,7 +149,7 @@ Go tests are in `internal/hub/link` (L), `internal/hub` (H) and `cmd` (C). Swift
 - **T2. CLI.** `sas` keys, `grants` on stdin, the old-hub refusal. Checks: `go test ./cmd -run 'Hub|AOH'`, `make lint-diff`. Depends on: T1.
 - **T3. Swift model.** Decoding, choice, answer line, locked state, old-hub failure. Checks: `make test-swift FILTER='MobilePairing|PairingSheetGrants|MobileSettings'`, `make lint-swift`. Depends on: none (the line's shape is fixed in §§1–2).
 - **T4. Swift views.** The switches box, the result step, design shots light, dark and narrow, with the Relay warning and the locked state among them. Checks: as T3, plus `make desktop-shots DESKTOP_SHOTS=<dir>` looked at against the mockup. Depends on: T3.
-- **T5. Docs.** `docs/guide/reference/settings.md` (the pairing sheet bullet), `docs/guide/features/iphone.md` ("Link a phone" step 4: choose the access, then Link; "Let the phone do more": the grants can be given at linking or later with Allow…), `docs/features/go-hub.md` (`hub pair` row and the replaced-request entry), `docs/features/mobile-companion.md` (#2865 entry), `docs/features/README.md`, a "superseded by" line at D5 of the #2865 spec, and the dated PROJ-16 and PROJ-21 amendments (A6). Checks: `go test ./docs/guide`. Depends on: T1–T4.
+- **T5. Docs.** `docs/guide/reference/settings.md` (the pairing sheet bullet), `docs/guide/features/iphone.md` ("Link a phone" step 4: choose the access, then Link; typing and permission prompts also need their own switch on the iPhone; "Let the phone do more": the grants can be given at linking or later with Allow…), `docs/features/go-hub.md` (`hub pair` row and the replaced-request entry), `docs/features/mobile-companion.md` (#2865 entry), `docs/features/README.md`, a "superseded by" line at D5 of the #2865 spec, and the dated PROJ-16 and PROJ-21 amendments (A6). Checks: `go test ./docs/guide`. Depends on: T1–T4.
 
 The full gate runs once, before the PR into main.
 

@@ -31,7 +31,8 @@ Cases the spec implies but does not list. Each has a test in the task named.
 2. The owner leaves typing off, then the phone's first device record repeats its typing request: no "Allow to type?" ask. — Task 1 `TestNoTypingAskAfterTheOwnersChoice`.
 3. A phone linked before whose id comes back in another letter case: its saved access is shown, and the same row is written. — Task 1, a row of `TestSASEventCarriesStartingGrants`.
 4. A `sas` whose `grants` lacks a key: the sheet fails with the old-hub text; it does not drop the line and wait forever. — Task 3 `testASASWithoutGrantsSaysTheHubIsOld`.
-5. A `refused` or `linked` line that was already queued when the sheet failed on an old hub: the failure text stays. — Task 3, same test.
+5. The owner re-links a phone that was reset and allows permission prompts: the phone's first record must not take the grant away because of a request saved by the old link. — Task 1 `TestAStaleRequestDoesNotTakeChosenPermissions`.
+6. A `refused` or `linked` line that was already queued when the sheet failed on an old hub: the failure text stays. — Task 3, same test.
 
 ## Order and lanes
 
@@ -52,7 +53,7 @@ The Go lane runs in this session's worktree, the Swift lane in its own locked wo
 **Weight:** hard. **Depends on:** none.
 
 **Files:**
-- Create: `internal/hub/link/grants.go`, `internal/hub/link/link_grants_test.go`
+- Create: `internal/hub/link/phone_grants.go`, `internal/hub/link/phone_grants_test.go` (`grants.go` exists: it builds the grant records and keyboxes, and is not touched)
 - Modify: `internal/hub/link/events.go` (`PairEvent`), `internal/hub/link/hello.go` (`decideHello`), `internal/hub/link/keybox.go` (`ConfirmRequest`, `Confirm`, `ConfirmLinked`)
 - Modify: `internal/hub/control.go` (`ControlRequest`, `ControlAnswer`, `broadcast`, `hubRuntime.confirm`, `LinkErrClass`)
 - Test: `internal/hub/control_test.go`; a new `internal/hub/link_grants_test.go`; `internal/hub/link/center_test.go` (four `ConfirmRequest` calls gain `nil`, nothing else)
@@ -60,49 +61,51 @@ The Go lane runs in this session's worktree, the Swift lane in its own locked wo
 **Interfaces — produces:**
 
 ```go
-// package link (grants.go)
-type Grants struct {
+// package link (phone_grants.go)
+type PhoneGrants struct {
 	Chat          bool `json:"chat"`
 	Typing        bool `json:"typing"`
 	StartSessions bool `json:"start_sessions"`
 	Permissions   bool `json:"permissions"`
 }
-func (g *Grants) UnmarshalJSON(b []byte) error // an error when any of the four keys is missing or null
+func (g *PhoneGrants) UnmarshalJSON(b []byte) error // an error when any of the four keys is missing or null
 var ErrStartNeedsTyping = errors.New("starting sessions needs typing")
 
-func startGrantsTx(tx *sql.Tx, device string) (g Grants, linkedBefore bool, err error)
-func saveGrantsTx(tx *sql.Tx, device string, g Grants, now time.Time) (typingTaken bool, err error)
+func startGrantsTx(tx *sql.Tx, device string) (g PhoneGrants, linkedBefore bool, err error)
+func saveGrantsTx(tx *sql.Tx, device string, g PhoneGrants, now time.Time) (typingTaken bool, err error)
 
-func (c *Center) ConfirmRequest(device, code, requestID string, ok bool, grants *Grants) (linked bool, err error)
+func (c *Center) ConfirmRequest(device, code, requestID string, ok bool, grants *PhoneGrants) (linked bool, err error)
 
 // PairEvent gains (sas only)
-Grants       Grants
+Grants       PhoneGrants
 LinkedBefore bool
 
 // package hub
 // ControlRequest gains
-Grants *link.Grants `json:"grants,omitempty"`
+Grants *link.PhoneGrants `json:"grants,omitempty"`
 // ControlAnswer gains (both set on every sas, nil on any other line)
-Grants       *link.Grants `json:"grants,omitempty"`
+Grants       *link.PhoneGrants `json:"grants,omitempty"`
 LinkedBefore *bool        `json:"linked_before,omitempty"`
 ```
 
-- [ ] **Step 1: Write the failing link tests** in `link_grants_test.go`, on the rig `center_test.go` uses. Assertions:
+- [ ] **Step 1: Write the failing link tests** in `phone_grants_test.go`, on the rig `center_test.go` uses. Assertions:
   - `TestSASEventCarriesStartingGrants` (table): no row → `{Chat: true}`, `LinkedBefore` false; a row with chat off and typing and permissions on → those values, true; `start_sessions_granted` on with typing off → `StartSessions` false; a row whose id differs only in letter case → its stored values, true.
   - `TestLinkSavesTheChosenGrants`: a new phone confirmed with `{Chat: false, Typing: true, StartSessions: true, Permissions: true}` → the four columns equal the choice and `decided_at` equals the rig's clock.
-  - `TestAllGrantsOffIsStillAChoice`: a stored phone with all grants on, confirmed with `Grants{}` → all four columns are 0.
+  - `TestAllGrantsOffIsStillAChoice`: a stored phone with all grants on, confirmed with `PhoneGrants{}` → all four columns are 0.
   - `TestARelinkCanTakeTypingAway`: typing on, re-link with typing off → column 0 and `onRevoke` called exactly once with the device. A re-link that keeps typing on, and a new phone with typing off, call it zero times.
   - `TestAFailedGrantWriteLinksNothing`: a trigger created through `WithTx`, `BEFORE UPDATE OF chat_allowed ON devices` with `RAISE(ABORT, 'test')`. Confirm returns an error; no `devices` row, the code is not used, the request is still in `PendingLinks`, no `linked` event. Drop the trigger, confirm again → linked with the chosen grants.
   - `TestAnAnswerThatDoesNotLinkGrantsNothing` (table: refuse; replaced request; expired code; a second confirm after the first linked with other grants): the `devices` grant columns and `decided_at` are the same before and after.
   - `TestNoTypingAskAfterTheOwnersChoice`: the hello asks for typing. Confirm with typing off → `onTypingAsk` not called, then the phone's device record with the same request → still not called. Confirm with `nil` grants → called once.
   - `TestLinkAndAllowLastWriteWins`: `Allow(chat, false)` between the `sas` and a Link with chat on → chat on; `Allow(chat, false)` after that Link → chat off.
-  - `TestAPhoneCanStillWithdrawChosenTyping`: Link with typing on, then a device record that withdraws the request → typing off.
-  - `TestStartWithoutTypingIsRefused`: `ConfirmRequest(…, true, &Grants{StartSessions: true})` → `ErrStartNeedsTyping`; the request still waits.
+  - `TestAPhoneCanStillWithdrawChosenTyping`: Link with typing on, then a device record that withdraws the request → typing off. The same for permissions: Link with permissions on, a record that asks, then one that does not → permissions off.
+  - `TestAStaleRequestDoesNotTakeChosenPermissions`: a stored phone with `permissions_requested` 1. Link with permissions on, then its first device record with no permission request → `permissions_allowed` stays 1. The same record with a request → `permissions_requested` is 1 and the grant stays. A re-link with `nil` grants keeps `permissions_requested`, as today.
+  - `TestStartWithoutTypingIsRefused`: `ConfirmRequest(…, true, &PhoneGrants{StartSessions: true})` → `ErrStartNeedsTyping`; the request still waits.
   - `TestGrantsJSONNeedsEveryKey`: each of the four objects with one key missing, and one with a `null` value, fails to decode; the full object round-trips.
-- [ ] **Step 2: Run red.** `go test -trimpath ./internal/hub/link` — expected: a compile failure on `Grants`.
+- [ ] **Step 2: Run red.** `go test -trimpath ./internal/hub/link` — expected: a compile failure on `PhoneGrants`.
 - [ ] **Step 3: Implement the link side.**
   - `decideHello` calls `startGrantsTx` in its transaction, only on the path that emits the `sas`.
   - `ConfirmRequest` checks `ErrStartNeedsTyping` before it opens the transaction, and only for a yes. `saveGrantsTx` runs after `linkPending` in the same transaction, only when `grants != nil`. It reads `typing_allowed` before it writes; `typingTaken` is "was on, is now off".
+  - `saveGrantsTx` also sets `permissions_requested = 0`. The hello carries no permission request, so the stored one is from the old link; `Center.rewrite` would read the phone's first "not asked" as a withdrawal and take the grant just given. The phone's next record sets the request again. `typing_requested` needs nothing: `linkPending` takes it from the hello.
   - When `grants != nil`, `asks` stays false. When `typingTaken` and the transaction committed, append the device to `c.revoked`.
   - `decisionUsedByThisDevice` writes no grant. `Confirm` and `ConfirmLinked` pass `nil`.
   - All device lookups use `COLLATE NOCASE`.
@@ -128,17 +131,17 @@ LinkedBefore *bool        `json:"linked_before,omitempty"`
 - Test: `cmd/hub_test.go` (expected `sas` keys at ~1025, 1077 and 1237; new tests beside the scripted-hub tests)
 
 **Interfaces:**
-- Consumes: `link.Grants` (strict decode), `ControlAnswer.Grants`, `ControlAnswer.LinkedBefore`, `ControlRequest.Grants` from Task 1.
+- Consumes: `link.PhoneGrants` (strict decode), `ControlAnswer.Grants`, `ControlAnswer.LinkedBefore`, `ControlRequest.Grants` from Task 1.
 - Produces, on stdout and stdin:
 
 ```go
 // hubPairSAS gains; both absent when the hub sent none
-Grants       *link.Grants `json:"grants,omitempty"`
+Grants       *link.PhoneGrants `json:"grants,omitempty"`
 LinkedBefore *bool        `json:"linked_before,omitempty"`
 // hubPairConfirm gains
-Grants *link.Grants `json:"grants,omitempty"`
+Grants *link.PhoneGrants `json:"grants,omitempty"`
 // pairAnswer gains
-grants *link.Grants
+grants *link.PhoneGrants
 ```
 
 - [ ] **Step 1: Write the failing tests.**
@@ -246,13 +249,13 @@ A yes, exact line: `{"code":"0513","confirm":true,"grants":{"chat":true,"permiss
 | Footer | `You can change this later in Settings → Mobile.`; linked before, prefix: `Linked before: this is its saved access.` |
 | Locked after Link | primary button `Linking…`, disabled |
 | Locked, either answer | `Done` (`.cancelAction`) in place of `Refuse` |
-| Linked box | title `Allowed`; the granted names joined with `, `, or `Only viewing the board and sessions`; footer `Change access in Settings → Mobile.` |
+| Linked box | title `Allowed`; the granted names joined with `, `, or `Only viewing the board and sessions`; with typing or permissions granted, then the line `Typing and permission prompts also need their own switch on the iPhone.`; footer `Change access in Settings → Mobile.` |
 
 - [ ] **Step 1: Write the failing tests** in `PairingSheetGrantsTests`:
   - `testCodeStepCopy`: the texts of the table for a new phone, a requesting phone (off, then on), and a phone linked before.
   - `testTheLockedStepCanBeClosed`: after Link the sheet has `Linking…` and `Done`, no `Refuse`; Done calls `onDone`. After Refuse: `Done`, and the primary button still reads `Link`, disabled.
   - `testLinkedStepShowsOnlyStoredGrants`: Link sent with typing on; no row, or a failed read → `Loading…` and no grant name; the row then arrives with typing off → `Typing into sessions` is not shown.
-  - `testLinkedStepResultCopy`: all four → `Chat, Typing into sessions, Starting sessions, Permission prompts`; none → `Only viewing the board and sessions`; start granted with typing off → not listed. The work-alerts and in-touch lines are there. No Allow… or Revoke button.
+  - `testLinkedStepResultCopy`: all four → `Chat, Typing into sessions, Starting sessions, Permission prompts`; none → `Only viewing the board and sessions`; start granted with typing off → not listed. The "own switch on the iPhone" line shows with typing or permissions granted, and not with only chat or nothing. The work-alerts and in-touch lines are there. No Allow… or Revoke button.
   - Keep `testLinkedRowAppearsOnRefresh`, `testLinkedRowMatchesIdCaseInsensitively`, `testLinkedRowMissingShowsLoading` and `testFailedReadOnTheLinkedStepShowsLoading`, adapted to the new initialiser. Remove `testGrantFailureShowsInSheet`, `testStaleNoticeIsNotShownInTheSheet` and `testNoticeShowsWhileTheRowIsLoading`: the sheet writes nothing through Settings any more. `testDismissClearsPendingAllows` stays unedited.
 - [ ] **Step 2: Run red.** `make test-swift FILTER='PairingSheetGrants'` — expected: FAIL on the new copy.
 - [ ] **Step 3: Implement both views** from the design kit's switch and card, with `Spacing` and `Tone` tokens. The relay warning stays above the code. Each switch has its title as the accessibility label and its caption as the hint. Settings' own row, `MobilePhoneGrantsView`, `MobileGrantDialogs` and `pairingDismissed()` do not change.
@@ -268,7 +271,7 @@ A yes, exact line: `{"code":"0513","confirm":true,"grants":{"chat":true,"permiss
 
 **Files (modify):** `docs/guide/reference/settings.md` (~63), `docs/guide/features/iphone.md` (54, 124–126), `docs/features/go-hub.md` (83, 574+), `docs/features/mobile-companion.md` (138), `docs/features/README.md`, `docs/superpowers/specs/2026-12-12-pairing-sheet-grants-design.md` (D5), `docs/inventory/workbench.md` (PROJ-16 at 2170 and ~2253, PROJ-21 at 2639 and ~2687)
 
-- [ ] **Step 1: Guide**, following `docs/guide/WRITING.md`. Step 4 of "Link a phone": check the code, choose what the phone may do, then Link. "Let the phone do more": access is given when linking, or later with **Allow…** in Settings → Mobile. The settings page's pairing bullet says the same.
+- [ ] **Step 1: Guide**, following `docs/guide/WRITING.md`. Step 4 of "Link a phone": check the code, choose what the phone may do, then Link. "Let the phone do more": access is given when linking, or later with **Allow…** in Settings → Mobile; typing and permission prompts also need their own switch on the iPhone, both off at first, in either case. The settings page's pairing bullet says the same.
 - [ ] **Step 2: Feature notes.** `go-hub.md`: the `grants` and `linked_before` keys, the answer's optional `grants` and their absence rule, one transaction, `bad_request`, the old-hub refusal. `mobile-companion.md`: the #2865 entry now describes the switches, the locked step and the read-only result. Update the summaries in `README.md`.
 - [ ] **Step 3: Superseded line** at D5 of the #2865 spec, linking the new spec.
 - [ ] **Step 4: Inventory**, dated 2026-12-24, "approved in ask #3011", with the spec's A6 wording. PROJ-16 and its 2026-10-17 amendment gain "or with its switch on the pairing sheet, saved by Link". PROJ-21 gains "or with its own switch on the pairing sheet, saved by Link, with no separate confirmation: the switch says what it gives ("Approves commands, one at a time"), starts off for a new phone, and Link is the confirmation". Guard test names do not change.
