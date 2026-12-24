@@ -214,7 +214,9 @@ final class MobileSettingsModel {
     // MARK: - Reading
 
     /// Reads the hub (status, phones, failed recordings); one read at a time,
-    /// one more queued. Only the first read shows `.loading`; a failed read
+    /// one more queued. The queued one belongs to another caller, so it runs
+    /// in its own task: a poll cancelled by a covered window does not lose the
+    /// read after a link. Only the first read shows `.loading`; a failed read
     /// shows the error with Retry.
     func load() async {
         guard !loading else {
@@ -223,10 +225,11 @@ final class MobileSettingsModel {
         }
         loading = true
         defer { loading = false }
-        repeat {
+        await readOnce()
+        while loadAgain {
             loadAgain = false
-            await readOnce()
-        } while loadAgain
+            await Task { await readOnce() }.value
+        }
     }
 
     private func readOnce() async {

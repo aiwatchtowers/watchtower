@@ -169,6 +169,7 @@ final class PairingSheetGrantsTests: XCTestCase {
         release()
         await untilObserved { pairing.linkedPhone != nil }
         XCTAssertEqual(pairing.linkedPhone?.typing, true, "the grants after the link")
+        withExtendedLifetime(model) {} // the sheet reads Settings weakly
     }
 
     func testAReadInFlightAtTheLinkDoesNotCount() async throws {
@@ -203,6 +204,33 @@ final class PairingSheetGrantsTests: XCTestCase {
         cli.phones(MobileHubFixture.list(phoneWith(typing: true)))
         await model.load()
         XCTAssertEqual(pairing.linkedPhone?.typing, true)
+        withExtendedLifetime(model) {} // the sheet reads Settings weakly
+    }
+
+    /// The read after the link waits for a poll in flight; the window is then
+    /// covered, which cancels the poll, before that read starts or while it runs.
+    func testACoveredWindowKeepsTheReadAfterTheLink() async throws {
+        for coveredWhileItRuns in [false, true] {
+            cli = ScriptedHubCLI()
+            let (model, pairing) = try await settings(phoneWith(typing: false))
+            let release = holdPhoneReads()
+            let poll = Task { await model.windowVisibility(.onScreen) }
+            await waitForCondition { self.phoneReads == 2 }
+            cli.phones(MobileHubFixture.list(phoneWith(typing: true)))
+            pairing.receive(PairLineFixture.sas(linkedBefore: true))
+            pairing.receive(linked)
+            await pairing.linkedRefresh?.value // returns at once: a read is in flight
+            if coveredWhileItRuns {
+                release()
+                await waitForCondition { self.phoneReads == 3 }
+            }
+            poll.cancel()
+            release()
+            await poll.value
+            XCTAssertEqual(pairing.linkedPhone?.typing, true, "covered while it runs: \(coveredWhileItRuns)")
+            XCTAssertEqual(phoneReads, 3, "one read after the link")
+            withExtendedLifetime(model) {}
+        }
     }
 
     func testLinkedRowMatchesIdCaseInsensitively() async throws {

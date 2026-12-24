@@ -66,6 +66,7 @@ final class ScriptedHubCLI: CLIRunnerProtocol, @unchecked Sendable {
             return answers[args]
         }
         if let onRun { await onRun(args) }
+        try Task.checkCancellation() // as the real runner: a cancelled caller gets no answer
         return try (answer ?? .success(Data("{}".utf8))).get()
     }
 }

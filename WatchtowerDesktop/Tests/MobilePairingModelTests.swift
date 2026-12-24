@@ -670,7 +670,8 @@ final class MobilePairingModelTests: XCTestCase {
         XCTAssertEqual(model.choice, PairingGrants(chat: true, typing: false, startSessions: false, permissions: true))
         model.confirm(true, answering: try XCTUnwrap(model.question))
         XCTAssertEqual(session.sent.count, 1)
-        XCTAssertTrue(session.sent[0].contains(#""start_sessions":false"#), session.sent[0])
+        let answer = try XCTUnwrap(session.sent.first)
+        XCTAssertTrue(answer.contains(#""start_sessions":false"#), answer)
     }
 
     func testAFailedLinkShowsTheErrorAndNoGrants() async throws {
