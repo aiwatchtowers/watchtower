@@ -39,8 +39,9 @@ struct FirstLoadTracker {
     let link: String
     /// The last fetch begun when the mark was first seen: only a later one counts.
     let markSerial: Int
-    /// No full fetch began since the mark: the session starts one itself (`refreshFirstLoad`), unless the launch or
-    /// the return does. Taken back as one begins, so a failed one is not repeated.
+    /// The session owes the load one full fetch and starts it itself (`refreshFirstLoad`), unless the launch or the
+    /// return does: at the mark, and again after a push read while the load still waits for one (`noteFirstLoadRead`).
+    /// Taken back as one begins, so a failed or held one is not repeated.
     var owesFetch = true
     var ready: Ready?
     /// The transport holds the whole data zone, as it said after the last fetch or apply.
@@ -125,15 +126,24 @@ extension HubSession {
 
     /// A fetch succeeded. Only one that read every zone to its end counts for a first load: not one the transport
     /// held, nor one of a relay on an App Attest hold, which answers with no error too, nor a push's, which may read
-    /// only the zones the push named, or nothing.
+    /// only the zones the push named, or nothing. That push takes the error of a failed fetch away and starts the
+    /// safety poll's wait again, so with pushes close together no full fetch would come: it makes one due again.
     func noteFirstLoadRead(_ reach: PullReach, depth: RemoteFetchDepth, since: Int) {
-        if depth == .full, reach == .read, relayUnansweredSince == nil { fullReads.last = max(fullReads.last, since) }
+        guard reach == .read, relayUnansweredSince == nil else { return }
+        if depth == .full { fullReads.last = max(fullReads.last, since) }
+        guard let floor = firstLoadReadFloor else { return }
+        if fullReads.last > floor {
+            // One that began beside the push served it.
+            firstLoadTracker?.owesFetch = false
+        } else if depth != .full {
+            firstLoadTracker?.owesFetch = true
+        }
     }
 
     /// A fetch began: whether the buffer holds the whole zone is known again when it ends.
     func noteFirstLoadFetchBegan(_ serial: Int, depth: RemoteFetchDepth) {
         let since = fullReads.began(serial)
-        if depth == .full, let mark = firstLoadTracker?.markSerial, since > mark { firstLoadTracker?.owesFetch = false }
+        if depth == .full, let floor = firstLoadReadFloor, since > floor { firstLoadTracker?.owesFetch = false }
         firstLoadTracker?.loadComplete = false
         refreshFirstLoad()
     }
@@ -262,6 +272,15 @@ extension HubSession {
             }
         }
         return true
+    }
+
+    /// The last fetch begun at the moment the end still needs a full read after: the hub's ready word once it is known
+    /// and counts (a relay hub with the capability), else the mark. nil with no load pending.
+    private var firstLoadReadFloor: Int? {
+        guard let tracker = firstLoadTracker, !tracker.isFinished else { return nil }
+        let end = firstLoadEnd(tracker, hint: nil)
+        guard end.onRelay, end.capabilityOn, let ready = tracker.ready else { return tracker.markSerial }
+        return ready.serial
     }
 
     private func firstLoadEnd(_ tracker: FirstLoadTracker, hint: FirstLoadHint?) -> FirstLoadEndInput {
