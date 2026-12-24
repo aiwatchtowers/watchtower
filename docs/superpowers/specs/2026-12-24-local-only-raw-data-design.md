@@ -54,6 +54,7 @@ starting the local server for you; labelling the data itself.
 | D10 | Work the app started waits and is retried by itself; an action the owner pressed fails at once with the reason | this spec, **for the owner's review** |
 | D11 | Items the local model fails on are skipped after the existing limits, and counted on the settings screen | this spec, **for the owner's review** |
 | D12 | `watchtower ask` refuses while any source is ticked | this spec, **for the owner's review** |
+| D13 | Turning a source off sends its waiting work to Claude or Codex, after a confirmation | this spec, **for the owner's review** |
 
 If D5 is refused, the extra sources come as a follow-up spec. If any other decision marked for review is refused,
 this spec is revised before a plan is written.
@@ -84,8 +85,8 @@ a test that fails on a tag with no row, so a new AI call cannot ship without an 
 - **Two locks on "local".** The URL must be loopback (`netsec.IsLoopbackHost`), and the model must not be an Ollama
   cloud model, which a local server would proxy out. Both are checked on save and again on each call; a failure is
   the state "not local", and the work waits. The plan confirms how Ollama marks cloud models.
-- **Organization policy.** If `AllowedAIProviders` leaves out `ollama`, the section is disabled with the standard
-  organization note. Ticks already saved keep blocking the cloud, so that work waits.
+- **Organization policy.** If `AllowedAIProviders` leaves out `ollama`, local calls are refused and nothing new can be
+  ticked. Ticks already saved keep blocking the cloud, so that work waits until the owner unticks them (section 6).
 - **Consent.** Local background calls pass the same background-AI consent as today.
 - **Settings.** `ai.local_only`: `enabled`, `sources`, `model`, `on_battery`. The server address stays
   `ai.ollama_url`. One model serves both tiers. Keys under `ai.*` already reach a running daemon.
@@ -99,21 +100,38 @@ a test that fails on a tag with no row, so a new AI call cannot ship without an 
   meeting tags and off elsewhere.
 - **One at a time on the whole Mac.** The daemon and the commands the app starts share one lock file
   (`fsutil.LockFile`). The 10-minute limit starts when the lock is taken, and replaces shorter per-pipeline limits
-  (60 and 120 s), which a normal local call would exceed. Actions the owner pressed wait for the lock at most 2
-  minutes, then fail with "The local model is busy".
-- **Prompt too long.** A local server may cut a long prompt without an error. Before a call the prompt is estimated
-  and compared, with room for the reply, to the context size the server reports for the model. If it does not fit,
-  the call is not sent and the state is "context is too small". A server that reports no size counts as too small. A
-  reply that ended because of the length limit counts as broken.
+  (60 and 120 s), which a normal local call would exceed.
+- **The owner goes first.** An action the owner pressed takes a second lock file, "owner waiting". Background work
+  checks it before each call and starts nothing while it is held. So a button waits only for the one call already
+  running, at most 10 minutes; past that it fails with "The local model is busy".
+- **Trouble with the server is not trouble with one item.** The server's trouble makes everything wait. An item's
+  trouble must not: it would come back forever and hold the whole pipeline.
+  - *Context too small* is a state of the server: the model's reported context is under 32,000 tokens, or is not
+    reported. Everything waits and the status line says so.
+  - *Item too long*: the context is large enough but this prompt, with room for the reply, does not fit. Local servers
+    may cut a long prompt without an error, so the prompt is estimated first and never sent. A batch is split in
+    half, down to one item. One item that still does not fit is a failed attempt of that item, and is skipped and
+    counted at the existing limit. A recap that does not fit says "This meeting is too long for the local model".
+  - *Timeout*: a one-word check call follows. If the server does not answer it, the server is unavailable and
+    everything waits. If it answers, the timeout is a failed attempt of that item.
+  - A reply that ended because of the length limit counts as broken.
 - **Battery.** On battery with the switch off, calls wait. The power state is read before each call.
-- **What is waiting.** A small table `ai_local_waiting` (kind, item, since) holds waiting recaps and the time shown
-  on the status line. A row goes away when its work succeeds or the source is unticked.
+- **Where the state lives.** One goose migration adds `ai_local_state`: `kind` (`waiting` or `skipped`), `tag`, `item`,
+  `at`. Go writes it, from the daemon and the CLI commands; the Desktop only reads it. It holds ids, never raw text.
+  A `waiting` row goes away when its work succeeds. `skipped` rows feed the weekly count and are deleted after 30
+  days.
+- **Turning it off while work waits.** Unticking a source, or the main switch off, sends the waiting work the usual
+  way, to Claude or Codex, on the next cycle; the daemon makes waiting recaps the same way. When something waits, the
+  app asks first: "Waiting work will go to Claude or Codex." with **Turn Off** and **Cancel**.
 
 | What went wrong | Result | Test |
 |---|---|---|
 | Server down, model missing, not local, context too small, on battery, policy | Deferred error (`ProviderDeferred`): no attempt spent, watermark kept, tried again on the next cycle | fake cloud generator records zero calls |
 | Tracks, memory, media, ideas consolidation do not know "deferred" today | They learn it: tracks stop dropping a digest after 3 tries, ideas does not stamp its throttle | one per pipeline |
-| Call timed out | Same as unavailable | timeout stub |
+| Call timed out | Check call: no answer → everything waits; an answer → a failed attempt of that item | both stubs; a poison item does not hold the watermark forever |
+| One item too long for the model | Batch split; a single item that does not fit is skipped and counted at its limit | oversized item between two normal ones: both normal ones are processed |
+| Source unticked or switch off while work waits | After the confirmation the work goes the usual way, waiting recaps included | untick with a waiting recap |
+| A button pressed while background work is dense | Background starts nothing new; the button runs next | two-process lock test |
 | Broken, empty or cut reply | One immediate second try; then a failed attempt under the pipeline's existing rules. An item skipped at its limit is counted on the settings screen. Never re-sent to the cloud | broken-JSON stub, then a good reply; then broken twice |
 | A recap the app started after a recording, model unavailable | Transcript is saved; the recap area says "Recap is waiting for the local model". The daemon runs it when the model is back, under the same background-AI consent; **Retry recap** runs it sooner | daemon retry, paused consent, view-model tests |
 | An action the owner pressed: meeting notes, chapters, follow-up, Retry recap, style sample, target extraction | Fails at once with the reason where that action shows errors today; nothing is queued | one CLI test per action |
@@ -160,7 +178,10 @@ A new section **On This Mac Only** in the existing Settings → System → AI ta
   isn't installed*, *Server or model isn't on this Mac*, *Local model's context is too small*, *Waiting for power*;
   the last five add *work has been waiting since HH:MM* when something waits;
 - under it, *N items skipped this week* when there are any;
-- with a policy that forbids local AI the whole section is disabled, with the note *Managed by your organization*;
+- with a policy that forbids local AI nothing here can be turned on, but what is on can be turned off. If the switch
+  was on, it and the ticks stay visible and working, and the status line says *Local AI is turned off by your
+  organization*, plus the waiting time. If it was off, the section is disabled with *Managed by your organization*;
+- a confirmation when a source or the switch is turned off while work waits (section 4);
 - button **Test**, which runs one short prompt on the local model and checks its context size.
 
 The main switch cannot be turned on without a model. The user guide page for AI settings is updated.
@@ -183,7 +204,7 @@ printing command is classified).
 | Contract | Effect |
 |---|---|
 | READ-01, READ-02 | Extended: each `CompanyData` tool also has a raw / filtered / processed mark |
-| MEM-04, IDEA-01 | Kept. Unavailable freezes the watermark and spends no attempt; a broken reply counts as today |
+| MEM-04, IDEA-01 | Kept. Unavailable freezes the watermark and spends no attempt; a broken reply, an item too long and an item's own timeout count as failures do today |
 | BGAI-01, BGAI-02 | Kept. A daemon retry of a recap is background work; a pressed button is not |
 | LLMTRANSPORT-01 | Kept. "Local" is a declared capability plus the two locks, not a provider name |
 | AUTO-01, AUTO-07 | Kept. The filter sits inside the tools a recipe already declares |

@@ -21,7 +21,8 @@ const st=[
 ["Remote server or cloud model",1,"w","Server or model isn't on this Mac"+W,"x"],
 ["Context too small",1,"w","Local model's context is too small"+W,"x"],
 ["On battery, switch off",1,"w","Waiting for power"+W,"x"],
-["Forbidden by the organization",0,"","Managed by your organization","","",1]];
+["Forbidden by the organization, was on: can be turned off",1,"w","Local AI is turned off by your organization"+W,"x"],
+["Forbidden by the organization, was off",0,"","Managed by your organization","","",1]];
 m.innerHTML=st.map(([n,on,c,t,x,k,org])=>`<section><h2>${n}</h2><div class="c ${org?"o":""}"><h3>On This Mac Only</h3>
 <div class="r"><span>Process selected data on this Mac only</span><i class="sw ${on?"on":""}"></i></div>
 <div class="${on?"":"o"}"><div class="k">${["Slack","Email","Meetings"].map((s,i)=>`<span><i class="b ${x&&i<2?"x":""}">${x&&i<2?"✓":""}</i>${s}</span>`).join("")}</div>
@@ -29,5 +30,7 @@ m.innerHTML=st.map(([n,on,c,t,x,k,org])=>`<section><h2>${n}</h2><div class="c ${
 <div class="r"><span>Local server</span><span class="f">http://127.0.0.1:11434</span></div>
 <div class="r ${on?"":"o"}"><span>Run on battery power</span><i class="sw"></i></div>
 <div class="r"><span class="${c}">${t}</span><span class="bt ${on?"":"o"}">Test</span></div>${k?`<div class="s">${k}</div>`:""}</div></section>`).join("")
-+`<section><h2>Meeting recap while the model is unavailable</h2><div class="c"><h3>Recap</h3><div class="r"><span class="s" style="font-size:13px">Recap is waiting for the local model</span><span class="bt">Retry recap</span></div></div></section>`;
++`<section><h2>Meeting recap while the model is unavailable</h2><div class="c"><h3>Recap</h3><div class="r"><span class="s" style="font-size:13px">Recap is waiting for the local model</span><span class="bt">Retry recap</span></div></div></section>`
++`<section><h2>Meeting too long for the model</h2><div class="c"><h3>Recap</h3><div class="r"><span class="w">This meeting is too long for the local model</span><span class="bt">Retry recap</span></div></div></section>`
++`<section><h2>Turning a source off while work waits</h2><div class="c"><h3>Waiting work will go to Claude or Codex.</h3><div class="r"><span></span><span><span class="bt">Cancel</span> <span class="bt on" style="color:#fff">Turn Off</span></span></div></div></section>`;
 </script></body></html>
