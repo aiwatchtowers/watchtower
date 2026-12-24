@@ -61,7 +61,8 @@ func TestPurge02_LocalMailStateGoesWithItsAccount(t *testing.T) {
 func TestPurge02_LocalIdeasStateGoesWithItsAccount(t *testing.T) {
 	d := OpenTestDB(t)
 	mustExecAll(t, d, `INSERT INTO stream_digests (id, source, account_id, period_from, period_to) VALUES
-		(1, 'gmail', 1, 'a', 'b'), (2, 'imap', 1, 'a', 'b'), (10, 'gmail', 10, 'a', 'b'), (11, 'jira', 1, 'a', 'b')`,
+		(1, 'gmail', 1, 'a', 'b'), (2, 'imap', 1, 'a', 'b'), (10, 'gmail', 10, 'a', 'b'), (11, 'jira', 1, 'a', 'b'),
+		(12, 'linear', 1, 'a', 'b')`,
 		`INSERT INTO digests (id, channel_id, type, period_from, period_to, summary) VALUES
 		(1, '1:C1', 'channel', 1, 2, 's'), (2, '10:C1', 'channel', 1, 2, 's')`,
 		`INSERT INTO digest_topics (id, digest_id, title) VALUES (1, 1, 't'), (2, 2, 't')`,
@@ -75,6 +76,7 @@ func TestPurge02_LocalIdeasStateGoesWithItsAccount(t *testing.T) {
 		('skipped', 'ideas.consolidate', 'stream digest 2', 3, '2026-01-01T00:00:00Z'),
 		('skipped', 'ideas.consolidate', 'stream digest 10', 3, '2026-01-01T00:00:00Z'),
 		('skipped', 'ideas.consolidate', 'stream digest 11', 3, '2026-01-01T00:00:00Z'),
+		('skipped', 'ideas.consolidate', 'stream digest 12', 3, '2026-01-01T00:00:00Z'),
 		('skipped', 'ideas.consolidate', 'digest topic 1', 3, '2026-01-01T00:00:00Z'),
 		('skipped', 'ideas.consolidate', 'digest topic 2', 3, '2026-01-01T00:00:00Z'),
 		('skipped', 'ideas.consolidate', 'transcript 1', 3, '2026-01-01T00:00:00Z')`)
@@ -82,8 +84,9 @@ func TestPurge02_LocalIdeasStateGoesWithItsAccount(t *testing.T) {
 		source, gone string
 		left         int
 	}{
-		{"google", `item LIKE 'gmail:1:%' OR item = 'stream digest 1'`, 9},
-		{"jira", `item = 'stream digest 11'`, 8},
+		{"google", `item LIKE 'gmail:1:%' OR item = 'stream digest 1'`, 10},
+		{"jira", `item = 'stream digest 11'`, 9},
+		{"linear", `item = 'stream digest 12'`, 8},
 		{"slack", `item = 'digest topic 1'`, 7},
 	} {
 		drainPurge(t, d, purge.source, 1, 1)
