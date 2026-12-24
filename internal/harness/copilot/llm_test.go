@@ -27,7 +27,7 @@ type fakeCopilot struct {
 	cfg  *config.Config
 	home string // the owner's Copilot home
 	log  string
-	sid  string // a file; the session id in it is the folder each launch writes, as Copilot does
+	fill string // a file; when it exists each launch writes a prompt into its home, as Copilot does
 }
 
 // installFake puts a copilot that execs argv where the config finds it.
@@ -39,7 +39,7 @@ func installFake(t *testing.T, argv []string) *fakeCopilot {
 	for _, name := range append(slices.Clone(tokenVars), terminalSessionEnv) {
 		t.Setenv(name, "")
 	}
-	f := &fakeCopilot{home: filepath.Join(root, "home", ".copilot"), log: filepath.Join(root, "launches"), sid: filepath.Join(root, "sid")}
+	f := &fakeCopilot{home: filepath.Join(root, "home", ".copilot"), log: filepath.Join(root, "launches"), fill: filepath.Join(root, "fill")}
 	if err := os.MkdirAll(f.home, 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -49,7 +49,8 @@ func installFake(t *testing.T, argv []string) *fakeCopilot {
 	}
 	script := "#!/bin/sh\n" +
 		`echo "args=$* home=${COPILOT_HOME} session=${` + terminalSessionEnv + `} origin=${` + aiconsent.EnvOrigin + `} files=$(ls -A | wc -l | tr -d ' ')" >> '` + f.log + "'\n" +
-		"if [ -s '" + f.sid + "' ]; then d=\"${COPILOT_HOME:-$HOME/.copilot}/" + sessionStateDir + "/$(cat '" + f.sid + "')\"; mkdir -p \"$d\"; echo prompt > \"$d/events.jsonl\"; fi\n" +
+		"if [ -e '" + f.fill + "' ]; then d=\"${COPILOT_HOME:-$HOME/.copilot}\"; mkdir -p \"$d/session-state/s\"; " +
+		`for n in session-state/s/events.jsonl session-store.db session-store.db-wal; do echo prompt > "$d/$n"; done; fi` + "\n" +
 		"exec " + strings.Join(quoted, " ") + "\n"
 	bin := filepath.Join(root, "copilot")
 	if err := os.WriteFile(bin, []byte(script), 0o700); err != nil {
@@ -75,6 +76,21 @@ func (f *fakeCopilot) privateHome() string {
 	return filepath.Join(f.cfg.WorkspaceDir(), "harness", "copilot-home")
 }
 
+// writesHome makes each launch of f leave a prompt in its home.
+func (f *fakeCopilot) writesHome(t *testing.T) {
+	t.Helper()
+	if err := os.WriteFile(f.fill, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// homeOf is the COPILOT_HOME of a launch.
+func homeOf(launch string) string {
+	_, rest, _ := strings.Cut(launch, " home=")
+	home, _, _ := strings.Cut(rest, " session=")
+	return home
+}
+
 // kitFake is a fakeCopilot that plays a scenario of the kit's fake agent,
 // which offers no Copilot options.
 func kitFake(t *testing.T, scenario string) *fakeCopilot {
@@ -98,8 +114,8 @@ func rpcError(text string) string {
 }
 
 // scripted is a fakeCopilot that answers each request, by method, with the
-// given lines and appends every line it reads to the returned file. It ends
-// with its stdin.
+// given lines and appends every line it reads to the returned file; "refused"
+// answers our refusal of a permission. It ends with its stdin.
 func scripted(t *testing.T, answers map[string]string) (f *fakeCopilot, got string) {
 	t.Helper()
 	all := map[string]string{"initialize": helloAnswer, "session/new": newAnswer, "session/prompt": turnAnswer}
@@ -119,7 +135,11 @@ case "$line" in
 		if err := os.WriteFile(file, []byte(text+"\n"), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		script += `*'"method":"` + method + `"'*) sed "s/%ID%/$id/" '` + file + "' ;;\n"
+		match := `"method":"` + method + `"`
+		if method == "refused" {
+			match = `"optionId":"reject_once"`
+		}
+		script += `*'` + match + `'*) sed "s/%ID%/$id/" '` + file + "' ;;\n"
 	}
 	return installFake(t, []string{"/bin/sh", "-c", script + "esac; done"}), got
 }
@@ -182,7 +202,7 @@ func TestCopilotBackgroundUsesPrivateHome(t *testing.T) {
 		t.Fatalf("Generate = %q, %v", text, logredact.Full(err))
 	}
 	got := f.launches(t)
-	if len(got) != 1 || !strings.Contains(got[0], " home="+f.privateHome()+" session= origin=background files=0") ||
+	if len(got) != 1 || !strings.Contains(got[0], " session= origin=background files=0") || filepath.Dir(homeOf(got[0])) != f.privateHome() ||
 		!strings.HasPrefix(got[0], "args=--acp --disable-builtin-mcps --model ") {
 		t.Errorf("launches %q", got)
 	}
@@ -193,36 +213,6 @@ func TestCopilotBackgroundUsesPrivateHome(t *testing.T) {
 	for _, home := range []string{f.home, f.privateHome()} {
 		if entries, err := os.ReadDir(home); err != nil || len(entries) != 0 {
 			t.Errorf("%s has %d entries (%v): Watchtower writes into no Copilot home", home, len(entries), err)
-		}
-	}
-}
-
-func TestCopilotInteractiveRoleUsesOwnerHome(t *testing.T) {
-	f, _ := scripted(t, nil)
-	c := NewClient("auto", "", f.cfg)
-	if _, _, err := c.QuerySync(ctxFor(t), "", "hi", ""); err != nil {
-		t.Fatal(logredact.Full(err))
-	}
-	if got := f.launches(t); len(got) != 1 || !strings.Contains(got[0], " home= ") {
-		t.Errorf("launches %q, want COPILOT_HOME left alone", got)
-	}
-	// The same client is a background role for a background caller, for a run
-	// that must see no MCP server, and when the wiring says so.
-	noMCP, background := NewClient("auto", "x.db", f.cfg), NewClient("auto", "", f.cfg)
-	noMCP.SetNoMCPServers()
-	background.SetBackground()
-	for name, run := range map[string]struct {
-		c   *Client
-		ctx context.Context
-	}{
-		"origin": {c, aiconsent.WithAdmitted(ctxFor(t), "phase:digests")}, "no mcp": {noMCP, ctxFor(t)}, "set": {background, ctxFor(t)},
-	} {
-		if _, _, err := run.c.QuerySync(run.ctx, "", "hi", ""); err != nil {
-			t.Fatal(name, logredact.Full(err))
-		}
-		got := f.launches(t)
-		if !strings.Contains(got[len(got)-1], " home="+f.privateHome()+" ") {
-			t.Errorf("%s: launch %q, want the private home", name, got[len(got)-1])
 		}
 	}
 }
@@ -239,7 +229,7 @@ func TestCopilotIsolatedHomeRequired(t *testing.T) {
 			t.Fatalf("launches %q, want %d", got, launches)
 		}
 		for _, l := range got {
-			if !strings.Contains(l, " home="+f.privateHome()+" ") {
+			if filepath.Dir(homeOf(l)) != f.privateHome() {
 				t.Errorf("launch %q outside the private home", l)
 			}
 		}
@@ -321,24 +311,6 @@ func TestCopilotSessionTurnsAllowAllOff(t *testing.T) {
 	}
 	if raw, _ := os.ReadFile(got); strings.Contains(string(raw), "session/prompt") {
 		t.Error("a prompt went to an agent whose permissions are unknown")
-	}
-}
-
-// A permission request is refused: the kit's scenario goes on only then with
-// the turn that it ends as cancelled.
-func TestCopilotRefusesPermission(t *testing.T) {
-	f := kitFake(t, "permission")
-	c := NewClient("auto", "", f.cfg)
-	c.EmitToolEvents()
-	chunks, errs, _ := c.Query(ctxFor(t), "", "hi", "")
-	failed := false
-	for chunk := range chunks {
-		if chunk.Tool != nil && chunk.Tool.Done {
-			failed = !chunk.Tool.OK
-		}
-	}
-	if got := failureOf(t, <-errs); !failed || got.Category != providers.Cancelled {
-		t.Errorf("tool failed=%v, category %q", failed, got.Category)
 	}
 }
 
@@ -424,21 +396,6 @@ func TestCopilotReadUsage(t *testing.T) {
 	}
 }
 
-func TestCopilotToolsServer(t *testing.T) {
-	f, got := scripted(t, nil)
-	t.Setenv("WT_TEST_SOCKET", "sock")
-	c := NewClient("auto", "x.db", f.cfg)
-	c.SetMCPArgs([]string{"--chat"})
-	c.SetMCPEnvVars([]string{"WT_TEST_SOCKET", "WT_TEST_UNSET"})
-	if _, _, err := c.QuerySync(ctxFor(t), "", "hi", ""); err != nil {
-		t.Fatal(logredact.Full(err))
-	}
-	raw, _ := os.ReadFile(got)
-	if s := string(raw); !strings.Contains(s, `"args":["mcp","--db-path","x.db","--chat"]`) || !strings.Contains(s, `"env":[{"name":"WT_TEST_SOCKET","value":"sock"}]`) {
-		t.Errorf("session/new %s", s)
-	}
-}
-
 func TestCopilotPrompt(t *testing.T) {
 	blocks, err := promptBlocks("", "/allow-all", nil)
 	if err != nil || len(blocks) != 1 || strings.HasPrefix(blocks[0].Text, "/") {
@@ -493,5 +450,41 @@ func TestCopilotEmptyAnswerIsNoSuccess(t *testing.T) {
 		if got := failureOf(t, stopError(reason)); got.Category != want {
 			t.Errorf("%s: %q, want %q", reason, got.Category, want)
 		}
+	}
+}
+
+// Of COPILOT_ variables a call gets its own home and those of keptVars.
+func TestCopilotChildEnv(t *testing.T) {
+	kept := []string{"COPILOT_GITHUB_TOKEN=t", "COPILOT_GH_HOST=h", "GH_HOST=h", "GH_TOKEN=t", "HTTPS_PROXY=p", "NO_PROXY=p", "COPILOT_SYSTEM_PROXY=0", "COPILOT_AUTO_UPDATE=false"}
+	dropped := []string{
+		"COPILOT_HOME=x", "COPILOT_ALLOW_ALL=true", "COPILOT_PROVIDER_BASE_URL=x", "COPILOT_PROVIDERS_CONFIG=x", "COPILOT_MODEL=x", "COPILOT_OFFLINE=true",
+		"COPILOT_CUSTOM_INSTRUCTIONS_DIRS=x", "COPILOT_SKILLS_DIRS=x", "COPILOT_OTEL_ENABLED=true", "COPILOT_HOOK_X=x", "COPILOT_NEW_ONE=x",
+	}
+	env := childEnv(ctxFor(t), slices.Concat(kept, dropped))
+	for _, kv := range kept {
+		if !slices.Contains(env, kv) {
+			t.Errorf("%s is gone", kv)
+		}
+	}
+	for _, kv := range dropped {
+		if slices.Contains(env, kv) {
+			t.Errorf("%s went to the call", kv)
+		}
+	}
+}
+
+// The owner's own model name can be one Copilot does not have (the recorded
+// text in testdata/failures/messages.txt): the error names it.
+func TestCopilotUnknownModelIsNamed(t *testing.T) {
+	f, _ := scripted(t, map[string]string{"session/new": rpcError(`Request session.create failed with message: session construction failed: Model \"my-model\" is not available.`)})
+	_, _, err := NewClient("my-model", "", f.cfg).QuerySync(ctxFor(t), "", "hi", "")
+	if got := failureOf(t, err); got.Category != providers.Model {
+		t.Errorf("category %q", got.Category)
+	}
+	if text := logredact.Full(err); !strings.Contains(text, `"my-model"`) {
+		t.Errorf("text %q does not name the model", text)
+	}
+	if l := f.launches(t); len(l) != 1 || !strings.Contains(l[0], " --model my-model ") {
+		t.Errorf("launches %q", l)
 	}
 }

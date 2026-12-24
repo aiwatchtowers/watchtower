@@ -1,0 +1,98 @@
+package copilot
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log"
+	"strings"
+	"sync"
+
+	"watchtower/internal/ai"
+	"watchtower/internal/harness/acpkit"
+	"watchtower/internal/providers"
+)
+
+// ErrToolRefused is in the error of a call that ended because Copilot was
+// not let do something.
+var ErrToolRefused = errors.New("tool_refused")
+
+// Copilot's own notices, which it sends as a part of the answer (captures
+// permission/reject.jsonl and unknown-tool.jsonl).
+const (
+	cancelledNotice   = "Info: Operation cancelled by user"
+	unknownToolNotice = `Info: Unknown tool name in the tool allowlist: "%s"`
+)
+
+// toolWatch refuses every permission request of a turn and passes its answer
+// on. Copilot ends the turn at a refusal as if it were done, so the call
+// fails then: what it said until there is no answer.
+//
+// A request names no server, and its title is the server's own choice, so
+// there is nothing a gate could trust.
+type toolWatch struct {
+	tools   string // the name in --available-tools
+	mounted bool   // our server has it
+
+	shown, cut bool // for pass alone
+
+	mu      sync.Mutex
+	refused error
+}
+
+var _ acpkit.PermissionGate = (*toolWatch)(nil)
+
+// Decide implements acpkit.PermissionGate.
+func (w *toolWatch) Decide(context.Context, acpkit.PermissionRequest) (bool, error) {
+	w.refuse("it asked for a permission that Watchtower does not give")
+	return false, nil
+}
+
+func (w *toolWatch) refuse(why string) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.refused == nil {
+		w.refused = failure(providers.InvalidOutput, fmt.Errorf(
+			"Copilot stopped before the end of its answer (%w): %s. Try again", ErrToolRefused, why)) //nolint:staticcheck // ST1005: starts with the product name
+	}
+}
+
+// err is why the call fails whatever its answer; nil while all is well.
+func (w *toolWatch) err() error {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.refused
+}
+
+// pass is c as the caller sees it: without Copilot's notices, and with our
+// tools named as the other providers name them.
+func (w *toolWatch) pass(c ai.StreamChunk) (_ ai.StreamChunk, show bool) {
+	switch strings.TrimSpace(c.Text) {
+	case cancelledNotice: // also after a request that never reached the gate
+		w.refuse("it asked for a permission that Watchtower does not give")
+		return c, false
+	case fmt.Sprintf(unknownToolNotice, w.tools):
+		if w.mounted {
+			log.Printf("copilot: the watchtower MCP server did not start, the answer comes without its tools")
+		}
+		w.cut = true
+		return c, false
+	}
+	if (c.Tool != nil || c.ToolBoundary) && !w.mounted {
+		w.refuse("it used a tool in a call that has none")
+	}
+	if c.Tool != nil {
+		if tool, ours := strings.CutPrefix(c.Tool.Name, w.tools+"-"); ours {
+			named := *c.Tool
+			named.Name = "mcp__watchtower__" + tool
+			c.Tool = &named
+		}
+	}
+	if c.Text != "" && !w.shown {
+		if w.cut { // the kit parts it from the notice
+			c.Text = strings.TrimPrefix(c.Text, "\n\n")
+		}
+		w.shown = true
+	}
+	return c, true
+}

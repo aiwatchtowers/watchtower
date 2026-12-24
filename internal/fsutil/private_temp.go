@@ -134,17 +134,23 @@ func SweepStaleTemp(olderThan time.Duration, now time.Time) (int, error) {
 // browser copies a browser's cookie database into before reading it.
 const BrowserCookieCopyPrefix = "wt-browser-cookies-"
 
+// AgentCallTempPrefix names the private temp directory an LLM call's agent
+// CLI runs in: an empty working folder and, for a connection test, the
+// CLI's throw-away home.
+const AgentCallTempPrefix = "wt-agent-call-"
+
 // StaleTempHomePatterns are the private temp directories of one run: a
 // codex run's CODEX_HOME (the automation agent()'s and the spec
 // reviewer's), which holds the run's rollout — prompts, tool results,
-// answers — the agent browser's copy of a browser cookie database
+// answers — an agent CLI's call folder (AgentCallTempPrefix), the agent
+// browser's copy of a browser cookie database
 // (BrowserCookieCopyPrefix, agentbrowser's cookie import) and the output
 // dir, with page text, of the browser server of versions up to v0.34
 // (wt-browser-out-). Each owner removes its own after the run. A live codex
-// run, a live cookie copy and an old browser server that outlived the update
+// run, a live agent call, a live cookie copy and an old browser server that outlived the update
 // hold theirs (HoldTempHome), so SweepStaleTemp removes only a killed
 // process's leftovers.
-var StaleTempHomePatterns = []string{"wt-agent-codex-home-*", "wt-review-codex-home-*", BrowserCookieCopyPrefix + "*", "wt-browser-out-*"}
+var StaleTempHomePatterns = []string{"wt-agent-codex-home-*", "wt-review-codex-home-*", AgentCallTempPrefix + "*", BrowserCookieCopyPrefix + "*", "wt-browser-out-*"}
 
 // tempHomeHold is the file inside a temp home its live run holds.
 const tempHomeHold = ".wt-hold"

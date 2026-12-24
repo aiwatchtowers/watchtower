@@ -46,8 +46,7 @@ func (Module) Info() harness.Info {
 //
 // No Quick Connections: an ACP agent takes a server whole, so its tools
 // cannot be narrowed to the owner's list. No ReservePeer: never a default
-// fallback. No Connect: that Copilot runs our MCP tools without asking for a
-// permission is not proven, and a request is refused.
+// fallback. No Connect: Copilot has no browser of the owner's to drive.
 var llmCaps = caps.Capabilities{Tools: caps.ToolsWatchtower, ToolEvents: true, TextStream: "token", Usage: "split",
 	Images: true, ReadFolder: caps.ReadFolderNone, TurnCap: "none", Interrupt: "kill_turn", Connect: caps.ConnectNone}
 

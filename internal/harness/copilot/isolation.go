@@ -3,7 +3,6 @@ package copilot
 import (
 	"context"
 	"errors"
-	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -11,92 +10,93 @@ import (
 	"watchtower/internal/aiconsent"
 	"watchtower/internal/digest"
 	"watchtower/internal/fsutil"
-	"watchtower/internal/harness"
 	"watchtower/internal/logredact"
 	"watchtower/internal/providers"
 )
 
-// ErrIsolationUnavailable is why a background call did not run: Copilot could
-// not be kept apart from the owner's own Copilot home. The call is never
-// repeated with that home.
+// ErrIsolationUnavailable is why a call did not run: Copilot could not be
+// kept apart from the owner's own Copilot home. The call is never repeated
+// with that home.
 var ErrIsolationUnavailable = errors.New("isolation_unavailable")
 
 const homeVar = "COPILOT_HOME"
 
-// isolationError types cause as a background call that could not be isolated.
+// isolationError types cause as a call that could not be isolated.
 func isolationError(cause string) error {
 	return providers.WithFailure(string(ID), providers.Capability, digest.WithCause(logredact.Errorf(
-		"Copilot is not available for background tasks: its private folder cannot be used (%w): %s",
+		"Copilot is not available: its private folder cannot be used (%w): %s",
 		ErrIsolationUnavailable, logredact.Text(cause)), digest.ErrAICall))
 }
 
-// backgroundHome is the Copilot home of the background roles,
-// <workspace>/harness/copilot-home, created 0700 when it is missing. It holds
-// none of the owner's settings, hooks or MCP servers; the sign-in is in the
-// keychain and works from any home (C0 capture 0.6).
+// keptVars are the only COPILOT_ variables a call inherits: the token (never
+// read here), the GitHub host of an Enterprise sign-in, the network's proxy
+// settings, the owner's opt-out of updates, and a switch that can only make
+// the organization's policy stricter.
 //
-// Writers: the Copilot processes started with it, and Watchtower, which puts
-// nothing inside and only removes session folders, never one of a live call
-// (sessionLease). Two Copilots at once (parallel background calls, a call
-// after a crash or a restart) are Copilot's own to settle, as in the owner's
-// home.
-//
-// A link in the folder's place is refused: it could lead to the owner's home.
-func backgroundHome(e harness.Env) (string, error) {
-	if e.Config == nil || e.Config.ActiveWorkspace == "" {
-		return "", isolationError("no active workspace")
-	}
-	home := filepath.Join(e.Config.WorkspaceDir(), "harness", "copilot-home")
-	if !filepath.IsAbs(home) {
-		return "", isolationError("the workspace folder is not an absolute path")
-	}
-	if err := realDir(os.Lstat(home)); err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return "", isolationError(err.Error())
-	}
-	if err := fsutil.MakePrivateDir(home); err != nil {
-		return "", isolationError(err.Error())
-	}
-	return home, nil
+// Every other one goes, so that a call does not take from the environment
+// what the private home keeps out: COPILOT_ALLOW_ALL (no permission asked),
+// COPILOT_PROVIDER* and COPILOT_MODEL (another provider or model),
+// COPILOT_CUSTOM_INSTRUCTIONS_DIRS, COPILOT_SKILLS_DIRS, COPILOT_HOOK_* and
+// COPILOT_PLUGIN_* (the owner's own prompts and code), COPILOT_OTEL_* (a copy
+// of the prompts to a collector). COPILOT_HOME is the call's own.
+var keptVars = map[string]bool{
+	"COPILOT_GITHUB_TOKEN": true, "COPILOT_GH_HOST": true,
+	"COPILOT_SYSTEM_PROXY": true, "COPILOT_PROXY_KERBEROS": true, "COPILOT_PAC_EVALUATION_TIMEOUT_MS": true,
+	"COPILOT_AUTO_UPDATE": true, "COPILOT_CLI_POLICY_HELPER_FAILURE_MODE": true,
 }
 
 // childEnv is base for a Copilot child: the rich PATH, the origin of ctx, no
-// workbench row. Without the last, the owner's user-level hook file would
-// write the state of a call made inside a workbench terminal to that
-// terminal's session. The token variables stay as they are, unread.
+// workbench row, no COPILOT_ variable outside keptVars. Without the row
+// dropped, a hook of the organization's could write the state of a call made
+// inside a workbench terminal to that terminal's session.
 func childEnv(ctx context.Context, base []string) []string {
 	env := make([]string, 0, len(base)+3)
 	for _, kv := range aiconsent.OwnerEnv(base) {
-		if name, _, _ := strings.Cut(kv, "="); name != "PATH" && name != terminalSessionEnv {
-			env = append(env, kv)
+		name, _, _ := strings.Cut(kv, "=")
+		if name == "PATH" || name == terminalSessionEnv || strings.HasPrefix(name, "COPILOT_") && !keptVars[name] {
+			continue
 		}
+		env = append(env, kv)
 	}
 	env = append(env, aiconsent.ChildEnv(ctx)...)
 	return append(env, "PATH="+richPATH())
 }
 
-// withEnv is env with the variables of set in place of its own.
-func withEnv(env, set []string) []string {
-	out := make([]string, 0, len(env)+len(set))
+// envValue is the value of name in env, the last one when it is there twice.
+func envValue(env []string, name string) string {
+	value := ""
 	for _, kv := range env {
-		name, _, _ := strings.Cut(kv, "=")
-		replaced := false
-		for _, s := range set {
-			replaced = replaced || strings.HasPrefix(s, name+"=")
-		}
-		if !replaced {
-			out = append(out, kv)
+		if v, found := strings.CutPrefix(kv, name+"="); found {
+			value = v
 		}
 	}
-	return append(out, set...)
+	return value
 }
 
-// emptyDir is a fresh 0700 folder for one call, under root ("" = the temp
-// folder). Copilot reads the folder it runs in without asking, and its
-// AGENTS.md too, so it gets one with nothing in it.
-func emptyDir(root string) (dir string, remove func(), err error) {
-	dir, err = os.MkdirTemp(root, "copilot-call-")
-	if err != nil {
-		return "", nil, err
+// callFolder is a fresh 0700 folder for one call, under root ("" = the temp
+// folder), with the empty folder work in it for Copilot to run in: it reads
+// there without asking, and its AGENTS.md too.
+//
+// A killed process leaves it. In the temp folder the stale-temp sweep knows
+// the name and passes over a held one; under a media root its own sweep
+// knows the other name and goes by age alone.
+func callFolder(root string) (dir, work string, remove func(), err error) {
+	pattern := "media-call-"
+	if root == "" {
+		pattern = fsutil.AgentCallTempPrefix
 	}
-	return dir, func() { _ = os.RemoveAll(dir) }, nil
+	if dir, err = os.MkdirTemp(root, pattern); err != nil {
+		return "", "", nil, err
+	}
+	release, err := fsutil.HoldTempHome(dir)
+	remove = func() { _ = os.RemoveAll(dir); release() }
+	work = filepath.Join(dir, "work")
+	if err == nil {
+		err = os.Mkdir(work, 0o700)
+	}
+	if err != nil {
+		remove()
+		return "", "", nil, err
+	}
+	return dir, work, remove, nil
 }

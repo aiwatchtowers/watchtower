@@ -6,13 +6,13 @@ import (
 	"fmt"
 	"net/http"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
 	"time"
 
 	"watchtower/internal/ai"
-	"watchtower/internal/aiconsent"
 	"watchtower/internal/config"
 	"watchtower/internal/digest"
 	"watchtower/internal/fsutil"
@@ -24,15 +24,15 @@ import (
 )
 
 // The LLM transport (spec 2026-12-13-copilot-harness-design, Decision D):
-// every call is one `copilot --acp` process with one session and one prompt,
-// killed with its process group when the call returns. So a crash or a
-// restart of this process loses only the call that ran, and the next one
-// starts anew. Copilot writes each session to its home; a background call's
-// is removed with the call (session_state.go).
+// every call, the chat's too, is one `copilot --acp` process with one session
+// and one prompt in a home of its own (private_home.go), killed with its
+// process group when the call returns. So a crash or a restart of this
+// process loses only the call that ran, and the next one starts anew.
 //
-// Copilot gets no permission for anything: the kit rejects every request
-// without a Gate, and sessionOptions turn off the owner's own "allow all".
-// What it may do unasked (read files) happens in an empty folder.
+// Copilot gets no permission for anything: the gate refuses every request,
+// and sessionOptions turn off "allow all". What runs unasked is the
+// watchtower MCP server alone (launchArgs); its write tools only propose, and
+// the owner's card decides (AGENT-01), as with every other provider.
 
 // sessionOptions are set on every session. An agent that no longer has one of
 // them is refused, not run without it. The tests of the kit's fake agent,
@@ -41,13 +41,33 @@ var sessionOptions = map[string]string{"allow_all": "off"}
 
 // launchArgs is the command line of a call; ACP has no model option (C0
 // capture 0.6), so the model is a flag.
-func launchArgs(bin, model string) []string {
+//
+// tools is the name of our MCP server when mounted. With it allowed and the
+// only one available, its tools run unasked and every built-in is gone
+// (captures permission/allow.jsonl); the match is exact. Without a server
+// tools is a name that nothing has. That Copilot then offers no tool at all
+// is NOT proven, and its help names no empty list, so toolWatch ends such a
+// call at its first tool step. The deny rules win over any allow.
+//
+// --disallow-temp-dir is a second barrier only: that it does not lock a call
+// out of its own folder, which is under the temp folder, is seen for
+// session/new alone, not for a prompt.
+func launchArgs(bin, model, tools string, mounted bool) []string {
 	argv := []string{bin, "--acp", "--disable-builtin-mcps"}
 	if model != "" {
 		argv = append(argv, "--model", model)
 	}
-	return argv
+	argv = append(argv, "--sync-session=off", "--disallow-temp-dir", "--deny-tool=shell", "--deny-tool=write")
+	if mounted {
+		argv = append(argv, "--allow-tool="+tools)
+	}
+	return append(argv, "--available-tools="+tools)
 }
+
+// serverName is a new name for our MCP server. Nobody can know it ahead: a
+// server of the same name in a config Copilot reads would replace ours and
+// inherit its permission. No hyphen: Copilot names a tool <server>-<tool>.
+func serverName() string { return "watchtower_" + randomHex(6) }
 
 // turnRequest is one call.
 type turnRequest struct {
@@ -57,9 +77,9 @@ type turnRequest struct {
 	system  string
 	user    string
 	images  []string
-	mcp     []acpkit.MCPServer
-	private bool   // a background role: Watchtower's own Copilot home
-	workDir string // where the call's empty folder goes; "" = the temp folder
+	server  *acpkit.MCPServer // ours, still without its name; nil = no tools
+	workDir string            // where the call's folder goes; "" = the temp folder
+	probe   bool              // a connection test: a home in the call's folder, no workspace needed
 }
 
 // turnResult is what is known of a call, also of a failed one.
@@ -77,30 +97,8 @@ func turn(ctx context.Context, r turnRequest, out chan<- ai.StreamChunk) (turnRe
 		base = os.Environ()
 	}
 	env := childEnv(ctx, base)
-	home := "" // the private home; "" = the owner's, where nothing is removed
-	if r.private {
-		var err error
-		if home, err = backgroundHome(r.env); err != nil {
-			return res, err
-		}
-		env = withEnv(env, []string{homeVar + "=" + home})
-	}
-	bin, _ := setup{}.Binary(r.env)
-	if bin == "" {
-		return res, failure(providers.Transport, errors.New("Copilot CLI was not found: install it or set its path in Settings")) //nolint:staticcheck // ST1005: starts with the product name
-	}
-	blocks, err := promptBlocks(r.system, r.user, r.images)
-	if err != nil {
-		return res, failure(providers.Capability, err)
-	}
-	dir, remove, err := emptyDir(r.workDir)
-	if err != nil {
-		return res, typeFailure(fmt.Errorf("creating the call's folder: %w", err), "")
-	}
-	defer remove()
-
 	fail := func(err error) (turnResult, error) {
-		if r.private && !res.prompted && saidCategory(err) == providers.Unknown {
+		if !res.prompted && saidCategory(err) == providers.Unknown {
 			if cause, ok := homeRefused(err, env); ok {
 				return res, isolationError(cause)
 			}
@@ -110,31 +108,74 @@ func turn(ctx context.Context, r turnRequest, out chan<- ai.StreamChunk) (turnRe
 	if err := ctx.Err(); err != nil {
 		return fail(err)
 	}
-	sessionID := ""
-	if home != "" {
-		lease, err := leaseSessions(ctx, home)
-		if ctx.Err() != nil {
-			return fail(ctx.Err())
+	bin, _ := setup{}.Binary(r.env)
+	if bin == "" {
+		return res, failure(providers.Transport, errors.New("Copilot CLI was not found: install it or set its path in Settings")) //nolint:staticcheck // ST1005: starts with the product name
+	}
+	blocks, err := promptBlocks(r.system, r.user, r.images)
+	if err != nil {
+		return res, failure(providers.Capability, err)
+	}
+	dir, work, removeFolder, err := callFolder(r.workDir)
+	if err != nil {
+		return res, typeFailure(fmt.Errorf("creating the call's folder: %w", err), "")
+	}
+	defer removeFolder()
+	home := filepath.Join(dir, "home")
+	if r.probe {
+		if err := os.Mkdir(home, 0o700); err != nil {
+			return res, isolationError(err.Error())
 		}
+	} else {
+		own, err := newCallHome(r.env, base)
 		if err != nil {
 			return res, isolationError(err.Error())
 		}
-		defer lease.release() // last: the process group is gone by then
-		defer func() { lease.remove(sessionID) }()
+		defer own.remove() // after conn.Close: the process group is gone by then
+		home = own.path
 	}
-	conn, err := acpkit.Start(ctx, acpkit.Spec{Argv: launchArgs(bin, r.model), Env: env, Dir: dir, MCPServers: r.mcp})
+	env = append(env, homeVar+"="+home)
+
+	watch := &toolWatch{tools: serverName()}
+	var servers []acpkit.MCPServer
+	if r.server != nil {
+		watch.mounted = true
+		server := *r.server
+		server.Name = watch.tools
+		servers = append(servers, server)
+	}
+	turnCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	conn, err := acpkit.Start(turnCtx, acpkit.Spec{Argv: launchArgs(bin, r.model, watch.tools, watch.mounted), Env: env,
+		Dir: work, MCPServers: servers, Gate: watch})
 	if err != nil {
 		return fail(err)
 	}
 	defer func() { _ = conn.Close() }()
-	session, err := conn.NewSession(ctx, dir, nil, sessionOptions)
+	session, err := conn.NewSession(turnCtx, work, nil, sessionOptions)
 	if err != nil {
 		return fail(err)
 	}
-	sessionID = session.ID
 	res.prompted = true
-	answer, err := session.Prompt(ctx, blocks, out)
+	chunks := make(chan ai.StreamChunk)
+	var relay sync.WaitGroup
+	relay.Go(func() {
+		for c := range chunks {
+			if c, show := watch.pass(c); show {
+				out <- c
+			}
+			if watch.err() != nil && !watch.mounted {
+				cancel() // a tool may be running; nothing of this turn counts
+			}
+		}
+	})
+	answer, err := session.Prompt(turnCtx, blocks, chunks)
+	close(chunks)
+	relay.Wait()
 	res.tokens = readUsage(answer.Usage)
+	if refused := watch.err(); refused != nil && ctx.Err() == nil {
+		return res, refused
+	}
 	if err != nil {
 		return fail(err)
 	}
@@ -154,12 +195,7 @@ func homeRefused(err error, env []string) (cause string, ok bool) {
 	if errors.As(err, &rpc) {
 		text = rpc.Message + " " + string(rpc.Data)
 	}
-	home := ""
-	for _, kv := range env {
-		if v, found := strings.CutPrefix(kv, homeVar+"="); found {
-			home = v
-		}
-	}
+	home := envValue(env, homeVar)
 	if !strings.Contains(text, homeVar) && (home == "" || !strings.Contains(text, home)) {
 		return "", false
 	}
@@ -274,11 +310,11 @@ func finish(ctx context.Context, r turnRequest, start time.Time, res turnResult,
 	return recordCall(ctx, r.model, start, res, r.system+r.user, output, err == nil)
 }
 
-// Generator is Copilot for the background pipelines: no tools of ours, no
-// sessions, always in the private home.
+// Generator is Copilot for the background pipelines: no tools, no sessions.
 type Generator struct {
 	env           harness.Env
 	light, strong string
+	probe         bool
 }
 
 // NewGenerator is a Generator on cfg's binary and workspace.
@@ -291,7 +327,7 @@ func (g *Generator) request(ctx context.Context, system, user string) turnReques
 	if digest.TierForContext(ctx) == digest.TierLight {
 		model = g.light
 	}
-	return turnRequest{env: g.env, model: model, system: system, user: user, private: true}
+	return turnRequest{env: g.env, model: model, system: system, user: user, probe: g.probe}
 }
 
 // Generate implements digest.Generator. A Copilot conversation is never
@@ -336,7 +372,6 @@ type Client struct {
 	mcpEnvVars []string
 	childEnv   []string
 	noServers  bool
-	background bool
 	toolEvents bool
 
 	mu     sync.Mutex
@@ -357,12 +392,8 @@ func (c *Client) SetMCPArgs(args []string) { c.mcpArgs = args }
 // SetMCPEnvVars names the variables of the child's environment handed to the watchtower MCP server.
 func (c *Client) SetMCPEnvVars(names []string) { c.mcpEnvVars = names }
 
-// SetNoMCPServers runs with no MCP server at all. The owner's own are in the
-// owner's home, so such a run uses the private one.
+// SetNoMCPServers runs with no MCP server at all.
 func (c *Client) SetNoMCPServers() { c.noServers = true }
-
-// SetBackground marks a background role: the private home, whoever asks.
-func (c *Client) SetBackground() { c.background = true }
 
 // SetChildEnv sets the environment Copilot starts from.
 func (c *Client) SetChildEnv(env []string) { c.childEnv = slices.Clone(env) }
@@ -385,20 +416,18 @@ func (c *Client) takeImages() []string {
 	return images
 }
 
-func (c *Client) request(ctx context.Context, system, user string) turnRequest {
-	origin, _ := aiconsent.OriginOf(ctx)
-	r := turnRequest{
-		env: c.env, base: c.childEnv, model: c.model, system: system, user: user, images: c.takeImages(),
-		private: c.background || c.noServers || origin == aiconsent.OriginBackground,
-	}
+func (c *Client) request(system, user string) turnRequest {
+	r := turnRequest{env: c.env, base: c.childEnv, model: c.model, system: system, user: user, images: c.takeImages()}
 	if c.dbPath != "" && !c.noServers {
-		r.mcp = []acpkit.MCPServer{c.watchtowerServer()}
+		r.server = c.watchtowerServer()
 	}
 	return r
 }
 
-// watchtowerServer is `watchtower mcp` on the client's database.
-func (c *Client) watchtowerServer() acpkit.MCPServer {
+// watchtowerServer is `watchtower mcp` on the client's database. It gets the
+// owner's COPILOT_HOME back ("" = none): in the call's own a Watchtower would
+// take that one for the owner's.
+func (c *Client) watchtowerServer() *acpkit.MCPServer {
 	bin, err := os.Executable()
 	if err != nil {
 		bin = "watchtower"
@@ -407,16 +436,13 @@ func (c *Client) watchtowerServer() acpkit.MCPServer {
 	if base == nil {
 		base = os.Environ()
 	}
-	env := map[string]string{}
+	env := map[string]string{homeVar: envValue(base, homeVar)}
 	for _, kv := range base {
 		if name, v, _ := strings.Cut(kv, "="); slices.Contains(c.mcpEnvVars, name) {
 			env[name] = v
 		}
 	}
-	return acpkit.MCPServer{
-		Name: "watchtower", Command: bin, Env: env,
-		Args: append([]string{"mcp", "--db-path", c.dbPath}, c.mcpArgs...),
-	}
+	return &acpkit.MCPServer{Command: bin, Env: env, Args: append([]string{"mcp", "--db-path", c.dbPath}, c.mcpArgs...)}
 }
 
 // Query implements ai.Provider. Without EmitToolEvents a tool step is only
@@ -425,7 +451,7 @@ func (c *Client) Query(ctx context.Context, systemPrompt, userMessage, _ string)
 	textCh := make(chan ai.StreamChunk, 64)
 	errCh := make(chan error, 1)
 	sidCh := make(chan string, 1)
-	r := c.request(ctx, systemPrompt, userMessage) // now: the caller may set the next turn's images while this one runs
+	r := c.request(systemPrompt, userMessage) // now: the caller may set the next turn's images while this one runs
 
 	go func() {
 		defer close(textCh)
@@ -472,7 +498,7 @@ const flushGrace = 2 * time.Second
 
 // QuerySync implements ai.Provider.
 func (c *Client) QuerySync(ctx context.Context, systemPrompt, userMessage, _ string) (string, *ai.Usage, error) {
-	text, tokens, err := ask(ctx, c.request(ctx, systemPrompt, userMessage))
+	text, tokens, err := ask(ctx, c.request(systemPrompt, userMessage))
 	if err != nil {
 		return "", nil, err
 	}

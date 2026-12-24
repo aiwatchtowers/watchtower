@@ -60,6 +60,10 @@ type Options struct {
 	ToolEvents bool
 	// IsolatedChild runs a generator's child through digest.IsolateChild.
 	IsolatedChild bool
+	// ConnectionTest marks the owner's test of a provider (`ai test`). It
+	// runs before a workspace exists too, so a module that keeps files of
+	// its own in the workspace uses a throw-away folder for it.
+	ConnectionTest bool
 }
 
 // ModelsFor is the light and strong model of provider id's generator under o.

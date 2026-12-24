@@ -713,7 +713,7 @@ func runAITest(_ *cobra.Command, _ []string) error {
 	// Consent and the policy per call (BGAI-02): the owner's own test runs;
 	// a background child of this command is refused while paused.
 	gen := policyCheckedGenerator{
-		inner:    transport.For(cfg.AI.Provider).NewGenerator(transport.Options{Config: &leafCfg, Model: model, IsolatedChild: true}),
+		inner:    transport.For(cfg.AI.Provider).NewGenerator(transport.Options{Config: &leafCfg, Model: model, IsolatedChild: true, ConnectionTest: true}),
 		provider: cfg.AI.Provider,
 	}
 	ctx, shutdown := notifyShutdownContext(context.Background(), stderrLogf)
