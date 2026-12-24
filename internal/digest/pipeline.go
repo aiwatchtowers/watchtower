@@ -201,6 +201,14 @@ type Pipeline struct {
 		ProcessDigestDecision(digestID int, channelID string, decisionText string) (int, error)
 	}
 
+	now func() time.Time // the end of a run's channel windows; tests set it
+
+	// alone holds the channel windows (batchEntry.localItem) that get a call of
+	// their own, and where they are cut (0: nowhere); see goesAlone and
+	// resumeAt. aloneMu guards it: batch workers write concurrently.
+	aloneMu sync.Mutex
+	alone   map[string]float64
+
 	// backfill is non-nil only while RunBackfillWindow runs (under the digest
 	// lock); see backfillScope.
 	backfill *backfillScope
@@ -289,6 +297,7 @@ func New(database *db.DB, cfg *config.Config, gen Generator, logger *log.Logger)
 		cfg:       cfg,
 		generator: gen,
 		logger:    logger,
+		now:       time.Now,
 	}
 }
 
@@ -521,6 +530,11 @@ type channelWindow struct {
 	// afterSince loads (since, to] instead of [since, to]: the message on
 	// since belongs to the digest that ends there (RunBackfillWindowChannels).
 	afterSince bool
+	// unmarked: the channel was never digested or considered, so since is the
+	// first-run lookback.
+	unmarked bool
+	// chosen: since is the owner's (SinceOverride), not the channel's mark.
+	chosen bool
 }
 
 // loadFrom is the first ts_unix the window loads. ts_unix holds whole
@@ -540,7 +554,7 @@ func (p *Pipeline) RunChannelDigests(ctx context.Context) (int, *Usage, error) {
 	if err := Preflight(WithSource(ctx, "digest.channel_batch"), p.generator); err != nil {
 		return 0, nil, err
 	}
-	nowUnix := float64(time.Now().Unix())
+	nowUnix := float64(p.now().Unix())
 
 	// `digest generate --since` is the operator escape hatch: it overrides every
 	// channel's own high-water mark with one uniform window.
@@ -572,7 +586,7 @@ func (p *Pipeline) runChannelDigestsForWindow(ctx context.Context, sinceUnix, no
 
 	windows := make([]channelWindow, 0, len(channels))
 	for _, channelID := range channels {
-		windows = append(windows, channelWindow{channelID: channelID, since: sinceUnix})
+		windows = append(windows, channelWindow{channelID: channelID, since: sinceUnix, chosen: true})
 	}
 	return p.runChannelWindows(ctx, windows, nowUnix)
 }
@@ -609,7 +623,7 @@ func (p *Pipeline) resolveChannelWindows(nowUnix float64) ([]channelWindow, erro
 			skippedByFloor++
 			continue
 		}
-		windows = append(windows, channelWindow{channelID: c.ChannelID, since: since})
+		windows = append(windows, channelWindow{channelID: c.ChannelID, since: since, unmarked: isUnmarked(c)})
 	}
 	p.logger.Printf("digest: %d channel(s) with undigested messages, %d skipped (below fast-forward floor)",
 		len(windows), skippedByFloor)
@@ -705,6 +719,8 @@ func channelDigestSince(c db.ChannelDigestCandidate, firstRunSince, fastForwardT
 	return since
 }
 
+func isUnmarked(c db.ChannelDigestCandidate) bool { return max(c.LastDigestTo, c.ConsideredTS) <= 0 }
+
 // InitialHistorySince is the window start a channel that has never been
 // digested falls back to: initial_history_days before now (set during
 // onboarding).
@@ -735,6 +751,10 @@ func (p *Pipeline) runChannelWindows(ctx context.Context, windows []channelWindo
 
 	entries := p.buildBatchEntries(windows, nowUnix)
 	entries = p.applyDigestCooldown(entries)
+	p.loadLocalFailures()
+	if StaysLocal(WithSource(ctx, localItemTag), p.generator) {
+		entries = p.planLocal(entries)
+	}
 	if len(entries) == 0 {
 		p.logger.Println("digest: no channels with visible messages")
 		return 0, nil, nil
@@ -930,6 +950,10 @@ func (p *Pipeline) buildBatchEntry(w channelWindow, nowUnix float64) (batchEntry
 		channelID:         channelID,
 		channelName:       p.channelName(channelID),
 		since:             w.since,
+		afterSince:        w.afterSince,
+		chosen:            w.chosen,
+		unmarked:          w.unmarked,
+		backfill:          p.backfill != nil,
 		consideredThrough: consideredThrough,
 		msgs:              msgs,
 		visibleCount:      visible,
@@ -1067,7 +1091,7 @@ func (p *Pipeline) planChannelBatches(entries []batchEntry) [][]batchEntry {
 	var highEntries, medEntries, lowEntries []batchEntry
 	for _, e := range entries {
 		switch {
-		case e.visibleCount > config.DefaultBatchHighActivityThreshold:
+		case e.visibleCount > config.DefaultBatchHighActivityThreshold || e.alone:
 			highEntries = append(highEntries, e)
 		case e.visibleCount >= config.DefaultBatchLowActivityThreshold:
 			medEntries = append(medEntries, e)
@@ -1118,6 +1142,46 @@ type batchAggregator struct {
 	usage     llmusage.Tokens
 	errorsMu  sync.Mutex
 	errors    []error
+	// spare is what is left of the run's budget of model calls
+	// (DefaultMaxBatchesPerRun) for halving batches and for catchUp.
+	spare    atomic.Int32
+	deferred atomic.Bool // a call waits for a model
+	behindMu sync.Mutex
+	behind   []channelWindow // what follows the pieces done; see catchUp
+}
+
+// addBehind notes the window after e when e is a piece of a longer one.
+func (a *batchAggregator) addBehind(e batchEntry) {
+	if !e.behind {
+		return
+	}
+	a.behindMu.Lock()
+	defer a.behindMu.Unlock()
+	a.behind = append(a.behind, channelWindow{channelID: e.channelID, since: e.consideredThrough, afterSince: e.afterSince})
+}
+
+func (a *batchAggregator) takeBehind() []channelWindow {
+	a.behindMu.Lock()
+	defer a.behindMu.Unlock()
+	windows := a.behind
+	a.behind = nil
+	return windows
+}
+
+// takeCall claims one more model call for the run; false when none is left.
+func (a *batchAggregator) takeCall() bool {
+	if a.spare.Add(-1) >= 0 {
+		return true
+	}
+	a.spare.Add(1)
+	return false
+}
+
+// refundUnsent returns the call of a prompt the local model was never given.
+func (a *batchAggregator) refundUnsent(err error) {
+	if failed, sent := localItemFailure(err); failed && !sent {
+		a.spare.Add(1)
+	}
 }
 
 // addUsage adds one batch's usage to the window's total.
@@ -1137,31 +1201,12 @@ func (a *batchAggregator) recordError(err error) {
 // dispatchChannelBatches runs worker goroutines over batches and aggregates
 // per-window results into a single Usage + count.
 func (p *Pipeline) dispatchChannelBatches(ctx context.Context, batches [][]batchEntry, total, workers int, nowUnix float64) (int, *Usage, error) {
-	batchCh := make(chan []batchEntry, len(batches))
-	for _, b := range batches {
-		batchCh <- b
-	}
-	close(batchCh)
-
 	agg := &batchAggregator{}
-	var wg sync.WaitGroup
-	for range min(workers, len(batches)) {
-		wg.Go(func() {
-			for batch := range batchCh {
-				if ctx.Err() != nil {
-					return
-				}
-				if len(batch) == 1 {
-					p.processSingleEntry(ctx, batch[0], total, agg, nowUnix)
-				} else {
-					p.processBatchEntry(ctx, batch, total, agg, nowUnix)
-				}
-			}
-		})
-	}
-	wg.Wait()
+	agg.spare.Store(int32(max(config.DefaultMaxBatchesPerRun-len(batches), 0)))
+	p.runBatches(ctx, batches, total, workers, agg, nowUnix)
+	p.catchUp(ctx, total, workers, agg, nowUnix)
 
-	totalUsage := &Usage{Tokens: agg.usage} // every worker is done (wg.Wait)
+	totalUsage := &Usage{Tokens: agg.usage} // every worker is done (runBatches)
 
 	gen := int(agg.generated.Load())
 	errs := int(agg.errCount.Load())
@@ -1181,8 +1226,41 @@ func (p *Pipeline) dispatchChannelBatches(ctx context.Context, batches [][]batch
 	return gen, totalUsage, nil
 }
 
+// runBatches runs the batches on worker goroutines and waits for them.
+func (p *Pipeline) runBatches(ctx context.Context, batches [][]batchEntry, total, workers int, agg *batchAggregator, nowUnix float64) {
+	batchCh := make(chan []batchEntry, len(batches))
+	for _, b := range batches {
+		batchCh <- b
+	}
+	close(batchCh)
+
+	var wg sync.WaitGroup
+	for range min(workers, len(batches)) {
+		wg.Go(func() {
+			for batch := range batchCh {
+				if ctx.Err() != nil {
+					return
+				}
+				if p.processEntries(ctx, batch, total, agg, nowUnix) {
+					agg.deferred.Store(true)
+				}
+			}
+		})
+	}
+	wg.Wait()
+}
+
+// processEntries runs one batch and reports whether a call of it waits for a
+// model.
+func (p *Pipeline) processEntries(ctx context.Context, batch []batchEntry, total int, agg *batchAggregator, nowUnix float64) (deferred bool) {
+	if len(batch) == 1 {
+		return p.processSingleEntry(ctx, batch[0], total, agg, nowUnix)
+	}
+	return p.processBatchEntry(ctx, batch, total, agg, nowUnix)
+}
+
 // processSingleEntry handles a 1-channel batch: individual prompt for better quality.
-func (p *Pipeline) processSingleEntry(ctx context.Context, e batchEntry, total int, agg *batchAggregator, nowUnix float64) {
+func (p *Pipeline) processSingleEntry(ctx context.Context, e batchEntry, total int, agg *batchAggregator, nowUnix float64) (deferred bool) {
 	sinceUnix := e.since
 	p.lastStepMu.Lock()
 	p.LastStepMessageCount = len(e.msgs)
@@ -1197,16 +1275,21 @@ func (p *Pipeline) processSingleEntry(ctx context.Context, e batchEntry, total i
 	p.lastStepMu.Unlock()
 
 	stepStart := time.Now()
-	result, usage, pv, err := p.generateChannelDigest(ctx, e.channelID, e.channelName, e.msgs, sinceUnix, nowUnix)
+	e, result, usage, pv, err := p.generateFitting(ctx, e, agg, nowUnix)
 	if err != nil {
 		p.logger.Printf("digest: error generating digest for channel %s: %v", e.channelID, err)
-		agg.recordError(err)
-		p.markBackfillFailed(err, e.channelID)
+		agg.refundUnsent(err)
+		if failure := p.countLocalFailure(e, err); failure != nil {
+			agg.recordError(failure)
+			p.markBackfillFailed(failure, e.channelID)
+		} else {
+			agg.addBehind(e)
+		}
 		done := int(agg.completed.Add(1))
 		if p.OnProgress != nil {
 			p.OnProgress(done, total, fmt.Sprintf("#%s error: %v", e.channelName, err))
 		}
-		return
+		return ProviderDeferred(err)
 	}
 
 	lastMsgTS := sinceUnix
@@ -1224,13 +1307,15 @@ func (p *Pipeline) processSingleEntry(ctx context.Context, e batchEntry, total i
 		if p.OnProgress != nil {
 			p.OnProgress(done, total, fmt.Sprintf("#%s store error: %v", e.channelName, err))
 		}
-		return
+		return false
 	}
 
 	agg.generated.Add(1)
 	p.totalMessageCount.Add(int64(len(e.msgs)))
 	p.updatePeriodBounds(sinceUnix, lastMsgTS)
 	p.stampConsidered(e.channelID, e.consideredThrough)
+	p.clearLocalFailures(e)
+	agg.addBehind(e)
 
 	p.lastStepMu.Lock()
 	p.LastStepMessageCount = len(e.msgs)
@@ -1257,10 +1342,23 @@ func (p *Pipeline) processSingleEntry(ctx context.Context, e batchEntry, total i
 	} else {
 		p.logger.Printf("digest: generated for channel %s (%d messages)", e.channelID, len(e.msgs))
 	}
+	return false
 }
 
-// processBatchEntry handles a multi-channel batch via the batch prompt.
-func (p *Pipeline) processBatchEntry(ctx context.Context, batch []batchEntry, total int, agg *batchAggregator, nowUnix float64) {
+// failBatch records err for a batch none of whose channels gets a digest.
+func (p *Pipeline) failBatch(batch []batchEntry, err error, agg *batchAggregator) {
+	agg.recordError(err)
+	ids := make([]string, len(batch))
+	for i, e := range batch {
+		ids[i] = e.channelID
+	}
+	p.markBackfillFailed(err, ids...)
+	agg.completed.Add(int32(len(batch)))
+}
+
+// processBatchEntry handles a multi-channel batch via the batch prompt. A batch
+// the local model fails at is halved.
+func (p *Pipeline) processBatchEntry(ctx context.Context, batch []batchEntry, total int, agg *batchAggregator, nowUnix float64) (deferred bool) {
 	batchMsgCount := 0
 	for _, e := range batch {
 		batchMsgCount += len(e.msgs)
@@ -1285,14 +1383,12 @@ func (p *Pipeline) processBatchEntry(ctx context.Context, batch []batchEntry, to
 	out, err := p.generateBatchDigest(ctx, batch, nowUnix)
 	if err != nil {
 		p.logger.Printf("digest: error generating batch (%d channels): %v", len(batch), err)
-		agg.recordError(err)
-		ids := make([]string, len(batch))
-		for i, e := range batch {
-			ids[i] = e.channelID
+		agg.refundUnsent(err)
+		if failed, _ := localItemFailure(err); failed {
+			return p.halve(ctx, batch, err, total, agg, nowUnix)
 		}
-		p.markBackfillFailed(err, ids...)
-		agg.completed.Add(int32(len(batch)))
-		return
+		p.failBatch(batch, err, agg)
+		return ProviderDeferred(err)
 	}
 	usage := out.usage
 
@@ -1305,6 +1401,7 @@ func (p *Pipeline) processBatchEntry(ctx context.Context, batch []batchEntry, to
 	for _, e := range out.rendered {
 		if !storeFailed[e.channelID] {
 			p.stampConsidered(e.channelID, e.consideredThrough)
+			p.clearLocalFailures(*e)
 		}
 	}
 
@@ -1331,6 +1428,7 @@ func (p *Pipeline) processBatchEntry(ctx context.Context, batch []batchEntry, to
 
 	p.logger.Printf("digest: batch: %d channels, %d results from AI, %d saved",
 		len(batch), len(out.results), saved)
+	return false
 }
 
 // persistBatchResults stores AI batch results back to the DB and returns the
@@ -2016,6 +2114,14 @@ type batchEntry struct {
 	channelID   string
 	channelName string
 	since       float64
+	afterSince  bool // see channelWindow
+	chosen      bool // see channelWindow
+	unmarked    bool // see channelWindow
+	backfill    bool // built by a backfill (backfillScope)
+	alone       bool // see goesAlone
+	// behind: the entry is a piece of a window too long for the local model,
+	// so more may follow it (catchUp).
+	behind bool
 	// consideredThrough is the mark to stamp once this entry's AI call returns:
 	// the newest message rendered, except where that would not advance the
 	// window (see buildBatchEntry).
@@ -2101,20 +2207,7 @@ func groupIntoBatches(entries []batchEntry, maxChannels, maxMessages int) [][]ba
 // parseBatchDigestResult parses the JSON array returned by a batch digest LLM call.
 // Filters out entries with empty ChannelID or Summary.
 func parseBatchDigestResult(raw string) ([]BatchChannelResult, error) {
-	cleaned := raw
-	if _, after, ok := strings.Cut(raw, "```json"); ok {
-		cleaned = after
-		if end := strings.Index(cleaned, "```"); end >= 0 {
-			cleaned = cleaned[:end]
-		}
-	} else if _, after, ok := strings.Cut(raw, "```"); ok {
-		cleaned = after
-		if end := strings.Index(cleaned, "```"); end >= 0 {
-			cleaned = cleaned[:end]
-		}
-	}
-
-	cleaned = strings.TrimSpace(cleaned)
+	cleaned := stripCodeFence(raw)
 
 	// Find JSON array boundaries
 	if start := strings.Index(cleaned, "["); start >= 0 {
@@ -2602,24 +2695,29 @@ func blankInventedMessageRefs(topics []Topic, msgs []db.Message) int {
 	return blanked
 }
 
+// stripCodeFence returns what the first markdown code fence of a reply holds,
+// or the reply without one. A reply that is JSON as it stands is left alone: a
+// fence in it is part of a string.
+func stripCodeFence(raw string) string {
+	raw = strings.TrimSpace(raw)
+	if json.Valid([]byte(raw)) {
+		return raw
+	}
+	_, after, ok := strings.Cut(raw, "```json")
+	if !ok {
+		_, after, ok = strings.Cut(raw, "```")
+	}
+	if !ok {
+		return raw
+	}
+	inside, _, _ := strings.Cut(after, "```")
+	return strings.TrimSpace(inside)
+}
+
 // parseDigestResult extracts a DigestResult from Claude's response.
 // Handles cases where JSON may be wrapped in markdown fences.
 func parseDigestResult(raw string) (*DigestResult, error) {
-	// Try to extract JSON from markdown fences
-	cleaned := raw
-	if _, after, ok := strings.Cut(raw, "```json"); ok {
-		cleaned = after
-		if end := strings.Index(cleaned, "```"); end >= 0 {
-			cleaned = cleaned[:end]
-		}
-	} else if _, after, ok := strings.Cut(raw, "```"); ok {
-		cleaned = after
-		if end := strings.Index(cleaned, "```"); end >= 0 {
-			cleaned = cleaned[:end]
-		}
-	}
-
-	cleaned = strings.TrimSpace(cleaned)
+	cleaned := stripCodeFence(raw)
 
 	// Try to find JSON object boundaries
 	if start := strings.Index(cleaned, "{"); start >= 0 {

@@ -63,6 +63,37 @@ func TestGuard_Choice(t *testing.T) {
 	}
 }
 
+// The digests ask it to plan their calls (digest.StaysLocal).
+func TestGuard_StaysLocal(t *testing.T) {
+	r := newRig(t, config.LocalOnlySlack)
+	for name, gen := range map[string]digest.Generator{
+		"guard":    r.wrap(),
+		"router":   Wrap(r.cfg, newRoutedCloud(false), r.d),
+		"selector": Wrap(r.cfg, providerrouting.NewContextGenerator(func(context.Context) digest.Generator { return r.cloud }), r.d),
+		"wrapped":  digest.WithCallTimeout(r.wrap(), time.Minute),
+	} {
+		assert.True(t, digest.StaysLocal(background("digest.channel"), gen), name)
+		assert.False(t, digest.StaysLocal(background("digest.daily"), gen), name)
+		r.setting.LocalOnly.Enabled = false
+		assert.False(t, digest.StaysLocal(background("digest.channel"), gen), name)
+		r.setting.LocalOnly.Enabled = true
+	}
+	assert.False(t, digest.StaysLocal(background("digest.channel"), r.cloud))
+	r.readErr = errors.New("cannot read")
+	assert.False(t, digest.StaysLocal(background("digest.channel"), r.wrap()))
+}
+
+// The digests cut a window only for a prompt that is too long.
+func TestItemError_TellsTheDigestsWhatFailed(t *testing.T) {
+	for _, kind := range []ItemKind{TooLong, TimedOut, BadReply} {
+		for _, wantSent := range []bool{false, true} {
+			tooLong, sent := (&ItemError{Kind: kind, Sent: wantSent}).LocalItemFailure()
+			assert.Equal(t, kind == TooLong, tooLong, kind)
+			assert.Equal(t, wantSent, sent, kind)
+		}
+	}
+}
+
 func TestGuard_ResolvedBeforeTheCallIsStillChecked(t *testing.T) {
 	r := newRig(t, config.LocalOnlySlack)
 	early := digest.ResolveGenerator(context.Background(), r.wrap())

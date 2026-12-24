@@ -91,6 +91,10 @@ type ItemError struct {
 
 func (e *ItemError) Error() string { return itemTexts[e.Kind] }
 
+// LocalItemFailure lets package digest, which this one builds on, know the
+// error: whether the prompt was too long, and whether the model was given it.
+func (e *ItemError) LocalItemFailure() (tooLong, sent bool) { return e.Kind == TooLong, e.Sent }
+
 // NotSent reports whether err says that no model was given the prompt, so the
 // call used no tokens.
 func NotSent(err error) bool {
