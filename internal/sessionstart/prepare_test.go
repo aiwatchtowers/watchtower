@@ -5,11 +5,13 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -186,6 +188,80 @@ func TestPrepareSession_NothingForTheOthers(t *testing.T) {
 	entries, err := os.ReadDir(ws)
 	require.NoError(t, err)
 	assert.Empty(t, entries)
+}
+
+// With no OpenCode on the Mac the start is refused before anything is made:
+// no row, no worktree, no branch, no session files. The next start, with
+// OpenCode there, runs as if nothing happened.
+func TestStartWithoutOpenCodeMakesNothing(t *testing.T) {
+	w := newWorld(t)
+	d := w.preparedDeps()
+	found := d.LaunchArgs
+	d.LaunchArgs = func(_ context.Context, agent agentkind.Kind, wb int64) (devpack.LaunchArgs, error) {
+		h, err := harness.Lookup(harness.ID(agent))
+		require.NoError(t, err)
+		launcher, ok := harness.As[harness.CLILauncher](h)
+		require.True(t, ok)
+		return launcher.CLILaunchArgs(harness.Env{Overrides: map[harness.ID]harness.Override{
+			h.ID(): {Binary: func() (string, error) { return "", nil }}}}, w.dbPath, wb)
+	}
+	gitOut := func(args ...string) string {
+		out, err := exec.Command("git", append([]string{"-C", w.folder}, args...)...).Output()
+		require.NoError(t, err)
+		return string(out)
+	}
+	branches, trees := gitOut("branch", "--all"), gitOut("worktree", "list", "--porcelain")
+	tid := w.target("Ship it")
+	for _, place := range []string{"folder", "worktree", "auto"} {
+		_, err := Start(context.Background(), d, handlers.StartRequest{Workbench: w.wb, Target: ptr(tid), Place: place})
+		var missing *handlers.AgentNotFoundError
+		require.ErrorAs(t, err, &missing, place)
+		assert.Equal(t, string(opencode.ID), missing.Agent)
+	}
+	var n int
+	require.NoError(t, w.db.QueryRow(`SELECT count(*) FROM terminal_sessions`).Scan(&n))
+	assert.Zero(t, n)
+	assert.Equal(t, branches, gitOut("branch", "--all"))
+	assert.Equal(t, trees, gitOut("worktree", "list", "--porcelain"))
+	assert.NoDirExists(t, filepath.Join(filepath.Dir(w.dbPath), "sessions"))
+	assert.Empty(t, w.list())
+
+	d.LaunchArgs = found
+	res, err := Start(context.Background(), d, handlers.StartRequest{Workbench: w.wb, Target: ptr(tid), Place: "folder"})
+	require.NoError(t, err)
+	w.launched(res.SessionID)
+}
+
+// Watchtower closes mid-session: OpenCode keeps running in its host, a hook
+// of its plugin still writes, and the next open finds the same run: nothing
+// is prepared, marked or started again.
+func TestOpenCodeRunSurvivesItsLauncher(t *testing.T) {
+	w := newWorld(t)
+	d := w.preparedDeps()
+	tid := w.target("Ship it")
+	ctx, closed := context.WithCancel(context.Background())
+	res, err := Start(ctx, d, handlers.StartRequest{Workbench: w.wb, Target: ptr(tid), Place: "folder"})
+	require.NoError(t, err)
+	before := w.launched(res.SessionID)
+	closed()
+	id := w.row(res.SessionID).claudeID
+	at := time.Now().Add(time.Second)
+	require.NoError(t, w.db.RecordHookPluginHeartbeat(res.SessionID, w.wb, id, at, ""))
+	landed, err := w.db.SetTerminalAgentState(res.SessionID, w.wb, id, "working", at, "", nil, true, db.AgentOrder{})
+	require.NoError(t, err)
+	require.True(t, landed)
+
+	again, err := Start(context.Background(), d, handlers.StartRequest{Workbench: w.wb, Target: ptr(tid), OpenExisting: true})
+	require.NoError(t, err)
+	assert.Equal(t, handlers.StartResult{SessionID: res.SessionID, State: StateRunning}, again)
+	after := w.launched(res.SessionID)
+	assert.Equal(t, before.Run, after.Run)
+	assert.Equal(t, before.Launch, after.Launch)
+	assert.Equal(t, "working", w.row(res.SessionID).agentState)
+	assert.Equal(t, id, w.row(res.SessionID).claudeID)
+	_, silent, err := db.SilentHookPlugin(context.Background(), w.db, res.SessionID)
+	require.NoError(t, err)
+	assert.False(t, silent)
 }
 
 // The provider policy is asked before anything else: until OpenCode is a

@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"testing"
 	"time"
 
@@ -74,16 +75,18 @@ func TestOpenCodeLaunchRefused(t *testing.T) {
 	assert.Equal(t, "agent_not_found", adapter{}.NotFoundReason())
 }
 
-// The start command is run by a real /bin/sh with a stub in place of the
-// binary: what the stub got is what OpenCode gets.
-func TestOpenCodeLaunchCommand(t *testing.T) {
-	dir := filepath.Join(t.TempDir(), "it's here")
+// launchRunner runs the start's real shell command over a stub `opencode`
+// that prints each argv element in brackets, then what it sees of the
+// environment: what the stub got is what OpenCode gets.
+func launchRunner(t *testing.T) (run func(s sessionagent.Start, env ...string) string, dir string) {
+	t.Helper()
+	dir = filepath.Join(t.TempDir(), "it's here")
 	require.NoError(t, os.Mkdir(dir, 0o755))
 	bin := filepath.Join(dir, "opencode")
 	require.NoError(t, os.WriteFile(bin, []byte("#!/bin/sh\nprintf '[%s]' \"$@\"\nprintf '\\n%s|%s|%s|%s\\n' \"${WATCHTOWER_FIRST_PROMPT-unset}\" \"${WATCHTOWER_CODEX_COMMAND-unset}\" \"${WATCHTOWER_LAUNCH_NOTICE-unset}\" \"${PATH%%:*}\"\nprintf '%s|%s|%s\\n' \"${WATCHTOWER_LAUNCH_EXPORTS-unset}\" \"${OPENCODE_CONFIG_DIR-unset}\" \"${WATCHTOWER_SESSION_ID-unset}\"\n"), 0o755))
 	la, err := module{}.CLILaunchArgs(harness.Env{Overrides: map[harness.ID]harness.Override{ID: {Binary: func() (string, error) { return bin, nil }}}}, "/w", 7)
 	require.NoError(t, err)
-	run := func(s sessionagent.Start, env ...string) string {
+	return func(s sessionagent.Start, env ...string) string {
 		s.SessionID, s.Binary = testSession, &la
 		c := adapter{}.LaunchCommand(s)
 		require.True(t, c.Runs)
@@ -95,15 +98,44 @@ func TestOpenCodeLaunchCommand(t *testing.T) {
 		out, err := cmd.CombinedOutput()
 		require.NoError(t, err, string(out))
 		return string(out)
-	}
+	}, dir
+}
+
+// A new session's argv is exactly `--standalone -s <id> -p <brief>`, with no
+// model: the owner's OpenCode picks it (spec P10). The brief is one element
+// whatever is in it; one that begins with "-" gets a space in front, else it
+// reads as a flag.
+func TestOpenCodeLaunchRecipe(t *testing.T) {
+	run, dir := launchRunner(t)
 	tail := "\nunset|unset|unset|" + dir + "\nunset|unset|unset\n"
-	assert.Equal(t, "[--standalone][-s]["+testSession+"]"+tail, run(sessionagent.Start{Resume: true}))
-	assert.Equal(t, "[--standalone][-s]["+testSession+"]"+tail, run(sessionagent.Start{}))
-	prompt := `fix "$HOME" it's $(id)`
-	assert.Equal(t, "[--standalone][-s]["+testSession+"][-p]["+prompt+"]"+tail, run(sessionagent.Start{Prompt: &prompt}))
-	dashed := "--help me"
-	assert.Equal(t, "[--standalone][-s]["+testSession+"][-p][ --help me]"+tail, run(sessionagent.Start{Prompt: &dashed}))
-	assert.Equal(t, "line 3 `id` %s\n[--standalone][-s]["+testSession+"]"+tail,
+	for name, tc := range map[string]struct{ brief, want string }{
+		"quotes and dollars": {`fix "$HOME" it's $(id)`, `fix "$HOME" it's $(id)`},
+		"newlines":           {"line 1\n\nline 3\n", "line 1\n\nline 3\n"},
+		"backticks":          {"run `id`; \\ ${PATH} * ~", "run `id`; \\ ${PATH} * ~"},
+		"leading dash":       {"--help me", " --help me"},
+		"model flag":         {"-m acme/m1", " -m acme/m1"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			assert.Equal(t, "[--standalone][-s]["+testSession+"][-p]["+tc.want+"]"+tail, run(sessionagent.Start{Prompt: &tc.brief}))
+		})
+	}
+	assert.Equal(t, "[--standalone][-s]["+testSession+"]"+tail, run(sessionagent.Start{}), "no brief, no -p")
+}
+
+// A resume (the app or the Mac restarted, the owner reopens the session) is
+// `-s` with the same id and nothing else, whatever prompt the caller holds.
+func TestOpenCodeResumeArgv(t *testing.T) {
+	run, dir := launchRunner(t)
+	want := "[--standalone][-s][" + testSession + "]\nunset|unset|unset|" + dir + "\nunset|unset|unset\n"
+	assert.Equal(t, want, run(sessionagent.Start{Resume: true}))
+	brief := "the first brief"
+	assert.Equal(t, want, run(sessionagent.Start{Resume: true, Prompt: &brief}))
+}
+
+// The session's notice is printed first; its exports reach OpenCode.
+func TestOpenCodeLaunchCommand(t *testing.T) {
+	run, dir := launchRunner(t)
+	assert.Equal(t, "line 3 `id` %s\n[--standalone][-s]["+testSession+"]\nunset|unset|unset|"+dir+"\nunset|unset|unset\n",
 		run(sessionagent.Start{Resume: true}, harness.LaunchNoticeEnv+"=line 3 `id` %s"))
 	exports := harness.LaunchExportsEnv + "=export OPENCODE_CONFIG_DIR='/w/it'\\''s' WATCHTOWER_SESSION_ID=" + testSession
 	assert.Equal(t, "[--standalone][-s]["+testSession+"]\nunset|unset|unset|"+dir+"\nunset|/w/it's|"+testSession+"\n",
@@ -143,6 +175,21 @@ func TestOpenCodeSessionID(t *testing.T) {
 	assert.True(t, harness.ValidSessionID(ID, testSession))
 	for _, bad := range []string{"", "7d3c1e8a-0000-4000-8000-000000000001", testSession + "'", "ses_../../../../../../../../x"} {
 		assert.False(t, harness.ValidSessionID(ID, bad), bad)
+	}
+}
+
+// The ids a start mints are in OpenCode's own format and never repeat.
+func TestOpenCodeMintedIDAccepted(t *testing.T) {
+	format := harness.SessionIDFormatOf(ID)
+	require.NotNil(t, format)
+	shape := regexp.MustCompile(`^ses_[0-9A-Za-z]{26}$`)
+	seen := map[string]bool{}
+	for range 1000 {
+		id := format.New()
+		require.Regexp(t, shape, id)
+		require.True(t, harness.ValidSessionID(ID, id), id)
+		require.False(t, seen[id], "minted twice: %s", id)
+		seen[id] = true
 	}
 }
 
