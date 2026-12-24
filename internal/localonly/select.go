@@ -7,7 +7,6 @@ package localonly
 import (
 	"context"
 	"log"
-	"slices"
 	"time"
 
 	"github.com/google/jsonschema-go/jsonschema"
@@ -130,8 +129,9 @@ func (g routedGuard) RoutingPreflight(ctx context.Context) error {
 
 // staysHere reports whether the call on ctx may hold raw text of a source that
 // is ticked now, with the settings it read. Err is a Waiting: the settings
-// cannot be read, so nothing says that the call may leave. A call that holds
-// nothing raw does not depend on them and reads nothing.
+// cannot be read, so nothing says that the call may leave; or a CloudOnly: it
+// carries such text and has no local form. A call that holds nothing raw does
+// not depend on the settings and reads nothing.
 func (g guard) staysHere(ctx context.Context) (ai config.AIConfig, stays bool, err error) {
 	raw := digest.RawSourcesFor(ctx)
 	if len(raw) == 0 {
@@ -141,7 +141,22 @@ func (g guard) staysHere(ctx context.Context) (ai config.AIConfig, stays bool, e
 	if err != nil {
 		return ai, false, g.waiting(ctx, SettingsUnread, err)
 	}
-	return ai, slices.ContainsFunc(raw, func(s digest.RawSource) bool { return ai.LocalOnly.Covers(string(s)) }), nil
+	var kept []string
+	for _, s := range raw {
+		if ai.LocalOnly.Covers(string(s)) {
+			kept = append(kept, string(s))
+		}
+	}
+	if len(kept) == 0 {
+		return ai, false, nil
+	}
+	// Only carried text makes a call with an empty row stay: the table has no
+	// reply shape for it, so no local model can run it.
+	tag, _ := digest.SourceFromContext(ctx)
+	if row, ok := digest.LocalCallFor(tag); ok && len(row.Raw) == 0 {
+		return ai, false, &CloudOnly{Sources: kept}
+	}
+	return ai, true, nil
 }
 
 // Generate implements digest.Generator.

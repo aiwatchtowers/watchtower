@@ -36,7 +36,7 @@ source. A process that never saw it on is held up only by a file that names
 `local_only` and cannot be read. The in-process Ollama loop checks its model before each request
 (`internal/agentloop/local.go`) and reads raw text only from this Mac.
 A recipe script's own `tool()` read is made on this Mac too and gets the text;
-the run then reaches no cloud model (`rawSourcesRead`, `internal/automations`).
+the run then reaches no cloud model (`rawReads`, `internal/automations`).
 `watchtower mcp` always filters; `watchtower tools call` filters under an AI
 agent's marker only, as the printing commands do (`cmd/local_only_guard.go`).
 `get_action` and `watchtower actions` share `tools.HideActionText`.

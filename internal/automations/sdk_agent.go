@@ -249,10 +249,11 @@ func runAgent(env *Env, b Backends, step *Step, req agentCall) (any, error) {
 	binding := env.Binding()
 	binding.AutomationAgent = true
 	var spent agentSpend // what the hooks reported
+	reads := rawReads(env.Journal, b.Registry)
 	ar := AgentRequest{
 		Instruction: req.instruction, Tools: req.effective, DryRun: env.DryRun, Tier: req.tier,
 		Budget: req.budget, Deadline: req.deadline, Binding: binding, RunID: binding.AutomationRunID, Manifest: m,
-		RawSources: rawSourcesRead(env.Journal, b.Registry),
+		RawSources: sourcesOf(reads),
 		SlackLive:  m.SlackLive(),
 		BeforeModelCall: func() error {
 			if spent.in+spent.out >= int64(req.budget.Tokens) {
@@ -272,7 +273,7 @@ func runAgent(env *Env, b Backends, step *Step, req agentCall) (any, error) {
 	localDeadline := req.minutes > 0 && req.deadline.Before(env.Meter.Deadline())
 	var res AgentResult
 	err = env.MeteredModelCall(step, func(ctx context.Context) (ModelUsage, error) {
-		r, u, err := runAgentChild(ctx, b.Agent, ar, req, localDeadline, &spent)
+		r, u, err := runAgentChild(ctx, b.Agent, ar, req, reads, localDeadline, &spent)
 		res = r
 		return u, err
 	})
@@ -378,7 +379,7 @@ type agentSpend struct{ in, out int64 }
 // ends first) and returns its result, the usage the hooks did not report,
 // and the script-facing error: a spent time or token budget is a
 // BudgetExceeded.
-func runAgentChild(ctx context.Context, runner AgentRunner, ar AgentRequest, req agentCall, localDeadline bool, spent *agentSpend) (AgentResult, ModelUsage, error) {
+func runAgentChild(ctx context.Context, runner AgentRunner, ar AgentRequest, req agentCall, reads []rawRead, localDeadline bool, spent *agentSpend) (AgentResult, ModelUsage, error) {
 	runCtx := ctx
 	if localDeadline {
 		var cancel context.CancelFunc
@@ -400,6 +401,9 @@ func runAgentChild(ctx context.Context, runner AgentRunner, ar AgentRequest, req
 	if total := spent.in + spent.out + u.InputTokens + u.OutputTokens; err == nil && total > int64(req.budget.Tokens) {
 		err = &SDKError{Name: ErrNameBudget,
 			Message: fmt.Sprintf("agent(): it spent %d tokens, over its budget of %d", total, req.budget.Tokens)}
+	}
+	if refused := keptRefusal(ErrNameTool, "agent()", err, reads); refused != nil {
+		return r, u, refused
 	}
 	return r, u, agentError(err)
 }

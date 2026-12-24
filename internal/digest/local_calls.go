@@ -77,7 +77,8 @@ var localCalls = map[string]LocalCall{
 	"meeting.followup": {Raw: []RawSource{RawMeetings}, Reply: ReplyText, Reasoning: true, Limit: LimitOnce},
 
 	// Inbox snippets or pasted messages: Slack and mail.
-	// The shortlist reads titles only, and no recipe writes those.
+	// The shortlist reads titles, and no recipe writes those; what a watch recipe
+	// put into its instruction is carried apart (WithCarriedSources).
 	"customtrack.shortlist": {Raw: []RawSource{RawSlack, RawEmail}, Reply: ReplySchema, Limit: LimitOnce},
 	"meeting.prep":          {Raw: []RawSource{RawSlack, RawEmail}, Reply: ReplySchema, Reasoning: true, Limit: LimitOnce},
 	SourceLight:             {Raw: []RawSource{RawSlack, RawEmail}, Reply: ReplySchema, Limit: LimitExisting},
@@ -183,11 +184,32 @@ func ReplySchemaFrom(ctx context.Context) *jsonschema.Schema {
 	return s
 }
 
-// RawSourcesFor returns the raw sources the call on ctx may send. An untagged
-// call or an unknown tag may send everything. WithRawSources is heard only for
-// the call that depends on its item, so a value left on a context can never
-// clear another call.
+type carriedSourcesKey struct{}
+
+// WithCarriedSources adds sources whose raw text the caller may have put into
+// the prompt of any call under ctx: an automation's script writes a built-in's
+// prompt itself, so the call's row cannot know. It only adds; no value can
+// clear a call.
+func WithCarriedSources(ctx context.Context, s ...RawSource) context.Context {
+	return context.WithValue(ctx, carriedSourcesKey{}, s)
+}
+
+// RawSourcesFor returns the raw sources the call on ctx may send: its own and
+// the carried ones. An untagged call or an unknown tag may send everything.
+// WithRawSources is heard only for the call that depends on its item, so a
+// value left on a context can never clear another call.
 func RawSourcesFor(ctx context.Context) []RawSource {
+	raw := ownRawSources(ctx)
+	carried, _ := ctx.Value(carriedSourcesKey{}).([]RawSource)
+	for _, s := range carried {
+		if !slices.Contains(raw, s) {
+			raw = append(slices.Clip(raw), s)
+		}
+	}
+	return raw
+}
+
+func ownRawSources(ctx context.Context) []RawSource {
 	tag, _ := SourceFromContext(ctx)
 	if tag == mediaDescribeSource {
 		if s, ok := ctx.Value(rawSourcesKey{}).([]RawSource); ok {

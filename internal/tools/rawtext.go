@@ -57,23 +57,59 @@ func AllLocalSources() []string {
 	return out
 }
 
-// KeptOnThisMac is the text a model reads in place of the raw text of sources.
-func KeptOnThisMac(sources ...string) string {
+// KeptText is ErrKeptOnThisMac with the sources that are kept: a caller that
+// knows more about the refused call words its own refusal from them.
+type KeptText struct{ Sources []string }
+
+func (e *KeptText) Error() string { return ErrKeptOnThisMac.Error() }
+
+// Is matches ErrKeptOnThisMac.
+func (e *KeptText) Is(target error) bool { return target == ErrKeptOnThisMac }
+
+// localNames are the settings screen's names of sources, joined, and how many
+// there are.
+func localNames(sources []string) (string, int) {
 	var names []string
 	for _, s := range localSources {
 		if slices.Contains(sources, s.id) {
 			names = append(names, s.name)
 		}
 	}
-	switch len(names) {
+	return andList(names), len(names)
+}
+
+func andList(names []string) string {
+	if len(names) < 2 {
+		return strings.Join(names, "")
+	}
+	last := len(names) - 1
+	return strings.Join(names[:last], ", ") + " and " + names[last]
+}
+
+// KeptOnThisMac is the text a model reads in place of the raw text of sources.
+func KeptOnThisMac(sources ...string) string {
+	switch names, n := localNames(sources); n {
 	case 0:
 		return "This source is kept on this Mac, so its raw content isn't available here. Summaries are."
 	case 1:
-		return names[0] + " is kept on this Mac, so its raw content isn't available here. Summaries are."
+		return names + " is kept on this Mac, so its raw content isn't available here. Summaries are."
+	default:
+		return names + " are kept on this Mac, so their raw content isn't available here. Summaries are."
 	}
-	last := len(names) - 1
-	return strings.Join(names[:last], ", ") + " and " + names[last] +
-		" are kept on this Mac, so their raw content isn't available here. Summaries are."
+}
+
+// KeptAfterRead is the refusal of an automation's call to a cloud model after
+// the steps named by read raw text of sources in the same run, and what the
+// owner can do about it.
+func KeptAfterRead(sources, by []string) string {
+	names, n := localNames(sources)
+	is, it := "is", "it"
+	if n > 1 {
+		is, it = "are", "them"
+	}
+	return names + " " + is + " kept on this Mac, and this run may have read " + it + " with " + andList(by) +
+		", so it can no longer use a cloud model. Use llm(), which runs on this Mac, or untick " + names +
+		" in Settings → AI → On This Mac Only."
 }
 
 // getTranscriptHint follows get_transcript's refusal.
@@ -100,7 +136,7 @@ func refuseKept(sources, hidden []string, hint string) error {
 	if len(kept) == 0 {
 		return nil
 	}
-	return &ValidationError{Msg: KeptOnThisMac(kept...) + hint, Err: ErrKeptOnThisMac}
+	return &ValidationError{Msg: KeptOnThisMac(kept...) + hint, Err: &KeptText{Sources: kept}}
 }
 
 // SetHiddenSources sets where the registry learns which sources are kept on

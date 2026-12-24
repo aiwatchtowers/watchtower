@@ -80,7 +80,7 @@ type AgentRequest struct {
 	BeforeModelCall func() error
 	AfterModelCall  func(in, out int)
 	// RawSources are the sources whose raw text the script read before this
-	// call, so Instruction may carry it (rawSourcesRead). While the
+	// call, so Instruction may carry it (rawReads). While the
 	// owner keeps one of them on this Mac, a runner sends the instruction to a
 	// model on this Mac or refuses the call before anything starts.
 	RawSources []string

@@ -15,6 +15,8 @@ import (
 	"watchtower/internal/agentkind"
 	"watchtower/internal/config"
 	"watchtower/internal/db"
+	"watchtower/internal/digest"
+	"watchtower/internal/localonly"
 	"watchtower/internal/tools"
 )
 
@@ -121,7 +123,7 @@ var PrimitiveUsesAI = map[string]bool{
 // raw text it hands to the script (ids of config ai.local_only.sources; nil =
 // none: it returns ids, counts and statuses). The script needs the text for its
 // own artifact, so the primitive returns it even for a source kept on this Mac;
-// rawSourcesRead has what follows from it. An approval can quote any source.
+// rawReads has what follows from it. An approval can quote any source.
 // TestBuiltin_EveryPrimitiveDeclaresRawSources fails on a primitive missing here.
 var PrimitiveRawSources = map[string][]string{
 	"brief.compose": nil, "plan.compose": nil, "tracks.extract": nil, "ideas.consolidate": nil,
@@ -130,26 +132,87 @@ var PrimitiveRawSources = map[string][]string{
 	PrimitiveApprovalsList:    tools.AllLocalSources(),
 }
 
-// rawSourcesRead lists the sources whose raw text the run's script may hold:
-// what a primitive (PrimitiveRawSources) or a tool() read of its own can return,
-// and what an agent() on this Mac read before it answered. The script runs on this Mac, so it reads a source
-// kept here; from then on the run sends nothing to a cloud model while the owner
-// keeps that source (agent()'s runner and session() refuse; llm() goes to the
-// local model by its own tag).
+// rawReads lists the sources whose raw text the run's script may hold, each with
+// the first step that read it: what a primitive (PrimitiveRawSources) or a
+// tool() read of its own can return, and what an agent() on this Mac read before
+// it answered. The script runs on this Mac, so it reads a source kept here; from
+// then on the run sends nothing to a cloud model while the owner keeps that
+// source: agent()'s runner and session() refuse, a primitive's model calls carry
+// the sources to the guard before the cloud (digest.WithCarriedSources), and
+// llm() goes to the local model by its own tag.
 //
 // It reads the journal: a step is there before its call runs, so an answer, an
 // empty one and an error count alike, and a resumed run's stored steps are there
 // too, so a restart does not forget it.
-func rawSourcesRead(j *Journal, reg ToolRegistry) []string {
-	var out []string
+func rawReads(j *Journal, reg ToolRegistry) []rawRead {
+	var out []rawRead
 	for _, s := range j.Steps() {
 		for _, src := range stepRawSources(s, reg) {
-			if !slices.Contains(out, src) {
-				out = append(out, src)
+			if !slices.ContainsFunc(out, func(r rawRead) bool { return r.source == src }) {
+				out = append(out, rawRead{source: src, by: readerLabel(s, reg)})
 			}
 		}
 	}
 	return out
+}
+
+// rawRead is one source the script may hold raw text of, and the step it came by.
+type rawRead struct{ source, by string }
+
+func sourcesOf(reads []rawRead) []string {
+	var out []string
+	for _, r := range reads {
+		out = append(out, r.source)
+	}
+	return out
+}
+
+// carriedSources is sourcesOf for digest.WithCarriedSources.
+func carriedSources(reads []rawRead) []digest.RawSource {
+	var out []digest.RawSource
+	for _, r := range reads {
+		out = append(out, digest.RawSource(r.source))
+	}
+	return out
+}
+
+// readerLabel names step s in a refusal. A tool's name is the script's own
+// string until the registry knows it.
+func readerLabel(s db.AutomationRunStep, reg ToolRegistry) string {
+	if s.Kind == StepKindAgent {
+		return "agent()"
+	}
+	if KnownStepName(s.Name, reg) {
+		return s.Name
+	}
+	return "a tool"
+}
+
+// keptRefusal is err as a refusal the owner can act on, when err says that text
+// the script read must not leave this Mac: call names what was refused, and the
+// reads say which step brought the text in. Nil for any other error.
+func keptRefusal(name, call string, err error, reads []rawRead) error {
+	var kept *tools.KeptText
+	var cloudOnly *localonly.CloudOnly
+	var sources []string
+	switch {
+	case errors.As(err, &kept):
+		sources = kept.Sources
+	case errors.As(err, &cloudOnly):
+		sources = cloudOnly.Sources
+	default:
+		return nil
+	}
+	var by []string
+	for _, r := range reads {
+		if slices.Contains(sources, r.source) && !slices.Contains(by, r.by) {
+			by = append(by, r.by)
+		}
+	}
+	if len(by) == 0 {
+		return nil
+	}
+	return &SDKError{Name: name, Message: call + ": " + tools.KeptAfterRead(sources, by)}
 }
 
 // stepRawSources are the sources whose raw text step s can have handed to the
@@ -173,6 +236,29 @@ func stepRawSources(s db.AutomationRunStep, reg ToolRegistry) []string {
 		}
 	}
 	return tools.AllLocalSources()
+}
+
+// KnownStepName reports whether a step's name is a registered tool's or a
+// primitive's. Any other name can be the script's own words: tool(name) and
+// mcp(server, tool) journal what they were given.
+func KnownStepName(name string, reg ToolRegistry) bool {
+	if slices.Contains(sdkPrimitiveNames, name) {
+		return true
+	}
+	if reg == nil {
+		return false
+	}
+	_, ok := reg.Get(name)
+	return ok
+}
+
+// KnownStepPermission is KnownStepName for a step's permission: a denied call
+// journals the entry it lacked, made of the words it was given.
+func KnownStepPermission(entry string, reg ToolRegistry) bool {
+	if name, ok := strings.CutPrefix(entry, kindTool+":"); ok {
+		return KnownStepName(name, reg)
+	}
+	return slices.ContainsFunc(sdkPrimitiveNames, func(name string) bool { return CapabilityForPrimitive(name) == entry })
 }
 
 // ReadPrimitiveNames are the built-in primitives that only read: they take

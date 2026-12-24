@@ -246,13 +246,14 @@ func runSession(env *Env, b Backends, step *Step, req sessionCall) (any, error) 
 	}
 	// Its agent is a cloud one, and the prompt may carry what the script read. A
 	// resumed run's session that already started has its prompt.
+	reads := rawReads(env.Journal, b.Registry)
 	if link, ok := step.Resumed(); !ok || link.SessionID == 0 {
 		var hidden []string
 		if b.Registry != nil {
 			hidden = b.Registry.HiddenFor(env.Binding())
 		}
-		if err := tools.RefuseKept(rawSourcesRead(env.Journal, b.Registry), hidden); err != nil {
-			return nil, &SDKError{Name: ErrNameTool, Message: "session(): " + err.Error()}
+		if err := tools.RefuseKept(sourcesOf(reads), hidden); err != nil {
+			return nil, keptRefusal(ErrNameTool, "session()", err, reads)
 		}
 	}
 	if env.DryRun {

@@ -65,6 +65,16 @@ func (w *Waiting) Is(target error) bool {
 	return w.Reason == ImageHeld && target == digest.ErrImageHeld
 }
 
+// CloudOnly refuses a call that no local model can run and whose prompt carries
+// raw text of Sources (digest.WithCarriedSources), ticked now. It is no wait:
+// the same call is refused until the owner unticks the source or the recipe
+// changes.
+type CloudOnly struct{ Sources []string }
+
+func (e *CloudOnly) Error() string {
+	return "the prompt carries text kept on this Mac, and this call has no local model"
+}
+
 // ItemKind says what is wrong with one item.
 type ItemKind string
 
@@ -94,6 +104,10 @@ func (e *ItemError) Error() string { return itemTexts[e.Kind] }
 // NotSent reports whether err says that no model was given the prompt, so the
 // call used no tokens.
 func NotSent(err error) bool {
+	var refused *CloudOnly
+	if errors.As(err, &refused) {
+		return true
+	}
 	var wait *Waiting
 	if errors.As(err, &wait) {
 		return !wait.Sent

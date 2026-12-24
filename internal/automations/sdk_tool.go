@@ -104,7 +104,7 @@ func admitTool(env *Env, b Backends, step *Step, req toolCall) (*tools.Tool, err
 // the script; every other failure is a ToolError.
 //
 // The reader is the script, on this Mac: it gets the text of a source kept here,
-// and the run is marked by the step itself (rawSourcesRead).
+// and the run is marked by the step itself (rawReads).
 func readTool(env *Env, b Backends, t *tools.Tool, args json.RawMessage) (any, error) {
 	binding := env.Binding()
 	binding.LocalModel = true
