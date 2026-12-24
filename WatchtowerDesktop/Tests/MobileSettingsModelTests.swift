@@ -1542,7 +1542,10 @@ final class MobileSettingsModelTests: XCTestCase {
     // MARK: - Source guards
 
     func testEveryUIStringLivesInTheModel() throws {
-        for file in ["Sources/Views/Settings/MobileSettingsView.swift", "Sources/Views/Settings/MobileLinkSheet.swift"] {
+        for file in [
+            "Sources/Views/Settings/MobileSettingsView.swift", "Sources/Views/Settings/MobileLinkSheet.swift",
+            "Sources/Views/Settings/MobilePairingGrantsChoice.swift", "Sources/Views/Settings/MobilePairingResult.swift"
+        ] {
             XCTAssertEqual(try swiftStringLiterals(in: file), [], "\(file) holds a string literal")
         }
     }

@@ -5,12 +5,10 @@ import XCTest
 @testable import WatchtowerDesktop
 import WatchtowerTestSupport
 
-/// The pairing sheet shows what the phone may do (#2865, spec 2026-12-12
-/// §1–§2, spec 2026-12-24): the starting grants under the code, then the phone's grants as live
-/// controls once linked, read from Settings → Mobile.
+/// The pairing sheet's grants (spec 2026-12-24): the owner's switches under
+/// the code, then what the hub saved, read from Settings → Mobile.
 @MainActor
 final class PairingSheetGrantsTests: XCTestCase {
-    typealias Preview = PairingGrantsPreview
     private var cli: ScriptedHubCLI!
     private var defaults: UserDefaults!
     private let suite = "WatchtowerDesktopTests.pairingSheetGrants"
@@ -49,11 +47,6 @@ final class PairingSheetGrantsTests: XCTestCase {
             startAllowed: startGranted, startGranted: startGranted
         )
         return String(base.dropLast()) + #","chat_allowed":\#(chat)}"#
-    }
-
-    private func storedRow(typing: Bool, permissions: Bool, startGranted: Bool, chat: Bool) async throws -> MobileSettingsModel.PhoneRow {
-        let (model, _) = try await settings(phone(typing: typing, permissions: permissions, startGranted: startGranted, chat: chat))
-        return try XCTUnwrap(model.phoneRow(id: "AAAA0001"))
     }
 
     private func texts(_ sheet: MobilePairingSheet) throws -> [String] {
@@ -98,12 +91,120 @@ final class PairingSheetGrantsTests: XCTestCase {
         session.push(PairLineFixture.sas(#","typing_requested":true"#))
         await untilObserved { if case .sas = pairing.step { true } else { false } }
         XCTAssertEqual(pairing.step, .sas(code: "4827", phone: "Phone A", deviceID: "AAAA0001", typingRequested: true, linkedBefore: false))
-        XCTAssertEqual(pairing.grantsPreview?.typingRequested, true)
-        let texts = try texts(MobilePairingSheet(model: pairing, settings: MobileSettingsModel(cli: nil)) {})
-        XCTAssertTrue(texts.contains(Preview.typingRequestedCaption), "\(texts)")
+        XCTAssertTrue(try texts(MobilePairingSheet(model: pairing) {}).contains(Self.typingAskedCaption))
     }
 
-    // MARK: - The linked step (live)
+    private static let typingCaption = "Sends text to sessions on this Mac"
+    private static let typingAskedCaption = "The phone asks for it. Sends text to sessions on this Mac"
+    private static let startCaption = "Starts a session on a board target"
+    private static let changeLater = "You can change this later in Settings → Mobile."
+
+    /// The code step's texts for these captions, in order.
+    private func codeStep(typing: String, start: String, footer: String = changeLater) -> [String] {
+        [
+            "Link \u{201C}Phone A\u{201D}?", "Check that your iPhone shows the same code", "4827",
+            "What this phone may do", "It always sees this Mac's board and sessions.",
+            "Chat", "Ask the AI from the phone", "Typing into sessions", typing, "Starting sessions", start,
+            "Permission prompts", "Approves commands, one at a time", footer, "Refuse", "Link"
+        ]
+    }
+
+    func testCodeStepCopy() throws {
+        let pairing = MobilePairingModel(streamer: nil)
+        let sheet = MobilePairingSheet(model: pairing) {}
+        pairing.receive(PairLineFixture.sas(#","request":"r1""#))
+        XCTAssertEqual(try texts(sheet), codeStep(typing: Self.typingCaption, start: "Needs typing"), "a new phone")
+
+        pairing.receive(PairLineFixture.sas(#","request":"r2","typing_requested":true"#))
+        XCTAssertEqual(try texts(sheet), codeStep(typing: Self.typingAskedCaption, start: "Needs typing"), "it asks to type")
+        let rows = try sheet.inspect().findAll { (try? $0.accessibilityHint()) != nil }
+        let spoken = try rows.map { [try $0.accessibilityLabel().string(), try $0.accessibilityHint().string()] }
+        XCTAssertEqual(spoken, [
+            ["Chat", "Ask the AI from the phone"], ["Typing into sessions", Self.typingAskedCaption],
+            ["Starting sessions", "Needs typing"], ["Permission prompts", "Approves commands, one at a time"]
+        ], "each switch for VoiceOver")
+        pairing.setGrant(.typing, true)
+        XCTAssertEqual(try texts(sheet), codeStep(typing: Self.typingCaption, start: Self.startCaption), "and may")
+
+        let saved = #"{"chat":true,"typing":true,"start_sessions":true,"permissions":false}"#
+        pairing.receive(PairLineFixture.sas(#","request":"r3""#, grants: saved, linkedBefore: true))
+        let footer = "Linked before: this is its saved access. " + Self.changeLater
+        XCTAssertEqual(try texts(sheet), codeStep(typing: Self.typingCaption, start: Self.startCaption, footer: footer), "linked before")
+    }
+
+    /// The switches in order: chat, typing, starting sessions, permission prompts.
+    private func switches(_ sheet: MobilePairingSheet) throws -> [InspectableView<ViewType.Toggle>] {
+        try sheet.inspect().findAll(ViewType.Toggle.self)
+    }
+
+    func testSwitchesShowAndChangeTheChoice() async throws {
+        let (pairing, session) = try await asking()
+        let sheet = MobilePairingSheet(model: pairing) {}
+        XCTAssertEqual(try switches(sheet).map { try $0.isOn() }, [true, false, false, false])
+        XCTAssertEqual(try switches(sheet).map { $0.isDisabled() }, [false, false, true, false], "starting sessions needs typing")
+        try switches(sheet)[1].tap()
+        XCTAssertEqual(try switches(sheet).map { $0.isDisabled() }, [false, false, false, false])
+        try switches(sheet)[2].tap()
+        try switches(sheet)[3].tap()
+        try switches(sheet)[0].tap()
+        XCTAssertEqual(try switches(sheet).map { try $0.isOn() }, [false, true, true, true])
+        XCTAssertEqual(pairing.choice, PairingGrants(chat: false, typing: true, startSessions: true, permissions: true))
+        try switches(sheet)[1].tap()
+        XCTAssertEqual(try switches(sheet).map { try $0.isOn() }, [false, false, false, true], "typing off takes it along")
+
+        try sheet.inspect().find(button: "Link").tap()
+        XCTAssertEqual(try switches(sheet).map { $0.isDisabled() }, [true, true, true, true], "locked")
+        XCTAssertEqual(session.sent.count, 1)
+    }
+
+    /// A pairing whose stream shows the code, its answers recorded.
+    private func asking() async throws -> (MobilePairingModel, FakePairStreamer.Session) {
+        let streamer = FakePairStreamer()
+        let pairing = MobilePairingModel(streamer: streamer, sleep: Self.stopCountdown)
+        await pairing.start()
+        let session = try XCTUnwrap(streamer.sessions.first)
+        session.push(PairLineFixture.sas(#","request":"r1""#))
+        await untilObserved { pairing.question != nil }
+        return (pairing, session)
+    }
+
+    private func buttons(_ sheet: MobilePairingSheet) throws -> [String] {
+        try sheet.inspect().findAll(ViewType.Button.self).map { try $0.labelView().text().string() }
+    }
+
+    func testTheLockedStepCanBeClosed() async throws {
+        for (answer, primary) in [("Link", "Linking…"), ("Refuse", "Link")] {
+            let (pairing, session) = try await asking()
+            var closed = 0
+            let sheet = MobilePairingSheet(model: pairing) { closed += 1 }
+            XCTAssertEqual(try buttons(sheet), ["Refuse", "Link"])
+            try sheet.inspect().find(button: answer).tap()
+            XCTAssertEqual(session.sent.count, 1, answer)
+            XCTAssertEqual(try buttons(sheet), ["Done", primary], answer)
+            XCTAssertTrue(try sheet.inspect().find(button: primary).isDisabled(), answer)
+            let done = try sheet.inspect().find(button: "Done")
+            XCTAssertFalse(done.isDisabled(), answer)
+            XCTAssertEqual(closed, 0, answer)
+            try done.tap()
+            XCTAssertEqual(closed, 1, answer)
+        }
+    }
+
+    // MARK: - The linked step (the result)
+
+    private static let grantNames = ["Chat", "Typing into sessions", "Starting sessions", "Permission prompts"]
+
+    /// The box while no read after the link is in: no grant is named, Done works.
+    private func assertLoading(_ pairing: MobilePairingModel, _ note: String) throws {
+        let sheet = MobilePairingSheet(model: pairing) {}
+        let shown = try texts(sheet)
+        XCTAssertNil(pairing.linkedPhone, note)
+        XCTAssertTrue(shown.contains("Loading…"), "\(note): \(shown)")
+        for name in Self.grantNames + ["Only viewing the board and sessions"] {
+            XCTAssertFalse(shown.contains { $0.contains(name) }, "\(note): \(shown)")
+        }
+        XCTAssertFalse(try sheet.inspect().find(button: "Done").isDisabled(), "\(note): Done works while loading")
+    }
 
     func testLinkedRowMissingShowsLoading() async throws {
         var refreshes = 0
@@ -113,14 +214,75 @@ final class PairingSheetGrantsTests: XCTestCase {
         pairing.receive(linked)
         await pairing.linkedRefresh?.value
         XCTAssertEqual(pairing.step, .linked(phone: "Phone A", deviceID: "AAAA0001"))
-        XCTAssertNil(pairing.linkedPhone, "no grants it has not read")
-        XCTAssertNil(pairing.grantsPreview)
         XCTAssertEqual(refreshes, 1, "one refresh per link")
-        let sheet = MobilePairingSheet(model: pairing, settings: MobileSettingsModel(cli: nil)) {}
-        let texts = try texts(sheet)
-        XCTAssertTrue(texts.contains(MobileSettingsModel.loadingText), "\(texts)")
-        XCTAssertTrue(texts.contains(MobilePairingModel.grantsTitle("Phone A")), "\(texts)")
-        XCTAssertFalse(try sheet.inspect().find(button: MobilePairingModel.doneTitle).isDisabled(), "Done works while loading")
+        try assertLoading(pairing, "no row")
+    }
+
+    func testFailedReadOnTheLinkedStepShowsLoading() async throws {
+        let (model, pairing) = try await settings(phone(typing: true, permissions: false, startGranted: false, chat: true))
+        pairing.receive(sas)
+        pairing.receive(linked)
+        await pairing.linkedRefresh?.value
+        XCTAssertNotNil(pairing.linkedPhone, "the linked phone's row is read")
+
+        model.present(failure: "Error: hub not answering")
+        try assertLoading(pairing, "no stale row")
+    }
+
+    func testLinkedStepShowsOnlyStoredGrants() async throws {
+        let (model, pairing) = try await settings()
+        pairing.receive(sas)
+        pairing.setGrant(.typing, true)
+        pairing.markSent(.link)
+        pairing.receive(linked)
+        try assertLoading(pairing, "not read yet")
+        await pairing.linkedRefresh?.value
+        try assertLoading(pairing, "the read has no such phone")
+
+        cli.fail(MobileHubCLI.phonesArgs, stderr: "Error: hub not answering")
+        await model.load()
+        try assertLoading(pairing, "the read failed")
+
+        cli.phones(MobileHubFixture.list(phoneWith(typing: false)))
+        await model.load()
+        let shown = try texts(MobilePairingSheet(model: pairing) {})
+        XCTAssertTrue(shown.contains("Chat"), "\(shown)")
+        XCTAssertFalse(shown.contains { $0.contains("Typing into sessions") }, "sent, but not saved: \(shown)")
+        withExtendedLifetime(model) {} // the sheet reads Settings weakly
+    }
+
+    func testLinkedStepResultCopy() async throws {
+        let typingLine = "Typing also needs its own switch on the iPhone."
+        let permissionsLine = "Permission prompts also need their own switch on the iPhone."
+        let bothLine = "Typing and permission prompts also need their own switch on the iPhone."
+        let cases: [(stored: String, allowed: String, line: String?)] = [
+            (phone(typing: true, permissions: true, startGranted: true, chat: true),
+             "Chat, Typing into sessions, Starting sessions, Permission prompts", bothLine),
+            (phone(typing: false, permissions: false, startGranted: false, chat: false), "Only viewing the board and sessions", nil),
+            (phone(typing: false, permissions: false, startGranted: true, chat: true), "Chat", nil),
+            (phone(typing: true, permissions: false, startGranted: false, chat: false), "Typing into sessions", typingLine),
+            (phone(typing: false, permissions: true, startGranted: false, chat: false), "Permission prompts", permissionsLine)
+        ]
+        for (stored, allowed, line) in cases {
+            cli = ScriptedHubCLI()
+            let facts = #","work_alerts_off":false,"last_contact_at":"2026-10-12T09:00:00Z","model":"iPhone 18 Pro"}"#
+            let (model, pairing) = try await settings(String(stored.dropLast()) + facts)
+            pairing.receive(sas)
+            pairing.receive(linked)
+            await pairing.linkedRefresh?.value
+            let row = try XCTUnwrap(pairing.linkedPhone, allowed)
+            XCTAssertEqual(MobilePairingResult.allowedText(row), allowed)
+            let facing = [try XCTUnwrap(row.workAlertsLine?.text, allowed), try XCTUnwrap(row.inTouchLine?.text, allowed)]
+            let sheet = MobilePairingSheet(model: pairing) {}
+            XCTAssertEqual(
+                try texts(sheet),
+                ["Linked Phone A", "It shows this Mac's board and sessions now.", "Allowed", allowed]
+                    + [line].compactMap { $0 } + facing + ["Change access in Settings → Mobile.", "Done"]
+            )
+            XCTAssertEqual(try buttons(sheet), ["Done"], "no Allow… or Revoke")
+            XCTAssertTrue(try switches(sheet).isEmpty, "nothing left to choose")
+            withExtendedLifetime(model) {}
+        }
     }
 
     func testLinkedRowAppearsOnRefresh() async throws {
@@ -132,10 +294,10 @@ final class PairingSheetGrantsTests: XCTestCase {
         await pairing.linkedRefresh?.value
         let row = try XCTUnwrap(pairing.linkedPhone)
         XCTAssertEqual(row.id, "AAAA0001")
-        let texts = try texts(MobilePairingSheet(model: pairing, settings: model) {})
+        let texts = try texts(MobilePairingSheet(model: pairing) {})
         XCTAssertFalse(texts.contains(MobileSettingsModel.loadingText), "\(texts)")
-        XCTAssertTrue(texts.contains(MobileSettingsModel.typingLabel(row)), "\(texts)")
-        XCTAssertTrue(texts.contains(MobileSettingsModel.chatTitle), "\(texts)")
+        XCTAssertTrue(texts.contains("Chat"), "the granted names: \(texts)")
+        withExtendedLifetime(model) {} // the sheet reads Settings weakly
     }
 
     /// Holds each `hub phones` call after its answer is taken, until one `release()`.
@@ -163,7 +325,7 @@ final class PairingSheetGrantsTests: XCTestCase {
         XCTAssertNil(pairing.linkedPhone, "the row read before the link has the old grants")
         await waitForCondition { self.phoneReads == 2 }
         XCTAssertNil(pairing.linkedPhone, "the read is not in yet")
-        let texts = try texts(MobilePairingSheet(model: pairing, settings: model) {})
+        let texts = try texts(MobilePairingSheet(model: pairing) {})
         XCTAssertTrue(texts.contains(MobileSettingsModel.loadingText), "\(texts)")
 
         release()
@@ -243,27 +405,6 @@ final class PairingSheetGrantsTests: XCTestCase {
         withExtendedLifetime(model) {}
     }
 
-    func testGrantFailureShowsInSheet() async throws {
-        let (model, pairing) = try await settings(phone(typing: false, permissions: false, startGranted: false, chat: true))
-        pairing.receive(sas)
-        pairing.receive(linked)
-        await pairing.linkedRefresh?.value
-        let sheet = MobilePairingSheet(model: pairing, settings: model) {}
-
-        // Typing's Allow… is the first one; it asks first, as on the Settings row.
-        let allows = try sheet.inspect().findAll(ViewType.Button.self) { try $0.labelView().text().string() == MobileSettingsModel.allowTitle }
-        try allows.first?.tap()
-        let asked = try XCTUnwrap(model.pendingAllow, "Allow… asks before it writes")
-        cli.fail(MobileHubCLI.allowArgs("AAAA0001", MobileSettingsModel.typingGrant, true), stderr: "Error: no such phone")
-        await model.confirmAllow(asked)
-
-        let error = MobileSettingsModel.couldNotChange("typing", name: "Phone A", why: "No such phone.")
-        XCTAssertEqual(model.notice, error, "the Settings row's error")
-        XCTAssertTrue(try texts(sheet).contains(error), "and the sheet's")
-    }
-
-    // MARK: - Fix round 1
-
     func testDismissClearsPendingAllows() async throws {
         let (model, _) = try await settings(phone(typing: false, permissions: false, startGranted: false, chat: true))
         let row = try XCTUnwrap(model.phoneRow(id: "AAAA0001"))
@@ -274,57 +415,5 @@ final class PairingSheetGrantsTests: XCTestCase {
         XCTAssertNil(model.pendingAllow, "the tab does not ask after the sheet is gone")
         XCTAssertNil(model.pendingStartSessionsAllow)
         XCTAssertNil(model.pendingPermissionsAllow)
-    }
-
-    func testStaleNoticeIsNotShownInTheSheet() async throws {
-        cli.status(MobileHubFixture.running)
-        cli.phones(MobileHubFixture.list(phone(typing: false, permissions: false, startGranted: false, chat: true)))
-        let model = MobileSettingsModel(cli: cli, pairStreamer: FakePairStreamer(), defaults: defaults, now: { Date() }, sleep: Self.stopCountdown)
-        await model.load()
-        cli.fail(MobileHubCLI.allowArgs("AAAA0001", MobileSettingsModel.typingGrant, true), stderr: "Error: no such phone")
-        await model.confirmAllow(try XCTUnwrap(model.phoneRow(id: "AAAA0001")))
-        let stale = try XCTUnwrap(model.notice, "a write failed before the sheet opened")
-
-        model.linkPhone()
-        let pairing = try XCTUnwrap(model.pairing)
-        XCTAssertNil(model.notice, "opening the sheet clears it")
-        pairing.receive(sas)
-        pairing.receive(linked)
-        await pairing.linkedRefresh?.value
-        XCTAssertFalse(try texts(MobilePairingSheet(model: pairing, settings: model) {}).contains(stale))
-    }
-
-    func testNoticeShowsWhileTheRowIsLoading() async throws {
-        let row = try await storedRow(typing: false, permissions: false, startGranted: false, chat: true)
-        let (model, pairing) = try await settings()
-        pairing.receive(sas)
-        pairing.receive(linked)
-        await pairing.linkedRefresh?.value
-        cli.fail(MobileHubCLI.allowArgs("AAAA0001", MobileSettingsModel.typingGrant, true), stderr: "Error: no such phone")
-        await model.confirmAllow(row)
-        XCTAssertNil(pairing.linkedPhone, "the phone is not in the list")
-
-        let error = try XCTUnwrap(model.notice, "the write failed")
-        let texts = try texts(MobilePairingSheet(model: pairing, settings: model) {})
-        XCTAssertTrue(texts.contains(MobileSettingsModel.loadingText), "\(texts)")
-        XCTAssertTrue(texts.contains(error), "\(texts)")
-    }
-
-    // MARK: - Fix round 2
-
-    func testFailedReadOnTheLinkedStepShowsLoading() async throws {
-        let (model, pairing) = try await settings(phone(typing: true, permissions: false, startGranted: false, chat: true))
-        pairing.receive(sas)
-        pairing.receive(linked)
-        await pairing.linkedRefresh?.value
-        XCTAssertNotNil(pairing.linkedPhone, "the linked phone's row is read")
-
-        model.present(failure: "Error: hub not answering")
-        XCTAssertNil(pairing.linkedPhone, "no stale row with live controls")
-        let sheet = MobilePairingSheet(model: pairing, settings: model) {}
-        let texts = try texts(sheet)
-        XCTAssertTrue(texts.contains(MobileSettingsModel.loadingText), "\(texts)")
-        XCTAssertTrue(try sheet.inspect().findAll(ViewType.Toggle.self).isEmpty, "no Chat switch")
-        XCTAssertFalse(texts.contains(MobileSettingsModel.revokeTitle), "\(texts)")
     }
 }

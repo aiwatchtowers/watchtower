@@ -534,7 +534,7 @@ final class MobileSettingsModel {
 
     func linkPhone() {
         guard canLink, pairing == nil else { return }
-        // The sheet shows the notices of its own writes, not an older one.
+        // An older write's notice does not wait under the sheet.
         notice = nil
         pairing = MobilePairingModel(
             streamer: pairStreamer, macName: macName,

@@ -62,6 +62,7 @@ final class MobilePairingModel: Identifiable {
     nonisolated static let doneTitle = "Done"
     nonisolated static let cancelTitle = "Cancel"
     nonisolated static let linkTitle = "Link"
+    nonisolated static let linkingTitle = "Linking…"
     nonisolated static let refuseTitle = "Refuse"
     nonisolated static let qrAccessibilityLabel = "Link code"
     nonisolated static let unknownRefusal = "The phone could not be linked."
@@ -94,8 +95,6 @@ final class MobilePairingModel: Identifiable {
 
     nonisolated static func linkQuestion(_ phone: String) -> String { "Link \u{201C}\(phone)\u{201D}?" }
     nonisolated static func linkedTitle(_ phone: String) -> String { "Linked \(phone)" }
-    /// The linked step's grants box (#2865, mockup frame 2).
-    nonisolated static func grantsTitle(_ phone: String) -> String { "What \(phone) may do" }
 
     /// The sentence for a `refused` reason (`wire.Refused*`).
     nonisolated static func refusalText(_ reason: String) -> String {
@@ -159,15 +158,6 @@ final class MobilePairingModel: Identifiable {
     var isLocked: Bool { sent != nil }
 
     var countdownText: String { Self.expiresText(remainingSeconds) }
-
-    /// What the phone gets after Link, for the read-only box (only in `.sas`).
-    var grantsPreview: PairingGrantsPreview? {
-        guard case let .sas(_, _, _, typingRequested, linkedBefore) = step, let choice else { return nil }
-        return PairingGrantsPreview(
-            chat: choice.chat, typing: choice.typing, startSessions: choice.startSessions, permissions: choice.permissions,
-            typingRequested: typingRequested, relink: linkedBefore
-        )
-    }
 
     /// The linked phone's row (only in `.linked`); nil until a read Settings
     /// started after the link has it ("Loading…"): an older row has the old grants.

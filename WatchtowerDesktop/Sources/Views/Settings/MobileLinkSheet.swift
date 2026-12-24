@@ -3,15 +3,13 @@ import SwiftUI
 /// The pairing sheet of Settings → Mobile over `hub pair --json --stream`
 /// (go hub plan 3 Task 23, mockups §11–§13): the QR and its countdown,
 /// waiting, the four-digit code with Refuse and Link, linked, each refusal.
-/// The code step lists what the phone gets after Link, and the linked step
-/// its grants as live controls over `settings` (spec 2026-12-12 §1–§2).
+/// The code step has a switch per grant, which Link saves with the phone,
+/// and the linked step shows what was saved (spec 2026-12-24).
 /// The presenter starts the pairing (`start()`) and its dismissal stops it;
 /// `onDone` dismisses the sheet.
 struct MobilePairingSheet: View {
     typealias Copy = MobilePairingModel
     let model: MobilePairingModel
-    /// Settings → Mobile under the sheet: the linked phone's grants write through it.
-    let settings: MobileSettingsModel
     /// The sheet's width; the design shots narrow it.
     var width: CGFloat = 380
     let onDone: () -> Void
@@ -24,7 +22,6 @@ struct MobilePairingSheet: View {
         .multilineTextAlignment(.center)
         .padding(Spacing.wide)
         .frame(width: width)
-        .modifier(MobileGrantDialogs(model: settings))
     }
 
     @ViewBuilder
@@ -65,7 +62,7 @@ struct MobilePairingSheet: View {
                 }
                 Button(Copy.doneTitle, action: onDone).buttonStyle(.kitSecondary).keyboardShortcut(.cancelAction)
             }
-        case let .sas(code, phone, _, _, _):
+        case let .sas(code, phone, _, typingRequested, linkedBefore):
             header(Copy.linkQuestion(phone))
             Text(Copy.checkCodeText).foregroundStyle(.secondary)
             if let warning = model.relayMoveWarning {
@@ -79,22 +76,17 @@ struct MobilePairingSheet: View {
                 .font(.largeTitle.weight(.semibold))
                 .monospacedDigit()
                 .kerning(Spacing.small)
-            if let preview = model.grantsPreview {
-                MobilePairingGrantsPreview(preview: preview)
+            if let choice = model.choice {
+                MobilePairingGrantsChoice(
+                    grants: choice, typingRequested: typingRequested, linkedBefore: linkedBefore,
+                    isLocked: model.isLocked, onSet: model.setGrant
+                )
             }
-            // The buttons answer the question drawn here, not whatever is on
-            // screen when the click lands (a newer line may have replaced it).
-            let shown = model.question
-            buttons {
-                Button(Copy.refuseTitle) { if let shown { model.confirm(false, answering: shown) } }
-                    .buttonStyle(.kitSecondary)
-                Button(Copy.linkTitle) { if let shown { model.confirm(true, answering: shown) } }
-                    .buttonStyle(.kitPrimary)
-            }
+            codeButtons
         case let .linked(phone, _):
             header(Copy.linkedTitle(phone), tone: Tone.success)
             Text(Copy.linkedDetail).foregroundStyle(.secondary)
-            linkedGrants(phone)
+            MobilePairingResult(row: model.linkedPhone)
             buttons { Button(Copy.doneTitle, action: onDone).buttonStyle(.kitPrimary) }
         case .refused(let reason):
             header(Copy.refusalText(reason), tone: Tone.error)
@@ -112,31 +104,23 @@ struct MobilePairingSheet: View {
         }
     }
 
-    /// The linked phone's grants, then its lines (mockup frame 2), read from
-    /// Settings; "Loading…" until its row is there. A write's failure shows
-    /// here as it does under the Settings row.
-    private func linkedGrants(_ phone: String) -> some View {
-        MobilePairingGrantsBox(title: Copy.grantsTitle(phone)) {
-            if let row = model.linkedPhone {
-                MobilePhoneGrantsView(model: settings, row: row)
-                if !row.pairingLines.isEmpty {
-                    VStack(alignment: .leading, spacing: Spacing.tight) {
-                        MobileIndicatorLines(lines: row.pairingLines)
-                    }
-                }
+    /// Refuse and Link answer the question drawn here, not whatever is on
+    /// screen when the click lands (a newer line may have replaced it). After
+    /// an answer only Done is left: the hub may stay silent for up to a minute.
+    private var codeButtons: some View {
+        let shown = model.question
+        return buttons {
+            if model.isLocked {
+                Button(Copy.doneTitle, action: onDone).buttonStyle(.kitSecondary).keyboardShortcut(.cancelAction)
             } else {
-                HStack(spacing: Spacing.regular) {
-                    ProgressView().controlSize(.small)
-                    Text(MobileSettingsModel.loadingText).font(.caption).foregroundStyle(.secondary)
-                }
+                Button(Copy.refuseTitle) { if let shown { model.confirm(false, answering: shown) } }
+                    .buttonStyle(.kitSecondary)
             }
-            // Shown with or without the row: a write may fail as the row goes away.
-            if let notice = settings.notice {
-                Text(notice)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
+            Button(model.sent == .link ? Copy.linkingTitle : Copy.linkTitle) {
+                if let shown { model.confirm(true, answering: shown) }
             }
+            .buttonStyle(.kitPrimary)
+            .disabled(model.isLocked)
         }
     }
 

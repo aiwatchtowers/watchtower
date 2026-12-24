@@ -501,7 +501,6 @@ final class MobilePairingModelTests: XCTestCase {
             session.end()
             await waitUntil("failed") { if case .failed = model.step { true } else { false } }
             XCTAssertNil(model.choice, "after Link: \(afterLink)")
-            XCTAssertNil(model.grantsPreview)
             XCTAssertNil(model.sent)
             XCTAssertNil(model.linkedPhone)
         }

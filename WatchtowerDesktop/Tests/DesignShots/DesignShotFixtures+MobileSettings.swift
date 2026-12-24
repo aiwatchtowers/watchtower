@@ -116,22 +116,28 @@ enum MobileSettingsShotFixtures {
         // #2488 C: the QR step when the code is Relay-only.
         case qrRelayOnlyNoICloud = "mobilePairingQR-relayOnlyNoICloud"
         case qrRelayOnlyTransport = "mobilePairingQR-relayOnlyTransport"
-        // #2865 Task 3 (mockup pairing-sheet-grants frames 1–2): `sas` and
-        // `linked` above carry the grants boxes; a re-linked phone keeps its
-        // stored grants; each again at the narrow width.
+        // #3547 (mockup pairing-sheet-choose-grants): `sas` above is a new
+        // phone (frame 1), `linked` the result (frame 5), `confirming` the
+        // locked step with the warning; a phone that asks to type (frame 2),
+        // a re-linked one (frame 3), the locked step (frame 4).
+        case sasAsksTyping = "mobilePairingSAS-asksTyping"
+        case linking = "mobilePairingLinking"
+        case linkingNarrow = "mobilePairingLinking-narrow"
+        case linkedViewOnly = "mobilePairingLinked-viewOnly"
         case sasNarrow = "mobilePairingSAS-narrow"
         case sasRelink = "mobilePairingSASRelink"
         case sasRelinkNarrow = "mobilePairingSASRelink-narrow"
         case linkedNarrow = "mobilePairingLinked-narrow"
 
-        var narrow: Bool { [.sasNarrow, .sasRelinkNarrow, .linkedNarrow].contains(self) }
+        var narrow: Bool { [.sasNarrow, .sasRelinkNarrow, .linkingNarrow, .linkedNarrow].contains(self) }
 
         /// The sheet's size: 380 wide (narrow 320), taller with a grants box.
         var size: NSSize {
             let width: CGFloat = narrow ? 320 : 380
             return switch self {
-            case .sas, .sasNarrow, .sasRelink, .sasRelinkNarrow: NSSize(width: width, height: narrow ? 560 : 520)
-            case .linked, .linkedNarrow: NSSize(width: width, height: narrow ? 600 : 540)
+            case .sas, .sasNarrow, .sasAsksTyping, .sasRelink, .sasRelinkNarrow, .linking, .linkingNarrow:
+                NSSize(width: width, height: narrow ? 620 : 560)
+            case .relayWarning, .relayWarningLongName, .reprintAfterLink, .confirming: NSSize(width: width, height: 640)
             default: NSSize(width: width, height: 400)
             }
         }
@@ -262,9 +268,9 @@ enum MobileSettingsShotFixtures {
             model.receive(qr)
             model.receive(#"{"event":"waiting"}"#)
             model.tick()
-        case .sas, .sasNarrow, .sasRelink, .sasRelinkNarrow:
-            model.receive(sasLine(#","typing_requested":true"#, relink: [.sasRelink, .sasRelinkNarrow].contains(shot)))
-        case .linked, .linkedNarrow:
+        case .sas, .sasNarrow, .sasAsksTyping, .sasRelink, .sasRelinkNarrow, .linking, .linkingNarrow:
+            codeStep(shot, model)
+        case .linked, .linkedNarrow, .linkedViewOnly:
             model.receive(sas)
             model.receive(#"{"event":"linked","device_id":"AAAA0001"}"#)
         case .failed:
@@ -272,9 +278,19 @@ enum MobileSettingsShotFixtures {
         case .refused, .expired, .unknownCode, .notConfirmed, .tooMany, .unknownReason:
             model.receive(#"{"event":"refused","reason":"\#(shot.refusal ?? "")"}"#)
         }
-        return AnyView(MobilePairingSheet(model: model, settings: settings, width: shot.size.width) {}
+        return AnyView(MobilePairingSheet(model: model, width: shot.size.width) {}
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(Surface.window))
+    }
+
+    /// The code step without the relay warning (mockup frames 1–4).
+    private static func codeStep(_ shot: Pairing, _ model: MobilePairingModel) {
+        let relink = [.sasRelink, .sasRelinkNarrow].contains(shot)
+        model.receive(sasLine(shot == .sasAsksTyping ? #","typing_requested":true"# : "", relink: relink))
+        guard [.linking, .linkingNarrow].contains(shot) else { return }
+        model.setGrant(.typing, true)
+        model.setGrant(.permissions, true)
+        model.markSent(.link)
     }
 
     /// The hub's `sas` line: a new phone's grants, or a re-linked one with typing and starting sessions kept.
@@ -283,26 +299,19 @@ enum MobileSettingsShotFixtures {
             + #""grants":{"chat":true,"typing":\#(relink),"start_sessions":\#(relink),"permissions":false}}"#
     }
 
-    /// The phones Settings has read under a pairing shot: none for a new
-    /// phone; Phone A with typing and starting sessions kept for a re-link;
-    /// the linked Phone A as the hub stores it (frame 2: asks to type, alerts without a token).
+    /// The phones Settings has read under a pairing shot: none before the link;
+    /// then Phone A as the hub stores it, with typing and permission prompts
+    /// (alerts without a token), or with nothing allowed.
     private static func pairingPhones(_ shot: Pairing) -> [MobileHubCLI.Phone] {
-        switch shot {
-        case .sasRelink, .sasRelinkNarrow:
-            [MobileHubCLI.Phone(
-                deviceID: "AAAA0001", name: "Phone A", scope: "shared", linkedAt: now.addingTimeInterval(-21 * 86_400),
-                typingAllowed: true, typingRequested: true, permissionsAllowed: false, permissionsRequested: false,
-                startSessionsAllowed: true, startSessionsGranted: true, transport: "relay"
-            )]
-        case .linked, .linkedNarrow:
-            [MobileHubCLI.Phone(
-                deviceID: "AAAA0001", name: "Phone A", scope: "shared", linkedAt: now,
-                typingAllowed: false, typingRequested: true, permissionsAllowed: false, permissionsRequested: false,
-                startSessionsAllowed: false, startSessionsGranted: false, transport: "relay", alerts: "no_token",
-                model: "iPhone 18 Pro", appVersion: "0.31.0", lastContactAt: now.addingTimeInterval(-20), workAlertsOff: false
-            )]
-        default: []
-        }
+        guard [.linked, .linkedNarrow, .linkedViewOnly].contains(shot) else { return [] }
+        let allowed = shot != .linkedViewOnly
+        return [MobileHubCLI.Phone(
+            deviceID: "AAAA0001", name: "Phone A", scope: "shared", linkedAt: now,
+            typingAllowed: allowed, typingRequested: true, permissionsAllowed: allowed, permissionsRequested: false,
+            startSessionsAllowed: false, startSessionsGranted: false, transport: "relay", alerts: "no_token",
+            chatAllowed: allowed, model: "iPhone 18 Pro", appVersion: "0.31.0", lastContactAt: now.addingTimeInterval(-20),
+            workAlertsOff: false
+        )]
     }
 
     /// A running Relay hub; its Relay row says connected unless `relay` says otherwise (phase 4 Task 8).
