@@ -165,6 +165,14 @@ extension WorkbenchesViewModel {
         setLayout(updated, projectID: projectID)
     }
 
+    /// A target the owner just made outside the board: its workbench is
+    /// selected, with the Board on screen and that target's card open.
+    func showNewTarget(_ targetID: Int64, projectID: Int64) {
+        reportOwnerWrites(workbenchID: projectID, targetIDs: [targetID])
+        reveal(WorkbenchRoute(projectID: projectID, pane: .board))
+        showTargetOnBoard(targetID, projectID: projectID)
+    }
+
     /// A session's analytics (the report's line): the Analytics pane goes
     /// on screen on that session's detail.
     func showSessionAnalytics(_ uuid: String, projectID: Int64) {

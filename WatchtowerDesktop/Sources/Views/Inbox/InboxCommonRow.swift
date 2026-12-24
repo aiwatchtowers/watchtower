@@ -10,7 +10,8 @@ enum InboxCardCommand: Equatable {
     case chat(InboxCardSubject, message: String)
     /// A target with `task` and a session in a workbench. The buttons emit
     /// the workbench they resolved (`InboxAgentHandoff`) or the owner picked.
-    case agent(InboxCardSubject, task: String, workbench: InboxCardAction.WorkbenchRef?)
+    /// `byAutomation`: the task is a button's, written by an automation run.
+    case agent(InboxCardSubject, task: String, workbench: InboxCardAction.WorkbenchRef?, byAutomation: Bool = false)
     /// A Reply press: `action` is its index in the card's flattened action
     /// list (`InboxCardAction.index`), `contentHash` the version drawn.
     case reply(outputID: Int64, action: Int, contentHash: String)

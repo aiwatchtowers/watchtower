@@ -25,7 +25,7 @@ final class InboxCommonRowLocalOnlyTests: XCTestCase {
         let row = InboxCommonRow(subject: mail, link: nil, navScreens: [], workbenches: [], isWriting: false, onCommand: { command in
             switch command {
             case let .chat(_, message): texts.append(message)
-            case let .agent(_, task, _): texts.append(task)
+            case let .agent(_, task, _, _): texts.append(task)
             default: XCTFail("\(command)")
             }
         }, trailing: { EmptyView() })
@@ -61,7 +61,7 @@ final class InboxCommonRowLocalOnlyTests: XCTestCase {
             let pane = InboxReadingPane(item: .output(card), navScreens: [], targets: targets) { command in
                 switch command {
                 case let .chat(_, message): texts.append(message)
-                case let .agent(_, task, _): texts.append(task)
+                case let .agent(_, task, _, _): texts.append(task)
                 default: XCTFail("\(command)")
                 }
             }

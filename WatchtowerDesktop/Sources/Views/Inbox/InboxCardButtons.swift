@@ -168,7 +168,7 @@ extension InboxCardButtons {
     private func pick(_ workbenchID: Int64) {
         guard let pick = picking else { return }
         picking = nil
-        onCommand(.agent(InboxCardSubject(card), task: pick.task, workbench: .id(workbenchID)))
+        onCommand(.agent(InboxCardSubject(card), task: pick.task, workbench: .id(workbenchID), byAutomation: true))
     }
 }
 
