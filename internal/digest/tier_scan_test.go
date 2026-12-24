@@ -69,7 +69,7 @@ var allowedStrongSources = []allowedStrongSource{
 	{"watchman.decide", "Watchman twin: predicts the owner's decision on a workbench item from his precedents, profile and instructions; a judgment call the backtest measures against him (spec 2026-11-16-watchman-design §4: strong tier)"},
 	{"watchman.judge", "Watchman backtest judge: grades the twin's decision same, acceptable or bad against the situation's instructions and constraints; the go/stop gate rests on its bad grades (ask #1423: strong tier)"},
 	{"watchman.profile", "Watchman profile: distils a category's past owner decisions into the rules the twin decides by; a weekly judgment call over free text (spec 2026-11-16-watchman-design §8.3: strong tier)"},
-	{"media.describe", "image descriptions: the owner chose the strong model so diagrams are read well (spec 2026-10-25-media-knowledge-design, decision 5); listed since the scan covers GenerateWithImage, its tier did not change"},
+	{"media.describe", "image descriptions: spec 2026-10-25-media-knowledge-design, 'Describing', Images: 'strong tier (the owner wants schemes read well and does not care about cost)', ask #566; listed since the scan covers GenerateWithImage, its tier did not change"},
 
 	// Newly tagged by fix-wave-4 task 6 (previously untagged, logged
 	// source:"unknown"): tag-only per decision 9 — attribution fixed, tier

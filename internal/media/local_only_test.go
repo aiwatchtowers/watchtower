@@ -124,13 +124,33 @@ func TestMedia_TickBeforeAnImageKeepsItsRow(t *testing.T) {
 	assert.Zero(t, st.Failed)
 }
 
+// tickOpener runs tick when the image at locator is opened.
+type tickOpener struct {
+	*fakeOpener
+	locator string
+	tick    func()
+}
+
+func (o tickOpener) Open(ctx context.Context, it db.MediaItem, limit int64) (io.ReadCloser, string, error) {
+	if it.Locator == o.locator {
+		o.tick()
+	}
+	return o.fakeOpener.Open(ctx, it, limit)
+}
+
 func TestMedia_TickDuringTheDownloadKeepsTheRow(t *testing.T) {
 	img := noisePNG(t, 64, 64, 1)
-	for name, second := range map[string]func() io.Reader{
-		"the download fails":      func() io.Reader { return iotest.ErrReader(errors.New("connection reset")) },
-		"the image is junk":       func() io.Reader { return bytes.NewReader(solidPNG(t, 8, 8)) },
-		"the type is unsupported": func() io.Reader { return strings.NewReader("not an image") },
-		"the bytes are known":     func() io.Reader { return bytes.NewReader(img) },
+	for name, second := range map[string]struct {
+		body    io.Reader
+		openErr error
+	}{
+		"the download fails":      {body: iotest.ErrReader(errors.New("connection reset"))},
+		"the image is junk":       {body: bytes.NewReader(solidPNG(t, 8, 8))},
+		"the type is unsupported": {body: strings.NewReader("not an image")},
+		"the bytes are known":     {body: bytes.NewReader(img)},
+		"the image is gone":       {openErr: ErrGone},
+		"the image is too large":  {openErr: ErrTooLarge},
+		"the source is off":       {openErr: ErrSourceOff},
 	} {
 		t.Run(name, func(t *testing.T) {
 			e := newEnv(t)
@@ -138,10 +158,9 @@ func TestMedia_TickDuringTheDownloadKeepsTheRow(t *testing.T) {
 			e.p.HiddenParentKinds = func() []string { return hidden }
 			first := e.image("1:C1", "1758000000.000100", "F1", img)
 			id := e.image("1:C1", "1758000001.000100", "F2", nil)
-			e.op.read["F2"] = func() io.Reader {
-				hidden = []string{"slack"}
-				return second()
-			}
+			e.op.errs["F2"] = second.openErr
+			e.op.read["F2"] = func() io.Reader { return second.body }
+			e.p.Openers["slack"] = tickOpener{e.op, "F2", func() { hidden = []string{"slack"} }}
 			before := e.row(id)
 
 			st := e.run()
