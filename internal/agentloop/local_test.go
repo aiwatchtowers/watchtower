@@ -105,6 +105,43 @@ func TestLocalModel_StopsWhenTheModelLeavesThisMac(t *testing.T) {
 	assert.NotContains(t, srv.chats[0], "raw words")
 }
 
+// A user message that may carry a kept source's raw text goes only to a model
+// confirmed to run on this Mac, on every request of the turn.
+func TestRawInput_GoesOnlyToAModelOnThisMac(t *testing.T) {
+	const cloud = "https://cloud.example.com"
+	for _, tc := range []struct {
+		name          string
+		srv           *localOllama
+		raw, hidden   []string
+		leavesThisMac bool // after the first request
+		chats         int
+		refused       string
+	}{
+		{name: "on this Mac", srv: &localOllama{}, raw: []string{"slack", "email"}, hidden: []string{"slack"}, chats: 2},
+		{name: "a cloud model", srv: &localOllama{remote: cloud}, raw: []string{"slack", "email"}, hidden: []string{"email", "meetings"}, refused: "Email is kept on this Mac"},
+		{name: "a model that cannot be checked", srv: &localOllama{broken: true}, raw: []string{"slack"}, hidden: []string{"slack"}, refused: "Slack is kept on this Mac"},
+		{name: "a cloud model, another source kept", srv: &localOllama{remote: cloud}, raw: []string{"slack"}, hidden: []string{"meetings"}, chats: 2},
+		{name: "a cloud model, nothing kept", srv: &localOllama{remote: cloud}, raw: []string{"slack"}, chats: 2},
+		{name: "a cloud model, no raw input", srv: &localOllama{remote: cloud}, hidden: []string{"slack"}, chats: 2},
+		{name: "left this Mac mid-turn", srv: &localOllama{}, raw: []string{"slack"}, hidden: []string{"slack"}, leavesThisMac: true, chats: 1, refused: "this Mac"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.leavesThisMac {
+				tc.srv.onChat = func() { tc.srv.remote = cloud }
+			}
+			c, _ := localLoop(tc.srv.start(t, toolCallResp("get_transcript", `{"id":1}`), finalResp("done")), tc.hidden...)
+			c.opts.RawInput = tc.raw
+			_, _, err := c.QuerySync(context.Background(), "", "raw words", "")
+			assert.Len(t, tc.srv.chats, tc.chats)
+			if tc.refused == "" {
+				require.NoError(t, err)
+				return
+			}
+			require.ErrorContains(t, err, tc.refused)
+		})
+	}
+}
+
 // While the text of a kept source may be in the conversation, the request
 // bypasses HTTP_PROXY (ollama.WithCallOptions).
 func TestLocalModel_RequestCarriesCallOptions(t *testing.T) {

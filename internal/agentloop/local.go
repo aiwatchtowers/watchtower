@@ -28,7 +28,11 @@ type localTurn struct {
 // earlier in the turn, it does nothing: the request goes out as it always did.
 func (c *Client) beforeRequest(ctx context.Context, turn *localTurn) (context.Context, error) {
 	turn.binding.LocalModel = false
-	if !turn.readRaw && (c.hidden == nil || len(c.hidden()) == 0) {
+	var hidden []string
+	if c.hidden != nil {
+		hidden = c.hidden()
+	}
+	if !turn.readRaw && len(hidden) == 0 {
 		return ctx, nil
 	}
 	st, err := ollama.CheckOnThisMac(ctx, c.baseURL, c.model)
@@ -38,6 +42,9 @@ func (c *Client) beforeRequest(ctx context.Context, turn *localTurn) (context.Co
 				return nil, fmt.Errorf("%w: %w", errModelLeftThisMac, err)
 			}
 			return nil, errModelLeftThisMac
+		}
+		if err := tools.RefuseKept(c.opts.RawInput, hidden); err != nil {
+			return nil, err
 		}
 		return ctx, nil // a model elsewhere: the registry hides the text from it
 	}

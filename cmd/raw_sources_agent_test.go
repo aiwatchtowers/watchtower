@@ -93,6 +93,99 @@ func TestAutomationAgent_KeptSourceReachesNoCloudModel(t *testing.T) {
 	}
 }
 
+const waitingAgentRecipe = "---\nname: Waiting\ntrigger:\n  sync: waiting_for_me\npermissions:\n" +
+	"  - builtin:attention.waiting\n  - agent:run\n  - llm:light\noutputs: [inbox]\n---\nA built-in test recipe.\n\n```js\n" +
+	"return agent(\"Handle this: \" + JSON.stringify(attention.waiting())).text;\n```\n"
+
+// waitingAgentRun runs a built-in that hands the Inbox's messages to agent().
+func waitingAgentRun(t *testing.T, cfg *config.Config) *db.AutomationRun {
+	t.Helper()
+	d := db.OpenTestDB(t)
+	_, err := d.Exec(`INSERT INTO inbox_items (channel_id, message_ts, sender_user_id, trigger_type, snippet, created_at)
+		VALUES ('1:C1', '1.1', '1:U1', 'mention', ?, ?)`, rawWords, time.Now().UTC().Format(time.RFC3339))
+	require.NoError(t, err)
+	const slug = "waiting-for-me"
+	scope := automations.Scope{Kind: automations.ScopePersonal, BuiltinID: slug}
+	r, err := automations.ParseRecipe(slug, []byte(waitingAgentRecipe), scope)
+	require.NoError(t, err)
+	hash := automations.ApprovalHash(r)
+	id, err := d.UpsertBuiltinAutomation(db.Automation{BuiltinID: slug, Slug: slug, Name: r.Name, TriggerKind: db.TriggerKindSync,
+		TriggerSpec: `{"sync":"waiting_for_me"}`, Concurrency: 1, BudgetTokens: 50000, BudgetMinutes: 5, OutputsJSON: `["inbox"]`,
+		PermissionsJSON: `["builtin:attention.waiting","agent:run","llm:light"]`, RecipeText: waitingAgentRecipe,
+		ContentHash: automations.ContentHash([]byte(waitingAgentRecipe)), ApprovalHash: hash})
+	require.NoError(t, err)
+	require.NoError(t, d.ConfirmShippedBuiltin(id, automations.ContentHash([]byte(waitingAgentRecipe)), hash, time.Now()))
+	runID, _, err := d.EnqueueAutomationRun(db.EnqueueRequest{AutomationID: id, Trigger: db.TriggerSync, Now: time.Now()})
+	require.NoError(t, err)
+	exec := automations.NewExecutor(d, automationBackends(cfg, d, &automationstest.FakeGenerator{}), automations.ExecutorOptions{})
+	run, err := exec.ExecuteBuiltinInline(context.Background(), runID)
+	require.NoError(t, err)
+	return run
+}
+
+// The script gets the text of a kept source from a read primitive, but an
+// agent() step after it never starts on a cloud model.
+func TestAutomationAgent_RefusedAfterAPrimitiveReadKeptText(t *testing.T) {
+	keepsSlack := strings.Replace(keepsMeetings, "meetings", "slack", 1)
+	const refusal = "Slack is kept on this Mac"
+
+	for _, tc := range []struct {
+		name, config string
+		refused      bool
+	}{{"slack kept", keepsSlack, true}, {"meetings kept", keepsMeetings, false}, {"nothing kept", "active_workspace: acme\n", false}} {
+		t.Run("claude/"+tc.name, func(t *testing.T) {
+			stub := newClaudeStub(t, `{"type":"result","result":"done","usage":{"input_tokens":1,"output_tokens":1}}`)
+			cfg := stub.config(t)
+			rawSourcesConfig(t)(tc.config)
+			run := waitingAgentRun(t, cfg)
+			if tc.refused {
+				assert.Equal(t, db.RunFailed, run.Status)
+				assert.Contains(t, run.Error, refusal)
+				assert.NotContains(t, run.Error, rawWords)
+				assert.Zero(t, stub.pid(), "no child started")
+				return
+			}
+			require.Equal(t, db.RunSucceeded, run.Status, run.Error)
+			assert.NotZero(t, stub.pid())
+		})
+	}
+
+	for _, tc := range []struct {
+		name, remoteHost string
+		refused          bool
+	}{{"a model on this Mac", "", false}, {"a cloud model behind the local address", "https://cloud.example.com", true}} {
+		t.Run("runtime B/"+tc.name, func(t *testing.T) {
+			var sent []string
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/api/tags":
+					_ = json.NewEncoder(w).Encode(map[string]any{"models": []any{map[string]any{"name": "llama:latest", "remote_host": tc.remoteHost}}})
+				case "/api/show":
+					_ = json.NewEncoder(w).Encode(map[string]any{"model_info": map[string]any{"general.architecture": "acme"}})
+				default:
+					body, _ := io.ReadAll(r.Body)
+					sent = append(sent, string(body))
+					_ = json.NewEncoder(w).Encode(textReply("done", 1, 1))
+				}
+			}))
+			t.Cleanup(srv.Close)
+			cfg := ollamaConfig(t, srv.URL)
+			cfg.AI.Models.Light = "llama"
+			rawSourcesConfig(t)(keepsSlack)
+			run := waitingAgentRun(t, cfg)
+			if tc.refused {
+				assert.Equal(t, db.RunFailed, run.Status)
+				assert.Contains(t, run.Error, refusal)
+				assert.Empty(t, sent)
+				return
+			}
+			require.Equal(t, db.RunSucceeded, run.Status, run.Error)
+			require.Len(t, sent, 1)
+			assert.Contains(t, sent[0], rawWords)
+		})
+	}
+}
+
 // A claude or codex agent() child reads through this server process: it asks
 // the setting for every call too.
 func TestAutomationAgentServer_HidesKeptSource(t *testing.T) {

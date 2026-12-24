@@ -339,7 +339,22 @@ func TestBuiltinRecipes_DescriptionIsOneSentence(t *testing.T) {
 	}
 }
 
-// TestBuiltin_EveryPrimitiveDeclaresAI: every engine primitive a built-in
+// A new primitive cannot hand the script raw text of a source kept on this Mac
+// unnoticed: it says which sources, or none. A read primitive always names some.
+func TestBuiltin_EveryPrimitiveDeclaresRawSources(t *testing.T) {
+	for p := range automations.PrimitiveUsesAI { // holds every primitive, see the next test
+		if _, ok := automations.PrimitiveRawSources[p]; !ok {
+			t.Errorf("primitive %q has no automations.PrimitiveRawSources entry", p)
+		}
+	}
+	for _, p := range automations.ReadPrimitiveNames {
+		if len(automations.PrimitiveRawSources[p]) == 0 {
+			t.Errorf("read primitive %q names no raw source", p)
+		}
+	}
+}
+
+// TestBuiltin_EveryPrimitiveDeclaresAI:every engine primitive a built-in
 // calls, a builtin: entry may name or a capability maps declares whether it
 // calls a model (spec §4.2), so a new primitive cannot slip past the
 // background-AI pause undeclared.

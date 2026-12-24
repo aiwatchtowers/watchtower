@@ -84,6 +84,25 @@ func keptOnThisMacError(sources ...string) error {
 	return &ValidationError{Msg: KeptOnThisMac(sources...), Err: ErrKeptOnThisMac}
 }
 
+// RefuseKept is the refusal of text that may be raw text of sources while any
+// of them is hidden; nil when none is.
+func RefuseKept(sources, hidden []string) error {
+	return refuseKept(sources, hidden, "")
+}
+
+func refuseKept(sources, hidden []string, hint string) error {
+	var kept []string
+	for _, s := range sources {
+		if slices.Contains(hidden, s) {
+			kept = append(kept, s)
+		}
+	}
+	if len(kept) == 0 {
+		return nil
+	}
+	return &ValidationError{Msg: KeptOnThisMac(kept...) + hint, Err: ErrKeptOnThisMac}
+}
+
 // SetHiddenSources sets where the registry learns which sources are kept on
 // this Mac. fn runs once per read call, so a source ticked while a session or a
 // server is open is hidden from its next call. Without it nothing is hidden.
@@ -129,14 +148,8 @@ func HideActionText(a *db.AgentAction) bool {
 func (r *Registry) executeRead(ctx context.Context, t *Tool, args json.RawMessage, b Binding) (any, error) {
 	hidden := r.HiddenFor(b)
 	if t.RawText == RawRefuse {
-		var kept []string
-		for _, s := range t.RawSources {
-			if slices.Contains(hidden, s) {
-				kept = append(kept, s)
-			}
-		}
-		if len(kept) > 0 {
-			return nil, &ValidationError{Msg: KeptOnThisMac(kept...) + t.RawHint, Err: ErrKeptOnThisMac}
+		if err := refuseKept(t.RawSources, hidden, t.RawHint); err != nil {
+			return nil, err
 		}
 	}
 	return t.Execute(ctx, r.db, Call{Args: args, Binding: b, hidden: hidden})

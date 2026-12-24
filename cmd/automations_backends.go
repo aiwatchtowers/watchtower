@@ -239,6 +239,11 @@ func (r *cliAgentRunner) Run(ctx context.Context, req automations.AgentRequest) 
 	if err := aiconsent.Check(ctx); err != nil {
 		return automations.AgentResult{}, automations.PolicyError(err) // BGAI-01: nothing spawned, nothing metered
 	}
+	if len(req.RawSources) > 0 { // the child's model is a cloud one
+		if err := tools.RefuseKept(req.RawSources, keptRawSources()); err != nil {
+			return automations.AgentResult{}, err
+		}
+	}
 	if !r.prepared {
 		selected, err := r.Prepare(ctx, req.Tier)
 		if err != nil {
@@ -542,6 +547,7 @@ func (r *runtimeBAgentRunner) Run(ctx context.Context, req automations.AgentRequ
 			MaxIterations:   automationAgentMaxTurns,
 			BeforeModelCall: req.BeforeModelCall,
 			AfterModelCall:  req.AfterModelCall,
+			RawInput:        req.RawSources,
 		})
 	c.SetHiddenSources(keptRawSources)
 	text, usage, err := c.QuerySync(ctx, automationAgentSystemPrompt, req.Instruction, "")

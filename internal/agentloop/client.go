@@ -101,6 +101,10 @@ type Options struct {
 	// AfterModelCall receives each model response's token usage (0, 0 when
 	// the server reports none).
 	AfterModelCall func(inputTokens, outputTokens int)
+	// RawInput are the sources whose raw text the user message may carry.
+	// While one of them is kept on this Mac, no request goes to a model that
+	// is not confirmed to run here.
+	RawInput []string
 }
 
 // NewClient builds a runtime-B client. baseURL is the OpenAI-compatible server
