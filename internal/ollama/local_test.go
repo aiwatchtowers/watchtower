@@ -18,6 +18,15 @@ const (
 	localPS   = `{"models":[{"name":"acme:latest","model":"acme:latest","context_length":65536}]}`
 )
 
+func TestCheckAddress(t *testing.T) {
+	for address, ok := range map[string]bool{
+		"": true, DefaultBaseURL: true, "https://example.com:11434": true,
+		"localhost:11434": false, "ftp://example.com": false, "http://:11434": false, "http://%zz": false,
+	} {
+		require.Equal(t, ok, CheckAddress(address) == nil, "%q", address)
+	}
+}
+
 // fakeOllama serves the native endpoints. Like the real server, /api/ps lists
 // nothing until /api/generate has loaded the model.
 type fakeOllama struct {

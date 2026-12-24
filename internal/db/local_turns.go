@@ -5,6 +5,9 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"strings"
+
+	"watchtower/internal/providers/caps"
 )
 
 // A chat on the local model may read raw text of a source the owner keeps on
@@ -24,11 +27,18 @@ var LeaveOutLocalTurns func() bool
 func LeavesOutLocalTurns() bool { return LeaveOutLocalTurns != nil && LeaveOutLocalTurns() }
 
 // LocalChatReply reports whether a message is an answer of the local model. An
-// Ollama model that ran elsewhere looks the same and counts too.
-func LocalChatReply(role, provider string) bool { return role == "assistant" && provider == "ollama" }
+// answer of a local server's model that ran elsewhere looks the same and
+// counts too.
+func LocalChatReply(role, provider string) bool {
+	c, _ := caps.For(provider)
+	return role == "assistant" && c.LocalServer
+}
+
+// localProviders is the providers LocalChatReply counts, as an SQL list.
+var localProviders = `('` + strings.Join(caps.LocalServerIDs(), `','`) + `')`
 
 // NotLocalChatReply is LocalChatReply's opposite as SQL, over chat_messages m.
-const NotLocalChatReply = `NOT (m.role = 'assistant' AND COALESCE(m.provider, '') = 'ollama')`
+var NotLocalChatReply = `NOT (m.role = 'assistant' AND COALESCE(m.provider, '') IN ` + localProviders + `)`
 
 // WithoutLocalTurns is rows of one chat, oldest first, without the answers of
 // the local model and the owner message each of them answers.
@@ -81,7 +91,7 @@ func localTurnIDs(ctx context.Context, tx *sql.Tx) (string, error) {
 	rows, err := tx.QueryContext(ctx, activeBranchCTE+`SELECT m.id, m.conversation_id, m.role, COALESCE(m.provider, '')
 		FROM chat_messages m
 		JOIN chat_conversations c ON c.id = m.conversation_id
-		WHERE c.id IN (SELECT conversation_id FROM chat_messages WHERE role = 'assistant' AND provider = 'ollama')
+		WHERE c.id IN (SELECT conversation_id FROM chat_messages WHERE role = 'assistant' AND provider IN `+localProviders+`)
 		  AND `+onActiveBranch+`
 		ORDER BY m.conversation_id, m.id`)
 	if err != nil {

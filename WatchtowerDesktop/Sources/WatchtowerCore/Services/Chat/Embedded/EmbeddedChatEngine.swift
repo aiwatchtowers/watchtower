@@ -967,6 +967,7 @@ package final class EmbeddedChatEngine {
     /// and the turn begins at its `started`.
     private func writeRowsAndStart(_ request: TurnRequest, turnID: String, options: ChatRunOptions) async {
         let store = self.store
+        await readCatalogForLocalTurns()
         let provider = options.provider ?? currentProvider()
         let ids: (ownerID: Int64?, assistantID: Int64)
         var cursor: StreamCursor?
@@ -1357,18 +1358,28 @@ package final class EmbeddedChatEngine {
         }
     }
 
+    private var catalog: AIModelCatalog { spec.catalog ?? .shared }
+
+    /// While a source is ticked and the catalog has no rows yet, every earlier
+    /// answer counts as a local one: a read in flight (the launch read) is
+    /// waited for, so a cloud chat keeps its history. Starts no read.
+    private func readCatalogForLocalTurns() async {
+        guard !catalog.isLoaded, !localOnly().ticked.isEmpty else { return }
+        await catalog.readInFlight()
+    }
+
     /// Whether a turn on `provider` replays without the turns the local model
-    /// answered: they may quote a source kept on this Mac. An unknown provider
-    /// counts as a cloud one.
+    /// answered: they may quote a source kept on this Mac. An unknown provider,
+    /// and any while the catalog is not read, counts as a cloud one.
     private func leavesOutLocalTurns(_ provider: String?) -> Bool {
-        provider != "ollama" && !localOnly().ticked.isEmpty
+        !localOnly().ticked.isEmpty && !catalog.isLocalServer(provider ?? "")
     }
 
     /// The line a turn on `provider` owes the owner about turns left out. Only
     /// for a chat the Mac keeps itself: `ai query --persist` writes its own.
     private func localTurnsNotice(_ provider: String?) throws -> String? {
         guard spec.historyInPrompt, leavesOutLocalTurns(provider),
-              EmbeddedChatReplay.owesLocalTurnsNotice(try store.loadMessages()) else { return nil }
+              EmbeddedChatReplay.owesLocalTurnsNotice(try store.loadMessages(), isLocal: catalog.mayBeLocalAnswer) else { return nil }
         return EmbeddedChatReplay.localTurnsNotice
     }
 
@@ -1378,7 +1389,8 @@ package final class EmbeddedChatEngine {
         do {
             let messages = try store.loadMessages()
             return EmbeddedChatReplay.block(
-                messages: leavesOutLocalTurns(provider) ? EmbeddedChatReplay.withoutLocalTurns(messages) : messages,
+                messages: leavesOutLocalTurns(provider)
+                    ? EmbeddedChatReplay.withoutLocalTurns(messages, isLocal: catalog.mayBeLocalAnswer) : messages,
                 before: turnID, prompt: prompt,
                 historyTools: Self.namesHistoryReads(spec, toolMode: toolMode)
             )

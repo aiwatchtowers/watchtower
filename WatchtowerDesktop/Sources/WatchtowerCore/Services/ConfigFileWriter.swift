@@ -28,6 +28,16 @@ package enum ConfigFileWriter {
             throw error
         }
     }
+
+    /// Creates the empty file beside the config that `LocalOnlyMarker` reads,
+    /// under the config's own lock: a writer that turns the switch off removes
+    /// it there.
+    static func createLocalOnlyMarker(configPath: String, token: ConfigFileLock.Token) throws {
+        guard token.covers(configPath) else { throw WriteError.notLocked }
+        let fd = open(LocalOnlyMarker.path(for: configPath), O_WRONLY | O_CREAT | O_CLOEXEC, 0o600)
+        guard fd >= 0 else { throw WriteError.system(errno) }
+        close(fd)
+    }
 }
 
 /// How a `config.yaml` writer reaches the file: the lock, the read inside it

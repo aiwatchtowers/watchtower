@@ -122,8 +122,8 @@ func changeFromFlags(cmd *cobra.Command) (localOnlyChange, error) {
 	}
 	if set("server") {
 		server := strings.TrimSpace(f.server)
-		if u, err := url.Parse(server); server != "" && (err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "") {
-			return ch, fmt.Errorf("%q is not a server address: it starts with http:// or https://", server)
+		if err := ollama.CheckAddress(server); err != nil {
+			return ch, err
 		}
 		ch.server = &server
 	}
