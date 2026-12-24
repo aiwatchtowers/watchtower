@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strings"
 )
 
 // The data a module hands the Swift side (spec 2026-12-13 "Data to Swift"):
@@ -249,6 +250,40 @@ func toolClasses(r *registry) map[string]string {
 	r.mu.Lock()
 	if r.gen == gen {
 		r.classes = out
+	}
+	r.mu.Unlock()
+	return out
+}
+
+// IsSettingsDir reports whether name is a per-folder settings directory of a
+// registered session agent (SessionProfile.SettingsDirs), whatever its case.
+func IsSettingsDir(name string) bool { return isSettingsDir(global, name) }
+
+func isSettingsDir(r *registry, name string) bool { return settingsDirs(r)[strings.ToLower(name)] }
+
+// settingsDirs is every registered session agent's settings directories,
+// lower case, built once per registry state (toolClasses). The caller must
+// not change it.
+func settingsDirs(r *registry) map[string]bool {
+	r.mu.RLock()
+	have, gen := r.settings, r.gen
+	r.mu.RUnlock()
+	if have != nil {
+		return have
+	}
+	// Built outside the lock: Presentation is the module's own code.
+	out := map[string]bool{}
+	for _, h := range with[Presenter](r) {
+		p, _ := As[Presenter](h)
+		if s := p.Presentation().Session; s != nil {
+			for _, dir := range s.SettingsDirs {
+				out[strings.ToLower(dir)] = true
+			}
+		}
+	}
+	r.mu.Lock()
+	if r.gen == gen {
+		r.settings = out
 	}
 	r.mu.Unlock()
 	return out
