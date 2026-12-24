@@ -3,6 +3,7 @@ package memory
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -73,8 +74,9 @@ func (p *Pipeline) mailStaysLocal(ctx context.Context) bool {
 // failed at with err: its halves, or a single thread that is too long without
 // the older half of its shown messages. Those never reach memory; the prompt's
 // note says how many there are, and the watermark covers them. None when err is
-// no failure of the local model or there is nothing smaller.
-func smallerMail(threads []gmailThread, idxs []int, err error) [][]int {
+// no failure of the local model, there is nothing smaller, or the thread would
+// now go to the cloud, which can read all of it.
+func (p *Pipeline) smallerMail(ctx context.Context, threads []gmailThread, idxs []int, err error) [][]int {
 	if !localonly.IsItemError(err) {
 		return nil
 	}
@@ -83,8 +85,12 @@ func smallerMail(threads []gmailThread, idxs []int, err error) [][]int {
 	}
 	t := &threads[idxs[0]]
 	older := len(t.messages) / 2
-	if !tooLongForLocal(err) || older == 0 {
+	if !tooLongForLocal(err) || older == 0 || !p.mailStaysLocal(ctx) {
 		return nil
+	}
+	if t.whole == nil {
+		whole := *t
+		t.whole = &whole
 	}
 	t.messages = t.messages[older:]
 	t.truncated += older
@@ -92,11 +98,42 @@ func smallerMail(threads []gmailThread, idxs []int, err error) [][]int {
 	return [][]int{idxs}
 }
 
+// readyMail makes the batch ready for its call. A shortened thread gets its
+// messages back when the call would go to the cloud. Otherwise the context
+// returned says that it is shortened, so the guard keeps it from the cloud
+// should the setting change before the call; the next run reads it whole.
+func (p *Pipeline) readyMail(ctx context.Context, threads []gmailThread, idxs []int) context.Context {
+	t := &threads[idxs[0]] // only a thread alone in its batch is shortened
+	if t.whole == nil {
+		return ctx
+	}
+	if p.mailStaysLocal(ctx) {
+		return localonly.WithShortened(ctx)
+	}
+	*t = *t.whole
+	return ctx
+}
+
+// sentMail is the windows as the step row of the batch's call shows them: a
+// shortened thread with the messages it was sent with.
+func sentMail(windows []runWindow, threads []gmailThread, idxs []int) []runWindow {
+	t := threads[idxs[0]]
+	if t.whole == nil {
+		return windows
+	}
+	sent := slices.Clone(windows)
+	w, n := &sent[idxs[0]], len(t.messages)
+	w.Messages = w.Messages[len(w.Messages)-n:]
+	w.tsUnix = w.tsUnix[len(w.tsUnix)-n:]
+	return sent
+}
+
 // countLocalMailFailure counts err as an attempt at the thread when it is a
 // failure of the local model, and reports whether it was the last one. The
-// thread's mail stays stored and searchable.
+// thread's mail stays stored and searchable. A thread that is too long and was
+// not shortened to one message has not failed: it is on its way to the cloud.
 func (p *Pipeline) countLocalMailFailure(accountID int64, t gmailThread, err error) (skipped bool) {
-	if !localonly.IsItemError(err) {
+	if !localonly.IsItemError(err) || (tooLongForLocal(err) && len(t.messages) > 1) {
 		return false
 	}
 	attempts, skipped, recordErr := p.db.RecordLocalFailure(prompts.MemoryExtractEmailEpisodes, localMailItem(accountID, t), time.Now())

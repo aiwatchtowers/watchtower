@@ -55,7 +55,8 @@ type gmailThread struct {
 	participants []string // distinct "name <email>" senders, first-seen order
 	messages     []gmailExtractMsg
 	tsUnix       []float64
-	truncated    int // count of older messages dropped by the poison-thread cap or for the local model (0 = none)
+	truncated    int          // count of older messages dropped by the poison-thread cap or for the local model (0 = none)
+	whole        *gmailThread // the thread before it was shortened for the local model, nil when it was not
 }
 
 // groupGmailThreads groups the (globally ts-ordered) messages into per-thread
@@ -283,15 +284,17 @@ func (p *Pipeline) runGmailExtractAccount(ctx context.Context, runID int64, step
 		}
 		idxs := batches[0]
 		start := time.Now()
-		episodes, usage, werr := p.extractGmailBatch(ctx, runID, mailReg, threads, idxs)
+		callCtx := p.readyMail(ctx, threads, idxs)
+		sent := sentMail(windows, threads, idxs)
+		episodes, usage, werr := p.extractGmailBatch(callCtx, runID, mailReg, threads, idxs)
 		acc.add(usage)
 		if stats.waits(werr) {
 			return recorded, fmt.Errorf("%d threads left for the next run: %w", remainingWindows(batches), werr)
 		}
 		batches = batches[1:]
-		smaller := smallerMail(threads, idxs, werr)
+		smaller := p.smallerMail(ctx, threads, idxs, werr)
 		if len(smaller) > 0 {
-			p.logf("memory: gmail extract batch [%s] account %d: %v; trying less at once", batchChannelNames(windows, idxs), accountID, werr)
+			p.logf("memory: gmail extract of %d thread(s) of account %d: %v; trying less at once", len(idxs), accountID, werr)
 			batches = slices.Insert(batches, 0, smaller...)
 			if localonly.NotSent(werr) {
 				continue // too long for the local model: no call was made
@@ -318,7 +321,7 @@ func (p *Pipeline) runGmailExtractAccount(ctx context.Context, runID int64, step
 			p.logf("memory: gmail extract batch [%s] account %d: %v", batchChannelNames(windows, idxs), accountID, werr)
 		}
 		recorded++
-		p.recordBatchStep(runID, stepOffset+recorded, stepOffset+recorded+len(batches), status, windows, idxs, usage, start)
+		p.recordBatchStep(runID, stepOffset+recorded, stepOffset+recorded+len(batches), status, sent, idxs, usage, start)
 	}
 	return recorded, nil
 }

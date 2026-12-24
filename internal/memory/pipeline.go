@@ -643,16 +643,16 @@ func (p *Pipeline) runExtract(ctx context.Context, runID int64, stepOffset int, 
 			break
 		}
 		batches = batches[1:]
-		var smaller [][]int
-		if windows, smaller = smallerExtract(windows, idxs, werr); len(smaller) > 0 {
-			p.logf("memory: extract batch [%s]: %v; trying less at once", batchChannelNames(windows, idxs), werr)
+		if grown, smaller := smallerExtract(windows, idxs, werr); len(smaller) > 0 {
+			p.logf("memory: extraction of %d window(s): %v; trying less at once", len(idxs), werr)
 			batches = slices.Insert(batches, 0, smaller...)
-			done = slices.Concat(done, make([]bool, len(windows)-len(done)))
-			stats.Windows = len(windows)
 			if !localonly.NotSent(werr) { // a call was made for nothing: show what it used
 				recorded++
 				p.recordBatchStep(runID, stepOffset+recorded, stepOffset+recorded+len(batches), "error", windows, idxs, usage, start)
 			}
+			windows = grown
+			done = slices.Concat(done, make([]bool, len(windows)-len(done)))
+			stats.Windows = len(windows)
 			continue
 		}
 		stats.Malformed += malformed

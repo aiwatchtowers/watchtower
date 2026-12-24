@@ -2,6 +2,7 @@ package memory
 
 import (
 	"errors"
+	"slices"
 
 	"watchtower/internal/localonly"
 )
@@ -21,8 +22,8 @@ func tooLongForLocal(err error) bool {
 
 // smallerExtract returns what to ask the local model in place of the batch it
 // was too short for, none when err is another one or there is nothing smaller.
-// A window that is cut keeps its older half; the newer one is appended to the
-// windows, which are returned.
+// A window that is cut keeps its older half and the newer one is appended, in
+// the copy of the windows that is returned.
 func smallerExtract(windows []runWindow, idxs []int, err error) (grown []runWindow, smaller [][]int) {
 	if !tooLongForLocal(err) {
 		return windows, nil
@@ -35,8 +36,9 @@ func smallerExtract(windows []runWindow, idxs []int, err error) (grown []runWind
 	if !ok {
 		return windows, nil
 	}
-	windows[i] = older
-	return append(windows, newer), [][]int{{i}, {len(windows)}}
+	grown = append(slices.Clone(windows), newer)
+	grown[i] = older
+	return grown, [][]int{{i}, {len(windows)}}
 }
 
 // cut splits the window near its middle, between two seconds: the watermark
