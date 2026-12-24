@@ -293,6 +293,9 @@ type Tool struct {
 	// sets it when its answer can carry such text all the same.
 	RawText    RawMark
 	RawSources []string
+	// rawSourcesIn narrows RawSources to what a call with args can return, for
+	// a tool whose arguments prove it; RawSourcesOf asks it.
+	rawSourcesIn func(args json.RawMessage) []string
 	// RawHint follows the refusal of a RawRefuse tool: where the summary is.
 	RawHint string
 	// AlwaysAsk marks a local write too broad to ever run without the

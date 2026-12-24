@@ -69,6 +69,30 @@ func TestTool_AgentKnowsRawTextRead(t *testing.T) {
 	}
 }
 
+// A search that names its sources marks only those: the step's own arguments
+// prove it.
+func TestTool_SearchMarksOnlyTheSourcesItNamed(t *testing.T) {
+	for args, want := range map[string][]string{
+		`{queries: ["acme"], sources: ["jira", "digest"]}`: nil,
+		`{queries: ["acme"], sources: ["jira", "gmail"]}`:  {"email"},
+		`{queries: ["acme"]}`:                              tools.AllLocalSources(),
+		// Arguments too long for the log prove nothing.
+		`{queries: ["a".repeat(5000)], sources: ["jira"]}`: tools.AllLocalSources(),
+	} {
+		agent := &automationstest.FakeAgent{}
+		f := newExFixture(t, exOpts{backends: rawToolBackends(agent)})
+		f.reg.Tools["search_knowledge"] = tools.NewSearchKnowledge()
+		script := `tool("search_knowledge", ` + args + `); agent("a"); return 1`
+		a := f.seedText(t, "raw", strings.ReplaceAll(rawToolRecipe(script), "tool:list_emails", "tool:search_knowledge"), false)
+		id := f.enqueue(t, a, db.TriggerManual)
+		f.step(t, 1)
+		f.wantRun(t, id, db.RunSucceeded, "")
+		if reqs := agent.Requests(); len(reqs) != 1 || !slices.Equal(reqs[0].RawSources, want) {
+			t.Errorf("%s: requests = %+v; want raw sources %v", args, reqs, want)
+		}
+	}
+}
+
 // A run resumed after a restart gets the read's answer from its log, and agent()
 // still knows of it.
 func TestTool_ResumedRunRemembersRawTextRead(t *testing.T) {
@@ -123,7 +147,11 @@ func TestAgent_StepKeepsWhatTheAgentRead(t *testing.T) {
 		{"read and failed", automations.AgentResult{RawRead: email}, errors.New("stopped"), email},
 		{"read nothing", automations.AgentResult{Text: "ok"}, nil, nil},
 		{"failed before a read", automations.AgentResult{}, errors.New("stopped"), nil},
-		{"clipped", automations.AgentResult{Text: strings.Repeat("\x01", 2000), RawRead: email}, nil, tools.AllLocalSources()},
+		// The text makes way: a cloud agent read nothing raw, however long its reply.
+		{"long reply", automations.AgentResult{Text: strings.Repeat("\x01", 2000), RawRead: email}, nil, email},
+		{"long reply, read nothing", automations.AgentResult{Text: strings.Repeat("\x01", 2000)}, nil, nil},
+		{"many reads", automations.AgentResult{Text: "ok", RawRead: slices.Repeat(email, 2000)}, nil, email},
+		{"many reads and failed", automations.AgentResult{RawRead: slices.Repeat(email, 2000)}, errors.New("stopped"), email},
 	} {
 		agent := &automationstest.FakeAgent{Result: tc.result, Err: tc.err}
 		f := newExFixture(t, exOpts{backends: rawToolBackends(agent)})

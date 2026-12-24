@@ -287,7 +287,7 @@ func runAgent(env *Env, b Backends, step *Step, req agentCall) (any, error) {
 	if err != nil {
 		if len(res.RawRead) > 0 { // the script sees the error, which may quote what was read
 			step.Finish(db.StepFinish{Status: StepError, Error: err.Error(),
-				ResultSummary: marshalForStep(map[string]any{agentRawSources: res.RawRead})})
+				ResultSummary: agentSummary(map[string]any{}, "", res.RawRead)})
 		}
 		return nil, err
 	}
@@ -295,18 +295,30 @@ func runAgent(env *Env, b Backends, step *Step, req agentCall) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	summary := map[string]any{"text": clipUTF8(res.Text, agentStepClip), "actions": actions}
+	summary := map[string]any{"actions": actions}
 	if denied := slackLiveDeniedSummary(res.SlackLiveDenied); denied != nil {
 		summary["slack_live_denied"] = denied
 	}
 	if ar.SlackLive && res.SlackLiveUnavailable != "" {
 		summary["slack_live_unavailable"] = res.SlackLiveUnavailable
 	}
-	if len(res.RawRead) > 0 {
-		summary[agentRawSources] = res.RawRead
-	}
-	step.Finish(db.StepFinish{Status: StepOK, ResultSummary: marshalForStep(summary)})
+	step.Finish(db.StepFinish{Status: StepOK, ResultSummary: agentSummary(summary, res.Text, res.RawRead)})
 	return map[string]any{"text": res.Text, "actions": actions}, nil
+}
+
+// agentSummary is an agent step's summary: fields, the start of the reply and
+// the sources the agent read. The reply is cut until the whole fits
+// StepClipBytes, so that agentStepRawSources can read it back.
+func agentSummary(fields map[string]any, text string, read []string) string {
+	if len(read) > 0 {
+		fields[agentRawSources] = slices.Compact(slices.Sorted(slices.Values(read)))
+	}
+	for text = clipUTF8(text, agentStepClip); ; text = clipUTF8(text, len(text)/2) {
+		fields["text"] = text
+		if s := marshalForStep(fields); len(s) <= StepClipBytes || text == "" {
+			return s
+		}
+	}
 }
 
 // agentRawSources is the key of an agent step's summary that holds
@@ -314,7 +326,8 @@ func runAgent(env *Env, b Backends, step *Step, req agentCall) (any, error) {
 const agentRawSources = "raw_sources"
 
 // agentStepRawSources reads it back. A summary that does not parse was clipped
-// at StepClipBytes, so what the agent read is not known: any source counts.
+// all the same (its other fields are that long), so what the agent read is not
+// known: any source counts.
 func agentStepRawSources(summary string) []string {
 	if summary == "" {
 		return nil // it failed before it read, or has not ended

@@ -363,8 +363,10 @@ func (c *Client) dispatch(ctx context.Context, call oaToolCall, ext mountedExter
 		result = rc
 	default:
 		turn.readRaw = turn.readRaw || turn.binding.LocalModel
-		if turn.binding.LocalModel && c.opts.OnRawRead != nil && len(t.RawSources) > 0 {
-			c.opts.OnRawRead(t.RawSources)
+		if turn.binding.LocalModel && c.opts.OnRawRead != nil {
+			if raw := t.RawSourcesOf(args); len(raw) > 0 {
+				c.opts.OnRawRead(raw)
+			}
 		}
 		data, err := c.reg.CallRead(ctx, name, args, turn.binding)
 		if err != nil {

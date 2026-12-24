@@ -202,6 +202,25 @@ func TestSearchKnowledge_NamesOnlyTheSourcesAskedFor(t *testing.T) {
 	assert.Equal(t, KeptOnThisMac("email"), out)
 }
 
+func TestRawSourcesOf(t *testing.T) {
+	search := NewSearchKnowledge()
+	for args, want := range map[string][]string{
+		`{"sources":["jira","guide"]}`:   nil,
+		`{"sources":["slack","jira"]}`:   {"slack"},
+		`{"sources":["imap"]}`:           {"email"},
+		`{"sources":["idea"]}`:           AllLocalSources(),
+		`{"sources":["not_classified"]}`: AllLocalSources(),
+		`{"sources":[]}`:                 AllLocalSources(),
+		`{"sources":"jira"}`:             AllLocalSources(),
+		`{"sources":["jira"],"quer`:      AllLocalSources(),
+		``:                               AllLocalSources(),
+	} {
+		assert.Equal(t, want, search.RawSourcesOf(json.RawMessage(args)), args)
+	}
+	emails := NewListEmails()
+	assert.Equal(t, emails.RawSources, emails.RawSourcesOf(json.RawMessage(`{"sources":["jira"]}`)))
+}
+
 // The Linear dossier takes its threads and meetings from the same helpers with
 // its own keys.
 func TestRaw_LinearTaskContext(t *testing.T) {

@@ -49,6 +49,13 @@ func NewSearchKnowledge() *Tool {
 		CompanyData:       true,
 		RawText:           RawFilter,
 		RawSources:        AllLocalSources(),
+		rawSourcesIn: func(args json.RawMessage) []string {
+			var a searchKnowledgeArgs
+			if json.Unmarshal(args, &a) != nil {
+				return AllLocalSources()
+			}
+			return kb.HiddenIn(a.Sources, AllLocalSources())
+		},
 		Execute: func(ctx context.Context, d *db.DB, call Call) (any, error) {
 			var a searchKnowledgeArgs
 			if err := json.Unmarshal(call.Args, &a); err != nil {

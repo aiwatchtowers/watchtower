@@ -57,6 +57,16 @@ func AllLocalSources() []string {
 	return out
 }
 
+// RawSourcesOf are the sources whose raw text t can return for args: RawSources,
+// or fewer when the arguments prove it. Arguments that do not parse prove
+// nothing.
+func (t *Tool) RawSourcesOf(args json.RawMessage) []string {
+	if t.rawSourcesIn != nil {
+		return t.rawSourcesIn(args)
+	}
+	return t.RawSources
+}
+
 // KeptText is ErrKeptOnThisMac with the sources that are kept: a caller that
 // knows more about the refused call words its own refusal from them.
 type KeptText struct{ Sources []string }

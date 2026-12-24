@@ -220,9 +220,9 @@ func keptRefusal(name, call string, err error, reads []rawRead) error {
 }
 
 // stepRawSources are the sources whose raw text step s can have handed to the
-// script. A tool says so itself (Tool.RawSources), whatever this one answer
-// held; one the registry no longer knows (a run resumed after an update) counts
-// as returning any.
+// script. A tool says so itself from the call's arguments (Tool.RawSourcesOf),
+// whatever this one answer held; one the registry no longer knows (a run resumed
+// after an update) counts as returning any.
 func stepRawSources(s db.AutomationRunStep, reg ToolRegistry) []string {
 	if sources, ok := PrimitiveRawSources[s.Name]; ok {
 		return sources
@@ -236,7 +236,7 @@ func stepRawSources(s db.AutomationRunStep, reg ToolRegistry) []string {
 	}
 	if reg != nil {
 		if t, ok := reg.Get(s.Name); ok {
-			return t.RawSources
+			return t.RawSourcesOf(json.RawMessage(s.ArgsJSON))
 		}
 	}
 	return tools.AllLocalSources()
