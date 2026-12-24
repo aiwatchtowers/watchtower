@@ -90,7 +90,9 @@ Start fresh's undo is a compare-and-set on (row id, the fresh conversation id, `
 
 - Keep Sessions and Quit (or an app crash) with a Start fresh retry pending drops the pending undo: the row stays on Start fresh's id; its next run or a conversation switch heals it.
 - The window between `stillOwns` and the stop in a refused Start fresh is narrowed, not closed: a launch that bumps the generation there finds the named run still live and gets none of its own; the named run is stopped, the reclaim refuses, and the retry ends with no undo and no run.
-- For an agent the CLI prepares, the retry asks `launch-args --row` again after the reclaim (`FreshStart.prepare`): the winner's launch may have had the row's files made for its own conversation. Files that cannot be made → the pane says "Start fresh did not happen: <reason>", the undo runs, no launch. The row launched by another meanwhile (`stillOwns` is asked again) → that launch keeps the row: no run, no undo.
+- For an agent the CLI prepares per session (`caps.prepares_session`), the retry asks `launch-args --row` again after the reclaim (`FreshStart.prepare`): the winner's launch may have had the row's files made for its own conversation. Files that cannot be made → the pane says "Start fresh did not happen: <reason>", the undo runs, no launch. The row launched by another meanwhile (`stillOwns` is asked again) → that launch keeps the row: no run, no undo.
+- A row that cannot be read or written during the retry is not a lost row. Before the winner is stopped, the winner keeps running, its pane is shown and the undo runs; after, the pane says "Start fresh did not happen: <reason>" and the undo runs, no launch.
+- A Start fresh run that could not record its own start (exit 119, `docs/features/adding-a-harness.md` step 5) started no agent: the pane says so and the undo runs, for the first launch and the retry alike.
 - Codex rows: a focus-only reopen racing a pane exit may resume the pre-Start-fresh conversation once. Claude rows self-heal: the SessionStart hook stores the id the run really has.
 
 ## The owner's switch and log
