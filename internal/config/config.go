@@ -512,6 +512,17 @@ type WorkbenchConfig struct {
 // path naming a .json/.toml file (or none) is parsed as YAML too, as every
 // other config.yaml reader and writer does.
 func Load(configPath string) (*Config, error) {
+	// Missing config file is OK — use defaults
+	raw, err := os.ReadFile(configPath)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return nil, fmt.Errorf("reading config: %w", err)
+	}
+	return LoadBytes(raw)
+}
+
+// LoadBytes is Load for the bytes of a config file, for a caller that has to
+// judge the same bytes itself. No bytes give the defaults.
+func LoadBytes(raw []byte) (*Config, error) {
 	v := viper.New()
 
 	// Defaults
@@ -633,15 +644,9 @@ func Load(configPath string) (*Config, error) {
 	// extension (--config / WATCHTOWER_CONFIG_PATH may name any file): every
 	// reader and writer of it sets the type, so the format never follows
 	// the name.
-	v.SetConfigFile(configPath)
 	v.SetConfigType("yaml")
 
-	// One read for viper and the ambiguity check, so both see the same bytes.
-	// Missing config file is OK — use defaults
-	raw, err := os.ReadFile(configPath)
-	if err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return nil, fmt.Errorf("reading config: %w", err)
-	}
+	// Viper and the ambiguity check see the same bytes.
 	if err := v.ReadConfig(bytes.NewReader(raw)); err != nil {
 		return nil, fmt.Errorf("reading config: %w", err)
 	}

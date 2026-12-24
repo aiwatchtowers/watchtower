@@ -1,7 +1,10 @@
 package cmd
 
 import (
+	"bytes"
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"sync"
 
@@ -16,10 +19,7 @@ import (
 // localGuard puts the guard of On This Mac Only before cloud. With the main
 // switch off the guard passes every call through.
 func localGuard(cfg *config.Config, cloud digest.Generator) digest.Generator {
-	path := localOnlyPath()
-	if _, err := os.Stat(path); !os.IsNotExist(err) {
-		configFilesSeen.Store(path, true)
-	}
+	noteLocalOnly(localOnlyPath(), cfg.AI.LocalOnly)
 	return localonly.Wrap(cfg, cloud, localonly.Deps{
 		Settings: localOnlySettings,
 		Schema:   func(tag string) *jsonschema.Schema { return localCallSchemas()[tag] },
@@ -35,10 +35,21 @@ var localCallSchemas = sync.OnceValue(func() map[string]*jsonschema.Schema {
 	return schemas
 })
 
-// configFilesSeen holds the config file's path once this process has seen the
-// file. From then on a missing file is an error and not the defaults, which
-// have the switch off and would let raw text out.
-var configFilesSeen sync.Map
+// localOnlySeenOn and localOnlySeenTicked hold the paths of the config files
+// this process has read with the switch on, and with a source ticked. From
+// then on a file that does not say otherwise is an error: a file caught while
+// something writes it is missing, empty or cut, and reads as the switch being
+// off.
+var localOnlySeenOn, localOnlySeenTicked sync.Map
+
+func noteLocalOnly(path string, setting config.LocalOnlyConfig) {
+	if setting.Enabled {
+		localOnlySeenOn.Store(path, true)
+		if len(setting.Sources) > 0 {
+			localOnlySeenTicked.Store(path, true)
+		}
+	}
+}
 
 func localOnlyPath() string {
 	if flagConfig != "" {
@@ -47,23 +58,40 @@ func localOnlyPath() string {
 	return defaultConfigPath()
 }
 
+var errLocalOnlyNotSaid = errors.New("the config file does not say whether it is on")
+
 // localOnlySettings reads the AI settings from the config file as they are
-// now.
+// now. Everything is judged by one read of the file.
 func localOnlySettings() (config.AIConfig, error) {
 	path := localOnlyPath()
-	cfg, err := config.Load(path)
+	ai, err := readLocalOnly(path)
 	if err != nil {
 		return config.AIConfig{}, fmt.Errorf("reading the On This Mac Only setting: %w", err)
 	}
-	// Load gives the defaults for a missing file, so whether it is there is
-	// asked after: a file that goes away in between is then missing too.
-	_, err = os.Stat(path)
-	if err == nil {
-		configFilesSeen.Store(path, true)
-		return cfg.AI, nil
+	noteLocalOnly(path, ai.LocalOnly)
+	return ai, nil
+}
+
+func readLocalOnly(path string) (config.AIConfig, error) {
+	_, seenOn := localOnlySeenOn.Load(path)
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		if !seenOn && errors.Is(err, fs.ErrNotExist) {
+			return config.AIConfig{}, nil // no config file: the switch was never on
+		}
+		return config.AIConfig{}, err
 	}
-	if _, seen := configFilesSeen.Load(path); !seen && os.IsNotExist(err) {
-		return cfg.AI, nil
+	cfg, err := config.LoadBytes(raw)
+	if err != nil {
+		if !seenOn && !bytes.Contains(bytes.ToLower(raw), []byte("local_only")) {
+			return config.AIConfig{}, nil // broken elsewhere: this feature holds nothing up
+		}
+		return config.AIConfig{}, err
 	}
-	return config.AIConfig{}, fmt.Errorf("reading the On This Mac Only setting: %w", err)
+	enabled, sources := config.LocalOnlySpelled(raw)
+	_, seenTicked := localOnlySeenTicked.Load(path)
+	if (seenOn && !enabled) || (seenTicked && cfg.AI.LocalOnly.Enabled && !sources) {
+		return config.AIConfig{}, errLocalOnlyNotSaid
+	}
+	return cfg.AI, nil
 }
