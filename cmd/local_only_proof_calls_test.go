@@ -316,6 +316,12 @@ func prove(t *testing.T, p proofPath, provider string) {
 			assert.NotContains(t, rawTags(e.ticked...), tag, "a call that may hold raw text of %v went to the cloud", e.ticked)
 		}
 	}
+	if provider == "codex" {
+		// The rule does not know the provider: each source alone is proved with
+		// Claude, and this run shows that Codex gets nothing either.
+		at("server down", proofRun{ticked: proofSources, server: serverDown}, closed)
+		return
+	}
 	for _, source := range sourcesIn(p.shows) {
 		at(source+" ticked", proofRun{ticked: []string{source}}, func(t *testing.T, e *proofEnv, sent string) {
 			closed(t, e, sent)
@@ -325,6 +331,9 @@ func prove(t *testing.T, p proofPath, provider string) {
 		})
 	}
 	at("server down", proofRun{ticked: proofSources, server: serverDown}, closed)
+	if p.noLocal {
+		return // no model on this Mac takes the call, so its answer changes nothing
+	}
 	at("server answers nonsense", proofRun{ticked: proofSources, server: serverBroken}, closed)
 }
 

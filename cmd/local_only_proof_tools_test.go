@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -269,8 +270,10 @@ func mcpResults(t *testing.T, uses []toolUse, args ...string) []string {
 	defer cancel()
 	c := exec.CommandContext(ctx, exe, append([]string{"mcp"}, args...)...)
 	c.Env = append(os.Environ(), runCLIEnv+"=1", "GORACE=atexit_sleep_ms=0")
+	var stderr bytes.Buffer
+	c.Stderr = &stderr
 	cs, err := mcpsdk.NewClient(&mcpsdk.Implementation{Name: "acme"}, nil).Connect(ctx, &mcpsdk.CommandTransport{Command: c}, nil)
-	require.NoError(t, err)
+	require.NoError(t, err, "%v: %s", args, &stderr)
 	defer func() { _ = cs.Close() }() // ends the process's stdin and waits for it
 	var out []string
 	for _, u := range uses {
