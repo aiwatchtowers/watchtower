@@ -149,7 +149,8 @@ func TestTierForSource_EveryGenerateCallIsTagged(t *testing.T) {
 // generateScan is what the walk over internal/ and cmd/ found.
 type generateScan struct {
 	failures []string
-	tags     map[string]string // resolved tag → one call site using it
+	tags     map[string]string   // resolved tag → one call site using it
+	byFile   map[string][]string // file → tags of its calls
 }
 
 // scanGenerateCalls walks every non-test Go file under internal/ and cmd/ and
@@ -197,7 +198,7 @@ func scanGenerateCalls(t *testing.T) generateScan {
 	}
 
 	t.Logf("tier scan: walked %d files, classified %d Generate call sites", len(files), totalCalls)
-	return generateScan{failures: failures, tags: sc.tags}
+	return generateScan{failures: failures, tags: sc.tags, byFile: sc.byFile}
 }
 
 // minGoFilesWalked and minGenerateCallsClassified are coverage floors, not
@@ -290,7 +291,8 @@ func walkGoFiles(t *testing.T, root, dir string) []scannedFile {
 // map is safe; see the doc comment on resolveTagExprToStrings).
 type sourceScanner struct {
 	consts map[string]map[string]constRaw
-	tags   map[string]string // resolved tag → one call site using it
+	tags   map[string]string   // resolved tag → one call site using it
+	byFile map[string][]string // file → tags of its calls
 }
 
 type constRaw struct {
@@ -299,7 +301,7 @@ type constRaw struct {
 }
 
 func newSourceScanner() *sourceScanner {
-	return &sourceScanner{consts: map[string]map[string]constRaw{}, tags: map[string]string{}}
+	return &sourceScanner{consts: map[string]map[string]constRaw{}, tags: map[string]string{}, byFile: map[string][]string{}}
 }
 
 func (sc *sourceScanner) collectConsts(f scannedFile) {
@@ -580,6 +582,7 @@ func (sc *sourceScanner) classifyGenerateCall(stmt *ast.CallExpr, f scannedFile,
 	}
 	for _, tag := range candidates {
 		sc.tags[tag] = loc
+		sc.byFile[f.relPath] = append(sc.byFile[f.relPath], tag)
 	}
 	return classifyTagCandidates(candidates, loc)
 }
