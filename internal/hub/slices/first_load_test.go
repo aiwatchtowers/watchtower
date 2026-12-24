@@ -6,6 +6,7 @@ import (
 	"maps"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -464,7 +465,9 @@ func TestFirstLoad_TransportChangeStartsTheFillAgain(t *testing.T) {
 	}
 	f.wantReady(true)
 	tr.switchTo(transport.KindCloudKit)
-	f.wantReady(false) // also before the next cycle
+	if got := f.wantReady(false); got.Kinds != nil { // also before the next cycle
+		t.Fatalf("Kinds = %v right after the switch, want none", got.Kinds)
+	}
 	f.advance(time.Second)
 	f.cycle(f.p, "target")
 	f.wantReady(false)
@@ -579,6 +582,190 @@ func TestFirstLoad_SnapshotBesideACycle(t *testing.T) {
 	}
 	<-done
 	f.wantReady(true)
+}
+
+// recorded makes the publisher note each kind it saves (once in a row) and
+// each OnFirstLoad: "count", or "ready" once the fill is ready. Set before
+// the first cycle.
+func (f *fillRig) recorded(onSaved func(Kind)) *[]string {
+	order := &[]string{}
+	f.p.c.OnSaved = func(k Kind, _ string, _ time.Time, unchanged bool) {
+		if !unchanged && (len(*order) == 0 || (*order)[len(*order)-1] != string(k)) {
+			*order = append(*order, string(k))
+		}
+		if onSaved != nil {
+			onSaved(k)
+		}
+	}
+	f.p.c.OnFirstLoad = func() {
+		got, err := f.p.FirstLoad()
+		switch {
+		case err != nil:
+			f.t.Error(err)
+		case got.Ready:
+			*order = append(*order, "ready")
+		case got.Kinds["workbench"] == 3:
+			*order = append(*order, "count")
+		default:
+			f.t.Errorf("OnFirstLoad with neither a count nor ready: %+v", got)
+		}
+	}
+	return order
+}
+
+// runHeld starts Run on a held publisher, as the hub does while no relay has
+// vouched for it, and waits until Run sleeps in the hold.
+func (f *fillRig) runHeld() *runner {
+	f.t.Helper()
+	ft := newFakeTime()
+	f.p.clock = ft.Now
+	ft.drive(f.p)
+	f.p.PauseFor("gate")
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- f.p.Run(ctx) }()
+	f.t.Cleanup(func() {
+		cancel()
+		if err := <-done; !errors.Is(err, context.Canceled) {
+			f.t.Errorf("Run = %v", err)
+		}
+	})
+	ru := &runner{t: f.t, ft: ft, p: f.p}
+	ru.settle(0)
+	return ru
+}
+
+// release ends the hold and waits for the full diff it starts.
+func (ru *runner) release() {
+	ru.t.Helper()
+	n := ru.ft.armedCount()
+	ru.p.ResumeFor("gate")
+	ru.settle(n)
+}
+
+// A fresh hub is held until its first phone is linked and vouches for it, so
+// no cycle ever ran without a phone: the first one after the hold is a newly
+// linked one all the same.
+func TestFirstLoad_FirstPhoneLinkedDuringAHold(t *testing.T) {
+	counted := []string{"owner_ask", "heartbeat", "count", "target", "digest", "workbench", "ready"}
+	t.Run("no phone, then linked", func(t *testing.T) {
+		f := newFillRig(t)
+		order := f.recorded(nil)
+		f.setLinked(false)
+		ru := f.runHeld()
+		f.setLinked(true)
+		ru.release()
+		if !slices.Equal(*order, counted) {
+			t.Fatalf("order = %v, want %v", *order, counted)
+		}
+	})
+	t.Run("linked all along (a restart)", func(t *testing.T) {
+		f := newFillRig(t)
+		order := f.recorded(nil)
+		f.runHeld().release()
+		if slices.Contains(*order, "count") || len(f.workbench.readTimes()) != 1 {
+			t.Fatalf("order = %v with workbench read %d times, want no count", *order, len(f.workbench.readTimes()))
+		}
+		f.wantReady(true)
+	})
+	t.Run("link state unreadable at first", func(t *testing.T) {
+		f := newFillRig(t)
+		order := f.recorded(nil)
+		var broken atomic.Bool
+		linked := f.p.c.Linked
+		f.p.c.Linked = func() (bool, error) {
+			if broken.Load() {
+				return false, errors.New("disk I/O error")
+			}
+			return linked()
+		}
+		broken.Store(true)
+		f.setLinked(false)
+		ru := f.runHeld()
+		broken.Store(false)
+		ru.step(FullDiffEvery) // the hold's next look
+		f.setLinked(true)
+		ru.release()
+		if !slices.Equal(*order, counted) {
+			t.Fatalf("order = %v, want %v", *order, counted)
+		}
+	})
+	t.Run("unlinked and linked in one hold", func(t *testing.T) {
+		f := newFillRig(t)
+		ru := f.runHeld()
+		ru.release()
+		f.wantReady(true)
+		f.p.PauseFor("gate")
+		f.setLinked(false)
+		ru.publishSoon(KindDeviceGrant) // the unlink's nudge
+		if got := f.wantReady(false); got.Kinds != nil {
+			t.Fatalf("Kinds = %v with no phone linked, want none", got.Kinds)
+		}
+		f.setLinked(true)
+		calls := f.calls
+		ru.ft.advance(time.Second)
+		ru.release()
+		f.wantReady(true)
+		if f.calls != calls+2 {
+			t.Fatalf("OnFirstLoad ran %d times for the new phone, want 2 (count, ready)", f.calls-calls)
+		}
+	})
+}
+
+// A bulk kind nudged before the count is not published ahead of the
+// heartbeat and the count: it waits, marked, and joins right after them.
+func TestFirstLoad_NudgedBulkKindWaitsForTheCount(t *testing.T) {
+	f := newFillRig(t)
+	order := f.recorded(func(k Kind) {
+		if k == "owner_ask" {
+			f.p.PublishNow("workbench")
+		}
+	})
+	f.setLinked(false)
+	ru := f.runHeld()
+	f.setLinked(true)
+	ru.release()
+	want := []string{"owner_ask", "heartbeat", "count", "workbench", "target", "digest", "ready"}
+	if !slices.Equal(*order, want) {
+		t.Fatalf("order = %v, want %v", *order, want)
+	}
+	if n := len(f.workbench.readTimes()); n != 2 || f.p.DirtyForTest("workbench") {
+		t.Fatalf("workbench read %d times, want 2 (count, publish) and its mark spent", n)
+	}
+}
+
+// A refusal of the whole transport makes every older own failure void: a
+// kind that failed before it must be tried again before the fill can end
+// without it, also when the cycle stopped before its turn.
+func TestFirstLoad_RefusalVoidsOlderOwnFailures(t *testing.T) {
+	for _, own := range []string{"target", "workbench"} { // the refused kind itself, one after it
+		t.Run(own, func(t *testing.T) {
+			r := newRig(t, transport.KindRelay)
+			tr := &refusingTransport{Fake: r.tr, refuse: map[string]error{}}
+			f := newFillRigOn(r, tr)
+			src := map[string]*fakeSource{"target": f.target, "workbench": f.workbench}[own]
+			src.fail(errors.New("boom"))
+			f.link()
+			if _, err := f.step(time.Second); err != nil {
+				t.Fatal(err)
+			}
+			wire := r.wireName("target-1")
+			f.target.set(item("1", `{"id":1,"v":2}`))
+			tr.refuse[wire] = transport.ErrHubQuota
+			if _, err := f.step(3 * time.Minute); !errors.Is(err, transport.ErrHubQuota) {
+				t.Fatalf("Cycle = %v", err)
+			}
+			tr.allow(wire)
+			f.advance(time.Second)
+			f.cycle(f.p, "digest") // a clean cycle that does not try them
+			f.wantReady(false)
+			src.fail(errors.New("boom"))
+			if _, err := f.step(time.Second); err != nil {
+				t.Fatal(err)
+			}
+			f.wantReady(true, Kind(own))
+		})
+	}
 }
 
 // SliceCounts takes a record's kind from its name up to the first "-".

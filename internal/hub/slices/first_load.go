@@ -118,6 +118,29 @@ func (p *Publisher) beginFill(linked bool) {
 	}
 }
 
+// noteLinkWhileHeld looks at the link state for a held Run. A fresh hub is
+// held until its first phone is linked and vouches for it, so no cycle ever
+// sees it without a phone; this makes the first cycle after the hold a newly
+// linked one. A phone already linked changes nothing (a restart is no first
+// link). An unreadable state changes nothing either: Run looks again at its
+// next wake, within FullDiffEvery.
+func (p *Publisher) noteLinkWhileHeld() {
+	if p.c.Linked == nil {
+		return
+	}
+	p.cycleMu.Lock()
+	defer p.cycleMu.Unlock()
+	linked, err := p.c.Linked()
+	if err != nil {
+		p.failLog.Printf("hub slices: link state unreadable while held (%s)", logreason.With(errClass(err), err))
+		return
+	}
+	if !linked {
+		p.unlinkedSeen = true
+		p.beginFill(false)
+	}
+}
+
 func newFill(on transport.Kind, now time.Time) fillState {
 	return fillState{started: true, startedAt: now, transport: on, through: map[Kind]bool{}, failed: map[Kind]bool{}}
 }
@@ -155,7 +178,10 @@ func (p *Publisher) countFill(ctx context.Context) {
 		if slices.Contains(firstOfFill, k) {
 			continue
 		}
-		n, err := 0, error(nil)
+		var (
+			n   int
+			err error
+		)
 		for _, s := range p.sourcesOf(k) {
 			var items []Item
 			if items, err = s.Items(ctx); err != nil {
@@ -207,6 +233,19 @@ func (p *Publisher) noteFill(ctx context.Context, k Kind, sourceFailed bool, err
 	p.mu.Unlock()
 	if changed {
 		p.firstLoadChanged()
+	}
+}
+
+// voidFailures drops the own failures of the kinds a refusal of the whole
+// transport stopped: the one it hit and those due after it. Nothing is known
+// of them on a transport that works, so each must fail on its own again
+// before the fill can end without it; Run retries them within its backoff.
+// A kind tried earlier in the same cycle keeps its outcome.
+func (p *Publisher) voidFailures(kinds []Kind) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for _, k := range kinds {
+		delete(p.fill.failed, k)
 	}
 }
 

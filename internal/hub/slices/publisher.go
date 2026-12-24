@@ -235,6 +235,7 @@ type Publisher struct {
 	warned map[string]string
 	// unlinkedSeen: a cycle saw no phone linked and no cycle has completed
 	// since one is.
+	// It is set while Run is held too (noteLinkWhileHeld).
 	unlinkedSeen bool
 	// kindRead and kindTransport are the latency stamp of the kind being
 	// published: when its source read began and the transport its first
@@ -705,7 +706,9 @@ func (p *Publisher) Run(ctx context.Context) error {
 		paused, resumed := p.pauseState()
 		if paused {
 			// Nothing goes out; a PublishSoon's or a Resume's wake, or the
-			// full-diff period, brings Run back here.
+			// full-diff period, brings Run back here. No cycle runs, so the
+			// link state is looked at here.
+			p.noteLinkWhileHeld()
 			fired, stop := p.timer(FullDiffEvery)
 			select {
 			case <-ctx.Done():
@@ -960,16 +963,22 @@ func (p *Publisher) Cycle(ctx context.Context, kinds []Kind) (CycleReport, error
 		tried, published int
 	)
 	for i := 0; i < len(todo); i++ {
-		if newlyLinked && !slices.ContainsFunc(todo[i:], func(k Kind) bool { return slices.Contains(firstOfFill, k) }) {
-			p.countFill(ctx) // once per fill
+		// A newly linked cycle first tries every kind of firstOfFill, then
+		// counts the others (once per fill), then publishes them.
+		beforeCount := newlyLinked && slices.ContainsFunc(todo[i:], func(k Kind) bool { return slices.Contains(firstOfFill, k) })
+		if newlyLinked && !beforeCount {
+			p.countFill(ctx)
 		}
 		k := todo[i]
 		// A PublishNow that came in while the earlier kinds were saved goes
 		// next, ahead of the kinds still waiting (an applied action's
 		// answer is not held to the end of a full diff); a kind already
-		// tried this cycle waits for Run.
+		// tried this cycle waits for Run. Before the count only firstOfFill
+		// kinds join; another keeps its mark and joins right after it.
 		if i > 0 {
-			if extra := p.takeNowDuring(todo[:i], func(k Kind) bool { return joinable(linked, k) }); len(extra) > 0 {
+			if extra := p.takeNowDuring(todo[:i], func(k Kind) bool {
+				return joinable(linked, k) && (!beforeCount || slices.Contains(firstOfFill, k))
+			}); len(extra) > 0 {
 				rep.Joined = append(rep.Joined, extra...)
 				rest := slices.DeleteFunc(slices.Clone(todo[i:]), func(k Kind) bool { return slices.Contains(extra, k) })
 				todo = append(append(todo[:i:i], extra...), rest...)
@@ -1029,6 +1038,9 @@ func (p *Publisher) Cycle(ctx context.Context, kinds []Kind) (CycleReport, error
 		rep.Errors[k] = err
 		errs = append(errs, err)
 		if ctx.Err() != nil || cycleWide(err) {
+			if ctx.Err() == nil {
+				p.voidFailures(todo[i:])
+			}
 			rep.Unfinished = append(rep.Unfinished, todo[i+1:]...)
 			rep.Stop = err
 			p.notePublished(tried, published)
