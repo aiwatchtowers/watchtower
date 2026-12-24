@@ -28,6 +28,9 @@
 // FullWake fails open: no reader installed (tests, non-darwin, cgo off), a
 // read error, or an unreadable state all answer true, so a wrong answer can
 // only cost a skipped guard, never a stopped daemon.
+//
+// OnBattery answers a second question, for the local model: does the Mac run
+// on its battery?
 package powerstate
 
 import (
