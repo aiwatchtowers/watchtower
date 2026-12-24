@@ -89,7 +89,9 @@ var knownNonLLMExec = map[string]string{
 // knownNonLLMHTTP is every function that sends an HTTP request in a package
 // that talks to an LLM endpoint and is not itself a model call.
 var knownNonLLMHTTP = map[string]string{
-	"ollama.ListModels": "model list, no generation",
+	"ollama.Do":             "the transport; its callers are scanned",
+	"ollama.ListModels":     "model list, no generation",
+	"ollama.nativeAPI.call": "model checks and the load request with no prompt: nothing is generated",
 }
 
 // llmEndpoints are the URL path fragments that mark a package as an LLM
@@ -127,7 +129,7 @@ func TestLLMUSAGE01_LeavesRecord(t *testing.T) {
 // listed functions are not.
 func TestLLMUsageLeavesCatchesNewLeaf(t *testing.T) {
 	res, err := checkLeaves([]string{filepath.Join("testdata", "leaves")},
-		map[string]string{"leaves.listedTool": "git"}, map[string]string{})
+		map[string]string{"leaves.listedTool": "git"}, map[string]string{"ollama.Do": "the transport"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -136,12 +138,15 @@ func TestLLMUsageLeavesCatchesNewLeaf(t *testing.T) {
 		got = append(got, l.fn+" "+l.call)
 	}
 	want := []string{
+		"elsewhere.asValue ollama.Do",
+		"elsewhere.client.send ollama.Do",
 		"leaves.(*Client).fromField exec.CommandContext",
 		"leaves.fromLocal exec.Command",
 		"leaves.postChat http.NewRequestWithContext",
 		"leaves.postChat (*http.Client).Do",
 		"leaves.recordsNothing exec.Command",
 		"leaves.secondLeaf exec.Command",
+		"ollama.chat ollama.Do",
 	}
 	if !slices.Equal(got, want) {
 		t.Fatalf("reported:\n  %s\nwant:\n  %s", strings.Join(got, "\n  "), strings.Join(want, "\n  "))
@@ -381,8 +386,10 @@ type site struct {
 	http bool
 }
 
-// leafSites are b's process starts and, in an LLM package, its HTTP calls.
+// leafSites are b's process starts, its uses of ollama.Do (which sends model
+// requests, so in any package) and, in an LLM package, its HTTP calls.
 func leafSites(b fnBody, llmPkg bool) []site {
+	ollamaName, inOllama := importName(b.f, "watchtower/internal/ollama"), b.f.Name.Name == "ollama"
 	execName, osName := importName(b.f, "os/exec"), importName(b.f, "os")
 	sysName, ptyName := importName(b.f, "syscall"), importName(b.f, "github.com/creack/pty")
 	httpName := ""
@@ -403,6 +410,8 @@ func leafSites(b fnBody, llmPkg bool) []site {
 			}
 			sel := n.Sel.Name
 			switch {
+			case is(id, ollamaName) && sel == "Do":
+				add(n, "ollama.Do", true)
 			case is(id, execName) && (sel == "Command" || sel == "CommandContext"):
 				add(n, "exec."+sel, false)
 			case is(id, osName) && sel == "StartProcess",
@@ -413,8 +422,18 @@ func leafSites(b fnBody, llmPkg bool) []site {
 				add(n, "http."+sel, true)
 			}
 		case *ast.CallExpr:
-			if s, ok := n.Fun.(*ast.SelectorExpr); ok && httpName != "" && s.Sel.Name == "Do" {
-				add(n, "(*http.Client).Do", true)
+			switch fn := n.Fun.(type) {
+			case *ast.Ident:
+				if inOllama && fn.Name == "Do" {
+					add(n, "ollama.Do", true)
+				}
+			case *ast.SelectorExpr:
+				if id, ok := fn.X.(*ast.Ident); ok && is(id, ollamaName) {
+					return true // reported above
+				}
+				if httpName != "" && fn.Sel.Name == "Do" {
+					add(n, "(*http.Client).Do", true)
+				}
 			}
 		}
 		return true
