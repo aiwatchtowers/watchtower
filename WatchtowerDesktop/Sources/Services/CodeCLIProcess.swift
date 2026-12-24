@@ -293,13 +293,19 @@ private final class ReapedFlag: @unchecked Sendable {
 }
 
 /// `posix_spawn_file_actions_t` mapping the three pipe ends onto 0, 1, 2.
-private struct SpawnFileActions {
+struct SpawnFileActions {
     var raw: posix_spawn_file_actions_t?
 
     init(stdin: Int32, stdout: Int32, stderr: Int32) throws {
         guard posix_spawn_file_actions_init(&raw) == 0 else { throw CodeCLIProcess.LaunchError.spawn(errno) }
         for (fd, target) in [(stdin, STDIN_FILENO), (stdout, STDOUT_FILENO), (stderr, STDERR_FILENO)] {
-            posix_spawn_file_actions_adddup2(&raw, fd, target)
+            // Refused for a descriptor of OPEN_MAX (10 240) or more: the child
+            // would run without this stream and its output would be lost.
+            let rc = posix_spawn_file_actions_adddup2(&raw, fd, target)
+            guard rc == 0 else {
+                destroy()
+                throw CodeCLIProcess.LaunchError.spawn(rc)
+            }
         }
     }
 
