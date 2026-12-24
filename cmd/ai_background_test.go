@@ -505,6 +505,34 @@ func TestConfigSet_RefusesParentOfBackgroundRunsKey(t *testing.T) {
 	assert.Equal(t, "allowed", storedAnswer(t, configPath))
 }
 
+func TestConfigSet_RefusesLocalOnlyKeys(t *testing.T) {
+	const initial = "ai:\n  local_only:\n    enabled: true\n    model: local-model\n    sources: [slack]\n  provider: claude\n"
+	configPath := filepath.Join(t.TempDir(), "config.yaml")
+	require.NoError(t, os.WriteFile(configPath, []byte(initial), 0o600))
+	old := flagConfig
+	flagConfig = configPath
+	t.Cleanup(func() { flagConfig = old })
+	configSetCmd.SetOut(new(bytes.Buffer))
+
+	for _, key := range []string{
+		"ai.local_only", "ai.local_only.enabled", "ai.local_only.sources", "ai.local_only.model",
+		"ai.local_only.on_battery", "ai.local_only.later_key", "AI.Local_Only.Enabled", "ai", "AI",
+	} {
+		err := configSetCmd.RunE(configSetCmd, []string{key, "false"})
+		require.Error(t, err, key)
+		assert.Contains(t, err.Error(), "watchtower ai local set", key)
+		data, readErr := os.ReadFile(configPath)
+		require.NoError(t, readErr)
+		assert.Equal(t, initial, string(data), key)
+	}
+
+	// A sibling key is still settable and keeps the setting.
+	require.NoError(t, configSetCmd.RunE(configSetCmd, []string{"ai.model", "opus"}))
+	cfg, err := config.Load(configPath)
+	require.NoError(t, err)
+	assert.Equal(t, config.LocalOnlyConfig{Enabled: true, Model: "local-model", Sources: []string{"slack"}}, cfg.AI.LocalOnly)
+}
+
 func TestAIBackground_AllowSignalsNamedWorkspace(t *testing.T) {
 	policytest.Set(t, nil)
 	aiBackgroundFixture(t, "active_workspace: test\n", false)

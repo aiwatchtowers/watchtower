@@ -8,6 +8,7 @@ import (
 	"log"
 	"maps"
 	"os"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"syscall"
@@ -68,6 +69,7 @@ func (r *daemonRouting) publish(saved *config.Config) {
 	cfg.AI = saved.AI
 	cfg.AI.ConfiguredProvider = saved.AI.ConfiguredProviderID()
 	cfg.AI.Providers = maps.Clone(saved.AI.Providers)
+	cfg.AI.LocalOnly.Sources = slices.Clone(saved.AI.LocalOnly.Sources)
 	cfg.ClaudePath, cfg.CodexPath = saved.ClaudePath, saved.CodexPath
 	savedRevision := providers.RoutingRevision(saved)
 	if r.providerPin != "" {

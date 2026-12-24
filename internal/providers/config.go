@@ -61,13 +61,20 @@ func RoutingRevision(cfg *config.Config) string {
 	if preferred == "" {
 		preferred = config.DefaultAIProvider
 	}
+	// Left out at its defaults, so the revision stays the one computed before
+	// the setting existed and an upgrade alone reloads nothing.
+	var localOnly *config.LocalOnlyConfig
+	if c := cfg.AI.LocalOnly; c.Enabled || len(c.Sources) > 0 || c.Model != "" || c.OnBattery {
+		localOnly = &c
+	}
 	payload := struct {
 		Preferred                        string
 		Fallback                         config.AIFallbackConfig
 		Models                           map[string]models
 		ClaudePath, CodexPath, OllamaURL string
 		ContextBudget, Workers           int
-	}{preferred, cfg.AI.Fallback, buckets, cfg.ClaudePath, cfg.CodexPath, cfg.AI.OllamaURL, cfg.AI.ContextBudget, cfg.AI.Workers}
+		LocalOnly                        *config.LocalOnlyConfig `json:",omitempty"`
+	}{preferred, cfg.AI.Fallback, buckets, cfg.ClaudePath, cfg.CodexPath, cfg.AI.OllamaURL, cfg.AI.ContextBudget, cfg.AI.Workers, localOnly}
 	data, _ := json.Marshal(payload)
 	sum := sha256.Sum256(data)
 	return hex.EncodeToString(sum[:])

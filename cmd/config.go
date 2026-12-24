@@ -302,16 +302,27 @@ var retiredConfigKeys = map[string]bool{
 	"targets.resolver.jira_enabled":  true,
 }
 
+// localOnlyKey is the section naming the sources whose raw text stays on this
+// Mac. Its own command is its only writer; `config set` refuses it.
+const localOnlyKey = "ai.local_only"
+
 func runConfigSet(cmd *cobra.Command, args []string) error {
 	key := args[0]
 	value := args[1]
 	configPath := flagConfig
 
 	lk := strings.ToLower(key) // viper keys are case-insensitive
-	// The owner's background AI answer has one writer, so a Settings save or
-	// a script can never answer for the owner. A parent path ("ai") would
-	// replace the whole map and erase the answer, so it is refused too.
-	if lk == backgroundRunsKey || strings.HasPrefix(backgroundRunsKey, lk+".") {
+	// The owner's background AI answer and the local-only section each have one
+	// writer, so a Settings save or a script can never answer for the owner. A
+	// parent path ("ai") would replace the whole map and erase both, so it is
+	// refused too.
+	if strings.HasPrefix(localOnlyKey, lk+".") {
+		return fmt.Errorf("%s holds settings that only their own commands write: use \"watchtower ai background allow|pause\" or \"watchtower ai local set\"; nothing was written", key)
+	}
+	if lk == localOnlyKey || strings.HasPrefix(lk, localOnlyKey+".") {
+		return fmt.Errorf("%s is set only by its own command: use \"watchtower ai local set\"; nothing was written", key)
+	}
+	if lk == backgroundRunsKey {
 		return fmt.Errorf("%s is set only by its own command: use \"watchtower ai background allow|pause\"; nothing was written", key)
 	}
 	if retiredConfigKeys[lk] {
@@ -526,9 +537,13 @@ func writeConfigAtomic(lk *config.WriteLock, v *viper.Viper, configPath string) 
 		return fmt.Errorf("writing config %s: %w", configPath, config.ErrWriteNotLocked)
 	}
 	// Viper folded keys that differ only in case when it read the file: an
-	// ambiguous background AI answer is refused, never persisted folded.
+	// ambiguous background AI answer or local-only section is refused, never
+	// persisted folded.
 	if raw, err := os.ReadFile(configPath); err == nil {
 		if err := aiconsent.CheckUnambiguous(raw); err != nil {
+			return fmt.Errorf("writing config %s: %w", configPath, err)
+		}
+		if err := config.CheckLocalOnlyUnambiguous(raw); err != nil {
 			return fmt.Errorf("writing config %s: %w", configPath, err)
 		}
 	} else if !errors.Is(err, fs.ErrNotExist) {

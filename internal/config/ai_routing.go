@@ -2,6 +2,7 @@ package config
 
 import (
 	"fmt"
+	"strings"
 
 	"watchtower/internal/providers/caps"
 )
@@ -48,6 +49,22 @@ func (a AIConfig) Validate() error {
 	}
 	if a.Fallback.Enabled && (reserve == "" || !caps.Pairs(preferred, reserve)) {
 		return invalidValue("enabled fallback requires a Claude/Codex pair")
+	}
+	return a.LocalOnly.validate()
+}
+
+// validate refuses an unknown source even with the switch off: it would
+// protect nothing once the switch is on.
+func (c LocalOnlyConfig) validate() error {
+	for _, source := range c.Sources {
+		switch source {
+		case LocalOnlySlack, LocalOnlyEmail, LocalOnlyMeetings:
+		default:
+			return invalidValue("unknown ai.local_only source %q", source)
+		}
+	}
+	if c.Enabled && strings.TrimSpace(c.Model) == "" {
+		return invalidValue("enabled ai.local_only requires a model")
 	}
 	return nil
 }

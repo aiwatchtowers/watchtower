@@ -2,6 +2,7 @@
 package config
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -10,6 +11,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -61,6 +63,32 @@ type AIConfig struct {
 	Provider           string `mapstructure:"provider"` // "claude" (default) | "codex" | "ollama"
 	// ClaudeAI holds the main chat's claude.ai connector switches (#737).
 	ClaudeAI ClaudeAIConfig `mapstructure:"claude_ai"`
+	// LocalOnly names the sources whose raw text stays on this Mac (#1351).
+	LocalOnly LocalOnlyConfig `mapstructure:"local_only"`
+}
+
+// The sources ai.local_only.sources accepts.
+const (
+	LocalOnlySlack    = "slack"
+	LocalOnlyEmail    = "email"
+	LocalOnlyMeetings = "meetings"
+)
+
+// LocalOnlyConfig is Settings → AI → On This Mac Only: raw text of the ticked
+// sources goes only to a local model. Every zero value is the default.
+type LocalOnlyConfig struct {
+	// Enabled is the main switch; off keeps the ticks without applying them.
+	Enabled bool     `mapstructure:"enabled"`
+	Sources []string `mapstructure:"sources"`
+	// Model is the local model's name on the ai.ollama_url server.
+	Model string `mapstructure:"model"`
+	// OnBattery lets the local model run while the Mac is on battery.
+	OnBattery bool `mapstructure:"on_battery"`
+}
+
+// Covers reports whether source's raw text must stay on this Mac.
+func (c LocalOnlyConfig) Covers(source string) bool {
+	return c.Enabled && slices.Contains(c.Sources, source)
 }
 
 // ClaudeAIConfig is Settings → Profile → claude.ai tools. Everything is on
@@ -608,12 +636,25 @@ func Load(configPath string) (*Config, error) {
 	v.SetConfigFile(configPath)
 	v.SetConfigType("yaml")
 
-	if err := v.ReadInConfig(); err != nil {
-		// Missing config file is OK — use defaults
-		var configNotFound viper.ConfigFileNotFoundError
-		if !errors.As(err, &configNotFound) && !os.IsNotExist(err) {
-			return nil, fmt.Errorf("reading config: %w", err)
-		}
+	// One read for viper and the ambiguity check, so both see the same bytes.
+	// Missing config file is OK — use defaults
+	raw, err := os.ReadFile(configPath)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return nil, fmt.Errorf("reading config: %w", err)
+	}
+	if err := v.ReadConfig(bytes.NewReader(raw)); err != nil {
+		return nil, fmt.Errorf("reading config: %w", err)
+	}
+	if err := CheckLocalOnlyUnambiguous(raw); err != nil {
+		return nil, err
+	}
+
+	// ai.local_only is read before the environment is bound: only the file
+	// decides it, so a variable set for one command (by an agent in the
+	// terminal, say) cannot switch the protection off.
+	var localOnly LocalOnlyConfig
+	if err := v.UnmarshalKey("ai.local_only", &localOnly); err != nil {
+		return nil, fmt.Errorf("unmarshaling ai.local_only: %w", err)
 	}
 
 	// Env var bindings
@@ -632,6 +673,7 @@ func Load(configPath string) (*Config, error) {
 	}
 	// Snapshot the yaml provider before any --provider flag mutation.
 	cfg.AI.ConfiguredProvider = cfg.AI.Provider
+	cfg.AI.LocalOnly = localOnly
 	cfg.AI.PreserveEmptyModelBuckets(v.GetStringMap("ai.providers"))
 	if err := cfg.AI.Validate(); err != nil {
 		return nil, err
