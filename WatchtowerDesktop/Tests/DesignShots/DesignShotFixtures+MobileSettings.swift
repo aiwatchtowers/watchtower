@@ -224,9 +224,8 @@ enum MobileSettingsShotFixtures {
         }
         let expires = ISO8601DateFormatter().string(from: now.addingTimeInterval(581))
         let qr = #"{"event":"qr","url":"watchtower://link?d=eyJ2IjoxLCJob3N0IjoiYWNtZSJ9","expires_at":"\#(expires)"}"#
-        let sas = #"{"event":"sas","device_id":"AAAA0001","name":"Phone A","code":"4827"}"#
+        let sas = sasLine()
         let parked: @Sendable (Duration) async -> Void = { _ in withUnsafeCurrentTask { $0?.cancel() } }
-        let askingSAS = #"{"event":"sas","device_id":"AAAA0001","name":"Phone A","code":"4827","typing_requested":true}"#
         let settings = MobileSettingsModel(
             cli: ParkedHubCLI(), defaults: UserDefaults(suiteName: "WatchtowerDesktopShots.mobileSettings") ?? .standard,
             now: { now }, sleep: parked
@@ -236,21 +235,21 @@ enum MobileSettingsShotFixtures {
             streamer: nil, macName: mac, relayOnlyWarning: { relayOnly }, phoneLookup: { settings.phoneRow(id: $0) },
             now: { now }, sleep: parked
         )
-        let warnedSAS = #"{"event":"sas","device_id":"AAAA0001","name":"Phone A","code":"4827","moves_to_relay":true}"#
+        let warnedSAS = sasLine(#","moves_to_relay":true"#)
         switch shot {
         case .relayWarning:
             model.receive(warnedSAS)
         case .relayWarningLongName:
-            model.receive(#"{"event":"sas","device_id":"AAAA0001","name":"Studio iPhone 17 Pro Max","code":"4827","moves_to_relay":true}"#)
+            model.receive(sasLine(#","moves_to_relay":true"#, name: "Studio iPhone 17 Pro Max"))
         case .reprintAfterLink:
             // Link was pressed on 4827, then the phone's request changed: the
             // newer line asks again with its own code.
             model.receive(sas)
-            model.markConfirmed()
-            model.receive(#"{"event":"sas","device_id":"AAAA0001","name":"Phone A","code":"1093","moves_to_relay":true}"#)
+            model.markSent(.link)
+            model.receive(sasLine(#","moves_to_relay":true"#, code: "1093"))
         case .confirming:
             model.receive(warnedSAS)
-            model.markConfirmed()
+            model.markSent(.link)
         case .failedAfterRelayWarning:
             model.receive(warnedSAS)
             model.streamEnded("The hub is not running.")
@@ -264,7 +263,7 @@ enum MobileSettingsShotFixtures {
             model.receive(#"{"event":"waiting"}"#)
             model.tick()
         case .sas, .sasNarrow, .sasRelink, .sasRelinkNarrow:
-            model.receive(askingSAS)
+            model.receive(sasLine(#","typing_requested":true"#, relink: [.sasRelink, .sasRelinkNarrow].contains(shot)))
         case .linked, .linkedNarrow:
             model.receive(sas)
             model.receive(#"{"event":"linked","device_id":"AAAA0001"}"#)
@@ -276,6 +275,12 @@ enum MobileSettingsShotFixtures {
         return AnyView(MobilePairingSheet(model: model, settings: settings, width: shot.size.width) {}
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(Surface.window))
+    }
+
+    /// The hub's `sas` line: a new phone's grants, or a re-linked one with typing and starting sessions kept.
+    private static func sasLine(_ extra: String = "", code: String = "4827", name: String = "Phone A", relink: Bool = false) -> String {
+        #"{"event":"sas","device_id":"AAAA0001","name":"\#(name)","code":"\#(code)"\#(extra),"linked_before":\#(relink),"#
+            + #""grants":{"chat":true,"typing":\#(relink),"start_sessions":\#(relink),"permissions":false}}"#
     }
 
     /// The phones Settings has read under a pairing shot: none for a new

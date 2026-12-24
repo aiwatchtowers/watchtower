@@ -402,7 +402,7 @@ final class MobileSettingsModelTests: XCTestCase {
         await model.load()
         model.linkPhone()
         let sheet = model.pairing
-        sheet?.receive(#"{"event":"sas","device_id":"AAAA0001","name":"Phone A","code":"4827","moves_to_relay":true}"#)
+        sheet?.receive(PairLineFixture.sas(#","moves_to_relay":true"#))
         XCTAssertEqual(sheet?.relayMoveWarning, MobilePairingModel.relayMoveWarning("Work Mac"))
     }
 

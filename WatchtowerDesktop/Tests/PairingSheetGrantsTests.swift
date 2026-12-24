@@ -6,8 +6,7 @@ import XCTest
 import WatchtowerTestSupport
 
 /// The pairing sheet shows what the phone may do (#2865, spec 2026-12-12
-/// §1–§2): a read-only box under the code (a new phone's defaults or a
-/// re-linked phone's stored grants), then the phone's grants as live
+/// §1–§2, spec 2026-12-24): the starting grants under the code, then the phone's grants as live
 /// controls once linked, read from Settings → Mobile.
 @MainActor
 final class PairingSheetGrantsTests: XCTestCase {
@@ -15,7 +14,7 @@ final class PairingSheetGrantsTests: XCTestCase {
     private var cli: ScriptedHubCLI!
     private var defaults: UserDefaults!
     private let suite = "WatchtowerDesktopTests.pairingSheetGrants"
-    private let sas = #"{"event":"sas","device_id":"AAAA0001","name":"Phone A","code":"4827"}"#
+    private let sas = PairLineFixture.sas()
     private let linked = #"{"event":"linked","device_id":"AAAA0001"}"#
 
     /// Its sleep cancels the caller, so a code's countdown stops at once
@@ -61,39 +60,19 @@ final class PairingSheetGrantsTests: XCTestCase {
         try sheet.inspect().findAll(ViewType.Text.self).map { try $0.string() }
     }
 
-    // MARK: - The code step (read-only)
+    // MARK: - The code step
 
-    func testNewPhonePreview() {
-        let preview = Preview.make(deviceID: "X", typingRequested: true, stored: nil)
-        XCTAssertEqual(preview, Preview(chat: true, typing: false, startSessions: false, permissions: false,
-                                        typingRequested: true, relink: false))
-    }
-
-    func testRelinkShowsStoredGrants() async throws {
-        let row = try await storedRow(typing: true, permissions: true, startGranted: true, chat: false)
-        let preview = Preview.make(deviceID: "AAAA0001", typingRequested: false, stored: row)
-        XCTAssertEqual(preview, Preview(chat: false, typing: true, startSessions: true, permissions: true,
-                                        typingRequested: false, relink: true))
-    }
-
-    func testRelinkStartSessionsOffWithoutTyping() async throws {
-        let row = try await storedRow(typing: false, permissions: false, startGranted: true, chat: true)
-        XCTAssertTrue(row.startSessionsGranted)
-        let preview = Preview.make(deviceID: "AAAA0001", typingRequested: false, stored: row)
-        XCTAssertFalse(preview.startSessions, "starting sessions needs typing")
-        XCTAssertTrue(preview.relink)
-    }
-
-    func testSASBeforePhonesLoadedShowsNewPhoneDefaults() throws {
-        // Settings has not read the hub yet: its state is `.loading`.
-        let model = MobileSettingsModel(cli: cli, defaults: defaults, now: { Date() }, sleep: Self.stopCountdown)
-        let pairing = MobilePairingModel(streamer: nil, phoneLookup: model.phoneRow(id:), sleep: Self.stopCountdown)
-        pairing.receive(sas)
-        XCTAssertEqual(pairing.grantsPreview, Preview.make(deviceID: "AAAA0001", typingRequested: false, stored: nil))
-        let texts = try texts(MobilePairingSheet(model: pairing, settings: model) {})
-        for line in [Preview.title, Preview.seesBoardTitle, Preview.footnote, Preview.needsTypingCaption] {
-            XCTAssertTrue(texts.contains(line), "\(line) in \(texts)")
-        }
+    func testTypingOffTurnsStartOff() {
+        var grants = PairingGrants(chat: true, typing: true, startSessions: true, permissions: true)
+        grants.set(.typing, false)
+        let bothOff = PairingGrants(chat: true, typing: false, startSessions: false, permissions: true)
+        XCTAssertEqual(grants, bothOff)
+        grants.set(.startSessions, true)
+        XCTAssertEqual(grants, bothOff, "starting sessions needs typing")
+        grants.set(.typing, true)
+        XCTAssertFalse(grants.startSessions, "typing does not bring it back")
+        grants.set(.startSessions, true)
+        XCTAssertTrue(grants.startSessions)
     }
 
     func testSASLineDecodesTypingRequested() async throws {
@@ -101,9 +80,9 @@ final class PairingSheetGrantsTests: XCTestCase {
         let pairing = MobilePairingModel(streamer: streamer) { _ in withUnsafeCurrentTask { $0?.cancel() } }
         await pairing.start()
         let session = try XCTUnwrap(streamer.sessions.first)
-        session.push(#"{"event":"sas","device_id":"AAAA0001","name":"Phone A","code":"4827","typing_requested":true}"#)
+        session.push(PairLineFixture.sas(#","typing_requested":true"#))
         await untilObserved { if case .sas = pairing.step { true } else { false } }
-        XCTAssertEqual(pairing.step, .sas(code: "4827", phone: "Phone A", deviceID: "AAAA0001", typingRequested: true))
+        XCTAssertEqual(pairing.step, .sas(code: "4827", phone: "Phone A", deviceID: "AAAA0001", typingRequested: true, linkedBefore: false))
         XCTAssertEqual(pairing.grantsPreview?.typingRequested, true)
         let texts = try texts(MobilePairingSheet(model: pairing, settings: MobileSettingsModel(cli: nil)) {})
         XCTAssertTrue(texts.contains(Preview.typingRequestedCaption), "\(texts)")
@@ -147,8 +126,7 @@ final class PairingSheetGrantsTests: XCTestCase {
     func testLinkedRowMatchesIdCaseInsensitively() async throws {
         // The sheet reads Settings weakly (Settings owns the sheet), so the test keeps it.
         let (model, pairing) = try await settings(phone(typing: false, permissions: false, startGranted: false, chat: true))
-        pairing.receive(#"{"event":"sas","device_id":"aaaa0001","name":"Phone A","code":"4827"}"#)
-        XCTAssertEqual(pairing.grantsPreview?.relink, true)
+        pairing.receive(PairLineFixture.sas(id: "aaaa0001"))
         pairing.receive(#"{"event":"linked","device_id":"aaaa0001"}"#)
         await pairing.linkedRefresh?.value
         XCTAssertEqual(pairing.linkedPhone?.id, "AAAA0001")
@@ -220,16 +198,6 @@ final class PairingSheetGrantsTests: XCTestCase {
         let texts = try texts(MobilePairingSheet(model: pairing, settings: model) {})
         XCTAssertTrue(texts.contains(MobileSettingsModel.loadingText), "\(texts)")
         XCTAssertTrue(texts.contains(error), "\(texts)")
-    }
-
-    func testFailedReadKeepsStoredGrantsInThePreview() async throws {
-        let (model, pairing) = try await settings(phone(typing: true, permissions: true, startGranted: true, chat: false))
-        model.present(failure: "Error: hub not answering")
-        XCTAssertNil(model.phoneRow(id: "AAAA0001"), "the tab shows the error")
-        pairing.receive(sas)
-        let stored = Preview(chat: false, typing: true, startSessions: true, permissions: true, typingRequested: false, relink: true)
-        XCTAssertEqual(pairing.grantsPreview, stored)
-        withExtendedLifetime(model) {}
     }
 
     // MARK: - Fix round 2

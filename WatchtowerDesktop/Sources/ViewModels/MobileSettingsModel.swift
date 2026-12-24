@@ -146,10 +146,6 @@ final class MobileSettingsModel {
     var busy: Set<Busy> = []
     /// The outcome of the last write that needs saying (a Remove, a refusal).
     private(set) var notice: String?
-    /// The phones of the last read that succeeded: a failed read keeps them
-    /// for the pairing sheet, so a re-linked phone's code step still shows its
-    /// stored grants (#2865). Empty when the hub is off.
-    @ObservationIgnored private var lastReadRows: [PhoneRow] = []
     private(set) var keepAwake: Bool
 
     var pendingAllow: PhoneRow?
@@ -264,11 +260,9 @@ final class MobileSettingsModel {
         guard status.state != "off" else {
             state = .off(reason: status.reason ?? "")
             failedRecordings = []
-            lastReadRows = []
             return
         }
         let rows = rowsFor(phones, status: status)
-        lastReadRows = rows
         state = rows.isEmpty ? .noPhones : .phones(rows)
         failedRecordings = Self.failedRecordings(jobs)
     }
@@ -485,15 +479,6 @@ final class MobileSettingsModel {
         return rows.first { $0.id.caseInsensitiveCompare(id) == .orderedSame }
     }
 
-    /// The pairing sheet's phone: the shown row, or after a failed read the
-    /// row of the last read that succeeded.
-    func pairingPhoneRow(id: String) -> PhoneRow? {
-        if case .error = state {
-            return lastReadRows.first { $0.id.caseInsensitiveCompare(id) == .orderedSame }
-        }
-        return phoneRow(id: id)
-    }
-
     // MARK: - Confirmations (today's flow: Allow… asks first, Revoke at once)
 
     func requestAllow(_ phone: PhoneRow) { pendingAllow = phone }
@@ -540,7 +525,6 @@ final class MobileSettingsModel {
             streamer: pairStreamer, macName: macName,
             relayOnlyWarning: { [weak self] in self?.relayOnlyCodeWarning },
             phoneLookup: { [weak self] in self?.phoneRow(id: $0) },
-            previewLookup: { [weak self] in self?.pairingPhoneRow(id: $0) },
             onLinked: { [weak self] in await self?.load() },
             now: now, sleep: sleep
         )

@@ -65,7 +65,7 @@ struct MobilePairingSheet: View {
                 }
                 Button(Copy.doneTitle, action: onDone).buttonStyle(.kitSecondary).keyboardShortcut(.cancelAction)
             }
-        case let .sas(code, phone, _, _):
+        case let .sas(code, phone, _, _, _):
             header(Copy.linkQuestion(phone))
             Text(Copy.checkCodeText).foregroundStyle(.secondary)
             if let warning = model.relayMoveWarning {

@@ -1,28 +1,13 @@
 import SwiftUI
 
-/// What a phone may do once Link goes through (spec 2026-12-12 §1): a
-/// phone Settings → Mobile has no row for gets the hub's defaults (chat on,
-/// the rest off); a phone linked before keeps its stored grants.
+/// What a phone may do once Link goes through, as the read-only box shows it:
+/// the pairing model's choice, which starts from the hub's values.
 struct PairingGrantsPreview: Equatable {
     let chat, typing, startSessions, permissions: Bool
     /// The phone's hello asks to type (shown in blue while typing is off).
     let typingRequested: Bool
     /// The phone was linked before: the grants are its stored ones.
     let relink: Bool
-
-    static func make(deviceID: String, typingRequested: Bool, stored: MobileSettingsModel.PhoneRow?) -> Self {
-        guard let stored else {
-            return Self(
-                chat: true, typing: false, startSessions: false, permissions: false, typingRequested: typingRequested, relink: false
-            )
-        }
-        return Self(
-            chat: stored.chat, typing: stored.typing,
-            // Starting sessions needs typing: the hub keeps the grant but it does nothing without it.
-            startSessions: stored.typing && stored.startSessionsGranted,
-            permissions: stored.permissions, typingRequested: typingRequested, relink: true
-        )
-    }
 
     // MARK: Copy (mockup pairing-sheet-grants frame 1)
 
