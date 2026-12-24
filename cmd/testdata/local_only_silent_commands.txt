@@ -76,7 +76,6 @@ channels
 channels exclude
 channels include
 chat shutdown
-chat title
 chat-rules list
 chat-rules remove
 coach accept
@@ -302,7 +301,6 @@ tracks instruction
 tracks read
 tracks restore
 tracks start
-tune
 usage llm
 usage plan
 usage plans

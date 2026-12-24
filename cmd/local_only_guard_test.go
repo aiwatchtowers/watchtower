@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -63,9 +64,6 @@ var localOnlyDecisions = map[string]rawDecision{
 	"automations runs":             {rawFilters, "error, summary and start-form values"},
 	"automations steps":            {rawFilters, "arguments, results and errors of each step"},
 	"automations dry-run":          {rawFilters, "error and step results"},
-	"catchup show":                 {rawFilters, "the label of an inbox ref is the item's snippet"},
-	"catchup run":                  {rawFilters, "as catchup show"},
-	"catchup list":                 {rawFilters, "--json prints the stored recap bodies"},
 
 	"actions approve":      {rawOwnerOnly, "the owner's decision"},
 	"actions apply":        {rawOwnerOnly, "the owner's decision"},
@@ -87,6 +85,10 @@ var localOnlyDecisions = map[string]rawDecision{
 	"briefing list":                        {rawProcessed, "dates and counts"},
 	"calendar":                             {rawProcessed, "calendar events are not a source that can be ticked"},
 	"calendar events":                      {rawProcessed, "calendar events are not a source that can be ticked"},
+	"catchup list":                         {rawProcessed, "as catchup show; --json prints the stored recaps"},
+	"catchup run":                          {rawProcessed, "as catchup show"},
+	"catchup show":                         {rawProcessed, "the AI's recap; an inbox ref is labelled with its trigger type, not its text"},
+	"chat title":                           {rawProcessed, "a title the AI wrote"},
 	"catchup feedback":                     {rawProcessed, "ids and the status of a new recap"},
 	"day-plan":                             {rawProcessed, "the AI's plan"},
 	"day-plan generate":                    {rawProcessed, "the AI's plan"},
@@ -132,6 +134,7 @@ var localOnlyDecisions = map[string]rawDecision{
 	"tracks scan":                          {rawProcessed, "as tracks events"},
 	"tracks watch":                         {rawProcessed, "a title the AI wrote"},
 	"trends":                               {rawProcessed, "digest topics and decisions"},
+	"tune":                                 {rawProcessed, "prompt changes the AI wrote"},
 	"users":                                {rawProcessed, "names only"},
 	"workbench spec-review show":           {rawProcessed, "a review of the workbench's own document"},
 	"workbench spec-review thread-context": {rawProcessed, "the workbench's own document and session"},
@@ -243,8 +246,6 @@ func newRawFixture(t *testing.T) *rawFixture {
 	f.ids["transcript"] = fmt.Sprint(id)
 	insert("track", `INSERT INTO tracks (text, source_refs) VALUES ('Agree the budget',
 		'[{"ts":"1.1","author":"@bob","channel_id":"1:C1","text":"`+rawSlack+`"}]')`)
-	insert("recap", `INSERT INTO catchup_recaps (period_from, period_to, status, tldr, body_json) VALUES (1000, 2000, 'ready', 'Quiet day',
-		'{"topics":[],"decisions":[],"meetings":[],"needs_you":[{"text":"Answer Bob","kind":"mention","refs":[{"area":"inbox","id":1,"label":"`+rawSlack+`"}]}]}')`)
 
 	idea := func(title, source, quote string) {
 		insert(title, `INSERT INTO ideas (kind, title, essence, status) VALUES ('idea', ?, 'budget', 'active')`, title)
@@ -306,7 +307,6 @@ type rawCase struct {
 	raw    string // the raw text it prints today
 	keep   string // what a filtering command still prints
 	hidden int    // the count a filtering command reports
-	varies bool   // its output differs from run to run (a new row id)
 }
 
 func (f *rawFixture) cases() []rawCase {
@@ -337,18 +337,15 @@ func (f *rawFixture) cases() []rawCase {
 		{args: []string{"automations", "runs", id["automation"], "--json"}, source: slack, raw: rawSlack, keep: `"succeeded"`, hidden: 2},
 		{args: []string{"automations", "steps", id["run"]}, source: slack, raw: rawSlack, keep: "list_messages", hidden: 2},
 		{args: []string{"automations", "steps", id["run"], "--json"}, source: meetings, raw: rawSlack, keep: "get_email", hidden: 2},
-		{args: []string{"automations", "dry-run", id["automation"]}, source: slack, raw: rawSlack, keep: "succeeded", hidden: 1, varies: true},
-		{args: []string{"catchup", "show", id["recap"]}, source: slack, raw: rawSlack, keep: "Answer Bob", hidden: 1},
-		{args: []string{"catchup", "list", "--json"}, source: email, raw: rawSlack, keep: "Answer Bob", hidden: 1},
+		{args: []string{"automations", "dry-run", id["automation"]}, source: slack, raw: rawSlack, keep: "succeeded", hidden: 1},
 	}
 }
 
 // Every refusing and filtering command is run by a case below, or by the test
-// named here.
-var rawProvedApart = map[string]string{
-	"inbox task":     "TestLocalOnly_InboxTaskCopiesNothing",
-	"actions reject": "TestLocalOnly_ActionsRejectHidesTheRow",
-	"catchup run":    "prints through recapForReader, as catchup show does",
+// given here.
+var rawProvedApart = map[string]func(*testing.T){
+	"inbox task":     TestLocalOnly_InboxTaskCopiesNothing,
+	"actions reject": TestLocalOnly_ActionsRejectHidesTheRow,
 }
 
 func TestLocalOnly_EveryGuardedCommandHasACase(t *testing.T) {
@@ -360,10 +357,14 @@ func TestLocalOnly_EveryGuardedCommandHasACase(t *testing.T) {
 	}
 	for path, d := range localOnlyDecisions {
 		if d.how == rawRefuses || d.how == rawFilters {
-			assert.True(t, proved[path] || rawProvedApart[path] != "", "%q is guarded but no case runs it", path)
+			assert.True(t, proved[path] || rawProvedApart[path] != nil, "%q is guarded but no case runs it", path)
 		}
 	}
 }
+
+// newRunID is the one part of an output that differs from run to run: each dry
+// run gets a new row.
+var newRunID = regexp.MustCompile(`Dry run #\d+`)
 
 func TestLocalOnly_PrintingCommandsUnderAgent(t *testing.T) {
 	f := newRawFixture(t)
@@ -373,9 +374,7 @@ func TestLocalOnly_PrintingCommandsUnderAgent(t *testing.T) {
 		t.Run(strings.Join(c.args, " ")+" "+c.source, func(t *testing.T) {
 			same := func(t *testing.T, want, got string) {
 				t.Helper()
-				if !c.varies {
-					assert.Equal(t, want, got)
-				}
+				assert.Equal(t, newRunID.ReplaceAllString(want, ""), newRunID.ReplaceAllString(got, ""))
 			}
 			f.tick(t, true)
 			code, today, stderr := f.run(t, c.args...)
@@ -397,6 +396,7 @@ func TestLocalOnly_PrintingCommandsUnderAgent(t *testing.T) {
 				require.Equal(t, 0, code, errOut)
 				assert.Contains(t, out, c.raw)
 				same(t, today, out)
+				same(t, stderr, errOut)
 			})
 			t.Run("agent, main switch off", func(t *testing.T) {
 				underAgent(t)
@@ -404,6 +404,8 @@ func TestLocalOnly_PrintingCommandsUnderAgent(t *testing.T) {
 				code, out, errOut := f.run(t, c.args...)
 				require.Equal(t, 0, code, errOut)
 				assert.Contains(t, out, c.raw)
+				same(t, today, out)
+				same(t, stderr, errOut)
 			})
 			t.Run("agent, ticked", func(t *testing.T) {
 				underAgent(t)
@@ -448,7 +450,6 @@ func TestLocalOnly_AnotherSourceTickedLeavesACommandOpen(t *testing.T) {
 		{[]string{"meeting-prep", "transcript", "list"}, config.LocalOnlyEmail, rawMeeting},
 		{[]string{"tracks", "show", f.ids["track"]}, config.LocalOnlyEmail, rawSlack},
 		{[]string{"kb", "search", "budget"}, config.LocalOnlyMeetings, rawEmail},
-		{[]string{"catchup", "show", f.ids["recap"]}, config.LocalOnlyMeetings, rawSlack},
 	} {
 		f.tick(t, true, c.ticked)
 		code, out, errOut := f.run(t, c.args...)
@@ -570,4 +571,45 @@ func TestLocalOnly_NoticeNamesEverySource(t *testing.T) {
 	cmd.SetErr(&buf)
 	noteRawHidden(cmd, 0, []string{"slack"})
 	assert.Empty(t, buf.String())
+}
+
+// A recap composed from an Inbox message carries none of its text, so `catchup`
+// stays open: the ref's label is the trigger type. The model's answer is a stub.
+func TestLocalOnly_CatchupRunPrintsNoSnippet(t *testing.T) {
+	f := newRawFixture(t)
+	day := func(hours int) string {
+		return time.Now().Add(time.Duration(-hours) * time.Hour).UTC().Format(time.RFC3339)
+	}
+	_, err := f.c.d.Exec(`UPDATE inbox_items SET created_at = ? WHERE id = ?`, day(36), f.ids["inbox slack"])
+	require.NoError(t, err)
+	answer, err := json.Marshal(`{"tldr":"One question","topics":[],"decisions":[],"meetings":[],"needs_you":[` +
+		`{"text":"Answer Bob","kind":"mention","refs":["inbox#` + f.ids["inbox slack"] + `"]}]}`)
+	require.NoError(t, err)
+	stub := filepath.Join(t.TempDir(), "claude")
+	require.NoError(t, os.WriteFile(stub, []byte("#!/bin/sh\ncat > /dev/null\ncat <<'__EOF__'\n"+
+		`{"type":"result","subtype":"success","result":`+string(answer)+`,"session_id":"s","usage":{"input_tokens":1,"output_tokens":1}}`+
+		"\n__EOF__\n"), 0o755))
+	f.tick(t, true, config.LocalOnlySlack)
+	cfg, err := os.ReadFile(f.config)
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(f.config, fmt.Appendf(cfg, "claude_path: %q\n", stub), 0o600))
+	t.Setenv(agentEnvMarkers[0], "1")
+
+	code, out, errOut := f.run(t, "catchup", "run", "--from", day(48), "--to", day(24), "--json")
+	require.Equal(t, 0, code, errOut)
+	var got catchupRunEnvelope
+	require.NoError(t, json.Unmarshal([]byte(out), &got), out)
+	require.Len(t, got.Body.NeedsYou, 1, "%s\n%s", out, errOut)
+	assert.Equal(t, "Answer Bob", got.Body.NeedsYou[0].Text)
+	require.Len(t, got.Body.NeedsYou[0].Refs, 1)
+	assert.Equal(t, "mention", got.Body.NeedsYou[0].Refs[0].Label)
+	assert.NotContains(t, out+errOut, rawSlack)
+	assert.NotContains(t, errOut, "hidden")
+
+	for _, args := range [][]string{{"catchup", "show", fmt.Sprint(got.RecapID)}, {"catchup", "list", "--json"}} {
+		code, out, errOut := f.run(t, args...)
+		require.Equal(t, 0, code, errOut)
+		assert.Contains(t, out, "Answer Bob")
+		assert.NotContains(t, out+errOut, rawSlack)
+	}
 }

@@ -2,7 +2,6 @@ package cmd
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -12,7 +11,6 @@ import (
 	"github.com/spf13/cobra"
 
 	"watchtower/internal/aiconsent"
-	"watchtower/internal/catchup"
 	"watchtower/internal/config"
 	"watchtower/internal/db"
 	"watchtower/internal/kb"
@@ -219,81 +217,6 @@ func actionsForReader(cmd *cobra.Command, rows []db.AgentAction) error {
 	if len(hidden) > 0 {
 		noteRawHidden(cmd, hideActionText(rows), hidden)
 	}
-	return nil
-}
-
-// recapHiddenFromAgent returns the sources hidden in a Catch-Up recap: its text
-// is the AI's, but the label of an inbox ref is that item's snippet.
-func recapHiddenFromAgent() ([]string, error) {
-	return loadRawHiddenFromAgent(config.LocalOnlySlack, config.LocalOnlyEmail)
-}
-
-// hideRecapSnippets drops the inbox refs' labels from a recap body.
-func hideRecapSnippets(body *catchup.Body) int {
-	n := 0
-	hide := func(refs []db.CatchupRef) {
-		for i := range refs {
-			if refs[i].Area == "inbox" && hideText(&refs[i].Label) {
-				n++
-			}
-		}
-	}
-	for _, t := range body.Topics {
-		hide(t.Refs)
-	}
-	for _, d := range body.Decisions {
-		hide(d.Refs)
-	}
-	for _, m := range body.Meetings {
-		hide(m.Refs)
-	}
-	for _, e := range body.NeedsYou {
-		hide(e.Refs)
-	}
-	return n
-}
-
-// recapForReader decodes r's body as the caller may see it.
-func recapForReader(cmd *cobra.Command, r *db.CatchupRecap) (catchup.Body, error) {
-	hidden, err := recapHiddenFromAgent()
-	if err != nil {
-		return catchup.Body{}, err
-	}
-	body, err := decodeRecapBody(r)
-	if err != nil {
-		return catchup.Body{}, err
-	}
-	if len(hidden) > 0 {
-		noteRawHidden(cmd, hideRecapSnippets(&body), hidden)
-	}
-	return body, nil
-}
-
-// recapsForReader is recapForReader for a list that prints the stored bodies,
-// changed in place.
-func recapsForReader(cmd *cobra.Command, recaps []db.CatchupRecap) error {
-	hidden, err := recapHiddenFromAgent()
-	if err != nil || len(hidden) == 0 {
-		return err
-	}
-	total := 0
-	for i := range recaps {
-		body, err := decodeRecapBody(&recaps[i])
-		if err != nil {
-			return err
-		}
-		n := hideRecapSnippets(&body)
-		if n == 0 {
-			continue
-		}
-		data, err := json.Marshal(body)
-		if err != nil {
-			return fmt.Errorf("encoding catchup recap %d body: %w", recaps[i].ID, err)
-		}
-		recaps[i].BodyJSON = string(data)
-		total += n
-	}
-	noteRawHidden(cmd, total, hidden)
 	return nil
 }
 

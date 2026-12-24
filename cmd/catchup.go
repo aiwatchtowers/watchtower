@@ -214,7 +214,7 @@ func runCatchupRun(cmd *cobra.Command, _ []string) error {
 	if err != nil {
 		return err
 	}
-	body, err := recapForReader(cmd, r)
+	body, err := decodeRecapBody(r)
 	if err != nil {
 		return err
 	}
@@ -373,9 +373,6 @@ func runCatchupList(cmd *cobra.Command, _ []string) error {
 		if recaps == nil {
 			recaps = []db.CatchupRecap{}
 		}
-		if err := recapsForReader(cmd, recaps); err != nil {
-			return err
-		}
 		return json.NewEncoder(out).Encode(recaps)
 	}
 	if len(recaps) == 0 {
@@ -407,7 +404,7 @@ func runCatchupShow(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return err
 	}
-	body, err := recapForReader(cmd, r)
+	body, err := decodeRecapBody(r)
 	if err != nil {
 		return err
 	}
