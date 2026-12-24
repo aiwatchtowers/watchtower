@@ -2,6 +2,7 @@ package digest
 
 import (
 	"context"
+	"maps"
 	"slices"
 )
 
@@ -145,6 +146,9 @@ func LocalCallFor(tag string) (LocalCall, bool) {
 	c.Raw = slices.Clone(c.Raw)
 	return c, ok
 }
+
+// LocalCallTags returns the tag of every row, sorted.
+func LocalCallTags() []string { return slices.Sorted(maps.Keys(localCalls)) }
 
 type rawSourcesKey struct{}
 
