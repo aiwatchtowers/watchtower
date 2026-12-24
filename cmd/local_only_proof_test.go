@@ -46,6 +46,11 @@ import (
 // A case skipped as a "known leak" is a finding of this proof: remove its mark
 // with the fix. The app's own prompts are in LocalOnlyPromptProofTests.
 //
+// Checked by other tests, not by a marker here: Slack Live and Codex's apps
+// (TestLocalOnly_SlackLiveOff) and the interactive REPL, whose turns are those
+// of `ask` (TestLocalOnly_REPLChecksPerCall). Watch mode (watch.go) sends
+// nothing: it is a list of channels and people.
+//
 // Known limits of the design. They are not leaks and nothing here tests them:
 //   - what mcp() and shell() of a recipe return or are given: the server and the
 //     command are the owner's own, and the run cannot know what they hold;
@@ -152,7 +157,7 @@ for a in "$@"; do
   elif [ -r "$p" ]; then cat "$p" > "$c/file.$k" 2>/dev/null; fi
 done
 [ -n "$CODEX_HOME" ] && cat "$CODEX_HOME/config.toml" "$CODEX_HOME"/*.md > "$c/file.home" 2>/dev/null
-if [ "$(ls | wc -l)" -lt 100 ]; then
+if ! [ . -ef "TEMP" ]; then # the machine's own temp folder is no part of the run
   find . -maxdepth 3 -type f -size -512k -not -path './.git/*' -exec cat {} + > "$c/file.cwd" 2>/dev/null
 fi
 rf=$(cat "$c"/argv "$c"/file.* 2>/dev/null | sed -n 's/.*"--automation-ready-file", *"\([^"]*\)".*/\1/p' | head -n 1)
@@ -180,7 +185,7 @@ func newCloudFakes(t *testing.T, answers []answer) *cloudFakes {
 	require.NoError(t, os.MkdirAll(filepath.Join(dir, "bin"), 0o700))
 	require.NoError(t, os.MkdirAll(filepath.Join(dir, "replies"), 0o700))
 	for kind, path := range map[string]string{"claude": f.claude, "codex": f.codex} {
-		script := strings.NewReplacer("DIR", dir, "KIND", kind).Replace(cloudStub)
+		script := strings.NewReplacer("DIR", dir, "KIND", kind, "TEMP", os.TempDir()).Replace(cloudStub)
 		require.NoError(t, os.WriteFile(path, []byte(script), 0o700))
 	}
 	quoted := func(v any) string {
@@ -342,6 +347,7 @@ func newLocalModel(t *testing.T, state serverState, answers []answer) *localMode
 		srv.Close()
 	}
 	t.Setenv("WATCHTOWER_AI_OLLAMA_URL", srv.URL)
+	t.Setenv("SHELL", "/bin/sh") // Codex asks a login shell for its PATH: not the owner's, with its profile
 	return m
 }
 

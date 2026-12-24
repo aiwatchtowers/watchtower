@@ -181,8 +181,8 @@ final class LocalOnlyPromptProofTests: XCTestCase {
             "ConnectAssistantSession.swift": "the setup of an account; its screen, no message",
             "ConnectBrowserProbe.swift": "a fixed prompt"
         ]
-        let sources = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
-            .appendingPathComponent("Sources")
+        let package = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+        let sources = package.appendingPathComponent("Sources")
         let found = try XCTUnwrap(FileManager.default.enumerator(at: sources, includingPropertiesForKeys: nil))
         let builders = try found.compactMap { $0 as? URL }.filter { $0.pathExtension == "swift" }.filter { file in
             let text = try String(contentsOf: file, encoding: .utf8)
@@ -278,8 +278,9 @@ final class LocalOnlyPromptProofTests: XCTestCase {
         let spec = ChatSurfaceSpec(key: EmbeddedChatKey(contextType: "setup", contextID: "", conversationID: nil),
                                    persistence: .memory, toolAccess: .draftOnly, ownerInstructions: false,
                                    systemPrompt: { "SYSTEM" }, emptyHint: "")
-        let engine = EmbeddedChatEngine(spec: spec, store: MemoryEmbeddedChatStore(), aiService: ai, gate: EmbeddedStreamGate(),
-                                        currentProvider: { provider })
+        let engine = EmbeddedChatEngine(
+            spec: spec, store: MemoryEmbeddedChatStore(), aiService: ai, gate: EmbeddedStreamGate()
+        ) { provider }
         _ = try await turn(engine, ai, answer: "MARK-localreply")
         provider = "claude"
         return try await turn(engine, ai)

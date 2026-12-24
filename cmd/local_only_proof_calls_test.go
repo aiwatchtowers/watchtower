@@ -18,6 +18,7 @@ import (
 	"watchtower/internal/kb"
 	"watchtower/internal/meeting"
 	"watchtower/internal/memory"
+	"watchtower/internal/prompts"
 )
 
 // utc formats at as the tables keep it.
@@ -142,6 +143,40 @@ func onTranscript(verb string) func(*testing.T, *proofEnv) {
 	return func(t *testing.T, e *proofEnv) { e.cli(t, "meeting-prep", "transcript", verb, e.id("transcript")) }
 }
 
+// savesRecording saves a second recording with `transcript save`.
+func savesRecording(flags ...string) func(*testing.T, *proofEnv) {
+	return func(t *testing.T, e *proofEnv) {
+		segments := []byte(`[{"start":0,"end":60,"speaker":"Bob","text":"budget ` + mark("meetings", "saved") +
+			strings.Repeat(" we agreed the budget.", 30) + `"}]`)
+		spoken, err := meeting.ParseTranscriptSegments(segments)
+		require.NoError(t, err)
+		payload, err := json.Marshal(map[string]any{"transcript": meeting.RenderTranscriptSegments(spoken), "segments": json.RawMessage(segments)})
+		require.NoError(t, err)
+		e.cliStdin(t, string(payload), append([]string{"meeting-prep", "transcript", "save", "--stdin", "--title", "Second sync", "--duration", "60"}, flags...)...)
+	}
+}
+
+// waitingRecaps makes a recap and chapters that waited, as the daemon's phase
+// does (internal/daemon/waiting_recaps.go) with the daemon's own generator.
+func waitingRecaps(t *testing.T, e *proofEnv) {
+	e.exec(t, `DELETE FROM meeting_recaps`)
+	e.exec(t, `UPDATE meeting_transcripts SET chapters_json = NULL`)
+	cfg, err := config.Load(flagConfig)
+	require.NoError(t, err)
+	pipe := meeting.New(e.d, cfg, newDaemonRouting(cfg), nil)
+	pipe.SetPromptStore(prompts.New(e.d, nil))
+	for _, tag := range []string{prompts.MeetingRecap, prompts.MeetingChapters} {
+		pipe.MarkWaiting(tag, e.ids["transcript"])
+	}
+	rows, err := pipe.WaitingResults(t.Context())
+	require.NoError(t, err)
+	require.Len(t, rows, 2)
+	for _, row := range rows {
+		// The fakes' answer is no recap: only what was sent counts.
+		_ = pipe.RetryWaiting(t.Context(), row.Tag, e.ids["transcript"])
+	}
+}
+
 // memoryLogLeak is finding 2 of the proof.
 const memoryLogLeak = "finding 2: a batch of mail that failed or waits logs the subjects of its threads (internal/memory/gmail_extract.go, " +
 	"batchChannelNames); `memory consolidate` prints that log and `logs` prints the daemon's, to an agent too"
@@ -245,15 +280,11 @@ var callPaths = []proofPath{
 		scanTrack(t, e, "--since", utc(time.Now().AddDate(0, 0, -20)))
 	}, answers: []answer{{has: "ACTIVITY TITLES", text: `{"refs":[{"kind":"inbox","id":1},{"kind":"inbox","id":3}]}`}},
 		tags: []string{"customtrack.shortlist", "customtrack.run"}, shows: []string{"email/snippet", "slack/snippet"}},
-	{name: "transcript save", run: func(t *testing.T, e *proofEnv) {
-		segments := []byte(`[{"start":0,"end":60,"speaker":"Bob","text":"budget ` + mark("meetings", "saved") +
-			strings.Repeat(" we agreed the budget.", 30) + `"}]`)
-		spoken, err := meeting.ParseTranscriptSegments(segments)
-		require.NoError(t, err)
-		payload, err := json.Marshal(map[string]any{"transcript": meeting.RenderTranscriptSegments(spoken), "segments": json.RawMessage(segments)})
-		require.NoError(t, err)
-		e.cliStdin(t, string(payload), "meeting-prep", "transcript", "save", "--stdin", "--title", "Second sync", "--duration", "60")
-	}, tags: []string{"meeting.recap", "meeting.chapters"}, shows: []string{"meetings/saved"}},
+	{name: "transcript save", run: savesRecording(), tags: []string{"meeting.recap", "meeting.chapters"}, shows: []string{"meetings/saved"}},
+	{name: "transcript save by the app", run: savesRecording("--auto"), tags: []string{"meeting.recap", "meeting.chapters"},
+		shows: []string{"meetings/saved"}},
+	{name: "waiting recaps of the daemon", run: waitingRecaps, tags: []string{"meeting.recap", "meeting.chapters"},
+		shows: []string{"meetings/segment", "meetings/transcript"}},
 	{name: "meeting-prep recap", run: func(t *testing.T, e *proofEnv) {
 		e.cliStdin(t, "budget "+mark("meetings", "pasted"), "meeting-prep", "recap", "--event-id", "evt", "--text-file", "-")
 	}, tags: []string{"meeting.recap"}, shows: []string{"meetings/pasted"}},
