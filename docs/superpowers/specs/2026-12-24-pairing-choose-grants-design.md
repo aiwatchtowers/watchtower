@@ -26,6 +26,11 @@ Nothing in the hub requires that order. The grants are columns of the linked pho
 - A7. While the sheet waits for the hub's answer, **Refuse** is replaced by **Done** (also Esc), as on today's waiting step. The mockup shows a disabled Refuse there, which would leave no way to close a sheet whose hub is silent for up to a minute. Done only closes the sheet: an answer the hub already has still takes effect.
 - A8. On a re-link, a grant changed elsewhere (`watchtower hub allow` in a terminal) while the code step is open is overwritten by Link without a warning. Settings itself is behind the sheet and cannot be clicked. The owner's last explicit action wins; detecting the change would need a version of the grants in the answer for a case that needs two places used at once.
 
+### Added after the spec's approval (ask #3011); the owner confirms with the plan
+
+- A9. Link with the owner's choice clears the phone's stored permission request. Without that, the first record of a reset phone would take back the grant just given.
+- A10. The result box adds a line, not in the approved mockup, that typing and permission prompts also need their own switch on the iPhone. It names only what was allowed.
+
 ## What changes
 
 ### 1. The `sas` line carries the starting values
@@ -77,7 +82,7 @@ Nothing is written on a refusal, on `code_changed`, on an expired or used code, 
 - A `sas` without `grants` stops the stream and shows the failure of A2.
 - `previewLookup` and `PairingGrantsPreview.make(stored:)` go away, with `MobileSettingsModel.pairingPhoneRow` if nothing else uses it.
 
-Views: `MobilePairingGrantsPreview` becomes the box "What this phone may do" with the mockup's copy. The warning that Link moves this Mac to Relay (`relayMoveWarning`, #2191), which the mockup does not draw, stays where it is, above the code, on a new phone and a re-link, and stays while the step is locked, because it describes what that Link does. The sheet grows with its content, as today; nothing scrolls. The linked step replaces `MobilePhoneGrantsView` with the read-only result: "Allowed" and the list, or "Only viewing the board and sessions", then the alerts, work alerts and in-touch lines, and "Change access in Settings → Mobile.". When typing or permission prompts are allowed, it adds "Typing and permission prompts also need their own switch on the iPhone.", because both switches are off on a new phone and the Mac's grant alone does nothing (plan review, ask #3013). The result is drawn from the phone's row as Settings reads it after `linked`, never from what the sheet sent; until that read succeeds it says "Loading…". `MobilePhoneGrantsView` stays for the Settings row.
+Views: `MobilePairingGrantsPreview` becomes the box "What this phone may do" with the mockup's copy. The warning that Link moves this Mac to Relay (`relayMoveWarning`, #2191), which the mockup does not draw, stays where it is, above the code, on a new phone and a re-link, and stays while the step is locked, because it describes what that Link does. The sheet grows with its content, as today; nothing scrolls. The linked step replaces `MobilePhoneGrantsView` with the read-only result: "Allowed" and the list, or "Only viewing the board and sessions", then the alerts, work alerts and in-touch lines, and "Change access in Settings → Mobile.". When typing or permission prompts are allowed, it adds a line that names only what was allowed: "Typing also needs its own switch on the iPhone.", "Permission prompts also need their own switch on the iPhone." or "Typing and permission prompts also need their own switch on the iPhone.". The mockup does not draw this line. It is there because both switches are off on a new phone and the Mac's grant alone does nothing (plan review, ask #3013). The result is drawn from the phone's row as Settings reads it after `linked`, never from what the sheet sent; until that read succeeds it says "Loading…". `MobilePhoneGrantsView` stays for the Settings row.
 
 ## Who writes the grants, and who wins
 
