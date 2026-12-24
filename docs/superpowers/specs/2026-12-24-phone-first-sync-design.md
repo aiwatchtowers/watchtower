@@ -58,10 +58,11 @@ records to expect, and that the fill is complete.
 `wire.HeartbeatStamp` gets an optional `first_load`:
 
 ```json
-{"updated_at": "…", "first_load": {"link": "<link nonce>", "ready": false, "kinds": {"workbench": 3, "inbox_card": 240}, "missing": []}}
+{"updated_at": "…", "first_load": {"link": "<link nonce>", "epoch": 3, "ready": false, "kinds": {"workbench": 3, "inbox_card": 240}, "missing": []}}
 ```
 
 - `link`: the nonce of this phone's link, so a copy left from an earlier link is ignored.
+- `epoch`: the key epoch the fill is sealed under (see Amendments from the plan).
 - `kinds`: records per kind to expect. The total is their sum. Absent while the hub has no count.
 - `ready`: the zone is filled.
 - `missing`: kinds that `ready` did not wait for (below). Absent when there are none.
@@ -73,7 +74,7 @@ payload nor a new heartbeat. `Items` is already read by each
 60 s full diff, so one more read is safe. A source whose read fails is left out of the count. Once ready, `kinds`
 comes from `slice_state` instead.
 
-**Ready.** In memory, false at start; a cycle that sees no phone linked clears it. It is set when, with a phone
+**Ready.** In memory, false at start; a cycle that sees no phone linked, a key rotation or a changed transport clears it. It is set when, with a phone
 linked, every kind has gone through since the fill began. What holds it, and for how long:
 
 | Outcome of a kind | Holds `ready` |
@@ -99,7 +100,7 @@ late from an older hub that never sends one.
 every new link. It holds also: the hint, the highest percent shown, and whether Open now
 was tapped. The mark is what brings the screen or the strip back after a restart.
 
-**Received** is the row count of `slice_records` by kind. Rows are applied page by page during a first load, and they
+**Received** is the row count of `slice_records` by kind, of rows sealed at or after the epoch of this link's first hint. Rows are applied page by page during a first load, and they
 survive a restart, so the bar goes on from the same place.
 
 **Percent** is received / total, at most 99 until the load ends, and never goes back: when the total grows, the
@@ -119,7 +120,7 @@ percent waits. The two numbers beside it are always the real ones.
 
 | Link | Also needed |
 |---|---|
-| Relay, `first_load` capability on | a hint with this link's nonce and `ready: true` |
+| Relay, `first_load` capability on | a hint with this link's nonce and `ready: true`, and a successful fetch that began after it was first seen |
 | Relay, older hub (heartbeat here, no capability) | nothing more |
 | iCloud | the heartbeat is in the replica (no copy exists there, so the capability is ignored) |
 
@@ -127,7 +128,7 @@ With no heartbeat in the replica yet, the load is never over. With an older hub 
 first phone, because nothing says the hub is still writing; the rest arrives in the open Inbox, as today.
 
 When the end comes with `missing`, the screen stays with the gap. After Open now the strip says "Some data is not
-loaded yet"; a tap opens the screen. The mark is removed, and the strip with it, when `missing` becomes empty or the
+loaded yet"; a tap opens the screen. The mark is removed, and the strip with it, when `missing` becomes empty and one more fetch has brought the data, or when the
 owner taps **Open Inbox**.
 
 **Screens that take the heartbeat as "the data is here".** The heartbeat now comes before the bulk, so each reader of
@@ -168,9 +169,17 @@ clears it. iOS network state comes from `NWPathMonitor` behind a protocol, only 
 |---|---|---|
 | Hub's count and `ready` | the publisher's cycle only, under its cycle lock | the last cycle; the copier reads a snapshot |
 | The mailbox copy | the copier only, one copy at a time | the newest; pending requests merge into one |
-| Phone's hint | mid-load peek and the fetch-end route, both on the feed's actor | `ready: true` is final for this link. After it, a not-ready copy (an older one, or a restarted hub's) is ignored whole, so it cannot empty `missing`; between two ready copies the later read wins |
+| Phone's hint | mid-load peek and the fetch-end route, both on the feed's actor | `ready: true` is final for this link and epoch; a hint of a higher epoch replaces it. After it, a not-ready copy of the same epoch (an older one, or a restarted hub's) is ignored whole, so it cannot empty `missing`; between two ready copies the later read wins |
 | The pending mark | link (creates), Open now (flag), the end, Open Inbox or an unlink (removes) | removal: a late hint or flag never creates a mark |
 | `mailbox_heartbeat_at` | unchanged | unchanged: the hint is stored separately, so an equal or refused stamp does not lose it |
+
+## Amendments from the plan
+
+Found while planning, after the approval of this spec (ask #3019); the plan's review covers them:
+
+- **`epoch` in the hint.** An unlink of any phone rotates the keys and the hub writes every record again. Without the
+  epoch, a phone linked right after could get a false `ready`, and rows left from an earlier link would count as loaded.
+- **One more fetch after `ready`**, and after a gap closes: the hint can reach the phone before the last records.
 
 ## Compatibility
 

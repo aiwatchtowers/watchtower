@@ -23,11 +23,11 @@
 
 ## Decisions this plan adds to the spec
 
-Where a line here differs from the spec (`epoch` in the hint, "ready is final" per link **and epoch**, a later fetch always needed for the end), this section wins.
+The spec was amended with items 1, 3 and 5 (its "Amendments from the plan"), so the two documents say the same.
 
-1. **`ready` can arrive after the phone's last data page**, or over the live socket with no fetch running. So on a Relay link with the capability, the end always needs a successful fetch that **began after** the phone first saw `ready`. When only that is open and no fetch runs, the session starts it at once, whatever brought the hint.
+1. **`ready` can arrive after the phone's last data page**, or over the live socket with no fetch running. So on a Relay link with the capability, the end always needs a successful fetch that **began after** the phone first saw `ready`. When only that is open and no fetch runs, the session starts it at once, whatever brought the hint. The same holds when a gap closes: the hint with no `missing` may come before the records of the repaired source.
 2. **The hint can arrive before the mark** (the fetch that brings the keys may route the copy before `AppRoot.linked` runs). The hint is stored under its own key whether or not a mark exists; creating the mark drops a hint of another link. A hint still never creates a mark.
-3. **The hint also carries `epoch`**, the key epoch the fill is sealed under. The hub reseals every record after a key rotation, so a row counts as received only when its own epoch is at least the hint's. Rows left from an earlier link do not count until the hub's new copy replaces them. Rows sealed under the same epoch are the hub's current records, so they do count.
+3. **The hint also carries `epoch`**, the key epoch the fill is sealed under. The hub reseals every record after a key rotation, so a row counts as received only when its own epoch is at least the epoch of the **first** hint of this link, which the mark keeps. Rows left from an earlier link do not count until the hub's new copy replaces them. A rotation in the middle of a load does not lower the number: the rows loaded since this link stay counted. Rows sealed under the same epoch are the hub's current records, so they count too.
    Shown "received" is the sum over the hint's kinds of `min(rows, expected)`: the zone can hold more rows than the hub counted, and "2,010 of 2,000" is not shown.
 4. **A `missing` kind outside the three rows** gives the gap state with "Some data is not loaded yet. Acme Mac will keep trying." and no marked row.
 5. **A changed transport or a rotated key starts the fill again:** the first has a new empty zone, the second reseals every record. `ready` is false from that moment, also before the next cycle.
@@ -135,10 +135,11 @@ func (s *Store) SliceCounts() (map[string]int, error)
 | `TestFirstLoad_TransportChangeStartsTheFillAgain` | ready → another transport kind → not ready until a full cycle on it |
 | `TestFirstLoad_KeyRotationStartsTheFillAgain` | ready → rotate: the snapshot before any cycle has the new epoch, `Ready == false`, `Kinds` equal to `SliceCounts`; a cycle with one failed kind stays not ready; a full cycle → ready, `OnFirstLoad` ran |
 | `TestFirstLoad_RotationInsideTheFill` | rotate while a kind is sealed: not ready at that cycle's end; ready after the next full one |
-| `TestSliceCounts` (state) | two kinds with 2 and 1 rows → `{"a": 2, "b": 1}`; empty table → empty map |
+| `TestSliceCounts` (state) | rows `digest-1`, `digest-2-x`, `digest_topic-1`, `heartbeat` → `{"digest": 2, "digest_topic": 1, "heartbeat": 1}`, and each equals `len(SliceHashes(kind))`; empty table → empty map |
+| `TestAllKindsHaveNoHyphen` (slices) | no kind of `AllKinds` contains `-` |
 
 - [ ] **Step 2: See them fail.** `go test ./internal/hub/slices ./internal/hub/state -run 'FirstLoad|SliceCounts'` → build error on the missing names.
-- [ ] **Step 3: Implement** `first_load.go`, the cycle order and `SliceCounts` (`SELECT kind, COUNT(*) FROM slice_state GROUP BY kind`; take the column names from `SliceHashes`).
+- [ ] **Step 3: Implement** `first_load.go`, the cycle order and `SliceCounts` (`slice_state` has no kind column: the kind is `record_name` up to its first `-`, or the whole name for the bare `heartbeat`, as in `SliceHashes`; group by that in SQL).
 - [ ] **Step 4: Run** `go test ./internal/hub/slices ./internal/hub/state ./internal/hub`, once `go test -race ./internal/hub/slices -run FirstLoad`, then `make lint-diff`. All pass. A test that counts source reads in a newly linked cycle may expect one more read; no other expectation changes.
 - [ ] **Step 5: Commit** `feat(hub): count the first fill and know when it is complete (#3549)`
 
@@ -172,6 +173,7 @@ type FirstLoad struct {
 type HeartbeatCopyResult struct {
 	Written         int
 	Skipped, Failed []string // device ids
+	NoHint          bool     // the hint could not be read: every phone got the bare stamp
 }
 func (p *Processor) CopyHeartbeat(ctx context.Context, at time.Time, hint *wire.FirstLoad, only []string) (HeartbeatCopyResult, error)
 
@@ -183,9 +185,9 @@ var heartbeatCopyRetries = []time.Duration{5 * time.Second, 30 * time.Second, 2 
 
 **Rules:**
 - The copier keeps `saved` (newest stamp given to `Notify`) and gets a timer field `after func(time.Duration) (<-chan time.Time, func())`, swapped by tests.
-- A copy with failed or skipped phones is retried on the schedule, for those phones only. A copy that failed as a whole (an error and no phone named) is retried for all. A phone unlinked during the wait is not in `mailboxes()` and drops out. A new `Notify` or `Refresh` during a wait copies to every phone at once and starts the schedule again. After the third retry it waits for the next notify. Only failures are logged, once per streak, as today.
+- A copy with failed or skipped phones is retried on the schedule, for those phones only. A copy that failed as a whole (an error and no phone named), or with `NoHint`, is retried for all phones, also when some are named. A phone unlinked during the wait is not in `mailboxes()` and drops out. A new `Notify` or `Refresh` during a wait copies to every phone at once and starts the schedule again. After the third retry it waits for the next notify. Only failures are logged, once per streak, as today.
 - `onSavedWith` also calls `refresh` for a saved, changed `KindDeviceGrant`. `pc.OnFirstLoad = copier.Refresh`.
-- `copyHeartbeat` takes the snapshot when the copy runs, not when it was asked for. If `FirstLoad()` fails, the stamp goes with no hint and the error is returned, so the copy is retried.
+- `copyHeartbeat` takes the snapshot when the copy runs, not when it was asked for. If `FirstLoad()` fails, the stamp goes with no hint, `NoHint` is set and the error is returned, so the copy is retried for every phone.
 - With no mailbox link nonce the hint is left out for that phone.
 
 - [ ] **Step 1: Write the failing tests:**
@@ -201,6 +203,7 @@ var heartbeatCopyRetries = []time.Duration{5 * time.Second, 30 * time.Second, 2 
 | `TestHeartbeatCopy_RefreshWithNothingSavedCopiesNothing` | no copy; the first `Notify` copies |
 | `TestHeartbeatCopy_RetriesOnTheSchedule` | subtests failed, skipped: waits 5 s, 30 s, 2 min, then none; a success stops them; a `Notify` during a wait copies at once and the next failure waits 5 s |
 | `TestHeartbeatCopy_RetryGoesOnlyToThePhoneThatMissedIt` | A written, B skipped → the retries name B only; a new `Notify` names nobody (all) |
+| `TestHeartbeatCopy_NoHintIsRetriedForEveryPhone` | A written with no hint, B skipped, `NoHint` → the retry names nobody (all) |
 | `TestHeartbeatCopy_StopDuringARetryWait` | cancel → `Run` returns, no copy, no log line |
 | `TestRuntime_FirstFillCopiesTheCountThenReady` (`heartbeat_copy_runtime_test.go`) | empty hub, a phone links: a copy with `kinds` and `ready:false`, then one with `ready:true` |
 | `TestRuntime_HeartbeatSaveFailedSendsNoHint` | heartbeat save refused in the first fill → no copy until it is saved, then a copy with the count |
@@ -237,6 +240,7 @@ public struct FirstLoadHint: Codable, Equatable, Sendable {
 }
 public struct FirstLoadMark: Codable, Equatable, Sendable {
     public let link: String
+    public var sinceEpoch: UInt32? // of the first hint of this link; nil = none yet
     public var percent: Int      // highest shown, 0...99
     public var openedEarly: Bool // Open now
 }
@@ -260,6 +264,7 @@ const FirstLoadOn = "on"
 
 **Rules:**
 - `replica_meta` keys `first_load_mark` and `first_load_hint`, JSON values. Each method is one write transaction that reads and writes.
+- `sinceEpoch` is set once: by the first accepted hint after the mark, or by `beginFirstLoad` from a stored hint of the same link. A later hint never changes it.
 - `beginFirstLoad`: the same link keeps the mark as it is; another link replaces it and deletes a hint whose link differs.
 - `raise…` and `noteFirstLoadOpenedEarly` do nothing with no mark or another link. `raise…` clamps to 0...99 and never lowers.
 - `noteFirstLoadHint`: with a mark, a hint of another link is ignored. For the same link: a lower epoch is ignored; a higher epoch replaces the stored hint whole, `ready` and `kinds` included. With the same epoch: when the stored one is `ready`, a not-ready one is ignored whole. Otherwise the later read wins; a hint without `kinds` keeps the stored `kinds`. An equal value writes nothing. No kind version is bumped.
@@ -276,6 +281,7 @@ const FirstLoadOn = "on"
 | `testAForeignHintIsIgnored` | begin(B), note(A) → nil; note(A), begin(B) → nil |
 | `testReadyIsFinalForItsLinkAndEpoch` | ready with `missing`, then not-ready without it → the first stays; then ready with no `missing` → `missing` nil |
 | `testAHigherEpochReplacesReady` | ready at 3, then not ready at 4 → not ready, epoch 4; then ready at 3 → ignored |
+| `testSinceEpochIsTheFirstHints` | begin, hint 3, hint 4 → 3; note(3) before begin → 3; begin with no hint → nil |
 | `testACountOnlyInAnEarlierCopyIsKept` | kinds, then a not-ready copy with none → kinds stay |
 | `testNothingCreatesAMark` | after `endFirstLoad`: raise, openedEarly and note leave `firstLoadMark()` nil |
 | `testPercentNeverGoesBackAndStopsAt99` | raise 62, 40, 100 → 62, 62, 99 |
@@ -341,14 +347,15 @@ func retryFirstLoad() async     // one fetch
 
 **Rules:**
 - `hasEnded`: `fetchedSinceMark && loadComplete && heartbeatHere`, then: not on Relay → true; no capability → true; else `hint?.ready == true && fetchedSinceReady`. The counts take no part in the end.
+- "Ready first seen" is the moment a ready hint with this epoch **and this `missing` list** was first seen; a changed list is a new moment.
 - The session numbers its fetches. A fetch running when the mark is made, or when `ready` is first seen, does not count. After a restart, the first successful fetch of the new session counts for both. A hint of a higher epoch clears "ready seen".
-- When `fetchedSinceReady` is the only condition open, no fetch runs and the last one did not fail, `refreshFirstLoad()` starts one fetch, once per `ready`. If that fetch fails the state is Stopped, and the normal retry or Try again goes on.
-- Counts are `sliceCounts(sinceEpoch: hint?.epoch ?? 0)`.
+- When `fetchedSinceReady` is the only condition open, no fetch runs and the last one did not fail, `refreshFirstLoad()` starts one fetch, once per such moment. If that fetch fails the state is Stopped, and the normal retry or Try again goes on.
+- Counts are `sliceCounts(sinceEpoch: mark.sinceEpoch ?? 0)`.
 - The state is worked out in one function, `refreshFirstLoad()`, on the main actor. Callers: the end of `applyPulledPage`, `applyBuffered`, `performFetch` (success and failure), `peekMailboxHeartbeat`, `setActive(true)`, the slow timer, the network path, `beginFirstLoad`. Last call wins; each call reads the store again. With no mark it returns after one meta read.
 - `settled` (rows with no count) is in memory: after a page that brought new rows, a section with rows that got none is settled; a section that got some is not.
 - Slow: the timer uses the session's `sleep`, starts again at each movement (`noteLoadProgress`, new applied rows) and runs only while loading in the foreground.
 - Stopped: `lastFetchError != nil` with no fetch running. A new fetch clears it at once.
-- End with no `missing` → `endFirstLoad()`, `firstLoad = nil`. End with `missing` → phase `.gap`, the mark stays; when a later ready hint has no `missing` the mark goes.
+- End with no `missing` → `endFirstLoad()`, `firstLoad = nil`. End with `missing` → phase `.gap`, the mark stays. A later ready hint with no `missing` starts one more fetch; the state stays `.gap` until that fetch succeeds, then the mark goes. If it fails the state is still `.gap` and the normal retry goes on.
 - `AppRoot.linked` calls `session.beginFirstLoad(link: record.nonce)` after `registry.upsert` and before `setLinkedDevice`. A failed write is logged and the link goes on with no screen. `markRemovedByMac` removes the mark; an unlink from the phone deletes the replica with it.
 - `NWPathMonitor` starts only while a mark exists.
 
@@ -379,7 +386,8 @@ func retryFirstLoad() async     // one fetch
 | `testStoppedAndRetry` | failed fetch: `.stopped(offline: false)`; path offline → `true`; `retryFirstLoad` → loading, goes on from the same number |
 | `testRelayRefusalIsNotTheEnd` | hint not ready, fetches succeed for 10 min → never ends, `openFirstLoadEarly` works |
 | `testBackgroundStopsTheTimer` | inactive 5 min → not slow; active → loading |
-| `testGapWaitsAndClears` | ready with `missing` → `.gap`; ready with none → nil |
+| `testGapWaitsAndClears` | ready with `missing` → `.gap`; a ready hint with none → still `.gap` and exactly one fetch starts; that fetch brings the repaired kind's rows → nil. With that fetch failed: `.gap`, then nil after the next successful one |
+| `testARotationMidLoadKeepsTheNumbers` | 1,240 of 2,000 at epoch 3, then a not-ready hint at epoch 4 with the same counts → still 1,240 and 62%; rows sealed again at 4 are not counted twice |
 | `testAnUnlinkRemovesTheMark` | `markRemovedByMac` → nil; a late hint leaves it nil |
 | `testLinkedWritesTheMarkBeforeTheDevice` (`AppRootWiringTests`) | the mark has the record's nonce |
 
