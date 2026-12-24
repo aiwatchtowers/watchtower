@@ -40,6 +40,8 @@ struct RecordingDetailView: View {
     var makeNotesService: () -> TranscriptSaveService? = {
         ProcessCLIRunner.makeDefault().map { TranscriptSaveService(runner: $0) }
     }
+    /// Between two looks at a result that waits; a test gives its own.
+    var waitPause: @MainActor () async -> Void = { try? await Task.sleep(for: .seconds(15)) }
 
     @Environment(AppState.self) private var appState
     @State private var transcript: MeetingTranscript?
@@ -60,6 +62,8 @@ struct RecordingDetailView: View {
     /// `summary_updated_at`) — feeds `showRecapRefreshHint`.
     @State private var shownRecap: RecordingRecap?
     @State private var chapters: MeetingChapters?
+    /// Why the recap or the chapters are missing (`ai_local_state`).
+    @State private var localState: RecordingLocalState?
     @State private var tab: RecordingDetailTab = .recap
     /// The recording's chat conversation, resolved when the Chat tab opens.
     /// The chat itself lives in `AppState.embeddedChatCenter`: switching
@@ -69,7 +73,6 @@ struct RecordingDetailView: View {
     /// Recordings whose first chat is being written (board #670), keyed by
     /// recording: another recording opened meanwhile starts its own.
     @State private var chatCreates = ChatCreateGate()
-    @State private var isRetryingRecap = false
     @State private var showDeleteConfirm = false
     @State private var linkTarget: MeetingTranscript?
     @State private var errorMessage: String?
@@ -97,10 +100,13 @@ struct RecordingDetailView: View {
         var isLoading = true
     }
 
-    /// The pane's own error, the notes save's and the header action's, each once.
+    /// The pane's own error, the notes save's and the header action's, each
+    /// once. The Transcript tab's Regenerate has no place of its own for a
+    /// failure; the Recap tab shows it beside its button.
     private var errorLines: [String] {
         let lines = [
             errorMessage,
+            tab == .transcript && aiActionsAllowed ? appState.transcriptRecapCenter.lastError[transcriptID] : nil,
             appState.transcriptNotesCenter.saveError[transcriptID],
             appState.recordingActionsCenter.lastError[transcriptID]
         ].compactMap { $0 }
@@ -164,10 +170,15 @@ struct RecordingDetailView: View {
             chatError = nil
             utterances = nil
             chapters = nil
+            localState = nil
             transcriptScrollTarget = nil
             followup = nil
             callAudioNote = nil
             await load()
+        }
+        .followsLocalWaits(localState.map { [transcriptID: $0] } ?? [:], in: appState.databaseManager, pause: waitPause) {
+            Task { await load() }
+            onChanged()
         }
         .sheet(isPresented: Binding(
             get: { followup != nil },
@@ -203,6 +214,7 @@ struct RecordingDetailView: View {
     private func tabContent(_ transcript: MeetingTranscript) -> some View {
         let center = appState.transcriptNotesCenter
         let chaptersCenter = appState.transcriptChaptersCenter
+        let recapCenter = appState.transcriptRecapCenter
         switch tab {
         case .recap:
             RecordingRecapTab(
@@ -212,8 +224,10 @@ struct RecordingDetailView: View {
                 chapters: chapters,
                 hasSegments: utterances != nil,
                 isPrivate: transcript.isPrivate,
+                localState: localState,
                 onRetryRecap: retryRecap,
-                isRetrying: isRetryingRecap,
+                isRetrying: recapCenter.retrying.contains(transcriptID),
+                recapError: recapCenter.error(transcriptID, state: localState),
                 onGenerateChapters: generateChapters,
                 isGeneratingChapters: chaptersCenter.generating.contains(transcriptID),
                 chaptersError: chaptersCenter.lastError[transcriptID],
@@ -373,6 +387,7 @@ struct RecordingDetailView: View {
         var link: CalendarQueries.EventLink?
         var utterances: [TranscriptUtterance]?
         var chapters: MeetingChapters?
+        var localState: RecordingLocalState?
         var callAudioNote: String?
     }
 
@@ -399,10 +414,12 @@ struct RecordingDetailView: View {
                         // row is gone — the header degrades to a plain label.
                         link = try CalendarQueries.fetchEventLink(conn, id: eventID)
                     }
+                    let localState = try RecordingLocalStateQueries.fetch(conn, transcriptIDs: [transcriptID])[transcriptID]
                     // The sidecar is read here, off-main with the rest, so
                     // every field lands in one main-actor turn.
                     return LoadedDetail(row: row, recap: recap, chatRecap: chatRecap, link: link,
                                         utterances: row?.utterances, chapters: row?.parsedChapters,
+                                        localState: localState,
                                         callAudioNote: CallAudioGapNote.load(audioPath: row?.audioPath))
                 }
             }.value
@@ -423,12 +440,15 @@ struct RecordingDetailView: View {
             // the fetch), never in body evaluations or row builders.
             utterances = loaded.utterances
             chapters = loaded.chapters
+            localState = loaded.localState
             // Event recap wins; ad-hoc (or collision-guarded) recap falls back
             // to the transcript's own summary_json. Decoded ONCE here, never
             // in row builders.
             let eventRecapContent = loaded.recap?.recap.parsed
             recapContent = eventRecapContent ?? loaded.row?.parsedSummary
             chatRecapContent = loaded.chatRecap
+            if recapContent != nil { appState.transcriptRecapCenter.recapShown(transcriptID: transcriptID) }
+            if chapters != nil { appState.transcriptChaptersCenter.chaptersShown(transcriptID: transcriptID) }
             // An exact source-text match means the event recap WAS generated
             // from this recording's own transcript; anything else (including
             // no event recap at all, or a recap row whose recap_json failed
@@ -572,16 +592,11 @@ struct RecordingDetailView: View {
             errorMessage = "watchtower CLI not found"
             return
         }
-        isRetryingRecap = true
-        Task {
-            defer { isRetryingRecap = false }
-            do {
-                _ = try await service.retryRecap(transcriptID: transcriptID)
-                await load()
-                onChanged()
-            } catch {
-                errorMessage = error.localizedDescription
-            }
+        appState.transcriptRecapCenter.retry(
+            transcriptID: transcriptID, service: service, hasRecap: recapContent != nil
+        ) {
+            Task { await load() }
+            onChanged()
         }
     }
 
@@ -592,7 +607,7 @@ struct RecordingDetailView: View {
             return
         }
         appState.transcriptChaptersCenter.generate(
-            transcriptID: transcriptID, service: service
+            transcriptID: transcriptID, service: service, hasChapters: chapters != nil
         ) {
             Task { await load() }
             onChanged()

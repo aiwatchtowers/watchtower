@@ -40,6 +40,23 @@ final class TranscriptChaptersCenterTests: XCTestCase {
         XCTAssertNil(center.lastError[5])
     }
 
+    /// Chapters the daemon made after a failed run take its reason along; the
+    /// old ones do not answer a failed Re-generate.
+    func test_chaptersThatArriveClearTheReasonWhyThereWereNone() async throws {
+        let center = TranscriptChaptersCenter()
+        let fake = FakeCLIRunner(error: CLIRunnerError.nonZeroExit(code: 1, stderr: "Waiting for power"))
+        for (hasChapters, left) in [(false, nil), (true, "Waiting for power")] {
+            let done = expectation(description: "finished")
+            center.generate(transcriptID: 5, service: TranscriptSaveService(runner: fake), hasChapters: hasChapters) {
+                done.fulfill()
+            }
+            await fulfillment(of: [done], timeout: 5)
+            XCTAssertEqual(center.lastError[5], "Waiting for power")
+            center.chaptersShown(transcriptID: 5)
+            XCTAssertEqual(center.lastError[5], left)
+        }
+    }
+
     func test_generateIgnoresDuplicateStartForSameTranscript() async throws {
         let center = TranscriptChaptersCenter()
         let fake = FakeCLIRunner(stdout: Data(chaptersEnvelope.utf8))

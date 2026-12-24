@@ -31,6 +31,8 @@ final class RecordingDetailViewTests: XCTestCase {
         /// The pane's CLI; never the real one.
         var runner = FakeCLIRunner()
         var onChanged: () -> Void = {}
+        /// Ends only with the pane, unless a test gives its own.
+        var waitPause: @MainActor () async -> Void = { try? await Task.sleep(for: .seconds(3600)) }
         private let path: String
         private let window: NSWindow
         private let view: NSHostingView<AnyView>
@@ -53,6 +55,7 @@ final class RecordingDetailViewTests: XCTestCase {
             let service = TranscriptSaveService(runner: runner)
             var pane = RecordingDetailView(transcriptID: id, onDeleted: {}, onChanged: onChanged)
             pane.makeNotesService = { service }
+            pane.waitPause = waitPause
             view.rootView = AnyView(pane.environment(appState))
         }
 
@@ -81,12 +84,42 @@ final class RecordingDetailViewTests: XCTestCase {
             defer { setAssistiveClient(false) }
             // SwiftUI's elements answer without declaring the protocol.
             func button() -> AnyObject? {
-                view.accessibilityChildren()?.map { $0 as AnyObject }.first {
-                    $0.accessibilityRole?() == .button && $0.accessibilityLabel?() == label
-                }
+                element { $0.accessibilityRole?() == .button && $0.accessibilityLabel?() == label }
             }
             await until("the button \(label) is shown") { button() != nil }
             XCTAssertEqual(try XCTUnwrap(button()).accessibilityPerformPress?(), true)
+        }
+
+        /// Whether a button can be pressed; nil when it is not on screen.
+        func isEnabled(_ label: String) -> Bool? {
+            setAssistiveClient(true)
+            defer { setAssistiveClient(false) }
+            return element { $0.accessibilityRole?() == .button && $0.accessibilityLabel?() == label }?
+                .isAccessibilityEnabled?()
+        }
+
+        /// Whether a text is on screen, read as `press` finds a button.
+        func shows(_ text: String) -> Bool {
+            setAssistiveClient(true)
+            defer { setAssistiveClient(false) }
+            // By selector: called on AnyObject, `accessibilityValue` is ambiguous.
+            let value = NSSelectorFromString("accessibilityValue")
+            return element {
+                $0.accessibilityLabel?() == text
+                    || ($0.responds(to: value) && $0.perform(value)?.takeUnretainedValue() as? String == text)
+            } != nil
+        }
+
+        /// The first accessibility element that matches, scroll views included.
+        private func element(where matches: (AnyObject) -> Bool) -> AnyObject? {
+            func search(_ children: [Any]?) -> AnyObject? {
+                for child in (children ?? []).map({ $0 as AnyObject }) {
+                    if matches(child) { return child }
+                    if let found = search(child.accessibilityChildren?()) { return found }
+                }
+                return nil
+            }
+            return search(view.accessibilityChildren())
         }
 
         private func setAssistiveClient(_ isOn: Bool) {
@@ -331,5 +364,114 @@ final class RecordingDetailViewTests: XCTestCase {
         await pane.settle()
         XCTAssertNil(center.unsaved[1])
         XCTAssertEqual(center.notes[1], "# Generated")
+    }
+
+    // MARK: - The recap area
+
+    private func recapAnswer(ok: Bool, error: String = "") -> FakeCLIRunner {
+        FakeCLIRunner(stdout: Data(#"{"transcript_id":1,"recap_ok":\#(ok),"recap_error":"\#(error)"}"#.utf8))
+    }
+
+    /// `transcript recap` exits 0 when no recap was made: the reason is in
+    /// its answer.
+    func testAFailedRetryShowsItsReason() async throws {
+        let pane = try await Pane()
+        defer { pane.close() }
+        pane.runner = recapAnswer(ok: false, error: "Local server isn't running")
+        pane.show(1)
+        try await pane.press("Generate recap")
+        await pane.until("the reason is shown") { pane.shows("Local server isn't running") }
+    }
+
+    private let waitingLine = "Recap is waiting for the local model"
+
+    private func markWaiting(_ pane: Pane, _ tag: String = "meeting.recap") async throws {
+        try await pane.manager.dbPool.write {
+            try $0.execute(sql: """
+                INSERT INTO ai_local_state (kind, tag, item, at) VALUES ('waiting', ?, '1', '2026-12-24T10:00:00Z')
+                """, arguments: [tag])
+        }
+    }
+
+    /// The daemon makes the recap in another process: the line goes away on a
+    /// screen that stays open, and with it the reason of an earlier retry.
+    func testTheWaitingLineGoesAwayWhenTheDaemonMadeTheRecap() async throws {
+        let pane = try await Pane()
+        defer { pane.close() }
+        try await markWaiting(pane)
+        let (ticks, tick) = AsyncStream<Void>.makeStream()
+        pane.waitPause = { for await _ in ticks { break } }
+        pane.runner = recapAnswer(ok: false, error: "Waiting for power")
+        pane.show(1)
+        try await pane.press("Retry recap")
+        await pane.until("the reason is shown") { pane.shows("Waiting for power") }
+        XCTAssertTrue(pane.shows(waitingLine))
+        XCTAssertFalse(pane.shows("No recap yet"))
+
+        try await pane.manager.dbPool.write {
+            try $0.execute(sql: "DELETE FROM ai_local_state")
+            try $0.execute(sql: #"UPDATE meeting_transcripts SET summary_json = '{"summary":"Agreed on dates","key_decisions":[],"action_items":[],"open_questions":[]}' WHERE id = 1"#)
+        }
+        tick.yield()
+        await pane.until("the recap is shown") { pane.shows("Agreed on dates") }
+        XCTAssertFalse(pane.shows(waitingLine))
+        XCTAssertFalse(pane.shows("Waiting for power"))
+    }
+
+    /// Start a retry, leave, come back: it still runs, then its reason is there.
+    func testARetryOutlivesThePane() async throws {
+        let pane = try await Pane()
+        defer { pane.close() }
+        let (gate, open) = AsyncStream<Void>.makeStream()
+        let runner = recapAnswer(ok: false, error: "Waiting for power")
+        runner.onRun = { _ in for await _ in gate { break } }
+        pane.runner = runner
+        pane.show(1)
+        try await pane.press("Generate recap")
+        pane.leaveMeeting()
+
+        pane.show(1)
+        await pane.until("the button is back") { pane.isEnabled("Generate recap") != nil }
+        XCTAssertEqual(pane.isEnabled("Generate recap"), false)
+        open.yield()
+        await pane.until("the reason is shown") { pane.shows("Waiting for power") }
+        XCTAssertEqual(pane.isEnabled("Generate recap"), true)
+        XCTAssertEqual(runner.invocations.count, 1)
+    }
+
+    func testAPrivateRecordingShowsNoWaitingLine() async throws {
+        let pane = try await Pane()
+        defer { pane.close() }
+        try await markWaiting(pane)
+        try await pane.manager.dbPool.write { try $0.execute(sql: "UPDATE meeting_transcripts SET private = 1 WHERE id = 1") }
+        pane.show(1)
+        await pane.until("the recap area is shown") { pane.shows("No recap yet") }
+        XCTAssertFalse(pane.shows(waitingLine))
+    }
+
+    /// The answers of a pressed action that found the local model away.
+    func testPressedChaptersAndNotesShowTheReason() async throws {
+        let pane = try await Pane()
+        defer { pane.close() }
+        try await pane.manager.dbPool.write {
+            try $0.execute(sql: """
+                UPDATE meeting_transcripts SET summary_json = '{"summary":"Agreed on dates","key_decisions":[],"action_items":[],"open_questions":[]}',
+                    segments_json = '[{"idx":0,"start_sec":0,"end_sec":1,"speaker":"Speaker 1","text":"text","deleted":false}]'
+                WHERE id = 1
+                """)
+        }
+        try await markWaiting(pane, "meeting.chapters")
+        let refusal = "2026/12/24 10:00:00 a log line\nLocal server isn't running\n"
+        pane.runner = FakeCLIRunner(error: CLIRunnerError.nonZeroExit(code: 1, stderr: refusal))
+        pane.show(1)
+        await pane.until("the chapters' line is shown") { pane.shows("Chapters are waiting for the local model") }
+        XCTAssertFalse(pane.shows(waitingLine))
+        XCTAssertTrue(pane.shows("Agreed on dates"))
+        try await pane.press("Generate chapters")
+        await pane.until("the chapters' reason is shown") { pane.shows("Local server isn't running") }
+
+        try await pane.open(.notes)
+        try await pane.press("Generate")
+        await pane.until("the notes' reason is shown") { pane.shows("Local server isn't running") }
     }
 }
