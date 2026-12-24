@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"context"
+	"encoding/json"
 	"io"
 	"log"
 	"net/http"
@@ -62,6 +63,37 @@ func emptyOllama(t *testing.T) *atomic.Int64 {
 	t.Cleanup(srv.Close)
 	t.Setenv("WATCHTOWER_AI_OLLAMA_URL", srv.URL)
 	return requests
+}
+
+// localOllama is a server that holds the model "qwen" on this Mac and answers
+// every chat with reply. It returns the number of chats.
+func localOllama(t *testing.T, reply string) *atomic.Int64 {
+	t.Helper()
+	content, err := json.Marshal(reply)
+	require.NoError(t, err)
+	answers := map[string]string{
+		"/api/tags":     `{"models":[{"name":"qwen:latest","model":"qwen:latest"}]}`,
+		"/api/show":     `{"details":{"format":"gguf"},"model_info":{"qwen.context_length":131072}}`,
+		"/api/generate": `{"done":true,"done_reason":"load"}`,
+		"/api/ps":       `{"models":[{"name":"qwen:latest","model":"qwen:latest","context_length":131072}]}`,
+		"/v1/chat/completions": `{"choices":[{"message":{"role":"assistant","content":` + string(content) +
+			`},"finish_reason":"stop"}],"usage":{"prompt_tokens":1,"completion_tokens":1}}`,
+	}
+	chats := &atomic.Int64{}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		answer, ok := answers[r.URL.Path]
+		if !ok {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		if r.URL.Path == "/v1/chat/completions" {
+			chats.Add(1)
+		}
+		_, _ = io.WriteString(w, answer)
+	}))
+	t.Cleanup(srv.Close)
+	t.Setenv("WATCHTOWER_AI_OLLAMA_URL", srv.URL)
+	return chats
 }
 
 func requireLocalWait(t *testing.T, err error) {
