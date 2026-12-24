@@ -47,6 +47,13 @@ enum OnboardingAgentShotFixtures {
             otherProviderFailure: OnboardingAgentChoice.otherFailureLine(code: "transport", error: nil)
         )
         otherFailed.applyDefault(configured: "ollama")
+        // A launch-pending agent's failure: nothing preselected.
+        var pendingFailed = OnboardingAgentChoice(
+            statuses: [.claude: .ready, .codex: .notInstalled],
+            otherProvider: "Sample",
+            otherProviderFailure: OnboardingAgentChoice.otherFailureLine(code: "transport", error: nil)
+        )
+        pendingFailed.otherIsPendingAgent = true
         var signingIn = choice(.signedOut, .notInstalled)
         signingIn.signInStarted()
         var updating = choice(.signedOut, .notInstalled)
@@ -85,6 +92,7 @@ enum OnboardingAgentShotFixtures {
             Scene(name: "policy-both", choice: choice(.forbidden, .forbidden)),
             Scene(name: "other-provider", choice: other),
             Scene(name: "other-provider-failed", choice: otherFailed),
+            Scene(name: "pending-agent-failed", choice: pendingFailed),
             Scene(name: "continuing", choice: bothReady, continuing: true),
             Scene(name: "save-error", choice: bothReady,
                   error: OnboardingAgentChoice.saveFailure + " config set ai.provider: permission denied"),

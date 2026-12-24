@@ -233,7 +233,17 @@ never in a loop. With no agent the setup panel shows the curl installers
 and **Other ways to install**; a provider set elsewhere (Ollama / Local, or
 a known agent whose sessions cannot start yet, `launch_pending`) shows one
 line and is tested as before. When the test of such a pending agent fails, the
-tiles come back with nothing preselected, so only the owner's pick replaces it.
+tiles come back with nothing preselected and a **Check again** button, so only
+the owner's pick replaces it. `ai.provider` has two writers here, Settings → AI
+and this step's Continue, and the later choice wins: the step remembers the
+provider configured when its check started and at the owner's last tap, and when
+Settings has since moved it to or from a pending agent, Continue (or coming
+back to the window) writes nothing, drops the stale result and an older tap,
+and checks the new provider; the owner then presses Continue again. A tap made
+after the change wins, also while that check runs, unless the tapped agent is
+not ready and the configured one passed (then the configured one stays and
+nothing is written). A change during the check runs one more. Changes among Claude, Codex, Ollama and unknown ids start no
+such recheck.
 
 **People load.** A Slack account connected during onboarding (or one
 already there on a relaunch mid-onboarding) starts `watchtower sync --users-only --progress-json

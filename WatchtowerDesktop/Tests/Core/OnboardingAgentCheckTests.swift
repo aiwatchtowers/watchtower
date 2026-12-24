@@ -217,6 +217,16 @@ final class OnboardingAgentCheckTests: XCTestCase {
         XCTAssertNil(result.statuses[Agent(registryID: "sample-agent")])
     }
 
+    func testTilesOnlySkipsTheConfiguredProvider() async {
+        await registerSample()
+        let calls = Calls()
+        let result = await OnboardingAgentCheck.runTiles(probes(configured: "sample-agent", calls: calls) { _, _ in Result(ok: true) })
+        XCTAssertNil(result.otherProvider)
+        XCTAssertEqual(result.statuses[.claude], .ready)
+        let tested = await calls.tested
+        XCTAssertEqual(Set(tested), ["claude", "codex"])
+    }
+
     /// Once it can start, the same agent is one of the tiles.
     func testLaunchableConfiguredAgentIsNoOtherProvider() async {
         await registerSample(launchPending: "")

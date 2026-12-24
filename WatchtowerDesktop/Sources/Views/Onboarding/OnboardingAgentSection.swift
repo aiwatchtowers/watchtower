@@ -41,6 +41,11 @@ struct OnboardingAgentSection: View {
                 .accessibilityLabel(OnboardingAgentChoice.title)
                 if let setup = choice.setup {
                     setupPanel(setup)
+                } else if choice.showsCheckAgain {
+                    Button(OnboardingAgentChoice.Setup.checkAgain, action: onCheckAgain)
+                        .buttonStyle(.kitSecondary)
+                        .controlSize(.small)
+                        .disabled(choice.checkInFlight)
                 }
             }
         }
