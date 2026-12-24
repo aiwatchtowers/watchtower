@@ -12,6 +12,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -162,6 +163,11 @@ func withPrimary(d Doc) Doc {
 // about 7 s (testdata/capture-1.0.125). Tests shorten it.
 var authBudget = 10 * time.Second
 
+// loginShellTimeout caps each login shell of one Live's binary lookups. Only
+// this document's lookups are capped: the daemon and every start wait for
+// Claude's and Codex's shells. Tests shorten it.
+var loginShellTimeout = harness.LoginShellTimeout
+
 // lookupLimit is the longest the binary lookups of one Live take: four login
 // shells (Claude Code one, Codex two, Copilot one), each killed after
 // harness.LoginShellTimeout plus LoginShellReap. The Desktop's
@@ -169,13 +175,14 @@ var authBudget = 10 * time.Second
 const lookupLimit = 24 * time.Second
 
 // Live is the registry as this machine sees it: the configured defaults and
-// each module's binary and sign-in state, read through e.
+// each module's binary and sign-in state, read through e. ctx ends the login
+// shells and the probes; the rows read before it ended are not trustworthy.
 func Live(ctx context.Context, e harness.Env) Doc { return live(ctx, e, true) }
 
 // LivePaths is Live without the sign-in state: auth stays out of the rows,
 // so no module runs its sign-in probe (a child process for some, seconds
 // long). For the plain-text `agents` list, which never shows auth.
-func LivePaths(e harness.Env) Doc { return live(context.Background(), e, false) }
+func LivePaths(ctx context.Context, e harness.Env) Doc { return live(ctx, e, false) }
 
 func live(ctx context.Context, e harness.Env, auth bool) Doc {
 	d := Static()
@@ -187,8 +194,11 @@ func live(ctx context.Context, e harness.Env, auth bool) Doc {
 	if e.Config != nil && e.Config.AI.Provider != "" {
 		d.DefaultProvider = e.Config.AI.Provider
 	}
+	e.LoginShell = &harness.LoginShellLimit{Ctx: ctx, Timeout: loginShellTimeout}
+	binaries := map[harness.ID]string{}
 	d.Harnesses = rows(func(h harness.Harness, s *Setup) {
 		path, _ := h.Setup().Binary(e)
+		binaries[h.ID()] = path
 		found := path != "" && filepath.IsAbs(path)
 		s.Found = &found
 		if found {
@@ -198,10 +208,11 @@ func live(ctx context.Context, e harness.Env, auth bool) Doc {
 	if !auth {
 		return d
 	}
-	// The binaries are known (each module keeps its login shell's answer), so
-	// a slow lookup takes nothing from the probes. A probe past the budget
+	// The probes get the binaries just found instead of looking them up again,
+	// so a slow lookup takes nothing from their budget. A probe past the budget
 	// ends as unknown (Setup.AuthStatus reads ctx): one hung CLI never costs
 	// the caller the other rows.
+	e.Overrides = withBinaries(e.Overrides, binaries)
 	ctx, cancel := context.WithTimeout(ctx, authBudget)
 	defer cancel()
 	for i := range d.Harnesses {
@@ -213,6 +224,23 @@ func live(ctx context.Context, e harness.Env, auth bool) Doc {
 		r.Setup.Auth = &Auth{State: string(h.Setup().AuthStatus(ctx, e))}
 	}
 	return d
+}
+
+// withBinaries is o with each module's lookup answered by found.
+func withBinaries(o map[harness.ID]harness.Override, found map[harness.ID]string) map[harness.ID]harness.Override {
+	out := make(map[harness.ID]harness.Override, len(found))
+	maps.Copy(out, o)
+	for id, path := range found {
+		v := out[id]
+		v.Binary = func() (string, error) {
+			if path == "" {
+				return "", errors.New("no binary found")
+			}
+			return path, nil
+		}
+		out[id] = v
+	}
+	return out
 }
 
 func rows(live func(harness.Harness, *Setup)) []Row {

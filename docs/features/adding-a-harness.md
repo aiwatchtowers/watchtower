@@ -172,11 +172,15 @@ module declares it, command name first, with no binary lookup; `version` and
 `auth.detail` are null (nothing probes them yet). `found`, `path` and `auth` are the
 live document's only: every module's `Setup.Binary` first, then one `AuthStatus` each under
 one shared 10 s budget (`authBudget`), which the lookups spend nothing of: a probe past it
-reads `unknown` and the other rows stay. A lookup that runs a login shell runs it through
-`harness.LoginShellOutput` or a bound like it (killed with its process group after
-`harness.LoginShellTimeout`, 5 s, then read as a failed lookup). All lookups together take
-at most `lookupLimit` (24 s: four login shells); a module that adds a login shell raises it,
-and the Desktop's `AgentRegistryLoader.timeout` (40 s) stays above both sums. `launch_pending` is the reason of
+reads `unknown` and the other rows stay. The `agents` command alone caps the login shells of
+its lookups, through `Env.LoginShell`: a module whose lookup runs one passes that limit to
+`harness.LoginShellOutput`, which kills the shell with its process group after
+`harness.LoginShellTimeout` (5 s) or when the command's context ends; it then reads as a failed
+lookup, and the module keeps no answer of a limited lookup. Without a limit (the daemon, every
+start) Claude Code's and Codex's lookups wait for the shell however slow the profile is;
+Copilot's has the 5 s everywhere. All lookups of one document take at most `lookupLimit` (24 s:
+four login shells); a module that adds a login shell raises it, and the Desktop's
+`AgentRegistryLoader.timeout` (40 s) stays above both sums. `launch_pending` is the reason of
 `harness.LaunchPending`, `""` for an agent that can start: the Desktop's choice lists offer
 only `AgentKind.launchable`, and a configured default that is pending is refused with the
 reason, never run as another agent. The same

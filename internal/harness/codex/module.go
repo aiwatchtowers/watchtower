@@ -131,8 +131,14 @@ func (setup) Binary(e harness.Env) (string, string) {
 		}
 	}
 	find := func() (string, error) {
-		// FindBinary's bare "codex" fallback means no install was found.
-		if p := FindBinary(""); filepath.IsAbs(p) {
+		var p string
+		if e.LoginShell != nil {
+			p = findBinaryIn(e.LoginShell)
+		} else {
+			p = FindBinary("")
+		}
+		// The bare "codex" fallback means no install was found.
+		if filepath.IsAbs(p) {
 			return p, nil
 		}
 		return "", errors.New("codex not found")

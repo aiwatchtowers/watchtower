@@ -1,57 +1,71 @@
 package claude
 
 import (
+	"context"
 	"os"
 	"path/filepath"
-	"strconv"
-	"strings"
-	"syscall"
 	"testing"
 	"time"
+
+	"watchtower/internal/harness"
+	"watchtower/internal/harness/harnesstest"
 )
 
-// A login shell that hangs is killed after loginShellTimeout and reads as a
-// failed lookup: FindBinary and RichPATH fall back, never wait for it.
+func fakeCLI(t *testing.T, dir string) string {
+	t.Helper()
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	p := filepath.Join(dir, "claude")
+	if err := os.WriteFile(p, []byte("#!/bin/sh\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+// Under a limit a hung login shell reads as a failed lookup: the binary is
+// the one in a well-known folder.
 func TestLoginShellLookups_HangingShellFallsBack(t *testing.T) {
 	resetCache()
 	t.Cleanup(resetCache)
-	prev := loginShellTimeout
-	loginShellTimeout = 200 * time.Millisecond
-	t.Cleanup(func() { loginShellTimeout = prev })
-	dir := t.TempDir()
-	pids := filepath.Join(dir, "pids")
-	shell := filepath.Join(dir, "shell")
-	if err := os.WriteFile(shell, []byte("#!/bin/sh\necho $$ >> '"+pids+"'\nexec /bin/sleep 600\n"), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() {
-		b, _ := os.ReadFile(pids)
-		for _, f := range strings.Fields(string(b)) {
-			if pid, err := strconv.Atoi(f); err == nil && pid > 0 {
-				_ = syscall.Kill(pid, syscall.SIGKILL)
-			}
-		}
-	})
-	t.Setenv("SHELL", shell)
-	t.Setenv("PATH", dir)
-	t.Setenv("HOME", dir)
-
+	hung := harnesstest.SetHungLoginShell(t)
+	want := fakeCLI(t, filepath.Join(hung.Dir, ".local", "bin"))
+	l := &harness.LoginShellLimit{Ctx: context.Background(), Timeout: 200 * time.Millisecond}
+	var which, found string
 	done := make(chan struct{})
-	var which, path, bin, rich string
 	go func() {
 		defer close(done)
-		which, path = loginShellWhich("claude"), loginShellPATH()
-		bin, rich = FindBinary(""), RichPATH()
+		which = loginShellWhichIn(l, "claude")
+		found, _ = setup{}.Binary(harness.Env{LoginShell: l})
 	}()
-	select {
-	case <-done:
-	case <-time.After(30 * time.Second):
-		t.Fatal("a lookup still waits for the hung login shell")
+	if err := hung.Join(done); err != nil {
+		t.Fatal(err)
 	}
-	if which != "" || path != "" {
-		t.Errorf("the hung shell answered %q, %q", which, path)
+	if which != "" {
+		t.Errorf("the hung shell answered %q", which)
 	}
-	if bin == "" || !strings.Contains(rich, dir) {
-		t.Errorf("FindBinary = %q, RichPATH = %q; want their fallbacks", bin, rich)
+	if found != want {
+		t.Errorf("Binary = %q, want the fallback %q", found, want)
+	}
+	if err := hung.Gone(); err != nil {
+		t.Error(err)
+	}
+}
+
+// A login profile slower than the `agents` cap still names the binary to
+// everyone else: the default lookup waits for it, and a capped lookup that
+// gave up before it, in the same process, leaves no answer behind.
+func TestFindBinary_WaitsForASlowLoginShell(t *testing.T) {
+	resetCache()
+	t.Cleanup(resetCache)
+	custom := filepath.Join(t.TempDir(), "custom")
+	want := fakeCLI(t, custom)
+	harnesstest.SetLoginShell(t, "/bin/sleep 1\necho '"+want+"'\n")
+	capped, _ := setup{}.Binary(harness.Env{LoginShell: &harness.LoginShellLimit{Ctx: context.Background(), Timeout: 50 * time.Millisecond}})
+	if capped == want {
+		t.Fatal("the shell answered within the cap")
+	}
+	if got := FindBinary(""); got != want {
+		t.Fatalf("FindBinary = %q, want %q", got, want)
 	}
 }

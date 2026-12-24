@@ -4,6 +4,9 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
+	"strings"
+	"syscall"
 	"testing"
 
 	"watchtower/internal/harness"
@@ -115,6 +118,13 @@ func TestCopilotFindBinaryRichPATH(t *testing.T) {
 // readLoginPATH answers the login shell's PATH; a shell that fails, prints
 // nothing or prints the inherited PATH answers "" (the caller keeps it).
 func TestCopilotReadLoginPATH(t *testing.T) {
+	child := filepath.Join(t.TempDir(), "child")
+	t.Cleanup(func() {
+		b, _ := os.ReadFile(child)
+		if pid, err := strconv.Atoi(strings.TrimSpace(string(b))); err == nil && pid > 1 {
+			_ = syscall.Kill(pid, syscall.SIGKILL)
+		}
+	})
 	shell := func(body string) string {
 		p := filepath.Join(t.TempDir(), "sh")
 		if err := os.WriteFile(p, []byte("#!/bin/sh\n"+body+"\n"), 0o700); err != nil {
@@ -128,6 +138,8 @@ func TestCopilotReadLoginPATH(t *testing.T) {
 		"same as ours":   {`echo /usr/bin:/bin`, ""},
 		"fails":          {`exit 1`, ""},
 		"prints nothing": {`:`, ""},
+		// A process the profile left on stdout does not cost the answer.
+		"background child": {"/bin/sleep 600 &\necho $! > '" + child + "'\necho /opt/acme/bin:/usr/bin", "/opt/acme/bin:/usr/bin"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			if got := readLoginPATH(shell(c.body)); got != c.want {

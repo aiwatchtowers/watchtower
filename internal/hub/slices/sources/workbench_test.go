@@ -299,6 +299,8 @@ func TestWorkbenchDefaultAgentNotLaunchableIsItself(t *testing.T) {
 	for _, c := range []struct{ kind, want string }{
 		{"copilot", sessionagent.MustFor("copilot").WireAgent()},
 		{"gemini", "gemini"},
+		// No kind either, though it is another agent's wire value.
+		{"codex_cli", `unknown agent "codex_cli"`},
 		{"", "claude_code"},
 	} {
 		src := Workbench(d, WorkbenchOptions{Home: home, DefaultAgent: func() agentkind.Kind { return agentkind.Kind(c.kind) }})

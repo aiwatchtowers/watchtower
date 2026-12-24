@@ -18,10 +18,6 @@ var (
 
 	cachedPATH   string
 	cachedPATHMu sync.Once
-
-	// loginShellTimeout bounds each login shell a lookup runs; past it the
-	// lookup falls back as on a failed one. Tests shorten it.
-	loginShellTimeout = harness.LoginShellTimeout
 )
 
 // FindBinary looks up the Codex CLI binary.
@@ -40,20 +36,28 @@ func FindBinary(override string) string {
 	cachedBinaryMu.Do(func() {
 		// Use RichPATH so version-manager binaries (nvm, volta, fnm)
 		// are found before stale system-wide installs (e.g. /usr/local/bin).
-		richPATH := RichPATH()
-		if p, err := lookPathIn("codex", richPATH); err == nil {
-			cachedBinary = p
-			return
-		}
-		// Login shell: loads .zshrc/.bash_profile → full PATH.
-		if p := loginShellWhich("codex"); p != "" {
-			cachedBinary = p
-			return
-		}
-		cachedBinary = "codex" // fallback — let exec report the error
+		cachedBinary = findBinary(RichPATH(), loginShellWhich)
 	})
 
 	return cachedBinary
+}
+
+// findBinaryIn is FindBinary("") for one caller that cannot wait for a slow
+// profile: its login shells end at l and the answers are not kept.
+func findBinaryIn(l *harness.LoginShellLimit) string {
+	return findBinary(richPATHOn(loginShellPATHIn(l)),
+		func(name string) string { return loginShellWhichIn(l, name) })
+}
+
+func findBinary(richPATH string, which func(name string) string) string {
+	if p, err := lookPathIn("codex", richPATH); err == nil {
+		return p
+	}
+	// Login shell: loads .zshrc/.bash_profile → full PATH.
+	if p := which("codex"); p != "" {
+		return p
+	}
+	return "codex" // fallback — let exec report the error
 }
 
 // RuntimePATH adds known version-manager and system tool directories to the
@@ -68,15 +72,18 @@ func RuntimePATH() string { return enrichPATH(os.Getenv("PATH")) }
 // installed via version managers.
 // The result is cached after the first call.
 func RichPATH() string {
-	cachedPATHMu.Do(func() {
-		base := loginShellPATH()
-		if base == "" {
-			base = os.Getenv("PATH")
-		}
-		cachedPATH = enrichPATH(base)
-	})
+	cachedPATHMu.Do(func() { cachedPATH = richPATHOn(loginShellPATH()) })
 
 	return cachedPATH
+}
+
+// richPATHOn enriches the login shell's PATH, the inherited one when the
+// shell gave none.
+func richPATHOn(login string) string {
+	if login == "" {
+		login = os.Getenv("PATH")
+	}
+	return enrichPATH(login)
 }
 
 // enrichPATH prepends well-known tool directories (nvm, volta, fnm, Homebrew)
@@ -150,14 +157,17 @@ func loginShell() string {
 	return "/bin/bash"
 }
 
-func loginShellWhich(name string) string {
+func loginShellWhich(name string) string { return loginShellWhichIn(nil, name) }
+
+// loginShellWhichIn is loginShellWhich with its shell ended at l.
+func loginShellWhichIn(l *harness.LoginShellLimit, name string) string {
 	for _, c := range name {
 		if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_') {
 			return ""
 		}
 	}
 	sh := loginShell()
-	out, err := harness.LoginShellOutput(sh, "which "+name, loginShellTimeout)
+	out, err := harness.LoginShellOutput(l, sh, "which "+name)
 	if err != nil {
 		return ""
 	}
@@ -171,9 +181,12 @@ func loginShellWhich(name string) string {
 	return ""
 }
 
-func loginShellPATH() string {
+func loginShellPATH() string { return loginShellPATHIn(nil) }
+
+// loginShellPATHIn is loginShellPATH with its shell ended at l.
+func loginShellPATHIn(l *harness.LoginShellLimit) string {
 	sh := loginShell()
-	out, err := harness.LoginShellOutput(sh, "echo $PATH", loginShellTimeout)
+	out, err := harness.LoginShellOutput(l, sh, "echo $PATH")
 	if err != nil {
 		return ""
 	}

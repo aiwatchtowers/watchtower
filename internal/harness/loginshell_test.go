@@ -1,8 +1,7 @@
-package harness
+package harness_test
 
 import (
 	"context"
-	"errors"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -10,7 +9,15 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"watchtower/internal/harness"
+	"watchtower/internal/harness/harnesstest"
 )
+
+// limits are the two ways a lookup runs its shell.
+func limits() map[string]*harness.LoginShellLimit {
+	return map[string]*harness.LoginShellLimit{"no limit": nil, "limit": {Ctx: context.Background(), Timeout: time.Hour}}
+}
 
 func writeShell(t *testing.T, body string) string {
 	t.Helper()
@@ -23,68 +30,96 @@ func writeShell(t *testing.T, body string) string {
 
 // The command runs in a login shell and its stdout comes back.
 func TestLoginShellOutput(t *testing.T) {
-	shell := writeShell(t, `printf '%s|' "$@"`)
-	got, err := LoginShellOutput(shell, "echo hi", time.Hour)
-	if err != nil || got != "-l|-c|echo hi|" {
-		t.Fatalf("output = %q, %v", got, err)
-	}
-	if got, err := LoginShellOutput(writeShell(t, "echo x; exit 3\n"), "echo hi", time.Hour); err == nil || got != "" {
-		t.Fatalf("a failed shell answered %q, %v", got, err)
+	for name, l := range limits() {
+		t.Run(name, func(t *testing.T) {
+			got, err := harness.LoginShellOutput(l, writeShell(t, `printf '%s|' "$@"`), "echo hi")
+			if err != nil || got != "-l|-c|echo hi|" {
+				t.Fatalf("output = %q, %v", got, err)
+			}
+			if got, err := harness.LoginShellOutput(l, writeShell(t, "echo x; exit 3\n"), "echo hi"); err == nil || got != "" {
+				t.Fatalf("a failed shell answered %q, %v", got, err)
+			}
+		})
 	}
 }
 
 // A profile that leaves a background process on the shell's stdout does not
 // cost the answer: the shell itself exited well.
 func TestLoginShellOutput_BackgroundChildKeepsTheAnswer(t *testing.T) {
-	pidFile := filepath.Join(t.TempDir(), "pid")
-	shell := writeShell(t, "/bin/sleep 600 &\necho $! > '"+pidFile+"'\necho /opt/example/bin\n")
-	t.Cleanup(func() {
-		if pid := readPID(pidFile); pid > 0 {
-			_ = syscall.Kill(pid, syscall.SIGKILL)
-		}
-	})
-	got, err := LoginShellOutput(shell, "echo $PATH", time.Hour)
-	if err != nil || strings.TrimSpace(got) != "/opt/example/bin" {
-		t.Fatalf("output = %q, %v; want the shell's answer", got, err)
+	for name, l := range limits() {
+		t.Run(name, func(t *testing.T) {
+			pidFile := filepath.Join(t.TempDir(), "pid")
+			shell := writeShell(t, "/bin/sleep 600 &\necho $! > '"+pidFile+"'\necho /opt/example/bin\n")
+			t.Cleanup(func() {
+				b, _ := os.ReadFile(pidFile)
+				if pid, err := strconv.Atoi(strings.TrimSpace(string(b))); err == nil && pid > 1 {
+					_ = syscall.Kill(pid, syscall.SIGKILL)
+				}
+			})
+			got, err := harness.LoginShellOutput(l, shell, "echo $PATH")
+			if err != nil || strings.TrimSpace(got) != "/opt/example/bin" {
+				t.Fatalf("output = %q, %v; want the shell's answer", got, err)
+			}
+		})
 	}
 }
 
-// A login shell that hangs, with a child holding its stdout, ends with ctx:
-// no answer, and its whole process group is killed.
+// Without a limit nothing here would kill the shell on a Ctrl-C, so it stays
+// in this process's group, which the terminal signals. With one it leads its
+// own group.
+func TestLoginShellOutput_ProcessGroup(t *testing.T) {
+	shell := writeShell(t, "echo $$ $(/bin/ps -o pgid= -p $$)\n")
+	for name, l := range limits() {
+		t.Run(name, func(t *testing.T) {
+			out, err := harness.LoginShellOutput(l, shell, "")
+			f := strings.Fields(out)
+			if err != nil || len(f) != 2 {
+				t.Fatalf("output = %q, %v", out, err)
+			}
+			want := strconv.Itoa(syscall.Getpgrp())
+			if l != nil {
+				want = f[0]
+			}
+			if f[1] != want {
+				t.Fatalf("shell %s runs in group %s, want %s", f[0], f[1], want)
+			}
+		})
+	}
+}
+
+// A hung login shell ends with its limit, by the timeout or by the caller's
+// context, and so does the child that holds its stdout.
 func TestLoginShellOutput_HangKillsTheGroup(t *testing.T) {
-	fifo := filepath.Join(t.TempDir(), "ready")
-	if err := syscall.Mkfifo(fifo, 0o600); err != nil {
-		t.Fatal(err)
+	for _, c := range []struct {
+		name    string
+		timeout time.Duration
+	}{{"timeout", time.Second}, {"cancel", time.Hour}} {
+		t.Run(c.name, func(t *testing.T) {
+			hung := harnesstest.SetHungLoginShell(t)
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			var out string
+			var err error
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				out, err = harness.LoginShellOutput(&harness.LoginShellLimit{Ctx: ctx, Timeout: c.timeout}, os.Getenv("SHELL"), "echo $PATH")
+			}()
+			if c.name == "cancel" {
+				if err := hung.Started(); err != nil {
+					t.Error(err)
+				}
+				cancel()
+			}
+			if err := hung.Join(done); err != nil {
+				t.Fatal(err)
+			}
+			if err == nil || out != "" {
+				t.Errorf("a killed shell answered %q, %v", out, err)
+			}
+			if err := hung.Gone(); err != nil {
+				t.Fatal(err)
+			}
+		})
 	}
-	shell := writeShell(t, "/bin/sleep 600 &\necho $$ $! > '"+fifo+"'\nwait\n")
-	ctx, cancel := context.WithCancel(t.Context())
-	defer cancel()
-	done := make(chan error, 1)
-	go func() { _, err := loginShellOutput(ctx, shell, "echo $PATH"); done <- err }()
-	b, err := os.ReadFile(fifo) // the shell is up once it wrote its pids
-	if err != nil {
-		t.Fatal(err)
-	}
-	pids := strings.Fields(string(b))
-	if len(pids) != 2 {
-		t.Fatalf("pids %q", b)
-	}
-	pid, err := strconv.Atoi(pids[0])
-	if err != nil || pid <= 0 {
-		t.Fatalf("pid %q: %v", b, err)
-	}
-	t.Cleanup(func() { _ = syscall.Kill(-pid, syscall.SIGKILL) })
-	cancel()
-	if err := <-done; err == nil {
-		t.Fatal("a killed shell answered")
-	}
-	if err := syscall.Kill(pid, 0); !errors.Is(err, syscall.ESRCH) {
-		t.Errorf("the shell (pid %d) is still running: %v", pid, err)
-	}
-}
-
-func readPID(path string) int {
-	b, _ := os.ReadFile(path)
-	pid, _ := strconv.Atoi(strings.TrimSpace(string(b)))
-	return pid
 }

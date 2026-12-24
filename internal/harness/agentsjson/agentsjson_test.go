@@ -21,6 +21,7 @@ import (
 	_ "watchtower/internal/harness/all"
 	"watchtower/internal/harness/copilot"
 	"watchtower/internal/harness/copilot/copilottest"
+	"watchtower/internal/harness/harnesstest"
 )
 
 // The bundled agent_capabilities.json (both copies) and the Desktop's two
@@ -240,7 +241,7 @@ func TestSetupShapeMatchesSpec(t *testing.T) {
 func TestLivePathsRunsNoAuthProbe(t *testing.T) {
 	lookups := 0
 	t.Cleanup(harness.RegisterTemporary(noAuthProbe{setupProbe{lookups: &lookups}}))
-	d := LivePaths(noBinaries(t))
+	d := LivePaths(t.Context(), noBinaries(t))
 	var row *Row
 	for i := range d.Harnesses {
 		if d.Harnesses[i].ID == "setup-probe" {
@@ -335,13 +336,27 @@ func TestLiveLookupsSpendNoSignInBudget(t *testing.T) {
 	assert.GreaterOrEqual(t, deadline.Sub(lookedUp), authBudget)
 }
 
+// A login shell that hangs costs each lookup its cap, never the list.
+func TestLivePathsHungLoginShellIsCapped(t *testing.T) {
+	prev := loginShellTimeout
+	loginShellTimeout = 200 * time.Millisecond
+	t.Cleanup(func() { loginShellTimeout = prev })
+	hung := harnesstest.SetHungLoginShell(t)
+	var d Doc
+	done := make(chan struct{})
+	go func() { defer close(done); d = LivePaths(context.Background(), harness.Env{}) }()
+	require.NoError(t, hung.Join(done))
+	assert.Len(t, d.Harnesses, len(harness.All()))
+	require.NoError(t, hung.Gone())
+}
+
 // lookupLimit covers every login shell the modules' lookups may run, each at
 // its full timeout. A child process counts them (each module reads its shell
 // once per process), with a login shell that only logs its start.
 func TestLookupLimitCoversEveryLoginShell(t *testing.T) {
 	const child = "WT_TEST_LOOKUP_CHILD"
 	if os.Getenv(child) != "" {
-		LivePaths(harness.Env{})
+		LivePaths(t.Context(), harness.Env{})
 		return
 	}
 	dir := t.TempDir()
