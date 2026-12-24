@@ -293,12 +293,12 @@ func newRawFixture(t *testing.T) *rawFixture {
 }
 
 // tick writes ai.local_only with sources ticked; enabled is the main switch.
-// The commands that follow run as new processes would, which have not seen the
-// earlier settings.
+// The commands that follow run as new processes would on a Mac without the
+// earlier settings, so their marker goes too.
 func (f *rawFixture) tick(t *testing.T, enabled bool, sources ...string) {
 	t.Helper()
 	localOnlySeenOn.Delete(f.config)
-	localOnlySeenTicked.Delete(f.config)
+	_ = os.Remove(f.config + markerSuffix)
 	body := fmt.Sprintf("active_workspace: test\ndb:\n  schema_format: %d\n", db.CurrentSchemaFormat)
 	if len(sources) > 0 {
 		body += fmt.Sprintf("ai:\n  local_only:\n    enabled: %v\n    model: qwen\n    sources: [%s]\n", enabled, strings.Join(sources, ", "))

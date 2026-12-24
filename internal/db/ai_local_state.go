@@ -91,23 +91,6 @@ func (db *DB) LocalWaitingByTag() (map[string]LocalWaitingTag, error) {
 	return out, rows.Err()
 }
 
-// LocalWaitingSince returns the earliest waiting time over all tags; false
-// when nothing waits.
-func (db *DB) LocalWaitingSince() (time.Time, bool, error) {
-	var at sql.NullString
-	if err := db.QueryRow(`SELECT MIN(at) FROM ai_local_state WHERE kind = 'waiting'`).Scan(&at); err != nil {
-		return time.Time{}, false, fmt.Errorf("reading since when work waits for the local model: %w", err)
-	}
-	if !at.Valid {
-		return time.Time{}, false, nil
-	}
-	since, err := time.Parse(time.RFC3339, at.String)
-	if err != nil {
-		return time.Time{}, false, fmt.Errorf("reading since when work waits for the local model: %w", err)
-	}
-	return since, true, nil
-}
-
 // RecordLocalFailure counts one failed attempt of the local model at an item.
 // The failure that reaches localFailureLimit turns the item's failing row into
 // a skipped one and drops its waiting row: nothing waits for work given up on.
@@ -121,35 +104,39 @@ func (db *DB) RecordLocalFailure(tag, item string, at time.Time) (attempts int, 
 		return fail(err)
 	}
 	defer func() { _ = tx.Rollback() }()
+	if attempts, skipped, err = recordLocalFailureTx(tx, tag, item, at); err != nil {
+		return fail(err)
+	}
+	if err := tx.Commit(); err != nil {
+		return fail(err)
+	}
+	return attempts, skipped, nil
+}
 
+func recordLocalFailureTx(tx *sql.Tx, tag, item string, at time.Time) (attempts int, skipped bool, err error) {
 	err = tx.QueryRow(`SELECT attempts FROM ai_local_state
 		WHERE kind = 'skipped' AND tag = ? AND item = ?`, tag, item).Scan(&attempts)
 	if err == nil {
 		return attempts, true, nil
 	}
 	if !errors.Is(err, sql.ErrNoRows) {
-		return fail(err)
+		return 0, false, err
 	}
 	if err := tx.QueryRow(`INSERT INTO ai_local_state (kind, tag, item, attempts, at) VALUES ('failing', ?, ?, 1, ?)
 		ON CONFLICT(kind, tag, item) DO UPDATE SET attempts = attempts + 1, at = excluded.at
 		RETURNING attempts`, tag, item, localStateTime(at)).Scan(&attempts); err != nil {
-		return fail(err)
+		return 0, false, err
 	}
-	if attempts >= localFailureLimit {
-		if _, err := tx.Exec(`UPDATE ai_local_state SET kind = 'skipped'
-			WHERE kind = 'failing' AND tag = ? AND item = ?`, tag, item); err != nil {
-			return fail(err)
-		}
-		if _, err := tx.Exec(`DELETE FROM ai_local_state
-			WHERE kind = 'waiting' AND tag = ? AND item = ?`, tag, item); err != nil {
-			return fail(err)
-		}
-		skipped = true
+	if attempts < localFailureLimit {
+		return attempts, false, nil
 	}
-	if err := tx.Commit(); err != nil {
-		return fail(err)
+	if _, err := tx.Exec(`UPDATE ai_local_state SET kind = 'skipped'
+		WHERE kind = 'failing' AND tag = ? AND item = ?`, tag, item); err != nil {
+		return 0, false, err
 	}
-	return attempts, skipped, nil
+	_, err = tx.Exec(`DELETE FROM ai_local_state
+		WHERE kind = 'waiting' AND tag = ? AND item = ?`, tag, item)
+	return attempts, true, err
 }
 
 // IsLocalSkipped reports whether the local model gave up on the item.

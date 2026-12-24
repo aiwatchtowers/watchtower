@@ -56,6 +56,7 @@ import (
 	"watchtower/internal/llmusage"
 	"watchtower/internal/logredact"
 	"watchtower/internal/media"
+	"watchtower/internal/meeting"
 	"watchtower/internal/notify"
 	"watchtower/internal/oauthclient"
 	"watchtower/internal/ownerconfirm"
@@ -1333,6 +1334,9 @@ func runSyncDaemon(ctx context.Context, cfg *config.Config, database *db.DB, log
 	mediaPipe := newMediaPipeline(cfg, database, gen, logger)
 	wireSlackMedia(mediaPipe, orchestrators, newIssueKeyDetector(cfg, database, logger), logger)
 	d.SetMediaPipeline(mediaPipe)
+	meetingPipe := meeting.New(database, cfg, gen, logger)
+	meetingPipe.SetPromptStore(prompts.New(database, nil))
+	d.SetMeetingPipeline(meetingPipe)
 	// Seed jira_accounts from a pre-multi-account legacy token file
 	// before wiring, so a single-account install keeps syncing without
 	// a re-login.

@@ -20,6 +20,7 @@ import (
 	"watchtower/internal/aiconsent"
 	"watchtower/internal/config"
 	"watchtower/internal/digest"
+	"watchtower/internal/fsutil"
 	"watchtower/internal/ollama"
 	"watchtower/internal/providers"
 )
@@ -40,6 +41,36 @@ func TestReason_EveryOneHasItsText(t *testing.T) {
 		assert.EqualError(t, &Waiting{Reason: reason}, want)
 	}
 	assert.Len(t, reasonTexts, 9)
+}
+
+// The send check is asked before each prompt that leaves, after the wait for
+// the model.
+func TestGuard_AsksTheSendCheckRightBeforeEachSend(t *testing.T) {
+	closed := errors.New("closed")
+	t.Run("local", func(t *testing.T) {
+		r := newRig(t, config.LocalOnlyMeetings)
+		r.local.reply = "not json" // asked a second time
+		asked := 0
+		ctx := digest.WithSendCheck(button("meeting.recap"), func() error {
+			held, err := fsutil.ProbeLockFile(r.lockPath(lockFile))
+			require.NoError(t, err)
+			assert.True(t, held)
+			if asked++; asked == 2 {
+				return closed
+			}
+			return nil
+		})
+		_, err := call(ctx, r.wrap())
+		require.ErrorIs(t, err, closed)
+		assert.False(t, IsItemError(err))
+		assert.Len(t, r.local.tags(), 1)
+	})
+	t.Run("cloud", func(t *testing.T) {
+		r := newRig(t)
+		_, err := call(digest.WithSendCheck(button("meeting.recap"), func() error { return closed }), r.wrap())
+		require.ErrorIs(t, err, closed)
+		assert.Empty(t, r.cloud.tags())
+	})
 }
 
 // requireWaiting asserts a deferral for want and that nothing raw left.

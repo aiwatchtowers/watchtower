@@ -39,7 +39,7 @@ enum LocalOnlyShotFixtures {
         Sample(name: "server-down-day", state: "server_down",
                text: "Local server isn't running · work has been waiting since Dec 22, 14:20"),
         Sample(name: "settings-lost", state: "settings_unread",
-               text: "Watchtower's settings can't be read. Choose a model to repair them, or turn the switch off.",
+               text: "Watchtower's settings can't be read. Choose a model to repair them, or turn the switch off. All sources stay on this Mac.",
                sources: #"["slack","email","meetings"]"#, model: ""),
         Sample(name: "no-source", state: "no_source", text: "Choose at least one source: nothing is protected yet", sources: "[]"),
         Sample(name: "skipped", state: "ready", text: "Ready", skipped: 3),
@@ -51,7 +51,7 @@ enum LocalOnlyShotFixtures {
         Sample(name: "policy-on", state: "policy", text: "Local AI is turned off by your organization" + since, allowed: false),
         Sample(name: "policy-off", state: "managed", text: "Managed by your organization", enabled: false, allowed: false),
         Sample(name: "settings-unread", state: "settings_unread",
-               text: "Watchtower's settings can't be read. Change any setting here to repair them. All sources stay on this Mac."),
+               text: "Watchtower's settings can't be read. Change any setting below the switch to repair them. All sources stay on this Mac."),
         Sample(name: "server-slow", state: "server_slow", text: "Local server is slow to answer")
     ]
 
