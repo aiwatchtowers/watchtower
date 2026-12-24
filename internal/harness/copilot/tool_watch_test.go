@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 
@@ -73,6 +74,20 @@ func TestCopilotToolsServer(t *testing.T) {
 			" --allow-tool=" + name + " --available-tools=" + name + " home="; !strings.HasPrefix(l, want) {
 			t.Errorf("launch %q, want %q", l, want)
 		}
+	}
+}
+
+// Our server must not take the call's TMPDIR for its own, also when there is
+// no other to give it.
+func TestCopilotServerGetsAnUnsetTempFolderBack(t *testing.T) {
+	f, got := scripted(t, nil)
+	c := NewClient("auto", "x.db", f.cfg)
+	c.SetChildEnv(slices.DeleteFunc(os.Environ(), func(kv string) bool { return strings.HasPrefix(kv, tempVar+"=") }))
+	if _, _, err := c.QuerySync(ctxFor(t), "", "hi", ""); err != nil {
+		t.Fatal(logredact.Full(err))
+	}
+	if raw, _ := os.ReadFile(got); !strings.Contains(string(raw), `{"name":"TMPDIR","value":""}`) {
+		t.Errorf("session/new %s", raw)
 	}
 }
 

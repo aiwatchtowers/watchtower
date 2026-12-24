@@ -134,10 +134,11 @@ older than the mechanism below.)
    for the owner's card (AGENT-01). A CLI can answer without our tools when
    that server did not start: `watchtower mcp --ready-file <path>` creates the
    file at the MCP handshake, and the example fails a call without it
-   (`tools_not_started`). v1 limit: such a call leaves one small file with our
-   tool definitions in Copilot's own cache
-   ([files-outside-db.md](files-outside-db.md)). `Options.ConnectionTest` marks `ai test`,
-   which runs before a workspace exists.
+   (`tools_not_started`). What a CLI
+   keeps in a cache of its own counts too: Copilot's tool cache is turned off
+   (`childEnv`, [files-outside-db.md](files-outside-db.md)).
+   `Options.ConnectionTest` marks `ai test`, which runs before a workspace
+   exists.
 4. **Failures**: a classifier that types its failures
    (`providers.Failure` categories, each mapped by `chat.CodeForFailure`);
    the suite's `fail-*` cells prove it.

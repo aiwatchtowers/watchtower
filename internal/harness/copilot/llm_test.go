@@ -49,7 +49,7 @@ func installFake(t *testing.T, argv []string) *fakeCopilot {
 		quoted[i] = "'" + strings.ReplaceAll(a, "'", `'\''`) + "'"
 	}
 	script := "#!/bin/sh\n" +
-		`echo "args=$* home=${COPILOT_HOME} session=${` + terminalSessionEnv + `} origin=${` + aiconsent.EnvOrigin + `} files=$(ls -A | wc -l | tr -d ' ')" >> '` + f.log + "'\n" +
+		`echo "args=$* home=${COPILOT_HOME} session=${` + terminalSessionEnv + `} origin=${` + aiconsent.EnvOrigin + `} files=$(ls -A | wc -l | tr -d ' ') toolcache=${COPILOT_MCP_TOOL_CACHE-unset}" >> '` + f.log + "'\n" +
 		"if [ -e '" + f.fill + "' ]; then d=\"${COPILOT_HOME:-$HOME/.copilot}\"; mkdir -p \"$d/session-state/s\"; " +
 		`for n in session-state/s/events.jsonl session-store.db session-store.db-wal; do echo prompt > "$d/$n"; done; echo image > "$TMPDIR/acp-resource-1.png"; echo "$$ $TMPDIR" >> '` + f.temp + `'; fi` + "\n" +
 		"exec " + strings.Join(quoted, " ") + "\n"
@@ -481,6 +481,32 @@ func TestCopilotChildEnv(t *testing.T) {
 		if slices.Contains(env, kv) {
 			t.Errorf("%s went to the call", kv)
 		}
+	}
+}
+
+// Copilot would keep a file for each new server name in the owner's cache.
+func TestCopilotKeepsNoToolCache(t *testing.T) {
+	for name, inherited := range map[string]string{"set": "", "over true": "true", "over 1": "1"} {
+		t.Run(name, func(t *testing.T) {
+			f, _ := scripted(t, nil)
+			base := slices.DeleteFunc(os.Environ(), func(kv string) bool { return strings.HasPrefix(kv, "COPILOT_MCP_TOOL_CACHE=") })
+			if inherited != "" {
+				base = append(base, "COPILOT_MCP_TOOL_CACHE="+inherited)
+			}
+			chat := NewClient("auto", "x.db", f.cfg)
+			chat.SetChildEnv(base)
+			if _, _, err := chat.QuerySync(ctxFor(t), "", "hi", ""); err != nil {
+				t.Fatal(logredact.Full(err))
+			}
+			t.Setenv("COPILOT_MCP_TOOL_CACHE", inherited)
+			if _, err := generateOn(t, f); err != nil {
+				t.Fatal(logredact.Full(err))
+			}
+			got := f.launches(t)
+			if len(got) != 2 || !strings.HasSuffix(got[0], " toolcache=false") || !strings.HasSuffix(got[1], " toolcache=false") {
+				t.Errorf("launches %q", got)
+			}
+		})
 	}
 }
 

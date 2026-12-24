@@ -442,20 +442,28 @@ func TestCopilotCallFolderIsKnownToTheSweeps(t *testing.T) {
 	}
 }
 
-// tempOf is the TMPDIR of f's only launch, whose process group ends with t.
-func tempOf(t *testing.T, f *fakeCopilot) string {
+// launchOf is the pid and the TMPDIR of f's only launch.
+func launchOf(t *testing.T, f *fakeCopilot) (pid int, temp string) {
 	t.Helper()
 	raw, err := os.ReadFile(f.temp)
 	if err != nil {
 		t.Fatal(err)
 	}
 	id, temp, _ := strings.Cut(strings.TrimSpace(string(raw)), " ")
-	pid, err := strconv.Atoi(id)
+	pid, err = strconv.Atoi(id)
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = syscall.Kill(-pid, syscall.SIGKILL) })
-	return temp
+	return pid, temp
+}
+
+// killGroup ends the group of pid if its command line still has mark. Nobody
+// here can wait for that process, so its pid may be another's by now.
+func killGroup(pid int, mark string) {
+	out, _ := exec.Command("ps", "-ww", "-o", "command=", "-p", strconv.Itoa(pid)).Output()
+	if strings.Contains(string(out), mark) {
+		_ = syscall.Kill(-pid, syscall.SIGKILL)
+	}
 }
 
 // envDieInCall makes this test binary a Watchtower that dies in a call to the
@@ -477,20 +485,20 @@ func TestCopilotTempFilesGoWithTheCall(t *testing.T) {
 	}
 	wantTemp := func(t *testing.T, f *fakeCopilot, root, prefix string) {
 		t.Helper()
-		if got := tempOf(t, f); !strings.HasPrefix(got, filepath.Join(root, prefix)) || filepath.Base(got) != "tmp" {
+		if _, got := launchOf(t, f); !strings.HasPrefix(got, filepath.Join(root, prefix)) || filepath.Base(got) != "tmp" {
 			t.Errorf("TMPDIR %q, want one in %s of %s", got, prefix, root)
 		}
 	}
 	unfinished := map[string]string{"session/prompt": says("m1", "Hello")}
-	setup := func(t *testing.T, answers map[string]string) (*fakeCopilot, string) {
-		f, _ := scripted(t, answers)
+	setup := func(t *testing.T, answers map[string]string) (f *fakeCopilot, temp, got string) {
+		f, got = scripted(t, answers)
 		f.writesHome(t)
-		temp := t.TempDir()
+		temp = t.TempDir()
 		t.Setenv(tempVar, temp)
-		return f, temp
+		return f, temp, got
 	}
 	t.Run("answered", func(t *testing.T) {
-		f, temp := setup(t, nil)
+		f, temp, _ := setup(t, nil)
 		if _, err := generateOn(t, f); err != nil {
 			t.Fatal(logredact.Full(err))
 		}
@@ -498,7 +506,7 @@ func TestCopilotTempFilesGoWithTheCall(t *testing.T) {
 		wantHomes(t, temp)
 	})
 	t.Run("image", func(t *testing.T) {
-		f, temp := setup(t, nil)
+		f, temp, _ := setup(t, nil)
 		root := filepath.Join(t.TempDir(), "media")
 		image := filepath.Join(t.TempDir(), "a.png")
 		if err := os.WriteFile(image, []byte("\x89PNG\r\n\x1a\n0000"), 0o600); err != nil {
@@ -512,12 +520,17 @@ func TestCopilotTempFilesGoWithTheCall(t *testing.T) {
 		wantHomes(t, temp)
 	})
 	t.Run("cancelled", func(t *testing.T) {
-		f, temp := setup(t, unfinished)
+		f, temp, _ := setup(t, unfinished)
 		ctx, cancel := context.WithCancel(ctxFor(t))
-		defer cancel()
 		chunks, errs, _ := NewClient("auto", "", f.cfg).Query(ctx, "", "hi", "")
+		t.Cleanup(func() { // the call reaps its Copilot before errs closes
+			cancel()
+			for range errs {
+			}
+		})
 		<-chunks
-		wantHomes(t, tempOf(t, f), "acp-resource-1.png")
+		_, theirs := launchOf(t, f)
+		wantHomes(t, theirs, "acp-resource-1.png")
 		cancel()
 		if got := failureOf(t, <-errs); got.Category != providers.Cancelled {
 			t.Errorf("category %q", got.Category)
@@ -525,7 +538,7 @@ func TestCopilotTempFilesGoWithTheCall(t *testing.T) {
 		wantHomes(t, temp)
 	})
 	t.Run("killed", func(t *testing.T) {
-		f, temp := setup(t, unfinished)
+		f, temp, got := setup(t, unfinished)
 		child := exec.Command(os.Args[0], "-test.run=^TestCopilotTempFilesGoWithTheCall$")
 		child.Env = append(os.Environ(), envDieInCall+"="+f.cfg.Agents[string(ID)].Path)
 		stdin, err := child.StdinPipe()
@@ -545,9 +558,13 @@ func TestCopilotTempFilesGoWithTheCall(t *testing.T) {
 		if line, err := bufio.NewReader(stdout).ReadString('\n'); line != "answering\n" {
 			t.Fatalf("child said %q, %v", line, err)
 		}
+		// The child cannot reap its Copilot once killed. The script of that one
+		// names a file of this test.
+		pid, theirs := launchOf(t, f)
+		t.Cleanup(func() { killGroup(pid, got) })
 		kill()
 		wantTemp(t, f, temp, "wt-agent-call-")
-		wantHomes(t, tempOf(t, f), "acp-resource-1.png")
+		wantHomes(t, theirs, "acp-resource-1.png")
 		if n, err := fsutil.SweepStaleTemp(time.Minute, time.Now().Add(time.Hour)); n != 1 || err != nil {
 			t.Errorf("the sweep took %d, %v", n, err)
 		}

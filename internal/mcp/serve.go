@@ -38,13 +38,18 @@ func (srv *Server) ServeStdio(ctx context.Context) error {
 	return srv.serve(ctx, os.Stdin, stdoutCloser{os.Stdout})
 }
 
-// markReady creates the ready file. A failure is only logged: the server works,
-// and the caller that misses the file fails its own call.
+// markReady creates the ready file and changes none that is there: an agent CLI
+// can start the server twice. A failure is only logged: the server works, and
+// the caller that misses the file fails its own call.
 func (srv *Server) markReady() {
 	if srv.readyFile == "" {
 		return
 	}
-	if err := os.WriteFile(srv.readyFile, nil, 0o600); err != nil {
+	f, err := os.OpenFile(srv.readyFile, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err == nil {
+		err = f.Close()
+	}
+	if err != nil && !errors.Is(err, os.ErrExist) {
 		log.Printf("mcp: writing the ready file: %v", err)
 	}
 }

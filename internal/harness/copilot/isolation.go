@@ -41,7 +41,8 @@ func isolationError(cause string) error {
 // COPILOT_PROVIDER* and COPILOT_MODEL (another provider or model),
 // COPILOT_CUSTOM_INSTRUCTIONS_DIRS, COPILOT_SKILLS_DIRS, COPILOT_HOOK_* and
 // COPILOT_PLUGIN_* (the owner's own prompts and code), COPILOT_OTEL_* (a copy
-// of the prompts to a collector). COPILOT_HOME is the call's own.
+// of the prompts to a collector). COPILOT_HOME is the call's own, and
+// COPILOT_MCP_TOOL_CACHE is always false (childEnv).
 var keptVars = map[string]bool{
 	"COPILOT_GITHUB_TOKEN": true, "COPILOT_GH_HOST": true,
 	"COPILOT_SYSTEM_PROXY": true, "COPILOT_PROXY_KERBEROS": true, "COPILOT_PAC_EVALUATION_TIMEOUT_MS": true,
@@ -52,8 +53,12 @@ var keptVars = map[string]bool{
 // workbench row, no COPILOT_ variable outside keptVars. Without the row
 // dropped, a hook of the organization's could write the state of a call made
 // inside a workbench terminal to that terminal's session.
+//
+// Our MCP server has a new name in each call, and Copilot keeps its tool
+// definitions (~78 KB) in the owner's cache under that name, one file per
+// call. Its help documents "false" as neither read nor kept.
 func childEnv(ctx context.Context, base []string) []string {
-	env := make([]string, 0, len(base)+3)
+	env := make([]string, 0, len(base)+4)
 	for _, kv := range aiconsent.OwnerEnv(base) {
 		name, _, _ := strings.Cut(kv, "=")
 		if name == "PATH" || name == terminalSessionEnv || strings.HasPrefix(name, "COPILOT_") && !keptVars[name] {
@@ -62,7 +67,7 @@ func childEnv(ctx context.Context, base []string) []string {
 		env = append(env, kv)
 	}
 	env = append(env, aiconsent.ChildEnv(ctx)...)
-	return append(env, "PATH="+richPATH(loginPATH()))
+	return append(env, "COPILOT_MCP_TOOL_CACHE=false", "PATH="+richPATH(loginPATH()))
 }
 
 // envValue is the value of name in env, the last one when it is there twice.
