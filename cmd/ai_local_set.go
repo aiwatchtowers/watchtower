@@ -65,6 +65,14 @@ func (ch localOnlyChange) isEmpty() bool {
 	return ch.enabled == nil && ch.onBattery == nil && len(ch.add)+len(ch.remove) == 0 && ch.model == nil && ch.server == nil
 }
 
+// isTheMacs reports whether the change names a setting that the always-on host
+// takes from the Mac (config.LocalOnlyCopy): the host's next tick would undo it.
+func (ch localOnlyChange) isTheMacs() bool {
+	return ch.enabled != nil || len(ch.add)+len(ch.remove) > 0 || ch.model != nil
+}
+
+var errChangeOnTheMac = errors.New("This computer is your always-on host. Change this setting on your Mac.") //nolint:staticcheck // ST1005: the owner's words
+
 // onlyTurnsOff reports whether the change takes protection away and does
 // nothing else: all that a policy forbidding local AI leaves to the owner.
 func (ch localOnlyChange) onlyTurnsOff() bool {
@@ -143,6 +151,9 @@ func runAILocalSet(cmd *cobra.Command, _ []string) error {
 	if err != nil {
 		return err
 	}
+	if ch.isTheMacs() && aohOnAlwaysOnHost() {
+		return errChangeOnTheMac
+	}
 	got, err := setLocalOnly(cmd.Context(), ch, aiLocalSetFlags.confirm)
 	if err != nil {
 		return err
@@ -173,6 +184,9 @@ func setLocalOnly(ctx context.Context, ch localOnlyChange, confirmed int) (aiLoc
 		return aiLocalSetJSON{}, errLocalNotSaved
 	}
 	if file.unclear && ch.enabled == nil {
+		if aohOnAlwaysOnHost() { // it cannot take the --enabled the refusal asks for
+			return aiLocalSetJSON{}, errChangeOnTheMac
+		}
 		return aiLocalSetJSON{}, errors.New(file.refusal())
 	}
 	// A call that does not say on or off writes neither into a file without

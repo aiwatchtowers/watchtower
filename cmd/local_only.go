@@ -1,12 +1,8 @@
 package cmd
 
 import (
-	"bytes"
-	"errors"
 	"fmt"
-	"io/fs"
 	"log"
-	"os"
 	"sync"
 
 	"github.com/google/jsonschema-go/jsonschema"
@@ -71,46 +67,14 @@ func localOnlyPath() string {
 	return defaultConfigPath()
 }
 
-var (
-	errLocalOnlyNotSaid = errors.New("the config file does not say whether it is on")
-	// "sources: []" is nothing ticked; no list at all is a damaged file.
-	errLocalOnlyNoSources = errors.New("the config file says it is on and names no sources")
-)
-
 // localOnlySettings reads the AI settings from the config file as they are
-// now. Everything is judged by one read of the file.
+// now (config.ReadLocalOnly).
 func localOnlySettings() (config.AIConfig, error) {
 	path := localOnlyPath()
-	ai, err := readLocalOnly(path)
+	ai, _, err := config.ReadLocalOnly(path, localOnlyWasOn(path))
 	if err != nil {
 		return config.AIConfig{}, fmt.Errorf("reading the On This Mac Only setting: %w", err)
 	}
 	noteLocalOnly(path, ai.LocalOnly)
 	return ai, nil
-}
-
-func readLocalOnly(path string) (config.AIConfig, error) {
-	seenOn := localOnlyWasOn(path)
-	raw, err := os.ReadFile(path)
-	if err != nil {
-		if !seenOn && errors.Is(err, fs.ErrNotExist) {
-			return config.AIConfig{}, nil // no config file: the switch was never on
-		}
-		return config.AIConfig{}, err
-	}
-	cfg, err := config.LoadBytes(raw)
-	if err != nil {
-		if !seenOn && !bytes.Contains(bytes.ToLower(raw), []byte("local_only")) {
-			return config.AIConfig{}, nil // broken elsewhere: this feature holds nothing up
-		}
-		return config.AIConfig{}, err
-	}
-	enabled, sources := config.LocalOnlySpelled(raw)
-	switch {
-	case seenOn && !enabled:
-		return config.AIConfig{}, errLocalOnlyNotSaid
-	case cfg.AI.LocalOnly.Enabled && !sources:
-		return config.AIConfig{}, errLocalOnlyNoSources
-	}
-	return cfg.AI, nil
 }
