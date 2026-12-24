@@ -164,6 +164,10 @@ final class CodeCLIProcess: @unchecked Sendable {
         get async { await exitTask.value }
     }
 
+    /// When the child itself was seen to exit (its stderr may stay open
+    /// longer, held by a child of its own); set by the time `exitStatus` returns.
+    var exitedAt: ContinuousClock.Instant? { reaped.setAt }
+
     /// Decodes stdout as JSON lines off the main actor and hands each
     /// chunk's lines to `onLines`, then the exit and the count of lines that
     /// did not decode to `onExit` — both on the main actor, in order.
@@ -276,16 +280,19 @@ final class CodeCLIInputChannel: @unchecked Sendable {
 /// before that, under the same lock, so a reused pid is never hit.
 private final class ReapedFlag: @unchecked Sendable {
     private let lock = NSLock()
-    private var isSet = false
+    private var instant: ContinuousClock.Instant?
+
+    /// When `set` ran; nil before.
+    var setAt: ContinuousClock.Instant? { lock.withLock { instant } }
 
     func set() {
-        lock.withLock { isSet = true }
+        lock.withLock { instant = .now }
     }
 
     /// false (nothing sent) once the child is reaped.
     func signalUnlessReaped(_ pid: pid_t, _ signal: Int32) -> Bool {
         lock.withLock {
-            guard !isSet else { return false }
+            guard instant == nil else { return false }
             _ = killpg(pid, signal)
             return true
         }

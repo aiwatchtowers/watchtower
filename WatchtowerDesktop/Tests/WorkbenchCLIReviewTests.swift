@@ -1,3 +1,4 @@
+import os
 import XCTest
 @testable import WatchtowerDesktop
 import WatchtowerCore
@@ -6,12 +7,14 @@ import WatchtowerTestSupport
 /// Records the argv of each call and answers a fixed output. No process is
 /// spawned. Refuses a model command on the generic entries as
 /// `ProcessCLIRunner` does (#1886), and records each call's origin.
-private final class RecordingCLIRunner: CLIRunnerProtocol, @unchecked Sendable {
+private final class RecordingCLIRunner: CLIRunnerProtocol, CLIStreamingRunner, @unchecked Sendable {
     private let lock = NSLock()
     private var last: [String] = []
     private var lastLimit: TimeInterval?
     private var calls: [(args: [String], origin: CLIOrigin?)] = []
     private let output: String
+    /// What `stream` hands out; set before the call.
+    var streamed: CLIStreamedRun?
 
     init(output: String) { self.output = output }
 
@@ -20,6 +23,11 @@ private final class RecordingCLIRunner: CLIRunnerProtocol, @unchecked Sendable {
     var lastTimeout: TimeInterval? { lock.withLock { lastLimit } }
     /// Every call, with the `runModel` origin (nil for a generic call).
     var recorded: [(args: [String], origin: CLIOrigin?)] { lock.withLock { calls } }
+
+    func stream(args _: [String], origin _: CLIOrigin) async throws -> CLIStreamedRun {
+        guard let streamed else { throw CocoaError(.featureUnsupported) }
+        return streamed
+    }
 
     func run(args: [String], timeout: TimeInterval) async throws -> Data {
         try record(args, timeout: timeout, origin: nil)
@@ -173,9 +181,13 @@ final class WorkbenchCLIReviewTests: XCTestCase {
         let cli = WorkbenchCLI(runner: ProcessCLIRunner(binaryPath: script.path))
 
         var first: ReviewStreamEvent?
-        for try await event in cli.reviewOverviewStream(projectID: 1, roundID: 7) {
-            first = event
-            break
+        do {
+            for try await event in cli.reviewOverviewStream(projectID: 1, roundID: 7) {
+                first = event
+                break
+            }
+        } catch {
+            return XCTFail("the stream threw before its first event: \(String(reflecting: error))")
         }
         guard case .waiting(let by) = first else { return XCTFail("first event \(String(describing: first))") }
         XCTAssertEqual(by, "agent")
@@ -188,6 +200,105 @@ final class WorkbenchCLIReviewTests: XCTestCase {
             try await Task.sleep(nanoseconds: 10_000_000)
         }
         XCTAssertFalse(ids.contains(where: alive), "the leader and its child are gone")
+    }
+
+    /// A run that ends without its envelope says how it ended (#3572): a
+    /// failed exit with nothing on stdout.
+    func testAStreamThatFailsWithNoOutputSaysItsExitStatus() async throws {
+        let ended = try await endedStream(stub: "exit 3")
+        XCTAssertEqual(ended.exitStatus, 3)
+        XCTAssertFalse(ended.signaled)
+        XCTAssertEqual([ended.stdoutBytes, ended.completeLines, ended.unreadableLines], [0, 0, 0])
+        XCTAssertNotNil(ended.processExited)
+    }
+
+    /// Bytes without a newline are counted, but are no line.
+    func testAStreamCutMidLineSaysItsBytes() async throws {
+        let ended = try await endedStream(stub: #"printf 'not json\n{"event":"wai'"#)
+        XCTAssertEqual(ended.exitStatus, 0)
+        XCTAssertFalse(ended.signaled)
+        XCTAssertEqual([ended.stdoutBytes, ended.completeLines, ended.unreadableLines], [22, 1, 1])
+        XCTAssertFalse(String(reflecting: ended).contains("wai"), "counts only, no content")
+    }
+
+    /// A killed leader is told apart from one that exits with 128 + n.
+    func testAStreamWhoseLeaderIsKilledSaysTheSignal() async throws {
+        let killed = try await endedStream(stub: "kill -KILL $$")
+        XCTAssertTrue(killed.signaled)
+        XCTAssertEqual(killed.exitStatus, 128 + SIGKILL)
+        XCTAssertTrue(String(reflecting: killed).contains("killed by signal 9"), String(reflecting: killed))
+
+        let exited = try await endedStream(stub: "exit 137")
+        XCTAssertFalse(exited.signaled)
+        XCTAssertTrue(String(reflecting: exited).contains("exit status 137"), String(reflecting: exited))
+    }
+
+    /// stdout's end and the child's own exit are two times, on an injected clock.
+    func testAnEndedStreamSaysWhenStdoutEndedAndWhenTheProcessExited() async throws {
+        let base = ContinuousClock.now
+        let instants = OSAllocatedUnfairLock(initialState: [base, base + .milliseconds(250)])
+        let (output, continuation) = AsyncStream<Data>.makeStream()
+        continuation.finish()
+        let runner = RecordingCLIRunner(output: "")
+        runner.streamed = CLIStreamedRun(
+            output: output,
+            exit: { .init(status: 0, at: base + .milliseconds(30_250)) },
+            stop: {}
+        )
+        let stream = WorkbenchCLI(runner: runner).reviewOverviewStream(projectID: 1, roundID: 7) {
+            instants.withLock { $0.removeFirst() }
+        }
+        let ended = try await endOf(stream)
+        XCTAssertEqual(ended.stdoutEnded, .milliseconds(250))
+        XCTAssertEqual(ended.processExited, .milliseconds(30_250))
+        XCTAssertEqual(
+            String(reflecting: ended),
+            "ReviewStreamEnded(exit status 0, stdout 0 bytes, 0 complete lines, 0 unreadable, "
+                + "stdout ended after 250 ms, process exited after 30250 ms)"
+        )
+        // What a plain `localizedDescription` is built from is what it was without the fields.
+        XCTAssertEqual((ended as NSError).code, 1)
+        XCTAssertTrue((ended as NSError).userInfo.isEmpty)
+    }
+
+    /// Runs `stub` as the overview's child and returns how its stream ended.
+    /// Teardown kills what is left of the child's group and sees it gone.
+    private func endedStream(stub: String) async throws -> ReviewStreamEnded {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("wt-stream-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let script = dir.appendingPathComponent("watchtower")
+        let pidFile = dir.appendingPathComponent("pid")
+        addTeardownBlock {
+            defer { try? FileManager.default.removeItem(at: dir) }
+            guard let text = try? String(contentsOf: pidFile, encoding: .utf8),
+                  let group = pid_t(text.trimmingCharacters(in: .whitespacesAndNewlines)) else {
+                return XCTFail("the stub never wrote its pid")
+            }
+            for _ in 0..<300 {
+                guard killpg(group, SIGKILL) == 0 else { break }
+                try await Task.sleep(nanoseconds: 10_000_000)
+            }
+            XCTAssertNotEqual(killpg(group, 0), 0, "the stub's group is gone")
+        }
+        try """
+        #!/bin/sh
+        echo "$$" > "\(pidFile.path)"
+        \(stub)
+        """.write(to: script, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: script.path)
+        let cli = WorkbenchCLI(runner: ProcessCLIRunner(binaryPath: script.path))
+        return try await endOf(cli.reviewOverviewStream(projectID: 1, roundID: 7))
+    }
+
+    /// Reads `stream` to its end, which must be `ReviewStreamEnded`.
+    private func endOf(_ stream: AsyncThrowingStream<ReviewStreamEvent, Error>) async throws -> ReviewStreamEnded {
+        var caught: Error?
+        do {
+            for try await _ in stream {}
+        } catch {
+            caught = error
+        }
+        return try XCTUnwrap(caught as? ReviewStreamEnded, "ended with \(String(reflecting: caught))")
     }
 
     /// `spec-review question` prints one id: anything else says so, not
