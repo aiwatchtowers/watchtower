@@ -38,7 +38,7 @@ func (g *waitingGenerator) Generate(context.Context, string, string, string) (st
 	return `{"text":"Handle the deploy","intent":"unblock release","reason":"owner flagged it"}`, nil, "", g.err
 }
 
-func TestReactionCmd_WaitUsesNoSlot(t *testing.T) {
+func TestReactionCmd_LocalWaitUsesNoSlot(t *testing.T) {
 	for name, tc := range deferrals {
 		t.Run(name, func(t *testing.T) {
 			database := seededPipelineDB(t, 1)
@@ -65,7 +65,7 @@ func TestReactionCmd_WaitUsesNoSlot(t *testing.T) {
 
 // With the model away for the whole poll, a long backlog is not tried row by
 // row: a poll tries no more commands than it could dispatch.
-func TestReactionCmd_WaitTriesNoMoreThanTheCap(t *testing.T) {
+func TestReactionCmd_LocalWaitTriesNoMoreThanTheCap(t *testing.T) {
 	for name, tc := range deferrals {
 		t.Run(name, func(t *testing.T) {
 			database := seededPipelineDB(t, 1)
