@@ -76,4 +76,5 @@ var (
 	_ harness.SessionAgent   = module{}
 	_ harness.Feed           = module{}
 	_ sessionfeed.PulledFeed = module{}
+	_ sessionfeed.Dropper    = module{}
 )

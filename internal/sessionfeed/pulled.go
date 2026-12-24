@@ -29,6 +29,36 @@ type PulledFeed interface {
 	LiveLines(c Conversation) func(line []byte) (LiveEvent, error)
 }
 
+// Dropper is a PulledFeed that keeps chats it read in memory between reads.
+// It ends their stay by itself too; a read after a drop is as complete as
+// the one before.
+type Dropper interface {
+	// DropConversation forgets c, or with id set the chat of the subagent
+	// whose marker in c is id.
+	DropConversation(c Conversation, id string)
+	// DropAll forgets every chat.
+	DropAll()
+}
+
+// Drop tells c's module that its reader is done with c, or with id set with
+// the subagent's chat of that marker.
+func (c Conversation) Drop(id string) {
+	if p, ok := pulledOf(c); ok {
+		if d, ok := p.(Dropper); ok {
+			d.DropConversation(c, id)
+		}
+	}
+}
+
+// DropAll makes every module forget the chats it holds.
+func DropAll() {
+	for _, h := range harness.All() {
+		if d, ok := harness.As[Dropper](h); ok {
+			d.DropAll()
+		}
+	}
+}
+
 // LiveEvent is what one line of a PulledFeed's file says about the turn.
 type LiveEvent struct {
 	Known              bool // a record the module knows

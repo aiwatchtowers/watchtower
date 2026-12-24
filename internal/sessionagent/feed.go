@@ -47,6 +47,31 @@ func ReadSession(ctx context.Context, d *db.DB, sessionID int64, toolUseID strin
 	return feed.Entries, nil
 }
 
+// DropSession tells the session's module that the reader of what ReadSession
+// returned for the same arguments is done with it. A session that cannot be
+// looked up drops every chat the modules hold: a read after that is complete
+// all the same.
+func DropSession(ctx context.Context, d *db.DB, sessionID int64, toolUseID string, e harness.Env) {
+	convs, err := func() ([]sessionfeed.Conversation, error) {
+		sess, err := LoadSession(d, sessionID)
+		if err != nil {
+			return nil, err
+		}
+		a, ok := Of(sess.Kind)
+		if !ok {
+			return nil, nil
+		}
+		return a.Conversations(ctx, d, sessionID, sess.FolderPath, sess.TranscriptPath.String, e)
+	}()
+	if err != nil {
+		sessionfeed.DropAll()
+		return
+	}
+	for _, c := range convs {
+		c.Drop(toolUseID)
+	}
+}
+
 // ReadSessionLive is sessionfeed.LiveOf over the session's newest main
 // conversation, its conversations located as ReadSession locates them. A
 // session no agent runs in, or one with no transcript yet, is nil, nil; a

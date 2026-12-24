@@ -405,6 +405,12 @@ func (module) ReadSubagent(ctx context.Context, c sessionfeed.Conversation, id s
 	return theFeed.subagent(ctx, c, id)
 }
 
+func (module) DropConversation(c sessionfeed.Conversation, id string) {
+	theFeed.dropConversation(c, id)
+}
+
+func (module) DropAll() { theFeed.dropAll() }
+
 // errLogFull: the plugin stopped writing the log, so its end is not now.
 var errLogFull = errors.New("OpenCode's event log is full")
 

@@ -70,12 +70,17 @@ type ChatFetch func(ctx context.Context, sessionID int64, toolUseID string) ([]s
 // (nil = none) is called after a run stored a payload that differs from the
 // previous one — the hub nudges the publisher's fast lane with it; Now nil
 // is time.Now and must be the clock the session_chat_request handler stamps
-// the watches with. Live reads a live session's activity for the main chat's
-// payload (nil: sessionagent.ReadSessionLive in-process under Env).
+// the watches with. Drop ends a feed's stay in the memory of its harness's
+// reader and DropAll every feed's, where this source drops their payloads
+// (nil: sessionagent.DropSession and sessionfeed.DropAll; none with a Fetch
+// that is not the default). Live reads a live session's activity for the main
+// chat's payload (nil: sessionagent.ReadSessionLive in-process under Env).
 type SessionChatOptions struct {
 	Timing   ChatTiming
 	Fetch    ChatFetch
 	Live     func(ctx context.Context, sessionID int64) (*sessionfeed.Live, error)
+	Drop     func(sessionID int64, toolUseID string)
+	DropAll  func()
 	Env      harness.Env
 	Liveness func() Liveness
 	Active   func() bool
@@ -96,6 +101,8 @@ type SessionChatOptions struct {
 //
 // The payloads live in this source's memory only: never in watchtower.db
 // (FEED-01) nor the hub sidecar, sealed only when the publisher pushes them.
+// A harness's reader that keeps chats of its own (sessionfeed.Dropper) is
+// told to drop them at the same moments.
 // A watch that expires loses its payload (the publisher deletes the record);
 // with no linked phone every watch and payload is dropped for good, and so
 // when Run returns. A failed, undecodable or hung read keeps the last
@@ -106,6 +113,9 @@ type SessionChatSource struct {
 	o    SessionChatOptions
 	mu   sync.Mutex
 	runs map[chatKey]*chatRun
+	// gone is the feeds of pruned runs their readers may still hold
+	// (dropEnded).
+	gone []chatKey
 	// generation is bumped when everything is dropped: a read that began
 	// under another generation stores nothing.
 	generation int
@@ -251,6 +261,20 @@ func SessionChat(w handlers.ChatWatches, d *db.DB, o SessionChatOptions) *Sessio
 		s.o.Fetch = func(ctx context.Context, id int64, toolUseID string) ([]sessionfeed.Entry, error) {
 			return sessionagent.ReadSession(ctx, d, id, toolUseID, e)
 		}
+		if s.o.Drop == nil {
+			s.o.Drop = func(id int64, toolUseID string) {
+				sessionagent.DropSession(context.Background(), d, id, toolUseID, e)
+			}
+		}
+		if s.o.DropAll == nil {
+			s.o.DropAll = sessionfeed.DropAll
+		}
+	}
+	if s.o.Drop == nil {
+		s.o.Drop = func(int64, string) {}
+	}
+	if s.o.DropAll == nil {
+		s.o.DropAll = func() {}
 	}
 	if s.o.Live == nil {
 		s.o.Live = func(ctx context.Context, id int64) (*sessionfeed.Live, error) {
@@ -273,6 +297,7 @@ func (s *SessionChatSource) Items(context.Context) ([]hubslices.Item, error) {
 	}
 	var ended []string
 	defer logLines(&ended) // after the unlock below
+	defer s.dropEnded()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	_, ended = s.syncLocked()
@@ -432,8 +457,31 @@ func (s *SessionChatSource) prune(active map[chatKey]handlers.ChatWatch) []strin
 			ended = append(ended, chatOpenLine(*r.open, saved, at))
 		}
 		delete(s.runs, k)
+		s.gone = append(s.gone, k)
 	}
 	return ended
+}
+
+// dropEnded ends the stay of the ended watches' feeds in their readers'
+// memory. Called with s.mu released: it looks the sessions up.
+func (s *SessionChatSource) dropEnded() {
+	s.mu.Lock()
+	gone := slices.DeleteFunc(s.gone, func(k chatKey) bool { return s.runs[k] != nil }) // watched again
+	s.gone = nil
+	s.mu.Unlock()
+	for _, k := range gone {
+		s.o.Drop(k.session, k.toolUseID)
+	}
+}
+
+// dropUnwatched is dropEnded for a read whose watch ended while it ran.
+func (s *SessionChatSource) dropUnwatched(k chatKey) {
+	s.mu.Lock()
+	watched := s.runs[k] != nil
+	s.mu.Unlock()
+	if !watched {
+		s.o.Drop(k.session, k.toolUseID)
+	}
 }
 
 // syncLocked takes the registry's open watches and makes the runs match:
@@ -466,6 +514,7 @@ func (s *SessionChatSource) syncLocked() (map[chatKey]handlers.ChatWatch, []stri
 func (s *SessionChatSource) syncRequest(cw handlers.ChatWatch) {
 	var ended []string
 	defer logLines(&ended)
+	defer s.dropEnded()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	_, ended = s.syncLocked()
@@ -516,6 +565,7 @@ func (s *SessionChatSource) takeDue() (int, []dueRun) {
 	now := s.o.Now()
 	var ended []string
 	defer logLines(&ended)
+	defer s.dropEnded()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	var active map[chatKey]handlers.ChatWatch
@@ -575,6 +625,7 @@ func (s *SessionChatSource) nextPass() (again bool, wait time.Duration, timed bo
 	now := s.o.Now()
 	var ended []string
 	defer logLines(&ended)
+	defer s.dropEnded()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	var active map[chatKey]handlers.ChatWatch
@@ -610,6 +661,7 @@ func (s *SessionChatSource) run(ctx context.Context, d dueRun, gen int) {
 		return
 	}
 	k := d.key
+	defer s.dropUnwatched(k)
 	readAt := s.o.Now()
 	s.startRead(d, gen, readAt)
 	rctx, cancel := context.WithTimeout(ctx, s.o.Timing.Timeout)
@@ -929,13 +981,21 @@ func (s *SessionChatSource) Saved(kind hubslices.Kind, id string, at time.Time, 
 // stopped), logging the open lines still owed as prune does.
 func (s *SessionChatSource) dropAll() {
 	var ended []string
+	held := false
 	defer logLines(&ended) // after the unlock below
+	defer func() {
+		if held {
+			s.o.DropAll()
+		}
+	}()
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	held = len(s.runs) > 0 || len(s.gone) > 0
 	// Lock order s.mu, then the registry (syncLocked): a pass between the
 	// registry's drop and s.mu could sync a run the drop already ended.
 	s.w.DropAll()
 	ended = s.prune(nil)
+	s.gone = nil // DropAll has them
 	s.generation++
 }
 

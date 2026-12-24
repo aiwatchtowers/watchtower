@@ -2,6 +2,8 @@ package opencode
 
 import (
 	"context"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -10,6 +12,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"watchtower/internal/harness/opencode/opencodetest"
+	"watchtower/internal/sessionagent"
 	"watchtower/internal/sessionfeed"
 )
 
@@ -158,4 +161,35 @@ func TestOpenCodeFeedDropDuringARead(t *testing.T) {
 		g.assertNothingHeld(t)
 		g.at = g.at.Add(time.Hour)
 	}
+}
+
+// DropSession ends what ReadSession for the same arguments left in memory;
+// a session it cannot look up ends all of it.
+func TestOpenCodeDropSession(t *testing.T) {
+	d, row, dir := sessionRow(t)
+	require.NoError(t, os.MkdirAll(dir, 0o700))
+	g := newFeedRig(t, opencodetest.Script{childCall: {Stdout: golden(t, "L0-5-export-child.json")}})
+	old := theFeed
+	theFeed = g.r
+	t.Cleanup(func() { theFeed = old })
+	env := envFor(g.bin)
+	require.NoError(t, os.WriteFile(filepath.Join(dir, logName), []byte(typed(16, "msg_1", "go")+said(17, "msg_2", "done")), 0o600))
+	read := func(marker string) {
+		t.Helper()
+		_, err := sessionagent.ReadSession(t.Context(), d, row.ID, marker, env)
+		require.NoError(t, err)
+	}
+	read("")
+	read(kidMarker)
+	chats, kids, _ := g.heldCount()
+	assert.Equal(t, [2]int{1, 1}, [2]int{chats, kids})
+	sessionagent.DropSession(t.Context(), d, row.ID, kidMarker, env)
+	chats, kids, _ = g.heldCount()
+	assert.Equal(t, [2]int{1, 0}, [2]int{chats, kids}, "the chat itself is still watched")
+	sessionagent.DropSession(t.Context(), d, row.ID, "", env)
+	g.assertNothingHeld(t)
+
+	read("")
+	sessionagent.DropSession(t.Context(), d, row.ID+1, "", env)
+	g.assertNothingHeld(t)
 }
