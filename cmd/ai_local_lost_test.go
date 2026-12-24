@@ -127,10 +127,34 @@ func TestAILocalStatus_WaitingSinceAnotherDayNamesTheDay(t *testing.T) {
 			d, _ := aiLocalFixture(t, section(true, "slack"))
 			emptyOllama(t)
 			aiLocalNow = func() time.Time { return now }
-			require.NoError(t, d.MarkLocalWaiting("meeting.recap", "1", tc.at))
+			require.NoError(t, d.MarkLocalWaiting("digest.channel", "", tc.at))
 			assert.Equal(t, "Local server isn't running · work has been waiting since "+tc.want, aiLocalStatus(t).Text)
 		})
 	}
+}
+
+// A row stays until its kind of work succeeds again, so one of a source that
+// is not ticked any more may be old.
+func TestAILocal_WorkNoTickedSourceCoversDoesNotWait(t *testing.T) {
+	now := time.Date(2030, 3, 10, 15, 0, 0, 0, time.FixedZone("test", 5*3600))
+	d, _ := aiLocalFixture(t, section(true, "slack"))
+	emptyOllama(t)
+	aiLocalNow = func() time.Time { return now }
+	require.NoError(t, d.MarkLocalWaiting("meeting.recap", "1", now.AddDate(0, 0, -30)))
+	st := aiLocalStatus(t)
+	assert.Equal(t, "Local server isn't running", st.Text)
+	assert.Empty(t, st.WaitingSince)
+
+	require.NoError(t, d.MarkLocalWaiting("digest.channel", "", now.Add(-time.Hour)))
+	require.NoError(t, d.MarkLocalWaiting("briefing.daily", "", now.Add(-2*time.Hour))) // slack is one of its sources
+	assert.Equal(t, "Local server isn't running · work has been waiting since 13:00", aiLocalStatus(t).Text)
+	assert.Equal(t, 2, aiLocalSet(t, "--enabled=false").Waiting, "the kinds covered before the change")
+}
+
+func TestAILocalSet_HelpCountsKindsOfWork(t *testing.T) {
+	usage := aiLocalSetCmd.Flags().Lookup("confirm-waiting").Usage
+	assert.Contains(t, usage, "kinds of waiting work")
+	assert.NotContains(t, usage, "items")
 }
 
 func TestAILocalSet_AsksWhenTheWorkCannotBeCounted(t *testing.T) {

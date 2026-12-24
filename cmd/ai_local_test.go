@@ -144,7 +144,7 @@ func TestAILocalStatus_EveryState(t *testing.T) {
 			localOllama(t, "OK")
 			aiLocalNow = func() time.Time { return now }
 			policytest.Set(t, tc.policy)
-			require.NoError(t, d.MarkLocalWaiting("meeting.recap", "1", at))
+			require.NoError(t, d.MarkLocalWaiting("digest.channel", "", at))
 			if tc.prepare != nil {
 				tc.prepare()
 			}

@@ -47,7 +47,7 @@ func init() {
 	f.StringVar(&aiLocalSetFlags.model, "model", "", "the local model")
 	f.StringVar(&aiLocalSetFlags.server, "server", "", "the model server's address, shared with the Ollama provider (\"\" = the default)")
 	f.BoolVar(&aiLocalSetFlags.onBattery, "on-battery", false, "let the local model run on battery power")
-	f.IntVar(&aiLocalSetFlags.confirm, "confirm-waiting", 0, "let up to this many waiting items go to Claude or Codex")
+	f.IntVar(&aiLocalSetFlags.confirm, "confirm-waiting", 0, "let up to this many kinds of waiting work and held images go to Claude or Codex; the refused call names the number")
 }
 
 // localOnlyChange is what one `ai local set` changes; nil and empty fields are
@@ -123,8 +123,9 @@ func changeFromFlags(cmd *cobra.Command) (localOnlyChange, error) {
 }
 
 // aiLocalSetJSON is `ai local set --json`. NeedsConfirmation: nothing was
-// written, because Waiting items would go to Claude or Codex; the same call
-// with --confirm-waiting <Waiting> lets them.
+// written, because work would go to Claude or Codex; the same call with
+// --confirm-waiting <Waiting> lets it. Waiting counts kinds of work and held
+// images, so it is no size of the backlog.
 type aiLocalSetJSON struct {
 	Saved             bool `json:"saved"`
 	NeedsConfirmation bool `json:"needs_confirmation"`
@@ -243,10 +244,11 @@ func checkOnThisMac(ctx context.Context, ai config.AIConfig, server *string) err
 	return nil
 }
 
-// workLetGo returns a function that counts the waiting items and held images
-// that go to the cloud once before becomes after, and one that ends its use.
-// Work another ticked source still keeps here is not counted. When it cannot
-// be counted, one item is assumed, so the owner is asked.
+// workLetGo returns a function that counts the kinds of waiting work and the
+// held images that go to the cloud once before becomes after, and one that
+// ends its use. A kind counts once, whatever its backlog. Work another ticked
+// source still keeps here is not counted. When it cannot be counted, the
+// answer is 1, so the owner is asked.
 func workLetGo(cfg *config.Config, before, after config.LocalOnlyConfig) (count func() int, done func()) {
 	wasHeld, isHeld := coveredBy(before), coveredBy(after)
 	if !slices.ContainsFunc(localOnlySources, func(s struct{ id, name string }) bool {
@@ -273,15 +275,14 @@ func workLetGo(cfg *config.Config, before, after config.LocalOnlyConfig) (count 
 }
 
 func countLetGo(database *db.DB, wasHeld, isHeld func(digest.RawSource) bool) (int, error) {
-	waiting, err := database.CountLocalWaiting()
+	waiting, err := database.LocalWaitingByTag()
 	if err != nil {
 		return 0, err
 	}
 	n := 0
-	for tag, items := range waiting {
-		raw := digest.RawSourcesFor(digest.WithSource(context.Background(), tag))
-		if slices.ContainsFunc(raw, wasHeld) && !slices.ContainsFunc(raw, isHeld) {
-			n += items
+	for tag, w := range waiting {
+		if tagHeld(tag, wasHeld) && !tagHeld(tag, isHeld) {
+			n += w.Rows
 		}
 	}
 	hidden := media.HiddenKinds(isHeld)

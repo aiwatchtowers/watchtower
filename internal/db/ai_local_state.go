@@ -61,23 +61,34 @@ func (db *DB) LocalWaiting(tag string) ([]LocalStateRow, error) {
 	return out, rows.Err()
 }
 
-// CountLocalWaiting counts the waiting items of each tag that has any.
-func (db *DB) CountLocalWaiting() (map[string]int, error) {
-	rows, err := db.Query(`SELECT tag, COUNT(*) FROM ai_local_state WHERE kind = 'waiting' GROUP BY tag`)
+// LocalWaitingTag is what waits under one tag.
+type LocalWaitingTag struct {
+	// Rows is mostly 1: a whole tag waits in one row, whatever its backlog.
+	Rows  int
+	Since time.Time // the earliest
+}
+
+// LocalWaitingByTag returns the tags that wait for the local model. A tag
+// leaves only when its work succeeds, so one that no longer runs stays.
+func (db *DB) LocalWaitingByTag() (map[string]LocalWaitingTag, error) {
+	rows, err := db.Query(`SELECT tag, COUNT(*), MIN(at) FROM ai_local_state WHERE kind = 'waiting' GROUP BY tag`)
 	if err != nil {
 		return nil, fmt.Errorf("counting work waiting for the local model: %w", err)
 	}
 	defer rows.Close()
-	counts := map[string]int{}
+	out := map[string]LocalWaitingTag{}
 	for rows.Next() {
-		var tag string
-		var n int
-		if err := rows.Scan(&tag, &n); err != nil {
+		var tag, at string
+		var w LocalWaitingTag
+		if err := rows.Scan(&tag, &w.Rows, &at); err != nil {
 			return nil, fmt.Errorf("counting work waiting for the local model: %w", err)
 		}
-		counts[tag] = n
+		if w.Since, err = time.Parse(time.RFC3339, at); err != nil {
+			return nil, fmt.Errorf("reading the waiting time of %s: %w", tag, err)
+		}
+		out[tag] = w
 	}
-	return counts, rows.Err()
+	return out, rows.Err()
 }
 
 // LocalWaitingSince returns the earliest waiting time over all tags; false

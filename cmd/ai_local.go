@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"slices"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -209,18 +210,25 @@ func localStateOf(ctx context.Context, ai config.AIConfig, allowed bool) (state,
 }
 
 // readWork fills in what waits, is held or was skipped, and returns since when
-// work waits (zero: nothing does).
+// work waits (zero: nothing does). Work that no source of setting keeps here
+// does not wait: its row is a leftover.
 func (st *aiLocalStatusJSON) readWork(cfg *config.Config, setting config.LocalOnlyConfig) (time.Time, error) {
 	database, err := openLocalWork(cfg)
 	if err != nil || database == nil {
 		return time.Time{}, err
 	}
 	defer database.Close()
-	since, waits, err := database.LocalWaitingSince()
+	waiting, err := database.LocalWaitingByTag()
 	if err != nil {
 		return time.Time{}, err
 	}
-	if waits {
+	var since time.Time
+	for tag, w := range waiting {
+		if tagHeld(tag, coveredBy(setting)) && (since.IsZero() || w.Since.Before(since)) {
+			since = w.Since
+		}
+	}
+	if !since.IsZero() {
 		st.WaitingSince = since.UTC().Format(time.RFC3339)
 	}
 	if st.HeldImages, err = database.CountHeldMedia(media.HiddenKinds(coveredBy(setting))); err != nil {
@@ -232,6 +240,11 @@ func (st *aiLocalStatusJSON) readWork(cfg *config.Config, setting config.LocalOn
 
 func coveredBy(setting config.LocalOnlyConfig) func(digest.RawSource) bool {
 	return func(s digest.RawSource) bool { return setting.Covers(string(s)) }
+}
+
+// tagHeld reports whether a covered source keeps the tag's work on this Mac.
+func tagHeld(tag string, covered func(digest.RawSource) bool) bool {
+	return slices.ContainsFunc(digest.RawSourcesFor(digest.WithSource(context.Background(), tag)), covered)
 }
 
 // aiLocalTestJSON is `ai local test --json`. A failed test exits 0 with OK

@@ -95,8 +95,8 @@ package enum LocalOnlyCopy {
     package static let sources = [("slack", "Slack"), ("email", "Email"), ("meetings", "Meetings")]
 }
 
-/// The On This Mac Only section. The app owns it, so a write or a test under
-/// way outlives the Settings window. What it shows is what the CLI last read
+/// The On This Mac Only section. The app owns it, so a write under way
+/// outlives the Settings window; a test ends with it. What it shows is what the CLI last read
 /// from the file, also after a failed write.
 @MainActor
 @Observable
@@ -104,8 +104,9 @@ package final class LocalOnlySettingsModel {
     /// A change that would send waiting work to the cloud, not written yet.
     package struct Confirmation: Equatable, Sendable {
         let args: [String]
-        /// How much waiting work the owner is asked about. If more waits by
-        /// the time of the answer, the CLI asks again.
+        /// How many kinds of waiting work and held images the owner is asked
+        /// about. If another waits by the time of the answer, the CLI asks
+        /// again; a longer backlog of the same kind does not.
         let waiting: Int
     }
 
