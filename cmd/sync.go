@@ -2812,6 +2812,12 @@ func newMediaPipeline(cfg *config.Config, database *db.DB, gen digest.Generator,
 		Openers:      map[string]media.Opener{"chat": local, "target": local, "gmail": gmailMediaOpener(cfg, database), "imap": imapMediaOpener(cfg, database, logger)},
 		WorkspaceDir: wd,
 		Logger:       logger,
+		HiddenParentKinds: func() []string {
+			ai, err := localOnlySettings(cfg)
+			return media.HiddenKinds(func(s digest.RawSource) bool {
+				return err != nil || ai.LocalOnly.Covers(string(s))
+			})
+		},
 	}
 }
 

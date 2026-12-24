@@ -59,7 +59,7 @@ func newDaemonRouting(cfg *config.Config) *daemonRouting {
 	r := &daemonRouting{pool: sessions.NewSessionPool(workers), base: cfg, providerPin: flagProvider, load: config.Load}
 	r.build = func(c *config.Config) digest.Generator { return pooledGeneratorFor(c, r.pool) }
 	r.publish(cfg)
-	r.ContextGenerator = providerrouting.NewContextGenerator(func(ctx context.Context) digest.Generator { return r.generation(ctx).gen })
+	r.ContextGenerator = providerrouting.NewContextGenerator(r.generatorFor)
 	return r
 }
 
@@ -84,6 +84,17 @@ func (r *daemonRouting) publish(saved *config.Config) {
 	}
 	r.pool.Resize(workers)
 	r.current.Store(gen)
+}
+
+// generatorFor is the generator of ctx's generation. A job keeps the one it
+// started with, but not past the main switch of On This Mac Only: a job that
+// started before it was turned on gets its generator guarded from then on.
+func (r *daemonRouting) generatorFor(ctx context.Context) digest.Generator {
+	g := r.generation(ctx)
+	if cur := r.current.Load(); cur.cfg.AI.LocalOnly.Enabled && !g.cfg.AI.LocalOnly.Enabled {
+		return localGuard(cur.cfg, g.gen)
+	}
+	return g.gen
 }
 
 func (r *daemonRouting) generation(ctx context.Context) *routingGeneration {
