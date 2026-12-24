@@ -294,6 +294,11 @@ final class DesignShotsTests: XCTestCase {
         try renderShots(LocalOnlyShotFixtures.shots)
     }
 
+    /// A recording's Recap tab without a recap or chapters (same spec).
+    func testRecapWaitShotsRender() throws {
+        try renderShots(RecapWaitShotFixtures.shots)
+    }
+
     /// The Slack Full / Live screens spec's mockups (#1779).
     func testBackgroundAIConsentShotsRender() throws {
         try renderShots(BackgroundAIConsentShotFixtures.shots)

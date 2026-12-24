@@ -213,6 +213,9 @@ final class AppState {
     /// Same pattern for "generate chapters" runs (Recap tab).
     let transcriptChaptersCenter = TranscriptChaptersCenter()
 
+    /// Same pattern for "Retry recap" runs.
+    let transcriptRecapCenter = TranscriptRecapCenter()
+
     /// Same pattern for a recording's Private toggle and Export runs.
     let recordingActionsCenter = RecordingActionsCenter()
 

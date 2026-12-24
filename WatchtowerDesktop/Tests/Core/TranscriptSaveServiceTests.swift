@@ -197,13 +197,14 @@ final class TranscriptSaveServiceTests: XCTestCase {
         XCTAssertFalse(result.recapOK)
         XCTAssertTrue(result.recapSkipped)
         XCTAssertFalse(result.recapWaiting, "an envelope without recap_waiting must decode as not waiting")
+        XCTAssertFalse(result.chaptersWaiting, "nor one without chapters_waiting")
     }
 
     func test_saveDecodesWaitingRecapEnvelope() async throws {
         let payload = """
         {"transcript_id":7,"event_id":"","title":"Ad hoc","recap_ok":false,\
         "recap_error":"Local server isn't running","recap_waiting":true,\
-        "chapters_ok":false,"chapters_error":"Local server isn't running"}
+        "chapters_ok":false,"chapters_error":"out of time","chapters_waiting":true}
         """
         let fake = FakeCLIRunner(stdout: Data(payload.utf8))
 
@@ -213,6 +214,7 @@ final class TranscriptSaveServiceTests: XCTestCase {
         )
 
         XCTAssertTrue(result.recapWaiting)
+        XCTAssertTrue(result.chaptersWaiting)
         XCTAssertFalse(result.recapOK)
         XCTAssertEqual(result.recapError, "Local server isn't running")
         XCTAssertFalse(result.recapSkipped)
