@@ -1002,7 +1002,7 @@ final class TerminalCenterReattachTests: XCTestCase {
                 """, arguments: [old, row.id])
         }
 
-        let reclaimed = await hooks.reclaim()
+        let reclaimed = try await hooks.reclaim()
 
         XCTAssertTrue(reclaimed)
         var stored = try await pool.read { db in try XCTUnwrap(TerminalSessionQueries.fetch(db, id: row.id)) }
@@ -1029,7 +1029,7 @@ final class TerminalCenterReattachTests: XCTestCase {
             try db.execute(sql: "UPDATE terminal_sessions SET agent_session_id = ? WHERE id = ?", arguments: [old, row.id])
         }
 
-        let reclaimed = await hooks.reclaim()
+        let reclaimed = try await hooks.reclaim()
         XCTAssertTrue(reclaimed)
         let after = try await launchGen(of: row.id)
         XCTAssertEqual(after, before + 1, "the reclaim is a launch")
@@ -1048,7 +1048,7 @@ final class TerminalCenterReattachTests: XCTestCase {
         try await pool.write { db in
             try db.execute(sql: "UPDATE terminal_sessions SET agent_session_id = ? WHERE id = ?", arguments: [old, row.id])
         }
-        let reclaimed = await hooks.reclaim()
+        let reclaimed = try await hooks.reclaim()
         XCTAssertTrue(reclaimed)
         try await pool.write { db in _ = try TerminalSessionQueries.touch(db, id: row.id) } // Go's reopen, say
 
@@ -1081,7 +1081,7 @@ final class TerminalCenterReattachTests: XCTestCase {
         }
         let before = try await launchGen(of: row.id)
 
-        let reclaimed = await hooks.reclaim()
+        let reclaimed = try await hooks.reclaim()
         await hooks.undo()
 
         XCTAssertFalse(reclaimed, "desktop: \(desktop)")
@@ -1120,9 +1120,9 @@ final class TerminalCenterReattachTests: XCTestCase {
             try String.fetchOne(db, sql: "SELECT last_active_at FROM terminal_sessions WHERE id = ?", arguments: [row.id])
         }
         XCTAssertNotEqual(active, "2000-01-01T00:00:00Z", "the focus still marks the row active")
-        let owns = await hooks.stillOwns()
+        let owns = try await hooks.stillOwns()
         XCTAssertTrue(owns)
-        let reclaimed = await hooks.reclaim()
+        let reclaimed = try await hooks.reclaim()
         XCTAssertTrue(reclaimed, "the retry still takes the row back and launches")
         let reclaimedGen = try await launchGen(of: row.id)
         XCTAssertEqual(reclaimedGen, started + 1, "the reclaim's own generation")
@@ -1138,10 +1138,10 @@ final class TerminalCenterReattachTests: XCTestCase {
     func testStillOwnsEndsWithANewerLaunch() async throws {
         let row = try await endedRow()
         let hooks = try await startFreshHooks(row, fresh: "fresh-id")
-        var owns = await hooks.stillOwns()
+        var owns = try await hooks.stillOwns()
         XCTAssertTrue(owns)
         try await pool.write { db in _ = try TerminalSessionQueries.touch(db, id: row.id) } // Go's reopen
-        owns = await hooks.stillOwns()
+        owns = try await hooks.stillOwns()
         XCTAssertFalse(owns)
     }
 

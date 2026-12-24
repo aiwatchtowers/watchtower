@@ -77,6 +77,10 @@ final class HostedTerminalSession: TerminalSessionProcess {
     /// `detachFromHost` cancels the stop and runs no `undo` (the host keeps
     /// any run for the next launch to reattach).
     ///
+    /// A run the host took, retried or not, may still end before its agent
+    /// starts, when it cannot record its own start (`notRecordedExit`): the
+    /// `undo` runs then too (`launchedFresh`).
+    ///
     /// The row's conversation id has these writers while a retry is in
     /// flight: Start fresh's own write and `reclaim` (before the launch),
     /// the retry run's SessionStart hook in Go (`SwitchTerminalAgentSessionID`
@@ -97,9 +101,14 @@ final class HostedTerminalSession: TerminalSessionProcess {
     /// back onto Start fresh's id after an `undo`: the row then names the
     /// conversation that run opened.
     struct FreshStart {
-        let stillOwns: @MainActor () async -> Bool
+        /// Throws when the row could not be read: unproven, so the winner is
+        /// not stopped and the `undo` runs; once it is stopped, the retry ends with that reason and the
+        /// `undo`, never as a row lost to another launch.
+        let stillOwns: @MainActor () async throws -> Bool
         let stopLive: @MainActor (_ run: String) async -> String?
-        let reclaim: @MainActor () async -> Bool
+        /// False: the row cannot be taken back. Throws when the write failed,
+        /// which ends the retry with the reason and the `undo`.
+        let reclaim: @MainActor () async throws -> Bool
         /// Makes the retry's launch anew once the row is taken back: the
         /// files and environment an agent's launch had prepared
         /// (`launch-args --row`) may since have been prepared for the
@@ -110,6 +119,12 @@ final class HostedTerminalSession: TerminalSessionProcess {
     }
 
     var freshStart: FreshStart?
+    /// The exit code of a run whose agent never started because the run could
+    /// not record its own start; nil for an agent whose runs do not.
+    var notRecordedExit: Int32?
+    /// The Start fresh the host's current run was launched for: `finishRun`
+    /// undoes it when the run ends with `notRecordedExit`.
+    private var launchedFresh: FreshStart?
     /// The current run's Start fresh launch, and whether it was retried.
     private var fresh: (start: FreshStart, launch: TerminalLaunch, retried: Bool)?
     /// The stop and retry of a refused Start fresh launch (`freshRefused`).
@@ -217,6 +232,7 @@ final class HostedTerminalSession: TerminalSessionProcess {
     /// The current run has not reached the host yet: no Launched or
     /// Attached since the last `start` or `attach`. An exit while it holds
     /// (the host could not be reached or started) means the run never ran.
+    /// Set again by a run that ends with `notRecordedExit`.
     private(set) var neverStarted = false
     /// The pane's reason when the host cannot be reached or started.
     static let hostNotRunningReason = "the session host is not running"
@@ -291,6 +307,7 @@ final class HostedTerminalSession: TerminalSessionProcess {
         recovering = nil
         settling = nil
         hostHeld = false
+        launchedFresh = nil
         heldLaunch = 0
         endOutage()
     }
@@ -329,8 +346,14 @@ final class HostedTerminalSession: TerminalSessionProcess {
         fresh = (attempt.start, attempt.launch, true)
         let refusedKey = key
         freshRetry = Task { [weak self] in
-            let owns = await attempt.start.stillOwns()
+            let owns = try? await attempt.start.stillOwns()
             guard let self, self.waitsForRetry(refusedKey) else { return }
+            guard let owns else {
+                // Not read: the winner goes on, and the row returns to its
+                // conversation unless a newer launch has it (`undo` checks).
+                Task { await attempt.start.undo() }
+                return adoptWinner(attempt.start, winner: winner)
+            }
             guard owns else { return adoptWinner(attempt.start, winner: winner) }
             let stopFailure = await attempt.start.stopLive(winner)
             guard waitsForRetry(refusedKey) else { return }
@@ -339,7 +362,12 @@ final class HostedTerminalSession: TerminalSessionProcess {
                 Self.logger.error("Start fresh: the winning run was not stopped: \(stopFailure, privacy: .public)")
                 return endFresh(attempt.start, line: true, undo: true)
             }
-            let reclaimed = await attempt.start.reclaim()
+            let reclaimed: Bool
+            do {
+                reclaimed = try await attempt.start.reclaim()
+            } catch {
+                return endUnprepared(attempt.start, error, refusedKey: refusedKey)
+            }
             guard waitsForRetry(refusedKey) else { return }
             if hangUpOnBind { return endFresh(attempt.start, line: false, undo: true) }
             guard reclaimed else { return endFresh(attempt.start, line: true, undo: false) }
@@ -358,19 +386,16 @@ final class HostedTerminalSession: TerminalSessionProcess {
     ) async -> TerminalLaunch? {
         guard let prepare = attempt.start.prepare else { return attempt.launch }
         let launch: TerminalLaunch
+        let owns: Bool
         do {
             launch = try await prepare()
+            // A launch of the row while the files were prepared may have had
+            // them prepared for its own conversation: that launch has the row.
+            owns = try await attempt.start.stillOwns()
         } catch {
-            guard waitsForRetry(refusedKey) else { return nil }
-            if !hangUpOnBind {
-                terminal.feed(text: "\r\n[Watchtower] Start fresh did not happen: \(error.localizedDescription)\r\n")
-            }
-            endFresh(attempt.start, line: false, undo: true)
+            endUnprepared(attempt.start, error, refusedKey: refusedKey)
             return nil
         }
-        // A launch of the row while the files were prepared may have had them
-        // prepared for its own conversation: that launch has the row.
-        let owns = await attempt.start.stillOwns()
         guard waitsForRetry(refusedKey) else { return nil }
         if hangUpOnBind {
             endFresh(attempt.start, line: false, undo: true)
@@ -381,6 +406,16 @@ final class HostedTerminalSession: TerminalSessionProcess {
             return nil
         }
         return launch
+    }
+
+    /// A retry that failed on this side after the winner was stopped: the pane
+    /// says why and the replaced conversation comes back.
+    private func endUnprepared(_ start: FreshStart, _ error: any Error, refusedKey: SessionHostAttachRequest?) {
+        guard waitsForRetry(refusedKey) else { return }
+        if !hangUpOnBind {
+            terminal.feed(text: "\r\n[Watchtower] Start fresh did not happen: \(error.localizedDescription)\r\n")
+        }
+        endFresh(start, line: false, undo: true)
     }
 
     /// The refused Start fresh launch `refusedKey` still waits for its retry.
@@ -640,6 +675,7 @@ final class HostedTerminalSession: TerminalSessionProcess {
             bound = true
             hostHeld = true
             neverStarted = false
+            if let fresh { launchedFresh = fresh.start }
             fresh = nil
             attachedAt = now()
             lastRefusal = ""
@@ -888,7 +924,9 @@ final class HostedTerminalSession: TerminalSessionProcess {
             }
             // The host holds the run token: a pending Start fresh retry's
             // child started, so the row stays on Start fresh's conversation
-            // and its undo is dropped, whether the run still goes or ended.
+            // and its undo is dropped, whether the run still goes or ended
+            // (but for a run whose agent never started, `finishRun`).
+            if let fresh { launchedFresh = fresh.start }
             fresh = nil
             neverStarted = false
             if info.exited {
@@ -967,6 +1005,13 @@ final class HostedTerminalSession: TerminalSessionProcess {
             Task { await undo() }
         }
         fresh = nil
+        // The run ended before its agent: nothing ran on Start fresh's
+        // conversation, and the end is not the session's own.
+        if let code, code == notRecordedExit {
+            neverStarted = true
+            if let undo = launchedFresh?.undo { Task { await undo() } }
+        }
+        launchedFresh = nil
         exited = true
         feedLineAfterReplay()
         endOutage()

@@ -47,12 +47,12 @@ final class WorkbenchesViewModelSessionsTests: XCTestCase {
     private var path: String!
     private var defaults: UserDefaults!
     var folder: URL!
-    private var processes: [FakeTerminalSession] = []
-    private var center: TerminalCenter!
+    var processes: [FakeTerminalSession] = []
+    var center: TerminalCenter!
     private var transcripts = true
     private var titleCalls: [Int64] = []
     private var titleResult: Result<TerminalTitleResult, Error> = .success(.init(title: "", written: false))
-    private var clock = Date(timeIntervalSince1970: 1_000_000)
+    var clock = Date(timeIntervalSince1970: 1_000_000)
 
     override func setUpWithError() throws {
         (pool, path) = try TestDatabase.createPool()

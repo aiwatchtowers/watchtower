@@ -329,8 +329,8 @@ final class TerminalCenter {
     /// The caller drops an entry no launch took.
     @ObservationIgnored var freshStartHooks: [Int64: FreshStartHooks] = [:]
     struct FreshStartHooks {
-        let stillOwns: @MainActor () async -> Bool
-        let reclaim: @MainActor () async -> Bool
+        let stillOwns: @MainActor () async throws -> Bool
+        let reclaim: @MainActor () async throws -> Bool
         let undo: @MainActor () async -> Void
     }
     /// `launch_via_cli` launches waiting for their `launch-args`, by row; a close
@@ -970,7 +970,8 @@ final class TerminalCenter {
         if let hooks = freshStartHooks.removeValue(forKey: session.id), let hosted = process as? HostedTerminalSession {
             let id = session.id
             var prepare: (@MainActor () async throws -> TerminalLaunch)?
-            if launchArgs != nil {
+            // Another agent's arguments do not depend on the row's conversation.
+            if launchArgs != nil, session.kind.agent?.row?.caps.preparesSession == true {
                 prepare = { [weak self] in
                     guard let self else { throw CancellationError() }
                     let again = try await self.launchArgsAgain(session)
@@ -1022,6 +1023,8 @@ final class TerminalCenter {
         }
         process.onOwnerInput = { [weak self] bytes in self?.ownerInput(id, bytes) }
         hostLinks[id] = nil
+        (process as? HostedTerminalSession)?.notRecordedExit =
+            session.kind.agent?.row?.caps.preparesSession == true ? GoSessionStartContract.runNotMarkedExit : nil
         (process as? HostedTerminalSession)?.onHostLinkChange = { [weak self, weak process] link in
             guard let self, let process, processes[id] === process else { return }
             hostLinks[id] = link == .connected ? nil : link

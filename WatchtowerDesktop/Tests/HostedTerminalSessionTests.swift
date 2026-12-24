@@ -899,19 +899,24 @@ final class HostedTerminalSessionTests: XCTestCase {
     /// the winner's stop until `calls.stopGate` resumes; `reclaimed` is the
     /// row's answer to the retry's reclaim; `stopFailure` is the stop's
     /// answer (nil: the winner stopped); `owns` is the row's answer to
-    /// `stillOwns` (false: launched since Start fresh).
+    /// `stillOwns` (false: launched since Start fresh). `unread`: from the
+    /// stop on, the row can neither be read nor written.
     private func freshSession(
         holdStop: Bool = false,
         reclaimed: Bool = true,
         stopFailure: String? = nil,
         owns: Bool = true,
+        unread: Bool = false,
         prepare: (@MainActor (FreshCalls) async throws -> TerminalLaunch)? = nil
     ) async throws -> (HostedTerminalSession, FakeSessionHostTransport, FreshCalls) {
         let calls = FreshCalls()
         let session = HostedTerminalSession(client: await connectedClient())
         clock.drive(session)
         session.freshStart = .init(
-            stillOwns: { owns && !calls.launchedByAnother },
+            stillOwns: {
+                if calls.unreadable { throw WorkbenchCLIError.refused("the database is busy") }
+                return owns && !calls.launchedByAnother
+            },
             stopLive: { run in
                 calls.stops += 1
                 calls.stoppedRuns.append(run)
@@ -921,6 +926,7 @@ final class HostedTerminalSessionTests: XCTestCase {
                 return stopFailure
             },
             reclaim: { [weak self] in
+                if unread { throw WorkbenchCLIError.refused("the database is busy") }
                 calls.transportsAtReclaim.append(self?.transports.count ?? -1)
                 return reclaimed
             },
@@ -1042,6 +1048,80 @@ final class HostedTerminalSessionTests: XCTestCase {
         XCTAssertEqual(transports.count, 2, "no relaunch")
         XCTAssertEqual(calls.undos, 0, "the newer launch decides the conversation")
         XCTAssertTrue(try paneText(session).contains(HostedTerminalSession.freshRefusedLine))
+    }
+
+    /// The row cannot be read or written once the winner is stopped: that is
+    /// not a row lost to another launch. The pane says why, and the replaced
+    /// conversation comes back.
+    func testAStartFreshRetryThatCannotReadTheRowUndoes() async throws {
+        for unread in [true, false] {
+            transports = []
+            let (session, first, calls) = try await freshSession(unread: unread) { [self] calls in
+                calls.unreadable = true
+                return preparedLaunch("fresh")
+            }
+            var exits: [Int32?] = []
+            session.onExit = { exits.append($0) }
+            first.push(rowRunning("wake-run"))
+            await waitBounded { !exits.isEmpty && calls.undos == 1 }
+
+            XCTAssertEqual(calls.stops, 1)
+            XCTAssertEqual(exits, [nil])
+            XCTAssertTrue(transports.last === first, "no relaunch")
+            let text = try paneText(session)
+            XCTAssertTrue(text.contains("Start fresh did not happen: the database is busy"), text)
+            XCTAssertFalse(text.contains(HostedTerminalSession.freshRefusedLine), "one reason, the true one")
+        }
+    }
+
+    /// A row that cannot be read before the stop is unproven: the running
+    /// session is never stopped for it, and the row goes back to its
+    /// conversation (the undo itself yields to a newer launch).
+    func testAStartFreshRefusedOverAnUnreadableRowStopsNothing() async throws {
+        let (session, first, calls) = try await freshSession()
+        calls.unreadable = true
+        first.push(rowRunning("wake-run"))
+        await waitBounded { transports.count == 3 }
+        await session.connecting?.value
+        XCTAssertEqual(calls.stops, 0)
+        XCTAssertEqual(transports.last?.sent.map(\.type), [.hello, .attach])
+        await waitBounded { calls.undos == 1 }
+        XCTAssertEqual(calls.undos, 1)
+        session.detachFromHost()
+    }
+
+    /// The host ran the launch, but the run could not record its own start,
+    /// so no agent ran: the replaced conversation comes back, once, and the
+    /// end is no session's end (no cleanup). The same after a dropped
+    /// connection. The run's later exits, and any other code, undo nothing.
+    func testAStartFreshWhoseRunIsNotRecordedUndoes() async throws {
+        for (code, notRecorded) in [(119, true), (1, false)] {
+            let (session, first, calls) = try await freshSession()
+            session.notRecordedExit = 119
+            var exits: [Int32?] = []
+            session.onExit = { [weak session] in
+                exits.append($0)
+                XCTAssertEqual(session?.neverStarted, notRecorded)
+            }
+            try launched(first, session: session)
+            XCTAssertFalse(session.neverStarted)
+            first.push(.json(.exit, SessionHostExit(code: code)))
+            XCTAssertEqual(exits, [Int32(code)])
+            if notRecorded { await waitBounded { calls.undos == 1 } }
+            for _ in 0..<5 { await Task.yield() }
+            XCTAssertEqual(calls.undos, notRecorded ? 1 : 0)
+        }
+    }
+
+    /// The code is only the preparing agent's: without `notRecordedExit` a
+    /// Start fresh that ends with it stays on its conversation.
+    func testAnotherAgentsExitWithThatCodeUndoesNothing() async throws {
+        let (session, first, calls) = try await freshSession()
+        try launched(first, session: session)
+        first.push(.json(.exit, SessionHostExit(code: 119)))
+        for _ in 0..<5 { await Task.yield() }
+        XCTAssertFalse(session.neverStarted)
+        XCTAssertEqual(calls.undos, 0)
     }
 
     /// #2965 round 5: the row was launched since Start fresh (a Go wake's
@@ -1436,6 +1516,8 @@ private final class FreshCalls {
     var prepareGate: CheckedContinuation<Void, Never>?
     /// Another launch bumped the row's generation: `stillOwns` says no.
     var launchedByAnother = false
+    /// The row cannot be read: `stillOwns` throws.
+    var unreadable = false
     var stopDone = false
     var stopCancelled = false
 }

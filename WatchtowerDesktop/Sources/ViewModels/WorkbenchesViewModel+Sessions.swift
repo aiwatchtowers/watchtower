@@ -986,10 +986,10 @@ extension WorkbenchesViewModel {
                     }
                     return gen == held
                 } catch {
-                    // Unproven is not owned: a run that may be newer is never stopped.
+                    // Unproven, not lost: the retry says so and never stops a run on it.
                     NSLog("WorkbenchesViewModel: could not read session %lld's launch generation for Start fresh: %@",
                           replaced.id, error.localizedDescription)
-                    return false
+                    throw error
                 }
             },
             reclaim: {
@@ -1006,7 +1006,7 @@ extension WorkbenchesViewModel {
                 } catch {
                     NSLog("WorkbenchesViewModel: could not take session %lld back for Start fresh: %@",
                           replaced.id, error.localizedDescription)
-                    return false
+                    throw error
                 }
             },
             undo: {
@@ -1140,10 +1140,10 @@ extension WorkbenchesViewModel {
     /// The center's exit hook: a relaunch of a stored id (a resume, or a
     /// `--session-id` when no transcript was found) that exits non-zero within
     /// `resumeFailureWindow` of launch is a failed resume. 127 is not: Claude
-    /// Code was not found, and Start fresh would fail the same way. An exit
-    /// Watchtower did not cause (`closedByApp` false) also starts the
-    /// automatic cleanup of a finished placed session
-    /// (`startPlacedCleanup`), which decides itself whether the row
+    /// Code was not found, and Start fresh would fail the same way. Nor is a
+    /// run that could not record its own start: no agent ran. An exit Watchtower
+    /// did not cause (`closedByApp` false) also starts the automatic cleanup of
+    /// a finished placed session (`startPlacedCleanup`), which decides itself whether the row
     /// qualifies.
     func sessionExited(_ id: Int64, code: Int32?, closedByApp: Bool = false) {
         // A row marked deleted whose run outlived the last launch (board
@@ -1155,7 +1155,9 @@ extension WorkbenchesViewModel {
             Task.detached(priority: .utility) { store.remove(sessionID: id) }
         }
         guard let started = resumeStarts.removeValue(forKey: id) else { return }
-        if let code, code != 0, code != 127, now().timeIntervalSince(started) < Self.resumeFailureWindow {
+        let agent = terminalCenter?.agent(of: id)
+        if let code, code != 0, code != 127, !GoSessionStartContract.launchNotRecorded(code: code, agent: agent),
+           now().timeIntervalSince(started) < Self.resumeFailureWindow {
             resumeFailed.insert(id)
         }
     }
@@ -1633,13 +1635,17 @@ extension WorkbenchesViewModel {
     }
 
     /// `launchCheck` for a Go start: a missing agent — Go's reason, or a run
-    /// that exited 127 at once — is `agentNotFound`.
+    /// that exited 127 at once — is `agentNotFound`; a run that could not
+    /// record its own start is a failed start.
     private func goLaunchCheck(_ row: TerminalSession, outcome: GoLaunchOutcome, agent: AgentKind) throws {
         switch outcome {
         case let .failed(reason) where reason == GoSessionStartContract.agentNotFoundReason(agent.rawValue):
             throw TargetStartError.agentNotFound(agent)
         case let .launched(info) where info.exited && info.code == 127:
             throw TargetStartError.agentNotFound(agent)
+        case let .launched(info) where info.exited
+            && GoSessionStartContract.launchNotRecorded(code: info.code.map { Int32(clamping: $0) }, agent: agent):
+            throw TargetStartError.failed(GoSessionStartContract.runNotMarkedReason)
         default:
             try launchCheck(row)
         }

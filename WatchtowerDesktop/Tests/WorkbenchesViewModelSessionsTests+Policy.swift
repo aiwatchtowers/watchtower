@@ -50,4 +50,24 @@ extension WorkbenchesViewModelSessionsTests {
         let count = try await pool.read { try Int.fetchOne($0, sql: "SELECT COUNT(*) FROM terminal_sessions") }
         XCTAssertEqual(count, 0, "no row for a refused start")
     }
+
+    /// A run that could not record its own start is not a failed resume: the
+    /// row is started again as it is.
+    func testALaunchThatIsNotRecordedIsNoFailedResume() async throws {
+        let preparing = try XCTUnwrap(AgentKind.allCases.first { $0.row?.caps.preparesSession == true })
+        let p = try await workbenchWithFolder()
+        for (code, failed) in [(GoSessionStartContract.runNotMarkedExit, false), (1, true)] {
+            let row = try await insertSession(.init(
+                projectID: p, kind: XCTUnwrap(TerminalSession.Kind(rawValue: preparing.rawValue)), title: "s", folderPath: acme,
+                agentSessionID: XCTUnwrap(preparing.session.newSessionID())
+            ))
+            let vm = makeVM() // sets the center's own `agentLaunchArgs`
+            center.agentLaunchArgs = { _, _, _ in AgentLaunchArgs(binary: "/Users/example/bin/agent", pathPrepend: "", args: []) }
+            await vm.open(row)
+            clock += 1
+            XCTAssertEqual(launches.last?.rowID, row.id)
+            processes.last?.exit(code)
+            XCTAssertEqual(vm.resumeFailed.contains(row.id), failed, "code \(code)")
+        }
+    }
 }

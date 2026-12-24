@@ -61,7 +61,7 @@ final class SessionHostV2ClientTests: XCTestCase {
             try d.execute(sql: "INSERT OR IGNORE INTO projects (id, name, folder_path) VALUES (1, 'acme', ?)", arguments: [folder.path])
             return try TerminalSessionQueries.create(d, .init(
                 projectID: 1, kind: kind, title: "s", folderPath: folder.path,
-                agentSessionID: kind == .claude ? UUID().uuidString.lowercased() : nil
+                agentSessionID: kind.agent?.session.caps.appSessionID == true ? kind.agent?.session.newSessionID() : nil
             ))
         }
     }
@@ -581,17 +581,26 @@ final class SessionHostV2ClientTests: XCTestCase {
         XCTAssertEqual(shellLaunch.agent, "")
     }
 
-    /// Start fresh of an agent the CLI prepares, refused as `row_running`:
-    /// the center asks `launch-args` for the row again, and the retry runs
-    /// with that answer's environment, not the refused launch's.
-    func testAStartFreshRetryAsksForItsLaunchArgsAgain() async throws {
+    private struct RefusedFresh {
+        let first: [String]
+        let retry: [String]
+        let asked: Int
+        let hosted: HostedTerminalSession
+        let undos: () -> Int
+    }
+
+    /// Start fresh of `kind`, launched through the CLI and refused as
+    /// `row_running`: the environment of the first launch and of the retry,
+    /// how often `launch-args` was asked, and the session with its undo count.
+    private func refusedFresh(_ kind: TerminalSession.Kind) async throws -> RefusedFresh {
+        transports = []
         let client = makeClient()
         let running = await client.ensureRunning()
         XCTAssertTrue(running)
         let center = TerminalCenter(signaller: Self.inertSignaller)
         center.shell = { "/bin/zsh" }
         center.sessionHost = client
-        let s = try row(kind: .codex)
+        let s = try row(kind: kind)
         var asked: [Int64] = []
         center.agentLaunchArgs = { _, _, rowID in
             asked.append(rowID)
@@ -603,19 +612,46 @@ final class SessionHostV2ClientTests: XCTestCase {
         let hosted = try XCTUnwrap(center.process(for: s.id) as? HostedTerminalSession)
         await hosted.connecting?.value
         let first = try XCTUnwrap(transports.last)
-        XCTAssertTrue(try XCTUnwrap(first.sent(.launch).first).decoded(SessionHostLaunchRequest.self).env.contains("PREPARED=1"))
+        let firstEnv = try XCTUnwrap(first.sent(.launch).first).decoded(SessionHostLaunchRequest.self).env
 
         first.push(.json(.error, SessionHostErrorMessage(
             message: "launch: session row already running", code: SessionHostErrorMessage.rowRunning, run: "wake-run"
         )))
         await waitUntil { self.transports.last !== first && self.transports.last?.sent(.launch).isEmpty == false }
-
         let retry = try XCTUnwrap(transports.last?.sent(.launch).first).decoded(SessionHostLaunchRequest.self)
-        XCTAssertTrue(retry.env.contains("PREPARED=2"), "\(retry.env)")
-        XCTAssertFalse(retry.env.contains("PREPARED=1"))
-        XCTAssertEqual(asked, [s.id, s.id])
+        XCTAssertEqual(Set(asked), [s.id])
         XCTAssertEqual(undos, 0)
-        hosted.detachFromHost()
+        return RefusedFresh(first: firstEnv, retry: retry.env, asked: asked.count, hosted: hosted) { undos }
+    }
+
+    /// An agent the CLI prepares per session: the center asks `launch-args`
+    /// for the row again, and the retry runs with that answer's environment,
+    /// not the refused launch's. A run that then could not record its start
+    /// gives the replaced conversation back.
+    func testAStartFreshRetryAsksForItsLaunchArgsAgain() async throws {
+        let preparing = try XCTUnwrap(AgentKind.allCases.first { $0.row?.caps.preparesSession == true })
+        let run = try await refusedFresh(XCTUnwrap(TerminalSession.Kind(rawValue: preparing.rawValue)))
+        XCTAssertTrue(run.first.contains("PREPARED=1"))
+        XCTAssertTrue(run.retry.contains("PREPARED=2"), "\(run.retry)")
+        XCTAssertFalse(run.retry.contains("PREPARED=1"))
+        XCTAssertEqual(run.asked, 2)
+
+        let key = try XCTUnwrap(run.hosted.key)
+        transports.last?.push(.json(.launched, SessionHostSessionInfo(
+            row: key.row, run: key.run, pid: 5150, startedAtMs: 1, exited: false, code: nil, launch: 3
+        )))
+        transports.last?.push(.json(.exit, SessionHostExit(code: Int(GoSessionStartContract.runNotMarkedExit))))
+        await waitUntil { run.undos() == 1 }
+        XCTAssertTrue(run.hosted.neverStarted)
+    }
+
+    /// Codex's arguments are the same for every conversation: its retry goes
+    /// again as it is, with no second question that could newly fail.
+    func testACodexStartFreshRetryAsksNothingAgain() async throws {
+        let run = try await refusedFresh(.codex)
+        XCTAssertEqual(run.asked, 1)
+        XCTAssertTrue(run.retry.contains("PREPARED=1"))
+        run.hosted.detachFromHost()
     }
 
     // MARK: - Input that is not the owner's (#1743)

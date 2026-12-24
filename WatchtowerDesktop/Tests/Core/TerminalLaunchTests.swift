@@ -226,6 +226,15 @@ final class TerminalLaunchTests: XCTestCase {
         XCTAssertEqual(TerminalLaunch.exitMessage(code: nil, agent: .claude), "Claude Code exited.")
     }
 
+    /// A run that could not record its own start says so, for an agent whose
+    /// runs do; another agent's 119 is its own exit.
+    func testExitMessageOfALaunchThatWasNotRecorded() throws {
+        let preparing = try XCTUnwrap(AgentKind.allCases.first { $0.row?.caps.preparesSession == true })
+        XCTAssertEqual(TerminalLaunch.exitMessage(code: 119, agent: preparing),
+                       "\(preparing.displayName) did not start: Watchtower could not record the session's launch. Start it again.")
+        XCTAssertEqual(TerminalLaunch.exitMessage(code: 119, agent: .claude), "Claude Code exited (code 119).")
+    }
+
     /// A shell (no agent) never reads as Claude Code when it exits (A7b).
     func testExitMessageOfAShellNamesNoAgent() {
         XCTAssertEqual(TerminalLaunch.exitMessage(code: 1, agent: nil), "The session exited (code 1).")

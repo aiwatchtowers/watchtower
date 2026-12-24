@@ -187,6 +187,24 @@ final class StartNewSessionViaCLITests: XCTestCase {
         }
     }
 
+    /// Go's run could not record its own start and ended before the start
+    /// was looked at: a failed start, never a started session.
+    func testARunThatIsNotRecordedIsAFailedStart() async throws {
+        let preparing = try XCTUnwrap(AgentKind.allCases.first { $0.row?.caps.preparesSession == true })
+        onSleep = { [weak self] id, n in
+            if n == 1 { self?.launchRun(row: id, exited: true, code: Int(GoSessionStartContract.runNotMarkedExit)) }
+        }
+        let run = try await automationRun()
+        let request = PendingSessionRequest(stepID: 1, runID: run, automationID: 3, projectID: projectID,
+                                            automationName: "Sweep", prompt: "sweep", title: "Nightly sweep", agent: preparing)
+        do {
+            _ = try await vm.startAutomationSession(request)
+            XCTFail("no agent ran")
+        } catch let error as WorkbenchesViewModel.TargetStartError {
+            XCTAssertEqual(error, .failed(GoSessionStartContract.runNotMarkedReason))
+        }
+    }
+
     func testNoSwiftLaunchOnNewSession() async throws {
         await vm.newSession(projectID: projectID, agent: .claude)
 
