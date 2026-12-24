@@ -11,13 +11,15 @@ import (
 
 	"watchtower/internal/config"
 	"watchtower/internal/db"
+	"watchtower/internal/harness/harnesstest"
 )
 
-// Copilot's session launch is not built yet (harness.LaunchPending until
-// Task C8): the default agent and the MCP agent flag refuse it as not
+// An agent whose session launch is not built yet (harness.LaunchPending, a
+// fake one): the default agent and the MCP agent flag refuse it as not
 // available yet, while the registry still knows the kind.
 
-func TestConfigSet_DefaultAgentRefusesCopilotUntilLaunchable(t *testing.T) {
+func TestConfigSet_DefaultAgentRefusesAnAgentUntilLaunchable(t *testing.T) {
+	pending := harnesstest.RegisterLaunchPending(t)
 	configPath := filepath.Join(t.TempDir(), "config.yaml")
 	require.NoError(t, os.WriteFile(configPath, []byte("active_workspace: test\n"), 0o600))
 	oldFlagConfig := flagConfig
@@ -25,16 +27,17 @@ func TestConfigSet_DefaultAgentRefusesCopilotUntilLaunchable(t *testing.T) {
 	defer func() { flagConfig = oldFlagConfig }()
 	configSetCmd.SetOut(new(bytes.Buffer))
 
-	err := configSetCmd.RunE(configSetCmd, []string{"workbench.default_agent", "copilot"})
+	err := configSetCmd.RunE(configSetCmd, []string{"workbench.default_agent", pending})
 	require.Error(t, err)
-	assert.Contains(t, err.Error(), "must be claude or codex")
-	assert.Contains(t, err.Error(), "Copilot sessions are not available yet")
+	assert.Contains(t, err.Error(), "must be claude, codex or copilot")
+	assert.Contains(t, err.Error(), "Pending Agent sessions are not available yet")
 	data, err := os.ReadFile(configPath)
 	require.NoError(t, err)
 	assert.NotContains(t, string(data), "default_agent", "nothing was written")
 }
 
-func TestMCPAgentFlagRefusesCopilotUntilLaunchable(t *testing.T) {
+func TestMCPAgentFlagRefusesAnAgentUntilLaunchable(t *testing.T) {
+	pending := harnesstest.RegisterLaunchPending(t)
 	resetMCPFlags(t)
 	t.Setenv("WATCHTOWER_TERMINAL_SESSION_ID", "")
 	database := openMCPTestDB(t)
@@ -45,8 +48,8 @@ func TestMCPAgentFlagRefusesCopilotUntilLaunchable(t *testing.T) {
 	require.NoError(t, err)
 
 	mcpFlagWorkbench = pid
-	mcpFlagAgent = "copilot"
+	mcpFlagAgent = pending
 	_, err = mcpModeOptions(cfg, database, "", nil)
-	assert.ErrorContains(t, err, "--agent must be claude or codex")
-	assert.ErrorContains(t, err, "Copilot sessions are not available yet")
+	assert.ErrorContains(t, err, "--agent must be claude, codex or copilot")
+	assert.ErrorContains(t, err, "Pending Agent sessions are not available yet")
 }

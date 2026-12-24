@@ -437,6 +437,7 @@ func TestLiveHungProbeKeepsTheOtherRows(t *testing.T) {
 // one that can: always present, so the Desktop never fills it from its
 // bundled row once the launch is built.
 func TestRowsCarryTheLaunchState(t *testing.T) {
+	pending := harnesstest.RegisterLaunchPending(t)
 	rows := map[string]Row{}
 	for _, r := range Static().Harnesses {
 		rows[r.ID] = r
@@ -444,6 +445,7 @@ func TestRowsCarryTheLaunchState(t *testing.T) {
 	for _, k := range agentkind.Registry() {
 		assert.Equal(t, k.NotLaunchable, rows[string(k.Kind)].LaunchPending, k.Kind)
 	}
+	assert.NotEmpty(t, rows[pending].LaunchPending)
 	b, err := Marshal(Static())
 	require.NoError(t, err)
 	var doc struct {

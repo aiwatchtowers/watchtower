@@ -644,7 +644,7 @@ enum AgentRegistryBundled {
           ".local/bin/"
         ]
       },
-      "launch_pending": "its terminal launch is not built yet",
+      "launch_pending": "",
       "plan_usage": {
         "has_usage": false,
         "notify": false,

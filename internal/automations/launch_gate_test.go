@@ -11,37 +11,42 @@ import (
 	"watchtower/internal/automations"
 	"watchtower/internal/automations/automationstest"
 	"watchtower/internal/db"
-	_ "watchtower/internal/harness/copilot" // a registered kind whose launch is not built yet
+	"watchtower/internal/harness/harnesstest"
 )
 
-// A default agent whose launch is not built yet (copilot until Task C8,
-// harness.LaunchPending) stays itself: never Claude Code in its place. The
+// notLaunchable is the fake agent whose launch is not built yet; each test
+// that needs it registers it.
+const notLaunchable = harnesstest.LaunchPendingID
+
+// A default agent whose launch is not built yet (harness.LaunchPending) stays itself: never Claude Code in its place. The
 // workbench still resolves, since shell() needs only its folder.
 func TestWorkbenchResolver_NotLaunchableDefaultIsKept(t *testing.T) {
-	if agentkind.Kind("copilot").LaunchError() == nil {
+	harnesstest.RegisterLaunchPending(t)
+	if agentkind.Kind(notLaunchable).LaunchError() == nil {
 		t.Fatal("the fixture kind must be registered and not launchable")
 	}
 	d := db.OpenTestDB(t)
 	wb, folder := newWorkbench(t, d)
-	r := automations.NewWorkbenchResolver(d, func() string { return "copilot" }, func(string) bool { return false })
+	r := automations.NewWorkbenchResolver(d, func() string { return notLaunchable }, func(string) bool { return false })
 	got, err := r.Workbench(context.Background(), wb)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got.DefaultAgent != "copilot" || got.Folder != folder {
-		t.Fatalf("resolved = %+v; want default agent copilot in %s", got, folder)
+	if got.DefaultAgent != notLaunchable || got.Folder != folder {
+		t.Fatalf("resolved = %+v; want default agent %s in %s", got, notLaunchable, folder)
 	}
 }
 
 // session() without an agent is refused with the reason while the
 // workbench's default agent cannot launch: no session of another agent.
 func TestSession_NotLaunchableDefaultRefused(t *testing.T) {
-	rep := sessDryRunDefault(t, "copilot", []string{"session:start"}, `session({prompt: "x"})`, sessWorkbenchScope)
+	harnesstest.RegisterLaunchPending(t)
+	rep := sessDryRunDefault(t, notLaunchable, []string{"session:start"}, `session({prompt: "x"})`, sessWorkbenchScope)
 	st := onlySessionStep(t, rep.Steps)
-	reason := agentkind.Kind("copilot").LaunchError().Error()
-	if st.Status != automations.StepError || st.Name != "copilot" || !strings.Contains(st.Error, "NotAvailable") ||
+	reason := agentkind.Kind(notLaunchable).LaunchError().Error()
+	if st.Status != automations.StepError || st.Name != notLaunchable || !strings.Contains(st.Error, "NotAvailable") ||
 		!strings.Contains(st.Error, reason) {
-		t.Fatalf("step = %s %s %q; want copilot refused as NotAvailable with %q", st.Name, st.Status, st.Error, reason)
+		t.Fatalf("step = %s %s %q; want the default refused as NotAvailable with %q", st.Name, st.Status, st.Error, reason)
 	}
 }
 
@@ -64,7 +69,8 @@ func TestHARNESS02_SessionUnknownDefaultRefused(t *testing.T) {
 // shell() needs only the workbench's folder: it runs with a default agent
 // session() refuses, an unknown or a not launchable one.
 func TestShell_RunsWithARefusedDefaultAgent(t *testing.T) {
-	for _, def := range []string{"sample-agent", "copilot"} {
+	harnesstest.RegisterLaunchPending(t)
+	for _, def := range []string{"sample-agent", notLaunchable} {
 		t.Run(def, func(t *testing.T) {
 			d := db.OpenTestDB(t)
 			wb, _ := newWorkbench(t, d)
@@ -89,6 +95,7 @@ func TestShell_RunsWithARefusedDefaultAgent(t *testing.T) {
 // A run waiting on a session it already started resumes that session, though
 // the default agent became one that cannot launch.
 func TestSession_ResumeAfterDefaultBecameNotLaunchable(t *testing.T) {
+	harnesstest.RegisterLaunchPending(t)
 	synctest.Test(t, func(t *testing.T) {
 		s := newSessFixture(t, "claude")
 		a := s.seedSession(t, []string{"session:start"}, "", sessScript)
@@ -98,7 +105,7 @@ func TestSession_ResumeAfterDefaultBecameNotLaunchable(t *testing.T) {
 		sess := s.launch(t, id, s.sessionStep(t, id).ID)
 		s.waitReason(t, id, db.WaitSession)
 		stop()
-		s.agent = "copilot"
+		s.agent = notLaunchable
 		s.restart()
 		stop = runExecutor(t, s.exFixture)
 		defer stop()
@@ -111,10 +118,10 @@ func TestSession_ResumeAfterDefaultBecameNotLaunchable(t *testing.T) {
 	})
 }
 
-// session({agent: "copilot"}) is refused while copilot's launch is not
-// built: a validation error, no session started.
+// session() naming an agent whose launch is not built is refused: a validation error, no session started.
 func TestSession_NotLaunchableAgentRefused(t *testing.T) {
-	rep := sessDryRun(t, []string{"session:start"}, `session({prompt: "x", agent: "copilot"})`, sessWorkbenchScope)
+	harnesstest.RegisterLaunchPending(t)
+	rep := sessDryRun(t, []string{"session:start"}, `session({prompt: "x", agent: "`+notLaunchable+`"})`, sessWorkbenchScope)
 	st := onlySessionStep(t, rep.Steps)
 	if st.Status != automations.StepError || !strings.Contains(st.Error, "ValidationError") ||
 		!strings.Contains(st.Error, "not available yet") {
