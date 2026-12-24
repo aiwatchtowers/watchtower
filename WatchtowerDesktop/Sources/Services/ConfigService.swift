@@ -32,7 +32,8 @@ final class ConfigService {
     @ObservationIgnored private var editedModelTiers: Set<String> = []
     var aiModelLight: String? { didSet { editedModelTiers.insert("light") } }
     var aiModelStrong: String? { didSet { editedModelTiers.insert("strong") } }
-    var aiOllamaURL: String?
+    /// `ai.ollama_url` as saved. Read only: `watchtower ai local set` writes it.
+    private(set) var aiOllamaURL: String?
     var aiWorkers: Int?
     var briefingHour: Int = 8
     var aiProvider: String?
@@ -280,6 +281,13 @@ final class ConfigService {
     /// stay; `parseError` is left to `reload()`.
     func reloadBackgroundRuns() {
         adoptBackgroundRuns(Self.readConfig(atPath: configPath))
+    }
+
+    /// Re-reads only `ai.ollama_url`, after the On This Mac Only section
+    /// changed it. Unsaved Settings edits stay.
+    func reloadOllamaURL() {
+        guard case .mapping(let yaml) = Self.readConfig(atPath: configPath) else { return }
+        aiOllamaURL = (try? Self.aiSection(yaml))?["ollama_url"] as? String
     }
 
     private func adoptBackgroundRuns(_ read: ConfigRead) {
@@ -587,7 +595,6 @@ final class ConfigService {
         }
         if let val = aiWorkers { ai["workers"] = val } else { ai.removeValue(forKey: "workers") }
         if let val = aiProvider, !val.isEmpty { ai["provider"] = val } else { ai.removeValue(forKey: "provider") }
-        if let val = aiOllamaURL, !val.isEmpty { ai["ollama_url"] = val } else { ai.removeValue(forKey: "ollama_url") }
         if buckets[selected] == nil {
             var aiModels = (ai["models"] as? [String: Any]) ?? [:]
             if let val = aiModelLight, !val.isEmpty { aiModels["light"] = val } else { aiModels.removeValue(forKey: "light") }
@@ -835,7 +842,7 @@ final class ConfigService {
     /// Bookkeeping, not settings: left out of the edit check.
     private static let nonEditableFields: Set<String> = [
         "configPath", "fileAccess", "routingApplication", "_rawYAML", "_parseError", "_lastSaveChangedPurge",
-        "_backgroundRuns", "_backgroundRunsUnreadable", "_savedAIProvider",
+        "_backgroundRuns", "_backgroundRunsUnreadable", "_savedAIProvider", "_aiOllamaURL",
         "_diskCalendarEnabled", "_diskGmailEnabled", "_diskPurgeRevokedData", "loadedFields",
         "_providerBuckets", "_editedProviderBuckets", "editedModelTiers",
         "_providerConnection", "_providerHealth", "providerConnection", "providerHealth", "loadedFallbackEnabled", "loadedFallbackProvider"

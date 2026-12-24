@@ -181,7 +181,7 @@ func setLocalOnly(ctx context.Context, ch localOnlyChange, confirmed int) (aiLoc
 	cfg, loadErr := config.LoadBytes(next)
 	if after.Enabled {
 		if after.Model == "" {
-			return aiLocalSetJSON{}, errors.New(chooseLocalModel)
+			return aiLocalSetJSON{}, errors.New(chooseLocalModel) //nolint:staticcheck // ST1005: shown on the settings screen
 		}
 		if loadErr != nil {
 			return aiLocalSetJSON{}, fmt.Errorf("loading config: %w", loadErr)
