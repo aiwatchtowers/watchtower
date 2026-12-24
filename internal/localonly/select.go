@@ -23,8 +23,8 @@ import (
 // Deps is what the guard asks. Settings and Schema are required; every other
 // nil field gets the real implementation.
 type Deps struct {
-	// Settings reads the AI settings. It is asked before every call; an error
-	// means the call goes nowhere.
+	// Settings reads the AI settings. It is asked before every call that may
+	// hold raw text; an error means the call goes nowhere.
 	Settings func() (config.AIConfig, error)
 	// Schema is the fixed reply schema of a call tag, nil when it has none. A
 	// call whose reply differs from call to call brings its own
@@ -66,12 +66,10 @@ func (d Deps) withDefaults() Deps {
 	return d
 }
 
-// Wrap returns cloud behind the guard, or cloud itself while the main switch
-// is off in cfg. The guard reads the setting anew for every call.
+// Wrap returns cloud behind the guard, also while the main switch is off: a
+// long job may live to see it turned on. The guard reads the setting anew for
+// every call; with the switch off it only passes calls through.
 func Wrap(cfg *config.Config, cloud digest.Generator, d Deps) digest.Generator {
-	if !cfg.AI.LocalOnly.Enabled {
-		return cloud
-	}
 	return guard{dir: cfg.WorkspaceDir(), d: d.withDefaults()}.around(cloud)
 }
 
@@ -123,32 +121,36 @@ type routedGuard struct{ guard }
 // asks the router.
 func (g routedGuard) RoutingPreflight(ctx context.Context) error {
 	if tag, _ := digest.SourceFromContext(ctx); tag != "" {
-		ai, err := g.d.Settings()
-		if err != nil {
-			return g.waiting(ctx, SettingsUnread, err)
-		}
-		if staysHere(ctx, ai.LocalOnly) {
-			return nil
+		if _, stays, err := g.staysHere(ctx); err != nil || stays {
+			return err
 		}
 	}
 	return digest.Preflight(ctx, g.cloud)
 }
 
-// staysHere reports whether the call on ctx may hold raw text of a ticked
-// source.
-func staysHere(ctx context.Context, setting config.LocalOnlyConfig) bool {
-	return slices.ContainsFunc(digest.RawSourcesFor(ctx), func(s digest.RawSource) bool {
-		return setting.Covers(string(s))
-	})
+// staysHere reports whether the call on ctx may hold raw text of a source that
+// is ticked now, with the settings it read. Err is a Waiting: the settings
+// cannot be read, so nothing says that the call may leave. A call that holds
+// nothing raw does not depend on them and reads nothing.
+func (g guard) staysHere(ctx context.Context) (ai config.AIConfig, stays bool, err error) {
+	raw := digest.RawSourcesFor(ctx)
+	if len(raw) == 0 {
+		return ai, false, nil
+	}
+	ai, err = g.d.Settings()
+	if err != nil {
+		return ai, false, g.waiting(ctx, SettingsUnread, err)
+	}
+	return ai, slices.ContainsFunc(raw, func(s digest.RawSource) bool { return ai.LocalOnly.Covers(string(s)) }), nil
 }
 
 // Generate implements digest.Generator.
 func (g guard) Generate(ctx context.Context, system, user, session string) (string, *digest.Usage, string, error) {
-	ai, err := g.d.Settings()
+	ai, stays, err := g.staysHere(ctx)
 	if err != nil {
-		return "", nil, "", g.waiting(ctx, SettingsUnread, err)
+		return "", nil, "", err
 	}
-	if !staysHere(ctx, ai.LocalOnly) {
+	if !stays {
 		return g.cloud.Generate(ctx, system, user, session)
 	}
 	text, usage, err := g.generateLocal(ctx, ai, system, user)
@@ -158,11 +160,11 @@ func (g guard) Generate(ctx context.Context, system, user, session string) (stri
 // GenerateWithImage implements digest.ImageGenerator. The local provider takes
 // no images, so one that must stay on this Mac waits.
 func (g guard) GenerateWithImage(ctx context.Context, system, user, path, mediaType string) (string, *digest.Usage, error) {
-	ai, err := g.d.Settings()
+	_, stays, err := g.staysHere(ctx)
 	if err != nil {
-		return "", nil, g.waiting(ctx, SettingsUnread, err)
+		return "", nil, err
 	}
-	if staysHere(ctx, ai.LocalOnly) {
+	if stays {
 		return "", nil, &Waiting{Reason: ImageHeld}
 	}
 	inner, ok := digest.ImageCapable(g.cloud, ctx)

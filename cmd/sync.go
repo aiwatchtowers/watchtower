@@ -2813,7 +2813,7 @@ func newMediaPipeline(cfg *config.Config, database *db.DB, gen digest.Generator,
 		WorkspaceDir: wd,
 		Logger:       logger,
 		HiddenParentKinds: func() []string {
-			ai, err := localOnlySettings(cfg)
+			ai, err := localOnlySettings()
 			return media.HiddenKinds(func(s digest.RawSource) bool {
 				return err != nil || ai.LocalOnly.Covers(string(s))
 			})

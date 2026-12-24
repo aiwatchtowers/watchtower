@@ -31,12 +31,6 @@ func TestSources_ConfigAndTableAgree(t *testing.T) {
 	}
 }
 
-func TestWrap_SwitchOffIsTheSameGenerator(t *testing.T) {
-	r := newRig(t, config.LocalOnlySlack)
-	r.cfg.AI.LocalOnly.Enabled = false
-	assert.Same(t, r.cloud, r.wrap())
-}
-
 func TestGuard_Choice(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
@@ -190,11 +184,13 @@ func TestGuard_UnreadableSettingMeansNoCall(t *testing.T) {
 	cloud := newRoutedCloud(false)
 	g := Wrap(r.cfg, cloud, r.d)
 
-	_, textErr := call(background("digest.daily"), g)
+	_, textErr := call(background("digest.channel"), g)
+	_, untaggedErr := call(background(""), g)
 	ig, _ := digest.ImageCapable(g)
-	_, _, imageErr := ig.GenerateWithImage(digest.WithRawSources(background("media.describe")), "", "", "", "")
+	_, _, imageErr := ig.GenerateWithImage(background("media.describe"), "", "", "", "")
 	for name, err := range map[string]error{
-		"text": textErr, "image": imageErr, "preflight": digest.Preflight(background("digest.daily"), g),
+		"text": textErr, "untagged": untaggedErr, "image": imageErr,
+		"preflight": digest.Preflight(background("digest.channel"), g),
 	} {
 		assert.True(t, digest.ProviderDeferred(err), name)
 		assert.NotErrorIs(t, err, digest.ErrImageHeld, name)

@@ -71,10 +71,65 @@ func requireLocalWait(t *testing.T, err error) {
 	assert.True(t, digest.ProviderDeferred(err))
 }
 
-func TestLocalOnlyGenerator_SwitchOffIsTheSameGenerator(t *testing.T) {
-	cfg, _ := localOnlyConfig(t, switchOff)
-	cloud := &reloadGenerator{provider: "claude"}
-	assert.Same(t, cloud, localGuard(cfg, cloud))
+// requireCloud and requireHeld make one call that holds Slack text.
+func requireCloud(t *testing.T, gen digest.Generator) {
+	t.Helper()
+	text, _, _, err := gen.Generate(slackCall(), "s", "u", "")
+	require.NoError(t, err)
+	assert.Equal(t, "cloud", text)
+}
+
+func requireHeld(t *testing.T, gen digest.Generator) {
+	t.Helper()
+	text, _, _, err := gen.Generate(slackCall(), "s", "u", "")
+	requireLocalWait(t, err)
+	assert.Empty(t, text)
+}
+
+func TestLocalOnlyGenerator_StartedWithTheSwitchOff(t *testing.T) {
+	cfg, write := localOnlyConfig(t, switchOff)
+	requests := emptyOllama(t)
+	gen := digest.ResolveGenerator(context.Background(), routedGenerator(cfg, &reloadGenerator{provider: "cloud"}, nil, 0))
+	requireCloud(t, gen)
+	assert.Zero(t, requests.Load())
+
+	write(slackTicked)
+	requireHeld(t, gen)
+	write(switchOff)
+	requireCloud(t, gen)
+
+	// The file was there: once it is gone, nothing says that the switch is off.
+	require.NoError(t, os.Remove(flagConfig))
+	requireHeld(t, gen)
+}
+
+func TestLocalOnlyGenerator_StartedWithoutAConfigFile(t *testing.T) {
+	cfg, write := localOnlyConfig(t, switchOff)
+	emptyOllama(t)
+	flagConfig = filepath.Join(filepath.Dir(flagConfig), "later.yaml")
+	gen := routedGenerator(cfg, &reloadGenerator{provider: "cloud"}, nil, 0)
+	requireCloud(t, gen) // no file is the defaults, as today
+
+	write(slackTicked)
+	requireHeld(t, gen)
+	require.NoError(t, os.Remove(flagConfig))
+	requireHeld(t, gen)
+}
+
+// What the guard adds to each cloud call that may hold raw text.
+func BenchmarkLocalOnlySettings(b *testing.B) {
+	old := flagConfig
+	b.Cleanup(func() { flagConfig = old })
+	b.Setenv("HOME", b.TempDir())
+	flagConfig = filepath.Join(b.TempDir(), "config.yaml")
+	if err := os.WriteFile(flagConfig, []byte("active_workspace: acme\n"+slackTicked), 0o600); err != nil {
+		b.Fatal(err)
+	}
+	for b.Loop() {
+		if _, err := localOnlySettings(); err != nil {
+			b.Fatal(err)
+		}
+	}
 }
 
 func TestLocalOnlyGenerator_EveryFactoryIsGuarded(t *testing.T) {
@@ -125,9 +180,12 @@ func TestLocalOnlyRouting_RunningJobIsGuardedOnceTheSwitchIsOn(t *testing.T) {
 	emptyOllama(t)
 	r := newDaemonRouting(off)
 	t.Cleanup(r.pool.Close)
-	r.build = func(c *config.Config) digest.Generator { return localGuard(c, &reloadGenerator{provider: "cloud"}) }
+	r.build = func(c *config.Config) digest.Generator {
+		return routedGenerator(c, &reloadGenerator{provider: "cloud"}, r.pool, 0)
+	}
 	r.publish(off)
 	job := r.bind(slackCall())
+	early := digest.ResolveGenerator(job, r)
 	text, _, _, err := r.Generate(job, "s", "u", "")
 	require.NoError(t, err)
 	assert.Equal(t, "cloud", text)
@@ -136,8 +194,10 @@ func TestLocalOnlyRouting_RunningJobIsGuardedOnceTheSwitchIsOn(t *testing.T) {
 	on, err := config.Load(flagConfig)
 	require.NoError(t, err)
 	r.publish(on)
-	_, _, _, err = r.Generate(job, "s", "u", "")
-	requireLocalWait(t, err)
+	for _, gen := range []digest.Generator{r, early} {
+		_, _, _, err = gen.Generate(job, "s", "u", "")
+		requireLocalWait(t, err)
+	}
 }
 
 func TestLocalReplySchemas_ReactionCommandBringsItsOwn(t *testing.T) {

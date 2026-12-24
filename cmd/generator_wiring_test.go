@@ -36,8 +36,13 @@ func TestCliGeneratorProviderSwitch(t *testing.T) {
 	for _, tt := range tests {
 		t.Run("gen/"+tt.provider, func(t *testing.T) {
 			cfg := &config.Config{AI: config.AIConfig{Provider: tt.provider}}
-			if got := fmt.Sprintf("%T", cliGenerator(cfg)); got != tt.wantType {
-				t.Errorf("cliGenerator(%q) = %s, want %s", tt.provider, got, tt.wantType)
+			if got := fmt.Sprintf("%T", legacyCLIGenerator(cfg)); got != tt.wantType {
+				t.Errorf("legacyCLIGenerator(%q) = %s, want %s", tt.provider, got, tt.wantType)
+			}
+			// cliGenerator hands it out behind the ai.local_only guard, also
+			// with the switch off.
+			if got := fmt.Sprintf("%T", cliGenerator(cfg)); got != "localonly.guard" {
+				t.Errorf("cliGenerator(%q) = %s, want localonly.guard", tt.provider, got)
 			}
 		})
 	}
