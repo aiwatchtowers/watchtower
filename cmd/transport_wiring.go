@@ -335,7 +335,7 @@ func codexSessionClient(w sessionWiring) (*codex.Client, error) {
 // the session mounts them on every chat surface it serves.
 func runtimeBSessionClient(w sessionWiring) *agentloop.Client {
 	loop := agentloop.NewClient(w.model, w.cfg.AI.OllamaURL, buildToolRegistry(w.cfg, w.database), sessionToolBinding(w))
-	loop.SetHiddenSources(keptRawSources)
+	loop.SetHiddenSources(hiddenSourcesFor(w.cfg))
 	loop.SetExternalMCPLoader(func() []ai.ExternalMCPServer {
 		return loadExternalMCPServersFrom(w.cfg, w.database, nil)
 	})
@@ -347,7 +347,7 @@ func runtimeBSessionClient(w sessionWiring) *agentloop.Client {
 // Connections ext (nil when the surface mounts none).
 func newRuntimeBQuerier(cfg *config.Config, model string, reg *tools.Registry, binding tools.Binding, ext []ai.ExternalMCPServer, toolEvents bool) ai.Provider {
 	loop := agentloop.NewClient(model, cfg.AI.OllamaURL, reg, binding)
-	loop.SetHiddenSources(keptRawSources)
+	loop.SetHiddenSources(hiddenSourcesFor(cfg))
 	if ext != nil {
 		loop.SetExternalMCPServers(ext)
 	}

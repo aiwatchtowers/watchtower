@@ -214,7 +214,7 @@ func browserRequestDeps(bigChat bool) tools.BrowserDeps {
 func buildToolRegistryFor(cfg *config.Config, database *db.DB, bigChat bool) *tools.Registry {
 	installApprovalHook(cfg, database)
 	reg := tools.New(database)
-	reg.SetHiddenSources(keptRawSources)
+	reg.SetHiddenSources(hiddenSourcesFor(cfg))
 	regTools := []*tools.Tool{
 		tools.NewCreateTarget(),
 		tools.NewCreateJiraIssue(jiraClientFactory(cfg)),

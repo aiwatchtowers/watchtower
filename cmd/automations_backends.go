@@ -240,7 +240,7 @@ func (r *cliAgentRunner) Run(ctx context.Context, req automations.AgentRequest) 
 		return automations.AgentResult{}, automations.PolicyError(err) // BGAI-01: nothing spawned, nothing metered
 	}
 	if len(req.RawSources) > 0 { // the child's model is a cloud one
-		if err := tools.RefuseKept(req.RawSources, keptRawSources()); err != nil {
+		if err := tools.RefuseKept(req.RawSources, hiddenSourcesFor(r.cfg)()); err != nil {
 			return automations.AgentResult{}, err
 		}
 	}
@@ -549,7 +549,7 @@ func (r *runtimeBAgentRunner) Run(ctx context.Context, req automations.AgentRequ
 			AfterModelCall:  req.AfterModelCall,
 			RawInput:        req.RawSources,
 		})
-	c.SetHiddenSources(keptRawSources)
+	c.SetHiddenSources(hiddenSourcesFor(r.cfg))
 	text, usage, err := c.QuerySync(ctx, automationAgentSystemPrompt, req.Instruction, "")
 	if err != nil {
 		return automations.AgentResult{}, err

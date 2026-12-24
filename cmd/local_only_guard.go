@@ -32,32 +32,23 @@ import (
 
 // rawHiddenFromAgent returns those of sources (none given means every source)
 // whose raw text this process must not print: the ticked ones under an AI
-// agent, none in the owner's own terminal.
+// agent, none in the owner's own terminal. cfg is the config the command has
+// loaded, nil when it has none at hand; the setting itself is read anew, by
+// the rule of localOnlySettings.
 func rawHiddenFromAgent(cfg *config.Config, sources ...string) []string {
 	if !aiconsent.UnderAgent() {
 		return nil
 	}
+	if cfg != nil {
+		noteLocalOnly(localOnlyPath(), cfg.AI.LocalOnly)
+	}
 	var hidden []string
-	for _, s := range tickedSources(cfg) {
+	for _, s := range keptRawSources() {
 		if len(sources) == 0 || slices.Contains(sources, s) {
 			hidden = append(hidden, s)
 		}
 	}
 	return hidden
-}
-
-// loadRawHiddenFromAgent is rawHiddenFromAgent for a command with no config at
-// hand. Under an agent a config that cannot be read is an error, never "nothing
-// is ticked".
-func loadRawHiddenFromAgent(sources ...string) ([]string, error) {
-	if !aiconsent.UnderAgent() {
-		return nil, nil
-	}
-	cfg, err := config.Load(flagConfig)
-	if err != nil {
-		return nil, fmt.Errorf("loading config: %w", err)
-	}
-	return rawHiddenFromAgent(cfg, sources...), nil
 }
 
 // refuseRawForAgent refuses a command that prints raw text of sources (none
@@ -152,22 +143,17 @@ func hideStepText(steps []db.AutomationRunStep) int {
 
 // actionForReader is row as the caller may see it, with the note on stderr
 // when its text is left out.
-func actionForReader(cmd *cobra.Command, row db.AgentAction) (db.AgentAction, error) {
+func actionForReader(cmd *cobra.Command, row db.AgentAction) db.AgentAction {
 	rows := []db.AgentAction{row}
-	if err := actionsForReader(cmd, rows); err != nil {
-		return db.AgentAction{}, err
-	}
-	return rows[0], nil
+	actionsForReader(cmd, rows)
+	return rows[0]
 }
 
 // actionsForReader is actionForReader for a list, changed in place.
-func actionsForReader(cmd *cobra.Command, rows []db.AgentAction) error {
-	hidden, err := loadRawHiddenFromAgent()
-	if err != nil {
-		return err
-	}
+func actionsForReader(cmd *cobra.Command, rows []db.AgentAction) {
+	hidden := rawHiddenFromAgent(nil)
 	if len(hidden) == 0 {
-		return nil
+		return
 	}
 	n := 0
 	for i := range rows {
@@ -176,7 +162,6 @@ func actionsForReader(cmd *cobra.Command, rows []db.AgentAction) error {
 		}
 	}
 	noteRawHidden(cmd, n, hidden)
-	return nil
 }
 
 // searchKBForReader is kb.Search without the documents of the hidden sources,

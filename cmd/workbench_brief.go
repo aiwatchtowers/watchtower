@@ -197,6 +197,7 @@ func loadWorkbenchBrief(id int64, stderr io.Writer, agent, source string) string
 		return briefUnavailable(id, "is unavailable: "+err.Error())
 	}
 	defer database.Close()
+	noteLocalOnly(localOnlyPath(), cfg.AI.LocalOnly) // for readBriefRecent
 	carryOverWorkflowChecks(database, stderr)
 	p, err := database.GetWorkbench(id)
 	if errors.Is(err, db.ErrWorkbenchNotFound) {

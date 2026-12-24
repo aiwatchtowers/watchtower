@@ -159,10 +159,7 @@ func runKBSearch(cmd *cobra.Command, args []string) error {
 		Limit:   kbSearchLimit,
 		Now:     time.Now(),
 	}
-	hidden, err := loadRawHiddenFromAgent()
-	if err != nil {
-		return err
-	}
+	hidden := rawHiddenFromAgent(nil)
 	res, hiddenCount, err := searchKBForReader(cmd.Context(), database, req, hidden)
 	var reqErr *kb.RequestError
 	if errors.As(err, &reqErr) {

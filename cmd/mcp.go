@@ -821,7 +821,7 @@ func runMCP(cmd *cobra.Command, args []string) error {
 		// One read budget per agent session (READ-01): chat and automation
 		// bindings key on their conversation or run, everything else here.
 		internalmcp.WithReadSession(mcpProcessSessionKey(os.Getenv, os.Getpid())),
-		internalmcp.WithHiddenSources(keptRawSources),
+		internalmcp.WithHiddenSources(hiddenSourcesFor(cfg)),
 	}
 	modeOpts, err := mcpModeOptions(cfg, database, turn, turnFunc)
 	if err != nil {

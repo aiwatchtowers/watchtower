@@ -10,27 +10,27 @@ import (
 // keptRawSources returns the sources whose raw text the owner keeps on this
 // Mac (Settings → AI → On This Mac Only) as the config file says right now:
 // tool servers and chat sessions live for hours, and a tick must hold for
-// their next call. A config that cannot be read keeps every source.
+// their next call. A setting that cannot be read (localOnlySettings has the
+// rule) keeps every source.
 func keptRawSources() []string {
-	path := flagConfig
-	if path == "" {
-		path = defaultConfigPath()
-	}
-	cfg, err := config.Load(path)
+	ai, err := localOnlySettings()
 	if err != nil {
-		log.Printf("on this Mac only: the config could not be read, so every source counts as kept on this Mac: %v", err)
+		log.Printf("on this Mac only: every source counts as kept on this Mac: %v", err)
 		return tools.AllLocalSources()
 	}
-	return tickedSources(cfg)
-}
-
-// tickedSources are the sources cfg keeps on this Mac.
-func tickedSources(cfg *config.Config) []string {
 	var ticked []string
 	for _, s := range tools.AllLocalSources() {
-		if cfg.AI.LocalOnly.Covers(s) {
+		if ai.LocalOnly.Covers(s) {
 			ticked = append(ticked, s)
 		}
 	}
 	return ticked
+}
+
+// hiddenSourcesFor is keptRawSources for a server or a loop started from cfg.
+// It notes the switch cfg was loaded with, so that a config file lost before
+// the first call does not read as off.
+func hiddenSourcesFor(cfg *config.Config) func() []string {
+	noteLocalOnly(localOnlyPath(), cfg.AI.LocalOnly)
+	return keptRawSources
 }

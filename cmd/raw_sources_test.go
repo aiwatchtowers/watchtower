@@ -36,6 +36,9 @@ func rawSourcesConfig(t *testing.T) func(body string) {
 
 const keepsMeetings = "active_workspace: acme\nai:\n  local_only:\n    enabled: true\n    sources: [meetings]\n    model: llama\n"
 
+// keepsNothing is keepsMeetings with the main switch off.
+var keepsNothing = strings.Replace(keepsMeetings, "enabled: true", "enabled: false", 1)
+
 func TestKeptRawSources(t *testing.T) {
 	write := rawSourcesConfig(t)
 	assert.Empty(t, keptRawSources(), "nothing ticked")
@@ -43,7 +46,7 @@ func TestKeptRawSources(t *testing.T) {
 	write(keepsMeetings)
 	assert.Equal(t, []string{"meetings"}, keptRawSources())
 
-	write(strings.Replace(keepsMeetings, "enabled: true", "enabled: false", 1))
+	write(keepsNothing)
 	assert.Empty(t, keptRawSources(), "the main switch is off")
 
 	for name, body := range map[string]string{
@@ -53,6 +56,59 @@ func TestKeptRawSources(t *testing.T) {
 	} {
 		write(body)
 		assert.Equal(t, tools.AllLocalSources(), keptRawSources(), name)
+	}
+}
+
+// A process that never saw the switch on is held up only by a file that names
+// the setting and cannot be read.
+func TestKeptRawSources_NeverSeenOn(t *testing.T) {
+	write := rawSourcesConfig(t)
+	write("ai: [broken\n")
+	assert.Empty(t, keptRawSources(), "broken elsewhere")
+	write("ai:\n  local_only: [broken\n")
+	assert.Equal(t, tools.AllLocalSources(), keptRawSources(), "broken where the setting is")
+	require.NoError(t, os.Remove(flagConfig))
+	assert.Empty(t, keptRawSources(), "no config file")
+}
+
+// Whatever serves tools for hours starts from a loaded config. The switch it
+// saw on there counts, also when the file is gone before the first call.
+func TestHiddenSources_SwitchSeenAtTheStart(t *testing.T) {
+	database := rawSourcesDB(t)
+	registry := func(build func(*config.Config, *db.DB) *tools.Registry) func(*testing.T, *config.Config) []string {
+		return func(t *testing.T, cfg *config.Config) []string {
+			reg := build(cfg, database)
+			require.NoError(t, os.Remove(flagConfig))
+			return reg.HiddenFor(tools.Binding{Surface: "main"})
+		}
+	}
+	for name, hidden := range map[string]func(*testing.T, *config.Config) []string{
+		"chat registry":       registry(buildToolRegistry),
+		"automation registry": registry(buildAutomationRegistry),
+		"server or loop": func(t *testing.T, cfg *config.Config) []string {
+			hidden := hiddenSourcesFor(cfg)
+			require.NoError(t, os.Remove(flagConfig))
+			return hidden()
+		},
+		"printing command": func(t *testing.T, cfg *config.Config) []string {
+			t.Setenv(agentEnvMarkers[0], "1")
+			require.NoError(t, os.Remove(flagConfig))
+			return rawHiddenFromAgent(cfg)
+		},
+		"printing command that opened the workspace": func(t *testing.T, _ *config.Config) []string {
+			t.Setenv(agentEnvMarkers[0], "1")
+			_, err := workspaceConfigFromFlags()
+			require.NoError(t, err)
+			require.NoError(t, os.Remove(flagConfig))
+			return rawHiddenFromAgent(nil)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			rawSourcesConfig(t)(keepsMeetings)
+			cfg, err := config.Load(flagConfig)
+			require.NoError(t, err)
+			assert.Equal(t, tools.AllLocalSources(), hidden(t, cfg))
+		})
 	}
 }
 
@@ -79,11 +135,13 @@ func TestToolRegistry_TickHoldsForTheNextCall(t *testing.T) {
 				_, err := reg.CallRead(context.Background(), "get_transcript", json.RawMessage(`{"id":1}`), tools.Binding{Surface: "main"})
 				return err
 			}
-			write("active_workspace: acme\n")
+			write(keepsNothing)
 			require.NotErrorIs(t, call(), tools.ErrKeptOnThisMac)
 			write(keepsMeetings)
 			require.ErrorIs(t, call(), tools.ErrKeptOnThisMac)
 			write("active_workspace: acme\n")
+			require.ErrorIs(t, call(), tools.ErrKeptOnThisMac, "a file that no longer says is not an off")
+			write(keepsNothing)
 			require.NotErrorIs(t, call(), tools.ErrKeptOnThisMac)
 		})
 	}
@@ -229,16 +287,52 @@ func TestInProcessLoops_ReadRawTextOnlyOnThisMac(t *testing.T) {
 // the call after the tick, without a restart.
 func TestMCPProcess_TickHoldsForTheNextCall(t *testing.T) {
 	write := rawSourcesConfig(t)
+	call := mcpProcessCaller(t)
+	assert.NotContains(t, call(), "kept on this Mac")
+	write(keepsMeetings)
+	assert.Contains(t, call(), "Meetings is kept on this Mac")
+}
+
+// Only an explicit off opens the text again: a file that vanished, or was cut
+// by whatever writes it, hides every source for the server's whole life.
+func TestMCPProcess_LostConfigKeepsHiding(t *testing.T) {
+	write := rawSourcesConfig(t)
+	write(strings.Replace(keepsMeetings, "meetings", "slack", 1))
+	call := mcpProcessCaller(t)
+	const hidden = "Meetings is kept on this Mac"
+	require.NoError(t, os.Remove(flagConfig))
+	assert.Contains(t, call(), hidden, "gone before the first call")
+
+	write(keepsNothing)
+	assert.NotContains(t, call(), "kept on this Mac", "an explicit off")
+	for name, body := range map[string]string{
+		"empty":                  "",
+		"cut before the setting": "active_workspace: acme\nai:\n",
+		"cut inside the setting": "active_workspace: acme\nai:\n  local_only:\n",
+		"broken":                 "ai: [broken\n",
+	} {
+		write(body)
+		assert.Contains(t, call(), hidden, name)
+	}
+	write(keepsNothing)
+	assert.NotContains(t, call(), "kept on this Mac")
+}
+
+// mcpProcessCaller starts `watchtower mcp` on flagConfig and returns a call of
+// get_transcript.
+func mcpProcessCaller(t *testing.T) func() string {
+	t.Helper()
 	exe, err := os.Executable()
 	require.NoError(t, err)
 	c := exec.Command(exe, "mcp", "--config", flagConfig)
 	c.Env = append(os.Environ(), runCLIEnv+"=1", "HOME="+t.TempDir(), "GORACE=atexit_sleep_ms=0")
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
-	defer cancel()
+	t.Cleanup(cancel)
 	cs, err := mcpsdk.NewClient(&mcpsdk.Implementation{Name: "acme"}, nil).Connect(ctx, &mcpsdk.CommandTransport{Command: c}, nil)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = cs.Close() }) // ends the process's stdin and waits for it
-	call := func() string {
+	return func() string {
+		t.Helper()
 		res, err := cs.CallTool(ctx, &mcpsdk.CallToolParams{Name: "get_transcript", Arguments: map[string]any{"id": 1}})
 		require.NoError(t, err)
 		require.NotEmpty(t, res.Content)
@@ -246,9 +340,6 @@ func TestMCPProcess_TickHoldsForTheNextCall(t *testing.T) {
 		require.True(t, ok)
 		return text.Text
 	}
-	assert.NotContains(t, call(), "kept on this Mac")
-	write(keepsMeetings)
-	assert.Contains(t, call(), "Meetings is kept on this Mac")
 }
 
 // A cloud agent runs this command as easily as it calls the tool; the owner's

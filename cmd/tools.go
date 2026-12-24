@@ -147,7 +147,7 @@ func openToolSession(cmd *cobra.Command) (*internalmcp.LocalSession, func(), err
 		internalmcp.WithReadSession(mcpProcessSessionKey(os.Getenv, os.Getpid())),
 	}
 	if aiconsent.UnderAgent() { // the rule of cmd/local_only_guard.go
-		mcpOpts = append(mcpOpts, internalmcp.WithHiddenSources(keptRawSources))
+		mcpOpts = append(mcpOpts, internalmcp.WithHiddenSources(hiddenSourcesFor(cfg)))
 	}
 	var shadowDB *db.DB
 	if cfg.Memory.Enabled {
