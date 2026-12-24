@@ -133,8 +133,6 @@ type aiLocalSetJSON struct {
 	Saved             bool `json:"saved"`
 	NeedsConfirmation bool `json:"needs_confirmation"`
 	Waiting           int  `json:"waiting"`
-	// HostWarning is aiLocalStatusJSON's, for the settings as saved.
-	HostWarning string `json:"host_warning,omitempty"`
 }
 
 func runAILocalSet(cmd *cobra.Command, _ []string) error {
@@ -155,11 +153,7 @@ func runAILocalSet(cmd *cobra.Command, _ []string) error {
 	if got.NeedsConfirmation {
 		return fmt.Errorf("Waiting work will go to Claude or Codex. Nothing was written; run again with --confirm-waiting %d to allow it", got.Waiting) //nolint:staticcheck // ST1005: the settings screen's words
 	}
-	line := "Saved."
-	if got.HostWarning != "" {
-		line += "\n" + got.HostWarning
-	}
-	_, err = fmt.Fprintln(cmd.OutOrStdout(), line)
+	_, err = fmt.Fprintln(cmd.OutOrStdout(), "Saved.")
 	return err
 }
 
@@ -236,7 +230,7 @@ func setLocalOnly(ctx context.Context, ch localOnlyChange, confirmed int) (aiLoc
 		}
 		return aiLocalSetJSON{}, errLocalNotSaved
 	}
-	return aiLocalSetJSON{Saved: true, HostWarning: localOnlyHostWarning()}, nil
+	return aiLocalSetJSON{Saved: true}, nil
 }
 
 // errLocalNotSaved is a failed save whose cause is only in stderr.

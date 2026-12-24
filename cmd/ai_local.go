@@ -95,9 +95,6 @@ type aiLocalStatusJSON struct {
 	OnBattery    bool     `json:"on_battery"`
 	Allowed      bool     `json:"allowed"`    // the organization allows local AI
 	WorkError    string   `json:"work_error"` // why the waiting work could not be read
-	// HostWarning says that the linked always-on host does not know the setting
-	// (localOnlyHostWarning).
-	HostWarning string `json:"host_warning,omitempty"`
 }
 
 func runAILocalStatus(cmd *cobra.Command, _ []string) error {
@@ -115,15 +112,12 @@ func runAILocalStatus(cmd *cobra.Command, _ []string) error {
 	if st.WorkError != "" {
 		line += "\nWaiting work can't be read: " + st.WorkError
 	}
-	if st.HostWarning != "" {
-		line += "\n" + st.HostWarning
-	}
 	_, err := fmt.Fprintln(cmd.OutOrStdout(), line)
 	return err
 }
 
 func readLocalStatus(ctx context.Context) aiLocalStatusJSON {
-	st := aiLocalStatusJSON{Models: []string{}, Allowed: providers.Allowed("ollama") == nil, HostWarning: localOnlyHostWarning()}
+	st := aiLocalStatusJSON{Models: []string{}, Allowed: providers.Allowed("ollama") == nil}
 	_, refused := localOnlySettings() // the guard's own reading
 	file, err := readLocalOnlyFile(localOnlyPath())
 	unread := refused != nil || err != nil

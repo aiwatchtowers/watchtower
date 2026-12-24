@@ -115,7 +115,6 @@ func buildAOHStatus(in aohStatusInput) (hub.AOHStatus, journal.HostStatus) {
 	report := journal.HostStatus{
 		Name: in.Name, Kind: in.Kind, Version: in.Version, Reasons: withoutRelayDown(local),
 		LLMRoute: in.LLMRoute, BackgroundAI: in.BackgroundAI, Stalled: slices.Clone(in.Stalled),
-		LocalOnly: true,
 	}
 
 	s := hub.AOHStatus{
@@ -128,7 +127,6 @@ func buildAOHStatus(in aohStatusInput) (hub.AOHStatus, journal.HostStatus) {
 	if peer != nil {
 		s.PeerName, s.PeerKind, s.PeerVersion = peer.Name, peer.Kind, peer.Version
 		s.LLMRoute, s.BackgroundAI = peer.LLMRoute, peer.BackgroundAI
-		s.PeerIgnoresLocalOnly = in.Link.Role == link.RolePrimary && !peer.LocalOnly
 	}
 	if in.Link.Role == link.RoleAOH {
 		s.Reasons, s.StalledAccounts = local, slices.Clone(in.Stalled)
@@ -604,8 +602,6 @@ type aohStatusView struct {
 	Unlinking *link.Unlinking `json:"unlinking,omitempty"`
 	// Removed lists the removed links this host still keeps an entry of.
 	Removed []aohRemovedView `json:"removed,omitempty"`
-	// HostWarning is localOnlyHostWarning.
-	HostWarning string `json:"host_warning,omitempty"`
 }
 
 // aohRemovedView is a removed link as `aoh status --json` shows it.
@@ -630,7 +626,6 @@ func runAOHStatus(cmd *cobra.Command, _ []string) error {
 	if err != nil {
 		return err
 	}
-	v.HostWarning = localOnlyHostWarning()
 	out := cmd.OutOrStdout()
 	if aohStatusFlagJSON {
 		return json.NewEncoder(out).Encode(v)
@@ -657,9 +652,6 @@ func runAOHStatus(cmd *cobra.Command, _ []string) error {
 		for _, r := range s.Reasons {
 			_, _ = fmt.Fprintf(out, "  %s\n", r)
 		}
-	}
-	if v.HostWarning != "" {
-		_, _ = fmt.Fprintln(out, v.HostWarning)
 	}
 	return nil
 }

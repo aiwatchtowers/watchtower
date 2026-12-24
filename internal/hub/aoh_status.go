@@ -141,9 +141,6 @@ type AOHStatus struct {
 	PeerKind     string `json:"peer_kind,omitempty"`
 	LinkedAt     string `json:"linked_at,omitempty"`
 	PeerLastSeen string `json:"peer_last_seen,omitempty"`
-	// PeerIgnoresLocalOnly (the primary only): the AOH's last report comes
-	// from a build that does not know On This Mac Only.
-	PeerIgnoresLocalOnly bool `json:"peer_ignores_local_only,omitempty"`
 	// LLMRoute is the AOH's model route (AOHLLMRoute*), "" when not known.
 	LLMRoute string `json:"llm_route,omitempty"`
 	// BackgroundAI is the AOH's own background-AI consent (wire.BackgroundAI*).

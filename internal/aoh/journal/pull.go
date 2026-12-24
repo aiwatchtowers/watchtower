@@ -330,10 +330,6 @@ type HostStatus struct {
 	// StalledAccounts names the accounts whose changes the host cannot
 	// map (account_unmapped), by display name.
 	Stalled []string `json:"stalled_accounts,omitempty"`
-	// LocalOnly: this build applies On This Mac Only from the config record.
-	// A report without it is from a host that sends ticked text to its cloud
-	// model.
-	LocalOnly bool `json:"local_only,omitempty"`
 }
 
 // HostAccount is one account signed in on the host.
