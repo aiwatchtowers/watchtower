@@ -10,13 +10,24 @@ main{display:grid;grid-template-columns:repeat(2,470px);gap:24px}h2{font-size:12
 .b.x{background:var(--a);border-color:var(--a)}.f{border:1px solid var(--l);border-radius:5px;padding:4px 8px;width:270px}.bt{border:1px solid var(--l);border-radius:5px;padding:3px 12px}
 .w{color:var(--w)}.g{color:var(--g)}.o{opacity:.45}</style><body><main id="m"></main><script>
 if(location.hash==="#dark")document.body.className="dark";
-const st=[["Off (default)",0,"","",0,""],["On, ready",1,"g","Ready",0,"x"],["Server stopped",1,"w","Local server isn't running · work has been waiting since 14:20",0,"x"],["On battery, switch off",1,"w","Waiting for power · work has been waiting since 14:20",0,"x"]];
-m.innerHTML=st.map(([n,on,c,t,b,x])=>`<section><h2>${n}</h2><div class="c"><h3>On This Mac Only</h3>
+const W=" · work has been waiting since 14:20";
+const st=[
+["Off (default)",0,"","",""],
+["On, ready",1,"g","Ready","x"],
+["On, no source ticked",1,"w","Choose at least one source: nothing is protected yet",""],
+["Ready, some items skipped",1,"g","Ready","x","3 items skipped this week"],
+["Server stopped",1,"w","Local server isn't running"+W,"x"],
+["Model missing",1,"w","Model isn't installed"+W,"x"],
+["Remote server or cloud model",1,"w","Server or model isn't on this Mac"+W,"x"],
+["Context too small",1,"w","Local model's context is too small"+W,"x"],
+["On battery, switch off",1,"w","Waiting for power"+W,"x"],
+["Forbidden by the organization",0,"","Managed by your organization","","",1]];
+m.innerHTML=st.map(([n,on,c,t,x,k,org])=>`<section><h2>${n}</h2><div class="c ${org?"o":""}"><h3>On This Mac Only</h3>
 <div class="r"><span>Process selected data on this Mac only</span><i class="sw ${on?"on":""}"></i></div>
 <div class="${on?"":"o"}"><div class="k">${["Slack","Email","Meetings"].map((s,i)=>`<span><i class="b ${x&&i<2?"x":""}">${x&&i<2?"✓":""}</i>${s}</span>`).join("")}</div>
 <div class="r"><span>Local model</span><span class="f">${on?"local-model:30b":"Choose a model"} ⌄</span></div></div>
 <div class="r"><span>Local server</span><span class="f">http://127.0.0.1:11434</span></div>
 <div class="r ${on?"":"o"}"><span>Run on battery power</span><i class="sw"></i></div>
-<div class="r"><span class="${c}">${t}</span><span class="bt ${on?"":"o"}">Test</span></div></div></section>`).join("")
+<div class="r"><span class="${c}">${t}</span><span class="bt ${on?"":"o"}">Test</span></div>${k?`<div class="s">${k}</div>`:""}</div></section>`).join("")
 +`<section><h2>Meeting recap while the model is unavailable</h2><div class="c"><h3>Recap</h3><div class="r"><span class="s" style="font-size:13px">Recap is waiting for the local model</span><span class="bt">Retry recap</span></div></div></section>`;
 </script></body></html>

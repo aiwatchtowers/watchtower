@@ -1,6 +1,6 @@
 # On This Mac Only: raw data a cloud LLM never sees
 
-Board #1342, spec #1343. Mockup: `docs/design/mockups/local-only-raw-data/` (`index.html`, four states).
+Board #1342, spec #1343. Mockup: `docs/design/mockups/local-only-raw-data/` (`index.html`, every state).
 
 ## 1. For the owner: one page
 
@@ -8,7 +8,8 @@ Board #1342, spec #1343. Mockup: `docs/design/mockups/local-only-raw-data/` (`in
 model can be chosen today only instead of them, for everything at once.
 
 **What you get.** A new section in Settings → System → AI: one main switch and three checkboxes, **Slack**,
-**Email**, **Meetings**. Raw data of a ticked source is read by the model on this Mac and by nothing else.
+**Email**, **Meetings**. Watchtower sends raw data of a ticked source only to the model on this Mac. The exceptions
+are listed below.
 
 - A call that may see a ticked source goes to the local model **whole**. We do not sort out what is inside it.
 - The local model cannot run (server down, model missing, Mac on battery) → the work **waits**. It never goes to
@@ -27,6 +28,12 @@ test covered digests, recaps, memory pages and tracks only; tracks came out thin
 - Data already sent, and raw text already sitting in old chats and agent sessions, is not recalled.
 - Images from ticked sources get no description: the local provider takes no images.
 - What you type or paste yourself, and Quick Connections you added yourself, are not checked.
+- An agent in a terminal runs with your rights. Watchtower's own commands refuse it raw content (section 5), but an
+  agent that sets out to get around that, for example by clearing its environment, is not stopped.
+- `watchtower ask` stops working while anything is ticked, even for other sources: it gives the model the whole
+  database, which cannot be split by source. The chat replaces it.
+- If the local model fails on the same item several times, that item is skipped, as with Claude today. The settings
+  screen says how many were skipped.
 
 **Not in v1.** Jira, Linear, Confluence and calendar checkboxes; per-channel or per-account choice; installing or
 starting the local server for you; labelling the data itself.
@@ -39,13 +46,17 @@ starting the local server for you; labelling the data itself.
 | D2 | The choice is by raw data; processed data is left alone for now | conversation, 2026-12-23 |
 | D3 | One table "AI call → raw data it may see" and one check; over-inclusion is fine; no per-channel choice | ask #1340 |
 | D4 | A separate switch for running on battery | conversation, 2026-12-23 |
-| D5 | v1 has three sources. Jira, Linear and calendar text is copied into memory pages without AI, so ticking them would need memory cleaned as well | this spec, **for the owner's review** |
+| D5 | v1 has three sources: Slack, Email, Meetings. **This departs from ask #1340**, whose text listed Jira too: with this spec Jira text keeps going to the cloud. Reason: Jira, Linear and calendar text is copied into memory pages without AI, so ticking them would need memory cleaned as well | this spec, **for the owner's review** |
 | D6 | Local model unavailable → work waits, never the cloud | this spec, **for the owner's review** |
 | D7 | Tools for cloud chats and agents hide raw content of ticked sources | this spec, **for the owner's review** |
-| D8 | Defaults: main switch off, no source ticked, battery off | this spec, **for the owner's review** |
+| D8 | Defaults: main switch off, no source ticked, battery off. On with no source ticked shows a warning | this spec, **for the owner's review** |
+| D9 | No reply schema, no local call: a tag whose reply is JSON has a schema before the feature ships | test of 2026-12-23, conversation |
+| D10 | Work the app started waits and is retried by itself; an action the owner pressed fails at once with the reason | this spec, **for the owner's review** |
+| D11 | Items the local model fails on are skipped after the existing limits, and counted on the settings screen | this spec, **for the owner's review** |
+| D12 | `watchtower ask` refuses while any source is ticked | this spec, **for the owner's review** |
 
-If D5 is refused, the extra sources come as a follow-up spec. If D6 or D7 is refused, this spec is revised before
-any plan: both define what the feature guarantees.
+If D5 is refused, the extra sources come as a follow-up spec. If any other decision marked for review is refused,
+this spec is revised before a plan is written.
 
 ## 2. The table
 
@@ -82,27 +93,37 @@ a test that fails on a tag with no row, so a new AI call cannot ship without an 
 ## 4. Running local calls
 
 - **Reply schema.** `internal/ollama` sends `response_format` and `reasoning_effort` per tag. Without a schema the
-  tested model returned an empty digest in 2 of 20 runs. Digests, tracks, recaps and memory extraction get full
-  schemas; other tags that expect JSON get plain JSON mode and move to a schema one by one. Reasoning is on for
+  tested model returned an empty digest in 2 of 20 runs, so there is no "plain JSON" mode: each row of section 2
+  declares either a schema (built from the Go type its parser reads) or "free text" (such as `meeting.notes`). A test
+  fails on a row with neither. `automation.llm` uses the recipe's own schema when it has one. Reasoning is on for
   meeting tags and off elsewhere.
-- **One at a time.** One slot per process for local calls. The 10-minute limit starts when the slot is taken, and
-  replaces shorter per-pipeline limits (60 and 120 s), which a normal local call would exceed.
+- **One at a time on the whole Mac.** The daemon and the commands the app starts share one lock file
+  (`fsutil.LockFile`). The 10-minute limit starts when the lock is taken, and replaces shorter per-pipeline limits
+  (60 and 120 s), which a normal local call would exceed. Actions the owner pressed wait for the lock at most 2
+  minutes, then fail with "The local model is busy".
+- **Prompt too long.** A local server may cut a long prompt without an error. Before a call the prompt is estimated
+  and compared, with room for the reply, to the context size the server reports for the model. If it does not fit,
+  the call is not sent and the state is "context is too small". A server that reports no size counts as too small. A
+  reply that ended because of the length limit counts as broken.
 - **Battery.** On battery with the switch off, calls wait. The power state is read before each call.
+- **What is waiting.** A small table `ai_local_waiting` (kind, item, since) holds waiting recaps and the time shown
+  on the status line. A row goes away when its work succeeds or the source is unticked.
 
 | What went wrong | Result | Test |
 |---|---|---|
-| Server down, model missing, not local, on battery, policy | Deferred error (`ProviderDeferred`): no attempt spent, watermark kept, tried again on the next cycle | fake cloud generator records zero calls |
+| Server down, model missing, not local, context too small, on battery, policy | Deferred error (`ProviderDeferred`): no attempt spent, watermark kept, tried again on the next cycle | fake cloud generator records zero calls |
 | Tracks, memory, media, ideas consolidation do not know "deferred" today | They learn it: tracks stop dropping a digest after 3 tries, ideas does not stamp its throttle | one per pipeline |
 | Call timed out | Same as unavailable | timeout stub |
-| Broken or empty reply | Counts as a failed attempt under the pipeline's existing rules, so an item can be skipped after its limit; never re-sent to the cloud | broken-JSON stub |
-| Meeting recap while the model is unavailable | Transcript is saved; the recap area says "Recap is waiting for the local model"; the existing **Retry recap** runs it | CLI and view-model tests |
-| Owner-started action (style sample, target extraction) | Fails at once with the reason; nothing is queued | CLI test |
+| Broken, empty or cut reply | One immediate second try; then a failed attempt under the pipeline's existing rules. An item skipped at its limit is counted on the settings screen. Never re-sent to the cloud | broken-JSON stub, then a good reply; then broken twice |
+| A recap the app started after a recording, model unavailable | Transcript is saved; the recap area says "Recap is waiting for the local model". The daemon runs it when the model is back, under the same background-AI consent; **Retry recap** runs it sooner | daemon retry, paused consent, view-model tests |
+| An action the owner pressed: meeting notes, chapters, follow-up, Retry recap, style sample, target extraction | Fails at once with the reason where that action shows errors today; nothing is queued | one CLI test per action |
+| Daemon and button retry the same recap | The lock serialises them; the second finds the recap done and stops | race test |
 | Settings change during a call | The call finishes on the model it started with; the next one uses the new settings | reload test |
 
 ## 5. Chat and agents
 
-They run on Claude/Codex, so ticked sources are closed at the tools. A binding is treated as cloud unless the
-in-process local loop marks it local.
+They run on Claude/Codex, so ticked sources are closed at the tools, the prompts and the printing commands. A tool
+binding is treated as cloud unless the in-process local loop marks it local.
 
 - **Refused with a reason:** `list_messages`, `list_emails`, `get_email`, `get_transcript` (use the recap).
 - **Filtered inside:** knowledge search, document and recent lists share one `source NOT IN (...)` predicate;
@@ -113,11 +134,19 @@ in-process local loop marks it local.
 - **`watchtower ask`:** its prompt tells the model to query the database for raw messages, so it refuses while any
   source is ticked and points to the chat.
 - **Automations:** `agent()` steps get the same filtered tools.
+- **Commands run by an agent.** Watchtower commands that print raw content (`meeting-prep transcript show` and
+  `export`, `inbox show`, `kb search` and the like) refuse for ticked sources when an agent runs them, recognised by
+  the existing `aiconsent.AgentEnvMarkers`. In the owner's own terminal they work as before.
 
 The refusal text is the same everywhere: "<Source> is kept on this Mac, so its raw content isn't available here.
-Summaries are." The plan starts with a check of every registered tool and prompt block; each `CompanyData`
-tool is marked raw, filtered or processed, and the existing guard over the registry (READ-01) also fails on an
-unmarked one.
+Summaries are." The plan starts with a check of every registered tool, prompt block and printing command; each
+`CompanyData` tool is marked raw, filtered or processed, and the existing guard over the registry (READ-01) also
+fails on an unmarked one.
+
+**Proof.** One test per path puts a marker string into a ticked source and asserts that nothing handed to a cloud
+provider contains it: every raw and mixed tool, the meeting chat, the idea chat, the session brief, Slack Live, the
+claude.ai connectors, `ask`, an `agent()` step and each printing command under an agent marker. The same test with
+the source unticked must find the marker, so a broken test cannot pass.
 
 ## 6. Settings screen
 
@@ -127,9 +156,12 @@ A new section **On This Mac Only** in the existing Settings → System → AI ta
 - checkboxes **Slack**, **Email**, **Meetings**;
 - **Local model** (menu of installed models) and **Local server**; the existing Ollama server field moves here;
 - switch **Run on battery power**;
-- status line: *Ready*, *Local server isn't running*, *Model isn't installed*, *Server or model isn't on this Mac*,
-  *Waiting for power*; the last four add *work has been waiting since HH:MM* when something waits;
-- button **Test**, which runs one short prompt on the local model.
+- status line: *Ready*, *Choose at least one source: nothing is protected yet*, *Local server isn't running*, *Model
+  isn't installed*, *Server or model isn't on this Mac*, *Local model's context is too small*, *Waiting for power*;
+  the last five add *work has been waiting since HH:MM* when something waits;
+- under it, *N items skipped this week* when there are any;
+- with a policy that forbids local AI the whole section is disabled, with the note *Managed by your organization*;
+- button **Test**, which runs one short prompt on the local model and checks its context size.
 
 The main switch cannot be turned on without a model. The user guide page for AI settings is updated.
 
@@ -139,13 +171,33 @@ The main switch cannot be turned on without a model. The user guide page for AI 
 2. Briefing, Catch-Up, tracks and the rest of section 2 come from a different model and may arrive later.
 3. The Ollama server field moves to the new section.
 4. The recap area gains the waiting line.
+5. Watchtower commands refuse raw content of ticked sources to agents.
+6. Tracks and ideas consolidation learn to wait when the model is unavailable.
 
-All four apply only with the main switch on, except the moved field.
+All apply only with the main switch on, except the moved field.
+
+**Contracts (`docs/inventory`).** New file `local-only.md`: LOCAL-01 (raw content of a ticked source never reaches a
+cloud provider outside the exceptions of section 1; no silent fallback) and LOCAL-02 (every AI call, read tool and
+printing command is classified).
+
+| Contract | Effect |
+|---|---|
+| READ-01, READ-02 | Extended: each `CompanyData` tool also has a raw / filtered / processed mark |
+| MEM-04, IDEA-01 | Kept. Unavailable freezes the watermark and spends no attempt; a broken reply counts as today |
+| BGAI-01, BGAI-02 | Kept. A daemon retry of a recap is background work; a pressed button is not |
+| LLMTRANSPORT-01 | Kept. "Local" is a declared capability plus the two locks, not a provider name |
+| AUTO-01, AUTO-07 | Kept. The filter sits inside the tools a recipe already declares |
+| LIVE-01, CHAT-02, QC-01 | Kept. Slack Live is off, with a visible reason |
+| MEETPRIV-01, MEETPRIV-02 | Kept. Private recordings stay outside AI, local included |
+| POLICY-01, POLICY-03 | Kept. A forbidden provider is refused and saved ticks are not rewritten |
+| TRACKS-01 to TRACKS-07 | Not touched: the retry limit is not part of a contract |
+
+No guard test is weakened. If the plan finds one that must change, it stops and asks the owner.
 
 ## 8. Order of work
 
 1. Table, check, settings keys, both locks. 2. Reply schemas and reasoning. 3. Waiting in tracks, memory, media,
-ideas and recaps; the slot; battery. 4. Tools, prompts and connectors. 5. Settings screen and guide.
-6. A trial week next to Claude before recommending it to anyone.
+ideas and recaps; the shared lock; context size; battery. 4. Tools, prompts, connectors and printing commands, with
+the marker tests. 5. Settings screen and guide. 6. A trial week next to Claude before recommending it to anyone.
 
 The main switch ships only after steps 1–4: before that it would promise more than it does.
