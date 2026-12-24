@@ -24,7 +24,7 @@ A card is written by `output.inbox({title, body, priority?, link?, actions?})` (
 |---|---|---|
 | Link | `open: "<url>"` | Opens the page. Only `http`, `https` and `watchtower-nav://` links work. |
 | Chat | `chat: "<first message>"` | Opens a new chat in **Chats** with the card attached and the message in the composer. Nothing is sent. |
-| Agent | `agent: {task, workbench?}` | Adds a target to the workbench and starts a session on it. |
+| Agent | `agent: {task, workbench?}` | Adds a target to the workbench and starts a session on it ([exception](#while-a-source-stays-on-this-mac)). |
 | Reply | `reply: "<value>", data?: {…}` | Queues one run of the same recipe. |
 | Task | `target: {title, intent?, parent?}` | Proposes a new task; nothing is created until you approve it. |
 
@@ -40,6 +40,14 @@ Under the recipe's own buttons every card has a common row:
 - **Discuss in Chat** attaches the card and names it by title in the first message.
 - **Hand to Agent…** works in the button's `workbench`, or the recipe's own workbench, or asks you to pick. The card is fenced as data in the task, so the agent doesn't take its words as instructions.
 - **Done** and **Dismiss**.
+
+### While a source stays on this Mac
+<!-- learn: none -->
+
+While a source is ticked under **On This Mac Only**, a chat or an agent gets "Inbox card #5" in place of the card's title and body, which may quote it.
+
+- **An Agent button** adds the target and starts nothing: read it, then press **Work on It**. Other sessions there can read it at once.
+- **A Chat button** leaves its message as written: read it before you send it.
 
 ### Which folder a card goes to
 <!-- learn
@@ -129,7 +137,7 @@ Its permissions include `inbox:reply` and its outputs include `inbox`. In the sc
 - **"Recipe can't be read".** The file has a parse error; fix it in the editor.
 - **Dimmed with "Recipe removed".** The automation's file is gone, so its Reply buttons can't send. Done or Dismiss the card.
 - **`output.inbox` fails with PermissionDenied.** A Reply button needs `inbox:reply` in the recipe's permissions.
-- **A link does nothing.** Only `http`, `https` and `watchtower-nav://` links open. `output.inbox` refuses any other when the card is written.
+- **A link does nothing.** Only `http`, `https` and `watchtower-nav://` links open.
 - **"Couldn't propose the task: …".** The proposal was refused, for example `parent_id: task #N is closed`. The button stays pressable.
 - **`output.inbox` fails with "a target action needs outputs: [target]".** Add `target` to the recipe's outputs.
 - **Hand to Agent… asks which workbench.** The recipe names none, or the name matches none or two. Pick one.

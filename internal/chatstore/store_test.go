@@ -556,7 +556,6 @@ func TestOutcomesBlock_SharedCases(t *testing.T) {
 			got := ""
 			if tc.After != nil {
 				require.NoError(t, d.WithTx(func(tx *sql.Tx) error {
-
 					rows, err := outcomesTx(tx, tc.ConversationID, *tc.After)
 					got = OutcomesText(rows, nil, false)
 					return err

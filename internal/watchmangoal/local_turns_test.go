@@ -1,6 +1,7 @@
 package watchmangoal
 
 import (
+	"encoding/json"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -47,4 +48,8 @@ func TestWatchmanCompose_ProposalsStayOnThisMac(t *testing.T) {
 	assert.Contains(t, all, "args of the cloud turn", "its own words")
 	assert.NotContains(t, all, "args of the local turn")
 	assert.Empty(t, answers)
+	_, _, data := composed(t, e.d, conv, "t2", "Next", true)
+	raw, err := json.Marshal(data.Proposals)
+	require.NoError(t, err)
+	assert.NotContains(t, string(raw), `"args":""`)
 }

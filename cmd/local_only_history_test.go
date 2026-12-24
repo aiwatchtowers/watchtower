@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -145,6 +146,74 @@ func TestLocalOnly_SessionLeavesOutLocalTurns(t *testing.T) {
 				assert.Equal(t, 1, strings.Count(reply, localTurnsLine), reply)
 			})
 		}
+	}
+}
+
+// A model on this Mac gets the whole text and its own earlier answers while a
+// source is ticked; the same provider with a model elsewhere gets neither.
+func TestLocalOnly_ModelOnThisMacGetsTheWholeText(t *testing.T) {
+	for _, here := range []bool{true, false} {
+		t.Run(fmt.Sprintf("on this Mac=%v", here), func(t *testing.T) {
+			t.Cleanup(setupWatchTestEnv(t))
+			resetAISessionFlags(t)
+			policytest.Set(t, nil)
+			before, err := os.ReadFile(flagConfig)
+			require.NoError(t, err)
+			require.NoError(t, os.WriteFile(flagConfig, []byte(string(before)+"\n"+tickedYAML(true, "slack")), 0o600))
+
+			show := `{"details":{"format":"gguf"},"model_info":{"general.architecture":"llama"}}`
+			if !here {
+				show = `{"remote_host":"https://example.com","remote_model":"big","details":{"format":""}}`
+			}
+			var sent atomic.Value
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/api/tags":
+					_, _ = io.WriteString(w, `{"models":[{"name":"local-model:latest","model":"local-model:latest","size":4000000000,"details":{"format":"gguf"}}]}`)
+				case "/api/show":
+					_, _ = io.WriteString(w, show)
+				case "/v1/chat/completions":
+					body, _ := io.ReadAll(r.Body)
+					sent.Store(string(body))
+					_, _ = io.WriteString(w, "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n")
+				default:
+					http.NotFound(w, r)
+				}
+			}))
+			t.Cleanup(srv.Close)
+
+			cfg, err := config.Load(flagConfig)
+			require.NoError(t, err)
+			cfg.AI.Provider, cfg.AI.ConfiguredProvider, cfg.AI.OllamaURL = "ollama", "ollama", srv.URL
+			dbPath := filepath.Join(t.TempDir(), "chat.db")
+			database, err := db.Open(dbPath)
+			require.NoError(t, err)
+			t.Cleanup(func() { _ = database.Close() })
+			_, err = database.Exec(`INSERT INTO chat_conversations(id,created_at,updated_at,routing_mode,provider,model) VALUES(1,1,1,'pinned','ollama','local-model')`)
+			require.NoError(t, err)
+			seedLocalTurn(t, database, 1)
+			_, err = database.Exec(`UPDATE chat_conversations SET active_leaf_message_id=93 WHERE id=1`)
+			require.NoError(t, err)
+			conv, err := database.GetChatConversation(1)
+			require.NoError(t, err)
+			cmd := &cobra.Command{}
+			cmd.SetErr(io.Discard)
+			cmd.Flags().String("model", "", "")
+			b, err := routedSessionBackend(cmd, cfg, database, dbPath, conv, "", nil, 0, nil, func() {})
+			require.NoError(t, err)
+			t.Cleanup(func() { _ = b.Close() })
+			_, err = b.Start(context.Background())
+			require.NoError(t, err)
+
+			var evs []chat.Event
+			require.NoError(t, b.Turn(context.Background(), chat.Command{TurnID: "c", Text: "next question", LocalText: "TEXT-FOR-THIS-MAC"}, func(e chat.Event) { evs = append(evs, e) }))
+			body, _ := sent.Load().(string)
+			assert.Contains(t, body, "cloud answer")
+			assert.Equal(t, here, strings.Contains(body, "TEXT-FOR-THIS-MAC"))
+			assert.Equal(t, !here, strings.Contains(body, "next question"))
+			assert.Equal(t, here, strings.Contains(body, "RAW-MARKER"))
+			assert.Equal(t, !here, strings.Contains(eventsText(evs), localTurnsLine))
+		})
 	}
 }
 

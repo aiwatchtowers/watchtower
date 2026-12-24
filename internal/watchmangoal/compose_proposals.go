@@ -22,7 +22,7 @@ type proposalData struct {
 	ID        int64  `json:"action_id"`
 	Tool      string `json:"tool"`
 	Status    string `json:"status"`
-	Args      string `json:"args"` // the stored JSON, cut
+	Args      string `json:"args,omitempty"` // the stored JSON, cut
 	Result    string `json:"result,omitempty"`
 	Error     string `json:"error,omitempty"`
 	CreatedAt string `json:"created_at"`
