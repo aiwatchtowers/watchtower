@@ -15,6 +15,21 @@ func (db *DB) AddFeedback(f Feedback) (int64, error) {
 	return res.LastInsertId()
 }
 
+// AddFeedbackOnce is AddFeedback, except that it adds nothing and reports false
+// when the entity's newest row already says the same.
+func (db *DB) AddFeedbackOnce(f Feedback) (added bool, err error) {
+	res, err := db.Exec(`INSERT INTO feedback (entity_type, entity_id, rating, comment)
+		SELECT ?1, ?2, ?3, ?4 WHERE NOT EXISTS (
+			SELECT 1 FROM feedback WHERE rating = ?3 AND comment = ?4
+			AND id = (SELECT MAX(id) FROM feedback WHERE entity_type = ?1 AND entity_id = ?2))`,
+		f.EntityType, f.EntityID, f.Rating, f.Comment)
+	if err != nil {
+		return false, fmt.Errorf("inserting feedback: %w", err)
+	}
+	n, err := res.RowsAffected()
+	return n > 0, err
+}
+
 // FeedbackFilter specifies criteria for querying feedback.
 type FeedbackFilter struct {
 	EntityType string // filter by type (empty = any)

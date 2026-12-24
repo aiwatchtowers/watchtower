@@ -22,7 +22,6 @@ import (
 	"watchtower/internal/dbkey"
 	"watchtower/internal/fsutil"
 	"watchtower/internal/llmusage"
-	"watchtower/internal/logredact"
 	"watchtower/internal/repl"
 
 	"github.com/spf13/cobra"
@@ -208,7 +207,7 @@ const runTriggerBusy = 2 * time.Second
 
 // printFinalError prints the command's final error. It is for the owner (a
 // terminal, or the Desktop that shows a failed command's stderr), so CLI
-// stderr and HTTP bodies show in full (logredact.Full) — except in the
+// stderr and HTTP bodies show in full (ownerError) — except in the
 // detached daemon, whose stderr is watchtower.log. errQuietExit prints
 // nothing: its exit code says it all. A database key failure prints its one
 // sentence (explainKeyError), in every process.
@@ -221,7 +220,7 @@ func printFinalError(w io.Writer, err error, detached bool) {
 	case detached:
 		_, _ = fmt.Fprintln(w, err)
 	default:
-		_, _ = fmt.Fprintln(w, logredact.Full(err))
+		_, _ = fmt.Fprintln(w, ownerError(err))
 	}
 }
 

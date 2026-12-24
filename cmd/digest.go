@@ -432,7 +432,7 @@ func runDigestGenerate(cmd *cobra.Command, args []string) error {
 			final.PeriodTo = pipe.LastStepPeriodTo.Format(time.RFC3339)
 		}
 		if err != nil {
-			final.Error = logredact.Full(err)
+			final.Error = ownerError(err)
 		}
 		emit(final)
 

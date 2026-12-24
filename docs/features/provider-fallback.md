@@ -185,7 +185,11 @@ replaying a whole recipe. The current Idea finder calls `ideas.RunWith`
 (consolidation), not `RunStreamDigests`; it gains no extraction retry promise
 from that call. Task 7 supplies attempt-budget integration for SDK calls; the
 receipts themselves do not activate routing or broaden the durable allowlist.
-Other pipelines are not advertised as durable deferred work.
+Other pipelines are not advertised as durable deferred work: they keep no receipt.
+A deferral still spends nothing in tracks, memory extraction, custom tracks, the
+briefing, idea consolidation and reaction commands (`digest.ProviderDeferred`):
+the run stops with no retry counted, no slot or attempt used and its mark where
+it was, and the next cycle starts it again.
 
 
 ## Automation attempt accounting and agent preflight (Task 7)

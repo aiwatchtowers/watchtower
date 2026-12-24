@@ -11,6 +11,7 @@ import (
 	"watchtower/internal/config"
 	"watchtower/internal/db"
 	"watchtower/internal/digest"
+	"watchtower/internal/localonly"
 	"watchtower/internal/logredact"
 	"watchtower/internal/prompts"
 )
@@ -51,6 +52,7 @@ type RunStats struct {
 	WindowsFailed       int   // windows whose extraction failed (watermark frozen for them)
 	WindowsQuarantined  int   // windows quarantined this run after spending their attempt budget (MEM-04)
 	MessagesQuarantined int   // loaded messages skipped because their window is quarantined
+	Waits               error // the first call that had to wait for the model (nothing is counted for one)
 	Episodes            int   // episode nodes written by the extractor
 	RefsRejected        int   // provenance refs dropped by MEM-01 validation
 	Malformed           int   // shape-degenerate extractor episodes (parsed but zero refs)
@@ -550,6 +552,18 @@ func (p *Pipeline) completeRun(runID int64, acc *usageAccumulator, items int, pF
 	}
 }
 
+// waits notes an extraction call that has to wait for the model and reports
+// whether err is one.
+func (s *RunStats) waits(err error) bool {
+	if !digest.ProviderDeferred(err) {
+		return false
+	}
+	if s.Waits == nil {
+		s.Waits = err
+	}
+	return true
+}
+
 // runWindow is one per-channel extraction window plus the ts_unix of each of
 // its messages (parallel to Messages, ascending) for watermark math.
 type runWindow struct {
@@ -621,6 +635,11 @@ func (p *Pipeline) runExtract(ctx context.Context, runID int64, stepOffset int, 
 		start := time.Now()
 		episodes, rejected, malformed, usage, werr := p.extractBatch(ctx, runID, windows, idxs)
 		acc.add(usage)
+		if stats.waits(werr) {
+			// The batch never ran: no failure of its windows, no step row.
+			p.logf("memory: extraction waits (%v), %d windows left for the next run", werr, remainingWindows(batches[bi:]))
+			break
+		}
 		stats.Malformed += malformed
 		status := "done"
 		if werr != nil {
@@ -902,6 +921,8 @@ func (p *Pipeline) extractBatch(ctx context.Context, runID int64, windows []runW
 	system, user, source := p.batchPrompts(windows, idxs)
 	var raw string
 	raw, usage, _, err = p.generator.Generate(digest.WithSource(ctx, source), system, user, "")
+	// One row for the step, whichever of its two prompts this batch used.
+	localonly.NoteCall(ctx, p.db, p.logf, prompts.MemoryExtractEpisodes, err)
 	if err != nil {
 		return 0, 0, 0, usage, fmt.Errorf("generate: %w", err)
 	}

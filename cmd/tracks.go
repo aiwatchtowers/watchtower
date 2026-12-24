@@ -792,7 +792,7 @@ func runTracksGenerate(cmd *cobra.Command, _ []string) error {
 		inTok, outTok, _, totalAPI := pipe.AccumulatedUsage()
 		p := tracksProgressJSON{Pipeline: "tracks", Finished: true, InputTokens: inTok, OutputTokens: outTok, TotalAPITokens: totalAPI}
 		if err != nil {
-			p.Error = logredact.Full(err)
+			p.Error = ownerError(err)
 		} else {
 			p.ItemsFound = created + updated
 		}
@@ -1220,6 +1220,7 @@ func scanOneTrack(ctx context.Context, database *db.DB, runner *builtin.Runner, 
 // scanWatch runs watch recipe automationID now (RunWatchNow) with since as
 // its Scan from.
 func scanWatch(ctx context.Context, database *db.DB, runner *builtin.Runner, automationID int64, since string) error {
+	ctx, wait := withPrimitiveWait(ctx)
 	run, err := runner.RunWatchNow(ctx, automationID, automations.BuiltinInput{Since: since})
 	switch {
 	case errors.Is(err, builtin.ErrRunNowQueued):
@@ -1231,7 +1232,7 @@ func scanWatch(ctx context.Context, database *db.DB, runner *builtin.Runner, aut
 	case err != nil:
 		return fmt.Errorf("scan failed: %w", err)
 	case run.Status != db.RunSucceeded:
-		return fmt.Errorf("scan failed: run #%d %s: %s", run.ID, run.Status, run.Error)
+		return wait.or(fmt.Errorf("scan failed: run #%d %s: %s", run.ID, run.Status, run.Error))
 	}
 	return nil
 }
