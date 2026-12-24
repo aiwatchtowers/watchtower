@@ -49,7 +49,11 @@ final class AOHWorkspaceFixture {
         for hubID in [Self.tower, Self.host] { try TestHub.link(hubID, into: phoneKeys) }
         let base = FileManager.default.temporaryDirectory.appendingPathComponent("aoh-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: base, withIntermediateDirectories: true)
-        test.addTeardownBlock { try? FileManager.default.removeItem(at: base) }
+        // Runs last: every session is closed by then (`closeAtTeardown`).
+        test.addTeardownBlock {
+            XCTAssertEqual(Self.openFiles(under: base), [], "the fixture's files are closed")
+            try? FileManager.default.removeItem(at: base)
+        }
         let paths = HubPaths(
             groupDirectory: base.appendingPathComponent("g"),
             localDirectory: base.appendingPathComponent("l"),
@@ -63,7 +67,7 @@ final class AOHWorkspaceFixture {
             let transport = InMemoryCloudTransport()
             transports[hubID] = transport
             let session = try Self.session(hubID, transport: transport, paths: paths, defaults: defaults)
-            test.addTeardownBlock { @MainActor in session.stop() }
+            Self.closeAtTeardown(session, test)
             env.add(session)
         }
         self.transports = transports
@@ -75,6 +79,26 @@ final class AOHWorkspaceFixture {
         if keybox { putKeybox() }
         env.aohNow = { [weak self] in self?.now ?? Date() }
         env.aohRecheckPause = {}
+    }
+
+    /// Closes the session's databases, not only its loop: a press still waiting for a tower that never answers, or a
+    /// test's `aohRecheckPause`, keeps the session alive past its test. Left open, about 13 files a session pile up
+    /// until SQLite opens none (error 14) in some later test (#3557).
+    private static func closeAtTeardown(_ session: HubSession, _ test: XCTestCase) {
+        test.addTeardownBlock { @MainActor in
+            await session.shutDown()
+            session.closeDatabases()
+        }
+    }
+
+    /// The files under `directory` this process holds open.
+    private nonisolated static func openFiles(under directory: URL) -> [String] {
+        (0 ..< getdtablesize()).compactMap { descriptor in
+            var path = [CChar](repeating: 0, count: Int(MAXPATHLEN))
+            guard fcntl(descriptor, F_GETPATH, &path) != -1 else { return nil }
+            let name = String(cString: path)
+            return name.contains(directory.lastPathComponent) ? name : nil
+        }
     }
 
     private static func session(
@@ -109,7 +133,7 @@ final class AOHWorkspaceFixture {
     /// Another hub paired with the phone, outside the workspace (a third Mac): its live session, added to `env`.
     func addSession(_ hubID: String, test: XCTestCase) throws -> HubSession {
         let session = try Self.session(hubID, transport: InMemoryCloudTransport(), paths: paths, defaults: defaults)
-        test.addTeardownBlock { @MainActor in session.stop() }
+        Self.closeAtTeardown(session, test)
         env.add(session)
         return session
     }
