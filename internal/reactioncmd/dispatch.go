@@ -136,7 +136,7 @@ func (p *Pipeline) DispatchWith(ctx context.Context, d Dispatch, prompt string) 
 	if prompt == "" {
 		prompt, _ = p.getPrompt(prompts.ReactionCommand)
 	}
-	args, usage, transient, err := p.compose(ctx, c, tool.Name, d.thread, prompt)
+	args, usage, transient, err := p.compose(ctx, c, tool, d.thread, prompt)
 	if usage != nil {
 		defer func() { out.Usage = *usage }()
 	}

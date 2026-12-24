@@ -59,6 +59,35 @@ func CheckLocalOnlyUnambiguous(data []byte) error {
 	return nil
 }
 
+// LocalOnlySpelled reports which keys of ai.local_only a config.yaml's bytes
+// give a value. A file that is empty, cut or without the section decodes to
+// the switch being off, or to no ticked sources, without saying so. It is for
+// bytes that LoadBytes accepted: any others spell nothing.
+func LocalOnlySpelled(data []byte) (enabled, sources bool) {
+	var root map[string]any
+	if yaml.Unmarshal(data, &root) != nil {
+		return false, false
+	}
+	for k, v := range yamlMap(fold(yamlMap(fold(root)["ai"]))["local_only"]) {
+		switch strings.ToLower(k) {
+		case "enabled":
+			enabled = v != nil
+		case "sources":
+			sources = v != nil
+		}
+	}
+	return enabled, sources
+}
+
+// fold returns m with its keys in lower case, as viper reads them.
+func fold(m map[string]any) map[string]any {
+	out := make(map[string]any, len(m))
+	for k, v := range m {
+		out[strings.ToLower(k)] = v
+	}
+	return out
+}
+
 func misspelledLocalOnly(key string) error {
 	return invalidValue("config.yaml sets %q twice or as a dotted key: write it once, as \"ai:\" with \"local_only:\" under it", key)
 }

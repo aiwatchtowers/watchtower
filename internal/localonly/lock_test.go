@@ -1,0 +1,194 @@
+package localonly
+
+import (
+	"bufio"
+	"context"
+	"fmt"
+	"os"
+	"os/exec"
+	"sync"
+	"sync/atomic"
+	"syscall"
+	"testing"
+	"testing/synctest"
+	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"watchtower/internal/config"
+	"watchtower/internal/digest"
+	"watchtower/internal/fsutil"
+)
+
+// recorder collects strings from several goroutines.
+type recorder struct {
+	mu   sync.Mutex
+	list []string
+}
+
+func (s *recorder) add(v string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.list = append(s.list, v)
+}
+
+func (s *recorder) all() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]string(nil), s.list...)
+}
+
+func TestLock_WaitingButtonRunsBeforeTheNextBackgroundCall(t *testing.T) {
+	r := newRig(t, config.LocalOnlySlack)
+	g := r.wrap()
+	synctest.Test(t, func(t *testing.T) {
+		var order recorder
+		r.local.on = func(ctx context.Context, _ int, _ string) (string, error) {
+			name, _ := ctx.Value(callName{}).(string)
+			order.add(name)
+			time.Sleep(time.Minute)
+			return localReply, nil
+		}
+		var wg sync.WaitGroup
+		start := func(name string, ctx context.Context) {
+			wg.Go(func() {
+				_, err := call(context.WithValue(ctx, callName{}, name), g)
+				assert.NoError(t, err, name)
+			})
+			time.Sleep(time.Second)
+		}
+		start("running", background("digest.channel"))
+		for i := range 3 {
+			start(fmt.Sprintf("background %d", i), background("digest.channel"))
+		}
+		start("button", button("inbox.style_sample"))
+		wg.Wait()
+		require.Len(t, order.all(), 5)
+		assert.Equal(t, []string{"running", "button"}, order.all()[:2])
+	})
+}
+
+type callName struct{}
+
+func TestLock_ButtonGivesUpAfterTenMinutes(t *testing.T) {
+	r := newRig(t, config.LocalOnlySlack)
+	g := r.wrap()
+	synctest.Test(t, func(t *testing.T) {
+		unlock, err := fsutil.LockFile(context.Background(), r.lockPath(lockFile))
+		require.NoError(t, err)
+		start := time.Now()
+		_, err = call(button("inbox.style_sample"), g)
+		requireWaiting(t, r, err, Busy)
+		assert.Equal(t, ownerWait, time.Since(start))
+		assert.Empty(t, r.local.tags())
+		unlock()
+
+		held, err := fsutil.ProbeLockFile(r.lockPath(ownerLockFile))
+		require.NoError(t, err)
+		assert.False(t, held, "a button that gave up no longer holds back background work")
+	})
+}
+
+func TestLock_TenMinutesStartWhenTheLockIsTaken(t *testing.T) {
+	r := newRig(t, config.LocalOnlySlack)
+	g := r.wrap()
+	synctest.Test(t, func(t *testing.T) {
+		r.local.on = slow(callLimit - time.Minute)
+		unlock, err := fsutil.LockFile(context.Background(), r.lockPath(lockFile))
+		require.NoError(t, err)
+		time.AfterFunc(20*time.Minute, unlock)
+		_, err = call(background("digest.channel"), g)
+		assert.NoError(t, err, "background work waits longer than ten minutes, and the wait does not count")
+	})
+}
+
+func TestLock_CancelEndsTheWait(t *testing.T) {
+	for name, tagged := range map[string]context.Context{
+		"background": background("digest.channel"), "button": button("digest.channel"),
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newRig(t, config.LocalOnlySlack)
+			g := r.wrap()
+			synctest.Test(t, func(t *testing.T) {
+				unlock, err := fsutil.LockFile(context.Background(), r.lockPath(lockFile))
+				require.NoError(t, err)
+				defer unlock()
+				ctx, cancel := context.WithCancel(tagged)
+				time.AfterFunc(time.Minute, cancel)
+				_, err = call(ctx, g)
+				assert.ErrorIs(t, err, context.Canceled)
+				assert.False(t, digest.ProviderDeferred(err))
+			})
+		})
+	}
+}
+
+// helperEnv makes the test binary run one local call and stop inside it.
+const helperEnv = "LOCALONLY_TEST_HELPER_HOME"
+
+func TestLock_HelperProcess(t *testing.T) {
+	home := os.Getenv(helperEnv)
+	if home == "" {
+		t.Skip("runs only as the child of TestLock_TwoProcessesNeverOverlap")
+	}
+	r := newRig(t, config.LocalOnlySlack)
+	t.Setenv("HOME", home)
+	r.local.on = func(context.Context, int, string) (string, error) {
+		fmt.Println("inside")
+		_, _ = bufio.NewReader(os.Stdin).ReadString('\n') // until the parent says go on, or dies
+		return localReply, nil
+	}
+	_, err := call(background("digest.channel"), r.wrap())
+	require.NoError(t, err)
+}
+
+func TestLock_TwoProcessesNeverOverlap(t *testing.T) {
+	r := newRig(t, config.LocalOnlySlack)
+	child := exec.Command(os.Args[0], "-test.run=^TestLock_HelperProcess$", "-test.v")
+	child.Env = append(os.Environ(), helperEnv+"="+os.Getenv("HOME"))
+	child.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	stdin, err := child.StdinPipe()
+	require.NoError(t, err)
+	stdout, err := child.StdoutPipe()
+	require.NoError(t, err)
+	require.NoError(t, child.Start())
+	reaped := false
+	t.Cleanup(func() {
+		if !reaped {
+			_ = syscall.Kill(-child.Process.Pid, syscall.SIGKILL)
+			_ = child.Wait()
+		}
+	})
+	lines := bufio.NewScanner(stdout)
+	inside := false
+	for !inside && lines.Scan() {
+		inside = lines.Text() == "inside"
+	}
+	require.True(t, inside, "the child is in the middle of its call")
+
+	var released atomic.Bool
+	r.local.on = func(context.Context, int, string) (string, error) {
+		assert.True(t, released.Load(), "this process called the model while the other one did")
+		return localReply, nil
+	}
+	done := make(chan error, 1)
+	go func() {
+		_, err := call(button("inbox.style_sample"), r.wrap())
+		done <- err
+	}()
+	// The button holds the owner lock once it waits for the call lock.
+	require.Eventually(t, func() bool {
+		held, err := fsutil.ProbeLockFile(r.lockPath(ownerLockFile))
+		return err == nil && held
+	}, 10*time.Second, 5*time.Millisecond)
+
+	released.Store(true)
+	_, err = stdin.Write([]byte("\n"))
+	require.NoError(t, err)
+	require.NoError(t, <-done)
+	for lines.Scan() { // drain, so that Wait can reap the child
+	}
+	require.NoError(t, child.Wait())
+	reaped = true
+}

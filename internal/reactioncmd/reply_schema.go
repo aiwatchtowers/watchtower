@@ -45,7 +45,9 @@ func CommandSchema(tool *tools.Tool) *jsonschema.Schema {
 		}
 	}
 	replyschema.Drop(s, others...)
-	if values := commandPriorities[tool.Name]; values != nil {
+	// Every compose call builds this schema, so a tool without the property
+	// must not make Enum panic.
+	if values := commandPriorities[tool.Name]; values != nil && s.Properties["priority"] != nil {
 		replyschema.Enum(s, "priority", values...)
 	}
 	return s

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"sync"
 
+	"watchtower/internal/digest"
 	"watchtower/internal/providerrouting"
 	"watchtower/internal/providers"
 )
@@ -126,5 +127,9 @@ func modelCallError(err error, name, prefix string) error {
 	if errors.As(err, &failure) && failure.Category == providers.Policy {
 		return PolicyError(err)
 	}
-	return &SDKError{Name: name, Message: prefix + err.Error()}
+	sdk = &SDKError{Name: name, Message: prefix + err.Error()}
+	if digest.ProviderDeferred(err) {
+		sdk.cause = err // a wait, not a failure of the automation
+	}
+	return sdk
 }

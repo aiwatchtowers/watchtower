@@ -19,11 +19,13 @@ func TestReadSystem_ReturnsCPUBit(t *testing.T) {
 
 func TestUseSystemReader_Installs(t *testing.T) {
 	t.Cleanup(setReaderForTesting(nil))
+	t.Cleanup(func() { setBatteryReader(nil) })
 	UseSystemReader()
 	mu.RLock()
-	installed := reader != nil
+	installed, battery := reader != nil, batteryReader != nil
 	mu.RUnlock()
 	assert.True(t, installed)
+	assert.True(t, battery)
 }
 
 func TestReadError_NamesTheReason(t *testing.T) {
@@ -31,4 +33,14 @@ func TestReadError_NamesTheReason(t *testing.T) {
 	assert.Equal(t, errNoProperty, readError(codeNoProperty))
 	assert.Equal(t, errNotNumber, readError(codeNotNumber))
 	assert.EqualError(t, readError(99), "unknown read failure 99")
+}
+
+// Any answer is right for the machine running the tests; an error is not
+// checked, since a virtual machine may have no power source to read.
+func TestReadBattery_DoesNotCrash(t *testing.T) {
+	onBattery, err := readBattery()
+	if err != nil {
+		assert.False(t, onBattery)
+		assert.ErrorIs(t, err, errNoPowerSource)
+	}
 }

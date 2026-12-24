@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -16,6 +17,7 @@ import (
 	"watchtower/internal/codex"
 	"watchtower/internal/config"
 	"watchtower/internal/db"
+	"watchtower/internal/digest"
 	"watchtower/internal/externalmcp"
 	"watchtower/internal/providers"
 	"watchtower/internal/providers/transport"
@@ -36,10 +38,34 @@ func TestCliGeneratorProviderSwitch(t *testing.T) {
 	for _, tt := range tests {
 		t.Run("gen/"+tt.provider, func(t *testing.T) {
 			cfg := &config.Config{AI: config.AIConfig{Provider: tt.provider}}
-			if got := fmt.Sprintf("%T", cliGenerator(cfg)); got != tt.wantType {
-				t.Errorf("cliGenerator(%q) = %s, want %s", tt.provider, got, tt.wantType)
+			if got := guardedType(t, cliGenerator(cfg)); got != tt.wantType {
+				t.Errorf("cliGenerator(%q) guards %s, want %s", tt.provider, got, tt.wantType)
 			}
 		})
+	}
+}
+
+// guardedType is the type of the generator inside the ai.local_only guard,
+// which must be the outermost one, also with the switch off.
+func guardedType(t *testing.T, gen digest.Generator) string {
+	t.Helper()
+	if got := fmt.Sprintf("%T", gen); got != "localonly.guard" {
+		t.Fatalf("generator = %s, want localonly.guard", got)
+	}
+	return reflect.ValueOf(gen).FieldByName("cloud").Elem().Type().String()
+}
+
+// A time limit around the guard would turn a wait that comes back late into a
+// plain timeout, and would cut a local call; both limits belong inside.
+func TestCliGenerators_TimeLimitIsInsideTheGuard(t *testing.T) {
+	cfg := &config.Config{AI: config.AIConfig{Provider: "claude"}}
+	for name, gen := range map[string]digest.Generator{
+		"bounded": cliBoundedGenerator(cfg), "authoring": automationsAuthoringGenerator(cfg),
+	} {
+		assert.Equal(t, "*digest.timeoutGenerator", guardedType(t, gen), name)
+		limit, ok := digest.CallTimeout(gen)
+		assert.True(t, ok, name)
+		assert.Equal(t, digest.DaemonAICallTimeout, limit, name)
 	}
 }
 
