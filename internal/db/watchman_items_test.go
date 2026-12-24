@@ -721,8 +721,8 @@ func TestWatchmanItemArmed_SessionOrTargetAncestor(t *testing.T) {
 	require.True(t, armed, "the session armed directly")
 }
 
-// Of two owed handover starts on one target only one is under way; the other
-// can be claimed once the first is no longer claimed.
+// A start once refused for an unguarded agent is not claimed while another
+// handover's start on the target is under way; one never refused is.
 func TestClaimWatchmanItemStep_OneStartPerTarget(t *testing.T) {
 	d, wb, _, leaf := driveFixture(t)
 	owed := func(ref int64) int64 {
@@ -737,12 +737,19 @@ func TestClaimWatchmanItemStep_OneStartPerTarget(t *testing.T) {
 		require.NoError(t, err)
 		return claimed
 	}
-	first, second := owed(1), owed(2)
-	require.True(t, claim(first))
-	require.False(t, claim(second))
-	_, err := d.SetWatchmanItemError(first, WatchmanStartClaimed, WatchmanHandoverMayHaveStarted)
+	first, second, refused := owed(101), owed(102), owed(mustInsertAsk(t, d, OwnerAsk{WorkbenchID: wb, Kind: "question", Title: "t"}))
+	_, err := d.Exec(`INSERT INTO watchman_items (workbench_id, target_id, kind, ref_kind, ref_id, state, outcome, delivery, created_at)
+		VALUES (?, ?, 'drive', 'start', 1, 'done', 'superseded', ?, '2026-12-01T10:00:00Z')`,
+		wb, leaf, watchmanRefusalKey(WatchmanRefusedHandover, refused, "")+"acme")
 	require.NoError(t, err)
-	require.True(t, claim(second))
+	require.True(t, claim(first))
+	require.False(t, claim(refused), "another start on the target is under way")
+	require.True(t, claim(second), "never refused")
+	for _, id := range []int64{first, second} {
+		_, err = d.SetWatchmanItemError(id, WatchmanStartClaimed, WatchmanHandoverMayHaveStarted)
+		require.NoError(t, err)
+	}
+	require.True(t, claim(refused))
 }
 
 // The claim re-checks the arming in its own statement: no row, no claim.

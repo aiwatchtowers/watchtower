@@ -1316,11 +1316,23 @@ func (j *job) waitFix(ctx context.Context, p mergePlace) {
 			return
 		}
 	}
+	awaits := j.fixAwaitsAgent(ctx)
 	asked := j.it.CreatedAt
 	if j.it.FixRequestedAt != nil {
 		asked = *j.it.FixRequestedAt
 	}
-	if j.now().Sub(asked) >= fixWaitMax && !j.fixAwaitsAgent(ctx) {
+	// A fix session a retry started since then has its own wait.
+	if j.it.TargetID != 0 {
+		made, at, err := j.t.d.DB.WatchmanFixStartMade(j.it.TargetID, j.it.ID, asked)
+		if err != nil {
+			j.fail(ctx, err)
+			return
+		}
+		if made {
+			asked = at
+		}
+	}
+	if j.now().Sub(asked) >= fixWaitMax && !awaits {
 		reason := j.it.FixReason
 		if strings.HasPrefix(j.it.Error, placeCardPrefix) {
 			reason = j.it.Error // the latest retry could not make its place
@@ -1403,6 +1415,7 @@ func (t *Twin) requestFix(ctx context.Context, j *job, p mergePlace, reason, hea
 	// new created_at), so its own refusals and starts since this cycle
 	// began are this request's — never an earlier cycle's fix start, nor one
 	// from before a dropped request was taken back (fix_requested_at).
+	awaits := j.fixAwaitsAgent(ctx)
 	since := j.it.CreatedAt
 	if j.it.FixRequestedAt != nil {
 		since = *j.it.FixRequestedAt
@@ -1429,7 +1442,7 @@ func (t *Twin) requestFix(ctx context.Context, j *job, p mergePlace, reason, hea
 	}
 	// Without a start, a refusal on earlier passes ends like a wait that never
 	// saw a push — naming the place error when the last refusal was one.
-	if !delivered && j.it.FixRequestedAt != nil && j.now().Sub(since) >= fixWaitMax && !j.fixAwaitsAgent(ctx) {
+	if !delivered && j.it.FixRequestedAt != nil && j.now().Sub(since) >= fixWaitMax && !awaits {
 		if strings.HasPrefix(j.it.FixReason, placeCardPrefix) {
 			reason = j.it.FixReason
 		}
@@ -1482,10 +1495,19 @@ func (t *Twin) requestFix(ctx context.Context, j *job, p mergePlace, reason, hea
 
 // fixAwaitsAgent reports whether the item's fix waits for the owner to set
 // another default agent (its refusal card, not closed by him): the 6 h
-// deadline does not end that wait. A card that cannot be read counts as
-// there: the item waits one more pass.
+// deadline does not end that wait. Once the check lets the default agent
+// start, the wait is over whatever else blocks the fix: the card is closed
+// and the deadline counts from now. What cannot be read or written counts as
+// still waiting: the next pass asks again.
 func (j *job) fixAwaitsAgent(ctx context.Context) bool {
 	open, err := j.t.d.DB.WatchmanFixRefusalOpen(ctx, j.it.ID)
+	if err == nil && open && j.t.d.CheckAgent != nil && j.t.d.CheckAgent(ctx, "") == nil {
+		now := j.now()
+		var ok bool
+		if ok, err = j.t.d.DB.RestartWatchmanFixDeadline(ctx, j.it.ID, j.it.TargetID, j.lease, now); ok {
+			j.it.FixRequestedAt, open = &now, false
+		}
+	}
 	if err != nil {
 		log.Printf("watchman twin: %v", err)
 	}
