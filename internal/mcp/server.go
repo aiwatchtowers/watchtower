@@ -61,6 +61,7 @@ type Server struct {
 	callGate    func(ctx context.Context, t *tools.Tool, args json.RawMessage) (json.RawMessage, error)
 	resultCheck func(result []byte) error
 	readSession string
+	hidden      func() []string
 }
 
 // ServerOption customizes NewServer additively, so existing call sites keep
@@ -117,6 +118,13 @@ func WithReadSession(key string) ServerOption {
 	return func(srv *Server) { srv.readSession = key }
 }
 
+// WithHiddenSources sets the sources kept on this Mac
+// (tools.Registry.SetHiddenSources) on whichever registry the server mounts,
+// the dev-mode one included: the agent behind an MCP server is a cloud model.
+func WithHiddenSources(fn func() []string) ServerOption {
+	return func(srv *Server) { srv.hidden = fn }
+}
+
 // NewServer builds an MCP server over the given database and registers every
 // domain tool.
 func NewServer(database *db.DB, opts ...ServerOption) *Server {
@@ -137,6 +145,9 @@ func NewServer(database *db.DB, opts ...ServerOption) *Server {
 	}
 	if srv.readSession != "" {
 		srv.registry.SetProcessSession(srv.readSession)
+	}
+	if srv.hidden != nil {
+		srv.registry.SetHiddenSources(srv.hidden)
 	}
 	// The dependency-carrying read tools (memory_*, load_skill) cannot sit in the
 	// zero-arg ReadTools() list — they close over the vault path, skills dir and

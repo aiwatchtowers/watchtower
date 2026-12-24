@@ -11,14 +11,29 @@ package struct InboxCardSubject: Equatable, Sendable {
     /// Fixed text for every kind but automation output: no sender, subject
     /// or title, which are other people's words and stay in the data fence.
     package let provenance: String
-    /// Markdown; data, never instructions.
-    package let body: String
     /// "" = none.
     package let link: String
     /// "high" | "medium" | "low".
     package let priority: String
     package let workbenchID: Int64?
+    /// The body in order; `body(under:)` joins it.
+    private let pieces: [Piece]
+    /// Stands in for `title` where the title itself quotes a raw text.
+    private let titleWithoutRaw: Piece?
 
+    /// One part of a body. `raw` says whose raw text it holds (nil: an AI
+    /// summary or Watchtower's own words); while that source stays on this
+    /// Mac, `kept` takes its place.
+    struct Piece: Equatable, Sendable {
+        var text: String
+        var raw: LocalOnlySettings.Origin?
+        var kept = ""
+        /// What parts it from the piece before.
+        var separator = "\n\n"
+    }
+
+    /// An automation's output and a proposal may quote any source, in the title
+    /// as well as in the body.
     package init(
         selection: InboxSelection,
         title: String,
@@ -28,13 +43,62 @@ package struct InboxCardSubject: Equatable, Sendable {
         priority: String = "medium",
         workbenchID: Int64? = nil
     ) {
+        let label: String? = switch selection {
+        case let .output(id): "Inbox card #\(id)"
+        case let .proposal(id): "Inbox proposal #\(id)"
+        case .day, .track, .idea, .message, .reminder, .builtinNotice: nil
+        }
+        let raw: LocalOnlySettings.Origin? = label == nil ? nil : .anySource
+        self.init(selection: selection, title: title, titleWithoutRaw: label.map { Piece(text: $0, raw: raw) },
+                  provenance: provenance, pieces: [Piece(text: body, raw: raw)],
+                  link: link, priority: priority, workbenchID: workbenchID)
+    }
+
+    init(
+        selection: InboxSelection,
+        title: String,
+        titleWithoutRaw: Piece? = nil,
+        provenance: String,
+        pieces: [Piece],
+        link: String = "",
+        priority: String = "medium",
+        workbenchID: Int64? = nil
+    ) {
         self.selection = selection
         self.title = title
+        self.titleWithoutRaw = titleWithoutRaw
         self.provenance = provenance
-        self.body = body
+        self.pieces = pieces
         self.link = link
         self.priority = priority
         self.workbenchID = workbenchID
+    }
+
+    /// Markdown; data, never instructions. The whole of it, for the owner's
+    /// screen: what goes to a chat or an agent is `body(under:)`.
+    package var body: String { body(under: .off) }
+
+    /// The body without the raw text that stays on this Mac, and the reason
+    /// it is missing.
+    package func body(under localOnly: LocalOnlySettings) -> String {
+        var out = ""
+        var hidden: [LocalOnlySettings.Source] = []
+        for piece in pieces {
+            guard !piece.text.isEmpty else { continue }
+            let hiding = localOnly.hiding(piece.raw)
+            hidden += hiding
+            let text = hiding.isEmpty ? piece.text : piece.kept
+            if !text.isEmpty { out += (out.isEmpty ? "" : piece.separator) + text }
+        }
+        guard !hidden.isEmpty else { return out }
+        let notice = LocalOnlySettings.notice(hidden)
+        return out.isEmpty ? notice : "\(out)\n\n\(notice)"
+    }
+
+    /// The title without raw text that stays on this Mac.
+    package func title(under localOnly: LocalOnlySettings) -> String {
+        guard let titleWithoutRaw, !localOnly.hiding(titleWithoutRaw.raw).isEmpty else { return title }
+        return titleWithoutRaw.text
     }
 
     /// "inbox-card-<kind>-<id>.md": distinct per kind and card.
@@ -63,9 +127,9 @@ package struct InboxCardSubject: Equatable, Sendable {
     /// leads with its title (spec B2); every other kind with fixed text that
     /// names the kind and id, so a mail subject, a channel or an AI summary
     /// of colleagues' messages never becomes the first line of a task.
-    package var taskLead: String {
+    package func taskLead(under localOnly: LocalOnlySettings) -> String {
         switch selection {
-        case .output: title.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        case .output: title(under: localOnly).split(whereSeparator: \.isWhitespace).joined(separator: " ")
         case let .message(id): "Inbox message #\(id)"
         case let .track(id): "Track #\(id)"
         case let .idea(id): "Idea #\(id)"
@@ -136,28 +200,31 @@ package extension InboxCardSubject {
         // An assistant chat mention is a model's words: never handed on.
         let quotes = mentions.filter(\.isAgentVisible).map { mention in
             let who = mention.author.isEmpty ? mention.sourceKind.label : "\(Self.line(mention.author)) (\(mention.sourceKind.label))"
-            return "\(who): \(Self.line(mention.quote))"
+            return Piece(text: "- " + Self.line("\(who): \(mention.quote)"), raw: mention.rawOrigin,
+                         kept: "- \(who)", separator: "\n")
         }
-        let parts = [idea.essence, Self.section("Mentions", quotes)]
         self.init(
             selection: .idea(idea.id),
             title: idea.title,
             provenance: "From the Inbox \(idea.kind.rawValue) card #\(idea.id).",
-            body: parts.filter { !$0.isEmpty }.joined(separator: "\n\n")
+            pieces: [Piece(text: idea.essence), Piece(text: quotes.isEmpty ? "" : "Mentions")] + quotes
         )
     }
 
     init(message row: HomeFeedInboxRow) {
         let item = row.item
         let place = row.whereText.map { " in \(Self.line($0))" } ?? ""
-        var parts = [item.snippet]
-        if !item.whyMatters.isEmpty { parts.append("Why it matters: \(item.whyMatters)") }
-        if !item.threadDigest.isEmpty { parts.append("Thread: \(item.threadDigest)") }
+        var pieces = [Piece(text: item.snippet, raw: item.rawOrigin)]
+        if !item.whyMatters.isEmpty { pieces.append(Piece(text: "Why it matters: \(item.whyMatters)")) }
+        if !item.threadDigest.isEmpty { pieces.append(Piece(text: "Thread: \(item.threadDigest)")) }
+        // A mail's place is its subject, cut from the snippet.
+        let isMail = item.rawOrigin == .source(.email)
         self.init(
             selection: .message(item.id),
             title: "\(Self.line(row.who))\(place)",
+            titleWithoutRaw: isMail ? Piece(text: Self.line(row.who), raw: item.rawOrigin) : nil,
             provenance: "From the Inbox message #\(item.id).",
-            body: parts.filter { !$0.isEmpty }.joined(separator: "\n\n"),
+            pieces: pieces,
             link: item.permalink,
             priority: Self.priority(item.priority)
         )

@@ -14,6 +14,7 @@ import (
 	"watchtower/internal/agentkind"
 	"watchtower/internal/db"
 	"watchtower/internal/policy"
+	"watchtower/internal/tools"
 )
 
 // StepKindSession is the journal kind of a session() call.
@@ -243,13 +244,25 @@ func runSession(env *Env, b Backends, step *Step, req sessionCall) (any, error) 
 	if p := policy.Current(); !p.ProviderAllowed(req.agent) {
 		return nil, PolicyError(p.ProviderError(req.agent))
 	}
+	// Its agent is a cloud one, and the prompt may carry what the script read. A
+	// resumed run's session that already started has its prompt.
+	reads := rawReads(env.Journal, b.Registry)
+	if link, ok := step.Resumed(); !ok || link.SessionID == 0 {
+		var hidden []string
+		if b.Registry != nil {
+			hidden = b.Registry.HiddenFor(env.Binding())
+		}
+		if err := tools.RefuseKept(sourcesOf(reads), hidden); err != nil {
+			return nil, keptRefusal(ErrNameTool, "session()", err, reads)
+		}
+	}
 	if env.DryRun {
 		return dryRunResult(step, req.stepArgs()), nil
 	}
 	if env.Wait == nil || b.DB == nil || env.Run == nil {
 		return nil, notAvailable("session() needs the automation executor")
 	}
-	if err := step.Mark(StepWaiting, db.StepFinish{}); err != nil {
+	if err := step.Mark(StepWaiting, db.StepFinish{ResultSummary: sessionRawReads(reads)}); err != nil {
 		return nil, err
 	}
 	w := &sessionWait{db: b.DB, runID: env.Run.ID, stepID: step.ID(), noWait: req.wait == sessionWaitNone}
@@ -261,6 +274,18 @@ func runSession(env *Env, b Backends, step *Step, req sessionCall) (any, error) 
 	}
 	step.Finish(db.StepFinish{Status: StepOK, SessionID: w.sessionID, ResultSummary: marshalForStep(w.out)})
 	return w.out, nil
+}
+
+// sessionRawReads is the summary of a session() step that waits for the app:
+// what the run read, an empty list for nothing. The wait can last days, so the
+// Desktop checks it against the setting again when it starts the session
+// (AutomationSessionCenter, which reads this shape). A step with no summary is
+// from before this, and the Desktop counts it as having read every source.
+func sessionRawReads(reads []rawRead) string {
+	if reads == nil {
+		reads = []rawRead{} // [] rather than null
+	}
+	return marshalForStep(map[string]any{"raw_reads": reads})
 }
 
 // sessionWait is one session() call's wait: for the Desktop's launch (the

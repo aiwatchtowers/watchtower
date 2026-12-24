@@ -142,7 +142,7 @@ struct InboxCardButtons: View {
         InboxCommonRow(
             subject: InboxCardSubject(card),
             link: card.link.isEmpty ? nil : URL(string: card.link),
-            discussMessage: InboxCardTexts.discussMessage(card),
+            discussMessage: discussMessage,
             navScreens: navScreens,
             workbenches: workbenches,
             isWriting: isWriting,
@@ -154,6 +154,8 @@ struct InboxCardButtons: View {
             }
         }
     }
+
+    private func discussMessage() -> String { InboxCardTexts.discussMessage(card) }
 }
 
 // MARK: - The workbench picker
@@ -166,7 +168,7 @@ extension InboxCardButtons {
     private func pick(_ workbenchID: Int64) {
         guard let pick = picking else { return }
         picking = nil
-        onCommand(.agent(InboxCardSubject(card), task: pick.task, workbench: .id(workbenchID)))
+        onCommand(.agent(InboxCardSubject(card), task: pick.task, workbench: .id(workbenchID), byAutomation: true))
     }
 }
 

@@ -292,6 +292,7 @@ func NewListLinearIssues() *Tool {
 		InputSchema: mustSchema[listLinearIssuesArgs]("list_linear_issues"),
 		Access:      AccessRead,
 		CompanyData: true,
+		RawText:     RawProcessed,
 		Execute: func(_ context.Context, d *db.DB, call Call) (any, error) {
 			var a listLinearIssuesArgs
 			if err := json.Unmarshal(call.Args, &a); err != nil {
@@ -403,6 +404,7 @@ func NewGetLinearIssue() *Tool {
 		InputSchema: mustSchema[getLinearIssueArgs]("get_linear_issue"),
 		Access:      AccessRead,
 		CompanyData: true,
+		RawText:     RawProcessed,
 		Execute: func(_ context.Context, d *db.DB, call Call) (any, error) {
 			var a getLinearIssueArgs
 			if err := json.Unmarshal(call.Args, &a); err != nil {
@@ -479,6 +481,7 @@ func NewGetLinearStatusHistory() *Tool {
 		InputSchema: mustSchema[getLinearStatusHistoryArgs]("get_linear_status_history"),
 		Access:      AccessRead,
 		CompanyData: true,
+		RawText:     RawProcessed,
 		Execute: func(_ context.Context, d *db.DB, call Call) (any, error) {
 			var a getLinearStatusHistoryArgs
 			if err := json.Unmarshal(call.Args, &a); err != nil {
@@ -569,6 +572,7 @@ func NewListLinearCycles() *Tool {
 		InputSchema: mustSchema[listLinearCyclesArgs]("list_linear_cycles"),
 		Access:      AccessRead,
 		CompanyData: true,
+		RawText:     RawProcessed,
 		Surfaces:    editorAndAutomation(),
 		Execute: func(_ context.Context, d *db.DB, call Call) (any, error) {
 			a, err := decodeAutomationArgs[listLinearCyclesArgs](call)

@@ -1294,7 +1294,8 @@ type AutomationRunStep struct {
 }
 
 // StepFinish is a step's outcome (FinishAutomationRunStep) or, for
-// MarkAutomationRunStep, only its non-zero ActionID/AskID/SessionID links.
+// MarkAutomationRunStep, only its non-zero ActionID/AskID/SessionID links and
+// a non-empty ResultSummary.
 // Permission (the entry that admitted the call, or the one it lacked) is
 // written by FinishAutomationRunStep only when non-empty.
 type StepFinish struct {
@@ -1349,12 +1350,14 @@ const stepLinkSQL = `action_id = CASE WHEN ? != 0 THEN ? ELSE action_id END,
 	session_id = CASE WHEN ? != 0 THEN ? ELSE session_id END`
 
 // MarkAutomationRunStep is the one non-final step update (a step that waits):
-// it writes status and only the non-zero link.ActionID/AskID/SessionID;
-// finished_at stays NULL. A finished step → ErrStepFinished.
+// it writes status and only the non-zero link.ActionID/AskID/SessionID and a
+// non-empty ResultSummary; finished_at stays NULL. A finished step →
+// ErrStepFinished.
 func (db *DB) MarkAutomationRunStep(id int64, status string, link StepFinish) error {
 	return db.stepWriteTx(id, link.Replay, func(q stepExecer) (sql.Result, error) {
-		res, err := q.Exec(`UPDATE automation_run_steps SET status = ?, `+stepLinkSQL+`
-			WHERE id = ? AND finished_at IS NULL`, status,
+		res, err := q.Exec(`UPDATE automation_run_steps SET status = ?,
+			result_summary = CASE WHEN ? != '' THEN ? ELSE result_summary END, `+stepLinkSQL+`
+			WHERE id = ? AND finished_at IS NULL`, status, link.ResultSummary, link.ResultSummary,
 			link.ActionID, link.ActionID, link.AskID, link.AskID, link.SessionID, link.SessionID, id)
 		if err != nil {
 			return nil, fmt.Errorf("marking automation run step %d: %w", id, err)

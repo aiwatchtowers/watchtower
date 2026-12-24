@@ -205,7 +205,8 @@ func (l *agentSlackLive) observeCodex(call codex.ToolCall) {
 // switches (claudeSlackLiveOff, as for the chat and the probe), the status
 // unreadable, or the newest Claude probe a known failure (claudeSlackLive).
 func claudeAgentSlackLive(cfg *config.Config, database *db.DB) string {
-	if _, why := claudeSlackLiveOff(cfg); why != "" {
+	// cfg is as old as the daemon; what stays on this Mac is read anew.
+	if _, why := claudeSlackLiveOff(withCurrentLocalOnly(cfg)); why != "" {
 		return why
 	}
 	if database == nil {
@@ -226,7 +227,8 @@ func claudeAgentSlackLive(cfg *config.Config, database *db.DB) string {
 // agent() child on Live, for the run's own CODEX_HOME (the home codex
 // loads; its auth.json links the owner's). nil with why when the login is
 // not a ChatGPT one, the owner's newest Codex probe is not ok with a
-// connector id, or the allow-list cannot be built (fail closed: no apps).
+// connector id, Slack is kept on this Mac (read anew), or the allow-list
+// cannot be built (fail closed: no apps).
 func codexAgentSlackApps(database *db.DB, home string) (apps []string, why string) {
 	if database == nil {
 		return nil, "no database for the Slack Live status"
@@ -236,7 +238,11 @@ func codexAgentSlackApps(database *db.DB, home string) (apps []string, why strin
 		log.Printf("automation agent: reading the Slack Live status: %v", err)
 		return nil, "the Slack Live status could not be read"
 	}
-	id := codexSlackConnector(rows, home)
+	cfg := withCurrentLocalOnly(&config.Config{})
+	if cfg.AI.LocalOnly.Covers(config.LocalOnlySlack) {
+		return nil, slackLiveLocalOnlyWhy
+	}
+	id := codexSlackConnector(cfg, rows, home)
 	if id == "" {
 		return nil, "no passing Live Slack check for Codex with a ChatGPT login"
 	}

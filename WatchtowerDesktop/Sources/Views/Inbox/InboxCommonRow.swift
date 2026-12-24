@@ -10,7 +10,8 @@ enum InboxCardCommand: Equatable {
     case chat(InboxCardSubject, message: String)
     /// A target with `task` and a session in a workbench. The buttons emit
     /// the workbench they resolved (`InboxAgentHandoff`) or the owner picked.
-    case agent(InboxCardSubject, task: String, workbench: InboxCardAction.WorkbenchRef?)
+    /// `byAutomation`: the task is a button's, written by an automation run.
+    case agent(InboxCardSubject, task: String, workbench: InboxCardAction.WorkbenchRef?, byAutomation: Bool = false)
     /// A Reply press: `action` is its index in the card's flattened action
     /// list (`InboxCardAction.index`), `contentHash` the version drawn.
     case reply(outputID: Int64, action: Int, contentHash: String)
@@ -37,8 +38,9 @@ struct InboxCommonRow<Trailing: View>: View {
     let link: URL?
     /// "Open source", or the kind's own ("Open in Slack").
     let openLabel: String
-    /// Discuss in Chat's first message (an automation card keeps its own text).
-    let discussMessage: String
+    /// Discuss in Chat's first message when it is not the subject's, built at
+    /// the press (an automation card keeps its own text).
+    let discussMessage: (() -> String)?
     /// The screens a `watchtower-nav://` link may open.
     let navScreens: Set<String>
     let workbenches: [Workbench]
@@ -53,7 +55,7 @@ struct InboxCommonRow<Trailing: View>: View {
         subject: InboxCardSubject,
         link: URL?,
         openLabel: String = "Open source",
-        discussMessage: String? = nil,
+        discussMessage: (() -> String)? = nil,
         navScreens: Set<String>,
         workbenches: [Workbench],
         isWriting: Bool,
@@ -64,7 +66,7 @@ struct InboxCommonRow<Trailing: View>: View {
         self.subject = subject
         self.link = link
         self.openLabel = openLabel
-        self.discussMessage = discussMessage ?? InboxCardTexts.discussMessage(subject)
+        self.discussMessage = discussMessage
         self.navScreens = navScreens
         self.workbenches = workbenches
         self.isWriting = isWriting
@@ -84,7 +86,7 @@ struct InboxCommonRow<Trailing: View>: View {
                         .help(link.absoluteString)
                 }
                 Button("Discuss in Chat") {
-                    onCommand(.chat(subject, message: discussMessage))
+                    onCommand(.chat(subject, message: discussMessage?() ?? InboxCardTexts.discussMessage(subject)))
                 }
                 if showsHandToAgent {
                     Button("Hand to Agent…", action: handToAgent)

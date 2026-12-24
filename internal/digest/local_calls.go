@@ -77,7 +77,8 @@ var localCalls = map[string]LocalCall{
 	"meeting.followup": {Raw: []RawSource{RawMeetings}, Reply: ReplyText, Reasoning: true, Limit: LimitOnce},
 
 	// Inbox snippets or pasted messages: Slack and mail.
-	// The shortlist reads titles only, and no recipe writes those.
+	// The shortlist reads titles, and no recipe writes those; what a watch recipe
+	// put into its instruction is carried apart (WithCarriedSources).
 	"customtrack.shortlist": {Raw: []RawSource{RawSlack, RawEmail}, Reply: ReplySchema, Limit: LimitOnce},
 	"meeting.prep":          {Raw: []RawSource{RawSlack, RawEmail}, Reply: ReplySchema, Reasoning: true, Limit: LimitOnce},
 	SourceLight:             {Raw: []RawSource{RawSlack, RawEmail}, Reply: ReplySchema, Limit: LimitExisting},
@@ -105,12 +106,12 @@ var localCalls = map[string]LocalCall{
 	"digest.weekly":         {Why: "finished daily digests"},
 	"digest.period":         {Why: "finished digests"},
 	"memory.render_map":     {Why: "titles and Current lines of memory pages, episode titles, belief statements"},
-	"memory.revise_beliefs": {Why: "belief statements, the Story and Outcome lines of memory episodes, the owner's own chat statements"},
+	"memory.revise_beliefs": {Why: "belief statements, the Story and Outcome lines of memory episodes, the owner's own chat statements, without those a local model answered while a source is ticked"},
 	"memory.reflect":        {Why: "titles and revision counts of memory pages and beliefs"},
 	"memory.entity_rewrite": {Why: "a memory page and the Story and Outcome lines of its episodes"},
 	"day_plan.generate":     {Why: "briefing items, targets, calendar, Jira and Linear issues, people cards, open loops of memory pages, the previous plan"},
 	"targets.link":          {Why: "texts of targets"},
-	"targets.next_step":     {Why: "a target with its checklist and notes, and the owner's chat about it; earlier chat text may quote raw content, an exception the design states openly"},
+	"targets.next_step":     {Why: "a target with its checklist and notes, and the owner's chat about it; the turns a local model answered are left out while a source is ticked; an earlier cloud answer may quote raw content, an exception the design states openly"},
 	"tasks.generate":        {Why: "the owner's request and a track's or a digest's summary"},
 	"tasks.update":          {Why: "a target and the owner's instruction"},
 	"customtrack.compose":   {Why: "the owner's request and the linked target's text"},
@@ -124,11 +125,11 @@ var localCalls = map[string]LocalCall{
 
 	// Nothing raw: chats, sessions, code and documents. The tools a chat or an
 	// agent reads with hide raw content of a ticked source themselves.
-	"chat.title":               {Why: "the first exchange of a chat; earlier chat text may quote raw content, an exception the design states openly"},
+	"chat.title":               {Why: "the first exchange of a chat, or the owner's message alone when a local model answered it and a source is ticked; an earlier cloud answer may quote raw content, an exception the design states openly"},
 	"terminal.title":           {Why: "the owner's messages of a terminal session"},
 	"ask":                      {Why: "the owner's question and digest summaries; the command itself refuses while a source is ticked"},
-	"instructions.suggest":     {Why: "the owner's lines in sessions and chats, the current instructions and earlier suggestions; earlier chat text may quote raw content, an exception the design states openly"},
-	"coach.propose":            {Why: "the owner's instructions, the owner's lines in sessions and chats, signals from asks and code reviews; earlier chat and session text may quote raw content, an exception the design states openly"},
+	"instructions.suggest":     {Why: "the owner's lines in sessions and chats, the current instructions and earlier suggestions; chat lines a local model answered are left out while a source is ticked; other earlier chat text may quote raw content, an exception the design states openly"},
+	"coach.propose":            {Why: "the owner's instructions, the owner's lines in sessions and chats, signals from asks and code reviews; chat lines a local model answered are left out while a source is ticked; other earlier chat and session text may quote raw content, an exception the design states openly"},
 	"workbench.ask_guard":      {Why: "an agent's last message in a session; agent text may quote raw content, an exception the design states openly"},
 	"workbench.spec_review":    {Why: "a spec or a plan with its earlier rounds, the session's owner and agent lines, answered asks, the target with its comments, and files of the folder (spec, mockups, style guide, review lenses); earlier session text may quote raw content, an exception the design states openly"},
 	"workbench.review_lessons": {Why: "the owner's comments on code reviews"},
@@ -183,11 +184,32 @@ func ReplySchemaFrom(ctx context.Context) *jsonschema.Schema {
 	return s
 }
 
-// RawSourcesFor returns the raw sources the call on ctx may send. An untagged
-// call or an unknown tag may send everything. WithRawSources is heard only for
-// the call that depends on its item, so a value left on a context can never
-// clear another call.
+type carriedSourcesKey struct{}
+
+// WithCarriedSources adds sources whose raw text the caller may have put into
+// the prompt of any call under ctx: an automation's script writes a built-in's
+// prompt itself, so the call's row cannot know. It only adds; no value can
+// clear a call.
+func WithCarriedSources(ctx context.Context, s ...RawSource) context.Context {
+	return context.WithValue(ctx, carriedSourcesKey{}, s)
+}
+
+// RawSourcesFor returns the raw sources the call on ctx may send: its own and
+// the carried ones. An untagged call or an unknown tag may send everything.
+// WithRawSources is heard only for the call that depends on its item, so a
+// value left on a context can never clear another call.
 func RawSourcesFor(ctx context.Context) []RawSource {
+	raw := ownRawSources(ctx)
+	carried, _ := ctx.Value(carriedSourcesKey{}).([]RawSource)
+	for _, s := range carried {
+		if !slices.Contains(raw, s) {
+			raw = append(slices.Clip(raw), s)
+		}
+	}
+	return raw
+}
+
+func ownRawSources(ctx context.Context) []RawSource {
 	tag, _ := SourceFromContext(ctx)
 	if tag == mediaDescribeSource {
 		if s, ok := ctx.Value(rawSourcesKey{}).([]RawSource); ok {

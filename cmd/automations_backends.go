@@ -239,6 +239,11 @@ func (r *cliAgentRunner) Run(ctx context.Context, req automations.AgentRequest) 
 	if err := aiconsent.Check(ctx); err != nil {
 		return automations.AgentResult{}, automations.PolicyError(err) // BGAI-01: nothing spawned, nothing metered
 	}
+	if len(req.RawSources) > 0 { // the child's model is a cloud one
+		if err := tools.RefuseKept(req.RawSources, hiddenSourcesFor(r.cfg)()); err != nil {
+			return automations.AgentResult{}, err
+		}
+	}
 	if !r.prepared {
 		selected, err := r.Prepare(ctx, req.Tier)
 		if err != nil {
@@ -532,6 +537,7 @@ func (r *runtimeBAgentRunner) Run(ctx context.Context, req automations.AgentRequ
 	if allowed == nil {
 		allowed = []string{} // nil would offer every surface tool
 	}
+	var rawRead []string
 	c := agentloop.NewClientWithOptions(tierModel(r.cfg, r.cfg.AI.Provider, req.Tier), r.cfg.AI.OllamaURL, r.reg, req.Binding,
 		agentloop.Options{
 			Tools: allowed,
@@ -542,10 +548,15 @@ func (r *runtimeBAgentRunner) Run(ctx context.Context, req automations.AgentRequ
 			MaxIterations:   automationAgentMaxTurns,
 			BeforeModelCall: req.BeforeModelCall,
 			AfterModelCall:  req.AfterModelCall,
+			RawInput:        req.RawSources,
+			OnRawRead:       func(sources []string) { rawRead = append(rawRead, sources...) },
 		})
+	c.SetHiddenSources(hiddenSourcesFor(r.cfg))
 	text, usage, err := c.QuerySync(ctx, automationAgentSystemPrompt, req.Instruction, "")
 	if err != nil {
-		return automations.AgentResult{}, err
+		return automations.AgentResult{RawRead: rawRead}, err
 	}
-	return agentResult(req.Instruction, text, usage), nil
+	res := agentResult(req.Instruction, text, usage)
+	res.RawRead = rawRead
+	return res, nil
 }

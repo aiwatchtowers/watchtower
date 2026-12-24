@@ -114,6 +114,7 @@ func workspaceConfigFromFlags() (*config.Config, error) {
 	if err != nil {
 		return nil, fmt.Errorf("loading config: %w", err)
 	}
+	noteLocalOnly(localOnlyPath(), cfg.AI.LocalOnly) // for a command that asks rawHiddenFromAgent later
 	if flagWorkspace != "" {
 		cfg.ActiveWorkspace = flagWorkspace
 	}

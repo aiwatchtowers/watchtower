@@ -19,6 +19,7 @@ import (
 	"watchtower/internal/netsec"
 	"watchtower/internal/ollama"
 	"watchtower/internal/providers"
+	"watchtower/internal/tools"
 )
 
 // aiLocalSetCmd is the only writer of ai.local_only (`config set` refuses it),
@@ -81,9 +82,9 @@ func (ch localOnlyChange) apply(c config.LocalOnlyConfig) config.LocalOnlyConfig
 	}
 	before := c.Sources
 	c.Sources = nil
-	for _, s := range localOnlySources {
-		if (slices.Contains(before, s.id) || slices.Contains(ch.add, s.id)) && !slices.Contains(ch.remove, s.id) {
-			c.Sources = append(c.Sources, s.id)
+	for _, id := range tools.AllLocalSources() {
+		if (slices.Contains(before, id) || slices.Contains(ch.add, id)) && !slices.Contains(ch.remove, id) {
+			c.Sources = append(c.Sources, id)
 		}
 	}
 	return c
@@ -101,7 +102,7 @@ func changeFromFlags(cmd *cobra.Command) (localOnlyChange, error) {
 	}
 	ch.add, ch.remove = f.add, f.remove
 	for _, id := range slices.Concat(ch.add, ch.remove) {
-		if !slices.ContainsFunc(localOnlySources, func(s struct{ id, name string }) bool { return s.id == id }) {
+		if !slices.Contains(tools.AllLocalSources(), id) {
 			return ch, fmt.Errorf("unknown source %q: use slack, email or meetings; nothing was written", id)
 		}
 	}
@@ -251,8 +252,8 @@ func checkOnThisMac(ctx context.Context, ai config.AIConfig, server *string) err
 // answer is 1, so the owner is asked.
 func workLetGo(cfg *config.Config, before, after config.LocalOnlyConfig) (count func() int, done func()) {
 	wasHeld, isHeld := coveredBy(before), coveredBy(after)
-	if !slices.ContainsFunc(localOnlySources, func(s struct{ id, name string }) bool {
-		return before.Covers(s.id) && !after.Covers(s.id)
+	if !slices.ContainsFunc(tools.AllLocalSources(), func(id string) bool {
+		return before.Covers(id) && !after.Covers(id)
 	}) {
 		return func() int { return 0 }, func() {}
 	}
