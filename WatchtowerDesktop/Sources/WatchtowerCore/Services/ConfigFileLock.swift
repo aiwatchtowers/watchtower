@@ -95,6 +95,26 @@ package enum ConfigFileLock {
         return try body(Token(state: state))
     }
 
+    /// Runs `body` under the lock when nobody holds it, else not at all: for a
+    /// reader, which must not wait. A `withLock` of this process waits for it
+    /// like for another process, so the path is not marked as held. A missing
+    /// folder is not created.
+    static func ifFree(configPath: String, _ body: () throws -> Void) throws {
+        let fd = open(lockPath(for: configPath), O_RDWR | O_CREAT | O_CLOEXEC, 0o600)
+        guard fd >= 0 else {
+            if errno == ENOENT { return }
+            throw LockError.system(errno)
+        }
+        defer { close(fd) }
+        do {
+            try acquire(fd, wait: Wait(attempts: 1, interval: 0) { _ in })
+        } catch LockError.busy {
+            return
+        }
+        defer { flock(fd, LOCK_UN) }
+        try body()
+    }
+
     private static func acquire(_ fd: Int32, wait: Wait) throws {
         for attempt in 1...max(wait.attempts, 1) {
             if flock(fd, LOCK_EX | LOCK_NB) == 0 { return }

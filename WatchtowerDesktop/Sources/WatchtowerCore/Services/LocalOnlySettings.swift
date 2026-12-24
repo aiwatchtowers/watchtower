@@ -104,27 +104,36 @@ package struct LocalOnlySettings: Equatable, Sendable {
     /// broken elsewhere holds nothing up. Once this process has read the switch
     /// as on, any file that does not say otherwise keeps them all too: a file
     /// caught while something writes it is missing, empty or cut, and reads as
-    /// the switch being off (Go: `readLocalOnly`).
+    /// the switch being off (Go: `readLocalOnly`). `LocalOnlyMarker` says the same
+    /// to an app that starts later.
     package static func current(configPath path: String) -> Self {
         let before = seen.withLock { $0[path] ?? Seen() }
+        let wasOn = before.on || LocalOnlyMarker.exists(for: path)
         guard let data = FileManager.default.contents(atPath: path) else {
             // A missing file is an install with the defaults.
-            return before.on || FileManager.default.fileExists(atPath: path) ? .everything : .off
+            return wasOn || FileManager.default.fileExists(atPath: path) ? .everything : .off
         }
         do {
             let file = try read(data)
-            if before.on && !file.saysEnabled || before.ticked && file.enabled && !file.saysSources { return .everything }
+            if wasOn && !file.saysEnabled || before.ticked && file.enabled && !file.saysSources { return .everything }
             if file.enabled {
                 let ticked = !file.settings.ticked.isEmpty
                 seen.withLock { $0[path] = Seen(on: true, ticked: $0[path]?.ticked == true || ticked) }
+                LocalOnlyMarker.keepOrLog(for: path)
             }
             return file.settings
         } catch {
-            if before.on { return .everything }
+            if wasOn { return .everything }
             // Latin-1 reads any bytes: a file that is not UTF-8 is judged too.
             let text = String(data: data, encoding: .isoLatin1) ?? "local_only"
             return text.lowercased().contains("local_only") ? .everything : .off
         }
+    }
+
+    /// The file says, right now, that the switch is on.
+    static func saysOn(configPath path: String) -> Bool {
+        guard let data = FileManager.default.contents(atPath: path) else { return false }
+        return (try? read(data))?.enabled ?? false
     }
 
     // MARK: - Reading
