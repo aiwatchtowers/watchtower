@@ -1150,22 +1150,56 @@ never shown.
   epoch rotation's abort counts neither way. The heartbeat restamps at once when the value changes. `last_publish_at`
   keeps its meaning (moves when any kind finished). The phone's use of it is in
   [mobile-companion.md](mobile-companion.md) ("The data's age").
-- **Heartbeat copy** (board #2771). The data zone's `heartbeat` is saved last in a long log, so a phone coming back
-  after a night reads it at the tail of its pull. After each saved restamp (`kind == heartbeat`, payload changed) the
-  publisher's `OnSaved` (composed in `runtime.go`, `onSavedWith`; the session chat's callback still runs first) calls
-  `HeartbeatCopier.Notify(stamp)` with `HeartbeatSource.Stamped()`, the saved payload's `UpdatedAt`. `Notify` never
-  blocks (it runs under the publisher's cycle lock; a pending notify absorbs the next and the newest stamp wins).
-  `HeartbeatCopier.Run`, one goroutine on the hub's context, calls `Processor.CopyHeartbeat`: for every linked relay
-  phone it seals one record, plain name `heartbeat`, kind `heartbeat`, payload `wire.HeartbeatStamp`
-  (`{"updated_at": …}`), hub → phone in the epoch the phone is known to open (`Config.HeldEpoch`), and saves it into
-  that phone's mailbox as an upsert (`ExpectNone`: one live record per mailbox), one bounded save per phone
-  (`HeartbeatCopyWriteTimeout`). A phone known to open no epoch is skipped, and so is one whose approved epoch left retention before the seal (`ErrEpochNotAccepted`: a phone built before the copy's exception would hold its relay feed on a record it cannot open yet; a current one drops such a copy). Only on the relay route: a paused or
-  standby processor, CloudKit and CloudKit's shared `RelayZone` get no copy. The copy is never the truth: a failed
-  save is logged once per failure streak (`hub: heartbeat copy to mailbox failed`, device-free) and does not stop the
-  other phones: the written ones stand, and only the failed ones wait for the next restamp (at least every `HeartbeatInterval`, 15 min); a restarted hub
-  copies at its first restamp. A save refused with `ErrEntitlementInactive` is reported to the switcher, as a queued mailbox write's is. `secure.relayKinds` gains `heartbeat`. The phone's side is in
+- **Heartbeat copy** (board #2771, first-load hint #3549). The data zone's `heartbeat` is saved last in a long log, so a
+  phone coming back after a night reads it at the tail of its pull. The publisher's `OnSaved` (composed in `runtime.go`,
+  `onSavedWith`; the session chat's callback still runs first) calls `HeartbeatCopier.Notify(stamp)` with
+  `HeartbeatSource.Stamped()`, the saved payload's `UpdatedAt`, after each saved restamp. `HeartbeatCopier.Refresh()`
+  sends one more copy of that saved stamp when only the hint moved (none before a first saved heartbeat): the count is
+  taken, `ready` turns true or `missing` changes (`OnFirstLoad`), a `device_grant` is saved (a second phone), the
+  hub's gate is released, or a transport switch ends without a rotation (`OnKept`). Neither call blocks (both run under
+  the publisher's cycle lock); whatever is asked while a copy runs folds into one more copy with the newest stamp.
+  `HeartbeatCopier.Run`, one goroutine on the hub's context and the only writer of the copies, calls
+  `Processor.CopyHeartbeat`: for every linked relay phone it seals one record, plain name `heartbeat`, kind
+  `heartbeat`, payload `wire.HeartbeatStamp` (`{"updated_at", "first_load"?}`), hub -> phone in the epoch the phone is
+  known to open (`Config.HeldEpoch`), and saves it into that phone's mailbox as an upsert (`ExpectNone`: one live record
+  per mailbox), one bounded save per phone (`HeartbeatCopyWriteTimeout`). The hint is read at copy time and gets that
+  phone's own link nonce; a mailbox with no link nonce gets no hint. A phone known to open no epoch is skipped, and so
+  is one whose approved epoch left retention before the seal (`ErrEpochNotAccepted`: a phone built before the copy's
+  exception would hold its relay feed on a record it cannot open yet; a current one drops such a copy). Only on the
+  relay route: a paused or standby processor, CloudKit and CloudKit's shared `RelayZone` get no copy.
+  A copy that missed a phone is tried again after 5 s, 30 s and 2 min, for the failed and skipped phones only; a copy
+  that failed as a whole, or went without its hint, goes to every phone again. Then it waits for the next notify or
+  refresh (at least every `HeartbeatInterval`, 15 min), which wins over a waiting retry. Failures are logged once per
+  streak; a restarted hub copies at its first restamp. A save refused with `ErrEntitlementInactive` is reported to the
+  switcher, as a queued mailbox write's is. `secure.relayKinds` gains `heartbeat`. The phone's side is in
   [relay-client.md](relay-client.md) ("Heartbeat copy in the mailbox"). Tests: `internal/hub/heartbeat_copier_test.go`,
   `internal/hub/actions/heartbeat_copy_test.go`, `internal/hub/heartbeat_copy_runtime_test.go`.
+- **First-load hint** (#3549, spec `docs/superpowers/specs/2026-12-24-phone-first-sync-design.md`,
+  `internal/hub/slices/first_load.go`). While no phone is linked only the unlinked kinds are published, so the first
+  linked cycle fills the zone while the phone already pulls it. The heartbeat carries `capabilities.first_load: "on"`,
+  and each copy carries `first_load: {link, epoch, ready, kinds?, missing?}`. The fill lives in memory, written by the
+  publisher's cycle only.
+  - **Count.** A newly linked cycle publishes the urgent kinds and the heartbeat first, reads the sources of the other
+    kinds once and counts the items, then publishes the rest. A source whose read fails is left out. The urgent kinds
+    and the heartbeat are counted from `slice_state` (`Store.SliceCounts`), and so is every kind once ready, or in a
+    fill that a rotation began after a ready one. Another transport's zone sends no count until it is full.
+  - **Ready.** Cleared by a cycle with no phone linked, a key rotation or a changed transport; right after a rotation
+    or a switch `FirstLoad()` already says false. A kind goes through, or holds `ready`:
+
+    | Outcome of a kind | Holds `ready` |
+    |---|---|
+    | Published (single records skipped or refused for good do not matter) | no |
+    | Source read, record build or save failed for this kind only | up to 2 min from the start of the fill (`firstLoadHold`), then the kind is named in `missing` |
+    | The whole transport refuses, a pause or rotation cut the cycle | until a cycle gets through |
+
+    A kind leaves `missing` when it goes through later. A refusal of the whole transport also drops the own failures
+    of the kinds it stopped.
+  - **A held hub.** A fresh hub is held until its first phone vouches for it; `noteLinkWhileHeld` remembers that it saw
+    no phone, so the first cycle after the hold is a newly linked one.
+  - **Limit.** That memory does not survive a restart. A hub restarted between the link and the release of the fill
+    sends no count until `ready`, and its heartbeat does not go ahead of the rest; the full diff still publishes
+    everything and sets `ready`, so the load ends.
+  - Tests: `internal/hub/slices/first_load_test.go`, plus the copy tests above.
 
 ## Live link (2026-11-18, #1992)
 

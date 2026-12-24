@@ -64,7 +64,7 @@ struct FirstLoadProgress: Equatable {
     /// 0...99, never back; nil with `total` nil.
     var percent: Int?
     var rows: [FirstLoadRow]
-    /// The owner tapped Open now: the strip shows in place of the screen.
+    /// The owner tapped Open now: the screen does not return after a restart.
     var openedEarly: Bool
 }
 

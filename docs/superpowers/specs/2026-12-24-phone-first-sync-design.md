@@ -18,7 +18,7 @@ The six frames of the mockup (the gap frame was added during the spec review). T
 | Slow | after 30 s with no new data: "Taking longer than usual. Check that Acme Mac is awake."; goes away when data moves |
 | Stopped | "Loading stopped at 62%. It will go on from here.", **Try again**, **Open now**. The title is "No internet connection" only when iOS reports no network; for any other failure it is "Couldn't load your data" |
 | Ended with a gap | a source on the Mac is broken: title "Linked to Acme Mac", "Almost everything is here", no bar and no percent; an orange mark on its row, "Calendar and recordings: not loaded yet. Acme Mac will keep trying.", and the screen waits for **Open Inbox** |
-| After Open now | the Inbox with a thin strip (label, percent) under the tower chip; a tap reopens the screen; gone when loading ends |
+| After Open now, or whenever the screen is not up | the Inbox with a thin strip (label, percent) under the tower chip while the active tower's load is pending; a tap reopens the screen; gone when loading ends |
 
 - When loading ends the Inbox opens by itself, except after a gap.
 - The notification prompt comes when the screen appears, before the owner starts to watch the bar.
@@ -180,6 +180,16 @@ Found while planning, after the approval of this spec (ask #3019); the plan's re
 - **`epoch` in the hint.** An unlink of any phone rotates the keys and the hub writes every record again. Without the
   epoch, a phone linked right after could get a false `ready`, and rows left from an earlier link would count as loaded.
 - **One more fetch after `ready`**, and after a gap closes: the hint can reach the phone before the last records.
+
+## Decisions made while building
+
+- The strip shows for the active Mac whenever its first load is pending and no linking flow or first-load screen is up, not only after Open now.
+- A Relay link that finishes later (the app was closed or the network was lost) also shows the screen, with the notification prompt. The screen is always for the Mac linked last; another Mac's load then has the strip.
+- A tap on a work alert closes the screen as Open now does, and the alert's own screen opens.
+- Closing the screen opens the Inbox before the notification permission is asked for.
+- The phone starts one full fetch itself right after linking, and again after a restart.
+- In the stopped phase the strip keeps the label "Getting your data"; with no count it has no bar then.
+- A hub restart between the link and the release of the fill can lose the "first link" memory: no early count and no urgent-first order, but the load still ends.
 
 ## Compatibility
 
