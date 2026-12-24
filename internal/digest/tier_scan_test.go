@@ -135,6 +135,23 @@ func TestTierForSource_EveryGenerateCallIsTagged(t *testing.T) {
 		seen[a.tag] = true
 	}
 
+	scan := scanGenerateCalls(t)
+	for _, f := range scan.failures {
+		t.Error(f)
+	}
+}
+
+// generateScan is what the walk over internal/ and cmd/ found.
+type generateScan struct {
+	failures []string
+	tags     map[string]string // resolved tag → one call site using it
+}
+
+// scanGenerateCalls walks every non-test Go file under internal/ and cmd/ and
+// classifies the tag of every Generate call. It fails the test itself when the
+// walk covered too little.
+func scanGenerateCalls(t *testing.T) generateScan {
+	t.Helper()
 	root := repoRoot(t)
 	sc := newSourceScanner()
 	var files []scannedFile
@@ -174,10 +191,8 @@ func TestTierForSource_EveryGenerateCallIsTagged(t *testing.T) {
 		t.Fatalf("classified only %d Generate call sites, want at least %d — a scan that finds too few calls is as broken as one that finds none: it may be silently missing whole packages", totalCalls, minGenerateCallsClassified)
 	}
 
-	for _, f := range failures {
-		t.Error(f)
-	}
 	t.Logf("tier scan: walked %d files, classified %d Generate call sites", len(files), totalCalls)
+	return generateScan{failures: failures, tags: sc.tags}
 }
 
 // minGoFilesWalked and minGenerateCallsClassified are coverage floors, not
@@ -270,6 +285,7 @@ func walkGoFiles(t *testing.T, root, dir string) []scannedFile {
 // map is safe; see the doc comment on resolveTagExprToStrings).
 type sourceScanner struct {
 	consts map[string]map[string]constRaw
+	tags   map[string]string // resolved tag → one call site using it
 }
 
 type constRaw struct {
@@ -278,7 +294,7 @@ type constRaw struct {
 }
 
 func newSourceScanner() *sourceScanner {
-	return &sourceScanner{consts: map[string]map[string]constRaw{}}
+	return &sourceScanner{consts: map[string]map[string]constRaw{}, tags: map[string]string{}}
 }
 
 func (sc *sourceScanner) collectConsts(f scannedFile) {
@@ -504,6 +520,9 @@ func (sc *sourceScanner) classifyGenerateCall(stmt *ast.CallExpr, f scannedFile,
 	candidates, ok := sc.resolveTagExprToStrings(tagExpr, f.pkg, funcName)
 	if !ok {
 		return []string{loc + " tags Generate with an expression this scan cannot resolve to a literal string — extend resolveTagExprToStrings or use a plain string literal"}
+	}
+	for _, tag := range candidates {
+		sc.tags[tag] = loc
 	}
 	return classifyTagCandidates(candidates, loc)
 }

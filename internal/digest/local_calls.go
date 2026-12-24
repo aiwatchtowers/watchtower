@@ -73,8 +73,7 @@ var localCalls = map[string]LocalCall{
 	"meeting.followup": {Raw: []RawSource{RawMeetings}, Reply: ReplyText, Reasoning: true, Limit: LimitOnce},
 
 	// Inbox snippets or pasted messages: Slack and mail.
-	"briefing.daily":        {Raw: []RawSource{RawSlack, RawEmail}, Reply: ReplySchema, Limit: LimitExisting},
-	"customtrack.run":       {Raw: []RawSource{RawSlack, RawEmail}, Reply: ReplySchema, Limit: LimitExisting},
+	// The shortlist reads titles only, and no recipe writes those.
 	"customtrack.shortlist": {Raw: []RawSource{RawSlack, RawEmail}, Reply: ReplySchema, Limit: LimitOnce},
 	"meeting.prep":          {Raw: []RawSource{RawSlack, RawEmail}, Reply: ReplySchema, Reasoning: true, Limit: LimitOnce},
 	SourceLight:             {Raw: []RawSource{RawSlack, RawEmail}, Reply: ReplySchema, Limit: LimitExisting},
@@ -82,6 +81,12 @@ var localCalls = map[string]LocalCall{
 	// Images come from Slack or mail, or from places with nothing raw; the
 	// media pass names the item's source (WithRawSources).
 	mediaDescribeSource: {Raw: []RawSource{RawSlack, RawEmail}, Reply: ReplySchema, Limit: LimitExisting},
+
+	// Inbox snippets, plus what a recipe made: a watch recipe hands its scan
+	// extra material, and the briefing reads automation outputs. A recipe can
+	// read transcripts, so either text may hold them.
+	"briefing.daily":  {Raw: []RawSource{RawSlack, RawEmail, RawMeetings}, Reply: ReplySchema, Limit: LimitExisting},
+	"customtrack.run": {Raw: []RawSource{RawSlack, RawEmail, RawMeetings}, Reply: ReplySchema, Limit: LimitExisting},
 
 	// Material of every source.
 	"catchup.compose":       {Raw: []RawSource{RawSlack, RawEmail, RawMeetings}, Reply: ReplySchema, Limit: LimitOnce},
@@ -101,7 +106,7 @@ var localCalls = map[string]LocalCall{
 	"memory.entity_rewrite": {Why: "a memory page and the Story and Outcome lines of its episodes"},
 	"day_plan.generate":     {Why: "briefing items, targets, calendar, Jira and Linear issues, people cards, open loops of memory pages, the previous plan"},
 	"targets.link":          {Why: "texts of targets"},
-	"targets.next_step":     {Why: "a target with its checklist and notes, and the owner's chat about it"},
+	"targets.next_step":     {Why: "a target with its checklist and notes, and the owner's chat about it; earlier chat text may quote raw content, an exception the design states openly"},
 	"tasks.generate":        {Why: "the owner's request and a track's or a digest's summary"},
 	"tasks.update":          {Why: "a target and the owner's instruction"},
 	"customtrack.compose":   {Why: "the owner's request and the linked target's text"},
@@ -115,13 +120,13 @@ var localCalls = map[string]LocalCall{
 
 	// Nothing raw: chats, sessions, code and documents. The tools a chat or an
 	// agent reads with hide raw content of a ticked source themselves.
-	"chat.title":               {Why: "the first exchange of a chat"},
+	"chat.title":               {Why: "the first exchange of a chat; earlier chat text may quote raw content, an exception the design states openly"},
 	"terminal.title":           {Why: "the owner's messages of a terminal session"},
 	"ask":                      {Why: "the owner's question and digest summaries; the command itself refuses while a source is ticked"},
-	"instructions.suggest":     {Why: "the owner's lines in sessions and chats"},
+	"instructions.suggest":     {Why: "the owner's lines in sessions and chats, the current instructions and earlier suggestions; earlier chat text may quote raw content, an exception the design states openly"},
 	"coach.propose":            {Why: "the owner's instructions and signals from sessions, asks and code reviews"},
 	"workbench.ask_guard":      {Why: "an agent's last message in a session"},
-	"workbench.spec_review":    {Why: "a spec or a plan and what the owner agreed to"},
+	"workbench.spec_review":    {Why: "a spec or a plan with its earlier rounds, the session's owner and agent lines, answered asks, the target with its comments, and files of the folder (spec, mockups, style guide, review lenses); earlier session text may quote raw content, an exception the design states openly"},
 	"workbench.review_lessons": {Why: "the owner's comments on code reviews"},
 	"review.overview":          {Why: "a code diff, agent notes and targets"},
 	"review.chapters":          {Why: "a code diff and agent notes"},
