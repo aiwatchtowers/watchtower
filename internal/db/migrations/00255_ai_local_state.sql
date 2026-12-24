@@ -4,10 +4,13 @@
 -- item:
 --   waiting: the local model was unavailable; at = the earliest time it waited.
 --   failing: the item itself failed; attempts counts the failures, at = the
---            last one.
+--            last one. attempts 0: a recap or chapters tried without a
+--            failure that counts (the local model ran out of time).
 --   skipped: the third failure turned the failing row into this one, and the
 --            pipelines pass the item by; at = the time of the skip. The
---            item's waiting row goes with it.
+--            item's waiting row goes with it. A recap or chapters get one try
+--            of the local model and three timeouts of the cloud model;
+--            attempts 0 = too long, 1 = failed, 3 = no answer in time.
 -- A success deletes the item's waiting and failing rows. Failing and skipped
 -- rows are pruned 30 days after at; waiting rows never by age, they are a work
 -- queue.

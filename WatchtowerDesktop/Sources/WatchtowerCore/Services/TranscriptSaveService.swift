@@ -34,6 +34,10 @@ package struct TranscriptSaveResult: Decodable, Equatable {
     package let recapError: String
     package let recapSkipped: Bool
     package let recapSkippedPrivate: Bool
+    /// The recap waits for the local model and the daemon makes it later:
+    /// `recapOK` is false and `recapError` holds the reason of the wait. An
+    /// older-CLI envelope omits the key, decoding as `false`.
+    package let recapWaiting: Bool
     package let segmentsOK: Bool
     package let segmentsError: String?
     package let chapters: ChaptersOutcome
@@ -45,6 +49,7 @@ package struct TranscriptSaveResult: Decodable, Equatable {
         case recapError = "recap_error"
         case recapSkipped = "recap_skipped"
         case recapSkippedReason = "recap_skipped_reason"
+        case recapWaiting = "recap_waiting"
         case segmentsOK = "segments_ok"
         case segmentsError = "segments_error"
         case chaptersOK = "chapters_ok"
@@ -56,8 +61,8 @@ package struct TranscriptSaveResult: Decodable, Equatable {
 
     /// Nothing was generated because the recording is private: saved with
     /// `--private`, or turned private while the save ran — then the save's
-    /// generators refused it with Go's `errRecordingPrivate` text
-    /// (cmd/meeting_transcript.go; keep the two in step).
+    /// generators refused it with the text of Go's `meeting.TranscriptForAI`
+    /// (internal/meeting/save_generations.go; keep the two in step).
     package var recapNotGeneratedPrivate: Bool {
         recapSkippedPrivate || (!recapOK && recapError == "recording \(transcriptID) is private")
     }
@@ -70,6 +75,7 @@ package struct TranscriptSaveResult: Decodable, Equatable {
         recapSkipped = try container.decodeIfPresent(Bool.self, forKey: .recapSkipped) ?? false
         recapSkippedPrivate = try container.decodeIfPresent(String.self, forKey: .recapSkippedReason)
             == Self.privateSkipReason
+        recapWaiting = try container.decodeIfPresent(Bool.self, forKey: .recapWaiting) ?? false
         segmentsOK = try container.decodeIfPresent(Bool.self, forKey: .segmentsOK) ?? true
         segmentsError = try container.decodeIfPresent(String.self, forKey: .segmentsError)
         if let chaptersOK = try container.decodeIfPresent(Bool.self, forKey: .chaptersOK) {
@@ -192,7 +198,9 @@ package struct TranscriptSaveService {
         self.runner = runner
     }
 
-    /// Invokes `meeting-prep transcript save --stdin --audio <p> --duration <n>
+    /// The app's own save after a recording. `--auto` says so: a recap that has
+    /// to wait for the local model is left to the daemon (`recapWaiting`).
+    /// Invokes `meeting-prep transcript save --stdin --auto --audio <p> --duration <n>
     /// [--event-id <id>] [--title <s>] --lang-stats <json> [--private]` with one JSON
     /// object on stdin — `{"transcript", "segments", "speakers"}` — and decodes
     /// the stdout envelope (#604 S7: no temp file holds the transcript).
@@ -222,8 +230,8 @@ package struct TranscriptSaveService {
         var speakersJSON: String?
         if let speakers, !speakers.isEmpty { speakersJSON = SpeakerEmbeddings.encode(speakers) }
 
-        var args = ["meeting-prep", "transcript", "save", "--stdin", "--audio", audioPath,
-                    "--duration", String(durationSec)]
+        var args = ["meeting-prep", "transcript", "save", "--stdin", "--auto",
+                    "--audio", audioPath, "--duration", String(durationSec)]
         if let eventID {
             args += ["--event-id", eventID]
         }

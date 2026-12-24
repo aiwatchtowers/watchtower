@@ -42,6 +42,19 @@ func TestLocal_PromptIsCountedAtThreeBytesPerToken(t *testing.T) {
 	assert.Len(t, r.local.tags(), 1)
 }
 
+// The refusal of one prompt tells whether another would fit.
+func TestLocal_RefusalKnowsTheLimit(t *testing.T) {
+	r := newRig(t, config.LocalOnlySlack)
+	r.state.ContextTokens = minContextTokens
+	room := (minContextTokens - replyTokens) * 3
+	_, _, _, err := r.wrap().Generate(background("digest.channel"), "", strings.Repeat("7", 2*room), "")
+	requireItem(t, err, TooLong)
+	assert.False(t, OverLimit(err, "", strings.Repeat("7", room)))
+	assert.True(t, OverLimit(err, "7", strings.Repeat("7", room)))
+	assert.False(t, OverLimit(&ItemError{Kind: TooLong}, "", strings.Repeat("7", 2*room)), "the limit is not known")
+	assert.False(t, OverLimit(nil, "", ""))
+}
+
 // meteredGen reports input prompt tokens.
 type meteredGen struct {
 	input int64

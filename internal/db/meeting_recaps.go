@@ -81,36 +81,36 @@ type TranscriptRecapRow struct {
 // r.SyncSummary, the transcript's summary_json copy in ONE transaction: the
 // Desktop's recap-refresh hint reads the copy's summary_updated_at for such a
 // row, so the two must never diverge. Both writes bump their updated_at.
-func (db *DB) WriteTranscriptRecap(r TranscriptRecapRow) (err error) {
+func (db *DB) WriteTranscriptRecap(r TranscriptRecapRow) error {
 	tx, err := db.Begin()
 	if err != nil {
 		return fmt.Errorf("beginning transaction: %w", err)
 	}
-	defer func() {
-		if err != nil {
-			_ = tx.Rollback()
-		}
-	}()
+	defer func() { _ = tx.Rollback() }()
+	if err := WriteTranscriptRecapTx(tx, r); err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("committing transcript %d recap: %w", r.TranscriptID, err)
+	}
+	return nil
+}
 
+// WriteTranscriptRecapTx is WriteTranscriptRecap in the caller's transaction.
+func WriteTranscriptRecapTx(tx *sql.Tx, r TranscriptRecapRow) error {
 	if r.OwnRecapID > 0 {
-		_, err = tx.Exec(`
+		if _, err := tx.Exec(`
 			UPDATE meeting_recaps
 			SET source_text = ?, recap_json = ?, updated_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now')
 			WHERE id = ?
-		`, r.SourceText, r.RecapJSON, r.OwnRecapID)
-		if err != nil {
+		`, r.SourceText, r.RecapJSON, r.OwnRecapID); err != nil {
 			return fmt.Errorf("updating meeting recap %d: %w", r.OwnRecapID, err)
 		}
-	} else if err = upsertMeetingRecap(tx, r.EventID, r.SourceText, r.RecapJSON, r.TranscriptID); err != nil {
+	} else if err := upsertMeetingRecap(tx, r.EventID, r.SourceText, r.RecapJSON, r.TranscriptID); err != nil {
 		return err
 	}
 	if r.SyncSummary {
-		if err = setMeetingTranscriptSummary(tx, r.TranscriptID, r.RecapJSON); err != nil {
-			return err
-		}
-	}
-	if err = tx.Commit(); err != nil {
-		return fmt.Errorf("committing transcript %d recap: %w", r.TranscriptID, err)
+		return setMeetingTranscriptSummary(tx, r.TranscriptID, r.RecapJSON)
 	}
 	return nil
 }
