@@ -1,6 +1,8 @@
 # What Copilot CLI may say about a failure: category, JSON-RPC code, text; tab
 # separated. UNVERIFIED: C0 met neither a signed-out state nor a limit (captures
-# 0.5, 0.6 and 0.8), so the texts are written from the docs, not recorded.
+# 0.5, 0.6 and 0.8), so the texts are written from the docs, not recorded. The
+# one recorded text is "Request session.create failed ..." (capture 0.9), with
+# the model's name replaced.
 auth	-32000	Authentication required
 auth	-32000	Something this version has no words for
 auth	-32603	No authentication information found. Run copilot login.
@@ -16,6 +18,7 @@ overload	-32603	The model is overloaded, please try again
 overload	-32603	503 Service Unavailable
 policy	-32603	Access denied by policy settings: your organization has disabled Copilot CLI
 context	-32603	The prompt exceeds the context window of the model
+model	-32603	Request session.create failed with message: session construction failed: Model "example" is not available.
 model	-32603	Model "example" from --model flag is not available.
 model	-32603	The requested model is not supported
 unknown	-32603	Internal error
