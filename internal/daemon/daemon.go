@@ -43,6 +43,7 @@ import (
 
 	"watchtower/internal/automations/authoring"
 	"watchtower/internal/customtracks"
+	"watchtower/internal/localonly"
 	"watchtower/internal/logredact"
 	"watchtower/internal/reactioncmd"
 	"watchtower/internal/sessions"
@@ -221,6 +222,7 @@ type Daemon struct {
 	lastPeople          time.Time // when people cards last ran (once per day)
 	lastBriefing        time.Time // when briefing last ran (once per day)
 	lastIdeas           time.Time // when the ideas registry last ran (throttled by ideas.mine_interval_hours); ideasMu
+	ideasWaitedAt       time.Time // when an ideas run last started and had to wait for the model; ideasMu
 	lastCoach           time.Time // when the agent coach last ran (weekly, no catch-up)
 	lastCoachFailed     time.Time // when the coach's last run failed (retried a day later)
 	lastCoachCommits    time.Time // when the coach's daily commit check last ran (in memory: a restart checks again)
@@ -249,10 +251,10 @@ type Daemon struct {
 	rollupMu   gosync.Mutex
 	lastRollup map[int64]rollupState
 
-	// ideasMu guards lastIdeas and lastIdeasLockSkip on every path: the Idea
-	// finder's gate reads them on the slot's goroutine and its primitive
-	// stamps lastIdeas on the script's, which can outlive the slot; the
-	// legacy phaseIdeas takes it too.
+	// ideasMu guards lastIdeas, ideasWaitedAt and lastIdeasLockSkip on
+	// every path: the Idea finder's gate reads them on the slot's goroutine
+	// and its primitive stamps them on the script's, which can outlive the
+	// slot; the legacy phaseIdeas takes it too.
 	ideasMu gosync.Mutex
 	// tracksMu guards tracksRanAt (when tracks.extract last started, set by
 	// runTracksTracked on the script's goroutine) and tracksFailedAt (a Track
@@ -2284,8 +2286,8 @@ func (d *Daemon) phaseIdeas(ctx context.Context) {
 }
 
 // runIdeasTracked runs one ideas run (run) as pipeline_runs "ideas" and
-// stamps the lastIdeas throttle whenever it ran, error or not: the legacy
-// phase's run and the ideas.consolidate primitive's.
+// stamps the lastIdeas throttle whenever it ran, error or not, unless it has
+// to wait for the model: the legacy phase's run and the ideas.consolidate primitive's.
 func (d *Daemon) runIdeasTracked(run func() (int, error)) (int, error) {
 	now := time.Now()
 	var proposed int
@@ -2313,9 +2315,15 @@ func (d *Daemon) runIdeasTracked(run func() (int, error)) (int, error) {
 		// unconsumed material simply waits. Retrying an erroring pipeline on
 		// the very next cycle buys nothing but repeated AI cost — and one
 		// stuck account would otherwise pin the whole phase to every cycle.
+		// A run that has to wait for the model did not run: it is due again
+		// next cycle.
 		d.ideasMu.Lock()
-		d.lastIdeas = now
-		d.saveLastIdeas()
+		if digest.ProviderDeferred(runErr) {
+			d.ideasWaitedAt = now
+		} else {
+			d.lastIdeas = now
+			d.saveLastIdeas()
+		}
 		d.ideasMu.Unlock()
 		inTok, outTok, cost, totalAPI := d.ideasPipe.AccumulatedUsage()
 		return pipelineRunStats{items: proposed, inTok: inTok - inTok0, outTok: outTok - outTok0, cost: cost - cost0, totalAPI: totalAPI - totalAPI0, err: runErr}
@@ -2403,7 +2411,9 @@ func (d *Daemon) phaseReactionCommands(ctx context.Context) {
 	// A reaction from the owner's dictionary is the owner's gesture (D3):
 	// the poll and the runs it dispatches are owner-started, so they run
 	// while background AI is paused.
-	ctx = aiconsent.WithOwnerStarted(ctx)
+	// Nobody watches the poll, though: a command that has to wait for the
+	// local model is background work that waits.
+	ctx = localonly.WithBackgroundWait(aiconsent.WithOwnerStarted(ctx))
 	if !d.config.ReactionCommands.Enabled {
 		// Nobody polls, so reactions placed now must not fire when the
 		// feature comes back: clear the event seed stamps (a no-op read when
@@ -2694,9 +2704,9 @@ func (d *Daemon) phaseBriefingAt(ctx context.Context, now time.Time) {
 			// A real failure (AI generate/parse/store error) reached this
 			// point — RunForDate's benign skips (no owner, handled above;
 			// "no data yet", (0, nil)) never consume budget; only a real
-			// error does. A refusal because background AI is paused is
-			// deferred, not an attempt.
-			if !errors.Is(err, aiconsent.ErrPaused) {
+			// error does. A refusal because background AI is paused, and a
+			// call that has to wait for the model, are deferred, not an attempt.
+			if !errors.Is(err, aiconsent.ErrPaused) && !digest.ProviderDeferred(err) {
 				d.recordBriefingAttempt(today)
 			}
 			d.logger.Printf("briefing error: %v", err)
