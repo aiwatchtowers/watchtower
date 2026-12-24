@@ -30,3 +30,27 @@ func TestPurge02_LocalModelStateGoesWithItsAccount(t *testing.T) {
 		t.Errorf("%d rows left, want the 6 that are not account 1's", got)
 	}
 }
+
+// Mail threads are counted under "<google account id>:<thread>@<message>". A
+// Slack account with the same id, and account 10, keep theirs.
+func TestPurge02_LocalMailStateGoesWithItsAccount(t *testing.T) {
+	d := OpenTestDB(t)
+	mustExecAll(t, d, `INSERT INTO ai_local_state (kind, tag, item, attempts, at) VALUES
+		('failing', 'memory.extract_email_episodes', '1:18c0a@18c0b', 1, '2026-01-01T00:00:00Z'),
+		('skipped', 'memory.extract_email_episodes', '1:18c1a@18c1b', 3, '2026-01-01T00:00:00Z'),
+		('skipped', 'memory.extract_email_episodes', '10:18c0a@18c0b', 3, '2026-01-01T00:00:00Z'),
+		('failing', 'memory.extract_email_episodes', '2:18c0a@18c0b', 1, '2026-01-01T00:00:00Z'),
+		('waiting', 'memory.extract_email_episodes', '', 0, '2026-01-01T00:00:00Z'),
+		('skipped', 'digest.channel', '1:C1@0', 3, '2026-01-01T00:00:00Z')`)
+	drainPurge(t, d, "google", 1, 1)
+	if got := count(t, d, `SELECT COUNT(*) FROM ai_local_state WHERE tag LIKE 'memory%' AND item LIKE '1:%'`); got != 0 {
+		t.Errorf("%d rows outlive account 1", got)
+	}
+	if got := count(t, d, `SELECT COUNT(*) FROM ai_local_state`); got != 4 {
+		t.Errorf("%d rows left, want the 4 that are not account 1's mail", got)
+	}
+	drainPurge(t, d, "slack", 2, 1)
+	if got := count(t, d, `SELECT COUNT(*) FROM ai_local_state`); got != 4 {
+		t.Errorf("a Slack purge left %d rows, want 4", got)
+	}
+}
