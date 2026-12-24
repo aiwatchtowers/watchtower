@@ -122,6 +122,20 @@ final class FirstLoadViewTests: XCTestCase {
         try await stage.settle(host) { stage.root.env.navigation.tab == .inbox }
     }
 
+    /// Only a section with its data has the tick; one with none says so and has a neutral mark (spec, "Rows").
+    func testTheMarkOfEveryRowState() {
+        let load = progress(.gap, rows: [.done, .empty, .missing])
+        let loading = progress(.loading, rows: [.done, .loading, .loading])
+        let marks = load.rows.map { FirstLoadRowMark($0, in: load) } + loading.rows.map { FirstLoadRowMark($0, in: loading) }
+
+        XCTAssertEqual(marks.map(\.symbol), [
+            "checkmark.circle.fill", "minus.circle", "exclamationmark.circle", "checkmark.circle.fill", nil, "circle"
+        ])
+        XCTAssertEqual(marks.map(\.color), [
+            PhoneTone.green.color, .secondary, PhoneTone.waitingForYou.color, PhoneTone.green.color, .secondary, .secondary
+        ])
+    }
+
     func testGapOutsideTheRows() throws {
         let screen = try draw(progress(.gap, rows: [.done, .done, .done]))
 
@@ -216,6 +230,44 @@ final class FirstLoadViewTests: XCTestCase {
         try await stage.settle(host) { stage.root.env.navigation.tab == .inbox }
     }
 
+    /// The load appears during that second, and the sleep ends all the same: the screen stays, for the load.
+    func testALoadAppearingDuringTheSecondKeepsTheScreen() async throws {
+        let stage = try makeStage(load: nil)
+        let gate = Gate()
+        let host = stage.host { _ in await gate.wait() }
+        defer { host.close() }
+        try await stage.settle(host) { gate.isWaiting }
+
+        stage.session.firstLoad = progress(.loading)
+        try await stage.settle(host) { HostedStack.accessibilityLabels(in: host.window).contains("Open now") }
+        gate.open()
+        await turnAWhile(host)
+
+        XCTAssertEqual(stage.root.linking.phase, .linked(macName: mac))
+        stage.session.firstLoad = nil
+        try await stage.settle(host) { stage.root.linking.phase == .idle }
+    }
+
+    /// Try again starts one fetch of the tower on screen.
+    func testTryAgainFetches() async throws {
+        let stage = try makeStage(load: nil)
+        // The session's own first fetches are over: one that runs would take the tap's place.
+        await stage.session.waitForBoot()
+        _ = await stage.session.runningFetch?.task.value
+        stage.session.firstLoad = progress(.stopped(offline: false))
+        let host = stage.host()
+        defer { host.close() }
+        try await stage.settle(host) { HostedStack.accessibilityLabels(in: host.window).contains("Try again") }
+        XCTAssertNil(stage.session.runningFetch)
+        let before = stage.session.fetchSerial
+
+        XCTAssertTrue(WorkbenchHostedDemo.activate("Try again"))
+        await turnAWhile(host)
+
+        XCTAssertEqual(stage.session.fetchSerial, before + 1, "one fetch")
+        XCTAssertEqual(stage.root.linking.phase, .linked(macName: mac), "the screen stays")
+    }
+
     /// The Mac removed this phone while the screen was open: the mark goes, and the screen with it.
     func testUnlinkClosesTheScreen() async throws {
         let root = try liveRoot { try $0.store.beginFirstLoad(link: "nonce-1") }
@@ -278,12 +330,15 @@ final class FirstLoadViewTests: XCTestCase {
     /// A scan of a tower already linked names its hub too, for the screen.
     func testARescanNamesItsHub() async throws {
         let bench = try await LinkBench.linked(self)
-        await bench.model.finish()
+        // The app started again: nothing left of the first link's screen.
+        let model = bench.makeModel()
+        XCTAssertNil(model.linkedHubID)
 
-        await bench.model.open(try bench.url())
+        await model.open(try bench.url())
 
-        XCTAssertEqual(bench.model.phase, .linked(macName: mac))
-        XCTAssertEqual(bench.model.linkedHubID, hubID)
+        XCTAssertEqual(model.phase, .linked(macName: mac))
+        XCTAssertEqual(model.linkedHubID, hubID)
+        XCTAssertEqual(bench.host.linkedCalls.count, 1, "already linked: not linked again")
     }
 
     // MARK: - Launch
@@ -329,6 +384,153 @@ final class FirstLoadViewTests: XCTestCase {
         XCTAssertNil(root.linking.linkedHubID)
     }
 
+    // MARK: - A Relay link that finishes later
+
+    /// The link was confirmed, the app went away before it finished: the return to the foreground finishes it.
+    func testAForegroundResumeShowsTheScreen() async throws {
+        let root = try liveRoot(finishing: [Finishing(hubID, mac)])
+        var prompts = 0
+        root.promptForNotifications = { prompts += 1 }
+
+        await root.becameActive().value
+
+        XCTAssertEqual(root.linking.phase, .linked(macName: mac))
+        XCTAssertEqual(root.linking.linkedHubID, hubID)
+        XCTAssertNotNil(root.env.session(hubID))
+        for _ in 0..<2 { await root.linking.askForNotifications() }
+        XCTAssertEqual(prompts, 1, "asked once, as after a link on the link screen")
+    }
+
+    func testTryAgainOnAFinishingLinkShowsTheScreen() async throws {
+        let root = try liveRoot(finishing: [Finishing(hubID, mac, .needsOwner(.tooManyMacs), inSlots: true)])
+        await root.becameActive().value
+        XCTAssertEqual(root.linking.phase, .idle, "it waits for the owner")
+
+        await root.linking.tryAgain(hubID)
+
+        XCTAssertEqual(root.linking.phase, .linked(macName: mac))
+        XCTAssertEqual(root.linking.linkedHubID, hubID)
+    }
+
+    /// A finish that comes while the owner scans another code leaves the scanner up; the load waits.
+    func testAFinishDuringAScanLeavesTheScanner() async throws {
+        let root = try liveRoot(finishing: [Finishing(hubID, mac)])
+        root.linking.startScan()
+
+        await root.becameActive().value
+
+        XCTAssertTrue(root.linking.promotedLinks.isEmpty, "it finished")
+        XCTAssertEqual(root.linking.phase, .scanning)
+        XCTAssertNil(root.linking.linkedHubID)
+        XCTAssertEqual(root.env.session(hubID)?.firstLoad?.openedEarly, false, "pending, for the strip")
+    }
+
+    func testTheFirstOfTwoFinishedLinksGetsTheScreen() async throws {
+        let root = try liveRoot(finishing: [Finishing(hubID, mac), Finishing(TestHub.home, "Home Mac")])
+
+        await root.becameActive().value
+
+        XCTAssertEqual(Set(root.linking.links.map(\.hubID)), [hubID, TestHub.home], "both finished")
+        XCTAssertEqual(root.linking.phase, .linked(macName: mac))
+        XCTAssertEqual(root.linking.linkedHubID, hubID)
+    }
+
+    /// Settings → Towers is pushed on a tab: the screen comes up over it.
+    func testTryAgainInSettingsBringsTheScreenUp() async throws {
+        let root = try liveRoot(
+            linked: [(TestHub.home, "Home Mac")], finishing: [Finishing(hubID, mac, .needsOwner(.tooManyMacs), inSlots: true)]
+        )
+        root.linking.refreshLinks()
+        root.env.navigation.showTowerSettings(hubID: TestHub.home, detail: false)
+        let host = HostedStack(AppRootView(root: root), env: root.env, linking: root.linking)
+        defer { host.close() }
+        try await settle(host) { WorkbenchHostedDemo.labels().contains("Try Again") }
+
+        XCTAssertTrue(WorkbenchHostedDemo.activate("Try Again"))
+
+        try await settle(host) { root.linking.phase == .linked(macName: mac) }
+        try await settle(host) { WorkbenchHostedDemo.labels().contains("Linked to Acme Mac") }
+    }
+
+    /// The slots screen is a sheet over Settings, and a removal there makes the same attempt: the new link's hub comes
+    /// on screen, which takes the sheet away, and the screen comes up.
+    func testAFinishUnderTheSlotsSheetBringsTheScreenUp() async throws {
+        let root = try liveRoot(
+            linked: [(TestHub.home, "Home Mac")], finishing: [Finishing(hubID, mac, .needsOwner(.slotsFull), inSlots: true)]
+        )
+        root.linking.refreshLinks()
+        root.env.navigation.showTowerSettings(hubID: TestHub.home, detail: false)
+        let host = HostedStack(AppRootView(root: root), env: root.env, linking: root.linking)
+        defer { host.close() }
+        try await settle(host) { WorkbenchHostedDemo.activate("Manage towers") }
+        try await settle(host) { host.window.rootViewController?.presentedViewController != nil }
+
+        await root.linking.tryAgain(hubID)
+
+        XCTAssertEqual(root.linking.phase, .linked(macName: mac))
+        try await settle(host) { WorkbenchHostedDemo.labels().contains("Linked to Acme Mac") }
+    }
+
+    // MARK: - A tapped alert
+
+    /// The tap that launched the app comes right after the launch brought the screen back: its session opens.
+    func testATapAtLaunchWinsOverARestoredLoad() async throws {
+        let root = try liveRoot { try $0.store.beginFirstLoad(link: "nonce-1") }
+        let launch = root.launch { [] }
+        XCTAssertEqual(root.linking.phase, .linked(macName: mac))
+
+        root.open(.session(hubID: hubID, sessionID: 11))
+        await launch.value
+
+        XCTAssertEqual(root.linking.phase, .idle)
+        XCTAssertEqual(root.env.navigation.tab, .workbench)
+        XCTAssertEqual(root.env.navigation.workbenchPath.count, 1)
+        XCTAssertEqual(root.env.session(hubID)?.firstLoad?.openedEarly, true, "the load goes on, for the strip")
+    }
+
+    /// An alert of another tower: the screen's own tower is the one opened early, and the tab stays the alert's.
+    func testATapWhileTheScreenIsUpWins() async throws {
+        let root = try liveRoot(linked: [(hubID, mac), (TestHub.home, "Home Mac")]) { try $0.store.beginFirstLoad(link: "nonce-1") }
+        await root.launch { [] }.value
+        XCTAssertEqual(root.linking.phase, .linked(macName: mac))
+        let host = HostedStack(FirstLoadView(macName: mac, hubID: hubID), env: root.env, linking: root.linking)
+        defer { host.close() }
+        try await settle(host) { HostedStack.accessibilityLabels(in: host.window).contains("Open now") }
+
+        root.open(.ask(hubID: TestHub.home, askID: 3))
+        await turnAWhile(host)
+
+        XCTAssertEqual(root.linking.phase, .idle)
+        XCTAssertEqual(root.env.activeHubID, TestHub.home)
+        XCTAssertEqual(root.env.navigation.tab, .workbench, "not the Inbox")
+        XCTAssertEqual(root.env.navigation.workbenchPath.count, 1)
+        XCTAssertEqual(root.env.session(hubID)?.firstLoad?.openedEarly, true)
+    }
+
+    func testATapForAMissingTowerLeavesTheScreen() async throws {
+        let root = try liveRoot { try $0.store.beginFirstLoad(link: "nonce-1") }
+        await root.launch { [] }.value
+        let tab = root.env.navigation.tab
+
+        root.open(.ask(hubID: TestHub.gone, askID: 3))
+
+        XCTAssertEqual(root.linking.phase, .linked(macName: mac))
+        XCTAssertEqual(root.env.navigation.tab, tab)
+        XCTAssertEqual(root.env.session(hubID)?.firstLoad?.openedEarly, false)
+    }
+
+    /// Only the first-load screen gives way: a scan stays over the alert's screen.
+    func testATapDuringAScanLeavesTheScanner() async throws {
+        let root = try liveRoot { try $0.store.beginFirstLoad(link: "nonce-1") }
+        root.linking.startScan()
+
+        root.open(.session(hubID: hubID, sessionID: 11))
+
+        XCTAssertEqual(root.linking.phase, .scanning)
+        XCTAssertEqual(root.env.navigation.tab, .workbench)
+        XCTAssertNotEqual(root.env.session(hubID)?.firstLoad?.openedEarly, true)
+    }
+
     // MARK: - Auto-lock
 
     func testIdleTimer() async throws {
@@ -369,6 +571,35 @@ extension FirstLoadViewTests {
         var isIdleTimerDisabled = false
     }
 
+    /// A sleep that ends when the test says so, and not when its task is cancelled.
+    @MainActor
+    final class Gate {
+        private var waiter: CheckedContinuation<Void, Never>?
+        var isWaiting: Bool { waiter != nil }
+
+        func wait() async {
+            await withCheckedContinuation { waiter = $0 }
+        }
+
+        func open() {
+            waiter?.resume()
+            waiter = nil
+        }
+    }
+
+    /// A confirmed Relay link an earlier run left unfinished.
+    private struct Finishing {
+        let hubID: String
+        let macName: String
+        let state: PromotedLink.State
+        /// The relay already holds the tower, so the owner's Try Again only finishes the link.
+        let inSlots: Bool
+
+        init(_ hubID: String, _ macName: String, _ state: PromotedLink.State = .promoted, inSlots: Bool = false) {
+            (self.hubID, self.macName, self.state, self.inSlots) = (hubID, macName, state, inSlots)
+        }
+    }
+
     /// The scene around the hosted screen: its phase, and whether the screen is there.
     @MainActor
     @Observable
@@ -399,15 +630,16 @@ extension FirstLoadViewTests {
         let idleTimer = FakeIdleTimer()
         let scene = Scene()
 
-        func view(hubID: String) -> FirstLoadView {
+        func view(hubID: String, sleep: (@Sendable (Duration) async throws -> Void)? = nil) -> FirstLoadView {
             let clock = clock
             return FirstLoadView(
-                macName: "Acme Mac", hubID: hubID, sleep: { try await clock.sleep(until: clock.now.advanced(by: $0)) }, idleTimer: idleTimer
+                macName: "Acme Mac", hubID: hubID, sleep: sleep ?? { try await clock.sleep(until: clock.now.advanced(by: $0)) },
+                idleTimer: idleTimer
             )
         }
 
-        func host() -> HostedStack {
-            HostedStack(SceneView(scene: scene, content: view(hubID: session.hubID)), env: root.env, linking: root.linking)
+        func host(sleep: (@Sendable (Duration) async throws -> Void)? = nil) -> HostedStack {
+            HostedStack(SceneView(scene: scene, content: view(hubID: session.hubID, sleep: sleep)), env: root.env, linking: root.linking)
         }
 
         func settle(_ host: HostedStack, _ condition: () -> Bool) async throws {
@@ -435,6 +667,14 @@ extension FirstLoadViewTests {
 
     private func settle(_ host: HostedStack, _ condition: () -> Bool) async throws {
         try await Self.turn(host, condition)
+    }
+
+    /// Turns enough for whatever was started to end, for a test that nothing more happens.
+    private func turnAWhile(_ host: HostedStack) async {
+        for _ in 0..<20 {
+            _ = host.pump { false }
+            await Task.yield()
+        }
     }
 
     /// Turns the run loop and yields, so SwiftUI's own tasks and the test's both run, until `condition` holds.
@@ -494,6 +734,14 @@ extension FirstLoadViewTests {
     /// A live root with one linked tower; `before` runs on an earlier session over the same replica, as the run of the
     /// app before this launch.
     private func liveRoot(before: (HubSession) throws -> Void) throws -> AppRoot {
+        try liveRoot(linked: [(hubID, mac)], before: before)
+    }
+
+    /// A live root with the `linked` towers and the Relay links still `finishing`, the oldest first. `before` runs for
+    /// `hubID`, which is the active one, when it is linked.
+    private func liveRoot(
+        linked: [(id: String, name: String)] = [], finishing: [Finishing] = [], before: (HubSession) throws -> Void = { _ in }
+    ) throws -> AppRoot {
         let base = FileManager.default.temporaryDirectory.appendingPathComponent("first-load-\(UUID().uuidString)", isDirectory: true)
         addTeardownBlock { try? FileManager.default.removeItem(at: base) }
         let paths = HubPaths(
@@ -507,11 +755,9 @@ extension FirstLoadViewTests {
         let keyStore = try TestE2E.phoneStore()
         let defaults = try makeDefaults()
         let registry = try HubRegistry(path: paths.registryPath)
-        try registry.upsert(LinkRecord(
-            hubID: hubID, macName: mac, scope: .private, ownerName: "_owner-acme", userRecordName: "_owner-acme",
-            nonce: "nonce-1", dataShareURL: nil, relayShareURL: nil, deviceID: TestPhone.deviceID(),
-            linkedAt: Date(timeIntervalSince1970: 1_800_000_000)
-        ), now: Date())
+        for (id, name) in linked {
+            try registry.upsert(record(id, name), now: Date())
+        }
         let identity = DeviceIdentity(deviceID: try keyStore.deviceID()?.uuidString, name: "Colleague A's iPhone", model: "iPhone", appVersion: "1.0")
         let factory = HubSessionFactory { [weak self] _, hubID, route, device in
             try paths.prepare(hubID)
@@ -526,22 +772,50 @@ extension FirstLoadViewTests {
             }
             return session
         }
-        let device = identity.linkedDevice(for: try XCTUnwrap(registry.row(hubID)).link)
-        let earlier = try factory.make(nil, hubID, .cloudKit(.private), device)
-        earlier.stop()
-        try before(earlier)
+        if let row = try registry.row(hubID) {
+            let earlier = try factory.make(nil, hubID, .cloudKit(.private), identity.linkedDevice(for: row.link))
+            earlier.stop()
+            try before(earlier)
+            try registry.setActive(hubID)
+        }
+        let relay = FakeRelayOps(clock: FakeLinkClock(now: Date(timeIntervalSince1970: 1_800_000_000)))
+        try seed(finishing, in: LinkStore(defaults: defaults), relay: relay)
         let env = try AppEnvironment.live(registry: registry, paths: paths, factory: factory, identity: identity, defaults: defaults) { _ in }
         let root = AppRoot(
             env: env, registry: registry, paths: paths, factory: factory, identity: identity, defaults: defaults,
             linking: LinkingViewModel(
                 access: FakeLinkAccess(log: LinkEventLog()), store: LinkStore(defaults: defaults), identity: identity, keys: keyStore,
-                clock: SystemLinkClock()
+                clock: SystemLinkClock(), relay: relay
             ),
             startWork: nil,
             farewellDelivery: AppRoot.FarewellDelivery(isPending: { _, _ in false }, pause: .milliseconds(20))
         )
         root.promptForNotifications = {}
         return root
+    }
+
+    private func record(_ hubID: String, _ macName: String, nonce: String = "nonce-1") -> LinkRecord {
+        LinkRecord(
+            hubID: hubID, macName: macName, scope: .private, ownerName: "_owner-acme", userRecordName: "_owner-acme",
+            nonce: nonce, dataShareURL: nil, relayShareURL: nil, deviceID: TestPhone.deviceID(),
+            linkedAt: Date(timeIntervalSince1970: 1_800_000_000)
+        )
+    }
+
+    private func seed(_ finishing: [Finishing], in store: LinkStore, relay: FakeRelayOps) throws {
+        var promoted: [String: PromotedLink] = [:]
+        for (index, item) in finishing.enumerated() {
+            let relayMac = RelayTestMac(seed: UInt8(7 + index))
+            var link = record(item.hubID, item.macName, nonce: "nonce-r\(index)")
+            link.relayAuthPub = relayMac.authPubText
+            link.setRelay(mac: relayMac.deviceID)
+            let since = Date(timeIntervalSince1970: 1_800_000_000 + Double(index))
+            promoted[item.hubID] = PromotedLink(
+                link: link, slot: "slot-\(index)", slotExpiresAt: since.addingTimeInterval(600), state: item.state, since: since, vouchedAt: nil
+            )
+            if item.inSlots { relay.slots.append(relayMac.deviceID) }
+        }
+        store.promoted = promoted
     }
 }
 
@@ -573,6 +847,8 @@ extension FirstLoadContent {
 private struct LinkBench {
     let model: LinkingViewModel
     let host: FakeLinkHost
+    /// Another run of the app: a new model over the same link.
+    let makeModel: () -> LinkingViewModel
     private let payload: LinkPayload
 
     /// The same code scanned again.
@@ -603,11 +879,16 @@ private struct LinkBench {
                 linkRefused: nil, linkedAt: clock.now(), typingAllowed: false, startSessionsAllowed: true, decidedAt: clock.now()
             )
         }
-        let model = LinkingViewModel(
-            access: access, store: LinkStore(defaults: try test.makeDefaults()), identity: identity, keys: keyStore, clock: clock
-        )
-        model.host = host
+        let defaults = try test.makeDefaults()
+        let makeModel = {
+            let model = LinkingViewModel(
+                access: access, store: LinkStore(defaults: defaults), identity: identity, keys: keyStore, clock: clock
+            )
+            model.host = host
+            return model
+        }
+        let model = makeModel()
         await model.open(try payload.url())
-        return Self(model: model, host: host, payload: payload)
+        return Self(model: model, host: host, makeModel: makeModel, payload: payload)
     }
 }

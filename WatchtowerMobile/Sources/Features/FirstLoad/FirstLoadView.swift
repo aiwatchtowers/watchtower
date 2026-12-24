@@ -78,6 +78,8 @@ struct FirstLoadView: View {
                     // The load appeared after all, or the screen went.
                     return
                 }
+                // The same for a sleep that ended as it was cancelled.
+                guard !Task.isCancelled else { return }
             }
             close()
         }
@@ -275,7 +277,7 @@ struct FirstLoadContent: View {
 }
 
 /// How a row is drawn: of the sections still loading only the first spins, and none once the loading stopped.
-private enum FirstLoadRowMark {
+enum FirstLoadRowMark {
     case current, waiting, done, empty, missing
 
     init(_ row: FirstLoadRow, in progress: FirstLoadProgress) {
@@ -290,6 +292,25 @@ private enum FirstLoadRowMark {
             } else {
                 self = isFirst ? .current : .waiting
             }
+        }
+    }
+
+    /// nil: the spinner.
+    var symbol: String? {
+        switch self {
+        case .current: nil
+        case .waiting: "circle"
+        case .done: "checkmark.circle.fill"
+        case .empty: "minus.circle"
+        case .missing: "exclamationmark.circle"
+        }
+    }
+
+    var color: Color {
+        switch self {
+        case .current, .waiting, .empty: .secondary
+        case .done: PhoneTone.green.color
+        case .missing: PhoneTone.waitingForYou.color
         }
     }
 
@@ -327,11 +348,10 @@ private struct FirstLoadRowView: View {
     }
 
     @ViewBuilder private var icon: some View {
-        switch mark {
-        case .current: ProgressView()
-        case .waiting: Image(systemName: "circle").foregroundStyle(.secondary)
-        case .done, .empty: Image(systemName: "checkmark.circle.fill").foregroundStyle(PhoneTone.green.color)
-        case .missing: Image(systemName: "exclamationmark.circle").foregroundStyle(PhoneTone.waitingForYou.color)
+        if let symbol = mark.symbol {
+            Image(systemName: symbol).foregroundStyle(mark.color)
+        } else {
+            ProgressView()
         }
     }
 }

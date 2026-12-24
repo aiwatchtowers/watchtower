@@ -28,7 +28,7 @@ final class LinkingViewModel {
         /// An unlink or a Forget is running.
         case unlinking
         case failed(LinkFailure)
-        /// "Linked to <Mac name>", until the owner continues.
+        /// "Linked to <Mac name>": the first sync's screen, until the data is here or the owner opens the app.
         case linked(macName: String)
         /// The relay account holds 3 Macs (the `open_pairing` pre-check, before any hello): the slots screen,
         /// whose removal lets the link go on with the same code (`relaySlots`).
@@ -259,7 +259,7 @@ final class LinkingViewModel {
                let keybox = await host?.storedKeybox(hubID: row.hubID, deviceID: deviceID) {
                 await mergeKeys(of: keybox, into: row.link)
             }
-            showLinked(hubID: row.hubID, macName: row.link.macName)
+            showLinked(hubID: row.hubID, macName: row.link.macName, clearsNotice: false)
             return
         }
         // A fifth Mac: refused before any share is accepted or written. A confirmed Relay link still finishing
@@ -366,7 +366,8 @@ final class LinkingViewModel {
     }
 
     /// A link completed: the first sync's screen, which asks for notifications once (#3549).
-    private func showLinked(hubID: String, macName: String) {
+    private func showLinked(hubID: String, macName: String, clearsNotice: Bool = true) {
+        if clearsNotice { clearNoticeAfterLink() }
         (linkedHubID, owesNotificationPrompt) = (hubID, true)
         phase = .linked(macName: macName)
     }
@@ -996,7 +997,6 @@ final class LinkingViewModel {
             phase = .failed(.macOnRelay(macName: record.macName))
             return
         }
-        clearNoticeAfterLink()
         showLinked(hubID: hubID, macName: record.macName)
     }
 
@@ -1802,7 +1802,6 @@ extension LinkingViewModel {
         let outcome = await resumer.run(hubID, ownerAsked: ownerAsked)
         switch outcome {
         case .linked:
-            clearNoticeAfterLink()
             showLinked(hubID: hubID, macName: macName)
         case let .needsOwner(reason):
             storedNotice = .needsOwner(macName: macName, reason: reason)
@@ -1842,6 +1841,8 @@ extension LinkingViewModel {
         store.removePromoted(link.hubID)
         resumer.forget(link.hubID)
         refreshLinks()
+        // Finished behind the tabs (a resume, Try Again): its screen now. What is on screen wins, `finishPromoted`'s too.
+        if phase == .idle { showLinked(hubID: link.hubID, macName: link.macName) }
         return .linked
     }
 

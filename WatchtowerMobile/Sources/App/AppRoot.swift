@@ -1342,11 +1342,16 @@ extension AppRoot: LinkHost {
     }
 
     /// A tapped work alert: the alert's hub on screen (a switch resets every stack), then its screen on the
-    /// Workbench tab. A hub this phone no longer has opens nothing.
+    /// Workbench tab. A hub this phone no longer has opens nothing. The first sync's screen gives way as for Open now,
+    /// without the Inbox (#3549); any other link screen stays.
     func open(_ destination: AlertDestination) {
         guard env.session(destination.hubID) != nil else {
             Self.logger.notice("alert tap for a hub with no session here")
             return
+        }
+        if case .linked = linking.phase {
+            linking.linkedHubID.flatMap { env.session($0) }?.openFirstLoadEarly()
+            linking.dismiss()
         }
         if env.activeHubID != destination.hubID {
             env.activate(destination.hubID)
