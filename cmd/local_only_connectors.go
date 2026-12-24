@@ -126,6 +126,8 @@ func keptConnectorRefusal(rule config.LocalOnlyConfig) func(server, tool string)
 // chat's history by the usual replay.
 type localOnlyBackend struct {
 	build func(context.Context, config.LocalOnlyConfig) (chat.Backend, error)
+	// beforeTurn, when set, runs before each turn with the setting it follows.
+	beforeTurn func(context.Context, config.LocalOnlyConfig, chat.Command, func(chat.Event))
 
 	mu        sync.Mutex
 	inner     chat.Backend // nil between a close and a successful rebuild
@@ -157,9 +159,13 @@ func (b *localOnlyBackend) Turn(ctx context.Context, c chat.Command, emit func(c
 		b.cancelled = false
 		b.mu.Unlock()
 	}()
-	inner, err := b.follow(ctx, currentLocalOnly())
+	rule := currentLocalOnly()
+	inner, err := b.follow(ctx, rule)
 	if err != nil {
 		return err
+	}
+	if b.beforeTurn != nil {
+		b.beforeTurn(ctx, rule, c, emit)
 	}
 	return inner.Turn(ctx, c, emit)
 }

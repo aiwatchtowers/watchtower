@@ -160,13 +160,14 @@ func replayEntry(m db.ChatMessage, steps []string, files []db.ChatProjectFile) s
 // turn it came with. The files ride only with a non-empty transcript: an
 // owner message carrying them is always in it. current is the running
 // turn's own attachments: a file sent again with it is inlined with the turn
-// and left out here, so it does not reach the model twice.
+// and left out here, so it does not reach the model twice. The turns the local
+// model answered are left out while LeaveOutLocalTurns says so.
 func ReplayFromDB(d *db.DB, conversationID int64, turnID string, current []Attachment) (string, error) {
 	path, err := d.ActiveChatPath(conversationID)
 	if err != nil {
 		return "", fmt.Errorf("reading the conversation: %w", err)
 	}
-	hist := HistoryBefore(path, turnID)
+	hist := replayable(conversationID, HistoryBefore(path, turnID))
 	ids := make([]int64, 0, len(hist))
 	for _, m := range hist {
 		ids = append(ids, m.ID)

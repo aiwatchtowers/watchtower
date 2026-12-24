@@ -167,6 +167,12 @@ func buildSessionActual(ctx context.Context, cmd *cobra.Command, cfg *config.Con
 	if err != nil {
 		return nil, err
 	}
+	b.beforeTurn = func(ctx context.Context, rule config.LocalOnlyConfig, c chat.Command, emit func(chat.Event)) {
+		decideLocalTurns(ctx, cfg, rule, conv.ID, p, m)
+		if text := localTurnsNoticeText(database, conv.ID, c.TurnID); text != "" {
+			emit(chat.Event{Type: chat.EventTextDelta, TurnID: c.TurnID, Text: text})
+		}
+	}
 	return b, nil
 }
 
