@@ -23,6 +23,7 @@ import (
 	"watchtower/internal/aoh/host"
 	"watchtower/internal/aoh/journal"
 	"watchtower/internal/aoh/simtest"
+	"watchtower/internal/automations"
 	"watchtower/internal/briefing"
 	"watchtower/internal/config"
 	"watchtower/internal/db"
@@ -109,6 +110,7 @@ func newGate(t *testing.T, srcAt time.Time) *gate {
 			Zone: simtest.Zone, Keys: simtest.Ring{K: g.w.Key}, AccountKeys: key, Logf: logf})
 	}})
 	g.pi = g.w.Node(simtest.NodeConfig{ID: pi, Peer: mac, Primary: mac, Role: journal.RoleAOH, Edit: func(c *host.Config) {
+		c.RecipeDir = automations.PersonalDir(piDir)
 		c.Tickers = append(c.Tickers, &aohconfig.Applier{Env: aohconfig.Env{DB: c.DB, ConfigPath: g.cfg[pi], WorkspaceDir: piDir},
 			HubDir: c.HubDir, Zone: simtest.Zone, Keys: simtest.Ring{K: g.w.Key}, Mapper: accounts.Mapper{}, Logf: logf, Now: g.w.Now,
 			RemoveAccount: func(context.Context, string, int64) error { return nil }})

@@ -33,7 +33,7 @@ const (
 
 const digestAnswer = `{"summary":"the release is on","topics":[{"title":"t","summary":"s","decisions":[],"action_items":[],"situations":[],"key_messages":[]}]}`
 
-// tagGen answers the digest and the briefing and records the tags.
+// tagGen answers every call of these tests and records the tags.
 type tagGen struct{ tags []string }
 
 func (g *tagGen) Generate(ctx context.Context, _, _, _ string) (string, *digest.Usage, string, error) {
@@ -45,6 +45,12 @@ func (g *tagGen) Generate(ctx context.Context, _, _, _ string) (string, *digest.
 		reply = digestAnswer
 	case "digest.channel_batch":
 		reply = `[{"channel_id":"1:C1",` + digestAnswer[1:] + `]`
+	case "ideas.digest_email":
+		reply = `{"topics":[]}`
+	case "ideas.consolidate":
+		reply = `{"ops":[]}`
+	case "memory.extract_email_episodes", "memory.extract_episodes":
+		reply = `{"items":[]}`
 	}
 	return reply, &digest.Usage{Tokens: llmusage.Tokens{Input: 10, Output: 1}}, "", nil
 }
@@ -99,17 +105,14 @@ func (w *localWorld) morning() {
 	require.True(w.t, held, "the Mac took the lease back")
 }
 
-// work runs the digest and the briefing on n, with its own config.yaml and
-// its own models, and returns their errors.
-func (w *localWorld) work(n *simtest.Node, id string) (digestErr, briefingErr error) {
-	w.t.Helper()
-	cfg, err := config.Load(w.cfg[id])
-	require.NoError(w.t, err)
+// guarded is the host's models behind the guard, which reads the host's own
+// config.yaml.
+func (w *localWorld) guarded(cfg *config.Config, id string) digest.Generator {
 	state := func(context.Context, string, string) (ollama.State, error) {
 		has := w.model[id]
 		return ollama.State{Reachable: has, Installed: has, OnThisMac: has, ContextTokens: 64_000}, nil
 	}
-	gen := localonly.Wrap(cfg, w.cloud[id], localonly.Deps{
+	return localonly.Wrap(cfg, w.cloud[id], localonly.Deps{
 		Settings: func() (config.AIConfig, error) {
 			now, err := config.Load(w.cfg[id])
 			if err != nil {
@@ -124,6 +127,15 @@ func (w *localWorld) work(n *simtest.Node, id string) (digestErr, briefingErr er
 		CheckLocal: state, CheckLoaded: state, CheckOnThisMac: state,
 		NewLocal: func(string, string) digest.Generator { return w.local[id] },
 	})
+}
+
+// work runs the digest and the briefing on n, with its own config.yaml and
+// its own models, and returns their errors.
+func (w *localWorld) work(n *simtest.Node, id string) (digestErr, briefingErr error) {
+	w.t.Helper()
+	cfg, err := config.Load(w.cfg[id])
+	require.NoError(w.t, err)
+	gen := w.guarded(cfg, id)
 	require.True(w.t, n.Phase(func(*sql.DB) {
 		_, _, digestErr = digest.New(n.Store, cfg, gen, w.logger).RunChannelDigestsOnly(w.t.Context())
 		_, briefingErr = briefing.New(n.Store, cfg, gen, w.logger).RunForDate(w.t.Context(), day1)
