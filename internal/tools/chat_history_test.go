@@ -67,6 +67,78 @@ func messageTexts(m map[string]any) []string {
 	return out
 }
 
+// TestChatHistory_LocalTurnsStayOnThisMac: while a source is kept on this Mac
+// a cloud model reads neither the turns the local model answered nor the
+// artifacts made in them; any other time it reads all of them.
+func TestChatHistory_LocalTurnsStayOnThisMac(t *testing.T) {
+	d := openDB(t)
+	reg := chatHistoryRegistry(t, d)
+	conv, ids := seedChatConversation(t, d, "cloud question", "cloud answer", "local question", "local answer")
+	for message, provider := range map[int64]string{ids[1]: "claude", ids[3]: "ollama"} {
+		_, err := d.Exec(`UPDATE chat_messages SET provider = ? WHERE id = ?`, provider, message)
+		require.NoError(t, err)
+	}
+	for _, a := range []struct {
+		message int64
+		key     string
+		version int
+		edited  bool
+	}{
+		{ids[1], "cloud-doc", 1, false}, {ids[3], "local-doc", 1, false},
+		// The cloud model's document, rewritten by the local one and then by the
+		// owner: an owner's version belongs to the answer it was made from.
+		{ids[1], "both", 1, false}, {ids[3], "both", 2, false}, {ids[3], "both", 3, true},
+	} {
+		_, err := d.Exec(`INSERT INTO chat_artifacts (conversation_id, message_id, artifact_key, version, kind, title, content, edited, created_at)
+			VALUES (?, ?, ?, ?, 'document', ?, ?, ?, ?)`, conv, a.message, a.key, a.version, a.key,
+			fmt.Sprintf("%s v%d", a.key, a.version), a.edited, a.version)
+		require.NoError(t, err)
+	}
+	keys := func() []string {
+		var out []string
+		for _, a := range callChatRead(t, reg, "list_chat_artifacts", conv, `{}`)["artifacts"].([]any) {
+			out = append(out, a.(map[string]any)["key"].(string))
+		}
+		return out
+	}
+	open := func(args string) (string, error) {
+		out, err := reg.CallRead(context.Background(), "get_chat_artifact", json.RawMessage(args), Binding{Surface: "main", ConversationID: conv})
+		if err != nil {
+			return "", err
+		}
+		return out.(map[string]any)["content"].(string), nil
+	}
+
+	ticked := false
+	db.LeaveOutLocalTurns = func() bool { return ticked }
+	t.Cleanup(func() { db.LeaveOutLocalTurns = nil })
+
+	assert.Equal(t, []string{"cloud question", "cloud answer", "local question", "local answer"},
+		messageTexts(callChatRead(t, reg, "get_chat_history", conv, `{}`)))
+	assert.ElementsMatch(t, []string{"cloud-doc", "local-doc", "both"}, keys())
+	content, err := open(`{"key":"both"}`)
+	require.NoError(t, err)
+	assert.Equal(t, "both v3", content)
+
+	ticked = true
+	history := callChatRead(t, reg, "get_chat_history", conv, `{}`)
+	assert.Equal(t, []string{"cloud question", "cloud answer"}, messageTexts(history))
+	assert.EqualValues(t, 2, history["total"])
+	assert.Empty(t, callChatRead(t, reg, "get_chat_history", conv, `{"query":"local"}`)["messages"])
+	assert.Equal(t, []string{"cloud-doc"}, keys())
+	for _, args := range []string{`{"key":"local-doc"}`, `{"key":"both"}`, `{"key":"both","version":2}`, `{"key":"both","version":3}`} {
+		_, err := open(args)
+		var ve *ValidationError
+		require.ErrorAs(t, err, &ve, args)
+		assert.Contains(t, ve.Msg, "stays on this Mac", args)
+	}
+	for args, want := range map[string]string{`{"key":"cloud-doc"}`: "cloud-doc v1", `{"key":"both","version":1}`: "both v1"} {
+		content, err := open(args)
+		require.NoError(t, err, args)
+		assert.Equal(t, want, content)
+	}
+}
+
 func TestGetChatHistory_PagesBackOwnConversationOnly(t *testing.T) {
 	d := openDB(t)
 	reg := chatHistoryRegistry(t, d)

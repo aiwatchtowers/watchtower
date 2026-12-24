@@ -117,6 +117,11 @@ FROM chat_conversations WHERE id = ?`, id).Scan(&isolated)
 	return id, nil
 }
 
+// leavesOutLocalTurns reports whether call may not read what the local model
+// wrote in this chat: it may quote raw text of a source kept on this Mac, and
+// the caller runs elsewhere.
+func leavesOutLocalTurns(Call) bool { return db.LeavesOutLocalTurns() }
+
 func chatTime(sec float64) string {
 	return time.Unix(int64(sec), 0).UTC().Format(time.RFC3339)
 }
@@ -147,6 +152,9 @@ func NewGetChatHistory() *Tool {
 			path, err := d.ActiveChatPath(conv)
 			if err != nil {
 				return nil, err
+			}
+			if leavesOutLocalTurns(call) {
+				path = db.WithoutLocalTurns(path, func(m db.ChatMessage) (role, provider string) { return m.Role, m.Provider })
 			}
 			return pageChatHistory(path, a), nil
 		},
@@ -219,7 +227,7 @@ func NewListChatArtifacts() *Tool {
 				return nil, err
 			}
 			limit := clampInt(a.Limit, chatArtifactListLimit, MaxListLimit)
-			out, more, err := listChatArtifacts(ctx, d, conv, limit)
+			out, more, err := listChatArtifacts(ctx, d, conv, limit, leavesOutLocalTurns(call))
 			if err != nil {
 				return nil, err
 			}
@@ -230,8 +238,9 @@ func NewListChatArtifacts() *Tool {
 
 // listChatArtifacts is the current version of conv's limit most recently
 // changed artifacts, oldest change first, and whether older ones were left
-// out, from one snapshot.
-func listChatArtifacts(ctx context.Context, d *db.DB, conv int64, limit int) ([]chatArtifactRow, bool, error) {
+// out, from one snapshot. leaveOutLocal passes over an artifact whose current
+// version the local model made.
+func listChatArtifacts(ctx context.Context, d *db.DB, conv int64, limit int, leaveOutLocal bool) ([]chatArtifactRow, bool, error) {
 	tx, err := d.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
 		return nil, false, fmt.Errorf("listing chat artifacts: %w", err)
@@ -240,6 +249,13 @@ func listChatArtifacts(ctx context.Context, d *db.DB, conv int64, limit int) ([]
 	heads, err := db.CurrentChatArtifacts(ctx, tx, conv)
 	if err != nil {
 		return nil, false, err
+	}
+	if leaveOutLocal {
+		local, err := db.LocalChatReplies(ctx, tx, conv)
+		if err != nil {
+			return nil, false, err
+		}
+		heads = slices.DeleteFunc(heads, func(h db.ChatArtifactHead) bool { return local[h.MessageID] })
 	}
 	slices.SortFunc(heads, func(a, b db.ChatArtifactHead) int {
 		return cmp.Or(cmp.Compare(a.CreatedAt, b.CreatedAt), cmp.Compare(a.ID, b.ID))
@@ -316,6 +332,16 @@ func NewGetChatArtifact() *Tool {
 			r, content, meta, err := readChatArtifact(ctx, d, conv, key, a.Version)
 			if err != nil {
 				return nil, err
+			}
+			if leavesOutLocalTurns(call) {
+				local, err := db.LocalChatReplies(ctx, d, conv)
+				if err != nil {
+					return nil, err
+				}
+				if local[r.MessageID] {
+					return nil, &ValidationError{Msg: fmt.Sprintf("version %d of artifact %q was made by the local model and stays on this Mac: "+
+						"it may quote what the owner keeps here", r.Version, key)}
+				}
 			}
 			if a.FromChar > 0 && a.FromChar >= r.Chars {
 				return nil, &ValidationError{Msg: fmt.Sprintf("from_char %d is past the end: the artifact has %d characters", a.FromChar, r.Chars)}

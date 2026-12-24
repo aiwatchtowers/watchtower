@@ -12,6 +12,13 @@ import (
 	"watchtower/internal/providers"
 )
 
+// The background readers of chat text (chat titles, the instructions miner, the
+// coach, next steps, memory) ask the setting at every read. It is set here for
+// the whole program, so no command that starts one of them can forget it.
+func init() {
+	db.LeaveOutLocalTurns = func() bool { return len(tickedSources(currentLocalOnly())) > 0 }
+}
+
 // decideLocalTurns sets, before a turn of conversation id, whether its replay
 // leaves out what the local model answered: something is ticked and the turn's
 // model is not on this Mac. The ollama provider alone proves nothing: its

@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
@@ -200,6 +201,45 @@ func TestLocalOnly_SavedQuerySaysTurnsWereLeftOut(t *testing.T) {
 				"--events", "v2", "--prompt-stdin", "--persist", "--conversation", fmt.Sprint(conv), "--turn", "t1")
 			assert.Equal(t, ticked, strings.Contains(eventsText(evs), localTurnsLine), "%+v", evs)
 		})
+	}
+}
+
+// The background readers follow the config file from one read to the next: a
+// source ticked while the daemon runs keeps the local model's turns from the
+// next prompt.
+func TestLocalOnly_BackgroundReadersFollowTheFile(t *testing.T) {
+	t.Cleanup(setupWatchTestEnv(t))
+	gen := &chatTitleMockGen{reply: "Title"}
+	stubChatTitleGenerator(t, gen)
+	conv := seedTitleConversation(t, "prefix", [2]string{"user", "local question"}, [2]string{"assistant", "RAW-MARKER"})
+	d, err := db.Open(filepath.Join(os.Getenv("HOME"), ".local", "share", "watchtower", "test-ws", "watchtower.db"))
+	require.NoError(t, err)
+	defer d.Close()
+	_, err = d.Exec(`UPDATE chat_messages SET provider = 'ollama' WHERE role = 'assistant'`)
+	require.NoError(t, err)
+	base, err := os.ReadFile(flagConfig)
+	require.NoError(t, err)
+
+	for _, step := range []struct {
+		name, ai string
+		left     bool
+	}{
+		{"no setting", "", false},
+		{"ticked", tickedYAML(true, "meetings"), true},
+		{"file caught while it is written", "ai: [", true},
+		{"unticked", tickedYAML(false, "meetings"), false},
+	} {
+		require.NoError(t, os.WriteFile(flagConfig, append(base[:len(base):len(base)], []byte(step.ai)...), 0o600))
+		turns, err := d.ListOwnerChatTurnsSince(time.Unix(0, 0))
+		require.NoError(t, err)
+		assert.Equal(t, step.left, len(turns) == 0, step.name)
+		if step.ai == "ai: [" {
+			continue // the command itself needs a readable config
+		}
+		_, err = runChatTitleCmd(t, conv)
+		require.NoError(t, err)
+		assert.Contains(t, gen.lastMsg, "local question", step.name)
+		assert.Equal(t, step.left, !strings.Contains(gen.lastMsg, "RAW-MARKER"), step.name)
 	}
 }
 
