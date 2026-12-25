@@ -58,6 +58,9 @@ final class StreamDeckAnswerReceiverTests: XCTestCase {
                     self.beforeAskRead?()
                     return self.workbenches
                 },
+                threadCenter: { nil },
+                commitText: {},
+                isComposing: { false },
                 log: { self.log.append($0) })
         }
     }

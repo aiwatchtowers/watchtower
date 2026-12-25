@@ -1053,6 +1053,12 @@ final class OwnerAsksViewModel {
         return found.model.threadTitle(found.key)
     }
 
+    /// Why a press on the owner's Stream Deck did not approve `askID`, above
+    /// the drawer's buttons; the next answer that saves clears it.
+    func reportDeckRefusal(askID: Int64, _ sentence: String) {
+        answerErrors[askID] = sentence
+    }
+
     private func unsentDiscussion(askID: Int64) -> (model: SpecReviewModel, key: String)? {
         discussionModels.allObjects
             .filter { $0.ask.id == askID }
