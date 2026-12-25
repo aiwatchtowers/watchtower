@@ -417,7 +417,15 @@ ai:
 	e.cfg, err = config.Load(flagConfig)
 	require.NoError(t, err)
 	require.Equal(t, r.ticked, tickedSources(e.cfg.AI.LocalOnly))
+	if afterTick != nil {
+		afterTick(t, e)
+	}
 }
+
+// afterTick, when set, changes the config each run has just written: a test of
+// this proof can be run again with sending open
+// (TestLocalOnlyProof_SendingOpenRunsTheFirstProof).
+var afterTick func(t *testing.T, e *proofEnv)
 
 func (e *proofEnv) exec(t *testing.T, query string, args ...any) {
 	t.Helper()
