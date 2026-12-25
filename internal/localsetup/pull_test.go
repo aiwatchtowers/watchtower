@@ -349,6 +349,45 @@ func TestPull_StallsAfterTheLimit(t *testing.T) {
 	})
 }
 
+// On a full disk Ollama reports no error, it repeats the same bytes.
+func TestPull_StallsOnAFullDisk(t *testing.T) {
+	const stalled = "The download isn't moving"
+	for name, tc := range map[string]struct {
+		free       int64 // at the stall
+		err        error // of Machine, at the stall
+		noTotal    bool
+		kind, text string
+	}{
+		"full":              {free: gb, kind: PullServer, text: "Muse Glimmer 1.5 needs 20 GB of free space, and this Mac has 1 GB."},
+		"one byte short":    {free: 10*gb - 1, kind: PullServer, text: "Muse Glimmer 1.5 needs 20 GB of free space, and this Mac has 9 GB."},
+		"just enough":       {free: 10 * gb, kind: PullStalled, text: stalled},
+		"cannot be read":    {err: errors.New("no answer"), kind: PullStalled, text: stalled},
+		"without any total": {noTotal: true, kind: PullStalled, text: stalled},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newPullRig(t)
+			var atStall atomic.Bool
+			r.p.Machine = func() (Machine, error) {
+				if atStall.Load() {
+					return Machine{MemoryGB: 64, FreeBytes: tc.free}, tc.err
+				}
+				return Machine{MemoryGB: 64, FreeBytes: plenty}, nil
+			}
+			r.run()
+			c := r.request()
+			if !tc.noTotal {
+				c.line("pulling a", 9*gb, 19*gb)
+			}
+			r.seconds(1) // the disk is judged by Ollama's numbers
+			atStall.Store(true)
+			r.seconds(298)
+			assert.Equal(t, PullFailed, r.tick(time.Second).State)
+			r.failed(tc.kind, tc.text)
+			<-c.gone
+		})
+	}
+}
+
 func TestPull_Offline(t *testing.T) {
 	r := newPullRig(t)
 	r.run()

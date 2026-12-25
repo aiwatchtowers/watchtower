@@ -426,14 +426,28 @@ func (w *pullWorker) diskShort() error {
 		return nil
 	}
 	w.judged = line.Total
+	return w.diskUnder(needsFree(line.Total - line.Done))
+}
+
+// stalled says why nothing comes in any more. On a full disk Ollama reports no
+// error, it repeats the same bytes. The spare space does not count here: the
+// download may use it.
+func (w *pullWorker) stalled() error {
+	if err := w.diskUnder(w.prev.Total - w.prev.Done); err != nil {
+		return err
+	}
+	return errStalled
+}
+
+// diskUnder says that the disk is too small for the rest of the download when
+// less than least is free. A disk that cannot be read says nothing.
+func (w *pullWorker) diskUnder(least int64) error {
 	machine, err := w.Machine()
-	if err != nil {
-		return nil //nolint:nilerr // it was read a moment ago; a full disk Ollama reports itself
+	if err != nil || machine.FreeBytes >= least {
+		return nil //nolint:nilerr // it was read when the download began
 	}
-	if need := needsFree(line.Total - line.Done); machine.FreeBytes < need {
-		return refusal(diskText(w.model.Name, gbUp(need), machine.FreeGB()))
-	}
-	return nil
+	need := needsFree(w.prev.Total - w.prev.Done)
+	return refusal(diskText(w.model.Name, gbUp(need), machine.FreeGB()))
 }
 
 // checking: all bytes are there, and Ollama checks and stores them.
@@ -486,7 +500,7 @@ func (w *pullWorker) tick(ctx context.Context) {
 		if w.lastErr != nil {
 			w.fail(w.lastErr)
 		} else {
-			w.fail(errStalled)
+			w.fail(w.stalled())
 		}
 	}
 	if w.over {

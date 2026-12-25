@@ -37,7 +37,7 @@ All of them take `--json`, which is what the Desktop calls.
 
 - A second `pull` of the same model follows the running one, and takes it over when its process dies. Another model is refused.
 - It needs what is left of the download plus 10 GB of free disk, and checks again with Ollama's own numbers.
-- Five minutes without progress end it. After a sleep of the Mac it goes on by itself, with 5 minutes to get the network back. It does not keep the Mac awake.
+- Five minutes without progress end it. If the disk has no room for the rest by then, the error says so: Ollama itself reports no full disk, it repeats the same bytes. After a sleep of the Mac it goes on by itself, with 5 minutes to get the network back. It does not keep the Mac awake.
 - The policy is read at every tick, and forbidding local AI ends the download.
 - `running` with the lock free means stopped. The next `pull` goes on from what Ollama has, also after Ollama was restarted.
 - `error_kind` is `offline`, `stalled`, `policy`, `server` or `other`. Only `other` is Ollama's own text: for the screen, never for a log.
