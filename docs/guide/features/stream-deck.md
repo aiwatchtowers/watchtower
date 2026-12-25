@@ -5,7 +5,7 @@ With the Watchtower plugin, an Elgato Stream Deck XL shows what waits for you an
 ## Why use it
 <!-- learn: none -->
 
-An agent asks which of two names to use while you are in another app. The question is on your deck: press it, read the options, press one, and the agent carries on. You never switch windows to click the same button.
+An agent asks which of two names to use while you are in another app. The question is on your deck: press it, read the options, press one, and the agent carries on. Your first press on the ask also opens it on your Mac and brings Watchtower to the front, but you can answer on the deck.
 
 ## How it works
 <!-- learn: none -->
@@ -65,15 +65,15 @@ since: next
 | **Allow on Mac** | Nothing was sent. Answer the macOS dialog, then press again. |
 | **Sending** | The answer is on its way. This takes up to 8 seconds. |
 | **Sent** | The answer is saved. The deck goes back to the main screen. |
-| **Already closed** | The ask was answered some other way, or the agent withdrew or replaced it. |
-| **Not sent** | Watchtower did not confirm the answer; it may still be saved a moment later. The options come back after a moment. |
+| **Already closed** | The ask was answered with another option, withdrawn or replaced. |
+| **Not sent** | Watchtower did not confirm the answer; it may still be saved a moment later. If the ask is still open, the options come back after a moment. |
 
 ## When it's empty or wrong
 
 - **No Stream Deck section in Settings.** The plugin is not installed. Install it, then return to Watchtower and open **Settings → General**.
 - **Turn on in Settings** on the deck. The switch is off.
 - **Allow on Mac** again. The dialog was denied, closed or is still open, or the Stream Deck software restarted. If no dialog appears, turn the switch off and on.
-- **Not sent.** Look at the ask on the Mac before you press again: the answer may have been saved. If the ask is still open, check that Watchtower is running from the **Applications** folder and your Mac is unlocked. The app may also have failed to read the key: open **Settings → General** and read the line under the switch.
+- **Not sent.** Look at the ask on the Mac before you press again: the answer may have been saved. If the ask is still open, check that Watchtower is running from the **Applications** folder and your Mac is unlocked, then press again, or answer through **On Mac**. The app may also have failed to read the key: open **Settings → General** and read the line under the switch.
 - **Could not read the key from the Keychain. Turn this off and on again.** Do what it says.
 - **Could not save the key in the Keychain.** The switch stays off; the rest of the line says what macOS reported. Try again.
 - **No data** on the deck. The plugin could not read from Watchtower; check that Watchtower is installed and has been opened.

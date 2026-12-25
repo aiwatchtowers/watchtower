@@ -32,7 +32,7 @@ It is separate from `NotificationForwarding`, which stays navigation-only.
 - **On:** 32 random bytes go to one login keychain item (service `com.watchtower.deck`, account = a new UUID, value = unpadded base64url text), and only then is the key id saved to `UserDefaults` `streamDeck.keyID`. A failed write leaves the switch off.
 - **Never rewritten:** a newer build of the app may not change the item, so a new key is a new item under a new id.
 - **Off:** the key id is removed first, so every message is refused from then on; then the item is deleted. A failed delete is logged and ignored.
-- **App:** reads the item without ever showing a dialog. **Plugin:** runs `/usr/bin/security find-generic-password … -w` on the first option press, and macOS asks. That press is not sent. The key stays in memory only, never in a file, a log or a command's arguments; it is dropped when the key id changes or the plugin stops (which also ends a `security` still waiting).
+- **App:** reads the item without ever showing a dialog. **Plugin:** runs `/usr/bin/security find-generic-password … -w` on the first option press, and macOS asks. That press is not sent. The key stays in memory only, never in a file, a log or a command's arguments; it is dropped when the key id changes or the plugin stops. Either one also ends a `security` still waiting.
 - **Allow, not Always Allow:** Always Allow trusts the `security` tool, which any program can run. The remedy is to turn the switch off and on.
 - One Keychain read at a time, whatever ask is on the screen.
 
@@ -55,7 +55,7 @@ Then `WorkbenchesViewModel.answerQuick`, the card button's own call. A failed re
 - **Main screen:** what waits for the owner on the first row, sessions below in Watchtower's state colours. Pressing a waiting item shows it on the deck and opens it on the Mac.
 - **An ask:** the question on the first row, an option a row with its description beside it, the recommended one first (its description starts with `Best pick.`), `Back` and `On Mac` in the last column.
 - **`Open on Mac`** replaces the options for every item the deck does not answer: a Full ask (four options included), a review, a check, a question without options, an approval card. **`Turn on in Settings`** replaces them for a Quick ask while the switch is off. Both open the item on the Mac.
-- A locked Mac blanks every key and no ask or session is read (the plan limit read goes on); presses are ignored.
+- A locked Mac blanks every key at the next poll, not at once (about 2 s, longer while a read is slow); an option pressed in between is refused by the app. While the plugin sees the lock, no ask or session is read (the plan limit read goes on) and presses are ignored.
 
 After a press the pressed key shows the state, and the other options are dimmed and do nothing:
 
@@ -85,6 +85,7 @@ Not checked by hand yet: a real press by the owner on a deck against the install
 - Any local process can post the notification, so it can fill the log and cause Keychain reads; it cannot write an answer without the key.
 - It does not protect against a malicious program running as the owner: it can change the plugin's files, read its memory or trick the owner into pressing Allow (AGENT-07's stated limit).
 - A press accepted in time whose database write itself takes more than 4 s can be saved after the deck says `Not sent`. A second press cannot overwrite it: it shows `Sent` for the same option and `Already closed` for another.
+- The signed message names no workspace. The app keeps the workspace it opened at launch, and the plugin reads the current `active_workspace`. If that is changed outside the running app, a press is refused unless an open Quick ask in the app's workspace has the same ask id, project, question id and label at that index; this lasts until Watchtower restarts.
 - Wide characters without a measured width (Chinese, Japanese, arrows) can run off a key; emoji are handled.
 
 ## Keychain check
