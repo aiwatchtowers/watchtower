@@ -2,6 +2,7 @@
 
 **Status:** draft for the owner's review
 **Targets:** #3583 (Stream Deck), #3585 (this spec)
+**Mockups:** `docs/design/mockups/stream-deck-answers/` — `boards.png` (the two screens), `states.png` (every state of an option key), `settings.png` (the switch, light and dark)
 
 ## 1. What and why
 
@@ -9,7 +10,13 @@ A concept Stream Deck XL plugin already shows what waits for the owner and the s
 
 **Goal:** press an ask, read its question and options, press an option, and the answer is sent as if the owner had clicked that option on the Mac.
 
-**Non-goals (v1):** a typed reply; reviews, checks and asks with several questions; Allow/Deny of a permission request; decks other than the XL; shipping the plugin with a release. These asks and approvals still open on the Mac, as today.
+**Which asks:** Quick asks with options. That is one question with one answer and 2 or 3 options, labels up to 40 characters and descriptions up to 100 (`asks.LevelNote`). A single question with 4 options or longer texts is stored as a Full ask, so the deck does not answer it: its descriptions carry context that the deck has no room to show.
+
+**Not in this spec:** a typed reply, every Full ask, other decks than the XL, and shipping the plugin with a release. These asks still open on the Mac, as today. The other parts of #3583 are later steps, each with its own spec (failure, race and test for each path):
+
+- #3588 — Allow or Deny an agent's permission request
+- #3589 — Inbox cards
+- #3590 — reviews of specs, plans and code
 
 **Unchanged:** the database schema, all Go code, the hub, the phone, every existing screen, and how the deck reads its data.
 
@@ -38,7 +45,7 @@ Where the key lives:
 - **The plugin's read.** It takes the key id with `defaults read com.watchtower.desktop streamDeck.keyID`, then runs `/usr/bin/security find-generic-password -s com.watchtower.deck -a <key id> -w`. macOS shows its own dialog. The key stays in the plugin's memory only: never in a file, a log or a command's arguments.
 - **When it asks.** Only on the first option press after the plugin starts, never by itself. That press is not sent. The key reads `Allow on Mac`, and after Allow the owner presses the option again. This way no press is applied late.
 
-**Allow, not Always Allow.** "Always Allow" trusts Apple's `security` tool, and any program can run that tool. After it the key is as open as a 0600 file. The guide page and the switch's caption say to press **Allow**.
+**Allow, not Always Allow.** "Always Allow" trusts Apple's `security` tool, and any program can run that tool. After it the key is as open as a 0600 file, and no later dialog tells the owner so. The remedy is to turn the switch off and on: that makes a new key in a new item, and the old key is refused. The guide page and the switch's caption say both things.
 
 **Gate G1, before any product code:** a throwaway signed app writes such an item, and `security` reads it on the owner's Mac. Expected: a dialog on each read, Allow gives the key, Deny gives a non-zero exit. The dialog is expected to ask for the Mac password. If there is no dialog, or Allow does not work, stop and return to the owner; do not fall back to a file silently.
 
@@ -61,34 +68,43 @@ It is separate from `NotificationForwarding`, which stays navigation-only.
 `StreamDeckAnswerReceiver` in the Desktop. Only the surviving app instance listens, next to `NotificationForwarding.observe`. For each message, in order:
 
 1. Refuse if the switch is off, `v` is not 1, `key` is not the current key id, or the message does not parse or is over 4 KiB.
-2. Refuse if `at` is more than 10 s from now, or the nonce was seen in the last 30 s.
+2. Refuse if `at` is more than 4 s old or more than 1 s ahead, or the nonce was seen in the last 30 s.
 3. Refuse if the screen is locked: a passer-by must not answer.
 4. Refuse if the workspace is not open yet.
-5. Read the ask from the database. Refuse if it is not open, or `OwnerAskQuickRow(ask:)` is nil, or `option` is out of range.
+5. Read the ask from the database. Refuse if it is not open, or `OwnerAskQuickRow(ask:)` is nil or has no choices, or `option` is out of range.
 6. Check `mac` in constant time against the values just read. Remember the nonce.
-7. Call `WorkbenchesViewModel.answerQuick(ask, with: row.answer(picking: label))`. This is the function an option button on the card calls.
+7. Check the 4 s limit again, because step 5 may have waited. Then call `WorkbenchesViewModel.answerQuick(ask, with: row.answer(picking: label))`. This is the function an option button on the card calls.
 
 A refusal writes nothing, shows nothing and logs one line with the reason and the ask id, never any text. There is no reply message: the plugin reads the result from the database, which it polls every 2 s anyway.
 
 ## 6. The deck
 
-- An ask that `OwnerAskQuickRow` accepts (level quick, one single-choice question with options) shows its options as live keys. Any other ask shows `Open on Mac`.
-- After a press the option reads `Sending`, and other options do nothing. When the ask is answered with that label: `Sent`, then back to the main screen. When it was closed in another way: `Already closed`. When it is still open after 6 s: the deck's alert sign and `Not sent`, and the options are live again.
-- With the switch off, an option reads `Turn on in Settings` and opens the ask on the Mac.
-- An ask with more than 8 options cannot occur (the limit is 4).
+The look the owner agreed on stays as it is in the spike, and the move into the repository must keep it: no icons and no scenery; full titles in large text; what waits for the owner on the first row, sessions below it in Watchtower's state colours. `boards.png` is the reference.
+
+- **Options.** A Quick ask with options shows each one as an amber key.
+- **Any other ask**, a chat question without options included, shows one key, `Open on Mac`, in place of the options.
+- **The switch is off:** one key, `Turn on in Settings`, in place of the options. It opens the ask on the Mac.
+- **After a press** the pressed key shows the state and the other options are dimmed and do nothing (`states.png`):
+
+| State | When | Then |
+|---|---|---|
+| `Allow on Mac` | The key is not read yet; nothing is sent | Options live again when the dialog closes |
+| `Sending` | The message is posted | Up to 8 s |
+| `Sent` | The ask is answered with this label | 2 s, then the main screen |
+| `Already closed` | The ask is answered with another label, withdrawn or superseded | 2 s, then the main screen |
+| `Not sent` | Still open after 8 s | 2 s, then the options are live again |
+
+**A late answer.** The app accepts a press for 4 s and the deck waits 8 s, so a message that was held up is refused before the deck says `Not sent`. One case remains: the app accepted the press in time, and the database write itself took more than 4 s. Then the first option may be saved after `Not sent`. A second press cannot overwrite it: the write is guarded, and the deck shows `Already closed`.
 
 ## 7. The switch
 
 Settings → General, below the automation leader key:
 
-```
-Stream Deck
-  Answer asks from the Stream Deck                    [ off ]
-  macOS asks once after each start of the Stream Deck software.
-  Press Allow, not Always Allow.
-```
+`settings.png` shows it. The caption: "macOS asks once after each start of the Stream Deck software. Press Allow, not Always Allow. If you pressed Always Allow, turn this off and on again."
 
-The section shows only when the plugin is installed (`~/Library/Application Support/com.elgato.StreamDeck/Plugins/com.watchtower.deck.sdPlugin` exists) or the switch is on. If the Keychain write fails, the switch stays off and the error shows below it.
+It is a `Section("Stream Deck")` with one `Toggle` and a `.caption` text in the existing grouped form, like its neighbours. The style guide's `SettingsSection` is for new windows, and mixing it into this form would look foreign. The task compares a `make desktop-shots` image, light and dark, with the mockup.
+
+The section shows only when the plugin is installed (`~/Library/Application Support/com.elgato.StreamDeck/Plugins/com.watchtower.deck.sdPlugin` exists) or the switch is on; without the plugin it would do nothing. The guide page starts with installing the plugin and says where the switch then appears. If the Keychain write fails, the switch stays off and the error shows below it.
 
 ## 8. Who writes an answer, and who wins
 
@@ -100,7 +116,7 @@ The writers are the Mac card or drawer, the deck (through the same function), th
 
 | Failure | Result |
 |---|---|
-| The app is not running, or quits before the write | Nothing written; `Not sent` after 6 s |
+| The app is not running, or quits before the write | Nothing written; `Not sent` after 8 s |
 | The app quits after the write, before the line is typed | The answer is saved; the session gets it as it does today for the same quit after a card click. The deck adds no new state. |
 | The session is stopped, or the line is held (PROJ-12) | As a click on the card: saved, and the notice is on the Mac. The deck shows `Sent`. |
 | Keychain dialog denied or closed | Nothing sent; `Allow on Mac` again on the next press |
@@ -117,9 +133,15 @@ The writers are the Mac card or drawer, the deck (through the same function), th
 
 **Proposed amendment to AGENT-07** (`docs/inventory/agent-actions.md`), approved with this spec:
 
-> **The Stream Deck (off by default).** An option pressed on the owner's Stream Deck counts as the owner's click on that option of a Quick ask. The Desktop applies it only while Settings → General → Stream Deck is on, the screen is unlocked, and the message carries a valid HMAC under the key in the login keychain, is at most 10 s old and is not repeated. It answers Quick asks only: it never approves an action, a permission request, a review or a check. The forwarded-notification bus stays navigation-only.
+> **The Stream Deck (off by default).** An option pressed on the owner's Stream Deck counts as the owner's click on that option of a Quick ask. The Desktop applies it only while Settings → General → Stream Deck is on, the screen is unlocked, and the message carries a valid HMAC under the key in the login keychain, is at most 4 s old and is not repeated. It answers Quick asks only: it never approves an action, a permission request, a review or a check. The forwarded-notification bus stays navigation-only.
 
-PROJ-12 gets one sentence: the deck is a further way to call the same answer path. Its rules do not change.
+Its **Test guards** list gains `StreamDeckAnswerReceiverTests` (Swift) with these tests: `testAgent07_SwitchOffWritesNothing`, `testAgent07_BadMACWritesNothing`, `testAgent07_LockedScreenWritesNothing`, `testAgent07_OldOrRepeatedPressWritesNothing`, `testAgent07_FullAskWritesNothing`.
+
+**Proposed sentence for PROJ-12** (`docs/inventory/workbench.md`):
+
+> An option pressed on the Stream Deck (AGENT-07) calls the same `answerQuick` as the card's button: the same guarded update first, then the same delivery under the same gates.
+
+Its **Test guards** list gains `testProj12_DeckPressStoresTheCardsAnswerAndDelivery`.
 
 ## 11. Existing guard tests
 
@@ -139,12 +161,12 @@ If one does fail, stop and ask the owner; never relax it.
 |---|---|---|
 | 0 | Gate G1 (§3), with the owner at the Mac | The result is written into the feature note |
 | 1 | Key store: create, read, turn off (§3) | Fake Keychain: key id saved only after the add; off refuses even when the delete fails; a new key gets a new id; read failure is reported |
-| 2 | Message and receiver (§4, §5) | One test per refusal, each asserting nothing written; wrong label, option or question id fails the MAC; nonce repeated; old and future `at` (test clock); screen locked; full ask refused; valid press stores the same answer JSON as the card; ask closed first by another writer; two presses give one write; logs hold no text |
-| 3 | The switch (§7) | Hidden without the plugin; shown when on; failed write leaves it off |
-| 4 | Move the plugin from the spike into `streamdeck/`, add answering (§6) | `node --test`: every key state of §6 and plugin row of §9; the key never appears in arguments or logs; the first press is not sent. A CI step runs them. |
+| 2 | Message and receiver (§4, §5) | One test per refusal, each asserting nothing written; wrong label, option or question id fails the MAC; nonce repeated; old and future `at`, and `at` that expires during the read (test clock); ask with no options refused; screen locked; full ask refused; valid press stores the same answer JSON as the card; ask closed first by another writer; two presses give one write; logs hold no text |
+| 3 | The switch (§7) | Hidden without the plugin; shown when on; failed write leaves it off; off and on gives a new key id and refuses the old key; shots against `settings.png` |
+| 4 | Move the plugin from the spike into `streamdeck/`, add answering (§6) | `node --test`: every state of §6 and plugin row of §9; the deck's 8 s is at least twice the app's 4 s (both read from the shared fixture); main screen and ask screen drawn as in `boards.png` (fixed SVG output); the key never appears in arguments or logs; the first press is not sent. A CI step runs them. |
 | 5 | Docs: AGENT-07 and PROJ-12 amendments, feature note, guide page `stream-deck.md` | `go test ./docs/guide`, leak check |
 
-Tasks 2 and 4 share one fixture, `streamdeck/testdata/answer-mac.json` (non-ASCII and `:` in a label included), read by both the Swift and the Node tests, so the two sides cannot drift.
+Tasks 2 and 4 share one fixture, `streamdeck/testdata/answer-mac.json` (the two time limits, and signed examples with non-ASCII and `:` in a label), read by both the Swift and the Node tests, so the two sides cannot drift.
 
 `make deck-plugin` builds the installable file. The owner installs it by opening it.
 
@@ -154,4 +176,10 @@ Tasks 2 and 4 share one fixture, `streamdeck/testdata/answer-mac.json` (non-ASCI
 - The key is in the Keychain — ask #3043 ("давай ключ в кичейн?"). The same answer is read as agreement to the receiver and the switch; this review confirms it.
 - A press on the deck counts as the owner's click, with no second confirmation per press — conversation.
 - No Touch ID — conversation. The Keychain dialog of §3 is macOS's own, once per start of the deck software.
-- My calls, open to correction: Quick asks only; refused while the screen is locked; the press that opens the dialog is not sent; the section is hidden without the plugin.
+- Large text, what waits for the owner first, then sessions in Watchtower's colours; full titles; no icons, no scenery — conversation.
+- My calls, open to correction:
+  - Quick asks with options only; approvals, Inbox and reviews are later steps (#3588–#3590).
+  - Refused while the screen is locked.
+  - The press that opens the dialog is not sent, so no answer lands minutes after the press.
+  - The section is hidden without the plugin.
+  - The plugin moves into the repository with Node tests and a CI step, because it now writes the owner's answers. It is still installed by hand and is not part of a release.
