@@ -18,7 +18,7 @@ A concept Stream Deck XL plugin already shows what waits for the owner and the s
 - #3589 — Inbox cards
 - #3590 — reviews of specs, plans and code
 
-**Unchanged:** the database schema, all Go code, the hub, the phone, every existing screen, and how the deck reads its data.
+**Unchanged:** the database schema, all Go code, the hub, the phone, every existing screen, and where the deck reads its data (through the installed CLI; only while an answer is being sent does it read every 500 ms instead of 2 s).
 
 ## 2. Approaches
 
@@ -75,7 +75,7 @@ It is separate from `NotificationForwarding`, which stays navigation-only.
 6. Check `mac` in constant time against the values just read. Remember the nonce.
 7. Check the 4 s limit again, because step 5 may have waited. Then call `WorkbenchesViewModel.answerQuick(ask, with: row.answer(picking: label))`. This is the function an option button on the card calls.
 
-A refusal writes nothing, shows nothing and logs one line with the reason and the ask id, never any text. There is no reply message: the plugin reads the result from the database, which it polls every 2 s anyway.
+A refusal writes nothing, shows nothing and logs one line with the reason and the ask id, never any text. There is no reply message: the plugin reads the result from the database, which it polls anyway: every 2 s, and every 500 ms for the at most 8 s of `Sending`.
 
 ## 6. The deck
 
@@ -118,7 +118,8 @@ The writers are the Mac card or drawer, the deck (through the same function), th
 
 | Failure | Result |
 |---|---|
-| The app is not running, or quits before the write | Nothing written; `Not sent` after 8 s |
+| The app is not running when the option is pressed | Nothing is posted; `Not sent` at once |
+| The app quits before the write | Nothing written; `Not sent` after 8 s |
 | The app quits after the write, before the line is typed | The answer is saved; the session gets it as it does today for the same quit after a card click. The deck adds no new state. |
 | The session is stopped, or the line is held (PROJ-12) | As a click on the card: saved, and the notice is on the Mac. The deck shows `Sent`. |
 | Keychain dialog denied or closed | Nothing sent; `Allow on Mac` again on the next press |

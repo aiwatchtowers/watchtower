@@ -47,9 +47,10 @@ Cases the spec implies but does not list. Each has a test in the task named.
 | 3. Switch | Task 1 | Swift | mechanical |
 | 4. Move the plugin | Task 0 | Node | mechanical |
 | 5. Answer from the deck | Tasks 1 (fixture), 4 | Node | hard |
-| 6. Docs and contracts | Tasks 1–5 | after both lanes are merged | mechanical |
+| 6. The real signal, end to end | Tasks 2, 5 | after both lanes are merged | hard |
+| 7. Docs and contracts | Tasks 1–6 | after Task 6 | mechanical |
 
-`feature/stream-deck-answers` is the umbrella and holds the Swift lane. The Node lane has its own locked worktree and branch; the controller merges Task 1's fixture into it before Task 5. The lanes share no file except the fixture, which only Task 1 writes. After Task 6: the full gate once, then one PR into main.
+`feature/stream-deck-answers` is the umbrella and holds the Swift lane. The Node lane has its own locked worktree and branch; the controller merges Task 1's fixture into it before Task 5. The lanes share no file except the fixture, which only Task 1 writes. After Task 7: the full gate once, then one PR into main.
 
 ---
 
@@ -115,7 +116,7 @@ package struct LoginKeychain: StreamDeckKeychain    // login keychain, service c
 
 `LoginKeychain` does not reuse `SecItemKeychainBackend`: that one always asks for the data protection keychain and updates in place, and the spec forbids both. It has a pure `addAttributes(_:account:) -> [String: Any]`, so the attributes can be tested.
 
-- [ ] **Step 1: Write the fixture.** `limits`: `{"app_max_age_s": 4, "app_max_ahead_s": 1, "deck_wait_s": 8}`. `key` = bytes 0…31 as base64url. `examples`: these two, and one more with an empty question id and an emoji in the label, whose MAC is computed with Python's `hmac`, not with either implementation:
+- [ ] **Step 1: Write the fixture.** `notification`: `com.watchtower.desktop.deck-answer`. `limits`: `{"app_max_age_s": 4, "app_max_ahead_s": 1, "deck_wait_s": 8}`. `key` = bytes 0…31 as base64url. `examples`: these two, and one more with an empty question id and an emoji in the label, whose MAC is computed with Python's `hmac`, not with either implementation:
 
 | ask | project | question id | option | label | mac |
 |---|---|---|---|---|---|
@@ -171,7 +172,8 @@ func storedAsk(askID: Int64, projectID: Int64) async throws -> OwnerAsk?
                          var workbenches: () -> WorkbenchesViewModel?; var log: (String) -> Void }
     init(keys: StreamDeckKeyStore, environment: Environment)
     @discardableResult func receive(_ raw: String) async -> Refusal?       // nil = handed to answerQuick
-    static func observe(_ receiver: StreamDeckAnswerReceiver)
+    // The app passes no name; a test passes its own, so it never reaches a running Watchtower.
+    @discardableResult static func observe(_ receiver: StreamDeckAnswerReceiver, name: Notification.Name = notificationName) -> any NSObjectProtocol
 }
 ```
 
@@ -193,7 +195,8 @@ The order of checks is spec §5, 1 to 7. The label comes from `ask.payload.quest
 | `testTheOptionIndexIsTheStoredOrder` | options No, Yes (recommended); option 1 stores `Yes` |
 | `testProj12_DeckPressStoresTheCardsAnswerAndDelivery` | two equal asks, one answered by `answerQuick` with the card's row and one by a press: same answer JSON, status and delivery, same typed bytes apart from the ask's number |
 | `testTwoPressesWriteOnce` | two valid presses with different nonces, started together: one stored answer |
-| `testLimitsMatchTheSharedFixture` | `maxAge` and `maxAhead` equal the fixture's |
+| `testLimitsAndNameMatchTheSharedFixture` | `maxAge`, `maxAhead` and `notificationName` equal the fixture's |
+| `testOnlyTheSurvivingInstanceObserves` | in the text of `WatchtowerApp.swift` (read as `AppBodyObservationTests` reads it), `StreamDeckAnswerReceiver.observe(` occurs once, after the duplicate branch's `return` |
 
 - [ ] **Step 2:** Run `make test-swift FILTER=StreamDeckAnswerReceiverTests`. Expected: does not compile, the type is missing.
 - [ ] **Step 3:** Implement the receiver and `storedAsk` (`OwnerAskQueries.visibleAsk`, throwing). Add the `observe` statement.
@@ -255,7 +258,7 @@ Exact copy: section `Stream Deck`; toggle `Answer asks from the Stream Deck`; ca
 **Weight:** hard. **Depends on:** Task 1 (fixture), Task 4.
 
 **Files:**
-- Create: `streamdeck/com.watchtower.deck.sdPlugin/bin/{sign,key,answer}.js`
+- Create: `streamdeck/com.watchtower.deck.sdPlugin/bin/{sign,key,answer}.js`, `bin/post.jxa` (today's `JXA` string moved out of `data.js` to a file, so Task 6 can run the same script)
 - Modify: `bin/{data,screen,draw,plugin}.js`, `manifest.json` (version `0.2.0.0`)
 - Test: `streamdeck/test/{sign,key,answer}.test.js`, `streamdeck/test/screen.test.js`, new SVG files in `streamdeck/testdata/`
 
@@ -279,14 +282,14 @@ Rules the tests pin:
 - `sending` blocks every press in that ask. While one runs, `plugin.js` polls every 500 ms instead of 2 s. An ask that is `sending`, `sent` or `closed` stays on screen after it leaves the open list, so `Screen.update` does not close it.
 - `Back` and `On Mac` always work.
 - `security` runs through `spawn` with the arguments of spec §3; `stop()` ends it on `ws.onclose`, `SIGTERM` and `exit`.
-- The message is posted the way `show()` posts today: JXA, the notification name as the second argument, after the check that the app runs. An app that is not running: `failed` at once.
+- The message is posted the way `show()` posts today: `osascript -l JavaScript bin/post.jxa <json> <notification name>`, after the check that the app runs. An app that is not running: `failed` at once (spec §9).
 - `draw.js` gains `state(name)` and `dimmed(option)`; colours as in `states.png`.
 
 - [ ] **Step 1: Write the failing tests** (fake clock, fake runner).
 
 | File | Tests |
 |---|---|
-| `sign.test.js` | `every fixture example has the fixture's mac`; `the message holds no label and no question id` |
+| `sign.test.js` | `every fixture example has the fixture's mac`; `the message holds no label and no question id`; `the notification name is the fixture's` |
 | `key.test.js` | `Deny is false and keeps no key`; `Allow keeps the decoded key`; `text that is not 32 bytes is refused`; `two reads start one process`; `stop ends the process`; `the key is never in arguments or logs` |
 | `answer.test.js` | `the first press asks and is not sent`; `a press in a second ask during the read starts nothing and sends nothing`; `Allow or Deny makes options live in every ask`; `sent after the answer has this label, then home after 2 s`; `closed for another label, withdrawn and superseded`; `failed at 8 s, live again 2 s later`; `a press during sending does nothing`; `recommended option sends its stored index`; `a failed read is not a closed ask`; `a result belongs to its own ask`; `a new key id asks again`; `the app is not running: failed at once`; `8 s is at least twice the app's limit` (both from the fixture) |
 | `screen.test.js` | fixed SVG of: the ask screen of `boards.png` with 2 and 3 options; each row of `states.png`; `Turn on in Settings`; `Open on Mac` for a Full ask and for a Quick ask without options; a long question ending in `…`; a recommended option without a description showing `Best pick.` alone |
@@ -298,19 +301,34 @@ Rules the tests pin:
 
 ---
 
-### Task 6: Docs and contracts
+### Task 6: The real signal, end to end
 
-**Weight:** mechanical. **Depends on:** Tasks 1–5.
+**Weight:** hard. **Depends on:** Tasks 2, 5, merged into one tree. The other tests call `receive` or use a fake runner; this one proves that a post from the plugin's own script reaches the receiver and writes the answer.
+
+**Files:**
+- Test: `WatchtowerDesktop/Tests/StreamDeckDeliveryTests.swift`
+- Modify: `.github/workflows/ci.yml` (the gate's `swift` paths gain `streamdeck/com.watchtower.deck.sdPlugin/bin/post.jxa`)
+
+- [ ] **Step 1:** Write `testAPostFromThePluginsScriptWritesTheAnswer`: a seeded Quick ask whose option label is not ASCII; a receiver registered with `observe(_:name:)` under a name unique to the test; a signed message posted by `/usr/bin/osascript -l JavaScript <repo>/streamdeck/…/bin/post.jxa <json> <name>`. It asserts exit 0 and the stored answer. The test waits for the receiver's result through an expectation that the environment fulfils, not by polling or a delay. `tearDown` removes the observer and ends the `osascript` process group if it still runs.
+- [ ] **Step 2:** Run `make test-swift FILTER=StreamDeckDeliveryTests`: PASS. This test was never red, so break it once: change the name passed to `observe`, see it fail, restore it.
+- [ ] **Step 3:** `make lint-swift`: clean. Commit: `test(desktop): a press posted by the plugin's script reaches the receiver`.
+
+---
+
+### Task 7: Docs and contracts
+
+**Weight:** mechanical. **Depends on:** Tasks 1–6.
 
 **Files:**
 - Modify: `docs/inventory/agent-actions.md` (AGENT-07 text, Test guards, Changelog), `docs/inventory/workbench.md` (PROJ-12 the same)
 - Modify: `docs/features/stream-deck.md` (complete the note), `docs/features/README.md`, `CLAUDE.md` (one line in Feature Notes; `make deck-test` and `make deck-plugin` in Build & Test)
 - Create: `docs/guide/features/stream-deck.md`; modify `docs/guide/README.md`, `docs/guide/reference/settings.md`
+- Regenerate: the chat prompt golden in `internal/chat`, which holds the guide's page list (`docs/guide/WRITING.md`)
 
 - [ ] **Step 1:** Copy both amendments and guard names from spec §10 word for word. The changelog entries name ask #3046.
 - [ ] **Step 2:** Feature note: the message, the key's life, the order of checks, the deck's states, the v1 limits of spec §1, and that the plugin is installed by hand.
 - [ ] **Step 3:** Guide page, following `docs/guide/WRITING.md`: install the plugin first, then where the switch appears; Allow, not Always Allow, and the remedy; which asks the deck answers; what each state means.
-- [ ] **Step 4:** Run `go test -trimpath ./docs/guide ./internal/inventory`: PASS. Leak check: clean.
+- [ ] **Step 4:** Run `go test -trimpath ./internal/chat -run TestBuildSystemPrompt_Golden -update`; the diff must be the new page's line only. Then `go test -trimpath ./docs/guide ./internal/kb ./internal/chat ./internal/learn ./internal/connectplay ./internal/inventory`: PASS. Leak check: clean.
 - [ ] **Step 5:** Commit: `docs(stream-deck): contracts, feature note and guide page`.
 
 ---
@@ -320,17 +338,17 @@ Rules the tests pin:
 1. Whole-branch review by Claude and `codex-review` together; fixes.
 2. The full gate once: `make test`, `make test-swift`, `make lint-all`, `make deck-test`, and the other CI jobs that run locally.
 3. PR into main; merge after the review converges and CI is green.
-4. `make deck-plugin`, and tell the owner how to install the file. The plugin's version is new, so the Stream Deck software replaces the concept. Answering works once the owner runs an app build that has the receiver; before that the deck shows `Turn on in Settings`.
+4. `make deck-plugin`, and tell the owner how to install the file. After the first app build with the receiver, read the app's log for one real press on the owner's deck, and record the result in the feature note. The plugin's version is new, so the Stream Deck software replaces the concept. Answering works once the owner runs an app build that has the receiver; before that the deck shows `Turn on in Settings`.
 
 ## Spec coverage
 
 | Spec | Task |
 |---|---|
 | §3 key; gate G1 | 1; 0 |
-| §4 message | 1, 5 |
-| §5 receiver, §8 writers and races | 2 |
+| §4 message | 1, 5, 6 |
+| §5 receiver, §8 writers and races | 2, 6 |
 | §6 deck | 4, 5 |
 | §7 switch | 3 |
 | §9 failures | app rows: 1, 2, 3; plugin rows: 5. A quit after the write, a stopped session and a held line are today's `answerQuick` paths, pinned by the PROJ-12 test in 2 |
-| §10 amendments and guards | 2, 6 |
+| §10 amendments and guards | 2, 7 |
 | §11 existing guards | 2 step 4, 3 step 4 |
