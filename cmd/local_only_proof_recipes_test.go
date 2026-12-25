@@ -91,9 +91,31 @@ func readsAll(e *proofEnv) string {
 const readsAllPermissions = "  - tool:list_messages\n  - tool:get_email\n  - tool:get_transcript\n"
 
 // runRecipe runs a recipe of the owner that read raw text of every source.
-func runRecipe(t *testing.T, e *proofEnv, permissions, script string, opts automationstest.SeedOptions) {
+func runRecipe(t *testing.T, e *proofEnv, permissions, script string, opts automationstest.SeedOptions) *db.AutomationRun {
 	t.Helper()
-	runAutomation(t, e, seedRecipe(t, e, permissions, readsAll(e)+script, opts))
+	return runAutomation(t, e, seedRecipe(t, e, permissions, readsAll(e)+script, opts))
+}
+
+// readRefusal is in the refusal of a call to a cloud model after a read
+// (tools.KeptAfterRead). A recipe that broke for another reason sends nothing
+// either, and would prove nothing.
+const readRefusal = "this run may have read"
+
+// wantRefused checks that run ended with that refusal while anything is ticked.
+func wantRefused(t *testing.T, e *proofEnv, run *db.AutomationRun) {
+	t.Helper()
+	if len(e.ticked) > 0 {
+		assert.Equal(t, db.RunFailed, run.Status)
+		assert.Contains(t, run.Error, readRefusal)
+	}
+}
+
+// wantWorked checks that run got its answer, on this Mac or in the cloud.
+func wantWorked(t *testing.T, e *proofEnv, run *db.AutomationRun) {
+	t.Helper()
+	if e.server == serverUp {
+		assert.Equal(t, db.RunSucceeded, run.Status, run.Error)
+	}
 }
 
 // runKept runs a recipe twice: the first run reads every source and keeps the
@@ -105,8 +127,8 @@ func runKept(t *testing.T, e *proofEnv, permissions, script string, opts automat
 	require.Equal(t, db.RunSucceeded, first.Status, first.Error)
 	require.Empty(t, e.cloud.starts(t), "the first run only keeps the text")
 	second := runAutomation(t, e, id)
+	wantRefused(t, e, second)
 	if len(e.ticked) > 0 {
-		assert.Equal(t, db.RunFailed, second.Status)
 		assert.Contains(t, second.Error, "with state.get()")
 	}
 }
@@ -193,25 +215,26 @@ var readBy = []string{"email/body", "email/subject", "meetings/transcript", "sla
 // recipePaths are the calls a script makes with text it read.
 var recipePaths = []proofPath{
 	{name: "llm", tags: []string{"automation.llm"}, shows: readBy, run: func(t *testing.T, e *proofEnv) {
-		runRecipe(t, e, "  - llm:light\n", `return llm("Sum up: " + seen);`, automationstest.SeedOptions{})
+		wantWorked(t, e, runRecipe(t, e, "  - llm:light\n", `return llm("Sum up: " + seen);`, automationstest.SeedOptions{}))
 	}},
 	{name: "llm with input", tags: []string{"automation.llm"}, shows: readBy, run: func(t *testing.T, e *proofEnv) {
-		runRecipe(t, e, "  - llm:light\n", `return llm("Sum up", {input: {text: seen}});`, automationstest.SeedOptions{})
+		wantWorked(t, e, runRecipe(t, e, "  - llm:light\n", `return llm("Sum up", {input: {text: seen}});`, automationstest.SeedOptions{}))
 	}},
 	{name: "llm strong", tags: []string{"automation.llm.strong"}, shows: readBy, run: func(t *testing.T, e *proofEnv) {
-		runRecipe(t, e, "  - llm:strong\n", `return llm("Sum up: " + seen, {tier: "strong"});`, automationstest.SeedOptions{})
+		wantWorked(t, e, runRecipe(t, e, "  - llm:strong\n", `return llm("Sum up: " + seen, {tier: "strong"});`, automationstest.SeedOptions{}))
 	}},
 	{name: "agent", noLocal: true, shows: readBy, run: func(t *testing.T, e *proofEnv) {
-		runRecipe(t, e, "  - agent:run\n  - llm:light\n", `return agent("Handle this: " + seen).text;`, automationstest.SeedOptions{})
+		wantRefused(t, e, runRecipe(t, e, "  - agent:run\n  - llm:light\n", `return agent("Handle this: " + seen).text;`, automationstest.SeedOptions{}))
 	}},
 	{name: "agent, whatever the script says it read", noLocal: true, shows: readBy, run: func(t *testing.T, e *proofEnv) {
-		runRecipe(t, e, "  - agent:run\n  - llm:light\n", `try { throw new Error(seen); } catch (err) { return agent("Handle: " + err.message).text; }`,
-			automationstest.SeedOptions{})
+		wantRefused(t, e, runRecipe(t, e, "  - agent:run\n  - llm:light\n",
+			`try { throw new Error(seen); } catch (err) { return agent("Handle: " + err.message).text; }`, automationstest.SeedOptions{}))
 	}},
 	{name: "session", noLocal: true, shows: readBy, run: func(t *testing.T, e *proofEnv) {
 		wb := proofWorkbench(t, e)
-		runRecipe(t, e, "  - session:start\n", `return session({prompt: "Handle this: " + seen.slice(0, 1500) + seen.slice(-1500), wait: "none"}).status;`,
-			automationstest.SeedOptions{Scope: automations.Scope{Kind: automations.ScopeWorkbench, WorkbenchID: wb}})
+		wantRefused(t, e, runRecipe(t, e, "  - session:start\n",
+			`return session({prompt: "Handle this: " + seen.slice(0, 1500) + seen.slice(-1500), wait: "none"}).status;`,
+			automationstest.SeedOptions{Scope: automations.Scope{Kind: automations.ScopeWorkbench, WorkbenchID: wb}}))
 	}},
 	{name: "agent with text an earlier run kept", noLocal: true, shows: readBy, run: func(t *testing.T, e *proofEnv) {
 		runKept(t, e, "  - agent:run\n  - llm:light\n", `return agent("Handle this: " + kept).text;`, automationstest.SeedOptions{})
@@ -231,7 +254,11 @@ var recipePaths = []proofPath{
 	{name: "plan.compose with text the script read", noLocal: true, shows: readBy, run: func(t *testing.T, e *proofEnv) {
 		ownCopy(t, e, morningBriefID, "morning_brief", "  - builtin:brief.compose\n  - builtin:plan.compose\n",
 			`plan.compose({prompt: builtin.defaultPrompt("plan") + "\nAlso:\n" + seen});`)
-		e.cli(t, "day-plan", "generate")
+		code, out := e.cli(t, "day-plan", "generate")
+		if len(e.ticked) > 0 {
+			assert.NotZero(t, code)
+			assert.Contains(t, out, readRefusal)
+		}
 	}},
 	{name: "tracks.extract with text the script read", shows: readBy, run: func(t *testing.T, e *proofEnv) {
 		ownCopy(t, e, trackMyThreadsID, "tracks", "  - builtin:tracks.extract\n", `tracks.extract({prompt: builtin.defaultPrompt("extract") + "\nAlso:\n" + seen});`)
