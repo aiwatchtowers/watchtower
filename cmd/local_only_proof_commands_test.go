@@ -55,6 +55,7 @@ var printPaths = []printPath{
 	{"automations runs", rowCommand("automation", "automations", "runs"), []string{"slack/runerror"}},
 	{"automations steps", rowCommand("run", "automations", "steps"), []string{"slack/step", "email/step", "meetings/step"}},
 	{"automations dry-run", rowCommand("reader", "automations", "dry-run"), []string{"slack/message", "email/body", "meetings/transcript"}},
+	{"automations show", rowCommand("watch", "automations", "show", "--json"), watchMarks},
 	{"reaction-commands list", fixedCommand("reaction-commands", "list"), []string{"slack/reactionerror"}},
 }
 

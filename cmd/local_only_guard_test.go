@@ -66,6 +66,7 @@ var localOnlyDecisions = map[string]rawDecision{
 	"automations runs":             {rawFilters, "error, summary and start-form values"},
 	"automations steps":            {rawFilters, "arguments, results and errors of each step"},
 	"automations dry-run":          {rawFilters, "error and step results"},
+	"automations show":             {rawFilters, "the instruction a watch gave its track (--json)"},
 	"briefing generate":            {rawFilters, "the error of the recipe's run"},
 	"day-plan generate":            {rawFilters, "the error of the recipe's run"},
 	"tracks generate":              {rawFilters, "the error of the recipe's run"},
@@ -284,6 +285,10 @@ func newRawFixture(t *testing.T) *rawFixture {
 	exec(`INSERT INTO automation_outputs (automation_id, run_id, kind, title, body) VALUES (?, ?, 'inbox', ?, ?)`,
 		a.ID, f.ids["run"], rawSlack, rawSlack)
 
+	w := c.confirmedRecipe(t, "mail-watch", "---\nname: Mail watch\ntrigger: {sync: custom_tracks}\npermissions:\n  - track:scan\n  - tool:list_emails\n"+
+		"---\nWatches.\n\n```js\ntrack.scan({ instruction: String(state.get(\"seen\")) });\n```\n")
+	f.ids["watch"] = idArg(w.ID)
+	insert("watch track", `INSERT INTO tracks (text, origin, instruction, automation_id) VALUES ('Mail watch', 'custom', ?, ?)`, rawEmail, w.ID)
 	exec(`INSERT INTO reaction_commands (account_id, channel_id, message_ts, emoji, status, error)
 		VALUES (1, '1:C1', '1.1', 'eyes', 'failed', ?)`, rawSlack)
 
@@ -361,6 +366,7 @@ func (f *rawFixture) cases() []rawCase {
 		{args: []string{"automations", "steps", id["run"]}, source: slack, raw: rawSlack, keep: "list_messages", hidden: 3},
 		{args: []string{"automations", "steps", id["run"], "--json"}, source: meetings, raw: rawSlack, keep: "get_email", hidden: 3},
 		{args: []string{"automations", "dry-run", id["automation"]}, source: slack, raw: rawSlack, keep: "succeeded", hidden: 1},
+		{args: []string{"automations", "show", id["watch"], "--json"}, source: email, raw: rawEmail, keep: "Mail watch", hidden: 1},
 		{args: []string{"reaction-commands", "list"}, source: slack, raw: rawSlack, keep: "eyes", hidden: 1},
 	}
 }

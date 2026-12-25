@@ -158,6 +158,32 @@ func callAfterRead(t *testing.T, name, reader string, fn PrimitiveFunc, reg Tool
 	return err
 }
 
+func TestRecipeRawSources(t *testing.T) {
+	reg := tools.New(nil)
+	for _, tool := range []*tools.Tool{tools.NewListMessages(), tools.NewListEmails()} {
+		if err := reg.Register(tool); err != nil {
+			t.Fatal(err)
+		}
+	}
+	recipe := func(permission string) string {
+		return "---\nname: Watch\ntrigger: {sync: custom_tracks}\npermissions:\n  - track:scan\n" + permission +
+			"---\nWatches.\n\n```js\ntrack.scan({ instruction: \"x\" });\n```\n"
+	}
+	for text, want := range map[string][]string{
+		recipe(""):                       nil,
+		recipe("  - tool:list_emails\n"): {config.LocalOnlyEmail},
+		recipe("  - tool:gone\n"):        tools.AllLocalSources(),
+		"not a recipe":                   tools.AllLocalSources(),
+	} {
+		got := RecipeRawSources(&db.Automation{Slug: "watch-1", Scope: string(ScopePersonal), RecipeText: text}, reg)
+		slices.Sort(got)
+		slices.Sort(want)
+		if !slices.Equal(slices.Compact(got), want) {
+			t.Errorf("%.90q: %v, want %v", text, got, want)
+		}
+	}
+}
+
 // The notes do not use up the owner's room in the state.
 func TestCommitBuffer_NotesAreNotCounted(t *testing.T) {
 	b := NewCommitBuffer(nil)

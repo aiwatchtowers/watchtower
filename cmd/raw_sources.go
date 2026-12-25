@@ -2,8 +2,11 @@ package cmd
 
 import (
 	"log"
+	"sync"
 
+	"watchtower/internal/automations"
 	"watchtower/internal/config"
+	"watchtower/internal/db"
 	"watchtower/internal/tools"
 )
 
@@ -25,6 +28,21 @@ func keptRawSources() []string {
 		}
 	}
 	return ticked
+}
+
+// recipeSourcesFor tells which sources' raw text the script of an automation may
+// read (tools.Registry.SetRecipeSources). The registry that knows the tools is
+// built at the first question: buildToolRegistry itself asks for this function.
+func recipeSourcesFor(cfg *config.Config, database *db.DB) func(automationID int64) []string {
+	registry := sync.OnceValue(func() *tools.Registry { return buildAutomationRegistry(cfg, database) })
+	return func(automationID int64) []string {
+		a, err := database.GetAutomation(automationID)
+		if err != nil {
+			log.Printf("on this Mac only: automation %d counts as reading every source: %v", automationID, err)
+			return tools.AllLocalSources()
+		}
+		return automations.RecipeRawSources(a, registry())
+	}
 }
 
 // hiddenSourcesFor is keptRawSources for a server or a loop started from cfg.

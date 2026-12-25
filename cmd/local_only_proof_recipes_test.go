@@ -283,6 +283,53 @@ func scanMine(t *testing.T, e *proofEnv, script string, args ...string) int {
 	return id
 }
 
+// The track keeps the instruction its scan was given, for the owner's screen. An
+// agent that reads the track gets it only while no source the recipe may read is
+// ticked.
+func TestLocalOnlyProof_WatchInstructionStaysOnThisMac(t *testing.T) {
+	scan := "track.scan({ instruction: instruction + "
+	for name, script := range map[string]func(e *proofEnv) string{
+		"read in this run":        scansWhatItRead,
+		"kept by an earlier run":  func(e *proofEnv) string { return keepsAll(e) + scan + "kept });" },
+		"all an earlier run kept": func(e *proofEnv) string { return keepsAll(e) + scan + "JSON.stringify(state.all()) });" },
+	} {
+		for _, ticked := range [][]string{nil, proofSources} {
+			t.Run(name+", ticked "+strings.Join(ticked, "+"), func(t *testing.T) {
+				e := newProofEnv(t, proofRun{provider: "claude", ticked: ticked}, nil)
+				id := scanMine(t, e, script(e))
+				e.cli(t, "tracks", "scan", fmt.Sprint(id))
+				assert.NotEmpty(t, marksIn(joinStarts(e.cloud.starts(t))+e.local.payload()), "a scan had the text")
+				tr, err := e.d.GetTrackByID(id)
+				require.NoError(t, err)
+				assert.Subset(t, marksIn(tr.Instruction), readBy, "the owner's screen shows it")
+				for _, text := range mcpResults(t, []toolUse{{"get_track", fmt.Sprintf(`{"id":%d}`, id)}, {"list_tracks", `{}`}}, "--config", flagConfig) {
+					assert.Contains(t, text, "Refund decision")
+					if len(ticked) == 0 {
+						assert.Subset(t, marksIn(text), readBy)
+						continue
+					}
+					assert.Empty(t, marksIn(text))
+					assert.Contains(t, text, "kept on this Mac")
+				}
+			})
+		}
+	}
+}
+
+// The recipe Watchtower writes for a watch reads nothing raw: its instruction is
+// the owner's own words and stays readable.
+func TestLocalOnlyProof_OwnWatchInstructionStaysReadable(t *testing.T) {
+	e := newProofEnv(t, proofRun{provider: "claude", ticked: proofSources}, nil)
+	e.moved(t, customTracksID)
+	id, a := e.watchedTrack(t, "the budget of acme")
+	texts := mcpResults(t, []toolUse{{"get_track", fmt.Sprintf(`{"id":%d}`, id)}, {"list_tracks", `{}`}}, "--config", flagConfig)
+	t.Setenv(agentEnvMarkers[0], "1")
+	_, shown := e.cli(t, "automations", "show", fmt.Sprint(a.ID), "--json")
+	for _, text := range append(texts, shown) {
+		assert.Contains(t, text, "the budget of acme")
+	}
+}
+
 // A script can put what it read into the error it ends with. The commands that
 // print a run's error print it to the owner, and to an agent only while nothing
 // is ticked.

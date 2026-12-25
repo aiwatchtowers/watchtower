@@ -20,6 +20,7 @@ const (
 	meetingMarker = "zebrafinch-meeting"
 	chatMarker    = "zebrafinch-chat"
 	imapMarker    = "zebrafinch-imap"
+	watchMarker   = "zebrafinch-watch"
 )
 
 // rawFixture is a database where every kept source holds its marker, and a
@@ -62,6 +63,9 @@ func newRawFixture(t *testing.T) *rawFixture {
 	}
 	run(`INSERT INTO tracks (id, text, source_refs) VALUES (5, 'track words', ?)`,
 		`[{"ts":"1750000000.000100","author":"anna","text":"`+slackMarker+`"}]`)
+	run(`INSERT INTO automations (id, scope, slug, path) VALUES (1, 'personal', 'watch-6', 'watch-6.md'), (2, 'personal', 'watch-8', 'watch-8.md')`)
+	run(`INSERT INTO tracks (id, text, origin, instruction, automation_id) VALUES (6, 'watch words', 'custom', ?, 1),
+		(8, 'plain words', 'custom', 'watch the refund', 2), (10, 'own words', 'custom', 'watch the invoice', NULL)`, watchMarker)
 	for i, doc := range []struct{ id, source, text string }{
 		{"slack:1", "slack", slackMarker}, {"gmail:1", "gmail", mailMarker},
 		{"transcript:7", "transcript", meetingMarker}, {"recap:3", "recap", "recap words"},
@@ -73,6 +77,9 @@ func newRawFixture(t *testing.T) *rawFixture {
 
 	f := &rawFixture{reg: New(d)}
 	f.reg.SetHiddenSources(func() []string { return f.ticked })
+	f.reg.SetRecipeSources(func(id int64) []string { // recipe 1 may read mail, recipe 2 nothing raw
+		return map[int64][]string{1: {config.LocalOnlyEmail}}[id]
+	})
 	for _, tool := range []*Tool{
 		NewListMessages(), NewListEmails(), NewGetEmail(), NewListTranscripts(), NewGetTranscript(),
 		NewGetMeetingRecap(), NewGetTaskContext(), NewGetIdea(), NewListInbox(), NewGetTrack(), NewListTracks(),
@@ -116,7 +123,8 @@ func rawCases() []rawCase {
 		{tool: "get_idea", args: `{"id":9}`, markers: map[string]string{slackMarker: slack, mailMarker: email, imapMarker: email, meetingMarker: meetings, chatMarker: ""}, stays: "jira words"},
 		{tool: "list_inbox", args: `{}`, markers: map[string]string{slackMarker: slack, mailMarker: email, chatMarker: ""}, stays: "jira words"},
 		{tool: "get_track", args: `{"id":5}`, markers: map[string]string{slackMarker: slack}, stays: "track words"},
-		{tool: "list_tracks", args: `{}`, markers: map[string]string{slackMarker: slack}, stays: "1750000000.000100"},
+		{tool: "get_track", args: `{"id":6}`, markers: map[string]string{watchMarker: email}, stays: "watch words"},
+		{tool: "list_tracks", args: `{}`, markers: map[string]string{slackMarker: slack, watchMarker: email}, stays: "1750000000.000100"},
 		{tool: "search_knowledge", args: `{"queries":["quokka"]}`, markers: map[string]string{slackMarker: slack, mailMarker: email, meetingMarker: meetings}, stays: "recap words"},
 		{tool: "search_knowledge", args: `{"queries":["quokka"],"sources":["gmail","imap"]}`, markers: map[string]string{mailMarker: email}, refused: true},
 		{tool: "get_knowledge_document", args: `{"ref":"slack:1"}`, markers: map[string]string{slackMarker: slack}, refused: true},
@@ -168,6 +176,26 @@ func contains(list []string, s string) bool {
 		}
 	}
 	return false
+}
+
+// A watch's instruction is hidden only while its recipe may read a ticked
+// source, and the reader is told so. Without the recipes' sources any counts.
+func TestRaw_WatchInstruction(t *testing.T) {
+	f := newRawFixture(t)
+	read := func(id string) string {
+		out, err := f.read("get_track", `{"id":`+id+`}`, Binding{})
+		require.NoError(t, err)
+		return out
+	}
+	f.ticked = AllLocalSources()
+	assert.Contains(t, read("6"), KeptOnThisMac(config.LocalOnlyEmail))
+	assert.Contains(t, read("8"), "watch the refund")
+	assert.Contains(t, read("10"), "watch the invoice")
+	f.reg.SetRecipeSources(nil)
+	assert.NotContains(t, read("8"), "watch the refund")
+	assert.Contains(t, read("10"), "watch the invoice")
+	f.ticked = nil
+	assert.Contains(t, read("6"), watchMarker)
 }
 
 // Every trigger the Inbox can hold is classified; an unknown one is hidden while

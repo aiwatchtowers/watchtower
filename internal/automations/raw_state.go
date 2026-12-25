@@ -124,6 +124,21 @@ func (m *Manifest) readableRawSources(reg ToolRegistry) []string {
 	return out
 }
 
+// RecipeRawSources are the sources whose raw text the script of a may read by
+// its recipe's permissions, all of them when the recipe does not parse.
+func RecipeRawSources(a *db.Automation, reg ToolRegistry) []string {
+	scope := ScopeOf(*a)
+	r, err := ParseRecipe(a.Slug, []byte(a.RecipeText), scope)
+	if err != nil {
+		return tools.AllLocalSources()
+	}
+	m, err := ParseManifest(r.Permissions, r.Outputs, scope)
+	if err != nil {
+		return tools.AllLocalSources()
+	}
+	return m.readableRawSources(reg)
+}
+
 // stateRead is the summary of a state.get() or state.all() step whose value can
 // hold text: rawReads reads the sources back, also in a resumed run, whose
 // value comes from its log and not from the state as it is now.

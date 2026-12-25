@@ -10,7 +10,6 @@ import (
 	"strings"
 	"time"
 
-	"watchtower/internal/config"
 	"watchtower/internal/db"
 )
 
@@ -266,7 +265,7 @@ func NewListTracks() *Tool {
 		Access:      AccessRead,
 		CompanyData: true,
 		RawText:     RawFilter,
-		RawSources:  []string{config.LocalOnlySlack},
+		RawSources:  AllLocalSources(), // a watch instruction can quote any
 		Execute: func(_ context.Context, d *db.DB, call Call) (any, error) {
 			var a listTracksArgs
 			if err := json.Unmarshal(call.Args, &a); err != nil {
@@ -302,7 +301,7 @@ func NewGetTrack() *Tool {
 		Access:      AccessRead,
 		CompanyData: true,
 		RawText:     RawFilter,
-		RawSources:  []string{config.LocalOnlySlack},
+		RawSources:  AllLocalSources(), // a watch instruction can quote any
 		Execute: func(_ context.Context, d *db.DB, call Call) (any, error) {
 			var a getTrackArgs
 			if err := json.Unmarshal(call.Args, &a); err != nil {

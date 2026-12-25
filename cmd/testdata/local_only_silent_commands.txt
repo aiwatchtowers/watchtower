@@ -46,7 +46,6 @@ automations reset
 automations run
 automations save
 automations session-ended
-automations show
 automations session-launched
 automations templates
 automations upgrade-builtins
