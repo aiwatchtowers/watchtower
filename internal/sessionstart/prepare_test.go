@@ -23,6 +23,7 @@ import (
 	"watchtower/internal/agentkind"
 	"watchtower/internal/db"
 	"watchtower/internal/devpack"
+	"watchtower/internal/fsutil"
 	"watchtower/internal/harness"
 	"watchtower/internal/harness/opencode"
 	"watchtower/internal/hub/actions/handlers"
@@ -228,13 +229,15 @@ func TestALostLaunchLeavesTheLiveRunAsItIs(t *testing.T) {
 				w.launched(res.SessionID)
 				w.reapAll()
 			}
+			d.Brief = func(context.Context, *db.DB, BriefRequest) func() string { return func() string { return "ours" } }
 			plugin := filepath.Join(w.sessionDir(res.SessionID), "plugins", "watchtower", "index.ts")
 			var installed []byte
 			raced := false
 			race := func(row int64) {
 				raced = true
 				r := w.row(row)
-				in := harness.PrepareInput{Workspace: filepath.Dir(w.dbPath), DBPath: w.dbPath, Row: row, SessionID: r.claudeID, HookBinary: d.CLIPath}
+				in := harness.PrepareInput{Workspace: filepath.Dir(w.dbPath), DBPath: w.dbPath, Row: row, SessionID: r.claudeID, HookBinary: d.CLIPath,
+					Brief: "the live run's"}
 				_, err := PrepareSession(context.Background(), r.kind, r.folder, in, w.wb)
 				assert.NoError(t, err)
 				installed, err = os.ReadFile(plugin)
@@ -265,6 +268,9 @@ func TestALostLaunchLeavesTheLiveRunAsItIs(t *testing.T) {
 			now, err := os.ReadFile(plugin)
 			require.NoError(t, err)
 			assert.Equal(t, string(installed), string(now))
+			b, err := os.ReadFile(filepath.Join(w.sessionDir(res.SessionID), "workbench-brief.md"))
+			require.NoError(t, err)
+			assert.Equal(t, "the live run's\n", string(b))
 		})
 	}
 }
@@ -674,9 +680,14 @@ func TestPrepareSessionBesideAStart(t *testing.T) {
 func TestPrepareSession_NothingForTheOthers(t *testing.T) {
 	ws := t.TempDir()
 	for _, agent := range []string{"", "shell", "claude", "codex"} {
-		env, err := PrepareSession(t.Context(), agent, ws, harness.PrepareInput{Workspace: ws, Row: 1}, 1)
+		env, err := PrepareSession(t.Context(), agent, ws, harness.PrepareInput{Workspace: ws, Row: 1, Brief: "the board"}, 1)
 		require.NoError(t, err, agent)
 		assert.Empty(t, env, agent)
+		d := Deps{Brief: func(context.Context, *db.DB, BriefRequest) func() string {
+			t.Errorf("a brief was built for %q", agent)
+			return func() string { return "x" }
+		}}
+		assert.Empty(t, d.brief(t.Context(), 1, 1, agentkind.Kind(agent))())
 	}
 	entries, err := os.ReadDir(ws)
 	require.NoError(t, err)
@@ -828,4 +839,121 @@ func TestCheckWatchmanStart(t *testing.T) {
 	assert.NoError(t, p.CheckWatchmanStart(context.Background(), "no-such-agent"))
 	def = "claude"
 	assert.NoError(t, p.CheckWatchmanStart(context.Background(), ""))
+}
+
+// A run that comes up after our last look, while our files are written: the
+// host refuses ours and nothing is recorded as a failure. The brief on disk is
+// then ours, whole, and the refused launch is answered as already running.
+func TestALaunchRefusedAfterItsFilesAreWritten(t *testing.T) {
+	w := newWorld(t)
+	d := w.preparedDeps()
+	d.Brief = func(context.Context, *db.DB, BriefRequest) func() string { return func() string { return "ours" } }
+	res, err := Begin(context.Background(), d, handlers.StartRequest{Workbench: w.wb, Target: ptr(w.target("Ship it")), Place: "folder"})
+	require.NoError(t, err)
+	raced := false
+	loginEnv := d.LoginEnv
+	d.LoginEnv = func() map[string]string { // read while the files are made
+		if !raced {
+			raced = true
+			_, err := w.client().Launch(context.Background(), sessionhost.LaunchReq{
+				Row: res.SessionID, Run: "desktop-run", Executable: "/bin/sh", Args: []string{"-c", "exec cat"},
+				Cwd: w.folder, Cols: 80, Rows: 24, Scope: sessionhost.Scope(w.dbPath),
+			})
+			assert.NoError(t, err)
+		}
+		if loginEnv == nil {
+			return nil
+		}
+		return loginEnv()
+	}
+	require.ErrorIs(t, Finish(context.Background(), d, res.SessionID, "folder", "", false), ErrAlreadyLaunched)
+	require.True(t, raced)
+	run, ok := findRun(w.list(), sessionhost.Scope(w.dbPath), res.SessionID)
+	require.True(t, ok)
+	assert.Equal(t, "desktop-run", run.Run)
+	assert.Empty(t, w.row(res.SessionID).agentError)
+	b, err := os.ReadFile(filepath.Join(w.sessionDir(res.SessionID), "workbench-brief.md"))
+	require.NoError(t, err)
+	assert.Equal(t, "ours\n", string(b))
+}
+
+// The brief takes seconds at worst: no other start of the workbench waits for
+// it on the placement lock.
+func TestTheBriefIsBuiltBeforeThePlacementLock(t *testing.T) {
+	w := newWorld(t)
+	d := w.preparedDeps()
+	var order []string
+	d.Brief = func(context.Context, *db.DB, BriefRequest) func() string {
+		order = append(order, "brief")
+		return func() string { return "x" }
+	}
+	stubPlacementLock(t, func(ctx context.Context, path string) (func(), error) {
+		order = append(order, "lock")
+		return fsutil.LockFile(ctx, path)
+	})
+	res, err := Begin(context.Background(), d, handlers.StartRequest{Workbench: w.wb, Target: ptr(w.target("Ship it")), Place: "folder"})
+	require.NoError(t, err)
+	order = nil
+	require.NoError(t, Finish(context.Background(), d, res.SessionID, "folder", "", false))
+	w.launched(res.SessionID)
+	assert.Equal(t, []string{"brief", "lock"}, order)
+}
+
+// The text is made once the row has its folder: a session worktree's own
+// rules can differ from those of the folder the row was created with.
+func TestTheBriefIsFinishedInTheSessionsFolder(t *testing.T) {
+	w := newWorld(t)
+	d := w.preparedDeps()
+	folder := func(row int64) (path string) {
+		assert.NoError(t, w.db.QueryRow(`SELECT folder_path FROM terminal_sessions WHERE id = ?`, row).Scan(&path))
+		return path
+	}
+	var before, after string
+	d.Brief = func(_ context.Context, _ *db.DB, r BriefRequest) func() string {
+		before = folder(r.Row)
+		return func() string { after = folder(r.Row); return "x" }
+	}
+	moved := t.TempDir()
+	res, err := Start(context.Background(), d, handlers.StartRequest{Workbench: w.wb, Target: ptr(w.target("Ship it")), Dir: moved})
+	require.NoError(t, err)
+	w.launched(res.SessionID)
+	assert.NotEqual(t, moved, before, "the case needs a row that moves")
+	assert.Equal(t, moved, after)
+}
+
+// Every launch hands the agent a new workbench brief of its own row; an
+// earlier launch's never stays. Opening the running session builds none.
+func TestStartWritesTheBrief(t *testing.T) {
+	w := newWorld(t)
+	d := w.preparedDeps()
+	var asked []BriefRequest
+	d.Brief = func(_ context.Context, database *db.DB, r BriefRequest) func() string {
+		assert.Same(t, w.db, database)
+		asked = append(asked, r)
+		text := "brief " + strconv.Itoa(len(asked))
+		return func() string { return text }
+	}
+	tid := w.target("Ship it")
+	res, err := Start(context.Background(), d, handlers.StartRequest{Workbench: w.wb, Target: ptr(tid), Place: "folder"})
+	require.NoError(t, err)
+	w.launched(res.SessionID)
+	file := filepath.Join(w.sessionDir(res.SessionID), "workbench-brief.md")
+	brief := func() string {
+		b, err := os.ReadFile(file)
+		require.NoError(t, err)
+		return string(b)
+	}
+	assert.Equal(t, "brief 1\n", brief())
+	assert.NotContains(t, w.stubFile("argv", res.SessionID), "brief 1", "never in the prompt")
+
+	w.reapAll()
+	_, err = Start(context.Background(), d, handlers.StartRequest{Workbench: w.wb, Target: ptr(tid), OpenExisting: true})
+	require.NoError(t, err)
+	w.launched(res.SessionID)
+	assert.Equal(t, "brief 2\n", brief())
+	r := BriefRequest{Workbench: w.wb, Row: res.SessionID, Agent: string(opencode.ID)}
+	_, err = Start(context.Background(), d, handlers.StartRequest{Workbench: w.wb, Target: ptr(tid), OpenExisting: true})
+	require.NoError(t, err)
+	assert.Equal(t, "brief 2\n", brief())
+	assert.Equal(t, []BriefRequest{r, r}, asked)
 }
