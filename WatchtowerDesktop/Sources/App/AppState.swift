@@ -53,6 +53,7 @@ final class AppState {
     @ObservationIgnored private(set) lazy var backgroundAIRefresher = makeBackgroundAIRefresher() // #1886, started with the policy
     var backgroundAIConsentSheet = BackgroundAIConsentSheet() // #1886, AppState+BackgroundAI
     @ObservationIgnored private(set) lazy var localOnlySettings = makeLocalOnlySettings() // a write or a test outlives the Settings window
+    @ObservationIgnored private(set) lazy var localModelSetup = makeLocalModelSetup() // a download outlives the sheet and Settings
     var localOnly = LocalOnlySettings.off // for what a screen draws, `reloadLocalOnly()`; a press reads the file itself
     var isDBAvailable: Bool { databaseManager != nil }
 
@@ -90,8 +91,7 @@ final class AppState {
     /// The owner (`OwnerQueries.resolve`, OWNER-01); unknown → `NoOwnerEmptyState` (OWNER-02). Re-read on
     /// DB open, account reloads and Day Plan/Briefings/Inbox appear (the daemon fills Jira's cross-process).
     private(set) var owner: Owner = .unknown
-    /// With the owner unknown, the source still to report it (`OwnerQueries.pendingIdentitySource`).
-    private(set) var ownerPendingSource: String?
+    private(set) var ownerPendingSource: String? // owner unknown: the source still to report it (`pendingIdentitySource`)
 
     var settingsTab: SettingsTab = .general // the Settings window's selected tab: an in-app link opens Settings on it
     var settingsAnchor: SettingsAnchor? // a section the tab scrolls to once it shows (the tab clears it)
@@ -1566,9 +1566,8 @@ final class AppState {
         initFeatureViewModels(manager: manager)
     }
 
-    /// Builds every feature ViewModel and starts their sync-tolerant polling,
-    /// once the DB is open and splash has decided to hand off to the main UI.
-    /// Pulled out of `initialize()` to keep that function under the lint limit.
+    /// Builds every feature ViewModel and starts their sync-tolerant polling, once the DB is open
+    /// and splash hands off to the main UI. Out of `initialize()` for the lint limit.
     private func initFeatureViewModels(manager: DatabaseManager) {
         startNotificationRoutes(dbPool: manager.dbPool) // before every center that posts
         initCalendar(dbPool: manager.dbPool)
@@ -1594,7 +1593,7 @@ final class AppState {
         initAccountPurges(dbPool: manager.dbPool, cliRunner: ProcessCLIRunner.makeDefault())
         initSlackLive(dbPool: manager.dbPool, cliRunner: ProcessCLIRunner.makeDefault())
         startDigestWatcher(dbPool: manager.dbPool)
-        startMeetingReminders(dbPool: manager.dbPool); initLocalSentWatch(dbPool: manager.dbPool)
+        startMeetingReminders(dbPool: manager.dbPool); initLocalSentWatch(dbPool: manager.dbPool); readLocalModelSetup()
         startWarmEnginePolicy(dbPool: manager.dbPool)
         readinessCenter.start(pool: manager.dbPool)
         homeCenter.beginReading(pool: manager.dbPool)
