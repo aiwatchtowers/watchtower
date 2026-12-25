@@ -206,6 +206,22 @@ func TestAutomationAgent_RefusedAfterAPrimitiveReadKeptText(t *testing.T) {
 	}
 }
 
+// While sending is open a call of the guard goes to the cloud, but an agent()
+// still gets no text of a kept source.
+func TestAutomationAgent_RefusedWhileSendingIsOpen(t *testing.T) {
+	_, cfg := sendingFixture(t)
+	_, _, _, err := cliGenerator(cfg).Generate(slackCall(), "s", "u", "")
+	require.NoError(t, err, "sending is open")
+
+	stub := newClaudeStub(t, `{"type":"result","result":"done","usage":{"input_tokens":1,"output_tokens":1}}`)
+	cfg.ClaudePath = stub.path
+	run := waitingAgentRun(t, cfg)
+	assert.Equal(t, db.RunFailed, run.Status)
+	assert.Contains(t, run.Error, "Slack is kept on this Mac")
+	assert.Zero(t, stub.pid(), "no child started")
+	assert.Equal(t, []string{config.LocalOnlySlack}, keptRawSources(), "what session() is refused by")
+}
+
 // An agent() on this Mac reads a kept source by itself; what it returns to the
 // script goes to no agent() on a cloud model. One that read nothing marks nothing.
 func TestAutomationAgent_LocalAgentsAnswerReachesNoCloudModel(t *testing.T) {
