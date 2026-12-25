@@ -101,21 +101,29 @@ func hookNotice(agent harness.Harness, err error) string {
 	return fmt.Sprintf(hookNoticeHead, agent.Info().DisplayName) + err.Error() + hookNoticeTail
 }
 
-// withHookNotice is the start notice held with agent's sentences of an
-// earlier launches (hookNotice, checkNotice), every copy of them, replaced by
-// sentence, this launch's ("" = it has none); everything else in it (the
-// placement, the setup command, a head without its tail) stays. The setup command's line ends with the command the
-// owner copies, so the sentence goes before it. Swift twin: HookNotice
-// (HookNotice.swift); both run testdata/start_notice.json.
+// withHookNotice is the start notice held with agent's sentences of earlier
+// launches (hookNotice, checkNotice), every copy of them, replaced by
+// sentence, this launch's ("" = it has none). A sentence runs from its tail
+// back to the nearest head of its kind; everything else (the placement, the
+// setup command, a head without its tail) stays. The setup command's line
+// ends with the command the owner copies, so the sentence goes before it.
+// Swift twin: HookNotice (HookNotice.swift); both run
+// testdata/start_notice.json.
 func withHookNotice(held string, agent harness.Harness, sentence string) string {
 	kept := []string{held}
 	for _, frame := range [][2]string{{hookNoticeHead, hookNoticeTail}, {checkNoticeHead, checkNoticeTail}} {
 		head := fmt.Sprintf(frame[0], agent.Info().DisplayName)
 		for i := 0; i < len(kept); i++ { // the text after a sentence is the next part
-			before, rest, _ := strings.Cut(kept[i], head)
-			if _, after, ok := strings.Cut(rest, frame[1]); ok {
-				kept = slices.Replace(kept, i, i+1, before, after)
+			first := strings.Index(kept[i], head)
+			if first < 0 {
+				continue
 			}
+			before, after, ok := strings.Cut(kept[i][first+len(head):], frame[1])
+			if !ok {
+				continue
+			}
+			before = kept[i][:first+len(head)] + before
+			kept = slices.Replace(kept, i, i+1, before[:strings.LastIndex(before, head)], after)
 		}
 	}
 	if len(kept) == 1 && sentence == "" {

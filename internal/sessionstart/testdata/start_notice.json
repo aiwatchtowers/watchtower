@@ -151,6 +151,24 @@
       "held": "Watchtower could not check for an earlier Copilot conversation of this session: x. Moved.",
       "sentence": "",
       "want": "Watchtower could not check for an earlier Copilot conversation of this session: x. Moved."
+    },
+    {
+      "name": "a head without its end before a whole sentence",
+      "held": "Watchtower could not check for an earlier Copilot conversation of this session: x. Moved. {doubt} Setup failed.",
+      "sentence": "",
+      "want": "Watchtower could not check for an earlier Copilot conversation of this session: x. Moved. Setup failed."
+    },
+    {
+      "name": "a hooks head without its end before a pile",
+      "held": "Watchtower's Copilot hooks are not installed, so the board will not follow this session: x. Moved. {old} {now}",
+      "sentence": "{now}",
+      "want": "Watchtower's Copilot hooks are not installed, so the board will not follow this session: x. Moved. {now}"
+    },
+    {
+      "name": "heads without their ends of both kinds",
+      "held": "Watchtower could not check for an earlier Copilot conversation of this session: x. Moved. Watchtower's Copilot hooks are not installed, so the board will not follow this session: x. Moved. {doubt} {old}",
+      "sentence": "{doubt}",
+      "want": "Watchtower could not check for an earlier Copilot conversation of this session: x. Moved. Watchtower's Copilot hooks are not installed, so the board will not follow this session: x. Moved. {doubt}"
     }
   ]
 }

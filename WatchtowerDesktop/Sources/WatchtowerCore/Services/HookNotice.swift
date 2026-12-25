@@ -46,6 +46,12 @@ package enum HookNotice {
         split(held, agent: displayName).found.reduce(into: []) { if !$0.contains($1) { $0.append($1) } }
     }
 
+    /// Whether `held` says that the agent's hooks did not go in at the row's last launch.
+    package static func saysHooksMissing(_ held: String, agent displayName: String) -> Bool {
+        let head = frames(displayName)[0].head
+        return held.contains(head) && split(held, agent: displayName).found.contains { $0.hasPrefix(head) }
+    }
+
     /// `text` without any copy of `sentence`.
     package static func removing(_ sentence: String, from text: String) -> String {
         joined(text.components(separatedBy: sentence))
@@ -65,8 +71,9 @@ package enum HookNotice {
         throw HookNoticeError.keepsChanging
     }
 
-    /// `held` cut at the agent's sentences. A head without its tail is
-    /// another text and stays.
+    /// `held` cut at the agent's sentences: from a tail back to the nearest
+    /// head of its kind. A head without its tail is another text and stays,
+    /// also before a whole sentence.
     private static func split(_ held: String, agent displayName: String) -> (kept: [String], found: [String]) {
         var kept = [held]
         var found: [String] = []
@@ -81,8 +88,9 @@ package enum HookNotice {
                     kept.append(part)
                     continue
                 }
-                kept.append(String(part[..<head.lowerBound]))
-                found.append(String(part[head.lowerBound..<tail.upperBound]))
+                let start = part.range(of: frame.head, options: [.literal, .backwards], range: head.lowerBound..<tail.lowerBound) ?? head
+                kept.append(String(part[..<start.lowerBound]))
+                found.append(String(part[start.lowerBound..<tail.upperBound]))
                 rest.insert(String(part[tail.upperBound...]), at: 0)
             }
         }
