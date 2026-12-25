@@ -61,12 +61,12 @@ func recordedHome(runtimeDir, sessionID string) string {
 	return recordedHomeIn(runtimeDir, sessionID, func() []string {
 		homes, _ := recordedHomes(runtimeDir) // unreadable: no record
 		return homes
-	})
+	}, holdsSession)
 }
 
 // recordedHomeIn is recordedHome with the recorded homes from homes, which
 // is asked only for a session with no record of its own.
-func recordedHomeIn(runtimeDir, sessionID string, homes func() []string) string {
+func recordedHomeIn(runtimeDir, sessionID string, homes func() []string, holds func(dir, id string) bool) string {
 	if runtimeDir == "" || !terminal.IsSessionID(sessionID) {
 		return ""
 	}
@@ -74,7 +74,7 @@ func recordedHomeIn(runtimeDir, sessionID string, homes func() []string) string 
 		return home
 	}
 	for _, home := range homes() {
-		if holdsSession(home, sessionID) {
+		if holds(home, sessionID) {
 			return home
 		}
 	}

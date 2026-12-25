@@ -35,10 +35,23 @@ const analyticsParserVersion = 3
 
 // SessionLogFile is the session's events.jsonl under the Copilot home e
 // names for it (homeDir; agentlog.SessionLogs), in its one canonical spelling; the stored
-// path is not followed (locateSessionLog).
+// path is not followed (locateSessionLog). The search for the home keeps the
+// same rule: a log behind a symlink is not opened, not even to see whether
+// that home is the session's. When the log is found nowhere, the session's
+// own recorded home answers, so one that cannot be read is an error, not a
+// missing log.
 func (Module) SessionLogFile(e harness.Env, sessionID, _ string) (string, bool, error) {
 	e.Session = sessionID
-	return locateSessionLog(homeDir(e), sessionID)
+	homes := func() []string {
+		homes, _ := recordedHomes(e.LaunchDir) // unreadable: no record
+		return homes
+	}
+	p, ok, err := locateSessionLog(homeDirIn(e, homes, holdsPlainLog), sessionID)
+	if _, override := e.Overrides[ID]; ok || err != nil || override {
+		return p, ok, err
+	}
+	own := recordedHomeIn(e.LaunchDir, sessionID, func() []string { return nil }, holdsPlainLog)
+	return locateSessionLog(own, sessionID)
 }
 
 // SessionLogParserVersion is analyticsParserVersion (agentlog.SessionLogs).

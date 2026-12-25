@@ -330,17 +330,21 @@ func TestCopilotImportSkipsForeignSessions(t *testing.T) {
 	assert.Equal(t, info.ModTime(), after.ModTime(), "the foreign log is left as it was")
 }
 
-// AGENTLOG-05, copilot: a scan, and a second one, leaves every entry of the
+// AGENTLOG-05, copilot: a first scan, and one of the grown log, leaves every entry of the
 // Copilot home as it was (mode, mtime, bytes), with nothing added or removed.
 func TestAgentlog05_CopilotReadOnly(t *testing.T) {
 	f := newImportFixture(t)
 	f.write(importSession, analyticsFixture(t))
 	f.session(f.wb, string(ID), importSession)
-	before := homeSnapshot(t, f.home)
+	read := 0
 	for range 2 {
+		before := homeSnapshot(t, f.home)
 		require.NoError(t, f.scan().FirstFailure)
-		require.NotZero(t, f.count(`SELECT COUNT(*) FROM agent_log_events`), "the log was read")
+		n := f.count(`SELECT COUNT(*) FROM agent_log_events`)
+		require.Greater(t, n, read, "the log was read")
+		read = n
 		assert.Equal(t, before, homeSnapshot(t, f.home))
+		f.write(importSession, []byte(evLine("tool.execution_start", `{"toolCallId":"late","toolName":"view","arguments":{}}`, 30)))
 	}
 }
 

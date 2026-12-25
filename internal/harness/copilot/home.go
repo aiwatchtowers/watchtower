@@ -21,15 +21,16 @@ func homeDir(e harness.Env) string {
 	return homeDirIn(e, func() []string {
 		homes, _ := recordedHomes(e.LaunchDir) // unreadable: no record
 		return homes
-	})
+	}, holdsSession)
 }
 
-// homeDirIn is homeDir with the recorded homes from homes (recordedHomeIn).
-func homeDirIn(e harness.Env, homes func() []string) string {
+// homeDirIn is homeDir with the recorded homes from homes (recordedHomeIn)
+// and holds as the check that a home has the session's events file.
+func homeDirIn(e harness.Env, homes func() []string, holds func(dir, id string) bool) string {
 	if o, ok := e.Overrides[ID]; ok && o.Home != nil {
 		return o.Home()
 	}
-	if rec := recordedHomeIn(e.LaunchDir, e.Session, homes); rec != "" && holdsSession(rec, e.Session) {
+	if rec := recordedHomeIn(e.LaunchDir, e.Session, homes, holds); rec != "" && holds(rec, e.Session) {
 		return rec
 	}
 	if v := os.Getenv(homeVar); filepath.IsAbs(v) {

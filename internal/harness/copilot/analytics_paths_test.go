@@ -16,6 +16,7 @@ import (
 	"watchtower/internal/agentlog"
 	"watchtower/internal/agentlogdb"
 	"watchtower/internal/agentreport"
+	"watchtower/internal/devpack"
 	"watchtower/internal/harness"
 )
 
@@ -489,4 +490,44 @@ func TestCopilotParseSliceBeforeFirstStart(t *testing.T) {
 		}
 	}
 	assert.Equal(t, "sub/a.go", target)
+}
+
+// The search for the session's home opens no log behind a symlink either: a
+// recorded home whose log is one is not taken, and the default home's own log
+// is. A recorded home that cannot be read, with no log elsewhere, is an error
+// and not a missing log.
+func TestCopilotSessionLogRecordedHomeStrict(t *testing.T) {
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	require.NoError(t, err)
+	rec, other := filepath.Join(root, "recorded"), filepath.Join(root, "other")
+	runtime := filepath.Join(root, "runtime")
+	require.NoError(t, os.MkdirAll(runtime, 0o700))
+	conf := `{"mcpServers":{"` + devpack.WorkbenchMCPServerName + `":{"env":{"` + recordVar + `":"` + rec + `"}}}}`
+	require.NoError(t, os.WriteFile(mcpConfigPath(runtime, importSession), []byte(conf), 0o600))
+	require.Equal(t, rec, homeInConfig(mcpConfigPath(runtime, importSession)), "the record is read")
+	t.Setenv(homeVar, other)
+	logIn := func(home string) string { return filepath.Join(home, "session-state", importSession, eventsFile) }
+	for _, home := range []string{rec, other} {
+		require.NoError(t, os.MkdirAll(filepath.Dir(logIn(home)), 0o755))
+	}
+	require.NoError(t, os.WriteFile(logIn(other), []byte("x\n"), 0o600))
+
+	// Linked inside session-state, so only the strict rule refuses it.
+	inside := filepath.Join(rec, "session-state", "x", importSession)
+	require.NoError(t, os.MkdirAll(inside, 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(inside, eventsFile), []byte("x\n"), 0o600))
+	require.NoError(t, os.Symlink(filepath.Join(inside, eventsFile), logIn(rec)))
+	env := harness.Env{LaunchDir: runtime}
+	got, ok, err := Module{}.SessionLogFile(env, importSession, "")
+	require.NoError(t, err)
+	assert.True(t, ok)
+	assert.Equal(t, logIn(other), got)
+
+	require.NoError(t, os.Remove(logIn(other)))
+	state := filepath.Join(rec, "session-state")
+	require.NoError(t, os.Chmod(state, 0o000))
+	t.Cleanup(func() { _ = os.Chmod(state, 0o755) })
+	_, ok, err = Module{}.SessionLogFile(env, importSession, "")
+	require.Error(t, err)
+	assert.False(t, ok)
 }

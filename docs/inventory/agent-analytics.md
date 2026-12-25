@@ -104,7 +104,7 @@ Besides `~/.claude/projects`, rollouts under `$CODEX_HOME/sessions` (and `$CODEX
 
 A Codex sub-agent's rollout is also read when, and only when, a rollout Watchtower already reads names it in a spawn event (`collab_agent_spawn_end.new_thread_id`) and its own `session_meta` names that rollout's thread, or another sub-agent of the same session linked the same way, as its parent: it is looked for under the same `sessions`/`archived_sessions` roots, by that thread id only, never through a symlink, and only its first line is read before that check. It is stored under its root's session and counts in the root's workbench whatever its own cwd. No other Codex rollout is opened.
 
-**Copilot (amended 2026-12-25, owner approved in ask #3052, board #3035):** a Copilot session's log, `<Copilot home>/session-state/<session id>/events.jsonl`, is read only for a `copilot` `terminal_sessions` row of the workbench, by that row's session id: one session's own file at a time, never a walk of the home and never through a symlink below `session-state`. A stored path is not followed. A log with no row, or with another workbench's or another agent's row, is never opened.
+**Copilot (amended 2026-12-25, owner approved in ask #3052, board #3035):** a Copilot session's log, `<Copilot home>/session-state/<session id>/events.jsonl`, is read only for a `copilot` `terminal_sessions` row of the workbench, by a conversation id that row has or had: one session's own file at a time, never a walk of the home and never through a symlink below `session-state`. The analytics do not follow the stored path. A log with no row, or with another workbench's or another agent's row, is never opened.
 
 **Why locked:** The same directory holds every project the owner ever ran; reading an unrelated one would leak it into this workbench's analytics.
 
@@ -121,6 +121,7 @@ A Codex sub-agent's rollout is also read when, and only when, a rollout Watchtow
 - `internal/agentlog/codex_subagent_test.go::TestAgentlog04_CodexUnnamedRolloutNeverOpened`
 - `internal/harness/copilot/analytics_test.go::TestCopilotImportSkipsForeignSessions`
 - `internal/harness/copilot/analytics_paths_test.go::TestCopilotSessionLogStrictLocate`
+- `internal/harness/copilot/analytics_paths_test.go::TestCopilotSessionLogRecordedHomeStrict` (the search for the home too)
 
 **Locked since:** 2026-10-15
 
@@ -136,7 +137,7 @@ A Codex sub-agent's rollout is also read when, and only when, a rollout Watchtow
 
 **Test guards:**
 - `internal/agentlog/codex_test.go::TestAgentlog05_CodexReadOnly` (codex: plain and compressed rollouts, every file's mode, mtime and hash under `CODEX_HOME` unchanged, nothing added; extended, not relaxed, to cover sub-agent rollouts too: a parent, a child and a grandchild)
-- `internal/harness/copilot/analytics_test.go::TestAgentlog05_CopilotReadOnly` (every entry of the Copilot home unchanged after two scans, nothing added)
+- `internal/harness/copilot/analytics_test.go::TestAgentlog05_CopilotReadOnly` (every entry of the Copilot home unchanged after a first scan and after one of the grown log, nothing added)
 
 **Locked since:** 2026-10-15
 

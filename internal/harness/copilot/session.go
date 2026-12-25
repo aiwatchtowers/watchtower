@@ -208,7 +208,7 @@ func conversations(d *db.DB, rowID int64, storedPath string, e harness.Env) ([]s
 	var all []sessionfeed.Conversation
 	for _, l := range ledger {
 		e.Session = l.AgentSessionID
-		path, _ := LocateEvents(homeDirIn(e, homes), e.Session, storedPath)
+		path, _ := LocateEvents(homeDirIn(e, homes, holdsSession), e.Session, storedPath)
 		all = append(all, sessionfeed.Conversation{AgentSessionID: e.Session, Path: path, Harness: ID})
 	}
 	return all, nil

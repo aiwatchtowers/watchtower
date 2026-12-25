@@ -49,6 +49,13 @@ func locateSessionLog(home, sessionID string) (string, bool, error) {
 	return p, true, nil
 }
 
+// holdsPlainLog reports that locateSessionLog finds session id's log in dir;
+// it opens nothing.
+func holdsPlainLog(dir, id string) bool {
+	_, ok, _ := locateSessionLog(dir, id) // unreadable: not seen there
+	return ok
+}
+
 // plainBelow reports whether p lies under root with every element below
 // root a real directory and the last a regular file, none a symlink. err is
 // a Lstat failure other than absence.
