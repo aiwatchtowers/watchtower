@@ -536,10 +536,14 @@ func TestPull_LateCancelOfAnOldID(t *testing.T) {
 	r.finishes(c)
 }
 
+// The app takes this refusal for a success and knows it by its words, which it
+// reads from the same fixture (LocalModelSetupTests).
 func TestCancel_NoWorker(t *testing.T) {
+	words, err := os.ReadFile(filepath.Join("testdata", "nothing_to_cancel.txt"))
+	require.NoError(t, err)
 	r := newPullRig(t)
-	_, err := r.p.Cancel(context.Background())
-	require.ErrorContains(t, err, "no download to cancel")
+	_, err = r.p.Cancel(context.Background())
+	require.EqualError(t, err, strings.TrimSpace(string(words)))
 
 	old := r.save(PullState{State: PullRunning, Done: 7, Total: 100})
 	want := old

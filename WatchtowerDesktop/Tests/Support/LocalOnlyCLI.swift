@@ -25,8 +25,9 @@ package final class LocalOnlyCLI: CLIRunnerProtocol, @unchecked Sendable {
         lock.withLock { answers[verb] = json.map { .success($0) } }
     }
 
-    package func fail(_ verb: String, stderr: String) {
-        lock.withLock { answers[verb] = [.failure(CLIRunnerError.nonZeroExit(code: 1, stderr: stderr))] }
+    /// `code` -1: the runner gave up.
+    package func fail(_ verb: String, stderr: String, code: Int32 = 1) {
+        lock.withLock { answers[verb] = [.failure(CLIRunnerError.nonZeroExit(code: code, stderr: stderr))] }
     }
 
     /// Every `set --server` fails with `reason`; other changes do not.
@@ -45,6 +46,11 @@ package final class LocalOnlyCLI: CLIRunnerProtocol, @unchecked Sendable {
     package func run(args: [String]) async throws -> Data {
         try CLIRunnerError.refuseModelCommand(Array(args.dropFirst(2)))
         return try await answered(args)
+    }
+
+    package func run(args: [String], timeout: TimeInterval) async throws -> Data {
+        lock.withLock { limits.append(timeout) }
+        return try await run(args: args)
     }
 
     package func runModel(args: [String], origin: CLIOrigin, timeout: TimeInterval?, stdin _: Data?) async throws -> Data {

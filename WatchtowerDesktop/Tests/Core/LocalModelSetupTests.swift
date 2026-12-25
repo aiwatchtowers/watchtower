@@ -626,12 +626,20 @@ final class LocalModelSetupTests: XCTestCase {
 
     /// A worker writes its state down some time after it began. A cancel that
     /// came before that would find nothing, and the download would go on.
-    func testCancelBeforeTheFirstLineWaitsForTheWorkersEnd() async {
+    func testCancelBeforeTheFirstLineWaitsForTheWorkersEnd() async throws {
+        // Go's TestCancel_NoWorker reads the same words.
+        let words = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent() // Core
+            .deletingLastPathComponent() // Tests
+            .deletingLastPathComponent() // WatchtowerDesktop
+            .deletingLastPathComponent()
+            .appendingPathComponent("internal/localsetup/testdata/nothing_to_cancel.txt")
+        let nothingToCancel = try String(contentsOf: words, encoding: .utf8)
         await open(.choose)
         setup.startDownload()
         await untilObserved { [puller] in puller.started.count == 1 }
         puller.endsAtOnce = false
-        cli.fail("pull", stderr: "Error: There is no download to cancel\n")
+        cli.fail("pull", stderr: "Error: \(nothingToCancel)")
         setup.cancelDownload()
         await untilObserved { [naps, setup] in naps.asked.count == 1 || setup?.isCancelling == false }
         XCTAssertEqual(puller.stops, 1)
@@ -699,11 +707,36 @@ final class LocalModelSetupTests: XCTestCase {
         cli.fail("pull", stderr: "Error: no\n")
         setup.cancelDownload()
         await untilObserved { [setup] in setup?.isCancelling == false }
-        guard setup.step == .failed("no", fromOllama: false) else { return XCTFail("\(String(describing: setup.step))") }
-        XCTAssertEqual(setup.row, .failed)
+        guard setup.step == .cancelFailed("no") else { return XCTFail("\(String(describing: setup.step))") }
+        XCTAssertEqual(setup.row, .cancelFailed)
+        XCTAssertEqual(cli.timeouts, [15], "a suspended worker never ends")
+
+        // Try Again repeats the cancel, not the download.
+        cli.answer("pull", "{}")
         setup.retry()
-        await untilObserved { [puller] in puller.started.count == 2 }
         XCTAssertEqual(setup.step, .downloading)
+        XCTAssertTrue(setup.isCancelling)
+        setup.retry()
+        await untilObserved { [setup, puller] in setup?.isCancelling == false || puller.started.count > 1 }
+        XCTAssertEqual(setup.step, .choose)
+        XCTAssertEqual(puller.started, [muse])
+        assertCommands(look + ["status", "pull --cancel", "pull --cancel"] + look)
+    }
+
+    /// The runner's timeout, and a CLI that ended without a word.
+    func testACancelThatFailsWithoutAReason() async {
+        await openDownloading()
+        cli.fail("pull", stderr: "timed out after 15 s", code: -1)
+        setup.cancelDownload()
+        await untilObserved { [setup] in setup?.isCancelling == false }
+        XCTAssertEqual(setup.step, .cancelFailed("The download couldn't be cancelled."))
+        cli.fail("pull", stderr: "")
+        setup.retry()
+        await untilObserved { [setup] in setup?.isCancelling == false }
+        XCTAssertEqual(setup.step, .cancelFailed("The download couldn't be cancelled."))
+        XCTAssertEqual(cli.timeouts, [15, 15])
+        setup.cancel()
+        XCTAssertNil(setup.row)
     }
 
     func testCancelWithTheSheetClosedLeavesNothing() async {

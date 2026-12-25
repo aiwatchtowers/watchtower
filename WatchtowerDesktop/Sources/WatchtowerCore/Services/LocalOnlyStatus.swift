@@ -118,6 +118,7 @@ package enum LocalOnlyCopy {
     package static let cancel = "Cancel"
     /// The CLI's words for a save whose cause is only in its log.
     package static let notSaved = "Couldn't save this setting."
+    package static let notCancelled = "The download couldn't be cancelled."
     /// The setup window, when what answers at the server's address is not Ollama.
     package static let otherProgramTitle = "Ollama doesn't answer"
     package static func otherProgram(at server: String) -> String { "Another program answers at \(server)." }

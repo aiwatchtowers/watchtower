@@ -30,6 +30,9 @@ package final class LocalModelSetup {
         case offline
         /// `fromOllama`: the text is Ollama's own message.
         case failed(String, fromOllama: Bool)
+        /// Cancel Download did not work, so the download may still go on. Try
+        /// Again repeats the cancel. The reason.
+        case cancelFailed(String)
         case testing
         case testFailed(TestReason, String)
         /// The CLI's reason, "" when it says no more than the title.
@@ -50,7 +53,7 @@ package final class LocalModelSetup {
     /// The Local model row in Settings while setup has something to show there.
     package enum Row: Equatable, Sendable {
         case downloading(percent: Int)
-        case stopped, failed, testing, testFailed, saveFailed
+        case stopped, failed, cancelFailed, testing, testFailed, saveFailed
     }
 
     package struct Chosen: Equatable, Sendable {
@@ -96,7 +99,9 @@ package final class LocalModelSetup {
     private static let testLimit: TimeInterval = 330
     /// A stopped worker is killed after a second.
     private static let stopLimit = Duration.seconds(5)
-    /// The CLI's words when the worker ended before it wrote anything down.
+    private static let cancelLimit: TimeInterval = 15
+    /// The CLI's words when the worker ended before it wrote anything down
+    /// (`internal/localsetup/testdata/nothing_to_cancel.txt`).
     private static let nothingToCancel = "There is no download to cancel"
 
     private var openingSince: Date?
@@ -251,17 +256,35 @@ package final class LocalModelSetup {
         puller.stop()
         Task {
             await self.pullEnded()
-            do {
-                _ = try await self.call("pull", ["--cancel"])
-            } catch {
-                let reason = LocalOnlySettingsModel.reason(error)
-                if reason != Self.nothingToCancel {
-                    self.stopWork()
-                    return self.show(.failed(reason, fromOllama: false))
-                }
-            }
-            self.backToList()
+            await self.finishCancel()
         }
+    }
+
+    /// The cancel itself, also when it is tried again.
+    private func finishCancel() async {
+        do {
+            try await cancelPull()
+        } catch {
+            let reason = Self.cancelReason(error)
+            if reason != Self.nothingToCancel {
+                stopWork()
+                return show(.cancelFailed(reason))
+            }
+        }
+        backToList()
+    }
+
+    /// Bounded: the CLI waits for the worker's answer, and one suspended in a
+    /// terminal gives none.
+    private func cancelPull() async throws {
+        _ = try await makeRunner().run(args: command("pull") + ["--cancel"], timeout: Self.cancelLimit)
+    }
+
+    /// The CLI's words, or ours when it had none, as after the limit.
+    private static func cancelReason(_ error: Error) -> String {
+        guard case let CLIRunnerError.nonZeroExit(code, stderr) = error, code != -1,
+              !stderr.allSatisfy(\.isWhitespace) else { return LocalOnlyCopy.notCancelled }
+        return LocalOnlySettingsModel.reason(error)
     }
 
     /// Waits for the end of the stopped worker, but not for one that hangs.
@@ -300,6 +323,10 @@ package final class LocalModelSetup {
         case .stopped, .offline, .failed:
             step = .downloading
             run { await self.download() }
+        case .cancelFailed:
+            step = .downloading
+            isCancelling = true
+            Task { await self.finishCancel() }
         case .testFailed:
             step = .testing
             run { await self.test() }
@@ -342,6 +369,7 @@ package final class LocalModelSetup {
         case .downloading: .downloading(percent: progress?.percent ?? 0)
         case .stopped, .offline: .stopped
         case .failed: .failed
+        case .cancelFailed: .cancelFailed
         case .testing: .testing
         case .testFailed: .testFailed
         case .saveFailed: .saveFailed
@@ -539,7 +567,7 @@ package final class LocalModelSetup {
 
     private var isLeftDownload: Bool {
         switch step {
-        case .stopped, .offline, .failed: true
+        case .stopped, .offline, .failed, .cancelFailed: true
         default: false
         }
     }
@@ -548,7 +576,7 @@ package final class LocalModelSetup {
     /// the download of another copy too.
     private func putAway(_ left: Chosen) async {
         guard let stored = try? await readStatus().download, stored.model == left.tag, stored.state != "running" else { return }
-        _ = try? await call("pull", ["--cancel"])
+        try? await cancelPull()
     }
 
     // MARK: Test and save
