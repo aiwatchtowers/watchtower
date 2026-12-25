@@ -177,7 +177,7 @@ func init() {
 	start := &cobra.Command{Use: "start", Short: "Start an agent session", Args: cobra.NoArgs, RunE: runWorkbenchSessionStart}
 	start.Flags().Int64Var(&sessionFlagWorkbench, workbenchFlag, 0, "workbench id")
 	start.Flags().Int64Var(&sessionFlagTarget, "target", 0, "the target the session works on (optional)")
-	start.Flags().StringVar(&sessionFlagAgent, "agent", "", agentkind.Choices("or")+" (default: workbench.default_agent)")
+	start.Flags().StringVar(&sessionFlagAgent, "agent", "", agentkind.LaunchChoices("or")+" (default: workbench.default_agent)")
 	start.Flags().StringVar(&sessionFlagPlace, "place", "auto", "folder, worktree or auto")
 	start.Flags().StringVar(&sessionFlagTitle, "title", "", "the session's title (default: the target's text, else New session · HH:MM)")
 	start.Flags().Int64Var(&sessionFlagAutomationRun, "automation-run", 0, "the automation run whose session() step starts it")
@@ -482,7 +482,8 @@ func callerWatchmanArmed(database *db.DB) (bool, error) {
 // the CLI's and the Go hub's: the database and its file (the host scope),
 // the host socket (WATCHTOWER_SESSION_HOST_SOCKET or the shared one), this
 // binary for starting a host, and the seams only cmd has: codex's
-// launch-args, the worktree integration, the default agent.
+// launch-args, the per-session launch's host, the worktree integration, the
+// default agent.
 func sessionStartDeps(cfg *config.Config, database *db.DB) sessionstart.Deps {
 	d := sessionstart.Deps{DB: database, DBPath: cfg.DBPath(), Shell: workbenchSessionShell}
 	if bin, err := workbenchExecutable(); err == nil {
@@ -499,6 +500,7 @@ func sessionStartDeps(cfg *config.Config, database *db.DB) sessionstart.Deps {
 		return cliLaunchArgs(harness.ID(agent), harness.Env{Config: cfg, Overrides: overrides}, bin, workbenchID)
 	}
 	d.LoginEnv = loginShellEnv
+	d.LaunchHost = func() (sessionstart.LaunchHost, error) { return sessionLaunchHost(cfg) }
 	d.Integrate = installWorktreeIntegration
 	d.InstallFiles = installWorktreeFiles
 	d.PrepareSpare = func(workbenchID int64) { requestSpare(cfg.DBPath(), workbenchID, cfg.ActiveWorkspace) }

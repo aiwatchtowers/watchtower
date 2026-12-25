@@ -161,3 +161,63 @@ func TestSQLGuarded_LeavesOutUnguardedKinds(t *testing.T) {
 		t.Fatal("Unguarded is true for newagent alone")
 	}
 }
+
+// A kind whose launch is not built yet stays an agent kind (rows, hooks,
+// feeds) but no start may pick it: LaunchError says why, ParseLaunchable
+// refuses it, and the launch choices leave it out.
+func TestNotLaunchableKind(t *testing.T) {
+	t.Cleanup(func() { SetView(nil) })
+	SetView(func() []Descriptor {
+		return []Descriptor{{Kind: "newagent", Label: "new-cli", DisplayName: "New", NotLaunchable: "not wired"}}
+	})
+	if !IsAgent("newagent") || !strings.Contains(SQLKinds(), "'newagent'") {
+		t.Fatalf("a pending kind must stay an agent kind: IsAgent = %v, SQLKinds = %s", IsAgent("newagent"), SQLKinds())
+	}
+	err := Kind("newagent").LaunchError()
+	if err == nil || !strings.Contains(err.Error(), "New sessions are not available yet") || !strings.Contains(err.Error(), "not wired") {
+		t.Fatalf("LaunchError = %v", err)
+	}
+	if _, err := ParseLaunchable("newagent"); err == nil {
+		t.Fatal("ParseLaunchable accepted a pending kind")
+	}
+	if _, err := ParseLaunchable("gemini"); err == nil || !strings.Contains(err.Error(), "not supported") {
+		t.Fatalf("ParseLaunchable(gemini) = %v", err)
+	}
+	if k, err := ParseLaunchable("codex"); err != nil || k != Codex {
+		t.Fatalf("ParseLaunchable(codex) = %q, %v", k, err)
+	}
+	if got := LaunchChoices("or"); got != "claude or codex" {
+		t.Fatalf("LaunchChoices = %q", got)
+	}
+	if Claude.LaunchError() != nil || Codex.LaunchError() != nil {
+		t.Fatal("claude and codex must stay launchable")
+	}
+	// The refusal names the launchable kinds once: the unknown value's own
+	// error, which lists them too, is not repeated; a pending kind's reason
+	// rides along.
+	_, unknownErr := ParseLaunchable("gemini")
+	if got := LaunchRefusal("--agent", "gemini", unknownErr).Error(); got != `--agent must be claude or codex, got "gemini"` {
+		t.Fatalf("LaunchRefusal(gemini) = %q", got)
+	}
+	_, pendingErr := ParseLaunchable("newagent")
+	got := LaunchRefusal("--agent", "newagent", pendingErr).Error()
+	if strings.Count(got, "claude or codex") != 1 || !strings.Contains(got, "not wired") {
+		t.Fatalf("LaunchRefusal(newagent) = %q", got)
+	}
+}
+
+// KeepView puts the view back, not a copy of the rows it answered: a row the
+// view gains later is still listed.
+func TestKeepViewKeepsTheViewLive(t *testing.T) {
+	t.Cleanup(KeepView())
+	var rows []Descriptor
+	SetView(func() []Descriptor { return rows })
+	restore := KeepView()
+	SetView(func() []Descriptor { return []Descriptor{{Kind: "marked"}} })
+	restore()
+	rows = append(rows, Descriptor{Kind: "later"})
+	names := Names()
+	if last := names[len(names)-1]; last != "later" {
+		t.Fatalf("Names() = %v, want the row the restored view gained", names)
+	}
+}

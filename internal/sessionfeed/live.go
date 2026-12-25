@@ -118,7 +118,8 @@ var errNotRegular = errors.New("live transcript is not a regular file")
 // lifecycle is explicitly unknown. It never writes a transcript or database.
 func LiveOf(c Conversation, sidechain bool, now time.Time) (*Live, error) {
 	pulled, isPulled := pulledOf(c)
-	if !isPulled {
+	dialect := liveDialect(c)
+	if !isPulled && dialect == nil {
 		if err := c.known(); err != nil {
 			return nil, err
 		}
@@ -147,17 +148,25 @@ func LiveOf(c Conversation, sidechain bool, now time.Time) (*Live, error) {
 		tail = nil
 	}
 	read := r.claudeLine
-	if isPulled {
+	switch {
+	case isPulled:
 		next := pulled.LiveLines(c)
 		read = func(line []byte) {
 			var e LiveEvent
 			if err == nil {
 				if e, err = next(line); err == nil {
-					r.pulledEvent(e)
+					r.event(e)
 				}
 			}
 		}
-	} else if c.Rollout() {
+	case dialect != nil:
+		live.AgentsState = "unknown" // no dialect tells of sub-agents
+		read = func(line []byte) {
+			if e, ok := dialect.LiveStep(line); ok {
+				r.event(e)
+			}
+		}
+	case c.Rollout():
 		read = r.codexLine
 	}
 	for _, line := range bytes.Split(tail, []byte{'\n'}) {
@@ -197,6 +206,21 @@ func LiveOf(c Conversation, sidechain bool, now time.Time) (*Live, error) {
 	r.reconcileAgents()
 	return live, nil
 }
+
+// liveDialect is the module's own reader of the live activity; nil for
+// Claude Code, Codex and a module without one.
+func liveDialect(c Conversation) LiveRollouts {
+	if !c.Rollout() {
+		return nil
+	}
+	d, err := rolloutsOf(c.Harness)
+	if err != nil {
+		return nil
+	}
+	l, _ := d.(LiveRollouts)
+	return l
+}
+
 func (r *liveReader) reset(at time.Time) {
 	r.live.TurnAt = at
 	r.live.TurnActive = true

@@ -1,6 +1,6 @@
 # Tuning session
 
-**Tune** in a workbench's **Analytics** starts an agent session that looks at your LLM setup with the numbers in front of it: Watchtower's prompts, your Claude Code and Codex skills, instruction files and allow rules. It is for the person who wants to know why something costs or fails and get the edit that fixes it. Edits it files for Watchtower to measure change nothing until you press **Accept**.
+**Tune** in a workbench's **Analytics** starts an agent session that looks at your LLM setup with the numbers in front of it: Watchtower's prompts, your Claude Code, Codex, OpenCode and Copilot skills, instruction files and allow rules. It is for the person who wants to know why something costs or fails and get the edit that fixes it. Edits it files for Watchtower to measure change nothing until you press **Accept**.
 
 ## Why use it
 <!-- learn
@@ -19,14 +19,14 @@ The Analytics numbers tell you that cost per task grew or that a skill never run
 
 ## How it works
 
-Tune starts a real workbench session called **Tuning**, in the workbench's main folder, with your default agent from Settings → System → Workbench → Default Agent (Claude Code or Codex). It has what any session has: your shell, files, plugins, permission prompts and the Watchtower tools. The Analytics pane stays on the left and the session's chat sits on the right.
+Tune starts a real workbench session called **Tuning**, in the workbench's main folder, with your default agent from Settings → System → Workbench → Default Agent (Claude Code, Codex or GitHub Copilot). It has what any session has: your shell, files, plugins, permission prompts and the Watchtower tools. The Analytics pane stays on the left and the session's chat sits on the right.
 
 Its tuning tools read this workbench's agent report and sessions, Watchtower's AI spending and prompts, your skills, instruction files and allow rules, and the coach's proposals. They read no Slack, mail, Jira, Linear or meeting text.
 
 When the session files a proposal, the coach's card appears in the pane's **Proposed edits**. A proposal edits one place:
 
 - extra lines for a Watchtower prompt, or for a Watchtower skill (added under **Owner additions (approved by the owner)**, so skill updates still reach you);
-- one of your skills in `~/.claude/skills` or, for Codex, `~/.agents/skills` or `~/.codex/skills`. The skill must already exist;
+- one of your skills in `~/.claude/skills` or, for Codex, `~/.agents/skills` or `~/.codex/skills`, or, for Copilot, `~/.copilot/skills`. The skill must already exist;
 - `~/.claude/CLAUDE.md`, `~/.codex/AGENTS.md`, your instructions and target procedure, or the allow rules of Claude Code or Codex (`~/.codex/rules/default.rules`, read-only commands and tests only);
 - a file in the workbench folder itself (next section).
 

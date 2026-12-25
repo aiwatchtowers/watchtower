@@ -36,6 +36,10 @@ type Descriptor struct {
 	// HookPlugin: a plugin of ours, loaded into each session, runs the kind's
 	// hooks (harness.Caps.HookPlugin).
 	HookPlugin bool
+	// NotLaunchable is, while the kind's session launch is not built yet,
+	// why: the kind is known (rows, hooks, feeds) but no start, default
+	// agent or agent flag may pick it (LaunchError). "" = launchable.
+	NotLaunchable string
 }
 
 // registry is every agent kind, in display order. The session adapter of
@@ -57,6 +61,14 @@ var view atomic.Pointer[func() []Descriptor]
 // after the table's rows, in the view's order. internal/harness calls it
 // once, from its init.
 func SetView(f func() []Descriptor) { view.Store(&f) }
+
+// KeepView returns the call that puts the present view back, for a test that
+// sets its own. The view itself is kept, not the rows it answers now: a
+// module registered later in the same test binary must still be seen.
+func KeepView() (restore func()) {
+	kept := view.Load()
+	return func() { view.Store(kept) }
+}
 
 // descriptors is every agent kind's descriptor: the table, with the
 // registered modules' rows over it.
@@ -121,6 +133,68 @@ func lookup(s string) (Descriptor, bool) {
 		}
 	}
 	return Descriptor{}, false
+}
+
+// NotLaunchableError is LaunchError's answer for a kind whose launch is not
+// built yet: Reason is its Descriptor.NotLaunchable.
+type NotLaunchableError struct{ DisplayName, Reason string }
+
+func (e *NotLaunchableError) Error() string {
+	return e.DisplayName + " sessions are not available yet in this version: " + e.Reason
+}
+
+// LaunchError is nil when a session of k can be started, else why not:
+// Unsupported for no agent kind, *NotLaunchableError for a kind whose
+// launch is not built (Descriptor.NotLaunchable).
+func (k Kind) LaunchError() error {
+	d, ok := lookup(string(k))
+	if !ok {
+		return Unsupported(string(k))
+	}
+	if d.NotLaunchable != "" {
+		return &NotLaunchableError{DisplayName: d.DisplayName, Reason: d.NotLaunchable}
+	}
+	return nil
+}
+
+// LaunchableNames is every agent kind a start may pick, in display order.
+func LaunchableNames() []string {
+	var out []string
+	for _, d := range descriptors() {
+		if d.NotLaunchable == "" {
+			out = append(out, string(d.Kind))
+		}
+	}
+	return out
+}
+
+// LaunchChoices is LaunchableNames as one list joined by conj, for the
+// refusals of a value a start would run.
+func LaunchChoices(conj string) string { return choices(LaunchableNames(), conj) }
+
+// ParseLaunchable reads s as an agent kind a start may run: for no agent
+// kind the Unsupported refusal listing only the launchable kinds (the
+// choices a start offers), LaunchError for one not launchable yet.
+func ParseLaunchable(s string) (Kind, error) {
+	k, ok := Parse(s)
+	if !ok {
+		return "", fmt.Errorf("agent kind %q is not supported by this version (%s)", s, LaunchChoices("or"))
+	}
+	if err := k.LaunchError(); err != nil {
+		return "", err
+	}
+	return k, nil
+}
+
+// LaunchRefusal is the refusal of input s for the field what, after
+// ParseLaunchable refused it with err: "<what> must be <launchable kinds>, got <s>", the list said
+// once — err, which repeats it for an unknown value, rides along only for
+// a known kind not launchable yet (its LaunchError says why).
+func LaunchRefusal(what, s string, err error) error {
+	if _, known := Parse(s); known {
+		return fmt.Errorf("%s must be %s, got %q (%w)", what, LaunchChoices("or"), s, err)
+	}
+	return fmt.Errorf("%s must be %s, got %q", what, LaunchChoices("or"), s)
 }
 
 // Parse reads s as an agent kind; false for any other value, `shell`

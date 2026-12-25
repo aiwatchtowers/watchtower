@@ -26,7 +26,7 @@ Tune reads the cards your Inbox holds, the last 14 days of what you pressed on t
 
 Tune also has every tool of the [AI chat](ai-chat-actions.md): it can propose a task, a Jira issue or a Slack message. Those follow your [Assistant tools](ai-chat-actions.md) settings, as in the AI chat: a tool you let run without approval in **Inbox Tune** runs at once, and anything that writes outside your Mac always waits for **Approve**.
 
-Every proposal also waits in [Needs approval](inbox.md#needs-approval), so it is never hidden in the chat. Turns run on your Mac with your provider; the tools need Claude or Codex. A line that starts with `remember:` adds it to your instructions, as in [AI chat](ai-chat.md).
+Every proposal also waits in [Needs approval](inbox.md#needs-approval), so it is never hidden in the chat. Turns run on your Mac with your provider; the tools need Claude, Codex, OpenCode or GitHub Copilot. A line that starts with `remember:` adds it to your instructions, as in [AI chat](ai-chat.md).
 
 Tune chats are not listed in **Chats**. The newest one opens each time, whichever folder it started in; your iPhone opens the same chat. A new chat starts in the folder you are looking at.
 
@@ -63,7 +63,7 @@ In the Inbox, **Tune** (top left) opens the **Tune Inbox** sheet on your newest 
 <!-- learn: none -->
 
 - **No Tune on the iPhone.** Tune needs what the phone's chat needs: Relay, an up-to-date Watchtower on your Mac, and **Chat** allowed for this phone (Settings → Mobile on the Mac). See [iPhone: AI chat](iphone-chat.md#availability).
-- **"Tuning tools need Claude or Codex — pick one in Settings → System → AI".** With another provider the chat can talk but can't read the Inbox or propose. **Open Settings**.
+- **"Tuning tools need Claude, Codex, OpenCode or GitHub Copilot — pick one in Settings → System → AI".** With another provider the chat can talk but can't read the Inbox or propose. **Open Settings**.
 - **"A reply is already running in this chat. Wait for it or stop it."** The Mac or a phone is answering in this chat. Your text stays; send again when it ends.
 - **"Answering from your iPhone…"** A reply runs from your phone. The Mac has no **Stop** or **Retry** for it; it shows the answer when it ends.
 - **"Waiting for your Mac…"** on the iPhone. **Send** is off and your text stays. If you had not sent it yet, your Mac is away: press **Send** once the chat opens. If your message is already on its way, wait: the line clears when your Mac takes or refuses it. A reply that ends after you closed the sheet sends no notification; open Tune again to read it.

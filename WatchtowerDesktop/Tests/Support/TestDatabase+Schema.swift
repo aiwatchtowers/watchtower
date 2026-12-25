@@ -3192,6 +3192,19 @@ CREATE TABLE IF NOT EXISTS handback_watermarks (
     voided_at      TEXT NOT NULL DEFAULT '',
     PRIMARY KEY (tbl, nkey)
 );
+CREATE TABLE IF NOT EXISTS owner_presses (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    host        TEXT NOT NULL DEFAULT '',
+    origin_id   INTEGER,
+    press_id    TEXT NOT NULL,
+    command     TEXT NOT NULL,
+    target      TEXT NOT NULL,
+    verb        TEXT NOT NULL,
+    state       TEXT NOT NULL CHECK (state IN ('begun','done','void')),
+    result_json TEXT NOT NULL DEFAULT '',
+    request_id  TEXT NOT NULL,
+    at          TEXT NOT NULL
+);
 CREATE VIEW IF NOT EXISTS tracker_issues AS
 SELECT 'jira' AS tracker, ji.account_id, ji.id AS issue_id, ji.key, ji.project_key,
        ji.summary AS title, ji.description_text, ji.status, ji.status_category,
@@ -3601,6 +3614,9 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_pipeline_steps_host_origin ON pipeline_ste
 CREATE INDEX IF NOT EXISTS idx_handback_apply_skipped_account ON handback_apply_skipped(account_source, account_id);
 CREATE INDEX IF NOT EXISTS idx_handback_apply_skipped_key ON handback_apply_skipped(tbl, nkey, reason);
 CREATE UNIQUE INDEX IF NOT EXISTS idx_agent_actions_host_origin ON agent_actions(host, origin_id);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_owner_presses_press ON owner_presses(host, press_id);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_owner_presses_origin ON owner_presses(host, origin_id);
+CREATE INDEX IF NOT EXISTS idx_owner_presses_at ON owner_presses(at);
 CREATE TRIGGER IF NOT EXISTS kb_chunks_ai AFTER INSERT ON kb_chunks BEGIN
     INSERT INTO kb_fts(rowid, title, body, meta) VALUES (NEW.id, NEW.title, NEW.body, NEW.meta);
 END;

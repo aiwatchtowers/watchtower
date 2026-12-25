@@ -29,7 +29,7 @@ A weekly suggestion edits one place, always your own setup and never a file in a
 - permission rules in `~/.claude/settings.json`, only for reading, searching and running the tests or build (`cat`, `ls`, `grep`, `head`, `tail`, `go test`, `go build`, `go vet`, `swift test`, `swift build`, `cargo test`, `npm test`, `pytest`). A test or build rule runs project code, so accept it only if you trust your projects;
 - your `~/.claude/CLAUDE.md`.
 
-The [tuning session](tuning-session.md) files proposals too, and they can also edit your Claude Code, Codex and OpenCode skills, extra lines for a Watchtower skill, the `AGENTS.md` of Codex and OpenCode, the Codex allow rules, and the workbench folder's `CLAUDE.md`, `AGENTS.md`, skills and `.watchtower/workflow.md`. In a GitHub folder, accepting one of those opens a pull request for you to merge (log in once with `gh auth login`); elsewhere you commit it yourself.
+The [tuning session](tuning-session.md) files proposals too, and they can also edit your Claude Code, Codex, OpenCode and Copilot skills, extra lines for a Watchtower skill, the `AGENTS.md` of Codex and OpenCode, the Codex allow rules, and the workbench folder's `CLAUDE.md`, `AGENTS.md`, `.github/copilot-instructions.md`, skills and `.watchtower/workflow.md`. In a GitHub folder, accepting one of those opens a pull request for you to merge (log in once with `gh auth login`); elsewhere you commit it yourself.
 
 Every suggestion names its **signal**: the one thing the coach counts to see whether the edit helped, such as repeat build runs per session or denied git calls per session. After you accept, the coach waits 14 days and compares that count with the 14 days before. The verdict is **works** (down 10 % or more), **no effect**, **too little data** (under 5 sessions, or too few of that signal) or **not measured**, for an edit nothing can count. A no-effect edit gets a suggestion to remove it.
 
@@ -69,7 +69,7 @@ watchtower coach rollback 12
 watchtower coach run --dry-run
 ```
 
-- `status` shows corrections, hours and cost per task, your share of active time, findings per spec review and comments per diff review, for the last 14 days against the 14 before; `--days N` (1 to 90) picks another length, and `--agent claude`, `codex` or `opencode` counts one agent's sessions.
+- `status` shows corrections, hours and cost per task, your share of active time, findings per spec review and comments per diff review, for the last 14 days against the 14 before; `--days N` (1 to 90) picks another length, and `--agent claude`, `codex`, `opencode` or `copilot` counts one agent's sessions.
 - `proposals` and `run` show each suggestion's change: removed lines with `-`, added ones with `+`.
 - `accept` applies a suggestion; `accept 12 --stdin` takes your own edited text from standard input instead (empty input is refused). If the text changed since the suggestion was made, it is marked superseded and nothing is written.
 - `rollback` undoes an accepted edit. If you changed the place since, it prints the difference and needs `--force`.

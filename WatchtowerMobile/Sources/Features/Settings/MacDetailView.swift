@@ -122,7 +122,7 @@ struct MacDetailView: View {
                 pressRefusal: pressRefusal
             ),
             macName: name, ownDeviceID: link.deviceID, accountDeletedAt: env.relayDeletion?.accountDeletedAt,
-            accountReset: env.relayDeletion?.accountReset ?? false, now: now
+            accountReset: env.relayDeletion?.accountReset ?? false, noAnswer: center.readNoAnswer, now: now
         )
     }
 

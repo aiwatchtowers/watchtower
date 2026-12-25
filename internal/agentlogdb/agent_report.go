@@ -44,6 +44,8 @@ type AgentReportSession struct {
 	Agent                                             string // "claude" or "codex"
 	OldFormat                                         bool   // some source file has parser_version < 2 (a present one clears on its next scan)
 	Facts                                             bool   // every source file has parser_version >= 3, or the session was pulled (it has a cursor): the v2 facts were measured
+	// ReportedNanoAIU is AgentLogSession's; nil when the agent reported none.
+	ReportedNanoAIU *int64
 }
 
 // AgentReportSessions lists a workbench's sessions of agent ("" = every agent)
@@ -95,13 +97,14 @@ func (d *DB) reportSessions(ctx context.Context, projectID int64, where string, 
 			EXISTS (SELECT 1 FROM files WHERE files.session_uuid = s.session_uuid)
 				AND NOT EXISTS (SELECT 1 FROM files WHERE files.session_uuid = s.session_uuid
 				AND files.parser_version < ?)
-				OR EXISTS (SELECT 1 FROM agent_log_cursors c WHERE c.agent = s.agent AND c.session_id = s.session_uuid)
+				OR EXISTS (SELECT 1 FROM agent_log_cursors c WHERE c.agent = s.agent AND c.session_id = s.session_uuid),
+			s.reported_nano_aiu
 		FROM agent_log_sessions s
 		WHERE s.project_id = ? AND `+where+`
 		ORDER BY s.started_at, s.session_uuid`, args,
 		func(r *sql.Rows) error {
 			var s AgentReportSession
-			if err := r.Scan(&s.SessionUUID, &s.StartedAt, &s.EndedAt, &s.Model, &s.GitBranch, &s.Agent, &s.OldFormat, &s.Facts); err != nil {
+			if err := r.Scan(&s.SessionUUID, &s.StartedAt, &s.EndedAt, &s.Model, &s.GitBranch, &s.Agent, &s.OldFormat, &s.Facts, &s.ReportedNanoAIU); err != nil {
 				return err
 			}
 			out = append(out, s)

@@ -143,16 +143,21 @@ package final class AIModelCatalog {
 
     /// The display name shown before the catalog is read: a presentation
     /// fallback only, pinned to the Go catalog's `display_name` by
-    /// `ProviderCatalogRegistryTests`; a session-only agent shows under its
-    /// registry row's name, and an id nothing knows as itself.
+    /// `ProviderCatalogRegistryTests`. An agent not named here shows its
+    /// row's product name without the "CLI"; an id nothing knows shows as
+    /// itself.
     nonisolated package static func fallbackDisplayName(_ id: String) -> String {
         switch id {
         case "claude": "Claude"
         case "codex": "Codex"
         case "ollama": "Ollama / Local"
-        default:
-            AgentRegistry.shared.row(id).map(\.displayName).flatMap { $0.isEmpty ? nil : $0 } ?? id
+        default: AgentKind(rawValue: id)?.row.map(providerName) ?? id
         }
+    }
+
+    nonisolated private static func providerName(_ row: AgentRow) -> String {
+        let suffix = " CLI"
+        return row.productName.hasSuffix(suffix) ? String(row.productName.dropLast(suffix.count)) : row.productName
     }
 
     /// Provider id's plan facts; nil for a provider with no plan of the
@@ -207,6 +212,15 @@ package final class AIModelCatalog {
     /// yet, so AGENT-04's tool surfaces fail closed.
     package func isKnownCLI(_ id: String) -> Bool {
         provider(id)?.kind == "cli"
+    }
+
+    /// The providers whose chats get tools (`isKnownCLI`), as a sentence
+    /// names them: "Claude, Codex, OpenCode or GitHub Copilot". A neutral phrase before
+    /// the catalog is read.
+    package var toolProviderNames: String {
+        let names = providers.filter { isKnownCLI($0.id) }.map(\.displayName)
+        guard let last = names.last else { return "a provider with tools" }
+        return names.count == 1 ? last : names.dropLast().joined(separator: ", ") + " or " + last
     }
 
     /// Whether the catalog has been read (a row for any provider).

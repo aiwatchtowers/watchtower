@@ -35,7 +35,7 @@ The **Assistant language** row sets the language of Catch Up, briefings, tracks 
 
 ## Pick your AI agent
 
-Every AI feature runs through the Claude Code or Codex command-line tool on your Mac. The **AI agent** section on the first screen shows both as tiles with their state: **Ready · signed in**, **Not installed**, **Installed · not signed in** or **Check failed**. Pick the one you want; once you pick one, later checks never change your pick. A tool your organization turns off shows **Turned off by your organization** and is dimmed. **Continue** unlocks when the picked one is ready, and only then is your choice saved. You can change it later in **Settings → System → AI**. If you set Ollama / Local there, the step shows one line saying so and tests it instead.
+Every AI feature runs through the Claude Code, Codex or GitHub Copilot command-line tool on your Mac. The **AI agent** section on the first screen shows them as tiles with their state: **Ready · signed in**, **Not installed**, **Installed · not signed in** or **Check failed**. Pick the one you want; once you pick one, later checks never change your pick. A tool your organization turns off shows **Turned off by your organization** and is dimmed. **Continue** unlocks when the picked one is ready, and only then is your choice saved. You can change it later in **Settings → System → AI**. If you set Ollama / Local there, the step shows one line saying so and tests it instead.
 
 If the tool is not installed, the panel shows an install command with a copy button (no Node.js needed) and the sign-in command. **Other ways to install** opens the vendor's page for Homebrew and npm. Press **Check again**, or just come back to the window.
 
@@ -56,7 +56,7 @@ After Slack connects, Watchtower loads its people list in the background ("Loadi
 ## Allow background AI, or not now
 <!-- learn: none -->
 
-The last screen asks whether Watchtower may run AI on its own: digests after each sync, the morning briefing, people cards, memory and your automations. These runs use the agent you picked, on your own Claude subscription or ChatGPT plan, and count toward its usage limits. The screen lists what can run and how often.
+The last screen asks whether Watchtower may run AI on its own: digests after each sync, the morning briefing, people cards, memory and your automations. These runs use the agent you picked, on your own Claude subscription, ChatGPT plan or GitHub Copilot plan, and count toward its usage limits. The screen lists what can run and how often.
 
 - **Allow background AI** lets that work run on its own.
 - **Not now** keeps it paused: Slack, mail, calendar and Jira keep syncing, and chats, Catch-Up, **Run now** and anything else you start yourself still work. Watchtower does not ask again; turn it on later in **Settings → System → AI** under **Background AI**, or with **Allow background AI…** on Home.

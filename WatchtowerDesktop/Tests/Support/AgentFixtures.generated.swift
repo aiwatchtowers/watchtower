@@ -9,12 +9,14 @@ extension AgentKind {
     package static let claude = AgentKind(registryID: "claude")
     package static let codex = AgentKind(registryID: "codex")
     package static let opencode = AgentKind(registryID: "opencode")
+    package static let copilot = AgentKind(registryID: "copilot")
 }
 
 extension TerminalSession.Kind {
     package static let claude = TerminalSession.Kind.agent(.claude)
     package static let codex = TerminalSession.Kind.agent(.codex)
     package static let opencode = TerminalSession.Kind.agent(.opencode)
+    package static let copilot = TerminalSession.Kind.agent(.copilot)
 }
 
 extension AIProvider {
@@ -22,6 +24,7 @@ extension AIProvider {
     package static let codex = AIProvider(registryID: "codex")
     package static let ollama = AIProvider(registryID: "ollama")
     package static let opencode = AIProvider(registryID: "opencode")
+    package static let copilot = AIProvider(registryID: "copilot")
 }
 
 extension PlanUsageProvider {
@@ -36,9 +39,9 @@ package enum AgentFixtures {
     package static let primaryAgent = "claude"
     package static let primaryProvider = "claude"
     /// The session rows' ids, in the registry's order.
-    package static let sessionKinds: [String] = ["claude", "codex", "opencode"]
+    package static let sessionKinds: [String] = ["claude", "codex", "opencode", "copilot"]
     /// The LLM rows' ids (the chat's providers), in the registry's order.
-    package static let llmProviders: [String] = ["claude", "codex", "ollama", "opencode"]
+    package static let llmProviders: [String] = ["claude", "codex", "ollama", "opencode", "copilot"]
     /// The rows with plan usage, in the registry's order.
     package static let planUsageProviders: [String] = ["claude", "codex"]
     /// Every stored tool name of the connector_call class.
@@ -206,6 +209,48 @@ package enum AgentFixtures {
             legacyPathKey: "",
             nativeRoots: [".opencode/bin/"],
             updateKinds: ["brew_formula", "native", "npm"],
+            hasPlanUsage: false,
+            planTitle: "",
+            planLayout: "",
+            planStorage: "",
+            planDefaultBucket: nil,
+            planSurfaceBreakdown: false,
+            planNotify: false
+        ),
+        AgentFixtureRow(
+            id: "copilot",
+            label: "copilot-cli",
+            displayName: "Copilot",
+            productName: "GitHub Copilot CLI",
+            tag: "Copilot",
+            tint: "blue",
+            icon: "chevron.left.forwardslash.chevron.right",
+            docsURL: "https://github.com/github/copilot-cli",
+            wireAgent: "copilot",
+            session: true,
+            llm: true,
+            launchViaCLI: true,
+            assistantConnectors: false,
+            unguarded: false,
+            sessionCaps: ["analytics": true, "analytics_context": false, "app_session_id": true, "background_tasks": false, "claude_session_files": false, "compressed_transcript": false, "elicitation": false, "idle_signal": false, "launch_hooks": true, "midturn_input": false, "permission_wait": false, "phone_input": true, "registry_probe": false, "subagent_feed": false, "wake": false],
+            failureSignal: "none",
+            transcriptLookup: "session_state",
+            submit: [0x0D],
+            newline: nil,
+            pasteSettleMS: 150,
+            submitSettleMS: 500,
+            exactDraft: true,
+            launchBinary: nil,
+            notFoundMessage: "GitHub Copilot CLI is not installed. Install it with `brew install copilot-cli` or `npm install -g @github/copilot`, then run `copilot login`.",
+            notFoundReason: "copilot_not_found",
+            permissionPrompt: "Copilot is waiting for your answer in its terminal.",
+            installNative: nil,
+            loginArgv: ["copilot", "login"],
+            loginHelpArgv: ["copilot", "login", "--help"],
+            pathKey: "agents.copilot.path",
+            legacyPathKey: "",
+            nativeRoots: [".local/bin/"],
+            updateKinds: ["brew_cask", "native", "npm"],
             hasPlanUsage: false,
             planTitle: "",
             planLayout: "",

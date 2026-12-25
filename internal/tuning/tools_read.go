@@ -31,7 +31,7 @@ var ErrNotFound = errors.New("not found")
 // none writes anything.
 func ReadTools(deps Deps) []*tools.Tool {
 	return append([]*tools.Tool{
-		withAgentChoices(readTool[reportArgs]("get_agent_report",
+		agentFilterTool(readTool[reportArgs]("get_agent_report",
 			"Read one workbench's agent analytics report (agents report JSON): totals, time, subagents, models, "+
 				"commands, hints, context, skills (used rows and never_used), trouble, tasks and sessions. Rows past "+
 				"limit are counted in <section>_more. Too big for one read: refused with each section's size; ask for "+
@@ -47,7 +47,7 @@ func ReadTools(deps Deps) []*tools.Tool {
 				}
 				return shapeReport(rep, reportMeta, a.Sections, reportRows(a.Limit), retryReport)
 			})),
-		withAgentChoices(readTool[sessionListArgs]("list_agent_sessions",
+		agentFilterTool(readTool[sessionListArgs]("list_agent_sessions",
 			"List one workbench's agent sessions in a period, newest first, with cost, time and PRs (get_agent_report's "+
 				"sessions section); rows past limit are counted in sessions_more.",
 			func(ctx context.Context, d *db.DB, b tools.Binding, a sessionListArgs) (any, error) {
@@ -154,13 +154,6 @@ type promptArgs struct {
 	PromptID string `json:"prompt_id" jsonschema:"the prompt's id, from list_prompts"`
 }
 
-// withAgentChoices says which agents the tool's agent argument takes: the
-// registry is filled at run time, so no struct tag can name them.
-func withAgentChoices(t *tools.Tool) *tools.Tool {
-	t.InputSchema.Properties["agent"].Description = agentkind.Choices("or") + "; omit for every agent"
-	return t
-}
-
 // readTool builds one tuning read tool over typed arguments.
 func readTool[A any](name, desc string, run func(context.Context, *db.DB, tools.Binding, A) (any, error)) *tools.Tool {
 	schema, err := jsonschema.For[A](nil)
@@ -182,6 +175,13 @@ func readTool[A any](name, desc string, run func(context.Context, *db.DB, tools.
 			return run(ctx, d, call.Binding, a)
 		},
 	}
+}
+
+// agentFilterTool describes t's agent argument with the registered agent
+// kinds, the values reportScope takes: a struct tag cannot read the registry.
+func agentFilterTool(t *tools.Tool) *tools.Tool {
+	t.InputSchema.Properties["agent"].Description = agentkind.Choices("or") + "; omit for every agent"
+	return t
 }
 
 // reportScope checks a report read's arguments and returns its workbench;

@@ -26,7 +26,7 @@ final class AgentSessionCapsTests: XCTestCase {
             XCTAssertEqual(row.sessionCaps["permission_wait"], caps.permissionWait, kind.rawValue)
             XCTAssertEqual(row.sessionCaps["idle_signal"], caps.idleSignal, kind.rawValue)
             XCTAssertEqual(row.sessionCaps["elicitation"], caps.elicitation, kind.rawValue)
-            XCTAssertEqual(row.failureSignal == "pull", caps.rolloutWatch, kind.rawValue)
+            XCTAssertEqual(row.failureSignal == "pull", caps.rolloutWatch && !caps.pullEndsApproval, kind.rawValue)
             XCTAssertEqual(row.sessionCaps["launch_hooks"], caps.launchHooks, kind.rawValue)
             XCTAssertEqual(row.sessionCaps["app_session_id"], caps.appSessionID, kind.rawValue)
             XCTAssertEqual(row.sessionCaps["analytics_context"], caps.analyticsContext, kind.rawValue)
@@ -54,7 +54,9 @@ final class AgentSessionCapsTests: XCTestCase {
             XCTAssertEqual(row["permission_wait"] as? Bool, caps.permissionWait, kind.rawValue)
             XCTAssertEqual(row["idle_signal"] as? Bool, caps.idleSignal, kind.rawValue)
             XCTAssertEqual(row["elicitation"] as? Bool, caps.elicitation, kind.rawValue)
-            XCTAssertEqual((row["failure_signal"] as? String) == "pull", caps.rolloutWatch, kind.rawValue)
+            let pulls = (failure: (row["failure_signal"] as? String) == "pull", interrupt: (row["interrupt_signal"] as? String) == "pull")
+            XCTAssertEqual(pulls.failure || pulls.interrupt, caps.rolloutWatch, kind.rawValue)
+            XCTAssertEqual(pulls.interrupt && !pulls.failure, caps.pullEndsApproval, kind.rawValue)
             XCTAssertEqual(row["launch_hooks"] as? Bool, caps.launchHooks, kind.rawValue)
             XCTAssertEqual(row["app_session_id"] as? Bool, caps.appSessionID, kind.rawValue)
             XCTAssertEqual(row["analytics_context"] as? Bool, caps.analyticsContext, kind.rawValue)
@@ -71,6 +73,10 @@ final class AgentSessionCapsTests: XCTestCase {
             midturnInput: true, phoneInput: true, permissionWait: false, idleSignal: false, elicitation: false,
             rolloutWatch: true, launchHooks: true
         ))
+        XCTAssertEqual(AgentSessionCaps.of(AgentKind(registryID: "copilot")), AgentSessionCaps(
+            midturnInput: false, phoneInput: true, permissionWait: false, idleSignal: false, elicitation: false,
+            rolloutWatch: true, pullEndsApproval: true, launchHooks: true, appSessionID: true
+        ))
         XCTAssertFalse(AgentSessionCaps.of(AgentKind.claude).rolloutWatch, "Claude's StopFailure hook reports a failed turn")
     }
 
@@ -86,7 +92,7 @@ final class AgentSessionCapsTests: XCTestCase {
     /// Analytics' caption names the agents whose transcripts record no
     /// context breakdown, from the capability rows; nil when every one does.
     func testContextNotMeasuredCaption() {
-        XCTAssertEqual(AgentSessionCaps.contextNotMeasuredCaption(), "Not measured for Codex and OpenCode sessions.")
+        XCTAssertEqual(AgentSessionCaps.contextNotMeasuredCaption(), "Not measured for Codex, OpenCode and Copilot sessions.")
         let all = AgentSessionCaps(midturnInput: false, phoneInput: false, permissionWait: false, idleSignal: false,
                                    elicitation: false, analyticsContext: true)
         XCTAssertNil(AgentSessionCaps.contextNotMeasuredCaption { _ in all })
@@ -127,16 +133,18 @@ final class AgentSessionCapsTests: XCTestCase {
                 continue
             }
             let usage = kind.session.subscriptionUsage
-            XCTAssertEqual(usage.title, row.planTitle, kind.rawValue)
-            XCTAssertEqual(usage.layout == .grouped ? "grouped" : "compact", row.planLayout, kind.rawValue)
-            XCTAssertEqual(usage.scopedIdentity ? "identity_scoped" : "legacy", row.planStorage, kind.rawValue)
+            // An agent without a plan contract reads as an empty compact card titled by its id.
+            XCTAssertEqual(usage.title, row.planTitle.isEmpty ? kind.rawValue : row.planTitle, kind.rawValue)
+            XCTAssertEqual(usage.layout == .grouped ? "grouped" : "compact", row.planLayout.isEmpty ? "compact" : row.planLayout, kind.rawValue)
+            XCTAssertEqual(usage.scopedIdentity ? "identity_scoped" : "legacy", row.planStorage.isEmpty ? "legacy" : row.planStorage,
+                           kind.rawValue)
             XCTAssertEqual(usage.defaultQuotaBucket, row.planDefaultBucket, kind.rawValue)
             XCTAssertEqual(usage.suppliesSurfaceBreakdown, row.planSurfaceBreakdown, kind.rawValue)
             XCTAssertEqual(usage.sendsNotifications, row.planNotify, kind.rawValue)
             XCTAssertEqual(usage.tint, row.tint, kind.rawValue)
             XCTAssertEqual(usage.icon, row.icon, kind.rawValue)
         }
-        XCTAssertEqual(withoutPlan, ["opencode"], "Claude and Codex keep the checks above")
+        XCTAssertEqual(withoutPlan, ["opencode", "copilot"], "Claude and Codex keep the checks above")
     }
 
 }

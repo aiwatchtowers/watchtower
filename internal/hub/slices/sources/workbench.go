@@ -57,7 +57,8 @@ type GitSnapshot struct {
 // refresher's last good status; Sessions (nil = every count 0) the
 // terminal_session source whose published states the session counts are
 // over; DefaultAgent (nil = Claude) the `workbench.default_agent` a phone
-// start runs; Now (nil = time.Now) the clock of the archive window.
+// start runs, or is refused for when it cannot launch yet (sessionstart's
+// startAgent): published as itself either way; Now (nil = time.Now) the clock of the archive window.
 type WorkbenchOptions struct {
 	Home         string
 	GitStatus    func(workbenchID int64) (GitSnapshot, bool)
@@ -256,13 +257,24 @@ func displayPath(path, home string) string {
 }
 
 // wireAgent is TerminalSessionSlice.wireAgent: the Kit's agent raw value
-// (sessionagent.Adapter.WireAgent); a value that is no agent kind reads as
-// Claude Code's, the Kit's default.
+// (sessionagent.Adapter.WireAgent). An id no agent kind has is sent as
+// written, never as another agent's (HARNESS-02): the Kit decodes the agent
+// as an open value and the phone shows it raw. One that spells another
+// agent's wire value says "unknown agent" instead, so the phone never names an
+// agent the start port refuses. Only "" is Claude Code's.
 func wireAgent(k agentkind.Kind) string {
 	if a, ok := sessionagent.For(k); ok {
 		return a.WireAgent()
 	}
-	return "claude_code"
+	if k == "" {
+		return "claude_code"
+	}
+	for _, a := range sessionagent.All() {
+		if a.WireAgent() == string(k) {
+			return fmt.Sprintf("unknown agent %q", string(k))
+		}
+	}
+	return string(k)
 }
 
 // ref is a published workbench's id and name.

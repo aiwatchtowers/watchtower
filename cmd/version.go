@@ -10,7 +10,7 @@ import (
 )
 
 var (
-	Version   = "0.35.1"
+	Version   = "0.35.2"
 	Commit    = "unknown"
 	BuildDate = "unknown"
 	// BuildFlavor names the build profile the artifact was produced with

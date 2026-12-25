@@ -102,7 +102,8 @@ type Setup interface {
 	// first; nil when the harness needs no sign-in. It is static: no
 	// binary lookup, so the bundled registry is the same on every host.
 	LoginArgv() []string
-	// AuthStatus reads whether the owner is signed in.
+	// AuthStatus reads whether the owner is signed in; a probe that runs a
+	// process ends with ctx, as AuthUnknown.
 	AuthStatus(ctx context.Context, e Env) AuthState
 }
 

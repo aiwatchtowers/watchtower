@@ -175,10 +175,10 @@ final class RelayLinkSubscribeTests: XCTestCase {
         }
     }
 
-    /// On a hub on Relay the same failures say what they said before: update the app, or Relay unreachable.
+    /// On a hub on Relay the same failures say what they are: update the app, or a relay that answered something else.
     func testAFailedRegistrationOnAHubOnRelayCode() async throws {
         for (failure, shown) in [
-            (Relay_V1_ErrorCode.unsupportedVersion, LinkFailure.updateApp), (.forbidden, .relayUnreachable)
+            (Relay_V1_ErrorCode.unsupportedVersion, LinkFailure.updateApp), (.forbidden, .relayFailed)
         ] {
             let (fake, ops) = hostedRelay()
             fake.failNext("register", with: failure, times: 3)
@@ -211,7 +211,7 @@ final class RelayLinkSubscribeTests: XCTestCase {
         let route = await LinkRoutePolicy.route(
             code(), relay: .available(origin), entitled: { false }, iCloudUsable: { true }, account: { answer }
         )
-        XCTAssertEqual(route, .refuse(.relayUnreachable))
+        XCTAssertEqual(route, .refuse(.relayNotVerified))
     }
 
     // MARK: - Subscribe on the refusal

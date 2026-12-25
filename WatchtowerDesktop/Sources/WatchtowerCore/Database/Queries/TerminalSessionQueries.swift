@@ -126,7 +126,8 @@ package enum TerminalSessionQueries {
     }
 
     /// Where a start Go runs (`workbench session start`, Go hub 3 Task 8)
-    /// stands for its row, as the row says it. Read-only: Go writes it.
+    /// stands for its row, as the row says it. Go writes it; the Desktop only
+    /// its launches' hook sentence in the notice (`HookNotice`).
     /// (Deliberately not part of `TerminalSession`: only a start reads it.)
     package struct GoStartRow: Equatable, Sendable {
         /// Go recorded the start's failure (`agent_failed_at` set): its
@@ -152,6 +153,25 @@ package enum TerminalSessionQueries {
         let reason: String? = row["agent_error"]
         let notice: String? = row["start_notice"]
         return GoStartRow(failure: failedAt == nil ? nil : reason ?? "", notice: notice?.isEmpty == false ? notice : nil)
+    }
+
+    /// The row's start notice as `HookNotice` edits it, "" for none; nil when
+    /// the row is gone or marked for deletion.
+    static func startNotice(_ db: Database, id: Int64) throws -> String? {
+        try String.fetchOne(
+            db, sql: "SELECT COALESCE(start_notice, '') FROM terminal_sessions WHERE id = ? AND delete_requested_at IS NULL",
+            arguments: [id]
+        )
+    }
+
+    /// Writes the start notice while it still reads `held`; false when
+    /// another writer changed it (or the row is gone).
+    static func replaceStartNotice(_ db: Database, id: Int64, held: String, with next: String) throws -> Bool {
+        try db.execute(
+            sql: "UPDATE terminal_sessions SET start_notice = NULLIF(?, '') WHERE id = ? AND COALESCE(start_notice, '') = ?",
+            arguments: [next, id, held]
+        )
+        return db.changesCount > 0
     }
 
     /// Whether row `id`'s agent called `finish_session` and has not worked
@@ -273,6 +293,7 @@ package enum TerminalSessionQueries {
         let cwdAt = try hasAgentCwd(db) ? "s.agent_cwd_at" : "NULL"
         let watchIssue = try hasColumn(db, "agent_watch_issue") ? "s.agent_watch_issue" : "NULL"
         let shells = try hasColumn(db, "agent_background_shells") ? "s.agent_background_shells" : "NULL"
+        let startNotice = try hasColumn(db, "start_notice") ? "s.start_notice" : "NULL"
         // Migration 00209 brought both the sub-session link and session_messages.
         let multiFolder = try hasColumn(db, "parent_session_id")
         let parent = multiFolder ? "s.parent_session_id" : "NULL"
@@ -289,7 +310,7 @@ package enum TerminalSessionQueries {
                        s.agent_background, s.agent_background_at, \(shells) AS agent_background_shells,
                        s.chat_question, s.chat_question_at,
                        \(cwdAt) AS agent_cwd_at, \(watchIssue) AS agent_watch_issue,
-                       \(parent) AS parent_session_id,
+                       \(parent) AS parent_session_id, \(startNotice) AS start_notice,
                        \(inPrompt) AS prompt_messages,
                        (SELECT COUNT(*) FROM owner_asks a WHERE a.session_id = s.id AND a.status = 'open' AND \(open)) AS open_asks,
                        (SELECT MIN(a.id) FROM owner_asks a WHERE a.session_id = s.id AND a.status = 'open' AND \(open))

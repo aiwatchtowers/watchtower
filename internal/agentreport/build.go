@@ -16,19 +16,8 @@ import (
 // AgentAll is the report's filter for every agent's sessions.
 const AgentAll = "all"
 
-// ErrUnknownAgent refuses an agent filter other than all or a registered
-// agent kind.
-var ErrUnknownAgent error = unknownAgent{}
-
-// unknownAgent writes its text when asked: the harness registry may install
-// its agents after this package's variables are set.
-type unknownAgent struct{}
-
-func (unknownAgent) Error() string { return "agent must be " + FilterChoices() }
-
-// FilterChoices is what an agent filter takes, for usage text and refusals
-// ("all, claude or codex").
-func FilterChoices() string { return AgentAll + ", " + agentkind.Choices("or") }
+// ErrUnknownAgent refuses an agent filter that ValidAgent does not take.
+var ErrUnknownAgent = errors.New("unknown agent")
 
 // ErrSessionNotFound is BuildSession's error for a session the workbench
 // does not have.
@@ -37,6 +26,16 @@ var ErrSessionNotFound = errors.New("session not found")
 // ValidAgent says whether agent is a filter BuildOverview takes ("" = all).
 func ValidAgent(agent string) bool {
 	return agent == "" || agent == AgentAll || agentkind.IsAgent(agent)
+}
+
+// AgentChoices is the filters ValidAgent takes as one list, for usage text
+// and refusals: AgentAll and every registered agent kind. It reads the
+// registry at the call, so ask after the harness modules have registered.
+func AgentChoices() string { return AgentAll + ", " + agentkind.Choices("or") }
+
+// unknownAgent is ErrUnknownAgent for agent, with the filters there are.
+func unknownAgent(agent string) error {
+	return fmt.Errorf("%w %q (must be %s)", ErrUnknownAgent, agent, AgentChoices())
 }
 
 // agentsOf is the sorted agents of sessions that keep accepts (nil = every
@@ -78,6 +77,14 @@ type SessionRow struct {
 	AvgParallel        float64  `json:"avg_parallel"`
 	OldFormat          bool     `json:"old_format"`
 	PRs                []string `json:"prs"`
+	// TokensNote says the session's API calls carry no token counts: its
+	// agent's log records the calls without them ("tokens not reported by
+	// <agent>"); "" when any call carries tokens, or there is no call.
+	TokensNote string `json:"tokens_note,omitempty"`
+	// ReportedNanoAIU is the session's AI units as its agent's log reports
+	// them, in nano-units: absent when unknown, a 0 is a reported 0. It is
+	// the agent's own unit, never turned into dollars.
+	ReportedNanoAIU *int64 `json:"reported_nano_aiu,omitempty"`
 }
 
 // Overview is the report of one workbench over a period (`agents report --json`).
@@ -86,10 +93,10 @@ type Overview struct {
 	Enabled     bool   `json:"enabled"`
 	Since       string `json:"since"`
 	Until       string `json:"until"`
-	// Agent is the filter applied (all or an agent kind); Agents the agents
-	// with sessions in the filtered period; AgentFilter the agents to pick
-	// from, present only when two or more have sessions in the unfiltered
-	// period.
+	// Agent is the filter applied (AgentAll or an agent kind); Agents the agents
+	// with sessions in the filtered period; AgentFilter every agent
+	// with sessions in the unfiltered period, present only when there is more
+	// than one.
 	Agent       string        `json:"agent"`
 	Agents      []string      `json:"agents"`
 	AgentFilter []string      `json:"agent_filter,omitempty"`
@@ -180,12 +187,13 @@ func assemble(sessions []agentlogdb.AgentReportSession, allEvents map[string][]a
 	for _, s := range sessions {
 		evs := allEvents[s.SessionUUID]
 		row := SessionRow{UUID: s.SessionUUID, Agent: s.Agent, StartedAt: s.StartedAt, EndedAt: s.EndedAt, Model: s.Model,
-			Branch: s.GitBranch, OldFormat: s.OldFormat, PRs: []string{}}
+			Branch: s.GitBranch, OldFormat: s.OldFormat, PRs: []string{}, ReportedNanoAIU: s.ReportedNanoAIU}
 		var in, out, read, w5m, w1h int64
-		compactions := 0
+		compactions, calls := 0, 0
 		for _, e := range evs {
 			switch e.Kind {
 			case "api_call":
+				calls++
 				row.CostUSD += e.CostUSD
 				if e.CostEstimated {
 					row.CostEstimatedCalls++
@@ -214,6 +222,9 @@ func assemble(sessions []agentlogdb.AgentReportSession, allEvents map[string][]a
 				}
 			}
 		}
+		if calls > 0 && in+out+read+w5m+w1h == 0 {
+			row.TokensNote = tokensNotReported(s.Agent)
+		}
 		b.totals.Sessions++
 		if !s.OldFormat {
 			ts, segs := SessionTime(evs)
@@ -231,6 +242,11 @@ func assemble(sessions []agentlogdb.AgentReportSession, allEvents map[string][]a
 		b.rows = append(b.rows, row)
 	}
 	return b
+}
+
+// tokensNotReported is a SessionRow's TokensNote for agent.
+func tokensNotReported(agent string) string {
+	return "tokens not reported by " + cmp.Or(agentkind.Kind(agent).DisplayName(), agent)
 }
 
 func nonNil[T any](s []T) []T {
@@ -256,15 +272,15 @@ func flatten(by map[string][]agentlogdb.AgentReportEvent) []agentlogdb.AgentRepo
 	return out
 }
 
-// BuildOverview reports a workbench's sessions of agent (all or an agent kind;
-// "" = all, anything else is ErrUnknownAgent) that started or ended at or
+// BuildOverview reports a workbench's sessions of agent (AgentAll or an agent
+// kind; "" = all, anything else is ErrUnknownAgent) that started or ended at or
 // after since (zero = all) up to now, with the hints written in lang. It
 // answers whatever the analytics switch: an off workbench shows the rows it
 // has. main (watchtower.db: the switch, the board) and al (agentlog.db) are
 // only read.
 func BuildOverview(main *db.DB, al *agentlogdb.DB, workbenchID int64, since, now time.Time, lang Lang, agent string) (*Overview, error) {
 	if !ValidAgent(agent) {
-		return nil, ErrUnknownAgent
+		return nil, unknownAgent(agent)
 	}
 	if agent == "" {
 		agent = AgentAll
@@ -521,15 +537,20 @@ func notImported(main *db.DB, workbenchID int64, sessionUUID string) (*SessionDe
 func sessionFolder(main *db.DB, workbenchID int64, s agentlogdb.AgentReportSession) (string, error) {
 	// The lookup is chosen by the agent's own key, not by a name check; an
 	// agent without its own goes through the agent session ledger.
+	untagged := main.ClaudeTerminalSessionIDs // also for a session with no agent of this version
 	lookups := map[string]func([]string) (map[string]int64, error){
-		string(agentkind.Claude): main.ClaudeTerminalSessionIDs,
+		string(agentkind.Claude): untagged,
 		string(agentkind.Codex):  main.CodexTerminalSessionIDs,
 	}
 	lookup, known := lookups[s.Agent]
-	if !known {
-		lookup = func(uuids []string) (map[string]int64, error) {
-			return main.LedgerTerminalSessionIDs(workbenchID, s.Agent, uuids)
+	switch {
+	case known:
+	case s.Agent != "" && agentkind.IsAgent(s.Agent): // another agent's rows on this workbench, by its own kind
+		lookup = func(u []string) (map[string]int64, error) {
+			return main.LedgerTerminalSessionIDs(workbenchID, s.Agent, u)
 		}
+	default:
+		lookup = untagged
 	}
 	ids, err := lookup([]string{s.SessionUUID})
 	if err != nil {

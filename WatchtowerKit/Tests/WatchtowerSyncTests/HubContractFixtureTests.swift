@@ -57,6 +57,7 @@ final class HubContractFixtureTests: XCTestCase {
     func testHeartbeatCasesReadTheHubKind() throws {
         let cases = try XCTUnwrap(load()["heartbeat"])
         XCTAssertTrue(cases.contains { $0["name"] as? String == "hub_kind_server" })
+        XCTAssertTrue(cases.contains { $0["name"] as? String == "first_load_on" })
         for fixtureCase in cases {
             let name = try XCTUnwrap(fixtureCase["name"] as? String)
             let json = try XCTUnwrap(fixtureCase["json"] as? [String: Any], name)
@@ -80,6 +81,12 @@ final class HubContractFixtureTests: XCTestCase {
             // #2595: Allow always on a chat's built-in call card; absent on an older hub.
             XCTAssertEqual(heartbeat.capabilities?.builtinAlways, kit["builtin_always"] as? String, name)
             XCTAssertEqual(heartbeat.capabilities?.builtinAlwaysOn ?? false, kit["builtin_always"] as? String == "on", name)
+            // #3277: the hub honours the phone's press_id; absent from an older hub.
+            XCTAssertEqual(heartbeat.capabilities?.pressIDs, kit["press_ids"] as? String, name)
+            XCTAssertEqual(heartbeat.capabilities?.pressIDsOn ?? false, kit["press_ids"] as? String == "on", name)
+            // #3549: the hub sends the first-load hint; absent from an older hub.
+            XCTAssertEqual(heartbeat.capabilities?.firstLoad, kit["first_load"] as? String, name)
+            XCTAssertEqual(heartbeat.capabilities?.firstLoadOn ?? false, kit["first_load"] as? String == "on", name)
             // #1873: stuck_since reads as a date and re-encodes as the hub wrote it; absent unless a kind is stuck.
             XCTAssertEqual(heartbeat.stuckSince?.timeIntervalSince1970, kit["stuck_since"] as? Double, name)
             XCTAssertEqual(encoded["stuck_since"] as? Double, json["stuck_since"] as? Double, name)
@@ -92,10 +99,25 @@ final class HubContractFixtureTests: XCTestCase {
             XCTAssertEqual(link, kit["aoh_link"] as? [String], name)
             XCTAssertEqual(encoded["aoh_link"] as? NSDictionary, json["aoh_link"] as? NSDictionary, name)
             // Re-encoded, the capabilities this build knows are what the hub wrote (an unknown key is dropped).
-            let knownKeys = ["recordings", "chat", "chat_reason", "inbox", "inbox_reason", "chat_actions", "inbox_tune", "builtin_always"]
+            let knownKeys = [
+                "recordings", "chat", "chat_reason", "inbox", "inbox_reason", "chat_actions", "inbox_tune",
+                "builtin_always", "press_ids", "first_load"
+            ]
             let known = (json["capabilities"] as? [String: Any])?.filter { knownKeys.contains($0.key) }
             XCTAssertEqual(encoded["capabilities"] as? NSDictionary, known as NSDictionary?, name)
         }
+    }
+
+    /// The exact cases, as the Go `TestHubContractFixture_RecordingSwitch` lists them: one added or renamed on one
+    /// side only fails here.
+    func testHeartbeatCaseNames() throws {
+        let cases = try XCTUnwrap(load()["heartbeat"])
+        XCTAssertEqual(cases.compactMap { $0["name"] as? String }.sorted(), [
+            "capabilities_on", "capabilities_off", "capabilities_absent", "capabilities_unknown_value",
+            "unknown_capability_key", "hub_kind_mac", "hub_kind_server", "hub_kind_unknown_value", "chat_on",
+            "chat_actions_retry_dismiss", "builtin_always_on", "first_load_on", "chat_off_runner_down", "inbox_on",
+            "inbox_policy_off", "stuck_since", "background_ai_organization", "aoh_link_and_reason"
+        ].sorted())
     }
 
     /// The chat capability fixture cases are there, and an absent `capabilities` object is not a chat host.

@@ -171,7 +171,8 @@ final class SharedRelaySession: @unchecked Sendable {
             http: parts.http,
             sockets: parts.sockets,
             clock: parts.clock,
-            registrationBlocked: registrationBlocked
+            registrationBlocked: registrationBlocked,
+            storedAccountID: identity.storedAccountID(origin: origin)
         )
         let session = HostedRelaySession(client: client, after: ending)
         built = session
@@ -339,7 +340,7 @@ struct HostedRelayLinkOps: RelayLinkOps {
 
     private func register() async throws {
         // A deletion is pending (or cannot be ruled out): no new account for a link.
-        guard !relay.registrationBlocked() else { throw RelayRegistrationFailed(refusal: .unreachable) }
+        guard !relay.registrationBlocked() else { throw RelayRegistrationFailed(refusal: nil) }
         let built: HostedRelayAccount?
         do {
             built = try relay.account()
@@ -352,12 +353,13 @@ struct HostedRelayLinkOps: RelayLinkOps {
         do {
             _ = try await account.accountID()
         } catch {
-            let refusal: HostedRelayPairing.Refusal = switch error as? RelaySubmitRefusal {
+            let refusal: HostedRelayPairing.Refusal? = switch error as? RelaySubmitRefusal {
             case .updateRequired?: .updateRequired
             case let .attestationBackoff(until)?: .attestationBackoff(until: until)
-            default: .unreachable
+            case .unreachable?: .unreachable
+            default: nil
             }
-            throw RelayRegistrationFailed(refusal: refusal)
+            throw RelayRegistrationFailed(refusal: refusal, cause: error)
         }
     }
 

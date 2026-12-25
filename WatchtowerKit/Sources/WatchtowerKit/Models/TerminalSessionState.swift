@@ -63,7 +63,7 @@ public struct TerminalSessionState: SliceMirror, Identifiable {
 
         public static let claudeCode = Self(rawValue: "claude_code")
         public static let codexCLI = Self(rawValue: "codex_cli")
-        /// The session agents of the bundled registry, in its order.
+        /// The bundled registry's wire agents, in its order: a new harness needs no line here.
         public static let knownValues: [Self] = AgentSessionCapabilities.bundledKinds.map { Self(rawValue: $0.wireAgent) }
     }
 

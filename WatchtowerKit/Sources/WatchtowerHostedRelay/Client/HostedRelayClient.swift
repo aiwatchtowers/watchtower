@@ -3,6 +3,19 @@ import os
 import SwiftProtobuf
 import WatchtowerRelayProto
 
+/// The account id a phone's earlier process kept for the client's relay (`KeychainRelayIdentity.storedAccountID`).
+public struct RelayStoredAccountID: Sendable {
+    /// nil: none is stored for this relay. Throws when it cannot be read, which is not "none".
+    let read: @Sendable () throws -> String?
+    /// Removes it: the relay no longer knows this phone.
+    let forget: @Sendable () throws -> Void
+
+    public init(read: @escaping @Sendable () throws -> String?, forget: @escaping @Sendable () throws -> Void) {
+        self.read = read
+        self.forget = forget
+    }
+}
+
 /// A register the app refused before sending it (`HostedRelayClient` `registrationBlocked`): a deletion of this
 /// phone's account is pending, or its identity was retired. Nothing went to the relay.
 public struct RelayRegistrationBlocked: Error, Equatable {
@@ -45,6 +58,12 @@ public actor HostedRelayClient {
     let onGoingAway: (@Sendable () -> Void)?
     let clock: any RelayClock
 
+    /// The account id an earlier process kept for this origin (the phone's Keychain); see `registerIfNeeded`.
+    private let storedAccountID: RelayStoredAccountID?
+    /// Whether a login whose challenge is refused `UNAUTHENTICATED` may register: the relay may have lost a phone whose
+    /// account id is stored, and no launch registers it any more. Until a register of this process succeeded.
+    private var mayRegisterUnknown: Bool
+
     private var token: String?
     /// The login in flight, shared by every caller that needs a session meanwhile.
     private var loginTask: Task<String, any Error>?
@@ -68,9 +87,12 @@ public actor HostedRelayClient {
         clock: any RelayClock,
         backoff: @escaping @Sendable (Int) -> Duration = { HostedRelayClient.defaultBackoff($0) },
         registrationBlocked: (@Sendable () -> Bool)? = nil,
+        storedAccountID: RelayStoredAccountID? = nil,
         onGoingAway: (@Sendable () -> Void)? = nil
     ) {
         self.registrationBlocked = registrationBlocked
+        self.storedAccountID = storedAccountID
+        mayRegisterUnknown = storedAccountID != nil
         self.origin = origin
         self.opURL = origin.url.appendingPathComponent("v1/op")
         self.socketURL = Self.socketURL(origin.url)
@@ -94,13 +116,22 @@ public actor HostedRelayClient {
 
     // MARK: - Register and login
 
-    /// The phone's first use of the relay (#2488): the account id this client already registered for, else one
+    /// The phone's first use of the relay (#2488): the account id this client already registered for, else the one an
+    /// earlier process stored (`storedAccountID`: a register at every launch would discard a working App Attest key and
+    /// attest a new one, #3529; a locked Keychain throws and registers nothing), else one
     /// `register` (joining one in flight). The link flow's account read, an account press and a transport's start all
     /// come here, so App Attest attests once. A phone's id that is no UUID is never reused: the next call registers again
     /// (and the caller refuses the answer, `HostedRelayAccount.accountID()`). `contacted`: a register went out for this
     /// call (its own or the one it joined), so the answer says the relay was reached; a reused id contacts nothing.
     public func registerIfNeeded() async throws -> (accountID: String, contacted: Bool) {
         if let accountID, kind != .phone || UUID(uuidString: accountID) != nil { return (accountID, false) }
+        if let storedAccountID {
+            try refuseIfBlocked()
+            if let stored = try storedAccountID.read() {
+                accountID = stored
+                return (stored, false)
+            }
+        }
         _ = try await register()
         guard let accountID else { throw HostedRelayError.undecodable(status: 200) }
         return (accountID, true)
@@ -127,6 +158,12 @@ public actor HostedRelayClient {
 
     private func registerOnce() async throws -> String {
         guard attestor.isSupported else { throw HostedRelayError.attestation(.notSupported) }
+        // In the attestor's turn, as a login and a vouch: neither signs with the new key before Apple attested it and the
+        // relay stored it, nor replaces it meanwhile (#3529).
+        return try await attestor.withAssertionTurn { try await self.registerAttempt() }
+    }
+
+    private func registerAttempt() async throws -> String {
         let nonce = try await challengeNonce(purpose: .register)
         let hash = RelayAuthMessages.registerClientDataHash(nonce: nonce, authPub: signer.publicKey, origin: origin)
 
@@ -156,6 +193,7 @@ public actor HostedRelayClient {
             throw HostedRelayError.undecodable(status: 200)
         }
         accountID = registered.accountID
+        mayRegisterUnknown = false
         return deviceID
     }
 
@@ -199,18 +237,21 @@ public actor HostedRelayClient {
         return try await task.value
     }
 
-    /// What one login request came back with: a response, or `ATTESTATION_FAILED` and whether
-    /// the login carried an assertion.
+    /// What one login request came back with: a response, `ATTESTATION_FAILED` and whether
+    /// the login carried an assertion, or a challenge refused `UNAUTHENTICATED`: the relay does not know this device. The
+    /// login's own `UNAUTHENTICATED` (an expired or used nonce) says nothing of the kind and is thrown.
     private enum LoginAttempt: Sendable {
         case answered(Relay_V1_Response)
         case attestationFailed(asserted: Bool)
+        case unknownPhone(HostedRelayError)
     }
 
     /// Challenge-response login with App Attest (proto README "Login" and
     /// "Failure paths on the client"). `ATTESTATION_FAILED` on an assertion
     /// login gets one login with a fresh attestation; a refusal after that, or
     /// `ATTESTATION_REQUIRED`, is `.updateRequired`. A failed login keeps the
-    /// session in hand. Each attempt runs in the attestor's turn: its assertion
+    /// session in hand. A phone the relay does not know is registered again and logs in once more
+    /// (`registerUnknown`). Each attempt runs in the attestor's turn: its assertion
     /// never overlaps a `vouch_hub`'s.
     private func loginOnce() async throws -> String {
         guard attestor.isSupported else { throw HostedRelayError.attestation(.notSupported) }
@@ -221,6 +262,11 @@ public actor HostedRelayClient {
             } catch HostedRelayError.server(code: .attestationRequired, _) {
                 Self.logger.error("relay login: attestation_required")
                 throw HostedRelayError.attestation(.updateRequired)
+            }
+            if case .unknownPhone(let refusal) = attempt {
+                guard mayRegisterUnknown, registrationBlocked?() != true else { throw refusal }
+                try await registerUnknown(refusal)
+                continue
             }
             guard case .answered(let response) = attempt else {
                 var again = false
@@ -240,11 +286,33 @@ public actor HostedRelayClient {
         }
     }
 
+    /// Registers a phone the relay does not know. Outside the attestor's turn: the register takes it itself. The stored
+    /// id goes first: a relay that lost the phone gives it another account, and a purchase made for the old one would
+    /// be refused. So a failed register, or a process that ends here, leaves no id and the next use registers; an id
+    /// that cannot be removed (a locked Keychain) registers nothing and the login stays refused.
+    private func registerUnknown(_ refusal: HostedRelayError) async throws {
+        do {
+            try storedAccountID?.forget()
+        } catch {
+            Self.logger.error("relay login: unauthenticated, the stored account id not removed")
+            throw refusal
+        }
+        accountID = nil
+        Self.logger.info("relay login: unauthenticated, registering again")
+        _ = try await register()
+    }
+
     /// One login request: a `LOGIN` nonce, the attestor's assertion (or fresh attestation), `login`.
     private func loginAttempt() async throws -> LoginAttempt {
         // In the turn: the challenge's UNAVAILABLE retries (`perform`) hold it for up to ~30 s, and so
         // do the login's own.
-        let nonce = try await challengeNonce(purpose: .login)
+        let nonce: Data
+        do {
+            nonce = try await challengeNonce(purpose: .login)
+        } catch let refusal as HostedRelayError {
+            guard case .server(code: .unauthenticated, _) = refusal else { throw refusal }
+            return .unknownPhone(refusal)
+        }
         let hash = RelayAuthMessages.loginClientDataHash(nonce: nonce, deviceID: deviceID, origin: origin)
 
         var login = Relay_V1_Login()

@@ -17,20 +17,18 @@ func LockPath(workspaceDir string) string { return filepath.Join(workspaceDir, "
 // and the user skills scale with it). 0 means the destination is not a text
 // with a budget (the allow lists). The one definition: Validate and the CLI both read it.
 func BudgetOf(destination, before string) int {
-	if f, ok := harnessFileOf(destination); ok {
-		destination = f.neutral
-	}
-	switch destination {
+	switch destClass(destination) {
 	case DestSession, DestProcedure, DestChat:
 		return instructions.MaxRunes
 	case DestPromptAdd:
 		return prompts.MaxAdditionRunes
-	case DestClaudeMDUser, DestCodexAgentsMDUser, neutralInstructionsUser:
+	case DestClaudeMDUser, DestCodexAgentsMDUser, moduleInstructionsUser:
 		return claudeMDBudget(utf8.RuneCountInString(before))
-	case DestClaudeSkillUser, DestCodexSkillUser, neutralSkillUser,
+	case DestClaudeSkillUser, DestCodexSkillUser,
 		// The workbench repository files all follow the skill rule (spec §4.3a).
 		DestRepoClaudeMD, DestRepoAgentsMD, DestRepoClaudeSkill, DestRepoCodexSkill, DestRepoWorkflow,
-		neutralInstructionsRepo, neutralSkillRepo:
+		// A module's skills and instruction file follow the same rule.
+		moduleSkillUser, moduleSkillRepo, moduleInstructionsRepo:
 		return skillBudget(utf8.RuneCountInString(before))
 	case DestPackOverlay:
 		return packOverlayMaxRunes

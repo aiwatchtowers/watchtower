@@ -5,15 +5,16 @@ import Foundation
 /// the view only lays it out. Spec:
 /// `docs/superpowers/specs/2026-11-10-onboarding-agent-choice-design.md`.
 package struct OnboardingAgentChoice: Equatable, Sendable {
-    /// The agent kinds the section offers; every per-agent value is the
+    /// The agent kinds; the section shows the `offered` ones, since its
+    /// pick is also the workbench's default agent. Every per-agent value is the
     /// kind's adapter's `AgentSetup` (LLMTRANSPORT-01, ask #1211).
     package typealias Agent = AgentKind
 
-    /// The agents the section offers, in the registry's order: those that
-    /// run both a workbench session and Watchtower's own AI. Any other would
+    /// The agents the section offers, in the registry's order: those that can
+    /// start a workbench session and run Watchtower's own AI. Any other would
     /// get a tile whose check can only fail.
     package static var offered: [Agent] {
-        AgentRegistry.shared.sessionRows.filter(\.roles.llm).map { Agent(registryID: $0.id) }
+        Agent.launchable.filter { $0.row?.roles.llm == true }
     }
 
     package enum Status: Equatable, Sendable {
@@ -148,15 +149,21 @@ package struct OnboardingAgentChoice: Equatable, Sendable {
     /// Agents whose update already ran to exit 0 once: still outdated after
     /// it means another copy is in the way, so no second update is offered.
     package private(set) var updateTried: Set<Agent> = []
-    package private(set) var selected: Agent?
+    /// A sign-in belongs to the agent it was opened for: whatever moves the
+    /// selection (a tap, a check, an overtaken provider) resets it.
+    package private(set) var selected: Agent? {
+        didSet { if selected != oldValue { signIn = .idle } }
+    }
     /// The owner tapped a tile: later checks never move the selection.
     package private(set) var picked = false
-    /// The config's `ai.provider` when it is neither claude nor codex (an
-    /// owner who set up Ollama in Settings): no tiles, one line.
+    /// The config's `ai.provider` when it is none of the `offered` agents
+    /// (Ollama, or an agent that cannot start yet): no tiles, one line.
     package var otherProvider: String?
     /// That provider's test failed: the tiles come back so the owner can
-    /// pick Claude Code or Codex instead.
+    /// pick one of them instead.
     package var otherProviderFailure: String?
+    /// `otherProvider` is a known agent whose sessions cannot start yet.
+    package var otherIsPendingAgent = false
 
     package init(
         statuses: [Agent: Status] = Dictionary(uniqueKeysWithValues: Self.offered.map { ($0, Status.checking) }),
@@ -178,11 +185,17 @@ package struct OnboardingAgentChoice: Equatable, Sendable {
 
     /// Picks the agent a fresh check lands on, unless the owner already
     /// picked one: the configured agent, else the first ready, else the
-    /// first installed, else the first one the policy allows.
+    /// first installed, else the first one the policy allows. A configured
+    /// agent that cannot start yet has no tile: nothing is preselected, so
+    /// only the owner's pick can replace it.
     package mutating func applyDefault(configured: String?) {
         guard !picked else { return }
+        guard !Self.isPendingAgent(configured) else {
+            selected = nil
+            return
+        }
         let allowed = Self.offered.filter { status($0) != .forbidden }
-        if let configured, let agent = allowed.first(where: { $0.rawValue == configured }) {
+        if let id = configured?.trimmingCharacters(in: .whitespaces), let agent = Agent(rawValue: id), allowed.contains(agent) {
             selected = agent
             return
         }
@@ -191,9 +204,36 @@ package struct OnboardingAgentChoice: Equatable, Sendable {
             ?? allowed.first
     }
 
+    /// A known agent, valid as `ai.provider`, whose sessions cannot start yet.
+    package static func isPendingAgent(_ configured: String?) -> Bool {
+        let id = configured?.trimmingCharacters(in: .whitespaces) ?? ""
+        return Agent(rawValue: id)?.launchRefusal != nil
+    }
+
+    /// `ai.provider` moved from `known` to `now`, whichever ids these are:
+    /// what the step shows is about a provider that is no longer configured.
+    /// A nil `known` is "not looked at yet"; an unset provider is "".
+    package static func overtaken(_ known: String?, by now: String?) -> Bool {
+        guard let known else { return false }
+        return known.trimmingCharacters(in: .whitespaces) != (now ?? "").trimmingCharacters(in: .whitespaces)
+    }
+
+    /// Drops what the step held about the overtaken provider: its line, the
+    /// preselection (its sign-in with it) and, unless the owner tapped after
+    /// the change, the pick. When `configured`, the new provider, is the agent
+    /// already selected, the selection and its sign-in stay.
+    package mutating func dropOvertaken(keepingPick: Bool, configured: String) {
+        otherProvider = nil
+        otherProviderFailure = nil
+        otherIsPendingAgent = false
+        guard !(picked && keepingPick) else { return }
+        picked = false
+        guard selected?.rawValue != configured.trimmingCharacters(in: .whitespaces) else { return }
+        selected = nil
+    }
+
     package mutating func pick(_ agent: Agent) {
         guard status(agent) != .forbidden else { return }
-        if selected != agent { signIn = .idle }
         selected = agent
         picked = true
     }
@@ -276,6 +316,12 @@ package struct OnboardingAgentChoice: Equatable, Sendable {
     /// The tiles show unless a working provider was set elsewhere.
     package var showsTiles: Bool { otherProvider == nil || otherProviderFailure != nil }
 
+    /// Check again on its own: a pending agent's failure is on screen and no
+    /// setup panel brings the button.
+    package var showsCheckAgain: Bool {
+        otherIsPendingAgent && otherProviderFailure != nil && setup == nil
+    }
+
     package var canContinue: Bool {
         if otherProvider != nil, otherProviderFailure == nil { return true }
         guard let selected else { return false }
@@ -286,7 +332,7 @@ package struct OnboardingAgentChoice: Equatable, Sendable {
         checkInFlight || Self.offered.contains { status($0) == .checking }
     }
 
-    /// Neither CLI is on this Mac (the policy may leave one out).
+    /// No agent's CLI is on this Mac (the policy may leave some out).
     package var noneInstalled: Bool {
         Self.offered.allSatisfy { status($0) == .notInstalled || status($0) == .forbidden }
             && Self.offered.contains { status($0) == .notInstalled }
@@ -296,16 +342,25 @@ package struct OnboardingAgentChoice: Equatable, Sendable {
 
     package static let title = "AI agent"
 
+    /// "A, B or C": the agents the owner can pick (the policy leaves some
+    /// out; all of them when it leaves nothing).
+    private var agentNames: String {
+        let allowed = Self.offered.filter { status($0) != .forbidden }
+        let names = (allowed.isEmpty ? Self.offered : allowed).map(\.productName)
+        guard let last = names.last, names.count > 1 else { return names.first ?? "" }
+        return names.dropLast().joined(separator: ", ") + " or " + last
+    }
+
     package var caption: String {
         if let otherProvider {
             if let otherProviderFailure {
                 return "\(otherProvider), set in Settings → AI, didn’t answer: \(otherProviderFailure) "
-                    + "Pick Claude Code or Codex CLI instead, or fix it in Settings and check again."
+                    + "Pick \(agentNames) instead, or fix it in Settings and check again."
             }
             return "Watchtower runs on \(otherProvider), set in Settings → AI."
         }
         if noneInstalled {
-            return "Watchtower needs Claude Code or Codex CLI on this Mac. Pick one, install it and sign in — it takes a couple of minutes."
+            return "Watchtower needs \(agentNames) on this Mac. Pick one, install it and sign in — it takes a couple of minutes."
         }
         return "Chat, briefings and Workbench run on it. You can change it later in Settings → AI."
     }
@@ -457,7 +512,10 @@ package struct OnboardingAgentChoice: Equatable, Sendable {
     package var continueHint: String? {
         guard !canContinue else { return nil }
         if isChecking { return nil }
-        guard let selected else { return "Continue unlocks once an AI agent is ready" }
+        guard let selected else {
+            return Self.offered.contains { status($0) == .ready }
+                ? "Pick an AI agent to continue" : "Continue unlocks once an AI agent is ready"
+        }
         return "Continue unlocks once \(selected.productName) is ready"
     }
 

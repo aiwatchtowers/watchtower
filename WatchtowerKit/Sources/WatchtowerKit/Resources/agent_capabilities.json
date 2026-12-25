@@ -18,6 +18,12 @@
       "label": "opencode",
       "display_name": "OpenCode",
       "wire_agent": "opencode"
+    },
+    {
+      "kind": "copilot",
+      "label": "copilot-cli",
+      "display_name": "Copilot",
+      "wire_agent": "copilot"
     }
   ],
   "agents": {
@@ -83,6 +89,35 @@
       "claude_session_files": false,
       "wake": false,
       "native_route": "codex_appserver"
+    },
+    "copilot": {
+      "state_events": [
+        "SessionStart",
+        "UserPromptSubmit",
+        "PermissionRequest",
+        "Notification",
+        "PostToolUse",
+        "Interrupt",
+        "Stop"
+      ],
+      "failure_signal": "none",
+      "interrupt_signal": "pull",
+      "idle_signal": false,
+      "permission_wait": false,
+      "midturn_input": false,
+      "phone_input": true,
+      "elicitation": false,
+      "registry_probe": false,
+      "compressed_transcript": false,
+      "subagent_feed": false,
+      "analytics": true,
+      "launch_hooks": true,
+      "background_tasks": false,
+      "app_session_id": true,
+      "analytics_context": false,
+      "claude_session_files": false,
+      "wake": false,
+      "native_route": ""
     },
     "opencode": {
       "state_events": [
@@ -249,6 +284,7 @@
           ".local/share/claude/"
         ]
       },
+      "launch_pending": "",
       "launch": {
         "binary": "claude",
         "args": [
@@ -428,6 +464,7 @@
           ".codex/packages/standalone/"
         ]
       },
+      "launch_pending": "",
       "plan_usage": {
         "has_usage": true,
         "title": "Codex",
@@ -502,6 +539,7 @@
           "argv": null
         }
       },
+      "launch_pending": "",
       "plan_usage": {
         "has_usage": false,
         "notify": false,
@@ -643,6 +681,7 @@
           "random": 26
         }
       },
+      "launch_pending": "",
       "plan_usage": {
         "has_usage": false,
         "notify": false,
@@ -653,6 +692,141 @@
         "delete": "Its process stops and it leaves the list. OpenCode's own session record is kept.",
         "permission_prompt": "OpenCode is waiting for your answer in its terminal.",
         "not_found_reason": "agent_not_found"
+      }
+    },
+    {
+      "id": "copilot",
+      "label": "copilot-cli",
+      "display_name": "Copilot",
+      "product_name": "GitHub Copilot CLI",
+      "tag": "Copilot",
+      "icon": "chevron.left.forwardslash.chevron.right",
+      "tint": "blue",
+      "docs_url": "https://github.com/github/copilot-cli",
+      "wire_agent": "copilot",
+      "roles": {
+        "session": true,
+        "llm": true
+      },
+      "caps": {
+        "session": {
+          "state_events": [
+            "SessionStart",
+            "UserPromptSubmit",
+            "PermissionRequest",
+            "Notification",
+            "PostToolUse",
+            "Interrupt",
+            "Stop"
+          ],
+          "failure_signal": "none",
+          "interrupt_signal": "pull",
+          "idle_signal": false,
+          "permission_wait": false,
+          "midturn_input": false,
+          "phone_input": true,
+          "elicitation": false,
+          "registry_probe": false,
+          "compressed_transcript": false,
+          "subagent_feed": false,
+          "analytics": true,
+          "launch_hooks": true,
+          "background_tasks": false,
+          "app_session_id": true,
+          "analytics_context": false,
+          "claude_session_files": false,
+          "wake": false,
+          "native_route": ""
+        },
+        "llm": {
+          "tools": "watchtower",
+          "tool_events": true,
+          "text_stream": "token",
+          "usage": "split",
+          "cost_reported": false,
+          "images": true,
+          "pdfs": false,
+          "web_search": false,
+          "read_folder": "none",
+          "turn_cap": "none",
+          "interrupt": "kill_turn",
+          "warm_session": false,
+          "claude_ai_tools": false,
+          "reserve_peer": "",
+          "quota": false,
+          "connect": "none",
+          "chat_gate": false,
+          "assistant_connectors": false
+        },
+        "launch_via_cli": true,
+        "assistant_connectors": false,
+        "quota": false,
+        "unguarded": false
+      },
+      "setup": {
+        "version": null,
+        "install": {
+          "brew_cask": "copilot-cli",
+          "npm": "@github/copilot",
+          "native": null
+        },
+        "login": {
+          "argv": [
+            "copilot",
+            "login"
+          ]
+        },
+        "path_key": "agents.copilot.path",
+        "login_help": {
+          "argv": [
+            "copilot",
+            "login",
+            "--help"
+          ],
+          "text": "Usage: copilot login"
+        },
+        "updates": {
+          "brew_cask": {
+            "command": "brew upgrade --cask copilot-cli"
+          },
+          "native": {
+            "args": [
+              "update"
+            ]
+          },
+          "npm": {
+            "command": "npm install -g @github/copilot@latest"
+          }
+        }
+      },
+      "session": {
+        "input": {
+          "submit": "\r",
+          "settle_ms": 500,
+          "exact_draft": true,
+          "paste_settle_ms": 150
+        },
+        "transcript_lookup": "session_state",
+        "worktree_dir": "",
+        "settings_dirs": [],
+        "env_scrub": [
+          "COPILOT_CLI"
+        ],
+        "path_probe_dirs": [
+          ".local/bin/"
+        ]
+      },
+      "launch_pending": "",
+      "plan_usage": {
+        "has_usage": false,
+        "notify": false,
+        "surface_breakdown": false
+      },
+      "copy": {
+        "not_installed": "GitHub Copilot CLI is not installed. Install it with `brew install copilot-cli` or `npm install -g @github/copilot`, then run `copilot login`.",
+        "delete": "Its process stops and it leaves the list. Copilot's own session files are kept.",
+        "permission_prompt": "Copilot is waiting for your answer in its terminal.",
+        "not_found_reason": "copilot_not_found"
       }
     }
   ]

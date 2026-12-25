@@ -45,7 +45,7 @@ const ReasonStaleOpenWake = "stale_open_wake"
 // ReasonNotStarted is Wakeable's reason for a session that never had a
 // run its hooks reported: its own first launch brings it up. A Claude row
 // stores its conversation id before that launch (the table's CHECK), so
-// "ran" is read from what only a run leaves (ranSQL): the run's mark
+// "ran" is read from what only a run leaves (db.TerminalRanSQL): the run's mark
 // (agent_turns' since, written by MarkTerminalAgentRun at every
 // SessionStart in a folder with the state hooks) or a transcript path
 // (Codex's SessionStart; Claude's never writes one).
@@ -68,14 +68,6 @@ const ReasonStaleOpenWake = "stale_open_wake"
 // A state, a failure or a finish alone is not a run: a run without the
 // hooks is never fed a line (sessionline), so waking it would be wasted.
 const ReasonNotStarted = "not_started"
-
-// ranSQL is loadReceiver's "the row had a run" (see ReasonNotStarted).
-// The JSON read sits under a CASE (like db.runStartExpr): SQLite does not
-// promise to short-circuit AND, and json_type on a malformed agent_turns
-// raises an error, which would fail Wakeable and with it Send before its
-// insert. A malformed value reads as no mark.
-const ranSQL = `(agent_transcript_path IS NOT NULL
-	OR CASE WHEN json_valid(agent_turns) THEN json_type(agent_turns, '$.since') END IS 'text')`
 
 // stampLayout is the session_wakes timestamps' format (the column default's).
 const stampLayout = "2006-01-02T15:04:05Z"
@@ -182,7 +174,7 @@ func loadReceiver(ctx context.Context, q db.Querier, id int64) (receiverRow, boo
 	var finished sql.NullString
 	// A row being deleted (#1716) reads as gone: it is never woken.
 	err := q.QueryRowContext(ctx, `SELECT project_id, parent_session_id, target_id, kind,
-			COALESCE(agent_cwd, ''), COALESCE(folder_path, ''), `+ranSQL+`, finished_at
+			COALESCE(agent_cwd, ''), COALESCE(folder_path, ''), `+db.TerminalRanSQL+`, finished_at
 		FROM terminal_sessions WHERE id = ? AND `+db.NotDeletingSQL, id).Scan(&r.workbench, &r.parent, &r.target, &r.kind,
 		&r.agentCwd, &r.folder, &r.ran, &finished)
 	if errors.Is(err, sql.ErrNoRows) {

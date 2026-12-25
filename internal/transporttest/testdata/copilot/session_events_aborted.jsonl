@@ -1,0 +1,3 @@
+{"type":"session.start","data":{"sessionId":"SESSION","version":1,"producer":"copilot-agent","copilotVersion":"1.0.125","startTime":"2026-11-05T12:00:00.000Z","context":{"cwd":"/work"}},"id":"00000000-0000-4000-8000-000000000001","timestamp":"2026-11-05T12:00:01.000Z","parentId":null}
+{"type":"user.message","data":{"content":"please add a flag","messageId":"m1"},"id":"00000000-0000-4000-8000-000000000002","timestamp":"2026-11-05T12:00:02.000Z","parentId":null}
+{"type":"abort","data":{"reason":"user_initiated"},"id":"00000000-0000-4000-8000-000000000003","timestamp":"2026-11-05T12:00:03.000Z","parentId":null}

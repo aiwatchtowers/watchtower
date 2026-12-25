@@ -403,6 +403,7 @@ func TestDiagnostics_ProviderNamesPinned(t *testing.T) {
 		"codex":    {ProviderCodex, ProviderCodex},
 		"ollama":   {ProviderOllama, ProviderOllamaOption},
 		"opencode": {"OpenCode", "OpenCode"},
+		"copilot":  {"GitHub Copilot", "GitHub Copilot"},
 	}
 	for _, p := range providers.All() {
 		w, ok := want[p.ID]

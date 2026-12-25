@@ -62,9 +62,12 @@ func (repoNotGitError) Is(target error) bool { return target == ErrRepoNotGit }
 
 // RepoRelPath is the file of a repository destination, relative to the
 // workbench folder, with forward slashes: the only place the five paths are
-// spelled (a harness file's folder is its module's). ok is false for another
-// destination or a bad skill name.
+// spelled (a module destination's come from its Coach facet). ok is false
+// for another destination or a bad skill name.
 func RepoRelPath(dest, skill string) (string, bool) {
+	if class, h, ok := moduleDestOf(dest); ok {
+		return moduleRepoRelPath(class, h, skill)
+	}
 	switch dest {
 	case DestRepoClaudeMD:
 		return "CLAUDE.md", true
@@ -81,9 +84,6 @@ func RepoRelPath(dest, skill string) (string, bool) {
 			top = ".agents"
 		}
 		return path.Join(top, "skills", skill, "SKILL.md"), true
-	}
-	if f, ok := harnessFileOf(dest); ok {
-		return f.repoRel(skill)
 	}
 	return "", false
 }
@@ -134,7 +134,7 @@ var creatableRepoDestinations = map[string]bool{DestRepoClaudeMD: true, DestRepo
 func repoFileOf(folder, dest, skill string) (userFile, error) {
 	rel, ok := RepoRelPath(dest, skill)
 	if !ok {
-		if isSkill(dest) {
+		if isSkillDest(dest) {
 			return userFile{}, errBadSkillName
 		}
 		return userFile{}, errNotSupported
@@ -143,20 +143,26 @@ func repoFileOf(folder, dest, skill string) (userFile, error) {
 		return userFile{}, err
 	}
 	u := userFile{root: folder, path: filepath.Join(folder, filepath.FromSlash(rel))}
-	switch dest {
+	switch destClass(dest) {
 	case DestRepoClaudeMD:
 		u.kind = repoClaudeMDKind
 	case DestRepoAgentsMD:
 		u.kind = repoAgentsMDKind
 	case DestRepoWorkflow:
 		u.kind = repoWorkflowKind
+	case moduleInstructionsRepo:
+		u.kind = repoTextKind(rel)
 	default:
 		u.kind = skillFileKind
-		if !isSkill(dest) { // a harness file of a repository: AGENTS.md
-			u.kind = repoAgentsMDKind
+	}
+	u.create = isCreatableRepoDest(dest)
+	if destClass(dest) == moduleInstructionsRepo {
+		// Created only in a folder that exists (.github): the coach makes
+		// no folder in the owner's repository.
+		if _, err := os.Lstat(filepath.Dir(u.path)); err != nil {
+			u.create = false
 		}
 	}
-	u.create = isCreatableRepoFile(dest)
 	return u, nil
 }
 
@@ -189,7 +195,7 @@ func (a *Applier) checkRepo(p db.CoachProposal) error {
 // any other destination, and when the folder or the branch cannot be read —
 // the file is written by then, so a failed read never undoes it (spec §4.3a).
 func (a *Applier) writtenBranch(p db.CoachProposal) string {
-	if !isRepoFile(p.Destination) {
+	if !isRepoDest(p.Destination) {
 		return ""
 	}
 	folder, err := repoFolder(a.DB, p.WorkbenchID)

@@ -16,7 +16,7 @@ import (
 // error, and the row keeps what it has.
 func TestStartHookPluginRunMarksItsOwnRowOnly(t *testing.T) {
 	prev := agentkind.Registry()
-	t.Cleanup(func() { agentkind.SetView(func() []agentkind.Descriptor { return prev }) })
+	t.Cleanup(agentkind.KeepView())
 	agentkind.SetView(func() []agentkind.Descriptor {
 		return append(slices.Clone(prev), agentkind.Descriptor{Kind: "newagent", HookPlugin: true})
 	})

@@ -35,7 +35,7 @@ func TestHistory_UnknownAgentNamesTheChoices(t *testing.T) {
 	d, wb := buildDB(t)
 	_, err := BuildHistory(d.DB, d.al, wb, "day", "gemini", time.Now(), time.UTC)
 	require.Error(t, err)
-	assert.Contains(t, err.Error(), "("+FilterChoices()+")")
+	assert.Contains(t, err.Error(), "must be "+AgentChoices()+")")
 }
 
 // ledgerRow is one OpenCode terminal session of workbench wb on conversation

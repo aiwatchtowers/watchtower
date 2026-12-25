@@ -30,10 +30,12 @@ import (
 	"watchtower/internal/digest"
 	"watchtower/internal/gmail"
 	"watchtower/internal/guide"
+	"watchtower/internal/harness/copilot"
 	"watchtower/internal/historybackfill"
 	"watchtower/internal/ideas"
 	"watchtower/internal/llmusage"
 	"watchtower/internal/memory"
+	"watchtower/internal/providers"
 	watchtowerslack "watchtower/internal/slack"
 	"watchtower/internal/sync"
 )
@@ -568,6 +570,23 @@ func TestHistoryBackfill_SlackRollupLockContentionIsHold(t *testing.T) {
 	assert.NoError(t, backfillErr(nil))
 }
 
+// installationFault is a harness module's failure that hits every call alike,
+// as the daemon's bounded generator returns it: here a call with no workspace
+// to put the private home in.
+func installationFault(t *testing.T) error {
+	t.Helper()
+	bin := filepath.Join(t.TempDir(), "copilot")
+	require.NoError(t, os.WriteFile(bin, []byte("#!/bin/sh\nexit 1\n"), 0o700))
+	cfg := &config.Config{Agents: map[string]config.AgentConfig{"copilot": {Path: bin}}}
+	gen := digest.WithCallTimeout(copilot.NewGenerator("", "", cfg), time.Minute)
+	_, _, _, err := gen.Generate(context.Background(), "s", "u", "")
+	require.ErrorIs(t, err, copilot.ErrIsolationUnavailable)
+	var failure *providers.Failure
+	require.ErrorAs(t, err, &failure)
+	require.Equal(t, providers.Capability, failure.Category)
+	return err
+}
+
 // #580: transport-level failures map to the runner's hold (retried, no
 // strike); errors about the chunk's data pass through as a strike, and a
 // chunk failure mixing both is a strike.
@@ -593,6 +612,7 @@ func TestHistoryBackfill_TransientErrorsAreHolds(t *testing.T) {
 		"gmail quota 403": &gmail.StatusError{Op: "gmail GET /users/me/messages", Code: 403, Body: `{"error":{"errors":[{"reason":"userRateLimitExceeded"}]}}`},
 		"refresh 502":     fmt.Errorf("token refresh on 401: %w", &gmail.StatusError{Op: "token refresh failed", Code: 502}),
 		"chunk all ai":    &digest.ChunkErrors{Msg: "2 channel(s) failed", Errs: []error{aiErr, fmt.Errorf("x: %w", context.DeadlineExceeded)}},
+		"no private home": fmt.Errorf("drain: %w", installationFault(t)),
 		"already a hold":  fmt.Errorf("x: %w", historybackfill.ErrHold),
 	}
 	for name, err := range holds {

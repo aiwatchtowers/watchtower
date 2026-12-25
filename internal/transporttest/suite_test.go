@@ -28,10 +28,10 @@ import (
 	"watchtower/internal/llmusage"
 )
 
-// bins are the binaries TestMain builds: the fake CLI under the names claude
-// and codex, and the watchtower binary the session hooks run.
+// bins are the binaries TestMain builds: the fake CLI under the names claude,
+// codex and copilot, and the watchtower binary the session hooks run.
 var bins struct {
-	dir, claude, codex, watchtower string
+	dir, claude, codex, copilot, watchtower string
 }
 
 func TestMain(m *testing.M) {
@@ -49,6 +49,7 @@ func runMain(m *testing.M) int {
 	bins.dir = filepath.Join(dir, "bin")
 	bins.claude = filepath.Join(bins.dir, "claude")
 	bins.codex = filepath.Join(bins.dir, "codex")
+	bins.copilot = filepath.Join(bins.dir, "copilot")
 	bins.watchtower = filepath.Join(bins.dir, "watchtower")
 	// Built before HOME moves: go build keeps its own build and module
 	// caches.
@@ -62,9 +63,11 @@ func runMain(m *testing.M) int {
 			return 1
 		}
 	}
-	if err := os.Link(bins.claude, bins.codex); err != nil {
-		fmt.Fprintln(os.Stderr, "transporttest:", err)
-		return 1
+	for _, name := range []string{bins.codex, bins.copilot} {
+		if err := os.Link(bins.claude, name); err != nil {
+			fmt.Fprintln(os.Stderr, "transporttest:", err)
+			return 1
+		}
 	}
 	// No child of the suite reads or writes the owner's real home.
 	home := filepath.Join(dir, "home")
@@ -85,6 +88,7 @@ func runMain(m *testing.M) int {
 	}
 	_ = os.Setenv("HOME", home)
 	_ = os.Setenv("CODEX_HOME", filepath.Join(home, ".codex"))
+	_ = os.Setenv("COPILOT_HOME", filepath.Join(home, ".copilot"))
 	llmusage.SetSink(ledger)
 	return m.Run()
 }

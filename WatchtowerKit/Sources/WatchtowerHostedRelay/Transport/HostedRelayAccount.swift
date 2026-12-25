@@ -63,7 +63,7 @@ public struct HostedRelayAccount: Sendable {
     }
 
     /// The id stored for this relay's origin, else `HostedRelayClient.registerIfNeeded()` (the id this process's client already registered for,
-    /// as a transport's `start()` does without the Keychain, else one register, joining one in flight); kept in
+    /// as a transport's `start()` does without storing it, else one register, joining one in flight); kept in
     /// `relay.account`. A locked Keychain throws before any call. An answer that is no UUID is
     /// `HostedRelayError.undecodable` and nothing is stored.
     public func accountID() async throws -> UUID {
@@ -122,7 +122,7 @@ public struct HostedRelayAccount: Sendable {
     /// `RelaySubmitRefusal`, because the caller decides by the code what it means: `ACCOUNT_DELETED` deleted earlier,
     /// `FORBIDDEN` nothing deleted, the rest (offline, a lost answer) not confirmed. An expired session logs in again
     /// and repeats once, as for any op, so `UNAUTHENTICATED` here does not say who refused: `probe()` asks the login
-    /// challenge alone. Never registers, so it makes no account just to delete it. Wipes nothing.
+    /// challenge alone. The caller blocks registering first (`registrationBlocked`), or the login could make an account just to delete it. Wipes nothing.
     public func deleteAccount() async throws {
         try await logged("deleteAccount") {
             guard case .ok = try await session.send(.deleteAccount(Relay_V1_DeleteAccount())).result else {

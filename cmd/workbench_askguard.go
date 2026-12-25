@@ -135,12 +135,17 @@ func runAskGuardHook(h harness.Harness, stdin io.Reader, stdout io.Writer, rawID
 	if reason == "" {
 		return
 	}
-	writeToolDenial(stdout, reason)
+	writeToolDenial(stdout, h, reason)
 }
 
-// writeToolDenial prints the PreToolUse output denying the tool with reason
-// (the same JSON for Claude Code and Codex, C7).
-func writeToolDenial(stdout io.Writer, reason string) {
+// writeToolDenial prints h's PreToolUse output denying the tool with reason:
+// its module's own JSON (harness.ToolDenier), else the one Claude Code and
+// Codex read (C7).
+func writeToolDenial(stdout io.Writer, h harness.Harness, reason string) {
+	if d, ok := harness.As[harness.ToolDenier](h); ok {
+		_, _ = stdout.Write(d.ToolDenial(reason))
+		return
+	}
 	var out preToolUseDenial
 	out.HookSpecificOutput.HookEventName = "PreToolUse"
 	out.HookSpecificOutput.PermissionDecision = "deny"
@@ -171,7 +176,7 @@ func runCodexAskGuardHook(h harness.Harness, stdin io.Reader, stdout io.Writer) 
 	if reason == "" {
 		return
 	}
-	writeToolDenial(stdout, reason)
+	writeToolDenial(stdout, h, reason)
 }
 
 // askGuardToolReason is the denial reason for an AskUserQuestion of

@@ -558,6 +558,9 @@ final class WorkbenchesViewModel {
     @ObservationIgnored var startsBegun: [Int64: [Int: Int]] = [:]
     /// Per workbench, the lines `startNotice` was joined from (`setStartNotice`).
     @ObservationIgnored var startNoticeLines: [Int64: [StartNoticeLine]] = [:]
+    /// The sentences each session's last launch left on its workbench's
+    /// `startNotice`, by row (`showLaunchNotice`).
+    @ObservationIgnored var launchNoticeLines: [Int64: LaunchNoticeLine] = [:]
     /// Counts the lines `setStartNotice` has shown, so a start knows which
     /// lines came after it began.
     @ObservationIgnored var startNoticeSerial = 0
@@ -907,6 +910,14 @@ final class WorkbenchesViewModel {
     let cli: WorkbenchCLI?
     let defaults: UserDefaults
 
+    private static func recordHookNotice(_ sentence: String?, row: Int64, agent: AgentKind, in dbPool: DatabasePool) async {
+        do {
+            try await HookNotice.record(sentence, row: row, agent: agent.displayName, in: dbPool)
+        } catch {
+            NSLog("WorkbenchesViewModel: session %lld: the start notice was not recorded: %@", row, error.localizedDescription)
+        }
+    }
+
     init(
         dbPool: DatabasePool,
         cli: WorkbenchCLI?,
@@ -932,7 +943,8 @@ final class WorkbenchesViewModel {
         if let cli {
             let service = TerminalTitleService(runner: cli.runner)
             titleService = { try await service.title(session: $0) }
-            terminalCenter?.agentLaunchArgs = { try await cli.launchArgs(agent: $0, workbenchID: $1, rowID: $2) }
+            terminalCenter?.agentLaunchArgs = { try await cli.launchArgs(agent: $0, workbenchID: $1, session: $2) }
+            terminalCenter?.recordHookNotice = { [dbPool] in await Self.recordHookNotice($2, row: $0, agent: $1, in: dbPool) }
             let automations = AutomationsCLI(runner: cli.runner)
             asks.wakeAutomations = { try await automations.wake() }
             rescanAutomations = { try await automations.rescan(workbenchID: $0) }
@@ -1426,11 +1438,12 @@ final class WorkbenchesViewModel {
     /// not in the folder (its CLI missing, or its setup failed: Codex's
     /// `integrate codex`) — then the primary agent (Claude Code), whose
     /// install (`integrate`) just succeeded; never the failed default again.
-    /// An id no row has is returned as is: the start refuses it by name
-    /// (spec P1), it is never swapped for the primary agent.
+    /// An id no row has, or an agent that cannot start yet, is returned as is:
+    /// the start refuses it by name (spec P1), it is never swapped for the
+    /// primary agent.
     private func setupAgent(projectID: Int64) -> AgentKind {
         let agent = currentDefaultAgent()
-        guard agent.isKnown else { return agent }
+        guard agent.isKnown, agent.launchRefusal == nil else { return agent }
         let part = installStatus[projectID]?.agentParts[agent]
         return part?.found == true && part?.skill == true ? agent : .primary
     }

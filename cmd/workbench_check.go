@@ -81,6 +81,19 @@ func init() {
 	workbenchCmd.AddCommand(workbenchCheckCmd)
 }
 
+// userHooksAgent is the display name of agent id when its hooks are a
+// user-level file (harness.UserHooks), else "".
+func userHooksAgent(id string) string {
+	h, err := harness.Lookup(harness.ID(id))
+	if err != nil {
+		return ""
+	}
+	if _, ok := harness.As[harness.UserHooks](h); !ok {
+		return ""
+	}
+	return h.Info().DisplayName
+}
+
 func runWorkbenchCheck(cmd *cobra.Command, _ []string) error {
 	ctx := cmd.Context()
 	if ctx == nil {
@@ -94,6 +107,11 @@ func runWorkbenchCheck(cmd *cobra.Command, _ []string) error {
 	}
 	h, flagErr := legacyHookModule(cmd, "check", workbenchCheckFlagAgent)
 	if flagErr != nil {
+		if name := userHooksAgent(workbenchCheckFlagAgent); name != "" {
+			return fmt.Errorf("--agent %[1]s: %[2]s's hooks are its user-level file (integrate user-setup --agent %[1]s) "+
+				"and run `workbench hook --agent %[1]s`, never this command; for the drift report run `workbench check --%[3]s N` without --agent",
+				workbenchCheckFlagAgent, name, workbenchFlag)
+		}
 		return flagErr
 	}
 	if h.Caps().Session.LaunchHooks {
@@ -520,6 +538,9 @@ func runCodexStopHook(ctx context.Context, h harness.Harness, stdin io.Reader, s
 		}
 		return true
 	}
+	if err := storeStopTranscript(h, database, row, in); err != nil {
+		fmt.Fprintf(stderr, "watchtower: transcript path not recorded: %s\n", hookErrorText(err))
+	}
 	out := &printedWriter{w: stdout}
 	if codexCombinedStopBlocked(ctx, out, stderr, cfg, database, row, in, at) {
 		return out.printed // false: interrupted, or the block did not reach the agent
@@ -541,6 +562,25 @@ func (p *printedWriter) Write(b []byte) (int, error) {
 	n, err := p.w.Write(b)
 	p.printed = err == nil
 	return n, err //nolint:wrapcheck // a pass-through
+}
+
+// storeStopTranscript stores the transcript path a Stop reports, for an
+// agent whose SessionStart reports none (harness.StopTranscriptReporter). A
+// Stop of a conversation the row no longer runs writes nothing: the writer
+// checks the id again in its statement. The next Stop repeats a failed write.
+// The Stop checks follow, inside the hook's 10 s: the write waits for the
+// lock no longer than the hooks' other records, and the handle then gets
+// its own timeout back for them.
+func storeStopTranscript(h harness.Harness, database *db.DB, row db.TerminalSession, in hookEvent) error {
+	path := absTranscriptPath(in.TranscriptPath)
+	if _, ok := harness.As[harness.StopTranscriptReporter](h); !ok || path == row.TranscriptPath.String {
+		return nil
+	}
+	if err := database.SetBusyTimeout(sessionRecordBusyTimeout); err != nil {
+		return err
+	}
+	_, err := database.SetTerminalTranscriptPath(row.ID, row.WorkbenchID.Int64, in.SessionID, path)
+	return errors.Join(err, database.SetBusyTimeout(db.DefaultBusyTimeout))
 }
 
 // recordCodexStopState records the Stop's "waiting" on row with the open

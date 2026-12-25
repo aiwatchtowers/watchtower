@@ -74,17 +74,20 @@ public struct ActParams: Codable, Hashable, Sendable {
 
 public struct ActRequest: Codable, Hashable, Sendable {
     public var requestID: String
+    public var pressID: String?
     public var target: String
     public var verb: ActVerb
     public var params: ActParams
 
     public init(
         requestID: String,
+        pressID: String? = nil,
         target: String,
         verb: ActVerb,
         params: ActParams
     ) {
         self.requestID = requestID
+        self.pressID = pressID
         self.target = target
         self.verb = verb
         self.params = params
@@ -92,6 +95,7 @@ public struct ActRequest: Codable, Hashable, Sendable {
 
     enum CodingKeys: String, CodingKey {
         case requestID = "request_id"
+        case pressID = "press_id"
         case target
         case verb
         case params
@@ -955,17 +959,20 @@ public struct ChatContext: Codable, Hashable, Sendable {
 
 public struct ChatContextRequest: Codable, Hashable, Sendable {
     public var requestID: String
+    public var pressID: String?
     public var conversationID: Int64
     public var contextType: String
     public var contextID: String
 
     public init(
         requestID: String,
+        pressID: String? = nil,
         conversationID: Int64,
         contextType: String,
         contextID: String
     ) {
         self.requestID = requestID
+        self.pressID = pressID
         self.conversationID = conversationID
         self.contextType = contextType
         self.contextID = contextID
@@ -973,6 +980,7 @@ public struct ChatContextRequest: Codable, Hashable, Sendable {
 
     enum CodingKeys: String, CodingKey {
         case requestID = "request_id"
+        case pressID = "press_id"
         case conversationID = "conversation_id"
         case contextType = "context_type"
         case contextID = "context_id"
@@ -993,17 +1001,20 @@ public struct ChatCount: Codable, Hashable, Sendable {
 
 public struct ChatDeleteEmptyCodeQuestionsRequest: Codable, Hashable, Sendable {
     public var requestID: String
+    public var pressID: String?
     public var workbenchID: Int64
     public var createdBefore: Double
     public var keeping: [Int64]?
 
     public init(
         requestID: String,
+        pressID: String? = nil,
         workbenchID: Int64,
         createdBefore: Double,
         keeping: [Int64]? = nil
     ) {
         self.requestID = requestID
+        self.pressID = pressID
         self.workbenchID = workbenchID
         self.createdBefore = createdBefore
         self.keeping = keeping
@@ -1011,6 +1022,7 @@ public struct ChatDeleteEmptyCodeQuestionsRequest: Codable, Hashable, Sendable {
 
     enum CodingKeys: String, CodingKey {
         case requestID = "request_id"
+        case pressID = "press_id"
         case workbenchID = "workbench_id"
         case createdBefore = "created_before"
         case keeping
@@ -1019,21 +1031,25 @@ public struct ChatDeleteEmptyCodeQuestionsRequest: Codable, Hashable, Sendable {
 
 public struct ChatDeleteRequest: Codable, Hashable, Sendable {
     public var requestID: String
+    public var pressID: String?
     public var conversationID: Int64
     public var contextType: String?
 
     public init(
         requestID: String,
+        pressID: String? = nil,
         conversationID: Int64,
         contextType: String? = nil
     ) {
         self.requestID = requestID
+        self.pressID = pressID
         self.conversationID = conversationID
         self.contextType = contextType
     }
 
     enum CodingKeys: String, CodingKey {
         case requestID = "request_id"
+        case pressID = "press_id"
         case conversationID = "conversation_id"
         case contextType = "context_type"
     }
@@ -1045,39 +1061,47 @@ public struct ChatDone: Codable, Hashable, Sendable {
 
 public struct ChatDraftClearRequest: Codable, Hashable, Sendable {
     public var requestID: String
+    public var pressID: String?
     public var surfaceKey: String
 
     public init(
         requestID: String,
+        pressID: String? = nil,
         surfaceKey: String
     ) {
         self.requestID = requestID
+        self.pressID = pressID
         self.surfaceKey = surfaceKey
     }
 
     enum CodingKeys: String, CodingKey {
         case requestID = "request_id"
+        case pressID = "press_id"
         case surfaceKey = "surface_key"
     }
 }
 
 public struct ChatDraftSaveRequest: Codable, Hashable, Sendable {
     public var requestID: String
+    public var pressID: String?
     public var surfaceKey: String
     public var text: String
 
     public init(
         requestID: String,
+        pressID: String? = nil,
         surfaceKey: String,
         text: String
     ) {
         self.requestID = requestID
+        self.pressID = pressID
         self.surfaceKey = surfaceKey
         self.text = text
     }
 
     enum CodingKeys: String, CodingKey {
         case requestID = "request_id"
+        case pressID = "press_id"
         case surfaceKey = "surface_key"
         case text
     }
@@ -1085,17 +1109,20 @@ public struct ChatDraftSaveRequest: Codable, Hashable, Sendable {
 
 public struct ChatMessageAppendRequest: Codable, Hashable, Sendable {
     public var requestID: String
+    public var pressID: String?
     public var conversationID: Int64
     public var role: String
     public var text: String
 
     public init(
         requestID: String,
+        pressID: String? = nil,
         conversationID: Int64,
         role: String,
         text: String
     ) {
         self.requestID = requestID
+        self.pressID = pressID
         self.conversationID = conversationID
         self.role = role
         self.text = text
@@ -1103,6 +1130,7 @@ public struct ChatMessageAppendRequest: Codable, Hashable, Sendable {
 
     enum CodingKeys: String, CodingKey {
         case requestID = "request_id"
+        case pressID = "press_id"
         case conversationID = "conversation_id"
         case role
         case text
@@ -1145,17 +1173,20 @@ public struct ChatModelPick: Codable, Hashable, Sendable {
 
 public struct ChatNewRequest: Codable, Hashable, Sendable {
     public var requestID: String
+    public var pressID: String?
     public var projectID: Int64?
     public var routing: ChatModelPick?
     public var context: ChatContext?
 
     public init(
         requestID: String,
+        pressID: String? = nil,
         projectID: Int64? = nil,
         routing: ChatModelPick? = nil,
         context: ChatContext? = nil
     ) {
         self.requestID = requestID
+        self.pressID = pressID
         self.projectID = projectID
         self.routing = routing
         self.context = context
@@ -1163,6 +1194,7 @@ public struct ChatNewRequest: Codable, Hashable, Sendable {
 
     enum CodingKeys: String, CodingKey {
         case requestID = "request_id"
+        case pressID = "press_id"
         case projectID = "project_id"
         case routing
         case context
@@ -1183,6 +1215,7 @@ public struct ChatNewResponse: Codable, Hashable, Sendable {
 
 public struct ChatReplyFinishRequest: Codable, Hashable, Sendable {
     public var requestID: String
+    public var pressID: String?
     public var conversationID: Int64
     public var messageID: Int64
     public var text: String
@@ -1192,6 +1225,7 @@ public struct ChatReplyFinishRequest: Codable, Hashable, Sendable {
 
     public init(
         requestID: String,
+        pressID: String? = nil,
         conversationID: Int64,
         messageID: Int64,
         text: String,
@@ -1200,6 +1234,7 @@ public struct ChatReplyFinishRequest: Codable, Hashable, Sendable {
         errorMessage: String? = nil
     ) {
         self.requestID = requestID
+        self.pressID = pressID
         self.conversationID = conversationID
         self.messageID = messageID
         self.text = text
@@ -1210,6 +1245,7 @@ public struct ChatReplyFinishRequest: Codable, Hashable, Sendable {
 
     enum CodingKeys: String, CodingKey {
         case requestID = "request_id"
+        case pressID = "press_id"
         case conversationID = "conversation_id"
         case messageID = "message_id"
         case text
@@ -1221,17 +1257,20 @@ public struct ChatReplyFinishRequest: Codable, Hashable, Sendable {
 
 public struct ChatReviewerThreadRequest: Codable, Hashable, Sendable {
     public var requestID: String
+    public var pressID: String?
     public var projectID: Int64
     public var folderID: Int64?
     public var branch: String
 
     public init(
         requestID: String,
+        pressID: String? = nil,
         projectID: Int64,
         folderID: Int64? = nil,
         branch: String
     ) {
         self.requestID = requestID
+        self.pressID = pressID
         self.projectID = projectID
         self.folderID = folderID
         self.branch = branch
@@ -1239,6 +1278,7 @@ public struct ChatReviewerThreadRequest: Codable, Hashable, Sendable {
 
     enum CodingKeys: String, CodingKey {
         case requestID = "request_id"
+        case pressID = "press_id"
         case projectID = "project_id"
         case folderID = "folder_id"
         case branch
@@ -1247,21 +1287,25 @@ public struct ChatReviewerThreadRequest: Codable, Hashable, Sendable {
 
 public struct ChatSelectBranchRequest: Codable, Hashable, Sendable {
     public var requestID: String
+    public var pressID: String?
     public var conversationID: Int64
     public var messageID: Int64
 
     public init(
         requestID: String,
+        pressID: String? = nil,
         conversationID: Int64,
         messageID: Int64
     ) {
         self.requestID = requestID
+        self.pressID = pressID
         self.conversationID = conversationID
         self.messageID = messageID
     }
 
     enum CodingKeys: String, CodingKey {
         case requestID = "request_id"
+        case pressID = "press_id"
         case conversationID = "conversation_id"
         case messageID = "message_id"
     }
@@ -1269,17 +1313,20 @@ public struct ChatSelectBranchRequest: Codable, Hashable, Sendable {
 
 public struct ChatSetModelRequest: Codable, Hashable, Sendable {
     public var requestID: String
+    public var pressID: String?
     public var conversationID: Int64
     public var provider: String
     public var model: String?
 
     public init(
         requestID: String,
+        pressID: String? = nil,
         conversationID: Int64,
         provider: String,
         model: String? = nil
     ) {
         self.requestID = requestID
+        self.pressID = pressID
         self.conversationID = conversationID
         self.provider = provider
         self.model = model
@@ -1287,6 +1334,7 @@ public struct ChatSetModelRequest: Codable, Hashable, Sendable {
 
     enum CodingKeys: String, CodingKey {
         case requestID = "request_id"
+        case pressID = "press_id"
         case conversationID = "conversation_id"
         case provider
         case model
@@ -1295,21 +1343,25 @@ public struct ChatSetModelRequest: Codable, Hashable, Sendable {
 
 public struct ChatSetTitleRequest: Codable, Hashable, Sendable {
     public var requestID: String
+    public var pressID: String?
     public var conversationID: Int64
     public var title: String
 
     public init(
         requestID: String,
+        pressID: String? = nil,
         conversationID: Int64,
         title: String
     ) {
         self.requestID = requestID
+        self.pressID = pressID
         self.conversationID = conversationID
         self.title = title
     }
 
     enum CodingKeys: String, CodingKey {
         case requestID = "request_id"
+        case pressID = "press_id"
         case conversationID = "conversation_id"
         case title
     }
@@ -1339,13 +1391,19 @@ public struct CreatedResult: Codable, Hashable, Sendable {
 
 public struct DecisionsSeenAllRequest: Codable, Hashable, Sendable {
     public var requestID: String
+    public var pressID: String?
 
-    public init(requestID: String) {
+    public init(
+        requestID: String,
+        pressID: String? = nil
+    ) {
         self.requestID = requestID
+        self.pressID = pressID
     }
 
     enum CodingKeys: String, CodingKey {
         case requestID = "request_id"
+        case pressID = "press_id"
     }
 }
 
@@ -1412,21 +1470,25 @@ public struct DiffLine: Codable, Hashable, Sendable {
 
 public struct DigestDecisionReadRequest: Codable, Hashable, Sendable {
     public var requestID: String
+    public var pressID: String?
     public var digestID: Int64
     public var idx: Int
 
     public init(
         requestID: String,
+        pressID: String? = nil,
         digestID: Int64,
         idx: Int
     ) {
         self.requestID = requestID
+        self.pressID = pressID
         self.digestID = digestID
         self.idx = idx
     }
 
     enum CodingKeys: String, CodingKey {
         case requestID = "request_id"
+        case pressID = "press_id"
         case digestID = "digest_id"
         case idx
     }
@@ -1434,18 +1496,22 @@ public struct DigestDecisionReadRequest: Codable, Hashable, Sendable {
 
 public struct DigestRequest: Codable, Hashable, Sendable {
     public var requestID: String
+    public var pressID: String?
     public var digestID: Int64
 
     public init(
         requestID: String,
+        pressID: String? = nil,
         digestID: Int64
     ) {
         self.requestID = requestID
+        self.pressID = pressID
         self.digestID = digestID
     }
 
     enum CodingKeys: String, CodingKey {
         case requestID = "request_id"
+        case pressID = "press_id"
         case digestID = "digest_id"
     }
 }
@@ -1770,21 +1836,25 @@ public struct IdeaConvertResult: Codable, Hashable, Sendable {
 
 public struct IdeaConvertedRequest: Codable, Hashable, Sendable {
     public var requestID: String
+    public var pressID: String?
     public var id: Int64
     public var today: String
 
     public init(
         requestID: String,
+        pressID: String? = nil,
         id: Int64,
         today: String
     ) {
         self.requestID = requestID
+        self.pressID = pressID
         self.id = id
         self.today = today
     }
 
     enum CodingKeys: String, CodingKey {
         case requestID = "request_id"
+        case pressID = "press_id"
         case id
         case today
     }
@@ -1792,17 +1862,20 @@ public struct IdeaConvertedRequest: Codable, Hashable, Sendable {
 
 public struct IdeaCreateRequest: Codable, Hashable, Sendable {
     public var requestID: String
+    public var pressID: String?
     public var kind: String
     public var title: String
     public var essence: String
 
     public init(
         requestID: String,
+        pressID: String? = nil,
         kind: String,
         title: String,
         essence: String
     ) {
         self.requestID = requestID
+        self.pressID = pressID
         self.kind = kind
         self.title = title
         self.essence = essence
@@ -1810,6 +1883,7 @@ public struct IdeaCreateRequest: Codable, Hashable, Sendable {
 
     enum CodingKeys: String, CodingKey {
         case requestID = "request_id"
+        case pressID = "press_id"
         case kind
         case title
         case essence
@@ -1818,6 +1892,7 @@ public struct IdeaCreateRequest: Codable, Hashable, Sendable {
 
 public struct IdeaFromChatRequest: Codable, Hashable, Sendable {
     public var requestID: String
+    public var pressID: String?
     public var conversationID: Int64
     public var messageID: Int64
     public var kind: String
@@ -1825,12 +1900,14 @@ public struct IdeaFromChatRequest: Codable, Hashable, Sendable {
 
     public init(
         requestID: String,
+        pressID: String? = nil,
         conversationID: Int64,
         messageID: Int64,
         kind: String,
         body: String
     ) {
         self.requestID = requestID
+        self.pressID = pressID
         self.conversationID = conversationID
         self.messageID = messageID
         self.kind = kind
@@ -1839,6 +1916,7 @@ public struct IdeaFromChatRequest: Codable, Hashable, Sendable {
 
     enum CodingKeys: String, CodingKey {
         case requestID = "request_id"
+        case pressID = "press_id"
         case conversationID = "conversation_id"
         case messageID = "message_id"
         case kind
@@ -1848,21 +1926,25 @@ public struct IdeaFromChatRequest: Codable, Hashable, Sendable {
 
 public struct IdeaMergeRequest: Codable, Hashable, Sendable {
     public var requestID: String
+    public var pressID: String?
     public var id: Int64
     public var into: Int64
 
     public init(
         requestID: String,
+        pressID: String? = nil,
         id: Int64,
         into: Int64
     ) {
         self.requestID = requestID
+        self.pressID = pressID
         self.id = id
         self.into = into
     }
 
     enum CodingKeys: String, CodingKey {
         case requestID = "request_id"
+        case pressID = "press_id"
         case id
         case into
     }
@@ -1870,17 +1952,20 @@ public struct IdeaMergeRequest: Codable, Hashable, Sendable {
 
 public struct IdeaRatingRequest: Codable, Hashable, Sendable {
     public var requestID: String
+    public var pressID: String?
     public var id: Int64
     public var rating: Int
     public var comment: String
 
     public init(
         requestID: String,
+        pressID: String? = nil,
         id: Int64,
         rating: Int,
         comment: String
     ) {
         self.requestID = requestID
+        self.pressID = pressID
         self.id = id
         self.rating = rating
         self.comment = comment
@@ -1888,6 +1973,7 @@ public struct IdeaRatingRequest: Codable, Hashable, Sendable {
 
     enum CodingKeys: String, CodingKey {
         case requestID = "request_id"
+        case pressID = "press_id"
         case id
         case rating
         case comment
@@ -1896,21 +1982,25 @@ public struct IdeaRatingRequest: Codable, Hashable, Sendable {
 
 public struct IdeaSnoozeRequest: Codable, Hashable, Sendable {
     public var requestID: String
+    public var pressID: String?
     public var id: Int64
     public var until: String?
 
     public init(
         requestID: String,
+        pressID: String? = nil,
         id: Int64,
         until: String? = nil
     ) {
         self.requestID = requestID
+        self.pressID = pressID
         self.id = id
         self.until = until
     }
 
     enum CodingKeys: String, CodingKey {
         case requestID = "request_id"
+        case pressID = "press_id"
         case id
         case until
     }
@@ -1918,21 +2008,25 @@ public struct IdeaSnoozeRequest: Codable, Hashable, Sendable {
 
 public struct IdeaStatusRequest: Codable, Hashable, Sendable {
     public var requestID: String
+    public var pressID: String?
     public var id: Int64
     public var status: String
 
     public init(
         requestID: String,
+        pressID: String? = nil,
         id: Int64,
         status: String
     ) {
         self.requestID = requestID
+        self.pressID = pressID
         self.id = id
         self.status = status
     }
 
     enum CodingKeys: String, CodingKey {
         case requestID = "request_id"
+        case pressID = "press_id"
         case id
         case status
     }
@@ -1940,21 +2034,25 @@ public struct IdeaStatusRequest: Codable, Hashable, Sendable {
 
 public struct IdeaSupersedeRequest: Codable, Hashable, Sendable {
     public var requestID: String
+    public var pressID: String?
     public var id: Int64
     public var by: Int64?
 
     public init(
         requestID: String,
+        pressID: String? = nil,
         id: Int64,
         by: Int64? = nil
     ) {
         self.requestID = requestID
+        self.pressID = pressID
         self.id = id
         self.by = by
     }
 
     enum CodingKeys: String, CodingKey {
         case requestID = "request_id"
+        case pressID = "press_id"
         case id
         case by
     }
@@ -1962,21 +2060,25 @@ public struct IdeaSupersedeRequest: Codable, Hashable, Sendable {
 
 public struct IdeaUndoChatRequest: Codable, Hashable, Sendable {
     public var requestID: String
+    public var pressID: String?
     public var id: Int64
     public var createdUpdatedAt: String
 
     public init(
         requestID: String,
+        pressID: String? = nil,
         id: Int64,
         createdUpdatedAt: String
     ) {
         self.requestID = requestID
+        self.pressID = pressID
         self.id = id
         self.createdUpdatedAt = createdUpdatedAt
     }
 
     enum CodingKeys: String, CodingKey {
         case requestID = "request_id"
+        case pressID = "press_id"
         case id
         case createdUpdatedAt = "created_updated_at"
     }
@@ -2182,18 +2284,22 @@ public struct LegacySection: Codable, Hashable, Sendable {
 
 public struct MeetingsDeleteRequest: Codable, Hashable, Sendable {
     public var requestID: String
+    public var pressID: String?
     public var transcriptID: Int64
 
     public init(
         requestID: String,
+        pressID: String? = nil,
         transcriptID: Int64
     ) {
         self.requestID = requestID
+        self.pressID = pressID
         self.transcriptID = transcriptID
     }
 
     enum CodingKeys: String, CodingKey {
         case requestID = "request_id"
+        case pressID = "press_id"
         case transcriptID = "transcript_id"
     }
 }
@@ -2334,6 +2440,7 @@ public struct NotificationSettings: Codable, Hashable, Sendable {
 
 public struct NotificationsEmitRequest: Codable, Hashable, Sendable {
     public var requestID: String
+    public var pressID: String?
     public var key: String
     public var kindID: String
     public var title: String
@@ -2342,6 +2449,7 @@ public struct NotificationsEmitRequest: Codable, Hashable, Sendable {
 
     public init(
         requestID: String,
+        pressID: String? = nil,
         key: String,
         kindID: String,
         title: String,
@@ -2349,6 +2457,7 @@ public struct NotificationsEmitRequest: Codable, Hashable, Sendable {
         deeplink: String
     ) {
         self.requestID = requestID
+        self.pressID = pressID
         self.key = key
         self.kindID = kindID
         self.title = title
@@ -2358,6 +2467,7 @@ public struct NotificationsEmitRequest: Codable, Hashable, Sendable {
 
     enum CodingKeys: String, CodingKey {
         case requestID = "request_id"
+        case pressID = "press_id"
         case key
         case kindID = "kind_id"
         case title
@@ -2372,29 +2482,38 @@ public struct NotificationsGetRequest: Codable, Hashable, Sendable {
 
 public struct NotificationsResetRequest: Codable, Hashable, Sendable {
     public var requestID: String
+    public var pressID: String?
 
-    public init(requestID: String) {
+    public init(
+        requestID: String,
+        pressID: String? = nil
+    ) {
         self.requestID = requestID
+        self.pressID = pressID
     }
 
     enum CodingKeys: String, CodingKey {
         case requestID = "request_id"
+        case pressID = "press_id"
     }
 }
 
 public struct NotificationsSetCategoryRequest: Codable, Hashable, Sendable {
     public var requestID: String
+    public var pressID: String?
     public var category: String
     public var device: String
     public var on: Bool
 
     public init(
         requestID: String,
+        pressID: String? = nil,
         category: String,
         device: String,
         on: Bool
     ) {
         self.requestID = requestID
+        self.pressID = pressID
         self.category = category
         self.device = device
         self.on = on
@@ -2402,6 +2521,7 @@ public struct NotificationsSetCategoryRequest: Codable, Hashable, Sendable {
 
     enum CodingKeys: String, CodingKey {
         case requestID = "request_id"
+        case pressID = "press_id"
         case category
         case device
         case on
@@ -2410,17 +2530,20 @@ public struct NotificationsSetCategoryRequest: Codable, Hashable, Sendable {
 
 public struct NotificationsSetRouteRequest: Codable, Hashable, Sendable {
     public var requestID: String
+    public var pressID: String?
     public var kindID: String
     public var device: String
     public var on: Bool
 
     public init(
         requestID: String,
+        pressID: String? = nil,
         kindID: String,
         device: String,
         on: Bool
     ) {
         self.requestID = requestID
+        self.pressID = pressID
         self.kindID = kindID
         self.device = device
         self.on = on
@@ -2428,6 +2551,7 @@ public struct NotificationsSetRouteRequest: Codable, Hashable, Sendable {
 
     enum CodingKeys: String, CodingKey {
         case requestID = "request_id"
+        case pressID = "press_id"
         case kindID = "kind_id"
         case device
         case on
@@ -2436,6 +2560,7 @@ public struct NotificationsSetRouteRequest: Codable, Hashable, Sendable {
 
 public struct NotificationsSetSettingsRequest: Codable, Hashable, Sendable {
     public var requestID: String
+    public var pressID: String?
     public var pausedMac: Bool?
     public var pausedPhone: Bool?
     public var quietEnabled: Bool?
@@ -2448,6 +2573,7 @@ public struct NotificationsSetSettingsRequest: Codable, Hashable, Sendable {
 
     public init(
         requestID: String,
+        pressID: String? = nil,
         pausedMac: Bool? = nil,
         pausedPhone: Bool? = nil,
         quietEnabled: Bool? = nil,
@@ -2459,6 +2585,7 @@ public struct NotificationsSetSettingsRequest: Codable, Hashable, Sendable {
         markImported: Bool? = nil
     ) {
         self.requestID = requestID
+        self.pressID = pressID
         self.pausedMac = pausedMac
         self.pausedPhone = pausedPhone
         self.quietEnabled = quietEnabled
@@ -2472,6 +2599,7 @@ public struct NotificationsSetSettingsRequest: Codable, Hashable, Sendable {
 
     enum CodingKeys: String, CodingKey {
         case requestID = "request_id"
+        case pressID = "press_id"
         case pausedMac = "paused_mac"
         case pausedPhone = "paused_phone"
         case quietEnabled = "quiet_enabled"
@@ -2537,21 +2665,25 @@ public struct NotificationsWriteResult: Codable, Hashable, Sendable {
 
 public struct OutputMarkRequest: Codable, Hashable, Sendable {
     public var requestID: String
+    public var pressID: String?
     public var id: Int64
     public var contentHash: String
 
     public init(
         requestID: String,
+        pressID: String? = nil,
         id: Int64,
         contentHash: String
     ) {
         self.requestID = requestID
+        self.pressID = pressID
         self.id = id
         self.contentHash = contentHash
     }
 
     enum CodingKeys: String, CodingKey {
         case requestID = "request_id"
+        case pressID = "press_id"
         case id
         case contentHash = "content_hash"
     }
@@ -2559,13 +2691,19 @@ public struct OutputMarkRequest: Codable, Hashable, Sendable {
 
 public struct PauseRequest: Codable, Hashable, Sendable {
     public var requestID: String
+    public var pressID: String?
 
-    public init(requestID: String) {
+    public init(
+        requestID: String,
+        pressID: String? = nil
+    ) {
         self.requestID = requestID
+        self.pressID = pressID
     }
 
     enum CodingKeys: String, CodingKey {
         case requestID = "request_id"
+        case pressID = "press_id"
     }
 }
 
@@ -2599,6 +2737,7 @@ public struct PingResponse: Codable, Hashable, Sendable {
 
 public struct PlanAddRequest: Codable, Hashable, Sendable {
     public var requestID: String
+    public var pressID: String?
     public var planID: Int64
     public var kind: String
     public var title: String
@@ -2607,6 +2746,7 @@ public struct PlanAddRequest: Codable, Hashable, Sendable {
 
     public init(
         requestID: String,
+        pressID: String? = nil,
         planID: Int64,
         kind: String,
         title: String,
@@ -2614,6 +2754,7 @@ public struct PlanAddRequest: Codable, Hashable, Sendable {
         endTime: String? = nil
     ) {
         self.requestID = requestID
+        self.pressID = pressID
         self.planID = planID
         self.kind = kind
         self.title = title
@@ -2623,6 +2764,7 @@ public struct PlanAddRequest: Codable, Hashable, Sendable {
 
     enum CodingKeys: String, CodingKey {
         case requestID = "request_id"
+        case pressID = "press_id"
         case planID = "plan_id"
         case kind
         case title
@@ -2633,39 +2775,47 @@ public struct PlanAddRequest: Codable, Hashable, Sendable {
 
 public struct PlanItemRequest: Codable, Hashable, Sendable {
     public var requestID: String
+    public var pressID: String?
     public var itemID: Int64
 
     public init(
         requestID: String,
+        pressID: String? = nil,
         itemID: Int64
     ) {
         self.requestID = requestID
+        self.pressID = pressID
         self.itemID = itemID
     }
 
     enum CodingKeys: String, CodingKey {
         case requestID = "request_id"
+        case pressID = "press_id"
         case itemID = "item_id"
     }
 }
 
 public struct PlanItemStatusRequest: Codable, Hashable, Sendable {
     public var requestID: String
+    public var pressID: String?
     public var itemID: Int64
     public var cascade: Bool
 
     public init(
         requestID: String,
+        pressID: String? = nil,
         itemID: Int64,
         cascade: Bool
     ) {
         self.requestID = requestID
+        self.pressID = pressID
         self.itemID = itemID
         self.cascade = cascade
     }
 
     enum CodingKeys: String, CodingKey {
         case requestID = "request_id"
+        case pressID = "press_id"
         case itemID = "item_id"
         case cascade
     }
@@ -2673,21 +2823,25 @@ public struct PlanItemStatusRequest: Codable, Hashable, Sendable {
 
 public struct PlanReorderRequest: Codable, Hashable, Sendable {
     public var requestID: String
+    public var pressID: String?
     public var planID: Int64
     public var orderedIDs: [Int64]
 
     public init(
         requestID: String,
+        pressID: String? = nil,
         planID: Int64,
         orderedIDs: [Int64]
     ) {
         self.requestID = requestID
+        self.pressID = pressID
         self.planID = planID
         self.orderedIDs = orderedIDs
     }
 
     enum CodingKeys: String, CodingKey {
         case requestID = "request_id"
+        case pressID = "press_id"
         case planID = "plan_id"
         case orderedIDs = "ordered_ids"
     }
@@ -2695,6 +2849,7 @@ public struct PlanReorderRequest: Codable, Hashable, Sendable {
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         self.requestID = try container.decode(String.self, forKey: .requestID)
+        self.pressID = try container.decodeIfPresent(String.self, forKey: .pressID)
         self.planID = try container.decode(Int64.self, forKey: .planID)
         self.orderedIDs = try container.decodeIfPresent([Int64].self, forKey: .orderedIDs) ?? []
     }
@@ -3019,21 +3174,25 @@ public enum RefusalCode: Codable, Hashable, Sendable {
 
 public struct ReminderWriteRequest: Codable, Hashable, Sendable {
     public var requestID: String
+    public var pressID: String?
     public var id: Int64
     public var until: String?
 
     public init(
         requestID: String,
+        pressID: String? = nil,
         id: Int64,
         until: String? = nil
     ) {
         self.requestID = requestID
+        self.pressID = pressID
         self.id = id
         self.until = until
     }
 
     enum CodingKeys: String, CodingKey {
         case requestID = "request_id"
+        case pressID = "press_id"
         case id
         case until
     }
@@ -3093,42 +3252,51 @@ public struct Response: Codable, Hashable, Sendable {
 
 public struct ScreenIDRequest: Codable, Hashable, Sendable {
     public var requestID: String
+    public var pressID: String?
     public var id: Int64
 
     public init(
         requestID: String,
+        pressID: String? = nil,
         id: Int64
     ) {
         self.requestID = requestID
+        self.pressID = pressID
         self.id = id
     }
 
     enum CodingKeys: String, CodingKey {
         case requestID = "request_id"
+        case pressID = "press_id"
         case id
     }
 }
 
 public struct ScreenIDsRequest: Codable, Hashable, Sendable {
     public var requestID: String
+    public var pressID: String?
     public var iDs: [Int64]
 
     public init(
         requestID: String,
+        pressID: String? = nil,
         iDs: [Int64]
     ) {
         self.requestID = requestID
+        self.pressID = pressID
         self.iDs = iDs
     }
 
     enum CodingKeys: String, CodingKey {
         case requestID = "request_id"
+        case pressID = "press_id"
         case iDs = "ids"
     }
 
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         self.requestID = try container.decode(String.self, forKey: .requestID)
+        self.pressID = try container.decodeIfPresent(String.self, forKey: .pressID)
         self.iDs = try container.decodeIfPresent([Int64].self, forKey: .iDs) ?? []
     }
 }
@@ -3178,17 +3346,20 @@ public enum Status: Codable, Hashable, Sendable {
 
 public struct TargetColumnRequest: Codable, Hashable, Sendable {
     public var requestID: String
+    public var pressID: String?
     public var id: Int64
     public var status: String
     public var columnID: Int64?
 
     public init(
         requestID: String,
+        pressID: String? = nil,
         id: Int64,
         status: String,
         columnID: Int64? = nil
     ) {
         self.requestID = requestID
+        self.pressID = pressID
         self.id = id
         self.status = status
         self.columnID = columnID
@@ -3196,6 +3367,7 @@ public struct TargetColumnRequest: Codable, Hashable, Sendable {
 
     enum CodingKeys: String, CodingKey {
         case requestID = "request_id"
+        case pressID = "press_id"
         case id
         case status
         case columnID = "column_id"
@@ -3204,21 +3376,25 @@ public struct TargetColumnRequest: Codable, Hashable, Sendable {
 
 public struct TargetMoveRequest: Codable, Hashable, Sendable {
     public var requestID: String
+    public var pressID: String?
     public var id: Int64
     public var parentID: Int64?
 
     public init(
         requestID: String,
+        pressID: String? = nil,
         id: Int64,
         parentID: Int64? = nil
     ) {
         self.requestID = requestID
+        self.pressID = pressID
         self.id = id
         self.parentID = parentID
     }
 
     enum CodingKeys: String, CodingKey {
         case requestID = "request_id"
+        case pressID = "press_id"
         case id
         case parentID = "parent_id"
     }
@@ -3226,21 +3402,25 @@ public struct TargetMoveRequest: Codable, Hashable, Sendable {
 
 public struct TargetSnoozeRequest: Codable, Hashable, Sendable {
     public var requestID: String
+    public var pressID: String?
     public var id: Int64
     public var until: String
 
     public init(
         requestID: String,
+        pressID: String? = nil,
         id: Int64,
         until: String
     ) {
         self.requestID = requestID
+        self.pressID = pressID
         self.id = id
         self.until = until
     }
 
     enum CodingKeys: String, CodingKey {
         case requestID = "request_id"
+        case pressID = "press_id"
         case id
         case until
     }
@@ -3248,21 +3428,25 @@ public struct TargetSnoozeRequest: Codable, Hashable, Sendable {
 
 public struct TargetStatusRequest: Codable, Hashable, Sendable {
     public var requestID: String
+    public var pressID: String?
     public var id: Int64
     public var status: String
 
     public init(
         requestID: String,
+        pressID: String? = nil,
         id: Int64,
         status: String
     ) {
         self.requestID = requestID
+        self.pressID = pressID
         self.id = id
         self.status = status
     }
 
     enum CodingKeys: String, CodingKey {
         case requestID = "request_id"
+        case pressID = "press_id"
         case id
         case status
     }
@@ -3287,21 +3471,25 @@ public struct TargetStatusResult: Codable, Hashable, Sendable {
 
 public struct TrackEnabledRequest: Codable, Hashable, Sendable {
     public var requestID: String
+    public var pressID: String?
     public var id: Int64
     public var enabled: Bool
 
     public init(
         requestID: String,
+        pressID: String? = nil,
         id: Int64,
         enabled: Bool
     ) {
         self.requestID = requestID
+        self.pressID = pressID
         self.id = id
         self.enabled = enabled
     }
 
     enum CodingKeys: String, CodingKey {
         case requestID = "request_id"
+        case pressID = "press_id"
         case id
         case enabled
     }
@@ -3309,21 +3497,25 @@ public struct TrackEnabledRequest: Codable, Hashable, Sendable {
 
 public struct TrackEventStatusRequest: Codable, Hashable, Sendable {
     public var requestID: String
+    public var pressID: String?
     public var eventID: Int64
     public var status: String
 
     public init(
         requestID: String,
+        pressID: String? = nil,
         eventID: Int64,
         status: String
     ) {
         self.requestID = requestID
+        self.pressID = pressID
         self.eventID = eventID
         self.status = status
     }
 
     enum CodingKeys: String, CodingKey {
         case requestID = "request_id"
+        case pressID = "press_id"
         case eventID = "event_id"
         case status
     }
@@ -3331,21 +3523,25 @@ public struct TrackEventStatusRequest: Codable, Hashable, Sendable {
 
 public struct TrackEventsReadRequest: Codable, Hashable, Sendable {
     public var requestID: String
+    public var pressID: String?
     public var trackID: Int64
     public var eventID: Int64?
 
     public init(
         requestID: String,
+        pressID: String? = nil,
         trackID: Int64,
         eventID: Int64? = nil
     ) {
         self.requestID = requestID
+        self.pressID = pressID
         self.trackID = trackID
         self.eventID = eventID
     }
 
     enum CodingKeys: String, CodingKey {
         case requestID = "request_id"
+        case pressID = "press_id"
         case trackID = "track_id"
         case eventID = "event_id"
     }
@@ -3353,21 +3549,25 @@ public struct TrackEventsReadRequest: Codable, Hashable, Sendable {
 
 public struct TrackInstructionRequest: Codable, Hashable, Sendable {
     public var requestID: String
+    public var pressID: String?
     public var id: Int64
     public var instruction: String
 
     public init(
         requestID: String,
+        pressID: String? = nil,
         id: Int64,
         instruction: String
     ) {
         self.requestID = requestID
+        self.pressID = pressID
         self.id = id
         self.instruction = instruction
     }
 
     enum CodingKeys: String, CodingKey {
         case requestID = "request_id"
+        case pressID = "press_id"
         case id
         case instruction
     }
@@ -3375,21 +3575,25 @@ public struct TrackInstructionRequest: Codable, Hashable, Sendable {
 
 public struct TrackOwnershipRequest: Codable, Hashable, Sendable {
     public var requestID: String
+    public var pressID: String?
     public var id: Int64
     public var ownership: String
 
     public init(
         requestID: String,
+        pressID: String? = nil,
         id: Int64,
         ownership: String
     ) {
         self.requestID = requestID
+        self.pressID = pressID
         self.id = id
         self.ownership = ownership
     }
 
     enum CodingKeys: String, CodingKey {
         case requestID = "request_id"
+        case pressID = "press_id"
         case id
         case ownership
     }
@@ -3397,21 +3601,25 @@ public struct TrackOwnershipRequest: Codable, Hashable, Sendable {
 
 public struct TrackPriorityRequest: Codable, Hashable, Sendable {
     public var requestID: String
+    public var pressID: String?
     public var id: Int64
     public var priority: String
 
     public init(
         requestID: String,
+        pressID: String? = nil,
         id: Int64,
         priority: String
     ) {
         self.requestID = requestID
+        self.pressID = pressID
         self.id = id
         self.priority = priority
     }
 
     enum CodingKeys: String, CodingKey {
         case requestID = "request_id"
+        case pressID = "press_id"
         case id
         case priority
     }
@@ -3419,17 +3627,20 @@ public struct TrackPriorityRequest: Codable, Hashable, Sendable {
 
 public struct TrackSubItemRequest: Codable, Hashable, Sendable {
     public var requestID: String
+    public var pressID: String?
     public var id: Int64
     public var index: Int
     public var done: Bool
 
     public init(
         requestID: String,
+        pressID: String? = nil,
         id: Int64,
         index: Int,
         done: Bool
     ) {
         self.requestID = requestID
+        self.pressID = pressID
         self.id = id
         self.index = index
         self.done = done
@@ -3437,6 +3648,7 @@ public struct TrackSubItemRequest: Codable, Hashable, Sendable {
 
     enum CodingKeys: String, CodingKey {
         case requestID = "request_id"
+        case pressID = "press_id"
         case id
         case index
         case done
@@ -3489,21 +3701,25 @@ public struct WatchResponse: Codable, Hashable, Sendable {
 
 public struct WatchmanMergedRequest: Codable, Hashable, Sendable {
     public var requestID: String
+    public var pressID: String?
     public var item: Int64
     public var anyway: Bool
 
     public init(
         requestID: String,
+        pressID: String? = nil,
         item: Int64,
         anyway: Bool
     ) {
         self.requestID = requestID
+        self.pressID = pressID
         self.item = item
         self.anyway = anyway
     }
 
     enum CodingKeys: String, CodingKey {
         case requestID = "request_id"
+        case pressID = "press_id"
         case item
         case anyway
     }
@@ -3523,6 +3739,7 @@ public struct WatchmanMergedResult: Codable, Hashable, Sendable {
 
 public struct WatchmanSettingsSetRequest: Codable, Hashable, Sendable {
     public var requestID: String
+    public var pressID: String?
     public var workbenchID: Int64
     public var key: String?
     public var value: String?
@@ -3531,6 +3748,7 @@ public struct WatchmanSettingsSetRequest: Codable, Hashable, Sendable {
 
     public init(
         requestID: String,
+        pressID: String? = nil,
         workbenchID: Int64,
         key: String? = nil,
         value: String? = nil,
@@ -3538,6 +3756,7 @@ public struct WatchmanSettingsSetRequest: Codable, Hashable, Sendable {
         goal: String? = nil
     ) {
         self.requestID = requestID
+        self.pressID = pressID
         self.workbenchID = workbenchID
         self.key = key
         self.value = value
@@ -3547,6 +3766,7 @@ public struct WatchmanSettingsSetRequest: Codable, Hashable, Sendable {
 
     enum CodingKeys: String, CodingKey {
         case requestID = "request_id"
+        case pressID = "press_id"
         case workbenchID = "workbench_id"
         case key
         case value

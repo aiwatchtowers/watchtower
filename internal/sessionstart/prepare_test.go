@@ -26,7 +26,6 @@ import (
 	"watchtower/internal/harness"
 	"watchtower/internal/harness/opencode"
 	"watchtower/internal/hub/actions/handlers"
-	"watchtower/internal/providers/caps"
 	"watchtower/internal/sessionhost"
 	"watchtower/internal/workbenchfolders"
 )
@@ -697,7 +696,7 @@ func TestStartWithoutOpenCodeMakesNothing(t *testing.T) {
 		launcher, ok := harness.As[harness.CLILauncher](h)
 		require.True(t, ok)
 		return launcher.CLILaunchArgs(harness.Env{Overrides: map[harness.ID]harness.Override{
-			h.ID(): {Binary: func() (string, error) { return "", nil }}}}, w.dbPath, wb)
+			h.ID(): {Binary: func() (string, error) { return "", nil }}}}, harness.SessionLaunch{CLI: w.dbPath, WorkbenchID: wb})
 	}
 	gitOut := func(args ...string) string {
 		out, err := exec.Command("git", append([]string{"-C", w.folder}, args...)...).Output()
@@ -756,32 +755,30 @@ func TestOpenCodeReopenKeepsTheLiveRun(t *testing.T) {
 	assert.False(t, silent)
 }
 
+// unlistedAgent is a launchable session agent under an id no AI provider has.
+type unlistedAgent struct {
+	harness.Harness
+	harness.SessionAgent
+}
+
+func (unlistedAgent) ID() harness.ID { return "unlisted-agent" }
+func (unlistedAgent) Caps() harness.Caps {
+	return harness.Caps{Session: harness.SessionCaps{LaunchHooks: true, AppSessionID: true}}
+}
+
 // The provider policy is asked before anything else: a start of an agent that
 // is no known AI provider is refused, and no row or file is made.
 func TestStartRefusesAnUnknownProvider(t *testing.T) {
 	w := newWorld(t)
 	d := w.preparedDeps()
-	t.Cleanup(func() { // the view internal/harness installs
-		caps.SetRegistryView(caps.RegistryView{
-			IDs: func() (ids []string) {
-				for _, h := range harness.With[harness.LLM]() {
-					ids = append(ids, string(h.ID()))
-				}
-				return ids
-			},
-			Row: func(id string) (caps.Capabilities, bool) {
-				for _, h := range harness.With[harness.LLM]() {
-					if string(h.ID()) == id {
-						return h.Caps().LLM, true
-					}
-				}
-				return caps.Capabilities{}, false
-			},
-		})
-	})
-	caps.SetRegistryView(caps.RegistryView{})
-	_, err := Begin(context.Background(), d, handlers.StartRequest{Workbench: w.wb, Target: ptr(w.target("Ship it")), Place: "folder"})
-	require.EqualError(t, err, `unknown AI provider "opencode"`)
+	h, err := harness.Resolve(opencode.ID, nil)
+	require.NoError(t, err)
+	sa, ok := harness.As[harness.SessionAgent](h)
+	require.True(t, ok)
+	t.Cleanup(harness.RegisterTemporary(unlistedAgent{h, sa}))
+	d.DefaultAgent = func() agentkind.Kind { return "unlisted-agent" }
+	_, err = Begin(context.Background(), d, handlers.StartRequest{Workbench: w.wb, Target: ptr(w.target("Ship it")), Place: "folder"})
+	require.EqualError(t, err, `unknown AI provider "unlisted-agent"`)
 	assert.NoDirExists(t, filepath.Join(filepath.Dir(w.dbPath), "sessions"))
 	var n int
 	require.NoError(t, w.db.QueryRow(`SELECT count(*) FROM terminal_sessions`).Scan(&n))

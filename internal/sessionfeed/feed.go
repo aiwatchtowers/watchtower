@@ -45,7 +45,8 @@ func (c Conversation) Rollout() bool { return c.Harness != "" && c.Harness != cl
 
 // known reports ErrNoDialect for a harness whose records this package
 // cannot read: the line readers (LiveOf, TestOutput, FindSubagent) know the
-// Claude transcript and the Codex rollout only, so any other harness fails
+// Claude transcript and the Codex rollout only (LiveOf also a dialect with
+// LiveRollouts), so any other harness fails
 // instead of being parsed as a rollout.
 func (c Conversation) known() error {
 	if c.Harness == "" || c.Harness == claudeID || c.Harness == codexID {

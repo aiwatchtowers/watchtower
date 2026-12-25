@@ -23,7 +23,7 @@ final class ProviderCapabilitiesTests: XCTestCase {
 
     func testDecodesGoFixture() throws {
         let rows = try Self.fixture().providers
-        XCTAssertEqual(rows.map(\.id), ["claude", "codex", "ollama", "opencode"])
+        XCTAssertEqual(rows.map(\.id), ["claude", "codex", "ollama", "opencode", "copilot"])
         let byID = Dictionary(uniqueKeysWithValues: rows.map { ($0.id, $0.capabilities) })
         let claude = try XCTUnwrap(byID["claude"])
         XCTAssertTrue(claude.images && claude.pdfs && claude.webSearch && claude.assistantConnectors)
@@ -44,6 +44,10 @@ final class ProviderCapabilitiesTests: XCTestCase {
         XCTAssertFalse(opencode.pdfs || opencode.webSearch || opencode.readsFolder || opencode.quota || opencode.chatGate)
         XCTAssertEqual(opencode.reservePeer, "")
         XCTAssertEqual(opencode.connect, "none")
+        let copilot = try XCTUnwrap(byID["copilot"])
+        XCTAssertTrue(copilot.images && copilot.hasTools)
+        XCTAssertFalse(copilot.pdfs || copilot.webSearch || copilot.readsFolder || copilot.chatGate)
+        XCTAssertEqual([copilot.reservePeer, copilot.connect], ["", "none"])
         XCTAssertEqual([claude.connect, codex.connect, ollama.connect], ["browser", "words", "none"])
         XCTAssertEqual([claude.chatGate, codex.chatGate, ollama.chatGate], [true, false, false],
                        "only claude runs a read-folder turn with the chat tools (spec 2026-12-03 §1)")

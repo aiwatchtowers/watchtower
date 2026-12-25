@@ -118,13 +118,18 @@ package struct AgentTranscriptLookups {
     /// home (nil: the stored path alone); throws when the sessions folder
     /// could not be listed.
     package var rollout: (_ sessionID: String, _ storedPath: String?, _ home: URL?) throws -> Bool
+    /// "session_state": an event log for a session id, given the stored path
+    /// and the home (nil: the stored path alone).
+    package var sessionState: (_ sessionID: String, _ storedPath: String?, _ home: URL?) -> Bool
 
     package init(
         sessionFile: @escaping (String) -> Bool,
-        rollout: @escaping (_ sessionID: String, _ storedPath: String?, _ home: URL?) throws -> Bool
+        rollout: @escaping (_ sessionID: String, _ storedPath: String?, _ home: URL?) throws -> Bool,
+        sessionState: @escaping (_ sessionID: String, _ storedPath: String?, _ home: URL?) -> Bool
     ) {
         self.sessionFile = sessionFile
         self.rollout = rollout
+        self.sessionState = sessionState
     }
 }
 

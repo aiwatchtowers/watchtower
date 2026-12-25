@@ -49,16 +49,41 @@ func runAgentsList(cmd *cobra.Command, _ []string) error {
 	if err != nil {
 		cfg = nil // the defaults: the Desktop must get a list even with a broken config
 	}
-	// The plain list prints no sign-in state, so it asks for none.
-	doc := agentsjson.Live(cmd.Context(), agentsEnv(cfg), agentsjson.Options{SkipAuth: flagAgentsListSkipAuth || !flagAgentsListJSON})
-	if flagAgentsListJSON {
-		b, err := agentsjson.Marshal(doc)
-		if err != nil {
-			return err
+	// A login shell of a binary lookup and a sign-in probe (copilot's) lead
+	// their own process groups, so a SIGINT/SIGTERM to this CLI (Ctrl-C, the
+	// Desktop's runner cancelling the call) reaches them only through the
+	// context. The first signal cancels it, a second one ends this CLI. A
+	// local context, not cmd.SetContext: the command keeps no cancelled one.
+	ctx, stop := notifyShutdownContext(cmd.Context(), silentShutdownLogf)
+	defer stop()
+	if !flagAgentsListJSON {
+		// The plain list shows no sign-in state: no module's probe runs.
+		doc := agentsjson.LivePaths(ctx, agentsEnv(cfg))
+		if err := ctx.Err(); err != nil {
+			return err // lookups cut short read as "not found"
 		}
-		_, err = fmt.Fprintln(cmd.OutOrStdout(), string(b))
+		return printAgentsList(cmd, doc)
+	}
+	live := agentsLive
+	if flagAgentsListSkipAuth {
+		live = agentsjson.LivePaths
+	}
+	doc := live(ctx, agentsEnv(cfg))
+	if err := ctx.Err(); err != nil {
 		return err
 	}
+	b, err := agentsjson.Marshal(doc)
+	if err != nil {
+		return err
+	}
+	_, err = fmt.Fprintln(cmd.OutOrStdout(), string(b))
+	return err
+}
+
+// agentsLive is the tests' seam on the --json document's source.
+var agentsLive = agentsjson.Live
+
+func printAgentsList(cmd *cobra.Command, doc agentsjson.Doc) error {
 	for _, r := range doc.Harnesses {
 		state := "not found"
 		if r.Setup.Found != nil && *r.Setup.Found {

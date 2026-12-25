@@ -1,0 +1,174 @@
+{
+  "agent": "Copilot",
+  "texts": {
+    "old": "Watchtower's Copilot hooks are not installed, so the board will not follow this session: a: b. c. Watchtower tries again at the next start.",
+    "now": "Watchtower's Copilot hooks are not installed, so the board will not follow this session: other. Watchtower tries again at the next start.",
+    "doubt": "Watchtower could not check for an earlier Copilot conversation of this session: the folder /opt/acme is not there. A new conversation starts.",
+    "path": "Watchtower could not check for an earlier Copilot conversation of this session: the Copilot folder /Volumes/My disk. v1.2/earlier conversation of this session: a/.copilot is not there. A new conversation starts.",
+    "setup": "The worktree setup command did not run — run it in the terminal: "
+  },
+  "cases": [
+    {
+      "name": "nothing",
+      "held": "",
+      "sentence": "",
+      "want": ""
+    },
+    {
+      "name": "kept as it is",
+      "held": "Placed.  Twice",
+      "sentence": "",
+      "want": "Placed.  Twice"
+    },
+    {
+      "name": "added",
+      "held": "Placed.",
+      "sentence": "{now}",
+      "want": "Placed. {now}"
+    },
+    {
+      "name": "added alone",
+      "held": "",
+      "sentence": "{now}",
+      "want": "{now}"
+    },
+    {
+      "name": "cleared",
+      "held": "{old}",
+      "sentence": "",
+      "want": ""
+    },
+    {
+      "name": "cleared after",
+      "held": "Placed. {old}",
+      "sentence": "",
+      "want": "Placed."
+    },
+    {
+      "name": "cleared in between",
+      "held": "Placed. {old} Setup failed.",
+      "sentence": "",
+      "want": "Placed. Setup failed."
+    },
+    {
+      "name": "replaced",
+      "held": "Placed. {old}",
+      "sentence": "{now}",
+      "want": "Placed. {now}"
+    },
+    {
+      "name": "before the setup",
+      "held": "Placed. {setup}make",
+      "sentence": "{now}",
+      "want": "Placed. {now} {setup}make"
+    },
+    {
+      "name": "cleared before the setup",
+      "held": "Placed. {old} {setup}make",
+      "sentence": "",
+      "want": "Placed. {setup}make"
+    },
+    {
+      "name": "both kinds",
+      "held": "Placed. {old} {doubt} {setup}make",
+      "sentence": "{doubt}",
+      "want": "Placed. {doubt} {setup}make"
+    },
+    {
+      "name": "both kinds added",
+      "held": "Placed.",
+      "sentence": "{now} {doubt}",
+      "want": "Placed. {now} {doubt}"
+    },
+    {
+      "name": "the doubt cleared",
+      "held": "Placed. {doubt}",
+      "sentence": "",
+      "want": "Placed."
+    },
+    {
+      "name": "the doubt replaced",
+      "held": "Placed. {doubt} Setup failed.",
+      "sentence": "{path}",
+      "want": "Placed. Setup failed. {path}"
+    },
+    {
+      "name": "a path with dots, spaces and the frame's words",
+      "held": "Placed. {path} Setup failed.",
+      "sentence": "",
+      "want": "Placed. Setup failed."
+    },
+    {
+      "name": "both cleared",
+      "held": "{old} {doubt}",
+      "sentence": "",
+      "want": ""
+    },
+    {
+      "name": "a pile of doubts cleared",
+      "held": "Placed. {doubt} {doubt} {path} {doubt}",
+      "sentence": "",
+      "want": "Placed."
+    },
+    {
+      "name": "a pile of doubts replaced",
+      "held": "{doubt} {doubt} {doubt}",
+      "sentence": "{doubt}",
+      "want": "{doubt}"
+    },
+    {
+      "name": "a pile of hooks cleared",
+      "held": "{old} {old} {now}",
+      "sentence": "",
+      "want": ""
+    },
+    {
+      "name": "a pile of both with other text in it",
+      "held": "Placed. {old} {doubt} Moved. {doubt} {old} Setup failed. {doubt}",
+      "sentence": "{now} {doubt}",
+      "want": "Placed. Moved. Setup failed. {now} {doubt}"
+    },
+    {
+      "name": "a pile after the setup",
+      "held": "Placed. {setup}make {doubt} {doubt}",
+      "sentence": "{doubt}",
+      "want": "Placed. {doubt} {setup}make"
+    },
+    {
+      "name": "another agent's",
+      "held": "Watchtower's Acme hooks are not installed, x",
+      "sentence": "",
+      "want": "Watchtower's Acme hooks are not installed, x"
+    },
+    {
+      "name": "another agent's doubt",
+      "held": "Watchtower could not check for an earlier Acme conversation of this session: x. A new conversation starts.",
+      "sentence": "",
+      "want": "Watchtower could not check for an earlier Acme conversation of this session: x. A new conversation starts."
+    },
+    {
+      "name": "a head without its end is another text",
+      "held": "Watchtower could not check for an earlier Copilot conversation of this session: x. Moved.",
+      "sentence": "",
+      "want": "Watchtower could not check for an earlier Copilot conversation of this session: x. Moved."
+    },
+    {
+      "name": "a head without its end before a whole sentence",
+      "held": "Watchtower could not check for an earlier Copilot conversation of this session: x. Moved. {doubt} Setup failed.",
+      "sentence": "",
+      "want": "Watchtower could not check for an earlier Copilot conversation of this session: x. Moved. Setup failed."
+    },
+    {
+      "name": "a hooks head without its end before a pile",
+      "held": "Watchtower's Copilot hooks are not installed, so the board will not follow this session: x. Moved. {old} {now}",
+      "sentence": "{now}",
+      "want": "Watchtower's Copilot hooks are not installed, so the board will not follow this session: x. Moved. {now}"
+    },
+    {
+      "name": "heads without their ends of both kinds",
+      "held": "Watchtower could not check for an earlier Copilot conversation of this session: x. Moved. Watchtower's Copilot hooks are not installed, so the board will not follow this session: x. Moved. {doubt} {old}",
+      "sentence": "{doubt}",
+      "want": "Watchtower could not check for an earlier Copilot conversation of this session: x. Moved. Watchtower's Copilot hooks are not installed, so the board will not follow this session: x. Moved. {doubt}"
+    }
+  ]
+}

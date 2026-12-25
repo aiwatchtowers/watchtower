@@ -335,7 +335,7 @@ func TestProj11_WatchKindsArePulledKinds(t *testing.T) {
 		_, pulls := sessionagent.PullerOf(k)
 		assert.True(t, pulls, k)
 	}
-	assert.Equal(t, []string{"codex"}, sessionagent.RolloutWatchKinds(), "db's testWatchKinds")
+	assert.Equal(t, []string{"codex", "copilot"}, sessionagent.RolloutWatchKinds(), "db's testWatchKinds")
 }
 
 // The stored pair "a hook-plugin kind, a watch issue" means one thing, "its

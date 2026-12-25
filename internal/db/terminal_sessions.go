@@ -371,6 +371,32 @@ func (db *DB) DeleteMarkedChildlessTerminalSession(ctx context.Context, id int64
 // agent_turns is NULL or not JSON (json_extract would fail on it).
 const runStartExpr = `CASE WHEN json_valid(agent_turns) THEN json_extract(agent_turns, '$.since') END`
 
+// TerminalRanSQL is a terminal_sessions row's "its conversation had a run":
+// the run's mark (agent_turns' since; its writers are listed at
+// agentbus.ReasonNotStarted) or a transcript path. The one definition: a
+// message's wake (agentbus) and a launch (TerminalConversationRan) read it.
+// The JSON read sits under a CASE: SQLite does not promise to short-circuit
+// AND, and json_type on a malformed agent_turns raises an error. A malformed
+// value reads as no mark.
+const TerminalRanSQL = `(agent_transcript_path IS NOT NULL
+	OR CASE WHEN json_valid(agent_turns) THEN json_type(agent_turns, '$.since') END IS 'text')`
+
+// TerminalConversationRan reports whether conversation sessionID of row id
+// had a run (TerminalRanSQL). A row that is gone or being deleted, or holds
+// another conversation, knows nothing about this one: ErrTerminalSessionNotFound.
+func (db *DB) TerminalConversationRan(ctx context.Context, id int64, sessionID string) (bool, error) {
+	var ran bool
+	err := db.QueryRowContext(ctx, `SELECT `+TerminalRanSQL+` FROM terminal_sessions
+		WHERE id = ? AND agent_session_id = ? AND `+NotDeletingSQL, id, sessionID).Scan(&ran)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, ErrTerminalSessionNotFound
+	}
+	if err != nil {
+		return false, fmt.Errorf("reading whether terminal session %d ran: %w", id, err)
+	}
+	return ran, nil
+}
+
 // parsedStampOrZero reads a nullable agentStateAtLayout column; zero when
 // NULL or unreadable.
 func parsedStampOrZero(stamp sql.NullString) time.Time {
@@ -471,10 +497,11 @@ func setAgentSessionIDOn(db txExecer, id, workbenchID int64, sessionID, transcri
 }
 
 // SetTerminalTranscriptPath stores path, the transcript path a SessionStart
-// of conversation sessionID reported, on workbench workbenchID's agent row
-// id (either agent kind; only codex readers use it in v1). The row must
-// still run sessionID. false when path is "", nothing changed or a guard
-// held it back.
+// (or a Stop: harness.StopTranscriptReporter) of conversation sessionID
+// reported, on workbench workbenchID's agent row id, of any agent kind. Its
+// readers: the feed and the turn probe of an agent that keeps the path, the
+// session host's watch, and TerminalRanSQL. The row must still run
+// sessionID. false when path is "", nothing changed or a guard held it back.
 func (db *DB) SetTerminalTranscriptPath(id, workbenchID int64, sessionID, path string) (bool, error) {
 	return setTranscriptPathOn(db, id, workbenchID, sessionID, path)
 }
@@ -617,6 +644,11 @@ type AgentOrder struct {
 	// permission dialog and says nothing about it being answered (board
 	// #988, ask #525).
 	NotOverApproval bool
+	// OrFromApproval widens onlyFrom to a stored `approval` too, in the
+	// same UPDATE: a pulled abort of an agent whose Esc in the permission
+	// dialog fires no hook (Caps.PullEndsApproval) ends either state, with
+	// no read-then-write window between them.
+	OrFromApproval bool
 	// Stop marks the sync Stop hook's write. It replaces a `working` a
 	// main-thread PostToolUse wrote whatever that write's time: no main-thread
 	// tool of a later turn runs before the Stop hook returns, so that
@@ -666,8 +698,9 @@ type AgentOrder struct {
 // at is later than the stored time (a late async hook never overwrites a
 // newer state; order.Stop over a tool run's `working` is the one exception,
 // and keeps the later stored time), with onlyFrom set the stored state is
-// onlyFrom, with order.NotOverApproval the stored state is not `approval`,
-// and order's turn guard holds. A row whose hooks our plugin runs
+// onlyFrom (or `approval` with order.OrFromApproval), with
+// order.NotOverApproval the stored state is not `approval`, and order's turn
+// guard holds. A row whose hooks our plugin runs
 // (agentkind.Descriptor.HookPlugin) also refuses a write stamped before its
 // last launch: StartHookPluginRun left no stored time to lose to. The
 // background agent count
@@ -689,7 +722,7 @@ func (db *DB) SetTerminalAgentState(id, workbenchID int64, sessionID, state stri
 	failure *AgentFailure, prompt bool, order AgentOrder) (bool, error) {
 	stamp := at.UTC().Format(agentStateAtLayout)
 	var failedAt sql.NullString
-	agentError, failed, fromPrompt, toolRun, stop, notOverApproval := "", 0, 0, 0, 0, 0
+	agentError, failed, fromPrompt, toolRun, stop, notOverApproval, orFromApproval := "", 0, 0, 0, 0, 0, 0
 	if prompt {
 		fromPrompt = 1
 	}
@@ -712,6 +745,9 @@ func (db *DB) SetTerminalAgentState(id, workbenchID int64, sessionID, state stri
 	}
 	if order.NotOverApproval {
 		notOverApproval = 1
+	}
+	if order.OrFromApproval {
+		orFromApproval = 1
 	}
 	// keepBackground: an `approval` keeps the count; otherwise the write
 	// stores background (NULL unless the Stop counted some) stamped at.
@@ -772,7 +808,7 @@ func (db *DB) SetTerminalAgentState(id, workbenchID int64, sessionID, state stri
 		       OR (? = 'approval' AND COALESCE(`+approvalTurnExpr+`, '') != ?))
 		  AND (agent_state_at IS NULL OR agent_state_at < ? OR agent_state_at NOT GLOB '`+agentStateAtGlob+`'
 		       OR (? = 1 AND agent_state = 'working' AND agent_tool_run = 1))
-		  AND (? = '' OR agent_state = ?)
+		  AND (? = '' OR agent_state = ? OR (? = 1 AND agent_state = 'approval'))
 		  AND (? = 0 OR agent_state IS NOT 'approval')
 		  AND (? = 0 OR agent_turn_end IS ?)
 		  AND (? = '' OR (agent_state = 'approval' AND finished_at IS NULL AND agent_failed_at IS NULL
@@ -785,7 +821,7 @@ func (db *DB) SetTerminalAgentState(id, workbenchID int64, sessionID, state stri
 		state, fromPrompt,
 		order.Cwd, stamp, stamp, order.Cwd, order.Cwd, stamp, stamp, stamp,
 		id, workbenchID, sessionID, state, failed, agentError,
-		state, fromPrompt, state, keepShells, background, shells, turnEnd, order.TurnEnd, state, order.ApprovalTurnID, stamp, stop, onlyFrom, onlyFrom, notOverApproval, seenTurn, order.SeenTurnEnd, expectedTurn, expectedStateAt, expectedPath, expectedTurn, stamp)
+		state, fromPrompt, state, keepShells, background, shells, turnEnd, order.TurnEnd, state, order.ApprovalTurnID, stamp, stop, onlyFrom, onlyFrom, orFromApproval, notOverApproval, seenTurn, order.SeenTurnEnd, expectedTurn, expectedStateAt, expectedPath, expectedTurn, stamp)
 	if err != nil {
 		return false, fmt.Errorf("setting terminal session %d agent state: %w", id, err)
 	}
@@ -1386,4 +1422,31 @@ func sessionNullText(s string) any {
 		return nil
 	}
 	return s
+}
+
+// RowAgentSessionIDs are the agent session ids of every terminal session row,
+// closed, finished and delete-requested ones included: such a row can still
+// be reopened (an Undo keeps a delete-requested one), so its per-session launch
+// files are kept. So are those of its earlier conversations (the ledger's
+// ids): the feed still reads them. For the launch-file cleanup only: any other reader of the
+// table leaves deleting rows out (NotDeletingSQL).
+func (db *DB) RowAgentSessionIDs() (map[string]bool, error) {
+	rows, err := db.Query(`SELECT agent_session_id FROM terminal_sessions WHERE COALESCE(agent_session_id, '') <> ''
+		UNION SELECT agent_session_id FROM terminal_session_agent_sessions`)
+	if err != nil {
+		return nil, fmt.Errorf("reading the agent session ids: %w", err)
+	}
+	defer rows.Close()
+	ids := map[string]bool{}
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, fmt.Errorf("reading the agent session ids: %w", err)
+		}
+		ids[id] = true
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("reading the agent session ids: %w", err)
+	}
+	return ids, nil
 }

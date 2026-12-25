@@ -23,12 +23,22 @@ const lockPollInterval = 25 * time.Millisecond
 // place on unlock: deleting it would let a waiter lock an unlinked inode while
 // a newcomer locks a fresh one.
 func LockFile(ctx context.Context, path string) (func(), error) {
+	return lockFile(ctx, path, syscall.LOCK_EX)
+}
+
+// LockFileShared is LockFile with a shared lock: any number of holders at
+// once, but none beside a LockFile or TryLockFile holder.
+func LockFileShared(ctx context.Context, path string) (func(), error) {
+	return lockFile(ctx, path, syscall.LOCK_SH)
+}
+
+func lockFile(ctx context.Context, path string, how int) (func(), error) {
 	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o600)
 	if err != nil {
 		return nil, fmt.Errorf("opening lock file: %w", err)
 	}
 	for {
-		err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
+		err := syscall.Flock(int(f.Fd()), how|syscall.LOCK_NB)
 		if err == nil {
 			return func() {
 				_ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN)

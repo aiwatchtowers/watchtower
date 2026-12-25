@@ -573,6 +573,37 @@
       }
     },
     {
+      "name": "providers_copilot",
+      "raw": {
+        "AllowedAIProviders": [
+          "copilot"
+        ]
+      },
+      "want": {
+        "managed": true,
+        "domain": "com.watchtower.desktop",
+        "keys": {
+          "AllowedSources": null,
+          "MobileSync": null,
+          "AllowedQuickConnections": null,
+          "AllowAutomationShell": null,
+          "AllowedAIProviders": [
+            "copilot"
+          ],
+          "AllowClaudeAITools": null,
+          "PurgeRevokedData": null,
+          "PurgeGraceHours": null,
+          "AllowBackgroundAI": null,
+          "SlackApps": null,
+          "CompanyBundle": null,
+          "AllowAtlassianAPIToken": null,
+          "AllowOwnGoogleProject": null
+        },
+        "reserved_not_enforced": [],
+        "errors": []
+      }
+    },
+    {
       "name": "providers_mixed",
       "raw": {
         "AllowedAIProviders": [

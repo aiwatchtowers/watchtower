@@ -57,10 +57,14 @@ type setup struct{}
 // the Env's finder (findBinary by default); "" when none finds it. OpenCode
 // 1 is passed over at both, as if it were not installed. A relative path is
 // passed over too: run starts the CLI from another folder than the caller's.
-// Binary takes no context: the `--version` calls of its search are bounded
-// by callTimeout alone.
+// The `--version` calls of its search are bounded by callTimeout, and by the
+// context of e.LoginShell where a caller limits the lookup.
 func (s setup) Binary(e harness.Env) (string, string) {
-	return s.binary(context.Background(), e), bareName
+	ctx := context.Background()
+	if e.LoginShell != nil {
+		ctx = e.LoginShell.Ctx
+	}
+	return s.binary(ctx, e), bareName
 }
 
 func (setup) binary(ctx context.Context, e harness.Env) string {
@@ -78,7 +82,7 @@ func (setup) binary(ctx context.Context, e harness.Env) string {
 		}
 		return p
 	}
-	return findBinary(ctx)
+	return findBinary(ctx, e.LoginShell)
 }
 
 // InstallRecipe is the npm package and the vendor's installer. Homebrew's
@@ -346,12 +350,15 @@ func killGroup(cmd *exec.Cmd) error {
 // loginPATH is the login shell's PATH, read once: a Mac app starts with a
 // minimal one.
 var loginPATH = sync.OnceValue(func() string {
-	shell := os.Getenv("SHELL")
-	if shell == "" {
-		shell = "/bin/sh"
-	}
-	return loginShellPATH(context.Background(), shell)
+	return loginShellPATH(context.Background(), loginShell())
 })
+
+func loginShell() string {
+	if shell := os.Getenv("SHELL"); shell != "" {
+		return shell
+	}
+	return "/bin/sh"
+}
 
 // loginShellPATH is the last line the login shell prints, after whatever
 // its startup files do; "" when the shell fails. printenv prints it the
@@ -379,10 +386,19 @@ func shellEnv() []string {
 	return env
 }
 
-// findBinary is the installed `opencode`; "" when there is none.
-func findBinary(ctx context.Context) string {
+// findBinary is the installed `opencode`; "" when there is none. Under a
+// limit the login shell ends with it, and its answer is not kept: one cut
+// short must not stand for the whole process.
+func findBinary(ctx context.Context, l *harness.LoginShellLimit) string {
 	home, _ := os.UserHomeDir()
-	return lookup(ctx, searchDirs(os.Getenv("PATH"), home), func() string { return within(ctx, loginPATH) })
+	return lookup(ctx, searchDirs(os.Getenv("PATH"), home), func() string {
+		if l == nil {
+			return within(ctx, loginPATH)
+		}
+		shellCtx, cancel := context.WithTimeout(l.Ctx, l.Timeout)
+		defer cancel()
+		return loginShellPATH(shellCtx, loginShell())
+	})
 }
 
 // lookup is the first executable `opencode` in dirs that is not OpenCode 1,

@@ -18,13 +18,13 @@ Differences from Claude Code you may notice:
 
 - Resume works only when Codex left a rollout file for the session. Without one, the session starts again.
 - Session titles come from Codex's own history.
-- Watchtower types answers and comments the way Codex expects: Return submits, Ctrl+J starts a new line.
+- Answers and review lines reach a running session through Codex's own input, so your draft stays. When Watchtower has to type a line, Return submits and Ctrl+J starts a new line.
 - **Hand to Session** (⌥⌘↩ from a code question) works with either agent.
 - A turn that stops on an error, such as a usage limit or a provider error, shows **Error: …** within a couple of seconds, for example "Error: usage limit exceeded". Your next prompt clears it. Watchtower reads this from Codex's session log, also while the app is closed.
 - When Watchtower cannot read that log, the session shows **Working · not watched** instead of a plain **Working**. Hover over it for the reason. Watching starts again with your next prompt. An automation waiting on such a session gets "not watched" right away and reports it; it never counts it as done.
 - A line you send from Workchat while Codex works waits for the end of the turn: Codex can open a form mid-turn that Watchtower cannot see.
 - With a Codex version that reports its terminal state, an automatic permission check shows **Working**. When Codex opens a permission dialog, the session shows **Needs approval**. Open the terminal on the Mac to answer it. With an older Codex or session host, Watchtower uses the permission request from the hook, which can also fire for automatic checks.
-- Idle notices rely on an idle hook that Codex does not provide. **Notifications** in the sidebar shows **Idle notices are not available for Codex sessions.** under the **Session stopped or finished** row.
+- Idle notices rely on an idle hook that Codex does not provide. **Notifications** in the sidebar shows **Idle notices are not available for Codex, OpenCode and Copilot sessions.** under the **Session stopped or finished** row.
 
 ## Using it
 <!-- learn

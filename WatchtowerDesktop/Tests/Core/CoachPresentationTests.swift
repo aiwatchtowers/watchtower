@@ -250,6 +250,7 @@ final class CoachPresentationTests: XCTestCase {
         XCTAssertEqual(try decoded("codex_rules_allow", skill: nil).destinationLabel, "Codex rules")
         XCTAssertEqual(try decoded("skill_user:opencode", skill: "lint").destinationLabel, "OpenCode skill · lint")
         XCTAssertEqual(try decoded("instructions_user:opencode", skill: nil).destinationLabel, "OpenCode AGENTS.md")
+        XCTAssertEqual(try decoded("skill_user:copilot", skill: "lint").destinationLabel, "Copilot skill · lint")
         XCTAssertNil(try decoded("session", skill: nil).skill)
     }
 
@@ -262,6 +263,8 @@ final class CoachPresentationTests: XCTestCase {
             ("instructions_repo:opencode", nil, "Workbench AGENTS.md", "AGENTS.md"),
             ("skill_repo:opencode", "review-pr", "Workbench OpenCode skill · review-pr",
              ".opencode/skills/review-pr/SKILL.md"),
+            ("instructions_repo:copilot", nil, "Workbench copilot-instructions.md", ".github/copilot-instructions.md"),
+            ("skill_repo:copilot", "review-pr", "Workbench Copilot skill · review-pr", ".github/skills/review-pr/SKILL.md"),
             ("repo_workflow", nil, "Workbench workflow.md", ".watchtower/workflow.md"),
             ("repo_claude_skill", nil, "Workbench Claude skill", nil)
         ]

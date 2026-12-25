@@ -48,7 +48,7 @@ var sessionIDFormat = harness.SessionIDFormat{Prefix: "ses_", Random: 26}
 // session of its own process (--standalone; L0). The workbench's tools and
 // the plugin come from the config folder PrepareSession writes, not from
 // here.
-func (module) CLILaunchArgs(e harness.Env, _ string, _ int64) (harness.LaunchArgs, error) {
+func (module) CLILaunchArgs(e harness.Env, _ harness.SessionLaunch) (harness.LaunchArgs, error) {
 	path, _ := setup{}.Binary(e)
 	if path == "" {
 		return harness.LaunchArgs{}, harness.ErrBinaryNotFound

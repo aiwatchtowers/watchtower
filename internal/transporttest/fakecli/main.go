@@ -1,6 +1,6 @@
 // Command fakecli is the one fake CLI of the transport contract suite
 // (internal/transporttest). The suite builds it once and installs it under
-// the names `claude` and `codex`; a fixture file named by the environment
+// the names `claude`, `codex` and `copilot`; a fixture file named by the environment
 // tells it what to do.
 //
 // Environment:
@@ -63,6 +63,9 @@ const (
 	exitStdin   = 98
 	exitFixture = 96
 )
+
+// readyFileRE finds `watchtower mcp --ready-file` in a session/new request.
+var readyFileRE = regexp.MustCompile(`"session/new".*"--ready-file","([^"]+)"`)
 
 var padRE = regexp.MustCompile(`\{\{pad:(\d+)\}\}`)
 
@@ -256,6 +259,12 @@ func appendRollout(line string) {
 func waitStdin(r *bufio.Reader, want string) {
 	for {
 		line, err := r.ReadString('\n')
+		if m := readyFileRE.FindStringSubmatch(line); m != nil {
+			// The watchtower server of this ACP session came up.
+			if err := os.WriteFile(m[1], nil, 0o600); err != nil {
+				fail(exitFixture, "fakecli: ready file: %v", err)
+			}
+		}
 		if strings.Contains(line, want) {
 			return
 		}

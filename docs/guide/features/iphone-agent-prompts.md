@@ -8,7 +8,7 @@ An agent stops at a permission prompt while you are away from your desk. The pho
 
 ## How it works
 
-Both need a grant on the Mac. **Answer permission prompts from this phone** is its own switch with its own **Allow…** on the Mac's phone row; **Interrupt** rides on **Type into sessions from this phone**. See [Let the phone do more](iphone.md#let-the-phone-do-more).
+Both need a grant on the Mac, given when linking or later with **Allow…**. **Answer permission prompts from this phone** is its own switch with its own grant; **Interrupt** rides on **Type into sessions from this phone**. See [Let the phone do more](iphone.md#let-the-phone-do-more).
 
 The same **Answer permission prompts** grant covers the phone's Inbox gestures that act for you: **Approve**, **Retry** and **Dismiss** on an approval, **Make a Task**, and a card's buttons. **Reply** needs typing instead. **Done**, **Snooze**, **Hide** and plan items need no grant.
 
@@ -36,7 +36,7 @@ The prompt stays open on the Mac too, and the first answer wins. If you already 
 
 If you allowed a long-running command on the Mac, the phone keeps showing the prompt until the command ends. Answering it then does nothing; to stop the command, use the Mac.
 
-Prompts show in **Inbox** under **Waiting for you** and count in its tab's badge. While you are away from the Mac, a prompt also sends an alert ([iPhone: work alerts](iphone-alerts.md)). Codex sessions keep **Needs approval on the tower**: answer them there. Codex prompts and **Interrupt** are not taken from the phone. If a prompt answer reaches the Mac, it replies **Codex sessions can't answer this permission from the phone yet. Answer it on your tower.**; an Interrupt gets **Codex sessions can't be interrupted from the phone yet. Stop it on your tower.**
+Prompts show in **Inbox** under **Waiting for you** and count in its tab's badge. While you are away from the Mac, a prompt also sends an alert ([iPhone: work alerts](iphone-alerts.md)). Codex, OpenCode and Copilot sessions keep **Needs approval on the tower**: answer them there. Their prompts and **Interrupt** are not taken from the phone. If a prompt answer reaches the Mac, it replies, for Codex, **Codex sessions can't answer this permission from the phone yet. Answer it on your tower.**; an Interrupt gets **Codex sessions can't be interrupted from the phone yet. Stop it on your tower.**
 
 ### Interrupt a working agent
 <!-- learn
@@ -57,7 +57,7 @@ since: 0.24.0
 - **Answered on your tower.** Someone answered on the Mac first; the first answer wins.
 - **"Too late — answer on your tower"** after Allow once or Deny: the prompt waited too long or its session stopped.
 - **"Allow answering permission prompts on the Mac: Watchtower → Settings → Mobile → Allow…"** on a prompt card. Click **Allow…** on the phone's permission-prompts line on the Mac.
-- **No Interrupt in the menu.** Turn on **Type into sessions from this phone** and get the Mac's **Allow…**; it shows only while a Claude Code session is **Working** with no prompt open.
+- **No Interrupt in the menu.** Turn on **Type into sessions from this phone** and allow typing for this phone on the Mac; it shows only while a Claude Code session is **Working** with no prompt open.
 
 Phone not syncing? See [The iPhone is not syncing](../troubleshooting/iphone-not-syncing.md).
 

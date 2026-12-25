@@ -99,6 +99,41 @@ final class AgentRegistryLoaderTests: XCTestCase {
         XCTAssertTrue(logged.isEmpty)
     }
 
+    /// Hung login shells and a hung sign-in probe must end inside the CLI
+    /// (the row says unknown), not cost every row: Go's lookup limit and its
+    /// shared probe budget, plus what the CLI needs to start and to reap the
+    /// probe, fit in this timeout.
+    func testTheTimeoutLeavesRoomForGosProbeBudget() throws {
+        var root = URL(fileURLWithPath: #filePath)
+        for _ in 0..<4 { root.deleteLastPathComponent() }
+        let source = root.appendingPathComponent("internal/harness/agentsjson/agentsjson.go")
+        let text = try String(contentsOf: source, encoding: .utf8)
+        let lookups = try XCTUnwrap(text.firstMatch(of: #/const lookupLimit = (\d+) \* time\.Second/#), "lookupLimit moved")
+        let probes = try XCTUnwrap(text.firstMatch(of: #/var authBudget = (\d+) \* time\.Second/#), "authBudget moved")
+        let worst = try XCTUnwrap(TimeInterval(lookups.1)) + XCTUnwrap(TimeInterval(probes.1))
+        XCTAssertGreaterThanOrEqual(AgentRegistryLoader.timeout, worst + 5)
+    }
+
+    /// `launch_pending` from the answer; a row without it (an agent this
+    /// build does not bundle) can be started.
+    func testLaunchPendingDecodesAndIsEmptyWhenAbsent() async throws {
+        let registry = AgentRegistry()
+        let data = try answer { json in
+            self.editRow("codex", &json) { $0["launch_pending"] = "not built yet" }
+            var rows = json["harnesses"] as? [[String: Any]] ?? []
+            var extra = rows.first { $0["id"] as? String == "claude" } ?? [:]
+            extra["id"] = "sample-agent"
+            extra.removeValue(forKey: "launch_pending")
+            rows.append(extra)
+            json["harnesses"] = rows
+        }
+        let outcome = await loader(registry, runner: AgentsRunner(.success(data))).load()
+        XCTAssertEqual(outcome, .cli)
+        XCTAssertEqual(registry.row("codex")?.launchPending, "not built yet")
+        XCTAssertEqual(registry.row("sample-agent")?.launchPending, "")
+        XCTAssertEqual(registry.row("claude")?.launchPending, "")
+    }
+
     func testAnUnknownFieldIsIgnoredAndAMissingOneComesFromTheBundledRow() async throws {
         let registry = AgentRegistry()
         let data = try answer {

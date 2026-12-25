@@ -176,6 +176,7 @@ extension AppState {
         let noHeldEvents: (SessionLineDelivery.HeldEvent) -> Void = { _ in }
         let sent = await delivery.deliverLine(line, key: key, sessionID: sessionID, gate: control.phoneLineGate(agent: agent),
                                               freshCheck: mayType, copyingWithoutPaste: false,
+                                              returnCheck: { [weak control] in control?.mayReturn($0) ?? false },
                                               onHeldEvent: noHeldEvents)
         if sent == .held || sent == .queued { delivery.dropHeld(sessionID: sessionID) { $0 == key } }
         return sent == .typed && delivery.wasCutOff(key) ? .cutOff : .delivered(sent)

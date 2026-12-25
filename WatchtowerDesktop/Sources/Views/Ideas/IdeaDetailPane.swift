@@ -1,3 +1,4 @@
+import ChatUI
 import SwiftUI
 import WatchtowerCore
 import WatchtowerInterface
@@ -419,6 +420,7 @@ struct IdeaDetailPane: View {
     private func submitRating(_ value: Int) {
         guard !isRating else { return }
         isRating = true
+        ComposedText.commit()
         let sent = comment
         Task {
             defer { isRating = false }

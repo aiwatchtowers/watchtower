@@ -232,8 +232,7 @@ func TestWatchmanSessionsUnderArmedTargets(t *testing.T) {
 // own row nor under an armed target, and the twin never leases its items.
 // The kind registers after this package's init, as a harness module does.
 func TestWatchmanArmedSessions_ExcludesUnguardedKind(t *testing.T) {
-	prev := agentkind.Registry()
-	t.Cleanup(func() { agentkind.SetView(func() []agentkind.Descriptor { return prev }) })
+	t.Cleanup(agentkind.KeepView())
 	agentkind.SetView(func() []agentkind.Descriptor {
 		return []agentkind.Descriptor{{Kind: "newagent", Label: "new-cli", DisplayName: "New", Unguarded: true}}
 	})

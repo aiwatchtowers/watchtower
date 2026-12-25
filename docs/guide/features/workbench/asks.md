@@ -24,12 +24,12 @@ Review links open text in **Files**, PNG/JPEG/GIF/WebP in your image app, and we
 
 ### How the answer reaches the agent
 
-Your answer is saved first. Then one line is typed into that session's terminal and sent, for example "Ask #12 answered (review: approved) — read it with get_ask 12 using the watchtower-workbench skill." If the agent is still working, Claude Code queues the line for its next turn.
+Your answer is saved first. Then one line goes to the agent's own input, not its terminal prompt, for example "Ask #12 answered (review: approved) — read it with get_ask 12 using the watchtower-workbench skill." If the agent is still working, Claude Code queues the line for its next turn.
 
 Watchtower is careful not to talk over you:
 
 - If a permission prompt is waiting, nothing is typed into it. The line **Answer saved — it goes to Claude once the permission prompt is resolved** shows, and the answer follows afterwards. **Dismiss** cancels the sending and gives the answer to the agent in the session's next brief.
-- If Claude Code's input already holds unsent text, the answer is typed but not sent: **Answer typed into the terminal — press Return to send**.
+- A session without that input gets the line typed. If unsent text is there, it is not sent: **Answer typed into the terminal — press Return to send**.
 - If the session is not running, nothing is typed. The agent reads the answer when the session starts again.
 - If the agent withdrew the ask or replaced it with a newer round while you answered, nothing is sent and your draft is kept (**Discard draft** drops it).
 
@@ -138,7 +138,7 @@ Watchtower notifies you when an agent files an ask (**Agent asks: <title>**). Se
 ## When it's empty or wrong
 
 - **The drawer did not open.** The pane may be too narrow for it beside the terminal; use **Open** on the banner. Or you closed it with **Later**; it stays closed until the next Full ask.
-- **The answer did not reach the agent.** Look for the highlighted line over the terminal: it says whether it is waiting for a permission prompt, typed but not sent, or copied to the clipboard because the terminal could not take it. Follow what it says.
+- **The answer did not reach the agent.** Follow the highlighted line over the terminal. If the ask shows **May not have reached the session. The answer is saved.**, it is not sent again: the agent reads it in its next brief.
 - **Withdrawn or Replaced.** The agent withdrew the ask or filed a newer round. It moves to **▸ N closed**.
 - **No Not clear?** Review asks have none; it sits under each question and, as **?**, on each check step.
 - **Couldn't explain.** The chat could not open; **Retry** opens it again. Without **Retry**, the ask's workbench is gone.

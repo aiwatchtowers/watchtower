@@ -94,6 +94,10 @@ type Deps struct {
 	// devpack.ErrCodexNotFound when the agent has no binary. nil = an agent
 	// launched that way cannot be (not found).
 	LaunchArgs func(ctx context.Context, agent agentkind.Kind, workbenchID int64) (devpack.LaunchArgs, error)
+	// LaunchHost is what a launch whose flags are made per session needs
+	// (harness.PerSessionLaunch, session_args.go); nil = such an agent
+	// cannot be launched (not found).
+	LaunchHost func() (LaunchHost, error)
 	// LoginEnv is the owner's login shell environment for an agent's session
 	// files (harness.PrepareInput.LoginEnv); nil reads this process's.
 	LoginEnv func() map[string]string
@@ -544,6 +548,9 @@ func Finish(ctx context.Context, d Deps, sessionID int64, place, brief string, p
 	if !wbID.Valid || !ok {
 		return fmt.Errorf("terminal session %d is not a workbench agent session", sessionID)
 	}
+	if err := agent.LaunchError(); err != nil {
+		return fmt.Errorf("terminal session %d: %w", sessionID, err)
+	}
 	st := &newStart{d: d, agent: agent, choice: choice, claudeID: claudeID, id: sessionID, automationRun: runID.Int64}
 	// A row the host already runs is refused before anything below writes
 	// to it: its failure and its folder_path belong to the live run.
@@ -576,8 +583,13 @@ func Finish(ctx context.Context, d Deps, sessionID int64, place, brief string, p
 			st.target = &t
 		}
 	}
-	if st.codex, err = launchArgs(ctx, d, agent, st.wb.id); err != nil {
-		st.markFailed(ctx, notFoundReason(agent))
+	if st.launch, err = planLaunch(ctx, d, agent, st.wb.id); err != nil {
+		reason := err.Error()
+		var nf *handlers.AgentNotFoundError
+		if errors.As(err, &nf) {
+			reason = notFoundReason(agent)
+		}
+		st.markFailed(ctx, reason)
 		return err
 	}
 	st.prompt = st.firstPrompt(ctx, brief, planFirst, nil)
@@ -735,7 +747,7 @@ func begin(ctx context.Context, d Deps, r handlers.StartRequest) (st *newStart, 
 	}
 	st = &newStart{d: d, wb: wb, target: target, agent: agent, choice: choice, title: strings.TrimSpace(r.Title),
 		automationRun: r.AutomationRunID, parent: r.ParentSessionID, dir: r.Dir}
-	if st.codex, err = launchArgs(ctx, d, agent, wb.id); err != nil {
+	if st.launch, err = planLaunch(ctx, d, agent, wb.id); err != nil {
 		release()
 		return nil, nil, res, err
 	}
@@ -755,9 +767,9 @@ func begin(ctx context.Context, d Deps, r handlers.StartRequest) (st *newStart, 
 func startAgent(d Deps, name string) (agentkind.Kind, error) {
 	agent := agentkind.Claude
 	if name != "" {
-		k, ok := agentkind.Parse(name)
-		if !ok {
-			return "", fmt.Errorf("agent must be %s, got %q", agentkind.Choices("or"), name)
+		k, err := agentkind.ParseLaunchable(name)
+		if err != nil {
+			return "", agentkind.LaunchRefusal("agent", name, err)
 		}
 		agent = k
 	} else if d.DefaultAgent != nil {
@@ -767,6 +779,9 @@ func startAgent(d Deps, name string) (agentkind.Kind, error) {
 				// harness.Resolve's lookup error: an unknown configured
 				// default is refused, never run as Claude Code (spec P1).
 				return "", harness.Unknown(harness.ID(def))
+			}
+			if err := k.LaunchError(); err != nil {
+				return "", err //nolint:wrapcheck // the kind's own sentence is the message
 			}
 			agent = k
 		}
@@ -810,10 +825,11 @@ func checkGuarded(ctx context.Context, agent agentkind.Kind) error {
 		name, name)}
 }
 
-// launchArgs is `launch-args` for the launch of an agent it answers for
-// (harness.Caps.LaunchViaCLI; nil for the others); a missing binary is
-// *handlers.AgentNotFoundError.
-func launchArgs(ctx context.Context, d Deps, agent agentkind.Kind, wb int64) (*devpack.LaunchArgs, error) {
+// sharedLaunchArgs is `launch-args` for the launch of an agent whose flags
+// are the same for every session of a workbench (harness.Caps.LaunchViaCLI;
+// nil for the others; planLaunch sends a harness.PerSessionLaunch agent
+// elsewhere); a missing binary is *handlers.AgentNotFoundError.
+func sharedLaunchArgs(ctx context.Context, d Deps, agent agentkind.Kind, wb int64) (*devpack.LaunchArgs, error) {
 	if h, err := harness.Lookup(harness.ID(agent)); err != nil || !h.Caps().LaunchViaCLI {
 		return nil, nil //nolint:nilerr // no module: Launch refuses the kind
 	}
@@ -837,7 +853,7 @@ type newStart struct {
 	target   *targetRow
 	agent    agentkind.Kind
 	choice   Choice
-	codex    *devpack.LaunchArgs
+	launch   launchPlan
 	prompt   string
 	claudeID string
 	id       int64
@@ -1057,7 +1073,11 @@ func (s *newStart) finish(ctx context.Context) error {
 		p := s.prompt
 		m.Prompt = &p
 	}
-	run, err := launch(ctx, s.d, c, s.wb.id, s.id, newRowGen, dir, m, s.codex, setup, setupNotice)
+	flags, setupNotice, err := s.launch.forSession(ctx, s.d, s.wb.id, s.id, newRowGen, m, setupNotice)
+	if err != nil {
+		return err
+	}
+	run, err := launch(ctx, s.d, c, s.wb.id, s.id, newRowGen, dir, m, flags, setup, setupNotice)
 	release()
 	if errors.Is(err, sessionhost.ErrRowRunning) {
 		// Another client (the Desktop) launched the row between the list
@@ -1471,13 +1491,7 @@ func launch(ctx context.Context, d Deps, c *sessionhost.Client, wb, row, gen int
 	codex *devpack.LaunchArgs, setup, failNotice string,
 ) (run launchedRun, err error) {
 	run = launchedRun{row: row, id: NewSessionID(), of: db.SessionLaunch{Gen: gen, Conversation: m.SessionID}}
-	failed := func(reason string) {
-		bg := context.WithoutCancel(ctx)
-		if failNotice != "" {
-			_ = d.DB.SetTerminalSessionStartNotice(bg, row, failNotice)
-		}
-		_ = d.launchError(bg, row, run.of, reason)
-	}
+	failed := func(reason string) { d.failLaunch(ctx, row, run.of, failNotice, reason) }
 	shell := d.Shell
 	if shell == "" {
 		shell = os.Getenv("SHELL")
@@ -1567,23 +1581,37 @@ func launchFailure(err error) string {
 // own origin, as does a session no run started.
 func originEnv(ctx context.Context, q *db.DB, runID int64) []string {
 	if runID != 0 {
-		run, err := q.GetAutomationRun(runID)
+		env, err := RunOriginEnv(ctx, q, runID)
 		if err == nil {
-			if !aiconsent.BackgroundTrigger(run.Trigger) {
-				return nil
-			}
-			if !runClaimed(run) {
-				// Never claimed under consent (still queued, or ended before
-				// it started, the paused hold included): background, not
-				// admitted, so its calls are refused while paused.
-				return []string{aiconsent.EnvOrigin + "=background"}
-			}
-			return aiconsent.ChildEnv(aiconsent.WithAdmitted(ctx, "run:"+strconv.FormatInt(runID, 10)))
+			return env
 		}
 		log.Printf("sessionstart: automation run %d could not be read for its origin (%s)", runID, errClass(err))
 	}
 	return aiconsent.ChildEnv(ctx)
 }
+
+// RunOriginEnv is originEnv for the session of automation run runID, as its
+// row says; the error when the run cannot be read.
+func RunOriginEnv(ctx context.Context, q *db.DB, runID int64) ([]string, error) {
+	run, err := q.GetAutomationRun(runID)
+	if err != nil {
+		return nil, err //nolint:wrapcheck // the callers fall back and log its class
+	}
+	if !aiconsent.BackgroundTrigger(run.Trigger) {
+		return nil, nil
+	}
+	if !runClaimed(run) {
+		// Never claimed under consent (still queued, or ended before it
+		// started, the paused hold included): background, not admitted, so
+		// its calls are refused while paused.
+		return BackgroundOriginEnv(), nil
+	}
+	return aiconsent.ChildEnv(aiconsent.WithAdmitted(ctx, "run:"+strconv.FormatInt(runID, 10))), nil
+}
+
+// BackgroundOriginEnv marks an agent's calls as background, admitted by
+// nothing: they are refused while background AI is paused.
+func BackgroundOriginEnv() []string { return []string{aiconsent.EnvOrigin + "=background"} }
 
 // runClaimed reports whether run was claimed, which for a background
 // trigger happens only under consent: it left the queue with a start time,
@@ -1657,13 +1685,16 @@ func latestTargetSession(ctx context.Context, q *db.DB, target, wb int64, agent 
 func reopen(ctx context.Context, d Deps, r existingRow) (handlers.StartResult, error) {
 	agent := agentkind.Kind(r.kind)
 	_, known := agentkind.Parse(r.kind)
-	var codex *devpack.LaunchArgs
+	var plan launchPlan
 	if known {
+		if err := agent.LaunchError(); err != nil {
+			return handlers.StartResult{}, fmt.Errorf("reopening terminal session %d: %w", r.id, err)
+		}
 		if err := providers.Allowed(r.kind); err != nil {
 			return handlers.StartResult{}, err //nolint:wrapcheck // the policy's own sentence is the message
 		}
 		var err error
-		if codex, err = launchArgs(ctx, d, agent, r.workbench); err != nil {
+		if plan, err = planLaunch(ctx, d, agent, r.workbench); err != nil {
 			return handlers.StartResult{}, err
 		}
 	}
@@ -1796,7 +1827,12 @@ func reopen(ctx context.Context, d Deps, r existingRow) (handlers.StartResult, e
 	if beforeReopenLaunch != nil {
 		beforeReopenLaunch(r.id)
 	}
-	run, err := launch(ctx, d, c, r.workbench, r.id, gen, r.folder, m, codex, "", "")
+	flags, _, err := plan.forSession(ctx, d, r.workbench, r.id, gen, m, "")
+	if err != nil {
+		return handlers.StartResult{}, err
+	}
+	m.Resume = m.Resume && resumes(flags)
+	run, err := launch(ctx, d, c, r.workbench, r.id, gen, r.folder, m, flags, "", "")
 	release()
 	if errors.Is(err, sessionhost.ErrRowRunning) {
 		// A launch path outside the reopen lock (the Desktop's click or

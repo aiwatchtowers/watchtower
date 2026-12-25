@@ -141,7 +141,7 @@ func runTerminalTitle(cmd *cobra.Command, args []string) error {
 		return enc.Encode(terminalTitleResult{Title: sess.Title, Written: false})
 	}
 
-	owner, err := terminalOwnerText(cmd, kind, sess.AgentSessionID.String, sess.TranscriptPath.String)
+	owner, err := terminalOwnerText(cmd, database, kind, sess.AgentSessionID.String, sess.TranscriptPath.String)
 	if err != nil {
 		return err
 	}
@@ -268,8 +268,8 @@ const terminalTitleMaxWords = 8
 // transcript. A transcript the agent has not written yet, or one in a format
 // the reader does not parse (a compressed Codex rollout), reads as empty: no
 // title change.
-func terminalOwnerText(cmd *cobra.Command, kind agentkind.Kind, sessionID, storedPath string) (string, error) {
-	owner, err := readTerminalOwnerText(kind, sessionID, storedPath)
+func terminalOwnerText(cmd *cobra.Command, database *db.DB, kind agentkind.Kind, sessionID, storedPath string) (string, error) {
+	owner, err := readTerminalOwnerText(database, kind, sessionID, storedPath)
 	switch {
 	case errors.Is(err, terminal.ErrNoTranscript):
 		return "", nil
@@ -280,11 +280,11 @@ func terminalOwnerText(cmd *cobra.Command, kind agentkind.Kind, sessionID, store
 	return owner, err
 }
 
-func readTerminalOwnerText(kind agentkind.Kind, sessionID, storedPath string) (string, error) {
+func readTerminalOwnerText(database *db.DB, kind agentkind.Kind, sessionID, storedPath string) (string, error) {
 	a, ok := sessionagent.For(kind)
 	if !ok {
 		return "", fmt.Errorf("not an agent kind: %q", kind)
 	}
-	row := sessionagent.Row{SessionID: sessionID, TranscriptPath: storedPath, Home: a.Home(agentSeamsEnv(nil))}
+	row := sessionagent.Row{SessionID: sessionID, TranscriptPath: storedPath, Home: a.Home(sessionEnv(agentSeamsEnv(nil), database, sessionID))}
 	return a.Transcript(row).OwnerText(terminalTitleOwnerChars)
 }

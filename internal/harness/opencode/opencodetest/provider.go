@@ -13,7 +13,7 @@ import (
 func Guarded(t testing.TB) {
 	t.Helper()
 	prev := agentkind.Registry()
-	t.Cleanup(func() { agentkind.SetView(func() []agentkind.Descriptor { return prev }) })
+	t.Cleanup(agentkind.KeepView())
 	marked := append([]agentkind.Descriptor(nil), prev...)
 	for i := range marked {
 		if marked[i].Kind == "opencode" {

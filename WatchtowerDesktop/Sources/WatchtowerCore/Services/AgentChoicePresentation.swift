@@ -14,7 +14,7 @@ package struct AgentChoice: Identifiable, Equatable, Sendable {
 
 /// The per-launch agent choice of the Workbench tab: the New session menus
 /// (header, pane, sessions panel, ⌘T switcher, the hand-off sheet) list every
-/// agent; Work on It runs the default agent and its menu offers the others.
+/// agent that can start (`AgentKind.launchable`); Work on It runs the default agent and its menu offers the others.
 /// Standalone terminals are not covered: Codex needs a workbench.
 package enum AgentChoicePresentation {
     /// "New Claude Code session", "New Codex session", in a fixed order; an
@@ -23,7 +23,7 @@ package enum AgentChoicePresentation {
     package static func newSessionAgentChoices(
         policy: ManagedPolicy = .none, available: (AgentKind) -> Bool
     ) -> [AgentChoice] {
-        AgentKind.allCases.filter { policy.providerAllowed($0.rawValue) }
+        AgentKind.launchable.filter { policy.providerAllowed($0.rawValue) }
             .map { choice($0, title: "New \($0.displayName) session", available: available($0)) }
     }
 
@@ -32,7 +32,7 @@ package enum AgentChoicePresentation {
     package static func workOnOthers(
         defaultAgent: AgentKind, policy: ManagedPolicy = .none, available: (AgentKind) -> Bool
     ) -> [AgentChoice] {
-        AgentKind.allCases.filter { $0 != defaultAgent && policy.providerAllowed($0.rawValue) }.map {
+        AgentKind.launchable.filter { $0 != defaultAgent && policy.providerAllowed($0.rawValue) }.map {
             choice($0, title: "Work on It with \($0.displayName)", available: available($0))
         }
     }
@@ -66,8 +66,8 @@ package enum AgentChoicePresentation {
     }
 
     /// The CLI path field Settings → Workbench shows for the default agent
-    /// beside a local AI server (the cloud AI settings show the primary
-    /// agent's and Codex's, a local server none): any session agent but the
+    /// when the AI settings do not show it
+    /// (`ConfigService.workbenchPathField`): any session agent but the
     /// primary whose row has a path setting gets one, for the row's id
     /// (`ConfigService.agentPath(_:)`, saved to `agents.<id>.path`) and
     /// labelled with its name. The same rows `ConfigService` reads paths for.
@@ -82,12 +82,16 @@ package enum AgentChoicePresentation {
         return PathField(id: row.id, label: ProviderSettingsCopy.path(named: row.displayName))
     }
 
-    /// Settings' Default Agent choices: every session agent, plus the
-    /// configured value when no row has it, so the picker shows it as
-    /// "unknown agent <id>" instead of an empty selection.
-    package static func defaultAgentChoices(current: AgentKind) -> [AgentKind] {
-        let known = AgentKind.allCases
-        return known.contains(current) ? known : known + [current]
+    /// Settings' Default Agent choices: every agent that can start, plus the
+    /// configured value when it is none of them, so the picker shows it
+    /// ("unknown agent <id>", or a pending agent's name with
+    /// `AgentKind.launchRefusal` below) instead of an empty selection. One
+    /// the organization's policy forbids is left out the same way.
+    package static func defaultAgentChoices(
+        current: AgentKind, allowed: (String) -> Bool = { _ in true }
+    ) -> [AgentKind] {
+        let offered = AgentKind.launchable.filter { allowed($0.rawValue) }
+        return offered.contains(current) ? offered : offered + [current]
     }
 
     /// A start refused because the configured default agent is one this

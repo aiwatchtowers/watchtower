@@ -134,6 +134,20 @@ func (c SessionCaps) Phone() PhoneCaps {
 }
 
 // RolloutWatch reports that a failed or interrupted turn is read from the
-// agent's transcript, not a hook (failure_signal "pull"): the session host's
-// watch, or the app's bridge probe (spec 2026-11-05 §3.5, G5).
-func (c SessionCaps) RolloutWatch() bool { return c.FailureSignal == SignalPull }
+// agent's transcript, not a hook (failure_signal or interrupt_signal
+// "pull"): the session host's watch, or the app's bridge probe (spec
+// 2026-11-05 §3.5, G5). An agent that pulls only its interrupts (Copilot:
+// Esc fires no hook) is watched too, or nothing would ever read them.
+func (c SessionCaps) RolloutWatch() bool {
+	return c.FailureSignal == SignalPull || c.InterruptSignal == SignalPull
+}
+
+// PullEndsApproval reports that a pulled interrupt also ends an `approval`
+// row: the agent pulls its interrupts but not its failures (Copilot: Esc
+// in a permission dialog fires no hook, only the transcript's abort), so
+// the pull is the only writer that can move such a row. An agent that
+// pulls its failures too (Codex) keeps an approval until its watch
+// corroborates a failed turn (checkFailedApproval).
+func (c SessionCaps) PullEndsApproval() bool {
+	return c.InterruptSignal == SignalPull && c.FailureSignal != SignalPull
+}

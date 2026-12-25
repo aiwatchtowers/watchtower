@@ -94,7 +94,7 @@ struct RelayAccountLink {
 final class RelayAccountCenter {
     enum Phase: Equatable {
         case checking
-        /// The relay gave no answer.
+        /// No answer to show; `readNoAnswer` says why.
         case unknown
         /// None, or expired/revoked.
         case free(ended: Bool)
@@ -158,14 +158,19 @@ final class RelayAccountCenter {
     }
 
     /// What one `submit_transaction` came to. A refusal is a definite answer; anything else that is no entitlement,
-    /// a raw error included, is like an unreachable relay.
+    /// a raw error included, is no answer, with its reason for the press's line.
     private enum SubmitAnswer: Equatable {
         case entitled
         case refused(UnconfirmedPurchase)
-        case unreachable
+        case noAnswer(RelayNoAnswer)
     }
 
     private(set) var phase: Phase = .checking
+    /// Why the last account read left `phase` at `.unknown`. A press keeps its own reason: the read it ends with does not
+    /// explain the press.
+    private(set) var readNoAnswer: RelayNoAnswer = .unreachable
+    /// Why the last press ended `.accountFailed`, `.restoreFailed` or `.boughtNotConfirmed`.
+    private(set) var pressNoAnswer: RelayNoAnswer = .unreachable
     /// The last product a load found, for the frames with **Subscribe** that carry none of their own (S45, S57).
     private(set) var product: RelayProduct?
     /// What an owner's press is doing.
@@ -342,6 +347,7 @@ final class RelayAccountCenter {
         } catch {
             // A locked Keychain: the next foreground looks again.
             Self.logger.error("relay account: identity unreadable: \(Self.code(error), privacy: .public)")
+            readNoAnswer = .failed
             phase = .unknown
         }
     }
@@ -602,13 +608,13 @@ final class RelayAccountCenter {
     private func pressAccountID() async -> UUID? {
         // A deletion is pending (or cannot be ruled out): no new account for a purchase.
         guard !link.registrationBlocked() else {
-            purchase = pressFailure
+            failPress(.failed)
             return nil
         }
         var speaker: String?
         do {
             guard let account = try (link.pressAccount ?? link.account)() else {
-                purchase = pressFailure
+                failPress(.failed)
                 return nil
             }
             speaker = link.speaker()
@@ -619,15 +625,16 @@ final class RelayAccountCenter {
             purchase = .updateRequired
         } catch {
             Self.logger.error("relay account: no account id: \(Self.code(error), privacy: .public)")
-            purchase = pressFailure
+            failPress(RelayNoAnswer(error))
             await wipeIfDeleted(error, speaker: speaker)
         }
         return nil
     }
 
     /// S46 only for a Buy, where nothing can have been charged yet. A Restore can follow a real charge: S46b, no word about money.
-    private var pressFailure: PurchaseState {
-        lastPress == .buy ? .accountFailed : .restoreFailed
+    private func failPress(_ reason: RelayNoAnswer) {
+        pressNoAnswer = reason
+        purchase = lastPress == .buy ? .accountFailed : .restoreFailed
     }
 
     /// Submits for a press and ends it: on an entitlement once the read has answered too; else the state says why.
@@ -636,7 +643,7 @@ final class RelayAccountCenter {
     /// S46b, whose **Try Again** runs the restore again (a move's `UNAVAILABLE`: the read says paying).
     private func confirm(_ transactions: [RelayTransaction], tracksCharge: Bool) async {
         pendingEntitlementSince = nil
-        var outcome = SubmitAnswer.unreachable
+        var outcome = SubmitAnswer.noAnswer(.failed)
         for transaction in transactions {
             let answer = await submit(transaction, byPress: true, tracksCharge: tracksCharge)
             if answer == .entitled || outcome != .entitled { outcome = answer }
@@ -649,7 +656,8 @@ final class RelayAccountCenter {
         case .refused(let refusal):
             purchase = Self.pressState(refusal)
             await read()
-        case .unreachable:
+        case .noAnswer(let reason):
+            pressNoAnswer = reason
             purchase = tracksCharge ? .boughtNotConfirmed : .restoreFailed
             await read()
             if purchase == .restoreFailed, Self.isPaying(phase) { purchase = .done }
@@ -723,6 +731,7 @@ final class RelayAccountCenter {
             // first).
             guard !wipedHere, !wiping else { return nil }
             guard !link.registrationBlocked(), let account = try link.account() else {
+                readNoAnswer = .failed
                 phase = .unknown
                 return nil
             }
@@ -732,6 +741,7 @@ final class RelayAccountCenter {
             Self.logger.notice("relay account: read failed: \(Self.code(error), privacy: .public)")
             if await wipeIfDeleted(error, speaker: speaker) { return nil }
             if generation == readGeneration {
+                readNoAnswer = RelayNoAnswer(error)
                 phase = .unknown
                 await lapseIfOwed()
             }
@@ -923,6 +933,7 @@ final class RelayAccountCenter {
         case .unsupportedVersion, .attestation(.updateRequired):
             updateRequired = true
         case .attestation(.notSupported):
+            readNoAnswer = .attestation
             phase = .unknown
         case .reachable(true):
             updateRequired = false
@@ -1032,7 +1043,7 @@ final class RelayAccountCenter {
             result.sent = true
             switch await submit(row, byPress: false, tracksCharge: true) {
             case .entitled, .refused(.refused), .refused(.confirming), .refused(.notReached): break
-            case .unreachable: result.unreachable = true
+            case .noAnswer: result.unreachable = true
             case .refused(.transferLimit), .refused(.notImplemented), .refused(.updateRequired): result.refusedRow = true
             }
         }
@@ -1190,10 +1201,10 @@ final class RelayAccountCenter {
     }
 
     private func send(_ transaction: RelayTransaction) async -> SubmitAnswer {
-        guard !link.registrationBlocked(), !wipedHere else { return .unreachable }
+        guard !link.registrationBlocked(), !wipedHere else { return .noAnswer(.failed) }
         var speaker: String?
         do {
-            guard let account = try link.account() else { return .unreachable }
+            guard let account = try link.account() else { return .noAnswer(.failed) }
             speaker = link.speaker()
             switch try await account.submit(jws: transaction.jws) {
             case .active, .grace: return .entitled
@@ -1206,12 +1217,12 @@ final class RelayAccountCenter {
             case .transferLimit: return .refused(.transferLimit)
             case .notImplemented: return .refused(.notImplemented)
             case .updateRequired: return .refused(.updateRequired)
-            case .unreachable, .attestationBackoff: return .unreachable
+            case .unreachable, .attestationBackoff: return .noAnswer(RelayNoAnswer(refusal))
             }
         } catch {
             Self.logger.notice("relay account: submit failed: \(Self.code(error), privacy: .public)")
             await wipeIfDeleted(error, speaker: speaker)
-            return .unreachable
+            return .noAnswer(RelayNoAnswer(error))
         }
     }
 
@@ -1230,7 +1241,7 @@ final class RelayAccountCenter {
         case .refused(let refusal):
             refusedIDs.insert(transaction.id)
             if counts { unconfirmed = refusal }
-        case .unreachable:
+        case .noAnswer:
             if tracksCharge { unconfirmed = .notReached }
         }
     }

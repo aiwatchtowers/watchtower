@@ -128,7 +128,7 @@ func NewStartSession(sessionEnv func() string, deps SessionDeps) *Tool {
 			if a.TargetID < 0 {
 				return &ValidationError{Msg: "target_id must be positive"}
 			}
-			return validateEnum("agent", a.Agent, agentkind.Names()...)
+			return validateEnum("agent", a.Agent, agentkind.LaunchableNames()...)
 		},
 		Scope: func(ctx context.Context, d *db.DB, raw json.RawMessage, b Binding) error {
 			var a startSessionArgs
@@ -204,11 +204,16 @@ func startPlan(ctx context.Context, d *db.DB, b Binding, sessionEnv func() strin
 // parent's), the brief on stdin and the JSON answer.
 func startArgs(wb int64, parent *db.TerminalSession, folder db.WorkbenchFolder, a startSessionArgs) []string {
 	agent := a.Agent
-	if agent == "" {
+	if agent == "" && agentkind.Kind(parent.Kind).LaunchError() == nil {
 		agent = parent.Kind
 	}
 	args := []string{"--workbench", strconv.FormatInt(wb, 10), "--folder", strconv.FormatInt(folder.ID, 10),
-		"--parent", strconv.FormatInt(parent.ID, 10), "--agent", agent, "--brief-stdin", "--json"}
+		"--parent", strconv.FormatInt(parent.ID, 10)}
+	// A parent whose agent no start can run yet leaves the default agent.
+	if agent != "" {
+		args = append(args, "--agent", agent)
+	}
+	args = append(args, "--brief-stdin", "--json")
 	if t := strings.TrimSpace(a.Title); t != "" {
 		args = append(args, "--title", t)
 	}
@@ -580,7 +585,7 @@ func listSessions(ctx context.Context, d *db.DB, wb, sender int64, runs map[int6
 // is agentbus.Wakeable's to decide, so the directory and delivery agree. A
 // pending first launch reads false there: its run mark and transcript path
 // are written only at its SessionStart (MarkTerminalAgentRun, the Codex
-// hook), so Wakeable refuses it as never run (ReasonNotStarted, ranSQL). A
+// hook), so Wakeable refuses it as never run (ReasonNotStarted, db.TerminalRanSQL). A
 // failed read is false and never fails list_sessions: the field is a hint,
 // the deliverer decides on its own tick. Background AI paused reads false
 // (agentbus.HeldByConsent), as the deliverer then holds the wake.

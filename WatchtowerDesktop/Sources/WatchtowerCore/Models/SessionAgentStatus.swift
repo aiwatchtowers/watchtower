@@ -84,6 +84,9 @@ package struct SessionAgentStateRow: Decodable, FetchableRecord, Equatable, Send
     /// its prompt (`typed_not_submitted`, `prompt_cleared_at` NULL; spec
     /// 2026-11-18 §6.6); 0 for a database without them.
     package var promptMessages: Int
+    /// `terminal_sessions.start_notice` (migration 00184), which every launch keeps current (`HookNotice`); nil = none,
+    /// or a database without the column.
+    package var startNotice: String?
 
     package init(
         id: Int64,
@@ -110,8 +113,10 @@ package struct SessionAgentStateRow: Decodable, FetchableRecord, Equatable, Send
         agentWatchIssue: String? = nil,
         specReviewRound: Int = 0,
         parentSessionID: Int64? = nil,
-        promptMessages: Int = 0
+        promptMessages: Int = 0,
+        startNotice: String? = nil
     ) {
+        self.startNotice = startNotice
         self.parentSessionID = parentSessionID
         self.promptMessages = promptMessages
         self.id = id
@@ -183,6 +188,7 @@ package struct SessionAgentStateRow: Decodable, FetchableRecord, Equatable, Send
         case specReviewRound = "spec_review_round"
         case parentSessionID = "parent_session_id"
         case promptMessages = "prompt_messages"
+        case startNotice = "start_notice"
     }
 }
 
@@ -213,6 +219,9 @@ package struct SessionAgentStatus: Equatable, Sendable {
     /// An agent's message may still sit typed in the session's prompt
     /// (spec 2026-11-18 §6.6): the row and the pane say so.
     package let messageInPrompt: Bool
+    /// The session's last launch could not put the agent's hooks in (its start notice says so, `HookNotice`): no hook
+    /// reports in this run, so its state is not known.
+    package let hooksMissing: Bool
 
     package init(
         sessionID: Int64,
@@ -224,8 +233,10 @@ package struct SessionAgentStatus: Equatable, Sendable {
         runMarked: Bool = false,
         finishSummary: String = "",
         finishedAt: String? = nil,
-        messageInPrompt: Bool = false
+        messageInPrompt: Bool = false,
+        hooksMissing: Bool = false
     ) {
+        self.hooksMissing = hooksMissing
         self.messageInPrompt = messageInPrompt
         self.sessionID = sessionID
         self.workbenchID = workbenchID
@@ -441,7 +452,8 @@ package struct SessionAgentStatus: Equatable, Sendable {
                 runMarked: marked,
                 finishSummary: row.finishSummary,
                 finishedAt: row.finishedAt,
-                messageInPrompt: row.promptMessages > 0
+                messageInPrompt: row.promptMessages > 0,
+                hooksMissing: HookNotice.saysHooksMissing(row.startNotice ?? "", agent: row.agent?.displayName ?? "")
             )
         }
         return result

@@ -1,9 +1,9 @@
 # Adding a harness
 
 A harness is either an **LLM transport** (a provider Watchtower calls for
-text, tools and chat: today claude, codex, ollama, opencode) or a **Workbench session
+text, tools and chat: today claude, codex, ollama, opencode, copilot) or a **Workbench session
 agent** (a coding agent a terminal session runs: today Claude Code,
-Codex CLI and OpenCode). Each starts from one registry entry. The checklist below is
+Codex CLI, OpenCode and GitHub Copilot CLI). Each starts from one registry entry. The checklist below is
 short on purpose: its executable form is the completeness tests, which
 name the harness and exactly what it lacks (`harness X: …`), in both
 directions — a registered harness missing a piece, and a row somewhere
@@ -107,6 +107,44 @@ change beyond its capability row.
    known, its row is gone, or an umbrella's final merge item) runs the
    default one: it waits with one card and starts after the switch
    (`docs/features/watchman.md`, "One start path").
+   An agent whose flags name a file of the one session
+   (its id is the app's choice, `AppSessionID`) also sets `LaunchViaCLI` and
+   implements `harness.CLILauncher`: `sessionstart` and `workbench
+   launch-args --session --row` then make its flags right before each start
+   and resume (`harness.PerSessionLaunch`), and call the module's
+   `WorkbenchSetup.InstallUser` for hooks that live in the agent's user
+   folder. `RemoveUser` is `integrate remove`'s, `CleanupFiles` is
+   `workbench cleanup`'s and the daemon's. Such a module also implements
+   `harness.UserHooks`, which answers whether those hooks are really in
+   place (Watchman's arming and the ask guard ask it), and keeps every
+   shape of the file it ever shipped recognisable as its own. When the
+   agent's home can differ from this process's, the launch puts it in
+   `LaunchArgs.Env`; `NeverRan` makes a reopen start the session instead of
+   resuming one the agent never created. It stays false when the row knows
+   a run (`SessionLaunch.Ran`), whatever the agent's folders hold;
+   `Unchecked` gives the reason for a notice when they could not be asked.
+   If finding that home may run a login
+   shell, implement `harness.LaunchHomes`: the caller resolves it once,
+   before its locks and with its own context, and hands it on as
+   `Env.LaunchHome`; nothing after that may ask again. A reader gets the
+   session and the launch folder (`Env.Session`, `Env.LaunchDir`) and looks
+   in the home that launch recorded. The rules of such a record: keep it
+   under a name of your own, since a child session would take the agent's
+   own variable for the owner's choice; a lookup with no answer changes
+   nothing; a home that is not there is not created; a record is no sign
+   that the session ran, only what the agent itself writes in a turn is. An
+   agent whose transcript path comes with Stop, not SessionStart, says so
+   (`harness.StopTranscriptReporter`): the stored path is what keeps a
+   session whose home was lost on resume. An agent that signs commits states its
+   trailer's address (`harness.CommitCoAuthor`), and its command name
+   (`Setup.LoginArgv` or the launch recipe) keeps cleanup from ending its
+   processes. Until the launch is built the
+   module implements `harness.LaunchPending` and every start refuses it.
+   `internal/harness/copilot/cli_launch.go` is the example.
+   `harness.PerSessionLaunch` is false for a `SessionPreparer`: such an
+   agent's flags are the same for every session (Go and the Desktop ask for
+   them with `--row`), and what is its session's own comes from
+   `PrepareSession`.
    An agent whose hooks run in a plugin of ours, loaded into each session,
    sets `Caps.HookPlugin` (with `LaunchHooks`). Three things follow: a stop
    hook that recorded nothing exits non-zero, never 2, so the plugin can
@@ -250,9 +288,17 @@ change beyond its capability row.
    per-agent advice text and cache rule).
 11. **Swift**: the Desktop's `AgentKind` case (in the registry's order) and
    its session adapter (`WatchtowerCore/SessionAgent/`, the one exhaustive
-   switch in `AgentKind.session`), and the Kit's
-   `TerminalSessionState.Agent.knownValues` (the `wire_agent`). Copy the
-   fixture into the Kit's Resources. `AgentKindRegistryTests` (Desktop) and
+   switch in `AgentKind.session`). Copy the fixture into the Kit's
+   Resources: `TerminalSessionState.Agent.knownValues` reads its
+   `wire_agent` values from there. An agent with `launch_via_cli` needs no
+   Swift launch code: the Desktop calls `workbench launch-args` before each
+   start and resume (`AgentRow.perSessionLaunch`), and its two sentences in
+   `start_notice` (its hooks did not go in; an earlier conversation could not
+   be checked for) are a Go/Swift pair (`withHookNotice`, `HookNotice.swift`).
+   Every launch removes all copies of both, then adds its own; a sentence's
+   head without its ending is kept as someone else's text. Both sides run one
+   table, `internal/sessionstart/testdata/start_notice.json`.
+   `AgentKindRegistryTests` (Desktop) and
    `AgentSessionCapabilitiesTests` (Kit) fail until the kind, its
    `display_name` and `wire_agent` match the fixture both ways. An older
    app that meets the new kind shows its sessions as not supported
@@ -298,7 +344,21 @@ older than the mechanism below.)
    (`transport.constructors`) and cmd's wiring (`wirings`, through
    `moduleWiring`) take every registered builder. Two transports for one id
    panic at start; a module without a builder stays `ErrUnwired`.
-   `internal/harness/opencode/clients.go` is the example.
+   `internal/harness/copilot/clients.go` and
+   `internal/harness/opencode/clients.go` are the examples. An LLM call must
+   not take in the owner's own MCP servers, hooks or saved approvals of that
+   CLI, nor leave its prompt on disk: Copilot gives every call a home of
+   its own and removes it (`private_home.go`). A permission request gets a
+   refusal, and a refused turn is an error, never an empty or half answer.
+   Our MCP server may run unasked, since its write tools only file a proposal
+   for the owner's card (AGENT-01). A CLI can answer without our tools when
+   that server did not start: `watchtower mcp --ready-file <path>` creates the
+   file at the MCP handshake, and Copilot fails a call without it
+   (`tools_not_started`). What a CLI
+   keeps in a cache of its own counts too: Copilot's tool cache is turned off
+   (`childEnv`, [files-outside-db.md](files-outside-db.md)).
+   `Options.ConnectionTest` marks `ai test`, which runs before a workspace
+   exists.
 4. **Failures**: a classifier that types its failures
    (`providers.Failure` categories, each mapped by `chat.CodeForFailure`);
    the suite's `fail-*` cells prove it.
@@ -317,6 +377,40 @@ older than the mechanism below.)
    (`ProviderCatalogRegistryTests` and `AIProviderTests` fail until
    they match the Go-written `ai_models_capabilities.json`, regenerated by
    `go test ./cmd -run TestAIModels_JSONCarriesCapabilities -update`).
+
+## Lessons from Copilot
+
+What the third session agent taught ([copilot-harness.md](copilot-harness.md)). Check
+each point against a live CLI before the module is designed.
+
+- **A user-level hook file is shared.** It fires in every session of that CLI,
+  ours or not: outside a Watchtower terminal each hook must do nothing, and a
+  hook that fails must let the agent go on (`|| true` and a time limit). Own
+  one file by name, replace only the shapes we shipped (keep the list,
+  `earlierHookFiles`), and leave any other content alone with
+  `harness.ErrHooksForeign`. Publish it with a hard link, not a rename: a
+  file that another tool made meanwhile then wins.
+- **A foreign harness can fire Claude's hooks.** Copilot also runs the hooks of a
+  trusted folder's `.claude/settings.json`, so each event came twice. The
+  module says so (`RunsForeignHooks`); the launch puts its row id in
+  `WATCHTOWER_FOREIGN_HOOK_ROW`, and the other modules' handlers do nothing for
+  that row. The CLI's own variable (`COPILOT_CLI`) is no such marker: a
+  Claude Code session started from inside Copilot inherits it.
+- **A session folder is no proof of a session.** Copilot makes it at startup,
+  before any prompt, and then refuses to resume it. Find the file that only a
+  real turn writes (`events.jsonl`).
+- **Our own run mark decides resume.** The mark a hook leaves on the row
+  (`agent_turns.since`, or a stored transcript path) comes before anything on
+  disk: a home can be moved, not mounted or unreadable. The disk only
+  answers for a row with no mark, and "could not read" is not "never ran".
+- **The CLI has caches of its own.** Copilot keeps the tool lists of MCP servers
+  on disk; session launches turn that off as LLM calls do
+  (`COPILOT_MCP_TOOL_CACHE=false`). List the CLI's home before and after a run.
+- **The app does not see the owner's shell variables.** A home set in a shell
+  profile is known only to a login shell. Ask it once per launch, with a time
+  limit, and print the value between two marks, since a profile can print
+  too. No answer pins nothing. Inside one of our own sessions the
+  variable is our pin, not the owner's choice, so ignore it there.
 
 ## The conformance row
 
@@ -362,19 +456,34 @@ primary_agent, primary_provider, harnesses[]}` built from the registered modules
 `primary_agent`/`primary_provider` are the registry's first session agent and first LLM
 provider, whatever is configured — what the Desktop reads where it once named Claude Code
 (`AgentKind.primary`, `AgentRegistry.primaryProvider`). Each row: descriptive row, roles, caps,
-`setup`, session profile, launch recipe, plan-usage row, copy and `tool_classes`
+`setup`, session profile, `launch_pending`, launch recipe, plan-usage row, copy and `tool_classes`
 (tool name → neutral class). The bare `agents` command skips the root's schema check
 and opens no database. `setup` is `{found, path, version, install {brew_cask, npm,
 native}, login {argv}, auth {state, detail}}`: `install` comes from `Setup.InstallRecipe`
 (null for a way the module does not offer), `login.argv` is `Setup.LoginArgv` as the
 module declares it, command name first, with no binary lookup; `version` and
 `auth.detail` are null (nothing probes them yet). `found`, `path` and `auth` are the
-live document's only: one `Setup.Binary` and one `AuthStatus` per module, all modules asked
-concurrently (so both read the `Env` only and are safe to call from several goroutines).
+live document's only: every module's `Setup.Binary` first, all of them at once, then one
+`AuthStatus` each, at once too (so both read the `Env` only and are safe to call from several
+goroutines), under
+one shared 10 s budget (`authBudget`), which the lookups spend nothing of: a probe past it
+reads `unknown` and the other rows stay. The `agents` command alone caps the login shells of
+its lookups, through `Env.LoginShell`: a module whose lookup runs one passes that limit to
+`harness.LoginShellPATH` or `LoginShellWhich`, which kill the shell with its process group after
+`harness.LoginShellTimeout` (5 s) or when the command's context ends; it then reads as a failed
+lookup, and the module keeps no answer of a limited lookup. Without a limit (the daemon, every
+start) Claude Code's and Codex's lookups wait for the shell however slow the profile is;
+Copilot's and OpenCode's have the 5 s everywhere. All lookups of one document take at most `lookupLimit` (30 s:
+five login shells); a module that adds a login shell raises it, and the Desktop's
+`AgentRegistryLoader.timeout` (45 s) stays above both sums.
 `AuthStatus` may start the module's CLI; `--skip-auth` leaves out that sign-in question
 (`auth`), the rest of the document unchanged. The lookup `Setup.Binary` may still ask a
-CLI its `--version` (OpenCode does, to skip v1), so `--skip-auth` is not "starts no CLI". The Desktop loads the registry with `--skip-auth`
-(`AgentRegistryLoader`): it reads no sign-in state from here. The same
+CLI its `--version` (OpenCode does, to skip v1), so `--skip-auth` is not "starts no CLI". The
+Desktop loads the registry with `--skip-auth` (`AgentRegistryLoader`): it reads no sign-in
+state from here. `launch_pending` is the reason of
+`harness.LaunchPending`, `""` for an agent that can start: the Desktop's choice lists offer
+only `AgentKind.launchable`, and a configured default that is pending is refused with the
+reason, never run as another agent. The same
 document without them is bundled as `agent_capabilities.json`
 (`make gen-agents`; `TestGenAgentsUpToDate` and `make gen-interface-check` fail on a
 stale copy).

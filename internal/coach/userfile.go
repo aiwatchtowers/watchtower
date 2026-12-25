@@ -12,6 +12,7 @@ import (
 	"unicode/utf8"
 
 	"watchtower/internal/devpack"
+	"watchtower/internal/harness"
 )
 
 // The owner's text files the coach edits besides ~/.claude/CLAUDE.md: the
@@ -54,6 +55,10 @@ func checkSkillName(name string) error {
 // Applier has.
 type Env struct {
 	Home string
+	// Getenv is the environment the harness modules' Coach facets read
+	// (a moved home such as $COPILOT_HOME): os.Getenv in production, nil in
+	// a test that sets none (the developer's own variables never leak in).
+	Getenv func(string) string
 	// CodexHome is Codex's home ($CODEX_HOME); "" = <Home>/.codex.
 	CodexHome string
 	// LoginEnv is Applier.LoginEnv.
@@ -66,10 +71,7 @@ type Env struct {
 // CodexHomeFromEnv is $CODEX_HOME when it is an absolute path, else "" (the
 // coach then uses <Home>/.codex, Codex's own default).
 func CodexHomeFromEnv() string {
-	if dir := os.Getenv("CODEX_HOME"); filepath.IsAbs(dir) {
-		return dir
-	}
-	return ""
+	return harness.AbsEnv(os.Getenv, "CODEX_HOME")
 }
 
 func (e Env) codexHome() string {
@@ -313,10 +315,16 @@ func userFileOf(e Env, dest, skill string) (userFile, error) {
 	if e.Home == "" {
 		return userFile{}, errors.New("no home folder")
 	}
-	if isSkill(dest) {
+	if isSkillDest(dest) {
 		if err := checkSkillName(skill); err != nil {
 			return userFile{}, err
 		}
+	}
+	if class, h, ok := moduleDestOf(dest); ok && (class == moduleSkillUser || class == moduleInstructionsUser) {
+		if c, ok := coachFoldersOf(h); ok {
+			return folderUserFile(e, c, class, skill)
+		}
+		return moduleUserSkillFile(e, h, skill)
 	}
 	rel := filepath.Join("skills", skill, "SKILL.md")
 	switch dest {
@@ -342,9 +350,6 @@ func userFileOf(e Env, dest, skill string) (userFile, error) {
 			return userFile{}, err
 		}
 		return under(codexRulesKind, e.codexHome(), d.CoachRulesRel(), false)
-	}
-	if f, ok := harnessFileOf(dest); ok && !f.repo() {
-		return f.userFile(e, skill)
 	}
 	return userFile{}, errNotSupported
 }
