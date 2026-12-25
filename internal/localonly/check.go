@@ -61,15 +61,28 @@ func FailureReason(err error) string {
 
 // Test runs one made-up prompt the way a guarded call runs: the same checks,
 // the model loaded, one call at a time. It returns the context the model runs
-// with, also next to an error, 0 when that was not found out.
+// with, also next to an error, 0 when that was not found out. When ctx is
+// cancelled while the test waits for another call, that is a Busy: the model
+// was not asked, so it is not to blame.
 func Test(ctx context.Context, cfg *config.Config, ai config.AIConfig, d Deps) (contextTokens int, err error) {
 	g := guard{dir: cfg.WorkspaceDir(), d: d.withDefaults()}
-	check := g.d.CheckLocal
+	// Before the model is loaded and again until the prompt's own check, the
+	// guard waits for nothing but its locks.
+	queued := true
+	load, check := g.d.CheckLocal, g.d.CheckOnThisMac
 	g.d.CheckLocal = func(ctx context.Context, baseURL, model string) (ollama.State, error) {
-		st, err := check(ctx, baseURL, model)
-		contextTokens = st.ContextTokens
+		queued = false
+		st, err := load(ctx, baseURL, model)
+		contextTokens, queued = st.ContextTokens, ctx.Err() == nil
 		return st, err
 	}
+	g.d.CheckOnThisMac = func(ctx context.Context, baseURL, model string) (ollama.State, error) {
+		queued = false
+		return check(ctx, baseURL, model)
+	}
 	_, _, err = g.generateLocal(digest.WithSource(ctx, "probe"), ai, "", probePrompt)
+	if queued && errors.Is(err, context.Canceled) {
+		err = g.waiting(ctx, Busy, err)
+	}
 	return contextTokens, err
 }

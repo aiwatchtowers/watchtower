@@ -5,6 +5,7 @@ import (
 	"os"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -40,6 +41,34 @@ func (r *pullRig) disk(free int64) (set func(int64)) {
 	now.Store(free)
 	r.p.Machine = func() (Machine, error) { return Machine{MemoryGB: 64, FreeBytes: now.Load() * gb}, nil }
 	return now.Store
+}
+
+// look holds the lock as a look at the state does, for as long as the test says.
+func (r *pullRig) look() (done func()) {
+	r.t.Helper()
+	f, err := os.OpenFile(pullLock(r.p.Dir), os.O_CREATE|os.O_RDONLY, 0o600)
+	require.NoError(r.t, err)
+	require.NoError(r.t, syscall.Flock(int(f.Fd()), syscall.LOCK_SH|syscall.LOCK_NB))
+	return sync.OnceFunc(func() { _ = f.Close() })
+}
+
+func TestReadPull_TwoLooksAtOnce(t *testing.T) {
+	r := newPullRig(t)
+	st := r.save(PullState{State: PullRunning, Done: 7, Total: 100})
+	defer r.look()()
+	got, live, ok := ReadPull(r.p.Dir)
+	assert.True(t, ok)
+	assert.Equal(t, st, got)
+	assert.False(t, live, "nobody works on it")
+}
+
+func TestPull_ALookIsNoOtherDownload(t *testing.T) {
+	r := newPullRig(t)
+	done := r.look()
+	time.AfterFunc(pullPatience/5, done)
+	st := r.run()
+	assert.NotEmpty(t, st.ID, "it began its own and followed nobody")
+	r.finishes(r.request())
 }
 
 func TestPull_CancelledBetweenTheLookAndTheLock(t *testing.T) {

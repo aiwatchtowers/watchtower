@@ -109,6 +109,17 @@ func TestAILocalTest_ModelFlagKeepsTheOtherRules(t *testing.T) {
 		writeAILocalConfig(t, section(true, "slack")+"    on_battery: true\n")
 		assert.True(t, testLocalModel(t, "--model", "other").OK)
 	})
+	t.Run("policy", func(t *testing.T) {
+		aiLocalFixture(t, section(true, "slack"))
+		asked := otherOllama(t)
+		policytest.Set(t, map[string]any{policy.KeyAllowedAIProviders: []any{"claude"}})
+		assert.Equal(t, aiLocalTestJSON{Text: "Local AI is turned off by your organization", Reason: "policy"}, testLocalModel(t, "--model", "other"))
+		assert.Empty(t, asked())
+	})
+	t.Run("a server elsewhere", func(t *testing.T) {
+		aiLocalFixture(t, section(true, "slack")+"  ollama_url: http://192.0.2.1:11434\n")
+		assert.Equal(t, aiLocalTestJSON{Text: "Server or model isn't on this Mac", Reason: "not_this_mac"}, testLocalModel(t, "--model", "other"))
+	})
 	t.Run("a model in the cloud", func(t *testing.T) {
 		aiLocalFixture(t, section(true, "slack"))
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -119,6 +130,16 @@ func TestAILocalTest_ModelFlagKeepsTheOtherRules(t *testing.T) {
 		t.Setenv("WATCHTOWER_AI_OLLAMA_URL", srv.URL)
 		assert.Equal(t, "Server or model isn't on this Mac", testLocalModel(t, "--model", "big:cloud").Text)
 	})
+}
+
+// holdModelLock takes a lock of the local model as another call does.
+func holdModelLock(t *testing.T, name string) {
+	t.Helper()
+	dir := (&config.Config{ActiveWorkspace: "acme"}).WorkspaceDir()
+	unlock, ok, err := fsutil.TryLockFile(filepath.Join(dir, name))
+	require.NoError(t, err)
+	require.True(t, ok)
+	t.Cleanup(unlock)
 }
 
 func TestAILocalTest_Reason(t *testing.T) {
@@ -140,6 +161,23 @@ func TestAILocalTest_Reason(t *testing.T) {
 			slowOllama(t, "/api/generate")
 			aiLocalTestLimit = 200 * time.Millisecond
 		}, aiLocalTestJSON{Text: "The test took too long and was stopped", Reason: "timed_out"}},
+		"behind a running call": {func(t *testing.T) {
+			localOllama(t, "OK")
+			holdModelLock(t, "ai-local.lock")
+			aiLocalTestLimit = 200 * time.Millisecond
+		}, aiLocalTestJSON{Text: "The local model is busy", ContextTokens: 131072, Reason: "busy"}},
+		"behind another button": {func(t *testing.T) {
+			localOllama(t, "OK")
+			holdModelLock(t, "ai-local-owner.lock")
+			aiLocalTestLimit = 200 * time.Millisecond
+		}, aiLocalTestJSON{Text: "The local model is busy", Reason: "busy"}},
+		"no answer to the prompt": {func(t *testing.T) {
+			aiLocalDeps.CheckLocal = func(context.Context, string, string) (ollama.State, error) {
+				return ollama.State{Reachable: true, Installed: true, OnThisMac: true, ContextTokens: 65536}, nil
+			}
+			slowOllama(t, "/v1/chat/completions")
+			aiLocalTestLimit = 200 * time.Millisecond
+		}, aiLocalTestJSON{Text: "The test took too long and was stopped", ContextTokens: 65536, Reason: "timed_out"}},
 		"server refused": {func(t *testing.T) {
 			t.Setenv("WATCHTOWER_AI_OLLAMA_URL", "http://127.0.0.1:1")
 		}, aiLocalTestJSON{Text: "Local server isn't running", Reason: "server_down"}},
@@ -211,6 +249,10 @@ func TestAILocalStatus_Download(t *testing.T) {
 		"cancelled":             {pull("cancelled", "", ""), false, "null"},
 		"damaged":               {`{"id":`, false, "null"},
 		"no longer in the list": {strings.Replace(pull("running", "", ""), museTag, "gone:1b", 1), false, strings.NewReplacer(museTag, "gone:1b", "Muse Glimmer 1.5", "gone:1b").Replace(shown("stopped", "", ""))},
+		"more than all": {strings.Replace(pull("running", "", ""), "8000000000", "20000000000", 1), false,
+			strings.Replace(shown("stopped", "", ""), "8000000000", "19000000000", 1)},
+		"all not known": {strings.Replace(pull("running", "", ""), "19000000000", "0", 1), false,
+			strings.Replace(shown("stopped", "", ""), "19000000000", "0", 1)},
 	} {
 		t.Run(name, func(t *testing.T) {
 			aiLocalFixture(t, section(true, "slack"))

@@ -138,6 +138,9 @@ func readDownload(dir string) *aiLocalDownload {
 		ID: pull.ID, Model: pull.Model, Name: pull.Model, State: pull.State,
 		Done: pull.Done, Total: pull.Total, Error: pull.Error, ErrorKind: pull.ErrorKind,
 	}
+	if d.Total > 0 {
+		d.Done = min(d.Done, d.Total)
+	}
 	if m, ok := localsetup.Find(pull.Model); ok {
 		d.Name = m.Name
 	}
@@ -402,11 +405,12 @@ func aiLocalTest(ctx context.Context) aiLocalTestJSON {
 	run, shutdown := notifyShutdownContext(limited, stderrLogf)
 	defer shutdown()
 	tokens, err := localonly.Test(aiconsent.WithOwnerStarted(run), cfg, ai, aiLocalDeps)
-	if err != nil && errors.Is(context.Cause(limited), errTooLong) {
+	reason := localonly.FailureReason(err)
+	if err != nil && errors.Is(context.Cause(limited), errTooLong) && reason != string(localonly.Busy) {
 		return aiLocalTestJSON{Text: errTooLong.Error(), ContextTokens: tokens, Reason: string(localonly.TimedOut)}
 	}
 	if err != nil {
-		return aiLocalTestJSON{Text: err.Error(), ContextTokens: tokens, Reason: localonly.FailureReason(err)}
+		return aiLocalTestJSON{Text: err.Error(), ContextTokens: tokens, Reason: reason}
 	}
 	return aiLocalTestJSON{OK: true, Text: "Ready", ContextTokens: tokens}
 }

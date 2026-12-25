@@ -89,6 +89,17 @@ func flockNB(fd, how int) error {
 // create the file, and fail without its directory. The Swift twin is
 // ChatTurnLockProbe, with the same open flags and rule.
 func ProbeLockFile(path string) (held bool, err error) {
+	return probeLockFile(path, syscall.LOCK_EX)
+}
+
+// ProbeLockFileShared is ProbeLockFile with flock(LOCK_SH|LOCK_NB): two such
+// probes at once do not take each other for the holder. Who wants the lock
+// itself may still meet a probe, so a single failed try proves no holder.
+func ProbeLockFileShared(path string) (held bool, err error) {
+	return probeLockFile(path, syscall.LOCK_SH)
+}
+
+func probeLockFile(path string, how int) (held bool, err error) {
 	fd, err := syscall.Open(path, syscall.O_RDONLY|syscall.O_CLOEXEC, 0)
 	if errors.Is(err, syscall.ENOENT) {
 		return false, nil
@@ -97,7 +108,7 @@ func ProbeLockFile(path string) (held bool, err error) {
 		return false, fmt.Errorf("opening lock file: %w", err)
 	}
 	defer func() { _ = syscall.Close(fd) }()
-	switch err := flockNB(fd, syscall.LOCK_EX); {
+	switch err := flockNB(fd, how); {
 	case err == nil:
 		_ = syscall.Flock(fd, syscall.LOCK_UN)
 		return false, nil
