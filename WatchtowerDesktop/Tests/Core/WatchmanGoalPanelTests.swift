@@ -7,11 +7,6 @@ import XCTest
 final class WatchmanGoalPanelTests: XCTestCase {
     private var queue: DatabaseQueue!
     private var project: Int64 = 0
-    private let calendar: Calendar = {
-        var calendar = Calendar(identifier: .gregorian)
-        calendar.timeZone = TimeZone(secondsFromGMT: 3600) ?? .gmt
-        return calendar
-    }()
 
     override func setUpWithError() throws {
         queue = try TestDatabase.create()
@@ -166,23 +161,18 @@ final class WatchmanGoalPanelTests: XCTestCase {
         }
     }
 
-    func testJudgeTrouble() throws {
+    func testJudgeFailing() throws {
         try queue.write { db in
             let target = try TestDatabase.insertWorkbenchTarget(db, projectID: project)
             try TestDatabase.insertWatchmanGoal(db, target: target, verdicts: ["open"])
             let mine = try session(db, target: target)
-            // 00:30 local on the 10th.
-            let now = try XCTUnwrap(AutomationDates.parse("2026-12-09T23:30:00Z"))
-            func trouble(_ set: String) throws -> WatchmanGoalPanel.JudgeTrouble? {
+            func failing(_ set: String) throws -> Bool {
                 try db.execute(sql: "UPDATE watchman_goals SET \(set)")
-                return try WatchmanGoalQueries.panel(db, session: mine)?.judgeTrouble(now: now, calendar: calendar)
+                return try XCTUnwrap(WatchmanGoalQueries.panel(db, session: mine)).judgeFailing
             }
-            XCTAssertNil(try trouble("judge_failures = 2"))
-            XCTAssertEqual(try trouble("judge_failures = 3"), .failing)
-            XCTAssertEqual(try trouble("judge_runs = 12, judge_runs_day = '2026-12-10'"), .failing, "nothing is due")
-            XCTAssertEqual(try trouble("judge_due_at = '2026-12-09T23:00:00Z'"), .paused)
-            XCTAssertNil(try trouble("judge_runs_day = '2026-12-09', judge_failures = 0"), "yesterday's runs")
-            XCTAssertNil(try trouble("judge_failures = 3, reached_at = '2026-12-09T15:05:00Z'"))
+            XCTAssertFalse(try failing("judge_failures = 2"))
+            XCTAssertTrue(try failing("judge_failures = 3"))
+            XCTAssertFalse(try failing("reached_at = '2026-12-09T15:05:00Z'"))
         }
     }
 
