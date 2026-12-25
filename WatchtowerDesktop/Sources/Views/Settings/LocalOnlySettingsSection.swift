@@ -97,7 +97,9 @@ struct LocalOnlySettingsForm: View {
                 if let row = setup.row {
                     if row.isWorking { ProgressView().controlSize(.mini) }
                     Text(row.text).foregroundStyle(.secondary).monospacedDigit()
-                    Button(Copy.show, action: show).buttonStyle(.kitSecondary)
+                    Button(Copy.show, action: show)
+                        .buttonStyle(.kitSecondary)
+                        .disabled(model.isSaving) // a second press would open the window again after it was closed
                 } else if status.modelChoices.isEmpty {
                     Button(Copy.setUpFirst, action: setUp)
                         .buttonStyle(.kitPrimary)

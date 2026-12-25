@@ -8,8 +8,9 @@ import WatchtowerCore
 struct LocalModelSetupSheet: View {
     private typealias Screen = LocalModelSetupScreen
     private static let width: CGFloat = 470
-    /// Of a long message at most; the rest scrolls.
-    private static let messageHeight: CGFloat = 130
+    /// Of a long message at most; the rest scrolls. A line cut in half at the
+    /// bottom shows that there is more.
+    private static let messageHeight: CGFloat = 124
 
     let setup: LocalModelSetup
     /// What a press came from.
