@@ -480,6 +480,26 @@ final class LocalOnlySettingsModelTests: XCTestCase {
         XCTAssertEqual(off.modelChoices, ["m"], "a model that is not installed is still shown")
     }
 
+    /// The model, the server and the battery can be set before the switch
+    /// goes on; the sources wait for it (spec section 6).
+    func testTheBatteryCanBeSetWithTheSwitchOff() async {
+        for model in ["", "m"] {
+            let off = LocalOnlyStatus(state: "off", text: "", enabled: false, model: model)
+            for change in [LocalOnlyChange.onBattery(true), .onBattery(false), .model("x"), .server("http://localhost:1")] {
+                XCTAssertTrue(off.allows(change), "\(change)")
+            }
+            XCTAssertFalse(off.allows(.source("slack", true)))
+        }
+        let managed = LocalOnlyStatus(state: "managed", text: "", enabled: false, model: "m", allowed: false)
+        for change in [LocalOnlyChange.onBattery(true), .onBattery(false)] { XCTAssertFalse(managed.allows(change), "\(change)") }
+
+        cli.answer("status", status("off", "", enabled: false, sources: []))
+        cli.answer("set", saved)
+        let model = await makeModel()
+        await model.change(.onBattery(true))
+        XCTAssertEqual(cli.sets, [["--on-battery=true"]], "the switch is not touched")
+    }
+
     func testAForbiddingPolicyLeavesOnlyTurningOff() {
         let on = LocalOnlyStatus(state: "policy", text: "", sources: ["slack"], model: "m", allowed: false)
         XCTAssertFalse(on.isLocked)

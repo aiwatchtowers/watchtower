@@ -104,7 +104,6 @@ struct LocalOnlySettingsForm: View {
                 .labelsHidden()
                 .disabled(isOff(status, .onBattery(!status.onBattery)))
         }
-        .foregroundStyle(status.enabled ? .primary : .tertiary)
     }
 
     @ViewBuilder

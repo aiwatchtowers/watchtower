@@ -63,9 +63,10 @@ package struct LocalOnlyStatus: Decodable, Equatable, Sendable {
         switch change {
         case .enabled(true): allowed && !model.isEmpty
         case .enabled(false): true
-        case .source(_, false), .onBattery(false): enabled && (allowed || !isDamaged)
-        case .source(_, true), .onBattery(true): enabled && allowed
-        case .model, .server: allowed
+        case .source(_, false): enabled && (allowed || !isDamaged)
+        case .source(_, true): enabled && allowed
+        case .onBattery(false): allowed || (enabled && !isDamaged)
+        case .model, .server, .onBattery(true): allowed
         }
     }
 }
