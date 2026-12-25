@@ -17,6 +17,7 @@ import (
 	"maps"
 	"os"
 	"os/exec"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -65,7 +66,10 @@ type Spec struct {
 	Argv []string
 	// Env is the agent's environment; nil is this process's own.
 	Env []string
-	Dir string
+	// SecretEnv names variables of Env whose values are secrets, whatever their
+	// names say: they are taken out of the agent's text as well.
+	SecretEnv []string
+	Dir       string
 	// MCPServers go to every session of the process.
 	MCPServers []MCPServer
 	// Gate is asked about every tool call the agent asks about. Without one
@@ -294,6 +298,9 @@ func (c *Conn) spawn(s Spec) error {
 	c.cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	for _, kv := range c.cmd.Environ() {
 		c.secrets.addEnv(kv)
+		if name, v, _ := strings.Cut(kv, "="); slices.Contains(s.SecretEnv, name) {
+			c.secrets.addCredential(v)
+		}
 	}
 
 	var files []*os.File

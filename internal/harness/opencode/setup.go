@@ -296,11 +296,12 @@ func callContext(ctx context.Context) (context.Context, context.CancelFunc) {
 // own that is killed when ctx or callTimeout ends and once the call
 // returned. It runs in the temporary folder, so no project's OpenCode
 // config is picked up, with the tool folders ahead of PATH: an npm install
-// starts through `node`. Its environment is that of the AI call it is for
-// (withBase), else this process's.
+// starts through `node`. Its environment and config folder are those of the AI
+// call it is for (withBase), else this process's: Settings and a session ask
+// about the owner's own OpenCode.
 func run(ctx context.Context, bin string, args ...string) ([]byte, error) {
-	if base, ok := ctx.Value(baseKey{}).([]string); ok {
-		return runEnv(ctx, probeEnv(ctx, base, bin), bin, args...)
+	if base, ok := ctx.Value(baseKey{}).(callBase); ok {
+		return runEnv(ctx, callEnv(ctx, base.env, bin, base.configDir), bin, args...)
 	}
 	return runEnv(ctx, append(os.Environ(), "PATH="+childPATH(bin)), bin, args...)
 }

@@ -50,15 +50,17 @@ var (
 	agentGrace time.Duration
 )
 
-// signIn remembers that a transport's owner is signed in, so that only the
-// first call asks the CLI. A "no" is not remembered: signing in is enough to
-// go on.
-type signIn struct{ ok atomic.Bool }
+// signIn remembers the config folder with which a transport's owner is signed
+// in, so that only the first call asks the CLI, and again when the owner's
+// provider definitions change. A "no" is not remembered: signing in is enough
+// to go on.
+type signIn struct{ ok atomic.Pointer[string] }
 
 // check is the auth or not-installed failure of a call that must not start.
 // An unknown state goes on: OpenCode then answers for itself.
 func (s *signIn) check(ctx context.Context, e harness.Env) error {
-	if s.ok.Load() {
+	base, _ := ctx.Value(baseKey{}).(callBase)
+	if was := s.ok.Load(); was != nil && *was == base.configDir {
 		return nil
 	}
 	state := setup{}.AuthStatus(ctx, e)
@@ -71,7 +73,7 @@ func (s *signIn) check(ctx context.Context, e harness.Env) error {
 	case harness.AuthNotInstalled:
 		return errNoBinary()
 	case harness.AuthSignedIn:
-		s.ok.Store(true)
+		s.ok.Store(&base.configDir)
 	}
 	return nil
 }
@@ -84,8 +86,9 @@ func errNoBinary() error {
 type turnRequest struct {
 	env     harness.Env
 	signIn  *signIn
-	base    []string // the environment to start from; nil = this process's
-	model   string   // "provider/model#variant"; "" = OpenCode's default
+	base    []string        // the environment to start from; nil = this process's
+	owner   *ownerProviders // nil = open reads them
+	model   string          // "provider/model#variant"; "" = OpenCode's default
 	system  string
 	user    string
 	replay  string // the chat so far, ahead of user in a new session only
@@ -96,6 +99,13 @@ type turnRequest struct {
 	workDir string // where the agent's empty folder goes; "" = the temp folder
 
 	maxTurns int // model turns the call may take; 0 = no limit
+}
+
+func (r turnRequest) baseEnv() []string {
+	if r.base == nil {
+		return os.Environ()
+	}
+	return r.base
 }
 
 // turnResult is what is known of a turn, also of a failed one.
@@ -118,12 +128,13 @@ type agent struct {
 }
 
 // serves reports whether the process may run r in ctx. The consent mark, the
-// tools, the gate, the servers and the environment are those it was started
-// with, so any other needs a new one.
+// tools, the gate, the servers, the environment and the owner's provider
+// definitions are those it was started with, so any other needs a new one.
 func (a *agent) serves(ctx context.Context, r turnRequest) bool {
 	was := a.request
 	return slices.Equal(a.consent, aiconsent.ChildEnv(ctx)) && was.tools == r.tools && was.gate == r.gate &&
-		slices.Equal(was.base, r.base) && reflect.DeepEqual(was.mcp, r.mcp)
+		slices.Equal(was.base, r.base) && reflect.DeepEqual(was.mcp, r.mcp) &&
+		reflect.DeepEqual(was.owner, r.owner)
 }
 
 // open starts an agent for r. Every way to refuse a call before it costs
@@ -132,13 +143,25 @@ func open(ctx context.Context, r turnRequest) (_ *agent, err error) {
 	if err := ctx.Err(); err != nil {
 		return nil, typeFailure(err)
 	}
-	base := r.base
-	if base == nil {
-		base = os.Environ()
+	base := r.baseEnv()
+	if r.owner == nil {
+		owner, err := readOwnerProviders(base)
+		if err != nil {
+			return nil, err
+		}
+		r.owner = &owner
 	}
-	ctx = withBase(ctx, base)
-	if err := r.signIn.check(ctx, r.env); err != nil {
+	model, variant := splitModel(r.model)
+	if err := r.owner.refusalOf(model); err != nil {
 		return nil, err
+	}
+	configDir, err := writeCallConfig(r.env, r.tools, *r.owner)
+	if err != nil {
+		return nil, err
+	}
+	ctx = withBase(ctx, base, configDir)
+	if err := r.signIn.check(ctx, r.env); err != nil {
+		return nil, r.owner.explain(err)
 	}
 	bin := setup{}.binary(ctx, r.env)
 	if err := ctx.Err(); err != nil {
@@ -146,10 +169,6 @@ func open(ctx context.Context, r turnRequest) (_ *agent, err error) {
 	}
 	if bin == "" {
 		return nil, errNoBinary()
-	}
-	configDir, err := writeCallConfig(r.env, r.tools)
-	if err != nil {
-		return nil, err
 	}
 	dir, remove, err := emptyDir(r.workDir)
 	if err != nil {
@@ -166,7 +185,7 @@ func open(ctx context.Context, r turnRequest) (_ *agent, err error) {
 	}()
 	started := context.AfterFunc(ctx, kill)
 	a.conn, err = acpkit.Start(life, acpkit.Spec{
-		Argv: []string{bin, "acp"}, Env: callEnv(ctx, base, bin, configDir), Dir: dir,
+		Argv: []string{bin, "acp"}, Env: callEnv(ctx, base, bin, configDir), SecretEnv: r.owner.keyEnv, Dir: dir,
 		MCPServers: r.mcp, Gate: r.gate, Tools: allowedTools(r.tools), MustAsk: r.tools == gatedTools, Grace: agentGrace,
 	})
 	started()
@@ -176,7 +195,6 @@ func open(ctx context.Context, r turnRequest) (_ *agent, err error) {
 	if err != nil {
 		return nil, typeFailure(err)
 	}
-	model, variant := splitModel(r.model)
 	opts := map[string]string{}
 	if model != "" {
 		opts["model"] = model
@@ -187,9 +205,12 @@ func open(ctx context.Context, r turnRequest) (_ *agent, err error) {
 	// Also with an error, when only an option failed: end then deletes it.
 	a.session, err = a.conn.NewSession(ctx, dir, nil, opts)
 	if err != nil {
-		return nil, typeFailure(err)
+		return nil, r.owner.explain(typeFailure(err))
 	}
-	return a, modelRefusal(model, a.session.Model)
+	if err := r.owner.refusalOf(a.session.Model); err != nil { // OpenCode's own default
+		return nil, err
+	}
+	return a, r.owner.explain(modelRefusal(model, a.session.Model))
 }
 
 // modelRefusal is why the session's model may not answer. OpenCode falls back
@@ -285,8 +306,8 @@ func promptBlocks(system, user string, images []string) ([]acpkit.ContentBlock, 
 // one announced behind a returned tool, with no new id since, is of the next.
 // The same holds for a message without an id. Tools of one turn that are
 // announced one after the other, each behind the return of the last, count as
-// more, so it may stop a call early. It stops one late only when a tool that
-// started never returned: turns that carry no message id are not counted then.
+// more, so it may stop a call early. It stops one late only when a tool
+// never returned: turns that carry no message id are not counted then.
 type turnLimit struct {
 	max      int
 	turns    int

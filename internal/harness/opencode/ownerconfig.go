@@ -81,12 +81,16 @@ func movedConfigDir(get func(string) string) string {
 	return ""
 }
 
-// sessionFolder reports a path that is, or links to, a session's config
-// folder, <workspace>/sessions/<row>/opencode: a process started inside a
-// session inherits it as OPENCODE_CONFIG_DIR.
+// sessionFolder reports a path that is, or links to, a config folder of ours:
+// a session's, <workspace>/sessions/<row>/opencode, or that of an AI call,
+// <workspace>/harness/opencode-llm…. A process started inside one inherits it
+// as OPENCODE_CONFIG_DIR.
 func sessionFolder(path string) bool {
 	is := func(p string) bool {
 		p = filepath.Clean(p)
+		if filepath.Base(filepath.Dir(p)) == "harness" && strings.HasPrefix(filepath.Base(p), configDirs[noTools]) {
+			return true
+		}
 		row := filepath.Dir(p)
 		_, err := strconv.ParseInt(filepath.Base(row), 10, 64)
 		return strings.EqualFold(filepath.Base(p), bareName) && err == nil &&

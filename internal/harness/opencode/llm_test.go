@@ -48,6 +48,7 @@ func installLLM(t *testing.T, argv []string, answers opencodetest.Script) *fakeL
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv(configDirEnv, "")
+	t.Setenv("XDG_CONFIG_HOME", "")
 	script := opencodetest.Script{versionCall: v2, authCall: signedIn, "acp": {Exec: argv}}
 	for call, step := range answers {
 		script[call] = step
@@ -299,7 +300,7 @@ func TestOpenCodeLLMModelRefusals(t *testing.T) {
 		want           providers.ErrorCategory // "" = it runs
 		text           string
 	}{
-		"not offered":              {"mycorp/model", newSession(paidModel), providers.Model, "opencode.json are not used for Watchtower's own AI calls"},
+		"not offered":              {"mycorp/model", newSession(paidModel), providers.Model, "your global opencode.json with the key as {env:NAME}"},
 		"no choice, free default":  {"", free, providers.Auth, "opencode auth login"},
 		"no choice, paid default":  {"", newSession(paidModel), "", ""},
 		"the owner chose the free": {"opencode/free-one", free, "", ""},
@@ -466,7 +467,7 @@ func TestOpenCodeLLMConfigFolder(t *testing.T) {
 	// a link is replaced, never written through.
 	t.Run("repaired", func(t *testing.T) {
 		f := scripted(t, nil)
-		dir, err := writeCallConfig(f.env, noTools)
+		dir, err := writeCallConfig(f.env, noTools, ownerProviders{})
 		require.NoError(t, err)
 		target := filepath.Join(t.TempDir(), "target")
 		put(t, target, "theirs")
@@ -475,10 +476,10 @@ func TestOpenCodeLLMConfigFolder(t *testing.T) {
 		require.NoError(t, err)
 		require.NoError(t, os.Remove(path))
 		require.NoError(t, os.Symlink(target, path))
-		_, err = writeCallConfig(f.env, noTools)
+		_, err = writeCallConfig(f.env, noTools, ownerProviders{})
 		require.NoError(t, err)
 		put(t, path, `{"permissions":[`)
-		_, err = writeCallConfig(f.env, noTools)
+		_, err = writeCallConfig(f.env, noTools, ownerProviders{})
 		require.NoError(t, err)
 		got, err := os.ReadFile(path)
 		require.NoError(t, err)
@@ -492,7 +493,7 @@ func TestOpenCodeLLMConfigFolder(t *testing.T) {
 		var wg sync.WaitGroup
 		for range 8 {
 			wg.Go(func() {
-				dir, err := writeCallConfig(f.env, noTools)
+				dir, err := writeCallConfig(f.env, noTools, ownerProviders{})
 				if assert.NoError(t, err) {
 					raw, err := os.ReadFile(filepath.Join(dir, configName))
 					assert.NoError(t, err)

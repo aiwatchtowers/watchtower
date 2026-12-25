@@ -123,7 +123,7 @@ Most of what Watchtower knows lives in the database; a few things are files besi
 
 ## What goes to your AI provider
 
-Every AI feature sends the relevant text to the provider you chose in [AI providers, models and cost](ai-providers-and-cost.md), and it arrives under the terms of your own Claude, Codex, GitHub Copilot or other account. With OpenCode it goes to the provider you signed in to in OpenCode. Watchtower does not control that provider's retention.
+Every AI feature sends the relevant text to the provider you chose in [AI providers, models and cost](ai-providers-and-cost.md), and it arrives under the terms of your own Claude, Codex, GitHub Copilot or other account. With OpenCode it goes to the provider you signed in to in OpenCode, or to one you [defined in your `opencode.json`](ai-providers-and-cost.md#use-a-provider-from-your-opencodejson); Watchtower copies such a definition without its key. Watchtower does not control that provider's retention.
 
 - **Digests, tracks, people and rollups:** message text of the channels that are not muted for AI.
 - **Mail and Jira digests:** the text of new mail and changed issues and comments.

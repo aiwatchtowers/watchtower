@@ -2,6 +2,7 @@ package opencode
 
 import (
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -59,7 +60,7 @@ func TestOpenCodeCall_EverySubprocessHasItsEnvironment(t *testing.T) {
 		env := opencodetest.EnvironOf(t, f.bin, call)
 		assert.False(t, hasVar(env, marker), "%s got a variable that is not the call's", call)
 		assert.True(t, hasVar(env, "WT_TEST_OWN"), "%s has the call's own", call)
-		assert.False(t, hasVar(env, configDirEnv), "%s got another config", call)
+		assert.Contains(t, env, configDirEnv+"="+filepath.Join(f.env.Config.WorkspaceDir(), "harness", "opencode-llm"), "%s got another config", call)
 	}
 }
 
