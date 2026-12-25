@@ -198,23 +198,20 @@ func (heldBack) Unwrap() error { return digest.ErrAICall }
 // ProviderDeferred makes digest.ProviderDeferred true.
 func (heldBack) ProviderDeferred() bool { return true }
 
-// askingAgain is ctx for a call to the cloud: the setting is asked again right
-// before each send, which may come long after Generate, when a worker is free
-// or when the first provider refused and the reserve one gets the prompt. held
-// is the error of a call that has to stay by then; the next try finds it here.
-// A call that holds nothing raw has nothing to ask.
-func (g guard) askingAgain(ctx context.Context, held error) context.Context {
-	if len(digest.RawSourcesFor(ctx)) == 0 {
-		return ctx
+// CheckLeaving is asked by a cloud provider right before it sends the call on
+// ctx, which may be long after the guard let it go: a worker was awaited, or the
+// first provider refused and the reserve one gets the prompt. It is an error
+// when a source of the call is ticked by then; the next try finds that in the
+// guard. A call that holds nothing raw reads no settings.
+func CheckLeaving(ctx context.Context, settings func() (config.AIConfig, error), image bool) error {
+	_, stays, err := guard{d: Deps{Settings: settings}.withDefaults()}.staysHere(ctx)
+	switch {
+	case err != nil || !stays:
+		return err
+	case image:
+		return &Waiting{Reason: ImageHeld}
 	}
-	return digest.WithSendCheck(ctx, func() error {
-		if _, stays, err := g.staysHere(ctx); err != nil {
-			return err
-		} else if stays {
-			return held
-		}
-		return digest.CheckSend(ctx)
-	})
+	return tickedInQueue
 }
 
 // Generate implements digest.Generator.
@@ -227,10 +224,11 @@ func (g guard) Generate(ctx context.Context, system, user, session string) (stri
 		if shortened, _ := ctx.Value(shortenedKey{}).(bool); shortened {
 			return "", nil, "", shortenedText
 		}
+		// The provider asks again before it sends (CheckLeaving).
 		if err := digest.CheckSend(ctx); err != nil {
 			return "", nil, "", err
 		}
-		return g.cloud.Generate(g.askingAgain(ctx, tickedInQueue), system, user, session)
+		return g.cloud.Generate(ctx, system, user, session)
 	}
 	text, usage, err := g.generateLocal(ctx, ai, system, user)
 	return text, usage, "", err
@@ -250,7 +248,7 @@ func (g guard) GenerateWithImage(ctx context.Context, system, user, path, mediaT
 	if !ok {
 		return "", nil, providers.CapabilityError("", providers.Image, nil)
 	}
-	return inner.GenerateWithImage(g.askingAgain(ctx, &Waiting{Reason: ImageHeld}), system, user, path, mediaType)
+	return inner.GenerateWithImage(ctx, system, user, path, mediaType)
 }
 
 // ImageCapability reports whether the cloud generator takes images

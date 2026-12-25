@@ -11,7 +11,6 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"watchtower/internal/aiconsent"
 	"watchtower/internal/config"
 	"watchtower/internal/digest"
 )
@@ -46,27 +45,6 @@ func (g *passGen) CallTimeout() (time.Duration, bool) { return 7 * time.Minute, 
 
 func (g *passGen) SetIsolatedChild(dropEnv ...string) { g.dropped = dropEnv }
 
-// requirePassed asserts that the cloud got the caller's own context. A call with
-// raw text also carries the question asked right before it is sent: a source may
-// be ticked while it waits. With the switch still off that lets it go.
-func requirePassed(t *testing.T, ctx, got context.Context) {
-	t.Helper()
-	require.NotNil(t, got)
-	if len(digest.RawSourcesFor(ctx)) == 0 {
-		assert.Equal(t, ctx, got)
-		return
-	}
-	assert.Equal(t, "caller", got.Value(callName{}))
-	wantTag, _ := digest.SourceFromContext(ctx)
-	tag, _ := digest.SourceFromContext(got)
-	assert.Equal(t, wantTag, tag)
-	want, _ := aiconsent.OriginOf(ctx)
-	origin, _ := aiconsent.OriginOf(got)
-	assert.Equal(t, want, origin)
-	assert.Equal(t, ctx.Done(), got.Done(), "no deadline or cancel of its own")
-	assert.NoError(t, digest.CheckSend(got))
-}
-
 func TestGuard_SwitchOffPassesEverythingThrough(t *testing.T) {
 	for _, tag := range []string{"digest.channel", "digest.daily", "media.describe", ""} {
 		for _, wantErr := range []error{nil, errors.New("cloud failure")} {
@@ -75,14 +53,14 @@ func TestGuard_SwitchOffPassesEverythingThrough(t *testing.T) {
 				r.cfg.AI.LocalOnly.Enabled, r.setting.LocalOnly.Enabled = false, false
 				cloud := &passGen{err: wantErr}
 				g := Wrap(r.cfg, cloud, r.d)
-				ctx := context.WithValue(background(tag), callName{}, "caller")
+				ctx := background(tag)
 
 				text, usage, session, err := g.Generate(ctx, "s", "u", "session-1")
 				assert.Equal(t, "text", text)
 				assert.Same(t, passUsage, usage)
 				assert.Equal(t, "session-2", session)
 				assert.Equal(t, wantErr, err)
-				requirePassed(t, ctx, cloud.ctx)
+				assert.Equal(t, ctx, cloud.ctx)
 				assert.Equal(t, []string{"s", "u", "session-1"}, cloud.args)
 
 				ig, ok := digest.ImageCapable(g, ctx)
@@ -91,7 +69,7 @@ func TestGuard_SwitchOffPassesEverythingThrough(t *testing.T) {
 				assert.Equal(t, "seen", text)
 				assert.Same(t, passUsage, usage)
 				assert.Equal(t, wantErr, err)
-				requirePassed(t, ctx, cloud.ctx)
+				assert.Equal(t, ctx, cloud.ctx)
 				assert.Equal(t, []string{"s", "u", "image.png", "image/png"}, cloud.args)
 
 				cloud.ctx = nil
