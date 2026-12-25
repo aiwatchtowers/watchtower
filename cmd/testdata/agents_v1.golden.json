@@ -448,7 +448,7 @@
           "elicitation": false,
           "registry_probe": false,
           "compressed_transcript": false,
-          "subagent_feed": false,
+          "subagent_feed": true,
           "analytics": false,
           "launch_hooks": true,
           "background_tasks": false,
