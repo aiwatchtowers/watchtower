@@ -248,7 +248,8 @@ func readRefusal(err error, skill string) error {
 	case errors.Is(err, errUnsafeFile), errors.Is(err, errCodexRulesMissing), errors.Is(err, errCodexSkillTwice),
 		errors.Is(err, errClaudeMDNotRegular), errors.Is(err, errClaudeMDTooBig),
 		errors.Is(err, errSettingsNotRegular), errors.Is(err, errSettingsInvalid),
-		errors.Is(err, errWorkflowNotFound), errors.Is(err, errRepoFolderNotFound):
+		errors.Is(err, errWorkflowNotFound), errors.Is(err, errRepoFolderNotFound),
+		errors.Is(err, errFolderUnknown):
 		return refusal(err.Error())
 	}
 	return err
@@ -301,10 +302,15 @@ func ReadText(d *db.DB, env Env, dest string, wb int64, prompt, skill string) (C
 	return a.readCurrent(db.CoachProposal{Destination: dest, WorkbenchID: wb, PromptID: prompt, Skill: skill})
 }
 
+// IsFolderUnknown reports whether a ReadText error says that the agent's
+// folder is a guess and lacks the file: neither there nor absent.
+func IsFolderUnknown(err error) bool { return errors.Is(err, errFolderUnknown) }
+
 // IsMissing reports whether a ReadText error only says the destination's
 // file does not exist (a skill, the Codex rules file, workflow.md): a reader
 // may show such a file as absent. A refused read (a symlink, too large, not
-// text) is not missing.
+// text) is not missing, nor is a file not found in a folder that is a guess
+// (errFolderUnknown): the real folder may have it.
 func IsMissing(err error) bool {
 	return errors.Is(err, errSkillNotFound) || errors.Is(err, errCodexRulesMissing) || errors.Is(err, errWorkflowNotFound)
 }

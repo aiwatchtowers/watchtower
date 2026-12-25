@@ -670,6 +670,46 @@ func TestGetAgentInstructions_SymlinkedFolderMissingFile(t *testing.T) {
 	assert.Nil(t, wf["git"])
 }
 
+// The login shell did not answer, so OpenCode's folder is a guess: what it
+// lacks is a row with the reason, not "absent" and not left out.
+func TestTuningTools_OpenCodeFolderUnknown(t *testing.T) {
+	t.Setenv("OPENCODE_CONFIG_DIR", "")
+	t.Setenv("XDG_CONFIG_HOME", "")
+	f := newFixture(t)
+	deps := f.deps
+	deps.CoachEnv = func() coach.Env {
+		return coach.Env{Home: f.home, RepoState: gitRepoState, LoginEnv: func() map[string]string { return nil }}
+	}
+	f.reg = tools.New(f.d)
+	for _, tl := range ReadTools(deps) {
+		require.NoError(t, f.reg.Register(tl))
+	}
+	const reason = "your login shell"
+	for _, made := range []bool{false, true} {
+		if made { // the default folder is there, without the files
+			require.NoError(t, os.MkdirAll(filepath.Join(f.home, ".config", "opencode"), 0o700))
+		}
+		row := find(f.rows(t, "get_agent_instructions", `{}`), map[string]any{"destination": "instructions_user:opencode"})
+		require.NotNil(t, row)
+		assert.NotContains(t, row, "exists")
+		assert.Contains(t, row["error"], reason)
+
+		note := find(f.rows(t, "list_skills", `{}`), map[string]any{"agent": "opencode", "scope": "home"})
+		require.NotNil(t, note)
+		assert.Contains(t, note["note"], reason)
+
+		_, err := f.call(t, "get_skill", `{"agent":"opencode","name":"acme"}`)
+		var refused *tools.ValidationError
+		require.ErrorAs(t, err, &refused)
+		assert.Contains(t, refused.Msg, reason)
+		assert.NotContains(t, refused.Msg, f.home)
+	}
+	put(t, filepath.Join(f.home, ".config", "opencode", "AGENTS.md"), "Shared.\n")
+	row := find(f.rows(t, "get_agent_instructions", `{}`), map[string]any{"destination": "instructions_user:opencode"})
+	assert.Equal(t, true, row["exists"])
+	assert.Equal(t, "Shared.\n", row["text"])
+}
+
 // OpenCode's skills and instructions through every tuning tool: the paths and
 // destinations read, and a proposal with each destination written open with
 // the text the file has. No file changes before Accept.

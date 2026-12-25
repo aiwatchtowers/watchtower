@@ -59,17 +59,22 @@ func (f harnessFile) skill() bool {
 	return f.neutral == neutralSkillUser || f.neutral == neutralSkillRepo
 }
 
+// readLogin reads the login shell's environment once: login answers with that
+// read, and guess is true when the shell could not be read.
+func readLogin(e Env) (login func() map[string]string, guess bool) {
+	if e.LoginEnv == nil {
+		return nil, false
+	}
+	env := e.LoginEnv()
+	return func() map[string]string { return env }, env == nil
+}
+
 // userFile is where the owner's file is, like userFileOf (which has checked
 // the home folder and the skill's name). When the login shell could not be
 // read the folder is a guess: a file there that holds the expected text may be
 // edited, a missing or a different one is errFolderUnknown.
 func (f harnessFile) userFile(e Env, skill string) (userFile, error) {
-	login := e.LoginEnv
-	guess := false
-	if login != nil {
-		env := login()
-		login, guess = func() map[string]string { return env }, env == nil
-	}
+	login, guess := readLogin(e)
 	dir, _ := f.folders.CoachFolders(e.Home, login)
 	kind, rel, create := agentsMDKind, "AGENTS.md", !guess
 	if f.skill() {
@@ -158,6 +163,9 @@ type HarnessFolder struct {
 	User, Repo string
 	// The names of its destinations; "" for one the agent has not.
 	InstructionsUser, SkillUser, SkillRepo string
+	// Guess is errFolderUnknown when the login shell could not be read: a
+	// file that User lacks may be in the owner's real folder. Else nil.
+	Guess error
 }
 
 // SkillPath is an owner's skill of the agent.
@@ -170,9 +178,14 @@ func HarnessFolders(e Env) []HarnessFolder {
 	var out []HarnessFolder
 	for _, h := range harness.With[harness.CoachFolders]() {
 		c, _ := harness.As[harness.CoachFolders](h)
-		user, repo := c.CoachFolders(e.Home, e.LoginEnv)
+		login, guess := readLogin(e)
+		user, repo := c.CoachFolders(e.Home, login)
+		var unknown error
+		if guess {
+			unknown = errFolderUnknown
+		}
 		names := c.CoachDestinations()
-		out = append(out, HarnessFolder{Agent: string(h.ID()), User: user, Repo: repo,
+		out = append(out, HarnessFolder{Agent: string(h.ID()), User: user, Repo: repo, Guess: unknown,
 			InstructionsUser: names[neutralInstructionsUser], SkillUser: names[neutralSkillUser],
 			SkillRepo: names[neutralSkillRepo]})
 	}

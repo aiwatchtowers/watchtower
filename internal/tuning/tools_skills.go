@@ -151,7 +151,8 @@ type skillText struct {
 
 // listSkills is list_skills: home skills, pack skills, then the workbench
 // folder's skills (when the chat has a workbench). A skills folder that
-// exists but cannot be listed, and a workbench folder that is gone, are rows
+// exists but cannot be listed, a folder that is only a guess and holds no
+// skill, and a workbench folder that is gone, are rows
 // with a note and no name: never an empty all-clear.
 func listSkills(d *db.DB, deps Deps, b tools.Binding, wbArg int64) ([]skillRow, error) {
 	env, err := deps.coachEnv()
@@ -204,6 +205,10 @@ func listSkills(d *db.DB, deps Deps, b tools.Binding, wbArg int64) ([]skillRow, 
 		names, ok := skillNames(f.User, "skills")
 		if !ok {
 			unreadable(k, scopeHome, homePath(env.Home, filepath.Join(f.User, "skills")))
+		}
+		if ok && len(names) == 0 && f.Guess != nil {
+			// Not "no skills": the owner's real folder may be another one.
+			out = append(out, skillRow{Agent: f.Agent, Scope: scopeHome, Note: f.Guess.Error()})
 		}
 		for _, name := range names {
 			out = append(out, skillRow{Agent: f.Agent, Scope: scopeHome, Name: name,
@@ -410,8 +415,10 @@ type instructionRow struct {
 	Destination string `json:"destination"`
 	// Path is "~/…" under the home folder, relative to the workbench folder
 	// for the workbench's files.
-	Path        string `json:"path"`
-	Exists      bool   `json:"exists"`
+	Path string `json:"path"`
+	// Exists is left out when nobody knows: the file is not in a folder that
+	// is only a guess (Error says so).
+	Exists      *bool  `json:"exists,omitempty"`
 	Text        string `json:"text"`
 	BudgetRunes int    `json:"budget_runes"`
 	// Git is the workbench file's git state: clean, changed or not_git;
@@ -429,7 +436,8 @@ const (
 )
 
 // agentInstructions is get_agent_instructions: the four home texts, the
-// AGENTS.md of each harness file agent whose config folder exists, then the
+// AGENTS.md of each harness file agent whose config folder exists (or is only
+// a guess), then the
 // workbench folder's three (when the chat has a workbench).
 func agentInstructions(d *db.DB, deps Deps, b tools.Binding, wbArg int64) ([]instructionRow, error) {
 	env, err := deps.coachEnv()
@@ -445,7 +453,7 @@ func agentInstructions(d *db.DB, deps Deps, b tools.Binding, wbArg int64) ([]ins
 		{coach.DestCodexRulesAllow, filepath.Join(codexHome, "rules", "default.rules")},
 	}
 	for _, f := range coach.HarnessFolders(env) {
-		if _, err := os.Stat(f.User); errors.Is(err, fs.ErrNotExist) {
+		if _, err := os.Stat(f.User); errors.Is(err, fs.ErrNotExist) && f.Guess == nil {
 			continue // the agent is not in use here
 		}
 		home = append(home, struct{ dest, path string }{f.InstructionsUser, filepath.Join(f.User, "AGENTS.md")})
@@ -505,18 +513,22 @@ func agentInstructions(d *db.DB, deps Deps, b tools.Binding, wbArg int64) ([]ins
 // readInto fills row from the file at path: a file the coach's reader calls
 // missing (the rules file, workflow.md) is an empty text with the budget of
 // an empty text, as AGENTS.md and CLAUDE.md read when absent; a refused read
-// (a symlink anywhere below the root, too large, not text) carries the reason.
+// (a symlink anywhere below the root, too large, not text) carries the reason, and one from a guessed folder does not say absent.
 func readInto(row *instructionRow, path string, read func() (coach.CurrentText, error)) {
 	_, err := os.Lstat(path)
-	row.Exists = !errors.Is(err, fs.ErrNotExist)
+	exists := !errors.Is(err, fs.ErrNotExist)
+	row.Exists = &exists
 	cur, err := read()
 	switch {
 	case err == nil:
 		row.Text, row.BudgetRunes = cur.Text, cur.Budget
 	case coach.IsMissing(err):
-		row.Exists, row.BudgetRunes = false, coach.BudgetOf(row.Destination, "")
+		exists, row.BudgetRunes = false, coach.BudgetOf(row.Destination, "")
 	default:
 		row.Error = err.Error()
+		if coach.IsFolderUnknown(err) {
+			row.Exists = nil
+		}
 	}
 }
 

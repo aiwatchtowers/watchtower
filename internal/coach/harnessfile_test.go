@@ -189,6 +189,29 @@ func TestHarnessFile_UnknownFolderCreatesNothing(t *testing.T) {
 	assert.Equal(t, "After it.", readFile(t, def))
 }
 
+// A tuning session's read and proposal of a file the guessed folder lacks are
+// refusals with the reason: never "absent", never a raw error.
+func TestHarnessFile_UnknownFolderRefusesTheChat(t *testing.T) {
+	d := openDBs(t)
+	home := t.TempDir()
+	t.Setenv("OPENCODE_CONFIG_DIR", "")
+	t.Setenv("XDG_CONFIG_HOME", "")
+	env := Env{Home: home, LoginEnv: func() map[string]string { return nil }}
+	for _, tc := range []struct{ dest, skill string }{{ocUser, ""}, {ocSkillUser, "a"}} {
+		_, err := ReadText(d.DB, env, tc.dest, 0, "", tc.skill)
+		require.Error(t, err, tc.dest)
+		assert.True(t, IsFolderUnknown(err), tc.dest)
+		assert.False(t, IsMissing(err), tc.dest)
+
+		e := chatEdit()
+		e.Destination, e.Skill, e.Kind, e.Find, e.Replace = tc.dest, tc.skill, "add", "", "Run tests."
+		_, err = ValidateChatProposal(t.Context(), d.DB, e, env)
+		require.ErrorIs(t, err, ErrRefused, tc.dest)
+		assert.Contains(t, err.Error(), errFolderUnknown.Error())
+		assert.NotContains(t, err.Error(), home)
+	}
+}
+
 // The guessed folder may hold a file, or a skill, that is not the proposal's:
 // another text there supersedes nothing, passes for no finished Accept, and
 // Rollback, forced too, does not write over it.
