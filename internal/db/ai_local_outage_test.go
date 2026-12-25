@@ -2,6 +2,7 @@ package db
 
 import (
 	"context"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -92,6 +93,35 @@ func TestLocalOutage_ClearEndsWithItsContext(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
 	defer cancel()
 	assert.ErrorIs(t, d.ClearLocalOutage(ctx), context.DeadlineExceeded)
+}
+
+// Nor does it wait out the 5 s busy_timeout behind another process's write.
+func TestLocalOutage_ClearDoesNotWaitOutABusyDatabase(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "w.db")
+	d, err := Open(path)
+	require.NoError(t, err)
+	defer func() { _ = d.Close() }()
+	require.NoError(t, d.SaveLocalOutage(LocalOutage{Since: localStateNow, Seen: localStateNow}))
+	other, err := Open(path)
+	require.NoError(t, err)
+	defer func() { _ = other.Close() }()
+	tx, err := other.Begin() // takes the write lock
+	require.NoError(t, err)
+	defer func() { _ = tx.Rollback() }()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer cancel()
+	began := time.Now()
+	assert.Error(t, d.ClearLocalOutage(ctx))
+	assert.Less(t, time.Since(began), 2*time.Second)
+
+	require.NoError(t, tx.Rollback())
+	assert.Equal(t, busyTimeoutMS, count(t, d, `PRAGMA busy_timeout`), "later writes wait as before")
+	ctx, cancel = context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	require.NoError(t, d.ClearLocalOutage(ctx))
+	assert.Equal(t, busyTimeoutMS, count(t, d, `PRAGMA busy_timeout`))
+	assert.Zero(t, count(t, d, `SELECT COUNT(*) FROM ai_local_outage`))
 }
 
 // The daemon clears after every look that finds the model: that must not take

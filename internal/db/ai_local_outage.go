@@ -3,6 +3,7 @@ package db
 import (
 	"context"
 	"database/sql"
+	"database/sql/driver"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -68,19 +69,55 @@ func (db *DB) ExtendLocalOutage(o LocalOutage, seen time.Time) (bool, error) {
 }
 
 // ClearLocalOutage ends the outage. With none recorded, the usual case, it
-// takes no write lock.
-func (db *DB) ClearLocalOutage(ctx context.Context) error {
+// takes no write lock. It waits for another process's write no longer than
+// ctx's deadline.
+func (db *DB) ClearLocalOutage(ctx context.Context) (err error) {
+	conn, err := db.Conn(ctx)
+	if err != nil {
+		return fmt.Errorf("reading the local model's outage: %w", err)
+	}
+	defer conn.Close() //nolint:errcheck // it only goes back to the pool
 	var found bool
-	if err := db.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM ai_local_outage)`).Scan(&found); err != nil {
+	if err := conn.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM ai_local_outage)`).Scan(&found); err != nil {
 		return fmt.Errorf("reading the local model's outage: %w", err)
 	}
 	if !found {
 		return nil
 	}
-	if _, err := db.ExecContext(ctx, `DELETE FROM ai_local_outage`); err != nil {
+	restore, err := busyUntilDeadline(ctx, conn)
+	if err != nil {
+		return fmt.Errorf("clearing the local model's outage: %w", err)
+	}
+	defer func() { err = errors.Join(err, restore()) }()
+	if _, err := conn.ExecContext(ctx, `DELETE FROM ai_local_outage`); err != nil {
 		return fmt.Errorf("clearing the local model's outage: %w", err)
 	}
 	return nil
+}
+
+// busyUntilDeadline shortens conn's busy_timeout to what is left until ctx's
+// deadline, because the end of ctx does not interrupt that wait. restore puts
+// the old one back; a connection where that fails leaves the pool.
+func busyUntilDeadline(ctx context.Context, conn *sql.Conn) (restore func() error, err error) {
+	deadline, ok := ctx.Deadline()
+	if !ok {
+		return func() error { return nil }, nil
+	}
+	var before int64
+	if err := conn.QueryRowContext(ctx, `PRAGMA busy_timeout`).Scan(&before); err != nil {
+		return nil, fmt.Errorf("reading busy_timeout: %w", err)
+	}
+	set := func(ctx context.Context, ms int64) error {
+		if _, err := conn.ExecContext(ctx, fmt.Sprintf("PRAGMA busy_timeout=%d", ms)); err != nil {
+			_ = conn.Raw(func(any) error { return driver.ErrBadConn })
+			return fmt.Errorf("setting busy_timeout: %w", err)
+		}
+		return nil
+	}
+	if err := set(ctx, max(0, min(before, time.Until(deadline).Milliseconds()))); err != nil {
+		return nil, err
+	}
+	return func() error { return set(context.Background(), before) }, nil
 }
 
 // LocalSent is one call of ticked data sent to a provider because the local

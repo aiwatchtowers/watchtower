@@ -24,8 +24,9 @@ const (
 	// lookGap is the longest time between two looks that still counts as
 	// watching, and how long the last look is good for.
 	lookGap = 2 * time.Minute
-	// clearLimit bounds the wait for the database when the count ends.
-	clearLimit = 5 * time.Second
+	// clearLimit bounds the wait for the database when the count ends. The
+	// daemon's start resets twice, and may wait 5 seconds in all.
+	clearLimit = 2500 * time.Millisecond
 )
 
 // Outage is how long the local model has been missing, by the wall clock.
@@ -42,7 +43,7 @@ func (o Outage) OpensAt() time.Time { return o.Since.Add(outageOpens) }
 // Open reports whether model on the server at baseURL, as the caller's own
 // settings name them, has been missing for long enough and was still missing a
 // moment ago. The caller's environment may name another server than the
-// daemon's, and nobody watched that one. An empty server or model matches none.
+// daemon's, and nobody watched that one. An empty model matches none.
 func (o Outage) Open(now time.Time, baseURL, model string) bool {
 	now = now.Round(0)
 	server := serverKey(baseURL)
@@ -52,8 +53,12 @@ func (o Outage) Open(now time.Time, baseURL, model string) bool {
 
 // serverKey is the form in which server addresses are stored and compared. It
 // leaves out a user and password, which do not belong in the database. An
-// empty or unreadable address has none.
+// empty address is the default one, as for the Ollama client; an unreadable
+// one has no key.
 func serverKey(baseURL string) string {
+	if baseURL == "" {
+		baseURL = ollama.DefaultBaseURL
+	}
 	u, err := url.Parse(baseURL)
 	if err != nil || u.Scheme == "" || u.Host == "" {
 		return ""

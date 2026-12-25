@@ -171,9 +171,11 @@ func TestOutage_OpensOnlyForItsServerAndModel(t *testing.T) {
 		"another name":        {"http://localhost:11434", "a", "http://127.0.0.1:11434", "a", false},
 		"another path":        {"http://localhost:11434", "a", "http://localhost:11434/v1", "a", false},
 		"another model":       {"http://localhost:11434", "a", "http://localhost:11434", "b", false},
-		"no server asked":     {"http://localhost:11434", "a", "", "a", false},
+		"the default asked":   {"http://localhost:11434", "a", "", "a", true},
+		"the default counted": {"", "a", "http://localhost:11434", "a", true},
+		"not the default":     {"http://localhost:1", "a", "", "a", false},
 		"no model asked":      {"http://localhost:11434", "a", "http://localhost:11434", "", false},
-		"nothing at all":      {"", "", "", "", false},
+		"no model at all":     {"", "", "", "", false},
 		"no address":          {"localhost", "a", "localhost", "a", false},
 	} {
 		o := Outage{Since: outageStart, Seen: at, Server: serverKey(tc.counted), Model: tc.model}
@@ -184,17 +186,25 @@ func TestOutage_OpensOnlyForItsServerAndModel(t *testing.T) {
 
 func TestWatch_AnAddressNobodyCanMatchIsNotCounted(t *testing.T) {
 	r := newWatchRig(t)
-	r.ai.OllamaURL = ""
+	r.ai.OllamaURL = "localhost"
 	r.looks(2)
 	assert.Nil(t, r.row)
 }
 
-// A write that hangs holds up neither the daemon's start nor its stop.
+func TestWatch_AnEmptyAddressIsTheDefault(t *testing.T) {
+	r := newWatchRig(t)
+	r.ai.OllamaURL = ""
+	r.startsAnew()
+}
+
+// A write that hangs holds up neither the daemon's start, which resets twice,
+// nor its stop.
 func TestWatch_ResetHasALimit(t *testing.T) {
 	r := newWatchRig(t)
 	synctest.Test(t, func(t *testing.T) {
 		r.w.Clear = func(ctx context.Context) error { <-ctx.Done(); return ctx.Err() }
 		began := time.Now()
+		r.w.Reset()
 		r.w.Reset()
 		assert.Equal(t, 5*time.Second, time.Since(began))
 		assert.Len(t, r.logs.all(), 1)
