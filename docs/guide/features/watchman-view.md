@@ -66,7 +66,6 @@ A session handed over with a goal opens a Watchman chat on the phone, with the g
 
 ## When it's empty or wrong
 <!-- learn: none -->
-- "Judging paused until tomorrow": Watchman judged the criteria too many times today; it judges again tomorrow.
 - "Couldn't judge · retry": its last checks failed; it tries again by itself.
 - "Couldn't read the goal again — this may be out of date": the panel shows the last good read; it reads again by itself.
 - "Couldn't read the progress": press **Retry**.

@@ -138,8 +138,8 @@ func judgeGoal(ctx context.Context, deps JudgeDeps, targetID int64) error {
 		return err
 	}
 	r := &judgeRun{JudgeDeps: deps, goal: g, started: deps.Clock()}
-	if g.JudgeDueAt == nil || g.JudgeRunsOn(r.started) >= watchmangoal.MaxJudgeRuns {
-		return nil // paused until tomorrow: it stays due
+	if g.JudgeDueAt == nil {
+		return nil // judged since the list was read
 	}
 	// Taken back while the goals before it were judged: it stays due.
 	if armed, err := db.WatchmanGoalArmed(ctx, deps.DB, targetID); err != nil || !armed {
@@ -179,7 +179,7 @@ func (r *judgeRun) take() (bool, error) {
 }
 
 // release undoes take for a run the daemon's stop cut short: no failure, no
-// run spent. A trigger or an edit since keeps its own due time.
+// run counted. A trigger or an edit since keeps its own due time.
 func (r *judgeRun) release() error {
 	if _, err := r.DB.Exec(`UPDATE watchman_goals SET judge_runs = MAX(judge_runs - 1, 0),
 			judge_due_at = CASE WHEN judge_due_at = ? THEN ? ELSE judge_due_at END
