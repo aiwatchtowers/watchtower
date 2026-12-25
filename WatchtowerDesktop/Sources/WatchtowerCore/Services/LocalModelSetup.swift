@@ -430,7 +430,7 @@ package final class LocalModelSetup {
         } else if !found.models.contains(where: \.fitsMemory) {
             show(.tooLittleMemory)
         } else {
-            switch found.ollama {
+            switch found.serverState {
             case "elsewhere": show(.otherComputer)
             case "refused": show(ollama.isInstalled ? .notRunning : .notFound)
             case "ready":
@@ -458,7 +458,7 @@ package final class LocalModelSetup {
             guard !Task.isCancelled else { return }
             let found = try? await readModels()
             guard !Task.isCancelled else { return }
-            if let found, !found.allowed || found.ollama == "elsewhere" || found.otherProgram {
+            if let found, !found.allowed || found.serverState == "elsewhere" || found.otherProgram {
                 openingSince = nil
                 show(found)
             } else if step == .updateOllama {
@@ -477,7 +477,7 @@ package final class LocalModelSetup {
     /// An Ollama that starts gets 30 seconds, from the press or from its first
     /// answer when it was opened by hand, before its bad answers count.
     private func polled(_ found: LocalModelList?) {
-        let isAnswering = found.map { $0.ollama != "refused" } ?? false
+        let isAnswering = found.map { $0.serverState != "refused" } ?? false
         answeringSince = isAnswering ? answeringSince ?? now() : nil
         if found?.isReady != true, let start = openingSince ?? answeringSince,
            now().timeIntervalSince(start) < Self.startLimit { return }
