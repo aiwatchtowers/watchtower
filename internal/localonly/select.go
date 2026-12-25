@@ -1,7 +1,8 @@
 // Package localonly keeps raw text of the sources the owner ticked
 // (ai.local_only) on this Mac: it stands before the cloud generator and sends
-// each call that may hold such text to a local model, or makes it wait. A
-// ticked source never reaches the cloud, whatever goes wrong.
+// each call that may hold such text to a local model, or makes it wait. Only
+// when the owner allowed it, and the local model has been missing for 30
+// minutes, does such a call go to Claude or Codex (send.go).
 package localonly
 
 import (

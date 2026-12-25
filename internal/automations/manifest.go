@@ -140,7 +140,8 @@ var PrimitiveRawSources = map[string][]string{
 // then on the run sends nothing to a cloud model while the owner keeps that
 // source: agent()'s runner and session() refuse, a primitive's model calls carry
 // the sources to the guard before the cloud (digest.WithCarriedSources), and
-// llm() goes to the local model by its own tag.
+// llm() goes to the local model by its own tag, or to the cloud when the owner
+// allowed that and the model is missing (localonly's send.go).
 //
 // It reads the journal: a step is there before its call runs, so an answer, an
 // empty one and an error count alike, and a resumed run's stored steps are there

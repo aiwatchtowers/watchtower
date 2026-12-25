@@ -80,7 +80,8 @@ const (
 )
 
 // LocalOnlyConfig is Settings → AI → On This Mac Only: raw text of the ticked
-// sources goes only to a local model. Every zero value is the default.
+// sources goes only to a local model, except as WhenUnavailable allows. Every
+// zero value is the default.
 type LocalOnlyConfig struct {
 	// Enabled is the main switch; off keeps the ticks without applying them.
 	Enabled bool     `mapstructure:"enabled"`

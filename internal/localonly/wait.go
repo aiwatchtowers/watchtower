@@ -50,7 +50,9 @@ var reasonTexts = map[Reason]string{
 func (r Reason) Text() string { return reasonTexts[r] }
 
 // Waiting is a call that must stay on this Mac and cannot run now. The work
-// waits: no attempt is spent, and it never goes to the cloud.
+// waits: no attempt is spent. With Missing set, the guard may send the call to
+// Claude or Codex instead of returning this (send.go); after any other reason
+// it does not.
 //
 // Its text is the reason alone, and it unwraps to digest.ErrAICall only: Cause
 // stays out of the chain, where a deadline or a transport failure would make
