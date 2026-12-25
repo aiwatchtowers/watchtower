@@ -77,21 +77,20 @@ var localCalls = map[string]LocalCall{
 	"meeting.followup": {Raw: []RawSource{RawMeetings}, Reply: ReplyText, Reasoning: true, Limit: LimitOnce},
 
 	// Inbox snippets or pasted messages: Slack and mail.
-	// The shortlist reads titles, and no recipe writes those; what a watch recipe
-	// put into its instruction is carried apart (WithCarriedSources).
-	"customtrack.shortlist": {Raw: []RawSource{RawSlack, RawEmail}, Reply: ReplySchema, Limit: LimitOnce},
-	"meeting.prep":          {Raw: []RawSource{RawSlack, RawEmail}, Reply: ReplySchema, Reasoning: true, Limit: LimitOnce},
-	SourceLight:             {Raw: []RawSource{RawSlack, RawEmail}, Reply: ReplySchema, Limit: LimitExisting},
+	"meeting.prep": {Raw: []RawSource{RawSlack, RawEmail}, Reply: ReplySchema, Reasoning: true, Limit: LimitOnce},
+	SourceLight:    {Raw: []RawSource{RawSlack, RawEmail}, Reply: ReplySchema, Limit: LimitExisting},
 
 	// Images come from Slack or mail, or from places with nothing raw; the
 	// media pass names the item's source (WithRawSources).
 	mediaDescribeSource: {Raw: []RawSource{RawSlack, RawEmail}, Reply: ReplySchema, Limit: LimitExisting},
 
 	// Inbox snippets, plus what a recipe made: a watch recipe hands its scan
-	// extra material, and the briefing reads automation outputs. A recipe can
-	// read transcripts, so either text may hold them.
-	"briefing.daily":  {Raw: []RawSource{RawSlack, RawEmail, RawMeetings}, Reply: ReplySchema, Limit: LimitExisting},
-	"customtrack.run": {Raw: []RawSource{RawSlack, RawEmail, RawMeetings}, Reply: ReplySchema, Limit: LimitExisting},
+	// extra material and an instruction, which the shortlist reads too, and the
+	// briefing reads automation outputs. A recipe can read transcripts, so any of
+	// these texts may hold them.
+	"briefing.daily":        {Raw: []RawSource{RawSlack, RawEmail, RawMeetings}, Reply: ReplySchema, Limit: LimitExisting},
+	"customtrack.shortlist": {Raw: []RawSource{RawSlack, RawEmail, RawMeetings}, Reply: ReplySchema, Limit: LimitOnce},
+	"customtrack.run":       {Raw: []RawSource{RawSlack, RawEmail, RawMeetings}, Reply: ReplySchema, Limit: LimitExisting},
 
 	// Material of every source.
 	"catchup.compose":       {Raw: []RawSource{RawSlack, RawEmail, RawMeetings}, Reply: ReplySchema, Limit: LimitOnce},

@@ -32,7 +32,7 @@ var unmarkedReadTools = map[string]string{
 	"get_track_counts":     "counts only, no track content",
 	"draft_automation":     "the owner's own recipe draft",
 	"list_automations":     "the owner's own recipes",
-	"get_automation":       "the owner's own recipe",
+	"get_automation":       "the owner's own recipe; one whose instruction is of unknown origin is hidden while a source is kept",
 	"list_automation_runs": "run metadata only (trigger, status, times, tokens, error); no step results or outputs",
 	"inbox_presses":        "counts per automation and the owner's own recipe names; no card text",
 }

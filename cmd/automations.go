@@ -521,6 +521,12 @@ func automationChanges(database *db.DB, a *db.Automation, current *automations.R
 func diffApprovalFields(confirmed, current *automations.Recipe) []automationChangeJSON {
 	changes := []automationChangeJSON{}
 	before, after := automations.ApprovalFields(confirmed), automations.ApprovalFields(current)
+	// A mark that only one of them has is the last field of that one.
+	if len(before) < len(after) {
+		before = append(before, automations.ApprovalField{})
+	} else if len(after) < len(before) {
+		after = append(after, automations.ApprovalField{Name: before[len(after)].Name})
+	}
 	for i, f := range after {
 		if before[i].Value == f.Value {
 			continue
@@ -599,14 +605,18 @@ func runAutomationsShow(cmd *cobra.Command, args []string) error {
 		}
 		j.Builtin = &card
 	}
+	var hidden []string
 	if isWatchRecipe(a) {
-		var hidden []string
 		if j.Watch, hidden, err = newWatchJSON(cfg, database, a); err != nil {
 			return err
 		}
-		if autoFlags.JSON { // the text form prints no instruction
-			noteRawHidden(cmd, min(len(hidden), 1), hidden)
-		}
+	}
+	if kept := rawHiddenFromAgent(cfg); len(kept) > 0 && automations.InstructionOriginUnknown(database, a) {
+		hidden = kept
+		j.hideRecipe(tools.KeptOnThisMac(kept...))
+	}
+	if autoFlags.JSON { // the text form prints neither the recipe nor its instruction
+		noteRawHidden(cmd, min(len(hidden), 1), hidden)
 	}
 	reg := buildAutomationRegistry(cfg, database)
 	j.AutoTools = automationAutoTools(reg, a)
@@ -617,6 +627,14 @@ func runAutomationsShow(cmd *cobra.Command, args []string) error {
 	}
 	printAutomation(w, j)
 	return nil
+}
+
+// hideRecipe puts notice in place of the texts that hold the recipe's instruction.
+func (j *automationJSON) hideRecipe(notice string) {
+	j.RecipeText, j.Script = notice, notice
+	if j.Watch != nil {
+		j.Watch.Instruction = notice
+	}
 }
 
 func printAutomation(w io.Writer, j automationJSON) {

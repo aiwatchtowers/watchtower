@@ -174,7 +174,12 @@ func startCustomTrackWatches(cfg *config.Config, database *db.DB, now time.Time,
 	}
 	ix := automations.NewIndexer(database, cfg.WorkspaceDir(), automations.RealClock{})
 	start := func(t db.Track) error {
-		_, err := upgradeWatchStart(context.Background(), database, ix, cfg.WorkspaceDir(), t, watch.StartOptions{Confirm: true, MatchTrack: true, Now: now})
+		_, err := upgradeWatchStart(context.Background(), database, ix, cfg.WorkspaceDir(), t, watch.StartOptions{
+			Confirm: true, MatchTrack: true, Now: now,
+			// Before this move only the CLI made and ran watch recipes. Deleting
+			// one paused its track.
+			KnownOrigin: rec == nil && t.Enabled,
+		})
 		return err
 	}
 	for _, t := range list {

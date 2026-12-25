@@ -18,6 +18,7 @@ type CommitBuffer struct {
 	mu      sync.Mutex
 	state   map[string]json.RawMessage
 	notes   map[string][]string // per state key, the sources of its value (stateRawKey)
+	clean   map[string]bool     // keys this run set without a note: it had read nothing
 	touched bool
 	encoded json.RawMessage // the whole state as of the last successful Set
 	outputs []db.AutomationOutput
@@ -32,7 +33,7 @@ type CommitBuffer struct {
 // object; empty means {}). A state that does not decode as an object makes
 // Set and Err fail, so a broken state is never overwritten silently.
 func NewCommitBuffer(committedState json.RawMessage) *CommitBuffer {
-	b := &CommitBuffer{state: map[string]json.RawMessage{}, notes: map[string][]string{}}
+	b := &CommitBuffer{state: map[string]json.RawMessage{}, notes: map[string][]string{}, clean: map[string]bool{}}
 	if len(committedState) == 0 {
 		return b
 	}
@@ -64,16 +65,16 @@ func (b *CommitBuffer) Get(key string) (any, bool) {
 	return v, true
 }
 
-// RawSources returns the sources whose raw text key's value may hold; known is
-// false for a value from before the origin was kept.
+// RawSources returns the sources whose raw text key or its value may hold; known
+// is false for a value from before the origin was kept.
 func (b *CommitBuffer) RawSources(key string) (sources []string, known bool) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if raw, ok := b.state[key]; !ok || entryHoldsNoText(key, raw) {
+	if _, ok := b.state[key]; !ok {
 		return nil, true
 	}
 	sources, known = b.notes[key]
-	return sources, known
+	return sources, known || b.clean[key]
 }
 
 // Set buffers key = v; sources are those the run had read raw text of, nil to
@@ -114,7 +115,8 @@ func (b *CommitBuffer) Set(key string, v any, sources ...string) error {
 		return &SDKError{Name: ErrNameStateTooLarge,
 			Message: fmt.Sprintf("the state would be %d bytes; the limit is %d", size, MaxStateBytes)}
 	}
-	if sources == nil || entryHoldsNoText(key, raw) {
+	b.clean[key] = sources == nil
+	if sources == nil {
 		delete(b.notes, key)
 	} else {
 		b.notes[key] = sources

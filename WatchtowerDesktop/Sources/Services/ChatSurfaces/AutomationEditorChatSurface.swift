@@ -85,8 +85,10 @@ enum AutomationEditorChatSurface {
             ownerInstructions: true,
             systemPrompt: { systemPrompt(context: context, tools: tools, skillsDir: skillsDir) },
             turnPrompt: { input in
-                let recipe = currentRecipeBlock(automationID: automation.id, dbPool: dbPool)
-                let panel = panelDraftBlock(panelDraft(), conversationID: conversationID, dbPool: dbPool)
+                let draft = panelDraft()
+                let kept = sourcesHidingRecipe(input, automationID: automation.id, panelDraft: draft, dbPool: dbPool)
+                let recipe = currentRecipeBlock(automationID: automation.id, dbPool: dbPool, kept: kept)
+                let panel = panelDraftBlock(draft, conversationID: conversationID, dbPool: dbPool, kept: kept)
                 return compose(outcomes(input), recipe, panel, input.text)
             },
             emptyHint: "Say what to change — the assistant drafts it and dry-runs it; you save it with the "
@@ -121,7 +123,9 @@ enum AutomationEditorChatSurface {
             ownerInstructions: true,
             systemPrompt: { systemPrompt(context: context, tools: tools, skillsDir: skillsDir) },
             turnPrompt: { input in
-                let panel = panelDraftBlock(panelDraft(), conversationID: conversationID, dbPool: dbPool)
+                let draft = panelDraft()
+                let kept = sourcesHidingRecipe(input, automationID: nil, panelDraft: draft, dbPool: dbPool)
+                let panel = panelDraftBlock(draft, conversationID: conversationID, dbPool: dbPool, kept: kept)
                 return compose(outcomes(input), panel, input.text)
             },
             emptyHint: "Describe the recurring work in your own words — when it runs, what it reads and where "
@@ -210,16 +214,39 @@ enum AutomationEditorChatSurface {
         return rulesBlock(context: context, tools: tools) + skills + "\n\n" + ChatQuestionsContract.promptBlock
     }
 
+    /// The sources kept on this Mac that the recipe may quote, in a turn for a model
+    /// elsewhere: every ticked one when nobody knows where its instruction came
+    /// from, else none (Go hides the text by the same rule, `get_automation`).
+    static func sourcesHidingRecipe(
+        _ input: ChatTurnInput, automationID: Int64?, panelDraft: String?, dbPool: DatabasePool
+    ) -> [LocalOnlySettings.Source] {
+        guard input.leavesOutLocalText else { return [] }
+        let ticked = LocalOnlySettings.current().ticked
+        if ticked.isEmpty || panelDraft?.contains(AutomationQueries.instructionOriginKey) == true { return ticked }
+        guard let automationID else { return [] }
+        do {
+            return try dbPool.read { try AutomationQueries.instructionOriginUnknown($0, id: automationID) } ? ticked : []
+        } catch {
+            editorChatLog.error("""
+                the instruction of automation \(automationID) counts as of unknown origin: \
+                \(error.localizedDescription, privacy: .public)
+                """)
+            return ticked
+        }
+    }
+
     static let goneRecipeBlock = "=== CURRENT RECIPE ===\nThis automation is no longer in the index (its file may be gone)."
 
     /// The per-turn recipe block, re-read from the index. A row that is gone
     /// and a read that failed are told apart: a failed read is logged and the
     /// model is told the recipe could not be read now, never that it is gone.
-    static func currentRecipeBlock(automationID: Int64, dbPool: DatabasePool) -> String {
+    static func currentRecipeBlock(
+        automationID: Int64, dbPool: DatabasePool, kept: [LocalOnlySettings.Source] = []
+    ) -> String {
         do {
             guard let current = try dbPool.read({ db in try AutomationQueries.fetchAutomation(db, id: automationID) })
             else { return goneRecipeBlock }
-            return recipeBlock(current)
+            return recipeBlock(current, kept: kept)
         } catch {
             editorChatLog.error("reading automation \(automationID) for the editor chat: \(error.localizedDescription, privacy: .public)")
             return "=== CURRENT RECIPE ===\nThe recipe could not be read from the index just now "
@@ -227,8 +254,9 @@ enum AutomationEditorChatSurface {
         }
     }
 
-    static func recipeBlock(_ automation: Automation) -> String {
-        "=== CURRENT RECIPE (as saved now — re-read every turn) ===\n" + dataFence(automation.recipeText)
+    static func recipeBlock(_ automation: Automation, kept: [LocalOnlySettings.Source] = []) -> String {
+        "=== CURRENT RECIPE (as saved now — re-read every turn) ===\n"
+            + (kept.isEmpty ? dataFence(automation.recipeText) : LocalOnlySettings.notice(kept))
     }
 
     /// Text as a markdown fence longer than any backtick run inside it, so the
@@ -245,14 +273,16 @@ enum AutomationEditorChatSurface {
 
     /// The owner's panel text, when it differs from the newest cached draft
     /// (they edited it, or no draft was made yet): the model drafts from it.
-    static func panelDraftBlock(_ text: String?, conversationID: Int64, dbPool: DatabasePool) -> String? {
+    static func panelDraftBlock(
+        _ text: String?, conversationID: Int64, dbPool: DatabasePool, kept: [LocalOnlySettings.Source] = []
+    ) -> String? {
         guard let text, !text.isEmpty else { return nil }
         if let cached = try? dbPool.read({ try AutomationDraftCacheQueries.newest($0, conversationID: conversationID) }),
            case let .entry(entry) = AutomationDraftEntry.decodeNewest(cached.entry),
            entry.recipeText.trimmingCharacters(in: .whitespacesAndNewlines)
                == text.trimmingCharacters(in: .whitespacesAndNewlines) { return nil }
         return "=== THE DRAFT IN THE OWNER'S PANEL (they may have edited it — draft from this text) ===\n"
-            + dataFence(text)
+            + (kept.isEmpty ? dataFence(text) : LocalOnlySettings.notice(kept))
     }
 
     private static func compose(_ parts: String?...) -> String {

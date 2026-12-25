@@ -8,6 +8,8 @@ import (
 	"slices"
 
 	"github.com/dop251/goja"
+
+	"watchtower/internal/db"
 )
 
 // StateModule defines state.get(key), state.set(key, value) and state.all()
@@ -21,7 +23,7 @@ import (
 // A value keeps the sources the run had read when it was set, and a read of it
 // marks the run with them (raw_state.go).
 func StateModule(b Backends) Module {
-	s := stateSDK{reg: b.Registry}
+	s := stateSDK{db: b.DB, reg: b.Registry}
 	return sdkModule{name: "state", fns: map[string]SDKFunc{
 		"state.get": s.get,
 		"state.set": s.set,
@@ -29,7 +31,10 @@ func StateModule(b Backends) Module {
 	}}
 }
 
-type stateSDK struct{ reg ToolRegistry }
+type stateSDK struct {
+	db  *db.DB
+	reg ToolRegistry
+}
 
 func stateKey(env *Env, rt *goja.Runtime, call goja.FunctionCall, fn string) (string, error) {
 	v, _, err := argAt(env, rt, call, 0)
@@ -62,7 +67,7 @@ func (s stateSDK) get(env *Env, call goja.FunctionCall, rt *goja.Runtime) (any, 
 			return nil, err
 		}
 		if !holdsNoText(raw) {
-			finishStateRead(step, raw, stateRawSources(env, s.reg, key))
+			finishStateRead(step, raw, s.rawSources(env, key))
 		}
 		return json.RawMessage(raw), nil
 	})
@@ -85,7 +90,7 @@ func (s stateSDK) set(env *Env, call goja.FunctionCall, rt *goja.Runtime) (any, 
 			return nil, tooLargeAs(valueErr, ErrNameStateTooLarge,
 				fmt.Sprintf("state.set(%q): the value is larger than the %d-byte state limit", key, MaxStateBytes))
 		}
-		if err := env.Buffer.Set(key, value, stateNote(env, s.reg)...); err != nil {
+		if err := env.Buffer.Set(key, value, s.stateNote(env)...); err != nil {
 			return nil, err
 		}
 		if env.DryRun {
@@ -103,7 +108,7 @@ func (s stateSDK) all(env *Env, _ goja.FunctionCall, _ *goja.Runtime) (any, erro
 			return nil, err
 		}
 		if len(all) > 0 {
-			finishStateRead(step, raw, stateRawSources(env, s.reg, slices.Collect(maps.Keys(all))...))
+			finishStateRead(step, raw, s.rawSources(env, slices.Collect(maps.Keys(all))...))
 		}
 		return json.RawMessage(raw), nil
 	})
