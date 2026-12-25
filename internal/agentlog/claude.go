@@ -81,15 +81,8 @@ type claudeRecord struct {
 		System json.RawMessage `json:"system"`
 		Tools  json.RawMessage `json:"tools"`
 	} `json:"shape"`
-	Params *struct {
-		ContextManagement *struct {
-			Edits []struct {
-				Type string          `json:"type"`
-				Keep json.RawMessage `json:"keep"`
-			} `json:"edits"`
-		} `json:"context_management"`
-	} `json:"params"` // an api-request record: the request's parameters (no text is read)
-	Message claudeMessage `json:"message"`
+	Params  *requestParams `json:"params"` // an api-request record: the request's parameters (no text is read)
+	Message claudeMessage  `json:"message"`
 }
 
 type claudeMessage struct {
@@ -232,8 +225,8 @@ var knownTypes = map[string]bool{
 func ParseClaude(r io.Reader, startOffset int64, o ParseOptions) (*ParseResult, error) {
 	p := &claudeParser{o: o, res: &ParseResult{Sessions: map[string]*agentlogdb.AgentLogSession{}, Unknown: map[string]int{}},
 		callIdx: map[string]int{}, toolIdx: map[string]int{}, skills: map[string]bool{},
-		lanes: map[string]*laneParts{}, fromStart: startOffset == 0,
-		keep: map[string]bool{}, pending: map[string]map[string]int64{}, last: map[string]string{}}
+		laneBook: laneBook{lanes: map[string]*laneParts{}, fromStart: startOffset == 0, stored: o.LaneBaseline},
+		keep:     map[string]bool{}, pending: map[string]map[string]int64{}, last: map[string]string{}}
 	for _, n := range o.KnownSkills {
 		p.skills[n] = true
 	}
@@ -272,7 +265,7 @@ func ParseClaude(r io.Reader, startOffset int64, o ParseOptions) (*ParseResult, 
 	for n := range p.skills {
 		p.res.Skills = append(p.res.Skills, n)
 	}
-	p.emitContextParts()
+	p.res.ContextParts = p.contextParts(o.AgentID)
 	sort.Strings(p.res.Skills)
 	p.res.Carry = encodeCarry(p.last, p.keep, p.pending)
 	return p.res, nil
@@ -290,15 +283,11 @@ type claudeParser struct {
 	toolIdx map[string]int  // tool_use_id → index in res.Events
 	skills  map[string]bool // KnownSkills plus every skill_listing attachment seen
 
-	lanes     map[string]*laneParts // session uuid → this file's lane baseline parts
-	laneOrder []string
-	fromStart bool // read from offset 0: the lanes' starts are in this read
+	laneBook
 
 	keep    map[string]bool             // session uuid → its next call's request keeps every thinking block
 	pending map[string]map[string]int64 // session uuid → insert class → bytes since its last call
 	last    map[string]string           // session uuid → its last call's key
-
-	priorErr error // PriorSkills or LaneBaseline failed: the parse fails, the file is retried next scan
 }
 
 // knowsSkill reports whether name is a listed skill, loading the listings
@@ -344,7 +333,7 @@ func (p *claudeParser) handle(raw []byte, off int64) {
 		p.user(rec, off)
 	case "system":
 		if rec.Subtype == "compact_boundary" {
-			e := agentlogdb.AgentLogEvent{Key: p.recKey("compaction", rec, off), Kind: "compaction"}
+			e := agentlogdb.AgentLogEvent{Key: p.recKey("compaction", rec.UUID, off), Kind: "compaction"}
 			if m := rec.CompactMetadata; m != nil {
 				e.Trigger, e.PreTokens, e.PostTokens = compactTrigger(m.Trigger), m.PreTokens, m.PostTokens
 			}
@@ -362,7 +351,7 @@ func (p *claudeParser) handle(raw []byte, off int64) {
 	case "attachment":
 		p.attachment(rec)
 	case "api-request":
-		p.keep[rec.SessionID] = keepsAllThinking(rec)
+		p.keep[rec.SessionID] = rec.Params.keepsAllThinking()
 	case "api-request-shape":
 		if rec.Shape != nil {
 			p.addPart(rec.SessionID, "system", int64(len(rec.Shape.System)))
@@ -396,9 +385,9 @@ func (p *claudeParser) touchSession(rec claudeRecord) {
 
 // recKey is "<kind>:<record uuid>", or "<kind>:<src path>:<byte offset>"
 // for a record without a uuid, so such records never share one row.
-func (p *claudeParser) recKey(kind string, rec claudeRecord, off int64) string {
-	if rec.UUID != "" {
-		return kind + ":" + rec.UUID
+func (p *claudeParser) recKey(kind, uuid string, off int64) string {
+	if uuid != "" {
+		return kind + ":" + uuid
 	}
 	return kind + ":" + p.o.Path + ":" + strconv.FormatInt(off, 10)
 }
@@ -414,7 +403,7 @@ func (p *claudeParser) add(rec claudeRecord, off int64, e agentlogdb.AgentLogEve
 
 func (p *claudeParser) assistant(rec claudeRecord, off int64) {
 	if rec.IsAPIError {
-		p.add(rec, off, agentlogdb.AgentLogEvent{Key: p.recKey("api_error", rec, off), Kind: "api_error",
+		p.add(rec, off, agentlogdb.AgentLogEvent{Key: p.recKey("api_error", rec.UUID, off), Kind: "api_error",
 			ErrorClass: apiErrorStatus(rec.APIErrorStatus)})
 		return
 	}
@@ -477,7 +466,7 @@ func (p *claudeParser) user(rec claudeRecord, off int64) {
 	}
 	if peerorigin.IsPeer(rec.Origin) { // another session's line (or the own subagent's): wakes an idle session like a notification, never the owner's turn
 		_, size := userText(rec.Message.Content)
-		p.add(rec, off, agentlogdb.AgentLogEvent{Key: p.recKey("owner_turn", rec, off), Kind: "owner_turn", Trigger: "notification"})
+		p.add(rec, off, agentlogdb.AgentLogEvent{Key: p.recKey("owner_turn", rec.UUID, off), Kind: "owner_turn", Trigger: "notification"})
 		p.insert(rec.SessionID, InsertNotifications, size)
 		return
 	}
@@ -524,7 +513,7 @@ func (p *claudeParser) user(rec claudeRecord, off int64) {
 // after the measured sources is the owner's (agentreport).
 func (p *claudeParser) turn(rec claudeRecord, off int64, first string, size int64) {
 	trigger := TurnTrigger(first)
-	p.add(rec, off, agentlogdb.AgentLogEvent{Key: p.recKey("owner_turn", rec, off), Kind: "owner_turn", Trigger: trigger})
+	p.add(rec, off, agentlogdb.AgentLogEvent{Key: p.recKey("owner_turn", rec.UUID, off), Kind: "owner_turn", Trigger: trigger})
 	// A notification text the trigger does not know ("[SYSTEM NOTIFICATION",
 	// "Another Claude session sent …" outside a meta record) stays the
 	// owner's turn (AGENTLOG-06) but its bytes are still a notification.
@@ -611,13 +600,23 @@ func (p *claudeParser) insert(sid, class string, n int64) {
 	m[class] += n
 }
 
+// requestParams is what is read of a request's parameters.
+type requestParams struct {
+	ContextManagement *struct {
+		Edits []struct {
+			Type string          `json:"type"`
+			Keep json.RawMessage `json:"keep"`
+		} `json:"edits"`
+	} `json:"context_management"`
+}
+
 // keepsAllThinking says whether an api-request keeps every earlier thinking
 // block in the context: a clear_thinking edit with keep "all".
-func keepsAllThinking(rec claudeRecord) bool {
-	if rec.Params == nil || rec.Params.ContextManagement == nil {
+func (r *requestParams) keepsAllThinking() bool {
+	if r == nil || r.ContextManagement == nil {
 		return false
 	}
-	for _, e := range rec.Params.ContextManagement.Edits {
+	for _, e := range r.ContextManagement.Edits {
 		var keep string
 		if strings.HasPrefix(e.Type, "clear_thinking") && json.Unmarshal(e.Keep, &keep) == nil && keep == "all" {
 			return true
@@ -715,117 +714,6 @@ func insertClass(typ, commandMode string) string {
 		return part // skills, agents, mcp, deferred_tools, hooks
 	}
 	return InsertOther
-}
-
-// laneParts are the bytes per part a lane's context held before its first
-// API call; closed once that call is seen. stored marks a lane whose first
-// call an earlier read already stored: nothing of it is emitted.
-type laneParts struct {
-	order  []string
-	bytes  map[string]int64
-	closed bool
-	stored bool
-}
-
-func (p *claudeParser) newLane(sid string, l *laneParts) *laneParts {
-	if l.bytes == nil {
-		l.bytes = map[string]int64{}
-	}
-	p.lanes[sid] = l
-	p.laneOrder = append(p.laneOrder, sid)
-	return l
-}
-
-// addPart adds n bytes to part of the session's lane in this file, until the
-// lane's first API call, and reports whether it did. In a read that does not
-// start at offset 0 the lane continues from the stored bytes (LaneBaseline)
-// unless its first call is already stored; without LaneBaseline such a read
-// tracks nothing.
-func (p *claudeParser) addPart(sid, part string, n int64) bool {
-	if sid == "" {
-		return false
-	}
-	l := p.lanes[sid]
-	if l == nil {
-		l = p.newLane(sid, p.openLane(sid))
-	}
-	if l.closed {
-		return false
-	}
-	if _, ok := l.bytes[part]; !ok {
-		l.order = append(l.order, part)
-	}
-	l.bytes[part] += n
-	return true
-}
-
-// baselineCall says whether a new call of the session is its lane's first:
-// the lane is open in this read, or it is first seen at this call in a read
-// from offset 0.
-func (p *claudeParser) baselineCall(sid string) bool {
-	if l := p.lanes[sid]; l != nil {
-		return !l.closed
-	}
-	return p.fromStart
-}
-
-// openLane is the state of a lane first seen in this read: empty from
-// offset 0, else what LaneBaseline says is stored.
-func (p *claudeParser) openLane(sid string) *laneParts {
-	if p.fromStart {
-		return &laneParts{}
-	}
-	if p.o.LaneBaseline == nil {
-		return &laneParts{closed: true, stored: true}
-	}
-	called, parts, err := p.o.LaneBaseline(sid)
-	if err != nil {
-		if p.priorErr == nil {
-			p.priorErr = err
-		}
-		return &laneParts{closed: true, stored: true}
-	}
-	if called {
-		return &laneParts{closed: true, stored: true}
-	}
-	l := &laneParts{bytes: parts}
-	for part := range parts {
-		l.order = append(l.order, part)
-	}
-	sort.Strings(l.order)
-	return l
-}
-
-// closeLane ends the lane's baseline at its first API call in this read. A
-// lane with no baseline record before that call in this read needs no
-// lookup: whatever is stored for it is already complete.
-func (p *claudeParser) closeLane(sid string) {
-	if sid == "" {
-		return
-	}
-	if l := p.lanes[sid]; l != nil {
-		l.closed = true
-		return
-	}
-	p.newLane(sid, &laneParts{closed: true, stored: !p.fromStart})
-}
-
-// emitContextParts moves the parts of every lane into the result: the whole
-// baseline of a lane whose first API call is in this read, the bytes so far
-// of one still before it (the stored row grows by MAX on the next read). A
-// lane whose first call an earlier read stored emits nothing. The lane is
-// this file's agent id ("" for the main transcript).
-func (p *claudeParser) emitContextParts() {
-	for _, sid := range p.laneOrder {
-		l := p.lanes[sid]
-		if l.stored {
-			continue
-		}
-		for _, part := range l.order {
-			p.res.ContextParts = append(p.res.ContextParts, agentlogdb.AgentContextPart{SessionUUID: sid,
-				AgentID: p.o.AgentID, Part: part, Bytes: l.bytes[part]})
-		}
-	}
 }
 
 // compactTrigger keeps only the known compaction triggers.
