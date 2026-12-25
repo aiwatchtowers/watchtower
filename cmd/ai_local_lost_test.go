@@ -85,16 +85,22 @@ func TestAILocalStatus_AnEmptyModelMenuIsExplained(t *testing.T) {
 		t.Cleanup(srv.Close)
 		return srv.URL
 	}
+	other := func(t *testing.T) string {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte("<html>")) }))
+		t.Cleanup(srv.Close)
+		return srv.URL
+	}
 	at := func(url string) func(*testing.T) string { return func(*testing.T) string { return url } }
 	for name, tc := range map[string]struct {
 		server func(*testing.T) string
 		ai     string
 		want   string
 	}{
-		"server stopped": {at("http://127.0.0.1:1"), "", "Local server isn't running"},
-		"remote address": {at("http://192.0.2.1:11434"), "", "Server or model isn't on this Mac"},
-		"no model":       {empty, "", "Model isn't installed"},
-		"a model chosen": {empty, section(false), ""},
+		"server stopped":  {at("http://127.0.0.1:1"), "", "Local server isn't running"},
+		"another program": {other, "", "Local server gives no valid answer"},
+		"remote address":  {at("http://192.0.2.1:11434"), "", "Server or model isn't on this Mac"},
+		"no model":        {empty, "", "Model isn't installed"},
+		"a model chosen":  {empty, section(false), ""},
 	} {
 		t.Run(name, func(t *testing.T) {
 			aiLocalFixture(t, tc.ai)
@@ -128,7 +134,7 @@ func TestAILocalStatus_WaitingSinceAnotherDayNamesTheDay(t *testing.T) {
 			emptyOllama(t)
 			aiLocalNow = func() time.Time { return now }
 			require.NoError(t, d.MarkLocalWaiting("digest.channel", "", tc.at))
-			assert.Equal(t, "Local server isn't running · work has been waiting since "+tc.want, aiLocalStatus(t).Text)
+			assert.Equal(t, "Local server gives no valid answer · work has been waiting since "+tc.want, aiLocalStatus(t).Text)
 		})
 	}
 }
@@ -142,12 +148,12 @@ func TestAILocal_WorkNoTickedSourceCoversDoesNotWait(t *testing.T) {
 	aiLocalNow = func() time.Time { return now }
 	require.NoError(t, d.MarkLocalWaiting("meeting.recap", "1", now.AddDate(0, 0, -30)))
 	st := aiLocalStatus(t)
-	assert.Equal(t, "Local server isn't running", st.Text)
+	assert.Equal(t, "Local server gives no valid answer", st.Text)
 	assert.Empty(t, st.WaitingSince)
 
 	require.NoError(t, d.MarkLocalWaiting("digest.channel", "", now.Add(-time.Hour)))
 	require.NoError(t, d.MarkLocalWaiting("briefing.daily", "", now.Add(-2*time.Hour))) // slack is one of its sources
-	assert.Equal(t, "Local server isn't running · work has been waiting since 13:00", aiLocalStatus(t).Text)
+	assert.Equal(t, "Local server gives no valid answer · work has been waiting since 13:00", aiLocalStatus(t).Text)
 	assert.Equal(t, 2, aiLocalSet(t, "--enabled=false").Waiting, "the kinds covered before the change")
 }
 

@@ -1,0 +1,110 @@
+package localonly
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"watchtower/internal/config"
+	"watchtower/internal/ollama"
+	"watchtower/internal/providers"
+)
+
+type stateCheck = func(context.Context, string, string) (ollama.State, error)
+
+// realCheck asks the server at url with the real check, for errors as
+// production has them.
+func realCheck(url string) stateCheck {
+	return func(ctx context.Context, _, model string) (ollama.State, error) {
+		ctx, cancel := context.WithTimeout(ctx, 100*time.Millisecond)
+		defer cancel()
+		return ollama.CheckOnThisMac(ctx, url, model)
+	}
+}
+
+func stoppedServer() string {
+	srv := httptest.NewServer(http.NotFoundHandler())
+	srv.Close()
+	return srv.URL
+}
+
+func TestWaiting_MissingOnlyBeforeSending(t *testing.T) {
+	stopped := stoppedServer()
+	broken := httptest.NewServer(http.NotFoundHandler())
+	defer broken.Close()
+	release := make(chan struct{})
+	silent := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { <-release }))
+	defer silent.Close()
+	defer close(release)
+
+	load := func(check stateCheck) func(*rig) { return func(r *rig) { r.d.CheckLocal = check } }
+	state := func(st ollama.State) func(*rig) { return func(r *rig) { r.state = st } }
+	for name, tc := range map[string]struct {
+		set     func(*rig)
+		want    Reason
+		missing bool
+	}{
+		"refused":                 {load(realCheck(stopped)), ServerDown, true},
+		"refused right before":    {func(r *rig) { r.d.CheckOnThisMac = realCheck(stopped) }, ServerDown, true},
+		"model not listed":        {state(ollama.State{Reachable: true}), ModelMissing, true},
+		"slow":                    {load(realCheck(silent.URL)), ServerSlow, false},
+		"no valid answer":         {load(realCheck(broken.URL)), ServerInvalid, false},
+		"an error nobody checked": {load(func(context.Context, string, string) (ollama.State, error) { return ollama.State{}, errors.New("odd") }), ServerDown, false},
+		"address elsewhere":       {state(ollama.State{}), NotThisMac, false},
+		"cloud model":             {state(ollama.State{Reachable: true, Installed: true}), NotThisMac, false},
+		"context too small":       {state(ollama.State{Reachable: true, Installed: true, OnThisMac: true, ContextTokens: 8_000}), ContextTooSmall, false},
+		"battery":                 {func(r *rig) { r.d.OnBattery = func() (bool, error) { return true, nil } }, OnBattery, false},
+		"policy":                  {func(r *rig) { r.d.Allowed = func() error { return errors.New("no") } }, Policy, false},
+		"busy":                    {func(r *rig) { r.cfg.ActiveWorkspace = "missing" }, Busy, false},
+		"settings unread":         {func(r *rig) { r.readErr = errors.New("damaged") }, SettingsUnread, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newRig(t, config.LocalOnlySlack)
+			tc.set(r)
+			_, err := call(background("digest.channel"), r.wrap())
+			requireWaiting(t, r, err, tc.want)
+			assert.Equal(t, tc.missing, AsWait(err).Missing)
+			assert.Empty(t, r.local.tags())
+		})
+	}
+
+	t.Run("refused after sending", func(t *testing.T) {
+		r := newRig(t, config.LocalOnlySlack)
+		r.setting.OllamaURL = stopped
+		r.d.NewLocal = nil // the real client
+		_, err := call(background("digest.channel"), r.wrap())
+		requireWaiting(t, r, err, ServerDown)
+		assert.False(t, AsWait(err).Missing)
+		assert.True(t, AsWait(err).Sent)
+	})
+	t.Run("model removed after sending", func(t *testing.T) {
+		r := newRig(t, config.LocalOnlySlack)
+		r.local.on = func(context.Context, int, string) (string, error) {
+			return "", providers.OllamaFailure(404, "model not found", errors.New("HTTP 404"))
+		}
+		_, err := call(background("digest.channel"), r.wrap())
+		requireWaiting(t, r, err, ModelMissing)
+		assert.False(t, AsWait(err).Missing)
+	})
+	t.Run("refused before the second try", func(t *testing.T) {
+		r := newRig(t, config.LocalOnlySlack)
+		r.local.reply = "not json"
+		asked := 0
+		r.d.CheckOnThisMac = func(ctx context.Context, url, model string) (ollama.State, error) {
+			if asked++; asked == 2 {
+				return realCheck(stopped)(ctx, url, model)
+			}
+			return r.state, nil
+		}
+		_, err := call(background("digest.channel"), r.wrap())
+		requireWaiting(t, r, err, ServerDown)
+		require.Len(t, r.local.tags(), 1)
+		assert.False(t, AsWait(err).Missing, "the first try had the prompt")
+	})
+}

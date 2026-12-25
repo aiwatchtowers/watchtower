@@ -8,6 +8,22 @@ import (
 	"watchtower/internal/ollama"
 )
 
+// ReasonOf is why work waits after an answer that is not AnswerReady.
+func ReasonOf(a ollama.Answer) Reason {
+	switch a {
+	case ollama.AnswerNoModel:
+		return ModelMissing
+	case ollama.AnswerLate:
+		return ServerSlow
+	case ollama.AnswerInvalid:
+		return ServerInvalid
+	case ollama.AnswerElsewhere:
+		return NotThisMac
+	case ollama.AnswerRefused, ollama.AnswerUnknown, ollama.AnswerReady:
+	}
+	return ServerDown
+}
+
 // Check says why a call that must stay on this Mac would wait now: a Waiting,
 // or nil when it would run. It asks what the guard asks, in the same order, but
 // never loads the model. Of a model that is not loaded the context size is not

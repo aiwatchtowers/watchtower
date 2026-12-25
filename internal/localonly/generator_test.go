@@ -36,11 +36,14 @@ func TestReason_EveryOneHasItsText(t *testing.T) {
 		Busy:            "The local model is busy",
 		ImageHeld:       "The local model takes no images",
 		SettingsUnread:  "Watchtower's settings can't be read",
+		ServerSlow:      "Local server is slow to answer",
+		ServerInvalid:   "Local server gives no valid answer",
+		ModelBack:       "The local model is back. Try again.",
 	} {
 		assert.Equal(t, want, reason.Text())
 		assert.EqualError(t, &Waiting{Reason: reason}, want)
 	}
-	assert.Len(t, reasonTexts, 9)
+	assert.Len(t, reasonTexts, 12)
 }
 
 // The send check is asked before each prompt that leaves, after the wait for
@@ -243,9 +246,9 @@ func TestLocal_ServerTroubleWaits(t *testing.T) {
 		err  error
 		want Reason
 	}{
-		"restart in the middle": {providers.OllamaRequestFailure(fmt.Errorf("ollama request failed: %w", syscall.ECONNRESET)), ServerDown},
-		"cut answer":            {providers.OllamaRequestFailure(fmt.Errorf("decoding: %w", io.ErrUnexpectedEOF)), ServerDown},
-		"overloaded":            {providers.OllamaFailure(503, "", errors.New("HTTP 503")), ServerDown},
+		"restart in the middle": {providers.OllamaRequestFailure(fmt.Errorf("ollama request failed: %w", syscall.ECONNRESET)), ServerInvalid},
+		"cut answer":            {providers.OllamaRequestFailure(fmt.Errorf("decoding: %w", io.ErrUnexpectedEOF)), ServerInvalid},
+		"overloaded":            {providers.OllamaFailure(503, "", errors.New("HTTP 503")), ServerInvalid},
 		"model removed":         {providers.OllamaFailure(404, "model not found", errors.New("HTTP 404")), ModelMissing},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -265,7 +268,7 @@ func TestLocal_ErrorAndNoAnswerWaits(t *testing.T) {
 		return "", providers.OllamaFailure(500, "", errors.New("HTTP 500"))
 	}
 	_, err := call(background("digest.channel"), r.wrap())
-	requireWaiting(t, r, err, ServerDown)
+	requireWaiting(t, r, err, ServerInvalid)
 	assert.Equal(t, []string{"digest.channel", "probe"}, r.local.tags())
 }
 
@@ -294,7 +297,7 @@ func TestLocal_TimeoutAsksWhetherTheServerWorks(t *testing.T) {
 					assert.False(t, digest.ProviderDeferred(err))
 					assert.Equal(t, callLimit, time.Since(start))
 				} else {
-					requireWaiting(t, r, err, ServerDown)
+					requireWaiting(t, r, err, ServerSlow)
 					assert.Equal(t, callLimit+answerLimit, time.Since(start))
 				}
 				assert.Equal(t, []string{"digest.channel", "probe"}, r.local.tags(), "a timeout gets no second try")

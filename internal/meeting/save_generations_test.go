@@ -174,6 +174,28 @@ func TestRetryWaiting_AWaitSpendsNothing(t *testing.T) {
 	}
 }
 
+// Every way the local model can be unavailable leaves the result waiting, after
+// a save and in the daemon.
+func TestSavedRecap_WaitsForEachServerReason(t *testing.T) {
+	for _, reason := range []localonly.Reason{localonly.ServerSlow, localonly.ServerInvalid, localonly.ModelBack} {
+		t.Run(string(reason), func(t *testing.T) {
+			forBothTags(t, func(t *testing.T, r *savedRig, tag string) {
+				wait := &localonly.Waiting{Reason: reason}
+				r.gen.on = func() error { return wait }
+				err := r.press(tag)
+				require.ErrorIs(t, err, wait)
+				assert.True(t, r.pipe.KeepForLater(buttonCtx, tag, r.id, err))
+				require.ErrorIs(t, r.pipe.RetryWaiting(daemonCtx, tag, r.id), wait)
+				assert.True(t, r.waits(t, tag))
+				assert.Equal(t, -1, r.skipped(t, tag))
+				failing, err := r.db.LocalFailing(tag)
+				require.NoError(t, err)
+				assert.Empty(t, failing)
+			})
+		})
+	}
+}
+
 func TestRetryWaiting_AShutdownKeepsTheRow(t *testing.T) {
 	r := newSavedRig(t)
 	ctx, cancel := context.WithCancel(daemonCtx)

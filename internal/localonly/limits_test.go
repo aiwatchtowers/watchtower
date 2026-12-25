@@ -161,7 +161,7 @@ func TestNotSent(t *testing.T) {
 		return "", providers.OllamaFailure(503, "", errors.New("HTTP 503"))
 	}
 	_, err = call(background("digest.channel"), r.wrap())
-	requireWaiting(t, r, err, ServerDown)
+	requireWaiting(t, r, err, ServerInvalid)
 	assert.False(t, NotSent(err), "the model had the prompt")
 
 	assert.False(t, NotSent(errors.New("a cloud failure")))

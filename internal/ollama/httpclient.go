@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"syscall"
 	"time"
 
 	"watchtower/internal/netsec"
@@ -87,14 +88,47 @@ func newLocalTransport() *http.Transport {
 // hosts file can give "localhost" any address.
 func dialLoopback(ctx context.Context, network, addr string) (net.Conn, error) {
 	conn, err := dialContext(ctx, network, addr)
+	if errors.Is(err, syscall.ECONNREFUSED) {
+		conn, err = dialEachAddress(ctx, network, addr, err)
+	}
 	if err != nil {
 		return nil, err
 	}
 	if peer, ok := conn.RemoteAddr().(*net.TCPAddr); !ok || !peer.IP.IsLoopback() {
 		_ = conn.Close()
-		return nil, fmt.Errorf("%s is not on this Mac: it connected to %s", addr, conn.RemoteAddr())
+		return nil, fmt.Errorf("%s is %w: it connected to %s", addr, errElsewhere, conn.RemoteAddr())
 	}
 	return conn, nil
+}
+
+// lookupIPAddr resolves a name; a var so a test can give it two addresses.
+var lookupIPAddr = net.DefaultResolver.LookupIPAddr
+
+// dialEachAddress asks the addresses of a refused name one by one. The dialer
+// reports only one of their errors, and nothing listens only when all refuse:
+// then the error is refused.
+func dialEachAddress(ctx context.Context, network, addr string, refused error) (net.Conn, error) {
+	host, port, err := net.SplitHostPort(addr)
+	if err != nil {
+		return nil, fmt.Errorf("reading the address %s: %w", addr, err)
+	}
+	if net.ParseIP(host) != nil {
+		return nil, refused
+	}
+	ips, err := lookupIPAddr(ctx, host)
+	if err != nil {
+		return nil, fmt.Errorf("looking up %s: %w", host, err)
+	}
+	for _, ip := range ips {
+		if !ip.IP.IsLoopback() {
+			return nil, fmt.Errorf("%s is %w: it stands for %s", host, errElsewhere, ip.IP)
+		}
+		conn, err := dialContext(ctx, network, net.JoinHostPort(ip.String(), port))
+		if !errors.Is(err, syscall.ECONNREFUSED) {
+			return conn, err
+		}
+	}
+	return nil, refused
 }
 
 // checkRedirect keeps a call made with CallOptions on the server it was sent
