@@ -303,7 +303,7 @@ func TestPeople_BackfillLastTryDropsTheFailed(t *testing.T) {
 				assert.Contains(t, buf.String(), "people: the calls for 2 user(s) failed; no card")
 			} else {
 				require.ErrorIs(t, err, tc.want)
-				assert.Equal(t, tc.want == error(wait), digest.ProviderDeferred(err))
+				assert.Equal(t, localonly.AsWait(tc.want) != nil, digest.ProviderDeferred(err))
 			}
 			assert.Len(t, waitingItems(t, database), tc.waiting)
 			assert.Equal(t, 1, gen.batches, "nobody is made again")
