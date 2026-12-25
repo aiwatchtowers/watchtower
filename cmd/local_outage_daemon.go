@@ -15,7 +15,11 @@ import (
 // wireLocalOutage gives the daemon the count of how long the local model has
 // been missing. The daemon alone writes it.
 func wireLocalOutage(d *daemon.Daemon, database *db.DB, logger *log.Logger) {
-	d.SetLocalOutage(newOutageWatch(database, logger).Run)
+	w := newOutageWatch(database, logger)
+	// Daemon.Run resets it too, but the tower's socket and the hub start before
+	// that, and their work can call a model.
+	w.Reset()
+	d.SetLocalOutage(w)
 }
 
 func newOutageWatch(database *db.DB, logger *log.Logger) *localonly.OutageWatch {
@@ -24,11 +28,10 @@ func newOutageWatch(database *db.DB, logger *log.Logger) *localonly.OutageWatch 
 		// Asked on every look: a link can appear while the daemon runs.
 		Allowed: func(ai config.AIConfig) bool { return localonly.SendingAllowed(ai) && !localHostWaits() },
 		Check:   ollama.CheckOnThisMac,
-		Load: func() (localonly.Outage, bool, error) {
-			o, ok, err := database.LocalOutage()
-			return localonly.Outage(o), ok, err
+		Save:    func(o localonly.Outage) error { return database.SaveLocalOutage(db.LocalOutage(o)) },
+		Extend: func(o localonly.Outage, seen time.Time) (bool, error) {
+			return database.ExtendLocalOutage(db.LocalOutage(o), seen)
 		},
-		Save:  func(o localonly.Outage) error { return database.SaveLocalOutage(db.LocalOutage(o)) },
 		Clear: database.ClearLocalOutage,
 		Now:   time.Now,
 		Logf:  logger.Printf,

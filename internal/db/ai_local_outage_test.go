@@ -1,6 +1,7 @@
 package db
 
 import (
+	"context"
 	"testing"
 	"time"
 
@@ -33,9 +34,9 @@ func TestLocalOutage_OneRowOnly(t *testing.T) {
 	require.NoError(t, err)
 	assert.False(t, ok)
 
-	first := LocalOutage{Since: localStateNow, Seen: localStateNow}
+	first := LocalOutage{Since: localStateNow, Seen: localStateNow, Server: "http://localhost:1", Model: "a"}
 	require.NoError(t, d.SaveLocalOutage(first))
-	second := LocalOutage{Since: localStateNow.Add(time.Hour), Seen: localStateNow.Add(2 * time.Hour)}
+	second := LocalOutage{Since: localStateNow.Add(time.Hour), Seen: localStateNow.Add(2 * time.Hour), Server: "http://localhost:2", Model: "b"}
 	require.NoError(t, d.SaveLocalOutage(second))
 	got, ok, err := d.LocalOutage()
 	require.NoError(t, err)
@@ -46,10 +47,51 @@ func TestLocalOutage_OneRowOnly(t *testing.T) {
 	_, err = d.Exec(`INSERT INTO ai_local_outage (id, since, seen) VALUES (2, '', '')`)
 	assert.ErrorContains(t, err, "CHECK constraint failed")
 
-	require.NoError(t, d.ClearLocalOutage())
+	require.NoError(t, d.ClearLocalOutage(context.Background()))
 	_, ok, err = d.LocalOutage()
 	require.NoError(t, err)
 	assert.False(t, ok)
+}
+
+func TestLocalOutage_ExtendsOnlyTheRowItKnows(t *testing.T) {
+	d := openTestDB(t)
+	o := LocalOutage{Since: localStateNow, Seen: localStateNow.Add(time.Minute), Server: "http://localhost:1", Model: "a"}
+	later := localStateNow.Add(2 * time.Minute)
+	extend := func(o LocalOutage) bool {
+		extended, err := d.ExtendLocalOutage(o, later)
+		require.NoError(t, err)
+		return extended
+	}
+	assert.False(t, extend(o), "no row")
+
+	require.NoError(t, d.SaveLocalOutage(o))
+	for name, change := range map[string]func(*LocalOutage){
+		"since":  func(o *LocalOutage) { o.Since = o.Since.Add(time.Second) },
+		"seen":   func(o *LocalOutage) { o.Seen = o.Seen.Add(time.Second) },
+		"server": func(o *LocalOutage) { o.Server = "http://localhost:2" },
+		"model":  func(o *LocalOutage) { o.Model = "b" },
+	} {
+		other := o
+		change(&other)
+		assert.False(t, extend(other), "another %s", name)
+	}
+	assert.True(t, extend(o))
+	got, _, err := d.LocalOutage()
+	require.NoError(t, err)
+	o.Seen = later
+	assert.Equal(t, o, got)
+}
+
+// The daemon's start waits for this, and its connection may be in use.
+func TestLocalOutage_ClearEndsWithItsContext(t *testing.T) {
+	d := openTestDB(t)
+	d.SetMaxOpenConns(1)
+	conn, err := d.Conn(context.Background())
+	require.NoError(t, err)
+	defer func() { _ = conn.Close() }()
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer cancel()
+	assert.ErrorIs(t, d.ClearLocalOutage(ctx), context.DeadlineExceeded)
 }
 
 // The daemon clears after every look that finds the model: that must not take
@@ -57,7 +99,7 @@ func TestLocalOutage_OneRowOnly(t *testing.T) {
 func TestLocalOutage_ClearWithoutARowWritesNothing(t *testing.T) {
 	d := openTestDB(t)
 	require.NoError(t, d.SetReadOnly())
-	require.NoError(t, d.ClearLocalOutage())
+	require.NoError(t, d.ClearLocalOutage(context.Background()))
 }
 
 func TestLocalOutage_UnreadableTimeIsAnError(t *testing.T) {

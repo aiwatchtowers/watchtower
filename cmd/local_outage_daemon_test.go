@@ -18,6 +18,8 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"watchtower/internal/aoh/link"
+	"watchtower/internal/config"
+	"watchtower/internal/daemon"
 	"watchtower/internal/db"
 	"watchtower/internal/hub"
 	"watchtower/internal/localonly"
@@ -62,7 +64,17 @@ func TestOutageWatch_CountsInTheDatabase(t *testing.T) {
 	o, ok := look()
 	require.True(t, ok)
 	assert.True(t, o.Since.Equal(since))
-	assert.True(t, localonly.Outage(o).Open(now))
+	opens := func() bool { // for a process that reads its settings now
+		ai, err := localOnlySettings()
+		require.NoError(t, err)
+		return localonly.Outage(o).Open(now, ai.OllamaURL, ai.LocalOnly.Model)
+	}
+	assert.True(t, opens())
+	t.Run("another address in the environment", func(t *testing.T) {
+		t.Setenv("WATCHTOWER_AI_OLLAMA_URL", "http://localhost:1")
+		assert.False(t, opens())
+	})
+	assert.True(t, opens())
 
 	// A link that cannot be read may be the always-on host's.
 	require.NoError(t, os.WriteFile(filepath.Join(hubAt, link.StateFileName), []byte("{"), 0o600))
@@ -79,6 +91,44 @@ func TestOutageWatch_CountsInTheDatabase(t *testing.T) {
 	writeAILocalConfig(t, server+section(true, "slack"))
 	_, ok = look()
 	assert.False(t, ok, "the choice is back to wait")
+}
+
+// The daemon looks once a minute and would not see a choice that is taken back
+// and made again in between.
+func TestAILocalSet_BeginsTheCountAnew(t *testing.T) {
+	d, _ := aiLocalFixture(t, stoppedOllama(t)+sendingSection("slack"))
+	t.Setenv(hub.EnvHubDir, t.TempDir())
+	w := newOutageWatch(d, log.New(testWriter{t}, "", 0))
+	now := time.Date(2026, 3, 1, 14, 20, 0, 0, time.UTC)
+	w.Now = func() time.Time { return now }
+	w.Look(context.Background())
+	_, ok, err := d.LocalOutage()
+	require.NoError(t, err)
+	require.True(t, ok)
+
+	for _, choice := range []string{"wait", "cloud"} {
+		require.True(t, aiLocalSet(t, "--when-unavailable", choice).Saved)
+		_, ok, err = d.LocalOutage()
+		require.NoError(t, err)
+		assert.False(t, ok, choice)
+	}
+	now = now.Add(time.Minute)
+	w.Look(context.Background())
+	o, ok, err := d.LocalOutage()
+	require.NoError(t, err)
+	require.True(t, ok)
+	assert.True(t, o.Since.Equal(now))
+}
+
+// The tower's socket and the hub start between the wiring and Daemon.Run.
+func TestWireLocalOutage_ClearsAnOldCount(t *testing.T) {
+	d, _ := aiLocalFixture(t, "")
+	now := time.Now()
+	require.NoError(t, d.SaveLocalOutage(db.LocalOutage{Since: now.Add(-time.Hour), Seen: now, Server: "http://localhost:1", Model: "qwen"}))
+	wireLocalOutage(daemon.New(&config.Config{}), d, log.New(testWriter{t}, "", 0))
+	_, ok, err := d.LocalOutage()
+	require.NoError(t, err)
+	assert.False(t, ok)
 }
 
 type testWriter struct{ t *testing.T }

@@ -317,7 +317,21 @@ func setLocalOnly(ctx context.Context, ch localOnlyChange, confirmed int) (aiLoc
 		}
 		return aiLocalSetJSON{}, errLocalNotSaved
 	}
+	if err := restartOutage(ctx, cfg); err != nil {
+		stderrLogf("ending the count of the local model's outage: %v", err)
+	}
 	return aiLocalSetJSON{Saved: true, note: result.note}, nil
+}
+
+// restartOutage makes the daemon count anew how long the local model has been
+// missing. The daemon looks once a minute, so it would miss a choice that is
+// taken back and made again in between.
+func restartOutage(ctx context.Context, cfg *config.Config) error {
+	database, err := openLocalDB(cfg, db.OpenExistingRW)
+	if err != nil || database == nil {
+		return err
+	}
+	return errors.Join(database.ClearLocalOutage(ctx), database.Close())
 }
 
 // errLocalNotSaved is a failed save whose cause is only in stderr.

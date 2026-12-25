@@ -3,6 +3,8 @@ package localonly
 import (
 	"context"
 	"errors"
+	"net/url"
+	"strings"
 	"time"
 
 	"watchtower/internal/config"
@@ -22,22 +24,41 @@ const (
 	// lookGap is the longest time between two looks that still counts as
 	// watching, and how long the last look is good for.
 	lookGap = 2 * time.Minute
+	// clearLimit bounds the wait for the database when the count ends.
+	clearLimit = 5 * time.Second
 )
 
 // Outage is how long the local model has been missing, by the wall clock.
 type Outage struct {
 	Since time.Time
 	Seen  time.Time // the last look that found it missing
+	// Server (serverKey) and Model are what was looked for.
+	Server, Model string
 }
 
 // OpensAt is when ticked data may be sent if the model stays missing.
 func (o Outage) OpensAt() time.Time { return o.Since.Add(outageOpens) }
 
-// Open reports whether the model has been missing for long enough, and was
-// still missing a moment ago.
-func (o Outage) Open(now time.Time) bool {
+// Open reports whether model on the server at baseURL, as the caller's own
+// settings name them, has been missing for long enough and was still missing a
+// moment ago. The caller's environment may name another server than the
+// daemon's, and nobody watched that one. An empty server or model matches none.
+func (o Outage) Open(now time.Time, baseURL, model string) bool {
 	now = now.Round(0)
-	return !now.Before(o.OpensAt()) && watched(o.Seen, now)
+	server := serverKey(baseURL)
+	return server != "" && model != "" && o.Server == server && o.Model == model &&
+		!now.Before(o.OpensAt()) && watched(o.Seen, now)
+}
+
+// serverKey is the form in which server addresses are stored and compared. It
+// leaves out a user and password, which do not belong in the database. An
+// empty or unreadable address has none.
+func serverKey(baseURL string) string {
+	u, err := url.Parse(baseURL)
+	if err != nil || u.Scheme == "" || u.Host == "" {
+		return ""
+	}
+	return strings.ToLower(u.Scheme+"://"+u.Host) + strings.TrimRight(u.EscapedPath(), "/")
 }
 
 // watched reports whether a look at seen still says something at now. A sleep,
@@ -77,28 +98,30 @@ func SendingForbidden(ai config.AIConfig) bool {
 // OutageWatch records how long the local model has been missing. Only the
 // daemon runs it. A count that runs too fast would let ticked data out too
 // early, so whatever is unclear ends it or begins it anew. Every field is
-// required; the methods are for one goroutine.
+// required; the methods must not run at the same time.
 type OutageWatch struct {
 	Settings func() (config.AIConfig, error)
 	Allowed  func(ai config.AIConfig) bool // SendingAllowed, and not the always-on host
 	Check    func(ctx context.Context, baseURL, model string) (ollama.State, error)
-	Load     func() (Outage, bool, error)
 	Save     func(Outage) error
-	Clear    func() error
-	Now      func() time.Time
-	Logf     func(format string, args ...any)
+	// Extend records a later look at o; false when the row is no longer o.
+	Extend func(o Outage, seen time.Time) (bool, error)
+	Clear  func(ctx context.Context) error
+	Now    func() time.Time
+	Logf   func(format string, args ...any)
 
-	// saved is the row this watch wrote last, about the model at url. Any
-	// other row, such as one that could not be cleared, is not counted on.
-	saved      Outage
-	url, model string
-	trouble    string // logged last, so that it is not repeated every minute
+	// saved is the row this watch wrote last. Any other row, such as one that
+	// could not be cleared, is not counted on.
+	saved   Outage
+	trouble string // logged last, so that it is not repeated every minute
 }
 
-// Run looks once a minute until ctx ends. What an earlier daemon counted does
-// not hold: nobody watched in between.
+// Reset ends the count, also one an earlier daemon left: nobody watched in
+// between. The daemon calls it before any work starts, and after Run.
+func (w *OutageWatch) Reset() { w.stop(nil) }
+
+// Run looks once a minute until ctx ends.
 func (w *OutageWatch) Run(ctx context.Context) {
-	w.stop(nil)
 	tick := time.NewTicker(lookEvery)
 	defer tick.Stop()
 	for ctx.Err() == nil {
@@ -118,48 +141,51 @@ func (w *OutageWatch) Look(ctx context.Context) {
 		w.stop(err)
 		return
 	}
-	url, model := ai.OllamaURL, ai.LocalOnly.Model
+	server, model := serverKey(ai.OllamaURL), ai.LocalOnly.Model
 	checkCtx, cancel := context.WithTimeout(ctx, lookLimit)
 	defer cancel()
-	answer := ollama.AnswerFrom(w.Check(checkCtx, url, model))
+	answer := ollama.AnswerFrom(w.Check(checkCtx, ai.OllamaURL, model))
 	if ctx.Err() != nil {
 		return // the daemon stops: the check was cut off and says nothing
 	}
-	if answer != ollama.AnswerRefused && answer != ollama.AnswerNoModel {
+	// A row without a server would open for nobody.
+	if server == "" || (answer != ollama.AnswerRefused && answer != ollama.AnswerNoModel) {
 		w.stop(nil)
 		return
 	}
 
 	// Read after the check, so that a sleep during it shows as a gap.
 	now := w.Now().Round(0)
-	row, ok, err := w.Load()
-	if err != nil {
-		w.stop(err)
-		return
-	}
 	// The row holds whole seconds. Since is rounded up and Seen down: neither
 	// may open sending early or keep it open longer.
-	next := Outage{Since: now.Add(time.Second - 1).Truncate(time.Second), Seen: now.Truncate(time.Second)}
-	if ok && w.wrote(row) && w.url == url && w.model == model && watched(row.Seen, now) {
-		next.Since = row.Since
+	seen := now.Truncate(time.Second)
+	if w.saved.Server == server && w.saved.Model == model && watched(w.saved.Seen, now) {
+		extended, err := w.Extend(w.saved, seen)
+		if err != nil {
+			w.log(err)
+			return
+		}
+		if extended {
+			w.saved.Seen, w.trouble = seen, ""
+			return
+		}
 	}
+	next := Outage{Since: now.Add(time.Second - 1).Truncate(time.Second), Seen: seen, Server: server, Model: model}
 	if err := w.Save(next); err != nil {
 		w.log(err)
 		return
 	}
-	w.saved, w.url, w.model = next, url, model
-	w.trouble = ""
-}
-
-func (w *OutageWatch) wrote(row Outage) bool {
-	return !w.saved.Since.IsZero() && row.Since.Equal(w.saved.Since) && row.Seen.Equal(w.saved.Seen)
+	w.saved, w.trouble = next, ""
 }
 
 // stop ends the count; cause is the trouble that ended it, nil when none did.
 // A row that cannot be cleared is too old to open anything after lookGap.
 func (w *OutageWatch) stop(cause error) {
 	w.saved = Outage{}
-	if err := errors.Join(cause, w.Clear()); err != nil {
+	// Not the daemon's context: the row has to go when that one ends, too.
+	ctx, cancel := context.WithTimeout(context.Background(), clearLimit)
+	defer cancel()
+	if err := errors.Join(cause, w.Clear(ctx)); err != nil {
 		w.log(err)
 		return
 	}

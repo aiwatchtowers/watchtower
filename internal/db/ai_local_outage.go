@@ -1,6 +1,7 @@
 package db
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -13,13 +14,16 @@ import (
 type LocalOutage struct {
 	Since time.Time
 	Seen  time.Time // the last look that found it missing
+	// Server and Model are what was looked for.
+	Server, Model string
 }
 
 // LocalOutage returns the current outage; ok is false when there is none. A
 // time that cannot be read is an error, never an outage.
 func (db *DB) LocalOutage() (o LocalOutage, ok bool, err error) {
 	var since, seen string
-	err = db.QueryRow(`SELECT since, seen FROM ai_local_outage`).Scan(&since, &seen)
+	err = db.QueryRow(`SELECT since, seen, server, model FROM ai_local_outage`).
+		Scan(&since, &seen, &o.Server, &o.Model)
 	if errors.Is(err, sql.ErrNoRows) {
 		return LocalOutage{}, false, nil
 	}
@@ -37,25 +41,43 @@ func (db *DB) LocalOutage() (o LocalOutage, ok bool, err error) {
 
 // SaveLocalOutage records the outage in place of the one recorded before.
 func (db *DB) SaveLocalOutage(o LocalOutage) error {
-	if _, err := db.Exec(`INSERT INTO ai_local_outage (id, since, seen) VALUES (1, ?, ?)
-		ON CONFLICT(id) DO UPDATE SET since = excluded.since, seen = excluded.seen`,
-		localStateTime(o.Since), localStateTime(o.Seen)); err != nil {
+	if _, err := db.Exec(`INSERT INTO ai_local_outage (id, since, seen, server, model) VALUES (1, ?, ?, ?, ?)
+		ON CONFLICT(id) DO UPDATE SET since = excluded.since, seen = excluded.seen,
+			server = excluded.server, model = excluded.model`,
+		localStateTime(o.Since), localStateTime(o.Seen), o.Server, o.Model); err != nil {
 		return fmt.Errorf("saving the local model's outage: %w", err)
 	}
 	return nil
 }
 
+// ExtendLocalOutage records that the model was still missing at seen. It is
+// false, and nothing is written, when the row is no longer o: someone ended
+// the outage since it was saved.
+func (db *DB) ExtendLocalOutage(o LocalOutage, seen time.Time) (bool, error) {
+	res, err := db.Exec(`UPDATE ai_local_outage SET seen = ?
+		WHERE since = ? AND seen = ? AND server = ? AND model = ?`,
+		localStateTime(seen), localStateTime(o.Since), localStateTime(o.Seen), o.Server, o.Model)
+	if err != nil {
+		return false, fmt.Errorf("extending the local model's outage: %w", err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return false, fmt.Errorf("extending the local model's outage: %w", err)
+	}
+	return n == 1, nil
+}
+
 // ClearLocalOutage ends the outage. With none recorded, the usual case, it
 // takes no write lock.
-func (db *DB) ClearLocalOutage() error {
+func (db *DB) ClearLocalOutage(ctx context.Context) error {
 	var found bool
-	if err := db.QueryRow(`SELECT EXISTS (SELECT 1 FROM ai_local_outage)`).Scan(&found); err != nil {
+	if err := db.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM ai_local_outage)`).Scan(&found); err != nil {
 		return fmt.Errorf("reading the local model's outage: %w", err)
 	}
 	if !found {
 		return nil
 	}
-	if _, err := db.Exec(`DELETE FROM ai_local_outage`); err != nil {
+	if _, err := db.ExecContext(ctx, `DELETE FROM ai_local_outage`); err != nil {
 		return fmt.Errorf("clearing the local model's outage: %w", err)
 	}
 	return nil

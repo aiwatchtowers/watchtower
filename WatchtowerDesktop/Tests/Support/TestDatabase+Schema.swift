@@ -3016,9 +3016,11 @@ CREATE TABLE IF NOT EXISTS ai_local_state (
     PRIMARY KEY (kind, tag, item)
 );
 CREATE TABLE IF NOT EXISTS ai_local_outage (
-    id    INTEGER PRIMARY KEY CHECK (id = 1),
-    since TEXT NOT NULL,
-    seen  TEXT NOT NULL
+    id     INTEGER PRIMARY KEY CHECK (id = 1),
+    since  TEXT NOT NULL,
+    seen   TEXT NOT NULL,
+    server TEXT NOT NULL DEFAULT '',
+    model  TEXT NOT NULL DEFAULT ''
 );
 CREATE TABLE IF NOT EXISTS ai_local_sent (
     id       INTEGER PRIMARY KEY,

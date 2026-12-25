@@ -43,7 +43,7 @@ type watchRig struct {
 	check   stateCheck // replaces state when set
 	asked   int
 	row     *Outage
-	loadErr error
+	extErr  error
 	saveErr error
 	clrErr  error
 	logs    recorder
@@ -68,19 +68,21 @@ func (r *watchRig) watch() *OutageWatch {
 			}
 			return r.state, nil
 		},
-		Load: func() (Outage, bool, error) {
-			if r.loadErr != nil || r.row == nil {
-				return Outage{}, false, r.loadErr
-			}
-			return *r.row, true, nil
-		},
 		Save: func(o Outage) error {
 			if r.saveErr == nil {
 				r.row = &o
 			}
 			return r.saveErr
 		},
-		Clear: func() error {
+		Extend: func(o Outage, seen time.Time) (bool, error) {
+			if r.extErr != nil || r.row == nil || *r.row != o {
+				return false, r.extErr
+			}
+			o.Seen = seen
+			r.row = &o
+			return true, nil
+		},
+		Clear: func(context.Context) error {
 			if r.clrErr == nil {
 				r.row = nil
 			}
@@ -104,7 +106,10 @@ func (r *watchRig) looks(n int) {
 	}
 }
 
-func (r *watchRig) open() bool { return r.row != nil && r.row.Open(r.now) }
+// open is the answer to a reader with the same settings.
+func (r *watchRig) open() bool {
+	return r.row != nil && r.row.Open(r.now, r.ai.OllamaURL, r.ai.LocalOnly.Model)
+}
 
 // at29 has counted 29 minutes.
 func (r *watchRig) at29() {
@@ -133,22 +138,67 @@ func TestOutage_OpensAfter30Minutes(t *testing.T) {
 	since := outageStart
 	at := since.Add(30 * time.Minute)
 	assert.Equal(t, at, Outage{Since: since, Seen: since}.OpensAt())
+	const server, model = "http://localhost:11434", "local-model"
 	for name, tc := range map[string]struct {
-		o    Outage
-		now  time.Time
-		open bool
+		since, seen, now time.Time
+		open             bool
 	}{
-		"29:59":                         {Outage{since, at.Add(-time.Second)}, at.Add(-time.Second), false},
-		"30:00":                         {Outage{since, at}, at, true},
-		"seen 2:00 ago":                 {Outage{since, at}, at.Add(2 * time.Minute), true},
-		"seen 2:01 ago":                 {Outage{since, at}, at.Add(2*time.Minute + time.Second), false},
-		"seen in the future":            {Outage{since, at.Add(time.Second)}, at, false},
-		"since in the future":           {Outage{at.Add(time.Hour), at}, at, false},
-		"no outage":                     {Outage{}, at, false},
-		"another time zone, same times": {Outage{since, at}, at.In(time.FixedZone("x", 5*3600)), true},
+		"29:59":                         {since, at.Add(-time.Second), at.Add(-time.Second), false},
+		"30:00":                         {since, at, at, true},
+		"seen 2:00 ago":                 {since, at, at.Add(2 * time.Minute), true},
+		"seen 2:01 ago":                 {since, at, at.Add(2*time.Minute + time.Second), false},
+		"seen in the future":            {since, at.Add(time.Second), at, false},
+		"since in the future":           {at.Add(time.Hour), at, at, false},
+		"no times":                      {time.Time{}, time.Time{}, at, false},
+		"another time zone, same times": {since, at, at.In(time.FixedZone("x", 5*3600)), true},
 	} {
-		assert.Equal(t, tc.open, tc.o.Open(tc.now), name)
+		o := Outage{Since: tc.since, Seen: tc.seen, Server: server, Model: model}
+		assert.Equal(t, tc.open, o.Open(tc.now, server, model), name)
 	}
+}
+
+func TestOutage_OpensOnlyForItsServerAndModel(t *testing.T) {
+	at := outageStart.Add(30 * time.Minute)
+	for name, tc := range map[string]struct {
+		counted, model string // what the daemon looked for
+		asked, asks    string // what the reader's settings name
+		open           bool
+	}{
+		"the same":            {"http://localhost:11434", "a", "http://localhost:11434", "a", true},
+		"written differently": {"http://localhost:11434", "a", "HTTP://LocalHost:11434/", "a", true},
+		"with a password":     {"http://u:secret@localhost:1", "a", "http://localhost:1", "a", true},
+		"another port":        {"http://localhost:11434", "a", "http://localhost:11435", "a", false},
+		"another name":        {"http://localhost:11434", "a", "http://127.0.0.1:11434", "a", false},
+		"another path":        {"http://localhost:11434", "a", "http://localhost:11434/v1", "a", false},
+		"another model":       {"http://localhost:11434", "a", "http://localhost:11434", "b", false},
+		"no server asked":     {"http://localhost:11434", "a", "", "a", false},
+		"no model asked":      {"http://localhost:11434", "a", "http://localhost:11434", "", false},
+		"nothing at all":      {"", "", "", "", false},
+		"no address":          {"localhost", "a", "localhost", "a", false},
+	} {
+		o := Outage{Since: outageStart, Seen: at, Server: serverKey(tc.counted), Model: tc.model}
+		assert.Equal(t, tc.open, o.Open(at, tc.asked, tc.asks), name)
+		assert.NotContains(t, o.Server, "secret", name)
+	}
+}
+
+func TestWatch_AnAddressNobodyCanMatchIsNotCounted(t *testing.T) {
+	r := newWatchRig(t)
+	r.ai.OllamaURL = ""
+	r.looks(2)
+	assert.Nil(t, r.row)
+}
+
+// A write that hangs holds up neither the daemon's start nor its stop.
+func TestWatch_ResetHasALimit(t *testing.T) {
+	r := newWatchRig(t)
+	synctest.Test(t, func(t *testing.T) {
+		r.w.Clear = func(ctx context.Context) error { <-ctx.Done(); return ctx.Err() }
+		began := time.Now()
+		r.w.Reset()
+		assert.Equal(t, 5*time.Second, time.Since(began))
+		assert.Len(t, r.logs.all(), 1)
+	})
 }
 
 func TestWatch_CountsAndOpens(t *testing.T) {
@@ -157,7 +207,7 @@ func TestWatch_CountsAndOpens(t *testing.T) {
 	r.now = r.now.Add(time.Minute)
 	r.w.Look(context.Background())
 	assert.True(t, r.open())
-	assert.Equal(t, Outage{Since: outageStart, Seen: r.now}, *r.row)
+	assert.Equal(t, Outage{Since: outageStart, Seen: r.now, Server: "http://localhost:11434", Model: "local-model"}, *r.row)
 	assert.Empty(t, r.logs.all())
 }
 
@@ -166,7 +216,8 @@ func TestWatch_PartOfASecondNeverOpensEarly(t *testing.T) {
 	r := newWatchRig(t)
 	r.now = outageStart.Add(900 * time.Millisecond)
 	r.looks(1)
-	assert.Equal(t, Outage{Since: outageStart.Add(time.Second), Seen: outageStart}, *r.row)
+	assert.Equal(t, outageStart.Add(time.Second), r.row.Since)
+	assert.Equal(t, outageStart, r.row.Seen)
 	r.looks(2)
 	assert.Equal(t, outageStart.Add(time.Second), r.row.Since, "the count goes on")
 }
@@ -186,9 +237,7 @@ func TestWatch_RestartsTheCount(t *testing.T) {
 		"login": func(r *watchRig) { // a new daemon at once, and the old row stays
 			r.clrErr = errors.New("locked")
 			r.w = r.watch()
-			ctx, cancel := context.WithCancel(context.Background())
-			cancel()
-			r.w.Run(ctx)
+			r.w.Reset()
 			require.NotNil(r.t, r.row)
 			r.clrErr = nil
 			r.now = r.now.Add(time.Minute)
@@ -221,7 +270,11 @@ func TestWatch_RestartsTheCount(t *testing.T) {
 			r.now = r.now.Add(time.Minute)
 		},
 		"a row nobody here wrote": func(r *watchRig) {
-			r.row = &Outage{Since: r.now.Add(-time.Hour), Seen: r.now}
+			r.row = &Outage{Since: r.now.Add(-time.Hour), Seen: r.now, Server: r.row.Server, Model: r.row.Model}
+			r.now = r.now.Add(time.Minute)
+		},
+		"the row was deleted": func(r *watchRig) { // `ai local set`
+			r.row = nil
 			r.now = r.now.Add(time.Minute)
 		},
 		"another model": func(r *watchRig) {
@@ -405,39 +458,50 @@ func TestSendingAllowed_ProvidersForbidden(t *testing.T) {
 
 func TestWatch_DaemonStartClears(t *testing.T) {
 	r := newWatchRig(t)
-	r.row = &Outage{Since: outageStart.Add(-time.Hour), Seen: outageStart}
-	seenAtFirstLook := &Outage{}
+	r.row = &Outage{Since: outageStart.Add(-time.Hour), Seen: outageStart, Server: "http://localhost:11434", Model: "local-model"}
+	require.True(t, r.open())
+	r.w.Reset()
+	assert.Nil(t, r.row)
+	r.startsAnew()
+}
+
+func TestWatch_ALookCutOffByTheShutdownWritesNothing(t *testing.T) {
+	r := newWatchRig(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	r.check = func(context.Context, string, string) (ollama.State, error) {
-		seenAtFirstLook = r.row
 		cancel()
 		return ollama.State{Reachable: true}, nil
 	}
 	r.w.Run(ctx)
 	assert.Equal(t, 1, r.asked)
-	assert.Nil(t, seenAtFirstLook, "cleared before the first look")
-	assert.Nil(t, r.row, "a look cut off by the shutdown writes nothing")
+	assert.Nil(t, r.row)
 }
 
 func TestWatch_RunLooksOnceAMinute(t *testing.T) {
 	r := newWatchRig(t)
-	saves := 0
+	writes := 0
 	synctest.Test(t, func(t *testing.T) {
 		r.w.Now = time.Now
 		var mu sync.Mutex // this goroutine reads between two looks
-		save := r.w.Save
+		save, extend := r.w.Save, r.w.Extend
 		r.w.Save = func(o Outage) error {
 			mu.Lock()
 			defer mu.Unlock()
-			saves++
+			writes++
 			return save(o)
+		}
+		r.w.Extend = func(o Outage, seen time.Time) (bool, error) {
+			mu.Lock()
+			defer mu.Unlock()
+			writes++
+			return extend(o, seen)
 		}
 		after := func(d time.Duration) (Outage, int) {
 			time.Sleep(d)
 			synctest.Wait()
 			mu.Lock()
 			defer mu.Unlock()
-			return *r.row, saves
+			return *r.row, writes
 		}
 		began := time.Now()
 		ctx, cancel := context.WithCancel(context.Background())
@@ -445,11 +509,11 @@ func TestWatch_RunLooksOnceAMinute(t *testing.T) {
 		go func() { defer close(done); r.w.Run(ctx) }()
 		row, n := after(30*time.Minute - time.Second)
 		assert.Equal(t, 30, n)
-		assert.False(t, row.Open(time.Now()))
+		assert.False(t, row.Open(time.Now(), r.ai.OllamaURL, r.ai.LocalOnly.Model))
 		row, n = after(time.Second)
 		assert.Equal(t, 31, n)
 		assert.True(t, row.Since.Equal(began))
-		assert.True(t, row.Open(time.Now()))
+		assert.True(t, row.Open(time.Now(), r.ai.OllamaURL, r.ai.LocalOnly.Model))
 		cancel()
 		<-done
 	})
@@ -467,13 +531,13 @@ func TestWatch_RowCannotBeWritten(t *testing.T) {
 	t.Run("from minute 29 on", func(t *testing.T) {
 		r := newWatchRig(t)
 		r.at29()
-		r.saveErr = locked
+		r.saveErr, r.extErr = locked, locked
 		for range 40 {
 			r.now = r.now.Add(time.Minute)
 			r.w.Look(context.Background())
 		}
 		assert.False(t, r.open(), "the row grew old")
-		r.saveErr = nil
+		r.saveErr, r.extErr = nil, nil
 		r.now = r.now.Add(time.Minute)
 		r.startsAnew()
 	})
@@ -488,17 +552,5 @@ func TestWatch_RowCannotBeWritten(t *testing.T) {
 		}
 		assert.False(t, r.open(), "the row grew old")
 		assert.Len(t, r.logs.all(), 1)
-	})
-	t.Run("not read", func(t *testing.T) {
-		r := newWatchRig(t)
-		r.at29()
-		r.loadErr = locked
-		r.now = r.now.Add(time.Minute)
-		r.w.Look(context.Background())
-		assert.False(t, r.open())
-		assert.Len(t, r.logs.all(), 1)
-		r.loadErr = nil
-		r.now = r.now.Add(time.Minute)
-		r.startsAnew()
 	})
 }

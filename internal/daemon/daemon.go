@@ -149,7 +149,7 @@ type Daemon struct {
 	cycleEvents         AutomationEvents // this sync cycle's bus, nil = none (beginAutomationEvents); runSync and startupCalendarSync only
 	planUsage           PlanUsageRunner  // nil = Claude plan limits not wired
 	planUsageDisable    func() error
-	localOutage         func(ctx context.Context)                    // nil = nobody counts how long the local model is missing
+	localOutage         LocalOutageWatch                             // nil = nobody counts how long the local model is missing
 	messages            MessageDeliverer                             // nil = agent messages not delivered by this daemon
 	specReviewLaunch    func(ctx context.Context, askID int64) error // nil = the spec review sweep is off
 	// sessionCleanup is one automatic session-cleanup pass (#2131,
@@ -599,6 +599,9 @@ func (d *Daemon) SetPIDPath(path string) {
 // The caller is responsible for wiring signal handling into the context.
 // Each tick or wake event triggers an incremental sync.
 func (d *Daemon) Run(ctx context.Context) error {
+	// Before anything that can call a model: an old count of the local model's
+	// outage could let ticked data out.
+	d.resetLocalOutage()
 	// Before the PID file exists: a process that finds the daemon through it
 	// may send AutomationWakeSignal at once.
 	d.watchAutomationWake(ctx)
