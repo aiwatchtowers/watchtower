@@ -1553,7 +1553,8 @@ in the Desktop, Hand to Session's Send, and the Stop of the Workchat and of
 the phone. Each of them reads the stored state itself just before it acts,
 never the last 1 s poll, and a failed read stops it too. **The one gap** is
 between that read and the keystroke: a mark (or an approval prompt) stored in
-that moment is not seen by the action already on its way. After a paste the
+that moment is not seen by the action already on its way (on the Mac, nor is
+one stored between two state reads that overlap and end out of order). After a paste the
 state is read again, so what the paste missed still stops the Return. The
 approval prompt that was on screen is no longer shown as answerable once the
 next poll reads the mark. A line pasted before the mark and not submitted yet
