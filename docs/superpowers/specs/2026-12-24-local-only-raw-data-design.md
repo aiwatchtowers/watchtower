@@ -20,7 +20,7 @@ are listed below.
 - The chat and agents stay on Claude/Codex. Their tools stop returning raw content of ticked sources; summaries,
   digests, memory, tracks and recaps stay available.
 - Everything not ticked works as today, with the Claude ↔ Codex reserve. Main switch off = exactly today,
-  with one exception (2026-12-24): tracks, memory and ideas now wait when Claude and Codex are out of quota.
+  with one exception (2026-12-24): tracks, memory, image descriptions and ideas now wait when Claude and Codex are out of quota.
 
 **What becomes local besides the obvious.** Digests, mail extraction and meeting recaps are expected. These also
 quote raw Slack or mail, so they go local too: tracks, the daily briefing, Catch-Up, meeting prep, custom tracks,
@@ -154,7 +154,6 @@ a test that fails on a tag with no row, so a new AI call cannot ship without an 
   | `memory.extract_email_episodes`, `ideas.digest_email` | **new:** 3 for one mail thread |
   | `ideas.consolidate` | **new:** 3 for one unit (a digest, a recap, a chat) |
   | `reactioncmd.command` | **new (2026-12-24):** 3 for one command, then it fails for good (ask #1353 of 2026-12-24) |
-  | `light` | today's (2026-12-24) |
   | `meeting.*`, `inbox.style_sample`, `memory.render_channel_digest`, `customtrack.shortlist`, `catchup.compose`, `automation.llm`, `automation.llm.strong` | once: nothing to skip (2026-12-24) |
 
   A failed batch is split in half first, so good items get through and only a single item spends attempts. After the
@@ -187,7 +186,7 @@ a test that fails on a tag with no row, so a new AI call cannot ship without an 
 | Source unticked or switch off while work waits | After the confirmation the work goes the usual way, waiting recaps included | untick with a waiting recap |
 | A button pressed while background work is dense | Background starts nothing new; the button runs next | two-process lock test |
 | Broken, empty or cut reply; a mail reply that cites a mail it was not given (2026-12-24) | One immediate second try; then a failed attempt, up to the limit in the table above. An item skipped at its limit is counted on the settings screen. Never re-sent to the cloud | broken-JSON stub, then a good reply; for each new limit, one bad item between two good ones: both good ones land, the bad one is skipped and counted after 3, and the same failure on a cloud call still keeps its place |
-| A recap the app started after a recording, model unavailable | Transcript is saved; the recap area says "Recap is waiting for the local model". The daemon runs it when the model is back, under the same background-AI consent; **Retry recap** runs it sooner. (2026-12-24) `transcript recap` then exits with 0 and reports `recap_ok: false` | daemon retry, paused consent, view-model tests |
+| A recap the app started after a recording, model unavailable | Transcript is saved; the recap area says "Recap is waiting for the local model". The daemon runs it when the model is back, under the same background-AI consent; **Retry recap** runs it sooner. | daemon retry, paused consent, view-model tests |
 | An action the owner pressed: meeting notes, chapters, follow-up, Retry recap, style sample, target extraction | Fails at once with the reason where that action shows errors today; nothing is queued | one CLI test per action |
 | Daemon and button retry the same recap | The lock serialises them; the second finds the recap done and stops | race test |
 | Settings change during a call | The call finishes on the model it started with; the next one uses the new settings | reload test |
@@ -209,7 +208,7 @@ binding is treated as cloud unless the in-process local loop marks it local.
   the text of a ticked source. After that the run's `llm()` stays on the local model, and a cloud `agent()`,
   `session()` or day plan step is refused.
 - **Earlier local answers (2026-12-24):** turns a local model answered are left out of what a cloud model gets, with
-  one line saying so. Background readers of chats leave them out too.
+  one line saying so.
 - **Inbox cards (2026-12-24):** an **Agent** button on an automation's card creates the task and does not start the
   session; the owner starts it.
 - **Commands run by an agent.** Watchtower commands that print raw content (`meeting-prep transcript show` and
@@ -265,8 +264,8 @@ battery switch; the rest is set on the Mac.
 5. Watchtower commands refuse raw content of ticked sources to agents.
 6. Tracks and ideas consolidation learn to wait when the model is unavailable.
 
-All apply only with the main switch on, except the moved field and (2026-12-24) item 6, which also holds when Claude
-and Codex are out of quota.
+All apply only with the main switch on, except the moved field and (2026-12-24) the waiting of tracks, memory, image
+descriptions and ideas, which also happens when Claude and Codex are out of quota.
 
 **Contracts (`docs/inventory`).** New file `local-only.md`: LOCAL-01 (raw content of a ticked source never reaches a
 cloud provider outside the exceptions of section 1; no silent fallback) and LOCAL-02 (every AI call, read tool and

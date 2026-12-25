@@ -16,7 +16,7 @@ The server must be a real Ollama: the checks use its own endpoints (`/api/tags`,
 
 ## How a call is decided
 
-Every factory built on `routedGenerator` returns `localonly.Wrap(…)` (`internal/localonly`); the ask guard, the coach and Watchman call the cloud directly, and their rows hold nothing raw. It is always there and reads the setting before each call; with the switch off it passes the call through.
+Every factory built on `routedGenerator` returns `localonly.Wrap(…)` (`internal/localonly`); the ask guard, the coach and Watchman call the cloud directly, and their rows hold nothing raw. The guard is always there and reads the setting before each call; with the switch off it passes the call through.
 
 1. **What may the call see?** `digest.RawSourcesFor(ctx)` looks up the call's tag in `localCalls` (`internal/digest/local_calls.go`). An untagged call or an unknown tag counts as all three sources. `WithRawSources` names the source of one image (`media.describe` only); `WithCarriedSources` adds what an automation read earlier in its run.
 2. **Is one of them ticked?** No: the usual provider, with the usual Claude ↔ Codex reserve. Yes: the whole call goes local. Nothing sorts out what is inside the prompt.
