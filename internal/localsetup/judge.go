@@ -9,6 +9,7 @@ import (
 // Judged is a listed model and how it suits this computer.
 type Judged struct {
 	Model
+	NeedsFreeGB      int  `json:"needs_free_gb"` // Model.NeedsFreeGB, for the JSON
 	Installed        bool `json:"installed"`
 	FitsMemory       bool `json:"fits_memory"`
 	FitsDisk         bool `json:"fits_disk"` // true for an installed model: it needs no more space
@@ -26,11 +27,12 @@ func Judge(models []Model, m Machine, installed []string, version string) []Judg
 	for _, model := range models {
 		j := Judged{
 			Model:            model,
+			NeedsFreeGB:      model.NeedsFreeGB(),
 			Installed:        slices.Contains(installed, model.Tag),
 			FitsMemory:       m.MemoryGB >= model.MinMemoryGB,
 			NeedsNewerOllama: olderThan(version, model.MinOllama),
 		}
-		j.FitsDisk = j.Installed || m.FreeBytes >= int64(model.NeedsFreeGB())*1_000_000_000
+		j.FitsDisk = j.Installed || m.FreeBytes >= int64(j.NeedsFreeGB)*1_000_000_000
 		j.Recommended = j.FitsMemory && !recommended
 		recommended = recommended || j.Recommended
 		judged = append(judged, j)
