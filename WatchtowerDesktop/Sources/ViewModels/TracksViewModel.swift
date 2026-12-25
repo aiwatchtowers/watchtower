@@ -242,7 +242,7 @@ final class TracksViewModel {
     // MARK: - Jira
 
     func refreshJiraStatus() {
-        isJiraConnected = JiraQueries.isConnected()
+        isJiraConnected = (try? dbManager.dbPool.read { try JiraQueries.isConnected($0) }) ?? false
         if isJiraConnected {
             jiraSiteURL = JiraConfigHelper.readSiteURL()
         } else {

@@ -22,6 +22,46 @@ final class JiraQueriesTests: XCTestCase {
         try TestDatabase.insertJiraIssue(db, account: account, key: key, configure)
     }
 
+    // MARK: - Connection status
+
+    private func connected(_ queue: DatabaseQueue) throws -> Bool {
+        try queue.read { try JiraQueries.isConnected($0) }
+    }
+
+    func testIsConnectedWithAnActiveAccount() throws {
+        let queue = try TestDatabase.create()
+        _ = try queue.write { try TestDatabase.insertJiraAccount($0) }
+        XCTAssertTrue(try connected(queue))
+    }
+
+    func testIsConnectedIgnoresRemovedAndPurged() throws {
+        for status in ["removed", "purged"] {
+            let queue = try TestDatabase.create()
+            _ = try queue.write { try TestDatabase.insertJiraAccount($0, status: status) }
+            XCTAssertFalse(try connected(queue), status)
+        }
+        let queue = try TestDatabase.create()
+        try queue.write { db in
+            for status in ["removed", "purged", "ok"] {
+                try TestDatabase.insertJiraAccount(db, status: status)
+            }
+        }
+        XCTAssertTrue(try connected(queue))
+    }
+
+    func testIsConnectedWithNoAccounts() throws {
+        XCTAssertFalse(try connected(TestDatabase.create()))
+    }
+
+    /// The accounts table decides, never a token file beside the database.
+    func testIsConnectedIgnoresAnOldTokenFile() throws {
+        let (pool, path) = try TestDatabase.createPool()
+        defer { TestDatabase.cleanup(path: path) }
+        let tokenFile = URL(fileURLWithPath: path).deletingLastPathComponent().appendingPathComponent("jira_token_1.json")
+        try Data("{}".utf8).write(to: tokenFile)
+        XCTAssertFalse(try pool.read { try JiraQueries.isConnected($0) })
+    }
+
     // MARK: - Boards
 
     /// Raw board ids collide across connected sites; the composite key keeps

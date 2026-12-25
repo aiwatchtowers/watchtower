@@ -1,4 +1,6 @@
 import Foundation
+import Security
+import WatchtowerTestSupport
 import XCTest
 @testable import WatchtowerCore
 
@@ -142,6 +144,22 @@ final class DatabaseSettingsModelTests: XCTestCase {
         XCTAssertNil(model(DatabaseKeyStatus(kind: .plaintext, failure: .locked), .absent).keyProblemLine)
     }
 
+    /// F20: a `dbkey.json` beside a plaintext database does not make Settings
+    /// call it encrypted.
+    func testAKeyBesideAPlaintextDatabaseReadsNotEncrypted() throws {
+        let directory = URL(fileURLWithPath: try TestTempDirectories.make(prefix: "DatabaseSettingsModelTests-"))
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let database = directory.appendingPathComponent("watchtower.db")
+        try (Data("SQLite format 3\0".utf8) + Data(count: 4080)).write(to: database)
+        let sidecar: [String: Any] = ["format": 1, "key_id": "k1", "kind": "mac", "created_at": "2026-12-01T09:00:00Z"]
+        try JSONSerialization.data(withJSONObject: sidecar)
+            .write(to: directory.appendingPathComponent(DatabaseKeySidecar.fileName))
+
+        let status = DatabaseKeyStore(keychain: UntouchedKeychain()).status(forDatabaseAt: database.path)
+
+        XCTAssertEqual(model(status, .absent).statusLine, "Not encrypted yet. Migration Assistant carries it as it is.")
+    }
+
     /// Save Recovery File… only for a file that matches this key.
     func testSaveFileNeedsAReadyFile() {
         for (recovery, shows) in [
@@ -150,5 +168,23 @@ final class DatabaseSettingsModelTests: XCTestCase {
         ] {
             XCTAssertEqual(DatabaseSettingsModel(status: mac, recovery: recovery).showsSaveFile, shows, "\(recovery)")
         }
+    }
+}
+
+/// A plaintext database is read from its header alone; any Keychain call fails the test.
+private struct UntouchedKeychain: DatabaseKeychain {
+    func accessGroup() throws -> String {
+        XCTFail("the Keychain was asked for its access group")
+        throw DatabaseKeyFailure.locked
+    }
+
+    func wrapped(account: String, group: String) throws -> Data? {
+        XCTFail("the Keychain was read")
+        throw DatabaseKeyFailure.locked
+    }
+
+    func seKey(tag: String, group: String) throws -> SecKey? {
+        XCTFail("the Keychain was read")
+        throw DatabaseKeyFailure.locked
     }
 }
