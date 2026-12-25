@@ -316,6 +316,31 @@ func TestLocalOnlyProof_WatchInstructionStaysOnThisMac(t *testing.T) {
 	}
 }
 
+// A watch that lost its read permissions still scans with what it kept before.
+func TestLocalOnlyProof_WatchInstructionAfterThePermissionIsGone(t *testing.T) {
+	e := newProofEnv(t, proofRun{provider: "claude", ticked: proofSources}, nil)
+	id := scanMine(t, e, keepsAll(e)+"track.scan({ instruction: instruction + kept });")
+	tr, err := e.d.GetTrackByID(id)
+	require.NoError(t, err)
+	a, err := e.d.GetAutomation(tr.AutomationID)
+	require.NoError(t, err)
+	text, err := os.ReadFile(a.Path)
+	require.NoError(t, err)
+	require.Contains(t, string(text), readsAllPermissions)
+	a = e.handEdit(t, a, []byte(strings.Replace(string(text), readsAllPermissions, "", 1)))
+	require.Empty(t, a.ParseError)
+	require.NoError(t, e.d.ConfirmAutomation(a.ID, a.ApprovalHash, time.Now()))
+	e.cli(t, "tracks", "scan", fmt.Sprint(id))
+	tr, err = e.d.GetTrackByID(id)
+	require.NoError(t, err)
+	require.Subset(t, marksIn(tr.Instruction), readBy, "the owner's screen shows it")
+	for _, text := range mcpResults(t, []toolUse{{"get_track", fmt.Sprintf(`{"id":%d}`, id)}, {"list_tracks", `{}`}}, "--config", flagConfig) {
+		assert.Contains(t, text, "Refund decision")
+		assert.Empty(t, marksIn(text))
+		assert.Contains(t, text, "kept on this Mac")
+	}
+}
+
 // The recipe Watchtower writes for a watch reads nothing raw: its instruction is
 // the owner's own words and stays readable.
 func TestLocalOnlyProof_OwnWatchInstructionStaysReadable(t *testing.T) {

@@ -2,6 +2,7 @@ package automations
 
 import (
 	"encoding/json"
+	"log"
 	"regexp"
 	"slices"
 	"strings"
@@ -124,9 +125,27 @@ func (m *Manifest) readableRawSources(reg ToolRegistry) []string {
 	return out
 }
 
-// RecipeRawSources are the sources whose raw text the script of a may read by
-// its recipe's permissions, all of them when the recipe does not parse.
-func RecipeRawSources(a *db.Automation, reg ToolRegistry) []string {
+// RecipeRawSources are the sources whose raw text the script of a may have: what
+// its recipe's permissions let it read and what its state was noted to hold,
+// which outlives a permission. They are all sources when either cannot be read.
+func RecipeRawSources(database *db.DB, a *db.Automation, reg ToolRegistry) []string {
+	raw, err := database.GetAutomationState(a.ID)
+	if err != nil {
+		log.Printf("on this Mac only: automation %d counts as reading every source: %v", a.ID, err)
+		return tools.AllLocalSources()
+	}
+	var state map[string]json.RawMessage
+	if json.Unmarshal(raw, &state) != nil {
+		return tools.AllLocalSources()
+	}
+	out := permittedRawSources(a, reg)
+	for _, sources := range takeStateNotes(state) {
+		out = append(out, sources...)
+	}
+	return out
+}
+
+func permittedRawSources(a *db.Automation, reg ToolRegistry) []string {
 	scope := ScopeOf(*a)
 	r, err := ParseRecipe(a.Slug, []byte(a.RecipeText), scope)
 	if err != nil {

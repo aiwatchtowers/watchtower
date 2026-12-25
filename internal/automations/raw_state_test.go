@@ -6,8 +6,10 @@ import (
 	"testing"
 	"testing/synctest"
 
+	"watchtower/internal/automations"
 	"watchtower/internal/automations/automationstest"
 	"watchtower/internal/db"
+	"watchtower/internal/tools"
 )
 
 func setState(t *testing.T, d *db.DB, automationID int64, state string) {
@@ -94,6 +96,29 @@ func TestState_ValueWithoutANote(t *testing.T) {
 				t.Errorf("requests = %+v; want raw sources %v", reqs, tc.want)
 			}
 		})
+	}
+}
+
+// A recipe that lost its read permission can still quote what it kept in state.
+func TestRecipeRawSources_TextKeptInState(t *testing.T) {
+	f := newExFixture(t, exOpts{backends: rawToolBackends(&automationstest.FakeAgent{})})
+	a := f.seedText(t, "raw", strings.ReplaceAll(rawToolRecipe("return 1"), "  - tool:list_emails\n", ""), false)
+	for _, tc := range []struct {
+		state string
+		want  []string
+	}{
+		{`{}`, nil},
+		{`{"seen":"own words","$raw_sources":{"seen":[]}}`, nil},
+		{`{"seen":"text","more":"text","$raw_sources":{"seen":["email"],"more":["slack","email"]}}`, []string{"email", "slack"}},
+		{`{"seen":`, tools.AllLocalSources()},
+	} {
+		setState(t, f.d, a.ID, tc.state)
+		got := automations.RecipeRawSources(f.d, &a, f.reg)
+		slices.Sort(got)
+		want := slices.Sorted(slices.Values(tc.want))
+		if !slices.Equal(slices.Compact(got), want) {
+			t.Errorf("%s: %v; want %v", tc.state, got, want)
+		}
 	}
 }
 

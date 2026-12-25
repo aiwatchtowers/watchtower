@@ -159,6 +159,7 @@ func callAfterRead(t *testing.T, name, reader string, fn PrimitiveFunc, reg Tool
 }
 
 func TestRecipeRawSources(t *testing.T) {
+	d := db.OpenTestDB(t)
 	reg := tools.New(nil)
 	for _, tool := range []*tools.Tool{tools.NewListMessages(), tools.NewListEmails()} {
 		if err := reg.Register(tool); err != nil {
@@ -175,7 +176,7 @@ func TestRecipeRawSources(t *testing.T) {
 		recipe("  - tool:gone\n"):        tools.AllLocalSources(),
 		"not a recipe":                   tools.AllLocalSources(),
 	} {
-		got := RecipeRawSources(&db.Automation{Slug: "watch-1", Scope: string(ScopePersonal), RecipeText: text}, reg)
+		got := RecipeRawSources(d, &db.Automation{Slug: "watch-1", Scope: string(ScopePersonal), RecipeText: text}, reg)
 		slices.Sort(got)
 		slices.Sort(want)
 		if !slices.Equal(slices.Compact(got), want) {

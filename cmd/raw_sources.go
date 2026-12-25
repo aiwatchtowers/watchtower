@@ -41,7 +41,7 @@ func recipeSourcesFor(cfg *config.Config, database *db.DB) func(automationID int
 			log.Printf("on this Mac only: automation %d counts as reading every source: %v", automationID, err)
 			return tools.AllLocalSources()
 		}
-		return automations.RecipeRawSources(a, registry())
+		return automations.RecipeRawSources(database, a, registry())
 	}
 }
 
