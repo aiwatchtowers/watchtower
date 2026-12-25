@@ -235,7 +235,6 @@ func TestWatch_CountsAndOpens(t *testing.T) {
 	assert.Empty(t, r.logs.all())
 }
 
-// The row holds whole seconds: cutting since would open sending early.
 // The same model written in another case goes on being missing.
 func TestWatch_AnotherCaseOfTheNameGoesOnCounting(t *testing.T) {
 	r := newWatchRig(t)
@@ -246,6 +245,7 @@ func TestWatch_AnotherCaseOfTheNameGoesOnCounting(t *testing.T) {
 	assert.True(t, r.open())
 }
 
+// The row holds whole seconds: cutting since would open sending early.
 func TestWatch_PartOfASecondNeverOpensEarly(t *testing.T) {
 	r := newWatchRig(t)
 	r.now = outageStart.Add(900 * time.Millisecond)

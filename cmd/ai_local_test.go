@@ -409,6 +409,19 @@ func TestAILocalSet_CountThatCannotBeRestarted(t *testing.T) {
 		assert.True(t, aiLocalSet(t, "--when-unavailable", "wait").Saved)
 		assert.True(t, aiLocalSet(t, "--on-battery").Saved)
 	})
+	// Text of a source that is not ticked goes to the cloud anyway, so a tick
+	// only protects and must not be refused.
+	t.Run("busy, and a tick is saved", func(t *testing.T) {
+		d, _ := aiLocalFixture(t, stoppedOllama(t)+section(false, "slack")+"    when_unavailable: cloud\n")
+		now := time.Now()
+		saveOutage(t, d, now.Add(-time.Hour), now)
+		tx, err := d.Begin()
+		require.NoError(t, err)
+		defer tx.Rollback()
+		assert.True(t, aiLocalSet(t, "--enabled=true").Saved)
+		assert.True(t, aiLocalSet(t, "--add-source", "email").Saved)
+		assert.Equal(t, []string{"slack", "email"}, savedLocalOnly(t).Sources)
+	})
 	t.Run("free", func(t *testing.T) {
 		d := setup(t)
 		require.True(t, aiLocalSet(t, "--when-unavailable", "cloud").Saved)
