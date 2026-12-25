@@ -5,7 +5,6 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
-	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -96,13 +95,14 @@ func (s *openCodeStub) assertGone(t *testing.T) {
 	pid, err := strconv.Atoi(strings.TrimSpace(string(raw)))
 	require.NoError(t, err)
 	err = syscall.Kill(-pid, 0)
-	// macOS can answer EPERM for a moment after the last process was reaped,
-	// see groupGone in internal/ai. One that stays keeps answering it.
-	for range 100000 {
+	// macOS answers EPERM while the group holds only zombies: its last process
+	// is dead and launchd has not reaped it yet, which takes a while on a loaded
+	// machine. A live process answers nil and fails at once.
+	for range 1000 {
 		if !errors.Is(err, syscall.EPERM) {
 			break
 		}
-		runtime.Gosched()
+		time.Sleep(10 * time.Millisecond)
 		err = syscall.Kill(-pid, 0)
 	}
 	assert.ErrorIs(t, err, syscall.ESRCH, "OpenCode's process group is gone")
