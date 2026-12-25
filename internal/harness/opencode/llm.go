@@ -238,6 +238,9 @@ func (a *agent) prompt(ctx context.Context, blocks []acpkit.ContentBlock, out ch
 		a.cost, res.cost = *total, &turn
 	}
 	if err != nil {
+		if res.prompted {
+			return res, typePromptFailure(err)
+		}
 		return res, typeFailure(err)
 	}
 	return res, stopError(answer.StopReason)

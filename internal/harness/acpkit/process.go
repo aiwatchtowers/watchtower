@@ -823,21 +823,27 @@ func (c *Conn) failure() error {
 	if errors.Is(reason, ErrToolRefused) || errors.Is(reason, ErrClosed) || errors.Is(reason, context.Canceled) || errors.Is(reason, context.DeadlineExceeded) {
 		return reason
 	}
+	clean := errors.Is(reason, errExited) && c.state != nil && c.state.Success()
 	if errors.Is(reason, errExited) {
 		reason = fmt.Errorf("%w (%s)", reason, c.state)
 	}
 	if out := c.errOut.text(&c.secrets); out != "" {
 		reason = fmt.Errorf("%w; stderr: %s", reason, out)
 	}
-	return transportError(crash{reason})
+	return transportError(crash{reason, clean})
 }
 
 // crash makes its reason an ErrCrashed. The text is the reason alone: the
 // agent may well have been killed by the kit.
-type crash struct{ error }
+type crash struct {
+	error
+	clean bool // ErrCleanExit too
+}
 
-func (e crash) Unwrap() error        { return e.error }
-func (e crash) Is(target error) bool { return target == ErrCrashed }
+func (e crash) Unwrap() error { return e.error }
+func (e crash) Is(target error) bool {
+	return target == ErrCrashed || e.clean && target == ErrCleanExit
+}
 
 func (c *Conn) badAnswer(method string, raw []byte) error {
 	return transportError(fmt.Errorf("acp agent answered %s with something else: %s", method, c.head(raw)))

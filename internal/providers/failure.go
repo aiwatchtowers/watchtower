@@ -60,6 +60,14 @@ func WithFailure(provider string, category ErrorCategory, cause error) error {
 	return &Failure{Provider: provider, Category: category, Cause: cause}
 }
 
+// IsQuota reports a spent AI limit, which says nothing about the request. A
+// provider without Caps.Quota has no stored wait (providerrouting.Deferred),
+// so its callers meet the failure itself on every try.
+func IsQuota(err error) bool {
+	var f *Failure
+	return errors.As(err, &f) && f.Category == Quota
+}
+
 // FailureDetail is accepted only inside a trusted CLI terminal failure event,
 // never from assistant text, tool results, stderr or successful result content.
 type FailureDetail struct {

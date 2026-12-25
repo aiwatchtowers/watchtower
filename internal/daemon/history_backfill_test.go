@@ -597,7 +597,14 @@ func TestHistoryBackfill_TransientErrorsAreHolds(t *testing.T) {
 	parse := errors.New("parsing ideas.digest_email JSON: unexpected end")
 	busy := busyErr(t)
 
+	// As the generator's decorator passes it on: no transport marker, and no
+	// stored wait for a provider without plan numbers.
+	_, _, _, quotaErr := digest.WithCallTimeout(errGenerator{providers.WithFailure("opencode", providers.Quota, errors.New("free usage limit reached"))},
+		time.Minute).Generate(context.Background(), "s", "u", "")
+	require.NotErrorIs(t, quotaErr, digest.ErrAICall)
+
 	holds := map[string]error{
+		"spent limit":     fmt.Errorf("drain: %w", quotaErr),
 		"ai transport":    fmt.Errorf("drain: %w", aiErr),
 		"timeout":         fmt.Errorf("x: %w", context.DeadlineExceeded),
 		"dial":            fmt.Errorf("listing: %w", &net.OpError{Op: "dial", Net: "tcp", Err: errors.New("no route to host")}),
@@ -626,6 +633,7 @@ func TestHistoryBackfill_TransientErrorsAreHolds(t *testing.T) {
 		"gmail 400":       &gmail.StatusError{Op: "gmail GET /users/me/messages", Code: 400},
 		"gmail plain 403": &gmail.StatusError{Op: "gmail GET /users/me/messages", Code: 403, Body: `{"error":{"errors":[{"reason":"forbidden"}]}}`},
 		"chunk mixed":     &digest.ChunkErrors{Msg: "2 channel(s) failed", Errs: []error{aiErr, parse}},
+		"limit and parse": &digest.ChunkErrors{Msg: "2 channel(s) failed", Errs: []error{quotaErr, parse}},
 	}
 	for name, err := range strikes {
 		assert.Equal(t, err, backfillErr(err), name)

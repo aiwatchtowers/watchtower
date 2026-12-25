@@ -22,6 +22,8 @@ var (
 	// the host asking for it, by itself or killed by the kit for what it
 	// did: this Conn is over, and a new one can go on.
 	ErrCrashed = errors.New("acp agent crashed")
+	// ErrCleanExit is in it too when the agent ended by itself with status 0.
+	ErrCleanExit = errors.New("acp agent exited with status 0")
 )
 
 // Why a call the agent left open is over.
