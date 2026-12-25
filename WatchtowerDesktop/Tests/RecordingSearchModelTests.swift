@@ -151,7 +151,58 @@ final class RecordingSearchModelTests: XCTestCase {
         XCTAssertEqual(model.state, .rows)
     }
 
+    /// The refresh takes over from the text read, for the same text.
+    func testARefreshDuringATextReadShowsTheNewList() async {
+        reads.add(1, title: "One", transcript: "the launch")
+        let model = await loadedModel()
+        reads.hold("matches:launch")
+        let old = Task { await type("launch", in: model) }
+        await reads.untilHeld("matches:launch")
+        reads.add(2, title: "Two", transcript: "a second launch")
+
+        await model.refresh()
+        XCTAssertEqual(ids(model), [2, 1])
+        reads.release("matches:launch")
+        await old.value
+        XCTAssertEqual(ids(model), [2, 1])
+        XCTAssertEqual(model.state, .rows)
+    }
+
     // MARK: Failures
+
+    func testTryAgainWithNoRowsShowsLoading() async {
+        reads.add(1, title: "One")
+        reads.fail("list")
+        let model = await loadedModel()
+        XCTAssertEqual(model.state, .failed)
+
+        reads.recover()
+        reads.hold("list")
+        let again = Task { await model.refresh() }
+        await reads.untilHeld("list")
+        XCTAssertEqual(model.state, .loading)
+        reads.release("list")
+        await again.value
+        XCTAssertEqual(model.state, .rows)
+    }
+
+    /// The old rows stay on screen, so the error line stays too until a result.
+    func testTryAgainWithRowsKeepsTheError() async {
+        reads.add(1, title: "One")
+        let model = await loadedModel()
+        reads.fail("list")
+        await model.refresh()
+
+        reads.recover()
+        reads.hold("list")
+        let again = Task { await model.refresh() }
+        await reads.untilHeld("list")
+        XCTAssertEqual(model.state, .failed)
+        XCTAssertEqual(ids(model), [1])
+        reads.release("list")
+        await again.value
+        XCTAssertEqual(model.state, .rows)
+    }
 
     func testFailedReadKeepsTextAndFiltersThenRecovers() async {
         reads.add(1, title: "Launch", notes: "launch")
@@ -419,6 +470,21 @@ final class RecordingSearchModelTests: XCTestCase {
         XCTAssertNil(try row(1, in: model).place)
     }
 
+    /// A calendar recording is titled as its event; the title is on the row already.
+    func testAnEventNamedAsTheRecordingIsNotAPlace() async throws {
+        reads.add(1, title: "Acme launch", transcript: "the launch", eventTitle: "Acme launch")
+        reads.add(2, title: "Acme launch", transcript: "the launch", eventTitle: "Acme launch", notes: "launch notes")
+        reads.add(3, title: "Acme launch", eventTitle: "Acme launch")
+        let model = await loadedModel()
+        await type("launch", in: model)
+        for id in ids(model) { await model.rowAppeared(id) }
+
+        XCTAssertEqual(try row(1, in: model).place?.source, .transcript)
+        XCTAssertEqual(try row(2, in: model).place?.source, .notes)
+        XCTAssertNil(try row(3, in: model).place)
+        XCTAssertFalse(try row(3, in: model).titleMatches.isEmpty)
+    }
+
     func testTranscriptPlaceIsReadOnlyForAnAppearedRow() async throws {
         reads.add(1, title: "One", transcript: "the launch")
         reads.add(2, title: "Two", transcript: "the launch")
@@ -515,6 +581,19 @@ final class RecordingSearchModelTests: XCTestCase {
         XCTAssertEqual(try row(1, in: model).place?.excerpt.text, "the new launch")
     }
 
+    func testAPlaceReadForARowThatDoesNotComeBackIsDropped() async throws {
+        reads.add(1, title: "One", transcript: "the launch")
+        let model = await loadedModel()
+        await type("launch", in: model)
+        reads.hold("transcript:1")
+        let late = Task { await model.rowAppeared(1) }
+        await reads.untilHeld("transcript:1")
+        model.rowDisappeared(1)
+        reads.release("transcript:1")
+        await late.value
+        XCTAssertNil(try row(1, in: model).place)
+    }
+
     // MARK: People
 
     func testPlainRefreshDoesNotReadPeopleAgain() async {
@@ -560,6 +639,39 @@ final class RecordingSearchModelTests: XCTestCase {
         reads.recover()
         await model.refresh()
         XCTAssertEqual(model.people, .names(["Bob Lee"]))
+    }
+
+    func testPlainRefreshDoesNotRetryAFailedPeopleRead() async {
+        reads.add(1, title: "One", people: ["Anna Smith"])
+        let model = await loadedModel()
+        reads.fail("people")
+        await model.loadPeople()
+        await model.refresh()
+        await model.refresh()
+        XCTAssertEqual(model.people, .failed)
+        XCTAssertEqual(reads.count("people"), 1)
+    }
+
+    /// Also when opening the Filter window took over from the edit's own read.
+    func testAPeopleReadOwedToAnEditIsRetried() async {
+        reads.add(1, title: "One", people: ["Speaker 2"])
+        let model = await loadedModel()
+        await model.loadPeople()
+        reads.setPeople(1, ["Anna Smith"])
+        reads.fail("people")
+        reads.hold("people")
+        let edit = Task { await model.refresh(peopleChanged: true) }
+        await reads.untilHeld("people")
+        await model.loadPeople()
+        reads.release("people")
+        await edit.value
+        XCTAssertEqual(model.people, .failed)
+
+        reads.recover()
+        await model.refresh()
+        XCTAssertEqual(model.people, .names(["Anna Smith"]))
+        await model.refresh()
+        XCTAssertEqual(reads.count("people"), 4)
     }
 
     func testOpeningFilterAgainShowsARenamedSpeaker() async {

@@ -51,11 +51,13 @@ struct RecordingSearchFilters: Equatable {
         case .days30: (last, length) = (now, 30)
         case .day(let day): (last, length) = (day, 1)
         }
-        let lastDay = calendar.startOfDay(for: last)
+        // Where the clock change skips midnight a day starts at 01:00, so both ends
+        // are asked for and not counted from the start of the last day.
         guard let created = item.createdDate,
-              let start = calendar.date(byAdding: .day, value: 1 - length, to: lastDay),
-              let end = calendar.date(byAdding: .day, value: 1, to: lastDay) else { return false }
-        return start <= created && created < end
+              let lastDay = calendar.dateInterval(of: .day, for: last),
+              let firstDay = calendar.date(byAdding: .day, value: 1 - length, to: lastDay.start)
+        else { return false }
+        return calendar.startOfDay(for: firstDay) <= created && created < lastDay.end
     }
 
     // MARK: - Chips

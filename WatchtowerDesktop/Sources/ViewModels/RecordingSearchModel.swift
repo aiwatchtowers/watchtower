@@ -90,6 +90,9 @@ final class RecordingSearchModel {
     @ObservationIgnored private var peopleByID: [Int64: [String]]?
     /// The people were changed and not read since.
     @ObservationIgnored private var needsPeople = false
+    /// The people read under way answers such a change; if it fails, the next
+    /// refresh reads again. Other failed reads wait for the Filter window.
+    @ObservationIgnored private var peopleReadIsOwed = false
 
     @ObservationIgnored private var placeNumber = 0
     @ObservationIgnored private var placeTask: Task<Void, Never>?
@@ -125,7 +128,9 @@ final class RecordingSearchModel {
 
     /// Reads the recordings again. `peopleChanged`: a speaker may have been
     /// renamed, so the people are read again too, if they ever were.
+    /// After a failure with no rows to keep, it shows that it is loading.
     func refresh(peopleChanged: Bool = false) async {
+        if state == .failed, sections.isEmpty { state = .loading }
         needsArchive = true
         needsPeople = needsPeople || peopleChanged
         startSearch()
@@ -209,6 +214,7 @@ final class RecordingSearchModel {
     private func startPeopleRead() {
         peopleNumber += 1
         let number = peopleNumber
+        peopleReadIsOwed = peopleReadIsOwed || needsPeople
         needsPeople = false
         if case .names = people {} else { people = .loading }
         peopleTask?.cancel()
@@ -220,12 +226,14 @@ final class RecordingSearchModel {
         do {
             let read = try await RecordingPeopleIndex.read(readers)
             guard number == peopleNumber else { return }
+            peopleReadIsOwed = false
             peopleByID = read.byID
             people = .names(read.names)
         } catch {
             guard number == peopleNumber else { return }
             Self.log.error("people read failed: \(error.localizedDescription)")
-            needsPeople = true
+            // A new recording needs no flag: its id is still missing in `peopleByID`.
+            needsPeople = needsPeople || peopleReadIsOwed
             people = .failed
             return
         }
@@ -375,9 +383,10 @@ private struct RecordingArchive: Sendable {
         return place(.transcript, in: transcript, words: words)
     }
 
-    /// The first match in the event title, the people or the notes.
+    /// The first match in the event title, the people or the notes. An event named
+    /// as the recording is skipped: the row shows that text as its title.
     private static func fieldPlace(of item: RecordingListItem, entry: Entry, words: [String]) -> RecordingPlace? {
-        place(.event, in: item.eventTitle, words: words)
+        place(.event, in: item.eventTitle == item.title ? nil : item.eventTitle, words: words)
             ?? place(.people, in: entry.attendees.joined(separator: ", "), words: words)
             ?? place(.notes, in: entry.notes, words: words)
     }
@@ -404,10 +413,11 @@ private struct RecordingArchive: Sendable {
         if !undated.isEmpty {
             byDay[byDay.keys.min() ?? query.calendar.startOfDay(for: query.now), default: []] += undated
         }
+        let formatter = MeetingListBuilder.dayFormatter(calendar: query.calendar, locale: .current)
         return byDay.sorted { $0.key > $1.key }.map { day, rows in
             RecordingSearchModel.Section(
                 id: day,
-                label: MeetingListBuilder.label(for: day, calendar: query.calendar, locale: .current),
+                label: MeetingListBuilder.label(for: day, calendar: query.calendar, formatter: formatter),
                 rows: rows)
         }
     }

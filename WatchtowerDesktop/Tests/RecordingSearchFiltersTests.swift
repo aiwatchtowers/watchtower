@@ -54,6 +54,31 @@ final class RecordingSearchFiltersTests: XCTestCase {
         XCTAssertFalse(allows(.day(try date(8)), try date(9, 0, 1)))
     }
 
+    /// In Santiago 6 September 2026 has no midnight: the clock goes from 23:59 to 01:00.
+    func testDayBoundsWhereTheClockSkipsMidnight() throws {
+        var santiago = Calendar(identifier: .gregorian)
+        santiago.timeZone = try XCTUnwrap(TimeZone(identifier: "America/Santiago"))
+        func date(_ month: Int, _ day: Int, _ hour: Int, _ minute: Int) throws -> Date {
+            try XCTUnwrap(santiago.date(
+                from: DateComponents(year: 2026, month: month, day: day, hour: hour, minute: minute)))
+        }
+        let sunday = santiago.startOfDay(for: try date(9, 6, 12, 0))
+        XCTAssertEqual(santiago.component(.hour, from: sunday), 1)
+        func allows(_ when: RecordingSearchFilters.When, _ date: Date) -> Bool {
+            RecordingSearchFilters(when: when).allows(item(at: date), people: nil, now: sunday, calendar: santiago)
+        }
+
+        XCTAssertFalse(allows(.day(sunday), try date(9, 5, 23, 59)))
+        XCTAssertTrue(allows(.day(sunday), sunday))
+        XCTAssertTrue(allows(.day(sunday), try date(9, 6, 23, 59)))
+        XCTAssertFalse(allows(.day(sunday), try date(9, 7, 0, 30)))
+
+        XCTAssertFalse(allows(.days7, try date(8, 30, 23, 59)))
+        XCTAssertTrue(allows(.days7, try date(8, 31, 0, 30)))
+        XCTAssertFalse(allows(.days30, try date(8, 7, 23, 59)))
+        XCTAssertTrue(allows(.days30, try date(8, 8, 0, 30)))
+    }
+
     func testAnUnparsableDateMatchesNoWhenFilter() throws {
         let damaged = item(createdAt: "not a date")
         let now = try date(14)
