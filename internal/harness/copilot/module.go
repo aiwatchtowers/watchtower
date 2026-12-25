@@ -103,7 +103,7 @@ var unsupported = map[string]string{
 	"session/session-compressed-transcript": "Copilot writes no compressed transcript (no compressed_transcript capability)",
 	"session/session-failure":               "a failed turn is not pulled from the transcript (no transcript_watch capability)",
 	"session/session-idle-notice":           "Copilot gives no idle signal (no idle_signal capability)",
-	"session/session-midturn-line":          "Copilot takes no input mid-turn (no midturn_input capability)",
+	"session/session-midturn-line":          "a line is held while Copilot works (midturn_input is off on one capture, and no elicitation capability)",
 	"session/session-not-watched":           "a failed turn is not pulled from the transcript (no transcript_watch capability)",
 	"session/session-permission":            "Copilot sessions have no permission wait (no permission_wait capability)",
 	"session/session-phone-refusals":        "Copilot sessions have no permission wait for the phone to refuse (no permission_wait capability)",

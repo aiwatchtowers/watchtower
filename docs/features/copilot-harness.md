@@ -100,7 +100,17 @@ The hub (phone lines) and the daemon (messages) decide by the row's state (`sess
 
 A held line goes once, after the turn ends. The phone can cancel its line, and both a line and a message expire after 24 h. If a turn or a dialog starts between the paste and the Return, the Return is withheld (`sessionline.MayReturn`) and the text stays in the prompt, never pasted again. The phone then says to press Return on the tower. A message settles as `typed_not_submitted`, and its sender is told that it was typed and not submitted. The mark and the Return rules go by `midturn_input`, so Claude and Codex are not touched.
 
-**An ask's answer and a review line** do not use this gate. They follow PROJ-12 (`askanswer`, `SessionLineDelivery.swift`), which submits into a working session too. What Copilot does with that Return was not observed.
+**An ask's answer and a review line** do not use this gate. They follow PROJ-12 (`askanswer`, `SessionLineDelivery.swift`), which submits into a working session too. Copilot takes such a line once and steers the current turn with it (one live run, Copilot 1.0.129, the line sent while a shell command ran):
+
+- The line leaves the composer and shows as `[pending]`. `userPromptSubmitted` then fires for it inside the turn, `events.jsonl` has one `user.message` with `delivery: steering`, and one `agentStop` ends the turn. By our hook mapping the row stays Working throughout.
+- A foreground shell command that is running moves to the background and goes on.
+- The model may then answer only the new line: in the run it left out the answer the first prompt had asked for.
+
+At Needs approval the line is held, as PROJ-12 says. A tool allowed by a flag or a rule fires `PermissionRequest` with no dialog too, so the row can show Needs approval until that tool ends, and an ask's answer waits that long.
+
+**`midturn_input` is still false.** One run is thin evidence, and the mark and Return rules above guard a moment that was not observed. Their worst case is a line that waits, or text left visible in the prompt; no line is lost. The value alone would not let a phone line into a working session: that needs `elicitation` too.
+
+Not observed: a line sent during a text-only answer, during an MCP call or at the very end of a turn; a Return between `sessionStart` and the first `userPromptSubmitted`; a Return at a real permission dialog or an MCP form; Esc or Ctrl+C while the line is still pending.
 
 ## Usage
 

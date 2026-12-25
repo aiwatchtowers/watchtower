@@ -244,9 +244,11 @@ func (adapter) NewProgramStatus() sessionagent.ProgramStatus { return nil }
 // heard yet, so FailureSignal is none; Caps.RolloutWatch is on through
 // InterruptSignal. Analytics: the session's events.jsonl is imported
 // (ParseSessionLog, Task C5). PhoneInput: a phone line is typed into the
-// idle composer (capture 0.4). MidturnInput and PermissionWait stay off: no
-// input while a turn runs was captured, so a line waits for the turn's end
-// (sessionline), the first prompt's turn included.
+// idle composer (capture 0.4). MidturnInput stays off although a line sent
+// during a shell command steered the turn and was taken once (capture 0.4):
+// that is one run, and an Enter between sessionStart and the first
+// userPromptSubmitted was not observed. So a line waits for the turn's end
+// (sessionline), the first prompt's turn included. PermissionWait is off.
 func (adapter) Caps() sessionagent.Caps {
 	return sessionagent.Caps{
 		StateEvents:     []string{"SessionStart", "UserPromptSubmit", "PermissionRequest", "Notification", "PostToolUse", "Interrupt", "Stop"},
