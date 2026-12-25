@@ -1,6 +1,7 @@
 # synthetic: the message shapes are those of the 2.5.1 captures (internal/harness/opencode/testdata/l0), the texts and the model are made up
 # beyond the captures: no capture has a session/cancel; its answer is the captured stopReason cancelled (L0-9)
 # beyond the captures: no MCP tool was captured, nor a completed call; the order and fields are those of the captured shell call
+# beyond the captures: no capture has a session/delete; only the capability was captured, the empty answer is made up
 #! stdin-has "initialize"
 {"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1,"agentCapabilities":{"loadSession":true,"mcpCapabilities":{"http":true,"sse":false},"promptCapabilities":{"embeddedContext":true,"image":true},"sessionCapabilities":{"additionalDirectories":{},"close":{},"delete":{},"fork":{},"list":{},"resume":{}},"_meta":{"opencode/child-session-updates":true}},"authMethods":[{"description":"Run `opencode auth login` in the terminal","name":"Login with opencode","id":"opencode-login"}],"_meta":{"steering":{"supported":true}},"agentInfo":{"name":"OpenCode","version":"2.5.1"}}}
 #! stdin-has session/new

@@ -32,12 +32,12 @@ func (module) ReplayFailure(recorded []byte) error {
 
 // unsupported are the conformance cells OpenCode cannot pass, with why.
 var unsupported = map[string]string{
-	"llm/batch/fail-quota":                  "OpenCode types a spent limit as a quota but gives no plan numbers and no reset time; the cell checks that typed failure (no quota capability)",
-	"llm/chat/fail-quota":                   "OpenCode types a spent limit as a quota but gives no plan numbers and no reset time; the cell checks that typed failure (no quota capability)",
-	"llm/chat/pdf":                          "OpenCode's initialize answer advertises images and no PDFs, so an attached one is refused before the start (no pdfs capability)",
+	"llm/batch/fail-quota":                  "how a spent limit reaches ACP was not captured, nor any plan numbers or reset time with it (#3621), so none is declared; the cell checks the typed failure alone (no quota capability)",
+	"llm/chat/fail-quota":                   "how a spent limit reaches ACP was not captured, nor any plan numbers or reset time with it (#3621), so none is declared; the cell checks the typed failure alone (no quota capability)",
+	"llm/chat/pdf":                          "no capture sends a PDF and Watchtower does not implement it yet, though OpenCode advertises embeddedContext, so an attached one is refused before the start (no pdfs capability, #3621)",
 	"llm/chat/quick-connection-tool":        "no Quick Connections: an ACP agent takes a server whole, so its tools cannot be narrowed to the owner's list (no quick_connections capability)",
 	"llm/chat/web-search":                   "no capture shows how a web search is offered or bounded, so none is (no web_search capability, #3621)",
-	"llm/stream/fail-quota":                 "OpenCode types a spent limit as a quota but gives no plan numbers and no reset time; the cell checks that typed failure (no quota capability)",
+	"llm/stream/fail-quota":                 "how a spent limit reaches ACP was not captured, nor any plan numbers or reset time with it (#3621), so none is declared; the cell checks the typed failure alone (no quota capability)",
 	"llm/stream/quick-connection-tool":      "no Quick Connections: an ACP agent takes a server whole, so its tools cannot be narrowed to the owner's list (no quick_connections capability)",
 	"llm/stream/read-folder":                "no capture shows how file reading is bounded to a folder, so a run that needs it is refused before the start (no read_folder capability, #3621)",
 	"planusage/buckets":                     "OpenCode has no plan limits of its own: each provider it is signed in to enforces its own, and OpenCode reports none",

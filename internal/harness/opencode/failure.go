@@ -116,18 +116,61 @@ func typeFailure(err error) error {
 	case errors.Is(err, acpkit.ErrToolRefused): // neither replayed nor given to another provider
 		return failure(providers.Capability, logredact.Errorf(
 			"OpenCode was stopped, because it used a tool that this call does not allow (%w): %s", acpkit.ErrToolRefused, logredact.Text(redact(err.Error()))))
-	// The kit tells how the process ended only in its text. A clean exit is an
-	// answer that never came, any other end a crash.
-	case errors.Is(err, acpkit.ErrCrashed) && strings.HasPrefix(err.Error(), "acp agent exited (exit status 0)"):
-		return failure(providers.InvalidOutput, logredact.Errorf(
-			"OpenCode ended without finishing its answer: %s", logredact.Text(redact(err.Error()))))
 	case errors.Is(err, acpkit.ErrCrashed):
+		if exitedCleanly(err) {
+			if category := stderrCategory(err); category != providers.Unknown {
+				return described(category, err.Error())
+			}
+		}
 		return failure(providers.Transport, logredact.Errorf(
 			"OpenCode stopped before it answered (%w): %s", ErrTransportCrashed, logredact.Text(redact(err.Error()))))
 	case typed != nil: // the kit's own: it leaves the provider to the module
 		return described(typed.Category, typed.Error())
 	}
 	return described(providers.Unknown, err.Error())
+}
+
+// typePromptFailure is typeFailure for a turn whose prompt was sent: a clean
+// exit is then an answer that never came, unless OpenCode said why on stderr.
+// Before the prompt it is a process that did not start, a crash as any other.
+func typePromptFailure(err error) error {
+	if exitedCleanly(err) && stderrCategory(err) == providers.Unknown {
+		return failure(providers.InvalidOutput, logredact.Errorf(
+			"OpenCode ended without finishing its answer: %s", logredact.Text(redact(err.Error()))))
+	}
+	return typeFailure(err)
+}
+
+// exitedCleanly reports an agent that ended with status 0. The kit tells the
+// status only in its text.
+func exitedCleanly(err error) bool {
+	return errors.Is(err, acpkit.ErrCrashed) && strings.HasPrefix(err.Error(), "acp agent exited (exit status 0)")
+}
+
+// stderrRules type what OpenCode says on stderr as it exits, the first match
+// wins. UNVERIFIED: no capture has such an exit, so these are the phrases of
+// the other CLIs. A text that matches none is Unknown, never a guess.
+var stderrRules = []struct {
+	category providers.ErrorCategory
+	says     *regexp.Regexp
+}{
+	{providers.Quota, regexp.MustCompile(`(?i)free usage limit reached`)},
+	{providers.RateLimit, regexp.MustCompile(`(?i)\brate[ _-]?limit(ed)?\b|too many requests|\b(http|status|error|code)[:= ]*429\b`)},
+	{providers.Auth, regexp.MustCompile(`(?i)not (logged|signed) in|not authenticated|authentication required|\bunauthorized\b|\b(http|status|error|code)[:= ]*401\b`)},
+}
+
+// stderrCategory is the category of what a dead agent left on stderr.
+func stderrCategory(err error) providers.ErrorCategory {
+	_, said, _ := strings.Cut(err.Error(), "; stderr: ")
+	if category, ok := errorTypes[errorType.FindString(said)]; ok {
+		return category
+	}
+	for _, rule := range stderrRules {
+		if rule.says.MatchString(said) {
+			return rule.category
+		}
+	}
+	return providers.Unknown
 }
 
 func failure(category providers.ErrorCategory, cause error) error {

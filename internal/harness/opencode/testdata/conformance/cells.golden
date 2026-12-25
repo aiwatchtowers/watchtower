@@ -90,7 +90,7 @@ feed/unknown-record pass
 llm/batch/fail-auth pass
 llm/batch/fail-model pass
 llm/batch/fail-overload pass
-llm/batch/fail-quota unsupported: OpenCode types a spent limit as a quota but gives no plan numbers and no reset time; the cell checks that typed failure (no quota capability)
+llm/batch/fail-quota unsupported: how a spent limit reaches ACP was not captured, nor any plan numbers or reset time with it (#3621), so none is declared; the cell checks the typed failure alone (no quota capability)
 llm/batch/fail-rate-limit pass
 llm/batch/no-completion pass
 llm/batch/oversized-line pass
@@ -100,7 +100,7 @@ llm/batch/usage-cache pass
 llm/chat/fail-auth pass
 llm/chat/fail-model pass
 llm/chat/fail-overload pass
-llm/chat/fail-quota unsupported: OpenCode types a spent limit as a quota but gives no plan numbers and no reset time; the cell checks that typed failure (no quota capability)
+llm/chat/fail-quota unsupported: how a spent limit reaches ACP was not captured, nor any plan numbers or reset time with it (#3621), so none is declared; the cell checks the typed failure alone (no quota capability)
 llm/chat/fail-rate-limit pass
 llm/chat/image pass
 llm/chat/interrupt-text pass
@@ -108,7 +108,7 @@ llm/chat/interrupt-tool pass
 llm/chat/multi-turn-replay pass
 llm/chat/no-completion pass
 llm/chat/oversized-line pass
-llm/chat/pdf unsupported: OpenCode's initialize answer advertises images and no PDFs, so an attached one is refused before the start (no pdfs capability)
+llm/chat/pdf unsupported: no capture sends a PDF and Watchtower does not implement it yet, though OpenCode advertises embeddedContext, so an attached one is refused before the start (no pdfs capability, #3621)
 llm/chat/plain-answer pass
 llm/chat/quick-connection-tool unsupported: no Quick Connections: an ACP agent takes a server whole, so its tools cannot be narrowed to the owner's list (no quick_connections capability)
 llm/chat/timeout-kill pass
@@ -120,7 +120,7 @@ llm/chat/web-search unsupported: no capture shows how a web search is offered or
 llm/stream/fail-auth pass
 llm/stream/fail-model pass
 llm/stream/fail-overload pass
-llm/stream/fail-quota unsupported: OpenCode types a spent limit as a quota but gives no plan numbers and no reset time; the cell checks that typed failure (no quota capability)
+llm/stream/fail-quota unsupported: how a spent limit reaches ACP was not captured, nor any plan numbers or reset time with it (#3621), so none is declared; the cell checks the typed failure alone (no quota capability)
 llm/stream/fail-rate-limit pass
 llm/stream/no-completion pass
 llm/stream/oversized-line pass

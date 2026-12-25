@@ -1,5 +1,5 @@
 # synthetic: the message shapes are those of the 2.5.1 captures (internal/harness/opencode/testdata/l0), the texts and the model are made up
-# a prompt never answered, deaf to session/cancel
+# beyond the captures: a prompt never answered, by an agent deaf to session/cancel and SIGINT that leaves a grandchild behind
 #! spawn-grandchild
 #! ignore-sigint
 #! stdin-has "initialize"

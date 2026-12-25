@@ -1,7 +1,8 @@
 # synthetic: the message shapes are those of the 2.5.1 captures (internal/harness/opencode/testdata/l0), the texts and the model are made up
 # beyond the captures: no MCP tool was captured, nor a completed call; the order and fields are those of the captured shell call
-# three responses, told apart by the message id; the client cancels at the third
+# beyond the captures: three responses. The second has no message, so only its tool call behind a returned one tells it apart; the client cancels at the third
 # beyond the captures: no capture has a session/cancel; its answer is the captured stopReason cancelled (L0-9)
+# beyond the captures: no capture has a session/delete; only the capability was captured, the empty answer is made up
 #! stdin-has "initialize"
 {"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1,"agentCapabilities":{"loadSession":true,"mcpCapabilities":{"http":true,"sse":false},"promptCapabilities":{"embeddedContext":true,"image":true},"sessionCapabilities":{"additionalDirectories":{},"close":{},"delete":{},"fork":{},"list":{},"resume":{}},"_meta":{"opencode/child-session-updates":true}},"authMethods":[{"description":"Run `opencode auth login` in the terminal","name":"Login with opencode","id":"opencode-login"}],"_meta":{"steering":{"supported":true}},"agentInfo":{"name":"OpenCode","version":"2.5.1"}}}
 #! stdin-has session/new
@@ -13,7 +14,6 @@
 {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"ses_0000000000000000000000000","update":{"sessionUpdate":"tool_call","toolCallId":"call_1","name":"watchtower_list_targets","status":"pending","kind":"other","title":"watchtower_list_targets","locations":[],"rawInput":{}}}}
 {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"ses_0000000000000000000000000","update":{"sessionUpdate":"tool_call_update","toolCallId":"call_1","status":"in_progress","kind":"other","title":"watchtower_list_targets","locations":[],"rawInput":{}}}}
 {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"ses_0000000000000000000000000","update":{"sessionUpdate":"tool_call_update","toolCallId":"call_1","status":"completed","kind":"other","title":"watchtower_list_targets","locations":[],"rawInput":{},"content":[{"type":"content","content":{"type":"text","text":"[]"}}],"rawOutput":{"metadata":{}}}}}
-{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"ses_0000000000000000000000000","update":{"sessionUpdate":"agent_thought_chunk","messageId":"msg_2:reasoning:0","content":{"type":"text","text":"Next."}}}}
 {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"ses_0000000000000000000000000","update":{"sessionUpdate":"tool_call","toolCallId":"call_2","name":"watchtower_list_targets","status":"pending","kind":"other","title":"watchtower_list_targets","locations":[],"rawInput":{}}}}
 {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"ses_0000000000000000000000000","update":{"sessionUpdate":"tool_call_update","toolCallId":"call_2","status":"in_progress","kind":"other","title":"watchtower_list_targets","locations":[],"rawInput":{}}}}
 {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"ses_0000000000000000000000000","update":{"sessionUpdate":"tool_call_update","toolCallId":"call_2","status":"completed","kind":"other","title":"watchtower_list_targets","locations":[],"rawInput":{},"content":[{"type":"content","content":{"type":"text","text":"[]"}}],"rawOutput":{"metadata":{}}}}}
