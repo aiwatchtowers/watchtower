@@ -59,7 +59,7 @@ func runAILocalModels(cmd *cobra.Command, _ []string) error {
 	got := aiLocalModelsJSON{
 		Server:   file.cfg.AI.OllamaURL,
 		MemoryGB: machine.MemoryGB,
-		FreeGB:   int(machine.FreeBytes / 1_000_000_000),
+		FreeGB:   machine.FreeGB(),
 		Allowed:  providers.Allowed("ollama") == nil,
 	}
 	if got.Server == "" {
@@ -111,7 +111,7 @@ func (l aiLocalModelsJSON) lines() string {
 		lines = append(lines, title, "  "+about,
 			fmt.Sprintf("  %d GB download · %d GB memory or more", m.DownloadGB, m.MinMemoryGB))
 		if m.FitsMemory && !m.FitsDisk {
-			lines = append(lines, fmt.Sprintf("  %s needs %d GB of free space, and this Mac has %d GB.", m.Name, m.NeedsFreeGB, l.FreeGB))
+			lines = append(lines, "  "+m.DiskText(l.FreeGB))
 		}
 		if m.FitsMemory && m.NeedsNewerOllama {
 			lines = append(lines, fmt.Sprintf("  %s needs Ollama %s or newer. This Mac has %s.", m.Name, m.MinOllama, l.Version))

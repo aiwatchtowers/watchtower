@@ -25,6 +25,11 @@ const spareGB = 10
 // NeedsFreeGB is the free disk space a download of the model asks for.
 func (m Model) NeedsFreeGB() int { return m.DownloadGB + spareGB }
 
+// DiskText says that freeGB of free space is too little for the download.
+func (m Model) DiskText(freeGB int) string {
+	return fmt.Sprintf("%s needs %d GB of free space, and this Mac has %d GB.", m.Name, m.NeedsFreeGB(), freeGB)
+}
+
 //go:embed models.json
 var modelsJSON []byte
 

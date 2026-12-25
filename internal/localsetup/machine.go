@@ -12,6 +12,9 @@ type Machine struct {
 	FreeBytes int64 // on the disk of the home folder
 }
 
+// FreeGB is the free space in decimal GB, rounded down.
+func (m Machine) FreeGB() int { return int(m.FreeBytes / 1_000_000_000) }
+
 func wholeGiB(bytes uint64) int { return int(bytes >> 30) }
 
 // ReadMachine reads the memory, and the free space of the disk that holds home.
