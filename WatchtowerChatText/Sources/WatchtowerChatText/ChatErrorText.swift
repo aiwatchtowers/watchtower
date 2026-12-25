@@ -49,7 +49,15 @@ public enum ChatErrorText {
         let commands: [String: String]
     }
 
-    private static let signIn = try? JSONDecoder().decode(SignIn.self, from: Data(SignInCommandsData.json.utf8))
+    /// The table is a build-time constant: one that does not decode is a broken generator, so debug builds stop.
+    private static let signIn: SignIn? = {
+        do {
+            return try JSONDecoder().decode(SignIn.self, from: Data(SignInCommandsData.json.utf8))
+        } catch {
+            assertionFailure("SignInCommandsData does not decode: \(error)")
+            return nil
+        }
+    }()
 
     /// nil is the primary provider; one with no sign-in, or one the registry does not know, has only its settings.
     private static func signInHint(provider: String?) -> String {

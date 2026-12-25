@@ -320,13 +320,14 @@ func TestParts_LiveSlackHoldsOnTheOlderPagePath(t *testing.T) {
 	assert.Equal(t, []string{PartText}, kindsOf(page.Messages[1].Parts))
 }
 
-// WatchtowerChatText's ChatErrorTextTests pins the same table (its nil is
-// this empty provider).
+// WatchtowerChatText's ChatErrorTextTests pins the same commands. The empty
+// provider differs: here it is the default agent, as Swift's nil is, while
+// Swift's "" shows the Settings text.
 func TestParts_SignInHintFollowsTheRegistry(t *testing.T) {
 	const settings = "Check its settings in Settings → AI."
 	for provider, want := range map[string]string{
-		"":         "Open Terminal and run: claude login",
-		"claude":   "Open Terminal and run: claude login",
+		"":         "Open Terminal and run: claude auth login",
+		"claude":   "Open Terminal and run: claude auth login",
 		"codex":    "Open Terminal and run: codex login",
 		"opencode": "Open Terminal and run: opencode auth login",
 		"copilot":  "Open Terminal and run: copilot login",

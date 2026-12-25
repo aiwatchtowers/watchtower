@@ -19,23 +19,23 @@ final class ChatErrorPresentationTests: XCTestCase {
     }
 
     func testMessages() {
-        XCTAssertTrue(ChatErrorPresentation.message(for: "auth").contains("claude login"))
-        XCTAssertTrue(ChatErrorPresentation.message(for: "auth", provider: "claude").contains("claude login"))
+        XCTAssertTrue(ChatErrorPresentation.message(for: "auth").contains("claude auth login"))
+        XCTAssertTrue(ChatErrorPresentation.message(for: "auth", provider: "claude").contains("claude auth login"))
         XCTAssertTrue(ChatErrorPresentation.message(for: "rate_limit").contains("rate"))
         XCTAssertFalse(ChatErrorPresentation.message(for: nil).isEmpty)
         XCTAssertTrue(ChatErrorPresentation.message(for: "workdir_unsafe").contains("chat folder isn't private"))
     }
 
-    /// The sign-in hint follows the row's provider: never "claude login" for
+    /// The sign-in hint follows the row's provider: never "claude auth login" for
     /// a codex or ollama turn.
     func testAuthHintFollowsTheProvider() {
         let unknown = ChatErrorPresentation.message(for: "auth", provider: "")
-        XCTAssertFalse(unknown.contains("claude login"), "automatic startup has no actual provider yet")
+        XCTAssertFalse(unknown.contains("claude auth login"), "automatic startup has no actual provider yet")
         let codex = ChatErrorPresentation.message(for: "auth", provider: "codex")
         XCTAssertTrue(codex.contains("codex login"))
         XCTAssertFalse(codex.contains("claude"))
         let ollama = ChatErrorPresentation.message(for: "auth", provider: "ollama")
-        XCTAssertFalse(ollama.contains("claude login"))
+        XCTAssertFalse(ollama.contains("claude auth login"))
         XCTAssertTrue(ollama.contains("Settings → AI"))
     }
 

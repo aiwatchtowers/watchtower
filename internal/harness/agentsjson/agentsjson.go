@@ -408,7 +408,7 @@ func indented(v any) ([]byte, error) {
 }
 
 // GeneratedFiles is every file `make gen-agents` writes, by its path under
-// the repository root: both bundled JSON copies, the modules' provider rows
+// the repository root: both bundled JSON copies, the modules' provider rows,
 // the Desktop's two Swift files and the chat's sign-in commands.
 func GeneratedFiles() (map[string][]byte, error) {
 	capabilities, err := Capabilities()

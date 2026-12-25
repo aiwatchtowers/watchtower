@@ -79,20 +79,11 @@ type SetupCopy struct {
 	// Updates is the update command per install way (the Install keys:
 	// "native", "brew_cask", "npm"); a way without one gets no update.
 	Updates map[string]Update
-	// SignInCommand is the sign-in command the chat's "not signed in" error
-	// shows, "" for the module's LoginArgv (SignInCommand, the function).
-	SignInCommand string
 }
 
 // SignInCommand is the command the chat tells the owner to run when h is not
-// signed in: the module's SetupCopy.SignInCommand, else its LoginArgv; ""
-// for a module with no sign-in.
+// signed in, its LoginArgv; "" for a module with no sign-in.
 func SignInCommand(h Harness) string {
-	if p, ok := As[Presenter](h); ok {
-		if c := p.Presentation().Setup.SignInCommand; c != "" {
-			return c
-		}
-	}
 	if s := h.Setup(); s != nil {
 		return strings.Join(s.LoginArgv(), " ")
 	}

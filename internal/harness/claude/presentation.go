@@ -63,8 +63,6 @@ func (module) Presentation() harness.Presentation {
 			PathKey:       "agents.claude.path",
 			LegacyPathKey: "claude_path",
 			LoginHelp:     &harness.LoginHelp{Argv: []string{"claude", "auth", "--help"}, IndentedRow: "login"},
-			// The chat's hint has named this form, not LoginArgv's `auth login`.
-			SignInCommand: "claude login",
 			Updates: map[string]harness.Update{
 				"native":    {Args: []string{"update"}},
 				"brew_cask": {Command: "brew upgrade --cask claude-code"},

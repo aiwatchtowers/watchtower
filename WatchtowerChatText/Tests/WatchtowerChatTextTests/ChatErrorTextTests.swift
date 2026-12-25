@@ -13,7 +13,7 @@ final class ChatErrorTextTests: XCTestCase {
     }
 
     func testMessagesAndSignInHints() {
-        XCTAssertEqual(ChatErrorText.message(for: "auth"), "The AI provider isn't signed in. Open Terminal and run: claude login")
+        XCTAssertEqual(ChatErrorText.message(for: "auth"), "The AI provider isn't signed in. Open Terminal and run: claude auth login")
         XCTAssertTrue(ChatErrorText.message(for: "auth", provider: "codex").hasSuffix("codex login"))
         XCTAssertEqual(ChatErrorText.message(for: "quota_exhausted"), "Limit reached after work started")
         XCTAssertEqual(ChatErrorText.message(for: nil), "Something went wrong while answering.")
@@ -27,12 +27,13 @@ final class ChatErrorTextTests: XCTestCase {
                        "The workbench folder isn't available. Restore access to it, or reopen the chat, then try again.")
     }
 
-    /// Go's `TestParts_SignInHintFollowsTheRegistry` pins the same table (its empty provider is nil here).
+    /// Go's `TestParts_SignInHintFollowsTheRegistry` pins the same commands. The empty provider differs: Go's "" names
+    /// the default agent's command, as nil does here, while "" here shows the Settings text.
     func testSignInHintNamesEachProvidersCommand() {
         let settings = "Check its settings in Settings → AI."
         let table: [(String?, String)] = [
-            (nil, "Open Terminal and run: claude login"),
-            ("claude", "Open Terminal and run: claude login"),
+            (nil, "Open Terminal and run: claude auth login"),
+            ("claude", "Open Terminal and run: claude auth login"),
             ("codex", "Open Terminal and run: codex login"),
             ("opencode", "Open Terminal and run: opencode auth login"),
             ("copilot", "Open Terminal and run: copilot login"),
