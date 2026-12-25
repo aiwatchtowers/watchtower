@@ -4,7 +4,7 @@ Chat replies fail, digests and briefings report "Didn't work yet", or Setup keep
 
 ## What you see
 
-- In Chats, a card: "The AI provider isn't signed in. Open Terminal and run: claude login" (or `codex login`, `copilot login`), with no **Retry**.
+- In Chats, a card: "The AI provider isn't signed in. Open Terminal and run: claude login" (or `codex login`, `opencode auth login`, `copilot login`), with no **Retry**.
 - In **Settings → System → AI**, **Not installed** or **Needs attention** under the provider, or after **Check connection**: "Claude CLI wasn't found" (or Codex, GitHub Copilot), or "Sign in to the Claude CLI in Terminal, then test connection again."
 - In a Workbench: "Claude Code was not found on your login-shell PATH. Install it, or add it to PATH, then Restart." or "Codex was not found." For Copilot: "GitHub Copilot CLI was not found."
 - A status line "Didn't work yet — retries automatically" whose reason names the tool.

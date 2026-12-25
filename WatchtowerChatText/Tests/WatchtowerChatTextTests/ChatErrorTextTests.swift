@@ -27,6 +27,26 @@ final class ChatErrorTextTests: XCTestCase {
                        "The workbench folder isn't available. Restore access to it, or reopen the chat, then try again.")
     }
 
+    /// Go's `TestParts_SignInHintFollowsTheRegistry` pins the same table (its empty provider is nil here).
+    func testSignInHintNamesEachProvidersCommand() {
+        let settings = "Check its settings in Settings → AI."
+        let table: [(String?, String)] = [
+            (nil, "Open Terminal and run: claude login"),
+            ("claude", "Open Terminal and run: claude login"),
+            ("codex", "Open Terminal and run: codex login"),
+            ("opencode", "Open Terminal and run: opencode auth login"),
+            ("copilot", "Open Terminal and run: copilot login"),
+            ("ollama", settings),
+            ("nope", settings),
+            // A row with no provider yet (automatic startup) names no command.
+            ("", settings)
+        ]
+        for (provider, hint) in table {
+            XCTAssertEqual(ChatErrorText.message(for: "auth", provider: provider), "The AI provider isn't signed in. " + hint,
+                           provider ?? "nil")
+        }
+    }
+
     func testDetailIsTrimmedAndBounded() {
         XCTAssertNil(ChatErrorText.detail(" \n"))
         XCTAssertEqual(ChatErrorText.detail(" x \n"), "x")

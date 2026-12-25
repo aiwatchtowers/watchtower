@@ -15,6 +15,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"watchtower/internal/chat"
+	_ "watchtower/internal/harness/all" // the modules the sign-in hint asks
 )
 
 var updateParts = flag.Bool("update", false, "rewrite testdata/parts.json from the builder")
@@ -319,12 +320,21 @@ func TestParts_LiveSlackHoldsOnTheOlderPagePath(t *testing.T) {
 	assert.Equal(t, []string{PartText}, kindsOf(page.Messages[1].Parts))
 }
 
+// WatchtowerChatText's ChatErrorTextTests pins the same table (its nil is
+// this empty provider).
 func TestParts_SignInHintFollowsTheRegistry(t *testing.T) {
-	assert.Equal(t, "Open Terminal and run: claude login", signInHint(""))
-	assert.Equal(t, "Open Terminal and run: claude login", signInHint("claude"))
-	assert.Equal(t, "Open Terminal and run: codex login", signInHint("codex"))
-	assert.Equal(t, "Check its settings in Settings → AI.", signInHint("ollama"))
-	assert.Equal(t, "Check its settings in Settings → AI.", signInHint("nope"))
+	const settings = "Check its settings in Settings → AI."
+	for provider, want := range map[string]string{
+		"":         "Open Terminal and run: claude login",
+		"claude":   "Open Terminal and run: claude login",
+		"codex":    "Open Terminal and run: codex login",
+		"opencode": "Open Terminal and run: opencode auth login",
+		"copilot":  "Open Terminal and run: copilot login",
+		"ollama":   settings,
+		"nope":     settings,
+	} {
+		assert.Equal(t, want, signInHint(provider), "provider %q", provider)
+	}
 }
 
 // TestErrorText_ToolsUnverifiedSendsTheOwnerToTheItemFirst: a reply whose

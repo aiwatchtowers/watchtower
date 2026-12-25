@@ -19,7 +19,7 @@ import WatchtowerTestSupport
 final class HarnessNameGuardTests: XCTestCase {
     /// The sum of the baseline's counts. It may only be lowered: an added
     /// line or a raised count fails even when the hits match.
-    private static let baselineCeiling = 387
+    private static let baselineCeiling = 385
 
     /// BEHAVIOR HARNESS-03 — see docs/inventory/harness.md
     func testHARNESS03NamesStayInModules() throws {
