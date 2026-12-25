@@ -24,8 +24,10 @@ final class LocalModelSetupSheetTests: XCTestCase {
         return stage
     }
 
-    private func button(_ title: String, _ stage: LocalModelSetupStage) throws -> InspectableView<ViewType.Button> {
-        try LocalModelSetupSheet(setup: stage.setup).inspect().find(ViewType.Button.self) {
+    private func button(
+        _ title: String, _ stage: LocalModelSetupStage, by event: NSEvent? = nil
+    ) throws -> InspectableView<ViewType.Button> {
+        try LocalModelSetupSheet(setup: stage.setup) { event }.inspect().find(ViewType.Button.self) {
             try $0.labelView().text().string() == title && (try? $0.accessibilityHidden()) != true
         }
     }
@@ -160,7 +162,8 @@ final class LocalModelSetupSheetTests: XCTestCase {
         let rows: [State: LocalModelSetup.Row] = [
             .downloading: .downloading(percent: 43), .sizeUnknown: .downloading(percent: 0), .lastMinute: .downloading(percent: 99),
             .cancelling: .downloading(percent: 43), .stopped: .stopped, .offline: .stopped, .failed: .failed, .failedOwnWords: .failed,
-            .longMessage: .failed, .cancelFailed: .cancelFailed, .timedOut: .testFailed, .onBattery: .testFailed, .busy: .testFailed,
+            .longMessage: .failed, .scrollingMessage: .failed, .cancelFailed: .cancelFailed,
+            .timedOut: .testFailed, .onBattery: .testFailed, .busy: .testFailed,
             .contextTooSmall: .testFailed, .testFailed: .testFailed, .saving: .testing, .saveFailed: .saveFailed,
             .saveFailedNoReason: .saveFailed, .serverNotSaved: .saveFailed
         ]
@@ -191,46 +194,50 @@ final class LocalModelSetupSheetTests: XCTestCase {
 
     // MARK: The double click
 
+    private func click(_ count: Int) throws -> NSEvent {
+        try XCTUnwrap(NSEvent.mouseEvent(with: .leftMouseUp, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: 0,
+                                         context: nil, eventNumber: 0, clickCount: count, pressure: 0))
+    }
+
     /// Its second click lands on the next screen, where Cancel may be now.
     func testTheSecondClickOfADoubleClickIsIgnored() async throws {
         for state in [State.onBattery, .busy, .timedOut] {
             let stage = await stage(state)
             stage.cli.hold("test")
-            try button("Try Again", stage).tap()
-            stage.pass(NSEvent.doubleClickInterval * 0.9)
-            try button("Cancel", stage).tap()
+            try button("Try Again", stage, by: click(1)).tap()
+            try button("Cancel", stage, by: click(2)).tap()
             XCTAssertEqual(stage.setup.step, .testing, state.rawValue)
             XCTAssertTrue(stage.setup.isOpen, state.rawValue)
-            stage.pass(NSEvent.doubleClickInterval * 0.2)
-            try button("Cancel", stage).tap()
-            XCTAssertFalse(stage.setup.isOpen, "\(state): a press after the interval counts")
         }
     }
 
-    /// The same step can come back with other buttons in its foot.
-    func testTheSecondClickOnCheckAgainIsIgnored() async throws {
-        let stage = await stage(.littleDisk)
-        stage.cli.answer("models", LocalModelSetupStage.models())
-        try button("Check Again", stage).tap()
-        await eventually("the disk has room") { !stage.setup.isLooking && stage.setup.chosenModel?.fitsDisk == true }
-        try button("Cancel", stage).tap()
-        XCTAssertTrue(stage.setup.isOpen)
-        let card = try LocalModelSetupSheet(setup: stage.setup).inspect().find(text: "Qwen 4 35B")
-        try card.find(ViewType.Button.self, relation: .parent).tap()
-        XCTAssertEqual(stage.setup.chosen?.tag, LocalModelSetupStage.muse)
-        stage.pass(NSEvent.doubleClickInterval)
-        try button("Cancel", stage).tap()
-        XCTAssertFalse(stage.setup.isOpen)
+    /// Also where the screen stays the same, and on the cards.
+    func testADoubleClickIsOnePressOnTheSameScreen() async throws {
+        let site = await stage(.notFound)
+        for count in 1...3 { try button("Open ollama.com", site, by: click(count)).tap() }
+        XCTAssertEqual(site.ollama.siteCount, 1)
+
+        let list = await stage(.choose)
+        let second = try click(2)
+        let sheet = try LocalModelSetupSheet(setup: list.setup) { second }.inspect()
+        try sheet.find(text: "Qwen 4 35B").find(ViewType.Button.self, relation: .parent).tap()
+        XCTAssertEqual(list.setup.chosen?.tag, LocalModelSetupStage.muse)
     }
 
-    /// A clock that was set back must not lock the buttons.
-    func testAClockSetBackLosesNoPress() async throws {
-        let stage = await stage(.busy)
-        stage.cli.hold("test")
-        try button("Try Again", stage).tap()
-        stage.pass(-3600)
-        try button("Cancel", stage).tap()
-        XCTAssertFalse(stage.setup.isOpen)
+    /// Whatever else presses right after the step changed means it.
+    func testADeliberatePressRightAfterAChangeCounts() async throws {
+        let returnKey = try XCTUnwrap(NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: 0, context: nil,
+            characters: "\r", charactersIgnoringModifiers: "\r", isARepeat: false, keyCode: 36
+        ))
+        for (name, event) in [("a single click", try click(1)), ("Return", returnKey), ("VoiceOver", nil)] {
+            let stage = await stage(.busy)
+            stage.cli.hold("test")
+            try button("Try Again", stage, by: event).tap()
+            XCTAssertEqual(stage.setup.step, .testing, name)
+            try button("Cancel", stage, by: event).tap()
+            XCTAssertFalse(stage.setup.isOpen, name)
+        }
     }
 
     // MARK: What is drawn
@@ -244,11 +251,29 @@ final class LocalModelSetupSheetTests: XCTestCase {
         for (name, symbol) in [("Muse Glimmer 1.5", "largecircle.fill.circle"), ("Qwen 4 35B", "circle")] {
             let card = try sheet.find(text: name).find(ViewType.Button.self, relation: .parent)
             XCTAssertEqual(try card.find(ViewType.Image.self).actualImage().name(), symbol)
+            XCTAssertEqual(try card.accessibilityTraits().contains(.isSelected), name == "Muse Glimmer 1.5", name)
         }
         let end = await self.stage(.forbidden)
         XCTAssertThrowsError(try LocalModelSetupSheet(setup: end.setup).inspect().find(ViewType.Text.self) {
             try $0.string().hasPrefix("Step")
         })
+    }
+
+    func testTheBoldPartOfAText() async throws {
+        for (state, bold) in [(State.otherComputer, "http://192.0.2.10:11434"), (.ready, LocalOnlyCopy.mainSwitch)] {
+            let sheet = try LocalModelSetupSheet(setup: await stage(state).setup).inspect()
+            let text = try sheet.find(ViewType.Text.self) { try $0.string().contains(bold) }.attributedString()
+            let parts = text.runs.filter { $0.inlinePresentationIntent == .stronglyEmphasized }.map { String(text[$0.range].characters) }
+            XCTAssertEqual(parts, [bold], state.rawValue)
+        }
+    }
+
+    /// Just over the limit it scrolls, in no more room than it needs.
+    func testAScrollingMessageLeavesNoEmptySpace() async throws {
+        let long = NSHostingView(rootView: LocalModelSetupSheet(setup: await stage(.longMessage).setup)).fittingSize.height
+        let setup = await stage(.scrollingMessage).setup
+        XCTAssertNoThrow(try LocalModelSetupSheet(setup: setup).inspect().find(ViewType.ScrollView.self))
+        XCTAssertLessThan(NSHostingView(rootView: LocalModelSetupSheet(setup: setup)).fittingSize.height, long - 15)
     }
 
     func testALongMessageIsThereWhole() async throws {

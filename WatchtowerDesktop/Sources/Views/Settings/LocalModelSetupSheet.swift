@@ -8,10 +8,12 @@ import WatchtowerCore
 struct LocalModelSetupSheet: View {
     private typealias Screen = LocalModelSetupScreen
     private static let width: CGFloat = 470
-    /// Of a long message, which scrolls.
+    /// Of a long message at most; the rest scrolls.
     private static let messageHeight: CGFloat = 130
 
     let setup: LocalModelSetup
+    /// What a press came from.
+    var event: @MainActor () -> NSEvent? = { NSApplication.shared.currentEvent }
     /// The last screen before the window closes, shown while it goes away.
     @State private var last: LocalModelSetupScreen?
 
@@ -87,7 +89,9 @@ struct LocalModelSetupSheet: View {
     private func paragraph(_ text: AttributedString) -> some View {
         let whole = Text(text).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
         if Self.isLong(String(text.characters)) {
-            ScrollView { whole.frame(maxWidth: .infinity, alignment: .leading) }.frame(height: Self.messageHeight)
+            ScrollView { whole.frame(maxWidth: .infinity, alignment: .leading) }
+                .frame(maxHeight: Self.messageHeight)
+                .fixedSize(horizontal: false, vertical: true)
         } else {
             whole
         }
@@ -152,10 +156,9 @@ struct LocalModelSetupSheet: View {
     }
 
     /// Not for the second click of a double click: another button may be under
-    /// the pointer by then, such as Cancel where Try Again was. Escape does not
-    /// come through here.
+    /// the pointer by then, such as Cancel where Try Again was.
     private func click(_ action: () -> Void) {
-        guard !setup.hasJustChanged(within: NSEvent.doubleClickInterval) else { return }
+        guard !DictationMicView.isSecondOfDoubleClick(event()) else { return }
         action()
     }
 

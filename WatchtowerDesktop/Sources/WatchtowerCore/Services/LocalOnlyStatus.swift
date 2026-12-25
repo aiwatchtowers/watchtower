@@ -183,7 +183,7 @@ package final class LocalOnlySettingsModel {
 
     /// The section is on screen. A question that comes after it closed is
     /// dropped: nothing was changed, and nobody would answer it.
-    @ObservationIgnored private var isOpen = false
+    @ObservationIgnored package private(set) var isOpen = false
     @ObservationIgnored private var testRun: Task<Void, Never>?
     /// Counts reads and writes: a read that a later one overtook is dropped.
     @ObservationIgnored private var generation = 0

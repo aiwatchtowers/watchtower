@@ -103,7 +103,7 @@ package final class LocalModelSetupStage {
         case downloading, stopped, offline, failed, testing, timedOut, onBattery, contextTooSmall, testFailed, saveFailed, ready
         case first, settingsUnread, busy, cancelFailed
         case opening, failedOwnWords, longMessage, sizeUnknown, checkingAgain, cancelling, serverNotSaved
-        case lastMinute, saving, saveFailedNoReason
+        case lastMinute, saving, saveFailedNoReason, scrollingMessage
     }
 
     package static let muse = "muse-glimmer-1.5:30b"
@@ -183,16 +183,8 @@ package final class LocalModelSetupStage {
 
     // MARK: Ways
 
-    package func pass(_ seconds: TimeInterval) { clock.now += seconds }
-
-    /// Opens the window and brings it to `state`, which the owner has then been
-    /// looking at for a while.
+    /// Opens the window and brings it to `state`.
     package func reach(_ state: State) async {
-        await go(to: state)
-        pass(10)
-    }
-
-    private func go(to state: State) async {
         switch state {
         case .notFound, .notRunning, .didNotStart, .opening, .otherComputer, .otherProgram, .serverSlow, .serverInvalid,
              .serverNotSaved, .checkingAgain:
@@ -213,7 +205,8 @@ package final class LocalModelSetupStage {
             cli.answer("status", Self.status(
                 "settings_unread", text: "Watchtower's settings can't be read. Open config.yaml and correct it."))
             await look(Self.models())
-        case .downloading, .sizeUnknown, .lastMinute, .cancelling, .cancelFailed, .stopped, .offline, .failed, .failedOwnWords, .longMessage:
+        case .downloading, .sizeUnknown, .lastMinute, .cancelling, .cancelFailed, .stopped, .offline, .failed, .failedOwnWords, .longMessage,
+             .scrollingMessage:
             await reachDownload(state)
         case .testing, .timedOut, .onBattery, .contextTooSmall, .busy, .testFailed, .saving, .saveFailed, .saveFailedNoReason, .ready:
             await reachTest(state)
@@ -268,6 +261,8 @@ package final class LocalModelSetupStage {
         case .longMessage:
             let path = "/models/" + String(repeating: "blobs-", count: 60)
             await left(Self.download("failed", kind: "other", error: "pull \(path): " + String(repeating: "max retries exceeded, ", count: 30)))
+        case .scrollingMessage:
+            await left(Self.download("failed", kind: "other", error: String(repeating: "max retries exceeded, ", count: 22)))
         default:
             await look(Self.models())
             setup.startDownload()
@@ -276,7 +271,7 @@ package final class LocalModelSetupStage {
             let done: Int64 = state == .lastMinute ? 18_900_000_000 : 8_200_000_000
             puller.send("running", done: done - 600_000_000, total: 19_000_000_000)
             _ = await settles { [setup] in setup.progress != nil }
-            pass(20)
+            clock.now += 20
             puller.send("running", done: done, total: 19_000_000_000)
             _ = await settles { [setup] in setup.progress?.minutesLeft != nil }
             guard state != .downloading, state != .lastMinute else { return }

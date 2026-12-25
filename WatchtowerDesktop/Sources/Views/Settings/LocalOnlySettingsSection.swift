@@ -75,13 +75,18 @@ struct LocalOnlySettingsForm: View {
             Button(Copy.turnOff) { Task { await model.confirm(asked) } }
             Button(Copy.cancel, role: .cancel) {}
         }
-        .sheet(isPresented: Binding(get: { setup.isOpen }, set: { if !$0 { setup.sheetClosed() } })) {
+        .sheet(isPresented: isSettingUp) {
             LocalModelSetupSheet(setup: setup)
         }
         .onChange(of: setup.isOpen) { _, isOpen in
             // Ollama may run now, or have another model.
             if !isOpen { Task { await model.refresh() } }
         }
+    }
+
+    /// Whether the setup's window is up. macOS may also put it away.
+    var isSettingUp: Binding<Bool> {
+        Binding(get: { setup.isOpen }, set: { if !$0 { setup.sheetClosed() } })
     }
 
     /// Setting a model up, or choosing one that Ollama has. What setup is
@@ -91,8 +96,8 @@ struct LocalOnlySettingsForm: View {
             HStack(spacing: Spacing.regular) {
                 if let row = setup.row {
                     if row.isWorking { ProgressView().controlSize(.mini) }
-                    Text(row.text).foregroundStyle(.secondary).monospacedDigit().accessibilityValue(row.text)
-                    Button(Copy.show) { setup.open() }.buttonStyle(.kitSecondary)
+                    Text(row.text).foregroundStyle(.secondary).monospacedDigit()
+                    Button(Copy.show, action: show).buttonStyle(.kitSecondary)
                 } else if status.modelChoices.isEmpty {
                     Button(Copy.setUpFirst, action: setUp)
                         .buttonStyle(.kitPrimary)
@@ -112,6 +117,14 @@ struct LocalOnlySettingsForm: View {
     private func setUp() {
         Task {
             if await model.isServerSaved() { setup.open() }
+        }
+    }
+
+    /// Also after a refused address: a setup that runs must stay in reach.
+    private func show() {
+        Task {
+            await model.commitServer()
+            if model.isOpen { setup.open() }
         }
     }
 
