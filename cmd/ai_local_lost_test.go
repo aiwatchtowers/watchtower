@@ -133,6 +133,33 @@ func TestAILocalStatus_WaitingSinceAnotherDayNamesTheDay(t *testing.T) {
 	}
 }
 
+// "Ready" is what the server says without loading the model. Work that a whole
+// cycle did not get through says otherwise.
+func TestAILocalStatus_ReadyNamesWorkThatWaitedLongerThanACycle(t *testing.T) {
+	now := time.Date(2030, 3, 10, 15, 0, 0, 0, time.FixedZone("test", 5*3600))
+	for name, tc := range map[string]struct {
+		waited time.Duration
+		want   string
+	}{
+		"within a cycle":      {config.DefaultPollInterval, ""},
+		"longer than a cycle": {2 * time.Hour, "work has been waiting since 13:00"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			d, _ := aiLocalFixture(t, section(true, "slack"))
+			localOllama(t, "OK")
+			aiLocalNow = func() time.Time { return now }
+			require.NoError(t, d.MarkLocalWaiting("digest.channel", "", now.Add(-tc.waited)))
+			st := aiLocalStatus(t)
+			assert.Equal(t, localReady, st.State)
+			assert.Equal(t, tc.want, st.WaitingText)
+			assert.NotEmpty(t, st.WaitingSince)
+			out, err := runAILocal(t, "status")
+			require.NoError(t, err)
+			assert.Equal(t, tc.want != "", strings.Contains(out, "Ready · work has been waiting since 13:00"), out)
+		})
+	}
+}
+
 // A row stays until its kind of work succeeds again, so one of a source that
 // is not ticked any more may be old.
 func TestAILocal_WorkNoTickedSourceCoversDoesNotWait(t *testing.T) {
