@@ -72,7 +72,7 @@ type ClaudeOptions struct {
 	// ForwardHelpers makes the CLI print the lines of a turn's helpers
 	// (sub-agents) too, and keeps every helper inside its turn: the main
 	// chat's warm session only. A CLI that does not know the flag runs
-	// without it (forwardRejected).
+	// without it (forwarding.refused).
 	ForwardHelpers bool
 	// Notice, when set, is the first text of the session's first turn (a
 	// machine without the file sandbox: ai.SandboxlessNotice).
@@ -194,10 +194,8 @@ type claudeProc struct {
 	exitOK    bool          // the child exited 0 (set before exited closes)
 	exitState string        // how it ended (set before exited closes)
 	outDone   chan struct{} // closed when stdout reaches EOF
-	errDone   chan struct{} // closed when stderr reaches EOF
 	stop      chan struct{} // closed to release a reader blocked on events
 	stopOnce  sync.Once
-	stderr    *boundedBuffer
 	served    bool // a turn's message was sent to this child (under b.mu)
 	// interruptDone (under b.mu) is closed once Cancel's interrupt write to
 	// this child returned — written, or failed and the child is gone (the
@@ -213,11 +211,7 @@ type claudeProc struct {
 	// read, an over-long protocol line); exitOutcome turns it into the
 	// turn's failure.
 	readErr atomic.Value
-	// forwards says the child got forwardHelpersFlag, binary is the CLI it
-	// runs, spoke is set at its first stdout line (forwardRejected).
-	forwards bool
-	binary   cliBinary
-	spoke    atomic.Bool
+	forwarding
 }
 
 // readError is what claudeProc.readErr holds.
@@ -285,6 +279,13 @@ type claudeBackend struct {
 	closed    bool // Close ran: nothing may spawn again
 	inFlight  bool // this turn's message reached the child (reset when Turn returns)
 
+	projectState
+	// noticed is set once Notice was shown (the Turn goroutine only).
+	noticed bool
+}
+
+// projectState is what the backend knows of its project files.
+type projectState struct {
 	// projectPending is true until a turn of the current fresh provider
 	// session carrying the project files ends with turn_done. Touched only
 	// by Start and the (single-flight) Turn goroutine.
@@ -297,8 +298,6 @@ type claudeBackend struct {
 	// so a file the provider refuses cannot fail every turn.
 	projectFailures int
 	projectGivenUp  bool
-	// noticed is set once Notice was shown (the Turn goroutine only).
-	noticed bool
 }
 
 // maxProjectFailures is how many failed turns may carry the project files.
@@ -477,9 +476,9 @@ func (b *claudeBackend) markFreshSession() {
 // projectSent clears the pending flag once the files reached the session —
 // with whatever files were still loadable, so a skipped file is never
 // retried.
-func (b *claudeBackend) projectSent() {
-	b.projectPending = false
-	b.projectFailures = 0
+func (s *projectState) projectSent() {
+	s.projectPending = false
+	s.projectFailures = 0
 }
 
 // settleProject decides, after a turn that carried the project files,
@@ -714,9 +713,9 @@ func (b *claudeBackend) spawnLocked() (*claudeProc, error) {
 	p := &claudeProc{
 		child: child, stdin: child.stdin, writeLock: make(chan struct{}, 1),
 		events: make(chan Event, 256), exited: make(chan struct{}), outDone: make(chan struct{}),
-		errDone: make(chan struct{}), stop: make(chan struct{}),
-		stderr: &boundedBuffer{limit: 64 << 10},
-		binary: binary, forwards: opts.ForwardHelpers,
+		stop: make(chan struct{}),
+		forwarding: forwarding{forwards: opts.ForwardHelpers, binary: binary,
+			stderr: &boundedBuffer{limit: 64 << 10}, errDone: make(chan struct{})},
 	}
 	go func() {
 		p.exitOK, p.exitState = child.wait()
@@ -730,7 +729,25 @@ func (b *claudeBackend) spawnLocked() (*claudeProc, error) {
 	go b.read(p, child.stdout)
 	b.proc = p
 	if p.forwards {
-		go b.replaceRefusing(p)
+		// A child that refused forwardHelpersFlag with no message sent to it
+		// is replaced at once: the warm start and the connector list do not
+		// wait for the first message. A turn that got to it first starts its
+		// own (attemptTurn).
+		go func() {
+			<-p.exited
+			sweep(p)
+			waitClosed(p.outDone, exitedOutputWait) // its first line, if any, is read
+			waitClosed(p.errDone, forwardStderrWait)
+			b.mu.Lock()
+			defer b.mu.Unlock()
+			if b.closed || b.proc != p || p.served || !p.refused() {
+				return
+			}
+			if _, err := b.spawnLocked(); err != nil {
+				// The next message tries again and reports it.
+				fmt.Fprintf(b.warn(), "chat: restarting claude without %s: %v\n", forwardHelpersFlag, err)
+			}
+		}()
 	}
 	if b.catalog != nil {
 		b.watchers.Add(1)
@@ -811,7 +828,7 @@ func (b *claudeBackend) read(p *claudeProc, r io.ReadCloser) {
 func (b *claudeBackend) failRead(p *claudeProc, err error) {
 	p.readErr.Store(readError{err})
 	fmt.Fprintf(b.warn(), "chat: reading claude output: %v\n", err)
-	killGroup(p)
+	signalGroup(p, syscall.SIGKILL)
 }
 
 // feedLine routes one stdout line; false once the reader must stop (the
@@ -988,7 +1005,7 @@ func (b *claudeBackend) attemptTurn(ctx context.Context, c Command, emit func(Ev
 		return outcome{}, err
 	}
 	p, out, err := b.exchange(ctx, c.TurnID, line, emit)
-	if err == nil && out.kind == outcomeExited && forwardRejected(p) {
+	if err == nil && out.kind == outcomeExited && p != nil && p.refused() {
 		// The CLI refused to start and read nothing: the same message goes to
 		// a child without the flag, once (that child cannot refuse it).
 		p, out, err = b.exchange(ctx, c.TurnID, line, emit)
@@ -1213,7 +1230,7 @@ func (b *claudeBackend) ensureProcLocked() (*claudeProc, error) {
 		select {
 		case <-b.proc.exited:
 			sweep(b.proc)
-			forwardRejected(b.proc) // remembered: the spawn below leaves the flag out
+			b.proc.refused() // remembered: the spawn below leaves the flag out
 		default:
 			return b.proc, nil
 		}
@@ -1302,7 +1319,7 @@ func (b *claudeBackend) Cancel() error {
 		if werr := write(p, append(req, '\n')); werr != nil {
 			// stdin is gone: the child cannot be interrupted, only killed;
 			// the turn then ends as interrupted through the exit path.
-			killGroup(p)
+			signalGroup(p, syscall.SIGKILL)
 			<-p.exited
 		} else if !settled.CompareAndSwap(false, true) {
 			<-p.exited
@@ -1318,7 +1335,7 @@ func (b *claudeBackend) Cancel() error {
 		select {
 		case <-p.exited:
 		default:
-			killGroup(p)
+			signalGroup(p, syscall.SIGKILL)
 		}
 	})
 	return nil
@@ -1577,7 +1594,7 @@ func (b *claudeBackend) stopProc(p *claudeProc) {
 	if !b.waitGrace(p.exited) {
 		signalGroup(p, syscall.SIGTERM)
 		if !b.waitGrace(p.exited) {
-			killGroup(p)
+			signalGroup(p, syscall.SIGKILL)
 			<-p.exited
 		}
 	}
@@ -1605,9 +1622,6 @@ func signalGroup(p *claudeProc, sig syscall.Signal) {
 		p.child.signal(sig)
 	}
 }
-
-// killGroup SIGKILLs the child and everything in its process group.
-func killGroup(p *claudeProc) { signalGroup(p, syscall.SIGKILL) }
 
 // sweep terminates what is left of the child's process group (the MCP
 // servers claude spawned) once claude itself is gone.

@@ -151,16 +151,21 @@ func typeFailure(err error, tokenVar string) error {
 		if category := saidCategory(err); category != providers.Unknown {
 			return described(category, text, tokenVar)
 		}
-		// The kit tells how the process ended only in its text. A clean exit
-		// is an answer that never came, any other end a crash.
-		if strings.HasPrefix(text, "acp agent exited (exit status 0)") {
-			return failure(providers.InvalidOutput, logredact.Errorf("%w: %s", errNoAnswer, logredact.Text(text)))
-		}
 		return failure(providers.Transport, logredact.Errorf("Copilot stopped before it answered (%w): %s", ErrTransportCrashed, logredact.Text(text)))
 	case typed != nil: // the kit's own: it leaves the provider to the module
 		return failure(typed.Category, logredact.Errorf("Copilot CLI: %s", logredact.Text(typed.Error())))
 	}
 	return providers.ProcessFailure(string(ID), err)
+}
+
+// typePromptFailure is typeFailure for a turn whose prompt was sent: a clean
+// exit is then an answer that never came, unless Copilot said why on stderr.
+// Before the prompt it is a process that did not start, a crash as any other.
+func typePromptFailure(err error, tokenVar string) error {
+	if errors.Is(err, acpkit.ErrCleanExit) && saidCategory(err) == providers.Unknown {
+		return failure(providers.InvalidOutput, logredact.Errorf("%w: %s", errNoAnswer, logredact.Text(err.Error())))
+	}
+	return typeFailure(err, tokenVar)
 }
 
 // maxDataText bounds, in runes, what an error's data adds to its text.

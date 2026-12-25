@@ -224,8 +224,6 @@ package enum WatchmanSessionCopy {
 
     // MARK: Banners and states
 
-    package static let judgingPaused = "Judging paused until tomorrow"
-    package static let judgingPausedNote = "Watchman judged the criteria \(WatchmanGoalPanel.maxJudgeRuns) times today."
     package static let couldntJudge = "Couldn't judge · retry"
     package static let couldntJudgeNote = "The last checks failed; Watchman tries again by itself."
     package static let loading = "Reading the goal…"
