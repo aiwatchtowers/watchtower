@@ -31,6 +31,8 @@ var notAnAnswer = map[string]string{
 	"cut before the value":     "ai:\n  local_only:\n    enabled:\n",
 	"cut before the sources":   "ai:\n  local_only:\n    enabled: true\n    model: local-model\n",
 	"cut after the word":       "ai:\n  local_only:\n    enabled: true\n    model: local-model\n    sources:\n",
+	"the list is a text":       "ai:\n  local_only:\n    enabled: true\n    model: local-model\n    sources: \"\"\n",
+	"the list is a mapping":    "ai:\n  local_only:\n    enabled: true\n    model: local-model\n    sources: {}\n",
 	"not YAML":                 "ai: [broken\n",
 	"not YAML, names the key":  "ai: [broken\nlocal_only: x\n",
 	"a value of another shape": "ai:\n  local_only: off\n",

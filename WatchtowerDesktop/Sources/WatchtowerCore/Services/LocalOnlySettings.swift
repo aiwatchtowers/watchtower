@@ -114,6 +114,9 @@ package struct LocalOnlySettings: Equatable, Sendable {
         }
         do {
             let file = try read(data)
+            // Refused over a key elsewhere: Go cannot read it either, and holds
+            // everything unless the switch was never on.
+            guard file.loads else { return wasOn || file.enabled ? .everything : .off }
             if wasOn && !file.saysEnabled { return .everything }
             if file.enabled {
                 seenOn.withLock { _ = $0.insert(path) }
@@ -143,19 +146,24 @@ package struct LocalOnlySettings: Equatable, Sendable {
     private struct Refused: Error {}
 
     /// A file that decodes. `saysEnabled`: it gives the key a value (Go:
-    /// `config.LocalOnlySpelled`).
+    /// `config.LocalOnlySpelled`). `loads`: Go takes the whole file.
     private struct File {
         var settings = LocalOnlySettings.off
         var enabled = false
         var saysEnabled = false
+        var loads: Bool
     }
 
     private static func read(_ data: Data) throws -> File {
         guard let text = String(data: data, encoding: .utf8) else { throw Refused() }
         // Go's YAML 1.2 reads only true and false as a bool: "no" is a word
-        // there, which its loader refuses for the switch.
-        let resolver = try Resolver.default.replacing(.bool, with: "^(?:true|True|TRUE|false|False|FALSE)$")
-        guard let section = try section(in: try mapping(try Yams.load(yaml: text, resolver))) else { return File() }
+        // there, which its loader refuses for the switch. Nor is "8:30" a number.
+        let resolver = try Resolver.default
+            .replacing(.bool, with: "^(?:true|True|TRUE|false|False|FALSE)$")
+            .replacing(.int, with: "^[-+]?(?:0b[0-1_]+|0o?[0-7_]+|0|[1-9][0-9_]*|0x[0-9a-fA-F_]+)$")
+        let root = try Yams.load(yaml: text, resolver)
+        let loads = ConfigShape.accepts(root)
+        guard let section = try section(in: try mapping(root)) else { return File(loads: loads) }
 
         let enabled = try mainSwitch(section["enabled"])
         _ = try flag(section["on_battery"])
@@ -164,10 +172,12 @@ package struct LocalOnlySettings: Equatable, Sendable {
             return source
         }
         let model = try scalar(section["model"]).trimmingCharacters(in: .whitespacesAndNewlines)
-        func says(_ key: String) -> Bool { section[key].map { !($0 is NSNull) } ?? false }
-        // "sources: []" is nothing ticked; no list at all is a damaged file.
-        guard !enabled || (!model.isEmpty && says("sources")) else { throw Refused() }
-        return File(settings: enabled ? Self(ticked: sources) : .off, enabled: enabled, saysEnabled: says("enabled"))
+        // "sources: []" is nothing ticked; no list, or an empty text or mapping
+        // in its place, is a damaged file.
+        let namesSources = section["sources"] is [Any] || !sources.isEmpty
+        guard !enabled || (!model.isEmpty && namesSources) else { throw Refused() }
+        let saysEnabled = section["enabled"].map { !($0 is NSNull) } ?? false
+        return File(settings: enabled ? Self(ticked: sources) : .off, enabled: enabled, saysEnabled: saysEnabled, loads: loads)
     }
 
     /// The one `local_only:` section under the one `ai:`, its keys in lower
@@ -175,7 +185,8 @@ package struct LocalOnlySettings: Equatable, Sendable {
     /// refused (Go: `config.CheckLocalOnlyUnambiguous`).
     private static func section(in root: [(key: String, value: Any)]) throws -> [String: Any]? {
         guard !root.contains(where: { $0.key == "ai.local_only" || $0.key.hasPrefix("ai.local_only.") }) else { throw Refused() }
-        let ais = try root.filter { $0.key == "ai" }.map { try mapping($0.value) }
+        // An "ai" that is no mapping names no section; `ConfigShape` refuses it.
+        let ais = root.filter { $0.key == "ai" }.map { (try? mapping($0.value)) ?? [] }
         let keys = ais.flatMap { $0 }
         guard !keys.contains(where: { $0.key.hasPrefix("local_only.") }) else { throw Refused() }
         let sections = keys.filter { $0.key == "local_only" }

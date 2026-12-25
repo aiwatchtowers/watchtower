@@ -73,7 +73,13 @@ func LocalOnlySpelled(data []byte) (enabled, sources bool) {
 		case "enabled":
 			enabled = v != nil
 		case "sources":
-			sources = v != nil
+			// An empty text or mapping decodes to no sources as well.
+			switch v := v.(type) {
+			case []any:
+				sources = true
+			case string:
+				sources = v != ""
+			}
 		}
 	}
 	return enabled, sources

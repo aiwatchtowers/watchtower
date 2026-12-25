@@ -40,6 +40,16 @@ type markerCase struct {
 	Config           *string
 	Marked, Unmarked []string
 	On               bool
+	Folder           bool
+}
+
+// newFile is newConfigFile for the case.
+func (tc markerCase) newFile(t *testing.T) {
+	t.Helper()
+	newConfigFile(t, tc.Config)
+	if tc.Folder {
+		require.NoError(t, os.Mkdir(flagConfig, 0o700))
+	}
 }
 
 // newConfigFile points this process at a config file it has never read; nil =
@@ -69,7 +79,7 @@ func TestLocalOnlyMarker_WhatANewProcessKeepsHere(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	for _, tc := range markerCases(t) {
 		t.Run(tc.Name, func(t *testing.T) {
-			newConfigFile(t, tc.Config)
+			tc.newFile(t)
 			assert.ElementsMatch(t, tc.Unmarked, keptRawSources(), "no marker: as before")
 			if tc.On {
 				assert.FileExists(t, flagConfig+markerSuffix)
@@ -77,7 +87,7 @@ func TestLocalOnlyMarker_WhatANewProcessKeepsHere(t *testing.T) {
 				assert.NoFileExists(t, flagConfig+markerSuffix)
 			}
 
-			newConfigFile(t, tc.Config)
+			tc.newFile(t)
 			markOn(t)
 			assert.ElementsMatch(t, tc.Marked, keptRawSources(), "marker")
 			assert.ElementsMatch(t, tc.Marked, tickedSources(currentLocalOnly()))
