@@ -48,12 +48,13 @@ An action the owner pressed fails at once with the reason and queues nothing.
 | Work | What happens |
 |---|---|
 | Batches | halved, down to one item |
+| A channel's digests (tracks) | split by topics; a topic that cannot be split spends an attempt of its digest |
 | A channel's window (digests, memory) | cut at a whole second, the older half first; one run can write several digests for a channel |
 | A mail thread (memory) | loses its older half until it fits |
 | Ideas consolidation | a short registry, then fewer units; one unit alone also drops the older part of the registry, down to its newest quarter |
 | Recap, chapters | given up: "This meeting is too long for the local model" |
 
-**Attempts.** Three for a channel's window or piece, a mail thread, an ideas unit and a reaction command, for local calls only; then the item is passed and counted (MEM-04, IDEA-01, REACT-03). Pipelines that had a limit keep it. Calls marked `LimitOnce` have nothing to skip.
+**Attempts.** Three for a channel's window or piece, a mail thread, an ideas unit and a reaction command, for local calls only; then the item is passed and counted (MEM-04, IDEA-01, REACT-03). Pipelines that had a limit keep it; tracks count a digest the local model gave up on here too (`internal/tracks/local_limit.go`). Calls marked `LimitOnce` have nothing to skip.
 
 **State.** Table `ai_local_state` (migration 00255): `waiting`, `failing` and `skipped` rows with ids only. A `waiting` row goes as soon as a call of its tag reaches the model. `failing` and `skipped` rows are deleted after 30 days (`phaseLocalState`). The settings screen shows how many items were skipped this week.
 

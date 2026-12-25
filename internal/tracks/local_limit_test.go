@@ -1,0 +1,287 @@
+package tracks
+
+import (
+	"context"
+	"fmt"
+	"log"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"watchtower/internal/aiconsent"
+	"watchtower/internal/db"
+	"watchtower/internal/digest"
+	"watchtower/internal/localonly"
+)
+
+const poisonTopic = "POISON-TOPIC"
+
+// smallGenerator is a local model that takes maxTopics topics (0: any number)
+// and never poisonTopic. It keeps the prompts it answered.
+type smallGenerator struct {
+	maxTopics int
+	response  string
+	refused   int
+	answered  []string
+	waitAfter int // answers before the model goes away, 0 for never
+	cloud     bool
+}
+
+func (g *smallGenerator) StaysLocal(context.Context) bool { return !g.cloud }
+
+func (g *smallGenerator) Generate(_ context.Context, sys, user, _ string) (string, *digest.Usage, string, error) {
+	prompt := sys + user
+	if g.waitAfter > 0 && len(g.answered) == g.waitAfter {
+		return "", nil, "", &localonly.Waiting{Reason: localonly.ServerDown}
+	}
+	topics := strings.Count(prompt, "\nTopic: ")
+	if g.maxTopics > 0 && topics > g.maxTopics || strings.Contains(prompt, poisonTopic) {
+		g.refused++
+		return "", nil, "", &localonly.ItemError{Kind: localonly.TooLong}
+	}
+	g.answered = append(g.answered, prompt)
+	return answerForFirstChannel(g.response, prompt), nil, "", nil
+}
+
+// timesAnswered is how often the text was in the answered prompts.
+func (g *smallGenerator) timesAnswered(text string) int {
+	n := 0
+	for _, prompt := range g.answered {
+		n += strings.Count(prompt, text)
+	}
+	return n
+}
+
+// localWindow is a seeded window and a way to run it.
+type localWindow struct {
+	t        *testing.T
+	db       *db.DB
+	gen      *smallGenerator
+	pipe     *Pipeline
+	response string // stores one track
+}
+
+func newLocalWindow(t *testing.T, channels int) *localWindow {
+	t.Helper()
+	database := testDB(t)
+	response := seedTrackWindow(t, database, channels)
+	cfg := testConfig()
+	cfg.AI.Workers = 1
+	gen := &smallGenerator{response: `[]`}
+	return &localWindow{t: t, db: database, gen: gen, response: response,
+		pipe: New(database, cfg, gen, log.Default())}
+}
+
+// run is a whole pipeline run: only a nil error lets the watermark move.
+func (w *localWindow) run() error {
+	w.t.Helper()
+	_, _, err := w.pipe.Run(aiconsent.WithAdmitted(context.Background(), "phase:tracks"))
+	return err
+}
+
+func (w *localWindow) digestOf(channelID string) int {
+	w.t.Helper()
+	var id int
+	require.NoError(w.t, w.db.QueryRow(`SELECT id FROM digests WHERE channel_id = ?`, channelID).Scan(&id))
+	return id
+}
+
+func (w *localWindow) addTopic(channelID, title string) {
+	w.t.Helper()
+	_, err := w.db.Exec(`INSERT INTO digest_topics (digest_id, idx, title, summary, decisions, action_items, situations, key_messages)
+		SELECT ?1, COUNT(*), ?2, 'More work.', '[]', '[{"text":"Do it","assignee":"@alice","status":"open"}]', '[]', '[]'
+		FROM digest_topics WHERE digest_id = ?1`, w.digestOf(channelID), title)
+	require.NoError(w.t, err)
+}
+
+func (w *localWindow) skipped() int {
+	w.t.Helper()
+	n, err := w.db.CountLocalSkipped(time.Now().Add(-time.Hour))
+	require.NoError(w.t, err)
+	return n
+}
+
+func (w *localWindow) failing() []string {
+	w.t.Helper()
+	items, err := w.db.LocalFailing("tracks.extract_batch")
+	require.NoError(w.t, err)
+	return items
+}
+
+// The first run is one batch far too long for the model: it is halved until it
+// fits, every channel is read, nothing is charged and the watermark moves.
+func TestLocalTooLong_FirstRunAsOneBatchIsSplit(t *testing.T) {
+	w := newLocalWindow(t, 8)
+	w.gen.maxTopics, w.gen.response = 2, w.response
+
+	require.NoError(t, w.run())
+
+	assert.Len(t, w.gen.answered, 4)
+	for i := 1; i <= 8; i++ {
+		assert.Equal(t, 1, w.gen.timesAnswered(fmt.Sprintf("(C%d)", i)), "channel C%d", i)
+	}
+	assert.Zero(t, retryDigestCount(t, w.db))
+	assert.Empty(t, w.failing())
+	assert.Zero(t, w.skipped())
+	tracks, err := w.db.GetAllActiveTracks()
+	require.NoError(t, err)
+	assert.NotEmpty(t, tracks)
+}
+
+// The second of three batches is too long.
+func TestLocalTooLong_BatchBetweenTwoNormalOnes(t *testing.T) {
+	w := newLocalWindow(t, 30)
+	w.gen.maxTopics = 10
+	entries := func(from, n int) []digestEntry {
+		var out []digestEntry
+		for i := from; i < from+n; i++ {
+			id := fmt.Sprintf("C%d", i)
+			d := db.Digest{ID: w.digestOf(id), ChannelID: id}
+			out = append(out, digestEntry{channelID: id, channelName: id, digests: []db.Digest{d},
+				topics: []db.DigestTopic{{DigestID: d.ID, Title: id}}, topicCount: 1})
+		}
+		return out
+	}
+
+	res := w.pipe.runTrackBatches(context.Background(), [][]digestEntry{entries(1, 5), entries(6, 20), entries(26, 5)}, "U1", "alice", 0, 1)
+
+	assert.Equal(t, 1, w.gen.refused)
+	assert.Equal(t, 4, res.succeeded)
+	assert.Zero(t, res.failed)
+	assert.Len(t, res.succeededDigests, 30)
+	for i := 1; i <= 30; i++ {
+		assert.Equal(t, 1, w.gen.timesAnswered(fmt.Sprintf("(C%d)", i)), "channel C%d", i)
+	}
+}
+
+// One channel alone is too long: its topics are split.
+func TestLocalTooLong_OneChannelIsSplitByTopics(t *testing.T) {
+	w := newLocalWindow(t, 1)
+	for i := range 4 {
+		w.addTopic("C1", fmt.Sprintf("Extra %d", i))
+	}
+	w.gen.maxTopics = 2
+
+	require.NoError(t, w.run())
+
+	assert.Equal(t, 1, w.gen.timesAnswered("Topic: API PR Review"))
+	for i := range 4 {
+		assert.Equal(t, 1, w.gen.timesAnswered(fmt.Sprintf("Topic: Extra %d", i)))
+	}
+	assert.Zero(t, retryDigestCount(t, w.db))
+}
+
+func TestSmallerBatch(t *testing.T) {
+	one := db.Digest{ID: 1}
+	two := db.Digest{ID: 2}
+	known := db.Digest{ID: 3} // its topics are all linked to a track already
+	topic := func(d db.Digest) db.DigestTopic { return db.DigestTopic{DigestID: d.ID} }
+	channel := digestEntry{channelID: "C1", digests: []db.Digest{one, two, known},
+		topics: []db.DigestTopic{topic(one), topic(two)}, topicCount: 2}
+
+	halves := smallerBatch([]digestEntry{channel})
+	require.Len(t, halves, 2)
+	assert.Equal(t, []db.Digest{one}, halves[0][0].digests, "a piece carries only the digests of its topics")
+	assert.Equal(t, []db.Digest{two}, halves[1][0].digests)
+	assert.Equal(t, 1, halves[0][0].topicCount)
+	assert.Empty(t, smallerBatch(halves[0]), "one topic of one digest cannot be split")
+
+	// The summaries of digests with no topic here go before the topic counts
+	// as too long.
+	channel.topics, channel.topicCount = channel.topics[:1], 1
+	alone := smallerBatch([]digestEntry{channel})
+	require.Len(t, alone, 1)
+	assert.Equal(t, []db.Digest{one}, alone[0][0].digests)
+}
+
+// Topics that cannot be split: the others are read and the watermark moves.
+// Their digest is owed until its third attempt, then counted as skipped and
+// not offered again, although a run without tracks reads the whole window anew.
+func TestLocalTooLong_UnsplittableTopicIsSkippedAtTheLimit(t *testing.T) {
+	w := newLocalWindow(t, 3)
+	w.addTopic("C2", poisonTopic)
+	w.addTopic("C2", poisonTopic) // two of them are one attempt at the digest
+
+	for attempt := 1; attempt <= 3; attempt++ {
+		require.NoError(t, w.run(), "attempt %d", attempt)
+		assert.Positive(t, w.gen.timesAnswered("(C1)"))
+		assert.Positive(t, w.gen.timesAnswered("(C2)"), "the good topic of the digest is read")
+		assert.Positive(t, w.gen.timesAnswered("(C3)"))
+		if attempt < 3 {
+			assert.Equal(t, 1, retryDigestCount(t, w.db))
+			assert.Zero(t, w.skipped())
+		}
+	}
+	assert.Zero(t, retryDigestCount(t, w.db))
+	assert.Equal(t, 1, w.skipped())
+
+	refused := w.gen.refused
+	require.NoError(t, w.run())
+	assert.Equal(t, refused, w.gen.refused, "a digest passed over is not offered again")
+
+	w.gen.cloud = true
+	require.NoError(t, w.run())
+	assert.Greater(t, w.gen.refused, refused, "the cloud is offered every digest")
+}
+
+// Nothing but the topic that cannot be split: the watermark waits for its
+// attempts, one a run, and then moves.
+func TestLocalTooLong_AloneHoldsTheWatermarkForItsAttempts(t *testing.T) {
+	w := newLocalWindow(t, 1)
+	_, err := w.db.Exec(`UPDATE digest_topics SET title = ?`, poisonTopic)
+	require.NoError(t, err)
+
+	for range 2 {
+		require.ErrorContains(t, w.run(), "all 1 track batch(es) failed")
+		assert.Equal(t, 1, retryDigestCount(t, w.db))
+	}
+	require.NoError(t, w.run())
+	assert.Equal(t, 1, w.skipped())
+	assert.Zero(t, retryDigestCount(t, w.db))
+	require.NoError(t, w.run())
+	assert.Equal(t, 1, w.skipped())
+}
+
+// The model goes away between two halves: no attempt is spent and the
+// watermark stays.
+func TestLocalTooLong_WaitBetweenHalves(t *testing.T) {
+	w := newLocalWindow(t, 8)
+	w.gen.maxTopics, w.gen.waitAfter = 4, 1
+
+	err := w.run()
+
+	require.True(t, digest.ProviderDeferred(err), "err = %v", err)
+	assert.Zero(t, retryDigestCount(t, w.db))
+	assert.Empty(t, w.failing())
+}
+
+// A success forgets the attempts counted before it.
+func TestLocalFailure_SuccessStartsTheCountOver(t *testing.T) {
+	w := newLocalWindow(t, 2)
+	w.addTopic("C1", poisonTopic)
+	require.NoError(t, w.run())
+	require.Len(t, w.failing(), 1)
+	assert.True(t, strings.HasPrefix(w.failing()[0], "C1@"), "an account purge finds it by its channel")
+
+	_, err := w.db.Exec(`UPDATE digest_topics SET title = 'Shorter' WHERE title = ?`, poisonTopic)
+	require.NoError(t, err)
+	require.NoError(t, w.run())
+	assert.Empty(t, w.failing())
+	assert.Zero(t, retryDigestCount(t, w.db))
+}
+
+// Once the source may leave this Mac, a failure is owed and not counted: the
+// cloud gets the digest in the next run.
+func TestLocalFailure_NothingCountsOnceTheSourceMayLeave(t *testing.T) {
+	w := newLocalWindow(t, 2)
+	w.addTopic("C1", poisonTopic)
+	w.gen.cloud = true
+
+	require.NoError(t, w.run())
+
+	assert.Empty(t, w.failing())
+	assert.Equal(t, 1, retryDigestCount(t, w.db))
+}

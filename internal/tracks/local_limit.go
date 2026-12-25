@@ -1,0 +1,120 @@
+package tracks
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"slices"
+	"time"
+
+	"watchtower/internal/db"
+	"watchtower/internal/digest"
+	"watchtower/internal/localonly"
+	"watchtower/internal/prompts"
+)
+
+// A batch too long for the local model is asked again at once in halves, down
+// to one channel and then by its topics. Only what cannot be split has failed.
+// A digest gets three attempts of the local model (ai_local_state): until then
+// it stays in the retry set, after the last one it is passed over and counted
+// as skipped. Cloud failures keep the attempts of the retry set itself.
+// internal/digest/local_limit.go does the same for channel digests.
+
+// smallerBatch returns what to ask the local model in place of a batch that is
+// too long for it, none when it cannot be made smaller.
+func smallerBatch(batch []digestEntry) [][]digestEntry {
+	if mid := len(batch) / 2; mid > 0 {
+		return [][]digestEntry{batch[:mid], batch[mid:]}
+	}
+	e := batch[0]
+	if mid := len(e.topics) / 2; mid > 0 {
+		return [][]digestEntry{{e.withTopics(e.topics[:mid])}, {e.withTopics(e.topics[mid:])}}
+	}
+	// The summaries of digests with no topic here are only context.
+	if less := e.withTopics(e.topics); len(less.digests) > 0 && len(less.digests) < len(e.digests) {
+		return [][]digestEntry{{less}}
+	}
+	return nil
+}
+
+// withTopics is the entry with these of its topics and the digests they are from.
+func (e digestEntry) withTopics(topics []db.DigestTopic) digestEntry {
+	e.topics, e.topicCount = topics, len(topics)
+	e.digests = slices.DeleteFunc(slices.Clone(e.digests), func(d db.Digest) bool {
+		return !slices.ContainsFunc(topics, func(t db.DigestTopic) bool { return t.DigestID == d.ID })
+	})
+	return e
+}
+
+func tooLongForLocal(err error) bool {
+	var item *localonly.ItemError
+	return errors.As(err, &item) && item.Kind == localonly.TooLong
+}
+
+// localItem is the digest in ai_local_state. It starts with the namespaced
+// channel id, by which an account purge finds it. A digest made anew keeps its
+// id and gets a new time, and with it attempts of its own.
+func localItem(d db.Digest) string { return fmt.Sprintf("%s@%d:%s", d.ChannelID, d.ID, d.CreatedAt) }
+
+// staysLocal reports whether a batch would run on the local model now.
+func (p *Pipeline) staysLocal(ctx context.Context) bool {
+	return digest.StaysLocal(digest.WithSource(ctx, prompts.TracksExtractBatch), p.generator)
+}
+
+// withoutSkipped leaves out the digests the local model gave up on. The cloud
+// gets every one.
+func (p *Pipeline) withoutSkipped(ctx context.Context, digests []db.Digest) []db.Digest {
+	if !p.staysLocal(ctx) {
+		return digests
+	}
+	return slices.DeleteFunc(digests, func(d db.Digest) bool {
+		skipped, err := p.db.IsLocalSkipped(prompts.TracksExtractBatch, localItem(d))
+		if err != nil {
+			p.logger.Printf("tracks: warning: %v", err)
+		}
+		return skipped
+	})
+}
+
+// countLocalFailures counts one attempt for each digest the local model failed
+// at in this run, however many pieces of it failed, and forgets the attempts at
+// those that succeeded. The ones with attempts left go to res.owed. Nothing
+// counts once the source may leave this Mac: the cloud gets them next.
+func (p *Pipeline) countLocalFailures(ctx context.Context, res *trackBatchResult) {
+	failed := map[int]bool{}
+	for _, d := range res.localFailed {
+		if failed[d.ID] {
+			continue
+		}
+		failed[d.ID] = true
+		if p.staysLocal(ctx) {
+			attempts, skipped, err := p.db.RecordLocalFailure(prompts.TracksExtractBatch, localItem(d), time.Now())
+			if err != nil {
+				p.logger.Printf("tracks: warning: %v", err)
+			}
+			if skipped {
+				p.logger.Printf("tracks: digest %d of channel %s: the local model failed %d times, passing it over", d.ID, d.ChannelID, attempts)
+				continue
+			}
+		}
+		res.owed = append(res.owed, d.ID)
+	}
+
+	if res.aborted != nil {
+		return // a digest may have succeeded only in part
+	}
+	failing, err := p.db.LocalFailing(prompts.TracksExtractBatch)
+	if err != nil {
+		p.logger.Printf("tracks: warning: %v", err)
+	}
+	if len(failing) == 0 {
+		return
+	}
+	for _, d := range res.succeededDigests {
+		if item := localItem(d); !failed[d.ID] && slices.Contains(failing, item) {
+			if err := p.db.ClearLocalState(prompts.TracksExtractBatch, item); err != nil {
+				p.logger.Printf("tracks: warning: %v", err)
+			}
+		}
+	}
+}

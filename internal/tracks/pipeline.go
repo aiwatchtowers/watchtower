@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -357,6 +358,7 @@ func (p *Pipeline) RunForWindow(ctx context.Context, owner db.Owner, from, to fl
 		return 0, err
 	}
 	fresh, retry, retryIDs := p.splitRetryDigests(digests)
+	fresh, retry = p.withoutSkipped(ctx, fresh), p.withoutSkipped(ctx, retry)
 
 	stored, res, err := p.extractFromDigests(ctx, owner, fresh, retry, from, to)
 	if err == nil || res.aborted != nil || res.failed > 0 {
@@ -414,7 +416,13 @@ func (p *Pipeline) splitRetryDigests(digests []db.Digest) (fresh, retry []db.Dig
 // anyway): it adds nothing new to the set and charges an owed digest at most
 // once per UTC day, so each UTC day an outage touches costs an owed digest one
 // attempt, while a digest that fails even on its own still gives up.
+//
+// A digest the local model failed at has its attempts counted elsewhere
+// (countLocalFailures): it only stays in the set while it has some left.
 func (p *Pipeline) settleRetryDigests(retryIDs map[int]bool, res trackBatchResult) error {
+	if err := p.db.OweTrackRetryDigests(res.owed); err != nil {
+		return err
+	}
 	var charged, chargedDaily []int
 	if res.succeeded > 0 {
 		charged = res.failedDigests
@@ -425,15 +433,15 @@ func (p *Pipeline) settleRetryDigests(retryIDs map[int]bool, res trackBatchResul
 			}
 		}
 	}
-	failed := make(map[int]bool, len(res.failedDigests))
-	for _, id := range res.failedDigests {
+	failed := make(map[int]bool, len(res.failedDigests)+len(res.owed))
+	for _, id := range slices.Concat(res.failedDigests, res.owed) {
 		failed[id] = true
 	}
 	var done []int
 	if res.aborted != nil {
-		for _, id := range res.succeededDigests {
-			if retryIDs[id] && !failed[id] {
-				done = append(done, id)
+		for _, d := range res.succeededDigests {
+			if retryIDs[d.ID] && !failed[d.ID] {
+				done = append(done, d.ID)
 			}
 		}
 	} else {
@@ -498,6 +506,7 @@ func (p *Pipeline) extractFromDigests(ctx context.Context, owner db.Owner, fresh
 		len(allEntries), totalTopicCount, userName, len(batches)))
 
 	res = p.runTrackBatches(ctx, batches, userID, userName, from, to)
+	p.countLocalFailures(ctx, &res)
 
 	p.LastStepDurationSeconds = 0 // reset to avoid duplicate step recording on final progress
 	p.progress(len(batches), len(batches), fmt.Sprintf("Found %d tracks for @%s across %d channels", res.stored, userName, len(allEntries)))
@@ -511,7 +520,7 @@ func (p *Pipeline) extractFromDigests(ctx context.Context, owner db.Owner, fresh
 		// Neither a shutdown nor a wait for the model is a batch failure, but the window is unfinished either way.
 		return res.stored, res, fmt.Errorf("track extraction interrupted after %d of %d batch(es): %w",
 			res.succeeded+res.failed, len(batches), res.aborted)
-	case res.succeeded == 0 && res.failed > 0:
+	case res.succeeded == 0 && len(res.failedDigests)+len(res.owed) > 0: // none left: the local model gave up on all of it
 		return res.stored, res, fmt.Errorf("all %d track batch(es) failed, last error: %w", res.failed, res.lastErr)
 	}
 	return res.stored, res, nil // partial success only: at least one batch stored tracks; the failed batches' digests go to the retry set
@@ -810,18 +819,22 @@ type trackBatchResult struct {
 	failed    int
 	lastErr   error
 	aborted   error // non-nil when the loop stopped early: ctx was cancelled, or the model call has to wait
-	// Digest ids of the batches that stored/failed, for the retry set.
-	succeededDigests []int
+	// The digests of the batches that stored/failed, for the retry set.
+	succeededDigests []db.Digest
 	failedDigests    []int
+	localFailed      []db.Digest // of the batches the local model failed at
+	owed             []int       // of localFailed, those with attempts left (countLocalFailures)
 }
 
 // runTrackBatches runs each AI batch sequentially (per-batch errors logged but
 // don't abort the run) and reports how many batches stored tracks, how many
 // failed, and the last failure — so an all-failed window can be surfaced as an
-// error instead of being stamped as a clean run with zero tracks.
+// error instead of being stamped as a clean run with zero tracks. A batch too
+// long for the local model is replaced by its parts.
 func (p *Pipeline) runTrackBatches(ctx context.Context, batches [][]digestEntry, userID, userName string, from, to float64) trackBatchResult {
 	var res trackBatchResult
-	for i, batch := range batches {
+	for i := 0; i < len(batches); i++ {
+		batch := batches[i]
 		if err := ctx.Err(); err != nil {
 			res.aborted = err
 			break
@@ -856,13 +869,26 @@ func (p *Pipeline) runTrackBatches(ctx context.Context, batches [][]digestEntry,
 				res.aborted = err
 				break
 			}
+			if tooLongForLocal(err) {
+				if parts := smallerBatch(batch); len(parts) > 0 {
+					batches = slices.Concat(batches[:i], parts, batches[i+1:])
+					i-- // the first part takes this place
+					continue
+				}
+			}
 			res.failed++
 			res.lastErr = err
-			res.failedDigests = appendBatchDigestIDs(res.failedDigests, batch)
+			if localonly.IsItemError(err) {
+				res.localFailed = append(res.localFailed, batchDigests(batch)...)
+			} else {
+				for _, d := range batchDigests(batch) {
+					res.failedDigests = append(res.failedDigests, d.ID)
+				}
+			}
 		} else {
 			res.stored += n
 			res.succeeded++
-			res.succeededDigests = appendBatchDigestIDs(res.succeededDigests, batch)
+			res.succeededDigests = append(res.succeededDigests, batchDigests(batch)...)
 		}
 		p.LastStepDurationSeconds = time.Since(stepStart).Seconds()
 		p.progress(i+1, len(batches), fmt.Sprintf("Batch %d/%d done (%d tracks)", i+1, len(batches), n))
@@ -870,14 +896,13 @@ func (p *Pipeline) runTrackBatches(ctx context.Context, batches [][]digestEntry,
 	return res
 }
 
-// appendBatchDigestIDs appends the ids of every digest a batch covered.
-func appendBatchDigestIDs(ids []int, batch []digestEntry) []int {
+// batchDigests returns every digest a batch covered.
+func batchDigests(batch []digestEntry) []db.Digest {
+	var digests []db.Digest
 	for _, e := range batch {
-		for _, d := range e.digests {
-			ids = append(ids, d.ID)
-		}
+		digests = append(digests, e.digests...)
 	}
-	return ids
+	return digests
 }
 
 // digestEntry represents a channel's digest data for batch processing.

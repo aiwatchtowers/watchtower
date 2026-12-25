@@ -282,10 +282,10 @@ func slackSteps(s *purgeSteps, id int64) {
 	s.del("people card exclusions", "people_card_exclusions", inRange("user_id"), lo, hi)
 	s.del("user interactions", "user_interactions", `(user_a >= ? AND user_a < ?) OR (user_b >= ? AND user_b < ?)`, lo, hi, lo, hi)
 
-	// Channel digests and reactions the local model failed at: their items
-	// start with the namespaced channel id.
+	// Channel digests, the same for tracks, and reactions the local model
+	// failed at: their items start with the namespaced channel id.
 	s.del("local model state", "ai_local_state",
-		`tag IN ('digest.channel', 'reactioncmd.command') AND item >= ? AND item < ?`, lo, hi)
+		`tag IN ('digest.channel', 'tracks.extract_batch', 'reactioncmd.command') AND item >= ? AND item < ?`, lo, hi)
 
 	// Account-keyed ledgers and links.
 	s.del("issue links", "issue_slack_links", inRange("channel_id"), lo, hi)
