@@ -45,7 +45,9 @@ type Applier struct {
 	// process's own), read only for a harness file: its variables may move the
 	// agent's config folder (harness.CoachFolders). nil means the default one.
 	LoginEnv func() map[string]string
-	Now      func() time.Time
+	// Getenv is Env.Getenv: the environment the modules' facets read.
+	Getenv func(string) string
+	Now    func() time.Time
 	// RepoState reads the git state of one workbench repository file
 	// (folder, its relative path); RepoBranch the branch checked out in a
 	// workbench folder ("detached:<short sha>" for a detached HEAD). Both are
@@ -74,7 +76,7 @@ type Applier struct {
 
 // env is where a's file destinations live.
 func (a *Applier) env() Env {
-	return Env{Home: a.Home, CodexHome: a.CodexHome, LoginEnv: a.LoginEnv, RepoState: a.RepoState}
+	return Env{Home: a.Home, CodexHome: a.CodexHome, LoginEnv: a.LoginEnv, Getenv: a.Getenv, RepoState: a.RepoState}
 }
 
 func (a *Applier) now() time.Time {
@@ -113,7 +115,7 @@ func (a *Applier) Accept(id int64, edited string) (AcceptResult, error) {
 	if p.Destination == DestPackOverlay {
 		r.PackCopiesUpdated, r.PackCopiesDrifted = a.rerenderPack(p.Skill)
 	}
-	if isRepoFile(p.Destination) {
+	if isRepoDest(p.Destination) {
 		r.WrittenPath, _ = RepoRelPath(p.Destination, p.Skill)
 	}
 	return r, nil
@@ -142,7 +144,7 @@ func (a *Applier) accept(p db.CoachProposal, edited string) (AcceptResult, error
 	// only, never on both sides.
 	now := a.now().UTC().Truncate(time.Second)
 	folder, pr := "", false
-	if isRepoFile(p.Destination) {
+	if isRepoDest(p.Destination) {
 		var err error
 		if folder, pr, err = a.repoRoute(p); err != nil { // a no_gh refusal needs no measure
 			return AcceptResult{}, fmt.Errorf("coach proposal %d (%s): %w", id, p.Destination, err)
@@ -165,7 +167,7 @@ func (a *Applier) accept(p db.CoachProposal, edited string) (AcceptResult, error
 // repository file of a pull-request folder.
 func (a *Applier) acceptLocal(p db.CoachProposal, edited string, baseline db.CoachBaseline, now time.Time) (string, error) {
 	id := p.ID
-	if isRepoFile(p.Destination) {
+	if isRepoDest(p.Destination) {
 		// The git check is not repeated after the write, which makes the path
 		// dirty itself (spec §4.3a).
 		if err := a.checkRepo(p); err != nil {
@@ -396,10 +398,10 @@ func (a *Applier) claudeMDPath() (string, error) {
 // (a symlink, invalid JSON) is an error here, not an empty list.
 func (a *Applier) readCurrent(p db.CoachProposal) (CurrentText, error) {
 	t := CurrentText{Destination: p.Destination, WorkbenchID: p.WorkbenchID, PromptID: p.PromptID, Skill: p.Skill}
-	if isGlobal(p.Destination) && p.WorkbenchID != 0 {
+	if isGlobalDest(p.Destination) && p.WorkbenchID != 0 {
 		return CurrentText{}, errors.New("this destination has no per-workbench text")
 	}
-	switch p.Destination {
+	switch destClass(p.Destination) {
 	case DestSession, DestProcedure, DestChat:
 		t.Budget = BudgetOf(p.Destination, "")
 		var o db.OwnerInstructions
@@ -446,18 +448,14 @@ func (a *Applier) readCurrent(p db.CoachProposal) (CurrentText, error) {
 			return CurrentText{}, err
 		}
 		t.WorkbenchID, t.PromptID = p.WorkbenchID, p.PromptID
-	case DestClaudeSkillUser, DestCodexSkillUser, DestCodexAgentsMDUser, DestCodexRulesAllow:
+	case DestClaudeSkillUser, DestCodexSkillUser, DestCodexAgentsMDUser, DestCodexRulesAllow,
+		moduleSkillUser, moduleInstructionsUser:
 		return a.readUserFile(p, t)
-	case DestRepoClaudeMD, DestRepoAgentsMD, DestRepoClaudeSkill, DestRepoCodexSkill, DestRepoWorkflow:
+	case DestRepoClaudeMD, DestRepoAgentsMD, DestRepoClaudeSkill, DestRepoCodexSkill, DestRepoWorkflow,
+		moduleSkillRepo, moduleInstructionsRepo:
 		return a.readRepo(p, t)
 	default:
-		switch f, ok := harnessFileOf(p.Destination); {
-		case !ok:
-			return CurrentText{}, errors.New("unknown destination")
-		case f.repo():
-			return a.readRepo(p, t)
-		}
-		return a.readUserFile(p, t)
+		return CurrentText{}, errors.New("unknown destination")
 	}
 	return t, nil
 }
@@ -494,7 +492,7 @@ type written struct {
 
 // writeDestination writes after to p's destination, which holds cur.
 func (a *Applier) writeDestination(p db.CoachProposal, cur CurrentText, after string, now time.Time) (written, error) {
-	switch p.Destination {
+	switch destClass(p.Destination) {
 	case DestSession, DestProcedure, DestChat:
 		ok, err := a.swapText(p, cur.Text, after)
 		if err != nil {
@@ -516,20 +514,16 @@ func (a *Applier) writeDestination(p db.CoachProposal, cur CurrentText, after st
 		return a.writeAllow(p, cur, after)
 	case DestClaudeMDUser:
 		return a.writeClaudeMD(cur, after)
-	case DestClaudeSkillUser, DestCodexSkillUser, DestCodexAgentsMDUser, DestCodexRulesAllow:
+	case DestClaudeSkillUser, DestCodexSkillUser, DestCodexAgentsMDUser, DestCodexRulesAllow,
+		moduleSkillUser, moduleInstructionsUser:
 		// The Codex rules too: after is the whole file, its old text plus the
 		// added lines (ValidateAfter).
 		return a.writeUserFile(p, cur, after)
-	case DestRepoClaudeMD, DestRepoAgentsMD, DestRepoClaudeSkill, DestRepoCodexSkill, DestRepoWorkflow:
+	case DestRepoClaudeMD, DestRepoAgentsMD, DestRepoClaudeSkill, DestRepoCodexSkill, DestRepoWorkflow,
+		moduleSkillRepo, moduleInstructionsRepo:
 		return a.writeRepoFile(p, cur, after)
 	}
-	switch f, ok := harnessFileOf(p.Destination); {
-	case !ok:
-		return written{}, errNotSupported
-	case f.repo():
-		return a.writeRepoFile(p, cur, after)
-	}
-	return a.writeUserFile(p, cur, after)
+	return written{}, errNotSupported
 }
 
 // writeAllow appends the rules the proposal adds (after − its before-text);
@@ -623,7 +617,7 @@ func (a *Applier) writeUserFile(p db.CoachProposal, cur CurrentText, after strin
 
 // restoreDestination puts p's before-state back (see Rollback).
 func (a *Applier) restoreDestination(p db.CoachProposal, cur CurrentText, now time.Time) error {
-	switch p.Destination {
+	switch destClass(p.Destination) {
 	case DestSession, DestProcedure, DestChat:
 		ok, err := a.swapText(p, cur.Text, p.BeforeText)
 		if err == nil && !ok {
@@ -653,7 +647,7 @@ func (a *Applier) restoreDestination(p db.CoachProposal, cur CurrentText, now ti
 			return err
 		}
 		return nil
-	case DestClaudeSkillUser, DestCodexSkillUser, DestCodexAgentsMDUser:
+	case DestClaudeSkillUser, DestCodexSkillUser, DestCodexAgentsMDUser, moduleSkillUser, moduleInstructionsUser:
 		return a.restoreUserFile(p, cur)
 	case DestCodexRulesAllow:
 		// Only the lines this proposal added go, from the text Rollback read;
@@ -674,16 +668,11 @@ func (a *Applier) restoreDestination(p db.CoachProposal, cur CurrentText, now ti
 			return err
 		}
 		return nil
-	case DestRepoClaudeMD, DestRepoAgentsMD, DestRepoClaudeSkill, DestRepoCodexSkill, DestRepoWorkflow:
+	case DestRepoClaudeMD, DestRepoAgentsMD, DestRepoClaudeSkill, DestRepoCodexSkill, DestRepoWorkflow,
+		moduleSkillRepo, moduleInstructionsRepo:
 		return a.restoreRepoFile(p, cur)
 	}
-	switch f, ok := harnessFileOf(p.Destination); {
-	case !ok:
-		return errNotSupported
-	case f.repo():
-		return a.restoreRepoFile(p, cur)
-	}
-	return a.restoreUserFile(p, cur)
+	return errNotSupported
 }
 
 // restoreUserFile is Rollback of a user skill or AGENTS.md. Like CLAUDE.md:

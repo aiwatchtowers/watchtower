@@ -379,6 +379,7 @@ type Host struct {
 	gateEpoch     uint64 // the epoch the gate opened for; 0: closed
 	handingBack   bool
 	running       bool // a gated phase is open
+	calls         int  // tower calls open (CallStart)
 	formatBlocked bool // a pulled batch of a newer format waits
 	hubOff        bool
 	fenced        bool // Task 35: the unlinker fences this host (Fenced)
@@ -522,6 +523,35 @@ func (h *Host) PhaseStart(name string) bool {
 	}
 	h.running = true
 	return true
+}
+
+// CallStart opens a tower call that may leave a ledger row to settle (a
+// non-idempotent write's begun row, voided or finished when it ends; a
+// guarded press's record, written after its effect) when
+// this host holds (HeldNow), and says whether it did; a true answer is
+// closed with CallEnd. A hand-back waits for open calls, as for a phase,
+// so it never ships a begun row whose call has yet to settle it. Unlike
+// a phase, calls overlap.
+func (h *Host) CallStart() bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if _, ok := h.heldLocked(); !ok {
+		return false
+	}
+	h.calls++
+	return true
+}
+
+// CallEnd closes a call CallStart opened; the last one kicks a tick, so a
+// hand-back that waited for it goes on.
+func (h *Host) CallEnd() {
+	h.mu.Lock()
+	h.calls--
+	last := h.calls == 0
+	h.mu.Unlock()
+	if last {
+		h.Kick()
+	}
 }
 
 // PhaseEnd closes the open gated phase, if any, and kicks a ship.

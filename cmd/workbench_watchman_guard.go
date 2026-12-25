@@ -164,13 +164,14 @@ func readWatchmanGuard(deps watchmanGuardDeps, rowID int64) (r watchmanGuardRead
 // armed and whether the denial was printed, for the panic path.
 type watchmanGuardRun struct {
 	stdout        io.Writer
+	h             harness.Harness
 	armed, denied bool
 }
 
 func (g *watchmanGuardRun) deny(limit watchman.HardLimit) {
 	if !g.denied {
 		g.denied = true
-		writeToolDenial(g.stdout, watchmanGuardReason(limit))
+		writeToolDenial(g.stdout, g.h, watchmanGuardReason(limit))
 	}
 }
 
@@ -192,7 +193,7 @@ func runWatchmanGuard(stdin io.Reader, stdout, stderr io.Writer, h harness.Harne
 	if !ok || err != nil {
 		return
 	}
-	g := &watchmanGuardRun{stdout: stdout}
+	g := &watchmanGuardRun{stdout: stdout, h: h}
 	defer func() {
 		if p := recover(); p != nil && g.armed {
 			g.deny(watchman.LimitUnreadable)

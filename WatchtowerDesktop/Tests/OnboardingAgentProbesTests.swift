@@ -1,4 +1,5 @@
 import Darwin
+import WatchtowerTestSupport
 import XCTest
 @testable import WatchtowerCore
 @testable import WatchtowerDesktop
@@ -32,6 +33,31 @@ final class OnboardingAgentProbesTests: XCTestCase {
             watchtower: watchtower,
             helpTimeout: helpTimeout
         )
+    }
+
+    private struct WriteFailed: Error {}
+
+    /// Continue writes the default agent, then the provider. A failure
+    /// between the two leaves `ai.provider` as it was; the next Continue
+    /// writes what is missing.
+    func testSaveAgentWritesTheProviderLast() async throws {
+        var calls: [[String]] = []
+        try await OnboardingGoalsModel.saveAgent("copilot", defaultAgent: "claude") { calls.append($0) }
+        XCTAssertEqual(calls, [["config", "set", "workbench.default_agent", "copilot"], ["config", "set", "ai.provider", "copilot"]])
+
+        calls = []
+        do {
+            try await OnboardingGoalsModel.saveAgent("copilot", defaultAgent: "claude") {
+                calls.append($0)
+                throw WriteFailed()
+            }
+            XCTFail("the failure must reach Continue")
+        } catch is WriteFailed {}
+        XCTAssertEqual(calls, [["config", "set", "workbench.default_agent", "copilot"]])
+
+        calls = []
+        try await OnboardingGoalsModel.saveAgent("copilot", defaultAgent: "copilot") { calls.append($0) }
+        XCTAssertEqual(calls, [["config", "set", "ai.provider", "copilot"]])
     }
 
     func testResolveFollowsSymlinks() throws {
@@ -100,6 +126,18 @@ final class OnboardingAgentProbesTests: XCTestCase {
         XCTAssertEqual(claude?.contains("args: auth --help"), true)
         XCTAssertEqual(claude?.contains("err"), true, "stderr is captured too")
         XCTAssertEqual(codex?.contains("args: login --help"), true)
+    }
+
+    /// #3572: a pipe numbered `OPEN_MAX` or above still reaches the child.
+    func testHelpIsReadThroughAHighDescriptor() async throws {
+        let echo = try script("agent", "echo out; echo err >&2")
+        let high = try HighDescriptors()
+        defer { high.release() }
+        try high.occupyTheLowOnes()
+
+        let text = await OnboardingAgentProbes.helpText(.claude, executable: echo, environment: [:], timeout: 5)
+
+        XCTAssertEqual(text, "out\nerr\n")
     }
 
     func testHelpProbeTimesOutAndReapsItsGroup() async throws {

@@ -8,7 +8,16 @@ The sessions of one workbench can find each other, post to shared channels, mark
 Two agents on one bench used to see only each other's live sessions, and a message to a stopped one was refused. Now an agent finds who worked on what, posts a note the others read when they want, claims a migration number or a file so no one else takes it, and sends a follow-up to a session that finished. You read their messages to each other in [Workchat](workchat.md#read-messages-between-agents), channel posts with `watchtower workbench channel read --workbench N` and claims with `watchtower workbench claim list --workbench N`, and switch the waking off with one command.
 
 ## How it works
-<!-- learn: none -->
+<!-- learn
+id: agents-together-draft-stays
+title: Agent messages leave your draft alone
+text: Keep typing in a running session: agent messages and your ask answers arrive without touching your draft.
+area: development
+level: next
+kind: tip
+since: 0.35.2
+action: nav:projects
+-->
 
 **Directory.** An agent lists the bench's sessions, running ones first, and with stopped ones of the last 30 days on request. Each row shows the target, branch, last finish summary, claims and whether a message would wake it.
 
@@ -20,7 +29,7 @@ Two agents on one bench used to see only each other's live sessions, and a messa
 
 A session is woken only when all of these hold:
 
-- Its agent is Claude Code. A Codex session is never woken: its message waits until you resume it yourself.
+- Its agent is Claude Code. A Codex, OpenCode or Copilot session is never woken: its message waits until you resume it yourself.
 - It has run with Watchtower's state hooks before. A session in a folder without the hooks, or one whose last run kept no run mark (for example an old one cleared before this update), waits for you to open it.
 - A finished session is woken only by the session that started it.
 - Its target is not done, dismissed or archived, and no other session of the same Watchman target is running.
@@ -32,7 +41,7 @@ A message that waits 7 days with no run is dropped as expired, and its sender is
 
 **What stays yours.** A post, a claim or a message from another agent never answers your asks, approves anything or changes your instructions. A wake never happens while the session runs.
 
-**While you type.** Watchtower's messages reach a running Claude Code or Codex session through the agent's own input, not the terminal prompt. They arrive while you type, your draft stays as it is, and nothing is sent for you. A session with no such input yet (one just switched to another thread, for example) still gets the line typed, after it waits for an empty prompt. Your own words from the phone still wait for an empty prompt. A session that was open before the update changes after you restart it. If Watchtower can't tell that a message arrived, the sender is told it **may have arrived** and nothing is sent twice.
+**While you type.** Watchtower's messages reach a running Claude Code or Codex session through the agent's own input, not the terminal prompt. They arrive while you type, your draft stays as it is, and nothing is sent for you. An OpenCode or Copilot session has no such input, and another session may not have it yet (one just switched to another thread, for example): it still gets the line typed, after it waits for an empty prompt. Your own words from the phone still wait for an empty prompt. A session that was open before the update changes after you restart it. If Watchtower can't tell that a message arrived, the sender is told it **may have arrived** and nothing is sent twice.
 
 ## Using it
 

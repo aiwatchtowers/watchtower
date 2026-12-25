@@ -60,12 +60,12 @@ func (module) Presentation() harness.Presentation {
 // the config, else the Env's lookup (its override first), then the launch
 // flags. No codex binary is harness.ErrBinaryNotFound (and still
 // devpack.ErrCodexNotFound).
-func (module) CLILaunchArgs(e harness.Env, bin string, workbenchID int64) (harness.LaunchArgs, error) {
+func (module) CLILaunchArgs(e harness.Env, s harness.SessionLaunch) (harness.LaunchArgs, error) {
 	find := func() (string, error) { return FindBinary(""), nil }
 	if o, ok := e.Overrides[ID]; ok && o.Binary != nil {
 		find = o.Binary
 	}
-	la, err := CodexLaunchArgs(e.Config, bin, workbenchID, find)
+	la, err := CodexLaunchArgs(e.Config, s.CLI, s.WorkbenchID, find)
 	if errors.Is(err, devpack.ErrCodexNotFound) {
 		return la, fmt.Errorf("%w: %w", harness.ErrBinaryNotFound, err)
 	}

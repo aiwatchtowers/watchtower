@@ -391,6 +391,12 @@ func TestSession_AgentDefaultAndPermission(t *testing.T) {
 // default agent is claude.
 func sessDryRun(t *testing.T, perms []string, script string, scope func(wb int64) automations.Scope) *automations.DryRunReport {
 	t.Helper()
+	return sessDryRunDefault(t, "claude", perms, script, scope)
+}
+
+// sessDryRunDefault is sessDryRun with workbench.default_agent agent.
+func sessDryRunDefault(t *testing.T, agent string, perms []string, script string, scope func(wb int64) automations.Scope) *automations.DryRunReport {
+	t.Helper()
 	d := db.OpenTestDB(t)
 	wb, _ := newWorkbench(t, d)
 	r, err := automations.ParseRecipe("review", []byte(sessRecipeText(perms, "", script)), scope(wb))
@@ -398,7 +404,7 @@ func sessDryRun(t *testing.T, perms []string, script string, scope func(wb int64
 		t.Fatalf("ParseRecipe: %v", err)
 	}
 	b := automations.Backends{DB: d, Registry: fakeTools(), Clock: automationstest.NewFakeClock(exStart),
-		Workbench: automations.NewWorkbenchResolver(d, func() string { return "claude" }, func(string) bool { return false })}
+		Workbench: automations.NewWorkbenchResolver(d, func() string { return agent }, func(string) bool { return false })}
 	rep, err := automations.DryRunInMemory(context.Background(), b, r, automations.DryRunOptions{})
 	if err != nil {
 		t.Fatal(err)
@@ -603,8 +609,7 @@ func TestSessionWait_NotWatchedEndsAtOnceWithReason(t *testing.T) {
 func TestSessionWait_LostEventsEndAsNotWatched(t *testing.T) {
 	// Only this test needs a hook-plugin kind; the package's others read the
 	// registry without the harness modules.
-	prev := agentkind.Registry()
-	t.Cleanup(func() { agentkind.SetView(func() []agentkind.Descriptor { return prev }) })
+	t.Cleanup(agentkind.KeepView())
 	agentkind.SetView(func() []agentkind.Descriptor {
 		return []agentkind.Descriptor{{Kind: "opencode", Label: "opencode", DisplayName: "OpenCode", HookPlugin: true}}
 	})

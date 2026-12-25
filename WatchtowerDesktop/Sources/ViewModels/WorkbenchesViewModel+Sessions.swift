@@ -1256,11 +1256,13 @@ extension WorkbenchesViewModel {
     /// Why a new session of `agent` is refused before anything is written,
     /// nil when it may start. An agent no registry row has (an unknown
     /// `workbench.default_agent`) is refused by name before the policy reads
-    /// it: never run as another (spec P1); then an agent the organization's
-    /// policy forbids (#608). `createAndActivate` checks every start with it;
+    /// it: never run as another (spec P1); then one whose launch is not built
+    /// yet, with its reason; then an agent the organization's policy forbids
+    /// (#608). `createAndActivate` checks every start with it;
     /// the hand-off sheet asks it before it closes.
     func newSessionRefusal(agent: AgentKind) -> String? {
         guard agent.isKnown else { return AgentChoicePresentation.unknownDefaultAgentRefusal(agent) }
+        if let refusal = agent.launchRefusal { return refusal }
         return ConnectionTest.policyRefusal(provider: agent.rawValue, policy: managedPolicy())
     }
 
@@ -1514,6 +1516,7 @@ extension WorkbenchesViewModel {
             throw await failedMove(row, message: notice ?? reason, ticket: ticket, start: start)
         }
         setStartNotice(placing.folder.notice, notice, projectID: projectID, start: start)
+        noteHookSentence(of: notice, row: id, agent: agent, projectID: projectID)
         let isLatest = ticket.map { isLatestSwitch($0, projectID: projectID) } ?? false
         let previous = terminalCenter?.focusOrder.last
         if ticket != nil { notYetTitledStreak[id] = nil }
@@ -1733,6 +1736,7 @@ extension WorkbenchesViewModel {
             default:
                 resumeStarts[row.id] = nil
             }
+            showLaunchNotice(center.launchNotice[row.id], of: row)
             // Asked again: a later switch may have begun during the awaits.
             if let ticket, isLatestSwitch(ticket, projectID: row.projectID) { center.focus(row.id) }
         }
@@ -2016,6 +2020,7 @@ extension WorkbenchesViewModel {
     func forgetProcessState(_ sessionID: Int64) {
         resumeStarts[sessionID] = nil
         resumeFailed.remove(sessionID)
+        launchNoticeLines[sessionID] = nil
         // A deleted session's overview run never outlives it.
         reviewModels.removeValue(forKey: sessionID)?.shutDown()
         feedStores[sessionID] = nil

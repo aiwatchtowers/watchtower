@@ -101,8 +101,22 @@
 
 **Locked since:** 2026-12-08
 
+## FEED-07 — Copilot's event log is only read
+
+**Status:** Enforced
+
+**Observable:** the feed and turn readers of a Copilot session leave its `events.jsonl` as it is: the same bytes, the same modification time and no file beside it.
+
+**Why locked:** Copilot is the file's only writer and resumes from it; a write of ours could cost the owner the conversation. It is FEED-01's read-only rule for a third transcript format.
+
+**Test guards:**
+- `internal/harness/copilot/feed_events_test.go::TestFeed01_CopilotReaderLeavesTranscriptUntouched`
+
+**Locked since:** 2026-12-25
+
 ## Changelog
 
+- 2026-12-25 (Copilot documentation, #3084): FEED-07 added for Copilot's `events.jsonl`; its guard exists since the Copilot feed reader. No other entry changed.
 - 2026-12-13 (phone live feedback, #2935-#2939, owner approval ask #2453, decision #99; spec `docs/superpowers/specs/2026-12-13-phone-live-feedback-design.md`): FEED-05 amended — the payload gains the additive `activity` object (exact keys in the text above). Strengthening of the guard, none relaxed: `TestFeed05_MatchesKitFixtureKeys` now pins `activity` against the Kit fixture (every key, nested), its presence on a live main chat and its absence on the tail and on a subagent payload. The 5-minute watch, in-memory payloads, FEED-02 kinds and the caps are unchanged.
 - 2026-12-08 (board #2713, final review fix wave; owner-delegated rulings in the plan ledger): strengthening, no guard relaxed. FEED-05: the tail carries `partial: true` (`TestFeed05_MatchesKitFixtureKeys` now also pins its presence on the tail and absence on the full and short payloads; Kit fixture `session_chat.json` gains the key). FEED-06: a frozen hub (Mac removed the phone / keybox revoked) drops the kept chats and candidates, a format wipe drops them, an idle index pass still prunes, an unreadable record falls back to the kept copy, a partial record leaves a fuller kept copy on screen, a copy on screen ages out; guards added as listed. `testRecordDeletedUnderAnOpenScreenKeepsTheKeptCopy` now counts only the record's 60 s waits (the kept copy's age-out recheck sleeps through the same seam), a stricter check.
 

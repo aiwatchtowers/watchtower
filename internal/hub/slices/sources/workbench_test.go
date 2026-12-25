@@ -14,6 +14,7 @@ import (
 
 	"watchtower/internal/agentkind"
 	"watchtower/internal/db"
+	"watchtower/internal/harness/harnesstest"
 	"watchtower/internal/hub/identity"
 	"watchtower/internal/hub/secure"
 	hubslices "watchtower/internal/hub/slices"
@@ -21,6 +22,7 @@ import (
 	"watchtower/internal/hub/transport"
 	"watchtower/internal/hub/transport/memfake"
 	"watchtower/internal/hub/wire"
+	"watchtower/internal/sessionagent"
 )
 
 // Go twins of WorkbenchSliceTests (the git refresher's tests move with the
@@ -285,6 +287,27 @@ func TestWorkbenchDefaultAgentFollowsTheSetting(t *testing.T) {
 	codex := Workbench(d, WorkbenchOptions{Home: home, DefaultAgent: func() agentkind.Kind { return agentkind.Codex }})
 	if got := only(t, payloads(t, codex))["default_agent"]; got != "codex_cli" {
 		t.Errorf("default_agent = %v", got)
+	}
+}
+
+// A default agent no start can run yet (harness.LaunchPending) is published as itself: a phone start of it is
+// refused with the reason, never run as Claude Code. So is one no kind has,
+// published as written; only an empty setting is Claude Code's value.
+func TestWorkbenchDefaultAgentNotLaunchableIsItself(t *testing.T) {
+	pending := harnesstest.RegisterLaunchPending(t)
+	d := db.OpenTestDB(t)
+	insertWorkbench(t, d, "Acme", home+"/Projects/acme")
+	for _, c := range []struct{ kind, want string }{
+		{pending, sessionagent.MustFor(agentkind.Kind(pending)).WireAgent()},
+		{"gemini", "gemini"},
+		// No kind either, though it is another agent's wire value.
+		{"codex_cli", `unknown agent "codex_cli"`},
+		{"", "claude_code"},
+	} {
+		src := Workbench(d, WorkbenchOptions{Home: home, DefaultAgent: func() agentkind.Kind { return agentkind.Kind(c.kind) }})
+		if got := only(t, payloads(t, src))["default_agent"]; got != c.want {
+			t.Errorf("default %q: default_agent = %v; want %s", c.kind, got, c.want)
+		}
 	}
 }
 

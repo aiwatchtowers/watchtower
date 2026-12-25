@@ -602,8 +602,8 @@ final class SessionHostV2ClientTests: XCTestCase {
         center.sessionHost = client
         let s = try row(kind: kind)
         var asked: [Int64] = []
-        center.agentLaunchArgs = { _, _, rowID in
-            asked.append(rowID)
+        center.agentLaunchArgs = { _, _, session in
+            asked.append(session.rowID)
             return AgentLaunchArgs(binary: "/Users/example/bin/agent", pathPrepend: "", args: [], env: ["PREPARED=\(asked.count)"])
         }
         var undos = 0

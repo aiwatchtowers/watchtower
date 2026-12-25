@@ -16,9 +16,10 @@ func (module) Presentation() harness.Presentation {
 			Input:            harness.InputProfile{Submit: "\r", Newline: "\n", SettleMS: 500, ExactDraft: true, PasteSettleMS: 150},
 			TranscriptLookup: "none",
 			SettingsDirs:     []string{".opencode"},
-			EnvScrub:         []string{},
-			PathProbeDirs:    []string{nativeDir + "/"},
-			SessionID:        &sessionIDFormat,
+			// The shell tool's own description names it (L0, 2.5.1).
+			EnvScrub:      []string{"OPENCODE_SESSION_ID"},
+			PathProbeDirs: []string{nativeDir + "/"},
+			SessionID:     &sessionIDFormat,
 		},
 		Copy: harness.Copy{
 			NotInstalled:     adapter{}.NotFoundMessage(),
@@ -48,7 +49,7 @@ var sessionIDFormat = harness.SessionIDFormat{Prefix: "ses_", Random: 26}
 // session of its own process (--standalone; L0). The workbench's tools and
 // the plugin come from the config folder PrepareSession writes, not from
 // here.
-func (module) CLILaunchArgs(e harness.Env, _ string, _ int64) (harness.LaunchArgs, error) {
+func (module) CLILaunchArgs(e harness.Env, _ harness.SessionLaunch) (harness.LaunchArgs, error) {
 	path, _ := setup{}.Binary(e)
 	if path == "" {
 		return harness.LaunchArgs{}, harness.ErrBinaryNotFound

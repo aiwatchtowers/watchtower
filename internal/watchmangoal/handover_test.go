@@ -242,8 +242,7 @@ func TestHandOver_RefusedForFinishedSession(t *testing.T) {
 // A session of an agent whose tool calls nothing checks is refused on both
 // ways back to armed: the hand-over and the undo of a Take back.
 func TestHandOver_RefusedForUnguardedAgent(t *testing.T) {
-	prev := agentkind.Registry()
-	t.Cleanup(func() { agentkind.SetView(func() []agentkind.Descriptor { return prev }) })
+	t.Cleanup(agentkind.KeepView())
 	agentkind.SetView(func() []agentkind.Descriptor {
 		return []agentkind.Descriptor{{Kind: "newagent", Label: "new-cli", DisplayName: "New", Unguarded: true}}
 	})
@@ -262,8 +261,7 @@ func TestHandOver_RefusedForUnguardedAgent(t *testing.T) {
 // fakePluginAgent registers "newagent", whose hooks a plugin of ours runs.
 func fakePluginAgent(t *testing.T, unguarded bool) {
 	t.Helper()
-	prev := agentkind.Registry()
-	t.Cleanup(func() { agentkind.SetView(func() []agentkind.Descriptor { return prev }) })
+	t.Cleanup(agentkind.KeepView())
 	agentkind.SetView(func() []agentkind.Descriptor {
 		return []agentkind.Descriptor{{Kind: "newagent", Label: "new-cli", DisplayName: "New", HookPlugin: true, Unguarded: unguarded}}
 	})

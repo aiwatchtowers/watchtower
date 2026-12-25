@@ -158,6 +158,9 @@ final class RelayLinkingTests: XCTestCase {
         await link(payload, model: model)
 
         XCTAssertEqual(model.phase, .linked(macName: "build-box"))
+        XCTAssertEqual(model.linkedHubID, hub)
+        for _ in 0..<2 { await model.askForNotifications() }
+        XCTAssertEqual(host.permissionRequests, 1, "the screen came once (#3549)")
         XCTAssertEqual(host.pairings.map(\.slot), ["slot-1"])
         XCTAssertEqual(host.pairings.first?.mac, mac.deviceID)
         let hellos = try await host.pairHellos()
@@ -253,6 +256,24 @@ final class RelayLinkingTests: XCTestCase {
         XCTAssertEqual(screen.rows.map(\.name), ["Work Mac", "A tower not on this iPhone", "Home Mac"])
         XCTAssertEqual(screen.rows.map(\.sub), [nil, nil, "Finishing link"])
         XCTAssertEqual(screen.rows.map(\.action), [.remove, .remove, .remove])
+    }
+
+    /// A second code replaced the slots screen without closing it: its first code must not go on from the Relay card.
+    func testARemovalFromTheRelayCardNeverResumesALinkLeftAtTheSlotsScreen() async throws {
+        relay.slots = ["m1", "m2", "m3"]
+        let model = makeModel()
+        await model.open(relayCode().url())
+        XCTAssertEqual(model.phase, .slotsFull(macName: "build-box"))
+        await model.open(relayCode(otherHub, issuedAgo: 3600).url())
+        XCTAssertEqual(model.phase, .failed(.expired))
+        let opens = relay.count("open")
+
+        await model.manageAccountSlots()
+        await model.removeFromSlots("m1")
+
+        XCTAssertEqual(model.relaySlots.macs, ["m2", "m3"])
+        XCTAssertEqual(relay.count("open"), opens)
+        XCTAssertEqual(model.phase, .failed(.expired))
     }
 
     func testSlotsFullShowsTheMacsWithRemove() async throws {
@@ -906,13 +927,17 @@ final class RelayLinkingTests: XCTestCase {
         XCTAssertFalse(try keysHeld())
     }
 
-    func testOpenUnreachableIsRelayUnreachable() async throws {
-        for (error, failure) in [
-            (HostedRelayPairing.Refusal.unreachable, LinkFailure.relayUnreachable),
-            (.attestationBackoff(until: start), .relayUnreachable),
-            (.updateRequired, .updateApp),
-            (.replacementLimit, .relayUnreachable)
-        ] {
+    func testARefusedOpenSaysWhyAndOnlyNoAnswerIsUnreachable() async throws {
+        let cases: [(any Error, LinkFailure)] = [
+            (HostedRelayPairing.Refusal.unreachable, .relayUnreachable),
+            (HostedRelayPairing.Refusal.attestationBackoff(until: start), .relayNotVerified),
+            (HostedRelayPairing.Refusal.updateRequired, .updateApp),
+            (HostedRelayPairing.Refusal.replacementLimit, .relayFailed),
+            (HostedRelayError.server(code: .forbidden, retryAfter: nil), .relayFailed),
+            (HostedRelayError.attestation(.notSupported), .relayNotVerified),
+            (HostedRelayError.server(code: .notFound, retryAfter: nil), .macNotOnRelay(macName: "build-box"))
+        ]
+        for (error, failure) in cases {
             relay.fail("open", with: error)
             let model = makeModel()
             await model.open(relayCode().url())

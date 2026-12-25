@@ -57,10 +57,14 @@ type setup struct{}
 // the Env's finder (findBinary by default); "" when none finds it. OpenCode
 // 1 is passed over at both, as if it were not installed. A relative path is
 // passed over too: run starts the CLI from another folder than the caller's.
-// Binary takes no context: the `--version` calls of its search are bounded
-// by callTimeout alone.
+// The `--version` calls of its search are bounded by callTimeout, and by the
+// context of e.LoginShell where a caller limits the lookup.
 func (s setup) Binary(e harness.Env) (string, string) {
-	return s.binary(context.Background(), e), bareName
+	ctx := context.Background()
+	if e.LoginShell != nil {
+		ctx = e.LoginShell.Ctx
+	}
+	return s.binary(ctx, e), bareName
 }
 
 func (setup) binary(ctx context.Context, e harness.Env) string {
@@ -78,7 +82,7 @@ func (setup) binary(ctx context.Context, e harness.Env) string {
 		}
 		return p
 	}
-	return findBinary(ctx)
+	return findBinary(ctx, e.LoginShell)
 }
 
 // InstallRecipe is the npm package and the vendor's installer. Homebrew's
@@ -292,15 +296,30 @@ func callContext(ctx context.Context) (context.Context, context.CancelFunc) {
 // own that is killed when ctx or callTimeout ends and once the call
 // returned. It runs in the temporary folder, so no project's OpenCode
 // config is picked up, with the tool folders ahead of PATH: an npm install
-// starts through `node`.
+// starts through `node`. Its environment and config folder are those of the AI
+// call it is for (withBase), else this process's: Settings and a session ask
+// about the owner's own OpenCode.
 func run(ctx context.Context, bin string, args ...string) ([]byte, error) {
+	if base, ok := ctx.Value(baseKey{}).(callBase); ok {
+		return runEnv(ctx, callEnv(ctx, base.env, bin, base.configDir), bin, args...)
+	}
+	return runEnv(ctx, append(os.Environ(), "PATH="+childPATH(bin)), bin, args...)
+}
+
+// childPATH is the PATH an `opencode` at bin runs with.
+func childPATH(bin string) string {
+	home, _ := os.UserHomeDir()
+	dirs := append([]string{filepath.Dir(bin)}, searchDirs(os.Getenv("PATH"), home)...)
+	return strings.Join(dirs, string(filepath.ListSeparator))
+}
+
+// runEnv is run with exactly env.
+func runEnv(ctx context.Context, env []string, bin string, args ...string) ([]byte, error) {
 	ctx, cancel := callContext(ctx)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, bin, args...)
 	cmd.Dir = os.TempDir()
-	home, _ := os.UserHomeDir()
-	dirs := append([]string{filepath.Dir(bin)}, searchDirs(os.Getenv("PATH"), home)...)
-	cmd.Env = append(os.Environ(), "PATH="+strings.Join(dirs, string(filepath.ListSeparator)))
+	cmd.Env = env
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.Cancel = func() error { return killGroup(cmd) }
 	cmd.WaitDelay = pipeGraceOf(ctx)
@@ -332,18 +351,22 @@ func killGroup(cmd *exec.Cmd) error {
 // loginPATH is the login shell's PATH, read once: a Mac app starts with a
 // minimal one.
 var loginPATH = sync.OnceValue(func() string {
-	shell := os.Getenv("SHELL")
-	if shell == "" {
-		shell = "/bin/sh"
-	}
-	return loginShellPATH(context.Background(), shell)
+	return loginShellPATH(context.Background(), loginShell())
 })
+
+func loginShell() string {
+	if shell := os.Getenv("SHELL"); shell != "" {
+		return shell
+	}
+	return "/bin/sh"
+}
 
 // loginShellPATH is the last line the login shell prints, after whatever
 // its startup files do; "" when the shell fails. printenv prints it the
-// same way under every shell (fish's $PATH is a list).
+// same way under every shell (fish's $PATH is a list). The answer serves every
+// call of this process, so the shell gets shellEnv alone, no call's own.
 func loginShellPATH(ctx context.Context, shell string) string {
-	out, err := run(ctx, shell, "-l", "-c", "/usr/bin/printenv PATH")
+	out, err := runEnv(ctx, shellEnv(), shell, "-l", "-c", "/usr/bin/printenv PATH")
 	if err != nil {
 		return ""
 	}
@@ -351,10 +374,37 @@ func loginShellPATH(ctx context.Context, shell string) string {
 	return strings.TrimSpace(lines[len(lines)-1])
 }
 
-// findBinary is the installed `opencode`; "" when there is none.
-func findBinary(ctx context.Context) string {
+// shellEnv is what a login shell needs of this process's environment to find
+// and run its startup files. No key or token. Never nil: exec gives a nil
+// environment the whole of this process's.
+func shellEnv() []string {
+	env := []string{}
+	for _, name := range []string{"HOME", "USER", "LOGNAME", "SHELL", "PATH", "TMPDIR", "LANG", "LC_ALL", "LC_CTYPE", "ZDOTDIR", "XDG_CONFIG_HOME", dataHomeEnv} {
+		if v, ok := os.LookupEnv(name); ok {
+			env = append(env, name+"="+v)
+		}
+	}
+	return env
+}
+
+// findBinary is the installed `opencode`; "" when there is none. Under a
+// limit the login shell ends with it, and its answer is not kept: one cut
+// short must not stand for the whole process.
+func findBinary(ctx context.Context, l *harness.LoginShellLimit) string {
 	home, _ := os.UserHomeDir()
-	return lookup(ctx, searchDirs(os.Getenv("PATH"), home), func() string { return within(ctx, loginPATH) })
+	return lookup(ctx, searchDirs(os.Getenv("PATH"), home), func() string {
+		if l == nil {
+			return within(ctx, loginPATH)
+		}
+		return loginPATHIn(l)
+	})
+}
+
+// loginPATHIn is the PATH of a login shell of its own, ended at l.
+func loginPATHIn(l *harness.LoginShellLimit) string {
+	ctx, cancel := context.WithTimeout(l.Ctx, l.Timeout)
+	defer cancel()
+	return loginShellPATH(ctx, loginShell())
 }
 
 // lookup is the first executable `opencode` in dirs that is not OpenCode 1,

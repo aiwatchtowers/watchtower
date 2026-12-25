@@ -35,10 +35,12 @@ type coachScratchItem struct {
 }
 
 // cleanupJSON is `workbench cleanup --json`: the cleanup's result plus the
-// coach's left-over scratch folders (no key when there are none).
+// coach's left-over scratch folders and the launch files of ended sessions
+// an --apply removed (no key when there are none).
 type cleanupJSON struct {
 	sessioncleanup.Result
 	CoachScratch []coachScratchItem `json:"coach_scratch,omitempty"`
+	LaunchFiles  []string           `json:"launch_files_removed,omitempty"`
 }
 
 // coachScratchName is a scratch folder's name: the proposal id

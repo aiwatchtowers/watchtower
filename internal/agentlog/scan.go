@@ -35,7 +35,9 @@ type Options struct {
 	Budget   time.Duration // 0 = unbounded
 	Now      func() time.Time
 	// Env finds the CLI of a module whose conversations are pulled
-	// (AnalyticsPuller); its zero value looks where a launch does.
+	// (AnalyticsPuller) and names the homes of the agents whose modules read
+	// their own session logs (SessionLogs); its zero value looks where a
+	// launch does.
 	Env harness.Env
 	// LiveRows is the terminal session rows whose program runs now. Without
 	// it, or when it fails, a row that was working is taken to work still.
@@ -64,6 +66,9 @@ type Result struct {
 	// CodexUsageMismatch counts the codex token lines stored this scan whose
 	// fresh input came out negative (stored as 0).
 	CodexUsageMismatch int `json:"codex_usage_mismatch"`
+	// SessionLogsMissing counts the workbench's sessions of a SessionLogs
+	// agent whose log was not found.
+	SessionLogsMissing int `json:"session_logs_missing"`
 }
 
 // fail records one file's read or store failure.
@@ -113,6 +118,9 @@ func Scan(ctx context.Context, main *db.DB, al *agentlogdb.DB, id int64, o Optio
 	if o.Sessions == nil {
 		o.Sessions = sessionagent.For
 	}
+	if o.Env.LaunchDir == "" {
+		o.Env.LaunchDir = harness.LaunchFilesDir(main.Path())
+	}
 	wb, err := main.GetWorkbench(id)
 	if err != nil {
 		return nil, err
@@ -153,6 +161,10 @@ func Scan(ctx context.Context, main *db.DB, al *agentlogdb.DB, id int64, o Optio
 		res.fail(e)
 	}
 	files = append(files, codexFiles...)
+	logs, err := workbenchSessionLogs(main, id, o, res)
+	if err != nil {
+		return nil, err
+	}
 	deadline := time.Time{}
 	if o.Budget > 0 {
 		deadline = o.Now().Add(o.Budget)
@@ -167,6 +179,7 @@ func Scan(ctx context.Context, main *db.DB, al *agentlogdb.DB, id int64, o Optio
 	if err != nil {
 		return nil, err
 	}
+	scanSessionLogs(st, logs, wb, stop, res, sessions)
 	res.Sessions = len(sessions)
 	if err := scanCodexChildren(st, codexFiles, sessions, wb, stop, res); err != nil {
 		return nil, err
@@ -214,17 +227,13 @@ func workbenchCodexFiles(main *db.DB, id int64, o Options) (files []TranscriptFi
 			missing++
 			continue
 		}
-		f, ok := agentfiles.StatTranscript(path)
-		if !ok {
-			_, serr := os.Lstat(path)
-			switch {
-			case errors.Is(serr, fs.ErrNotExist):
-				missing++
-			case serr == nil:
-				failed = append(failed, &codexFailure{op: "listing", session: row.SessionID, err: errNotRegular})
-			default:
-				failed = append(failed, &codexFailure{op: "listing", session: row.SessionID, err: serr})
-			}
+		f, gone, serr := statListed(path)
+		switch {
+		case gone:
+			missing++
+			continue
+		case serr != nil:
+			failed = append(failed, &codexFailure{op: "listing", session: row.SessionID, err: serr})
 			continue
 		}
 		f.SessionUUID, f.Agent = row.SessionID, AgentCodex
@@ -297,16 +306,12 @@ func scanCodexChild(st store, tr sessionagent.Transcript, root string, l agentlo
 		res.CodexRolloutsMissing++
 		return nil
 	}
-	f, ok := agentfiles.StatTranscript(path)
-	if !ok {
-		_, serr := os.Lstat(path)
-		switch {
-		case errors.Is(serr, fs.ErrNotExist):
-			res.CodexRolloutsMissing++
-			return nil
-		case serr == nil:
-			serr = errNotRegular
-		}
+	f, gone, serr := statListed(path)
+	switch {
+	case gone:
+		res.CodexRolloutsMissing++
+		return nil
+	case serr != nil:
 		return &codexFailure{op: "listing", session: l.AgentID, err: serr}
 	}
 	f.SessionUUID, f.Agent, f.Subagent, f.AgentID, f.Depth = root, AgentCodex, true, l.AgentID, l.Depth
@@ -316,6 +321,24 @@ func scanCodexChild(st store, tr sessionagent.Transcript, root string, l agentlo
 
 // errNotRegular: a located rollout turned out not to be a regular file.
 var errNotRegular = errors.New("not a regular file")
+
+// statListed stats a located log for a listing: its file when it is a
+// regular file; missing when it is gone; else err (errNotRegular when it is
+// there but no regular file, a symlink included).
+func statListed(path string) (f TranscriptFile, missing bool, err error) {
+	f, ok := agentfiles.StatTranscript(path)
+	if ok {
+		return f, false, nil
+	}
+	_, err = os.Lstat(path)
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return f, true, nil
+	case err == nil:
+		return f, false, errNotRegular
+	}
+	return f, false, err
+}
 
 // recordImportProgress upserts the workbench's agent_log_import row (spec
 // D6): complete once a scan got through its whole listing, failed files
@@ -486,22 +509,41 @@ func scanFile(st store, tf TranscriptFile, wb *db.Workbench, stop func() bool, r
 	if prefix := start; prefix > 0 {
 		o.PriorSkills = func() ([]string, error) { return listedSkills(io.NewSectionReader(fh, 0, prefix), prefix) }
 	}
-	for first := true; ; first = false {
+	parse := func(start int64) (*ParseResult, error) {
 		if _, err := fh.Seek(start, io.SeekStart); err != nil {
-			return err
+			return nil, err
 		}
 		pr, err := ParseClaude(fh, start, o)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		o.KnownSkills = pr.Skills // the next slice starts where this one ended
 		o.Carry = pr.Carry
 		if pr.PriorLoaded {
 			o.PriorSkills = nil // already in Skills; otherwise a later slice may still need them
 		}
+		return pr, nil
+	}
+	return readSlices(st, tf, wb, stop, res, start, expect, parse, func(err error) error { return fmt.Errorf("storing %s: %w", tf.Path, err) })
+}
+
+// readSlices reads tf from start in slices of batchRows: parse reads the
+// slice at its offset (its error is returned as it is), storeSlice commits
+// it with the offset compare-and-set (wrapStore names a store failure).
+// It stops at the end of the input, at a lost compare-and-set (another
+// writer moved the offset and reads the rest) or when stop says so between
+// slices (then res.Incomplete; the next scan resumes at the committed
+// offset).
+func readSlices(st store, tf TranscriptFile, wb *db.Workbench, stop func() bool, res *Result, start, expect int64,
+	parse func(start int64) (*ParseResult, error), wrapStore func(error) error) error {
+	for first := true; ; first = false {
+		pr, err := parse(start)
+		if err != nil {
+			return err
+		}
 		next, applied, err := storeSlice(st, tf, wb, pr, start, expect)
 		if err != nil {
-			return fmt.Errorf("storing %s: %w", tf.Path, err)
+			return wrapStore(err)
 		}
 		if first {
 			res.FilesScanned++
@@ -566,8 +608,9 @@ func hasSession(sessions []agentlogdb.AgentLogSession, uuid string) bool {
 }
 
 // resolveTerminalSessions sets each session's TerminalSessionID to the
-// terminal session of the transcript's agent (Claude, or codex for a rollout)
-// that recorded it in watchtower.db, if any.
+// terminal session of the transcript's agent (Claude, codex for a rollout,
+// or the SessionLogs agent of a log) that recorded it in watchtower.db, if
+// any.
 func resolveTerminalSessions(main *db.DB, agent string, sessions []agentlogdb.AgentLogSession) error {
 	if len(sessions) == 0 {
 		return nil
@@ -579,6 +622,8 @@ func resolveTerminalSessions(main *db.DB, agent string, sessions []agentlogdb.Ag
 	lookup := main.ClaudeTerminalSessionIDs
 	if agent == AgentCodex {
 		lookup = main.CodexTerminalSessionIDs
+	} else if _, ok := sessionLogsOf(agent); ok {
+		lookup = func(uuids []string) (map[string]int64, error) { return main.AgentTerminalSessionIDs(agent, uuids) }
 	}
 	ids, err := lookup(uuids)
 	if err != nil {
@@ -757,33 +802,21 @@ func scanCodexFile(st store, tf TranscriptFile, wb *db.Workbench, stop func() bo
 		}
 	}
 	br := bufio.NewReaderSize(rc, 64<<10)
-	for first := true; ; first = false {
+	parse := func(start int64) (*ParseResult, error) {
 		pr, err := ParseCodex(br, start, o)
 		if err != nil {
-			return &codexFailure{op: "reading", session: id, err: err}
+			return nil, &codexFailure{op: "reading", session: id, err: err}
 		}
 		o.CodexModel, o.CodexCWD = pr.CodexModel, pr.CodexCWD
 		if pr.CodexModelSeen {
 			o.CodexPriorModel = nil // the next slice starts with this one's model
 		}
 		o.CodexLineage = pr.CodexLineage // the next slice starts past the head
-		next, applied, err := storeSlice(st, tf, wb, pr, start, expect)
-		if err != nil {
-			return &codexFailure{op: "storing", session: id, err: err}
-		}
-		if first {
-			res.FilesScanned++
-		}
-		res.addSlice(pr, applied)
-		if !applied || !pr.More {
-			return nil
-		}
-		start, expect = next, next
-		if stop() {
-			res.Incomplete = true
-			return nil
-		}
+		return pr, nil
 	}
+	return readSlices(st, tf, wb, stop, res, start, expect, parse, func(err error) error {
+		return &codexFailure{op: "storing", session: id, err: err}
+	})
 }
 
 // errShorterText: the rollout's text ends before the stored offset.

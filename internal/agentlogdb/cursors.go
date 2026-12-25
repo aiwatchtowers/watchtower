@@ -28,7 +28,7 @@ func ParseCursorStamp(s string) time.Time {
 	return at
 }
 
-// AgentLogCursor is one agent_log_cursors row (migration 00007).
+// AgentLogCursor is one agent_log_cursors row (migration 00008).
 type AgentLogCursor struct {
 	Agent, SessionID, Folder      string
 	LastMessageID                 string

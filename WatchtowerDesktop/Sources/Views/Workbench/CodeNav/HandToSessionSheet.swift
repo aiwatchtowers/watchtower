@@ -6,6 +6,7 @@ import WatchtowerCore
 /// or Codex) or a new one of either agent. Send is the confirmation; a
 /// session waiting on a permission prompt is shown but cannot be picked (a
 /// Return would answer it), nor can a new session of an agent not installed.
+/// A default agent with no row here shows its refusal and nothing is picked.
 struct HandToSessionSheet: View {
     let handoff: CodeHandoffCenter
     let request: CodeHandoffRequest
@@ -15,6 +16,8 @@ struct HandToSessionSheet: View {
     var body: some View {
         let workbenchID = request.project.id
         let choices = handoff.choices(workbenchID: workbenchID)
+        let chosen = target ?? handoff.defaultTarget(workbenchID: workbenchID)
+        let refusal = handoff.unlistedRefusal(chosen, workbenchID: workbenchID)
         VStack(alignment: .leading, spacing: 12) {
             Text("Hand to Session").font(.headline)
             ScrollView {
@@ -28,7 +31,7 @@ struct HandToSessionSheet: View {
             .background(Color(nsColor: .textBackgroundColor))
             .clipShape(RoundedRectangle(cornerRadius: 6))
             Picker("Send to", selection: Binding(
-                get: { target ?? handoff.defaultTarget(workbenchID: workbenchID) },
+                get: { chosen },
                 set: { target = $0 }
             )) {
                 ForEach(choices) { choice in
@@ -46,7 +49,7 @@ struct HandToSessionSheet: View {
             Text(note(choices))
                 .font(.caption)
                 .foregroundStyle(.secondary)
-            if let error = handoff.errors[workbenchID] {
+            if let error = refusal ?? handoff.errors[workbenchID] {
                 Text(error).font(.caption).foregroundStyle(.red)
             }
             HStack {
@@ -56,7 +59,7 @@ struct HandToSessionSheet: View {
                     .disabled(sending)
                 Button("Send") { send(workbenchID) }
                     .keyboardShortcut(.defaultAction)
-                    .disabled(sending)
+                    .disabled(sending || refusal != nil)
             }
         }
         .padding(16)

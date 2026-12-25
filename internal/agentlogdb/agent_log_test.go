@@ -529,6 +529,91 @@ func TestApplyAgentLogBatch_LaneTimesOnlyItsRows(t *testing.T) {
 	assert.False(t, dur.Valid && dur.Int64 > 0, "never timed by another lane's copy")
 }
 
+// A result marked KeepDenied leaves a stored denial as it is (the
+// completion a SessionLogs dialect writes after the denial, read in a later
+// slice or scan), still settles a row that is not denied, and a result
+// without the flag overwrites a denial as before.
+func TestApplyAgentLogBatch_KeepDeniedLeavesDenial(t *testing.T) {
+	d := openTestDB(t)
+	pid := testWorkbenchID
+	tool := func(id string) AgentLogEvent {
+		return AgentLogEvent{SessionUUID: "s1", Key: "tool:" + id, Kind: "tool", TS: "2026-10-01T10:00:00Z", Name: "Bash", Outcome: "pending", SrcPath: "/x/a.jsonl"}
+	}
+	_, err := d.ApplyAgentLogBatch(AgentLogBatch{File: AgentLogFile{Path: "/x/a.jsonl", Agent: "claude", ReadOffset: 10}, ExpectOffset: -1,
+		Sessions: []AgentLogSession{agentSession("s1", "2026-10-01T10:00:00Z", pid)},
+		Events:   []AgentLogEvent{tool("kept"), tool("plain"), tool("free")},
+		ToolResults: []AgentToolResult{
+			{ToolUseID: "kept", TS: "2026-10-01T10:00:01Z", Outcome: "denied", ErrorClass: "user-rejected"},
+			{ToolUseID: "plain", TS: "2026-10-01T10:00:01Z", Outcome: "denied", ErrorClass: "user-rejected"},
+		}})
+	require.NoError(t, err)
+	_, err = d.ApplyAgentLogBatch(AgentLogBatch{File: AgentLogFile{Path: "/x/a.jsonl", Agent: "claude", ReadOffset: 20}, ExpectOffset: 10,
+		ToolResults: []AgentToolResult{
+			{ToolUseID: "kept", TS: "2026-10-01T10:00:05Z", Outcome: "error", ErrorClass: "other", KeepDenied: true},
+			{ToolUseID: "plain", TS: "2026-10-01T10:00:05Z", Outcome: "error", ErrorClass: "other"},
+			{ToolUseID: "free", TS: "2026-10-01T10:00:05Z", Outcome: "error", ErrorClass: "other", KeepDenied: true},
+		}})
+	require.NoError(t, err)
+	got := func(id string) (string, string, int64) {
+		var outcome, class string
+		var dur int64
+		require.NoError(t, d.QueryRow(`SELECT outcome, error_class, duration_ms FROM agent_log_events WHERE key = ?`, "tool:"+id).Scan(&outcome, &class, &dur))
+		return outcome, class, dur
+	}
+	o, c, dur := got("kept")
+	assert.Equal(t, []any{"denied", "user-rejected", int64(1000)}, []any{o, c, dur}, "the denial and its time stay")
+	o, c, dur = got("plain")
+	assert.Equal(t, []any{"error", "other", int64(5000)}, []any{o, c, dur}, "without the flag the later result wins, as before")
+	o, c, dur = got("free")
+	assert.Equal(t, []any{"error", "other", int64(5000)}, []any{o, c, dur}, "a row not denied is settled")
+}
+
+// A session's reported nano-AIU is the latest batch's figure (a running
+// total, never summed); a batch without one keeps it.
+func TestApplyAgentLogBatch_ReportedNanoAIULatestWins(t *testing.T) {
+	d := openTestDB(t)
+	pid := testWorkbenchID
+	apply := func(off, expect int64, aiu *int64) {
+		t.Helper()
+		s := agentSession("s1", "2026-10-01T10:00:00Z", pid)
+		s.ReportedNanoAIU = aiu
+		ok, err := d.ApplyAgentLogBatch(AgentLogBatch{File: AgentLogFile{Path: "/x/a.jsonl", Agent: "claude", ReadOffset: off},
+			ExpectOffset: expect, Sessions: []AgentLogSession{s}})
+		require.NoError(t, err)
+		require.True(t, ok)
+	}
+	stored := func() sql.NullInt64 {
+		var v sql.NullInt64
+		require.NoError(t, d.QueryRow(`SELECT reported_nano_aiu FROM agent_log_sessions WHERE session_uuid = 's1'`).Scan(&v))
+		return v
+	}
+	apply(10, -1, nil)
+	assert.False(t, stored().Valid, "none reported yet")
+	v1, v2 := int64(700), int64(1500)
+	apply(20, 10, &v1)
+	apply(30, 20, &v2)
+	assert.Equal(t, sql.NullInt64{Int64: 1500, Valid: true}, stored(), "the latest total, not 2200")
+	apply(40, 30, nil)
+	assert.Equal(t, sql.NullInt64{Int64: 1500, Valid: true}, stored(), "a batch without a total keeps it")
+}
+
+// SessionHomeCWD is the stored session's home_cwd, "" for a session not
+// stored.
+func TestSessionHomeCWD(t *testing.T) {
+	d := openTestDB(t)
+	s := agentSession("s1", "2026-10-01T10:00:00Z", testWorkbenchID)
+	s.HomeCWD = "/w/sub"
+	_, err := d.ApplyAgentLogBatch(AgentLogBatch{File: AgentLogFile{Path: "/x/a.jsonl", Agent: "claude", ReadOffset: 10}, ExpectOffset: -1,
+		Sessions: []AgentLogSession{s}})
+	require.NoError(t, err)
+	cwd, err := d.SessionHomeCWD("s1")
+	require.NoError(t, err)
+	assert.Equal(t, "/w/sub", cwd)
+	cwd, err = d.SessionHomeCWD("absent")
+	require.NoError(t, err)
+	assert.Empty(t, cwd)
+}
+
 // #3171: an api_call's thinking_kept and inserts round-trip; a later
 // streaming copy without inserts keeps the stored ones, and thinking_kept
 // never falls back to 0.

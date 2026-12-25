@@ -48,7 +48,6 @@ cmd/ai_session_routing.go | ident resolveClaudeAI | 1
 cmd/automations_backends.go | ident OllamaURL | 1
 cmd/automations_backends.go | ident codex | 1
 cmd/automations_backends.go | ident codexAgentHome | 1
-cmd/automations_backends.go | ident codexAgentServerEnv | 2
 cmd/automations_backends.go | ident newCodexHome | 2
 cmd/automations_backends.go | ident ownerCodexHome | 2
 cmd/automations_backends.go | ident removeCodexHome | 2
@@ -115,7 +114,6 @@ cmd/integrate_workbench.go | ident claude | 1
 cmd/integrate_workbench.go | ident codex | 17
 cmd/integrate_workbench.go | ident codexAppServerFor | 2
 cmd/integrate_workbench.go | ident codexAppServerStart | 2
-cmd/integrate_workbench.go | ident codexCtx | 3
 cmd/integrate_workbench.go | ident codexErr | 2
 cmd/integrate_workbench.go | ident codexFindBinary | 2
 cmd/integrate_workbench.go | ident codexShutdownContext | 3
@@ -208,7 +206,6 @@ cmd/transport_wiring.go | ident claudeSlackLiveProbe | 1
 cmd/transport_wiring.go | ident claudeSlackLiveWiring | 2
 cmd/transport_wiring.go | ident codex | 7
 cmd/transport_wiring.go | ident codexAgentHome | 1
-cmd/transport_wiring.go | ident codexAgentServerEnv | 1
 cmd/transport_wiring.go | ident codexAgentSlackApps | 1
 cmd/transport_wiring.go | ident codexSessionClient | 2
 cmd/transport_wiring.go | ident codexSlack | 2
@@ -300,7 +297,6 @@ cmd/workbench_session_probe.go | ident CodexWatchRow | 2
 cmd/workbench_session_probe.go | ident markCodexNotWatched | 5
 cmd/workbench_session_probe.go | ident pullCodexTurn | 2
 cmd/workbench_session_probe.go | ident recordCodexPull | 1
-cmd/workbench_session_probe.go | ident terminalCodexHome | 1
 cmd/workbench_session_state.go | ident CodexWatchRow | 1
 cmd/workbench_session_state.go | ident RestampCodexPromptTurn | 1
 cmd/workbench_session_state.go | ident codexBackgroundCount | 1
@@ -315,7 +311,6 @@ cmd/workbench_spec_review.go | ident ownerCodexHome | 1
 cmd/workbench_spec_review.go | ident specReviewCodexHome | 1
 cmd/workbench_spec_review_model.go | ident codex | 4
 cmd/workbench_spec_review_model.go | literal "claude" | 1
-cmd/workbench_worktree.go | ident CodexFound | 1
 cmd/workbench_worktree.go | ident InstallCodex | 1
 cmd/workbench_worktree.go | ident claudeErr | 5
 cmd/workbench_worktree.go | ident codex | 2
@@ -324,11 +319,9 @@ cmd/workbench_worktree.go | ident codexErr | 5
 cmd/workbench_worktree.go | ident codexFindBinary | 1
 cmd/workbench_worktree.go | ident codexShutdownContext | 1
 cmd/workbench_worktree.go | import watchtower/internal/harness/codex | 1
-cmd/workbench_worktree_spare.go | ident ErrCodexNotFound | 1
-cmd/workbench_worktree_spare.go | ident InstallCodex | 1
 cmd/workbench_worktree_spare.go | ident claudeErr | 6
-cmd/workbench_worktree_spare.go | ident codex | 2
-cmd/workbench_worktree_spare.go | ident codexErr | 10
+cmd/workbench_worktree_spare.go | ident codex | 1
+cmd/workbench_worktree_spare.go | ident codexErr | 8
 cmd/workbench_worktree_spare.go | import watchtower/internal/harness/codex | 1
 internal/agentkind/kind.go | ident Claude | 2
 internal/agentkind/kind.go | ident Codex | 2
@@ -392,7 +385,7 @@ internal/agentlog/scan.go | ident ParseCodex | 1
 internal/agentlog/scan.go | ident WorkbenchCodexSessions | 1
 internal/agentlog/scan.go | ident codex | 2
 internal/agentlog/scan.go | ident codexFailed | 2
-internal/agentlog/scan.go | ident codexFailure | 13
+internal/agentlog/scan.go | ident codexFailure | 12
 internal/agentlog/scan.go | ident codexFiles | 3
 internal/agentlog/scan.go | ident codexHead | 3
 internal/agentlog/scan.go | ident codexMissing | 2
@@ -684,7 +677,7 @@ internal/db/terminal_sessions.go | ident claudeSessionID | 4
 internal/db/terminal_watch_issue.go | ident CodexWatchRow | 4
 internal/db/terminal_watch_issue.go | ident GetCodexWatchRow | 1
 internal/db/workbench_agent_analytics.go | ident ClaudeTerminalSessionIDs | 1
-internal/db/workbench_agent_analytics.go | ident CodexAnalyticsRow | 4
+internal/db/workbench_agent_analytics.go | ident CodexAnalyticsRow | 2
 internal/db/workbench_agent_analytics.go | ident CodexTerminalSessionIDs | 1
 internal/db/workbench_agent_analytics.go | ident WorkbenchCodexSessions | 1
 internal/devpack/browser.go | ident relativeClaudeConfigDir | 1
@@ -924,7 +917,7 @@ internal/sessionstart/port.go | ident CodexPermissionPrompt | 2
 internal/sessionstart/start.go | ident Claude | 1
 internal/sessionstart/start.go | ident ErrCodexNotFound | 1
 internal/sessionstart/start.go | ident claudeID | 7
-internal/sessionstart/start.go | ident codex | 9
+internal/sessionstart/start.go | ident codex | 2
 internal/slackconnector/slackconnector.go | ident ClaudeServer | 3
 internal/slackconnector/slackconnector.go | ident ClaudeStepPrefix | 1
 internal/slackconnector/slackconnector.go | ident ClaudeToolPrefix | 1
@@ -980,7 +973,7 @@ internal/tuning/tools_skills.go | ident DestRepoClaudeSkill | 3
 internal/tuning/tools_skills.go | ident DestRepoCodexSkill | 1
 internal/tuning/tools_skills.go | ident claude | 5
 internal/tuning/tools_skills.go | ident claudeTop | 3
-internal/tuning/tools_skills.go | ident codex | 6
+internal/tuning/tools_skills.go | ident codex | 3
 internal/tuning/tools_skills.go | ident codexHome | 6
 internal/tuning/tools_skills.go | ident codexHomeOf | 3
 internal/tuning/tools_skills.go | ident codexTwoFolders | 2

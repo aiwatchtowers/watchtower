@@ -149,6 +149,9 @@ func runWorkbenchHook(cmd *cobra.Command, args []string) error {
 		fmt.Fprintf(stderr, "watchtower: workbench hook skipped: %s\n", hookErrorText(err))
 		return nil
 	}
+	if hookUnderForeignAgent(h) {
+		return nil // another agent's session fired h's hook (P4): silent
+	}
 	event := ""
 	if len(args) > 0 {
 		event = args[0]
@@ -277,11 +280,15 @@ func legacyHookForms(verb string) (byAgent map[string]harness.Harness, byWorkben
 // runLegacyHook is an alias command's run: its module (legacyHookModule),
 // then the generic handler of event. A refused flag is one stderr line
 // prefixed with what (each command's own words since before the generic
-// command) and exit 0.
+// command) and exit 0. A hook fired inside another registered agent's
+// session does nothing (hookUnderForeignAgent, P4).
 func runLegacyHook(cmd *cobra.Command, verb, rawAgent, workbench, event, what string) {
 	h, err := legacyHookModule(cmd, verb, rawAgent)
 	if err != nil {
 		fmt.Fprintf(cmd.ErrOrStderr(), "watchtower: %s: %s\n", what, hookErrorText(err))
+		return
+	}
+	if hookUnderForeignAgent(h) {
 		return
 	}
 	if why := hookUnserved(h, event); why != "" {

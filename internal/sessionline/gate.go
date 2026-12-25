@@ -32,9 +32,12 @@ const BusyAfterSubmit = 30 * time.Second
 // capability row: hold is "" when the line may go, HoldNeedsApproval at a
 // permission prompt, HoldAgentBusy when the session's events are lost
 // (sessionstate.EventsLost), when the agent is neither idle nor working, or
-// works and its row does not TakesLineWhileWorking (an MCP form
-// it opens mid-turn would take the line). whileBusy reports a line that goes
-// while the agent works. A line just submitted holds too (JustSubmitted).
+// works and its row does not TakesLineWhileWorking (an MCP form it opens
+// mid-turn would take the line). A run's mark with no turn yet is
+// idle only for an agent with MidturnInput: the mark can come with the first
+// prompt (Copilot's sessionStart does), and then a turn is starting.
+// whileBusy reports a line that goes while the agent works. A line just
+// submitted holds too (JustSubmitted).
 func Gate(row sessionstate.Row, now time.Time) (hold string, whileBusy bool) {
 	agent, _ := agentkind.Parse(row.Kind)
 	return GateWith(row, now, sessionagent.CapsOf(string(agent)))
@@ -52,8 +55,22 @@ func GateWith(row sessionstate.Row, now time.Time, caps sessionagent.Caps) (hold
 		return HoldAgentBusy, false
 	case !sessionstate.IsIdle(row, s) && !working:
 		return HoldAgentBusy, false
+	case !caps.MidturnInput && sessionstate.TrustedHookAt(row) == "":
+		return HoldAgentBusy, false // the mark alone
 	}
 	return "", working
+}
+
+// MayReturn is GateWith's word on the Return of a line pasted into an idle
+// session, from the row read again after the paste: an agent without
+// MidturnInput is not known to take it in a turn that began meanwhile, so
+// the line stays typed. Vouch's rules hold beside it.
+func MayReturn(row sessionstate.Row, now time.Time, caps sessionagent.Caps) bool {
+	if caps.MidturnInput {
+		return true
+	}
+	hold, _ := GateWith(row, now, caps)
+	return hold == ""
 }
 
 // JustSubmitted reports a line that went into the session at submittedAt

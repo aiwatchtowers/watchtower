@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"log"
 	"os"
 	"sync/atomic"
 	"time"
@@ -35,6 +36,22 @@ const protocol20250618 = "2025-06-18"
 // stopGrace for that.
 func (srv *Server) ServeStdio(ctx context.Context) error {
 	return srv.serve(ctx, os.Stdin, stdoutCloser{os.Stdout})
+}
+
+// markReady creates the ready file and changes none that is there: an agent CLI
+// can start the server twice. A failure is only logged: the server works, and
+// the caller that misses the file fails its own call.
+func (srv *Server) markReady() {
+	if srv.readyFile == "" {
+		return
+	}
+	f, err := os.OpenFile(srv.readyFile, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err == nil {
+		err = f.Close()
+	}
+	if err != nil && !errors.Is(err, os.ErrExist) {
+		log.Printf("mcp: writing the ready file: %v", err)
+	}
 }
 
 func (srv *Server) serve(ctx context.Context, in io.ReadCloser, out io.WriteCloser) error {
@@ -68,6 +85,9 @@ func (srv *Server) serve(ctx context.Context, in io.ReadCloser, out io.WriteClos
 			res, err := next(callCtx, method, req)
 			if init, ok := res.(*mcpsdk.InitializeResult); ok && init != nil && init.ProtocolVersion >= protocol20250618 {
 				noBatches.Store(true)
+			}
+			if err == nil && method == "notifications/initialized" {
+				srv.markReady()
 			}
 			return res, err
 		}

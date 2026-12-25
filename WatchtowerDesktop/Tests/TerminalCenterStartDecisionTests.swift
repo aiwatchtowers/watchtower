@@ -541,8 +541,8 @@ final class TerminalCenterStartDecisionTests: XCTestCase {
         let args = AgentLaunchArgs(binary: "/Users/example/bin/agent", pathPrepend: "/Users/example/bin", args: ["--own"],
                                    sessionFlag: "-s", promptFlag: "-p", env: env)
         var asked: [Int64] = []
-        center.agentLaunchArgs = { _, _, rowID in
-            asked.append(rowID)
+        center.agentLaunchArgs = { _, _, session in
+            asked.append(session.rowID)
             return args
         }
 
@@ -610,8 +610,8 @@ final class TerminalCenterStartDecisionTests: XCTestCase {
         let vm = makeVM()
         await vm.reload()
         var seen: [String?] = []
-        center.agentLaunchArgs = { [pool] _, _, rowID in
-            seen.append(try await pool?.read { try TerminalSessionQueries.fetch($0, id: rowID)?.agentSessionID })
+        center.agentLaunchArgs = { [pool] _, _, session in
+            seen.append(try await pool?.read { try TerminalSessionQueries.fetch($0, id: session.rowID)?.agentSessionID })
             return AgentLaunchArgs(binary: "/b", pathPrepend: "", args: [], sessionFlag: "-s", promptFlag: "-p")
         }
         let fetched = try await pool.read { try WorkbenchQueries.fetch($0, id: p) }
@@ -630,20 +630,20 @@ final class TerminalCenterStartDecisionTests: XCTestCase {
     func testLaunchArgsCallAndExit3() async throws {
         let json = #"{"binary":"/opt/codex","path_prepend":"/opt","args":["-c","a=b"]}"#
         let runner = FakeCLIRunner(stdout: Data(json.utf8))
-        let args = try await WorkbenchCLI(runner: runner).launchArgs(agent: .codex, workbenchID: 7, rowID: 9)
+        let args = try await WorkbenchCLI(runner: runner).launchArgs(agent: .codex, workbenchID: 7, session: .init(rowID: 9))
         XCTAssertEqual(args, AgentLaunchArgs(binary: "/opt/codex", pathPrepend: "/opt", args: ["-c", "a=b"]))
         XCTAssertEqual(runner.invocations, [["workbench", "launch-args", "--agent", "codex", "--workbench", "7", "--row", "9", "--json"]])
 
         let missing = FakeCLIRunner(error: CLIRunnerError.nonZeroExit(code: 3, stderr: ""))
         do {
-            _ = try await WorkbenchCLI(runner: missing).launchArgs(agent: .codex, workbenchID: 7, rowID: 9)
+            _ = try await WorkbenchCLI(runner: missing).launchArgs(agent: .codex, workbenchID: 7, session: .init(rowID: 9))
             XCTFail("exit 3 must throw")
         } catch {
             XCTAssertEqual(error as? WorkbenchCLIError, .agentNotFound(.codex))
         }
         let usage = FakeCLIRunner(error: CLIRunnerError.nonZeroExit(code: 2, stderr: "usage"))
         do {
-            _ = try await WorkbenchCLI(runner: usage).launchArgs(agent: .codex, workbenchID: 7, rowID: 9)
+            _ = try await WorkbenchCLI(runner: usage).launchArgs(agent: .codex, workbenchID: 7, session: .init(rowID: 9))
             XCTFail("exit 2 must throw")
         } catch {
             XCTAssertNil(error as? WorkbenchCLIError, "only exit 3 is not-found")

@@ -43,6 +43,18 @@ final class HostedStack {
         return until()
     }
 
+    /// Turns the run loop and yields, so SwiftUI's own tasks and the test's both run, until `condition` holds.
+    /// For the screen only: a change that needs a fetch or the database is waited for on the model first
+    /// (`pollBounded`), since these turns do not wait for work off the main actor.
+    func settle(_ condition: () -> Bool, file: StaticString = #filePath, line: UInt = #line) async throws {
+        for _ in 0..<500 {
+            if pump(until: condition) { return }
+            await Task.yield()
+        }
+        XCTFail("condition not met: \(Self.accessibilityLabels(in: window))", file: file, line: line)
+        throw CancellationError()
+    }
+
     /// The first navigation controller in the window's view controllers, breadth first.
     var navigationController: UINavigationController? {
         var queue = window.rootViewController.map { [$0] } ?? []
@@ -86,6 +98,16 @@ extension HostedStack {
     /// Every accessibility label under `root`: its views and the elements each exposes, depth first.
     static func accessibilityLabels(in root: UIView) -> [String] {
         accessibilityStrings(in: root) { $0.accessibilityLabel }
+    }
+
+    /// Every accessibility value under `root` (a bar's percent).
+    static func accessibilityValues(in root: UIView) -> [String] {
+        accessibilityStrings(in: root) { $0.accessibilityValue }
+    }
+
+    /// The values of the elements labelled `label` under `root`: not the scroll bar's own percent.
+    static func accessibilityValues(in root: UIView, labelled label: String) -> [String] {
+        accessibilityStrings(in: root) { $0.accessibilityLabel == label ? $0.accessibilityValue : nil }
     }
 
     /// Every accessibility identifier under `root`.

@@ -1,178 +1,188 @@
 package conformance
 
 import (
-	"context"
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"maps"
-	"os"
 	"path/filepath"
-	"strings"
-	"time"
+	"slices"
 
 	"watchtower/internal/agentlog"
 	"watchtower/internal/agentlogdb"
-	"watchtower/internal/db"
-	"watchtower/internal/harness"
 )
 
-// The analytics cells hold a module whose conversations are exported from its
-// CLI (agentlog.AnalyticsPuller) to what the scanner relies on. A module read
-// from transcript files has no such cells: the file scanner and its tests
-// stay what covers it.
-//
-// The recorded exports are analytics/<conversation id>.json, the first by
-// name the conversation to import and the others its sub-agents'.
+// analyticsSession is the session id the analytics cell reads its fixture
+// as (a module reads a log only for a terminal session row's id).
+const analyticsSession = "00000000-0000-4000-8000-000000000555"
 
-// analyticsFolder is the workbench folder the recorded exports ran in.
-const analyticsFolder = "/work/acme"
-
-// analyticsCells: cell analytics/sessions-to-import, analytics/import (the
-// rows analytics/golden/rows.json pins, the cursors moved),
-// analytics/import-again (nothing after those cursors) and
-// analytics/export-failure (an error, no cursor).
-func analyticsCells(id harness.ID, p agentlog.AnalyticsPuller, fx Fixtures, tmp string) ([]cell, []golden) {
-	pick := cell{id: "analytics/sessions-to-import", status: sessionsToImportStatus(p)}
-	first, again, failure := cell{id: "analytics/import"}, cell{id: "analytics/import-again"}, cell{id: "analytics/export-failure"}
-	all := func() []cell { return []cell{pick, first, again, failure} }
-
-	exports, err := filepath.Glob(filepath.Join(fx.Dir, "analytics", "*.json"))
-	if err == nil && len(exports) == 0 {
-		err = fmt.Errorf("no recorded export under %s", filepath.Join(fx.Dir, "analytics"))
+// analyticsCells: cell analytics/import, for a module that imports its own
+// session logs (agentlog.SessionLogs). The recorded log,
+// analytics/events.jsonl, reads whole into rows (analytics/rows.golden.json
+// pins them); cut in its last line (the host closed, or the read raced
+// Copilot's write), the half line is not consumed, and a read on from
+// where the cut read stopped yields exactly the rows the whole read did
+// not: each line imported once. Read in slices of one row (MaxRows 1, the
+// scan's batchRows cut small), each slice from the offset the last one
+// consumed to and the working directory the last handed on, it yields the
+// same rows, results and unknown counts as one read and ends at the same
+// offset: a scan stopped between slices resumes
+// without a gap or a duplicate.
+func analyticsCells(d agentlog.SessionLogs, fx Fixtures) ([]cell, []golden) {
+	c := cell{id: "analytics/import"}
+	raw, missing := readFixture(fx, "analytics/events.jsonl")
+	if missing != "" {
+		c.status = missing
+		return []cell{c}, nil
 	}
-	if err == nil {
-		tmp, err = filepath.Abs(filepath.Join(tmp, "analytics"))
+	readMax := func(body []byte, start int64, maxRows int, cwd string) (*agentlog.ParseResult, error) {
+		return d.ParseSessionLog(bytes.NewReader(body), start, agentlog.ParseOptions{Path: "events.jsonl", Folder: "/conformance",
+			SessionUUID: analyticsSession, MaxRows: maxRows, SessionCWD: cwd})
 	}
-	if err == nil {
-		err = os.MkdirAll(tmp, 0o755)
+	read := func(body []byte, start int64) (*agentlog.ParseResult, error) { return readMax(body, start, 0, "") }
+	whole, err := read(raw, 0)
+	switch {
+	case err != nil:
+		c.status = "the recorded log fails to read: " + err.Error()
+		return []cell{c}, nil
+	case len(whole.Events) == 0:
+		c.status = "the recorded log reads into no row"
+		return []cell{c}, nil
+	case whole.Consumed != int64(len(raw)):
+		c.status = fmt.Sprintf("the read stops at byte %d of %d", whole.Consumed, len(raw))
+		return []cell{c}, nil
 	}
-	var good, bad string
-	if err == nil {
-		good, err = answering(tmp, exports)
+	gs := []golden{{path: filepath.Join(fx.Dir, "analytics", "rows.golden.json"), got: rowsJSON(whole, true)}}
+	if msg := slicedMatches(raw, whole, readMax); msg != "" {
+		c.status = msg
+		return []cell{c}, gs
 	}
-	if err == nil {
-		bad = filepath.Join(tmp, "failing")
-		err = os.WriteFile(bad, []byte("#!/bin/sh\nexit 1\n"), 0o755)
-	}
+	last := lastLine(raw)
+	start := len(bytes.TrimRight(raw, "\n")) - len(last)
+	first, err := read(append(append([]byte{}, raw[:start]...), last[:len(last)/2]...), 0)
 	if err != nil {
-		first.status, again.status, failure.status = err.Error(), err.Error(), err.Error()
-		return all(), nil
+		c.status = "the log fails to read with a cut last line: " + err.Error()
+		return []cell{c}, gs
 	}
-	session := strings.TrimSuffix(filepath.Base(exports[0]), ".json")
-	run := func(bin string, cursors map[string]agentlogdb.AgentLogCursor) (*agentlog.ImportResult, error) {
-		return p.Import(context.Background(), agentlog.ImportRequest{
-			ImportCandidate: agentlog.ImportCandidate{SessionID: session, RowID: 1, Stamp: analyticsIdle},
-			Env:             harness.Env{Overrides: map[harness.ID]harness.Override{id: {Binary: func() (string, error) { return bin, nil }}}},
-			Cursors:         cursors, Folder: analyticsFolder,
-			Owns:  func(dir string) bool { return dir == analyticsFolder },
-			Ended: func() bool { return false }, Stop: func() bool { return false }, Now: func() time.Time { return analyticsIdle },
-		})
+	if first.Consumed != int64(start) {
+		c.status = fmt.Sprintf("a cut last line is consumed to byte %d, want %d (the cut line's start)", first.Consumed, start)
+		return []cell{c}, gs
 	}
-	var cursors map[string]agentlogdb.AgentLogCursor
-	var gs []golden
-	first.status, cursors, gs = importStatus(run, good, session, fx)
-	again.status = "analytics/import does not pass"
-	if first.status == statusPass {
-		again.status = importAgainStatus(run, good, cursors)
+	rest, err := readMax(raw[start:], int64(start), 0, first.SessionCWD)
+	switch {
+	case err != nil:
+		c.status = "reading on from the cut fails: " + err.Error()
+	case !slices.Equal(keys(first.Events, rest.Events), keys(whole.Events)):
+		c.status = "the rows read before the cut and on from it are not the whole log's, each once"
+	default:
+		c.status = statusPass
 	}
-	failure.status = statusPass
-	if res, err := run(bad, nil); err == nil {
-		failure.status = fmt.Sprintf("a failed export gives no error, but %d conversation(s)", len(res.Conversations))
-	}
-	return all(), gs
+	return []cell{c}, gs
 }
 
-type importRun func(bin string, cursors map[string]agentlogdb.AgentLogCursor) (*agentlog.ImportResult, error)
-
-var analyticsIdle = time.Date(2027, 1, 1, 10, 0, 0, 0, time.UTC)
-
-// sessionsToImportStatus: a conversation is picked when its idle is newer
-// than the one its cursor read, and only then.
-func sessionsToImportStatus(p agentlog.AnalyticsPuller) string {
-	for _, c := range []struct {
-		name, state string
-		read        time.Time
-		want        bool
-	}{
-		{"idle, never read", "waiting", time.Time{}, true},
-		{"idle after the cursor", "waiting", analyticsIdle.Add(-time.Second), true},
-		{"idle, already read", "waiting", analyticsIdle, false},
-		{"older than the cursor", "waiting", analyticsIdle.Add(time.Second), false},
-		{"working", "working", time.Time{}, false},
-	} {
-		cursors := map[string]agentlogdb.AgentLogCursor{}
-		if !c.read.IsZero() {
-			cursors["ses_0000"] = agentlogdb.AgentLogCursor{SessionID: "ses_0000", IdleAt: agentlogdb.CursorStamp(c.read)}
+// slicedMatches reads raw in slices of one row, each from the offset the
+// last consumed to with the working directory the last handed on
+// (ParseResult.SessionCWD, as the scan carries it), and reports how the
+// slices differ from whole ("" when they do not).
+func slicedMatches(raw []byte, whole *agentlog.ParseResult,
+	readMax func([]byte, int64, int, string) (*agentlog.ParseResult, error)) string {
+	all := &agentlog.ParseResult{Unknown: map[string]int{}}
+	var start int64
+	var cwd string
+	for n := 0; ; n++ {
+		if n > len(raw) {
+			return "a read in slices of one row does not reach the log's end"
 		}
-		got := p.SessionsToImport([]db.AgentConversation{{RowID: 1, SessionID: "ses_0000", Current: true, State: c.state,
-			StateAt: analyticsIdle, FirstSeen: analyticsIdle.Add(-time.Hour)}}, cursors, analyticsIdle, func(int64) bool { return true })
-		switch {
-		case (len(got) == 1) != c.want:
-			return fmt.Sprintf("%s: %d candidate(s)", c.name, len(got))
-		case c.want && !got[0].Stamp.Equal(analyticsIdle):
-			return c.name + ": the candidate's stamp is not the idle it was picked for"
-		}
-	}
-	return statusPass
-}
-
-// importStatus reads the recorded conversation from its start.
-func importStatus(run importRun, bin, session string, fx Fixtures) (string, map[string]agentlogdb.AgentLogCursor, []golden) {
-	res, err := run(bin, nil)
-	if err != nil {
-		return "the import fails on the recorded export: " + err.Error(), nil, nil
-	}
-	if n := len(res.Conversations); n == 0 || res.Conversations[n-1].Next.SessionID != session {
-		return "the imported conversation does not come last", nil, nil
-	}
-	cursors, events := map[string]agentlogdb.AgentLogCursor{}, 0
-	for _, c := range res.Conversations {
-		if c.Next.LastMessageID == "" || c.Next.IdleAt == "" {
-			return "the cursor of " + c.Next.SessionID + " does not move", nil, nil
-		}
-		cursors[c.Next.SessionID] = c.Next
-		events += len(c.Batch.Events)
-	}
-	if events == 0 {
-		return "the recorded export gives no row", nil, nil
-	}
-	got, err := json.MarshalIndent(res.Conversations, "", "  ")
-	if err != nil {
-		return err.Error(), nil, nil
-	}
-	return statusPass, cursors, []golden{{path: filepath.Join(fx.Dir, "analytics", "golden", "rows.json"), got: append(got, '\n')}}
-}
-
-// importAgainStatus: from the cursors an import returned there is nothing
-// left, and they do not move.
-func importAgainStatus(run importRun, bin string, cursors map[string]agentlogdb.AgentLogCursor) string {
-	res, err := run(bin, maps.Clone(cursors))
-	if err != nil {
-		return "the second import fails: " + err.Error()
-	}
-	for _, c := range res.Conversations {
-		if n := len(c.Batch.Events); n > 0 {
-			return fmt.Sprintf("the second import of %s gives %d row(s) again", c.Next.SessionID, n)
-		}
-		if c.Next.LastMessageID != cursors[c.Next.SessionID].LastMessageID {
-			return "the second import moves the cursor of " + c.Next.SessionID
-		}
-	}
-	return statusPass
-}
-
-// answering is a program that prints the export its arguments name.
-func answering(dir string, exports []string) (string, error) {
-	for _, e := range exports {
-		raw, err := os.ReadFile(e)
+		pr, err := readMax(raw[start:], start, 1, cwd)
 		if err != nil {
-			return "", err
+			return "a read in slices of one row fails: " + err.Error()
 		}
-		if err := os.WriteFile(filepath.Join(dir, filepath.Base(e)), raw, 0o644); err != nil {
-			return "", err
+		all.Events = append(all.Events, pr.Events...)
+		all.ToolResults = append(all.ToolResults, pr.ToolResults...)
+		for k, v := range pr.Unknown {
+			all.Unknown[k] += v
+		}
+		start, cwd = start+pr.Consumed, pr.SessionCWD
+		if !pr.More {
+			break
 		}
 	}
-	bin := filepath.Join(dir, "cli")
-	quoted := "'" + strings.ReplaceAll(dir, "'", `'\''`) + "'"
-	return bin, os.WriteFile(bin, []byte("#!/bin/sh\nfor a in \"$@\"; do\n  [ -f "+quoted+"/\"$a\".json ] && exec /bin/cat "+quoted+"/\"$a\".json\ndone\nexit 1\n"), 0o755)
+	switch {
+	case start != whole.Consumed:
+		return fmt.Sprintf("a read in slices of one row ends at byte %d, one read at %d", start, whole.Consumed)
+	case !bytes.Equal(rowsJSON(all, false), rowsJSON(whole, false)):
+		return "a read in slices of one row yields other rows than one read"
+	}
+	return ""
+}
+
+// keys are the row keys of the event lists, in order.
+func keys(lists ...[]agentlogdb.AgentLogEvent) []string {
+	var out []string
+	for _, l := range lists {
+		for _, e := range l {
+			out = append(out, e.Key)
+		}
+	}
+	return out
+}
+
+// goldenRow is a stored row as the golden pins it: what it says, without
+// byte offsets and price versions (the key carries the offset), so a
+// fixture holds no number a redaction check would read as live data.
+type goldenRow struct {
+	Key, Kind, TS                              string
+	Name, Target, Trigger, Outcome, ErrorClass string `json:",omitempty"`
+	InputTokens, OutputTokens, CacheReadTokens int64  `json:",omitempty"`
+	CacheWrite5mTokens, CacheWrite1hTokens     int64  `json:",omitempty"`
+	ThinkingTokens                             int64  `json:",omitempty"`
+	CostEstimated                              bool   `json:",omitempty"`
+}
+
+// goldenResult is a tool result as the golden pins it.
+type goldenResult struct {
+	ToolUseID, TS, Outcome string
+	ErrorClass             string `json:",omitempty"`
+	HasResultBytes         bool   `json:",omitempty"`
+	KeepDenied             bool   `json:",omitempty"`
+}
+
+// goldenSession is a read's session as the golden pins it: its reported
+// AI units (nano-AIU, latest checkpoint).
+type goldenSession struct {
+	SessionUUID     string
+	ReportedNanoAIU *int64 `json:",omitempty"`
+}
+
+// rowsJSON is the golden form of a read: its rows and tool results, and
+// with sessions its sessions.
+func rowsJSON(r *agentlog.ParseResult, sessions bool) []byte {
+	rows := make([]goldenRow, 0, len(r.Events))
+	for _, e := range r.Events {
+		rows = append(rows, goldenRow{Key: e.Key, Kind: e.Kind, TS: e.TS, Name: e.Name, Target: e.Target, Trigger: e.Trigger,
+			Outcome: e.Outcome, ErrorClass: e.ErrorClass, InputTokens: e.InputTokens, OutputTokens: e.OutputTokens,
+			CacheReadTokens: e.CacheReadTokens, CacheWrite5mTokens: e.CacheWrite5mTokens, CacheWrite1hTokens: e.CacheWrite1hTokens,
+			ThinkingTokens: e.ThinkingTokens, CostEstimated: e.CostEstimated})
+	}
+	results := make([]goldenResult, 0, len(r.ToolResults))
+	for _, tr := range r.ToolResults {
+		results = append(results, goldenResult{ToolUseID: tr.ToolUseID, TS: tr.TS, Outcome: tr.Outcome, ErrorClass: tr.ErrorClass,
+			HasResultBytes: tr.ResultBytes != nil, KeepDenied: tr.KeepDenied})
+	}
+	var ss []goldenSession
+	if sessions {
+		for _, id := range slices.Sorted(maps.Keys(r.Sessions)) {
+			ss = append(ss, goldenSession{SessionUUID: id, ReportedNanoAIU: r.Sessions[id].ReportedNanoAIU})
+		}
+	}
+	raw, err := json.MarshalIndent(struct {
+		Sessions    []goldenSession `json:",omitempty"`
+		Events      []goldenRow
+		ToolResults []goldenResult
+		Unknown     map[string]int
+	}{ss, rows, results, r.Unknown}, "", "  ")
+	if err != nil {
+		return []byte(err.Error())
+	}
+	return append(raw, '\n')
 }

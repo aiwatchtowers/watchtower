@@ -219,7 +219,7 @@ func writeCut(d *db.DB, al *agentlogdb.DB, home string, p db.CoachProposal, afte
 			return false, nil
 		}
 	}
-	cur, err := (&Applier{DB: d, AgentLog: al, Home: home, CodexHome: CodexHomeFromEnv(),
+	cur, err := (&Applier{DB: d, AgentLog: al, Home: home, CodexHome: CodexHomeFromEnv(), Getenv: os.Getenv,
 		// This process's environment, as for the line above.
 		LoginEnv: func() map[string]string { return nil }}).readCurrent(p)
 	if err != nil {
@@ -227,7 +227,9 @@ func writeCut(d *db.DB, al *agentlogdb.DB, home string, p db.CoachProposal, afte
 		if errors.Is(err, errNotSupported) || errors.Is(err, errClaudeMDNotRegular) ||
 			errors.Is(err, errClaudeMDTooBig) || errors.Is(err, errUnsafeFile) ||
 			errors.Is(err, errSkillNotFound) || errors.Is(err, errBadSkillName) || errors.Is(err, errPackSkill) ||
-			errors.Is(err, errCodexRulesMissing) || errors.Is(err, errCodexSkillTwice) || errors.Is(err, errFolderUnknown) {
+			errors.Is(err, errCodexRulesMissing) || errors.Is(err, errCodexSkillTwice) ||
+			errors.Is(err, errSkillInTwoFolders) || errors.Is(err, errSkillFolderUnreadable) ||
+			errors.Is(err, errInstructionsFolderMissing) || errors.Is(err, errFolderUnknown) {
 			return false, nil
 		}
 		return false, err
@@ -259,8 +261,8 @@ func writeCut(d *db.DB, al *agentlogdb.DB, home string, p db.CoachProposal, afte
 }
 
 // IsRepoDestination reports a workbench repository file destination (the
-// five of spec §4.3a, and a harness file of a repository).
-func IsRepoDestination(dest string) bool { return isRepoFile(dest) }
+// five of spec §4.3a).
+func IsRepoDestination(dest string) bool { return isRepoDest(dest) }
 
 // withoutEdit is cur with p's edit undone: for an owner text the added part
 // (where it still appears exactly once) is replaced by what the edit removed,

@@ -153,6 +153,24 @@ public final class KeychainRelayIdentity: AppAttestKeyStore, @unchecked Sendable
         }
     }
 
+    /// Removes the account id kept for `origin`; another relay's stays. A retired instance throws: the item may already
+    /// be a new identity's.
+    public func forgetAccountID(origin: RelayOrigin) throws {
+        try lock.withLock {
+            guard !retired else { throw RelayIdentityRetired() }
+            guard let raw = try backend.read(account: Self.accountAccount, group: group),
+                  try Self.parseAccount(raw).origin == origin.string else { return }
+            try backend.delete(account: Self.accountAccount, group: group)
+        }
+    }
+
+    /// The stored account id as `HostedRelayClient` uses it.
+    public func storedAccountID(origin: RelayOrigin) -> RelayStoredAccountID {
+        RelayStoredAccountID(
+            read: { try self.accountID(origin: origin)?.uuidString.lowercased() },
+            forget: { try self.forgetAccountID(origin: origin) })
+    }
+
     /// The marker of a pending account deletion; nil when none is stored. A locked device throws `KeyStoreError.locked`
     /// and a stored value that does not parse throws `KeyStoreError.corrupt` and is kept: neither is "no deletion".
     public func deletionMarker() throws -> RelayDeletionMarker? {

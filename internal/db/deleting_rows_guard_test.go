@@ -79,6 +79,7 @@ var lookupByID = map[string]allowedRead{
 	"internal/db/terminal_sessions.go:DB.HeldWorktreeBranches":                 {1, "a deleting row still reserves its worktree branch name"},
 	"internal/db/terminal_sessions.go:DB.WorkbenchSessionIDs":                  {1, "a workbench delete removes every row's session folder, deleting rows included (the cascade takes them all)"},
 	"internal/db/terminal_sessions.go:DB.SessionRunMark":                       {1, "one row by id: the launcher asks its own launch's mark, also while the row is being deleted (sessionstart then stops the run)"},
+	"internal/db/terminal_sessions.go:DB.RowAgentSessionIDs":                   {1, "cleanup ownership: a deleting row still owns its per-session launch files until the cascade, since an Undo keeps it (fail closed)"},
 	"internal/db/terminal_sessions.go:DB.TerminalAgentCwd":                     {1, "one row by id (hooks)"},
 	"internal/db/terminal_sessions.go:DB.TakeChatQuestion":                     {1, "one row by id in the escalation's write"},
 	"internal/db/terminal_sessions.go:DB.TerminalDeleteRequestedAt":            {1, "one row by id: when its terminal had ended, for its own cleanup (auto cleanup §2a)"},
@@ -91,6 +92,8 @@ var lookupByID = map[string]allowedRead{
 	"internal/db/workbench_agent_analytics.go:DB.CodexTerminalSessionIDs":      {1, "agent analytics: a transcript uuid to its row (spec §4)"},
 	"internal/db/workbench_agent_analytics.go:DB.WorkbenchCodexSessions":       {1, "agent analytics ingest: a deleting row's spend is still real (spec §4)"},
 	"internal/db/workbench_agent_analytics.go:DB.WorkbenchAgentConversations":  {1, "agent analytics ingest: a deleting row's spend is still real (spec §4)"},
+	"internal/db/workbench_agent_analytics.go:DB.AgentTerminalSessionIDs":      {1, "agent analytics: a log's session id to its row (spec §4)"},
+	"internal/db/workbench_agent_analytics.go:DB.WorkbenchAgentSessions":       {1, "agent analytics ingest: a deleting row's spend is still real (spec §4)"},
 	"internal/db/watchman_autofinish.go:watchmanMergeFolderTx":                 {1, "a new merge item's own session's folder by id, stored on the item at queue time: a deleting session's approved branch still lives in its folder"},
 	// sessionstart: a session folder's own row by id; a deleting row still
 	// owns its folder, which goes only once the row is gone.

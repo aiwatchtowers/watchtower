@@ -37,6 +37,7 @@ func TestACPKitRedact(t *testing.T) {
 		"file in a JSON env":         {env: `CONFIG_CONTENT={"keyFile":"/private/tmp/agent.pem"}`, text: "/private/var is full", want: "/private/var is full"},
 		"escaped JSON argument":      {value: `{\"k\":\"tok-123456\"}`, text: "tok-123456", want: "[redacted]"},
 		"argument of several lines":  {value: "first\ntok-123456\tlast", text: "tok-123456", want: "[redacted]"},
+		"fragment of an address":     {value: "v1#tok-123456", text: "tok-123456", want: "[redacted]"},
 		"argument in parentheses":    {value: "bearer(tok-123456)", text: "tok-123456", want: "[redacted]"},
 		"printed decoded":            {value: "https://h/?k=tok%2F123456", text: "k is tok/123456.", want: "k is [redacted]."},
 		"printed encoded":            {env: "API_KEY=tok/123+456", text: "GET /?k=tok%2F123%2B456", want: "GET /?k=[redacted]"},

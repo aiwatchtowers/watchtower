@@ -53,7 +53,7 @@ Migration `00238_session_wakes_cause.sql`: `session_wakes.cause_message_id` (nul
 
 **Codex is not woken in v1.** A Codex run fires its SessionStart lazily, with its first prompt, so a resumed Codex run no one types into never reaches the line gate. Its reason is "a codex session is not woken by a message"; the message waits until the owner resumes the session by hand (and expires after 7 days with no run). A kind this version does not know is never launched.
 
-**The run mark** (`ranSQL`): a row has run when `agent_transcript_path` is set (Codex's SessionStart) or `agent_turns` holds a `since` (Claude's SessionStart in a folder with the state hooks, `MarkTerminalAgentRun`). Without it the reason is `not_started`:
+**The run mark** (`db.TerminalRanSQL`, which a launch asks too): a row has run when `agent_transcript_path` is set (Codex's SessionStart) or `agent_turns` holds a `since` (Claude's SessionStart in a folder with the state hooks, `MarkTerminalAgentRun`). Without it the reason is `not_started`:
 
 - A row in a folder without the state hooks runs but keeps no run columns (its SessionStart clears them), so it is never woken; it needs a manual resume. A wake there would be wasted anyway: a run without hooks is never fed a line.
 - A row from before the upgrade whose last run left no mark is not woken until its next run. Its message waits and expires only after 7 days with no run.

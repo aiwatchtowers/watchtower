@@ -60,14 +60,16 @@ final class WatchmanModelPillTests: XCTestCase {
         ChatRoutingMenuItem(label: "", pick: pick)
     }
 
-    /// The fixture catalog holds Claude and Codex (`cli`) and Ollama (`http`): the pill offers Auto and the two CLI
-    /// runtimes, filtered on the kind, never a name.
+    /// The fixture catalog holds Claude, Codex, OpenCode and Copilot (`cli`) and Ollama (`http`): the pill offers Auto
+    /// and the CLI runtimes, filtered on the kind, never a name.
     func testOffersAutoAndToolRuntimesOnly() {
         let (pill, _) = pill()
         XCTAssertEqual(pill.menu.flatMap(\.items), [
             ChatRoutingMenuItem(label: "Auto", pick: .automatic),
             ChatRoutingMenuItem(label: "Claude", pick: .provider("claude")),
-            ChatRoutingMenuItem(label: "Codex", pick: .provider("codex"))
+            ChatRoutingMenuItem(label: "Codex", pick: .provider("codex")),
+            ChatRoutingMenuItem(label: "OpenCode", pick: .provider("opencode")),
+            ChatRoutingMenuItem(label: "GitHub Copilot", pick: .provider("copilot"))
         ])
         XCTAssertEqual(pill.label, "Auto", "a chat with no pick runs Auto")
     }
@@ -147,7 +149,9 @@ final class WatchmanModelPillTests: XCTestCase {
         let (pill, _) = pill { $0 != "codex" }
         XCTAssertEqual(pill.menu.flatMap(\.items), [
             ChatRoutingMenuItem(label: "Auto", pick: .automatic),
-            ChatRoutingMenuItem(label: "Claude", pick: .provider("claude"))
+            ChatRoutingMenuItem(label: "Claude", pick: .provider("claude")),
+            ChatRoutingMenuItem(label: "OpenCode", pick: .provider("opencode")),
+            ChatRoutingMenuItem(label: "GitHub Copilot", pick: .provider("copilot"))
         ])
         try await store("codex")
         await pill.read()
@@ -162,7 +166,7 @@ final class WatchmanModelPillTests: XCTestCase {
         let (onOllama, _) = pill(configured: "ollama")
         XCTAssertEqual(onOllama.effectiveProvider, "ollama")
         let fixture = AIModelCatalog(providers: ProviderCatalogFixture.providers())
-        let offered = ["claude", "codex"].map { fixture.displayName($0) }
+        let offered = ["claude", "codex", "opencode", "copilot"].map { fixture.displayName($0) }
         XCTAssertEqual(onOllama.toolsLine, WatchmanModelPill.noTools(offering: offered))
         await onOllama.pick(item(.provider("claude")))
         XCTAssertEqual(onOllama.effectiveProvider, "claude")
@@ -181,7 +185,7 @@ final class WatchmanModelPillTests: XCTestCase {
         XCTAssertEqual(ollamaOnly.menu.flatMap(\.items).map(\.label), [WatchmanModelPill.autoLabel])
         XCTAssertEqual(ollamaOnly.toolsLine, WatchmanModelPill.noToolsOffered)
 
-        let (claudeOnly, _) = pill(allowed: { $0 != "codex" }, configured: "ollama")
+        let (claudeOnly, _) = pill(allowed: { ["claude", "ollama"].contains($0) }, configured: "ollama")
         let claude = AIModelCatalog(providers: ProviderCatalogFixture.providers()).displayName("claude")
         XCTAssertEqual(claudeOnly.toolsLine, WatchmanModelPill.noTools(offering: [claude]))
         XCTAssertEqual(claudeOnly.toolsLine?.contains("or"), false)

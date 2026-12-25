@@ -12,6 +12,7 @@ import WatchtowerCore
 protocol WorkchatControl: AnyObject {
     func lineCheck(_ sessionID: Int64) -> SessionControl.LineCheck
     func workchatLineCheck(_ sessionID: Int64) -> SessionControl.LineCheck
+    func mayReturn(_ sessionID: Int64) -> Bool
     func isWorking(_ sessionID: Int64) -> Bool
     func interrupt(_ sessionID: Int64) async throws -> SessionControl.InterruptResult
     func pendingPermission(_ sessionID: Int64) async throws -> SessionControl.PermissionPrompt?
@@ -223,14 +224,16 @@ final class WorkchatModel {
             id: id, text: text, sentAt: now(), state: .sending, typedText: typed, attachmentPaths: paths
         ))
         let delivery = await lineDelivery.deliverLine(
-            text, key: .workchat(id), sessionID: sessionID, gate: gate(id, besideText: false)
-        ) { [weak self] event in
-            switch event {
-            case .awaitingApproval: self?.setHoldReason(id, .needsApproval)
-            case .eventsLost: self?.setHoldReason(id, .eventsLost)
-            case let .tried(delivery): self?.settle(id, delivery)
+            text, key: .workchat(id), sessionID: sessionID, gate: gate(id, besideText: false),
+            returnCheck: { [weak control] in control?.mayReturn($0) ?? false },
+            onHeldEvent: { [weak self] event in
+                switch event {
+                case .awaitingApproval: self?.setHoldReason(id, .needsApproval)
+                case .eventsLost: self?.setHoldReason(id, .eventsLost)
+                case let .tried(delivery): self?.settle(id, delivery)
+                }
             }
-        }
+        )
         settle(id, delivery)
     }
 
@@ -265,6 +268,8 @@ final class WorkchatModel {
             case .needsApproval?: .needsApproval
             case .eventsLost?: .eventsLost
             case .agentBusy?: .agentBusy
+            case .noTurnYet?: .noTurnYet
+            case .hooksMissing?: .hooksMissing
             case .promptHasText?: .promptHasText
             case nil: nil
             }

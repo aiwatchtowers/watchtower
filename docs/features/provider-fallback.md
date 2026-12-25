@@ -606,7 +606,10 @@ remain distinct from missing sign-in.
 **Test connection** warns before the button that it sends one short request using
 the selected provider's strong model and account, possibly spending paid quota.
 It uses the current form's model and CLI path without saving them, testing the
-light model, or falling back to another provider. The existing `ai test` command
+light model, or falling back to another provider. With no strong model chosen, a
+provider whose CLI picks one itself (`AIModelCatalog.picksOwnModel`: a CLI row
+without a registry default, OpenCode today) is tested without `--model`, and only
+the provider of the answer is compared; every other provider asks for a model. The existing `ai test` command
 now invokes the canonical isolated no-tools batch leaf: no owner startup hooks,
 MCP tools or shell snapshots. For codex the request carries a system prompt
 naming a fresh nonce, delivered the way every codex call delivers it (the

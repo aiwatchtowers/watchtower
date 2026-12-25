@@ -1,8 +1,9 @@
 import AppKit
+import ChatUI
 
 /// macOS dictation as the app reaches it: one action sent to the first
-/// responder. The app starts dictation and never stops it; macOS does that
-/// itself. The closures are the only contact with the system, so a test
+/// responder starts it, and `DictationSession` knows whether it listens and
+/// stops it. The closures are the only contact with the system, so a test
 /// never turns the microphone on (docs/superpowers/specs/2026-12-22-macos-dictation-design.md).
 @MainActor
 struct MacDictation {
@@ -16,6 +17,10 @@ struct MacDictation {
     /// Opens the Keyboard pane of System Settings, where dictation is set up;
     /// whether macOS accepted that.
     var openSettings: () -> Bool
+    /// Whether macOS listens now, whoever started it.
+    var isListening: () -> Bool = { false }
+    /// Stops it, if it listens.
+    var stop: () -> Void = {}
 
     /// Starts dictation in the first responder; false, with nothing sent,
     /// when this macOS does not know the action.
@@ -39,6 +44,8 @@ struct MacDictation {
         openSettings: {
             guard let url = URL(string: "x-apple.systempreferences:com.apple.Keyboard-Settings.extension") else { return false }
             return NSWorkspace.shared.open(url)
-        }
+        },
+        isListening: { DictationSession.shared.isListening },
+        stop: { DictationSession.shared.stop() }
     )
 }

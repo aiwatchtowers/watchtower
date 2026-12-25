@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"watchtower/internal/harness"
 	"watchtower/internal/providers"
 )
 
@@ -41,29 +42,34 @@ func FindBinary(override string) string {
 		}
 	}
 
-	cachedBinaryMu.Do(func() {
-		// Fast path: already in PATH.
-		if p, err := exec.LookPath("claude"); err == nil {
-			cachedBinary = p
-			return
-		}
-		// Login shell: NVM/fnm/volta init → full PATH. Non-interactive, so it
-		// reads .zprofile/.zshenv but NOT .zshrc — PATH exports living there
-		// (a common setup) are invisible here.
-		if p := loginShellWhich("claude"); p != "" {
-			cachedBinary = p
-			return
-		}
-		// Well-known install locations — covers the .zshrc-only PATH case above,
-		// which hits every GUI-app launch (Finder apps get a minimal PATH).
-		if p := wellKnownBinary("claude"); p != "" {
-			cachedBinary = p
-			return
-		}
-		cachedBinary = "claude" // fallback — let exec report the error
-	})
+	cachedBinaryMu.Do(func() { cachedBinary = findBinary(loginShellWhich) })
 
 	return cachedBinary
+}
+
+// findBinaryIn is FindBinary("") for one caller that cannot wait for a slow
+// profile: its login shell ends at l and the answer is not kept.
+func findBinaryIn(l *harness.LoginShellLimit) string {
+	return findBinary(func(name string) string { return loginShellWhichIn(l, name) })
+}
+
+func findBinary(which func(name string) string) string {
+	// Fast path: already in PATH.
+	if p, err := exec.LookPath("claude"); err == nil {
+		return p
+	}
+	// Login shell: NVM/fnm/volta init → full PATH. Non-interactive, so it
+	// reads .zprofile/.zshenv but NOT .zshrc — PATH exports living there
+	// (a common setup) are invisible here.
+	if p := which("claude"); p != "" {
+		return p
+	}
+	// Well-known install locations — covers the .zshrc-only PATH case above,
+	// which hits every GUI-app launch (Finder apps get a minimal PATH).
+	if p := wellKnownBinary("claude"); p != "" {
+		return p
+	}
+	return "claude" // fallback — let exec report the error
 }
 
 // KeepStartFolderEnv is the environment entry that makes Claude Code put
@@ -190,20 +196,17 @@ func loginShell() string {
 // loginShellWhich runs `which <name>` inside a login interactive shell to
 // resolve a binary using the user's full PATH (including nvm/fnm/volta init).
 // name must be a simple binary name (no shell metacharacters).
-func loginShellWhich(name string) string {
-	// Reject anything that isn't a simple binary name to prevent injection.
-	for _, c := range name {
-		if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_') {
-			return ""
-		}
-	}
+func loginShellWhich(name string) string { return loginShellWhichIn(nil, name) }
+
+// loginShellWhichIn is loginShellWhich with its shell ended at l.
+func loginShellWhichIn(l *harness.LoginShellLimit, name string) string {
 	sh := loginShell()
 	// L1 fix: removed -i (interactive) flag — login shell (-l) is sufficient for PATH
-	out, err := exec.Command(sh, "-l", "-c", "which "+name).Output()
+	out, err := harness.LoginShellWhich(l, sh, name)
 	if err != nil {
 		return ""
 	}
-	p := strings.TrimSpace(string(out))
+	p := strings.TrimSpace(out)
 	if p == "" {
 		return ""
 	}
@@ -216,11 +219,11 @@ func loginShellWhich(name string) string {
 // loginShellPATH gets the full PATH from a login interactive shell.
 func loginShellPATH() string {
 	sh := loginShell()
-	out, err := exec.Command(sh, "-l", "-c", "echo $PATH").Output()
+	out, err := harness.LoginShellPATH(nil, sh)
 	if err != nil {
 		return ""
 	}
-	p := strings.TrimSpace(string(out))
+	p := strings.TrimSpace(out)
 	if p == "" || p == os.Getenv("PATH") {
 		return ""
 	}

@@ -17,7 +17,6 @@ import (
 	"watchtower/internal/db"
 	"watchtower/internal/harness"
 	"watchtower/internal/harness/opencode"
-	"watchtower/internal/harness/opencode/opencodetest"
 	"watchtower/internal/sessionagent"
 	"watchtower/internal/sessionhost"
 	"watchtower/internal/sessionstart"
@@ -34,7 +33,6 @@ const testRunStartedBusyEnv = "WATCHTOWER_TEST_RUN_STARTED_BUSY"
 func joinedStart(t *testing.T) (database *db.DB, dir string, start func() (row int64, finish func() error)) {
 	t.Helper()
 	database = writeActionsConfig(t)
-	opencodetest.KnownProvider(t)
 	t.Setenv("XDG_CONFIG_HOME", "")
 	t.Setenv("OPENCODE_CONFIG_DIR", "")
 	wb, err := database.CreateWorkbench("acme", t.TempDir())

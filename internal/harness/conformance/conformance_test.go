@@ -28,6 +28,7 @@ func init() {
 
 func TestConformance_claude(t *testing.T)   { runModule(t) }
 func TestConformance_codex(t *testing.T)    { runModule(t) }
+func TestConformance_copilot(t *testing.T)  { runModule(t) }
 func TestConformance_ollama(t *testing.T)   { runModule(t) }
 func TestConformance_opencode(t *testing.T) { runModule(t) }
 

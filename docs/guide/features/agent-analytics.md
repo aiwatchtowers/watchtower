@@ -1,6 +1,6 @@
 # Agent analytics
 
-Agent analytics reads the history of the Claude Code, Codex and OpenCode sessions that ran in a workbench folder and totals their tokens, cost, tools and errors. It shows what your agents cost and did. The workbench page's **Analytics** view shows it (see [Session report and analytics](workbench/session-report.md#read-the-analytics-view)), and the `watchtower agents` commands print it.
+Agent analytics reads the history of the Claude Code, Codex, OpenCode and Copilot sessions that ran in a workbench folder and totals their tokens, cost, tools and errors. The workbench page's **Analytics** view shows it (see [Session report and analytics](workbench/session-report.md#read-the-analytics-view)), and the `watchtower agents` commands print it.
 
 ## Why use it
 
@@ -41,11 +41,11 @@ Once on, the background daemon keeps the numbers current: each cycle it reads on
 
 Turning it on returns at once. The daemon then loads the existing history a little each cycle, and the **Analytics** view shows **Loading history — N files so far** until it is done. Turning it off or deleting the workbench keeps the stored data for a new workbench on the same folder.
 
-Codex sessions count too, but only the ones started from a Watchtower workbench terminal; a plain shell or a `codex exec` run is never read. Watchtower reads their rollout files under `$CODEX_HOME/sessions` or `$CODEX_HOME/archived_sessions` (`~/.codex` by default), only when the session ran in the workbench folder or one of its worktrees.
+Codex sessions count too, but only those started from a Watchtower terminal; a plain shell or a `codex exec` run is never read. Watchtower reads their rollout files under `$CODEX_HOME` (`~/.codex` by default), only when the session ran in the workbench folder or one of its worktrees.
 
-A Codex session has times, tokens, cost, tool calls, failures and interrupts, its sub-agent threads included. Codex inputs above 272K tokens show less than OpenAI bills. Context and Skills say **Not measured for Codex sessions**, because a rollout does not record what loads before your first message.
+A Codex session has times, tokens, cost, tool calls, failures and interrupts, its sub-agent threads included. Codex inputs above 272K tokens show less than OpenAI bills. Copilot sessions count too, if started from a workbench terminal; their usage is in **AI credits**, not money. Context and Skills say **Not measured for Codex, OpenCode and Copilot sessions**: their logs lack what loads before your first message.
 
-OpenCode sessions started from a workbench terminal count once a turn ends or the session closes, at the cost OpenCode reports, without Context and Skills. Before that: **no imported data**.
+OpenCode sessions started from a workbench terminal count once a turn ends or the session closes, at the cost OpenCode reports. Before that: **no imported data**.
 
 Besides counts, Watchtower stores sizes (of tool results and start-up parts), what a compaction dropped, and each failure's class. Token figures from bytes are estimates, at the first call's ratio.
 
@@ -60,7 +60,7 @@ watchtower agents disable --workbench 3
 - `enable` turns it on and nudges the daemon to start loading the folder's history. With no daemon running it says so; the history loads once one starts.
 - `scan` reads new lines now.
 - `stats` prints totals and a per-session breakdown: tokens, `cost_usd`, `tools` and `outcomes` (separate keys), skills and owner turns.
-- `report` prints what the **Analytics** view shows (`--json`; `--session <uuid>`; `--agent claude`, `codex` or `opencode`). **Where the money goes** is only in the `--json` overview, not with `--session`.
+- `report` prints what the **Analytics** view shows (`--json`; `--session <uuid>`; `--agent claude`, `codex`, `opencode` or `copilot`). **Where the money goes** is only in the `--json` overview, not with `--session`.
 - `disable` stops reading.
 
 `watchtower agents history --by week` prints the spend history (see below). Find a workbench's number with `watchtower workbench list`.

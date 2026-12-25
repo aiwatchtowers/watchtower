@@ -44,7 +44,9 @@ func TestOpenCodeModuleInfo(t *testing.T) {
 	assert.True(t, c.LaunchViaCLI)
 	assert.True(t, c.Unguarded, "Normalize maps only the shell tool: no path arms a session")
 	assert.True(t, c.HookPlugin)
-	assert.Equal(t, caps.Capabilities{}, c.LLM, "L1 and L2 bring the transport")
+	assert.Equal(t, caps.Capabilities{Tools: "watchtower", ToolEvents: true, TextStream: "token", Usage: "split",
+		CostReported: true, Images: true, ReadFolder: "none", TurnCap: "counted", Interrupt: "in_turn", WarmSession: true,
+		Connect: "none"}, c.LLM, "no quota, no reserve peer, no chat gate")
 	assert.True(t, c.Session.AppSessionID)
 	assert.False(t, c.Session.PermissionWait, "P4")
 	assert.True(t, c.Session.LaunchHooks, "the plugin runs the hooks, not the folder")
@@ -55,7 +57,7 @@ func TestOpenCodeModuleInfo(t *testing.T) {
 	assert.Equal(t, harness.PhoneCaps{Input: true}, c.Session.Phone(), "a line goes in when idle; P4: no permission answer")
 
 	assert.True(t, has[harness.SessionAgent](h))
-	assert.False(t, has[harness.LLM](h))
+	assert.True(t, has[harness.LLM](h))
 	assert.True(t, has[harness.Feed](h))
 	assert.False(t, has[harness.PlanUsage](h))
 	assert.True(t, has[harness.Analytics](h))
@@ -88,7 +90,7 @@ func launchRunner(t *testing.T) (run func(s sessionagent.Start, env ...string) s
 	require.NoError(t, os.Mkdir(dir, 0o755))
 	bin := filepath.Join(dir, "opencode")
 	require.NoError(t, os.WriteFile(bin, []byte("#!/bin/sh\nprintf '[%s]' \"$@\"\nprintf '\\n%s|%s|%s|%s\\n' \"${WATCHTOWER_FIRST_PROMPT-unset}\" \"${WATCHTOWER_CODEX_COMMAND-unset}\" \"${WATCHTOWER_LAUNCH_NOTICE-unset}\" \"${PATH%%:*}\"\nprintf '%s|%s|%s\\n' \"${WATCHTOWER_LAUNCH_EXPORTS-unset}\" \"${OPENCODE_CONFIG_DIR-unset}\" \"${WATCHTOWER_SESSION_ID-unset}\"\n"), 0o755))
-	la, err := module{}.CLILaunchArgs(harness.Env{Overrides: map[harness.ID]harness.Override{ID: {Binary: func() (string, error) { return bin, nil }}}}, "/w", 7)
+	la, err := module{}.CLILaunchArgs(harness.Env{Overrides: map[harness.ID]harness.Override{ID: {Binary: func() (string, error) { return bin, nil }}}}, harness.SessionLaunch{CLI: "/w", WorkbenchID: 7})
 	require.NoError(t, err)
 	return func(s sessionagent.Start, env ...string) string {
 		s.SessionID, s.Binary = testSession, &la
@@ -159,7 +161,7 @@ func TestOpenCodeLaunchAfterALoginProfile(t *testing.T) {
 	require.NoError(t, os.WriteFile(bin, []byte("#!/bin/sh\nprintf '%s|%s|%s' \"$OPENCODE_CONFIG_DIR\" \"$WATCHTOWER_SESSION_ID\" \"${WATCHTOWER_LAUNCH_EXPORTS-unset}\"\n"), 0o755))
 	require.NoError(t, os.WriteFile(filepath.Join(dir, ".zprofile"),
 		[]byte("export OPENCODE_CONFIG_DIR=/profile/opencode WATCHTOWER_SESSION_ID=ses_profile\n"), 0o644))
-	la, err := module{}.CLILaunchArgs(harness.Env{Overrides: map[harness.ID]harness.Override{ID: {Binary: func() (string, error) { return bin, nil }}}}, "/w", 7)
+	la, err := module{}.CLILaunchArgs(harness.Env{Overrides: map[harness.ID]harness.Override{ID: {Binary: func() (string, error) { return bin, nil }}}}, harness.SessionLaunch{CLI: "/w", WorkbenchID: 7})
 	require.NoError(t, err)
 	c := adapter{}.LaunchCommand(sessionagent.Start{SessionID: testSession, Binary: &la, Resume: true})
 	cmd := exec.Command(zsh, "-l", "-c", c.Command)
@@ -171,7 +173,7 @@ func TestOpenCodeLaunchAfterALoginProfile(t *testing.T) {
 }
 
 func TestOpenCodeLaunchArgsWithoutBinary(t *testing.T) {
-	_, err := module{}.CLILaunchArgs(harness.Env{Overrides: map[harness.ID]harness.Override{ID: {Binary: func() (string, error) { return "", nil }}}}, "/w", 7)
+	_, err := module{}.CLILaunchArgs(harness.Env{Overrides: map[harness.ID]harness.Override{ID: {Binary: func() (string, error) { return "", nil }}}}, harness.SessionLaunch{CLI: "/w", WorkbenchID: 7})
 	assert.ErrorIs(t, err, harness.ErrBinaryNotFound)
 }
 

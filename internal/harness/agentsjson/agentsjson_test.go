@@ -5,17 +5,25 @@ import (
 	"encoding/json"
 	"io/fs"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"watchtower/internal/agentkind"
 	"watchtower/internal/config"
 	"watchtower/internal/harness"
 	_ "watchtower/internal/harness/all"
+	"watchtower/internal/harness/copilot"
+	"watchtower/internal/harness/copilot/copilottest"
+	"watchtower/internal/harness/harnesstest"
+	"watchtower/internal/harness/opencode"
 )
 
 // The bundled agent_capabilities.json (both copies) and the Desktop's two
@@ -125,23 +133,27 @@ func TestStaticRowsCarryTheDesktopsData(t *testing.T) {
 	}
 }
 
-// noAgents is an Env that finds no real module's binary, so no test runs a
-// CLI this machine happens to have.
-func noAgents(t *testing.T) harness.Env {
+// noBinaries is an Env in which no real module finds its binary or home
+// (an empty PATH and HOME too), so Live never runs a CLI installed on the
+// machine (copilot's sign-in probe would reach the network with a real
+// token). A test module that ignores the Env still answers.
+func noBinaries(t *testing.T) harness.Env {
 	t.Helper()
+	none := func() (string, error) { return "", os.ErrNotExist }
 	e := harness.Env{Overrides: map[harness.ID]harness.Override{}}
 	for _, h := range harness.All() {
-		e.Overrides[h.ID()] = harness.Override{Binary: func() (string, error) { return "", os.ErrNotExist }, Home: t.TempDir}
+		e.Overrides[h.ID()] = harness.Override{Binary: none, Home: t.TempDir}
 	}
+	t.Setenv("PATH", t.TempDir())
+	t.Setenv("HOME", t.TempDir())
 	return e
 }
 
 // Live reports a missing binary as not found and keeps the configured
 // default, an unknown one included.
 func TestLiveSetupNotFound(t *testing.T) {
-	t.Setenv("PATH", t.TempDir())
-	t.Setenv("HOME", t.TempDir())
-	d := Live(context.Background(), noAgents(t), Options{})
+	e := noBinaries(t)
+	d := Live(context.Background(), e)
 	for _, r := range d.Harnesses {
 		if r.Roles.Session {
 			require.NotNil(t, r.Setup.Found, r.ID)
@@ -229,7 +241,7 @@ func TestSetupShapeMatchesSpec(t *testing.T) {
 	for _, k := range []string{"found", "path", "auth"} {
 		assert.NotContains(t, static, k)
 	}
-	live := probeRow(t, Live(context.Background(), noAgents(t), Options{}))
+	live := probeRow(t, Live(context.Background(), noBinaries(t)))
 	assert.Equal(t, true, live["found"])
 	assert.Equal(t, "/opt/example/bin/probe-cli", live["path"])
 	assert.Contains(t, live, "version")
@@ -238,17 +250,17 @@ func TestSetupShapeMatchesSpec(t *testing.T) {
 	assert.Equal(t, 1, lookups, "the live document looks the binary up once, for its status")
 }
 
-// SkipAuth asks no module for its sign-in state; the rest of the document is
-// the same.
+// LivePaths (`agents --json --skip-auth`) asks no module for its sign-in
+// state; the rest of the document is Live's.
 func TestLiveSkipAuth(t *testing.T) {
 	lookups, asked := 0, false
 	t.Cleanup(harness.RegisterTemporary(setupProbe{lookups: &lookups, auth: func() { asked = true }}))
-	e := noAgents(t)
-	d := Live(context.Background(), e, Options{SkipAuth: true})
+	e := noBinaries(t)
+	d := LivePaths(context.Background(), e)
 	assert.False(t, asked)
 	assert.Equal(t, 1, lookups)
 	assert.NotContains(t, probeRow(t, d), "auth")
-	full := Live(context.Background(), e, Options{})
+	full := Live(context.Background(), e)
 	assert.True(t, asked)
 	for i := range full.Harnesses {
 		full.Harnesses[i].Setup.Auth = nil
@@ -256,28 +268,65 @@ func TestLiveSkipAuth(t *testing.T) {
 	assert.Equal(t, full, d)
 }
 
-// blockedProbe is a module whose binary lookup hangs until free is closed.
+// blockedProbe is a module whose binary lookup, or with inAuth its sign-in
+// probe, hangs until free is closed.
 type blockedProbe struct {
 	setupProbe
-	free chan struct{}
+	inAuth bool
+	free   chan struct{}
 }
 
 func (blockedProbe) ID() harness.ID         { return "blocked-probe" }
 func (p blockedProbe) Setup() harness.Setup { return p }
 func (p blockedProbe) Binary(harness.Env) (string, string) {
-	<-p.free
+	if !p.inAuth {
+		<-p.free
+	}
 	return "", "probe-cli"
 }
 
-// The modules are asked at once: one stuck in its lookup holds up none of
-// those after it, and the rows keep the registry's order.
+func (p blockedProbe) AuthStatus(context.Context, harness.Env) harness.AuthState {
+	if p.inAuth {
+		<-p.free
+	}
+	return harness.AuthUnknown
+}
+
+// reachedProbe is setupProbe that closes reached in its binary lookup.
+type reachedProbe struct {
+	setupProbe
+	reached chan struct{}
+}
+
+func (p reachedProbe) Setup() harness.Setup { return p }
+func (p reachedProbe) Binary(e harness.Env) (string, string) {
+	close(p.reached)
+	return p.setupProbe.Binary(e)
+}
+
+// The modules are asked at once: one stuck in its lookup or in its sign-in
+// probe holds up none of those after it, and the rows keep the registry's
+// order.
 func TestLiveProbesConcurrently(t *testing.T) {
-	free, reached, lookups := make(chan struct{}), make(chan struct{}), 0
-	t.Cleanup(harness.RegisterTemporary(blockedProbe{free: free}))
-	t.Cleanup(harness.RegisterTemporary(setupProbe{lookups: &lookups, auth: func() { close(reached) }}))
-	e := noAgents(t)
+	t.Run("lookup", func(t *testing.T) {
+		free, reached, lookups := make(chan struct{}), make(chan struct{}), 0
+		t.Cleanup(harness.RegisterTemporary(blockedProbe{free: free}))
+		t.Cleanup(harness.RegisterTemporary(reachedProbe{setupProbe{lookups: &lookups}, reached}))
+		assertAskedAtOnce(t, free, reached)
+	})
+	t.Run("sign-in", func(t *testing.T) {
+		free, reached, lookups := make(chan struct{}), make(chan struct{}), 0
+		t.Cleanup(harness.RegisterTemporary(blockedProbe{inAuth: true, free: free}))
+		t.Cleanup(harness.RegisterTemporary(setupProbe{lookups: &lookups, auth: func() { close(reached) }}))
+		assertAskedAtOnce(t, free, reached)
+	})
+}
+
+func assertAskedAtOnce(t *testing.T, free, reached chan struct{}) {
+	t.Helper()
+	e := noBinaries(t)
 	got := make(chan Doc, 1)
-	go func() { got <- Live(context.Background(), e, Options{}) }()
+	go func() { got <- Live(context.Background(), e) }()
 	<-reached // while the earlier module still blocks
 	close(free)
 	var ids, want []string
@@ -289,6 +338,260 @@ func TestLiveProbesConcurrently(t *testing.T) {
 	}
 	assert.Equal(t, want, ids)
 	assert.Equal(t, []string{"blocked-probe", "setup-probe"}, ids[len(ids)-2:])
+}
+
+// LivePaths finds the binaries as Live does but asks no module for its
+// sign-in state: the plain `agents` list shows none, so no probe runs.
+func TestLivePathsRunsNoAuthProbe(t *testing.T) {
+	lookups := 0
+	t.Cleanup(harness.RegisterTemporary(noAuthProbe{setupProbe{lookups: &lookups}}))
+	d := LivePaths(t.Context(), noBinaries(t))
+	var row *Row
+	for i := range d.Harnesses {
+		if d.Harnesses[i].ID == "setup-probe" {
+			row = &d.Harnesses[i]
+		}
+		assert.Nil(t, d.Harnesses[i].Setup.Auth, d.Harnesses[i].ID)
+	}
+	require.NotNil(t, row)
+	require.NotNil(t, row.Setup.Found)
+	assert.True(t, *row.Setup.Found)
+	assert.Equal(t, "/opt/example/bin/probe-cli", row.Setup.Path)
+	assert.Equal(t, 1, lookups)
+}
+
+// noAuthProbe is setupProbe that panics when asked for its sign-in state.
+type noAuthProbe struct{ setupProbe }
+
+func (p noAuthProbe) Setup() harness.Setup { return p }
+func (noAuthProbe) AuthStatus(context.Context, harness.Env) harness.AuthState {
+	panic("LivePaths asked for the sign-in state")
+}
+
+// deadlineProbe is setupProbe that records the deadline its probe gets.
+type deadlineProbe struct {
+	setupProbe
+	mu        *sync.Mutex // the modules are asked at once
+	deadlines *[]time.Time
+}
+
+func (p deadlineProbe) Setup() harness.Setup { return p }
+func (p deadlineProbe) AuthStatus(ctx context.Context, _ harness.Env) harness.AuthState {
+	d, _ := ctx.Deadline()
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	*p.deadlines = append(*p.deadlines, d)
+	return harness.AuthSignedIn
+}
+
+// Two agents are told apart by icon and by colour wherever both can show.
+func TestSessionAgentsHaveTheirOwnIconAndTint(t *testing.T) {
+	icons, tints := map[string]string{}, map[string]string{}
+	for _, r := range Static().Harnesses {
+		if !r.Roles.Session {
+			continue
+		}
+		assert.Empty(t, icons[r.Icon], "%s: icon %s is taken", r.ID, r.Icon)
+		assert.Empty(t, tints[r.Tint], "%s: tint %s is taken", r.ID, r.Tint)
+		icons[r.Icon], tints[r.Tint] = r.ID, r.ID
+	}
+}
+
+type secondDeadlineProbe struct{ deadlineProbe }
+
+func (secondDeadlineProbe) ID() harness.ID         { return "setup-probe-2" }
+func (p secondDeadlineProbe) Setup() harness.Setup { return p }
+
+// Every sign-in probe of one document shares one budget: they end together,
+// however many modules probe.
+func TestLiveProbesShareOneBudget(t *testing.T) {
+	deadlines := []time.Time{}
+	p := deadlineProbe{setupProbe{lookups: new(int)}, &sync.Mutex{}, &deadlines}
+	t.Cleanup(harness.RegisterTemporary(p))
+	second := p
+	second.lookups = new(int) // the modules are looked up at once
+	t.Cleanup(harness.RegisterTemporary(secondDeadlineProbe{second}))
+	Live(context.Background(), noBinaries(t))
+	require.Len(t, deadlines, 2)
+	assert.False(t, deadlines[0].IsZero(), "a probe with no deadline")
+	assert.Equal(t, deadlines[0], deadlines[1])
+}
+
+// orderProbe is setupProbe that records its calls in order.
+type orderProbe struct {
+	setupProbe
+	mu        *sync.Mutex // the modules are asked at once
+	calls     *[]string
+	auth      *time.Time
+	lookedUp  *time.Time
+	slowStart time.Duration
+}
+
+func (p orderProbe) Setup() harness.Setup { return p }
+func (p orderProbe) Binary(e harness.Env) (string, string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	*p.calls = append(*p.calls, "binary")
+	time.Sleep(p.slowStart)
+	*p.lookedUp = time.Now()
+	return p.setupProbe.Binary(e)
+}
+
+func (p orderProbe) AuthStatus(ctx context.Context, _ harness.Env) harness.AuthState {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	*p.calls = append(*p.calls, "auth")
+	*p.auth, _ = ctx.Deadline()
+	return harness.AuthSignedIn
+}
+
+type secondOrderProbe struct{ orderProbe }
+
+func (secondOrderProbe) ID() harness.ID         { return "setup-probe-2" }
+func (p secondOrderProbe) Setup() harness.Setup { return p }
+
+// The sign-in budget starts once every binary is looked up: a slow lookup
+// takes none of it.
+func TestLiveLookupsSpendNoSignInBudget(t *testing.T) {
+	lookups, calls := 0, []string{}
+	var deadline, lookedUp time.Time
+	p := orderProbe{setupProbe{lookups: &lookups}, &sync.Mutex{}, &calls, &deadline, &lookedUp, 20 * time.Millisecond}
+	t.Cleanup(harness.RegisterTemporary(p))
+	t.Cleanup(harness.RegisterTemporary(secondOrderProbe{p}))
+	Live(context.Background(), noBinaries(t))
+	assert.Equal(t, []string{"binary", "binary", "auth", "auth"}, calls)
+	assert.GreaterOrEqual(t, deadline.Sub(lookedUp), authBudget)
+}
+
+// withoutOpenCode keeps OpenCode's own lookup out: it asks an installed
+// `opencode` its version, and it searches the system's folders whatever HOME
+// and PATH a test sets.
+func withoutOpenCode() harness.Env {
+	return harness.Env{Overrides: map[harness.ID]harness.Override{
+		opencode.ID: {Binary: func() (string, error) { return "", nil }},
+	}}
+}
+
+// A login shell that hangs costs each lookup its cap, never the list.
+func TestLivePathsHungLoginShellIsCapped(t *testing.T) {
+	prev := loginShellTimeout
+	loginShellTimeout = 200 * time.Millisecond
+	t.Cleanup(func() { loginShellTimeout = prev })
+	hung := harnesstest.SetHungLoginShell(t)
+	var d Doc
+	done := make(chan struct{})
+	go func() { defer close(done); d = LivePaths(context.Background(), withoutOpenCode()) }()
+	require.NoError(t, hung.Join(done))
+	assert.Len(t, d.Harnesses, len(harness.All()))
+	require.NoError(t, hung.Gone())
+}
+
+// The sign-in probes get the binaries the lookups found: Live starts no
+// login shell beyond LivePaths' ones.
+func TestLiveProbesStartNoLoginShell(t *testing.T) {
+	log := filepath.Join(t.TempDir(), "log")
+	harnesstest.SetLoginShell(t, "echo run >> '"+log+"'\nexit 1\n")
+	// Only Claude Code's and Codex's own lookups run, and neither's sign-in
+	// state starts a process: no real CLI can run.
+	e := noBinaries(t)
+	delete(e.Overrides, "claude")
+	delete(e.Overrides, "codex")
+	require.Contains(t, e.Overrides, copilot.ID)
+	runs := func(list func()) int {
+		require.NoError(t, os.WriteFile(log, nil, 0o600))
+		list()
+		b, err := os.ReadFile(log)
+		require.NoError(t, err)
+		return strings.Count(string(b), "run")
+	}
+	paths := runs(func() { LivePaths(t.Context(), e) })
+	require.Positive(t, paths, "no lookup ran the login shell")
+	assert.Equal(t, paths, runs(func() { Live(t.Context(), e) }))
+}
+
+// lookupLimit covers every login shell the modules' lookups may run, one
+// after another and each at its full timeout. OpenCode's `--version` calls are
+// not counted: lookupLimit's comment has their sum. A child process runs them,
+// with a login shell that only logs its start.
+func TestLookupLimitCoversEveryLoginShell(t *testing.T) {
+	const child = "WT_TEST_LOOKUP_CHILD"
+	if os.Getenv(child) != "" {
+		LivePaths(t.Context(), withoutOpenCode())
+		return
+	}
+	dir := t.TempDir()
+	log, shell := filepath.Join(dir, "log"), filepath.Join(dir, "shell")
+	require.NoError(t, os.WriteFile(shell, []byte("#!/bin/sh\necho run >> '"+log+"'\nexit 1\n"), 0o700))
+	cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestLookupLimitCoversEveryLoginShell$")
+	cmd.Env = append(os.Environ(), child+"=1", "SHELL="+shell, "PATH="+dir, "HOME="+dir)
+	out, err := cmd.CombinedOutput()
+	require.NoError(t, err, "%s", out)
+	runs, err := os.ReadFile(log)
+	require.NoError(t, err, "no lookup ran the login shell")
+	n := strings.Count(string(runs), "run") + 1 // OpenCode's lookup, left out, runs one
+	// Fewer than the limit counts where a CLI is installed in a system folder.
+	assert.LessOrEqual(t, n, int(lookupLimit/(harness.LoginShellTimeout+harness.LoginShellReap)))
+}
+
+// A probe that hangs past the budget reads unknown, its processes are
+// killed, and every other row keeps its live state.
+func TestLiveHungProbeKeepsTheOtherRows(t *testing.T) {
+	prev := authBudget
+	authBudget = 300 * time.Millisecond
+	t.Cleanup(func() { authBudget = prev })
+	lookups := 0
+	t.Cleanup(harness.RegisterTemporary(setupProbe{lookups: &lookups}))
+	bin := copilottest.Write(t, copilottest.Fake{Hang: true}, true)
+	e := noBinaries(t)
+	o := e.Overrides[copilot.ID]
+	o.Binary = func() (string, error) { return bin.Path, nil }
+	e.Overrides[copilot.ID] = o
+
+	start := time.Now()
+	d := Live(context.Background(), e)
+	// Far above the budget and below the module's own probe timeout.
+	assert.Less(t, time.Since(start), 8*time.Second)
+	for _, r := range d.Harnesses {
+		require.NotNil(t, r.Setup.Auth, r.ID)
+		switch r.ID {
+		case string(copilot.ID):
+			assert.Equal(t, string(harness.AuthUnknown), r.Setup.Auth.State)
+			assert.Equal(t, bin.Path, r.Setup.Path)
+		case "setup-probe":
+			assert.Equal(t, string(harness.AuthSignedIn), r.Setup.Auth.State)
+			assert.Equal(t, "/opt/example/bin/probe-cli", r.Setup.Path)
+		}
+	}
+	assert.Len(t, d.Harnesses, len(harness.All()))
+	bin.Release()
+	if _, err := bin.Started(); err != nil {
+		t.Skip("the budget ended before the fake started: no process to check")
+	}
+	require.NoError(t, bin.Exited(), "a process of the hung probe is still running")
+}
+
+// The row says why a registered session agent cannot be started yet, "" for
+// one that can: always present, so the Desktop never fills it from its
+// bundled row once the launch is built.
+func TestRowsCarryTheLaunchState(t *testing.T) {
+	pending := harnesstest.RegisterLaunchPending(t)
+	rows := map[string]Row{}
+	for _, r := range Static().Harnesses {
+		rows[r.ID] = r
+	}
+	for _, k := range agentkind.Registry() {
+		assert.Equal(t, k.NotLaunchable, rows[string(k.Kind)].LaunchPending, k.Kind)
+	}
+	assert.NotEmpty(t, rows[pending].LaunchPending)
+	b, err := Marshal(Static())
+	require.NoError(t, err)
+	var doc struct {
+		Harnesses []map[string]any `json:"harnesses"`
+	}
+	require.NoError(t, json.Unmarshal(b, &doc))
+	for _, r := range doc.Harnesses {
+		assert.Contains(t, r, "launch_pending", r["id"])
+	}
 }
 
 // The primary agent and provider are the first registered module with the
@@ -313,11 +616,9 @@ func TestPrimaryIsTheRegistrysFirstNotTheConfigured(t *testing.T) {
 	cfg := &config.Config{}
 	cfg.Workbench.DefaultAgent = "codex"
 	cfg.AI.Provider = "codex"
-	t.Setenv("PATH", t.TempDir())
-	t.Setenv("HOME", t.TempDir())
-	e := noAgents(t)
+	e := noBinaries(t)
 	e.Config = cfg
-	live := Live(context.Background(), e, Options{})
+	live := Live(context.Background(), e)
 	assert.Equal(t, "codex", live.DefaultAgent)
 	assert.Equal(t, firstSession, live.PrimaryAgent)
 	assert.Equal(t, firstLLM, live.PrimaryProvider)

@@ -115,6 +115,8 @@ final class CodeHandoffCenter {
 
     // MARK: The sheet
 
+    private static let sessionGone = "That session is no longer running. Pick another or start a new one."
+
     /// The workbench's running agent sessions (Claude Code or Codex), in the panel's order.
     func choices(workbenchID: Int64) -> [CodeHandoffSessionChoice] {
         guard let vm = workbenches, let live = terminalCenter?.liveIDs else { return [] }
@@ -142,6 +144,20 @@ final class CodeHandoffCenter {
         return .newSession(workbenches?.defaultAgent ?? .primary)
     }
 
+    /// Why `target` cannot be sent to when the sheet lists no row for it: a
+    /// default agent that is unknown, cannot start yet or is forbidden by
+    /// policy, or a session that ended. The sheet shows it and keeps Send off
+    /// until the owner picks a listed row; nil when the target has one.
+    func unlistedRefusal(_ target: CodeHandoffTarget, workbenchID: Int64) -> String? {
+        switch target {
+        case let .session(id):
+            return choices(workbenchID: workbenchID).contains { $0.id == id } ? nil : Self.sessionGone
+        case let .newSession(agent):
+            guard !newSessionChoices(workbenchID: workbenchID).contains(where: { $0.agent == agent }) else { return nil }
+            return workbenches?.newSessionRefusal(agent: agent) ?? "\(agent.displayName) cannot start here. Pick another destination."
+        }
+    }
+
     /// The sheet's Send. True when the hand-off went (the sheet closes);
     /// false keeps the sheet with `errors` saying why.
     @discardableResult
@@ -160,7 +176,7 @@ final class CodeHandoffCenter {
                   await center.deliver(request.text, sessionID: id,
                                        refresh: { await vm.agentStates?.poll() ?? false },
                                        submitIf: canSubmit) != .noSession else {
-                errors[workbenchID] = Self.notRunning
+                errors[workbenchID] = Self.sessionGone
                 return false
             }
             guard requests[workbenchID]?.id == request.id else { return false }
@@ -194,8 +210,6 @@ final class CodeHandoffCenter {
         return true
     }
 
-    private static let notRunning = "That session is no longer running. Pick another or start a new one."
-
     /// Session `id` when it may take the request's text now, else nil with
     /// `errors` saying why. The states are read here, not taken from the last
     /// poll: a permission prompt or lost events stored since then must refuse
@@ -206,14 +220,14 @@ final class CodeHandoffCenter {
     private func sessionTakingText(_ id: Int64, request: CodeHandoffRequest, vm: WorkbenchesViewModel) async -> TerminalSession? {
         let workbenchID = request.project.id
         guard let run = terminalCenter?.runs[id], choices(workbenchID: workbenchID).contains(where: { $0.id == id }) else {
-            errors[workbenchID] = Self.notRunning
+            errors[workbenchID] = Self.sessionGone
             return nil
         }
         let fresh = await vm.agentStates?.poll() ?? false
         guard requests[workbenchID]?.id == request.id else { return nil }
         guard terminalCenter?.runs[id] == run,
               let choice = choices(workbenchID: workbenchID).first(where: { $0.id == id }) else {
-            errors[workbenchID] = Self.notRunning
+            errors[workbenchID] = Self.sessionGone
             return nil
         }
         guard fresh else {

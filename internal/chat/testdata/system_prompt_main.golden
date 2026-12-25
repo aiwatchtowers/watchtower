@@ -269,6 +269,7 @@ Workbench
 - Methodology (features/workbench/methodology.md)
 - Your instructions (features/workbench/instructions.md)
 - Codex (features/workbench/codex.md)
+- GitHub Copilot (features/workbench/copilot.md)
 - Agent browser (features/workbench/agent-browser.md)
 - Agent analytics (features/agent-analytics.md)
 - Agent coach (features/agent-coach.md)
@@ -307,6 +308,7 @@ Meetings & calendar
 Apps & integration
 - Slack Full through your workspace's app (features/slack-full.md)
 - iPhone (features/iphone.md)
+- iPhone: first sync (features/iphone-first-sync.md)
 - iPhone: permission prompts and interrupts (features/iphone-agent-prompts.md)
 - iPhone: AI chat (features/iphone-chat.md)
 - iPhone: the workchat (features/iphone-workbench.md)

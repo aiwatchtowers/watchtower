@@ -59,7 +59,7 @@ The credential guard is the static scan `TestPlanUsage01_NoClaudeCredentialReade
 
 **Status:** Enforced
 
-**Observable:** Every model call made by a Watchtower Go process produces exactly one `llm_calls` row (or one spool line the daemon imports once), recorded by the leaf implementation that holds the provider's numbers; wrappers add none. Every process start and every HTTP request in an LLM-endpoint package sits in a function that records into `internal/llmusage`, or is listed with a reason as not a model call. A failed ledger write never changes the call's result. One provider label per backend: `claude`, `codex`, `ollama` (plain Ollama and runtime B). `http` is retired: runtime B wrote it until 2026-11-06, those rows stay as they are, and a reader that takes the provider maps a stored `http` to `ollama` through `providers.LedgerLabel` (today the `usage llm` spool reader; the report has no provider column).
+**Observable:** Every model call made by a Watchtower Go process produces exactly one `llm_calls` row (or one spool line the daemon imports once), recorded by the leaf implementation that holds the provider's numbers; wrappers add none. Every process start and every HTTP request in an LLM-endpoint package sits in a function that records into `internal/llmusage`, or is listed with a reason as not a model call. A failed ledger write never changes the call's result. One provider label per backend: `claude`, `codex`, `ollama` (plain Ollama and runtime B), `opencode`. `http` is retired: runtime B wrote it until 2026-11-06, those rows stay as they are, and a reader that takes the provider maps a stored `http` to `ollama` through `providers.LedgerLabel` (today the `usage llm` spool reader; the report has no provider column).
 
 **Why locked:** The Usage screen and Home's AI spend are only trustworthy if a new feature cannot bypass the ledger by forgetting to opt in; an unrecorded leaf is a silent undercount.
 
@@ -68,12 +68,28 @@ The credential guard is the static scan `TestPlanUsage01_NoClaudeCredentialReade
 - `internal/llmusage/leaves_test.go::TestLLMUsageLeavesCatchesNewLeaf` (the checker itself)
 - `internal/agentloop/agentloop_llmusage_test.go::TestLLMUSAGE01_AgentloopRecordsOllamaLabel`, `internal/providers/ledger_label_test.go::TestLLMUSAGE01_LedgerLabelHTTPReadsAsOllama`, `cmd/usage_llm_test.go::TestLLMUSAGE01_UsageLLMSpoolHTTPReadsAsOllama` (provider labels, N3)
 - `internal/llmusage/tokens_test.go::TestLLMUSAGE01_CallTokenKeysStayFlat` (the embedded token block keeps the spool line's keys)
-- per-leaf tests in `internal/digest`, `internal/harness/codex`, `internal/harness/ollama`, `internal/ai`, `internal/agentloop` and `internal/chat` (one fake response with known usage gives one row with the right split)
+- per-leaf tests in `internal/digest`, `internal/harness/codex`, `internal/harness/ollama`, `internal/harness/opencode` (`TestOpenCodeLLMUSAGE01_EachTurnRecordsOnce`: every turn whose prompt was sent, failed ones too), `internal/ai`, `internal/agentloop` and `internal/chat` (one fake response with known usage gives one row with the right split)
 
 **Locked since:** 2026-10-28
 
+## PLANUSAGE-04 — Copilot's units are stored as reported and never as money
+
+**Status:** Enforced
+
+**Observable:** a Copilot session's AI units are kept in nano-units exactly as its log's latest running total says, and its reported USD cost stays empty. The `copilot` module offers no plan-usage reader, so no plan limit is shown or guessed for it.
+
+**Why locked:** a price or a limit Watchtower made up would look like the owner's bill or allowance.
+
+**Test guards:**
+- `internal/harness/copilot/analytics_paths_test.go::TestCopilotImportNanoAIU`
+- `internal/harness/copilot/quota_test.go::TestCopilotQuotaCapsOff`
+
+**Locked since:** 2026-12-25
+
 ## Changelog
 
+- 2026-12-25 (Copilot documentation, #3084): PLANUSAGE-04 added; its guards exist since the Copilot analytics reader. No other entry changed.
+- 2026-12-24 (Copilot LLM transport, #3035): LLMUSAGE-01 unchanged — `knownNonLLMExec` adds `acpkit.(*Conn).spawn` (the shared ACP kit starts a module's agent and runs no turn; the module records: `copilot.recordCall`, one row per call, `TestCopilotEveryCallIsInTheLedger`) and `acpkittest.spawnGrandchild` (the tests' fake agent). No guard relaxed.
 - 2026-12-14: the always-on host (AOH Task 26) runs a second claude child within PLANUSAGE-01: `claude.AuthRoute` runs `claude auth status --json` to read whether the CLI is on a plan, a key or signed out, for the host's `llm_route`; Watchtower still reads no credential file or keychain item and makes no request of its own. LLMUSAGE-01: `knownNonLLMExec` adds `claude.AuthRoute` (no model call). No guard relaxed.
 - 2026-12-13: PLANUSAGE-01 static scan exempts `find-generic-password` in `internal/agentbrowser/keychain.go` only (agent browser Chrome cookie import reads the browser's Safe Storage key; owner approved in ask #2441); new guard `TestPlanUsage01_BrowserKeychainServicesOnly` pins that file to literal browser Safe Storage services; Claude markers unchanged. LLMUSAGE-01 unchanged: `knownNonLLMExec` adds `agentbrowser.runCommand` (`security` reading that key, no model call).
 - 2026-12-02 (instant session start, #2544): LLMUSAGE-01 unchanged — `knownNonLLMExec` adds `cmd.workbenchSpareSpawn` (the detached `workbench worktree spare` prep: git and the workbench install, no model call); no guard relaxed.

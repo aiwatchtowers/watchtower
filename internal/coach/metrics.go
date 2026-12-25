@@ -153,18 +153,18 @@ func (m Metrics) OfSignal(id, arg string) Value {
 // sessions; the texts both agents read — the session instructions and the
 // target procedure (both agents' briefs, update_target), the skill pack
 // overlay and the workbench's workflow.md — on every session (owner, ask
-// #1196); a harness file on its own agent's; every other destination on
-// Claude sessions. The chat instructions
-// stay on Claude: they reach the AI chats, not an agent session.
+// #1196); every other destination on Claude sessions. The chat instructions
+// stay on Claude: they reach the AI chats, not an agent session. A module
+// destination is measured on its own harness's sessions.
 func AgentFor(destination string) string {
+	if h := ModuleDestinationAgent(destination); h != "" {
+		return h
+	}
 	switch destination {
 	case DestCodexSkillUser, DestCodexAgentsMDUser, DestCodexRulesAllow, DestRepoAgentsMD, DestRepoCodexSkill:
 		return string(agentkind.Codex)
 	case DestSession, DestProcedure, DestPackOverlay, DestRepoWorkflow:
 		return agentreport.AgentAll
-	}
-	if f, ok := harnessFileOf(destination); ok {
-		return f.agent
 	}
 	return string(agentkind.Claude)
 }

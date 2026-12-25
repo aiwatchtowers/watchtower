@@ -741,3 +741,20 @@ func TestStopHookReason_NamesTheBoardSection(t *testing.T) {
 	_, ok := skills.Section(string(devpack.WorkbenchGuide()), stopHookBoardSection)
 	assert.True(t, ok, "the guide has no section %q", stopHookBoardSection)
 }
+
+// An agent whose hooks are a user-level file is told so: where they are,
+// what they run, and how to get the report; Codex's answer is its own.
+func TestWorkbenchCheck_AgentWithAUserHookFile(t *testing.T) {
+	flag := workbenchCheckCmd.Flags().Lookup(hookAgentFlag)
+	t.Cleanup(func() { workbenchCheckFlagAgent, flag.Changed = "", false })
+	require.NoError(t, workbenchCheckCmd.Flags().Set(hookAgentFlag, "copilot"))
+	err := runWorkbenchCheck(workbenchCheckCmd, nil)
+	require.Error(t, err)
+	for _, part := range []string{"integrate user-setup --agent copilot", "workbench hook --agent copilot", "without --agent"} {
+		assert.Contains(t, err.Error(), part)
+	}
+	require.NoError(t, workbenchCheckCmd.Flags().Set(hookAgentFlag, "codex"))
+	err = runWorkbenchCheck(workbenchCheckCmd, nil)
+	require.Error(t, err)
+	assert.NotContains(t, err.Error(), "user-setup")
+}

@@ -1002,6 +1002,40 @@ final class WorkbenchesViewModelTests: XCTestCase {
         XCTAssertFalse(runner.invocations.contains { $0.starts(with: ["workbench", "session", "start"]) })
     }
 
+    /// A default agent whose sessions cannot be started yet is not swapped
+    /// for the primary agent either: refused with its reason, no session row.
+    func testTheSetupWithAPendingDefaultAgentIsRefusedWithItsReason() async throws {
+        let saved = AgentRegistry.shared.snapshot
+        defer { AgentRegistry.shared.replace(saved) }
+        AgentRegistry.shared.replace(.bundled(adding: "sample-agent", displayName: "Sample", launchPending: "not built yet"))
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("wt-create-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let id = try await pool.write { try TestDatabase.insertWorkbench($0, name: "acme", folder: folder.path) }
+        let scripted = ScriptedCLIRunner(results: [
+            .success(createdJSON(id)),
+            .success(Data()),
+            .success(Data(#"{"skill":"installed","hook":true,"mcp":true}"#.utf8))
+        ])
+        let runner = ScriptedSessionStartRunner(pool: pool, base: scripted)
+        let appState = AppState.isolated()
+        appState.initWorkbenches(
+            dbPool: pool, cliRunner: runner, notifier: RecordingWorkbenchNotifier(),
+            sessionNotifier: RecordingSessionNotifier()
+        )
+        let vm = try XCTUnwrap(appState.workbenchesViewModel)
+        let pending = AgentKind(registryID: "sample-agent")
+        vm.readDefaultAgent = { pending }
+
+        await vm.createWorkbench(folder: folder)
+
+        XCTAssertNotNil(pending.launchRefusal)
+        XCTAssertEqual(vm.sessionErrors[id], pending.launchRefusal)
+        let rows = try await pool.read { try TerminalSessionQueries.fetchForWorkbench($0, projectID: id) }
+        XCTAssertTrue(rows.isEmpty, "no session row, no Claude Code in its place")
+        XCTAssertFalse(runner.invocations.contains { $0.starts(with: ["workbench", "session", "start"]) })
+    }
+
     private func assertSetupSessionStartsFresh(
         defaultAgent: AgentKind?, file: StaticString = #filePath, line: UInt = #line
     ) async throws {

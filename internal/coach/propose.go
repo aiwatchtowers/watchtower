@@ -212,13 +212,13 @@ type textKey struct {
 // prompt only for prompt additions, skill only for skill destinations, one
 // dest for the destinations that share a file (textOf).
 func keyOf(dest string, wb int64, prompt, skill string) textKey {
-	if isGlobal(dest) {
+	if isGlobalDest(dest) {
 		wb = 0
 	}
 	if dest != DestPromptAdd {
 		prompt = ""
 	}
-	if !isSkill(dest) {
+	if !isSkillDest(dest) {
 		skill = ""
 	}
 	return textKey{textOf(dest), wb, prompt, skill}
@@ -557,11 +557,15 @@ func kindFits(kind, before, after string) bool {
 // overlay one line per row, at most packOverlayMaxRunes in all, for a skill
 // the pack ships.
 func ValidateAfter(t CurrentText, after string) error {
-	switch t.Destination {
+	switch destClass(t.Destination) {
 	case DestSession, DestProcedure, DestChat, DestClaudeMDUser,
 		DestClaudeSkillUser, DestCodexSkillUser, DestCodexAgentsMDUser,
-		DestRepoClaudeMD, DestRepoAgentsMD, DestRepoClaudeSkill, DestRepoCodexSkill, DestRepoWorkflow:
-		return checkBudget(t, after)
+		DestRepoClaudeMD, DestRepoAgentsMD, DestRepoClaudeSkill, DestRepoCodexSkill, DestRepoWorkflow,
+		moduleSkillUser, moduleInstructionsUser, moduleSkillRepo, moduleInstructionsRepo:
+		if t.Budget > 0 && utf8.RuneCountInString(strings.TrimSpace(after)) > t.Budget {
+			return fmt.Errorf("the text is over its budget of %d characters", t.Budget)
+		}
+		return nil
 	case DestPromptAdd:
 		if err := PromptAdditionRefusal(t.PromptID); err != nil {
 			return err
@@ -620,18 +624,7 @@ func ValidateAfter(t CurrentText, after string) error {
 		}
 		return nil
 	}
-	if _, ok := harnessFileOf(t.Destination); ok {
-		return checkBudget(t, after)
-	}
 	return fmt.Errorf("unknown destination %q", t.Destination)
-}
-
-// checkBudget refuses an after-text over the destination's budget.
-func checkBudget(t CurrentText, after string) error {
-	if t.Budget > 0 && utf8.RuneCountInString(strings.TrimSpace(after)) > t.Budget {
-		return fmt.Errorf("the text is over its budget of %d characters", t.Budget)
-	}
-	return nil
 }
 
 // safeAllowVerbs is the coach's own allowlist for ~/.claude/settings.json

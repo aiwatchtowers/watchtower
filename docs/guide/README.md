@@ -1,6 +1,6 @@
 # Watchtower user guide
 
-Watchtower is a macOS app that mirrors your Slack, Google, Jira and meetings into a database on your Mac. It puts AI on top: briefings, a day plan, an inbox of what needs you, and a chat that knows your work. Its Workbench lets Claude Code or Codex work from a board of targets you control.
+Watchtower is a macOS app that mirrors your Slack, Google, Jira and meetings into a database on your Mac. It puts AI on top: briefings, a day plan, an inbox of what needs you, and a chat that knows your work. Its Workbench lets Claude Code, Codex, OpenCode or GitHub Copilot work from a board of targets you control.
 
 Every page of the guide is listed below, once, grouped by what it helps with.
 
@@ -21,7 +21,7 @@ Every page of the guide is listed below, once, grouped by what it helps with.
 - [Sources and accounts](concepts/sources-and-accounts.md) — what each connected source gives, several accounts of one kind, what removing one does, and why Watchtower needs to know who you are
 - [History backfill](concepts/history-backfill.md) — how the first month of a new source loads in the background, and what it skips
 - [Turning features on and off](concepts/features-on-and-off.md) — the switches, what feeds what, and how to read an empty tab's status line
-- [AI providers, models and cost](concepts/ai-providers-and-cost.md) — Claude, Codex or Ollama, light and strong models, what costs tokens, and where usage is recorded
+- [AI providers, models and cost](concepts/ai-providers-and-cost.md) — Claude, Codex, OpenCode, GitHub Copilot or Ollama, light and strong models, what costs tokens, and where usage is recorded
 - [Privacy](concepts/privacy.md) — what stays on your Mac, what goes to your AI provider, and what goes to iCloud
 - [Revoked access deletes an account's data](concepts/revoked-access.md) — when a revoked or long-unreached account's synced data is deleted, what is kept, and how to stop it
 - [Managed by your organization](concepts/managed-by-your-organization.md) — what a locked control means, what your company can decide, and that your data stays
@@ -96,6 +96,7 @@ Every page of the guide is listed below, once, grouped by what it helps with.
 - [Methodology](features/workbench/methodology.md) — the workflow file, **Project Setup…** and the ask guard that shape how agents work
 - [Your instructions](features/workbench/instructions.md) — standing directions for every agent and AI chat (`remember:` adds one from a chat), a target procedure, and suggestions from what you repeat
 - [Codex](features/workbench/codex.md) — run Codex instead of Claude Code in a workbench
+- [GitHub Copilot](features/workbench/copilot.md) — run GitHub Copilot CLI in a workbench: install, what differs, and what its notices mean
 - [Agent browser](features/workbench/agent-browser.md) — let a session's agent or the main chat work on the websites you allow, in a browser panel inside Watchtower, and step in at any time
 - [Agent analytics](features/agent-analytics.md) — tokens, cost and tool use of the agent sessions in a workbench, on the Analytics view or from the command line
 - [Agent coach](features/agent-coach.md) — weekly suggestions to improve your instructions, prompts and agent settings, each applied only when you accept it
@@ -137,6 +138,7 @@ Every page of the guide is listed below, once, grouped by what it helps with.
 
 - [Slack Full through your workspace's app](features/slack-full.md) — set up Watchtower's Slack app for your company once, connect from its About page, and move off the retiring shared app
 - [iPhone](features/iphone.md) — answer asks, edit the Workbench board, start sessions and record meetings from your phone, through your own iCloud
+- [iPhone: first sync](features/iphone-first-sync.md) — the loading screen after linking: the percent, Open now, and what to do when it is slow or stops
 - [iPhone: permission prompts and interrupts](features/iphone-agent-prompts.md) — allow or deny a Claude Code permission prompt and interrupt a working agent from your phone
 - [iPhone: AI chat](features/iphone-chat.md) — ask and read your AI chats from the phone; a turn started there is answered by your Mac. Needs Relay
 - [iPhone: the workchat](features/iphone-workbench.md) — follow a session's chat, answer what waits on you and write to the agent from your phone, even while it works

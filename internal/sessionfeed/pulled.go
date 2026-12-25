@@ -59,13 +59,16 @@ func DropAll() {
 	}
 }
 
-// LiveEvent is what one line of a PulledFeed's file says about the turn.
+// LiveEvent is what one line of a module's file (PulledFeed.LiveLines,
+// LiveRollouts.LiveStep) says about the current turn.
 type LiveEvent struct {
-	Known              bool // a record the module knows
-	At                 time.Time
-	TurnStart, TurnEnd bool
-	Start              *LiveAction
-	Done               string // the id of the action that ended
+	Known bool // a record the module knows
+	At    time.Time
+	// TurnStart: a new turn. Working: the agent works on the same one.
+	// TurnEnd: it stopped, until the next line of another kind.
+	TurnStart, Working, TurnEnd bool
+	Start                       *LiveAction // a tool call that began
+	Done                        string      // the id of the action that ended
 	// Agent is a subagent's state, joined to the earlier one of the same
 	// Ref.ToolUseID: an empty field keeps what is known.
 	Agent *LiveAgent
@@ -95,10 +98,13 @@ func ToolSummary(name string, input json.RawMessage) string { return toolSummary
 // ClipSummary is the first line of s, cut to a summary's length.
 func ClipSummary(s string) string { return clipSummary(firstLine(s)) }
 
-func (r *liveReader) pulledEvent(e LiveEvent) {
+func (r *liveReader) event(e LiveEvent) {
 	r.recognized = r.recognized || e.Known
 	if e.TurnStart {
 		r.reset(e.At)
+	}
+	if e.Working {
+		r.live.TurnActive = true
 	}
 	if e.Start != nil {
 		r.start(*e.Start)
@@ -111,6 +117,8 @@ func (r *liveReader) pulledEvent(e LiveEvent) {
 	}
 	if e.TurnEnd {
 		r.live.TurnActive = false
+		r.open = nil
+		r.live.Latest = nil
 	}
 }
 

@@ -62,6 +62,7 @@ final class OnboardingSignInCoordinator {
         self.makeSession = makeSession
         self.configPath = configPath
         self.pickExecutable = pickExecutable
+        model.onSignInClosed = { [weak self] in self?.closeIfSettled() }
         // No queue: the block runs inside the post, before the app exits
         // (deinit does not run on quit). The notification comes on the main
         // thread.
@@ -88,16 +89,18 @@ final class OnboardingSignInCoordinator {
     /// never restarted in place).
     func open() async {
         guard let command = model.agentChoice.terminalCommand else { return }
+        // The old terminal's exit must not end the new run.
+        session?.stop()
         model.signInStarted()
         generation += 1
         let run = generation
         let env = await loginEnvironment()
         guard run == generation, model.agentChoice.signIn == .running else { return }
-        session?.stop()
         sessionRun = run
         let made = makeSession(env) { [weak self] code in
-            // Only the current terminal's exit counts.
-            guard let self, self.sessionRun == run else { return }
+            // Only the current terminal's exit counts, and only while the
+            // model still runs its sign-in.
+            guard let self, self.sessionRun == run, self.model.agentChoice.signIn == .running else { return }
             self.exited(code)
         }
         session = made

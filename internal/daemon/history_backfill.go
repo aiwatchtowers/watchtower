@@ -16,6 +16,7 @@ import (
 	"watchtower/internal/gmail"
 	"watchtower/internal/historybackfill"
 	"watchtower/internal/ideas"
+	"watchtower/internal/providers"
 	"watchtower/internal/sync"
 )
 
@@ -312,7 +313,8 @@ func backfillErr(err error) error {
 
 // transientErr reports a failure that says nothing about the chunk's data:
 // an incomplete Slack search (rate limit, partial pages), digest-lock
-// contention, a transport-level AI failure (digest.ErrAICall), a timeout,
+// contention, a transport-level AI failure (digest.ErrAICall), a spent AI
+// limit (a routed one is a provider wait instead), a timeout,
 // the network (dial, DNS, reset, a cut body), a busy database, and a Gmail
 // or token-endpoint 429/5xx or quota 403. A chunk failure made of several
 // errors (digest.ChunkErrors) is transient only when every one of them is:
@@ -337,6 +339,7 @@ func transientErr(err error) bool {
 	return errors.Is(err, sync.ErrBackfillIncomplete) ||
 		errors.Is(err, digest.ErrDigestLocked) ||
 		errors.Is(err, digest.ErrAICall) ||
+		providers.IsQuota(err) ||
 		errors.Is(err, context.DeadlineExceeded) ||
 		errors.Is(err, io.ErrUnexpectedEOF) ||
 		digest.NetworkFailure(err) ||

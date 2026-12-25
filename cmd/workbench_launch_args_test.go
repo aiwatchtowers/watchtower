@@ -17,7 +17,6 @@ import (
 	"watchtower/internal/devpack"
 	"watchtower/internal/harness"
 	"watchtower/internal/harness/opencode"
-	"watchtower/internal/harness/opencode/opencodetest"
 	"watchtower/internal/sessionagent"
 )
 
@@ -50,7 +49,9 @@ func runLaunchArgs(t *testing.T, args ...string) (string, int) {
 	rootCmd.SetArgs(append([]string{"workbench", "launch-args"}, args...))
 	err := rootCmd.Execute()
 	rootCmd.SetArgs(nil)
-	launchArgsFlagAgent, launchArgsFlagWorkbench, launchArgsFlagRow, launchArgsFlagJSON = "", 0, 0, false
+	launchArgsFlagAgent, launchArgsFlagWorkbench, launchArgsFlagJSON = "", 0, false
+	launchArgsFlagSession, launchArgsFlagRow = "", 0
+	launchArgsFlagRun, launchArgsFlagOrigin = 0, "owner"
 	code := 0
 	if err != nil {
 		code = 1
@@ -188,7 +189,6 @@ func TestLaunchArgs_EveryLaunchViaCLIModuleHasLauncher(t *testing.T) {
 func preparedLaunchRow(t *testing.T, kind string) (database *db.DB, workspace string, row int64, args []string) {
 	t.Helper()
 	setupLaunchArgs(t, "", noFind(t))
-	opencodetest.KnownProvider(t)
 	t.Setenv("XDG_CONFIG_HOME", "")
 	t.Setenv("OPENCODE_CONFIG_DIR", "")
 	bin := writeFakeCodex(t)

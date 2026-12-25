@@ -12,6 +12,7 @@ import (
 	"reflect"
 	"runtime"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"syscall"
 	"testing"
@@ -885,10 +886,12 @@ func TestACPKitPermissionYesAfterTheEnd(t *testing.T) {
 		out, end := begin(t.Context(), session(t, c), script(askAbout(903, "s", "1"), answered(903), "outlive"))
 		<-asked
 		// The agent still reads: it is killed once the answer is there.
-		kill := c.signalGroup
+		kill, first := c.signalGroup, sync.Once{}
 		c.signalGroup = func(pid int) {
-			close(closing)
-			wantAnswer(t, w, 903, canceled)
+			first.Do(func() {
+				close(closing)
+				wantAnswer(t, w, 903, canceled)
+			})
 			kill(pid)
 		}
 		_ = c.Close()

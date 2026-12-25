@@ -15,7 +15,6 @@ import (
 
 	"watchtower/internal/db"
 	"watchtower/internal/devpack"
-	"watchtower/internal/harness/opencode/opencodetest"
 	"watchtower/internal/sessionhost"
 	"watchtower/internal/sessionhost/sessionhosttest"
 	"watchtower/internal/sessionstart"
@@ -369,7 +368,6 @@ func TestWorkbenchSessionStartRefusalJSON(t *testing.T) {
 // same start from an unarmed session is not refused for it.
 func TestWorkbenchSessionStartFromAWatchmanSessionRefusesAnUnguardedAgent(t *testing.T) {
 	database := writeActionsConfig(t)
-	opencodetest.KnownProvider(t)
 	wb, err := database.CreateWorkbench("acme", t.TempDir())
 	require.NoError(t, err)
 	sessionHostForTest(t)

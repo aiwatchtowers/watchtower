@@ -135,6 +135,48 @@ func TestGate_OpenCodeOnlyWhenIdle(t *testing.T) {
 	})
 }
 
+// A Copilot session takes the line only at the end of a turn: its run mark
+// comes with the first prompt, so a marked row has a turn starting, and it is
+// not known to take a line mid-turn (no MidturnInput). The rule is the
+// capability's: a row with MidturnInput takes the line at the mark.
+func TestGate_CopilotOnlyAfterATurnEnded(t *testing.T) {
+	if _, ok := sessionagent.For(sessionagent.Kind("copilot")); !ok {
+		t.Fatal("the copilot adapter is not registered: the cases below would read zero caps")
+	}
+	at := runStart.Add(time.Minute)
+	started := row("copilot", "", at)
+	started.AgentStateAt = nil
+	runGate(t, []gateCase{
+		{"started, no prompt yet", started, HoldAgentBusy, false},
+		{"the mark of an earlier run", row("copilot", "", runStart.Add(-time.Minute)), HoldAgentBusy, false},
+		{"idle in an earlier run", row("copilot", "waiting", runStart.Add(-time.Minute)), HoldAgentBusy, false},
+		{"the mark, a turn is starting", row("copilot", "", at), HoldAgentBusy, false},
+		{"working", row("copilot", "working", at), HoldAgentBusy, false},
+		{"needs approval", row("copilot", "approval", at), HoldNeedsApproval, false},
+		{"stopped", row("copilot", "waiting", at), "", false},
+	})
+	if hold, _ := GateWith(row("copilot", "", at), gateNow, sessionagent.Caps{MidturnInput: true}); hold != "" {
+		t.Fatalf("a marked row that takes mid-turn input = %q, want the line", hold)
+	}
+}
+
+// The Return after a paste: an agent with no mid-turn input gets it only
+// while the row still reads idle; any other keeps Vouch's word alone.
+func TestMayReturn_OnlyAnIdleRowWithoutMidturnInput(t *testing.T) {
+	at := runStart.Add(time.Minute)
+	for _, c := range []struct {
+		kind, state string
+		want        bool
+	}{
+		{"copilot", "waiting", true}, {"copilot", "", false}, {"copilot", "working", false}, {"copilot", "approval", false},
+		{"codex", "working", true}, {"claude", "working", true},
+	} {
+		if got := MayReturn(row(c.kind, c.state, at), gateNow, sessionagent.CapsOf(c.kind)); got != c.want {
+			t.Errorf("MayReturn(%s, %q) = %v, want %v", c.kind, c.state, got, c.want)
+		}
+	}
+}
+
 // A permission prompt holds the line for every agent.
 func TestGate_PermissionPromptHolds(t *testing.T) {
 	at := runStart.Add(time.Minute)

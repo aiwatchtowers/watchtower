@@ -1,5 +1,6 @@
 import Darwin
 import WatchtowerCore
+import WatchtowerTestSupport
 import XCTest
 @testable import WatchtowerDesktop
 
@@ -32,6 +33,30 @@ final class CodeCLIProcessTests: XCTestCase {
         XCTAssertEqual(String(bytes: out, encoding: .utf8), "got hello\n")
         XCTAssertEqual(exit, CodeCLIProcess.Exit(status: 3, signaled: false, stderr: "oops\n"))
         XCTAssertEqual(exit.failureMessage(command: "code index"), "oops")
+    }
+
+    /// #3572: pipe ends numbered `OPEN_MAX` and above still reach the child.
+    /// The dup2 action refuses them; unchecked, the child ran with no stdin,
+    /// stdout or stderr at all.
+    func testPipesAboveOpenMaxReachTheChild() async throws {
+        let high = try HighDescriptors()
+        defer { high.release() }
+        try high.occupyTheLowOnes()
+        let process = try shell("read -r line; echo \"got $line\"; echo oops >&2; exit 3")
+        high.release()
+        process.sendLine("hello")
+        var out = Data()
+        for await chunk in process.output { out += chunk }
+        let exit = await process.exitStatus
+        XCTAssertEqual(String(bytes: out, encoding: .utf8), "got hello\n")
+        XCTAssertEqual(exit, CodeCLIProcess.Exit(status: 3, signaled: false, stderr: "oops\n"))
+    }
+
+    /// A descriptor the child cannot get is a launch error, not a child without it.
+    func testARefusedDescriptorIsALaunchError() {
+        XCTAssertThrowsError(try SpawnFileActions(stdin: 0, stdout: -1, stderr: 2)) { error in
+            guard case CodeCLIProcess.LaunchError.spawn(EBADF) = error else { return XCTFail("\(error)") }
+        }
     }
 
     /// A line sent after `closeInput` never reaches the child; the ones
@@ -171,15 +196,6 @@ final class CodeCLIProcessTests: XCTestCase {
         _ = await process.exitStatus
         let priority = try XCTUnwrap(Int(String(bytes: out, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""))
         XCTAssertLessThan(priority, 31, "utility QoS lowers the scheduling priority below the default 31")
-    }
-
-    /// A descriptor the spawn cannot map (macOS refuses 10 240 and up) fails
-    /// the launch: ignored, the child ran without a stdout and its output was
-    /// lost without a word.
-    func testADescriptorTheSpawnRefusesFailsTheLaunch() {
-        XCTAssertThrowsError(try SpawnFileActions(stdin: 0, stdout: 10_240, stderr: 2)) { error in
-            guard case CodeCLIProcess.LaunchError.spawn(EBADF) = error else { return XCTFail("\(error)") }
-        }
     }
 
     func testAMissingExecutableIsNotFound() {

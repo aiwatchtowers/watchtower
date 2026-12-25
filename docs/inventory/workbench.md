@@ -1607,6 +1607,18 @@ prompt. Consumers decide by the adapter's `Caps` (`internal/sessionagent`,
 shared with Swift and the phone through `agent_capabilities.json`), never by
 the kind. Guard: `TestSessionAgent_OneStateEntryPoint` (an AST check).
 
+**Copilot's interrupt (amended 2026-12-25, owner approved in ask #3052, board #3035).** A
+cancelled Copilot turn fires no `agentStop`. A cancelled tool's `postToolUse`
+reads as an interrupt and stores `waiting`; whether Copilot sends one after
+Esc is not captured, so the log is the signal. The session host's watch, and the app's
+`workbench session-probe` where the host does not watch, read the `abort`
+line of the session's `events.jsonl` and store `waiting` with the abort's
+time, over `working` and over `approval`. The newer time wins: an abort older
+than the row's state writes nothing, and a later hook replaces it. v1 limit:
+the host's watch does not see an interrupt in the first turn until the next
+hook, because it knows the transcript path only from the first `agentStop`;
+`session-probe` finds the log by the session id.
+
 **Why locked:** Owner decisions of board #312 (2026-10-03), and the states
 brainstorm of the session report (1a, 2a, 3a, 4: all). A status hook that
 injected text into the agent, blocked a prompt, or showed a state for a dead
@@ -1655,6 +1667,7 @@ it again once it was cleared; only Go writes it.
 - Board #1945, Spec review (2026-11-18, owner approved in asks #1492 and #1497) — a session whose spec or plan ask is hidden in an author loop shows the state *spec review* (green, "Spec review · round N", no notice, a ring when not live), between *open ask* and *stopped*; the order sentence above gained it and nothing else moved. Guards: `internal/db/owner_asks_test.go::TestAskInSpecLoopSQLFixture`; `internal/sessionstate/status_test.go` (`TestStatusFixtures` with the new spec-review cases in `testdata/status_cases.json`, `TestLoadReadsSpecReviewRound`, `TestSpecReviewSessionTakesInput`); `internal/hub/slices/sources/terminal_session_test.go` (`TestEveryStateKindPublishesTheMacsPresentation` spec review case, `TestSpecReviewCountsAsWorking`; the hub timeline records a constant "Spec review" milestone); `WatchtowerDesktop/Tests/Core/SessionAgentStatusTests.swift::testProj11_StateOrder` (extended to eleven kinds), `WatchtowerDesktop/Tests/Core/OwnerAskQueriesSpecLoopFixtureTests.swift`, `WatchtowerDesktop/Tests/SessionAgentStatusFixtureTests.swift`; the row's "Spec review: round N" line is removed; every existing PROJ-11 guard above unchanged
 - Board #2003, outside-bench detection (2026-11-18, multi-folder workbench spec §6.7, owner approved with the spec) — not a state hook: `workbench outside-touch --workbench N` is a separate synchronous `PostToolUse` entry (its own matcher group) that never records the session's state and is the only workbench `PostToolUse` entry that may print (the §6.7 context line, once per session and repository root); `workbench session-state` stays silent and unchanged. In `cmd/workbench_outside_touch_test.go`: `TestOutsideTouchNudgesOnTheThird`, `TestOutsideTouchSkips`, `TestOutsideTouchWalkIsCapped`, `TestOutsideTouchExitsZeroOnEveryError`, `TestOutsideTouchStaysInTheHookBudget`; `TestProj11_HookNeverWritesStdoutAndExitsZero` and every PROJ-11 guard above unchanged
 - Multi-folder workbench, Sub-sessions working (2026-11-18, board #2003, asks #1545 and #1595) — `internal/sessionstate/status_test.go::TestProj11_SubSessionsWorkingWhileAChildIsLive` (resting parents only; an open question ask, an approval and a working turn keep their own state), `internal/hub/slices/sources/terminal_session_test.go::TestProj11_SubSessionsWorkingIsPublishedWhileAChildIsLive`, `cmd/workbench_escalate_test.go::TestProj11_NoEscalationWhileChildrenAreLive`; `WatchtowerDesktop/Tests/Core/SubSessionsWorkingTests.swift` (`testProj11_LastChildStopsShowsTheStoredState`, `testProj11_NoOwnerPresenceNoticeWhileChildrenWork`), `WatchtowerDesktop/Tests/SessionAgentStatusFixtureTests.swift::testProj11_SubSessionsWorkingMatchesTheGoCases`
+- Copilot's interrupt (2026-12-25, ask #3052) — in `cmd/session_host_watch_copilot_test.go`: `TestCopilotStatusIdleAfterAbort`, `TestCopilotAbortClearsApproval`, `TestCopilotAbortOlderThanHookLoses`, `TestCopilotAbortAfterHookMovedToApproval`, `TestSessionProbe_CopilotAbortEndsApproval`, `TestSessionProbe_CopilotAbortedTurnIsWaiting` (no stored path); `cmd/workbench_hook_foreign_test.go::TestCopilotEscInPermissionDialogNotStuckWorking`; `internal/hub/actions/handlers/session_input_copilot_test.go::TestCopilotEscInTheFirstTurnHoldsThePhoneLine` (the phone line meanwhile)
 
 **Locked since:** 2026-10-03
 
@@ -2212,7 +2225,8 @@ reply to a key it does not know (D9); a record that opens under a linked
 phone's key but names another `device_id` still fails
 `device_not_linked`; the guarantee is unchanged); (1) the device's `typing_allowed` is set in the hub's
 `devices` table, which the owner granted with Allow in Settings → Mobile on
-the Mac (the phone's own "Type into sessions" toggle only asks: the Mac
+the Mac or with its switch on the pairing sheet, saved by Link (added
+2026-12-24, approved in ask #3011) (the phone's own "Type into sessions" toggle only asks: the Mac
 stores `typing_requested`, shows the request on the phone's row and posts
 "Allow "<name>" to type into Claude Code sessions?" while the app is in the
 background; the toggle turned off revokes the grant) — otherwise
@@ -2279,7 +2293,8 @@ line at Needs approval).
 
 **Amended 2026-10-17 (board #565, owner approved, ask #305 q3):** a
 `session_start` needs the owner's start grant on the Mac
-(`start_sessions_granted`, Settings → Mobile) and `typing_allowed`; the
+(`start_sessions_granted`, Settings → Mobile, or with its switch on the
+pairing sheet, saved by Link — added 2026-12-24, approved in ask #3011) and `typing_allowed`; the
 phone's own "Start sessions" toggle is only its opt-out. A device not
 allowed to type therefore cannot start a session at all, so its edited
 brief never reaches one: `testProj16_AnEditedBriefFromAnUnallowedDeviceIsIgnored`
@@ -2353,6 +2368,17 @@ line, after a hub restart too. Every grant and hold rule is unchanged. Guard:
 `TestProj16_ImagesFromAnUnallowedDeviceTypeNothing`; no existing guard
 changed.
 
+**Amended 2026-12-25 (Copilot, owner approved in ask #3052, board #3035):** an agent whose row
+has no `midturn_input` (not confirmed to take a line in the middle of a turn;
+Copilot today) gets a phone line only once a turn of the current run has
+ended. In condition (2) "a marked run with no turn yet" does not count for
+it: the mark can come with the first prompt, so a turn is starting. The line
+is held `agent_busy`, and the first prompt of a session started without one
+is typed on the Mac. When a turn or a dialog starts while the line is being
+pasted, the Return is withheld: the text stays in the prompt, is never pasted
+again, and the phone says to press Return on the tower. The app's chat field
+follows the same rule. Claude and Codex are unchanged.
+
 **Why locked:** Any device signed into the owner's Apple ID can write relay
 records. Without a Mac-side grant, that device could drive a Claude Code
 session that holds workbench write tools. A line typed at a permission prompt
@@ -2365,6 +2391,7 @@ line for its next step, so working alone no longer holds it (2026-10-25).
 - The Go hub (phase 1, **asks #807 and #812**; the only hub since go hub plan 3 Task 24), same meaning as the deleted Swift guards — `internal/hub/actions/handlers/session_input_test.go::TestProj16_AnUnallowedDeviceTypesNothing`, `internal/hub/actions/handlers/session_input_test.go::TestProj16_AWorkingClaudeSessionTakesTheLineButNeverAPrompt`, `internal/hub/actions/handlers/session_input_test.go::TestProj16_AWorkingCodexSessionHoldsTheLineUntilIdle`, `internal/hub/actions/handlers/session_input_test.go::TestProj16_NeedsApprovalNeverGetsAPhoneLine`, `internal/hub/actions/handlers/session_input_test.go::TestProj16_AHeldLineExpiresAfter24h`, `internal/hub/actions/handlers/session_input_test.go::TestProj16_AnEditedBriefFromAnUnallowedDeviceIsIgnored`, `internal/hub/actions/handlers/session_input_test.go::TestProj16_RevokeFailsHeldLines`, `internal/hub/actions/handlers/session_input_test.go::TestProj16_AnUnlinkedDeviceTypesNothing`, `internal/hub/actions/handlers/session_input_test.go::TestProj16_AnIdleSessionEchoHasNoWhileBusy`, `internal/hub/actions/handlers/session_input_test.go::TestProj16_ImagesFromAnUnallowedDeviceTypeNothing`, and `internal/sessionstart/port_test.go::TestProj16_ADraftHoldsTheLineAndNothingIsPasted` (the hub's real session port over a live `session-host`: an owner draft holds the line and nothing is pasted). The live and same-run checks read the host's non-attaching `List` (PROJ-20 protocol v2) and the line goes through PROJ-12's `Deliver` with `hold_if_prompt_text`.
 - supporting: Kit `SessionInputTextTests`; `internal/hub/actions/handlers/session_input_test.go`, `internal/hub/link/twins_test.go` (the Swift hub's supporting tests went with it in go hub plan 3 Task 24; their Go twins are in that PR's mapping table); phone `WatchtowerMobile/Tests/SessionInputWiringTests.swift` (`testTheToggleOffHidesTheBarAndFinish`, `testAHeldEchoShowsItsReason`, `testNeedsApprovalShowsTheNoticeAndNoSendButton`)
 - Multi-folder workbench (2026-11-18, board #2003, ask #1545; ruling F16) — the shared gate's own guards `internal/sessionline/gate_test.go` (`TestGate_ClaudeTakesTheLineWhileWorking`, `TestGate_CodexOnlyWhenIdle`, `TestGate_PermissionPromptHolds`, `TestGate_JustSubmittedHoldsUntilAHook`); the host's dialog hold `internal/sessionhost/deliver_dialog_test.go::TestDeliverHoldsAtAPermissionDialogBeforeAnyByte`; every `TestProj16_*` above unchanged, no rename
+- Agents without `midturn_input` (2026-12-25, ask #3052) — `internal/sessionline/gate_test.go` (`TestGate_CopilotOnlyAfterATurnEnded`, `TestMayReturn_OnlyAnIdleRowWithoutMidturnInput`); `internal/hub/actions/handlers/session_input_copilot_test.go` (`TestCopilotStartedWithoutAPromptHoldsThePhoneLine`, `TestCopilotATurnOrADialogDuringThePasteGetsNoReturn`, `TestCopilotADeliveryCutShortIsNeverTypedAgain`); the app: `WatchtowerDesktop/Tests/MidturnInputLineTests.swift` (`testACopilotLineGoesOnlyOnceATurnEnded`, `testATurnOrADialogDuringThePasteWithholdsTheReturn`: not sent, never pasted again); the phone's words: `WatchtowerMobile/Tests/SessionInputWiringTests.swift` (`testATypedDeliverySaysToPressReturnOnTheMac`)
 
 **Locked since:** 2026-10-12
 
@@ -2716,7 +2743,11 @@ the device is linked (the relay's device gate, PROJ-16 condition 0) → the
 device's own `permissions_allowed` grant in `hubstate.db` (else
 `device_not_allowed`), which the owner gives with the phone row's own
 **Allow…** in Settings → Mobile after the confirmation "Allow "<name>" to
-approve commands in Claude Code sessions?" and takes back with **Revoke**
+approve commands in Claude Code sessions?", or with its own switch on the
+pairing sheet, saved by Link, with no separate confirmation: the switch says
+what it gives ("Approves commands, one at a time"), starts off for a new
+phone, and Link is the confirmation (added 2026-12-24, approved in ask
+#3011), and takes back with **Revoke**
 (the phone's "Answer permission prompts from this phone" toggle only stores
 `permissions_requested`; turning it from on to off revokes); the typing
 grant never implies it, and it never implies typing → the row is this
@@ -2950,6 +2981,50 @@ owner never saw.
 *2026-12-15 amendment (agent bus #2965, final review):* a strengthening, no guard relaxed — the wake rule gains the consent gate, the stop grace, the under-lock liveness read and the switch re-read before the launch (Wakes above); a woken run whose launch fails keeps the row's `finished_at`, so a parent's view of its finished child does not change. Guards added to the wakes line.
 
 **Locked since:** 2026-12-15
+
+## PROJ-27 — Copilot's user-level hook file is ours alone, harmless outside Watchtower, and never fires a second harness's hooks
+
+**Status:** Enforced
+
+**Observable:** Watchtower writes only `hooks/watchtower.json` in a Copilot home, keeps every other hook file there, and replaces or removes only a file it wrote itself: another tool's file of that name stays, also when it appears during the install. Each hook command exits 0 whatever happens, and outside a Watchtower terminal a hook prints and records nothing. In a Copilot launch, marked with its own row, the Claude Code and Codex hooks do nothing.
+
+**Why locked:** the file runs in every Copilot session of the owner, Watchtower's or not. A failing hook would block the owner's own work, and Copilot also fires a trusted folder's Claude Code hooks, which would record each event twice.
+
+**Test guards:**
+- `internal/harness/copilot/hooks_file_test.go::TestProj04_CopilotHookFileKeepsOtherHookFiles`
+- `internal/harness/copilot/hooks_file_test.go::TestCopilotHookFileForeignFileUntouched`
+- `internal/harness/copilot/hooks_file_test.go::TestCopilotHookFileForeignFileWinsTheRace`
+- `internal/harness/copilot/hooks_file_test.go::TestCopilotHookFileEveryShippedShapeIsOurs`
+- `internal/harness/copilot/hooks_file_test.go::TestCopilotHookCommandAlwaysExitsZero`
+- `internal/harness/copilot/hooks_file_test.go::TestCopilotRemoveHookFile`
+- `internal/harness/copilot/launch_test.go::TestCopilotLaunchSetsTheForeignHookRow`
+- `cmd/workbench_hook_foreign_test.go::TestCopilotHookNoopOutsideWatchtower`
+- `cmd/workbench_hook_foreign_test.go::TestHookUnderForeignAgent`
+- `cmd/workbench_hook_foreign_test.go::TestCopilotHookNoopOnClaudeRow`
+
+**Locked since:** 2026-12-25
+
+## PROJ-28 — a Copilot conversation that ran is resumed, never replaced
+
+**Status:** Enforced
+
+**Observable:** a Copilot session whose row knows a run (the run's mark or a stored transcript path) is resumed whatever the disk says, and not knowing counts as a run. Only a row with no run, whose `events.jsonl` is in none of the homes that could be read, starts anew with its id; an empty session folder is no conversation. A session keeps the Copilot home its launch recorded until Start fresh, also after the owner changes `COPILOT_HOME`, unless the conversation itself is found in the newly chosen home (or, when it is in neither, in the login shell's home or `~/.copilot`).
+
+**Why locked:** a home that is not mounted, unreadable or changed looks the same as an empty one; starting anew there would drop the owner's conversation without a word.
+
+**Test guards:**
+- `internal/harness/copilot/launch_home_test.go::TestCopilotNeverRan`
+- `internal/harness/copilot/launch_home_test.go::TestCopilotRecordRules`
+- `internal/harness/copilot/launch_home_test.go::TestCopilotRecordRulesWithTheRow`
+- `internal/harness/copilot/launch_home_test.go::TestCopilotMistypedHomeStaysUntilStartFresh`
+- `internal/harness/copilot/launch_home_test.go::TestCopilotPinStaysInItsSession`
+- `internal/sessionstart/per_session_start_test.go::TestPerSessionAgentThatNeverRanStartsAnew`
+- `internal/sessionstart/per_session_start_test.go::TestPerSessionAgentTheRowsMarkResumes`
+- `internal/sessionstart/per_session_start_test.go::TestConversationRan`
+- `cmd/workbench_hook_copilot_test.go::TestCopilotStopStoresTheTranscriptPath`
+- `WatchtowerDesktop/Tests/TerminalCenterPerSessionLaunchTests.swift::testAStoredTranscriptPathResumesOverNeverRan`
+
+**Locked since:** 2026-12-25
 
 ## SPARE — a start that needs a worktree claims the workbench's ready spare and runs no checkout or claude on the click path; the spare is only ever ready, repaired or claimed under the placement lock
 
@@ -3300,8 +3375,11 @@ owner never saw.
 ## Changelog
 
 - 2026-12-25 (OpenCode harness, board #3394): strengthening, no guard relaxed or renamed. **PROJ-12 / PROJ-16 / PROJ-23**: a session whose plugin lost its events is held by every pre-paste and pre-Return check, like an approval prompt, until a new run starts (see "events lost" in the session states above); before, only the checks that also hold on `working` did. Hand to Session and the Workchat Stop read the state themselves before the paste and the Esc, for every agent; before, they used the last poll.
+- 2026-12-25 (Copilot, board #3035, **owner approved in ask #3052**): PROJ-11 covers Copilot's interrupt, read from its event log; PROJ-16 holds a phone line for an agent without `midturn_input` until a turn has ended. No guard relaxed or renamed.
+- 2026-12-25 (Copilot documentation, #3084): PROJ-27 (Copilot's hook file) and PROJ-28 (start or resume of a Copilot session) added; their guards exist since the Copilot session work. No other entry changed.
 - 2026-12-24 (OpenCode harness, board #3394, **owner approved in ask #3029**): **PROJ-17 Swift allow list extended, no assertion relaxed** — `testProj17_SwiftDeletingRowsLeaveEveryList` allows the Swift twin of `DB.SessionRunMark`: `TerminalSessionQueries.runMark` (one row by id: the app asks whether its own run marked itself, also while the row is being deleted; it puts no row on any list).
 - 2026-12-24 (OpenCode harness, board #3394, **owner approved in ask #3027**): **PROJ-17 allow list extended, no assertion relaxed** — `TestProj17_DeletingRowsLeaveEveryList` allows one more read that must see deleting rows: `DB.SessionRunMark` (one row by id: a launcher asks whether its own run marked itself, also while the row is being deleted; it puts no row on any list).
+- 2026-12-24 (choosing a phone's access before Link, board #3547, spec `docs/superpowers/specs/2026-12-24-pairing-choose-grants-design.md`, **owner approved in ask #3011**): **PROJ-16 and PROJ-21 amended** — a grant may also be given with its switch on the pairing sheet, saved by Link; no guard renamed or relaxed.
 - 2026-12-23 (OpenCode harness, board #3393, **owner approved in ask #2904**): **PROJ-17 allow list extended, no assertion relaxed** — `TestProj17_DeletingRowsLeaveEveryList` allows two more reads that must see deleting rows: `DB.WorkbenchSessionIDs` (a workbench delete removes every row's session folder, and its cascade takes the deleting rows too) and `sessionDirs` in `internal/sessionstart/sweep.go` (one folder's row by id: a deleting row owns its folder until the cascade, so the sweep must not take the folder for an orphan while the delete can still be undone).
 - 2026-12-22 (Stop and Clean Up, board #2999, **PROJ-18 amended, owner decisions in asks #2922 and #2928**): besides orphans, the cleanup signals a process in the session's worktrees only when the owner confirmed it, with SIGTERM (a shell also SIGHUP), never one it can tell belongs to an unfinished session; no existing guard is relaxed. PROJ-17 note: Stop and Clean Up joins the actions that exclude each other on a Not fully cleaned row.
 - 2026-12-18 (database encryption Stage 3, board #1279; Stage 2 parked item, approved with the spec in ask #1282): **PROJ-13 text unchanged, nothing relaxed or renamed.** The Codex `PreToolUse` ask guard (`workbench ask-guard --agent codex --pre-tool-use`) now prints nothing on stderr either when it cannot read its row (a missing, locked or unreadable database, a bad row, unreadable input), as PROJ-13's "nothing on stdout or stderr" already required; its Stop path keeps its stderr lines. New supporting guard `cmd/workbench_codex_hooks_test.go::TestProj13_CodexPreToolUseSilentOnFailure`; the non-guard `cmd/workbench_hook_row_test.go` now expects an empty stderr from the PreToolUse hook on unreadable input too (stricter).

@@ -688,6 +688,12 @@ enum DesignShotCatalog {
             DesignShot(name: "analytics-codex-sessions-narrow", size: NSSize(width: 480, height: 260)) {
                 CodexAnalyticsShotFixtures.sessions()
             },
+            DesignShot(name: "analytics-copilot-sessions", size: NSSize(width: 900, height: 200)) {
+                CodexAnalyticsShotFixtures.unmeteredSessions()
+            },
+            DesignShot(name: "analytics-copilot-sessions-narrow", size: NSSize(width: 480, height: 240)) {
+                CodexAnalyticsShotFixtures.unmeteredSessions()
+            },
             DesignShot(name: "analytics-coach-edit-sheet", size: NSSize(width: 520, height: 320)) {
                 CoachShotFixtures.screen(.editSheet)
             },
@@ -865,6 +871,7 @@ enum DesignShotCatalog {
             + StartFormShotFixtures.shots // The automation start form panel (#2683 T5), against its mockup.
             + WelcomeTourShotFixtures.shots // The welcome tour screen: toolbar, Explore, fallback (spec 2026-12-10).
             + NotificationsShotFixtures.shots // The Notifications rail item (notifications plan Task 11).
+            + HarnessSettingsShotFixtures.shots // GitHub Copilot in the agent lists, against docs/design/mockups/harness-copilot.
             + TargetMoveSheetShotFixtures.shots // The Targets tab's Move to… sheet (spec 2026-12-20).
     }
 }

@@ -42,7 +42,7 @@ text: Press **⌃⌥D** in any app, say the idea (macOS dictation must be on) or
 area: meetings
 level: next
 kind: shortcut
-since: next
+since: 0.35.2
 replaces: [shortcuts-voice-idea]
 changed: Quick Capture now uses macOS dictation and saves only when you press Save.
 action: hotkey:quick-capture

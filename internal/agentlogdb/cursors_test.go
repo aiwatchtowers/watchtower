@@ -183,19 +183,50 @@ func TestReportSessions_PulledSessionHasFacts(t *testing.T) {
 	assert.False(t, ss[0].OldFormat)
 }
 
-// Migration 00007 down removes the cursors only: a build before it reads the
+// Migration 00008 on a populated version-7 file (one a build with 00007's
+// billed units wrote) adds the empty cursor table and keeps every row and
+// value.
+func TestMigration00008_UpgradesAVersion7File(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "agentlog.db")
+	old := openUpTo(t, path, 7)
+	units := int64(42)
+	_, err := old.ApplyAgentLogBatch(AgentLogBatch{
+		File: AgentLogFile{Path: "/t/s1.jsonl", Agent: "copilot", ReadOffset: 10, ParserVersion: 3}, ExpectOffset: -1,
+		Sessions: []AgentLogSession{{SessionUUID: "s1", Agent: "copilot", FolderPath: "/w", HomeCWD: "/w",
+			SourcePath: "/t/s1.jsonl", StartedAt: "2026-11-01T10:00:00Z", EndedAt: "2026-11-01T10:01:00Z", ReportedNanoAIU: &units}},
+		Events: []AgentLogEvent{{SessionUUID: "s1", Key: "k1", Kind: "api_call", TS: "2026-11-01T10:00:30Z", SrcPath: "/t/s1.jsonl"}}})
+	require.NoError(t, err)
+	require.NoError(t, old.Close())
+
+	d, err := Open(path)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = d.Close() })
+	var version, sessions, events, cursors, aiu int
+	require.NoError(t, d.QueryRow(`SELECT (SELECT MAX(version_id) FROM goose_db_version), (SELECT COUNT(*) FROM agent_log_sessions),
+		(SELECT COUNT(*) FROM agent_log_events), (SELECT COUNT(*) FROM agent_log_cursors),
+		(SELECT reported_nano_aiu FROM agent_log_sessions WHERE session_uuid = 's1')`).Scan(&version, &sessions, &events, &cursors, &aiu))
+	assert.Equal(t, []int{8, 1, 1, 0, 42}, []int{version, sessions, events, cursors, aiu})
+
+	applied, err := d.ApplyPulledBatch(AgentLogBatch{Sessions: []AgentLogSession{{SessionUUID: "ses_1", Agent: "opencode",
+		FolderPath: "/w", HomeCWD: "/w", SourcePath: "opencode:ses_1"}}}, AgentLogCursor{},
+		AgentLogCursor{Agent: "opencode", SessionID: "ses_1", LastMessageID: "msg_1"})
+	require.NoError(t, err)
+	assert.True(t, applied, "the upgraded file takes a pulled batch")
+}
+
+// Migration 00008 down removes the cursors only: a build before it reads the
 // file as it did.
-func TestMigration00007_Down(t *testing.T) {
-	d := openUpTo(t, filepath.Join(t.TempDir(), "agentlog.db"), 7)
+func TestMigration00008_Down(t *testing.T) {
+	d := openUpTo(t, filepath.Join(t.TempDir(), "agentlog.db"), 8)
 	t.Cleanup(func() { _ = d.Close() })
 	next := AgentLogCursor{Agent: "opencode", SessionID: "ses_1", LastMessageID: "msg_1"}
 	applied, err := d.ApplyPulledBatch(AgentLogBatch{Sessions: []AgentLogSession{{SessionUUID: "ses_1", Agent: "opencode",
 		FolderPath: "/w", HomeCWD: "/w", SourcePath: "opencode:ses_1"}}}, AgentLogCursor{}, next)
 	require.NoError(t, err)
 	require.True(t, applied)
-	p, err := goose.NewProvider(goose.DialectSQLite3, d.DB, migrationsUpTo(t, 7), goose.WithDisableGlobalRegistry(true))
+	p, err := goose.NewProvider(goose.DialectSQLite3, d.DB, migrationsUpTo(t, 8), goose.WithDisableGlobalRegistry(true))
 	require.NoError(t, err)
-	_, err = p.DownTo(context.Background(), 6)
+	_, err = p.DownTo(context.Background(), 7)
 	require.NoError(t, err)
 
 	var tables, sessions int

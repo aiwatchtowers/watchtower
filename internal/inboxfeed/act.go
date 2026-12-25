@@ -102,7 +102,23 @@ func RegisterAct(r *tower.Registry, deps ActDeps) {
 		// The phone's gestures reach either host of an always-on hub link:
 		// only the writer lease's holder applies them (AOH spec P1), but an
 		// approval of a row that is never journalled is this host's alone.
-		Replicated: true, LocalFor: ActLocal})
+		Replicated: true, LocalFor: ActLocal, PressKeyFor: ActPressKey})
+}
+
+// ActPressKey is inbox.act's Spec.PressKeyFor: the target as sent and the
+// verb, an approval's as "approval:<approval_verb>", so a press id reused
+// for another card or gesture is refused (spec 2026-12-22 shared press key
+// §3.2).
+func ActPressKey(params json.RawMessage) (target, verb string, err error) {
+	req, err := decodeAct(params)
+	if err != nil {
+		return "", "", err
+	}
+	verb = string(req.Verb)
+	if req.Verb == api.ActApproval {
+		verb = "approval:" + string(req.Params.ApprovalVerb)
+	}
+	return req.Target, verb, nil
 }
 
 // ActLocal is inbox.act's Spec.LocalFor (owner ask #2728): an approval verb

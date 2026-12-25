@@ -304,8 +304,8 @@ func recordSubagentToolRun(database *db.DB, rowID, workbenchID int64, in hookEve
 // §6.3) other than SessionStart and Stop, which its brief and its drift
 // check serve. For Codex that is UserPromptSubmit, PermissionRequest,
 // PostToolUse, SubagentStart, SubagentStop and Interrupt (the owner's Esc,
-// ending the turn as a Stop does, with no drift check); Codex has no
-// Notification or StopFailure, so a payload naming one records nothing (a
+// ending the turn as a Stop does, with no drift check), and Copilot adds
+// Notification; Codex has no Notification or StopFailure, so a payload naming one records nothing (a
 // hook never sets a codex row's agent_failed_at: `workbench session-probe`
 // reads a failed turn from the rollout, board #959).
 func launchStateEvent(h harness.Harness, event string) bool {
@@ -471,7 +471,13 @@ func recordCodexHookState(h harness.Harness, stderr io.Writer, row db.TerminalSe
 	}
 	defer database.Close()
 	rowID, workbenchID := row.ID, row.WorkbenchID.Int64
-	state, _ := agentStateFor(in.Event, "")
+	// Codex sends no Notification; Copilot's names its type, and a type
+	// with no state (anything but permission_prompt, elicitation_dialog or
+	// idle_prompt) records nothing.
+	state, known := agentStateFor(in.Event, in.NotificationType)
+	if in.Event == "Notification" && !known {
+		return nil
+	}
 	turn, subagentToolRun := toolRunTurnOf(in)
 	turn.cwd = launchHookCwd(row, in, in.Event, in.AgentID)
 	turn.transcriptPath = ""
@@ -603,7 +609,10 @@ type hookTurn struct {
 	// approval" (board #988, ask #525): only a tool that ran — PostToolUse
 	// or PostToolUseFailure — says the dialog was answered.
 	notOverApproval bool
-	stop            bool // the sync Stop hook
+	// orFromApproval: onlyFrom also admits a stored `approval`
+	// (db.AgentOrder.OrFromApproval).
+	orFromApproval bool
+	stop           bool // the sync Stop hook
 	// interrupt marks a main-thread tool the owner interrupted: its
 	// `waiting` also ends the turn (board #1019, writeAgentState).
 	interrupt                 bool
@@ -813,7 +822,8 @@ func recordAgentStateOver(database *db.DB, row *db.TerminalSession, workbenchID 
 			reportErr = writeBackgroundReport(database, rowID, workbenchID, sessionID, at, nil, nil, turn.lock)
 		}
 		return errors.Join(reportErr, recordCwdAlone(database, row.ID, workbenchID, sessionID, turn.cwd, at, turn.lock))
-	case onlyFrom != "" && row.AgentState.String != onlyFrom,
+	case onlyFrom != "" && row.AgentState.String != onlyFrom &&
+		!(turn.orFromApproval && row.AgentState.String == agentStateApproval),
 		turn.notOverApproval && row.AgentState.String == agentStateApproval,
 		!row.AgentStateAt.IsZero() && !at.After(row.AgentStateAt) && !stopEndsToolRun(row, turn):
 		return recordCwdAlone(database, row.ID, workbenchID, sessionID, turn.cwd, at, turn.lock)
@@ -827,7 +837,7 @@ func recordAgentStateOver(database *db.DB, row *db.TerminalSession, workbenchID 
 func writeAgentState(database *db.DB, row *db.TerminalSession, workbenchID int64, sessionID, state, onlyFrom string,
 	failure *db.AgentFailure, prompt bool, at time.Time, turn hookTurn) error {
 	order := db.AgentOrder{Stop: turn.stop, Background: turn.background, Shells: turn.shells, KeepShells: turn.idle, Cwd: turn.cwd, NotOverApproval: turn.notOverApproval,
-		ToolRun: turn.toolRun, Interrupt: turn.interrupt, ApprovalTurnID: turn.approvalTurnID, FailedApproval: turn.failedApproval}
+		OrFromApproval: turn.orFromApproval, ToolRun: turn.toolRun, Interrupt: turn.interrupt, ApprovalTurnID: turn.approvalTurnID, FailedApproval: turn.failedApproval}
 	var noteErr error
 	if turn.toolRun || turn.interrupt {
 		order.SeenTurnEnd = row.TurnEnd

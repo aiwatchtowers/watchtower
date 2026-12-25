@@ -11,7 +11,6 @@ import (
 
 	"watchtower/internal/agentkind"
 	"watchtower/internal/config"
-	"watchtower/internal/harness/opencode/opencodetest"
 	"watchtower/internal/orchestrator"
 	"watchtower/internal/sessionhost"
 	"watchtower/internal/watchmanact"
@@ -50,7 +49,6 @@ func TestStartRequest_CarriesTheParent(t *testing.T) {
 // guards is refused before anything else is read (the workbench named here
 // does not exist, so an unmarked start would fail on it instead).
 func TestOrchestratorStart_IsWatchmansStart(t *testing.T) {
-	opencodetest.KnownProvider(t)
 	fx := newOrchestratorFx(t)
 	deps := orchestratorToolDeps(&config.Config{ActiveWorkspace: "test-ws"}, fx.d)
 	_, err := deps.Start(context.Background(), orchestrator.StartRequest{WorkbenchID: fx.wb + 1000, Agent: "opencode", Brief: "b"})
@@ -62,7 +60,6 @@ func TestOrchestratorStart_IsWatchmansStart(t *testing.T) {
 // restart_session asks the same rule before its stop: the wired check
 // refuses an agent nothing guards and passes the others.
 func TestOrchestratorCheckAgent_IsWatchmansStartsRule(t *testing.T) {
-	opencodetest.KnownProvider(t)
 	fx := newOrchestratorFx(t)
 	deps := orchestratorToolDeps(&config.Config{ActiveWorkspace: "test-ws"}, fx.d)
 	require.NotNil(t, deps.CheckAgent)

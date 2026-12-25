@@ -80,7 +80,7 @@ checked), so the sidecar never has two writers. Refusals print classes only.
 | `hub allow <device> typing\|permissions\|start_sessions [--revoke]` | `device_id`, `grant`, `allowed` |
 | `hub name <name>` | `name` |
 | `hub enable` / `hub disable` | `enabled` |
-| `hub pair [--stream]` | JSON lines: `{event: qr, url, expires_at}`, `{event: waiting}`, `{event: sas, device_id, name, code, moves_to_relay, request, typing_requested}` (#2191: `moves_to_relay` always present; `request` names the waiting request), `{event: linked, device_id}`, `{event: refused, reason}`; the owner's `{confirm: true\|false, code?, moves_to_relay?, request?}` on stdin (a line without `confirm`, or not JSON, is a no, `readPairConfirm`; the contract is in "`hub pair --json --stream` and a replaced request" below) |
+| `hub pair [--stream]` | JSON lines: `{event: qr, url, expires_at}`, `{event: waiting}`, `{event: sas, device_id, name, code, moves_to_relay, request, typing_requested, grants, linked_before}` (#3547: `grants` and `linked_before`, see "Grants chosen before Link" below; #2191: `moves_to_relay` always present; `request` names the waiting request), `{event: linked, device_id}`, `{event: refused, reason}`; the owner's `{confirm: true\|false, code?, moves_to_relay?, request?, grants?}` on stdin (a line without `confirm`, or not JSON, is a no, `readPairConfirm`; the contract is in "`hub pair --json --stream` and a replaced request" below) |
 | `hub desktop heartbeat` (darwin only) | `desktop_at` (the socket op's answer also carries `phone_contact_at`, RFC 3339, when a hub runs and a phone was ever in touch: this run's last admitted phone contact (an action past the gates, or a linked phone's device record at its `seen_at`, never later than now; a refused action or an unlink is none), else `hub_meta.phone_contact_at` stored each daemon cycle — Desktop's keep-awake input, Task 23) |
 | `hub recordings on\|off` (owner; `on` refused "this host has no transcriber" before any Desktop heartbeat — with `--json` the refusal is exit 0 with `stored: false` and `error: no_transcriber`) | `recordings`, `stored`, `error` (refusals only) |
 | `hub recording claim --upload <id>` (a failed job claims again for the owner's Retry; `done` and `hub_moved` never) | `upload_id`, `audio_path`, `status` |
@@ -90,7 +90,7 @@ checked), so the sidecar never has two writers. Refusals print classes only.
 | `hub recording progress --upload <id> --phase transcribing\|diarizing\|summarizing [--percent N]` (tests and the lock-free path; Desktop uses the socket op) | `upload_id`, `status`, `phase`, `percent` |
 | `service install\|uninstall\|status` (phase 2, `cmd/service.go`; install/uninstall are owner verbs) | `manager`, `installed`, `running`, `linger` (null on darwin or without `loginctl`) |
 
-`watchtower workbench session start --workbench N [--target T] [--agent claude|codex] [--place folder|worktree|auto]
+`watchtower workbench session start --workbench N [--target T] [--agent claude|codex|opencode|copilot] [--place folder|worktree|auto]
 [--title T] [--automation-run R] [--brief-stdin] --json` answers at once (instant start, `session_id`, `state`,
 `folder_path`, `worktree_branch`) and a detached hidden `workbench session finish` places and launches the row in
 `session-host`. The first prompt comes on stdin only (`--brief-stdin`) and reaches the finish over an inherited pipe. A
@@ -160,7 +160,7 @@ through the handlers' guarded writes. Migrations (`internal/hub/state/migrations
   `pending_devices.app_version`. Model and version are written at link (the pending row carries the hello's) and
   refreshed by the phone's device record (an empty value keeps the stored one); `Store.SavePhoneContacts(hubWide,
   devices)` writes each phone's `last_contact_at` (never moving it back) with `hub_meta`'s hub-wide contact each daemon
-  cycle, and `Config.Contact(device, at)` feeds it. A re-link keeps the phone's stored grants.
+  cycle, and `Config.Contact(device, at)` feeds it. A re-link keeps the phone's stored grants unless the confirm carries `grants` ("Grants chosen before Link" below).
 - `00022_device_notifications_off` (#2837) — `devices.notifications_off INTEGER NOT NULL DEFAULT 0`, written only from the
   phone's `device` record.
 
@@ -588,6 +588,38 @@ decisions asks #843, #851, #956; the plan's Global Constraints are the contract)
   The stream's end then retires only a CloudKit code it issued (`pairListener.ckNonce`, `hubRuntime.abandonCode`:
   its link closes, its waiting phones read `not_confirmed`); a relay code is not retired when its stream closes and
   stays valid until it expires or another code replaces it.
+- **Grants chosen before Link** (#3547; spec
+  `docs/superpowers/specs/2026-12-24-pairing-choose-grants-design.md`; local CLI and socket contract, not the phone
+  wire). The `sas` line, `hub.ControlAnswer` and the CLI's JSON, carries `grants`
+  (`{chat, typing, start_sessions, permissions}`, four bools) and `linked_before`. `Center.decideHello` reads them in
+  the transaction that saves the request (`startGrantsTx`): a new phone gets chat alone, `linked_before` false; a
+  stored one its columns, with `start_sessions` = `start_sessions_granted AND typing_allowed`. Grants on a `sas` that
+  cannot be used (a missing or null key, not an object) are read as absent (`ControlAnswer.UnmarshalJSON`). The CLI
+  prints the two keys only when the hub sent them.
+  - **The answer** (stdin and the socket's `confirm`) may carry `grants`. Absent or null: the defaults or the stored
+    grants stay, as for terminal pairing and `aoh link`. A yes needs all four keys. A no's grants are ignored, whatever
+    they hold. A yes with a missing key is refused by the hub as `bad_request` (`ControlRequest.UnmarshalJSON`); on the
+    CLI's stdin such a line is never a yes (`readPairConfirm` reads it as any malformed line, a no).
+    A yes with `grants` must also name the `request` they were chosen for: without it the hub answers `bad_request`
+    (`hubRuntime.confirm`), because its fallback to the stream's newest request could save the choice for a request that
+    replaced the one shown. The CLI fills `request` from its last `sas` line, or, after a replacement, sends
+    nothing for an answer that names none (`pairConfirmRequest`). A no, and a yes without `grants`, may still leave it out.
+    `start_sessions` without `typing` is `bad_request` too (`link.ErrStartNeedsTyping`). A refusal as `bad_request`
+    changes nothing; a socket client whose stream stays open may answer again. `hub pair --stream` does not: `pairStream` ends
+    with "the hub refused the request as malformed", and the closing stream retires a CloudKit code it issued
+    (`hubRuntime.abandonCode`: its waiting phones read `not_confirmed`), while a request under a relay code waits until
+    the code expires or another replaces it.
+  - **One transaction.** `Center.ConfirmRequest` writes the four grants and `decided_at` in the transaction that links
+    (`saveGrantsTx`): a failed write links nothing, and a refusal, `code_changed`, an expired or used code and a
+    repeated confirm write none. It also clears `permissions_requested`, which belongs to the old link, so a reset
+    phone's first record is not read as a withdrawal. A later `Allow`, or the phone's own withdrawal, wins.
+    Link writes what the switches show even if, after the code appeared, the phone withdrew a request or `hub allow`
+    changed a grant: neither is compared with the starting values on the `sas` line. An unlink in that time removes the
+    waiting request too, so the yes is `no_request` and creates no phone.
+  - **After the commit:** typing that went from on to off reaches the revoke seam; no typing ask is raised; the runtime
+    republishes `grantKinds` past the retry backoff.
+  - **Old hub:** a yes with `grants` to a `sas` line without them ends the CLI with `errPairHubTooOld` and sends
+    nothing; a no still goes through. The Mac's pairing sheet reads absent grants the same way and fails with that text.
 - **`moves_to_relay` on the `sas` line** (#2191, Q6; local CLI contract, not the phone wire). `link.PairEvent.OverRelay`:
   the hello came through a Relay pairing slot and proves the relay id it names (#2387). The runtime sets `MovesToRelay`
   (`hubRuntime.movesToRelay`, on the event goroutine, outside the supervisor's `pairMu`) when the phone paired over
@@ -1118,22 +1150,58 @@ never shown.
   epoch rotation's abort counts neither way. The heartbeat restamps at once when the value changes. `last_publish_at`
   keeps its meaning (moves when any kind finished). The phone's use of it is in
   [mobile-companion.md](mobile-companion.md) ("The data's age").
-- **Heartbeat copy** (board #2771). The data zone's `heartbeat` is saved last in a long log, so a phone coming back
-  after a night reads it at the tail of its pull. After each saved restamp (`kind == heartbeat`, payload changed) the
-  publisher's `OnSaved` (composed in `runtime.go`, `onSavedWith`; the session chat's callback still runs first) calls
-  `HeartbeatCopier.Notify(stamp)` with `HeartbeatSource.Stamped()`, the saved payload's `UpdatedAt`. `Notify` never
-  blocks (it runs under the publisher's cycle lock; a pending notify absorbs the next and the newest stamp wins).
-  `HeartbeatCopier.Run`, one goroutine on the hub's context, calls `Processor.CopyHeartbeat`: for every linked relay
-  phone it seals one record, plain name `heartbeat`, kind `heartbeat`, payload `wire.HeartbeatStamp`
-  (`{"updated_at": …}`), hub → phone in the epoch the phone is known to open (`Config.HeldEpoch`), and saves it into
-  that phone's mailbox as an upsert (`ExpectNone`: one live record per mailbox), one bounded save per phone
-  (`HeartbeatCopyWriteTimeout`). A phone known to open no epoch is skipped, and so is one whose approved epoch left retention before the seal (`ErrEpochNotAccepted`: a phone built before the copy's exception would hold its relay feed on a record it cannot open yet; a current one drops such a copy). Only on the relay route: a paused or
-  standby processor, CloudKit and CloudKit's shared `RelayZone` get no copy. The copy is never the truth: a failed
-  save is logged once per failure streak (`hub: heartbeat copy to mailbox failed`, device-free) and does not stop the
-  other phones: the written ones stand, and only the failed ones wait for the next restamp (at least every `HeartbeatInterval`, 15 min); a restarted hub
-  copies at its first restamp. A save refused with `ErrEntitlementInactive` is reported to the switcher, as a queued mailbox write's is. `secure.relayKinds` gains `heartbeat`. The phone's side is in
+- **Heartbeat copy** (board #2771, first-load hint #3549). The data zone's `heartbeat` is saved last in a long log, so a
+  phone coming back after a night reads it at the tail of its pull. The publisher's `OnSaved` (composed in `runtime.go`,
+  `onSavedWith`; the session chat's callback still runs first) calls `HeartbeatCopier.Notify(stamp)` with
+  `HeartbeatSource.Stamped()`, the saved payload's `UpdatedAt`, after each saved restamp. `HeartbeatCopier.Refresh()`
+  sends one more copy of that saved stamp when only the hint moved (none before a first saved heartbeat): the count is
+  taken, `ready` turns true or `missing` changes (`OnFirstLoad`), a `device_grant` is saved (a second phone), the
+  hub's gate is released, or a transport switch ends without a rotation (`OnKept`). Neither call blocks (both run under
+  the publisher's cycle lock); whatever is asked while a copy runs folds into one more copy with the newest stamp.
+  `HeartbeatCopier.Run`, one goroutine on the hub's context and the only writer of the copies, calls
+  `Processor.CopyHeartbeat`: for every linked relay phone it seals one record, plain name `heartbeat`, kind
+  `heartbeat`, payload `wire.HeartbeatStamp` (`{"updated_at", "first_load"?}`), hub -> phone in the epoch the phone is
+  known to open (`Config.HeldEpoch`), and saves it into that phone's mailbox as an upsert (`ExpectNone`: one live record
+  per mailbox), one bounded save per phone (`HeartbeatCopyWriteTimeout`). The hint is read at copy time and gets that
+  phone's own link nonce; a mailbox with no link nonce gets no hint. A phone known to open no epoch is skipped, and so
+  is one whose approved epoch left retention before the seal (`ErrEpochNotAccepted`: a phone built before the copy's
+  exception would hold its relay feed on a record it cannot open yet; a current one drops such a copy). Only on the
+  relay route: a paused or standby processor, CloudKit and CloudKit's shared `RelayZone` get no copy.
+  A copy that missed a phone is tried again after 5 s, 30 s and 2 min, for the failed and skipped phones only; a copy
+  that failed as a whole, or went without its hint, goes to every phone again. Then it waits for the next notify or
+  refresh (at least every `HeartbeatInterval`, 15 min), which wins over a waiting retry. Failures are logged once per
+  streak; a restarted hub copies at its first restamp. A save refused with `ErrEntitlementInactive` is reported to the
+  switcher, as a queued mailbox write's is. `secure.relayKinds` gains `heartbeat`. The phone's side is in
   [relay-client.md](relay-client.md) ("Heartbeat copy in the mailbox"). Tests: `internal/hub/heartbeat_copier_test.go`,
   `internal/hub/actions/heartbeat_copy_test.go`, `internal/hub/heartbeat_copy_runtime_test.go`.
+- **First-load hint** (#3549, spec `docs/superpowers/specs/2026-12-24-phone-first-sync-design.md`,
+  `internal/hub/slices/first_load.go`). While no phone is linked only the unlinked kinds are published, so the first
+  linked cycle fills the zone while the phone already pulls it. The heartbeat carries `capabilities.first_load: "on"`,
+  and each copy carries `first_load: {link, epoch, ready, kinds?, missing?}`. The fill lives in memory, written by the
+  publisher's cycle only.
+  - **Count.** A newly linked cycle publishes the urgent kinds and the heartbeat first, reads the sources of the other
+    kinds once and counts the items, then publishes the rest. A source whose read fails is left out. The urgent kinds
+    and the heartbeat are counted from `slice_state` (`Store.SliceCounts`), and so is every kind once ready, or in a
+    fill that a rotation began after a ready one. `device_grant` is never counted: the zone holds a keybox per phone and
+    a phone stores only its own, so two phones would never reach the total. Another transport's zone sends no count until
+    it is full.
+  - **Ready.** Cleared by a cycle with no phone linked, a key rotation or a changed transport; right after a rotation
+    or a switch `FirstLoad()` already says false. A kind goes through, or holds `ready`:
+
+    | Outcome of a kind | Holds `ready` |
+    |---|---|
+    | Published (single records skipped or refused for good do not matter) | no |
+    | Source read, record build or save failed for this kind only | up to 2 min from the start of the fill (`firstLoadHold`), then the kind is named in `missing` |
+    | The whole transport refuses, a pause or rotation cut the cycle | until a cycle gets through |
+
+    A kind leaves `missing` when it goes through later. A refusal of the whole transport also drops the own failures
+    of the kinds it stopped.
+  - **A held hub.** A fresh hub is held until its first phone vouches for it; `noteLinkWhileHeld` remembers that it saw
+    no phone, so the first cycle after the hold is a newly linked one.
+  - **Limit.** The count and that memory do not survive a restart. A hub restarted after the link and before `ready`
+    sends no count until `ready`, and its heartbeat does not go ahead of the rest; the full diff still publishes
+    everything and sets `ready`, so the load ends.
+  - Tests: `internal/hub/slices/first_load_test.go`, plus the copy tests above.
 
 ## Live link (2026-11-18, #1992)
 

@@ -35,7 +35,7 @@ requires: feature:knowledge-search
 
 **Links are never opened.** Watchtower does not visit a link posted in Slack, Confluence or mail, so no site learns that you read the message and nothing from the page behind it reaches the index. An image in a Confluence page that points to an outside address is not fetched either. The message or page that carries the link stays searchable by its own words.
 
-Only images that arrive while Knowledge search is on are described, never older ones. Images need Claude or Codex as the provider (with Ollama they wait). Text read off a screenshot is stored and searchable as it is, passwords and tokens included.
+Only images that arrive while Knowledge search is on are described, never older ones. Images need Claude, Codex, OpenCode or GitHub Copilot as the provider (with Ollama they wait). Text read off a screenshot is stored and searchable as it is, passwords and tokens included.
 
 **Confluence in search** uses your Jira sign-in. It is read-only: Watchtower never writes to Confluence from the index. Nothing is fetched until you select a space; after that each cycle loads a bounded amount (about 90 seconds of work), so a big space takes several cycles to arrive.
 

@@ -30,7 +30,7 @@ final class WatchmanSessionViewModelTests: XCTestCase {
     func testOnlyAnAgentWatchmanTakesIsOffered() throws {
         let phone = Phone()
         phone.model.receive(record: Phone.record(revision: 3))
-        for (agent, offered) in [("claude_code", true), ("codex_cli", true), ("opencode", false), ("newer", false), ("", false)] {
+        for (agent, offered) in [("claude_code", true), ("codex_cli", true), ("opencode", false), ("copilot", true), ("newer", false), ("", false)] {
             phone.model.receive(agent: .init(rawValue: agent))
             XCTAssertEqual(phone.model.canHandOver, offered, agent)
             phone.model.openHandOver(targetText: "Export")

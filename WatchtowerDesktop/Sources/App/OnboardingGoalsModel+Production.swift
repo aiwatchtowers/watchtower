@@ -25,6 +25,12 @@ extension OnboardingGoalsModel {
                 }
                 return await OnboardingAgentCheck.run(probes)
             },
+            checkTiles: {
+                let probes = await MainActor.run {
+                    OnboardingAgentProbes.production(config: ConfigService(), policy: policy())
+                }
+                return await OnboardingAgentCheck.runTiles(probes)
+            },
             configuredProvider: { ConfigService().aiProvider },
             actions: OnboardingGoalsActions(
                 initWorkspace: { try await run(["workspace", "init", "--json"]) },
@@ -40,14 +46,18 @@ extension OnboardingGoalsModel {
                 historyDepthUnset: { ConfigService().initialHistoryDays == nil },
                 setHistoryDepth: { try await run(["config", "set", "sync.initial_history_days", "\($0)"]) },
                 saveAgent: { provider in
-                    // Workbench sessions start the same agent. ai.provider
-                    // goes last, so a failed write leaves it unset.
-                    if ConfigService.readWorkbenchDefaultAgent().rawValue != provider {
-                        try await run(["config", "set", "workbench.default_agent", provider])
-                    }
-                    try await run(["config", "set", "ai.provider", provider])
+                    try await saveAgent(provider, defaultAgent: ConfigService.readWorkbenchDefaultAgent().rawValue, run: run)
                 }
             )
         )
+    }
+
+    /// Workbench sessions start the same agent. `ai.provider` goes last, so
+    /// a failed write leaves it unset and Continue writes both again.
+    static func saveAgent(_ provider: String, defaultAgent: String, run: ([String]) async throws -> Void) async throws {
+        if defaultAgent != provider {
+            try await run(["config", "set", "workbench.default_agent", provider])
+        }
+        try await run(["config", "set", "ai.provider", provider])
     }
 }

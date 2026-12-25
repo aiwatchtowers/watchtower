@@ -89,6 +89,30 @@ func CodexFound(cfg *config.Config, find func() (string, error)) bool {
 	return err == nil
 }
 
+// installsFor reports whether a folder made for agent gets codex's part: one
+// for codex, or for no registered agent (none named). Another agent's does
+// not, whatever hooks that agent takes.
+func installsFor(agent string) bool {
+	h, err := harness.Lookup(harness.ID(agent))
+	return err != nil || h.ID() == ID
+}
+
+// FoundFor is CodexFound for a folder made for agent (installsFor): the
+// lookup runs only for a folder that gets codex's part.
+func FoundFor(agent string, cfg *config.Config, find func() (string, error)) bool {
+	return installsFor(agent) && CodexFound(cfg, find)
+}
+
+// InstallFilesFor is InstallCodex without its trust step (no app-server
+// starts) for a folder made for agent (installsFor), else nothing.
+func InstallFilesFor(ctx context.Context, o devpack.WorkbenchInstallOptions, agent string) error {
+	if !installsFor(agent) {
+		return nil
+	}
+	_, err := InstallCodex(ctx, o, func() (AppServer, error) { return nil, devpack.ErrCodexNotFound })
+	return err
+}
+
 // CodexSkillInstalled reports whether folder holds the workbench skill's
 // codex copy, in any state (a resync then refreshes it even without codex).
 func CodexSkillInstalled(folder string) bool {

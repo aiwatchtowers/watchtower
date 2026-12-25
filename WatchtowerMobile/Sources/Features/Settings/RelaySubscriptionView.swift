@@ -23,7 +23,8 @@ struct RelaySubscriptionView: View {
             purchase: center.purchase, unconfirmed: center.unconfirmed, phase: center.phase,
             config: .from(bundle: .main), product: center.product, updateRequired: center.updateRequired,
             entitlementPending: center.pendingEntitlementSince != nil,
-            buysBlocked: RelayCardModel.buysBlocked(env.relayDeletion?.state ?? .idle)
+            buysBlocked: RelayCardModel.buysBlocked(env.relayDeletion?.state ?? .idle),
+            readNoAnswer: center.readNoAnswer, pressNoAnswer: center.pressNoAnswer
         )
     }
 

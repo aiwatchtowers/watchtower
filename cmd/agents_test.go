@@ -20,6 +20,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"watchtower/internal/agentkind"
 	"watchtower/internal/agentlog"
 	"watchtower/internal/agentlogdb"
 	"watchtower/internal/agentreport"
@@ -546,7 +547,101 @@ func TestAgentsReport_AgentFlagRefusesUnknown(t *testing.T) {
 	rootCmd.SetArgs([]string{"agents", "report", "--workbench", "1", "--agent", "gemini"})
 	t.Cleanup(func() { flagAgentsWorkbench, flagAgentsAgent = 0, agentreport.AgentAll; rootCmd.SetArgs(nil) })
 	// No workspace is configured: the flag is refused before anything is read.
-	assert.EqualError(t, rootCmd.Execute(), "--agent must be all, claude, codex or opencode")
+	assert.EqualError(t, rootCmd.Execute(), "--agent must be all, "+agentkind.Choices("or"))
+}
+
+// The text report prints a session's tokens note (the JSON's tokens_note)
+// once, in the overview and in the session's detail: a session whose API
+// calls carry no token counts does not read as measured zero tokens.
+func TestAgentsReportText_PrintsTokensNote(t *testing.T) {
+	wb := agentsFixture(t)
+	id := strconv.FormatInt(wb, 10)
+	runAgentsCmd(t, "enable", "--workbench", id)
+	runAgentsCmd(t, "scan", "--workbench", id)
+	al := openAgentsTestLog(t)
+	const path = "/w/rollout-nt1.jsonl"
+	sess := agentlogdb.AgentLogSession{SessionUUID: "nt1", Agent: "codex", ProjectID: &wb, FolderPath: "/w", HomeCWD: "/w",
+		SourcePath: path, StartedAt: "2026-10-01T11:00:00.000Z", EndedAt: "2026-10-01T11:00:05.000Z", Model: "gpt-test"}
+	call := func(n string) agentlogdb.AgentLogEvent {
+		return agentlogdb.AgentLogEvent{SessionUUID: "nt1", Key: "api_call:nt1:" + n, Kind: "api_call", TS: "2026-10-01T11:00:0" + n + ".000Z",
+			Name: "gpt-test", SrcPath: path}
+	}
+	_, err := al.ApplyAgentLogBatch(agentlogdb.AgentLogBatch{
+		File: agentlogdb.AgentLogFile{Path: path, Agent: "codex", ReadOffset: 10, ParserVersion: agentlog.ParserVersion}, ExpectOffset: -1,
+		Sessions: []agentlogdb.AgentLogSession{sess},
+		Events:   []agentlogdb.AgentLogEvent{call("1"), call("2")},
+	})
+	require.NoError(t, err)
+
+	flagAgentsJSON = false // flags persist between Execute calls
+	t.Cleanup(func() { flagAgentsSession = "" })
+	out := runAgentsCmd(t, "report", "--workbench", id, "--days", "0")
+	assert.Equal(t, 1, strings.Count(out, "note: tokens not reported by "), out)
+	out = runAgentsCmd(t, "report", "--workbench", id, "--session", "nt1")
+	assert.Equal(t, 1, strings.Count(out, "note: tokens not reported by "), out)
+	out = runAgentsCmd(t, "report", "--workbench", id, "--session", "s1")
+	assert.NotContains(t, out, "note: tokens not reported", "a session with token counts has no note")
+}
+
+// The JSON report gives the AI units an agent's log reports, on a session's
+// row in the overview and in its detail: absent when unknown, a 0 kept, never
+// a cost.
+func TestAgentsReportJSON_ReportedAIUnits(t *testing.T) {
+	wb := agentsFixture(t)
+	id := strconv.FormatInt(wb, 10)
+	runAgentsCmd(t, "enable", "--workbench", id)
+	runAgentsCmd(t, "scan", "--workbench", id)
+	al := openAgentsTestLog(t)
+	zero, some := int64(0), int64(24_050_000_000)
+	units := map[string]*int64{"cp-none": nil, "cp-zero": &zero, "cp-some": &some}
+	for uuid, nano := range units {
+		path := "/w/" + uuid + ".jsonl"
+		_, err := al.ApplyAgentLogBatch(agentlogdb.AgentLogBatch{
+			File: agentlogdb.AgentLogFile{Path: path, Agent: "copilot", ReadOffset: 10, ParserVersion: agentlog.ParserVersion}, ExpectOffset: -1,
+			Sessions: []agentlogdb.AgentLogSession{{SessionUUID: uuid, Agent: "copilot", ProjectID: &wb, FolderPath: "/w", HomeCWD: "/w",
+				SourcePath: path, StartedAt: "2026-10-01T11:00:00.000Z", EndedAt: "2026-10-01T11:00:05.000Z", ReportedNanoAIU: nano}},
+			Events: []agentlogdb.AgentLogEvent{{SessionUUID: uuid, Key: "api_call:" + uuid, Kind: "api_call",
+				TS: "2026-10-01T11:00:01.000Z", Name: "gpt-test", SrcPath: path}},
+		})
+		require.NoError(t, err)
+	}
+	t.Cleanup(func() { flagAgentsSession, flagAgentsJSON = "", false })
+	check := func(row map[string]json.RawMessage) {
+		var uuid string
+		require.NoError(t, json.Unmarshal(row["session_uuid"], &uuid))
+		nano, want := units[uuid]
+		if !want {
+			return
+		}
+		got, have := row["reported_nano_aiu"]
+		assert.Equal(t, nano != nil, have, uuid)
+		if nano != nil {
+			assert.Equal(t, strconv.FormatInt(*nano, 10), string(got), uuid)
+		}
+		if cost, ok := row["cost_usd"]; ok {
+			assert.Contains(t, []string{"0", "null"}, string(cost), "%s: units are not dollars", uuid)
+		}
+	}
+	var over struct {
+		Sessions []map[string]json.RawMessage `json:"sessions"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(runAgentsCmd(t, "report", "--workbench", id, "--days", "0", "--json")), &over))
+	seen := 0
+	for _, row := range over.Sessions {
+		check(row)
+		if _, ok := units[strings.Trim(string(row["session_uuid"]), `"`)]; ok {
+			seen++
+		}
+	}
+	assert.Equal(t, len(units), seen)
+	for uuid := range units {
+		var detail struct {
+			Session map[string]json.RawMessage `json:"session"`
+		}
+		require.NoError(t, json.Unmarshal([]byte(runAgentsCmd(t, "report", "--workbench", id, "--session", uuid, "--json")), &detail))
+		require.Equal(t, `"`+uuid+`"`, string(detail.Session["session_uuid"]))
+		check(detail.Session)
+	}
 }
 
 // Review round 4: only the paths that emit the spend block pay for its

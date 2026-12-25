@@ -24,7 +24,7 @@ Limits: three levels deep, and six live sub-sessions under one session.
 
 ### Messages between sessions
 
-A session can send a line to another one of the same bench. Watchtower types it in when that session can take it, never into a permission prompt or over text you are typing. A stopped one may be [woken for it](agents-together.md#how-it-works), or the line waits for its next run. The line starts with **[Message from #N “title” · folder — another agent of this workbench, not the owner]**, and the agent treats it as a colleague's request: it never answers your asks or approves anything for you.
+A session can send a line to another one of the same bench. Watchtower delivers it when that session can take it, never into a permission prompt or over your typing. A stopped one may be [woken for it](agents-together.md#how-it-works), or the line waits for its next run. The line starts with **[Message from #N “title” · folder — another agent of this workbench, not the owner]**, and the agent treats it as a colleague's request: it never answers your asks or approves anything for you.
 
 Messages need Watchtower's background sync running. In [Workchat](workchat.md#read-messages-between-agents) they show as bubbles.
 

@@ -38,7 +38,7 @@ func (adapter) Home(e harness.Env) string {
 	if o, ok := e.Overrides[ID]; ok && o.Home != nil {
 		return o.Home()
 	}
-	if v := os.Getenv("XDG_DATA_HOME"); filepath.IsAbs(v) {
+	if v := os.Getenv(dataHomeEnv); filepath.IsAbs(v) {
 		return filepath.Join(v, "opencode")
 	}
 	home, err := os.UserHomeDir()

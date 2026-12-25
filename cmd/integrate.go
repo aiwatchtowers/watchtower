@@ -61,7 +61,7 @@ var integrateStatusCmd = &cobra.Command{
 
 var integrateRemoveCmd = &cobra.Command{
 	Use:   "remove",
-	Short: "Remove the skill pack (and unregister the MCP servers)",
+	Short: "Remove the skill pack (and unregister the MCP servers and agents' user-level hooks)",
 	RunE:  runIntegrateRemove,
 }
 
@@ -238,6 +238,7 @@ func runIntegrateRemove(cmd *cobra.Command, args []string) error {
 		return nil
 	}
 
+	removeUserSetups(os.Stdout)
 	return unregisterUserMCP()
 }
 

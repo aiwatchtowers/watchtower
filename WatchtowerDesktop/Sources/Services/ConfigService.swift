@@ -575,11 +575,12 @@ final class ConfigService {
     func agentPathError(_ id: String) -> String? { agentPathErrors[id] }
 
     /// The path field Settings → Workbench shows for the default agent: only
-    /// beside a local AI server, judged by the provider the form shows
-    /// (`effectiveAIProvider`), as the AI settings judge it.
-    func workbenchPathField(catalog: AIModelCatalog) -> AgentChoicePresentation.PathField? {
-        guard catalog.isLocalServer(effectiveAIProvider) else { return nil }
-        return AgentChoicePresentation.workbenchPathField(workbenchDefaultAgent)
+    /// one the AI settings do not show already, which is the preferred
+    /// provider's and its reserve's (`effectiveAIProvider`, `reservePeer`).
+    var workbenchPathField: AgentChoicePresentation.PathField? {
+        guard let field = AgentChoicePresentation.workbenchPathField(workbenchDefaultAgent),
+              field.id != effectiveAIProvider, field.id != reservePeer else { return nil }
+        return field
     }
 
     private func loadCLIPaths(_ yaml: [String: Any]) {
@@ -843,16 +844,24 @@ final class ConfigService {
     /// key's; a `!!binary` value is the text `GoYAMLText.load` read from it.
     /// Claude Code, the default, is written
     /// only over a value already on disk, so a fresh config gains no section.
+    /// An edited value whose agent cannot start yet is refused with its
+    /// reason, as `config set` refuses it.
     /// Other `workbench` keys are kept; both keys are matched in any case
     /// (`foldKey`) and keep the case the file spells them in.
     private func applyWorkbenchSection(to yaml: inout [String: Any]) throws {
         guard defaultAgentEdited else { return }
+        if let refusal = workbenchDefaultAgent.launchRefusal { throw AgentNotLaunchableError(errorDescription: refusal) }
         let section = try Self.foldKey(yaml, "workbench") ?? "workbench"
         var workbench = (yaml[section] as? [String: Any]) ?? [:]
         let key = try Self.foldKey(workbench, "default_agent")
         if workbenchDefaultAgent == .primary, key == nil { return }
         workbench[key ?? "default_agent"] = workbenchDefaultAgent.rawValue
         yaml[section] = workbench
+    }
+
+    /// The default agent picked is one whose sessions cannot be started yet.
+    struct AgentNotLaunchableError: LocalizedError {
+        let errorDescription: String?
     }
 
     /// A built-in card's When field was refused: an unknown key or a value

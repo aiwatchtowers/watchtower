@@ -26,9 +26,10 @@ func TestHeartbeatCarriesTheRecordingsCapability(t *testing.T) {
 	on.Store(true)
 	f := heartbeatFacts(func() time.Time { return now }, nil)
 	f.Recordings = on.Load
+	f.FirstLoad = true
 	src := HeartbeatSource(f)
 	first := onlyItem(t, src).Payload
-	if !bytes.Contains(first, []byte(`"capabilities":{"recordings":"on"}`)) {
+	if !bytes.Contains(first, []byte(`"capabilities":{"first_load":"on","recordings":"on"}`)) {
 		t.Fatalf("payload %s", first)
 	}
 	// A switch change restamps the heartbeat at once, no interval wait.
@@ -54,13 +55,14 @@ func TestHeartbeatCarriesTheInboxCapability(t *testing.T) {
 	on.Store(true)
 	f := heartbeatFacts(func() time.Time { return now }, nil)
 	f.Inbox = on.Load
+	f.FirstLoad = true
 	src := HeartbeatSource(f)
-	if p := onlyItem(t, src).Payload; !bytes.Contains(p, []byte(`"capabilities":{"builtin_always":"on","inbox":"on"}`)) {
+	if p := onlyItem(t, src).Payload; !bytes.Contains(p, []byte(`"capabilities":{"builtin_always":"on","first_load":"on","inbox":"on","press_ids":"on"}`)) {
 		t.Fatalf("payload %s", p)
 	}
 	on.Store(false)
 	now = now.Add(time.Second)
-	if p := onlyItem(t, src).Payload; !bytes.Contains(p, []byte(`"capabilities":{"inbox":"policy_off","inbox_reason":"policy"}`)) {
+	if p := onlyItem(t, src).Payload; !bytes.Contains(p, []byte(`"capabilities":{"first_load":"on","inbox":"policy_off","inbox_reason":"policy"}`)) {
 		t.Fatalf("payload %s", p)
 	}
 	if c := capabilitiesOf(t, onlyItem(t, HeartbeatSource(heartbeatFacts(func() time.Time { return now }, nil))).Payload); c != nil {
@@ -132,5 +134,43 @@ func TestHeartbeatCarriesTheChatCapability(t *testing.T) {
 	if c := capabilitiesOf(t, onlyItem(t, src).Payload); c == nil || c.Chat != "off" || c.ChatReason != wire.ChatOffRunnerDown ||
 		c.ChatActions != "" || c.BuiltinAlways != "" {
 		t.Fatalf("capabilities = %+v", c)
+	}
+}
+
+// TestHeartbeatCapabilitiesPressIDs: press_ids (#3277) is announced only
+// while the Inbox is published; policy-off and a hub with no Inbox fact leave
+// it out.
+func TestHeartbeatCapabilitiesPressIDs(t *testing.T) {
+	now := time.Unix(1_800_000_000, 0)
+	var on atomic.Bool
+	on.Store(true)
+	f := heartbeatFacts(func() time.Time { return now }, nil)
+	f.Inbox = on.Load
+	src := HeartbeatSource(f)
+	if c := capabilitiesOf(t, onlyItem(t, src).Payload); c == nil || c.PressIDs != wire.PressIDsOn {
+		t.Fatalf("Inbox on: %+v", c)
+	}
+	on.Store(false)
+	now = now.Add(time.Second)
+	if c := capabilitiesOf(t, onlyItem(t, src).Payload); c == nil || c.PressIDs != "" {
+		t.Fatalf("Inbox policy-off: %+v", c)
+	}
+	if c := capabilitiesOf(t, onlyItem(t, HeartbeatSource(heartbeatFacts(func() time.Time { return now }, nil))).Payload); c != nil {
+		t.Fatalf("no Inbox fact: %+v", c)
+	}
+}
+
+// TestHeartbeatCapabilities_FirstLoad: first_load (#3549) is "on" with the
+// fact and absent without it, as from an older hub.
+func TestHeartbeatCapabilities_FirstLoad(t *testing.T) {
+	now := time.Unix(1_800_000_000, 0)
+	f := heartbeatFacts(func() time.Time { return now }, nil)
+	f.FirstLoad = true
+	if p := onlyItem(t, HeartbeatSource(f)).Payload; !bytes.Contains(p, []byte(`"capabilities":{"first_load":"on"}`)) {
+		t.Fatalf("payload %s", p)
+	}
+	f.FirstLoad = false
+	if p := onlyItem(t, HeartbeatSource(f)).Payload; bytes.Contains(p, []byte("first_load")) {
+		t.Fatalf("payload without the fact: %s", p)
 	}
 }

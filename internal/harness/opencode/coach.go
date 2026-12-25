@@ -2,6 +2,7 @@ package opencode
 
 import (
 	"os"
+	"path/filepath"
 
 	"watchtower/internal/harness"
 )
@@ -15,6 +16,20 @@ import (
 var _ harness.CoachFolders = module{}
 
 func (module) InstructionFiles() []string { return []string{"AGENTS.md"} }
+
+// SkillFolders are the folders the coach edits OpenCode's skills in: the
+// folder's .opencode/skills and the owner's config folder's, which getenv's
+// variables may move. The coach itself asks CoachFolders for the second one:
+// only the login shell knows those variables.
+func (module) SkillFolders(getenv func(string) string) []string {
+	user := "~/.config/opencode/skills"
+	if getenv != nil {
+		if dir := movedConfigDir(getenv); dir != "" {
+			user = filepath.Join(dir, "skills")
+		}
+	}
+	return []string{".opencode/skills", user}
+}
 
 func (module) CoachDestinations() map[string]string {
 	return map[string]string{

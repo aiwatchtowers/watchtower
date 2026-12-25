@@ -6,9 +6,13 @@ public enum ComposedText {
     /// Call before a button or a window shortcut takes a field's text: a click leaves the field focused and composing,
     /// so its binding lacks the phrase. The phrase becomes ordinary text and the field writes its binding; read the
     /// text after this call, not from what the view's `body` captured. SwiftUI's own `TextEditor` needs `commit(then:)`.
+    ///
+    /// Taking the text also ends macOS dictation, or it types on into the emptied field. `keepsDictation` is for a
+    /// button that only copies the text.
     @MainActor
-    public static func commit() {
+    public static func commit(keepsDictation: Bool = false) {
         focusedTextViews.forEach { $0.endComposition() }
+        if !keepsDictation { DictationSession.shared.stop() }
     }
 
     /// The same for a SwiftUI `TextEditor`: inside a button's action it writes nothing to its binding and drops the
@@ -16,13 +20,16 @@ public enum ComposedText {
     /// composed, `work` runs at once. A second press before that turn is dropped: the first has not yet marked its
     /// view as busy.
     @MainActor
-    public static func commit(then work: @escaping @MainActor () -> Void) {
-        guard focusedTextViews.contains(where: { $0.hasMarkedText() }) else { return work() }
+    public static func commit(keepsDictation: Bool = false, then work: @escaping @MainActor () -> Void) {
+        guard focusedTextViews.contains(where: { $0.hasMarkedText() }) else {
+            commit(keepsDictation: keepsDictation)
+            return work()
+        }
         guard !isWaiting else { return }
         isWaiting = true
         DispatchQueue.main.async {
             isWaiting = false
-            commit()
+            commit(keepsDictation: keepsDictation)
             work()
         }
     }

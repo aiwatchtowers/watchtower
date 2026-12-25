@@ -1022,7 +1022,7 @@ func pairPhone(t *testing.T, p *pairRun, fake *memfake.Fake) (string, map[string
 	require.NoError(t, phone.Hello(transport.PairZone("slot1")))
 	fake.SendEvent(transport.Event{Control: &transport.Control{Kind: transport.PairingOpened, Detail: "slot1"}})
 	sas := p.next(t)
-	assert.ElementsMatch(t, []string{"event", "device_id", "name", "code", "moves_to_relay", "request", "typing_requested"}, hubKeysOf(sas))
+	assert.ElementsMatch(t, []string{"event", "device_id", "name", "code", "moves_to_relay", "request", "typing_requested", "grants", "linked_before"}, hubKeysOf(sas))
 	assert.Equal(t, "sas", sas["event"])
 	assert.Len(t, sas["request"], 16, "the waiting request's id")
 	assert.Equal(t, false, sas["moves_to_relay"], "a headless hub never moves to Relay")
@@ -1069,12 +1069,13 @@ func TestHubPairStreamEvents(t *testing.T) {
 		before[len(before)-1].MovesToRelay = true
 		before[len(before)-1].Request = "r1"
 		before[len(before)-1].TypingRequested = true
+		before[len(before)-1].Grants, before[len(before)-1].LinkedBefore = newPhoneGrants()
 		f := startFakePairHub(t, dir, before, []hub.ControlAnswer{{Event: link.EventLinked, DeviceID: fakePairDevice}})
 		p := startPair(t)
 		p.next(t) // qr
 		p.next(t) // waiting
 		sas := p.next(t)
-		assert.ElementsMatch(t, []string{"event", "device_id", "name", "code", "moves_to_relay", "request", "typing_requested"}, hubKeysOf(sas))
+		assert.ElementsMatch(t, []string{"event", "device_id", "name", "code", "moves_to_relay", "request", "typing_requested", "grants", "linked_before"}, hubKeysOf(sas))
 		assert.Equal(t, true, sas["moves_to_relay"])
 		assert.Equal(t, true, sas["typing_requested"], "the phone's typing request reaches the sas line")
 		p.answer(`{"confirm":true}`)
@@ -1126,7 +1127,10 @@ func pairSend(t *testing.T, p *pairRun, f *scriptedPairHub, a hub.ControlAnswer)
 type scriptedPairHub struct {
 	send chan hub.ControlAnswer
 	got  chan hub.ControlRequest
-	eof  chan struct{}
+	// raw holds each request line as the CLI wrote it, queued before the
+	// request reaches got: decoding drops a no's grants.
+	raw chan string
+	eof chan struct{}
 }
 
 func startScriptedPairHub(t *testing.T, dir string) *scriptedPairHub {
@@ -1134,7 +1138,7 @@ func startScriptedPairHub(t *testing.T, dir string) *scriptedPairHub {
 	require.NoError(t, os.MkdirAll(dir, 0o700))
 	l, err := net.Listen("unix", filepath.Join(dir, hub.SocketName))
 	require.NoError(t, err)
-	f := &scriptedPairHub{send: make(chan hub.ControlAnswer), got: make(chan hub.ControlRequest, 4), eof: make(chan struct{})}
+	f := &scriptedPairHub{send: make(chan hub.ControlAnswer), got: make(chan hub.ControlRequest, 4), raw: make(chan string, 16), eof: make(chan struct{})}
 	stop, served := make(chan struct{}), make(chan struct{})
 	go func() {
 		defer close(served)
@@ -1151,10 +1155,12 @@ func startScriptedPairHub(t *testing.T, dir string) *scriptedPairHub {
 		go func() {
 			defer close(f.eof)
 			for {
+				var line json.RawMessage
 				var r hub.ControlRequest
-				if dec.Decode(&r) != nil {
+				if dec.Decode(&line) != nil || json.Unmarshal(line, &r) != nil {
 					return
 				}
+				f.raw <- string(line)
 				f.got <- r
 			}
 		}()
@@ -1218,6 +1224,19 @@ func macAnswer(t *testing.T, line map[string]any) string {
 	return string(b)
 }
 
+// newPhoneGrants is a sas event's starting values for a phone with no row,
+// in pointers of its own.
+func newPhoneGrants() (*link.PhoneGrants, *bool) {
+	return &link.PhoneGrants{Chat: true}, new(bool)
+}
+
+// scriptedSAS is the scripted hub's first sas (code 1111, request r1).
+func scriptedSAS() hub.ControlAnswer {
+	a := hub.ControlAnswer{Event: link.EventSAS, DeviceID: fakePairDevice, Name: "acme phone", Code: "1111", Request: "r1"}
+	a.Grants, a.LinkedBefore = newPhoneGrants()
+	return a
+}
+
 // startScriptedPair opens a pairing stream to a scripted hub up to the
 // phone's first sas (code 1111, request r1).
 func startScriptedPair(t *testing.T) (*scriptedPairHub, *pairRun, <-chan map[string]any, map[string]any) {
@@ -1229,12 +1248,14 @@ func startScriptedPair(t *testing.T) (*scriptedPairHub, *pairRun, <-chan map[str
 	lines := pairLines(p)
 	pairSend(t, p, f, hub.ControlAnswer{Event: link.EventQR, URL: testLinkURL(t), ExpiresAt: &exp})
 	pairSend(t, p, f, hub.ControlAnswer{Event: link.EventWaiting})
-	pairSend(t, p, f, hub.ControlAnswer{Event: link.EventSAS, DeviceID: fakePairDevice, Name: "acme phone", Code: "1111", Request: "r1"})
+	pairSend(t, p, f, scriptedSAS())
 	assert.Equal(t, "qr", pairLine(t, lines, f)["event"])
 	assert.Equal(t, "waiting", pairLine(t, lines, f)["event"])
 	first := pairLine(t, lines, f)
 	assert.Equal(t, map[string]any{"event": "sas", "device_id": fakePairDevice, "name": "acme phone", "code": "1111",
-		"moves_to_relay": false, "request": "r1", "typing_requested": false}, first)
+		"moves_to_relay": false, "request": "r1", "typing_requested": false,
+		"grants":        map[string]any{"chat": true, "typing": false, "start_sessions": false, "permissions": false},
+		"linked_before": false}, first)
 	return f, p, lines, first
 }
 
@@ -1274,6 +1295,7 @@ func TestHubPairStreamReprintsAReplacedRequest(t *testing.T) {
 	// request differ.
 	replaced := hub.ControlAnswer{Event: link.EventSAS, DeviceID: fakePairDevice, Name: "acme phone", Code: "1111",
 		MovesToRelay: true, Request: "r2"}
+	replaced.Grants, replaced.LinkedBefore = newPhoneGrants()
 	pairSend(t, p, f, replaced)
 	pairSend(t, p, f, replaced) // unchanged: not printed again
 	second := pairLine(t, lines, f)
@@ -1311,7 +1333,9 @@ func TestHubPairStreamReprintsAReplacedRequest(t *testing.T) {
 // request: a bare yes still names that one request.
 func TestHubPairStreamANewNameIsNoReplacement(t *testing.T) {
 	f, p, lines, _ := startScriptedPair(t)
-	pairSend(t, p, f, hub.ControlAnswer{Event: link.EventSAS, DeviceID: fakePairDevice, Name: "acme phone 2", Code: "1111", Request: "r1"})
+	renamed := scriptedSAS()
+	renamed.Name = "acme phone 2"
+	pairSend(t, p, f, renamed)
 	assert.Equal(t, "acme phone 2", pairLine(t, lines, f)["name"])
 	p.answer(`{"confirm":true}`)
 	no := false
@@ -1360,6 +1384,136 @@ func TestHubPairStreamFailsClosedOnAnOldHub(t *testing.T) {
 		assert.Equal(t, map[string]any{"event": "refused", "reason": wire.RefusedNotConfirmed}, pairLine(t, lines, f))
 		require.NoError(t, p.wait(t))
 	})
+}
+
+// grantsAnswer is an owner's answer line with the chosen grants.
+func grantsAnswer(t *testing.T, confirm bool, grants any) string {
+	t.Helper()
+	b, err := json.Marshal(map[string]any{"confirm": confirm, "grants": grants})
+	require.NoError(t, err)
+	return string(b)
+}
+
+// #3547: the owner's choice reaches the hub as it is, all off included.
+func TestHubPairStreamPassesTheChosenGrants(t *testing.T) {
+	for name, g := range map[string]link.PhoneGrants{
+		"all on":                 {Chat: true, Typing: true, StartSessions: true, Permissions: true},
+		"all off":                {},
+		"only chat":              {Chat: true},
+		"typing and permissions": {Typing: true, Permissions: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f, p, lines, _ := startScriptedPair(t)
+			p.answer(grantsAnswer(t, true, g))
+			no := false
+			assert.Equal(t, hub.ControlRequest{Op: hub.OpConfirm, Device: fakePairDevice, Confirm: true, Code: "1111",
+				MovesToRelay: &no, Request: "r1", Grants: &g}, scriptedGot(t, f, lines))
+			linkScripted(t, f, p, lines)
+		})
+	}
+}
+
+// A no carries no grants, whatever its line holds.
+func TestHubPairRefusalSendsNoGrants(t *testing.T) {
+	f, p, lines, _ := startScriptedPair(t)
+	p.answer(grantsAnswer(t, false, link.PhoneGrants{Chat: true, Typing: true}))
+	assert.Equal(t, hub.ControlRequest{Op: hub.OpConfirm, Device: fakePairDevice, Request: "r1"}, scriptedGot(t, f, lines))
+	assert.NotContains(t, <-f.raw, "grants")
+}
+
+// A no ignores its grants, unusable ones too: it keeps the request it names,
+// which after a replacement is the only way it reaches the hub.
+func TestHubPairANoWithUnusableGrantsStillRefuses(t *testing.T) {
+	for name, grants := range map[string]string{
+		"partial":    `{"chat":true}`,
+		"wrong type": `"all"`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			f, p, lines, _ := startScriptedPair(t)
+			replaced := scriptedSAS()
+			replaced.Request = "r2"
+			pairSend(t, p, f, replaced)
+			assert.Equal(t, "r2", pairLine(t, lines, f)["request"])
+			p.answer(`{"confirm":false,"request":"r2","grants":` + grants + `}`)
+			assert.Equal(t, hub.ControlRequest{Op: hub.OpConfirm, Device: fakePairDevice, Request: "r2"}, scriptedGot(t, f, lines))
+			assert.NotContains(t, <-f.raw, "grants")
+		})
+	}
+}
+
+// The hub answers a request it cannot decode with no op: the stream ends
+// with that error instead of waiting for linked or refused.
+func TestHubPairStreamEndsOnABadRequestWithoutOp(t *testing.T) {
+	f, p, lines, _ := startScriptedPair(t)
+	p.answer(`{"confirm":true}`)
+	scriptedGot(t, f, lines)
+	pairSend(t, p, f, hub.ControlAnswer{Error: hub.ErrClassBadRequest})
+	require.EqualError(t, p.wait(t), "the hub refused the request as malformed")
+}
+
+// A yes whose grants lack a key is a line the CLI cannot read: a no.
+func TestHubPairPartialGrantsIsANo(t *testing.T) {
+	for _, missing := range []string{"chat", "typing", "start_sessions", "permissions"} {
+		t.Run(missing, func(t *testing.T) {
+			g := map[string]any{"chat": true, "typing": true, "start_sessions": true, "permissions": true}
+			delete(g, missing)
+			f, p, lines, _ := startScriptedPair(t)
+			p.answer(grantsAnswer(t, true, g))
+			assert.Equal(t, hub.ControlRequest{Op: hub.OpConfirm, Device: fakePairDevice, Request: "r1"}, scriptedGot(t, f, lines))
+			assert.NotContains(t, <-f.raw, "grants")
+		})
+	}
+}
+
+// A hub that sends no starting values would link and drop the owner's
+// choice: a yes with grants ends the pairing, one without goes on as today.
+func TestHubPairGrantsNeedAHubThatTakesThem(t *testing.T) {
+	start := func(t *testing.T) (*scriptedPairHub, *pairRun, <-chan map[string]any) {
+		t.Helper()
+		dir := hubShortDir(t)
+		f := startScriptedPairHub(t, dir)
+		p := startPair(t)
+		lines := pairLines(p)
+		old := scriptedSAS()
+		old.Grants, old.LinkedBefore = nil, nil
+		pairSend(t, p, f, old)
+		sas := pairLine(t, lines, f)
+		assert.NotContains(t, sas, "grants")
+		assert.NotContains(t, sas, "linked_before")
+		return f, p, lines
+	}
+	t.Run("grants", func(t *testing.T) {
+		f, p, lines := start(t)
+		p.answer(grantsAnswer(t, true, link.PhoneGrants{Chat: true}))
+		select {
+		case m, open := <-lines:
+			if open {
+				t.Fatalf("a line after the yes on an old hub: %v", m)
+			}
+		case r := <-f.got:
+			t.Fatalf("a confirm reached the old hub: %+v", r)
+		}
+		require.ErrorIs(t, p.wait(t), errPairHubTooOld)
+		assertNothingMoreSent(t, f)
+	})
+	t.Run("no grants", func(t *testing.T) {
+		f, p, lines := start(t)
+		p.answer(`{"confirm":true}`)
+		no := false
+		assert.Equal(t, hub.ControlRequest{Op: hub.OpConfirm, Device: fakePairDevice, Confirm: true, Code: "1111",
+			MovesToRelay: &no, Request: "r1"}, scriptedGot(t, f, lines))
+		linkScripted(t, f, p, lines)
+	})
+}
+
+// The starting values are pointers: an equal sas is still one line.
+func TestHubPairEqualSASPrintsOnce(t *testing.T) {
+	f, p, lines, _ := startScriptedPair(t)
+	pairSend(t, p, f, scriptedSAS())
+	// A second line, printed before linked, would fail linkScripted.
+	p.answer(`{"confirm":true}`)
+	scriptedGot(t, f, lines)
+	linkScripted(t, f, p, lines)
 }
 
 // assertNothingMoreSent waits until the CLI hung up on the scripted hub and

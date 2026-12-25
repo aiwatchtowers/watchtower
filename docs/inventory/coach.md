@@ -37,6 +37,8 @@ As shipped on the working-copy route (asks #1169, #1173, #1229; D67, D68, D72): 
 
 **Per-agent measurement (board #1517, ask #1018, ask #1196):** A proposal is measured, baseline and verdict, on the agent its destination serves: Codex destinations on Codex rows, `pack_overlay`, `session` and `procedure` on both agents, a harness file destination on its own module's rows (`:opencode` on OpenCode rows), every other destination on Claude rows. The workbench repository files follow the same rule: `repo_agents_md` and `repo_codex_skill` on Codex rows, `repo_workflow` on both, `repo_claude_md` and `repo_claude_skill` on Claude rows (`AgentFor`). A baseline taken on mixed rows before this rule is measured again once, at daemon start, for accepted proposals with no verdict or a `too_little_data` verdict.
 
+**Copilot (amended 2026-12-25, owner approved in asks #3052 and #3053, board #3035):** a chat proposal may also name three Copilot destinations: `skill_user:copilot` (`<Copilot home>/skills/<name>/SKILL.md`, a global one), `skill_repo:copilot` (`.github/skills/<name>/SKILL.md`) and `instructions_repo:copilot` (`.github/copilot-instructions.md`) in the workbench's own folder. With them the workbench's own folder has seven editable files instead of five. The two follow the rules of the workbench repository files above, with one addition to "Only `CLAUDE.md` and `AGENTS.md` may be created": Accept may also create `.github/copilot-instructions.md`, only when `.github` already exists, and Roll Back deletes the file it created (ask #3053). A Copilot skill must exist. All three are written only on the owner's Accept, are never destinations of the weekly pass, and are measured on Copilot rows.
+
 **Why locked:** The coach turns an agent-visible signal into edits of the text every agent reads next. An edit applied on its own, or into a file a team shares, is a prompt injection path and a surprise for the owner (spec D3, D6).
 
 **Test guards:**
@@ -55,6 +57,7 @@ As shipped on the working-copy route (asks #1169, #1173, #1229; D67, D68, D72): 
 - `internal/coach/repofile_test.go::TestAccept_RepoFileDirtyRefused`, `TestAccept_RepoFolderNotGitRefused`, `TestAccept_RepoFileIgnoredRefused`, `TestAccept_RepoKilledBeforeStatusCAS_NextAccept`, `TestAccept_RepoClaudeMDCreatedAndRollbackDeletes`, `TestRollback_RepoCreatedFileForcedKeepsOwnerText`; `cmd/coach_test.go::TestCoachAccept_RepoCodes` (`dirty`, `not_git`, `written_path`)
 - `internal/coach/propose_test.go::TestValidate_ChatProposalTakesNoWeeklySlot`, `TestProposer_ChatProposalsDoNotFillSlots`; `internal/coach/judge_test.go::TestJudge_NoCutForCodexRulesAllow`, `TestJudge_NoCutForRepoFile`, `TestJudge_CutWrittenWhileThreeChatProposalsOpen`, `TestJudge_RepoWindowStartsAtMeasureFrom`, `TestJudge_PreV2NoEffectNotCut`, `TestJudge_RaceOneVerdictOneCut`; `internal/coach/metrics_test.go::TestAgentFor`
 - `internal/tuning/tools_propose_test.go::TestProposeTuningEdit_FilesChatProposal` (the chat's proposal is an `open` coach proposal, nothing written)
+- Copilot (2026-12-25, ask #3052): the guards above extended, none relaxed — `TestCOACH01_NothingAppliedWithoutAccept`, `TestCOACH01_HomeDestinationsStayUnderHome`, `TestCOACH01_RepoFilesOnlyInTheWorkbenchFolder`; creating and rolling back the instruction file: `internal/coach/module_dest_test.go::TestModuleDest_RepoFiles`
 
 **Locked since:** 2026-10-26
 
@@ -62,6 +65,7 @@ As shipped on the working-copy route (asks #1169, #1173, #1229; D67, D68, D72): 
 
 ## Changelog
 
+- 2026-12-25 (Copilot, board #3035, **owner approved in asks #3052 and #3053**): COACH-01 allows three Copilot destinations in chat proposals and lets Accept create `.github/copilot-instructions.md`; the weekly set is unchanged. No guard relaxed or renamed.
 - 2026-10-26 (agent coach Plan 1, board #1120): file created with COACH-01. Related amendments: SPECREVIEW (`not_useful` mark, `findings`) in `spec-review.md`, AGENT-07 in `agent-actions.md`, PROJ-22 in `workbench.md` (ask #659).
 - 2026-10-28 (Plan 2): `--days`, `busy`, stderr echo; nothing relaxed.
 - 2026-10-28 (Plan 2, ask #722): the one-time suggestion fold (`coach.ImportSuggestions`) only stores open proposals, like the weekly pass; COACH-01 unchanged. PROJ-22 amended in `workbench.md`.

@@ -1,7 +1,8 @@
 // Package agentsjson builds the harness registry's JSON for the Swift side
 // (spec 2026-12-13-harness-modules-design "Data to Swift"): the document
-// `watchtower agents --json` prints, and the bundled
-// agent_capabilities.json `make gen-agents` writes. Every value comes from
+// `watchtower agents --json` prints, and the files `make gen-agents` writes:
+// the bundled agent_capabilities.json, and for the Go provider tables the
+// modules' own provider rows. Every value comes from
 // a registered module (harness.Info, Caps, Setup and Presentation); this
 // package names no harness.
 package agentsjson
@@ -12,10 +13,12 @@ import (
 	"encoding/json"
 	"errors"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
 	"sync"
+	"time"
 
 	"watchtower/internal/agentkind"
 	"watchtower/internal/config"
@@ -57,6 +60,10 @@ type Row struct {
 	Caps        Caps                    `json:"caps"`
 	Setup       Setup                   `json:"setup"`
 	Session     *harness.SessionProfile `json:"session,omitempty"`
+	// LaunchPending is why no session of this agent can be started yet, ""
+	// for one that can (harness.LaunchPending). Never omitted: a reader that
+	// fills missing keys from an older bundled row must see the "".
+	LaunchPending string `json:"launch_pending"`
 	// Launch is the session argv recipe of a module the Desktop launches
 	// itself; nil for one it asks `workbench launch-args` for, or that runs
 	// no session.
@@ -160,18 +167,39 @@ func withPrimary(d Doc) Doc {
 	return d
 }
 
-// Options is what a Live caller leaves out.
-type Options struct {
-	// SkipAuth asks no module for its sign-in state (it may start the CLI):
-	// auth is absent, as in Static.
-	SkipAuth bool
-}
+// authBudget is how long all sign-in probes of one Live may take together,
+// counted once every binary is looked up. A signed-in Copilot probe takes
+// about 7 s (testdata/capture-1.0.125). Tests shorten it.
+var authBudget = 10 * time.Second
+
+// loginShellTimeout caps each login shell of one Live's binary lookups. Only
+// this document's lookups are capped: the daemon and every start wait for
+// Claude's and Codex's shells. Tests shorten it.
+var loginShellTimeout = harness.LoginShellTimeout
+
+// lookupLimit covers the login shells of one Live's binary lookups, even one
+// after another: five (Claude Code one, Codex two, OpenCode one, Copilot one),
+// each gone after harness.LoginShellTimeout plus LoginShellReap, 6 s. It does
+// not cover OpenCode's `--version` calls on top, up to 6 s for each candidate
+// binary: with one, the sum one after another is 36 s. The lookups run at
+// once, so the longest is what counts: Codex 12 s, OpenCode 6 s plus 6 s for
+// each candidate. A hung call ends OpenCode's search; only OpenCode 1
+// installs that answer slowly add up, and five of them pass the limit. The
+// Desktop's AgentRegistryLoader.timeout must stay above lookupLimit plus
+// authBudget.
+const lookupLimit = 30 * time.Second
 
 // Live is the registry as this machine sees it: the configured defaults and
-// each module's binary and sign-in state, read through e. The modules are
-// asked concurrently, so one that is slow (a login shell, a CLI call) does
-// not add to the others; e is only read.
-func Live(ctx context.Context, e harness.Env, o Options) Doc {
+// each module's binary and sign-in state, read through e. ctx ends the login
+// shells and the probes; the rows read before it ended are not trustworthy.
+func Live(ctx context.Context, e harness.Env) Doc { return live(ctx, e, true) }
+
+// LivePaths is Live without the sign-in state: auth stays out of the rows,
+// so no module runs its sign-in probe (a child process for some, seconds
+// long). For the plain-text `agents` list, which never shows auth.
+func LivePaths(ctx context.Context, e harness.Env) Doc { return live(ctx, e, false) }
+
+func live(ctx context.Context, e harness.Env, auth bool) Doc {
 	d := Static()
 	if h, err := harness.Resolve("", e.Config); err == nil {
 		d.DefaultAgent = string(h.ID())
@@ -181,30 +209,70 @@ func Live(ctx context.Context, e harness.Env, o Options) Doc {
 	if e.Config != nil && e.Config.AI.Provider != "" {
 		d.DefaultProvider = e.Config.AI.Provider
 	}
-	var wg sync.WaitGroup
-	for i := range d.Harnesses {
-		r := &d.Harnesses[i]
-		h, err := harness.Lookup(harness.ID(r.ID))
-		if err != nil || h.Setup() == nil {
-			continue
+	e.LoginShell = &harness.LoginShellLimit{Ctx: ctx, Timeout: loginShellTimeout}
+	// Every module is looked up at once, so one that is slow (a login shell, a
+	// version call) does not add to the others; e is only read.
+	found := make([]string, len(d.Harnesses))
+	eachSetup(d.Harnesses, func(i int, m harness.Setup) {
+		path, _ := m.Binary(e)
+		found[i] = path
+		s := &d.Harnesses[i].Setup
+		ok := path != "" && filepath.IsAbs(path)
+		s.Found = &ok
+		if ok {
+			s.Path = path
 		}
-		wg.Go(func() { probe(ctx, h.Setup(), e, o, &r.Setup) })
+	})
+	if !auth {
+		return d
 	}
-	wg.Wait()
+	// The probes get the binaries just found instead of looking them up again,
+	// so a slow lookup takes nothing from their budget. A probe past the budget
+	// ends as unknown (Setup.AuthStatus reads ctx): one hung CLI never costs
+	// the caller the other rows.
+	binaries := map[harness.ID]string{}
+	for i, r := range d.Harnesses {
+		binaries[harness.ID(r.ID)] = found[i]
+	}
+	e.Overrides = withBinaries(e.Overrides, binaries)
+	ctx, cancel := context.WithTimeout(ctx, authBudget)
+	defer cancel()
+	eachSetup(d.Harnesses, func(i int, m harness.Setup) {
+		d.Harnesses[i].Setup.Auth = &Auth{State: string(m.AuthStatus(ctx, e))}
+	})
 	return d
 }
 
-// probe fills s with what this machine has of one module.
-func probe(ctx context.Context, m harness.Setup, e harness.Env, o Options, s *Setup) {
-	path, _ := m.Binary(e)
-	found := path != "" && filepath.IsAbs(path)
-	s.Found = &found
-	if found {
-		s.Path = path
+// eachSetup calls f at once for every row whose module has a Setup, with the
+// row's index, and waits for all of them.
+func eachSetup(rows []Row, f func(i int, m harness.Setup)) {
+	var wg sync.WaitGroup
+	for i := range rows {
+		h, err := harness.Lookup(harness.ID(rows[i].ID))
+		if err != nil || h.Setup() == nil {
+			continue
+		}
+		m := h.Setup()
+		wg.Go(func() { f(i, m) })
 	}
-	if !o.SkipAuth {
-		s.Auth = &Auth{State: string(m.AuthStatus(ctx, e))}
+	wg.Wait()
+}
+
+// withBinaries is o with each module's lookup answered by found.
+func withBinaries(o map[harness.ID]harness.Override, found map[harness.ID]string) map[harness.ID]harness.Override {
+	out := make(map[harness.ID]harness.Override, len(found))
+	maps.Copy(out, o)
+	for id, path := range found {
+		v := out[id]
+		v.Binary = func() (string, error) {
+			if path == "" {
+				return "", errors.New("no binary found")
+			}
+			return path, nil
+		}
+		out[id] = v
 	}
+	return out
 }
 
 func rows() []Row {
@@ -219,6 +287,9 @@ func rows() []Row {
 			Roles: Roles{Session: session, LLM: llm},
 			Caps: Caps{LaunchViaCLI: c.LaunchViaCLI, AssistantConnectors: c.AssistantConnectors, Quota: c.Quota, Unguarded: c.Unguarded,
 				PreparesSession: prepares, HookPlugin: c.HookPlugin}}
+		if p, ok := harness.As[harness.LaunchPending](h); ok {
+			r.LaunchPending = p.LaunchPending()
+		}
 		if session {
 			sc := c.Session
 			r.Caps.Session = &sc
@@ -299,14 +370,7 @@ func Capabilities() ([]byte, error) {
 		f.Kinds = append(f.Kinds, kindRow{Kind: string(k.Kind), Label: k.Label, DisplayName: k.DisplayName, WireAgent: a.WireAgent()})
 		f.Agents[string(k.Kind)] = a.Caps()
 	}
-	var buf bytes.Buffer
-	enc := json.NewEncoder(&buf)
-	enc.SetEscapeHTML(false)
-	enc.SetIndent("", "  ")
-	if err := enc.Encode(f); err != nil {
-		return nil, err
-	}
-	return buf.Bytes(), nil
+	return indented(f)
 }
 
 // CapabilitiesFiles are the bundled file's paths under the repository root.
@@ -315,9 +379,37 @@ var CapabilitiesFiles = []string{
 	filepath.Join("WatchtowerKit", "Sources", "WatchtowerKit", "Resources", "agent_capabilities.json"),
 }
 
+// ModuleRowsFile is the rows of the modules that declare their own provider
+// row, by its path under the repository root.
+var ModuleRowsFile = filepath.Join("internal", "providers", "caps", "module_rows.json")
+
+// moduleRows is ModuleRowsFile's bytes: every registered module with the
+// ProviderRow facet, in registration order.
+func moduleRows() ([]byte, error) {
+	rows := []caps.ModuleRow{}
+	for _, h := range harness.With[harness.ProviderRow]() {
+		p, _ := harness.As[harness.ProviderRow](h)
+		r := p.ProviderRow()
+		r.ID, r.Caps = string(h.ID()), h.Caps().LLM
+		rows = append(rows, r)
+	}
+	return indented(rows)
+}
+
+func indented(v any) ([]byte, error) {
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	enc.SetIndent("", "  ")
+	if err := enc.Encode(v); err != nil {
+		return nil, err
+	}
+	return buf.Bytes(), nil
+}
+
 // GeneratedFiles is every file `make gen-agents` writes, by its path under
-// the repository root: both bundled JSON copies and the Desktop's two Swift
-// files.
+// the repository root: both bundled JSON copies, the modules' provider rows
+// and the Desktop's two Swift files.
 func GeneratedFiles() (map[string][]byte, error) {
 	capabilities, err := Capabilities()
 	if err != nil {
@@ -331,7 +423,11 @@ func GeneratedFiles() (map[string][]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	out := map[string][]byte{SwiftBundledFile: bundled, SwiftFixtureFile: fixture}
+	rows, err := moduleRows()
+	if err != nil {
+		return nil, err
+	}
+	out := map[string][]byte{ModuleRowsFile: rows, SwiftBundledFile: bundled, SwiftFixtureFile: fixture}
 	for _, rel := range CapabilitiesFiles {
 		out[rel] = capabilities
 	}
@@ -340,7 +436,7 @@ func GeneratedFiles() (map[string][]byte, error) {
 
 // GeneratedPaths is GeneratedFiles' paths in Sync's order.
 func GeneratedPaths() []string {
-	return append(slices.Clone(CapabilitiesFiles), SwiftBundledFile, SwiftFixtureFile)
+	return append(slices.Clone(CapabilitiesFiles), ModuleRowsFile, SwiftBundledFile, SwiftFixtureFile)
 }
 
 // Sync compares every generated file under root with GeneratedFiles and
