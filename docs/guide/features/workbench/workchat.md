@@ -1,6 +1,6 @@
 # Workchat
 
-Workchat displays your conversation with a workbench agent as formatted messages. It is for anyone who would rather read an agent than watch its terminal.
+Workchat displays your conversation with a workbench agent as formatted messages. It is for anyone who prefers reading to a terminal.
 
 ## Why use it
 
@@ -68,14 +68,14 @@ action: nav:projects
 -->
 
 - For your first Codex message, use the terminal inside Workchat or in the adjacent pane. Answer any startup prompt, type your message and press Return. The chat appears when Codex starts its turn.
-- Return sends your line; Shift-Return adds a line break, which the message keeps.
+- Return sends your line; Shift-Return adds a line break.
 - A line starting with `/` is typed as written, so `/clear` works.
 - You can send while the agent works. With Claude Code the line shows **Queued · the agent reads it at its next step** until the agent picks it up. If it has to wait a moment, it reads **Queued · sends in a moment**; **Cancel** or quitting drops it. While a Codex session works, the field says **Codex takes your message when this turn ends.** and your line reads **Queued · sends when the agent stops**.
 - The small line above the field shows the current tool, or **Last · …** for the last finished one while the agent keeps working; otherwise **Working…**.
 - ⌘V of a screenshot puts **[Image #1]** at the cursor, of long text (15 lines or 2,000 characters) **[Pasted text #2 +42 lines]**: a tinted pill that one Backspace removes whole (typed, it stays plain). Several stack a line each. On send the text goes in full and the image as its file's path; if that file is gone, **Pasted image #N is gone — paste it again** shows and your draft stays. Your sent message shows **[Image #1]**.
 - A pasted PDF, files pasted from Finder, dropped files and the paperclip's picks show as chips above the field (✕ removes one). The paperclip opens a menu: **Paste screenshot** (named by what the clipboard holds, such as **Paste 2 files** or **Paste text**; a greyed-out **Paste from clipboard** when nothing fits) and **Attach files…**. Pasted files are kept in Watchtower's folder until the session stops. If a paste can't be saved or a path has a line break, the reason shows under the field.
 - The round button is **Stop** (■) only with an empty field while the agent works; it, or Esc in the empty field, interrupts the agent. If it can't, the reason shows above the field.
-- A line typed into the terminal but not sent says so, with **Show in Terminal**: press Return there. If Watchtower has lost the agent's events, the note asks you to look at the terminal first, because a permission prompt may be open.
+- A line typed into the terminal but not sent says so, with **Show in Terminal**: press Return there. If it says the agent's events are lost, a permission prompt may be open: look first.
 
 ### Answer a permission prompt
 <!-- learn
@@ -91,7 +91,7 @@ action: nav:projects
 
 When the agent asks for a permission, a card such as **Claude wants to run a command** shows the request, with **Allow**, **Deny** and **Show in Terminal**. Your answer counts for this one call. Codex sessions get no card: answer them in the terminal.
 
-A shortened request, or an edit of Watchtower or shell settings, gets **Deny** only, with a note. To allow it, click **Show in Terminal** and answer there, where the whole request shows. **Show in Terminal** also makes the terminal the session's mode, unless the terminal already showed.
+A shortened request, or an edit of Watchtower or shell settings, gets **Deny** only, with a note. To allow it, click **Show in Terminal** and answer there, below the whole request. It also makes the terminal the session's mode, unless it already showed.
 
 ### Answer the agent's asks
 
