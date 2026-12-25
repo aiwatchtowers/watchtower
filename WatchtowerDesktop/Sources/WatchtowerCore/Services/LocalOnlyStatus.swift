@@ -26,6 +26,11 @@ package struct LocalOnlyStatus: Decodable, Equatable, Sendable {
     package var fileBroken: Bool? // swiftlint:disable:this discouraged_optional_boolean
     /// The model download that runs, stopped or failed; else nil.
     package var download: PullLine?
+    /// The tested models' names by tag; an older CLI does not send it.
+    package var modelNames: [String: String]?
+
+    /// A tested model's name, else Ollama's tag.
+    package func modelName(_ tag: String) -> String { modelNames?[tag] ?? tag }
 
     package var line: String {
         [text, waitingText ?? ""].filter { !$0.isEmpty }.joined(separator: " · ")
@@ -43,6 +48,7 @@ package struct LocalOnlyStatus: Decodable, Equatable, Sendable {
         case waitingText = "waiting_text"
         case workError = "work_error"
         case fileBroken = "file_broken"
+        case modelNames = "model_names"
     }
 
     package var isReady: Bool { state == "ready" }
@@ -123,6 +129,18 @@ package enum LocalOnlyCopy {
     package static let otherProgramTitle = "Ollama doesn't answer"
     package static func otherProgram(at server: String) -> String { "Another program answers at \(server)." }
     package static let otherProgramFix = "Quit that program, or enter Ollama's address under Local server."
+    package static let setUpFirst = "Set Up Local Model…"
+    package static let setUp = "Set Up…"
+    package static let show = "Show"
+    /// The setup window's states that the mockup does not have. All its other
+    /// words are in `LocalModelSetupScreen`.
+    package static let settingsUnreadTitle = "Setup can't go on"
+    package static let testBusyTitle = "The model wasn't tested"
+    package static let testBusy = "The local model is busy with other work. Try again in a few minutes."
+    package static let cancelFailedTitle = "The download may still be running"
+    package static let cancelFailedRow = "Download not cancelled"
+    /// Only VoiceOver says it: the spinner before the first answer.
+    package static let checking = "Checking"
     /// Ollama's own cache (0.40.22 and later), outside our encrypted database.
     package static let cacheNote = "Ollama may keep working data from the texts it processes in its own cache on this Mac, "
         + "usually for 24 hours. To turn that off, set OLLAMA_KV_CACHE_DISK_SIZE=0 before Ollama starts."
@@ -165,7 +183,7 @@ package final class LocalOnlySettingsModel {
 
     /// The section is on screen. A question that comes after it closed is
     /// dropped: nothing was changed, and nobody would answer it.
-    @ObservationIgnored private var isOpen = false
+    @ObservationIgnored package private(set) var isOpen = false
     @ObservationIgnored private var testRun: Task<Void, Never>?
     /// Counts reads and writes: a read that a later one overtook is dropped.
     @ObservationIgnored private var generation = 0
@@ -260,6 +278,13 @@ package final class LocalOnlySettingsModel {
         await change(.server(typed))
     }
 
+    /// Before anything that uses the address the field shows: saves it. False
+    /// when it was not saved, or nobody waits any more.
+    package func isServerSaved() async -> Bool {
+        await commitServer()
+        return unsavedServer == nil && isOpen
+    }
+
     package func confirm(_ asked: Confirmation) async {
         confirmation = nil
         await write([asked.args], confirmed: asked.waiting)
@@ -328,8 +353,7 @@ package final class LocalOnlySettingsModel {
         defer { isTesting = false }
         testFailure = nil
         errorLine = nil
-        await commitServer()
-        guard unsavedServer == nil, isOpen else { return }
+        guard await isServerSaved() else { return }
         let run = Task { await runTest() }
         testRun = run
         await run.value

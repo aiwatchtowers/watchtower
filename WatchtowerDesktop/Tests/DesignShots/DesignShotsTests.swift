@@ -294,6 +294,11 @@ final class DesignShotsTests: XCTestCase {
         try renderShots(LocalOnlyShotFixtures.shots)
     }
 
+    /// The setup window of a local model and its row, every state (spec 2026-12-25).
+    func testLocalModelSetupShotsRender() throws {
+        try renderShots(LocalModelSetupShotFixtures.shots)
+    }
+
     /// A recording's Recap tab without a recap or chapters (same spec).
     func testRecapWaitShotsRender() throws {
         try renderShots(RecapWaitShotFixtures.shots)

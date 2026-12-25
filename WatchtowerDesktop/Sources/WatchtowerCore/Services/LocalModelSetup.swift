@@ -70,6 +70,8 @@ package final class LocalModelSetup {
         package var percent: Int { total > 0 ? Int(Double(min(done, total)) / Double(total) * 100) : 0 }
     }
 
+    /// The sheet is up, from `open` to `sheetClosed` or `cancel`.
+    package private(set) var isOpen = false
     /// Nil while the sheet is closed and nothing is under way, and until the
     /// first answer after it opened: a server that hangs delays that by seconds.
     package private(set) var step: Step?
@@ -89,6 +91,8 @@ package final class LocalModelSetup {
 
     package var chosenModel: LocalModelList.Model? { list?.models.first { $0.tag == chosen?.tag } }
     package var row: Row? { step.flatMap(row(for:)) }
+    /// What `saveFailed` is about: the address, not the model.
+    package var isServerRefused: Bool { refusedSave == .server }
 
     private enum Save { case model, server }
 
@@ -108,7 +112,6 @@ package final class LocalModelSetup {
     /// Since when a server that was not there answers, but not usably yet.
     @ObservationIgnored private var answeringSince: Date?
     @ObservationIgnored private var opening: Task<Void, Never>?
-    @ObservationIgnored private var isOpen = false
     /// What runs now: a look with the polling after it, or a download with the
     /// test and the save after it.
     @ObservationIgnored private(set) var work: Task<Void, Never>?
