@@ -35,6 +35,29 @@ func fakeServer(change func(*fakeOllama)) func(*testing.T) string {
 	}
 }
 
+// unlisted is a server that lists no model.
+func unlisted(change func(*fakeOllama)) func(*testing.T) string {
+	return fakeServer(func(f *fakeOllama) {
+		f.tags = `{"models":[]}`
+		change(f)
+	})
+}
+
+// silentShow lists no model and never answers about one.
+func silentShow(t *testing.T) string {
+	release := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/tags" {
+			<-release
+			return
+		}
+		_, _ = w.Write([]byte(`{"models":[]}`))
+	}))
+	t.Cleanup(srv.Close)
+	t.Cleanup(func() { close(release) })
+	return srv.URL
+}
+
 func handlerServer(h http.HandlerFunc) func(*testing.T) string {
 	return func(t *testing.T) string {
 		srv := httptest.NewServer(h)
@@ -72,7 +95,15 @@ func TestAnswer_EachResult(t *testing.T) {
 	}{
 		"ready":                   {fakeServer(func(*fakeOllama) {}), AnswerReady},
 		"refused":                 {stoppedServer, AnswerRefused},
-		"list without the model":  {fakeServer(func(f *fakeOllama) { f.tags = `{"models":[]}` }), AnswerNoModel},
+		"list without the model":  {unlisted(func(f *fakeOllama) { f.noModel = true }), AnswerNoModel},
+		"unlisted, but there":     {unlisted(func(*fakeOllama) {}), AnswerReady},
+		"unlisted, in the cloud":  {unlisted(func(f *fakeOllama) { f.show = `{"model_info":{"a":1},"remote_model":"acme"}` }), AnswerElsewhere},
+		"unlisted, HTTP 500":      {unlisted(func(f *fakeOllama) { f.status["/api/show"] = 500 }), AnswerInvalid},
+		"unlisted, HTTP 400":      {unlisted(func(f *fakeOllama) { f.status["/api/show"] = 400 }), AnswerInvalid},
+		"unlisted, no such page":  {unlisted(func(f *fakeOllama) { f.status["/api/show"] = 404 }), AnswerInvalid},
+		"unlisted, not described": {unlisted(func(f *fakeOllama) { f.show = `{}` }), AnswerInvalid},
+		"unlisted, unreadable":    {unlisted(func(f *fakeOllama) { f.show = `<html>` }), AnswerInvalid},
+		"unlisted, no answer":     {silentShow, AnswerLate},
 		"no answer in time":       {silentServer, AnswerLate},
 		"connection cut":          {cutServer, AnswerInvalid},
 		"another program":         {handlerServer(func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte("<html>")) }), AnswerInvalid},

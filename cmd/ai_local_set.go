@@ -30,8 +30,9 @@ import (
 var aiLocalSetCmd = &cobra.Command{
 	Use:   "set",
 	Short: "Change what stays on this Mac",
-	Long: "Changes only what its flags name, at once. When a change lets waiting work go to Claude or Codex, " +
-		"nothing is written until --confirm-waiting names how much of it may go.",
+	Long: "Changes only what its flags name, at once. When turning this off or removing a source lets waiting work " +
+		"go to Claude or Codex, nothing is written until --confirm-waiting names how much of it may go. " +
+		"--when-unavailable cloud is saved without that question, and covers work that already waits.",
 	Args: cobra.NoArgs,
 	RunE: runAILocalSet,
 }
@@ -298,6 +299,15 @@ func setLocalOnly(ctx context.Context, ch localOnlyChange, confirmed int) (aiLoc
 		result.note = sendingNote(after.Sources, inFile.ConfiguredProviderID(), cfg.AI.ConfiguredProviderID())
 	}
 
+	// Before the save: with an old count left, a choice to send would hold at
+	// once. A save that then fails only makes the count longer.
+	if err := restartOutage(ctx, cfg); err != nil {
+		stderrLogf("ending the count of the local model's outage: %v", err)
+		if ch.allowsSending() {
+			return aiLocalSetJSON{}, errLocalNotSaved
+		}
+	}
+
 	count, done := workLetGo(cfg, held, after)
 	defer done()
 	err = config.SaveLocalOnly(path, file.raw, next, func() error {
@@ -325,21 +335,23 @@ func setLocalOnly(ctx context.Context, ch localOnlyChange, confirmed int) (aiLoc
 		}
 		return aiLocalSetJSON{}, errLocalNotSaved
 	}
-	if err := restartOutage(ctx, cfg); err != nil {
-		stderrLogf("ending the count of the local model's outage: %v", err)
-	}
 	return aiLocalSetJSON{Saved: true, note: result.note}, nil
 }
 
 // restartOutage makes the daemon count anew how long the local model has been
 // missing. The daemon looks once a minute, so it would miss a choice that is
-// taken back and made again in between.
+// taken back and made again in between. A database without the table, older than
+// this program, has no count.
 func restartOutage(ctx context.Context, cfg *config.Config) error {
 	database, err := openLocalDB(cfg, db.OpenExistingRW)
 	if err != nil || database == nil {
 		return err
 	}
-	return errors.Join(database.ClearLocalOutage(ctx), database.Close())
+	ok, err := database.HasTable("ai_local_outage")
+	if ok {
+		err = database.ClearLocalOutage(ctx)
+	}
+	return errors.Join(err, database.Close())
 }
 
 // errLocalNotSaved is a failed save whose cause is only in stderr.

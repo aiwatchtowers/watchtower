@@ -100,19 +100,19 @@ An action the owner pressed fails at once with the reason and queues nothing.
 
 With `when_unavailable: cloud` a call that would wait goes to Claude or Codex with its raw text, once the model has been missing for 30 minutes (`internal/localonly/{outage,send}.go`). The default waits.
 
-**Missing** is one of two answers, found before any sending: nothing listens at the loopback address, or a valid model list does not have the model. A slow or invalid answer, battery, a small context, a busy model, the policy, unreadable settings, an image, a prompt shortened for the local model and a `CloudOnly` refusal never send.
+**Missing** is one of two answers, found before any sending: nothing listens at the loopback address, or the server says that it has no such model: a valid model list does not have the name, and `/api/show` answers `model … not found` for it. The server knows a model by more names than it lists, so the list alone proves nothing. A slow or invalid answer, battery, a small context, a busy model, the policy, unreadable settings, an image, a prompt shortened for the local model and a `CloudOnly` refusal never send.
 
 **All of these must hold** (`SendingAllowed`, `sendingOpen`):
 
 - The switch is on, the source is ticked, the choice is `cloud`.
 - The provider can take ticked data (`providers.TakesTicked`: Claude or Codex), by the settings file and by the environment.
-- The policy allows the choice (`AllowCloudWhenLocalUnavailable`), local AI, and at least one of the providers to call.
+- The policy allows the choice (`AllowCloudWhenLocalUnavailable`), local AI, and the main provider. An allowed reserve does not help: the router stops at a forbidden main provider.
 - This computer is not an always-on host. A host link that can't be read counts as one.
-- The outage is open: 30 minutes long, last seen at most 2 minutes ago, for the same server and model.
+- The outage is open: 30 minutes long, last seen at most 2 minutes ago, for the same server and model. Names of models are compared as Ollama does, whatever their case (`ollama.SameModel`).
 
 **The count** (`OutageWatch`, daemon only) looks once a minute, also while sync is paused. Any other answer, more than 2 minutes between two looks (sleep), a start or an orderly stop of the daemon and every `ai local set` start it anew. Table `ai_local_outage` has one row: `since`, `seen`, `server`, `model`.
 
-**The call** tries the local model first, takes `ai-local.lock`, and has 10 minutes in all from there, the wait for a pool worker and a try with the reserve included. Right before a provider gets the text, `cloudSend.check` reads the setting, the outage and the provider again and writes a row to `ai_local_sent`: time, tag, ticked sources, provider, outage, reason, no text. Without the row nothing is sent. The reserve's try has a row of its own. A row says that a call was about to be handed over, not that it succeeded.
+**The call** tries the local model first, takes `ai-local.lock`, and has 10 minutes in all from there, the wait for a pool worker and a try with the reserve included. Right before a provider gets the text, `cloudSend.check` reads the setting, the outage and the provider again and writes a row to `ai_local_sent`: time, tag, ticked sources, provider, outage, reason, no text. Without the row nothing is sent. The reserve's try has a row of its own. A provider the organization forbids by then ends such a call as a `Waiting` too, not with the policy error; so does a forbidden reserve when the main provider is out of quota. A row says that a call was about to be handed over, not that it succeeded.
 
 **Who sends.** Every call that goes through the guard: background work, pressed buttons, waiting recaps, an automation's `llm()`. Consent to background AI is asked before, so paused background AI sends nothing in the background, while a button may still send. **Pause Sync** stops neither the count nor a button. Nothing changes for chats, agents, their tools and images.
 

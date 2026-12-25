@@ -30,6 +30,8 @@ import (
 	"watchtower/internal/hub"
 	"watchtower/internal/llmusage"
 	"watchtower/internal/localonly"
+	"watchtower/internal/policy"
+	"watchtower/internal/policy/policytest"
 	"watchtower/internal/prompts"
 	"watchtower/internal/tools"
 )
@@ -72,6 +74,38 @@ func (e *proofEnv) missingFor(t *testing.T, d time.Duration) {
 	require.NoError(t, err)
 	now := time.Now()
 	require.NoError(t, e.d.SaveLocalOutage(db.LocalOutage{Since: now.Add(-d), Seen: now, Server: ai.OllamaURL, Model: ai.LocalOnly.Model}))
+}
+
+// lookAgain makes the last look at the missing model a fresh one, as the daemon
+// does each minute. A look is good for 2 minutes, so without this a slow run
+// could stay shut for its age and not for what the test changed. It returns its
+// error: a goroutine of a test may call it.
+func (e *proofEnv) lookAgain() error {
+	o, ok, err := e.d.LocalOutage()
+	if err != nil {
+		return err
+	}
+	if ok {
+		ok, err = e.d.ExtendLocalOutage(o, time.Now())
+	}
+	if err == nil && !ok {
+		err = errors.New("there is no outage to look at again")
+	}
+	return err
+}
+
+// requireOutage asserts that the outage goes on by its row alone, and whether it
+// is long enough to send. Neither time in the row moves by itself, so one that
+// is fresh and open now was so since the last look: what stayed shut did not do
+// so because the row was too old.
+func (e *proofEnv) requireOutage(t *testing.T, open bool) {
+	t.Helper()
+	row, ok, err := e.d.LocalOutage()
+	require.NoError(t, err)
+	require.True(t, ok)
+	o, now := localonly.Outage(row), time.Now()
+	require.True(t, o.GoesOn(now, o.Server, o.Model), "the last look is too old: %s", now.Sub(o.Seen))
+	require.Equal(t, open, o.Open(now, o.Server, o.Model), "missing for %s", now.Sub(o.Since))
 }
 
 // rewriteConfig puts to in place of from in the config file. It returns its
@@ -256,6 +290,7 @@ func TestLocalOnlyProof_SendingOneMinuteEarlier(t *testing.T) {
 			e := newSendingEnv(t, proofRun{provider: "claude", ticked: proofSources, server: serverDown}, p.answers, tooShort)
 			p.run(t, e)
 			e.requireNothingSent(t)
+			e.requireOutage(t, false)
 		})
 	}
 }
@@ -344,6 +379,7 @@ func TestLocalOnlyProof_SendingModelIsBack(t *testing.T) {
 			e := newSendingEnv(t, proofRun{provider: "claude", ticked: proofSources}, p.answers, longEnough)
 			p.run(t, e)
 			e.requireNothingSent(t)
+			e.requireOutage(t, true)
 			planned := func() []string {
 				return slices.DeleteFunc(e.cloud.calls.tagsOf("ollama"), func(tag string) bool { return !slices.Contains(plannedTags, tag) })
 			}
@@ -356,7 +392,9 @@ func TestLocalOnlyProof_SendingModelIsBack(t *testing.T) {
 				return
 			}
 			for range 2 { // three rounds in all, as many as a call may fail
+				require.NoError(t, e.lookAgain())
 				e.cli(t, args...)
+				e.requireOutage(t, true)
 			}
 			assert.Empty(t, planned())
 			require.NoError(t, e.d.ClearLocalOutage(t.Context()))
@@ -412,17 +450,56 @@ func (e *proofEnv) heldClaude(t *testing.T, reply string, then func() error) <-c
 }
 
 // changes are what can happen between two attempts, or while a call waits for a
-// worker. The next provider gets nothing then, unless the source was unticked.
-var changes = []struct {
-	name  string
-	do    func(e *proofEnv) error
-	sends bool
-}{
-	{name: "back to Wait", do: func(*proofEnv) error { return rewriteConfig("when_unavailable: cloud", "when_unavailable: wait") }},
-	{name: "the switch lost", do: func(*proofEnv) error { return os.WriteFile(flagConfig, []byte("ai: ["), 0o600) }},
-	{name: "the model is back", do: func(e *proofEnv) error { return e.d.ClearLocalOutage(context.Background()) }},
-	{name: "another model chosen", do: func(*proofEnv) error { return rewriteConfig("model: qwen", "model: other") }},
-	{name: "Slack unticked", do: func(*proofEnv) error { return rewriteConfig("sources: [slack, ", "sources: [") }, sends: true},
+// worker. The next provider gets nothing then and the call waits for reason,
+// unless the source was unticked (no reason).
+var changes = []sendingChange{
+	{name: "back to Wait", reason: localonly.ServerDown,
+		do: func(*testing.T, *proofEnv) error {
+			return rewriteConfig("when_unavailable: cloud", "when_unavailable: wait")
+		}},
+	{name: "the switch lost", reason: localonly.SettingsUnread,
+		do: func(*testing.T, *proofEnv) error { return os.WriteFile(flagConfig, []byte("ai: ["), 0o600) }},
+	{name: "the model is back", reason: localonly.ServerDown, ends: true,
+		do: func(_ *testing.T, e *proofEnv) error { return e.d.ClearLocalOutage(context.Background()) }},
+	{name: "another model chosen", reason: localonly.ServerDown,
+		do: func(*testing.T, *proofEnv) error { return rewriteConfig("model: qwen", "model: other") }},
+	{name: "both providers forbidden", reason: localonly.ServerDown,
+		do: func(t *testing.T, _ *proofEnv) error {
+			policytest.Set(t, map[string]any{policy.KeyAllowedAIProviders: []any{"ollama"}})
+			return nil
+		}},
+	{name: "Slack unticked",
+		do: func(*testing.T, *proofEnv) error { return rewriteConfig("sources: [slack, ", "sources: [") }},
+}
+
+type sendingChange struct {
+	name   string
+	do     func(t *testing.T, e *proofEnv) error
+	reason localonly.Reason
+	ends   bool // the outage itself
+}
+
+func (c sendingChange) sends() bool { return c.reason == "" }
+
+// apply makes the change right after a look, so nothing else can have shut sending.
+func (c sendingChange) apply(t *testing.T, e *proofEnv) error {
+	if err := e.lookAgain(); err != nil {
+		return err
+	}
+	return c.do(t, e)
+}
+
+// requireCause asserts that the outage was no reason to stop, unless the change
+// ended it.
+func (c sendingChange) requireCause(t *testing.T, e *proofEnv) {
+	t.Helper()
+	if !c.ends {
+		e.requireOutage(t, true)
+		return
+	}
+	_, ok, err := e.d.LocalOutage()
+	require.NoError(t, err)
+	require.False(t, ok)
 }
 
 // The last check is asked for each attempt: what changed while Claude had the
@@ -431,9 +508,14 @@ func TestLocalOnlyProof_SendingChangedBeforeTheReserve(t *testing.T) {
 	for _, change := range changes {
 		t.Run(change.name, func(t *testing.T) {
 			e := newSendingEnv(t, proofRun{provider: "claude", ticked: proofSources, server: serverDown}, nil, longEnough)
-			held := e.heldClaude(t, quotaReply, func() error { return change.do(e) })
-			e.cli(t, "profile", "style-sample")
+			held := e.heldClaude(t, quotaReply, func() error { return change.apply(t, e) })
+			code, out := e.cli(t, "profile", "style-sample")
 			require.NoError(t, <-held)
+			change.requireCause(t, e)
+			if !change.sends() {
+				assert.NotZero(t, code)
+				assert.Contains(t, out, change.reason.Text())
+			}
 			kinds := map[string]int{}
 			for _, s := range e.cloud.starts(t) {
 				if slices.Contains(marksIn(s.all), "slack/message") {
@@ -441,7 +523,7 @@ func TestLocalOnlyProof_SendingChangedBeforeTheReserve(t *testing.T) {
 				}
 			}
 			want := map[string]int{"claude": 1}
-			if change.sends {
+			if change.sends() {
 				want["codex"] = 1
 			}
 			assert.Equal(t, want, kinds)
@@ -474,7 +556,7 @@ func TestLocalOnlyProof_SendingChangedInTheQueue(t *testing.T) {
 				}()
 				for range 1000 {
 					if waitsForAWorker() {
-						return change.do(e)
+						return change.apply(t, e)
 					}
 					time.Sleep(5 * time.Millisecond)
 				}
@@ -487,12 +569,14 @@ func TestLocalOnlyProof_SendingChangedInTheQueue(t *testing.T) {
 			err = <-queued
 			got := marksIn(joinStarts(e.cloud.starts(t)))
 			assert.Empty(t, sentCalls(t, e.d))
-			if change.sends {
+			change.requireCause(t, e)
+			if change.sends() {
 				require.NoError(t, err)
 				assert.Equal(t, []string{"slack/queued"}, got)
 				return
 			}
 			requireLocalWait(t, err)
+			assert.EqualError(t, err, change.reason.Text())
 			assert.Empty(t, got)
 		})
 	}
@@ -751,6 +835,7 @@ func TestLocalOnlyProof_SendingDaemonCycle(t *testing.T) {
 					}
 				}
 				e.requireNothingSent(t)
+				e.requireOutage(t, true)
 				return
 			}
 			assert.Subset(t, e.cloud.calls.cloudTags(), daemonRawTags)
@@ -773,6 +858,8 @@ func listedModel(t *testing.T) *atomic.Bool {
 			_, _ = io.WriteString(w, `{"models":[{"name":"other:latest","model":"other:latest","size":4000000000,"details":{"format":"gguf"}}]}`)
 		case r.URL.Path == "/api/show" && listed.Load():
 			_, _ = io.WriteString(w, `{"details":{"format":"gguf"},"model_info":{"general.architecture":"qwen","qwen.context_length":131072}}`)
+		case r.URL.Path == "/api/show":
+			noSuchModel(w)
 		default:
 			http.NotFound(w, r)
 		}
@@ -795,6 +882,57 @@ func TestLocalOnlyProof_SendingModelNotInstalled(t *testing.T) {
 			assert.Subset(t, marksIn(joinStarts(e.cloud.starts(t))), p.shows)
 			assert.NotEmpty(t, sentCalls(t, e.d))
 			e.requireListed(t, localonly.ModelMissing)
+		})
+	}
+}
+
+// The server finds the model under a name it does not list: the model is there,
+// so nothing is sent, however long the row says it has been missing, and the
+// daemon's look ends the count. The same when the server does not say.
+func TestLocalOnlyProof_SendingNotForAnUnlistedName(t *testing.T) {
+	for name, show := range map[string]func(w http.ResponseWriter){
+		"found":         func(w http.ResponseWriter) { _, _ = io.WriteString(w, `{"model_info":{"a":1}}`) },
+		"HTTP 500":      func(w http.ResponseWriter) { w.WriteHeader(http.StatusInternalServerError) },
+		"no such page":  func(w http.ResponseWriter) { http.Error(w, "404 page not found", http.StatusNotFound) },
+		"not described": func(w http.ResponseWriter) { _, _ = io.WriteString(w, `{}`) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			const spelled = "registry.ollama.ai/library/qwen"
+			e := newSendingEnv(t, proofRun{provider: "claude", ticked: proofSources}, nil, longEnough)
+			require.NoError(t, rewriteConfig("model: qwen", "model: "+spelled))
+			var err error
+			e.cfg, err = config.Load(flagConfig)
+			require.NoError(t, err)
+			require.Equal(t, spelled, e.cfg.AI.LocalOnly.Model)
+			gone := &atomic.Bool{}
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch {
+				case r.URL.Path == "/api/tags":
+					_, _ = io.WriteString(w, `{"models":[{"name":"qwen:latest","model":"qwen:latest"}]}`)
+				case r.URL.Path == "/api/show" && gone.Load():
+					noSuchModel(w)
+				case r.URL.Path == "/api/show":
+					show(w)
+				default:
+					http.NotFound(w, r)
+				}
+			}))
+			t.Cleanup(srv.Close)
+			t.Setenv("WATCHTOWER_AI_OLLAMA_URL", srv.URL)
+			e.missingFor(t, longEnough)
+
+			_, _, _, err = cliGenerator(e.cfg).Generate(slackCall(), "s", "u "+mark("slack", "unlisted"), "")
+			requireLocalWait(t, err)
+			e.requireNothingSent(t)
+			e.requireOutage(t, true)
+			newOutageWatch(e.d, log.New(testWriter{t}, "", 0)).Look(t.Context())
+			_, ok, err := e.d.LocalOutage()
+			require.NoError(t, err)
+			assert.False(t, ok, "the count goes on")
+
+			gone.Store(true) // now the server says so itself
+			e.missingFor(t, longEnough)
+			e.requireStillOpen(t)
 		})
 	}
 }
@@ -825,6 +963,7 @@ func TestLocalOnlyProof_SendingAfterTheDaemonsCount(t *testing.T) {
 	count(29)
 	requireLocalWait(t, call())
 	e.requireNothingSent(t)
+	e.requireOutage(t, false)
 
 	count(31)
 	require.NoError(t, call())

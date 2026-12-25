@@ -34,6 +34,12 @@ const (
 `
 )
 
+// noSuchModel is Ollama's answer to /api/show about a model it does not have.
+func noSuchModel(w http.ResponseWriter) {
+	w.WriteHeader(http.StatusNotFound)
+	_, _ = io.WriteString(w, `{"error":"model 'qwen' not found"}`)
+}
+
 // pullOllama answers /api/pull with body and /api/tags with the installed
 // models, and counts the connections.
 func pullOllama(t *testing.T, body, installed string) (url string, connections *atomic.Int64) {
@@ -45,6 +51,8 @@ func pullOllama(t *testing.T, body, installed string) (url string, connections *
 			_, _ = io.WriteString(w, body)
 		case "/api/tags":
 			_, _ = io.WriteString(w, `{"models":[`+installed+`]}`)
+		case "/api/show":
+			noSuchModel(w)
 		default:
 			w.WriteHeader(http.StatusNotFound)
 		}

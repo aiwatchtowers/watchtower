@@ -82,6 +82,13 @@ func newSendRig(t *testing.T) *sendRig {
 	return r
 }
 
+// logged keeps the lines of the log from now on.
+func (r *sendRig) logged() *recorder {
+	lines := &recorder{}
+	r.d.Logf = func(format string, args ...any) { lines.add(fmt.Sprintf(format, args...)) }
+	return lines
+}
+
 func (r *sendRig) outage() Outage {
 	now := time.Now().Round(0)
 	return Outage{Since: now.Add(-r.age), Seen: now.Add(-r.seenAgo), Server: "http://localhost:11434", Model: "local-model"}
@@ -415,6 +422,13 @@ func TestSend_LastCheckDecides(t *testing.T) {
 		_, err := call(background("digest.channel"), r.wrap())
 		r.requireWaits(t, err, ModelMissing)
 	})
+	t.Run("the same model in another case", func(t *testing.T) {
+		r := newSendRig(t)
+		r.before = func() { r.change(func() { r.setting.LocalOnly.Model = "Local-Model" }) }
+		_, err := call(background("digest.channel"), r.wrap())
+		require.NoError(t, err)
+		assert.Equal(t, []string{"entry claude", "sent claude"}, r.events.all())
+	})
 	t.Run("the caller's own check", func(t *testing.T) {
 		r := newSendRig(t)
 		closed := errors.New("closed")
@@ -489,6 +503,7 @@ func TestSend_EntryBeforeText(t *testing.T) {
 // A leaf that does not say whom it asks gets nothing.
 func TestSend_NoProviderNoted(t *testing.T) {
 	r := newSendRig(t)
+	logged := r.logged()
 	r.cloud.on = func(ctx context.Context, _ int, _ string) (string, error) {
 		if err := digest.CheckSend(ctx); err != nil {
 			return "", err
@@ -498,6 +513,7 @@ func TestSend_NoProviderNoted(t *testing.T) {
 	}
 	_, err := call(background("digest.channel"), r.wrap())
 	r.requireWaits(t, err, ModelMissing)
+	assert.Contains(t, logged.all(), "local model: digest.channel waits: Model isn't installed (the provider was not named, or takes no ticked data)")
 
 	t.Run("the note of the first attempt is not the second's", func(t *testing.T) {
 		r := newSendRig(t)
@@ -557,12 +573,14 @@ func TestSend_OnlyTheGuardGetsPastCheckLeaving(t *testing.T) {
 // A leaf that lost the guard's check refuses, and the guard does not try again.
 func TestSend_WithoutTheLastCheckNothingLeaves(t *testing.T) {
 	r := newSendRig(t)
+	logged := r.logged()
 	ask := r.cloud.on
 	r.cloud.on = func(ctx context.Context, n int, user string) (string, error) {
 		return ask(digest.WithSendCheck(ctx, func() error { return nil }), n, user)
 	}
 	_, err := call(background("digest.channel"), r.wrap())
 	r.requireWaits(t, err, ModelMissing)
+	assert.Contains(t, logged.all(), "local model: digest.channel waits: Model isn't installed (the last check was lost on the way)")
 	assert.Len(t, r.cloud.tags(), 1)
 }
 
@@ -831,6 +849,69 @@ func TestSend_PlannedButBack(t *testing.T) {
 		r := newSendRig(t)
 		r.setting.LocalOnly.Sources = nil
 		text, err := call(digest.WithCloudPlan(background("digest.channel")), r.wrap())
+		require.NoError(t, err)
+		assert.Equal(t, "cloud", text)
+	})
+}
+
+// The provider's leaf asks the organization's policy before the guard's last
+// check, so a provider forbidden on the way ends the call there.
+func TestSend_ForbiddenOnTheWay(t *testing.T) {
+	// forbidden is a rig whose leaf finds the providers other than allowed
+	// forbidden.
+	forbidden := func(t *testing.T, allowed ...any) *sendRig {
+		r := newSendRig(t)
+		ask := r.cloud.on
+		r.cloud.on = func(ctx context.Context, n int, tag string) (string, error) {
+			policytest.Set(t, map[string]any{policy.KeyAllowedAIProviders: allowed})
+			if err := providers.Allowed("claude"); err != nil {
+				return "", err
+			}
+			return ask(ctx, n, tag)
+		}
+		return r
+	}
+	t.Run("the call waits", func(t *testing.T) {
+		r := forbidden(t, "ollama")
+		_, err := call(background("digest.channel"), r.wrap())
+		r.requireWaits(t, err, ModelMissing)
+	})
+	t.Run("planned for the cloud", func(t *testing.T) {
+		r := forbidden(t, "ollama")
+		_, err := call(digest.WithCloudPlan(background("digest.channel")), r.wrap())
+		r.requireWaits(t, err, ModelBack)
+	})
+	t.Run("the settings are lost too", func(t *testing.T) {
+		r := forbidden(t, "ollama")
+		leaf := r.cloud.on
+		r.cloud.on = func(ctx context.Context, n int, tag string) (string, error) {
+			r.change(func() { r.readErr = errors.New("unreadable") })
+			return leaf(ctx, n, tag)
+		}
+		_, err := call(background("digest.channel"), r.wrap())
+		r.requireWaits(t, err, SettingsUnread)
+	})
+	t.Run("unticked too: a cloud call like any other", func(t *testing.T) {
+		r := forbidden(t, "ollama")
+		leaf := r.cloud.on
+		r.cloud.on = func(ctx context.Context, n int, tag string) (string, error) {
+			r.change(func() { r.setting.LocalOnly.Sources = nil })
+			return leaf(ctx, n, tag)
+		}
+		_, err := call(background("digest.channel"), r.wrap())
+		require.ErrorIs(t, err, policy.ErrNotAllowed)
+		assert.False(t, digest.ProviderDeferred(err))
+	})
+	t.Run("never ticked", func(t *testing.T) {
+		r := forbidden(t, "ollama")
+		r.setting.LocalOnly.Sources = nil
+		_, err := call(background("digest.channel"), r.wrap())
+		require.ErrorIs(t, err, policy.ErrNotAllowed)
+		assert.False(t, digest.ProviderDeferred(err))
+	})
+	t.Run("allowed", func(t *testing.T) {
+		r := forbidden(t, "ollama", "claude")
+		text, err := call(background("digest.channel"), r.wrap())
 		require.NoError(t, err)
 		assert.Equal(t, "cloud", text)
 	})

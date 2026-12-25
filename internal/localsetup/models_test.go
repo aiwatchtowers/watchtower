@@ -42,7 +42,7 @@ func TestModels_ACallerCannotChangeTheList(t *testing.T) {
 }
 
 func TestFind(t *testing.T) {
-	for _, key := range []string{"Muse Glimmer 1.5", museTag} {
+	for _, key := range []string{"Muse Glimmer 1.5", museTag, "muse glimmer 1.5", "Muse-Glimmer-1.5:30B"} {
 		m, ok := Find(key)
 		assert.True(t, ok, key)
 		assert.Equal(t, museTag, m.Tag)

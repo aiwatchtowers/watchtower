@@ -457,6 +457,21 @@ final class LocalModelSetupTests: XCTestCase {
         XCTAssertEqual(commands.count, 6, "opening again asked nothing")
     }
 
+    /// Ready with the window closed, then another model was chosen in Settings.
+    func testReadyIsOnlyForTheModelInTheSettings() async {
+        await openDownloading()
+        setup.sheetClosed()
+        puller.finish("done")
+        await until(.ready)
+        setup.open(savedModel: muse)
+        XCTAssertEqual(setup.step, .ready)
+        XCTAssertEqual(commands.count, 6, "the same model: nothing was asked")
+        setup.open(savedModel: "test-model")
+        guard setup.step != .ready else { return XCTFail("ready is about another model") }
+        await until(.choose)
+        XCTAssertEqual(cli.sets, [["--model=\(muse)"]], "a look saves nothing")
+    }
+
     func testTheTimeLeftIsAMeanOfTheLast30Seconds() async {
         await openDownloading()
         func line(after seconds: TimeInterval, _ gigabytes: Double) async {

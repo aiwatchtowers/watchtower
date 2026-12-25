@@ -320,10 +320,6 @@ package struct ManagedPolicy: Equatable, Sendable {
 
     package var ownGoogleProjectAllowed: Bool { allowOwnGoogleProject ?? true }
 
-    /// Whether a person may choose that data kept on this Mac goes to Claude
-    /// or Codex while the local model is missing.
-    package var cloudWhenLocalUnavailableAllowed: Bool { allowCloudWhenLocalUnavailable ?? true }
-
     /// Whether the key decides its controls (they are locked).
     package func isLocked(_ key: Key) -> Bool {
         switch key {

@@ -215,6 +215,43 @@ func TestAILocalStatus_Wire(t *testing.T) {
 	assert.Equal(t, "Ready", st.Text, "a held image does not wait for the model")
 }
 
+// The app finds the chosen model among the installed ones, and its name, by the
+// very text.
+func TestAILocalStatus_OneSpellingOfAModel(t *testing.T) {
+	const respelled = "Muse-Glimmer-1.5:30B"
+	for name, tc := range map[string]struct {
+		saved, listed string
+		model         string
+		models        []string
+		state         string
+	}{
+		"a tested one, the setting differs":     {respelled, museTag, museTag, []string{museTag}, "ready"},
+		"a tested one, the server's differs":    {museTag, respelled, museTag, []string{museTag}, "ready"},
+		"a tested one that is not installed":    {respelled, "acme:1b", museTag, []string{"acme:1b"}, "model_missing"},
+		"another one, as the server writes it":  {"ACME:1b", "Acme:1B", "Acme:1B", []string{"Acme:1B"}, "ready"},
+		"another one, not installed, as it was": {"Other:1B", "acme:1b", "Other:1B", []string{"acme:1b"}, "model_missing"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			aiLocalFixture(t, strings.Replace(section(true, "slack"), "model: qwen", "model: "+tc.saved, 1))
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/api/show" && tc.state == "model_missing" {
+					noSuchModel(w)
+					return
+				}
+				answers := map[string]string{"/api/tags": `{"models":[{"name":"` + tc.listed + `"}]}`, "/api/show": `{"model_info":{"a":1}}`, "/api/ps": `{"models":[]}`}
+				_, _ = w.Write([]byte(answers[r.URL.Path]))
+			}))
+			t.Cleanup(srv.Close)
+			t.Setenv("WATCHTOWER_AI_OLLAMA_URL", srv.URL)
+			st := aiLocalStatus(t)
+			assert.Equal(t, tc.model, st.Model)
+			assert.Equal(t, tc.models, st.Models)
+			assert.Equal(t, tc.state, st.State)
+			assert.Equal(t, tc.saved, savedLocalOnly(t).Model, "the file is not touched")
+		})
+	}
+}
+
 func TestAILocalStatus_DoesNotLoadTheModel(t *testing.T) {
 	aiLocalFixture(t, section(true, "slack"))
 	var paths []string
@@ -349,6 +386,43 @@ func TestAILocalSet_AsksAgainWhenMoreWaitsThanWasConfirmed(t *testing.T) {
 	assert.Equal(t, aiLocalSetJSON{NeedsConfirmation: true, Waiting: 2}, got)
 	assert.True(t, savedLocalOnly(t).Enabled)
 	assert.True(t, aiLocalSet(t, "--enabled=false", "--confirm-waiting", "2").Saved)
+}
+
+// A choice to send whose 30 minutes can't be started anew would send at once by
+// an old count, so it is not saved. Any other change is.
+func TestAILocalSet_CountThatCannotBeRestarted(t *testing.T) {
+	setup := func(t *testing.T) *db.DB {
+		d, _ := aiLocalFixture(t, section(true, "slack"))
+		now := time.Now()
+		saveOutage(t, d, now.Add(-time.Hour), now)
+		return d
+	}
+	t.Run("the database is busy", func(t *testing.T) {
+		d := setup(t)
+		tx, err := d.Begin() // takes the write lock
+		require.NoError(t, err)
+		defer tx.Rollback()
+		before := fileText(t)
+		_, err = runAILocal(t, "set", "--when-unavailable", "cloud")
+		require.EqualError(t, err, "Couldn't save this setting.")
+		assert.Equal(t, before, fileText(t))
+		assert.True(t, aiLocalSet(t, "--when-unavailable", "wait").Saved)
+		assert.True(t, aiLocalSet(t, "--on-battery").Saved)
+	})
+	t.Run("free", func(t *testing.T) {
+		d := setup(t)
+		require.True(t, aiLocalSet(t, "--when-unavailable", "cloud").Saved)
+		_, ok, err := d.LocalOutage()
+		require.NoError(t, err)
+		assert.False(t, ok)
+	})
+	t.Run("a database without the table has no count", func(t *testing.T) {
+		d := setup(t)
+		_, err := d.Exec(`DROP TABLE ai_local_outage`)
+		require.NoError(t, err)
+		require.True(t, aiLocalSet(t, "--when-unavailable", "cloud").Saved)
+		assert.True(t, savedLocalOnly(t).SendsWhenUnavailable())
+	})
 }
 
 func TestAILocalSet_Refusals(t *testing.T) {
@@ -504,7 +578,7 @@ func TestAILocalSet_WhenUnavailableUnderPolicy(t *testing.T) {
 		"Claude and Codex forbidden":                   {reserve, allow("ollama"), false},
 		"the only provider forbidden":                  {"", allow("ollama", "codex"), false},
 		"the reserve allowed, but off":                 {"  fallback: {provider: codex, enabled: false}\n", allow("ollama", "codex"), false},
-		"the main provider forbidden, not the reserve": {reserve, allow("ollama", "codex"), true},
+		"the main provider forbidden, not the reserve": {reserve, allow("ollama", "codex"), false},
 		"the reserve forbidden, not the main provider": {reserve, allow("ollama", "claude"), true},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -684,11 +758,7 @@ func TestAILocalTest(t *testing.T) {
 	})
 	t.Run("server without the model", func(t *testing.T) {
 		aiLocalFixture(t, section(true, "slack"))
-		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-			_, _ = w.Write([]byte(`{"models":[]}`))
-		}))
-		t.Cleanup(srv.Close)
-		t.Setenv("WATCHTOWER_AI_OLLAMA_URL", srv.URL)
+		pullOllama(t, "", "")
 		assert.Equal(t, aiLocalTestJSON{Text: "Model isn't installed", Reason: "model_missing"}, run(t))
 	})
 	t.Run("a server elsewhere gets nothing", func(t *testing.T) {

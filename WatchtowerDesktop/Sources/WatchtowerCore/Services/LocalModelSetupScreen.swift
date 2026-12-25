@@ -198,7 +198,7 @@ package struct LocalModelSetupScreen: Equatable, Sendable {
         case .stopped:
             title = "Download stopped"
             lines = Self.bar(setup.progress)
-                + [.text("Watchtower was closed before the download finished. If Ollama was restarted too, it may start over.")]
+                + [.text("The download stopped before it finished. Continue goes on where it was.")]
             buttons = [Self.cancel, Self.main("Continue", .retry)]
         case .offline:
             title = "Download stopped"

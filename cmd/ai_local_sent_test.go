@@ -49,7 +49,7 @@ const (
 	workWaits        = " · work waits"
 	waitingSince1420 = " · work has been waiting since 14:20"
 	goesFrom1450     = " · work goes to Claude or Codex from 14:50"
-	goingSince1450   = " · work has been going to Claude or Codex since 14:50"
+	canGoSince1450   = " · since 14:50 work can go to Claude or Codex"
 )
 
 func TestAILocalStatus_SendingTexts(t *testing.T) {
@@ -68,11 +68,14 @@ func TestAILocalStatus_SendingTexts(t *testing.T) {
 		"open, nothing sent yet": {todayAt(15, 20), func(t *testing.T, d *db.DB, now time.Time) {
 			saveOutage(t, d, since, now)
 			addSent(t, d, now.Add(-24*time.Hour), since.Add(-24*time.Hour)) // of another outage
-		}, goesFrom1450, goesFrom1450, false},
+		}, canGoSince1450, canGoSince1450, false},
+		"the count ends this second": {todayAt(14, 50), func(t *testing.T, d *db.DB, now time.Time) {
+			saveOutage(t, d, since, now)
+		}, canGoSince1450, canGoSince1450, false},
 		"sending": {todayAt(15, 20), func(t *testing.T, d *db.DB, now time.Time) {
 			saveOutage(t, d, since, now.Add(-2*time.Minute))
 			addSent(t, d, now.Add(-20*time.Minute), since)
-		}, goingSince1450, goingSince1450, true},
+		}, canGoSince1450, canGoSince1450, true},
 		"seen too long ago": {todayAt(15, 20), func(t *testing.T, d *db.DB, now time.Time) {
 			saveOutage(t, d, since, now.Add(-2*time.Minute-time.Second))
 			addSent(t, d, now.Add(-20*time.Minute), since)
@@ -109,7 +112,7 @@ func TestAILocalStatus_SendingTexts(t *testing.T) {
 					assert.Equal(t, reason+ending, st.Text)
 					assert.Equal(t, tc.sending, st.Sending)
 					from := ""
-					if ending == goesFrom1450 || ending == goingSince1450 {
+					if ending == goesFrom1450 || ending == canGoSince1450 {
 						from = todayAt(14, 50).UTC().Format(time.RFC3339)
 					}
 					assert.Equal(t, from, st.CloudFrom)
@@ -280,6 +283,7 @@ func TestAILocalStatus_ProvidersForbidden(t *testing.T) {
 	}{
 		"main and reserve":  {reserve, only("ollama")},
 		"main, no reserve":  {"", only("ollama", "codex")},
+		"main, reserve on":  {reserve, only("ollama", "codex")},
 		"the choice itself": {"", map[string]any{policy.KeyAllowCloudWhenLocalUnavailable: false}},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -306,9 +310,9 @@ func TestAILocalStatus_ProvidersForbidden(t *testing.T) {
 			})
 		})
 	}
-	t.Run("the reserve is allowed", func(t *testing.T) {
+	t.Run("only the reserve is forbidden", func(t *testing.T) {
 		d, _ := aiLocalFixture(t, stoppedOllama(t)+reserve+sendingSection("slack"))
-		policytest.Set(t, only("ollama", "codex"))
+		policytest.Set(t, only("ollama", "claude"))
 		now := todayAt(14, 30)
 		aiLocalNow = func() time.Time { return now }
 		saveOutage(t, d, todayAt(14, 20), now)
@@ -352,7 +356,7 @@ func TestAILocalStatus_AnotherProvider(t *testing.T) {
 			st := aiLocalStatus(t)
 			assert.True(t, st.CloudCapable)
 			assert.True(t, st.Sending)
-			assert.Equal(t, "Local server isn't running"+goingSince1450, st.Text)
+			assert.Equal(t, "Local server isn't running"+canGoSince1450, st.Text)
 		})
 	}
 }
@@ -363,9 +367,7 @@ func TestAILocalStatus_OutageFromYesterday(t *testing.T) {
 	aiLocalNow = func() time.Time { return now }
 	saveOutage(t, d, since, now)
 	from := since.Format("Jan 2") + ", 14:50"
-	assert.Equal(t, "Local server isn't running · work goes to Claude or Codex from "+from, aiLocalStatus(t).Text)
-	addSent(t, d, now, since)
-	assert.Equal(t, "Local server isn't running · work has been going to Claude or Codex since "+from, aiLocalStatus(t).Text)
+	assert.Equal(t, "Local server isn't running · since "+from+" work can go to Claude or Codex", aiLocalStatus(t).Text)
 }
 
 func TestAILocalStatus_OpensAfterMidnight(t *testing.T) {
@@ -501,6 +503,17 @@ func TestAILocalSent(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, `{"items":[]}`+"\n", out)
 	})
+	t.Run("a database without the table", func(t *testing.T) {
+		d, _ := aiLocalFixture(t, "")
+		_, err := d.Exec(`DROP TABLE ai_local_sent`)
+		require.NoError(t, err)
+		out, err := runAILocal(t, "sent", "--json")
+		require.NoError(t, err)
+		assert.Equal(t, `{"items":[]}`+"\n", out)
+		out, err = runAILocal(t, "sent")
+		require.NoError(t, err)
+		assert.Equal(t, "Nothing was sent to Claude or Codex in the last 30 days.\n", out)
+	})
 	t.Run("newest first, 30 days", func(t *testing.T) {
 		d, _ := aiLocalFixture(t, section(false))
 		aiLocalNow = func() time.Time { return now }
@@ -525,8 +538,8 @@ func TestAILocalSent(t *testing.T) {
 	})
 	t.Run("unreadable", func(t *testing.T) {
 		for name, damage := range map[string]func(t *testing.T, d *db.DB){
-			"no table": func(t *testing.T, d *db.DB) {
-				_, err := d.Exec(`DROP TABLE ai_local_sent`)
+			"another table of that name": func(t *testing.T, d *db.DB) {
+				_, err := d.Exec(`ALTER TABLE ai_local_sent RENAME COLUMN at TO sent_at`)
 				require.NoError(t, err)
 			},
 			"a damaged row": func(t *testing.T, d *db.DB) {

@@ -193,7 +193,7 @@ final class LocalSentWatchTests: XCTestCase {
         let rules = paused
         tables.withLock { $0 = rules }
         store.refresh()
-        _ = try await polling.value
+        try await polling.value
         XCTAssertEqual(center.requests.count, 0)
     }
 
@@ -235,13 +235,26 @@ final class LocalSentWatchTests: XCTestCase {
 
     // MARK: - Database
 
+    /// The app can start before the daemon has made the tables; its loop goes
+    /// on, and the first entry after that is told.
     func testOldDatabase() async throws {
-        for table in ["ai_local_outage", "ai_local_sent"] {
-            try drop(table)
-            let goesOn = await makeWatch().poll()
-            XCTAssertFalse(goesOn, "without \(table) there is nothing to watch")
-        }
-        XCTAssertEqual(center.requests.count, 0)
+        let outageTable = try drop("ai_local_outage")
+        let sentTable = try drop("ai_local_sent")
+        let watch = makeWatch(pollInterval: .milliseconds(10))
+        try startTicked(watch)
+        defer { watch.stop() }
+        try await Task.sleep(for: .milliseconds(100))
+        try create(sentTable)
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertEqual(center.requests.count, 0, "one of the two is not enough")
+
+        try create(outageTable)
+        let open = stamp(-3600)
+        try startOutage(open)
+        try addSent(outage: open)
+        for _ in 0..<500 where center.requests.isEmpty { try await Task.sleep(for: .milliseconds(10)) }
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertEqual(center.requests.count, 1)
     }
 
     /// A failed read is no new outage and marks none as told; the first good
@@ -252,8 +265,7 @@ final class LocalSentWatchTests: XCTestCase {
         try addSent(outage: open)
         let watch = makeWatch()
         try breakList(true)
-        let goesOn = try await poll(watch)
-        XCTAssertTrue(goesOn, "it tries again")
+        try await poll(watch)
         XCTAssertEqual(center.requests.count, 0)
         try breakList(false)
         try await poll(watch)
@@ -320,8 +332,7 @@ final class LocalSentWatchTests: XCTestCase {
     }
 
     /// One look with Slack and Email ticked.
-    @discardableResult
-    private func poll(_ watch: LocalSentWatch) async throws -> Bool {
+    private func poll(_ watch: LocalSentWatch) async throws {
         try await LocalOnlySettings.$testConfigPath.withValue(try tickedConfig()) { await watch.poll() }
     }
 
@@ -361,8 +372,17 @@ final class LocalSentWatchTests: XCTestCase {
         }
     }
 
-    private func drop(_ table: String) throws {
-        try writer.write { try $0.execute(sql: "DROP TABLE \(table)") }
+    /// Drops the table and returns the statement that makes it again.
+    private func drop(_ table: String) throws -> String {
+        try writer.write { db in
+            let sql = try String.fetchOne(db, sql: "SELECT sql FROM sqlite_master WHERE name = ?", arguments: [table])
+            try db.execute(sql: "DROP TABLE \(table)")
+            return try XCTUnwrap(sql)
+        }
+    }
+
+    private func create(_ sql: String) throws {
+        try writer.write { try $0.execute(sql: sql) }
     }
 
     /// Makes the read of the list fail while its table stays.

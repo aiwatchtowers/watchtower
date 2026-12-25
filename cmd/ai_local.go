@@ -116,8 +116,8 @@ type aiLocalStatusJSON struct {
 	ModelNames map[string]string `json:"model_names"`
 
 	// WhenUnavailable is the saved choice, wait or cloud, also while it cannot
-	// come true. CloudAllowed: the organization lets ticked data go to a
-	// provider that would be called. CloudCapable: the main provider takes it.
+	// come true. CloudAllowed: the organization lets ticked data go to the main
+	// provider. CloudCapable: the main provider takes it.
 	WhenUnavailable string `json:"when_unavailable"`
 	CloudAllowed    bool   `json:"cloud_allowed"`
 	CloudCapable    bool   `json:"cloud_capable"`
@@ -225,6 +225,7 @@ func readLocalStatus(ctx context.Context) aiLocalStatusJSON {
 		seen = lookAtServer(ctx, ai)
 		st.Models = append(st.Models, seen.models...)
 	}
+	st.spellModels()
 
 	if unread {
 		noModels := ""
@@ -276,6 +277,27 @@ func readLocalStatus(ctx context.Context) aiLocalStatusJSON {
 	return st
 }
 
+// spellModels writes each model the way our list has it, else the way the
+// server does. To Ollama upper and lower case are the same; the app compares
+// the names as text.
+func (st *aiLocalStatusJSON) spellModels() {
+	var known []string
+	for _, m := range localsetup.Models() {
+		known = append(known, m.Tag)
+	}
+	spell := func(name string) string {
+		if i := slices.IndexFunc(known, func(k string) bool { return strings.EqualFold(k, name) }); i >= 0 {
+			return known[i]
+		}
+		return name
+	}
+	for i, name := range st.Models {
+		st.Models[i] = spell(name)
+	}
+	known = append(known, st.Models...)
+	st.Model = spell(st.Model)
+}
+
 // readChoice fills in what the owner chose for a missing local model, and
 // whether it can come true. Both the file and the environment have to allow
 // it, as in localonly.SendingAllowed.
@@ -292,15 +314,17 @@ func (st *aiLocalStatusJSON) readChoice(file localOnlyFile, ai config.AIConfig) 
 }
 
 // goesToCloud is the end of the status line in an outage that goes on: from
-// when work goes to Claude or Codex, or since when it has.
+// when work goes to Claude or Codex, or, once the 30 minutes are over, since
+// when it can. Whether any went is only in Sending: the line says the same
+// before and after the first entry.
 func (st *aiLocalStatusJSON) goesToCloud(work localWork, ai config.AIConfig) string {
 	now, from := aiLocalNow(), work.outage.OpensAt()
 	st.CloudFrom = from.UTC().Format(time.RFC3339)
 	st.Sending = work.sent && work.outage.Open(now, ai.OllamaURL, ai.LocalOnly.Model)
-	if st.Sending {
-		return " · work has been going to Claude or Codex since " + sinceText(from, now)
+	if now.Before(from) {
+		return " · work goes to Claude or Codex from " + sinceText(from, now)
 	}
-	return " · work goes to Claude or Codex from " + sinceText(from, now)
+	return " · since " + sinceText(from, now) + " work can go to Claude or Codex"
 }
 
 // workWaitsText is the end of the status line while work waits; since is zero
@@ -413,8 +437,8 @@ func (st *aiLocalStatusJSON) readWork(cfg *config.Config, setting config.LocalOn
 		return work, nil
 	}
 	defer database.Close()
-	// Not a WorkError: the waiting work can be read, and the app shows an
-	// unreadable list by itself.
+	// Not a WorkError: the waiting work can be read. The app leaves out the
+	// line with the count, and Show with it; only stderr says why.
 	if err := st.readSent(database, &work); err != nil {
 		work.unread = true
 		stderrLogf("%v", err)

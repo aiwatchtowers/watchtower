@@ -46,7 +46,7 @@ package struct LocalOnlySettings: Equatable, Sendable {
 
     /// "Slack, Email and Meetings": each source once, in display order; "" for
     /// none.
-    static func names(_ sources: [Source]) -> String {
+    package static func names(_ sources: [Source]) -> String {
         let names = Source.allCases.filter(sources.contains).map(\.name)
         guard let last = names.last, names.count > 1 else { return names.joined() }
         return names.dropLast().joined(separator: ", ") + " and " + last

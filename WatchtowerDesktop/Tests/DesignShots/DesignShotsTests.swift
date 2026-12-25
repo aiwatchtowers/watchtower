@@ -299,6 +299,11 @@ final class DesignShotsTests: XCTestCase {
         try renderShots(LocalModelSetupShotFixtures.shots)
     }
 
+    /// Settings → System → Privacy with the lines of a sample profile.
+    func testOrganizationPolicyShotRenders() throws {
+        try renderShots(DesignShotCatalog.all.filter { $0.name == "settings-organization-policy" })
+    }
+
     /// What happens to ticked data without the local model, every state (same spec).
     func testLocalUnavailableShotsRender() throws {
         try renderShots(LocalUnavailableShotFixtures.shots)

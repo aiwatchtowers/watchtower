@@ -16,7 +16,7 @@ const (
 	AnswerUnknown   Answer = ""          // no check said anything
 	AnswerReady     Answer = "ready"     // the model runs on this Mac
 	AnswerRefused   Answer = "refused"   // nothing listens at the address
-	AnswerNoModel   Answer = "no_model"  // the server does not list the model
+	AnswerNoModel   Answer = "no_model"  // the server says that it has no such model
 	AnswerLate      Answer = "late"      // no answer in time
 	AnswerInvalid   Answer = "invalid"   // an answer that cannot be used, or a broken connection
 	AnswerElsewhere Answer = "elsewhere" // the server or the model is not on this Mac
@@ -41,7 +41,7 @@ func checked(err error) error {
 // AnswerFrom is the answer in the result of CheckOnThisMac, CheckLocal,
 // CheckLoaded or Look for a named model. Do not pass it the result of a Look
 // without a model: that would read as AnswerNoModel. AnswerNoModel needs a model
-// list that was read (Reachable). A zero State without an error is an address
+// list that was read (Reachable) and the server's word that it has no such model. A zero State without an error is an address
 // elsewhere, which gets no request.
 func AnswerFrom(st State, err error) Answer {
 	var failed checkError

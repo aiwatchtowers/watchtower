@@ -184,6 +184,7 @@ func TestOutage_OpensOnlyForItsServerAndModel(t *testing.T) {
 		"another name":        {"http://localhost:11434", "a", "http://127.0.0.1:11434", "a", false},
 		"another path":        {"http://localhost:11434", "a", "http://localhost:11434/v1", "a", false},
 		"another model":       {"http://localhost:11434", "a", "http://localhost:11434", "b", false},
+		"in another case":     {"http://localhost:11434", "acme:30b", "http://localhost:11434", "Acme:30B", true},
 		"the default asked":   {"http://localhost:11434", "a", "", "a", true},
 		"the default counted": {"", "a", "http://localhost:11434", "a", true},
 		"not the default":     {"http://localhost:1", "a", "", "a", false},
@@ -235,6 +236,16 @@ func TestWatch_CountsAndOpens(t *testing.T) {
 }
 
 // The row holds whole seconds: cutting since would open sending early.
+// The same model written in another case goes on being missing.
+func TestWatch_AnotherCaseOfTheNameGoesOnCounting(t *testing.T) {
+	r := newWatchRig(t)
+	r.at29()
+	r.ai.LocalOnly.Model = "Local-Model"
+	r.now = r.now.Add(time.Minute)
+	r.w.Look(context.Background())
+	assert.True(t, r.open())
+}
+
 func TestWatch_PartOfASecondNeverOpensEarly(t *testing.T) {
 	r := newWatchRig(t)
 	r.now = outageStart.Add(900 * time.Millisecond)
@@ -464,7 +475,7 @@ func TestSendingAllowed_ProvidersForbidden(t *testing.T) {
 		on         bool // the reserve
 		wantSender bool
 	}{
-		"main only, reserve on":     {[]any{"ollama", "codex"}, true, true},
+		"main only, reserve on":     {[]any{"ollama", "codex"}, true, false},
 		"main only, reserve off":    {[]any{"ollama", "codex"}, false, false},
 		"reserve only, reserve on":  {[]any{"ollama", "claude"}, true, true},
 		"reserve only, reserve off": {[]any{"ollama", "claude"}, false, true},

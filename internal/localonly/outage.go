@@ -51,7 +51,7 @@ func (o Outage) Open(now time.Time, baseURL, model string) bool {
 // empty model matches none.
 func (o Outage) GoesOn(now time.Time, baseURL, model string) bool {
 	server := serverKey(baseURL)
-	return server != "" && model != "" && o.Server == server && o.Model == model && watched(o.Seen, now.Round(0))
+	return server != "" && model != "" && o.Server == server && ollama.SameModel(o.Model, model) && watched(o.Seen, now.Round(0))
 }
 
 // serverKey is the form in which server addresses are stored and compared. It
@@ -95,12 +95,11 @@ func SendingAllowed(ai config.AIConfig) bool {
 }
 
 // SendingForbidden reports whether the organization forbids sending ticked
-// data, local AI, or every provider that could be called. The reserve is one
-// of those only while it is on.
+// data, local AI, or the main provider. An allowed reserve does not help: the
+// router never goes from a forbidden main provider to it.
 func SendingForbidden(ai config.AIConfig) bool {
-	callable := providers.Allowed(ai.ConfiguredProviderID()) == nil ||
-		(ai.Fallback.Enabled && providers.Allowed(ai.Fallback.Provider) == nil)
-	return !callable || providers.Allowed("ollama") != nil || !policy.Current().CloudWhenLocalUnavailableAllowed()
+	return providers.Allowed(ai.ConfiguredProviderID()) != nil || providers.Allowed("ollama") != nil ||
+		!policy.Current().CloudWhenLocalUnavailableAllowed()
 }
 
 // OutageWatch records how long the local model has been missing. Only the
@@ -167,7 +166,7 @@ func (w *OutageWatch) Look(ctx context.Context) {
 	// The row holds whole seconds. Since is rounded up and Seen down: neither
 	// may open sending early or keep it open longer.
 	seen := now.Truncate(time.Second)
-	if w.saved.Server == server && w.saved.Model == model && watched(w.saved.Seen, now) {
+	if w.saved.Server == server && ollama.SameModel(w.saved.Model, model) && watched(w.saved.Seen, now) {
 		extended, err := w.Extend(w.saved, seen)
 		if err != nil {
 			w.log(err)

@@ -18,6 +18,8 @@ import (
 	"watchtower/internal/digest"
 	"watchtower/internal/hub"
 	"watchtower/internal/localonly"
+	"watchtower/internal/policy"
+	"watchtower/internal/policy/policytest"
 	"watchtower/internal/tower"
 )
 
@@ -191,4 +193,60 @@ func TestSend_ButtonWhileSyncIsPaused(t *testing.T) {
 	sent := sentCalls(t, w.d)
 	require.Len(t, sent, 1)
 	assert.Equal(t, "inbox.style_sample", sent[0].Tag)
+}
+
+// Only the main provider decides, as in the router, which never goes from a
+// forbidden one to its reserve.
+func TestLocalOnlySending_OneOfTwoProvidersForbidden(t *testing.T) {
+	for name, tc := range map[string]struct {
+		allowed string
+		quota   bool     // Claude, the main provider, has none left
+		gets    []string // the providers that get the text, for each call
+	}{
+		"the main one":                           {allowed: "codex"},
+		"the reserve":                            {allowed: "claude", gets: []string{"claude"}},
+		"the reserve, the main one out of quota": {allowed: "claude", quota: true, gets: []string{"claude"}},
+	} {
+		for _, factory := range []string{"one-off", "daemon"} {
+			t.Run(name+"/"+factory, func(t *testing.T) {
+				e := newSendingEnv(t, proofRun{provider: "claude", ticked: proofSources, server: serverDown}, nil, longEnough)
+				require.True(t, e.cfg.AI.Fallback.Enabled)
+				if tc.quota {
+					e.cloud.outOfQuota(t, "claude")
+				}
+				policytest.Set(t, map[string]any{policy.KeyAllowedAIProviders: []any{"ollama", tc.allowed}})
+				_, status := e.cli(t, "ai", "local", "status")
+				var gen digest.Generator
+				if factory == "daemon" {
+					routing := newDaemonRouting(e.cfg)
+					t.Cleanup(routing.pool.Close)
+					gen = routing
+				} else {
+					gen = cliGenerator(e.cfg)
+				}
+				_, _, _, err := gen.Generate(slackCall(), "s", "u "+mark("slack", "text"), "")
+
+				var got, listed []string
+				for _, s := range e.cloud.starts(t) {
+					got = append(got, s.kind)
+				}
+				for _, s := range sentCalls(t, e.d) {
+					listed = append(listed, s.Provider)
+				}
+				assert.Equal(t, tc.gets, got)
+				assert.Equal(t, tc.gets, listed)
+				if tc.gets == nil {
+					requireLocalWait(t, err)
+					assert.NotContains(t, status, "Claude or Codex")
+					return
+				}
+				assert.Contains(t, status, "Claude or Codex")
+				if tc.quota {
+					requireLocalWait(t, err)
+					return
+				}
+				require.NoError(t, err)
+			})
+		}
+	}
 }

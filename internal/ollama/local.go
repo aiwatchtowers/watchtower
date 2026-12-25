@@ -29,7 +29,7 @@ const maxNativeAnswer = 16 << 20
 // could not be confirmed stays false or 0.
 type State struct {
 	Reachable bool // an Ollama server listed its models at the address
-	Installed bool // the server lists the model
+	Installed bool // the server lists the model, or describes it under this name
 	// OnThisMac is true only when the address is loopback and the server
 	// described the model with no sign of it running elsewhere.
 	OnThisMac bool
@@ -154,6 +154,24 @@ type replyError struct{ error }
 
 func (e replyError) Unwrap() error { return e.error }
 
+// noModelError is the server's word that it has no model of the name asked for.
+type noModelError struct{ error }
+
+func (e noModelError) Unwrap() error { return e.error }
+
+// saysNoModel reports whether a reply is Ollama's "model 'x' not found". The
+// status alone is not enough: a server without the endpoint answers 404 too.
+func saysNoModel(status int, body []byte) bool {
+	var reply struct {
+		Error string `json:"error"`
+	}
+	if status != http.StatusNotFound || json.Unmarshal(body, &reply) != nil {
+		return false
+	}
+	text := strings.ToLower(reply.Error)
+	return strings.Contains(text, "model") && strings.Contains(text, "not found")
+}
+
 func (a nativeAPI) isLoopback() (bool, error) {
 	u, err := url.Parse(a.root)
 	if err != nil {
@@ -192,7 +210,10 @@ func (a nativeAPI) checkOnThisMac(ctx context.Context, model string) (State, err
 	return a.describe(ctx, models, model)
 }
 
-// describe finds model among the server's models and asks where it runs.
+// describe finds model among the server's models and asks where it runs. The
+// server knows a model by more names than it lists ("library/name" and others),
+// so one that is not listed is asked about too, and only the server's own word
+// that it has no such model is State{Reachable} without an error.
 func (a nativeAPI) describe(ctx context.Context, models []listedModel, model string) (State, error) {
 	st := State{Reachable: true}
 	remote := HasCloudName(model)
@@ -202,7 +223,7 @@ func (a nativeAPI) describe(ctx context.Context, models []listedModel, model str
 			remote = remote || m.isRemote()
 		}
 	}
-	if !st.Installed || remote {
+	if st.Installed && remote {
 		return st, nil
 	}
 
@@ -211,14 +232,23 @@ func (a nativeAPI) describe(ctx context.Context, models []listedModel, model str
 		ModelInfo map[string]json.RawMessage `json:"model_info"`
 	}
 	if err := a.quickCall(ctx, http.MethodPost, "/api/show", map[string]any{"model": model}, &show); err != nil {
+		var none noModelError
+		if !st.Installed && errors.As(err, &none) {
+			return st, nil
+		}
 		return st, err
 	}
 	if show.isRemote() {
+		st.Installed = true
 		return st, nil
 	}
 	// Without a description, a missing cloud mark proves nothing.
 	if len(show.ModelInfo) == 0 {
 		return st, errors.New("ollama /api/show: the answer does not describe the model")
+	}
+	st.Installed = true
+	if remote {
+		return st, nil
 	}
 	st.OnThisMac = true
 	return st, nil
@@ -283,7 +313,13 @@ type listedModel struct {
 }
 
 func (m listedModel) is(model string) bool {
-	return slices.Contains([]string{m.Name, m.Model}, withTag(model))
+	return SameModel(m.Name, model) || SameModel(m.Model, model)
+}
+
+// SameModel reports whether two names are one model for Ollama: upper and lower
+// case are the same to it, and a missing tag is ":latest".
+func SameModel(a, b string) bool {
+	return strings.EqualFold(withTag(a), withTag(b))
 }
 
 // withTag adds the tag Ollama assumes when a model's name has none.
@@ -347,7 +383,11 @@ func (a nativeAPI) call(ctx context.Context, method, path string, in, out any) e
 
 	if resp.StatusCode != http.StatusOK {
 		b, _ := io.ReadAll(io.LimitReader(resp.Body, 1024))
-		return replyError{logredact.Errorf("ollama %s returned HTTP %d: %s", path, resp.StatusCode, logredact.Text(b))}
+		err := logredact.Errorf("ollama %s returned HTTP %d: %s", path, resp.StatusCode, logredact.Text(b))
+		if saysNoModel(resp.StatusCode, b) {
+			err = noModelError{err}
+		}
+		return replyError{err}
 	}
 	b, err := io.ReadAll(io.LimitReader(resp.Body, maxNativeAnswer))
 	if err != nil {

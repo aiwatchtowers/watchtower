@@ -35,6 +35,10 @@ func otherOllama(t *testing.T) func() []string {
 		mu.Lock()
 		bodies = append(bodies, r.URL.Path+" "+string(body))
 		mu.Unlock()
+		if r.URL.Path == "/api/show" && !strings.Contains(string(body), `"other"`) {
+			noSuchModel(w)
+			return
+		}
 		_, _ = io.WriteString(w, map[string]string{
 			"/api/tags":     `{"models":[{"name":"other:latest","model":"other:latest"}]}`,
 			"/api/show":     `{"details":{"format":"gguf"},"model_info":{"other.context_length":131072}}`,

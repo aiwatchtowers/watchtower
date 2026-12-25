@@ -27,12 +27,16 @@ func TestCheckAddress(t *testing.T) {
 	}
 }
 
+// noSuchModel is the real server's answer about a model it does not have.
+const noSuchModel = `{"error":"model 'acme' not found"}`
+
 // fakeOllama serves the native endpoints. Like the real server, /api/ps lists
 // nothing until /api/generate has loaded the model.
 type fakeOllama struct {
 	tags, show, ps string
 	load           string
 	status         map[string]int // path -> status, 200 when absent
+	noModel        bool           // /api/show has no such model
 	redirectTo     string         // when set, redirectPath is redirected there
 	redirectPath   string
 
@@ -81,6 +85,11 @@ func (f *fakeOllama) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case "/api/tags":
 		answer = f.tags
 	case "/api/show":
+		if f.noModel {
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = io.WriteString(w, noSuchModel)
+			return
+		}
 		answer = f.show
 	case "/api/generate":
 		answer = f.load
@@ -192,12 +201,46 @@ func TestCheckLocal_ModelNotInstalled(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := newFakeOllama()
-			f.tags = tags
+			f.tags, f.noModel = tags, true
 			st, err := CheckLocal(context.Background(), f.start(t), "acme")
 			require.NoError(t, err)
 			require.Equal(t, State{Reachable: true}, st)
-			require.Equal(t, []string{"GET /api/tags"}, f.seen())
+			require.Equal(t, []string{"GET /api/tags", "POST /api/show"}, f.seen())
 		})
+	}
+}
+
+// otherSpellings are names under which /api/show of Ollama 0.40.26 finds the
+// model that the list calls "acme:30b".
+var otherSpellings = []string{
+	"library/acme:30b",
+	"registry.ollama.ai/library/acme:30b",
+	"https://registry.ollama.ai/library/acme:30b",
+	"ollama.com/library/acme:30b",
+}
+
+func TestCheckOnThisMac_ANameTheServerDoesNotList(t *testing.T) {
+	remote := State{Reachable: true, Installed: true}
+	for _, model := range otherSpellings {
+		for name, tc := range map[string]struct {
+			model, show string
+			want        State
+		}{
+			"on this Mac":      {model, localShow, State{Reachable: true, Installed: true, OnThisMac: true}},
+			"proxied":          {model, `{"model_info":{"a":1},"remote_host":"https://example.com"}`, remote},
+			"proxied, no info": {model, `{"remote_model":"acme"}`, remote},
+			"a cloud name":     {model + "-cloud", localShow, remote},
+		} {
+			t.Run(model+", "+name, func(t *testing.T) {
+				f := newFakeOllama()
+				f.tags, f.show = `{"models":[{"name":"acme:30b","model":"acme:30b"}]}`, tc.show
+				st, err := CheckOnThisMac(context.Background(), f.start(t), tc.model)
+				require.NoError(t, err)
+				require.Equal(t, tc.want, st)
+				require.Equal(t, []string{"GET /api/tags", "POST /api/show"}, f.seen())
+				require.JSONEq(t, `{"model":"`+tc.model+`"}`, f.bodies["/api/show"])
+			})
+		}
 	}
 }
 
@@ -326,6 +369,46 @@ func TestCheckOnThisMac_DoesNotFollowRedirects(t *testing.T) {
 		require.ErrorContains(t, err, path+" returned HTTP 307")
 		require.False(t, st.OnThisMac)
 		require.Empty(t, other.seen())
+	}
+}
+
+func TestSameModel(t *testing.T) {
+	for _, tc := range []struct {
+		a, b string
+		same bool
+	}{
+		{"acme:30b", "acme:30b", true},
+		{"Acme:30B", "acme:30b", true},
+		{"acme:30b", "ACME:30b", true},
+		{"Acme", "acme:latest", true},
+		{"acme:Latest", "acme", true},
+		{"Example.com/Team/Acme", "example.com/team/acme:latest", true},
+		{"acme:30b", "acme", false},
+		{"acme:30b", "acme:3b", false},
+		{"team/acme", "acme", false},
+	} {
+		require.Equal(t, tc.same, SameModel(tc.a, tc.b), "%q %q", tc.a, tc.b)
+	}
+}
+
+// Ollama runs an installed model whatever the case its name is asked in.
+func TestCheckLocal_CaseOfTheNameDoesNotMatter(t *testing.T) {
+	entry := func(name, fields string) string {
+		return `{"models":[{"name":"` + name + `","model":"` + name + `"` + fields + `}]}`
+	}
+	for _, names := range [][2]string{{"acme:30b", "Acme:30B"}, {"Acme:30B", "acme:30b"}, {"Acme:latest", "acme"}} {
+		listed, asked := names[0], names[1]
+		f := newFakeOllama()
+		f.tags, f.ps = entry(listed, ""), entry(listed, `,"context_length":65536`)
+		st, err := CheckLocal(context.Background(), f.start(t), asked)
+		require.NoError(t, err)
+		require.Equal(t, State{Reachable: true, Installed: true, OnThisMac: true, ContextTokens: 65536}, st, asked)
+
+		f = newFakeOllama()
+		f.tags = entry(listed, `,"remote_host":"https://example.com"`)
+		st, err = CheckLocal(context.Background(), f.start(t), asked)
+		require.NoError(t, err)
+		require.Equal(t, State{Reachable: true, Installed: true}, st, "the cloud mark of %s holds for %s", listed, asked)
 	}
 }
 
