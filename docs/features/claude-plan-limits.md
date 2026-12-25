@@ -4,7 +4,7 @@ Spec: `docs/superpowers/specs/2026-11-01-plans-codex-design.md`. Plan: `docs/sup
 
 ## Summary
 
-**Usage → Plans** shows separate Claude and Codex subscription cards, published usage history and a forecast to each window's reset. All quota buckets remain available in the screen and popup; percentages are never summed. Feature id `claude-plan-limits`, config `plan_usage.enabled`, default on and `CostNone` are retained; its displayed name is **Subscription plan limits**.
+**Usage → Plans** shows separate Claude and Codex subscription cards, published usage history and a forecast to each window's reset. OpenCode has no plan limits here (each provider behind it enforces its own), so it has no card, menu line or `usage plans` source. All quota buckets remain available in the screen and popup; percentages are never summed. Feature id `claude-plan-limits`, config `plan_usage.enabled`, default on and `CostNone` are retained; its displayed name is **Subscription plan limits**.
 
 ## Sources and identity
 

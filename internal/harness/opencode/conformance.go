@@ -2,6 +2,7 @@ package opencode
 
 // unsupported are the conformance cells OpenCode cannot pass, with why.
 var unsupported = map[string]string{
+	"planusage/buckets":                     "OpenCode has no plan limits of its own: each provider it is signed in to enforces its own, and OpenCode reports none",
 	"setup/auth/signed_in":                  "the sign-in state comes from the CLI's own answer, which the suite's silent stand-in binary does not give (TestOpenCodeAuthStatus covers it)",
 	"setup/auth/signed_out":                 "the sign-in state comes from the CLI's own answer, which the suite's silent stand-in binary does not give (TestOpenCodeAuthStatus covers it)",
 	"session/session-compressed-transcript": "OpenCode's event log is never compressed (no compressed_transcript capability)",

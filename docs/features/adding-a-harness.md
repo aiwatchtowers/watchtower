@@ -321,6 +321,8 @@ too, the lost record fetched from a CLI that prints `feed/export.json`), recorde
 (`planusage/buckets`, through `ReplayPlanUsage`) and setup (`setup/…`).
 A cell either passes or is named in `Caps.Unsupported` with a reason; an
 undeclared gap, a declared cell that passes and an unknown name all fail.
+A module without the `PlanUsage` facet has no plan-usage cell, but may declare
+`planusage/buckets` with the reason it has no plan limits (OpenCode does).
 
 1. Add `func TestConformance_<id>(t *testing.T) { runModule(t) }` to
    `internal/harness/conformance/conformance_test.go`

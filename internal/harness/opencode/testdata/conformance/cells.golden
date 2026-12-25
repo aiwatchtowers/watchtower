@@ -32,6 +32,7 @@ feed/seq-gap pass
 feed/transcript pass
 feed/truncated-last-line pass
 feed/unknown-record pass
+planusage/buckets unsupported: OpenCode has no plan limits of its own: each provider it is signed in to enforces its own, and OpenCode reports none
 session/session-analytics pass
 session/session-compressed-transcript unsupported: OpenCode's event log is never compressed (no compressed_transcript capability)
 session/session-failure unsupported: a failed turn runs the Stop guard and ends as any other turn, with no agent_failed_at (no failure_signal capability)
