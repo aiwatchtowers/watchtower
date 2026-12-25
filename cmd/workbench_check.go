@@ -81,6 +81,19 @@ func init() {
 	workbenchCmd.AddCommand(workbenchCheckCmd)
 }
 
+// userHooksAgent is the display name of agent id when its hooks are a
+// user-level file (harness.UserHooks), else "".
+func userHooksAgent(id string) string {
+	h, err := harness.Lookup(harness.ID(id))
+	if err != nil {
+		return ""
+	}
+	if _, ok := harness.As[harness.UserHooks](h); !ok {
+		return ""
+	}
+	return h.Info().DisplayName
+}
+
 func runWorkbenchCheck(cmd *cobra.Command, _ []string) error {
 	ctx := cmd.Context()
 	if ctx == nil {
@@ -94,6 +107,11 @@ func runWorkbenchCheck(cmd *cobra.Command, _ []string) error {
 	}
 	h, flagErr := legacyHookModule(cmd, "check", workbenchCheckFlagAgent)
 	if flagErr != nil {
+		if name := userHooksAgent(workbenchCheckFlagAgent); name != "" {
+			return fmt.Errorf("--agent %[1]s: %[2]s's hooks are its user-level file (integrate user-setup --agent %[1]s) "+
+				"and run `workbench hook --agent %[1]s`, never this command; for the drift report run `workbench check --%[3]s N` without --agent",
+				workbenchCheckFlagAgent, name, workbenchFlag)
+		}
 		return flagErr
 	}
 	if h.Caps().Session.LaunchHooks {
