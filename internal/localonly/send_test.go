@@ -82,6 +82,13 @@ func newSendRig(t *testing.T) *sendRig {
 	return r
 }
 
+// logged keeps the lines of the log from now on.
+func (r *sendRig) logged() *recorder {
+	lines := &recorder{}
+	r.d.Logf = func(format string, args ...any) { lines.add(fmt.Sprintf(format, args...)) }
+	return lines
+}
+
 func (r *sendRig) outage() Outage {
 	now := time.Now().Round(0)
 	return Outage{Since: now.Add(-r.age), Seen: now.Add(-r.seenAgo), Server: "http://localhost:11434", Model: "local-model"}
@@ -496,6 +503,7 @@ func TestSend_EntryBeforeText(t *testing.T) {
 // A leaf that does not say whom it asks gets nothing.
 func TestSend_NoProviderNoted(t *testing.T) {
 	r := newSendRig(t)
+	logged := r.logged()
 	r.cloud.on = func(ctx context.Context, _ int, _ string) (string, error) {
 		if err := digest.CheckSend(ctx); err != nil {
 			return "", err
@@ -505,6 +513,7 @@ func TestSend_NoProviderNoted(t *testing.T) {
 	}
 	_, err := call(background("digest.channel"), r.wrap())
 	r.requireWaits(t, err, ModelMissing)
+	assert.Contains(t, logged.all(), "local model: digest.channel waits: Model isn't installed (the provider was not named, or takes no ticked data)")
 
 	t.Run("the note of the first attempt is not the second's", func(t *testing.T) {
 		r := newSendRig(t)
@@ -564,12 +573,14 @@ func TestSend_OnlyTheGuardGetsPastCheckLeaving(t *testing.T) {
 // A leaf that lost the guard's check refuses, and the guard does not try again.
 func TestSend_WithoutTheLastCheckNothingLeaves(t *testing.T) {
 	r := newSendRig(t)
+	logged := r.logged()
 	ask := r.cloud.on
 	r.cloud.on = func(ctx context.Context, n int, user string) (string, error) {
 		return ask(digest.WithSendCheck(ctx, func() error { return nil }), n, user)
 	}
 	_, err := call(background("digest.channel"), r.wrap())
 	r.requireWaits(t, err, ModelMissing)
+	assert.Contains(t, logged.all(), "local model: digest.channel waits: Model isn't installed (the last check was lost on the way)")
 	assert.Len(t, r.cloud.tags(), 1)
 }
 

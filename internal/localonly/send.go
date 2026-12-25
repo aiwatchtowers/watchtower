@@ -143,6 +143,7 @@ func (s *cloudSend) check(ctx context.Context) error {
 		return nil // unticked meanwhile: a cloud call like any other
 	}
 	if !noted || !providers.TakesTicked(provider) {
+		c.logWaiting(c.run, s.away.Reason, "the provider was not named, or takes no ticked data")
 		return s.refuse(s.away)
 	}
 	if provider == "" {
@@ -215,6 +216,7 @@ func (s *cloudSend) leaving(ctx context.Context) error {
 	_ = digest.CheckSend(ctx) // only reached counts: another check may stand there
 	s.probing = false
 	if !s.reached {
+		s.call.logWaiting(s.call.run, s.away.Reason, "the last check was lost on the way")
 		return s.refuse(s.away)
 	}
 	return nil
