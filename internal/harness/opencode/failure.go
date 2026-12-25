@@ -117,7 +117,7 @@ func typeFailure(err error) error {
 		return failure(providers.Capability, logredact.Errorf(
 			"OpenCode was stopped, because it used a tool that this call does not allow (%w): %s", acpkit.ErrToolRefused, logredact.Text(redact(err.Error()))))
 	case errors.Is(err, acpkit.ErrCrashed):
-		if exitedCleanly(err) {
+		if errors.Is(err, acpkit.ErrCleanExit) {
 			if category := stderrCategory(err); category != providers.Unknown {
 				return described(category, err.Error())
 			}
@@ -134,39 +134,43 @@ func typeFailure(err error) error {
 // exit is then an answer that never came, unless OpenCode said why on stderr.
 // Before the prompt it is a process that did not start, a crash as any other.
 func typePromptFailure(err error) error {
-	if exitedCleanly(err) && stderrCategory(err) == providers.Unknown {
+	if errors.Is(err, acpkit.ErrCleanExit) && stderrCategory(err) == providers.Unknown {
 		return failure(providers.InvalidOutput, logredact.Errorf(
 			"OpenCode ended without finishing its answer: %s", logredact.Text(redact(err.Error()))))
 	}
 	return typeFailure(err)
 }
 
-// exitedCleanly reports an agent that ended with status 0. The kit tells the
-// status only in its text.
-func exitedCleanly(err error) bool {
-	return errors.Is(err, acpkit.ErrCrashed) && strings.HasPrefix(err.Error(), "acp agent exited (exit status 0)")
-}
-
-// stderrRules type what OpenCode says on stderr as it exits, the first match
+// stderrRules type the last line OpenCode wrote to stderr, the first match
 // wins. UNVERIFIED: no capture has such an exit, so these are the phrases of
-// the other CLIs. A text that matches none is Unknown, never a guess.
-var stderrRules = []struct {
-	category providers.ErrorCategory
-	says     *regexp.Regexp
-}{
-	{providers.Quota, regexp.MustCompile(`(?i)free usage limit reached`)},
-	{providers.RateLimit, regexp.MustCompile(`(?i)\brate[ _-]?limit(ed)?\b|too many requests|\b(http|status|error|code)[:= ]*429\b`)},
-	{providers.Auth, regexp.MustCompile(`(?i)not (logged|signed) in|not authenticated|authentication required|\bunauthorized\b|\b(http|status|error|code)[:= ]*401\b`)},
-}
+// the other CLIs.
+var (
+	stderrRules = []struct {
+		category providers.ErrorCategory
+		says     *regexp.Regexp
+	}{
+		{providers.Quota, regexp.MustCompile(`(?i)free usage limit reached`)},
+		{providers.RateLimit, regexp.MustCompile(`(?i)\brate[ _-]?limit(ed\b| (reached|exceeded|hit)\b)|too many requests|\b(http|status|error|code)[:= ]*429\b`)},
+		{providers.Auth, regexp.MustCompile(`(?i)not (logged|signed) in|not authenticated|authentication required|\bunauthorized\b|\b(http|status|error|code)[:= ]*401\b`)},
+	}
+	saysError = regexp.MustCompile(`(?i)^(\w*error|fatal)\b`)
+)
 
-// stderrCategory is the category of what a dead agent left on stderr.
+// stderrCategory is the category of what a dead agent said last on stderr. A
+// line counts only when it starts as an error or with the phrase itself: a log
+// line may well tell of an MCP server's 401. All else is Unknown.
 func stderrCategory(err error) providers.ErrorCategory {
 	_, said, _ := strings.Cut(err.Error(), "; stderr: ")
-	if category, ok := errorTypes[errorType.FindString(said)]; ok {
-		return category
+	said = strings.TrimSpace(said)
+	said = strings.TrimSpace(said[strings.LastIndexByte(said, '\n')+1:])
+	isError := saysError.MatchString(said)
+	for _, at := range errorType.FindAllStringIndex(said, -1) {
+		if category, ok := errorTypes[said[at[0]:at[1]]]; ok && (isError || at[0] == 0) {
+			return category
+		}
 	}
 	for _, rule := range stderrRules {
-		if rule.says.MatchString(said) {
+		if at := rule.says.FindStringIndex(said); at != nil && (isError || at[0] == 0) {
 			return rule.category
 		}
 	}

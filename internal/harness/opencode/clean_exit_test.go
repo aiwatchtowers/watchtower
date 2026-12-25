@@ -31,6 +31,7 @@ func TestOpenCodeLLMCleanExit(t *testing.T) {
 		"at session/new":               {answers: started[:1], want: providers.Transport},
 		"after the prompt":             {answers: started, want: providers.InvalidOutput},
 		"after a part of the text":     {answers: append(started[:2:2], saysHello), want: providers.InvalidOutput},
+		"in the middle of a line":      {answers: append(started[:2:2], cutLine), want: providers.InvalidOutput},
 		"signed out":                   {answers: started, stderr: "Not logged in", want: providers.Auth},
 		"signed out before the prompt": {stderr: "Not logged in", want: providers.Auth},
 		"429":                          {answers: started, stderr: "Error: HTTP 429 from the provider", want: providers.RateLimit},
@@ -72,12 +73,45 @@ type exited string
 func (e exited) Error() string      { return "acp agent exited (" + string(e) + ")" }
 func (exited) Is(target error) bool { return target == acpkit.ErrCrashed }
 
+// Only an error OpenCode ended with types a clean exit: its log tells of other
+// servers' 401 and of limits that are not reached.
+func TestOpenCodeStderrCategory(t *testing.T) {
+	for said, want := range map[string]providers.ErrorCategory{
+		"Not logged in":                                         providers.Auth,
+		"INFO ready\nError: Unauthorized\n":                     providers.Auth,
+		"Error: provider.registry: provider.auth: key rejected": providers.Auth,
+		"HTTP 429 Too Many Requests":                            providers.RateLimit,
+		"Error: rate limit exceeded":                            providers.RateLimit,
+		"Free usage limit reached":                              providers.Quota,
+		"Error: HTTP 429\nINFO retried, going on":               providers.Unknown,
+		"INFO service=provider.auth loaded":                     providers.Unknown,
+		"INFO mcp server docs: 401 Unauthorized":                providers.Unknown,
+		"WARN mcp docs status=401":                              providers.Unknown,
+		"INFO rate limit remaining 99":                          providers.Unknown,
+		"rate limit: 4999 of 5000 remaining":                    providers.Unknown,
+		"telemetry upload failed: status 429":                   providers.Unknown,
+		"INFO free usage limit reached banner cached":           providers.Unknown,
+		"listening on port 42900":                               providers.Unknown,
+		"":                                                      providers.Unknown,
+	} {
+		assert.Equal(t, want, stderrCategory(errors.New("acp agent exited (exit status 0); stderr: "+said)), said)
+	}
+}
+
+// cutLine is the start of a message that the exit cuts short.
+const cutLine = `{"jsonrpc":"2.0","method":"session/upd`
+
 // cleanExitAgent answers each request with the next of answers, says stderr
 // and exits with status 0: on the request behind the last answer, or right
 // after a text, which belongs to the prompt that is on.
 func cleanExitAgent(answers []string, stderr string) string {
 	script, last := "", ""
 	for id, answer := range answers {
+		if answer == cutLine {
+			script += "read -r _; printf '" + cutLine + "'\n"
+			last = saysHello
+			continue
+		}
 		script += "read -r _; echo '" + strings.ReplaceAll(answer, "%ID%", strconv.Itoa(id+1)) + "'\n"
 		last = answer
 	}
