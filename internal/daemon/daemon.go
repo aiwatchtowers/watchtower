@@ -285,9 +285,9 @@ type Daemon struct {
 	peopleAttemptDate   string // YYYY-MM-DD the counter below is for
 	peopleAttempts      int
 
-	// mentionsBackfilledFrom is the floor of the last mention backfill that
+	// mentionsBackfilled is the mentionsMark of the last mention backfill that
 	// succeeded (onSlackBackfillDone); in memory only.
-	mentionsBackfilledFrom time.Time
+	mentionsBackfilled string
 
 	// noOwnerLoggedDay maps a phase to the UTC day its "no owner identity"
 	// skip line was last printed (logNoOwnerOnce).

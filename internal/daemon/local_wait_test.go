@@ -282,6 +282,31 @@ func TestPeople_BackfillSpentAttemptsLetTheMentionsRun(t *testing.T) {
 	assert.Equal(t, 2, mentionRuns(), "an older floor has mentions of its own")
 }
 
+// An account added, or one whose user became known, while people wait: its
+// mentions are backfilled before the stamp, once.
+func TestPeople_BackfillMentionsOfAnAccountAddedWhilePeopleWait(t *testing.T) {
+	gen := &tagGenerator{reply: map[string]string{"people.batch": onePersonLeftOut}, err: map[string]error{"people.reduce": errServerDown}}
+	d, mentionRuns := backfillHookSetup(t, gen, true)
+	floor := time.Now().AddDate(0, 0, -30)
+	steps := func() {
+		for range 2 {
+			require.True(t, digest.ProviderDeferred(d.onSlackBackfillDone(asBackground(), floor)))
+		}
+	}
+	steps()
+	require.Equal(t, 1, mentionRuns())
+
+	id, err := d.db.CreateSlackAccount(db.SlackAccount{TeamID: "T2", TeamDomain: "second"})
+	require.NoError(t, err)
+	steps()
+	assert.Equal(t, 1, mentionRuns(), "nothing to look for while its user is not known")
+	_, err = d.db.Exec(`UPDATE slack_accounts SET current_user_id = 'U9' WHERE id = ?`, id)
+	require.NoError(t, err)
+	steps()
+	assert.Equal(t, 2, mentionRuns())
+	assert.False(t, d.historyBackfillHooksDone())
+}
+
 // A failure of the cloud is not limited, whether the switch is on or off:
 // every Step retries both hooks and no attempts are counted.
 func TestPeople_BackfillCloudFailureIsNotLimited(t *testing.T) {

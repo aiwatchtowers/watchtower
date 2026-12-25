@@ -258,7 +258,7 @@ func (d *Daemon) onSlackBackfillDone(ctx context.Context, floor time.Time) error
 		}
 	}
 	var err error
-	if localFailures == 0 && !waiting || !d.mentionsBackfilledFrom.Equal(floor) {
+	if localFailures == 0 && !waiting || d.mentionsBackfilled == "" || d.mentionsBackfilled != d.mentionsMark(floor) {
 		err = d.backfillMentions(ctx, floor)
 	}
 	if localFailures >= maxDailyAIAttempts {
@@ -284,6 +284,7 @@ func (d *Daemon) backfillMentions(ctx context.Context, floor time.Time) error {
 	if !d.config.Inbox.Enabled || d.inboxPipe == nil {
 		return nil
 	}
+	mark := d.mentionsMark(floor) // before the run: an account may be added meanwhile
 	res, err := d.inboxPipe.BackfillMentions(ctx, floor, false)
 	if err != nil {
 		d.logger.Printf("history backfill: mention backfill: %v", err)
@@ -291,8 +292,25 @@ func (d *Daemon) backfillMentions(ctx context.Context, floor time.Time) error {
 	}
 	d.logger.Printf("history backfill: mention backfill created %d item(s) from %d candidate(s)",
 		res.TotalCreated, res.TotalCandidates)
-	d.mentionsBackfilledFrom = floor
+	d.mentionsBackfilled = mark
 	return nil
+}
+
+// mentionsMark names what a mention backfill covers: its floor and the accounts
+// with a known user. Empty when they cannot be read.
+func (d *Daemon) mentionsMark(floor time.Time) string {
+	accounts, err := d.db.ListEnabledSlackAccounts()
+	if err != nil {
+		d.logger.Printf("history backfill: %v", err)
+		return ""
+	}
+	mark := strconv.FormatInt(floor.Unix(), 10)
+	for _, a := range accounts {
+		if a.CurrentUserID != "" {
+			mark += fmt.Sprintf(" %d:%s", a.ID, a.CurrentUserID)
+		}
+	}
+	return mark
 }
 
 func (d *Daemon) backfillPeople(ctx context.Context, floor time.Time) (err error) {
