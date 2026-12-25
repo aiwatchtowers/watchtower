@@ -16,10 +16,9 @@ import (
 // known — no or an invalid env var, a gone row, a row of another workbench —
 // or the binary path cannot be read; a read failure is one stderr line, never
 // a failed brief.
-func briefCleanupLine(database *db.DB, workbenchID int64) string {
-	sessionID, ok, err := terminalSessionRowID()
-	if err != nil || !ok {
-		return "" // an invalid env var is already reported by recordTerminalSessionID
+func briefCleanupLine(database *db.DB, workbenchID, sessionID int64) string {
+	if sessionID == 0 {
+		return ""
 	}
 	row, err := database.GetTerminalSession(sessionID)
 	if err != nil {

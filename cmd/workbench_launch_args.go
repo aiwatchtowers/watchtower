@@ -156,8 +156,13 @@ func prepareLaunchRow(ctx context.Context, cfg *config.Config, agent string, wor
 	if row.Kind != agent || row.WorkbenchID.Int64 != workbenchID {
 		return nil, fmt.Errorf("terminal session %d is not a %s session of workbench %d", rowID, agent, workbenchID)
 	}
+	session := row.AgentSessionID.String
+	brief := func(ctx context.Context) string {
+		return launchBrief(cfg)(ctx, database, sessionstart.BriefRequest{Workbench: workbenchID, Row: rowID, Agent: agent,
+			Resume: sessionstart.ConversationRan(ctx, database, rowID, session)})
+	}
 	return sessionstart.PrepareSession(ctx, agent, row.FolderPath, harness.PrepareInput{Workspace: filepath.Dir(cfg.DBPath()), DBPath: cfg.DBPath(),
-		Row: rowID, SessionID: row.AgentSessionID.String, HookBinary: bin, LoginEnv: loginShellEnv}, workbenchID) //nolint:wrapcheck // says what failed
+		Row: rowID, SessionID: session, HookBinary: bin, LoginEnv: loginShellEnv, Brief: brief}, workbenchID) //nolint:wrapcheck // says what failed
 }
 
 // launchArgsOutput is the verb's JSON: the launch, and a line for the owner

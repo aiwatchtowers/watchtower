@@ -148,7 +148,7 @@ session/session-older-event pass
 session/session-permission unsupported: a permission prompt is a state only: no process holds it for an answer (no permission_wait capability, spec P4)
 session/session-phone-refusals unsupported: no permission_wait capability, so the phone can neither answer a prompt nor interrupt
 session/session-prompt pass
-session/session-start-sources unsupported: no SessionStart hook: the app chooses the session id, and a conversation the owner switches to in the TUI is not followed (plugin_test.ts: another top-level session writes nothing)
+session/session-start-sources unsupported: no SessionStart hook: the workbench brief is a file every launch writes and the session's config names as instructions (TestOpenCodeBrief), the app chooses the session id, and a conversation the owner switches to in the TUI is not followed (plugin_test.ts: another top-level session writes nothing)
 session/session-stop pass
 session/session-subagent-feed pass
 session/session-subagents unsupported: no subagent start or stop hook: the plugin itself keeps the session working while a child runs (plugin_test.ts: idle with running child; its effect on the row: TestOpenCodeIdleWithRunningChildStaysWorking)

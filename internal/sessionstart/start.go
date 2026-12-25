@@ -101,6 +101,11 @@ type Deps struct {
 	// LoginEnv is the owner's login shell environment for an agent's session
 	// files (harness.PrepareInput.LoginEnv); nil reads this process's.
 	LoginEnv func() map[string]string
+	// Brief builds the workbench brief of a session about to launch, for an
+	// agent that takes it from a file of its session and not from a hook
+	// (harness.PrepareInput.Brief). It never fails: a brief that cannot be
+	// built is a line that says so. nil = such an agent starts without one.
+	Brief func(ctx context.Context, d *db.DB, r BriefRequest) string
 	// Integrate installs the workbench integration in a worktree a start
 	// just made (`workbench worktree create`'s install: the skill, the
 	// hooks and its own `claude mcp add`); nil installs nothing.
@@ -145,6 +150,14 @@ type Deps struct {
 	// gitRun runs the placement's git (nil = a real process); the tests'
 	// recorder.
 	gitRun workbenchcheck.Runner
+}
+
+// BriefRequest is the session Deps.Brief is for. Resume is false for the
+// first launch of its conversation.
+type BriefRequest struct {
+	Workbench, Row int64
+	Agent          string
+	Resume         bool
 }
 
 func (d Deps) now() time.Time {
@@ -1501,8 +1514,14 @@ func launch(ctx context.Context, d Deps, c *sessionhost.Client, wb, row, gen int
 		failed("the launch could not be built")
 		return run, err
 	}
-	env, err := PrepareSession(ctx, m.Agent, dir, harness.PrepareInput{Workspace: filepath.Dir(d.DBPath), DBPath: d.DBPath, Row: row,
-		SessionID: m.SessionID, HookBinary: d.CLIPath, LoginEnv: d.LoginEnv}, wb)
+	in := harness.PrepareInput{Workspace: filepath.Dir(d.DBPath), DBPath: d.DBPath, Row: row,
+		SessionID: m.SessionID, HookBinary: d.CLIPath, LoginEnv: d.LoginEnv}
+	if d.Brief != nil {
+		in.Brief = func(ctx context.Context) string {
+			return d.Brief(ctx, d.DB, BriefRequest{Workbench: wb, Row: row, Agent: m.Agent, Resume: m.Resume})
+		}
+	}
+	env, err := PrepareSession(ctx, m.Agent, dir, in, wb)
 	if err != nil {
 		failed("the session's files could not be prepared: " + err.Error())
 		return run, fmt.Errorf("session %d did not launch: %w", row, err)

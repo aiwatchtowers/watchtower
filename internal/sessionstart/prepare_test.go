@@ -674,7 +674,8 @@ func TestPrepareSessionBesideAStart(t *testing.T) {
 func TestPrepareSession_NothingForTheOthers(t *testing.T) {
 	ws := t.TempDir()
 	for _, agent := range []string{"", "shell", "claude", "codex"} {
-		env, err := PrepareSession(t.Context(), agent, ws, harness.PrepareInput{Workspace: ws, Row: 1}, 1)
+		env, err := PrepareSession(t.Context(), agent, ws, harness.PrepareInput{Workspace: ws, Row: 1,
+			Brief: func(context.Context) string { t.Errorf("a brief was built for %q", agent); return "" }}, 1)
 		require.NoError(t, err, agent)
 		assert.Empty(t, env, agent)
 	}
@@ -828,4 +829,39 @@ func TestCheckWatchmanStart(t *testing.T) {
 	assert.NoError(t, p.CheckWatchmanStart(context.Background(), "no-such-agent"))
 	def = "claude"
 	assert.NoError(t, p.CheckWatchmanStart(context.Background(), ""))
+}
+
+// Every launch hands the agent a new workbench brief of its own row, built
+// for how it starts; an earlier launch's never stays.
+func TestStartWritesTheBrief(t *testing.T) {
+	w := newWorld(t)
+	d := w.preparedDeps()
+	var asked []BriefRequest
+	d.Brief = func(_ context.Context, database *db.DB, r BriefRequest) string {
+		assert.Same(t, w.db, database)
+		asked = append(asked, r)
+		return "brief " + strconv.Itoa(len(asked))
+	}
+	tid := w.target("Ship it")
+	res, err := Start(context.Background(), d, handlers.StartRequest{Workbench: w.wb, Target: ptr(tid), Place: "folder"})
+	require.NoError(t, err)
+	w.launched(res.SessionID)
+	file := filepath.Join(w.sessionDir(res.SessionID), "workbench-brief.md")
+	brief := func() string {
+		b, err := os.ReadFile(file)
+		require.NoError(t, err)
+		return string(b)
+	}
+	assert.Equal(t, "brief 1\n", brief())
+	assert.NotContains(t, w.stubFile("argv", res.SessionID), "brief 1", "never in the prompt")
+
+	w.reapAll()
+	_, err = Start(context.Background(), d, handlers.StartRequest{Workbench: w.wb, Target: ptr(tid), OpenExisting: true})
+	require.NoError(t, err)
+	w.launched(res.SessionID)
+	assert.Equal(t, "brief 2\n", brief())
+	r := BriefRequest{Workbench: w.wb, Row: res.SessionID, Agent: string(opencode.ID)}
+	resumed := r
+	resumed.Resume = true
+	assert.Equal(t, []BriefRequest{r, resumed}, asked)
 }

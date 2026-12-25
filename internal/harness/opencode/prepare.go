@@ -28,8 +28,11 @@ const (
 	// tempMark is in the name of every file fsutil.WriteFileAtomic writes
 	// before its rename.
 	tempMark = ".tmp-"
+	// briefName is the workbench brief, named in the config's "instructions".
+	briefName = "workbench-brief.md"
 	// lockWait bounds the wait for another launcher preparing the same
-	// session: its work is a few small files.
+	// session: its work is a few small files and the brief (some seconds at
+	// worst).
 	lockWait = 30 * time.Second
 )
 
@@ -39,10 +42,11 @@ var writeFile = fsutil.WriteFileAtomic
 
 // PrepareSession writes the session's OpenCode config folder,
 // <workspace>/sessions/<row>/opencode (spec P9): links to the owner's global
-// config entries, the plugin, then the config files, so a config never
-// names a plugin that is not there. Two launchers of one row take turns
-// (prepare.lock) and write the same content; one that died half-way is
-// repaired by the next. The plugin's events.jsonl and plugin.log are never
+// config entries, the plugin, the workbench brief, then the config files, so
+// a config never names a file that is not there. Two launchers of one row
+// take turns (prepare.lock) and write the same content but for the brief,
+// where the later and so newer one stands; one that died half-way is repaired
+// by the next. The plugin's events.jsonl and plugin.log are never
 // touched, nor is anything in the owner's folder.
 func (module) PrepareSession(ctx context.Context, s harness.PrepareInput) ([]string, error) {
 	if !filepath.IsAbs(s.Workspace) || !filepath.IsAbs(s.DBPath) || s.Row <= 0 {
@@ -72,7 +76,7 @@ func (module) PrepareSession(ctx context.Context, s harness.PrepareInput) ([]str
 	}
 	defer unlock()
 	dir = filepath.Join(dir, bareName)
-	notices, err := writeSessionFiles(dir, ownerConfigDir(s.LoginEnv), s)
+	notices, err := writeSessionFiles(ctx, dir, ownerConfigDir(s.LoginEnv), s)
 	if err != nil {
 		return nil, fmt.Errorf("opencode session: %w", err)
 	}
@@ -92,7 +96,7 @@ func (module) PrepareSession(ctx context.Context, s harness.PrepareInput) ([]str
 }
 
 // writeSessionFiles writes dir's content, under the session's lock.
-func writeSessionFiles(dir, owner string, s harness.PrepareInput) (notices []string, err error) {
+func writeSessionFiles(ctx context.Context, dir, owner string, s harness.PrepareInput) (notices []string, err error) {
 	plugins := filepath.Join(dir, pluginsDir)
 	own := filepath.Join(plugins, pluginName)
 	plugin, err := renderPlugin(pluginParams{Binary: s.HookBinary, Dir: dir})
@@ -138,9 +142,13 @@ func writeSessionFiles(dir, owner string, s harness.PrepareInput) (notices []str
 	if err := writeFile(filepath.Join(own, "index.ts"), plugin, 0o600); err != nil {
 		return nil, fmt.Errorf("installing the plugin: %w", errClean(err))
 	}
+	brief, err := writeBrief(ctx, dir, s)
+	if err != nil {
+		return nil, err
+	}
 	docs, more := ownerConfig(owner)
 	notices = append(notices, more...)
-	docs, more = sessionConfig(docs, s)
+	docs, more = sessionConfig(docs, s, brief)
 	notices = append(notices, more...)
 	// The first file goes last: OpenCode is started only when all are there.
 	for _, d := range slices.Backward(docs) {
@@ -160,6 +168,26 @@ func writeSessionFiles(dir, owner string, s harness.PrepareInput) (notices []str
 		}
 	}
 	return notices, nil
+}
+
+// writeBrief writes the session's workbench brief in dir and returns its
+// path. OpenCode has no hook that adds text at a session's start: it reads
+// the files its config names in "instructions", after the owner's AGENTS.md,
+// and tells a resumed or running session what changed in one. The brief is
+// built under the session's lock, so the last writer's is the newest; an
+// earlier launch's never stays, "" and no file when there is none to give.
+func writeBrief(ctx context.Context, dir string, s harness.PrepareInput) (path string, err error) {
+	path = filepath.Join(dir, briefName)
+	if s.Brief == nil {
+		if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return "", fmt.Errorf("removing an old workbench brief: %w", errClean(err))
+		}
+		return "", nil
+	}
+	if err := writeFile(path, []byte(s.Brief(ctx)+"\n"), 0o600); err != nil {
+		return "", fmt.Errorf("writing the workbench brief: %w", errClean(err))
+	}
+	return path, nil
 }
 
 // linkedFolders is every owner folder this session was ever linked to, with
@@ -223,7 +251,7 @@ func ensureDir(dir string) error {
 }
 
 // removeTemps drops the temp files a launcher that died left in dir; one of a
-// config file holds what the config does.
+// config file holds what the config does, one of the brief board text.
 func removeTemps(dir string) error {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
@@ -231,7 +259,8 @@ func removeTemps(dir string) error {
 	}
 	for _, e := range entries {
 		if e.Type().IsRegular() && (strings.HasPrefix(e.Name(), configName+tempMark) ||
-			strings.HasPrefix(e.Name(), configName+"c"+tempMark) || strings.HasPrefix(e.Name(), "index.ts"+tempMark)) {
+			strings.HasPrefix(e.Name(), configName+"c"+tempMark) || strings.HasPrefix(e.Name(), "index.ts"+tempMark) ||
+			strings.HasPrefix(e.Name(), briefName+tempMark)) {
 			if err := os.Remove(filepath.Join(dir, e.Name())); err != nil {
 				return fmt.Errorf("removing an unfinished file: %w", errClean(err))
 			}
@@ -241,11 +270,13 @@ func removeTemps(dir string) error {
 }
 
 // sessionConfig is the session's config files: docs (the owner's) with the
-// workbench MCP server, the plugin and the skill folders in the last one,
-// which wins, and defaultAsk where addDefaultAsk puts it. A key of the
+// workbench MCP server, the plugin, the skill folders and the brief's path
+// ("" = none) in the last one, which wins, and defaultAsk where addDefaultAsk
+// puts it. OpenCode reads the "instructions" of every file, in order, so the
+// brief comes after all of the owner's. A key of the
 // owner's in a shape OpenCode does not take is replaced where ours goes, and
 // a line says so.
-func sessionConfig(docs []document, s harness.PrepareInput) ([]document, []string) {
+func sessionConfig(docs []document, s harness.PrepareInput, brief string) ([]document, []string) {
 	switch len(docs) {
 	case 0:
 		docs = []document{{name: configName}}
@@ -306,6 +337,14 @@ func sessionConfig(docs []document, s harness.PrepareInput) ([]document, []strin
 			skills = append(skills, quoteJSON(dir))
 		}
 		*last = last.set("skills", listJSON(skills))
+	}
+	if brief != "" {
+		raw, there := last.get("instructions")
+		all, ok := parseList(raw)
+		if there && !ok {
+			bad("instructions")
+		}
+		*last = last.set("instructions", listJSON(append(all, quoteJSON(brief))))
 	}
 	return docs, append(notices, addDefaultAsk(docs)...)
 }
