@@ -86,7 +86,10 @@ final class ProviderConnectionTests: XCTestCase {
         XCTAssertFalse(model.testing)
     }
     func testMetadataAndTestErrorsHaveDifferentRetryDetailsAndNoFalseSuccess() async {
-        let model = ProviderConnection(metadata: { _ in throw URLError(.cannotConnectToHost) },
+        // Its own catalog: another class's fixture rows in the shared one
+        // carry no default models.
+        let catalog = AIModelCatalog(providers: [row("codex", kind: "cli", strong: "sol")])
+        let model = ProviderConnection(catalog: catalog, metadata: { _ in throw URLError(.cannotConnectToHost) },
                                        test: { _ in throw URLError(.timedOut) })
         await model.check(selected(), policy: .init())
         XCTAssertEqual(model.result, ProviderConnection.metadataFailure)
