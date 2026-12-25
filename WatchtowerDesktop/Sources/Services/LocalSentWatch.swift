@@ -51,7 +51,7 @@ final class LocalSentWatch {
         pollTask?.cancel()
         pollTask = Task { [weak self, pollInterval] in
             while !Task.isCancelled {
-                guard await self?.poll() == true else { return }
+                guard await self?.poll() != nil else { return }
                 try? await Task.sleep(for: pollInterval)
             }
         }
@@ -62,10 +62,9 @@ final class LocalSentWatch {
         pollTask = nil
     }
 
-    /// One look at the list. False when the database is older than the list:
-    /// there is nothing to watch.
-    @discardableResult
-    func poll() async -> Bool {
+    /// One look at the list. A database older than the list has nothing to tell
+    /// yet: the daemon makes the tables, also while the app runs.
+    func poll() async {
         let at = now()
         // After a long gap (the Mac slept) the look is a start again.
         let atStart = lastRead.map { at.timeIntervalSince($0) > Self.seenValid } ?? true
@@ -76,22 +75,22 @@ final class LocalSentWatch {
                 guard try LocalSentQueries.tablesExist(db) else { return nil }
                 return (try LocalSentQueries.newest(db), atStart ? try LocalSentQueries.openOutage(db) : nil)
             }
-            guard let read else { return false }
+            guard let read else { return }
             (newest, open) = read
         } catch {
             if !Task.isCancelled { NSLog("LocalSentWatch: read failed: %@", String(describing: error)) }
-            return true
+            return
         }
-        guard !Task.isCancelled else { return true }
+        guard !Task.isCancelled else { return }
         guard let newest, newest.outage != defaults.string(forKey: Self.toldKey) else {
             lastRead = at
-            return true
+            return
         }
         // What was sent while nobody looked is news only while it goes on.
         let isNews = !atStart || goesOn(newest.outage, open: open, at: at)
         if isNews {
             _ = await routes.waitUntilLoaded(timeout: Self.rulesWait)
-            guard !Task.isCancelled else { return true }
+            guard !Task.isCancelled else { return }
         }
         lastRead = at
         defaults.set(newest.outage, forKey: Self.toldKey)
@@ -102,7 +101,6 @@ final class LocalSentWatch {
         if isNews, !ticked.isEmpty {
             notifier.sendLocalSentNotice(sources: ticked, reason: newest.reason)
         }
-        return true
     }
 
     private func goesOn(_ outage: String, open: LocalSentQueries.Outage?, at: Date) -> Bool {
