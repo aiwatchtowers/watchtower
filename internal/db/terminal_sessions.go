@@ -1342,7 +1342,9 @@ func sessionNullText(s string) any {
 
 // RowAgentSessionIDs are the current agent session ids of every terminal session row,
 // closed, finished and delete-requested ones included: such a row can still
-// be reopened, so its per-session launch files are kept.
+// be reopened (an Undo keeps a delete-requested one), so its per-session launch
+// files are kept. For the launch-file cleanup only: any other reader of the
+// table leaves deleting rows out (NotDeletingSQL).
 func (db *DB) RowAgentSessionIDs() (map[string]bool, error) {
 	rows, err := db.Query(`SELECT agent_session_id FROM terminal_sessions WHERE COALESCE(agent_session_id, '') <> ''`)
 	if err != nil {
