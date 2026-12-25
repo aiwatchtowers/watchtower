@@ -11,6 +11,9 @@ import XCTest
 @MainActor
 final class LocalOnlySettingsFormTests: XCTestCase {
     private let cli = LocalOnlyCLI()
+    private let stage = LocalModelSetupStage()
+
+    override func tearDown() async throws { stage.end() }
 
     private func status(enabled: Bool = true, sources: [String] = ["slack"], onBattery: Bool = false, extra: String = "") -> String {
         let list = sources.map { "\"\($0)\"" }.joined(separator: ",")
@@ -34,7 +37,7 @@ final class LocalOnlySettingsFormTests: XCTestCase {
     private enum Control: Int { case main, slack, email, meetings, battery }
 
     private func toggle(_ control: Control, _ model: LocalOnlySettingsModel) throws -> InspectableView<ViewType.Toggle> {
-        let toggles = try LocalOnlySettingsForm(model: model).inspect().findAll(ViewType.Toggle.self)
+        let toggles = try LocalOnlySettingsForm(model: model, setup: stage.setup).inspect().findAll(ViewType.Toggle.self)
         XCTAssertEqual(toggles.count, 5)
         XCTAssertEqual(try toggles[1...3].map { try $0.labelView().text().string() }, ["Slack", "Email", "Meetings"])
         return try XCTUnwrap(toggles.dropFirst(control.rawValue).first)
@@ -59,7 +62,7 @@ final class LocalOnlySettingsFormTests: XCTestCase {
     }
 
     private func dialog(_ model: LocalOnlySettingsModel) throws -> InspectableView<ViewType.ConfirmationDialog> {
-        try LocalOnlySettingsForm(model: model).inspect().find { (try? $0.confirmationDialog()) != nil }.confirmationDialog()
+        try LocalOnlySettingsForm(model: model, setup: stage.setup).inspect().find { (try? $0.confirmationDialog()) != nil }.confirmationDialog()
     }
 
     func testEachTickWritesItsOwnSource() async throws {
@@ -124,7 +127,7 @@ final class LocalOnlySettingsFormTests: XCTestCase {
         let model = await openedModel()
         try await press(.main, model)
         XCTAssertNoThrow(try dialog(model))
-        let field = { try LocalOnlySettingsForm(model: model).inspect().find(ViewType.TextField.self) }
+        let field = { try LocalOnlySettingsForm(model: model, setup: self.stage.setup).inspect().find(ViewType.TextField.self) }
         try field().setInput("http://192.0.2.1:1")
         XCTAssertEqual(model.serverDraft, "http://192.0.2.1:1")
 
@@ -147,10 +150,10 @@ final class LocalOnlySettingsFormTests: XCTestCase {
         cli.answer("set", saved)
         cli.answer("status", status())
         let model = await openedModel()
-        try LocalOnlySettingsForm(model: model).inspect().find(ViewType.Picker.self).select(value: "other:latest")
+        try LocalOnlySettingsForm(model: model, setup: stage.setup).inspect().find(ViewType.Picker.self).select(value: "other:latest")
         await settled(model, reads: 2)
 
-        let field = try LocalOnlySettingsForm(model: model).inspect().find(ViewType.TextField.self)
+        let field = try LocalOnlySettingsForm(model: model, setup: stage.setup).inspect().find(ViewType.TextField.self)
         try field.setInput("http://127.0.0.1:2")
         try field.callOnSubmit()
         await settled(model, reads: 3)
@@ -162,10 +165,10 @@ final class LocalOnlySettingsFormTests: XCTestCase {
         cli.answer("status", status())
         cli.answer("test", #"{"ok":false,"text":"Local server isn't running"}"#)
         let model = await openedModel()
-        try LocalOnlySettingsForm(model: model).inspect().find(button: "Test").tap()
+        try LocalOnlySettingsForm(model: model, setup: stage.setup).inspect().find(button: "Test").tap()
         await settled(model, reads: 2)
         XCTAssertEqual(cli.modelOrigins, [.owner])
-        XCTAssertNoThrow(try LocalOnlySettingsForm(model: model).inspect().find(text: "Local server isn't running"))
+        XCTAssertNoThrow(try LocalOnlySettingsForm(model: model, setup: stage.setup).inspect().find(text: "Local server isn't running"))
     }
 
     /// Green only when nothing waits; off is plain unless config.yaml is broken,
@@ -190,14 +193,124 @@ final class LocalOnlySettingsFormTests: XCTestCase {
             cli.answer("status", status(enabled: false, extra: extra)
                 .replacingOccurrences(of: #""text":"""#, with: "\"text\":\"\(line)\""))
             let model = await openedModel()
-            XCTAssertNoThrow(try LocalOnlySettingsForm(model: model).inspect().find(text: line))
+            XCTAssertNoThrow(try LocalOnlySettingsForm(model: model, setup: stage.setup).inspect().find(text: line))
             XCTAssertEqual(LocalOnlySettingsForm.statusColor(try XCTUnwrap(model.status)), tone, line + extra)
         }
     }
 
+    // MARK: The Local model row
+
+    private func rowStatus(models: String, model: String = "", text: String = "", extra: String = "") -> String {
+        """
+        {"state":"off","text":"\(text)","skipped_week":0,"models":\(models),"enabled":false,"sources":[],"model":"\(model)",
+         "server":"","on_battery":false,"allowed":true,"model_names":\(LocalModelSetupStage.names)\(extra)}
+        """
+    }
+
+    private func form(_ model: LocalOnlySettingsModel) throws -> InspectableView<ViewType.ClassifiedView> {
+        try LocalOnlySettingsForm(model: model, setup: stage.setup).inspect()
+    }
+
+    /// Each state of the row with the window open and closed, and Show opens
+    /// the same screen again. The status line below stays the CLI's.
+    func testRowStates() async throws {
+        let setUp = "Set up a local model to turn this on"
+        let rows: [(LocalModelSetupStage.State, String, Bool)] = [
+            (.downloading, "Downloading · 43%", true), (.stopped, "Download stopped", false), (.offline, "Download stopped", false),
+            (.failed, "Download failed", false), (.cancelFailed, "Download not cancelled", false), (.testing, "Testing…", true),
+            (.timedOut, "Test failed", false), (.saveFailed, "Couldn't save this setting.", false)
+        ]
+        for (state, text, isWorking) in rows {
+            let stage = LocalModelSetupStage()
+            cli.answer("status", rowStatus(models: "[]", text: setUp))
+            let form = LocalOnlySettingsForm(model: await openedModel(), setup: stage.setup)
+            await stage.reach(state)
+            let step = stage.setup.step
+            for isOpen in [true, false] {
+                if !isOpen { stage.setup.sheetClosed() }
+                XCTAssertNoThrow(try form.inspect().find(text: setUp), "\(state)")
+                XCTAssertThrowsError(try form.inspect().find(button: "Set Up Local Model…"), "\(state)")
+                let row = try form.inspect().find(button: "Show").find(ViewType.HStack.self, relation: .parent)
+                XCTAssertNoThrow(try row.find(text: text), "\(state), open: \(isOpen)")
+                XCTAssertNoThrow(try form.inspect().find { (try? $0.accessibilityValue().string()) == text }, "VoiceOver, \(state)")
+                XCTAssertEqual(row.findAll(ViewType.ProgressView.self).count, isWorking ? 1 : 0, "\(state)")
+            }
+            try form.inspect().find(button: "Show").tap()
+            XCTAssertTrue(stage.setup.isOpen, "\(state)")
+            XCTAssertEqual(stage.setup.step, step, "\(state)")
+            stage.end()
+        }
+    }
+
+    func testSetUpIsAloneUntilThereIsAModel() async throws {
+        cli.answer("status", rowStatus(models: "[]"))
+        let model = await openedModel()
+        XCTAssertThrowsError(try form(model).find(ViewType.Picker.self))
+        try form(model).find(button: "Set Up Local Model…").tap()
+        XCTAssertTrue(stage.setup.isOpen)
+
+        for (models, chosen) in [(#"["qwen:latest"]"#, ""), ("[]", "gone:latest")] {
+            stage.setup.sheetClosed()
+            cli.answer("status", rowStatus(models: models, model: chosen))
+            let model = await openedModel()
+            XCTAssertNoThrow(try form(model).find(ViewType.Picker.self))
+            XCTAssertThrowsError(try form(model).find(button: "Set Up Local Model…"))
+            try form(model).find(button: "Set Up…").tap()
+            XCTAssertTrue(stage.setup.isOpen)
+        }
+    }
+
+    func testTheOrganizationForbidsSetUp() async throws {
+        for (models, title) in [("[]", "Set Up Local Model…"), (#"["qwen:latest"]"#, "Set Up…")] {
+            cli.answer("status", rowStatus(models: models).replacingOccurrences(of: #""allowed":true"#, with: #""allowed":false"#))
+            let model = await openedModel()
+            XCTAssertTrue(try form(model).find(button: title).isDisabled())
+        }
+    }
+
+    func testMenuNamesAndTags() async throws {
+        cli.answer("set", saved)
+        cli.answer("status", rowStatus(models: "[\"\(LocalModelSetupStage.muse)\",\"other:latest\"]"))
+        let model = await openedModel()
+        let picker = try form(model).find(ViewType.Picker.self)
+        XCTAssertEqual(picker.findAll(ViewType.Text.self).compactMap { try? $0.string() }.filter { !["Local model", ""].contains($0) },
+                       ["Choose a model", "Muse Glimmer 1.5", "other:latest"])
+        try picker.select(value: LocalModelSetupStage.muse)
+        await settled(model, reads: 2)
+        XCTAssertEqual(cli.sets, [["--model=\(LocalModelSetupStage.muse)"]], "the tag is saved, not the name")
+        // An older CLI sends no names.
+        cli.answer("status", status())
+        let old = await openedModel()
+        XCTAssertNoThrow(try form(old).find(ViewType.Picker.self).find(text: "qwen:latest"))
+    }
+
+    /// The CLI says which of the two it is; the screen only shows it.
+    func testNoModelStatusTexts() async throws {
+        for (models, text) in [("[]", "Set up a local model to turn this on"), (#"["qwen:latest"]"#, "Choose a local model to turn this on")] {
+            cli.answer("status", rowStatus(models: models, text: text))
+            let model = await openedModel()
+            XCTAssertNoThrow(try form(model).find(text: text))
+            XCTAssertEqual(LocalOnlySettingsForm.statusColor(try XCTUnwrap(model.status)), .secondary)
+        }
+    }
+
+    /// What the state line says is not covered by a setup that runs.
+    func testTheStateLineStaysWhileSetupRuns() async throws {
+        await stage.reach(.downloading)
+        let broken = "Watchtower's settings can't be read. Open config.yaml and correct it."
+        cli.answer("status", rowStatus(models: "[]", text: broken, extra: #","file_broken":true"#))
+        let model = await openedModel()
+        XCTAssertNoThrow(try form(model).find(text: broken))
+        XCTAssertEqual(LocalOnlySettingsForm.statusColor(try XCTUnwrap(model.status)), Tone.warning)
+        cli.answer("status", status(extra: #","waiting_text":"work has been waiting since 14:20""#))
+        let waiting = await openedModel()
+        XCTAssertNoThrow(try form(waiting).find(text: "Ready · work has been waiting since 14:20"))
+        XCTAssertNoThrow(try form(waiting).find(text: "Downloading · 43%"))
+    }
+
     func testTheStateLineSaysSinceWhenAndWhy() async throws {
         cli.answer("status", status(extra: #","waiting_text":"work has been waiting since 14:20","work_error":"disk I/O error""#))
-        let form = LocalOnlySettingsForm(model: await openedModel())
+        let form = LocalOnlySettingsForm(model: await openedModel(), setup: stage.setup)
         XCTAssertNoThrow(try form.inspect().find(text: "Ready · work has been waiting since 14:20"))
         XCTAssertNoThrow(try form.inspect().find(text: "Waiting work can't be read: disk I/O error"))
     }

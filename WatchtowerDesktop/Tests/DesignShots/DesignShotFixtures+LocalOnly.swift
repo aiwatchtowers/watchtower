@@ -2,6 +2,7 @@ import AppKit
 import DesignKit
 import SwiftUI
 import WatchtowerCore
+import WatchtowerTestSupport
 @testable import WatchtowerDesktop
 
 /// Settings → System → AI → On This Mac Only: the real section over a canned
@@ -85,7 +86,8 @@ enum LocalOnlyShotFixtures {
     private static func shot(_ name: String, _ make: @escaping @MainActor () async -> LocalOnlySettingsModel) -> DesignShot {
         DesignShot(name: "local-only-\(name)", prepare: {
             let model = await make()
-            return AnyView(LocalOnlySettingsForm(model: model).controlSize(.small).padding(Spacing.page).detailBackground())
+            return AnyView(LocalOnlySettingsForm(model: model, setup: LocalModelSetupStage().setup)
+                .controlSize(.small).padding(Spacing.page).detailBackground())
         }, size: NSSize(width: 560, height: 0))
     }
 

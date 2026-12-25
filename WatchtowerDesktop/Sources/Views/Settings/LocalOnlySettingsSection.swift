@@ -15,17 +15,23 @@ struct LocalOnlySettingsSection: View {
     @State private var window = WindowPresence.onScreen
 
     var body: some View {
-        if let model = appState?.localOnlySettings {
-            LocalOnlySettingsForm(model: model)
+        if let model = appState?.localOnlySettings, let setup = appState?.localModelSetup {
+            LocalOnlySettingsForm(model: model, setup: setup)
                 .background(WindowVisibilityReader(presence: $window))
                 .task(id: window == .gone) {
-                    if window == .gone { model.closed() } else { await model.opened() }
+                    if window == .gone { closed(model, setup) } else { await model.opened() }
                 }
-                .onDisappear { model.closed() }
+                .onDisappear { closed(model, setup) }
                 .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
                     Task { await model.refresh() }
                 }
         }
+    }
+
+    /// The setup's window goes with Settings; a download goes on.
+    private func closed(_ model: LocalOnlySettingsModel, _ setup: LocalModelSetup) {
+        model.closed()
+        if setup.isOpen { setup.sheetClosed() }
     }
 }
 
@@ -33,8 +39,11 @@ struct LocalOnlySettingsSection: View {
 struct LocalOnlySettingsForm: View {
     private typealias Copy = LocalOnlyCopy
     private static let fieldWidth: CGFloat = 270
+    /// Beside Set Up….
+    private static let menuWidth: CGFloat = 180
 
     @Bindable var model: LocalOnlySettingsModel
+    let setup: LocalModelSetup
     @FocusState private var serverFocused: Bool
 
     var body: some View {
@@ -56,6 +65,53 @@ struct LocalOnlySettingsForm: View {
             Button(Copy.turnOff) { Task { await model.confirm(asked) } }
             Button(Copy.cancel, role: .cancel) {}
         }
+        .sheet(isPresented: Binding(get: { setup.isOpen }, set: { if !$0 { setup.sheetClosed() } })) {
+            LocalModelSetupSheet(setup: setup)
+        }
+        .onChange(of: setup.isOpen) { _, isOpen in
+            // Ollama may run now, or have another model.
+            if !isOpen { Task { await model.refresh() } }
+        }
+    }
+
+    /// Setting a model up, or choosing one that Ollama has. What setup is
+    /// doing takes the place of both.
+    @ViewBuilder
+    private func modelRow(_ status: LocalOnlyStatus) -> some View {
+        let row = setup.row
+        let isFirst = status.modelChoices.isEmpty
+        SettingRow(title: Copy.model) {
+            HStack(spacing: Spacing.regular) {
+                if let row {
+                    if row.isWorking { ProgressView().controlSize(.mini) }
+                    Text(row.text).foregroundStyle(.secondary).monospacedDigit()
+                    Button(Copy.show) { setup.open() }.buttonStyle(.kitSecondary)
+                } else if isFirst {
+                    Button(Copy.setUpFirst) { setup.open() }
+                        .buttonStyle(.kitPrimary)
+                        .disabled(isOff(status, .model("")))
+                } else {
+                    Button(Copy.setUp) { setup.open() }
+                        .buttonStyle(.kitSecondary)
+                        .disabled(isOff(status, .model("")))
+                    modelMenu(status)
+                }
+            }
+        }
+        .accessibilityValue(row?.text ?? (isFirst ? "" : status.model.isEmpty ? Copy.chooseModel : status.modelName(status.model)))
+    }
+
+    private func modelMenu(_ status: LocalOnlyStatus) -> some View {
+        Picker(Copy.model, selection: Binding(
+            get: { status.model }, set: { name in Task { await model.change(.model(name)) } }
+        )) {
+            if status.model.isEmpty { Text(Copy.chooseModel).tag("") }
+            ForEach(status.modelChoices, id: \.self) { Text(status.modelName($0)).tag($0) }
+        }
+        .labelsHidden()
+        .frame(width: Self.menuWidth, alignment: .trailing)
+        .help(status.model)
+        .disabled(isOff(status, .model("")))
     }
 
     @ViewBuilder
@@ -75,17 +131,7 @@ struct LocalOnlySettingsForm: View {
             }
         }
         .foregroundStyle(status.enabled ? .primary : .tertiary)
-        SettingRow(title: Copy.model) {
-            Picker(Copy.model, selection: Binding(
-                get: { status.model }, set: { name in Task { await model.change(.model(name)) } }
-            )) {
-                if status.model.isEmpty { Text(Copy.chooseModel).tag("") }
-                ForEach(status.modelChoices, id: \.self) { Text($0).tag($0) }
-            }
-            .labelsHidden()
-            .frame(width: Self.fieldWidth, alignment: .trailing)
-            .disabled(isOff(status, .model("")))
-        }
+        modelRow(status)
         SettingRow(title: Copy.server) {
             TextField(Copy.server, text: Binding(
                 get: { model.serverDraft ?? status.server }, set: { model.serverDraft = $0 }
