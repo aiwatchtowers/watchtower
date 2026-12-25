@@ -681,6 +681,64 @@ func TestSend_TenMinutes(t *testing.T) {
 	})
 }
 
+// The last check reads the settings and the outage and writes the entry, and the
+// call can end meanwhile: then the text does not go.
+func TestSend_CallEndsDuringTheLastCheck(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		write, cancel bool
+	}{
+		{"limit, reading", false, false},
+		{"limit, writing the entry", true, false},
+		{"cancel, reading", false, true},
+		{"cancel, writing the entry", true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newSendRig(t)
+			synctest.Test(t, func(t *testing.T) {
+				ctx, cancel := context.WithCancel(background("digest.channel"))
+				defer cancel()
+				end := func() {
+					if tc.cancel {
+						cancel()
+						time.Sleep(time.Second)
+						return
+					}
+					time.Sleep(callLimit + time.Second)
+				}
+				asked := false
+				r.before = func() { asked = true }
+				outage, record := r.d.Outage, r.d.RecordSent
+				r.d.Outage = func(ctx context.Context) (Outage, bool, error) {
+					if asked && !tc.write {
+						end()
+					}
+					return outage(ctx)
+				}
+				r.d.RecordSent = func(ctx context.Context, e SentEntry) error {
+					err := record(ctx, e)
+					if tc.write {
+						end()
+					}
+					return err
+				}
+				_, err := call(ctx, r.wrap())
+				if tc.cancel {
+					assert.ErrorIs(t, err, context.Canceled)
+				} else {
+					requireWaitReason(t, err, ModelMissing)
+				}
+				assert.False(t, digest.HitCallCap(err))
+				if tc.write {
+					assert.Equal(t, []string{"entry claude"}, r.events.all(), "a written entry stays")
+				} else {
+					assert.Empty(t, r.events.all())
+				}
+			})
+		})
+	}
+}
+
 // A button that comes while ticked data is being sent waits its ten minutes.
 func TestSend_ButtonBehindACallIsBusy(t *testing.T) {
 	r := newSendRig(t)

@@ -287,8 +287,9 @@ func (g guard) decide(ctx context.Context, system, user, session string) (string
 }
 
 // toCloud is the one place where the guard hands a text to the cloud: an
-// ordinary call, or one of ticked data (localCall.send). It forwards the
-// caller's context, tag included.
+// ordinary call, or one of ticked data (localCall.send). It must stay a pure
+// forwarder of the caller's context, tag included: the scan for untagged calls
+// (LOCAL-02) skips this file and does not see who calls toCloud.
 func (g guard) toCloud(ctx context.Context, system, user, session string) (string, *digest.Usage, string, error) {
 	return g.cloud.Generate(ctx, system, user, session)
 }

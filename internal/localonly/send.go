@@ -151,6 +151,11 @@ func (s *cloudSend) check(ctx context.Context) error {
 	if provider == "" {
 		provider = config.DefaultAIProvider
 	}
+	// The call may have ended during the reads, or ends during the write. The
+	// text does not go then; an entry already written stays.
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	tag, _ := digest.SourceFromContext(c.run)
 	if err := c.d.RecordSent(c.run, SentEntry{
 		At: time.Now(), Tag: tag, Sources: kept, Provider: provider,
@@ -159,7 +164,7 @@ func (s *cloudSend) check(ctx context.Context) error {
 		c.logWaiting(c.run, s.away.Reason, err.Error())
 		return s.refuse(s.away)
 	}
-	return nil
+	return ctx.Err()
 }
 
 func (s *cloudSend) refuse(err error) error {
