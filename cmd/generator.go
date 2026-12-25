@@ -261,10 +261,10 @@ func newQueryClientWith(cfg *config.Config, dbPath string, opts transport.Option
 		if aiFlagSurface == tools.SurfaceInboxTuning {
 			// The Desktop keeps the Inbox's Tune chat draft-only on such a
 			// provider (AGENT-04).
-			return nil, noop, errors.New("the Inbox's Tune chat needs Claude or Codex — pick one in Settings → System → AI")
+			return nil, noop, fmt.Errorf("the Inbox's Tune chat needs %s — pick one in Settings → System → AI", providers.ChildNames())
 		}
 		if narrow {
-			return nil, noop, fmt.Errorf("the %s chat's tools need Claude or Codex — pick one in Settings → System → AI", aiFlagSurface)
+			return nil, noop, fmt.Errorf("the %s chat's tools need %s — pick one in Settings → System → AI", aiFlagSurface, providers.ChildNames())
 		}
 		database, err := db.Open(dbPath)
 		if err != nil {

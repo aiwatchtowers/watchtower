@@ -355,7 +355,7 @@ func TestNarrowSurface_RuntimeBRefused(t *testing.T) {
 	cfg, dbPath := narrowRun(t, "ollama", tools.SurfaceWatchman)
 	aiFlagModel = "llama"
 	client, _, err := newQueryClient(cfg, dbPath, transport.Options{})
-	require.ErrorContains(t, err, "the watchman chat's tools need Claude or Codex")
+	require.ErrorContains(t, err, "the watchman chat's tools need Claude, Codex or GitHub Copilot — pick one")
 	assert.Nil(t, client)
 }
 
