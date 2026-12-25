@@ -35,7 +35,7 @@ Google Calendar fetches `calendar.sync_days_ahead` days ahead (7 by default). Ch
 
 The **Meetings** tab is in the menu with or without a calendar, and **Record** is in its header. With recordings but no calendar, it lists every recording, newest first. Above them it says **Connect a calendar to see your meetings here.** and has a **Connect** button.
 
-When a Google account can't sync, a banner with **Reconnect** stands there instead of that line. With no calendar and no recordings, the tab offers **Connect Google Calendar** and **Connect iCloud / CalDAV / ICS calendar**. Without a calendar, the meeting named in a recording's **Linked to:** line doesn't open.
+When a Google account can't sync, a banner with **Reconnect** stands there instead of that line. With no calendar and no recordings, the tab offers **Connect Google Calendar** and **Connect iCloud / CalDAV / ICS calendar**; if a Google account can't sync, that screen says **Google Calendar can't sync** and has **Reconnect** first. Without a calendar, the meeting named in a recording's **Linked to:** line doesn't open.
 
 ### What Prepare reads
 <!-- learn
@@ -116,7 +116,7 @@ Click the magnifying glass in the **Meetings** header and type in **Word, person
 A recording matches when every word you type starts a word somewhere in it. Letter case doesn't matter, "ё" matches "е", and accents on Latin letters are ignored. Click the magnifying glass again or press Esc to close the search.
 
 - **Filter:** **When** (**7 days**, **30 days** or **Pick a day…**), **Person** (one at a time) and **Only** (**With notes**, **With recap**, **No meeting**, **Private**). A recording must match every filter you set, and each shows as a chip you can remove.
-- **Ask AI:** opens the chat with your words and filters in the message field. Nothing is sent until you send it. The message carries the chosen person's name, even one known only from a private recording, so check it first.
+- **Ask AI:** opens the chat with your words and filters in the message field. Nothing is sent until you send it. The message carries the chosen person's name, or the email address when there is no name, even one known only from a private recording, so check it first.
 
 The search finds [private recordings](meeting-recording-private-and-export.md), and the chat does not. So **Ask AI** is hidden while **Private** is on.
 
