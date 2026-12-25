@@ -163,7 +163,7 @@ The switch covers raw text from the moment you tick a source. Text can still lea
 
 - **What is already made.** Summaries, digests, tracks, ideas and recaps may quote a message. A target made from a message keeps its text. Titles of meetings stay visible.
 - **What was already sent.** Old chats and sessions keep what they read before. A chat answer, an AI call or an agent session that is running when you tick a source finishes as it started.
-- **What you give yourself.** Text you type or paste, notes you ask Watchtower to remember, and your comments on artifacts. Your own sent messages can still be used to learn your writing style.
+- **What you give yourself.** Text you type or paste, notes you ask Watchtower to remember, your comments on artifacts, and what you hand over with a button, such as starting an agent on a task. Your own sent messages can still be used to learn your writing style.
 - **Quick Connections and connectors.** A Quick Connection gets what an assistant or an automation sends it; a local model can send it raw text too. Meeting-notes tools on claude.ai are not switched off.
 - **Automations.** What a recipe sends with `mcp()` or `shell()` goes where the recipe says. Text it saved or put on a card before you ticked the source stays there.
 - **Hints from search.** An assistant that finds an idea or a recording by a word learns that the word is in it.

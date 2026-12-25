@@ -19,7 +19,8 @@ are listed below.
   the cloud by itself.
 - The chat and agents stay on Claude/Codex. Their tools stop returning raw content of ticked sources; summaries,
   digests, memory, tracks and recaps stay available.
-- Everything not ticked works as today, with the Claude ↔ Codex reserve. Main switch off = exactly today.
+- Everything not ticked works as today, with the Claude ↔ Codex reserve. Main switch off = exactly today,
+  with one exception (2026-12-24): tracks, memory and ideas now wait when Claude and Codex are out of quota.
 
 **What becomes local besides the obvious.** Digests, mail extraction and meeting recaps are expected. These also
 quote raw Slack or mail, so they go local too: tracks, the daily briefing, Catch-Up, meeting prep, custom tracks,
@@ -37,7 +38,7 @@ test covered digests, recaps, memory pages and tracks only; tracks came out thin
   database, which cannot be split by source. The chat replaces it.
 - If the local model fails three times on the same item, say one mail thread, that item is skipped and will be missing
   from digests, memory or ideas. The settings screen says how many were skipped.
-- (2026-12-24, R35) A linked always-on host still gets a copy of raw Slack messages and mail, never of transcripts.
+- (2026-12-24) A linked always-on host still gets a copy of raw Slack messages and mail, never of transcripts.
   "On this Mac" then means "on your own computers". The setting travels with the copy: without a local model of its
   own, the host leaves the work of ticked sources waiting, and the Mac catches up when it takes the work back. Whoever
   wants the text on the Mac alone unlinks the host.
@@ -133,7 +134,8 @@ a test that fails on a tag with no row, so a new AI call cannot ship without an 
     - *A mail thread* in memory loses its older half until it fits (ask #1367 of 2026-12-24).
     - *Ideas consolidation* first sends a short registry (id, kind, status and title only), then halves the units.
       A single unit that still does not fit goes with less of the registry: the older part is left out first, the
-      newest quarter always stays (ask #1368 of 2026-12-24).
+      newest quarter always stays (ask #1368 of 2026-12-24). The price: a rejected or postponed idea may be proposed
+      again, and a repeated decision may be recorded twice.
     - A prompt shortened this way never goes to the cloud. If the source is unticked at that moment, the work waits
       for the next cycle and is built anew.
   - *Timeout*: a one-word check call follows. If the server does not answer it, the server is unavailable and
@@ -161,16 +163,14 @@ a test that fails on a tag with no row, so a new AI call cannot ship without an 
   "nothing to skip" for work that runs once), and a test fails on a tag that is missing.
 - **Recaps and chapters (2026-12-24).** Those the app starts run once and are not repeated by themselves when the
   local model failed or the meeting is too long. Only waiting ones are made by the daemon, for about 10 minutes of
-  each cycle. If the recap waits, its chapters wait too. A local timeout is repeated at most once a day; timeouts on
-  Claude or Codex are counted, up to three.
+  each cycle. If the recap waits, its chapters wait too. A local timeout is repeated at most once a day.
 - **Edits during a call (2026-12-24).** A result is kept when its source text was edited while the model worked. It is
   dropped when the recording became private or was deleted.
 - **Battery.** On battery with the switch off, calls wait. The power state is read before each call.
 - **Where the state lives.** One goose migration adds `ai_local_state`: `kind` (`waiting`, `failing` or `skipped`),
   `tag`, `item`, `attempts`, `at`. Go writes it, from the daemon and the CLI commands; the Desktop only reads it. It
   holds ids, never raw text. A `waiting` or `failing` row goes away when its work succeeds. `failing` rows count the
-  new limits. `skipped` rows feed the weekly count. `skipped` and (2026-12-24) `failing` rows are deleted after 30
-  days, and a `waiting` row also goes as soon as a call of its tag reached the model.
+  new limits. `skipped` rows feed the weekly count and are deleted after 30 days.
 - **Lost settings (2026-12-24).** An empty file, `config.yaml.local-only`, remembers that the switch was on. If the
   section in `config.yaml` is then missing or damaged, every source counts as ticked until the settings screen or
   `watchtower ai local set` repairs it. Only a written "off" removes the file.
@@ -211,7 +211,7 @@ binding is treated as cloud unless the in-process local loop marks it local.
 - **Earlier local answers (2026-12-24):** turns a local model answered are left out of what a cloud model gets, with
   one line saying so. Background readers of chats leave them out too.
 - **Inbox cards (2026-12-24):** an **Agent** button on an automation's card creates the task and does not start the
-  session; the owner starts it. A mail card loses its subject in prompts.
+  session; the owner starts it.
 - **Commands run by an agent.** Watchtower commands that print raw content (`meeting-prep transcript show` and
   `export`, `inbox show`, `kb search` and the like) refuse for ticked sources when an agent runs them, recognised by
   the existing `aiconsent.AgentEnvMarkers`. In the owner's own terminal they work as before. (2026-12-24) Commands
@@ -251,8 +251,8 @@ A new section **On This Mac Only** in the existing Settings → System → AI ta
 
 The main switch cannot be turned on without a model. The user guide page for AI settings is updated.
 
-(2026-12-24) With the switch off, the model, the server and the battery switch can still be set. A server on another
-machine is refused only while the switch is on or is being turned on. `watchtower ai local status`, `test` and `set`
+(2026-12-24) With the switch off, the model, the server and the battery switch can still be set.
+`watchtower ai local status`, `test` and `set`
 do the same in a terminal; an agent may not run `set`. On an always-on host `set` changes only the server and the
 battery switch; the rest is set on the Mac.
 
@@ -265,7 +265,8 @@ battery switch; the rest is set on the Mac.
 5. Watchtower commands refuse raw content of ticked sources to agents.
 6. Tracks and ideas consolidation learn to wait when the model is unavailable.
 
-All apply only with the main switch on, except the moved field.
+All apply only with the main switch on, except the moved field and (2026-12-24) item 6, which also holds when Claude
+and Codex are out of quota.
 
 **Contracts (`docs/inventory`).** New file `local-only.md`: LOCAL-01 (raw content of a ticked source never reaches a
 cloud provider outside the exceptions of section 1; no silent fallback) and LOCAL-02 (every AI call, read tool and
@@ -273,7 +274,7 @@ printing command is classified).
 
 | Contract | Effect |
 |---|---|
-| READ-01 | Extended: each `CompanyData` tool also has a raw / filtered / processed mark. READ-02 did not change (2026-12-24) |
+| READ-01, READ-02 | Extended: each `CompanyData` tool also has a raw / filtered / processed mark |
 | REACT-03 | **Amended (ask #1353 of 2026-12-24).** A command the local model failed at three times ends as failed |
 | MEETPRIV-05 | **Amended (ask #1355 of 2026-12-24).** `transcript export` refuses an agent while Meetings is ticked |
 | MEM-04, IDEA-01 | **Amended, needs the owner's approval (D11).** For local calls only, a mail thread or an ideas unit that failed 3 times alone is passed and counted. Unavailable still freezes the watermark and spends no attempt. Cloud calls: unchanged, and today's guard tests stay as they are |

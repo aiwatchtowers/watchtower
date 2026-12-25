@@ -105,8 +105,8 @@ You can use Claude or Codex and still keep some sources away from them. In **Set
 You need [Ollama](https://ollama.com) running on this Mac and a model in it that handles at least 32,000 tokens of context. Other local servers, such as LM Studio, do not work for this. Watchtower does not install or start the server.
 
 1. Choose the model in **Local model**. Change **Local server** only if yours is not at the usual address.
-2. Press **Test**. It runs one short prompt and checks the context size.
-3. Tick the sources, then turn on **Process selected data on this Mac only**. Changes here apply at once, without **Save**.
+2. Turn on **Process selected data on this Mac only**, then tick the sources. Changes here apply at once, without **Save**.
+3. Press **Test**. It runs one short prompt and checks the context size. If **Local model's context is too small** shows, raise the context length in Ollama's settings: Ollama must load the model with at least 32,000 tokens.
 4. Decide on **Run on battery power**. With it off, the work waits until the Mac is plugged in.
 
 **What runs locally.** Everything that can see the ticked text: digests, tracks, people cards, memory, mail digests and recaps, and also the briefing, Catch Up, meeting prep, ideas, reaction commands and `llm()` steps of automations. A local model is slower and can miss more. It does one thing at a time, and a button you press goes before background work.

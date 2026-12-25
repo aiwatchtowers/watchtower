@@ -1,6 +1,6 @@
 # On This Mac Only
 
-The owner ticks **Slack**, **Email** or **Meetings** in Settings → System → AI → **On This Mac Only**. From then on, AI calls that see the raw text of a ticked source run on a model on this Mac (Ollama), chats and agents do not get that text, and work waits while the model is away. Text that was already processed stays available. With the switch off everything works as before.
+The owner ticks **Slack**, **Email** or **Meetings** in Settings → System → AI → **On This Mac Only**. From then on, AI calls that see the raw text of a ticked source run on a model on this Mac (Ollama), chats and agents do not get that text, and work waits while the model is away. Text that was already processed stays available. With the switch off everything works as before, except that tracks, memory, image descriptions and ideas now also wait when Claude and Codex are out of quota.
 
 Contracts: LOCAL-01 and LOCAL-02 in [docs/inventory/local-only.md](../inventory/local-only.md). Spec: `docs/superpowers/specs/2026-12-24-local-only-raw-data-design.md`. For the owner: [privacy](../guide/concepts/privacy.md), [AI providers and cost](../guide/concepts/ai-providers-and-cost.md), [settings](../guide/reference/settings.md).
 
@@ -8,7 +8,7 @@ Contracts: LOCAL-01 and LOCAL-02 in [docs/inventory/local-only.md](../inventory/
 
 `ai.local_only` in `config.yaml`: `enabled`, `sources` (`slack`, `email`, `meetings`), `model`, `on_battery`. The server address is `ai.ollama_url`. One model serves both tiers.
 
-`watchtower ai local status|test|set` (`cmd/ai_local*.go`) is the only writer; `config set` refuses these keys, and `set` is refused under an agent. The Desktop section (`LocalOnlySettingsSection.swift`) calls the same verbs with `--json` and applies each change at once, not through **Save**. `status` never loads a model. The model, the server and the battery switch can be set while the main switch is off; a server elsewhere is refused only while the switch is on or being turned on.
+`watchtower ai local status|test|set` (`cmd/ai_local*.go`) is the only writer; `config set` refuses these keys, and `set` is refused under an agent. The Desktop section (`LocalOnlySettingsSection.swift`) calls the same verbs with `--json` and applies each change at once, not through **Save**. `status` never loads a model. The model, the server and the battery switch can be set while the main switch is off (on the screen only the model and the server); a server elsewhere is refused only while the switch is on or being turned on.
 
 The server must be a real Ollama: the checks use its own endpoints (`/api/tags`, `/api/show`, `/api/ps`, `/api/generate`). LM Studio or vLLM, which the "Ollama / Local" provider accepts, read as "Local server isn't running" here. So does an address ending in `/v1`.
 
@@ -16,7 +16,7 @@ The server must be a real Ollama: the checks use its own endpoints (`/api/tags`,
 
 ## How a call is decided
 
-Every generator factory returns `localonly.Wrap(…)` (`internal/localonly`). It is always there and reads the setting before each call; with the switch off it passes the call through.
+Every factory built on `routedGenerator` returns `localonly.Wrap(…)` (`internal/localonly`); the ask guard, the coach and Watchman call the cloud directly, and their rows hold nothing raw. It is always there and reads the setting before each call; with the switch off it passes the call through.
 
 1. **What may the call see?** `digest.RawSourcesFor(ctx)` looks up the call's tag in `localCalls` (`internal/digest/local_calls.go`). An untagged call or an unknown tag counts as all three sources. `WithRawSources` names the source of one image (`media.describe` only); `WithCarriedSources` adds what an automation read earlier in its run.
 2. **Is one of them ticked?** No: the usual provider, with the usual Claude ↔ Codex reserve. Yes: the whole call goes local. Nothing sorts out what is inside the prompt.
@@ -24,7 +24,7 @@ Every generator factory returns `localonly.Wrap(…)` (`internal/localonly`). It
 
 Each row has the sources (or `Why` there are none), the reply shape (`ReplySchema`, `ReplyText`, `ReplyRecipe`), reasoning on or off, and the attempt limit. A JSON call without a schema is refused: without one, a local model may return an empty object that parses.
 
-**Adding an AI call.** Add its row with sources or a `Why`, and a schema built from the type its parser reads (`cmd/local_schemas.go`). Tests fail until both are there. If the pipeline can shorten its prompt for the local model, mark the context with `digest.WithShortened`, so the short version never goes to the cloud.
+**Adding an AI call.** Add its row with sources or a `Why`, and a schema built from the type its parser reads (`cmd/local_schemas.go`). Tests fail until both are there. If the pipeline can shorten its prompt for the local model, mark the context with `localonly.WithShortened`, so the short version never goes to the cloud.
 
 ## A local call, step by step
 
@@ -98,7 +98,6 @@ Text can still reach a cloud model or an outside server this way. The guide's pr
 - **Given by the owner.** What the owner types or pastes, artifact comments, "remember" notes, and the owner's own sent messages (`get_writing_style`).
 - **Other servers.** Quick Connections, an automation's `mcp()` and `shell()` arguments, meeting-notes connectors on claude.ai.
 - **Hints.** A search that finds an idea or a transcript shows that a word occurs in it.
-- **An embedded chat with an Ollama model that Ollama runs in the cloud** keeps its earlier local turns.
 - **An agent that works around the rules**: it clears its environment, names another config file or opens the database itself.
 - **Sources without a checkbox**: Jira, Linear, Confluence, calendar.
 

@@ -20,7 +20,7 @@
 
 **Mechanism:**
 
-- *Calls.* Every generator factory returns `localonly.Wrap`. The guard reads the setting, looks the call's tag up in the table and sends it to the local model when its row names a ticked source (or when the caller says so with `digest.WithRawSources` / `digest.WithCarriedSources`). A call whose row is empty but which carries ticked text is refused (`CloudOnly`). A prompt shortened for the local model never goes to the cloud (`digest.WithShortened`).
+- *Calls.* Every factory built on `routedGenerator` returns `localonly.Wrap`; the ask guard, the coach and Watchman call the cloud directly, and their calls hold nothing raw (`TestLocalCalls_UnguardedCallersSendNothingRaw`). The guard reads the setting, looks the call's tag up in the table and sends it to the local model when its row names a ticked source (or when the caller says so with `digest.WithRawSources` / `digest.WithCarriedSources`). A call whose row is empty but which carries ticked text is refused (`CloudOnly`). A prompt shortened for the local model never goes to the cloud (`localonly.WithShortened`).
 - *On this Mac.* Two checks before each try: the server's address is a loopback address, and Ollama does not mark the model as one it runs in the cloud. The request uses no proxy, follows no redirect and is dropped unless the peer it connected to is on this Mac.
 - *Lost settings.* `config.yaml.local-only` marks that the switch was on ([files-outside-db.md](../features/files-outside-db.md)). Only a written "off" removes it.
 - *Chats and agents.* Raw read tools refuse or filter (`tools.RawText`), Knowledge search leaves out documents with ticked text (`kb` hidden sources), Slack Live and the claude.ai Slack and mail connectors are off, and answers of a local model are left out of what a cloud model is sent.
@@ -35,6 +35,8 @@
 6. An always-on host with an older build, which ignores the setting, and a change that has not reached the host yet: one made while the Mac is offline, or just before it sleeps.
 
 **The owner's always-on host** counts as the owner's own computer, not as an exception: raw Slack messages and mail are copied to it (transcripts never are), and the setting goes with them in the `config` record. There the work of a ticked source runs on that host's own local model, or waits.
+
+**A later choice.** This contract is written for today's rule, "always wait". A choice to send the work to the cloud (board #1370) changes it only by a separate decision of the owner.
 
 **Why locked:** The owner ticks a source because its text may not leave this Mac. One path that quietly falls back to the cloud breaks that promise, and nobody would see it happen.
 
