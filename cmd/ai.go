@@ -79,6 +79,8 @@ var (
 	aiFlagPersist bool
 	// aiQueryOwnerText is --prompt-stdin's owner_text (--persist only).
 	aiQueryOwnerText *string
+	// aiQueryLocalPrompt is --prompt-stdin's local_prompt; "" for none.
+	aiQueryLocalPrompt string
 	// aiQueryRetryWithoutText: --prompt-stdin's query is a Retry with an
 	// empty prompt, the rerun of a Watchman message of files only; the
 	// rerun owner message must have files (chatstore.WithRetryWithoutText).
@@ -304,12 +306,16 @@ type stdinQuery struct {
 	SystemPrompt string `json:"system_prompt"`
 	// OwnerText is the owner's message as the chat stores it (--persist).
 	OwnerText *string `json:"owner_text,omitempty"`
+	// LocalPrompt is Prompt with the earlier answers of a local model, which
+	// Prompt leaves out: for a model that decideQueryPrompt finds on this Mac.
+	LocalPrompt string `json:"local_prompt,omitempty"`
 }
 
 // queryInput returns the prompt and system prompt: with --prompt-stdin both
 // from the JSON object on stdin (no positional prompt allowed), otherwise
 // the positional prompt and querySystemPrompt.
 func queryInput(args []string, stdin io.Reader) (prompt, systemPrompt string, err error) {
+	aiQueryLocalPrompt = ""
 	if !aiFlagPromptStdin {
 		if len(args) != 1 {
 			return "", "", errors.New("a prompt is required: pass it as the argument or use --prompt-stdin")
@@ -361,7 +367,7 @@ func queryInput(args []string, stdin io.Reader) (prompt, systemPrompt string, er
 	if aiFlagRegenerate != 0 && q.OwnerText != nil {
 		return "", "", errors.New("--prompt-stdin: --regenerate takes no owner_text")
 	}
-	aiQueryOwnerText = q.OwnerText
+	aiQueryOwnerText, aiQueryLocalPrompt = q.OwnerText, q.LocalPrompt
 	aiQueryRetryWithoutText = q.Prompt == "" && q.OwnerText == nil
 	return q.Prompt, q.SystemPrompt, nil
 }
@@ -608,7 +614,6 @@ func runAIQuery(cmd *cobra.Command, args []string) error {
 	}
 
 	var persisted *queryPersist
-	var notice string
 	if aiFlagPersist {
 		// The owner's row and the reply's placeholder are on disk before the
 		// provider runs; a failed write sends nothing.
@@ -621,14 +626,17 @@ func runAIQuery(cmd *cobra.Command, args []string) error {
 			return failQueryStart(enc, err)
 		}
 		defer persisted.close()
-		notice = queryLocalTurnsNotice(ctx, cfg, dbPath)
 	}
 
 	// The owner's files go to the provider as it takes them (claude: content
 	// blocks; codex: --image temp files; text files inline). The precheck
 	// above refused a new message's file the provider cannot take; a Retry's
 	// files, or a routed attempt's leaf, can still fail the written turn.
-	textCh, errCh, sidCh, releaseFiles := turnStream(ctx, aiClient, systemPrompt, prompt, aiFlagSessionID, persisted.files())
+	sendCtx, prompt, notice, err := decideQueryPrompt(ctx, cfg, dbPath, prompt)
+	if err != nil {
+		aiClient = newRefusedProvider(err) // the written turn ends with the reason
+	}
+	textCh, errCh, sidCh, releaseFiles := turnStream(sendCtx, aiClient, systemPrompt, prompt, aiFlagSessionID, persisted.files())
 	defer releaseFiles()
 	textCh = opensWith(ctx, notice, textCh)
 

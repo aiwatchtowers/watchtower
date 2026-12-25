@@ -35,6 +35,8 @@ package final class MockClaudeService: AIServiceProtocol, @unchecked Sendable {
     /// draft-only surface (AGENT-04).
     package var toolModes: [ChatToolMode?] { lock.withLock { _toolModes } }
 
+    package func withPrompt(elsewhere _: String) -> any AIServiceProtocol { self }
+
     package init(events: [StreamEvent] = [.text("Hello from Claude"), .done]) {
         self.events = events
         self.eventSequence = []

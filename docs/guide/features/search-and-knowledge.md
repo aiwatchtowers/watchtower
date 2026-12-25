@@ -79,7 +79,7 @@ done_when: confluence.connected
 - **The chat doesn't find something recent.** The index trails the sync by one daemon cycle. For Slack, results may say "NN% indexed" during a first big load.
 - **"Confluence sync is turned off."** Press **Enable** in the Confluence section; it restarts the background sync.
 - **"No Confluence spaces found on this site."** Your Atlassian account sees no spaces, or the grant does not cover Confluence. Press **Grant Confluence access** or sign in again.
-- **A screenshot isn't found.** It is processed in the next cycle or two. With Ollama images wait, and anything from before Knowledge search was on is never processed.
+- **A screenshot isn't found.** It is processed in the next cycle or two. With Ollama images wait, as do images from a source ticked in **On This Mac Only**, and anything from before Knowledge search was on is never processed.
 - **A question about a linked page finds nothing.** Watchtower never opens links, so only the words around the link are in the index. Ask about the message, or paste the page's text into the chat.
 - **A workbench file is missing.** Files that `.gitignore` excludes are not indexed, and other workbenches never see them.
 

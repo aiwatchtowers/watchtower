@@ -25,7 +25,7 @@ During setup, use the **AI agent** section on the first screen: pick **Claude Co
 4. Not signed in: in Terminal run `claude auth login` (or `codex login`), or start `claude` and sign in. Use the same macOS user that runs Watchtower.
 5. **Not verified** means the sign-in can't be read without asking the provider. Press **Test connection**: it sends one short request with the **Strong model**, which may use paid quota. A failed test names the cause, for example "Provider request failed (auth)." or "(model)".
 6. A model error: empty **Light model** or **Strong model**, or pick **Provider default** in its menu. "Codex needs an update": run `codex update` in Terminal. "Isn't available on your Codex account": type a model your account offers, such as `gpt-5.6-sol`. "Ignored Watchtower's instructions": run `codex update` in Terminal, then **Test connection** again.
-7. Ollama / Local: start the server, check **Server URL** and that the chosen model exists, then **Test connection**.
+7. Ollama / Local: start the server, check **Local server** under **On This Mac Only** and that the chosen model exists, then **Test connection**.
 8. Workbench: after the tool works, press **Restart** on the session.
 
 ## How to check
