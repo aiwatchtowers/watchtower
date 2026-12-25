@@ -376,6 +376,21 @@ final class WelcomeTourAppStateTests: XCTestCase {
         XCTAssertEqual(state.selectedDestination, .people)
     }
 
+    func testModuleWithoutItsSourceIsHiddenAndDoesNotOpen() throws {
+        let state = try appState()
+        let modules = try WelcomeTourData.load(from: Self.dataFolder).modules
+        state.featureVisibility.disabledFeatureIDs = []
+        state.featureVisibility.connectedSources = .none
+        state.selectedDestination = .home
+        let hidden = Dictionary(uniqueKeysWithValues: state.welcomeTourHiddenModules(modules).map { ($0.id, $0.reason) })
+        XCTAssertEqual(hidden["catch-up"], "Shows up once you connect any source.")
+
+        state.openWelcomeTour()
+        state.openTourModule("catch-up", in: modules)
+        XCTAssertTrue(state.isWelcomeTourShown, "a hidden module's screen does not open")
+        XCTAssertEqual(state.selectedDestination, .home)
+    }
+
     func testTourOpensMeetingsWithoutACalendar() throws {
         let state = try appState()
         let modules = try WelcomeTourData.load(from: Self.dataFolder).modules

@@ -68,7 +68,7 @@ struct HomeBriefState: Equatable {
 }
 
 /// Home's Day block (Home switches spec, "2 · Day"): the header with the
-/// Today / Tomorrow / Week switch and **Calendar ›**, the title line, then
+/// Today / Tomorrow / Week switch and **Meetings ›**, the title line, then
 /// the body — an hour timeline for today or tomorrow, or the week's seven
 /// rows, a clicked row expanding into its day's timeline in place — and the
 /// lines under it (Urgent, the due lines, the overlaps, **Whole brief ›**
