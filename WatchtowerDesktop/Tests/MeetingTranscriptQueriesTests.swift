@@ -296,6 +296,19 @@ final class MeetingTranscriptQueriesTests: XCTestCase {
         }
     }
 
+    func testListWithoutLimitReturnsEveryRecording() throws {
+        let db = try TestDatabase.create()
+        try db.write { db in
+            for id in Int64(1)...201 {
+                try TestDatabase.insertMeetingTranscript(db, id: id)
+            }
+        }
+        try db.read { db in
+            XCTAssertEqual(try MeetingTranscriptQueries.fetchRecordingList(db).count, 200)
+            XCTAssertEqual(try MeetingTranscriptQueries.fetchRecordingList(db, limit: nil).count, 201)
+        }
+    }
+
     func test_saveNotesWritesMarkdownAndBumpsUpdatedAt() throws {
         let db = try TestDatabase.create()
         try db.write { db in
