@@ -150,6 +150,64 @@ func TestLocal_BatteryIsReadAgainAfterTheWaitForTheLock(t *testing.T) {
 	})
 }
 
+// The wait for the model has no limit, so what was found out before it may be
+// stale: a server restarted with a smaller context would cut the prompt without
+// a word.
+func TestLocal_WhatChangedDuringTheWaitForTheLockCounts(t *testing.T) {
+	prompt := strings.Repeat("7", 3*(minContextTokens-replyTokens)+3) // too long for the smallest context only
+	here := ollama.State{Reachable: true, Installed: true, OnThisMac: true, ContextTokens: 64_000}
+	with := func(contextTokens int) ollama.State {
+		st := here
+		st.ContextTokens = contextTokens
+		return st
+	}
+	for name, tc := range map[string]struct {
+		state  ollama.State // from the fifth minute on
+		policy error
+		check  func(t *testing.T, err error)
+	}{
+		"the same server":     {here, nil, func(t *testing.T, err error) { require.NoError(t, err) }},
+		"a smaller context":   {with(minContextTokens), nil, func(t *testing.T, err error) { requireItem(t, err, TooLong) }},
+		"too small a context": {with(4096), nil, func(t *testing.T, err error) { requireWaitReason(t, err, ContextTooSmall) }},
+		"a cloud model under the name": {ollama.State{Reachable: true, Installed: true}, nil,
+			func(t *testing.T, err error) { requireWaitReason(t, err, NotThisMac) }},
+		"the organization's policy": {here, errors.New("not allowed"), func(t *testing.T, err error) { requireWaitReason(t, err, Policy) }},
+	} {
+		for who, ctx := range map[string]context.Context{"background": background("digest.channel"), "button": button("digest.channel")} {
+			t.Run(name+", "+who, func(t *testing.T) {
+				r := newRig(t, config.LocalOnlySlack)
+				var start time.Time
+				changed := func() bool { return time.Since(start) >= 5*time.Minute }
+				r.d.CheckLocal = func(context.Context, string, string) (ollama.State, error) {
+					if changed() {
+						return tc.state, nil
+					}
+					return here, nil
+				}
+				r.d.Allowed = func() error {
+					if changed() {
+						return tc.policy
+					}
+					return nil
+				}
+				g := r.wrap()
+				synctest.Test(t, func(t *testing.T) {
+					start = time.Now()
+					unlock, err := fsutil.LockFile(context.Background(), r.lockPath(lockFile))
+					require.NoError(t, err)
+					time.AfterFunc(5*time.Minute, unlock)
+					_, _, _, err = g.Generate(ctx, "", prompt, "")
+					tc.check(t, err)
+					if err != nil {
+						assert.Empty(t, r.local.tags(), "the prompt is not sent")
+						assert.True(t, NotSent(err))
+					}
+				})
+			})
+		}
+	}
+}
+
 func TestNotSent(t *testing.T) {
 	r := newRig(t, config.LocalOnlySlack)
 	r.d.OnBattery = func() (bool, error) { return true, nil }

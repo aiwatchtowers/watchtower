@@ -82,19 +82,23 @@ const (
 // aiLocalStatusJSON is `ai local status --json`, what the settings screen
 // shows. Text is the whole status line.
 type aiLocalStatusJSON struct {
-	State        string   `json:"state"`
-	Text         string   `json:"text"`
-	WaitingSince string   `json:"waiting_since"` // RFC 3339, "" when nothing waits
-	HeldImages   int      `json:"held_images"`
-	SkippedWeek  int      `json:"skipped_week"`
-	Models       []string `json:"models"` // installed on this Mac, no cloud models
-	Enabled      bool     `json:"enabled"`
-	Sources      []string `json:"sources"`
-	Model        string   `json:"model"`
-	Server       string   `json:"server"`
-	OnBattery    bool     `json:"on_battery"`
-	Allowed      bool     `json:"allowed"`    // the organization allows local AI
-	WorkError    string   `json:"work_error"` // why the waiting work could not be read
+	State        string `json:"state"`
+	Text         string `json:"text"`
+	WaitingSince string `json:"waiting_since"` // RFC 3339, "" when nothing waits
+	// WaitingText is set only in the state "ready", when work has waited longer
+	// than a daemon cycle: the model answers for itself, yet work does not get
+	// through. It goes after Text.
+	WaitingText string   `json:"waiting_text"`
+	HeldImages  int      `json:"held_images"`
+	SkippedWeek int      `json:"skipped_week"`
+	Models      []string `json:"models"` // installed on this Mac, no cloud models
+	Enabled     bool     `json:"enabled"`
+	Sources     []string `json:"sources"`
+	Model       string   `json:"model"`
+	Server      string   `json:"server"`
+	OnBattery   bool     `json:"on_battery"`
+	Allowed     bool     `json:"allowed"`    // the organization allows local AI
+	WorkError   string   `json:"work_error"` // why the waiting work could not be read
 }
 
 func runAILocalStatus(cmd *cobra.Command, _ []string) error {
@@ -105,6 +109,9 @@ func runAILocalStatus(cmd *cobra.Command, _ []string) error {
 	line := st.Text
 	if line == "" {
 		line = "Off"
+	}
+	if st.WaitingText != "" {
+		line += " · " + st.WaitingText
 	}
 	if st.Enabled && st.SkippedWeek > 0 {
 		line += fmt.Sprintf("\nSkipped this week: %d", st.SkippedWeek)
@@ -157,13 +164,26 @@ func readLocalStatus(ctx context.Context) aiLocalStatusJSON {
 		if setting.Model == "" {
 			st.Text = noModels
 		}
-	case localManaged, localReady, localNoSource, localSlow:
+	case localManaged, localNoSource, localSlow:
+	case localReady:
+		// Work of the running cycle may still be on its way.
+		if !since.IsZero() && aiLocalNow().Sub(since) > daemonCycleLength(file.cfg) {
+			st.WaitingText = "work has been waiting since " + sinceText(since, aiLocalNow())
+		}
 	default:
 		if !since.IsZero() {
 			st.Text += " · work has been waiting since " + sinceText(since, aiLocalNow())
 		}
 	}
 	return st
+}
+
+// daemonCycleLength is how often the daemon goes through its work.
+func daemonCycleLength(cfg *config.Config) time.Duration {
+	if cfg == nil || cfg.Sync.PollInterval <= 0 {
+		return config.DefaultPollInterval
+	}
+	return cfg.Sync.PollInterval
 }
 
 const localSlowText = "Local server is slow to answer"

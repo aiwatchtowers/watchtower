@@ -17,6 +17,16 @@ func OnBattery() (bool, error) {
 	return r()
 }
 
+// SetBatteryReaderForTest installs r as what OnBattery asks and returns a
+// restore that puts the previous reader back.
+func SetBatteryReaderForTest(r func() (bool, error)) (restore func()) {
+	mu.RLock()
+	old := batteryReader
+	mu.RUnlock()
+	setBatteryReader(r)
+	return func() { setBatteryReader(old) }
+}
+
 func setBatteryReader(r func() (bool, error)) {
 	mu.Lock()
 	batteryReader = r

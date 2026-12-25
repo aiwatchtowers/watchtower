@@ -6,6 +6,7 @@ import (
 	"sync"
 
 	"watchtower/internal/digest"
+	"watchtower/internal/localonly"
 	"watchtower/internal/providerrouting"
 	"watchtower/internal/providers"
 )
@@ -13,7 +14,7 @@ import (
 // meteredAttempts gives physical routed calls ownership of accounting. Legacy
 // generators and primitives that never enter routing retain their aggregate.
 func (e *Env) meteredAttempts(step *Step, call func(context.Context) (ModelUsage, error)) error {
-	h := &attemptMeter{env: e, step: step, reservations: map[providerrouting.Attempt]int64{}}
+	h := newAttemptMeter(e, step)
 	defer h.release()
 	return e.MeteredModelCall(step, func(ctx context.Context) (ModelUsage, error) {
 		u, err := call(providerrouting.WithAttemptHook(ctx, h))
@@ -36,6 +37,11 @@ type attemptMeter struct {
 	step         *Step
 	routed       bool
 	reservations map[providerrouting.Attempt]int64
+	charged      map[string]bool // the operations whose usage was debited here
+}
+
+func newAttemptMeter(env *Env, step *Step) *attemptMeter {
+	return &attemptMeter{env: env, step: step, reservations: map[providerrouting.Attempt]int64{}, charged: map[string]bool{}}
 }
 
 // RoutingStarted distinguishes a routed refusal (zero children) from legacy usage.
@@ -62,7 +68,18 @@ func (h *attemptMeter) Before(ctx context.Context, a providerrouting.Attempt) er
 func (h *attemptMeter) After(_ context.Context, a providerrouting.Attempt, o providerrouting.Outcome) error {
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	if len(o.Calls) == 0 && localonly.NotSent(o.Err) {
+		// Stopped on this Mac: nobody got the prompt. The guard runs the call on
+		// the local model, outside routing, so the caller's own usage counts,
+		// unless that also holds another call charged here (a primitive's sum).
+		h.env.Meter.releaseAttempt(h.reservations[a])
+		delete(h.reservations, a)
+		delete(h.charged, a.OperationID) // its caller gets the local usage alone
+		h.routed = len(h.charged) > 0
+		return nil
+	}
 	h.routed = true
+	h.charged[a.OperationID] = true
 	u := ModelAttemptUsage(a, o)
 	h.env.Meter.settleAttempt(h.reservations[a], u.InputTokens, u.OutputTokens, o.Err != nil && u.Estimated)
 	delete(h.reservations, a)

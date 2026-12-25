@@ -9,6 +9,7 @@ import (
 	"watchtower/internal/chat"
 	"watchtower/internal/config"
 	"watchtower/internal/digest"
+	"watchtower/internal/localonly"
 	"watchtower/internal/policy"
 	"watchtower/internal/providers"
 )
@@ -103,6 +104,9 @@ func (g policyCheckedGenerator) Generate(ctx context.Context, systemPrompt, user
 	if err := providers.Allowed(g.provider); err != nil {
 		return "", nil, "", err
 	}
+	if err := localonly.CheckLeaving(ctx, localOnlySettings, false); err != nil {
+		return "", nil, "", err
+	}
 	if err := digest.CheckSend(ctx); err != nil {
 		return "", nil, "", err
 	}
@@ -131,6 +135,12 @@ func (g policyCheckedGenerator) GenerateWithImage(ctx context.Context, system, u
 	inner, ok := digest.ImageCapable(g.inner)
 	if !ok {
 		return "", nil, providers.CapabilityError(g.provider, providers.Image, nil)
+	}
+	if err := localonly.CheckLeaving(ctx, localOnlySettings, true); err != nil {
+		return "", nil, err
+	}
+	if err := digest.CheckSend(ctx); err != nil {
+		return "", nil, err
 	}
 	return inner.GenerateWithImage(ctx, system, user, path, media)
 }

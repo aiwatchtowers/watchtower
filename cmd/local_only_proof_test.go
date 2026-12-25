@@ -225,12 +225,15 @@ func (l *callLog) Write(c llmusage.Call) error {
 }
 
 // cloudTags are the tags of the calls Claude and Codex got, in order.
-func (l *callLog) cloudTags() []string {
+func (l *callLog) cloudTags() []string { return l.tagsOf("claude", "codex") }
+
+// tagsOf are the tags of the calls providers got, in order.
+func (l *callLog) tagsOf(providers ...string) []string {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	var out []string
 	for _, c := range l.calls {
-		if c.Provider == "claude" || c.Provider == "codex" {
+		if slices.Contains(providers, c.Provider) {
 			out = append(out, c.Purpose)
 		}
 	}

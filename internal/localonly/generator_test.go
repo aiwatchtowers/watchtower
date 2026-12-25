@@ -22,6 +22,7 @@ import (
 	"watchtower/internal/digest"
 	"watchtower/internal/fsutil"
 	"watchtower/internal/ollama"
+	"watchtower/internal/powerstate"
 	"watchtower/internal/providers"
 )
 
@@ -142,6 +143,33 @@ func TestLocal_Battery(t *testing.T) {
 	r.d.OnBattery = func() (bool, error) { return false, errors.New("no power source") }
 	_, err = call(background("digest.channel"), r.wrap())
 	assert.NoError(t, err, "no battery information counts as mains power")
+}
+
+// The power source is asked before every call; one that cannot be read is worth
+// one line, not a line each time.
+func TestLocal_UnreadablePowerSourceIsLoggedOnce(t *testing.T) {
+	batteryErrLogged.Store(false)
+	r := newRig(t, config.LocalOnlySlack)
+	r.d.OnBattery = func() (bool, error) { return false, errors.New("no power source") }
+	var lines []string
+	r.d.Logf = func(format string, args ...any) { lines = append(lines, fmt.Sprintf(format, args...)) }
+	for range 2 {
+		_, err := call(background("digest.channel"), r.wrap())
+		require.NoError(t, err)
+	}
+	require.Len(t, lines, 1)
+	assert.Contains(t, lines[0], "no power source")
+}
+
+// Production leaves Deps.OnBattery out: the guard then asks this Mac's own power
+// source.
+func TestLocal_AsksTheRealPowerSourceByDefault(t *testing.T) {
+	r := newRig(t, config.LocalOnlySlack)
+	r.d.OnBattery = nil
+	t.Cleanup(powerstate.SetBatteryReaderForTest(func() (bool, error) { return true, nil }))
+	_, err := call(background("digest.channel"), r.wrap())
+	requireWaiting(t, r, err, OnBattery)
+	assert.Empty(t, r.local.tags())
 }
 
 func TestLocal_PausedBackgroundAIIsRefusedAsToday(t *testing.T) {

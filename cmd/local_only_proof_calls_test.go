@@ -195,15 +195,7 @@ var callPaths = []proofPath{
 	}, tags: []string{"tracks.extract_batch"}, shows: []string{"slack/message"}},
 	{name: "people generate", run: func(t *testing.T, e *proofEnv) {
 		now := time.Now() // the cards' window ends at midnight and quotes its last day
-		base := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, now.Location()).Add(-2 * time.Hour).Unix()
-		e.exec(t, `UPDATE slack_accounts SET current_user_id = '1:U001'`)
-		for _, id := range []string{"1:U001", "1:U002"} {
-			require.NoError(t, e.d.UpsertUser(db.User{ID: id, Name: id}))
-		}
-		for i := range 40 {
-			require.NoError(t, e.d.UpsertMessage(db.Message{ChannelID: "C1", UserID: []string{"1:U001", "1:U002"}[i%2],
-				Text: "please review <@U001> <@U002> " + mark("slack", "person"), TS: fmt.Sprintf("%d.000100", base+int64(i))}))
-		}
+		twoPeopleTalk(t, e, time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, now.Location()).Add(-2*time.Hour))
 		e.cli(t, "people", "generate")
 	}, tags: []string{"people.reduce"}, shows: []string{"slack/person"}},
 	{name: "profile style-sample", run: command("profile", "style-sample"), tags: []string{"inbox.style_sample"}, shows: []string{"slack/message"}},
@@ -287,6 +279,20 @@ var callPaths = []proofPath{
 		onTranscript("followup")(t, e)
 	}, tags: []string{"meeting.followup"}, shows: []string{"meetings/decision"}},
 	{name: "meeting-prep", run: command("meeting-prep", "evt"), tags: []string{"meeting.prep"}, shows: []string{"slack/snippet"}},
+}
+
+// twoPeopleTalk adds enough messages of two people from base on for a people
+// card of each that quotes them.
+func twoPeopleTalk(t *testing.T, e *proofEnv, base time.Time) {
+	t.Helper()
+	e.exec(t, `UPDATE slack_accounts SET current_user_id = '1:U001'`)
+	for _, id := range []string{"1:U001", "1:U002"} {
+		require.NoError(t, e.d.UpsertUser(db.User{ID: id, Name: id}))
+	}
+	for i := range 40 {
+		require.NoError(t, e.d.UpsertMessage(db.Message{ChannelID: "C1", UserID: []string{"1:U001", "1:U002"}[i%2],
+			Text: "please review <@U001> <@U002> " + mark("slack", "person"), TS: fmt.Sprintf("%d.000100", base.Unix()+int64(i))}))
+	}
 }
 
 // secondChannel adds a channel with a few messages, so a pass has two to read.

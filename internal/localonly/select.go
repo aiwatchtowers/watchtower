@@ -6,6 +6,7 @@ package localonly
 
 import (
 	"context"
+	"errors"
 	"log"
 	"time"
 
@@ -181,31 +182,68 @@ func WithShortened(ctx context.Context) context.Context {
 	return context.WithValue(ctx, shortenedKey{}, true)
 }
 
-// shortenedError defers a shortened call that would go to the cloud. It is no
-// Waiting: the work does not wait for the local model any more.
-type shortenedError struct{}
+// heldBack defers a call to the cloud that the guard stops there, and says why.
+// It is no Waiting: the work does not wait for the local model.
+type heldBack string
 
-func (shortenedError) Error() string {
-	return "a text shortened for the local model does not go to the cloud"
-}
+const (
+	shortenedText heldBack = "a text shortened for the local model does not go to the cloud"
+	tickedInQueue heldBack = "a source of this call was set to stay on this Mac before the call was sent"
+)
+
+func (h heldBack) Error() string { return string(h) }
 
 // Unwrap implements errors.Unwrap.
-func (shortenedError) Unwrap() error { return digest.ErrAICall }
+func (heldBack) Unwrap() error { return digest.ErrAICall }
 
 // ProviderDeferred makes digest.ProviderDeferred true.
-func (shortenedError) ProviderDeferred() bool { return true }
+func (heldBack) ProviderDeferred() bool { return true }
 
-// Generate implements digest.Generator.
+// CheckLeaving is asked by a cloud provider right before it sends the call on
+// ctx, which may be long after the guard let it go: a worker was awaited, or the
+// first provider refused and the reserve one gets the prompt. It is an error
+// when a source of the call is ticked by then: Generate decides such a text
+// anew, an image waits. A call that holds nothing raw reads no settings.
+func CheckLeaving(ctx context.Context, settings func() (config.AIConfig, error), image bool) error {
+	_, stays, err := guard{d: Deps{Settings: settings}.withDefaults()}.staysHere(ctx)
+	switch {
+	case err != nil || !stays:
+		return err
+	case image:
+		return &Waiting{Reason: ImageHeld}
+	}
+	return tickedInQueue
+}
+
+// Generate implements digest.Generator. A call that was ticked before the cloud
+// got it is decided once more, so its caller sees what any call of a ticked
+// source gives: a local reply, or a Waiting.
 func (g guard) Generate(ctx context.Context, system, user, session string) (string, *digest.Usage, string, error) {
+	text, usage, next, err := g.decide(ctx, system, user, session)
+	if !errors.Is(err, tickedInQueue) {
+		return text, usage, next, err
+	}
+	text, usage, next, err = g.decide(ctx, system, user, session)
+	if errors.Is(err, tickedInQueue) {
+		// Unticked and ticked again meanwhile: no third look. None of the
+		// reasons is about this; Busy too is gone by the next try.
+		return "", nil, "", g.waiting(ctx, Busy, err)
+	}
+	return text, usage, next, err
+}
+
+// decide runs the call where the setting of the moment sends it.
+func (g guard) decide(ctx context.Context, system, user, session string) (string, *digest.Usage, string, error) {
 	ai, stays, err := g.staysHere(ctx)
 	if err != nil {
 		return "", nil, "", err
 	}
 	if !stays {
 		if shortened, _ := ctx.Value(shortenedKey{}).(bool); shortened {
-			return "", nil, "", shortenedError{}
+			return "", nil, "", shortenedText
 		}
-		// One that queues for a worker asks again (cmd's policyCheckedGenerator).
+		// A provider behind a worker pool or the router asks again before it
+		// sends (CheckLeaving). A bare one sends at once: this look is its last.
 		if err := digest.CheckSend(ctx); err != nil {
 			return "", nil, "", err
 		}

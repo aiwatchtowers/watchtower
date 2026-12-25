@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"sync/atomic"
 	"time"
 
 	"github.com/google/jsonschema-go/jsonschema"
@@ -61,22 +62,42 @@ func (g guard) generateLocal(ctx context.Context, ai config.AIConfig, system, us
 		guard: g, run: run, url: ai.OllamaURL, model: ai.LocalOnly.Model, reply: reply,
 		gen: g.d.NewLocal(ai.OllamaURL, ai.LocalOnly.Model), system: system, user: user,
 	}
-	if err := c.load(); err != nil {
-		return "", nil, err
-	}
-	unlock, err := g.lock(run)
+	unlock, waited, err := c.loadAndLock()
 	if err != nil {
 		return "", nil, err
 	}
 	defer unlock()
-	// The wait has no limit: the Mac may have been unplugged since.
-	if err := g.powered(run, ai.LocalOnly); err != nil {
+	limited, cancel := context.WithTimeout(run, callLimit)
+	defer cancel()
+	// The wait has no limit, so what was found out before it may no longer hold:
+	// the Mac is unplugged, or the server came back with a smaller context.
+	if err := g.available(run, ai.LocalOnly); err != nil {
 		return "", nil, err
+	}
+	if waited {
+		if err := c.load(limited); err != nil {
+			return "", nil, err
+		}
 	}
 	if promptTokens(system, user) > c.promptLimit {
 		return "", nil, &ItemError{Kind: TooLong, Limit: c.promptLimit}
 	}
-	return c.generate()
+	return c.generate(limited)
+}
+
+// loadAndLock loads the model and takes the call lock (lock). A model may take
+// minutes to load, so that comes before the lock: it is not part of the time
+// others wait for this call. An owner's action has its place from the start.
+func (c *localCall) loadAndLock() (unlock func(), waited bool, err error) {
+	done, left, err := c.goFirst(c.run)
+	if err != nil {
+		return nil, false, err
+	}
+	defer done()
+	if err := c.load(c.run); err != nil {
+		return nil, false, err
+	}
+	return c.lock(c.run, left)
 }
 
 // available is a Waiting while the organization or the battery stands in the
@@ -95,11 +116,21 @@ func (g guard) powered(ctx context.Context, setting config.LocalOnlyConfig) erro
 	if setting.OnBattery {
 		return nil
 	}
-	if on, err := g.d.OnBattery(); err == nil && on {
+	on, err := g.d.OnBattery()
+	switch {
+	case err != nil:
+		if batteryErrLogged.CompareAndSwap(false, true) {
+			g.d.Logf("local model: the power source can't be read, so it counts as mains power: %v", err)
+		}
+	case on:
 		return g.waiting(ctx, OnBattery, nil)
 	}
 	return nil
 }
+
+// batteryErrLogged keeps the line about an unreadable power source to one a
+// process.
+var batteryErrLogged atomic.Bool
 
 // promptTokens is a high estimate, three bytes per token: a prompt full of
 // digits, ids and links has fewer than the four of llmusage.EstimateTokens.
@@ -181,8 +212,8 @@ type localCall struct {
 
 // load checks that the server and the model are on this Mac, loads the model
 // and sets the room its context has for the prompt.
-func (c *localCall) load() error {
-	ctx, cancel := context.WithTimeout(c.run, loadLimit)
+func (c *localCall) load(ctx context.Context) error {
+	ctx, cancel := context.WithTimeout(ctx, loadLimit)
 	defer cancel()
 	st, err := c.d.CheckLocal(ctx, c.url, c.model)
 	if err := c.ready(st, err); err != nil {
@@ -219,10 +250,9 @@ func (c *localCall) ready(st ollama.State, err error) error {
 }
 
 // generate asks the model, a second time at once after a bad reply. The caller
-// holds the lock. The usage covers both tries.
-func (c *localCall) generate() (string, *digest.Usage, error) {
-	ctx, cancel := context.WithTimeout(c.run, callLimit)
-	defer cancel()
+// holds the lock, and ctx ends callLimit after it was taken. The usage covers
+// both tries.
+func (c *localCall) generate(ctx context.Context) (string, *digest.Usage, error) {
 	text, usage, err := c.try(ctx)
 	var item *ItemError
 	if errors.As(err, &item) && item.Kind == BadReply {
