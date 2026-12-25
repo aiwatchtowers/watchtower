@@ -243,21 +243,29 @@ package enum Constants {
     /// files print is ignored. Plain `"$VAR"` expansions, which zsh, bash and
     /// fish all read the same way.
     package nonisolated static let loginShellProbe =
-        #"printf '\#(probePathMarker)%s\n\#(probeCodexHomeMarker)%s\n' "$PATH" "$CODEX_HOME""#
+        #"printf '\#(probePathMarker)%s\n\#(probeCodexHomeMarker)%s\n\#(probeSessionStateHomeMarker)%s\n' "#
+        + #""$PATH" "$CODEX_HOME" "$\#(SessionStateTranscript.homeVariable)""#
     nonisolated private static let probePathMarker = "WATCHTOWER_PROBE_PATH="
     nonisolated private static let probeCodexHomeMarker = "WATCHTOWER_PROBE_CODEX_HOME="
+    nonisolated private static let probeSessionStateHomeMarker = "WATCHTOWER_PROBE_\(SessionStateTranscript.homeVariable)="
 
-    /// The probe's output read back: PATH, and CODEX_HOME (spec 2026-10-12
-    /// §7: the Codex the login shell launches reads it, so the trust step,
-    /// the status check and the rollout lookup must too). An empty or
-    /// missing value is nil.
-    package nonisolated static func parseLoginShellProbe(_ output: String) -> (path: String?, codexHome: String?) {
-        var path: String?, codexHome: String?
+    /// The variables that move an agent's home, taken from the login shell.
+    package nonisolated static let agentHomeVariables = ["CODEX_HOME", SessionStateTranscript.homeVariable]
+
+    /// The probe's output read back: PATH, and the agents' homes (spec
+    /// 2026-10-12 §7: the agent the login shell launches reads its own, so
+    /// the trust step, the status check and the transcript lookup must too).
+    /// An empty or missing value is nil.
+    package nonisolated static func parseLoginShellProbe(
+        _ output: String
+    ) -> (path: String?, codexHome: String?, sessionStateHome: String?) {
+        var path: String?, codexHome: String?, sessionStateHome: String?
         for line in output.split(whereSeparator: \.isNewline) {
             if let value = line.trimmedSuffix(after: probePathMarker) { path = value }
             if let value = line.trimmedSuffix(after: probeCodexHomeMarker) { codexHome = value }
+            if let value = line.trimmedSuffix(after: probeSessionStateHomeMarker) { sessionStateHome = value }
         }
-        return (path, codexHome)
+        return (path, codexHome, sessionStateHome)
     }
 
     /// `resolvedEnvironment()` once it has been resolved (the launch-time
@@ -331,6 +339,7 @@ package enum Constants {
         )
         if let fullPath = probed.path { env["PATH"] = fullPath }
         if let codexHome = probed.codexHome { env["CODEX_HOME"] = codexHome }
+        if let home = probed.sessionStateHome { env[SessionStateTranscript.homeVariable] = home }
         // Ensure claude's nvm/fnm dir is in PATH (login-only shell may miss .zshrc).
         let nvmDirs = [
             NSHomeDirectory() + "/.nvm/versions/node",
