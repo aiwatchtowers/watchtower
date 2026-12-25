@@ -1008,7 +1008,7 @@ final class TerminalCenter {
         if agent.session.caps.appSessionID {
             guard let uuid = chosenSessionID(session, agent: agent) else { return nil }
             if fresh { return .newAgent(agent, sessionID: uuid, prompt: prompt) }
-            // The CLI looked in the agent's own home (Go `Deps.resumes`): a
+            // The CLI looked in the agent's own home (Go `sessionstart.resumes`): a
             // session it never created has nothing to resume, unless its hook
             // stored a transcript path.
             let resumes = if agent.row?.perSessionLaunch == true, let launchArgs {

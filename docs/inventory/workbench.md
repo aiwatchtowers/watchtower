@@ -2922,6 +2922,50 @@ owner never saw.
 
 **Locked since:** 2026-12-15
 
+## PROJ-27 — Copilot's user-level hook file is ours alone, harmless outside Watchtower, and never fires a second harness's hooks
+
+**Status:** Enforced
+
+**Observable:** Watchtower writes only `hooks/watchtower.json` in a Copilot home, keeps every other hook file there, and replaces or removes only a file it wrote itself: another tool's file of that name stays, also when it appears during the install. Each hook command exits 0 whatever happens, and outside a Watchtower terminal a hook prints and records nothing. In a Copilot launch, marked with its own row, the Claude Code and Codex hooks do nothing.
+
+**Why locked:** the file runs in every Copilot session of the owner, Watchtower's or not. A failing hook would block the owner's own work, and Copilot also fires a trusted folder's Claude Code hooks, which would record each event twice.
+
+**Test guards:**
+- `internal/harness/copilot/hooks_file_test.go::TestProj04_CopilotHookFileKeepsOtherHookFiles`
+- `internal/harness/copilot/hooks_file_test.go::TestCopilotHookFileForeignFileUntouched`
+- `internal/harness/copilot/hooks_file_test.go::TestCopilotHookFileForeignFileWinsTheRace`
+- `internal/harness/copilot/hooks_file_test.go::TestCopilotHookFileEveryShippedShapeIsOurs`
+- `internal/harness/copilot/hooks_file_test.go::TestCopilotHookCommandAlwaysExitsZero`
+- `internal/harness/copilot/hooks_file_test.go::TestCopilotRemoveHookFile`
+- `internal/harness/copilot/launch_test.go::TestCopilotLaunchSetsTheForeignHookRow`
+- `cmd/workbench_hook_foreign_test.go::TestCopilotHookNoopOutsideWatchtower`
+- `cmd/workbench_hook_foreign_test.go::TestHookUnderForeignAgent`
+- `cmd/workbench_hook_foreign_test.go::TestCopilotHookNoopOnClaudeRow`
+
+**Locked since:** 2026-12-25
+
+## PROJ-28 — a Copilot conversation that ran is resumed, never replaced
+
+**Status:** Enforced
+
+**Observable:** a Copilot session whose row knows a run (the run's mark or a stored transcript path) is resumed whatever the disk says, and not knowing counts as a run. Only a row with no run, whose `events.jsonl` is in none of the homes that could be read, starts anew with its id; an empty session folder is no conversation. A session keeps the Copilot home its launch recorded, also after the owner changes `COPILOT_HOME`, until Start fresh.
+
+**Why locked:** a home that is not mounted, unreadable or changed looks the same as an empty one; starting anew there would drop the owner's conversation without a word.
+
+**Test guards:**
+- `internal/harness/copilot/launch_home_test.go::TestCopilotNeverRan`
+- `internal/harness/copilot/launch_home_test.go::TestCopilotRecordRules`
+- `internal/harness/copilot/launch_home_test.go::TestCopilotRecordRulesWithTheRow`
+- `internal/harness/copilot/launch_home_test.go::TestCopilotMistypedHomeStaysUntilStartFresh`
+- `internal/harness/copilot/launch_home_test.go::TestCopilotPinStaysInItsSession`
+- `internal/sessionstart/per_session_start_test.go::TestPerSessionAgentThatNeverRanStartsAnew`
+- `internal/sessionstart/per_session_start_test.go::TestPerSessionAgentTheRowsMarkResumes`
+- `internal/sessionstart/per_session_start_test.go::TestConversationRan`
+- `cmd/workbench_hook_copilot_test.go::TestCopilotStopStoresTheTranscriptPath`
+- `WatchtowerDesktop/Tests/TerminalCenterPerSessionLaunchTests.swift::testAStoredTranscriptPathResumesOverNeverRan`
+
+**Locked since:** 2026-12-25
+
 ## SPARE — a start that needs a worktree claims the workbench's ready spare and runs no checkout or claude on the click path; the spare is only ever ready, repaired or claimed under the placement lock
 
 **Status:** Enforced (Go; new contract, owner approved in asks #2021 and #2028, spec `docs/superpowers/specs/2026-12-01-instant-session-start-design.md`)
@@ -3270,6 +3314,7 @@ owner never saw.
 
 ## Changelog
 
+- 2026-12-25 (Copilot documentation, #3084): PROJ-27 (Copilot's hook file) and PROJ-28 (start or resume of a Copilot session) added; their guards exist since the Copilot session work. No other entry changed.
 - 2026-12-22 (Stop and Clean Up, board #2999, **PROJ-18 amended, owner decisions in asks #2922 and #2928**): besides orphans, the cleanup signals a process in the session's worktrees only when the owner confirmed it, with SIGTERM (a shell also SIGHUP), never one it can tell belongs to an unfinished session; no existing guard is relaxed. PROJ-17 note: Stop and Clean Up joins the actions that exclude each other on a Not fully cleaned row.
 - 2026-12-18 (database encryption Stage 3, board #1279; Stage 2 parked item, approved with the spec in ask #1282): **PROJ-13 text unchanged, nothing relaxed or renamed.** The Codex `PreToolUse` ask guard (`workbench ask-guard --agent codex --pre-tool-use`) now prints nothing on stderr either when it cannot read its row (a missing, locked or unreadable database, a bad row, unreadable input), as PROJ-13's "nothing on stdout or stderr" already required; its Stop path keeps its stderr lines. New supporting guard `cmd/workbench_codex_hooks_test.go::TestProj13_CodexPreToolUseSilentOnFailure`; the non-guard `cmd/workbench_hook_row_test.go` now expects an empty stderr from the PreToolUse hook on unreadable input too (stricter).
 - 2026-12-21 (lean agent context, #3123, spec `docs/superpowers/specs/2026-12-15-lean-agent-context-design.md`, **owner approved in asks #2677 and #2736**): no PROJ contract change. The installed `watchtower-workbench` skill (pack v32) is a core of at most 14,000 characters; the full wording of more sections is served by `load_skill` with `section` (see `dev-surface.md`). The rule that nothing another agent writes carries owner authority stays in the core.
