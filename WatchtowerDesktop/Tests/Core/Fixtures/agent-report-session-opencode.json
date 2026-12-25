@@ -1,0 +1,122 @@
+{
+  "session": {
+    "session_uuid": "ses_fixture_1",
+    "agent": "opencode",
+    "cost_estimated_calls": 0,
+    "started_at": "2026-10-01T10:00:00.000Z",
+    "ended_at": "2026-10-01T10:00:09.000Z",
+    "model": "m1",
+    "branch": "",
+    "active_ms": 3000,
+    "cost_usd": 0,
+    "avg_parallel": 1,
+    "old_format": false,
+    "prs": []
+  },
+  "time": {
+    "model_ms": 2000,
+    "tools": {
+      "build_test": 1000,
+      "git": 0,
+      "read_search": 0,
+      "edit": 0,
+      "mcp": 0,
+      "subagents_fg": 0,
+      "other": 0
+    },
+    "background_ms": 0,
+    "owner_ms": 0,
+    "away_ms": 0,
+    "active_ms": 3000,
+    "wall_ms": 3000
+  },
+  "subagents": {
+    "count": 1,
+    "foreground": 1,
+    "background": 0,
+    "peak": 1,
+    "serial": 1,
+    "busy_ms": 2000,
+    "union_ms": 2000,
+    "blocked_ms": 0,
+    "avg_parallel": 1
+  },
+  "hints": [],
+  "lanes": [
+    {
+      "agent_id": "",
+      "subagent_type": "",
+      "background": false,
+      "segments": [
+        {
+          "start": "2026-10-01T10:00:00.000Z",
+          "end": "2026-10-01T10:00:02.000Z",
+          "category": "model",
+          "tool_class": "",
+          "verb": ""
+        },
+        {
+          "start": "2026-10-01T10:00:02.000Z",
+          "end": "2026-10-01T10:00:03.000Z",
+          "category": "tool",
+          "tool_class": "build_test",
+          "verb": "make test"
+        }
+      ]
+    },
+    {
+      "agent_id": "ses_fixture_child",
+      "subagent_type": "general",
+      "background": false,
+      "segments": [
+        {
+          "start": "2026-10-01T10:00:05.000Z",
+          "end": "2026-10-01T10:00:06.000Z",
+          "category": "model",
+          "tool_class": "",
+          "verb": ""
+        },
+        {
+          "start": "2026-10-01T10:00:06.000Z",
+          "end": "2026-10-01T10:00:06.500Z",
+          "category": "tool",
+          "tool_class": "read_search",
+          "verb": "Read"
+        },
+        {
+          "start": "2026-10-01T10:00:06.500Z",
+          "end": "2026-10-01T10:00:07.000Z",
+          "category": "model",
+          "tool_class": "",
+          "verb": ""
+        }
+      ]
+    }
+  ],
+  "commands": [
+    {
+      "verb": "Agent",
+      "class": "subagents_fg",
+      "runs": 1,
+      "errors": 0,
+      "total_ms": 5000,
+      "avg_ms": 5000
+    },
+    {
+      "verb": "make test",
+      "class": "build_test",
+      "runs": 1,
+      "errors": 1,
+      "total_ms": 2000,
+      "avg_ms": 2000
+    },
+    {
+      "verb": "Read",
+      "class": "read_search",
+      "runs": 1,
+      "errors": 0,
+      "total_ms": 500,
+      "avg_ms": 500
+    }
+  ]
+}

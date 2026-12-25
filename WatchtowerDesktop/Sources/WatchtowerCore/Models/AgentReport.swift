@@ -305,6 +305,25 @@ package struct AgentSessionDetail: Decodable, Equatable, Sendable {
     package let hints: [AgentHint]
     package let lanes: [AgentLane]
     package let commands: [AgentCommandRow]
+    /// Nothing of the session is imported: the other blocks are all zeros.
+    /// Go writes the key only when true.
+    package let noData: Bool
+
+    enum CodingKeys: String, CodingKey {
+        case session, time, subagents, hints, lanes, commands
+        case noData = "no_data"
+    }
+
+    package init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        session = try values.decode(AgentSessionRow.self, forKey: .session)
+        time = try values.decode(AgentTimeSplit.self, forKey: .time)
+        subagents = try values.decode(AgentSubagents.self, forKey: .subagents)
+        hints = try values.decode([AgentHint].self, forKey: .hints)
+        lanes = try values.decode([AgentLane].self, forKey: .lanes)
+        commands = try values.decode([AgentCommandRow].self, forKey: .commands)
+        noData = try values.decodeIfPresent(Bool.self, forKey: .noData) ?? false
+    }
 }
 
 // MARK: - Context (`internal/agentreport/context.go`)

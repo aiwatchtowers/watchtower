@@ -1,8 +1,10 @@
 // Package all registers every harness module this build ships: the one
 // file that imports the modules (spec 2026-12-13-harness-modules-design,
-// "the registry line"). main, and a test main that needs the real set,
-// import it for its side effect; every other package reaches a module
-// through internal/harness only.
+// "the registry line"). main, cmd and test mains import it for its side
+// effect: cmd because its --agent flag help lists the registered agents and
+// is built in init, and main's own import gives no order between the modules'
+// registration and cmd's initialisation; a test main when it needs the real
+// set. Every other package reaches a module through internal/harness only.
 //
 // Each module adds its blank import here when it moves in (plan
 // 2026-12-13-harness-modules-phase0, Tasks 2–4). The order of these lines

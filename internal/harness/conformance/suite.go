@@ -116,6 +116,9 @@ func evaluate(h harness.Harness, fx Fixtures, tmp string) (*result, error) {
 	if _, ok := harness.As[harness.PlanUsage](h); ok {
 		cells, gs := planUsageCells(h, fx)
 		r.cells, r.goldens = append(r.cells, cells...), append(r.goldens, gs...)
+	} else if _, declared := h.Caps().Unsupported[planUsageCell]; declared {
+		// A module that says why it has no plan limits keeps the cell in its row.
+		r.cells = append(r.cells, cell{id: planUsageCell, status: "the module has no PlanUsage facet"})
 	}
 	if p, ok := harness.As[agentlog.AnalyticsPuller](h); ok {
 		cells, gs := analyticsCells(h.ID(), p, fx, tmp)

@@ -206,7 +206,7 @@ Every task below lists: **Depends on**, **Guards touched** (from the spec's "Gua
 
 **Files:** Modify `internal/agentreport/build.go`, `cmd/agents.go`, `cmd/coach.go` (`--agent` validation and text from the registry), session report golden with an OpenCode session.
 
-**Depends on:** A1. **Guards touched:** `cmd/agents_test.go`, `cmd/coach_test.go` (text from the registry list, no relaxed assertion). **Failure tests:** a session with no imported rows → report says "no data yet", not an error; unknown agent id → refused as today. **Race:** read-only over agentlog.
+**Depends on:** A1. **Guards touched:** `cmd/agents_test.go`, `cmd/coach_test.go` (text from the registry list, no relaxed assertion). **Failure tests:** a session with no imported rows → report says "no imported data", not an error; unknown agent id → refused as today. **Race:** read-only over agentlog.
 
 - [ ] Step 1: golden + `--agent opencode` tests → FAIL; Step 2: implement; Step 3: `go test ./internal/agentreport ./cmd -run 'Agents|Coach'`; commit.
 

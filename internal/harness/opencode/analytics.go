@@ -24,7 +24,7 @@ func (module) AnalyticsRoots(harness.Env) []string { return nil }
 // AnalyticsReport: OpenCode talks to many vendors, and none of their cache
 // rules is known here.
 func (module) AnalyticsReport() harness.AnalyticsReport {
-	return harness.AnalyticsReport{PauseKeepsCache: true}
+	return harness.AnalyticsReport{ShellReadText: ".opencode", PauseKeepsCache: true}
 }
 
 // childRetryEvery is how long a conversation that waits only for a sub-agent

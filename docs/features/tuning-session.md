@@ -98,7 +98,7 @@ Seven chat-only destinations inside the workbench's own folder (`projects.folder
 - A removed workbench closes the panel and removes its key (`tuningWorkbenchRemoved`); a late start ending after that applies nothing.
 - Codex writes no permission rows, so a Codex tuning session's prompts appear only in the terminal; `SessionChatView`'s hint says so.
 - `TuningChatTexts` (WatchtowerCore) holds the visible strings (the panel's, the figures, and the repository lines `awaitingCommit`, `notCommitted`, `rolledBackRepoFile`, `repoDirty`, `repoNotGit`). Removed with the chat: `TuningChat`, `TuningChatSurface`, `TuningPanelView`, `TuningFeedCards`, `AgentSurface.tuning`, the tuning shots and the `coach-repo-prs-folded-waiting` shot, and the tuning panel's `coach sync-prs` on appearance (`CoachAcceptedLogView` still runs it).
-- Agent filter: **All / Claude Code / Codex** in `AgentAnalyticsHeaderView`, shown only with both agents in the period or a non-All choice, help `AgentAnalyticsFormat.agentHelp` (D57); main's **Not measured for Codex sessions.** caption stays (D51).
+- Agent filter: **All**, then every registered agent, in `AgentAnalyticsHeaderView`, shown only with more than one agent in the period or a non-All choice, help `AgentAnalyticsFormat.agentHelp` (D57); main's **Not measured for Codex sessions.** caption stays (D51).
 
 ## Direct edits
 

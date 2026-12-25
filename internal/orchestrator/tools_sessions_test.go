@@ -9,7 +9,9 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"watchtower/internal/agentkind"
 	"watchtower/internal/db"
+	_ "watchtower/internal/harness/all" // the registry's agents
 	"watchtower/internal/tools"
 )
 
@@ -461,4 +463,11 @@ func TestRestart_StartFailsAfterStop(t *testing.T) {
 	assert.Equal(t, fx.in, fx.fake.startIns[1].ParentSessionID)
 	assert.True(t, fx.inTree(res.SessionID))
 	assert.Len(t, fx.fake.stops, 1, "nothing stopped twice")
+}
+
+// The agent argument's description names every registered session agent.
+func TestStartProjectSession_SchemaNamesTheAgents(t *testing.T) {
+	got := startProjectSessionTool(ToolDeps{}).InputSchema.Properties["agent"].Description
+	assert.Equal(t, agentkind.Choices("or")+"; empty = the default agent", got)
+	assert.Contains(t, got, "claude, codex")
 }

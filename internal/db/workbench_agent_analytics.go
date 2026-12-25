@@ -63,13 +63,42 @@ func (db *DB) CodexTerminalSessionIDs(uuids []string) (map[string]int64, error) 
 		WHERE a.agent_session_id = ? AND ts.kind = 'codex' ORDER BY ts.id LIMIT 1`, uuids)
 }
 
+// LedgerTerminalSessionIDs maps each of uuids that a terminal session of the
+// workbench and kind ran, by the agent session ledger, to that session's id.
+// Of several the first to run the conversation wins (the older row within one
+// second): it started in that folder. A row being deleted is passed over.
+func (db *DB) LedgerTerminalSessionIDs(workbenchID int64, kind string, uuids []string) (map[string]int64, error) {
+	return db.terminalSessionIDs(`SELECT ts.id FROM terminal_session_agent_sessions a
+		JOIN terminal_sessions ts ON ts.id = a.terminal_session_id
+		WHERE a.agent_session_id = ? AND ts.kind = ? AND ts.project_id = ? AND ts.`+NotDeletingSQL+`
+		ORDER BY a.first_seen_at, ts.id LIMIT 1`, uuids, kind, workbenchID)
+}
+
+// WorkbenchAgentSessionKind is the kind of the terminal session of the
+// workbench that ran agent session uuid, by the agent session ledger; "" when
+// none did.
+func (db *DB) WorkbenchAgentSessionKind(workbenchID int64, uuid string) (string, error) {
+	var kind string
+	err := db.QueryRow(`SELECT ts.kind FROM terminal_session_agent_sessions a
+		JOIN terminal_sessions ts ON ts.id = a.terminal_session_id
+		WHERE a.agent_session_id = ? AND ts.project_id = ? AND ts.`+NotDeletingSQL+`
+		ORDER BY ts.id LIMIT 1`, uuid, workbenchID).Scan(&kind)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("finding the terminal session of %s: %w", uuid, err)
+	}
+	return kind, nil
+}
+
 // terminalSessionIDs maps each uuid to the terminal session id query (one
 // placeholder: the uuid) returns for it.
-func (db *DB) terminalSessionIDs(query string, uuids []string) (map[string]int64, error) {
+func (db *DB) terminalSessionIDs(query string, uuids []string, more ...any) (map[string]int64, error) {
 	out := map[string]int64{}
 	for _, u := range uuids {
 		var id int64
-		err := db.QueryRow(query, u).Scan(&id)
+		err := db.QueryRow(query, append([]any{u}, more...)...).Scan(&id)
 		if errors.Is(err, sql.ErrNoRows) {
 			continue
 		}

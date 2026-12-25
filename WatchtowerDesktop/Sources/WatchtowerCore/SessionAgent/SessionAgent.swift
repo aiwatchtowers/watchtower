@@ -60,6 +60,13 @@ extension AgentKind {
     /// The kind's session adapter, over its registry row (an inert one for
     /// an unknown agent).
     package var session: any SessionAgent { DataSessionAgent(kind: self, row: row) }
+
+    /// Whether analytics read this kind's sessions only when a workbench
+    /// terminal started them: only a transcript found by its id alone lets
+    /// them read one started elsewhere.
+    package var countsTerminalSessionsOnly: Bool {
+        row?.session?.transcriptLookup != AgentRow.lookupSessionFile
+    }
 }
 
 /// One agent start a workbench terminal launch runs (Go `sessionagent.Start`).

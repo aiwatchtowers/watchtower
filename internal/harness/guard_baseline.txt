@@ -414,7 +414,7 @@ internal/agentloop/stream.go | ident OllamaFailure | 1
 internal/agentloop/stream.go | ident OllamaRequestFailure | 2
 internal/agentloop/stream.go | literal "ollama" | 6
 internal/agentreport/build.go | ident Claude | 1
-internal/agentreport/build.go | ident ClaudeTerminalSessionIDs | 2
+internal/agentreport/build.go | ident ClaudeTerminalSessionIDs | 1
 internal/agentreport/build.go | ident Codex | 1
 internal/agentreport/build.go | ident CodexTerminalSessionIDs | 1
 internal/agentreport/context.go | ident claudeMDReadCap | 2
