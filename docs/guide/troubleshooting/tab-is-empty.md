@@ -18,7 +18,7 @@ A tab shows what a background job wrote. It stays empty until its feature is on,
 | Inbox → Morning brief | Daily Briefing (the plan follows Day Plan) | Any source, and Watchtower knows who you are |
 | Inbox root, Messages | Attention detection | Any source, and Watchtower knows who you are |
 | Memory | Memory (off by default) | Any source |
-| Calendar | none | A calendar |
+| Meetings | none | A calendar, or a recording |
 | Statistics | none | Slack (the tab also shows with only mail connected, but stays empty) |
 
 Targets, Workbench, Automations, Needs approval and your own Inbox folders have no status line: they stay empty until you add something.

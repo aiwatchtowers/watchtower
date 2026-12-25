@@ -187,7 +187,7 @@ match wins:
   <reason>."), a detach that exited 0 but no daemon within
   `daemonStartWaitBound` (60 s, polled every second — a first start after an
   update runs migrations first; `daemonDiedAfterStartText`), a background
-  restart that failed (`DaemonStartQueue.restartLogging`, the Calendar tab's
+  restart that failed (`DaemonStartQueue.restartLogging`, the Meetings tab's
   restart), the launch start failing (with a daemon still running after it —
   the old one, still exiting or not stopped — it reads as a restart failure,
   `daemonOldStillRunningText`), or a `watchtower` call stopped at its bound. **Retry**, **Open
@@ -223,7 +223,7 @@ which have no `AppState`, use `LiveDaemonRestarter` /
 `AppState` uses in production. Items:
 the launch `ensureDaemonRunning`, onboarding's and Run setup again's
 `bringUpDaemonInBackground`, the banner, a tab's Turn on and the feature offer
-(`restartOnChain`), the Calendar tab's restart, every account and grant change
+(`restartOnChain`), the Meetings tab's restart, every account and grant change
 (`LiveDaemonRestarter`, Email/Calendar accounts, `GoogleAuthService`,
 `GoogleConnectFlow`), Settings → Features and Confluence spaces, the Inbox
 action strip, Reset LLM data (stop, wait for the exit, wipe and restart as one
@@ -244,7 +244,7 @@ disconnect's `auth logout` runner) is not bounded here. An item never enqueues
 onto the queue and awaits it. Outside it:
 the launch-time CLI-store stop and the quit stop. The Google reconnect alert
 no longer restarts on its own (a successful connect already does). The
-Calendar tab has no message of its own while the daemon is down or after a failed restart (its restart goes through `restartOnChain`): the app-wide
+Meetings tab has no message of its own while the daemon is down or after a failed restart (its restart goes through `restartOnChain`): the app-wide
 banner says it.
 
 ### Fresh-install rule — Go ↔ Swift dual path
@@ -340,10 +340,10 @@ stamp"), the same as Go's `loadLast*` (`daemon.go:1679`, `:1803`) and pinned by
   (`WatchtowerDesktop/Sources/App/AppState+EmptyState.swift:8`) builds. Tab-specific content stays inside
   as `extra`: Catch-Up's first-sync line, the Inbox reaction cheat sheet,
   `NoOwnerEmptyState` and Generate on Briefings/Day Plan, Ideas' Find
-  Ideas/Create, Calendar's connect options, Targets' "React with an emoji in
+  Ideas/Create, Meetings' connect options, Targets' "React with an emoji in
   Slack" line (R11). `ContentAwareEmptyState` (`TabEmptyState.swift:86`) keeps a
   tab's own "nothing here" (nothing upcoming) while its feature is
-  `ready` — Calendar's empty list. A tab's read error shows
+  `ready` — Meetings' empty list. A tab's read error shows
   before its empty state. "No matches" filter states are untouched.
 - **The one button** (`FeatureEmptyState.visibleAction`, `:103`): Turn on while
   `off` — for **any** off feature with a registry id, hiding the tab's own
@@ -573,7 +573,7 @@ Spec `docs/superpowers/specs/2026-11-28-inbox-redesign-design.md` §5 (D4, D5, D
 - **Waiting for you** (`HomeWaitingZoneView`, `HomeWaitingModel`, `Services/HomeInboxCenter.swift`) reads the Inbox feed under the `all` filter: Go's waiting group, the same data as the badge, never `HomeFeedQueries.openMessageRows`. Up to five rows (`HomeWaitingPress`: Approve at the digest the row showed, Done on a reminder, Reply or the thread row's own press, else Review, which opens the card), then **N more ›**; **Inbox ›** opens the Inbox as the owner left it, the others on All without overwriting the saved filter. A save_automation row and any approval the Inbox gate does not offer shows **Review**, not Approve. No rows: "All clear — nothing waits for you."; a failed read: "Couldn't read the Inbox." with Retry (failed ≠ all-clear, PROJ-01).
 - **Daily brief** (`HomeBriefZoneView`): today's brief card (meetings with times, urgent, due today and overdue targets) with **Whole brief ›**, which opens the card and marks it read; before it exists, `FeatureReadiness`'s line then the calendar's meetings and the targets read directly with `HomeFeedQueries`; failed parts show "Couldn't read today's plan." with Retry, never an empty day. Home draws no conflict mark: the feed carries none for the plan.
 - **Gone from Home** (C3): the NOW line, the 72-hour feed, **N more** paging and the Done/Hide hover buttons on `inbox_items` rows (attention detection feeds Catch Up only since the demolition); Waiting for you's buttons press `inbox.act`.
-- **Sidebar** (D1, `SidebarDestination.rootItems`): Home, Inbox, Targets, Workbench, Automations, Calendar; FOCUS is Catch Up alone; a stale `inbox` id in `sidebar.hiddenItems` is ignored. The Inbox badge is `InboxRootModel.badge`, the waiting count.
+- **Sidebar** (D1, `SidebarDestination.rootItems`): Home, Inbox, Targets, Workbench, Automations, Meetings; FOCUS is Catch Up alone; a stale `inbox` id in `sidebar.hiddenItems` is ignored. The Inbox badge is `InboxRootModel.badge`, the waiting count.
 - Tests: `HomeViewTests` (the rows, `HomeRowsLayout`), `HomeWaitingInboxTests`, `HomeLinkTests`; design shots `home-*`.
 
 ### Home with switches (2026-12-06, #1198)

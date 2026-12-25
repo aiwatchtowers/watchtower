@@ -108,7 +108,7 @@ CREATE VIRTUAL TABLE transcripts_prefix_fts USING fts5(
 
 The tab has three states, not two: `checking`, `connected`, `none`. Today "not read yet" and "read failed" both look like "not connected".
 
-- `checking` lasts until both the Google status and the CalDAV/ICS accounts have been read once. The tab shows the loading block, never the connect screen. An event link waits.
+- `checking` lasts until both the Google status and the CalDAV/ICS accounts have been read once, unless one is already known to be connected. The tab shows the loading block, never the connect screen. An event link waits.
 - A failed read keeps the last known state, or `checking` if there is none, and the 15-second loop reads again. Until the first success the tab shows "Couldn't check your calendars" with **Try again**. Today a failed read makes a connected calendar look disconnected.
 - A Google sign-in never hides the schedule of a calendar that is already connected, whether it was started here, from the Inbox banner or in Settings. (Today any run of the shared `GoogleConnectFlow` hides it.) Only the step from `none` to `connected` waits for the running sign-in to end, so the Connect line keeps its progress and **Cancel** until then. An event link waits for that too. An open search and an open recording stay through all of it.
 

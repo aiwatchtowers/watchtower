@@ -73,7 +73,7 @@ replaces: [home-daily-brief]
 changed: Daily brief became Day, with a timeline and Today, Tomorrow and Week.
 -->
 
-**Today** and **Tomorrow** draw the day's meetings on an hour timeline. Overlapping meetings sit side by side in amber; a red line marks now. All-day events share one line above; a click opens the meeting in Calendar.
+**Today** and **Tomorrow** draw the day's meetings on an hour timeline. Overlapping meetings sit side by side in amber; a red line marks now. All-day events share one line above; a click opens the meeting in **Meetings**.
 
 Under Today: **Urgent:** from today's brief, **Due today:**, **Overdue:**, the overlaps, and **Whole brief ›**, which opens it in the [Inbox](inbox.md), marked read. Before the brief exists its time takes Urgent's place ("Brief at 8:00 AM"). Under Tomorrow: **Due tomorrow:** and the overlaps.
 

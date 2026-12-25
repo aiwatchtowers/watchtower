@@ -13,6 +13,7 @@
 - A recording with a transcript but no recap.
 - A model download pill with **Retry**.
 - A pill reading "Waiting for the recording to stop" while another meeting records.
+- An old recording that is not in the **Meetings** list.
 
 ## Why
 
@@ -29,7 +30,7 @@ Recording needs two macOS permissions, microphone and system audio, and macOS 14
 7. **No recap:** open the recording and use **Generate recap** on the **Recap** tab, or **Retry recap** under the transcript. A transcript under 200 characters gets no recap by design.
 8. **Wrong transcript:** **Re-transcribe** under the transcript runs it again while the audio file exists. Audio is deleted after 30 days (**Delete audio after N days** in **Settings → Meetings**).
 9. **The app quit mid-recording:** at the next launch the pill offers **Transcribe recovered recording**. It transcribes the audio up to the quit; the very end may be missing. A recording an older Watchtower was making when it quit fails instead with "The recording file is not finalized — its audio could not be read." The live text shown during the call is not kept after a quit.
-10. **Can't find an old recording:** recordings open only from the **Calendar** tab, and the list loads the newest 200. Without a connected calendar the tab is hidden; see [Calendar events are missing](calendar-events-missing.md).
+10. **Can't find an old recording:** click the magnifying glass on the **Meetings** tab. The timeline covers about a month and the newest 200 recordings; [the search](../features/calendar-and-meeting-prep.md) looks in all of them. On "No recordings match", try fewer words and remove filter chips. On "Couldn't search recordings", click **Try again**.
 11. A recap error that names the Claude or Codex tool: [The Claude or Codex tool is not found or not signed in](ai-tool-not-found-or-not-signed-in.md).
 
 ## How to check
