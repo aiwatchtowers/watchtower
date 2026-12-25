@@ -100,7 +100,7 @@ Cases the spec implies but does not list. Each has a test in the task named.
 - Create: `WatchtowerDesktop/Sources/Views/Workbench/Asks/UnsavedCommentReport.swift` (a view modifier), `WatchtowerDesktop/Tests/UnsavedCommentReportTests.swift`
 - Modify: `WatchtowerDesktop/Sources/ViewModels/OwnerAsksViewModel.swift`
 - Modify, one modifier line per field: `OwnerAskReviewBody` and `SpecReviewChapterDocument` (margin composers); `SpecReviewDisputeCard`, `SpecReviewFixRow`, `SpecReviewMarkComment`, `SpecReviewMarkControls` (comment fields); `SpecReviewThreadView` (discussion composer)
-- Modify: `WatchtowerDesktop/Sources/ViewModels/SpecReviewModel.swift` (`setThreadDraft` only)
+- Modify: `WatchtowerDesktop/Sources/ViewModels/SpecReviewModel.swift` (`setThreadDraft`, and `threadTitle` readable from the view model)
 - Modify: `WatchtowerChat/Sources/ChatUI/Platform/macOS/ComposedText.swift`; test in `WatchtowerDesktop/Tests/ComposedTextSubmitTests.swift`
 
 **Interfaces:**
@@ -108,9 +108,10 @@ Cases the spec implies but does not list. Each has a test in the task named.
   - `OwnerAsksViewModel.reportUnsavedComment(askID: Int64, field: UUID, holdsText: Bool)` and `func hasUnsavedComment(askID: Int64) -> Bool`. The storage is `@ObservationIgnored`, so typing redraws nothing.
   - `View.reportsUnsavedComment(_ text: String, askID: Int64, to asks: OwnerAsksViewModel)`. Each view instance has its own `field` UUID. It reports on appear, on a change of the text or of the ask, and withdraws on disappear. Text of spaces and newlines only does not count.
   - `OwnerAsksViewModel.trackDiscussionDrafts(of: SpecReviewModel)`, called by `setThreadDraft`. A discussion text outlives its field: the model keeps it in `threadDrafts` after **Hide** or a page change. The view model holds the model weakly, and `hasUnsavedComment` also reads the `threadDrafts` of each live model of that ask. The text counts until it is sent or cleared, or until the drawer lets its model go.
+  - `OwnerAsksViewModel.unsentDiscussionTitle(askID: Int64) -> String?`: the title (the model's own `threadTitle`, no longer private) of the discussion with such text whose item key sorts first, or nil. With several, the next press names the next one. When a field of another kind also holds text, `hasUnsavedComment` is true and this is nil.
   - `ComposedText.isComposing: Bool` (public, `@MainActor`): a focused text view of any of the app's windows has marked text.
 
-- [ ] **Step 1:** Write the failing tests. `testEachOfTheSevenFieldsReportsAndStops` is a table: it hosts each real view in a window, types into its `NSTextView` as `ComposedTextSubmitTests` does, and checks `hasUnsavedComment` after typing, after typing spaces only, after the save or clear, and after the view is removed (for the discussion composer the text still counts then). `testAHiddenDiscussionTextStillCounts`: type, **Hide**, and it counts; go to another page, and it counts; send or clear it, or release the drawer's model, and it does not. A withdrawn message that **Stop** puts back counts too. Also `testTwoFieldsOfOneAskReportSeparately`, `testAFieldThatMovesToAnotherAskReportsTheNewOne`, `testAnotherAsksTextDoesNotCount`, `testIsComposingFollowsMarkedText` (true with marked text, false after `commit()`).
+- [ ] **Step 1:** Write the failing tests. `testEachOfTheSevenFieldsReportsAndStops` is a table: it hosts each real view in a window, types into its `NSTextView` as `ComposedTextSubmitTests` does, and checks `hasUnsavedComment` after typing, after typing spaces only, after the save or clear, and after the view is removed (for the discussion composer the text still counts then). `testAHiddenDiscussionTextStillCounts`: type, **Hide**, and it counts; go to another page, and it counts; send or clear it, or release the drawer's model, and it does not. A withdrawn message that **Stop** puts back counts too. `testAnUnsentDiscussionIsNamed`: the title of a hidden discussion; of two, the one whose key sorts first, then the other once that text is sent; nil when a comment field also holds text. Also `testTwoFieldsOfOneAskReportSeparately`, `testAFieldThatMovesToAnotherAskReportsTheNewOne`, `testAnotherAsksTextDoesNotCount`, `testIsComposingFollowsMarkedText` (true with marked text, false after `commit()`).
 - [ ] **Step 2:** Run `make test-swift FILTER='UnsavedCommentReportTests|ComposedTextSubmitTests'`. Expected: the new tests fail.
 - [ ] **Step 3:** Implement. No field's behaviour or look changes. If one field cannot be hosted in a test, tell the controller; do not replace it with a scan of the source.
 - [ ] **Step 4:** Run `make test-swift FILTER='UnsavedCommentReportTests|ComposedText|SpecReviewViewTests|SpecReviewModelTests|SpecReviewChapterCommentTests|OwnerAsksViewModelTests'`, `make chat-test` and `make lint-swift`. Expected: PASS.
@@ -147,7 +148,7 @@ Cases the spec implies but does not list. Each has a test in the task named.
 7. `isComposing()` or `hasUnsavedComment`: `commentOpen`. No `await` stands between this line and the call in 8.
 8. `answerQuick(ask, with: model.answer(verdict: .approved))`.
 
-`commentOpen` and `commentNotSaved` report their own sentences from spec §4. `notApprovable`, `readFailed` and `notOpenYet` from this function report `The Stream Deck did not approve this: open the review here.` A refusal of `recheck` reports none, and neither does any refusal before the MAC check.
+`commentOpen` and `commentNotSaved` report their own sentences from spec §4. `commentOpen` that comes only from an unsent discussion text names the discussion, by `unsentDiscussionTitle`; a Fix still being drafted or text being composed keeps the general sentence. The title goes to the drawer, never to the log. `notApprovable`, `readFailed` and `notOpenYet` from this function report `The Stream Deck did not approve this: open the review here.` A refusal of `recheck` reports none, and neither does any refusal before the MAC check.
 
 - [ ] **Step 1:** Write the failing tests in `StreamDeckApprovalTests`. Every refusal test checks that the whole `owner_asks` row is unchanged, that nothing was typed, and that the log line holds only the reason and the ask number.
 
@@ -159,7 +160,7 @@ Cases the spec implies but does not list. Each has a test in the task named.
 | `testProj12_DeckApproveStoresTheDrawersAnswerAndDelivery` | with a margin comment, a note, a Fix text and a mark: the stored JSON equals what the drawer's **Approve** stores for the same state, and the typed line is the same |
 | `testOnlyAReviewWithoutQuestionsIsApproved` | a question, a check, a permission request, a folder suggestion, a review with questions, an unreadable payload |
 | `testAFailedReadIsNotAMissingRow` | a design with a dropped `spec_reviews` table: `readFailed` |
-| `testAnUnfinishedCommentStopsTheApproval` | unsaved text; a Fix still being drafted; a composing phrase that `commitText` turns into field text; each writes the first sentence |
+| `testAnUnfinishedCommentStopsTheApproval` | unsaved text; a Fix still being drafted; a composing phrase that `commitText` turns into field text; each writes the first sentence. A hidden discussion text writes the sentence with the discussion's title, and the log does not hold that title |
 | `testAComposedNoteGoesWithTheApproval` | the phrase is in the stored note |
 | `testComposingThatStartsDuringTheLoadStopsTheApproval` | the second look |
 | `testAFixThatCannotBeSavedStopsTheApproval` | `commentNotSaved` and its sentence |
