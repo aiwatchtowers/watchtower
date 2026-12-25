@@ -96,6 +96,7 @@ Every page of the guide is listed below, once, grouped by what it helps with.
 - [Methodology](features/workbench/methodology.md) — the workflow file, **Project Setup…** and the ask guard that shape how agents work
 - [Your instructions](features/workbench/instructions.md) — standing directions for every agent and AI chat (`remember:` adds one from a chat), a target procedure, and suggestions from what you repeat
 - [Codex](features/workbench/codex.md) — run Codex instead of Claude Code in a workbench
+- [OpenCode](features/workbench/opencode.md) — run OpenCode in a workbench: install, what differs, and what its notices mean
 - [GitHub Copilot](features/workbench/copilot.md) — run GitHub Copilot CLI in a workbench: install, what differs, and what its notices mean
 - [Agent browser](features/workbench/agent-browser.md) — let a session's agent or the main chat work on the websites you allow, in a browser panel inside Watchtower, and step in at any time
 - [Agent analytics](features/agent-analytics.md) — tokens, cost and tool use of the agent sessions in a workbench, on the Analytics view or from the command line

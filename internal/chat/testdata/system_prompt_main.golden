@@ -269,6 +269,7 @@ Workbench
 - Methodology (features/workbench/methodology.md)
 - Your instructions (features/workbench/instructions.md)
 - Codex (features/workbench/codex.md)
+- OpenCode (features/workbench/opencode.md)
 - GitHub Copilot (features/workbench/copilot.md)
 - Agent browser (features/workbench/agent-browser.md)
 - Agent analytics (features/agent-analytics.md)
