@@ -91,6 +91,7 @@ var knownNonLLMExec = map[string]string{
 var knownNonLLMHTTP = map[string]string{
 	"ollama.Do":             "the transport; its callers are scanned",
 	"ollama.ListModels":     "model list, no generation",
+	"ollama.Pull":           "the model download: nothing is generated",
 	"ollama.nativeAPI.call": "model checks and the load request with no prompt: nothing is generated",
 }
 
