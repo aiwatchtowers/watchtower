@@ -15,14 +15,20 @@ package struct RecordingFields: Equatable, Sendable {
     }
 }
 
-/// Everyone known to be in a recording: its speakers, then the event's people.
+/// Everyone known to be in a recording.
 package struct RecordingPeople: Equatable, Sendable {
     package let id: Int64
+    package let speakers: Set<String>
+    package let attendees: [String]
+    /// The speakers, then the event's people, each name once.
     package let names: [String]
 
-    package init(id: Int64, names: [String]) {
+    package init(id: Int64, speakers: [String], attendees: [String]) {
         self.id = id
-        self.names = names
+        self.speakers = Set(speakers)
+        self.attendees = attendees
+        var seen: Set<String> = []
+        names = (speakers + attendees).filter { !$0.isEmpty && seen.insert($0).inserted }
     }
 }
 
@@ -65,9 +71,7 @@ package enum RecordingSearchQueries {
         return try Array(rows.map { row in
             let segments: String? = row["segments_json"]
             let speakers = (segments.flatMap(TranscriptSegments.decode) ?? []).filter { !$0.deleted }.map(\.speaker)
-            var seen: Set<String> = []
-            let names = (speakers + attendeeNames(row)).filter { !$0.isEmpty && seen.insert($0).inserted }
-            return RecordingPeople(id: row["id"], names: names)
+            return RecordingPeople(id: row["id"], speakers: speakers, attendees: attendeeNames(row))
         })
     }
 

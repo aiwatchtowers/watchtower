@@ -26,7 +26,7 @@ struct RecordingDetailView: View {
     let transcriptID: Int64
     let onDeleted: () -> Void
     let onChanged: () -> Void
-    /// Navigate to the Events tab with the given event expanded (linked-event
+    /// Show the given event in the Meetings schedule (linked-event
     /// header tap); the link carries the start time so the host can pin the
     /// event's day into the rendered window first. nil = no navigation
     /// affordance available from this host.
@@ -349,7 +349,7 @@ struct RecordingDetailView: View {
             .foregroundStyle(.secondary)
 
             // Linked-event affordance: resolvable event → tappable deep link
-            // into the Events tab; event row pruned by sync retention → plain
+            // into the Meetings schedule; event row pruned by sync retention → plain
             // informational label (never an error, never navigation).
             if transcript.eventID != nil {
                 LinkedEventHeader(linkedEvent: linkedEvent, onOpenEvent: onOpenEvent)
