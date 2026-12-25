@@ -19,7 +19,8 @@ Setup never turns the main switch on and never ticks a source.
 
 **Which Macs.** From 48 GB of memory: **Muse Glimmer 1.5**, recommended, the most accurate in our tests. From 64 GB also
 Qwen 4, the fastest. Below 48 GB setup offers nothing and says why: the two small models we tried missed too much. You can
-still add a model in Ollama yourself and pick it in the menu. Muse has run on 64 GB only; we test it on 48 GB before release.
+still add a model in Ollama yourself and pick it in the menu. Muse has run on 64 GB only; if it fails our test on a 48 GB
+Mac, or we find no such Mac before release, setup starts at 64 GB.
 
 **When the local model is unavailable.** A new menu with two choices:
 
@@ -32,17 +33,21 @@ the status line says since when, and a list shows each call that was sent: time,
 
 **What does not change.**
 
-- Battery, a too small context, a busy or slow model, an organization's ban on local AI: the work waits.
+- Battery, a too small context, a busy, slow or hanging server, an organization's ban on local AI: the work waits, for as
+  long as that lasts. The status line shows it.
 - Chats and agents still get no raw text of ticked sources. Images of ticked sources still wait.
 - An always-on host always waits, whatever you choose on the Mac.
 - The iPhone shows nothing new.
 
-**What to know.** What was sent cannot be taken back. After a long wait, the waiting work goes too and uses your Claude
-or Codex plan as it would without this feature. The 30 minutes count only while the Mac is awake and Watchtower's
-background service runs; they start again after sleep and login, so a login does not send data before Ollama has started.
+**What to know.** What was sent cannot be taken back. After a long wait, the waiting work goes too and can use up a
+noticeable part of your Claude or Codex plan's limit; choosing Wait stops it. The 30 minutes count only while the Mac is
+awake and Watchtower's background service runs; they start again after sleep and login, so a login does not send data before
+Ollama has started.
 
-Ollama may keep working data from the texts it processed in its own cache on this Mac, outside our encrypted database.
-Setup says so in its last step, with how to turn it off.
+Setup's last step and the guide say, in the first version's words:
+
+> Ollama may keep working data from the texts it processes in its own cache on this Mac,
+> usually for 24 hours. To turn that off, set OLLAMA_KV_CACHE_DISK_SIZE=0 before Ollama starts.
 
 **Not in this version.** Installing or updating Ollama for you, deleting models, models outside the list, another delay
 than 30 minutes, a choice per source.
@@ -65,29 +70,45 @@ than 30 minutes, a choice per source.
 | D12 | A call is written to the list before it is sent; if that fails, it is not sent | this spec, **for the owner's review** |
 | D13 | A new managed key lets an organization forbid the cloud choice | this spec, **for the owner's review** |
 | D14 | The notification goes to the Mac only, and obeys the notification settings | this spec, **for the owner's review** |
-| D15 | Ollama's own disk cache may hold data derived from ticked text. We say so in setup's last step and on the guide's privacy page, with how to turn it off. Watchtower does not check, change or delete it | this spec, **for the owner's review** |
+| D15 | Ollama's own disk cache may hold data derived from ticked text. We say so in setup's last step and on the guide's privacy page, with how to turn it off. Watchtower does not check, change or delete it | follows from ask #1384 of 2026-12-25 (the first version says it in the app and the guide) |
+| D16 | Pressed buttons and `llm()` in automations are sent too, not only background work. Part of LOCAL-01's new text | this spec, **for the owner's review** |
+| D17 | The managed key of D13 allows sending when it is absent. An organization already set up must add it to close the choice | this spec, **for the owner's review** |
+| D18 | The list of what was sent is kept for 30 days | this spec, **for the owner's review** |
+| D19 | A notification that was held back (paused, not allowed) is not sent later | this spec, **for the owner's review** |
 
 If refused: **D8**: section 3 is not built, setup ships alone. **D9**: a hanging server also counts, and a slow Mac may
 send data although its model works. **D10**: the time counts from the first failed call, and a first call after login may
 send at once. **D11**: calls run in parallel as other cloud work does. **D12**: the list may miss a call that a crash cut
 short. **D13**: an organization can only forbid Claude and Codex altogether. **D14**: the phone gets it too.
-**D15**: without the sentence, the owner learns of the cache only from Ollama's documentation. If the cache must be off,
-setup has to require that and check it: more work, and a change to a server that other apps may use.
+**D15**: setup stays silent and only the first version's sentence remains. If the cache must be off, setup has to require
+that and check it: more work, and a change to a server that other apps may use. **D16**: buttons and `llm()` fail with the
+reason until the local model is back. **D17**: the choice is locked on every Mac with a managed profile until the organization
+allows it. **D18**: another number, nothing else. **D19**: it is sent when notifications work again, perhaps long after the fact.
 
 ## 2. Setup: how it works
 
 **One worker, one state.** The download is `watchtower ai local pull`, started by the app as a child process. Not the
 daemon: the download belongs to a window the owner opened. Not Swift: the terminal and a headless host need it too.
 
-- Beside `config.yaml` it holds `ai-local-pull.lock` and writes `ai-local-pull.json` at most once a second: model, bytes
-  done, bytes in all, the last error in Ollama's words, a cancel request. Both files are readable by you only.
-- **Lock held** = running. **File without a lock** = stopped, or failed when it holds an error. No file = nothing to
-  show. So a crash needs no clean-up.
+- **Files**, beside `config.yaml`, readable by you only: `ai-local-pull.lock`; `ai-local-pull.json`, the state; and
+  `ai-local-pull-<id>.cancel`, an empty file that asks for a cancel. Each download has a new id; one that is continued
+  or taken over keeps it.
+- **One writer per file.** Only the holder of the lock writes the state: id, model, bytes done, bytes in all, the last error
+  in Ollama's words, and `running`, `done`, `failed` or `cancelled`. At most once a second, by rename. Only
+  `pull --cancel` creates a cancel file. So a progress write cannot wipe out a cancel.
+- **`running` with a free lock** = stopped: the app was closed or the worker crashed. No clean-up is needed.
 - **A second copy** (another window, the terminal) that asks for the same model finds the lock held and follows: it
-  prints the same progress. If the first one ends early, the follower takes the lock and goes on. Another model is
-  refused: "Muse Glimmer 1.5 is already downloading".
-- **Cancel Download** writes the cancel request, whoever runs the download; the worker sees it within a second, stops
-  and removes the file. With no worker the file is just removed. What Ollama already has stays there.
+  prints the same progress. It takes over only when the state is `running` and the lock is free, and looks for the cancel
+  file first. After `done`, `failed` or `cancelled` it ends with that result. Another model is refused: "Muse Glimmer 1.5 is
+  already downloading".
+- **Cancel Download** creates the cancel file for the id in the state, whoever runs the download. The worker looks once a
+  second, stops and writes `cancelled`. If the lock is free, the cancelling command takes it and writes `cancelled` itself; it
+  returns when the state is final. A failed download is put away the same way. If the download was done first, it stays
+  done: the model is in Ollama, and the app does
+  not go on to the test. What Ollama already has of a cancelled one stays there.
+- **Clean-up.** Only a new download deletes, with the lock held: first all old cancel files, then it writes its own
+  state over the old one. A late cancel for an old id matches nothing. In `done` and `cancelled` the app shows no
+  download.
 - **Quitting or crashing the app** closes the pipe, and the worker ends at its next line. Ollama continues a stopped
   download from where it was, but may start over after its own restart (notes, section 1).
 - **Limits.** None on the whole download. No progress for 5 minutes ends it as failed.
@@ -139,8 +160,9 @@ an hour of tests. Whether text can be restored from them is not verified; we tre
 
 - By default it takes up to 10% of the disk, leaves 5% free, and drops entries after 24 hours. Cleaning happens only while
   Ollama runs, so old files stay when it is stopped ([FAQ](https://docs.ollama.com/faq), read 2026-12-25).
-- `OLLAMA_KV_CACHE_DISK_SIZE=0`, set before Ollama starts, turns it off. We found no switch per request. The guide gives the
-  steps for Ollama's app (`launchctl setenv`, then restart Ollama). The plan checks whether they must be repeated after a
+- `OLLAMA_KV_CACHE_DISK_SIZE=0`, set before Ollama starts, turns it off. We found no switch per request. The guide has the
+  sentence of section 1 and gives the steps for Ollama's app (`launchctl setenv`, then restart Ollama). The plan checks
+  whether they must be repeated after a
   restart of the Mac, and what happens to files already there.
 - The free-space check does not count the cache, because it limits itself. The guide names the 10%.
 
@@ -153,10 +175,26 @@ the main switch off and on again keeps it, as it keeps the ticks; the orange lin
 **Counting the 30 minutes.** While sending is allowed, the switch is on and something is ticked, the daemon asks the
 server once a minute whether the model is there. The question loads nothing (`CheckOnThisMac`, `internal/ollama/local.go:61-73`).
 
+**What counts as missing.** Today a refused connection, a hanging server and another program all come back as one error
+(`local.go:131-142`), and the guard calls each of them "server down" (`internal/localonly/generator.go:211-212`). The check
+gets distinct results:
+
+| Result | Missing? |
+|---|---|
+| Refused: nothing listens at the loopback address. If a name stands for two addresses, both refuse | **yes** |
+| Ollama gives a valid model list without the model | **yes** |
+| No answer in time, or a connection that breaks | no |
+| An answer that is not Ollama's, an HTTP error, a list that cannot be read | no |
+| The model is listed but cannot be described, or runs elsewhere; the address is not loopback | no |
+| Any other error | no |
+
+"No" means that the work waits, without end if a server hangs for good. The status line then shows today's reason, for
+example "Local server is slow to answer", and never says that work goes to Claude or Codex.
+
 - One database row holds two times: `since` and `seen` (the last look that found it missing). Only the daemon writes it;
   the CLI and the guard read it. The status line says "from 14:50" (`since` plus 30 minutes) until the outage has its first
   list entry, then "since 14:50".
-- Any other answer, a restart of the daemon, or a change that ends the conditions above deletes the row.
+- Any result that is not missing, a restart of the daemon, or a change that ends the conditions above deletes the row.
 - The clock is the wall clock. If more than 2 minutes lie between two looks, or time ran backwards, `since` starts
   again. That one rule covers sleep, dark wakes, login and a changed clock.
 - Sending is **open** when `since` is at least 30 minutes old and `seen` is not older than 2 minutes nor in the future.
@@ -166,21 +204,38 @@ server once a minute whether the model is there. The question loads nothing (`Ch
 1. The try ended with *missing* (D9), before any text was sent. Consent, policy and battery are asked earlier and end the
    call as they do now (`internal/localonly/generator.go:48-57`).
 2. The choice is `cloud`, the organization allows it, this is not an always-on host, and sending is open.
-3. The prompt was not shortened for the local model; a shortened one starts over in full, as today (`internal/localonly/select.go:205-207`).
+3. The prompt was not shortened for the local model; a shortened one starts over in full, as today
+   (`internal/localonly/select.go:205-207`).
 
 It then takes the local model's lock, so ticked data leaves one call at a time on the whole Mac and a pressed button
 still goes first (`internal/localonly/lock.go:52-94`). The wait for the lock does not use up the call's own time.
+
+**The longest wait.** From taking the lock, a cloud call has 10 minutes in all, the wait for a free worker and a retry on the
+reserve included. A local call has the same limit today (`generator.go:29-31`). If the time ends before the text was sent, the
+work waits; after that it is a cloud call that timed out. So the model that came back waits at most 10 minutes for the one
+call that runs. A pressed button also waits up to today's 10 minutes (`lock.go:20`) and then says "The local model is busy".
 
 **The last check** runs in the provider's leaf, after any wait for a free worker, where `digest.CheckSend` is asked today
 (`cmd/provider_policy.go:106`). It reads the setting and the row again. Source unticked meanwhile: the call goes as any
 cloud call. Choice back to Wait, server back, policy changed: the call waits. Otherwise it writes the list entry and lets
 the call go. A call that has already started finishes, as with every other change of this setting.
 
+**Planned for the cloud, but the local model is back.** While sending is open, pipelines plan portions of the cloud's size
+and mark each call with it. If a marked call then has to stay here, because the server is back or sending ended for another
+reason, it is neither sent nor tried on the local model, whatever its length. It ends as `Waiting`, and the next cycle plans
+the same work in local portions. Without the mark it would fail as "too long", and three such failures skip an item
+(`internal/db/ai_local_state.go:12`). A `Waiting` is no such failure (`internal/digest/local_limit.go:180-183`), nor one of the
+daemon's daily attempts (`internal/daemon/daemon.go:2084-2088`). A pressed button that hits this says "The local model is
+back. Try again.", a new
+reason text; the second press runs locally. A call that was not planned this way, such as an automation's `llm()`, runs on
+the local model that is back.
+
 **Waiting work, cost, quota.** Nothing is flushed. Each pipeline finds its work on its next cycle, every 15 minutes by
 default (`internal/config/defaults.go:33`), in its usual portions: a digest run makes at most 25 calls (`defaults.go:85`),
-recaps get 10 minutes per cycle (`internal/daemon/waiting_recaps.go:17`). While sending is open the pipelines plan as for
-the cloud: normal batches, and a cloud failure spends no local attempt. Background consent and the Claude ↔ Codex reserve
-apply; when both are out of quota, the work waits. The calls appear in Usage like all others.
+recaps get 10 minutes per cycle (`internal/daemon/waiting_recaps.go:17`). A cloud failure spends no local attempt. Background
+consent and the Claude ↔ Codex reserve apply. After a long outage this can use up a noticeable part of the plan's limit (D11).
+Three things stop it: choosing Wait, the return of the local model, and the quota, after which the work waits. The calls appear
+in Usage like all others.
 
 **Pressed buttons** follow the same rule: before the 30 minutes they fail at once with the reason, after that they run in
 the cloud. An automation's `llm()` too. `agent()` and `session()` after a raw read stay refused. **Test** never uses the cloud.
@@ -222,7 +277,10 @@ file (`internal/config/local_only_write.go:68-88`). So going back to an older ve
 the only thing the screen does that has no command. The question before **Allow Sending** is asked by the app; in the
 terminal, typing `cloud` is the answer.
 
-**Go.** `localonly.Waiting` says whether the model was *missing*. `localonly.Deps` gets three functions: is sending allowed
+**Go.** `ollama.State` gets a field with the distinct results of section 3; `CheckOnThisMac`, `CheckLocal` and `Look` fill it.
+The assistant's own use of the check (`internal/agentloop/local.go:38`) does not change. `localonly.Waiting` says whether the
+model was *missing*. `digest.WithCloudPlan` marks a call planned for the cloud. `localonly.Deps` gets three functions: is
+sending allowed
 here, the outage row, write a list entry. A context hook beside `digest.WithSendCheck` tells the last check which provider
 is about to be called; every leaf calls it, the one-off commands' leaf included, which has no per-call check today
 (`cmd/generator.go:52-64`). `StaysLocal` and `RoutingPreflight` answer as for a cloud call while sending is open.
@@ -235,6 +293,12 @@ so an account purge has nothing to delete.
 ## 5. States and failures
 
 Every state has a shot. Texts are in the mockup.
+
+**Changed in the mockup since ask #1382.** Added: Ollama has models but none is chosen; a Mac with less than 48 GB; the
+download row's other states; test failed on battery; test failed for the context; the local model is back; the organization
+forbids sending; the list cannot be read; the notification when the model is missing. Then, after the test of the small
+models: the lists for 32 and 16 GB are gone, one for 48 GB is new, the small models left the other lists, "less than 48 GB" has
+a new text and comes first, "disk too small" and "test failed" no longer advise a smaller model, and "Done" has the cache sentence.
 
 | Shot | States |
 |---|---|
@@ -258,7 +322,10 @@ download, the worker stops within a minute; it is asked again before the save.
 | Ollama does not start in 30 s; is too old; memory or disk too small | The screens in `ollama` and `models`; no download starts, from the terminal either | model test, stub versions, fake memory (47, 48, 63, 64 GB) and free space |
 | The owner's context setting is too small | The test fails and names the slider; nothing saved | stub reports 8k |
 | Text too long, on a server that does not enforce its context | Not sent; skipped as too long, as today | the stub accepts everything and must get no call |
-| Cancel from the other copy | The worker stops, both show the model list | two-process test |
+| Cancel from the other copy, at the same moment as a progress write | The worker stops, the state ends as `cancelled`, both show the model list | two-process test, many rounds |
+| A follower is there at a cancel; the worker is killed right after the cancel | It never continues; the state ends as `cancelled` | two-process test, one case each |
+| An old cancel file, or a late cancel for the old id | The new download goes on | leftover file; cancel with the old id |
+| Cancel when no worker runs, or when the download is just done | `cancelled`; stays done, no test starts | one case each |
 | State file damaged | Treated as absent; Ollama still has its part | damaged file |
 | Download done, app closed before the test | Model shows as Installed; **Use This Model** goes on | model test |
 | Test hangs; test cancelled | Stopped after 5 minutes; nothing saved in either case | stub, model test |
@@ -266,10 +333,13 @@ download, the worker stops within a minute; it is asked again before the save.
 | Daemon not running, stuck, or cannot write its row | `seen` gets old; the work waits | row 3 minutes old |
 | Sleep, dark wake, login, clock forward or back at minute 29 | Counting starts again | fake clock, one case each |
 | Server comes back for one look | Counting starts again | stub |
-| Server hangs, another program answers, load fails, timeout on one item | Not missing; waits or fails as today | one case each: the cloud stub gets no call |
+| Connection refused; valid list without the model | Missing: the time counts | one case each |
+| Server hangs; connection breaks; another program; HTTP error; unreadable list; model not described; model or address elsewhere; unknown error | Not missing; waits, no row is written | one case each: the cloud stub gets no call |
+| The model does not load; timeout on one item | Waits or fails as today | one case each: the cloud stub gets no call |
 | Battery, context, busy, policy, images, unread settings, always-on host, with `cloud` chosen and the row old enough | Waits | one case each: the cloud stub gets no call |
 | Choice, tick or policy changes while the call waits for the lock or a worker | The last check decides | change it between the two |
-| Server is back while the call waits | The last check stops it; the next cycle runs locally | delete the row in between |
+| Server is back before a call planned for the cloud, or while it waits | Neither model gets it; no attempt is counted; the next cycle uses local portions | three rounds in a row: nothing is skipped, the counters stay at 0, the fourth runs locally; a button gets the new reason |
+| A cloud call hangs with the lock held | Ends after 10 minutes in all; the button waits at most as long, then "busy"; the local model goes on | hanging cloud stub, short limits, a button and a background call behind it |
 | Two processes send at once | The lock makes it one after the other | two-process test |
 | The list entry cannot be written | Not sent; the work waits; logged without text | read-only database |
 | Crash after the entry, before the answer | The entry stays though the call may not have arrived; the work repeats, with a second entry | kill after the entry |
@@ -282,8 +352,8 @@ download, the worker stops within a minute; it is asked again before the save.
 and sending open the marker arrives, exactly once, with a list entry; one minute earlier it does not. The chat, tool, agent,
 image and host cases run again with sending open and must not find it.
 
-**Before release.** Muse is tested on our tasks on a 48 GB Mac; so far it ran on 64 GB only. If it fails there, setup starts
-at 64 GB: the number in the list and in the texts changes, nothing else.
+**Before release.** Muse is tested on our tasks on a 48 GB Mac; so far it ran on 64 GB only. If it fails there, or no such Mac
+is available, setup starts at 64 GB: the number in the list and in the texts changes, nothing else.
 
 ## 6. Changes to what exists
 
@@ -292,11 +362,14 @@ at 64 GB: the number in the list and in the texts changes, nothing else.
    local model to turn this on" or "Choose a local model to turn this on" instead of the server's trouble
    (`cmd/ai_local.go:156-159`).
 2. **`ai local test`** gets `--model`, **`status --json`** new fields. Nothing is removed.
-3. **Limits and timeouts:** none changed. New: 30 minutes, 1 minute, 2 minutes, 5 minutes without progress, 10 GB.
+3. **Limits and timeouts:** none changed. New: 30 minutes, 1 minute, 2 minutes, 5 minutes without progress, 10 GB, and 10
+   minutes in all for a cloud call of ticked data. A pressed button's cloud call has no limit otherwise
+   (`internal/digest/timeout_generator.go:21-27`).
 4. **Lock:** `ai-local.lock` is also held during a cloud call of ticked data.
+   **Server check:** `internal/ollama` tells its results apart (section 3); today they are one error.
 5. **Notifications:** one new kind under Account & System.
 6. **Documents:** guide pages for settings, commands, privacy (with Ollama's cache, D15), providers and organization
-   policy; `mdm-policy.md`, `files-outside-db.md` (two new files), `always-on-hub.md`, the feature note; the example
+   policy; `mdm-policy.md`, `files-outside-db.md` (three new files), `always-on-hub.md`, the feature note; the example
    profile. Comments and help texts that say "never goes to the cloud" (`cmd/ai_local.go:29`,
    `internal/localonly/select.go:1-5`, `wait.go:43-44`).
 
