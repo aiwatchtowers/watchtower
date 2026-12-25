@@ -102,16 +102,12 @@ action: hotkey:settings
 
 You can use Claude or Codex and still keep some sources away from them. In **Settings → System → AI → On This Mac Only**, tick **Slack**, **Email** or **Meetings**: AI work that reads their raw text then runs on a model on this Mac. [Privacy](privacy.md#keep-raw-text-on-this-mac) says what this protects and what it does not.
 
-You need [Ollama](https://ollama.com) running on this Mac and a model in it that handles at least 32,000 tokens of context. Other local servers, such as LM Studio, do not work for this. Watchtower does not install or start the server.
-
-1. Choose the model in **Local model**. Change **Local server** only if yours is not at the usual address.
+1. Get a local model: press **Set Up Local Model…** and follow [the three steps](#set-up-a-local-model). If you already have one in [Ollama](https://ollama.com), choose it in **Local model** and press **Test**.
 2. Turn on **Process selected data on this Mac only**, then tick the sources. Changes here apply at once, without **Save**.
-3. Press **Test**. It runs one short prompt and checks the context size. If **Local model's context is too small** shows, raise the context length in Ollama's settings: Ollama must load the model with at least 32,000 tokens.
-4. Decide on **Run on battery power**. With it off, the work waits until the Mac is plugged in.
+3. Decide on **Run on battery power**. With it off, the work waits until the Mac is plugged in.
+4. Decide what happens [when the local model is unavailable](#when-the-local-model-is-unavailable). Out of the box the work waits.
 
 **What runs locally.** Everything that can see the ticked text: digests, tracks, people cards, memory, mail digests and recaps, and also the briefing, Catch Up, meeting prep, ideas, reaction commands and `llm()` steps of automations. A local model is slower and can miss more. It does one thing at a time, and a button you press goes before background work.
-
-**When the model is away.** The work waits and starts by itself later. The line in the section says why, for example **Local server isn't running** or **Waiting for power**, and since when. Two things do not wait: something you started yourself fails at once and tells you the reason, and so does a run of your own automation, which is not repeated.
 
 **When the model fails on something.** After three tries Watchtower passes that one mail thread, stretch of a channel or idea source, so it will be missing from digests, memory or ideas. **N items skipped this week** counts them. Memory reads a very long mail thread without its oldest part.
 
@@ -119,7 +115,65 @@ You need [Ollama](https://ollama.com) running on this Mac and a model in it that
 
 **Turning it off.** If work is waiting, Watchtower asks first: **Waiting work will go to Claude or Codex.** Choose **Turn Off** or **Cancel**.
 
-**When something is wrong.** **Server or model isn't on this Mac** means the address points to another machine, or Ollama runs that model in the cloud. **Watchtower's settings can't be read** means the settings file is damaged: until you repair it as the line says, all three sources stay on this Mac.
+**When something is wrong.** **Server or model isn't on this Mac** means the address points to another machine, or Ollama runs that model in the cloud. **Watchtower's settings can't be read** means the settings file is damaged: until you repair it as the line says, all three sources stay on this Mac. **Local server gives no valid answer** often means that another program, not Ollama, answers at the address: LM Studio and other local servers do not work for this.
+
+### Set up a local model
+<!-- learn
+id: ai-set-up-local-model
+title: Set up a local model in three steps
+text: **Set Up Local Model…** in Settings opens Ollama, downloads a model that passed our tests and tries it.
+area: setup
+level: power
+kind: feature
+since: next
+action: hotkey:settings
+-->
+
+In **Settings → System → AI → On This Mac Only**, press **Set Up Local Model…** (**Set Up…** once you have a model). It has three steps:
+
+1. **Ollama.** If it is not running, press **Open Ollama**. If it is not installed, **Open ollama.com** takes you to its download page; you install it yourself.
+2. **The model.** Choose one and press **Download**. **Recommended** marks the one we suggest for this Mac.
+3. **The test.** The model answers a short made-up question. If the test passes, this is your **Local model**. If not, your settings stay as they were.
+
+Setup does not turn On This Mac Only on: do that and tick the sources afterwards.
+
+| Model | Download | Mac memory | In our tests |
+|---|---|---|---|
+| Muse Glimmer 1.5 | 19 GB | 48 GB or more | The most accurate, slower |
+| Qwen 4 35B | 36 GB | 64 GB or more | The fastest, sometimes puts Chinese characters into answers |
+
+Keep 10 GB of disk free on top of the download. With less memory setup offers no model: the smaller ones we tried missed too much. You can still add one in Ollama yourself and choose it under **Local model**. It must handle at least 32,000 tokens of context.
+
+You can close the window while the model downloads; the settings show the progress, and the download goes on while Watchtower is open. After the Mac sleeps it goes on by itself. If it stopped, for example because you quit Watchtower, press **Show**, then **Continue**: it goes on where it was, also if Ollama was restarted.
+
+If the test says that the context is too small, move the context length in Ollama's settings to 32k or more and try again.
+
+### When the local model is unavailable
+<!-- learn
+id: ai-local-model-unavailable
+title: Choose what happens without the model
+text: **When the local model is unavailable**: let the work wait, or allow Claude or Codex to do it after 30 minutes.
+area: setup
+level: power
+kind: feature
+since: next
+action: hotkey:settings
+-->
+
+The menu **When the local model is unavailable** in **On This Mac Only** has two choices.
+
+**Wait** is the default. The work waits and starts by itself later. The line in the section says why, for example **Local server isn't running** or **Waiting for power**, and since when. Two things do not wait: something you started yourself fails at once and tells you the reason, and so does a run of your own automation, which is not repeated.
+
+**Send to Claude or Codex** lets raw text of the ticked sources leave this Mac when the local model has been missing for 30 minutes. Watchtower asks **Let ticked data leave this Mac?** first. Work that is already waiting goes too, and what was sent can't be taken back. It uses your Claude or Codex plan like any other AI work.
+
+- **What counts as missing.** Ollama is not running, or the model is not in it. For any other reason, such as battery power, a slow answer or too small a context, the work goes on waiting.
+- **When the 30 minutes start.** When Watchtower first finds the model missing. They start again if the model comes back, the Mac sleeps, Watchtower restarts, or you change something in this section.
+- **What is sent.** AI work of Watchtower itself: background work, buttons you press, and `llm()` steps of your automations. Chats and agents still do not get the raw text, and images are not sent.
+- **Paused background AI** sends nothing in the background, but a button you press may still send. **Pause Sync** does not stop the 30 minutes, and a button may send then too.
+- **How you notice.** A notification says that the text is going to Claude or Codex, once each time the model goes missing. The section shows **N items sent to Claude or Codex this week**; **Show** lists the last 30 days with the time and the kind of work, not the text.
+- **When you can't choose it.** It needs a ticked source, and Claude or Codex as your AI provider. Your organization can lock the menu on **Wait**. An [always-on host](../start/always-on-host.md) always waits.
+
+To stop it, choose **Wait**: from the next call on, nothing more is sent.
 
 ## What drives cost
 <!-- learn

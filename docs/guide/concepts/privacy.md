@@ -150,11 +150,24 @@ Other network traffic: calls to each source's own service (Watchtower never open
 ## Keep raw text on this Mac
 <!-- learn: none -->
 
-In **Settings → System → AI → On This Mac Only** you can tick **Slack**, **Email** and **Meetings**. AI work that reads the raw messages, mail or transcripts of a ticked source then runs on a model on this Mac, or waits until that model can run. It never moves to Claude or Codex by itself. How to set it up: [AI providers, models and cost](ai-providers-and-cost.md#keep-slack-mail-or-meetings-on-this-mac).
+In **Settings → System → AI → On This Mac Only** you can tick **Slack**, **Email** and **Meetings**. AI work that reads the raw messages, mail or transcripts of a ticked source then runs on a model on this Mac, or waits until that model can run. It goes to Claude or Codex only if you choose that for the times when the model is missing: [When the local model is unavailable](ai-providers-and-cost.md#when-the-local-model-is-unavailable). Your company can lock that choice on **Wait**. How to set it up: [AI providers, models and cost](ai-providers-and-cost.md#keep-slack-mail-or-meetings-on-this-mac).
 
 Chats, workbench agents and automation agents stay on Claude or Codex, so they stop getting the raw text of ticked sources. They still read summaries, digests, tracks, ideas and recaps. Live Slack is off while Slack is ticked, and so are the claude.ai tools for Slack or for mail; Microsoft 365 goes off as a whole, its calendar and files too.
 
-Ollama may keep working data from the texts it processes in its own cache on this Mac (`~/Library/Caches/ollama`), usually for 24 hours. To turn that off, set `OLLAMA_KV_CACHE_DISK_SIZE=0` before Ollama starts.
+### Ollama's own cache
+<!-- learn: none -->
+
+Ollama may keep working data from the texts it processes in a cache on this Mac, in the folder `~/Library/Caches/ollama`. By its own rules it drops what was not used for 24 hours, but only while Ollama runs, and uses up to 10% of the disk. One long text can take a few hundred megabytes.
+
+To turn the cache off for the Ollama app:
+
+1. In Terminal, run `launchctl setenv OLLAMA_KV_CACHE_DISK_SIZE 0`.
+2. Quit Ollama and open it again.
+3. Repeat both steps after you restart the Mac.
+
+If you start Ollama yourself with `ollama serve`, set `OLLAMA_KV_CACHE_DISK_SIZE=0` for that command.
+
+From then on Ollama writes no new cache files. Files that are already there may stay. To remove them, quit Ollama first, then delete the folder `~/Library/Caches/ollama`. Your models are in another folder, `~/.ollama/models`.
 
 ### What this does not protect
 <!-- learn: none -->
@@ -163,12 +176,13 @@ The switch covers raw text from the moment you tick a source. Text can still lea
 
 - **What is already made.** Summaries, digests, tracks, ideas and recaps may quote a message. A target made from a message keeps its text. Titles of meetings stay visible.
 - **What was already sent.** Old chats and sessions keep what they read before. A chat answer, an AI call or an agent session that is running when you tick a source finishes as it started.
+- **What you allowed for the times without a local model.** With **Send to Claude or Codex** chosen, raw text of ticked sources goes there while the local model is missing. What was sent can't be taken back. **Show** in the same section lists it.
 - **What you give yourself.** Text you type or paste, notes you ask Watchtower to remember, your comments on artifacts, and what you hand over with a button, such as starting an agent on a task. Your own sent messages can still be used to learn your writing style.
 - **Quick Connections and connectors.** A Quick Connection gets what an assistant or an automation sends it; a local model can send it raw text too. Meeting-notes tools on claude.ai are not switched off.
 - **Automations.** What a recipe sends with `mcp()` or `shell()` goes where the recipe says. Text it saved or put on a card before you ticked the source stays there.
 - **Hints from search.** An assistant that finds an idea or a recording by a word learns that the word is in it.
 - **An agent that works around the rules.** An agent in a terminal runs with your rights. Watchtower's commands refuse it raw text, but they do not stop one that sets out to get it, for example by opening the database itself.
-- **An always-on host.** Raw Slack messages and mail are still copied to an [always-on host](../start/always-on-host.md) you linked, ticked or not; transcripts never are. "On this Mac" then means "on your own computers": the host follows the ticks you set on the Mac and does not send that text to Claude or Codex either. Two gaps: a host with an older Watchtower ignores the ticks, so update it first; and a tick you set while the Mac is offline, or just before it sleeps, reaches the host only when the Mac is back. To keep the text on the Mac alone, remove the host.
+- **An always-on host.** Raw Slack messages and mail are still copied to an [always-on host](../start/always-on-host.md) you linked, ticked or not; transcripts never are. "On this Mac" then means "on your own computers": the host follows the ticks you set on the Mac and never sends that text to Claude or Codex, also if you allowed it on the Mac. Two gaps: a host with an older Watchtower ignores the ticks, so update it first; and a tick you set while the Mac is offline, or just before it sleeps, reaches the host only when the Mac is back. To keep the text on the Mac alone, remove the host.
 - **Other sources.** Jira, Linear, Confluence and calendars have no checkbox.
 
 When you untick a source, its waiting work goes to Claude or Codex; the app asks first.
