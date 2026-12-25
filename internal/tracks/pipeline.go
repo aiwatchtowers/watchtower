@@ -439,6 +439,10 @@ func (p *Pipeline) settleRetryDigests(retryIDs map[int]bool, res trackBatchResul
 	}
 	var done []int
 	if res.aborted != nil {
+		// A digest split by its topics may have succeeded only in part.
+		for _, d := range res.unreached {
+			failed[d.ID] = true
+		}
 		for _, d := range res.succeededDigests {
 			if retryIDs[d.ID] && !failed[d.ID] {
 				done = append(done, d.ID)
@@ -822,6 +826,7 @@ type trackBatchResult struct {
 	// The digests of the batches that stored/failed, for the retry set.
 	succeededDigests []db.Digest
 	failedDigests    []int
+	unreached        []db.Digest // of the batches left when the loop stopped early
 	localFailed      []db.Digest // of the batches the local model failed at
 	unsplit          []db.Digest // of those it failed at that no call was left to halve
 	owed             []int       // of localFailed and unsplit, those to try again (countLocalFailures)
@@ -836,7 +841,8 @@ type trackBatchResult struct {
 func (p *Pipeline) runTrackBatches(ctx context.Context, batches [][]digestEntry, userID, userName string, from, to float64) trackBatchResult {
 	var res trackBatchResult
 	spare := maxHalvingCalls
-	for i := 0; i < len(batches); i++ {
+	i := 0
+	for ; i < len(batches); i++ {
 		batch := batches[i]
 		if err := ctx.Err(); err != nil {
 			res.aborted = err
@@ -901,6 +907,9 @@ func (p *Pipeline) runTrackBatches(ctx context.Context, batches [][]digestEntry,
 		}
 		p.LastStepDurationSeconds = time.Since(stepStart).Seconds()
 		p.progress(i+1, len(batches), fmt.Sprintf("Batch %d/%d done (%d tracks)", i+1, len(batches), n))
+	}
+	for _, batch := range batches[i:] {
+		res.unreached = append(res.unreached, batchDigests(batch)...)
 	}
 	return res
 }

@@ -178,6 +178,25 @@ func TestLocalTooLong_OneChannelIsSplitByTopics(t *testing.T) {
 	assert.Zero(t, retryDigestCount(t, w.db))
 }
 
+// The model goes away between two pieces of an owed digest: the digest stays
+// owed, or its unread topics would never be offered again.
+func TestLocalTooLong_OwedDigestReadInPartStaysOwed(t *testing.T) {
+	w := newLocalWindow(t, 1)
+	w.addTopic("C1", "Extra")
+	require.NoError(t, w.db.OweTrackRetryDigests([]int{w.digestOf("C1")}))
+	w.gen.maxTopics, w.gen.waitAfter = 1, 1
+
+	err := w.run()
+	require.True(t, digest.ProviderDeferred(err), "err = %v", err)
+	require.Len(t, w.gen.answered, 1)
+	assert.Equal(t, 1, retryDigestCount(t, w.db))
+
+	w.gen.waitAfter = 0
+	require.NoError(t, w.run())
+	assert.Equal(t, 1, w.gen.timesAnswered("Topic: Extra"))
+	assert.Zero(t, retryDigestCount(t, w.db))
+}
+
 func TestSmallerBatch(t *testing.T) {
 	one := db.Digest{ID: 1}
 	two := db.Digest{ID: 2}
