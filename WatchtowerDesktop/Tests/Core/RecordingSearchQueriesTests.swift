@@ -19,6 +19,7 @@ final class RecordingSearchQueriesTests: XCTestCase {
             ("дизайн", "дизаи", false),
             ("ёлка", "елка", true),
             ("елка", "ёлка", true),
+            ("ЁЛКА", "елка", true),
             ("їжак", "іжак", false),
             ("café", "cafe", true),
             ("cafe", "café", true),
@@ -88,10 +89,19 @@ final class RecordingSearchQueriesTests: XCTestCase {
         }
     }
 
+    func testAStoredWordWithAJoinerIsFoundByItsSecondPart() throws {
+        let queue = try TestDatabase.create()
+        try queue.write { db in
+            try TestDatabase.insertMeetingTranscript(db, id: 1, transcriptText: "می\u{200C}خواهم")
+            XCTAssertEqual(try ids(db, "خواهم"), [1])
+            XCTAssertEqual(try ids(db, "می\u{200C}خواهم"), [1])
+        }
+    }
+
     func testPrivateRecordingsAreFound() throws {
         let queue = try TestDatabase.create()
         try queue.write { db in
-            try TestDatabase.insertCalendarEvent(db, id: "evt-1", attendees: Self.attendees)
+            try TestDatabase.insertCalendarEvent(db, id: "evt-1", organizerEmail: "anna@example.com", attendees: Self.attendees)
             try TestDatabase.insertMeetingTranscript(
                 db, id: 1, eventID: "evt-1", transcriptText: "launch", notesMD: "notes", isPrivate: true)
             XCTAssertEqual(try RecordingSearchQueries.transcriptMatches(db, word: "laun"), [1])
@@ -117,7 +127,7 @@ final class RecordingSearchQueriesTests: XCTestCase {
     func testFetchFieldsReadsNotesAndAttendees() throws {
         let queue = try TestDatabase.create()
         try queue.write { db in
-            try TestDatabase.insertCalendarEvent(db, id: "evt-1", attendees: Self.attendees)
+            try TestDatabase.insertCalendarEvent(db, id: "evt-1", organizerEmail: "anna@example.com", attendees: Self.attendees)
             try TestDatabase.insertCalendarEvent(db, id: "evt-2", attendees: "not json")
             try TestDatabase.insertMeetingTranscript(db, id: 1, eventID: "evt-1", notesMD: "# Plan")
             try TestDatabase.insertMeetingTranscript(db, id: 2)
@@ -133,7 +143,7 @@ final class RecordingSearchQueriesTests: XCTestCase {
     func testFetchPeopleSkipsDeletedLinesAndBadJSON() throws {
         let queue = try TestDatabase.create()
         try queue.write { db in
-            try TestDatabase.insertCalendarEvent(db, id: "evt-1", attendees: Self.attendees)
+            try TestDatabase.insertCalendarEvent(db, id: "evt-1", organizerEmail: "anna@example.com", attendees: Self.attendees)
             try TestDatabase.insertCalendarEvent(db, id: "evt-2", attendees: "{broken")
             let lines = try segments([("Speaker 2", false), ("Anna Smith", false), ("Speaker 2", false), ("Carl Jones", true)])
             try TestDatabase.insertMeetingTranscript(db, id: 1, eventID: "evt-1", segmentsJSON: lines)
@@ -146,6 +156,29 @@ final class RecordingSearchQueriesTests: XCTestCase {
                 RecordingPeople(id: 3, names: []),
                 RecordingPeople(id: 4, names: ["Dana Lee"])
             ])
+        }
+    }
+
+    /// The people of an event are `CalendarEvent.attendeesIncludingOrganizer`.
+    func testRoomsAreNotPeopleAndTheOrganizerIs() throws {
+        let namedRoom = "room-1@resource.calendar.google.com" // leak-check:allow
+        let unnamedRoom = "room-2@resource.calendar.google.com" // leak-check:allow
+        let rooms = """
+            {"email":"\(namedRoom)","display_name":"Room 4.12","response_status":"accepted","slack_user_id":""},
+            {"email":"\(unnamedRoom)","display_name":"","response_status":"accepted","slack_user_id":""}
+            """
+        let anna = #"{"email":"anna@example.com","display_name":"Anna Smith","response_status":"accepted","slack_user_id":""}"#
+        let queue = try TestDatabase.create()
+        try queue.write { db in
+            try TestDatabase.insertCalendarEvent(
+                db, id: "evt-1", organizerEmail: "carl@example.com", attendees: "[\(rooms),\(anna)]")
+            try TestDatabase.insertCalendarEvent(
+                db, id: "evt-2", organizerEmail: "carl@example.com", attendees: "[\(rooms)]")
+            try TestDatabase.insertMeetingTranscript(db, id: 1, eventID: "evt-1")
+            try TestDatabase.insertMeetingTranscript(db, id: 2, eventID: "evt-2")
+            let expected = [["Anna Smith", "carl@example.com"], []]
+            XCTAssertEqual(try RecordingSearchQueries.fetchFields(db).map(\.attendees), expected)
+            XCTAssertEqual(try RecordingSearchQueries.fetchPeople(db).map(\.names), expected)
         }
     }
 

@@ -72,14 +72,15 @@ CREATE VIRTUAL TABLE transcripts_prefix_fts USING fts5(
 
 - `MeetingTranscriptQueries.fetchRecordingList(limit:)` accepts `nil` for "all". Its rule that heavy columns are never selected stays.
 - New `RecordingSearchQueries`, all reads:
-  - `fetchFields`: per recording the notes, and the names of the linked event's attendees;
+  - `fetchFields`: per recording the notes, and the names of the linked event's attendees (rooms left out, a missing organizer included);
   - `transcriptMatches(word)`: the ids from `transcripts_prefix_fts` for one word;
-  - `fetchPeople`: per recording, the distinct speakers of `segments_json` (deleted lines excluded) and the attendee names. Read when the Filter popover opens, never on a plain 15-second refresh, because it parses every transcript's segments.
+  - `fetchPeople`: per recording, the distinct speakers of `segments_json` (deleted lines excluded) and the attendee names (rooms left out, a missing organizer included). Read when the Filter popover opens, never on a plain 15-second refresh, because it parses every transcript's segments.
 - New pure `RecordingSearch` in `WatchtowerCore`:
   - `words(text)`: split on everything that is not a letter or a digit, except that marks stay with their word, drop empties, fold;
-  - `fold`: NFC, lower case, "ё" as "е", marks removed from Latin letters only. It is the index's own rule: `unicode61 remove_diacritics 2` strips Latin marks but keeps "й" and "ї" (checked: `"дизай"*` finds "дизайн", `"дизаи"*` does not). Foundation's `diacriticInsensitive` is not used, because it turns "й" into "и". One table of cases (й, ё, ї, é, upper case) runs through the real index and through `fold`, and both must agree;
+  - `fold`: NFC, lower case, "ё" as "е", marks removed from Latin letters, common standalone accents dropped after any letter ("за́мок" is "замок"), final "ς" as "σ". It is the index's own rule: `unicode61 remove_diacritics 2` strips these marks but keeps "й" and "ї" (checked: `"дизай"*` finds "дизайн", `"дизаи"*` does not). Foundation's `diacriticInsensitive` is not used, because it turns "й" into "и". One table of cases (й, ё, ї, é, upper case) runs through the real index and through `fold`, and both must agree;
   - a recording matches when every word begins some word of its title, event title, notes, attendee names or transcript;
   - `place(in:words:)`: about 80 characters around the first match, with the matched range. As on screen 3 of the mockup, a match in the title is highlighted there, and the row also gets one extra line from the first other field that matched: event title, people, notes, transcript. No other field matched, or no place found: the row has no extra line.
+- Known limits: a transcript stored decomposed (NFD "й") is not found by "й"; a transcript word glued to the end of an emoji that carries U+FE0F (such as "❤️") is not found; text written without spaces counts as one long word, found only from its beginning.
 - FTS input is only the output of `words`, each quoted, so quotes, `*`, `AND` or `NEAR` typed by the user cannot change or break the query. Text with no letter or digit counts as nothing typed.
 
 ### 3. The search

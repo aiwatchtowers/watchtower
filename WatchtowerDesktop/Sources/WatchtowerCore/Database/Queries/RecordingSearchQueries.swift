@@ -5,7 +5,7 @@ import GRDB
 package struct RecordingFields: Equatable, Sendable {
     package let id: Int64
     package let notes: String?
-    /// Names of the linked event's guests.
+    /// Names of the linked event's guests and organizer, without rooms.
     package let attendees: [String]
 
     package init(id: Int64, notes: String?, attendees: [String]) {
@@ -15,7 +15,7 @@ package struct RecordingFields: Equatable, Sendable {
     }
 }
 
-/// Everyone known to be in a recording: its speakers, then the event's guests.
+/// Everyone known to be in a recording: its speakers, then the event's people.
 package struct RecordingPeople: Equatable, Sendable {
     package let id: Int64
     package let names: [String]
@@ -33,12 +33,12 @@ package enum RecordingSearchQueries {
         try Row.fetchAll(
             db,
             sql: """
-                SELECT t.id, t.notes_md, e.attendees
+                SELECT t.id, t.notes_md, e.attendees, e.organizer_email
                 FROM meeting_transcripts t
                 LEFT JOIN calendar_events e ON e.id = t.event_id
                 ORDER BY t.id
                 """)
-            .map { RecordingFields(id: $0["id"], notes: $0["notes_md"], attendees: attendeeNames($0["attendees"])) }
+            .map { RecordingFields(id: $0["id"], notes: $0["notes_md"], attendees: attendeeNames($0)) }
     }
 
     /// Recordings whose transcript has a word that begins with `word`, one of
@@ -57,7 +57,7 @@ package enum RecordingSearchQueries {
         let rows = try Row.fetchCursor(
             db,
             sql: """
-                SELECT t.id, t.segments_json, e.attendees
+                SELECT t.id, t.segments_json, e.attendees, e.organizer_email
                 FROM meeting_transcripts t
                 LEFT JOIN calendar_events e ON e.id = t.event_id
                 ORDER BY t.id
@@ -66,7 +66,7 @@ package enum RecordingSearchQueries {
             let segments: String? = row["segments_json"]
             let speakers = (segments.flatMap(TranscriptSegments.decode) ?? []).filter { !$0.deleted }.map(\.speaker)
             var seen: Set<String> = []
-            let names = (speakers + attendeeNames(row["attendees"])).filter { !$0.isEmpty && seen.insert($0).inserted }
+            let names = (speakers + attendeeNames(row)).filter { !$0.isEmpty && seen.insert($0).inserted }
             return RecordingPeople(id: row["id"], names: names)
         })
     }
@@ -75,9 +75,12 @@ package enum RecordingSearchQueries {
         try String.fetchOne(db, sql: "SELECT transcript_text FROM meeting_transcripts WHERE id = ?", arguments: [id])
     }
 
-    /// The name the calendar gives, or the email when it gives none.
-    private static func attendeeNames(_ json: String?) -> [String] {
-        guard let json, let attendees = try? JSONDecoder().decode([EventAttendee].self, from: Data(json.utf8)) else { return [] }
-        return attendees.map { $0.displayName.isEmpty ? $0.email : $0.displayName }
+    /// The linked event's people, by the name the calendar gives, or the email
+    /// when it gives none.
+    private static func attendeeNames(_ row: Row) -> [String] {
+        guard let json: String = row["attendees"],
+              let attendees = try? JSONDecoder().decode([EventAttendee].self, from: Data(json.utf8)) else { return [] }
+        return CalendarEvent.attendeesIncludingOrganizer(attendees, organizerEmail: row["organizer_email"] ?? "")
+            .map { $0.displayName.isEmpty ? $0.email : $0.displayName }
     }
 }
