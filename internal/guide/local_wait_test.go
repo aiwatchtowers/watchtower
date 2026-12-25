@@ -27,6 +27,7 @@ type splitGenerator struct {
 	batchReply       string
 	batchErr         error
 	reduceErr        error
+	reduceErrs       []error // of the next calls, one each, before reduceErr
 	batches, reduces int
 }
 
@@ -38,6 +39,9 @@ func (g *splitGenerator) Generate(ctx context.Context, _, _, _ string) (string, 
 		return g.batchReply, nil, "", g.batchErr
 	case "people.reduce":
 		g.reduces++
+		if len(g.reduceErrs) > 0 {
+			g.reduceErr, g.reduceErrs = g.reduceErrs[0], g.reduceErrs[1:]
+		}
 		if g.reduceErr != nil {
 			return "", nil, "", g.reduceErr
 		}
@@ -176,20 +180,87 @@ func TestPeople_WaitClosesTheScheduledWindow(t *testing.T) {
 	assert.Equal(t, 1, gen.batches)
 }
 
-// A person excluded meanwhile, and one the model fails at, wait no more.
+// A person excluded meanwhile waits no more. When nobody gets a card and
+// someone failed, the run fails and they stay due.
 func TestPeople_WaitingEndsWithoutACard(t *testing.T) {
+	for name, tc := range map[string]struct {
+		err   error
+		local bool
+	}{
+		"local model": {&localonly.ItemError{Kind: localonly.BadReply}, true},
+		"cloud":       {errors.New("overloaded"), false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, gen, database, run := waitedRun(t)
+			_, err := database.Exec(`INSERT INTO people_card_exclusions (user_id) VALUES ('1:U2')`)
+			require.NoError(t, err)
+			gen.reduceErr = tc.err
+
+			n, err := run()
+
+			require.ErrorIs(t, err, tc.err)
+			assert.False(t, digest.ProviderDeferred(err))
+			assert.Equal(t, tc.local, localonly.IsItemError(err))
+			assert.Zero(t, n)
+			assert.Equal(t, 2, gen.reduces, "only 1:U3 is asked for")
+			require.Len(t, waitingItems(t, database), 1)
+			assert.True(t, strings.HasPrefix(waitingItems(t, database)[0], "1:U3@"))
+			assert.False(t, hasCard(t, database, "1:U2"))
+
+			gen.reduceErr = nil
+			_, err = run()
+			require.NoError(t, err)
+			assert.True(t, hasCard(t, database, "1:U3"))
+		})
+	}
+}
+
+// A card for one of them: the one the model failed at is dropped, as in a run
+// for everyone, also when a third has to go on waiting.
+func TestPeople_WaitingFailureBesideACardIsDropped(t *testing.T) {
+	bad := &localonly.ItemError{Kind: localonly.BadReply}
+	wait := &localonly.Waiting{Reason: localonly.ServerDown}
+	for name, tc := range map[string]struct {
+		reduce  []error // of the second run
+		waiting int
+	}{
+		"the last fails":        {[]error{nil, bad}, 0},
+		"the first fails":       {[]error{bad, nil}, 0},
+		"then the server stops": {[]error{nil, bad, wait}, 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			p, gen, database, _ := waitedRun(t)
+			people, err := p.waitingPeople(true)
+			require.NoError(t, err)
+			if len(tc.reduce) == 3 {
+				people = append([]waitingPerson{{userID: "1:U1", from: people[0].from, to: people[0].to}}, people...)
+				_, err = database.Exec(`DELETE FROM people_cards`)
+				require.NoError(t, err)
+			}
+			var buf bytes.Buffer
+			p.logger = log.New(&buf, "", 0)
+			gen.reduceErrs = tc.reduce
+
+			n, err := p.runWaiting(context.Background(), people)
+
+			assert.Equal(t, tc.waiting == 1, digest.ProviderDeferred(err), "err = %v", err)
+			assert.Equal(t, 1, n)
+			assert.Len(t, waitingItems(t, database), tc.waiting)
+			assert.Contains(t, buf.String(), "people: the calls for 1 user(s) failed; no card")
+		})
+	}
+}
+
+// A failure followed by a wait is not a pure wait: it spends an attempt, or
+// the person would be asked for on every cycle.
+func TestPeople_WaitingFailureBeforeAWaitIsAFailure(t *testing.T) {
 	_, gen, database, run := waitedRun(t)
-	_, err := database.Exec(`INSERT INTO people_card_exclusions (user_id) VALUES ('1:U2')`)
-	require.NoError(t, err)
-	gen.reduceErr = &localonly.ItemError{Kind: localonly.BadReply}
-
-	n, err := run()
-
-	require.NoError(t, err)
-	assert.Zero(t, n)
-	assert.Equal(t, 2, gen.reduces, "only 1:U3 is asked for")
-	assert.Empty(t, waitingItems(t, database))
-	assert.False(t, hasCard(t, database, "1:U2"))
+	gen.reduceErrs = []error{&localonly.ItemError{Kind: localonly.BadReply}, &localonly.Waiting{Reason: localonly.ServerDown}}
+	_, err := run()
+	require.Error(t, err)
+	assert.False(t, digest.ProviderDeferred(err))
+	assert.True(t, localonly.IsItemError(err))
+	assert.Len(t, waitingItems(t, database), 2)
 }
 
 // The two kinds of runs do not take each other's people, and an owner's run

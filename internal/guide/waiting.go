@@ -159,9 +159,8 @@ func (p *Pipeline) forgetWaiting(w waitingPerson) {
 }
 
 // runWaiting makes the cards of the people an earlier run left out, all of one
-// window. It stops at the first who still has to wait, and returns that wait. A
-// call that fails otherwise leaves the person without a card until the next
-// window, as it does in a run for everyone.
+// window. It stops at the first who still has to wait, and returns that wait.
+// For a call that fails otherwise see settleFailedWaiting.
 func (p *Pipeline) runWaiting(ctx context.Context, people []waitingPerson) (int, error) {
 	p.lastOutcome = OutcomeGenerated
 	p.loadCaches()
@@ -180,6 +179,8 @@ func (p *Pipeline) runWaiting(ctx context.Context, people []waitingPerson) (int,
 	}
 
 	made := 0
+	var failed []waitingPerson
+	var failure error // of one of them, the local model's if there is one
 	for i, w := range people {
 		s, ok := byID[w.userID]
 		if !ok { // excluded, or gone
@@ -194,19 +195,30 @@ func (p *Pipeline) runWaiting(ctx context.Context, people []waitingPerson) (int,
 			p.logger.Printf("people: %d user(s) still wait for the local model; no card", len(people)-i)
 		}
 		if digest.ProviderDeferred(err) {
+			if ferr := p.settleFailedWaiting(failed, failure, made); ferr != nil {
+				return made, errors.Join(err, ferr) // not a mere wait: it spends an attempt
+			}
 			return made, err
 		}
 		if err != nil && ctx.Err() != nil {
 			return made, fmt.Errorf("people cards interrupted: %w", ctx.Err())
 		}
-		p.forgetWaiting(w)
-		switch {
-		case err == nil:
-			made++
-		case !errors.Is(err, errCardSkipped):
+		if err != nil && !errors.Is(err, errCardSkipped) {
 			p.logger.Printf("people: card error for %s: %v", w.userID, err)
+			failed = append(failed, w)
+			if failure == nil || localonly.IsItemError(err) {
+				failure = err
+			}
+		} else {
+			p.forgetWaiting(w)
+			if err == nil {
+				made++
+			}
 		}
 		p.progress(i+1, len(people), fmt.Sprintf("@%s done", p.userName(w.userID)))
+	}
+	if err := p.settleFailedWaiting(failed, failure, made); err != nil {
+		return made, err
 	}
 	if made > 0 {
 		if err := p.generateTeamSummary(ctx, from, to); err != nil {
@@ -214,4 +226,22 @@ func (p *Pipeline) runWaiting(ctx context.Context, people []waitingPerson) (int,
 		}
 	}
 	return made, nil
+}
+
+// settleFailedWaiting ends a run of runWaiting for the people whose call
+// failed. Beside a card that was made they are dropped until the next window,
+// as in a run for everyone. With no card at all they stay due and the run
+// fails, or it would be stamped as done.
+func (p *Pipeline) settleFailedWaiting(failed []waitingPerson, failure error, made int) error {
+	if len(failed) == 0 {
+		return nil
+	}
+	if made == 0 {
+		return fmt.Errorf("no people card was made, the calls for %d user(s) failed: %w", len(failed), failure)
+	}
+	p.logger.Printf("people: the calls for %d user(s) failed; no card", len(failed))
+	for _, w := range failed {
+		p.forgetWaiting(w)
+	}
+	return nil
 }

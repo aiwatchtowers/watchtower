@@ -240,6 +240,31 @@ func TestPeople_BackfillRunHasItsOwnAttempts(t *testing.T) {
 	assert.True(t, d.historyBackfillHooksDone())
 }
 
+// The local model comes back only to fail at the one person who waited: neither
+// run is stamped as done, and each spends its own attempts.
+func TestPeople_WaitingPersonTheModelFailsAtHoldsTheStamp(t *testing.T) {
+	gen := &tagGenerator{reply: map[string]string{"people.batch": onePersonLeftOut}, err: map[string]error{"people.reduce": errServerDown}}
+	d, _ := backfillHookSetup(t, gen, true)
+	floor := time.Now().AddDate(0, 0, -30)
+	d.phasePeopleCards(asBackground())
+	require.True(t, digest.ProviderDeferred(d.onSlackBackfillDone(asBackground(), floor)))
+	gen.err["people.reduce"] = &localonly.ItemError{Kind: localonly.BadReply}
+	gen.calls = nil
+
+	for range maxDailyAIAttempts + 2 {
+		d.phasePeopleCards(asBackground())
+	}
+	assert.Equal(t, maxDailyAIAttempts, gen.calls["people.reduce"])
+	assert.True(t, d.lastPeople.IsZero())
+
+	for range maxDailyAIAttempts + 2 {
+		_ = d.onSlackBackfillDone(asBackground(), floor)
+	}
+	assert.Equal(t, 2*maxDailyAIAttempts, gen.calls["people.reduce"])
+	assert.Zero(t, gen.calls["people.batch"])
+	assert.False(t, d.historyBackfillHooksDone(), "still due tomorrow")
+}
+
 // Attempts spent before a restart hold back the people run, not the mentions.
 func TestPeople_BackfillSpentAttemptsLetTheMentionsRun(t *testing.T) {
 	gen := localBadReply()
