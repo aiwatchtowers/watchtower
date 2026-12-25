@@ -92,6 +92,10 @@ package final class LocalModelSetup {
     /// The CLI stops a test after 5 minutes and says so; this one is for a CLI
     /// that does not.
     private static let testLimit: TimeInterval = 330
+    /// A stopped worker is killed after a second.
+    private static let stopLimit = Duration.seconds(5)
+    /// The CLI's words when the worker ended before it wrote anything down.
+    private static let nothingToCancel = "There is no download to cancel"
 
     private var openingSince: Date?
     @ObservationIgnored private var isOpen = false
@@ -228,25 +232,54 @@ package final class LocalModelSetup {
         isLooking = true
     }
 
-    /// Ends the download, whoever runs it, and shows the list.
+    /// Ends the download, whoever runs it, and shows the list. First its own
+    /// worker: one that has not written its state down yet would miss the
+    /// cancel and go on. The step stays until all of it is over.
     package func cancelDownload() {
         guard step == .downloading, !isCancelling else { return }
-        guard isPulling else { return backToList() }
+        guard isPulling else {
+            let left = chosen
+            return backToList { if let left { await self.putAway(left) } }
+        }
         isCancelling = true
+        puller.stop()
         Task {
-            let isOver = (try? await self.call("pull", ["--cancel"])) != nil
-            guard self.step == .downloading else { return self.isCancelling = false }
-            if isOver || !self.isPulling {
-                self.backToList()
-                self.puller.stop()
-            } else {
-                self.isCancelling = false // it goes on, and so does the screen
+            await self.pullEnded()
+            do {
+                _ = try await self.call("pull", ["--cancel"])
+            } catch {
+                let reason = LocalOnlySettingsModel.reason(error)
+                if reason != Self.nothingToCancel {
+                    self.stopWork()
+                    return self.show(.failed(reason, fromOllama: false))
+                }
             }
+            self.backToList()
         }
     }
 
-    private func backToList() {
-        run { await self.look(adopting: false) }
+    /// Waits for the end of the stopped worker, but not for one that hangs.
+    private func pullEnded() async {
+        let (waiting, over) = AsyncStream<Void>.makeStream()
+        let pull = work
+        Task {
+            await pull?.value
+            over.finish()
+        }
+        let limit = Task {
+            try? await self.sleep(Self.stopLimit)
+            over.finish()
+        }
+        for await _ in waiting {}
+        limit.cancel()
+    }
+
+    private func backToList(after first: @escaping @MainActor () async -> Void = {}) {
+        run {
+            await first()
+            guard !Task.isCancelled else { return }
+            await self.look(adopting: false)
+        }
         isCancelling = true
     }
 

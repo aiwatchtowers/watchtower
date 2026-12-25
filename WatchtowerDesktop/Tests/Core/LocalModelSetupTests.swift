@@ -10,6 +10,8 @@ import WatchtowerTestSupport
 private final class FakePuller: LocalModelPulling {
     private(set) var started: [String] = []
     private(set) var stops = 0
+    /// False: the process takes its time after a stop.
+    @ObservationIgnored var endsAtOnce = true
     @ObservationIgnored private var output: AsyncThrowingStream<PullLine, Error>.Continuation?
 
     func start(model: String) -> AsyncThrowingStream<PullLine, Error> {
@@ -21,7 +23,7 @@ private final class FakePuller: LocalModelPulling {
 
     func stop() {
         stops += 1
-        end()
+        if endsAtOnce { end("") }
     }
 
     func send(_ state: String, done: Int64 = 0, total: Int64 = 0, error: String = "", kind: String = "") {
@@ -487,44 +489,94 @@ final class LocalModelSetupTests: XCTestCase {
         setup.cancelDownload()
         await cli.untilCalled("pull")
         XCTAssertTrue(setup.isCancelling)
-        puller.finish("cancelled")
+        XCTAssertEqual(setup.step, .downloading)
         cli.release("pull")
         await until(.choose)
         XCTAssertFalse(setup.isCancelling)
         assertCommands(look + ["status", "pull --cancel"] + look)
+        XCTAssertEqual(puller.stops, 1)
         XCTAssertEqual(cli.modelOrigins, [])
+    }
+
+    /// A worker writes its state down some time after it began. A cancel that
+    /// came before that would find nothing, and the download would go on.
+    func testCancelBeforeTheFirstLineWaitsForTheWorkersEnd() async {
+        await open(.choose)
+        setup.startDownload()
+        await untilObserved { [puller] in puller.started.count == 1 }
+        puller.endsAtOnce = false
+        cli.fail("pull", stderr: "Error: There is no download to cancel\n")
+        setup.cancelDownload()
+        await untilObserved { [puller, naps] in puller.stops == 1 && naps.asked.count == 1 }
+        XCTAssertFalse(commands.contains("pull --cancel"), "the worker still runs")
+        XCTAssertTrue(setup.isCancelling)
+        puller.end("")
+        await untilObserved { [setup] in setup?.isCancelling == false }
+        XCTAssertEqual(setup.step, .choose, "nothing to cancel is as good as cancelled")
+        assertCommands(look + ["status", "pull --cancel"] + look)
+        XCTAssertEqual(puller.started, [muse])
+    }
+
+    func testAWorkerThatDoesNotEndIsNotWaitedForForever() async {
+        await openDownloading()
+        puller.endsAtOnce = false
+        setup.cancelDownload()
+        await untilObserved { [naps] in naps.asked.count == 1 }
+        XCTAssertEqual(naps.asked, [.seconds(5)])
+        naps.tick()
+        await until(.choose)
+        XCTAssertTrue(commands.contains("pull --cancel"))
+    }
+
+    /// Try Again after a stop: until the settings are looked at nothing runs,
+    /// but the stopped download would come back with the next look.
+    func testCancelBeforeTheDownloadBeginsPutsTheStoppedOneAway() async {
+        await openDownloading()
+        puller.end("")
+        await until(.stopped)
+        cli.answer("status", status(download: download("stopped")))
+        cli.hold("status")
+        setup.retry()
+        await cli.untilCalled("status", times: 3)
+        setup.cancelDownload()
+        cli.release("status")
+        await until(.choose)
+        assertCommands(look + ["status", "status", "status", "pull --cancel"] + look)
+        XCTAssertEqual(puller.started, [muse])
     }
 
     func testCancelledElsewhereGoesToTheList() async {
         await openDownloading()
         puller.finish("cancelled")
-        await until(.choose)
+        await setup.work?.value
+        XCTAssertEqual(setup.step, .choose)
         assertCommands(look + ["status"] + look, "no test")
         XCTAssertEqual(cli.sets, [])
     }
 
     func testDoneAfterCancelStartsNoTest() async {
         await openDownloading()
-        cli.hold("pull")
-        setup.cancelDownload()
-        await cli.untilCalled("pull")
-        puller.finish("done")
+        puller.endsAtOnce = false
         cli.answer("models", models(installed: true))
-        cli.release("pull")
-        await until(.choose)
+        setup.cancelDownload()
+        puller.finish("done")
+        await untilObserved { [setup] in setup?.step == .choose || setup?.step == .ready }
+        XCTAssertEqual(setup.step, .choose)
         XCTAssertEqual(setup.list?.models.first?.installed, true)
         XCTAssertEqual(cli.modelOrigins, [])
         XCTAssertEqual(cli.sets, [])
     }
 
-    func testACancelThatFailsLeavesTheDownload() async {
+    func testACancelThatFailsSaysWhy() async {
         await openDownloading()
         cli.fail("pull", stderr: "Error: no\n")
         setup.cancelDownload()
         await untilObserved { [setup] in setup?.isCancelling == false }
+        XCTAssertEqual(setup.step, .failed("no", fromOllama: false))
+        XCTAssertEqual(setup.row, .failed)
+        setup.retry()
+        await untilObserved { [puller] in puller.started.count == 2 }
         XCTAssertEqual(setup.step, .downloading)
-        puller.finish("done")
-        await until(.ready)
     }
 
     func testCancelWithTheSheetClosedLeavesNothing() async {
