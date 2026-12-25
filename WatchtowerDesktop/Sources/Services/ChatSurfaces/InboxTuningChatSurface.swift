@@ -35,7 +35,7 @@ enum InboxTuningChatSurface {
     /// The panel's no-tools line: the catalog's read failure when that is
     /// why, else the provider needs to change.
     @MainActor static func unavailableHelp(catalog: AIModelCatalog = .shared) -> String {
-        catalog.unreadReason ?? InboxTuningTexts.noTools
+        catalog.unreadReason ?? InboxTuningTexts.noTools(needs: catalog.toolProviderNames)
     }
 
     // MARK: - Conversations
@@ -150,7 +150,9 @@ enum InboxTuningTexts {
     static let placeholder = "Tell me what to change in the Inbox…"
     static let newButton = "New"
     static let closeHelp = "Close (Esc)"
-    static let noTools = "Tuning tools need Claude or Codex — pick one in Settings → System → AI"
+    static func noTools(needs providers: String) -> String {
+        "Tuning tools need \(providers) — pick one in Settings → System → AI"
+    }
     /// Under the newest reply while the phone's turn runs (the turn lock).
     static let answeringFromIPhone = "Answering from your iPhone…"
     static let noToolsDetail = "Without them the chat can talk, but it cannot read the Inbox or propose a change."

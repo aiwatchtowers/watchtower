@@ -206,6 +206,15 @@ package final class AIModelCatalog {
         provider(id)?.kind == "cli"
     }
 
+    /// The providers whose chats get tools (`isKnownCLI`), as a sentence
+    /// names them: "Claude, Codex or GitHub Copilot". A neutral phrase before
+    /// the catalog is read.
+    package var toolProviderNames: String {
+        let names = providers.filter { isKnownCLI($0.id) }.map(\.displayName)
+        guard let last = names.last else { return "a provider with tools" }
+        return names.count == 1 ? last : names.dropLast().joined(separator: ", ") + " or " + last
+    }
+
     /// Whether the catalog has been read (a row for any provider).
     package var isLoaded: Bool { !providers.isEmpty }
 
