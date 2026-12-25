@@ -37,7 +37,7 @@ enum SidebarDestination: String, CaseIterable, Identifiable {
         case .chat: "Chats"
         case .catchUp: "Catch Up"
         case .inbox: "Inbox"
-        case .calendar: "Calendar"
+        case .calendar: "Meetings"
         case .targets: "Targets"
         case .workbench: "Workbench"
         case .automations: "Automations"
@@ -76,9 +76,9 @@ enum SidebarDestination: String, CaseIterable, Identifiable {
     /// Always-visible items rendered above the collapsible sections, Home
     /// first and the Inbox right under it (Inbox redesign D1, ask #1882; it
     /// was in FOCUS before). Automations follows Workbench (hidden with its
-    /// feature off). Calendar sits right under them (board #206; it was in
-    /// FOCUS before too). A root item has no hide menu, so a
-    /// `sidebar.hiddenItems` entry left from hiding the Inbox or Calendar in
+    /// feature off). Meetings (`calendar`) sits right under them (board #206;
+    /// it was in FOCUS before too). A root item has no hide menu, so a
+    /// `sidebar.hiddenItems` entry left from hiding the Inbox or Meetings in
     /// FOCUS is ignored and the tab shows again. Tracks left the root with
     /// the one Inbox (C1): its cards are the Inbox root's Track my threads
     /// entry (inbox builder B).
@@ -120,7 +120,6 @@ extension SidebarDestination {
     /// connected. nil = no source gate.
     var requiredSources: [SidebarSource]? {
         switch self {
-        case .calendar: [.calendar]
         // Catch-Up also surfaces tracker mentions and meeting items. The
         // Inbox has no source gate: it also holds the briefings, day plans,
         // tracks and ideas (C1), whose own tabs never had one. With Slack

@@ -509,10 +509,10 @@
       "id": "meetings",
       "name": "Meetings",
       "hook": "Walk in prepared, walk out with the decisions already written down.",
-      "what": "Calendar puts meetings and recordings on one timeline; Prepare briefs you on the attendees. Record a call and get a local transcript, a recap with action items, and a follow-up draft.",
+      "what": "Meetings puts your calendar and your recordings on one timeline; Prepare briefs you on the attendees. Record a call and get a local transcript, a recap with action items, and a follow-up draft.",
       "example": "Ten minutes before a 1:1 with Alice, Prepare lists talking points and open items from Slack, Jira and tracks. You Join + Record; afterwards the recap has three action items and a follow-up draft in your voice.",
       "under_the_hood": "Audio is captured from mic and system audio and transcribed on your Mac; only transcript text goes to the AI for the recap.",
-      "needs": "A connected calendar for the tab; macOS 14.4+ and two permissions to record.",
+      "needs": "A connected calendar for the schedule; macOS 14.4+ and two permissions to record.",
       "features": [
         {
           "name": "Prepare",

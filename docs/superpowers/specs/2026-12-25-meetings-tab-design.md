@@ -99,7 +99,7 @@ CREATE VIRTUAL TABLE transcripts_prefix_fts USING fts5(
 - `SidebarDestination.calendar` has the title "Meetings" and no source gate. Its raw value stays `calendar`: saved selections, Learn and tour links use it.
 - The orange mark and the "Google is not connected" hints go, in the wide sidebar and in the rail.
 - `homeFeedSourcesAllowed` used the tab's visibility to decide whether Home shows calendar rows. It now asks for a connected calendar directly, so Home shows the same rows.
-- Home's **Calendar ›** button leads to this tab and becomes **Meetings ›**. In the welcome tour the "Calendar" card becomes "Meetings", and its line "A connected calendar for the tab" becomes "A connected calendar for the schedule", and "Calendar puts meetings and recordings on one timeline" becomes "Meetings puts your calendar and your recordings on one timeline". The phone's Calendar card stays: the phone app is not renamed.
+- Home's **Calendar ›** button leads to this tab and becomes **Meetings ›**. In the welcome tour the "Calendar" card stays "Calendar": it is the callout of the calendar source, beside a separate "Meetings" node. The Meetings line "A connected calendar for the tab" becomes "A connected calendar for the schedule", and "Calendar puts meetings and recordings on one timeline" becomes "Meetings puts your calendar and your recordings on one timeline". The phone's Calendar card stays: the phone app is not renamed.
 - The welcome tour stops listing the calendar module as hidden, and its **Open** works without a calendar.
 
 ### 5. Without a calendar
@@ -163,7 +163,7 @@ This search shows private recordings: its reader is the owner, on this Mac. Noth
 | `SidebarSectionTests` root items, line 34 | Stays: same items, same order |
 | `HomeCenterTests.testFeedSourcesFollowTheCalendar` | Stays green unedited: it proves §4's Home rule |
 | `HomeViewTests+Day` lines 228-229 | Fail: they look for the button "Calendar ›". The name changes to "Meetings ›" |
-| `WelcomeTourDataTests`, `WelcomeTourPageTests`, `WelcomeTourRoutesTests` | Stay: ids and routes do not change, only three texts. T5 runs them |
+| `WelcomeTourDataTests`, `WelcomeTourPageTests`, `WelcomeTourRoutesTests` | Stay: ids and routes do not change, only two texts. T5 runs them |
 | `EmptyStateTabWiringTests.testCalendarEmptyOffersConnect` | Stays: the connect screen keeps its text and actions |
 | `MeetingsScreenTests`, `CalendarEventsViewTests`, `HomeLinkTests`, `GoogleSignInWaitViewTests` | Stay: the schedule and its statics are not changed |
 | `MeetingTranscriptQueriesTests` list tests | Stay: the default limit is still 200 |

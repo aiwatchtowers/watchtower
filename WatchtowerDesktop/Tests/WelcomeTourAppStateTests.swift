@@ -340,11 +340,11 @@ final class WelcomeTourAppStateTests: XCTestCase {
         state.featureVisibility.connectedSources = ConnectedSources(slack: true)
         let hidden = Dictionary(uniqueKeysWithValues: state.welcomeTourHiddenModules(modules).map { ($0.id, $0.reason) })
         XCTAssertEqual(hidden["people-memory"], "Turned off in Settings → Features.")
-        XCTAssertEqual(hidden["meetings"], "Shows up once you connect a calendar.")
+        XCTAssertNil(hidden["meetings"], "Meetings needs no calendar")
         XCTAssertNil(hidden["inbox"])
         XCTAssertNil(hidden["your-day"], "an Inbox nav host shows with the Inbox")
         XCTAssertNil(hidden["iphone"], "no screen of its own: neither hidden nor openable")
-        XCTAssertEqual(Set(hidden.keys), ["people-memory", "meetings"])
+        XCTAssertEqual(Set(hidden.keys), ["people-memory"])
     }
 
     func testNothingHiddenWhenEverythingIsOn() throws {
@@ -358,11 +358,12 @@ final class WelcomeTourAppStateTests: XCTestCase {
     func testOpenTourModuleOpensOnlyAVisibleScreen() throws {
         let state = try appState()
         let modules = try WelcomeTourData.load(from: Self.dataFolder).modules
+        state.featureVisibility.disabledFeatureIDs = ["memory"]
         state.featureVisibility.connectedSources = ConnectedSources(slack: true)
         state.selectedDestination = .home
 
         state.openWelcomeTour()
-        state.openTourModule("meetings", in: modules)
+        state.openTourModule("people-memory", in: modules)
         XCTAssertTrue(state.isWelcomeTourShown, "a hidden module's screen does not open")
         state.openTourModule("iphone", in: modules)
         XCTAssertTrue(state.isWelcomeTourShown, "no screen of its own")
@@ -373,5 +374,33 @@ final class WelcomeTourAppStateTests: XCTestCase {
         state.openTourModule("people", in: modules)
         XCTAssertFalse(state.isWelcomeTourShown)
         XCTAssertEqual(state.selectedDestination, .people)
+    }
+
+    func testModuleWithoutItsSourceIsHiddenAndDoesNotOpen() throws {
+        let state = try appState()
+        let modules = try WelcomeTourData.load(from: Self.dataFolder).modules
+        state.featureVisibility.disabledFeatureIDs = []
+        state.featureVisibility.connectedSources = .none
+        state.selectedDestination = .home
+        let hidden = Dictionary(uniqueKeysWithValues: state.welcomeTourHiddenModules(modules).map { ($0.id, $0.reason) })
+        XCTAssertEqual(hidden["catch-up"], "Shows up once you connect any source.")
+
+        state.openWelcomeTour()
+        state.openTourModule("catch-up", in: modules)
+        XCTAssertTrue(state.isWelcomeTourShown, "a hidden module's screen does not open")
+        XCTAssertEqual(state.selectedDestination, .home)
+    }
+
+    func testTourOpensMeetingsWithoutACalendar() throws {
+        let state = try appState()
+        let modules = try WelcomeTourData.load(from: Self.dataFolder).modules
+        state.featureVisibility.connectedSources = .none
+        state.selectedDestination = .home
+        XCTAssertFalse(state.welcomeTourHiddenModules(modules).map(\.id).contains("meetings"))
+
+        state.openWelcomeTour()
+        state.openTourModule("meetings", in: modules)
+        XCTAssertFalse(state.isWelcomeTourShown)
+        XCTAssertEqual(state.selectedDestination, .calendar)
     }
 }
