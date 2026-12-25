@@ -167,6 +167,7 @@ jobs:
               - 'internal/tower/api/envelope.go'
               - 'internal/aoh/{lease,peer}/testdata/**'
               - 'streamdeck/testdata/**'
+              - 'streamdeck/com.watchtower.deck.sdPlugin/bin/post.jxa'
               - 'internal/db/schema.sql'
               - 'internal/chat/{artifacts_examples,questions_contract}.md'
               - 'internal/features/registry.go'

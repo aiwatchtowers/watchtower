@@ -1,4 +1,3 @@
-import CryptoKit
 import GRDB
 import WatchtowerTestSupport
 import XCTest
@@ -142,8 +141,7 @@ final class StreamDeckAnswerReceiverTests: XCTestCase {
         Key(id: try XCTUnwrap(keys.keyID), bytes: try XCTUnwrap(try keys.key()))
     }
 
-    /// A press as the plugin signs it (spec §4), written apart from the app's
-    /// own signing. `label` nil signs the stored label of `option`.
+    /// A press as the plugin signs it. `label` nil signs the stored label of `option`.
     private func press(
         _ ask: Int64,
         option: Int = 0,
@@ -158,17 +156,8 @@ final class StreamDeckAnswerReceiverTests: XCTestCase {
         let key = try key ?? currentKey()
         let at = at ?? Int64(mac.now.timeIntervalSince1970) - age
         let label = label ?? (Self.labels.indices.contains(option) ? Self.labels[option] : "")
-        let signed = [
-            "watchtower-deck-answer", "\(v)", key.id, "\(ask)", "\(project)", questionID, "\(option)", label, nonce, "\(at)"
-        ].map { "\($0.utf8.count):\($0)" }.joined()
-        let code = HMAC<SHA256>.authenticationCode(for: Data(signed.utf8), using: SymmetricKey(data: key.bytes))
-        return StreamDeckMessage(
-            v: v, key: key.id, ask: ask, project: project, option: option, nonce: nonce, at: at,
-            mac: code.map { String(format: "%02x", $0) }.joined())
-    }
-
-    private func json(_ message: StreamDeckMessage) throws -> String {
-        try XCTUnwrap(String(data: JSONEncoder().encode(message), encoding: .utf8))
+        return StreamDeckMessage(v: v, key: key.id, ask: ask, project: project, option: option, nonce: nonce, at: at, mac: "")
+            .signed(key: key.bytes, questionID: questionID, label: label)
     }
 
     /// `raw` is refused as `expected`: `ask`'s row stays as it is, nothing is
@@ -214,7 +203,7 @@ final class StreamDeckAnswerReceiverTests: XCTestCase {
         line: UInt = #line
     ) async throws {
         try await assertRefused(
-            try json(message), expected, ask: row ?? message.ask, logged: message.ask, name, file: file, line: line)
+            try message.json(), expected, ask: row ?? message.ask, logged: message.ask, name, file: file, line: line)
     }
 
     private func assertAccepted(
@@ -224,7 +213,7 @@ final class StreamDeckAnswerReceiverTests: XCTestCase {
         line: UInt = #line
     ) async throws {
         mac.log = []
-        let refusal = await receiver.receive(try json(message))
+        let refusal = await receiver.receive(try message.json())
         XCTAssertNil(refusal, file: file, line: line)
         let stored = try await storedLabels(message.ask)
         XCTAssertEqual(stored, [label], file: file, line: line)
@@ -328,7 +317,7 @@ final class StreamDeckAnswerReceiverTests: XCTestCase {
     /// waits until the other is refused, so both read the ask while it is open.
     func testTwoCopiesTogetherAreOnePress() async throws {
         let ask = try await fileAsk()
-        let raw = try json(try press(ask))
+        let raw = try press(ask).json()
         let (reads, writes) = (DispatchSemaphore(value: 0), DispatchSemaphore(value: 0))
         // A barrier holds every read of the pool; the writer's next block holds its writes.
         await withCheckedContinuation { held in
@@ -402,7 +391,7 @@ final class StreamDeckAnswerReceiverTests: XCTestCase {
         let ask = try await fileAsk()
         try await assertRefused(try press(ask, v: 2), .unreadable, "v 2")
         try await assertRefused("garbage", .unreadable, ask: ask, logged: nil, "garbage")
-        let good = try json(try press(ask))
+        let good = try press(ask).json()
         let long = good + String(repeating: " ", count: 4097 - good.utf8.count)
         try await assertRefused(long, .unreadable, ask: ask, logged: nil, "4097 bytes")
         for option in [-1, Self.labels.count, .min, .max] {
@@ -493,7 +482,7 @@ final class StreamDeckAnswerReceiverTests: XCTestCase {
 
     func testTwoPressesWriteOnce() async throws {
         let ask = try await fileAsk()
-        let messages = [try json(try press(ask, option: 0)), try json(try press(ask, option: 1))]
+        let messages = [try press(ask, option: 0).json(), try press(ask, option: 1).json()]
         async let first = receiver.receive(messages[0])
         async let second = receiver.receive(messages[1])
         let results = await [first, second]
