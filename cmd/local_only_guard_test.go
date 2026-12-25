@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/spf13/cobra"
+	"github.com/spf13/pflag"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -325,6 +326,8 @@ func (f *rawFixture) run(t *testing.T, args ...string) (code int, stdout, stderr
 		c.SetOut(nil)
 		c.SetErr(nil)
 	}
+	// Or left a filter in a flag's variable.
+	cmd.LocalFlags().VisitAll(func(fl *pflag.Flag) { require.NoError(t, resetFlag(fl), fl.Name) })
 	return execKeyCLI(t, []*cobra.Command{cmd}, "", args...)
 }
 
