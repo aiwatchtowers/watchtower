@@ -11,25 +11,35 @@ import WatchtowerCore
 /// provider form).
 struct LocalOnlySettingsSection: View {
     @Environment(AppState.self) private var appState: AppState?
+
+    var body: some View {
+        if let model = appState?.localOnlySettings, let setup = appState?.localModelSetup {
+            LocalOnlySettingsPane(model: model, setup: setup)
+        }
+    }
+}
+
+/// The form, read while its window is open.
+struct LocalOnlySettingsPane: View {
+    let model: LocalOnlySettingsModel
+    let setup: LocalModelSetup
     /// A closed Settings window does not always send `onDisappear`.
     @State private var window = WindowPresence.onScreen
 
     var body: some View {
-        if let model = appState?.localOnlySettings, let setup = appState?.localModelSetup {
-            LocalOnlySettingsForm(model: model, setup: setup)
-                .background(WindowVisibilityReader(presence: $window))
-                .task(id: window == .gone) {
-                    if window == .gone { closed(model, setup) } else { await model.opened() }
-                }
-                .onDisappear { closed(model, setup) }
-                .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
-                    Task { await model.refresh() }
-                }
-        }
+        LocalOnlySettingsForm(model: model, setup: setup)
+            .background(WindowVisibilityReader(presence: $window))
+            .task(id: window == .gone) {
+                if window == .gone { closed() } else { await model.opened() }
+            }
+            .onDisappear { closed() }
+            .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+                Task { await model.refresh() }
+            }
     }
 
     /// The setup's window goes with Settings; a download goes on.
-    private func closed(_ model: LocalOnlySettingsModel, _ setup: LocalModelSetup) {
+    private func closed() {
         model.closed()
         if setup.isOpen { setup.sheetClosed() }
     }
@@ -76,29 +86,33 @@ struct LocalOnlySettingsForm: View {
 
     /// Setting a model up, or choosing one that Ollama has. What setup is
     /// doing takes the place of both.
-    @ViewBuilder
     private func modelRow(_ status: LocalOnlyStatus) -> some View {
-        let row = setup.row
-        let isFirst = status.modelChoices.isEmpty
         SettingRow(title: Copy.model) {
             HStack(spacing: Spacing.regular) {
-                if let row {
+                if let row = setup.row {
                     if row.isWorking { ProgressView().controlSize(.mini) }
-                    Text(row.text).foregroundStyle(.secondary).monospacedDigit()
+                    Text(row.text).foregroundStyle(.secondary).monospacedDigit().accessibilityValue(row.text)
                     Button(Copy.show) { setup.open() }.buttonStyle(.kitSecondary)
-                } else if isFirst {
-                    Button(Copy.setUpFirst) { setup.open() }
+                } else if status.modelChoices.isEmpty {
+                    Button(Copy.setUpFirst, action: setUp)
                         .buttonStyle(.kitPrimary)
                         .disabled(isOff(status, .model("")))
                 } else {
-                    Button(Copy.setUp) { setup.open() }
+                    Button(Copy.setUp, action: setUp)
                         .buttonStyle(.kitSecondary)
                         .disabled(isOff(status, .model("")))
                     modelMenu(status)
                 }
             }
         }
-        .accessibilityValue(row?.text ?? (isFirst ? "" : status.model.isEmpty ? Copy.chooseModel : status.modelName(status.model)))
+    }
+
+    /// The setup asks the saved address, so a typed one is saved first; a
+    /// refused one stays in the field with its reason.
+    private func setUp() {
+        Task {
+            if await model.isServerSaved() { setup.open() }
+        }
     }
 
     private func modelMenu(_ status: LocalOnlyStatus) -> some View {

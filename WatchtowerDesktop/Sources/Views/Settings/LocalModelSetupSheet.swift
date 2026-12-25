@@ -1,3 +1,4 @@
+import AppKit
 import DesignKit
 import SwiftUI
 import WatchtowerCore
@@ -7,8 +8,8 @@ import WatchtowerCore
 struct LocalModelSetupSheet: View {
     private typealias Screen = LocalModelSetupScreen
     private static let width: CGFloat = 470
-    /// A program's message can be as long as it likes; the window cannot.
-    private static let messageLines = 8
+    /// Of a long message, which scrolls.
+    private static let messageHeight: CGFloat = 130
 
     let setup: LocalModelSetup
     /// The last screen before the window closes, shown while it goes away.
@@ -23,7 +24,7 @@ struct LocalModelSetupSheet: View {
         let screen = screen
         VStack(alignment: .leading, spacing: Spacing.cozy) {
             if let title = screen.title {
-                header(title, number: screen.number)
+                header(title, step: screen.step)
                 ForEach(Array(screen.lines.enumerated()), id: \.offset) { line($0.element, isBusy: screen.isBusy) }
                 foot(screen)
             } else {
@@ -46,15 +47,14 @@ struct LocalModelSetupSheet: View {
 
     /// Escape also where no button says Cancel, or none is there yet.
     private func escape(_ action: Screen.Action) -> some View {
-        Button(LocalOnlyCopy.cancel) { press(action) }
+        Button("") { press(action) }
             .keyboardShortcut(.cancelAction)
-            .opacity(0)
-            .accessibilityHidden(true)
+            .hidden()
     }
 
-    private func header(_ title: String, number: Int?) -> some View {
+    private func header(_ title: String, step: String?) -> some View {
         VStack(alignment: .leading, spacing: Spacing.tight) {
-            if let number { Text("Step \(number) of 3").font(.caption).foregroundStyle(.secondary) }
+            if let step { Text(step).font(.caption).foregroundStyle(.secondary) }
             Text(title)
                 .font(.headline)
                 .fixedSize(horizontal: false, vertical: true)
@@ -77,16 +77,25 @@ struct LocalModelSetupSheet: View {
         case .bar(let percent):
             ProgressView(value: percent.map(Double.init), total: 100)
                 .progressViewStyle(.linear)
-                .accessibilityLabel("Download")
+                .accessibilityLabel(Screen.download)
         case .model(let card): model(card, isBusy: isBusy)
         }
     }
 
+    /// A program's message can be as long as it likes; the window cannot.
+    @ViewBuilder
     private func paragraph(_ text: AttributedString) -> some View {
-        Text(text)
-            .lineLimit(Self.messageLines)
-            .fixedSize(horizontal: false, vertical: true)
-            .textSelection(.enabled)
+        let whole = Text(text).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
+        if Self.isLong(String(text.characters)) {
+            ScrollView { whole.frame(maxWidth: .infinity, alignment: .leading) }.frame(height: Self.messageHeight)
+        } else {
+            whole
+        }
+    }
+
+    /// More than fits in `messageHeight`, roughly.
+    private static func isLong(_ text: String) -> Bool {
+        text.count > 480 || text.count(where: \.isNewline) > 7
     }
 
     private static func styled(_ text: String, bold: String) -> AttributedString {
@@ -96,7 +105,7 @@ struct LocalModelSetupSheet: View {
     }
 
     private func model(_ card: Screen.ModelCard, isBusy: Bool) -> some View {
-        Button { setup.choose(card.tag) } label: {
+        Button { click { setup.choose(card.tag) } } label: {
             HStack(alignment: .firstTextBaseline, spacing: Spacing.regular) {
                 Image(systemName: card.isSelected ? "largecircle.fill.circle" : "circle")
                     .foregroundStyle(card.isSelected ? Color.accentColor : .secondary)
@@ -104,8 +113,8 @@ struct LocalModelSetupSheet: View {
                 VStack(alignment: .leading, spacing: Spacing.tight) {
                     HStack(spacing: Spacing.compact) {
                         Text(card.name).fontWeight(.semibold)
-                        if card.isRecommended { Chip(text: "Recommended", color: Tone.success) }
-                        if card.isInstalled { Chip(text: "Installed", color: .secondary) }
+                        if card.isRecommended { Chip(text: Screen.recommended, color: Tone.success) }
+                        if card.isInstalled { Chip(text: Screen.installed, color: .secondary) }
                     }
                     ForEach(card.details, id: \.self) { detail in
                         Text(detail).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
@@ -116,7 +125,6 @@ struct LocalModelSetupSheet: View {
             .padding(Spacing.cozy)
             .card(selected: card.isSelected, fill: card.isSelected ? Fill.selected : Fill.card)
             .contentShape(Rectangle())
-            .opacity(card.isEnabled ? 1 : 0.5)
         }
         .buttonStyle(.plain)
         .disabled(!card.isEnabled || isBusy)
@@ -135,12 +143,20 @@ struct LocalModelSetupSheet: View {
 
     @ViewBuilder
     private func button(_ button: Screen.Button) -> some View {
-        let plain = Button(button.title) { press(button.action) }.disabled(!button.isEnabled).font(nil)
+        let plain = Button(button.title) { click { press(button.action) } }.disabled(!button.isEnabled).font(nil)
         if button.isProminent {
             plain.buttonStyle(.kitPrimary).keyboardShortcut(.defaultAction)
         } else {
             plain.buttonStyle(.kitSecondary)
         }
+    }
+
+    /// Not for the second click of a double click: another button may be under
+    /// the pointer by then, such as Cancel where Try Again was. Escape does not
+    /// come through here.
+    private func click(_ action: () -> Void) {
+        guard !setup.hasJustChanged(within: NSEvent.doubleClickInterval) else { return }
+        action()
     }
 
     private func press(_ action: Screen.Action) {

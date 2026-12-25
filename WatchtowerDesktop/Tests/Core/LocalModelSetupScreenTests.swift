@@ -160,9 +160,20 @@ final class LocalModelSetupScreenTests: XCTestCase {
                      "[Cancel] [[Try Again]]"]),
             (.cancelFailed, ["Step 2 of 3", "# The download may still be running", "! The download couldn't be cancelled.",
                              "[Close] [[Try Again]]"]),
-            (.failedOwnWords, ["Step 2 of 3", "# Download failed", "! No progress for 5 minutes.",
+            (.failedOwnWords, ["Step 2 of 3", "# Download failed", "! The download isn't moving.",
                                "left [Choose Another Model] [Cancel] [[Try Again]]"]),
+            (.lastMinute, ["Step 2 of 3", "# Downloading \(Self.muse)", "bar 99", "- 18.9 of 19 GB · about 1 minute left",
+                           "You can close this window. The download goes on while Watchtower is open.", "left [Cancel Download] [[Close]]"]),
+            (.saveFailedNoReason, ["Step 3 of 3", "# Couldn't save this setting.", "[Cancel] [[Try Again]]"]),
             (.serverNotSaved, ["Step 1 of 3", "# Couldn't save this setting.", "! " + LocalModelSetupStage.changed, "[Cancel] [[Try Again]]"])
+        ])
+    }
+
+    /// A save is not cut off, so Cancel could not keep its word.
+    func testCancelIsOffWhileSaving() async {
+        await check([
+            (.saving, ["Step 3 of 3", "# Testing \(Self.muse)",
+                       "~~ Asking the model a short made-up question. The first start can take a few minutes.", "[Cancel] off", "busy"])
         ])
     }
 
@@ -180,15 +191,16 @@ final class LocalModelSetupScreenTests: XCTestCase {
         ])
     }
 
-    func testEscapeLeavesTheWindowAsItsButtonDoes() async {
+    /// Escape puts nothing away: it only ends a test that runs.
+    func testEscapeOnlyClosesExceptOnATest() async {
         for state in State.allCases {
             let stage = LocalModelSetupStage()
             await stage.reach(state)
             let screen = LocalModelSetupScreen(stage.setup)
-            let leaves = screen.buttons.map(\.action).filter { $0 == .cancel || $0 == .close }
-            XCTAssertEqual(leaves, state == .first ? [] : [screen.escape], state.rawValue)
+            XCTAssertEqual(screen.escape, state == .testing ? .cancel : .close, state.rawValue)
+            let leaves = screen.buttons.filter { $0.action == .cancel || $0.action == .close }
+            XCTAssertEqual(leaves.count, state == .first ? 0 : 1, state.rawValue)
             XCTAssertLessThanOrEqual(screen.buttons.filter(\.isProminent).count, 1, state.rawValue)
-            if stage.setup.step == .downloading { XCTAssertEqual(screen.escape, .close) }
             stage.end()
         }
     }

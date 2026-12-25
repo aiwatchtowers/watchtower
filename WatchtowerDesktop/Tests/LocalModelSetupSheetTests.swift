@@ -129,7 +129,7 @@ final class LocalModelSetupSheetTests: XCTestCase {
     func testCancel() async throws {
         for state in State.allCases {
             let stage = await stage(state)
-            guard LocalModelSetupScreen(stage.setup).buttons.contains(where: { $0.action == .cancel }) else { continue }
+            guard LocalModelSetupScreen(stage.setup).buttons.contains(where: { $0.action == .cancel && $0.isEnabled }) else { continue }
             try button("Cancel", stage).tap()
             XCTAssertFalse(stage.setup.isOpen, state.rawValue)
             XCTAssertNil(stage.setup.row, state.rawValue)
@@ -154,12 +154,133 @@ final class LocalModelSetupSheetTests: XCTestCase {
         XCTAssertEqual(failed.setup.row, .cancelFailed)
     }
 
-    func testEscapeClosesEveryScreen() async throws {
+    /// What Settings says after Escape on each screen, and Show brings the
+    /// same screen back.
+    func testEscapeClosesEveryScreenAndKeepsItsRow() async throws {
+        let rows: [State: LocalModelSetup.Row] = [
+            .downloading: .downloading(percent: 43), .sizeUnknown: .downloading(percent: 0), .lastMinute: .downloading(percent: 99),
+            .cancelling: .downloading(percent: 43), .stopped: .stopped, .offline: .stopped, .failed: .failed, .failedOwnWords: .failed,
+            .longMessage: .failed, .cancelFailed: .cancelFailed, .timedOut: .testFailed, .onBattery: .testFailed, .busy: .testFailed,
+            .contextTooSmall: .testFailed, .testFailed: .testFailed, .saving: .testing, .saveFailed: .saveFailed,
+            .saveFailedNoReason: .saveFailed, .serverNotSaved: .saveFailed
+        ]
         for state in State.allCases {
             let stage = await stage(state)
+            let step = stage.setup.step
+            let chosen = stage.setup.chosen
             try press("\u{1b}", keyCode: 53, on: stage)
             await eventually("Escape closes \(state)") { !stage.setup.isOpen }
+            XCTAssertEqual(stage.setup.row, rows[state], state.rawValue)
+            guard rows[state] != nil else { continue }
+            stage.setup.open()
+            XCTAssertEqual(stage.setup.step, step, state.rawValue)
+            XCTAssertEqual(stage.setup.chosen, chosen, state.rawValue)
         }
+    }
+
+    /// Escape right after a step changed is no second click.
+    func testEscapeWorksAtOnceAfterAChange() async throws {
+        let stage = await stage(.busy)
+        stage.cli.hold("test")
+        try button("Try Again", stage).tap()
+        XCTAssertEqual(stage.setup.step, .testing)
+        try press("\u{1b}", keyCode: 53, on: stage)
+        await eventually("the test ends") { !stage.setup.isOpen }
+        XCTAssertNil(stage.setup.step)
+    }
+
+    // MARK: The double click
+
+    /// Its second click lands on the next screen, where Cancel may be now.
+    func testTheSecondClickOfADoubleClickIsIgnored() async throws {
+        for state in [State.onBattery, .busy, .timedOut] {
+            let stage = await stage(state)
+            stage.cli.hold("test")
+            try button("Try Again", stage).tap()
+            stage.pass(NSEvent.doubleClickInterval * 0.9)
+            try button("Cancel", stage).tap()
+            XCTAssertEqual(stage.setup.step, .testing, state.rawValue)
+            XCTAssertTrue(stage.setup.isOpen, state.rawValue)
+            stage.pass(NSEvent.doubleClickInterval * 0.2)
+            try button("Cancel", stage).tap()
+            XCTAssertFalse(stage.setup.isOpen, "\(state): a press after the interval counts")
+        }
+    }
+
+    /// The same step can come back with other buttons in its foot.
+    func testTheSecondClickOnCheckAgainIsIgnored() async throws {
+        let stage = await stage(.littleDisk)
+        stage.cli.answer("models", LocalModelSetupStage.models())
+        try button("Check Again", stage).tap()
+        await eventually("the disk has room") { !stage.setup.isLooking && stage.setup.chosenModel?.fitsDisk == true }
+        try button("Cancel", stage).tap()
+        XCTAssertTrue(stage.setup.isOpen)
+        let card = try LocalModelSetupSheet(setup: stage.setup).inspect().find(text: "Qwen 4 35B")
+        try card.find(ViewType.Button.self, relation: .parent).tap()
+        XCTAssertEqual(stage.setup.chosen?.tag, LocalModelSetupStage.muse)
+        stage.pass(NSEvent.doubleClickInterval)
+        try button("Cancel", stage).tap()
+        XCTAssertFalse(stage.setup.isOpen)
+    }
+
+    /// A clock that was set back must not lock the buttons.
+    func testAClockSetBackLosesNoPress() async throws {
+        let stage = await stage(.busy)
+        stage.cli.hold("test")
+        try button("Try Again", stage).tap()
+        stage.pass(-3600)
+        try button("Cancel", stage).tap()
+        XCTAssertFalse(stage.setup.isOpen)
+    }
+
+    // MARK: What is drawn
+
+    func testTheStepAndTheCardsAreMarked() async throws {
+        let stage = await stage(.installed)
+        let sheet = try LocalModelSetupSheet(setup: stage.setup).inspect()
+        XCTAssertNoThrow(try sheet.find(text: "Step 2 of 3"))
+        XCTAssertNoThrow(try sheet.find(text: "Recommended"))
+        XCTAssertNoThrow(try sheet.find(text: "Installed"))
+        for (name, symbol) in [("Muse Glimmer 1.5", "largecircle.fill.circle"), ("Qwen 4 35B", "circle")] {
+            let card = try sheet.find(text: name).find(ViewType.Button.self, relation: .parent)
+            XCTAssertEqual(try card.find(ViewType.Image.self).actualImage().name(), symbol)
+        }
+        let end = await self.stage(.forbidden)
+        XCTAssertThrowsError(try LocalModelSetupSheet(setup: end.setup).inspect().find(ViewType.Text.self) {
+            try $0.string().hasPrefix("Step")
+        })
+    }
+
+    func testALongMessageIsThereWhole() async throws {
+        let stage = await stage(.longMessage)
+        let sheet = try LocalModelSetupSheet(setup: stage.setup).inspect()
+        let message = try sheet.find(ViewType.Text.self) { try $0.string().hasPrefix("Ollama's message:") }
+        XCTAssertTrue(try message.string().hasSuffix("max retries exceeded, "))
+        XCTAssertNil(try? message.lineLimit(), "nothing is cut")
+        XCTAssertNoThrow(try message.find(ViewType.ScrollView.self, relation: .parent))
+        XCTAssertLessThan(NSHostingView(rootView: LocalModelSetupSheet(setup: stage.setup)).fittingSize.height, 400)
+        let short = await self.stage(.failed)
+        XCTAssertThrowsError(try LocalModelSetupSheet(setup: short.setup).inspect().find(ViewType.ScrollView.self))
+    }
+
+    /// While the window goes away it keeps its last screen, not the spinner.
+    func testTheLastScreenStaysWhileTheWindowCloses() async throws {
+        let stage = await stage(.choose)
+        let host = NSHostingView(rootView: LocalModelSetupSheet(setup: stage.setup))
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 470, height: 400), styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        defer { window.close() }
+        host.layoutSubtreeIfNeeded()
+        let height = host.fittingSize.height
+        XCTAssertGreaterThan(height, 200)
+        stage.setup.cancel()
+        XCTAssertNil(stage.setup.step)
+        for _ in 0..<20 {
+            await Task.yield()
+            host.layoutSubtreeIfNeeded()
+        }
+        XCTAssertEqual(host.fittingSize.height, height)
     }
 
     func testReturnPressesTheProminentButton() async throws {

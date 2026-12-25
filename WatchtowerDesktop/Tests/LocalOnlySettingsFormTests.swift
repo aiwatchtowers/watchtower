@@ -232,7 +232,7 @@ final class LocalOnlySettingsFormTests: XCTestCase {
                 XCTAssertThrowsError(try form.inspect().find(button: "Set Up Local Model…"), "\(state)")
                 let row = try form.inspect().find(button: "Show").find(ViewType.HStack.self, relation: .parent)
                 XCTAssertNoThrow(try row.find(text: text), "\(state), open: \(isOpen)")
-                XCTAssertNoThrow(try form.inspect().find { (try? $0.accessibilityValue().string()) == text }, "VoiceOver, \(state)")
+                XCTAssertEqual(try? row.find(text: text).accessibilityValue().string(), text, "VoiceOver, \(state)")
                 XCTAssertEqual(row.findAll(ViewType.ProgressView.self).count, isWorking ? 1 : 0, "\(state)")
             }
             try form.inspect().find(button: "Show").tap()
@@ -247,7 +247,7 @@ final class LocalOnlySettingsFormTests: XCTestCase {
         let model = await openedModel()
         XCTAssertThrowsError(try form(model).find(ViewType.Picker.self))
         try form(model).find(button: "Set Up Local Model…").tap()
-        XCTAssertTrue(stage.setup.isOpen)
+        await opens()
 
         for (models, chosen) in [(#"["qwen:latest"]"#, ""), ("[]", "gone:latest")] {
             stage.setup.sheetClosed()
@@ -256,8 +256,95 @@ final class LocalOnlySettingsFormTests: XCTestCase {
             XCTAssertNoThrow(try form(model).find(ViewType.Picker.self))
             XCTAssertThrowsError(try form(model).find(button: "Set Up Local Model…"))
             try form(model).find(button: "Set Up…").tap()
-            XCTAssertTrue(stage.setup.isOpen)
+            await opens()
         }
+        XCTAssertEqual(cli.sets, [], "nothing was typed")
+    }
+
+    private func opens(line: UInt = #line) async {
+        let isOpen = await settles { stage.setup.isOpen }
+        XCTAssertTrue(isOpen, "the window opens", line: line)
+    }
+
+    /// "Another program answers" sends the owner to the address field: what
+    /// is typed there counts, also when Set Up is pressed next.
+    func testSetUpSavesTheTypedAddressFirst() async throws {
+        for (models, title) in [("[]", "Set Up Local Model…"), (#"["qwen:latest"]"#, "Set Up…")] {
+            let before = cli.sets.count
+            cli.answer("set", saved)
+            cli.answer("status", rowStatus(models: models))
+            let model = await openedModel()
+            model.serverDraft = "http://127.0.0.1:2"
+            cli.hold("set")
+            try form(model).find(button: title).tap()
+            _ = await settles { cli.sets.count > before }
+            XCTAssertFalse(stage.setup.isOpen, "not before the address is saved")
+            cli.release("set")
+            await opens()
+            XCTAssertEqual(Array(cli.sets.dropFirst(before)), [["--server=http://127.0.0.1:2"]])
+            stage.setup.sheetClosed()
+        }
+    }
+
+    func testARefusedAddressOpensNothing() async throws {
+        let reason = "The server http://192.0.2.1:1 isn't on this Mac, so it can't be used while data must stay here"
+        cli.refuseServer(reason)
+        cli.answer("status", rowStatus(models: "[]"))
+        let model = await openedModel()
+        model.serverDraft = "http://192.0.2.1:1"
+        try form(model).find(button: "Set Up Local Model…").tap()
+        let isRefused = await settles { model.errorLine == reason && !model.isSaving }
+        XCTAssertTrue(isRefused, "the address was tried")
+        let isOpen = await settles(turns: 1_000) { stage.setup.isOpen }
+        XCTAssertFalse(isOpen)
+        XCTAssertNoThrow(try form(model).find(text: reason))
+        XCTAssertEqual(try form(model).find(ViewType.TextField.self).input(), "http://192.0.2.1:1")
+    }
+
+    // MARK: The window over Settings
+
+    /// Off every screen, but open: SwiftUI presents nothing over a window that
+    /// is not, and the pane takes that for a closed one.
+    private func hosted(_ view: some View) -> NSWindow {
+        let window = NSWindow(contentRect: NSRect(x: -20_000, y: 0, width: 560, height: 400), styleMask: [.borderless],
+                              backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = NSHostingView(rootView: view)
+        window.orderBack(nil)
+        window.contentView?.layoutSubtreeIfNeeded()
+        return window
+    }
+
+    func testTheSheetComesAndGoesAndTheStateIsReadAgain() async throws {
+        cli.answer("status", rowStatus(models: "[]"))
+        let model = await openedModel()
+        let window = hosted(LocalOnlySettingsForm(model: model, setup: stage.setup))
+        defer { window.close() }
+        await stage.reach(.choose)
+        let isUp = await settles { window.attachedSheet != nil }
+        XCTAssertTrue(isUp, "the window is over Settings")
+
+        let reads = cli.calls.count
+        cli.answer("status", rowStatus(models: #"["qwen:latest"]"#))
+        stage.setup.cancel()
+        let isRead = await settles { cli.calls.count > reads && model.status?.models == ["qwen:latest"] }
+        XCTAssertTrue(isRead, "Ollama may have a model now")
+        let isGone = await settles { window.attachedSheet == nil }
+        XCTAssertTrue(isGone)
+    }
+
+    func testClosingSettingsClosesTheSetupAndKeepsTheDownload() async throws {
+        cli.answer("status", rowStatus(models: "[]"))
+        let model = LocalOnlySettingsModel(makeRunner: { [cli] in cli }, configPath: { "/c.yaml" })
+        let window = hosted(LocalOnlySettingsPane(model: model, setup: stage.setup))
+        defer { window.close() }
+        await stage.reach(.downloading)
+        XCTAssertTrue(stage.setup.isOpen)
+        window.close()
+        let isClosed = await settles { !stage.setup.isOpen }
+        XCTAssertTrue(isClosed)
+        XCTAssertEqual(stage.setup.row, .downloading(percent: 43))
+        XCTAssertEqual(stage.puller.stops, 0)
     }
 
     func testTheOrganizationForbidsSetUp() async throws {

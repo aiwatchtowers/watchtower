@@ -132,8 +132,8 @@ package enum LocalOnlyCopy {
     package static let setUpFirst = "Set Up Local Model…"
     package static let setUp = "Set Up…"
     package static let show = "Show"
-    /// The setup window's states that the mockup does not have. The rest of
-    /// its words are in `LocalModelSetupScreen`.
+    /// The setup window's states that the mockup does not have. All its other
+    /// words are in `LocalModelSetupScreen`.
     package static let settingsUnreadTitle = "Setup can't go on"
     package static let testBusyTitle = "The model wasn't tested"
     package static let testBusy = "The local model is busy with other work. Try again in a few minutes."
@@ -278,6 +278,13 @@ package final class LocalOnlySettingsModel {
         await change(.server(typed))
     }
 
+    /// Before anything that uses the address the field shows: saves it. False
+    /// when it was not saved, or nobody waits any more.
+    package func isServerSaved() async -> Bool {
+        await commitServer()
+        return unsavedServer == nil && isOpen
+    }
+
     package func confirm(_ asked: Confirmation) async {
         confirmation = nil
         await write([asked.args], confirmed: asked.waiting)
@@ -346,8 +353,7 @@ package final class LocalOnlySettingsModel {
         defer { isTesting = false }
         testFailure = nil
         errorLine = nil
-        await commitServer()
-        guard unsavedServer == nil, isOpen else { return }
+        guard await isServerSaved() else { return }
         let run = Task { await runTest() }
         testRun = run
         await run.value

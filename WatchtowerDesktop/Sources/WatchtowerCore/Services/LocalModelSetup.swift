@@ -74,7 +74,9 @@ package final class LocalModelSetup {
     package private(set) var isOpen = false
     /// Nil while the sheet is closed and nothing is under way, and until the
     /// first answer after it opened: a server that hangs delays that by seconds.
-    package private(set) var step: Step?
+    package private(set) var step: Step? {
+        didSet { if step != oldValue { changedAt = now() } }
+    }
     /// What the CLI last said about the models and Ollama.
     package private(set) var list: LocalModelList?
     /// The model picked in the list, or the one being set up.
@@ -82,7 +84,10 @@ package final class LocalModelSetup {
     /// Nil until the size is known.
     package private(set) var progress: Progress?
     /// A look that the owner waits for, such as Check Again.
-    package private(set) var isLooking = false
+    package private(set) var isLooking = false {
+        // The same step can be back with other buttons.
+        didSet { if oldValue, !isLooking { changedAt = now() } }
+    }
     /// Cancel Download was pressed and its outcome is not in yet.
     package private(set) var isCancelling = false
     package private(set) var isSaving = false
@@ -93,6 +98,13 @@ package final class LocalModelSetup {
     package var row: Row? { step.flatMap(row(for:)) }
     /// What `saveFailed` is about: the address, not the model.
     package var isServerRefused: Bool { refusedSave == .server }
+
+    /// The screen changed less than `interval` ago, so a click now may be the
+    /// second one of a double click on the screen before. Never true after the
+    /// clock was set back.
+    package func hasJustChanged(within interval: TimeInterval) -> Bool {
+        (0..<interval).contains(now().timeIntervalSince(changedAt))
+    }
 
     private enum Save { case model, server }
 
@@ -118,6 +130,7 @@ package final class LocalModelSetup {
     @ObservationIgnored private(set) var puttingAway: Task<Void, Never>?
     @ObservationIgnored private var isPulling = false
     @ObservationIgnored private var refusedSave = Save.model
+    @ObservationIgnored private var changedAt = Date.distantPast
     @ObservationIgnored private var speed = DownloadSpeed()
 
     @ObservationIgnored private let makeRunner: @Sendable () -> any CLIRunnerProtocol

@@ -50,10 +50,15 @@ package struct LocalModelSetupScreen: Equatable, Sendable {
     package private(set) var buttons: [Button] = []
     /// An answer is awaited: only leaving can be pressed.
     package private(set) var isBusy = false
+    /// Escape puts nothing away, whatever the buttons say: Settings goes on
+    /// showing what is left. Only a test that runs it cancels.
+    package private(set) var escape = Action.close
 
-    /// What Escape does: the same as the button that leaves the window, so it
-    /// never cancels a download that runs.
-    package var escape: Action { buttons.contains { $0.action == .cancel } ? .cancel : .close }
+    package var step: String? { number.map { "Step \($0) of 3" } }
+    package static let recommended = "Recommended"
+    package static let installed = "Installed"
+    /// Only VoiceOver says it: the bar's name.
+    package static let download = "Download"
 
     @MainActor
     package init(_ setup: LocalModelSetup) {
@@ -74,7 +79,10 @@ package struct LocalModelSetupScreen: Equatable, Sendable {
         guard setup.isLooking || setup.isSaving || setup.isCancelling else { return }
         isBusy = true
         leading?.isEnabled = false
-        for index in buttons.indices where ![.close, .cancel].contains(buttons[index].action) { buttons[index].isEnabled = false }
+        // A save is not cut off, so there is nothing to cancel then.
+        if setup.isSaving { escape = .close }
+        let leaving: [Action] = setup.isSaving ? [.close] : [.close, .cancel]
+        for index in buttons.indices where !leaving.contains(buttons[index].action) { buttons[index].isEnabled = false }
     }
 
     private static let cancel = Button(title: LocalOnlyCopy.cancel, action: .cancel)
@@ -263,6 +271,7 @@ package struct LocalModelSetupScreen: Equatable, Sendable {
             title = "Testing \(name)"
             lines = [.waiting("Asking the model a short made-up question. The first start can take a few minutes.", small: false)]
             buttons = [Self.cancel]
+            escape = .cancel
         case let .testFailed(reason, text):
             buttons = [Self.cancel, Self.tryAgain]
             showFailedTest(reason, text, name)

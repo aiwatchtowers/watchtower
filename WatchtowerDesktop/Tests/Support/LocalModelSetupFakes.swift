@@ -103,6 +103,7 @@ package final class LocalModelSetupStage {
         case downloading, stopped, offline, failed, testing, timedOut, onBattery, contextTooSmall, testFailed, saveFailed, ready
         case first, settingsUnread, busy, cancelFailed
         case opening, failedOwnWords, longMessage, sizeUnknown, checkingAgain, cancelling, serverNotSaved
+        case lastMinute, saving, saveFailedNoReason
     }
 
     package static let muse = "muse-glimmer-1.5:30b"
@@ -182,8 +183,16 @@ package final class LocalModelSetupStage {
 
     // MARK: Ways
 
-    /// Opens the window and brings it to `state`.
+    package func pass(_ seconds: TimeInterval) { clock.now += seconds }
+
+    /// Opens the window and brings it to `state`, which the owner has then been
+    /// looking at for a while.
     package func reach(_ state: State) async {
+        await go(to: state)
+        pass(10)
+    }
+
+    private func go(to state: State) async {
         switch state {
         case .notFound, .notRunning, .didNotStart, .opening, .otherComputer, .otherProgram, .serverSlow, .serverInvalid,
              .serverNotSaved, .checkingAgain:
@@ -204,9 +213,9 @@ package final class LocalModelSetupStage {
             cli.answer("status", Self.status(
                 "settings_unread", text: "Watchtower's settings can't be read. Open config.yaml and correct it."))
             await look(Self.models())
-        case .downloading, .sizeUnknown, .cancelling, .cancelFailed, .stopped, .offline, .failed, .failedOwnWords, .longMessage:
+        case .downloading, .sizeUnknown, .lastMinute, .cancelling, .cancelFailed, .stopped, .offline, .failed, .failedOwnWords, .longMessage:
             await reachDownload(state)
-        case .testing, .timedOut, .onBattery, .contextTooSmall, .busy, .testFailed, .saveFailed, .ready:
+        case .testing, .timedOut, .onBattery, .contextTooSmall, .busy, .testFailed, .saving, .saveFailed, .saveFailedNoReason, .ready:
             await reachTest(state)
         }
     }
@@ -255,7 +264,7 @@ package final class LocalModelSetupStage {
         case .stopped: await left(Self.download("stopped"))
         case .offline: await left(Self.download("failed", kind: "offline"))
         case .failed: await left(Self.download("failed", kind: "other", error: "write error: no space left on device"))
-        case .failedOwnWords: await left(Self.download("failed", kind: "stalled", error: "No progress for 5 minutes"))
+        case .failedOwnWords: await left(Self.download("failed", kind: "stalled", error: "The download isn't moving"))
         case .longMessage:
             let path = "/models/" + String(repeating: "blobs-", count: 60)
             await left(Self.download("failed", kind: "other", error: "pull \(path): " + String(repeating: "max retries exceeded, ", count: 30)))
@@ -264,12 +273,13 @@ package final class LocalModelSetupStage {
             setup.startDownload()
             _ = await settles { [puller] in puller.started.count == 1 }
             guard state != .sizeUnknown else { return }
-            puller.send("running", done: 7_600_000_000, total: 19_000_000_000)
+            let done: Int64 = state == .lastMinute ? 18_900_000_000 : 8_200_000_000
+            puller.send("running", done: done - 600_000_000, total: 19_000_000_000)
             _ = await settles { [setup] in setup.progress != nil }
-            clock.now += 20
-            puller.send("running", done: 8_200_000_000, total: 19_000_000_000)
+            pass(20)
+            puller.send("running", done: done, total: 19_000_000_000)
             _ = await settles { [setup] in setup.progress?.minutesLeft != nil }
-            guard state != .downloading else { return }
+            guard state != .downloading, state != .lastMinute else { return }
             if state == .cancelling { cli.hold("pull") } else { cli.fail("pull", stderr: "", code: -1) }
             setup.cancelDownload()
             guard state == .cancelFailed else { return }
@@ -290,12 +300,18 @@ package final class LocalModelSetupStage {
         case .busy: refuse("busy", "Local model is busy")
         case .testFailed: refuse("server_down", "Local server isn't running")
         case .saveFailed: cli.fail("set", stderr: "Error: \(Self.changed)")
+        case .saveFailedNoReason: cli.fail("set", stderr: "Error: Couldn't save this setting.")
+        case .saving: cli.hold("set")
         case .testing: cli.hold("test")
         default: break
         }
         await look(Self.models(installed: true))
         setup.startDownload()
         guard state != .testing else { return }
+        guard state != .saving else {
+            _ = await settles { [setup] in setup.isSaving }
+            return
+        }
         _ = await settles { [setup] in setup.step != .testing && !setup.isSaving }
     }
 
