@@ -350,6 +350,7 @@ var cliNoContentCommands = map[string]bool{
 	"integrate codex":                 true,
 	"integrate remove":                true,
 	"integrate status":                true,
+	"integrate user-setup":            true, // the hook file's path and a refusal only
 	"jira":                            true,
 	"jira accounts":                   true,
 	"jira add":                        true,

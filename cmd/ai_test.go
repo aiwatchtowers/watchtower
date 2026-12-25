@@ -411,6 +411,7 @@ func editorChatToolNames(t *testing.T, args []string) map[string]bool {
 	resetMCPChatBindingFlags(t)
 	// Parse sets only the flags it sees: start from the defaults.
 	mcpFlagSurface, mcpFlagConversation, mcpFlagTurn, mcpFlagContextType, mcpFlagContextID = "main", 0, "", "", ""
+	t.Cleanup(func() { resetSetFlags(mcpCmd) })
 	require.NoError(t, mcpCmd.Flags().Parse(args))
 	require.True(t, mcpFlagChat)
 	database := openMCPTestDB(t)

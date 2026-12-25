@@ -158,6 +158,7 @@ jobs:
               - 'internal/{agentreport,aiconsent,asks,automations,automations/blocks,automations/builtin,chat,chatengine,chatstore,coach,codewalk,companybundle,config,connectwire,db,dbkey,ideas,inbox,inboxfeed,instructions,jira,notify,orchestrator,planusage,policy,purge,reviewdiff,sessionhost,sessionstart,sessionstate,skills,slackapp,slackconnect,slackmode,specreview,tools,watchman,watchmangoal}/testdata/**'
               - 'internal/hub/{identity,secure,slices/sources,transport/cloudkit}/testdata/**'
               - 'internal/harness/codex/testdata/**'
+              - 'internal/harness/agentsjson/agentsjson.go'
               - 'internal/{agentbrowser,browserwire}/testdata/**'
               - 'internal/tower/api/testdata/**'
               - 'internal/tower/api/envelope.go'
