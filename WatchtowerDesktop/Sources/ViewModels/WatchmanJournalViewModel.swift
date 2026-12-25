@@ -269,6 +269,11 @@ final class WatchmanJournalViewModel {
     @ObservationIgnored private var undoReads: [Int64: Int] = [:]
     /// Items whose Undo is off: pressed, and no snapshot read since the write applied.
     private(set) var undoing: Set<Int64> = []
+    /// Decisions OK'd here: judged from the press on, before the reread shows it. A failed save takes the id out;
+    /// a stored OK is never taken back, so it stays.
+    private var okPressed: Set<Int64> = []
+    /// Items whose Mark done is under way (the press and the reread after it): the button is off meanwhile.
+    private(set) var markingDone: Set<Int64> = []
     @ObservationIgnored private let actions: Actions
 
     /// Reads the nights of one session, or of all.
@@ -628,7 +633,11 @@ final class WatchmanJournalViewModel {
     /// it under the item: `actionError` is the last press's, whichever item.
     @discardableResult
     func ok(_ itemID: Int64) async -> String? {
-        await save(.ok(itemID))
+        guard okPressed.insert(itemID).inserted else { return nil }
+        let write = actions.write
+        let saved = await save { try await write(.ok(itemID)) }
+        if !saved.landed { okPressed.remove(itemID) }
+        return saved.error
     }
 
     /// Mark done on a check nobody ran (it was run), or on a waiting item
@@ -636,6 +645,8 @@ final class WatchmanJournalViewModel {
     /// Returns the failed write's line; nil when it saved.
     @discardableResult
     func markDone(_ itemID: Int64) async -> String? {
+        guard markingDone.insert(itemID).inserted else { return nil }
+        defer { markingDone.remove(itemID) }
         // Every Waiting for you item (parked, handed, a failed handover start)
         // is cleared with owner_done_at; only a check takes check_done_at.
         let waiting = item(itemID).map { $0.isWaitingKind || $0.hasFailedStep } == true
@@ -1232,7 +1243,8 @@ final class WatchmanJournalViewModel {
              rationale: item.rationale.isEmpty ? nil : item.rationale,
              precedents: item.precedentIDs.compactMap { snapshot.precedents[$0] },
              meta: WatchmanJournalCopy.meta(item), outcome: WatchmanJournalCopy.outcome(item), handed: false,
-             canJudge: item.feedback.isEmpty && !item.isAutofinish, feedbackLine: feedbackLine(item), sendLine: sendLine(item),
+             canJudge: item.feedback.isEmpty && !item.isAutofinish && !okPressed.contains(item.id),
+             feedbackLine: feedbackLine(item), sendLine: sendLine(item),
              sendFailed: sendState(item).map { if case .failed = $0 { true } else { false } } ?? false,
              canOpen: startedSessions[item.id] != nil || (item.sessionID > 0 && item.sessionExists),
              canUndo: item.canUndo, undoing: undoing.contains(item.id))
@@ -1243,7 +1255,7 @@ final class WatchmanJournalViewModel {
         switch item.feedback {
         case "ok": return WatchmanJournalCopy.okGiven
         case "corrected": return WatchmanJournalCopy.corrected(item.feedbackText)
-        default: return nil
+        default: return okPressed.contains(item.id) ? WatchmanJournalCopy.okGiven : nil
         }
     }
 

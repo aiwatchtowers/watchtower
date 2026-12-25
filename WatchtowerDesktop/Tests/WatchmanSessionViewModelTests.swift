@@ -44,6 +44,8 @@ final class WatchmanSessionViewModelTests: XCTestCase {
         var progress: [Result<WatchmanProgress, WatchmanCenter.EditProblem>] = []
         var oks: [Int64] = []
         var okLine: String?
+        /// Runs while an OK is being saved.
+        var duringOK: (() async -> Void)?
         var corrected: [Int64] = []
         /// Runs once inside the next Progress read, before it answers.
         var during: (() async -> Void)?
@@ -118,6 +120,7 @@ final class WatchmanSessionViewModelTests: XCTestCase {
             },
             ok: { item in
                 recorder.oks.append(item.id)
+                await recorder.duringOK?()
                 return recorder.okLine
             },
             correct: { recorder.corrected.append($0.id) },
@@ -491,8 +494,32 @@ final class WatchmanSessionViewModelTests: XCTestCase {
         XCTAssertEqual(reads.count, before + 1, "a stored OK reads the panel again")
         await model.ok(item(9, feedback: "ok"))
         XCTAssertEqual(recorder.oks, [7], "a decision already judged offers no OK")
-        model.correct(item(7))
-        XCTAssertEqual(recorder.corrected, [7])
+        model.correct(item(10))
+        XCTAssertEqual(recorder.corrected, [10])
+    }
+
+    /// The chat's line holds its own copy of the decision: it reads OK'd from the press, a second press on the stale
+    /// copy writes nothing, and the chat is read again at once.
+    func testOKShowsAtOnceAndIsPressedOnce() async throws {
+        let (model, _, recorder) = try await ready()
+        let stale = item(7)
+        var follows = 0
+        model.follow = { follows += 1 }
+        recorder.duringOK = { [weak model] in
+            guard let model else { return XCTFail("the model is gone") }
+            XCTAssertTrue(model.isOKd(stale), "shown while the save is under way")
+            XCTAssertFalse(model.offersFeedback(stale))
+            await model.ok(stale)
+        }
+        await model.ok(stale)
+        XCTAssertTrue(model.savingOK.isEmpty)
+        XCTAssertTrue(model.isOKd(stale), "the copy not reread yet")
+        XCTAssertFalse(model.offersFeedback(stale))
+        XCTAssertEqual(follows, 1, "the chat rereads its decisions")
+        await model.ok(stale)
+        model.correct(stale)
+        XCTAssertEqual(recorder.oks, [7])
+        XCTAssertEqual(recorder.corrected, [])
     }
 
     func testOKRefusedOrNotSavedShowsItsLine() async throws {
@@ -502,7 +529,8 @@ final class WatchmanSessionViewModelTests: XCTestCase {
         await model.ok(item(7))
         XCTAssertEqual(model.feedbackLines[7], WatchmanJournalCopy.judgedElsewhere)
         XCTAssertEqual(reads.count, before, "nothing stored, nothing to read again")
-        XCTAssertTrue(model.savingOK.isEmpty, "the button comes back")
+        XCTAssertTrue(model.offersFeedback(item(7)), "the button comes back")
+        XCTAssertFalse(model.isOKd(item(7)))
         recorder.okLine = WatchmanJournalCopy.saveFailed("disk full")
         await model.ok(item(7))
         XCTAssertEqual(model.feedbackLines[7], WatchmanJournalCopy.saveFailed("disk full"))
