@@ -270,6 +270,8 @@ func probeFolder() (dir string, remove func(), err error) {
 		return "", nil, isolationError(err)
 	}
 	release, err := fsutil.HoldTempHome(dir)
+	// A folder that cannot be removed does not change the test's answer: it has
+	// no key in it, and the sweep tries again.
 	remove = func() { _ = os.RemoveAll(dir); release() }
 	if err != nil {
 		remove()
