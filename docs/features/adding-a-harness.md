@@ -78,7 +78,11 @@ change beyond its capability row.
    before its locks and with its own context, and hands it on as
    `Env.LaunchHome`; nothing after that may ask again. A reader gets the
    session and the launch folder (`Env.Session`, `Env.LaunchDir`) and looks
-   in the home that launch recorded. An agent that signs commits states its
+   in the home that launch recorded. The rules of such a record: keep it
+   under a name of your own, since a child session would take the agent's
+   own variable for the owner's choice; a lookup with no answer changes
+   nothing; a home that is not there is not created, and proves nothing
+   about the session. An agent that signs commits states its
    trailer's address (`harness.CommitCoAuthor`), and its command name
    (`Setup.LoginArgv` or the launch recipe) keeps cleanup from ending its
    processes. Until the launch is built the

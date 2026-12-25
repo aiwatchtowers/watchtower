@@ -317,6 +317,31 @@ Each task's tests pin its rows (spec "Writers of the same data").
 - **Hook folder.** `InstallUser` and `RemoveUser` remove temp files of ours older than one hour.
 - **Copilot as an agent elsewhere.** Watchman's history takes a commit with Copilot's co-author address as an agent's; cleanup never ends the CLI of a registered harness; `workbench check --agent copilot` says where Copilot's hooks are.
 
+**As built (the third fix round of C8's Go half, 2026-12-25). The recorded home:**
+
+Each launch writes the session's home into its MCP file (`WATCHTOWER_COPILOT_HOME` in the server entry): that is the record, R. P is the home this launch would choose: the process's `COPILOT_HOME`, else the login shell's, else `~/.copilot`. P is certain when the variable is set or the login shell answered. This table replaces what the second round says about the record; `TestCopilotRecordRules` has a case for each row.
+
+| State | Home used | Pinned (`COPILOT_HOME` in the launch) | Record after | `never_ran` |
+|---|---|---|---|---|
+| No R, P certain | P | only when the owner chose it | P | only when really new |
+| No R, P not certain (the login shell did not answer) | `~/.copilot` | no | none | false |
+| R, and the session is in a certain P | P | only when the owner chose it | P | false |
+| R, and the session is really new | P | only when the owner chose it | P | true |
+| R, anything else: P is R, R is missing, the session is not seen, no answer | R | yes | R | false |
+
+- **Really new** means: the login shell answered, and R, P, the login shell's home and `~/.copilot` were each read and none has the session. An existing home with no `session-state` folder is proof, except when it is R. A missing home is proof only when it is `~/.copilot` and not R. A folder that cannot be read, or a link that leads nowhere, is never proof. So on a new computer, when a launch fails after its record was written and before Copilot made `session-state`, a reopen resumes and Copilot says that there is no such session; Start fresh gets out of it.
+- **Who makes a home.** A launch creates only an unpinned `~/.copilot`, and only when the login shell answered. Any other missing home (a disk not mounted, a folder removed, a path typed wrong) is left missing: the hooks do not go in and the start notice says so. Copilot makes a new home itself, and the next start puts the hooks in. `integrate user-setup`, which the owner runs, may create the home.
+- **An id with no record of its own** (a new conversation inside Copilot, Start fresh) takes the home of any other launch file whose home has the session; its next launch writes its own record. Cleanup keeps the launch files of every id in a row's ledger until the row is deleted. The feed looks for each conversation of a row in that conversation's own home. Limits: a session whose home no launch file names is looked for where the reader's own process would look; a session launched before the record existed has none until its next launch.
+- **The pin does not travel.** Our MCP server gets the record under our own name, never `COPILOT_HOME`. A process inside a Watchtower session (`WATCHTOWER_TERMINAL_SESSION_ID` is set) does not take its own `COPILOT_HOME` for the owner's choice, and the login shell is asked without the variable in its environment. Limit: a home set only in the environment of the app (`launchctl setenv`) is not seen by a session that another session starts.
+
+**The rest of the third round:**
+- `workbench launch-args` catches SIGTERM and SIGINT only for an agent whose launch honours the context. For the others the signal ends the process, as before.
+- `integrate user-setup --remove` and `integrate remove` also take our hook file out of each home that the workspace's launch files name. A home that is not mounted then keeps its file; the hook in it is silent outside a Watchtower session.
+- Watchman's arming finds the home once for all sessions, with the command's context. A session deleted meanwhile is skipped.
+- `agents report --json` has `reported_nano_aiu` on a session's row: the AI units Copilot reports, in nano-units. It is absent when unknown, a 0 is kept, and it is never turned into dollars.
+- `integrate status --json` has a row in `agents[]` for every session agent of the registry, so none can be forgotten: the agents set up in the folder bring their own, any other one is ready when its CLI is found (`found`, `state`), with the folder's `.claude` copy as `skill` and `group_prompt` (Copilot reads it too) and an empty `repair_argv`. The Desktop reads `found` of `copilot` in New session, Work on It and Hand to session. The user-level hook file never changes `found` or `state`: a start writes a missing or old one, and another tool's file there is a `notice` (`harness.ErrHooksForeign`). One login shell limit covers the lookups; no sign-in is probed.
+- The refusals of the Inbox's Tune chat and of the narrow chats name the providers from the registry (`providers.ChildNames`).
+
 - [ ] **Step 1:** `make desktop-shots DESKTOP_SHOTS=<scratch>/before` on the track head. **Step 2:** tests → FAIL → fixtures → `make test-swift FILTER='OnboardingAgent|SystemSettingsWorkbench|OnboardingGoalsModel|DesignShots|PlanUsageNotice'` PASS, `make lint-swift`. **Step 3:** shots `after`: Claude/Codex scenes pixel-equal to `before`; Copilot scenes match the mockup. **Step 4:** commit.
 
 ---
