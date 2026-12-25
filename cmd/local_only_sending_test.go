@@ -1,0 +1,170 @@
+package cmd
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/spf13/cobra"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"watchtower/internal/aoh/link"
+	"watchtower/internal/config"
+	"watchtower/internal/db"
+	"watchtower/internal/digest"
+	"watchtower/internal/hub"
+	"watchtower/internal/localonly"
+	"watchtower/internal/tower"
+)
+
+// openOutage records that the model the settings name has been missing for 31
+// minutes.
+func openOutage(t *testing.T, d *db.DB) db.LocalOutage {
+	t.Helper()
+	ai, err := localOnlySettings()
+	require.NoError(t, err)
+	now := time.Now()
+	require.NoError(t, d.SaveLocalOutage(db.LocalOutage{Since: now.Add(-31 * time.Minute), Seen: now, Server: ai.OllamaURL, Model: ai.LocalOnly.Model}))
+	o, ok, err := d.LocalOutage()
+	require.NoError(t, err)
+	require.True(t, ok)
+	return o
+}
+
+// sendingFixture is a workspace that sends Slack data now: its server is
+// stopped, and the provider's command answers "ok".
+func sendingFixture(t *testing.T) (*db.DB, *config.Config) {
+	t.Helper()
+	d, _ := aiLocalFixture(t, stoppedOllama(t)+"  provider: claude\n"+sendingSection("slack")+"    on_battery: true\n")
+	t.Setenv(hub.EnvHubDir, t.TempDir())
+	cfg, err := config.Load(flagConfig)
+	require.NoError(t, err)
+	cfg.ClaudePath = routingCLI(t, "claude", false)
+	openOutage(t, d)
+	return d, cfg
+}
+
+func sentCalls(t *testing.T, d *db.DB) []db.LocalSent {
+	t.Helper()
+	sent, err := d.ListLocalSent(time.Time{})
+	require.NoError(t, err)
+	return sent
+}
+
+// Every factory's guard knows the host, reads the outage and writes the list.
+func TestLocalOnlySending_EveryFactory(t *testing.T) {
+	d, cfg := sendingFixture(t)
+	routing := newDaemonRouting(cfg)
+	t.Cleanup(routing.pool.Close)
+	pooled, closePool := cliPooledGenerator(cfg)
+	t.Cleanup(closePool)
+	reserve := *cfg
+	reserve.AI.Fallback = config.AIFallbackConfig{Enabled: true, Provider: "codex"}
+	reserve.CodexPath = cfg.ClaudePath
+	calls := 0
+	for name, gen := range map[string]digest.Generator{
+		"one-off": cliGenerator(cfg), "bounded": cliBoundedGenerator(cfg), "pooled": pooled,
+		"one-off, reserve on": cliGenerator(&reserve),
+		"daemon":              routing, "daemon job": digest.ResolveGenerator(routing.bind(context.Background()), routing),
+	} {
+		text, _, _, err := gen.Generate(slackCall(), "s", "u", "")
+		require.NoError(t, err, name)
+		assert.Equal(t, "ok", text, name)
+		calls++
+		assert.Len(t, sentCalls(t, d), calls, name)
+	}
+
+	aoh := aohHubDir(t, "")
+	t.Setenv(hub.EnvHubDir, aoh)
+	path := filepath.Join(aoh, link.StateFileName)
+	state, err := os.ReadFile(path)
+	require.NoError(t, err)
+	host := strings.Replace(string(state), `"role":"`+link.RolePrimary+`"`, `"role":"`+link.RoleAOH+`"`, 1)
+	require.NoError(t, os.WriteFile(path, []byte(host), 0o600))
+	_, _, _, err = cliGenerator(cfg).Generate(slackCall(), "s", "u", "")
+	requireLocalWait(t, err)
+	assert.Len(t, sentCalls(t, d), calls, "the always-on host waits")
+}
+
+// The app tells about an outage by comparing the two columns as text.
+func TestLocalOnlySending_EntryHoldsTheOutagesOwnText(t *testing.T) {
+	d, cfg := sendingFixture(t)
+	_, _, _, err := cliGenerator(cfg).Generate(slackCall(), "s", "u", "")
+	require.NoError(t, err)
+	var since, outage string
+	require.NoError(t, d.QueryRow(`SELECT since FROM ai_local_outage`).Scan(&since))
+	require.NoError(t, d.QueryRow(`SELECT outage FROM ai_local_sent`).Scan(&outage))
+	assert.Equal(t, since, outage)
+	at, err := time.Parse("2006-01-02T15:04:05Z", outage)
+	require.NoError(t, err, "UTC, whole seconds")
+	assert.WithinDuration(t, time.Now().Add(-31*time.Minute), at, time.Minute)
+
+	sent := sentCalls(t, d)
+	require.Len(t, sent, 1)
+	assert.WithinDuration(t, time.Now(), sent[0].At, time.Minute)
+	sent[0].ID, sent[0].At = 0, time.Time{}
+	assert.Equal(t, db.LocalSent{Tag: "digest.channel", Sources: []string{"slack"}, Provider: "claude", Outage: since, Reason: "server_down"}, sent[0])
+}
+
+func TestLocalOnlySending_WithoutTheTablesItWaits(t *testing.T) {
+	for name, tc := range map[string]struct{ drop string }{
+		"an old database": {`DROP TABLE ai_local_outage`},
+		"no list":         {`DROP TABLE ai_local_sent`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			d, cfg := sendingFixture(t)
+			_, err := d.Exec(tc.drop)
+			require.NoError(t, err)
+			_, _, _, err = cliGenerator(cfg).Generate(slackCall(), "s", "u", "")
+			requireLocalWait(t, err)
+			assert.True(t, localonly.NotSent(err))
+		})
+	}
+	t.Run("no file", func(t *testing.T) {
+		_, cfg := sendingFixture(t)
+		cfg.ActiveWorkspace = "other"
+		require.NoError(t, os.MkdirAll(cfg.WorkspaceDir(), 0o700))
+		_, _, _, err := cliGenerator(cfg).Generate(slackCall(), "s", "u", "")
+		requireLocalWait(t, err)
+		assert.NoFileExists(t, cfg.DBPath(), "reading creates and migrates nothing")
+	})
+}
+
+// The file names Claude, the command another provider: what counts is who is
+// asked.
+func TestLocalOnlySending_ProviderOfTheCommand(t *testing.T) {
+	d, cfg := sendingFixture(t)
+	old := flagProvider
+	t.Cleanup(func() { flagProvider = old })
+	flagProvider = "ollama"
+	applyProviderOverride(cfg)
+	require.Equal(t, "ollama", cfg.AI.Provider)
+	_, _, _, err := cliGenerator(cfg).Generate(slackCall(), "s", "u", "")
+	requireLocalWait(t, err)
+	assert.Empty(t, sentCalls(t, d))
+}
+
+// Pause Sync stops new background work, not a pressed button (F20).
+func TestSend_ButtonWhileSyncIsPaused(t *testing.T) {
+	w := newWaitCLI(t)
+	t.Setenv(hub.EnvHubDir, t.TempDir())
+	body, err := os.ReadFile(flagConfig)
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(flagConfig, []byte(strings.Replace(string(body),
+		"local_only: {enabled: true,", "local_only: {enabled: true, when_unavailable: cloud,", 1)), 0o600))
+	openOutage(t, w.d)
+	w.messages(t, 5)
+	require.NoError(t, tower.SetPaused(w.ws, true))
+	require.True(t, tower.IsPaused(w.ws))
+
+	code, stdout, stderr := execKeyCLI(t, []*cobra.Command{profileStyleSampleCmd}, "", "profile", "style-sample")
+	require.Equal(t, 0, code, "%s\n%s", stdout, stderr)
+	assert.FileExists(t, w.cloudMark)
+	sent := sentCalls(t, w.d)
+	require.Len(t, sent, 1)
+	assert.Equal(t, "inbox.style_sample", sent[0].Tag)
+}

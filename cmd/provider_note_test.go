@@ -9,6 +9,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"watchtower/internal/aiconsent"
+	"watchtower/internal/aiconsent/aiconsenttest"
 	"watchtower/internal/config"
 	"watchtower/internal/digest"
 	"watchtower/internal/policy"
@@ -84,6 +86,10 @@ func TestLeaf_ForbiddenProviderIsNotNoted(t *testing.T) {
 	inner := &countingGenerator{}
 	_, _, _, err := policyCheckedGenerator{inner: inner, provider: "codex"}.Generate(ctx, "", "", "")
 	require.ErrorIs(t, err, policy.ErrNotAllowed)
+
+	aiconsenttest.Use(t, "cli", backgroundEnv, false)
+	_, _, _, err = policyCheckedGenerator{inner: inner, provider: "claude"}.Generate(ctx, "", "", "")
+	require.ErrorIs(t, err, aiconsent.ErrPaused)
 	assert.Zero(t, inner.calls)
 }
 
