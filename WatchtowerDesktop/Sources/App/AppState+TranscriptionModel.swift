@@ -30,7 +30,7 @@ extension AppState {
 
     /// Downloads the meeting model ahead of use when the Meetings goal is
     /// chosen (`TranscriptionModelAutoDownloader`, #744): at launch, when
-    /// onboarding or a re-run finishes, and when the Calendar opens.
+    /// onboarding or a re-run finishes, and when the Meetings tab opens.
     func autoDownloadTranscriptionModel() {
         transcriptionModelAutoDownloader.askAndDownload()
     }

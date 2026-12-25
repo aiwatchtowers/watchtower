@@ -20,6 +20,9 @@ final class CalendarAccountsViewModel {
     /// an action's failure stays in `error` (the Connections tab's
     /// "Couldn't read accounts" reads this).
     private(set) var readError: String?
+    /// `accounts` was read at least once; until then it says nothing.
+    private(set) var hasRead = false
+    @ObservationIgnored private var reads = ReadOrder()
 
     private let dbPool: DatabasePool
     /// Resolves the CLI binary for `rename`; injectable so tests can run a stand-in.
@@ -45,16 +48,26 @@ final class CalendarAccountsViewModel {
 
     /// The awaitable body of `refresh()`, split out so tests can call it
     /// directly and observe `accounts` deterministically instead of racing a
-    /// detached `Task`.
+    /// detached `Task`. The Meetings tab calls it every 15 s, so in `error` a
+    /// read replaces and clears only what a failed read put there. One whose
+    /// task was cancelled did not fail.
     func refreshAsync() async {
+        let number = reads.begin()
         do {
             let rows = try await dbPool.read { db in try CalendarAccountQueries.fetchAll(db) }
-            self.accounts = rows
-            readError = nil
+            guard reads.end(number) else { return }
+            if accounts != rows { accounts = rows }
+            if !hasRead { hasRead = true }
+            if readError != nil {
+                if error == readError { error = nil }
+                readError = nil
+            }
             await onAccountsChanged?()
         } catch {
-            self.error = "Failed to load accounts: \(error.localizedDescription)"
-            readError = self.error
+            guard !Task.isCancelled, reads.end(number) else { return }
+            let text = "Failed to load accounts: \(error.localizedDescription)"
+            if self.error == nil || self.error == readError { self.error = text }
+            readError = text
         }
     }
 

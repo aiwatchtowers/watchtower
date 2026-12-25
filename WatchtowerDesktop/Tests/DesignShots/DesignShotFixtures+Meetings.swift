@@ -16,8 +16,14 @@ enum MeetingsShotFixtures {
     private static let size = NSSize(width: 960, height: 640)
     private static var paths: [String] = []
     private static var models: [CalendarViewModel] = []
+    private static var flows: [GoogleConnectFlow] = []
+    private static var stubs: [GatedLoginStub] = []
 
     static func cleanUp() {
+        flows.forEach { $0.cancel() }
+        flows = []
+        stubs.forEach { $0.reap() }
+        stubs = []
         models.forEach { $0.stopObserving() }
         models = []
         paths.forEach { TestDatabase.cleanup(path: $0) }
@@ -59,11 +65,49 @@ enum MeetingsShotFixtures {
             },
             stateShot("meetings-search-people-failed", settles: true, isFilterShown: true) { readers in
                 readers.people = { throw Failure() }
-            }
+            },
+            noCalendarShot("meetings-none-recordings"),
+            noCalendarShot("meetings-none-empty", recordings: false),
+            noCalendarShot("meetings-none-signing-in") { _, flow, stub in
+                flow.connect()
+                guard let run = flow.connectTask else { throw Failure() }
+                _ = try await stub.nextRun(or: run)
+            },
+            noCalendarShot("meetings-recordings-failed", hidden: "meeting_transcripts"),
+            noCalendarShot("meetings-checking", readsAccounts: false),
+            noCalendarShot("meetings-check-failed", hidden: "calendar_accounts")
         ]
     }
 
     // MARK: Shots
+
+    /// The whole tab without a calendar. A read of the `hidden` table fails;
+    /// without `readsAccounts` nothing is known of the calendars yet.
+    private static func noCalendarShot(
+        _ name: String,
+        recordings: Bool = true,
+        readsAccounts: Bool = true,
+        hidden: String? = nil,
+        edit: @escaping @MainActor (AppState, GoogleConnectFlow, GatedLoginStub) async throws -> Void = { _, _, _ in }
+    ) -> DesignShot {
+        DesignShot(name: name, prepare: {
+            let appState = try await app(calendar: false, recordings: recordings, readsAccounts: readsAccounts, hidden: hidden)
+            guard let pool = appState.databaseManager?.dbPool else { throw Failure() }
+            let stub = try GatedLoginStub()
+            stubs.append(stub)
+            let flow = GoogleConnectFlow(cliPath: { stub.path }, restartDaemon: {}, loginEnvironment: { [:] })
+            flows.append(flow)
+            flow.configure(dbPool: pool)
+            await flow.calendar.checkStatusAsync()
+            await appState.recordingSearch?.refresh()
+            try await edit(appState, flow, stub)
+            return AnyView(
+                CalendarEventsView(google: flow)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                    .detailBackground()
+                    .environment(appState))
+        }, size: size)
+    }
 
     /// The whole tab with a connected calendar, after `edit` of its search.
     private static func shot(
@@ -146,7 +190,9 @@ enum MeetingsShotFixtures {
         return try XCTUnwrap(String(bytes: JSONSerialization.data(withJSONObject: content), encoding: .utf8))
     }
 
-    private static func app() async throws -> AppState {
+    private static func app(
+        calendar: Bool = true, recordings: Bool = true, readsAccounts: Bool = true, hidden: String? = nil
+    ) async throws -> AppState {
         let (manager, path) = try TestDatabase.createDatabaseManager()
         paths.append(path)
         let speakers = segments([
@@ -159,7 +205,7 @@ enum MeetingsShotFixtures {
         let hiringRecap = try recap("Hiring goes on.")
         let designRecap = try recap("Three parts.")
         try await manager.dbPool.write { db in
-            try TestDatabase.insertCalendarAccount(db)
+            if calendar { try TestDatabase.insertCalendarAccount(db) }
             for (id, title, hour) in [
                 ("evt-weekly", "Weekly sync", 10), ("evt-planning", "Planning", 15), ("evt-one", "One-on-one", 16)
             ] {
@@ -181,11 +227,14 @@ enum MeetingsShotFixtures {
                 db, id: 4, title: "Design walkthrough", durationSec: 3302,
                 transcriptText: "The new page has three parts.", summaryJSON: designRecap,
                 notesMD: "Check the launch banner on small screens", createdAt: time(day: -5, hour: 14))
+            if !recordings { try db.execute(sql: "DELETE FROM meeting_transcripts") }
+            if let hidden { try db.execute(sql: "ALTER TABLE \(hidden) RENAME TO hidden_for_the_shot") }
         }
         let appState = AppState.isolated()
         appState.databaseManager = manager
         appState.initCalendar(dbPool: manager.dbPool)
         if let model = appState.calendarViewModel { models.append(model) }
+        guard readsAccounts else { return appState }
         appState.initCalendarAccounts(dbPool: manager.dbPool)
         await appState.calendarAccountsViewModel?.refreshAsync()
         return appState

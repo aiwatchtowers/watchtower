@@ -467,6 +467,7 @@ final class AppState {
     /// Set to open a specific calendar event from anywhere in the app;
     /// `CalendarEventsView` consumes and clears it.
     var pendingCalendarEventID: String?
+    var calendarPresence: CalendarPresence = .checking // As `CalendarEventsView` last saw it; only it writes.
 
     /// Set to focus a specific person card from anywhere in the app.
     var pendingPersonUserID: String?

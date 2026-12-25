@@ -66,6 +66,73 @@ final class GoogleConnectFlowTests: XCTestCase {
         XCTAssertEqual(args, ["google", "login", "--account", "5", "--app-return", "--calendar", "--gmail"])
     }
 
+    // MARK: - Calendar status
+
+    func testFailedStatusReadKeepsIsConnected() async throws {
+        let (manager, path) = try TestDatabase.createDatabaseManager()
+        addTeardownBlock { TestDatabase.cleanup(path: path) }
+        let pool = manager.dbPool
+        _ = try await pool.write { try TestDatabase.insertGoogleAccount($0, calendarEnabled: true) }
+        let hide = "ALTER TABLE google_accounts RENAME TO moved_accounts"
+        let show = "ALTER TABLE moved_accounts RENAME TO google_accounts"
+
+        let status = GoogleAuthService()
+        try await pool.write { try $0.execute(sql: hide) }
+        status.configure(dbPool: pool)
+        await status.checkStatusAsync()
+        XCTAssertFalse(status.hasRead, "a failed first read says nothing")
+        XCTAssertTrue(status.readFailed)
+
+        try await pool.write { try $0.execute(sql: show) }
+        await status.checkStatusAsync()
+        XCTAssertTrue(status.hasRead)
+        XCTAssertFalse(status.readFailed)
+        XCTAssertTrue(status.isConnected)
+
+        try await pool.write { try $0.execute(sql: hide) }
+        await status.checkStatusAsync()
+        XCTAssertTrue(status.isConnected, "the last good read stands")
+        XCTAssertTrue(status.hasRead)
+        XCTAssertTrue(status.readFailed)
+
+        try await pool.write { db in
+            try db.execute(sql: show)
+            try db.execute(sql: "DELETE FROM google_accounts")
+        }
+        await status.checkStatusAsync()
+        XCTAssertFalse(status.isConnected)
+        XCTAssertFalse(status.readFailed)
+    }
+
+    /// The tab was left while its status was read: that is no failure.
+    func testACancelledStatusReadIsNotAFailure() async throws {
+        let (manager, path) = try TestDatabase.createDatabaseManager()
+        addTeardownBlock { TestDatabase.cleanup(path: path) }
+        let status = GoogleAuthService()
+        status.configure(dbPool: manager.dbPool)
+        let read = Task { await status.checkStatusAsync() }
+        read.cancel()
+        await read.value
+        XCTAssertFalse(status.readFailed)
+        await status.checkStatusAsync()
+        XCTAssertTrue(status.hasRead)
+    }
+
+    /// No database yet: nothing was read, so nothing is known and nothing failed.
+    func testCheckWithoutADatabaseIsNotARead() async {
+        let status = GoogleAuthService()
+        await status.checkStatusAsync()
+        XCTAssertFalse(status.hasRead)
+        XCTAssertFalse(status.readFailed)
+        XCTAssertFalse(status.isConnected)
+
+        let presence = CalendarPresence.next(
+            after: .checking, google: status.hasRead ? status.isConnected : nil, other: false,
+            readFailed: status.readFailed, signInRunning: false)
+        XCTAssertEqual(presence, .checking)
+        XCTAssertEqual(presence.linkAction(signInRunning: false), .wait)
+    }
+
     // MARK: - cancel() state machine (N1)
     //
     // connect()'s actual race (cancel() landing in the window between

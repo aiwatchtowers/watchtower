@@ -17,10 +17,42 @@ private final class NowLineFrameBox {
     var value: CGRect?
 }
 
-/// The number of the newest event being opened. A reference, so it can still be
-/// raised when the view goes away.
-private final class EventOpening {
-    var number = 0
+/// Tells the reads of the tab apart. A reference, so it can still be changed
+/// when the view goes away.
+private final class TabReads {
+    /// The newest event being opened; leaving the tab raises it too.
+    var openingEvent = 0
+    var health = ReadOrder()
+}
+
+/// Watches what the schedule is built from. Apart from the tab's body, which
+/// the compiler could not check in one piece with it.
+private struct ScheduleUpdates: ViewModifier {
+    let savedTick: Int
+    let writeTick: Int
+    let days: [DayEvents]
+    let recordings: [RecordingListItem]
+    let isSearchOpen: Bool
+    let recordingsChanged: () -> Void
+    let rebuild: () -> Void
+    let searchOpened: () -> Void
+
+    func body(content: Content) -> some View {
+        content
+            // Keyed on the save counter, not on the recorder settling: with capture
+            // decoupled from the queue, a transcript can land while another job is
+            // still queued or a failed one lingers — `phase` never reaches `.idle`
+            // then, and the new row would never appear.
+            .onChange(of: savedTick) { _, _ in recordingsChanged() }
+            // A delete or an edit begun in the search can finish after it closed.
+            .onChange(of: writeTick) { _, _ in recordingsChanged() }
+            .onChange(of: days) { _, _ in rebuild() }
+            .onChange(of: recordings) { _, _ in rebuild() }
+            .onChange(of: isSearchOpen) { _, isOpen in
+                // A recording may have been renamed or deleted in the search.
+                if isOpen { searchOpened() } else { recordingsChanged() }
+            }
+    }
 }
 
 /// Unified master-detail "Meetings" screen for the Calendar tab: one
@@ -29,7 +61,7 @@ private final class EventOpening {
 /// see `MeetingListBuilder`), with `MeetingDetailView` as the right pane.
 struct CalendarEventsView: View {
     @Environment(AppState.self) private var appState
-    private let google = GoogleConnectFlow.shared
+    private let google: GoogleConnectFlow
     @State private var expandedAllDayDates: Set<Date> = []
     @State private var userNotes: String = ""
     @State private var selectedMeeting: MeetingSelection?
@@ -62,50 +94,229 @@ struct CalendarEventsView: View {
     /// updating it never invalidates the view tree — it only feeds
     /// `updateNowLineVisibility` when either geometry input changes.
     @State private var lastNowLineFrame = NowLineFrameBox()
-    @State private var eventOpening = EventOpening()
+    /// Try again runs, after the calendars' first read failed.
+    @State private var isCheckingAgain = false
+    @State private var reads = TabReads()
     /// Reads the event of a recording again; a test replaces it.
     typealias EventLinkReader = @Sendable (DatabasePool, String) async throws -> CalendarQueries.EventLink?
     private let readEventLink: EventLinkReader
 
-    init(readEventLink: @escaping EventLinkReader = { pool, id in
-        try await pool.read { try CalendarQueries.fetchEventLink($0, id: id) }
-    }) {
+    /// Between two passes over the calendars' state; a test replaces it.
+    private let pause: @Sendable () async throws -> Void
+
+    /// `google` nil = the app's one flow.
+    init(
+        google: GoogleConnectFlow? = nil,
+        pause: @escaping @Sendable () async throws -> Void = { try await Task.sleep(for: .seconds(15)) },
+        readEventLink: @escaping EventLinkReader = { pool, id in
+            try await pool.read { try CalendarQueries.fetchEventLink($0, id: id) }
+        }
+    ) {
+        self.google = google ?? .shared
+        self.pause = pause
         self.readEventLink = readEventLink
     }
 
-    /// True once ANY calendar source is connected — Google OAuth OR at least
-    /// one healthy CalDAV/ICS account — so connecting only e.g. an iCloud
-    /// calendar (without ever touching Google) unlocks the events UI too.
-    private var hasCalendarSource: Bool {
-        google.calendar.isConnected
-            || (appState.calendarAccountsViewModel?.accounts.contains { $0.isOK } ?? false)
+    // MARK: - Presence
+
+    /// A Google sign-in runs, wherever it was started.
+    private var signInRunning: Bool {
+        google.isRunning || appState.googleAccountsViewModel?.isConnecting == true
     }
+
+    /// Any source counts: a Google account, or one CalDAV or ICS account that works.
+    private var presence: CalendarPresence {
+        let status = google.calendar
+        let accounts = appState.calendarAccountsViewModel
+        return .next(
+            after: appState.calendarPresence,
+            google: status.hasRead ? status.isConnected : nil,
+            other: accounts?.hasRead == true ? accounts?.accounts.contains { $0.isOK } : nil,
+            readFailed: status.readFailed || accounts?.readError != nil,
+            signInRunning: signInRunning)
+    }
+
+    /// What is on screen. The first calendar shows once `follow` has stored it:
+    /// it opens the search with it, so an open recording is never built anew.
+    private var shownPresence: CalendarPresence {
+        appState.calendarPresence == .none && presence == .connected ? .none : presence
+    }
+
+    /// Stores the presence and does what its change asks for. It can be called
+    /// at any time; with nothing changed it looks only at a waiting link.
+    private func follow(appeared: Bool = false) {
+        let before = appState.calendarPresence
+        let now = presence
+        if now != before {
+            appState.calendarPresence = now
+            eventLinkError = nil
+        }
+        if now == .connected, appeared || before != .connected, let vm = appState.calendarViewModel {
+            // The schedule is new on screen, so it lands on Today.
+            if before != .connected { didAutoScrollToToday = false }
+            loadSchedule(vm)
+        }
+        followPendingLink()
+        // The recording that was read without a calendar stays open.
+        if before == .none, now == .connected, appState.pendingCalendarEventID == nil,
+           let search = appState.recordingSearch, !search.isOpen, search.openRecordingID != nil {
+            search.open(takesKeyboard: false)
+        }
+    }
+
+    private func followPendingLink() {
+        guard let id = appState.pendingCalendarEventID else { return }
+        switch appState.calendarPresence.linkAction(signInRunning: signInRunning) {
+        case .wait: break
+        case .open: if let vm = appState.calendarViewModel { openPendingEvent(in: vm) }
+        case .drop: dropPendingEvent(id)
+        }
+    }
+
+    /// Without a calendar a link leads nowhere, and goes without a word. The
+    /// status on hand can be older than a sign-in made in Settings, so it is
+    /// read once more first.
+    private func dropPendingEvent(_ id: String) {
+        let number = reads.openingEvent
+        Task {
+            await refreshSyncHealth()
+            guard number == reads.openingEvent, appState.pendingCalendarEventID == id else { return }
+            if presence.linkAction(signInRunning: signInRunning) == .drop {
+                NSLog("CalendarEventsView: deep-linked event %@ dropped: no calendar", id)
+                appState.pendingCalendarEventID = nil
+            } else {
+                follow()
+            }
+        }
+    }
+
+    // MARK: - Body
 
     var body: some View {
         VStack(spacing: 0) {
             if let vm = appState.googleAccountsViewModel {
                 topSignInLine(vm)
             }
-            Group {
-                if hasCalendarSource, !google.isRunning, let calVM = appState.calendarViewModel {
-                    meetingsSplitView(calVM)
-                } else {
-                    notConnectedView
-                }
+            if let eventLinkError, shownPresence == .connected {
+                WriteErrorBanner(message: eventLinkError) { self.eventLinkError = nil }
+            }
+            screen
+        }
+        .animation(.easeInOut(duration: 0.25), value: selectedMeeting)
+        .onAppear {
+            follow(appeared: true)
+            appState.autoDownloadTranscriptionModel()
+        }
+        // An event read that ends after the tab was left opens nothing.
+        .onDisappear { reads.openingEvent += 1 }
+        .onChange(of: presence) { _, _ in follow() }
+        .onChange(of: appState.calendarViewModel == nil) { _, _ in follow(appeared: true) }
+        .onChange(of: appState.pendingCalendarEventID) { _, _ in followPendingLink() }
+        // A sign-in ended: read what it brought now, not at the next pass.
+        .onChange(of: signInRunning) { _, isRunning in
+            guard !isRunning else { return }
+            Task {
+                await refreshSyncHealth()
+                follow()
             }
         }
-        // A Google sign-in ended (a Reconnect connected, or a Cancel re-read
-        // what landed): read the connect state and sync health now, not at
-        // the next 15 s tick.
-        .onChange(of: appState.googleAccountsViewModel?.isConnecting ?? false) { wasConnecting, isConnecting in
-            if wasConnecting && !isConnecting { Task { await refreshSyncHealth() } }
+        .onChange(of: showsConnectScreen, initial: true) { _, isShown in
+            // Its search field went with the last recording.
+            if isShown { appState.recordingSearch?.close() }
         }
+        .modifier(scheduleUpdates)
         .task {
             while !Task.isCancelled {
                 await refreshSyncHealth()
-                try? await Task.sleep(for: .seconds(15))
+                refreshHiddenList()
+                do { try await pause() } catch { return }
             }
         }
+        .sheet(isPresented: $showAddEmailAccountSheet) {
+            AddEmailAccountView()
+                .environment(appState)
+        }
+        .sheet(isPresented: $showAddCalendarAccountSheet) {
+            AddCalendarAccountView()
+                .environment(appState)
+        }
+    }
+
+    /// The recordings are one view with and without a calendar, so the open one
+    /// stays through the change.
+    @ViewBuilder
+    private var screen: some View {
+        let shown = shownPresence
+        if let search = shownList {
+            RecordingSearchView(
+                model: search,
+                onOpenEvent: shown == .connected ? openEventOfRecording : nil,
+                notice: shown == .connected ? nil : AnyView(connectNotice))
+        } else if shown == .connected, let vm = appState.calendarViewModel {
+            HStack(spacing: 0) { scheduleAndDetail(vm) }
+        } else {
+            VStack(spacing: 0) {
+                MeetingsHeader(search: nil)
+                if showsConnectScreen {
+                    connectScreen
+                } else if shown == .checkFailed, !isCheckingAgain {
+                    MeetingsMessage(
+                        title: "Couldn't check your calendars", button: "Try again", action: checkAgain
+                    ) { EmptyView() }
+                } else {
+                    MeetingsMessage(title: "Checking your calendars…") { ProgressView().controlSize(.small) }
+                }
+            }
+        }
+    }
+
+    /// The recordings, when they stand in place of the schedule. A list not yet
+    /// read, or not readable, says so itself: it is never "no recordings".
+    private var shownList: RecordingSearchModel? {
+        guard let search = appState.recordingSearch else { return nil }
+        switch shownPresence {
+        case .connected: return search.isOpen && appState.calendarViewModel != nil ? search : nil
+        case .none: return showsConnectScreen ? nil : search
+        case .checking, .checkFailed: return nil
+        }
+    }
+
+    /// Nothing to show without a calendar: no recordings, or no workspace yet.
+    private var showsConnectScreen: Bool {
+        guard appState.databaseManager != nil else { return true }
+        return shownPresence == .none && appState.recordingSearch?.hasRecordings == false
+    }
+
+    private func checkAgain() {
+        isCheckingAgain = true
+        Task {
+            await refreshSyncHealth()
+            isCheckingAgain = false
+        }
+    }
+
+    /// The list refreshes itself while it is on screen. Behind the connect
+    /// screen nobody else would see the first recording.
+    private func refreshHiddenList() {
+        guard showsConnectScreen, let search = appState.recordingSearch else { return }
+        Task { await search.refresh(quietly: true) }
+    }
+
+    /// What the schedule is built from changed.
+    private var scheduleUpdates: some ViewModifier {
+        ScheduleUpdates(
+            savedTick: appState.meetingRecorderCenter.savedTick,
+            writeTick: appState.recordingSearch?.writeTick ?? 0,
+            days: appState.calendarViewModel?.dailyEvents ?? [],
+            recordings: recordings,
+            isSearchOpen: appState.recordingSearch?.isOpen ?? false,
+            recordingsChanged: {
+                loadRecordings()
+                refreshHiddenList()
+            },
+            rebuild: { if let vm = appState.calendarViewModel { rebuildSections(vm) } },
+            // The schedule is built anew when it returns, so it lands on Today again.
+            searchOpened: { didAutoScrollToToday = false })
     }
 
     /// Where Calendar shows a waiting Google sign-in (#2132 G3/G4).
@@ -168,14 +379,17 @@ struct CalendarEventsView: View {
     }
 
     private func refreshSyncHealth() async {
-        // The shared connect state gates the meetings list itself: refresh it
-        // too, so a Reconnect that succeeded leaves the not-connected screen.
+        // Both sources of `presence`, so a calendar connected or removed
+        // anywhere, and a read that failed, change the screen.
         await google.calendar.checkStatusAsync()
+        await appState.calendarAccountsViewModel?.refreshAsync()
         guard let db = appState.databaseManager else { return }
+        let number = reads.health.begin()
         do {
             let (accounts, counts) = try await db.dbPool.read { conn in
                 (try GoogleAccountQueries.fetchAll(conn), try CalendarQueries.calendarCountsBySource(conn))
             }
+            guard reads.health.end(number) else { return }
             let daemonRunning = DaemonManager.checkActiveWorkspaceDaemonRunning()
             let health = CalendarSyncHealth.evaluate(
                 accounts: accounts,
@@ -192,6 +406,8 @@ struct CalendarEventsView: View {
             syncHealth = health
             syncHealthReadFailed = false
         } catch {
+            // The tab was left while it read: no failure.
+            guard !Task.isCancelled, reads.health.end(number) else { return }
             // Keep the last known state; log once per failure streak, not
             // every 15 s.
             if !syncHealthReadFailed {
@@ -298,7 +514,7 @@ struct CalendarEventsView: View {
         guard let eventID = appState.pendingCalendarEventID else { return }
         appState.pendingCalendarEventID = nil
         // The newer link wins over a recording's event that is still being read.
-        eventOpening.number += 1
+        reads.openingEvent += 1
         guard let db = appState.databaseManager else {
             NSLog("CalendarEventsView: deep-linked event %@ dropped: no database", eventID)
             eventLinkError = Self.eventLinkFailedText
@@ -310,15 +526,16 @@ struct CalendarEventsView: View {
     /// "Linked to:" in a recording of the search. Its screen read the event once,
     /// and a sync may have removed it since: it is read again before the search
     /// closes. An answer that comes after the owner went on changes nothing.
-    private func openEventOfRecording(_ link: CalendarQueries.EventLink, in vm: CalendarViewModel) {
-        guard let pool = appState.databaseManager?.dbPool,
+    private func openEventOfRecording(_ link: CalendarQueries.EventLink) {
+        guard let pool = appState.databaseManager?.dbPool, let vm = appState.calendarViewModel,
               let search = appState.recordingSearch, let recordingID = search.openRecordingID else { return }
-        eventOpening.number += 1
-        let number = eventOpening.number
+        reads.openingEvent += 1
+        let number = reads.openingEvent
         Task {
             let read: Result<CalendarQueries.EventLink?, Error>
             do { read = .success(try await readEventLink(pool, link.id)) } catch { read = .failure(error) }
-            guard number == eventOpening.number, search.isOpen, search.openRecordingID == recordingID else { return }
+            guard number == reads.openingEvent, presence == .connected,
+                  search.isOpen, search.openRecordingID == recordingID else { return }
             showEvent(link.id, read: read, in: vm)
         }
     }
@@ -340,55 +557,16 @@ struct CalendarEventsView: View {
 
     // MARK: - Split view
 
-    private func meetingsSplitView(_ vm: CalendarViewModel) -> some View {
-        VStack(spacing: 0) {
-            if let eventLinkError {
-                WriteErrorBanner(message: eventLinkError) { self.eventLinkError = nil }
-            }
-            HStack(spacing: 0) {
-                if let search = appState.recordingSearch, search.isOpen {
-                    RecordingSearchView(model: search) { openEventOfRecording($0, in: vm) }
-                } else {
-                    scheduleAndDetail(vm)
-                }
-            }
-        }
-        .animation(.easeInOut(duration: 0.25), value: selectedMeeting)
-        .onAppear {
-            vm.loadEvents()
-            loadRecordings()
-            // Explicit build, not left to the onChange handlers below:
-            // `vm` is a shared, already-loaded `@Observable` (its `init`
-            // eagerly calls `loadEvents()`), so `vm.loadEvents()` here can be
-            // a same-value no-op that never fires `.onChange(of: vm.dailyEvents)`
-            // — and a workspace with events but zero recordings ever made
-            // would likewise never trigger `.onChange(of: recordings)`
-            // (`[] == []`). Sections must exist on first appearance regardless.
-            rebuildSections(vm)
-            openPendingEvent(in: vm)
-            appState.autoDownloadTranscriptionModel()
-        }
-        // An event read that ends after the tab was left opens nothing.
-        .onDisappear { eventOpening.number += 1 }
-        .onChange(of: appState.pendingCalendarEventID) { _, _ in openPendingEvent(in: vm) }
-        // Keyed on the save counter, not on the recorder settling: with capture
-        // decoupled from the queue, a transcript can land while another job is
-        // still queued or a failed one lingers — `phase` never reaches `.idle`
-        // then, and the new row would never appear.
-        .onChange(of: appState.meetingRecorderCenter.savedTick) { _, _ in loadRecordings() }
-        // A delete or an edit begun in the search can finish after it closed.
-        .onChange(of: appState.recordingSearch?.writeTick ?? 0) { _, _ in loadRecordings() }
-        .onChange(of: vm.dailyEvents) { _, _ in rebuildSections(vm) }
-        .onChange(of: recordings) { _, _ in rebuildSections(vm) }
-        .onChange(of: appState.recordingSearch?.isOpen ?? false) { _, isOpen in
-            if isOpen {
-                // The schedule is built anew when it returns, so it lands on Today again.
-                didAutoScrollToToday = false
-            } else {
-                // A recording may have been renamed or deleted in the search.
-                loadRecordings()
-            }
-        }
+    private func loadSchedule(_ vm: CalendarViewModel) {
+        vm.loadEvents()
+        loadRecordings()
+        // Explicit build, not left to `ScheduleUpdates`: `vm` is a shared,
+        // already-loaded `@Observable` (its `init` eagerly calls
+        // `loadEvents()`), so `vm.loadEvents()` here can be a same-value no-op
+        // that never changes `dailyEvents` — and a workspace with events but
+        // zero recordings ever made would likewise never change `recordings`
+        // (`[] == []`). Sections must exist on first appearance regardless.
+        rebuildSections(vm)
     }
 
     @ViewBuilder
@@ -420,8 +598,9 @@ struct CalendarEventsView: View {
         loadRecordings()
     }
 
+    /// For the schedule: without a calendar the list reads its own.
     private func loadRecordings() {
-        guard let db = appState.databaseManager else { return }
+        guard appState.calendarPresence == .connected, let db = appState.databaseManager else { return }
         do {
             recordings = try db.dbPool.read { conn in
                 try MeetingTranscriptQueries.fetchRecordingList(conn)
@@ -942,28 +1121,37 @@ struct CalendarEventsView: View {
         Self.noEventsState(context: appState.emptyStateContext)
     }
 
-    private var notConnectedView: some View {
-        Group {
-            if case .accountError(let account) = syncHealth {
-                accountErrorView(account)
-            } else {
-                Self.notConnectedState(context: appState.emptyStateContext) {
-                    connectOptions
-                }
+    @ViewBuilder
+    private var connectScreen: some View {
+        if case .accountError(let account) = syncHealth {
+            accountErrorView(account)
+        } else {
+            Self.notConnectedState(context: appState.emptyStateContext) {
+                connectOptions
             }
         }
-        .onAppear {
-            google.refresh()
-            appState.calendarAccountsViewModel?.refresh()
+    }
+
+    /// Over the recordings without a calendar: why there is none, or how to get one.
+    @ViewBuilder
+    private var connectNotice: some View {
+        if case .accountError = syncHealth {
+            syncHealthBanner
+        } else {
+            CalendarConnectLine(
+                isConnecting: google.isRunning,
+                error: google.error,
+                isGoogleBusy: appState.googleAccountsViewModel?.isConnecting == true,
+                onConnectGoogle: connectGoogle,
+                onAddCalendar: { showAddCalendarAccountSheet = true },
+                onCancel: google.cancel)
         }
-        .sheet(isPresented: $showAddEmailAccountSheet) {
-            AddEmailAccountView()
-                .environment(appState)
-        }
-        .sheet(isPresented: $showAddCalendarAccountSheet) {
-            AddCalendarAccountView()
-                .environment(appState)
-        }
+    }
+
+    private func connectGoogle() {
+        google.includeGmail = false
+        google.includeCalendar = true
+        google.connect()
     }
 
     /// The Google account behind the calendar needs a reconnect: say so,
@@ -1015,11 +1203,7 @@ struct CalendarEventsView: View {
             } else {
                 // Two equally-visible paths — a barely-there caption link is
                 // not discoverable enough for the primary alternative.
-                Button {
-                    google.includeGmail = false
-                    google.includeCalendar = true
-                    google.connect()
-                } label: {
+                Button(action: connectGoogle) {
                     Label("Connect Google Calendar", systemImage: "calendar.badge.plus")
                         .frame(width: 280)
                 }

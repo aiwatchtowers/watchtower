@@ -79,6 +79,8 @@ final class RecordingSearchModel {
     private(set) var fieldFocusTick = 0
     /// The last tick leaves the keyboard to a text the owner types in.
     private(set) var fieldYieldsKeyboard = false
+    /// The field takes the keyboard when it appears.
+    private(set) var fieldTakesKeyboard = true
 
     @ObservationIgnored private let readers: RecordingSearchReaders
     @ObservationIgnored private let now: () -> Date
@@ -118,7 +120,10 @@ final class RecordingSearchModel {
     }
 
     /// Shows the search and reads the recordings again. An open recording stays.
-    func open() {
+    ///
+    /// `takesKeyboard` false: it opened by itself, so the keyboard stays where it is.
+    func open(takesKeyboard: Bool = true) {
+        fieldTakesKeyboard = takesKeyboard
         isOpen = true
         if sections.isEmpty { state = .loading }
         needsArchive = true

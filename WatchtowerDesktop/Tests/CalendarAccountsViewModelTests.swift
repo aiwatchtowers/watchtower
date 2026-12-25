@@ -53,6 +53,37 @@ final class CalendarAccountsViewModelTests: XCTestCase {
         XCTAssertTrue(vm.accounts.isEmpty)
     }
 
+    /// The Meetings tab reads the accounts again and again: a good read takes
+    /// back what a failed one said, and neither touches the error of an action.
+    func testGoodReadClearsTheReadErrorButNotAnActionError() async throws {
+        let pool = try makePool()
+        let vm = CalendarAccountsViewModel(dbPool: pool)
+        let hide = "ALTER TABLE calendar_accounts RENAME TO moved_accounts"
+        let show = "ALTER TABLE moved_accounts RENAME TO calendar_accounts"
+        XCTAssertFalse(vm.hasRead)
+
+        try await pool.write { try $0.execute(sql: hide) }
+        await vm.refreshAsync()
+        XCTAssertFalse(vm.hasRead)
+        XCTAssertNotNil(vm.readError)
+        XCTAssertEqual(vm.error, vm.readError)
+
+        try await pool.write { try $0.execute(sql: show) }
+        await vm.refreshAsync()
+        XCTAssertTrue(vm.hasRead)
+        XCTAssertNil(vm.readError)
+        XCTAssertNil(vm.error)
+
+        vm.error = "Remove failed (exit 1)"
+        await vm.refreshAsync()
+        XCTAssertEqual(vm.error, "Remove failed (exit 1)")
+        try await pool.write { try $0.execute(sql: hide) }
+        await vm.refreshAsync()
+        XCTAssertEqual(vm.error, "Remove failed (exit 1)")
+        XCTAssertNotNil(vm.readError)
+        XCTAssertTrue(vm.hasRead, "what was read before still stands")
+    }
+
     // MARK: - remove(_:) args
 
     /// Unlike email (imap remove vs outlook logout), BOTH calendar providers
