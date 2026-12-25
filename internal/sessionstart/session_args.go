@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log"
 	"maps"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -84,34 +85,57 @@ const (
 	hookNoticeTail = ". Watchtower tries again at the next start."
 )
 
+// checkNoticeHead and checkNoticeTail frame the sentence for a session that
+// starts anew although an earlier conversation could exist
+// (harness.LaunchArgs.Unchecked).
+const (
+	checkNoticeHead = "Watchtower could not check for an earlier %s conversation of this session: "
+	checkNoticeTail = ". A new conversation starts."
+)
+
+func checkNotice(agent harness.Harness, why string) string {
+	return fmt.Sprintf(checkNoticeHead, agent.Info().DisplayName) + why + checkNoticeTail
+}
+
 func hookNotice(agent harness.Harness, err error) string {
 	return fmt.Sprintf(hookNoticeHead, agent.Info().DisplayName) + err.Error() + hookNoticeTail
 }
 
-// withHookNotice is the start notice held with agent's hook sentence
-// replaced by sentence ("" = the hooks went in); everything else in it (the
-// placement, the setup command) stays. The setup command's line ends with
-// the command the owner copies, so the sentence goes before it.
+// withHookNotice is the start notice held with agent's sentences of an
+// earlier launch (hookNotice, checkNotice) replaced by sentence, this
+// launch's ("" = it has none); everything else in it (the placement, the
+// setup command) stays. The setup command's line ends with the command the
+// owner copies, so the sentence goes before it.
 func withHookNotice(held string, agent harness.Harness, sentence string) string {
-	parts := make([]string, 0, 4)
-	before, rest, found := strings.Cut(held, fmt.Sprintf(hookNoticeHead, agent.Info().DisplayName))
-	after := ""
-	if found {
-		_, after, _ = strings.Cut(rest, hookNoticeTail)
+	kept := []string{held}
+	for _, frame := range [][2]string{{hookNoticeHead, hookNoticeTail}, {checkNoticeHead, checkNoticeTail}} {
+		for i, part := range kept {
+			if before, rest, ok := strings.Cut(part, fmt.Sprintf(frame[0], agent.Info().DisplayName)); ok {
+				_, after, _ := strings.Cut(rest, frame[1])
+				kept = slices.Replace(kept, i, i+1, before, after)
+				break
+			}
+		}
+	}
+	if len(kept) == 1 && sentence == "" {
+		return held
 	}
 	setup := ""
-	for _, part := range []*string{&before, &after} {
-		if i := strings.Index(*part, SetupNotRunPrefix); i >= 0 {
-			*part, setup = (*part)[:i], strings.TrimSpace((*part)[i:]+" "+setup)
+	for i, part := range kept {
+		if at := strings.Index(part, SetupNotRunPrefix); at >= 0 {
+			kept[i], setup = part[:at], strings.TrimSpace(part[at:]+" "+setup)
 		}
 	}
-	for _, p := range []string{before, after, sentence, setup} {
-		if p = strings.TrimSpace(p); p != "" {
-			parts = append(parts, p)
+	return joinNotices(append(kept, sentence, setup)...)
+}
+
+// joinNotices is the sentences that are not empty, a space between two.
+func joinNotices(sentences ...string) string {
+	var parts []string
+	for _, s := range sentences {
+		if s = strings.TrimSpace(s); s != "" {
+			parts = append(parts, s)
 		}
-	}
-	if !found && sentence == "" {
-		return held
 	}
 	return strings.Join(parts, " ")
 }
@@ -121,11 +145,12 @@ func withHookNotice(held string, agent harness.Harness, sentence string) string 
 // which is where its hooks live. Flags that cannot be made are the error and
 // nothing may launch; a setup that cannot be written is only the notice for
 // the owner: the session works without hooks, its state on the board does
-// not follow it. Every start writes the setup again, so a moved CLI or a
-// deleted file heals at the next one. The setup goes into the home the
-// launch answered (LaunchArgs.Home), never one looked up again. ctx ends the
-// lookups of a host not resolved yet. Used by this package's starts and by
-// `workbench launch-args`.
+// not follow it. The notice also says when a new conversation starts although
+// an earlier one could exist (LaunchArgs.Unchecked). Every start writes the
+// setup again, so a moved CLI or a deleted file heals at the next one. The
+// setup goes into the home the launch answered (LaunchArgs.Home), never one
+// looked up again. ctx ends the lookups of a host not resolved yet. Used by
+// this package's starts and by `workbench launch-args`.
 func (h LaunchHost) SessionArgs(ctx context.Context, agent harness.Harness, s harness.SessionLaunch) (la harness.LaunchArgs, notice string, err error) {
 	launcher, ok := harness.As[harness.CLILauncher](agent)
 	if !ok {
@@ -147,7 +172,23 @@ func (h LaunchHost) SessionArgs(ctx context.Context, agent harness.Harness, s ha
 			notice = hookNotice(agent, err)
 		}
 	}
+	if la.Unchecked != "" {
+		notice = joinNotices(notice, checkNotice(agent, la.Unchecked))
+	}
 	return la, notice, nil
+}
+
+// ConversationRan is harness.SessionLaunch.Ran for conversation sessionID of
+// row: the row knows a run of it (db.TerminalRanSQL), or could not be asked,
+// or holds another conversation by now. Not knowing counts as a run: the
+// agent then says itself that it has no such session, while a wrong "never
+// ran" would start an empty conversation in the place of the real one.
+func ConversationRan(ctx context.Context, d *db.DB, row int64, sessionID string) bool {
+	ran, err := d.TerminalConversationRan(ctx, row, sessionID)
+	if err != nil {
+		log.Printf("sessionstart: session %d: whether it ran was not read (%s)", row, errClass(err))
+	}
+	return ran || err != nil
 }
 
 // SessionEnv are the entries of an agent launch's environment that the
@@ -218,7 +259,7 @@ func (p launchPlan) forSession(ctx context.Context, d Deps, wb, row int64, m Mod
 		return p.args, failNotice, nil
 	}
 	la, setupNotice, err := p.host.SessionArgs(ctx, p.agent, harness.SessionLaunch{WorkbenchID: wb, SessionID: m.SessionID,
-		Env: SessionEnv(row, m.AutomationRunID, m.OriginEnv)})
+		Env: SessionEnv(row, m.AutomationRunID, m.OriginEnv), Ran: ConversationRan(ctx, d.DB, row, m.SessionID)})
 	if errors.Is(err, harness.ErrBinaryNotFound) { // gone since planLaunch
 		d.failLaunch(ctx, row, failNotice, notFoundReason(agentkind.Kind(m.Agent)))
 		return nil, "", &handlers.AgentNotFoundError{Agent: m.Agent}
@@ -236,7 +277,7 @@ func (p launchPlan) forSession(ctx context.Context, d Deps, wb, row int64, m Mod
 	return &la, failNotice, nil
 }
 
-// recordHookNotice puts agent's hook sentence of this launch ("" for none)
+// recordHookNotice puts what this launch of agent says ("" for nothing)
 // into row's start notice (withHookNotice). The write holds only while the
 // notice is the one read: another writer's (the Desktop's) wins, and this
 // looks at it once more. A row marked for deletion is left as it is.
@@ -274,17 +315,11 @@ func (d Deps) swapStartNotice(ctx context.Context, row int64, held, next string)
 	return n > 0, err //nolint:wrapcheck // the caller logs its class only
 }
 
-// resumes reports whether a reopen of row resumes its conversation: always,
-// but for a session its agent never created (LaunchArgs.NeverRan: the first
-// launch failed before it ran), which starts with its id instead. A
-// transcript the row knows, or cannot be asked about, is a conversation.
-func (d Deps) resumes(row int64, la *sessionagent.LaunchArgs) bool {
-	if la == nil || !la.NeverRan {
-		return true
-	}
-	path, err := d.DB.TerminalTranscriptPath(row)
-	return err != nil || path.String != ""
-}
+// resumes reports whether a reopen launched with la resumes its
+// conversation: always, but for a session that never ran
+// (LaunchArgs.NeverRan, which has the row's word in it: ConversationRan),
+// which starts with its id instead.
+func resumes(la *sessionagent.LaunchArgs) bool { return la == nil || !la.NeverRan }
 
 // failLaunch records a launch that did not run on its row: failNotice, when
 // set, replaces the start notice first, so a reader that sees the failure

@@ -73,7 +73,10 @@ change beyond its capability row.
    shape of the file it ever shipped recognisable as its own. When the
    agent's home can differ from this process's, the launch puts it in
    `LaunchArgs.Env`; `NeverRan` makes a reopen start the session instead of
-   resuming one the agent never created. If finding that home may run a login
+   resuming one the agent never created. It stays false when the row knows
+   a run (`SessionLaunch.Ran`), whatever the agent's folders hold;
+   `Unchecked` gives the reason for a notice when they could not be asked.
+   If finding that home may run a login
    shell, implement `harness.LaunchHomes`: the caller resolves it once,
    before its locks and with its own context, and hands it on as
    `Env.LaunchHome`; nothing after that may ask again. A reader gets the

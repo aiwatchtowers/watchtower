@@ -349,6 +349,32 @@ func (db *DB) DeleteMarkedChildlessTerminalSession(ctx context.Context, id int64
 // agent_turns is NULL or not JSON (json_extract would fail on it).
 const runStartExpr = `CASE WHEN json_valid(agent_turns) THEN json_extract(agent_turns, '$.since') END`
 
+// TerminalRanSQL is a terminal_sessions row's "its conversation had a run":
+// the run's mark (agent_turns' since; its writers are listed at
+// agentbus.ReasonNotStarted) or a transcript path. The one definition: a
+// message's wake (agentbus) and a launch (TerminalConversationRan) read it.
+// The JSON read sits under a CASE: SQLite does not promise to short-circuit
+// AND, and json_type on a malformed agent_turns raises an error. A malformed
+// value reads as no mark.
+const TerminalRanSQL = `(agent_transcript_path IS NOT NULL
+	OR CASE WHEN json_valid(agent_turns) THEN json_type(agent_turns, '$.since') END IS 'text')`
+
+// TerminalConversationRan reports whether conversation sessionID of row id
+// had a run (TerminalRanSQL). A row that is gone or being deleted, or holds
+// another conversation, knows nothing about this one: ErrTerminalSessionNotFound.
+func (db *DB) TerminalConversationRan(ctx context.Context, id int64, sessionID string) (bool, error) {
+	var ran bool
+	err := db.QueryRowContext(ctx, `SELECT `+TerminalRanSQL+` FROM terminal_sessions
+		WHERE id = ? AND agent_session_id = ? AND `+NotDeletingSQL, id, sessionID).Scan(&ran)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, ErrTerminalSessionNotFound
+	}
+	if err != nil {
+		return false, fmt.Errorf("reading whether terminal session %d ran: %w", id, err)
+	}
+	return ran, nil
+}
+
 // parsedStampOrZero reads a nullable agentStateAtLayout column; zero when
 // NULL or unreadable.
 func parsedStampOrZero(stamp sql.NullString) time.Time {
@@ -449,10 +475,11 @@ func setAgentSessionIDOn(db txExecer, id, workbenchID int64, sessionID, transcri
 }
 
 // SetTerminalTranscriptPath stores path, the transcript path a SessionStart
-// (or a Stop: harness.StopTranscriptReporter) of conversation sessionID reported, on workbench workbenchID's agent row
-// id (either agent kind; only codex readers use it in v1). The row must
-// still run sessionID. false when path is "", nothing changed or a guard
-// held it back.
+// (or a Stop: harness.StopTranscriptReporter) of conversation sessionID
+// reported, on workbench workbenchID's agent row id, of any agent kind. Its
+// readers: the feed and the turn probe of an agent that keeps the path, the
+// session host's watch, and TerminalRanSQL. The row must still run
+// sessionID. false when path is "", nothing changed or a guard held it back.
 func (db *DB) SetTerminalTranscriptPath(id, workbenchID int64, sessionID, path string) (bool, error) {
 	return setTranscriptPathOn(db, id, workbenchID, sessionID, path)
 }

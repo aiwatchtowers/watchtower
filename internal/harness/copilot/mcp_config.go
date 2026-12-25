@@ -42,6 +42,13 @@ func writeMCPConfig(runtimeDir, sessionID string, cfg []byte) (string, error) {
 	return path, nil
 }
 
+// launchedBefore reports that a launch of session was made before: every
+// launch writes its MCP file, before Copilot starts.
+func launchedBefore(runtimeDir, sessionID string) bool {
+	_, err := os.Lstat(mcpConfigPath(runtimeDir, sessionID))
+	return err == nil
+}
+
 // maxMCPConfigBytes bounds the read of a session's MCP file: ours is under a
 // few KB.
 const maxMCPConfigBytes = 1 << 20

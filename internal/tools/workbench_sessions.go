@@ -575,7 +575,7 @@ func listSessions(ctx context.Context, d *db.DB, wb, sender int64, runs map[int6
 // is agentbus.Wakeable's to decide, so the directory and delivery agree. A
 // pending first launch reads false there: its run mark and transcript path
 // are written only at its SessionStart (MarkTerminalAgentRun, the Codex
-// hook), so Wakeable refuses it as never run (ReasonNotStarted, ranSQL). A
+// hook), so Wakeable refuses it as never run (ReasonNotStarted, db.TerminalRanSQL). A
 // failed read is false and never fails list_sessions: the field is a hint,
 // the deliverer decides on its own tick. Background AI paused reads false
 // (agentbus.HeldByConsent), as the deliverer then holds the wake.

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log"
 	"os"
 	"os/signal"
 	"syscall"
@@ -119,6 +120,7 @@ func launchArgsFor(ctx context.Context, cfg *config.Config, h harness.Harness) (
 			return launchArgsOutput{}, err
 		}
 		s.SessionID = launchArgsFlagSession
+		s.Ran = launchArgsRan(ctx, cfg)
 		s.Env = sessionstart.SessionEnv(launchArgsFlagRow, launchArgsFlagRun, launchArgsOrigin(cfg))
 		la, notice, err := host.SessionArgs(ctx, h, s)
 		return launchArgsOutput{LaunchArgs: la, Notice: notice}, err //nolint:wrapcheck // ErrBinaryNotFound is matched
@@ -138,7 +140,20 @@ const (
 	originBackgroundFlag = "background"
 )
 
-// launchArgsRunBusy bounds the read of the automation run.
+// launchArgsRan asks the row whether the session ran
+// (sessionstart.ConversationRan). A database that does not open cannot be
+// asked: that counts as a run, and the agent says itself what it lacks.
+func launchArgsRan(ctx context.Context, cfg *config.Config) bool {
+	database, err := db.OpenExisting(cfg.DBPath(), launchArgsRunBusy)
+	if err != nil {
+		log.Printf("launch-args: session %d: whether it ran was not read: %s", launchArgsFlagRow, hookErrorText(err))
+		return true
+	}
+	defer database.Close()
+	return sessionstart.ConversationRan(ctx, database, launchArgsFlagRow, launchArgsFlagSession)
+}
+
+// launchArgsRunBusy bounds the reads of the automation run and of the row.
 const launchArgsRunBusy = 2 * time.Second
 
 // launchArgsOrigin is the session's background AI origin (BGAI-01), as a

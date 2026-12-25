@@ -1,6 +1,7 @@
 package copilot
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"io/fs"
@@ -125,9 +126,9 @@ func launchHomeOf(e harness.Env) harness.LaunchHome {
 // startup, before any prompt, and --resume of such a session fails. The
 // session stays where it is seen; when it is seen nowhere, rec stays its
 // home, and it never ran unless one of the homes could not be read. A record
-// alone says nothing. The caller resumes all the same when the row knows a
-// transcript path (harness.LaunchArgs.NeverRan). A home other than p is
-// pinned. The table is in the plan's as-built notes of Task C8.
+// alone says nothing, and the row's word comes first (CLILaunchArgs). A home
+// other than p is pinned. The table is in the plan's as-built notes of
+// Task C8.
 func sessionHome(e harness.Env, p harness.LaunchHome, rec, id string) (home harness.LaunchHome, neverRan bool) {
 	at := func(dir string) harness.LaunchHome {
 		h := p
@@ -173,6 +174,33 @@ func sessionTrace(home, id string) (seen, read bool) {
 	}
 	_, err := os.Stat(filepath.Join(home, "session-state", id, eventsFile))
 	return false, errors.Is(err, fs.ErrNotExist)
+}
+
+// uncheckedHome is why the home a session should be in (rec, else p) could
+// not be asked, for harness.LaunchArgs.Unchecked: it is not there, it is or
+// holds a link to something that is not there (a disk not mounted), or the
+// login shell did not say which one it is. "" when it was asked.
+func uncheckedHome(p harness.LaunchHome, rec string) string {
+	if rec == "" && !p.Chosen && !p.LoginKnown {
+		return "the login shell did not say which Copilot folder it uses, and only " + p.Dir + " was looked in"
+	}
+	home := cmp.Or(rec, p.Dir)
+	if home == "" {
+		return "the Copilot folder is not known"
+	}
+	if gone(home) {
+		return "the Copilot folder " + home + " is not there"
+	}
+	state := filepath.Join(home, "session-state")
+	if _, err := os.Lstat(state); err == nil && gone(state) { // a link; no session-state at all is an answer
+		return "the Copilot folder " + state + " is a link to a folder that is not there"
+	}
+	return ""
+}
+
+func gone(path string) bool {
+	_, err := os.Stat(path)
+	return errors.Is(err, fs.ErrNotExist)
 }
 
 var _ harness.LaunchHomes = Module{}

@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"syscall"
 	"testing"
 	"time"
@@ -42,6 +43,24 @@ func setupPerSessionLaunch(t *testing.T, bin string) (home string) {
 	return home
 }
 
+// launchArgsRowDB makes the workspace's database with row 41 of workbench 7
+// running launchHostSession: the row the Desktop wrote before its call.
+func launchArgsRowDB(t *testing.T) *db.DB {
+	t.Helper()
+	cfg, err := loadWorkbenchCLIConfig()
+	require.NoError(t, err)
+	require.NoError(t, os.MkdirAll(cfg.WorkspaceDir(), 0o700))
+	d, err := db.Open(cfg.DBPath())
+	require.NoError(t, err)
+	t.Cleanup(func() { d.Close() })
+	_, err = d.Exec(`INSERT INTO projects (id, name, folder_path) VALUES (7, 'acme', '/tmp/acme')`)
+	require.NoError(t, err)
+	_, err = d.Exec(`INSERT INTO terminal_sessions (id, project_id, kind, title, folder_path, agent_session_id)
+		VALUES (41, 7, 'copilot', 's', '/tmp/acme', ?)`, launchHostSession)
+	require.NoError(t, err)
+	return d
+}
+
 func launchFilesIn(t *testing.T) []string {
 	t.Helper()
 	cfg, err := loadWorkbenchCLIConfig()
@@ -63,6 +82,7 @@ func launchFilesIn(t *testing.T) []string {
 func TestLaunchArgs_PerSessionAgentWritesItsFiles(t *testing.T) {
 	bin := writeFakeCodex(t) // any executable
 	home := setupPerSessionLaunch(t, bin)
+	launchArgsRowDB(t)
 	args := []string{"--agent", "copilot", "--workbench", "7", "--session", launchHostSession, "--row", "41", "--json"}
 	out, code := runLaunchArgs(t, args...)
 	require.Equal(t, 0, code, out)
@@ -92,6 +112,79 @@ func TestLaunchArgs_PerSessionAgentWritesItsFiles(t *testing.T) {
 	hooks, err := os.ReadFile(filepath.Join(home, "hooks", "watchtower.json"))
 	require.NoError(t, err)
 	assert.Contains(t, string(hooks), launchArgsTestBin)
+}
+
+// never_ran is the row's word first, asked at each call: with the session's
+// home gone, only a row that knows no run starts anew, and the notice says
+// that nothing could be checked, not at the first launch. Start fresh (the
+// Desktop's columns) starts anew, its undo resumes. A row that cannot be
+// asked is not "never ran".
+func TestLaunchArgs_NeverRanAsksTheRow(t *testing.T) {
+	const fresh, doubt = "00000000-0000-4000-8000-000000000052", "could not check for an earlier"
+	home := setupPerSessionLaunch(t, writeFakeCodex(t))
+	call := func(session string) (never bool, notice string) {
+		t.Helper()
+		out, code := runLaunchArgs(t, "--agent", "copilot", "--workbench", "7", "--session", session, "--row", "41", "--json")
+		require.Equal(t, 0, code, out)
+		var got struct {
+			NeverRan bool   `json:"never_ran"`
+			Notice   string `json:"notice"`
+		}
+		require.NoError(t, json.Unmarshal([]byte(out), &got))
+		return got.NeverRan, got.Notice
+	}
+	twice := func(session string, wantNever, wantDoubt bool, why string) {
+		t.Helper()
+		for range 2 {
+			never, notice := call(session)
+			assert.Equal(t, wantNever, never, why)
+			assert.Equal(t, wantDoubt, strings.Contains(notice, doubt), "%s: %s", why, notice)
+			if wantDoubt {
+				assert.Contains(t, notice, home, why)
+				assert.Contains(t, notice, "A new conversation starts.", why)
+			}
+		}
+	}
+	twice(launchHostSession, false, false, "no database")
+	for _, f := range launchFilesIn(t) {
+		require.NoError(t, os.Remove(f))
+	}
+
+	d := launchArgsRowDB(t)
+	never, notice := call(launchHostSession)
+	assert.True(t, never)
+	assert.NotContains(t, notice, doubt, "a first launch")
+	twice(launchHostSession, true, true, "started before, no run")
+
+	ok, err := d.MarkTerminalAgentRun(41, 7, launchHostSession, time.Now(), "/tmp/acme")
+	require.NoError(t, err)
+	require.True(t, ok)
+	twice(launchHostSession, false, false, "the run's mark")
+
+	var turns string
+	require.NoError(t, d.QueryRow(`SELECT agent_turns FROM terminal_sessions WHERE id = 41`).Scan(&turns))
+	set := func(session string, turns, path any) {
+		t.Helper()
+		_, err := d.Exec(`UPDATE terminal_sessions SET agent_session_id = ?, agent_turns = ?, agent_transcript_path = ? WHERE id = 41`,
+			session, turns, path)
+		require.NoError(t, err)
+	}
+	set(fresh, nil, nil)
+	never, notice = call(fresh)
+	assert.True(t, never, "Start fresh")
+	assert.NotContains(t, notice, doubt)
+	twice(launchHostSession, false, false, "the row holds another conversation")
+	set(launchHostSession, turns, nil)
+	twice(launchHostSession, false, false, "Start fresh undone")
+
+	set(launchHostSession, nil, "/opt/acme/events.jsonl")
+	twice(launchHostSession, false, false, "a stored path")
+	set(launchHostSession, `{"since":`, nil)
+	twice(launchHostSession, true, true, "broken turns are no mark")
+
+	_, err = d.Exec(`DELETE FROM terminal_sessions WHERE id = 41`)
+	require.NoError(t, err)
+	twice(launchHostSession, false, false, "no row")
 }
 
 // SIGTERM ends a call that waits for a hung login shell, for an agent whose
@@ -511,4 +604,28 @@ func TestInstallIntegrationParts_CodexStepIsCodexs(t *testing.T) {
 			assert.Equal(t, want, codexFake.ctx != nil)
 		})
 	}
+}
+
+// A --workspace that is no name is refused before it becomes a path: the
+// file stays as it is, and a removal cleans the home in use alone.
+func TestIntegrateUserSetup_BadWorkspaceName(t *testing.T) {
+	home := setupPerSessionLaunch(t, "")
+	ours := filepath.Join(home, "hooks", "watchtower.json")
+	prev := flagWorkspace
+	t.Cleanup(func() { flagWorkspace = prev })
+	for range 2 {
+		_, err := runUserSetup(t, "--agent", "copilot", "--workspace", "../other")
+		require.ErrorContains(t, err, "workspace")
+		assert.NoFileExists(t, ours)
+	}
+	flagWorkspace = prev
+	_, err := runUserSetup(t, "--agent", "copilot")
+	require.NoError(t, err)
+	_, err = runUserSetup(t, "--agent", "copilot", "--remove", "--workspace", "../other")
+	require.ErrorContains(t, err, "workspace")
+	assert.FileExists(t, ours)
+	var out bytes.Buffer
+	removeUserSetups(&out)
+	assert.Contains(t, out.String(), "current folders only")
+	assert.NoFileExists(t, ours)
 }

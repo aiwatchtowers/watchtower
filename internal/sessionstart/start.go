@@ -1669,7 +1669,7 @@ func reopen(ctx context.Context, d Deps, r existingRow) (handlers.StartResult, e
 	if err != nil {
 		return handlers.StartResult{}, err
 	}
-	m.Resume = m.Resume && d.resumes(r.id, flags)
+	m.Resume = m.Resume && resumes(flags)
 	run, err := launch(ctx, d, c, r.id, r.folder, m, flags, "", "")
 	release()
 	if errors.Is(err, sessionhost.ErrRowRunning) {

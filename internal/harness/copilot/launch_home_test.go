@@ -44,12 +44,15 @@ func ownHomes(t *testing.T) (user string) {
 func launchIn(t *testing.T) harness.LaunchArgs { return launchWith(t, t.TempDir()) }
 
 // launchWith is launchIn with its files in dir.
-func launchWith(t *testing.T, dir string) harness.LaunchArgs {
+func launchWith(t *testing.T, dir string) harness.LaunchArgs { return launchRan(t, dir, false) }
+
+// launchRan is launchWith for a row that knows a run of the session, or none.
+func launchRan(t *testing.T, dir string, ran bool) harness.LaunchArgs {
 	t.Helper()
 	bin := standInBinary(t)
 	la, err := Module{}.CLILaunchArgs(harness.Env{
 		Config: &config.Config{Agents: map[string]config.AgentConfig{string(ID): {Path: bin}}}},
-		harness.SessionLaunch{CLI: fakeWatchtower, WorkbenchID: 7, SessionID: sid, RuntimeDir: dir})
+		harness.SessionLaunch{CLI: fakeWatchtower, WorkbenchID: 7, SessionID: sid, RuntimeDir: dir, Ran: ran})
 	require.NoError(t, err)
 	return la
 }
@@ -355,6 +358,10 @@ func TestCopilotRecordRules(t *testing.T) {
 				assert.Equal(t, env, la.Env)
 				assert.Equal(t, c.after(h), recordedHome(dir, sid))
 				assert.Equal(t, c.never, la.NeverRan, "launch %d", i+1)
+				ran := launchRan(t, dir, true)
+				assert.False(t, ran.NeverRan, "the row knows a run")
+				assert.Empty(t, ran.Unchecked)
+				assert.Equal(t, la.Home.Dir, ran.Home.Dir, "the row's word changes no home")
 				err := Module{}.InstallUser(harness.Env{LaunchHome: la.Home}, fakeWatchtower)
 				if missing {
 					require.ErrorIs(t, err, errHomeMissing)
@@ -366,6 +373,104 @@ func TestCopilotRecordRules(t *testing.T) {
 			}
 		})
 	}
+}
+
+// The row's word and the state of the session's home together: a row with a
+// run's mark or a transcript path is never "never ran", whatever the disk
+// says; without either, a home that could not be asked is said (Unchecked)
+// from the second launch on, and never at the first.
+func TestCopilotRecordRulesWithTheRow(t *testing.T) {
+	const noAnswer = "no answer"
+	for name, c := range map[string]struct {
+		rec, login bool // recorded by the launch before; the shell answers now
+		breaks     func(t *testing.T, home string)
+		never      bool   // with no word of the row
+		doubt      string // the start of Unchecked after its folder
+	}{
+		"present, with sessions": {true, true, func(t *testing.T, home string) { holdSession(t, home, otherSID) }, true, ""},
+		"holds the session":      {true, true, func(t *testing.T, home string) { holdSession(t, home, sid) }, false, ""},
+		"empty":                  {true, true, func(*testing.T, string) {}, true, ""},
+		"missing":                {true, true, func(t *testing.T, home string) { require.NoError(t, os.RemoveAll(home)) }, true, " is not there"},
+		"dead link": {true, true, func(t *testing.T, home string) {
+			require.NoError(t, os.RemoveAll(home))
+			require.NoError(t, os.Symlink(filepath.Join(t.TempDir(), "gone"), home))
+		}, true, " is not there"},
+		"session-state is a dead link": {true, true, func(t *testing.T, home string) {
+			require.NoError(t, os.Symlink(filepath.Join(t.TempDir(), "gone"), filepath.Join(home, "session-state")))
+		}, true, "/session-state is a link to a folder that is not there"},
+		"unreadable": {true, true, func(t *testing.T, home string) {
+			dir := filepath.Dir(startupFolder(t, home, sid))
+			require.NoError(t, os.Chmod(dir, 0))
+			t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
+		}, false, ""},
+		"no answer, recorded":         {true, false, func(*testing.T, string) {}, true, ""},
+		"no answer, record missing":   {true, false, func(t *testing.T, home string) { require.NoError(t, os.RemoveAll(home)) }, true, " is not there"},
+		"no answer, nothing recorded": {false, false, func(*testing.T, string) {}, true, noAnswer},
+	} {
+		for _, row := range []struct {
+			name, turns, path string
+			ran               bool
+		}{
+			{"no word", "", "", false},
+			{"mark", `{"since":"2026-01-01T00:00:00Z"}`, "", true},
+			{"path", "", "/opt/acme/events.jsonl", true},
+			{"both", `{"since":"2026-01-01T00:00:00Z"}`, "/opt/acme/events.jsonl", true},
+			{"broken turns", `{"since":`, "", false},
+		} {
+			t.Run(name+"/"+row.name, func(t *testing.T) {
+				user, home, dir := ownHomes(t), filepath.Join(t.TempDir(), "home"), t.TempDir()
+				require.NoError(t, os.Mkdir(home, 0o700))
+				d := db.OpenTestDB(t)
+				res, err := d.Exec(`INSERT INTO terminal_sessions (kind, title, folder_path, agent_session_id, agent_turns, agent_transcript_path)
+					VALUES ('copilot', 's', '/tmp/acme', ?, NULLIF(?, ''), NULLIF(?, ''))`, sid, row.turns, row.path)
+				require.NoError(t, err)
+				id, err := res.LastInsertId()
+				require.NoError(t, err)
+				ran, err := d.TerminalConversationRan(context.Background(), id, sid)
+				require.NoError(t, err)
+				require.Equal(t, row.ran, ran)
+
+				answer := func(ok bool) { setLoginHome(t, map[bool]string{true: home}[ok], ok) }
+				answer(c.rec)
+				first := launchRan(t, dir, false)
+				assert.True(t, first.NeverRan)
+				assert.Empty(t, first.Unchecked, "a session's first launch has nothing to doubt")
+				c.breaks(t, home)
+				answer(c.login)
+				for range 2 {
+					la := launchRan(t, dir, ran)
+					assert.Equal(t, c.never && !row.ran, la.NeverRan)
+					switch {
+					case row.ran || c.doubt == "":
+						assert.Empty(t, la.Unchecked)
+					case c.doubt == noAnswer:
+						assert.Contains(t, la.Unchecked, "the login shell did not say")
+						assert.Contains(t, la.Unchecked, user)
+					default:
+						assert.Equal(t, "the Copilot folder "+home+c.doubt, la.Unchecked)
+					}
+				}
+			})
+		}
+	}
+}
+
+// A mistyped COPILOT_HOME stays its session's home after the variable is
+// fixed; a new conversation of the row (Start fresh: another id) takes the
+// fixed one.
+func TestCopilotMistypedHomeStaysUntilStartFresh(t *testing.T) {
+	ownHomes(t)
+	wrong, right, dir := filepath.Join(t.TempDir(), "typo"), t.TempDir(), t.TempDir()
+	setLoginHome(t, wrong, true)
+	launchWith(t, dir)
+	setLoginHome(t, right, true)
+	assert.Equal(t, wrong, launchWith(t, dir).Home.Dir)
+	fresh, err := Module{}.CLILaunchArgs(harness.Env{Config: &config.Config{Agents: map[string]config.AgentConfig{
+		string(ID): {Path: standInBinary(t)}}}},
+		harness.SessionLaunch{CLI: fakeWatchtower, WorkbenchID: 7, SessionID: otherSID, RuntimeDir: dir})
+	require.NoError(t, err)
+	assert.Equal(t, right, fresh.Home.Dir)
+	assert.Empty(t, fresh.Unchecked)
 }
 
 // COPILOT_HOME in a process of a Watchtower session is that session's pin,
