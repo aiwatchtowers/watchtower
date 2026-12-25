@@ -33,9 +33,17 @@ struct RecordingFilterPopover: View {
             .accessibilityAddTraits(.isHeader)
     }
 
-    private func chip(_ title: String, isOn: Bool, action: @escaping () -> Void) -> some View {
-        ToggleChip(title: title, state: isOn ? .on : .off, action: action)
+    private func chip(
+        _ title: String, isOn: Bool, maxTitleWidth: CGFloat? = nil, action: @escaping () -> Void
+    ) -> some View {
+        ToggleChip(title: title, state: isOn ? .on : .off, maxTitleWidth: maxTitleWidth, action: action)
             .accessibilityAddTraits(isOn ? .isSelected : [])
+    }
+
+    /// A long name or email is cut at the window's inner width; its help has it whole.
+    private func personChip(_ name: String, isOn: Bool, action: @escaping () -> Void) -> some View {
+        chip(name, isOn: isOn, maxTitleWidth: Self.width - 2 * (Spacing.medium + Spacing.regular), action: action)
+            .help(isOn ? "Remove filter: \(name)" : name)
     }
 
     // MARK: - When
@@ -66,8 +74,7 @@ struct RecordingFilterPopover: View {
 
     @ViewBuilder private var personPart: some View {
         if let person = model.filters.person {
-            chip(person, isOn: true) { model.filters.person = nil }
-                .help("Remove filter: \(person)")
+            personChip(person, isOn: true) { model.filters.person = nil }
         }
         switch model.people {
         case .notRead, .loading:
@@ -93,7 +100,7 @@ struct RecordingFilterPopover: View {
             } else {
                 FlowLayout(spacing: Spacing.compact) {
                     ForEach(suggestions.prefix(Self.suggestionLimit), id: \.self) { name in
-                        chip(name, isOn: false) {
+                        personChip(name, isOn: false) {
                             model.filters.person = name
                             typedName = ""
                         }

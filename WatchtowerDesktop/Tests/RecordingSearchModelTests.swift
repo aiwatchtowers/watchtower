@@ -727,6 +727,34 @@ final class RecordingSearchModelTests: XCTestCase {
         XCTAssertEqual(model.people, .names(["Anna Smith"]))
     }
 
+    /// A first read brings everything, so a failed one waits for the Filter
+    /// window, also when it answers an edit: the next refreshes leave the error.
+    func testAFailedReadForAnEditDuringTheFirstPeopleReadIsNotRepeated() async {
+        reads.add(1, title: "One", people: ["Speaker 2"])
+        let model = await loadedModel()
+        reads.hold("people")
+        let first = Task { await model.loadPeople() }
+        await reads.untilHeld("people")
+        reads.setPeople(1, ["Anna Smith"])
+        reads.fail("people")
+        await model.refresh(peopleChanged: true)
+        reads.release("people")
+        await first.value
+        XCTAssertEqual(model.people, .failed)
+        let count = reads.count("people")
+
+        await model.refresh(quietly: true)
+        await model.refresh(quietly: true)
+        XCTAssertEqual(model.people, .failed)
+        XCTAssertEqual(reads.count("people"), count)
+
+        reads.recover()
+        await model.loadPeople()
+        XCTAssertEqual(model.people, .names(["Anna Smith"]))
+        await model.refresh(quietly: true)
+        XCTAssertEqual(reads.count("people"), count + 1)
+    }
+
     func testOpeningFilterAgainShowsARenamedSpeaker() async {
         reads.add(1, title: "One", people: ["Speaker 2"])
         let model = await loadedModel()

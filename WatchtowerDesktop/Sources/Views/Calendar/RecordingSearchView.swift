@@ -40,11 +40,15 @@ struct RecordingSearchView: View {
     @Bindable var model: RecordingSearchModel
     /// Opens the event of a recording; nil = there is no schedule to open it in.
     let onOpenEvent: ((CalendarQueries.EventLink) -> Void)?
+    /// Between two quiet refreshes; a test replaces it.
+    var pause: @Sendable () async throws -> Void = { try await Task.sleep(for: .seconds(15)) }
 
     @Environment(AppState.self) private var appState
     @State private var isFilterShown = false
 
-    private static let chipMaxWidth: CGFloat = 180
+    private static let chipMaxWidth: CGFloat = 160
+    /// Filter, its chips and Ask AI are one height, so they share a line.
+    private static let optionHeight: CGFloat = 20
 
     var body: some View {
         HStack(spacing: 0) {
@@ -62,12 +66,16 @@ struct RecordingSearchView: View {
                 RecordingDetailView(
                     transcriptID: id,
                     onDeleted: {
-                        if model.openRecordingID == id { model.openRecordingID = nil }
+                        if model.openRecordingID == id { model.closeRecording() }
+                        model.recordingWritten()
                         refreshQuietly()
                     },
-                    onChanged: { refreshQuietly(peopleChanged: true) },
+                    onChanged: {
+                        model.recordingWritten()
+                        refreshQuietly(peopleChanged: true)
+                    },
                     onOpenEvent: onOpenEvent,
-                    onClose: closeRecording
+                    onClose: model.closeRecording
                 )
                 .id(id)
                 .frame(minWidth: 400, idealWidth: 500)
@@ -81,7 +89,7 @@ struct RecordingSearchView: View {
         .task {
             await model.refresh(peopleChanged: true, quietly: true)
             while !Task.isCancelled {
-                do { try await Task.sleep(for: .seconds(15)) } catch { return }
+                do { try await pause() } catch { return }
                 await model.refresh(quietly: true)
             }
         }
@@ -95,8 +103,6 @@ struct RecordingSearchView: View {
             model.close()
         }
     }
-
-    private func closeRecording() { model.openRecordingID = nil }
 
     /// Not asked for by a press, so an error on screen stays while it reads.
     private func refreshQuietly(peopleChanged: Bool = false) {
@@ -112,7 +118,9 @@ struct RecordingSearchView: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .accessibilityHidden(true)
-                SearchField(text: $model.text, placeholder: "Word, person or title", focusesOnAppear: true)
+                SearchField(
+                    text: $model.text, placeholder: "Word, person or title", focusesOnAppear: true,
+                    focusRequest: model.fieldFocusTick)
                     .frame(height: ListLayout.lineMinHeight)
                 if !model.text.isEmpty {
                     Button {
@@ -161,6 +169,8 @@ struct RecordingSearchView: View {
         .popover(isPresented: $isFilterShown, arrowEdge: .bottom) {
             RecordingFilterPopover(model: model).popoverSurface()
         }
+        // The word, not the button's invisible edge, is flush with the field.
+        .padding(.leading, -Spacing.regular)
     }
 
     private var chips: [RecordingSearchFilters.Chip] {
@@ -172,17 +182,15 @@ struct RecordingSearchView: View {
             model.filters = chip.removing(from: model.filters)
         } label: {
             HStack(spacing: Spacing.small) {
-                Text(chip.label)
-                    .font(.caption)
-                    .lineLimit(1)
-                    .frame(maxWidth: Self.chipMaxWidth)
-                    .fixedSize(horizontal: true, vertical: false)
+                CappedWidth(maxWidth: Self.chipMaxWidth) {
+                    Text(chip.label).font(.caption).lineLimit(1)
+                }
                 Image(systemName: "xmark")
                     .font(.system(size: IconSize.chevron, weight: .semibold))
             }
             .foregroundStyle(Color.accentColor)
             .padding(.horizontal, Spacing.regular)
-            .padding(.vertical, Spacing.tight)
+            .frame(minHeight: Self.optionHeight)
             .background(Color.accentColor.opacity(ChipTint.fillOpacity), in: Capsule())
             .contentShape(Capsule())
         }
@@ -210,6 +218,7 @@ struct RecordingSearchView: View {
             .font(.caption)
         }
         .buttonStyle(.link)
+        .frame(minHeight: Self.optionHeight)
         .help("Open the chat with this search in its message field")
         .accessibilityLabel("Ask AI")
     }
@@ -289,17 +298,50 @@ struct RecordingSearchView: View {
     private var rows: some View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: Spacing.regular) {
-                ForEach(model.sections) { section in
-                    Text(section.label)
-                        .font(.headline)
-                        .foregroundStyle(Calendar.current.isDateInToday(section.id) ? .primary : .secondary)
-                        .padding(.top, section.id == model.sections.first?.id ? 0 : Spacing.medium)
-                        .accessibilityAddTraits(.isHeader)
-                    ForEach(section.rows) { row($0) }
+                ForEach(lines) { line in
+                    VStack(alignment: .leading, spacing: 0) {
+                        switch line {
+                        case let .day(section, isFirst): dayHeader(section, isFirst: isFirst)
+                        case .recording(let found): row(found)
+                        }
+                    }
                 }
             }
             .padding()
         }
+    }
+
+    /// One view of the lazy list: it needs one per element (#2997).
+    private enum Line: Identifiable {
+        case day(RecordingSearchModel.Section, isFirst: Bool)
+        case recording(RecordingSearchModel.Row)
+
+        enum Key: Hashable {
+            case day(Date)
+            case recording(Int64)
+        }
+
+        var id: Key {
+            switch self {
+            case .day(let section, _): .day(section.id)
+            case .recording(let row): .recording(row.id)
+            }
+        }
+    }
+
+    private var lines: [Line] {
+        let first = model.sections.first?.id
+        return model.sections.flatMap { section in
+            [.day(section, isFirst: section.id == first)] + section.rows.map(Line.recording)
+        }
+    }
+
+    private func dayHeader(_ section: RecordingSearchModel.Section, isFirst: Bool) -> some View {
+        Text(section.label)
+            .font(.headline)
+            .foregroundStyle(Calendar.current.isDateInToday(section.id) ? .primary : .secondary)
+            .padding(.top, isFirst ? 0 : Spacing.medium)
+            .accessibilityAddTraits(.isHeader)
     }
 
     private func row(_ row: RecordingSearchModel.Row) -> some View {

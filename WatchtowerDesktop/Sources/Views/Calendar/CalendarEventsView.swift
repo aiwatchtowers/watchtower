@@ -31,6 +31,8 @@ struct CalendarEventsView: View {
     /// Event id the meetings list should scroll to on next appearance/change —
     /// set by the recording→event deep link, consumed once.
     @State private var scrollTargetEventID: String?
+    /// Why the event of a link did not open; until dismissed or the next link.
+    @State private var eventLinkError: String?
     /// One-shot latch for the Today landing (`autoScrollToTodayOnce`): armed
     /// per screen life, consumed by the first scroll attempt that has
     /// non-empty `sections` — or by a deep link superseding it.
@@ -263,38 +265,54 @@ struct CalendarEventsView: View {
         scrollTargetEventID = link.id
     }
 
+    /// Opens an event from outside the schedule (the search, Home): the search
+    /// closes. It supersedes the Today landing, as the scroll's own deep link does.
+    private func showEvent(_ link: CalendarQueries.EventLink, in vm: CalendarViewModel) {
+        eventLinkError = nil
+        appState.recordingSearch?.close()
+        didAutoScrollToToday = true
+        openLinkedEvent(link, in: vm)
+    }
+
     /// Home's Next meeting deep link (`AppState.navigateToCalendarEvent`):
-    /// cleared on first sight, then opened as the recording→event link is.
-    /// It supersedes the Today landing, as the scroll's own deep link does.
+    /// cleared on first sight. Only its id is known; an event that cannot be
+    /// opened is said on screen, and the search stays as it is.
     private func openPendingEvent(in vm: CalendarViewModel) {
         guard let eventID = appState.pendingCalendarEventID else { return }
         appState.pendingCalendarEventID = nil
         guard let db = appState.databaseManager else {
             NSLog("CalendarEventsView: deep-linked event %@ dropped: no database", eventID)
+            eventLinkError = Self.eventLinkFailedText
             return
         }
         do {
             guard let link = try db.dbPool.read({ try CalendarQueries.fetchEventLink($0, id: eventID) }) else {
                 NSLog("CalendarEventsView: deep-linked event %@ is gone", eventID)
+                eventLinkError = "This event is no longer in your calendar."
                 return
             }
-            appState.recordingSearch?.close()
-            didAutoScrollToToday = true
-            openLinkedEvent(link, in: vm)
+            showEvent(link, in: vm)
         } catch {
             NSLog("CalendarEventsView: deep-linked event %@ read failed: %@", eventID, "\(error)")
+            eventLinkError = Self.eventLinkFailedText
         }
     }
+
+    private static let eventLinkFailedText = "Couldn't open the event."
 
     // MARK: - Split view
 
     private func meetingsSplitView(_ vm: CalendarViewModel) -> some View {
-        HStack(spacing: 0) {
-            if let search = appState.recordingSearch, search.isOpen {
-                // The event opens as one from Home does: that closes the search.
-                RecordingSearchView(model: search) { appState.pendingCalendarEventID = $0.id }
-            } else {
-                scheduleAndDetail(vm)
+        VStack(spacing: 0) {
+            if let eventLinkError {
+                WriteErrorBanner(message: eventLinkError) { self.eventLinkError = nil }
+            }
+            HStack(spacing: 0) {
+                if let search = appState.recordingSearch, search.isOpen {
+                    RecordingSearchView(model: search) { showEvent($0, in: vm) }
+                } else {
+                    scheduleAndDetail(vm)
+                }
             }
         }
         .animation(.easeInOut(duration: 0.25), value: selectedMeeting)
@@ -318,6 +336,8 @@ struct CalendarEventsView: View {
         // still queued or a failed one lingers — `phase` never reaches `.idle`
         // then, and the new row would never appear.
         .onChange(of: appState.meetingRecorderCenter.savedTick) { _, _ in loadRecordings() }
+        // A delete or an edit begun in the search can finish after it closed.
+        .onChange(of: appState.recordingSearch?.writeTick ?? 0) { _, _ in loadRecordings() }
         .onChange(of: vm.dailyEvents) { _, _ in rebuildSections(vm) }
         .onChange(of: recordings) { _, _ in rebuildSections(vm) }
         .onChange(of: appState.recordingSearch?.isOpen ?? false) { _, isOpen in

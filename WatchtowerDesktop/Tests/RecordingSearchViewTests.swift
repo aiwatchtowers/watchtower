@@ -79,6 +79,30 @@ final class RecordingSearchViewTests: XCTestCase {
         await model.settle()
     }
 
+    /// The keyboard was in the recording's screen, which is gone now.
+    func testClosingTheRecordingGivesTheKeyboardBackToTheField() async throws {
+        reads.add(1, "One")
+        let model = await openModel()
+        let view = searchView(model)
+        let host = host(view)
+        await until("the field has the keyboard", in: host) { self.field(in: host)?.currentEditor() != nil }
+
+        for isDelete in [false, true] {
+            model.openRecordingID = 1
+            let pane = try view.inspect().find(RecordingDetailView.self).actualView()
+            window?.makeFirstResponder(nil)
+            XCTAssertNil(field(in: host)?.currentEditor())
+            if isDelete { pane.onDeleted() } else { pane.onClose?() }
+            await until("the field has it again", in: host) { self.field(in: host)?.currentEditor() != nil }
+        }
+        // SwiftUI routes Esc by the focus of its last update, so a press may need one more.
+        await until("Esc closes the search", in: host, turns: 5000) {
+            self.field(in: host)?.currentEditor()?.doCommand(by: #selector(NSResponder.cancelOperation(_:)))
+            return !model.isOpen
+        }
+        await model.settle()
+    }
+
     func testTabSwitchKeepsTheSearch() async throws {
         let appState = try await connectedApp()
         let search = try XCTUnwrap(appState.recordingSearch)
@@ -298,36 +322,204 @@ final class RecordingSearchViewTests: XCTestCase {
 
     // MARK: Event links
 
+    /// A link that comes while the tab is on screen: one mounted tab, so its
+    /// first appearance cannot take the id.
     func testAnEventLinkClosesTheSearchAndSelectsTheEvent() async throws {
         let appState = try await connectedApp()
         let search = try XCTUnwrap(appState.recordingSearch)
-        let listOnly = try render(appState)
-
-        // From Home, while the search is open.
         search.open()
         search.text = "launch"
-        appState.pendingCalendarEventID = "evt-acme"
-        let fromHome = try render(appState)
-        XCTAssertFalse(search.isOpen)
-        XCTAssertNil(appState.pendingCalendarEventID)
-        XCTAssertGreaterThan(try changedPixels(listOnly, fromHome), 20, "the event's pane is open")
-
-        // From Open event in a recording.
-        search.open()
-        search.openRecordingID = 1
         await search.settle()
-        let tab = CalendarEventsView().environment(appState)
-        let recording = try tab.inspect().find(RecordingDetailView.self).actualView()
-        XCTAssertEqual(recording.transcriptID, 1)
-        let onOpenEvent = try XCTUnwrap(recording.onOpenEvent)
-        onOpenEvent(try event(appState))
-        let fromRecording = try render(appState)
+        let tab = host(CalendarEventsView().environment(appState))
+        XCTAssertFalse(isRecordingPaneShown(in: tab))
+
+        appState.pendingCalendarEventID = "evt-acme"
+        await until("the event's pane is open", in: tab) { self.isRecordingPaneShown(in: tab) }
         XCTAssertFalse(search.isOpen)
-        XCTAssertNil(search.openRecordingID)
         XCTAssertNil(appState.pendingCalendarEventID)
-        XCTAssertGreaterThan(try changedPixels(listOnly, fromRecording), 20, "the event's pane is open")
         await search.settle()
     }
+
+    /// The recording's screen already holds the event: a second read, which can
+    /// fail, is not needed.
+    func testOpenEventInARecordingClosesTheSearchWithoutAnotherRead() async throws {
+        let appState = try await connectedApp()
+        let pool = try XCTUnwrap(appState.databaseManager).dbPool
+        let search = try XCTUnwrap(appState.recordingSearch)
+        search.open()
+        await search.settle()
+        search.openRecordingID = 1
+        let tab = host(CalendarEventsView().environment(appState))
+        try await withAccessibility {
+            let title = "Linked to: Acme roadmap sync"
+            await until("the event's link is shown", in: tab, turns: 5000) { Self.element(title, in: tab) != nil }
+            let link = try XCTUnwrap(Self.element(title, in: tab))
+            try await pool.write { try $0.execute(sql: "DELETE FROM calendar_events") }
+            XCTAssertEqual(link.accessibilityPerformPress?(), true)
+        }
+        await until("the search is closed", in: tab) { !search.isOpen }
+        XCTAssertNil(search.openRecordingID)
+        XCTAssertNil(appState.pendingCalendarEventID)
+        await search.settle()
+    }
+
+    /// Only an id is known and its event is gone, or cannot be read: the tab
+    /// says so and leaves the search as it is.
+    func testAnEventThatCannotBeOpenedShowsWhy() async throws {
+        let appState = try await connectedApp()
+        let pool = try XCTUnwrap(appState.databaseManager).dbPool
+        let search = try XCTUnwrap(appState.recordingSearch)
+        search.open()
+        await search.settle()
+        let tab = host(CalendarEventsView().environment(appState))
+        let gone = "This event is no longer in your calendar."
+        let failed = "Couldn't open the event."
+
+        try await withAccessibility {
+            appState.pendingCalendarEventID = "evt-gone"
+            await until("the missing event is named", in: tab, turns: 5000) { Self.element(gone, in: tab) != nil }
+            XCTAssertTrue(search.isOpen)
+            XCTAssertNil(appState.pendingCalendarEventID)
+
+            try await pool.write { try $0.execute(sql: "ALTER TABLE calendar_events RENAME TO moved_events") }
+            appState.pendingCalendarEventID = "evt-acme"
+            await until("the failed read is named", in: tab, turns: 5000) { Self.element(failed, in: tab) != nil }
+            XCTAssertTrue(search.isOpen)
+
+            try await pool.write { try $0.execute(sql: "ALTER TABLE moved_events RENAME TO calendar_events") }
+            appState.pendingCalendarEventID = "evt-acme"
+            await until("the event is open", in: tab) { !search.isOpen }
+            await until("the message is gone", in: tab, turns: 5000) { Self.element(failed, in: tab) == nil }
+        }
+        await search.settle()
+    }
+
+    // MARK: Writes
+
+    func testAnEditRefreshesTheRowsAndThePeople() async throws {
+        reads.people = ["Speaker 2"]
+        reads.add(1, "One")
+        let model = await openModel()
+        await model.loadPeople()
+        model.openRecordingID = 1
+        let pane = try searchView(model).inspect().find(RecordingDetailView.self).actualView()
+
+        // The same recording: a new one would read the people by itself.
+        reads.people = ["Anna Smith"]
+        reads.remove(1)
+        reads.add(1, "New name")
+        pane.onChanged()
+        await until("the new name is read") { model.sections.first?.rows.first?.item.title == "New name" }
+        await until("the people are read") { model.people == .names(["Anna Smith"]) }
+        XCTAssertEqual(model.openRecordingID, 1)
+        await model.settle()
+    }
+
+    func testADeleteClosesItsPaneAndRefreshesTheRows() async throws {
+        reads.add(1, "One")
+        reads.add(2, "Two")
+        let model = await openModel()
+        model.openRecordingID = 1
+        let pane = try searchView(model).inspect().find(RecordingDetailView.self).actualView()
+
+        reads.remove(1)
+        pane.onDeleted()
+        XCTAssertNil(model.openRecordingID)
+        await until("the delete is read") { self.ids(model) == [2] }
+        await model.settle()
+    }
+
+    func testASavedTranscriptRefreshesTheRows() async throws {
+        reads.add(1, "One")
+        let model = await openModel()
+        let appState = AppState.isolated()
+        reads.hold("pause")
+        let view = host(searchView(model, in: appState))
+        await reads.untilHeld("pause")
+
+        reads.add(2, "Two")
+        appState.meetingRecorderCenter.transcriptSaved()
+        await until("the new recording is shown", in: view) { self.ids(model) == [2, 1] }
+        await model.settle()
+        reads.endPause()
+    }
+
+    /// Other processes write recordings too: the rows are read again after each pause.
+    func testTheRowsAreReadAgainAfterEachPause() async throws {
+        reads.add(1, "One")
+        let model = await openModel()
+        reads.hold("pause")
+        let view = host(searchView(model, in: AppState.isolated()))
+        await reads.untilHeld("pause")
+
+        for id in Int64(2)...3 {
+            reads.add(id, "New")
+            reads.hold("pause")
+            reads.release("pause")
+            await until("the rows are read again", in: view) { self.ids(model).contains(id) }
+            await reads.untilHeld("pause")
+        }
+        reads.endPause()
+        await model.settle()
+    }
+
+    /// The write ends after the search closed and the schedule was read.
+    func testAWriteThatEndsAfterTheSearchClosedReachesTheSchedule() async throws {
+        let appState = try await connectedApp()
+        let pool = try XCTUnwrap(appState.databaseManager).dbPool
+        try await pool.write { try TestDatabase.insertMeetingTranscript($0, id: 2, title: "Banner note") }
+        let search = try XCTUnwrap(appState.recordingSearch)
+        search.open()
+        await search.settle()
+        search.openRecordingID = 2
+        let view = CalendarEventsView().environment(appState)
+        let pane = try view.inspect().find(RecordingDetailView.self).actualView()
+        let tab = host(view)
+
+        try await withAccessibility {
+            search.close()
+            await until("the schedule is back", in: tab, turns: 5000) {
+                self.field(in: tab) == nil && Self.element("Banner note", in: tab) != nil
+            }
+
+            try await pool.write { try $0.execute(sql: "UPDATE meeting_transcripts SET title = 'New name' WHERE id = 2") }
+            pane.onChanged()
+            await until("the new name is shown", in: tab, turns: 5000) { Self.element("New name", in: tab) != nil }
+
+            try await pool.write { try $0.execute(sql: "DELETE FROM meeting_transcripts WHERE id = 2") }
+            pane.onDeleted()
+            await until("the row is gone", in: tab, turns: 5000) { Self.element("New name", in: tab) == nil }
+        }
+        await search.settle()
+    }
+
+    // MARK: Long names
+
+    func testLongNamesAreCutInTheFilterWindow() async throws {
+        let long = String(repeating: "Anna Smith ", count: 12)
+        XCTAssertGreaterThan(width(ToggleChip(title: long, state: .off) {}), 400)
+        XCTAssertLessThanOrEqual(
+            width(ToggleChip(title: long, state: .off, maxTitleWidth: 120) {}), 120 + 2 * Spacing.regular)
+
+        reads.people = [long, "Bob Lee"]
+        reads.add(1, "One")
+        let model = await openModel()
+        await model.loadPeople()
+        let popover = RecordingFilterPopover(model: model)
+        // The window's 330 points without its side padding.
+        let room = 330 - 2 * Spacing.medium
+        XCTAssertLessThanOrEqual(width(try personChip(long, in: popover)), room, "a suggestion")
+        model.filters.person = long
+        XCTAssertLessThanOrEqual(width(try personChip(long, in: popover)), room, "the chosen person")
+        await model.settle()
+    }
+
+    private func personChip(_ name: String, in popover: RecordingFilterPopover) throws -> ToggleChip {
+        let chips = try popover.inspect().findAll(ToggleChip.self)
+        return try XCTUnwrap(chips.first { (try? $0.find(text: name)) != nil }).actualView()
+    }
+
+    private func width(_ chip: ToggleChip) -> CGFloat { NSHostingView(rootView: chip).fittingSize.width }
 
     // MARK: Ask AI
 
@@ -394,6 +586,13 @@ final class RecordingSearchViewTests: XCTestCase {
         RecordingSearchView(model: model, onOpenEvent: nil).environment(AppState.isolated())
     }
 
+    /// Its pause between two refreshes is the "pause" of `reads`.
+    private func searchView(_ model: RecordingSearchModel, in appState: AppState) -> some View {
+        RecordingSearchView(model: model, onOpenEvent: nil, pause: reads.pause).environment(appState)
+    }
+
+    private func field(in host: NSView) -> PlainTextField? { Self.views(PlainTextField.self, in: host).first }
+
     private func ids(_ model: RecordingSearchModel) -> [Int64] {
         model.sections.flatMap { $0.rows.map(\.id) }
     }
@@ -443,24 +642,46 @@ final class RecordingSearchViewTests: XCTestCase {
         return (appState, try XCTUnwrap(appState.chatViewModel))
     }
 
-    private func event(_ appState: AppState) throws -> CalendarQueries.EventLink {
-        let pool = try XCTUnwrap(appState.databaseManager).dbPool
-        return try XCTUnwrap(pool.read { try CalendarQueries.fetchEventLink($0, id: "evt-acme") })
+    /// The Recap, Notes, Transcript and Chat tabs of a recording are on screen.
+    private func isRecordingPaneShown(in host: NSView) -> Bool {
+        Self.views(NSSegmentedControl.self, in: host).contains { $0.segmentCount == 4 }
     }
 
-    private func render(_ appState: AppState) throws -> NSBitmapImageRep {
-        try probe.render(CalendarEventsView().environment(appState), XCTUnwrap(NSAppearance(named: .aqua)))
-    }
-
-    /// Pixels that differ on the right, where the detail pane opens.
-    private func changedPixels(_ one: NSBitmapImageRep, _ other: NSBitmapImageRep) throws -> Int {
-        var changed = 0
-        for x in stride(from: 700, to: 1000, by: 10) {
-            for y in stride(from: 0, to: 600, by: 10) where try probe.pixel(one, x: x, y: y) != probe.pixel(other, x: x, y: y) {
-                changed += 1
-            }
+    /// Lets the main actor run until `condition` holds. It counts turns, not time.
+    private func until(
+        _ name: String, in host: NSView? = nil, turns: Int = 200_000, _ condition: () -> Bool
+    ) async {
+        for _ in 0..<turns {
+            if condition() { return }
+            host?.layoutSubtreeIfNeeded()
+            await Task.yield()
         }
-        return changed
+        XCTFail("never happened: \(name)")
+    }
+
+    /// SwiftUI builds its accessibility tree only for an assistive client, which
+    /// the app-wide switch stands in for.
+    private func withAccessibility(_ body: () async throws -> Void) async rethrows {
+        func set(_ isOn: Bool) {
+            (NSApplication.shared as AnyObject).accessibilitySetValue?(
+                isOn, forAttribute: NSAccessibility.Attribute(rawValue: "AXEnhancedUserInterface"))
+        }
+        set(true)
+        defer { set(false) }
+        try await body()
+    }
+
+    /// The first element whose label or value holds `text`.
+    private static func element(_ text: String, in root: AnyObject) -> AnyObject? {
+        let label: String? = root.accessibilityLabel?()
+        // Two protocols declare `accessibilityValue()`, so it is called by name.
+        let read = #selector(NSAccessibilityProtocol.accessibilityValue)
+        let value = root.responds(to: read) ? root.perform(read)?.takeUnretainedValue() as? String : nil
+        if [label, value].contains(where: { $0?.contains(text) == true }) { return root }
+        for child in root.accessibilityChildren?() ?? [] {
+            if let found = element(text, in: child as AnyObject) { return found }
+        }
+        return nil
     }
 
     /// Mounts `view` in a window that is never shown.
@@ -538,6 +759,16 @@ private final class ViewReads: @unchecked Sendable {
     }
     func release(_ name: String) { lock.withLock { held.removeValue(forKey: name) }?.resume() }
     func count(_ name: String) -> Int { lock.withLock { log.filter { $0 == name }.count } }
+
+    /// The wait between two refreshes. `endPause` makes it throw, which ends the loop.
+    @Sendable func pause() async throws { try await read("pause") {} }
+    func endPause() {
+        fail("pause")
+        lock.withLock { _ = toHold.remove("pause") }
+        release("pause")
+    }
+
+    func remove(_ id: Int64) { lock.withLock { items.removeAll { $0.id == id } } }
 
     func add(_ id: Int64, _ title: String, notes text: String? = nil) {
         let item = RecordingListItem(

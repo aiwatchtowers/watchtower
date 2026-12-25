@@ -10,6 +10,8 @@ struct SearchField: NSViewRepresentable {
     var onFocusChange: ((Bool) -> Void)?
     /// Takes the keyboard when it comes on screen.
     var focusesOnAppear = false
+    /// Takes the keyboard each time this changes.
+    var focusRequest = 0
 
     func makeNSView(context: Context) -> PlainTextField {
         let field = PlainTextField()
@@ -31,15 +33,23 @@ struct SearchField: NSViewRepresentable {
         if nsView.stringValue != text {
             nsView.stringValue = text
         }
+        if context.coordinator.focusRequest != focusRequest {
+            context.coordinator.focusRequest = focusRequest
+            nsView.takeKeyboardAfterUpdate()
+        }
     }
 
     func makeCoordinator() -> Coordinator {
-        Coordinator(text: $text, onFocusChange: onFocusChange)
+        let coordinator = Coordinator(text: $text, onFocusChange: onFocusChange)
+        coordinator.focusRequest = focusRequest
+        return coordinator
     }
 
     class Coordinator: NSObject, NSTextFieldDelegate {
         var text: Binding<String>
         var onFocusChange: ((Bool) -> Void)?
+        /// The last request answered.
+        var focusRequest = 0
 
         init(text: Binding<String>, onFocusChange: ((Bool) -> Void)? = nil) {
             self.text = text
@@ -71,7 +81,11 @@ class PlainTextField: NSTextField {
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
         guard focusesOnAppear, window != nil else { return }
-        // After the SwiftUI update that is adding the field.
+        takeKeyboardAfterUpdate()
+    }
+
+    /// After the SwiftUI update that is adding or changing the field.
+    func takeKeyboardAfterUpdate() {
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
             self.window?.makeFirstResponder(self)

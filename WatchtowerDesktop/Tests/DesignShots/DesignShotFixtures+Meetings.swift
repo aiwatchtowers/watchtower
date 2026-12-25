@@ -3,6 +3,7 @@ import Foundation
 import SwiftUI
 import WatchtowerCore
 import WatchtowerTestSupport
+import XCTest
 @testable import WatchtowerDesktop
 
 /// The Meetings tab (spec 2026-12-25-meetings-tab-design, mockup
@@ -39,7 +40,7 @@ enum MeetingsShotFixtures {
                 search.open()
                 search.filters.when = .days30
                 await search.loadPeople()
-                search.filters.person = "Anna Smith"
+                search.filters.person = longEmail
             },
             shot("meetings-search-nothing") { search in
                 search.open()
@@ -113,7 +114,12 @@ enum MeetingsShotFixtures {
                 if isFilterShown {
                     RecordingFilterPopover(model: search)
                         .popoverSurface()
-                        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: Radius.row))
+                        // The app's popover window has the system's own surface.
+                        .background(Surface.window, in: RoundedRectangle(cornerRadius: Radius.container))
+                        .overlay {
+                            RoundedRectangle(cornerRadius: Radius.container)
+                                .strokeBorder(.quaternary, lineWidth: Stroke.hairline)
+                        }
                         .padding(.leading, Spacing.large)
                         .padding(.top, 108)
                 }
@@ -128,10 +134,30 @@ enum MeetingsShotFixtures {
 
     // MARK: Sample data
 
+    /// Longer than the Filter window is wide.
+    private static let longEmail = "anna.smith.launch.planning.and.design.team@example.com"
+    private static let longName = "Christopher Alexander Montgomery Smith, launch planning"
+
+    /// What a recap needs to be shown; a row's badge asks only that there is one.
+    private static func recap(_ summary: String, decisions: [String] = [], actions: [String] = []) throws -> String {
+        let content: [String: Any] = [
+            "summary": summary, "key_decisions": decisions, "action_items": actions, "open_questions": [String]()
+        ]
+        return try XCTUnwrap(String(bytes: JSONSerialization.data(withJSONObject: content), encoding: .utf8))
+    }
+
     private static func app() async throws -> AppState {
         let (manager, path) = try TestDatabase.createDatabaseManager()
         paths.append(path)
-        let speakers = segments([("Anna Smith", "We agree on the plan."), ("Bob Lee", "Good.")])
+        let speakers = segments([
+            ("Anna Smith", "We agree on the plan."), ("Bob Lee", "Good."), (longEmail, "Yes."), (longName, "Fine.")
+        ])
+        let launchRecap = try recap(
+            "The team agreed to launch on Tuesday and to keep the old page for one more week.",
+            decisions: ["Launch moves to Tuesday.", "The old page stays for one week."],
+            actions: ["Update the release notes."])
+        let hiringRecap = try recap("Hiring goes on.")
+        let designRecap = try recap("Three parts.")
         try await manager.dbPool.write { db in
             try TestDatabase.insertCalendarAccount(db)
             for (id, title, hour) in [
@@ -141,8 +167,8 @@ enum MeetingsShotFixtures {
                     db, id: id, title: title, startTime: time(day: 0, hour: hour), endTime: time(day: 0, hour: hour, minute: 30))
             }
             try TestDatabase.insertMeetingTranscript(
-                db, id: 1, title: "Acme launch review", durationSec: 2530,
-                transcriptText: "We agree on the plan.", summaryJSON: #"{"summary":"The team reviewed the plan."}"#,
+                db, id: 1, title: "Acme launch review", audioPath: "recordings/acme-launch.m4a", durationSec: 2530,
+                transcriptText: "We agree on the plan.", summaryJSON: launchRecap,
                 notesMD: "Check the banner on small screens", segmentsJSON: speakers, createdAt: time(day: 0, hour: 9))
             try TestDatabase.insertMeetingTranscript(
                 db, id: 2, title: "Voice note about pricing", durationSec: 185,
@@ -150,10 +176,10 @@ enum MeetingsShotFixtures {
             try TestDatabase.insertMeetingTranscript(
                 db, id: 3, eventID: "evt-weekly", title: "Hiring debrief", durationSec: 1724,
                 transcriptText: "The page is late, so the launch moves to Tuesday, and the old page stays until then.",
-                summaryJSON: #"{"summary":"Hiring goes on."}"#, segmentsJSON: speakers, createdAt: time(day: -1, hour: 11))
+                summaryJSON: hiringRecap, segmentsJSON: speakers, createdAt: time(day: -1, hour: 11))
             try TestDatabase.insertMeetingTranscript(
                 db, id: 4, title: "Design walkthrough", durationSec: 3302,
-                transcriptText: "The new page has three parts.", summaryJSON: #"{"summary":"Three parts."}"#,
+                transcriptText: "The new page has three parts.", summaryJSON: designRecap,
                 notesMD: "Check the launch banner on small screens", createdAt: time(day: -5, hour: 14))
         }
         let appState = AppState.isolated()
