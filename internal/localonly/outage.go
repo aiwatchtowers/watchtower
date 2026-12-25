@@ -40,15 +40,18 @@ type Outage struct {
 // OpensAt is when ticked data may be sent if the model stays missing.
 func (o Outage) OpensAt() time.Time { return o.Since.Add(outageOpens) }
 
-// Open reports whether model on the server at baseURL, as the caller's own
-// settings name them, has been missing for long enough and was still missing a
-// moment ago. The caller's environment may name another server than the
-// daemon's, and nobody watched that one. An empty model matches none.
+// Open reports whether the outage goes on and has lasted for long enough.
 func (o Outage) Open(now time.Time, baseURL, model string) bool {
-	now = now.Round(0)
+	return o.GoesOn(now, baseURL, model) && !now.Round(0).Before(o.OpensAt())
+}
+
+// GoesOn reports whether model on the server at baseURL, as the caller's own
+// settings name them, was still missing a moment ago. The caller's environment
+// may name another server than the daemon's, and nobody watched that one. An
+// empty model matches none.
+func (o Outage) GoesOn(now time.Time, baseURL, model string) bool {
 	server := serverKey(baseURL)
-	return server != "" && model != "" && o.Server == server && o.Model == model &&
-		!now.Before(o.OpensAt()) && watched(o.Seen, now)
+	return server != "" && model != "" && o.Server == server && o.Model == model && watched(o.Seen, now.Round(0))
 }
 
 // serverKey is the form in which server addresses are stored and compared. It

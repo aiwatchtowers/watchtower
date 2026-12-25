@@ -188,6 +188,20 @@ func TestLocalSent_RoundTripNewestFirst(t *testing.T) {
 	assert.Equal(t, []LocalSent{b, a}, sent)
 }
 
+func TestLocalSent_InOutage(t *testing.T) {
+	d := openTestDB(t)
+	since := time.Date(2026, 3, 10, 11, 0, 0, 0, time.UTC) // addLocalSent's outage
+	in := func(o LocalOutage) bool {
+		sent, err := d.SentInOutage(o)
+		require.NoError(t, err)
+		return sent
+	}
+	assert.False(t, in(LocalOutage{Since: since}))
+	addLocalSent(t, d, "digest.channel", localStateNow)
+	assert.True(t, in(LocalOutage{Since: since.In(time.FixedZone("east", 9*3600))}))
+	assert.False(t, in(LocalOutage{Since: since.Add(time.Second)}))
+}
+
 func TestLocalSent_ReasonIsChecked(t *testing.T) {
 	d := openTestDB(t)
 	err := d.AddLocalSent(LocalSent{At: localStateNow, Tag: "t", Provider: "claude", Reason: "other"})
