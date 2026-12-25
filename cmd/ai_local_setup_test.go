@@ -20,6 +20,8 @@ import (
 	"watchtower/internal/config"
 	"watchtower/internal/fsutil"
 	"watchtower/internal/ollama"
+	"watchtower/internal/policy"
+	"watchtower/internal/policy/policytest"
 )
 
 // otherOllama holds the model "other" and answers its chats. It returns the
@@ -151,6 +153,37 @@ func TestAILocalTest_Reason(t *testing.T) {
 			aiLocalFixture(t, section(true, "slack"))
 			tc.prepare(t)
 			assert.Equal(t, tc.want, testLocalModel(t, "--model", "qwen"))
+		})
+	}
+}
+
+func TestAILocalStatus_NoModelYet(t *testing.T) {
+	const setUp, choose = "Set up a local model to turn this on", "Choose a local model to turn this on"
+	noModel := strings.Replace(section(true, "slack"), "    model: qwen\n", "", 1)
+	for name, tc := range map[string]struct {
+		ai          string
+		server      func(*testing.T)
+		forbidden   bool
+		state, text string
+	}{
+		"Ollama lists nothing":       {"", func(t *testing.T) { pullOllama(t, "", "") }, false, "off", setUp},
+		"Ollama does not run":        {"", func(t *testing.T) { t.Setenv("WATCHTOWER_AI_OLLAMA_URL", "http://127.0.0.1:1") }, false, "off", setUp},
+		"only a cloud model":         {"", func(t *testing.T) { pullOllama(t, "", `{"name":"big:cloud"}`) }, false, "off", setUp},
+		"models to choose from":      {"", func(t *testing.T) { localOllama(t, "OK") }, false, "off", choose},
+		"a model chosen":             {section(false), func(t *testing.T) { emptyOllama(t) }, false, "off", ""},
+		"the organization forbids":   {"", func(t *testing.T) { localOllama(t, "OK") }, true, "managed", "Managed by your organization"},
+		"on, a model chosen":         {section(true, "slack"), func(t *testing.T) { emptyOllama(t) }, false, "server_invalid", "Local server gives no valid answer"},
+		"on without a model, broken": {noModel, func(t *testing.T) { emptyOllama(t) }, false, "settings_unread", "Watchtower's settings can't be read. Choose a model to repair them, or turn the switch off. Local server gives no valid answer. All sources stay on this Mac."},
+	} {
+		t.Run(name, func(t *testing.T) {
+			aiLocalFixture(t, tc.ai)
+			tc.server(t)
+			if tc.forbidden {
+				policytest.Set(t, map[string]any{policy.KeyAllowedAIProviders: []any{"claude"}})
+			}
+			st := aiLocalStatus(t)
+			assert.Equal(t, tc.state, st.State)
+			assert.Equal(t, tc.text, st.Text)
 		})
 	}
 }

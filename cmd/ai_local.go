@@ -201,11 +201,11 @@ func readLocalStatus(ctx context.Context) aiLocalStatusJSON {
 		st.Models = append(st.Models, seen.models...)
 	}
 
-	noModels := ""
-	if len(st.Models) == 0 {
-		noModels = noModelsText(ai.OllamaURL, seen)
-	}
 	if unread {
+		noModels := ""
+		if len(st.Models) == 0 {
+			noModels = noModelsText(ai.OllamaURL, seen)
+		}
 		st.State = string(localonly.SettingsUnread)
 		st.Text = file.unreadText(st.Allowed, noModels)
 		return st
@@ -213,8 +213,12 @@ func readLocalStatus(ctx context.Context) aiLocalStatusJSON {
 	st.State, st.Text = localStateOf(ctx, ai, st.Allowed, seen)
 	switch st.State {
 	case localOff:
-		if setting.Model == "" {
-			st.Text = noModels
+		switch {
+		case setting.Model != "":
+		case len(st.Models) == 0:
+			st.Text = "Set up a local model to turn this on"
+		default:
+			st.Text = "Choose a local model to turn this on"
 		}
 	case localManaged, localNoSource:
 	case string(localonly.ServerSlow):
@@ -260,8 +264,8 @@ func lookAtServer(ctx context.Context, ai config.AIConfig) localLook {
 	return l
 }
 
-// noModelsText says why there is no model to choose, which leaves the switch
-// impossible to turn on.
+// noModelsText says why there is no model to choose, for settings that only a
+// chosen model repairs.
 func noModelsText(server string, seen localLook) string {
 	u, err := url.Parse(server)
 	switch {
