@@ -147,8 +147,8 @@ func described(category providers.ErrorCategory, text string) error {
 const (
 	signInText = "Sign in to OpenCode: run opencode auth login in a terminal"
 	// configOnlyText is the limit of writeCallConfig, for the owner.
-	configOnlyText = "Providers defined only in your opencode.json are not used for Watchtower's own AI calls: " +
-		"choose a model of a provider that you signed in to with opencode auth login"
+	configOnlyText = "Watchtower's own AI calls use the providers that you signed in to with opencode auth login, " +
+		"and those of your global opencode.json with the key as {env:NAME} or {file:path}. A project's opencode.json is not used"
 )
 
 // maxDataText bounds, in runes, what an error's data adds to its text.

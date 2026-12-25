@@ -11,10 +11,10 @@ import (
 )
 
 // Models is every model a Watchtower call can use, as `provider/model` in
-// OpenCode's order. It is asked on the calls' own private config, so a
-// provider defined only in the owner's opencode.json is not in it, as it is
-// not offered to a call either (writeCallConfig). OpenCode's own free models
-// are: the owner may name one.
+// OpenCode's order. It is asked on the calls' own private config, so it has
+// the providers of the owner's global config that a call has (writeCallConfig),
+// and none that a call refuses. OpenCode's own free models are in it: the
+// owner may name one.
 func Models(ctx context.Context, e harness.Env) ([]string, error) {
 	bin := setup{}.binary(ctx, e)
 	if err := ctx.Err(); err != nil {
@@ -23,11 +23,16 @@ func Models(ctx context.Context, e harness.Env) ([]string, error) {
 	if bin == "" {
 		return nil, errNoBinary()
 	}
-	dir, err := writeCallConfig(e, noTools)
+	base := os.Environ()
+	owner, err := readOwnerProviders(base)
 	if err != nil {
 		return nil, err
 	}
-	out, err := runEnv(ctx, callEnv(ctx, os.Environ(), bin, dir), bin, "models", "--standalone")
+	dir, err := writeCallConfig(e, noTools, owner)
+	if err != nil {
+		return nil, err
+	}
+	out, err := runEnv(ctx, callEnv(ctx, base, bin, dir), bin, "models", "--standalone")
 	if err != nil {
 		return nil, typeFailure(err)
 	}
@@ -42,6 +47,9 @@ func Models(ctx context.Context, e harness.Env) ([]string, error) {
 			return nil, failure(providers.InvalidOutput, errors.New("OpenCode's list of models has a form this version does not know"))
 		}
 		seen[line] = true
+		if owner.refusalOf(line) != nil {
+			continue
+		}
 		models = append(models, line)
 	}
 	return models, nil

@@ -21,11 +21,42 @@ since: 0.24.0
 | **OpenCode** | The OpenCode command-line tool, version 2 (`opencode`) | Installed and signed in to a provider in OpenCode |
 | **GitHub Copilot** | The GitHub Copilot command-line tool (`copilot`) | Installed and signed in |
 
-OpenCode sends the text to the AI provider you signed in to in OpenCode. It runs the background features and Watchtower's tools and reads images. An automation's AI step gets no provider keys from the environment, so it needs a provider you signed in to with `opencode auth login`; a key set only in the environment is not enough there. It has no PDF reading, web search, project folder reading, Quick Connections, reserve provider or plan limits in Watchtower. A provider you defined only in your own `opencode.json` does not work here.
+OpenCode sends the text to the AI provider you signed in to in OpenCode. It runs the background features and Watchtower's tools and reads images. It has no PDF reading, web search, project folder reading, Quick Connections, reserve provider or plan limits in Watchtower. It can also use [a provider from your own `opencode.json`](#use-a-provider-from-your-opencodejson). An automation's `agent()` step gets no provider key from the environment: sign in with `opencode auth login`, or keep the key in a file (below). An `llm()` step works like any other AI call of Watchtower.
 
 GitHub Copilot runs every background feature, Watchtower's tools and images. It has no PDF reading, web search, commands and file edits, Quick Connections, reserve provider or plan limits in Watchtower.
 
 Setup checks the Claude, Codex, OpenCode or Copilot tool and keeps **Continue** off until it finds one ([Set up Watchtower](../start/setup.md)). When no provider is picked and only Codex is installed, setup picks Codex for you. If Watchtower cannot find the tool, set its path under **Settings → System → AI** (the field shows "Auto-detect"), then press **Test connection**. The main chat also has a provider and model pill for switching per chat. If your company's profile limits providers, the provider picker in **Settings → System → AI** lists only those; a configured provider it forbids shows "(not allowed)" there, and every AI call fails until you pick another.
+
+### Use a provider from your opencode.json
+<!-- learn
+id: ai-opencode-own-provider
+title: Use your own OpenCode provider
+text: Write a provider's key in `opencode.json` as `{env:NAME}` or `{file:path}`, and Watchtower's AI calls use it too.
+area: setup
+level: power
+kind: tip
+since: next
+-->
+
+Watchtower's AI calls through OpenCode can use a provider, such as your company's gateway, that you defined in OpenCode's global config folder (`~/.config/opencode`, `opencode.json` or `opencode.jsonc`). Watchtower copies the definition without the key, so write the key as a reference:
+
+- `"apiKey": "{file:~/.secrets/acme-key}"` works everywhere.
+- `"apiKey": "{env:ACME_KEY}"` works only when Watchtower itself has the variable. It does not read your shell profile.
+
+Then type the model as `provider/model` in **Settings → System → AI**. A change in the file counts from the next call.
+
+A provider is refused, and the error names it and says why, when:
+
+- a key is written as plain text (a placeholder such as `none` counts too);
+- another option or header has plain text that Watchtower does not know to be harmless, even when it is not a key;
+- the address has a user name, a `?` part or something that looks like a key;
+- its package is not one that OpenCode documents (`@ai-sdk/…`, `@opencode/ai/…`);
+- the variable is not set, or the key's file is not there;
+- the reference points to the sign-in of another program (another agent, `gh`, AWS, OpenCode's own `auth.json`), `~/.ssh` or Watchtower's own files.
+
+For plain text there are two ways out: write the value as a reference, or remove the field. The rule is strict on purpose: a provider with one unknown harmless option is refused rather than copied with a possible key. `whitelist` and `blacklist` are kept, so a model you blocked stays blocked.
+
+If the file itself is broken, no AI call through OpenCode starts until you fix it. A project's `opencode.json`, and the tools, MCP servers, plugins, agents and default model of yours, are never used here.
 
 ## Light and strong models
 <!-- learn
@@ -50,7 +81,7 @@ Defaults:
 - **Claude:** the aliases `haiku` (light) and `opus` (strong), which move to the newest model of each class without a Watchtower update.
 - **Codex:** `gpt-5.6-luna` (light) and `gpt-5.6-sol` (strong), the models the Codex tool offers on a ChatGPT sign-in. A newer model such as `gpt-6-astra` needs an up-to-date Codex: run `codex update`, then type it into **Strong model**.
 - **Ollama / Local:** none, so pick a model; one model then serves both tiers.
-- **OpenCode:** none. While a tier is empty, OpenCode picks a model of the provider you signed in to; Watchtower does not read the default in your own `opencode.json`. To choose one, type it as `provider/model`. OpenCode's own free models work only when you type one.
+- **OpenCode:** none. While a tier is empty, OpenCode picks a model of a provider you signed in to or defined; Watchtower does not read the default in your own `opencode.json`. To choose one, type it as `provider/model`. OpenCode's own free models work only when you type one.
 
 Override either tier in **Light model** and **Strong model**, or press **Provider default** to clear it.
 

@@ -3,8 +3,11 @@ package opencode
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -52,7 +55,8 @@ const (
 	ownPrefix  = serverName + "_"
 )
 
-// configDirs are apart, so that the bytes in each never change.
+// configDirs are apart, so that the bytes in each never change: with providers
+// of the owner's, writeCallConfig adds the hash of what is in the folder.
 var configDirs = map[toolSet]string{
 	noTools: "opencode-llm", ownTools: "opencode-llm-tools", gatedTools: "opencode-llm-gated",
 }
@@ -93,7 +97,7 @@ func allowedTools(tools toolSet) func(name string) bool {
 	return func(string) bool { return false }
 }
 
-// callConfig is the private opencode.json.
+// callConfig is what the private opencode.json always has.
 type callConfig struct {
 	Permissions []permissionRule       `json:"permissions"`
 	Agents      map[string]agentConfig `json:"agents"`
@@ -105,26 +109,29 @@ type agentConfig struct {
 
 // writeCallConfig makes the OPENCODE_CONFIG_DIR of Watchtower's own AI calls,
 // <workspace>/harness/<configDirs>, and returns it. It is the only place that
-// decides what is in the private opencode.json: the permissions, no title
-// agent, and nothing of the owner's config.
+// decides what is in the private config: the permissions, no title agent, and
+// of the owner's global config the providers p, without a key (providercopy.go).
+// Those of the owner's opencode.jsonc are in a file of that name. Tools, MCP
+// servers, plugins, agents and the default model stay out.
 //
 // The title agent names a new session: a second model call with the prompt's
 // text, on the provider's small model, which the owner did not choose. Without
 // it a session just has no name. That "disabled" removes a built-in agent is
 // documented (opencode.ai/docs/agents); no capture proves it for this one.
 //
-// So a provider defined only in the owner's opencode.json does not exist for
-// these calls, however signed in AuthStatus says the owner is. A stored
-// sign-in does: it is in OpenCode's data folder and resolves under another
-// config folder (capture L0-7). That a provider key in the environment and a
-// local Ollama work here too follows from OpenCode's docs; no capture proves
-// it.
+// A stored sign-in works here: it is in OpenCode's data folder and resolves
+// under another config folder (capture L0-7). That a provider of this file, a
+// provider key in the environment and a local Ollama work here too follows
+// from OpenCode's docs; no capture proves it.
 //
-// Writers: every process of ours that makes a call, all with the same bytes,
-// by temp file and rename, and only when the file differs. So it does not
-// matter who wins, and one that died half-way is repaired by the next.
-// OpenCode may add files of its own.
-func writeCallConfig(e harness.Env, tools toolSet) (string, error) {
+// Writers: every process of ours that makes a call, lists the models or checks
+// the sign-in for a call, by temp file and rename, and only when a file
+// differs. A folder with providers has the hash of its bytes in its name, so
+// all writers of one folder write the same: it does not matter who wins, a
+// call never starts on the definitions of another, and one that died half-way
+// is repaired by the next. A folder of older definitions stays, because a
+// running call can have it; it has no key. OpenCode may add files of its own.
+func writeCallConfig(e harness.Env, tools toolSet, p ownerProviders) (string, error) {
 	if e.Config == nil || e.Config.ActiveWorkspace == "" {
 		return "", isolationError(errors.New("no active workspace"))
 	}
@@ -135,26 +142,59 @@ func writeCallConfig(e harness.Env, tools toolSet) (string, error) {
 	if err := fsutil.MakePrivateDir(dir); err != nil {
 		return "", isolationError(err)
 	}
-	for _, d := range []string{"harness", configDirs[tools]} {
+	docs, err := callDocuments(tools, p)
+	if err != nil {
+		return "", isolationError(err)
+	}
+	name := configDirs[tools]
+	if len(p.docs) > 0 {
+		hash := sha256.New()
+		for _, d := range docs {
+			fmt.Fprintf(hash, "%s %d\n%s", d.name, len(d.raw), d.raw)
+		}
+		name += "-" + hex.EncodeToString(hash.Sum(nil))[:16]
+	}
+	for _, d := range []string{"harness", name} {
 		dir = filepath.Join(dir, d)
 		if err := ensureDir(dir); err != nil {
 			return "", isolationError(err)
 		}
 	}
-	doc, err := json.Marshal(callConfig{Permissions: callPermissions(tools), Agents: map[string]agentConfig{"title": {Disabled: true}}})
-	if err != nil {
-		return "", isolationError(err)
-	}
-	path := filepath.Join(dir, configName)
-	if isPlainFile(path) {
-		if old, err := os.ReadFile(path); err == nil && bytes.Equal(old, doc) {
-			return dir, nil
+	for _, d := range docs {
+		path := filepath.Join(dir, d.name)
+		if isPlainFile(path) {
+			if old, err := os.ReadFile(path); err == nil && bytes.Equal(old, d.raw) {
+				continue
+			}
+		}
+		if err := writeFile(path, d.raw, 0o600); err != nil {
+			return "", isolationError(err)
 		}
 	}
-	if err := writeFile(path, doc, 0o600); err != nil {
-		return "", isolationError(err)
-	}
 	return dir, nil
+}
+
+// callDocument is one file of the private config folder.
+type callDocument struct {
+	name string
+	raw  json.RawMessage
+}
+
+func callDocuments(tools toolSet, p ownerProviders) ([]callDocument, error) {
+	base, err := json.Marshal(callConfig{Permissions: callPermissions(tools), Agents: map[string]agentConfig{"title": {Disabled: true}}})
+	if err != nil {
+		return nil, err
+	}
+	docs := []callDocument{{configName, base}}
+	for _, d := range p.docs {
+		if d.name != configName {
+			docs = append(docs, callDocument{d.name, d.cfg.raw()})
+			continue
+		}
+		cfg, _ := parseObject(base)
+		docs[0].raw = append(cfg, d.cfg...).raw()
+	}
+	return docs, nil
 }
 
 func isPlainFile(path string) bool {
@@ -176,18 +216,24 @@ func callEnv(ctx context.Context, base []string, bin, configDir string) []string
 	return append(probeEnv(ctx, base, bin), configDirEnv+"="+configDir)
 }
 
-// baseKey carries the environment a call starts from in its context.
+// baseKey carries a callBase in a context.
 type baseKey struct{}
 
-// withBase makes every CLI call for ctx (run: `--version`, `auth list`,
-// `models`) get what the call's own `opencode acp` gets of base, so none has
-// more than it, and a sign-in is only one that it has too.
-func withBase(ctx context.Context, base []string) context.Context {
-	return context.WithValue(ctx, baseKey{}, base)
+// callBase is what every process of one call starts from.
+type callBase struct {
+	env       []string
+	configDir string
 }
 
-// probeEnv is callEnv but for the config folder: a provider only the owner's
-// opencode.json has counts for the sign-in, and modelRefusal tells of it.
+// withBase makes every CLI call for ctx (run: `--version`, `auth list`,
+// `models`) get what the call's own `opencode acp` gets of base, and its
+// config folder, so none has more than it, and a sign-in is only one that it
+// has too.
+func withBase(ctx context.Context, base []string, configDir string) context.Context {
+	return context.WithValue(ctx, baseKey{}, callBase{base, configDir})
+}
+
+// probeEnv is callEnv but for the config folder.
 func probeEnv(ctx context.Context, base []string, bin string) []string {
 	env := make([]string, 0, len(base)+4)
 	for _, kv := range aiconsent.OwnerEnv(base) {
