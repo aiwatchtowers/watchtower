@@ -2,10 +2,12 @@ package sessionstart
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -185,28 +187,34 @@ func TestForSessionForeignHookFileIsANotice(t *testing.T) {
 }
 
 // Only the hook sentence of the agent itself is taken out of a notice.
+// The shared table of the Go/Swift pair: HookNoticeTests (Desktop) runs the
+// same file. {name} in a case is one of its texts.
 func TestWithHookNotice(t *testing.T) {
 	agent, err := harness.Lookup(perSessionKind)
 	require.NoError(t, err)
-	old, now := hookNotice(agent, errors.New("a: b. c")), hookNotice(agent, errors.New("other"))
-	doubt := checkNotice(agent, "the folder /opt/acme is not there")
-	for name, c := range map[string]struct{ held, sentence, want string }{
-		"nothing":            {"", "", ""},
-		"kept as it is":      {"Placed.  Twice", "", "Placed.  Twice"},
-		"added":              {"Placed.", now, "Placed. " + now},
-		"added alone":        {"", now, now},
-		"cleared":            {old, "", ""},
-		"cleared after":      {"Placed. " + old, "", "Placed."},
-		"cleared in between": {"Placed. " + old + " Setup failed.", "", "Placed. Setup failed."},
-		"replaced":           {"Placed. " + old, now, "Placed. " + now},
-		"before the setup":   {"Placed. " + SetupNotRunPrefix + "make", now, "Placed. " + now + " " + SetupNotRunPrefix + "make"},
-		"cleared before it":  {"Placed. " + old + " " + SetupNotRunPrefix + "make", "", "Placed. " + SetupNotRunPrefix + "make"},
-		"both kinds":         {"Placed. " + old + " " + doubt + " " + SetupNotRunPrefix + "make", doubt, "Placed. " + doubt + " " + SetupNotRunPrefix + "make"},
-		"the doubt cleared":  {"Placed. " + doubt, "", "Placed."},
-		"both cleared":       {old + " " + doubt, "", ""},
-		"another agent's":    {"Watchtower's Acme hooks are not installed, x", "", "Watchtower's Acme hooks are not installed, x"},
-	} {
-		assert.Equal(t, c.want, withHookNotice(c.held, agent, c.sentence), name)
+	b, err := os.ReadFile(filepath.Join("testdata", "start_notice.json"))
+	require.NoError(t, err)
+	var f struct {
+		Agent string
+		Texts map[string]string
+		Cases []struct{ Name, Held, Sentence, Want string }
+	}
+	require.NoError(t, json.Unmarshal(b, &f))
+	require.Equal(t, agent.Info().DisplayName, f.Agent)
+	assert.Equal(t, hookNotice(agent, errors.New("a: b. c")), f.Texts["old"])
+	assert.Equal(t, hookNotice(agent, errors.New("other")), f.Texts["now"])
+	assert.Equal(t, checkNotice(agent, "the folder /opt/acme is not there"), f.Texts["doubt"])
+	assert.Equal(t, SetupNotRunPrefix, f.Texts["setup"])
+	var pairs []string
+	for name, text := range f.Texts {
+		pairs = append(pairs, "{"+name+"}", text)
+	}
+	fill := strings.NewReplacer(pairs...).Replace
+	require.NotEmpty(t, f.Cases)
+	for _, c := range f.Cases {
+		got := withHookNotice(fill(c.Held), agent, fill(c.Sentence))
+		assert.Equal(t, fill(c.Want), got, c.Name)
+		assert.Equal(t, got, withHookNotice(got, agent, fill(c.Sentence)), "%s, once more", c.Name)
 	}
 }
 

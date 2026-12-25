@@ -102,18 +102,19 @@ func hookNotice(agent harness.Harness, err error) string {
 }
 
 // withHookNotice is the start notice held with agent's sentences of an
-// earlier launch (hookNotice, checkNotice) replaced by sentence, this
-// launch's ("" = it has none); everything else in it (the placement, the
-// setup command) stays. The setup command's line ends with the command the
-// owner copies, so the sentence goes before it.
+// earlier launches (hookNotice, checkNotice), every copy of them, replaced by
+// sentence, this launch's ("" = it has none); everything else in it (the
+// placement, the setup command, a head without its tail) stays. The setup command's line ends with the command the
+// owner copies, so the sentence goes before it. Swift twin: HookNotice
+// (HookNotice.swift); both run testdata/start_notice.json.
 func withHookNotice(held string, agent harness.Harness, sentence string) string {
 	kept := []string{held}
 	for _, frame := range [][2]string{{hookNoticeHead, hookNoticeTail}, {checkNoticeHead, checkNoticeTail}} {
-		for i, part := range kept {
-			if before, rest, ok := strings.Cut(part, fmt.Sprintf(frame[0], agent.Info().DisplayName)); ok {
-				_, after, _ := strings.Cut(rest, frame[1])
+		head := fmt.Sprintf(frame[0], agent.Info().DisplayName)
+		for i := 0; i < len(kept); i++ { // the text after a sentence is the next part
+			before, rest, _ := strings.Cut(kept[i], head)
+			if _, after, ok := strings.Cut(rest, frame[1]); ok {
 				kept = slices.Replace(kept, i, i+1, before, after)
-				break
 			}
 		}
 	}
