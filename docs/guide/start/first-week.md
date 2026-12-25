@@ -63,9 +63,9 @@ Details: [Targets](../features/targets.md) and [Inbox](../features/inbox.md).
 
 Your calendar is synced by now, so use it.
 
-- **Try:** open **Calendar**, click an event with other people and click **Prepare**. Later, click **Record** on a call.
+- **Try:** open **Meetings**, click an event with other people and click **Prepare**. Later, click **Record** on a call.
 - **See:** talking points, open items and a **Missing Context** note for attendees it could not match. A recording gets a transcript, a recap and action items.
-- **Needs:** a connected calendar, or the tab stays hidden. Recording needs macOS 14.4 or later and two macOS permissions on first use.
+- **Needs:** a connected calendar for your meetings. Recording works without one, and needs macOS 14.4 or later and two macOS permissions on first use.
 
 Details: [Calendar and meeting prep](../features/calendar-and-meeting-prep.md) and [Meeting recording](../features/meeting-recording.md).
 

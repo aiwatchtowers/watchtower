@@ -1,6 +1,6 @@
 # Calendar and meeting prep
 
-The **Calendar** tab puts your meetings and recordings into one timeline, and prepares you for a meeting from what Watchtower already knows about the people in it. It works with Google Calendar and with CalDAV or ICS calendars.
+The **Meetings** tab puts your meetings and recordings into one timeline, and searches your recordings. It also prepares you for a meeting from what Watchtower already knows about the people in it. It works with Google Calendar and with CalDAV or ICS calendars.
 
 ## Why use it
 
@@ -18,7 +18,7 @@ The list covers the last `calendar.history_days` days (30 by default) and the ne
 <!-- learn
 id: calendar-connect
 title: Connect your calendar
-text: Connect Google Calendar or add a CalDAV or ICS calendar, and the **Calendar** tab appears in the sidebar.
+text: Connect Google Calendar or add a CalDAV or ICS calendar to see your meetings in **Meetings**.
 area: meetings
 level: basics
 kind: feature
@@ -31,13 +31,17 @@ The daemon syncs calendars on every cycle (every 15 minutes by default) and once
 
 Google Calendar fetches `calendar.sync_days_ahead` days ahead (7 by default). Change it with **Sync days ahead** in **Connections → Google** (2, 3, 5, 7 or 14); the list itself only shows 7. Add CalDAV and ICS calendars under **Connections → Calendar** with **Add Calendar**.
 
-Connecting a calendar is also what makes the **Calendar** tab appear in the sidebar. With no calendar connected the tab stays hidden.
+### Without a calendar
+
+The **Meetings** tab is in the menu with or without a calendar, and **Record** is in its header. With recordings but no calendar, it lists every recording, newest first. Above them it says **Connect a calendar to see your meetings here.** and has a **Connect** button.
+
+When a Google account can't sync, a banner with **Reconnect** stands there instead of that line. With no calendar and no recordings, the tab offers **Connect Google Calendar** and **Connect iCloud / CalDAV / ICS calendar**. Without a calendar, the meeting named in a recording's **Linked to:** line doesn't open.
 
 ### What Prepare reads
 <!-- learn
 id: calendar-prepare
 title: Prepare for a meeting
-text: Click an event in **Calendar** and press **Prepare** for talking points from Slack, Jira and people cards.
+text: Click an event in **Meetings** and press **Prepare** for talking points from Slack, Jira and people cards.
 area: meetings
 level: basics
 kind: feature
@@ -46,7 +50,7 @@ action: nav:calendar
 requires: source:calendar
 -->
 
-**Prepare** runs only when you click it, here in Calendar; nothing is prepared in advance. It builds the prep from:
+**Prepare** runs only when you click it, here in **Meetings**; nothing is prepared in advance. It builds the prep from:
 
 - the attendees' people cards and their last 7 days of activity
 - tracks and digests that involve them
@@ -87,13 +91,34 @@ action: nav:calendar
 requires: source:calendar
 -->
 
-1. Open the **Calendar** tab and click an event. The detail pane shows the agenda and attendees.
+1. Open the **Meetings** tab and click an event. The detail pane shows the agenda and attendees.
 2. Click **Prepare**. The prep opens in the pane; **Refresh** makes a new one.
 3. To steer it, type into **Your Notes** and click **Regenerate with notes**.
 4. Click **Join** to open the meeting link. If **Auto-record on join** is on (the default, under **Settings → Meetings**) and nothing is recording, Join also starts a recording linked to the event.
-5. Click **Record** for the event itself, or **Record** in the list header for a meeting that has no event.
+5. Click **Record** for the event itself, or **Record** in the tab's header for a meeting that has no event.
 
 To change reminders, open [Notifications](notifications.md) in the sidebar: the **Meeting reminder** row of **Meetings** (Mac and iPhone) and **Remind before a meeting** (0 to 60 minutes; 0 is **Off**).
+
+### Find a recording
+<!-- learn
+id: calendar-find-recording
+title: Find an old recording
+text: In **Meetings**, click the magnifying glass and type a word, a name or a title from the recording.
+area: meetings
+level: next
+kind: feature
+since: next
+action: nav:calendar
+-->
+
+Click the magnifying glass in the **Meetings** header and type in **Word, person or title**. It searches all your recordings: titles, meeting names, people, notes and transcripts. With a calendar connected the magnifying glass is always there; without one it appears once you have a recording.
+
+A recording matches when every word you type starts a word somewhere in it. Letter case doesn't matter, "ё" matches "е", and accents on Latin letters are ignored. Click the magnifying glass again or press Esc to close the search.
+
+- **Filter:** **When** (**7 days**, **30 days** or **Pick a day…**), **Person** (one at a time) and **Only** (**With notes**, **With recap**, **No meeting**, **Private**). A recording must match every filter you set, and each shows as a chip you can remove.
+- **Ask AI:** opens the chat with your words and filters in the message field. Nothing is sent until you send it. The message carries the chosen person's name, even one known only from a private recording, so check it first.
+
+The search finds [private recordings](meeting-recording-private-and-export.md), and the chat does not. So **Ask AI** is hidden while **Private** is on.
 
 ### What the prep contains
 <!-- learn
@@ -114,8 +139,10 @@ No recording? In the same pane, **Recap from text** under **Meeting Notes** writ
 
 ## When it's empty or wrong
 
-- **No Calendar tab:** no Google Calendar or CalDAV/ICS calendar is connected. Connect one in **Connections**.
-- **"No meetings yet":** the tab is there but nothing has synced. A banner above the list says why.
+- **"Connect a calendar to see your meetings here.":** no calendar is connected. Click **Connect**; if a Google account can't sync, a **Reconnect** banner shows instead.
+- **Only recordings, and no such line:** see [Calendar events are missing](../troubleshooting/calendar-events-missing.md).
+- **"Couldn't check your calendars":** click **Try again**.
+- **"No meetings yet":** nothing has synced, or no calendar is connected. A banner or the connect buttons say which.
 - **"Calendar sync is off":** Google Calendar is connected but sync is switched off. Click **Turn On Calendar Sync**.
 - **"Watchtower isn't running"** (the banner at the top of the window): click **Start**.
 - **"Google Calendar for … can't sync":** the reason follows. Click **Reconnect** if it keeps failing.

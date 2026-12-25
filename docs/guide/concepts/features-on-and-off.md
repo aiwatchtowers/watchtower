@@ -104,7 +104,7 @@ Which source each feature waits for:
 - Slack Digests, Tracks, People Cards and Ideas need Slack.
 - Stream Digests need Jira or mail.
 - Briefing, Day Plan, Memory and Attention detection accept any connected source.
-- Calendar needs a calendar.
+- The meetings on the **Meetings** tab need a calendar.
 
 The brief, the plan and the Inbox's messages also need Watchtower to know who you are. Until a source supplies your identity they show no time at all; see [Sources and accounts](sources-and-accounts.md#why-watchtower-needs-to-know-who-you-are).
 
