@@ -98,6 +98,48 @@ final class InboxAgentButtonLocalOnlyTests: XCTestCase {
         XCTAssertNil(appState.workbenchesViewModel?.takeBoardFocus(projectID: projectID))
     }
 
+    /// The Agent button's help, which every redraw asks for, says what the
+    /// setting was at launch, at the last activation or after the last change on
+    /// the screen: drawing it never reads config.yaml.
+    func testAnAgentButtonsHelpFollowsTheSettingWithoutReadingTheFile() async throws {
+        let state = try XCTUnwrap(appState)
+        let file = folder.appendingPathComponent("config.yaml").path
+        func help() throws -> String {
+            let buttons = InboxCardButtons(card: card, navScreens: [], onCommand: { _ in },
+                                           workbenches: state.inboxWorkbenches, targets: InboxTargetButtonSource())
+            return try buttons.environment(state).inspect().find(button: "Ask").help().string()
+        }
+        let starts = "Hands this card to an agent in acme. Task:\nFix it"
+        let creates = "Creates a task in acme; you start it. Task:\nFix it"
+        try LocalOnlyConfigFile.write(LocalOnlyConfigFile.on("email"), to: file)
+        try LocalOnlySettings.$testConfigPath.withValue(file) {
+            XCTAssertEqual(try help(), starts, "the file is not read yet")
+            state.reloadLocalOnly()
+            XCTAssertEqual(try help(), creates)
+        }
+
+        // As a change on the screen, which the CLI wrote.
+        let off = "ai:\n  local_only:\n    enabled: false\n    sources: []\n"
+        let cli = LocalOnlyCLI()
+        cli.answer("set", #"{"saved":true,"waiting":0}"#)
+        let model = state.makeLocalOnlySettings { cli }
+        try LocalOnlyConfigFile.write(off, to: file)
+        XCTAssertEqual(try help(), creates, "a redraw does not look at the file")
+        await LocalOnlySettings.$testConfigPath.withValue(file) { await model.change(.enabled(false)) }
+        XCTAssertEqual(try help(), starts)
+
+        // As an edit made outside while another app was in front.
+        let center = NotificationCenter()
+        let refresher = state.makeBackgroundAIRefresher(center: center)
+        refresher.start()
+        defer { refresher.stop() }
+        try LocalOnlyConfigFile.write(LocalOnlyConfigFile.on("email"), to: file)
+        LocalOnlySettings.$testConfigPath.withValue(file) {
+            center.post(name: NSApplication.didBecomeActiveNotification, object: nil)
+        }
+        XCTAssertEqual(try help(), creates)
+    }
+
     /// Hand to Agent… is the owner's own order, and its text leaves the raw parts out.
     func testHandToAgentStartsAtOnceEitherWay() async throws {
         _ = try await press(["Hand to Agent…"], config: LocalOnlyConfigFile.on("email"))
