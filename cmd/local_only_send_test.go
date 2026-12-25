@@ -11,6 +11,7 @@ import (
 
 	"watchtower/internal/config"
 	"watchtower/internal/digest"
+	"watchtower/internal/localonly"
 	"watchtower/internal/providerrouting"
 	"watchtower/internal/providers"
 	"watchtower/internal/sessions"
@@ -43,6 +44,8 @@ func requireNotSent(t *testing.T, leaf *sendLeaf, err error) {
 	t.Helper()
 	require.Error(t, err)
 	assert.True(t, digest.ProviderDeferred(err), "no attempt is spent: %v", err)
+	assert.NotNil(t, localonly.AsWait(err), "the work waits: %v", err)
+	assert.True(t, localonly.NotSent(err), "no tokens are charged: %v", err)
 	assert.Zero(t, leaf.sent, "the raw text went to the cloud after the tick")
 }
 
@@ -64,6 +67,7 @@ func TestLocalOnlySend_TickWhileWaitingForAWorker(t *testing.T) {
 	}
 	for name, call := range calls {
 		t.Run(name, func(t *testing.T) {
+			emptyOllama(t)
 			cfg, write := localOnlyConfig(t, switchOff)
 			pool := sessions.NewSessionPool(1)
 			t.Cleanup(pool.Close)
@@ -98,6 +102,7 @@ func TestLocalOnlySend_TickWhileWaitingForAWorker(t *testing.T) {
 func TestLocalOnlySend_TickBetweenTwoProviders(t *testing.T) {
 	for name, image := range map[string]bool{"text": false, "image": true} {
 		t.Run(name, func(t *testing.T) {
+			emptyOllama(t)
 			cfg, write := localOnlyConfig(t, switchOff)
 			cfg.AI.Provider, cfg.AI.ConfiguredProvider = "claude", "claude"
 			cfg.AI.Fallback = config.AIFallbackConfig{Enabled: true, Provider: "codex"}

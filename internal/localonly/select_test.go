@@ -11,6 +11,7 @@ import (
 
 	"watchtower/internal/config"
 	"watchtower/internal/digest"
+	"watchtower/internal/ollama"
 	"watchtower/internal/providerrouting"
 )
 
@@ -311,6 +312,48 @@ func TestCheckLeaving(t *testing.T) {
 	r.readErr = errors.New("broken file")
 	requireWaitReason(t, CheckLeaving(ctx, r.d.Settings, false), SettingsUnread)
 	assert.NoError(t, CheckLeaving(background("digest.daily"), r.d.Settings, false), "nothing raw, nothing read")
+}
+
+// A tick while a call waits to be sent is a second look at the choice, one and
+// no more: the caller gets a local reply or an ordinary Waiting.
+func TestGuard_TickBeforeTheSendDecidesOnceMore(t *testing.T) {
+	leaf := func(r *rig, sources ...[]string) func(context.Context, int, string) (string, error) {
+		return func(ctx context.Context, n int, _ string) (string, error) {
+			r.setting.LocalOnly.Sources = []string{config.LocalOnlySlack}
+			err := CheckLeaving(ctx, r.d.Settings, false)
+			r.setting.LocalOnly.Sources = sources[n-1]
+			return "cloud", err
+		}
+	}
+	slack := []string{config.LocalOnlySlack}
+
+	t.Run("the local model answers", func(t *testing.T) {
+		r := newRig(t)
+		r.cloud.on = leaf(r, slack)
+		text, err := call(background("digest.channel"), r.wrap())
+		require.NoError(t, err)
+		assert.Equal(t, localReply, text)
+		assert.Len(t, r.cloud.tags(), 1)
+		assert.Len(t, r.local.tags(), 1)
+	})
+	t.Run("the local model is away", func(t *testing.T) {
+		r := newRig(t)
+		r.state = ollama.State{Reachable: true}
+		r.cloud.on = leaf(r, slack)
+		_, err := call(background("digest.channel"), r.wrap())
+		requireWaitReason(t, err, ModelMissing)
+		assert.True(t, NotSent(err))
+	})
+	t.Run("unticked and ticked again", func(t *testing.T) {
+		r := newRig(t)
+		r.cloud.on = leaf(r, nil, nil)
+		_, err := call(background("digest.channel"), r.wrap())
+		require.NotNil(t, AsWait(err), "%v", err)
+		assert.True(t, digest.ProviderDeferred(err))
+		assert.True(t, NotSent(err))
+		assert.Len(t, r.cloud.tags(), 2, "no loop")
+		assert.Empty(t, r.local.tags())
+	})
 }
 
 func requireWaitReason(t *testing.T, err error, want Reason) {
