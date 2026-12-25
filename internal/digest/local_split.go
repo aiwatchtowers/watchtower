@@ -102,8 +102,8 @@ func (p *Pipeline) generateFitting(ctx context.Context, e batchEntry, agg *batch
 			return e, result, usage, pv, err
 		}
 		if less.msgs[0].TSUnix != e.msgs[0].TSUnix { // cut at the front, not into a half
-			p.logger.Printf("digest: channel %s: left out %d message(s) at %.0f, the second the last digest ended on: too long for the local model",
-				e.channelID, e.visibleCount-less.visibleCount, e.msgs[0].TSUnix)
+			p.logger.Printf("digest: channel %s: left out %d message(s) of the second the last digest ended on: too long for the local model",
+				e.channelID, e.visibleCount-less.visibleCount)
 		}
 		e = less
 		if _, sent := localItemFailure(err); sent && (ctx.Err() != nil || !agg.takeCall()) {
