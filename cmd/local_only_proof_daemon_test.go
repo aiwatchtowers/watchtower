@@ -13,20 +13,15 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"watchtower/internal/briefing"
-	"watchtower/internal/customtracks"
 	"watchtower/internal/daemon"
-	"watchtower/internal/dayplan"
-	"watchtower/internal/guide"
-	"watchtower/internal/inbox"
-	"watchtower/internal/meeting"
+	"watchtower/internal/db"
 	"watchtower/internal/prompts"
-	"watchtower/internal/targets"
 )
 
-// daemonCycle runs one cycle of a daemon wired with the pipelines of
-// runSyncDaemon and without sources, writing the daemon's log. The cycle's last
-// phase relaunches a spec review that never started: that ends the run.
+// daemonCycle runs one cycle of a daemon with the pipelines runSyncDaemon gives
+// it (wireDaemonPipelines) and without sources, writing the daemon's log. The
+// cycle's last phase relaunches a spec review that never started: that ends the
+// run.
 func daemonCycle(t *testing.T, e *proofEnv) {
 	t.Helper()
 	f, err := os.OpenFile(syncLogFilePath(e.cfg), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
@@ -43,33 +38,7 @@ func daemonCycle(t *testing.T, e *proofEnv) {
 	defer gen.pool.Close()
 	d.SetAIWorkerPool(gen.pool)
 	d.SetRoutingJob(gen.bindSync)
-	digests, tracks := newLinkedDigestPipeline(e.cfg, e.d, gen, logger)
-	d.SetDigestPipeline(digests)
-	d.SetTracksPipeline(tracks)
-	store := prompts.New(e.d, nil)
-	people := guide.New(e.d, e.cfg, gen, logger)
-	people.SetPromptStore(store)
-	d.SetPeoplePipeline(people)
-	brief := briefing.New(e.d, e.cfg, gen, logger)
-	brief.SetPromptStore(store)
-	d.SetBriefingPipeline(brief)
-	inboxPipe := inbox.New(e.d, e.cfg, gen, logger)
-	inboxPipe.SetPromptStore(store)
-	d.SetInboxPipeline(inboxPipe)
-	wireIdeasPipeline(d, e.d, e.cfg, gen, logger)
-	wireReactionCommandsPipeline(d, e.d, e.cfg, gen, logger)
-	wireMemoryPipelineWithGenerator(d, e.d, e.cfg, gen, logger)
-	nextStep := targets.New(e.d, &e.cfg.Targets, gen, nil, e.cfg.Digest.Language, logger)
-	nextStep.SetPromptStore(store)
-	d.SetNextStepPipeline(nextStep)
-	d.SetCustomTracksPipeline(customtracks.New(e.d, gen, e.cfg.Digest.Language, logger))
-	plans := dayplan.New(e.d, e.cfg, gen, logger)
-	plans.SetPromptStore(store)
-	d.SetDayPlanPipeline(plans)
-	d.SetMediaPipeline(newMediaPipeline(e.cfg, e.d, gen, logger))
-	meetings := meeting.New(e.d, e.cfg, gen, logger)
-	meetings.SetPromptStore(store)
-	d.SetMeetingPipeline(meetings)
+	wireDaemonPipelines(d, e.cfg, e.d, gen, nil, logger)
 
 	e.exec(t, `UPDATE spec_reviews SET status = 'queued', queued_at = ?, finished_at = ''`, utc(time.Now().Add(-24*time.Hour)))
 	ended := false
@@ -199,6 +168,84 @@ func TestLocalOnlyProof_DaemonLog(t *testing.T) {
 			assert.Empty(t, rawMarks(marksIn(out)), "`watchtower memory index` printed raw text")
 		})
 	}
+}
+
+// daemonWork gives the phases of a cycle something to do.
+func daemonWork(t *testing.T, e *proofEnv) {
+	t.Helper()
+	seedTools(t, e)
+	seedProcessed(t, e)
+	for _, made := range []string{"briefings", "day_plans", "meeting_recaps"} { // nothing was made yet
+		e.exec(t, `DELETE FROM `+made)
+	}
+	// The digest is for the tracks; the messages came after it.
+	e.exec(t, `UPDATE digests SET period_from = ?, period_to = ?`, time.Now().Add(-6*time.Hour).Unix(), time.Now().Add(-5*time.Hour).Unix())
+	e.exec(t, `UPDATE digest_topics SET situations = ?`,
+		`[{"topic":"Budget","type":"collaboration","participants":[{"user_id":"1:U002","role":"initiator"}],"dynamic":"agreed","outcome":"done"}]`)
+	twoPeopleTalk(t, e, time.Now().Add(-4*time.Hour))
+	e.exec(t, `UPDATE meeting_transcripts SET chapters_json = NULL`)
+	for _, tag := range []string{prompts.MeetingRecap, prompts.MeetingChapters} {
+		waits, err := e.d.MarkTranscriptWaiting(tag, e.ids["transcript"], time.Now())
+		require.NoError(t, err)
+		require.True(t, waits)
+	}
+	markedReaction(t, e)
+	e.cfg.ReactionCommands.Enabled = true
+	watched, err := e.d.CreateCustomTrack(db.Track{AssigneeUserID: "U001", Text: "The budget", Instruction: "the budget"})
+	require.NoError(t, err)
+	e.exec(t, `UPDATE tracks SET last_run_at = ? WHERE id = ?`, utc(time.Now().Add(-24*time.Hour)), watched)
+}
+
+// daemonRawTags are the calls with raw text a cycle over daemonWork makes: at
+// least one of each phase that has such a call. Pictures are not among them: no
+// local model takes one (TestLocalOnlyProof_Pictures).
+var daemonRawTags = []string{
+	"reactioncmd.command", "digest.channel", "meeting.recap", "meeting.chapters", "customtrack.run", "tracks.extract_batch",
+	"people.reduce", "ideas.digest_email", "ideas.consolidate", "memory.extract_episodes", "memory.extract_email_episodes", "briefing.daily",
+}
+
+// The pipelines the daemon is really wired with: with every source ticked the
+// model on this Mac gets each raw call of a cycle and the cloud none. With
+// nothing ticked the cloud gets them all, so no phase is missing here.
+func TestLocalOnlyProof_DaemonCalls(t *testing.T) {
+	run := func(t *testing.T, ticked []string) *proofEnv {
+		e := newProofEnv(t, proofRun{provider: "claude", ticked: ticked}, []answer{{text: "no JSON"}})
+		daemonWork(t, e)
+		e.local.reply = quotingReply(t, e)
+		daemonCycle(t, e)
+		raw, err := os.ReadFile(syncLogFilePath(e.cfg))
+		require.NoError(t, err)
+		t.Logf("log:\n%s", raw)
+		return e
+	}
+	t.Run("everything ticked", func(t *testing.T) {
+		e := run(t, proofSources)
+		assert.Subset(t, e.cloud.calls.tagsOf("ollama"), daemonRawTags, "the model on this Mac does the work")
+		for _, tag := range e.cloud.calls.cloudTags() {
+			assert.NotContains(t, rawTags(proofSources...), tag, "a call that may hold raw text went to the cloud")
+		}
+		assert.Empty(t, rawMarks(marksIn(joinStarts(e.cloud.starts(t)))), "raw text left this Mac")
+	})
+	t.Run("nothing ticked", func(t *testing.T) {
+		e := run(t, nil)
+		assert.Subset(t, e.cloud.calls.cloudTags(), daemonRawTags)
+		assert.Equal(t, proofSources, sourcesIn(marksIn(joinStarts(e.cloud.starts(t)))))
+		assert.Empty(t, e.local.payload(), "the local model is for ticked sources only")
+	})
+}
+
+// What no cycle of the proof runs is pinned in the source: the built-ins and the
+// automations get the daemon's own guarded generator, and the sessions of the
+// chat engine this daemon's config file, whose setting they judge by.
+func TestLocalOnlyProof_DaemonWiring(t *testing.T) {
+	daemon := funcExprs(t, "sync.go", "runSyncDaemon")
+	for _, call := range []string{
+		"wireDaemonPipelines(d, cfg, database, gen, orchestrators, logger)",
+		"wireBuiltins(d, cfg, database, gen, logger)", "wireAutomations(d, cfg, database, gen, logger)",
+	} {
+		assert.True(t, daemon[call], "runSyncDaemon must call %s", call)
+	}
+	assert.True(t, funcExprs(t, "sync.go", "startChatEngine")["Flags: configScopeArgs()"], "startChatEngine must hand configScopeArgs() on")
 }
 
 // rawMarks drops the markers of quotingReply: a quote in what the local model
