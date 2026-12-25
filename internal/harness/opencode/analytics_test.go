@@ -615,10 +615,11 @@ func TestOpenCodeAnalyticsExportTimesOut(t *testing.T) {
 	g := newAnalyticsRig(t, opencodetest.Script{exportCall: {Hang: true}})
 	r := newReader()
 	r.login = func() []string { return nil }
-	var expire context.CancelCauseFunc
+	started := make(chan context.CancelCauseFunc, 1)
 	r.bound = func(ctx context.Context, d time.Duration) (context.Context, context.CancelFunc) {
 		assert.Equal(t, exportTimeout, d)
-		ctx, expire = context.WithCancelCause(ctx)
+		ctx, expire := context.WithCancelCause(ctx)
+		started <- expire
 		return ctx, func() { expire(nil) }
 	}
 	type answer struct {
@@ -631,7 +632,7 @@ func TestOpenCodeAnalyticsExportTimesOut(t *testing.T) {
 		got <- answer{res, err}
 	}()
 	hang := opencodetest.WaitHang(t, g.bin)
-	expire(context.DeadlineExceeded)
+	(<-started)(context.DeadlineExceeded)
 	a := <-got
 	hang.WaitGone()
 	assert.Error(t, a.err)
