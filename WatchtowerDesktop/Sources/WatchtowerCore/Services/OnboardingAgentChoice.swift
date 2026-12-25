@@ -479,7 +479,8 @@ package struct OnboardingAgentChoice: Equatable, Sendable {
             // came back): nothing opens by itself any more.
             return Self.pressToSignIn
         case .idle, .running:
-            return "Your browser opens to sign in. When it’s done, this closes and Watchtower checks again."
+            let note = selected?.session.setup.signInNote ?? ""
+            return note.isEmpty ? "Your browser opens to sign in. When it’s done, this closes and Watchtower checks again." : note
         case .ended(let code):
             let what = selected.map { outdated.contains($0) } == true ? "Update" : "Sign-in"
             return "\(what) stopped before it finished" + (code.map { " (exit code \($0))." } ?? ".")

@@ -38,6 +38,7 @@ final class SessionAgentTests: XCTestCase {
             }
             XCTAssertEqual(agent.setup.signInArguments, Array(row.loginArgv.dropFirst()), kind.rawValue)
             XCTAssertEqual(agent.setup.loginHelpArguments, Array(row.loginHelpArgv.dropFirst()), kind.rawValue)
+            XCTAssertEqual(agent.setup.signInNote, row.loginNote, kind.rawValue)
             XCTAssertEqual(agent.setup.installDocsURL, row.docsURL, kind.rawValue)
             XCTAssertEqual(agent.setup.nativeRoots, row.nativeRoots, kind.rawValue)
             XCTAssertEqual(agent.setup.updates.count, row.updateKinds.count, kind.rawValue)

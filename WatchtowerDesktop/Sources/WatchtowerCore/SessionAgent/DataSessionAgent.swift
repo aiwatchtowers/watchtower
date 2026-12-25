@@ -249,6 +249,7 @@ extension AgentSetup {
             signInArguments: Array((setup?.loginArgv ?? []).dropFirst()),
             loginHelpArguments: Array((help?.argv ?? []).dropFirst()),
             loginHelp: help?.indentedRow.map(LoginHelpMarker.indentedRow) ?? .text(help?.text ?? ""),
+            signInNote: setup?.loginNote ?? "",
             installDocsURL: row?.docsURL ?? "",
             pathKey: setup?.pathKey ?? "",
             nativeRoots: row?.session?.pathProbeDirs ?? [],

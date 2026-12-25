@@ -110,13 +110,14 @@ type Setup struct {
 	Install Install `json:"install"`
 	Login   Login   `json:"login"`
 	Auth    *Auth   `json:"auth,omitempty"`
-	// PathKey, LegacyPathKey, LoginHelp and Updates are
+	// PathKey, LegacyPathKey, LoginHelp, LoginNote and Updates are
 	// harness.SetupCopy: how the Desktop's onboarding saves a picked binary
 	// (and reads one saved before agents.<id>.path), checks the sign-in
 	// command and updates the CLI.
 	PathKey       string                    `json:"path_key,omitempty"`
 	LegacyPathKey string                    `json:"legacy_path_key,omitempty"`
 	LoginHelp     *harness.LoginHelp        `json:"login_help,omitempty"`
+	LoginNote     string                    `json:"login_note,omitempty"`
 	Updates       map[string]harness.Update `json:"updates,omitempty"`
 }
 
@@ -309,6 +310,7 @@ func rows() []Row {
 			r.Connectors = pr.Connectors
 			r.Setup.PathKey, r.Setup.LegacyPathKey = pr.Setup.PathKey, pr.Setup.LegacyPathKey
 			r.Setup.LoginHelp, r.Setup.Updates = pr.Setup.LoginHelp, pr.Setup.Updates
+			r.Setup.LoginNote = pr.Setup.LoginNote
 		}
 		if l, ok := harness.As[harness.Launcher](h); ok && !c.LaunchViaCLI {
 			rec := l.LaunchRecipe()

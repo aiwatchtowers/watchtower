@@ -31,6 +31,10 @@ func (module) Presentation() harness.Presentation {
 			PathKey:       pathKey,
 			LegacyPathKey: config.LegacyAgentPathKey(string(ID)),
 			LoginHelp:     &harness.LoginHelp{Argv: []string{"opencode", "auth", "login", "--help"}, Text: "opencode auth login"},
+			// `auth login` asks for a provider in the terminal before any
+			// browser opens.
+			LoginNote: "Pick a provider in the terminal below and sign in to it. " +
+				"When it’s done, this closes and Watchtower checks again.",
 			Updates: map[string]harness.Update{
 				"native":       {Args: []string{"upgrade"}},
 				"brew_formula": {Command: "brew upgrade opencode"},

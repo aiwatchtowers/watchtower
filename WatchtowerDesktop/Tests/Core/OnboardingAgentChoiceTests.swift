@@ -469,6 +469,39 @@ final class OnboardingAgentChoiceTests: XCTestCase {
         let panel = try XCTUnwrap(only.setup)
         XCTAssertEqual(panel.title, "Sign in to OpenCode")
         XCTAssertTrue(panel.runsSignIn)
+        // Its sign-in asks for a provider in the terminal before any browser.
+        let line = "Pick a provider in the terminal below and sign in to it. "
+            + "When it’s done, this closes and Watchtower checks again."
+        XCTAssertEqual(panel.signInNote, line)
+        var running = only
+        running.signInStarted()
+        XCTAssertEqual(running.setup?.signInNote, line)
+        XCTAssertEqual(running.setup?.signInNoteWarns, false)
+    }
+
+    /// A row from a CLI that knows no `login_note` decodes, and its sign-in
+    /// reads the browser line.
+    @MainActor
+    func testARowWithoutALoginNoteShowsTheBrowserLine() throws {
+        let saved = AgentRegistry.shared.snapshot
+        addTeardownBlock { @MainActor in AgentRegistry.shared.replace(saved) }
+        var json = try XCTUnwrap(JSONSerialization.jsonObject(with: AgentRegistry.bundledData) as? [String: Any])
+        json["harnesses"] = try XCTUnwrap(json["harnesses"] as? [[String: Any]]).map { row in
+            var row = row
+            var setup = row["setup"] as? [String: Any]
+            setup?["login_note"] = nil
+            row["setup"] = setup
+            return row
+        }
+        let data = try JSONSerialization.data(withJSONObject: json)
+        AgentRegistry.shared.replace(try AgentRegistry.decode(data, over: nil))
+        XCTAssertNotNil(AgentRegistry.shared.row("opencode"))
+
+        let only = choice(.notInstalled, .notInstalled, opencode: .signedOut)
+        XCTAssertEqual(
+            only.setup?.signInNote,
+            "Your browser opens to sign in. When it’s done, this closes and Watchtower checks again."
+        )
     }
 
     func testOpenCodeNotInstalledNamesInstallAndSignIn() throws {
