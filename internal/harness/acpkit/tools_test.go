@@ -3,6 +3,7 @@ package acpkit
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 )
@@ -21,10 +22,20 @@ func startWithOurs(t *testing.T, w *watch, scenario string) *Conn {
 	return c
 }
 
+// wantOneLine is the log of one killed agent, with nothing of the call but
+// the tool's name.
+func wantOneLine(t *testing.T, got, tool string) {
+	t.Helper()
+	if strings.Count(got, "\n") != 1 || !strings.Contains(got, tool) || strings.Contains(got, "private") {
+		t.Errorf("logged %q, want one line about %s", got, tool)
+	}
+}
+
 const oursStarts = `{"sessionUpdate":"tool_call","toolCallId":"1","name":"ours_today","status":"pending"}`
 
 // Every sign of a tool that is not allowed kills the agent, here one that is
-// deaf to anything softer.
+// deaf to anything softer. An agent that is not killed ends its turn, so that
+// the test fails and does not hang.
 func TestACPKitToolRefused(t *testing.T) {
 	for name, steps := range map[string][]string{
 		"a call":                        {`{"sessionUpdate":"tool_call","toolCallId":"1","name":"read","status":"pending"}`},
@@ -35,6 +46,12 @@ func TestACPKitToolRefused(t *testing.T) {
 		"another after one of ours":     {oursStarts, `{"sessionUpdate":"tool_call","toolCallId":"2","name":"read"}`},
 		"the id of an allowed call":     {oursStarts, `{"sessionUpdate":"tool_call","toolCallId":"1"}`},
 		"an allowed call turns to read": {oursStarts, `{"sessionUpdate":"tool_call_update","toolCallId":"1","name":"read"}`},
+		"an allowed call, odd name":     {oursStarts, `{"sessionUpdate":"tool_call_update","toolCallId":"1","name":["read"]}`},
+		"an allowed id elsewhere":       {oursStarts, `raw {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"x","update":{"sessionUpdate":"tool_call_update","toolCallId":"1","status":"completed"}}}`},
+		"an update without an id":       {`{"sessionUpdate":"tool_call","name":"ours_today"}`, `{"sessionUpdate":"tool_call_update","status":"completed"}`},
+		"a kind that is no text":        {`{"sessionUpdate":["tool_call"],"toolCallId":"1","name":"read"}`},
+		"no kind":                       {`{"toolCallId":"1","name":"read"}`},
+		"an update that is no object":   {`raw {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s","update":[{"sessionUpdate":"tool_call"}]}}`},
 		"a kind nobody knows yet":       {`{"sessionUpdate":"tool_call_chunk","toolCallId":"1"}`},
 		"a request for permission":      {`ask {"toolCallId":"1","name":"read"}`},
 		"a request without a name":      {`ask {"toolCallId":"1"}`},
@@ -44,9 +61,9 @@ func TestACPKitToolRefused(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			w := newWatch(t)
 			c := startWithOurs(t, w, "ok")
-			_, _, err := prompt(t.Context(), session(t, c), append(steps, "outlive")...)
+			_, _, err := prompt(t.Context(), session(t, c), append(steps, endTurn, "outlive")...)
 			if !errors.Is(err, ErrToolRefused) || errors.Is(err, ErrCrashed) {
-				t.Errorf("Prompt = %v", err)
+				t.Fatalf("Prompt = %v", err)
 			}
 			w.gone()
 			if c.Alive() {
@@ -57,13 +74,118 @@ func TestACPKitToolRefused(t *testing.T) {
 	t.Run("behind the answer", func(t *testing.T) { // which stands
 		w := newWatch(t)
 		c := startWithOurs(t, w, "ok")
-		_, res, err := prompt(t.Context(), session(t, c), endTurn, `{"sessionUpdate":"tool_call","toolCallId":"1","name":"read"}`, "outlive")
-		if err != nil || res.StopReason != "end_turn" {
-			t.Errorf("Prompt = %+v, %v", res, err)
+		s := session(t, c)
+		text := logged(t, func() {
+			_, res, err := prompt(t.Context(), s, endTurn,
+				`{"sessionUpdate":"tool_call","toolCallId":"1","name":"read","title":"private","rawInput":{"path":"private"}}`, "exit 0")
+			if err != nil || res.StopReason != "end_turn" {
+				t.Errorf("Prompt = %+v, %v", res, err)
+			}
+			<-c.done // the agent leaves on its own when it is not killed
+		})
+		if err := c.failure(); !errors.Is(err, ErrToolRefused) {
+			t.Errorf("the Conn ended with %v", err)
 		}
-		<-c.done
 		w.gone()
+		wantOneLine(t, text, `"read"`)
 	})
+}
+
+func startMustAsk(t *testing.T, w *watch, gate PermissionGate) *Conn {
+	t.Helper()
+	s := w.spec("ok")
+	s.Gate, s.MustAsk = gate, true
+	c, err := Start(t.Context(), s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = c.Close() })
+	return c
+}
+
+func update(status string) string {
+	return fmt.Sprintf(`{"sessionUpdate":"tool_call_update","toolCallId":"1","status":%q}`, status)
+}
+
+const (
+	starts = `{"sessionUpdate":"tool_call","toolCallId":"1","name":"t","title":"private","status":"pending"}`
+	output = `{"sessionUpdate":"tool_call_update","toolCallId":"1","status":"in_progress","rawOutput":{"a":"private"}}`
+)
+
+// With Spec.MustAsk a call that ran, and was not allowed, kills the agent.
+func TestACPKitMustAsk(t *testing.T) {
+	yes := gateFunc(allowAll)
+	no := gateFunc(func(context.Context, PermissionRequest) (bool, error) { return false, nil })
+	asks := func(id int, session string) []string { return []string{askAbout(id, session, "1"), answered(id)} }
+	turn := func(parts ...any) (steps []string) {
+		for _, p := range parts {
+			switch p := p.(type) {
+			case string:
+				steps = append(steps, p)
+			case []string:
+				steps = append(steps, p...)
+			}
+		}
+		return append(steps, endTurn)
+	}
+	for name, tc := range map[string]struct {
+		gate  PermissionGate
+		steps []string
+	}{
+		"asked, then run":            {yes, turn(starts, asks(901, "s"), update("in_progress"), output, update("completed"))},
+		"in progress while it asks":  {yes, turn(starts, update("in_progress"), asks(901, "s"), update("completed"))}, // capture L0-9
+		"nothing but the request":    {yes, turn(asks(901, "s"), update("completed"))},
+		"completed is said twice":    {yes, turn(starts, asks(901, "s"), update("completed"), update("completed"))},
+		"rejected":                   {no, turn(starts, update("in_progress"), asks(901, "s"), update("failed"))},
+		"failed before it could ask": {yes, turn(starts, update("failed"))},
+		"the id again, asked again":  {yes, turn(starts, asks(901, "s"), update("completed"), starts, asks(902, "s"), update("completed"))},
+		"rejected, then asked again": {secondTime(), turn(starts, asks(901, "s"), asks(902, "s"), update("completed"))},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c := startMustAsk(t, newWatch(t), tc.gate)
+			_, res, err := prompt(t.Context(), session(t, c), tc.steps...)
+			if err != nil || res.StopReason != "end_turn" || !c.Alive() {
+				t.Errorf("Prompt = %+v, %v", res, err)
+			}
+		})
+	}
+	for name, tc := range map[string]struct {
+		gate  PermissionGate
+		steps []string
+	}{
+		"completed":                {yes, turn(starts, update("in_progress"), update("completed"))},
+		"output":                   {yes, turn(starts, output)},
+		"born completed":           {yes, turn(`{"sessionUpdate":"tool_call","toolCallId":"1","name":"t","status":"completed"}`)},
+		"no id":                    {yes, turn(`{"sessionUpdate":"tool_call","name":"t","status":"completed"}`)},
+		"a status that is no text": {yes, turn(`{"sessionUpdate":"tool_call_update","toolCallId":"1","status":["completed"]}`)},
+		"a kind that is no text":   {yes, turn(`{"sessionUpdate":7,"toolCallId":"1","status":"completed"}`)},
+		"rejected, and run":        {no, turn(starts, asks(901, "s"), update("completed"))},
+		"no gate, and run":         {nil, turn(starts, asks(901, "s"), update("completed"))},
+		"allowed in no session":    {yes, turn(asks(901, "x"), update("completed"))},
+		"another call was allowed": {yes, turn(starts, asks(901, "s"), `{"sessionUpdate":"tool_call_update","toolCallId":"2","name":"t","status":"completed"}`)},
+		"the id again, not asked":  {yes, turn(starts, asks(901, "s"), update("completed"), starts, update("completed"))},
+		"another session":          {yes, turn(starts, asks(901, "s"), `raw {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"x","update":{"sessionUpdate":"tool_call_update","toolCallId":"1","status":"completed"}}}`)},
+	} {
+		t.Run("killed: "+name, func(t *testing.T) {
+			w := newWatch(t)
+			c := startMustAsk(t, w, tc.gate)
+			s := session(t, c)
+			text := logged(t, func() {
+				_, _, err := prompt(t.Context(), s, append(tc.steps, "outlive")...)
+				if !errors.Is(err, ErrToolRefused) {
+					t.Fatalf("Prompt = %v", err)
+				}
+			})
+			w.gone()
+			wantOneLine(t, text, "tool")
+		})
+	}
+}
+
+// secondTime is a gate that rejects once and then allows.
+func secondTime() gateFunc {
+	n := 0
+	return func(context.Context, PermissionRequest) (bool, error) { n++; return n > 1, nil }
 }
 
 // What the agent is allowed to use goes through as without Spec.Tools, and a
@@ -71,7 +193,7 @@ func TestACPKitToolRefused(t *testing.T) {
 func TestACPKitToolAllowed(t *testing.T) {
 	c := startWithOurs(t, newWatch(t), "ok")
 	chunks, res, err := prompt(t.Context(), session(t, c), oursStarts,
-		`{"sessionUpdate":"tool_call_update","toolCallId":"1","status":"in_progress"}`,
+		`{"sessionUpdate":"tool_call_update","toolCallId":"1","name":null,"status":"in_progress"}`, // null is no name
 		`{"sessionUpdate":"tool_call_update","toolCallId":"1","status":"completed"}`,
 		say("a"), endTurn)
 	if err != nil || res.StopReason != "end_turn" || !c.Alive() {

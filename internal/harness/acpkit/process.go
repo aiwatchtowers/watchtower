@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"log/slog"
 	"maps"
 	"os"
@@ -78,6 +79,13 @@ type Spec struct {
 	// it, because the agent can have run the tool by the time it tells of it.
 	// Called from one goroutine at a time.
 	Tools func(name string) bool
+	// MustAsk is for an agent that has to ask before it runs any tool: one
+	// that tells of a call that ran (it completed, or has output) without an
+	// allow of Gate for its id is killed as with Tools, again a second line.
+	// "in_progress" is no sign of it: an agent can say so while it asks. Nor
+	// is "failed": a call that was rejected or had a bad input ends so too, and
+	// the kit cannot tell it from one that ran unasked and failed.
+	MustAsk bool
 	// Grace is how long the agent gets to finish on its own where the kit
 	// waits for it: to exit once it closed its pipes, to read a cancelled
 	// request, to end a cancelled turn, and a process that left the group to
@@ -87,7 +95,7 @@ type Spec struct {
 }
 
 // ErrToolRefused is in the error of a call whose agent was killed for a tool
-// that Spec.Tools does not allow. It is no crash: a new Conn would do the same.
+// that Spec.Tools or Spec.MustAsk does not allow. It is no crash: a new Conn would do the same.
 var ErrToolRefused = errors.New("the agent used a tool it may not use")
 
 // RPCError is the agent's own JSON-RPC error, for the module to type. Its
@@ -125,19 +133,23 @@ func (e *RPCError) Error() string { return fmt.Sprintf("acp error %d: %s", e.Cod
 // The caller always calls Close, also after the agent is gone: Close is what
 // releases the Conn's context, a child of the ctx of Start.
 type Conn struct {
-	cmd    *exec.Cmd
-	stdin  *os.File
-	stdout *os.File
-	stderr *os.File
-	errOut tail
-	rpc    *acp.Connection
-	toSDK  *io.PipeWriter // the agent's lines for rpc
-	grace  time.Duration
-	mcp    []MCPServer
-	gate   PermissionGate
-	tools  func(name string) bool
-	vetted map[string]bool // the ids of tool calls that tools allowed; the pump's own
-	http   bool            // the agent takes http MCP servers
+	cmd     *exec.Cmd
+	stdin   *os.File
+	stdout  *os.File
+	stderr  *os.File
+	errOut  tail
+	rpc     *acp.Connection
+	toSDK   *io.PipeWriter // the agent's lines for rpc
+	grace   time.Duration
+	mcp     []MCPServer
+	gate    PermissionGate
+	tools   func(name string) bool
+	mustAsk bool
+	vetted  map[callKey]bool // the tool calls that tools allowed; the pump's own
+	// granted are the calls the gate allowed, true once they completed. An
+	// entry stays until its id is used anew: an agent can say it twice.
+	granted map[callKey]bool
+	http    bool // the agent takes http MCP servers
 	// deletes: the agent advertises session/delete.
 	deletes bool
 	// What the agent takes in a prompt.
@@ -208,7 +220,9 @@ func newConn(s Spec) *Conn {
 		mcp:         s.MCPServers,
 		gate:        s.Gate,
 		tools:       s.Tools,
-		vetted:      map[string]bool{},
+		mustAsk:     s.MustAsk,
+		vetted:      map[callKey]bool{},
+		granted:     map[callKey]bool{},
 		sending:     make(chan *pending, 1),
 		asked:       map[string]*pending{},
 		kill:        make(chan struct{}),
@@ -543,44 +557,108 @@ func (c *Conn) forward(m message, line []byte) bool {
 	return err == nil
 }
 
-// vet is the error of an agent that uses a tool it may not use (Spec.Tools).
-// It reads every tool call update and permission request, whole or not, in a
-// turn or not.
+// callKey names a tool call: an agent may use an id again in another session.
+type callKey struct{ session, call string }
+
+// toolUse is what an update or a permission request says of a tool call. The
+// fields that decide are raw: a value of another type is no missing one.
+type toolUse struct {
+	Kind   json.RawMessage `json:"sessionUpdate"`
+	ID     string          `json:"toolCallId"`
+	Name   json.RawMessage `json:"name"`
+	Status json.RawMessage `json:"status"`
+	Output json.RawMessage `json:"rawOutput"`
+}
+
+// textOf is the value of a field that is a string or not there ("").
+func textOf(raw json.RawMessage) (s string, ok bool) {
+	return s, !given(raw) || json.Unmarshal(raw, &s) == nil
+}
+
+// vet is the error of an agent that uses a tool it may not use (Spec.Tools,
+// Spec.MustAsk). It reads every tool call update and permission request, whole
+// or not, in a turn or not. The log has one line about it, because the error
+// itself is lost when the answer is already there: the tool's name, never what
+// the call was about.
 func (c *Conn) vet(m message) error {
-	type toolUse struct {
-		Kind string `json:"sessionUpdate"`
-		ID   string `json:"toolCallId"`
-		Name string `json:"name"`
-	}
 	var p struct {
+		Session  string  `json:"sessionId"`
 		Update   toolUse `json:"update"`
 		ToolCall toolUse `json:"toolCall"`
 	}
-	if c.tools == nil {
+	if c.tools == nil && !c.mustAsk {
 		return nil
 	}
-	_ = json.Unmarshal(m.Params, &p) // an odd field stays empty, and is refused for that
-	use := p.ToolCall
+	// What is not there or of another type stays empty. An empty kind, name or
+	// id lets nothing through that would not pass without it.
+	_ = json.Unmarshal(m.Params, &p)
+	use, kind := p.ToolCall, ""
 	switch m.Method {
 	case acp.ClientMethodSessionRequestPermission:
 	case acp.ClientMethodSessionUpdate:
 		use = p.Update
-		if !strings.HasPrefix(use.Kind, "tool_call") {
+		var ok bool
+		if kind, ok = textOf(use.Kind); !ok || kind == "" {
+			return c.refuse("", "an update does not say what it is") // it can be a tool call
+		}
+		if !strings.HasPrefix(kind, "tool_call") {
 			return nil
 		}
 	default:
 		return nil
 	}
+	name, ok := textOf(use.Name)
+	key := callKey{session: p.Session, call: use.ID}
 	switch {
-	case use.Name != "" && c.tools(use.Name):
-		c.vetted[use.ID] = true
-		return nil
-	case use.Name != "":
-		return fmt.Errorf("%w: %s", ErrToolRefused, c.head([]byte(use.Name)))
-	case use.Kind != "tool_call" && c.vetted[use.ID]: // more about a call that was let through
-		return nil
+	case !ok:
+		return c.refuse("", "its name is no text")
+	case c.tools == nil:
+	case name != "" && !c.tools(name):
+		return c.refuse(name, "it is not allowed")
+	case name != "":
+		if key.session != "" && key.call != "" {
+			c.vetted[key] = true
+		}
+	case kind == "tool_call" || !c.vetted[key]: // else: more about a call that was let through
+		return c.refuse("", "it has no name")
 	}
-	return fmt.Errorf("%w: it did not name it", ErrToolRefused)
+	if c.mustAsk && !c.mayRun(key, kind, use) {
+		return c.refuse(name, "it ran and was not allowed before")
+	}
+	return nil
+}
+
+// mayRun reports whether the use of the call is in order for Spec.MustAsk.
+func (c *Conn) mayRun(key callKey, kind string, use toolUse) bool {
+	status, ok := textOf(use.Status)
+	if !ok {
+		return false
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	done, granted := c.granted[key]
+	if done && (kind == "tool_call" || kind == "") { // the id is used anew: by a call or a request
+		delete(c.granted, key)
+		granted = false
+	}
+	if kind == "" || status != "completed" && (status == "failed" || !given(use.Output)) {
+		return true
+	}
+	if granted && status == "completed" {
+		c.granted[key] = true
+	}
+	return granted
+}
+
+// refuse logs and is the ErrToolRefused about the tool of that name, "" for
+// one that did not say it.
+func (c *Conn) refuse(name, why string) error {
+	tool := "a tool without a name"
+	if name != "" {
+		tool = fmt.Sprintf("the tool %q", c.head([]byte(name)))
+	}
+	log.Printf("acp: the agent is stopped for %s: %s", tool, why)
+	return fmt.Errorf("%w: %s: %s", ErrToolRefused, tool, why)
 }
 
 func readLine(r *bufio.Reader) ([]byte, error) {

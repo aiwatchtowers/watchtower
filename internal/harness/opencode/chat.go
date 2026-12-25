@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"watchtower/internal/ai"
-	"watchtower/internal/aiconsent"
 	"watchtower/internal/config"
 	"watchtower/internal/harness"
 	"watchtower/internal/harness/acpkit"
@@ -76,11 +75,13 @@ func (c *Client) EmitToolEvents() { c.toolEvents = true }
 
 // SetGate puts every tool call to the owner. Without a gate the tools of the
 // watchtower MCP server run unasked and all others are denied.
+// Every SetGate is another gate: a kept chat sets it once (KeepSession).
 func (c *Client) SetGate(ask ApproveFunc) { c.gate = newApprovalGate(ask) }
 
 // KeepSession keeps one process and one session between the turns: a Query
 // with the session id of the last one goes on in it. Any other id, a lost
-// process or a restart of this one starts a new session with no memory of the
+// process, a change of the gate, the servers or the environment, or a restart
+// of this one starts a new session with no memory of the
 // old, under a new id. The system prompt goes in with a session's first turn
 // only. The caller must Close the Client.
 func (c *Client) KeepSession() { c.keep = true }
@@ -202,8 +203,7 @@ func (c *Client) call(ctx context.Context, r turnRequest, sessionID string, tool
 	if ctx.Err() != nil { // closed while it waited
 		return refuse(typeFailure(ctx.Err()))
 	}
-	// The process carries the consent mark of the turn that started it.
-	if c.live != nil && (sessionID != c.live.session.ID || !c.live.conn.Alive() || !slices.Equal(c.live.consent, aiconsent.ChildEnv(ctx))) {
+	if c.live != nil && (sessionID != c.live.session.ID || !c.live.conn.Alive() || !c.live.serves(ctx, r)) {
 		c.drop(ctx)
 	}
 	if c.live != nil {

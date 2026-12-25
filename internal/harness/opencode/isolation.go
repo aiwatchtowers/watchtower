@@ -65,8 +65,9 @@ var configDirs = map[toolSet]string{
 //
 // Without a gate nobody could answer, so all is denied but our own tools.
 // Only the shell tool under `ask` was captured (L0-9); that the wildcard
-// covers every tool under acp is OpenCode's word. allowedTools is the second
-// line behind it.
+// covers every tool under acp is OpenCode's word. The second line behind it is
+// allowedTools, and with a gate acpkit.Spec.MustAsk: OpenCode is killed when a
+// call completed that the owner did not allow. By then it has run once.
 func callPermissions(tools toolSet) []permissionRule {
 	switch tools {
 	case gatedTools:
@@ -79,7 +80,8 @@ func callPermissions(tools toolSet) []permissionRule {
 }
 
 // allowedTools is acpkit.Spec.Tools for the same set: OpenCode is killed on
-// the first sign of any other tool. That tool can have run by then.
+// the first sign of any other tool. That tool can have run by then. With a gate
+// no tool is out of bounds (nil): each is to be asked about (Spec.MustAsk).
 func allowedTools(tools toolSet) func(name string) bool {
 	switch tools {
 	case gatedTools:

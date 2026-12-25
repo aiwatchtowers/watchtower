@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"net/http"
 	"os"
+	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -106,9 +108,19 @@ type turnResult struct {
 type agent struct {
 	conn    *acpkit.Conn
 	session *acpkit.Session
-	cost    float64  // of the session so far
-	consent []string // the origin its process was started for
+	cost    float64     // of the session so far
+	consent []string    // the origin its process was started for
+	request turnRequest // what it was started with
 	release func()
+}
+
+// serves reports whether the process may run r in ctx. The consent mark, the
+// tools, the gate, the servers and the environment are those it was started
+// with, so any other needs a new one.
+func (a *agent) serves(ctx context.Context, r turnRequest) bool {
+	was := a.request
+	return slices.Equal(a.consent, aiconsent.ChildEnv(ctx)) && was.tools == r.tools && was.gate == r.gate &&
+		slices.Equal(was.base, r.base) && reflect.DeepEqual(was.mcp, r.mcp)
 }
 
 // open starts an agent for r. Every way to refuse a call before it costs
@@ -142,7 +154,7 @@ func open(ctx context.Context, r turnRequest) (_ *agent, err error) {
 	// The process may outlive ctx: a cancelled turn is still to be deleted,
 	// and a chat's process waits for the next one. ctx ends only the start.
 	life, kill := context.WithCancel(context.WithoutCancel(ctx))
-	a := &agent{consent: aiconsent.ChildEnv(ctx), release: func() { kill(); remove() }}
+	a := &agent{consent: aiconsent.ChildEnv(ctx), request: r, release: func() { kill(); remove() }}
 	defer func() {
 		if err != nil {
 			a.end(ctx)
@@ -151,7 +163,7 @@ func open(ctx context.Context, r turnRequest) (_ *agent, err error) {
 	started := context.AfterFunc(ctx, kill)
 	a.conn, err = acpkit.Start(life, acpkit.Spec{
 		Argv: []string{bin, "acp"}, Env: callEnv(ctx, base, bin, configDir), Dir: dir,
-		MCPServers: r.mcp, Gate: r.gate, Tools: allowedTools(r.tools), Grace: agentGrace,
+		MCPServers: r.mcp, Gate: r.gate, Tools: allowedTools(r.tools), MustAsk: r.tools == gatedTools, Grace: agentGrace,
 	})
 	started()
 	if ctx.Err() != nil {

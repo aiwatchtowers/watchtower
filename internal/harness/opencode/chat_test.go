@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -58,6 +59,57 @@ func TestOpenCodeChatKeepsItsOwnProcess(t *testing.T) {
 	assert.Equal(t, 3, f.launches(t), "nothing runs after Close")
 	ask(t, two, "ses_1")
 	assert.Equal(t, 3, f.launches(t), "the other chat is untouched")
+}
+
+// A kept process has the tools, the gate and the environment it was started
+// with: a change of any is a new process, on the config folder that goes with it.
+func TestOpenCodeChatToolChangeStartsAnew(t *testing.T) {
+	yes := func(context.Context, Approval) (bool, error) { return true, nil }
+	for name, tc := range map[string]struct {
+		first, then func(*Client)
+		folder      string // of the second turn
+	}{
+		"a gate comes":       {then: func(c *Client) { c.SetGate(yes) }, folder: "opencode-llm-gated"},
+		"another gate comes": {first: func(c *Client) { c.SetGate(yes) }, then: func(c *Client) { c.SetGate(yes) }, folder: "opencode-llm-gated"},
+		"the servers go":     {then: func(c *Client) { c.SetNoMCPServers() }, folder: "opencode-llm"},
+		"other server flags": {then: func(c *Client) { c.SetMCPArgs([]string{"--chat"}) }, folder: "opencode-llm-tools"},
+		"other environment":  {then: func(c *Client) { c.SetChildEnv(append(os.Environ(), "WT_TEST=1")) }, folder: "opencode-llm-tools"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := scripted(t, nil)
+			c := f.client(t, "", "x.db")
+			c.KeepSession()
+			if tc.first != nil {
+				tc.first(c)
+			}
+			_, sid := ask(t, c, "")
+			_, sid = ask(t, c, sid)
+			require.Equal(t, 1, f.launches(t), "nothing changed yet")
+			old := c.live.conn
+			tc.then(c)
+			ask(t, c, sid)
+			assert.Equal(t, 2, f.launches(t))
+			assert.False(t, old.Alive())
+			assert.Len(t, f.requests(t, "session/delete"), 1, "of the old session")
+			prompts := f.requests(t, "session/prompt")
+			assert.Contains(t, prompts[2], "Instructions:", "the new session has none yet")
+			privateConfig(t, f, tc.folder)
+		})
+	}
+}
+
+// OpenCode that does not heed the wildcard "ask" is stopped when a call ran
+// unasked; one that asked goes on (TestOpenCodeGateShowsTheRequest).
+func TestOpenCodeGateStopsAnUnaskedTool(t *testing.T) {
+	ran := `{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"ses_1","update":{"sessionUpdate":"tool_call_update","toolCallId":"t1","status":"completed"}}}`
+	f := scripted(t, map[string]string{"session/prompt": toolUses("shell")["a call"] + "\n" + ran + "\n" + stops("end_turn")})
+	c := f.client(t, "", "x.db")
+	c.KeepSession()
+	c.SetGate(func(context.Context, Approval) (bool, error) { return true, nil })
+	_, _, err := c.QuerySync(t.Context(), "", "hi", "")
+	assertToolRefused(t, err)
+	assert.Nil(t, c.live)
+	assert.Equal(t, 1, f.launches(t), "not tried again")
 }
 
 // The host's own consent mark is in the process: a turn of another origin
@@ -285,7 +337,7 @@ func TestOpenCodeToolsServer(t *testing.T) {
 func privateConfig(t *testing.T, f *fakeLLM, folder string) string {
 	t.Helper()
 	dir := filepath.Join(f.env.Config.WorkspaceDir(), "harness", folder)
-	assert.Contains(t, opencodetest.Environ(t, f.bin), configDirEnv+"="+dir)
+	assert.True(t, slices.Contains(opencodetest.Environ(t, f.bin), configDirEnv+"="+dir), "%s was not used", folder) // the environment stays out of the log
 	raw, err := os.ReadFile(filepath.Join(dir, configName))
 	require.NoError(t, err)
 	return string(raw)

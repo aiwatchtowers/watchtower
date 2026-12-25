@@ -262,6 +262,7 @@ func (c *Conn) reply(p *permission) {
 			c.tell(p.req.SessionID, p.turn)
 		}
 	case allow:
+		c.grant(p.req)
 		outcome = acp.NewRequestPermissionOutcomeSelected(p.allow)
 	}
 	c.forget(p) // before the write: the agent can be fast
@@ -270,6 +271,15 @@ func (c *Conn) reply(p *permission) {
 		return
 	}
 	c.send(map[string]any{"id": p.id, "result": acp.RequestPermissionResponse{Outcome: outcome}})
+}
+
+// grant notes the allow for Spec.MustAsk, before the agent can act on it.
+func (c *Conn) grant(req PermissionRequest) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.mustAsk {
+		c.granted[callKey{session: req.SessionID, call: req.ToolCallID}] = false
+	}
 }
 
 func (c *Conn) forget(p *permission) {
