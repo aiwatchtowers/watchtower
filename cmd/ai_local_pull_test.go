@@ -116,6 +116,26 @@ func TestAILocalPull_AFailureIsItsLastLine(t *testing.T) {
 	require.Error(t, err, "it cancels whatever runs, so it takes no model")
 }
 
+// The screen puts "Ollama's message:" before the text of the kind "other", so
+// our own texts have another kind.
+func TestAILocalPull_OurOwnTextsAreNotOllamas(t *testing.T) {
+	for text, server := range map[string]func(*testing.T){
+		"Local server isn't running":         func(t *testing.T) { t.Setenv("WATCHTOWER_AI_OLLAMA_URL", "http://127.0.0.1:1") },
+		"Local server gives no valid answer": func(t *testing.T) { pullOllama(t, "<html>", "") },
+	} {
+		aiLocalFixture(t, "")
+		onMachine(t, localsetup.Machine{MemoryGB: 64, FreeBytes: 413 * diskGB}, nil)
+		server(t)
+		out, err := runAILocal(t, "pull", museTag, "--json")
+		require.ErrorIs(t, err, errQuietExit)
+		states := pullStates(t, out)
+		last := states[len(states)-1]
+		assert.Equal(t, "failed", last.State)
+		assert.Equal(t, "server", last.ErrorKind)
+		assert.Equal(t, text, last.Error)
+	}
+}
+
 func TestAILocalPull_Terminal(t *testing.T) {
 	for body, want := range map[string]string{
 		pullDone: "Muse Glimmer 1.5 is downloaded",
