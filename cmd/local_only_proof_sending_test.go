@@ -858,6 +858,8 @@ func listedModel(t *testing.T) *atomic.Bool {
 			_, _ = io.WriteString(w, `{"models":[{"name":"other:latest","model":"other:latest","size":4000000000,"details":{"format":"gguf"}}]}`)
 		case r.URL.Path == "/api/show" && listed.Load():
 			_, _ = io.WriteString(w, `{"details":{"format":"gguf"},"model_info":{"general.architecture":"qwen","qwen.context_length":131072}}`)
+		case r.URL.Path == "/api/show":
+			noSuchModel(w)
 		default:
 			http.NotFound(w, r)
 		}
@@ -880,6 +882,57 @@ func TestLocalOnlyProof_SendingModelNotInstalled(t *testing.T) {
 			assert.Subset(t, marksIn(joinStarts(e.cloud.starts(t))), p.shows)
 			assert.NotEmpty(t, sentCalls(t, e.d))
 			e.requireListed(t, localonly.ModelMissing)
+		})
+	}
+}
+
+// The server finds the model under a name it does not list: the model is there,
+// so nothing is sent, however long the row says it has been missing, and the
+// daemon's look ends the count. The same when the server does not say.
+func TestLocalOnlyProof_SendingNotForAnUnlistedName(t *testing.T) {
+	for name, show := range map[string]func(w http.ResponseWriter){
+		"found":         func(w http.ResponseWriter) { _, _ = io.WriteString(w, `{"model_info":{"a":1}}`) },
+		"HTTP 500":      func(w http.ResponseWriter) { w.WriteHeader(http.StatusInternalServerError) },
+		"no such page":  func(w http.ResponseWriter) { http.Error(w, "404 page not found", http.StatusNotFound) },
+		"not described": func(w http.ResponseWriter) { _, _ = io.WriteString(w, `{}`) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			const spelled = "registry.ollama.ai/library/qwen"
+			e := newSendingEnv(t, proofRun{provider: "claude", ticked: proofSources}, nil, longEnough)
+			require.NoError(t, rewriteConfig("model: qwen", "model: "+spelled))
+			var err error
+			e.cfg, err = config.Load(flagConfig)
+			require.NoError(t, err)
+			require.Equal(t, spelled, e.cfg.AI.LocalOnly.Model)
+			gone := &atomic.Bool{}
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch {
+				case r.URL.Path == "/api/tags":
+					_, _ = io.WriteString(w, `{"models":[{"name":"qwen:latest","model":"qwen:latest"}]}`)
+				case r.URL.Path == "/api/show" && gone.Load():
+					noSuchModel(w)
+				case r.URL.Path == "/api/show":
+					show(w)
+				default:
+					http.NotFound(w, r)
+				}
+			}))
+			t.Cleanup(srv.Close)
+			t.Setenv("WATCHTOWER_AI_OLLAMA_URL", srv.URL)
+			e.missingFor(t, longEnough)
+
+			_, _, _, err = cliGenerator(e.cfg).Generate(slackCall(), "s", "u "+mark("slack", "unlisted"), "")
+			requireLocalWait(t, err)
+			e.requireNothingSent(t)
+			e.requireOutage(t, true)
+			newOutageWatch(e.d, log.New(testWriter{t}, "", 0)).Look(t.Context())
+			_, ok, err := e.d.LocalOutage()
+			require.NoError(t, err)
+			assert.False(t, ok, "the count goes on")
+
+			gone.Store(true) // now the server says so itself
+			e.missingFor(t, longEnough)
+			e.requireStillOpen(t)
 		})
 	}
 }

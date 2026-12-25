@@ -39,6 +39,8 @@ func setupOllama(t *testing.T, tags, version string) {
 		switch {
 		case r.URL.Path == "/api/tags":
 			_, _ = io.WriteString(w, tags)
+		case r.URL.Path == "/api/show":
+			noSuchModel(w)
 		case r.URL.Path == "/api/version" && version != "":
 			_, _ = io.WriteString(w, `{"version":"`+version+`"}`)
 		default:

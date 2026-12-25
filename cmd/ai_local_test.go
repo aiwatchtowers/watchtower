@@ -234,6 +234,10 @@ func TestAILocalStatus_OneSpellingOfAModel(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			aiLocalFixture(t, strings.Replace(section(true, "slack"), "model: qwen", "model: "+tc.saved, 1))
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/api/show" && tc.state == "model_missing" {
+					noSuchModel(w)
+					return
+				}
 				answers := map[string]string{"/api/tags": `{"models":[{"name":"` + tc.listed + `"}]}`, "/api/show": `{"model_info":{"a":1}}`, "/api/ps": `{"models":[]}`}
 				_, _ = w.Write([]byte(answers[r.URL.Path]))
 			}))
@@ -754,11 +758,7 @@ func TestAILocalTest(t *testing.T) {
 	})
 	t.Run("server without the model", func(t *testing.T) {
 		aiLocalFixture(t, section(true, "slack"))
-		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-			_, _ = w.Write([]byte(`{"models":[]}`))
-		}))
-		t.Cleanup(srv.Close)
-		t.Setenv("WATCHTOWER_AI_OLLAMA_URL", srv.URL)
+		pullOllama(t, "", "")
 		assert.Equal(t, aiLocalTestJSON{Text: "Model isn't installed", Reason: "model_missing"}, run(t))
 	})
 	t.Run("a server elsewhere gets nothing", func(t *testing.T) {
