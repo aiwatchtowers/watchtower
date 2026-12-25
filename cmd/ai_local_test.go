@@ -671,11 +671,11 @@ func TestAILocalTest(t *testing.T) {
 		}))
 		t.Cleanup(srv.Close)
 		t.Setenv("WATCHTOWER_AI_OLLAMA_URL", srv.URL)
-		assert.Equal(t, aiLocalTestJSON{Text: "Model isn't installed"}, run(t))
+		assert.Equal(t, aiLocalTestJSON{Text: "Model isn't installed", Reason: "model_missing"}, run(t))
 	})
 	t.Run("a server elsewhere gets nothing", func(t *testing.T) {
 		aiLocalFixture(t, section(true, "slack")+"  ollama_url: http://192.0.2.1:11434\n")
-		assert.Equal(t, aiLocalTestJSON{Text: "Server or model isn't on this Mac"}, run(t))
+		assert.Equal(t, aiLocalTestJSON{Text: "Server or model isn't on this Mac", Reason: "not_this_mac"}, run(t))
 	})
 	t.Run("no model", func(t *testing.T) {
 		aiLocalFixture(t, "")

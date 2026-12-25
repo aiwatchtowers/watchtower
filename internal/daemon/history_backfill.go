@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"time"
 
@@ -16,6 +17,7 @@ import (
 	"watchtower/internal/gmail"
 	"watchtower/internal/historybackfill"
 	"watchtower/internal/ideas"
+	"watchtower/internal/localonly"
 	"watchtower/internal/sync"
 )
 
@@ -234,53 +236,42 @@ func (d *Daemon) historyBackfillHooksDone() bool {
 // is done: the mention backfill and a people-card run over [floor, now]. The
 // runner calls it on every Step while that holds; the stamp file makes it
 // run-once, and is written only when both succeeded, so a failure is retried
-// on the next Step. The people run leaves lastPeople alone, but shares the
-// day's people attempts with phasePeopleCards: once they are spent it is due
-// again tomorrow. The runner calls it under its budget ctx.
+// on the next Step. Neither touches lastPeople nor the
+// attempt budgets. The runner calls it under its budget ctx.
+//
+// While people.reduce stays on this Mac, the people run may fail at the local
+// model three times a day, by a counter of its own; then it is due again
+// tomorrow. While it left people waiting for that model, a Step only tries
+// those again. Neither repeats a mention backfill that succeeded.
 func (d *Daemon) onSlackBackfillDone(ctx context.Context, floor time.Time) error {
 	if d.historyBackfillHooksDone() {
 		return nil
 	}
-	var firstErr error
-	if d.config.Inbox.Enabled && d.inboxPipe != nil {
-		res, err := d.inboxPipe.BackfillMentions(ctx, floor, false)
-		if err != nil {
-			d.logger.Printf("history backfill: mention backfill: %v", err)
-			firstErr = err
-		} else {
-			d.logger.Printf("history backfill: mention backfill created %d item(s) from %d candidate(s)",
-				res.TotalCreated, res.TotalCandidates)
+	people := d.config.People.Enabled && d.config.Digest.Enabled && d.peoplePipe != nil
+	localFailures, waiting := 0, false
+	if people {
+		if d.peoplePipe.ReduceStaysLocal(ctx) {
+			localFailures = d.backfillLocalFailuresToday()
+		}
+		var err error
+		if waiting, err = d.peoplePipe.HasBackfillWaiting(); err != nil {
+			return err
 		}
 	}
-	if d.config.People.Enabled && d.config.Digest.Enabled && d.peoplePipe != nil {
-		date := time.Now().Format(time.DateOnly)
-		if d.peopleAttemptsExhausted(date) {
-			return firstErr // no stamp: the people run is still due
-		}
-		d.trackedPipelineRun("people-backfill", func() pipelineRunStats {
-			inTok0, outTok0, cost0, totalAPI0 := d.peoplePipe.AccumulatedUsage()
-			n, err := d.peoplePipe.RunForWindow(ctx, float64(floor.Unix()), float64(time.Now().Unix()))
-			if err != nil {
-				d.logger.Printf("history backfill: people cards: %v", err)
-				if firstErr == nil {
-					firstErr = err
-				}
-			}
-			// ctx is the runner's budget ctx: only the loop's cancel or the
-			// shutdown is benign, its passed deadline is a failure.
-			reportErr := err
-			if isLoopCancelErr(ctx, err) {
-				reportErr = nil // cancelled, not failed: no stamp, retried on a later Step
-			} else if err != nil && !digest.ProviderDeferred(err) {
-				d.recordPeopleAttempt(date)
-			}
-			inTok, outTok, cost, totalAPI := d.peoplePipe.AccumulatedUsage()
-			return pipelineRunStats{items: n, inTok: inTok - inTok0, outTok: outTok - outTok0,
-				cost: cost - cost0, totalAPI: totalAPI - totalAPI0, err: reportErr}
-		})
+	var err error
+	if localFailures == 0 && !waiting || d.mentionsBackfilled == "" || d.mentionsBackfilled != d.mentionsMark(floor) {
+		err = d.backfillMentions(ctx, floor)
 	}
-	if firstErr != nil {
-		return firstErr
+	if localFailures >= maxDailyAIAttempts {
+		return err // no stamp: the people run is still due
+	}
+	if people {
+		if peopleErr := d.backfillPeople(ctx, floor, localFailures == maxDailyAIAttempts-1); err == nil {
+			err = peopleErr
+		}
+	}
+	if err != nil {
+		return err
 	}
 	stamp := strconv.FormatInt(time.Now().Unix(), 10)
 	if err := os.WriteFile(d.historyBackfillHooksStampPath(), []byte(stamp), 0o600); err != nil {
@@ -288,6 +279,87 @@ func (d *Daemon) onSlackBackfillDone(ctx context.Context, floor time.Time) error
 		return err
 	}
 	return nil
+}
+
+func (d *Daemon) backfillMentions(ctx context.Context, floor time.Time) error {
+	if !d.config.Inbox.Enabled || d.inboxPipe == nil {
+		return nil
+	}
+	mark := d.mentionsMark(floor) // before the run: an account may be added meanwhile
+	res, err := d.inboxPipe.BackfillMentions(ctx, floor, false)
+	if err != nil {
+		d.logger.Printf("history backfill: mention backfill: %v", err)
+		return err
+	}
+	d.logger.Printf("history backfill: mention backfill created %d item(s) from %d candidate(s)",
+		res.TotalCreated, res.TotalCandidates)
+	d.mentionsBackfilled = mark
+	return nil
+}
+
+// mentionsMark names what a mention backfill covers: its floor and the accounts
+// with a known user. Empty when they cannot be read.
+func (d *Daemon) mentionsMark(floor time.Time) string {
+	accounts, err := d.db.ListEnabledSlackAccounts()
+	if err != nil {
+		d.logger.Printf("history backfill: %v", err)
+		return ""
+	}
+	mark := strconv.FormatInt(floor.Unix(), 10)
+	for _, a := range accounts {
+		if a.CurrentUserID != "" {
+			mark += fmt.Sprintf(" %d:%s", a.ID, a.CurrentUserID)
+		}
+	}
+	return mark
+}
+
+func (d *Daemon) backfillPeople(ctx context.Context, floor time.Time, lastTry bool) (err error) {
+	d.trackedPipelineRun("people-backfill", func() pipelineRunStats {
+		inTok0, outTok0, cost0, totalAPI0 := d.peoplePipe.AccumulatedUsage()
+		var n int
+		n, err = d.peoplePipe.RunBackfill(ctx, float64(floor.Unix()), float64(time.Now().Unix()), lastTry)
+		if err != nil {
+			d.logger.Printf("history backfill: people cards: %v", err)
+		}
+		// ctx is the runner's budget ctx: only the loop's cancel or the
+		// shutdown is benign, its passed deadline is a failure.
+		reportErr := err
+		if isLoopCancelErr(ctx, err) {
+			reportErr = nil // cancelled, not failed: no stamp, retried on a later Step
+		} else if localonly.IsItemError(err) {
+			d.recordBackfillLocalFailure()
+		}
+		inTok, outTok, cost, totalAPI := d.peoplePipe.AccumulatedUsage()
+		return pipelineRunStats{items: n, inTok: inTok - inTok0, outTok: outTok - outTok0,
+			cost: cost - cost0, totalAPI: totalAPI - totalAPI0, err: reportErr}
+	})
+	return err
+}
+
+func (d *Daemon) backfillLocalFailuresPath() string {
+	return filepath.Join(d.config.WorkspaceDir(), "people_backfill_attempts.txt")
+}
+
+// backfillLocalFailuresToday is how many people runs of onSlackBackfillDone
+// the local model failed today.
+func (d *Daemon) backfillLocalFailuresToday() int {
+	m := loadAttemptMarker(d.backfillLocalFailuresPath())
+	if m.date != time.Now().Format(time.DateOnly) {
+		return 0
+	}
+	return m.attempts
+}
+
+func (d *Daemon) recordBackfillLocalFailure() {
+	n := d.backfillLocalFailuresToday() + 1
+	marker := attemptMarker{date: time.Now().Format(time.DateOnly), attempts: n}
+	if err := saveAttemptMarker(d.backfillLocalFailuresPath(), marker); err != nil {
+		d.logger.Printf("history backfill: saving the people attempts: %v", err)
+	}
+	if n == maxDailyAIAttempts {
+		d.logger.Printf("history backfill: people cards: the local model failed %d times today, will retry tomorrow", n)
+	}
 }
 
 // slackSource backfills one Slack account: search fetch, then chunk digests
@@ -324,9 +396,14 @@ func backfillErr(err error) error {
 // the network (dial, DNS, reset, a cut body), a busy database, and a Gmail or
 // token-endpoint 429/5xx or quota 403. A chunk failure made of several errors
 // (digest.ChunkErrors) is transient only when every one of them is, each
-// judged alone: one data error makes it a strike (F8), a wait beside a counted
-// failure does not.
+// judged alone: one data error makes it a strike (F8). A quota wait beside any
+// other failure is a strike too; a wait for the local model is not.
 func transientErr(err error) bool {
+	// A typed wait joined with an ordinary cause must not inherit the wait's
+	// legacy ErrAICall marker and hide the material/storage error.
+	if hasQuotaWait(err) {
+		return digest.ProviderDeferred(err)
+	}
 	var chunk *digest.ChunkErrors
 	if errors.As(err, &chunk) && len(chunk.Errs) > 0 {
 		for _, e := range chunk.Errs {
@@ -336,9 +413,7 @@ func transientErr(err error) bool {
 		}
 		return true
 	}
-	// A typed wait joined with an ordinary cause must not inherit the wait's
-	// legacy ErrAICall marker and hide the material/storage error.
-	if hasProviderWait(err) {
+	if hasProviderWait(err) { // of the local model
 		return digest.ProviderDeferred(err)
 	}
 	var gmailErr *gmail.StatusError
@@ -373,6 +448,17 @@ func hasProviderWait(err error) bool {
 		return hasProviderWait(one.Unwrap())
 	}
 	return false
+}
+
+// hasQuotaWait is hasProviderWait without the waits for the local model.
+func hasQuotaWait(err error) bool {
+	if err == nil {
+		return false
+	}
+	if many, ok := err.(interface{ Unwrap() []error }); ok {
+		return slices.ContainsFunc(many.Unwrap(), hasQuotaWait)
+	}
+	return hasQuotaWait(errors.Unwrap(err)) || digest.ProviderDeferred(err) && localonly.AsWait(err) == nil
 }
 
 func (s slackSource) Process(ctx context.Context, from, to time.Time) (bool, error) {

@@ -113,7 +113,7 @@ const maxDailyScanAttempts = 3
 // budget is not scanned again until the next UTC day. Run returns an error when
 // every track it attempted failed, so a total failure is not recorded as a
 // clean run. A shutdown mid-scan returns ctx.Err() and is never counted; a
-// scan that has to wait for the model ends the run uncounted too.
+// scan that has to wait for the local model ends the run uncounted too.
 func (p *Pipeline) Run(ctx context.Context) (int, error) {
 	now := time.Now().UTC()
 	due, err := p.db.GetCustomTracksDueForScan(now.Format("2006-01-02"), maxDailyScanAttempts)
@@ -130,7 +130,7 @@ func (p *Pipeline) Run(ctx context.Context) (int, error) {
 			if ctx.Err() != nil {
 				return total, ctx.Err()
 			}
-			if digest.ProviderDeferred(err) {
+			if localonly.AsWait(err) != nil {
 				// No failure of the track, and the next ones would wait too.
 				p.logger.Printf("customtracks: track %d waits, %d track(s) left for the next run: %v", due[i].ID, len(due)-i, err)
 				return total, err

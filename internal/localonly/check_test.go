@@ -3,6 +3,7 @@ package localonly
 import (
 	"context"
 	"errors"
+	"fmt"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -59,6 +60,22 @@ func TestTest_SendsOneMadeUpPromptAndReportsTheContext(t *testing.T) {
 	assert.Equal(t, 64_000, tokens)
 	assert.Equal(t, []string{"probe"}, r.local.tags())
 	assert.Empty(t, r.cloud.tags())
+}
+
+func TestFailureReason(t *testing.T) {
+	for name, tc := range map[string]struct {
+		err  error
+		want string
+	}{
+		"passed":               {nil, ""},
+		"battery":              {&Waiting{Reason: OnBattery}, "on_battery"},
+		"context":              {fmt.Errorf("testing: %w", &Waiting{Reason: ContextTooSmall}), "context_too_small"},
+		"no answer in time":    {&ItemError{Kind: TimedOut}, "timed_out"},
+		"an answer of no use":  {&ItemError{Kind: BadReply}, ""},
+		"stopped by the owner": {context.Canceled, ""},
+	} {
+		t.Run(name, func(t *testing.T) { assert.Equal(t, tc.want, FailureReason(tc.err)) })
+	}
 }
 
 func TestTest_NothingIsSentToAServerElsewhere(t *testing.T) {
