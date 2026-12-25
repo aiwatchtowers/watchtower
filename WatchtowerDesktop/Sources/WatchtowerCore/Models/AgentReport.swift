@@ -254,9 +254,9 @@ package struct AgentReportOverview: Decodable, Equatable, Sendable {
     package let enabled: Bool
     package let since: String
     package let until: String
-    /// The agent filter applied (`all`, `claude`, `codex`), the agents with
-    /// sessions in the filtered period, and `["claude","codex"]` when both
-    /// have sessions in the unfiltered period; absent from an older CLI.
+    /// The agent filter applied (`all` or an agent id), the agents with
+    /// sessions in the filtered period, and the agents of the unfiltered
+    /// period when more than one has sessions there; absent from an older CLI.
     package let agent: String?
     package let agents: [String]?
     package let agentFilter: [String]?

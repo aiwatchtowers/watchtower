@@ -80,8 +80,8 @@ enum AgentAnalyticsFormat {
         return "\(names.joined(separator: " and ")) sessions count when they were started from a Watchtower workbench terminal"
     }
 
-    /// The picker shows when both agents have sessions in the unfiltered
-    /// period, or a filter other than All is chosen (so it can be undone).
+    /// The picker shows when more than one agent has sessions in the
+    /// unfiltered period, or a filter other than All is chosen (so it can be undone).
     static func showsAgentPicker(_ overview: AgentReportOverview, filter: AgentAnalyticsCenter.Agent) -> Bool {
         overview.agentFilter != nil || filter != .all
     }
