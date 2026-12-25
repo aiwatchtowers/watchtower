@@ -10,7 +10,7 @@ struct BrowserIdentity: Sendable {
     let pool: DatabasePool
     /// The workspace database's path (a chat's own folder is next to it).
     let dbPath: String
-    var claudeConfigDir = ProcessInfo.processInfo.environment["CLAUDE_CONFIG_DIR"] ?? ""
+    var agentConfigDir = ProcessInfo.processInfo.environment["CLAUDE_CONFIG_DIR"] ?? ""
 
     enum Standing: Equatable, Sendable {
         case live
@@ -118,10 +118,10 @@ struct BrowserIdentity: Sendable {
         let here = BrowserPath.key(cwd)
         switch folders {
         case let .under(roots):
-            let place = BrowserPath.key(BrowserPath.place(cwd, claudeConfigDir: claudeConfigDir))
+            let place = BrowserPath.key(BrowserPath.place(cwd, agentConfigDir: agentConfigDir))
             return roots.contains { root in
                 BrowserPath.within(here, BrowserPath.key(root))
-                    || BrowserPath.within(place, BrowserPath.key(BrowserPath.place(root, claudeConfigDir: claudeConfigDir)))
+                    || BrowserPath.within(place, BrowserPath.key(BrowserPath.place(root, agentConfigDir: agentConfigDir)))
             }
         case let .exactly(folder):
             return here == BrowserPath.key(folder)
@@ -144,8 +144,8 @@ enum BrowserPath {
     }
 
     /// The main checkout of a linked worktree, else the folder itself.
-    static func place(_ folder: String, claudeConfigDir: String) -> String {
-        guard claudeConfigDir.isEmpty || claudeConfigDir.hasPrefix("/") else { return folder }
+    static func place(_ folder: String, agentConfigDir: String) -> String {
+        guard agentConfigDir.isEmpty || agentConfigDir.hasPrefix("/") else { return folder }
         return mainCheckout(folder) ?? folder
     }
 

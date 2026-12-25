@@ -708,6 +708,23 @@ func allRulesInput() (HintInput, evset) {
 	return in, s
 }
 
+// Copilot reads AGENTS.md and has its own view, rg and glob tools: C4 names
+// them, not Claude Code's, and a pause is no re-write of its cache.
+func TestHintsC4_CopilotAdvice(t *testing.T) {
+	for _, lang := range []Lang{English, Russian} {
+		in := weekInput(7, map[string]*DaySpend{"x": {period: periodSpend{agent: "copilot", bashRead: 10}}})
+		in.Lang = lang
+		hs := hintsOf(Hints(in), "C4")
+		require.Len(t, hs, 1)
+		assert.Contains(t, hs[0].Action, "AGENTS.md")
+		assert.Contains(t, hs[0].Action, "view, rg")
+		assert.NotContains(t, hs[0].Action, "CLAUDE.md")
+		assert.Contains(t, hs[0].Finding, "view, rg")
+		assert.NotContains(t, hs[0].Finding, "Read, Grep")
+	}
+	assert.False(t, pauseExpires("copilot"))
+}
+
 // OpenCode reads AGENTS.md and has its own read, grep and glob tools: C4 never
 // sends its owner to CLAUDE.md.
 func TestHintsC4_OpenCodeAdvice(t *testing.T) {

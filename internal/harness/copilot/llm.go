@@ -105,7 +105,10 @@ func turn(ctx context.Context, r turnRequest, out chan<- ai.StreamChunk) (turnRe
 	}
 	env := childEnv(ctx, base)
 	fail := func(err error) (turnResult, error) {
-		if !res.prompted && saidCategory(err) == providers.Unknown {
+		if res.prompted {
+			return res, typePromptFailure(err, tokenVarHint(env))
+		}
+		if saidCategory(err) == providers.Unknown {
 			if cause, ok := homeRefused(err, env); ok {
 				return res, isolationError(cause)
 			}

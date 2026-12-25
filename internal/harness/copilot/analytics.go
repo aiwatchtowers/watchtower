@@ -33,6 +33,16 @@ import (
 // as measured (agentReport's floors).
 const analyticsParserVersion = 3
 
+// AnalyticsRoots is none: there is no folder to walk, each session's own log is looked up
+// (SessionLogFile).
+func (Module) AnalyticsRoots(harness.Env) []string { return nil }
+
+// AnalyticsReport implements harness.Analytics. Copilot talks to many vendors, and none of their cache
+// rules is known here.
+func (Module) AnalyticsReport() harness.AnalyticsReport {
+	return harness.AnalyticsReport{ShellReadText: ".copilot", PauseKeepsCache: true}
+}
+
 // SessionLogFile is the session's events.jsonl under the Copilot home e
 // names for it (homeDir; agentlog.SessionLogs), in its one canonical spelling; the stored
 // path is not followed (locateSessionLog). The search for the home keeps the
