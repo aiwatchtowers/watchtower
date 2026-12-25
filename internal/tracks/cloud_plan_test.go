@@ -9,6 +9,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"watchtower/internal/aiconsent"
 	"watchtower/internal/digest"
 	"watchtower/internal/localonly"
 	"watchtower/internal/prompts"
@@ -128,6 +129,59 @@ func TestTracks_BackInBetween(t *testing.T) {
 	require.NoError(t, w.run())
 	assert.Equal(t, 2, w.gen.timesAnswered(anyTopic), "without the one given up on")
 	assert.Empty(t, w.retryRows())
+}
+
+// The model comes back between two batches: what the first one brought stays,
+// the second is not charged, and the next run reads the window locally.
+func TestTracks_BackAfterTheFirstBatch(t *testing.T) {
+	const channels = 20 // 15 a batch
+	w := newLocalWindow(t, channels)
+	w.gen.response = w.response
+	gen := w.outage()
+	gen.open = true
+	gen.onCall = func(int) error { gen.back = true; return nil }
+
+	require.True(t, digest.ProviderDeferred(w.run()), "no done run, so the watermark stays")
+	assert.Equal(t, 1, gen.refused)
+	assert.Equal(t, 15, w.gen.timesAnswered(anyTopic))
+	tracks, err := w.db.GetAllActiveTracks()
+	require.NoError(t, err)
+	assert.Len(t, tracks, 1)
+	assert.Empty(t, w.failing())
+	assert.Zero(t, w.skipped())
+	assert.Empty(t, w.retryRows())
+	assert.Equal(t, cutRuns{}, w.pipe.cut)
+
+	gen.open, gen.onCall, w.gen.answered = false, nil, nil
+	require.NoError(t, w.run())
+	assert.Equal(t, channels, w.gen.timesAnswered(anyTopic))
+	assert.Equal(t, 2, gen.unmarked, "both batches, on the local model")
+}
+
+// A local run starts beside a cloud run that is still ending, which holds no
+// lock. TestRun_BesideOneThatIsStillEnding has the other pairs; there cut is
+// written during the second run, which a local one may not find.
+func TestRun_LocalBesideACloudRunThatIsStillEnding(t *testing.T) {
+	w := newLocalWindow(t, 3)
+	w.gen.cloud = true
+	gen := &blockingGenerator{smallGenerator: w.gen, entered: make(chan struct{}), release: make(chan struct{})}
+	w.pipe.generator = gen
+	ctx, cancel := context.WithCancel(aiconsent.WithAdmitted(context.Background(), "phase:tracks"))
+	defer cancel()
+	first := make(chan error, 1)
+	go func() {
+		_, _, err := w.pipe.Run(ctx)
+		first <- err
+	}()
+	<-gen.entered
+	cancel()
+	w.gen.cloud = false
+
+	err := w.run()
+	close(gen.release)
+	<-first
+	require.NoError(t, err)
+	assert.Equal(t, cutRuns{}, w.pipe.cut)
 }
 
 // Sending opens in the middle of a run planned for the local model. Its calls
