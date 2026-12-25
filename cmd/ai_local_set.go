@@ -21,7 +21,6 @@ import (
 	"watchtower/internal/media"
 	"watchtower/internal/netsec"
 	"watchtower/internal/ollama"
-	"watchtower/internal/policy"
 	"watchtower/internal/providers"
 	"watchtower/internal/tools"
 )
@@ -197,13 +196,10 @@ func runAILocalSet(cmd *cobra.Command, _ []string) error {
 	return err
 }
 
-// sendingRefused refuses a choice to send that cannot come true, because the
-// organization forbids it, local AI, or every provider that could be called.
-// The reserve is one of those only while it is on.
+// sendingRefused refuses a choice to send that cannot come true
+// (localonly.SendingForbidden).
 func sendingRefused(ai config.AIConfig) error {
-	callable := providers.Allowed(ai.ConfiguredProviderID()) == nil ||
-		(ai.Fallback.Enabled && providers.Allowed(ai.Fallback.Provider) == nil)
-	if !callable || providers.Allowed("ollama") != nil || !policy.Current().CloudWhenLocalUnavailableAllowed() {
+	if localonly.SendingForbidden(ai) {
 		return errors.New("Managed by your organization") //nolint:staticcheck // ST1005: the settings screen's words
 	}
 	return nil
@@ -321,7 +317,21 @@ func setLocalOnly(ctx context.Context, ch localOnlyChange, confirmed int) (aiLoc
 		}
 		return aiLocalSetJSON{}, errLocalNotSaved
 	}
+	if err := restartOutage(ctx, cfg); err != nil {
+		stderrLogf("ending the count of the local model's outage: %v", err)
+	}
 	return aiLocalSetJSON{Saved: true, note: result.note}, nil
+}
+
+// restartOutage makes the daemon count anew how long the local model has been
+// missing. The daemon looks once a minute, so it would miss a choice that is
+// taken back and made again in between.
+func restartOutage(ctx context.Context, cfg *config.Config) error {
+	database, err := openLocalDB(cfg, db.OpenExistingRW)
+	if err != nil || database == nil {
+		return err
+	}
+	return errors.Join(database.ClearLocalOutage(ctx), database.Close())
 }
 
 // errLocalNotSaved is a failed save whose cause is only in stderr.

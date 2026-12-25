@@ -7,12 +7,14 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"watchtower/internal/automations/automationstest"
 	"watchtower/internal/db"
+	"watchtower/internal/kb"
 )
 
 // printPath is one command that can print raw text, run by a coding agent
@@ -72,6 +74,42 @@ func seedCommands(t *testing.T, e *proofEnv) {
 	}
 	e.ids["reader"] = automationstest.SeedAutomation(t, e.d, "---\nname: Reader\ntrigger:\n  manual: true\npermissions:\n"+readsAllPermissions+
 		"outputs: [report]\n---\nReads.\n\n```js\n"+readsAll(e)+"output.report({title: \"Reader\", body: seen});\n```\n", automationstest.SeedOptions{Slug: "reader"}).ID
+}
+
+// A merge moves an idea's quotes to another one. The idea that got them is
+// hidden from an agent at once, before the index has seen the merge, and after.
+func TestLocalOnlyProof_MergedIdea(t *testing.T) {
+	for _, ticked := range [][]string{nil, {"slack"}} {
+		t.Run("ticked "+strings.Join(ticked, "+"), func(t *testing.T) {
+			e := newProofEnv(t, proofRun{provider: "claude", ticked: ticked}, nil)
+			seedCommands(t, e)
+			clean := e.add(t, "clean idea", `INSERT INTO ideas (kind, title, essence, status) VALUES ('idea', 'Clean plan', 'budget', 'active')`)
+			e.exec(t, `INSERT INTO idea_mentions (idea_id, source, quote, said_at) VALUES (?, 'jira', 'budget in the tracker', '2026-01-01T00:00:00Z')`, clean)
+			e.index(t)
+			tx, err := e.d.Begin()
+			require.NoError(t, err)
+			_, err = db.MergeIdeaTx(tx, int(e.ids["idea slack"]), int(clean))
+			require.NoError(t, err)
+			require.NoError(t, tx.Commit())
+
+			t.Setenv(agentEnvMarkers[0], "1")
+			search := func() []string {
+				code, out := e.cli(t, "kb", "search", "budget", "--source", "idea", "--json")
+				require.Zero(t, code, "%s", out)
+				return marksOf(marksIn(out), "slack")
+			}
+			before := search()
+			_, err = kb.Run(t.Context(), e.d, kb.Options{Sources: []string{"idea"}, Now: time.Now()})
+			require.NoError(t, err)
+			after := search()
+			if len(ticked) > 0 {
+				assert.Empty(t, before, "before the index run")
+				assert.Empty(t, after, "after it")
+				return
+			}
+			assert.Contains(t, after, "slack/ideaquote", "with nothing ticked the merged idea is found")
+		})
+	}
 }
 
 // Every command an agent may run, with nothing ticked, each source alone and

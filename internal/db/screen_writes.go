@@ -239,6 +239,12 @@ func MergeIdeaTx(tx *sql.Tx, id, into int) (already bool, err error) {
 	if _, err := tx.Exec(`UPDATE idea_mentions SET idea_id = ? WHERE idea_id = ?`, into, id); err != nil {
 		return false, fmt.Errorf("moving idea %d mentions: %w", id, err)
 	}
+	// The knowledge index finds changed ideas by updated_at, which stays: the
+	// lists order by it, and into has no news of its own.
+	if _, err := tx.Exec(`INSERT INTO kb_dirty (source, key) VALUES ('idea', 'idea:' || ?)
+		ON CONFLICT (source, key) DO UPDATE SET gen = gen + 1`, into); err != nil {
+		return false, fmt.Errorf("marking idea %d for the knowledge index: %w", into, err)
+	}
 	if _, err := tx.Exec(`UPDATE ideas SET merged_into_id = ? WHERE merged_into_id = ?`, into, id); err != nil {
 		return false, fmt.Errorf("re-pointing ideas merged into %d: %w", id, err)
 	}

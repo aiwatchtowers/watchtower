@@ -384,7 +384,7 @@ func TestRuntime_FirstFillCopiesTheCountThenReady(t *testing.T) {
 	bubble(t, func(t *testing.T) {
 		f := &fillRig{}
 		f.noTargets.Store(true) // the zone does not fill up before the count is out
-		e := runEndToEnd(t, "", f.configure)
+		e := runFirstLink(t, f.configure)
 		data := transport.DataZone(e.rig.rec.last().RelayDeviceID)
 		settle()
 		filling := f.sent(t, e.phone, data)
@@ -414,7 +414,7 @@ func TestRuntime_HeartbeatSaveFailedSendsNoHint(t *testing.T) {
 	bubble(t, func(t *testing.T) {
 		f := &fillRig{}
 		f.noHeartbeat.Store(true)
-		e := runEndToEnd(t, "", f.configure)
+		e := runFirstLink(t, f.configure)
 		data := transport.DataZone(e.rig.rec.last().RelayDeviceID)
 		settle()
 		if f.reads.Load() == 0 {
@@ -436,7 +436,7 @@ func TestRuntime_HeartbeatSaveFailedSendsNoHint(t *testing.T) {
 func TestRuntime_LinkRightAfterARotationIsNotReady(t *testing.T) {
 	bubble(t, func(t *testing.T) {
 		f := &fillRig{}
-		e := runEndToEnd(t, "", f.configure)
+		e := runFirstLink(t, f.configure)
 		data := transport.DataZone(e.rig.rec.last().RelayDeviceID)
 		got := f.waitReady(t, e.phone, data)
 		old := got[len(got)-1].FirstLoad.Epoch
@@ -502,7 +502,7 @@ func TestRuntime_LinkRightAfterARotationIsNotReady(t *testing.T) {
 func TestRuntime_SecondPhoneGetsTheHintAtOnce(t *testing.T) {
 	bubble(t, func(t *testing.T) {
 		f := &fillRig{}
-		e := runEndToEnd(t, "", f.configure)
+		e := runFirstLink(t, f.configure)
 		data := transport.DataZone(e.rig.rec.last().RelayDeviceID)
 		f.waitReady(t, e.phone, data)
 		settle()

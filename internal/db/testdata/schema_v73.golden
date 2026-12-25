@@ -925,7 +925,9 @@ table	ai_local_outage
 CREATE TABLE ai_local_outage (
 id INTEGER PRIMARY KEY CHECK (id = 1),
 since TEXT NOT NULL,
-seen TEXT NOT NULL
+seen TEXT NOT NULL,
+server TEXT NOT NULL DEFAULT '',
+model TEXT NOT NULL DEFAULT ''
 )
 
 table	ai_local_sent
@@ -5501,6 +5503,8 @@ GROUP BY up.ancestor
 0	id	INTEGER	notnull=0	dflt=NULL	pk=1
 1	since	TEXT	notnull=1	dflt=NULL	pk=0
 2	seen	TEXT	notnull=1	dflt=NULL	pk=0
+3	server	TEXT	notnull=1	dflt=''	pk=0
+4	model	TEXT	notnull=1	dflt=''	pk=0
 
 ## ai_local_sent
 0	id	INTEGER	notnull=0	dflt=NULL	pk=1

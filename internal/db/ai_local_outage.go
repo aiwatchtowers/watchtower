@@ -1,7 +1,9 @@
 package db
 
 import (
+	"context"
 	"database/sql"
+	"database/sql/driver"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -13,13 +15,16 @@ import (
 type LocalOutage struct {
 	Since time.Time
 	Seen  time.Time // the last look that found it missing
+	// Server and Model are what was looked for.
+	Server, Model string
 }
 
 // LocalOutage returns the current outage; ok is false when there is none. A
 // time that cannot be read is an error, never an outage.
 func (db *DB) LocalOutage() (o LocalOutage, ok bool, err error) {
 	var since, seen string
-	err = db.QueryRow(`SELECT since, seen FROM ai_local_outage`).Scan(&since, &seen)
+	err = db.QueryRow(`SELECT since, seen, server, model FROM ai_local_outage`).
+		Scan(&since, &seen, &o.Server, &o.Model)
 	if errors.Is(err, sql.ErrNoRows) {
 		return LocalOutage{}, false, nil
 	}
@@ -37,28 +42,82 @@ func (db *DB) LocalOutage() (o LocalOutage, ok bool, err error) {
 
 // SaveLocalOutage records the outage in place of the one recorded before.
 func (db *DB) SaveLocalOutage(o LocalOutage) error {
-	if _, err := db.Exec(`INSERT INTO ai_local_outage (id, since, seen) VALUES (1, ?, ?)
-		ON CONFLICT(id) DO UPDATE SET since = excluded.since, seen = excluded.seen`,
-		localStateTime(o.Since), localStateTime(o.Seen)); err != nil {
+	if _, err := db.Exec(`INSERT INTO ai_local_outage (id, since, seen, server, model) VALUES (1, ?, ?, ?, ?)
+		ON CONFLICT(id) DO UPDATE SET since = excluded.since, seen = excluded.seen,
+			server = excluded.server, model = excluded.model`,
+		localStateTime(o.Since), localStateTime(o.Seen), o.Server, o.Model); err != nil {
 		return fmt.Errorf("saving the local model's outage: %w", err)
 	}
 	return nil
 }
 
+// ExtendLocalOutage records that the model was still missing at seen. It is
+// false, and nothing is written, when the row is no longer o: someone ended
+// the outage since it was saved.
+func (db *DB) ExtendLocalOutage(o LocalOutage, seen time.Time) (bool, error) {
+	res, err := db.Exec(`UPDATE ai_local_outage SET seen = ?
+		WHERE since = ? AND seen = ? AND server = ? AND model = ?`,
+		localStateTime(seen), localStateTime(o.Since), localStateTime(o.Seen), o.Server, o.Model)
+	if err != nil {
+		return false, fmt.Errorf("extending the local model's outage: %w", err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return false, fmt.Errorf("extending the local model's outage: %w", err)
+	}
+	return n == 1, nil
+}
+
 // ClearLocalOutage ends the outage. With none recorded, the usual case, it
-// takes no write lock.
-func (db *DB) ClearLocalOutage() error {
+// takes no write lock. It waits for another process's write no longer than
+// ctx's deadline.
+func (db *DB) ClearLocalOutage(ctx context.Context) (err error) {
+	conn, err := db.Conn(ctx)
+	if err != nil {
+		return fmt.Errorf("reading the local model's outage: %w", err)
+	}
+	defer conn.Close() //nolint:errcheck // it only goes back to the pool
 	var found bool
-	if err := db.QueryRow(`SELECT EXISTS (SELECT 1 FROM ai_local_outage)`).Scan(&found); err != nil {
+	if err := conn.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM ai_local_outage)`).Scan(&found); err != nil {
 		return fmt.Errorf("reading the local model's outage: %w", err)
 	}
 	if !found {
 		return nil
 	}
-	if _, err := db.Exec(`DELETE FROM ai_local_outage`); err != nil {
+	restore, err := busyUntilDeadline(ctx, conn)
+	if err != nil {
+		return fmt.Errorf("clearing the local model's outage: %w", err)
+	}
+	defer func() { err = errors.Join(err, restore()) }()
+	if _, err := conn.ExecContext(ctx, `DELETE FROM ai_local_outage`); err != nil {
 		return fmt.Errorf("clearing the local model's outage: %w", err)
 	}
 	return nil
+}
+
+// busyUntilDeadline shortens conn's busy_timeout to what is left until ctx's
+// deadline, because the end of ctx does not interrupt that wait. restore puts
+// the old one back; a connection where that fails leaves the pool.
+func busyUntilDeadline(ctx context.Context, conn *sql.Conn) (restore func() error, err error) {
+	deadline, ok := ctx.Deadline()
+	if !ok {
+		return func() error { return nil }, nil
+	}
+	var before int64
+	if err := conn.QueryRowContext(ctx, `PRAGMA busy_timeout`).Scan(&before); err != nil {
+		return nil, fmt.Errorf("reading busy_timeout: %w", err)
+	}
+	set := func(ctx context.Context, ms int64) error {
+		if _, err := conn.ExecContext(ctx, fmt.Sprintf("PRAGMA busy_timeout=%d", ms)); err != nil {
+			_ = conn.Raw(func(any) error { return driver.ErrBadConn })
+			return fmt.Errorf("setting busy_timeout: %w", err)
+		}
+		return nil
+	}
+	if err := set(ctx, max(0, min(before, time.Until(deadline).Milliseconds()))); err != nil {
+		return nil, err
+	}
+	return func() error { return set(context.Background(), before) }, nil
 }
 
 // LocalSent is one call of ticked data sent to a provider because the local
