@@ -73,7 +73,15 @@ change beyond its capability row.
    shape of the file it ever shipped recognisable as its own. When the
    agent's home can differ from this process's, the launch puts it in
    `LaunchArgs.Env`; `NeverRan` makes a reopen start the session instead of
-   resuming one the agent never created. Until the launch is built the
+   resuming one the agent never created. If finding that home may run a login
+   shell, implement `harness.LaunchHomes`: the caller resolves it once,
+   before its locks and with its own context, and hands it on as
+   `Env.LaunchHome`; nothing after that may ask again. A reader gets the
+   session and the launch folder (`Env.Session`, `Env.LaunchDir`) and looks
+   in the home that launch recorded. An agent that signs commits states its
+   trailer's address (`harness.CommitCoAuthor`), and its command name
+   (`Setup.LoginArgv` or the launch recipe) keeps cleanup from ending its
+   processes. Until the launch is built the
    module implements `harness.LaunchPending` and every start refuses it.
    `internal/harness/copilot/cli_launch.go` is the example.
 6. **Schema**: nothing. Since migration 00255 `terminal_sessions.kind`

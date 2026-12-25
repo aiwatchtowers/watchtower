@@ -306,8 +306,16 @@ Each task's tests pin its rows (spec "Writers of the same data").
 - **`COPILOT_HOME`.** The launch decides the home once (the process's variable, else the login shell's, else `~/.copilot`), puts the hooks there and, when a variable named it, gives the session the same value (`env`). If the login shell gives no answer, nothing is pinned and the hooks go to `~/.copilot`.
 - **Resume.** `never_ran` is true only when the home was read and holds nothing of the session: the start then uses `--session-id`. A home that is missing or cannot be read, and a row with a stored transcript path, keep `--resume`: Copilot then says itself that it has no such session, and no conversation is replaced by an empty one.
 - **MCP entry** names the binary that launches, with `--config`/`--workspace` when they are not the defaults; the hook file keeps the CLI store's copy.
-- **Origin.** `launch-args --automation-run` and `--origin` put the same variables in the MCP file as a Go start. The run's own record decides; a run that cannot be read is never admitted, and the flag's origin holds.
+- **Origin.** `launch-args --automation-run` and `--origin` put the same variables in the MCP file as a Go start. The run's own record decides; a run that cannot be read is background whatever the flag says, and never admitted.
 - **Cleanup** works on the folder of the database it opened, and also takes temp files of ours older than one hour.
+
+**As built (the second fix round of C8's Go half, 2026-12-25):**
+- **Login shell.** The value is printed between two marks and only that is read; an output without the marks is no answer. A profile's banner is never a home.
+- **One lookup a launch.** `planLaunch` finds the binary and the home at the same time, before the placement and reopen locks and with the caller's context (`harness.LaunchHomes`, `Env.LaunchHome`). The flags, the hook file and `never_ran` use that one home. A login shell that hangs costs one timeout; a cancelled start ends it.
+- **The session's home is recorded** in its MCP file (`COPILOT_HOME` in the server entry), only when it is certain. The feed, analytics, the title, the probe and Watchman's arming look there first. A later launch goes back to it when `COPILOT_HOME` has changed, unless the session is in the new home or was read to be in neither. No migration. Limits: a session launched before this change has no record until its next launch; after a new conversation inside Copilot cleanup may remove the record, and the stored transcript path is what still finds the feed.
+- **Notice.** The hook sentence survives a launch that then fails, and stands before the setup command's line. A row marked for deletion is not written.
+- **Hook folder.** `InstallUser` and `RemoveUser` remove temp files of ours older than one hour.
+- **Copilot as an agent elsewhere.** Watchman's history takes a commit with Copilot's co-author address as an agent's; cleanup never ends the CLI of a registered harness; `workbench check --agent copilot` says where Copilot's hooks are.
 
 - [ ] **Step 1:** `make desktop-shots DESKTOP_SHOTS=<scratch>/before` on the track head. **Step 2:** tests → FAIL → fixtures → `make test-swift FILTER='OnboardingAgent|SystemSettingsWorkbench|OnboardingGoalsModel|DesignShots|PlanUsageNotice'` PASS, `make lint-swift`. **Step 3:** shots `after`: Claude/Codex scenes pixel-equal to `before`; Copilot scenes match the mockup. **Step 4:** commit.
 
