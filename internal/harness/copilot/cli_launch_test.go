@@ -46,12 +46,12 @@ func TestCopilotCLILaunchArgs(t *testing.T) {
 	path := filepath.Join(dir, "copilot-mcp-"+sid+".json")
 	assert.Equal(t, harness.LaunchArgs{Binary: bin, PathPrepend: filepath.Dir(bin),
 		Args: []string{"--additional-mcp-config", "@" + path, "--allow-tool", "watchtower-workbench"},
-		Env:  []string{"COPILOT_HOME=" + home}, Home: home, NeverRan: true}, la)
+		Env:  []string{"COPILOT_HOME=" + home}, Home: &harness.LaunchHome{Dir: home, Chosen: true, LoginKnown: true}, NeverRan: true}, la)
 	raw, err := os.ReadFile(path)
 	require.NoError(t, err)
 	assert.JSONEq(t, `{"mcpServers":{"watchtower-workbench":{"type":"local","command":"/opt/acme app/bin/watchtower",
 		"args":["mcp","--workbench","7","--agent","copilot"],"tools":["*"],
-		"env":{"COPILOT_HOME":"`+home+`","WATCHTOWER_TERMINAL_SESSION_ID":"42","EXAMPLE":"a=b"}}}}`, string(raw))
+		"env":{"WATCHTOWER_COPILOT_HOME":"`+home+`","WATCHTOWER_TERMINAL_SESSION_ID":"42","EXAMPLE":"a=b"}}}}`, string(raw))
 
 	// The next launch of the session replaces the file whole; its entry runs
 	// the launching binary on the launching config.
@@ -63,7 +63,7 @@ func TestCopilotCLILaunchArgs(t *testing.T) {
 	require.NoError(t, err)
 	assert.JSONEq(t, `{"mcpServers":{"watchtower-workbench":{"type":"local","command":"/opt/acme/dev/watchtower",
 		"args":["mcp","--workbench","7","--agent","copilot","--workspace","acme"],"tools":["*"],
-		"env":{"COPILOT_HOME":"`+home+`"}}}}`, string(raw))
+		"env":{"WATCHTOWER_COPILOT_HOME":"`+home+`"}}}}`, string(raw))
 }
 
 // No binary (none found, a bare name, a path that is gone) is

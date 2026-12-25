@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -47,20 +46,47 @@ func writeMCPConfig(runtimeDir, sessionID string, cfg []byte) (string, error) {
 // few KB.
 const maxMCPConfigBytes = 1 << 20
 
-// recordedHome is the Copilot home session's last launch used, from the
-// session's MCP file (sessionMCPConfig wrote it), "" when none is known: no
-// file (a session of an earlier release, one that ended and was cleaned up),
-// one that cannot be read, or one with no home in it.
+// recordedHome is the Copilot home of session's last launch, from the
+// session's MCP file (sessionMCPConfig wrote it). A session with no record
+// of its own (a new conversation inside Copilot, which has another id) has
+// the recorded home that holds it. "" when none is known.
 func recordedHome(runtimeDir, sessionID string) string {
 	if runtimeDir == "" || !terminal.IsSessionID(sessionID) {
 		return ""
 	}
-	f, err := os.Open(mcpConfigPath(runtimeDir, sessionID))
-	if err != nil {
-		return ""
+	if home := homeInConfig(mcpConfigPath(runtimeDir, sessionID)); home != "" {
+		return home
 	}
-	defer f.Close()
-	raw, err := io.ReadAll(io.LimitReader(f, maxMCPConfigBytes))
+	for _, home := range recordedHomes(runtimeDir) {
+		if holdsSession(home, sessionID) {
+			return home
+		}
+	}
+	return ""
+}
+
+// recordedHomes are the homes the MCP files in runtimeDir record, sorted.
+func recordedHomes(runtimeDir string) []string {
+	if runtimeDir == "" {
+		return nil
+	}
+	entries, _ := os.ReadDir(runtimeDir) // unreadable: no record
+	var homes []string
+	for _, e := range entries {
+		if strings.HasPrefix(e.Name(), mcpPrefix) && strings.HasSuffix(e.Name(), mcpSuffix) {
+			if home := homeInConfig(filepath.Join(runtimeDir, e.Name())); home != "" {
+				homes = append(homes, home)
+			}
+		}
+	}
+	slices.Sort(homes)
+	return slices.Compact(homes)
+}
+
+// homeInConfig is the home the MCP file at path records, "" for no such
+// file, one that cannot be read, or one with no home in it.
+func homeInConfig(path string) string {
+	raw, err := readRegular(path, maxMCPConfigBytes)
 	if err != nil {
 		return ""
 	}
@@ -70,7 +96,7 @@ func recordedHome(runtimeDir, sessionID string) string {
 	if json.Unmarshal(raw, &cfg) != nil {
 		return ""
 	}
-	home := cfg.Servers[devpack.WorkbenchMCPServerName].Env[homeVar]
+	home := cfg.Servers[devpack.WorkbenchMCPServerName].Env[recordVar]
 	if !filepath.IsAbs(home) {
 		return ""
 	}

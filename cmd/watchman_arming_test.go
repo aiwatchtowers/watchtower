@@ -23,6 +23,7 @@ import (
 	"watchtower/internal/db"
 	"watchtower/internal/devpack"
 	"watchtower/internal/harness"
+	"watchtower/internal/harness/harnesstest"
 	"watchtower/internal/watchman"
 	"watchtower/internal/watchmanact"
 	"watchtower/internal/watchmangoal"
@@ -1021,6 +1022,47 @@ func TestWatchmanProtectionWarning_EveryRepoNamed(t *testing.T) {
 		watchmanProtectionWarning(context.Background(), []string{"/code/app", "/code/safe", "/code/hub"}))
 	assert.Equal(t, warn, watchmanProtectionWarning(context.Background(), []string{"/code/hub"}))
 	assert.Empty(t, watchmanProtectionWarning(context.Background(), []string{"/code/safe"}))
+}
+
+// Two covered sessions and no answer from the login shell: it is asked once.
+// A session deleted while the hooks are checked is skipped, and a cancelled
+// command waits for no shell.
+func TestWatchmanGuardHookWarnings_OneHomeLookup(t *testing.T) {
+	wb, _ := watchmanFixture(t)
+	tid := goalTarget(t, wb)
+	first, _ := armSession(t, wb, "copilot", tid, false)
+	second, _ := armSession(t, wb, "copilot", tid, false)
+	var path string
+	d := openAgentsTestMain(t, &path)
+	rows := []db.WatchmanArming{{Scope: "target", RefID: tid}}
+	warn := func(ctx context.Context) string {
+		var out string
+		require.NoError(t, watchmanGuardHookWarnings(ctx, d, rows, &out))
+		return out
+	}
+	const head = "Copilot: the Watchman guard hook is not installed ("
+
+	dir := harnesstest.SetLoginShell(t, "echo x >> \"$HOME/asked\"\nexit 1\n") // a failure is asked again
+	assert.Contains(t, warn(t.Context()), head)
+	asked, err := os.ReadFile(filepath.Join(dir, "asked"))
+	require.NoError(t, err)
+	assert.Equal(t, "x\n", string(asked))
+
+	require.NoError(t, os.Remove(filepath.Join(dir, "asked")))
+	gone, cancel := context.WithCancel(t.Context())
+	cancel()
+	assert.Contains(t, warn(gone), head)
+	assert.NoFileExists(t, filepath.Join(dir, "asked"))
+
+	orig := launchArgsOverrides
+	t.Cleanup(func() { launchArgsOverrides = orig })
+	home := t.TempDir()
+	launchArgsOverrides = map[harness.ID]harness.Override{"copilot": {Home: func() string {
+		_, err := d.Exec(`DELETE FROM terminal_sessions WHERE id IN (?, ?)`, first, second) // whichever comes next is gone
+		assert.NoError(t, err)
+		return home
+	}}}
+	assert.Equal(t, 1, strings.Count(warn(t.Context()), head))
 }
 
 // Arming looks for the hook file where each covered session was launched,

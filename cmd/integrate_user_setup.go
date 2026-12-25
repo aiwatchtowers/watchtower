@@ -50,7 +50,7 @@ func runIntegrateUserSetup(cmd *cobra.Command, _ []string) error {
 	if !ok {
 		return usageError("%s has no workbench setup", h.Info().DisplayName)
 	}
-	cfg, err := config.Load(flagConfig)
+	cfg, err := userSetupConfig()
 	if err != nil {
 		return err
 	}
@@ -77,13 +77,31 @@ func runIntegrateUserSetup(cmd *cobra.Command, _ []string) error {
 	return nil
 }
 
+// userSetupConfig is the config with the workspace the command names: its
+// launch files record the homes a removal visits.
+func userSetupConfig() (*config.Config, error) {
+	cfg, err := config.Load(flagConfig)
+	if err != nil {
+		return nil, err //nolint:wrapcheck // the config package names the file
+	}
+	if flagWorkspace != "" {
+		cfg.ActiveWorkspace = flagWorkspace
+	}
+	return cfg, nil
+}
+
 // removeUserSetups takes every module's user-level setup out (`integrate
 // remove`). A failure (a file Watchtower did not write) is reported, not
-// failed, as the MCP unregistration is.
+// failed, as the MCP unregistration is. Without a config that loads only the
+// home in use is cleaned.
 func removeUserSetups(w io.Writer) {
+	cfg, err := userSetupConfig()
+	if err != nil {
+		fmt.Fprintf(w, "user-level hooks are looked for in the agents' current folders only: %v\n", err)
+	}
 	for _, h := range harness.With[harness.WorkbenchSetup]() {
 		setup, _ := harness.As[harness.WorkbenchSetup](h)
-		if err := setup.RemoveUser(launchEnv(nil)); err != nil {
+		if err := setup.RemoveUser(launchEnv(cfg)); err != nil {
 			fmt.Fprintf(w, "%s: user-level hooks not removed: %v\n", h.Info().DisplayName, err)
 		}
 	}

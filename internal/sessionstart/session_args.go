@@ -140,8 +140,8 @@ func (h LaunchHost) SessionArgs(ctx context.Context, agent harness.Harness, s ha
 	}
 	if setup, ok := harness.As[harness.WorkbenchSetup](agent); ok {
 		env := h.Env
-		if la.Home != "" {
-			env.LaunchHome = &harness.LaunchHome{Dir: la.Home, Chosen: true, LoginKnown: true}
+		if la.Home != nil {
+			env.LaunchHome = la.Home
 		}
 		if err := setup.InstallUser(env, h.CLI); err != nil {
 			notice = hookNotice(agent, err)

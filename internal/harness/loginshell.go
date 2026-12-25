@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os/exec"
 	"regexp"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -39,15 +40,16 @@ func LoginShellWhich(l *LoginShellLimit, shell, name string) (string, error) {
 }
 
 // LoginShellHome is the value of name, a variable that holds an agent's home
-// folder, in a login shell ("" when it is not set). Any other variable (a
-// token's) is refused before the shell starts. The profile may print what it
+// folder, in a login shell ("" when it is not set): what the owner's profile
+// sets, so the shell starts without this process's own name. Any other
+// variable (a token's) is refused before the shell starts. The profile may print what it
 // likes: only what stands between the two marks is the value, and an output
 // without both is an error, never "not set".
 func LoginShellHome(l *LoginShellLimit, shell, name string) (string, error) {
 	if !homeVarName.MatchString(name) {
 		return "", errors.New("not a home variable")
 	}
-	out, err := loginShellOutput(l, shell, `printf '%s%s%s\n' '`+homeBegin+`' "$`+name+`" '`+homeEnd+`'`)
+	out, err := loginShellOutput(l, shell, `printf '%s%s%s\n' '`+homeBegin+`' "$`+name+`" '`+homeEnd+`'`, name)
 	if err != nil {
 		return "", err
 	}
@@ -82,13 +84,14 @@ var bareName = regexp.MustCompile(`\A[A-Za-z0-9_][A-Za-z0-9_-]*\z`)
 
 // loginShellOutput is the stdout of `<shell> -l -c <command>`. Unexported on
 // purpose: the usage ledger's guard (LLMUSAGE-01) exempts it, so no other
-// package may choose the command, which could be a model call.
+// package may choose the command, which could be a model call. The shell has
+// this process's environment but the variables named in without.
 //
 // With no limit (nil) the shell takes as long as its profile needs and stays
 // in this process's group, so a terminal's Ctrl-C reaches it. With one it
 // leads its own group, killed whole at the limit: whoever sets the limit
 // cancels Ctx on a signal, since the terminal's no longer reaches the shell.
-func loginShellOutput(l *LoginShellLimit, shell, command string) (string, error) {
+func loginShellOutput(l *LoginShellLimit, shell, command string, without ...string) (string, error) {
 	args := []string{"-l", "-c", command}
 	cmd := exec.Command(shell, args...)
 	if l != nil {
@@ -97,6 +100,9 @@ func loginShellOutput(l *LoginShellLimit, shell, command string) (string, error)
 		cmd = exec.CommandContext(ctx, shell, args...)
 		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 		cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
+	}
+	for _, name := range without {
+		cmd.Env = slices.DeleteFunc(cmd.Environ(), func(kv string) bool { return strings.HasPrefix(kv, name+"=") })
 	}
 	cmd.WaitDelay = LoginShellReap
 	out, err := cmd.Output()

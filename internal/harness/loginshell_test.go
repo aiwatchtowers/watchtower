@@ -147,6 +147,7 @@ func TestLoginShell_HangKillsTheGroup(t *testing.T) {
 // the value, and an output without the marks is no answer.
 func TestLoginShellHome_ProfileThatPrints(t *testing.T) {
 	const run = `eval "$3"` + "\n"
+	t.Setenv("ACME_HOME", "/opt/acme/ours") // this process's own is not the profile's
 	for name, c := range map[string]struct {
 		body, want string
 		fails      bool
@@ -159,6 +160,7 @@ func TestLoginShellHome_ProfileThatPrints(t *testing.T) {
 		"the command shown":      {"ACME_HOME='/opt/acme'; echo \"$3\"\n" + run, "/opt/acme", false},
 		"spaces":                 {"ACME_HOME=\"/opt/acme it's  home \"\n" + run, "/opt/acme it's  home ", false},
 		"not set":                {"unset ACME_HOME\n" + run, "", false},
+		"not touched":            {run, "", false},
 		"not set, with a banner": {"unset ACME_HOME; echo /etc/motd\n" + run, "", false},
 		"silent":                 {"exit 0\n", "", true},
 		"only a banner":          {"echo /etc/motd\n", "", true},

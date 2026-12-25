@@ -5,14 +5,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"reflect"
 	"regexp"
 	"strings"
-	"syscall"
 	"time"
 
 	"watchtower/internal/harness"
@@ -115,11 +113,14 @@ var (
 	errNoCLI = errors.New("copilot: no watchtower CLI path for the hook file")
 	// errForeignHookFile: a hooks/watchtower.json Watchtower did not write
 	// sits where Watchtower's goes; it is left alone.
-	errForeignHookFile = errors.New("copilot: hooks/watchtower.json was not written by Watchtower; " +
-		"move it aside to let Watchtower install its hooks")
+	errForeignHookFile = fmt.Errorf("copilot: hooks/watchtower.json %w; "+
+		"move it aside to let Watchtower install its hooks", harness.ErrHooksForeign)
 	errNoHookFile  = errors.New("copilot: hooks/watchtower.json is missing")
 	errOldHookFile = errors.New("copilot: hooks/watchtower.json is an earlier Watchtower's")
 	errHookCLIGone = errors.New("copilot: the watchtower CLI hooks/watchtower.json runs is not there")
+	// errHomeMissing: a launch's home is not there, and it is not one the
+	// launch may create (InstallUser).
+	errHomeMissing = errors.New("copilot: the session's Copilot folder is missing (a disk not mounted, or a folder not made yet)")
 	// errHookFileBusy: the file kept appearing and going while it was
 	// installed.
 	errHookFileBusy = errors.New("copilot: hooks/watchtower.json keeps changing; not installed")
@@ -177,32 +178,17 @@ func sameJSON(got any, f hookFile) bool {
 
 // readOwnHookFile is the bytes of Watchtower's own file at path, nil when
 // there is none, and errForeignHookFile for anything else. Anything but a
-// regular file — a symlink (dangling too), a FIFO, a folder — is foreign:
-// the open follows no symlink and never blocks, and the type is read from
-// the open file.
+// regular file — a symlink (dangling too), a FIFO, a folder — is foreign
+// (readRegular).
 func readOwnHookFile(path string) ([]byte, error) {
-	file, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	raw, err := readRegular(path, maxHookFileBytes)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, nil
 	}
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", errForeignHookFile, err)
 	}
-	defer file.Close()
-	info, err := file.Stat()
-	if err != nil {
-		return nil, fmt.Errorf("%w: %w", errForeignHookFile, err)
-	}
-	if !info.Mode().IsRegular() || info.Size() > maxHookFileBytes {
-		return nil, errForeignHookFile
-	}
-	// One byte past the cap: a file that grew after the Fstat is still
-	// seen as too large, never judged by its first maxHookFileBytes.
-	raw, err := io.ReadAll(io.LimitReader(file, maxHookFileBytes+1))
-	if err != nil {
-		return nil, fmt.Errorf("%w: %w", errForeignHookFile, err)
-	}
-	if _, _, ok := ownHookFile(raw); len(raw) > maxHookFileBytes || !ok {
+	if _, _, ok := ownHookFile(raw); !ok {
 		return nil, errForeignHookFile
 	}
 	return raw, nil
@@ -231,6 +217,11 @@ var (
 // write the same bytes and either may win. What remains: another tool
 // replacing Watchtower's own file between that second look and the rename
 // loses its file (no system call renames over one known file only).
+//
+// A launch (e.LaunchHome) creates its home only when it is ~/.copilot and
+// certain. A chosen or recorded one that is missing may be a disk not
+// mounted: an empty folder in its place would read as "no such session" at
+// the next launch. Copilot makes a new one itself.
 func (Module) InstallUser(e harness.Env, cli string) error {
 	path := hookFilePath(e)
 	if path == "" {
@@ -238,6 +229,16 @@ func (Module) InstallUser(e harness.Env, cli string) error {
 	}
 	if cli == "" {
 		return errNoCLI
+	}
+	if h := e.LaunchHome; h != nil && (h.Chosen || !h.LoginKnown) {
+		// Mkdir of the folder in it, no look first: it fails without the home.
+		err := os.Mkdir(filepath.Dir(path), 0o700)
+		if errors.Is(err, fs.ErrNotExist) {
+			return errHomeMissing
+		}
+		if err != nil && !errors.Is(err, fs.ErrExist) {
+			return fmt.Errorf("copilot: creating the hook folder: %w", err)
+		}
 	}
 	removeStaleHookTemps(filepath.Dir(path))
 	want := renderHookFile(cli)
@@ -288,18 +289,31 @@ func removeStaleHookTemps(dir string) {
 	}
 }
 
-// RemoveUser removes Watchtower's hook file only, and its stale temp files;
-// a missing one is no error, a foreign one stays and is reported.
+// RemoveUser removes Watchtower's hook file only, and its stale temp files,
+// from the home a launch would use now and from each one the launch files in
+// e.LaunchDir record. A missing file is no error, a foreign one stays and is
+// reported.
 func (Module) RemoveUser(e harness.Env) error {
 	path := hookFilePath(e)
 	if path == "" {
 		return errNoHome
 	}
-	removeStaleHookTemps(filepath.Dir(path))
-	if _, err := readOwnHookFile(path); err != nil {
-		return err
+	paths := []string{path}
+	for _, home := range recordedHomes(e.LaunchDir) {
+		if p := filepath.Join(home, "hooks", hookFileName); p != path {
+			paths = append(paths, p)
+		}
 	}
-	return removeFile(path)
+	var errs []error
+	for _, path := range paths {
+		removeStaleHookTemps(filepath.Dir(path))
+		if _, err := readOwnHookFile(path); err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		errs = append(errs, removeFile(path))
+	}
+	return errors.Join(errs...)
 }
 
 // UserHooksInstalled is nil when Watchtower's hook file is in place as this

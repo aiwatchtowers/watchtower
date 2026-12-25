@@ -170,36 +170,34 @@ func (adapter) Transcript(row sessionagent.Row) sessionagent.Transcript {
 	return copilotTranscript{row}
 }
 
-// Conversations are the row's sessions' events.jsonl files, found under
-// the Copilot home by the feed reader (LocateEvents through
-// sessionfeed.Rollouts), as Codex's rollouts are.
-func (adapter) Conversations(ctx context.Context, d *db.DB, rowID int64, folder, storedPath string, e harness.Env) ([]sessionfeed.Conversation, error) {
-	return sessionfeed.SessionConversations(ctx, d, rowID, ID, folder, storedPath, conversationsHome(d, rowID, e))
+// Conversations are the row's sessions' events.jsonl files, each found under
+// its own Copilot home (homeDir): one row's conversations can be in several.
+func (adapter) Conversations(_ context.Context, d *db.DB, rowID int64, _, storedPath string, e harness.Env) ([]sessionfeed.Conversation, error) {
+	all, err := conversations(d, rowID, storedPath, e)
+	return slices.DeleteFunc(all, func(c sessionfeed.Conversation) bool { return c.Path == "" }), err
 }
 
 // AllConversations is Conversations keeping a ledger id whose events file
 // is not found (an empty Path).
-func (adapter) AllConversations(ctx context.Context, d *db.DB, rowID int64, folder, storedPath string, e harness.Env) ([]sessionfeed.Conversation, error) {
-	return sessionfeed.SessionConversationsAll(ctx, d, rowID, ID, folder, storedPath, conversationsHome(d, rowID, e))
+func (adapter) AllConversations(_ context.Context, d *db.DB, rowID int64, _, storedPath string, e harness.Env) ([]sessionfeed.Conversation, error) {
+	return conversations(d, rowID, storedPath, e)
 }
 
-// conversationsHome is the home the row's conversations are in: the one a
-// launch recorded for any of them (one row's launches move from one home to
-// another only when its session does, sessionHome), else homeDir. The launch
-// files are found beside d unless e names their folder.
-func conversationsHome(d *db.DB, rowID int64, e harness.Env) string {
+// conversations are the row's ledger ids in order. The launch files are
+// found beside d unless e names their folder.
+func conversations(d *db.DB, rowID int64, storedPath string, e harness.Env) ([]sessionfeed.Conversation, error) {
 	e.LaunchDir = cmp.Or(e.LaunchDir, harness.LaunchFilesDir(d.Path()))
 	ledger, err := d.ListTerminalAgentSessions(rowID)
 	if err != nil {
-		return homeDir(e) // the caller reads the ledger again and reports it
+		return nil, err //nolint:wrapcheck // the db package names the read
 	}
-	for _, l := range slices.Backward(ledger) {
-		if recordedHome(e.LaunchDir, l.AgentSessionID) != "" {
-			e.Session = l.AgentSessionID
-			break
-		}
+	var all []sessionfeed.Conversation
+	for _, l := range ledger {
+		e.Session = l.AgentSessionID
+		path, _ := LocateEvents(homeDir(e), e.Session, storedPath)
+		all = append(all, sessionfeed.Conversation{AgentSessionID: e.Session, Path: path, Harness: ID})
 	}
-	return homeDir(e)
+	return all, nil
 }
 
 // SessionModel: unknown until the feed reader (Task C3).

@@ -2,6 +2,7 @@ package harness
 
 import (
 	"context"
+	"errors"
 	"path/filepath"
 	"time"
 
@@ -217,9 +218,13 @@ type WorkbenchSetup interface {
 // holds them.
 type UserHooks interface {
 	// UserHooksInstalled is nil when the hooks are in place, ours and able
-	// to run, else what is wrong.
+	// to run, else what is wrong: ErrHooksForeign when the owner has to act.
 	UserHooksInstalled(e Env) error
 }
+
+// ErrHooksForeign says another tool's file sits where UserHooks' goes. No start
+// replaces it; every other problem of the file the next start repairs.
+var ErrHooksForeign = errors.New("was not written by Watchtower")
 
 // SlackLive is the harness's half of Slack Live: the owner's own Slack
 // connector through the harness's CLI.

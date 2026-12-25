@@ -234,11 +234,11 @@ type LaunchArgs struct {
 	// to resume and a reopen starts it with its id instead. False when that
 	// is not certain.
 	NeverRan bool `json:"never_ran,omitempty"`
-	// Home is the agent's home this session's launch uses, "" when it names
+	// Home is the agent's home this session's launch uses, nil when it names
 	// none: the caller installs the user-level setup there (Env.LaunchHome).
 	// It differs from the Env.LaunchHome the launch got when the session's
 	// conversation is in the home of an earlier launch.
-	Home string `json:"-"`
+	Home *LaunchHome `json:"-"`
 }
 
 // ErrBinaryNotFound means no binary of the agent could be resolved.

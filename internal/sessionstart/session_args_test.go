@@ -239,12 +239,13 @@ func TestPlanLaunchHungLoginShell(t *testing.T) {
 	assert.Less(t, time.Since(start), harness.LoginShellTimeout*3/2)
 	require.NoError(t, hung.Gone())
 
+	home := filepath.Join(hung.Dir, ".copilot")
+	require.NoError(t, os.Mkdir(home, 0o700)) // a guess is not created
 	asked := harnesstest.SetLoginShell(t, "echo x > \"$HOME/asked\"\n")
 	la, _, err := plan.forSession(context.Background(), d, w.wb, w.perSessionRow(), Mode{Agent: perSessionKind, SessionID: perSessionID}, "")
 	require.NoError(t, err)
 	assert.NoFileExists(t, filepath.Join(asked, "asked"))
-	home := filepath.Join(hung.Dir, ".copilot")
-	assert.Equal(t, home, la.Home)
+	assert.Equal(t, home, la.Home.Dir)
 	assert.Empty(t, la.Env, "a guess is not pinned")
 	assert.FileExists(t, filepath.Join(home, "hooks", "watchtower.json"))
 }

@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"syscall"
 	"testing"
 	"time"
 
@@ -35,6 +36,7 @@ func ownHomes(t *testing.T) (user string) {
 	h := t.TempDir()
 	t.Setenv("HOME", h)
 	t.Setenv("COPILOT_HOME", "")
+	t.Setenv("WATCHTOWER_TERMINAL_SESSION_ID", "")
 	return filepath.Join(h, ".copilot")
 }
 
@@ -74,7 +76,7 @@ func TestCopilotLaunchHome(t *testing.T) {
 			t.Setenv("COPILOT_HOME", c.env)
 			setLoginHome(t, c.login, c.ok)
 			la := launchIn(t)
-			assert.Equal(t, c.want, la.Home)
+			assert.Equal(t, c.want, la.Home.Dir)
 			var want []string
 			if c.pinned {
 				want = []string{"COPILOT_HOME=" + c.want}
@@ -213,69 +215,209 @@ func TestCopilotLaunchUsesTheResolvedHome(t *testing.T) {
 		LaunchHome: &harness.LaunchHome{Dir: home, Chosen: true, Login: home, LoginKnown: true}}
 	la, err := Module{}.CLILaunchArgs(e, harness.SessionLaunch{CLI: fakeWatchtower, WorkbenchID: 7, SessionID: sid, RuntimeDir: t.TempDir()})
 	require.NoError(t, err)
-	assert.Equal(t, home, la.Home)
+	assert.Equal(t, home, la.Home.Dir)
 	assert.True(t, la.NeverRan)
 	require.NoError(t, Module{}.InstallUser(e, fakeWatchtower))
 	assert.FileExists(t, filepath.Join(home, "hooks", "watchtower.json"))
 }
 
-// Each launch leaves the session's home beside its files, and the next one
-// goes back to it when COPILOT_HOME has changed since, unless the session is
-// in the new home, or was read to be in neither.
-func TestCopilotLaunchReturnsToTheSessionsHome(t *testing.T) {
-	type homes struct{ first, second, user string }
-	hold := func(t *testing.T, home string) {
-		t.Helper()
-		require.NoError(t, os.MkdirAll(filepath.Join(home, "session-state", sid), 0o700))
+// recordHomes are the homes of a rule: ~/.copilot and two chosen ones.
+type recordHomes struct{ user, a, b string }
+
+func holdSession(t *testing.T, home, id string) {
+	t.Helper()
+	require.NoError(t, os.MkdirAll(filepath.Join(home, "session-state", id), 0o700))
+}
+
+// The rules of the recorded home, a case or more for each row of the table
+// in the plan's as-built notes (Task C8, third round). Each launch is
+// followed by the hooks' install, as a start does it, and made twice: what
+// the first leaves behind must not change the second. No launch creates a
+// home but an unpinned ~/.copilot.
+func TestCopilotRecordRules(t *testing.T) {
+	inUser := func(h recordHomes) string { return h.user }
+	inA := func(h recordHomes) string { return h.a }
+	inB := func(h recordHomes) string { return h.b }
+	none := func(recordHomes) string { return "" }
+	nothing := func(*testing.T, recordHomes) {}
+	hold := func(homes ...func(recordHomes) string) func(*testing.T, recordHomes) {
+		return func(t *testing.T, h recordHomes) {
+			t.Helper()
+			for _, home := range homes {
+				holdSession(t, home(h), sid)
+			}
+		}
 	}
+	drop := func(home func(recordHomes) string) func(*testing.T, recordHomes) {
+		return func(t *testing.T, h recordHomes) { require.NoError(t, os.RemoveAll(home(h))) }
+	}
+	noAnswer := func(recordHomes) string { return "no answer" }
+	type home = func(recordHomes) string
 	for name, c := range map[string]struct {
-		between func(t *testing.T, h homes) // the login shell answers second unless this says else
-		want    func(h homes) string
-		never   bool
+		rec    home // of an earlier launch; none is no record
+		before func(*testing.T, recordHomes)
+		login  home // the login shell's home now
+		used   home
+		pinned string // which launches pin it: "both", "second" (from the record), "" for none
+		after  home
+		first  bool // never_ran of the first launch, and of the second
+		second bool
 	}{
-		"the session is in the first": {func(t *testing.T, h homes) { hold(t, h.first) },
-			func(h homes) string { return h.first }, false},
-		"moved along": {func(t *testing.T, h homes) { hold(t, h.first); hold(t, h.second) },
-			func(h homes) string { return h.second }, false},
-		"never ran": {func(*testing.T, homes) {}, func(h homes) string { return h.second }, true},
-		"the first is not mounted": {func(t *testing.T, h homes) { require.NoError(t, os.Remove(h.first)) },
-			func(h homes) string { return h.first }, false},
-		"no answer this time": {func(t *testing.T, _ homes) { setLoginHome(t, "", false) },
-			func(h homes) string { return h.first }, false},
-		"the default now": {func(t *testing.T, h homes) { hold(t, h.first); setLoginHome(t, "", true) },
-			func(h homes) string { return h.first }, false},
+		// No record, the choice is certain.
+		"new, chosen":                       {none, nothing, inA, inA, "both", inA, true, false},
+		"new, default":                      {none, nothing, none, inUser, "second", inUser, true, false},
+		"no record, the chosen is missing":  {none, drop(inA), inA, inA, "both", inA, false, false},
+		"no record, the session is there":   {none, hold(inA), inA, inA, "both", inA, false, false},
+		"no record, the session is in user": {none, hold(inUser), inA, inA, "both", inA, false, false},
+		// No record, no answer.
+		"new, no answer": {none, nothing, noAnswer, inUser, "", none, false, false},
+		// A record, and the session is in the certain choice.
+		"moved along":             {inA, hold(inA, inB), inB, inB, "both", inB, false, false},
+		"moved, the old one gone": {inA, func(t *testing.T, h recordHomes) { hold(inB)(t, h); drop(inA)(t, h) }, inB, inB, "both", inB, false, false},
+		"moved to the default":    {inA, hold(inUser), none, inUser, "", inUser, false, false},
+		// A record, and the session is really new.
+		"never ran":            {inA, func(t *testing.T, h recordHomes) { holdSession(t, h.a, otherSID) }, inB, inB, "both", inB, true, false},
+		"never ran, unchanged": {inA, func(t *testing.T, h recordHomes) { holdSession(t, h.a, otherSID) }, inA, inA, "both", inA, true, true},
+		// A record, anything else.
+		"unchanged":                              {inA, hold(inA), inA, inA, "both", inA, false, false},
+		"variable changed":                       {inA, hold(inA), inB, inA, "both", inA, false, false},
+		"variable gone":                          {inA, hold(inA), none, inA, "both", inA, false, false},
+		"variable set since the default":         {inUser, hold(inUser), inA, inUser, "both", inUser, false, false},
+		"record missing, unchanged":              {inA, drop(inA), inA, inA, "both", inA, false, false},
+		"record missing, variable changed":       {inA, drop(inA), inB, inA, "both", inA, false, false},
+		"record missing, variable gone":          {inA, drop(inA), none, inA, "both", inA, false, false},
+		"default missing, variable set":          {inUser, drop(inUser), inB, inUser, "both", inUser, false, false},
+		"record with no session-state, changed":  {inA, nothing, inB, inA, "both", inA, false, false},
+		"record with no session-state":           {inA, nothing, inA, inA, "both", inA, false, false},
+		"no answer, chosen record":               {inA, hold(inA), noAnswer, inA, "both", inA, false, false},
+		"no answer, default record":              {inUser, hold(inUser), noAnswer, inUser, "both", inUser, false, false},
+		"no answer, default record, not seen":    {inUser, nothing, noAnswer, inUser, "both", inUser, false, false},
+		"no answer, the session is in the guess": {inA, hold(inUser), noAnswer, inA, "both", inA, false, false},
+		"never ran, but the choice is missing": {inA, func(t *testing.T, h recordHomes) {
+			holdSession(t, h.a, otherSID)
+			drop(inB)(t, h)
+		}, inB, inA, "both", inA, false, false},
 	} {
 		t.Run(name, func(t *testing.T) {
-			h, dir := homes{user: ownHomes(t), first: t.TempDir(), second: t.TempDir()}, t.TempDir()
-			setLoginHome(t, h.first, true)
-			assert.Equal(t, h.first, launchWith(t, dir).Home)
-			assert.Equal(t, h.first, recordedHome(dir, sid))
-			setLoginHome(t, h.second, true)
-			c.between(t, h)
-			for range 2 { // the second launch reads what the first wrote
+			h, dir := recordHomes{user: ownHomes(t), a: t.TempDir(), b: t.TempDir()}, t.TempDir()
+			if rec := c.rec(h); rec != "" {
+				setLoginHome(t, "", true)
+				if rec != h.user {
+					setLoginHome(t, rec, true)
+				}
 				la := launchWith(t, dir)
-				assert.Equal(t, c.want(h), la.Home)
-				assert.Equal(t, []string{"COPILOT_HOME=" + c.want(h)}, la.Env)
-				assert.Equal(t, c.never, la.NeverRan)
-				assert.Equal(t, c.want(h), recordedHome(dir, sid))
+				require.NoError(t, Module{}.InstallUser(harness.Env{LaunchHome: la.Home}, fakeWatchtower))
+				require.Equal(t, rec, recordedHome(dir, sid))
+			}
+			c.before(t, h)
+			login, silent := c.login(h), false
+			if login == "no answer" {
+				login, silent = "", true
+			}
+			setLoginHome(t, login, !silent)
+			used := c.used(h)
+			_, err := os.Stat(used)
+			missing := err != nil && (c.pinned == "both" || silent) // else the launch makes it
+			for i := range 2 {
+				la := launchWith(t, dir)
+				assert.Equal(t, used, la.Home.Dir)
+				var env []string
+				if c.pinned == "both" || c.pinned == "second" && i == 1 {
+					env = []string{"COPILOT_HOME=" + used}
+				}
+				assert.Equal(t, env, la.Env)
+				assert.Equal(t, c.after(h), recordedHome(dir, sid))
+				assert.Equal(t, []bool{c.first, c.second}[i], la.NeverRan, "launch %d", i+1)
+				err := Module{}.InstallUser(harness.Env{LaunchHome: la.Home}, fakeWatchtower)
+				if missing {
+					require.ErrorIs(t, err, errHomeMissing)
+					assert.NoDirExists(t, used)
+				} else {
+					require.NoError(t, err)
+					assert.FileExists(t, filepath.Join(used, "hooks", hookFileName))
+				}
 			}
 		})
 	}
 }
 
-// A session of ~/.copilot is pinned there once COPILOT_HOME is set; a login
-// shell with no answer is a guess, never recorded.
-func TestCopilotRecordedHomeOfTheDefault(t *testing.T) {
-	user, dir := ownHomes(t), t.TempDir()
-	setLoginHome(t, "", false)
-	launchWith(t, dir)
-	assert.Empty(t, recordedHome(dir, sid))
+// COPILOT_HOME in a process of a Watchtower session is that session's pin,
+// not the owner's choice: a launch from there does not take it, and our MCP
+// server is not given it.
+func TestCopilotPinStaysInItsSession(t *testing.T) {
+	user, pin, dir := ownHomes(t), t.TempDir(), t.TempDir()
+	t.Setenv("COPILOT_HOME", pin)
 	setLoginHome(t, "", true)
-	assert.Nil(t, launchWith(t, dir).Env)
-	assert.Equal(t, user, recordedHome(dir, sid))
-	require.NoError(t, os.MkdirAll(filepath.Join(user, "session-state", sid), 0o700))
-	setLoginHome(t, t.TempDir(), true)
-	assert.Equal(t, []string{"COPILOT_HOME=" + user}, launchWith(t, dir).Env)
+	assert.Equal(t, pin, launchWith(t, dir).Home.Dir)
+	raw, err := os.ReadFile(mcpConfigPath(dir, sid))
+	require.NoError(t, err)
+	assert.NotContains(t, string(raw), `"COPILOT_HOME"`)
+	t.Setenv("WATCHTOWER_TERMINAL_SESSION_ID", "41")
+	la := launchIn(t)
+	assert.Equal(t, user, la.Home.Dir)
+	assert.Empty(t, la.Env)
+}
+
+// The login shell gives what the owner's profile sets, not what this process
+// holds.
+func TestCopilotLoginHomeIsNotThisProcesss(t *testing.T) {
+	t.Setenv("COPILOT_HOME", "/opt/acme/pin")
+	harnesstest.SetLoginShell(t, "eval \"$3\"\n")
+	got, ok := rememberAnswer(askLoginHome)(context.Background())
+	assert.True(t, ok)
+	assert.Empty(t, got)
+}
+
+// A new conversation inside Copilot has an id no launch file is named after:
+// its home is the recorded one that holds it.
+func TestCopilotNewIDTakesTheRecordedHome(t *testing.T) {
+	user, home, dir := ownHomes(t), t.TempDir(), t.TempDir()
+	setLoginHome(t, home, true)
+	launchWith(t, dir)
+	setLoginHome(t, "", true)
+	e := harness.Env{LaunchDir: dir, Session: otherSID}
+	assert.Equal(t, user, adapter{}.Home(e))
+	holdSession(t, home, otherSID)
+	assert.Equal(t, home, adapter{}.Home(e))
+	assert.Equal(t, home, recordedHome(dir, otherSID))
+}
+
+// A pipe or a link in the place of a launch file is no record, and no reader
+// waits for its other end.
+func TestCopilotRecordIsARegularFile(t *testing.T) {
+	ownHomes(t)
+	dir := t.TempDir()
+	require.NoError(t, syscall.Mkfifo(mcpConfigPath(dir, sid), 0o600))
+	done := make(chan string, 1)
+	go func() { done <- recordedHome(dir, sid) }()
+	select {
+	case home := <-done:
+		assert.Empty(t, home)
+	case <-time.After(5 * time.Second):
+		w, err := os.OpenFile(mcpConfigPath(dir, sid), os.O_RDWR, 0) // frees the reader
+		require.NoError(t, err)
+		_ = w.Close()
+		t.Fatal("the read waits for a writer")
+	}
+}
+
+// The removal visits each recorded home; a file that is not ours stays there
+// and is named, and the others go all the same.
+func TestCopilotRemoveUserFromRecordedHomes(t *testing.T) {
+	user, first, second, dir := ownHomes(t), t.TempDir(), t.TempDir(), t.TempDir()
+	for id, home := range map[string]string{sid: first, otherSID: second} {
+		_, err := writeMCPConfig(dir, id, []byte(`{"mcpServers":{"watchtower-workbench":{"env":{"WATCHTOWER_COPILOT_HOME":"`+home+`"}}}}`))
+		require.NoError(t, err)
+		require.NoError(t, Module{}.InstallUser(harness.Env{LaunchHome: &harness.LaunchHome{Dir: home, Chosen: true}}, fakeWatchtower))
+	}
+	setLoginHome(t, "", true)
+	require.NoError(t, Module{}.InstallUser(harness.Env{}, fakeWatchtower))
+	foreign := filepath.Join(first, "hooks", hookFileName)
+	require.NoError(t, os.WriteFile(foreign, []byte("{}"), 0o600))
+	require.Error(t, Module{}.RemoveUser(harness.Env{LaunchDir: dir}))
+	assert.FileExists(t, foreign)
+	assert.NoFileExists(t, filepath.Join(second, "hooks", hookFileName))
+	assert.NoFileExists(t, filepath.Join(user, "hooks", hookFileName))
 }
 
 // What looks for a session later finds its home from the launch's record,
@@ -316,6 +458,29 @@ func TestCopilotReadersFindTheSessionsHome(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, all, 1)
 	assert.Equal(t, resolved, all[0].Path)
+
+	// An earlier id of the row (before Start fresh) is found in its own home.
+	const older = "00000000-0000-4000-8000-0000000000aa"
+	other := t.TempDir()
+	_, err = writeMCPConfig(dir, older, []byte(`{"mcpServers":{"watchtower-workbench":{"env":{"WATCHTOWER_COPILOT_HOME":"`+other+`"}}}}`))
+	require.NoError(t, err)
+	olderLog := filepath.Join(other, "session-state", older, "events.jsonl")
+	require.NoError(t, os.MkdirAll(filepath.Dir(olderLog), 0o700))
+	require.NoError(t, os.WriteFile(olderLog, []byte("{}\n"), 0o600))
+	_, err = d.Exec(`INSERT INTO terminal_session_agent_sessions (terminal_session_id, agent_session_id, first_seen_at)
+		VALUES (?, ?, '2026-01-01T00:00:00Z')`, row, older)
+	require.NoError(t, err)
+	all, err = adapter{}.AllConversations(context.Background(), d, row, "", "", harness.Env{})
+	require.NoError(t, err)
+	paths := []string{}
+	for _, c := range all {
+		p, err := filepath.EvalSymlinks(c.Path)
+		require.NoError(t, err)
+		paths = append(paths, p)
+	}
+	olderLog, err = filepath.EvalSymlinks(olderLog)
+	require.NoError(t, err)
+	assert.ElementsMatch(t, []string{resolved, olderLog}, paths)
 
 	require.NoError(t, os.WriteFile(mcpConfigPath(dir, sid), []byte(`{"mcpServers":`), 0o600))
 	assert.Empty(t, recordedHome(dir, sid))

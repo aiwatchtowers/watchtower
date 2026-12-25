@@ -10,7 +10,9 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"syscall"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -20,6 +22,7 @@ import (
 	"watchtower/internal/db"
 	"watchtower/internal/harness"
 	"watchtower/internal/harness/codex"
+	"watchtower/internal/harness/harnesstest"
 	"watchtower/internal/policy"
 	"watchtower/internal/sessionstart"
 )
@@ -60,9 +63,11 @@ func launchFilesIn(t *testing.T) []string {
 func TestLaunchArgs_PerSessionAgentWritesItsFiles(t *testing.T) {
 	bin := writeFakeCodex(t) // any executable
 	home := setupPerSessionLaunch(t, bin)
-	out, code := runLaunchArgs(t, "--agent", "copilot", "--workbench", "7", "--session", launchHostSession, "--row", "41", "--json")
+	args := []string{"--agent", "copilot", "--workbench", "7", "--session", launchHostSession, "--row", "41", "--json"}
+	out, code := runLaunchArgs(t, args...)
 	require.Equal(t, 0, code, out)
-	assert.NotContains(t, out, "notice")
+	assert.Contains(t, out, "hooks are not installed")
+	assert.NoDirExists(t, home, "a named home is not ours to make")
 	files := launchFilesIn(t)
 	require.Len(t, files, 1)
 	la := decodeLaunchArgs(t, out)
@@ -79,12 +84,41 @@ func TestLaunchArgs_PerSessionAgentWritesItsFiles(t *testing.T) {
 	assert.NotContains(t, string(raw), "WATCHTOWER_AI_ORIGIN")
 	assert.Equal(t, []string{"COPILOT_HOME=" + home}, la.Env)
 	assert.False(t, la.NeverRan, "a named home that is not there says nothing")
-	again, code := runLaunchArgs(t, "--agent", "copilot", "--workbench", "7", "--session", launchHostSession, "--row", "41", "--json")
+	require.NoError(t, os.MkdirAll(filepath.Join(home, "session-state"), 0o700))
+	again, code := runLaunchArgs(t, args...)
 	require.Equal(t, 0, code, again)
+	assert.NotContains(t, again, "notice")
 	assert.True(t, decodeLaunchArgs(t, again).NeverRan, "the home is there, without the session")
 	hooks, err := os.ReadFile(filepath.Join(home, "hooks", "watchtower.json"))
 	require.NoError(t, err)
 	assert.Contains(t, string(hooks), launchArgsTestBin)
+}
+
+// SIGTERM ends a call that waits for a hung login shell, for an agent whose
+// lookup takes no context as for one whose lookup does; the latter takes its
+// shell along.
+func TestLaunchArgs_SIGTERMEndsAHungLookup(t *testing.T) {
+	for agent, args := range map[string][]string{
+		"codex":   {"--agent", "codex"},
+		"copilot": {"--agent", "copilot", "--session", launchHostSession, "--row", "41"},
+	} {
+		t.Run(agent, func(t *testing.T) {
+			setupLaunchArgs(t, "", noFind(t))
+			t.Setenv("COPILOT_HOME", "")
+			hung := harnesstest.SetHungLoginShell(t)
+			p := startCLI(t, append([]string{"--config", flagConfig, "workbench", "launch-args", "--workbench", "7", "--json"}, args...)...)
+			require.NoError(t, hung.Started())
+			start := time.Now()
+			require.NoError(t, p.cmd.Process.Signal(syscall.SIGTERM))
+			done := make(chan struct{})
+			go func() { defer close(done); _ = p.wait() }()
+			require.NoError(t, hung.Join(done))
+			assert.Less(t, time.Since(start), harness.LoginShellTimeout/2)
+			if agent == "copilot" {
+				require.NoError(t, hung.Gone())
+			}
+		})
+	}
 }
 
 // The MCP entry names the binary that launches, the hook file the stable
@@ -285,6 +319,31 @@ func TestIntegrateUserSetup(t *testing.T) {
 
 	_, err = runUserSetup(t, "--agent", "gemini")
 	require.ErrorContains(t, err, "unknown --agent")
+}
+
+// The removal reaches the homes that the launch files of the workspace name.
+func TestIntegrateUserSetup_RemoveFromRecordedHomes(t *testing.T) {
+	home := setupPerSessionLaunch(t, writeFakeCodex(t))
+	require.NoError(t, os.MkdirAll(home, 0o700))
+	ours := filepath.Join(home, "hooks", "watchtower.json")
+	for name, remove := range map[string]func(){
+		"user-setup --remove": func() {
+			_, err := runUserSetup(t, "--agent", "copilot", "--remove")
+			require.NoError(t, err)
+		},
+		"integrate remove": func() { removeUserSetups(io.Discard) },
+	} {
+		launchArgsOverrides["copilot"] = harness.Override{Home: func() string { return home },
+			Binary: launchArgsOverrides["copilot"].Binary}
+		out, code := runLaunchArgs(t, "--agent", "copilot", "--workbench", "7", "--session", launchHostSession, "--row", "41", "--json")
+		require.Equal(t, 0, code, out)
+		require.FileExists(t, ours)
+		now := t.TempDir()
+		launchArgsOverrides["copilot"] = harness.Override{Home: func() string { return now },
+			Binary: launchArgsOverrides["copilot"].Binary}
+		remove()
+		assert.NoFileExists(t, ours, name)
+	}
 }
 
 // Managed policy refuses the setup of a forbidden agent and writes nothing;

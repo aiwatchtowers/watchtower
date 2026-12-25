@@ -1,9 +1,12 @@
 package copilot
 
 import (
+	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
+	"syscall"
 )
 
 // renameFile is os.Rename; a test seam for the failure part-way.
@@ -48,6 +51,33 @@ func publish(path string, data []byte, place func(tmp, path string) error) error
 		return fmt.Errorf("copilot: writing %s: %w", path, err)
 	}
 	return nil
+}
+
+var errNotOurKind = errors.New("not a regular file of the expected size")
+
+// readRegular reads the regular file at path, at most limit bytes. It
+// follows no symlink and never blocks on a FIFO; the type and the size are
+// those of the open file.
+func readRegular(path string, limit int64) ([]byte, error) {
+	file, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return nil, err //nolint:wrapcheck // the caller names the file
+	}
+	defer file.Close()
+	info, err := file.Stat()
+	if err != nil {
+		return nil, err //nolint:wrapcheck // the caller names the file
+	}
+	if !info.Mode().IsRegular() || info.Size() > limit {
+		return nil, errNotOurKind
+	}
+	// One byte past the limit: a file that grew after the Fstat is refused,
+	// never judged by its first bytes.
+	raw, err := io.ReadAll(io.LimitReader(file, limit+1))
+	if err == nil && int64(len(raw)) > limit {
+		err = errNotOurKind
+	}
+	return raw, err //nolint:wrapcheck // the caller names the file
 }
 
 // removeFile removes path; a missing one is no error.

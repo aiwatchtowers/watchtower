@@ -83,9 +83,9 @@ func rememberAnswer(ask func(context.Context) (string, error)) func(context.Cont
 // the app or launchd does not see it. The hook file goes there, and a chosen
 // home is written into the launch (LaunchArgs.Env), so the session and the
 // file agree whatever the profile says. A login shell that gives no answer
-// reads as none set: the hook file goes to ~/.copilot and nothing is pinned,
-// so a home the profile does set is still the session's (it then runs
-// without the hooks).
+// reads as none set, and nothing is pinned: a home the profile does set is
+// still the session's. In a process of a Watchtower session COPILOT_HOME may
+// be that session's pin, not the owner's choice, and is not read.
 func (Module) ResolveLaunchHome(ctx context.Context, e harness.Env) harness.LaunchHome {
 	if o, ok := e.Overrides[ID]; ok && o.Home != nil {
 		dir := o.Home()
@@ -93,7 +93,7 @@ func (Module) ResolveLaunchHome(ctx context.Context, e harness.Env) harness.Laun
 	}
 	h := harness.LaunchHome{Dir: defaultHome()}
 	h.Login, h.LoginKnown = loginHome(ctx)
-	if v := os.Getenv(homeVar); filepath.IsAbs(v) {
+	if v := os.Getenv(homeVar); filepath.IsAbs(v) && os.Getenv(terminalSessionEnv) == "" {
 		h.Dir, h.Chosen = v, true
 	} else if h.Login != "" {
 		h.Dir, h.Chosen = h.Login, true
@@ -110,41 +110,39 @@ func launchHomeOf(e harness.Env) harness.LaunchHome {
 	return Module{}.ResolveLaunchHome(context.Background(), e)
 }
 
-// sessionHome is the home a launch of session id uses: home, the one this
-// launch resolved, unless rec, the home of the session's last launch
-// (recordedHome), is another one the session may be in. The owner can have
-// changed COPILOT_HOME since; home then wins only when the session's folder
-// is there (moved along) or rec was read and has none. rec also stands in for
-// a login shell that gives no answer this time.
-func sessionHome(home harness.LaunchHome, rec, id string) harness.LaunchHome {
-	if rec == "" || rec == home.Dir || holdsSession(home.Dir, id) {
-		return home
+// sessionHome is the home a launch of session id uses, and whether the
+// session never ran. p is the home this launch would choose, rec the
+// recorded one ("" for none). The rules are the table in the plan's
+// as-built notes of Task C8: rec stays the session's home unless the session
+// was seen in p, or is really new. A home taken from the record is pinned.
+func sessionHome(e harness.Env, p harness.LaunchHome, rec, id string) (home harness.LaunchHome, neverRan bool) {
+	neverRan = sessionNeverRan(e, p, rec, id)
+	seen := (p.Chosen || p.LoginKnown) && holdsSession(p.Dir, id)
+	if rec == "" || neverRan || seen {
+		return p, neverRan
 	}
-	if (home.LoginKnown || home.Chosen) && holdsNoSession(rec, rec != defaultHome(), id) {
-		return home
-	}
-	home.Dir, home.Chosen = rec, true
-	return home
+	p.Dir, p.Chosen = rec, true
+	return p, false
 }
 
-// sessionNeverRan reports that Copilot never created session id: no
-// session-state/<id> in the home this launch uses, nor in any an earlier
-// one could have (rec, the recorded one; the login shell's; ~/.copilot). It
-// is true only on that evidence. A home that cannot be read, a chosen one
-// that is not there (a disk not mounted), a login shell with no answer:
-// false, and the caller resumes as it always did — Copilot then says so
-// itself, where starting the id anew could lose a conversation.
-func sessionNeverRan(e harness.Env, home harness.LaunchHome, rec, id string) bool {
-	if !sessionIDRe.MatchString(id) || home.Dir == "" || !holdsNoSession(home.Dir, home.Chosen, id) {
-		return false
+// sessionNeverRan reports that Copilot never created session id: every home
+// it could be in was read and has none (lacksSession). Anything less is
+// false and the session is resumed: Copilot then says so itself, where
+// starting the id anew could lose a conversation.
+func sessionNeverRan(e harness.Env, p harness.LaunchHome, rec, id string) bool {
+	homes := []string{p.Dir, rec, p.Login}
+	if o, ok := e.Overrides[ID]; !ok || o.Home == nil {
+		homes = append(homes, defaultHome())
 	}
-	if o, ok := e.Overrides[ID]; ok && o.Home != nil {
-		return true
+	for i, home := range homes {
+		if unset := i == 1 || i == 2; unset && home == "" {
+			continue
+		}
+		if !lacksSession(home, rec, id) {
+			return false
+		}
 	}
-	return home.LoginKnown &&
-		(home.Login == "" || holdsNoSession(home.Login, true, id)) &&
-		(rec == "" || holdsNoSession(rec, rec != defaultHome(), id)) &&
-		holdsNoSession(defaultHome(), false, id)
+	return p.LoginKnown && sessionIDRe.MatchString(id)
 }
 
 // holdsSession reports session id's folder in dir.
@@ -153,16 +151,17 @@ func holdsSession(dir, id string) bool {
 	return dir != "" && sessionIDRe.MatchString(id) && err == nil && info.IsDir()
 }
 
-// holdsNoSession reports a home that was read and has no folder of session
-// id; a missing home counts as read unless it is chosen. A link that leads
-// nowhere is not read.
-func holdsNoSession(home string, chosen bool, id string) bool {
+// lacksSession reports a home that was read and has no folder of session id.
+// A home that is not there proves nothing (a disk not mounted), but for
+// ~/.copilot; and rec, the home a launch used, proves nothing until Copilot
+// has made its session-state. A link that leads nowhere is not read.
+func lacksSession(home, rec, id string) bool {
 	if home == "" {
 		return false
 	}
 	for _, dir := range []string{home, filepath.Join(home, "session-state")} {
 		if _, err := os.Lstat(dir); errors.Is(err, fs.ErrNotExist) {
-			return dir != home || !chosen
+			return home != rec && (dir != home || home == defaultHome())
 		}
 		if info, err := os.Stat(dir); err != nil || !info.IsDir() {
 			return false

@@ -54,8 +54,13 @@ func sessionEnv(e harness.Env, database *db.DB, sessionID string) harness.Env {
 
 // launchEnv is the harness Env of a per-session launch: agentSeamsEnv with
 // the launch-args seam over it.
+// When cfg names a workspace, a removal finds the homes its launch files
+// record (LaunchDir).
 func launchEnv(cfg *config.Config) harness.Env {
 	e := agentSeamsEnv(cfg)
+	if cfg != nil && cfg.ActiveWorkspace != "" {
+		e.LaunchDir = harness.LaunchFilesDir(cfg.DBPath())
+	}
 	for id, o := range launchArgsOverrides {
 		e.Overrides[id] = o
 	}

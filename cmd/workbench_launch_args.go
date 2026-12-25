@@ -69,14 +69,18 @@ var workbenchLaunchArgsCmd = &cobra.Command{
 			return err
 		}
 		h, _ := harness.Lookup(harness.ID(launchArgsFlagAgent)) // checkLaunchArgsFlags found it
-		parent := cmd.Context()
-		if parent == nil {
-			parent = context.Background()
+		ctx := cmd.Context()
+		if ctx == nil {
+			ctx = context.Background()
 		}
-		// A login shell the launch asks leads its own process group, so a
-		// signal to this one reaches it only through ctx.
-		ctx, stop := signal.NotifyContext(parent, os.Interrupt, syscall.SIGTERM)
-		defer stop()
+		if harness.PerSessionLaunch(h) {
+			// A login shell this launch asks leads its own process group, so a
+			// signal to this one reaches it only through ctx. The other agents'
+			// lookups take no ctx: for them the signal must end the process.
+			var stop context.CancelFunc
+			ctx, stop = signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
+			defer stop()
+		}
 		out, err := launchArgsFor(ctx, cfg, h)
 		if errors.Is(err, harness.ErrBinaryNotFound) {
 			if werr := writeJSON(cmd.OutOrStdout(), map[string]string{"error": notFoundReason(h)}); werr != nil {
