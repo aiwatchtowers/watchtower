@@ -1,0 +1,138 @@
+// Reads: the installed CLI's read-only shell, the session host's list, the lock state, the key id.
+// Writes nothing; show() and post() hand a notification to the app.
+'use strict';
+const { execFile } = require('node:child_process');
+const fs = require('node:fs'), net = require('node:net'), os = require('node:os'), path = require('node:path');
+const { NOTIFICATION } = require('./sign.js');
+const CLI = path.join(os.homedir(), 'Library/Application Support/Watchtower/bin/watchtower');
+// Every outside command goes through a `run` parameter, so tests pass a fake one.
+const exec = (cmd, args) => new Promise((ok, no) => execFile(cmd, args, { timeout: 8000, maxBuffer: 1 << 24 }, (e, out) => (e ? no(e) : ok(out))));
+const HIDDEN = "NOT EXISTS (SELECT 1 FROM spec_reviews r WHERE r.ask_id=a.id AND r.loop='author')";
+const SQL = `SELECT s.id, s.project_id AS bench, s.title, s.agent_state AS st, s.agent_state_at AS at, s.finished_at AS fin, s.agent_failed_at AS failed,
+ s.agent_background AS bg, s.agent_background_at AS bgat, s.agent_background_shells AS sh, s.parent_session_id AS parent, s.last_active_at AS seen,
+ (SELECT COUNT(*) FROM owner_asks a WHERE a.session_id=s.id AND a.status='open' AND ${HIDDEN}) AS asks,
+ (SELECT COUNT(*) FROM owner_asks a WHERE a.session_id=s.id AND a.status='open' AND a.kind='question' AND ${HIDDEN}) AS questions,
+ (SELECT COUNT(*) FROM spec_reviews r JOIN owner_asks a ON a.id=r.ask_id WHERE a.session_id=s.id AND a.status='open' AND r.loop='author') AS spec
+ FROM terminal_sessions s WHERE s.kind<>'shell' AND s.project_id IS NOT NULL AND s.delete_requested_at IS NULL ORDER BY s.last_active_at DESC LIMIT 60;`;
+const ASKS = `SELECT a.id, a.project_id AS bench, a.session_id AS session, a.kind, a.level, a.title, a.payload FROM owner_asks a WHERE a.status='open' AND ${HIDDEN} ORDER BY a.id DESC;`;
+// The parser's message quotes its input, which holds ask text, and the message goes to the log.
+async function sql(run, q) {
+  const out = (await run(CLI, ['db', 'shell', '--json', '-c', q])).trim() || '[]';
+  try { return JSON.parse(out); } catch { throw new Error('db shell printed no JSON'); }
+}
+
+function hostList(sock) {
+  return new Promise((ok, no) => {
+    const c = net.connect(sock); let buf = Buffer.alloc(0);
+    const send = (type, body) => { const p = Buffer.from(body); const h = Buffer.alloc(5); h[0] = type; h.writeUInt32BE(p.length, 1); c.write(Buffer.concat([h, p])); };
+    const end = (f, v) => { clearTimeout(timer); c.destroy(); f(v); };
+    const timer = setTimeout(() => end(no, new Error('session host: no answer')), 3000);
+    c.on('error', (e) => end(no, e)); c.on('close', () => end(no, new Error('session host closed')));
+    c.on('connect', () => send(0x01, '{"version":2}'));
+    c.on('data', (d) => {
+      buf = Buffer.concat([buf, d]);
+      while (buf.length >= 5 && buf.length >= 5 + buf.readUInt32BE(1)) {
+        const type = buf[0], len = buf.readUInt32BE(1), body = buf.subarray(5, 5 + len); buf = buf.subarray(5 + len);
+        if (type === 0x81) send(0x06, '{}');
+        else if (type === 0x86) return end(ok, JSON.parse(body.toString()).sessions || []);
+        else if (type === 0x8f) return end(no, new Error('session host refused'));
+      }
+    });
+  });
+}
+async function live(run) {
+  const dir = (await run('/usr/bin/getconf', ['DARWIN_USER_TEMP_DIR'])).trim(), map = new Map(); // not TMPDIR: the parent may set its own
+  const socks = fs.readdirSync(dir).filter((f) => /^watchtower-sh-.*\.sock$/.test(f));
+  let answered = false;
+  for (const f of socks) {
+    try { for (const s of await hostList(path.join(dir, f))) if (!s.exited) map.set(s.row, s); answered = true; } catch { /* a dead host's socket file */ }
+  }
+  return { map, answered };
+}
+// The order of SessionAgentStatus.effective in the Desktop, for the states the deck shows.
+function state(s, host, children, now = Date.now()) {
+  let hook = host && s.at && Date.parse(s.at) >= host.started_at_ms ? s.st : null;
+  // As SessionAgentStatus.showingCodexPrompt(false): the dialog is gone, the stored approval is over.
+  if (hook === 'approval' && host.codex_permission_prompt === false) hook = 'working';
+  const make = (tone, face, name) => ({ tone, face, name });
+  const wait = make('orange', 'wait', 'wait'), work = make('green', 'work', 'work');
+  if (hook === 'approval' || (host && host.codex_permission_prompt)) return make('orange', 'wait', 'approval');
+  if (hook === 'waiting' && s.failed && s.failed === s.at) return make('red', 'failed', 'failed');
+  if (hook === 'working') return work;
+  const age = s.bgat ? now - Date.parse(s.bgat) : Infinity;
+  if (hook === 'waiting' && ((s.bg > 0 && age < 30 * 60e3) || (s.sh > 0 && age < 2 * 3600e3))) return work;
+  if (s.asks > 0 && !s.questions) return make('purple', 'check', 'check');
+  if (host && children && !(s.asks > 0) && (s.fin || hook === 'waiting') && !s.spec) return work;
+  if (s.fin) return s.asks > 0 ? wait : make('blue', 'finished', 'finished');
+  if (s.asks > 0) return wait;
+  if (s.spec) return work;
+  if (hook === 'waiting') return make('grey', 'stopped', 'stopped');
+  return host ? work : make('grey', 'stopped', 'stopped');
+}
+// The key id Watchtower's switch wrote, or null: the switch is off.
+async function keyID(run) {
+  try { return (await run('/usr/bin/defaults', ['read', 'com.watchtower.desktop', 'streamDeck.keyID'])).trim() || null; }
+  catch (e) { if (e.code === 1) return null; throw e; } // 1: no such key. Anything else is a failed read, not "off".
+}
+// Status and picked labels of the given asks; null for a row that is gone.
+async function results(run, ids) {
+  const found = new Map(ids.map((id) => [id, null]));
+  if (!ids.length) return found;
+  for (const r of await sql(run, `SELECT a.id, a.status, a.answer FROM owner_asks a WHERE a.id IN (${ids.map(Number)});`)) {
+    let answer = {}; try { answer = JSON.parse(r.answer) || {}; } catch { /* open, or not readable: no label */ }
+    found.set(r.id, { status: r.status, labels: (answer.answers || []).flatMap((a) => a.labels || []) });
+  }
+  return found;
+}
+// Trims what Swift's .whitespacesAndNewlines trims. JavaScript's trim() also takes U+FEFF and leaves U+0085 and U+200B.
+const SPACE = '[\\t-\\r \\x85\\xa0\\u1680\\u2000-\\u200b\\u2028\\u2029\\u202f\\u205f\\u3000]+', EDGES = new RegExp(`^${SPACE}|${SPACE}$`, 'g');
+const trim = (s) => s.replace(EDGES, '');
+// What the deck needs of an ask's one question. `quick` as OwnerAskQuickRow in the Desktop: only those can be
+// answered here. `index` is the place in the stored order; id and labels read as ChatQuestionParser does, for the MAC.
+function question(a) {
+  try { return parsed(a, JSON.parse(a.payload) || {}); }
+  catch { return parsed(a, {}); } // not JSON, or not of this shape: shown without its question
+}
+// Throws on a payload of another shape.
+function parsed(a, p) {
+  const all = p.questions || [], q = all[0] || {}, text = q.question || '';
+  if (typeof text !== 'string') throw new TypeError('not a question');
+  const options = (q.options || []).map((o, index) => ({ label: trim(o.label || ''), description: o.description || '', recommended: !!o.recommended, index }));
+  const quick = a.level === 'quick' && a.kind === 'question' && all.length === 1 && !q.multi && options.length > 0 && options.length <= 3;
+  return { question: text, questionID: q.id || '1', options, quick };
+}
+// `watch`: ids of asks whose result the caller waits for.
+async function snapshot(watch = [], run = exec) {
+  // The lock comes first: a locked Mac reads nothing else, and its blank deck does not wait for anything.
+  if (/"IOConsoleLocked" = Yes/.test(await run('/usr/sbin/ioreg', ['-n', 'Root', '-d1']))) return { locked: true };
+  const [rows, asks, watched, host, id] = await Promise.all([sql(run, SQL), sql(run, ASKS), results(run, watch), live(run), keyID(run)]);
+  const kids = new Map();
+  for (const r of rows) if (host.map.has(r.id) && r.parent) kids.set(r.parent, (kids.get(r.parent) || 0) + 1);
+  const all = rows.map((r) => ({ ...r, live: host.map.has(r.id), ...state(r, host.map.get(r.id), kids.get(r.id)) }));
+  const byID = new Map(all.map((s) => [s.id, s]));
+  const recent = (s) => Date.now() - Date.parse(s.seen) < 12 * 3600e3;
+  const sessions = all.filter((s) => s.live || recent(s)).sort((a, b) => b.live - a.live || b.id - a.id).slice(0, 16).sort((a, b) => a.id - b.id);
+  const wait = [
+    ...all.filter((s) => s.name === 'approval').map((s) => ({ key: 'p' + s.id, kind: 'hand', title: s.title, bench: s.bench, session: s.id })),
+    // The two reads are not one moment: an ask already read as closed does not wait.
+    ...asks.filter((a) => (watched.get(a.id)?.status ?? 'open') === 'open').map((a) => {
+      const own = byID.get(a.session);
+      return { key: 'a' + a.id, ask: a.id, kind: a.kind, title: a.title, bench: a.bench, project: a.bench, session: a.session, live: !!(own && own.live), ...question(a) };
+    }).sort((a, b) => b.live - a.live)
+  ];
+  return { sessions, wait, hostUp: host.answered, locked: false, keyID: id, watched };
+}
+async function week(run = exec) {
+  const d = JSON.parse(await run(CLI, ['usage', 'plans', '--json', '--provider', 'claude']));
+  const s = d.providers?.find((p) => p.provider === 'claude')?.status;
+  const l = s?.stale ? null : s?.limits?.find((x) => x.key === 'weekly_all'); // an old reading is no reading
+  return typeof l?.percent === 'number' ? Math.round(l.percent) : null;
+}
+// Both ways into the app need it running: a notification posted to a closed app is lost.
+async function notify(run, json, ...name) {
+  await run('/usr/bin/pgrep', ['-f', '^/Applications/Watchtower.app/Contents/MacOS/WatchtowerDesktop']).catch(() => { throw new Error('Watchtower is not running'); });
+  await run('/usr/bin/osascript', ['-l', 'JavaScript', path.join(__dirname, 'post.jxa'), json, ...name]).catch(() => { throw new Error('osascript failed'); });
+}
+const show = (payload, run = exec) => notify(run, JSON.stringify({ actionID: 'deck', payload })); // the app only navigates on it
+const post = (json, run = exec) => notify(run, json, NOTIFICATION); // a signed answer
+module.exports = { snapshot, week, show, post, state };
