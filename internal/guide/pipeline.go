@@ -126,6 +126,7 @@ type Pipeline struct {
 	lastOutcome RunOutcome
 	localWait   error // LocalWait
 	backfilling bool  // the run is RunBackfill's
+	rest        *backfillRest
 }
 
 // New creates a new people card pipeline.
@@ -318,6 +319,9 @@ func (p *Pipeline) windowWork(from, to float64) ([]db.UserStats, map[string][]db
 		covered, err = p.coveredUsers(from, to)
 		if err != nil {
 			return nil, nil, 0, false, err
+		}
+		if p.backfilling && p.rest != nil {
+			maps.Copy(covered, p.rest.tried)
 		}
 		p.logger.Printf("people: GetPeopleCardsForWindow took %s (%d users already covered)", time.Since(t1).Round(time.Millisecond), len(covered))
 	}

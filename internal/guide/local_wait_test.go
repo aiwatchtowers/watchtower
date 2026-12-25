@@ -146,6 +146,62 @@ func TestPeople_WaitingPeopleAloneAreTriedAgain(t *testing.T) {
 	}
 }
 
+func cardsOf(t *testing.T, database *db.DB, userID string) (n int) {
+	t.Helper()
+	require.NoError(t, database.QueryRow(`SELECT COUNT(*) FROM people_cards WHERE user_id = ?`, userID).Scan(&n))
+	return n
+}
+
+// An older floor is another window: it is run for everyone, whoever waits.
+func TestPeople_BackfillWithAnOlderFloorIsRunInFull(t *testing.T) {
+	p, gen, database, _ := waitedRun(t)
+	people, err := p.waitingPeople(true)
+	require.NoError(t, err)
+	from, to := people[0].from-30*86400, people[0].to+1
+
+	n, err := p.RunBackfill(aiconsent.WithAdmitted(context.Background(), "phase:people"), from, to)
+
+	require.True(t, digest.ProviderDeferred(err), "err = %v", err)
+	assert.Equal(t, 1, n)
+	assert.Equal(t, 2, gen.batches)
+	window := fmt.Sprintf("@backfill:%d-%d", int64(from), int64(to))
+	assert.ElementsMatch(t, []string{"1:U2" + window, "1:U3" + window}, waitingItems(t, database))
+}
+
+// A second account was filled from the same floor while people waited: once
+// nobody waits, its people get their cards, and nobody is made or asked for
+// twice, also when that pass has to be repeated.
+func TestPeople_BackfillPassForPeopleAddedWhileOthersWaited(t *testing.T) {
+	p, gen, database, run := waitedRun(t)
+	people, err := p.waitingPeople(true)
+	require.NoError(t, err)
+	seedUser(t, database, "1:U4", "dave")
+	for i := range MinSituationMessages + 2 {
+		seedPartnerMessage(t, database, "C1", fmt.Sprintf("%.6f", people[0].from+4*86400+float64(i*60)), "1:U4", fmt.Sprintf("more %d", i))
+	}
+	_, err = run()
+	require.True(t, digest.ProviderDeferred(err), "err = %v", err)
+	require.Equal(t, 1, gen.batches, "not while someone waits")
+
+	bad := &localonly.ItemError{Kind: localonly.BadReply}
+	gen.reduceErrs = []error{nil, bad} // 1:U3 is dropped
+	gen.batchErr = &providerrouting.Deferred{Provider: "claude"}
+	n, err := run()
+	require.True(t, digest.ProviderDeferred(err), "err = %v", err)
+	assert.Equal(t, 1, n)
+	assert.False(t, hasCard(t, database, "1:U4"))
+	reduces := gen.reduces
+
+	gen.batchErr, gen.batchReply = nil, batchCardJSON("1:U4")
+	n, err = run()
+	require.NoError(t, err)
+	assert.Equal(t, 1, n)
+	assert.Equal(t, reduces, gen.reduces, "the dropped person is not asked for again")
+	for id, cards := range map[string]int{"1:U1": 1, "1:U2": 1, "1:U3": 0, "1:U4": 1} {
+		assert.Equal(t, cards, cardsOf(t, database, id), id)
+	}
+}
+
 // routedSplitGenerator has the Claude/Codex reserve on, so the scheduled run
 // keeps its window open until it is acknowledged.
 type routedSplitGenerator struct{ splitGenerator }

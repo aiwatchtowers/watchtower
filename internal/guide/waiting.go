@@ -92,20 +92,63 @@ func (p *Pipeline) HasBackfillWaiting() (bool, error) {
 	return len(people) > 0, err
 }
 
-// RunBackfill makes the cards of the window a history backfill filled, or, when
-// an earlier such run left people waiting for the local model, only theirs.
+// backfillRest is the pass that ends a backfill run some people waited in: an
+// account may have been filled from the same floor meanwhile. It is kept in
+// memory until it succeeds; after a restart the whole window is run again.
+type backfillRest struct {
+	from, to float64
+	tried    map[string]bool // got a card, a fallback one, or were dropped
+}
+
+// RunBackfill makes the cards of the window a history backfill filled. While
+// an earlier run from the same floor has people waiting for the local model it
+// is only for them, and then for those the window had not reached yet. Rows of
+// another floor are replaced by a run for everyone.
 func (p *Pipeline) RunBackfill(ctx context.Context, from, to float64) (int, error) {
 	p.localWait = nil
+	p.backfilling = true
+	defer func() { p.backfilling = false }()
 	people, err := p.waitingPeople(true)
 	if err != nil {
 		return 0, err
 	}
+	made := 0
 	if len(people) > 0 {
-		return p.runWaiting(ctx, people)
+		p.rest = nil
+		if people[0].from == from {
+			if made, err = p.runWaiting(ctx, people); err != nil {
+				return made, err
+			}
+			if p.rest, err = p.newBackfillRest(people); err != nil {
+				return made, err
+			}
+		}
 	}
-	p.backfilling = true
-	defer func() { p.backfilling = false }()
-	return p.RunForWindow(ctx, from, to)
+	if p.rest != nil && p.rest.from == from {
+		to = p.rest.to
+	} else {
+		p.rest = nil
+	}
+	n, err := p.RunForWindow(ctx, from, to)
+	if err == nil {
+		p.rest = nil
+	}
+	return made + n, err
+}
+
+func (p *Pipeline) newBackfillRest(people []waitingPerson) (*backfillRest, error) {
+	rest := &backfillRest{from: people[0].from, to: people[0].to, tried: map[string]bool{}}
+	cards, err := p.db.GetPeopleCardsForWindow(rest.from, rest.to)
+	if err != nil {
+		return nil, fmt.Errorf("checking existing people cards: %w", err)
+	}
+	for _, c := range cards {
+		rest.tried[c.UserID] = true
+	}
+	for _, w := range people {
+		rest.tried[w.userID] = true
+	}
+	return rest, nil
 }
 
 // ReduceStaysLocal reports whether a person's own call would run on the local
