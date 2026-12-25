@@ -423,7 +423,8 @@ ai:
 }
 
 // afterTick, when set, changes the config each run has just written: a test of
-// this proof can be run again with sending open (sendingEverywhere).
+// this proof can be run again with sending open
+// (TestLocalOnlyProof_SendingOpenRunsTheFirstProof).
 var afterTick func(t *testing.T, e *proofEnv)
 
 func (e *proofEnv) exec(t *testing.T, query string, args ...any) {

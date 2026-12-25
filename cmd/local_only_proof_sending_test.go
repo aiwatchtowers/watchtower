@@ -571,6 +571,9 @@ func TestLocalOnlyProof_SendingOpenRunsTheFirstProof(t *testing.T) {
 			sent := sentCalls(t, e.d)
 			if strings.Contains(t.Name(), "/ideas_mine/") {
 				assert.Len(t, sent, len(e.rawCalls("claude")), "the mail digest runs before the recipe, and may be sent")
+				for _, s := range sent {
+					assert.Equal(t, prompts.IdeasDigestEmail, s.Tag, "only the mail digest may be sent")
+				}
 			} else {
 				assert.Empty(t, sent)
 			}
