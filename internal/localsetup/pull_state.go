@@ -76,9 +76,10 @@ func ReadPull(dir string) (state PullState, live, ok bool) {
 }
 
 // pullLive takes a lock that cannot be probed for a free one: whoever wants to
-// write has to get it anyway.
+// write has to get it anyway. Two looks at once do not see each other, and a
+// new download outwaits them (pullPatience).
 func pullLive(dir string) bool {
-	held, err := fsutil.ProbeLockFile(pullLock(dir))
+	held, err := fsutil.ProbeLockFileShared(pullLock(dir))
 	return err == nil && held
 }
 

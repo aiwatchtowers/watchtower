@@ -6,7 +6,9 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"path/filepath"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -15,6 +17,7 @@ import (
 	"watchtower/internal/config"
 	"watchtower/internal/digest"
 	"watchtower/internal/localonly"
+	"watchtower/internal/localsetup"
 	"watchtower/internal/media"
 	"watchtower/internal/netsec"
 	"watchtower/internal/ollama"
@@ -44,7 +47,11 @@ var aiLocalTestCmd = &cobra.Command{
 	RunE:  runAILocalTest,
 }
 
-var aiLocalFlagJSON bool
+var (
+	aiLocalFlagJSON bool
+	// aiLocalTestModel is `test --model`, "" for the saved model.
+	aiLocalTestModel string
+)
 
 // aiLocalDeps are the checks of the status and the test; tests replace some.
 var aiLocalDeps localonly.Deps
@@ -68,6 +75,7 @@ func init() {
 	for _, c := range []*cobra.Command{aiLocalStatusCmd, aiLocalTestCmd, aiLocalSetCmd, aiLocalModelsCmd, aiLocalPullCmd} {
 		c.Flags().BoolVar(&aiLocalFlagJSON, "json", false, "output JSON")
 	}
+	aiLocalTestCmd.Flags().StringVar(&aiLocalTestModel, "model", "", "test this model instead of the saved one; nothing is saved")
 }
 
 // The states that are no localonly.Reason.
@@ -98,6 +106,48 @@ type aiLocalStatusJSON struct {
 	OnBattery   bool     `json:"on_battery"`
 	Allowed     bool     `json:"allowed"`    // the organization allows local AI
 	WorkError   string   `json:"work_error"` // why the waiting work could not be read
+	// Download is the model download that runs, stopped or failed; null otherwise.
+	Download *aiLocalDownload `json:"download"`
+	// ModelNames are the tested models' names by tag, installed or not.
+	ModelNames map[string]string `json:"model_names"`
+}
+
+// downloadStopped is a localsetup.PullRunning that no process works on.
+const downloadStopped = "stopped"
+
+// aiLocalDownload is a localsetup.PullState as the settings screen shows it.
+type aiLocalDownload struct {
+	ID        string `json:"id"`
+	Model     string `json:"model"` // the tag
+	Name      string `json:"name"`  // the tag too when the list has no such model
+	State     string `json:"state"` // running, stopped or failed
+	Done      int64  `json:"done"`  // bytes
+	Total     int64  `json:"total"`
+	Error     string `json:"error"`
+	ErrorKind string `json:"error_kind"`
+}
+
+// readDownload is nil when there is nothing to show: no download, one that is
+// done or cancelled, or a damaged file.
+func readDownload(dir string) *aiLocalDownload {
+	pull, live, ok := localsetup.ReadPull(dir)
+	if !ok || pull.State == localsetup.PullDone || pull.State == localsetup.PullCancelled {
+		return nil
+	}
+	d := &aiLocalDownload{
+		ID: pull.ID, Model: pull.Model, Name: pull.Model, State: pull.State,
+		Done: pull.Done, Total: pull.Total, Error: pull.Error, ErrorKind: pull.ErrorKind,
+	}
+	if d.Total > 0 {
+		d.Done = min(d.Done, d.Total)
+	}
+	if m, ok := localsetup.Find(pull.Model); ok {
+		d.Name = m.Name
+	}
+	if pull.State == localsetup.PullRunning && !live {
+		d.State = downloadStopped
+	}
+	return d
 }
 
 func runAILocalStatus(cmd *cobra.Command, _ []string) error {
@@ -123,7 +173,13 @@ func runAILocalStatus(cmd *cobra.Command, _ []string) error {
 }
 
 func readLocalStatus(ctx context.Context) aiLocalStatusJSON {
-	st := aiLocalStatusJSON{Models: []string{}, Allowed: providers.Allowed("ollama") == nil}
+	st := aiLocalStatusJSON{
+		Models: []string{}, Allowed: providers.Allowed("ollama") == nil,
+		Download: readDownload(filepath.Dir(localOnlyPath())), ModelNames: map[string]string{},
+	}
+	for _, m := range localsetup.Models() {
+		st.ModelNames[m.Tag] = m.Name
+	}
 	_, refused := localOnlySettings() // the guard's own reading
 	file, err := readLocalOnlyFile(localOnlyPath())
 	unread := refused != nil || err != nil
@@ -148,11 +204,11 @@ func readLocalStatus(ctx context.Context) aiLocalStatusJSON {
 		st.Models = append(st.Models, seen.models...)
 	}
 
-	noModels := ""
-	if len(st.Models) == 0 {
-		noModels = noModelsText(ai.OllamaURL, seen)
-	}
 	if unread {
+		noModels := ""
+		if len(st.Models) == 0 {
+			noModels = noModelsText(ai.OllamaURL, seen)
+		}
 		st.State = string(localonly.SettingsUnread)
 		st.Text = file.unreadText(st.Allowed, noModels)
 		return st
@@ -160,8 +216,12 @@ func readLocalStatus(ctx context.Context) aiLocalStatusJSON {
 	st.State, st.Text = localStateOf(ctx, ai, st.Allowed, seen)
 	switch st.State {
 	case localOff:
-		if setting.Model == "" {
-			st.Text = noModels
+		switch {
+		case setting.Model != "":
+		case len(st.Models) == 0:
+			st.Text = "Set up a local model to turn this on"
+		default:
+			st.Text = "Choose a local model to turn this on"
 		}
 	case localManaged, localNoSource:
 	case string(localonly.ServerSlow):
@@ -207,8 +267,8 @@ func lookAtServer(ctx context.Context, ai config.AIConfig) localLook {
 	return l
 }
 
-// noModelsText says why there is no model to choose, which leaves the switch
-// impossible to turn on.
+// noModelsText says why there is no model to choose, for settings that only a
+// chosen model repairs.
 func noModelsText(server string, seen localLook) string {
 	u, err := url.Parse(server)
 	switch {
@@ -300,10 +360,15 @@ type aiLocalTestJSON struct {
 	OK            bool   `json:"ok"`
 	Text          string `json:"text"`
 	ContextTokens int    `json:"context_tokens"` // 0 when not found out
+	Reason        string `json:"reason"`         // localonly.FailureReason
 }
 
 func runAILocalTest(cmd *cobra.Command, _ []string) error {
-	got := aiLocalTest(cmd.Context())
+	aiLocalTestModel = strings.TrimSpace(aiLocalTestModel)
+	got := aiLocalTestJSON{Text: chooseLocalModel}
+	if aiLocalTestModel != "" || !cmd.Flags().Changed("model") {
+		got = aiLocalTest(cmd.Context())
+	}
 	if aiLocalFlagJSON {
 		return json.NewEncoder(cmd.OutOrStdout()).Encode(got)
 	}
@@ -318,7 +383,10 @@ func runAILocalTest(cmd *cobra.Command, _ []string) error {
 func aiLocalTest(ctx context.Context) aiLocalTestJSON {
 	ai, err := localOnlySettings()
 	if err != nil {
-		return aiLocalTestJSON{Text: localonly.SettingsUnread.Text()}
+		return aiLocalTestJSON{Text: localonly.SettingsUnread.Text(), Reason: string(localonly.SettingsUnread)}
+	}
+	if aiLocalTestModel != "" {
+		ai.LocalOnly.Model = aiLocalTestModel
 	}
 	if ai.LocalOnly.Model == "" {
 		return aiLocalTestJSON{Text: chooseLocalModel}
@@ -337,11 +405,12 @@ func aiLocalTest(ctx context.Context) aiLocalTestJSON {
 	run, shutdown := notifyShutdownContext(limited, stderrLogf)
 	defer shutdown()
 	tokens, err := localonly.Test(aiconsent.WithOwnerStarted(run), cfg, ai, aiLocalDeps)
-	if err != nil && errors.Is(context.Cause(limited), errTooLong) {
-		err = errTooLong
+	reason := localonly.FailureReason(err)
+	if err != nil && errors.Is(context.Cause(limited), errTooLong) && reason != string(localonly.Busy) {
+		return aiLocalTestJSON{Text: errTooLong.Error(), ContextTokens: tokens, Reason: string(localonly.TimedOut)}
 	}
 	if err != nil {
-		return aiLocalTestJSON{Text: err.Error(), ContextTokens: tokens}
+		return aiLocalTestJSON{Text: err.Error(), ContextTokens: tokens, Reason: reason}
 	}
 	return aiLocalTestJSON{OK: true, Text: "Ready", ContextTokens: tokens}
 }

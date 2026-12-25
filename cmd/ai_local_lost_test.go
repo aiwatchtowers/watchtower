@@ -96,10 +96,10 @@ func TestAILocalStatus_AnEmptyModelMenuIsExplained(t *testing.T) {
 		ai     string
 		want   string
 	}{
-		"server stopped":  {at("http://127.0.0.1:1"), "", "Local server isn't running"},
-		"another program": {other, "", "Local server gives no valid answer"},
-		"remote address":  {at("http://192.0.2.1:11434"), "", "Server or model isn't on this Mac"},
-		"no model":        {empty, "", "Model isn't installed"},
+		"server stopped":  {at("http://127.0.0.1:1"), "", "Set up a local model to turn this on"},
+		"another program": {other, "", "Set up a local model to turn this on"},
+		"remote address":  {at("http://192.0.2.1:11434"), "", "Set up a local model to turn this on"},
+		"no model":        {empty, "", "Set up a local model to turn this on"},
 		"a model chosen":  {empty, section(false), ""},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -113,7 +113,7 @@ func TestAILocalStatus_AnEmptyModelMenuIsExplained(t *testing.T) {
 	t.Run("models to choose from", func(t *testing.T) {
 		aiLocalFixture(t, "")
 		localOllama(t, "OK")
-		assert.Empty(t, aiLocalStatus(t).Text)
+		assert.Equal(t, "Choose a local model to turn this on", aiLocalStatus(t).Text)
 	})
 }
 
@@ -294,5 +294,5 @@ func TestAILocalTest_EndsAfterItsLimit(t *testing.T) {
 			return ollama.State{}, context.DeadlineExceeded
 		}
 	}
-	assert.Equal(t, aiLocalTestJSON{Text: "The test took too long and was stopped"}, aiLocalTest(context.Background()))
+	assert.Equal(t, aiLocalTestJSON{Text: "The test took too long and was stopped", Reason: "timed_out"}, aiLocalTest(context.Background()))
 }
