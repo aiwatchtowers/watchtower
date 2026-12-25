@@ -110,6 +110,30 @@ func TestLocalOnlySending_EntryHoldsTheOutagesOwnText(t *testing.T) {
 	assert.Equal(t, db.LocalSent{Tag: "digest.channel", Sources: []string{"slack"}, Provider: "claude", Outage: since, Reason: "server_down"}, sent[0])
 }
 
+// ownCheck is a wrapper that puts its own check in place of the guard's.
+type ownCheck struct{ digest.Generator }
+
+func (g ownCheck) Generate(ctx context.Context, system, user, session string) (string, *digest.Usage, string, error) {
+	return g.Generator.Generate(digest.WithSendCheck(ctx, func() error { return nil }), system, user, session)
+}
+
+// The one-off commands' leaf sends ticked data only when the guard's last check
+// is still there to be asked.
+func TestLocalOnlySending_OneOffLeafNeedsTheGuardsCheck(t *testing.T) {
+	d, cfg := sendingFixture(t)
+	leaf := &sendLeaf{}
+	oneOff := sendingGenerator{inner: leaf, provider: "claude"}
+
+	_, _, _, err := localGuard(cfg, ownCheck{oneOff}).Generate(slackCall(), "s", "u", "")
+	requireNotSent(t, leaf, err)
+	assert.Empty(t, sentCalls(t, d))
+
+	_, _, _, err = localGuard(cfg, oneOff).Generate(slackCall(), "s", "u", "")
+	require.NoError(t, err)
+	assert.Equal(t, 1, leaf.sent)
+	assert.Len(t, sentCalls(t, d), 1)
+}
+
 func TestLocalOnlySending_WithoutTheTablesItWaits(t *testing.T) {
 	for name, tc := range map[string]struct{ drop string }{
 		"an old database": {`DROP TABLE ai_local_outage`},

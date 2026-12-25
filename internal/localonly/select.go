@@ -276,8 +276,8 @@ func (g guard) decide(ctx context.Context, system, user, session string) (string
 		if isShortened(ctx) {
 			return "", nil, "", shortenedText
 		}
-		// A provider behind a worker pool or the router asks again before it
-		// sends (CheckLeaving). A bare one sends at once: this look is its last.
+		// The provider asks again before it sends (CheckLeaving): there may be a
+		// worker pool or the router on the way.
 		if err := digest.CheckSend(ctx); err != nil {
 			return "", nil, "", err
 		}
