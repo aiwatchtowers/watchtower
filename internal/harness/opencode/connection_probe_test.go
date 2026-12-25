@@ -163,6 +163,17 @@ func TestOpenCodeConnectionTestCannotWriteItsConfig(t *testing.T) {
 	assertEmptyDir(t, temp)
 }
 
+// OpenCode runs in another folder, so it would miss a config named by a
+// relative path and start without the deny rules.
+func TestOpenCodeConnectionTestRefusesARelativeTempFolder(t *testing.T) {
+	t.Chdir(t.TempDir())
+	require.NoError(t, os.Mkdir("tmp", 0o700))
+	t.Setenv("TMPDIR", "tmp")
+	_, _, err := probeFolder()
+	require.ErrorIs(t, err, ErrIsolationUnavailable)
+	assertEmptyDir(t, "tmp")
+}
+
 // A killed process leaves the folder of its test: the stale-temp sweep takes
 // it, and never that of a running test.
 func TestOpenCodeConnectionTestFolderIsKnownToTheSweep(t *testing.T) {

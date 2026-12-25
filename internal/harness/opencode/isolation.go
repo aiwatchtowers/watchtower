@@ -261,6 +261,10 @@ func probeEnv(ctx context.Context, base []string, bin string) []string {
 // each start of ours and in the daemon, knows the name and passes over a held
 // one.
 func probeFolder() (dir string, remove func(), err error) {
+	// OpenCode runs in another folder and would not find a relative one.
+	if !filepath.IsAbs(os.TempDir()) {
+		return "", nil, isolationError(errors.New("the temp folder is not an absolute path"))
+	}
 	dir, err = os.MkdirTemp("", fsutil.AgentCallTempPrefix)
 	if err != nil {
 		return "", nil, isolationError(err)
