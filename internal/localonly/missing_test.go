@@ -38,6 +38,10 @@ func TestWaiting_MissingOnlyBeforeSending(t *testing.T) {
 	stopped := stoppedServer()
 	broken := httptest.NewServer(http.NotFoundHandler())
 	defer broken.Close()
+	other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"models":[{"id":"x"}]}`))
+	}))
+	defer other.Close()
 	release := make(chan struct{})
 	silent := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { <-release }))
 	defer silent.Close()
@@ -55,6 +59,7 @@ func TestWaiting_MissingOnlyBeforeSending(t *testing.T) {
 		"model not listed":        {state(ollama.State{Reachable: true}), ModelMissing, true},
 		"slow":                    {load(realCheck(silent.URL)), ServerSlow, false},
 		"no valid answer":         {load(realCheck(broken.URL)), ServerInvalid, false},
+		"another program's list":  {load(realCheck(other.URL)), ServerInvalid, false},
 		"an error nobody checked": {load(func(context.Context, string, string) (ollama.State, error) { return ollama.State{}, errors.New("odd") }), ServerDown, false},
 		"address elsewhere":       {state(ollama.State{}), NotThisMac, false},
 		"cloud model":             {state(ollama.State{Reachable: true, Installed: true}), NotThisMac, false},

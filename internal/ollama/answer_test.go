@@ -216,7 +216,19 @@ func TestAnswer_AStateAloneNeverSaysMissing(t *testing.T) {
 	require.Equal(t, AnswerElsewhere, AnswerFrom(State{}, nil), "an address elsewhere")
 	require.Equal(t, AnswerNoModel, AnswerFrom(State{Reachable: true}, nil))
 
-	for _, tags := range []string{``, `{}`, `{"models":null}`, `{"models":[`, `<html>`} {
+	refused := checked(fmt.Errorf("ollama /api/show: %w", syscall.ECONNREFUSED))
+	require.Equal(t, AnswerRefused, AnswerFrom(State{}, refused))
+	for _, half := range []State{{Reachable: true}, {Reachable: true, Installed: true}, {Reachable: true, Installed: true, OnThisMac: true}} {
+		require.Equal(t, AnswerUnknown, AnswerFrom(half, odd), "%+v", half)
+		require.Equal(t, AnswerInvalid, AnswerFrom(half, checked(odd)), "%+v", half)
+		require.Equal(t, AnswerLate, AnswerFrom(half, checked(context.DeadlineExceeded)), "%+v", half)
+		require.Equal(t, AnswerInvalid, AnswerFrom(half, refused), "%+v", half)
+	}
+
+	for _, tags := range []string{
+		``, `{}`, `{"models":null}`, `{"models":[`, `<html>`,
+		`{"models":[{}]}`, `{"models":[null]}`, `{"models":[{"id":"x"}]}`,
+	} {
 		url := fakeServer(func(f *fakeOllama) { f.tags = tags })(t)
 		for check, ask := range checks {
 			require.Equal(t, AnswerInvalid, AnswerFrom(ask(context.Background(), url, "acme")), "%s: %q", check, tags)

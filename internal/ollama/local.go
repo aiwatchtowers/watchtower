@@ -134,6 +134,10 @@ func (a nativeAPI) installed(ctx context.Context) (models []listedModel, local b
 	if tags.Models == nil {
 		return nil, true, errors.New("ollama /api/tags: the answer has no model list")
 	}
+	// Another program's list, in which no model being found says nothing.
+	if slices.ContainsFunc(tags.Models, func(m listedModel) bool { return m.Name == "" && m.Model == "" }) {
+		return nil, true, errors.New("ollama /api/tags: the list has an entry without a name")
+	}
 	return tags.Models, true, nil
 }
 

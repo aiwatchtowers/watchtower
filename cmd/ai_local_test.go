@@ -426,8 +426,12 @@ func TestAILocalTest(t *testing.T) {
 	})
 	t.Run("server without the model", func(t *testing.T) {
 		aiLocalFixture(t, section(true, "slack"))
-		emptyOllama(t)
-		assert.Equal(t, aiLocalTestJSON{Text: "Local server gives no valid answer"}, run(t))
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = w.Write([]byte(`{"models":[]}`))
+		}))
+		t.Cleanup(srv.Close)
+		t.Setenv("WATCHTOWER_AI_OLLAMA_URL", srv.URL)
+		assert.Equal(t, aiLocalTestJSON{Text: "Model isn't installed"}, run(t))
 	})
 	t.Run("a server elsewhere gets nothing", func(t *testing.T) {
 		aiLocalFixture(t, section(true, "slack")+"  ollama_url: http://192.0.2.1:11434\n")

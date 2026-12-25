@@ -39,14 +39,19 @@ func checked(err error) error {
 }
 
 // AnswerFrom is the answer in the result of CheckOnThisMac, CheckLocal,
-// CheckLoaded or Look for a named model. AnswerNoModel needs a model list that
-// was read (Reachable). A zero State without an error is an address elsewhere,
-// which gets no request.
+// CheckLoaded or Look for a named model. Do not pass it the result of a Look
+// without a model: that would read as AnswerNoModel. AnswerNoModel needs a model
+// list that was read (Reachable). A zero State without an error is an address
+// elsewhere, which gets no request.
 func AnswerFrom(st State, err error) Answer {
 	var failed checkError
 	switch {
 	case errors.As(err, &failed):
-		return AnswerOf(failed)
+		answer := AnswerOf(failed)
+		if answer == AnswerRefused && st.Reachable {
+			return AnswerInvalid // it listed its models a moment ago: a break, not yet a stopped server
+		}
+		return answer
 	case err != nil:
 		return AnswerUnknown
 	case st.OnThisMac:
