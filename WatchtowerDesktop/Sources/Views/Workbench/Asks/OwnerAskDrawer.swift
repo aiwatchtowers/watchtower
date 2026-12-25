@@ -332,6 +332,9 @@ struct OwnerAskDrawer: View {
                 SpecReviewQuestionsPanel(model: specReview, drawerHeight: layerHeight) { questionCard }
                 Divider()
             }
+            if let specReview = shownSpecReview {
+                SpecReviewFailedComments(model: specReview, drawerHeight: layerHeight)
+            }
             OwnerAskAnswerBar(
                 asks: asks,
                 ask: ask,

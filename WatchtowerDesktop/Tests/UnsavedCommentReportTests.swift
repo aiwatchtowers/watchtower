@@ -290,9 +290,81 @@ final class UnsavedCommentReportTests: XCTestCase {
         }
     }
 
-    /// The write fails while the owner is on another page: the item's editor is open with the words and the reason
-    /// when they come back. **Cancel** there drops them; a save that works stores them.
-    func testAFailedWriteOpensTheEditorWithTheWords() async throws {
+    /// The item's editor opened again while its write runs has the words being written, not the stored mark, and keeps
+    /// them however the write ends.
+    func testAnEditorOpenedAgainDuringTheWriteHasTheWords() async throws {
+        for (field, fails) in savedFields.flatMap({ [($0, false), ($0, true)] }) {
+            let name = "\(field.name), \(fails ? "fails" : "stored")"
+            let (screen, editor) = try await open(field)
+            type(words, into: editor)
+            if fails { try await refuseMarks() }
+            let writer = HeldWriter(pool)
+            defer { writer.release() }
+            try await saveWhileHeld(field, editor, in: screen)
+            screen.show(EmptyView())
+            await turns(screen)
+            screen.show(try field.view(self, try XCTUnwrap(screen.model)))
+            if case .buttons(let titles) = field.opens, let last = titles.last {
+                await turns(screen)
+                try press(last, in: screen.window)
+            }
+            // The dispute card's own field shows them and waits, disabled.
+            let again: NSTextView? = await find(in: screen.window) { !$0.isFieldEditor && $0.string == self.words }
+            XCTAssertNotNil(again, name)
+
+            writer.release()
+            let ended = await settles { !asks.markWrites.isWriting(askID: askID) }
+            XCTAssertTrue(ended, name)
+            await turns(screen)
+            XCTAssertEqual(asks.hasUnsavedComment(askID: askID), fails, name)
+            if fails {
+                try await allowMarks()
+                screen.model?.discardFailedComment(try key(of: field))
+            }
+            let stored = try await storedBody(key(of: field))
+            XCTAssertEqual(stored, fails ? field.mark.map { _ in "" } : words, name)
+            screen.close()
+        }
+    }
+
+    /// The drawer itself lists a failed comment above its buttons, also where no card of the item could show it: a
+    /// finding from a discussion once the result is gone, a dispute marked **Author is right**.
+    func testTheDrawerListsAFailedCommentInEveryState() async throws {
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: "UnsavedCommentReportTests-drawer-\(UUID().uuidString)"))
+        let bench = WorkbenchesViewModel(dbPool: pool, cli: WorkbenchCLI(runner: FakeCLIRunner()), defaults: defaults)
+        defer { bench.asks.stop() }
+        asks = bench.asks
+        let id = askID
+        try await pool.write { d in
+            try d.execute(sql: "UPDATE owner_asks SET doc_type = 'spec' WHERE id = ?", arguments: [id])
+            try d.execute(sql: """
+                INSERT INTO spec_review_thread_findings (ask_id, item_key, thread, finding, created_at)
+                VALUES (?, 'th:1', 'ch:0', '{"key":"th:1","headline":"Name the zone","chapter":"ch:0"}', '2026-12-25T10:00:00Z')
+                """, arguments: [id])
+        }
+        await asks.load(projectID: projectID)
+        let states: [(String, String, String?)] = [
+            ("th:1", "failed", "UPDATE spec_reviews SET status = 'failed', loop = '', result = '', ledger = '' WHERE ask_id = ?"),
+            ("bs:2", "marked", nil)
+        ]
+        for (key, name, change) in states.reversed() {
+            let model = try await makeModel()
+            if key == "bs:2" { _ = await model.pick(key, reviewerRight: false).value }
+            try await refuseMarks()
+            _ = await model.saveComment(key, body: words).value
+            try await allowMarks()
+            if let change { try await pool.write { d in try d.execute(sql: change, arguments: [id]) } }
+            let screen = host(OwnerAskDrawer(vm: bench, ask: model.ask), model: model)
+            let field: NSTextView? = await find(in: screen.window) { $0.isEditable && $0.string == self.words }
+            XCTAssertNotNil(field, name)
+            model.discardFailedComment(key)
+            screen.close()
+        }
+    }
+
+    /// The write fails while the owner is on another page: the words are in the drawer's list, and the item's card
+    /// shows the stored mark. **Cancel** in the list drops them; a save that works stores them.
+    func testAFailedWriteListsTheWords() async throws {
         for (field, stores) in savedFields.flatMap({ [($0, false), ($0, true)] }) {
             let name = "\(field.name), \(stores ? "saved again" : "cancelled")"
             let (screen, editor) = try await open(field)
@@ -313,16 +385,20 @@ final class UnsavedCommentReportTests: XCTestCase {
             XCTAssertTrue(asks.hasUnsavedComment(askID: askID), "\(name): not stored")
             try await allowMarks()
             screen.show(try field.view(self, model))
+            await turns(screen)
+            let onCard = first(in: screen.hosting) { (view: NSTextView) in view.isEditable && view.string == words }
+            XCTAssertNil(onCard, "\(name): the card shows the stored mark")
+            screen.show(SpecReviewFailedComments(model: model))
             let again = try await textField(in: screen.window)
             XCTAssertEqual(again.string, words, name)
-            try press(stores ? try XCTUnwrap(field.saves) : "Cancel", in: screen.window)
+            try press(stores ? "Save" : "Cancel", in: screen.window)
             let ended = await settles { !asks.hasUnsavedComment(askID: askID) }
             XCTAssertTrue(ended, name)
             XCTAssertNil(model.lastError, name)
             let stored = try await storedBody(key(of: field))
             XCTAssertEqual(stored, stores ? words : field.mark.map { _ in "" }, name)
             let first = first(in: screen.hosting) { (view: NSTextView) in view.isEditable }
-            XCTAssertNotEqual(first?.string, words, "\(name): the words left the field")
+            XCTAssertNil(first, "\(name): the list is gone")
             screen.close()
         }
     }

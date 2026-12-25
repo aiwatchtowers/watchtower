@@ -66,8 +66,7 @@ struct SpecReviewFindingCard: View {
     /// the buttons. Once marked, the usual controls take the buttons' place.
     private var compact: some View {
         let mark = model.marks[finding.key]?.state
-        // A comment that could not be stored needs the controls' editor.
-        let unmarked = (mark == nil || mark == .viewed) && model.failedComment(finding.key) == nil
+        let unmarked = mark == nil || mark == .viewed
         return VStack(alignment: .leading, spacing: Spacing.regular) {
             // One line beside the chip when it fits; a text with a line
             // break never goes inline, where its first line would hide the rest.
@@ -319,22 +318,25 @@ struct SpecReviewMarkComment: View {
                         .help("Shortcut: ⌘↩")
                 }
             }
-        } else if model.failedComment(key) != nil {
-            SpecReviewFailedCommentEditor(model: model, key: key)
         } else if body.isEmpty {
             HStack {
                 Spacer()
-                Button("Add Comment") { text = ""; editing = true }.buttonStyle(.kitQuiet)
+                Button("Add Comment", action: startEditing).buttonStyle(.kitQuiet)
             }
         } else {
             VStack(alignment: .leading, spacing: Spacing.tight) {
                 Text(body).font(.callout).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
                 HStack {
                     Spacer()
-                    Button("Edit") { text = body; editing = true }.buttonStyle(.kitQuiet)
+                    Button("Edit", action: startEditing).buttonStyle(.kitQuiet)
                 }
             }
         }
+    }
+
+    private func startEditing() {
+        text = model.commentToEdit(key)
+        editing = true
     }
 
     private func save() {
@@ -374,8 +376,6 @@ struct SpecReviewMarkControls: View {
         Group {
             if editing {
                 editor
-            } else if model.failedComment(key) != nil {
-                SpecReviewFailedCommentEditor(model: model, key: key)
             } else {
                 switch model.marks[key]?.state {
                 case .ok:
@@ -507,7 +507,7 @@ struct SpecReviewMarkControls: View {
     }
 
     private func startEditing() {
-        text = savedComment
+        text = model.commentToEdit(key)
         editing = true
     }
 
@@ -517,72 +517,6 @@ struct SpecReviewMarkControls: View {
         guard !body.isEmpty else { return }
         model.saveComment(key, body: body)
         editing = false
-    }
-}
-
-/// A comment whose write failed: the owner's words in an open editor with the reason. The words live in the app
-/// (`SpecReviewMarkWrites`), so another page or ask keeps them; Save writes them again, Cancel drops them.
-struct SpecReviewFailedCommentEditor: View {
-    let model: SpecReviewModel
-    let key: String
-    var placeholder = "Your comment for the author"
-    var saveTitle = "Save"
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: Spacing.small) {
-            CommentTextEditor(
-                text: Binding(get: { model.keptComment(key)?.text ?? "" }, set: { model.editFailedComment(key, text: $0) }),
-                placeholder: placeholder,
-                minHeight: CommentTextEditor.formMinHeight,
-                maxHeight: CommentTextEditor.formMaxHeight,
-                onSubmit: save
-            ) { model.discardFailedComment(key) }
-            SpecReviewCommentError(model: model, key: key)
-            HStack(spacing: Spacing.regular) {
-                Spacer()
-                Button("Cancel") { model.discardFailedComment(key) }.buttonStyle(.kitQuiet)
-                Button(saveTitle, action: save)
-                    .buttonStyle(.kitSecondary)
-                    .disabled((model.keptComment(key)?.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                    .help("Shortcut: ⌘↩")
-            }
-        }
-    }
-
-    private func save() {
-        ComposedText.commit()
-        let body = (model.failedComment(key)?.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !body.isEmpty else { return }
-        model.saveComment(key, body: body)
-    }
-}
-
-/// Why the item's comment is not stored.
-struct SpecReviewCommentError: View {
-    let model: SpecReviewModel
-    let key: String
-
-    var body: some View {
-        if let error = model.failedComment(key)?.error {
-            Text(error).font(.caption).foregroundStyle(Tone.error).fixedSize(horizontal: false, vertical: true)
-        }
-    }
-}
-
-/// Failed comments with no card of their own any more; nothing without one.
-struct SpecReviewStrandedComments: View {
-    let model: SpecReviewModel
-
-    var body: some View {
-        let keys = model.strandedCommentKeys
-        if !keys.isEmpty {
-            VStack(alignment: .leading, spacing: Spacing.small) {
-                SectionHeader(title: "Comments not saved", systemImage: "exclamationmark.bubble", count: keys.count)
-                ForEach(keys, id: \.self) { SpecReviewFailedCommentEditor(model: model, key: $0) }
-            }
-            .controlSize(.small)
-            .disabled(model.isAnswering)
-        }
     }
 }
 

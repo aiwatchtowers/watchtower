@@ -25,7 +25,6 @@ struct SpecReviewWrapUpView: View {
                     Text("The reviewer raised no findings.").font(.callout).foregroundStyle(.secondary)
                 }
                 SpecReviewMarginCommentList(model: model)
-                SpecReviewStrandedComments(model: model)
                 if !model.orphans.isEmpty || !model.orphanThreads.isEmpty { orphanList }
                 CommentTextEditor(
                     text: Binding(get: { model.note }, set: { model.note = $0 }),

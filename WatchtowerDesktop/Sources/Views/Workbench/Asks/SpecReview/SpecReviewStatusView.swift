@@ -48,7 +48,6 @@ struct SpecReviewStatusView: View {
                         .multilineTextAlignment(.center)
                 }
                 if canRun { runButton }
-                SpecReviewStrandedComments(model: model)
                 if offersDocumentThread {
                     documentThread.padding(.top, Spacing.large)
                 }
@@ -78,7 +77,6 @@ struct SpecReviewStatusView: View {
     private var strip: some View {
         VStack(alignment: .leading, spacing: Spacing.regular) {
             stripLine
-            SpecReviewStrandedComments(model: model)
             if offersDocumentThread {
                 // The classic view is under it: a long thread scrolls in
                 // at most `stripThreadMaxHeight` instead of taking the drawer.

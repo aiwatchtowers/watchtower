@@ -81,19 +81,27 @@ final class SpecReviewCommentWriteTests: XCTestCase {
         XCTAssertTrue(answer.contains(words), answer)
     }
 
-    /// Only the ask whose comment is being written waits, and only for an answer that carries the comments.
-    func testAnotherAskAndADismissalDoNotWait() async throws {
+    /// Only the ask whose comment is being written waits.
+    func testAnotherAsksAnswerDoesNotWait() async throws {
+        try await assertDoesNotWait(ask: otherAskID, OwnerAskAnswer(verdict: .approved))
+    }
+
+    /// A dismissal carries no comments, so it waits for none.
+    func testADismissalDoesNotWait() async throws {
+        try await assertDoesNotWait(ask: askID, OwnerAskAnswer(dismissed: true))
+    }
+
+    /// `answer` to the ask goes while a comment on `askID` is still being written.
+    private func assertDoesNotWait(ask id: Int64, _ answer: OwnerAskAnswer, line: UInt = #line) async throws {
         let gate = Gate()
         defer { gate.open() }
         asks.markWrites.start(askID: askID, key: "bs:1", comment: words) { await gate.wait() }
-        for (id, answer) in [(otherAskID, OwnerAskAnswer(verdict: .approved)), (askID, OwnerAskAnswer(dismissed: true))] {
-            let ask = try openAsk(id)
-            let answering = Task { await asks.answer(ask, with: answer) }
-            let ended = await settles { !asks.isAnswering(id) && asks.openAsks[projectID]?.contains { $0.id == id } != true }
-            XCTAssertTrue(ended, "ask \(id) waited")
-            if !ended { gate.open() }
-            guard case .delivered = await answering.value else { return XCTFail("ask \(id)") }
-        }
+        let ask = try openAsk(id)
+        let answering = Task { await asks.answer(ask, with: answer) }
+        let ended = await settles { !asks.isAnswering(id) && asks.openAsks[projectID]?.contains { $0.id == id } != true }
+        XCTAssertTrue(ended, "waited", line: line)
+        gate.open()
+        guard case .delivered = await answering.value else { return XCTFail("not sent", line: line) }
     }
 
     /// The classic view's margin composer: its text goes with the ask's answer, and only that ask's.
@@ -115,9 +123,66 @@ final class SpecReviewCommentWriteTests: XCTestCase {
         let approving = Task { await model.approve() }
         await turns()
         gate.open()
-        guard case .invalid = await approving.value else { return XCTFail("sent") }
+        guard case .invalid(let reason) = await approving.value else { return XCTFail("sent") }
+        XCTAssertEqual(reason, "A mark could not be saved, so nothing was sent. Check your marks and try again.")
+        XCTAssertEqual(asks.answerErrors[askID], reason)
         XCTAssertFalse(asks.hasUnsavedComment(askID: askID))
         guard case .delivered = await model.approve() else { return XCTFail("not sent") }
+    }
+
+    /// The failure comes while the answer waits for another item's write, which is stored: it is not forgotten.
+    func testAMarkThatFailsWhileAnotherIsAwaitedStopsTheAnswer() async throws {
+        let model = try await makeModel()
+        let (awaited, failing) = (Gate(), Gate(result: "refused"))
+        asks.markWrites.start(askID: askID, key: "da:1") { await awaited.wait() }
+        let approving = Task { await model.approve() }
+        await turns()
+        let fix = asks.markWrites.start(askID: askID, key: "bs:1") { await failing.wait() }
+        failing.open()
+        _ = await fix.value
+        awaited.open()
+        let result = await approving.value
+        guard case .invalid = result else { return XCTFail("\(result)") }
+        let status = try await status(askID)
+        XCTAssertEqual(status, "open")
+    }
+
+    /// The re-run dropped the finding: the comment saved again still says what it was about.
+    func testARetryAfterARerunKeepsTheFindingsText() async throws {
+        let model = try await makeModel()
+        try await refuseMarks()
+        _ = await model.saveComment("bs:1", body: words).value
+        try await allowMarks()
+        try setReview(Self.result.replacingOccurrences(of: "bs:1", with: "bs:2"))
+        let rerun = try await makeModel()
+        let stored = await rerun.saveComment("bs:1", body: words).value
+        XCTAssertTrue(stored)
+        XCTAssertEqual(rerun.marks["bs:1"]?.about, "No undo")
+    }
+
+    /// The sentence that stopped the answer goes with the last failed comment, saved or dropped; another one stays.
+    func testTheAnswersErrorGoesWithTheLastFailedComment() async throws {
+        for saves in [false, true] {
+            let model = try await makeModel()
+            try await refuseMarks()
+            for key in ["bs:1", "da:1"] { _ = await model.saveComment(key, body: words).value }
+            _ = await model.approve()
+            XCTAssertNotNil(asks.answerErrors[askID])
+            try await allowMarks()
+            func end(_ key: String) async {
+                if saves { _ = await model.saveComment(key, body: words).value } else { model.discardFailedComment(key) }
+            }
+            await end("bs:1")
+            XCTAssertNotNil(asks.answerErrors[askID], "one comment is still not saved (saves: \(saves))")
+            await end("da:1")
+            XCTAssertNil(asks.answerErrors[askID], "saves: \(saves)")
+        }
+        let model = try await makeModel()
+        try await refuseMarks()
+        _ = await model.saveComment("bs:1", body: words).value
+        asks.reportDeckRefusal(askID: askID, "Another reason.")
+        model.discardFailedComment("bs:1")
+        XCTAssertEqual(asks.answerErrors[askID], "Another reason.")
     }
 
     func testPickAndReopenTellAFailedWrite() async throws {
@@ -154,18 +219,32 @@ final class SpecReviewCommentWriteTests: XCTestCase {
         XCTAssertEqual(model.marks["bs:1"]?.body, words)
     }
 
-    /// A re-run dropped the item: its failed comment has no card, and is listed so that it can be cancelled.
-    func testAFailedCommentWithoutACardIsListed() async throws {
+    /// The write ends after the new screen read the marks and before it looks for running writes.
+    func testAWriteThatEndsDuringTheLoadShowsItsMark() async throws {
+        let gone = try await makeModel()
+        let writer = HeldWriter(pool)
+        defer { writer.release() }
+        let write = gone.saveComment("bs:1", body: words)
+        let model = try await makeModel()
+        writer.release()
+        _ = await write.value
+        XCTAssertNil(model.marks["bs:1"], "the load read the marks before the write")
+        await model.followMarkWrites()
+        XCTAssertEqual(model.marks["bs:1"]?.body, words)
+    }
+
+    /// One list for every state: the item has a card, a re-run dropped it, there is no result.
+    func testAFailedCommentIsListedInEveryState() async throws {
         let model = try await makeModel()
         try await refuseMarks()
         _ = await model.saveComment("bs:1", body: words).value
-        XCTAssertEqual(model.strandedCommentKeys, [])
+        XCTAssertEqual(model.failedCommentKeys, ["bs:1"])
         try setReview(Self.result.replacingOccurrences(of: "bs:1", with: "bs:2"))
         let rerun = try await makeModel()
-        XCTAssertEqual(rerun.strandedCommentKeys, ["bs:1"])
+        XCTAssertEqual(rerun.failedCommentKeys, ["bs:1"])
         try setReview(nil, status: "queued")
         let queued = try await makeModel()
-        XCTAssertEqual(queued.strandedCommentKeys, ["bs:1"])
+        XCTAssertEqual(queued.failedCommentKeys, ["bs:1"])
     }
 
     func testAFailedCommentStopsApproveAndSendUntilItIsStored() async throws {
@@ -198,22 +277,6 @@ final class SpecReviewCommentWriteTests: XCTestCase {
     }
 
     // MARK: - Two writes of one comment
-
-    func testTheLastSaveOfAKeyWinsOverAnOlderFailure() async throws {
-        let model = try await makeModel()
-        try await refuseMarks(when: "NEW.body = 'old words'")
-        let writer = HeldWriter(pool)
-        defer { writer.release() }
-        model.saveComment("bs:1", body: "old words")
-        model.saveComment("bs:1", body: words)
-        await turns()
-        writer.release()
-        let ended = await settles { !asks.hasUnsavedComment(askID: askID) }
-        XCTAssertTrue(ended, "the older failure keeps nothing")
-        XCTAssertEqual(model.marks["bs:1"]?.body, words)
-        let stored = try await storedBody("bs:1")
-        XCTAssertEqual(stored, words)
-    }
 
     /// The newer write begins only after the older one ended, whose failure is not about the newer words.
     func testTheWritesOfOneItemRunInOrder() async throws {

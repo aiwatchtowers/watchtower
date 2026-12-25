@@ -651,6 +651,46 @@ final class StreamDeckApprovalTests: XCTestCase {
         try await assertApproved(try press(ask, docType: "spec"), "all finished")
     }
 
+    /// A delivered answer closes the drawer; the words in the composer of another ask are not its to drop.
+    func testAnApprovalKeepsAnotherAsksComposerText() async throws {
+        let kept = try await fileReview("spec", review: Review())
+        for path in ["mac", "deck"] {
+            let answered = try await fileReview("spec", review: Review())
+            await vm.asks.load(projectID: project)
+            let shown = try XCTUnwrap(vm.asks.openAsks[project]?.first { $0.id == answered })
+            let other = try XCTUnwrap(vm.asks.openAsks[project]?.first { $0.id == kept })
+            vm.asks.setComposerText(other, Self.words)
+            vm.asks.openDrawer(shown)
+            if path == "mac" {
+                let result = await try drawer(answered).approve()
+                guard case .delivered = result else { return XCTFail("\(result)") }
+            } else {
+                try await assertApproved(try press(answered, docType: "spec"), path)
+            }
+            XCTAssertNil(vm.asks.drawerAsk(projectID: project), path)
+            XCTAssertEqual(vm.asks.composerText(askID: kept), Self.words, path)
+
+            vm.asks.openDrawer(other)
+            vm.asks.closeDrawer(projectID: project)
+            XCTAssertEqual(vm.asks.composerText(askID: kept), "", "\(path): the owner closed the drawer")
+        }
+    }
+
+    /// Words left in the document's composer when the review screen took its place: no field there shows them, so
+    /// the drawer says where they are.
+    func testAHiddenComposerTextIsNamed() async throws {
+        let ask = try await fileReview("spec", review: Review())
+        let stored = try await vm.asks.storedAsk(askID: ask, projectID: project)
+        let row = try XCTUnwrap(stored)
+        vm.asks.setComposerText(row, Self.words)
+        try await assertRefused(
+            try press(ask, docType: "spec"), .commentOpen,
+            sentence: "The Stream Deck did not approve this: a comment on the document is not finished. "
+                + "Select a passage in the full document (Read the spec) to see it.")
+        vm.asks.setComposerText(row, "")
+        try await assertApproved(try press(ask, docType: "spec"))
+    }
+
     /// Holds database blocks until it is opened; it then lets every one pass.
     private final class Gate: Sendable {
         private let semaphore = DispatchSemaphore(value: 0)

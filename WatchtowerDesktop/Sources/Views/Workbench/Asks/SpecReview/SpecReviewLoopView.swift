@@ -41,7 +41,6 @@ struct SpecReviewLoopView: View {
                 unanswered
                 fixed
                 SpecReviewMarginCommentList(model: model)
-                SpecReviewStrandedComments(model: model)
                 CommentTextEditor(
                     text: Binding(get: { model.note }, set: { model.note = $0 }),
                     draftKey: model.ask.id,
@@ -100,9 +99,7 @@ struct SpecReviewLoopView: View {
     private var fixed: some View {
         let fixes = model.fixes
         if !fixes.isEmpty {
-            // A Reopen comment that could not be stored is never folded away.
-            let failed = fixes.contains { model.failedComment($0.item.key) != nil }
-            DisclosureGroup(isExpanded: Binding(get: { fixesExpanded || failed }, set: { fixesExpanded = $0 })) {
+            DisclosureGroup(isExpanded: $fixesExpanded) {
                 VStack(alignment: .leading, spacing: Spacing.small) {
                     ForEach(fixes, id: \.item.key) { SpecReviewFixRow(model: model, entry: $0) }
                 }
@@ -159,6 +156,7 @@ struct SpecReviewDisputeCard: View {
     @ViewBuilder
     private var pick: some View {
         let key = entry.item.key
+        let writing = writingComment(key)
         Group {
             switch model.marks[key]?.state {
             case .comment:
@@ -195,27 +193,16 @@ struct SpecReviewDisputeCard: View {
             case .viewed, nil:
                 VStack(alignment: .leading, spacing: Spacing.small) {
                     CommentTextEditor(
-                        text: Binding(
-                            get: { model.keptComment(key)?.text ?? comment },
-                            set: { if model.keptComment(key) == nil { comment = $0 } else { model.editFailedComment(key, text: $0) } }
-                        ),
+                        text: Binding(get: { writing ?? comment }, set: { comment = $0 }),
                         placeholder: unanswered ? "Comment for the author (optional, goes with Fix)"
                             : "Comment for the author (optional, goes with Reviewer is right)",
                         minHeight: CommentTextEditor.formMinHeight,
                         maxHeight: CommentTextEditor.formMaxHeight
                     )
-                    .disabled(model.keptComment(key) != nil && model.failedComment(key) == nil)
+                    .disabled(writing != nil)
                     // A pick's own words count until they are stored (`SpecReviewMarkWrites`).
-                    .reportsUnsavedComment(model.keptComment(key) == nil ? comment : "", askID: model.ask.id, to: model.asks)
-                    SpecReviewCommentError(model: model, key: key)
+                    .reportsUnsavedComment(writing == nil ? comment : "", askID: model.ask.id, to: model.asks)
                     HStack(spacing: Spacing.regular) {
-                        if model.failedComment(key) != nil {
-                            Button("Cancel") {
-                                comment = ""
-                                model.discardFailedComment(key)
-                            }
-                            .buttonStyle(.kitQuiet)
-                        }
                         ForEach(SpecReviewCardActions.buttons(for: unanswered ? .unanswered : .dispute), id: \.self) {
                             button($0, key: key)
                         }
@@ -225,6 +212,13 @@ struct SpecReviewDisputeCard: View {
         }
         .controlSize(.small)
         .disabled(model.isAnswering)
+        // The words of a pick that could not be stored are in the drawer's list now.
+        .onChange(of: model.failedComment(key) != nil) { _, failed in if failed { comment = "" } }
+    }
+
+    /// The pick's words while they are written: the field waits with them.
+    private func writingComment(_ key: String) -> String? {
+        model.failedComment(key) == nil ? model.keptComment(key)?.text : nil
     }
 
     @ViewBuilder
@@ -233,7 +227,7 @@ struct SpecReviewDisputeCard: View {
         case .reviewerRight, .fix:
             Button(button == .fix ? "Fix" : "Reviewer is right") {
                 ComposedText.commit()
-                comment = model.keptComment(key)?.text ?? comment
+                comment = writingComment(key) ?? comment
                 model.pick(key, reviewerRight: true, body: comment)
             }
             .buttonStyle(.kitSecondary)
@@ -289,8 +283,6 @@ struct SpecReviewFixRow: View {
             }
             if editing {
                 editor
-            } else if model.failedComment(key) != nil {
-                SpecReviewFailedCommentEditor(model: model, key: key, placeholder: Self.placeholder, saveTitle: "Reopen")
             } else if model.marks[key]?.state == .comment {
                 VStack(alignment: .leading, spacing: Spacing.tight) {
                     HStack(spacing: Spacing.regular) {
@@ -309,7 +301,7 @@ struct SpecReviewFixRow: View {
                     ForEach(SpecReviewCardActions.buttons(for: .fixedByAuthor), id: \.self) { button in
                         switch button {
                         case .reopen:
-                            Button("Reopen") { text = ""; editing = true }
+                            Button("Reopen") { text = model.commentToEdit(key); editing = true }
                                 .buttonStyle(.kitQuiet)
                                 .help("Send it back to the author with your comment")
                         case .discuss where threads != nil:
@@ -331,19 +323,17 @@ struct SpecReviewFixRow: View {
         .background(Fill.rest, in: RoundedRectangle(cornerRadius: Radius.row))
     }
 
-    private static let placeholder = "What is wrong with the fix?"
-
     private var editor: some View {
         VStack(alignment: .leading, spacing: Spacing.small) {
             CommentTextEditor(
                 text: $text,
-                placeholder: Self.placeholder,
+                placeholder: "What is wrong with the fix?",
                 focusOnAppear: true,
                 minHeight: CommentTextEditor.formMinHeight,
                 maxHeight: CommentTextEditor.formMaxHeight,
                 onSubmit: save
             ) { editing = false }
-            .reportsUnsavedComment(text, askID: model.ask.id, to: model.asks)
+            .reportsUnsavedComment(text, saved: model.marks[entry.item.key]?.body ?? "", askID: model.ask.id, to: model.asks)
             HStack(spacing: Spacing.regular) {
                 Spacer()
                 Button("Cancel") { editing = false }.buttonStyle(.kitQuiet)
