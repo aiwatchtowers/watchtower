@@ -248,6 +248,7 @@ final class LocalModelSetupTests: XCTestCase {
             let work = setup.work
             setup.sheetClosed()
             XCTAssertNil(setup.step, "\(step)")
+            naps.tick() // ends a wait that the closing did not
             await work?.value
         }
         assertCommands(cases.flatMap { _ in look })
