@@ -328,7 +328,7 @@ final class AppStateTests: XCTestCase {
         appState.databaseManager = dbManager
         appState.initGoogleAccounts(dbPool: dbManager.dbPool)
         addTeardownBlock { @MainActor in GoogleConnectFlow.shared.onSignInEnded = nil }
-        await appState.googleAccountsViewModel?.refreshAsync()
+        await appState.googleAccountsViewModel?.refreshTask?.value
         XCTAssertFalse(appState.featureVisibility.connectedSources.calendar)
 
         try await dbManager.dbPool.write { db in
@@ -347,7 +347,9 @@ final class AppStateTests: XCTestCase {
         appState.databaseManager = dbManager
         appState.initCalendarAccounts(dbPool: dbManager.dbPool)
         let vm = try XCTUnwrap(appState.calendarAccountsViewModel)
-        await vm.refreshAsync()
+        // The app's own first read: a second one beside it could be dropped as
+        // the older, and return before the sources are read.
+        await vm.refreshTask?.value
         XCTAssertFalse(appState.featureVisibility.connectedSources.calendar)
 
         try await dbManager.dbPool.write { db in

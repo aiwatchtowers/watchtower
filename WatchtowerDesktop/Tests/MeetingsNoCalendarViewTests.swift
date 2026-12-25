@@ -776,7 +776,7 @@ final class MeetingsNoCalendarViewTests: XCTestCase {
         addTeardownBlock { @MainActor in state.calendarViewModel?.stopObserving() }
         if readsAccounts {
             state.initCalendarAccounts(dbPool: pool)
-            await state.calendarAccountsViewModel?.refreshAsync()
+            await state.calendarAccountsViewModel?.refreshTask?.value
             if readsRecordings { await state.recordingSearch?.refresh() }
         }
         return App(state: state, flow: flow, pool: pool, stub: stub)

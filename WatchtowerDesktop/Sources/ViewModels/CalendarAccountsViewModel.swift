@@ -25,6 +25,8 @@ final class CalendarAccountsViewModel {
     @ObservationIgnored private var reads = ReadOrder()
     /// The rows `onAccountsChanged` last ran to its end for; nil = never.
     @ObservationIgnored private var toldRows: [CalendarAccount]?
+    /// The last `refresh()` — held so tests can await it.
+    @ObservationIgnored private(set) var refreshTask: Task<Void, Never>?
 
     private let dbPool: DatabasePool
     /// Resolves the CLI binary for `rename`; injectable so tests can run a stand-in.
@@ -46,7 +48,7 @@ final class CalendarAccountsViewModel {
     /// syncers) don't fire GRDB's ValueObservation, so callers reload on
     /// appear / after a CLI call completes rather than observing live.
     func refresh() {
-        Task { await refreshAsync() }
+        refreshTask = Task { await refreshAsync() }
     }
 
     /// The awaitable body of `refresh()`, split out so tests can call it
