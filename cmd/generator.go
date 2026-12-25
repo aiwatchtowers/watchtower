@@ -42,7 +42,8 @@ func validateModel(_ *config.Config) error {
 	return nil
 }
 
-// legacyCLIGenerator creates a bare Generator for one-off CLI commands.
+// legacyCLIGenerator creates a Generator for one-off CLI commands, without a
+// pool, a time limit or a per-call policy check.
 // The provider comes from cfg.AI.Provider; the per-tier models resolve
 // through the provider registry (config overrides win, registry defaults
 // otherwise — see providers.ResolveModelsFor).
@@ -60,7 +61,7 @@ func legacyCLIGenerator(cfg *config.Config) digest.Generator {
 	if err := aiconsent.Check(context.Background()); err != nil {
 		return newRefusedProvider(err)
 	}
-	return buildGenerator(cfg)
+	return sendingGenerator{inner: buildGenerator(cfg), provider: cfg.AI.Provider}
 }
 
 // cliGenerator routes isolated one-off computations; Stop/ask guards use

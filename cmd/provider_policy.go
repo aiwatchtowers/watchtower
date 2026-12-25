@@ -103,23 +103,17 @@ func (g policyCheckedGenerator) Generate(ctx context.Context, systemPrompt, user
 	if err := providers.Allowed(g.provider); err != nil {
 		return "", nil, "", err
 	}
-	if err := digest.CheckSend(ctx); err != nil {
-		return "", nil, "", err
-	}
-	return g.inner.Generate(ctx, systemPrompt, userMessage, sessionID)
+	return sendingGenerator(g).Generate(ctx, systemPrompt, userMessage, sessionID)
 }
 
 // SetIsolatedChild configures the leaf without dropping the policy decorator.
 func (g policyCheckedGenerator) SetIsolatedChild(dropEnv ...string) {
-	if s, ok := g.inner.(interface{ SetIsolatedChild(...string) }); ok {
-		s.SetIsolatedChild(dropEnv...)
-	}
+	sendingGenerator(g).SetIsolatedChild(dropEnv...)
 }
 
 // ImageCapability preserves optional image support while retaining the policy check.
 func (g policyCheckedGenerator) ImageCapability() bool {
-	_, ok := digest.ImageCapable(g.inner)
-	return ok
+	return sendingGenerator(g).ImageCapability()
 }
 func (g policyCheckedGenerator) GenerateWithImage(ctx context.Context, system, user, path, media string) (string, *digest.Usage, error) {
 	if err := aiconsent.Check(ctx); err != nil {
@@ -128,6 +122,42 @@ func (g policyCheckedGenerator) GenerateWithImage(ctx context.Context, system, u
 	if err := providers.Allowed(g.provider); err != nil {
 		return "", nil, err
 	}
+	return sendingGenerator(g).GenerateWithImage(ctx, system, user, path, media)
+}
+
+// sendingGenerator is the last step before a provider: it names the provider,
+// asks the caller's check (digest.WithSendCheck) and calls. It asks neither
+// consent nor policy: policyCheckedGenerator does so before it at every call,
+// legacyCLIGenerator once, when it is built.
+type sendingGenerator struct {
+	inner    digest.Generator
+	provider string
+}
+
+func (g sendingGenerator) Generate(ctx context.Context, systemPrompt, userMessage, sessionID string) (string, *digest.Usage, string, error) {
+	digest.NoteProvider(ctx, g.provider)
+	if err := digest.CheckSend(ctx); err != nil {
+		return "", nil, "", err
+	}
+	return g.inner.Generate(ctx, systemPrompt, userMessage, sessionID)
+}
+
+// SetIsolatedChild passes the host's isolation on to the provider's generator.
+func (g sendingGenerator) SetIsolatedChild(dropEnv ...string) {
+	if s, ok := g.inner.(interface{ SetIsolatedChild(...string) }); ok {
+		s.SetIsolatedChild(dropEnv...)
+	}
+}
+
+// ImageCapability reports whether the provider takes images (digest.ImageCapable).
+func (g sendingGenerator) ImageCapability() bool {
+	_, ok := digest.ImageCapable(g.inner)
+	return ok
+}
+
+// GenerateWithImage names no provider and asks no check: images of ticked
+// sources are never sent.
+func (g sendingGenerator) GenerateWithImage(ctx context.Context, system, user, path, media string) (string, *digest.Usage, error) {
 	inner, ok := digest.ImageCapable(g.inner)
 	if !ok {
 		return "", nil, providers.CapabilityError(g.provider, providers.Image, nil)

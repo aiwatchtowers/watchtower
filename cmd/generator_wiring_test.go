@@ -45,14 +45,18 @@ func TestCliGeneratorProviderSwitch(t *testing.T) {
 	}
 }
 
-// guardedType is the type of the generator inside the ai.local_only guard,
-// which must be the outermost one, also with the switch off.
+// guardedType is the type of the generator inside the ai.local_only guard
+// (inside its sendingGenerator, if it has one), which must be the outermost one, also with the switch off.
 func guardedType(t *testing.T, gen digest.Generator) string {
 	t.Helper()
 	if got := fmt.Sprintf("%T", gen); got != "localonly.guard" {
 		t.Fatalf("generator = %s, want localonly.guard", got)
 	}
-	return reflect.ValueOf(gen).FieldByName("cloud").Elem().Type().String()
+	inner := reflect.ValueOf(gen).FieldByName("cloud").Elem()
+	if inner.Type() == reflect.TypeFor[sendingGenerator]() { // the one-off commands' leaf
+		inner = inner.FieldByName("inner").Elem()
+	}
+	return inner.Type().String()
 }
 
 // A time limit around the guard would turn a wait that comes back late into a
