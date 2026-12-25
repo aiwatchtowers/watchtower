@@ -837,10 +837,11 @@ type trackBatchResult struct {
 // failed, and the last failure — so an all-failed window can be surfaced as an
 // error instead of being stamped as a clean run with zero tracks. A batch the
 // local model failed at is replaced by its parts (partsAfter) while the run has
-// calls left for them (maxHalvingCalls).
+// calls left for them (maxHalvingCalls), and until maxTimeouts.
 func (p *Pipeline) runTrackBatches(ctx context.Context, batches [][]digestEntry, userID, userName string, from, to float64) trackBatchResult {
 	var res trackBatchResult
 	spare := maxHalvingCalls
+	timeouts := 0 // in a row
 	i := 0
 	for ; i < len(batches); i++ {
 		batch := batches[i]
@@ -878,11 +879,32 @@ func (p *Pipeline) runTrackBatches(ctx context.Context, batches [][]digestEntry,
 				res.aborted = err
 				break
 			}
+			if localKind(err) == localonly.TimedOut {
+				timeouts++
+			} else if !localonly.NotSent(err) {
+				timeouts = 0
+			}
 			parts := partsAfter(err, batch)
 			if len(parts) > 0 && localonly.NotSent(err) {
 				spare++ // it cost no call
 			}
-			if len(parts) > 0 && len(parts) <= spare {
+			if timeouts >= maxTimeouts {
+				// A run charges at least one digest, or it would never end.
+				if one, rest := oneDigest(batch); one != nil && len(res.localFailed) == 0 && spare > 0 {
+					spare--
+					res.failed++
+					res.lastErr = err
+					res.unsplit = append(res.unsplit, rest...)
+					batches = slices.Concat(batches[:i], [][]digestEntry{one}, batches[i+1:])
+					i--
+					continue
+				}
+				p.logger.Printf("tracks: the local model timed out %d times in a row, %d batch(es) follow in the next run", timeouts, len(batches)-i-1)
+				for _, left := range batches[i+1:] {
+					res.unsplit = append(res.unsplit, batchDigests(left)...)
+				}
+				batches = batches[:i+1]
+			} else if len(parts) > 0 && len(parts) <= spare {
 				spare -= len(parts)
 				batches = slices.Concat(batches[:i], parts, batches[i+1:])
 				i-- // the first part takes this place
@@ -901,6 +923,7 @@ func (p *Pipeline) runTrackBatches(ctx context.Context, batches [][]digestEntry,
 				}
 			}
 		} else {
+			timeouts = 0
 			res.stored += n
 			res.succeeded++
 			res.succeededDigests = append(res.succeededDigests, batchDigests(batch)...)

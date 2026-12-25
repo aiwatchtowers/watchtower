@@ -29,6 +29,10 @@ import (
 // a digest it can charge, or the same batch would fail for ever.
 const maxHalvingCalls = config.DefaultMaxBatchesPerRun
 
+// maxTimeouts is how many calls in a row may time out on the local model before
+// a run stops halving. Each has cost it the whole time of a call.
+const maxTimeouts = 3
+
 // partsAfter returns what to ask in place of a batch that failed with err, none
 // when the batch has failed for good. A cloud batch is never split.
 func partsAfter(err error, batch []digestEntry) [][]digestEntry {
@@ -72,9 +76,28 @@ func (e digestEntry) withTopics(topics []db.DigestTopic) digestEntry {
 	return e
 }
 
-func tooLongForLocal(err error) bool {
+// oneDigest returns the batch with only its first digest that has topics, and
+// the digests left out. Nothing when it has just one.
+func oneDigest(batch []digestEntry) (one []digestEntry, rest []db.Digest) {
+	if digestsWithTopics(batch) < 2 {
+		return nil, nil
+	}
+	e := batch[slices.IndexFunc(batch, func(e digestEntry) bool { return len(e.withTopics(e.topics).digests) > 0 })]
+	id := e.withTopics(e.topics).digests[0].ID
+	of := slices.DeleteFunc(slices.Clone(e.topics), func(t db.DigestTopic) bool { return t.DigestID != id })
+	rest = slices.DeleteFunc(batchDigests(batch), func(d db.Digest) bool { return d.ID == id })
+	return []digestEntry{e.withTopics(of)}, rest
+}
+
+func tooLongForLocal(err error) bool { return localKind(err) == localonly.TooLong }
+
+// localKind is how the local model failed, empty for any other error.
+func localKind(err error) localonly.ItemKind {
 	var item *localonly.ItemError
-	return errors.As(err, &item) && item.Kind == localonly.TooLong
+	if errors.As(err, &item) {
+		return item.Kind
+	}
+	return ""
 }
 
 // localItem is the digest in ai_local_state. It starts with the namespaced

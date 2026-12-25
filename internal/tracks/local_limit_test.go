@@ -309,21 +309,19 @@ func TestLocalTooLong_AloneHoldsTheWatermarkForItsAttempts(t *testing.T) {
 	assert.Equal(t, 1, w.skipped())
 }
 
-// A model that times out on everything costs a run its planned batches and
-// maxHalvingCalls more. Only the digests it was asked about alone are charged;
-// the others are owed. Each run charges some, so all are passed over in the end.
+// A model that times out on everything costs a run maxTimeouts calls and one
+// more about a single digest, the only one charged. The others are owed, also
+// those of batches not asked about. So all are passed over in the end.
 func TestLocalFailedBatch_ModelTimesOutOnEverything(t *testing.T) {
-	const channels, planned = 30, 2
+	const channels = 30 // two planned batches
 	w := newLocalWindow(t, channels)
 	_, err := w.db.Exec(`UPDATE digest_topics SET title = ?`, poisonTopic)
 	require.NoError(t, err)
 	w.gen.refusal = &localonly.ItemError{Kind: localonly.TimedOut, Sent: true}
 
 	require.ErrorContains(t, w.run(), "track batch(es) failed", "the watermark stays")
-	assert.LessOrEqual(t, w.gen.refused, planned+maxHalvingCalls)
-	charged := len(w.failing())
-	assert.Positive(t, charged)
-	assert.Less(t, charged, channels)
+	assert.Equal(t, maxTimeouts+1, w.gen.refused)
+	assert.Len(t, w.failing(), 1)
 	assert.Equal(t, channels, retryDigestCount(t, w.db))
 	var attempts int
 	require.NoError(t, w.db.QueryRow(`SELECT SUM(attempts) FROM track_retry_digests`).Scan(&attempts))
@@ -334,10 +332,39 @@ func TestLocalFailedBatch_ModelTimesOutOnEverything(t *testing.T) {
 		if w.run() == nil {
 			break
 		}
-		require.LessOrEqual(t, w.gen.refused, planned+maxHalvingCalls)
+		require.LessOrEqual(t, w.gen.refused, maxTimeouts+1)
 	}
 	assert.Equal(t, channels, w.skipped())
 	assert.Zero(t, retryDigestCount(t, w.db))
+}
+
+// The single digest asked about after maxTimeouts is answered: the model works,
+// so the run goes on with the other batches and nothing is charged.
+func TestLocalFailedBatch_GoesOnWhenOneDigestIsAnswered(t *testing.T) {
+	w := newLocalWindow(t, 15)
+	entries := make([]digestEntry, 0, 15)
+	for i := 1; i <= 15; i++ {
+		id := fmt.Sprintf("C%d", i)
+		d := db.Digest{ID: w.digestOf(id), ChannelID: id}
+		title := id
+		if i == 3 {
+			title = poisonTopic
+		}
+		entries = append(entries, digestEntry{channelID: id, channelName: id, digests: []db.Digest{d},
+			topics: []db.DigestTopic{{DigestID: d.ID, Title: title}}, topicCount: 1})
+	}
+	w.gen.refusal = &localonly.ItemError{Kind: localonly.TimedOut, Sent: true}
+
+	res := w.pipe.runTrackBatches(context.Background(), [][]digestEntry{entries}, "U1", "alice", 0, 1)
+
+	assert.Equal(t, maxTimeouts, w.gen.refused)
+	assert.Empty(t, res.localFailed)
+	var left []string
+	for _, d := range res.unsplit {
+		left = append(left, d.ChannelID)
+	}
+	assert.Equal(t, []string{"C2", "C3"}, left)
+	assert.Len(t, res.succeededDigests, 13)
 }
 
 // The digests a run had no calls left for are read by the next one.
