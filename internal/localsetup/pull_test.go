@@ -448,7 +448,7 @@ func TestPull_RefusesByPolicyAndUntestedModels(t *testing.T) {
 func (r *pullRig) forbid() {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.policy = errors.New("Local AI is turned off by your organization") //nolint:staticcheck // ST1005: the owner's words
+	r.policy = errors.New("Local AI is turned off by your organization")
 }
 
 func TestPull_PolicyInTheMiddle(t *testing.T) {
