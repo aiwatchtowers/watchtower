@@ -167,8 +167,23 @@ func TestPull_DiskByOllamasNumbers(t *testing.T) {
 		c.line("pulling manifest", 0, 0)
 		require.Equal(t, PullRunning, r.tick(time.Second).State)
 		c.line("pulling a", 0, 19*gb)
+		assert.Equal(t, PullFailed, r.tick(time.Second).State)
 		r.failed(PullServer, "Muse Glimmer 1.5 needs 29 GB of free space, and this Mac has 20 GB.")
 		<-c.gone
+		assert.Equal(t, int64(9*gb), r.st.Done)
+		r.run() // Continue asks Ollama again
+		r.request()
+	})
+	t.Run("the first line does not count them yet", func(t *testing.T) {
+		r := newPullRig(t)
+		r.save(PullState{State: PullRunning, Done: 18 * gb, Total: 19 * gb})
+		r.disk(11)
+		r.run()
+		c := r.request()
+		c.line("pulling a", 0, 19*gb)
+		c.line("pulling a", 18*gb, 19*gb)
+		r.seconds(2)
+		r.finishes(c)
 	})
 	t.Run("they are there", func(t *testing.T) {
 		r := newPullRig(t)
@@ -194,6 +209,7 @@ func TestPull_DiskByOllamasNumbers(t *testing.T) {
 		c.line("pulling a", 5, 5)
 		require.Equal(t, PullRunning, r.tick(time.Second).State)
 		c.line("pulling b", 5, 20*gb+5)
+		r.tick(time.Second)
 		r.failed(PullServer, "Muse Glimmer 1.5 needs 30 GB of free space, and this Mac has 29 GB.")
 	})
 	t.Run("a model that is there needs none", func(t *testing.T) {

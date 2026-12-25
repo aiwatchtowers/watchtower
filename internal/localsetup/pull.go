@@ -69,13 +69,11 @@ func (p Puller) Run(ctx context.Context, m Model, out func(PullState)) (PullStat
 	}
 	// A download that runs already has its place on the disk.
 	diskFits := false
-	if cur, live, ok := ReadPull(p.Dir); !live {
+	if !pullLive(p.Dir) {
 		if err := p.refuseDisk(ctx, m); err != nil {
 			return PullState{}, err
 		}
 		diskFits = true
-	} else if ok && !cur.final() && cur.Model != m.Tag {
-		return PullState{}, alreadyDownloading(cur.Model)
 	}
 	if p.Now == nil {
 		p.Now = time.Now
@@ -287,7 +285,7 @@ func (p Puller) putAway(id string) error {
 
 // download runs st's download with the lock held.
 func (p Puller) download(ctx context.Context, m Model, st PullState, out func(PullState)) (PullState, error) {
-	w := &pullWorker{Puller: p, model: m, out: out, st: st, best: st.Done}
+	w := &pullWorker{Puller: p, model: m, out: out, st: st, first: st, best: st.Done}
 	w.last = w.wall()
 	if err := writePullFile(p.Dir, st); err != nil {
 		return PullState{}, err
@@ -334,6 +332,7 @@ type pullWorker struct {
 	err   error // the final state could not be written
 
 	st     PullState
+	first  PullState   // st at the start
 	stream *pullStream // nil between two tries
 
 	last    time.Time     // the wall clock at the last look
@@ -413,17 +412,16 @@ func (w *pullWorker) line(line ollama.PullProgress) {
 	if line.Total > 0 {
 		w.st.Done, w.st.Total = line.Done, line.Total
 	}
-	if err := w.diskShort(line); err != nil {
-		w.fail(err)
-	}
 }
 
 // diskShort judges the disk by Ollama's own numbers, once they are there: what
-// an earlier try left may be gone from Ollama. Later only another big part
-// counts: the total grows with each part, and the bytes that come in take
-// their space themselves.
-func (w *pullWorker) diskShort(line ollama.PullProgress) error {
+// an earlier try left may be gone from Ollama. A tick asks, not a line: the
+// first line of a download that goes on may still say 0 bytes. Later only
+// another big part counts: the total grows with each part, and the bytes that
+// come in take their space themselves.
+func (w *pullWorker) diskShort() error {
 	const bigPart = bytesPerGB
+	line := w.prev
 	if line.Done >= line.Total || w.judged > 0 && line.Total-w.judged < bigPart {
 		return nil
 	}
@@ -464,6 +462,15 @@ func (w *pullWorker) tick(ctx context.Context) {
 	}
 	if err := w.Allowed(); err != nil {
 		w.end(PullFailed, PullPolicy, err.Error())
+		return
+	}
+	if err := w.diskShort(); err != nil {
+		if w.first.Done > w.st.Done {
+			// Ollama may just not have counted yet. With the smaller number
+			// the next try would be refused before it could ask again.
+			w.st.Done, w.st.Total = w.first.Done, w.first.Total
+		}
+		w.fail(err)
 		return
 	}
 	if w.stream != nil && w.inWindow() && w.clock-w.heard >= pullSilence && !checking(w.prev) {

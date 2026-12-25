@@ -242,7 +242,10 @@ func TestAILocalPull_ForbiddenInTheMiddle(t *testing.T) {
 		_, _ = io.WriteString(w, `{"status":"pulling a","digest":"a","total":100,"completed":7}`+"\n")
 		w.(http.Flusher).Flush()
 		policytest.Set(t, map[string]any{policy.KeyAllowedAIProviders: []any{"claude"}})
-		<-r.Context().Done()
+		select {
+		case <-r.Context().Done():
+		case <-time.After(10 * time.Second): // the policy is not asked: the assertions say so
+		}
 	}))
 	t.Cleanup(srv.Close)
 	t.Setenv("WATCHTOWER_AI_OLLAMA_URL", srv.URL)
