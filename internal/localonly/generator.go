@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"sync/atomic"
 	"time"
 
 	"github.com/google/jsonschema-go/jsonschema"
@@ -115,11 +116,21 @@ func (g guard) powered(ctx context.Context, setting config.LocalOnlyConfig) erro
 	if setting.OnBattery {
 		return nil
 	}
-	if on, err := g.d.OnBattery(); err == nil && on {
+	on, err := g.d.OnBattery()
+	switch {
+	case err != nil:
+		if batteryErrLogged.CompareAndSwap(false, true) {
+			g.d.Logf("local model: the power source can't be read, so it counts as mains power: %v", err)
+		}
+	case on:
 		return g.waiting(ctx, OnBattery, nil)
 	}
 	return nil
 }
+
+// batteryErrLogged keeps the line about an unreadable power source to one a
+// process.
+var batteryErrLogged atomic.Bool
 
 // promptTokens is a high estimate, three bytes per token: a prompt full of
 // digits, ids and links has fewer than the four of llmusage.EstimateTokens.
