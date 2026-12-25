@@ -73,8 +73,9 @@ func takeStateNotes(state map[string]json.RawMessage) map[string][]string {
 }
 
 // stateNote is the note of a value set now: the sources the run has read so far.
-// It is empty for none, and nil where the recipe may read none at all: there a
-// value without a note says the same.
+// It is empty for none, and nil (no note) when the recipe may read none either,
+// so the state of such a recipe stays as it always was. If it is given a read
+// permission later, that value counts as raw until it is set again.
 func stateNote(env *Env, reg ToolRegistry) []string {
 	read := sourcesOf(rawReads(env.Journal, reg))
 	if read == nil && len(env.Manifest.readableRawSources(reg)) > 0 {
