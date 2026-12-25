@@ -35,7 +35,7 @@ session/session-foreign-id pass
 session/session-idle-notice unsupported: no OpenCode event reports an idle prompt (no idle_signal capability)
 session/session-interrupt unsupported: interrupt_signal is none: the plugin reports session.execution.interrupted as idle, read from OpenCode's event schema, and no live capture shows the event
 session/session-midturn-line unsupported: Watchtower's own lines wait until idle: no capture shows that every form OpenCode opens mid-turn reaches the plugin (no elicitation capability)
-session/session-not-watched unsupported: no transcript watch (no transcript_watch capability); a lost event stream is reported by the plugin instead (TestOpenCodeLostStreamHoldsEveryLine)
+session/session-not-watched unsupported: no transcript watch (no transcript_watch capability); a lost event stream is reported by the plugin instead (plugin_test.ts: stream lost while idle; its effect on the row: TestOpenCodeLostStreamHoldsEveryLine)
 session/session-older-event pass
 session/session-permission unsupported: a permission prompt is a state only: no process holds it for an answer (no permission_wait capability, spec P4)
 session/session-phone-refusals unsupported: no permission_wait capability, so the phone can neither answer a prompt nor interrupt
@@ -43,10 +43,10 @@ session/session-prompt pass
 session/session-start-sources unsupported: no SessionStart hook: the app chooses the session id, and a conversation the owner switches to in the TUI is not followed (plugin_test.ts: another top-level session writes nothing)
 session/session-stop pass
 session/session-subagent-feed pass
-session/session-subagents unsupported: no subagent start or stop hook: the plugin itself keeps the session working while a child runs (TestOpenCodeIdleWithRunningChildStaysWorking)
+session/session-subagents unsupported: no subagent start or stop hook: the plugin itself keeps the session working while a child runs (plugin_test.ts: idle with running child; its effect on the row: TestOpenCodeIdleWithRunningChildStaysWorking)
 session/session-tool unsupported: the plugin makes no state call after a tool, so the row keeps the prompt's working (plugin_test.ts: the captured turn)
 session/session-transcript pass
-session/session-unreadable-rollout unsupported: no transcript watch (no transcript_watch capability); a lost event stream is reported by the plugin instead (TestOpenCodeLostStreamHoldsEveryLine)
+session/session-unreadable-rollout unsupported: no transcript watch (no transcript_watch capability); a lost event stream is reported by the plugin instead (plugin_test.ts: stream lost while idle; its effect on the row: TestOpenCodeLostStreamHoldsEveryLine)
 setup/auth/not-installed pass
 setup/auth/signed_in unsupported: the sign-in state comes from the CLI's own answer, which the suite's silent stand-in binary does not give (TestOpenCodeAuthStatus covers it)
 setup/auth/signed_out unsupported: the sign-in state comes from the CLI's own answer, which the suite's silent stand-in binary does not give (TestOpenCodeAuthStatus covers it)

@@ -288,8 +288,9 @@ const (
 )
 
 // opencodeCall is one `workbench hook` call of the plugin: the hook event it
-// stands for and the envelope the plugin writes on stdin. A Stop call has no
-// state key.
+// stands for and the envelope the plugin writes on stdin, less the payload
+// fields the command does not read. The suite adds transcript_path and
+// hook_event_name, which it ignores too. A Stop call has no state key.
 func opencodeCall(hook, event, state string, extra map[string]any) hookCall {
 	set := map[string]any{"event": event, "tool_guard": true,
 		"payload": map[string]any{"sessionID": opencodeSessionID}}
@@ -333,8 +334,9 @@ func installedOpenCodeHooks(t *testing.T, dir string, wb int64) map[string][]str
 // opencodeSession checks the hook commands the written plugin names, the
 // database they write and the feed. The fixtures below restate the plugin's
 // calls: which of OpenCode's events makes which call is plugin_test.ts's
-// (TestOpenCodePluginScript), and the log folder the plugin is pointed at is
-// TestOpenCodePluginInstalled's.
+// (TestOpenCodePluginScript), the log folder the plugin is pointed at is
+// TestOpenCodePluginInstalled's, and that opencode.json lists the plugin is
+// TestOpenCodeSessionConfigDefaultAsk's.
 var opencodeSession = &sessionAgent{
 	kind:           "opencode",
 	conversationID: opencodeSessionID,
