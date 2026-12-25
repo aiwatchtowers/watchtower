@@ -78,7 +78,7 @@ Or an approval:
 8. No comment may be unfinished (`commentOpen`), one whose write was still pending before the load included; the open Fix texts are saved (`commentNotSaved`).
 9. The switch and key id, the age and the lock are checked again (`off`, `old`, `locked`), then unfinished text once more, composing included (`commentOpen`), and a Fix draft that still holds words after the saves (`commentNotSaved`). Then `answerQuick` with `model.answer(verdict: .approved)`: the margin comments, the note and the loop's comments go along, as on the Mac.
 
-After a valid MAC, a refusal in steps 7 and 8, or for unfinished text in step 9, also puts one sentence above the review drawer's buttons; the next answer to the ask clears it. A refusal before the MAC check, or for the switch, the age or the lock, shows nothing. The sentences start `The Stream Deck did not approve this:` and end `a comment is not finished.`, `a Fix comment could not be saved.`, `open the review here.`, or, when an unsent discussion message is the only unfinished text, `you have an unsent message in the discussion of “<title>”.`
+After a valid MAC, a refusal in steps 7 and 8, or for unfinished text in step 9, also puts one sentence above the review drawer's buttons; the next answer to the ask clears it. A refusal before the MAC check, or for the switch, the age or the lock, shows nothing. The sentences start `The Stream Deck did not approve this:` and end `a comment is not finished.`, `a comment on the document is not finished. Select a passage in the full document (Read the spec) to see it.` (text in the full document's composer, also after the review screen took the classic view's place), `a Fix comment could not be saved.`, `open the review here.`, or, when an unsent discussion message is the only unfinished text, `you have an unsent message in the discussion of “<title>”.`
 
 A failed read is `readFailed`. There is no reply message: the plugin reads the result from the database.
 
@@ -121,7 +121,7 @@ Not checked by hand yet: a real press by the owner on a deck against the install
 - Answers are for Quick asks with 2 or 3 options, approvals for ready reviews. Asks with four options, approval cards, checks and typed replies are not answered from the deck, and it cannot write **Request changes**, a comment or a note; an approval carries those already on the Mac. Permission requests (#3588) and Inbox cards (#3589) stay open.
 - The deck cannot know that the owner read the document.
 - The deck approves fewer reviews than the Mac's one press: a skipped review, or a plain review with every finding marked, goes to the Mac.
-- A comment box closed by a click outside, with text left in it, still counts as unfinished although no field is visible.
+- A comment box closed by a click outside, with text left in it, still counts as unfinished although no field is visible. For the full document's composer the sentence says how to find it.
 - An unsent discussion message whose item was dropped counts until the drawer closes, and the sentence may show a raw key instead of a title.
 - Saving an unchanged comment counts as unfinished until that write returns. A press already loading the review still refuses, even if the write returns meanwhile.
 - The deck does not check field types inside a ledger, open items, a payload or the reviewer's result. For such a broken row it can show **Approve**; the Mac refuses it.

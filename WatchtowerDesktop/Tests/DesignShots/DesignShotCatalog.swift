@@ -811,6 +811,7 @@ enum DesignShotCatalog {
             + InboxListShotFixtures.shots // The Inbox list and card pane (#2427).
             + AutoCleanupShotFixtures.shots
             + ClosedAsksShotFixtures.shots
+            + SpecReviewFailedCommentsShotFixtures.shots // Comments whose write failed (#3642).
             + ReviewQuestionsShotFixtures.shots // Send answer on a review with questions (#1260, spec 2026-12-11 §5.1).
             + TuningSessionShotFixtures.shots // The tuning session panel beside the Analytics pane (#2425).
             + CoachRepoPRsShotFixtures.shots // Coach repository edits as pull requests (spec 2026-11-19 §4.6).
@@ -917,6 +918,7 @@ enum DesignShotFixtures {
         ChatArtifactsShotFixtures.cleanUp()
         ChatHelperShotFixtures.cleanUp()
         ReviewQuestionsShotFixtures.cleanUp()
+        SpecReviewFailedCommentsShotFixtures.cleanUp()
         WatchmanArmingShotFixture.cleanUp()
         WatchmanSessionShotFixtures.cleanUp()
         WorkbenchShellShotFixtures.cleanUp()
