@@ -177,3 +177,42 @@ func TestLoginShellHome_ProfileThatPrints(t *testing.T) {
 		}
 	}
 }
+
+// A cancel that lands while the shell forks takes that child along too: the
+// group kill alone misses a child forked at that moment. The shell forks
+// without a pause, so most cancels here hit a fork.
+func TestLoginShell_CancelWhileForkingLeavesNothing(t *testing.T) {
+	for i := range 10 {
+		pidFile := filepath.Join(t.TempDir(), "pid")
+		shell := writeShell(t, "echo $$ > '"+pidFile+".new'\nmv '"+pidFile+".new' '"+pidFile+"'\n"+
+			"n=0\nwhile [ $n -lt 60 ]; do /bin/sleep 30 >/dev/null 2>&1 & n=$((n+1)); done\nwait\n")
+		ctx, cancel := context.WithCancel(context.Background())
+		done := make(chan error, 1)
+		go func() {
+			_, err := harness.LoginShellPATH(&harness.LoginShellLimit{Ctx: ctx, Timeout: 20 * time.Second}, shell)
+			done <- err
+		}()
+		var pid int
+		for deadline := time.Now().Add(15 * time.Second); pid == 0 && time.Now().Before(deadline); time.Sleep(time.Millisecond) {
+			b, _ := os.ReadFile(pidFile)
+			pid, _ = strconv.Atoi(strings.TrimSpace(string(b)))
+		}
+		time.Sleep(time.Duration(i%10) * time.Millisecond)
+		cancel()
+		if err := <-done; err == nil {
+			t.Fatal("a cancelled login shell answered")
+		}
+		if pid == 0 {
+			t.Fatal("the login shell did not start")
+		}
+		// The killed children are launchd's to reap, which takes a moment.
+		gone := false
+		for deadline := time.Now().Add(5 * time.Second); !gone && time.Now().Before(deadline); time.Sleep(time.Millisecond) {
+			gone = syscall.Kill(-pid, 0) == syscall.ESRCH
+		}
+		if !gone {
+			_ = syscall.Kill(-pid, syscall.SIGKILL)
+			t.Fatalf("run %d: a process of the cancelled login shell is still running", i)
+		}
+	}
+}

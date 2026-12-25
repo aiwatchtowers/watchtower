@@ -94,8 +94,10 @@ var bareName = regexp.MustCompile(`\A[A-Za-z0-9_][A-Za-z0-9_-]*\z`)
 func loginShellOutput(l *LoginShellLimit, shell, command string, without ...string) (string, error) {
 	args := []string{"-l", "-c", command}
 	cmd := exec.Command(shell, args...)
+	ctx := context.Background()
 	if l != nil {
-		ctx, cancel := context.WithTimeout(l.Ctx, l.Timeout)
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(l.Ctx, l.Timeout)
 		defer cancel()
 		cmd = exec.CommandContext(ctx, shell, args...)
 		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
@@ -106,6 +108,12 @@ func loginShellOutput(l *LoginShellLimit, shell, command string, without ...stri
 	}
 	cmd.WaitDelay = LoginShellReap
 	out, err := cmd.Output()
+	if ctx.Err() != nil && cmd.Process != nil {
+		// Best effort: a child forked as the group was killed escapes that
+		// kill; the group lives on while it does, so its id still names it.
+		// ESRCH (the group already gone) is the usual answer, ignored.
+		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+	}
 	// ErrWaitDelay: the shell exited well, but a process its profile left in
 	// the background still holds stdout. The answer is complete.
 	if err != nil && !errors.Is(err, exec.ErrWaitDelay) {
