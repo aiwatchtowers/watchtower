@@ -179,12 +179,9 @@ func (p *Pipeline) staysLocal(ctx context.Context) bool {
 	return digest.StaysLocal(digest.WithSource(ctx, prompts.TracksExtractBatch), p.generator)
 }
 
-// withoutSkipped leaves out the digests the local model gave up on. The cloud
-// gets every one.
-func (p *Pipeline) withoutSkipped(ctx context.Context, digests []db.Digest) []db.Digest {
-	if !p.staysLocal(ctx) {
-		return digests
-	}
+// withoutSkipped leaves out the digests the local model gave up on, for a run
+// planned for it. The cloud gets every one.
+func (p *Pipeline) withoutSkipped(digests []db.Digest) []db.Digest {
 	return slices.DeleteFunc(digests, func(d db.Digest) bool {
 		skipped, err := p.db.IsLocalSkipped(prompts.TracksExtractBatch, localItem(d))
 		if err != nil {
