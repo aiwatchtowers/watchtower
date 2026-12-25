@@ -384,6 +384,43 @@ func TestAILocalSet_AsksAgainWhenMoreWaitsThanWasConfirmed(t *testing.T) {
 	assert.True(t, aiLocalSet(t, "--enabled=false", "--confirm-waiting", "2").Saved)
 }
 
+// A choice to send whose 30 minutes can't be started anew would send at once by
+// an old count, so it is not saved. Any other change is.
+func TestAILocalSet_CountThatCannotBeRestarted(t *testing.T) {
+	setup := func(t *testing.T) *db.DB {
+		d, _ := aiLocalFixture(t, section(true, "slack"))
+		now := time.Now()
+		saveOutage(t, d, now.Add(-time.Hour), now)
+		return d
+	}
+	t.Run("the database is busy", func(t *testing.T) {
+		d := setup(t)
+		tx, err := d.Begin() // takes the write lock
+		require.NoError(t, err)
+		defer tx.Rollback() //nolint:errcheck // nothing was written
+		before := fileText(t)
+		_, err = runAILocal(t, "set", "--when-unavailable", "cloud")
+		require.EqualError(t, err, "Couldn't save this setting.")
+		assert.Equal(t, before, fileText(t))
+		assert.True(t, aiLocalSet(t, "--when-unavailable", "wait").Saved)
+		assert.True(t, aiLocalSet(t, "--on-battery").Saved)
+	})
+	t.Run("free", func(t *testing.T) {
+		d := setup(t)
+		require.True(t, aiLocalSet(t, "--when-unavailable", "cloud").Saved)
+		_, ok, err := d.LocalOutage()
+		require.NoError(t, err)
+		assert.False(t, ok)
+	})
+	t.Run("a database without the table has no count", func(t *testing.T) {
+		d := setup(t)
+		_, err := d.Exec(`DROP TABLE ai_local_outage`)
+		require.NoError(t, err)
+		require.True(t, aiLocalSet(t, "--when-unavailable", "cloud").Saved)
+		assert.True(t, savedLocalOnly(t).SendsWhenUnavailable())
+	})
+}
+
 func TestAILocalSet_Refusals(t *testing.T) {
 	const remote = "http://192.0.2.1:11434"
 	for name, tc := range map[string]struct {
