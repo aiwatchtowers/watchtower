@@ -1,6 +1,6 @@
 'use strict';
 const test = require('node:test'), assert = require('node:assert/strict'), path = require('node:path');
-const fs = require('node:fs'), os = require('node:os');
+const fs = require('node:fs'), os = require('node:os'), vm = require('node:vm');
 const { BIN, FIXTURE, KEY_ID } = require('./support.js');
 const data = require(path.join(BIN, 'data.js'));
 
@@ -170,6 +170,17 @@ test('an answer that is not posted says why, without the command line', async ()
   const fail = (at) => async (cmd, args) => { if (cmd === at) throw new Error('Command failed: ' + cmd + args.join(' ')); return ''; };
   await assert.rejects(data.post('{"v":1}', fail('/usr/bin/pgrep')), { message: 'Watchtower is not running' });
   await assert.rejects(data.post('{"v":1}', fail('/usr/bin/osascript')), { message: 'osascript failed' });
+});
+
+// Without deliverImmediately a press waits for as long as Watchtower is in the background.
+test('the script posts its object under the given name, delivered at once', () => {
+  const posted = [];
+  const $ = Object.assign(() => 'nil', { NSDistributedNotificationCenter: { defaultCenter: {
+    postNotificationNameObjectUserInfoDeliverImmediately: (...args) => posted.push(args)
+  } } });
+  const run = vm.runInNewContext(fs.readFileSync(POST, 'utf8') + '; run', { ObjC: { import() {} }, $ });
+  run(['{"v":1}', FIXTURE.notification]);
+  assert.deepEqual(posted, [[FIXTURE.notification, '{"v":1}', 'nil', true]]);
 });
 
 const plans = (claude) => async () => JSON.stringify({ providers: [{ provider: 'claude', ...claude }] });

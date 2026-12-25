@@ -124,7 +124,9 @@ final class StreamDeckAnswerReceiver {
         // valid press uses its nonce up, so a forged one cannot block it.
         guard !isUsed(message.nonce) else { throw Refused(.repeated) }
         nonces[message.nonce] = environment.uptime()
+        // The read may have waited: the press can be too old by now, or the Mac locked.
         try checkAge(message)
+        guard !environment.isLocked() else { throw Refused(.locked) }
         await workbenches.answerQuick(ask, with: row.answer(picking: label))
     }
 

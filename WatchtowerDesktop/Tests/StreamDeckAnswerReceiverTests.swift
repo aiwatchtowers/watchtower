@@ -173,7 +173,8 @@ final class StreamDeckAnswerReceiverTests: XCTestCase {
 
     /// `raw` is refused as `expected`: `ask`'s row stays as it is, nothing is
     /// typed, and one log line names the reason and the ask pressed (`logged`;
-    /// nil = the message did not parse), with no text of the ask nor the key.
+    /// nil = the message did not parse), with no text of the ask, no key ever
+    /// made (a deleted one included) and no MAC.
     private func assertRefused(
         _ raw: String,
         _ expected: StreamDeckAnswerReceiver.Refusal,
@@ -196,7 +197,10 @@ final class StreamDeckAnswerReceiverTests: XCTestCase {
         XCTAssertTrue(logLine.contains(expected.rawValue), "\(name): \(logLine)", file: file, line: line)
         XCTAssertEqual(logLine.contains("#"), logged != nil, "\(name): \(logLine)", file: file, line: line)
         if let logged { XCTAssertTrue(logLine.contains("ask #\(logged) "), "\(name): \(logLine)", file: file, line: line) }
-        for text in [Self.question] + Self.labels + keychain.items.values.compactMap({ String(data: $0, encoding: .utf8) }) {
+        let keyTexts = keychain.stored.compactMap { String(data: $0, encoding: .utf8) }
+        XCTAssertFalse(keyTexts.isEmpty, "\(name): no key to look for", file: file, line: line)
+        let mac = StreamDeckMessage.parse(raw).map { [$0.mac] } ?? []
+        for text in [Self.question] + Self.labels + keyTexts + mac {
             XCTAssertFalse(logLine.contains(text), "\(name): \(logLine)", file: file, line: line)
         }
     }
@@ -282,7 +286,11 @@ final class StreamDeckAnswerReceiverTests: XCTestCase {
     func testAgent07_LockedScreenWritesNothing() async throws {
         let ask = try await fileAsk()
         mac.locked = true
-        try await assertRefused(try press(ask), .locked)
+        try await assertRefused(try press(ask), .locked, "locked before the press")
+
+        mac.locked = false
+        mac.beforeAskRead = { [mac] in mac.locked = true }
+        try await assertRefused(try press(ask), .locked, "locked during the read")
     }
 
     func testAgent07_OldOrRepeatedPressWritesNothing() async throws {
@@ -314,15 +322,44 @@ final class StreamDeckAnswerReceiverTests: XCTestCase {
         try await assertRefused(good, .askClosed, "after the nonce is forgotten")
     }
 
-    /// Both copies pass the first nonce check before either has read the ask.
+    /// Both copies pass the first nonce check before either has read the ask;
+    /// the check after the read stops the second one. Nothing here depends on
+    /// scheduling: the reads wait for both copies, and the first copy's write
+    /// waits until the other is refused, so both read the ask while it is open.
     func testTwoCopiesTogetherAreOnePress() async throws {
         let ask = try await fileAsk()
         let raw = try json(try press(ask))
-        async let first = receiver.receive(raw)
-        async let second = receiver.receive(raw)
+        let (reads, writes) = (DispatchSemaphore(value: 0), DispatchSemaphore(value: 0))
+        // A barrier holds every read of the pool; the writer's next block holds its writes.
+        await withCheckedContinuation { held in
+            pool.asyncBarrierWriteWithoutTransaction { _ in
+                held.resume()
+                reads.wait()
+            }
+        }
+        pool.asyncWriteWithoutTransaction { _ in writes.wait() }
+        var passed = 0
+        mac.beforeAskRead = {
+            passed += 1
+            if passed == 2 { reads.signal() }
+        }
+        let receiver = try XCTUnwrap(receiver)
+        @MainActor @Sendable func copy() async -> StreamDeckAnswerReceiver.Refusal? {
+            let refusal = await receiver.receive(raw)
+            // A copy that stopped too early never leaves the other one waiting.
+            reads.signal()
+            writes.signal()
+            return refusal
+        }
+        async let first = copy()
+        async let second = copy()
         let results = await [first, second]
+        XCTAssertEqual(passed, 2, "both copies passed the first nonce check")
         XCTAssertEqual(results.filter { $0 == nil }.count, 1, "\(results)")
+        XCTAssertEqual(results.compactMap { $0 }, [.repeated])
         XCTAssertEqual(process.inputs.count, 2, "one paste and its Return")
+        let stored = try await storedLabels(ask)
+        XCTAssertEqual(stored, [Self.labels[0]])
     }
 
     func testAgent07_FullAskWritesNothing() async throws {
@@ -504,6 +541,28 @@ final class StreamDeckAnswerReceiverTests: XCTestCase {
         let exit = try XCTUnwrap(app.range(of: "deadline: .now() + Self.duplicateGraceWindow) { exit(0) }"))
         let duplicateReturn = try XCTUnwrap(app.range(of: "return\n", range: exit.upperBound..<app.endIndex))
         XCTAssertGreaterThan(observed.lowerBound, duplicateReturn.upperBound)
+    }
+
+    /// The running app asks the real clock, lock, workspace and keychain: the
+    /// other tests replace all of them, so only the text can show it.
+    func testTheRunningAppUsesTheRealSurroundings() throws {
+        let app = try String(
+            contentsOf: Self.desktop.appendingPathComponent("Sources/App/WatchtowerApp.swift"), encoding: .utf8)
+        XCTAssertTrue(app.contains("StreamDeckAnswerReceiver.observe(.live())"))
+        let source = try String(
+            contentsOf: Self.desktop.appendingPathComponent("Sources/Services/StreamDeckAnswerReceiver.swift"), encoding: .utf8)
+        let start = try XCTUnwrap(source.range(of: "static func live() -> StreamDeckAnswerReceiver {"))
+        let end = try XCTUnwrap(source.range(of: "\n    }\n", range: start.upperBound..<source.endIndex))
+        let live = source[start.upperBound..<end.lowerBound]
+        for wiring in [
+            "keys: StreamDeckKeyStore(defaults: .standard, keychain: LoginKeychain(), log: log)",
+            "now: { Date() },",
+            "uptime: { ContinuousClock.now - start },",
+            "isLocked: OwnerPresenceCenter.sessionScreenIsLocked,",
+            "workbenches: { NotificationDelegate.sharedAppState?.workbenchesViewModel },"
+        ] {
+            XCTAssertTrue(live.contains(wiring), wiring)
+        }
     }
 
     private static let desktop = URL(fileURLWithPath: #filePath)

@@ -7,6 +7,7 @@ package final class FakeStreamDeckKeychain: StreamDeckKeychain {
     private struct State {
         var items: [String: Data] = [:]
         var addCount = 0
+        var stored: [Data] = []
         var onAdd: (@Sendable () throws -> Void)?
         var onDelete: (@Sendable () throws -> Void)?
         var readResult: Result<Data?, StreamDeckKeyError>?
@@ -18,6 +19,8 @@ package final class FakeStreamDeckKeychain: StreamDeckKeychain {
 
     package var items: [String: Data] { state.withLock { $0.items } }
     package var addCount: Int { state.withLock { $0.addCount } }
+    /// Every value an `add` stored, a later deleted one included.
+    package var stored: [Data] { state.withLock { $0.stored } }
     /// Runs first in `add` / `delete`; a throw fails the call.
     package var onAdd: (@Sendable () throws -> Void)? {
         get { state.withLock { $0.onAdd } }
@@ -36,7 +39,10 @@ package final class FakeStreamDeckKeychain: StreamDeckKeychain {
     package func add(_ value: Data, account: String) throws {
         state.withLock { $0.addCount += 1 }
         try onAdd?()
-        state.withLock { $0.items[account] = value }
+        state.withLock {
+            $0.items[account] = value
+            $0.stored.append(value)
+        }
     }
 
     package func read(account: String) throws -> Data? {
