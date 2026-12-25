@@ -56,7 +56,7 @@ func decideQueryLocalTurns(ctx context.Context, cfg *config.Config) {
 	decideLocalTurns(ctx, cfg, cfg.AI.LocalOnly, aiFlagConversation, cfg.AI.Provider, model)
 }
 
-var errModelLeftBeforeSend = errors.New("the model is no longer confirmed to run on this Mac, so your message was not sent to it; send it again")
+var errModelLeftBeforeSend = errors.New("the model is no longer confirmed to run on this Mac, so your message was not sent to it; press Retry")
 
 // decideQueryPrompt is what an `ai query` run sends, decided right before it is
 // sent, the context to send it with, and the text the reply opens with.
