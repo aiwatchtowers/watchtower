@@ -28,6 +28,7 @@ import (
 // launch files of sessions no row names any more (launchFilesPass).
 func sessionCleanupPass(cfg *config.Config, database *db.DB, port *sessionstart.Port, logger *log.Logger) func(context.Context) {
 	rotation := &sessioncleanup.PassRotation{}
+	dbPath := cfg.DBPath() // database's own, whatever the config says later
 	return func(ctx context.Context) {
 		res, err := sessioncleanup.AutoRun(ctx, sessioncleanup.AutoDeps{
 			Deps:       cleanupDeps(database),
@@ -50,7 +51,7 @@ func sessionCleanupPass(cfg *config.Config, database *db.DB, port *sessionstart.
 			logger.Printf("session cleanup: %d session(s) cleaned up, %d failed; %d repositories cleaned up, %d failed",
 				res.Changed, res.Failed, res.RepoChanged, res.RepoFailed)
 		}
-		launchFilesPass(cfg, database, logger)
+		launchFilesPass(dbPath, database, logger)
 	}
 }
 

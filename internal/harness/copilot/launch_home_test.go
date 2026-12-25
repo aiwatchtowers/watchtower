@@ -1,0 +1,489 @@
+package copilot
+
+import (
+	"context"
+	"errors"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"syscall"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"watchtower/internal/config"
+	"watchtower/internal/db"
+	"watchtower/internal/harness"
+	"watchtower/internal/harness/harnesstest"
+	"watchtower/internal/sessionagent"
+)
+
+// setLoginHome makes the login shell answer home; ok false is a shell that
+// gives no answer.
+func setLoginHome(t *testing.T, home string, ok bool) {
+	t.Helper()
+	prev := loginHome
+	loginHome = func(context.Context) (string, bool) { return home, ok }
+	t.Cleanup(func() { loginHome = prev })
+}
+
+// ownHomes is a machine with no COPILOT_HOME in this process: user is its
+// ~/.copilot, not created.
+func ownHomes(t *testing.T) (user string) {
+	t.Helper()
+	h := t.TempDir()
+	t.Setenv("HOME", h)
+	t.Setenv("COPILOT_HOME", "")
+	t.Setenv("WATCHTOWER_TERMINAL_SESSION_ID", "")
+	return filepath.Join(h, ".copilot")
+}
+
+// launchIn is one launch with the module's own home lookup.
+func launchIn(t *testing.T) harness.LaunchArgs { return launchWith(t, t.TempDir()) }
+
+// launchWith is launchIn with its files in dir.
+func launchWith(t *testing.T, dir string) harness.LaunchArgs {
+	t.Helper()
+	bin := standInBinary(t)
+	la, err := Module{}.CLILaunchArgs(harness.Env{
+		Config: &config.Config{Agents: map[string]config.AgentConfig{string(ID): {Path: bin}}}},
+		harness.SessionLaunch{CLI: fakeWatchtower, WorkbenchID: 7, SessionID: sid, RuntimeDir: dir})
+	require.NoError(t, err)
+	return la
+}
+
+// The session and the hook file use one home: the process's COPILOT_HOME,
+// else the login shell's, both written into the launch; else ~/.copilot,
+// which needs no variable. A shell with no answer pins nothing.
+func TestCopilotLaunchHome(t *testing.T) {
+	user := ownHomes(t)
+	login, own := t.TempDir(), t.TempDir()
+	for name, c := range map[string]struct {
+		env, login string
+		ok         bool
+		want       string
+		pinned     bool
+	}{
+		"process":         {own, login, true, own, true},
+		"login only":      {"", login, true, login, true},
+		"none set":        {"", "", true, user, false},
+		"relative is not": {"rel", "", true, user, false},
+		"no answer":       {"", "", false, user, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Setenv("COPILOT_HOME", c.env)
+			setLoginHome(t, c.login, c.ok)
+			la := launchIn(t)
+			assert.Equal(t, c.want, la.Home.Dir)
+			var want []string
+			if c.pinned {
+				want = []string{"COPILOT_HOME=" + c.want}
+			}
+			assert.Equal(t, want, la.Env)
+			require.NoError(t, Module{}.InstallUser(harness.Env{}, fakeWatchtower))
+			assert.FileExists(t, filepath.Join(c.want, "hooks", "watchtower.json"))
+			require.NoError(t, Module{}.RemoveUser(harness.Env{}))
+		})
+	}
+}
+
+// The launch's home wins over the one the login shell's profile exports,
+// and the host's own environment of the run names it too (the feed).
+func TestCopilotLaunchPinsTheHome(t *testing.T) {
+	bin := filepath.Join(t.TempDir(), "copilot")
+	require.NoError(t, os.WriteFile(bin, []byte("#!/bin/sh\nprintf %s \"$COPILOT_HOME\"\n"), 0o700))
+	lc := adapter{}.LaunchCommand(sessionagent.Start{SessionID: sid,
+		Binary: &sessionagent.LaunchArgs{Binary: bin, Env: []string{"COPILOT_HOME=/opt/acme it's/home"}}})
+	assert.Contains(t, lc.Env, "COPILOT_HOME=/opt/acme it's/home")
+	cmd := exec.Command("/bin/sh", "-c", "export COPILOT_HOME=/profile; "+lc.Command)
+	cmd.Env = append([]string{"PATH=/usr/bin:/bin"}, lc.Env...)
+	out, err := cmd.Output() // waits: the stand-in exits at once
+	require.NoError(t, err)
+	assert.Equal(t, "/opt/acme it's/home", string(out))
+}
+
+// An answer is asked for once; a failure is asked for again.
+func TestCopilotLoginHomeRemembersAnswers(t *testing.T) {
+	asked := 0
+	ask := rememberAnswer(func(context.Context) (string, error) {
+		if asked++; asked == 1 {
+			return "", errors.New("timed out")
+		}
+		return "/opt/acme/home", nil
+	})
+	_, ok := ask(context.Background())
+	assert.False(t, ok)
+	for range 2 {
+		home, ok := ask(context.Background())
+		assert.True(t, ok)
+		assert.Equal(t, "/opt/acme/home", home)
+	}
+	assert.Equal(t, 2, asked)
+}
+
+// A session is taken for never created only when every home it could be in
+// was read and has none; anything else is resumed.
+func TestCopilotNeverRan(t *testing.T) {
+	mk := func(t *testing.T, parts ...string) {
+		t.Helper()
+		require.NoError(t, os.MkdirAll(filepath.Join(parts...), 0o700))
+	}
+	for name, c := range map[string]struct {
+		want  bool
+		setup func(t *testing.T, user, login string)
+	}{
+		"nothing anywhere":    {true, func(*testing.T, string, string) {}},
+		"another session":     {true, func(t *testing.T, _, login string) { mk(t, login, "session-state", otherSID) }},
+		"its folder":          {false, func(t *testing.T, _, login string) { mk(t, login, "session-state", sid) }},
+		"in the default home": {false, func(t *testing.T, user, _ string) { mk(t, user, "session-state", sid) }},
+		"unreadable folder": {false, func(t *testing.T, _, login string) {
+			mk(t, login, "session-state")
+			require.NoError(t, os.Chmod(filepath.Join(login, "session-state"), 0))
+			t.Cleanup(func() { _ = os.Chmod(filepath.Join(login, "session-state"), 0o700) })
+		}},
+		"a chosen home that is gone": {false, func(t *testing.T, _, login string) { require.NoError(t, os.Remove(login)) }},
+		"sessions linked to a disk that is gone": {false, func(t *testing.T, _, login string) {
+			require.NoError(t, os.Symlink(filepath.Join(login, "gone"), filepath.Join(login, "session-state")))
+		}},
+		"no answer from the login shell": {false, func(t *testing.T, _, _ string) { setLoginHome(t, "", false) }},
+	} {
+		t.Run(name, func(t *testing.T) {
+			user, login := ownHomes(t), t.TempDir()
+			setLoginHome(t, login, true)
+			c.setup(t, user, login)
+			assert.Equal(t, c.want, launchIn(t).NeverRan)
+		})
+	}
+}
+
+// The real lookup against a profile that prints: the home is what it sets;
+// a relative one is none; a shell that says nothing gave no answer.
+func TestCopilotLoginHomeOfANoisyProfile(t *testing.T) {
+	for name, c := range map[string]struct {
+		body, want string
+		ok         bool
+	}{
+		"set":      {"echo /etc/motd; COPILOT_HOME=\"/opt/acme it's home\"; eval \"$3\"; echo bye\n", "/opt/acme it's home", true},
+		"not set":  {"echo /etc/motd; unset COPILOT_HOME; eval \"$3\"\n", "", true},
+		"relative": {"COPILOT_HOME=rel; eval \"$3\"\n", "", true},
+		"silent":   {"exit 0\n", "", false},
+		"banner":   {"echo /etc/motd\n", "", false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			harnesstest.SetLoginShell(t, c.body)
+			got, ok := rememberAnswer(askLoginHome)(context.Background())
+			assert.Equal(t, c.ok, ok)
+			assert.Equal(t, c.want, got)
+		})
+	}
+}
+
+// A cancelled launch ends the login shell it asked, and keeps no answer.
+func TestCopilotLaunchHomeEndsWithItsContext(t *testing.T) {
+	ownHomes(t)
+	hung := harnesstest.SetHungLoginShell(t)
+	prev := loginHome
+	loginHome = rememberAnswer(askLoginHome)
+	t.Cleanup(func() { loginHome = prev })
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	var home harness.LaunchHome
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		home = Module{}.ResolveLaunchHome(ctx, harness.Env{})
+	}()
+	require.NoError(t, hung.Started())
+	start := time.Now()
+	cancel()
+	require.NoError(t, hung.Join(done))
+	assert.Less(t, time.Since(start), harness.LoginShellTimeout/2)
+	assert.Equal(t, harness.LaunchHome{Dir: filepath.Join(hung.Dir, ".copilot")}, home)
+	require.NoError(t, hung.Gone())
+}
+
+// The home a caller resolved is the one used: no step asks again.
+func TestCopilotLaunchUsesTheResolvedHome(t *testing.T) {
+	ownHomes(t)
+	prev := loginHome
+	loginHome = func(context.Context) (string, bool) { t.Error("the login shell was asked"); return "", false }
+	t.Cleanup(func() { loginHome = prev })
+	home := t.TempDir()
+	e := harness.Env{Config: &config.Config{Agents: map[string]config.AgentConfig{string(ID): {Path: standInBinary(t)}}},
+		LaunchHome: &harness.LaunchHome{Dir: home, Chosen: true, Login: home, LoginKnown: true}}
+	la, err := Module{}.CLILaunchArgs(e, harness.SessionLaunch{CLI: fakeWatchtower, WorkbenchID: 7, SessionID: sid, RuntimeDir: t.TempDir()})
+	require.NoError(t, err)
+	assert.Equal(t, home, la.Home.Dir)
+	assert.True(t, la.NeverRan)
+	require.NoError(t, Module{}.InstallUser(e, fakeWatchtower))
+	assert.FileExists(t, filepath.Join(home, "hooks", "watchtower.json"))
+}
+
+// recordHomes are the homes of a rule: ~/.copilot and two chosen ones.
+type recordHomes struct{ user, a, b string }
+
+func holdSession(t *testing.T, home, id string) {
+	t.Helper()
+	require.NoError(t, os.MkdirAll(filepath.Join(home, "session-state", id), 0o700))
+}
+
+// The rules of the recorded home, a case or more for each row of the table
+// in the plan's as-built notes (Task C8, third round). Each launch is
+// followed by the hooks' install, as a start does it, and made twice: what
+// the first leaves behind must not change the second. No launch creates a
+// home but an unpinned ~/.copilot.
+func TestCopilotRecordRules(t *testing.T) {
+	inUser := func(h recordHomes) string { return h.user }
+	inA := func(h recordHomes) string { return h.a }
+	inB := func(h recordHomes) string { return h.b }
+	none := func(recordHomes) string { return "" }
+	nothing := func(*testing.T, recordHomes) {}
+	hold := func(homes ...func(recordHomes) string) func(*testing.T, recordHomes) {
+		return func(t *testing.T, h recordHomes) {
+			t.Helper()
+			for _, home := range homes {
+				holdSession(t, home(h), sid)
+			}
+		}
+	}
+	drop := func(home func(recordHomes) string) func(*testing.T, recordHomes) {
+		return func(t *testing.T, h recordHomes) { require.NoError(t, os.RemoveAll(home(h))) }
+	}
+	noAnswer := func(recordHomes) string { return "no answer" }
+	type home = func(recordHomes) string
+	for name, c := range map[string]struct {
+		rec    home // of an earlier launch; none is no record
+		before func(*testing.T, recordHomes)
+		login  home // the login shell's home now
+		used   home
+		pinned string // which launches pin it: "both", "second" (from the record), "" for none
+		after  home
+		first  bool // never_ran of the first launch, and of the second
+		second bool
+	}{
+		// No record, the choice is certain.
+		"new, chosen":                       {none, nothing, inA, inA, "both", inA, true, false},
+		"new, default":                      {none, nothing, none, inUser, "second", inUser, true, false},
+		"no record, the chosen is missing":  {none, drop(inA), inA, inA, "both", inA, false, false},
+		"no record, the session is there":   {none, hold(inA), inA, inA, "both", inA, false, false},
+		"no record, the session is in user": {none, hold(inUser), inA, inA, "both", inA, false, false},
+		// No record, no answer.
+		"new, no answer": {none, nothing, noAnswer, inUser, "", none, false, false},
+		// A record, and the session is in the certain choice.
+		"moved along":             {inA, hold(inA, inB), inB, inB, "both", inB, false, false},
+		"moved, the old one gone": {inA, func(t *testing.T, h recordHomes) { hold(inB)(t, h); drop(inA)(t, h) }, inB, inB, "both", inB, false, false},
+		"moved to the default":    {inA, hold(inUser), none, inUser, "", inUser, false, false},
+		// A record, and the session is really new.
+		"never ran":            {inA, func(t *testing.T, h recordHomes) { holdSession(t, h.a, otherSID) }, inB, inB, "both", inB, true, false},
+		"never ran, unchanged": {inA, func(t *testing.T, h recordHomes) { holdSession(t, h.a, otherSID) }, inA, inA, "both", inA, true, true},
+		// A record, anything else.
+		"unchanged":                              {inA, hold(inA), inA, inA, "both", inA, false, false},
+		"variable changed":                       {inA, hold(inA), inB, inA, "both", inA, false, false},
+		"variable gone":                          {inA, hold(inA), none, inA, "both", inA, false, false},
+		"variable set since the default":         {inUser, hold(inUser), inA, inUser, "both", inUser, false, false},
+		"record missing, unchanged":              {inA, drop(inA), inA, inA, "both", inA, false, false},
+		"record missing, variable changed":       {inA, drop(inA), inB, inA, "both", inA, false, false},
+		"record missing, variable gone":          {inA, drop(inA), none, inA, "both", inA, false, false},
+		"default missing, variable set":          {inUser, drop(inUser), inB, inUser, "both", inUser, false, false},
+		"record with no session-state, changed":  {inA, nothing, inB, inA, "both", inA, false, false},
+		"record with no session-state":           {inA, nothing, inA, inA, "both", inA, false, false},
+		"no answer, chosen record":               {inA, hold(inA), noAnswer, inA, "both", inA, false, false},
+		"no answer, default record":              {inUser, hold(inUser), noAnswer, inUser, "both", inUser, false, false},
+		"no answer, default record, not seen":    {inUser, nothing, noAnswer, inUser, "both", inUser, false, false},
+		"no answer, the session is in the guess": {inA, hold(inUser), noAnswer, inA, "both", inA, false, false},
+		"never ran, but the choice is missing": {inA, func(t *testing.T, h recordHomes) {
+			holdSession(t, h.a, otherSID)
+			drop(inB)(t, h)
+		}, inB, inA, "both", inA, false, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h, dir := recordHomes{user: ownHomes(t), a: t.TempDir(), b: t.TempDir()}, t.TempDir()
+			if rec := c.rec(h); rec != "" {
+				setLoginHome(t, "", true)
+				if rec != h.user {
+					setLoginHome(t, rec, true)
+				}
+				la := launchWith(t, dir)
+				require.NoError(t, Module{}.InstallUser(harness.Env{LaunchHome: la.Home}, fakeWatchtower))
+				require.Equal(t, rec, recordedHome(dir, sid))
+			}
+			c.before(t, h)
+			login, silent := c.login(h), false
+			if login == "no answer" {
+				login, silent = "", true
+			}
+			setLoginHome(t, login, !silent)
+			used := c.used(h)
+			_, err := os.Stat(used)
+			missing := err != nil && (c.pinned == "both" || silent) // else the launch makes it
+			for i := range 2 {
+				la := launchWith(t, dir)
+				assert.Equal(t, used, la.Home.Dir)
+				var env []string
+				if c.pinned == "both" || c.pinned == "second" && i == 1 {
+					env = []string{"COPILOT_HOME=" + used}
+				}
+				assert.Equal(t, env, la.Env)
+				assert.Equal(t, c.after(h), recordedHome(dir, sid))
+				assert.Equal(t, []bool{c.first, c.second}[i], la.NeverRan, "launch %d", i+1)
+				err := Module{}.InstallUser(harness.Env{LaunchHome: la.Home}, fakeWatchtower)
+				if missing {
+					require.ErrorIs(t, err, errHomeMissing)
+					assert.NoDirExists(t, used)
+				} else {
+					require.NoError(t, err)
+					assert.FileExists(t, filepath.Join(used, "hooks", hookFileName))
+				}
+			}
+		})
+	}
+}
+
+// COPILOT_HOME in a process of a Watchtower session is that session's pin,
+// not the owner's choice: a launch from there does not take it, and our MCP
+// server is not given it.
+func TestCopilotPinStaysInItsSession(t *testing.T) {
+	user, pin, dir := ownHomes(t), t.TempDir(), t.TempDir()
+	t.Setenv("COPILOT_HOME", pin)
+	setLoginHome(t, "", true)
+	assert.Equal(t, pin, launchWith(t, dir).Home.Dir)
+	raw, err := os.ReadFile(mcpConfigPath(dir, sid))
+	require.NoError(t, err)
+	assert.NotContains(t, string(raw), `"COPILOT_HOME"`)
+	t.Setenv("WATCHTOWER_TERMINAL_SESSION_ID", "41")
+	la := launchIn(t)
+	assert.Equal(t, user, la.Home.Dir)
+	assert.Empty(t, la.Env)
+}
+
+// The login shell gives what the owner's profile sets, not what this process
+// holds.
+func TestCopilotLoginHomeIsNotThisProcesss(t *testing.T) {
+	t.Setenv("COPILOT_HOME", "/opt/acme/pin")
+	harnesstest.SetLoginShell(t, "eval \"$3\"\n")
+	got, ok := rememberAnswer(askLoginHome)(context.Background())
+	assert.True(t, ok)
+	assert.Empty(t, got)
+}
+
+// A new conversation inside Copilot has an id no launch file is named after:
+// its home is the recorded one that holds it.
+func TestCopilotNewIDTakesTheRecordedHome(t *testing.T) {
+	user, home, dir := ownHomes(t), t.TempDir(), t.TempDir()
+	setLoginHome(t, home, true)
+	launchWith(t, dir)
+	setLoginHome(t, "", true)
+	e := harness.Env{LaunchDir: dir, Session: otherSID}
+	assert.Equal(t, user, adapter{}.Home(e))
+	holdSession(t, home, otherSID)
+	assert.Equal(t, home, adapter{}.Home(e))
+	assert.Equal(t, home, recordedHome(dir, otherSID))
+}
+
+// A pipe or a link in the place of a launch file is no record, and no reader
+// waits for its other end.
+func TestCopilotRecordIsARegularFile(t *testing.T) {
+	ownHomes(t)
+	dir := t.TempDir()
+	require.NoError(t, syscall.Mkfifo(mcpConfigPath(dir, sid), 0o600))
+	done := make(chan string, 1)
+	go func() { done <- recordedHome(dir, sid) }()
+	select {
+	case home := <-done:
+		assert.Empty(t, home)
+	case <-time.After(5 * time.Second):
+		w, err := os.OpenFile(mcpConfigPath(dir, sid), os.O_RDWR, 0) // frees the reader
+		require.NoError(t, err)
+		_ = w.Close()
+		t.Fatal("the read waits for a writer")
+	}
+}
+
+// The removal visits each recorded home; a file that is not ours stays there
+// and is named, and the others go all the same.
+func TestCopilotRemoveUserFromRecordedHomes(t *testing.T) {
+	user, first, second, dir := ownHomes(t), t.TempDir(), t.TempDir(), t.TempDir()
+	for id, home := range map[string]string{sid: first, otherSID: second} {
+		_, err := writeMCPConfig(dir, id, []byte(`{"mcpServers":{"watchtower-workbench":{"env":{"WATCHTOWER_COPILOT_HOME":"`+home+`"}}}}`))
+		require.NoError(t, err)
+		require.NoError(t, Module{}.InstallUser(harness.Env{LaunchHome: &harness.LaunchHome{Dir: home, Chosen: true}}, fakeWatchtower))
+	}
+	setLoginHome(t, "", true)
+	require.NoError(t, Module{}.InstallUser(harness.Env{}, fakeWatchtower))
+	foreign := filepath.Join(first, "hooks", hookFileName)
+	require.NoError(t, os.WriteFile(foreign, []byte("{}"), 0o600))
+	require.Error(t, Module{}.RemoveUser(harness.Env{LaunchDir: dir}))
+	assert.FileExists(t, foreign)
+	assert.NoFileExists(t, filepath.Join(second, "hooks", hookFileName))
+	assert.NoFileExists(t, filepath.Join(user, "hooks", hookFileName))
+}
+
+// What looks for a session later finds its home from the launch's record,
+// though this process has no COPILOT_HOME; a broken record is none.
+func TestCopilotReadersFindTheSessionsHome(t *testing.T) {
+	user, login := ownHomes(t), t.TempDir()
+	d, err := db.Open(filepath.Join(t.TempDir(), "watchtower.db"))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = d.Close() })
+	dir := harness.LaunchFilesDir(d.Path())
+	setLoginHome(t, login, true)
+	launchWith(t, dir)
+	setLoginHome(t, "", true) // the variable is gone since
+	e := harness.Env{LaunchDir: dir, Session: sid}
+	require.ErrorIs(t, Module{}.UserHooksInstalled(e), errNoHookFile)
+	require.NoError(t, Module{}.InstallUser(harness.Env{LaunchHome: &harness.LaunchHome{Dir: login}}, standInBinary(t)))
+	require.NoError(t, Module{}.UserHooksInstalled(e), "arming looks in the session's home")
+	require.ErrorIs(t, Module{}.UserHooksInstalled(harness.Env{}), errNoHookFile)
+
+	assert.Equal(t, user, adapter{}.Home(e), "no session there yet")
+	log := filepath.Join(login, "session-state", sid, "events.jsonl")
+	require.NoError(t, os.MkdirAll(filepath.Dir(log), 0o700))
+	require.NoError(t, os.WriteFile(log, []byte("{}\n"), 0o600))
+	assert.Equal(t, login, adapter{}.Home(e))
+	got, ok, err := Module{}.SessionLogFile(harness.Env{LaunchDir: dir}, sid, "")
+	require.NoError(t, err)
+	assert.True(t, ok)
+	resolved, err := filepath.EvalSymlinks(log)
+	require.NoError(t, err)
+	assert.Equal(t, resolved, got)
+
+	res, err := d.Exec(`INSERT INTO terminal_sessions (kind, title, folder_path, agent_session_id)
+		VALUES ('copilot', 's', ?, ?)`, t.TempDir(), sid)
+	require.NoError(t, err)
+	row, err := res.LastInsertId()
+	require.NoError(t, err)
+	all, err := adapter{}.AllConversations(context.Background(), d, row, "", "", harness.Env{})
+	require.NoError(t, err)
+	require.Len(t, all, 1)
+	assert.Equal(t, resolved, all[0].Path)
+
+	// An earlier id of the row (before Start fresh) is found in its own home.
+	const older = "00000000-0000-4000-8000-0000000000aa"
+	other := t.TempDir()
+	_, err = writeMCPConfig(dir, older, []byte(`{"mcpServers":{"watchtower-workbench":{"env":{"WATCHTOWER_COPILOT_HOME":"`+other+`"}}}}`))
+	require.NoError(t, err)
+	olderLog := filepath.Join(other, "session-state", older, "events.jsonl")
+	require.NoError(t, os.MkdirAll(filepath.Dir(olderLog), 0o700))
+	require.NoError(t, os.WriteFile(olderLog, []byte("{}\n"), 0o600))
+	_, err = d.Exec(`INSERT INTO terminal_session_agent_sessions (terminal_session_id, agent_session_id, first_seen_at)
+		VALUES (?, ?, '2026-01-01T00:00:00Z')`, row, older)
+	require.NoError(t, err)
+	all, err = adapter{}.AllConversations(context.Background(), d, row, "", "", harness.Env{})
+	require.NoError(t, err)
+	paths := []string{}
+	for _, c := range all {
+		p, err := filepath.EvalSymlinks(c.Path)
+		require.NoError(t, err)
+		paths = append(paths, p)
+	}
+	olderLog, err = filepath.EvalSymlinks(olderLog)
+	require.NoError(t, err)
+	assert.ElementsMatch(t, []string{resolved, olderLog}, paths)
+
+	require.NoError(t, os.WriteFile(mcpConfigPath(dir, sid), []byte(`{"mcpServers":`), 0o600))
+	assert.Empty(t, recordedHome(dir, sid))
+	assert.Equal(t, user, adapter{}.Home(e))
+	assert.Empty(t, recordedHome(dir, "../"+sid))
+}

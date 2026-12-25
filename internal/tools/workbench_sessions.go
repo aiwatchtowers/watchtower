@@ -69,7 +69,7 @@ type startSessionArgs struct {
 	Brief    string `json:"brief" jsonschema:"the sub-session's task, at most 20000 characters"`
 	Title    string `json:"title,omitempty" jsonschema:"optional title, at most 200 characters"`
 	TargetID int64  `json:"target_id,omitempty" jsonschema:"the target it works on (optional)"`
-	Agent    string `json:"agent,omitempty" jsonschema:"claude or codex (default: this session's agent)"`
+	Agent    string `json:"agent,omitempty" jsonschema:"the agent to run, such as claude or codex; an unknown one is refused with the list (default: this session's agent)"`
 	Reason   string `json:"reason" jsonschema:"one sentence: why this work goes to a sub-session"`
 }
 

@@ -576,7 +576,12 @@ func Finish(ctx context.Context, d Deps, sessionID int64, place, brief string, p
 		}
 	}
 	if st.launch, err = planLaunch(ctx, d, agent, st.wb.id); err != nil {
-		st.markFailed(ctx, notFoundReason(agent))
+		reason := err.Error()
+		var nf *handlers.AgentNotFoundError
+		if errors.As(err, &nf) {
+			reason = notFoundReason(agent)
+		}
+		st.markFailed(ctx, reason)
 		return err
 	}
 	st.prompt = st.firstPrompt(ctx, brief, planFirst, nil)
@@ -1018,7 +1023,7 @@ func (s *newStart) finish(ctx context.Context) error {
 		p := s.prompt
 		m.Prompt = &p
 	}
-	flags, err := s.launch.forSession(ctx, s.d, s.wb.id, s.id, m, notice, setupNotice)
+	flags, setupNotice, err := s.launch.forSession(ctx, s.d, s.wb.id, s.id, m, setupNotice)
 	if err != nil {
 		return err
 	}
@@ -1415,23 +1420,37 @@ func launchFailure(err error) string {
 // own origin, as does a session no run started.
 func originEnv(ctx context.Context, q *db.DB, runID int64) []string {
 	if runID != 0 {
-		run, err := q.GetAutomationRun(runID)
+		env, err := RunOriginEnv(ctx, q, runID)
 		if err == nil {
-			if !aiconsent.BackgroundTrigger(run.Trigger) {
-				return nil
-			}
-			if !runClaimed(run) {
-				// Never claimed under consent (still queued, or ended before
-				// it started, the paused hold included): background, not
-				// admitted, so its calls are refused while paused.
-				return []string{aiconsent.EnvOrigin + "=background"}
-			}
-			return aiconsent.ChildEnv(aiconsent.WithAdmitted(ctx, "run:"+strconv.FormatInt(runID, 10)))
+			return env
 		}
 		log.Printf("sessionstart: automation run %d could not be read for its origin (%s)", runID, errClass(err))
 	}
 	return aiconsent.ChildEnv(ctx)
 }
+
+// RunOriginEnv is originEnv for the session of automation run runID, as its
+// row says; the error when the run cannot be read.
+func RunOriginEnv(ctx context.Context, q *db.DB, runID int64) ([]string, error) {
+	run, err := q.GetAutomationRun(runID)
+	if err != nil {
+		return nil, err //nolint:wrapcheck // the callers fall back and log its class
+	}
+	if !aiconsent.BackgroundTrigger(run.Trigger) {
+		return nil, nil
+	}
+	if !runClaimed(run) {
+		// Never claimed under consent (still queued, or ended before it
+		// started, the paused hold included): background, not admitted, so
+		// its calls are refused while paused.
+		return BackgroundOriginEnv(), nil
+	}
+	return aiconsent.ChildEnv(aiconsent.WithAdmitted(ctx, "run:"+strconv.FormatInt(runID, 10))), nil
+}
+
+// BackgroundOriginEnv marks an agent's calls as background, admitted by
+// nothing: they are refused while background AI is paused.
+func BackgroundOriginEnv() []string { return []string{aiconsent.EnvOrigin + "=background"} }
 
 // runClaimed reports whether run was claimed, which for a background
 // trigger happens only under consent: it left the queue with a start time,
@@ -1646,10 +1665,11 @@ func reopen(ctx context.Context, d Deps, r existingRow) (handlers.StartResult, e
 	if beforeReopenLaunch != nil {
 		beforeReopenLaunch(r.id)
 	}
-	flags, err := plan.forSession(ctx, d, r.workbench, r.id, m, "", "")
+	flags, _, err := plan.forSession(ctx, d, r.workbench, r.id, m, "")
 	if err != nil {
 		return handlers.StartResult{}, err
 	}
+	m.Resume = m.Resume && d.resumes(r.id, flags)
 	run, err := launch(ctx, d, c, r.id, r.folder, m, flags, "", "")
 	release()
 	if errors.Is(err, sessionhost.ErrRowRunning) {

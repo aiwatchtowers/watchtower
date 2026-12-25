@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -117,6 +118,48 @@ func TestCopilotMCPConfigCleanupUnreadLiveIDs(t *testing.T) {
 	require.ErrorContains(t, err, "database is locked")
 	assert.Empty(t, removed)
 	assert.FileExists(t, path)
+}
+
+// A launch killed part-way leaves a temp file: cleanup takes it once it is
+// old, with no session file beside it too; a young one is a write in
+// progress and stays, as does anything that is not such a temp file.
+func TestCopilotMCPConfigCleanupStaleTemps(t *testing.T) {
+	dir := t.TempDir()
+	old := time.Now().Add(-2 * staleTempAge)
+	add := func(name string, at time.Time) string {
+		p := filepath.Join(dir, name)
+		require.NoError(t, os.WriteFile(p, nil, 0o600))
+		require.NoError(t, os.Chtimes(p, at, at))
+		return p
+	}
+	stale := add(".copilot-mcp-"+sid+".json.123.tmp", old)
+	keep := []string{
+		add(".copilot-mcp-"+otherSID+".json.123.tmp", time.Now()),
+		add(".copilot-mcp-notauuid.json.123.tmp", old),
+		add(".other.json.123.tmp", old),
+		add(".copilot-mcp-"+sid+".json.123.bak", old),
+	}
+	folder := filepath.Join(dir, ".copilot-mcp-"+sid+".json.456.tmp")
+	require.NoError(t, os.Mkdir(folder, 0o700))
+	require.NoError(t, os.Chtimes(folder, old, old))
+	removed, err := Module{}.CleanupFiles(dir, liveIDs(sid))
+	require.NoError(t, err)
+	assert.Equal(t, []string{stale}, removed)
+	assert.DirExists(t, folder)
+	for _, p := range keep {
+		assert.FileExists(t, p)
+	}
+}
+
+// The name cleanup looks for is the one a write really uses.
+func TestCopilotMCPConfigTempName(t *testing.T) {
+	orig := renameFile
+	t.Cleanup(func() { renameFile = orig })
+	var tmp string
+	renameFile = func(from, to string) error { tmp = filepath.Base(from); return orig(from, to) }
+	_, err := writeMCPConfig(t.TempDir(), sid, []byte(`{}`))
+	require.NoError(t, err)
+	assert.True(t, tempSessionFile(tmp), tmp)
 }
 
 func liveIDs(ids ...string) func() (map[string]bool, error) {

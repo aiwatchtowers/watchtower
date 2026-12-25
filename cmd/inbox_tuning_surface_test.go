@@ -84,7 +84,7 @@ func TestAIQuery_RuntimeBRefusesInboxTuning(t *testing.T) {
 	defer func() { aiFlagTools, aiFlagModel, aiFlagSurface = oldTools, oldModel, oldSurface }()
 	aiFlagTools, aiFlagModel, aiFlagSurface = "chat", "llama", tools.SurfaceInboxTuning
 	client, _, err := newQueryClient(cfg, dbPath, transport.Options{})
-	require.ErrorContains(t, err, "Tune chat needs Claude or Codex")
+	require.ErrorContains(t, err, "Tune chat needs Claude, Codex or GitHub Copilot — pick one")
 	assert.Nil(t, client)
 }
 

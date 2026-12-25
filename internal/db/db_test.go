@@ -1371,3 +1371,13 @@ func TestKBFTSTriggersSync(t *testing.T) {
 	require.NoError(t, d.QueryRow(`SELECT count(*) FROM kb_fts WHERE kb_fts MATCH '"договор"*'`).Scan(&n))
 	assert.Equal(t, 0, n)
 }
+
+// Path names the opened file; a database in memory has none.
+func TestDBPath(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "w.db")
+	d, err := Open(path)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = d.Close() })
+	assert.Equal(t, path, d.Path())
+	assert.Empty(t, OpenTestDB(t).Path())
+}

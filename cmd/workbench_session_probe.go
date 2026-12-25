@@ -153,7 +153,7 @@ func probeSession(workbenchID, sessionID int64, now time.Time, logOut io.Writer)
 		return res, nil
 	}
 	var rawStatus string
-	res.Outcome, rawStatus, err = sessionOutcome(row, now)
+	res.Outcome, rawStatus, err = sessionOutcome(database, row, now)
 	if err != nil {
 		return sessionProbeResult{}, err
 	}
@@ -218,7 +218,7 @@ func pullCodexTurn(database *db.DB, puller sessionagent.Puller, row *db.Terminal
 	// sessionFeedEnv's seam).
 	home := ""
 	if a, ok := sessionagent.Of(row.Kind); ok {
-		home = a.Home(sessionFeedEnv())
+		home = a.Home(sessionEnv(sessionFeedEnv(), database, sessionID))
 	}
 	path, ok := puller.Locate(home, sessionID, row.TranscriptPath.String)
 	if !ok {
@@ -293,12 +293,12 @@ func backgroundCountStale(row *db.TerminalSession, now time.Time) bool {
 // sessionOutcome is the verdict on row's session from its agent's adapter
 // (sessionagent.Adapter.Probe): Claude Code's registry for a claude row, the
 // rollout for a codex row (it never reads ~/.claude).
-func sessionOutcome(row *db.TerminalSession, now time.Time) (outcome, rawStatus string, err error) {
+func sessionOutcome(database *db.DB, row *db.TerminalSession, now time.Time) (outcome, rawStatus string, err error) {
 	a, ok := sessionagent.Of(row.Kind)
 	if !ok {
 		return probeUnknown, "", nil
 	}
 	r := sessionagent.Row{SessionID: row.AgentSessionID.String, TranscriptPath: row.TranscriptPath.String,
-		Home: a.Home(agentSeamsEnv(nil))}
+		Home: a.Home(sessionEnv(agentSeamsEnv(nil), database, row.AgentSessionID.String))}
 	return a.Probe(r, probeProcs, now)
 }

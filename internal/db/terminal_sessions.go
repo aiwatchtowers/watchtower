@@ -1340,11 +1340,15 @@ func sessionNullText(s string) any {
 	return s
 }
 
-// RowAgentSessionIDs are the current agent session ids of every terminal session row,
+// RowAgentSessionIDs are the agent session ids of every terminal session row,
 // closed, finished and delete-requested ones included: such a row can still
-// be reopened, so its per-session launch files are kept.
+// be reopened (an Undo keeps a delete-requested one), so its per-session launch
+// files are kept. So are those of its earlier conversations (the ledger's
+// ids): the feed still reads them. For the launch-file cleanup only: any other reader of the
+// table leaves deleting rows out (NotDeletingSQL).
 func (db *DB) RowAgentSessionIDs() (map[string]bool, error) {
-	rows, err := db.Query(`SELECT agent_session_id FROM terminal_sessions WHERE COALESCE(agent_session_id, '') <> ''`)
+	rows, err := db.Query(`SELECT agent_session_id FROM terminal_sessions WHERE COALESCE(agent_session_id, '') <> ''
+		UNION SELECT agent_session_id FROM terminal_session_agent_sessions`)
 	if err != nil {
 		return nil, fmt.Errorf("reading the agent session ids: %w", err)
 	}

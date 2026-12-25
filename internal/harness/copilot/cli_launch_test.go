@@ -1,7 +1,6 @@
 package copilot
 
 import (
-	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -38,34 +37,41 @@ func standInBinary(t *testing.T) string {
 func TestCopilotCLILaunchArgs(t *testing.T) {
 	bin := standInBinary(t)
 	dir := filepath.Join(t.TempDir(), "run")
-	la, err := Module{}.CLILaunchArgs(launchEnv(t, bin), harness.SessionLaunch{
+	e := launchEnv(t, bin)
+	home := e.Overrides[ID].Home()
+	la, err := Module{}.CLILaunchArgs(e, harness.SessionLaunch{
 		CLI: "/opt/acme app/bin/watchtower", WorkbenchID: 7, SessionID: sid, RuntimeDir: dir,
 		Env: []string{"WATCHTOWER_TERMINAL_SESSION_ID=42", "EXAMPLE=a=b"}})
 	require.NoError(t, err)
 	path := filepath.Join(dir, "copilot-mcp-"+sid+".json")
 	assert.Equal(t, harness.LaunchArgs{Binary: bin, PathPrepend: filepath.Dir(bin),
-		Args: []string{"--additional-mcp-config", "@" + path, "--allow-tool", "watchtower-workbench"}}, la)
+		Args: []string{"--additional-mcp-config", "@" + path, "--allow-tool", "watchtower-workbench"},
+		Env:  []string{"COPILOT_HOME=" + home}, Home: &harness.LaunchHome{Dir: home, Chosen: true, LoginKnown: true}, NeverRan: true}, la)
 	raw, err := os.ReadFile(path)
 	require.NoError(t, err)
 	assert.JSONEq(t, `{"mcpServers":{"watchtower-workbench":{"type":"local","command":"/opt/acme app/bin/watchtower",
 		"args":["mcp","--workbench","7","--agent","copilot"],"tools":["*"],
-		"env":{"WATCHTOWER_TERMINAL_SESSION_ID":"42","EXAMPLE":"a=b"}}}}`, string(raw))
+		"env":{"WATCHTOWER_COPILOT_HOME":"`+home+`","WATCHTOWER_TERMINAL_SESSION_ID":"42","EXAMPLE":"a=b"}}}}`, string(raw))
 
-	// The next launch of the session replaces the file whole.
-	_, err = Module{}.CLILaunchArgs(launchEnv(t, bin), harness.SessionLaunch{
+	// The next launch of the session replaces the file whole; its entry runs
+	// the launching binary on the launching config.
+	_, err = Module{}.CLILaunchArgs(e, harness.SessionLaunch{
+		MCPCLI: "/opt/acme/dev/watchtower", MCPArgs: []string{"--workspace", "acme"},
 		CLI: "/opt/acme/bin/watchtower", WorkbenchID: 7, SessionID: sid, RuntimeDir: dir})
 	require.NoError(t, err)
 	raw, err = os.ReadFile(path)
 	require.NoError(t, err)
-	var doc map[string]any
-	require.NoError(t, json.Unmarshal(raw, &doc))
-	assert.NotContains(t, string(raw), "EXAMPLE")
+	assert.JSONEq(t, `{"mcpServers":{"watchtower-workbench":{"type":"local","command":"/opt/acme/dev/watchtower",
+		"args":["mcp","--workbench","7","--agent","copilot","--workspace","acme"],"tools":["*"],
+		"env":{"WATCHTOWER_COPILOT_HOME":"`+home+`"}}}}`, string(raw))
 }
 
 // No binary (none found, a bare name, a path that is gone) is
-// ErrBinaryNotFound, and no MCP file is left for a session that never runs.
+// ErrBinaryNotFound (as is a file that cannot be executed), and no MCP file is left for a session that never runs.
 func TestCopilotCLILaunchArgsNoBinary(t *testing.T) {
-	for _, bin := range []string{"", "copilot", filepath.Join(t.TempDir(), "gone")} {
+	plain := filepath.Join(t.TempDir(), "copilot")
+	require.NoError(t, os.WriteFile(plain, []byte("#!/bin/sh\n"), 0o600))
+	for _, bin := range []string{"", "copilot", filepath.Join(t.TempDir(), "gone"), plain} {
 		dir := t.TempDir()
 		_, err := Module{}.CLILaunchArgs(launchEnv(t, bin), harness.SessionLaunch{
 			CLI: "/opt/acme/bin/watchtower", WorkbenchID: 7, SessionID: sid, RuntimeDir: dir})
@@ -73,6 +79,24 @@ func TestCopilotCLILaunchArgsNoBinary(t *testing.T) {
 		entries, _ := os.ReadDir(dir)
 		assert.Empty(t, entries)
 	}
+}
+
+// A configured agents.copilot.path that cannot be executed is not found:
+// the owner's choice is never swapped for a binary on PATH.
+func TestCopilotConfiguredPathMustBeExecutable(t *testing.T) {
+	plain := filepath.Join(t.TempDir(), "copilot")
+	require.NoError(t, os.WriteFile(plain, []byte("#!/bin/sh\n"), 0o600))
+	e := launchEnv(t, standInBinary(t))
+	e.Config = &config.Config{Agents: map[string]config.AgentConfig{string(ID): {Path: plain}}}
+	got, _ := setup{}.Binary(e)
+	assert.Empty(t, got)
+	dir := t.TempDir()
+	_, err := Module{}.CLILaunchArgs(e, harness.SessionLaunch{
+		CLI: "/opt/acme/bin/watchtower", WorkbenchID: 7, SessionID: sid, RuntimeDir: dir})
+	require.ErrorIs(t, err, harness.ErrBinaryNotFound)
+	require.NoError(t, os.Chmod(plain, 0o700))
+	got, _ = setup{}.Binary(e)
+	assert.Equal(t, plain, got)
 }
 
 // A launch is refused, never run without its MCP server: a write that fails

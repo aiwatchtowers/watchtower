@@ -1,10 +1,10 @@
 package copilot
 
 import (
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -29,16 +29,25 @@ type mcpServer struct {
 // workbench server run by s.CLI; a file that cannot be written refuses the
 // start (never a session without its MCP). The server is pre-approved, as
 // Codex's is (spec D3): Copilot otherwise asks before each call. The binary
-// is resolved first, so a start without one leaves no file.
+// is resolved first, so a start without one leaves no file. The answer also
+// names the home the hook file goes to, pinned in the child's environment
+// when it is chosen or recorded, and whether the session's conversation was
+// ever created (sessionHome). The login shell is asked here only when the
+// caller did not (e.LaunchHome).
 func (Module) CLILaunchArgs(e harness.Env, s harness.SessionLaunch) (harness.LaunchArgs, error) {
 	bin, _ := setup{}.Binary(e)
-	if info, err := os.Stat(bin); !filepath.IsAbs(bin) || err != nil || info.IsDir() {
+	if !filepath.IsAbs(bin) || !runnable(bin) {
 		return harness.LaunchArgs{}, fmt.Errorf("%w: copilot lookup gave %q", harness.ErrBinaryNotFound, bin)
 	}
 	if s.CLI == "" || s.RuntimeDir == "" || s.WorkbenchID <= 0 {
 		return harness.LaunchArgs{}, errors.New("copilot: a launch needs the watchtower CLI, a runtime folder and a workbench")
 	}
-	cfg, err := sessionMCPConfig(s)
+	rec := ""
+	if o, ok := e.Overrides[ID]; !ok || o.Home == nil {
+		rec = recordedHome(s.RuntimeDir, s.SessionID)
+	}
+	home, neverRan := sessionHome(e, launchHomeOf(e), rec, s.SessionID)
+	cfg, err := sessionMCPConfig(s, home)
 	if err != nil {
 		return harness.LaunchArgs{}, err
 	}
@@ -46,14 +55,22 @@ func (Module) CLILaunchArgs(e harness.Env, s harness.SessionLaunch) (harness.Lau
 	if err != nil {
 		return harness.LaunchArgs{}, err
 	}
-	return harness.LaunchArgs{Binary: bin, PathPrepend: filepath.Dir(bin),
+	var env []string
+	if home.Chosen {
+		env = []string{homeVar + "=" + home.Dir}
+	}
+	return harness.LaunchArgs{Binary: bin, PathPrepend: filepath.Dir(bin), Env: env, Home: &home, NeverRan: neverRan,
 		Args: launchFlags(launchSpec{MCPConfig: path, AllowTools: []string{devpack.WorkbenchMCPServerName}})}, nil
 }
 
-// sessionMCPConfig is the session's MCP file: the workbench server, with
+// sessionMCPConfig is the session's MCP file: the workbench server, run by
+// the launching binary (s.MCPCLI, else s.CLI) with s.MCPArgs, and with
 // s.Env written into its entry (whether Copilot passes its own environment
-// to an MCP server is not established).
-func sessionMCPConfig(s harness.SessionLaunch) ([]byte, error) {
+// to an MCP server is not established). home, when it is certain, is in the
+// entry too, as recordVar: recordedHome finds it for the next launch and for
+// everything that looks for the session later. A guess (a login shell that
+// gave no answer) is never recorded.
+func sessionMCPConfig(s harness.SessionLaunch, home harness.LaunchHome) ([]byte, error) {
 	env := map[string]string{}
 	for _, kv := range s.Env {
 		name, value, ok := strings.Cut(kv, "=")
@@ -62,9 +79,12 @@ func sessionMCPConfig(s harness.SessionLaunch) ([]byte, error) {
 		}
 		env[name] = value
 	}
+	if home.Dir != "" && (home.Chosen || home.LoginKnown) {
+		env[recordVar] = home.Dir
+	}
 	raw, err := json.Marshal(map[string]any{"mcpServers": map[string]mcpServer{devpack.WorkbenchMCPServerName: {
-		Type: "local", Command: s.CLI, Tools: []string{"*"}, Env: env,
-		Args: []string{"mcp", "--workbench", strconv.FormatInt(s.WorkbenchID, 10), "--agent", string(ID)},
+		Type: "local", Command: cmp.Or(s.MCPCLI, s.CLI), Tools: []string{"*"}, Env: env,
+		Args: append([]string{"mcp", "--workbench", strconv.FormatInt(s.WorkbenchID, 10), "--agent", string(ID)}, s.MCPArgs...),
 	}}})
 	if err != nil {
 		return nil, fmt.Errorf("copilot: building the session's MCP file: %w", err)

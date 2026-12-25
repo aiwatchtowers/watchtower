@@ -21,7 +21,11 @@ var ErrIsolationUnavailable = errors.New("isolation_unavailable")
 
 const (
 	homeVar = "COPILOT_HOME"
-	tempVar = "TMPDIR"
+	// recordVar holds a session's home in its MCP file (recordedHome). It is
+	// not homeVar: what the MCP server starts must not take a session's home
+	// for the owner's choice.
+	recordVar = "WATCHTOWER_COPILOT_HOME"
+	tempVar   = "TMPDIR"
 )
 
 // isolationError types cause as a call that could not be isolated.

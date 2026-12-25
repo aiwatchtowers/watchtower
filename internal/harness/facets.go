@@ -2,6 +2,7 @@ package harness
 
 import (
 	"context"
+	"errors"
 	"path/filepath"
 	"time"
 
@@ -150,6 +151,14 @@ type AnalyticsReport struct {
 	PauseKeepsCache bool
 }
 
+// CommitCoAuthor is an agent that signs the commits it makes with a
+// co-author trailer: the address in that trailer, by which a commit is told
+// from the owner's own (Watchman's git source). An address, never a name: a
+// person can share the agent's.
+type CommitCoAuthor interface {
+	CommitCoAuthorEmail() string
+}
+
 // Coach is where the agent coach may write instructions for the agent.
 type Coach interface {
 	// InstructionFiles are the instruction-file names the agent reads in a
@@ -202,6 +211,20 @@ type WorkbenchSetup interface {
 	// live that fails removes nothing.
 	CleanupFiles(runtimeDir string, live func() (map[string]bool, error)) ([]string, error)
 }
+
+// UserHooks is a module whose hooks live in a user-level file InstallUser
+// writes, so a session can run without them (another tool's file there, one
+// the owner removed), though Caps.Session.LaunchHooks says no folder file
+// holds them.
+type UserHooks interface {
+	// UserHooksInstalled is nil when the hooks are in place, ours and able
+	// to run, else what is wrong: ErrHooksForeign when the owner has to act.
+	UserHooksInstalled(e Env) error
+}
+
+// ErrHooksForeign says another tool's file sits where UserHooks' goes. No start
+// replaces it; every other problem of the file the next start repairs.
+var ErrHooksForeign = errors.New("was not written by Watchtower")
 
 // SlackLive is the harness's half of Slack Live: the owner's own Slack
 // connector through the harness's CLI.

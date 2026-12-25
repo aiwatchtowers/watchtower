@@ -9,15 +9,22 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"slices"
+	"syscall"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"watchtower/internal/agentkind"
 	"watchtower/internal/config"
+	"watchtower/internal/db"
 	"watchtower/internal/harness"
 	"watchtower/internal/harness/codex"
+	"watchtower/internal/harness/harnesstest"
+	"watchtower/internal/policy"
+	"watchtower/internal/sessionstart"
 )
 
 const launchHostSession = "00000000-0000-4000-8000-000000000051"
@@ -39,14 +46,14 @@ func launchFilesIn(t *testing.T) []string {
 	t.Helper()
 	cfg, err := loadWorkbenchCLIConfig()
 	require.NoError(t, err)
-	entries, err := os.ReadDir(launchRuntimeDir(cfg))
+	entries, err := os.ReadDir(harness.LaunchFilesDir(cfg.DBPath()))
 	if errors.Is(err, os.ErrNotExist) {
 		return nil
 	}
 	require.NoError(t, err)
 	var out []string
 	for _, e := range entries {
-		out = append(out, filepath.Join(launchRuntimeDir(cfg), e.Name()))
+		out = append(out, filepath.Join(harness.LaunchFilesDir(cfg.DBPath()), e.Name()))
 	}
 	return out
 }
@@ -56,9 +63,11 @@ func launchFilesIn(t *testing.T) []string {
 func TestLaunchArgs_PerSessionAgentWritesItsFiles(t *testing.T) {
 	bin := writeFakeCodex(t) // any executable
 	home := setupPerSessionLaunch(t, bin)
-	out, code := runLaunchArgs(t, "--agent", "copilot", "--workbench", "7", "--session", launchHostSession, "--row", "41", "--json")
+	args := []string{"--agent", "copilot", "--workbench", "7", "--session", launchHostSession, "--row", "41", "--json"}
+	out, code := runLaunchArgs(t, args...)
 	require.Equal(t, 0, code, out)
-	assert.NotContains(t, out, "notice")
+	assert.Contains(t, out, "hooks are not installed")
+	assert.NoDirExists(t, home, "a named home is not ours to make")
 	files := launchFilesIn(t)
 	require.Len(t, files, 1)
 	la := decodeLaunchArgs(t, out)
@@ -67,19 +76,159 @@ func TestLaunchArgs_PerSessionAgentWritesItsFiles(t *testing.T) {
 	raw, err := os.ReadFile(files[0])
 	require.NoError(t, err)
 	assert.Contains(t, string(raw), `"WATCHTOWER_TERMINAL_SESSION_ID":"41"`)
-	assert.Contains(t, string(raw), launchArgsTestBin)
+	// The server runs this binary on this process's config, which is not the
+	// default one here.
+	assert.Contains(t, string(raw), `"command":"`+launchArgsTestBin+`"`)
+	assert.Contains(t, string(raw), `"--config","`+flagConfig+`"`)
+	assert.NotContains(t, string(raw), "--workspace")
+	assert.NotContains(t, string(raw), "WATCHTOWER_AI_ORIGIN")
+	assert.Equal(t, []string{"COPILOT_HOME=" + home}, la.Env)
+	assert.False(t, la.NeverRan, "a named home that is not there says nothing")
+	require.NoError(t, os.MkdirAll(filepath.Join(home, "session-state"), 0o700))
+	again, code := runLaunchArgs(t, args...)
+	require.Equal(t, 0, code, again)
+	assert.NotContains(t, again, "notice")
+	assert.True(t, decodeLaunchArgs(t, again).NeverRan, "the home is there, without the session")
 	hooks, err := os.ReadFile(filepath.Join(home, "hooks", "watchtower.json"))
 	require.NoError(t, err)
 	assert.Contains(t, string(hooks), launchArgsTestBin)
 }
 
+// SIGTERM ends a call that waits for a hung login shell, for an agent whose
+// lookup takes no context as for one whose lookup does; the latter takes its
+// shell along.
+func TestLaunchArgs_SIGTERMEndsAHungLookup(t *testing.T) {
+	for agent, args := range map[string][]string{
+		"codex":   {"--agent", "codex"},
+		"copilot": {"--agent", "copilot", "--session", launchHostSession, "--row", "41"},
+	} {
+		t.Run(agent, func(t *testing.T) {
+			setupLaunchArgs(t, "", noFind(t))
+			t.Setenv("COPILOT_HOME", "")
+			hung := harnesstest.SetHungLoginShell(t)
+			p := startCLI(t, append([]string{"--config", flagConfig, "workbench", "launch-args", "--workbench", "7", "--json"}, args...)...)
+			require.NoError(t, hung.Started())
+			start := time.Now()
+			require.NoError(t, p.cmd.Process.Signal(syscall.SIGTERM))
+			done := make(chan struct{})
+			go func() { defer close(done); _ = p.wait() }()
+			require.NoError(t, hung.Join(done))
+			assert.Less(t, time.Since(start), harness.LoginShellTimeout/2)
+			if agent == "copilot" {
+				require.NoError(t, hung.Gone())
+			}
+		})
+	}
+}
+
+// The MCP entry names the binary that launches, the hook file the stable
+// copy; the global flags follow only when they are not the defaults.
+func TestSessionLaunchHostMCPEntry(t *testing.T) {
+	setupPerSessionLaunch(t, "")
+	support, err := config.AppSupportDir()
+	require.NoError(t, err)
+	stable := filepath.Join(support, "bin", "watchtower")
+	require.NoError(t, os.MkdirAll(filepath.Dir(stable), 0o755))
+	require.NoError(t, os.WriteFile(stable, nil, 0o755))
+	cfg, err := loadWorkbenchCLIConfig()
+	require.NoError(t, err)
+	origWorkspace := flagWorkspace
+	t.Cleanup(func() { flagWorkspace = origWorkspace }) // setupLaunchArgs restores flagConfig
+	custom := flagConfig
+	linked := filepath.Dir(custom) + "/link/../config.yaml"
+	cwd, err := os.Getwd()
+	require.NoError(t, err)
+	for _, c := range []struct {
+		config, workspace string
+		want              []string
+	}{
+		{builtinConfigPath(), "", nil},
+		{custom, "", []string{"--config", custom}},
+		{linked, "", []string{"--config", linked}}, // as given: "link/.." is not the folder link is in
+		{"rel/config.yaml", "", []string{"--config", filepath.Join(cwd, "rel", "config.yaml")}},
+		{builtinConfigPath(), "acme", []string{"--workspace", "acme"}},
+	} {
+		flagConfig, flagWorkspace = c.config, c.workspace
+		host, err := sessionLaunchHost(cfg)
+		require.NoError(t, err)
+		assert.Equal(t, stable, host.CLI)
+		assert.Equal(t, launchArgsTestBin, host.MCPCLI)
+		assert.Equal(t, c.want, host.MCPArgs)
+	}
+}
+
+// The automation run and the origin reach the agent's MCP server as a start
+// in Go gives them (BGAI-01): the run's record decides, an unread run is
+// never admitted.
+func TestLaunchArgs_OriginInTheMCPFile(t *testing.T) {
+	setupPerSessionLaunch(t, writeFakeCodex(t))
+	const background = `"WATCHTOWER_AI_ORIGIN":"background"`
+	args := []string{"--agent", "copilot", "--workbench", "7", "--session", launchHostSession, "--row", "41", "--json"}
+	fileFor := func(t *testing.T, extra ...string) string {
+		out, code := runLaunchArgs(t, append(slices.Clone(args), extra...)...)
+		require.Equal(t, 0, code, out)
+		files := launchFilesIn(t)
+		require.Len(t, files, 1)
+		raw, err := os.ReadFile(files[0])
+		require.NoError(t, err)
+		return string(raw)
+	}
+	raw := fileFor(t, "--origin", "owner")
+	assert.NotContains(t, raw, "WATCHTOWER_AI_ORIGIN")
+	assert.NotContains(t, raw, sessionstart.AutomationRunEnv)
+	raw = fileFor(t, "--origin", "background")
+	assert.Contains(t, raw, background)
+	assert.NotContains(t, raw, "WATCHTOWER_AI_ADMITTED")
+
+	// No database: the marker is there, and the flag decides.
+	raw = fileFor(t, "--automation-run", "9", "--origin", "background")
+	assert.Contains(t, raw, `"`+sessionstart.AutomationRunEnv+`":"9"`)
+	assert.Contains(t, raw, background)
+	assert.NotContains(t, raw, "WATCHTOWER_AI_ADMITTED")
+
+	cfg, err := loadWorkbenchCLIConfig()
+	require.NoError(t, err)
+	assert.NoFileExists(t, cfg.DBPath(), "reading a run creates no database")
+	require.NoError(t, os.MkdirAll(cfg.WorkspaceDir(), 0o700))
+	d, err := db.Open(cfg.DBPath())
+	require.NoError(t, err)
+	t.Cleanup(func() { d.Close() })
+	_, err = d.Exec(`INSERT INTO automations (id, slug, scope, path) VALUES (1, 'a', 'personal', '/p/a.md')`)
+	require.NoError(t, err)
+	for id, c := range []struct{ trigger, status, started string }{
+		{"schedule", "running", "2026-11-18T09:00:00Z"}, {"schedule", "queued", ""}, {"manual", "running", "2026-11-18T09:00:00Z"}} {
+		_, err = d.Exec(`INSERT INTO automation_runs (id, automation_id, trigger, status, started_at) VALUES (?, 1, ?, ?, NULLIF(?, ''))`,
+			id+1, c.trigger, c.status, c.started)
+		require.NoError(t, err)
+	}
+	raw = fileFor(t, "--automation-run", "1")
+	assert.Contains(t, raw, background)
+	assert.Contains(t, raw, `"WATCHTOWER_AI_ADMITTED":"run:1"`)
+	raw = fileFor(t, "--automation-run", "2", "--origin", "background")
+	assert.Contains(t, raw, background)
+	assert.NotContains(t, raw, "WATCHTOWER_AI_ADMITTED")
+	raw = fileFor(t, "--automation-run", "3")
+	assert.Contains(t, raw, `"`+sessionstart.AutomationRunEnv+`":"3"`)
+	assert.NotContains(t, raw, "WATCHTOWER_AI_ORIGIN")
+
+	// A run that cannot be read is background whatever the flag says, and
+	// never admitted.
+	raw = fileFor(t, "--automation-run", "999", "--origin", "owner")
+	assert.Contains(t, raw, `"`+sessionstart.AutomationRunEnv+`":"999"`)
+	assert.Contains(t, raw, background)
+	assert.NotContains(t, raw, "WATCHTOWER_AI_ADMITTED")
+}
+
 func TestLaunchArgs_PerSessionAgentFailures(t *testing.T) {
 	home := setupPerSessionLaunch(t, "")
-	for _, args := range [][]string{{}, {"--session", "not-a-uuid"}, {"--session", launchHostSession, "--row", "-1"}} {
+	for _, args := range [][]string{{}, {"--session", "not-a-uuid"}, {"--session", launchHostSession, "--row", "-1"},
+		{"--session", launchHostSession}, {"--session", launchHostSession, "--row", "0"},
+		{"--session", launchHostSession, "--row", "41", "--automation-run", "-1"},
+		{"--session", launchHostSession, "--row", "41", "--origin", "agent"}, {"--session", launchHostSession, "--row", "41", "--origin", ""}} {
 		_, code := runLaunchArgs(t, append([]string{"--agent", "copilot", "--workbench", "7", "--json"}, args...)...)
 		assert.Equal(t, 2, code, "%v", args)
 	}
-	out, code := runLaunchArgs(t, "--agent", "copilot", "--workbench", "7", "--session", launchHostSession, "--json")
+	out, code := runLaunchArgs(t, "--agent", "copilot", "--workbench", "7", "--session", launchHostSession, "--row", "41", "--json")
 	assert.Equal(t, 3, code)
 	assert.JSONEq(t, `{"error":"copilot_not_found"}`, out)
 	assert.Empty(t, launchFilesIn(t), "no binary, no file")
@@ -90,7 +239,7 @@ func TestLaunchArgs_PerSessionAgentFailures(t *testing.T) {
 	foreign := filepath.Join(home, "hooks", "watchtower.json")
 	require.NoError(t, os.MkdirAll(filepath.Dir(foreign), 0o700))
 	require.NoError(t, os.WriteFile(foreign, []byte("{}"), 0o600))
-	out, code = runLaunchArgs(t, "--agent", "copilot", "--workbench", "7", "--session", launchHostSession, "--json")
+	out, code = runLaunchArgs(t, "--agent", "copilot", "--workbench", "7", "--session", launchHostSession, "--row", "41", "--json")
 	require.Equal(t, 0, code, out)
 	var res launchArgsOutput
 	require.NoError(t, json.Unmarshal([]byte(out), &res))
@@ -172,6 +321,91 @@ func TestIntegrateUserSetup(t *testing.T) {
 	require.ErrorContains(t, err, "unknown --agent")
 }
 
+// The removal reaches the homes that the launch files of the workspace name.
+func TestIntegrateUserSetup_RemoveFromRecordedHomes(t *testing.T) {
+	home := setupPerSessionLaunch(t, writeFakeCodex(t))
+	require.NoError(t, os.MkdirAll(home, 0o700))
+	ours := filepath.Join(home, "hooks", "watchtower.json")
+	for name, remove := range map[string]func(){
+		"user-setup --remove": func() {
+			_, err := runUserSetup(t, "--agent", "copilot", "--remove")
+			require.NoError(t, err)
+		},
+		"integrate remove": func() { removeUserSetups(io.Discard) },
+	} {
+		launchArgsOverrides["copilot"] = harness.Override{Home: func() string { return home },
+			Binary: launchArgsOverrides["copilot"].Binary}
+		out, code := runLaunchArgs(t, "--agent", "copilot", "--workbench", "7", "--session", launchHostSession, "--row", "41", "--json")
+		require.Equal(t, 0, code, out)
+		require.FileExists(t, ours)
+		now := t.TempDir()
+		launchArgsOverrides["copilot"] = harness.Override{Home: func() string { return now },
+			Binary: launchArgsOverrides["copilot"].Binary}
+		remove()
+		assert.NoFileExists(t, ours, name)
+	}
+}
+
+// Managed policy refuses the setup of a forbidden agent and writes nothing;
+// taking the file out works all the same.
+func TestIntegrateUserSetup_ManagedPolicy(t *testing.T) {
+	home := setupPerSessionLaunch(t, "")
+	ours := filepath.Join(home, "hooks", "watchtower.json")
+	_, err := runUserSetup(t, "--agent", "copilot")
+	require.NoError(t, err)
+	claudeOnly(t)
+	before, err := os.Stat(ours)
+	require.NoError(t, err)
+	_, err = runUserSetup(t, "--agent", "copilot")
+	require.ErrorIs(t, err, policy.ErrNotAllowed)
+	after, err := os.Stat(ours)
+	require.NoError(t, err)
+	assert.True(t, os.SameFile(before, after))
+	_, err = runUserSetup(t, "--agent", "copilot", "--remove")
+	require.NoError(t, err)
+	assert.NoFileExists(t, ours)
+}
+
+// The ask guard records a question only of a session whose board hooks are
+// in place: for an agent with a user-level hook file, Watchtower's whole one.
+func TestAskGuardStateHooks_UserHookFile(t *testing.T) {
+	home := setupPerSessionLaunch(t, "")
+	workbenchExecutable = func() (string, error) { return writeFakeCodex(t), nil } // restored by setupLaunchArgs
+	path := filepath.Join(home, "hooks", "watchtower.json")
+	g := &askGuardSession{kind: "copilot"}
+	hooked := func() bool {
+		ok, err := g.hasStateHooks()
+		require.NoError(t, err)
+		return ok
+	}
+	assert.False(t, hooked(), "no file")
+	_, err := runUserSetup(t, "--agent", "copilot")
+	require.NoError(t, err)
+	assert.True(t, hooked())
+	require.NoError(t, os.WriteFile(path, []byte("{}"), 0o600))
+	assert.False(t, hooked(), "another tool's file")
+	g.kind = "codex"
+	assert.True(t, hooked(), "hooks in the launch flags")
+}
+
+// A cleanup compares the files with the database it opened, whatever the
+// config names by then.
+func TestCleanupLaunchFiles_FollowsTheOpenedDatabase(t *testing.T) {
+	f := newCleanupFixture(t)
+	live, ended := f.launchFiles(t)
+	cfg, err := loadWorkbenchCLIConfig()
+	require.NoError(t, err)
+	dbPath := cfg.DBPath()
+	other := filepath.Join(filepath.Dir(filepath.Dir(dbPath)), "other", "harness", "launch", filepath.Base(ended))
+	require.NoError(t, os.MkdirAll(filepath.Dir(other), 0o700))
+	require.NoError(t, os.WriteFile(other, []byte("{}"), 0o600))
+	require.NoError(t, os.WriteFile(flagConfig, []byte("active_workspace: other\n"), 0o600))
+	removed := launchFilesStep(io.Discard, cleanupFlags{apply: true}, 0, dbPath, f.database)
+	assert.Equal(t, []string{ended}, removed)
+	assert.FileExists(t, live)
+	assert.FileExists(t, other)
+}
+
 // launchFiles writes the launch files of the fixture's session and of one
 // no row names, in the workspace's folder.
 func (f *cleanupFixture) launchFiles(t *testing.T) (live, ended string) {
@@ -180,7 +414,7 @@ func (f *cleanupFixture) launchFiles(t *testing.T) (live, ended string) {
 	require.NoError(t, err)
 	_, err = f.database.Exec(`UPDATE terminal_sessions SET agent_session_id = ? WHERE id = ?`, launchHostSession, f.session)
 	require.NoError(t, err)
-	dir := launchRuntimeDir(cfg)
+	dir := harness.LaunchFilesDir(cfg.DBPath())
 	require.NoError(t, os.MkdirAll(dir, 0o700))
 	live = filepath.Join(dir, "copilot-mcp-"+launchHostSession+".json")
 	ended = filepath.Join(dir, "copilot-mcp-00000000-0000-4000-8000-000000000052.json")
@@ -226,14 +460,14 @@ func TestLaunchFilesPass(t *testing.T) {
 	var logged bytes.Buffer
 	logger := log.New(&logged, "", 0)
 
-	launchFilesPass(cfg, f.database, logger)
+	launchFilesPass(cfg.DBPath(), f.database, logger)
 	assert.Equal(t, "session cleanup: 1 launch file(s) of ended sessions removed\n", logged.String())
 	assert.NoFileExists(t, ended)
 	assert.FileExists(t, live)
 
 	require.NoError(t, f.database.Close())
 	logged.Reset()
-	launchFilesPass(cfg, f.database, logger)
+	launchFilesPass(cfg.DBPath(), f.database, logger)
 	assert.Contains(t, logged.String(), "removing launch files failed")
 	assert.NotContains(t, logged.String(), cfg.WorkspaceDir())
 	assert.FileExists(t, live)

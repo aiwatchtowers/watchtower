@@ -21,6 +21,20 @@ func TestRowAgentSessionIDs(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, map[string]bool{agentStateUUID: true}, got)
 
+	// An earlier conversation of the row counts until the row is deleted.
+	const older = "00000000-0000-4000-8000-0000000000aa"
+	_, err = d.Exec(`INSERT INTO terminal_session_agent_sessions (terminal_session_id, agent_session_id, first_seen_at)
+		VALUES (?, ?, '2026-01-01T00:00:00Z')`, id, older)
+	require.NoError(t, err)
+	got, err = d.RowAgentSessionIDs()
+	require.NoError(t, err)
+	assert.Equal(t, map[string]bool{agentStateUUID: true, older: true}, got)
+	_, err = d.Exec(`DELETE FROM terminal_sessions WHERE id = ?`, id)
+	require.NoError(t, err)
+	got, err = d.RowAgentSessionIDs()
+	require.NoError(t, err)
+	assert.Empty(t, got)
+
 	require.NoError(t, d.Close())
 	got, err = d.RowAgentSessionIDs()
 	require.Error(t, err)

@@ -194,7 +194,13 @@ type CLILauncher interface {
 // SessionLaunch is the start a CLILauncher answers for.
 type SessionLaunch struct {
 	// CLI is the watchtower binary the agent's hooks and MCP server run.
-	CLI         string
+	CLI string
+	// MCPCLI and MCPArgs, when set, are the binary the session's own MCP
+	// entry runs instead of CLI (the launching one, where CLI is the stable
+	// copy a persistent hook file names) and the global flags that keep its
+	// server on the launching config and workspace.
+	MCPCLI      string
+	MCPArgs     []string
 	WorkbenchID int64
 	// SessionID is the id the app chose, "" for an agent that mints its own.
 	SessionID string
@@ -221,6 +227,18 @@ type LaunchArgs struct {
 	Binary      string   `json:"binary"`
 	PathPrepend string   `json:"path_prepend"`
 	Args        []string `json:"args"`
+	// Env are NAME=value entries the agent must start with, over whatever
+	// the login shell's profile sets (a home folder; never a secret).
+	Env []string `json:"env,omitempty"`
+	// NeverRan: the agent holds no trace of the session, so there is nothing
+	// to resume and a reopen starts it with its id instead. False when that
+	// is not certain.
+	NeverRan bool `json:"never_ran,omitempty"`
+	// Home is the agent's home this session's launch uses, nil when it names
+	// none: the caller installs the user-level setup there (Env.LaunchHome).
+	// It differs from the Env.LaunchHome the launch got when the session's
+	// conversation is in the home of an earlier launch.
+	Home *LaunchHome `json:"-"`
 }
 
 // ErrBinaryNotFound means no binary of the agent could be resolved.

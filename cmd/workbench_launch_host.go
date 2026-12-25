@@ -38,17 +38,29 @@ func stableCLIPath() (string, error) {
 	return bin, nil
 }
 
-// launchRuntimeDir is the active workspace's folder of per-session launch
-// files (harness.SessionLaunch.RuntimeDir). Per workspace: its cleanup reads
-// that workspace's session rows.
-func launchRuntimeDir(cfg *config.Config) string {
-	return filepath.Join(cfg.WorkspaceDir(), "harness", "launch")
+// launchMCPArgs are the global flags a session's MCP server needs to read
+// the config and workspace this process uses: none for the built-in
+// defaults. A default from WATCHTOWER_CONFIG_PATH is named: the agent need
+// not pass that variable on.
+func launchMCPArgs() []string { return configScopeArgsOver(builtinConfigPath()) }
+
+// sessionEnv is e for the agent session sessionID of database's workspace: a
+// module that records each session's home beside its launch files answers
+// that one (harness.Env.Session).
+func sessionEnv(e harness.Env, database *db.DB, sessionID string) harness.Env {
+	e.Session, e.LaunchDir = sessionID, harness.LaunchFilesDir(database.Path())
+	return e
 }
 
 // launchEnv is the harness Env of a per-session launch: agentSeamsEnv with
 // the launch-args seam over it.
+// When cfg names a workspace, a removal finds the homes its launch files
+// record (LaunchDir).
 func launchEnv(cfg *config.Config) harness.Env {
 	e := agentSeamsEnv(cfg)
+	if cfg != nil && cfg.ActiveWorkspace != "" {
+		e.LaunchDir = harness.LaunchFilesDir(cfg.DBPath())
+	}
 	for id, o := range launchArgsOverrides {
 		e.Overrides[id] = o
 	}
@@ -62,18 +74,24 @@ func sessionLaunchHost(cfg *config.Config) (sessionstart.LaunchHost, error) {
 	if err != nil {
 		return sessionstart.LaunchHost{}, err
 	}
-	return sessionstart.LaunchHost{Env: launchEnv(cfg), CLI: cli, RuntimeDir: launchRuntimeDir(cfg)}, nil
+	bin, err := workbenchExecutable()
+	if err != nil {
+		return sessionstart.LaunchHost{}, fmt.Errorf("determining the watchtower binary path: %w", err)
+	}
+	return sessionstart.LaunchHost{Env: launchEnv(cfg), CLI: cli, MCPCLI: bin, MCPArgs: launchMCPArgs(),
+		RuntimeDir: harness.LaunchFilesDir(cfg.DBPath())}, nil
 }
 
 // cleanupLaunchFiles removes the per-session launch files of every module
-// whose session no row of database names any more, and returns their paths.
+// whose session no row of database, opened at dbPath, names any more, and
+// returns their paths.
 // One module's failure does not stop the next.
-func cleanupLaunchFiles(cfg *config.Config, database *db.DB) ([]string, error) {
+func cleanupLaunchFiles(dbPath string, database *db.DB) ([]string, error) {
 	var removed []string
 	var errs []error
 	for _, h := range harness.With[harness.WorkbenchSetup]() {
 		setup, _ := harness.As[harness.WorkbenchSetup](h)
-		paths, err := setup.CleanupFiles(launchRuntimeDir(cfg), database.RowAgentSessionIDs)
+		paths, err := setup.CleanupFiles(harness.LaunchFilesDir(dbPath), database.RowAgentSessionIDs)
 		removed = append(removed, paths...)
 		if err != nil {
 			errs = append(errs, err)
@@ -85,15 +103,11 @@ func cleanupLaunchFiles(cfg *config.Config, database *db.DB) ([]string, error) {
 // launchFilesStep is cleanupLaunchFiles for `workbench cleanup`: only a
 // whole --apply outside an agent's terminal session (coachScratchStep's
 // rule) runs it; a failure is a note on stderr, never the cleanup's.
-func launchFilesStep(errOut io.Writer, f cleanupFlags, caller int64, database *db.DB) []string {
+func launchFilesStep(errOut io.Writer, f cleanupFlags, caller int64, dbPath string, database *db.DB) []string {
 	if f.sweep || !f.apply || len(f.items) > 0 || caller != 0 {
 		return nil
 	}
-	cfg, err := loadWorkbenchCLIConfig()
-	if err != nil {
-		return nil // openCleanupDB read it moments ago
-	}
-	removed, err := cleanupLaunchFiles(cfg, database)
+	removed, err := cleanupLaunchFiles(dbPath, database)
 	if err != nil {
 		fmt.Fprintf(errOut, "cleanup: removing ended sessions' launch files: %v\n", err)
 	}
@@ -103,8 +117,8 @@ func launchFilesStep(errOut io.Writer, f cleanupFlags, caller int64, database *d
 // launchFilesPass is cleanupLaunchFiles in the daemon's cleanup pass, which
 // covers the rows the Desktop deleted. The log carries counts and the
 // error's type only (FILES-01: the text has paths).
-func launchFilesPass(cfg *config.Config, database *db.DB, logger *log.Logger) {
-	removed, err := cleanupLaunchFiles(cfg, database)
+func launchFilesPass(dbPath string, database *db.DB, logger *log.Logger) {
+	removed, err := cleanupLaunchFiles(dbPath, database)
 	if len(removed) > 0 {
 		logger.Printf("session cleanup: %d launch file(s) of ended sessions removed", len(removed))
 	}

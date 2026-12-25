@@ -1,6 +1,8 @@
 package providers
 
 import (
+	"strings"
+
 	"watchtower/internal/config"
 	"watchtower/internal/providers/caps"
 )
@@ -35,6 +37,21 @@ func RunsChild(id string) bool {
 		}
 	}
 	return false
+}
+
+// ChildNames is the display names of the providers that run an MCP child
+// (RunsChild), as text: "A, B or C".
+func ChildNames() string {
+	var names []string
+	for _, p := range rows() {
+		if p.Kind == "cli" {
+			names = append(names, p.DisplayName)
+		}
+	}
+	if last := len(names) - 1; last > 0 {
+		return strings.Join(names[:last], ", ") + " or " + names[last]
+	}
+	return strings.Join(names, "")
 }
 
 // PairsFor reports whether preferred and reserve form a fallback pair under

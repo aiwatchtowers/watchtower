@@ -18,6 +18,7 @@ import (
 	"watchtower/internal/config"
 	"watchtower/internal/db"
 	"watchtower/internal/devpack"
+	"watchtower/internal/harness"
 	"watchtower/internal/sessionagent"
 	"watchtower/internal/watchman"
 	"watchtower/internal/watchmanact"
@@ -268,12 +269,13 @@ func watchmanGuardWarnings(ctx context.Context, repos []string, text *string) {
 // session started before a Repair still runs without the hook — the line
 // says to restart it (a file-time check is no proof: Claude Code itself
 // rewrites the file when the owner allows a tool for good).
-func watchmanGuardHookWarnings(database *db.DB, rows []db.WatchmanArming, text *string) error {
+func watchmanGuardHookWarnings(ctx context.Context, database *db.DB, rows []db.WatchmanArming, text *string) error {
 	live, err := database.WatchmanLiveSessions()
 	if err != nil {
 		return err
 	}
-	seen := map[string]bool{}
+	seen, said := map[string]bool{}, map[string]bool{}
+	homes := map[string]*harness.LaunchHome{} // by agent kind: the login shell is asked once
 	for _, s := range live {
 		covered := false
 		for _, r := range rows {
@@ -293,8 +295,43 @@ func watchmanGuardHookWarnings(database *db.DB, rows []db.WatchmanArming, text *
 		// An agent whose hooks arrive with its launch flags (Caps.LaunchHooks:
 		// Codex's CodexLaunchArgs always carries the hook set, the
 		// watchman-guard row included) gets the guard from them, never from
-		// a settings file; only a folder-installed hook set is checked here.
-		if !covered || seen[folder] || sessionagent.CapsOf(s.Kind).LaunchHooks {
+		// a settings file. One whose hooks are a user-level file
+		// (harness.UserHooks) has the guard only while that file is
+		// Watchtower's in the home that session uses: said once per problem.
+		if !covered {
+			continue
+		}
+		if sessionagent.CapsOf(s.Kind).LaunchHooks {
+			hooks, name := userHooks(s.Kind)
+			if hooks == nil {
+				continue
+			}
+			row, err := database.GetTerminalSession(s.SessionID)
+			if errors.Is(err, db.ErrTerminalSessionNotFound) {
+				continue // deleted since the list was read
+			}
+			if err != nil {
+				return err
+			}
+			e := sessionEnv(launchEnv(nil), database, row.AgentSessionID.String)
+			if r, ok := hooks.(harness.LaunchHomes); ok {
+				if homes[s.Kind] == nil {
+					home := r.ResolveLaunchHome(ctx, e)
+					homes[s.Kind] = &home
+				}
+				e.LaunchHome = homes[s.Kind]
+			}
+			if err := hooks.UserHooksInstalled(e); err != nil {
+				line := fmt.Sprintf("%s: the Watchman guard hook is not installed (%v) — run `watchtower integrate user-setup --agent %s`, then restart the session",
+					name, err, s.Kind)
+				if !said[line] {
+					said[line] = true
+					addLine(text, line)
+				}
+			}
+			continue
+		}
+		if seen[folder] {
 			continue
 		}
 		seen[folder] = true
@@ -303,6 +340,20 @@ func watchmanGuardHookWarnings(database *db.DB, rows []db.WatchmanArming, text *
 		}
 	}
 	return nil
+}
+
+// userHooks is agent kind's user-level hooks and the agent's name; nil when
+// its hooks do not live in a user-level file, or it has no module.
+func userHooks(kind string) (harness.UserHooks, string) {
+	h, err := harness.Lookup(harness.ID(kind))
+	if err != nil {
+		return nil, ""
+	}
+	hooks, ok := harness.As[harness.UserHooks](h)
+	if !ok {
+		return nil, ""
+	}
+	return hooks, h.Info().DisplayName
 }
 
 // sidecarWarning is the text form of a failed sidecar rewrite.
@@ -481,7 +532,7 @@ func watchmanArm(cmd *cobra.Command, out *watchmanArmJSON) error {
 	}
 	out.ProtectionWarning = watchmanProtectionWarning(cmd.Context(), repos)
 	watchmanGuardWarnings(cmd.Context(), repos, &out.HooksWarning)
-	if err := watchmanGuardHookWarnings(database, rows, &out.HooksWarning); err != nil {
+	if err := watchmanGuardHookWarnings(cmd.Context(), database, rows, &out.HooksWarning); err != nil {
 		return err
 	}
 
