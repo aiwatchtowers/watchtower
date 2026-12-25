@@ -224,7 +224,7 @@ final class UnsavedCommentReportTests: XCTestCase {
 
     /// The screen goes away while the write waits: the comment still counts until the write returns, and no longer.
     func testAScreenClosedDuringTheWriteCountsUntilItEnds() async throws {
-        for field in markFields {
+        for field in markFields + Self.fields.filter({ $0.name == "dispute" || $0.name == "confirmed fix" }) {
             let (screen, editor) = try await open(field)
             type(words, into: editor)
             let writer = HeldWriter(pool)
@@ -272,14 +272,18 @@ final class UnsavedCommentReportTests: XCTestCase {
     /// The two editors that close before their mark is written.
     private var markFields: [Field] { Self.fields.filter { $0.name == "picked side" || $0.name == "finding" } }
 
-    private func key(of field: Field) throws -> String { field.name == "finding" ? "da:1" : try XCTUnwrap(field.mark) }
+    private func key(of field: Field) throws -> String {
+        try XCTUnwrap(["picked side": "bs:2", "finding": "da:1", "dispute": "bs:2", "confirmed fix": "ag:1"][field.name])
+    }
 
-    /// Presses **Save** while the writer is held: the editor closes, and the comment keeps counting with no gap.
+    /// Saves while the writer is held: the comment keeps counting with no gap, whether the editor closes at once
+    /// (`markFields`) or stays until the write returns.
     private func saveWhileHeld(_ field: Field, _ editor: NSTextView, in screen: Screen) async throws {
         let typed = await settles { asks.hasUnsavedComment(askID: askID) }
         XCTAssertTrue(typed, "\(field.name): typed")
-        try press("Save", in: screen.window)
+        try press(try XCTUnwrap(field.saves), in: screen.window)
         XCTAssertTrue(asks.hasUnsavedComment(askID: askID), "\(field.name): just pressed")
+        guard markFields.contains(where: { $0.name == field.name }) else { return }
         var gaps = 0
         let closed = await settles {
             screen.hosting.layoutSubtreeIfNeeded()

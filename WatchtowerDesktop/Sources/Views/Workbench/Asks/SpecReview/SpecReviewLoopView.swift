@@ -217,7 +217,8 @@ struct SpecReviewDisputeCard: View {
         case .reviewerRight, .fix:
             Button(button == .fix ? "Fix" : "Reviewer is right") {
                 ComposedText.commit()
-                Task { await model.pick(key, reviewerRight: true, body: comment) }
+                let body = comment
+                model.keepReported(body) { await model.pick(key, reviewerRight: true, body: body) }
             }
             .buttonStyle(.kitSecondary)
             .help("The author must fix it")
@@ -338,6 +339,6 @@ struct SpecReviewFixRow: View {
         ComposedText.commit()
         let body = text
         let key = entry.item.key
-        Task { if await model.reopen(key, body: body) { editing = false } }
+        model.keepReported(body) { if await model.reopen(key, body: body) { editing = false } }
     }
 }

@@ -307,14 +307,20 @@ final class SpecReviewModel {
         }
     }
 
-    /// **Save** of an editor that closes at once: the comment mark, written on its own. The words are reported as
-    /// unsaved from here until the write returns, stored or not: the closed editor reports them no more, and an
-    /// answer reads the marks without waiting for this write.
+    /// **Save** of an editor that closes at once: the comment mark, written on its own.
     func saveComment(_ key: String, body: String) {
+        keepReported(body) { await self.mark(key, .comment, body: body) }
+    }
+
+    /// Runs `write`, the save of a comment field's `text`. The words are reported as unsaved from here until it
+    /// returns, stored or not: a field that closed or went away reports them no more, and an answer reads the marks
+    /// without waiting for this write.
+    func keepReported(_ text: String, during write: @escaping @MainActor () async -> Void) {
         let (asks, askID, field) = (asks, ask.id, UUID())
-        asks.reportUnsavedComment(askID: askID, field: field, holdsText: true)
+        let holdsText = !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        asks.reportUnsavedComment(askID: askID, field: field, holdsText: holdsText)
         Task {
-            await mark(key, .comment, body: body)
+            await write()
             asks.reportUnsavedComment(askID: askID, field: field, holdsText: false)
         }
     }
