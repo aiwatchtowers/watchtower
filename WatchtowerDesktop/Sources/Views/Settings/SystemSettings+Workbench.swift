@@ -39,7 +39,8 @@ struct WorkbenchSettingsSection: View {
                 LabeledContent(field.label) {
                     TextField(field.label, text: Binding(
                     get: { config.agentPath(field.id) ?? "" }, set: { config.setAgentPath(field.id, $0) }
-                    ), prompt: Text(config.agentPathError(field.id) == nil ? ProviderSettingsCopy.autoDetect : "")).textFieldStyle(.kit)
+                    ), prompt: Text(config.agentPathError(field.id) == nil ? ProviderSettingsCopy.autoDetect : ""))
+                    .textFieldStyle(.kit).labelsHidden() // the row shows the label
                 }
                 if let error = config.agentPathError(field.id) {
                     Text(ProviderSettingsCopy.unreadablePath(error)).font(.caption).foregroundStyle(Tone.warning)

@@ -34,12 +34,12 @@ final class AgentAnalyticsPaneTests: XCTestCase {
     /// never dollars.
     func testSessionsWithoutTokensShowTheirOwnUnitsNeverDollars() throws {
         let sessions = try CodexAnalyticsShotFixtures.unmetered()
-        XCTAssertEqual(sessions.map(AgentAnalyticsFormat.sessionCost), ["1.5 AI units, tokens not reported", "tokens not reported"])
-        XCTAssertEqual(sessions.map(AgentAnalyticsFormat.sessionCostCell), ["1.5 AI units", "no price"])
+        XCTAssertEqual(sessions.map(AgentAnalyticsFormat.sessionCost), ["1.5 AI credits, tokens not reported", "tokens not reported"])
+        XCTAssertEqual(sessions.map(AgentAnalyticsFormat.sessionCostCell), ["1.5 AI credits", "no price"])
         XCTAssertEqual(sessions.map(AgentAnalyticsFormat.sessionCostHelp), ["Tokens not reported", "Tokens not reported"])
         for compact in [false, true] {
             let all = try texts(sessionRows(sessions, compact: compact))
-            XCTAssertTrue(all.contains("1.5 AI units"), "\(all)")
+            XCTAssertTrue(all.contains("1.5 AI credits"), "\(all)")
             XCTAssertEqual(all.filter { $0 == "Copilot" }.count, 2, "\(all)")
             XCTAssertFalse(all.contains { $0.contains("$") }, "\(all)")
         }

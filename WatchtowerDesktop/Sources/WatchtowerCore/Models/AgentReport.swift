@@ -191,7 +191,7 @@ package struct AgentSessionRow: Decodable, Equatable, Sendable {
     /// its agent's transcripts carry none. Nil when they do.
     package var tokensNote: String?
     /// The session's usage as the agent itself reports it, in billionths of
-    /// its own AI unit. Never money. Nil when there is none, or from a CLI
+    /// an AI credit (GitHub Copilot). Never money. Nil when there is none, or from a CLI
     /// that does not send it.
     package var reportedNanoAIU: Int64?
 

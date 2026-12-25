@@ -47,14 +47,16 @@ enum AgentAnalyticsFormat {
         return hasNoPrice(session) ? "Watchtower has no price for these calls; their tokens still count" : nil
     }
 
-    /// What the agent itself reported, in its own unit: "1.5 AI units".
+    /// What the agent itself reported, in GitHub's billing unit: "1.5 AI
+    /// credits". Copilot's SDK documents its nano-AIU count as the AI credit
+    /// cost, 1e9 of them to one credit.
     static func reportedUnits(_ session: AgentSessionRow) -> String? {
         guard let nano = session.reportedNanoAIU, nano > 0 else { return nil }
         let units = Double(nano) / 1_000_000_000
         let text = units < 0.01 ? "<0.01" : units.formatted(
             .number.precision(.fractionLength(0...2)).locale(Locale(identifier: "en_US_POSIX"))
         )
-        return "\(text) AI \(text == "1" ? "unit" : "units")"
+        return "\(text) AI \(text == "1" ? "credit" : "credits")"
     }
 
     /// The session's agent as its tag reads: "Claude Code", "Codex", or the

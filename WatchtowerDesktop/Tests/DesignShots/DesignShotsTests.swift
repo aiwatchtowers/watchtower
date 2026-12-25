@@ -57,6 +57,13 @@ final class DesignShotsTests: XCTestCase {
         try renderShots(DesignShotCatalog.all)
     }
 
+    /// The default agent's settings and Copilot's report rows alone (#3084).
+    func testCopilotSettingsAndReportShotsRender() throws {
+        try renderShots(DesignShotCatalog.all.filter {
+            $0.name.hasPrefix("settings-default-agent-") || $0.name.hasPrefix("analytics-copilot-")
+        })
+    }
+
     /// The Quick Capture window alone (#3483).
     func testQuickCaptureShotsRender() throws {
         try renderShots(QuickCaptureShotFixtures.shots)
