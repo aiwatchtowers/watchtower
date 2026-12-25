@@ -28,11 +28,13 @@ Each row has the sources (or `Why` there are none), the reply shape (`ReplySchem
 
 ## A local call, step by step
 
-Reply shape → background consent → organization policy → battery → load and check the model → lock → battery again → does the prompt fit → a last "still on this Mac?" check → send.
+Reply shape → background consent → organization policy → battery → a button takes its place → load and check the model → lock → policy and battery again, and the model again when the lock was waited for → does the prompt fit → a last "still on this Mac?" check → send.
+
+A call that goes to the cloud asks the setting again right before each send (`localonly.CheckLeaving` in `policyCheckedGenerator`), after the wait for a worker and before the reserve provider gets the prompt.
 
 - **On this Mac** means two things, checked again before every try (`internal/ollama/local.go`): the address is a loopback address, and Ollama does not mark the model as a cloud model (a `remote_host` or `remote_model`, or a `:cloud` / `-cloud` name). The request uses no proxy, follows no redirect and is dropped unless its peer is on this Mac.
 - **Context.** The model must report at least 32,000 tokens. The prompt is estimated at three bytes a token with 8,000 kept for the reply, and is not sent when it does not fit: local servers may cut a long prompt without an error.
-- **One at a time.** `ai-local.lock` in the workspace folder is shared by the daemon and the commands the app starts. A pressed button takes `ai-local-owner.lock` first, and background work starts nothing while it is held. The button waits at most 10 minutes, then fails with "The local model is busy".
+- **One at a time.** `ai-local.lock` in the workspace folder is shared by the daemon and the commands the app starts. A pressed button takes `ai-local-owner.lock` before its model loads, and background work starts nothing while it is held. The button waits at most 10 minutes, then fails with "The local model is busy".
 - **Time.** 10 minutes from taking the lock, the second try included.
 
 ## Waiting and failing
