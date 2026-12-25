@@ -14,11 +14,15 @@ final class StreamDeckSectionTests: XCTestCase {
     private var suite = ""
     private var defaults: UserDefaults!
     private var keychain: FakeStreamDeckKeychain!
+    private var installed = true
+    private var log: [String] = []
 
     override func setUp() async throws {
         suite = "StreamDeckSectionTests-\(UUID().uuidString)"
         defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         keychain = FakeStreamDeckKeychain()
+        installed = true
+        log = []
     }
 
     override func tearDown() async throws {
@@ -29,17 +33,75 @@ final class StreamDeckSectionTests: XCTestCase {
         StreamDeckKeyStore(defaults: defaults, keychain: keychain) { _ in }
     }
 
-    private func makeSwitch(installed: Bool = true) -> StreamDeckSwitch {
+    private func makeSwitch() -> StreamDeckSwitch {
         let path = folder.path
-        return StreamDeckSwitch(keys: makeKeys(), pluginFolder: folder) { installed && $0 == path }
+        let record: (String) -> Void = { [self] in log.append($0) }
+        return StreamDeckSwitch(keys: makeKeys(), log: record, pluginFolder: folder) { [self] in
+            installed && $0 == path
+        }
     }
 
     func testHiddenWithoutThePluginUnlessOn() throws {
-        XCTAssertFalse(makeSwitch(installed: false).isShown)
-        XCTAssertTrue(makeSwitch(installed: true).isShown)
+        installed = false
+        XCTAssertFalse(makeSwitch().isShown)
+        installed = true
+        XCTAssertTrue(makeSwitch().isShown)
         try makeKeys().turnOn()
-        XCTAssertTrue(makeSwitch(installed: false).isShown)
-        XCTAssertTrue(makeSwitch(installed: true).isShown)
+        XCTAssertTrue(makeSwitch().isShown)
+        installed = false
+        XCTAssertTrue(makeSwitch().isShown)
+    }
+
+    func testRefreshSeesThePluginComeAndGo() {
+        installed = false
+        let model = makeSwitch()
+        XCTAssertFalse(model.isShown)
+        installed = true
+        // Stored, so SwiftUI sees it change: only `refresh()` moves it.
+        XCTAssertFalse(model.isShown)
+        model.refresh()
+        XCTAssertTrue(model.isShown)
+        installed = false
+        model.refresh()
+        XCTAssertFalse(model.isShown)
+    }
+
+    func testRefreshSeesTheSwitchChangedElsewhere() throws {
+        let model = makeSwitch()
+        try makeKeys().turnOn()
+        model.refresh()
+        XCTAssertTrue(model.isOn)
+        makeKeys().turnOff()
+        model.refresh()
+        XCTAssertFalse(model.isOn)
+    }
+
+    func testRefreshClearsTheReadErrorOnceTheKeyReads() {
+        let model = makeSwitch()
+        model.set(true)
+        keychain.readResult = .failure(.keychain(status: errSecAuthFailed))
+        model.refresh()
+        XCTAssertNotNil(model.error)
+        keychain.readResult = nil
+        model.refresh()
+        XCTAssertNil(model.error)
+    }
+
+    func testBothKeychainFailuresAreLoggedWithoutTheKey() throws {
+        let model = makeSwitch()
+        keychain.onAdd = { throw StreamDeckKeyError.keychain(status: errSecInteractionNotAllowed) }
+        model.set(true)
+        XCTAssertEqual(log.count, 1)
+        XCTAssertTrue(log.last?.contains("\(errSecInteractionNotAllowed)") == true, "\(log)")
+
+        keychain.onAdd = nil
+        model.set(true)
+        keychain.readResult = .failure(.keychain(status: errSecAuthFailed))
+        model.refresh()
+        XCTAssertEqual(log.count, 2)
+        XCTAssertTrue(log.last?.contains("\(errSecAuthFailed)") == true, "\(log)")
+        let key = try XCTUnwrap(keychain.items.values.first.flatMap { String(data: $0, encoding: .utf8) })
+        XCTAssertFalse(log.joined().contains(key))
     }
 
     func testThePluginFolderIsTheStreamDeckOne() {

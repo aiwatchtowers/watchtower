@@ -12,38 +12,50 @@ final class StreamDeckSwitch {
         "Library/Application Support/com.elgato.StreamDeck/Plugins/com.watchtower.deck.sdPlugin")
 
     private(set) var isOn: Bool
+    /// Stored, not asked on each draw: Observation cannot see the file system.
+    private(set) var isInstalled: Bool
     private(set) var error: String?
 
     private let keys: StreamDeckKeyStore
     private let pluginFolder: URL
     private let fileExists: (String) -> Bool
+    private let log: (String) -> Void
 
     init(
         keys: StreamDeckKeyStore,
+        log: @escaping (String) -> Void,
         pluginFolder: URL = StreamDeckSwitch.installedPluginFolder,
         fileExists: @escaping (String) -> Bool = { FileManager.default.fileExists(atPath: $0) }
     ) {
         self.keys = keys
         self.pluginFolder = pluginFolder
         self.fileExists = fileExists
+        self.log = log
         isOn = keys.keyID != nil
+        isInstalled = fileExists(pluginFolder.path)
     }
 
-    /// Over the defaults and the keychain `StreamDeckAnswerReceiver` reads.
-    static func live() -> StreamDeckSwitch {
-        StreamDeckSwitch(keys: StreamDeckKeyStore(defaults: .standard, keychain: LoginKeychain()) { NSLog("%@", $0) })
-    }
+    /// The app's one switch, over the defaults and the keychain
+    /// `StreamDeckAnswerReceiver` reads.
+    static let live: StreamDeckSwitch = {
+        let log: (String) -> Void = { NSLog("%@", $0) }
+        return StreamDeckSwitch(
+            keys: StreamDeckKeyStore(defaults: .standard, keychain: LoginKeychain(), log: log), log: log)
+    }()
 
     /// Without the plugin the switch does nothing, so it shows only to turn it off.
-    var isShown: Bool { isOn || fileExists(pluginFolder.path) }
+    var isShown: Bool { isOn || isInstalled }
 
-    /// Reads the switch and tries its key, without a macOS dialog.
+    /// Looks for the plugin, reads the switch and, when it is on, tries its
+    /// key without a macOS dialog.
     func refresh() {
+        isInstalled = fileExists(pluginFolder.path)
         isOn = keys.keyID != nil
         do {
-            _ = try keys.key()
+            _ = try keys.key() // reads no Keychain when off
             error = nil
         } catch {
+            log("Stream Deck: could not read the key: \(error)")
             self.error = "Could not read the key from the Keychain. Turn this off and on again."
         }
     }
@@ -54,6 +66,7 @@ final class StreamDeckSwitch {
             do {
                 try keys.turnOn()
             } catch {
+                log("Stream Deck: could not save the key: \(error)")
                 self.error = "Could not save the key in the Keychain: \(Self.reason(error))"
             }
         } else {
@@ -70,16 +83,16 @@ final class StreamDeckSwitch {
 }
 
 /// The "Stream Deck" section of the General form, shown when the plugin is
-/// installed or the switch is on.
+/// installed or the switch is on. It draws nothing while hidden, so the form
+/// calls `model.refresh()`, not the section.
 struct StreamDeckSection: View {
-    @State private var model = StreamDeckSwitch.live()
+    let model: StreamDeckSwitch
 
     var body: some View {
         if model.isShown {
             Section("Stream Deck") {
                 StreamDeckContent(isOn: model.isOn, error: model.error, onChange: model.set)
             }
-            .onAppear(perform: model.refresh)
         }
     }
 }

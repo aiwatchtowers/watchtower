@@ -21,9 +21,15 @@ struct GeneralSettings: View {
                     .foregroundStyle(.secondary)
             }
             AutomationLeaderKeySection()
-            StreamDeckSection()
+            StreamDeckSection(model: .live)
         }
         .formStyle(.grouped)
+        // On the form, which is there while the Stream Deck section is not:
+        // the plugin is installed outside the app.
+        .onAppear { StreamDeckSwitch.live.refresh() }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            StreamDeckSwitch.live.refresh()
+        }
         .padding(.horizontal)
         .padding(.top, 4)
         .safeAreaInset(edge: .bottom) { ConfigSaveBar(config: config) }
