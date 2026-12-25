@@ -699,6 +699,17 @@ func TestRuntime_GateReleaseCopiesWhatTheHoldSwallowed(t *testing.T) {
 	}
 }
 
+// pauseWaits reports whether a goroutine of stacks is in Processor.PauseFor and
+// waits there for the running passes, so its hold is set.
+func pauseWaits(stacks string) bool {
+	for g := range strings.SplitSeq(stacks, "\n\n") {
+		if strings.Contains(g, "(*Processor).PauseFor(") && strings.Contains(g, "[sync.RWMutex.Lock") {
+			return true
+		}
+	}
+	return false
+}
+
 // The gate holds while a copy to two phones is at the first: the second gets
 // its copy after the release.
 func TestRuntime_GateHeldMidCopyThenReleased(t *testing.T) {
@@ -710,9 +721,10 @@ func TestRuntime_GateHeldMidCopyThenReleased(t *testing.T) {
 				defer close(held)
 				g.h.setPaying(false)
 			}()
-			// The hold is asked for and waits for this copy (a mutex wait, which
-			// synctest.Wait does not see).
-			for buf := make([]byte, 1<<20); !strings.Contains(string(buf[:runtime.Stack(buf, true)]), "(*Processor).PauseFor("); {
+			// The hold is set and waits for this copy (a mutex wait, which
+			// synctest.Wait does not see). PauseFor alone on a stack is too
+			// early: it may not have set the hold yet.
+			for buf := make([]byte, 1<<20); !pauseWaits(string(buf[:runtime.Stack(buf, true)])); {
 				runtime.Gosched()
 			}
 		}

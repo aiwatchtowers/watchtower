@@ -268,6 +268,8 @@ type Call struct {
 	// hidden lists the sources whose raw text this call may not read, set by
 	// CallRead; ask it through Hides.
 	hidden []string
+	// recipeSources is the registry's (SetRecipeSources).
+	recipeSources func(automationID int64) []string
 }
 
 // Tool is one registry entry.
@@ -560,6 +562,8 @@ type Registry struct {
 	// hiddenSources lists the sources kept on this Mac (SetHiddenSources);
 	// nil hides nothing.
 	hiddenSources func() []string
+	// recipeSources lists the sources a recipe may read (SetRecipeSources).
+	recipeSources func(automationID int64) []string
 }
 
 // Fenced returns a copy of the registry whose decision writes ask fence

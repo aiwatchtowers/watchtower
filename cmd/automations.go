@@ -353,21 +353,24 @@ type watchJSON struct {
 // the custom_tracks sync slot.
 func isWatchRecipe(a *db.Automation) bool { return !a.IsBuiltin() && a.RunsAtSlot() }
 
-// newWatchJSON is a watch recipe's show block.
-func newWatchJSON(database *db.DB, a *db.Automation) (*watchJSON, error) {
+// newWatchJSON is a watch recipe's show block, and the sources because of which
+// its track's instruction is hidden from the agent that runs the command.
+func newWatchJSON(cfg *config.Config, database *db.DB, a *db.Automation) (*watchJSON, []string, error) {
 	t, err := database.GetWatchTrack(a.ID)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
+	var hidden []string
 	j := &watchJSON{}
 	j.Instruction, j.TemplateShaped = watch.Instruction([]byte(a.RecipeText))
 	if t != nil {
 		j.TrackID = t.ID
 		if !j.TemplateShaped {
+			hidden = tools.HideWatchInstruction(t, recipeSourcesFor(cfg, database), rawHiddenFromAgent(cfg))
 			j.Instruction = t.Instruction
 		}
 	}
-	return j, nil
+	return j, hidden, nil
 }
 
 // automationChangeJSON is one hashed field that differs from the confirmed
@@ -597,8 +600,12 @@ func runAutomationsShow(cmd *cobra.Command, args []string) error {
 		j.Builtin = &card
 	}
 	if isWatchRecipe(a) {
-		if j.Watch, err = newWatchJSON(database, a); err != nil {
+		var hidden []string
+		if j.Watch, hidden, err = newWatchJSON(cfg, database, a); err != nil {
 			return err
+		}
+		if autoFlags.JSON { // the text form prints no instruction
+			noteRawHidden(cmd, min(len(hidden), 1), hidden)
 		}
 	}
 	reg := buildAutomationRegistry(cfg, database)

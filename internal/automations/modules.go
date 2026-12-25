@@ -31,7 +31,7 @@ func DefaultModules(b Backends) []Module {
 	out := OutputModule()
 	out.RegisterInboxField("folder", inboxFolderField)
 	registerP2OutputKinds(out, b)
-	return []Module{LLMModule(b), ToolModule(b), StateModule(), out, LogModule(), ToolWriteModule(b), MCPModule(b), AgentModule(b),
+	return []Module{LLMModule(b), ToolModule(b), StateModule(b), out, LogModule(), ToolWriteModule(b), MCPModule(b), AgentModule(b),
 		AskModule(b), ShellModule(b), SessionModule(b), BuiltinModule(b)}
 }
 

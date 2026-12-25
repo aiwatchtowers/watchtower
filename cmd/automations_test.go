@@ -370,6 +370,28 @@ func TestAutomationsCLI_DryRunPrintsSteps(t *testing.T) {
 	assert.Equal(t, 1, c.gen.CallCount())
 }
 
+// The sources kept beside a state value are the engine's: the owner sees the value.
+func TestAutomationsCLI_StepsShowAStateValueAlone(t *testing.T) {
+	c := newAutoCLI(t)
+	a := c.confirmedRecipe(t, "digest", autoCLIRecipeText(`state.set("seen", "kept text"); state.get("seen"); return 1`))
+	dry, err := runAutomations(t, "dry-run", idArg(a.ID))
+	require.NoError(t, err, dry)
+	runs := c.runs(t, a.ID)
+	require.Len(t, runs, 1)
+	stored, err := c.d.ListAutomationRunSteps(runs[0].ID)
+	require.NoError(t, err)
+	require.Contains(t, stored[len(stored)-1].ResultSummary, "raw_sources")
+
+	text, err := runAutomations(t, "steps", idArg(runs[0].ID))
+	require.NoError(t, err)
+	for _, out := range []string{dry, text} {
+		assert.Contains(t, out, `state get [ok] — "kept text"`)
+		assert.NotContains(t, out, "raw_sources")
+	}
+	rows := runAutomationsJSONList(t, "steps", idArg(runs[0].ID))
+	assert.Equal(t, `"kept text"`, rows[len(rows)-1]["result_summary"])
+}
+
 func TestAutomationsCLI_DryRunUnconfirmedRefusedUnderAgentMarkers(t *testing.T) {
 	for _, marker := range agentEnvMarkers {
 		t.Run(marker, func(t *testing.T) {

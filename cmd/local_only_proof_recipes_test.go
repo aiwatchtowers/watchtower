@@ -90,17 +90,58 @@ func readsAll(e *proofEnv) string {
 
 const readsAllPermissions = "  - tool:list_messages\n  - tool:get_email\n  - tool:get_transcript\n"
 
-// runRecipe runs a recipe of the owner that read raw text of every source. A
-// session() step waits for the app, which starts a cloud agent with what the
-// step holds: that is recorded as sent, and the run ends there.
+// runRecipe runs a recipe of the owner that read raw text of every source.
 func runRecipe(t *testing.T, e *proofEnv, permissions, script string, opts automationstest.SeedOptions) {
 	t.Helper()
+	runAutomation(t, e, seedRecipe(t, e, permissions, readsAll(e)+script, opts))
+}
+
+// runKept runs a recipe twice: the first run reads every source and keeps the
+// text in its state, the second reads none and hands over what was kept.
+func runKept(t *testing.T, e *proofEnv, permissions, script string, opts automationstest.SeedOptions) {
+	t.Helper()
+	id := seedRecipe(t, e, permissions, keepsAll(e)+script, opts)
+	first := runAutomation(t, e, id)
+	require.Equal(t, db.RunSucceeded, first.Status, first.Error)
+	require.Empty(t, e.cloud.starts(t), "the first run only keeps the text")
+	second := runAutomation(t, e, id)
+	if len(e.ticked) > 0 {
+		assert.Equal(t, db.RunFailed, second.Status)
+		assert.Contains(t, second.Error, "with state.get()")
+	}
+}
+
+// keepsAll ends a script's first run once it kept what it read; a later run has
+// the text in kept.
+func keepsAll(e *proofEnv) string {
+	return `const kept = state.get("seen");
+if (kept === undefined) {
+` + readsAll(e) + `state.set("seen", seen);
+return "kept";
+}
+`
+}
+
+func seedRecipe(t *testing.T, e *proofEnv, permissions, script string, opts automationstest.SeedOptions) int64 {
+	t.Helper()
 	recipe := "---\nname: Proof\ntrigger:\n  manual: true\npermissions:\n" + readsAllPermissions + permissions +
-		"outputs: [report]\n---\nA recipe of the proof.\n\n```js\n" + readsAll(e) + script + "\n```\n"
+		"outputs: [report]\n---\nA recipe of the proof.\n\n```js\n" + script + "\n```\n"
 	opts.Slug = "proof"
-	a := automationstest.SeedAutomation(t, e.d, recipe, opts)
-	id, _, err := e.d.EnqueueAutomationRun(db.EnqueueRequest{AutomationID: a.ID, Trigger: db.TriggerManual, Now: time.Now()})
+	return automationstest.SeedAutomation(t, e.d, recipe, opts).ID
+}
+
+// runAutomation runs automation once and returns the run. A session() step waits
+// for the app, which starts a cloud agent with what the step holds: that is
+// recorded as sent, and the run ends there.
+func runAutomation(t *testing.T, e *proofEnv, automation int64) *db.AutomationRun {
+	t.Helper()
+	id, _, err := e.d.EnqueueAutomationRun(db.EnqueueRequest{AutomationID: automation, Trigger: db.TriggerManual, Now: time.Now()})
 	require.NoError(t, err)
+	stored := func() *db.AutomationRun {
+		run, err := e.d.GetAutomationRun(id)
+		require.NoError(t, err)
+		return run
+	}
 	gen, closeGen := cliPooledGenerator(e.cfg)
 	defer closeGen()
 	exec := automations.NewExecutor(e.d, automationBackends(e.cfg, e.d, gen), automations.ExecutorOptions{})
@@ -117,7 +158,7 @@ func runRecipe(t *testing.T, e *proofEnv, permissions, script string, opts autom
 		select {
 		case err := <-ended:
 			require.NoError(t, err)
-			return
+			return stored()
 		case <-poll.C:
 		}
 		pending, err := e.d.PendingAutomationSessionSteps()
@@ -126,7 +167,7 @@ func runRecipe(t *testing.T, e *proofEnv, permissions, script string, opts autom
 			e.cloud.record(t, fmt.Sprintf("%+v", pending))
 			cancel()
 			<-ended
-			return
+			return stored()
 		}
 	}
 }
@@ -172,6 +213,17 @@ var recipePaths = []proofPath{
 		runRecipe(t, e, "  - session:start\n", `return session({prompt: "Handle this: " + seen.slice(0, 1500) + seen.slice(-1500), wait: "none"}).status;`,
 			automationstest.SeedOptions{Scope: automations.Scope{Kind: automations.ScopeWorkbench, WorkbenchID: wb}})
 	}},
+	{name: "agent with text an earlier run kept", noLocal: true, shows: readBy, run: func(t *testing.T, e *proofEnv) {
+		runKept(t, e, "  - agent:run\n  - llm:light\n", `return agent("Handle this: " + kept).text;`, automationstest.SeedOptions{})
+	}},
+	{name: "agent with all an earlier run kept", noLocal: true, shows: readBy, run: func(t *testing.T, e *proofEnv) {
+		runKept(t, e, "  - agent:run\n  - llm:light\n", `return agent("Handle this: " + JSON.stringify(state.all())).text;`, automationstest.SeedOptions{})
+	}},
+	{name: "session with text an earlier run kept", noLocal: true, shows: readBy, run: func(t *testing.T, e *proofEnv) {
+		wb := proofWorkbench(t, e)
+		runKept(t, e, "  - session:start\n", `return session({prompt: "Handle this: " + kept.slice(0, 1500) + kept.slice(-1500), wait: "none"}).status;`,
+			automationstest.SeedOptions{Scope: automations.Scope{Kind: automations.ScopeWorkbench, WorkbenchID: wb}})
+	}},
 	{name: "brief.compose with text the script read", tags: []string{"briefing.daily"}, shows: readBy, run: func(t *testing.T, e *proofEnv) {
 		ownCopy(t, e, morningBriefID, "morning_brief", "  - builtin:brief.compose\n", `brief.compose({prompt: builtin.defaultPrompt("brief") + "\nAlso:\n" + seen});`)
 		e.cli(t, "briefing", "generate")
@@ -195,29 +247,165 @@ var recipePaths = []proofPath{
 		e.cli(t, "reaction-commands", "poll")
 	}},
 	{name: "track.scan with text the script read", tags: []string{"customtrack.run"}, shows: readBy, run: func(t *testing.T, e *proofEnv) {
-		scanMine(t, e)
+		scanMine(t, e, scansWhatItRead(e))
+	}},
+	{name: "track.scan with text an earlier run kept", tags: []string{"customtrack.run"}, shows: readBy, run: func(t *testing.T, e *proofEnv) {
+		id := scanMine(t, e, keepsAll(e)+"track.scan({ instruction: instruction + kept });")
+		require.Empty(t, e.cloud.starts(t), "the first run only keeps the text")
+		e.cli(t, "tracks", "scan", fmt.Sprint(id))
 	}},
 	{name: "track.scan over the past with text the script read", tags: []string{"customtrack.shortlist"}, shows: readBy, run: func(t *testing.T, e *proofEnv) {
-		scanMine(t, e, "--since", utc(time.Now().AddDate(0, 0, -20)))
+		scanMine(t, e, scansWhatItRead(e), "--since", utc(time.Now().AddDate(0, 0, -20)))
 	}},
 }
 
-// scanMine scans a track whose watch recipe was changed by the owner to add
-// what it read to the instruction.
-func scanMine(t *testing.T, e *proofEnv, args ...string) {
+// scansWhatItRead adds what the script read to the instruction.
+func scansWhatItRead(e *proofEnv) string {
+	return readsAll(e) + "track.scan({ instruction: instruction + seen });"
+}
+
+// scanMine scans a track in whose watch recipe the owner put script in place of
+// the scan, and returns the track's id.
+func scanMine(t *testing.T, e *proofEnv, script string, args ...string) int {
 	t.Helper()
 	e.moved(t, customTracksID)
 	id, a := e.watchedTrack(t, "the budget")
 	e.exec(t, `UPDATE tracks SET last_run_at = ? WHERE id = ?`, utc(time.Now().Add(-time.Hour)), id)
 	text, err := os.ReadFile(a.Path)
 	require.NoError(t, err)
-	mine := strings.Replace(string(text), "track.scan({ instruction });", readsAll(e)+"track.scan({ instruction: instruction + seen });", 1)
+	mine := strings.Replace(string(text), "track.scan({ instruction });", script, 1)
 	mine = strings.Replace(mine, "permissions:\n", "permissions:\n"+readsAllPermissions, 1)
 	require.NotEqual(t, string(text), mine)
 	a = e.handEdit(t, a, []byte(mine))
 	require.Empty(t, a.ParseError)
 	require.NoError(t, e.d.ConfirmAutomation(a.ID, a.ApprovalHash, time.Now()))
 	e.cli(t, append([]string{"tracks", "scan", fmt.Sprint(id)}, args...)...)
+	return id
+}
+
+// The track keeps the instruction its scan was given, for the owner's screen. An
+// agent that reads the track gets it only while no source the recipe may read is
+// ticked.
+func TestLocalOnlyProof_WatchInstructionStaysOnThisMac(t *testing.T) {
+	scan := "track.scan({ instruction: instruction + "
+	for name, script := range map[string]func(e *proofEnv) string{
+		"read in this run":        scansWhatItRead,
+		"kept by an earlier run":  func(e *proofEnv) string { return keepsAll(e) + scan + "kept });" },
+		"all an earlier run kept": func(e *proofEnv) string { return keepsAll(e) + scan + "JSON.stringify(state.all()) });" },
+	} {
+		for _, ticked := range [][]string{nil, proofSources} {
+			t.Run(name+", ticked "+strings.Join(ticked, "+"), func(t *testing.T) {
+				e := newProofEnv(t, proofRun{provider: "claude", ticked: ticked}, nil)
+				id := scanMine(t, e, script(e))
+				e.cli(t, "tracks", "scan", fmt.Sprint(id))
+				assert.NotEmpty(t, marksIn(joinStarts(e.cloud.starts(t))+e.local.payload()), "a scan had the text")
+				tr, err := e.d.GetTrackByID(id)
+				require.NoError(t, err)
+				assert.Subset(t, marksIn(tr.Instruction), readBy, "the owner's screen shows it")
+				for _, text := range mcpResults(t, []toolUse{{"get_track", fmt.Sprintf(`{"id":%d}`, id)}, {"list_tracks", `{}`}}, "--config", flagConfig) {
+					assert.Contains(t, text, "Refund decision")
+					if len(ticked) == 0 {
+						assert.Subset(t, marksIn(text), readBy)
+						continue
+					}
+					assert.Empty(t, marksIn(text))
+					assert.Contains(t, text, "kept on this Mac")
+				}
+			})
+		}
+	}
+}
+
+// A watch that lost its read permissions still scans with what it kept before.
+func TestLocalOnlyProof_WatchInstructionAfterThePermissionIsGone(t *testing.T) {
+	e := newProofEnv(t, proofRun{provider: "claude", ticked: proofSources}, nil)
+	id := scanMine(t, e, keepsAll(e)+"track.scan({ instruction: instruction + kept });")
+	tr, err := e.d.GetTrackByID(id)
+	require.NoError(t, err)
+	a, err := e.d.GetAutomation(tr.AutomationID)
+	require.NoError(t, err)
+	text, err := os.ReadFile(a.Path)
+	require.NoError(t, err)
+	require.Contains(t, string(text), readsAllPermissions)
+	a = e.handEdit(t, a, []byte(strings.Replace(string(text), readsAllPermissions, "", 1)))
+	require.Empty(t, a.ParseError)
+	require.NoError(t, e.d.ConfirmAutomation(a.ID, a.ApprovalHash, time.Now()))
+	e.cli(t, "tracks", "scan", fmt.Sprint(id))
+	tr, err = e.d.GetTrackByID(id)
+	require.NoError(t, err)
+	require.Subset(t, marksIn(tr.Instruction), readBy, "the owner's screen shows it")
+	for _, text := range mcpResults(t, []toolUse{{"get_track", fmt.Sprintf(`{"id":%d}`, id)}, {"list_tracks", `{}`}}, "--config", flagConfig) {
+		assert.Contains(t, text, "Refund decision")
+		assert.Empty(t, marksIn(text))
+		assert.Contains(t, text, "kept on this Mac")
+	}
+}
+
+// The recipe Watchtower writes for a watch reads nothing raw: its instruction is
+// the owner's own words and stays readable.
+func TestLocalOnlyProof_OwnWatchInstructionStaysReadable(t *testing.T) {
+	e := newProofEnv(t, proofRun{provider: "claude", ticked: proofSources}, nil)
+	e.moved(t, customTracksID)
+	id, a := e.watchedTrack(t, "the budget of acme")
+	texts := mcpResults(t, []toolUse{{"get_track", fmt.Sprintf(`{"id":%d}`, id)}, {"list_tracks", `{}`}}, "--config", flagConfig)
+	t.Setenv(agentEnvMarkers[0], "1")
+	_, shown := e.cli(t, "automations", "show", fmt.Sprint(a.ID), "--json")
+	for _, text := range append(texts, shown) {
+		assert.Contains(t, text, "the budget of acme")
+	}
+}
+
+// A script can put what it read into the error it ends with. The commands that
+// print a run's error print it to the owner, and to an agent only while nothing
+// is ticked.
+func TestLocalOnlyProof_RunErrorUnderAgent(t *testing.T) {
+	const fails = "throw new Error(seen.slice(0, 1500) + seen.slice(-1500));"
+	built := func(id, trigger, permission string, args ...string) func(*testing.T, *proofEnv) (int, string) {
+		return func(t *testing.T, e *proofEnv) (int, string) {
+			ownCopy(t, e, id, trigger, "  - builtin:"+permission+"\n", fails)
+			return e.cli(t, args...)
+		}
+	}
+	for name, run := range map[string]func(*testing.T, *proofEnv) (int, string){
+		"briefing generate": built(morningBriefID, "morning_brief", "brief.compose", "briefing", "generate"),
+		"day-plan generate": built(morningBriefID, "morning_brief", "plan.compose", "day-plan", "generate"),
+		"tracks generate":   built(trackMyThreadsID, "tracks", "tracks.extract", "tracks", "generate"),
+		"tracks generate, progress": built(trackMyThreadsID, "tracks", "tracks.extract",
+			"tracks", "generate", "--progress-json"),
+		"ideas mine":           built(ideaFinderID, "ideas", "ideas.consolidate", "ideas", "mine"),
+		"ideas mine, the past": built(ideaFinderID, "ideas", "ideas.consolidate", "ideas", "mine", "--from", "2026-01-01"),
+		"tracks scan": func(t *testing.T, e *proofEnv) (int, string) {
+			id := scanMine(t, e, readsAll(e)+fails)
+			return e.cli(t, "tracks", "scan", fmt.Sprint(id))
+		},
+	} {
+		for _, c := range []struct {
+			name   string
+			agent  bool
+			ticked []string
+			hidden bool
+		}{
+			{"agent, nothing ticked", true, nil, false},
+			{"agent, ticked", true, proofSources, true},
+			{"owner, ticked", false, proofSources, false},
+		} {
+			t.Run(name+"/"+c.name, func(t *testing.T) {
+				e := newProofEnv(t, proofRun{provider: "claude", ticked: c.ticked}, nil)
+				if c.agent {
+					t.Setenv(agentEnvMarkers[0], "1")
+				}
+				code, out := run(t, e)
+				assert.NotZero(t, code)
+				if c.hidden {
+					assert.Empty(t, marksIn(e.printed.String()))
+					assert.Contains(t, out, "kept on this Mac")
+					return
+				}
+				assert.NotEmpty(t, marksIn(out), "%.600s", out)
+				assert.NotContains(t, out, "kept on this Mac")
+			})
+		}
+	}
 }
 
 func proofWorkbench(t *testing.T, e *proofEnv) int64 {

@@ -87,6 +87,15 @@ func noteRawHidden(cmd *cobra.Command, n int, hidden []string) {
 	}
 }
 
+// runErrorText is the error of an automation's run as this process may print it:
+// the script words it, so it can quote what the run read.
+func runErrorText(text string) string {
+	if hidden := rawHiddenFromAgent(nil); len(hidden) > 0 && hideText(&text) {
+		return text + ": " + tools.KeptOnThisMac(hidden...)
+	}
+	return text
+}
+
 // hideText replaces each non-empty field with tools.HiddenText and reports
 // whether it replaced any.
 func hideText(fields ...*string) bool {

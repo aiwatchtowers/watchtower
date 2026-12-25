@@ -62,6 +62,8 @@ type Server struct {
 	resultCheck func(result []byte) error
 	readSession string
 	hidden      func() []string
+	// recipeSources is WithRecipeSources' function.
+	recipeSources func(automationID int64) []string
 }
 
 // ServerOption customizes NewServer additively, so existing call sites keep
@@ -125,6 +127,12 @@ func WithHiddenSources(fn func() []string) ServerOption {
 	return func(srv *Server) { srv.hidden = fn }
 }
 
+// WithRecipeSources sets what a recipe may read of those sources
+// (tools.Registry.SetRecipeSources) on whichever registry the server mounts.
+func WithRecipeSources(fn func(automationID int64) []string) ServerOption {
+	return func(srv *Server) { srv.recipeSources = fn }
+}
+
 // NewServer builds an MCP server over the given database and registers every
 // domain tool.
 func NewServer(database *db.DB, opts ...ServerOption) *Server {
@@ -148,6 +156,9 @@ func NewServer(database *db.DB, opts ...ServerOption) *Server {
 	}
 	if srv.hidden != nil {
 		srv.registry.SetHiddenSources(srv.hidden)
+	}
+	if srv.recipeSources != nil {
+		srv.registry.SetRecipeSources(srv.recipeSources)
 	}
 	// The dependency-carrying read tools (memory_*, load_skill) cannot sit in the
 	// zero-arg ReadTools() list — they close over the vault path, skills dir and

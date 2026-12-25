@@ -11,6 +11,7 @@ import (
 
 	"github.com/google/jsonschema-go/jsonschema"
 
+	"watchtower/internal/automations"
 	"watchtower/internal/db"
 	"watchtower/internal/tools"
 )
@@ -235,9 +236,10 @@ func getAutomationRun(database *db.DB, call tools.Call) (any, error) {
 	}
 	stepOut := make([]map[string]any, len(steps))
 	for i, s := range steps {
-		call.HideRaw(&s.ResultSummary, "")
+		shown := automations.ShownStepResult(s)
+		call.HideRaw(&shown, "")
 		call.HideRaw(&s.Error, "")
-		res, cut := capRunes(s.ResultSummary)
+		res, cut := capRunes(shown)
 		m := map[string]any{"seq": s.Seq, "kind": s.Kind, "status": s.Status, "error": s.Error, "result": res}
 		if cut {
 			m["truncated"] = true

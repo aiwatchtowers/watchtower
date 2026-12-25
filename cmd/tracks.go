@@ -1232,7 +1232,7 @@ func scanWatch(ctx context.Context, database *db.DB, runner *builtin.Runner, aut
 	case err != nil:
 		return fmt.Errorf("scan failed: %w", err)
 	case run.Status != db.RunSucceeded:
-		return wait.or(fmt.Errorf("scan failed: run #%d %s: %s", run.ID, run.Status, run.Error))
+		return wait.or(fmt.Errorf("scan failed: run #%d %s: %s", run.ID, run.Status, runErrorText(run.Error)))
 	}
 	return nil
 }

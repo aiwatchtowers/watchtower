@@ -280,6 +280,9 @@ func ideaFinderPrompt(ctx context.Context, cfg *config.Config, database *db.DB, 
 	name := builtinName(ideaFinderID)
 	captured, err := builtin.CapturePrompts(ctx, cliBuiltinBackends(cfg, database, gen, logger, cliBuiltinPipes{}), a)
 	if err != nil {
+		if !errors.Is(err, automations.ErrNotRunnable) && len(rawHiddenFromAgent(cfg)) > 0 {
+			return "", fmt.Errorf("%s: %s", name, runErrorText(err.Error())) // the dry run's error is in it
+		}
 		return "", builtinNowError(name, err)
 	}
 	prompt, ok := captured["ideas.consolidate"]

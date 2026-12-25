@@ -137,12 +137,18 @@ func runReactionCommandsList(cmd *cobra.Command, _ []string) error {
 		fmt.Fprintln(cmd.OutOrStdout(), "no reaction commands yet")
 		return nil
 	}
+	hidden, hiddenCount := rawHiddenFromAgent(nil), 0
 	w := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 2, 2, ' ', 0)
 	fmt.Fprintln(w, "ID\tEMOJI\tCHANNEL\tTS\tSTATUS\tACTION\tERROR")
 	for _, r := range rows {
+		// The error can be that of the Reactions recipe's run.
+		if len(hidden) > 0 && hideText(&r.Error) {
+			hiddenCount++
+		}
 		fmt.Fprintf(w, "%d\t%s\t%s\t%s\t%s\t%d\t%s\n",
 			r.ID, r.Emoji, r.ChannelID, r.MessageTS, r.Status, r.ActionID, r.Error)
 	}
+	noteRawHidden(cmd, hiddenCount, hidden)
 	return w.Flush()
 }
 

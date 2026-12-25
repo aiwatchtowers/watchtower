@@ -154,6 +154,11 @@ func refuseKept(sources, hidden []string, hint string) error {
 // server is open is hidden from its next call. Without it nothing is hidden.
 func (r *Registry) SetHiddenSources(fn func() []string) { r.hiddenSources = fn }
 
+// SetRecipeSources sets where the registry learns which sources' raw text the
+// script of an automation may read: the instruction it gave its track can hold
+// that text. Without it such an instruction may hold any.
+func (r *Registry) SetRecipeSources(fn func(automationID int64) []string) { r.recipeSources = fn }
+
 // HiddenFor returns the sources whose raw text a call bound to b may not read.
 func (r *Registry) HiddenFor(b Binding) []string {
 	if b.LocalModel || r.hiddenSources == nil {
@@ -198,7 +203,7 @@ func (r *Registry) executeRead(ctx context.Context, t *Tool, args json.RawMessag
 			return nil, err
 		}
 	}
-	return t.Execute(ctx, r.db, Call{Args: args, Binding: b, hidden: hidden})
+	return t.Execute(ctx, r.db, Call{Args: args, Binding: b, hidden: hidden, recipeSources: r.recipeSources})
 }
 
 // Hides reports whether this call may not read source's raw text.
@@ -262,13 +267,40 @@ func hideMeetingSnippets(call Call, meetings []taskMeeting) {
 	}
 }
 
-// hideTrack drops a track's quotes from a call that may not read them. They
-// are Slack messages: tracks are extracted from Slack alone (tracks.extract_batch)
-// and a ref without a Slack ts is dropped there.
+// hideTrack drops a track's raw text from a call that may not read it. Its
+// quotes are Slack messages: tracks are extracted from Slack alone
+// (tracks.extract_batch) and a ref without a Slack ts is dropped there.
 func hideTrack(call Call, t *db.Track) {
 	if call.Hides(config.LocalOnlySlack) {
 		t.SourceRefs = hideTrackQuotes(t.SourceRefs)
 	}
+	if len(call.hidden) > 0 {
+		HideWatchInstruction(t, call.recipeSources, call.hidden)
+	}
+}
+
+// HideWatchInstruction replaces the instruction of a track bound to a watch
+// recipe with KeptOnThisMac's text when the recipe may read a hidden source, and
+// returns those sources: its script words the instruction, so it can quote what
+// it read. An instruction the owner wrote for a track of no recipe stays.
+func HideWatchInstruction(t *db.Track, recipeSources func(automationID int64) []string, hidden []string) []string {
+	if t.AutomationID == 0 || t.Instruction == "" {
+		return nil
+	}
+	sources := AllLocalSources()
+	if recipeSources != nil {
+		sources = recipeSources(t.AutomationID)
+	}
+	var kept []string
+	for _, s := range hidden {
+		if slices.Contains(sources, s) {
+			kept = append(kept, s)
+		}
+	}
+	if len(kept) > 0 {
+		t.Instruction = KeptOnThisMac(kept...)
+	}
+	return kept
 }
 
 // hideTrackQuotes drops the quoted text from a track's source refs, keeping

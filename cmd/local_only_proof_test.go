@@ -62,8 +62,8 @@ import (
 // Known limits of the design. They are not leaks and nothing here tests them:
 //   - what mcp() and shell() of a recipe return or are given: the server and the
 //     command are the owner's own, and the run cannot know what they hold;
-//   - what an earlier run of an automation left in `state` or on a card: the
-//     script wrote it itself and it carries no source;
+//   - what an earlier run of an automation left on a card: the script wrote it
+//     itself and it carries no source;
 //   - text processed before the tick, and what a cloud model was sent before it:
 //     nothing is recalled;
 //   - short quotes in processed text (digest topics, briefs, recaps, targets):
@@ -225,12 +225,15 @@ func (l *callLog) Write(c llmusage.Call) error {
 }
 
 // cloudTags are the tags of the calls Claude and Codex got, in order.
-func (l *callLog) cloudTags() []string {
+func (l *callLog) cloudTags() []string { return l.tagsOf("claude", "codex") }
+
+// tagsOf are the tags of the calls providers got, in order.
+func (l *callLog) tagsOf(providers ...string) []string {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	var out []string
 	for _, c := range l.calls {
-		if c.Provider == "claude" || c.Provider == "codex" {
+		if slices.Contains(providers, c.Provider) {
 			out = append(out, c.Purpose)
 		}
 	}

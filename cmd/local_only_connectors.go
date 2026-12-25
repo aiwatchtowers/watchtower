@@ -3,13 +3,16 @@ package cmd
 import (
 	"context"
 	"errors"
+	"log"
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	"watchtower/internal/ai"
 	"watchtower/internal/chat"
 	"watchtower/internal/config"
+	"watchtower/internal/localonly"
 	"watchtower/internal/tools"
 )
 
@@ -22,11 +25,35 @@ import (
 // outlive a change of it. Where the file does not say (config.ReadLocalOnly's rule),
 // every source is kept on this Mac.
 func currentLocalOnly() config.LocalOnlyConfig {
+	setting, _ := readCurrentLocalOnly()
+	return setting
+}
+
+// localOnlyUnread is the read error logged last, "" after a good read. The
+// setting is read for every turn and call, so one trouble is one line.
+var localOnlyUnread atomic.Value
+
+// readCurrentLocalOnly is currentLocalOnly with the read error, for a caller
+// that tells somebody why everything is kept.
+func readCurrentLocalOnly() (config.LocalOnlyConfig, error) {
 	ai, err := localOnlySettings()
 	if err != nil {
-		return config.LocalOnlyConfig{Enabled: true, Sources: tools.AllLocalSources()}
+		if localOnlyUnread.Swap(err.Error()) != err.Error() {
+			log.Printf("On This Mac Only: every source is kept on this Mac: %v", err)
+		}
+		return config.LocalOnlyConfig{Enabled: true, Sources: tools.AllLocalSources()}, err
 	}
-	return ai.LocalOnly
+	localOnlyUnread.Store("")
+	return ai.LocalOnly, nil
+}
+
+// whyKept is refusal with the reason in front when err says that the setting
+// cannot be read: the owner may have ticked nothing.
+func whyKept(refusal string, err error) string {
+	if err == nil {
+		return refusal
+	}
+	return localonly.SettingsUnread.Text() + ". " + refusal
 }
 
 // tickedSources are the sources rule keeps on this Mac, in display order.
@@ -110,10 +137,12 @@ func effectiveDisabledConnectors(cfg *config.Config, known ...chat.MCPServerStat
 // the account got after the session started is refused too.
 func keptConnectorRefusal(rule config.LocalOnlyConfig) func(server, tool string) string {
 	return func(server, tool string) string {
-		if source := keptConnectorSource(rule, server, tool); source != "" {
-			return tools.KeptOnThisMac(source)
+		source := keptConnectorSource(rule, server, tool)
+		if source == "" {
+			return ""
 		}
-		return ""
+		_, err := readCurrentLocalOnly()
+		return whyKept(tools.KeptOnThisMac(source), err)
 	}
 }
 
@@ -255,19 +284,32 @@ func refuseWholeDatabaseAI(rule config.LocalOnlyConfig) error {
 	return errors.New(tools.KeptOnThisMac(ticked...) + " Ask in the chat in the Watchtower app instead.")
 }
 
-// wholeDatabaseProvider asks refuseWholeDatabaseAI before every call: the REPL
+// wholeDatabaseRefusal is refuseWholeDatabaseAI by the setting as it is now. cfg
+// is the config the command has loaded, nil when it has none at hand.
+func wholeDatabaseRefusal(cfg *config.Config) error {
+	if cfg != nil {
+		noteLocalOnly(localOnlyPath(), cfg.AI.LocalOnly)
+	}
+	rule, unread := readCurrentLocalOnly()
+	if err := refuseWholeDatabaseAI(rule); err != nil {
+		return errors.New(whyKept(err.Error(), unread))
+	}
+	return nil
+}
+
+// wholeDatabaseProvider asks wholeDatabaseRefusal before every call: the REPL
 // stays open while the owner changes the setting.
 type wholeDatabaseProvider struct{ inner ai.Provider }
 
 func (p wholeDatabaseProvider) Query(ctx context.Context, systemPrompt, userMessage, sessionID string) (<-chan ai.StreamChunk, <-chan error, <-chan string) {
-	if err := refuseWholeDatabaseAI(currentLocalOnly()); err != nil {
+	if err := wholeDatabaseRefusal(nil); err != nil {
 		return newRefusedProvider(err).Query(ctx, systemPrompt, userMessage, sessionID)
 	}
 	return p.inner.Query(ctx, systemPrompt, userMessage, sessionID)
 }
 
 func (p wholeDatabaseProvider) QuerySync(ctx context.Context, systemPrompt, userMessage, sessionID string) (string, *ai.Usage, error) {
-	if err := refuseWholeDatabaseAI(currentLocalOnly()); err != nil {
+	if err := wholeDatabaseRefusal(nil); err != nil {
 		return "", nil, err
 	}
 	return p.inner.QuerySync(ctx, systemPrompt, userMessage, sessionID)

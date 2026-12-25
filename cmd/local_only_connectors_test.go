@@ -1,10 +1,12 @@
 package cmd
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"io"
+	"log"
 	"os"
 	"path/filepath"
 	"strings"
@@ -78,6 +80,35 @@ func TestCurrentLocalOnly_UnreadableMeansEverySource(t *testing.T) {
 
 	require.NoError(t, os.WriteFile(path, []byte(tickedYAML(false, "slack")), 0o600))
 	assert.False(t, currentLocalOnly().Covers(config.LocalOnlySlack), "the switch is off")
+}
+
+// An unreadable setting keeps everything, which may surprise an owner who
+// ticked nothing: the log says why once, and so does each refusal.
+func TestCurrentLocalOnly_UnreadableSaysSo(t *testing.T) {
+	path := localOnlyConfigFile(t, tickedYAML(true, "slack"))
+	require.Len(t, tickedSources(currentLocalOnly()), 1)
+	refuse := keptConnectorRefusal(currentLocalOnly())
+	require.Equal(t, tools.KeptOnThisMac("slack"), refuse("claude.ai Slack", ""))
+
+	var logged bytes.Buffer
+	log.SetOutput(&logged)
+	t.Cleanup(func() { log.SetOutput(os.Stderr) })
+	require.NoError(t, os.WriteFile(path, []byte("ai: ["), 0o600))
+	for range 3 {
+		currentLocalOnly()
+	}
+	assert.Equal(t, 1, strings.Count(logged.String(), "every source is kept on this Mac"))
+
+	const unread = "Watchtower's settings can't be read"
+	assert.Contains(t, refuse("claude.ai Slack", ""), unread)
+	assert.Empty(t, refuse("claude.ai Linear", ""))
+	assert.ErrorContains(t, wholeDatabaseRefusal(nil), unread)
+
+	require.NoError(t, os.WriteFile(path, []byte(tickedYAML(true, "slack")), 0o600))
+	currentLocalOnly()
+	require.NoError(t, os.WriteFile(path, []byte("ai: ["), 0o600))
+	currentLocalOnly()
+	assert.Equal(t, 2, strings.Count(logged.String(), "every source is kept on this Mac"), "a new trouble is a new line")
 }
 
 // A process that never saw the switch on is not held up by a file broken

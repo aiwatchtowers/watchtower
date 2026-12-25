@@ -70,6 +70,56 @@ func TestLock_WaitingButtonRunsBeforeTheNextBackgroundCall(t *testing.T) {
 	})
 }
 
+// coldModel makes the first load take d; the loads after it find the model
+// loaded.
+func (r *rig) coldModel(d time.Duration) {
+	var loads atomic.Int64
+	r.d.CheckLocal = func(context.Context, string, string) (ollama.State, error) {
+		if loads.Add(1) == 1 {
+			time.Sleep(d)
+		}
+		return r.state, nil
+	}
+}
+
+// A button counts from the moment it is pressed, also while its model loads.
+func TestLock_ButtonGoesBeforeALaterBackgroundCallOnAColdModel(t *testing.T) {
+	r := newRig(t, config.LocalOnlySlack)
+	r.coldModel(2 * time.Minute)
+	g := r.wrap()
+	synctest.Test(t, func(t *testing.T) {
+		var order recorder
+		r.local.on = func(ctx context.Context, _ int, _ string) (string, error) {
+			tag, _ := digest.SourceFromContext(ctx)
+			order.add(tag)
+			return localReply, nil
+		}
+		var wg sync.WaitGroup
+		for _, ctx := range []context.Context{button("inbox.style_sample"), background("digest.channel")} {
+			wg.Go(func() {
+				_, err := call(ctx, g)
+				assert.NoError(t, err)
+			})
+			time.Sleep(time.Second)
+		}
+		wg.Wait()
+		assert.Equal(t, []string{"inbox.style_sample", "digest.channel"}, order.all())
+	})
+}
+
+func TestLock_LoadingIsNotPartOfAButtonsTenMinutes(t *testing.T) {
+	r := newRig(t, config.LocalOnlySlack)
+	r.coldModel(4 * time.Minute)
+	g := r.wrap()
+	synctest.Test(t, func(t *testing.T) {
+		unlock, err := fsutil.LockFile(context.Background(), r.lockPath(lockFile))
+		require.NoError(t, err)
+		time.AfterFunc(13*time.Minute, unlock)
+		_, err = call(button("inbox.style_sample"), g)
+		assert.NoError(t, err, "it waited nine minutes for the running call")
+	})
+}
+
 type callName struct{}
 
 func TestLock_ButtonGivesUpAfterTenMinutes(t *testing.T) {

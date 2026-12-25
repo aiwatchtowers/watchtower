@@ -66,6 +66,13 @@ var localOnlyDecisions = map[string]rawDecision{
 	"automations runs":             {rawFilters, "error, summary and start-form values"},
 	"automations steps":            {rawFilters, "arguments, results and errors of each step"},
 	"automations dry-run":          {rawFilters, "error and step results"},
+	"automations show":             {rawFilters, "the instruction a watch gave its track (--json)"},
+	"briefing generate":            {rawFilters, "the error of the recipe's run"},
+	"day-plan generate":            {rawFilters, "the error of the recipe's run"},
+	"tracks generate":              {rawFilters, "the error of the recipe's run"},
+	"tracks scan":                  {rawFilters, "the error of the recipe's run"},
+	"ideas mine":                   {rawFilters, "the error of the recipe's run"},
+	"reaction-commands list":       {rawFilters, "the error of the recipe's run"},
 
 	"actions approve":      {rawOwnerOnly, "the owner's decision"},
 	"actions apply":        {rawOwnerOnly, "the owner's decision"},
@@ -83,7 +90,6 @@ var localOnlyDecisions = map[string]rawDecision{
 	"workbench brief": {rawElsewhere, "its recent documents use the knowledge search filter"},
 
 	"briefing":                             {rawProcessed, "the AI's briefing"},
-	"briefing generate":                    {rawProcessed, "the AI's briefing"},
 	"briefing list":                        {rawProcessed, "dates and counts"},
 	"calendar":                             {rawProcessed, "calendar events are not a source that can be ticked"},
 	"calendar events":                      {rawProcessed, "calendar events are not a source that can be ticked"},
@@ -93,7 +99,6 @@ var localOnlyDecisions = map[string]rawDecision{
 	"chat title":                           {rawProcessed, "a title the AI wrote"},
 	"catchup feedback":                     {rawProcessed, "ids and the status of a new recap"},
 	"day-plan":                             {rawProcessed, "the AI's plan"},
-	"day-plan generate":                    {rawProcessed, "the AI's plan"},
 	"day-plan list":                        {rawProcessed, "dates and counts"},
 	"day-plan show":                        {rawProcessed, "the AI's plan"},
 	"decisions":                            {rawProcessed, "digest decisions, written by the AI"},
@@ -120,7 +125,6 @@ var localOnlyDecisions = map[string]rawDecision{
 	"people":                               {rawProcessed, "the AI's cards"},
 	"profile":                              {rawProcessed, "the owner's own profile"},
 	"profile style-sample":                 {rawProcessed, "one line saying it is done"},
-	"reaction-commands list":               {rawProcessed, "channel, timestamp and outcome"},
 	"targets":                              {rawProcessed, "targets stay readable"},
 	"targets extract":                      {rawProcessed, "targets the AI wrote"},
 	"targets generate":                     {rawProcessed, "details the AI wrote"},
@@ -133,7 +137,6 @@ var localOnlyDecisions = map[string]rawDecision{
 	"tracks":                               {rawProcessed, "the tracks' own text"},
 	"tracks create":                        {rawProcessed, "a title the AI wrote"},
 	"tracks events":                        {rawProcessed, "summaries the AI wrote; source_refs are links"},
-	"tracks scan":                          {rawProcessed, "as tracks events"},
 	"tracks watch":                         {rawProcessed, "a title the AI wrote"},
 	"trends":                               {rawProcessed, "digest topics and decisions"},
 	"tune":                                 {rawProcessed, "prompt changes the AI wrote"},
@@ -282,6 +285,13 @@ func newRawFixture(t *testing.T) *rawFixture {
 	exec(`INSERT INTO automation_outputs (automation_id, run_id, kind, title, body) VALUES (?, ?, 'inbox', ?, ?)`,
 		a.ID, f.ids["run"], rawSlack, rawSlack)
 
+	w := c.confirmedRecipe(t, "mail-watch", "---\nname: Mail watch\ntrigger: {sync: custom_tracks}\npermissions:\n  - track:scan\n  - tool:list_emails\n"+
+		"---\nWatches.\n\n```js\ntrack.scan({ instruction: String(state.get(\"seen\")) });\n```\n")
+	f.ids["watch"] = idArg(w.ID)
+	insert("watch track", `INSERT INTO tracks (text, origin, instruction, automation_id) VALUES ('Mail watch', 'custom', ?, ?)`, rawEmail, w.ID)
+	exec(`INSERT INTO reaction_commands (account_id, channel_id, message_ts, emoji, status, error)
+		VALUES (1, '1:C1', '1.1', 'eyes', 'failed', ?)`, rawSlack)
+
 	action, err := c.d.InsertAgentAction(db.AgentAction{Tool: "claude_ai_connector_call", Surface: "main", Reason: rawSlack,
 		ArgsJSON: `{"q":"` + rawSlack + `"}`, ResultJSON: `"` + rawSlack + `"`, Error: rawSlack, Status: "failed"})
 	require.NoError(t, err)
@@ -356,14 +366,21 @@ func (f *rawFixture) cases() []rawCase {
 		{args: []string{"automations", "steps", id["run"]}, source: slack, raw: rawSlack, keep: "list_messages", hidden: 3},
 		{args: []string{"automations", "steps", id["run"], "--json"}, source: meetings, raw: rawSlack, keep: "get_email", hidden: 3},
 		{args: []string{"automations", "dry-run", id["automation"]}, source: slack, raw: rawSlack, keep: "succeeded", hidden: 1},
+		{args: []string{"automations", "show", id["watch"], "--json"}, source: email, raw: rawEmail, keep: "Mail watch", hidden: 1},
+		{args: []string{"reaction-commands", "list"}, source: slack, raw: rawSlack, keep: "eyes", hidden: 1},
 	}
 }
 
 // Every refusing and filtering command is run by a case below, or by the test
 // given here.
 var rawProvedApart = map[string]func(*testing.T){
-	"inbox task":     TestLocalOnly_InboxTaskCopiesNothing,
-	"actions reject": TestLocalOnly_ActionsRejectHidesTheRow,
+	"inbox task":        TestLocalOnly_InboxTaskCopiesNothing,
+	"actions reject":    TestLocalOnly_ActionsRejectHidesTheRow,
+	"briefing generate": TestLocalOnlyProof_RunErrorUnderAgent,
+	"day-plan generate": TestLocalOnlyProof_RunErrorUnderAgent,
+	"tracks generate":   TestLocalOnlyProof_RunErrorUnderAgent,
+	"tracks scan":       TestLocalOnlyProof_RunErrorUnderAgent,
+	"ideas mine":        TestLocalOnlyProof_RunErrorUnderAgent,
 }
 
 func TestLocalOnly_EveryGuardedCommandHasACase(t *testing.T) {

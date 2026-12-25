@@ -59,7 +59,8 @@ var toolPaths = []toolPath{
 	{"automation_editor", "get_idea", rowArgs("idea meeting"), []string{"meetings/ideaquote"}},
 	{"automation_editor", "list_inbox", fixedArgs(`{}`), []string{"slack/snippet", "email/snippet"}},
 	{"automation_editor", "get_track", rowArgs("track"), []string{"slack/trackquote"}},
-	{"automation_editor", "list_tracks", fixedArgs(`{}`), []string{"slack/trackquote"}},
+	{"automation_editor", "get_track", rowArgs("watch track"), watchMarks},
+	{"automation_editor", "list_tracks", fixedArgs(`{}`), append([]string{"slack/trackquote"}, watchMarks...)},
 	{"automation_editor", "search_knowledge", fixedArgs(`{"queries":["budget"],"sources":["slack"]}`), []string{"slack/message"}},
 	{"automation_editor", "search_knowledge", fixedArgs(`{"queries":["budget"],"sources":["gmail"]}`), []string{"email/subject"}},
 	{"automation_editor", "search_knowledge", fixedArgs(`{"queries":["budget"],"sources":["imap"]}`), []string{"email/imapsubject"}},
@@ -116,8 +117,19 @@ func seedTools(t *testing.T, e *proofEnv) {
 		e.exec(t, `INSERT INTO automation_outputs (automation_id, run_id, kind, title, body) VALUES (?, ?, 'inbox', ?, ?)`,
 			e.ids["automation"], e.ids["run"], mark(source, "cardtitle"), mark(source, "cardbody"))
 	}
+	// A watch the owner rewrote: its script may read every source, and its track
+	// mirrors the instruction it gave the scan.
+	e.add(t, "watch", `INSERT INTO automations (scope, slug, path, name, trigger_kind, recipe_text)
+		VALUES ('personal', 'budget-watch', 'budget-watch.md', 'Budget watch', 'sync', ?)`,
+		"---\nname: Budget watch\ntrigger: {sync: custom_tracks}\npermissions:\n  - track:scan\n"+readsAllPermissions+
+			"---\nWatches.\n\n```js\n"+readsAll(e)+"track.scan({ instruction: seen });\n```\n")
+	e.add(t, "watch track", `INSERT INTO tracks (text, origin, instruction, automation_id) VALUES ('Budget watch', 'custom', ?, ?)`,
+		mark("slack", "instruction")+" "+mark("email", "instruction")+" "+mark("meetings", "instruction"), e.ids["watch"])
 	e.index(t)
 }
+
+// watchMarks are the markers in the instruction of seedTools' watch.
+var watchMarks = []string{"slack/instruction", "email/instruction", "meetings/instruction"}
 
 // cloudHTTPModel is a cloud model behind the address of the server on this
 // Mac: its first answer makes the calls in uses, and every request it gets is

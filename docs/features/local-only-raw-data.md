@@ -28,11 +28,13 @@ Each row has the sources (or `Why` there are none), the reply shape (`ReplySchem
 
 ## A local call, step by step
 
-Reply shape → background consent → organization policy → battery → load and check the model → lock → battery again → does the prompt fit → a last "still on this Mac?" check → send.
+Reply shape → background consent → organization policy → battery → a button takes its place → load and check the model → lock → policy and battery again, and the model again when the lock was waited for → does the prompt fit → a last "still on this Mac?" check → send.
+
+A call that goes to the cloud and may have to wait on the way asks the setting again before it is sent (`localonly.CheckLeaving` in `policyCheckedGenerator`): after the wait for a worker, and before the reserve provider gets the prompt. When its source was ticked meanwhile, the guard decides once more: a text runs on this Mac or waits, an image waits. A one-off command with the reserve off (`cliGenerator`) has neither a pool nor a second provider, so the guard's own look, right before the call, is the only one.
 
 - **On this Mac** means two things, checked again before every try (`internal/ollama/local.go`): the address is a loopback address, and Ollama does not mark the model as a cloud model (a `remote_host` or `remote_model`, or a `:cloud` / `-cloud` name). The request uses no proxy, follows no redirect and is dropped unless its peer is on this Mac.
 - **Context.** The model must report at least 32,000 tokens. The prompt is estimated at three bytes a token with 8,000 kept for the reply, and is not sent when it does not fit: local servers may cut a long prompt without an error.
-- **One at a time.** `ai-local.lock` in the workspace folder is shared by the daemon and the commands the app starts. A pressed button takes `ai-local-owner.lock` first, and background work starts nothing while it is held. The button waits at most 10 minutes, then fails with "The local model is busy".
+- **One at a time.** `ai-local.lock` in the workspace folder is shared by the daemon and the commands the app starts. A pressed button takes `ai-local-owner.lock` before its model loads, and background work starts nothing while it is held. The button waits at most 10 minutes, then fails with "The local model is busy".
 - **Time.** 10 minutes from taking the lock, the second try included.
 
 ## Waiting and failing
@@ -70,7 +72,7 @@ They stay on Claude or Codex, so the text is kept from them:
 - **Tasks from a message.** Make a Task in the briefing and `inbox task N` name the message without its text while its source is ticked.
 - **Connectors.** Slack Live is off while Slack is ticked. The claude.ai connectors for Slack, and for Gmail, Outlook and Microsoft 365 (the whole connector, calendar and files included), are off for their source.
 - **Earlier local answers** (`internal/chat/local_turns.go`) are left out of what a cloud model gets, with one line that says so. Titles, coach, suggestions and memory leave them out too.
-- **Commands run by an agent** (`cmd/local_only_guard.go`, `aiconsent.UnderAgent`). Refused: `inbox`, `inbox show`, `inbox task`, `meeting-prep transcript show` and `export`, `automations outputs`, `db shell`. Text left out: `kb search`, `meeting-prep transcript list`, `tracks show`, `actions list`, `show` and `reject`, `automations runs`, `steps` and `dry-run`. The owner's own terminal is not touched.
+- **Commands run by an agent** (`cmd/local_only_guard.go`, `aiconsent.UnderAgent`). Refused: `inbox`, `inbox show`, `inbox task`, `meeting-prep transcript show` and `export`, `automations outputs`, `db shell`. Text left out: `kb search`, `meeting-prep transcript list`, `tracks show`, `actions list`, `show` and `reject`, `automations runs`, `steps` and `dry-run`, a watch's instruction in `automations show --json`, and the error of a failed recipe in `briefing generate`, `day-plan generate`, `tracks generate`, `tracks scan`, `ideas mine` and `reaction-commands list`. The owner's own terminal is not touched.
 - **`watchtower ask`** and the interactive prompt refuse for everybody while anything is ticked.
 
 A running chat is rebuilt on the first turn after a change.
@@ -95,7 +97,7 @@ The setting goes with the text: the `config` record has a field of its own for i
 
 Text can still reach a cloud model or an outside server this way. The guide's privacy page tells the owner the same:
 
-- **Already made or sent.** Summaries and their quotes, targets made from a message, titles of meetings; old chats and sessions; a turn or call that was running when the source was ticked. What a recipe stored in `state` or on a card before the tick.
+- **Already made or sent.** Summaries and their quotes, targets made from a message, titles of meetings; old chats and sessions; a turn or call that was running when the source was ticked. What a recipe put on a card before the tick. Text it kept in `state` is covered: it carries its source ([automations.md](automations.md)).
 - **Given by the owner.** What the owner types or pastes, artifact comments, "remember" notes, and the owner's own sent messages (`get_writing_style`).
 - **Other servers.** Quick Connections, an automation's `mcp()` and `shell()` arguments, meeting-notes connectors on claude.ai.
 - **Hints.** A search that finds an idea or a transcript shows that a word occurs in it.

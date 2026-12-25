@@ -8,6 +8,8 @@ import (
 
 	"watchtower/internal/config"
 	"watchtower/internal/digest"
+	"watchtower/internal/llmusage"
+	"watchtower/internal/localonly"
 	"watchtower/internal/providerrouting"
 	"watchtower/internal/providers"
 )
@@ -31,6 +33,29 @@ func TestAttemptReservationReleasedWithoutDispatch(t *testing.T) {
 	}
 	if got := h.step.j.Totals(); got.InputTokens+got.OutputTokens != 0 {
 		t.Fatalf("usage=%+v", got)
+	}
+}
+
+// A primitive returns the sum of its calls. Once one of them was charged here, a
+// later one that never left this Mac does not make the sum count again.
+func TestAttemptNotSentKeepsAnotherCallsChargeSingle(t *testing.T) {
+	ctx := context.Background()
+	env := &Env{Ctx: ctx, Meter: NewMeter(Budget{Tokens: 1000, Minutes: 1}, nil)}
+	h := newAttemptMeter(env, NewMemoryJournal().Begin(StepKindLLM, "light", nil))
+	sent := providerrouting.Attempt{OperationID: "one", InputBytes: 300, Number: 1}
+	held := providerrouting.Attempt{OperationID: "two", InputBytes: 300, Number: 1}
+	usage := &digest.Usage{Tokens: llmusage.Tokens{Input: 100, Output: 10}}
+	if err := errors.Join(
+		h.Before(ctx, sent), h.After(ctx, sent, providerrouting.Outcome{Result: providerrouting.Result{Usage: usage}}),
+		h.Before(ctx, held), h.After(ctx, held, providerrouting.Outcome{Err: &localonly.Waiting{Reason: localonly.Busy}}),
+	); err != nil {
+		t.Fatal(err)
+	}
+	if !h.routed || len(h.reservations) != 0 {
+		t.Fatalf("routed=%v reservations=%v", h.routed, h.reservations)
+	}
+	if got := h.step.j.Totals(); got.InputTokens+got.OutputTokens != 110 || env.Meter.Remaining().Tokens != 890 {
+		t.Fatalf("usage=%+v remaining=%d", got, env.Meter.Remaining().Tokens)
 	}
 }
 

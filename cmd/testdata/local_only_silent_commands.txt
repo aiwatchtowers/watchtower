@@ -49,7 +49,6 @@ automations run
 automations save
 automations session-ended
 automations session-launched
-automations show
 automations templates
 automations upgrade-builtins
 automations validate
@@ -172,7 +171,6 @@ hub recording progress
 hub recordings
 hub status
 hub unlink
-ideas mine
 imap add
 imap list
 imap remove
@@ -301,7 +299,6 @@ tools list
 tracks disable
 tracks dismiss
 tracks enable
-tracks generate
 tracks instruction
 tracks read
 tracks restore
