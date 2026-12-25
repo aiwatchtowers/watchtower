@@ -179,6 +179,16 @@ func (db *DB) ListLocalSent(since time.Time) ([]LocalSent, error) {
 	return out, nil
 }
 
+// SentInOutage reports whether a call was sent because of the outage.
+func (db *DB) SentInOutage(o LocalOutage) (bool, error) {
+	var sent bool
+	if err := db.QueryRow(`SELECT EXISTS (SELECT 1 FROM ai_local_sent WHERE outage = ?)`,
+		localStateTime(o.Since)).Scan(&sent); err != nil {
+		return false, fmt.Errorf("looking for calls sent in the outage: %w", err)
+	}
+	return sent, nil
+}
+
 // CountLocalSent counts the calls sent at or after since.
 func (db *DB) CountLocalSent(since time.Time) (int, error) {
 	var n int
