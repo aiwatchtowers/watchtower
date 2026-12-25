@@ -29,7 +29,13 @@ final class SessionAgentTests: XCTestCase {
             XCTAssertEqual(agent.inputProfile.newline, row.newline, kind.rawValue)
             XCTAssertEqual(agent.setup.productName, row.productName, kind.rawValue)
             XCTAssertEqual(agent.setup.pathKey, row.pathKey, kind.rawValue)
-            XCTAssertEqual(agent.setup.installCommand, row.installNative ?? "", kind.rawValue)
+            if let native = row.installNative {
+                XCTAssertEqual(agent.setup.installCommand, native, kind.rawValue)
+            } else {
+                // No native installer: the Homebrew command the row's own message names.
+                XCTAssertTrue(agent.setup.installCommand.hasPrefix("brew install "), kind.rawValue)
+                XCTAssertTrue(row.notFoundMessage.contains("`\(agent.setup.installCommand)`"), kind.rawValue)
+            }
             XCTAssertEqual(agent.setup.signInArguments, Array(row.loginArgv.dropFirst()), kind.rawValue)
             XCTAssertEqual(agent.setup.loginHelpArguments, Array(row.loginHelpArgv.dropFirst()), kind.rawValue)
             XCTAssertEqual(agent.setup.installDocsURL, row.docsURL, kind.rawValue)
