@@ -690,7 +690,7 @@ final class LocalModelSetupTests: XCTestCase {
         setup.retry()
         await setup.work?.value
         XCTAssertEqual(setup.step, .saveFailed("refused"))
-        XCTAssertEqual(Array(commands.dropFirst(before)), ["set --model=\(muse)"])
+        XCTAssertEqual(Array(commands.dropFirst(before)), ["status", "set --model=\(muse)"], "one look, one save, no test")
 
         setup.sheetClosed()
         cli.answer("set", saved)
@@ -716,7 +716,8 @@ final class LocalModelSetupTests: XCTestCase {
         await openDownloading()
         cli.answer("status", status(allowed: false))
         puller.finish("done")
-        await until(.forbidden)
+        await setup.work?.value
+        XCTAssertEqual(setup.step, .forbidden)
         XCTAssertNil(setup.row)
         XCTAssertEqual(cli.sets, [])
         XCTAssertEqual(cli.modelOrigins.count, 1)
@@ -727,7 +728,8 @@ final class LocalModelSetupTests: XCTestCase {
         await openDownloading()
         cli.answer("status", status("settings_unread", text: "unread"))
         puller.finish("done")
-        await until(.saveFailed("unread"))
+        await setup.work?.value
+        XCTAssertEqual(setup.step, .saveFailed("unread"))
         setup.retry()
         await setup.work?.value
         XCTAssertEqual(setup.step, .saveFailed("unread"))
@@ -736,6 +738,55 @@ final class LocalModelSetupTests: XCTestCase {
         setup.retry()
         await until(.ready)
         XCTAssertEqual(cli.modelOrigins.count, 1)
+    }
+
+    /// A save is refused because config.yaml is being edited, and the edit
+    /// leaves it damaged: `set` would repair it silently.
+    func testDamageBetweenTwoSaves() async {
+        await openDownloading()
+        cli.fail("set", stderr: "Error: refused\n")
+        puller.finish("done")
+        await setup.work?.value
+        XCTAssertEqual(setup.step, .saveFailed("refused"))
+        cli.answer("set", saved)
+        await assertDamageStopsTheNextSave(.ready)
+        XCTAssertEqual(cli.modelOrigins.count, 1)
+        setup.sheetClosed()
+
+        cli.answer("models", models("elsewhere"))
+        await open(.otherComputer)
+        cli.fail("set", stderr: "Error: refused\n")
+        setup.useThisMac()
+        await setup.work?.value
+        XCTAssertEqual(setup.step, .saveFailed("refused"))
+        cli.answer("set", saved)
+        cli.answer("models", models())
+        await assertDamageStopsTheNextSave(.choose)
+    }
+
+    private func assertDamageStopsTheNextSave(_ after: LocalModelSetup.Step, line: UInt = #line) async {
+        let sets = cli.sets.count
+        cli.answer("status", status("settings_unread", text: "unread"))
+        setup.retry()
+        await setup.work?.value
+        XCTAssertEqual(setup.step, .saveFailed("unread"), line: line)
+        XCTAssertEqual(cli.sets.count, sets, line: line)
+        cli.answer("status", status())
+        setup.retry()
+        await setup.work?.value
+        XCTAssertEqual(setup.step, after, line: line)
+        XCTAssertEqual(cli.sets.count, sets + 1, line: line)
+    }
+
+    func testDamagedSettingsBeforeTheDefaultAddressIsSaved() async {
+        cli.answer("models", models("elsewhere"))
+        await open(.otherComputer)
+        cli.answer("status", status("settings_unread", text: "unread"))
+        setup.useThisMac()
+        await setup.work?.value
+        XCTAssertEqual(setup.step, .saveFailed("unread"))
+        XCTAssertEqual(cli.sets, [])
+        XCTAssertFalse(setup.isSaving)
     }
 
     func testSettingUpNeverTurnsTheSwitchOn() async {

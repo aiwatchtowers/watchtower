@@ -100,8 +100,6 @@ package final class LocalModelSetup {
     @ObservationIgnored private(set) var work: Task<Void, Never>?
     @ObservationIgnored private(set) var puttingAway: Task<Void, Never>?
     @ObservationIgnored private var isPulling = false
-    /// The settings were looked at since the test passed.
-    @ObservationIgnored private var isSaveChecked = false
     @ObservationIgnored private var refusedSave = Save.model
     @ObservationIgnored private var speed = DownloadSpeed()
 
@@ -516,7 +514,6 @@ package final class LocalModelSetup {
 
     private func test() async {
         guard let chosen else { return }
-        isSaveChecked = false
         let answer: TestAnswer
         do {
             let args = command("test") + ["--model=\(chosen.tag)"]
@@ -535,24 +532,7 @@ package final class LocalModelSetup {
     }
 
     private func saveModel() async {
-        guard let chosen else { return }
-        if !isSaveChecked {
-            let blocked = await readBlocked()
-            guard !Task.isCancelled else { return }
-            switch blocked {
-            case .settingsUnread(let text):
-                // The test's result stays, and the next try looks again.
-                isSaving = false
-                refusedSave = .model
-                return show(.saveFailed(text))
-            case .some(let blocked):
-                isSaving = false
-                return show(blocked)
-            case nil:
-                isSaveChecked = true
-            }
-        }
-        guard await save(LocalOnlyChange.model(chosen.tag), as: .model) else { return }
+        guard let chosen, await save(LocalOnlyChange.model(chosen.tag), as: .model) else { return }
         progress = nil
         show(.ready)
     }
@@ -568,9 +548,21 @@ package final class LocalModelSetup {
 
     private struct SetAnswer: Decodable { let saved: Bool }
 
+    /// Looks at the settings before every `set`, a repeated one too: `set`
+    /// repairs a file that was damaged meanwhile, and nobody would hear of it.
     private func save(_ change: LocalOnlyChange, as kind: Save) async -> Bool {
+        let blocked = await readBlocked()
+        guard !Task.isCancelled else { return false }
         isSaving = true
         defer { isSaving = false }
+        refusedSave = kind
+        if case .settingsUnread(let text) = blocked {
+            show(.saveFailed(text)) // a test's result stays for the next try
+            return false
+        } else if let blocked {
+            show(blocked)
+            return false
+        }
         do {
             let answer = try JSONDecoder().decode(SetAnswer.self, from: try await call("set", change.args))
             if answer.saved {
@@ -582,7 +574,6 @@ package final class LocalModelSetup {
             let reason = LocalOnlySettingsModel.reason(error)
             show(.saveFailed(reason == LocalOnlyCopy.notSaved ? "" : reason))
         }
-        refusedSave = kind
         return false
     }
 
