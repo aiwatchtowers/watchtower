@@ -2,6 +2,7 @@ package automations
 
 import (
 	"context"
+	"encoding/json"
 	"os"
 	"slices"
 	"strings"
@@ -155,4 +156,59 @@ func callAfterRead(t *testing.T, name, reader string, fn PrimitiveFunc, reg Tool
 	b := Backends{Registry: reg, Primitives: map[string]PrimitiveFunc{name: fn}}
 	_, err = newBuiltinSDK(b).call(env, name, map[string]any{promptKeyOf(name): "P"}, nil)
 	return err
+}
+
+// The notes do not use up the owner's room in the state.
+func TestCommitBuffer_NotesAreNotCounted(t *testing.T) {
+	b := NewCommitBuffer(nil)
+	// {"k":"…"} is 8 bytes and the text.
+	if err := b.Set("k", strings.Repeat("x", MaxStateBytes-8), "slack", "email"); err != nil {
+		t.Fatalf("a state of exactly the limit: %v", err)
+	}
+	stored := b.Commit().StateJSON
+	if len(stored) <= MaxStateBytes {
+		t.Fatalf("stored %d bytes; want the note beside a full state", len(stored))
+	}
+	next := NewCommitBuffer(stored)
+	if sources, known := next.RawSources("k"); !known || !slices.Equal(sources, []string{"slack", "email"}) {
+		t.Errorf("sources = %v, %v", sources, known)
+	}
+	if err := next.Set("n", 1); err == nil {
+		t.Error("the owner's own keys still count")
+	}
+}
+
+// A state step says what it gave, however long the value; one from before the
+// update says nothing, and its text counts as any source's.
+func TestStateStep_KeepsWhatItGave(t *testing.T) {
+	summary := func(v any, sources ...string) string {
+		raw, err := json.Marshal(v)
+		if err != nil {
+			t.Fatal(err)
+		}
+		j := NewMemoryJournal()
+		finishStateRead(j.Begin(StepKindState, "get", nil), raw, append([]string{}, sources...))
+		return j.Steps()[0].ResultSummary
+	}
+	email := []string{"email"}
+	for name, tc := range map[string]struct {
+		step, summary string
+		want          []string
+	}{
+		"text":                         {"get", summary("text", "email"), email},
+		"long text":                    {"get", summary(strings.Repeat("\"", 3*StepClipBytes), "email"), email},
+		"long text of no source":       {"all", summary(map[string]any{"k": strings.Repeat("x", 3*StepClipBytes)}), nil},
+		"undefined, or an error":       {"get", "", nil},
+		"a cursor":                     {"get", `"1758000000.000100"`, nil},
+		"nothing kept":                 {"all", "{}", nil},
+		"text, before the update":      {"get", `"text"`, tools.AllLocalSources()},
+		"an object, before it":         {"all", `{"mail":"text"}`, tools.AllLocalSources()},
+		"cut text, before it":          {"get", `"text`, tools.AllLocalSources()},
+		"set gives the script nothing": {"set", `"text"`, nil},
+	} {
+		got := stepRawSources(db.AutomationRunStep{Kind: StepKindState, Name: tc.step, ResultSummary: tc.summary}, nil)
+		if !slices.Equal(got, tc.want) {
+			t.Errorf("%s: %v; want %v", name, got, tc.want)
+		}
+	}
 }

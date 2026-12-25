@@ -1,0 +1,157 @@
+package automations
+
+import (
+	"encoding/json"
+	"regexp"
+	"slices"
+	"strings"
+	"time"
+	"unicode"
+
+	"watchtower/internal/config"
+	"watchtower/internal/db"
+	"watchtower/internal/tools"
+)
+
+// A value a run keeps with state.set outlives the run's journal, which rawReads
+// reads. So its origin is kept with it: the sources the run had read by then,
+// under stateRawKey of the same JSON object, whatever is ticked at that time (a
+// source may be ticked later). A later run that gets the value counts as having
+// read them.
+
+// stateRawKey is the engine's own key of an automation's state: an object that
+// maps a state key to the sources its value may hold raw text of, an empty list
+// for none. Scripts neither see nor write it.
+const stateRawKey = "$raw_sources"
+
+// plainNumber is a number as text: a Slack ts, a mail uid.
+var plainNumber = regexp.MustCompile(`^-?[0-9]+(\.[0-9]+)?$`)
+
+// holdsNoText reports whether raw is a value that cannot hold text of a message:
+// null, a boolean, a number, or a string that is empty, a number, a date or an
+// RFC 3339 time. Cursors are such values, and they carry no source.
+func holdsNoText(raw json.RawMessage) bool {
+	var v any
+	if json.Unmarshal(raw, &v) != nil {
+		return false
+	}
+	switch x := v.(type) {
+	case nil, bool, float64:
+		return true
+	case string:
+		if x == "" || plainNumber.MatchString(x) {
+			return true
+		}
+		_, dateErr := time.Parse(time.DateOnly, x)
+		_, timeErr := time.Parse(time.RFC3339, x)
+		return dateErr == nil || timeErr == nil
+	}
+	return false
+}
+
+// entryHoldsNoText is holdsNoText for a state entry. state.all() gives the key
+// too, and a script can make one of a mail's subject: a key with a space in it
+// counts as text.
+func entryHoldsNoText(key string, raw json.RawMessage) bool {
+	return !strings.ContainsFunc(key, unicode.IsSpace) && holdsNoText(raw)
+}
+
+// takeStateNotes removes stateRawKey from state and returns what it held. A
+// damaged note is no note: its values count as those from before it was kept.
+func takeStateNotes(state map[string]json.RawMessage) map[string][]string {
+	notes := map[string][]string{}
+	raw, ok := state[stateRawKey]
+	delete(state, stateRawKey)
+	if !ok || json.Unmarshal(raw, &notes) != nil || notes == nil {
+		return map[string][]string{}
+	}
+	return notes
+}
+
+// stateNote is the note of a value set now: the sources the run has read so far.
+// It is empty for none, and nil where the recipe may read none at all: there a
+// value without a note says the same.
+func stateNote(env *Env, reg ToolRegistry) []string {
+	read := sourcesOf(rawReads(env.Journal, reg))
+	if read == nil && len(env.Manifest.readableRawSources(reg)) > 0 {
+		return []string{}
+	}
+	return read
+}
+
+// stateRawSources are the sources whose raw text the values of keys may hold. A
+// value without a note was written before the origin was kept: it counts as
+// whatever the recipe may read.
+func stateRawSources(env *Env, reg ToolRegistry, keys ...string) []string {
+	out := []string{}
+	for _, key := range keys {
+		sources, known := env.Buffer.RawSources(key)
+		if !known {
+			sources = env.Manifest.readableRawSources(reg)
+		}
+		out = append(out, sources...)
+	}
+	slices.Sort(out)
+	return slices.Compact(out)
+}
+
+// readableRawSources are the sources whose raw text the manifest lets a script
+// read, by a tool, a primitive or the owner's Slack connector.
+func (m *Manifest) readableRawSources(reg ToolRegistry) []string {
+	if m == nil || reg == nil {
+		return tools.AllLocalSources()
+	}
+	var out []string
+	for _, p := range m.entries {
+		switch {
+		case p.Capability == kindTool:
+			t, ok := reg.Get(p.Tool)
+			if !ok {
+				return tools.AllLocalSources()
+			}
+			out = append(out, t.RawSources...)
+		case p.Capability == "builtin":
+			out = append(out, PrimitiveRawSources[p.Verb]...)
+		case p.String() == EntrySlackLive:
+			out = append(out, config.LocalOnlySlack)
+		}
+	}
+	for _, t := range reg.List(tools.AutomationSurface) {
+		if m.AdmitsTool(t) {
+			out = append(out, t.RawSources...)
+		}
+	}
+	return out
+}
+
+// stateRead is the summary of a state.get() or state.all() step whose value can
+// hold text: rawReads reads the sources back, also in a resumed run, whose
+// value comes from its log and not from the state as it is now.
+type stateRead struct {
+	Value      any       `json:"value"`
+	RawSources *[]string `json:"raw_sources"`
+}
+
+// finishStateRead closes step with v, the JSON the script gets. The value is cut
+// until the whole fits StepClipBytes.
+func finishStateRead(step *Step, v json.RawMessage, sources []string) {
+	summary := marshalForStep(stateRead{Value: v, RawSources: &sources})
+	for text := clipUTF8(string(v), StepClipBytes); len(summary) > StepClipBytes && text != ""; text = clipUTF8(text, len(text)/2) {
+		summary = marshalForStep(stateRead{Value: text, RawSources: &sources})
+	}
+	step.Finish(db.StepFinish{Status: StepOK, ResultSummary: summary})
+}
+
+// stateStepRawSources are the sources a state step gave the script. One that
+// gave text and names none is from before they were kept (a run that waited
+// through the update): any source counts.
+func stateStepRawSources(s db.AutomationRunStep) []string {
+	if s.Name == "set" || s.ResultSummary == "" || s.ResultSummary == "{}" || holdsNoText(json.RawMessage(s.ResultSummary)) {
+		return nil
+	}
+	var read stateRead
+	if json.Unmarshal([]byte(s.ResultSummary), &read) != nil || read.RawSources == nil {
+		return tools.AllLocalSources()
+	}
+	return *read.RawSources
+}

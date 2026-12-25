@@ -62,8 +62,8 @@ import (
 // Known limits of the design. They are not leaks and nothing here tests them:
 //   - what mcp() and shell() of a recipe return or are given: the server and the
 //     command are the owner's own, and the run cannot know what they hold;
-//   - what an earlier run of an automation left in `state` or on a card: the
-//     script wrote it itself and it carries no source;
+//   - what an earlier run of an automation left on a card: the script wrote it
+//     itself and it carries no source;
 //   - text processed before the tick, and what a cloud model was sent before it:
 //     nothing is recalled;
 //   - short quotes in processed text (digest topics, briefs, recaps, targets):
