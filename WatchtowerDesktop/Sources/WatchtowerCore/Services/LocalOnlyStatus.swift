@@ -17,11 +17,26 @@ package struct LocalOnlyStatus: Decodable, Equatable, Sendable {
     package var onBattery = false
     /// The organization allows local AI.
     package var allowed = true
+    /// Since when work waits although the model is ready.
+    package var waitingText: String?
+    /// Why the waiting work could not be read.
+    package var workError: String?
+
+    package var line: String {
+        [text, waitingText ?? ""].filter { !$0.isEmpty }.joined(separator: " · ")
+    }
+
+    package var workErrorLine: String? {
+        guard enabled, let workError, !workError.isEmpty else { return nil }
+        return "Waiting work can't be read: \(workError)"
+    }
 
     private enum CodingKeys: String, CodingKey {
         case state, text, models, enabled, sources, model, server, allowed
         case skippedWeek = "skipped_week"
         case onBattery = "on_battery"
+        case waitingText = "waiting_text"
+        case workError = "work_error"
     }
 
     package var isReady: Bool { state == "ready" }

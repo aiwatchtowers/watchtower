@@ -3,85 +3,9 @@ import XCTest
 @testable import WatchtowerCore
 import WatchtowerTestSupport
 
-/// `watchtower ai local`, played over a saved state: `set` changes it, asks or
-/// fails, `status` reads it. A verb can be held open.
-private final class LocalCLI: CLIRunnerProtocol, @unchecked Sendable {
-    private let lock = NSLock()
-    private let signal = StateSignal()
-    private var recorded: [[String]] = []
-    private var origins: [CLIOrigin] = []
-    private var answers: [String: [Result<String, Error>]] = [:]
-    private var held: Set<String> = []
-    private var limits: [TimeInterval?] = []
-    private var serverRefusal: String?
-
-    var calls: [[String]] { lock.withLock { recorded } }
-    var modelOrigins: [CLIOrigin] { lock.withLock { origins } }
-    var timeouts: [TimeInterval?] { lock.withLock { limits } }
-    var sets: [[String]] { calls.filter { $0[4] == "set" }.map { Array($0.dropFirst(6)) } }
-
-    /// The next answers of `verb`; the last one repeats.
-    func answer(_ verb: String, _ json: String...) {
-        lock.withLock { answers[verb] = json.map { .success($0) } }
-    }
-
-    func fail(_ verb: String, stderr: String) {
-        lock.withLock { answers[verb] = [.failure(CLIRunnerError.nonZeroExit(code: 1, stderr: stderr))] }
-    }
-
-    /// Every `set --server` fails with `reason`; other changes do not.
-    func refuseServer(_ reason: String) { lock.withLock { serverRefusal = reason } }
-
-    func hold(_ verb: String) { lock.withLock { _ = held.insert(verb) } }
-    func release(_ verb: String) {
-        lock.withLock { _ = held.remove(verb) }
-        signal.changed()
-    }
-
-    func untilCalled(_ verb: String, times: Int = 1) async {
-        await signal.until { [self] in calls.filter { $0[4] == verb }.count >= times }
-    }
-
-    func run(args: [String]) async throws -> Data {
-        try CLIRunnerError.refuseModelCommand(Array(args.dropFirst(2)))
-        return try await answered(args)
-    }
-
-    func runModel(args: [String], origin: CLIOrigin, timeout: TimeInterval?, stdin _: Data?) async throws -> Data {
-        lock.withLock {
-            origins.append(origin)
-            limits.append(timeout)
-        }
-        return try await answered(args)
-    }
-
-    private func answered(_ args: [String]) async throws -> Data {
-        let verb = args[4]
-        let answer = lock.withLock { () -> Result<String, Error> in
-            recorded.append(args)
-            if let serverRefusal, args.contains(where: { $0.hasPrefix("--server=") }) {
-                return .failure(CLIRunnerError.nonZeroExit(code: 1, stderr: "Error: \(serverRefusal)\n"))
-            }
-            guard var list = answers[verb], let first = list.first else { return .success("{}") }
-            if list.count > 1 { list.removeFirst() }
-            answers[verb] = list
-            return first
-        }
-        signal.changed()
-        // A cancelled call ends, as the real runner's child process does.
-        await withTaskCancellationHandler {
-            await signal.until { [self] in !lock.withLock { held.contains(verb) } }
-        } onCancel: { [self] in
-            release(verb)
-        }
-        try Task.checkCancellation()
-        return Data(try answer.get().utf8)
-    }
-}
-
 @MainActor
 final class LocalOnlySettingsModelTests: XCTestCase {
-    private let cli = LocalCLI()
+    private let cli = LocalOnlyCLI()
     private var saves = 0
 
     private func status(
@@ -112,6 +36,24 @@ final class LocalOnlySettingsModelTests: XCTestCase {
         XCTAssertEqual(model.status?.text, "Ready")
         XCTAssertEqual(model.status?.isReady, true)
         XCTAssertEqual(model.status?.skippedLine, "3 items skipped this week")
+    }
+
+    /// Go sends `waiting_text` only with the state "ready", and `work_error`
+    /// when the waiting work could not be read.
+    func testShowsSinceWhenWorkWaitsAndWhyItCannotBeRead() async {
+        cli.answer("status", status().replacingOccurrences(
+            of: #""work_error":"""#, with: #""work_error":"disk I/O error","waiting_text":"work has been waiting since 14:20""#))
+        let model = await makeModel()
+        XCTAssertEqual(model.status?.line, "Ready · work has been waiting since 14:20")
+        XCTAssertEqual(model.status?.workErrorLine, "Waiting work can't be read: disk I/O error")
+
+        cli.answer("status", status())
+        await model.refresh()
+        XCTAssertEqual(model.status?.line, "Ready")
+        XCTAssertNil(model.status?.workErrorLine)
+
+        let off = LocalOnlyStatus(state: "off", text: "", enabled: false, workError: "disk I/O error")
+        XCTAssertNil(off.workErrorLine, "nothing waits for the local model")
     }
 
     func testEachChangeIsWrittenAtOnceAndReadBack() async {

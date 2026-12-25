@@ -113,7 +113,7 @@ struct LocalOnlySettingsForm: View {
             if status.isLocked {
                 ManagedByOrganizationBadge()
             } else {
-                Text(status.text)
+                Text(status.line)
                     .foregroundStyle(statusColor(status))
                     .fixedSize(horizontal: false, vertical: true)
             }
@@ -125,6 +125,13 @@ struct LocalOnlySettingsForm: View {
         }
         if let failure = model.testFailure {
             Text(failure).font(.caption).foregroundStyle(Tone.warning).textSelection(.enabled)
+        }
+        if let unread = status.workErrorLine {
+            Text(unread)
+                .font(.caption)
+                .foregroundStyle(Tone.warning)
+                .textSelection(.enabled)
+                .fixedSize(horizontal: false, vertical: true)
         }
         if let skipped = status.skippedLine {
             Text(skipped).font(.caption).foregroundStyle(.secondary)
