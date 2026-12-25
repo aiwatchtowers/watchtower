@@ -151,9 +151,12 @@ final class DatabaseSettingsModelTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: directory) }
         let database = directory.appendingPathComponent("watchtower.db")
         try (Data("SQLite format 3\0".utf8) + Data(count: 4080)).write(to: database)
-        let sidecar: [String: Any] = ["format": 1, "key_id": "k1", "kind": "mac", "created_at": "2026-12-01T09:00:00Z"]
+        let sidecar: [String: Any] = [
+            "format": 1, "key_id": "0123456789abcdef0123456789abcdef", "kind": "mac", "created_at": "2026-12-01T09:00:00Z"
+        ]
         try JSONSerialization.data(withJSONObject: sidecar)
             .write(to: directory.appendingPathComponent(DatabaseKeySidecar.fileName))
+        XCTAssertEqual(try DatabaseKeySidecar.read(directory: directory)?.kind, .mac, "the sidecar must be a valid one")
 
         let status = DatabaseKeyStore(keychain: UntouchedKeychain()).status(forDatabaseAt: database.path)
 

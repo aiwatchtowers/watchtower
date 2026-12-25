@@ -22,6 +22,10 @@ final class TracksViewModel {
     var isJiraConnected: Bool = false
     var jiraSiteURL: String?
     var trackJiraIssues: [Int: [JiraIssue]] = [:]
+    /// The tracks of the last load, for Jira data when the status answers after it.
+    @ObservationIgnored private var loadedTrackIDs: [Int] = []
+    /// The connection status read `init` starts; tests await it.
+    @ObservationIgnored private(set) var jiraStatusRead: Task<Void, Never>?
 
     private(set) var workspaceDomain: String?
     private(set) var slackLinks: SlackLinkResolver?
@@ -76,10 +80,11 @@ final class TracksViewModel {
             trackTaskCounts = result.4
 
             var tracks = result.2
+            loadedTrackIDs = tracks.map(\.id)
 
             // Load Jira issues for all tracks in a single read
             if isJiraConnected {
-                loadJiraData(trackIDs: tracks.map(\.id))
+                loadJiraData(trackIDs: loadedTrackIDs)
             }
 
             // Custom tracks are pinned in their own section — partition them out
@@ -241,12 +246,22 @@ final class TracksViewModel {
 
     // MARK: - Jira
 
-    func refreshJiraStatus() {
-        isJiraConnected = (try? dbManager.dbPool.read { try JiraQueries.isConnected($0) }) ?? false
-        if isJiraConnected {
-            jiraSiteURL = JiraConfigHelper.readSiteURL()
+    /// Reads the connection status off the main thread. A failed read counts
+    /// as not connected. The read holds the pool, never the view model.
+    private func refreshJiraStatus() {
+        jiraStatusRead = Task { [weak self, pool = dbManager.dbPool] in
+            let connected = (try? await pool.read { try JiraQueries.isConnected($0) }) ?? false
+            let siteURL = connected ? await JiraConfigHelper.siteURL() : nil
+            self?.applyJiraStatus(connected: connected, siteURL: siteURL)
+        }
+    }
+
+    private func applyJiraStatus(connected: Bool, siteURL: String?) {
+        isJiraConnected = connected
+        jiraSiteURL = siteURL
+        if connected {
+            loadJiraData(trackIDs: loadedTrackIDs)
         } else {
-            jiraSiteURL = nil
             trackJiraIssues = [:]
         }
     }
