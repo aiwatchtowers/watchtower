@@ -31,7 +31,7 @@ Recordings live only inside the Calendar tab. Two things follow:
 - A2. "ё" and "е" are the same letter for this search. "й" and "и" are not, nor are "ї" and "і". Latin letters match with or without their marks: "cafe" finds "café".
 - A3. Several words must all be found in the recording, but each may be in a different place: "acme launch" finds a recording whose guest is Acme and whose transcript says "launch".
 - A4. A person is found by the name the calendar gives, or by the email if there is no name. A speaker still called "Speaker 2" is found only under that label.
-- A5. **Ask AI** puts one line in the composer: `Find in my meeting recordings: launch. Person: Anna Smith. When: 30 days.` The filters go in as their chip labels, so none is lost silently. With neither text nor filters it only opens the chat. With the **Private** filter on there is no Ask AI, because the chat cannot see those recordings.
+- A5. **Ask AI** puts one line in the composer: `Find in my meeting recordings: launch. Person: Anna Smith. When: 30 days.` The filters go in as their chip labels, so none is lost silently. With neither text nor filters it only opens the chat. With the **Private** filter on there is no Ask AI, because the chat cannot see those recordings. The Person label may be a name known only from a private recording. The app does not warn about it: you picked the name and you send the message.
 - A6. The recording open on the right stays open when typing or a filter removes its row from the list. It closes by its own close button, by picking another row, or by closing the search.
 - A7. Closing the search clears the text and the filters, as does restarting the app. Going to another tab and back keeps the search as it was.
 - A8. The schedule keeps its 200-recording limit. Only the search and the no-calendar list are unlimited.
@@ -87,7 +87,7 @@ CREATE VIRTUAL TABLE transcripts_prefix_fts USING fts5(
 
 - Every read runs off the main thread. Each change of text or filter starts a new numbered request and cancels the last; a result with an old number is dropped, so the newest typed text always wins.
 - The place of a transcript match is read per row when the row appears on screen, not for the whole list.
-- It refreshes when the recorder saves (`savedTick`), after a delete or an edit in the recording screen, and every 15 seconds while the search is on screen, for writes by the daemon or the CLI. A refresh keeps the text, the filters, the scroll and the open recording.
+- It refreshes when the tab comes back on screen, when the recorder saves (`savedTick`), after a delete or an edit in the recording screen, and every 15 seconds while the search is on screen, for writes by the daemon or the CLI. A refresh keeps the text, the filters, the scroll and the open recording.
 - An open recording that was deleted elsewhere closes on the next refresh.
 - The magnifier or Esc closes the search. Esc first closes an open popover. A link to an event (`pendingCalendarEventID`, or **Open event** in a recording) also closes it, then lands on the event in the schedule as today.
 - **Filter**: When, Person, Only, as in the mockup. "With notes" and "With recap" use the same rule as the row badges. "No meeting" is `event_id IS NULL`. Several "Only" boxes must all hold.
@@ -99,7 +99,7 @@ CREATE VIRTUAL TABLE transcripts_prefix_fts USING fts5(
 - `SidebarDestination.calendar` has the title "Meetings" and no source gate. Its raw value stays `calendar`: saved selections, Learn and tour links use it.
 - The orange mark and the "Google is not connected" hints go, in the wide sidebar and in the rail.
 - `homeFeedSourcesAllowed` used the tab's visibility to decide whether Home shows calendar rows. It now asks for a connected calendar directly, so Home shows the same rows.
-- Home's **Calendar ›** button leads to this tab and becomes **Meetings ›**. In the welcome tour the "Calendar" card becomes "Meetings", and its line "A connected calendar for the tab" becomes "A connected calendar for the schedule". The phone's Calendar card stays: the phone app is not renamed.
+- Home's **Calendar ›** button leads to this tab and becomes **Meetings ›**. In the welcome tour the "Calendar" card becomes "Meetings", and its line "A connected calendar for the tab" becomes "A connected calendar for the schedule", and "Calendar puts meetings and recordings on one timeline" becomes "Meetings puts your calendar and your recordings on one timeline". The phone's Calendar card stays: the phone app is not renamed.
 - The welcome tour stops listing the calendar module as hidden, and its **Open** works without a calendar.
 
 ### 5. Without a calendar
@@ -108,7 +108,7 @@ The tab has three states, not two: `checking`, `connected`, `none`. Today "not r
 
 - `checking` lasts until both the Google status and the CalDAV/ICS accounts have been read once. The tab shows the loading block, never the connect screen. An event link waits.
 - A failed read keeps the last known state, or `checking` if there is none, and the 15-second loop reads again. Until the first success the tab shows "Couldn't check your calendars" with **Try again**. Today a failed read makes a connected calendar look disconnected.
-- While a Google sign-in started from this tab's Connect runs, the schedule gives way to the no-calendar layout, as today. An open search and an open recording stay, and an event link waits until the sign-in ends.
+- A Google sign-in never hides the schedule of a calendar that is already connected, whether it was started here, from the Inbox banner or in Settings. (Today any run of the shared `GoogleConnectFlow` hides it.) Only the step from `none` to `connected` waits for the running sign-in to end, so the Connect line keeps its progress and **Cancel** until then. An event link waits for that too. An open search and an open recording stay through all of it.
 
 `none` looks like this:
 
@@ -143,7 +143,9 @@ This search shows private recordings: its reader is the owner, on this Mac. Noth
 | The search read fails (database busy or closed) | "Couldn't search recordings" with **Try again**; text and filters stay. Never "nothing found" | T3: model with a failing reader, then a working one |
 | Reading people for the filter fails | The Person part says so with **Try again**; the other filters work | T3 |
 | An older read finishes last | Its result is dropped | T3: two held readers released in reverse order |
-| An event link arrives before the calendar status is read, or during a sign-in | It waits, then opens the event | T6: link first, status second; and a link during a sign-in |
+| An event link arrives before the calendar status is read, or during a sign-in | It waits, then opens the event | T6: link first, status second; and a link during a first sign-in |
+| A sign-in starts elsewhere while a calendar is connected | The schedule, the search and the open recording stay | T6: connected, then a sign-in runs |
+| The daemon saves a recording while another tab is shown | The search reads again as soon as the tab is back | T4 |
 | The calendar status read fails | The last known state stays; the next tick reads again | T6: connected, then a failing read, then a good one |
 | A recording is deleted while it is open or listed | The row goes on refresh, the pane closes | T3 |
 | The app quits with the search open | It opens on the schedule | T4: a new model starts closed, and one kept over a tab switch keeps its text |
@@ -161,7 +163,7 @@ This search shows private recordings: its reader is the owner, on this Mac. Noth
 | `SidebarSectionTests` root items, line 34 | Stays: same items, same order |
 | `HomeCenterTests.testFeedSourcesFollowTheCalendar` | Stays green unedited: it proves §4's Home rule |
 | `HomeViewTests+Day` lines 228-229 | Fail: they look for the button "Calendar ›". The name changes to "Meetings ›" |
-| `WelcomeTourDataTests`, `WelcomeTourPageTests`, `WelcomeTourRoutesTests` | Stay: ids and routes do not change, only two texts. T5 runs them |
+| `WelcomeTourDataTests`, `WelcomeTourPageTests`, `WelcomeTourRoutesTests` | Stay: ids and routes do not change, only three texts. T5 runs them |
 | `EmptyStateTabWiringTests.testCalendarEmptyOffersConnect` | Stays: the connect screen keeps its text and actions |
 | `MeetingsScreenTests`, `CalendarEventsViewTests`, `HomeLinkTests`, `GoogleSignInWaitViewTests` | Stay: the schedule and its statics are not changed |
 | `MeetingTranscriptQueriesTests` list tests | Stay: the default limit is still 200 |
@@ -180,7 +182,7 @@ None of the failing sidebar tests is in `docs/inventory/`.
 | Newest wins, filters combine, refresh, failure states, Ask AI text | T3 `RecordingSearchModel` | model tests with fake readers |
 | Button, Esc, chips, popover, open recording stays, links close the search | T4 search view in the tab | view tests; design shots light and dark, screens 1–5, loading and error |
 | Title, always visible, no mark, Home's rows and button, tour | T5 sidebar | the sidebar, Home and tour tests above |
-| `checking` and `none`, failed reads, waiting and dropped links, a sign-in with the search open | T6 no-calendar states | view tests; design shots, screens 6–7 |
+| `checking` and `none`, failed reads, waiting and dropped links, a sign-in with the search open | T6 no-calendar states | view tests; design shots light and dark: screens 6–7, checking, "Couldn't check your calendars", "Couldn't load recordings", a running sign-in |
 | Words in the app and the guide | T7 docs | `go test ./docs/guide` |
 
 T1 and T5 depend on nothing. T2 needs T1, T3 needs T2, T4 needs T3, T6 needs T4 and T5, T7 comes last.
