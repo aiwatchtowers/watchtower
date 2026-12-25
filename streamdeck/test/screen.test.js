@@ -388,6 +388,30 @@ test('Not sent, then the options are live again on the same screen', async () =>
   assert.equal(o.r.posted.at(-1).option, 1);
 });
 
+test('Not sent stays on its screen after the ask left the list, then the main screen', async () => {
+  for (const item of [ask(), review()]) {
+    for (const [late, word] of [[null], [{ status: 'answered', labels: ['In the database'], verdict: 'approved' }, item.kind === 'review' ? 'Approved' : 'Sent']]) {
+      const o = await opened(undefined, item);
+      o.press(8);
+      o.pass(8000);
+      o.read({ watched: new Map([[1, { status: 'open', labels: [], verdict: null }]]) }); // its row was read a moment earlier than the list
+      assert.equal(o.s.open, 'a1');
+      const keys = o.s.keys();
+      assert.equal(said(keys[8]), 'Not sent');
+      assert.deepEqual(keys.flatMap((k, i) => (k.act ? [i] : [])), [23], 'only Back acts');
+      if (late) {
+        o.read({ watched: new Map([[1, late]]) });
+        assert.equal(said(o.s.keys()[8]), word);
+      }
+      o.pass(1999);
+      assert.equal(o.s.open, 'a1');
+      o.pass(1);
+      assert.equal(o.s.open, null, 'no live key for an ask that is gone');
+      assert.equal(said(o.s.keys()[24]), 'Mac');
+    }
+  }
+});
+
 test('the Mac locks during sending', async () => {
   // Unlocked in time: the read that unlocks the deck also brings the result.
   let o = await opened();

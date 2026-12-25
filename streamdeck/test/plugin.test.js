@@ -26,7 +26,7 @@ async function start(first) {
   };
   let ws;
   class WebSocket { constructor() { ws = this; this.readyState = 1; } send(m) { p.sent.push(JSON.parse(m)); } }
-  const setTimeout = (f, ms) => { const t = { f, ms }; p.timers.push(t); return t; };
+  const setTimeout = (f, ms) => { const t = { f, ms, at: clock.ms + ms }; p.timers.push(t); return t; };
   const clearTimeout = (t) => { p.timers = p.timers.filter((x) => x !== t); };
   const setInterval = (f, ms) => { p.frame = f; p.frameMs = ms; };
   new Function('require', 'process', 'WebSocket', 'setTimeout', 'clearTimeout', 'setInterval', fs.readFileSync(path.join(BIN, 'plugin.js'), 'utf8'))(
@@ -35,6 +35,13 @@ async function start(first) {
   p.appear = (key) => ws.onmessage({ data: JSON.stringify({ event: 'willAppear', context: 'c' + key, payload: { coordinates: { row: key >> 3, column: key % 8 } } }) });
   p.pollTimer = () => p.timers.find((t) => t.ms !== 60000);
   p.poll = async () => { const t = p.pollTimer(); clearTimeout(t); t.f(); await settle(); };
+  // Time passes: a frame every 250 ms, and every timer the plugin set when it is due.
+  p.pass = async (ms) => {
+    for (let end = clock.ms + ms; clock.ms < end;) {
+      clock.ms += p.frameMs; p.frame();
+      for (const t of p.timers.filter((x) => x.at <= clock.ms)) { clearTimeout(t); t.f(); await settle(); }
+    }
+  };
   p.image = (key) => decodeURIComponent(p.sent.findLast((m) => m.event === 'setImage' && m.context === 'c' + key).payload.image);
   p.logs = () => p.sent.filter((m) => m.event === 'logMessage').map((m) => m.payload.message);
   p.close = () => ws.onclose(); p.signal = () => handlers.SIGTERM();
@@ -154,6 +161,35 @@ test('sending polls every 500 ms at once, and watches the ask', async () => {
   assert.equal(p.pollTimer().ms, 2000);
   p.frame();
   assert.match(p.image(8), />Sent</);
+  assert.equal(p.timers.filter((t) => t.ms !== 60000).length, 1, 'one poll loop');
+});
+
+test('a write that lands during Not sent is shown, by the polls of the plugin itself', async () => {
+  for (const [item, word] of [[ask(), 'Sent'], [review(), 'Approved']]) {
+    const p = await start(snapshot({ wait: [item] }));
+    await p.press(0); await p.press(8);
+    p.children[0].exit(0, FIXTURE.key + '\n'); await settle();
+    p.frame();
+    await p.press(8);
+    await p.pass(8000);
+    assert.match(p.image(8), />Not</);
+    await p.pass(1000);
+    p.data = snapshot({ wait: [], watched: new Map([[1, { status: 'answered', labels: ['In the database'], verdict: 'approved' }]]) });
+    await p.pass(750);
+    assert.match(p.image(8), new RegExp(`>${word}<`));
+    await p.pass(2000);
+    assert.match(p.image(24), />Mac</);
+    assert.equal(p.pollTimer().ms, 2000);
+  }
+});
+
+test('after Not sent is over the poll is slow again', async () => {
+  const p = await ready();
+  await p.press(8);
+  await p.pass(8000);
+  assert.equal(p.pollTimer().ms, 500);
+  await p.pass(2500);
+  assert.equal(p.pollTimer().ms, 2000);
   assert.equal(p.timers.filter((t) => t.ms !== 60000).length, 1, 'one poll loop');
 });
 

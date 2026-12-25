@@ -182,6 +182,14 @@ test('the watched asks come with their status and labels', async (t) => {
   assert.match(calls.map(([, args]) => args.at(-1)).find((q) => /a?\.?answer/.test(q)), /IN \(1,2,3,4,5\)/);
 });
 
+test('a stored answer of the wrong shape keeps its verdict and does not fail the read', async (t) => {
+  const bad = ['{"answers":{},"verdict":"approved"}', '{"answers":[null],"verdict":"approved"}', '{"answers":[{"labels":{}}],"verdict":"approved"}'];
+  const { run } = commands(t, { watched: [...bad, 'null', '7'].map((answer, i) => ({ id: i + 1, status: 'answered', answer })) });
+  const { watched } = await data.snapshot([1, 2, 3, 4, 5], run);
+  const got = (verdict) => ({ status: 'answered', labels: [], verdict });
+  assert.deepEqual([...watched.values()], [got('approved'), got('approved'), got('approved'), got(null), got(null)]);
+});
+
 // The plugin's own queries on a database that has the columns they read.
 function database(t, asks) {
   const db = new DatabaseSync(':memory:'), { run } = commands(t);

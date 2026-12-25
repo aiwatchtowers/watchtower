@@ -92,7 +92,8 @@ async function results(run, ids) {
   if (!ids.length) return found;
   for (const r of await sql(run, `SELECT a.id, a.status, a.answer FROM owner_asks a WHERE a.id IN (${ids.map(Number)});`)) {
     let answer = {}; try { answer = JSON.parse(r.answer) || {}; } catch { /* open, or not readable: no label, no verdict */ }
-    found.set(r.id, { status: r.status, labels: (answer.answers || []).flatMap((a) => a.labels || []), verdict: answer.verdict || null });
+    const list = (x) => (Array.isArray(x) ? x : []); // labels of the wrong shape must not lose the verdict
+    found.set(r.id, { status: r.status, labels: list(answer.answers).flatMap((a) => list(a?.labels)), verdict: answer.verdict || null });
   }
   return found;
 }
@@ -113,8 +114,9 @@ function parsed(a, p) {
   const quick = a.level === 'quick' && a.kind === 'question' && all.length === 1 && !q.multi && options.length > 0 && options.length <= 3;
   return { question: text, questionID: q.id || '1', options, quick };
 }
-// What the deck makes of a review: 'ready', or why it is not. Questions win over what SQL found; a payload that
-// the app cannot read (OwnerAskPayload.decode) is 'other', because the app would refuse its approval.
+// What the deck makes of a review: 'ready', or why it is not. Questions win over what SQL found. A payload that
+// is no object, or has a focus or checklist entry without a text, is 'other': the app could not read it. Other fields of an entry are
+// not checked, here or in the SQL: if one has a wrong type, the app refuses the approval and the key shows Not sent.
 function review(a) {
   const texts = (list) => (list ?? []).every((x) => typeof x.text === 'string');
   try {

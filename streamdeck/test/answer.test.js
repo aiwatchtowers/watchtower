@@ -245,14 +245,16 @@ test('a locked Mac does not stop the clock of a sent message', async () => {
   assert.equal(r.posted.length, 2, 'the key is still in memory after the lock');
 });
 
-test('only an ask that is being sent asks for the fast poll', async () => {
+test('the fast poll lasts until the result is known or Not sent is over', async () => {
   const r = rig();
   await r.ready();
-  assert.equal(r.answers.sending, false);
+  assert.equal(r.answers.unsettled, false);
   r.answers.press(ask(), 0);
-  assert.equal(r.answers.sending, true);
+  assert.equal(r.answers.unsettled, true);
   r.pass(8000);
-  assert.equal(r.answers.sending, false);
+  assert.equal(r.answers.unsettled, true, 'a late write can still land');
+  r.pass(2000);
+  assert.equal(r.answers.unsettled, false);
 });
 
 test("8 s is at least twice the app's limit", () => {

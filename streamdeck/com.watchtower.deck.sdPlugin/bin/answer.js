@@ -10,9 +10,9 @@ class Answerer {
   }
   // null | { name: 'allow'|'sending'|'sent'|'approved'|'closed'|'failed', option: its stored index, null for Approve }
   state(id) { const s = this.states.get(id); return s ? { name: s.name, option: s.option } : null; }
-  get sending() { return [...this.states.values()].some((s) => s.name === 'sending'); }
   // The asks whose result is still unknown. A late write can follow `failed`.
   get watch() { return [...this.states].filter(([, s]) => s.name === 'sending' || s.name === 'failed').map(([id]) => id); }
+  get unsettled() { return this.watch.length > 0; }
   press(ask, option) {
     const { label } = ask.options.find((o) => o.index === option);
     this.start(ask, option, 'sent', (got) => got.labels.length === 1 && got.labels[0] === label,

@@ -22,12 +22,14 @@ class Screen {
     else if (closed) this.fx = { kind: 'boom', at: this.t };
   }
   // The open ask left the list, but the result of its press is still to be shown.
-  held() { return ['sending', 'sent', 'approved', 'closed'].includes(this.answers.state(this.item.ask)?.name); }
+  held() { return ['sending', 'sent', 'approved', 'closed', 'failed'].includes(this.answers.state(this.item.ask)?.name); }
   // The open ask shows what became of a press. No wave runs over it: a wave's colour would change the result's.
   result() { return !['allow', undefined].includes(this.answers.state(this.item.ask)?.name); }
   tick() {
     this.t++;
     for (const id of this.answers.tick()) if (this.open === 'a' + id) this.open = null;
+    // Not sent is over: the ask is live again only if it still waits.
+    if (this.open && !this.held() && !this.data.wait.some((w) => w.key === this.open)) this.open = null;
   }
   async readLimit(week, log) {
     try { this.level = await week(); } catch (e) { this.level = null; log('limits failed: ' + e.message); }
