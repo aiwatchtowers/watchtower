@@ -179,6 +179,137 @@ final class UnsavedCommentReportTests: XCTestCase {
         }
     }
 
+    /// A click outside closes the margin composer without **Cancel**: the words come back with the next selection.
+    func testAMarginCommentClosedByAClickOutsideStillCounts() async throws {
+        for field in Self.fields where ["document margin", "chapter margin"].contains(field.name) {
+            let (screen, editor) = try await open(field)
+            type(words, into: editor)
+            let typed = await settles { asks.hasUnsavedComment(askID: askID) }
+            XCTAssertTrue(typed, field.name)
+            PopoverWindows.clickOutside()
+            await turns(screen)
+            XCTAssertNil(PopoverWindows.last, "\(field.name): closed")
+            XCTAssertTrue(asks.hasUnsavedComment(askID: askID), "\(field.name): closed with the words in it")
+
+            let again = try await openComposer(on: "Muting", in: screen, field.name)
+            let restored = await settles { again.string == words }
+            XCTAssertTrue(restored, "\(field.name): the words are back")
+            XCTAssertTrue(asks.hasUnsavedComment(askID: askID), field.name)
+            screen.close()
+        }
+    }
+
+    // MARK: - While the mark is written
+
+    /// **Save** closes the editor at once, and the write may wait for the database: until it returns, the comment is
+    /// in no mark an answer reads.
+    func testASavedCommentCountsUntilItsMarkIsWritten() async throws {
+        for field in markFields {
+            let (screen, editor) = try await open(field)
+            type(words, into: editor)
+            let writer = HeldWriter(pool)
+            defer { writer.release() }
+            try await saveWhileHeld(field, editor, in: screen)
+            XCTAssertNotEqual(screen.model?.marks[try key(of: field)]?.body, words, "\(field.name): not written yet")
+
+            writer.release()
+            let ended = await settles { !asks.hasUnsavedComment(askID: askID) }
+            XCTAssertTrue(ended, "\(field.name): written")
+            XCTAssertEqual(screen.model?.marks[try key(of: field)]?.body, words, field.name)
+            let stored = try await storedBody(key(of: field))
+            XCTAssertEqual(stored, words, field.name)
+            screen.close()
+        }
+    }
+
+    /// The screen goes away while the write waits: the comment still counts until the write returns, and no longer.
+    func testAScreenClosedDuringTheWriteCountsUntilItEnds() async throws {
+        for field in markFields {
+            let (screen, editor) = try await open(field)
+            type(words, into: editor)
+            let writer = HeldWriter(pool)
+            defer { writer.release() }
+            try await saveWhileHeld(field, editor, in: screen)
+            screen.close()
+            let early = await settles(turns: 200) { !asks.hasUnsavedComment(askID: askID) }
+            XCTAssertFalse(early, "\(field.name): the write still waits")
+
+            writer.release()
+            let ended = await settles { !asks.hasUnsavedComment(askID: askID) }
+            XCTAssertTrue(ended, field.name)
+            let stored = try await storedBody(key(of: field))
+            XCTAssertEqual(stored, words, field.name)
+        }
+    }
+
+    func testAFailedMarkWriteEndsTheReport() async throws {
+        for field in markFields {
+            let (screen, editor) = try await open(field)
+            type(words, into: editor)
+            try await pool.write { d in
+                for event in ["INSERT", "UPDATE"] {
+                    try d.execute(sql: """
+                        CREATE TRIGGER refuse_mark_\(event) BEFORE \(event) ON spec_review_marks
+                        BEGIN SELECT RAISE(ABORT, 'refused'); END
+                        """)
+                }
+            }
+            let writer = HeldWriter(pool)
+            defer { writer.release() }
+            try await saveWhileHeld(field, editor, in: screen)
+
+            writer.release()
+            let ended = await settles { !asks.hasUnsavedComment(askID: askID) }
+            XCTAssertTrue(ended, field.name)
+            XCTAssertEqual(screen.model?.lastError?.hasPrefix("Could not save the mark"), true, field.name)
+            try await pool.write { d in
+                for event in ["INSERT", "UPDATE"] { try d.execute(sql: "DROP TRIGGER refuse_mark_\(event)") }
+            }
+            screen.close()
+        }
+    }
+
+    /// The two editors that close before their mark is written.
+    private var markFields: [Field] { Self.fields.filter { $0.name == "picked side" || $0.name == "finding" } }
+
+    private func key(of field: Field) throws -> String { field.name == "finding" ? "da:1" : try XCTUnwrap(field.mark) }
+
+    /// Presses **Save** while the writer is held: the editor closes, and the comment keeps counting with no gap.
+    private func saveWhileHeld(_ field: Field, _ editor: NSTextView, in screen: Screen) async throws {
+        let typed = await settles { asks.hasUnsavedComment(askID: askID) }
+        XCTAssertTrue(typed, "\(field.name): typed")
+        try press("Save", in: screen.window)
+        XCTAssertTrue(asks.hasUnsavedComment(askID: askID), "\(field.name): just pressed")
+        var gaps = 0
+        let closed = await settles {
+            screen.hosting.layoutSubtreeIfNeeded()
+            if !asks.hasUnsavedComment(askID: askID) { gaps += 1 }
+            return first(in: screen.hosting) { (view: NSTextView) in view.isEditable } == nil
+        }
+        XCTAssertTrue(closed, "\(field.name): the editor closes at once")
+        let early = await settles(turns: 200) { !asks.hasUnsavedComment(askID: askID) }
+        XCTAssertFalse(early, "\(field.name): the write waits")
+        XCTAssertEqual(gaps, 0, "\(field.name): no gap at the handover")
+    }
+
+    private func storedBody(_ key: String) async throws -> String? {
+        let id = askID
+        return try await pool.read { d in
+            try String.fetchOne(d, sql: "SELECT body FROM spec_review_marks WHERE ask_id = ? AND item_key = ?", arguments: [id, key])
+        }
+    }
+
+    /// Holds the pool's writer until `release()`; a second release does nothing more.
+    private final class HeldWriter {
+        private let gate = DispatchSemaphore(value: 0)
+
+        init(_ pool: DatabasePool) {
+            pool.asyncWriteWithoutTransaction { [gate] _ in gate.wait() }
+        }
+
+        func release() { gate.signal() }
+    }
+
     // MARK: - Discussions
 
     /// **Hide** and another page take the composer away, and its words stay in the screen's model.
@@ -459,15 +590,20 @@ final class UnsavedCommentReportTests: XCTestCase {
             let rendered = await settles { asks.reviewDocuments.rendered[askID] != nil }
             XCTAssertTrue(rendered, field.name)
             if unfolds { try press(try XCTUnwrap(sectionTitle(model)), in: screen.window) }
-            let document: NSTextView? = await find(in: screen.window) { !$0.string.isEmpty && !$0.isEditable }
-            let text = try XCTUnwrap(document, field.name)
-            text.setSelectedRange((text.string as NSString).range(of: "twenty-four hours"))
-            await turns(screen)
-            try press("Comment", in: screen.window)
-            let shown = await settles { screen.hosting.layoutSubtreeIfNeeded(); return PopoverWindows.last != nil }
-            XCTAssertTrue(shown, "\(field.name): the composer's popover")
-            return (screen, try await textField(in: try XCTUnwrap(PopoverWindows.last)))
+            return (screen, try await openComposer(on: "twenty-four hours", in: screen, field.name))
         }
+    }
+
+    /// Selects `passage` in the shown document and presses **Comment** beside it.
+    private func openComposer(on passage: String, in screen: Screen, _ name: String) async throws -> NSTextView {
+        let document: NSTextView? = await find(in: screen.window) { !$0.string.isEmpty && !$0.isEditable }
+        let text = try XCTUnwrap(document, name)
+        text.setSelectedRange((text.string as NSString).range(of: passage))
+        await turns(screen)
+        try press("Comment", in: screen.window)
+        let shown = await settles { screen.hosting.layoutSubtreeIfNeeded(); return PopoverWindows.last != nil }
+        XCTAssertTrue(shown, "\(name): the composer's popover")
+        return try await textField(in: try XCTUnwrap(PopoverWindows.last))
     }
 
     private func sectionTitle(_ model: SpecReviewModel) -> String? {
@@ -576,6 +712,14 @@ private enum PopoverWindows {
         guard let original, let method = class_getInstanceMethod(NSPopover.self, selector) else { return }
         method_setImplementation(method, original)
         self.original = nil
+    }
+
+    /// What AppKit does for a click outside a transient popover: it closes, and its delegate (SwiftUI) hears of it.
+    static func clickOutside() {
+        guard let entry = shown.popLast() else { return }
+        entry.window.contentView = nil
+        entry.window.close()
+        entry.popover.delegate?.popoverDidClose?(Notification(name: NSPopover.didCloseNotification, object: entry.popover))
     }
 
     static func closeAll() {

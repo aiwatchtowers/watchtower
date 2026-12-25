@@ -338,8 +338,8 @@ struct SpecReviewMarkComment: View {
         ComposedText.commit()
         let body = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !body.isEmpty else { return }
+        model.saveComment(key, body: body)
         editing = false
-        Task { await model.mark(key, .comment, body: body) }
     }
 }
 
@@ -510,8 +510,8 @@ struct SpecReviewMarkControls: View {
         ComposedText.commit()
         let body = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !body.isEmpty else { return }
+        model.saveComment(key, body: body)
         editing = false
-        Task { await model.mark(key, .comment, body: body) }
     }
 }
 
