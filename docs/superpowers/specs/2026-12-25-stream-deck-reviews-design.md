@@ -97,7 +97,7 @@ A version 1 message for a review is still refused as `notQuick`. A version 2 mes
 
 The note, saved margin comments and Fix drafts are already kept outside the view and go with the approval. Each of the seven reports to `OwnerAsksViewModel`, by ask id, while it holds text that is not only spaces, and stops when the text is saved, cleared or its view goes away. The fields themselves do not change, and neither does the Mac's own **Approve**.
 
-**The owner sees why.** After a valid MAC, a refusal at step 12 or while saving also puts one sentence in the ask's `answerErrors`, which the drawer already shows above its buttons: `The Stream Deck did not approve this: a comment is not finished.`, `… a Fix comment could not be saved.` or `… open the review here.` The next answer to that ask clears it. The deck shows **Not sent** with `See why on your Mac.` beside it.
+**The owner sees why.** After a valid MAC, a refusal at step 12 or while saving also puts one sentence in the ask's `answerErrors`, which the drawer already shows above its buttons: `The Stream Deck did not approve this: a comment is not finished.`, `… a Fix comment could not be saved.` or `… open the review here.` The next answer to that ask clears it. The deck shows **Not sent** with `Look at this review on your Mac.` beside it.
 
 Without the bundled CLI the model cannot be built; the receiver refuses with `notOpenYet`.
 
@@ -123,7 +123,7 @@ Pressing a review on the first row opens its document on the Mac, as today, and 
 | **Sending** | The message is posted | Up to 8 s |
 | **Approved** (green) | The ask is answered with the verdict `approved` | 2 s, then the main screen |
 | **Already closed** | The ask is withdrawn, or answered with another verdict | 2 s, then the main screen |
-| **Not sent** | The app is not running, or nothing changed in 8 s. `See why on your Mac.` is beside it | 2 s, then **Approve** is live again. A write that lands late still shows **Approved** |
+| **Not sent** | The app is not running, or nothing changed in 8 s. `Look at this review on your Mac.` is beside it | 2 s, then **Approve** is live again. A write that lands late still shows **Approved** |
 
 If a review stops being ready while its screen is open, the next refresh changes the key to **Open on Mac**.
 
@@ -217,6 +217,6 @@ A press on a real deck needs an installed build with the receiver. The owner cho
 - My calls, open to correction:
   - The deck approves fewer reviews than the Mac's one press does (§1, rule 3).
   - A comment that is not finished stops an approval from the deck, though not one on the Mac: at the deck the owner may not see the open field.
-  - A third reason text, `Look at this review on your Mac.`, and `See why on your Mac.` beside **Not sent**. The mockup did not have them.
+  - A third reason text, `Look at this review on your Mac.`, also shown beside **Not sent**. The mockup did not have it.
   - A second message version, instead of a change to the first.
   - The amendments to AGENT-07 and PROJ-12 (§9).
