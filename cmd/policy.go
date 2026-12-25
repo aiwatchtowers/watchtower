@@ -111,6 +111,7 @@ func printPolicy(w io.Writer, p policy.Policy) error {
 		{policy.KeyCompanyBundle, plainCompanyBundle(k.CompanyBundle)},
 		{policy.KeyAllowAtlassianAPIToken, plainAllowed(k.AllowAtlassianAPIToken)},
 		{policy.KeyAllowOwnGoogleProject, plainAllowed(k.AllowOwnGoogleProject)},
+		{policy.KeyAllowCloudWhenLocalUnavailable, plainAllowed(k.AllowCloudWhenLocalUnavailable)},
 	}
 	for _, l := range lines {
 		fmt.Fprintf(&b, "%s: %s\n", l.key, l.value)

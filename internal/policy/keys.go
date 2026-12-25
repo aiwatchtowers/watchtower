@@ -46,6 +46,8 @@ var keyDocs = map[string]KeyDoc{
 		Effect: "Whether Jira may be connected with an Atlassian API token. false hides the option; token accounts stop syncing and keep their data."},
 	KeyAllowOwnGoogleProject: {Type: "boolean", Default: "true",
 		Effect: "Whether a person may connect Google through their own Google Cloud project. false hides and refuses the option; accounts on an own project (also one added earlier with a custom OAuth client) stop syncing and keep their data, company and shared-client accounts are untouched."},
+	KeyAllowCloudWhenLocalUnavailable: {Type: "boolean", Default: "true",
+		Effect: "Whether a person may choose that data they keep on their Mac goes to Claude or Codex while the local model is unavailable. false locks the choice on Wait; the person's own choice is kept and comes back when the key is removed."},
 	KeyRequireDatabaseEncryption: {Type: "boolean", Default: "not set",
 		Effect: "Reserved: read and shown, not enforced in this version."},
 	KeyRetentionDays: {Type: "integer", Default: "not set",
