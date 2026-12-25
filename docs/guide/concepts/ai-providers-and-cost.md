@@ -102,8 +102,8 @@ action: hotkey:settings
 
 You can use Claude or Codex and still keep some sources away from them. In **Settings → System → AI → On This Mac Only**, tick **Slack**, **Email** or **Meetings**: AI work that reads their raw text then runs on a model on this Mac. [Privacy](privacy.md#keep-raw-text-on-this-mac) says what this protects and what it does not.
 
-1. Get a local model: press **Set Up Local Model…** and follow [the three steps](#set-up-a-local-model). If you already have one in [Ollama](https://ollama.com), choose it in **Local model** and press **Test**.
-2. Turn on **Process selected data on this Mac only**, then tick the sources. Changes here apply at once, without **Save**.
+1. Get a local model: press **Set Up Local Model…** and follow [the three steps](#set-up-a-local-model). If you already have one in [Ollama](https://ollama.com), choose it in **Local model**.
+2. Turn on **Process selected data on this Mac only**, then tick the sources. Changes here apply at once, without **Save**. If you chose the model yourself, press **Test** now: the button works only while the switch is on.
 3. Decide on **Run on battery power**. With it off, the work waits until the Mac is plugged in.
 4. Decide what happens [when the local model is unavailable](#when-the-local-model-is-unavailable). Out of the box the work waits.
 
@@ -132,7 +132,7 @@ action: hotkey:settings
 In **Settings → System → AI → On This Mac Only**, press **Set Up Local Model…** (**Set Up…** once you have a model). It has three steps:
 
 1. **Ollama.** If it is not running, press **Open Ollama**. If it is not installed, **Open ollama.com** takes you to its download page; you install it yourself.
-2. **The model.** Choose one and press **Download**. **Recommended** marks the one we suggest for this Mac.
+2. **The model.** Choose one and press **Download … GB**, or **Use This Model** if Ollama already has it. **Recommended** marks the one we suggest for this Mac.
 3. **The test.** The model answers a short made-up question. If the test passes, this is your **Local model**. If not, your settings stay as they were.
 
 Setup does not turn On This Mac Only on: do that and tick the sources afterwards.
@@ -144,7 +144,7 @@ Setup does not turn On This Mac Only on: do that and tick the sources afterwards
 
 Keep 10 GB of disk free on top of the download. With less memory setup offers no model: the smaller ones we tried missed too much. You can still add one in Ollama yourself and choose it under **Local model**. It must handle at least 32,000 tokens of context.
 
-You can close the window while the model downloads; the settings show the progress, and the download goes on while Watchtower is open. After the Mac sleeps it goes on by itself. If it stopped, for example because you quit Watchtower, press **Show**, then **Continue**: it goes on where it was, also if Ollama was restarted.
+You can close the window while the model downloads; the settings show the progress, and the download goes on while Watchtower is open. After the Mac sleeps it goes on by itself if the internet is back within 5 minutes. If it failed, press **Show**, then **Try Again**. If it stopped, for example because you quit Watchtower, press **Show**, then **Continue**: it goes on where it was, also if Ollama was restarted.
 
 If the test says that the context is too small, move the context length in Ollama's settings to 32k or more and try again.
 
@@ -164,13 +164,14 @@ The menu **When the local model is unavailable** in **On This Mac Only** has two
 
 **Wait** is the default. The work waits and starts by itself later. The line in the section says why, for example **Local server isn't running** or **Waiting for power**, and since when. Two things do not wait: something you started yourself fails at once and tells you the reason, and so does a run of your own automation, which is not repeated.
 
-**Send to Claude or Codex** lets raw text of the ticked sources leave this Mac when the local model has been missing for 30 minutes. Watchtower asks **Let ticked data leave this Mac?** first. Work that is already waiting goes too, and what was sent can't be taken back. It uses your Claude or Codex plan like any other AI work.
+**Send to Claude or Codex** lets raw text of the ticked sources leave this Mac when the local model has been missing for 30 minutes. Watchtower asks **Let ticked data leave this Mac?** first. Work that is already waiting goes too, and what was sent can't be taken back. It uses your Claude or Codex plan like any other AI work: after a long wait the waiting work can use up a noticeable part of your plan's limit. Choosing **Wait** stops it.
 
 - **What counts as missing.** Ollama is not running, or the model is not in it. For any other reason, such as battery power, a slow answer or too small a context, the work goes on waiting.
 - **When the 30 minutes start.** When Watchtower first finds the model missing. They start again if the model comes back, the Mac sleeps, Watchtower restarts, or you change something in this section.
 - **What is sent.** AI work of Watchtower itself: background work, buttons you press, and `llm()` steps of your automations. Chats and agents still do not get the raw text, and images are not sent.
 - **Paused background AI** sends nothing in the background, but a button you press may still send. **Pause Sync** does not stop the 30 minutes, and a button may send then too.
-- **How you notice.** A notification says that the text is going to Claude or Codex, once each time the model goes missing. The section shows **N items sent to Claude or Codex this week**; **Show** lists the last 30 days with the time and the kind of work, not the text.
+- **How you notice.** A notification says that the text is going to Claude or Codex, once each time the model goes missing. A notification that was off or paused at that moment does not come later. While sending is allowed, an orange line names the sources that can leave, and while the model is missing the state line says from when work goes to Claude or Codex.
+- **What was sent.** The section shows **N items sent to Claude or Codex this week**. An item is one AI call, which can hold many messages. **Show** beside it lists the calls of the last 30 days with the time and the kind of work, not the text. The line goes away after a week without sending; `watchtower ai local sent` still shows the list.
 - **When you can't choose it.** It needs a ticked source, and Claude or Codex as your AI provider. Your organization can lock the menu on **Wait**. An [always-on host](../start/always-on-host.md) always waits.
 
 To stop it, choose **Wait**: from the next call on, nothing more is sent.

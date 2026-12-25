@@ -157,13 +157,14 @@ Chats, workbench agents and automation agents stay on Claude or Codex, so they s
 ### Ollama's own cache
 <!-- learn: none -->
 
-Ollama may keep working data from the texts it processes in a cache on this Mac, in the folder `~/Library/Caches/ollama`. By its own rules it drops what was not used for 24 hours, but only while Ollama runs, and uses up to 10% of the disk. One long text can take a few hundred megabytes.
+Ollama may keep working data from the texts it processes in a cache on this Mac, in the folder `~/Library/Caches/ollama`. By its own rules it drops what was not used for 24 hours, but only while Ollama runs, and uses up to 10% of the disk. In our test one text of about 4,600 tokens, a few pages, took about 350 MB.
 
 To turn the cache off for the Ollama app:
 
 1. In Terminal, run `launchctl setenv OLLAMA_KV_CACHE_DISK_SIZE 0`.
 2. Quit Ollama and open it again.
-3. Repeat both steps after you restart the Mac.
+
+After you restart the Mac, do both steps again: we have not tested whether the setting survives a restart.
 
 If you start Ollama yourself with `ollama serve`, set `OLLAMA_KV_CACHE_DISK_SIZE=0` for that command.
 
@@ -176,7 +177,7 @@ The switch covers raw text from the moment you tick a source. Text can still lea
 
 - **What is already made.** Summaries, digests, tracks, ideas and recaps may quote a message. A target made from a message keeps its text. Titles of meetings stay visible.
 - **What was already sent.** Old chats and sessions keep what they read before. A chat answer, an AI call or an agent session that is running when you tick a source finishes as it started.
-- **What you allowed for the times without a local model.** With **Send to Claude or Codex** chosen, raw text of ticked sources goes there while the local model is missing. What was sent can't be taken back. **Show** in the same section lists it.
+- **What you allowed for the times without a local model.** With **Send to Claude or Codex** chosen, raw text of ticked sources goes there while the local model is missing. What was sent can't be taken back. Watchtower keeps a list of these calls for 30 days, without the text: **Show** in the same section, or `watchtower ai local sent`.
 - **What you give yourself.** Text you type or paste, notes you ask Watchtower to remember, your comments on artifacts, and what you hand over with a button, such as starting an agent on a task. Your own sent messages can still be used to learn your writing style.
 - **Quick Connections and connectors.** A Quick Connection gets what an assistant or an automation sends it; a local model can send it raw text too. Meeting-notes tools on claude.ai are not switched off.
 - **Automations.** What a recipe sends with `mcp()` or `shell()` goes where the recipe says. Text it saved or put on a card before you ticked the source stays there.
