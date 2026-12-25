@@ -57,10 +57,11 @@ Next free migration number (00255 today), plain SQL, one transaction:
 ```sql
 CREATE VIRTUAL TABLE transcripts_prefix_fts USING fts5(
     text, content='', contentless_delete=1, detail=none,
-    tokenize='unicode61 remove_diacritics 2'
+    tokenize="unicode61 remove_diacritics 2 categories 'L* N* Co M*'"
 );
 ```
 
+- `M*` keeps combining marks inside a word: without it a Hindi or pointed Hebrew word splits into a phrase, and `detail=none` answers a phrase query with an error.
 - `rowid` = `meeting_transcripts.id`. The text is stored nowhere twice: the table is contentless.
 - Triggers `meeting_transcripts_prefix_ai/ad/au` mirror the existing three, keyed by rowid. The indexed text is `replace(replace(transcript_text, 'ё', 'е'), 'Ё', 'Е')`. An empty transcript has no row. The update trigger fires only when `transcript_text` changes.
 - The migration fills the index from the existing rows. Down drops the triggers and the table.

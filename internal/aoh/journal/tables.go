@@ -1204,6 +1204,7 @@ var Tables = map[string]TableSpec{
 	"meeting_transcripts":       {Class: Never}, // transcripts, audio paths and chapters (MEETPRIV)
 	"pending_transcripts":       {Class: Never}, // transcripts (MEETPRIV)
 	"transcripts_fts":           {Class: Never}, // transcript search index (MEETPRIV)
+	"transcripts_prefix_fts":    {Class: Never}, // transcript word index, private recordings included (MEETPRIV)
 	"voice_imports":             {Class: Never}, // voice prints (MEETPRIV)
 	"voice_label_queue":         {Class: Never}, // voice prints (MEETPRIV)
 	"voice_prints":              {Class: Never}, // voice prints (MEETPRIV)
