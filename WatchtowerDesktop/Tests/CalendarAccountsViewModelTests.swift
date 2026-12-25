@@ -82,6 +82,44 @@ final class CalendarAccountsViewModelTests: XCTestCase {
         XCTAssertEqual(calls, 3)
     }
 
+    /// A change is told until the hook has run to its end: it reads too, and
+    /// that read can fail, or stop because the tab was left.
+    func testAHookThatDidNotFinishRunsAgain() async throws {
+        let pool = try makePool()
+        let vm = CalendarAccountsViewModel(dbPool: pool)
+        var calls = 0
+        vm.onAccountsChanged = {
+            calls += 1
+            if calls == 1 { throw CocoaError(.fileReadUnknown) }
+        }
+        await vm.refreshAsync()
+        XCTAssertEqual(calls, 1)
+        XCTAssertNil(vm.error, "the accounts were read")
+        await vm.refreshAsync()
+        XCTAssertEqual(calls, 2, "nothing changed, but the first call failed")
+        await vm.refreshAsync()
+        XCTAssertEqual(calls, 2, "told")
+
+        var pass: Task<Void, Never>?
+        var isLeft = false
+        var told = 0
+        vm.onAccountsChanged = {
+            if !isLeft {
+                isLeft = true
+                pass?.cancel()
+            }
+            _ = try await pool.read { try CalendarAccountQueries.fetchAll($0) }
+            told += 1
+        }
+        _ = try await pool.write { try TestDatabase.insertCalendarAccount($0) }
+        pass = Task { await vm.refreshAsync() }
+        await pass?.value
+        XCTAssertTrue(isLeft)
+        XCTAssertEqual(told, 0, "the tab was left between the two reads")
+        await vm.refreshAsync()
+        XCTAssertEqual(told, 1)
+    }
+
     /// The Meetings tab reads the accounts again and again: a good read takes
     /// back what a failed one said, and neither touches the error of an action.
     func testGoodReadClearsTheReadErrorButNotAnActionError() async throws {

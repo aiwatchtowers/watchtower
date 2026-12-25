@@ -171,7 +171,108 @@ final class MeetingsNoCalendarViewTests: XCTestCase {
         await until("the link is dropped", in: tab) { app.state.pendingCalendarEventID == nil }
     }
 
+    /// The tab is left before its sign-in ends without a calendar: the link does
+    /// not wait for one that Settings connects later.
+    func testALinkIsDroppedWhenASignInFailsAfterTheTabWasLeft() async throws {
+        let app = try await makeApp()
+        let tab = host(app)
+        await pause.untilHeld()
+        let signIn = try await startSignIn(app)
+        app.state.pendingCalendarEventID = "evt-acme"
+        await settleScreen(tab)
+        await leaveTab(tab)
+        XCTAssertEqual(app.state.pendingCalendarEventID, "evt-acme")
+
+        await signIn.end(1)
+        XCTAssertNil(app.state.pendingCalendarEventID)
+    }
+
+    /// It ended with a calendar: the link still opens when the tab is back.
+    func testALinkWaitsWhenASignInSucceedsAfterTheTabWasLeft() async throws {
+        let app = try await makeApp()
+        let tab = host(app)
+        await pause.untilHeld()
+        let signIn = try await startSignIn(app)
+        app.state.pendingCalendarEventID = "evt-acme"
+        await settleScreen(tab)
+        await leaveTab(tab)
+        try await landGoogleAccount(app)
+        await signIn.end(0)
+        XCTAssertEqual(app.state.pendingCalendarEventID, "evt-acme")
+
+        screen.showsTab = true
+        await until("the event is open", in: tab) { self.isRecordingPaneShown(in: tab) }
+        XCTAssertNil(app.state.pendingCalendarEventID)
+    }
+
     // MARK: Sign-ins
+
+    /// A first Google calendar changes no row of `calendar_accounts`, yet Home
+    /// shows its calendar items and the owner is known at once.
+    func testASignInFromTheTabConnectsTheSources() async throws {
+        let app = try await makeApp()
+        _ = host(app)
+        await pause.untilHeld()
+        let signIn = try await startSignIn(app)
+        XCTAssertFalse(app.state.homeFeedSourcesAllowed.contains(.calendar))
+        try await landGoogleAccount(app)
+        await signIn.end(0)
+
+        XCTAssertTrue(app.state.featureVisibility.connectedSources.calendar)
+        XCTAssertTrue(app.state.homeFeedSourcesAllowed.contains(.calendar))
+        XCTAssertEqual(app.state.owner.id, "google:anna@example.com")
+        XCTAssertEqual(app.state.calendarAccountsViewModel?.accounts, [])
+    }
+
+    func testASignInConnectsTheSourcesWhenTheTabWasLeft() async throws {
+        let app = try await makeApp()
+        let tab = host(app)
+        await pause.untilHeld()
+        let signIn = try await startSignIn(app)
+        await leaveTab(tab)
+        try await landGoogleAccount(app)
+        XCTAssertFalse(app.state.featureVisibility.connectedSources.calendar)
+        await signIn.end(0)
+
+        XCTAssertTrue(app.state.featureVisibility.connectedSources.calendar)
+        XCTAssertEqual(app.state.owner.id, "google:anna@example.com")
+    }
+
+    /// Cancel came when the account was saved already.
+    func testACancelledSignInThatSavedItsAccountConnectsTheSources() async throws {
+        let app = try await makeApp()
+        let tab = host(app)
+        await pause.untilHeld()
+        _ = try await startSignIn(app)
+        try await landGoogleAccount(app)
+        app.flow.cancel()
+        await until("the sources are read", in: tab) { app.state.featureVisibility.connectedSources.calendar }
+        XCTAssertEqual(app.state.owner.id, "google:anna@example.com")
+    }
+
+    /// The tab's own sign-in failed, and Reconnect starts another one: the
+    /// reason of the old one goes.
+    func testReconnectClearsTheErrorOfTheSignInBefore() async throws {
+        let app = try await makeApp()
+        _ = try await app.pool.write {
+            try TestDatabase.insertGoogleAccount(
+                $0, email: "anna@example.com", calendarEnabled: true, status: "error", error: "token expired")
+        }
+        let accounts = addAccounts(to: app)
+        let tab = host(app)
+        try await withAccessibility {
+            let failed = try await startSignIn(app)
+            await failed.end(1)
+            let error = try XCTUnwrap(app.flow.error)
+            await until("why the sign-in failed", in: tab, turns: 5000) { Self.element(error, in: tab) != nil }
+
+            try press("Reconnect", in: tab)
+            let reconnect = try await signIn(of: accounts, in: app)
+            XCTAssertNil(app.flow.error)
+            await until("the old reason goes", in: tab, turns: 5000) { Self.element(error, in: tab) == nil }
+            await reconnect.end(0)
+        }
+    }
 
     /// The Inbox or Settings signs in through the accounts, not through the
     /// tab's own flow: the first calendar and a link wait for its end too.
@@ -574,11 +675,11 @@ final class MeetingsNoCalendarViewTests: XCTestCase {
         addTeardownBlock { stub.reap() }
         let flow = GoogleConnectFlow(cliPath: { stub.path }, restartDaemon: {}, loginEnvironment: { [:] })
         addTeardownBlock { @MainActor in flow.cancel() }
-        flow.configure(dbPool: pool)
-        await flow.calendar.checkStatusAsync()
-
         let state = AppState.isolated()
         state.databaseManager = manager
+        state.adopt(flow, dbPool: pool)
+        await flow.calendar.checkStatusAsync()
+
         state.initCalendar(dbPool: pool)
         addTeardownBlock { @MainActor in state.calendarViewModel?.stopObserving() }
         if readsAccounts {
@@ -599,12 +700,22 @@ final class MeetingsNoCalendarViewTests: XCTestCase {
 
     /// The Inbox's and Settings' sign-in, which the tab did not start.
     private func startSignInElsewhere(_ app: App) async throws -> SignIn {
+        let accounts = addAccounts(to: app)
+        XCTAssertTrue(accounts.addAccount(calendar: true, gmail: false, clientID: "", clientSecret: ""))
+        return try await signIn(of: accounts, in: app)
+    }
+
+    private func addAccounts(to app: App) -> GoogleAccountsViewModel {
         let path = app.stub.path
         let accounts = GoogleAccountsViewModel(dbPool: app.pool, daemon: FakeDaemonRestarter()) { path }
         accounts.loginEnvironment = { [:] }
         app.state.googleAccountsViewModel = accounts
+        app.state.adopt(app.flow, dbPool: app.pool)
         addTeardownBlock { @MainActor in accounts.cancelConnect() }
-        XCTAssertTrue(accounts.addAccount(calendar: true, gmail: false, clientID: "", clientSecret: ""))
+        return accounts
+    }
+
+    private func signIn(of accounts: GoogleAccountsViewModel, in app: App) async throws -> SignIn {
         let run = try XCTUnwrap(accounts.signInTask)
         let pid = try await app.stub.nextRun(or: run)
         return SignIn(stub: app.stub, run: run, pid: pid)
@@ -694,7 +805,7 @@ final class MeetingsNoCalendarViewTests: XCTestCase {
     private func isRecordingPaneShown(in host: NSView) -> Bool { pane(in: host) != nil }
 
     private func press(_ label: String, in tab: NSView) throws {
-        XCTAssertEqual(try XCTUnwrap(Self.element(label, in: tab)).accessibilityPerformPress?(), true)
+        XCTAssertEqual(try XCTUnwrap(Self.element(label, exactly: true, in: tab)).accessibilityPerformPress?(), true)
     }
 
     private func turnOfTheMainQueue() async {
@@ -725,15 +836,16 @@ final class MeetingsNoCalendarViewTests: XCTestCase {
         try await body()
     }
 
-    /// The first element whose label or value holds `text`.
-    private static func element(_ text: String, in root: AnyObject) -> AnyObject? {
+    /// The first element whose label or value holds `text`, or is it.
+    private static func element(_ text: String, exactly: Bool = false, in root: AnyObject) -> AnyObject? {
         let label: String? = root.accessibilityLabel?()
         // Two protocols declare `accessibilityValue()`, so it is called by name.
         let read = #selector(NSAccessibilityProtocol.accessibilityValue)
         let value = root.responds(to: read) ? root.perform(read)?.takeUnretainedValue() as? String : nil
-        if [label, value].contains(where: { $0?.contains(text) == true }) { return root }
+        let isFound = [label, value].contains { exactly ? $0 == text : $0?.contains(text) == true }
+        if isFound { return root }
         for child in root.accessibilityChildren?() ?? [] {
-            if let found = element(text, in: child as AnyObject) { return found }
+            if let found = element(text, exactly: exactly, in: child as AnyObject) { return found }
         }
         return nil
     }

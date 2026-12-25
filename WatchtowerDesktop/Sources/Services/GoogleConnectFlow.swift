@@ -39,6 +39,9 @@ final class GoogleConnectFlow {
     /// let a second `connect()` start a second, PARALLEL OAuth flow (N1).
     private(set) var connectTask: Task<Void, Never>?
     private var dbPool: DatabasePool?
+    /// Called after each sign-in, however it ended: a cancelled one may have
+    /// saved its account first. Injected by AppState, which outlives the tab.
+    @ObservationIgnored var onSignInEnded: (() async -> Void)?
 
     /// A test gives a stand-in CLI and a daemon that is not restarted.
     @ObservationIgnored private let cliPath: () -> String?
@@ -180,7 +183,14 @@ final class GoogleConnectFlow {
         // pre-launch DB-read window (see connectTask's doc comment above),
         // not the process-termination below, which only covers the case
         // where a process already exists.
-        connectTask?.cancel()
+        if let run = connectTask {
+            run.cancel()
+            // Told once the CLI is gone, from a task that is not cancelled.
+            Task {
+                await run.value
+                await onSignInEnded?()
+            }
+        }
         connectTask = nil
         if let process = loginProcess, process.isRunning {
             process.terminate()
@@ -211,6 +221,7 @@ final class GoogleConnectFlow {
             Task { await restartDaemon() }
         }
         isRunning = false
+        await onSignInEnded?()
     }
 
     /// Runs a pre-configured Process, draining stdout and stderr concurrently (`ProcessPipes`, SB3).

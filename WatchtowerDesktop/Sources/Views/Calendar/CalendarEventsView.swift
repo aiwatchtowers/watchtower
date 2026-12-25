@@ -121,22 +121,9 @@ struct CalendarEventsView: View {
 
     // MARK: - Presence
 
-    /// A Google sign-in runs, wherever it was started.
-    private var signInRunning: Bool {
-        google.isRunning || appState.googleAccountsViewModel?.isConnecting == true
-    }
+    private var signInRunning: Bool { appState.isGoogleSignInRunning(google) }
 
-    /// Any source counts: a Google account, or one CalDAV or ICS account that works.
-    private var presence: CalendarPresence {
-        let status = google.calendar
-        let accounts = appState.calendarAccountsViewModel
-        return .next(
-            after: appState.calendarPresence,
-            google: status.hasRead ? status.isConnected : nil,
-            other: accounts?.hasRead == true ? accounts?.accounts.contains { $0.isOK } : nil,
-            readFailed: status.readFailed || accounts?.readError != nil,
-            signInRunning: signInRunning)
-    }
+    private var presence: CalendarPresence { appState.readPresence(google: google) }
 
     /// What is on screen. The first calendar shows once `follow` has stored it:
     /// it opens the search with it, so an open recording is never built anew.
@@ -186,11 +173,7 @@ struct CalendarEventsView: View {
         let timesLeft = reads.timesLeft
         Task {
             await refreshSyncHealth()
-            if let link, appState.pendingCalendarEventID == link,
-               presence.linkAction(signInRunning: signInRunning) == .drop {
-                NSLog("CalendarEventsView: deep-linked event %@ dropped: no calendar", link)
-                appState.pendingCalendarEventID = nil
-            }
+            appState.dropLink(link, google: google)
             if timesLeft == reads.timesLeft { follow() }
         }
     }

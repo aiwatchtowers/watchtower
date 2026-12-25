@@ -23,6 +23,8 @@ final class CalendarAccountsViewModel {
     /// `accounts` was read at least once; until then it says nothing.
     private(set) var hasRead = false
     @ObservationIgnored private var reads = ReadOrder()
+    /// The rows `onAccountsChanged` last ran to its end for; nil = never.
+    @ObservationIgnored private var toldRows: [CalendarAccount]?
 
     private let dbPool: DatabasePool
     /// Resolves the CLI binary for `rename`; injectable so tests can run a stand-in.
@@ -38,7 +40,7 @@ final class CalendarAccountsViewModel {
     /// Called after the first good read and after one that changed `accounts`,
     /// not after every pass of the Meetings tab. Injected by AppState, which
     /// re-reads the connected sources the sidebar gates on.
-    var onAccountsChanged: (() async -> Void)?
+    var onAccountsChanged: (() async throws -> Void)?
 
     /// Cross-process writes (the CLI subprocess, or the daemon's CalDAV/ICS
     /// syncers) don't fire GRDB's ValueObservation, so callers reload on
@@ -57,19 +59,31 @@ final class CalendarAccountsViewModel {
         do {
             let rows = try await dbPool.read { db in try CalendarAccountQueries.fetchAll(db) }
             guard reads.end(number) else { return }
-            let isNews = !hasRead || accounts != rows
             if accounts != rows { accounts = rows }
             if !hasRead { hasRead = true }
             if readError != nil {
                 if error == readError { error = nil }
                 readError = nil
             }
-            if isNews { await onAccountsChanged?() }
+            await tell(of: rows)
         } catch {
             guard !Task.isCancelled, reads.end(number) else { return }
             let text = "Failed to load accounts: \(error.localizedDescription)"
             if self.error == nil || self.error == readError { self.error = text }
             readError = text
+        }
+    }
+
+    /// Rows count as told once the hook has run to its end, so one that failed,
+    /// or stopped with a cancelled task, runs again after the next read.
+    private func tell(of rows: [CalendarAccount]) async {
+        guard toldRows != rows else { return }
+        do {
+            try await onAccountsChanged?()
+            toldRows = rows
+        } catch {
+            guard !Task.isCancelled else { return }
+            NSLog("CalendarAccountsViewModel: the change of accounts was not taken in: %@", "\(error)")
         }
     }
 
