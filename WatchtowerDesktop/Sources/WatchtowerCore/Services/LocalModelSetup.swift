@@ -16,6 +16,8 @@ package final class LocalModelSetup {
         case notRunning
         case didNotStart
         case otherComputer
+        /// What answers at the address is not Ollama. `LocalOnlyCopy.otherProgram`.
+        case otherProgram(server: String)
         case noValidAnswer(String)
         case forbidden
         /// The settings are damaged, or the CLI could not say how they are:
@@ -98,6 +100,9 @@ package final class LocalModelSetup {
     private static let nothingToCancel = "There is no download to cancel"
 
     private var openingSince: Date?
+    /// Since when a server that was not there answers, but not usably yet.
+    @ObservationIgnored private var answeringSince: Date?
+    @ObservationIgnored private var opening: Task<Void, Never>?
     @ObservationIgnored private var isOpen = false
     /// What runs now: a look with the polling after it, or a download with the
     /// test and the save after it.
@@ -183,14 +188,15 @@ package final class LocalModelSetup {
     package func openOllama() {
         guard step == .notRunning || step == .didNotStart, !isOpeningOllama else { return }
         step = .notRunning
-        run {
-            if await !self.ollama.open(), !Task.isCancelled {
-                self.openingSince = nil
-                self.show(.didNotStart)
-            }
-            await self.poll()
-        }
+        run { await self.poll() }
         openingSince = now()
+        // Beside the polling: macOS may keep the call, as while it verifies a
+        // new app, and 30 seconds are over all the same.
+        opening = Task {
+            guard await !self.ollama.open(), !Task.isCancelled, self.isOpeningOllama else { return }
+            self.openingSince = nil
+            self.show(.didNotStart)
+        }
     }
 
     package func openOllamaSite() { ollama.openSite() }
@@ -288,7 +294,7 @@ package final class LocalModelSetup {
         switch step {
         case .didNotStart:
             openOllama()
-        case .choose, .noValidAnswer, .settingsUnread:
+        case .choose, .otherProgram, .noValidAnswer, .settingsUnread:
             run { await self.look() }
             isLooking = true
         case .stopped, .offline, .failed:
@@ -316,7 +322,10 @@ package final class LocalModelSetup {
     private func stopWork() {
         work?.cancel()
         work = nil
+        opening?.cancel()
+        opening = nil
         openingSince = nil
+        answeringSince = nil
         isLooking = false
         isCancelling = false
         isPulling = false
@@ -395,7 +404,7 @@ package final class LocalModelSetup {
                 chosen = model.map { Chosen(tag: $0.tag, name: $0.name) }
                 progress = nil
                 show(.choose)
-            default: show(.noValidAnswer(found.ollamaText))
+            default: show(found.otherProgram ? .otherProgram(server: found.server) : .noValidAnswer(found.ollamaText))
             }
         }
     }
@@ -415,7 +424,7 @@ package final class LocalModelSetup {
             guard !Task.isCancelled else { return }
             let found = try? await readModels()
             guard !Task.isCancelled else { return }
-            if let found, !found.allowed || found.ollama == "elsewhere" {
+            if let found, !found.allowed || found.ollama == "elsewhere" || found.otherProgram {
                 openingSince = nil
                 show(found)
             } else if step == .updateOllama {
@@ -431,11 +440,16 @@ package final class LocalModelSetup {
         }
     }
 
+    /// An Ollama that starts gets 30 seconds, from the press or from its first
+    /// answer when it was opened by hand, before its bad answers count.
     private func polled(_ found: LocalModelList?) {
-        if let openingSince, found?.isReady != true, now().timeIntervalSince(openingSince) < Self.startLimit { return }
+        let isAnswering = found.map { $0.ollama != "refused" } ?? false
+        answeringSince = isAnswering ? answeringSince ?? now() : nil
+        if found?.isReady != true, let start = openingSince ?? answeringSince,
+           now().timeIntervalSince(start) < Self.startLimit { return }
         let wasOpening = isOpeningOllama
         openingSince = nil
-        guard let found, found.ollama != "refused" else {
+        guard let found, isAnswering else {
             // An app installed meanwhile changes nothing: that screen says to open it.
             if wasOpening { show(.didNotStart) }
             return

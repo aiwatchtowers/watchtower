@@ -43,14 +43,25 @@ private final class FakePuller: LocalModelPulling {
 }
 
 @MainActor
+@Observable
 private final class FakeOllamaApp: OllamaAppProviding {
     var isInstalled = true
     var opens = true
+    /// macOS keeps the call, as while it verifies a new app.
+    var isHeld = false
     private(set) var openCount = 0
+    private var held: [CheckedContinuation<Void, Never>] = []
 
     func open() async -> Bool {
         openCount += 1
+        if isHeld { await withCheckedContinuation { held.append($0) } }
         return opens
+    }
+
+    func release() {
+        isHeld = false
+        held.forEach { $0.resume() }
+        held = []
     }
 
     func openSite() {}
@@ -103,6 +114,7 @@ final class LocalModelSetupTests: XCTestCase {
     override func tearDown() async throws {
         setup.cancel()
         setup.sheetClosed()
+        ollama.release()
     }
 
     // MARK: Answers
@@ -138,7 +150,8 @@ final class LocalModelSetupTests: XCTestCase {
         disk: Bool = true,
         installed: Bool = false,
         old: Bool = false,
-        allowed: Bool = true
+        allowed: Bool = true,
+        other: Bool = false
     ) -> String {
         func model(_ name: String, _ tag: String, needs: Int, installed: Bool, old: Bool, first: Bool) -> String {
             """
@@ -150,7 +163,7 @@ final class LocalModelSetupTests: XCTestCase {
         return """
         {"models":[\(model("Muse Glimmer 1.5", muse, needs: 48, installed: installed, old: old, first: true)),
          \(model("Qwen 4 35B", qwen, needs: 64, installed: false, old: false, first: false))],
-         "ollama":"\(answer)","ollama_text":"\(text)","version":"0.40.10","server":"http://127.0.0.1:11434","memory_gb":\(memory),
+         "ollama":"\(answer)","ollama_text":"\(text)","other_program":\(other),"version":"0.40.10","server":"http://127.0.0.1:11434","memory_gb":\(memory),
          "free_gb":100,"allowed":\(allowed)}
         """
     }
@@ -346,6 +359,77 @@ final class LocalModelSetupTests: XCTestCase {
         await open(.notRunning)
         setup.openOllama()
         await until(.didNotStart)
+    }
+
+    func testAnOpeningThatMacOSHoldsDidNotStartAfter30Seconds() async {
+        cli.answer("models", models("refused"))
+        ollama.isHeld = true
+        ollama.opens = false
+        await open(.notRunning)
+        setup.openOllama()
+        await untilObserved { [naps] in naps.asked.count == 1 }
+        XCTAssertEqual(setup.step, .notRunning)
+        clock += 30
+        await tick()
+        XCTAssertEqual(setup.step, .didNotStart)
+
+        ollama.isHeld = false
+        ollama.opens = true
+        let polls = naps.asked.count
+        setup.retry()
+        await untilObserved { [naps, ollama] in naps.asked.count > polls && ollama.openCount == 2 }
+        ollama.opens = false
+        ollama.release()
+        await tick()
+        XCTAssertEqual(setup.step, .notRunning, "the late answer is about the first press")
+        XCTAssertTrue(setup.isOpeningOllama)
+        cli.answer("models", models())
+        naps.tick()
+        await until(.choose)
+    }
+
+    /// Opened by hand after 'not found' or 'did not start': its first answers
+    /// may be slow or unusable.
+    func testAStartingOllamaMayAnswerBadlyFor30Seconds() async {
+        ollama.isInstalled = false
+        cli.answer("models", models("refused"))
+        await open(.notFound)
+        await untilObserved { [naps] in naps.asked.count == 1 }
+        clock += 600
+        cli.answer("models", models("slow", text: "slow"))
+        await tick()
+        XCTAssertEqual(setup.step, .notFound)
+        clock += 29
+        cli.answer("models", models("invalid", text: "invalid"))
+        await tick()
+        XCTAssertEqual(setup.step, .notFound)
+        cli.answer("models", models("refused"))
+        await tick()
+        clock += 5
+        cli.answer("models", models("invalid", text: "invalid"))
+        await tick()
+        XCTAssertEqual(setup.step, .notFound, "it stopped in between, so the time begins again")
+        clock += 30
+        naps.tick()
+        await until(.noValidAnswer("invalid"))
+    }
+
+    /// No waiting makes another program Ollama.
+    func testAnotherProgramAtTheAddress() async {
+        cli.answer("models", models("invalid", text: "invalid", other: true))
+        await open(.otherProgram(server: "http://127.0.0.1:11434"))
+        XCTAssertNil(setup.row)
+        cli.answer("models", models("refused"))
+        setup.retry()
+        XCTAssertTrue(setup.isLooking)
+        await until(.notRunning)
+        setup.openOllama()
+        await untilObserved { [naps] in naps.asked.count == 1 }
+        cli.answer("models", models("invalid", text: "invalid", other: true))
+        naps.tick()
+        await until(.otherProgram(server: "http://127.0.0.1:11434"))
+        XCTAssertFalse(setup.isOpeningOllama)
+        XCTAssertEqual(LocalOnlyCopy.otherProgram(at: "http://127.0.0.1:11434"), "Another program answers at http://127.0.0.1:11434.")
     }
 
     func testAnOldOllamaIsWaitedForAndThenTheDownloadGoesOn() async {

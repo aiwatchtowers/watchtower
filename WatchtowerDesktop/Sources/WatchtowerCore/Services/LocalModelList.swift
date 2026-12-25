@@ -33,10 +33,13 @@ package struct LocalModelList: Decodable, Equatable, Sendable {
     }
 
     package let models: [Model]
-    /// ready, refused, slow, invalid or elsewhere.
+    /// ready, refused, slow, invalid or elsewhere; "" when the CLI did not ask,
+    /// as local AI is forbidden or no model fits the memory.
     package let ollama: String
     /// Why it is not ready.
     package let ollamaText: String
+    /// With invalid: what answers at `server` is not Ollama.
+    package let otherProgram: Bool
     /// Ollama's; "" when it could not be read.
     package let version: String
     package let server: String
@@ -50,6 +53,7 @@ package struct LocalModelList: Decodable, Equatable, Sendable {
     private enum CodingKeys: String, CodingKey {
         case models, ollama, version, server, allowed
         case ollamaText = "ollama_text"
+        case otherProgram = "other_program"
         case memoryGB = "memory_gb"
         case freeGB = "free_gb"
     }

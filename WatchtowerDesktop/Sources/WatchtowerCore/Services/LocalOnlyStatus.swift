@@ -118,6 +118,10 @@ package enum LocalOnlyCopy {
     package static let cancel = "Cancel"
     /// The CLI's words for a save whose cause is only in its log.
     package static let notSaved = "Couldn't save this setting."
+    /// The setup window, when what answers at the server's address is not Ollama.
+    package static let otherProgramTitle = "Ollama doesn't answer"
+    package static func otherProgram(at server: String) -> String { "Another program answers at \(server)." }
+    package static let otherProgramFix = "Quit that program, or enter Ollama's address under Local server."
     /// Ollama's own cache (0.40.22 and later), outside our encrypted database.
     package static let cacheNote = "Ollama may keep working data from the texts it processes in its own cache on this Mac, "
         + "usually for 24 hours. To turn that off, set OLLAMA_KV_CACHE_DISK_SIZE=0 before Ollama starts."
