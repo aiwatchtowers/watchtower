@@ -153,6 +153,10 @@ const (
 // treats it as recap-less for real (spec §7).
 const transcriptRecapWaitWindow = 48 * time.Hour
 
+// waitingRecapWindow is the same for a recap that waits for the local model. One
+// that model times out on every day would hold the later meetings for ever.
+const waitingRecapWindow = 30 * 24 * time.Hour
+
 // transcriptRecap is the subset of meeting.recap's RecapResult the
 // consolidator cares about, parsed leniently from a transcript's resolved
 // recap JSON (TranscriptForIdeas.RecapJSON) — a malformed or absent recap
@@ -400,7 +404,9 @@ func (p *Pipeline) gatherUnits(maxChars int, from, to time.Time, mem *workspaceF
 		return nil, err
 	}
 	m.addStreams(streams)
-	m.addTranscripts(transcripts)
+	if err := m.addTranscripts(transcripts); err != nil {
+		return nil, err
+	}
 	m.addChatTurns(chatTurns)
 
 	in.block = m.b.String()
@@ -562,22 +568,44 @@ func (m *materialAssembler) addStreams(streams []db.StreamDigest) {
 // recap-less transcript is skipped-and-counted (free) once it's no longer
 // recent enough to still be waiting on its recap (spec §7); a still-recent
 // one stops the pass entirely, giving the recap a chance to arrive next run.
-func (m *materialAssembler) addTranscripts(transcripts []db.TranscriptForIdeas) {
+// So does an older one whose recap waits for the local model (recapWaits).
+func (m *materialAssembler) addTranscripts(transcripts []db.TranscriptForIdeas) error {
 	for _, t := range transcripts {
 		recap := parseTranscriptRecap(t.RecapJSON)
 		if len(recap.Ideas) == 0 && len(recap.KeyDecisions) == 0 {
-			if transcriptIsRecent(t.CreatedAt) {
-				return
+			if createdWithin(t.CreatedAt, transcriptRecapWaitWindow) {
+				return nil
+			}
+			if waits, err := m.recapWaits(t); err != nil || waits {
+				return err
 			}
 			m.in.maxTranscriptID = t.ID
 			continue
 		}
 		unit, refs := renderTranscriptUnit(t, recap)
 		if !m.include(fmt.Sprintf("transcript %d", t.ID), unit, refs) {
-			return
+			return nil
 		}
 		m.in.maxTranscriptID = t.ID
 	}
+	return nil
+}
+
+// recapWaits reports whether the recap of a recording past
+// transcriptRecapWaitWindow is still to come: its meeting.recap row waits, and
+// the daemon makes it (phaseWaitingRecaps), through the cloud once Meetings are
+// no longer ticked. A recap given up on has no such row. A recording older than
+// waitingRecapWindow is passed all the same.
+func (m *materialAssembler) recapWaits(t db.TranscriptForIdeas) (bool, error) {
+	waits, err := m.p.db.IsTranscriptWaiting(prompts.MeetingRecap, t.ID)
+	if err != nil || !waits {
+		return false, err
+	}
+	if !createdWithin(t.CreatedAt, waitingRecapWindow) {
+		m.p.logf("ideas: recording %d: its recap still waits after %v, going on without it", t.ID, waitingRecapWindow)
+		return false, nil
+	}
+	return true, nil
 }
 
 // addChatTurns is materialAssembler's AI-chat pass. Turns arrive in id order;
@@ -861,16 +889,15 @@ func parseTranscriptRecap(raw string) transcriptRecap {
 	return r
 }
 
-// transcriptIsRecent reports whether createdAt is within
-// transcriptRecapWaitWindow of now. An unparseable timestamp is treated as
+// createdWithin reports whether createdAt is within window of now. An unparseable timestamp is treated as
 // NOT recent, so a transcript the code can't date falls through to the
 // skip-and-count path rather than blocking transcript consumption forever.
-func transcriptIsRecent(createdAt string) bool {
+func createdWithin(createdAt string, window time.Duration) bool {
 	t, err := time.Parse(time.RFC3339, createdAt)
 	if err != nil {
 		return false
 	}
-	return time.Since(t) < transcriptRecapWaitWindow
+	return time.Since(t) < window
 }
 
 // buildConsolidateUserMessage assembles the consolidator's user message —

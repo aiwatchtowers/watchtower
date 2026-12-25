@@ -1,10 +1,12 @@
 package digest
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"errors"
 	"fmt"
+	"log"
 	"maps"
 	"regexp"
 	"slices"
@@ -304,6 +306,30 @@ func TestLocalSplit_OnlyWhatCannotBeCutIsSkipped(t *testing.T) {
 	for i := 100; i < 160; i++ {
 		assert.True(t, requireSeen[i], "message %d comes after the skipped second", i)
 	}
+}
+
+// Late messages of the second the channel's mark stands on are left out when they
+// do not fit, and the log says where and how many.
+func TestLocalSplit_LeftOutOpeningSecondIsLogged(t *testing.T) {
+	r := newSplitRig(t, smallContext, "alpha")
+	var logged bytes.Buffer
+	r.p.logger = log.New(&logged, "", 0)
+	start := float64(int64(hourAgo()) / 60 * 60)
+	r.seed("alpha", start, 0, 5, 0, 10)
+	_, err := r.run()
+	require.NoError(t, err)
+	require.NotContains(t, logged.String(), "left out")
+
+	r.seed("alpha", start, 5, 95, 0, 480) // late, all in the marked second
+	r.seed("alpha", start+60, 100, 5, 0, 10)
+	r.gen.took()
+	_, err = r.run()
+	require.NoError(t, err)
+
+	calls, _ := r.gen.took()
+	require.Len(t, calls, 1)
+	assert.Equal(t, "alpha 100-104", calls[0].String())
+	assert.Contains(t, logged.String(), "channel "+r.id("alpha")+": left out 100 message(s)")
 }
 
 // `digest generate --since` opens the window at a chosen second, which no run
