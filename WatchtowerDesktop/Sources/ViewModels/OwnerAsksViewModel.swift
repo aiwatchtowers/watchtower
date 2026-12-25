@@ -384,9 +384,13 @@ final class OwnerAsksViewModel {
         self.lineDelivery = lineDelivery
         self.defaults = defaults
         drawerWidth = Self.clampDrawerWidth(defaults.object(forKey: Self.drawerWidthKey) as? Double ?? Self.defaultDrawerWidth)
-        markWrites.onNoneFailed = { [weak self] askID in
-            guard let self, let error = answerErrors[askID], Self.isNotSavedMessage(error) else { return }
-            answerErrors[askID] = nil
+        // Each sentence goes with its own cause. A comment being saved again counts: it may fail again.
+        markWrites.onSettled = { [weak self] askID in
+            guard let self, let error = answerErrors[askID] else { return }
+            if (error == Self.commentNotSavedMessage && !markWrites.holdsComment(askID: askID))
+                || (error == Self.markNotSavedMessage && !markWrites.holdsFailure(askID: askID)) {
+                answerErrors[askID] = nil
+            }
         }
     }
 

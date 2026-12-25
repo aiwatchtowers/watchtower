@@ -217,6 +217,32 @@ final class SpecReviewCommentWriteTests: XCTestCase {
         XCTAssertNil(asks.answerErrors[askID])
     }
 
+    /// A failed mark without words has its own sentence: it does not keep the one about comments.
+    func testTheCommentSentenceDoesNotWaitForAPlainMark() async throws {
+        let model = try await makeModel()
+        try await refuseMarks()
+        await model.mark("da:1", .ok)
+        _ = await model.saveComment("bs:1", body: words).value
+        _ = await model.approve()
+        XCTAssertEqual(asks.answerErrors[askID], OwnerAsksViewModel.commentNotSavedMessage)
+        model.discardFailedComment("bs:1")
+        XCTAssertNil(asks.answerErrors[askID])
+    }
+
+    /// **Remove** on a closed ask takes the listed comments only: one still being written may join the list.
+    func testRemoveKeepsACommentStillBeingWritten() async throws {
+        let model = try await makeModel()
+        try await refuseMarks()
+        _ = await model.saveComment("bs:1", body: words).value
+        let gate = Gate(result: "refused")
+        let writing = asks.markWrites.start(askID: askID, key: "da:1", comment: "Other words") { await gate.wait() }
+        asks.markWrites.discardFailed(askID: askID)
+        XCTAssertEqual(asks.markWrites.failedKeys(askID: askID), [])
+        gate.open()
+        _ = await writing.value
+        XCTAssertEqual(model.failedComment("da:1")?.text, "Other words")
+    }
+
     /// The ask was answered elsewhere and this screen does not know yet: no answer would carry the comment.
     func testACommentIsNotStoredOnAClosedAsk() async throws {
         let model = try await makeModel()

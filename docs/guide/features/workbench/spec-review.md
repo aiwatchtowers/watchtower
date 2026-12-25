@@ -116,7 +116,7 @@ Each chapter's **Section text · N words** opens it as formatted text. Select a 
 
 ## When it's empty or wrong
 
-- **No findings yet.** While the reviewer works, the drawer shows its progress with **Read the spec**, and the findings open there when it is done. If you opened the ask earlier, you stay in the classic view and a banner offers the findings when they are ready.
+- **No findings yet.** While the reviewer works, the drawer shows its progress with **Read the spec**, and the findings open there when it is done. If you opened the ask before the reviewer started, you stay in the classic view and a banner offers the findings when they are ready.
 - **A closed ask shows the classic read-only view.**
 - **Comments not saved** above the buttons. They could not be stored, and nothing is sent while one is listed. Press **Save** to try again, or **Cancel** to drop it. If the ask has closed meanwhile, copy the text you need and press **Remove**. Quitting Watchtower loses them.
 - **Only the classic view, with a reason above it.** The reviewer failed or was skipped. Press **Run reviewer** to start it.

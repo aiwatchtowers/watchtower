@@ -84,7 +84,7 @@ struct SpecReviewUnsentComments: View {
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                     Spacer()
-                    Button("Remove") { writes.discard(askID: askID) }
+                    Button("Remove") { writes.discardFailed(askID: askID) }
                         .buttonStyle(.kitQuiet)
                         .help("Take these comments off the list")
                 }

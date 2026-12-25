@@ -91,7 +91,7 @@ Approving needs a Watchtower version with this feature.
 - **Turn on in Settings** on the deck. The switch is off, or your Watchtower is too old to have it.
 - **Open on Mac** on a review, with no reason beside it. The plugin is too old to approve: build and install it again.
 - **Not sent** after **Approve.** Look at the review on your Mac. A line above its buttons may say **The Stream Deck did not approve this:** and why:
-  - **a comment is not finished.** Save or clear the text you typed, then press **Approve** again. If a Fix comment is still being drafted, wait for it to finish.
+  - **a comment is not finished.** Save or clear the text you typed, then press **Approve** again. If a Fix comment is still being drafted, wait for it to finish. If you see no comment box, select the passage you were commenting on in the chapter's **Section text** and press **Comment**: your text comes back.
   - **a comment on the document is not finished.** In **Read the spec** (or the open document), select a passage and press **Comment**: your text comes back. Save it or press **Cancel**.
   - **you have an unsent message in the discussion of “…”.** Send or clear it.
   - **a Fix comment could not be saved.** Check the review and press **Approve** on the Mac.

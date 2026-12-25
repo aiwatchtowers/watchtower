@@ -28,8 +28,8 @@ final class SpecReviewMarkWrites {
     @ObservationIgnored private var activities: [Int64: Int] = [:]
     /// The ask's `activity` at which the last write of an item failed; gone once a later one is stored.
     @ObservationIgnored private var failures: [Item: Int] = [:]
-    /// Called when no mark of the ask failed any more, and none of its comments waits to be stored.
-    @ObservationIgnored var onNoneFailed: ((Int64) -> Void)?
+    /// Called when a write of the ask's marks ended or its comments were dropped.
+    @ObservationIgnored var onSettled: ((Int64) -> Void)?
 
     /// Grows whenever a write of the ask's marks begins or ends: marks read at another value may be out of date.
     func activity(askID: Int64) -> Int { activities[askID] ?? 0 }
@@ -42,6 +42,9 @@ final class SpecReviewMarkWrites {
     }
 
     func holdsComment(askID: Int64) -> Bool { kept.keys.contains { $0.askID == askID } }
+
+    /// The last write of one of the ask's marks failed.
+    func holdsFailure(askID: Int64) -> Bool { failures.keys.contains { $0.askID == askID } }
 
     func isWriting(askID: Int64) -> Bool { running.keys.contains { $0.askID == askID } }
 
@@ -78,13 +81,7 @@ final class SpecReviewMarkWrites {
         if kept[item]?.write == write {
             if let error { kept[item]?.error = error } else { kept[item] = nil }
         }
-        reportNoneFailed(askID: item.askID)
-    }
-
-    /// A comment being saved again counts: it may fail again.
-    private func reportNoneFailed(askID: Int64) {
-        guard !holdsComment(askID: askID), !failures.keys.contains(where: { $0.askID == askID }) else { return }
-        onNoneFailed?(askID)
+        onSettled?(item.askID)
     }
 
     /// Returns once no write of the ask's marks runs, those started meanwhile included; false when an item's last
@@ -107,13 +104,19 @@ final class SpecReviewMarkWrites {
         let item = Item(askID: askID, key: key)
         failures[item] = nil
         kept[item] = nil
-        reportNoneFailed(askID: askID)
+        onSettled?(askID)
     }
 
-    /// The ask is answered, or it closed and the owner dropped its comments.
+    /// The ask closed and the owner dropped the comments that could not be stored. One still being written stays: it
+    /// may join them.
+    func discardFailed(askID: Int64) {
+        for key in failedKeys(askID: askID) { discard(askID: askID, key: key) }
+    }
+
+    /// The ask is answered.
     func discard(askID: Int64) {
         kept = kept.filter { $0.key.askID != askID }
         failures = failures.filter { $0.key.askID != askID }
-        reportNoneFailed(askID: askID)
+        onSettled?(askID)
     }
 }

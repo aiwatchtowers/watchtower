@@ -679,9 +679,9 @@ final class StreamDeckApprovalTests: XCTestCase {
     /// Words in the document's composer, which the review screen may have taken the place of: the drawer says how to
     /// get to them. Only a spec or a plan has **Read the spec**.
     func testAHiddenComposerTextIsNamed() async throws {
-        let passage = "select a passage and press Comment to see it."
-        for (docType, way) in [("spec", "In Read the spec, \(passage)"), ("plan", "In Read the spec, \(passage)"),
-                               ("design", "S\(passage.dropFirst())")] {
+        let inDocument = "Select a passage in the document (Read the spec, if it is not open) and press Comment to see it."
+        for (docType, way) in [("spec", inDocument), ("plan", inDocument),
+                               ("design", "Select a passage and press Comment to see it.")] {
             let ask = try await fileReview(docType, review: docType == "design" ? nil : Review())
             let stored = try await vm.asks.storedAsk(askID: ask, projectID: project)
             let row = try XCTUnwrap(stored)
