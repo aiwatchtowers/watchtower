@@ -78,6 +78,10 @@ func (g guard) generateLocal(ctx context.Context, ai config.AIConfig, system, us
 		if err := c.load(limited); err != nil {
 			return "", nil, err
 		}
+		// Loading takes minutes when others unloaded the model meanwhile.
+		if err := g.available(run, ai.LocalOnly); err != nil {
+			return "", nil, err
+		}
 	}
 	if promptTokens(system, user) > c.promptLimit {
 		return "", nil, &ItemError{Kind: TooLong, Limit: c.promptLimit}
