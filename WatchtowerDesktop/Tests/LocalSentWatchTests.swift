@@ -18,7 +18,8 @@ final class LocalSentWatchTests: XCTestCase {
     private var defaults: UserDefaults!
     private var center: RecordingNotificationCenter!
     private let suiteName = "LocalSentWatchTests.\(UUID().uuidString)"
-    private let now = Date(timeIntervalSince1970: 1_790_000_000)
+    /// The watch's clock; a test moves it.
+    private var now = Date(timeIntervalSince1970: 1_790_000_000)
 
     override func setUpWithError() throws {
         (pool, path) = try TestDatabase.createPool()
@@ -82,6 +83,12 @@ final class LocalSentWatchTests: XCTestCase {
         try await poll(makeWatch())
         XCTAssertEqual(center.requests.count, 0, "no look for over two minutes: the count starts anew")
 
+        let future = stamp(-2700)
+        try startOutage(future, seen: stamp(1))
+        try addSent(outage: future)
+        try await poll(makeWatch())
+        XCTAssertEqual(center.requests.count, 0, "a look in the future proves nothing")
+
         let open = stamp(-2400)
         try startOutage(open)
         try addSent(outage: open)
@@ -96,6 +103,30 @@ final class LocalSentWatchTests: XCTestCase {
         try addSent(outage: stamp(-1900))
         try await poll(watch)
         XCTAssertEqual(center.requests.count, 1)
+    }
+
+    /// The Mac slept between two looks: what was sent meanwhile is told only
+    /// while it goes on, as at the app's start.
+    func testLookAfterALongGapIsAStartAgain() async throws {
+        let watch = makeWatch()
+        try await poll(watch)
+
+        now += 121
+        try addSent(outage: stamp(-1900))
+        try await poll(watch)
+        XCTAssertEqual(center.requests.count, 0, "it ended during the gap")
+
+        now += 121
+        let open = stamp(-1900)
+        try startOutage(open)
+        try addSent(outage: open)
+        try await poll(watch)
+        XCTAssertEqual(center.requests.count, 1, "it still goes on after the gap")
+
+        now += 30
+        try addSent(outage: stamp(-1800))
+        try await poll(watch)
+        XCTAssertEqual(center.requests.count, 2, "a usual look tells an ended one too")
     }
 
     // MARK: - Held back
@@ -282,11 +313,10 @@ final class LocalSentWatchTests: XCTestCase {
         center: NotificationPosting? = nil,
         pollInterval: Duration = LocalSentWatch.pollInterval
     ) -> LocalSentWatch {
-        let at = now
-        return LocalSentWatch(
+        LocalSentWatch(
             dbPool: pool, routes: routes, notifier: service(routes, center: center), defaults: defaults,
             pollInterval: pollInterval
-        ) { at }
+        ) { self.now }
     }
 
     /// One look with Slack and Email ticked.
@@ -314,8 +344,10 @@ final class LocalSentWatchTests: XCTestCase {
     private func startOutage(_ since: String, seen: String? = nil) throws {
         let seen = seen ?? stamp(0)
         try writer.write {
-            try $0.execute(sql: "INSERT OR REPLACE INTO ai_local_outage (id, since, seen) VALUES (1, ?, ?)",
-                           arguments: [since, seen])
+            try $0.execute(sql: """
+                INSERT OR REPLACE INTO ai_local_outage (id, since, seen, server, model)
+                VALUES (1, ?, ?, 'http://localhost:11434', 'test-model')
+                """, arguments: [since, seen])
         }
     }
 

@@ -28,8 +28,8 @@ final class LocalSentWatch {
     private let pollInterval: Duration
     private let now: () -> Date
     private(set) var pollTask: Task<Void, Never>?
-    /// The list has been read since the app started.
-    private var hasRead = false
+    /// When the list was last read; nil until the first good read.
+    private var lastRead: Date?
 
     init(
         dbPool: DatabasePool,
@@ -66,7 +66,9 @@ final class LocalSentWatch {
     /// there is nothing to watch.
     @discardableResult
     func poll() async -> Bool {
-        let atStart = !hasRead
+        let at = now()
+        // After a long gap (the Mac slept) the look is a start again.
+        let atStart = lastRead.map { at.timeIntervalSince($0) > Self.seenValid } ?? true
         let newest: LocalSentQueries.Entry?
         let open: LocalSentQueries.Outage?
         do {
@@ -82,16 +84,16 @@ final class LocalSentWatch {
         }
         guard !Task.isCancelled else { return true }
         guard let newest, newest.outage != defaults.string(forKey: Self.toldKey) else {
-            hasRead = true
+            lastRead = at
             return true
         }
-        // What was sent while the app was closed is news only while it goes on.
-        let isNews = !atStart || goesOn(newest.outage, open: open)
+        // What was sent while nobody looked is news only while it goes on.
+        let isNews = !atStart || goesOn(newest.outage, open: open, at: at)
         if isNews {
             _ = await routes.waitUntilLoaded(timeout: Self.rulesWait)
             guard !Task.isCancelled else { return true }
         }
-        hasRead = true
+        lastRead = at
         defaults.set(newest.outage, forKey: Self.toldKey)
         // Every ticked source, not only the entry's: the others may follow
         // without another notice. With none ticked any more there is no
@@ -103,8 +105,8 @@ final class LocalSentWatch {
         return true
     }
 
-    private func goesOn(_ outage: String, open: LocalSentQueries.Outage?) -> Bool {
+    private func goesOn(_ outage: String, open: LocalSentQueries.Outage?, at: Date) -> Bool {
         guard let open, open.since == outage, let seen = open.seen else { return false }
-        return now().timeIntervalSince(seen) <= Self.seenValid
+        return (0...Self.seenValid).contains(at.timeIntervalSince(seen))
     }
 }
