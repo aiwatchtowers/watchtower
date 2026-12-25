@@ -56,7 +56,7 @@ var capabilityFiles = []string{}
 var plannedAdapters = map[string]bool{}
 
 // transportNames are the string literals that name a transport.
-var transportNames = map[string]bool{"claude": true, "codex": true, "ollama": true, "opencode": true, "http": true}
+var transportNames = map[string]bool{"claude": true, "codex": true, "ollama": true, "opencode": true, "copilot": true, "http": true}
 
 // agentKindPath is the package whose Claude/Codex constants name a
 // Workbench agent's transport.
@@ -67,7 +67,7 @@ const allowFile = "testdata/llmtransport_allow.txt"
 // TestLLMTRANSPORT01_NoTransportNamesOutsideAdapters fails on a transport
 // name check outside the adapters that the baseline does not list: a
 // comparison, switch case or slices.Contains/Index membership test against
-// "claude"/"codex"/"ollama"/"http" or agentkind.Claude/Codex (also inside a
+// "claude"/"codex"/"ollama"/"opencode"/"copilot"/"http" or agentkind.Claude/Codex (also inside a
 // conversion such as string(agentkind.Codex)), or a type assertion to a
 // concrete adapter type.
 // BEHAVIOR LLMTRANSPORT-01 — see docs/inventory/llm-transport.md

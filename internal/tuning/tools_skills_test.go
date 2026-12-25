@@ -751,6 +751,12 @@ func TestTuningTools_OpenCode(t *testing.T) {
 	require.NotNil(t, row)
 	assert.Equal(t, false, row["exists"])
 	assert.Equal(t, "~/.config/opencode/AGENTS.md", row["path"])
+	// AGENTS.md has one row; it also names the destination whose edits are
+	// measured on OpenCode's sessions, or no session could learn of it.
+	row = find(f.rows(t, "get_agent_instructions", `{}`), map[string]any{"destination": coach.DestRepoAgentsMD})
+	require.NotNil(t, row)
+	assert.Equal(t, []any{"instructions_repo:opencode"}, row["other_destinations"])
+	assert.Equal(t, "opencode", coach.AgentFor("instructions_repo:opencode"))
 
 	for _, c := range []struct{ dest, skill, after string }{
 		{"instructions_user:opencode", "", "New rule."},

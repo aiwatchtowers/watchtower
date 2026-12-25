@@ -113,7 +113,8 @@ func skillTools(deps Deps) []*tools.Tool {
 				"the AGENTS.md of OpenCode's config folder (when it has one), "+
 				"the Claude Code allow list, the Codex rules file, and the workbench folder's CLAUDE.md, AGENTS.md, "+
 				".watchtower/workflow.md and each other agent's instruction file (Copilot: .github/copilot-instructions.md) "+
-				"with their git state (clean, changed or not_git).",
+				"with their git state (clean, changed or not_git). other_destinations: the same file under another agent's "+
+				"destination; an edit with that name is measured on that agent's sessions.",
 			func(_ context.Context, d *db.DB, b tools.Binding, a listSkillsArgs) (any, error) {
 				return agentInstructions(d, deps, b, a.WorkbenchID)
 			}),
@@ -443,6 +444,10 @@ func packSkill(d *db.DB, name string) (*skillText, error) {
 
 type instructionRow struct {
 	Destination string `json:"destination"`
+	// OtherDestinations are other agents' names of the same file
+	// (coach.SameText): an edit is measured on the sessions of its
+	// destination's agent.
+	OtherDestinations []string `json:"other_destinations,omitempty"`
 	// Path is "~/…" under the home folder, relative to the workbench folder
 	// for the workbench's files.
 	Path string `json:"path"`
@@ -514,7 +519,7 @@ func agentInstructions(d *db.DB, deps Deps, b tools.Binding, wbArg int64) ([]ins
 	for _, dest := range append([]string{coach.DestRepoClaudeMD, coach.DestRepoAgentsMD, coach.DestRepoWorkflow},
 		coach.ModuleInstructionDests()...) {
 		rel, _ := coach.RepoRelPath(dest, "")
-		row := instructionRow{Destination: dest, Path: rel}
+		row := instructionRow{Destination: dest, OtherDestinations: coach.SameText(dest), Path: rel}
 		if gone {
 			row.Error = repoFolderGone
 			out = append(out, row)

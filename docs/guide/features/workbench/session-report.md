@@ -90,7 +90,7 @@ A decision is never edited. Deleting a session keeps its decisions (they show "s
 
 The **Analytics** icon in the title row shows where this folder's Claude Code, Codex, OpenCode and Copilot sessions spent their time and money:
 
-- Pick **1 day**, **7 days** or **30 days**, and **All**, **Claude Code**, **Codex** or **Copilot** when more than one agent has sessions. The first time, press **Turn On**: it returns at once, and the daemon loads the history in the background. Until it is done, **Loading history — N files so far** sits above the numbers loaded so far.
+- Pick **1 day**, **7 days** or **30 days**, and **All**, **Claude Code**, **Codex**, **OpenCode** or **Copilot** when more than one agent has sessions. The first time, press **Turn On**: it returns at once, and the daemon loads the history in the background. Until it is done, **Loading history — N files so far** sits above the numbers loaded so far.
 - **How it's going**, **Proposed edits** and **Accepted edits** come first: the [agent coach](../agent-coach.md)'s numbers and suggested edits. **Tune** opens a [tuning session](../tuning-session.md) beside the pane.
 - **The main thing** card names the one change that would save the most, with a button that does it. **Context**, **Skills** and **Trouble** show what loads before the first message, which skills never ran and which calls failed. See [Agent analytics](../agent-analytics.md#what-the-analytics-view-shows).
 - **What else would save** lists the other hints, each with its own button. The **Time** section, collapsed, holds the time bar, tasks, sessions and commands.

@@ -41,7 +41,7 @@ type AgentReportEvent struct {
 // AgentReportSession is one session of the report window.
 type AgentReportSession struct {
 	SessionUUID, StartedAt, EndedAt, Model, GitBranch string
-	Agent                                             string // "claude" or "codex"
+	Agent                                             string // the agent kind (the row's agent_kind)
 	OldFormat                                         bool   // some source file has parser_version < 2 (a present one clears on its next scan)
 	Facts                                             bool   // every source file has parser_version >= 3, or the session was pulled (it has a cursor): the v2 facts were measured
 	// ReportedNanoAIU is AgentLogSession's; nil when the agent reported none.

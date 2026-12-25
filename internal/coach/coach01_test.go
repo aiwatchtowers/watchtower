@@ -9,6 +9,7 @@ import (
 	"go/token"
 	"io/fs"
 	"log"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -367,15 +368,17 @@ func TestCOACH01_RepoFilesOnlyInTheWorkbenchFolder(t *testing.T) {
 // weekly pass never does; the owner's two have no workbench text, the
 // repository's two need a workbench.
 func TestCOACH01_HarnessDestinationsArePinned(t *testing.T) {
-	var got []string
 	for _, h := range harness.With[harness.Coach]() {
 		c, _ := harness.As[harness.Coach](h)
 		for _, name := range c.CoachDestinations() {
-			if _, id, ok := moduleDestOf(name); ok && id == "opencode" {
-				got = append(got, name)
-			}
 			assert.True(t, isChatDest(name) || isRepoDest(name), name)
 		}
+	}
+	var got []string
+	for _, h := range harness.With[harness.CoachFolders]() {
+		c, ok := harness.As[harness.Coach](h)
+		require.True(t, ok, "%s has coach folders and no destinations", h.ID())
+		got = slices.AppendSeq(got, maps.Values(c.CoachDestinations()))
 	}
 	want := []string{"instructions_user:opencode", "instructions_repo:opencode", "skill_user:opencode", "skill_repo:opencode"}
 	assert.ElementsMatch(t, want, got, "adding a destination is an owner decision: update COACH-01")

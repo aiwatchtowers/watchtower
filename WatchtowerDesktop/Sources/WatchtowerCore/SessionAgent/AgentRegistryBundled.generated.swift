@@ -565,8 +565,8 @@ enum AgentRegistryBundled {
       "display_name": "OpenCode",
       "product_name": "OpenCode",
       "tag": "OpenCode",
-      "icon": "chevron.left.forwardslash.chevron.right",
-      "tint": "blue",
+      "icon": "curlybraces",
+      "tint": "green",
       "docs_url": "https://opencode.ai/docs/",
       "wire_agent": "opencode",
       "roles": {

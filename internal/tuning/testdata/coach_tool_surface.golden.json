@@ -39,6 +39,9 @@
       },
       {
         "destination": "repo_agents_md",
+        "other_destinations": [
+          "instructions_repo:opencode"
+        ],
         "path": "AGENTS.md",
         "exists": false,
         "text": "",
@@ -926,7 +929,7 @@
       }
     },
     {
-      "description": "Read the owner's agent instructions with each one's budget: ~/.claude/CLAUDE.md, the Codex AGENTS.md, the AGENTS.md of OpenCode's config folder (when it has one), the Claude Code allow list, the Codex rules file, and the workbench folder's CLAUDE.md, AGENTS.md, .watchtower/workflow.md and each other agent's instruction file (Copilot: .github/copilot-instructions.md) with their git state (clean, changed or not_git).",
+      "description": "Read the owner's agent instructions with each one's budget: ~/.claude/CLAUDE.md, the Codex AGENTS.md, the AGENTS.md of OpenCode's config folder (when it has one), the Claude Code allow list, the Codex rules file, and the workbench folder's CLAUDE.md, AGENTS.md, .watchtower/workflow.md and each other agent's instruction file (Copilot: .github/copilot-instructions.md) with their git state (clean, changed or not_git). other_destinations: the same file under another agent's destination; an edit with that name is measured on that agent's sessions.",
       "name": "get_agent_instructions",
       "schema": {
         "type": "object",

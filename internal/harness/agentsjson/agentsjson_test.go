@@ -384,6 +384,19 @@ func (p deadlineProbe) AuthStatus(ctx context.Context, _ harness.Env) harness.Au
 	return harness.AuthSignedIn
 }
 
+// Two agents are told apart by icon and by colour wherever both can show.
+func TestSessionAgentsHaveTheirOwnIconAndTint(t *testing.T) {
+	icons, tints := map[string]string{}, map[string]string{}
+	for _, r := range Static().Harnesses {
+		if !r.Roles.Session {
+			continue
+		}
+		assert.Empty(t, icons[r.Icon], "%s: icon %s is taken", r.ID, r.Icon)
+		assert.Empty(t, tints[r.Tint], "%s: tint %s is taken", r.ID, r.Tint)
+		icons[r.Icon], tints[r.Tint] = r.ID, r.ID
+	}
+}
+
 type secondDeadlineProbe struct{ deadlineProbe }
 
 func (secondDeadlineProbe) ID() harness.ID         { return "setup-probe-2" }
@@ -395,7 +408,9 @@ func TestLiveProbesShareOneBudget(t *testing.T) {
 	deadlines := []time.Time{}
 	p := deadlineProbe{setupProbe{lookups: new(int)}, &sync.Mutex{}, &deadlines}
 	t.Cleanup(harness.RegisterTemporary(p))
-	t.Cleanup(harness.RegisterTemporary(secondDeadlineProbe{p}))
+	second := p
+	second.lookups = new(int) // the modules are looked up at once
+	t.Cleanup(harness.RegisterTemporary(secondDeadlineProbe{second}))
 	Live(context.Background(), noBinaries(t))
 	require.Len(t, deadlines, 2)
 	assert.False(t, deadlines[0].IsZero(), "a probe with no deadline")
@@ -494,8 +509,9 @@ func TestLiveProbesStartNoLoginShell(t *testing.T) {
 	assert.Equal(t, paths, runs(func() { Live(t.Context(), e) }))
 }
 
-// lookupLimit covers every login shell the modules' lookups may run, each at
-// its full timeout. A child process runs them, with a login shell that only
+// lookupLimit covers every login shell the modules' lookups may run, one
+// after another and each at its full timeout. OpenCode's `--version` calls are
+// not counted: lookupLimit's comment has their sum. A child process runs them, with a login shell that only
 // logs its start.
 func TestLookupLimitCoversEveryLoginShell(t *testing.T) {
 	const child = "WT_TEST_LOOKUP_CHILD"

@@ -40,8 +40,8 @@ func (module) Info() harness.Info {
 		ProductName: "OpenCode",
 		DocsURL:     "https://opencode.ai/docs/",
 		Tag:         "OpenCode",
-		Icon:        "chevron.left.forwardslash.chevron.right",
-		Tint:        "blue",
+		Icon:        "curlybraces",
+		Tint:        "green",
 		WireAgent:   adapter{}.WireAgent(),
 	}
 }

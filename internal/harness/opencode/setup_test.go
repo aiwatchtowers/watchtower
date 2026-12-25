@@ -16,6 +16,7 @@ import (
 
 	"watchtower/internal/config"
 	"watchtower/internal/harness"
+	"watchtower/internal/harness/harnesstest"
 	"watchtower/internal/harness/opencode/opencodetest"
 )
 
@@ -376,6 +377,38 @@ func TestOpenCodeLoginShellPATH(t *testing.T) {
 		"-l -c /usr/bin/printenv PATH": {Stdout: "/x:/y\n", LeaveChild: true}})
 	assert.Equal(t, "/x:/y", loginShellPATH(quick(t.Context()), bg))
 	opencodetest.WaitChildGone(t, bg)
+}
+
+// limitedLookup is findBinary under a limit, with no folder but the login
+// shell's: the system ones could hold a real OpenCode.
+func limitedLookup(ctx context.Context, timeout time.Duration) string {
+	return lookup(ctx, nil, func() string {
+		return loginPATHIn(&harness.LoginShellLimit{Ctx: ctx, Timeout: timeout})
+	})
+}
+
+// A lookup with a limit asks the login shell only within it: its timeout and
+// its context both end it.
+func TestOpenCodeLookupLoginShellLimit(t *testing.T) {
+	bin := opencodetest.FakeBinary(t, opencodetest.Script{versionCall: {Stdout: "opencode v2.5.1\n"}})
+	harnesstest.SetLoginShell(t, "echo '"+filepath.Dir(bin)+"'\n")
+	assert.Equal(t, bin, limitedLookup(t.Context(), harness.LoginShellTimeout))
+	assert.Empty(t, limitedLookup(t.Context(), 0), "no time left")
+	ended, cancel := context.WithCancel(t.Context())
+	cancel()
+	assert.Empty(t, limitedLookup(ended, harness.LoginShellTimeout), "the caller is gone")
+}
+
+// A login shell that hangs ends at the limit, with its child, and finds
+// nothing.
+func TestOpenCodeLookupHungLoginShell(t *testing.T) {
+	hung := harnesstest.SetHungLoginShell(t)
+	got := "unset"
+	done := make(chan struct{})
+	go func() { defer close(done); got = limitedLookup(context.Background(), 200*time.Millisecond) }()
+	require.NoError(t, hung.Join(done))
+	assert.Empty(t, got)
+	require.NoError(t, hung.Gone())
 }
 
 func TestOpenCodeInstallAndLogin(t *testing.T) {

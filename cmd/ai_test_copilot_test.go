@@ -46,7 +46,13 @@ esac; done
 // `ai test --cli-path` starts exactly that binary, not the one in the config
 // or on PATH; before `workspace init` too, as onboarding does.
 func TestAITestCLIPathOfAModuleProvider(t *testing.T) {
-	for name, workspace := range map[string]string{"workspace": "active_workspace: acme\n", "before a workspace": ""} {
+	const workspace = "active_workspace: acme\n"
+	for name, tc := range map[string]struct {
+		workspace string
+		relative  bool
+	}{
+		"workspace": {workspace: workspace}, "before a workspace": {}, "a relative path": {workspace: workspace, relative: true},
+	} {
 		t.Run(name, func(t *testing.T) {
 			policytest.Set(t, nil)
 			home, temp := t.TempDir(), t.TempDir()
@@ -58,7 +64,13 @@ func TestAITestCLIPathOfAModuleProvider(t *testing.T) {
 			saved, savedLog := acpCLI(t, filepath.Join(home, ".local", "bin"), "copilot")
 			bin, log := acpCLI(t, t.TempDir(), "other-copilot")
 			cfg := filepath.Join(t.TempDir(), "config.yaml")
-			require.NoError(t, os.WriteFile(cfg, []byte(workspace+"agents: {copilot: {path: "+saved+"}}\nai: {provider: claude}\n"), 0o600))
+			require.NoError(t, os.WriteFile(cfg, []byte(tc.workspace+"agents: {copilot: {path: "+saved+"}}\nai: {provider: claude}\n"), 0o600))
+			if tc.relative {
+				wd, err := os.Getwd()
+				require.NoError(t, err)
+				bin, err = filepath.Rel(wd, bin)
+				require.NoError(t, err)
+			}
 			p := startCLI(t, "--config", cfg, "--provider", "copilot", "ai", "test", "--cli-path", bin)
 			var lines []string
 			for line := range p.lines {

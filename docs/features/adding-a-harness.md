@@ -473,8 +473,9 @@ its lookups, through `Env.LoginShell`: a module whose lookup runs one passes tha
 `harness.LoginShellTimeout` (5 s) or when the command's context ends; it then reads as a failed
 lookup, and the module keeps no answer of a limited lookup. Without a limit (the daemon, every
 start) Claude Code's and Codex's lookups wait for the shell however slow the profile is;
-Copilot's and OpenCode's have the 5 s everywhere. All lookups of one document take at most `lookupLimit` (30 s:
-five login shells); a module that adds a login shell raises it, and the Desktop's
+Copilot's and OpenCode's have the 5 s everywhere. The login shells of one document's lookups take at most
+`lookupLimit` (30 s: five, one after another; the lookups run at once, and OpenCode's `--version`
+calls come on top, see the constant's comment); a module that adds a login shell raises it, and the Desktop's
 `AgentRegistryLoader.timeout` (45 s) stays above both sums.
 `AuthStatus` may start the module's CLI; `--skip-auth` leaves out that sign-in question
 (`auth`), the rest of the document unchanged. The lookup `Setup.Binary` may still ask a

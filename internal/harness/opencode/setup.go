@@ -395,10 +395,15 @@ func findBinary(ctx context.Context, l *harness.LoginShellLimit) string {
 		if l == nil {
 			return within(ctx, loginPATH)
 		}
-		shellCtx, cancel := context.WithTimeout(l.Ctx, l.Timeout)
-		defer cancel()
-		return loginShellPATH(shellCtx, loginShell())
+		return loginPATHIn(l)
 	})
+}
+
+// loginPATHIn is the PATH of a login shell of its own, ended at l.
+func loginPATHIn(l *harness.LoginShellLimit) string {
+	ctx, cancel := context.WithTimeout(l.Ctx, l.Timeout)
+	defer cancel()
+	return loginShellPATH(ctx, loginShell())
 }
 
 // lookup is the first executable `opencode` in dirs that is not OpenCode 1,

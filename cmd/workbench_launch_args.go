@@ -41,9 +41,12 @@ var workbenchLaunchArgsCmd = &cobra.Command{
 		"Desktop asks the CLI for (caps.launch_via_cli in `watchtower agents --json`): the agent's binary\n" +
 		"(its configured path, else the lookup), its directory to put in front of PATH, and the launch\n" +
 		"flags (the workbench MCP server, the workbench hooks). \"env\", when present, holds NAME=value\n" +
-		"entries the agent must start with, over the login shell's profile. The caller appends the session id and the\n" +
-		"prompt: behind \"session_flag\" and \"prompt_flag\" when present, else `resume <id>` and `-- <prompt>`. No binary: exit 3 and {\"error\":\"<reason>\"} (the\n" +
-		"agent's not_found_reason, e.g. codex_not_found). A bad invocation (missing --json, no\n" +
+		"entries the agent must start with, over the login shell's profile. The caller adds the session\n" +
+		"id and the prompt: behind \"session_flag\" and \"prompt_flag\" when present; for an agent that\n" +
+		"needs --session (below) `--session-id <id>`, or `--resume <id>` and no prompt, in front of the\n" +
+		"args and `--interactive=<prompt>` behind them; else `resume <id>` and `-- <prompt>` behind\n" +
+		"them. No binary: exit 3 and {\"error\":\"<reason>\"} (the agent's\n" +
+		"not_found_reason, e.g. codex_not_found). A bad invocation (missing --json, no\n" +
 		"--workbench, an unknown agent, an agent whose argv the Desktop builds from its recipe, or no\n" +
 		"--session or --row for an agent that needs it) exits 2 with a message on stderr.\n\n" +
 		"An agent whose sessions need files of their own (launch_pending in `watchtower agents --json`)\n" +

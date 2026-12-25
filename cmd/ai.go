@@ -749,8 +749,8 @@ func runAITest(_ *cobra.Command, _ []string) error {
 var errTestCLIPath = errors.New("the CLI at this path cannot be used")
 
 // checkTestCLIPath refuses a --cli-path that a module building its own clients
-// would replace with the CLI its finder knows (a missing file, a relative path,
-// an old version): the test would pass on another binary than the one named.
+// would replace with the CLI its finder knows (a missing file, an old
+// version, for OpenCode a relative path): the test would pass on another binary than the one named.
 // The claude and codex transports run the path as it is. It can run the CLI's
 // version check, so it comes behind the policy and the consent. The finder is
 // off here: no other binary runs.
@@ -767,7 +767,9 @@ func checkTestCLIPath(ctx context.Context, cfg *config.Config) error {
 	}
 	noFinder := func() (string, error) { return "", errTestCLIPath }
 	env := harness.Env{Config: cfg, Overrides: map[harness.ID]harness.Override{h.ID(): {Binary: noFinder}}}
-	if bin, _ := h.Setup().Binary(env); bin != aiTestCLIPath {
+	// A module may answer a relative path as the absolute one of the same file.
+	asked, err := filepath.Abs(aiTestCLIPath)
+	if bin, _ := h.Setup().Binary(env); err != nil || bin == "" || filepath.Clean(bin) != asked {
 		return providers.WithFailure(cfg.AI.Provider, providers.Transport, errTestCLIPath)
 	}
 	return nil

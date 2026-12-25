@@ -1082,13 +1082,6 @@ var sessionScenarios = []*Scenario{
 			if err := wantStates("working", "waiting")(c, r); err != nil {
 				return err
 			}
-			if !c.Supported {
-				// The failed turn ends as any other, unmarked.
-				if r.Row.AgentFailure != nil {
-					return errors.New("agent_failed_at set without a failure signal")
-				}
-				return nil
-			}
 			if r.Row.AgentFailure == nil {
 				return errors.New("no agent_failed_at")
 			}

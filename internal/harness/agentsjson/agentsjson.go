@@ -177,10 +177,14 @@ var authBudget = 10 * time.Second
 // Claude's and Codex's shells. Tests shorten it.
 var loginShellTimeout = harness.LoginShellTimeout
 
-// lookupLimit is above the longest the binary lookups of one Live take, even
-// one after another: five login shells (Claude Code one, Codex two, OpenCode
-// one, Copilot one), each killed after harness.LoginShellTimeout plus
-// LoginShellReap. The Desktop's AgentRegistryLoader.timeout must stay above
+// lookupLimit covers the login shells of one Live's binary lookups, even one
+// after another: five (Claude Code one, Codex two, OpenCode one, Copilot one),
+// each gone after harness.LoginShellTimeout plus LoginShellReap, 6 s. It does
+// not cover OpenCode's `--version` calls on top, up to 6 s for each candidate
+// binary: with one, the sum one after another is 36 s. The lookups run at
+// once, so the longest is what counts: Codex 12 s, OpenCode 6 s plus 6 s for
+// each candidate. A hung call ends OpenCode's search; only OpenCode 1
+// installs that answer slowly add up, and five of them pass the limit. The Desktop's AgentRegistryLoader.timeout must stay above
 // lookupLimit plus authBudget.
 const lookupLimit = 30 * time.Second
 

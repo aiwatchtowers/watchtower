@@ -243,8 +243,12 @@ func TestOpenCodeAITest_RunsTheGivenPath(t *testing.T) {
 	given.assertGone(t)
 
 	old := opencodetest.FakeBinary(t, opencodetest.Script{"--version": {Stdout: "1.19.6\n"}})
+	wd, err := os.Getwd()
+	require.NoError(t, err)
+	relative, err := filepath.Rel(wd, given.bin) // a usable file, which OpenCode passes over
+	require.NoError(t, err)
 	for name, path := range map[string]string{
-		"missing": filepath.Join(t.TempDir(), "opencode"), "relative": "opencode", "a folder": t.TempDir(), "OpenCode 1": old,
+		"missing": filepath.Join(t.TempDir(), "opencode"), "relative": "opencode", "relative to a CLI": relative, "a folder": t.TempDir(), "OpenCode 1": old,
 	} {
 		got := aiTest(t, text, path, "acme/large")
 		assert.False(t, got.OK, name)

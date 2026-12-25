@@ -34,7 +34,8 @@ package final class AgentRegistryLoader {
 
     /// `agents --json --skip-auth` reads no database and no network, and is
     /// normally far below this. Go kills each login shell its binary lookups
-    /// run (at most 30 s in all, `agentsjson.lookupLimit`) and ends the
+    /// run (at most 30 s in all, `agentsjson.lookupLimit`, which also says
+    /// what OpenCode's version calls add) and ends the
     /// sign-in probes an older CLI's answer still makes after one shared 10 s
     /// (`authBudget`); this stays above both, so a hung one never costs the
     /// other rows.
