@@ -65,7 +65,7 @@ since: next
 | **Allow on Mac** | Nothing was sent. Answer the macOS dialog, then press again. |
 | **Sending** | The answer is on its way. This takes up to 8 seconds. |
 | **Sent** | The answer is saved. The deck goes back to the main screen. |
-| **Already closed** | The ask was answered with another option, withdrawn or replaced. |
+| **Already closed** | The ask was answered with another option or your own words, dismissed, withdrawn or replaced. |
 | **Not sent** | Watchtower did not confirm the answer; it may still be saved a moment later. If the ask is still open, the options come back after a moment. |
 
 ## When it's empty or wrong

@@ -64,7 +64,7 @@ After a press the pressed key shows the state, and the other options are dimmed 
 | `Allow on Mac` | The key is not read yet; nothing is sent | Options live again when the dialog closes, allowed or denied |
 | `Sending` | The message is posted | Up to 8 s |
 | `Sent` | The ask is answered with this label | 2 s, then the main screen |
-| `Already closed` | Answered with another label, withdrawn or superseded | 2 s, then the main screen |
+| `Already closed` | Answered with another label, a typed reply or Dismiss; withdrawn or superseded | 2 s, then the main screen |
 | `Not sent` | Still open after 8 s, or the post failed (Watchtower not running) | 2 s, then the options are live again |
 
 While the dialog is open, an option pressed in **another** ask shows `Allow on Mac` too and is not sent.
