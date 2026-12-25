@@ -444,7 +444,7 @@ package enum AutomationCardPresentation {
 
     /// "✓ list_emails — 23 messages", "✗ get_email — timeout".
     package static func stepLine(_ step: AutomationRunStep) -> String {
-        var fact = !step.error.isEmpty ? firstLine(step.error) : shownResult(step)
+        var fact = !step.error.isEmpty ? firstLine(step.error) : step.resultSummary
         if fact.isEmpty, step.status == "denied", !step.permission.isEmpty {
             fact = "needs " + step.permission
         }
@@ -453,32 +453,6 @@ package enum AutomationCardPresentation {
         }
         let head = "\(stepIcon(step.status)) \(stepLabel(step))"
         return fact.isEmpty ? head : "\(head) — \(fact)"
-    }
-
-    /// A step's result as the owner reads it: of a state read the value alone,
-    /// without the sources the engine keeps beside it (Go's `ShownStepResult`).
-    private static func shownResult(_ step: AutomationRunStep) -> String {
-        struct StateRead: Decodable {
-            let sources: [String]
-
-            enum CodingKeys: String, CodingKey { case sources = "raw_sources" }
-        }
-        // Only a cut value has `cut`: decoding fails for the others.
-        struct CutValue: Decodable {
-            let value: String
-            let cut: Bool
-        }
-
-        let summary = step.resultSummary
-        let head = #"{"value":"#
-        guard step.kind == "state", step.name != "set", summary.hasPrefix(head),
-              (try? JSONDecoder().decode(StateRead.self, from: Data(summary.utf8))) != nil,
-              // Taken from the text, since decoding would reorder an object's keys.
-              let end = summary.range(of: #","raw_sources":["#, options: .backwards) else { return summary }
-        if let text = try? JSONDecoder().decode(CutValue.self, from: Data(summary.utf8)) {
-            return text.value
-        }
-        return String(summary[summary.index(summary.startIndex, offsetBy: head.count)..<end.lowerBound])
     }
 
     private static func stepIcon(_ status: String) -> String {

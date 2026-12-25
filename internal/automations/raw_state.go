@@ -172,21 +172,25 @@ type stateRead struct {
 	Cut        bool      `json:"cut,omitempty"`
 }
 
-// finishStateRead closes step with v, the JSON the script gets. The value is cut
-// until the whole fits StepClipBytes. ShownStepResult shows it.
+// finishStateRead closes step with v, the JSON the script gets. The journal cuts
+// v as any summary and only then wraps it (wrapStateRead), so a reader sees as
+// much of it as of another step (ShownStepResult).
 func finishStateRead(step *Step, v json.RawMessage, sources []string) {
-	summary := marshalForStep(stateRead{Value: v, RawSources: &sources})
-	for text := string(v); len(summary) > StepClipBytes && text != ""; {
-		// A byte of JSON takes at most two inside a JSON string, so half of the
-		// excess never cuts too much.
-		text = clipUTF8(text, min(StepClipBytes, len(text)-(len(summary)-StepClipBytes+1)/2))
-		summary = marshalForStep(stateRead{Value: text, RawSources: &sources, Cut: true})
+	step.stateSources = &sources
+	step.OK(v)
+}
+
+// wrapStateRead is the summary of a stateRead that gave value, the JSON as the
+// journal cut it. The start of a string, an object or an array is never JSON.
+func wrapStateRead(value string, sources *[]string) string {
+	if !json.Valid([]byte(value)) {
+		return marshalForStep(stateRead{Value: value, RawSources: sources, Cut: true})
 	}
-	step.Finish(db.StepFinish{Status: StepOK, ResultSummary: summary})
+	return marshalForStep(stateRead{Value: json.RawMessage(value), RawSources: sources})
 }
 
 // ShownStepResult is the result of s as its reader sees it: of a stateRead the
-// value alone. The app does the same (AutomationCardPresentation.shownResult).
+// value alone. The app does the same (AutomationRunStep.shownResult).
 func ShownStepResult(s db.AutomationRunStep) string {
 	if s.Kind != StepKindState || s.Name == "set" {
 		return s.ResultSummary

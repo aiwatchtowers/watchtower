@@ -205,28 +205,28 @@ func TestCommitBuffer_NotesAreNotCounted(t *testing.T) {
 	}
 }
 
-// A state step says what it gave, however long the value; one from before the
-// update says nothing, and its text counts as any source's.
-// The owner reads the value in a step, never the sources kept beside it.
+// The owner reads the value in a step, never the sources kept beside it: byte
+// for byte what a step without them keeps, a cut value too.
 func TestShownStepResult(t *testing.T) {
 	for _, value := range []string{
 		`"text"`, `"{\"cut\":\"a"`, `{"mail":"a \u003cb\u003e","n":1.50}`, `["a"]`, `null`,
-		`"` + strings.Repeat(`\"`, 3*StepClipBytes) + `"`,
-		`{"k":"` + strings.Repeat("x", 3*StepClipBytes) + `"}`,
+		`"` + strings.Repeat("x", StepClipBytes-2) + `"`,
+		`"` + strings.Repeat("x", StepClipBytes-1) + `"`,
+		`"` + strings.Repeat(`\"`, StepClipBytes) + `"`,
+		`{"k":"` + strings.Repeat("é", StepClipBytes) + `"}`,
 	} {
 		j := NewMemoryJournal()
-		finishStateRead(j.Begin(StepKindState, "get", nil), json.RawMessage(value), []string{"email"})
-		s := j.Steps()[0]
-		if len(s.ResultSummary) > StepClipBytes {
-			t.Errorf("%.20q: the step keeps %d bytes", value, len(s.ResultSummary))
+		j.Begin(StepKindState, "get", nil).OK(json.RawMessage(value))
+		step := j.Begin(StepKindState, "get", nil)
+		step.holdFinish() // as Env.Call does: the step is closed twice
+		finishStateRead(step, json.RawMessage(value), []string{"email"})
+		step.releaseFinish(nil)
+		plain, read := j.Steps()[0], j.Steps()[1]
+		if got := ShownStepResult(read); got != plain.ResultSummary {
+			t.Errorf("%.20q: shown as %d bytes, %.40q; want %d bytes", value, len(got), got, len(plain.ResultSummary))
 		}
-		got := ShownStepResult(s)
-		if len(value) > StepClipBytes {
-			if !strings.HasPrefix(value, got) || len(got) < StepClipBytes/3 {
-				t.Errorf("%.20q: shown as %d bytes, %.40q", value, len(got), got)
-			}
-		} else if got != value {
-			t.Errorf("%s: shown as %s", value, got)
+		if got := stepRawSources(read, nil); !slices.Equal(got, []string{"email"}) {
+			t.Errorf("%.20q: sources %v", value, got)
 		}
 	}
 	const looksLike = `{"value":"x","raw_sources":["email"]}`
@@ -243,6 +243,8 @@ func TestShownStepResult(t *testing.T) {
 	}
 }
 
+// A state step says what it gave, however long the value; one from before the
+// update says nothing, and its text counts as any source's.
 func TestStateStep_KeepsWhatItGave(t *testing.T) {
 	summary := func(v any, sources ...string) string {
 		raw, err := json.Marshal(v)
