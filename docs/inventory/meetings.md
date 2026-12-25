@@ -81,6 +81,8 @@
 - `WatchtowerDesktop/Tests/MeetingChatSurfaceTests.swift::testMeetPriv02_ChatPromptSkipsTheEventRecapAPrivateRecordingOwns`
 - `WatchtowerDesktop/Tests/Core/MeetingRecapTests.swift::testMeetPriv02_EventPageOffersNoAIActionOnARecapAPrivateRecordingOwns`
 - `WatchtowerDesktop/Tests/Core/MeetingRecapTests.swift::testMeetPriv02_EventRecapGateAtActionTimeFailsClosed`
+- `WatchtowerDesktop/Tests/RecordingSearchFiltersTests.swift::testAskAILine` (the owner's search in recordings: the **Ask AI** line is built from the typed text and the filter labels, and is nil with the Private filter on)
+- `WatchtowerDesktop/Tests/RecordingSearchModelTests.swift::testMeetPriv02AskAILineHoldsOnlyTextAndLabels`
 
 **Owner-only index:** `transcripts_prefix_fts` (migration 00255) holds the words of private recordings too, for the owner's own search in the Meetings tab. No Go reader may use it; Go's keyword search stays `SearchTranscripts`, which filters.
 - `internal/db/meeting_private_test.go::TestMeetPriv02_NoGoReaderOfThePrefixIndex`

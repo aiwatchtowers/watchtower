@@ -121,7 +121,7 @@ enum MeetingListBuilder {
     /// differently from an event day section in the same list. `locale` is
     /// injectable for deterministic tests; production always passes
     /// `.current`, matching `CalendarViewModel`'s hardcoded `Locale.current`.
-    private static func label(for date: Date, calendar: Calendar, locale: Locale) -> String {
+    static func label(for date: Date, calendar: Calendar, locale: Locale) -> String {
         if calendar.isDateInToday(date) { return "Today" }
         if calendar.isDateInTomorrow(date) { return "Tomorrow" }
         if calendar.isDateInYesterday(date) { return "Yesterday" }

@@ -314,6 +314,10 @@ final class AppState {
     /// flow (`GoogleConnectFlow.shared`) and is not covered here.
     private(set) var calendarAccountsViewModel: CalendarAccountsViewModel?
 
+    /// The search in recordings of the Meetings tab: held here so its text and
+    /// filters survive a tab switch.
+    private(set) var recordingSearch: RecordingSearchModel?
+
     /// Google Accounts ViewModel (multi-account Calendar/Gmail): held here so an in-flight OAuth connect survives leaving Settings.
     var googleAccountsViewModel: GoogleAccountsViewModel? // a test may set it
 
@@ -1670,6 +1674,8 @@ final class AppState {
         vm.onAccountsChanged = { [weak self] in await self?.refreshConnectedSources() }
         vm.refresh()
         calendarAccountsViewModel = vm
+        // Autoupdating: the day filters follow the Mac's time zone while the app runs.
+        recordingSearch = RecordingSearchModel(readers: .live(dbPool), calendar: .autoupdatingCurrent)
     }
 
     func initSlackAccounts(dbPool: DatabasePool, cliPath: @escaping () -> String? = AppState.slackCLIPath) {
