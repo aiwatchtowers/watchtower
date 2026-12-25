@@ -46,7 +46,8 @@ func TestCliGeneratorProviderSwitch(t *testing.T) {
 }
 
 // guardedType is the type of the generator inside the ai.local_only guard
-// (inside its sendingGenerator, if it has one), which must be the outermost one, also with the switch off.
+// (inside its sendingGenerator, if it has one), which must be the outermost one,
+// also with the switch off.
 func guardedType(t *testing.T, gen digest.Generator) string {
 	t.Helper()
 	if got := fmt.Sprintf("%T", gen); got != "localonly.guard" {

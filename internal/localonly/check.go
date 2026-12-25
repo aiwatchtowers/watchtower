@@ -80,7 +80,7 @@ func Test(ctx context.Context, cfg *config.Config, ai config.AIConfig, d Deps) (
 		queued = false
 		return check(ctx, baseURL, model)
 	}
-	_, _, err = g.generateLocal(digest.WithSource(ctx, "probe"), ai, "", probePrompt)
+	_, _, _, err = g.generateLocal(digest.WithSource(ctx, "probe"), ai, "", probePrompt, "")
 	if queued && errors.Is(err, context.Canceled) {
 		err = g.waiting(ctx, Busy, err)
 	}

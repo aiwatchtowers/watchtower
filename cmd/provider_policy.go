@@ -104,9 +104,6 @@ func (g policyCheckedGenerator) Generate(ctx context.Context, systemPrompt, user
 	if err := providers.Allowed(g.provider); err != nil {
 		return "", nil, "", err
 	}
-	if err := localonly.CheckLeaving(ctx, localOnlySettings, false); err != nil {
-		return "", nil, "", err
-	}
 	return sendingGenerator(g).Generate(ctx, systemPrompt, userMessage, sessionID)
 }
 
@@ -129,8 +126,9 @@ func (g policyCheckedGenerator) GenerateWithImage(ctx context.Context, system, u
 	return sendingGenerator(g).GenerateWithImage(ctx, system, user, path, media)
 }
 
-// sendingGenerator is the last step before a provider: it names the provider,
-// asks the caller's check (digest.WithSendCheck) and calls. It asks neither
+// sendingGenerator is the last step before a provider: it asks whether the call
+// may still leave this Mac (localonly.CheckLeaving), names the provider, asks
+// the caller's check (digest.WithSendCheck) and calls. It asks neither
 // consent nor policy: policyCheckedGenerator does so before it at every call,
 // legacyCLIGenerator once, when it is built.
 type sendingGenerator struct {
@@ -139,6 +137,9 @@ type sendingGenerator struct {
 }
 
 func (g sendingGenerator) Generate(ctx context.Context, systemPrompt, userMessage, sessionID string) (string, *digest.Usage, string, error) {
+	if err := localonly.CheckLeaving(ctx, localOnlySettings, false); err != nil {
+		return "", nil, "", err
+	}
 	digest.NoteProvider(ctx, g.provider)
 	if err := digest.CheckSend(ctx); err != nil {
 		return "", nil, "", err
