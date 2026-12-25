@@ -163,7 +163,7 @@ extension TerminalCenter {
             return
         }
         switch answerHints[sessionID] {
-        case .held?, .stillHeld?, .queued?: answerHints[sessionID] = nil
+        case .held?, .stillHeld?, .heldEventsLost?, .queued?: answerHints[sessionID] = nil
         case .typed?, .copied?, nil: break
         }
     }
@@ -188,7 +188,7 @@ extension TerminalCenter {
         guard native, outcome == .typed, sameRun else { return }
         switch answerHints[sessionID] {
         case .typed?, .copied?: answerHints[sessionID] = nil
-        case .held?, .stillHeld?, .queued?, nil: break
+        case .held?, .stillHeld?, .heldEventsLost?, .queued?, nil: break
         }
         // `own`, not the entry: the reply drops an entry its event applied, and
         // with it the owner's dismissal of the hint that event showed.
@@ -470,7 +470,7 @@ extension TerminalCenter {
         ownerKeys[sessionID, default: 0] += 1
         if (draft.count, draft.exact, draft.holdsText) != before { onDraftChanged?(sessionID) }
         switch answerHints[sessionID] {
-        case nil, .held?, .stillHeld?, .queued?: break
+        case nil, .held?, .stillHeld?, .heldEventsLost?, .queued?: break
         case .copied?: answerHints[sessionID] = .typed
         case .typed?: answerHints[sessionID] = nil
         }

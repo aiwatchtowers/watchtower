@@ -134,6 +134,25 @@ final class SessionControlTests: XCTestCase {
         XCTAssertEqual(try makeControl().lineCheck(session), .hold(.needsApproval))
     }
 
+    /// Lost events hold every line and the Esc, whatever kind the row reads:
+    /// a permission prompt may be up unseen.
+    func testLostEventsHoldBothLineChecksAndTheEsc() async throws {
+        let session = try await liveSession()
+        for kind in [SessionSwitcherPresentation.State.Kind.working, .stopped, .waitingOnAsk] {
+            statuses[session] = SessionAgentStatus(
+                sessionID: session, workbenchID: workbenchID, workbenchName: "acme", title: "Ship it",
+                state: .init(kind: kind, live: true, eventsLost: true), at: "2026-10-12T10:00:00.000Z"
+            )
+            let control = try makeControl()
+
+            XCTAssertEqual(control.lineCheck(session), .hold(.eventsLost), "\(kind)")
+            XCTAssertEqual(control.workchatLineCheck(session), .hold(.eventsLost), "\(kind)")
+            let interrupted = try await control.interrupt(session)
+            XCTAssertEqual(interrupted, .eventsLost, "\(kind)")
+        }
+        XCTAssertTrue(typed.isEmpty, "no Esc into a prompt nobody sees")
+    }
+
     func testLineHoldsAgentBusyWhenWorking() async throws {
         let session = try await liveSession()
         setState(session, .working)

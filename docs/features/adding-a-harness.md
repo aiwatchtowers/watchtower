@@ -196,9 +196,17 @@ change beyond its capability row.
    plugin gives up after five subscriptions in a row (about 4 s) and sends
    one last `session-state` hook, state `lost` (`harness.Event.StateLost`):
    `db.MarkHookPluginLost` stores `working` with `agent_watch_issue =
-   unreadable`. Every line of Watchtower's is held (`agent_busy`), an
-   automation's `session()` wait ends as `not_watched`, and the row reads
-   "Working · not watched" with the reason in its tooltip. The owner's own
+   unreadable`. On a hook-plugin kind that pair means "events lost" and
+   nothing else (`unreadable` is the stored code because the column's CHECK
+   has no other that fits; `SetAgentWatchIssue` and `ClearAgentWatchIssue`
+   skip those kinds). Never compare the pair yourself: ask `db.EventsLost` /
+   `sessionstate.EventsLost` in Go, `SessionAgentStateRow.eventsLost` in
+   Swift, or `MayShowDialog` where a check already asks for an approval
+   prompt. The wire and the tooltip use their own code, `lost`. Every line of
+   Watchtower's is held, before the paste and before the Return, and so is
+   the Esc of Interrupt; an automation's `session()` wait ends as
+   `not_watched`, and the row reads "Working · not watched" with its own
+   reason: start the session again. The owner's own
    typing is untouched. The plugin reports no state after it, and only the
    next run clears it (`StartHookPluginRun`); the paths:
    - lost while idle, or before the first event: the row goes to the lost

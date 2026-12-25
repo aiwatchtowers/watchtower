@@ -218,10 +218,12 @@ export default {
     // streamLost: no event will come, so nothing here can tell idle from a
     // permission prompt. The row says so ("working, not watched"), which holds
     // Watchtower's lines, and no later state of this run replaces it: what the
-    // timers and the last stop guard still think is a guess.
+    // timers and the last stop guard still think is a guess, and so is a state
+    // still in the queue. One already being sent lands before the report.
     function streamLost(why: string) {
       log("subscribe", `the event stream is lost, the row's state is no longer updated: ${why}`)
       dropGuard()
+      jobs = jobs.filter((j) => j.kind !== "state")
       if (SESSION_ID) enqueue({ kind: "lost", run: reportLost })
       lost = true
     }

@@ -494,7 +494,8 @@ func recordCodexHookState(h harness.Harness, stderr io.Writer, row db.TerminalSe
 		err = recordAgentEvent(database, rowID, workbenchID, in, agentStateWrite{state: state, at: at, turn: turn})
 	}
 	// Any hook event of the row's session says the agent is heard again: a
-	// not-watched mark goes and the session host's watch re-arms (§3.5).
+	// not-watched mark goes and the session host's watch re-arms (§3.5). The
+	// mark of a plugin that lost its events stays (db.ClearAgentWatchIssue).
 	if _, clearErr := database.ClearAgentWatchIssue(rowID); clearErr != nil {
 		err = errors.Join(err, clearErr)
 	}

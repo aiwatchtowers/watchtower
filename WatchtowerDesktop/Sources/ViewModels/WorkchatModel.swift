@@ -225,6 +225,7 @@ final class WorkchatModel {
         ) { [weak self] event in
             switch event {
             case .awaitingApproval: self?.setHoldReason(id, .needsApproval)
+            case .eventsLost: self?.setHoldReason(id, .eventsLost)
             case let .tried(delivery): self?.settle(id, delivery)
             }
         }
@@ -256,9 +257,11 @@ final class WorkchatModel {
     private func holdReason(_ id: UUID) -> WorkchatOutgoing.HoldReason? {
         switch lineDelivery.holdCause(.workchat(id)) {
         case .needsApproval?: .needsApproval
+        case .eventsLost?: .eventsLost
         case .gate?:
             switch gateHolds[id] {
             case .needsApproval?: .needsApproval
+            case .eventsLost?: .eventsLost
             case .agentBusy?: .agentBusy
             case .promptHasText?: .promptHasText
             case nil: nil
@@ -489,6 +492,8 @@ final class WorkchatModel {
         case .awaitingApproval:
             // The prompt is drawn before its card shows.
             stopError = "A permission prompt is open — answer it on the card or in the terminal"
+        case .eventsLost:
+            stopError = "Watchtower lost this agent's events, so a permission prompt may be open — stop it in the terminal"
         case .notRunning:
             stopError = "The session is not running"
         case .sent, .notWorking:

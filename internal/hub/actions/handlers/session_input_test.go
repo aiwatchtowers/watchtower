@@ -690,20 +690,25 @@ func TestAWorkingOpenCodeSessionHoldsThePhoneLineUntilIdle(t *testing.T) {
 // the phone is held, not typed into a dialog nobody reported, also after a
 // hub restart.
 func TestOpenCodeLostStreamHoldsThePhoneLine(t *testing.T) {
-	le := newLineEnv(t)
-	sid := le.agentSession("opencode")
-	le.exec(`UPDATE terminal_sessions SET agent_session_id = 'ses_lost' WHERE id = ?`, sid)
-	le.lp.start(sid)
-	le.setState(sid, "stopped")
-	if err := le.db.MarkHookPluginLost(sid, le.wb, "ses_lost", le.clock.Now().Add(time.Second)); err != nil {
-		t.Fatal(err)
-	}
+	for _, before := range []string{"stopped", "working", "needs_approval"} {
+		t.Run(before, func(t *testing.T) {
+			le := newLineEnv(t)
+			sid := le.agentSession("opencode")
+			le.exec(`UPDATE terminal_sessions SET agent_session_id = 'ses_lost' WHERE id = ?`, sid)
+			le.lp.start(sid)
+			le.setState(sid, before)
+			if err := le.db.MarkHookPluginLost(sid, le.wb, "ses_lost", le.clock.Now().Add(time.Second)); err != nil {
+				t.Fatal(err)
+			}
 
-	wantOutcome(t, le.send(le.h, le.input(sid, "yes")), wire.StatusHeld, inputReasonAgentBusy)
-	le.h = le.register()
-	le.h.DeliverHeld(context.Background())
-	settled(le.h)
-	wantPastes(t, le)
+			wantOutcome(t, le.send(le.h, le.input(sid, "yes")), wire.StatusHeld, inputReasonAgentBusy)
+			wantOutcome(t, le.send(le.h, le.finish(sid)), wire.StatusHeld, inputReasonAgentBusy)
+			le.h = le.register()
+			le.h.DeliverHeld(context.Background())
+			settled(le.h)
+			wantPastes(t, le)
+		})
+	}
 }
 
 // The other side of the same gate: a Codex row that reported every mid-turn

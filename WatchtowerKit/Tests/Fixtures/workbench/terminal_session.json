@@ -31,7 +31,7 @@
   "state_tone": "orange",
   "target_id": 415,
   "title": "Archive closed targets",
-  "watch_help": "This session's log is compressed, so Watchtower can't read it. Watching starts again with the next prompt. If it doesn't, start the session again.",
+  "watch_help": "This session's log is compressed, so Watchtower can't read it. Watching starts again with the next prompt.",
   "watch_issue": "compressed",
   "workbench_id": 7
 }

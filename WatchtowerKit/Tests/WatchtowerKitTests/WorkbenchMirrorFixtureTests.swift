@@ -333,8 +333,7 @@ final class WorkbenchMirrorFixtureTests: XCTestCase {
         XCTAssertEqual(session.watchIssue, "compressed")
         XCTAssertEqual(
             session.watchHelp,
-            "This session's log is compressed, so Watchtower can't read it. "
-                + "Watching starts again with the next prompt. If it doesn't, start the session again."
+            "This session's log is compressed, so Watchtower can't read it. Watching starts again with the next prompt."
         )
         XCTAssertEqual(
             session.phone,
@@ -410,6 +409,19 @@ final class WorkbenchMirrorFixtureTests: XCTestCase {
         XCTAssertEqual(session.stateTone, .green)
         XCTAssertEqual(session.openAsks, 0)
         XCTAssertNil(session.oldestAskID)
+    }
+
+    /// A `watch_issue` code this phone does not know (here `lost`, and a
+    /// phone from before it): the text is the Mac's, so the row still reads.
+    func testTerminalSessionWithANewWatchIssueCodeDecodes() throws {
+        for code in ["lost", "future"] {
+            var json = try object("terminal_session")
+            json["watch_issue"] = code
+            json["watch_help"] = "help from the Mac"
+            let session = try TerminalSessionState.decode(payload: try data(json))
+            XCTAssertEqual(session.watchIssue, code)
+            XCTAssertEqual(session.watchHelp, "help from the Mac")
+        }
     }
 
     /// A record from a Mac older than G5 has no `watch_issue`: it still

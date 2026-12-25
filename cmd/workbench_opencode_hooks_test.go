@@ -602,13 +602,14 @@ func TestOpenCodeRelaunchStoresTheFirstState(t *testing.T) {
 }
 
 // The plugin lost its events: from any state every line of Watchtower's is
-// held and the row says it is not watched, a hook of the run that comes late
-// changes nothing, and the next run is watched again.
+// held and the row says its events are lost, a hook of the run that comes late
+// (a state hook too) lets nothing go, and the next run is watched again.
 func TestOpenCodeLostStreamHoldsEveryLine(t *testing.T) {
 	const lost, idle = "event.stream.lost", "session.execution.interrupted"
 	for _, c := range []struct{ name, event, state, stored string }{
 		{"while idle", idle, "idle", "waiting"},
 		{"while working", "session.execution.started", "working", "working"},
+		{"at a permission prompt", "permission.asked", "approval", "approval"},
 		{"before the first state", "hello", "", ""},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -621,8 +622,7 @@ func TestOpenCodeLostStreamHoldsEveryLine(t *testing.T) {
 				_, r, err := sessionline.Load(context.Background(), database, row, start, base.Add(time.Hour))
 				require.NoError(t, err)
 				hold, _ = sessionline.Gate(r, base.Add(time.Hour))
-				require.NoError(t, database.QueryRow(`SELECT COALESCE(agent_watch_issue, '') FROM terminal_sessions WHERE id = ?`, row).Scan(&issue))
-				return hold, issue
+				return hold, db.WatchIssueCode(r.Kind, r.AgentWatchIssue)
 			}
 			at(0)
 			openCodeState(t, c.event, c.state, ownEvent)
@@ -644,7 +644,16 @@ func TestOpenCodeLostStreamHoldsEveryLine(t *testing.T) {
 			require.NoError(t, err)
 			hold, issue := seen()
 			assert.Equal(t, sessionline.HoldAgentBusy, hold)
-			assert.Equal(t, db.WatchIssueUnreadable, issue)
+			assert.Equal(t, db.WatchIssueLost, issue)
+			for i, late := range []struct{ event, state string }{
+				{idle, "idle"}, {"permission.asked", "approval"}, {"session.execution.started", "working"}, {"hello", ""}, {idle, "idle"},
+			} {
+				at([]int{4, 6, 7, 8, 9}[i]) // refused as older than the loss, or written after it
+				openCodeState(t, late.event, late.state, ownEvent)
+				hold, issue = seen()
+				assert.Equal(t, sessionline.HoldAgentBusy, hold, "a late %s", late.event)
+				assert.Equal(t, db.WatchIssueLost, issue, "a late %s", late.event)
+			}
 
 			start = base.Add(10 * time.Second)
 			require.NoError(t, database.StartHookPluginRun(row, openCodeSession, start))

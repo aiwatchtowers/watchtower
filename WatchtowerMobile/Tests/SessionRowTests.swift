@@ -159,8 +159,7 @@ final class SessionRowTests: XCTestCase {
     /// in its hint, the Mac's `watch_help` as given; a record without it
     /// (watched) has none.
     func testANotWatchedSessionShowsTheMacCaptionAndItsReason() throws {
-        let help = "This session's log is compressed, so Watchtower can't read it. "
-            + "Watching starts again with the next prompt. If it doesn't, start the session again."
+        let help = "This session's log is compressed, so Watchtower can't read it. Watching starts again with the next prompt."
         let row = SessionRowModel(try session([
             "state_kind": "working", "state_caption": "Working · not watched", "state_tone": "green",
             "watch_issue": "compressed", "watch_help": help

@@ -28,6 +28,9 @@ struct CodeHandoffSessionChoice: Identifiable, Equatable {
     var id: Int64 { session.id }
     /// A Return would answer the permission prompt it shows.
     var isWaitingForApproval: Bool { state.kind == .needsApproval }
+    /// A paste would go into the permission prompt it shows, or may show
+    /// with nobody to tell (Watchtower lost the agent's events).
+    var takesNoText: Bool { state.mayShowDialog }
 }
 
 /// "Hand to Session" (⌥⌘↩, spec 2026-10-02 §9.5; board #399), on
@@ -133,7 +136,7 @@ final class CodeHandoffCenter {
     func defaultTarget(workbenchID: Int64) -> CodeHandoffTarget {
         let choices = choices(workbenchID: workbenchID)
         if let active = terminalCenter?.activeSession(projectID: workbenchID),
-           let choice = choices.first(where: { $0.id == active.id }), !choice.isWaitingForApproval {
+           let choice = choices.first(where: { $0.id == active.id }), !choice.takesNoText {
             return .session(active.id)
         }
         return .newSession(workbenches?.defaultAgent ?? .primary)
@@ -153,6 +156,11 @@ final class CodeHandoffCenter {
             }
             guard !choice.isWaitingForApproval else {
                 errors[workbenchID] = "That session is waiting for a permission answer. Answer it in the terminal first."
+                return false
+            }
+            guard !choice.takesNoText else {
+                errors[workbenchID] = "Watchtower lost that agent's events, so a permission prompt may be open. "
+                    + "Start the session again, or pick another."
                 return false
             }
             // Return only into a session idle at its prompt, re-read (a

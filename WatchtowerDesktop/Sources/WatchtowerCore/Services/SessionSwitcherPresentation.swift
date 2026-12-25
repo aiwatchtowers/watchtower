@@ -64,7 +64,7 @@ package enum SessionSwitcherPresentation {
         package let openReviewAsks: Int
         /// Why the Mac cannot watch a working session (`agent_watch_issue`:
         /// `missing`, `permission`, `compressed`, `unreadable`; spec
-        /// 2026-11-05 §3.5); nil when watched and for every other kind.
+        /// 2026-11-05 §3.5; `lost`: `eventsLost`); nil when watched and for every other kind.
         package let watchIssue: String?
         /// The highest author-loop round of the session's open asks
         /// (board #1945); 0 for every other kind.
@@ -73,6 +73,9 @@ package enum SessionSwitcherPresentation {
         /// 2026-11-18 §6.6), for every kind: the panel row's `· N
         /// sub-sessions`.
         package let liveSubSessions: Int
+        /// Watchtower lost the agent's events (`SessionAgentStateRow.eventsLost`),
+        /// for every kind: the kind is then the last known, not what is so.
+        package let eventsLost: Bool
 
         /// `openQuestionAsks` nil = every open ask is a question: the
         /// reading before asks had kinds here, so a state built without them
@@ -89,9 +92,11 @@ package enum SessionSwitcherPresentation {
             openReviewAsks: Int = 0,
             watchIssue: String? = nil,
             specReviewRound: Int = 0,
-            liveSubSessions: Int = 0
+            liveSubSessions: Int = 0,
+            eventsLost: Bool = false
         ) {
             self.kind = kind
+            self.eventsLost = eventsLost
             self.liveSubSessions = liveSubSessions
             self.live = live
             self.openAsks = openAsks
@@ -104,6 +109,10 @@ package enum SessionSwitcherPresentation {
             self.watchIssue = kind == .working ? watchIssue : nil
             self.specReviewRound = kind == .specReview ? specReviewRound : 0
         }
+
+        /// A permission prompt is on screen, or may be with nobody to tell
+        /// (`eventsLost`).
+        package var mayShowDialog: Bool { kind == .needsApproval || eventsLost }
 
         /// Asks are open and none is a question: each is a check or a
         /// review.

@@ -367,14 +367,14 @@ private struct AnswerReturnHint: View {
         switch hint {
         case .typed: "return"
         case .copied: "doc.on.clipboard"
-        case .held, .stillHeld, .queued: "hourglass"
+        case .held, .stillHeld, .heldEventsLost, .queued: "hourglass"
         }
     }
 
     private var text: String {
         switch hint {
         case .typed, .copied: heldBy.map { WatchmanArmingCopy.takeBackFirst($0, note: note) } ?? note
-        case .held, .stillHeld, .queued: note
+        case .held, .stillHeld, .heldEventsLost, .queued: note
         }
     }
 
@@ -384,6 +384,7 @@ private struct AnswerReturnHint: View {
         case .copied: OwnerAsksViewModel.answerCopiedNote
         case .held: OwnerAsksViewModel.answerHeldNote(for: agent)
         case .stillHeld: OwnerAsksViewModel.answerStillHeldNote
+        case .heldEventsLost: OwnerAsksViewModel.answerEventsLostNote(for: agent)
         case .queued: OwnerAsksViewModel.answerQueuedNote
         }
     }

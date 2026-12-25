@@ -567,7 +567,8 @@ enum AgentRegistryBundled {
         "assistant_connectors": false,
         "quota": false,
         "unguarded": true,
-        "prepares_session": true
+        "prepares_session": true,
+        "hook_plugin": true
       },
       "setup": {
         "version": null,

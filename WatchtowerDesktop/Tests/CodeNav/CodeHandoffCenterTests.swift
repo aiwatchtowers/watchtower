@@ -16,6 +16,7 @@ private final class AgentStates: @unchecked Sendable {
     private var backgrounds: [Int64: (count: Int, at: String)] = [:]
     private var stamp = "2999-01-01T00:00:00.000Z"
     private var failing = false
+    private var lost: Set<Int64> = []
 
     func storeAgentState(_ id: Int64, _ state: String, at stamp: String? = nil) {
         lock.withLock {
@@ -39,6 +40,9 @@ private final class AgentStates: @unchecked Sendable {
         lock.withLock { backgrounds[id] = (count, at) }
     }
 
+    /// The session's plugin lost its events (Go `MarkHookPluginLost`).
+    func loseEvents(_ id: Int64) { lock.withLock { _ = lost.insert(id) } }
+
     func failReads() { lock.withLock { failing = true } }
 
     func agentStateRows(_ asked: [Int64]) throws -> [SessionAgentStateRow] {
@@ -46,9 +50,11 @@ private final class AgentStates: @unchecked Sendable {
             if failing { throw ReadFailed() }
             return asked.compactMap { id in
                 states[id].map {
-                    SessionAgentStateRow(id: id, projectID: nil, title: "s", agentState: $0,
-                                         agentStateAt: stamp, workbenchName: nil,
-                                         agentBackground: backgrounds[id]?.count, agentBackgroundAt: backgrounds[id]?.at)
+                    var row = SessionAgentStateRow(id: id, projectID: nil, title: "s", agentState: $0,
+                                                   agentStateAt: stamp, workbenchName: nil,
+                                                   agentBackground: backgrounds[id]?.count, agentBackgroundAt: backgrounds[id]?.at)
+                    if lost.contains(id) { (row.kind, row.agentWatchIssue) = ("opencode", "unreadable") }
+                    return row
                 }
             }
         }
@@ -254,6 +260,29 @@ final class CodeHandoffCenterTests: XCTestCase {
 
         XCTAssertEqual(processes[0].inputs, [bracketedPasteBytes(text)], "no 0x0D once it asks for approval")
         XCTAssertTrue(terminals.pasteHints.contains(session.id))
+    }
+
+    /// Lost events: a permission prompt may be up unseen, so the session is
+    /// not the default and gets no paste; lost during the pause, no Return.
+    func testASessionWithLostEventsGetsNoPasteAndNoReturn() async throws {
+        let (handoff, vm, project) = try await makeHandoffFixture()
+        let session = try await runningSession(vm, project)
+        stored.storeAgentState(session.id, "waiting")
+        await agentStates.poll()
+        handoff.handQuery("why", project: project, origin: CodeQuestionOrigin(path: "", line: 0, selection: nil))
+        let text = try XCTUnwrap(handoff.requests[project.id]?.text)
+        duringPause = { [self] in stored.loseEvents(session.id) }
+
+        await handoff.send(to: .session(session.id), workbenchID: project.id)
+        XCTAssertEqual(processes[0].inputs, [bracketedPasteBytes(text)], "no 0x0D once the events are lost")
+
+        handoff.handQuery("why", project: project, origin: CodeQuestionOrigin(path: "", line: 0, selection: nil))
+        XCTAssertNotEqual(handoff.defaultTarget(workbenchID: project.id), .session(session.id))
+        let sent = await handoff.send(to: .session(session.id), workbenchID: project.id)
+
+        XCTAssertFalse(sent)
+        XCTAssertEqual(processes[0].inputs.count, 1, "nothing pasted")
+        XCTAssertEqual(handoff.errors[project.id]?.hasPrefix("Watchtower lost that agent's events"), true)
     }
 
     /// The state is polled again after the pause: a permission prompt the

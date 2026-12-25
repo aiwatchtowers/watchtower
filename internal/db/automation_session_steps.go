@@ -120,14 +120,23 @@ type AutomationSessionStep struct {
 	AgentError    string
 	// WatchIssue is agent_watch_issue while the session reads working: the
 	// Mac cannot watch it (migration 00175, N6); "" = watched or not working.
+	// WatchIssueLost, whatever the state, once its plugin lost its events.
 	WatchIssue string
 }
 
 // sessionEndColumns are the attached session's columns a session() wait
-// reads, aliased ts.
+// reads, aliased ts; sessionWatchIssue reads the last three.
 const sessionEndColumns = `ts.finished_at IS NOT NULL, COALESCE(ts.finish_summary, ''),
 		ts.agent_failed_at IS NOT NULL, COALESCE(ts.agent_error, ''),
-		CASE WHEN ts.agent_state = 'working' THEN COALESCE(ts.agent_watch_issue, '') ELSE '' END`
+		COALESCE(ts.kind, ''), COALESCE(ts.agent_state, ''), COALESCE(ts.agent_watch_issue, '')`
+
+// sessionWatchIssue is AutomationSessionStep.WatchIssue of a session.
+func sessionWatchIssue(kind, state, issue string) string {
+	if state != "working" && !EventsLost(kind, issue) {
+		return ""
+	}
+	return WatchIssueCode(kind, issue)
+}
 
 // GetAutomationSessionStep reads step stepID and its attached session;
 // ErrAutomationRunStepNotFound when the step is gone.
@@ -138,11 +147,12 @@ func (db *DB) GetAutomationSessionStep(stepID int64) (AutomationSessionStep, err
 		gone    bool
 	)
 	var finished, failed sql.NullBool
-	var summary, agentErr, issue sql.NullString
+	var summary, agentErr sql.NullString
+	var kind, state, issue string
 	err := db.QueryRow(`SELECT st.status, st.error, st.session_id, ts.id IS NULL, `+sessionEndColumns+`
 		FROM automation_run_steps st LEFT JOIN terminal_sessions ts ON ts.id = st.session_id AND ts.`+NotDeletingSQL+`
 		WHERE st.id = ?`, stepID).
-		Scan(&s.Status, &s.Error, &session, &gone, &finished, &summary, &failed, &agentErr, &issue)
+		Scan(&s.Status, &s.Error, &session, &gone, &finished, &summary, &failed, &agentErr, &kind, &state, &issue)
 	if errors.Is(err, sql.ErrNoRows) {
 		return s, fmt.Errorf("automation run step %d: %w", stepID, ErrAutomationRunStepNotFound)
 	}
@@ -152,7 +162,7 @@ func (db *DB) GetAutomationSessionStep(stepID int64) (AutomationSessionStep, err
 	s.SessionID = session.Int64
 	s.SessionGone = session.Valid && gone
 	s.Finished, s.FinishSummary, s.Failed, s.AgentError, s.WatchIssue =
-		finished.Bool, summary.String, failed.Bool, agentErr.String, issue.String
+		finished.Bool, summary.String, failed.Bool, agentErr.String, sessionWatchIssue(kind, state, issue)
 	return s, nil
 }
 
@@ -161,13 +171,15 @@ func (db *DB) GetAutomationSessionStep(stepID int64) (AutomationSessionStep, err
 // ErrTerminalSessionNotFound when the row is gone or being deleted (#1716).
 func (db *DB) SessionEnds(sessionID int64) (AutomationSessionStep, error) {
 	s := AutomationSessionStep{SessionID: sessionID}
+	var kind, state, issue string
 	err := db.QueryRow(`SELECT `+sessionEndColumns+` FROM terminal_sessions ts WHERE ts.id = ? AND ts.`+NotDeletingSQL, sessionID).
-		Scan(&s.Finished, &s.FinishSummary, &s.Failed, &s.AgentError, &s.WatchIssue)
+		Scan(&s.Finished, &s.FinishSummary, &s.Failed, &s.AgentError, &kind, &state, &issue)
 	if errors.Is(err, sql.ErrNoRows) {
 		return s, ErrTerminalSessionNotFound
 	}
 	if err != nil {
 		return s, fmt.Errorf("reading terminal session %d for a session() wait: %w", sessionID, err)
 	}
+	s.WatchIssue = sessionWatchIssue(kind, state, issue)
 	return s, nil
 }

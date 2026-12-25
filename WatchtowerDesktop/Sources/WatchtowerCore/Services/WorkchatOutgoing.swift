@@ -24,6 +24,9 @@ package struct WorkchatOutgoing: Identifiable, Equatable, Sendable {
     package enum HoldReason: Equatable, Sendable {
         /// A permission prompt is up: the owner answers it in the terminal.
         case needsApproval
+        /// Watchtower lost the agent's events: a permission prompt may be up
+        /// unseen, so nothing is typed until the session starts again.
+        case eventsLost
         /// The agent works, or turns to the line just submitted.
         case agentBusy
         /// The terminal prompt holds text not submitted.
@@ -106,6 +109,7 @@ package struct WorkchatOutgoing: Identifiable, Equatable, Sendable {
     private static func holdCaption(_ reason: HoldReason?, working: Bool, holdsUntilIdle: Bool) -> String? {
         switch reason {
         case .needsApproval?: "Waiting: answer the permission prompt in the terminal"
+        case .eventsLost?: "Waiting: Watchtower lost this agent's events. Start the session again"
         case .agentBusy?: working && holdsUntilIdle ? "Queued · sends when the agent stops" : "Queued · sends in a moment"
         case .promptHasText?: "Waiting: the terminal prompt holds text"
         case nil: nil

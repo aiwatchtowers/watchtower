@@ -191,6 +191,8 @@ final class WorkchatOutgoingTests: XCTestCase {
             WorkchatOutgoing.caption(state: .queued, working: working, holdsUntilIdle: holds, holdReason: reason)
         }
         XCTAssertEqual(caption(.needsApproval), "Waiting: answer the permission prompt in the terminal")
+        XCTAssertEqual(caption(.eventsLost, working: true),
+                       "Waiting: Watchtower lost this agent's events. Start the session again")
         XCTAssertEqual(caption(.agentBusy), "Queued · sends in a moment")
         XCTAssertEqual(caption(.agentBusy, working: true), "Queued · sends in a moment", "an agent that takes the line")
         XCTAssertEqual(caption(.agentBusy, working: true, holds: true), "Queued · sends when the agent stops")

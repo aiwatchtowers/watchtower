@@ -148,7 +148,8 @@ class World {
     this.holdFd = fs.openSync(join(this.root, "hold"), fs.constants.O_RDWR)
     this.bell = new Bell(this.root)
     // The held cat starts before the bell rings, so a SIGTERM sent on the bell
-    // reaches it too; opened read-write, the bell never blocks an orphan.
+    // reaches it too, and "hold" is open by then, so release cannot come before
+    // the open; opened read-write, the bell never blocks an orphan.
     fs.writeFileSync(this.binary, `#!/bin/sh
 D='${this.root}'
 hook="$5"
@@ -156,7 +157,7 @@ hook="$5"
 [ -e "$D/deaf-$hook" ] && trap '' TERM
 [ -e "$D/term-$hook" ] && trap 'printf "%s %s\\n" "$$" "term-$hook" 1<> "$D/bell"; exit 143' TERM
 [ -e "$D/alive-$hook" ] && exec 9> "$D/alive"
-[ -e "$D/hold-$hook" ] && { cat "$D/hold" > /dev/null & }
+[ -e "$D/hold-$hook" ] && { exec 8< "$D/hold"; cat <&8 > /dev/null & }
 printf '%s %s\\n' "$$" "$hook" 1<> "$D/bell"
 wait
 [ -e "$D/out-$hook" ] && cat "$D/out-$hook"
@@ -173,6 +174,12 @@ exit 0
     this.set("hold", hook)
     this.set("alive", hook)
     this.aliveFd = fs.openSync(join(this.root, "alive"), fs.constants.O_RDWR) // so the hook's open does not wait
+  }
+  // release lets a hook held by set("hold", hook) go on to its end.
+  release(hook: string) {
+    this.unset("hold", hook)
+    fs.closeSync(this.holdFd) // its cat reads EOF
+    this.holdFd = fs.openSync("/dev/null", "r")
   }
   // gone, called while the held hook runs, resolves when none of its
   // processes is left.
@@ -1134,6 +1141,21 @@ test("stream lost while the stop guard runs: the guard is stopped, no re-prompt,
   await w.clock.drained()
   assert.deepEqual(w.states(), [["hello", undefined], LOST])
   assert.deepEqual(w.prompts, [])
+})
+
+test("stream lost with states not sent yet: only the one being sent goes out before the loss", async () => {
+  await w.start()
+  await w.bell.nth("session-state")
+  await w.clock.drained()
+  w.set("hold", "session-state")
+  await w.emit("session.execution.started", { sessionID: OWN })
+  await w.bell.nth("session-state", 2)
+  await w.emit("session.execution.interrupted", { sessionID: OWN, reason: "user" }) // idle, waits for the hook under way
+  await loseStream()
+  w.release("session-state")
+  await w.bell.nth("session-state", 3)
+  await w.clock.drained()
+  assert.deepEqual(w.states(), [["hello", undefined], ["session.execution.started", "working"], LOST])
 })
 
 test("the lost report fails: it is sent again until the row has it", async () => {

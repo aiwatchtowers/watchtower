@@ -67,11 +67,11 @@ func (db *DB) RecordHookPluginHeartbeat(id, workbenchID int64, sessionID string,
 
 // MarkHookPluginLost records that the plugin of row id's run lost its events
 // for good at the time at: whether the agent is idle or waits at a dialog is
-// not known any more. The row reads `working` and not watched, which holds
-// every line of Watchtower's (sessionline.Gate) and tells the owner why. It
-// replaces whatever is stored, a newer stamp and a background Stop's claim
-// included, so no hook still under way turns it back; only the next run
-// (StartHookPluginRun) clears it. Nothing for a report of an earlier run or
+// not known any more. The mark (EventsLost), not the state beside it, holds
+// every line of Watchtower's and tells the owner why; the row reads `working`
+// so that what reads the state alone takes it for no turn's end. A hook still
+// under way may write its state over that one, never clear the mark: only the
+// next run does (StartHookPluginRun). Nothing for a report of an earlier run or
 // of another conversation: that run is over.
 func (db *DB) MarkHookPluginLost(id, workbenchID int64, sessionID string, at time.Time) error {
 	stamp := at.UTC().Format(agentStateAtLayout)

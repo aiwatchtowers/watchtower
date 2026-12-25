@@ -29,6 +29,37 @@ func row(kind, state string, at time.Time) sessionstate.Row {
 	return r
 }
 
+// lost is row's session after its plugin lost its events.
+func lost(state string) sessionstate.Row {
+	r := row("opencode", state, runStart.Add(time.Minute))
+	r.AgentWatchIssue = db.WatchIssueUnreadable
+	return r
+}
+
+// Lost events hold the line whatever state is stored beside the mark, for an
+// agent that takes lines while it works too, and refuse the Return.
+func TestGate_LostEventsHoldEveryState(t *testing.T) {
+	claude := sessionagent.CapsOf("claude")
+	if !claude.TakesLineWhileWorking() {
+		t.Fatal("claude takes no line while working: pick another row")
+	}
+	for _, state := range []string{"", "waiting", "working", "approval"} {
+		r := lost(state)
+		if hold, busy := GateWith(r, gateNow, claude); hold != HoldAgentBusy || busy {
+			t.Errorf("%q: GateWith = (%q, %v), want held", state, hold, busy)
+		}
+		s := sessionstate.Resolve(r, gateNow)
+		if fresh, submit, dialog := Vouch(r, s, true); !fresh || submit || !dialog {
+			t.Errorf("%q: Vouch = (%v, %v, %v), want no submit into a possible dialog", state, fresh, submit, dialog)
+		}
+	}
+	codex := row("codex", "waiting", runStart.Add(time.Minute))
+	codex.AgentWatchIssue = db.WatchIssueUnreadable // the rollout watch's own `unreadable`
+	if hold, _ := Gate(codex, gateNow); hold != "" {
+		t.Errorf("codex unreadable: hold = %q, want none", hold)
+	}
+}
+
 type gateCase struct {
 	name      string
 	row       sessionstate.Row

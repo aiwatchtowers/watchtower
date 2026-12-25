@@ -1538,12 +1538,26 @@ clears the mark. The Desktop and the phone show "Working · not watched"
 `watchIssue`); an automation `session()` waiting on the row ends at once
 with `not_watched` (AUTO-11, N6 in ask #516).
 
-A harness that reports through its own plugin (OpenCode, #3394) uses the same
-mark: when the plugin loses its event stream for good, the row becomes
-`working` with `unreadable`, whatever it read before
-(`db.MarkHookPluginLost`, only for the run and conversation that lost it), so
-no line is typed into that run. The next run clears it
-(`db.StartHookPluginRun`).
+A harness that reports through its own plugin (OpenCode, #3394) has a fact of
+its own, "events lost": the plugin lost its event stream for good, so nothing
+can tell an idle agent from one at a permission dialog. `db.MarkHookPluginLost`
+(only for the run and conversation that lost it) stores `working` with
+`unreadable`, whatever the row read before. On a hook-plugin kind that pair
+means only this: `SetAgentWatchIssue` and `ClearAgentWatchIssue` leave those
+kinds alone. One predicate per language reads the pair — Go `db.EventsLost`
+(`sessionstate.EventsLost`), Swift `SessionAgentStateRow.eventsLost` — and the
+wire and the tooltip say `lost`. From the moment the mark is stored until a new
+run starts, no line of Watchtower's is pasted into that session, no Return and
+no Esc is sent to it, and the approval prompt that was on screen is no longer
+shown as answerable: every pre-paste and pre-Return check of PROJ-12, PROJ-16
+and PROJ-23, in Go and in the Desktop, holds on it as it holds on an approval
+prompt. A line pasted before the mark and not submitted yet stays typed. A held
+line stays held and goes to the next run only where its own contract already
+sends it there. The owner's own keys are not touched. Only a new run clears
+the mark (`db.StartHookPluginRun`), never a late hook of the lost run. **Before
+the mark:** the plugin gives up after five subscriptions in a row, about 4 s;
+in that window, and until its report is stored, the row keeps its last state
+and a line can still be submitted by it.
 
 Codex v1 limits: the Error state comes from the rollout, not a hook, so it
 shows up to 2 s after the turn failed (the host's tick). The app's bridge
@@ -1772,6 +1786,7 @@ would send the agent to read an answer that is not there — the
 - Codex (2026-10-12, board #399): `WatchtowerDesktop/Tests/TerminalCenterSubmitTests.swift` (`testProj12_CodexAnswerHeldWhileApproval`, `testProj12_CodexAnswerNotSubmittedBeforeHooksReported`, `testProj12_CodexShiftTabKeepsTheDraftState` (#1748)); supporting: `TerminalCenterSubmitTests` (`testCodexSubmitIsBracketedPasteThenCR`, `testCodexMultilineAnswerOnePrompt`, `testCodexDraftTrackingUsesCodexNewline`), `WatchtowerDesktop/Tests/Core/AgentInputProfileTests.swift` (`testClaudeProfileBytesUnchanged`, `testCodexProfileIsCRSubmitWithCtrlJNewline`); every existing PROJ-12 guard unchanged
 - `WatchtowerDesktop/Tests/Core/OwnerAskQueriesTests.swift` (`testAnsweringAnAskWithdrawnMeanwhileThrowsNotOpenAndWritesNothing`)
 - `cmd/workbench_brief_test.go::TestProj12_AnsweredAskSurvivesAFullBoard`
+- Events lost (OpenCode, #3394): `internal/askanswer/lost_test.go` (`TestLostEventsHoldEveryLine`, `TestLostEventsAfterThePasteGetNoReturn`, `TestLostEventsReadFromTheMark`), `internal/sessionline/gate_test.go::TestGate_LostEventsHoldEveryState`, `cmd/workbench_opencode_hooks_test.go::TestOpenCodeLostStreamHoldsEveryLine`, `cmd/session_host_watch_test.go::TestLostMarkBelongsToHookPluginsAlone`, `internal/hub/actions/handlers/session_input_test.go::TestOpenCodeLostStreamHoldsThePhoneLine`, `internal/hub/actions/handlers/permission_test.go::TestInterruptWithLostEventsSendsNoEsc`, `internal/sessionmsg/delivery/deliver_test.go::TestProj23_LostEventsHoldTheLine`; Desktop: `SessionLineDeliveryTests` (`testLostEventsHoldEveryLine`, `testLostEventsAfterThePasteGetNoReturn`, `testAnApprovalThenLostStillHoldsUntilANewRun`), `OwnerAsksViewModelTests::testProj12_AnAnswerIsHeldOnceTheEventsAreLost`, `CodeHandoffCenterTests::testASessionWithLostEventsGetsNoPasteAndNoReturn`, `WorkchatModelTests::testLostEventsHoldTheMessageAndTheStop`, `SessionControlTests::testLostEventsHoldBothLineChecksAndTheEsc`
 - Quick ask (board #501, 2026-10-11; wording unchanged — a tap or a Reply in the banner or the stack is an answer in the Desktop and goes through the drawer's own call, `OwnerAsksViewModel.answer(_:with:)`, spec 2026-10-10 Part 11.2): `WatchtowerDesktop/Tests/OwnerAsksViewModelTests.swift::testProj12_AQuickAnswerFromTheBannerIsStoredThenDeliveredLikeTheDrawers` (the same stored answer and line bytes as the drawer's, stored before anything is typed; the same paste, pause and Return rules: held at a permission prompt, only pasted over the owner's draft), `testProj12_AReplyIsSentAsOtherOnOneLine` (line breaks and control characters as spaces, trimmed, at most 500 runes; a blank Reply sends nothing); supporting: `testAQuickTapOnAWithdrawnAskTypesNothing` (withdrawn meanwhile: nothing written or typed, the card leaves the banner and the stack)
 - supporting: `OwnerAsksViewModelTests` (`testCopiedShowsTheCopiedAnswerHint` — no keystroke and no Return without bracketed paste; `testAPermissionPromptDuringThePauseLeavesTheLineTyped`; `testAHeldAnswerGoesNowhereOnceItsSessionStops`, `testAHeldAnswerNeverReachesALaterRunOfItsSession`, `testTwoHeldAnswersToOneSessionGoOneAfterTheOther`, `testAnAnswerDuringAnotherAnswersPauseIsQueuedThenGoesNext`, `testDismissingAHeldAnswerCancelsItsDelivery`, `testAfterTheOwnersReturnOrADialogKeyTheLineIsSubmitted`, `testAHoldThatEndedBeforeTheWaitIsNotMarkedStillWaiting`); `TerminalCenterTests::testATypedAnswerHintStaysThroughKeysIntoAPermissionDialog`; `CodeHandoffCenterTests::testAnAnswerIntoASessionWaitingThisRunIsSubmitted`, `testAHandOffIntoABackgroundSessionIsAtThePrompt` (board #411, ruling R52); `TerminalOwnerInputTests::testOnlyTheOwnersInputIsReported` (the owner's bytes, never the app's paste); `SessionAgentStateCenterTests::testAnAnswerHeldAtAPermissionPromptGoesOnTheReadThatShowsItAnswered` (the wiring through the stored states); `SessionAgentStatusTests::testTheRunsMarkSaysTheHooksReportThisRun`; `TerminalCenterTests` (`testARelaunchDuringThePauseGetsNoReturn`, `testALineIntoARelaunchedRunDuringAnOldPauseIsSubmitted`, `testTheOwnersReturnDuringThePauseSkipsOurs` — also `\` then Return is no submit, `testTheOwnersReturnDuringThePauseOverADialogOrAFailedReadLeavesTheLineTyped`, `testTheOwnersReturnDuringThePauseCountsWhateverTheCallersOtherCondition`, `testARestartDropsTheLastRunsPasteBar`); `cmd/workbench_brief_session_test.go::TestApplySessionStart_HooksReadErrorStillMovesTheID`; `OwnerAsksViewModelTests` (`testARelaunchDuringThePauseGetsNoReturn`, `testARelaunchDuringTheReadBeforeThePasteTypesNothing`, `testTheOwnersReturnDuringThePauseSendsTheAnswer`); `internal/db/terminal_sessions_test.go` (`TestMarkTerminalAgentRun_NewRunStartsEmpty`, `TestClearTerminalAgentState_LeavesNoStamp`); `cmd/workbench_brief_test.go::TestProjectBrief_AnsweredAsksForItsSession` (own and session-less listed, another session's counted, nothing delivered by the brief); `internal/tools/workbench_asks_test.go::TestGetAsk_OpenAnsweredAndAnotherWorkbench` (only `get_ask` delivers)
 - Diff reviewer round line (2026-10-16, board #328): `WatchtowerDesktop/Tests/Core/ReviewDeliveryLineTests.swift::testMatchesGoFixtures`, `WatchtowerDesktop/Tests/SessionLineDeliveryReviewTests.swift`, `internal/reviewdiff/line_test.go::TestDeliveryLine_Fixtures`
@@ -3277,6 +3292,7 @@ owner never saw.
 
 ## Changelog
 
+- 2026-12-25 (OpenCode harness, board #3394): strengthening, no guard relaxed or renamed. **PROJ-12 / PROJ-16 / PROJ-23**: a session whose plugin lost its events is held by every pre-paste and pre-Return check, like an approval prompt, until a new run starts (see "events lost" in the session states above); before, only the checks that also hold on `working` did.
 - 2026-12-24 (OpenCode harness, board #3394, **owner approved in ask #3029**): **PROJ-17 Swift allow list extended, no assertion relaxed** — `testProj17_SwiftDeletingRowsLeaveEveryList` allows the Swift twin of `DB.SessionRunMark`: `TerminalSessionQueries.runMark` (one row by id: the app asks whether its own run marked itself, also while the row is being deleted; it puts no row on any list).
 - 2026-12-24 (OpenCode harness, board #3394, **owner approved in ask #3027**): **PROJ-17 allow list extended, no assertion relaxed** — `TestProj17_DeletingRowsLeaveEveryList` allows one more read that must see deleting rows: `DB.SessionRunMark` (one row by id: a launcher asks whether its own run marked itself, also while the row is being deleted; it puts no row on any list).
 - 2026-12-23 (OpenCode harness, board #3393, **owner approved in ask #2904**): **PROJ-17 allow list extended, no assertion relaxed** — `TestProj17_DeletingRowsLeaveEveryList` allows two more reads that must see deleting rows: `DB.WorkbenchSessionIDs` (a workbench delete removes every row's session folder, and its cascade takes the deleting rows too) and `sessionDirs` in `internal/sessionstart/sweep.go` (one folder's row by id: a deleting row owns its folder until the cascade, so the sweep must not take the folder for an orphan while the delete can still be undone).

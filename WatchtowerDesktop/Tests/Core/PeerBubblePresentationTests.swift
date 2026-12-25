@@ -62,6 +62,7 @@ final class PeerBubblePresentationTests: XCTestCase {
     func testWaitingBubbleReasonPerHold() {
         let cases: [(PeerBubblePresentation.Hold, String)] = [
             (.permissionPrompt, "The session is at a permission prompt; the message goes once it is answered."),
+            (.eventsLost, "Watchtower lost this session's events; the message goes once the session is started again."),
             (.busy, "The session is busy; the message goes when it is idle."),
             (.ownerTyping, "The owner is typing in this session; the message goes after that."),
             (.unknown, "The message goes when the session can take it.")
@@ -82,6 +83,8 @@ final class PeerBubblePresentationTests: XCTestCase {
     func testHoldOfReceiver() {
         XCTAssertEqual(PeerBubblePresentation.Hold.of(receiverNeedsApproval: true, receiverWorking: true), .permissionPrompt)
         XCTAssertEqual(PeerBubblePresentation.Hold.of(receiverNeedsApproval: false, receiverWorking: true), .busy)
+        XCTAssertEqual(PeerBubblePresentation.Hold.of(receiverNeedsApproval: false, receiverEventsLost: true, receiverWorking: true),
+                       .eventsLost)
         XCTAssertEqual(PeerBubblePresentation.Hold.of(receiverNeedsApproval: false, receiverWorking: false), .unknown,
                        "an idle receiver gives no evidence of the hold")
     }

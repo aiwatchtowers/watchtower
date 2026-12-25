@@ -11,6 +11,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"watchtower/internal/agentkind"
 	"watchtower/internal/db"
 	"watchtower/internal/harness/codex"
 	"watchtower/internal/sessionagent"
@@ -335,6 +336,51 @@ func TestProj11_WatchKindsArePulledKinds(t *testing.T) {
 		assert.True(t, pulls, k)
 	}
 	assert.Equal(t, []string{"codex"}, sessionagent.RolloutWatchKinds(), "db's testWatchKinds")
+}
+
+// The stored pair "a hook-plugin kind, a watch issue" means one thing, "its
+// events are lost" (db.EventsLost): the rollout watch writes none for any
+// module of that sort, asked to or not, a hook clears none, and only the next
+// run does.
+func TestLostMarkBelongsToHookPluginsAlone(t *testing.T) {
+	plugins := 0
+	for _, d := range agentkind.Registry() {
+		t.Run(string(d.Kind), func(t *testing.T) {
+			database, _, row := codexRowFixture(t, codexTUISession)
+			_, err := database.Exec(`UPDATE terminal_sessions SET kind = ?, agent_state = 'working', agent_state_at = ? WHERE id = ?`,
+				string(d.Kind), db.AgentStateStamp(time.Now()), row)
+			require.NoError(t, err)
+			issue := func() string {
+				var s string
+				require.NoError(t, database.QueryRow(`SELECT COALESCE(agent_watch_issue, '') FROM terminal_sessions WHERE id = ?`, row).Scan(&s))
+				return s
+			}
+			seen, err := database.GetCodexWatchRow(row)
+			require.NoError(t, err)
+			for _, code := range []string{db.WatchIssueMissing, db.WatchIssuePermission, db.WatchIssueCompressed, db.WatchIssueUnreadable} {
+				set, err := database.SetAgentWatchIssue(seen, code, time.Now(), []string{string(d.Kind)})
+				require.NoError(t, err)
+				assert.Equal(t, !d.HookPlugin, set, code)
+				assert.False(t, db.EventsLost(string(d.Kind), issue()), code)
+			}
+			if !d.HookPlugin {
+				return
+			}
+			plugins++
+			assert.NotContains(t, sessionagent.RolloutWatchKinds(), string(d.Kind))
+			var wb int64
+			require.NoError(t, database.QueryRow(`SELECT project_id FROM terminal_sessions WHERE id = ?`, row).Scan(&wb))
+			require.NoError(t, database.MarkHookPluginLost(row, wb, codexTUISession, time.Now()))
+			require.True(t, db.EventsLost(string(d.Kind), issue()))
+			cleared, err := database.ClearAgentWatchIssue(row)
+			require.NoError(t, err)
+			assert.False(t, cleared)
+			assert.True(t, db.EventsLost(string(d.Kind), issue()), "a hook clears no lost mark")
+			require.NoError(t, database.StartHookPluginRun(row, codexTUISession, time.Now()))
+			assert.Empty(t, issue(), "the next run")
+		})
+	}
+	assert.Positive(t, plugins, "no registered agent runs our hooks through a plugin")
 }
 
 // The bridge mirrors the host's watch on an interrupted turn (spec §3.5):

@@ -188,10 +188,11 @@ func (h *Handlers) storedRequest(ctx context.Context, requestID, sessionID int64
 // TakesInterrupt (else not_supported: Codex) → running → its resolved state is
 // Working (Agents working included; never Running, which is no turn
 // reported, and never Needs approval: an Esc must not answer a prompt; else
-// not_working) → the action at most InterruptMaxAge old (else expired) → no
-// pending permission request (Claude Code draws a prompt before its hook
-// reports it, so the state may still say Working; else not_working with the
-// prompt message). Claimed begun before the handler, never held or retried.
+// not_working; nor once the session's events are lost, when nobody can tell
+// a dialog is up: not_working with the prompt message) → the action at most
+// InterruptMaxAge old (else expired) → no pending permission request (Claude
+// Code draws a prompt before its hook reports it, so the state may still say
+// Working; else not_working with the prompt message). Claimed begun before the handler, never held or retried.
 func (h *Handlers) sessionInterrupt(ctx context.Context, r actions.Request) actions.Outcome {
 	return h.withTimeout(ctx, "session_interrupt", permissionTimeoutMessage, func(ctx context.Context) actions.Outcome {
 		return h.applySessionInterrupt(ctx, r)
@@ -227,7 +228,11 @@ func (h *Handlers) applySessionInterrupt(ctx context.Context, r actions.Request)
 	if !running || live.Exited {
 		return failed(reasonSessionNotRunning, notRunningMessage)
 	}
-	if s, _, fresh := h.readState(ctx, sessionID, live); !fresh || !sessionstate.IsWorking(s) {
+	s, row, fresh := h.readState(ctx, sessionID, live)
+	if fresh && sessionstate.EventsLost(row) {
+		return failed(reasonNotWorking, promptMayBeOpenMessage)
+	}
+	if !fresh || !sessionstate.IsWorking(s) {
 		return failed(reasonNotWorking, notWorkingMessage)
 	}
 	if h.d.Clock().Sub(r.Action.CreatedAt.Time) > InterruptMaxAge {
