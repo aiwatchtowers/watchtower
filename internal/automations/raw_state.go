@@ -73,31 +73,78 @@ func takeStateNotes(state map[string]json.RawMessage) map[string][]string {
 }
 
 // stateNote is the note of a value set now: the sources the run has read so far.
-// It is empty for none, and nil (no note) when the recipe may read none either,
-// so the state of such a recipe stays as it always was. If it is given a read
-// permission later, that value counts as raw until it is set again.
-func stateNote(env *Env, reg ToolRegistry) []string {
-	read := sourcesOf(rawReads(env.Journal, reg))
-	if read == nil && len(env.Manifest.readableRawSources(reg)) > 0 {
+// It is empty for none, and nil (no note) when the recipe may read none either
+// and never could, so the state of such a recipe stays as it always was. If it
+// is given a read permission later, that value counts as raw until it is set
+// again.
+func (s stateSDK) stateNote(env *Env) []string {
+	read := sourcesOf(rawReads(env.Journal, s.reg))
+	if read != nil {
+		return read
+	}
+	if len(env.Manifest.readableRawSources(s.reg)) > 0 || len(s.history(env).sources) > 0 {
 		return []string{}
 	}
-	return read
+	return nil
 }
 
-// stateRawSources are the sources whose raw text the values of keys may hold. A
-// value without a note was written before the origin was kept: it counts as
-// whatever the recipe may read.
-func stateRawSources(env *Env, reg ToolRegistry, keys ...string) []string {
-	out := []string{}
+// rawSources are the sources whose raw text the values of keys may hold. A value
+// without a note was written before the origin was kept: it counts as whatever
+// the recipe may read or could read in an earlier run, and as every source when
+// no earlier run tells.
+func (s stateSDK) rawSources(env *Env, keys ...string) []string {
+	out := []string{} // never nil: a step that names no sources counts as all
 	for _, key := range keys {
 		sources, known := env.Buffer.RawSources(key)
-		if !known {
-			sources = env.Manifest.readableRawSources(reg)
+		if known {
+			out = append(out, sources...)
+			continue
 		}
-		out = append(out, sources...)
+		past := s.history(env)
+		if !past.known {
+			out = append(out, tools.AllLocalSources()...)
+		}
+		out = append(out, past.sources...)
+		out = append(out, env.Manifest.readableRawSources(s.reg)...)
 	}
 	slices.Sort(out)
 	return slices.Compact(out)
+}
+
+// rawHistory are the sources whose raw text the earlier runs of an automation
+// could read, by the recipe each was claimed with. It is not known when there is
+// no earlier run.
+type rawHistory struct {
+	sources []string
+	known   bool
+}
+
+// history is read once per run: earlier runs do not change.
+func (s stateSDK) history(env *Env) rawHistory {
+	if env.rawHistory == nil {
+		h := rawHistory{}
+		if s.db != nil && env.Automation != nil && env.Run != nil {
+			h = pastRawSources(s.db, env.Automation, env.Run.ID, s.reg)
+		}
+		env.rawHistory = &h
+	}
+	return *env.rawHistory
+}
+
+// pastRawSources is the rawHistory of a, exceptRun left out. The recipe hash
+// covers the permissions, so one recipe per hash tells them all; one that does
+// not parse may have read any source.
+func pastRawSources(database *db.DB, a *db.Automation, exceptRun int64, reg ToolRegistry) rawHistory {
+	recipes, err := database.AutomationRunSnapshots(a.ID, exceptRun)
+	if err != nil {
+		log.Printf("on this Mac only: automation %d counts as having read every source: %v", a.ID, err)
+		return rawHistory{sources: tools.AllLocalSources(), known: true}
+	}
+	h := rawHistory{known: len(recipes) > 0}
+	for _, text := range recipes {
+		h.sources = append(h.sources, permittedRawSources(a, text, reg)...)
+	}
+	return h
 }
 
 // readableRawSources are the sources whose raw text the manifest lets a script
@@ -129,9 +176,11 @@ func (m *Manifest) readableRawSources(reg ToolRegistry) []string {
 	return out
 }
 
-// RecipeRawSources are the sources whose raw text the script of a may have: what
-// its recipe's permissions let it read and what its state was noted to hold,
-// which outlives a permission. They are all sources when either cannot be read.
+// RecipeRawSources are the sources whose raw text the script of a may have or
+// have written somewhere: what its recipe's permissions let it read now or in an
+// earlier run, and what its state was noted to hold. They are all sources when
+// one of these cannot be read, or when the state holds a value without a note
+// and no run tells where it came from.
 func RecipeRawSources(database *db.DB, a *db.Automation, reg ToolRegistry) []string {
 	raw, err := database.GetAutomationState(a.ID)
 	if err != nil {
@@ -142,16 +191,25 @@ func RecipeRawSources(database *db.DB, a *db.Automation, reg ToolRegistry) []str
 	if json.Unmarshal(raw, &state) != nil {
 		return tools.AllLocalSources()
 	}
-	out := permittedRawSources(a, reg)
-	for _, sources := range takeStateNotes(state) {
+	past := pastRawSources(database, a, 0, reg)
+	notes := takeStateNotes(state)
+	out := append(permittedRawSources(a, a.RecipeText, reg), past.sources...)
+	for _, sources := range notes {
 		out = append(out, sources...)
+	}
+	for key := range state {
+		if _, noted := notes[key]; !noted && !past.known {
+			return tools.AllLocalSources()
+		}
 	}
 	return out
 }
 
-func permittedRawSources(a *db.Automation, reg ToolRegistry) []string {
+// permittedRawSources are the sources whose raw text the permissions of
+// recipeText, a recipe of a, let a script read.
+func permittedRawSources(a *db.Automation, recipeText string, reg ToolRegistry) []string {
 	scope := ScopeOf(*a)
-	r, err := ParseRecipe(a.Slug, []byte(a.RecipeText), scope)
+	r, err := ParseRecipe(a.Slug, []byte(recipeText), scope)
 	if err != nil {
 		return tools.AllLocalSources()
 	}

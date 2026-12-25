@@ -72,6 +72,8 @@ type Env struct {
 	// (DryRunOptions.CapturePrompts, StopAtModelCalls); unset otherwise.
 	capturePrompt    func(primitive, prompt string)
 	stopAtModelCalls bool
+	// rawHistory is what earlier runs could read, once a state value asks.
+	rawHistory *rawHistory
 }
 
 // Binding is the registry binding of this run's tool calls (spec §6.1). A

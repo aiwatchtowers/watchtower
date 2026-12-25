@@ -18,7 +18,10 @@ import (
 // answering llm(). The workbench templates' real runs are pinned by
 // TestPRReviewRounds_E2E and TestRelease_E2E.
 func TestTemplates_RunE2E(t *testing.T) {
-	t.Run("new-mail-summary", testRunNewMailSummary)
+	t.Run("new-mail-summary", func(t *testing.T) { testRunNewMailSummary(t) })
+
+	// What it keeps in state between runs never stops it on this Mac only.
+	t.Run("new-mail-summary with email ticked", func(t *testing.T) { testRunNewMailSummary(t, "email") })
 
 	// A burst over list_emails' page: every page is drained and all new mail
 	// is summed up once and remembered as done.
@@ -106,8 +109,8 @@ func testRunOnReaction(t *testing.T) {
 	}
 }
 
-func testRunNewMailSummary(t *testing.T) {
-	f := newTplFixture(t, &automationstest.FakeGenerator{Replies: []string{"- colleague C wants a contract review by Friday"}})
+func testRunNewMailSummary(t *testing.T, ticked ...string) {
+	f := newTplFixture(t, &automationstest.FakeGenerator{Replies: []string{"- colleague C wants a contract review by Friday"}}, ticked...)
 	a := f.installTemplate(t, "new-mail-summary", nil)
 
 	first := f.mailEvent(t, a, "c1")

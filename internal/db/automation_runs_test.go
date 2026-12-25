@@ -6,7 +6,9 @@ import (
 	"fmt"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -1201,6 +1203,47 @@ func TestClaimWithin_HonoursTheGlobalRunningBound(t *testing.T) {
 	wantAutomationRun(t, d, run, RunQueued, "")
 	if ok, err := d.ClaimAutomationRunWithin(run, "h", "s", 50000, 5, 2, runTestNow); err != nil || !ok {
 		t.Fatalf("claim under the global bound = (%v, %v); want (true, nil)", ok, err)
+	}
+}
+
+func TestAutomationRunSnapshots_OnePerRecipe(t *testing.T) {
+	d := openTestDB(t)
+	a, other := seedRunAutomation(t, d, "one", 1), seedRunAutomation(t, d, "two", 1)
+	ran := func(automation int64, trigger, hash, snapshot string) int64 {
+		t.Helper()
+		run, _ := mustEnqueueAutomationRun(t, d, EnqueueRequest{AutomationID: automation, Trigger: trigger})
+		if ok, err := d.ClaimAutomationRun(run, hash, snapshot, 50000, 5, runTestNow); err != nil || !ok {
+			t.Fatalf("claim = (%v, %v)", ok, err)
+		}
+		mustFinishAutomationRun(t, d, run, RunFinish{Status: RunSucceeded, Now: runTestNow}, nil)
+		return run
+	}
+	want := func(what string, exceptRun int64, want ...string) {
+		t.Helper()
+		got, err := d.AutomationRunSnapshots(a, exceptRun)
+		if err != nil {
+			t.Fatal(err)
+		}
+		slices.Sort(got)
+		if !slices.Equal(got, want) {
+			t.Errorf("%s: %q; want %q", what, got, want)
+		}
+	}
+	want("never ran", 0)
+	ran(a, TriggerManual, "h1", "first")
+	ran(a, TriggerManual, "h1", "first, another script")
+	ran(a, TriggerManual, "h2", "")
+	last := ran(a, TriggerManual, "h3", "third")
+	ran(a, TriggerDryRun, "h4", "a dry run")
+	ran(other, TriggerManual, "h5", "another automation")
+	mustEnqueueAutomationRun(t, d, EnqueueRequest{AutomationID: a, Trigger: TriggerManual}) // not claimed
+	want("all runs", 0, "", "first, another script", "third")
+	want("but one", last, "", "first, another script")
+
+	if plan := explainDetails(t, d, automationRunSnapshotsSQL, a, 0); !strings.Contains(plan,
+		"SEARCH automation_runs USING INDEX idx_automation_runs_automation_status (automation_id=?)") ||
+		!strings.Contains(plan, "SEARCH automation_runs USING INTEGER PRIMARY KEY (rowid=?)") {
+		t.Errorf("query plan:\n%s\nwant the automation's own runs, then a snapshot per recipe", plan)
 	}
 }
 
