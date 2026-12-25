@@ -10,6 +10,7 @@ import (
 
 	"watchtower/internal/automations"
 	"watchtower/internal/db"
+	"watchtower/internal/digest"
 	"watchtower/internal/ideas"
 )
 
@@ -35,6 +36,22 @@ func TestModelBack_SpendsNoAttempt(t *testing.T) {
 		}
 		assert.Equal(t, maxDailyAIAttempts+1, gen.calls["people.batch"])
 		assert.Zero(t, d.peopleAttempts)
+	})
+	// One person's own call: neither the scheduled run nor the one after a
+	// history backfill counts it, the latter in its own counter.
+	t.Run("one person", func(t *testing.T) {
+		gen := &tagGenerator{reply: map[string]string{"people.batch": onePersonLeftOut}, err: map[string]error{"people.reduce": errModelBack}}
+		d, _ := backfillHookSetup(t, gen, true)
+		for range maxDailyAIAttempts + 1 {
+			d.phasePeopleCards(asBackground())
+			require.True(t, digest.ProviderDeferred(d.onSlackBackfillDone(asBackground(), time.Now().AddDate(0, 0, -30))))
+		}
+		assert.Equal(t, 2*(maxDailyAIAttempts+1), gen.calls["people.reduce"])
+		assert.Equal(t, 2, gen.calls["people.batch"], "nobody else is made again")
+		assert.Zero(t, d.peopleAttempts)
+		assert.NoFileExists(t, d.peopleAttemptsPath())
+		assert.NoFileExists(t, d.backfillLocalFailuresPath())
+		assert.False(t, d.historyBackfillHooksDone(), "still due")
 	})
 	for _, builtinOn := range []bool{false, true} {
 		t.Run(fmt.Sprintf("ideas/builtin=%v", builtinOn), func(t *testing.T) {
