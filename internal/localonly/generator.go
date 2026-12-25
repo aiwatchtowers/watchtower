@@ -37,34 +37,41 @@ const (
 )
 
 // generateLocal runs one call on the local model, or returns a Waiting or an
-// ItemError. The setting stays the one the call started with.
-func (g guard) generateLocal(ctx context.Context, ai config.AIConfig, system, user string) (string, *digest.Usage, error) {
+// ItemError. With the model missing the call may go to the cloud instead
+// (sendingOpen). The setting stays the one the call started with, but for the
+// last check of such a send.
+func (g guard) generateLocal(ctx context.Context, ai config.AIConfig, system, user, session string) (string, *digest.Usage, string, error) {
 	if err := ctx.Err(); err != nil {
-		return "", nil, err
+		return "", nil, "", err
+	}
+	if digest.CloudPlanned(ctx) {
+		if _, open := g.sendingOpen(ctx, ai); !open {
+			return "", nil, "", g.waiting(ctx, ModelBack, nil)
+		}
 	}
 	reply, err := g.replyFor(ctx)
 	if err != nil {
-		return "", nil, err
+		return "", nil, "", err
 	}
 	if err := g.d.Consent(ctx); err != nil {
-		return "", nil, err
+		return "", nil, "", err
 	}
 	if err := g.available(ctx, ai.LocalOnly); err != nil {
-		return "", nil, err
+		return "", nil, "", err
 	}
 	if err := g.notBusy(ctx); err != nil {
-		return "", nil, err
+		return "", nil, "", err
 	}
 
 	run, stop := untilCancelled(ctx)
 	defer stop()
 	c := &localCall{
-		guard: g, run: run, url: ai.OllamaURL, model: ai.LocalOnly.Model, reply: reply,
-		gen: g.d.NewLocal(ai.OllamaURL, ai.LocalOnly.Model), system: system, user: user,
+		guard: g, run: run, ai: ai, reply: reply,
+		gen: g.d.NewLocal(ai.OllamaURL, ai.LocalOnly.Model), system: system, user: user, session: session,
 	}
 	unlock, waited, err := c.loadAndLock()
 	if err != nil {
-		return "", nil, err
+		return "", nil, "", err
 	}
 	defer unlock()
 	limited, cancel := context.WithTimeout(run, callLimit)
@@ -72,30 +79,32 @@ func (g guard) generateLocal(ctx context.Context, ai config.AIConfig, system, us
 	// The wait has no limit, so what was found out before it may no longer hold:
 	// the Mac is unplugged, or the server came back with a smaller context.
 	if err := g.available(run, ai.LocalOnly); err != nil {
-		return "", nil, err
+		return "", nil, "", err
 	}
 	if waited {
-		if err := c.load(limited); err != nil {
-			return "", nil, err
-		}
+		c.loadErr = c.load(limited)
 	}
-	if promptTokens(system, user) > c.promptLimit {
-		return "", nil, &ItemError{Kind: TooLong, Limit: c.promptLimit}
+	text, usage, err := c.generate(limited)
+	if away := c.missing(err); away != nil {
+		return c.send(limited, away)
 	}
-	return c.generate(limited)
+	return text, usage, "", err
 }
 
 // loadAndLock loads the model and takes the call lock (lock). A model may take
 // minutes to load, so that comes before the lock: it is not part of the time
-// others wait for this call. An owner's action has its place from the start.
+// others wait for this call. An owner's action has its place from the start. A
+// missing model (loadErr) does not keep a call that may go to the cloud from
+// the lock.
 func (c *localCall) loadAndLock() (unlock func(), waited bool, err error) {
 	done, left, err := c.goFirst(c.run)
 	if err != nil {
 		return nil, false, err
 	}
 	defer done()
-	if err := c.load(c.run); err != nil {
-		return nil, false, err
+	c.loadErr = c.load(c.run)
+	if c.loadErr != nil && c.missing(c.loadErr) == nil {
+		return nil, false, c.loadErr
 	}
 	return c.lock(c.run, left)
 }
@@ -202,22 +211,33 @@ func (r replyShape) accepts(text string) error {
 type localCall struct {
 	guard
 	run          context.Context // ends when the caller cancels, not at its deadline
-	url, model   string
+	ai           config.AIConfig // the server and the model are named here
 	gen          digest.Generator
 	reply        replyShape
 	system, user string
-	promptLimit  int64 // the tokens a prompt may have, set by load
-	sent         bool  // the model was given the prompt
+	session      string // for the cloud only
+	loadErr      error  // of the last load
+	promptLimit  int64  // the tokens a prompt may have, set by load
+	sent         bool   // the model was given the prompt
 }
 
 // load checks that the server and the model are on this Mac, loads the model
-// and sets the room its context has for the prompt.
+// and sets the room its context has for the prompt. For a call planned for the
+// cloud it only looks: with the model there, the call waits for a new plan.
 func (c *localCall) load(ctx context.Context) error {
 	ctx, cancel := context.WithTimeout(ctx, loadLimit)
 	defer cancel()
-	st, err := c.d.CheckLocal(ctx, c.url, c.model)
+	planned := digest.CloudPlanned(c.run)
+	check := c.d.CheckLocal
+	if planned {
+		check = c.d.CheckOnThisMac
+	}
+	st, err := check(ctx, c.ai.OllamaURL, c.ai.LocalOnly.Model)
 	if err := c.ready(st, err); err != nil {
 		return err
+	}
+	if planned {
+		return c.waiting(c.run, ModelBack, nil)
 	}
 	if err := c.roomy(st); err != nil {
 		return err
@@ -248,10 +268,16 @@ func (c *localCall) ready(st ollama.State, err error) error {
 	return wait
 }
 
-// generate asks the model, a second time at once after a bad reply. The caller
-// holds the lock, and ctx ends callLimit after it was taken. The usage covers
-// both tries.
+// generate asks the loaded model, a second time at once after a bad reply. The
+// caller holds the lock, and ctx ends callLimit after it was taken. The usage
+// covers both tries.
 func (c *localCall) generate(ctx context.Context) (string, *digest.Usage, error) {
+	if c.loadErr != nil {
+		return "", nil, c.loadErr
+	}
+	if promptTokens(c.system, c.user) > c.promptLimit {
+		return "", nil, &ItemError{Kind: TooLong, Limit: c.promptLimit}
+	}
 	text, usage, err := c.try(ctx)
 	var item *ItemError
 	if errors.As(err, &item) && item.Kind == BadReply {
@@ -268,7 +294,7 @@ func (c *localCall) generate(ctx context.Context) (string, *digest.Usage, error)
 // try sends the prompt once. A cloud model can appear under the same name at
 // any time, so where the model runs is checked right before.
 func (c *localCall) try(ctx context.Context) (string, *digest.Usage, error) {
-	st, err := c.d.CheckOnThisMac(ctx, c.url, c.model)
+	st, err := c.d.CheckOnThisMac(ctx, c.ai.OllamaURL, c.ai.LocalOnly.Model)
 	if ctx.Err() != nil && c.run.Err() == nil {
 		// The first try and the check after it used up the time. The server
 		// answered that check, so it is not to blame.

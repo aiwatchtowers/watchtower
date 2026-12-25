@@ -118,8 +118,12 @@ func (g *timeoutGenerator) timedOut(parent, ctx context.Context, err error) bool
 	return err != nil && errors.Is(ctx.Err(), context.DeadlineExceeded) && parent.Err() == nil
 }
 
-func (g *timeoutGenerator) deadlineError(err error) error {
-	return providers.WithFailure("", providers.Timeout, WithCause(fmt.Errorf("ai call exceeded %s (%v): %w", g.timeout, err, context.DeadlineExceeded), errors.Join(err, ErrAICall)))
+func (g *timeoutGenerator) deadlineError(err error) error { return LimitError(g.timeout, err) }
+
+// LimitError is the error of a call that our own limit ended; err is what the
+// call itself returned.
+func LimitError(limit time.Duration, err error) error {
+	return providers.WithFailure("", providers.Timeout, WithCause(fmt.Errorf("ai call exceeded %s (%v): %w", limit, err, context.DeadlineExceeded), errors.Join(err, ErrAICall)))
 }
 
 var errCallCap = errors.New("the call ran into its cap")

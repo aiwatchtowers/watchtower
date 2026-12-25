@@ -41,6 +41,16 @@ type Deps struct {
 	CheckOnThisMac func(ctx context.Context, baseURL, model string) (ollama.State, error)
 	NewLocal       func(baseURL, model string) digest.Generator
 	Logf           func(format string, args ...any)
+
+	// The three below let ticked data go to the cloud while the local model is
+	// missing (sendingOpen). A guard without them never sends.
+
+	// HostWaits: ticked data always waits on this host, the always-on one.
+	HostWaits func() bool
+	// Outage is how long the local model has been missing; false when it is not.
+	Outage func(ctx context.Context) (Outage, bool, error)
+	// RecordSent writes a call to the list of what was sent, before it is.
+	RecordSent func(ctx context.Context, e SentEntry) error
 }
 
 func (d Deps) withDefaults() Deps {
@@ -67,6 +77,15 @@ func (d Deps) withDefaults() Deps {
 	}
 	if d.Logf == nil {
 		d.Logf = log.Printf
+	}
+	if d.HostWaits == nil {
+		d.HostWaits = func() bool { return true }
+	}
+	if d.Outage == nil {
+		d.Outage = func(context.Context) (Outage, bool, error) { return Outage{}, false, nil }
+	}
+	if d.RecordSent == nil {
+		d.RecordSent = func(context.Context, SentEntry) error { return errors.New("there is no list to write to") }
 	}
 	return d
 }
@@ -126,50 +145,55 @@ type routedGuard struct{ guard }
 // asks the router.
 func (g routedGuard) RoutingPreflight(ctx context.Context) error {
 	if tag, _ := digest.SourceFromContext(ctx); tag != "" {
-		if _, stays, err := g.staysHere(ctx); err != nil || stays {
+		ai, kept, err := g.keptHere(ctx)
+		if err != nil {
 			return err
+		}
+		if len(kept) > 0 {
+			if _, open := g.sendingOpen(ctx, ai); !open {
+				return nil
+			}
 		}
 	}
 	return digest.Preflight(ctx, g.cloud)
 }
 
-// staysHere reports whether the call on ctx may hold raw text of a source that
-// is ticked now, with the settings it read. Err is a Waiting: the settings
-// cannot be read, so nothing says that the call may leave; or a CloudOnly: it
-// carries such text and has no local form. A call that holds nothing raw does
-// not depend on the settings and reads nothing.
-func (g guard) staysHere(ctx context.Context) (ai config.AIConfig, stays bool, err error) {
+// keptHere is the sources ticked now whose raw text the call on ctx may hold,
+// with the settings it read; none when the call may leave this Mac. Err is a
+// Waiting: the settings cannot be read, so nothing says that the call may leave;
+// or a CloudOnly: it carries such text and has no local form. A call that holds
+// nothing raw does not depend on the settings and reads nothing.
+func (g guard) keptHere(ctx context.Context) (ai config.AIConfig, kept []string, err error) {
 	raw := digest.RawSourcesFor(ctx)
 	if len(raw) == 0 {
-		return ai, false, nil
+		return ai, nil, nil
 	}
 	ai, err = g.d.Settings()
 	if err != nil {
-		return ai, false, g.waiting(ctx, SettingsUnread, err)
+		return ai, nil, g.waiting(ctx, SettingsUnread, err)
 	}
-	var kept []string
 	for _, s := range raw {
 		if ai.LocalOnly.Covers(string(s)) {
 			kept = append(kept, string(s))
 		}
 	}
 	if len(kept) == 0 {
-		return ai, false, nil
+		return ai, nil, nil
 	}
 	// Only carried text makes a call with an empty row stay: the table has no
 	// reply shape for it, so no local model can run it.
 	tag, _ := digest.SourceFromContext(ctx)
 	if row, ok := digest.LocalCallFor(tag); ok && len(row.Raw) == 0 {
-		return ai, false, &CloudOnly{Sources: kept}
+		return ai, nil, &CloudOnly{Sources: kept}
 	}
-	return ai, true, nil
+	return ai, kept, nil
 }
 
 // StaysLocal lets pipelines plan their calls (digest.StaysLocal). Generate
 // decides anew.
 func (g guard) StaysLocal(ctx context.Context) bool {
-	_, stays, err := g.staysHere(ctx)
-	return err == nil && stays
+	_, local := g.PlanCall(ctx)
+	return local
 }
 
 type shortenedKey struct{}
@@ -180,6 +204,11 @@ type shortenedKey struct{}
 // its caller starts again with the whole text.
 func WithShortened(ctx context.Context) context.Context {
 	return context.WithValue(ctx, shortenedKey{}, true)
+}
+
+func isShortened(ctx context.Context) bool {
+	shortened, _ := ctx.Value(shortenedKey{}).(bool)
+	return shortened
 }
 
 // heldBack defers a call to the cloud that the guard stops there, and says why.
@@ -203,11 +232,16 @@ func (heldBack) ProviderDeferred() bool { return true }
 // ctx, which may be long after the guard let it go: a worker was awaited, or the
 // first provider refused and the reserve one gets the prompt. It is an error
 // when a source of the call is ticked by then: Generate decides such a text
-// anew, an image waits. A call that holds nothing raw reads no settings.
+// anew, an image waits. A call that holds nothing raw reads no settings. A text
+// the guard itself sends to the cloud (cloudSend) is left to the guard's last
+// check, which the provider asks next (digest.CheckSend).
 func CheckLeaving(ctx context.Context, settings func() (config.AIConfig, error), image bool) error {
-	_, stays, err := guard{d: Deps{Settings: settings}.withDefaults()}.staysHere(ctx)
+	if s, ok := ctx.Value(sendKey{}).(*cloudSend); ok && !image {
+		return s.leaving(ctx)
+	}
+	_, kept, err := guard{d: Deps{Settings: settings}.withDefaults()}.keptHere(ctx)
 	switch {
-	case err != nil || !stays:
+	case err != nil || len(kept) == 0:
 		return err
 	case image:
 		return &Waiting{Reason: ImageHeld}
@@ -234,33 +268,40 @@ func (g guard) Generate(ctx context.Context, system, user, session string) (stri
 
 // decide runs the call where the setting of the moment sends it.
 func (g guard) decide(ctx context.Context, system, user, session string) (string, *digest.Usage, string, error) {
-	ai, stays, err := g.staysHere(ctx)
+	ai, kept, err := g.keptHere(ctx)
 	if err != nil {
 		return "", nil, "", err
 	}
-	if !stays {
-		if shortened, _ := ctx.Value(shortenedKey{}).(bool); shortened {
+	if len(kept) == 0 {
+		if isShortened(ctx) {
 			return "", nil, "", shortenedText
 		}
-		// A provider behind a worker pool or the router asks again before it
-		// sends (CheckLeaving). A bare one sends at once: this look is its last.
+		// The provider asks again before it sends (CheckLeaving): there may be a
+		// worker pool or the router on the way.
 		if err := digest.CheckSend(ctx); err != nil {
 			return "", nil, "", err
 		}
-		return g.cloud.Generate(ctx, system, user, session)
+		return g.toCloud(ctx, system, user, session)
 	}
-	text, usage, err := g.generateLocal(ctx, ai, system, user)
-	return text, usage, "", err
+	return g.generateLocal(ctx, ai, system, user, session)
+}
+
+// toCloud is the one place where the guard hands a text to the cloud: an
+// ordinary call, or one of ticked data (localCall.send). It must stay a pure
+// forwarder of the caller's context, tag included: the scan for untagged calls
+// (LOCAL-02) skips this file and does not see who calls toCloud.
+func (g guard) toCloud(ctx context.Context, system, user, session string) (string, *digest.Usage, string, error) {
+	return g.cloud.Generate(ctx, system, user, session)
 }
 
 // GenerateWithImage implements digest.ImageGenerator. The local provider takes
 // no images, so one that must stay on this Mac waits.
 func (g guard) GenerateWithImage(ctx context.Context, system, user, path, mediaType string) (string, *digest.Usage, error) {
-	_, stays, err := g.staysHere(ctx)
+	_, kept, err := g.keptHere(ctx)
 	if err != nil {
 		return "", nil, err
 	}
-	if stays {
+	if len(kept) > 0 {
 		return "", nil, &Waiting{Reason: ImageHeld}
 	}
 	inner, ok := digest.ImageCapable(g.cloud, ctx)

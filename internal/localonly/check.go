@@ -55,6 +55,6 @@ func Test(ctx context.Context, cfg *config.Config, ai config.AIConfig, d Deps) (
 		contextTokens = st.ContextTokens
 		return st, err
 	}
-	_, _, err = g.generateLocal(digest.WithSource(ctx, "probe"), ai, "", probePrompt)
+	_, _, _, err = g.generateLocal(digest.WithSource(ctx, "probe"), ai, "", probePrompt, "")
 	return contextTokens, err
 }
