@@ -7,6 +7,7 @@ import (
 	"slices"
 	"time"
 
+	"watchtower/internal/config"
 	"watchtower/internal/db"
 	"watchtower/internal/digest"
 	"watchtower/internal/localonly"
@@ -20,6 +21,13 @@ import (
 // it stays in the retry set, after the last one it is passed over and counted
 // as skipped. Cloud failures keep the attempts of the retry set itself.
 // internal/digest/local_limit.go does the same for channel digests.
+
+// maxHalvingCalls is how many calls a run may spend on the parts of batches the
+// local model failed at, on top of its planned batches. It is the number of
+// digest's budget of calls (batchAggregator.spare). The planned batches are not
+// taken off here: tracks have no cap on them, and a run must always get down to
+// a digest it can charge, or the same batch would fail for ever.
+const maxHalvingCalls = config.DefaultMaxBatchesPerRun
 
 // partsAfter returns what to ask in place of a batch that failed with err, none
 // when the batch has failed for good. A cloud batch is never split.
@@ -96,8 +104,9 @@ func (p *Pipeline) withoutSkipped(ctx context.Context, digests []db.Digest) []db
 
 // countLocalFailures counts one attempt for each digest the local model failed
 // at in this run, however many pieces of it failed, and forgets the attempts at
-// those that succeeded. The ones with attempts left go to res.owed. Nothing
-// counts once the source may leave this Mac: the cloud gets them next.
+// those that succeeded. The ones with attempts left go to res.owed, and so do,
+// without an attempt, those no call was left for. Nothing counts once the source
+// may leave this Mac: the cloud gets them next.
 func (p *Pipeline) countLocalFailures(ctx context.Context, res *trackBatchResult) {
 	failed := map[int]bool{}
 	for _, d := range res.localFailed {
@@ -116,6 +125,12 @@ func (p *Pipeline) countLocalFailures(ctx context.Context, res *trackBatchResult
 			}
 		}
 		res.owed = append(res.owed, d.ID)
+	}
+	for _, d := range res.unsplit {
+		if !failed[d.ID] {
+			failed[d.ID] = true
+			res.owed = append(res.owed, d.ID)
+		}
 	}
 
 	if res.aborted != nil {

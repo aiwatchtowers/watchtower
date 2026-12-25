@@ -823,16 +823,19 @@ type trackBatchResult struct {
 	succeededDigests []db.Digest
 	failedDigests    []int
 	localFailed      []db.Digest // of the batches the local model failed at
-	owed             []int       // of localFailed, those with attempts left (countLocalFailures)
+	unsplit          []db.Digest // of those it failed at that no call was left to halve
+	owed             []int       // of localFailed and unsplit, those to try again (countLocalFailures)
 }
 
 // runTrackBatches runs each AI batch sequentially (per-batch errors logged but
 // don't abort the run) and reports how many batches stored tracks, how many
 // failed, and the last failure — so an all-failed window can be surfaced as an
 // error instead of being stamped as a clean run with zero tracks. A batch the
-// local model failed at is replaced by its parts (partsAfter).
+// local model failed at is replaced by its parts (partsAfter) while the run has
+// calls left for them (maxHalvingCalls).
 func (p *Pipeline) runTrackBatches(ctx context.Context, batches [][]digestEntry, userID, userName string, from, to float64) trackBatchResult {
 	var res trackBatchResult
+	spare := maxHalvingCalls
 	for i := 0; i < len(batches); i++ {
 		batch := batches[i]
 		if err := ctx.Err(); err != nil {
@@ -869,14 +872,22 @@ func (p *Pipeline) runTrackBatches(ctx context.Context, batches [][]digestEntry,
 				res.aborted = err
 				break
 			}
-			if parts := partsAfter(err, batch); len(parts) > 0 {
+			parts := partsAfter(err, batch)
+			if len(parts) > 0 && localonly.NotSent(err) {
+				spare++ // it cost no call
+			}
+			if len(parts) > 0 && len(parts) <= spare {
+				spare -= len(parts)
 				batches = slices.Concat(batches[:i], parts, batches[i+1:])
 				i-- // the first part takes this place
 				continue
 			}
 			res.failed++
 			res.lastErr = err
-			if localonly.IsItemError(err) {
+			if len(parts) > 0 {
+				p.logger.Printf("tracks: no calls left in this run to halve a batch of %d channel(s), it follows in the next one", len(batch))
+				res.unsplit = append(res.unsplit, batchDigests(batch)...)
+			} else if localonly.IsItemError(err) {
 				res.localFailed = append(res.localFailed, batchDigests(batch)...)
 			} else {
 				for _, d := range batchDigests(batch) {

@@ -290,6 +290,55 @@ func TestLocalTooLong_AloneHoldsTheWatermarkForItsAttempts(t *testing.T) {
 	assert.Equal(t, 1, w.skipped())
 }
 
+// A model that times out on everything costs a run its planned batches and
+// maxHalvingCalls more. Only the digests it was asked about alone are charged;
+// the others are owed. Each run charges some, so all are passed over in the end.
+func TestLocalFailedBatch_ModelTimesOutOnEverything(t *testing.T) {
+	const channels, planned = 30, 2
+	w := newLocalWindow(t, channels)
+	_, err := w.db.Exec(`UPDATE digest_topics SET title = ?`, poisonTopic)
+	require.NoError(t, err)
+	w.gen.refusal = &localonly.ItemError{Kind: localonly.TimedOut, Sent: true}
+
+	require.ErrorContains(t, w.run(), "track batch(es) failed", "the watermark stays")
+	assert.LessOrEqual(t, w.gen.refused, planned+maxHalvingCalls)
+	charged := len(w.failing())
+	assert.Positive(t, charged)
+	assert.Less(t, charged, channels)
+	assert.Equal(t, channels, retryDigestCount(t, w.db))
+	var attempts int
+	require.NoError(t, w.db.QueryRow(`SELECT SUM(attempts) FROM track_retry_digests`).Scan(&attempts))
+	assert.Zero(t, attempts)
+
+	for range 3 * channels {
+		w.gen.refused = 0
+		if w.run() == nil {
+			break
+		}
+		require.LessOrEqual(t, w.gen.refused, planned+maxHalvingCalls)
+	}
+	assert.Equal(t, channels, w.skipped())
+	assert.Zero(t, retryDigestCount(t, w.db))
+}
+
+// The digests a run had no calls left for are read by the next one.
+func TestLocalFailedBatch_UnreachedDigestsFollowInTheNextRun(t *testing.T) {
+	w := newLocalWindow(t, 30)
+	_, err := w.db.Exec(`UPDATE digest_topics SET title = ?`, poisonTopic)
+	require.NoError(t, err)
+	w.gen.refusal = &localonly.ItemError{Kind: localonly.TimedOut, Sent: true}
+	require.Error(t, w.run())
+
+	_, err = w.db.Exec(`UPDATE digest_topics SET title = 'Shorter'`)
+	require.NoError(t, err)
+	require.NoError(t, w.run())
+	for i := 1; i <= 30; i++ {
+		assert.Equal(t, 1, w.gen.timesAnswered(fmt.Sprintf("(C%d)", i)), "channel C%d", i)
+	}
+	assert.Empty(t, w.failing())
+	assert.Zero(t, retryDigestCount(t, w.db))
+}
+
 // The model goes away between two halves: no attempt is spent and the
 // watermark stays.
 func TestLocalTooLong_WaitBetweenHalves(t *testing.T) {
