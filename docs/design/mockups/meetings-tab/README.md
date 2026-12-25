@@ -7,13 +7,22 @@ Issue #274. Mockup: [index.html](index.html).
 - The **Calendar** sidebar item is renamed to **Meetings**. No new item is added.
 - It is always in the sidebar, also without a connected calendar.
 - The tab opens on the current day list, unchanged.
-- A small waveform icon button next to **Record** (tooltip "All recordings") opens the list of all recordings. While it is open the button is lit and the title is **Recordings**; pressing it again goes back to the day list. There is no full-width switch.
-- The list shows all recordings, newest first, by day, with no 200-row limit. A click opens the current recording screen: Recap, Notes, Transcript, Chat.
+- A small search button next to **Record** opens the search in recordings. Pressing it again, or Esc, goes back to the day list. While it is closed, the search takes no other space.
+
+## Search in recordings
+
+- Nothing typed: all recordings, newest first, by day, with no 200-row limit.
+- Typing filters the list at once, on this Mac, without AI. It looks in the title, the transcript, the notes, the speaker names and the people of the linked meeting.
+- A word matches by its beginning, so other endings of the same word are found.
+- Each row shows the place that matched. A click opens the current recording screen: Recap, Notes, Transcript, Chat.
+- One filter, the period: Any time, Last 7 days, Last 30 days, Pick a day.
+- **Ask AI** opens the normal chat with the text already in the composer. The owner sends it.
+- Private recordings are found by this search, because nothing leaves the Mac. The chat still cannot see them.
 
 ## Without a calendar
 
-- With recordings: a **Connect** line on top, the recordings below it, no icon button.
-- With no recordings: the current connect screen, plus **Record** in the header.
+- With recordings: a **Connect** line on top, the recordings below it, the same search button.
+- With no recordings: the current connect screen, plus **Record** in the header, no search button.
 - The Connect menu has the current two choices: Google Calendar, and iCloud / CalDAV / ICS.
 - The sidebar item has no orange warning mark: a missing calendar is not an error.
 
@@ -24,4 +33,5 @@ Issue #274. Mockup: [index.html](index.html).
 
 ## Not included
 
-Search in the recordings list: the chat already searches transcripts.
+- Filters by language, length or recap.
+- A separate AI search inside the tab: the chat already searches transcripts.
