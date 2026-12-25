@@ -3,7 +3,7 @@
 'use strict';
 const test = require('node:test'), assert = require('node:assert/strict');
 const fs = require('node:fs'), path = require('node:path');
-const { BIN, OTHER_KEY_ID, option, ask, snapshot, rig } = require('./support.js');
+const { BIN, OTHER_KEY_ID, option, ask, review, snapshot, rig } = require('./support.js');
 const { Screen } = require(path.join(BIN, 'screen.js')), D = require(path.join(BIN, 'draw.js'));
 
 // The sample texts of docs/design/mockups/stream-deck-answers/boards.png.
@@ -17,7 +17,7 @@ const SNAPSHOT = {
   ],
   wait: [
     ask(1),
-    { key: 'a2', ask: 2, kind: 'review', title: 'Search spec review', bench: 1, session: 3 }
+    review(2, { title: 'Search spec review', review: 'open' })
   ]
 };
 const screen = (data = SNAPSHOT, answers = rig().answers) => { const s = new Screen(answers); s.level = 62; s.update(data); return s; };
@@ -94,11 +94,168 @@ test('an ask the deck cannot answer: Open on Mac', () => {
   assert.equal(said(card(ask(1, { quick: false }), undefined, { keyID: null }).keys()[8]), 'Open on Mac');
 });
 
+// The keys of a review that the deck cannot approve.
+const OPEN_ROWS = [['questions', 'It has questions to answer.'], ['open', 'The review has open points.'], ['other', 'Look at this review on your Mac.']];
+const beside = (keys) => [9, 10, 11, 12, 13, 14].map((i) => said(keys[i])).join(' ').trim();
+const ROUTE = { type: 'project', projectId: '1', pane: 'terminal', subjectId: '3', askId: '1' };
+// Title on top, Back on 23, On Mac on 31, and nothing on the rows between.
+function frameOf(s, title = 'Search spec: results on every keystroke') {
+  const keys = s.keys();
+  assert.equal(keys.slice(0, 8).map(said).join(' ').trim(), title);
+  for (let i = 15; i < 31; i++) if (i !== 23) assert.deepEqual(keys[i], { image: D.svg('') }, `key ${i}`);
+  assert.equal(said(keys[23]), 'Back');
+  assert.equal(said(keys[31]), 'On Mac');
+  assert.deepEqual(keys[31].go, ROUTE);
+  return keys;
+}
+
+test('a finished review: Approve, with its document type beside it', () => {
+  for (const [docType, word] of [['spec', 'Spec'], ['design', 'Design'], ['plan', 'Plan'], ['other', 'Document'], ['', 'Document']]) {
+    const keys = frameOf(card(review(1, { docType })));
+    assert.equal(said(keys[8]), 'Approve');
+    assert.equal(keys[8].image, D.state('approve'));
+    assert.equal(typeof keys[8].act, 'function');
+    assert.equal(keys[8].go, undefined);
+    assert.equal(beside(keys), `${word}. Read it on your Mac, then press.`);
+  }
+  matches('review-ready.svg', card(review()).keys());
+});
+
+test('pressing a review opens it on the Mac and on the deck; Back closes it', () => {
+  const s = screen({ ...SNAPSHOT, wait: [review()] }), key = s.keys()[0];
+  assert.deepEqual(key.go, ROUTE);
+  key.act();
+  frameOf(s)[23].act();
+  assert.equal(s.open, null);
+});
+
+test('a review the deck cannot approve: Open on Mac and one reason, with the switch on or off', () => {
+  for (const [value, reason] of OPEN_ROWS) for (const extra of [{}, { keyID: null }]) {
+    const keys = frameOf(card(review(1, { review: value, question: 'Which one?' }), undefined, extra));
+    assert.equal(said(keys[8]), 'Open on Mac', value);
+    assert.deepEqual([keys[8].go, keys[8].act], [ROUTE, undefined]);
+    assert.equal(beside(keys), reason);
+  }
+  matches('review-open.svg', card(review(1, { review: 'open' })).keys());
+});
+
+test('a finished review with the switch off: Turn on in Settings', () => {
+  const keys = frameOf(card(review(), undefined, { keyID: null }));
+  assert.equal(said(keys[8]), 'Turn on in Settings');
+  assert.deepEqual([keys[8].go, keys[8].act], [ROUTE, undefined]);
+  assert.equal(beside(keys), '');
+});
+
+// A review on the screen after a press on Approve, by the state its key then has.
+const judged = (status, verdict) => ({ watched: new Map([[1, { status, labels: [], verdict }]]) });
+const READ_IT = 'Spec. Read it on your Mac, then press.', LOOK = 'Look at this review on your Mac.';
+const APPROVALS = [
+  ['allow', 'Allow on Mac', READ_IT, async () => { const s = card(review()); s.keys()[8].act(); return { s }; }],
+  ['sending', 'Sending', READ_IT, async () => approving()],
+  ['approved', 'Approved', READ_IT, async () => { const o = await approving(); o.read(judged('answered', 'approved')); return o; }],
+  ['closed', 'Already closed', READ_IT, async () => { const o = await approving(); o.read(judged('answered', 'changes')); return o; }],
+  ['failed', 'Not sent', LOOK, async () => { const o = await approving(); o.pass(8000); return o; }]
+];
+async function approving(post) {
+  const o = await opened(post, review());
+  o.press(8);
+  return o;
+}
+
+for (const [name, label, text, reach] of APPROVALS) {
+  test(`after Approve: ${label}`, async () => {
+    const { s } = await reach(), keys = frameOf(s);
+    assert.equal(keys[8].image, D.state(name));
+    assert.equal(said(keys[8]), label);
+    assert.deepEqual(Object.keys(keys[8]), ['image'], 'no press');
+    assert.equal(beside(keys), text);
+    if (name === 'approved' || name === 'failed') matches(`review-${name}.svg`, keys);
+  });
+}
+
+test('Approved and Already closed stay 2 s, then the main screen', async () => {
+  for (const verdict of ['approved', 'changes']) {
+    const o = await approving();
+    o.read({}); // left the list; this read did not know of the press
+    assert.equal(said(o.s.keys()[8]), 'Sending');
+    o.read(judged('answered', verdict));
+    for (let i = 0; i < 9; i++) { assert.equal(o.s.keys()[8].image, D.state(verdict === 'approved' ? 'approved' : 'closed'), 'no wave'); o.s.tick(); }
+    o.pass(1999);
+    assert.equal(o.s.open, 'a1');
+    o.pass(1);
+    assert.equal(o.s.open, null);
+  }
+});
+
+test('Not sent, then Approve is live again on the same screen', async () => {
+  const o = await approving();
+  o.pass(8000);
+  o.pass(1999);
+  assert.equal(said(o.s.keys()[8]), 'Not sent');
+  o.pass(1);
+  assert.equal(said(o.s.keys()[8]), 'Approve');
+  assert.equal(beside(o.s.keys()), READ_IT);
+  o.press(8);
+  assert.equal(o.r.posted.length, 2);
+});
+
+test('a write that lands during Not sent shows Approved on its screen', async () => {
+  const o = await approving();
+  o.pass(8000);
+  o.read(judged('answered', 'approved'));
+  assert.equal(o.s.open, 'a1');
+  assert.equal(said(o.s.keys()[8]), 'Approved');
+});
+
+test('a review that stops being ready changes its key at the next update', async () => {
+  for (const [value, reason] of OPEN_ROWS) {
+    const stopped = { wait: [review(1, { review: value })] };
+    const live = await opened(undefined, review());
+    const allow = card(review()); allow.keys()[8].act();
+    assert.equal(said(allow.keys()[8]), 'Allow on Mac');
+    live.read(stopped);
+    allow.update({ ...SNAPSHOT, ...stopped });
+    for (const s of [live.s, allow]) {
+      assert.equal(said(s.keys()[8]), 'Open on Mac');
+      assert.equal(beside(s.keys()), reason);
+    }
+    const o = await approving();
+    o.read(stopped);
+    assert.equal(said(o.s.keys()[8]), 'Sending');
+    assert.equal(beside(o.s.keys()), READ_IT);
+    o.pass(8000);
+    assert.equal(said(o.s.keys()[8]), 'Not sent');
+    o.pass(2000);
+    assert.equal(said(o.s.keys()[8]), 'Open on Mac');
+  }
+});
+
+test('closed while the Keychain dialog is open', async () => {
+  const r = rig(), s = card(review(), r.answers);
+  r.answers.update({ ...SNAPSHOT, wait: [review()] });
+  s.keys()[8].act();
+  assert.equal(said(s.keys()[8]), 'Allow on Mac');
+  s.update({ ...SNAPSHOT, wait: [] });
+  assert.equal(s.open, null);
+  await r.allow();
+  s.tick();
+  assert.equal(s.open, null);
+  assert.deepEqual(r.posted, []);
+  assert.equal(r.answers.state(1), null);
+});
+
+test('the switch turned off while the dialog of an approval is open: Turn on in Settings', () => {
+  const s = card(review());
+  s.keys()[8].act();
+  s.update({ ...SNAPSHOT, wait: [review()], keyID: null });
+  assert.equal(said(s.keys()[8]), 'Turn on in Settings');
+});
+
 // The ask is open, the key is in memory; press(i) presses key i.
-async function opened(post) {
+async function opened(post, item = ask()) {
   const r = rig({ post });
   await r.ready();
-  const s = card(ask(), r.answers), press = (i) => s.keys()[i].act();
+  const s = card(item, r.answers), press = (i) => s.keys()[i].act();
   return { r, s, press, read: (extra) => s.update({ ...SNAPSHOT, wait: [], ...extra }), pass: (ms) => { r.clock.ms += ms; s.tick(); s.fx = null; } };
 }
 const result = (status, ...labels) => ({ watched: new Map([[1, { status, labels }]]) });
@@ -229,6 +386,30 @@ test('Not sent, then the options are live again on the same screen', async () =>
   assert.equal(said(o.s.keys()[8]), 'In the database');
   o.press(16);
   assert.equal(o.r.posted.at(-1).option, 1);
+});
+
+test('Not sent stays on its screen after the ask left the list, then the main screen', async () => {
+  for (const item of [ask(), review()]) {
+    for (const [late, word] of [[null], [{ status: 'answered', labels: ['In the database'], verdict: 'approved' }, item.kind === 'review' ? 'Approved' : 'Sent']]) {
+      const o = await opened(undefined, item);
+      o.press(8);
+      o.pass(8000);
+      o.read({ watched: new Map([[1, { status: 'open', labels: [], verdict: null }]]) }); // its row was read a moment earlier than the list
+      assert.equal(o.s.open, 'a1');
+      const keys = o.s.keys();
+      assert.equal(said(keys[8]), 'Not sent');
+      assert.deepEqual(keys.flatMap((k, i) => (k.act ? [i] : [])), [23], 'only Back acts');
+      if (late) {
+        o.read({ watched: new Map([[1, late]]) });
+        assert.equal(said(o.s.keys()[8]), word);
+      }
+      o.pass(1999);
+      assert.equal(o.s.open, 'a1');
+      o.pass(1);
+      assert.equal(o.s.open, null, 'no live key for an ask that is gone');
+      assert.equal(said(o.s.keys()[24]), 'Mac');
+    }
+  }
 });
 
 test('the Mac locks during sending', async () => {

@@ -60,6 +60,7 @@ struct OwnerAskReviewBody: View {
             }
         }
         .task(id: ask.id) { await documents.renderSnapshot(ask) }
+        .reportsUnsavedComment(composerText, askID: ask.id, to: asks)
         // A selection belongs to one snapshot.
         .onChange(of: ask.id) { _, _ in
             selection = DocumentSelectionCarry.none
