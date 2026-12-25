@@ -1,14 +1,16 @@
 // Package opencode is the OpenCode harness module: the OpenCode CLI (v2) as
 // a workbench session agent (spec 2026-12-13-opencode-harness-design). It
 // is found, installed, signed in to, launched and followed through its
-// plugin's hooks, and its chat is read from the plugin's event log (feed.go);
-// analytics and the LLM transport arrive with their own tasks, and until
-// then their answers say "nothing here".
+// plugin's hooks, its chat is read from the plugin's event log (feed.go), and
+// agent analytics imports its session exports (analytics.go). The LLM
+// transport arrives with its own task, and until then its answers say
+// "nothing here".
 package opencode
 
 import (
 	"maps"
 
+	"watchtower/internal/agentlog"
 	"watchtower/internal/harness"
 	"watchtower/internal/sessionagent"
 	"watchtower/internal/sessionfeed"
@@ -73,8 +75,10 @@ func (module) LegacyHookCommands() []harness.LegacyHook { return nil }
 func (module) TranscriptDir(e harness.Env) string { return adapter{}.Home(e) }
 
 var (
-	_ harness.SessionAgent   = module{}
-	_ harness.Feed           = module{}
-	_ sessionfeed.PulledFeed = module{}
-	_ sessionfeed.Dropper    = module{}
+	_ harness.SessionAgent     = module{}
+	_ harness.Feed             = module{}
+	_ harness.Analytics        = module{}
+	_ agentlog.AnalyticsPuller = module{}
+	_ sessionfeed.PulledFeed   = module{}
+	_ sessionfeed.Dropper      = module{}
 )

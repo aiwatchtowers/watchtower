@@ -759,15 +759,30 @@ func (e *sessionEnv) feed() (entries, subagents int, liveOK bool, err error) {
 	return entries, len(out.Subagents), out.LiveOK, nil
 }
 
-// importAnalytics writes a one-turn transcript run in the workbench folder
-// (synthetic lines) and imports the workbench into agent analytics through
+// openCodeExport is a one-turn conversation as `session export` prints it.
+func openCodeExport(id, folder string) string {
+	return fmt.Sprintf(`{"info":{"id":%q,"location":{"directory":%q},"time":{"updated":1793880001000}},"messages":[
+		{"id":"msg_1","type":"user","time":{"created":1793880000000},"text":"please add a flag","files":[],"agents":[]},
+		{"id":"msg_2","type":"assistant","time":{"created":1793880000500,"completed":1793880001000},"model":{"id":"fixture","providerID":"acme"},
+			"cost":0,"tokens":{"input":10,"output":5,"reasoning":0,"cache":{"read":0,"write":0}},"content":[{"type":"text","text":"done, flag added"}]}]}`, id, folder)
+}
+
+// importAnalytics gives the row's agent a one-turn conversation run in the
+// workbench folder (synthetic: transcript lines, or the CLI's export) and imports the workbench into agent analytics through
 // the production importer and its default session adapters. It returns the
 // agent of the analytics session stored for the row's conversation, "" when
 // none was.
 func (e *sessionEnv) importAnalytics(ag *sessionAgent) (string, error) {
 	t := e.t
+	var env harness.Env
 	switch ag.kind {
-	case "opencode": // no transcript file for the importer to read
+	case "opencode": // the importer asks the CLI
+		bin := opencodetest.FakeBinary(t, opencodetest.Script{"session export " + e.sessionID + " --standalone": {Stdout: openCodeExport(e.sessionID, e.folder)}})
+		env.Overrides = map[harness.ID]harness.Override{"opencode": {Binary: func() (string, error) { return bin, nil }}}
+		// The importer reads an idle conversation; its row says so.
+		if _, err := e.db.Exec(`UPDATE terminal_sessions SET agent_state = 'waiting', agent_state_at = '2026-11-05T12:00:02.000Z' WHERE id = ?`, e.row); err != nil {
+			t.Fatal(err)
+		}
 	case "claude":
 		lines := []map[string]any{
 			{"type": "user", "sessionId": e.sessionID, "cwd": e.folder, "timestamp": "2026-11-05T12:00:00.000Z",
@@ -807,7 +822,7 @@ func (e *sessionEnv) importAnalytics(ag *sessionAgent) (string, error) {
 		return "", err
 	}
 	res, err := agentlog.Scan(context.Background(), e.db, al, e.workbench,
-		agentlog.Options{ClaudeDir: filepath.Join(e.home, ".claude"), CodexHome: filepath.Join(e.home, ".codex")})
+		agentlog.Options{ClaudeDir: filepath.Join(e.home, ".claude"), CodexHome: filepath.Join(e.home, ".codex"), Env: env})
 	if err != nil {
 		return "", err
 	}

@@ -189,6 +189,18 @@ func ScopeLiveRows(ctx context.Context, primary, scope string) (map[int64]bool, 
 	return scopeLiveRows(ctx, primary, LegacySockets(primary), scope)
 }
 
+// LiveRows is ScopeLiveRows of the host at the default socket for the
+// workspace whose database is at dbPath.
+func LiveRows(dbPath string) func(context.Context) (map[int64]bool, error) {
+	return func(ctx context.Context) (map[int64]bool, error) {
+		socket, err := DefaultSocket()
+		if err != nil {
+			return nil, err
+		}
+		return ScopeLiveRows(ctx, socket, Scope(dbPath))
+	}
+}
+
 func scopeLiveRows(ctx context.Context, primary string, legacySockets []string, scope string) (map[int64]bool, error) {
 	rows := map[int64]bool{}
 	if _, err := os.Stat(primary); !errors.Is(err, fs.ErrNotExist) {

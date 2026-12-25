@@ -176,6 +176,45 @@ A Codex sub-agent's rollout is also read when, and only when, a rollout Watchtow
 
 **Locked since:** 2026-12-16
 
+## AGENTLOG-09 — OpenCode conversations are pulled once, without content
+
+**Status:** Enforced
+
+**Observable:** OpenCode keeps no transcript file, so a scan runs `opencode session export` for the conversations of the workbench's own OpenCode rows, and only for one that is idle, ended or replaced since it was last read; nothing else of OpenCode is opened.
+- **Once.** A conversation's rows and its `agent_log_cursors` row are written in one transaction, a long conversation in slices cut between messages that each do so, and the cursor moves by compare-and-set on its revision, which every write raises: of two scans the loser writes nothing more. Rows are keyed by conversation and message or call id, so an export read again (a crash, a message the owner undid) adds no row. The cursor never passes an unfinished message or a sub-agent whose rows are not stored. `idle_at` is the state time the choice was made on, so an idle that comes during the export is read next.
+- **Content-free.** AGENTLOG-01 holds for these rows: no text, title, tool input or output, or error message is stored; a target is a path relative to the workbench folder, `<outside>`, or a shell verb.
+- **Ownership.** The folder the export names must belong to the workbench by the longest-folder rule of AGENTLOG-04; otherwise nothing is stored. The exception is a conversation already stored: it stays with the workbench folder it was matched to, whatever folder a later export names. The cursor is per workbench folder, so the answer of one that does not own the conversation never settles it for the owner.
+- **History stays.** A message or conversation that OpenCode no longer has keeps its stored rows (AGENTLOG-03).
+- **Failures.** A failed export leaves the conversation to be read again, after the others, and never stops the scan. "No such session" and a foreign folder are answers: they are not asked again until the row's state is newer. An export that does not name its folder is a failure, not an answer. A sub-agent below the depth limit is counted, not read.
+- **Cost.** The cost is the one OpenCode reports; no price table replaces it.
+
+**Why locked:** The export holds the owner's prompts and code, runs a program for each read, and can fail half-way; a slip here leaks text, counts spend twice or loses it without a trace.
+
+**Test guards:**
+- `internal/harness/opencode/analytics_test.go::TestAGENTLOG09_OpenCodeStoresNoContent`
+- `internal/harness/opencode/analytics_test.go::TestOpenCodeAnalyticsImportIdempotent`
+- `internal/harness/opencode/analytics_test.go::TestOpenCodeAnalyticsCursorAfterIdle`
+- `internal/harness/opencode/analytics_test.go::TestOpenCodeAnalyticsLostRaceWritesNothing`
+- `internal/harness/opencode/analytics_test.go::TestOpenCodeAnalyticsRunningChildIsReadLater`
+- `internal/harness/opencode/analytics_test.go::TestOpenCodeAnalyticsOwnership`
+- `internal/harness/opencode/analytics_test.go::TestOpenCodeAnalyticsUndoneCursorKeepsRows`
+- `internal/harness/opencode/analytics_test.go::TestOpenCodeAnalyticsFailedExportStaysCandidate`
+- `internal/harness/opencode/analytics_test.go::TestOpenCodeAnalyticsCostAndTokens`
+- `internal/harness/opencode/analytics_progress_test.go::TestOpenCodeAnalyticsNestedSubagentsProgress`
+- `internal/harness/opencode/analytics_progress_test.go::TestOpenCodeAnalyticsMissingInfoIsNoAnswer`
+- `internal/harness/opencode/analytics_progress_test.go::TestOpenCodeAnalyticsForeignAnswerLeavesTheOwner`
+- `internal/harness/opencode/analytics_progress_test.go::TestOpenCodeAnalyticsLostRaceToPartialImport`
+- `internal/harness/opencode/analytics_progress_test.go::TestOpenCodeAnalyticsSlicesResume`
+- `internal/harness/opencode/analytics_progress_test.go::TestOpenCodeAnalyticsTooDeepSubagentIsCounted`
+- `internal/harness/opencode/analytics_progress_test.go::TestOpenCodeAnalyticsFailingSubagentStarvesNone`
+- `internal/harness/opencode/analytics_progress_test.go::TestOpenCodeAnalyticsForeignParent`
+- `internal/harness/opencode/analytics_progress_test.go::TestOpenCodeAnalyticsNewestRowDecides`
+- `internal/agentlogdb/cursors_test.go::TestApplyPulledBatch_LoserWritesNothing`
+- `internal/agentlogdb/cursors_test.go::TestApplyPulledBatch_RevisionIsWhatIsCompared`
+- `internal/agentlogdb/cursors_test.go::TestReportedCostSurvivesReprice`
+
+**Locked since:** 2026-12-25
+
 ## Changelog
 
 - 2026-10-15 (board #297): file created, AGENTLOG-01..05.
@@ -200,3 +239,4 @@ A Codex sub-agent's rollout is also read when, and only when, a rollout Watchtow
 - 2026-12-17 (board #3171, research #3169): parser v5 — AGENTLOG-01's stored shapes gain `agent_log_events.thinking_kept` (0/1 from the `api-request` context-management edit) and `inserts` (JSON of insert class names → byte counts; the class names are a fixed enum, never text), an image result's `result_bytes` estimate from its pixel size, and `agent_log_files.carry` (session uuid → keep flag and class → bytes waiting for the next call, committed with `read_offset`); `TestParseClaude_StoresNoText` gains sentinels in attachments, queued commands, meta texts and the `api-request` edit, and asserts the second call's `inserts` are non-empty — stricter. The growth remainder is renamed `unmeasured`; `reminders` now means measured other inserts. `TestMigration00003_UpgradeKeepsRowsAndCascade` now writes its v2 fixture with raw SQL (the batch writer knows v4 columns), every assertion unchanged; `TestOpen_SchemaAndPerms` counts four migrations; `TestScan_CodexReReadOnceUnderNewParserVersion` stamps Claude files with `ParserVersion` instead of a literal 4. Nothing relaxed.
 - 2026-12-17 (board #3124, final review): the daily rollup rewrites a stored day and agent of the same workbench whose calls all moved to another day (a replay re-stamping them) as a zero row with a zero signature; the row is kept, never dropped, so AGENTLOG-08 holds as worded. Only days from the workbench's oldest day with a call on are reconciled (an older row may be the only record left), and the zero rows are written only after every other day of the pass was written, so the calls are never missing from History while their new day is unstored. Another workbench's rows are not touched. The signature gains `sig_parser` and `sig_results` (migration 00005, unshipped, edited in place). Guards `TestAgentlog08_*` unchanged; new tests `TestRollupDaily_MovedCallsZeroTheirOldDay`, `TestRollupDaily_MovedDayZeroedOnlyAfterItsNewDay`, `TestRollupDaily_KeepsDaysBeforeTheOldestCall`. Nothing relaxed.
 - 2026-12-21 (board #3436, native session delivery Task 8): Claude parser v6 (`CodexParserVersion` stays 5) — a `user` record with a peer origin (a line another session or the session's own subagent sent) is stored as an `owner_turn` with trigger `notification` plus one notifications insert, not as the owner's turn, so the idle gap it closes is no longer model time (AGENTLOG-06); a queued peer attachment stays an insert only. Files read by an older build are reparsed once and the same key now says `notification` (`TestScan_ReparseTurnsAPeerRecordFromOwnerToNotification`, `TestTimeModel_PeerWakeOfAnIdleSessionIsNotModelTime`). `TestAgentlogPeerPromptIsNotTheOwners` (this task's own test) now expects the two peer user records as notification turns. Every inventory guard runs unchanged. Nothing relaxed.
+- 2026-12-25 (board #3399, OpenCode harness Task A1): AGENTLOG-09 added (OpenCode conversations pulled through `session export`). agentlog.db migration 00007 adds `agent_log_cursors`; `TestOpen_SchemaAndPerms` counts seven migrations, and the three `TestMigration00006_*` tests open their file at version 6, where 00006 is the newest, with every assertion unchanged. AGENTLOG-01..08 and their guards are not edited. Review round 1 (same branch, before the first merge): the cursor is per workbench folder and compared by `revision`, long conversations are stored in slices, and AGENTLOG-09 names the ownership exception. Round 2: guards for the order of sub-agents, one named by a conversation that did not start it, and a conversation in two rows. Nothing relaxed.

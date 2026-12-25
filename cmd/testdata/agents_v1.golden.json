@@ -449,7 +449,7 @@
           "registry_probe": false,
           "compressed_transcript": false,
           "subagent_feed": true,
-          "analytics": false,
+          "analytics": true,
           "launch_hooks": true,
           "background_tasks": false,
           "app_session_id": true,

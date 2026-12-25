@@ -32,12 +32,26 @@ var (
 type exportInfo struct {
 	ID       string `json:"id"`
 	ParentID string `json:"parentID"`
+	// What only the analytics importer reads: raw, so another shape of them
+	// changes nothing for the chat.
+	Agent    json.RawMessage `json:"agent"`
+	Location json.RawMessage `json:"location"`
+	Time     json.RawMessage `json:"time"`
 }
 
-// export maps `opencode session export <id> --standalone` into m, under the
-// reader's time and size limits. dir is the session's config folder. Errors
-// carry nothing the CLI printed.
-func (r *reader) export(ctx context.Context, env harness.Env, dir, id string, m *mapper) (exportInfo, error) {
+// exportSink takes an export's messages one by one: the chat's mapper, or the
+// analytics importer.
+type exportSink interface {
+	take(raw json.RawMessage)
+	// foreign says that most messages were of a shape the sink cannot read:
+	// renamed fields, not a few odd messages.
+	foreign() bool
+}
+
+// export gives `opencode session export <id> --standalone` to m, under the
+// reader's time and size limits. dir is the session's config folder, "" for
+// none. Errors carry nothing the CLI printed.
+func (r *reader) export(ctx context.Context, env harness.Env, dir, id string, m exportSink) (exportInfo, error) {
 	grace := pipeGraceOf(ctx)
 	ctx, cancel := r.bound(ctx, r.timeout)
 	defer cancel()
@@ -59,8 +73,8 @@ func (r *reader) export(ctx context.Context, env harness.Env, dir, id string, m 
 	case err != nil:
 	case info.ID != id:
 		err = errExport
-	case m.bad > 0 && 2*m.bad >= m.total:
-		err = errFormat // renamed fields, not a few odd messages
+	case m.foreign():
+		err = errFormat
 	}
 	return info, err
 }
@@ -134,8 +148,8 @@ func (h *head) Write(p []byte) (int, error) {
 
 func (h *head) has(s string) bool { return strings.Contains(h.buf.String(), s) }
 
-// decodeExport maps the export document message by message.
-func decodeExport(r io.Reader, m *mapper) (exportInfo, error) {
+// decodeExport gives m the export document message by message.
+func decodeExport(r io.Reader, m exportSink) (exportInfo, error) {
 	br := bufio.NewReader(r)
 	if line, _ := br.Peek(len("Session not found")); string(line) == "Session not found" {
 		return exportInfo{}, errNoSession
@@ -179,7 +193,7 @@ func decodeExport(r io.Reader, m *mapper) (exportInfo, error) {
 	return info, nil
 }
 
-func decodeMessages(dec *json.Decoder, m *mapper) error {
+func decodeMessages(dec *json.Decoder, m exportSink) error {
 	if tok, err := dec.Token(); err != nil {
 		return errExport
 	} else if tok != json.Delim('[') {
@@ -190,20 +204,7 @@ func decodeMessages(dec *json.Decoder, m *mapper) error {
 		if err := dec.Decode(&raw); err != nil {
 			return errExport
 		}
-		var msg exportMessage
-		if err := json.Unmarshal(raw, &msg); err != nil {
-			// One message lost. What of it can be read names it.
-			var id string
-			var fields map[string]json.RawMessage
-			if json.Unmarshal(raw, &fields) == nil {
-				_ = json.Unmarshal(fields["id"], &id) // without an id no copy of it is found
-			}
-			m.total++
-			m.open = ""
-			m.odd(id)
-			continue
-		}
-		m.exported(msg)
+		m.take(raw)
 	}
 	if _, err := dec.Token(); err != nil {
 		return errExport
@@ -247,7 +248,10 @@ func exportEnv(bin, dir string, login []string) []string {
 		}
 	}
 	dirs := append([]string{filepath.Dir(bin)}, searchDirs(vars["PATH"], home)...)
-	add([]string{"PATH=" + strings.Join(dirs, string(filepath.ListSeparator)), configDirEnv + "=" + dir})
+	add([]string{"PATH=" + strings.Join(dirs, string(filepath.ListSeparator))})
+	if dir != "" {
+		add([]string{configDirEnv + "=" + dir})
+	}
 	out := make([]string, 0, len(order))
 	for _, k := range order {
 		out = append(out, k+"="+vars[k])

@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"time"
 )
 
 // SetWorkbenchAgentAnalytics turns analytics on or off for a workbench.
@@ -112,6 +113,61 @@ func (db *DB) WorkbenchCodexSessions(workbenchID int64) ([]CodexAnalyticsRow, er
 			return nil, err
 		}
 		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
+// AgentConversation is one conversation a workbench's terminal session row
+// has had: what agent analytics needs to know whether it has something new
+// for a harness whose transcripts are pulled, not read from a file.
+type AgentConversation struct {
+	RowID     int64
+	SessionID string // the agent's conversation id
+	Current   bool   // the row runs (or last ran) this conversation now
+	// State and StateAt are the row's agent state, RunSince the start of its
+	// last run (zero: never marked). They speak of the current conversation.
+	State             string
+	StateAt, RunSince time.Time
+	FirstSeen         time.Time
+	// ReplacedAt is when the newest of the row's conversations that came after
+	// this one was first seen, zero for the newest itself. The ledger keeps no
+	// visits: a conversation resumed and left again for one the row already
+	// had is not seen as left again.
+	ReplacedAt time.Time
+}
+
+// WorkbenchAgentConversations lists every conversation the workbench's rows of
+// kind have had (the agent session ledger), oldest row first; one resumed in
+// two rows comes once per row. A plain read, no transaction.
+func (db *DB) WorkbenchAgentConversations(workbenchID int64, kind string) ([]AgentConversation, error) {
+	rows, err := db.Query(`SELECT ts.id, a.agent_session_id, COALESCE(ts.agent_session_id, '') = a.agent_session_id,
+			COALESCE(ts.agent_state, ''), ts.agent_state_at, `+runStartExpr+`, a.first_seen_at,
+			(SELECT MAX(n.first_seen_at) FROM terminal_session_agent_sessions n
+			 WHERE n.terminal_session_id = ts.id AND n.agent_session_id <> a.agent_session_id AND n.first_seen_at >= a.first_seen_at)
+		FROM terminal_session_agent_sessions a JOIN terminal_sessions ts ON ts.id = a.terminal_session_id
+		WHERE ts.project_id = ? AND ts.kind = ? AND a.agent_session_id <> ''
+		ORDER BY ts.id, a.first_seen_at, a.agent_session_id`, workbenchID, kind)
+	if err != nil {
+		return nil, fmt.Errorf("listing %s conversations of workbench %d: %w", kind, workbenchID, err)
+	}
+	defer rows.Close()
+	seconds := func(s sql.NullString) time.Time {
+		at, err := time.Parse(time.RFC3339, s.String)
+		if err != nil {
+			return time.Time{}
+		}
+		return at
+	}
+	var out []AgentConversation
+	for rows.Next() {
+		var c AgentConversation
+		var stateAt, since, first, next sql.NullString
+		if err := rows.Scan(&c.RowID, &c.SessionID, &c.Current, &c.State, &stateAt, &since, &first, &next); err != nil {
+			return nil, fmt.Errorf("listing %s conversations of workbench %d: %w", kind, workbenchID, err)
+		}
+		c.StateAt, c.RunSince = parsedStampOrZero(stateAt), parsedStampOrZero(since)
+		c.FirstSeen, c.ReplacedAt = seconds(first), seconds(next)
+		out = append(out, c)
 	}
 	return out, rows.Err()
 }

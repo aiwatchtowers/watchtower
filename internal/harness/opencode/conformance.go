@@ -4,7 +4,6 @@ package opencode
 var unsupported = map[string]string{
 	"setup/auth/signed_in":                  "the sign-in state comes from the CLI's own answer, which the suite's silent stand-in binary does not give (TestOpenCodeAuthStatus covers it)",
 	"setup/auth/signed_out":                 "the sign-in state comes from the CLI's own answer, which the suite's silent stand-in binary does not give (TestOpenCodeAuthStatus covers it)",
-	"session/session-analytics":             "no analytics importer for OpenCode yet (analytics is false until plan task A1)",
 	"session/session-compressed-transcript": "OpenCode's event log is never compressed (no compressed_transcript capability)",
 	"session/session-failure":               "a failed turn runs the Stop guard and ends as any other turn, with no agent_failed_at (no failure_signal capability)",
 	"session/session-idle-notice":           "no OpenCode event reports an idle prompt (no idle_signal capability)",

@@ -2,6 +2,7 @@ package db
 
 import (
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -49,4 +50,75 @@ func TestDB_CodexSessionsResolveTerminalIDs(t *testing.T) {
 	ids, err = d.CodexTerminalSessionIDs([]string{"cx-2", "cx-3"})
 	require.NoError(t, err)
 	assert.Equal(t, map[string]int64{"cx-2": cx2, "cx-3": cx2}, ids)
+}
+
+// Every conversation a row of the kind ever had is listed with what its row
+// says of it: a replaced one stays, with the time the next one came.
+func TestWorkbenchAgentConversations(t *testing.T) {
+	d := openTestDB(t)
+	wb, err := d.CreateWorkbench("acme", t.TempDir())
+	require.NoError(t, err)
+	other, err := d.CreateWorkbench("other", t.TempDir())
+	require.NoError(t, err)
+	insert := func(project int64, kind string, sid any) int64 {
+		t.Helper()
+		res, err := d.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, agent_session_id)
+			VALUES (?, ?, 't', '/w', ?)`, project, kind, sid)
+		require.NoError(t, err)
+		id, err := res.LastInsertId()
+		require.NoError(t, err)
+		return id
+	}
+	a := insert(wb, "opencode", "ses_1")
+	b := insert(wb, "opencode", "ses_1") // the same conversation resumed in a second row
+	insert(wb, "opencode", nil)
+	insert(wb, "codex", "cx-1")
+	insert(other, "opencode", "ses_9")
+	_, err = d.Exec(`UPDATE terminal_session_agent_sessions SET first_seen_at = '2026-12-01T10:00:00Z'`)
+	require.NoError(t, err)
+	_, err = d.Exec(`UPDATE terminal_sessions SET agent_session_id = 'ses_2', agent_state = 'waiting',
+		agent_state_at = '2026-12-01T11:00:00.500Z', agent_turns = '{"since":"2026-12-01T09:59:59.000Z"}' WHERE id = ?`, a)
+	require.NoError(t, err)
+	_, err = d.Exec(`UPDATE terminal_session_agent_sessions SET first_seen_at = '2026-12-01T10:30:00Z' WHERE agent_session_id = 'ses_2'`)
+	require.NoError(t, err)
+
+	got, err := d.WorkbenchAgentConversations(wb, "opencode")
+	require.NoError(t, err)
+	first := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
+	since, idle := first.Add(-time.Second), first.Add(time.Hour+500*time.Millisecond)
+	assert.Equal(t, []AgentConversation{
+		{RowID: a, SessionID: "ses_1", State: "waiting", StateAt: idle, RunSince: since, FirstSeen: first, ReplacedAt: first.Add(30 * time.Minute)},
+		{RowID: a, SessionID: "ses_2", Current: true, State: "waiting", StateAt: idle, RunSince: since, FirstSeen: first.Add(30 * time.Minute)},
+		{RowID: b, SessionID: "ses_1", Current: true, FirstSeen: first},
+	}, got)
+}
+
+// A conversation the row came back to is replaced again by the next one: the
+// latest arrival counts, not the first.
+func TestWorkbenchAgentConversations_ReplacedAgain(t *testing.T) {
+	d := openTestDB(t)
+	wb, err := d.CreateWorkbench("acme", t.TempDir())
+	require.NoError(t, err)
+	res, err := d.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, agent_session_id) VALUES (?, 'opencode', 't', '/w', 'ses_a')`, wb)
+	require.NoError(t, err)
+	row, err := res.LastInsertId()
+	require.NoError(t, err)
+	first := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
+	for i, conv := range []string{"ses_a", "ses_b", "ses_a", "ses_c"} {
+		_, err = d.Exec(`UPDATE terminal_sessions SET agent_session_id = ? WHERE id = ?`, conv, row)
+		require.NoError(t, err)
+		if i != 2 {
+			_, err = d.Exec(`UPDATE terminal_session_agent_sessions SET first_seen_at = ? WHERE agent_session_id = ?`,
+				first.Add(time.Duration(i)*time.Minute).Format(time.RFC3339), conv)
+			require.NoError(t, err)
+		}
+	}
+	got, err := d.WorkbenchAgentConversations(wb, "opencode")
+	require.NoError(t, err)
+	at := map[string]time.Time{}
+	for _, c := range got {
+		at[c.SessionID] = c.ReplacedAt
+	}
+	last := first.Add(3 * time.Minute)
+	assert.Equal(t, map[string]time.Time{"ses_a": last, "ses_b": last, "ses_c": {}}, at)
 }

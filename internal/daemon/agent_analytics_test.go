@@ -12,6 +12,7 @@ import (
 
 	"watchtower/internal/agentlog"
 	"watchtower/internal/agentlogdb"
+	"watchtower/internal/agentreport"
 	"watchtower/internal/db"
 
 	"github.com/stretchr/testify/assert"
@@ -244,4 +245,22 @@ func TestPhaseAgentAnalytics_LogsCodexUsageMismatch(t *testing.T) {
 			assert.NotContains(t, logBuf.String(), line)
 		}
 	}
+}
+
+// The scan of an agent read from its CLI needs the config that names the CLI
+// and the rows whose program runs.
+func TestPhaseAgentAnalytics_ScanOptions(t *testing.T) {
+	d, database := newAgentAnalyticsTestDaemon(t)
+	enableAgentAnalyticsWorkbench(t, database)
+	fakeRollup(t, agentreport.RollupResult{})
+	var got agentlog.Options
+	prev := agentAnalyticsScan
+	agentAnalyticsScan = func(_ context.Context, _ *db.DB, _ *agentlogdb.DB, _ int64, o agentlog.Options) (*agentlog.Result, error) {
+		got = o
+		return &agentlog.Result{}, nil
+	}
+	t.Cleanup(func() { agentAnalyticsScan = prev })
+	d.phaseAgentAnalytics(context.Background())
+	assert.Same(t, d.config, got.Env.Config)
+	assert.NotNil(t, got.LiveRows)
 }

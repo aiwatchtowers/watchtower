@@ -8,6 +8,7 @@ import (
 	"watchtower/internal/agentlog"
 	"watchtower/internal/agentlogdb"
 	"watchtower/internal/agentreport"
+	"watchtower/internal/sessionhost"
 )
 
 // agentAnalyticsBudget bounds one cycle: scanBudget for the scans and
@@ -104,7 +105,7 @@ func (d *Daemon) phaseAgentAnalytics(ctx context.Context) {
 		scanPer := scanBudget / time.Duration(len(ids))
 		rollupPer := rollupBudget / time.Duration(len(ids))
 		for _, id := range ids {
-			res, err := agentAnalyticsScan(ctx, d.db, d.agentLog, id, agentlog.Options{ClaudeDir: agentAnalyticsClaudeDir(), Budget: scanPer})
+			res, err := agentAnalyticsScan(ctx, d.db, d.agentLog, id, d.analyticsOptions(scanPer))
 			if err != nil {
 				if isBenignShutdownErr(ctx, err) {
 					break
@@ -174,4 +175,15 @@ func (d *Daemon) setRollupState(id int64, st rollupState) {
 		d.lastRollup = map[int64]rollupState{}
 	}
 	d.lastRollup[id] = st
+}
+
+// analyticsOptions is one workbench's scan: the environment and the live rows
+// are for the agents whose conversations are pulled from their CLI
+// (agentlog.AnalyticsPuller).
+func (d *Daemon) analyticsOptions(budget time.Duration) agentlog.Options {
+	o := agentlog.Options{ClaudeDir: agentAnalyticsClaudeDir(), Budget: budget, Env: d.sessionEnv()}
+	if d.config != nil {
+		o.LiveRows = sessionhost.LiveRows(d.config.DBPath())
+	}
+	return o
 }

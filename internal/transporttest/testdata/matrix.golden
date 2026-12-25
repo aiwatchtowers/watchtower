@@ -164,7 +164,7 @@ ollama/stream turn-cap-sequential unsupported
 ollama/stream turn-cap-text unsupported
 ollama/stream two-messages unsupported
 ollama/stream usage-cache unsupported
-opencode/session session-analytics unsupported
+opencode/session session-analytics pass
 opencode/session session-compressed-transcript unsupported
 opencode/session session-failure unsupported
 opencode/session session-foreign-id pass
