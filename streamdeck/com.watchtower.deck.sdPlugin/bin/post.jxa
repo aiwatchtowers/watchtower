@@ -1,0 +1,7 @@
+// Posts a distributed notification: osascript -l JavaScript post.jxa <object> [<name>].
+// Without a name: the channel a second copy of the app uses to hand over a clicked notification. The app only navigates on it.
+function run(a) {
+  a[1] = a[1] || 'com.watchtower.desktop.forwarded-notification-response';
+  ObjC.import('Foundation');
+  $.NSDistributedNotificationCenter.defaultCenter.postNotificationNameObjectUserInfoDeliverImmediately(a[1], a[0], $(), true);
+}
