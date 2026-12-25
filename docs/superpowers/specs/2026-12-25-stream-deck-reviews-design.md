@@ -20,12 +20,18 @@ An ask is **ready for the deck** when all of these hold:
 1. It is open, its kind is `review`, and no author loop hides it.
 2. Its payload can be read and has no questions.
 3. Its reviewer has nothing left for the owner to decide:
-   - `spec` or `plan`: its `spec_reviews` row has `status = 'done'`, `loop = 'owner'`, `loop_end = 'settled'`;
+   - `spec` or `plan`: its `spec_reviews` row has `status = 'done'`, `loop = 'owner'`, `loop_end = 'settled'`, and every entry of its `ledger` has the verdict `resolved`;
    - any other document type: it has no `spec_reviews` row.
 
-Everything else shows **Open on Mac** and one reason: `It has questions to answer.` or `The review has open points.` An unreadable payload counts as open points.
+A loop can settle with a dispute: the author disagreed and the reviewer kept the finding. The ledger check keeps such a review off the deck, also when the owner has already marked the dispute on the Mac. An unreadable ledger fails the check.
 
-Rule 3 is narrower than the Mac on purpose. The Mac also approves with one press a spec whose review was skipped, or a plain review with every finding marked. The deck sends these to the Mac: the rule stays short enough to be the same in SQL and in Swift, and the most common finished review (a settled loop) is covered.
+Everything else shows **Open on Mac** and one reason:
+
+- `It has questions to answer.`
+- `The review has open points.` when the loop ended early or its ledger has an entry that is not `resolved`.
+- `Look at this review on your Mac.` in every other case: no finished loop (a skipped, failed, running or plain review), or data that cannot be read. This text is new since the mockup, because "open points" would be untrue there.
+
+Rule 3 is narrower than the Mac on purpose. The Mac also approves with one press a spec whose review was skipped, or a plain review with every finding marked. The deck sends these to the Mac: the rule stays short enough to be the same in SQL and in Swift, and the most common finished review (a settled loop without a dispute) is covered.
 
 ## 2. Approaches
 
@@ -79,9 +85,13 @@ A version 1 message for a review is still refused as `notQuick`. A version 2 mes
 
 - It builds a `SpecReviewModel` for the ask, with the app's shared `SpecReviewThreadCenter`, and calls `load()`. A failed read refuses with `readFailed`; it is never taken as "no review row".
 - It refuses with `notApprovable` when rule 3 of §1 does not hold, when the model's `needsApproveConfirm` is true, or when its `answerBlocker` is set (for example the note is too long).
-- It refuses with `commentOpen` when a Fix comment is still being drafted: the owner has not seen its text.
+- It refuses with `commentOpen` when a comment on this review is not finished: a Fix comment that is still being drafted, or a comment field on the Mac that holds text the owner has not saved. Sending closes the drawer, and that text would be lost.
 - It saves the open Fix texts with `flushFixDrafts()`. If one cannot be saved, it refuses with `commentNotSaved` and the approval is not sent.
 - It sends `model.answer(verdict: .approved)` through `answerQuick`, the path the deck's answers already use. The answer carries the margin comments, the note and the loop's comments, as on the Mac. When the line is held or the session is stopped, the Mac shows its usual notice.
+
+**Unsaved comment fields.** That text lives only in the view today, in four places: the composer in `OwnerAskReviewBody`, the one in `SpecReviewChapterDocument`, and the two fields in `SpecReviewLoopView`. Each reports to `OwnerAsksViewModel`, by ask id, while it holds text that is not only spaces, and stops when the text is saved, cleared or its view goes away. The fields themselves do not change, and neither does the Mac's own **Approve**.
+
+**The owner sees why.** After a valid MAC, a refusal at step 12 or while saving also puts one sentence in the ask's `answerErrors`, which the drawer already shows above its buttons: `The Stream Deck did not approve this: a comment is not finished.`, `… a Fix comment could not be saved.` or `… open the review here.` The next answer to that ask clears it. The deck shows **Not sent** with `See why on your Mac.` beside it.
 
 Without the bundled CLI the model cannot be built; the receiver refuses with `notOpenYet`.
 
@@ -95,7 +105,8 @@ Pressing a review on the first row opens its document on the Mac, as today, and 
 |---|---|---|
 | Ready for the deck | amber **Approve** | `Spec. Read it on your Mac, then press.` (`Design`, `Plan` or `Document` for the other types) |
 | Has questions | **Open on Mac** | `It has questions to answer.` |
-| Anything else | **Open on Mac** | `The review has open points.` |
+| Ended early, or has a dispute | **Open on Mac** | `The review has open points.` |
+| Anything else | **Open on Mac** | `Look at this review on your Mac.` |
 | Switch off | **Turn on in Settings** | as today |
 
 **Back** and **On Mac** stay on keys 23 and 31. After a press on **Approve**:
@@ -106,7 +117,7 @@ Pressing a review on the first row opens its document on the Mac, as today, and 
 | **Sending** | The message is posted | Up to 8 s |
 | **Approved** (green) | The ask is answered with the verdict `approved` | 2 s, then the main screen |
 | **Already closed** | The ask is withdrawn, or answered with another verdict | 2 s, then the main screen |
-| **Not sent** | The app is not running, or nothing changed in 8 s | 2 s, then **Approve** is live again. A write that lands late still shows **Approved** |
+| **Not sent** | The app is not running, or nothing changed in 8 s. `See why on your Mac.` is beside it | 2 s, then **Approve** is live again. A write that lands late still shows **Approved** |
 
 If a review stops being ready while its screen is open, the next refresh changes the key to **Open on Mac**.
 
@@ -115,6 +126,8 @@ The plugin's query also reads `doc_type` and whether rule 3 of §1 holds. The re
 ## 6. The switch
 
 One switch covers answers and approvals. Its label changes from `Answer asks from the Stream Deck` to **Answer asks and approve reviews from the Stream Deck**. It stays off by default. The stored setting and the key do not change, so an owner who already turned it on does not turn it on again. No released version has had this switch, so no released user gets approvals without seeing the new label.
+
+This must still be true at the merge. Before the PR is merged, task 4 checks whether a release tag contains the receiver's merge (`819e4f9c78`). If one does, the PR is not merged as it is: a switch turned on under the old label must not allow approvals, so the owner is asked how they want to turn approvals on.
 
 ## 7. Who writes, and who wins
 
@@ -135,7 +148,7 @@ If the Mac's **Approve** and the deck's are pressed together, one answer is writ
 | The app quits after the write, before the line is typed | The approval is saved; the session gets it as after a click on the Mac |
 | The session is stopped, or the line is held (PROJ-12) | The approval is saved, the notice is on the Mac, the deck shows **Approved** |
 | The review or its marks cannot be read | Refused; the ask stays open; **Not sent** |
-| A Fix text cannot be saved, or is still being drafted | Refused; the ask stays open; **Not sent** |
+| A Fix text cannot be saved or is still being drafted, or a comment field holds unsaved text | Refused; the ask stays open and the text stays in its field; the drawer says why; **Not sent** |
 | The write fails (busy, disk) | The ask stays open; the Mac shows its error; **Not sent** |
 | A new round is filed while the old one is on the deck | The old ask is withdrawn: **Already closed** |
 | The Mac is locked | Refused; **Not sent** |
@@ -148,7 +161,7 @@ The protection and its limits are those of the answers spec §10. The new risk i
 
 **Proposed amendment to AGENT-07** (`docs/inventory/agent-actions.md`), approved with this spec. The last part of "The Stream Deck (off by default)" now reads "It answers Quick asks only: it never approves an action, a permission request, a review or a check." It becomes:
 
-> It answers Quick asks, and it approves a review of a document that has no questions and nothing left for the owner to decide (a spec or plan whose review loop settled; another document with no reviewer). **Approve** pressed there counts as the owner's click on the Mac's **Approve** and carries the comments already left on the Mac. It never requests changes, and never approves an action, a permission request, a check or a review with open points.
+> It answers Quick asks, and it approves a review of a document that has no questions and nothing left for the owner to decide (a spec or plan whose review loop settled with every finding resolved; another document with no reviewer). **Approve** pressed there counts as the owner's click on the Mac's **Approve** and carries the comments already left on the Mac. It never requests changes, and never approves an action, a permission request, a check or a review with open points.
 
 New guard tests: `testAgent07_ReviewWithOpenPointsWritesNothing`, `testAgent07_ReviewBadMACWritesNothing`, `testAgent07_ReviewSwitchOffLockedOldOrRepeatedWritesNothing`.
 
@@ -170,7 +183,7 @@ No guard test is relaxed or renamed.
 | `StreamDeckMessageTests`, `sign.test.js` | No. The version 1 examples stay; version 2 examples go in their own list of the fixture |
 | `StreamDeckSectionTests` | Only if it holds the old label; then the new label replaces it |
 | `AppBodyObservationTests`, `RunAutomationShortcutTests`, `RecordingIndicatorViewTests` | No. They read `WatchtowerApp.swift`, which is not touched |
-| `SpecReviewModelTests`, `SpecReviewViewTests`, `OwnerAsksViewModelTests` | No. The Mac's path is called, not changed |
+| `SpecReviewModelTests`, `SpecReviewViewTests`, `SpecReviewChapterCommentTests`, `OwnerAsksViewModelTests` | No. The Mac's path is called, not changed; the comment fields only report that they hold text |
 | The Swift LLM transport allowlist, which lists `OwnerAsksViewModel.swift` | No. No provider name is added |
 | `screen.test.js` "an ask the deck cannot answer: Open on Mac" | Yes, if its review fixture becomes ready. It keeps a review with open points; a ready one gets its own test |
 | `data.test.js`, tests of the ask and result shapes | Yes. The new fields are added to the expected values |
@@ -180,9 +193,9 @@ No guard test is relaxed or renamed.
 | # | Task | Depends on | Tests |
 |---|---|---|---|
 | 1 | Message version 2 in Swift and Node, with shared signed examples (§3) | none | Each example verifies on both sides; any changed field fails; a MAC of one kind fails for the other; a wrong verdict, a missing field and an oversized message are refused; version 1 still parses |
-| 2 | The receiver and the approve function (§4, §7, §8) | 1 | One test per refusal, each checking that no answer was written; each row of rule 3, including skipped, failed, running, early-ended and missing rows; a review with questions; an unreadable payload; a failed read; the stored answer equals the drawer's for margin comments, a note and a Fix text; an unsaved and a still-drafted Fix text; age and lock changed during the load; a closed ask; a new round; deck and Mac pressed together give one write; a held line leaves the Mac's notice; the log holds no ask text |
+| 2 | The receiver and the approve function (§4, §7, §8) | 1 | One test per refusal, each checking that no answer was written; each row of rule 3, including skipped, failed, running, early-ended and missing rows, a settled loop with a dispute (marked and not marked) and an unreadable ledger; a review with questions; an unreadable payload; a failed read; the stored answer equals the drawer's for margin comments, a note and a Fix text; an unsaved and a still-drafted Fix text; unsaved text in each of the four comment fields, and none after it is saved, cleared or closed; the sentence in the drawer for each such refusal, and that a refusal before the MAC check writes none; age and lock changed during the load; a closed ask; a new round; deck and Mac pressed together give one write; a held line leaves the Mac's notice; the log holds no ask text |
 | 3 | The plugin (§5) | 1 | Each row of both tables in §5; the same rule 3 cases as task 2, from one shared list of cases; an answer with another verdict; a late write; a review that stops being ready on the screen; app not running; plugin restart; snapshots against the mockup |
-| 4 | The switch label and the documents (§6, §9) | 2, 3 | `StreamDeckSectionTests` for the label, and that a stored key id keeps the switch on; `go test ./docs/guide`; leak check. Documents: AGENT-07, PROJ-12, `docs/features/stream-deck.md`, its summary in `docs/features/README.md`, the guide pages `features/stream-deck.md` and `reference/settings.md` |
+| 4 | The switch label and the documents (§6, §9) | 2, 3 | `StreamDeckSectionTests` for the label, and that a stored key id keeps the switch on; `go test ./docs/guide`; leak check; the release check of §6 before the merge. Documents: AGENT-07, PROJ-12, `docs/features/stream-deck.md`, its summary in `docs/features/README.md`, the guide pages `features/stream-deck.md` and `reference/settings.md`, and the Stream Deck line in the guide's contents (`docs/guide/README.md`) |
 
 Tasks 2 and 3 can run in parallel. The rule 3 cases live in one file in `streamdeck/testdata/` that both the Swift and the Node tests read, so the two sides cannot drift.
 
@@ -197,6 +210,7 @@ A press on a real deck needs an installed build with the receiver. The owner cho
 - No build from main and no release for this; wait for the release — ask #3080.
 - My calls, open to correction:
   - The deck approves fewer reviews than the Mac's one press does (§1, rule 3).
-  - A Fix comment that is still being drafted stops the approval.
+  - A comment that is not finished stops an approval from the deck, though not one on the Mac: at the deck the owner may not see the open field.
+  - A third reason text, `Look at this review on your Mac.`, and `See why on your Mac.` beside **Not sent**. The mockup did not have them.
   - A second message version, instead of a change to the first.
   - The amendments to AGENT-07 and PROJ-12 (§9).
