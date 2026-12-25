@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -62,8 +63,10 @@ func TestPerSessionAgentStartsAndResumes(t *testing.T) {
 	assert.True(t, strings.HasPrefix(argv[6], "--interactive="), argv[6])
 
 	w.reapAll()
-	require.NoError(t, os.MkdirAll(filepath.Join(home, "session-state", id), 0o700)) // the agent's own
-	require.NoError(t, os.Remove(file[1:]))                                          // a cleanup took it meanwhile
+	events := filepath.Join(home, "session-state", id, "events.jsonl") // the agent's own
+	require.NoError(t, os.MkdirAll(filepath.Dir(events), 0o700))
+	require.NoError(t, os.WriteFile(events, []byte("{}\n"), 0o600))
+	require.NoError(t, os.Remove(file[1:])) // a cleanup took it meanwhile
 	again, err := Start(context.Background(), d, handlers.StartRequest{Workbench: w.wb, Target: ptr(tid), OpenExisting: true})
 	require.NoError(t, err)
 	assert.Equal(t, got.SessionID, again.SessionID)
@@ -71,12 +74,12 @@ func TestPerSessionAgentStartsAndResumes(t *testing.T) {
 	assert.FileExists(t, file[1:])
 }
 
-// A first launch that failed before the agent created its session is started
-// again with the id, not resumed; a transcript the row knows is resumed
-// whatever the disk says.
+// A first launch that failed, or ended with no prompt (the agent leaves an
+// empty session folder), is started again with the id, not resumed; a
+// transcript the row knows is resumed whatever the disk says.
 func TestPerSessionAgentThatNeverRanStartsAnew(t *testing.T) {
 	w := newWorld(t)
-	d, _, _ := w.perSessionDeps()
+	d, _, home := w.perSessionDeps()
 	tid := w.target("Ship it")
 	got, err := Start(context.Background(), d, handlers.StartRequest{
 		Workbench: w.wb, Target: ptr(tid), Agent: perSessionKind, Place: "folder"})
@@ -90,9 +93,61 @@ func TestPerSessionAgentThatNeverRanStartsAnew(t *testing.T) {
 		return w.ranArgv(got.SessionID)[:2]
 	}
 	assert.Equal(t, []string{"--session-id", id}, again())
+	require.NoError(t, os.MkdirAll(filepath.Join(home, "session-state", id), 0o700))
+	assert.Equal(t, []string{"--session-id", id}, again())
 	_, err = w.db.Exec(`UPDATE terminal_sessions SET agent_transcript_path = '/opt/acme/events.jsonl' WHERE id = ?`, got.SessionID)
 	require.NoError(t, err)
 	assert.Equal(t, []string{"--resume", id}, again())
+}
+
+// The run's mark alone, with no transcript path and nothing in the agent's
+// home, resumes; a home that is gone resumes a marked row and says so for a
+// row without a run, whose new conversation starts. The sentence goes with
+// the reason.
+func TestPerSessionAgentTheRowsMarkResumes(t *testing.T) {
+	w := newWorld(t)
+	d, _, home := w.perSessionDeps()
+	tid := w.target("Ship it")
+	got, err := Start(context.Background(), d, handlers.StartRequest{
+		Workbench: w.wb, Target: ptr(tid), Agent: perSessionKind, Place: "folder"})
+	require.NoError(t, err)
+	row := got.SessionID
+	id := w.row(row).claudeID
+	w.ranArgv(row)
+	const doubt = "could not check for an earlier"
+	assert.NotContains(t, w.startNotice(row), doubt, "a first launch")
+	again := func() []string {
+		w.reapAll()
+		_, err := Start(context.Background(), d, handlers.StartRequest{Workbench: w.wb, Target: ptr(tid), OpenExisting: true})
+		require.NoError(t, err)
+		return w.ranArgv(row)[:2]
+	}
+	require.NoError(t, os.RemoveAll(home))
+	for range 2 {
+		assert.Equal(t, []string{"--session-id", id}, again())
+		assert.Equal(t, 1, strings.Count(w.startNotice(row), doubt), w.startNotice(row))
+		assert.Contains(t, w.startNotice(row), home)
+	}
+	ok, err := w.db.MarkTerminalAgentRun(row, w.wb, id, time.Now(), "")
+	require.NoError(t, err)
+	require.True(t, ok)
+	for range 2 {
+		assert.Equal(t, []string{"--resume", id}, again())
+		assert.NotContains(t, w.startNotice(row), doubt)
+	}
+}
+
+// Not knowing counts as a run: a row that is gone, or holds another
+// conversation, and a database that does not answer.
+func TestConversationRan(t *testing.T) {
+	w := newWorld(t)
+	row, ctx := w.perSessionRow(), context.Background()
+	assert.False(t, ConversationRan(ctx, w.db, row, perSessionID))
+	assert.True(t, ConversationRan(ctx, w.db, row, "00000000-0000-4000-8000-000000000042"))
+	assert.True(t, ConversationRan(ctx, w.db, row+1, perSessionID))
+	cancelled, cancel := context.WithCancel(ctx)
+	cancel()
+	assert.True(t, ConversationRan(cancelled, w.db, row, perSessionID))
 }
 
 // A saved row whose launch host is not ready is failed with that reason,

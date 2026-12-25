@@ -9,16 +9,20 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
+	"time"
 
 	"watchtower/internal/db"
 	"watchtower/internal/devpack"
 	"watchtower/internal/harness"
 	"watchtower/internal/harness/codex"
+	"watchtower/internal/harness/harnesstest"
 	"watchtower/internal/sessionagent"
 )
 
@@ -820,6 +824,51 @@ func useCopilotBinary(t *testing.T, bin string) string {
 		Home:   func() string { return home },
 	}}
 	return home
+}
+
+// signalled runs f, sends this process SIGTERM once the login shell f waits
+// for is up, and returns f's error; f must end well before the lookup's own
+// limit. The test's handler keeps the signal from ending the test binary.
+func signalled(t *testing.T, hung *harnesstest.HungShell, f func() error) error {
+	t.Helper()
+	sig := make(chan os.Signal, 1)
+	signal.Notify(sig, syscall.SIGTERM)
+	t.Cleanup(func() { signal.Stop(sig) })
+	var got error
+	done := make(chan struct{})
+	go func() { defer close(done); got = f() }()
+	if err := hung.Started(); err != nil {
+		t.Fatal(err)
+	}
+	start := time.Now()
+	if err := syscall.Kill(os.Getpid(), syscall.SIGTERM); err != nil {
+		t.Fatal(err)
+	}
+	if err := hung.Join(done); err != nil {
+		t.Fatal(err)
+	}
+	if took := time.Since(start); took > harness.LoginShellTimeout/2 {
+		t.Errorf("ended %s after the signal", took)
+	}
+	return got
+}
+
+// SIGTERM ends a status that waits for a hung login shell: an error and no
+// JSON, never a status that says the agent is not there.
+func TestIntegrateStatus_SIGTERMEndsAHungLookup(t *testing.T) {
+	useFakeWorkbenchClaude(t)
+	useFakeCmdCodex(t)
+	launchArgsOverrides = nil // useFakeWorkbenchClaude restores it
+	p := testWorkbench(t)
+	hung := harnesstest.SetHungLoginShell(t)
+	var out bytes.Buffer
+	err := signalled(t, hung, func() error { return runWorkbenchStatus(context.Background(), &out, p, true) })
+	if !errors.Is(err, context.Canceled) || out.Len() != 0 {
+		t.Fatalf("err = %v, output %q", err, out.String())
+	}
+	if err := hung.Gone(); err != nil {
+		t.Fatal(err)
+	}
 }
 
 // Every session agent has a row, whatever this command knows of it.

@@ -230,15 +230,12 @@ func (Module) InstallUser(e harness.Env, cli string) error {
 	if cli == "" {
 		return errNoCLI
 	}
+	mkdir := os.MkdirAll
 	if h := e.LaunchHome; h != nil && (h.Chosen || !h.LoginKnown) {
-		// Mkdir of the folder in it, no look first: it fails without the home.
-		err := os.Mkdir(filepath.Dir(path), 0o700)
-		if errors.Is(err, fs.ErrNotExist) {
-			return errHomeMissing
-		}
-		if err != nil && !errors.Is(err, fs.ErrExist) {
-			return fmt.Errorf("copilot: creating the hook folder: %w", err)
-		}
+		mkdir = os.Mkdir // no look first: it fails without the home
+	}
+	if err := mkdir(filepath.Dir(path), 0o700); err != nil && !errors.Is(err, fs.ErrExist) {
+		return hookFolderError(err)
 	}
 	removeStaleHookTemps(filepath.Dir(path))
 	want := renderHookFile(cli)
@@ -252,18 +249,27 @@ func (Module) InstallUser(e harness.Env, cli string) error {
 		}
 		beforeHookFilePublish()
 		if have != nil {
-			return publish(path, want, func(tmp, path string) error {
+			return hookFolderError(publish(path, want, func(tmp, path string) error {
 				if _, err := readOwnHookFile(path); err != nil {
 					return err
 				}
 				return renameFile(tmp, path)
-			})
+			}))
 		}
 		if err = publish(path, want, linkFile); !errors.Is(err, fs.ErrExist) {
-			return err
+			return hookFolderError(err)
 		}
 	}
 	return errHookFileBusy
+}
+
+// hookFolderError is err, errHomeMissing when the folder is not there: at
+// the start, or gone since. It is not made a second time.
+func hookFolderError(err error) error {
+	if errors.Is(err, fs.ErrNotExist) {
+		return errHomeMissing
+	}
+	return err
 }
 
 // hookTempRe is a temp file publish made beside the hook file: os.CreateTemp
@@ -299,12 +305,13 @@ func (Module) RemoveUser(e harness.Env) error {
 		return errNoHome
 	}
 	paths := []string{path}
-	for _, home := range recordedHomes(e.LaunchDir) {
+	homes, err := recordedHomes(e.LaunchDir)
+	for _, home := range homes {
 		if p := filepath.Join(home, "hooks", hookFileName); p != path {
 			paths = append(paths, p)
 		}
 	}
-	var errs []error
+	errs := []error{err}
 	for _, path := range paths {
 		removeStaleHookTemps(filepath.Dir(path))
 		if _, err := readOwnHookFile(path); err != nil {

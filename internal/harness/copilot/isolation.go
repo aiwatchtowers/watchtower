@@ -57,10 +57,6 @@ var keptVars = map[string]bool{
 // workbench row, no COPILOT_ variable outside keptVars. Without the row
 // dropped, a hook of the organization's could write the state of a call made
 // inside a workbench terminal to that terminal's session.
-//
-// Our MCP server has a new name in each call, and Copilot keeps its tool
-// definitions (~78 KB) in the owner's cache under that name, one file per
-// call. Its help documents "false" as neither read nor kept.
 func childEnv(ctx context.Context, base []string) []string {
 	env := make([]string, 0, len(base)+4)
 	for _, kv := range aiconsent.OwnerEnv(base) {
@@ -71,7 +67,7 @@ func childEnv(ctx context.Context, base []string) []string {
 		env = append(env, kv)
 	}
 	env = append(env, aiconsent.ChildEnv(ctx)...)
-	return append(env, "COPILOT_MCP_TOOL_CACHE=false", "PATH="+richPATH(loginPATH()))
+	return append(env, noToolCache, "PATH="+richPATH(loginPATH()))
 }
 
 // envValue is the value of name in env, the last one when it is there twice.
@@ -117,3 +113,9 @@ func callFolder(root string) (dir, work string, remove func(), err error) {
 	}
 	return dir, work, remove, nil
 }
+
+// noToolCache keeps our MCP server's tool definitions (~64-78 KB) out of
+// Copilot's own cache in the owner's Library: without it each LLM call and
+// each session id leaves one more file there. Copilot's help documents
+// "false" as neither read nor kept.
+const noToolCache = "COPILOT_MCP_TOOL_CACHE=false"

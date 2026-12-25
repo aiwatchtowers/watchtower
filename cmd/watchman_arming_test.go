@@ -1051,7 +1051,8 @@ func TestWatchmanGuardHookWarnings_OneHomeLookup(t *testing.T) {
 	require.NoError(t, os.Remove(filepath.Join(dir, "asked")))
 	gone, cancel := context.WithCancel(t.Context())
 	cancel()
-	assert.Contains(t, warn(gone), head)
+	var none string
+	require.ErrorIs(t, watchmanGuardHookWarnings(gone, d, rows, &none), context.Canceled, "an interrupted arming ends")
 	assert.NoFileExists(t, filepath.Join(dir, "asked"))
 
 	orig := launchArgsOverrides
@@ -1063,6 +1064,23 @@ func TestWatchmanGuardHookWarnings_OneHomeLookup(t *testing.T) {
 		return home
 	}}}
 	assert.Equal(t, 1, strings.Count(warn(t.Context()), head))
+}
+
+// SIGTERM during a hung lookup ends the arming before anything is armed, and
+// takes the login shell along.
+func TestWatchmanGuardHookWarnings_SIGTERMEndsAHungLookup(t *testing.T) {
+	wb, _ := watchmanFixture(t)
+	tid := goalTarget(t, wb)
+	armSession(t, wb, "copilot", tid, false)
+	var path string
+	d := openAgentsTestMain(t, &path)
+	hung := harnesstest.SetHungLoginShell(t)
+	var out string
+	err := signalled(t, hung, func() error {
+		return watchmanGuardHookWarnings(context.Background(), d, []db.WatchmanArming{{Scope: "target", RefID: tid}}, &out)
+	})
+	require.ErrorIs(t, err, context.Canceled)
+	require.NoError(t, hung.Gone())
 }
 
 // Arming looks for the hook file where each covered session was launched,

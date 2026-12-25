@@ -95,7 +95,7 @@ type Adapter interface {
 	// TerminalLaunch.exitMessage for exit 127).
 	NotFoundMessage() string
 	// StoresTranscriptPath reports that the row keeps the transcript path
-	// the agent's SessionStart reported (agent_transcript_path), which
+	// the agent's SessionStart or Stop reported (agent_transcript_path), which
 	// LoadSession reads.
 	StoresTranscriptPath() bool
 	// Binary is the executable this agent would run: its configured path
@@ -109,7 +109,7 @@ type Adapter interface {
 type Row struct {
 	// SessionID is the agent's own session id (agent_session_id).
 	SessionID string
-	// TranscriptPath is the path the agent's SessionStart hook reported
+	// TranscriptPath is the path the agent's SessionStart or Stop hook reported
 	// (agent_transcript_path); "" when none.
 	TranscriptPath string
 	// Home is the agent's home directory (Adapter.Home).

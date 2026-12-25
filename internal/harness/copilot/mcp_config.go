@@ -42,6 +42,13 @@ func writeMCPConfig(runtimeDir, sessionID string, cfg []byte) (string, error) {
 	return path, nil
 }
 
+// launchedBefore reports that a launch of session was made before: every
+// launch writes its MCP file, before Copilot starts.
+func launchedBefore(runtimeDir, sessionID string) bool {
+	_, err := os.Lstat(mcpConfigPath(runtimeDir, sessionID))
+	return err == nil
+}
+
 // maxMCPConfigBytes bounds the read of a session's MCP file: ours is under a
 // few KB.
 const maxMCPConfigBytes = 1 << 20
@@ -51,13 +58,22 @@ const maxMCPConfigBytes = 1 << 20
 // of its own (a new conversation inside Copilot, which has another id) has
 // the recorded home that holds it. "" when none is known.
 func recordedHome(runtimeDir, sessionID string) string {
+	return recordedHomeIn(runtimeDir, sessionID, func() []string {
+		homes, _ := recordedHomes(runtimeDir) // unreadable: no record
+		return homes
+	})
+}
+
+// recordedHomeIn is recordedHome with the recorded homes from homes, which
+// is asked only for a session with no record of its own.
+func recordedHomeIn(runtimeDir, sessionID string, homes func() []string) string {
 	if runtimeDir == "" || !terminal.IsSessionID(sessionID) {
 		return ""
 	}
 	if home := homeInConfig(mcpConfigPath(runtimeDir, sessionID)); home != "" {
 		return home
 	}
-	for _, home := range recordedHomes(runtimeDir) {
+	for _, home := range homes() {
 		if holdsSession(home, sessionID) {
 			return home
 		}
@@ -65,12 +81,19 @@ func recordedHome(runtimeDir, sessionID string) string {
 	return ""
 }
 
-// recordedHomes are the homes the MCP files in runtimeDir record, sorted.
-func recordedHomes(runtimeDir string) []string {
+// readLaunchDir is os.ReadDir; a test seam that counts the reads.
+var readLaunchDir = os.ReadDir
+
+// recordedHomes are the homes the MCP files in runtimeDir record, sorted;
+// none without the folder.
+func recordedHomes(runtimeDir string) ([]string, error) {
 	if runtimeDir == "" {
-		return nil
+		return nil, nil
 	}
-	entries, _ := os.ReadDir(runtimeDir) // unreadable: no record
+	entries, err := readLaunchDir(runtimeDir)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return nil, fmt.Errorf("copilot: reading the launch files: %w", err)
+	}
 	var homes []string
 	for _, e := range entries {
 		if strings.HasPrefix(e.Name(), mcpPrefix) && strings.HasSuffix(e.Name(), mcpSuffix) {
@@ -80,7 +103,7 @@ func recordedHomes(runtimeDir string) []string {
 		}
 	}
 	slices.Sort(homes)
-	return slices.Compact(homes)
+	return slices.Compact(homes), nil
 }
 
 // homeInConfig is the home the MCP file at path records, "" for no such

@@ -17,3 +17,10 @@ type ToolDenier interface {
 type ForeignHookRunner interface {
 	RunsForeignHooks()
 }
+
+// StopTranscriptReporter is a session agent whose transcript path comes with
+// its Stop event, not with SessionStart (GitHub Copilot CLI). The Stop hook
+// stores it then, for the row's own conversation only.
+type StopTranscriptReporter interface {
+	StopReportsTranscript()
+}

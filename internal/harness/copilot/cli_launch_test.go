@@ -46,7 +46,7 @@ func TestCopilotCLILaunchArgs(t *testing.T) {
 	path := filepath.Join(dir, "copilot-mcp-"+sid+".json")
 	assert.Equal(t, harness.LaunchArgs{Binary: bin, PathPrepend: filepath.Dir(bin),
 		Args: []string{"--additional-mcp-config", "@" + path, "--allow-tool", "watchtower-workbench"},
-		Env:  []string{"COPILOT_HOME=" + home}, Home: &harness.LaunchHome{Dir: home, Chosen: true, LoginKnown: true}, NeverRan: true}, la)
+		Env:  []string{"COPILOT_MCP_TOOL_CACHE=false", "COPILOT_HOME=" + home}, Home: &harness.LaunchHome{Dir: home, Chosen: true, LoginKnown: true}, NeverRan: true}, la)
 	raw, err := os.ReadFile(path)
 	require.NoError(t, err)
 	assert.JSONEq(t, `{"mcpServers":{"watchtower-workbench":{"type":"local","command":"/opt/acme app/bin/watchtower",

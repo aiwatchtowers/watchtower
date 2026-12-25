@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -399,6 +400,47 @@ func TestCopilotHookFileBusy(t *testing.T) {
 	linkFile = func(from, to string) error { defer os.Remove(path); return prevLink(from, to) }
 	require.ErrorIs(t, Module{}.InstallUser(e, fakeWatchtower), errHookFileBusy)
 	assert.Equal(t, 3, looks)
+}
+
+// A home that goes while its hook file is installed is not made again, one
+// the install made itself included.
+func TestCopilotHookFileHomeGoneMeanwhile(t *testing.T) {
+	for name, launch := range map[string]*harness.LaunchHome{
+		"chosen": {Chosen: true, LoginKnown: true}, "not a launch": nil,
+	} {
+		for _, old := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s, old file %v", name, old), func(t *testing.T) {
+				home := ownHomes(t)
+				setLoginHome(t, "", true)
+				require.NoError(t, os.MkdirAll(home, 0o700))
+				e := harness.Env{LaunchHome: launch}
+				if launch != nil {
+					launch.Dir = home
+				}
+				if old {
+					require.NoError(t, Module{}.InstallUser(e, "/opt/acme/old/watchtower"))
+				}
+				prev := beforeHookFilePublish
+				t.Cleanup(func() { beforeHookFilePublish = prev })
+				beforeHookFilePublish = func() { require.NoError(t, os.RemoveAll(home)) }
+				require.ErrorIs(t, Module{}.InstallUser(e, fakeWatchtower), errHomeMissing)
+				assert.NoDirExists(t, home)
+			})
+		}
+	}
+}
+
+// A folder of launch files that cannot be read is an error of the removal,
+// which cleans the home in use all the same; a missing one is none.
+func TestCopilotRemoveUserUnreadableRecords(t *testing.T) {
+	e, path := hookFileWith(t, nil)
+	require.NoError(t, Module{}.InstallUser(e, fakeWatchtower))
+	e.LaunchDir = filepath.Join(t.TempDir(), "launch")
+	require.NoError(t, os.WriteFile(e.LaunchDir, nil, 0o600)) // no folder
+	require.ErrorContains(t, Module{}.RemoveUser(e), "reading the launch files")
+	assert.NoFileExists(t, path)
+	require.NoError(t, os.Remove(e.LaunchDir))
+	require.NoError(t, Module{}.RemoveUser(e))
 }
 
 // The hooks are in place only when the file is there, ours, today's, and

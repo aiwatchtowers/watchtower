@@ -189,6 +189,7 @@ func TestWithHookNotice(t *testing.T) {
 	agent, err := harness.Lookup(perSessionKind)
 	require.NoError(t, err)
 	old, now := hookNotice(agent, errors.New("a: b. c")), hookNotice(agent, errors.New("other"))
+	doubt := checkNotice(agent, "the folder /opt/acme is not there")
 	for name, c := range map[string]struct{ held, sentence, want string }{
 		"nothing":            {"", "", ""},
 		"kept as it is":      {"Placed.  Twice", "", "Placed.  Twice"},
@@ -200,6 +201,9 @@ func TestWithHookNotice(t *testing.T) {
 		"replaced":           {"Placed. " + old, now, "Placed. " + now},
 		"before the setup":   {"Placed. " + SetupNotRunPrefix + "make", now, "Placed. " + now + " " + SetupNotRunPrefix + "make"},
 		"cleared before it":  {"Placed. " + old + " " + SetupNotRunPrefix + "make", "", "Placed. " + SetupNotRunPrefix + "make"},
+		"both kinds":         {"Placed. " + old + " " + doubt + " " + SetupNotRunPrefix + "make", doubt, "Placed. " + doubt + " " + SetupNotRunPrefix + "make"},
+		"the doubt cleared":  {"Placed. " + doubt, "", "Placed."},
+		"both cleared":       {old + " " + doubt, "", ""},
 		"another agent's":    {"Watchtower's Acme hooks are not installed, x", "", "Watchtower's Acme hooks are not installed, x"},
 	} {
 		assert.Equal(t, c.want, withHookNotice(c.held, agent, c.sentence), name)
@@ -246,7 +250,7 @@ func TestPlanLaunchHungLoginShell(t *testing.T) {
 	require.NoError(t, err)
 	assert.NoFileExists(t, filepath.Join(asked, "asked"))
 	assert.Equal(t, home, la.Home.Dir)
-	assert.Empty(t, la.Env, "a guess is not pinned")
+	assert.Equal(t, []string{"COPILOT_MCP_TOOL_CACHE=false"}, la.Env, "a guess is not pinned")
 	assert.FileExists(t, filepath.Join(home, "hooks", "watchtower.json"))
 }
 

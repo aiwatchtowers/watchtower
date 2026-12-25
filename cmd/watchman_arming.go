@@ -6,10 +6,13 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"os"
 	"os/exec"
+	"os/signal"
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -316,7 +319,15 @@ func watchmanGuardHookWarnings(ctx context.Context, database *db.DB, rows []db.W
 			e := sessionEnv(launchEnv(nil), database, row.AgentSessionID.String)
 			if r, ok := hooks.(harness.LaunchHomes); ok {
 				if homes[s.Kind] == nil {
-					home := r.ResolveLaunchHome(ctx, e)
+					// The login shell is in a group of its own: a signal has
+					// to end it here. Nothing is armed yet.
+					lookup, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
+					home := r.ResolveLaunchHome(lookup, e)
+					err := lookup.Err()
+					stop()
+					if err != nil {
+						return fmt.Errorf("finding %s's folder: %w", name, err)
+					}
 					homes[s.Kind] = &home
 				}
 				e.LaunchHome = homes[s.Kind]

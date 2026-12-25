@@ -211,6 +211,10 @@ type SessionLaunch struct {
 	// must see (the row id, the run, the background AI origin), for an
 	// agent not known to pass its own environment on.
 	Env []string
+	// Ran: the row that starts SessionID knows a run of it, or could not be
+	// asked (sessionstart.ConversationRan). The launch then never answers
+	// NeverRan.
+	Ran bool
 }
 
 // PerSessionLaunch reports a module whose launch flags are made for one
@@ -230,10 +234,15 @@ type LaunchArgs struct {
 	// Env are NAME=value entries the agent must start with, over whatever
 	// the login shell's profile sets (a home folder; never a secret).
 	Env []string `json:"env,omitempty"`
-	// NeverRan: the agent holds no trace of the session, so there is nothing
-	// to resume and a reopen starts it with its id instead. False when that
-	// is not certain.
+	// NeverRan: the row knows no run of the session (SessionLaunch.Ran) and
+	// the agent's homes hold no trace of it, so there is nothing to resume and
+	// a reopen starts it with its id instead. False when a home could not be
+	// read: the agent then says itself that the session is lost.
 	NeverRan bool `json:"never_ran,omitempty"`
+	// Unchecked, with NeverRan, is why an earlier conversation could still
+	// exist where the lookup could not see it, in words for the owner; "" when
+	// there is no such doubt, a session's first launch included.
+	Unchecked string `json:"-"`
 	// Home is the agent's home this session's launch uses, nil when it names
 	// none: the caller installs the user-level setup there (Env.LaunchHome).
 	// It differs from the Env.LaunchHome the launch got when the session's

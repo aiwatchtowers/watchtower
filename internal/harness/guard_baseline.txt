@@ -114,7 +114,6 @@ cmd/integrate_workbench.go | ident claude | 1
 cmd/integrate_workbench.go | ident codex | 17
 cmd/integrate_workbench.go | ident codexAppServerFor | 2
 cmd/integrate_workbench.go | ident codexAppServerStart | 2
-cmd/integrate_workbench.go | ident codexCtx | 3
 cmd/integrate_workbench.go | ident codexErr | 2
 cmd/integrate_workbench.go | ident codexFindBinary | 2
 cmd/integrate_workbench.go | ident codexShutdownContext | 3

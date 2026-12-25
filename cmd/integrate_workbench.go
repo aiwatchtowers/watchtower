@@ -684,10 +684,10 @@ func runWorkbenchStatus(ctx context.Context, w io.Writer, p *db.Workbench, asJSO
 	if err != nil {
 		return err
 	}
-	codexCtx, cancel := codexShutdownContext(ctx)
+	statusCtx, cancel := codexShutdownContext(ctx)
 	defer cancel()
-	resolve, srv := codexStatusSources(codexCtx, nil, o)
-	cs, err := codex.StatusCodex(codexCtx, o, resolve, srv)
+	resolve, srv := codexStatusSources(statusCtx, nil, o)
+	cs, err := codex.StatusCodex(statusCtx, o, resolve, srv)
 	if err != nil {
 		return err
 	}
@@ -696,10 +696,14 @@ func runWorkbenchStatus(ctx context.Context, w io.Writer, p *db.Workbench, asJSO
 		parts[i].RepairArgv = integrateRepairArgv(harness.ID(parts[i].ID), p.ID)
 	}
 	if asJSON {
+		agents := statusParts(statusCtx, st, parts...)
+		if err := statusCtx.Err(); err != nil {
+			return fmt.Errorf("reading the agents' status: %w", err) // a signal: the lookups said nothing
+		}
 		enc := json.NewEncoder(w)
 		enc.SetIndent("", "  ")
 		return enc.Encode(workbenchStatusJSON{
-			Agents:      statusParts(ctx, st, parts...),
+			Agents:      agents,
 			WorkbenchID: p.ID, Folder: p.FolderPath,
 			Skill: string(st.Skill.State), SkillPath: st.Skill.Path,
 			Hook: st.Hook, StopHook: st.StopHook, MCP: st.MCP, ClaudeFound: st.CLIFound,
