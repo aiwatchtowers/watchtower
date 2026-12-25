@@ -335,7 +335,7 @@ var adapters = []*Adapter{
 		// for a registered provider stay red until then.
 		Name:     "opencode",
 		Provider: "opencode",
-		Caps:     Caps{FailureSignal: "none", InterruptSignal: "none", SubagentFeed: true},
+		Caps:     Caps{FailureSignal: "none", InterruptSignal: "none", SubagentFeed: true, Analytics: true},
 		Session:  opencodeSession,
 	},
 }

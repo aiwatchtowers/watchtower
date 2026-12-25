@@ -231,6 +231,9 @@ func imageBytes(data string) (int64, bool) {
 	return int64(math.Round(tokens * imageBytesPerToken)), true
 }
 
+// ErrorClass is errorClass for a harness module's own importer.
+func ErrorClass(text string) string { return errorClass(text) }
+
 // errorClass classifies a failed tool result's text. A Bash failure
 // ("Exit code N" followed by the command's output) is exit_code first, so
 // words inside that output never pick a tool-level class; for every other

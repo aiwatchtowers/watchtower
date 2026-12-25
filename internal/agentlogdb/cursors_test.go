@@ -1,0 +1,144 @@
+package agentlogdb
+
+import (
+	"context"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/pressly/goose/v3"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+const pulledAgent = "opencode"
+
+func openPulled(t *testing.T) *DB {
+	t.Helper()
+	d, err := Open(filepath.Join(t.TempDir(), "agentlog.db"))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = d.Close() })
+	return d
+}
+
+func pulledBatch(key string, cost float64) AgentLogBatch {
+	wb := int64(1)
+	return AgentLogBatch{
+		Sessions: []AgentLogSession{{SessionUUID: "ses_1", Agent: pulledAgent, FolderPath: "/work", HomeCWD: "/work",
+			SourcePath: "opencode:ses_1", StartedAt: "2026-12-01T10:00:00.000Z", EndedAt: "2026-12-01T10:01:00.000Z", ProjectID: &wb}},
+		Events: []AgentLogEvent{{SessionUUID: "ses_1", Key: key, Kind: "api_call", TS: "2026-12-01T10:00:00.000Z", Name: "p/m",
+			InputTokens: 10, OutputTokens: 5, CostUSD: cost, PriceVersion: PriceReported}},
+	}
+}
+
+func cursorAt(msg string, idle time.Time) AgentLogCursor {
+	return AgentLogCursor{Agent: pulledAgent, SessionID: "ses_1", LastMessageID: msg, ImportedAt: CursorStamp(idle.Add(time.Second)), IdleAt: CursorStamp(idle)}
+}
+
+func eventCount(t *testing.T, d *DB) (n int) {
+	t.Helper()
+	require.NoError(t, d.QueryRow(`SELECT COUNT(*) FROM agent_log_events`).Scan(&n))
+	return n
+}
+
+// Two writers (the daemon and a manual `agents scan`) that read the same
+// cursor: the first to commit wins, the second writes no row at all.
+func TestApplyPulledBatch_LoserWritesNothing(t *testing.T) {
+	d := openPulled(t)
+	idle := time.Date(2026, 12, 1, 10, 1, 0, 0, time.UTC)
+	won, err := d.ApplyPulledBatch(pulledBatch("a", 0), AgentLogCursor{}, cursorAt("m1", idle))
+	require.NoError(t, err)
+	assert.True(t, won)
+	lost, err := d.ApplyPulledBatch(pulledBatch("b", 0), AgentLogCursor{}, cursorAt("m0", idle.Add(-time.Minute)))
+	require.NoError(t, err)
+	assert.False(t, lost)
+	assert.Equal(t, 1, eventCount(t, d))
+	cs, err := d.AgentLogCursors(pulledAgent)
+	require.NoError(t, err)
+	assert.Equal(t, map[string]AgentLogCursor{"ses_1": cursorAt("m1", idle)}, cs)
+
+	won, err = d.ApplyPulledBatch(pulledBatch("b", 0), cs["ses_1"], cursorAt("m2", idle.Add(time.Minute)))
+	require.NoError(t, err)
+	assert.True(t, won)
+	assert.Equal(t, 2, eventCount(t, d))
+}
+
+// Rows and cursor are one transaction: a row that cannot be written leaves
+// the cursor where it was.
+func TestApplyPulledBatch_FailedRowKeepsCursor(t *testing.T) {
+	d := openPulled(t)
+	b := pulledBatch("a", 0)
+	b.Events[0].SessionUUID = "ses_unknown" // refused by the foreign key
+	_, err := d.ApplyPulledBatch(b, AgentLogCursor{}, cursorAt("m1", time.Unix(1, 0)))
+	require.Error(t, err)
+	cs, err := d.AgentLogCursors(pulledAgent)
+	require.NoError(t, err)
+	assert.Empty(t, cs)
+}
+
+func TestTouchAgentLogCursor_MovesOnlyTheAttempt(t *testing.T) {
+	d := openPulled(t)
+	idle := time.Date(2026, 12, 1, 10, 1, 0, 0, time.UTC)
+	require.NoError(t, d.TouchAgentLogCursor(pulledAgent, "ses_1", "2026-12-01T09:00:00.000Z"))
+	won, err := d.ApplyPulledBatch(pulledBatch("a", 0), AgentLogCursor{}, cursorAt("m1", idle))
+	require.NoError(t, err)
+	assert.True(t, won, "a touched conversation is still at its start")
+	require.NoError(t, d.TouchAgentLogCursor(pulledAgent, "ses_1", "2026-12-02T09:00:00.000Z"))
+	cs, err := d.AgentLogCursors(pulledAgent)
+	require.NoError(t, err)
+	want := cursorAt("m1", idle)
+	want.ImportedAt = "2026-12-02T09:00:00.000Z"
+	assert.Equal(t, want, cs["ses_1"])
+}
+
+// The agent's own cost, 0 included, survives every price table version and
+// is never marked estimated.
+func TestReportedCostSurvivesReprice(t *testing.T) {
+	d := openPulled(t)
+	b := pulledBatch("paid", 0.25)
+	b.Events = append(b.Events, pulledBatch("free", 0).Events...)
+	_, err := d.ApplyPulledBatch(b, AgentLogCursor{}, cursorAt("m1", time.Unix(1, 0)))
+	require.NoError(t, err)
+	n, err := d.RepriceAgentLogEvents(1<<20, func(string, string, string, int64, int64, int64, int64, int64) (float64, bool) { return 99, false })
+	require.NoError(t, err)
+	assert.Zero(t, n)
+	var sum float64
+	var estimated int
+	require.NoError(t, d.QueryRow(`SELECT SUM(cost_usd), SUM(cost_estimated) FROM agent_log_events`).Scan(&sum, &estimated))
+	assert.InDelta(t, 0.25, sum, 1e-9)
+	assert.Zero(t, estimated)
+}
+
+// A pulled session has no file row; its cursor says its rows carry the v2
+// facts, so the report's Trouble block counts it.
+func TestReportSessions_PulledSessionHasFacts(t *testing.T) {
+	d := openPulled(t)
+	_, err := d.ApplyPulledBatch(pulledBatch("a", 0), AgentLogCursor{}, cursorAt("m1", time.Unix(1, 0)))
+	require.NoError(t, err)
+	ss, err := d.reportSessions(t.Context(), 1, "1 = 1")
+	require.NoError(t, err)
+	require.Len(t, ss, 1)
+	assert.True(t, ss[0].Facts)
+	assert.False(t, ss[0].OldFormat)
+}
+
+// Migration 00007 down removes the cursors only: a build before it reads the
+// file as it did.
+func TestMigration00007_Down(t *testing.T) {
+	d := openUpTo(t, filepath.Join(t.TempDir(), "agentlog.db"), 7)
+	t.Cleanup(func() { _ = d.Close() })
+	next := AgentLogCursor{Agent: "opencode", SessionID: "ses_1", LastMessageID: "msg_1"}
+	applied, err := d.ApplyPulledBatch(AgentLogBatch{Sessions: []AgentLogSession{{SessionUUID: "ses_1", Agent: "opencode",
+		FolderPath: "/w", HomeCWD: "/w", SourcePath: "opencode:ses_1"}}}, AgentLogCursor{}, next)
+	require.NoError(t, err)
+	require.True(t, applied)
+	p, err := goose.NewProvider(goose.DialectSQLite3, d.DB, migrationsUpTo(t, 7), goose.WithDisableGlobalRegistry(true))
+	require.NoError(t, err)
+	_, err = p.DownTo(context.Background(), 6)
+	require.NoError(t, err)
+
+	var tables, sessions int
+	require.NoError(t, d.QueryRow(`SELECT (SELECT COUNT(*) FROM sqlite_master WHERE name = 'agent_log_cursors'),
+		(SELECT COUNT(*) FROM agent_log_sessions)`).Scan(&tables, &sessions))
+	assert.Equal(t, []int{0, 1}, []int{tables, sessions})
+}

@@ -43,7 +43,7 @@ type AgentReportSession struct {
 	SessionUUID, StartedAt, EndedAt, Model, GitBranch string
 	Agent                                             string // "claude" or "codex"
 	OldFormat                                         bool   // some source file has parser_version < 2 (a present one clears on its next scan)
-	Facts                                             bool   // every source file has parser_version >= 3, so the v2 facts were measured
+	Facts                                             bool   // every source file has parser_version >= 3, or the session was pulled (it has a cursor): the v2 facts were measured
 }
 
 // AgentReportSessions lists a workbench's sessions of agent ("" = every agent)
@@ -95,6 +95,7 @@ func (d *DB) reportSessions(ctx context.Context, projectID int64, where string, 
 			EXISTS (SELECT 1 FROM files WHERE files.session_uuid = s.session_uuid)
 				AND NOT EXISTS (SELECT 1 FROM files WHERE files.session_uuid = s.session_uuid
 				AND files.parser_version < ?)
+				OR EXISTS (SELECT 1 FROM agent_log_cursors c WHERE c.agent = s.agent AND c.session_id = s.session_uuid)
 		FROM agent_log_sessions s
 		WHERE s.project_id = ? AND `+where+`
 		ORDER BY s.started_at, s.session_uuid`, args,

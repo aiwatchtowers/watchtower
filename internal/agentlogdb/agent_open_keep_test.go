@@ -97,8 +97,7 @@ func TestMigration00006_KeepsWhat00004And00005Added(t *testing.T) {
 	require.Contains(t, strings.Join(before, "\n"), "idx_agent_log_events_kind_ts")
 	require.NoError(t, raw.Close())
 
-	d, err := Open(path)
-	require.NoError(t, err)
+	d := openUpTo(t, path, 6)
 	t.Cleanup(func() { _ = d.Close() })
 	assert.Equal(t, before, dumpAll(t, d.DB))
 

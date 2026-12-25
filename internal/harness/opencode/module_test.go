@@ -13,6 +13,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"watchtower/internal/agentlog"
 	"watchtower/internal/harness"
 	"watchtower/internal/providers/caps"
 	"watchtower/internal/sessionagent"
@@ -47,7 +48,7 @@ func TestOpenCodeModuleInfo(t *testing.T) {
 	assert.True(t, c.Session.AppSessionID)
 	assert.False(t, c.Session.PermissionWait, "P4")
 	assert.True(t, c.Session.LaunchHooks, "the plugin runs the hooks, not the folder")
-	assert.False(t, c.Session.Analytics, "A1 flips it")
+	assert.True(t, c.Session.Analytics)
 	assert.NotNil(t, c.Session.StateEvents, "the registry JSON carries a list, never null")
 	assert.True(t, c.Session.MidturnInput, "L0-6: Enter after typed text while it works is a steer message")
 	assert.False(t, c.Session.TakesLineWhileWorking(), "no capture shows that every mid-turn form raises a state")
@@ -57,7 +58,8 @@ func TestOpenCodeModuleInfo(t *testing.T) {
 	assert.False(t, has[harness.LLM](h))
 	assert.True(t, has[harness.Feed](h))
 	assert.False(t, has[harness.PlanUsage](h))
-	assert.False(t, has[harness.Analytics](h))
+	assert.True(t, has[harness.Analytics](h))
+	assert.True(t, has[agentlog.AnalyticsPuller](h))
 	assert.False(t, has[harness.Launcher](h))
 	assert.True(t, has[harness.CLILauncher](h))
 	assert.True(t, has[harness.SessionPreparer](h))

@@ -20,6 +20,7 @@ import (
 	"watchtower/internal/agentkind"
 	"watchtower/internal/agentlogdb"
 	"watchtower/internal/db"
+	"watchtower/internal/harness"
 	"watchtower/internal/sessionagent"
 )
 
@@ -33,6 +34,12 @@ type Options struct {
 	Sessions func(sessionagent.Kind) (sessionagent.Adapter, bool)
 	Budget   time.Duration // 0 = unbounded
 	Now      func() time.Time
+	// Env finds the CLI of a module whose conversations are pulled
+	// (AnalyticsPuller); its zero value looks where a launch does.
+	Env harness.Env
+	// LiveRows is the terminal session rows whose program runs now. Without
+	// it, or when it fails, a row that was working is taken to work still.
+	LiveRows func(context.Context) (map[int64]bool, error)
 }
 
 // Result reports what one Scan did.
@@ -47,7 +54,7 @@ type Result struct {
 	Repriced       int            `json:"repriced"`
 	Adopted        int64          `json:"adopted"`
 	Incomplete     bool           `json:"incomplete"`
-	FailedFiles    int            `json:"failed_files"` // files whose read or store failed; retried next scan
+	FailedFiles    int            `json:"failed_files"` // files and pulled conversations whose read or store failed; retried next scan
 	FirstFailure   error          `json:"-"`            // the first of those failures, for the daemon log
 	// CodexRolloutsMissing counts the workbench's codex rows whose rollout
 	// was not found; CodexOutsideWorkbench the rollouts found but not read
@@ -75,7 +82,8 @@ func DefaultClaudeDir() string {
 }
 
 // Scan brings workbench id's analytics up to date: adopt orphaned sessions,
-// read each candidate transcript from its stored offset, mark vanished files,
+// read each candidate transcript from its stored offset, import the
+// conversations a module pulls (AnalyticsPuller), mark vanished files,
 // reprice old rows. Safe to run concurrently with itself (CAS + idempotent keys).
 // One file that fails to read or store is counted in FailedFiles and the scan
 // goes on; Scan returns an error only for setup and bookkeeping failures.
@@ -161,6 +169,10 @@ func Scan(ctx context.Context, main *db.DB, al *agentlogdb.DB, id int64, o Optio
 	}
 	res.Sessions = len(sessions)
 	if err := scanCodexChildren(st, codexFiles, sessions, wb, stop, res); err != nil {
+		return nil, err
+	}
+	pulled := pulledScan{st: st, wb: wb, folders: folders, roots: roots, stop: stop, o: o, res: res}
+	if err := pulled.run(ctx); err != nil {
 		return nil, err
 	}
 	if err := markMissingFiles(al, dirs, present, o.Now(), res); err != nil {

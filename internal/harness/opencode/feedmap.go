@@ -411,23 +411,15 @@ func (m *mapper) message(id, kind string, msg message, when time.Time) {
 // synthetic is OpenCode's own message: a background subagent's result, or a
 // notice shown as a system line.
 func (m *mapper) synthetic(id string, msg message, when time.Time) {
-	body, attrs := msg.Text, map[string]string{}
-	if parts := resultRe.FindStringSubmatch(msg.Text); parts != nil {
-		body = parts[2]
-		for _, a := range resultAttrRe.FindAllStringSubmatch(parts[1], -1) {
-			attrs[a[1]] = a[2]
-		}
-	}
-	body = strings.TrimSpace(body)
-	child := first(msg.Metadata.ChildID, attrs["sessionID"])
-	if !feedID.MatchString(child) || (msg.Metadata.Source != "subagent" && attrs["kind"] != "subagent") {
+	body, attrs := msg.result()
+	child, _, state, ok := msg.subagentResult()
+	if !ok {
 		if body != "" {
 			m.put(sessionfeed.Entry{ID: id, Kind: sessionfeed.KindEvent, At: when, Text: body,
 				Title: first(sessionfeed.ClipSummary(msg.Description), "Notice from OpenCode")})
 		}
 		return
 	}
-	state := first(msg.Metadata.State, attrs["state"], "completed")
 	ref := sessionfeed.SubagentRef{AgentID: child, StartedAt: when}
 	if old, ok := m.marker(child); ok {
 		ref = *old.Subagent
@@ -447,6 +439,28 @@ func (m *mapper) synthetic(id string, msg message, when time.Time) {
 	m.put(sessionfeed.Entry{ID: id, Kind: sessionfeed.KindEvent, EventType: sessionfeed.EventTask, At: when, Title: title, Text: body,
 		Task: &sessionfeed.TaskRef{TaskID: child, ToolUseID: markerPrefix + child, Status: sessionfeed.ClipSummary(state), Summary: title,
 			Result: firstPart(body), Kind: "agent"}})
+}
+
+// result is a synthetic message's text without its background-result tag, and
+// the tag's attributes.
+func (msg message) result() (body string, attrs map[string]string) {
+	body, attrs = msg.Text, map[string]string{}
+	if parts := resultRe.FindStringSubmatch(msg.Text); parts != nil {
+		body = parts[2]
+		for _, a := range resultAttrRe.FindAllStringSubmatch(parts[1], -1) {
+			attrs[a[1]] = a[2]
+		}
+	}
+	return strings.TrimSpace(body), attrs
+}
+
+// subagentResult is the child session a synthetic message brings news of; ok
+// is false for any other message.
+func (msg message) subagentResult() (child, agent, state string, ok bool) {
+	_, attrs := msg.result()
+	child = first(msg.Metadata.ChildID, attrs["sessionID"])
+	ok = feedID.MatchString(child) && (msg.Metadata.Source == "subagent" || attrs["kind"] == "subagent")
+	return child, msg.Metadata.Agent, first(msg.Metadata.State, attrs["state"], "completed"), ok
 }
 
 // firstPart is s's first paragraph, cut to a task result's length.
@@ -493,6 +507,26 @@ type exportItem struct {
 		Created int64 `json:"created"`
 	} `json:"time"`
 }
+
+// take maps one raw message of the export; of one that cannot be read, what
+// names it.
+func (m *mapper) take(raw json.RawMessage) {
+	var msg exportMessage
+	if err := json.Unmarshal(raw, &msg); err != nil {
+		var id string
+		var fields map[string]json.RawMessage
+		if json.Unmarshal(raw, &fields) == nil {
+			_ = json.Unmarshal(fields["id"], &id) // without an id no copy of it is found
+		}
+		m.total++
+		m.open = ""
+		m.odd(id)
+		return
+	}
+	m.exported(msg)
+}
+
+func (m *mapper) foreign() bool { return m.bad > 0 && 2*m.bad >= m.total }
 
 // exported maps one message of the export, with the ids the log's events
 // give the same text.

@@ -238,79 +238,8 @@ func (d *DB) ApplyAgentLogBatch(b AgentLogBatch) (bool, error) {
 		if n, _ := res.RowsAffected(); n == 0 {
 			return errCASLost
 		}
-		for _, s := range b.Sessions {
-			if err := upsertAgentLogSession(tx, s); err != nil {
-				return err
-			}
-		}
-		for _, e := range b.Events {
-			if err := upsertAgentLogEvent(tx, e); err != nil {
-				return err
-			}
-		}
-		owners, err := batchOwners(b.Sessions)
-		if err != nil {
+		if err := applyBatchRows(tx, b); err != nil {
 			return err
-		}
-		for _, r := range b.ToolResults {
-			if _, err := tx.Exec(`UPDATE agent_log_events SET outcome = ?, error_class = ?,
-				lines_added = ?, lines_removed = ?, result_bytes = ?,
-				duration_ms = CAST(ROUND((julianday(?) - julianday(ts)) * 86400000) AS INTEGER)
-				WHERE key = ? AND (? IS NULL OR session_uuid IN (SELECT value FROM json_each(?))) AND (? = '' OR agent_id = ?)`,
-				r.Outcome, r.ErrorClass, r.LinesAdded, r.LinesRemoved, r.ResultBytes, r.TS,
-				"tool:"+r.ToolUseID, owners, owners, b.Lane, b.Lane); err != nil {
-				return fmt.Errorf("pairing tool result: %w", err)
-			}
-			// A result only a replayed copy carries (the owner's transcript
-			// ends before it) still fills a pending row, but never times it.
-			if _, err := tx.Exec(`UPDATE agent_log_events SET outcome = ?, error_class = ?,
-				lines_added = ?, lines_removed = ?, result_bytes = ?
-				WHERE key = ? AND outcome IN ('', 'pending')`, r.Outcome, r.ErrorClass, r.LinesAdded, r.LinesRemoved, r.ResultBytes,
-				"tool:"+r.ToolUseID); err != nil {
-				return fmt.Errorf("filling a replayed tool result: %w", err)
-			}
-			if r.SpawnedAgentID != "" {
-				if _, err := tx.Exec(`UPDATE agent_log_events SET spawned_agent_id = ?, background = ? WHERE key = ?`,
-					r.SpawnedAgentID, r.Background, "tool:"+r.ToolUseID); err != nil {
-					return fmt.Errorf("pairing spawned agent: %w", err)
-				}
-			} else if r.Background {
-				if _, err := tx.Exec(`UPDATE agent_log_events SET background = 1 WHERE key = ?`, "tool:"+r.ToolUseID); err != nil {
-					return fmt.Errorf("pairing background flag: %w", err)
-				}
-			}
-		}
-		for _, sp := range b.Spawns {
-			if _, err := tx.Exec(`UPDATE agent_log_events SET spawned_agent_id = ? WHERE key = ? AND kind = 'tool'`, sp.AgentID, sp.Key); err != nil {
-				return fmt.Errorf("linking spawned agent: %w", err)
-			}
-		}
-		for _, p := range b.ContextParts {
-			if _, err := tx.Exec(`INSERT INTO agent_log_context_parts (session_uuid, agent_id, part, bytes) VALUES (?, ?, ?, ?)
-				ON CONFLICT(session_uuid, agent_id, part) DO UPDATE SET bytes = MAX(bytes, excluded.bytes)`,
-				p.SessionUUID, p.AgentID, p.Part, p.Bytes); err != nil {
-				return fmt.Errorf("upserting context part: %w", err)
-			}
-		}
-		for _, k := range b.SkillListing {
-			if _, err := tx.Exec(`INSERT INTO agent_log_skill_listing (session_uuid, skill, bytes) VALUES (?, ?, ?)
-				ON CONFLICT(session_uuid, skill) DO UPDATE SET bytes = MAX(bytes, excluded.bytes)`,
-				k.SessionUUID, k.Skill, k.Bytes); err != nil {
-				return fmt.Errorf("upserting skill listing: %w", err)
-			}
-		}
-		const subagentInsert = `INSERT INTO agent_log_subagents (session_uuid, agent_id, agent_type, depth, finished)
-				SELECT ?, ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM agent_log_sessions WHERE session_uuid = ?)
-				ON CONFLICT(session_uuid, agent_id) DO UPDATE SET `
-		for _, a := range b.Subagents { // a link whose session row does not exist is skipped (UpsertAgentSubagent's rule)
-			set := `agent_type = excluded.agent_type, depth = excluded.depth, finished = excluded.finished`
-			if a.SpawnLink {
-				set = `depth = MIN(agent_log_subagents.depth, excluded.depth)`
-			}
-			if _, err := tx.Exec(subagentInsert+set,
-				a.SessionUUID, a.AgentID, a.AgentType, a.Depth, a.Finished, a.SessionUUID); err != nil {
-				return fmt.Errorf("upserting subagent: %w", err)
-			}
 		}
 		applied = true
 		return nil
@@ -321,7 +250,87 @@ func (d *DB) ApplyAgentLogBatch(b AgentLogBatch) (bool, error) {
 	return applied, err
 }
 
-var errCASLost = errors.New("agent log offset moved by another writer")
+// applyBatchRows writes a batch's rows, whatever moved its cursor (a file's
+// offset or an agent_log_cursors row) in the same transaction.
+func applyBatchRows(tx *sql.Tx, b AgentLogBatch) error {
+	for _, s := range b.Sessions {
+		if err := upsertAgentLogSession(tx, s); err != nil {
+			return err
+		}
+	}
+	for _, e := range b.Events {
+		if err := upsertAgentLogEvent(tx, e); err != nil {
+			return err
+		}
+	}
+	owners, err := batchOwners(b.Sessions)
+	if err != nil {
+		return err
+	}
+	for _, r := range b.ToolResults {
+		if _, err := tx.Exec(`UPDATE agent_log_events SET outcome = ?, error_class = ?,
+			lines_added = ?, lines_removed = ?, result_bytes = ?,
+			duration_ms = CAST(ROUND((julianday(?) - julianday(ts)) * 86400000) AS INTEGER)
+			WHERE key = ? AND (? IS NULL OR session_uuid IN (SELECT value FROM json_each(?))) AND (? = '' OR agent_id = ?)`,
+			r.Outcome, r.ErrorClass, r.LinesAdded, r.LinesRemoved, r.ResultBytes, r.TS,
+			"tool:"+r.ToolUseID, owners, owners, b.Lane, b.Lane); err != nil {
+			return fmt.Errorf("pairing tool result: %w", err)
+		}
+		// A result only a replayed copy carries (the owner's transcript
+		// ends before it) still fills a pending row, but never times it.
+		if _, err := tx.Exec(`UPDATE agent_log_events SET outcome = ?, error_class = ?,
+			lines_added = ?, lines_removed = ?, result_bytes = ?
+			WHERE key = ? AND outcome IN ('', 'pending')`, r.Outcome, r.ErrorClass, r.LinesAdded, r.LinesRemoved, r.ResultBytes,
+			"tool:"+r.ToolUseID); err != nil {
+			return fmt.Errorf("filling a replayed tool result: %w", err)
+		}
+		if r.SpawnedAgentID != "" {
+			if _, err := tx.Exec(`UPDATE agent_log_events SET spawned_agent_id = ?, background = ? WHERE key = ?`,
+				r.SpawnedAgentID, r.Background, "tool:"+r.ToolUseID); err != nil {
+				return fmt.Errorf("pairing spawned agent: %w", err)
+			}
+		} else if r.Background {
+			if _, err := tx.Exec(`UPDATE agent_log_events SET background = 1 WHERE key = ?`, "tool:"+r.ToolUseID); err != nil {
+				return fmt.Errorf("pairing background flag: %w", err)
+			}
+		}
+	}
+	for _, sp := range b.Spawns {
+		if _, err := tx.Exec(`UPDATE agent_log_events SET spawned_agent_id = ? WHERE key = ? AND kind = 'tool'`, sp.AgentID, sp.Key); err != nil {
+			return fmt.Errorf("linking spawned agent: %w", err)
+		}
+	}
+	for _, p := range b.ContextParts {
+		if _, err := tx.Exec(`INSERT INTO agent_log_context_parts (session_uuid, agent_id, part, bytes) VALUES (?, ?, ?, ?)
+			ON CONFLICT(session_uuid, agent_id, part) DO UPDATE SET bytes = MAX(bytes, excluded.bytes)`,
+			p.SessionUUID, p.AgentID, p.Part, p.Bytes); err != nil {
+			return fmt.Errorf("upserting context part: %w", err)
+		}
+	}
+	for _, k := range b.SkillListing {
+		if _, err := tx.Exec(`INSERT INTO agent_log_skill_listing (session_uuid, skill, bytes) VALUES (?, ?, ?)
+			ON CONFLICT(session_uuid, skill) DO UPDATE SET bytes = MAX(bytes, excluded.bytes)`,
+			k.SessionUUID, k.Skill, k.Bytes); err != nil {
+			return fmt.Errorf("upserting skill listing: %w", err)
+		}
+	}
+	const subagentInsert = `INSERT INTO agent_log_subagents (session_uuid, agent_id, agent_type, depth, finished)
+			SELECT ?, ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM agent_log_sessions WHERE session_uuid = ?)
+			ON CONFLICT(session_uuid, agent_id) DO UPDATE SET `
+	for _, a := range b.Subagents { // a link whose session row does not exist is skipped (UpsertAgentSubagent's rule)
+		set := `agent_type = excluded.agent_type, depth = excluded.depth, finished = excluded.finished`
+		if a.SpawnLink {
+			set = `depth = MIN(agent_log_subagents.depth, excluded.depth)`
+		}
+		if _, err := tx.Exec(subagentInsert+set,
+			a.SessionUUID, a.AgentID, a.AgentType, a.Depth, a.Finished, a.SessionUUID); err != nil {
+			return fmt.Errorf("upserting subagent: %w", err)
+		}
+	}
+	return nil
+}
+
+var errCASLost = errors.New("agent log cursor moved by another writer")
 
 // batchOwners is the JSON array of the batch's session uuids that limits a
 // tool result's full pairing to a row one of those sessions owns: a fork's

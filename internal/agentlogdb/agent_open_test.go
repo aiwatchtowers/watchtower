@@ -12,6 +12,15 @@ import (
 	"watchtower/internal/db"
 )
 
+// openUpTo opens path at an earlier version: a test of one migration's Down
+// steps over that migration only, whatever came after it.
+func openUpTo(t *testing.T, path string, version int) *DB {
+	t.Helper()
+	d, err := db.OpenSidecar(path, migrationsUpTo(t, version))
+	require.NoError(t, err)
+	return &DB{d}
+}
+
 // Migration 00006 on a populated version-5 file: the agent CHECK on
 // agent_log_files and agent_log_sessions is gone (spec
 // 2026-12-13-harness-modules-design, Database §4: the tables name no
@@ -135,10 +144,9 @@ func TestMigration00006_FailsWhole(t *testing.T) {
 // CHECK back.
 func TestMigration00006_Down(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "agentlog.db")
-	d, err := Open(path)
-	require.NoError(t, err)
+	d := openUpTo(t, path, 6)
 	for _, agent := range []string{"claude", "codex", "another-harness"} {
-		_, err = d.ApplyAgentLogBatch(AgentLogBatch{
+		_, err := d.ApplyAgentLogBatch(AgentLogBatch{
 			File: AgentLogFile{Path: "/t/" + agent, Agent: agent, ReadOffset: 1, ParserVersion: 1}, ExpectOffset: -1,
 			Sessions: []AgentLogSession{{SessionUUID: agent, Agent: agent, FolderPath: "/w", HomeCWD: "/w",
 				SourcePath: "/t/" + agent, StartedAt: "2026-11-01T10:00:00Z", EndedAt: "2026-11-01T10:01:00Z"}},
@@ -199,10 +207,9 @@ func TestMigration00006_Down(t *testing.T) {
 // transaction and roll back with it.
 func TestMigration00006_DownFailsWhole(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "agentlog.db")
-	d, err := Open(path)
-	require.NoError(t, err)
+	d := openUpTo(t, path, 6)
 	t.Cleanup(func() { _ = d.Close() })
-	_, err = d.ApplyAgentLogBatch(AgentLogBatch{
+	_, err := d.ApplyAgentLogBatch(AgentLogBatch{
 		File: AgentLogFile{Path: "/t/g", Agent: "another-harness", ReadOffset: 1, ParserVersion: 1}, ExpectOffset: -1,
 		Sessions: []AgentLogSession{{SessionUUID: "g1", Agent: "another-harness", FolderPath: "/w", HomeCWD: "/w",
 			SourcePath: "/t/g", StartedAt: "2026-11-01T10:00:00Z", EndedAt: "2026-11-01T10:01:00Z"}},
