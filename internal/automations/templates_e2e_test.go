@@ -23,10 +23,11 @@ import (
 
 // newTplFixture is an executor over a file DB seeded with the template
 // fixtures, whose registry holds the real automation read tools.
-func newTplFixture(t *testing.T, gen *automationstest.FakeGenerator) *exFixture {
+func newTplFixture(t *testing.T, gen *automationstest.FakeGenerator, ticked ...string) *exFixture {
 	t.Helper()
 	f := newExFixture(t, exOpts{fileDB: true, gen: gen, registry: func(d *db.DB) automations.ToolRegistry {
 		reg := tools.New(d)
+		reg.SetHiddenSources(func() []string { return ticked })
 		all := append([]*tools.Tool{tools.NewListEmails(), tools.NewGetEmail()}, tools.AutomationReadTools()...)
 		for _, tl := range append(all, tools.ReadTools()...) {
 			if err := reg.Register(tl); err != nil {

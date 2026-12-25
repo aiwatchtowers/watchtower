@@ -645,6 +645,35 @@ func (db *DB) AutomationRunSnapshotAt(automationID int64, recipeHash string) (st
 	return snapshot, nil
 }
 
+const automationRunSnapshotsSQL = `SELECT recipe_snapshot FROM automation_runs WHERE id IN (
+	SELECT MAX(id) FROM automation_runs
+	WHERE automation_id = ? AND id != ? AND trigger != 'dry_run' AND recipe_hash != ''
+	GROUP BY recipe_hash)`
+
+// AutomationRunSnapshots are the recipes automationID ever ran with, one per
+// recipe_hash, exceptRun and dry runs left out: a dry run keeps nothing it read.
+// A claim writes the snapshot and its hash, and no run is deleted before its
+// automation, so none means that it never ran.
+func (db *DB) AutomationRunSnapshots(automationID, exceptRun int64) ([]string, error) {
+	rows, err := db.Query(automationRunSnapshotsSQL, automationID, exceptRun)
+	if err != nil {
+		return nil, fmt.Errorf("reading the run snapshots of automation %d: %w", automationID, err)
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var snapshot string
+		if err := rows.Scan(&snapshot); err != nil {
+			return nil, fmt.Errorf("scanning a run snapshot of automation %d: %w", automationID, err)
+		}
+		out = append(out, snapshot)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("reading the run snapshots of automation %d: %w", automationID, err)
+	}
+	return out, nil
+}
+
 // AutomationSave is what the confirmation sheet reads from an applied
 // save_automation proposal: the recipe text it saved (and confirmed) and when
 // it applied.

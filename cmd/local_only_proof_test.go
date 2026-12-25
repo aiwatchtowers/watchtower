@@ -240,8 +240,9 @@ func (l *callLog) tagsOf(providers ...string) []string {
 	return out
 }
 
-// cloudStart is everything one start of a fake was given.
-type cloudStart struct{ kind, argv, all string }
+// cloudStart is everything one start of a fake was given: all of it, and in
+// system the files its arguments name, Claude's system prompt among them.
+type cloudStart struct{ kind, argv, system, stdin, all string }
 
 // record adds what another cloud side of a path was given to the starts.
 func (f *cloudFakes) record(t *testing.T, payload string) {
@@ -271,8 +272,14 @@ func (f *cloudFakes) starts(t *testing.T) []cloudStart {
 				s.kind = strings.TrimSpace(string(body))
 			case "argv":
 				s.argv = string(body)
+			case "stdin":
+				s.stdin = string(body)
 			case "skipped":
 				assert.Empty(t, string(body), "files a start was given and the fake did not record")
+			default:
+				if strings.HasPrefix(file.Name(), "file.") {
+					s.system += string(body)
+				}
 			}
 			fmt.Fprintf(&all, "--- %s\n%s\n", file.Name(), body)
 		}
@@ -369,6 +376,7 @@ type proofEnv struct {
 	local  *localModel
 	ids    map[string]int64
 	ticked []string
+	server serverState
 	// printed is what the commands of the path printed: a coding agent may run
 	// any of them, and then its cloud model reads it.
 	printed strings.Builder
@@ -383,7 +391,7 @@ type proofRun struct {
 
 func newProofEnv(t *testing.T, r proofRun, answers []answer) *proofEnv {
 	t.Helper()
-	e := &proofEnv{c3CLI: newC3CLI(t), ids: map[string]int64{}, ticked: r.ticked}
+	e := &proofEnv{c3CLI: newC3CLI(t), ids: map[string]int64{}, ticked: r.ticked, server: r.server}
 	cliBuiltinGenerator = cliPooledGenerator // newC3CLI's cleanup puts the original back
 	e.cloud = newCloudFakes(t, answers)
 	e.local = newLocalModel(t, r.server, answers)

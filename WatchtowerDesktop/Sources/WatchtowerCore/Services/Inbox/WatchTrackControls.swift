@@ -24,6 +24,10 @@ package final class WatchTrackControls {
     /// The card may rewrite the instruction; false once the recipe was
     /// changed in the chat (`show --json` `watch.template_shaped`).
     package private(set) var templateShaped = true
+    /// The recipe's own instruction, what the editor starts from; nil until `load`
+    /// read it. The track's column may hold more: a script can pass what it read.
+    private var instruction: String?
+    package var editableInstruction: String? { templateShaped ? instruction : nil }
     package private(set) var collecting: Bool
     /// The **Scan from** date; nil = since the last check.
     package var scanFrom: Date?
@@ -61,6 +65,7 @@ package final class WatchTrackControls {
         do {
             guard let watch = try await cli.showWatch(automationID) else { return }
             instructionDraft = watch.instruction
+            instruction = watch.instruction
             templateShaped = watch.templateShaped
             error = nil
         } catch {
@@ -81,6 +86,7 @@ package final class WatchTrackControls {
         let track = track
         await perform {
             try await self.controls.saveInstruction(track, text: text)
+            self.instruction = text
             self.note = Self.savedNote
         }
     }

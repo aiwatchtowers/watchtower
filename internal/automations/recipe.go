@@ -145,6 +145,7 @@ type Recipe struct {
 	Outputs           []string
 	Budget            Budget
 	PauseTimeoutHours int
+	InstructionOrigin string // "unknown" or "" (InstructionOriginLine)
 	Description       string
 	Script            string
 	ScriptLine        int // 1-based file line of the script's first line
@@ -308,7 +309,7 @@ func parseFrontmatter(src string, r *Recipe) error {
 	return applyFields(fields, r)
 }
 
-var topLevelKeys = []string{"name", "summary", "trigger", "missed", "concurrency", "artifacts", "permissions", "outputs", "budget", "pause_timeout_hours", "inputs"}
+var topLevelKeys = []string{"name", "summary", "trigger", "missed", "concurrency", "artifacts", "permissions", "outputs", "budget", "pause_timeout_hours", "inputs", instructionOriginKey}
 
 // mappingFields indexes a mapping's values by key, refusing duplicate and
 // unknown keys (strict, spec §2.2) with the key's line.
@@ -406,7 +407,10 @@ func applyFields(f map[string]*yaml.Node, r *Recipe) error {
 		return err
 	}
 	r.PauseTimeoutHours, err = boundedInt(f["pause_timeout_hours"], "pause_timeout_hours", DefaultPauseTimeoutHours, 1, MaxPauseTimeoutHours)
-	return err
+	if err != nil {
+		return err
+	}
+	return applyInstructionOrigin(f[instructionOriginKey], r)
 }
 
 // applyArtifacts reads `artifacts: feed | living` (default feed). Living

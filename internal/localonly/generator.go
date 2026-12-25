@@ -83,6 +83,12 @@ func (g guard) generateLocal(ctx context.Context, ai config.AIConfig, system, us
 	}
 	if waited {
 		c.loadErr = c.load(limited)
+		if c.loadErr == nil {
+			// Loading takes minutes when others unloaded the model meanwhile.
+			if err := g.available(run, ai.LocalOnly); err != nil {
+				return "", nil, "", err
+			}
+		}
 	}
 	text, usage, err := c.generate(limited)
 	if away := c.missing(err); away != nil {
@@ -281,9 +287,12 @@ func (c *localCall) generate(ctx context.Context) (string, *digest.Usage, error)
 	text, usage, err := c.try(ctx)
 	var item *ItemError
 	if errors.As(err, &item) && item.Kind == BadReply {
-		var second *digest.Usage
-		text, second, err = c.try(ctx)
-		usage = sum(usage, second)
+		// The first try can have taken minutes, and the Mac be unplugged since.
+		if err = c.available(c.run, c.ai.LocalOnly); err == nil {
+			var second *digest.Usage
+			text, second, err = c.try(ctx)
+			usage = sum(usage, second)
+		}
 	}
 	if c.sent {
 		markSent(err)

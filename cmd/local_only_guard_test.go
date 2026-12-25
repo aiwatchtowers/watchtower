@@ -66,7 +66,7 @@ var localOnlyDecisions = map[string]rawDecision{
 	"automations runs":             {rawFilters, "error, summary and start-form values"},
 	"automations steps":            {rawFilters, "arguments, results and errors of each step"},
 	"automations dry-run":          {rawFilters, "error and step results"},
-	"automations show":             {rawFilters, "the instruction a watch gave its track (--json)"},
+	"automations show":             {rawFilters, "the instruction a watch gave its track, or a recipe with one of unknown origin (--json)"},
 	"briefing generate":            {rawFilters, "the error of the recipe's run"},
 	"day-plan generate":            {rawFilters, "the error of the recipe's run"},
 	"tracks generate":              {rawFilters, "the error of the recipe's run"},

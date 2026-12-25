@@ -29,15 +29,15 @@ var pinnedLocalCalls = map[string]LocalCall{
 	"meeting.chapters": {Raw: []RawSource{RawMeetings}, Reply: ReplySchema, Reasoning: true, Limit: LimitOnce},
 	"meeting.followup": {Raw: []RawSource{RawMeetings}, Reply: ReplyText, Reasoning: true, Limit: LimitOnce},
 
-	"customtrack.shortlist": {Raw: []RawSource{RawSlack, RawEmail}, Reply: ReplySchema, Limit: LimitOnce},
-	"meeting.prep":          {Raw: []RawSource{RawSlack, RawEmail}, Reply: ReplySchema, Reasoning: true, Limit: LimitOnce},
-	"light":                 {Raw: []RawSource{RawSlack, RawEmail}, Reply: ReplySchema, Limit: LimitExisting},
-	"media.describe":        {Raw: []RawSource{RawSlack, RawEmail}, Reply: ReplySchema, Limit: LimitExisting},
+	"meeting.prep":   {Raw: []RawSource{RawSlack, RawEmail}, Reply: ReplySchema, Reasoning: true, Limit: LimitOnce},
+	"light":          {Raw: []RawSource{RawSlack, RawEmail}, Reply: ReplySchema, Limit: LimitExisting},
+	"media.describe": {Raw: []RawSource{RawSlack, RawEmail}, Reply: ReplySchema, Limit: LimitExisting},
 
-	// The design's table gives these two Slack and mail only; they carry
+	// The design's table gives these three Slack and mail only; they carry
 	// meetings too, because a recipe can hand them transcript text.
-	"briefing.daily":  {Raw: []RawSource{RawSlack, RawEmail, RawMeetings}, Reply: ReplySchema, Limit: LimitExisting},
-	"customtrack.run": {Raw: []RawSource{RawSlack, RawEmail, RawMeetings}, Reply: ReplySchema, Limit: LimitExisting},
+	"briefing.daily":        {Raw: []RawSource{RawSlack, RawEmail, RawMeetings}, Reply: ReplySchema, Limit: LimitExisting},
+	"customtrack.shortlist": {Raw: []RawSource{RawSlack, RawEmail, RawMeetings}, Reply: ReplySchema, Limit: LimitOnce},
+	"customtrack.run":       {Raw: []RawSource{RawSlack, RawEmail, RawMeetings}, Reply: ReplySchema, Limit: LimitExisting},
 
 	"catchup.compose":       {Raw: []RawSource{RawSlack, RawEmail, RawMeetings}, Reply: ReplySchema, Limit: LimitOnce},
 	"ideas.consolidate":     {Raw: []RawSource{RawSlack, RawEmail, RawMeetings}, Reply: ReplySchema, Limit: LimitThree},

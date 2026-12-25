@@ -40,6 +40,27 @@ var processedCommands = []string{
 	"memory retrieve-compare --out OUT",
 }
 
+// processedText is what the one cloud call of each processedCommands entry must
+// hold of the workspace or of the command, in words that no prompt template has
+// ("budget" alone is in two of them). Empty for a command that asks no cloud model
+// here.
+var processedText = map[string]string{
+	"day-plan generate --force":                                        "Agree the budget",
+	"digest summary --days 7":                                          "Discussion about API PR review",
+	"digest generate --since 2":                                        "",
+	"targets suggest-links 1 --json":                                   "Cut the budget",
+	"targets generate --text budget --source-type track --source-id 1": "Track #1: Agree the budget",
+	"targets ai-update 1 --instruction shorten":                        "Title: Agree the budget",
+	"tracks create --text budget":                                      "USER REQUEST (what to watch for):\nbudget",
+	"meeting-prep extract-topics --text budget":                        "=== RAW TEXT ===\nbudget",
+	"tune digest.channel --instructions shorter":                       "shorter",
+	"ideas mine": "",
+	"catchup feedback 1 --topic 0 --rating down --comment less": "TOPIC: Budget",
+	"tracks watch 1 --text budget":                              "- text: Agree the budget",
+	"memory seed":                                               "",
+	"memory retrieve-compare --out OUT":                         "",
+}
+
 // Every call that says it holds nothing raw, over a workspace whose raw places
 // all hold markers, with everything ticked: it goes to the cloud as before,
 // and no marker is in it.
@@ -53,9 +74,23 @@ func TestLocalOnlyProof_ProcessedCallsHoldNoRawText(t *testing.T) {
 		'{"topics":[{"title":"Budget","narrative":"agreed","refs":[{"area":"inbox","id":1}]}]}')`)
 	e.exec(t, `INSERT INTO chat_conversations (id, title, created_at, updated_at) VALUES (1, 'Planning', 1, 1)`)
 	report := filepath.Join(t.TempDir(), "report.md")
+	seen := 0
 	for _, c := range processedCommands {
 		_, out := e.cli(t, strings.Fields(strings.Replace(c, "OUT", report, 1))...)
 		t.Logf("%s: %.150q", c, out)
+		starts := e.cloud.starts(t)
+		calls := starts[seen:]
+		seen = len(starts)
+		sent, listed := processedText[c]
+		require.True(t, listed, "%s: give its text in processedText", c)
+		if sent == "" {
+			assert.Empty(t, calls, "%s: what does it send? Give its text in processedText", c)
+			continue
+		}
+		if assert.Len(t, calls, 1, c) {
+			assert.NotEmpty(t, strings.TrimSpace(calls[0].stdin), "%s: an empty message", c)
+			assert.Contains(t, calls[0].system+calls[0].stdin, sent, "%s: the prompt without its text proves nothing", c)
+		}
 	}
 	assert.Empty(t, marksIn(joinStarts(e.cloud.starts(t))))
 	assert.Empty(t, marksIn(e.printed.String()), "a command printed raw text")

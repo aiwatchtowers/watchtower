@@ -111,6 +111,33 @@ final class WatchTrackControlsTests: XCTestCase {
         XCTAssertFalse(try JSONDecoder().decode(AutomationsCLI.RunResult.self, from: plain).atNextSync)
     }
 
+    /// The track's own column can hold words of the recipe's script, so the editor
+    /// opens only on the recipe's line, once it is read.
+    func testTheInstructionIsEditableOnlyOnceRead() async throws {
+        let track = try track(automationID: 42)
+        let loaded = controls(track, runner: FakeCLIRunner(stdout: Self.stdout))
+        XCTAssertNil(loaded.editableInstruction, "not read yet")
+        await loaded.load()
+        XCTAssertEqual(loaded.editableInstruction, "watch the refund owner")
+        loaded.instructionDraft = " watch the refund window "
+        await loaded.saveInstruction()
+        XCTAssertEqual(loaded.editableInstruction, "watch the refund window")
+
+        let failed = controls(track, runner: FakeCLIRunner(error: CLIRunnerError.nonZeroExit(code: 1, stderr: "no such automation")))
+        await failed.load()
+        XCTAssertNil(failed.editableInstruction)
+        XCTAssertEqual(failed.error, "no such automation")
+
+        let noWatch = controls(track, runner: FakeCLIRunner(stdout: Data(#"{"watch":null}"#.utf8)))
+        await noWatch.load()
+        XCTAssertNil(noWatch.editableInstruction)
+
+        let changed = controls(track, runner: FakeCLIRunner(stdout: Data(
+            #"{"watch":{"track_id":7,"instruction":"x","template_shaped":false}}"#.utf8)))
+        await changed.load()
+        XCTAssertNil(changed.editableInstruction, "changed in the chat")
+    }
+
     func testSaveInstructionShowsRefusalText() async throws {
         let track = try track(automationID: 42)
         let runner = FakeCLIRunner(error: CLIRunnerError.nonZeroExit(code: 1, stderr: Self.refusal + "\n"))

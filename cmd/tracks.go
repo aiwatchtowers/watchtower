@@ -889,7 +889,7 @@ func runTracksCreate(cmd *cobra.Command, _ []string) error {
 	if err != nil {
 		return err
 	}
-	if _, err := startTrackWatch(ctx, cfg, database, int(id), confirm); err != nil {
+	if _, err := startTrackWatchWith(ctx, cfg, database, int(id), watch.StartOptions{Confirm: confirm, KnownOrigin: true}); err != nil {
 		return fmt.Errorf("track #%d was created but is not watched: %w — run `watchtower tracks start %d`", id, err, id)
 	}
 	body := map[string]any{"id": id, "title": res.Title, "instruction": res.Instruction}
@@ -905,12 +905,16 @@ func runTracksCreate(cmd *cobra.Command, _ []string) error {
 // startTrackWatch makes custom track id a watch (watch.Start through the
 // personal folder's indexer), confirming the recipe when confirm is set.
 func startTrackWatch(ctx context.Context, cfg *config.Config, database *db.DB, id int, confirm bool) (*db.Automation, error) {
+	return startTrackWatchWith(ctx, cfg, database, id, watch.StartOptions{Confirm: confirm})
+}
+
+func startTrackWatchWith(ctx context.Context, cfg *config.Config, database *db.DB, id int, opts watch.StartOptions) (*db.Automation, error) {
 	t, err := database.GetTrackByID(id)
 	if err != nil {
 		return nil, fmt.Errorf("track #%d not found: %w", id, err)
 	}
 	ix := automations.NewIndexer(database, cfg.WorkspaceDir(), automations.RealClock{})
-	return watch.Start(ctx, database, ix, cfg.WorkspaceDir(), *t, watch.StartOptions{Confirm: confirm})
+	return watch.Start(ctx, database, ix, cfg.WorkspaceDir(), *t, opts)
 }
 
 // towerStartWatch is inbox.act's StartWatch: startTrackWatch with the

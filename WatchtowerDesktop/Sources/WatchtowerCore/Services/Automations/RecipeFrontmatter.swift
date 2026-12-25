@@ -5,8 +5,8 @@ import Foundation
 /// recipe.go`), every string a YAML double-quoted scalar; `splice` swaps the
 /// leading `---…---` block of a recipe and keeps the rest byte-identical.
 /// Comments inside the old frontmatter are not kept (v1 limit, said in the
-/// form, under its fields), except inside its `artifacts:` and `inputs:`,
-/// which `splice` carries over verbatim. Go parses what `render` writes: the
+/// form, under its fields), except inside the keys that `splice`
+/// carries over verbatim (`FrontmatterKeptKeys`). Go parses what `render` writes: the
 /// shared fixture `internal/automations/testdata/recipes/swift_written.md` is
 /// pinned on both sides (`RecipeFrontmatterTests`, `TestRecipe_ParsesSwiftWrittenFrontmatter`).
 package struct RecipeFrontmatter: Equatable, Sendable {
@@ -178,8 +178,8 @@ package struct RecipeFrontmatter: Equatable, Sendable {
 
     /// `recipeText` with its leading frontmatter block replaced by
     /// `render(f)`; the bytes after the closing `---` line are kept as they
-    /// are. The old block's `artifacts:` and `inputs:` (the start form), which
-    /// the form does not edit, are carried over verbatim before the closing
+    /// are. The keys of the old block that the form does not edit
+    /// (`FrontmatterKeptKeys`) are carried over verbatim before the closing
     /// `---`. A text without a frontmatter block gets one in front.
     package static func splice(_ f: Self, into recipeText: String) -> String {
         var f = f

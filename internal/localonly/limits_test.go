@@ -150,6 +150,52 @@ func TestLocal_BatteryIsReadAgainAfterTheWaitForTheLock(t *testing.T) {
 	})
 }
 
+// The model that others unloaded meanwhile can take minutes to load again, and
+// the Mac can be unplugged in these too.
+func TestLocal_BatteryIsReadAgainAfterTheSecondLoad(t *testing.T) {
+	r := newRig(t, config.LocalOnlySlack)
+	var start time.Time
+	checks := 0
+	r.d.OnBattery = func() (bool, error) { return time.Since(start) > 6*time.Minute, nil }
+	check := r.d.CheckLocal
+	r.d.CheckLocal = func(ctx context.Context, url, model string) (ollama.State, error) {
+		if checks++; checks == 2 {
+			time.Sleep(2 * time.Minute)
+		}
+		return check(ctx, url, model)
+	}
+	g := r.wrap()
+	synctest.Test(t, func(t *testing.T) {
+		start = time.Now()
+		unlock, err := fsutil.LockFile(context.Background(), r.lockPath(lockFile))
+		require.NoError(t, err)
+		time.AfterFunc(5*time.Minute, unlock)
+		_, err = call(background("digest.channel"), g)
+		requireWaiting(t, r, err, OnBattery)
+		assert.Equal(t, 2, checks, "unplugged during the second load")
+		assert.Empty(t, r.local.tags())
+		held, err := fsutil.ProbeLockFile(r.lockPath(lockFile))
+		require.NoError(t, err)
+		assert.False(t, held)
+	})
+}
+
+func TestLocal_BatteryIsReadAgainBeforeTheSecondTry(t *testing.T) {
+	r := newRig(t, config.LocalOnlySlack)
+	unplugged := false
+	r.d.OnBattery = func() (bool, error) { return unplugged, nil }
+	r.local.on = func(context.Context, int, string) (string, error) {
+		unplugged = true
+		return "sorry", nil
+	}
+	_, err := call(background("digest.channel"), r.wrap())
+	requireWaiting(t, r, err, OnBattery)
+	assert.Equal(t, []string{"digest.channel"}, r.local.tags(), "one bad reply, no second request")
+	held, err := fsutil.ProbeLockFile(r.lockPath(lockFile))
+	require.NoError(t, err)
+	assert.False(t, held)
+}
+
 // The wait for the model has no limit, so what was found out before it may be
 // stale: a server restarted with a smaller context would cut the prompt without
 // a word.
