@@ -2726,8 +2726,8 @@ func (d *Daemon) phaseBriefingAt(ctx context.Context, now time.Time) {
 			// point — RunForDate's benign skips (no owner, handled above;
 			// "no data yet", (0, nil)) never consume budget; only a real
 			// error does. A refusal because background AI is paused, and a
-			// call that has to wait for the model, are deferred, not an attempt.
-			if !errors.Is(err, aiconsent.ErrPaused) && !digest.ProviderDeferred(err) {
+			// call that has to wait for the local model, are deferred, not an attempt.
+			if !errors.Is(err, aiconsent.ErrPaused) && localonly.AsWait(err) == nil {
 				d.recordBriefingAttempt(today)
 			}
 			d.logger.Printf("briefing error: %v", err)

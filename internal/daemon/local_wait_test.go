@@ -36,7 +36,8 @@ var (
 	errNoQuota    = &providerrouting.Deferred{Provider: "claude"}
 )
 
-// deferrals are the two waits a call can end with. Neither spends anything;
+// deferrals are the two waits a call can end with. Neither spends anything,
+// except that the briefing without quota does;
 // only the local model's is noted as work that waits for it (row).
 var deferrals = map[string]struct {
 	wait error
@@ -311,7 +312,7 @@ func TestBriefing_LocalWaitRecordsNoAttempt(t *testing.T) {
 		attempts int
 	}{
 		"waits":       {errServerDown, 0},
-		"no quota":    {errNoQuota, 0},
+		"no quota":    {errNoQuota, 1}, // as before On This Mac Only
 		"ordinary":    {errors.New("boom"), 1},
 		"at the item": {&localonly.ItemError{Kind: localonly.BadReply}, 1},
 	} {
@@ -334,7 +335,8 @@ func TestBriefing_LocalWaitRecordsNoAttempt(t *testing.T) {
 	}
 }
 
-// The briefing is tried every cycle until the model is back.
+// The briefing is tried every cycle until the local model is back. Without a
+// provider's quota it has the day's attempts, as before On This Mac Only.
 func TestMorningBrief_WaitTriesAgain(t *testing.T) {
 	for name, tc := range deferrals {
 		t.Run(name, func(t *testing.T) {
@@ -346,7 +348,8 @@ func TestMorningBrief_WaitTriesAgain(t *testing.T) {
 			assert.Equal(t, tc.row, localWaits(t, f.db, "briefing.daily"))
 			f.gen.briefErr = nil
 			f.d.phaseMorningBrief(asBackground(), mbAt(11, 0))
-			assert.False(t, f.d.lastBriefing.IsZero())
+			assert.Equal(t, !tc.row, f.d.lastBriefing.IsZero())
+			assert.Equal(t, !tc.row, f.d.briefingAttemptsExhausted(mbAt(11, 0).Format(time.DateOnly)))
 			assert.False(t, localWaits(t, f.db, "briefing.daily"))
 		})
 	}
