@@ -88,6 +88,15 @@ package struct LocalOnlyStatus: Decodable, Equatable, Sendable {
         return LocalOnlyCopy.sending(sourceNames)
     }
 
+    /// What a saved `ai local set` lets out on top of this state, for when the
+    /// new state can't be read. What it takes away is left to the next read:
+    /// the line may say too much, never too little.
+    mutating func addSending(saved args: [String]) {
+        if args.contains("--when-unavailable=cloud") { whenUnavailable = .cloud }
+        if args.contains("--enabled=true") { enabled = true }
+        if args.contains("--add-source") { sources += args.suffix(1) }
+    }
+
     /// Stays after the local model is back or the switch is off.
     package var sentLine: String? {
         guard let sentWeek, sentWeek > 0 else { return nil }
@@ -451,9 +460,10 @@ package final class LocalOnlySettingsModel {
         isSaving = true
         defer { isSaving = false }
         errorLine = nil
+        var known = status
         for args in writes {
             do {
-                try await set(args, confirmed: confirmed)
+                if try await set(args, confirmed: confirmed) { known?.addSending(saved: args) }
             } catch {
                 let reason = Self.reason(error)
                 if let address = Self.server(in: args) { serverRefusal = (address, reason) }
@@ -464,9 +474,11 @@ package final class LocalOnlySettingsModel {
             isReadOld = false
             await read(clearsError: false)
         } while isReadOld
+        if status == nil, let known { keptSendingLine = known.sendingLine }
     }
 
-    private func set(_ args: [String], confirmed: Int?) async throws {
+    /// Whether it was saved; else the CLI asks first.
+    private func set(_ args: [String], confirmed: Int?) async throws -> Bool {
         let allowed = confirmed.map { ["--confirm-waiting", String($0)] } ?? []
         let data = try await makeRunner().run(args: command("set") + args + allowed)
         let answer = try JSONDecoder().decode(SetAnswer.self, from: data)
@@ -477,6 +489,7 @@ package final class LocalOnlySettingsModel {
         } else if isOpen {
             confirmation = Confirmation(args: args, waiting: answer.waiting)
         }
+        return answer.saved
     }
 
     /// The address a `set` writes, if it writes one.

@@ -375,6 +375,59 @@ final class LocalOnlyUnavailableTests: XCTestCase {
         XCTAssertFalse(try shows(Self.orange, model), "the last state had no line")
     }
 
+    /// Beside the error the line never says less than what was last saved.
+    func testTheOrangeLineCountsWhatWasSavedBeforeAFailedRead() async throws {
+        let three = Self.orange.replacingOccurrences(of: "Slack and Email", with: "Slack, Email and Meetings")
+        typealias Act = (LocalOnlySettingsModel) async throws -> Void
+        let allow: Act = {
+            try await self.ask($0)
+            await $0.allowSending()
+        }
+        let tick: Act = { await $0.change(.source("meetings", true)) }
+        let damaged = Status(choice: "cloud", state: "settings_unread")
+        let cases: [(name: String, from: Status, act: Act, line: String?)] = [
+            ("sending allowed", Status(), allow, Self.orange),
+            ("another source", Status(choice: "cloud"), tick, three),
+            ("another source in damaged settings", damaged, tick, three),
+            ("another source while work waits", Status(), tick, nil),
+            ("the switch", Status(choice: "cloud", enabled: false), { await $0.change(.enabled(true)) }, Self.orange),
+            ("Wait", Status(choice: "cloud"), { await $0.choose(.wait) }, Self.orange),
+            ("a refused save", Status(), allow, nil)
+        ]
+        for (name, from, act, line) in cases {
+            let model = await opened(from)
+            let sets = cli.sets.count
+            if name == "a refused save" { cli.fail("set", stderr: "Error: not saved") } else { cli.answer("set", saved) }
+            cli.fail("status", stderr: "Error: the file is busy")
+            try await act(model)
+            XCTAssertEqual(cli.sets.count, sets + 1, name)
+            XCTAssertNil(model.status, name)
+            XCTAssertEqual(model.keptSendingLine, line, name)
+            if let line { XCTAssertTrue(try shows(line, model), name) }
+        }
+    }
+
+    /// A read that fails while the change is being saved takes the state away,
+    /// not what was known when the owner allowed the sending.
+    func testAReadThatFailsDuringTheSaveLosesNoLine() async throws {
+        let model = await opened(Status())
+        try await ask(model)
+        cli.answer("set", saved)
+        cli.fail("status", stderr: "Error: the file is busy")
+        cli.hold("status")
+        cli.hold("set")
+        let read = Task { await model.refresh() }
+        await cli.untilCalled("status", times: 2)
+        let save = Task { await model.allowSending() }
+        await cli.untilCalled("set")
+        cli.release("status")
+        await read.value
+        XCTAssertNil(model.status)
+        cli.release("set")
+        await save.value
+        XCTAssertEqual(model.keptSendingLine, Self.orange)
+    }
+
     func testSentLine() async throws {
         for (week, line) in [("0", nil), ("1", "1 item sent to Claude or Codex this week"),
                              ("14", "14 items sent to Claude or Codex this week"), ("null", nil)] as [(String, String?)] {
