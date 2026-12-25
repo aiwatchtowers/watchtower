@@ -23,6 +23,7 @@ import (
 	"watchtower/internal/sessionline"
 	"watchtower/internal/sessionmsg"
 	"watchtower/internal/sessionstart"
+	"watchtower/internal/sessionstate"
 )
 
 // TickInterval is how often the deliverer looks at the queue without a wake.
@@ -726,6 +727,14 @@ func (d *Deliverer) promptCleared(ctx context.Context, m db.SessionMessage, runs
 	// submit only where the host cannot read the prompt: a native line fires
 	// it too without touching the prompt (#3436), so a host's read wins.
 	submitted := target.AgentState.String == "working" && !target.ToolRun && target.AgentStateAt.After(deliveredAt)
+	if submitted {
+		// The mark of lost events stores `working` too: it is no submit.
+		row, err := sessionstate.Load(ctx, d.DB, to)
+		if err != nil {
+			d.logf("message %d: reading session %d's state: %v", m.ID, to, err)
+		}
+		submitted = err == nil && !sessionstate.EventsLost(row)
+	}
 	live, ok, err := d.Port.Live(ctx, to)
 	if err != nil {
 		d.logf("message %d: reading session %d: %v", m.ID, to, err)

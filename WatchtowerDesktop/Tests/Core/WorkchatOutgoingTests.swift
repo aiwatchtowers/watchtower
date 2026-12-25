@@ -228,6 +228,20 @@ final class WorkchatOutgoingTests: XCTestCase {
         }
     }
 
+    /// With the events lost a permission prompt may be open: the typed line
+    /// asks for a look before the Return. No other state's caption changes.
+    func testATypedLinesCaptionWithLostEventsSaysToLookFirst() {
+        func caption(_ state: WorkchatOutgoing.State, lost: Bool) -> String? {
+            WorkchatOutgoing.caption(state: state, working: false, holdsUntilIdle: false, eventsLost: lost)
+        }
+        XCTAssertEqual(caption(.typed, lost: true),
+                       "Typed into the terminal, not sent. Watchtower lost this agent's events, so a permission prompt "
+                           + "may be open: look at the terminal before you press Return ·")
+        for state in [WorkchatOutgoing.State.sending, .queued, .copied, .notSent, .sent] {
+            XCTAssertEqual(caption(state, lost: true), caption(state, lost: false))
+        }
+    }
+
     /// #2065 §6: the transcript records the expanded text, so the echo is matched on `text`, not on the tokenized
     /// draft in `typedText`.
     func testEchoMatchesExpandedText() {

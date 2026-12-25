@@ -75,7 +75,7 @@ action: nav:projects
 - ⌘V of a screenshot puts **[Image #1]** at the cursor, of long text (15 lines or 2,000 characters) **[Pasted text #2 +42 lines]**: a tinted pill that one Backspace removes whole (typed, it stays plain). Several stack a line each. On send the text goes in full and the image as its file's path; if that file is gone, **Pasted image #N is gone — paste it again** shows and your draft stays. Your sent message shows **[Image #1]**.
 - A pasted PDF, files pasted from Finder, dropped files and the paperclip's picks show as chips above the field (✕ removes one). The paperclip opens a menu: **Paste screenshot** (named by what the clipboard holds, such as **Paste 2 files** or **Paste text**; a greyed-out **Paste from clipboard** when nothing fits) and **Attach files…**. Pasted files are kept in Watchtower's folder until the session stops. If a paste can't be saved or a path has a line break, the reason shows under the field.
 - The round button is **Stop** (■) only with an empty field while the agent works; it, or Esc in the empty field, interrupts the agent. If it can't, the reason shows above the field.
-- A line typed into the terminal but not sent says so, with **Show in Terminal**: press Return there.
+- A line typed into the terminal but not sent says so, with **Show in Terminal**: press Return there. If Watchtower has lost the agent's events, the note asks you to look at the terminal first, because a permission prompt may be open.
 
 ### Answer a permission prompt
 <!-- learn

@@ -146,8 +146,8 @@ package struct SessionAgentStateRow: Decodable, FetchableRecord, Equatable, Send
     /// The row's agent; nil for a shell or a row built without a kind.
     package var agent: AgentKind? { kind.flatMap(AgentKind.init(rawValue:)) }
 
-    /// Watchtower lost this agent's events: its plugin said, or the host saw,
-    /// that the event stream is gone, so nobody can tell the session's state,
+    /// Watchtower lost this agent's events: its plugin reported (the mark's
+    /// one writer, Go `db.MarkHookPluginLost`) that the event stream is gone, so nobody can tell the session's state,
     /// a permission prompt on screen included. The one reader of the pair
     /// "hook-plugin agent + `unreadable`" here (Go `db.EventsLost`). The
     /// stored code is `unreadable` because the column's CHECK has no code of

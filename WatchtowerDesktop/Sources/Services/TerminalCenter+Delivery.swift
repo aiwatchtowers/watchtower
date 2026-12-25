@@ -442,7 +442,9 @@ extension TerminalCenter {
     /// dialog input changes nothing). A submit in a line's pause sent that line;
     /// any other key but Shift+Tab there reaches the pasted line: inexact. A copied
     /// answer's hint turns into "press Return" (the paste was the first step); a
-    /// typed one has done its job; a held one waits for its delivery.
+    /// typed one has done its job; a held one waits for its delivery. With the
+    /// events lost every key reads as a dialog's until the run ends, so there
+    /// the owner's Return, which a typed line's bar asks for, ends that bar.
     func ownerInput(_ sessionID: Int64, _ bytes: [UInt8]) {
         // Taken out of `drafts` and compared by its length only, so the run's
         // buffer has one owner and a key appends to it in place, never copies it.
@@ -452,7 +454,10 @@ extension TerminalCenter {
         let key = draft.feed(bytes, profile: inputProfile(sessionID), dialog: inputAnswersDialog(sessionID))
         switch key {
         case .ignored:
-            break
+            if answerHints[sessionID] == .typed, eventsLost(sessionID) {
+                var keys = DraftModel()
+                if keys.feed(bytes, profile: inputProfile(sessionID), dialog: false) == .submit { answerHints[sessionID] = nil }
+            }
         case .submit:
             sharedPrompts.remove(sessionID)
             if let run = runs[sessionID] {

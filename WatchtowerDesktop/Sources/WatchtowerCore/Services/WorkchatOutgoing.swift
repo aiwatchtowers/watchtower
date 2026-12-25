@@ -83,14 +83,17 @@ package struct WorkchatOutgoing: Identifiable, Equatable, Sendable {
     /// (`WorkchatModel.holdsUntilIdle`), otherwise only for a prompt, the
     /// owner's typing or the settle after the previous line. A queued line's
     /// `holdReason` says why it waits (its actions go on a row of their own).
+    /// `eventsLost`: a typed line's agent is not heard any more (`lookFirst`).
     package static func caption(
         state: State,
         working: Bool,
         holdsUntilIdle: Bool,
         sentWhileBusy: Bool = false,
-        holdReason: HoldReason? = nil
+        holdReason: HoldReason? = nil,
+        eventsLost: Bool = false
     ) -> String? {
         switch state {
+        case .typed where eventsLost: "Typed into the terminal, not sent. \(lookFirst) ·"
         case .queued where holdReason != nil: holdCaption(holdReason, working: working, holdsUntilIdle: holdsUntilIdle)
         case .sending: "Sending…"
         case .queued: holdsUntilIdle ? "Queued · sends when the agent stops ·" : "Queued · sends in a moment ·"
@@ -100,6 +103,12 @@ package struct WorkchatOutgoing: Identifiable, Equatable, Sendable {
         case .sent: sentWhileBusy && working ? "Queued · the agent reads it at its next step" : nil
         }
     }
+
+    /// Instead of "press Return" for a line left typed in a session whose
+    /// events are lost: a Return would answer a permission prompt nobody here
+    /// can see. The asks drawer and the terminal's bar say it too.
+    package static let lookFirst =
+        "Watchtower lost this agent's events, so a permission prompt may be open: look at the terminal before you press Return"
 
     /// A held line's actions (spec §6.3): Send together for one held for the
     /// prompt's text, Cancel for any queued line.

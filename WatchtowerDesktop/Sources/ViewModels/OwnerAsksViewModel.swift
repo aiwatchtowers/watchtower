@@ -98,6 +98,13 @@ final class OwnerAsksViewModel {
         "Pasted into \(agentNoteName(agent)) next to text not sent yet — press Return to send them together"
     }
     nonisolated static let sentBesideTextNote = sentBesideTextNote(into: .primary)
+    /// The pane's bar of a pasted line. `eventsLost`: it says to look at the
+    /// terminal first, for the reason `WorkchatOutgoing.lookFirst` gives.
+    nonisolated static func pastedNote(into agent: AgentKind?, besideText: Bool, eventsLost: Bool) -> String {
+        guard eventsLost else { return besideText ? sentBesideTextNote(into: agent) : sentNote(into: agent) }
+        let place = besideText ? " next to text not sent yet" : ""
+        return "Pasted into \(agentNoteName(agent))\(place), not sent. \(WorkchatOutgoing.lookFirst)"
+    }
     nonisolated static let copiedNote = "Prompt copied — press ⌘V in the terminal"
     nonisolated static func answerSentNote(to agent: AgentKind?) -> String {
         "Answer sent to \(agentNoteName(agent))"
@@ -124,6 +131,11 @@ final class OwnerAsksViewModel {
     /// as a hand-off that crossed the answer (`TerminalCenter.sharedPrompts`).
     nonisolated static let answerTypedBesideTextNote =
         "Answer typed next to text not sent yet — press Return to send them together"
+    /// The same for an answer left typed (the drawer's notice, the pane's bar).
+    nonisolated static func answerTypedNote(besideText: Bool, eventsLost: Bool) -> String {
+        guard eventsLost else { return besideText ? answerTypedBesideTextNote : answerTypedNote }
+        return "Answer typed\(besideText ? " next to text not sent yet" : ""), not sent. \(WorkchatOutgoing.lookFirst)"
+    }
     nonisolated static let answerCopiedNote = "Answer copied — paste it into the terminal and press Return"
     nonisolated static let noSessionNote = "Answer saved — it goes to the session's brief when it starts"
     /// An automation's ask (spec §13.3): its run reads the answer, no session does.
@@ -1010,7 +1022,9 @@ final class OwnerAsksViewModel {
     func noticeText(_ notice: AnswerNotice, ask: OwnerAsk) -> String {
         if ask.automationRunID != nil, notice == .delivered(.noSession) { return Self.automationAnswerNote }
         let sessionID = answeredSessions[ask.id] ?? ask.sessionID
-        let text = notice.text(agent: sessionID.flatMap { terminalCenter?.agent(of: $0) })
+        let lost = notice == .delivered(.typed) && sessionID.map(lineDelivery.eventsLost) == true
+        let text = lost ? Self.answerTypedNote(besideText: false, eventsLost: true)
+            : notice.text(agent: sessionID.flatMap { terminalCenter?.agent(of: $0) })
         guard notice == .delivered(.typed) || notice == .delivered(.copied),
               let state = sessionID.flatMap(heldState) else { return text }
         return WatchmanArmingCopy.takeBackFirst(state, note: text)

@@ -719,6 +719,35 @@ func TestPromptFlagClearedByUserPromptSubmit(t *testing.T) {
 	assert.True(t, w.row(t, id).cleared)
 }
 
+// The mark of lost events stores `working` after the paste as well: no proof
+// that the typed line went. The host's own read, or the next run, still
+// clears the flag.
+func TestPromptFlagKeptWhenTheEventsAreLost(t *testing.T) {
+	for name, end := range map[string]func(w *world, to int64){
+		"the host reads an empty prompt": func(w *world, _ int64) {
+			w.port.prompt = func(context.Context) (bool, bool, error) { return false, true, nil }
+		},
+		"a new run": func(w *world, to int64) { w.port.setRun(to, sentAt.Add(time.Hour), true) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			w := newWorld(t)
+			from, to := w.session(t, "A", "waiting", 0), w.session(t, "B", "waiting", 0)
+			w.port.setRun(to, runStart, true)
+			id := w.typed(t, from, to)
+			_, err := w.d.Exec(`UPDATE terminal_sessions SET kind = 'opencode', agent_session_id = 'ses_1' WHERE id = ?`, to)
+			require.NoError(t, err)
+			require.NoError(t, w.d.MarkHookPluginLost(to, w.wb, "ses_1", sentAt.Add(time.Minute)))
+
+			w.del.Tick(t.Context())
+			assert.False(t, w.row(t, id).cleared)
+
+			end(w, to)
+			w.del.Tick(t.Context())
+			assert.True(t, w.row(t, id).cleared)
+		})
+	}
+}
+
 // A native line fires UserPromptSubmit (`working`) without touching the
 // prompt, so on a host that reads the prompt its read decides: a typed line
 // still sitting there keeps its flag after a later `working` (#3436).

@@ -122,21 +122,38 @@ final class SessionControl {
 
     // MARK: - Interrupt
 
-    enum InterruptResult: Equatable { case sent, notRunning, notWorking, awaitingApproval, eventsLost }
+    enum InterruptResult: Equatable {
+        case sent, notRunning, notWorking, awaitingApproval, eventsLost
+        /// The states could not be read: nobody knows what an Esc would hit.
+        case stateReadFailed
+    }
 
     /// One Esc, only into a running session whose agent works and that
     /// shows no permission prompt — nor may show one unseen (lost events).
+    /// The states are read here, not taken from the last poll, and the
+    /// checks run again after the last await, with nothing awaited between
+    /// them and the Esc: into the run the owner stopped, never the next one.
     func interrupt(_ sessionID: Int64) async throws -> InterruptResult {
-        guard terminalCenter.liveIDs.contains(sessionID) else { return .notRunning }
-        guard let current = status(sessionID) else { return .notWorking }
-        if current.eventsLost { return .eventsLost }
-        guard Self.isWorking(current) else { return .notWorking }
+        guard let run = terminalCenter.runs[sessionID] else { return .notRunning }
+        let fresh = await lineDelivery.refreshStates()
+        if let refused = interruptRefusal(sessionID, run: run, fresh: fresh) { return refused }
         // Claude Code draws a prompt before its hook reports it, so the
         // state above may still say Working: a pending request means a
         // prompt is on screen, and an Esc would reject it (spec §6).
         guard try await !hasPendingRequest(sessionID) else { return .awaitingApproval }
+        if let refused = interruptRefusal(sessionID, run: run, fresh: true) { return refused }
         guard terminalCenter.sendInterrupt(sessionID: sessionID) else { return .notRunning }
         return .sent
+    }
+
+    /// Why no Esc goes into `run` by the states as they are now; nil when it may.
+    private func interruptRefusal(_ sessionID: Int64, run: Int, fresh: Bool) -> InterruptResult? {
+        guard terminalCenter.liveIDs.contains(sessionID), terminalCenter.runs[sessionID] == run else { return .notRunning }
+        guard fresh else { return .stateReadFailed }
+        guard let current = status(sessionID) else { return .notWorking }
+        if current.state.kind == .needsApproval { return .awaitingApproval }
+        if current.eventsLost { return .eventsLost }
+        return Self.isWorking(current) ? nil : .notWorking
     }
 
     private func hasPendingRequest(_ sessionID: Int64) async throws -> Bool {

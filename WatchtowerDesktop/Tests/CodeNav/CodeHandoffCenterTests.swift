@@ -75,6 +75,10 @@ final class CodeHandoffCenterTests: XCTestCase {
     private var stored = AgentStates()
     /// Runs inside the paste→Return pause.
     private var duringPause: (@MainActor () async -> Void)?
+    /// Runs inside every state read.
+    private var duringRead: (@MainActor () -> Void)?
+    /// The center holds its view model weakly: kept for a test's length.
+    private var keptModel: WorkbenchesViewModel?
     private var agentStates: SessionAgentStateCenter!
     private var beeps = 0
 
@@ -87,6 +91,8 @@ final class CodeHandoffCenterTests: XCTestCase {
         beeps = 0
         stored = AgentStates()
         duringPause = nil
+        duringRead = nil
+        keptModel = nil
         terminals = TerminalCenter(
             makeProcess: { [weak self] in
                 let process = FakeTerminalSession(pid: 0)
@@ -102,7 +108,10 @@ final class CodeHandoffCenterTests: XCTestCase {
         let stored = stored
         agentStates = SessionAgentStateCenter(
             dbPool: pool, terminalCenter: terminals, notifier: RecordingSessionNotifier()
-        ) { try stored.agentStateRows($0) }
+        ) { [weak self] ids in
+            await self?.runDuringRead()
+            return try stored.agentStateRows(ids)
+        }
     }
 
     override func tearDown() {
@@ -716,6 +725,85 @@ final class CodeHandoffCenterTests: XCTestCase {
         XCTAssertNotNil(handoff.requests[project.id], "the sheet stays")
         XCTAssertEqual(handoff.errors[project.id],
                        "That session is waiting for a permission answer. Answer it in the terminal first.")
+    }
+
+    private func runDuringRead() { duringRead?() }
+
+    /// An idle session as the last poll saw it, and a request for it.
+    private func handedAfterAPoll() async throws -> (CodeHandoffCenter, Workbench, TerminalSession) {
+        let (handoff, vm, project) = try await makeHandoffFixture()
+        keptModel = vm
+        let session = try await runningSession(vm, project)
+        stored.storeAgentState(session.id, "waiting")
+        await agentStates.poll()
+        handoff.handQuery("why", project: project, origin: CodeQuestionOrigin(path: "", line: 0, selection: nil))
+        return (handoff, project, session)
+    }
+
+    private func assertNothingSent(
+        _ handoff: CodeHandoffCenter, _ project: Workbench, _ session: TerminalSession, error: String, line: UInt = #line
+    ) async {
+        let sent = await handoff.send(to: .session(session.id), workbenchID: project.id)
+        XCTAssertFalse(sent, line: line)
+        XCTAssertTrue(processes.allSatisfy { $0.inputs.isEmpty }, "nothing pasted", line: line)
+        XCTAssertNotNil(handoff.requests[project.id], "the sheet stays", line: line)
+        XCTAssertEqual(handoff.errors[project.id], error, line: line)
+    }
+
+    /// The states are read at Send, not taken from the last poll.
+    func testEventsLostSinceTheLastPollGetNoPaste() async throws {
+        let (handoff, project, session) = try await handedAfterAPoll()
+        stored.loseEvents(session.id)
+
+        await assertNothingSent(handoff, project, session, error: "Watchtower lost that agent's events, so a permission prompt "
+            + "may be open. Start the session again, or pick another.")
+    }
+
+    func testAnApprovalSinceTheLastPollGetsNoPaste() async throws {
+        let (handoff, project, session) = try await handedAfterAPoll()
+        stored.storeAgentState(session.id, "approval")
+
+        await assertNothingSent(handoff, project, session,
+                                error: "That session is waiting for a permission answer. Answer it in the terminal first.")
+    }
+
+    func testAFailedStateReadBeforeThePasteGetsNoPaste() async throws {
+        let (handoff, project, session) = try await handedAfterAPoll()
+        stored.failReads()
+
+        await assertNothingSent(handoff, project, session,
+                                error: "Watchtower could not read that session's state, so nothing was sent. Try again.")
+    }
+
+    /// The text was meant for the run Send was pressed for, not the next one.
+    func testARelaunchDuringTheStateReadGetsNoPaste() async throws {
+        let (handoff, project, session) = try await handedAfterAPoll()
+        duringRead = { [weak self] in
+            self?.duringRead = nil
+            self?.processes[0].exit(0)
+            self?.terminals.start(session, fresh: false)
+        }
+
+        await assertNothingSent(handoff, project, session,
+                                error: "That session is no longer running. Pick another or start a new one.")
+        XCTAssertTrue(terminals.liveIDs.contains(session.id), "the next run is up")
+    }
+
+    /// Cancel during the read: nothing pasted, and no error for a closed sheet.
+    func testCancelDuringTheStateReadStopsThePaste() async throws {
+        let (handoff, project, session) = try await handedAfterAPoll()
+        var cancelled = false
+        duringRead = {
+            handoff.cancel(workbenchID: project.id)
+            cancelled = true
+        }
+
+        let sent = await handoff.send(to: .session(session.id), workbenchID: project.id)
+
+        XCTAssertTrue(cancelled, "Send read the states")
+        XCTAssertFalse(sent)
+        XCTAssertTrue(processes[0].inputs.isEmpty)
+        XCTAssertNil(handoff.errors[project.id])
     }
 
     func testASessionThatEndedKeepsTheSheetWithAnError() async throws {

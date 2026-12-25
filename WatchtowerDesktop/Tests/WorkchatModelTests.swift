@@ -1228,6 +1228,20 @@ final class WorkchatModelTests: XCTestCase {
         XCTAssertTrue(processes.flatMap(\.inputs).isEmpty, "no Esc over a prompt")
     }
 
+    func testStopAfterAFailedStateReadSaysSo() async throws {
+        let session = try await liveSession()
+        setState(session, .working)
+        delivery.refreshStates = { false }
+        let model = try makeModel(session)
+
+        let result = await model.stop()
+
+        XCTAssertEqual(result, .stateReadFailed)
+        XCTAssertEqual(model.stopError,
+                       "Could not read the agent's state, so it was not stopped — try again, or stop it in the terminal")
+        XCTAssertTrue(processes.flatMap(\.inputs).isEmpty)
+    }
+
     func testStopSendsEscWhileWorking() async throws {
         let session = try await liveSession()
         setState(session, .working)

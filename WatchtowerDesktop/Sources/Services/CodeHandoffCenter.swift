@@ -149,24 +149,10 @@ final class CodeHandoffCenter {
         guard let request = requests[workbenchID], let vm = workbenches else { return false }
         switch target {
         case let .session(id):
-            // Re-checked at Send: the state may have changed while the sheet was open.
-            guard let choice = choices(workbenchID: workbenchID).first(where: { $0.id == id }) else {
-                errors[workbenchID] = "That session is no longer running. Pick another or start a new one."
-                return false
-            }
-            guard !choice.isWaitingForApproval else {
-                errors[workbenchID] = "That session is waiting for a permission answer. Answer it in the terminal first."
-                return false
-            }
-            guard !choice.takesNoText else {
-                errors[workbenchID] = "Watchtower lost that agent's events, so a permission prompt may be open. "
-                    + "Start the session again, or pick another."
-                return false
-            }
+            guard let session = await sessionTakingText(id, request: request, vm: vm) else { return false }
             // Return only into a session idle at its prompt, re-read (a
             // fresh poll of the stored states) after the pause, and only while the sheet's request still stands (a
             // Cancel during the pause stops it) — ruling R52.
-            let session = choice.session
             let canSubmit = { [weak self] in
                 self?.requests[workbenchID]?.id == request.id && vm.isSessionAtPrompt(session)
             }
@@ -174,7 +160,7 @@ final class CodeHandoffCenter {
                   await center.deliver(request.text, sessionID: id,
                                        refresh: { await vm.agentStates?.poll() ?? false },
                                        submitIf: canSubmit) != .noSession else {
-                errors[workbenchID] = "That session is no longer running. Pick another or start a new one."
+                errors[workbenchID] = Self.notRunning
                 return false
             }
             guard requests[workbenchID]?.id == request.id else { return false }
@@ -206,6 +192,44 @@ final class CodeHandoffCenter {
             }
         }
         return true
+    }
+
+    private static let notRunning = "That session is no longer running. Pick another or start a new one."
+
+    /// Session `id` when it may take the request's text now, else nil with
+    /// `errors` saying why. The states are read here, not taken from the last
+    /// poll: a permission prompt or lost events stored since then must refuse
+    /// the paste, and a failed read vouches for neither. Nothing is awaited
+    /// between these checks and the paste's start. The run must be the one
+    /// Send was pressed for; a Cancel or a newer request during the read
+    /// stops this one without an error.
+    private func sessionTakingText(_ id: Int64, request: CodeHandoffRequest, vm: WorkbenchesViewModel) async -> TerminalSession? {
+        let workbenchID = request.project.id
+        guard let run = terminalCenter?.runs[id], choices(workbenchID: workbenchID).contains(where: { $0.id == id }) else {
+            errors[workbenchID] = Self.notRunning
+            return nil
+        }
+        let fresh = await vm.agentStates?.poll() ?? false
+        guard requests[workbenchID]?.id == request.id else { return nil }
+        guard terminalCenter?.runs[id] == run,
+              let choice = choices(workbenchID: workbenchID).first(where: { $0.id == id }) else {
+            errors[workbenchID] = Self.notRunning
+            return nil
+        }
+        guard fresh else {
+            errors[workbenchID] = "Watchtower could not read that session's state, so nothing was sent. Try again."
+            return nil
+        }
+        guard !choice.isWaitingForApproval else {
+            errors[workbenchID] = "That session is waiting for a permission answer. Answer it in the terminal first."
+            return nil
+        }
+        guard !choice.takesNoText else {
+            errors[workbenchID] = "Watchtower lost that agent's events, so a permission prompt may be open. "
+                + "Start the session again, or pick another."
+            return nil
+        }
+        return choice.session
     }
 
     /// A newer request (another ⌥⌘↩ meanwhile) stays.
