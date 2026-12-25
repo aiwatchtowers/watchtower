@@ -376,47 +376,24 @@ func TestJudge_PartialAnswerFails(t *testing.T) {
 	}
 }
 
-func TestJudge_DailyCap(t *testing.T) {
+// Every due run goes ahead, however many the day already had; judge_runs only
+// counts them.
+func TestJudge_NoDailyCap(t *testing.T) {
 	e := newJudgeEnv(t)
 	e.task("todo")
-	for i := range 12 {
+	for i := range 20 {
 		e.setDue(e.clock)
 		require.NoError(t, e.pass())
 		require.Len(t, e.users, i+1)
 	}
-	e.setDue(e.clock)
-	require.NoError(t, e.pass())
-	assert.Len(t, e.users, 12, "the 13th run of the day waits")
-	g := e.goal()
-	assert.True(t, g.JudgePausedAt(e.clock), "Judging paused until tomorrow")
-	assert.NotNil(t, g.JudgeDueAt)
+	assert.Equal(t, 20, e.goal().JudgeRuns)
 
-	// The owner's edit gets one run over the cap, not more.
-	e.setGoal(1, "tests pass", "docs written")
-	e.setDue(e.clock)
-	assert.False(t, e.goal().JudgePausedAt(e.clock))
-	require.NoError(t, e.pass())
-	assert.Len(t, e.users, 13)
-	e.setDue(e.clock)
-	require.NoError(t, e.pass())
-	assert.Len(t, e.users, 13)
-
-	// The next day runs again.
+	// The count starts over on the next day.
 	e.clock = e.clock.AddDate(0, 0, 1)
-	assert.False(t, e.goal().JudgePausedAt(e.clock))
-	require.NoError(t, e.pass())
-	assert.Len(t, e.users, 14)
-	assert.Equal(t, 1, e.goal().JudgeRuns)
-}
-
-func TestJudge_OrchestratorEditKeepsTheCap(t *testing.T) {
-	e := newJudgeEnv(t)
-	e.exec(`UPDATE watchman_goals SET judge_runs = 12, judge_runs_day = ?`, watchmangoal.JudgeDay(e.clock))
-	_, err := watchmangoal.Set(context.Background(), e.db, watchmangoal.SetRequest{TargetID: e.target, Goal: "g", Criteria: []string{"a"}, By: "orchestrator", Revision: 1})
-	require.NoError(t, err)
 	e.setDue(e.clock)
 	require.NoError(t, e.pass())
-	assert.Empty(t, e.users)
+	assert.Len(t, e.users, 21)
+	assert.Equal(t, 1, e.goal().JudgeRuns)
 }
 
 func TestJudge_SuccessResetsFailures(t *testing.T) {

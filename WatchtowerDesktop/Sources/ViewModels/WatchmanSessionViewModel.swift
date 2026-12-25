@@ -89,7 +89,7 @@ final class WatchmanSessionViewModel {
     var now: Date { deps.now() }
     var panel: WatchmanGoalPanel? { snapshot?.panel }
     var isReached: Bool { panel?.reachedAt != nil }
-    var judgeTrouble: WatchmanGoalPanel.JudgeTrouble? { panel?.judgeTrouble(now: deps.now(), calendar: deps.calendar) }
+    var judgeFailing: Bool { panel?.judgeFailing ?? false }
 
     // MARK: - Reads
 

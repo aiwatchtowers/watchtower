@@ -19,7 +19,6 @@ import (
 // reports whether that reached the goal.
 func (e *judgeEnv) reached() bool {
 	e.t.Helper()
-	e.exec(`UPDATE watchman_goals SET judge_runs = 0`)
 	e.setDue(e.clock)
 	require.NoError(e.t, e.pass())
 	g := e.goal()

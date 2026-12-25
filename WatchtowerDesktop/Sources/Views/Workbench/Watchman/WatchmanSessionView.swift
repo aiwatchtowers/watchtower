@@ -185,8 +185,8 @@ struct WatchmanReadyPane: View {
             WriteErrorBanner(message: WatchmanSessionCopy.stale, onClose: nil)
                 .padding(.horizontal, Spacing.regular)
         }
-        if let trouble = model.judgeTrouble {
-            WatchmanJudgeBanner(trouble: trouble)
+        if model.judgeFailing {
+            WatchmanJudgeBanner()
         }
     }
 }
@@ -205,20 +205,14 @@ private struct WatchmanCorrectHost: ViewModifier {
     }
 }
 
-/// Judging paused for the day, or the last checks failed: the goal stays as it was, the daemon tries again itself.
+/// The last checks failed: the goal stays as it was, the daemon tries again itself.
 struct WatchmanJudgeBanner: View {
-    let trouble: WatchmanGoalPanel.JudgeTrouble
-
     var body: some View {
-        let (title, note) = switch trouble {
-        case .paused: (WatchmanSessionCopy.judgingPaused, WatchmanSessionCopy.judgingPausedNote)
-        case .failing: (WatchmanSessionCopy.couldntJudge, WatchmanSessionCopy.couldntJudgeNote)
-        }
         HStack(alignment: .firstTextBaseline, spacing: Spacing.regular) {
             Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(Tone.warning)
             VStack(alignment: .leading, spacing: Spacing.tight) {
-                Text(title).font(.callout.weight(.medium))
-                Text(note).font(.caption).foregroundStyle(.secondary)
+                Text(WatchmanSessionCopy.couldntJudge).font(.callout.weight(.medium))
+                Text(WatchmanSessionCopy.couldntJudgeNote).font(.caption).foregroundStyle(.secondary)
             }
         }
         .kitRow(isSelected: false, tint: Tone.warning)

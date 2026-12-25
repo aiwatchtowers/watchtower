@@ -4413,7 +4413,7 @@ CREATE TABLE IF NOT EXISTS watchman_goals (
     judge_due_at   TEXT,                       -- set by a trigger (spec §5); NULL = nothing to judge
     judge_failures INTEGER NOT NULL DEFAULT 0, -- reset to 0 by a successful run
     judge_runs_day TEXT,                       -- local date of the counter below
-    judge_runs     INTEGER NOT NULL DEFAULT 0, -- runs on judge_runs_day; cap 12 a day per goal
+    judge_runs     INTEGER NOT NULL DEFAULT 0, -- runs on judge_runs_day; a count only, no cap
     judged_at      TEXT,
     reached_at     TEXT,                       -- set by goal reached (spec §5), cleared by any owner write of the goal
     checkin_due_at TEXT,                       -- when the next check-in is due (00239); NULL = not scheduled yet (the claim schedules an armed goal now + interval)

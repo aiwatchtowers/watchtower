@@ -127,7 +127,7 @@ package enum WatchmanGoalQueries {
         let own: Int64 = row["target_id"]
         let target = try shownGoalTarget(db, from: own)
         guard let goal = try Row.fetchOne(db, sql: """
-            SELECT goal, revision, reached_at, judge_due_at, judge_failures, judge_runs_day, judge_runs
+            SELECT goal, revision, reached_at, judge_failures
             FROM watchman_goals WHERE target_id = ?
             """, arguments: [target]) else { return nil }
         let workbench: Int64? = row["project_id"]
@@ -135,8 +135,7 @@ package enum WatchmanGoalQueries {
             session: session, workbenchID: workbench, targetID: target, goal: goal["goal"], revision: goal["revision"],
             criteria: criteria(db, target: target),
             reachedAt: (goal["reached_at"] as String?).flatMap(AutomationDates.parse),
-            judgeDue: (goal["judge_due_at"] as String?) != nil, judgeFailures: goal["judge_failures"],
-            judgeRunsDay: goal["judge_runs_day"] ?? "", judgeRuns: goal["judge_runs"],
+            judgeFailures: goal["judge_failures"],
             sessions: sessions(db, under: target, workbench: workbench),
             autoMerge: String.fetchOne(db, sql: """
                 SELECT value FROM watchman_project_settings WHERE workbench_id = ? AND key = 'auto_merge'
