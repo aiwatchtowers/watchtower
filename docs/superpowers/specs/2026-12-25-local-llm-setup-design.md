@@ -370,6 +370,7 @@ download, the worker stops within a minute; it is asked again before the save.
 | A cloud call hangs with the lock held | Ends after 10 minutes in all; the button waits at most as long, then "busy"; the local model goes on | hanging cloud stub, short limits, a button and a background call behind it |
 | The 10 minutes end a call whose text was sent | `HitCallCap` is true; for a recap the third time ends as today: skipped, "no answer" | hanging stub three times, with and without the reserve; the fourth cycle sends nothing |
 | The 10 minutes end before the text was sent | `HitCallCap` is false; the work waits, nothing is counted, no list entry | stub that never gets a free worker |
+| A command fails with one of the three new reasons | The app shows the reason; a recap waits, it is not marked failed | the shared list in Go and Swift; one case per reason in the recap and Catch-Up tests |
 | Two processes send at once | The lock makes it one after the other | two-process test |
 | The list entry cannot be written | Not sent; the work waits; logged without text | read-only database |
 | Crash after the entry, before the answer | The entry stays though the call may not have arrived; the work repeats, with a second entry | kill after the entry |
@@ -399,8 +400,14 @@ is available, setup starts at 64 GB: the number in the list and in the texts cha
    **Server check:** `internal/ollama` tells its results apart (section 3); today they are one error.
    **New texts:** "Local server gives no valid answer", "The local model is back. Try again.", "· work waits". The first
    replaces "Local server isn't running" where the connection was neither refused nor out of time (section 3), also where the
-   menu says why it is empty (`cmd/ai_local.go:196-207`). The app shows the command's text as it is (`LocalOnlyStatus.swift`) and needs no change for
-   it. Tests that stand in for a stopped server with any error have to use a refused connection (`cmd/ai_local_test.go:134`).
+   menu says why it is empty (`cmd/ai_local.go:196-207`). Tests that stand in for a stopped server with any error have to use a refused connection (`cmd/ai_local_test.go:134`).
+   **The list of reasons** gets three entries, because a call can now fail with them: "Local server is slow to answer" (until
+   now a text of the status line only), "Local server gives no valid answer" and "The local model is back. Try again." The
+   status line shows the command's text as it is, but the rest of the app recognises a waiting call by its own copy of the
+   list (`CLIRunnerError.localWaitTexts`, `CLIRunner.swift:142`). Go's `reasonTexts` (`internal/localonly/wait.go`), the shared
+   `internal/localonly/testdata/reason_texts.json` and the Swift list change in one commit; the tests on both sides that
+   compare with the shared file (`wait_test.go:17`, `CLIRunnerTests.swift:390`) fail if one is forgotten. Without it a waiting
+   recap would look failed and some screens would show a log line. "· work waits" is an ending of the status line, not a reason.
 5. **Notifications:** one new kind under Account & System.
 6. **Documents:** guide pages for settings, commands, privacy (with Ollama's cache, D15), providers and organization
    policy; `mdm-policy.md`, `files-outside-db.md` (three new files), `always-on-hub.md`, the feature note; the example
