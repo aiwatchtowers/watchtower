@@ -51,10 +51,13 @@ func holdsNoText(raw json.RawMessage) bool {
 }
 
 // entryHoldsNoText is holdsNoText for a state entry. state.all() gives the key
-// too, and a script can make one of a mail's subject: a key with a space in it
-// counts as text.
+// too, and a script can make one of a mail's subject or sender: a key with a
+// space, an @ or a non-ASCII letter in it counts as text. A slug of a subject
+// looks like an id and does not.
 func entryHoldsNoText(key string, raw json.RawMessage) bool {
-	return !strings.ContainsFunc(key, unicode.IsSpace) && holdsNoText(raw)
+	return !strings.ContainsFunc(key, func(r rune) bool {
+		return r == '@' || unicode.IsSpace(r) || r > unicode.MaxASCII && unicode.IsLetter(r)
+	}) && holdsNoText(raw)
 }
 
 // takeStateNotes removes stateRawKey from state and returns what it held. A
