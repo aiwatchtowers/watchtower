@@ -70,6 +70,15 @@ level: next
 kind: tip
 since: 0.35.0
 -->
+<!-- learn
+id: privacy-save-recovery-file
+title: Save the database recovery file
+text: In **Settings → System → Database**, **Save Recovery File…** keeps the file your new Mac needs with the phrase.
+area: setup
+level: next
+kind: feature
+since: 0.35.2
+-->
 
 Migration Assistant carries your Watchtower data and sign-ins; the recovery phrase carries the key.
 

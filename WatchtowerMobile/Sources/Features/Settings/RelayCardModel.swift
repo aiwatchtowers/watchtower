@@ -8,6 +8,8 @@ struct RelayCardModel: Equatable {
         let title: String
         /// Trailing; nil when the row carries no value.
         let value: String?
+        /// What pressing this row alone does; nil for a row that only reads.
+        var action: Action?
     }
 
     enum Action: Equatable {
@@ -23,6 +25,8 @@ struct RelayCardModel: Equatable {
         case retryDeletion
         /// Apple's subscriptions (D4, D7).
         case manageSubscription
+        /// The towers in the subscription's slots, each with Remove (#3548).
+        case manageTowers
     }
 
     /// The last row, Delete Relay Account (D1), or Deleting… with a spinner while it runs (D3).
@@ -38,7 +42,6 @@ struct RelayCardModel: Equatable {
     static let macsTitle = "Towers on this subscription"
     static let notSubscribed = "Not subscribed"
     static let checking = "Checking…"
-    static let unreachable = "Couldn't reach Relay."
     static let retry = "Retry"
     static let active = "Active"
     static let grace = "Active. Check your payment in the App Store."
@@ -88,14 +91,15 @@ struct RelayCardModel: Equatable {
     /// and **Try Again** over the phase's; a finished one with no identity since is a free phone's card with the result,
     /// and **Manage Subscription** unless StoreKit definitely reports none (`subscription` `.inactive`; `.unknown` for a
     /// timed-out or not yet finished read). `hasIdentity`: the phone holds a relay account, so the
-    /// delete row shows.
+    /// delete row shows. `noAnswer` (`center.readNoAnswer`): the line of `.unknown`.
     init?(
         availability: RelayAvailability,
         phase: RelayAccountCenter.Phase,
         unconfirmedPurchase: Bool,
         deletion: RelayAccountDeletion.State = .idle,
         hasIdentity: Bool = false,
-        subscription: StoreKitSubscription = .inactive
+        subscription: StoreKitSubscription = .inactive,
+        noAnswer: RelayNoAnswer = .unreachable
     ) {
         guard case .available = availability else { return nil }
         var line: String?
@@ -108,7 +112,7 @@ struct RelayCardModel: Equatable {
             cardRows = [Row(title: Self.relayTitle, value: Self.checking)]
         case .unknown where !unconfirmedPurchase:
             cardRows = [Row(title: Self.relayTitle, value: nil)]
-            line = Self.unreachable
+            line = noAnswer.line
             lineTone = .red
             action = .retry
             actionTitle = Self.retry
@@ -127,7 +131,11 @@ struct RelayCardModel: Equatable {
         case let .paying(grace, macs):
             cardRows = [
                 Row(title: Self.subscriptionTitle, value: Self.active),
-                Row(title: Self.macsTitle, value: "\(macs.count) of \(HostedRelayLimits.maxMacSlots)")
+                // Not while a deletion runs or waits: the slots go with the account.
+                Row(
+                    title: Self.macsTitle, value: "\(macs.count) of \(HostedRelayLimits.maxMacSlots)",
+                    action: macs.isEmpty || Self.buysBlocked(deletion) ? nil : .manageTowers
+                )
             ]
             if grace { line = Self.grace }
         case .moved:

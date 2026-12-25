@@ -297,9 +297,10 @@ type TypingAsk struct {
 // OnTypingRequest sets fn, called once per request after a change commits
 // in which a linked phone, not allowed to type, newly asks to (PROJ-16,
 // spec §10, OD-2): its device record turns the request on, or it links with
-// the request on. The same request again, or a phone already allowed, calls
-// nothing. fn runs outside the center's lock, on the deciding call's
-// goroutine; Desktop turns it into the macOS notice that asks the owner.
+// the request on. The same request again, a phone already allowed, or a link
+// with the owner's own choice of grants (ConfirmRequest) calls nothing. fn
+// runs outside the center's lock, on the deciding call's goroutine; Desktop
+// turns it into the macOS notice that asks the owner.
 func (c *Center) OnTypingRequest(fn func(device, name string)) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -307,9 +308,10 @@ func (c *Center) OnTypingRequest(fn func(device, name string)) {
 }
 
 // OnRevoke sets fn, called with a phone's device id after a change that took
-// its typing away commits: Allow(GrantTyping, false) or Unlink of a linked
-// phone (PROJ-16: its held lines fail device_not_allowed at once). fn runs
-// outside the center's lock, on the deciding call's goroutine.
+// its typing away commits: Allow(GrantTyping, false), Unlink of a linked
+// phone, its own withdrawal, or a re-link the owner confirmed with typing off
+// (PROJ-16: its held lines fail device_not_allowed at once). fn runs outside
+// the center's lock, on the deciding call's goroutine.
 func (c *Center) OnRevoke(fn func(device string)) {
 	c.mu.Lock()
 	defer c.mu.Unlock()

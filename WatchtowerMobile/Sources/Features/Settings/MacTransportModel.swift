@@ -33,7 +33,6 @@ struct MacTransportModel: Equatable {
     static let needsUpdate = "Update Watchtower on this tower to use Relay"
     static let notConfirmed = "Your purchase isn't confirmed yet."
     static let subscribe = "Subscribe to use Relay"
-    static let unreachable = "Couldn't reach Relay."
     static let switchingToRelay = "Switching to Relay…"
     static let switchingToICloud = "Switching to iCloud…"
     static let appliesToEveryPhone = "Applies to every phone of this tower."
@@ -68,6 +67,7 @@ struct MacTransportModel: Equatable {
         ownDeviceID: String?,
         accountDeletedAt: Date? = nil,
         accountReset: Bool = false,
+        noAnswer: RelayNoAnswer = .unreachable,
         now: Date
     ) {
         guard case .available = availability else {
@@ -79,7 +79,8 @@ struct MacTransportModel: Equatable {
         }
         let choice = Decision(
             link: link, grant: grant, phase: phase, unconfirmedPurchase: unconfirmedPurchase, session: session,
-            macName: macName, ownDeviceID: ownDeviceID, accountDeletedAt: accountDeletedAt, accountReset: accountReset, now: now
+            macName: macName, ownDeviceID: ownDeviceID, accountDeletedAt: accountDeletedAt, accountReset: accountReset, noAnswer: noAnswer,
+            now: now
         ).choice
         rows = choice.rows
         footnote = choice.footnote
@@ -128,6 +129,7 @@ struct MacTransportModel: Equatable {
         let ownDeviceID: String?
         let accountDeletedAt: Date?
         let accountReset: Bool
+        let noAnswer: RelayNoAnswer
         let now: Date
 
         private var onRelay: Bool { link.transport == .relay }
@@ -253,7 +255,7 @@ struct MacTransportModel: Equatable {
                 ])
             }
             guard phase == .unknown else { return nil }
-            return Choice(rows: [relayRow(line: MacTransportModel.unreachable), chosenICloud], failing: .relay)
+            return Choice(rows: [relayRow(line: noAnswer.line), chosenICloud], failing: .relay)
         }
 
         private func slotsRule() -> Choice? {

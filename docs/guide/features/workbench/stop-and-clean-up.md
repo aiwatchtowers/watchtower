@@ -30,7 +30,7 @@ text: **Not fully cleaned** because a program runs in it? **Stop and Clean Up…
 area: development
 level: power
 kind: feature
-since: next
+since: 0.35.2
 action: nav:projects
 -->
 

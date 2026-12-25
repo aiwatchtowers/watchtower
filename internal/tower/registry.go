@@ -50,6 +50,12 @@ type Spec struct {
 	// once per call, before any ledger row; an error fails the call. nil:
 	// every call is checked.
 	LocalFor func(ctx context.Context, c *Ctx, params json.RawMessage) (bool, error)
+	// PressKeyFor, on a Replicated command the phone presses, reads the
+	// target and verb a call acts with: a call from the hub that carries a
+	// press_id is deduped by that press across request ids and hosts
+	// (owner_presses, spec 2026-12-22 shared press key §3.2). An error fails
+	// the call. nil: the press_id is ignored.
+	PressKeyFor func(params json.RawMessage) (target, verb string, err error)
 }
 
 // HandlerFunc runs one command.
@@ -149,6 +155,13 @@ type Ctx struct {
 	// local: Spec.LocalFor said this hub call writes only rows that are
 	// never journalled, so the lease is not asked.
 	local bool
+	// press is the phone's press this hub call delivers (Spec.PressKeyFor):
+	// nil when the call carries no press_id, is not a Replicated hub call,
+	// or is local (Spec.LocalFor).
+	press *db.PressKey
+	// pressBegun: Write found another delivery of the press began on this
+	// host and acts now, so the call answers unknown.
+	pressBegun bool
 	// wrote: a Write of this call committed.
 	wrote bool
 	// stored is a guarded call's done result: the one its Write committed,

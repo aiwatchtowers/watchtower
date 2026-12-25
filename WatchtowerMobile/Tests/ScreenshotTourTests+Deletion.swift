@@ -1,11 +1,12 @@
 import SwiftUI
+import WatchtowerE2ETesting
 import WatchtowerHostedRelay
 import WatchtowerKit
 import WatchtowerSync
 import XCTest
 @testable import WatchtowerMobile
 
-/// D1–D9: the Relay card's Delete Relay Account row, its confirmation and each answer, for the by-eye comparison with
+/// D1–D10: the Relay card's Delete Relay Account row, its confirmation and each answer, for the by-eye comparison with
 /// `docs/design/mockups/relay-account-deletion/` (#3349). Part of `SHOTS_ONLY=relay-phase4`. Work Mac is linked over
 /// iCloud, Home Mac over Relay alone. D4 and D7 run over a deletion whose wipe ran and moved Work Mac, so its line says
 /// the account was deleted. D9 is onboarding Welcome after a deletion that unlinked the last Mac.
@@ -91,7 +92,27 @@ extension ScreenshotTourTests {
             NavigationStack { MacsView(card: untold) }.environment(afterDeletion)
         )
         rows.append(try await captureDeletionOnboarding(host: host, origin: origin, now: now))
+        rows.append(try await captureManagedSlots(host: host, now: now))
         return rows
+    }
+
+    /// D10: the slots screen from the Relay card's towers row, 1 of 3 taken by a tower not on this iPhone (#3548).
+    private func captureManagedSlots(host: ScreenshotHost, now: Date) async throws -> ScreenshotHost.IndexRow {
+        let clock = FakeLinkClock(now: now)
+        let relay = FakeRelayOps(clock: clock)
+        relay.slots = [DemoSeed.Relay.unknownMac]
+        let device = DemoSeed.device
+        let linking = LinkingViewModel(
+            access: FakeLinkAccess(log: LinkEventLog()), store: LinkStore(defaults: try makeDefaults()),
+            identity: DeviceIdentity(deviceID: device.deviceID, name: device.name, model: device.model, appVersion: device.appVersion),
+            keys: try InMemoryPhoneKeyStore(identity: TestE2E.deviceIdentity), clock: clock, relay: relay
+        )
+        await linking.manageAccountSlots()
+        try await host.captureThree("D10-relay-slots-managing", RelaySlotsView {}.environment(linking), narrowScroll: Self.toTheEnd)
+        return ScreenshotHost.IndexRow(
+            number: "D10", view: "RelaySlotsView", source: "Features/Onboarding/RelaySlotsView.swift",
+            reached: "the Relay card's towers row pressed, 1 of 3 taken, light/dark/narrow"
+        )
     }
 
     /// D9: onboarding Welcome after a deletion that unlinked the last Mac (Home Mac not told), StoreKit's answer unknown.

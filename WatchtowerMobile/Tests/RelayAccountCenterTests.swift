@@ -534,6 +534,7 @@ final class RelayAccountCenterTests: XCTestCase {
         bed.fake.crash()
         await center.buy()
         XCTAssertEqual(center.purchase, .accountFailed)
+        XCTAssertEqual(center.pressNoAnswer, .unreachable)
         XCTAssertEqual(bed.store.accountTokens, [])
 
         bed.fake.restart()

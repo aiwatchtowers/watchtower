@@ -1,3 +1,4 @@
+import ChatUI
 import SwiftUI
 import WatchtowerCore
 
@@ -285,6 +286,7 @@ struct DecisionDetailView: View {
     private func submitRating(_ value: Int) {
         guard !isRating else { return }
         isRating = true
+        ComposedText.commit()
         let sent = comment
         Task {
             defer { isRating = false }

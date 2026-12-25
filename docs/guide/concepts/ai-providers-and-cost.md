@@ -148,7 +148,7 @@ For a terminal, `watchtower usage llm` prints the same numbers ([Command-line re
 
 **Usage → Plans** shows Claude and Codex subscription limits separately, with history, forecasts and independent refresh. Claude's limits belong to the account, so chats and Claude Code draw from the same windows.
 
-Both readers use existing sign-ins without AI model calls. The common **Subscription plan limits** feature switches them off together. Claude's system-notification switch stays separate; Codex adds information to Plans and the menu.
+Both readers use existing sign-ins without AI model calls. The common **Subscription plan limits** feature switches them off together. Claude's limit notices have their own switch, the **Plan limits** row in [Notifications](../features/notifications.md); Codex adds information to Plans and the menu.
 
 See [Plans and subscription limits](../features/plans.md) for window selection, menu counters, stale data and sign-in fixes.
 

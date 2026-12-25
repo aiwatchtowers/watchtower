@@ -1002,6 +1002,21 @@ type endToEnd struct {
 // (nil = none) adjusts the hub's options.
 func runEndToEnd(t *testing.T, name string, configure func(*Options)) endToEnd {
 	t.Helper()
+	return runEndToEndAfter(t, name, configure, func() {})
+}
+
+// runFirstLink is runEndToEnd for a test of the first load; it needs a bubble.
+// The publisher looks at the link state once as it starts, and a phone paired
+// before that look would not count as newly linked (#3549), so the hub's
+// goroutines all reach their waits before the pairing.
+func runFirstLink(t *testing.T, configure func(*Options)) endToEnd {
+	t.Helper()
+	return runEndToEndAfter(t, "", configure, synctest.Wait)
+}
+
+// runEndToEndAfter is runEndToEnd with beforePairing called on the running hub.
+func runEndToEndAfter(t *testing.T, name string, configure func(*Options), beforePairing func()) endToEnd {
+	t.Helper()
 	policytest.Set(t, nil)
 	dir := shortDir(t)
 	r := newBubbleRig(t, dir)
@@ -1032,6 +1047,7 @@ func runEndToEnd(t *testing.T, name string, configure func(*Options)) endToEnd {
 		t.Fatalf("status: %+v", status)
 	}
 
+	beforePairing()
 	lp, qr, sas, phone := pairOverMemfake(t, r, c, status.RelayDeviceID)
 	if name != "" && lp.MacName != name {
 		t.Fatal("the link code does not carry the hub's new name")

@@ -118,6 +118,28 @@ final class RelayAvailabilityTests: XCTestCase {
         XCTAssertFalse(try XCTUnwrap(try bed.relay.session()) === rebuilt)
     }
 
+    /// #3529: a transport's start in the next launch reuses the stored account id: no register, the same App Attest key.
+    /// After a wipe there is no id, so it registers.
+    @MainActor
+    func testTheNextLaunchKeepsTheAppAttestKey() async throws {
+        let bed = AccountBed()
+        let id = try await bed.register()
+        bed.relay.reset()
+        let (ops, calls) = (bed.ops, bed.attest.calls)
+
+        let next = try await XCTUnwrap(try bed.relay.session()).client.registerIfNeeded()
+
+        XCTAssertEqual(UUID(uuidString: next.accountID), id)
+        XCTAssertFalse(next.contacted)
+        XCTAssertEqual(bed.ops, ops)
+        XCTAssertEqual(bed.attest.calls, calls)
+
+        try bed.relay.wipe()
+        let afterWipe = try await XCTUnwrap(try bed.relay.session()).client.registerIfNeeded()
+        XCTAssertTrue(afterWipe.contacted)
+        XCTAssertNotEqual(UUID(uuidString: afterWipe.accountID), id)
+    }
+
     /// A register that was in flight when the wipe ran lands after it: it stores no account id, key or attest key id
     /// on the wiped phone, and builds no session.
     @MainActor
@@ -178,6 +200,22 @@ final class RelayAvailabilityTests: XCTestCase {
         XCTAssertNil(bed.item("relay.auth"))
         XCTAssertNil(bed.item("relay.account"))
         XCTAssertNotNil(bed.item("relay.deletePending"))
+    }
+
+    /// A key with no account id registers first: the relay's `ACCOUNT_DELETED` to that is still its word on the account.
+    @MainActor
+    func testARegistrationOfADeletedAccountKeepsItsCause() async {
+        let bed = AccountBed()
+        bed.fake.failNext("register", with: .accountDeleted)
+
+        do {
+            _ = try await HostedRelayLinkOps(relay: bed.relay).accountState()
+            XCTFail("expected a refusal")
+        } catch {
+            XCTAssertNotNil(error as? RelayRegistrationFailed, "\(error)")
+            XCTAssertTrue(RelayAccountDeletion.meansDeleted(error), "\(error)")
+        }
+        XCTAssertTrue(bed.ops.contains("register"), "\(bed.ops)")
     }
 
     /// With a marker and a key, the session is built over that key (the deletion call logs in with it), but no client

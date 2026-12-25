@@ -1,3 +1,4 @@
+import ChatUI
 import SwiftUI
 import WatchtowerCore
 
@@ -132,9 +133,8 @@ struct OwnerAskClosedListPane: View {
                 .accessibilityLabel(Copy.searchPlaceholder)
                 // The placeholder in the tertiary style the kit's fields use.
                 .background(alignment: .leading) {
-                    if query.wrappedValue.isEmpty {
-                        Text(Copy.searchPlaceholder).foregroundStyle(.tertiary).allowsHitTesting(false)
-                    }
+                    EditorPlaceholder(Copy.searchPlaceholder, isEmpty: query.wrappedValue.isEmpty)
+                        .foregroundStyle(.tertiary)
                 }
                 .focused($searchFocused)
                 // Return leaves the field: ↑/↓ and Return then work in the list.

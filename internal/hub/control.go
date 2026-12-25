@@ -166,15 +166,21 @@ type ControlRequest struct {
 	// owner answered. Code, MovesToRelay and Request, when given, must be
 	// this stream's last sas for the phone, else the answer (a yes or a
 	// no) is refused code_changed; the hub binds every answer to that sas's
-	// request id in the link's own transaction (hubRuntime.confirm).
-	Request      string          `json:"request,omitempty"`
-	Upload       string          `json:"upload,omitempty"`
-	TranscriptID *int64          `json:"transcript_id,omitempty"`
-	ErrorClass   string          `json:"error_class,omitempty"`
-	Hidden       []int64         `json:"hidden,omitempty"`
-	DisplayOver  []ShownOverWire `json:"display_over,omitempty"`
-	Phase        string          `json:"phase,omitempty"`
-	Percent      *int            `json:"percent,omitempty"`
+	// request id in the link's own transaction (hubRuntime.confirm). A yes
+	// with Grants must have it, else bad_request.
+	Request string `json:"request,omitempty"`
+	// Grants (confirm, optional) is what the owner lets the phone do, saved
+	// with the link (link.Center.ConfirmRequest). A yes needs all four keys;
+	// without the object the hub keeps a stored phone's grants. A no's
+	// grants are ignored, whatever they are (UnmarshalJSON).
+	Grants       *link.PhoneGrants `json:"grants,omitempty"`
+	Upload       string            `json:"upload,omitempty"`
+	TranscriptID *int64            `json:"transcript_id,omitempty"`
+	ErrorClass   string            `json:"error_class,omitempty"`
+	Hidden       []int64           `json:"hidden,omitempty"`
+	DisplayOver  []ShownOverWire   `json:"display_over,omitempty"`
+	Phase        string            `json:"phase,omitempty"`
+	Percent      *int              `json:"percent,omitempty"`
 	// ChatLease is a desktop_heartbeat's old chat_lease flag: accepted and
 	// ignored for one release (unified chat §6.4: no desktop_too_old any
 	// more), then gone with the app's field.
@@ -186,6 +192,27 @@ type ControlRequest struct {
 	// (aoh_signin_code) the browser's callback (aoh_signin.go).
 	OAuthStart *oauth.ClientRecord `json:"oauth_start,omitempty"`
 	OAuthCode  *oauth.CodeRecord   `json:"oauth_code,omitempty"`
+}
+
+// UnmarshalJSON reads the grants of a yes alone, and strictly: one that
+// lacks a key is a line the hub cannot read. A no is a no with any grants.
+func (r *ControlRequest) UnmarshalJSON(b []byte) error {
+	type plain ControlRequest
+	in := struct {
+		plain
+		Grants json.RawMessage `json:"grants"`
+	}{plain: plain(*r)}
+	if err := json.Unmarshal(b, &in); err != nil {
+		return err
+	}
+	in.plain.Grants = nil
+	if in.Op == OpConfirm && in.Confirm && len(in.Grants) > 0 {
+		if err := json.Unmarshal(in.Grants, &in.plain.Grants); err != nil {
+			return fmt.Errorf("hub: a confirm's grants: %w", err)
+		}
+	}
+	*r = ControlRequest(in.plain)
+	return nil
 }
 
 // ControlAnswer is one line from the hub: the answer to a request (Op set,
@@ -216,6 +243,12 @@ type ControlAnswer struct {
 	// TypingRequested (a sas event): the phone's hello asks to type into
 	// sessions.
 	TypingRequested bool `json:"typing_requested,omitempty"`
+	// Grants and LinkedBefore (every sas event, no other line) are what the
+	// phone may do unless the owner changes it before Link, and whether the
+	// hub has a row for the phone. Grants the reader cannot use are nil, as
+	// from an older hub (UnmarshalJSON).
+	Grants       *link.PhoneGrants `json:"grants,omitempty"`
+	LinkedBefore *bool             `json:"linked_before,omitempty"`
 	// At is when a desktop heartbeat was written; UploadID, Status and
 	// TranscriptID a recording job after a claim or finish; AudioPath the
 	// claimed job's audio file (claim only: Desktop never derives it).
@@ -251,6 +284,31 @@ type ControlAnswer struct {
 	// session the phone started there.
 	WorkbenchID int64 `json:"workbench_id,omitempty"`
 	SessionID   int64 `json:"session_id,omitempty"`
+}
+
+// UnmarshalJSON reads grants that lack a key, or are no grants at all, as
+// absent, and the rest of the line as it is: a pairing stream must get the
+// line to say that the hub is too old, and no value is guessed.
+func (a *ControlAnswer) UnmarshalJSON(b []byte) error {
+	type plain ControlAnswer
+	in := struct {
+		plain
+		Grants json.RawMessage `json:"grants"`
+	}{plain: plain(*a)}
+	if err := json.Unmarshal(b, &in); err != nil {
+		return err
+	}
+	in.plain.Grants = nil
+	if len(in.Grants) > 0 {
+		var g *link.PhoneGrants
+		if err := json.Unmarshal(in.Grants, &g); err == nil {
+			in.plain.Grants = g
+		} else {
+			log.Printf("hub: a pairing line's grants cannot be used (%v): read as absent", err)
+		}
+	}
+	*a = ControlAnswer(in.plain)
+	return nil
 }
 
 // serveControl listens on <dir>/hub.sock until the returned stop is called
@@ -453,6 +511,9 @@ const pairQueue = 64
 func (s *supervisor) broadcast(ev link.PairEvent) {
 	a := ControlAnswer{Event: ev.Kind, OK: true, URL: ev.URL, DeviceID: ev.DeviceID, Name: ev.Name, Code: ev.Code, Reason: ev.Reason,
 		MovesToRelay: ev.MovesToRelay, Request: ev.Request, TypingRequested: ev.TypingRequested}
+	if ev.Kind == link.EventSAS {
+		a.Grants, a.LinkedBefore = &ev.Grants, &ev.LinkedBefore
+	}
 	if !ev.ExpiresAt.IsZero() {
 		at := ev.ExpiresAt
 		a.ExpiresAt = &at
@@ -1066,7 +1127,8 @@ func (h *hubRuntime) handle(r ControlRequest, pl *pairListener) ControlAnswer {
 // confirm is the owner's answer r on pairing stream pl, bound to the
 // stream's own last sas for the phone (pl.code): a code, request or
 // moves_to_relay the caller names that is not that sas's is another
-// request (code_changed), and the link center checks the stream's request
+// request (code_changed), a yes with grants names its request (else
+// bad_request), and the link center checks the stream's request
 // id, never only the caller's, in the transaction that links or refuses.
 // A request that moved to another stream's code (the phone paired again
 // through it) is no longer this stream's: no_request, which ends the
@@ -1076,6 +1138,11 @@ func (h *hubRuntime) confirm(r ControlRequest, pl *pairListener) ControlAnswer {
 	if pl == nil || r.Device == "" {
 		return ControlAnswer{Error: ErrClassNoCode}
 	}
+	if r.Confirm && r.Grants != nil && r.Request == "" {
+		// The stream's newest request may not be the one the grants were
+		// chosen for (#3547).
+		return ControlAnswer{Error: ErrClassBadRequest}
+	}
 	shown, ok := pl.code(r.Device)
 	if !ok {
 		return ControlAnswer{Error: ErrClassNoCode}
@@ -1084,7 +1151,7 @@ func (h *hubRuntime) confirm(r ControlRequest, pl *pairListener) ControlAnswer {
 		r.MovesToRelay != nil && *r.MovesToRelay != shown.movesToRelay {
 		return ControlAnswer{Error: ErrClassCodeChanged}
 	}
-	linked, err := h.center.ConfirmRequest(r.Device, shown.code, shown.request, r.Confirm)
+	linked, err := h.center.ConfirmRequest(r.Device, shown.code, shown.request, r.Confirm, r.Grants)
 	if err != nil {
 		if errors.Is(err, link.ErrCodeChanged) && !h.waitsOnStream(pl, r.Device) {
 			return ControlAnswer{Error: ErrClassNoRequest}
@@ -1092,6 +1159,11 @@ func (h *hubRuntime) confirm(r ControlRequest, pl *pairListener) ControlAnswer {
 		return ControlAnswer{Error: LinkErrClass(err)}
 	}
 	h.afterConfirm(r.Device, linked)
+	if linked && r.Grants != nil {
+		// The choice may have turned a re-linked phone's chat off: as after
+		// Allow, a revoked grant's records go at once.
+		h.publishPastRetry(grantKinds...)
+	}
 	if r.Confirm {
 		// The code is used (afterConfirm closes it CloseUsed) or was
 		// expired or used meanwhile: the stream's end closes nothing.
@@ -1129,6 +1201,8 @@ func LinkErrClass(err error) string {
 		return ErrClassNoDevice
 	case errors.Is(err, link.ErrUnknownGrant):
 		return ErrClassUnknownGrant
+	case errors.Is(err, link.ErrStartNeedsTyping):
+		return ErrClassBadRequest
 	case errors.Is(err, link.ErrNoRequest):
 		return ErrClassNoRequest
 	case errors.Is(err, link.ErrCodeChanged):

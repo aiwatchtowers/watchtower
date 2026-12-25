@@ -1,4 +1,5 @@
 import Darwin
+import WatchtowerTestSupport
 import XCTest
 @testable import WatchtowerCore
 @testable import WatchtowerDesktop
@@ -125,6 +126,18 @@ final class OnboardingAgentProbesTests: XCTestCase {
         XCTAssertEqual(claude?.contains("args: auth --help"), true)
         XCTAssertEqual(claude?.contains("err"), true, "stderr is captured too")
         XCTAssertEqual(codex?.contains("args: login --help"), true)
+    }
+
+    /// #3572: a pipe numbered `OPEN_MAX` or above still reaches the child.
+    func testHelpIsReadThroughAHighDescriptor() async throws {
+        let echo = try script("agent", "echo out; echo err >&2")
+        let high = try HighDescriptors()
+        defer { high.release() }
+        try high.occupyTheLowOnes()
+
+        let text = await OnboardingAgentProbes.helpText(.claude, executable: echo, environment: [:], timeout: 5)
+
+        XCTAssertEqual(text, "out\nerr\n")
     }
 
     func testHelpProbeTimesOutAndReapsItsGroup() async throws {

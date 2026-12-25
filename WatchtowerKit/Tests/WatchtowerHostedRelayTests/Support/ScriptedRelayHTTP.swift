@@ -303,6 +303,7 @@ struct RelayClientHarness {
     init(
         storedKey: Bool = true,
         registrationBlocked: (@Sendable () -> Bool)? = nil,
+        storedAccountID: RelayStoredAccountID? = nil,
         onGoingAway: (@Sendable () -> Void)? = nil
     ) throws {
         keys = InMemoryAppAttestKeyStore(keyID: storedKey ? fake.makeKeyID() : nil)
@@ -318,6 +319,7 @@ struct RelayClientHarness {
             sockets: sockets,
             clock: clock,
             registrationBlocked: registrationBlocked,
+            storedAccountID: storedAccountID,
             onGoingAway: onGoingAway
         )
     }

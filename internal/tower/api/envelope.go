@@ -80,4 +80,7 @@ type Refusal struct {
 // the client makes once per press and keeps across its retries.
 type WriteParams struct {
 	RequestID string `json:"request_id"`
+	// PressID is the phone's id of the owner's tap; the same on every send of
+	// it (shared press key, spec 2026-12-22).
+	PressID string `json:"press_id,omitempty"`
 }
