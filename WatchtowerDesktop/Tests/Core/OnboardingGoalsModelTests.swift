@@ -21,11 +21,13 @@ final class OnboardingGoalsModelTests: XCTestCase {
         var appliedSelection: OnboardingFeatureSelection?
         var historyUnset = false
         var featuresChanged = false
+        /// Runs inside `applyFeatures`: what Settings does meanwhile.
+        var onFeatures: ((Spy) -> Void)?
     }
 
-    private static let claudeReady = OnboardingAgentCheckResult(statuses: [.claude: .ready, .codex: .notInstalled])
-    private static let bothReady = OnboardingAgentCheckResult(statuses: [.claude: .ready, .codex: .ready])
-    private static let noneInstalled = OnboardingAgentCheckResult(statuses: [.claude: .notInstalled, .codex: .notInstalled])
+    private static let claudeReady = OnboardingAgentCheckResult(statuses: [.claude: .ready, .codex: .notInstalled, .copilot: .notInstalled])
+    private static let bothReady = OnboardingAgentCheckResult(statuses: [.claude: .ready, .codex: .ready, .copilot: .notInstalled])
+    private static let noneInstalled = OnboardingAgentCheckResult(statuses: [.claude: .notInstalled, .codex: .notInstalled, .copilot: .notInstalled])
 
     private struct Failure: LocalizedError {
         let errorDescription: String?
@@ -67,6 +69,7 @@ final class OnboardingGoalsModelTests: XCTestCase {
                 applyFeatures: {
                     spy.calls.append("features")
                     spy.appliedSelection = $0
+                    spy.onFeatures?(spy)
                     return (spy.featuresFailure, spy.featuresChanged)
                 },
                 historyDepthUnset: { spy.historyUnset },
@@ -74,6 +77,7 @@ final class OnboardingGoalsModelTests: XCTestCase {
                 saveAgent: {
                     spy.calls.append("agent \($0)")
                     if let error = spy.saveError { throw error }
+                    spy.configured = $0 // Continue reads the config again
                 }
             )
         )
@@ -209,7 +213,7 @@ final class OnboardingGoalsModelTests: XCTestCase {
     /// A check that finds the agent signed in ends a running sign-in, so
     /// coming back to the window can check again.
     func testCheckSettlesARunningSignIn() async {
-        spy.cliResult = OnboardingAgentCheckResult(statuses: [.claude: .signedOut, .codex: .notInstalled])
+        spy.cliResult = OnboardingAgentCheckResult(statuses: [.claude: .signedOut, .codex: .notInstalled, .copilot: .notInstalled])
         let model = await readyModel()
         model.signInStarted()
         await model.runAgentCheck()
@@ -425,7 +429,7 @@ final class OnboardingGoalsModelTests: XCTestCase {
         let model = makeModel { await gate.runCheck() }
         let first = Task { await model.prepareGoalsStep(configuredLanguage: nil) }
         await yieldALot()
-        gate.release(0, with: OnboardingAgentCheckResult(statuses: [.claude: .signedOut, .codex: .notInstalled]))
+        gate.release(0, with: OnboardingAgentCheckResult(statuses: [.claude: .signedOut, .codex: .notInstalled, .copilot: .notInstalled]))
         await first.value
         XCTAssertFalse(model.isCheckingAgents)
 
@@ -450,7 +454,7 @@ final class OnboardingGoalsModelTests: XCTestCase {
 
     /// M5: leaving the step mid sign-in is not the owner's Stop.
     func testSignInLeftIsIdleNotStopped() async {
-        spy.cliResult = OnboardingAgentCheckResult(statuses: [.claude: .signedOut, .codex: .notInstalled])
+        spy.cliResult = OnboardingAgentCheckResult(statuses: [.claude: .signedOut, .codex: .notInstalled, .copilot: .notInstalled])
         let model = await readyModel()
         model.signInStarted()
         model.signInLeft()
@@ -658,7 +662,7 @@ final class OnboardingGoalsModelTests: XCTestCase {
         let model = OnboardingGoalsModel(
             defaults: defaults,
             systemLanguage: "Russian",
-            checkAgents: { OnboardingAgentCheckResult(statuses: [.claude: .ready, .codex: .notInstalled]) },
+            checkAgents: { OnboardingAgentCheckResult(statuses: [.claude: .ready, .codex: .notInstalled, .copilot: .notInstalled]) },
             configuredProvider: { "claude" },
             actions: OnboardingGoalsActions(
                 initWorkspace: {
@@ -815,6 +819,24 @@ final class OnboardingGoalsModelTests: XCTestCase {
         XCTAssertEqual(savedAgents, ["agent claude"])
     }
 
+    /// GitHub Copilot is picked, never preselected, and saved as any agent;
+    /// a failed save keeps the step on screen and Continue tries again.
+    func testCopilotPickIsSavedAndAFailedSaveIsRetried() async {
+        spy.cliResult = OnboardingAgentCheckResult(statuses: [.claude: .ready, .codex: .ready, .copilot: .ready])
+        let model = await readyModel()
+        XCTAssertEqual(model.agentChoice.selected, .claude)
+        model.pickAgent(.copilot)
+        spy.saveError = Failure(errorDescription: "boom")
+        let stopped = await model.submit(hasSlackAccount: true)
+        XCTAssertNil(stopped)
+        XCTAssertNotNil(model.continueError)
+        XCTAssertEqual(model.agentChoice.selected, .copilot)
+        spy.saveError = nil
+        let route = await model.submit(hasSlackAccount: true)
+        XCTAssertNotNil(route)
+        XCTAssertEqual(savedAgents, ["agent copilot", "agent copilot"])
+    }
+
     /// A tap made after the change needs no recheck.
     func testTapAfterTheChangeWinsWithoutARecheck() async {
         let model = settingsModel { _ in true }
@@ -962,6 +984,136 @@ final class OnboardingGoalsModelTests: XCTestCase {
         let route = await model.submit(hasSlackAccount: true)
         XCTAssertNotNil(route)
         XCTAssertEqual(savedAgents, [])
+    }
+
+    /// Settings moves on from the pending agent while its recheck runs: a tap
+    /// made after that change wins over the provider that replaced it too.
+    func testTapWinsOverTheProviderThatReplacedThePendingAgent() async {
+        for (provider, name) in [("ollama", "Ollama / Local"), ("acme-llm", "acme-llm")] {
+            spy = Spy()
+            let gate = GatedCheck()
+            let (model, pressed) = await overtakenModel(gate)
+            spy.configured = provider
+            gate.release(1, with: Self.answer("sample-agent") { _ in true })
+            await yieldALot()
+            XCTAssertEqual(gate.calls, 3)
+            model.pickAgent(.claude)
+            gate.release(2, with: OnboardingAgentCheckResult(otherProvider: name))
+            _ = await pressed.value
+            XCTAssertTrue(model.agentChoice.showsTiles, provider)
+            XCTAssertEqual(model.agentChoice.selected, .claude, provider)
+            let route = await model.submit(hasSlackAccount: true)
+            XCTAssertNotNil(route, provider)
+            XCTAssertEqual(savedAgents, ["agent claude"], provider)
+        }
+    }
+
+    /// The same tap on an agent that is not ready yields to the provider.
+    func testTapNotReadyYieldsToTheProviderThatReplacedThePendingAgent() async {
+        let gate = GatedCheck()
+        let (model, pressed) = await overtakenModel(gate)
+        spy.configured = "ollama"
+        gate.release(1, with: Self.answer("sample-agent") { _ in true })
+        await yieldALot()
+        model.pickAgent(.codex)
+        gate.release(2, with: OnboardingAgentCheckResult(otherProvider: "Ollama / Local"))
+        _ = await pressed.value
+        XCTAssertEqual(model.agentChoice.otherProvider, "Ollama / Local")
+        XCTAssertTrue(model.canContinue)
+    }
+
+    /// No pending agent involved: a tap during Ollama's check changes
+    /// nothing about its result (#3586), and the tiles are not checked again.
+    func testTapDuringOllamasOwnCheckBehavesAsBefore() async {
+        let gate = GatedCheck()
+        let tiles = Counter()
+        spy.configured = "ollama"
+        let model = makeModel(
+            checkTiles: {
+                tiles.value += 1
+                return Self.claudeReady
+            },
+            checkAgents: { await gate.runCheck() }
+        )
+        let check = Task { await model.prepareGoalsStep(configuredLanguage: nil) }
+        await yieldALot()
+        model.pickAgent(.claude)
+        gate.release(0, with: OnboardingAgentCheckResult(otherProvider: "Ollama / Local"))
+        await check.value
+        XCTAssertEqual(tiles.value, 0)
+        XCTAssertEqual(model.agentChoice.otherProvider, "Ollama / Local")
+    }
+
+    /// Settings changes the provider while Continue's own steps run: the
+    /// goals are not saved and no route is returned before it is tested.
+    func testProviderChangedWhileContinueRunsIsTestedBeforeTheGoalsAreSaved() async {
+        for works in [true, false] {
+            spy = Spy()
+            defaults.removePersistentDomain(forName: suiteName)
+            let model = settingsModel { _ in works }
+            await model.prepareGoalsStep(configuredLanguage: nil)
+            model.toggleGoal(.meetings)
+            let before = model.savedGoals
+            spy.onFeatures = { $0.configured = "sample-agent" }
+            let stopped = await model.submit(hasSlackAccount: true)
+            XCTAssertNil(stopped)
+            XCTAssertEqual(model.savedGoals, before)
+            XCTAssertNil(defaults.object(forKey: OnboardingGoalsModel.goalsKey))
+            XCTAssertFalse(model.isContinuing)
+            XCTAssertEqual(model.agentChoice.otherProvider, "Sample")
+            XCTAssertEqual(model.canContinue, works)
+
+            spy.onFeatures = nil
+            let route = await model.submit(hasSlackAccount: true)
+            XCTAssertEqual(route != nil, works)
+            XCTAssertEqual(savedAgents, [])
+        }
+    }
+
+    // MARK: - A sign-in belongs to its agent
+
+    /// The overtaken pick goes, and its sign-in with it: the next selected
+    /// agent shows neither its terminal nor its exit message.
+    func testOvertakenProviderDropsTheSignInWithThePick() async {
+        for exitCode: Int32? in [nil, 1] {
+            spy = Spy()
+            registerSample()
+            var answer = OnboardingAgentCheckResult(statuses: [.claude: .signedOut, .codex: .signedOut, .copilot: .notInstalled])
+            let model = makeModel { answer }
+            await model.prepareGoalsStep(configuredLanguage: nil)
+            var closed = 0
+            model.onSignInClosed = { closed += 1 }
+            model.pickAgent(.claude)
+            model.signInStarted()
+            if let exitCode { await model.signInEnded(exitCode: exitCode) }
+
+            spy.configured = "sample-agent"
+            answer.otherProvider = "Sample"
+            answer.otherProviderFailure = "Couldn’t reach it."
+            await model.runAgentCheck()
+            XCTAssertNil(model.agentChoice.selected)
+            XCTAssertEqual(model.agentChoice.signIn, .idle)
+            XCTAssertEqual(closed, exitCode == nil ? 1 : 0, "a running terminal is stopped, once")
+
+            model.pickAgent(.codex)
+            XCTAssertEqual(model.agentChoice.signIn, .idle)
+            XCTAssertEqual(model.agentChoice.signInToOpen, .codex)
+        }
+    }
+
+    /// A check that moves the preselection does the same.
+    func testRecheckThatMovesThePreselectionResetsTheSignIn() async {
+        spy.configured = nil
+        var answer = OnboardingAgentCheckResult(statuses: [.claude: .signedOut, .codex: .notInstalled, .copilot: .notInstalled])
+        let model = makeModel { answer }
+        await model.prepareGoalsStep(configuredLanguage: nil)
+        model.signInStarted()
+        await model.signInEnded(exitCode: 1)
+        XCTAssertEqual(model.agentChoice.signIn, .ended(1))
+        answer.statuses[.codex] = .ready
+        await model.runAgentCheck()
+        XCTAssertEqual(model.agentChoice.selected, .codex)
+        XCTAssertEqual(model.agentChoice.signIn, .idle)
     }
 
     // MARK: - Check again after the pending agent failed

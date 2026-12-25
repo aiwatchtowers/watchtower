@@ -237,12 +237,16 @@ tiles come back with nothing preselected and a **Check again** button, so only
 the owner's pick replaces it. `ai.provider` has two writers here, Settings → AI
 and this step's Continue, and the later choice wins: the step remembers the
 provider configured when its check started and at the owner's last tap, and when
-Settings has since moved it to or from a pending agent, Continue (or coming
-back to the window) writes nothing, drops the stale result and an older tap,
-and checks the new provider; the owner then presses Continue again. A tap made
-after the change wins, also while that check runs, unless the tapped agent is
-not ready and the configured one passed (then the configured one stays and
-nothing is written). A change during the check runs one more. Changes among Claude, Codex, Ollama and unknown ids start no
+Settings has since moved it to or from a pending agent, Continue (or
+Watchtower becoming the active app) writes nothing, drops the stale result and
+an older tap, and checks the new provider; the owner then presses Continue
+again. The same comparison runs once more after Continue's own CLI steps, right
+before the goals are saved. A tap made after the change wins, also while that
+check runs and also when Settings moved from the pending agent to Ollama or an
+unknown id, unless the tapped agent is not ready and the configured one passed
+(then the configured one stays and nothing is written). A change during the
+check runs one more. A sign-in belongs to the agent it was opened for: a change
+of the selection, whoever makes it, resets it and stops its terminal. Changes among Claude, Codex, Ollama and unknown ids start no
 such recheck.
 
 **People load.** A Slack account connected during onboarding (or one

@@ -91,6 +91,9 @@ package final class OnboardingGoalsModel {
     /// Called on the main actor when Continue switched the AI provider, so
     /// the owner of state that snapshotted the old one can follow.
     @ObservationIgnored package var onProviderSwitched: ((String) -> Void)?
+    /// Called on the main actor when a check ended a running sign-in: the
+    /// owner of its terminal stops the process.
+    @ObservationIgnored package var onSignInClosed: (() -> Void)?
     @ObservationIgnored private var languagePrepared = false
     /// The language the config already holds on a re-run; Continue writes
     /// the language only when it differs.
@@ -160,16 +163,19 @@ package final class OnboardingGoalsModel {
         agentChoice.checkStarted()
         let task = Task { [checkAgents, checkTiles] in
             var result: OnboardingAgentCheckResult
+            // This run met a change to or from a pending agent.
+            var overtook = false
             repeat {
                 guard generation == cliCheckGeneration else { return }
-                adoptConfiguredProvider()
+                if closingSignIn({ adoptConfiguredProvider() }) { overtook = true }
                 result = await checkAgents()
                 guard generation == cliCheckGeneration else { return }
                 if let checkTiles, agentChoice.picked, result.otherProvider != nil, result.otherProviderFailure == nil,
-                   OnboardingAgentChoice.isPendingAgent(checkedProvider) {
-                    // The owner's tap wins over the pending agent, unless the
-                    // tapped one is not ready: that would block the step
-                    // while the configured agent works.
+                   overtook || OnboardingAgentChoice.isPendingAgent(checkedProvider) {
+                    // The owner's tap wins over the pending agent, and over
+                    // whatever replaced it, unless the tapped one is not
+                    // ready: that would block the step while the configured
+                    // provider works.
                     let tiles = await checkTiles()
                     guard generation == cliCheckGeneration else { return }
                     if let selected = agentChoice.selected, tiles.statuses[selected] == .ready { result = tiles }
@@ -183,8 +189,10 @@ package final class OnboardingGoalsModel {
             agentChoice.otherIsPendingAgent = result.otherProvider != nil
                 && OnboardingAgentChoice.isPendingAgent(checkedProvider)
             agentChoice.applyLoginProbe(outdated: result.outdated)
-            agentChoice.applyDefault(configured: configuredProvider())
-            agentChoice.settleSignIn()
+            closingSignIn {
+                agentChoice.applyDefault(configured: configuredProvider())
+                agentChoice.settleSignIn()
+            }
             agentChoice.checkFinished()
             cliCheckTask = nil
         }
@@ -205,17 +213,26 @@ package final class OnboardingGoalsModel {
     }
 
     /// A check starts on the provider configured now; what the step held
-    /// about an overtaken one goes.
-    private func adoptConfiguredProvider() {
+    /// about an overtaken one goes. True when there was one.
+    private func adoptConfiguredProvider() -> Bool {
         let now = configuredProvider()
         let keepingPick = !OnboardingAgentChoice.overtaken(pickedProvider, by: now)
-        if (agentChoice.picked && !keepingPick) || OnboardingAgentChoice.overtaken(checkedProvider, by: now) {
-            agentChoice.dropOvertaken(keepingPick: keepingPick)
-        }
+        let overtaken = (agentChoice.picked && !keepingPick) || OnboardingAgentChoice.overtaken(checkedProvider, by: now)
+        if overtaken { agentChoice.dropOvertaken(keepingPick: keepingPick) }
         checkedProvider = now
+        return overtaken
     }
 
-    /// The window came back to the front: the owner may have installed or
+    /// Runs `change` and reports a running sign-in it ended.
+    @discardableResult
+    private func closingSignIn<T>(_ change: () -> T) -> T {
+        let wasRunning = agentChoice.signIn == .running
+        let value = change()
+        if wasRunning, agentChoice.signIn != .running { onSignInClosed?() }
+        return value
+    }
+
+    /// Watchtower became the active app: the owner may have installed or
     /// signed in somewhere else, or changed the provider in Settings. Checks
     /// only while Continue is blocked or its provider was overtaken, and no
     /// sign-in terminal runs.
@@ -285,8 +302,9 @@ package final class OnboardingGoalsModel {
     /// `continueError` set and returns nil; on success persists the goals and
     /// returns the route to advance by. Zero goals is allowed — the
     /// Development-only path. When Settings changed the provider under the
-    /// step (`providerOvertaken`) it only checks the new one and returns nil:
-    /// nothing is written, and the owner presses Continue again.
+    /// step (`providerOvertaken`) it checks the new one and returns nil, and
+    /// the owner presses Continue again: before the first write nothing is
+    /// written, after the last one the goals are not saved.
     package func submit(hasSlackAccount: Bool) async -> OnboardingRoute? {
         guard canContinue else { return nil }
         if providerOvertaken {
@@ -343,6 +361,12 @@ package final class OnboardingGoalsModel {
         if applied.changed { wroteChanges = true }
         if let failure = applied.failure {
             continueError = failure
+            return nil
+        }
+        // Settings may have changed the provider while the steps above ran.
+        if providerOvertaken {
+            isContinuing = false
+            await runAgentCheck()
             return nil
         }
         savedGoals = selection.goals

@@ -142,7 +142,11 @@ package struct OnboardingAgentChoice: Equatable, Sendable {
     /// Agents whose update already ran to exit 0 once: still outdated after
     /// it means another copy is in the way, so no second update is offered.
     package private(set) var updateTried: Set<Agent> = []
-    package private(set) var selected: Agent?
+    /// A sign-in belongs to the agent it was opened for: whatever moves the
+    /// selection (a tap, a check, an overtaken provider) resets it.
+    package private(set) var selected: Agent? {
+        didSet { if selected != oldValue { signIn = .idle } }
+    }
     /// The owner tapped a tile: later checks never move the selection.
     package private(set) var picked = false
     /// The config's `ai.provider` when it is none of the `launchable` agents
@@ -207,7 +211,8 @@ package struct OnboardingAgentChoice: Equatable, Sendable {
     }
 
     /// Drops what the step held about the overtaken provider: its line, the
-    /// preselection and, unless the owner tapped after the change, the pick.
+    /// preselection (its sign-in with it) and, unless the owner tapped after
+    /// the change, the pick.
     package mutating func dropOvertaken(keepingPick: Bool) {
         otherProvider = nil
         otherProviderFailure = nil
@@ -219,7 +224,6 @@ package struct OnboardingAgentChoice: Equatable, Sendable {
 
     package mutating func pick(_ agent: Agent) {
         guard status(agent) != .forbidden else { return }
-        if selected != agent { signIn = .idle }
         selected = agent
         picked = true
     }
