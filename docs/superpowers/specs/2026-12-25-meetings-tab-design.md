@@ -124,7 +124,7 @@ The tab has three states, not two: `checking`, `connected`, `none`. Today "not r
 
 ## Privacy
 
-This search shows private recordings: its reader is the owner, on this Mac. Nothing it reads can reach a model. **Ask AI** passes only the text the owner typed, never a title, a row or a match, so MEETPRIV-01 and MEETPRIV-02 hold unchanged. `docs/inventory/meetings.md` gains a line under MEETPRIV-02 naming `transcripts_prefix_fts` as owner-only: no Go reader may use it. A guard test pins both halves. This adds a guard and weakens none.
+This search shows private recordings: its reader is the owner, on this Mac. Nothing reaches a model by itself. **Ask AI** puts only the typed text and the chosen filter labels in the composer, never a title, a row or a match. A chosen person's name may be known only from a private recording; the owner picked it, sees it in the composer and decides whether to send it. MEETPRIV-01 and MEETPRIV-02 hold unchanged. `docs/inventory/meetings.md` gains a line under MEETPRIV-02 naming `transcripts_prefix_fts` as owner-only: no Go reader may use it. A guard test pins both halves. This adds a guard and weakens none.
 
 ## Who writes the data, and who wins
 
