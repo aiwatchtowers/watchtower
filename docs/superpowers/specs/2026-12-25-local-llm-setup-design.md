@@ -75,6 +75,8 @@ than 30 minutes, a choice per source.
 | D17 | The managed key of D13 allows sending when it is absent. An organization already set up must add it to close the choice | this spec, **for the owner's review** |
 | D18 | The list of what was sent is kept for 30 days | this spec, **for the owner's review** |
 | D19 | A notification that was held back (paused, not allowed) is not sent later | this spec, **for the owner's review** |
+| D20 | A cloud call of ticked data has 10 minutes in all, also when a button started it. Today a button's cloud call has no limit | this spec, **for the owner's review** |
+| D21 | If Muse cannot be tested on a 48 GB Mac before release, setup starts at 64 GB | this spec, **for the owner's review** |
 
 If refused: **D8**: section 3 is not built, setup ships alone. **D9**: a hanging server also counts, and a slow Mac may
 send data although its model works. **D10**: the time counts from the first failed call, and a first call after login may
@@ -84,6 +86,8 @@ short. **D13**: an organization can only forbid Claude and Codex altogether. **D
 that and check it: more work, and a change to a server that other apps may use. **D16**: buttons and `llm()` fail with the
 reason until the local model is back. **D17**: the choice is locked on every Mac with a managed profile until the organization
 allows it. **D18**: another number, nothing else. **D19**: it is sent when notifications work again, perhaps long after the fact.
+**D20**: a button's call runs as long as it likes, and all other ticked work, local too, waits behind it. **D21**: setup is offered
+from 48 GB although nobody has seen Muse work there.
 
 ## 2. Setup: how it works
 
@@ -188,8 +192,19 @@ gets distinct results:
 | The model is listed but cannot be described, or runs elsewhere; the address is not loopback | no |
 | Any other error | no |
 
-"No" means that the work waits, without end if a server hangs for good. The status line then shows today's reason, for
-example "Local server is slow to answer", and never says that work goes to Claude or Codex.
+"No" means that the work waits, without end if a server hangs for good. Each result gets its own reason, for the status line,
+buttons and **Test**:
+
+| Result | Text |
+|---|---|
+| Refused | "Local server isn't running", as today, and from now on only here |
+| No answer in time | "Local server is slow to answer", today's text of the status line; now the guard's reason too |
+| Connection breaks, HTTP error, not Ollama, unreadable list, model not described, any other error | "Local server gives no valid answer", **new** |
+
+This also holds for a call that fails after it was sent, where today every such failure becomes "isn't running"
+(`internal/localonly/generator.go:289-297`, `:318`). While sending is allowed, a reason that never leads to sending always says
+that work waits: today's "· work has been waiting since 14:20", or "· work waits" (**new**) when nothing has waited yet. Today
+the "slow" line has no such ending (`cmd/ai_local.go:160`).
 
 - One database row holds two times: `since` and `seen` (the last look that found it missing). Only the daemon writes it;
   the CLI and the guard read it. The status line says "from 14:50" (`since` plus 30 minutes) until the outage has its first
@@ -211,9 +226,20 @@ It then takes the local model's lock, so ticked data leaves one call at a time o
 still goes first (`internal/localonly/lock.go:52-94`). The wait for the lock does not use up the call's own time.
 
 **The longest wait.** From taking the lock, a cloud call has 10 minutes in all, the wait for a free worker and a retry on the
-reserve included. A local call has the same limit today (`generator.go:29-31`). If the time ends before the text was sent, the
-work waits; after that it is a cloud call that timed out. So the model that came back waits at most 10 minutes for the one
-call that runs. A pressed button also waits up to today's 10 minutes (`lock.go:20`) and then says "The local model is busy".
+reserve included. A local call has the same limit today (`generator.go:29-31`). So the model that came back waits at most 10
+minutes for the one call that runs. A pressed button also waits up to today's 10 minutes (`lock.go:20`) and then says "The
+local model is busy".
+
+**When the 10 minutes end a cloud call.** The guard sets the limit with `digest.WithCapMark`
+(`internal/digest/timeout_generator.go:137`), so the error carries the mark `errCallCap`, which `digest.HitCallCap` reads (`:131`).
+That tells our own limit from a timeout the provider reports. The guard has to set the mark itself: when its limit ends the
+call, the limits further in take that for the caller's deadline and add none (`:117-119`). As in the router, the mark
+belongs to the attempt that runs (`internal/providerrouting/generator.go:134-144`).
+
+- **Text not sent yet:** no mark. The work waits, nothing is counted, no list entry.
+- **Text sent:** it counts as today's cloud call that hits our limit. For a waiting recap or chapters the third one ends the
+  wait and the recording is skipped (`internal/meeting/save_outcome.go:116-117`, `internal/db/meeting_local_state.go:111-114`).
+  Other kinds of work have no such count today: they stay due and are tried again on a later cycle. This spec adds none.
 
 **The last check** runs in the provider's leaf, after any wait for a free worker, where `digest.CheckSend` is asked today
 (`cmd/provider_policy.go:106`). It reads the setting and the row again. Source unticked meanwhile: the call goes as any
@@ -296,7 +322,9 @@ Every state has a shot. Texts are in the mockup.
 
 **Changed in the mockup since ask #1382.** Added: Ollama has models but none is chosen; a Mac with less than 48 GB; the
 download row's other states; test failed on battery; test failed for the context; the local model is back; the organization
-forbids sending; the list cannot be read; the notification when the model is missing. Then, after the test of the small
+forbids sending; the list cannot be read; the notification when the model is missing. After the review: a hanging server
+and one without a valid answer while sending is
+allowed; a button pressed when the local model is just back. Then, after the test of the small
 models: the lists for 32 and 16 GB are gone, one for 48 GB is new, the small models left the other lists, "less than 48 GB" has
 a new text and comes first, "disk too small" and "test failed" no longer advise a smaller model, and "Done" has the cache sentence.
 
@@ -305,7 +333,7 @@ a new text and comes first, "disk too small" and "test failed" no longer advise 
 | `ollama` | no model yet; models but none chosen; not found; not running; did not start in 30 s; another computer; another program; organization, before and during setup |
 | `models` | 64 GB; 48 GB; under 48 GB; disk too small; installed; Ollama too old |
 | `download` | downloading; the row in Settings and its other states; app was closed; no internet; other failure; testing; test failed (no answer, battery, context); done |
-| `unavailable` | wait; the question; allowed and ready; first 30 minutes; sending; back again; battery; organization; the list; the list cannot be read; the notification, two reasons |
+| `unavailable` | wait; the question; allowed and ready; first 30 minutes; sending; back again; a button at that moment; hanging server; no valid answer; battery; organization; the list; the list cannot be read; the notification, two reasons |
 
 With the model missing instead of the server, the status line begins "Model isn't installed". If a policy arrives during a
 download, the worker stops within a minute; it is asked again before the save.
@@ -334,12 +362,14 @@ download, the worker stops within a minute; it is asked again before the save.
 | Sleep, dark wake, login, clock forward or back at minute 29 | Counting starts again | fake clock, one case each |
 | Server comes back for one look | Counting starts again | stub |
 | Connection refused; valid list without the model | Missing: the time counts | one case each |
-| Server hangs; connection breaks; another program; HTTP error; unreadable list; model not described; model or address elsewhere; unknown error | Not missing; waits, no row is written | one case each: the cloud stub gets no call |
+| Server hangs; connection breaks; another program; HTTP error; unreadable list; model not described; model or address elsewhere; unknown error | Not missing; waits, no row is written; the status line gives the reason of section 3 and says that work waits | one case each: the cloud stub gets no call, the text is compared, with and without waiting work |
 | The model does not load; timeout on one item | Waits or fails as today | one case each: the cloud stub gets no call |
 | Battery, context, busy, policy, images, unread settings, always-on host, with `cloud` chosen and the row old enough | Waits | one case each: the cloud stub gets no call |
 | Choice, tick or policy changes while the call waits for the lock or a worker | The last check decides | change it between the two |
 | Server is back before a call planned for the cloud, or while it waits | Neither model gets it; no attempt is counted; the next cycle uses local portions | three rounds in a row: nothing is skipped, the counters stay at 0, the fourth runs locally; a button gets the new reason |
 | A cloud call hangs with the lock held | Ends after 10 minutes in all; the button waits at most as long, then "busy"; the local model goes on | hanging cloud stub, short limits, a button and a background call behind it |
+| The 10 minutes end a call whose text was sent | `HitCallCap` is true; for a recap the third time ends as today: skipped, "no answer" | hanging stub three times, with and without the reserve; the fourth cycle sends nothing |
+| The 10 minutes end before the text was sent | `HitCallCap` is false; the work waits, nothing is counted, no list entry | stub that never gets a free worker |
 | Two processes send at once | The lock makes it one after the other | two-process test |
 | The list entry cannot be written | Not sent; the work waits; logged without text | read-only database |
 | Crash after the entry, before the answer | The entry stays though the call may not have arrived; the work repeats, with a second entry | kill after the entry |
@@ -367,6 +397,10 @@ is available, setup starts at 64 GB: the number in the list and in the texts cha
    (`internal/digest/timeout_generator.go:21-27`).
 4. **Lock:** `ai-local.lock` is also held during a cloud call of ticked data.
    **Server check:** `internal/ollama` tells its results apart (section 3); today they are one error.
+   **New texts:** "Local server gives no valid answer", "The local model is back. Try again.", "· work waits". The first
+   replaces "Local server isn't running" where the connection was neither refused nor out of time (section 3), also where the
+   menu says why it is empty (`cmd/ai_local.go:196-207`). The app shows the command's text as it is (`LocalOnlyStatus.swift`) and needs no change for
+   it. Tests that stand in for a stopped server with any error have to use a refused connection (`cmd/ai_local_test.go:134`).
 5. **Notifications:** one new kind under Account & System.
 6. **Documents:** guide pages for settings, commands, privacy (with Ollama's cache, D15), providers and organization
    policy; `mdm-policy.md`, `files-outside-db.md` (three new files), `always-on-hub.md`, the feature note; the example
