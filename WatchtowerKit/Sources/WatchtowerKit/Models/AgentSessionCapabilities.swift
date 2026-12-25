@@ -73,7 +73,8 @@ public struct AgentSessionCapabilities: Decodable, Equatable, Sendable {
     public var takesInterrupt: Bool { permissionWait && elicitation }
 
     /// A failed or interrupted turn is read from the transcript, not a hook.
-    public var rolloutWatch: Bool { failureSignal == "pull" }
+    /// Go's `SessionCaps.RolloutWatch`.
+    public var rolloutWatch: Bool { failureSignal == "pull" || interruptSignal == "pull" }
 
     /// One entry of Go's agent kind registry (`agentkind`, the fixture's
     /// `kinds`, in its order): every key is required, so a row Go grows

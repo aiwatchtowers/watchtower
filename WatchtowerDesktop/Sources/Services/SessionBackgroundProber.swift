@@ -30,7 +30,9 @@ import WatchtowerCore
 /// CLI reads the turn's end from the rollout and stores the Error state, or
 /// marks a rollout it cannot read not watched. One check per session per
 /// `codexTurnCheckEvery` (a CLI child each time); a `failed` or
-/// `not_watched` answer reads the rows again. A check that cannot run is
+/// `not_watched` answer reads the rows again. A session that needs approval
+/// is checked too when its agent's pulled turn end closes an approval
+/// (`AgentSessionCaps.pullEndsApproval`). A check that cannot run is
 /// logged once per streak and tried again only after `retryAfter`.
 @MainActor
 final class SessionBackgroundProber {
@@ -140,16 +142,18 @@ final class SessionBackgroundProber {
     }
 
     /// Starts a turn check for every live rollout-watched session the host
-    /// does not watch that reads Working and was not checked in the last
+    /// does not watch that reads Working (or Needs approval, for an agent
+    /// whose pulled turn end closes one) and was not checked in the last
     /// `codexTurnCheckEvery`; forgets the sessions that no longer qualify.
     private func checkCodexTurns(
         _ rows: [SessionAgentStateRow], statuses: [Int64: SessionAgentStatus], now: Date, hostWatched: Set<Int64>
     ) {
         var working: Set<Int64> = []
-        for row in rows where row.agent.map({ AgentSessionCaps.of($0).rolloutWatch }) == true
-            && !hostWatched.contains(row.id) {
-            guard let status = statuses[row.id], let workbench = row.projectID,
-                  status.state.live, status.state.kind == .working else { continue }
+        for row in rows where !hostWatched.contains(row.id) {
+            guard let caps = row.agent.map({ AgentSessionCaps.of($0) }), caps.rolloutWatch,
+                  let status = statuses[row.id], let workbench = row.projectID, status.state.live,
+                  status.state.kind == .working || (caps.pullEndsApproval && status.state.kind == .needsApproval)
+            else { continue }
             working.insert(row.id)
             let every = codexCheckFailing.contains(row.id) ? Self.retryAfter : Self.codexTurnCheckEvery
             guard inFlight[row.id] == nil,

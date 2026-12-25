@@ -24,6 +24,11 @@ package struct AgentSessionCaps: Equatable, Sendable {
     /// a hook: the session host's rollout watch, or the app's bridge probe
     /// for a session the host does not watch (spec §3.5, G5).
     package let rolloutWatch: Bool
+    /// A turn's end read from the transcript also ends an approval state:
+    /// the agent's Esc in a permission dialog raises no hook (Go
+    /// `SessionCaps.PullEndsApproval`), so a session that needs approval is
+    /// checked like a working one.
+    package let pullEndsApproval: Bool
     /// The hook set and the MCP server arrive with the agent's launch flags,
     /// which `watchtower workbench launch-args` resolves before each start;
     /// otherwise they are installed into the folder.
@@ -45,6 +50,7 @@ package struct AgentSessionCaps: Equatable, Sendable {
         idleSignal: Bool,
         elicitation: Bool,
         rolloutWatch: Bool = false,
+        pullEndsApproval: Bool = false,
         launchHooks: Bool = false,
         appSessionID: Bool = false,
         analyticsContext: Bool = false
@@ -55,6 +61,7 @@ package struct AgentSessionCaps: Equatable, Sendable {
         self.idleSignal = idleSignal
         self.elicitation = elicitation
         self.rolloutWatch = rolloutWatch
+        self.pullEndsApproval = pullEndsApproval
         self.launchHooks = launchHooks
         self.appSessionID = appSessionID
         self.analyticsContext = analyticsContext
