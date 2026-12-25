@@ -48,14 +48,14 @@ Both are separate from `NotificationForwarding`, which stays navigation-only.
 
 An ask is ready when it is open, its kind is `review`, no author loop hides it, its payload reads and has no questions, and:
 
-- `spec` or `plan`: its `spec_reviews` row has `status = 'done'`, `loop = 'owner'`, `loop_end = 'settled'`, and every `ledger` entry has the verdict `resolved` (an empty ledger passes, an unreadable one does not). A dispute keeps the review off the deck, also after the owner marked it on the Mac;
+- `spec` or `plan`: its `spec_reviews` row has `status = 'done'`, `loop = 'owner'`, `loop_end = 'settled'`, `ledger` and `open_items` are readable (empty, or a JSON list of objects), and every `ledger` entry has the verdict `resolved` (an empty ledger passes). A dispute keeps the review off the deck, also after the owner marked it on the Mac;
 - any other document type: it has no `spec_reviews` row.
 
-Otherwise the key is **Open on Mac** with one reason: `It has questions to answer.`; `The review has open points.` (a finished loop that ended early, or a ledger entry not `resolved`); else `Look at this review on your Mac.` (skipped, failed, queued, running or plain review, no row, unreadable data). Swift and Node test the same cases, `streamdeck/testdata/review-ready.json`. The Mac also refuses a review whose stored reviewer result it cannot read, whose **Approve** would ask to confirm, or whose answer it could not send (a note too long).
+Otherwise the key is **Open on Mac** with one reason: `It has questions to answer.`; `The review has open points.` (a finished loop that did not settle, even with an unreadable `ledger` or `open_items`, or a ledger entry not `resolved`); else `Look at this review on your Mac.` (skipped, failed, queued, running or plain review, no row, unreadable data). Swift and Node test the same cases, `streamdeck/testdata/review-ready.json`. The Mac also refuses a review whose stored reviewer result it cannot read, whose **Approve** would ask to confirm, or whose answer it could not send (a note too long).
 
 ## The receiver's order of checks
 
-A refusal writes no answer and logs one line with a reason and the ask id, never ask text (`StreamDeckAnswer: press on ask #<id> refused: <reason>`).
+A refusal writes no answer and logs one line with a reason and the ask id, never ask text (`StreamDeckAnswer: press on ask #<id> refused: <reason>`; `press refused: <reason>` when no id can be read from the message).
 
 Both kinds, in this order:
 
@@ -75,8 +75,8 @@ Or an approval:
 5. The ask is a review with a readable payload and no questions (`notApprovable`; a question, a check or another kind lands here).
 6. The key and the MAC (`keyUnreadable`, `badMAC`), then the nonce, as above.
 7. `approveFromDeck`: `ComposedText.commit()` (text being composed becomes ordinary text), a `SpecReviewModel` on the app's shared thread center loads the review (`readFailed`; `notOpenYet` without the bundled CLI), and it must be ready (`notApprovable`).
-8. No comment may be unfinished (`commentOpen`); the open Fix texts are saved (`commentNotSaved`).
-9. The switch and key id, the age and the lock are checked again (`off`, `old`, `locked`), then unfinished text once more, composing included. Then `answerQuick` with `model.answer(verdict: .approved)`: the margin comments, the note and the loop's comments go along, as on the Mac.
+8. No comment may be unfinished (`commentOpen`), one whose write was still pending before the load included; the open Fix texts are saved (`commentNotSaved`).
+9. The switch and key id, the age and the lock are checked again (`off`, `old`, `locked`), then unfinished text once more, composing included (`commentOpen`), and a Fix draft that still holds words after the saves (`commentNotSaved`). Then `answerQuick` with `model.answer(verdict: .approved)`: the margin comments, the note and the loop's comments go along, as on the Mac.
 
 After a valid MAC, a refusal in steps 7 and 8, or for unfinished text in step 9, also puts one sentence above the review drawer's buttons; the next answer to the ask clears it. A refusal before the MAC check, or for the switch, the age or the lock, shows nothing. The sentences start `The Stream Deck did not approve this:` and end `a comment is not finished.`, `a Fix comment could not be saved.`, `open the review here.`, or, when an unsent discussion message is the only unfinished text, `you have an unsent message in the discussion of “<title>”.`
 
@@ -91,7 +91,7 @@ Sending closes the drawer, so a press is refused while the review has text the o
 - **Main screen:** what waits for the owner on the first row, sessions below in Watchtower's state colours. Pressing a waiting item shows it on the deck and opens it on the Mac.
 - **An ask:** the question on the first row, an option a row with its description beside it, the recommended one first (its description starts with `Best pick.`), `Back` and `On Mac` in the last column.
 - **`Open on Mac`** replaces the options for every item the deck does not answer: a Full ask (four options included), a review that is not ready, a check, a question without options, an approval card. **`Turn on in Settings`** replaces them for a Quick ask, or a ready review, while the switch is off. Both open the item on the Mac.
-- **A review:** the title on the first row, then one row: **Approve** with `Spec. Read it on your Mac, then press.` (`Design`, `Plan` or `Document` for the other types), or **Open on Mac** with its reason. A review that stops being ready while its screen is open changes to **Open on Mac** at the next read.
+- **A review:** the title on the first row, then one row: **Approve** with `Spec. Read it on your Mac, then press.` (`Design`, `Plan` or `Document` for the other types), or **Open on Mac** with its reason. A review that stops being ready while its screen is open changes to **Open on Mac** at the next read, unless a press is on its way or its result is showing.
 - A locked Mac blanks every key at the next poll, not at once (about 2 s, longer while a read is slow); an option or **Approve** pressed in between is refused by the app. While the plugin sees the lock, no ask or session is read (the plan limit read goes on) and presses are ignored.
 
 After a press the pressed key shows the state, and an ask's other options are dimmed and do nothing:
@@ -103,7 +103,7 @@ After a press the pressed key shows the state, and an ask's other options are di
 | `Sent` | An option: the ask is answered with this label | 2 s, then the main screen |
 | `Approved` | **Approve**: the ask is answered with the verdict `approved`, from the deck or elsewhere | 2 s, then the main screen |
 | `Already closed` | Answered with another label or verdict, a typed reply or Dismiss; withdrawn or superseded | 2 s, then the main screen |
-| `Not sent` | Still open after 8 s, or the post failed (Watchtower not running). A review shows `Look at this review on your Mac.` beside it | 2 s, then the options or **Approve** are live again. A write that lands while it shows still turns into `Sent` or `Approved` |
+| `Not sent` | Still open after 8 s, or the post failed (Watchtower not running). A review shows `Look at this review on your Mac.` beside it | 2 s, then the options or **Approve** are live again. A write that lands meanwhile still turns into `Sent` or `Approved` if a read sees it before the state ends |
 
 While the dialog is open, an option or **Approve** pressed in **another** ask shows `Allow on Mac` too and is not sent.
 
@@ -118,12 +118,12 @@ Not checked by hand yet: a real press by the owner on a deck against the install
 ## v1 limits
 
 - Stream Deck XL only; the plugin is not shipped with a release.
-- Answers are for Quick asks with 2 or 3 options, approvals for ready reviews. Asks with four options, approval cards, checks and typed replies are not answered from the deck, and it sends no **Request changes**, comment or note. Permission requests (#3588) and Inbox cards (#3589) stay open.
+- Answers are for Quick asks with 2 or 3 options, approvals for ready reviews. Asks with four options, approval cards, checks and typed replies are not answered from the deck, and it cannot write **Request changes**, a comment or a note; an approval carries those already on the Mac. Permission requests (#3588) and Inbox cards (#3589) stay open.
 - The deck cannot know that the owner read the document.
 - The deck approves fewer reviews than the Mac's one press: a skipped review, or a plain review with every finding marked, goes to the Mac.
 - A comment box closed by a click outside, with text left in it, still counts as unfinished although no field is visible.
 - An unsent discussion message whose item was dropped counts until the drawer closes, and the sentence may show a raw key instead of a title.
-- Saving an unchanged comment counts as unfinished until that write returns.
+- Saving an unchanged comment counts as unfinished until that write returns. A press already loading the review still refuses, even if the write returns meanwhile.
 - The deck does not check field types inside a ledger, open items, a payload or the reviewer's result. For such a broken row it can show **Approve**; the Mac refuses it.
 - A press refused at the last check (switch off, too old, locked) may already have saved the owner's typed Fix comments. No answer is written.
 - Age, lock and unfinished text are checked up to the hand-over to the app's own answer path, not again inside it, the same as for a click on the Mac.

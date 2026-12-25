@@ -25,7 +25,7 @@ The agent asked no questions, and nothing is left for you to decide:
 - a spec or plan whose [reviewer and agent](workbench/spec-review.md) finished their rounds with every finding resolved, or with no findings;
 - a design or another document that has no reviewer.
 
-Other reviews show **Open on Mac** and why: **It has questions to answer.**, **The review has open points.** (a dispute, or the rounds ended early), or **Look at this review on your Mac.** The deck only approves; to ask for changes or comment, use your Mac.
+Other reviews show **Open on Mac** and why: **It has questions to answer.**, **The review has open points.** (the reviewer's rounds finished, but not everything was settled), or **Look at this review on your Mac.** (for example, the review did not finish). The deck only approves; to ask for changes or comment, use your Mac.
 
 ## Using it
 
@@ -37,7 +37,7 @@ The plugin doesn't come with the app or its updates. It needs the Stream Deck so
 2. Open the file. The Stream Deck software installs it.
 3. In the Stream Deck software, choose the **Watchtower** profile if the deck doesn't show it.
 
-The deck sends answers, and opens things on your Mac, only while Watchtower runs from the **Applications** folder.
+The deck sends answers and approvals, and opens things on your Mac, only while Watchtower runs from the **Applications** folder.
 
 ### Turn answering on
 <!-- learn
@@ -65,7 +65,7 @@ since: next
 
 ### Approve a review from the deck
 
-Approving needs a Watchtower version with this feature; an older one shows **Not sent**. If a review you expect to approve shows only **Open on Mac** with no reason, build and install the plugin again.
+Approving needs a Watchtower version with this feature.
 
 1. Press the review on the first row. It opens on your Mac.
 2. Read the document there. The deck can't check that you did.
@@ -87,13 +87,15 @@ Approving needs a Watchtower version with this feature; an older one shows **Not
 
 ## When it's empty or wrong
 
-- **No Stream Deck section in Settings.** The plugin is not installed. Install it, then return to Watchtower and open **Settings → General**.
-- **Turn on in Settings** on the deck. The switch is off.
+- **No Stream Deck section in Settings.** The plugin is not installed: install it, then return to Watchtower and open **Settings → General**. If it is installed, your Watchtower is too old for the deck: update it.
+- **Turn on in Settings** on the deck. The switch is off, or your Watchtower is too old to have it.
+- **Open on Mac** on a review, with no reason beside it. The plugin is too old to approve: build and install it again.
 - **Not sent** after **Approve.** Look at the review on your Mac. A line above its buttons may say **The Stream Deck did not approve this:** and why:
-  - **a comment is not finished.** Save or clear the text you typed, then press **Approve** again. If you see no comment box, select some text in the same part of the document and press **Comment** to find it.
+  - **a comment is not finished.** Save or clear the text you typed, then press **Approve** again. If a Fix comment is still being drafted, wait for it to finish. If you see no comment box, select the passage you were commenting on and press **Comment**: your text comes back, so save it or press **Cancel**.
   - **you have an unsent message in the discussion of “…”.** Send or clear it.
-  - **a Fix comment could not be saved.** or **open the review here.** Check the review and press **Approve** on the Mac.
-  - No line: check that Watchtower runs from **Applications** and your Mac is unlocked, then try again.
+  - **a Fix comment could not be saved.** Check the review and press **Approve** on the Mac.
+  - **open the review here.** Fix what the review shows first, such as a note that is too long, then press **Approve** on the Mac.
+  - No line: check that Watchtower runs from **Applications** and your Mac is unlocked, then try again. The app may also have failed to read the key: open **Settings → General** and read the line under the switch.
 - **Allow on Mac** again. The dialog was denied, closed or is still open, or the Stream Deck software restarted. If no dialog appears, turn the switch off and on.
 - **Not sent** after an option. Look at the ask on the Mac before you press again: the answer may have been saved. If the ask is still open, check that Watchtower is running from the **Applications** folder and your Mac is unlocked, then press again, or answer through **On Mac**. The app may also have failed to read the key: open **Settings → General** and read the line under the switch.
 - **Could not read the key from the Keychain. Turn this off and on again.** Do what it says.
