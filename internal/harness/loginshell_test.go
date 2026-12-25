@@ -142,3 +142,36 @@ func TestLoginShell_HangKillsTheGroup(t *testing.T) {
 		})
 	}
 }
+
+// A home is read from between its marks: whatever the profile prints is not
+// the value, and an output without the marks is no answer.
+func TestLoginShellHome_ProfileThatPrints(t *testing.T) {
+	const run = `eval "$3"` + "\n"
+	for name, c := range map[string]struct {
+		body, want string
+		fails      bool
+	}{
+		"quiet":                  {"ACME_HOME='/opt/acme'\n" + run, "/opt/acme", false},
+		"banner before":          {"ACME_HOME='/opt/acme'; echo Welcome\n" + run, "/opt/acme", false},
+		"banner after":           {"ACME_HOME='/opt/acme'\n" + run + "echo; echo bye\n", "/opt/acme", false},
+		"banner like a path":     {"ACME_HOME='/opt/acme'; echo /etc/motd\n" + run, "/opt/acme", false},
+		"banner, no newline":     {"ACME_HOME='/opt/acme'; printf /etc\n" + run, "/opt/acme", false},
+		"the command shown":      {"ACME_HOME='/opt/acme'; echo \"$3\"\n" + run, "/opt/acme", false},
+		"spaces":                 {"ACME_HOME=\"/opt/acme it's  home \"\n" + run, "/opt/acme it's  home ", false},
+		"not set":                {"unset ACME_HOME\n" + run, "", false},
+		"not set, with a banner": {"unset ACME_HOME; echo /etc/motd\n" + run, "", false},
+		"silent":                 {"exit 0\n", "", true},
+		"only a banner":          {"echo /etc/motd\n", "", true},
+		"cut short":              {"ACME_HOME='/opt/acme'\nout=$(" + run + ")\nprintf %s \"${out%:*}\"\n", "", true},
+		"failed":                 {"ACME_HOME='/opt/acme'\n" + run + "exit 3\n", "", true},
+	} {
+		for kind, l := range limits() {
+			t.Run(name+", "+kind, func(t *testing.T) {
+				got, err := harness.LoginShellHome(l, writeShell(t, c.body), "ACME_HOME")
+				if got != c.want || (err != nil) != c.fails {
+					t.Fatalf("home = %q, %v", got, err)
+				}
+			})
+		}
+	}
+}

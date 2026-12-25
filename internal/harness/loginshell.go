@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os/exec"
 	"regexp"
+	"strings"
 	"syscall"
 	"time"
 )
@@ -38,13 +39,41 @@ func LoginShellWhich(l *LoginShellLimit, shell, name string) (string, error) {
 }
 
 // LoginShellHome is the value of name, a variable that holds an agent's home
-// folder, in a login shell. Any other variable (a token's) is refused before
-// the shell starts.
+// folder, in a login shell ("" when it is not set). Any other variable (a
+// token's) is refused before the shell starts. The profile may print what it
+// likes: only what stands between the two marks is the value, and an output
+// without both is an error, never "not set".
 func LoginShellHome(l *LoginShellLimit, shell, name string) (string, error) {
 	if !homeVarName.MatchString(name) {
 		return "", errors.New("not a home variable")
 	}
-	return loginShellOutput(l, shell, `echo "$`+name+`"`)
+	out, err := loginShellOutput(l, shell, `printf '%s%s%s\n' '`+homeBegin+`' "$`+name+`" '`+homeEnd+`'`)
+	if err != nil {
+		return "", err
+	}
+	return betweenHomeMarks(out)
+}
+
+// homeBegin and homeEnd frame the value in the login shell's output.
+const (
+	homeBegin = "<<watchtower-home:"
+	homeEnd   = ":watchtower-home>>"
+)
+
+var errNoHomeMarks = errors.New("the login shell did not print the value")
+
+// betweenHomeMarks is the value printed last in out: a profile that traces
+// its commands to stdout shows the command, marks included, before that.
+func betweenHomeMarks(out string) (string, error) {
+	i := strings.LastIndex(out, homeBegin)
+	if i < 0 {
+		return "", errNoHomeMarks
+	}
+	value, _, ok := strings.Cut(out[i+len(homeBegin):], homeEnd)
+	if !ok {
+		return "", errNoHomeMarks
+	}
+	return value, nil
 }
 
 var homeVarName = regexp.MustCompile(`\A[A-Z][A-Z0-9_]*_HOME\z`)
