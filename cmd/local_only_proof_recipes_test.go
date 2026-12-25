@@ -283,6 +283,59 @@ func scanMine(t *testing.T, e *proofEnv, script string, args ...string) int {
 	return id
 }
 
+// A script can put what it read into the error it ends with. The commands that
+// print a run's error print it to the owner, and to an agent only while nothing
+// is ticked.
+func TestLocalOnlyProof_RunErrorUnderAgent(t *testing.T) {
+	const fails = "throw new Error(seen.slice(0, 1500) + seen.slice(-1500));"
+	built := func(id, trigger, permission string, args ...string) func(*testing.T, *proofEnv) (int, string) {
+		return func(t *testing.T, e *proofEnv) (int, string) {
+			ownCopy(t, e, id, trigger, "  - builtin:"+permission+"\n", fails)
+			return e.cli(t, args...)
+		}
+	}
+	for name, run := range map[string]func(*testing.T, *proofEnv) (int, string){
+		"briefing generate": built(morningBriefID, "morning_brief", "brief.compose", "briefing", "generate"),
+		"day-plan generate": built(morningBriefID, "morning_brief", "plan.compose", "day-plan", "generate"),
+		"tracks generate":   built(trackMyThreadsID, "tracks", "tracks.extract", "tracks", "generate"),
+		"tracks generate, progress": built(trackMyThreadsID, "tracks", "tracks.extract",
+			"tracks", "generate", "--progress-json"),
+		"ideas mine":           built(ideaFinderID, "ideas", "ideas.consolidate", "ideas", "mine"),
+		"ideas mine, the past": built(ideaFinderID, "ideas", "ideas.consolidate", "ideas", "mine", "--from", "2026-01-01"),
+		"tracks scan": func(t *testing.T, e *proofEnv) (int, string) {
+			id := scanMine(t, e, readsAll(e)+fails)
+			return e.cli(t, "tracks", "scan", fmt.Sprint(id))
+		},
+	} {
+		for _, c := range []struct {
+			name   string
+			agent  bool
+			ticked []string
+			hidden bool
+		}{
+			{"agent, nothing ticked", true, nil, false},
+			{"agent, ticked", true, proofSources, true},
+			{"owner, ticked", false, proofSources, false},
+		} {
+			t.Run(name+"/"+c.name, func(t *testing.T) {
+				e := newProofEnv(t, proofRun{provider: "claude", ticked: c.ticked}, nil)
+				if c.agent {
+					t.Setenv(agentEnvMarkers[0], "1")
+				}
+				code, out := run(t, e)
+				assert.NotZero(t, code)
+				if c.hidden {
+					assert.Empty(t, marksIn(e.printed.String()))
+					assert.Contains(t, out, "kept on this Mac")
+					return
+				}
+				assert.NotEmpty(t, marksIn(out), "%.600s", out)
+				assert.NotContains(t, out, "kept on this Mac")
+			})
+		}
+	}
+}
+
 func proofWorkbench(t *testing.T, e *proofEnv) int64 {
 	t.Helper()
 	folder, err := filepath.EvalSymlinks(t.TempDir())
