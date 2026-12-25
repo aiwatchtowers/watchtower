@@ -28,7 +28,7 @@
 
 **Observable:** Applying the same journal batch twice leaves the database as applying it once; applied messages and Jira rows produce `kb_dirty` rows with SRCDEL-03's keys, so the Knowledge index catches up on the receiving host.
 
-**Mechanism:** `internal/aoh/journal/apply.go` `Apply`: one `BEGIN IMMEDIATE` transaction reads `handback_applied` (a seq at or below `applied_seq` is a no-op; a gap waits), sets the `handback_applying` marker (the triggers log nothing while it is set: no echo), writes the rows, raises `applied_seq`, clears the marker and commits; a failure part-way rolls all of it back, so a retry equals a clean run. Every applied row of `messages`, `gmail_messages`, `jira_issues` and `jira_comments` (upsert or delete) marks its `kb_dirty` key, the same expressions as SRCDEL-03's triggers.
+**Mechanism:** `internal/aoh/journal/apply.go` `Apply`: one `BEGIN IMMEDIATE` transaction reads `handback_applied` (a seq at or below `applied_seq` is a no-op; a gap waits), sets the `handback_applying` marker (the triggers log nothing while it is set: no echo), writes the rows, raises `applied_seq`, clears the marker and commits; a failure part-way rolls all of it back, so a retry equals a clean run. Every applied row of `messages`, `gmail_messages`, `jira_issues` and `jira_comments` (upsert or delete) marks its `kb_dirty` key, the same expressions as SRCDEL-03's triggers. Every applied row of `ideas` and `idea_mentions` marks the idea's key too (`TestAOHApplyMarksIdeas`): it carries the peer's times, which the index cursor here may have passed.
 
 **Test guards:** `internal/aoh/journal/apply_test.go`: `TestAOH02_ApplyMarksKbDirty`, `TestAOHApplyRepeatIsNoop`; also `TestAOHApplyCrashLeavesNoMarker`, `TestAOHApplyWritesNoHandbackLog`.
 

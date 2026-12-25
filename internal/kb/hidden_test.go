@@ -171,6 +171,36 @@ func TestHidden_MergedIdeaStaysHiddenWhenReindexed(t *testing.T) {
 	}
 }
 
+// A merge moves quotes to an idea whose own row does not change. The next
+// index run must render that idea all the same: until then it is hidden, and
+// left out of the run it would stay hidden for good.
+func TestHidden_IdeaThatReceivedQuotesIsFoundAfterTheNextRun(t *testing.T) {
+	ctx := context.Background()
+	d := db.OpenTestDB(t)
+	seedHidden(t, d) // its rows move the cursor to now
+	const old = "2026-01-01T00:00:00Z"
+	for id, quote := range map[int]string{8: "zebrafinch", 9: "oriole"} {
+		exec(t, d, `INSERT INTO ideas (id, kind, title, status, created_at, updated_at) VALUES (?, 'idea', 'Acme', 'active', ?, ?)`, id, old, old)
+		exec(t, d, `INSERT INTO idea_mentions (idea_id, source, quote, author, created_at) VALUES (?, 'jira', ?, 'Anna', ?)`, id, quote, old)
+	}
+	_, err := Reindex(ctx, d, []string{"idea"}, testNow())
+	require.NoError(t, err)
+	require.NoError(t, withTx(ctx, d, func(tx *sql.Tx) error { _, err := db.MergeIdeaTx(tx, 8, 9); return err }))
+	var updated string
+	require.NoError(t, d.QueryRow(`SELECT updated_at FROM ideas WHERE id = 9`).Scan(&updated))
+	assert.Equal(t, old, updated, "the owner's screen orders by it")
+
+	_, err = Run(ctx, d, Options{Sources: []string{"idea"}, Now: testNow()})
+	require.NoError(t, err)
+	for _, hidden := range [][]string{nil, {config.LocalOnlySlack}} {
+		res, err := Search(ctx, d, Request{Queries: []string{"zebrafinch"}, Now: testNow(), Hidden: hidden})
+		require.NoError(t, err)
+		assert.Equal(t, []string{"idea:9"}, hitRefs(res), "%v", hidden)
+		_, err = GetDocument(ctx, d, "idea:9", DocOptions{Hidden: hidden})
+		assert.NoError(t, err, "%v", hidden)
+	}
+}
+
 // Every index source and every source an idea can quote is classified, so a new
 // one cannot be added without deciding whose raw text it holds. Until then it
 // counts as raw text of any source.

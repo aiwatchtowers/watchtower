@@ -276,6 +276,28 @@ func TestAOH02_ApplyMarksKbDirty(t *testing.T) {
 	assert.Equal(t, []string{"jira jira:4:ACME-1"}, keys(), "a delete marks the document it leaves")
 }
 
+// The peer's ideas arrive with the peer's times, which can lie behind this
+// host's index cursor, and a merge moves quotes without touching the idea that
+// gets them: every document whose text changed is marked.
+func TestAOHApplyMarksIdeas(t *testing.T) {
+	p, a := journalDB(t), aohDB(t)
+	marked := func(key string) int {
+		return count(t, a, `SELECT COUNT(*) FROM kb_dirty WHERE source = 'idea' AND key = '`+key+`'`)
+	}
+	for _, id := range []string{"1", "2"} {
+		mustExec(t, p, `INSERT INTO ideas (id, kind, title) VALUES (`+id+`, 'idea', 'acme idea')`)
+		mustExec(t, p, `INSERT INTO idea_mentions (id, idea_id, source, quote) VALUES (`+id+`, `+id+`, 'jira', 'q')`)
+	}
+	s := &fakeSaver{}
+	applyAll(t, a, atAOH, send(t, testWriter(p), s))
+	assert.Equal(t, []int{1, 1}, []int{marked("idea:1"), marked("idea:2")}, "new ideas")
+
+	mustExec(t, a, `DELETE FROM kb_dirty`)
+	mustExec(t, p, `UPDATE idea_mentions SET idea_id = 2 WHERE id = 1`)
+	applyAll(t, a, atAOH, send(t, testWriter(p), s))
+	assert.Equal(t, []int{1, 1}, []int{marked("idea:1"), marked("idea:2")}, "the idea a quote left and the one it joined")
+}
+
 func TestAOHHostScopedRowsNeverCollide(t *testing.T) {
 	p, a := journalDB(t), aohDB(t)
 	mustExec(t, p, `INSERT INTO pipeline_runs (id, pipeline) VALUES (1, 'digests')`)
