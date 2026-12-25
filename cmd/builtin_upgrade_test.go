@@ -655,7 +655,7 @@ func TestAuto06_UpgradeConfirmsOnlyRenderedWatchRecipes(t *testing.T) {
 	c := newC3CLI(t)
 	id := c.customTrack(t, db.Track{Text: "Refund", Instruction: "watch the refund decision"})
 	agents := c.customTrack(t, db.Track{Text: "Hiring", Instruction: "watch the hiring"})
-	pending, err := startTrackWatch(context.Background(), c.cfg, c.d, agents, false)
+	pending, err := startTrackWatch(context.Background(), c.cfg, c.d, agents, watch.StartOptions{})
 	require.NoError(t, err)
 	require.False(t, pending.Confirmed())
 

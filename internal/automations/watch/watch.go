@@ -45,7 +45,10 @@ const (
 // Render is the template with name (whitespace collapsed, capped to the
 // parser's 80 runes) and instruction as JSON string literals. The result
 // parses as a Personal recipe; Render refuses it otherwise.
-func Render(name, instruction string) ([]byte, error) {
+func Render(name, instruction string) ([]byte, error) { return render(name, instruction, false) }
+
+// render is Render, with automations.InstructionOriginLine when unknownOrigin.
+func render(name, instruction string, unknownOrigin bool) ([]byte, error) {
 	name = strings.Join(strings.Fields(name), " ")
 	if r := []rune(name); len(r) > maxNameRunes {
 		name = strings.TrimSpace(string(r[:maxNameRunes]))
@@ -54,6 +57,9 @@ func Render(name, instruction string) ([]byte, error) {
 		name = defaultName
 	}
 	out := strings.Replace(template, namePlaceholder, jsonString(name), 1)
+	if unknownOrigin {
+		out = strings.Replace(out, "\n---\n", "\n"+automations.InstructionOriginLine+"\n---\n", 1)
+	}
 	out = strings.Replace(out, instructionPlaceholder, jsonString(instruction), 1)
 	if _, err := automations.ParseRecipe(TemplateName, []byte(out), automations.Scope{Kind: automations.ScopePersonal}); err != nil {
 		return nil, fmt.Errorf("rendering the watch recipe: %w", err)
@@ -138,11 +144,14 @@ func jsonString(s string) string {
 // time.Now. MatchTrack (with Confirm) confirms an already bound recipe only
 // while its instruction is still the track's own start instruction: a caller
 // with no owner window (the daemon's custom-track move) never confirms an
-// instruction edited on disk (AUTO-06).
+// instruction edited on disk (AUTO-06). KnownOrigin says that no deleted recipe
+// can have written the track's instruction; without it the new recipe gets
+// automations.InstructionOriginLine.
 type StartOptions struct {
-	Confirm    bool
-	MatchTrack bool
-	Now        time.Time
+	Confirm     bool
+	MatchTrack  bool
+	KnownOrigin bool
+	Now         time.Time
 }
 
 // Start makes custom track t a watch: it writes its recipe to
@@ -170,7 +179,7 @@ func Start(ctx context.Context, d *db.DB, ix *automations.Indexer, workspaceDir 
 		}
 		return confirmBound(d, cur.AutomationID, opts.Confirm, opts.MatchTrack, want, now)
 	}
-	data, err := StartRecipe(*cur)
+	data, err := startRecipe(*cur, opts.KnownOrigin)
 	if err != nil {
 		return nil, fmt.Errorf("starting the watch of track %d: %w", t.ID, err)
 	}
@@ -238,13 +247,18 @@ func untouchedTemplate(a db.Automation) bool {
 	if !ok {
 		return false
 	}
-	want, err := Render(a.Name, instruction)
+	want, err := render(a.Name, instruction, strings.Contains(a.RecipeText, "\n"+automations.InstructionOriginLine+"\n"))
 	return err == nil && string(want) == a.RecipeText
 }
 
 // StartRecipe is the recipe Start would write for unbound track t (the
 // owner's confirmation window shows it).
-func StartRecipe(t db.Track) ([]byte, error) { return Render(t.Text, startInstruction(t)) }
+func StartRecipe(t db.Track) ([]byte, error) { return startRecipe(t, false) }
+
+func startRecipe(t db.Track, knownOrigin bool) ([]byte, error) {
+	unknown := !knownOrigin && strings.TrimSpace(t.Instruction) != ""
+	return render(t.Text, startInstruction(t), unknown)
+}
 
 // startInstruction is t's watch instruction, else its context, else its text.
 func startInstruction(t db.Track) string {

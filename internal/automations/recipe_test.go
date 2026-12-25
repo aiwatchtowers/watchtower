@@ -585,7 +585,7 @@ func TestApprovalFields_OrderAndCanonicalValues(t *testing.T) {
 		names = append(names, f.Name)
 		values[f.Name] = f.Value
 	}
-	want := []string{"trigger", "missed", "budget_tokens", "budget_minutes", "concurrency", "artifacts", "inputs", "outputs", "permissions", "scope", "script"}
+	want := []string{"trigger", "missed", "budget_tokens", "budget_minutes", "concurrency", "artifacts", "inputs", "outputs", "permissions", "scope", "script", "instruction_origin"}
 	if !reflect.DeepEqual(names, want) {
 		t.Fatalf("names = %v, want %v", names, want)
 	}

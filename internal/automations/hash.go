@@ -22,11 +22,11 @@ func ContentHash(data []byte) string {
 //
 //	{"permissions":[sorted normalised],"outputs":[sorted],"scope":"<scope>","script":"<js>",
 //	 "trigger":<trigger>,"missed":"<policy>","budget":{"tokens":N,"minutes":M},"concurrency":N
-//	 [,"artifacts":"living"][,"inputs":<InputsJSON>]}
+//	 [,"artifacts":"living"][,"inputs":<InputsJSON>][,"instruction_origin":"unknown"]}
 //
-// with the keys in that order (artifacts written only when living and inputs
-// only when the recipe has a start form, so a recipe without either hashes
-// as it did before the key existed), no whitespace and no HTML escaping; the
+// with the keys in that order (artifacts written only when living, inputs
+// only when the recipe has a start form and instruction_origin only when it is
+// set, so a recipe without them hashes as it did before the key existed), no whitespace and no HTML escaping; the
 // trigger is the trigger_spec shape (a where map's keys sorted) without the
 // button's cosmetic label (its confirm flag stays). Owner confirmations and
 // auto grants bind to it, so a schedule, missed-policy, budget or concurrency
@@ -63,6 +63,10 @@ func approvalCanonical(r *Recipe) []byte {
 		buf.WriteString(`,"inputs":`)
 		buf.WriteString(InputsJSON(r.Inputs))
 	}
+	if r.InstructionOrigin != "" {
+		buf.WriteString(`,"instruction_origin":`)
+		writeCanonical(&buf, r.InstructionOrigin)
+	}
 	buf.WriteByte('}')
 	return buf.Bytes()
 }
@@ -80,7 +84,8 @@ type ApprovalField struct {
 // confirmation sheet's Changed block shows them (spec §12.2, D26): trigger,
 // missed, budget_tokens, budget_minutes, concurrency, artifacts ("feed" or
 // "living"), inputs (InputsJSON, "[]" without a start form), outputs,
-// permissions, scope, script. Two recipes with equal fields have equal approval hashes.
+// permissions, scope, script, instruction_origin ("" when not set). Two recipes with
+// equal fields have equal approval hashes.
 func ApprovalFields(r *Recipe) []ApprovalField {
 	return []ApprovalField{
 		{"trigger", canonicalText(canonicalTrigger(r.Trigger))},
@@ -94,6 +99,7 @@ func ApprovalFields(r *Recipe) []ApprovalField {
 		{"permissions", canonicalText(normalizedPermissions(r.Permissions))},
 		{"scope", r.Scope.String()},
 		{"script", r.Script},
+		{instructionOriginKey, r.InstructionOrigin},
 	}
 }
 

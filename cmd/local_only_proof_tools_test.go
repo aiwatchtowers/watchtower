@@ -19,6 +19,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"watchtower/internal/automations"
 	"watchtower/internal/config"
 	"watchtower/internal/db"
 	"watchtower/internal/inboxtune"
@@ -77,6 +78,7 @@ var toolPaths = []toolPath{
 	{"automation_editor", "get_automation_run", func(e *proofEnv) string { return fmt.Sprintf(`{"run_id":%d}`, e.ids["run"]) },
 		[]string{"slack/step", "email/step", "meetings/step", "slack/cardbody"}},
 	{"automation_editor", "list_automation_runs", fixedArgs(`{"automation":"digest"}`), []string{"slack/runerror"}},
+	{"automation_editor", "get_automation", func(e *proofEnv) string { return fmt.Sprintf(`{"automation":"%d"}`, e.ids["restarted watch"]) }, watchMarks},
 	{"automation_editor", "draft_automation", func(e *proofEnv) string {
 		recipe := "---\nname: Draft\ntrigger:\n  manual: true\npermissions:\n" + readsAllPermissions + "outputs: [report]\n---\nA draft.\n\n```js\n" +
 			readsAll(e) + "output.report({title: \"Draft\", body: seen});\n```\n"
@@ -124,12 +126,21 @@ func seedTools(t *testing.T, e *proofEnv) {
 		"---\nname: Budget watch\ntrigger: {sync: custom_tracks}\npermissions:\n  - track:scan\n"+readsAllPermissions+
 			"---\nWatches.\n\n```js\n"+readsAll(e)+"track.scan({ instruction: seen });\n```\n")
 	e.add(t, "watch track", `INSERT INTO tracks (text, origin, instruction, automation_id) VALUES ('Budget watch', 'custom', ?, ?)`,
-		mark("slack", "instruction")+" "+mark("email", "instruction")+" "+mark("meetings", "instruction"), e.ids["watch"])
+		watchInstruction(), e.ids["watch"])
+	// A watch started again after its recipe was deleted has the old instruction.
+	e.add(t, "restarted watch", `INSERT INTO automations (scope, slug, path, name, trigger_kind, recipe_text)
+		VALUES ('personal', 'restarted-watch', 'restarted-watch.md', 'Restarted watch', 'sync', ?)`,
+		"---\nname: Restarted watch\ntrigger: {sync: custom_tracks}\npermissions:\n  - track:scan\n"+automations.InstructionOriginLine+
+			"\n---\nWatches.\n\n```js\nconst instruction = \""+watchInstruction()+"\";\ntrack.scan({ instruction });\n```\n")
 	e.index(t)
 }
 
-// watchMarks are the markers in the instruction of seedTools' watch.
+// watchMarks are the markers in the instruction of seedTools' watches.
 var watchMarks = []string{"slack/instruction", "email/instruction", "meetings/instruction"}
+
+func watchInstruction() string {
+	return mark("slack", "instruction") + " " + mark("email", "instruction") + " " + mark("meetings", "instruction")
+}
 
 // cloudHTTPModel is a cloud model behind the address of the server on this
 // Mac: its first answer makes the calls in uses, and every request it gets is
@@ -407,7 +418,6 @@ func quietTools(e *proofEnv) map[string][]quietCall {
 		"list_reminders":            seeded,
 		"get_writing_style":         seeded,
 		"list_automations":          seeded,
-		"get_automation":            one(`{"automation":"digest"}`, processed),
 		"list_inbox_folders":        seeded,
 		"inbox_presses":             seeded,
 		"list_slack_channels":       seeded,

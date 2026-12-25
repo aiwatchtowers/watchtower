@@ -170,8 +170,13 @@ func (m *Manifest) readableRawSources(reg ToolRegistry) []string {
 // have written somewhere: what its recipe's permissions let it read now or in an
 // earlier run, and what its state was noted to hold. They are all sources when
 // one of these cannot be read, or when the state holds a value without a note
-// and no run tells where it came from.
+// and no run tells where it came from. So they are for an instruction of
+// unknown origin. That does not count for the runs of a itself: such an instruction
+// is no read of theirs.
 func RecipeRawSources(database *db.DB, a *db.Automation, reg ToolRegistry) []string {
+	if InstructionOriginUnknown(database, a) {
+		return tools.AllLocalSources()
+	}
 	raw, err := database.GetAutomationState(a.ID)
 	if err != nil {
 		log.Printf("on this Mac only: automation %d counts as reading every source: %v", a.ID, err)

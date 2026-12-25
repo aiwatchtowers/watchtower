@@ -290,7 +290,7 @@ func (c *c3CLI) watchedTrack(t *testing.T, instruction string) (int, *db.Automat
 	t.Helper()
 	id, err := c.d.CreateCustomTrack(db.Track{AssigneeUserID: "U001", Text: "Refund decision", Instruction: instruction})
 	require.NoError(t, err)
-	a, err := startTrackWatch(context.Background(), c.cfg, c.d, int(id), true)
+	a, err := startTrackWatch(context.Background(), c.cfg, c.d, int(id), watch.StartOptions{Confirm: true, KnownOrigin: true})
 	require.NoError(t, err)
 	require.True(t, a.Confirmed())
 	return int(id), a
@@ -499,6 +499,7 @@ func TestTracksCreate_WritesConfirmedWatch(t *testing.T) {
 	got, ok := watch.Instruction([]byte(a.RecipeText))
 	require.True(t, ok)
 	assert.Equal(t, "watch the refund decision", got)
+	assert.False(t, automations.InstructionOriginUnknown(c.d, a), "no recipe wrote this instruction")
 }
 
 func TestTracksWatch_TakesTextAndLinksTarget(t *testing.T) {
@@ -664,7 +665,7 @@ func TestTracksStart_BoundRecipeConfirmedOnlyWhenUntouched(t *testing.T) {
 	c := newC3CLI(t)
 	untouched, err := c.d.CreateCustomTrack(db.Track{AssigneeUserID: "U001", Text: "Refund", Instruction: "watch the refund"})
 	require.NoError(t, err)
-	a, err := startTrackWatch(context.Background(), c.cfg, c.d, int(untouched), false)
+	a, err := startTrackWatch(context.Background(), c.cfg, c.d, int(untouched), watch.StartOptions{})
 	require.NoError(t, err)
 	code, _, stderr := runCLI(t, "tracks", "start", strconv.Itoa(int(untouched)))
 	require.Equal(t, 0, code, stderr)
@@ -672,7 +673,7 @@ func TestTracksStart_BoundRecipeConfirmedOnlyWhenUntouched(t *testing.T) {
 
 	edited, err := c.d.CreateCustomTrack(db.Track{AssigneeUserID: "U001", Text: "Hiring", Instruction: "watch the hiring"})
 	require.NoError(t, err)
-	b, err := startTrackWatch(context.Background(), c.cfg, c.d, int(edited), false)
+	b, err := startTrackWatch(context.Background(), c.cfg, c.d, int(edited), watch.StartOptions{})
 	require.NoError(t, err)
 	c.handEdit(t, b, []byte(strings.Replace(b.RecipeText, "budget: {tokens: 200000, minutes: 10}", "budget: {tokens: 900000, minutes: 30}", 1)))
 	code, _, stderr = runCLI(t, "tracks", "start", strconv.Itoa(int(edited)))
