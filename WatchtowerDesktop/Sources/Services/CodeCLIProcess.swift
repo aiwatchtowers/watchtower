@@ -16,6 +16,9 @@ final class CodeCLIProcess: @unchecked Sendable {
         let status: Int32
         let signaled: Bool
         let stderr: String
+        /// The errno of a wait that failed: `status` is then not to be
+        /// trusted (0 when the child could not be reaped). nil = waited fine.
+        var waitErrno: Int32?
 
         var succeeded: Bool { !signaled && status == 0 }
 
@@ -72,12 +75,12 @@ final class CodeCLIProcess: @unchecked Sendable {
         let reapedFlag = ReapedFlag()
         reaped = reapedFlag
         exitTask = Task.detached {
-            let status = await ProcessPipes.offPool { Self.reap(pid, marking: reapedFlag) }
+            let (status, waitErrno) = await ProcessPipes.offPool { Self.reap(pid, marking: reapedFlag) }
             let err = await stderrRead.value.suffix(Self.stderrCap)
             // Lossy on purpose: a message with a bad byte is still a message.
             // swiftlint:disable:next optional_data_string_conversion
             let text = String(decoding: err, as: UTF8.self)
-            return Exit(status: Self.exitCode(status), signaled: Self.wasSignaled(status), stderr: text)
+            return Exit(status: Self.exitCode(status), signaled: Self.wasSignaled(status), stderr: text, waitErrno: waitErrno)
         }
     }
 
@@ -89,6 +92,7 @@ final class CodeCLIProcess: @unchecked Sendable {
     /// Spawns `executable arguments` with stdin, stdout and stderr on pipes.
     static func launch(executable: String, arguments: [String], environment: [String: String]) throws -> CodeCLIProcess {
         guard FileManager.default.isExecutableFile(atPath: executable) else { throw LaunchError.notFound }
+        // A throw below drops the pipes, which closes every end.
         let pipes = (input: Pipe(), output: Pipe(), error: Pipe())
         var actions = try SpawnFileActions(
             stdin: pipes.input.fileHandleForReading.fileDescriptor,
@@ -164,6 +168,11 @@ final class CodeCLIProcess: @unchecked Sendable {
         get async { await exitTask.value }
     }
 
+    /// When the child's own exit was noticed, a little after it happened (its
+    /// stderr may stay open longer, held by a child of its own); set by the
+    /// time `exitStatus` returns. After a failed wait it is when that failed.
+    var exitedAt: ContinuousClock.Instant? { reaped.setAt }
+
     /// Decodes stdout as JSON lines off the main actor and hands each
     /// chunk's lines to `onLines`, then the exit and the count of lines that
     /// did not decode to `onExit` — both on the main actor, in order.
@@ -210,14 +219,19 @@ final class CodeCLIProcess: @unchecked Sendable {
     // MARK: Spawn plumbing
 
     /// Waits for the exit without reaping (the pid stays ours), marks it,
-    /// then reaps.
-    private static func reap(_ pid: pid_t, marking flag: ReapedFlag) -> Int32 {
+    /// then reaps. `waitErrno` is the last wait's failure other than EINTR.
+    private static func reap(_ pid: pid_t, marking flag: ReapedFlag) -> (status: Int32, waitErrno: Int32?) {
+        var waitErrno: Int32?
         var info = siginfo_t()
-        while waitid(P_PID, id_t(pid), &info, WEXITED | WNOWAIT) == -1, errno == EINTR {}
+        while waitid(P_PID, id_t(pid), &info, WEXITED | WNOWAIT) == -1 {
+            if errno != EINTR { waitErrno = errno; break }
+        }
         flag.set()
         var status: Int32 = 0
-        while waitpid(pid, &status, 0) == -1, errno == EINTR {}
-        return status
+        while waitpid(pid, &status, 0) == -1 {
+            if errno != EINTR { waitErrno = errno; break }
+        }
+        return (status, waitErrno)
     }
 
     private static func wasSignaled(_ status: Int32) -> Bool {
@@ -276,16 +290,19 @@ final class CodeCLIInputChannel: @unchecked Sendable {
 /// before that, under the same lock, so a reused pid is never hit.
 private final class ReapedFlag: @unchecked Sendable {
     private let lock = NSLock()
-    private var isSet = false
+    private var instant: ContinuousClock.Instant?
+
+    /// When `set` ran; nil before.
+    var setAt: ContinuousClock.Instant? { lock.withLock { instant } }
 
     func set() {
-        lock.withLock { isSet = true }
+        lock.withLock { instant = .now }
     }
 
     /// false (nothing sent) once the child is reaped.
     func signalUnlessReaped(_ pid: pid_t, _ signal: Int32) -> Bool {
         lock.withLock {
-            guard !isSet else { return false }
+            guard instant == nil else { return false }
             _ = killpg(pid, signal)
             return true
         }
@@ -293,13 +310,17 @@ private final class ReapedFlag: @unchecked Sendable {
 }
 
 /// `posix_spawn_file_actions_t` mapping the three pipe ends onto 0, 1, 2.
-private struct SpawnFileActions {
+struct SpawnFileActions {
     var raw: posix_spawn_file_actions_t?
 
     init(stdin: Int32, stdout: Int32, stderr: Int32) throws {
         guard posix_spawn_file_actions_init(&raw) == 0 else { throw CodeCLIProcess.LaunchError.spawn(errno) }
         for (fd, target) in [(stdin, STDIN_FILENO), (stdout, STDOUT_FILENO), (stderr, STDERR_FILENO)] {
-            posix_spawn_file_actions_adddup2(&raw, fd, target)
+            let rc = SpawnStandardStream.add(fd, as: target, to: &raw)
+            guard rc == 0 else {
+                destroy()
+                throw CodeCLIProcess.LaunchError.spawn(rc)
+            }
         }
     }
 
