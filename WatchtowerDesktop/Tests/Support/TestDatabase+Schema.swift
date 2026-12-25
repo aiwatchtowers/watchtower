@@ -3015,6 +3015,20 @@ CREATE TABLE IF NOT EXISTS ai_local_state (
     at       TEXT NOT NULL,
     PRIMARY KEY (kind, tag, item)
 );
+CREATE TABLE IF NOT EXISTS ai_local_outage (
+    id    INTEGER PRIMARY KEY CHECK (id = 1),
+    since TEXT NOT NULL,
+    seen  TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS ai_local_sent (
+    id       INTEGER PRIMARY KEY,
+    at       TEXT NOT NULL,
+    tag      TEXT NOT NULL,
+    sources  TEXT NOT NULL,
+    provider TEXT NOT NULL,
+    outage   TEXT NOT NULL,
+    reason   TEXT NOT NULL CHECK (reason IN ('server_down', 'model_missing'))
+);
 CREATE TABLE IF NOT EXISTS handback_log (
     id             INTEGER PRIMARY KEY AUTOINCREMENT,
     tbl            TEXT NOT NULL,
@@ -3609,6 +3623,7 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_automation_runs_queued_trigger ON automati
 CREATE INDEX IF NOT EXISTS idx_automation_runs_rerun_of ON automation_runs(rerun_of);
 CREATE INDEX IF NOT EXISTS idx_automation_runs_started_at ON automation_runs(started_at);
 CREATE INDEX IF NOT EXISTS idx_notification_events_created ON notification_events(created_at, key);
+CREATE INDEX IF NOT EXISTS idx_ai_local_sent_at ON ai_local_sent(at);
 CREATE INDEX IF NOT EXISTS idx_handback_log_shipped_seq ON handback_log(shipped_seq);
 CREATE INDEX IF NOT EXISTS idx_handback_log_account ON handback_log(account_source, account_id);
 CREATE INDEX IF NOT EXISTS idx_handback_log_key ON handback_log(tbl, nkey, id);

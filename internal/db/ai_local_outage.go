@@ -1,0 +1,139 @@
+package db
+
+import (
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"time"
+)
+
+// LocalOutage is how long the local model has been missing (ai_local_outage,
+// see 00257).
+type LocalOutage struct {
+	Since time.Time
+	Seen  time.Time // the last look that found it missing
+}
+
+// LocalOutage returns the current outage; ok is false when there is none. A
+// time that cannot be read is an error, never an outage.
+func (db *DB) LocalOutage() (o LocalOutage, ok bool, err error) {
+	var since, seen string
+	err = db.QueryRow(`SELECT since, seen FROM ai_local_outage`).Scan(&since, &seen)
+	if errors.Is(err, sql.ErrNoRows) {
+		return LocalOutage{}, false, nil
+	}
+	if err != nil {
+		return LocalOutage{}, false, fmt.Errorf("reading the local model's outage: %w", err)
+	}
+	if o.Since, err = time.Parse(time.RFC3339, since); err != nil {
+		return LocalOutage{}, false, fmt.Errorf("reading since of the local model's outage: %w", err)
+	}
+	if o.Seen, err = time.Parse(time.RFC3339, seen); err != nil {
+		return LocalOutage{}, false, fmt.Errorf("reading seen of the local model's outage: %w", err)
+	}
+	return o, true, nil
+}
+
+// SaveLocalOutage records the outage in place of the one recorded before.
+func (db *DB) SaveLocalOutage(o LocalOutage) error {
+	if _, err := db.Exec(`INSERT INTO ai_local_outage (id, since, seen) VALUES (1, ?, ?)
+		ON CONFLICT(id) DO UPDATE SET since = excluded.since, seen = excluded.seen`,
+		localStateTime(o.Since), localStateTime(o.Seen)); err != nil {
+		return fmt.Errorf("saving the local model's outage: %w", err)
+	}
+	return nil
+}
+
+// ClearLocalOutage ends the outage. With none recorded, the usual case, it
+// takes no write lock.
+func (db *DB) ClearLocalOutage() error {
+	var found bool
+	if err := db.QueryRow(`SELECT EXISTS (SELECT 1 FROM ai_local_outage)`).Scan(&found); err != nil {
+		return fmt.Errorf("reading the local model's outage: %w", err)
+	}
+	if !found {
+		return nil
+	}
+	if _, err := db.Exec(`DELETE FROM ai_local_outage`); err != nil {
+		return fmt.Errorf("clearing the local model's outage: %w", err)
+	}
+	return nil
+}
+
+// LocalSent is one call of ticked data sent to a provider because the local
+// model was missing (ai_local_sent, see 00257).
+type LocalSent struct {
+	ID       int64
+	At       time.Time
+	Tag      string
+	Sources  []string
+	Provider string
+	Outage   string // LocalOutage.Since as stored: UTC, RFC 3339, whole seconds
+	Reason   string // server_down or model_missing
+}
+
+// AddLocalSent records a call that is about to be sent. The ID is ignored.
+func (db *DB) AddLocalSent(s LocalSent) error {
+	if s.Sources == nil {
+		s.Sources = []string{} // [] in the column, not null
+	}
+	sources, err := json.Marshal(s.Sources)
+	if err != nil {
+		return fmt.Errorf("encoding the sources of a sent %s call: %w", s.Tag, err)
+	}
+	if _, err := db.Exec(`INSERT INTO ai_local_sent (at, tag, sources, provider, outage, reason)
+		VALUES (?, ?, ?, ?, ?, ?)`,
+		localStateTime(s.At), s.Tag, string(sources), s.Provider, s.Outage, s.Reason); err != nil {
+		return fmt.Errorf("recording a sent %s call: %w", s.Tag, err)
+	}
+	return nil
+}
+
+// ListLocalSent returns the calls sent at or after since, newest first, never
+// nil.
+func (db *DB) ListLocalSent(since time.Time) ([]LocalSent, error) {
+	rows, err := db.Query(`SELECT id, at, tag, sources, provider, outage, reason FROM ai_local_sent
+		WHERE at >= ? ORDER BY at DESC, id DESC`, localStateTime(since))
+	if err != nil {
+		return nil, fmt.Errorf("listing sent calls: %w", err)
+	}
+	defer rows.Close()
+	out := []LocalSent{}
+	for rows.Next() {
+		var s LocalSent
+		var at, sources string
+		if err := rows.Scan(&s.ID, &at, &s.Tag, &sources, &s.Provider, &s.Outage, &s.Reason); err != nil {
+			return nil, fmt.Errorf("scanning sent calls: %w", err)
+		}
+		if s.At, err = time.Parse(time.RFC3339, at); err != nil {
+			return nil, fmt.Errorf("reading the time of sent call %d: %w", s.ID, err)
+		}
+		if err := json.Unmarshal([]byte(sources), &s.Sources); err != nil {
+			return nil, fmt.Errorf("reading the sources of sent call %d: %w", s.ID, err)
+		}
+		out = append(out, s)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("listing sent calls: %w", err)
+	}
+	return out, nil
+}
+
+// CountLocalSent counts the calls sent at or after since.
+func (db *DB) CountLocalSent(since time.Time) (int, error) {
+	var n int
+	if err := db.QueryRow(`SELECT COUNT(*) FROM ai_local_sent WHERE at >= ?`,
+		localStateTime(since)).Scan(&n); err != nil {
+		return 0, fmt.Errorf("counting sent calls: %w", err)
+	}
+	return n, nil
+}
+
+// PruneLocalSent deletes the calls sent before the given time.
+func (db *DB) PruneLocalSent(before time.Time) error {
+	if _, err := db.Exec(`DELETE FROM ai_local_sent WHERE at < ?`, localStateTime(before)); err != nil {
+		return fmt.Errorf("pruning sent calls: %w", err)
+	}
+	return nil
+}
