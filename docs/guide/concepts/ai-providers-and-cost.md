@@ -52,7 +52,7 @@ A provider is refused, and the error names it and says why, when:
 - the address has a user name, a `?` part or something that looks like a key;
 - its package is not one that OpenCode documents (`@ai-sdk/…`, `@opencode/ai/…`);
 - the variable is not set, or the key's file is not there;
-- the reference points to another agent's sign-in, `~/.ssh` or Watchtower's own files.
+- the reference points to the sign-in of another program (another agent, `gh`, AWS, OpenCode's own `auth.json`), `~/.ssh` or Watchtower's own files.
 
 For plain text there are two ways out: write the value as a reference, or remove the field. The rule is strict on purpose: a provider with one unknown harmless option is refused rather than copied with a possible key. `whitelist` and `blacklist` are kept, so a model you blocked stays blocked.
 

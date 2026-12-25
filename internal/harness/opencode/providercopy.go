@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 
+	"watchtower/internal/aiconsent"
 	"watchtower/internal/chatsandbox"
 	"watchtower/internal/providers"
 )
@@ -36,6 +37,7 @@ type place struct {
 	of     string // `model "m", variant "high"`; "" is the provider itself
 	field  string // "options.provider.order"
 	secret bool   // a name on the way says key
+	header bool   // it is in a list of headers
 }
 
 func (p place) String() string {
@@ -50,10 +52,11 @@ func (p place) String() string {
 
 // in is the field key of p.
 func (p place) in(key string) place {
-	p.secret = p.secret || saysKey(key)
-	if !fieldName.MatchString(key) || keyLike(key) {
+	name := key
+	if p.secret || !fieldName.MatchString(key) || keyLike(key) {
 		key = "(a name that is not shown)"
 	}
+	p.secret = p.secret || saysKey(name)
 	if p.field != "" {
 		key = p.field + "." + key
 	}
@@ -89,9 +92,9 @@ func (p place) unknown() *refusal {
 
 // copier copies the providers of one config folder.
 type copier struct {
-	dir   string // {file:…} is relative to it
-	env   func(name string) string
-	names []string // the variables of the copies whose values may be keys
+	dir     string // {file:…} is relative to it
+	env     func(name string) string
+	secrets []string // the values of variables in the copies that may be keys
 }
 
 var (
@@ -181,17 +184,19 @@ var (
 	nameWord = regexp.MustCompile(`[A-Z]+[a-z]*|[a-z]+`)
 	// keyWords say key alone, keyEnds at the end of a word (gatewaytoken), and
 	// keyParts anywhere in a name.
-	keyWords = nameSet("pass", "pwd", "pin", "pins", "cred", "creds", "auth", "oauth", "bearer", "cookie", "cookies", "jwt", "otp",
-		"authentication")
-	keyEnds  = regexp.MustCompile(`(?:key|token)s?$`)
-	keyParts = regexp.MustCompile(`apikey|accesskey|privatekey|secret|passw|passcode|passphrase|credential|authorization`)
+	keyWords = nameSet("pass", "pwd", "pin", "pins", "pat", "sas", "sig", "cred", "creds", "auth", "oauth", "bearer", "cookie", "cookies",
+		"jwt", "otp", "authentication")
+	keyEnds  = regexp.MustCompile(`(?:key|token)(?:value)?s?$|^(?:user|client|card|device|login|access|account)(?:pin|pat)$`)
+	keyParts = regexp.MustCompile(`apikey|accesskey|privatekey|secret|passw|passcode|accesscode|passphrase|credential|authorization|signature`)
 	// noKeys end so and are no key: a prompt cache's key, a gateway's name and
 	// a count of model tokens.
 	noKeys = regexp.MustCompile(`cachekeys?$|^portkey$|^(?:max|min|budget|num|total|input|output)\w*tokens$`)
-	// countWords make a name with "token" in it a count of model tokens, and
-	// textWords one with "tokens".
-	countWords = nameSet("max", "min", "budget", "limit", "count")
-	textWords  = nameSet("total", "input", "output", "reasoning", "thinking", "completion", "prompt", "cached", "num")
+	// countWords make a name with "token" in it a count of model tokens or
+	// their numbers, textWords one with "tokens", and measures at its end one
+	// with "token" or "key" a time.
+	countWords = nameSet("max", "min", "budget", "limit", "count", "id", "ids")
+	textWords  = nameSet("total", "input", "output", "reasoning", "thinking", "completion", "prompt", "cached", "num", "context", "per")
+	measures   = nameSet("day", "days", "hour", "hours", "minute", "minutes", "second", "seconds", "ms", "ttl", "interval")
 )
 
 // words are the words of name in lower case. The last capital of several
@@ -219,10 +224,13 @@ func saysKey(name string) bool {
 	has := func(set map[string]bool) bool { return slices.ContainsFunc(all, func(w string) bool { return set[w] }) }
 	for i, w := range all {
 		switch {
+		case w == "pass" && i+1 < len(all) && all[i+1] == "through":
+			continue
 		case keyWords[w]:
 			return true
 		case !keyEnds.MatchString(w), noKeys.MatchString(w),
 			w == "key" && i > 0 && all[i-1] == "cache",
+			measures[all[len(all)-1]],
 			w == "token" && has(countWords),
 			w == "tokens" && (has(countWords) || has(textWords)):
 			continue
@@ -245,10 +253,10 @@ func (c *copier) provider(id string, raw json.RawMessage) (json.RawMessage, *ref
 	if name == "" {
 		return nil, refuse("its name is not letters, digits and . _ @ -, or looks like a key")
 	}
-	names := len(c.names)
+	secrets := len(c.secrets)
 	out, why := fields(providerFields)(c, place{}, raw)
 	if why != nil {
-		c.names = c.names[:names]
+		c.secrets = c.secrets[:secrets]
 		why.name = name
 		return nil, why
 	}
@@ -377,6 +385,7 @@ func (c *copier) setting(p place, name string, raw json.RawMessage) (json.RawMes
 }
 
 func headers(c *copier, p place, raw json.RawMessage) (json.RawMessage, *refusal) {
+	p.header = true
 	return c.each(p, raw, fieldName, func(key string, raw json.RawMessage) (json.RawMessage, *refusal) {
 		name, p := plainName(key), p.in(key)
 		if name == "httpreferer" {
@@ -395,11 +404,12 @@ func (c *copier) keyOr(p place, raw json.RawMessage, known bool) (json.RawMessag
 		return nil, p.mayBeKey()
 	}
 	known = known && !p.secret
-	ref, is, why := c.reference(p, s, known)
+	ref, is, why := c.reference(p, s)
 	switch {
 	case why != nil:
 		return nil, why
 	case is:
+		c.hide(s, known && !p.header)
 		return quoteJSON(ref), nil
 	case s == "", !p.secret && (s == "true" || s == "false"), known && literalText.MatchString(s) && !keyLike(s):
 		return quoteJSON(s), nil
@@ -500,7 +510,7 @@ func envNames(c *copier, p place, raw json.RawMessage) (json.RawMessage, *refusa
 		if why := checkEnvName(p, name); why != nil {
 			return nil, why
 		}
-		c.refers(name, false)
+		c.secrets = append(c.secrets, c.env(name))
 		items[i] = quoteJSON(name)
 	}
 	return listJSON(items), nil
@@ -513,11 +523,12 @@ func address(c *copier, p place, raw json.RawMessage) (json.RawMessage, *refusal
 	if !ok {
 		return nil, refuse(p.String() + unknownForm)
 	}
-	ref, is, why := c.reference(p, s, !p.secret)
+	ref, is, why := c.reference(p, s)
 	switch {
 	case why != nil:
 		return nil, why
 	case is:
+		c.hideInURL(p, s)
 		return quoteJSON(ref), nil
 	case s == "":
 		return quoteJSON(s), nil
@@ -528,7 +539,7 @@ func address(c *copier, p place, raw json.RawMessage) (json.RawMessage, *refusal
 		if !strings.HasPrefix(part, "{env:") {
 			return part // refused below
 		}
-		_, is, bad := c.reference(p, part, true)
+		_, is, bad := c.reference(p, part)
 		if why == nil {
 			why = bad
 		}
@@ -545,10 +556,13 @@ func address(c *copier, p place, raw json.RawMessage) (json.RawMessage, *refusal
 		strings.ContainsAny(plain, "?#{}$\"\\<> ") || keyLike(plain) || keyLike(u.Path) {
 		return nil, refuse(p.String() + " has an address that is not plain http(s), or with a part that may be a key: write that part, or all of it, as {env:NAME}, or remove the field")
 	}
+	c.hideInURL(p, s)
 	return quoteJSON(s), nil
 }
 
 var (
+	// envRef is a reference to a variable in a text whose references are valid.
+	envRef = regexp.MustCompile(`\{env:(\w+)\}`)
 	// refPattern is text that is one reference, alone or behind the scheme of
 	// an Authorization header.
 	refPattern = regexp.MustCompile(`^((?i:bearer |basic |token )?)\{(env|file):([^{}"\\\x00-\x1f]+)\}$`)
@@ -559,8 +573,8 @@ var (
 // copy: a relative path in full, since the copy is in another folder. "~/"
 // stays: OpenCode reads it as the home folder. What it refers to must be
 // there, because OpenCode takes a missing one for an empty text. The file is
-// not read. harmless is a place whose text is no key.
-func (c *copier) reference(p place, s string, harmless bool) (string, bool, *refusal) {
+// not read.
+func (c *copier) reference(p place, s string) (string, bool, *refusal) {
 	m := refPattern.FindStringSubmatch(s)
 	if m == nil {
 		return "", false, nil
@@ -583,25 +597,49 @@ func (c *copier) reference(p place, s string, harmless bool) (string, bool, *ref
 		return "", false, &refusal{category: providers.Auth, why: p.String() + " needs the environment variable " + name +
 			", and its value has a quote, a backslash or a line break, which breaks OpenCode's config"}
 	}
-	c.refers(name, harmless)
 	return s, true, nil
 }
 
-// refers notes that the copy names a variable. Its value is hidden in
-// OpenCode's errors, unless the place is harmless and neither the variable's
-// name nor its value looks like a key.
-func (c *copier) refers(name string, harmless bool) {
-	v := c.env(name)
-	if !harmless || saysKey(name) || keyLike(v) || strings.ContainsAny(v, "@?") {
-		c.names = append(c.names, name)
+// hide takes the value of the variable in s out of OpenCode's errors, unless
+// the place is harmless and neither its name nor the value looks like a key.
+func (c *copier) hide(s string, harmless bool) {
+	for _, m := range envRef.FindAllStringSubmatch(s, -1) {
+		if v := c.env(m[1]); !harmless || saysKey(m[1]) || keyLike(v) || strings.ContainsAny(v, "@?") {
+			c.secrets = append(c.secrets, v)
+		}
+	}
+}
+
+// hideInURL takes what the variables put into the address s out of OpenCode's
+// errors, except in its scheme, host and port. In a header, with an @, which
+// can end a user's name, and in what is no URL, all of it goes.
+func (c *copier) hideInURL(p place, s string) {
+	refs := envRef.FindAllStringSubmatchIndex(s, -1)
+	full, last := "", 0 // s with the values in it
+	ends := make([]int, len(refs))
+	for i, m := range refs {
+		full += s[last:m[0]] + c.env(s[m[2]:m[3]])
+		ends[i], last = len(full), m[1]
+	}
+	full += s[last:]
+	host := 0 // its end
+	if scheme, rest, ok := strings.Cut(full, "://"); ok && !p.header && !p.secret && !strings.Contains(full, "@") {
+		host = len(scheme) + len("://") + len(hostText.FindString(rest))
+	}
+	for i, m := range refs {
+		name := s[m[2]:m[3]]
+		start := ends[i] - len(c.env(name))
+		from := min(max(start, host), ends[i])
+		if saysKey(name) || keyLike(full[start:from]) {
+			from = start
+		}
+		// Without its slash, which would make a file's path of it.
+		c.secrets = append(c.secrets, strings.TrimLeft(full[from:ends[i]], "/?#"))
 	}
 }
 
 // keyFile is the path of a {file:path} as it goes in the copy.
 func (c *copier) keyFile(p place, path string) (string, *refusal) {
-	if secretShapes.MatchString(path) {
-		return "", refuse(p.String() + " names a file whose path looks like a key: write the key into the file and give the file another name")
-	}
 	full := filepath.Clean(path)
 	if rest, home := strings.CutPrefix(path, "~/"); home {
 		dir := c.env("HOME")
@@ -615,13 +653,16 @@ func (c *copier) keyFile(p place, path string) (string, *refusal) {
 	if !strings.HasPrefix(path, "~/") || strings.Contains(path, "..") {
 		path = full // the file that is checked here is the one OpenCode opens
 	}
+	if secretShapes.MatchString(path) || secretShapes.MatchString(full) {
+		return "", refuse(p.String() + " names a file whose path looks like a key: write the key into the file and give the file another name")
+	}
 	if strings.ContainsAny(path, "{}\"\\") {
 		return "", refuse(p.String() + " names a file whose path has a brace, a quote or a backslash")
 	}
 	info, err := os.Stat(full)
 	target, lerr := filepath.EvalSymlinks(full)
 	if c.foreign(full) || lerr == nil && c.foreign(target) {
-		return "", refuse(p.String() + " names a file of another agent's sign-in, of ~/.ssh or of Watchtower, which is not a provider's key: put the key into a file of its own")
+		return "", refuse(p.String() + " names a file of another agent's sign-in, of another program's keys or of Watchtower, which is not a provider's key: put the key into a file of its own")
 	}
 	if err != nil || lerr != nil || !info.Mode().IsRegular() {
 		return "", &refusal{category: providers.Auth, why: p.String() + " names a file for the key that is not there or cannot be read"}
@@ -629,45 +670,54 @@ func (c *copier) keyFile(p place, path string) (string, *refusal) {
 	return path, nil
 }
 
-// foreignFiles are, in the home folder, the sign-ins of the other agents, the
-// SSH keys and Watchtower's own config and data; foreignHomes the variables
-// that move an agent's folder. OpenCode would send such a file to the
-// provider's server.
+// foreignFiles are, in the home folder, the sign-ins of the other agents that
+// chatsandbox's list of secret paths lacks; foreignHomes the variables that
+// move an agent's folder. OpenCode would send such a file to the provider's
+// server.
 var (
-	foreignFiles = []string{".codex", ".claude", ".claude.json", ".copilot", ".ssh",
-		".config/watchtower", ".local/share/watchtower", "Library/Application Support/Watchtower"}
+	foreignFiles = []string{".codex", ".claude", ".copilot", ".gemini", ".config/github-copilot", ".local/share/opencode"}
 	foreignHomes = []string{"CODEX_HOME", "CLAUDE_CONFIG_DIR", "COPILOT_HOME"}
 )
 
-// foreign reports whether path is one of them or in one, whatever its case and
-// where a link leads. Nothing is read.
+// foreign reports whether path is a secret of the home folder, another
+// agent's or Watchtower's, or in one, whatever its case and where a link
+// leads. Nothing is read.
 func (c *copier) foreign(path string) bool {
-	var list []string
-	user, _ := os.UserHomeDir()
-	homes := []string{c.env("HOME"), user}
+	homes := append(chatsandbox.AccountHomes(), c.env("HOME"))
+	list := chatsandbox.ExpandSecrets(homes)
+	add := func(path string, family bool) {
+		if filepath.IsAbs(path) {
+			list = append(list, chatsandbox.SecretPath{Path: filepath.Clean(path), Prefix: family})
+		}
+	}
 	for _, home := range homes {
-		if filepath.IsAbs(home) {
-			for _, name := range foreignFiles {
-				list = append(list, filepath.Join(home, name))
-			}
+		for _, name := range foreignFiles {
+			add(filepath.Join(home, name), false)
+		}
+		add(filepath.Join(home, ".claude.json"), true) // and its backups
+	}
+	moved := func(dir string) {
+		// One that holds the whole home folder says nothing.
+		if !slices.ContainsFunc(homes, func(h string) bool { return chatsandbox.Within(h, filepath.Clean(dir), true) }) {
+			add(dir, false)
 		}
 	}
-	for _, name := range foreignHomes {
-		for _, dir := range []string{c.env(name), os.Getenv(name)} {
-			// One that holds the whole home folder says nothing.
-			if filepath.IsAbs(dir) && !slices.ContainsFunc(homes, func(h string) bool { return chatsandbox.Within(h, filepath.Clean(dir), true) }) {
-				list = append(list, filepath.Clean(dir))
-			}
+	for _, env := range []func(string) string{c.env, os.Getenv} {
+		for _, name := range foreignHomes {
+			moved(env(name))
+		}
+		moved(filepath.Join(env(dataHomeEnv), "opencode"))
+	}
+	if config, err := filepath.Abs(aiconsent.ConfigPath()); err == nil && aiconsent.ConfigPath() != "" {
+		add(config, true)
+	}
+	for _, s := range list {
+		if target, err := filepath.EvalSymlinks(s.Path); err == nil {
+			add(target, s.Prefix)
 		}
 	}
-	path = chatsandbox.Lexical(path)
-	return slices.ContainsFunc(list, func(p string) bool {
-		if chatsandbox.Within(path, p, true) || strings.HasPrefix(strings.ToLower(path), strings.ToLower(p)+".backup") {
-			return true
-		}
-		target, err := filepath.EvalSymlinks(p)
-		return err == nil && chatsandbox.Within(path, chatsandbox.Lexical(target), true)
-	})
+	_, found := chatsandbox.MatchSecret(list, path)
+	return found
 }
 
 // ownEnv and ownEnvPrefixes are variables no provider may name. OpenCode sends
@@ -699,6 +749,7 @@ var (
 	providerID  = regexp.MustCompile(`^[A-Za-z0-9._@-]{1,64}$`)
 	fieldName   = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_.-]{0,63}$`)
 	literalText = regexp.MustCompile(`^[A-Za-z0-9/@][A-Za-z0-9 ._:,/@+~-]{0,199}$`)
+	hostText    = regexp.MustCompile(`^[A-Za-z0-9._:\[\]-]*`)
 	letters     = regexp.MustCompile(`^[A-Za-z_-]+$`)
 
 	alnumRun = regexp.MustCompile(`[A-Za-z0-9]{20,}`)

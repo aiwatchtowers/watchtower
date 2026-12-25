@@ -185,7 +185,7 @@ func open(ctx context.Context, r turnRequest) (_ *agent, err error) {
 	}()
 	started := context.AfterFunc(ctx, kill)
 	a.conn, err = acpkit.Start(life, acpkit.Spec{
-		Argv: []string{bin, "acp"}, Env: callEnv(ctx, base, bin, configDir), SecretEnv: r.owner.keyEnv, Dir: dir,
+		Argv: []string{bin, "acp"}, Env: callEnv(ctx, base, bin, configDir), Secrets: r.owner.secrets, Dir: dir,
 		MCPServers: r.mcp, Gate: r.gate, Tools: allowedTools(r.tools), MustAsk: r.tools == gatedTools, Grace: agentGrace,
 	})
 	started()

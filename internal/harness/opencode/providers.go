@@ -30,10 +30,10 @@ type ownerProviders struct {
 	// refused are the providers that are not copied, by canonicalProvider. A
 	// provider refused in one place is copied from none.
 	refused map[string]refusal
-	// keyEnv are the variables the copied definitions name whose values may be
-	// keys, for redaction. The child has them from its own environment; nothing
-	// is added to it.
-	keyEnv []string
+	// secrets are what may be keys in the variables that the copied definitions
+	// name, for redaction. The child has the variables from its own environment;
+	// nothing is added to it.
+	secrets []string
 }
 
 // refusal is why a provider is not copied. The words are for the owner and
@@ -125,8 +125,8 @@ func readOwnerProviders(base []string) (ownerProviders, error) {
 		p.docs = append(p.docs, doc)
 	}
 	p.dropRefused()
-	slices.Sort(c.names)
-	p.keyEnv = slices.Compact(c.names)
+	slices.Sort(c.secrets)
+	p.secrets = slices.Compact(c.secrets)
 	return p, nil
 }
 

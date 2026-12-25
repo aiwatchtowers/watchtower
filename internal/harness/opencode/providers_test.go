@@ -16,6 +16,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"watchtower/internal/ai"
+	"watchtower/internal/aiconsent"
 	"watchtower/internal/harness/opencode/opencodetest"
 	"watchtower/internal/logredact"
 	"watchtower/internal/providers"
@@ -106,7 +107,7 @@ func TestOpenCodeProviders_CopiesDefinitionsWithReferences(t *testing.T) {
 
 	_, p := copied(t)
 	assert.Empty(t, p.refused)
-	assert.Equal(t, []string{keyVar}, p.keyEnv)
+	assert.Equal(t, []string{os.Getenv(keyVar)}, p.secrets)
 	require.Len(t, p.docs, 2)
 	assert.JSONEq(t, `{"provider":{"old":{"npm":"@ai-sdk/openai-compatible","api":"https://llm.example.com/v1","env":["`+keyVar+`"],
 "whitelist":["a","@cf/big:7b"],"blacklist":["b"],
@@ -189,6 +190,14 @@ func TestOpenCodeProviders_RefusesWhatCanBeAKey(t *testing.T) {
 		"numeric key, body":       `"body":{"gateway_token":12345678}`,
 		"numeric pin":             `"options":{"tls":{"clientPin":12345678}}`,
 		"numeric passcode":        `"models":{"m":{"options":{"passcode":[12345678]}}}`,
+		"numeric key, joined":     `"settings":{"gatewayToken":123456789012}`,
+		"numeric pin, joined":     `"settings":{"userpin":12345678}`,
+		"numeric pat":             `"settings":{"pat":12345678}`,
+		"below a pat, a type":     `"settings":{"pat":{"type":"Hunter2.pass"}}`,
+		"below a code, a type":    `"settings":{"accesscode":{"type":` + k + `}}`,
+		"below a value, a mode":   `"settings":{"sessiontokenvalue":{"mode":` + k + `}}`,
+		"known family, a pat":     `"headers":{"Helicone-Property-Pat":` + k + `}`,
+		"known family, a sig":     `"headers":{"Helicone-Property-Signature":` + k + `}`,
 		"known family, a key":     `"headers":{"Helicone-Property-Token":` + k + `}`,
 		"file named as a key":     `"settings":{"apiKey":"{file:~/sk-` + literalKey + `}"}`,
 		"folder named as a key":   `"settings":{"apiKey":"{file:/tmp/ghp_` + literalKey + `/key}"}`,
@@ -203,7 +212,7 @@ func TestOpenCodeProviders_RefusesWhatCanBeAKey(t *testing.T) {
 			assert.Equal(t, providers.Model, failureOf(t, err).Category)
 			full := logredact.Full(err)
 			assert.Contains(t, full, `"acme"`)
-			for _, secret := range []string{literalKey, shapedKey, "12345678"} {
+			for _, secret := range []string{literalKey, shapedKey, "12345678", "Hunter2"} {
 				assert.NotContains(t, full, secret)
 			}
 			assert.NoError(t, p.refusalOf("good/m"))
@@ -247,6 +256,7 @@ func TestOpenCodeProviders_CopiesHarmlessText(t *testing.T) {
 		`"body":{"metadata":{"application":"opencode"},"service_tier":"flex","foo":"false"}`,
 		`"options":{"instanceUrl":"https://gitlab.example.com","setCacheKey":true,"promptCacheKey":5}`,
 		`"settings":{"maxTokens":5,"max_output_tokens":5,"thinking":{"budgetTokens":5},"tokenLimit":5,"keyboardDelay":5,"keepAlive":5,"author":5,"pinned":5,"passthrough":5}`,
+		`"body":{"stop_token_ids":[151643,151645],"tokensPerMinute":5,"context_tokens":5,"passThrough":5,"keyRotationDays":5}`,
 		`"settings":{"apiKey":{"value":"{env:` + keyVar + `}"},"useAuth":true}`,
 	} {
 		ownerHome(t)
@@ -269,6 +279,7 @@ func TestOpenCodeProviders_RefusalNamesThePlace(t *testing.T) {
 		`"models":{"y":{"variants":[{"id":"low","headers":{"X-Foo":` + k + `}}]}}`:          `model "y", variant "low", headers.X-Foo has a value`,
 		`"models":{"y":{"variants":[{"body":{"foo":` + k + `},"id":"` + shapedKey + `"}]}}`: `model "y", a variant, `,
 		`"settings":{"apiKey":` + k + `}`:                                                   `settings.apiKey is for a key`,
+		`"settings":{"apiKey":{"Hunterpass":` + k + `}}`:                                    `settings.apiKey.(a name that is not shown) is for a key`,
 		`"extra":{"a":` + k + `}`:                                                           `extra is a field that Watchtower does not know`,
 		`"` + shapedKey + `":` + k:                                                          `(a name that is not shown)`,
 	} {
@@ -281,6 +292,7 @@ func TestOpenCodeProviders_RefusalNamesThePlace(t *testing.T) {
 		assert.Contains(t, say, "remove the field")
 		assert.NotContains(t, say, literalKey)
 		assert.NotContains(t, say, shapedKey)
+		assert.NotContains(t, say, "Hunterpass")
 	}
 }
 
@@ -288,10 +300,13 @@ func TestOpenCodeSaysKey(t *testing.T) {
 	for want, names := range map[bool]string{
 		true: `key apiKey APIKey apikey api_key x-api-key OPENAI_API_KEY subscriptionKey subscriptionkey clientPin client_pin gatewayToken gatewaytoken
 			accessTokens token tokens passcode passphrase password passwd dbPass clientSecret awsSecretAccessKey accessKeyId credentials Authorization
-			Helicone-Auth x-portkey-api-key oauth cookie maxTokensApiKey userJWT key2 x-bf-vk-key cacheKeySecret`,
+			Helicone-Auth x-portkey-api-key oauth cookie maxTokensApiKey userJWT key2 x-bf-vk-key cacheKeySecret pat userPat userpat sas sasToken sig signature x_signature
+			pin userpin clientpin CLIENT_PIN accesscode accessCode sessiontokenvalue sessionTokenValue Helicone-Property-Pat Helicone-Property-Signature`,
 		false: `maxTokens max_tokens maxtokens max_output_tokens maxCompletionTokens budgetTokens tokenLimit token_count tokenBudget totalTokens input_tokens
 			keyboard keyboardLayout keepAlive setCacheKey promptCacheKey prompt_cache_key supportsPromptCacheKey author tokenizer pinned mapping passthrough
-			compass region baseURL x-portkey-config ACME_REGION ACME_GATE timeout`,
+			compass path pattern compatible design designer spin spinner mapping signal significant sassy dispatch
+			stop_token_ids stoptokenids eos_token_id tokensPerMinute tokensperminute context_tokens passThrough pass_through keyRotationDays tokenTTL detokenize
+			region baseURL x-portkey-config ACME_REGION ACME_GATE timeout`,
 	} {
 		for name := range strings.FieldsSeq(names) {
 			assert.Equal(t, want, saysKey(name), name)
@@ -314,9 +329,18 @@ func TestOpenCodeProviders_ForeignFiles(t *testing.T) {
 		require.NoError(t, os.MkdirAll(filepath.Join(moved, name), 0o700))
 		put(t, filepath.Join(moved, name, "auth.json"), literalKey)
 	}
-	refused := []string{filepath.Join(moved, "CODEX_HOME/auth.json"), filepath.Join(moved, "CLAUDE_CONFIG_DIR/auth.json"), filepath.Join(moved, "COPILOT_HOME/auth.json")}
+	t.Setenv(dataHomeEnv, filepath.Join(moved, "data"))
+	require.NoError(t, os.MkdirAll(filepath.Join(moved, "data/opencode"), 0o700))
+	put(t, filepath.Join(moved, "data/opencode/auth.json"), literalKey)
+	put(t, filepath.Join(moved, "wt.yaml"), literalKey)
+	put(t, filepath.Join(moved, "wt.yaml.bak"), literalKey)
+	put(t, filepath.Join(moved, "acme-key"), literalKey)
+	prev := aiconsent.SetConfigPath(filepath.Join(moved, "wt.yaml"))
+	t.Cleanup(func() { aiconsent.SetConfigPath(prev) })
+	refused := []string{filepath.Join(moved, "data/opencode/auth.json"), filepath.Join(moved, "wt.yaml"), filepath.Join(moved, "wt.yaml.bak"), filepath.Join(moved, "CODEX_HOME/auth.json"), filepath.Join(moved, "CLAUDE_CONFIG_DIR/auth.json"), filepath.Join(moved, "COPILOT_HOME/auth.json")}
 	for _, name := range []string{".codex/auth.json", ".claude/.credentials.json", ".claude.json", ".claude.json.backup.1", ".copilot/config.json",
-		".ssh/id_ed25519", ".config/watchtower/config.yaml", ".local/share/watchtower/acme/x", "Library/Application Support/Watchtower/x"} {
+		".ssh/id_ed25519", ".config/watchtower/config.yaml", ".local/share/watchtower/acme/x", "Library/Application Support/Watchtower/x",
+		".local/share/opencode/auth.json", ".config/gh/hosts.yml", ".config/github-copilot/apps.json", ".aws/credentials", ".netrc", ".gemini/oauth_creds.json"} {
 		put(t, dir(name), literalKey)
 		refused = append(refused, "~/"+name, filepath.Join(home, name), "../../"+name, "~/.config/../"+name)
 	}
@@ -338,7 +362,7 @@ func TestOpenCodeProviders_ForeignFiles(t *testing.T) {
 		assert.Empty(t, text, path)
 		assert.Contains(t, logredact.Full(p.refusalOf("acme/m")), "another agent's sign-in", path)
 	}
-	for _, name := range []string{".secrets/key", ".codex-keys/key", ".netrc", "0f8fad5b-d9cb-469f-a165-70867728950e/key", strings.Repeat("ab12", 10) + "/key"} {
+	for _, name := range []string{".secrets/key", ".codex-keys/key", ".config/ghost/key", "0f8fad5b-d9cb-469f-a165-70867728950e/key", strings.Repeat("ab12", 10) + "/key"} {
 		path := dir(name)
 		put(t, path, literalKey)
 		require.NoError(t, os.Chmod(path, 0)) // looked at, not read
@@ -346,6 +370,18 @@ func TestOpenCodeProviders_ForeignFiles(t *testing.T) {
 		text, _ := copied(t)
 		assert.Contains(t, text, "{file:~/"+name+"}")
 	}
+	ownerFile(t, configName, native(`"settings":{"apiKey":"{file:`+filepath.Join(moved, "acme-key")+`}"}`))
+	text, _ := copied(t)
+	assert.Contains(t, text, "acme-key", "next to Watchtower's config")
+
+	// A relative path is copied in full, so the config folder counts too.
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, "sk-"+literalKey))
+	require.NoError(t, os.MkdirAll(filepath.Join(home, "sk-"+literalKey, "opencode"), 0o700))
+	put(t, filepath.Join(home, "sk-"+literalKey, "opencode", configName), native(`"settings":{"apiKey":"{file:key}"}`))
+	put(t, filepath.Join(home, "sk-"+literalKey, "opencode", "key"), literalKey)
+	text, p := copied(t)
+	assert.Empty(t, text)
+	assert.NotContains(t, logredact.Full(p.refusalOf("acme/m")), literalKey)
 }
 
 // A reference that OpenCode would take for an empty text is told of before the
@@ -666,37 +702,49 @@ func TestOpenCodeProviders_ErrorHidesTheReferencedValue(t *testing.T) {
 }
 
 // A region or a gateway's host in the environment is no key, and an error
-// about it stays readable.
-func TestOpenCodeProviders_ErrorKeepsWhatIsNoKey(t *testing.T) {
-	for name, tc := range map[string]struct {
-		members, value string
-		hidden         bool
-	}{
-		"region":                {`"settings":{"region":"{env:ACME_PART}"}`, "us-east-1", false},
-		"host":                  {`"settings":{"baseURL":"https://{env:ACME_PART}/v1"}`, "llm.example.com", false},
-		"URL":                   {`"api":"{env:ACME_PART}"`, "https://llm.example.com/v1", false},
-		"URL with a user":       {`"api":"{env:ACME_PART}"`, "https://u:pw123456@llm.example.com/v1", true},
-		"known, with a key":     {`"settings":{"region":"{env:ACME_PART}"}`, shapedKey, true},
-		"unknown setting":       {`"settings":{"foo":"{env:ACME_PART}"}`, "us-east-1", true},
-		"both":                  {`"settings":{"region":"{env:ACME_PART}","apiKey":"{env:ACME_PART}"}`, "us-east-1", true},
-		"env":                   {`"env":["ACME_PART"]`, "us-east-1", true},
-		"region below a secret": {`"settings":{"auth":{"region":"{env:ACME_PART}"}}`, "us-east-1", true},
+// about it stays readable. Whatever else a variable has in an address, and
+// all it has in a header, is hidden.
+func TestOpenCodeProviders_ErrorHidesByPlace(t *testing.T) {
+	const secret = "k9A7b3C5d1E2f4" // no shape of a key
+	url := func(text string) string { return `"settings":{"baseURL":"` + text + `"}` }
+	for name, tc := range map[string]struct{ members, value, say, want string }{
+		"region":                {`"settings":{"region":"{env:ACME_PART}"}`, "us-east-1", "no m in us-east-1", "no m in us-east-1"},
+		"region, a key":         {`"settings":{"region":"{env:ACME_PART}"}`, shapedKey, "in " + shapedKey, "in [redacted]"},
+		"region below a secret": {`"settings":{"auth":{"region":"{env:ACME_PART}"}}`, "us-east-1", "in us-east-1", "in [redacted]"},
+		"unknown setting":       {`"settings":{"foo":"{env:ACME_PART}"}`, "us-east-1", "in us-east-1", "in [redacted]"},
+		"two places":            {`"settings":{"region":"{env:ACME_PART}","apiKey":"{env:ACME_PART}"}`, "us-east-1", "in us-east-1", "in [redacted]"},
+		"env":                   {`"env":["ACME_PART"]`, "us-east-1", "in us-east-1", "in [redacted]"},
+		"host":                  {url("https://{env:ACME_PART}/v1"), "llm.example.com", "no llm.example.com", "no llm.example.com"},
+		"host label":            {url("https://{env:ACME_PART}.example.com/v1"), "gateway", "no gateway.example.com", "no gateway.example.com"},
+		"port":                  {url("https://{env:ACME_PART}/v1"), "h.example.com:8443", "at h.example.com:8443", "at h.example.com:8443"},
+		"host, a key":           {url("https://{env:ACME_PART}.example.com"), shapedKey, "no " + shapedKey, "no [redacted]"},
+		"host and path":         {url("https://{env:ACME_PART}"), "h.example.com/" + secret, "h.example.com/" + secret, "h.example.com/[redacted]"},
+		"path":                  {url("https://h.example.com/{env:ACME_PART}/v1"), secret, "at h.example.com/" + secret + "/v1", "at h.example.com/[redacted]/v1"},
+		"path with a slash":     {url("https://h.example.com{env:ACME_PART}"), "/k/" + secret, "no route " + secret, "no route [redacted]"},
+		"path, api":             {`"api":"https://h.example.com/{env:ACME_PART}"`, secret, "at " + secret, "at [redacted]"},
+		"path of a model":       {`"models":{"m":{"provider":{"api":"https://h.example.com/{env:ACME_PART}"}}}`, secret, "at " + secret, "at [redacted]"},
+		"URL":                   {`"api":"{env:ACME_PART}"`, "https://llm.example.com/v1", "at https://llm.example.com/v1/chat", "at https://llm.example.com/v1/chat"},
+		"URL, path":             {url("{env:ACME_PART}"), "https://h.example.com/k/" + secret + "/v1", "at https://h.example.com/k/" + secret + "/v1/chat", "at https://h.example.com/[redacted]/chat"},
+		"URL, part of the path": {url("{env:ACME_PART}"), "https://h.example.com/k/" + secret + "/v1", "no " + secret, "no [redacted]"},
+		"URL, query":            {url("{env:ACME_PART}"), "https://h.example.com?k=" + secret, "at h.example.com, " + secret, "at h.example.com, [redacted]"},
+		"URL, fragment":         {url("{env:ACME_PART}"), "https://h.example.com#" + secret, "at h.example.com, " + secret, "at h.example.com, [redacted]"},
+		"URL, user":             {url("{env:ACME_PART}"), "https://" + secret + ":x@h.example.com", "for " + secret, "for [redacted]"},
+		"URL, user and slash":   {url("{env:ACME_PART}"), "https://" + secret + ":x/y@h.example.com", "for " + secret, "for [redacted]"},
+		"no URL":                {url("{env:ACME_PART}"), secret, "bad " + secret, "bad [redacted]"},
+		"no host":               {url("{env:ACME_PART}"), "https:/" + secret, "bad " + secret, "bad [redacted]"},
+		"header":                {`"headers":{"X-Team":"{env:ACME_PART}"}`, "platform-team", "for platform-team", "for [redacted]"},
+		"header, scheme":        {`"headers":{"X-Title":"Basic {env:ACME_PART}"}`, secret, "for " + secret, "for [redacted]"},
+		"header of a setting":   {`"options":{"headers":{"anthropic-beta":"{env:ACME_PART}"}}`, secret, "for " + secret, "for [redacted]"},
+		"header, address":       {`"headers":{"HTTP-Referer":"https://{env:ACME_PART}.example.com"}`, secret, "for " + secret, "for [redacted]"},
 	} {
-		ownerHome(t)
-		t.Setenv("ACME_PART", tc.value)
-		ownerFile(t, configName, native(tc.members))
-		_, p := copied(t)
-		require.Empty(t, p.refused, name)
-		assert.Equal(t, tc.hidden, len(p.keyEnv) == 1, name)
+		t.Run(name, func(t *testing.T) {
+			f := scripted(t, map[string]string{"session/new": newSession("acme/m"), "session/prompt": rpcFails("-32603", "said: "+tc.say+".", "{}")})
+			t.Setenv("ACME_PART", tc.value)
+			ownerFile(t, configName, native(tc.members))
+			_, _, err := generateWith(t, f, "")
+			assert.Contains(t, logredact.Full(err), "said: "+tc.want+".")
+		})
 	}
-
-	f := scripted(t, map[string]string{"session/new": newSession("acme/m"), "session/prompt": rpcFails("-32603", "no model in us-east-1 for "+literalKey, "{}")})
-	t.Setenv("ACME_PART", "us-east-1")
-	t.Setenv(keyVar, literalKey)
-	ownerFile(t, configName, native(`"settings":{"region":"{env:ACME_PART}","apiKey":"{env:`+keyVar+`}"}`))
-	_, _, err := generateWith(t, f, "")
-	assert.Contains(t, logredact.Full(err), "us-east-1")
-	assert.NotContains(t, logredact.Full(err), literalKey)
 }
 
 // A kept chat goes on in its process while the definitions are the same, also
