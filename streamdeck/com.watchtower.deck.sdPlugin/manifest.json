@@ -1,0 +1,11 @@
+{
+  "$schema": "https://schemas.elgato.com/streamdeck/plugins/manifest.json",
+  "UUID": "com.watchtower.deck", "Name": "Watchtower Deck", "Version": "0.1.3.0", "Author": "Watchtower",
+  "Description": "Concept: what waits for you and your sessions, live.", "Category": "Watchtower",
+  "Icon": "img/plugin", "CategoryIcon": "img/category", "CodePath": "bin/plugin.js", "SDKVersion": 2,
+  "Nodejs": { "Version": "24" }, "Software": { "MinimumVersion": "7.1" },
+  "OS": [{ "Platform": "mac", "MinimumVersion": "14" }],
+  "Actions": [{ "UUID": "com.watchtower.deck.cell", "Name": "Live key", "Icon": "img/action", "Tooltip": "One key of the Watchtower screen",
+    "Controllers": ["Keypad"], "States": [{ "Image": "img/key", "ShowTitle": false }] }],
+  "Profiles": [{ "Name": "profiles/Watchtower", "DeviceType": 2, "Readonly": false }]
+}
