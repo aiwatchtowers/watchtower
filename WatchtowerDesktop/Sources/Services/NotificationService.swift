@@ -512,12 +512,8 @@ final class NotificationService: @unchecked Sendable {
     /// `reason` is the list entry's. One fixed identifier, so a later
     /// outage's banner replaces the older one.
     func sendLocalSentNotice(sources: [LocalOnlySettings.Source], reason: String) {
-        let names = sources.map(\.name)
-        let list = names.count < 2
-            ? names.joined()
-            : names.dropLast().joined(separator: ", ") + " and " + names[names.count - 1]
         let content = UNMutableNotificationContent()
-        content.title = "\(list) text is going to Claude or Codex"
+        content.title = "\(LocalOnlySettings.names(sources)) text is going to Claude or Codex"
         content.body = reason == "model_missing"
             ? "The local model isn't installed. Set it up again to keep the data on this Mac."
             : "The local server isn't running. Open Ollama to keep the data on this Mac."

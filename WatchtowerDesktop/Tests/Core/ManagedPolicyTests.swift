@@ -109,11 +109,11 @@ struct ManagedPolicyTests {
     @Test("sending while the local model is missing: allowed when absent, closed by false and by a wrong type")
     func cloudWhenLocalUnavailable() {
         let key = "AllowCloudWhenLocalUnavailable"
-        #expect(ManagedPolicy.none.cloudWhenLocalUnavailableAllowed)
-        #expect(ManagedPolicy.normalize([key: true]).cloudWhenLocalUnavailableAllowed)
+        #expect(ManagedPolicy.none.allowCloudWhenLocalUnavailable == nil)
+        #expect(ManagedPolicy.normalize([key: true]).allowCloudWhenLocalUnavailable == true)
         for closed: Any in [false, NSNumber(value: 1), "true", NSNull()] {
             let p = ManagedPolicy.normalize([key: closed])
-            #expect(!p.cloudWhenLocalUnavailableAllowed, "\(closed)")
+            #expect(p.allowCloudWhenLocalUnavailable == false, "\(closed)")
             #expect(p.isLocked(.allowCloudWhenLocalUnavailable))
         }
     }
