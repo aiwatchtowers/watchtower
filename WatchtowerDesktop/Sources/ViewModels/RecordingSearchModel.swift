@@ -77,6 +77,8 @@ final class RecordingSearchModel {
     private(set) var writeTick = 0
     /// Counts the times the keyboard is to go back to the search field.
     private(set) var fieldFocusTick = 0
+    /// The last tick leaves the keyboard to a text the owner types in.
+    private(set) var fieldYieldsKeyboard = false
 
     @ObservationIgnored private let readers: RecordingSearchReaders
     @ObservationIgnored private let now: () -> Date
@@ -132,9 +134,11 @@ final class RecordingSearchModel {
     }
 
     /// The owner closed or deleted the open recording. The keyboard goes back to
-    /// the field, or Esc would reach nothing.
-    func closeRecording() {
+    /// the field, or Esc would reach nothing. A delete ends later than its press,
+    /// so then the field takes the keyboard only from a place where no one types.
+    func closeRecording(afterDelete: Bool = false) {
         openRecordingID = nil
+        fieldYieldsKeyboard = afterDelete
         fieldFocusTick += 1
     }
 

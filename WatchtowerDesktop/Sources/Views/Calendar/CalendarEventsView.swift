@@ -1,3 +1,4 @@
+import GRDB
 import SwiftUI
 import WatchtowerCore
 
@@ -14,6 +15,12 @@ private struct NowLineFramePreferenceKey: PreferenceKey {
 /// invalidate the view, unlike a plain `@State CGRect?`.
 private final class NowLineFrameBox {
     var value: CGRect?
+}
+
+/// The number of the newest event being opened. A reference, so it can still be
+/// raised when the view goes away.
+private final class EventOpening {
+    var number = 0
 }
 
 /// Unified master-detail "Meetings" screen for the Calendar tab: one
@@ -55,6 +62,16 @@ struct CalendarEventsView: View {
     /// updating it never invalidates the view tree — it only feeds
     /// `updateNowLineVisibility` when either geometry input changes.
     @State private var lastNowLineFrame = NowLineFrameBox()
+    @State private var eventOpening = EventOpening()
+    /// Reads the event of a recording again; a test replaces it.
+    typealias EventLinkReader = @Sendable (DatabasePool, String) async throws -> CalendarQueries.EventLink?
+    private let readEventLink: EventLinkReader
+
+    init(readEventLink: @escaping EventLinkReader = { pool, id in
+        try await pool.read { try CalendarQueries.fetchEventLink($0, id: id) }
+    }) {
+        self.readEventLink = readEventLink
+    }
 
     /// True once ANY calendar source is connected — Google OAuth OR at least
     /// one healthy CalDAV/ICS account — so connecting only e.g. an iCloud
@@ -280,20 +297,41 @@ struct CalendarEventsView: View {
     private func openPendingEvent(in vm: CalendarViewModel) {
         guard let eventID = appState.pendingCalendarEventID else { return }
         appState.pendingCalendarEventID = nil
+        // The newer link wins over a recording's event that is still being read.
+        eventOpening.number += 1
         guard let db = appState.databaseManager else {
             NSLog("CalendarEventsView: deep-linked event %@ dropped: no database", eventID)
             eventLinkError = Self.eventLinkFailedText
             return
         }
-        do {
-            guard let link = try db.dbPool.read({ try CalendarQueries.fetchEventLink($0, id: eventID) }) else {
-                NSLog("CalendarEventsView: deep-linked event %@ is gone", eventID)
-                eventLinkError = "This event is no longer in your calendar."
-                return
-            }
+        showEvent(eventID, read: Result { try db.dbPool.read { try CalendarQueries.fetchEventLink($0, id: eventID) } }, in: vm)
+    }
+
+    /// "Linked to:" in a recording of the search. Its screen read the event once,
+    /// and a sync may have removed it since: it is read again before the search
+    /// closes. An answer that comes after the owner went on changes nothing.
+    private func openEventOfRecording(_ link: CalendarQueries.EventLink, in vm: CalendarViewModel) {
+        guard let pool = appState.databaseManager?.dbPool,
+              let search = appState.recordingSearch, let recordingID = search.openRecordingID else { return }
+        eventOpening.number += 1
+        let number = eventOpening.number
+        Task {
+            let read: Result<CalendarQueries.EventLink?, Error>
+            do { read = .success(try await readEventLink(pool, link.id)) } catch { read = .failure(error) }
+            guard number == eventOpening.number, search.isOpen, search.openRecordingID == recordingID else { return }
+            showEvent(link.id, read: read, in: vm)
+        }
+    }
+
+    private func showEvent(_ id: String, read: Result<CalendarQueries.EventLink?, Error>, in vm: CalendarViewModel) {
+        switch read {
+        case .success(let link?):
             showEvent(link, in: vm)
-        } catch {
-            NSLog("CalendarEventsView: deep-linked event %@ read failed: %@", eventID, "\(error)")
+        case .success(nil):
+            NSLog("CalendarEventsView: event %@ is gone", id)
+            eventLinkError = "This event is no longer in your calendar."
+        case .failure(let error):
+            NSLog("CalendarEventsView: event %@ read failed: %@", id, "\(error)")
             eventLinkError = Self.eventLinkFailedText
         }
     }
@@ -309,7 +347,7 @@ struct CalendarEventsView: View {
             }
             HStack(spacing: 0) {
                 if let search = appState.recordingSearch, search.isOpen {
-                    RecordingSearchView(model: search) { showEvent($0, in: vm) }
+                    RecordingSearchView(model: search) { openEventOfRecording($0, in: vm) }
                 } else {
                     scheduleAndDetail(vm)
                 }
@@ -330,6 +368,8 @@ struct CalendarEventsView: View {
             openPendingEvent(in: vm)
             appState.autoDownloadTranscriptionModel()
         }
+        // An event read that ends after the tab was left opens nothing.
+        .onDisappear { eventOpening.number += 1 }
         .onChange(of: appState.pendingCalendarEventID) { _, _ in openPendingEvent(in: vm) }
         // Keyed on the save counter, not on the recorder settling: with capture
         // decoupled from the queue, a transcript can land while another job is

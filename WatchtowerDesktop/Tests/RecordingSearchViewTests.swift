@@ -103,6 +103,46 @@ final class RecordingSearchViewTests: XCTestCase {
         await model.settle()
     }
 
+    /// A delete ends later than its press: the owner may be typing in the chat by then.
+    func testADeleteLeavesTheKeyboardInAnotherTextInput() async throws {
+        reads.add(1, "One")
+        let model = await openModel()
+        model.openRecordingID = 1
+        let view = searchView(model)
+        let host = host(HStack {
+            view
+            TextEditor(text: .constant("A message")).frame(width: 60)
+        })
+        let composer = try XCTUnwrap(Self.views(NSTextView.self, in: host).first { $0.string == "A message" })
+        await until("the field has the keyboard", in: host) { self.field(in: host)?.currentEditor() != nil }
+        window?.makeFirstResponder(composer)
+
+        let pane = try view.inspect().find(RecordingDetailView.self).actualView()
+        pane.onDeleted()
+        await until("the pane is closed", in: host) { !self.isRecordingPaneShown(in: host) }
+        await turnOfTheMainQueue()
+        XCTAssertTrue(window?.firstResponder === composer)
+        await model.settle()
+    }
+
+    /// The text of the closing pane goes away with it, so it does not count.
+    func testOnlyATextOutsideThePaneHoldsTheKeyboard() throws {
+        let keyboard = PaneKeyboard()
+        let host = host(HStack(spacing: 0) {
+            TextEditor(text: .constant("Outside")).frame(width: 300)
+            TextEditor(text: .constant("Inside")).frame(width: 300).background(PaneKeyboardProbe(keyboard: keyboard))
+        })
+        let window = try XCTUnwrap(window)
+        XCTAssertFalse(keyboard.isInATextOutsideThePane(in: window), "no text has it")
+        for (text, isOutside) in [("Outside", true), ("Inside", false)] {
+            window.makeFirstResponder(Self.views(NSTextView.self, in: host).first { $0.string == text })
+            XCTAssertEqual(keyboard.isInATextOutsideThePane(in: window), isOutside, text)
+        }
+        // The hosting view takes the keyboard for buttons, which is no typing.
+        window.makeFirstResponder(host)
+        XCTAssertFalse(keyboard.isInATextOutsideThePane(in: window))
+    }
+
     func testTabSwitchKeepsTheSearch() async throws {
         let appState = try await connectedApp()
         let search = try XCTUnwrap(appState.recordingSearch)
@@ -340,27 +380,99 @@ final class RecordingSearchViewTests: XCTestCase {
         await search.settle()
     }
 
-    /// The recording's screen already holds the event: a second read, which can
-    /// fail, is not needed.
-    func testOpenEventInARecordingClosesTheSearchWithoutAnotherRead() async throws {
-        let appState = try await connectedApp()
+    func testOpenEventInARecordingClosesTheSearch() async throws {
+        let (appState, search) = try await appWithAnOpenRecording()
+        let tab = host(CalendarEventsView().environment(appState))
+        try await withAccessibility {
+            try await pressEventLink(in: tab)
+            await until("the search is closed", in: tab) { !search.isOpen }
+        }
+        XCTAssertNil(search.openRecordingID)
+        XCTAssertNil(appState.pendingCalendarEventID)
+        await search.settle()
+    }
+
+    /// The recording's screen read its event once. Since then a sync removed the
+    /// event, or it cannot be read: nothing closes, and the tab says why.
+    func testOpenEventThatIsGoneKeepsTheSearchAndTheRecording() async throws {
+        let (appState, search) = try await appWithAnOpenRecording()
         let pool = try XCTUnwrap(appState.databaseManager).dbPool
+        search.text = "launch"
+        await search.settle()
+        let tab = host(CalendarEventsView().environment(appState))
+        func assertKept(_ message: String, line: UInt = #line) async {
+            await until("the message", in: tab, turns: 5000) { Self.element(message, in: tab) != nil }
+            XCTAssertTrue(search.isOpen, line: line)
+            XCTAssertEqual(search.text, "launch", line: line)
+            XCTAssertEqual(search.openRecordingID, 1, line: line)
+        }
+        try await withAccessibility {
+            await untilLinkIsShown(in: tab)
+            try await pool.write { try $0.execute(sql: "ALTER TABLE calendar_events RENAME TO moved_events") }
+            try await pressEventLink(in: tab)
+            await assertKept("Couldn't open the event.")
+
+            try await pool.write { try $0.execute(sql: "ALTER TABLE moved_events RENAME TO calendar_events") }
+            try await pool.write { try $0.execute(sql: "DELETE FROM calendar_events") }
+            try await pressEventLink(in: tab)
+            await assertKept("This event is no longer in your calendar.")
+        }
+        await search.settle()
+    }
+
+    /// The owner went on while the event was read: the answer changes nothing.
+    func testAnEventReadThatEndsLateChangesNothing() async throws {
+        let (appState, search) = try await appWithAnOpenRecording()
+        let read = HeldEventRead()
+        let tab = host(CalendarEventsView(readEventLink: read.read).environment(appState))
+        try await withAccessibility {
+            try await pressEventLink(in: tab)
+            await read.untilHeld()
+            search.closeRecording()
+            read.release()
+            await until("the read has ended", in: tab) { read.hasEnded }
+            await turnOfTheMainQueue()
+            XCTAssertTrue(search.isOpen)
+
+            // The tab is left while the event is read.
+            search.openRecordingID = 1
+            try await pressEventLink(in: tab)
+            await read.untilHeld()
+            window?.contentView = NSView()
+            read.release()
+            await until("the read has ended") { read.hasEnded }
+            await turnOfTheMainQueue()
+        }
+        XCTAssertTrue(search.isOpen)
+        XCTAssertEqual(search.openRecordingID, 1)
+        await search.settle()
+    }
+
+    private func appWithAnOpenRecording() async throws -> (AppState, RecordingSearchModel) {
+        let appState = try await connectedApp()
         let search = try XCTUnwrap(appState.recordingSearch)
         search.open()
         await search.settle()
         search.openRecordingID = 1
-        let tab = host(CalendarEventsView().environment(appState))
-        try await withAccessibility {
-            let title = "Linked to: Acme roadmap sync"
-            await until("the event's link is shown", in: tab, turns: 5000) { Self.element(title, in: tab) != nil }
-            let link = try XCTUnwrap(Self.element(title, in: tab))
-            try await pool.write { try $0.execute(sql: "DELETE FROM calendar_events") }
-            XCTAssertEqual(link.accessibilityPerformPress?(), true)
+        return (appState, search)
+    }
+
+    private static let eventLinkTitle = "Linked to: Acme roadmap sync"
+
+    private func untilLinkIsShown(in tab: NSView) async {
+        await until("the event's link is shown", in: tab, turns: 5000) {
+            Self.element(Self.eventLinkTitle, in: tab) != nil
         }
-        await until("the search is closed", in: tab) { !search.isOpen }
-        XCTAssertNil(search.openRecordingID)
-        XCTAssertNil(appState.pendingCalendarEventID)
-        await search.settle()
+    }
+
+    private func pressEventLink(in tab: NSView) async throws {
+        await untilLinkIsShown(in: tab)
+        let link = try XCTUnwrap(Self.element(Self.eventLinkTitle, in: tab))
+        XCTAssertEqual(link.accessibilityPerformPress?(), true)
+    }
+
+    private func turnOfTheMainQueue() async {
+        await withCheckedContinuation { turn in DispatchQueue.main.async { turn.resume() } }
     }
 
     /// Only an id is known and its event is gone, or cannot be read: the tab
@@ -698,6 +810,38 @@ final class RecordingSearchViewTests: XCTestCase {
 
     private static func views<V: NSView>(_ type: V.Type, in view: NSView) -> [V] {
         (view as? V).map { [$0] } ?? view.subviews.flatMap { views(type, in: $0) }
+    }
+}
+
+/// Reads of an event that wait until the test lets them end.
+private final class HeldEventRead: @unchecked Sendable {
+    private let lock = NSLock()
+    private let signal = StateSignal()
+    private var held: CheckedContinuation<Void, Never>?
+    private var ended = false
+
+    var hasEnded: Bool { lock.withLock { ended } }
+
+    @Sendable func read(_ pool: DatabasePool, _ id: String) async throws -> CalendarQueries.EventLink? {
+        await withCheckedContinuation { continuation in
+            lock.withLock {
+                ended = false
+                held = continuation
+            }
+            signal.changed()
+        }
+        defer { lock.withLock { ended = true } }
+        return try await pool.read { try CalendarQueries.fetchEventLink($0, id: id) }
+    }
+
+    func untilHeld() async { await signal.until { self.lock.withLock { self.held != nil } } }
+
+    func release() {
+        let waiting = lock.withLock {
+            defer { held = nil }
+            return held
+        }
+        waiting?.resume()
     }
 }
 

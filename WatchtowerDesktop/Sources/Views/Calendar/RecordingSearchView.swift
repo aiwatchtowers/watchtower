@@ -45,6 +45,7 @@ struct RecordingSearchView: View {
 
     @Environment(AppState.self) private var appState
     @State private var isFilterShown = false
+    @State private var paneKeyboard = PaneKeyboard()
 
     private static let chipMaxWidth: CGFloat = 160
     /// Filter, its chips and Ask AI are one height, so they share a line.
@@ -66,7 +67,7 @@ struct RecordingSearchView: View {
                 RecordingDetailView(
                     transcriptID: id,
                     onDeleted: {
-                        if model.openRecordingID == id { model.closeRecording() }
+                        if model.openRecordingID == id { model.closeRecording(afterDelete: true) }
                         model.recordingWritten()
                         refreshQuietly()
                     },
@@ -75,10 +76,11 @@ struct RecordingSearchView: View {
                         refreshQuietly(peopleChanged: true)
                     },
                     onOpenEvent: onOpenEvent,
-                    onClose: model.closeRecording
+                    onClose: closePane
                 )
                 .id(id)
                 .frame(minWidth: 400, idealWidth: 500)
+                .background(PaneKeyboardProbe(keyboard: paneKeyboard))
                 .transition(.move(edge: .trailing).combined(with: .opacity))
             }
         }
@@ -104,6 +106,8 @@ struct RecordingSearchView: View {
         }
     }
 
+    private func closePane() { model.closeRecording() }
+
     /// Not asked for by a press, so an error on screen stays while it reads.
     private func refreshQuietly(peopleChanged: Bool = false) {
         Task { await model.refresh(peopleChanged: peopleChanged, quietly: true) }
@@ -120,7 +124,8 @@ struct RecordingSearchView: View {
                     .accessibilityHidden(true)
                 SearchField(
                     text: $model.text, placeholder: "Word, person or title", focusesOnAppear: true,
-                    focusRequest: model.fieldFocusTick)
+                    focusRequest: model.fieldFocusTick
+                ) { model.fieldYieldsKeyboard && paneKeyboard.isInATextOutsideThePane(in: $0) }
                     .frame(height: ListLayout.lineMinHeight)
                 if !model.text.isEmpty {
                     Button {
