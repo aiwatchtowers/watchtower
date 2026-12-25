@@ -173,7 +173,7 @@ func TestLaunchBrief_TheRulesAreOfThePlacedFolder(t *testing.T) {
 	assert.NotContains(t, got, "Rule of the checkout.")
 }
 
-// A slow part never holds a launch past the budget of the whole brief: it is
+// A slow part never holds a launch past the budget of the slow parts: it is
 // cut, the brief says that the check is partial and keeps the rest.
 func TestLaunchBrief_ASlowPartIsCutAtTheBudget(t *testing.T) {
 	database, wb, row := claudeRowFixture(t)

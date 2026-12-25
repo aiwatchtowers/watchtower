@@ -219,6 +219,8 @@ var briefDriftGit workbenchcheck.Runner
 // workbenchBriefFrom is workbench id's brief for r, read from database: the
 // one body of the brief a hook prints and of the one a launch hands over
 // (launchBrief). It only reads; what cannot be read is a one-line brief.
+// The slow parts are read before it returns; the function it returns reads the
+// rules of the session's folder from database, still open, and gives the text.
 func workbenchBriefFrom(ctx context.Context, database *db.DB, id int64, r briefReader, stderr io.Writer, cacheDir string) func() string {
 	unavailable := func(why string) func() string {
 		return func() string { return briefUnavailable(id, why) }
