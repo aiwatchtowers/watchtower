@@ -186,15 +186,17 @@ var (
 	// keyParts anywhere in a name.
 	keyWords = nameSet("pass", "pwd", "pin", "pins", "pat", "sas", "sig", "cred", "creds", "auth", "oauth", "bearer", "cookie", "cookies",
 		"jwt", "otp", "authentication")
-	keyEnds  = regexp.MustCompile(`(?:key|token)(?:value)?s?$|^(?:user|client|card|device|login|access|account)(?:pin|pat)$`)
+	keyEnds  = regexp.MustCompile(`(?:key|token)(?:value)?s?$|^(?:user|client|card|device|login|access|account)(?:pin|pat|sig|sas)$`)
 	keyParts = regexp.MustCompile(`apikey|accesskey|privatekey|secret|passw|passcode|accesscode|passphrase|credential|authorization|signature`)
 	// noKeys end so and are no key: a prompt cache's key, a gateway's name and
 	// a count of model tokens.
 	noKeys = regexp.MustCompile(`cachekeys?$|^portkey$|^(?:max|min|budget|num|total|input|output)\w*tokens$`)
-	// countWords make a name with "token" in it a count of model tokens or
-	// their numbers, textWords one with "tokens", and measures at its end one
+	// urlScheme is what stands before the :// of an address.
+	urlScheme = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9+.-]*$`)
+	// countWords make a name with "token" in it a count of model tokens,
+	// textWords one with "tokens", and measures at its end one
 	// with "token" or "key" a time.
-	countWords = nameSet("max", "min", "budget", "limit", "count", "id", "ids")
+	countWords = nameSet("max", "min", "budget", "limit", "count")
 	textWords  = nameSet("total", "input", "output", "reasoning", "thinking", "completion", "prompt", "cached", "num", "context", "per")
 	measures   = nameSet("day", "days", "hour", "hours", "minute", "minutes", "second", "seconds", "ms", "ttl", "interval")
 )
@@ -215,7 +217,9 @@ func words(name string) []string {
 }
 
 // saysKey reports a name of a field, a header or a variable whose value is a
-// key. A count of tokens is none, nor what is about a prompt cache's key.
+// key. A count of tokens is none, nor a token's number in the model's
+// vocabulary (token_id; an id_token is a key), nor what is about a prompt
+// cache's key.
 func saysKey(name string) bool {
 	if keyParts.MatchString(plainName(name)) {
 		return true
@@ -232,6 +236,7 @@ func saysKey(name string) bool {
 			w == "key" && i > 0 && all[i-1] == "cache",
 			measures[all[len(all)-1]],
 			w == "token" && has(countWords),
+			w == "token" && i+1 < len(all) && (all[i+1] == "id" || all[i+1] == "ids"),
 			w == "tokens" && (has(countWords) || has(textWords)):
 			continue
 		}
@@ -623,7 +628,7 @@ func (c *copier) hideInURL(p place, s string) {
 	}
 	full += s[last:]
 	host := 0 // its end
-	if scheme, rest, ok := strings.Cut(full, "://"); ok && !p.header && !p.secret && !strings.Contains(full, "@") {
+	if scheme, rest, ok := strings.Cut(full, "://"); ok && urlScheme.MatchString(scheme) && !p.header && !p.secret && !strings.Contains(full, "@") {
 		host = len(scheme) + len("://") + len(hostText.FindString(rest))
 	}
 	for i, m := range refs {

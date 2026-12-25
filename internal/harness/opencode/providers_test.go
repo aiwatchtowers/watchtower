@@ -301,11 +301,12 @@ func TestOpenCodeSaysKey(t *testing.T) {
 		true: `key apiKey APIKey apikey api_key x-api-key OPENAI_API_KEY subscriptionKey subscriptionkey clientPin client_pin gatewayToken gatewaytoken
 			accessTokens token tokens passcode passphrase password passwd dbPass clientSecret awsSecretAccessKey accessKeyId credentials Authorization
 			Helicone-Auth x-portkey-api-key oauth cookie maxTokensApiKey userJWT key2 x-bf-vk-key cacheKeySecret pat userPat userpat sas sasToken sig signature x_signature
-			pin userpin clientpin CLIENT_PIN accesscode accessCode sessiontokenvalue sessionTokenValue Helicone-Property-Pat Helicone-Property-Signature`,
+			pin userpin clientpin CLIENT_PIN accesscode accessCode sessiontokenvalue sessionTokenValue Helicone-Property-Pat Helicone-Property-Signature
+			id_token idToken Helicone-Property-Id-Token usersig UserSig`,
 		false: `maxTokens max_tokens maxtokens max_output_tokens maxCompletionTokens budgetTokens tokenLimit token_count tokenBudget totalTokens input_tokens
 			keyboard keyboardLayout keepAlive setCacheKey promptCacheKey prompt_cache_key supportsPromptCacheKey author tokenizer pinned mapping passthrough
 			compass path pattern compatible design designer spin spinner mapping signal significant sassy dispatch
-			stop_token_ids stoptokenids eos_token_id tokensPerMinute tokensperminute context_tokens passThrough pass_through keyRotationDays tokenTTL detokenize
+			stop_token_ids stoptokenids eos_token_id tokenIds tokensPerMinute tokensperminute context_tokens passThrough pass_through keyRotationDays tokenTTL detokenize
 			region baseURL x-portkey-config ACME_REGION ACME_GATE timeout`,
 	} {
 		for name := range strings.FieldsSeq(names) {
@@ -732,6 +733,7 @@ func TestOpenCodeProviders_ErrorHidesByPlace(t *testing.T) {
 		"URL, user and slash":   {url("{env:ACME_PART}"), "https://" + secret + ":x/y@h.example.com", "for " + secret, "for [redacted]"},
 		"no URL":                {url("{env:ACME_PART}"), secret, "bad " + secret, "bad [redacted]"},
 		"no host":               {url("{env:ACME_PART}"), "https:/" + secret, "bad " + secret, "bad [redacted]"},
+		"no host, a URL in it":  {url("{env:ACME_PART}"), "/rel/" + secret + "?next=https://h", "bad " + secret, "bad [redacted]"},
 		"header":                {`"headers":{"X-Team":"{env:ACME_PART}"}`, "platform-team", "for platform-team", "for [redacted]"},
 		"header, scheme":        {`"headers":{"X-Title":"Basic {env:ACME_PART}"}`, secret, "for " + secret, "for [redacted]"},
 		"header of a setting":   {`"options":{"headers":{"anthropic-beta":"{env:ACME_PART}"}}`, secret, "for " + secret, "for [redacted]"},
