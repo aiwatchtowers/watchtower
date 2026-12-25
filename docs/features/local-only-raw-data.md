@@ -102,6 +102,7 @@ The setting goes with the text: the `config` record has a field of its own for i
 Text can still reach a cloud model or an outside server this way. The guide's privacy page tells the owner the same:
 
 - **Already made or sent.** Summaries and their quotes, targets made from a message, titles of meetings; old chats and sessions; a turn or call that was running when the source was ticked. What a recipe put on a card before the tick. Text it kept in `state` is covered: it carries its source ([automations.md](automations.md)).
+- **Single values a recipe kept.** A number, a date, a time or a yes/no that a later run gets with `state.get()` carries no source, so an amount or a deadline read out of a message can reach a cloud `agent()` or `session()`. Cursors are such values, and counting them would stop recipes that send no text. `state.all()` has no such exception: it gives the keys too. (Not on the privacy page yet: the exception waits for the owner's word.)
 - **Given by the owner.** What the owner types or pastes, artifact comments, "remember" notes, and the owner's own sent messages (`get_writing_style`).
 - **Other servers.** Quick Connections, an automation's `mcp()` and `shell()` arguments, meeting-notes connectors on claude.ai.
 - **Hints.** A search that finds an idea or a transcript shows that a word occurs in it.

@@ -65,12 +65,12 @@ func (b *CommitBuffer) Get(key string) (any, bool) {
 	return v, true
 }
 
-// RawSources returns the sources whose raw text key's value may hold; known is
-// false for a value from before the origin was kept.
+// RawSources returns the sources whose raw text key or its value may hold; known
+// is false for a value from before the origin was kept.
 func (b *CommitBuffer) RawSources(key string) (sources []string, known bool) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if raw, ok := b.state[key]; !ok || entryHoldsNoText(key, raw) {
+	if _, ok := b.state[key]; !ok {
 		return nil, true
 	}
 	sources, known = b.notes[key]
@@ -116,7 +116,7 @@ func (b *CommitBuffer) Set(key string, v any, sources ...string) error {
 			Message: fmt.Sprintf("the state would be %d bytes; the limit is %d", size, MaxStateBytes)}
 	}
 	b.clean[key] = sources == nil
-	if sources == nil || entryHoldsNoText(key, raw) {
+	if sources == nil {
 		delete(b.notes, key)
 	} else {
 		b.notes[key] = sources

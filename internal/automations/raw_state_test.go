@@ -47,7 +47,9 @@ func TestState_LaterRunKnowsWhereAValueCameFrom(t *testing.T) {
 		{"text in the key", []string{mail + `state.set("Budget for acme", true)`, `agent(JSON.stringify(state.all()))`}, email},
 		{"an address in the key", []string{mail + `state.set("anna@example.com", true)`, `agent(JSON.stringify(state.all()))`}, email},
 		{"text without spaces in the key", []string{mail + `state.set("预算审批", true)`, `agent(JSON.stringify(state.all()))`}, email},
-		{"a slug or an id in the key", []string{mail + `state.set("gmail:1/m-1_a.b", true)`, `agent(JSON.stringify(state.all()))`}, nil},
+		{"a slug or an id in the key", []string{mail + `state.set("gmail:1/m-1_a.b", true)`, `agent(JSON.stringify(state.all()))`}, email},
+		{"one word in the key", []string{mail + `state.set("Acquisition", true)`, `agent(JSON.stringify(state.all()))`}, email},
+		{"a key set before the read", []string{`state.set("Acquisition", true); ` + mail, `agent(JSON.stringify(state.all()))`}, nil},
 		{"set before the read", []string{`state.set("name", "text"); ` + mail, `agent(state.get("name"))`}, nil},
 		{"replaced by a run that read nothing", []string{mail + `state.set("mail", "text")`, `state.set("mail", "own words")`,
 			`agent(state.get("mail"))`}, nil},
@@ -55,7 +57,8 @@ func TestState_LaterRunKnowsWhereAValueCameFrom(t *testing.T) {
 		{"a key that is not there", []string{mail + `state.set("mail", "text")`, `agent(String(state.get("other")))`}, nil},
 		{"cursors", []string{mail + `state.set("ts", "1758000000.000100"); state.set("n", 3); state.set("on", true); state.set("none", null);
 			state.set("at", new Date().toISOString()); state.set("day", "2026-10-14"); state.set("empty", "")`,
-			`state.get("ts"); agent(JSON.stringify(state.all()))`}, nil},
+			`["ts", "n", "on", "none", "at", "day", "empty"].forEach(k => state.get(k)); agent("own words")`}, nil},
+		{"cursors, listed", []string{mail + `state.set("ts", "1758000000.000100")`, `state.all(); agent("own words")`}, email},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			agent := &automationstest.FakeAgent{}
@@ -127,6 +130,40 @@ func TestState_ValueWithoutANote(t *testing.T) {
 				f.ranBefore(t, a, db.TriggerCatchUp, text)
 			}
 			setState(t, f.d, a.ID, tc.state)
+			id := f.enqueue(t, a, db.TriggerManual)
+			f.step(t, 1)
+			f.wantRun(t, id, db.RunSucceeded, "")
+			if reqs := agent.Requests(); len(reqs) != 1 || !slices.Equal(reqs[0].RawSources, tc.want) {
+				t.Errorf("requests = %+v; want raw sources %v", reqs, tc.want)
+			}
+		})
+	}
+}
+
+// An earlier build kept no note of a flag or a cursor. state.all() gives their
+// keys, so they count as any value without a note.
+func TestState_AllCountsEntriesWithoutANote(t *testing.T) {
+	reader := rawToolRecipe(`agent(JSON.stringify(state.all())); return 1`)
+	clean := withoutMail(reader)
+	const state = `{"Acquisition":true,"mail":"text","$raw_sources":{"mail":["slack"]}}`
+	for _, tc := range []struct {
+		name, recipe string
+		past         []string
+		want         []string
+	}{
+		{"the recipe reads mail", reader, []string{reader}, []string{"email", "slack"}},
+		{"it did once", clean, []string{reader, clean}, []string{"email", "slack"}},
+		{"it never did", clean, []string{clean}, []string{"slack"}},
+		{"no earlier run", clean, nil, []string{"email", "meetings", "slack"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			agent := &automationstest.FakeAgent{}
+			f := newExFixture(t, exOpts{backends: rawToolBackends(agent)})
+			a := f.seedText(t, "raw", tc.recipe, false)
+			for _, text := range tc.past {
+				f.ranBefore(t, a, db.TriggerCatchUp, text)
+			}
+			setState(t, f.d, a.ID, state)
 			id := f.enqueue(t, a, db.TriggerManual)
 			f.step(t, 1)
 			f.wantRun(t, id, db.RunSucceeded, "")

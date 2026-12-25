@@ -5,9 +5,7 @@ import (
 	"log"
 	"regexp"
 	"slices"
-	"strings"
 	"time"
-	"unicode"
 
 	"watchtower/internal/config"
 	"watchtower/internal/db"
@@ -30,7 +28,9 @@ var plainNumber = regexp.MustCompile(`^-?[0-9]+(\.[0-9]+)?$`)
 
 // holdsNoText reports whether raw is a value that cannot hold text of a message:
 // null, a boolean, a number, or a string that is empty, a number, a date or an
-// RFC 3339 time. Cursors are such values, and they carry no source.
+// RFC 3339 time. Cursors are such values, and state.get() of one marks nothing.
+// state.all() gives the key too, which a script can make of a subject or a
+// sender, so there every entry counts.
 func holdsNoText(raw json.RawMessage) bool {
 	var v any
 	if json.Unmarshal(raw, &v) != nil {
@@ -48,16 +48,6 @@ func holdsNoText(raw json.RawMessage) bool {
 		return dateErr == nil || timeErr == nil
 	}
 	return false
-}
-
-// entryHoldsNoText is holdsNoText for a state entry. state.all() gives the key
-// too, and a script can make one of a mail's subject or sender: a key with a
-// space, an @ or a non-ASCII letter in it counts as text. A slug of a subject
-// looks like an id and does not.
-func entryHoldsNoText(key string, raw json.RawMessage) bool {
-	return !strings.ContainsFunc(key, func(r rune) bool {
-		return r == '@' || unicode.IsSpace(r) || r > unicode.MaxASCII && unicode.IsLetter(r)
-	}) && holdsNoText(raw)
 }
 
 // takeStateNotes removes stateRawKey from state and returns what it held. A
@@ -88,7 +78,7 @@ func (s stateSDK) stateNote(env *Env) []string {
 	return nil
 }
 
-// rawSources are the sources whose raw text the values of keys may hold. A value
+// rawSources are the sources whose raw text keys and their values may hold. A value
 // without a note was written before the origin was kept: it counts as whatever
 // the recipe may read or could read in an earlier run, and as every source when
 // no earlier run tells.
