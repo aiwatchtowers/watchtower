@@ -800,10 +800,28 @@ func askGuardSessionArmed(database *db.DB, rowID int64, sidecar string) (armed, 
 
 // hasStateHooks reports whether the session's folder has the core state
 // hooks: read from the folder for Claude Code; true by construction for
-// Codex, whose whole hook set arrives in one launch (spec 2026-10-12 §6.3).
+// Codex, whose whole hook set arrives in one launch (spec 2026-10-12 §6.3);
+// for an agent with a user-level hook file (harness.UserHooks), only while
+// that file is Watchtower's whole one — edited, it may lack them. The home
+// is this hook's own: the agent that runs it hands its environment down, so
+// no login shell is asked.
 func (g *askGuardSession) hasStateHooks() (bool, error) {
 	if sessionagent.CapsOf(string(g.kind)).LaunchHooks {
-		return true, nil
+		h, err := harness.Lookup(harness.ID(g.kind))
+		if err != nil {
+			return true, nil //nolint:nilerr // no module: today's answer
+		}
+		hooks, ok := harness.As[harness.UserHooks](h)
+		if !ok {
+			return true, nil
+		}
+		a, ok := sessionagent.For(g.kind)
+		if !ok {
+			return false, nil
+		}
+		home := a.Home(launchEnv(nil))
+		return hooks.UserHooksInstalled(harness.Env{Overrides: map[harness.ID]harness.Override{
+			h.ID(): {Home: func() string { return home }}}}) == nil, nil
 	}
 	return workbenchHasStateHooks(g.database, g.workbenchID)
 }

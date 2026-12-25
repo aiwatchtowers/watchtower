@@ -8,6 +8,7 @@ import (
 
 	"watchtower/internal/config"
 	"watchtower/internal/harness"
+	"watchtower/internal/providers"
 )
 
 var (
@@ -24,7 +25,9 @@ flags. Every session start writes it again, so this is needed only to repair
 or check it by hand. A file of the same name Watchtower did not write is left
 as it is and reported; no other file is touched.
 
---remove takes Watchtower's file out. The next session start of that agent
+An agent managed policy forbids is refused.
+
+--remove takes Watchtower's file out, whatever the policy says. The next session start of that agent
 writes it again. An agent with no such file is a no-op.`,
 	// Opens no database.
 	PersistentPreRunE: func(*cobra.Command, []string) error { return nil },
@@ -57,6 +60,11 @@ func runIntegrateUserSetup(cmd *cobra.Command, _ []string) error {
 		}
 		fmt.Fprintf(cmd.OutOrStdout(), "%s: user-level setup removed\n", h.Info().DisplayName)
 		return nil
+	}
+	// The agent kind is its provider: managed policy forbids setting up a
+	// forbidden one (#608); taking the file out always works.
+	if err := providers.Allowed(string(h.ID())); err != nil {
+		return err //nolint:wrapcheck // the policy's own sentence is the message
 	}
 	cli, err := stableCLIPath()
 	if err != nil {

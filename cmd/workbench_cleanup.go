@@ -220,7 +220,7 @@ func runWorkbenchCleanup(cmd *cobra.Command, _ []string) error {
 		return stream.done(res)
 	}
 	scratch := coachScratchStep(cmd.ErrOrStderr(), f, req.CallerSessionID, time.Now())
-	launchFiles := launchFilesStep(cmd.ErrOrStderr(), f, req.CallerSessionID, database)
+	launchFiles := launchFilesStep(cmd.ErrOrStderr(), f, req.CallerSessionID, dbPath, database)
 	if f.json {
 		return writeJSON(cmd.OutOrStdout(), cleanupJSON{Result: res, CoachScratch: scratch, LaunchFiles: launchFiles})
 	}

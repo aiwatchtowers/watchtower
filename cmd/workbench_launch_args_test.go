@@ -46,6 +46,7 @@ func runLaunchArgs(t *testing.T, args ...string) (string, int) {
 	rootCmd.SetArgs(nil)
 	launchArgsFlagAgent, launchArgsFlagWorkbench, launchArgsFlagJSON = "", 0, false
 	launchArgsFlagSession, launchArgsFlagRow = "", 0
+	launchArgsFlagRun, launchArgsFlagOrigin = 0, "owner"
 	code := 0
 	if err != nil {
 		code = 1

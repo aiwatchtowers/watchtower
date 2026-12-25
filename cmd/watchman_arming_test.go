@@ -22,6 +22,7 @@ import (
 	"watchtower/internal/config"
 	"watchtower/internal/db"
 	"watchtower/internal/devpack"
+	"watchtower/internal/harness"
 	"watchtower/internal/watchman"
 	"watchtower/internal/watchmanact"
 	"watchtower/internal/watchmangoal"
@@ -921,6 +922,39 @@ func TestWatchmanArm_WarnsWhenTheGuardHookIsMissing(t *testing.T) {
 	resetWatchmanArmFlags()
 	require.NoError(t, err, text)
 	assert.Contains(t, text, want)
+}
+
+// An agent whose hooks are a user-level file is named when that file is
+// missing or another tool's, once however many of its sessions are covered,
+// and not when Watchtower's is in place.
+func TestWatchmanArm_WarnsWhenTheUserHookFileIsNotOurs(t *testing.T) {
+	wb, _ := watchmanFixture(t)
+	home, exe := t.TempDir(), writeFakeCodex(t) // any executable
+	orig := launchArgsOverrides
+	t.Cleanup(func() { launchArgsOverrides = orig })
+	launchArgsOverrides = map[harness.ID]harness.Override{"copilot": {Home: func() string { return home }}}
+	tid := goalTarget(t, wb)
+	armSession(t, wb, "copilot", tid, false)
+	armSession(t, wb, "copilot", tid, false)
+	warning := func() string {
+		r, raw, err := armCLI(t, "arm", "--target", strconv.FormatInt(tid, 10), "--check", "--json")
+		require.NoError(t, err, raw)
+		return r.HooksWarning
+	}
+	const head = "Copilot: the Watchman guard hook is not installed ("
+	missing := warning()
+	assert.True(t, strings.HasPrefix(missing, head), missing)
+	assert.Contains(t, missing, "is missing")
+	assert.Equal(t, 1, strings.Count(missing, head))
+
+	module, err := harness.Lookup("copilot")
+	require.NoError(t, err)
+	setup, _ := harness.As[harness.WorkbenchSetup](module)
+	require.NoError(t, setup.InstallUser(launchEnv(nil), exe))
+	assert.Empty(t, warning())
+
+	require.NoError(t, os.WriteFile(filepath.Join(home, "hooks", "watchtower.json"), []byte("{}"), 0o600))
+	assert.Contains(t, warning(), "was not written by Watchtower")
 }
 
 // The protection check asks about the repositories the armed scope covers:

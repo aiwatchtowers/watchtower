@@ -18,6 +18,7 @@ import (
 	"watchtower/internal/config"
 	"watchtower/internal/db"
 	"watchtower/internal/devpack"
+	"watchtower/internal/harness"
 	"watchtower/internal/sessionagent"
 	"watchtower/internal/watchman"
 	"watchtower/internal/watchmanact"
@@ -273,7 +274,7 @@ func watchmanGuardHookWarnings(database *db.DB, rows []db.WatchmanArming, text *
 	if err != nil {
 		return err
 	}
-	seen := map[string]bool{}
+	seen, seenAgent := map[string]bool{}, map[string]bool{}
 	for _, s := range live {
 		covered := false
 		for _, r := range rows {
@@ -293,8 +294,21 @@ func watchmanGuardHookWarnings(database *db.DB, rows []db.WatchmanArming, text *
 		// An agent whose hooks arrive with its launch flags (Caps.LaunchHooks:
 		// Codex's CodexLaunchArgs always carries the hook set, the
 		// watchman-guard row included) gets the guard from them, never from
-		// a settings file; only a folder-installed hook set is checked here.
-		if !covered || seen[folder] || sessionagent.CapsOf(s.Kind).LaunchHooks {
+		// a settings file. One whose hooks are a user-level file
+		// (harness.UserHooks) has the guard only while that file is
+		// Watchtower's: checked once per agent.
+		if !covered {
+			continue
+		}
+		if sessionagent.CapsOf(s.Kind).LaunchHooks {
+			if name, err := userHooksProblem(s.Kind); err != nil && !seenAgent[s.Kind] {
+				seenAgent[s.Kind] = true
+				addLine(text, fmt.Sprintf("%s: the Watchman guard hook is not installed (%v) — run `watchtower integrate user-setup --agent %s`, then restart the session",
+					name, err, s.Kind))
+			}
+			continue
+		}
+		if seen[folder] {
 			continue
 		}
 		seen[folder] = true
@@ -303,6 +317,21 @@ func watchmanGuardHookWarnings(database *db.DB, rows []db.WatchmanArming, text *
 		}
 	}
 	return nil
+}
+
+// userHooksProblem is what is wrong with the user-level hooks of agent kind
+// and the agent's name; nil when they are in place, or when its hooks do not
+// live in a user-level file.
+func userHooksProblem(kind string) (name string, err error) {
+	h, err := harness.Lookup(harness.ID(kind))
+	if err != nil {
+		return "", nil //nolint:nilerr // no module: no such file
+	}
+	hooks, ok := harness.As[harness.UserHooks](h)
+	if !ok {
+		return "", nil
+	}
+	return h.Info().DisplayName, hooks.UserHooksInstalled(launchEnv(nil)) //nolint:wrapcheck // the module names itself
 }
 
 // sidecarWarning is the text form of a failed sidecar rewrite.

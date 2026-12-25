@@ -213,6 +213,12 @@ func TestMain(m *testing.M) {
 	listServerTools = func(context.Context, externalmcp.ServerSpec) ([]db.ExternalTool, error) {
 		return nil, errors.New("tools/list is stubbed out in cmd tests")
 	}
+	// No cmd test may touch the developer's own Copilot home, nor ask a
+	// login shell for it: the variable is set, and names no folder.
+	if err := os.Setenv("COPILOT_HOME", "/nonexistent/copilot-home"); err != nil {
+		fmt.Fprintf(os.Stderr, "testmain: %v\n", err)
+		os.Exit(1)
+	}
 	// No cmd test may run a real codex (its app-server writes
 	// ~/.codex/config.toml): codex is not found unless a test says otherwise.
 	codexFindBinary = func() (string, error) { return "", devpack.ErrCodexNotFound }
