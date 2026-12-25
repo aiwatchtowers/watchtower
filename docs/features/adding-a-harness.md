@@ -523,9 +523,9 @@ phase 0 leaves fixed:
 - **Pulled facet methods** (`agentlog.AnalyticsPuller`, `PulledFeed`,
   `sessionfeed.Dropper`): the host asks the module for data instead of reading
   files. The module bounds each pull in time and size, opens no transaction and
-  writes nothing. For analytics the host (`agentlog.Scan`) stores the result in
-  one short transaction that compares the cursor's revision
-  (`ApplyPulledBatch`).
+  writes nothing. For analytics the host (`agentlog.Scan`) stores each
+  returned batch in its own short transaction, which compares that cursor's
+  revision (`ApplyPulledBatch`).
 - **A session without SessionStart** gets the board brief and the owner's session
   instructions only through its `SessionPreparer`: write `PrepareInput.Brief` to
   a file its own config names, as OpenCode does.

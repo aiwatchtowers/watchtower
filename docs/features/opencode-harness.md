@@ -38,7 +38,8 @@ group killed afterwards. A chat (`Client`) keeps its process and session
 between turns of one Watchtower process. A restart, a lost process, or a
 change of tools, environment or provider definitions starts a new session
 with no memory, and so does a failed or interrupted turn; the chat so far is
-sent ahead of the message, at most 24,000 characters, the oldest dropped
+sent ahead of the message, the transcript cut to 24,000 characters (the
+oldest dropped), earlier text files under their own limit
 (`TestOpenCodeChatReplay`). A one-shot call cannot be resumed.
 
 **The private folder.** A call never runs on the owner's config.
@@ -99,8 +100,10 @@ a provider key (`TestOpenCodeAgentClient_Environment`).
 
 ## A session
 
-`sessionstart` and `workbench launch-args` give a login shell command that execs
-`opencode --standalone -s <id>`, with `-p <prompt>` on a new session only. The
+`workbench launch-args` gives the binary, `--standalone` and the names of the
+session and prompt flags; `sessionstart` or the app makes of them a login shell
+command that execs `opencode --standalone -s <id>`, with `-p <prompt>` on a new
+session only. The
 app chooses the id (`ses_` and 26 characters); `-s` continues it or creates it,
 so there is no start/resume split. No model is passed: the TUI has no flag and
 keeps the session's last one. `--standalone` keeps the session's environment
