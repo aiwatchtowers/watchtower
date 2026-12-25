@@ -397,7 +397,7 @@ func TestAILocalSet_CountThatCannotBeRestarted(t *testing.T) {
 		d := setup(t)
 		tx, err := d.Begin() // takes the write lock
 		require.NoError(t, err)
-		defer tx.Rollback() //nolint:errcheck // nothing was written
+		defer tx.Rollback()
 		before := fileText(t)
 		_, err = runAILocal(t, "set", "--when-unavailable", "cloud")
 		require.EqualError(t, err, "Couldn't save this setting.")
