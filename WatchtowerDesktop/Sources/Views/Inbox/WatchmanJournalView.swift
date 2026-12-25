@@ -286,8 +286,7 @@ private struct WatchmanNightPage: View {
                     }
                     Spacer(minLength: Spacing.regular)
                     if line.canMarkDone {
-                        Button(model.markDoneTitle) { Task { await model.markDone(line.id) } }
-                            .buttonStyle(.kitSecondary)
+                        WatchmanMarkDoneButton(model: model, itemID: line.id)
                     }
                 }
             }
@@ -369,7 +368,7 @@ private struct WatchmanWaitingCard: View {
                     Button(model.openSessionTitle) { model.openSession(card.id) }.buttonStyle(.kitQuiet)
                 }
                 if card.canMarkDone {
-                    Button(model.markDoneTitle) { Task { await model.markDone(card.id) } }.buttonStyle(.kitSecondary)
+                    WatchmanMarkDoneButton(model: model, itemID: card.id)
                 }
             }
         }
@@ -381,6 +380,22 @@ private struct WatchmanWaitingCard: View {
     private var icon: String {
         if card.stall { return WatchmanJournalViewModel.stallIcon }
         return card.handed ? "person.fill.questionmark" : "hand.raised.fill"
+    }
+}
+
+/// Mark done, with a spinner and off while it is being saved.
+private struct WatchmanMarkDoneButton: View {
+    let model: WatchmanJournalViewModel
+    let itemID: Int64
+
+    var body: some View {
+        let saving = model.markingDone.contains(itemID)
+        HStack(spacing: Spacing.compact) {
+            if saving { ProgressView().controlSize(.mini) }
+            Button(model.markDoneTitle) { Task { await model.markDone(itemID) } }
+                .buttonStyle(.kitSecondary)
+                .disabled(saving)
+        }
     }
 }
 

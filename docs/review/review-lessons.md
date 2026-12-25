@@ -4028,3 +4028,13 @@ Entry format:
 - rule-gap (candidate, dim 9): *an error wrapper that maps its cause to an optional (`refusal: nil` for "anything else") keeps the cause; a reader that branches on one specific error (`meansDeleted`) is checked against every wrapper the call can throw.*
 - rule-gap (candidate, dim 6): *a confirmation carries what it confirmed (the row's kind and link), not only an id matched again at press time.*
 - outcome: TBD
+
+## 2026-12-25 — wt/session-5-10 (deba0d1f1c: Watchman's OK shows from the press and is pressed once, in the session view and the journal; Mark done is off while saving; panel: prosecutor (5) + codex (none) + silent-failure-hunter + pr-test-analyzer + code-reviewer; judge verified by reading, no runs) — verdict: changes-needed
+
+- contested: the journal's `ok()` keeps its optimistic mark when the write returns false (judged elsewhere); rated from low to major, and 8/10 as a coverage gap. Held as major, not blocker: a good reread shows the real feedback, so the false "You marked this OK" lasts only while the reread fails. But main left the buttons there, the branch's own doc sentence promises "refused … with its line", and the session twin does it right. [6/9]
+- false-positive: "markDone says nothing when it wrote nothing" is on main too, and the item leaves the list on the reread. [9]
+- miss: codex returned nothing; four other lanes found the refused write. [6]
+- weak-dimension: 7. The journal's test named "shows before the reread" checks only after `ok()` returned, and two new tests hang or recurse, not fail, when the guard they pin is removed.
+- rule-gap (candidate, dim 9, Swift): *an optimistic mark set on press is taken back on every outcome that did not store it: a throw and a `false` ("wrote nothing") alike. A helper whose `landed` is true for a write that changed no row is the tell.*
+- rule-gap (candidate, dim 7): *a test of an in-flight guard blocks only the first call, so a broken guard fails an assertion and does not hang or recurse.*
+- outcome: TBD
