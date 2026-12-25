@@ -25,8 +25,9 @@
 set -uo pipefail
 
 # The probe is refused under an agent marker; refuse here first, so no step
-# (and no cleanup) runs half-refused and leaves items behind.
-for marker in CLAUDECODE CODEX_THREAD_ID CODEX_SANDBOX WATCHTOWER_TERMINAL_SESSION_ID WATCHTOWER_AUTOMATION_RUN_ID; do
+# (and no cleanup) runs half-refused and leaves items behind. The list is
+# aiconsent.AgentEnvMarkers.
+for marker in CLAUDECODE CODEX_THREAD_ID CODEX_SANDBOX COPILOT_CLI OPENCODE_SESSION_ID WATCHTOWER_TERMINAL_SESSION_ID WATCHTOWER_AUTOMATION_RUN_ID; do
     if [ -n "${!marker:-}" ]; then
         echo "could not run: $marker is set — run this from a plain Terminal, not under an AI agent"
         exit 2

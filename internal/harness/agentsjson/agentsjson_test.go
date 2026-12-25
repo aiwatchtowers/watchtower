@@ -511,8 +511,8 @@ func TestLiveProbesStartNoLoginShell(t *testing.T) {
 
 // lookupLimit covers every login shell the modules' lookups may run, one
 // after another and each at its full timeout. OpenCode's `--version` calls are
-// not counted: lookupLimit's comment has their sum. A child process runs them, with a login shell that only
-// logs its start.
+// not counted: lookupLimit's comment has their sum. A child process runs them,
+// with a login shell that only logs its start.
 func TestLookupLimitCoversEveryLoginShell(t *testing.T) {
 	const child = "WT_TEST_LOOKUP_CHILD"
 	if os.Getenv(child) != "" {

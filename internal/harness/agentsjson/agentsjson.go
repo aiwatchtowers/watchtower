@@ -184,8 +184,9 @@ var loginShellTimeout = harness.LoginShellTimeout
 // binary: with one, the sum one after another is 36 s. The lookups run at
 // once, so the longest is what counts: Codex 12 s, OpenCode 6 s plus 6 s for
 // each candidate. A hung call ends OpenCode's search; only OpenCode 1
-// installs that answer slowly add up, and five of them pass the limit. The Desktop's AgentRegistryLoader.timeout must stay above
-// lookupLimit plus authBudget.
+// installs that answer slowly add up, and five of them pass the limit. The
+// Desktop's AgentRegistryLoader.timeout must stay above lookupLimit plus
+// authBudget.
 const lookupLimit = 30 * time.Second
 
 // Live is the registry as this machine sees it: the configured defaults and
