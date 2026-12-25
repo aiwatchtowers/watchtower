@@ -250,13 +250,13 @@ package extension IdeaMention {
 }
 
 package extension InboxItem {
-    /// Whose raw text the snippet is (the Slack triggers are Go's
-    /// `slackInboxTriggers`); nil when it can be none of the three.
+    /// Whose raw text the snippet is, as Go's `inboxTriggerSource` has it
+    /// (one table tests both); nil when it can be none of the three.
     var rawOrigin: LocalOnlySettings.Origin? {
         switch triggerType {
-        case "mention", "dm", "thread_reply", "reaction", "stream", "decision_made", "briefing_ready": .source(.slack)
+        case "mention", "dm", "thread_reply", "reaction": .source(.slack)
         case "email_received", "email_cc": .source(.email)
-        case "target_due": nil
+        case "decision_made", "briefing_ready", "target_due": nil
         default: ["jira_", "linear_", "calendar_"].contains(where: triggerType.hasPrefix) ? nil : .anySource
         }
     }

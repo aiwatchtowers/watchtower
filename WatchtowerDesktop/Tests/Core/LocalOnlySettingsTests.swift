@@ -144,7 +144,7 @@ final class LocalOnlySettingsTests: XCTestCase {
         XCTAssertEqual(LocalOnlySettings.current(), .off)
     }
 
-    func testRawOrigins() {
+    func testRawOrigins() throws {
         func mention(_ source: String) -> LocalOnlySettings.Origin? {
             IdeaMention(row: Row(["id": 1, "idea_id": 1, "source": source] as [String: (any DatabaseValueConvertible)?])).rawOrigin
         }
@@ -155,12 +155,17 @@ final class LocalOnlySettingsTests: XCTestCase {
         func item(_ trigger: String) -> LocalOnlySettings.Origin? {
             InboxItem(row: Row(["id": 1, "trigger_type": trigger] as [String: (any DatabaseValueConvertible)?])).rawOrigin
         }
-        for trigger in ["mention", "dm", "thread_reply", "reaction", "stream", "decision_made", "briefing_ready"] {
-            XCTAssertEqual(item(trigger), .source(.slack), trigger)
-        }
-        for trigger in ["email_received", "email_cc"] { XCTAssertEqual(item(trigger), .source(.email), trigger) }
-        for trigger in ["jira_assigned", "linear_comment_mention", "calendar_invite", "target_due"] {
-            XCTAssertNil(item(trigger), trigger)
+        // Go's `inboxTriggerSource` is tested against the same table.
+        struct Table: Decodable { let origins: [String: String] }
+        let file = URL(fileURLWithPath: #filePath).deletingLastPathComponent()   // …/WatchtowerDesktop/Tests/Core
+            .appendingPathComponent("../../../internal/tools/testdata/inbox_trigger_origins.json").standardizedFileURL
+        let origins = try JSONDecoder().decode(Table.self, from: Data(contentsOf: file)).origins
+        XCTAssertFalse(origins.isEmpty)
+        let named: [String: LocalOnlySettings.Origin?] = [
+            "slack": .source(.slack), "email": .source(.email), "none": nil, "any": .anySource
+        ]
+        for (trigger, origin) in origins {
+            XCTAssertEqual(item(trigger), try XCTUnwrap(named[origin], origin), trigger)
         }
         XCTAssertEqual(item("new_trigger"), .anySource)
     }
