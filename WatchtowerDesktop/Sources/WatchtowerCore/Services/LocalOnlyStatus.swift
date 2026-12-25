@@ -31,7 +31,7 @@ package struct LocalOnlyStatus: Decodable, Equatable, Sendable {
     /// The saved choice, also while it can't come true. An older CLI sends
     /// none of these; then the work waits.
     package var whenUnavailable: LocalOnlyUnavailable?
-    /// The organization lets ticked data go to a provider that would be called.
+    /// The organization lets ticked data go to the main AI provider.
     package var cloudAllowed: Bool? // swiftlint:disable:this discouraged_optional_boolean
     /// The main AI provider is Claude or Codex.
     package var cloudCapable: Bool? // swiftlint:disable:this discouraged_optional_boolean
