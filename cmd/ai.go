@@ -632,7 +632,10 @@ func runAIQuery(cmd *cobra.Command, args []string) error {
 	// blocks; codex: --image temp files; text files inline). The precheck
 	// above refused a new message's file the provider cannot take; a Retry's
 	// files, or a routed attempt's leaf, can still fail the written turn.
-	sendCtx, prompt, notice := decideQueryPrompt(ctx, cfg, dbPath, prompt)
+	sendCtx, prompt, notice, err := decideQueryPrompt(ctx, cfg, dbPath, prompt)
+	if err != nil {
+		aiClient = newRefusedProvider(err) // the written turn ends with the reason
+	}
 	textCh, errCh, sidCh, releaseFiles := turnStream(sendCtx, aiClient, systemPrompt, prompt, aiFlagSessionID, persisted.files())
 	defer releaseFiles()
 	textCh = opensWith(ctx, notice, textCh)

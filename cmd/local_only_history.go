@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"context"
+	"errors"
 
 	"watchtower/internal/ai"
 	"watchtower/internal/chat"
@@ -55,36 +56,48 @@ func decideQueryLocalTurns(ctx context.Context, cfg *config.Config) {
 	decideLocalTurns(ctx, cfg, cfg.AI.LocalOnly, aiFlagConversation, cfg.AI.Provider, model)
 }
 
+var errModelLeftBeforeSend = errors.New("the model is no longer confirmed to run on this Mac, so your message was not sent to it; send it again")
+
 // decideQueryPrompt is what an `ai query` run sends, decided right before it is
 // sent, the context to send it with, and the text the reply opens with.
 //
 // The Desktop builds an embedded chat's prompt and leaves the local model's
 // turns out of it (EmbeddedChatReplay). For a local server, whose model it
 // cannot check, it adds local_prompt, the prompt with those turns: only a model
-// confirmed to run on this Mac gets that one. A composed run decided before its
-// prompt was built.
-func decideQueryPrompt(ctx context.Context, cfg *config.Config, dbPath, prompt string) (sendCtx context.Context, send, notice string) {
+// confirmed to run on this Mac gets that one.
+//
+// A composed run decided before its prompt was built. When that prompt holds
+// the turns, the model is checked again here, and one that is no longer on this
+// Mac fails the turn.
+func decideQueryPrompt(ctx context.Context, cfg *config.Config, dbPath, prompt string) (sendCtx context.Context, send, notice string, err error) {
 	local := aiQueryLocalPrompt
 	if len(tickedSources(cfg.AI.LocalOnly)) == 0 {
 		if local != "" {
 			prompt = local // unticked since the Desktop built the two
 		}
-		return ctx, prompt, ""
+		return ctx, prompt, "", nil
 	}
 	if aiFlagCompose != "" {
-		return ctx, prompt, queryLocalTurnsNotice(dbPath)
+		if chat.LeavesOutLocalTurns(aiFlagConversation) {
+			return ctx, prompt, queryLocalTurnsNotice(dbPath), nil
+		}
+		decideQueryLocalTurns(ctx, cfg)
+		if chat.LeavesOutLocalTurns(aiFlagConversation) {
+			return ctx, "", "", errModelLeftBeforeSend
+		}
+		return keepOnThisMac(ctx), prompt, "", nil
 	}
 	if local == "" && (!aiFlagPersist || providers.CapsOf(cfg.AI.Provider).LocalServer) {
-		return ctx, prompt, "" // nothing was left out, or the Desktop said so itself
+		return ctx, prompt, "", nil // nothing was left out, or the Desktop said so itself
 	}
 	decideQueryLocalTurns(ctx, cfg)
 	if local != "" && !chat.LeavesOutLocalTurns(aiFlagConversation) {
-		return keepOnThisMac(ctx), local, ""
+		return keepOnThisMac(ctx), local, "", nil
 	}
 	if !aiFlagPersist {
-		return ctx, prompt, chat.LocalTurnsLeftOut + "\n\n" // no saved turns to look the notice up in
+		return ctx, prompt, chat.LocalTurnsLeftOut + "\n\n", nil // no saved turns to look the notice up in
 	}
-	return ctx, prompt, queryLocalTurnsNotice(dbPath)
+	return ctx, prompt, queryLocalTurnsNotice(dbPath), nil
 }
 
 // queryLocalTurnsNotice is localTurnsNoticeText for a saved `ai query` turn.

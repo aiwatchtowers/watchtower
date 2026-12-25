@@ -159,13 +159,11 @@ package protocol AIServiceProtocol: Sendable {
     /// This service for one turn whose `prompt` holds earlier answers of a
     /// local model while a source is kept on this Mac. The CLI sends that
     /// prompt only to a model it has confirmed to run here, else `elsewhere`.
+    /// No default: a service that ignored it would send the whole prompt.
     func withPrompt(elsewhere: String) -> any AIServiceProtocol
 }
 
 extension AIServiceProtocol {
-    /// A double that sends nothing anywhere has no use for the second prompt.
-    package func withPrompt(elsewhere: String) -> any AIServiceProtocol { self }
-
     package func stream(
         prompt: String,
         systemPrompt: String?,

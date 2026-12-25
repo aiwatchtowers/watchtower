@@ -21,10 +21,17 @@ type embeddedServer struct {
 	remote string // the cloud mark of its model; "" = runs on this Mac
 	broken bool   // it cannot say where the model runs
 	moves  bool   // the first request makes a tool call, and the model is a cloud one from then on
+	leaves bool   // the model is a cloud one from the first check on
+	hangs  bool   // the check gets no answer
 	chats  []string
 }
 
 func (s *embeddedServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if s.hangs && r.URL.Path == "/api/show" {
+		_, _ = io.Copy(io.Discard, r.Body) // else the server does not see the client leave
+		<-r.Context().Done()
+		return
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	switch r.URL.Path {
@@ -36,6 +43,9 @@ func (s *embeddedServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		_, _ = io.WriteString(w, `{"model_info":{"general.architecture":"acme"}}`)
+		if s.leaves {
+			s.remote = "https://cloud.example.com"
+		}
 	case "/v1/chat/completions":
 		body, _ := io.ReadAll(r.Body)
 		s.chats = append(s.chats, string(body))
