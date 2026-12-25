@@ -4028,3 +4028,16 @@ Entry format:
 - rule-gap (candidate, dim 9): *an error wrapper that maps its cause to an optional (`refusal: nil` for "anything else") keeps the cause; a reader that branches on one specific error (`meansDeleted`) is checked against every wrapper the call can throw.*
 - rule-gap (candidate, dim 6): *a confirmation carries what it confirmed (the row's kind and link), not only an id matched again at press time.*
 - outcome: TBD
+
+## 2026-12-25 — feature/local-only-raw-data (first version at c00babb1dd: On This Mac Only, i.e. the guard before every AI call, local running with waits and attempt limits, filtered tools and commands, the settings section, LOCAL-01/02; 588 files; panel: prosecutor in three parts (F 8, B 6, C 9) + codex (5) + silent-failure-hunter (8) + code-reviewer (3) + pr-test-analyzer (12); judge verified by reading, no runs; no query plan measured) — verdict: changes-needed
+
+- contested: F1 (a queued call or the reserve provider sends after a tick). Kept as major although the spec lets a running call finish: a queued call has not started, and the reserve is not the model it started with. The guard's own comment claimed a second check that nothing supplied. [6]
+- contested: C1 and F2 (a settings file Go and Swift judge differently). Cut to minor: the owner's own ticks hold on both sides, or the status line says that nothing is protected. [6]
+- false-positive: F6 (a tick between a turn's start and its send) is an exception the contract names. T11 compared two paths that one initializer sets equal. [6/7]
+- miss: the leaks through stored text came from codex alone (recipe state between runs, a scan prompt kept on a track), and no lane asked the same of the other write tools a script has (create_idea, create_track). [9]
+- miss: two fixes already under way still changed behaviour with the switch off, the very thing the findings were about; one had a test asserting it with nothing ticked. [8]
+- weak-dimension: 7. The end-to-end proof wired its own copy of the daemon, and a prompt that was empty or a recipe that failed early passed as "no leak".
+- rule-gap (candidate, dim 9): *a taint rule ("this run has read X") is checked at every place the text can be stored and read back later, not only at the calls of the same run.*
+- rule-gap (candidate, dim 7): *an end-to-end proof builds the system through the production constructor; a hand-made copy of the wiring proves the copy.*
+- rule-gap (candidate, dim 8): *for a feature behind a switch, every change that also acts with the switch off is listed in the spec, and a fix is checked against that list too.*
+- outcome: TBD
