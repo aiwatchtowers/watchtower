@@ -610,6 +610,9 @@ func TestAgent07_CLIApproveRefusedUnderAgent(t *testing.T) {
 	require.Contains(t, agentEnvMarkers, "WATCHTOWER_AUTOMATION_RUN_ID")
 	// Copilot CLI's processes carry COPILOT_CLI=1 (harness Copilot, #3035).
 	require.Contains(t, agentEnvMarkers, "COPILOT_CLI")
+	// OpenCode's shell tool names OPENCODE_SESSION_ID as its commands'
+	// variable (harness OpenCode, #3625).
+	require.Contains(t, agentEnvMarkers, "OPENCODE_SESSION_ID")
 	for _, marker := range agentEnvMarkers {
 		t.Run(marker, func(t *testing.T) {
 			database := writeActionsConfig(t)

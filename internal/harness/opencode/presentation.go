@@ -16,9 +16,10 @@ func (module) Presentation() harness.Presentation {
 			Input:            harness.InputProfile{Submit: "\r", Newline: "\n", SettleMS: 500, ExactDraft: true, PasteSettleMS: 150},
 			TranscriptLookup: "none",
 			SettingsDirs:     []string{".opencode"},
-			EnvScrub:         []string{},
-			PathProbeDirs:    []string{nativeDir + "/"},
-			SessionID:        &sessionIDFormat,
+			// The shell tool's own description names it (L0, 2.5.1).
+			EnvScrub:      []string{"OPENCODE_SESSION_ID"},
+			PathProbeDirs: []string{nativeDir + "/"},
+			SessionID:     &sessionIDFormat,
 		},
 		Copy: harness.Copy{
 			NotInstalled:     adapter{}.NotFoundMessage(),

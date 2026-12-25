@@ -679,7 +679,9 @@ enum AgentRegistryBundled {
         "settings_dirs": [
           ".opencode"
         ],
-        "env_scrub": [],
+        "env_scrub": [
+          "OPENCODE_SESSION_ID"
+        ],
         "path_probe_dirs": [
           ".opencode/bin/"
         ],

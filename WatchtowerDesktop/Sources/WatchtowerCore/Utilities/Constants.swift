@@ -371,8 +371,8 @@ package enum Constants {
     /// `watchtower` it runs for the owner.
     /// WATCHTOWER_AUTOMATION_RUN_ID marks a child an automation run started.
     package nonisolated static let agentEnvMarkers = [
-        "CLAUDECODE", "CODEX_THREAD_ID", "CODEX_SANDBOX", "COPILOT_CLI", "WATCHTOWER_TERMINAL_SESSION_ID",
-        "WATCHTOWER_AUTOMATION_RUN_ID"
+        "CLAUDECODE", "CODEX_THREAD_ID", "CODEX_SANDBOX", "COPILOT_CLI", "OPENCODE_SESSION_ID",
+        "WATCHTOWER_TERMINAL_SESSION_ID", "WATCHTOWER_AUTOMATION_RUN_ID"
     ]
 
     package nonisolated static func withoutAgentMarkers(_ env: [String: String]) -> [String: String] {
