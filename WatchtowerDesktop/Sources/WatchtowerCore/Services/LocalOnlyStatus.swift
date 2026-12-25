@@ -24,6 +24,8 @@ package struct LocalOnlyStatus: Decodable, Equatable, Sendable {
     /// Off, and the line says that config.yaml has to be corrected; an older
     /// CLI does not send it.
     package var fileBroken: Bool? // swiftlint:disable:this discouraged_optional_boolean
+    /// The model download that runs, stopped or failed; else nil.
+    package var download: PullLine?
 
     package var line: String {
         [text, waitingText ?? ""].filter { !$0.isEmpty }.joined(separator: " · ")
@@ -35,7 +37,7 @@ package struct LocalOnlyStatus: Decodable, Equatable, Sendable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case state, text, models, enabled, sources, model, server, allowed
+        case state, text, models, enabled, sources, model, server, allowed, download
         case skippedWeek = "skipped_week"
         case onBattery = "on_battery"
         case waitingText = "waiting_text"
@@ -114,6 +116,8 @@ package enum LocalOnlyCopy {
     package static let confirmTitle = "Waiting work will go to Claude or Codex."
     package static let turnOff = "Turn Off"
     package static let cancel = "Cancel"
+    /// The CLI's words for a save whose cause is only in its log.
+    package static let notSaved = "Couldn't save this setting."
     /// Ollama's own cache (0.40.22 and later), outside our encrypted database.
     package static let cacheNote = "Ollama may keep working data from the texts it processes in its own cache on this Mac, "
         + "usually for 24 hours. To turn that off, set OLLAMA_KV_CACHE_DISK_SIZE=0 before Ollama starts."
@@ -348,7 +352,7 @@ package final class LocalOnlySettingsModel {
     }
 
     /// The CLI's own words: stderr's last line without cobra's "Error: ".
-    private static func reason(_ error: Error) -> String {
+    nonisolated package static func reason(_ error: Error) -> String {
         guard case let CLIRunnerError.nonZeroExit(code, stderr) = error else { return error.localizedDescription }
         let text = InboxFoldersCLI.lastLine(stderr)
         if text.isEmpty { return "watchtower exited with code \(code)" }
