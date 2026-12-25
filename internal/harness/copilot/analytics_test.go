@@ -359,7 +359,7 @@ func homeSnapshot(t *testing.T, root string) map[string]string {
 		}
 		out[p] = fi.Mode().String() + " " + fi.ModTime().String()
 		if fi.Mode().IsRegular() {
-			body, err := os.ReadFile(p)
+			body, err := os.ReadFile(p) //nolint:gosec // G122: a read-only scan of the test's own temp home
 			if err != nil {
 				return err
 			}
