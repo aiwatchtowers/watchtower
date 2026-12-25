@@ -254,7 +254,7 @@ func TestLocalOnlyProof_EveryQuietCommandIsRun(t *testing.T) {
 			continue
 		}
 		run := slices.ContainsFunc(quietCommands, func(c quietCommand) bool { return c.path == path }) ||
-			slices.ContainsFunc(processedCommands, func(c string) bool { return c == path || strings.HasPrefix(c, path+" ") })
+			slices.ContainsFunc(processedCommands, func(c processedCommand) bool { return c.args == path || strings.HasPrefix(c.args, path+" ") })
 		elsewhere, named := quietElsewhere[path]
 		if named {
 			assert.True(t, isProofPath(elsewhere), "%s: no path is called %q", path, elsewhere)
