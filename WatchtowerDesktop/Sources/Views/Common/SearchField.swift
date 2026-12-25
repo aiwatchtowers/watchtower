@@ -8,9 +8,12 @@ struct SearchField: NSViewRepresentable {
     var placeholder: String = "Search"
     /// Told when the field takes and leaves the keyboard; nil = not watched.
     var onFocusChange: ((Bool) -> Void)?
+    /// Takes the keyboard when it comes on screen.
+    var focusesOnAppear = false
 
     func makeNSView(context: Context) -> PlainTextField {
         let field = PlainTextField()
+        field.focusesOnAppear = focusesOnAppear
         field.placeholderString = placeholder
         field.delegate = context.coordinator
         field.onBecomeFirstResponder = { [weak coordinator = context.coordinator] in coordinator?.focusChanged(true) }
@@ -61,8 +64,19 @@ struct SearchField: NSViewRepresentable {
 class PlainTextField: NSTextField {
     /// Called once the field took the keyboard (its editor is in place).
     var onBecomeFirstResponder: (() -> Void)?
+    var focusesOnAppear = false
 
     override var acceptsFirstResponder: Bool { true }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        guard focusesOnAppear, window != nil else { return }
+        // After the SwiftUI update that is adding the field.
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.window?.makeFirstResponder(self)
+        }
+    }
 
     override func becomeFirstResponder() -> Bool {
         let became = super.becomeFirstResponder()

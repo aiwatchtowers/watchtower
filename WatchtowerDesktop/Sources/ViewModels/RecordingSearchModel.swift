@@ -128,11 +128,14 @@ final class RecordingSearchModel {
 
     /// Reads the recordings again. `peopleChanged`: a speaker may have been
     /// renamed, so the people are read again too, if they ever were.
-    /// After a failure with no rows to keep, it shows that it is loading.
-    func refresh(peopleChanged: Bool = false) async {
-        if state == .failed, sections.isEmpty { state = .loading }
+    /// After a failure with no rows to keep, it shows that it is loading;
+    /// `quietly` (nobody pressed Try again) leaves the error until rows come.
+    func refresh(peopleChanged: Bool = false, quietly: Bool = false) async {
+        if !quietly, state == .failed, sections.isEmpty { state = .loading }
         needsArchive = true
-        needsPeople = needsPeople || peopleChanged
+        // Only names already read, or being read now, can be out of date.
+        let hasNames = peopleByID != nil || people == .loading
+        needsPeople = needsPeople || (peopleChanged && hasNames)
         startSearch()
         await settle()
     }

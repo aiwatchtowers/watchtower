@@ -278,6 +278,7 @@ struct CalendarEventsView: View {
                 NSLog("CalendarEventsView: deep-linked event %@ is gone", eventID)
                 return
             }
+            appState.recordingSearch?.close()
             didAutoScrollToToday = true
             openLinkedEvent(link, in: vm)
         } catch {
@@ -289,25 +290,11 @@ struct CalendarEventsView: View {
 
     private func meetingsSplitView(_ vm: CalendarViewModel) -> some View {
         HStack(spacing: 0) {
-            meetingsList
-                .frame(minWidth: 300, idealWidth: 350)
-
-            if let selected = selectedMeeting, let entry = Self.entry(for: selected, in: sections) {
-                Divider()
-                MeetingDetailView(
-                    entry: entry,
-                    userNotes: $userNotes,
-                    onDeleted: { handleRecordingDeleted(from: selected) },
-                    onChanged: loadRecordings,
-                    onClose: { selectedMeeting = nil },
-                    onOpenEvent: { link in openLinkedEvent(link, in: vm) }
-                )
-                // Recreates the pane per entry — the detail view's @State
-                // (`selectedRecordingID`, `descriptionExpanded`) relies on
-                // this wrapper for its reset-on-switch semantics.
-                .id(entry.id)
-                .frame(minWidth: 400, idealWidth: 500)
-                .transition(.move(edge: .trailing).combined(with: .opacity))
+            if let search = appState.recordingSearch, search.isOpen {
+                // The event opens as one from Home does: that closes the search.
+                RecordingSearchView(model: search) { appState.pendingCalendarEventID = $0.id }
+            } else {
+                scheduleAndDetail(vm)
             }
         }
         .animation(.easeInOut(duration: 0.25), value: selectedMeeting)
@@ -333,6 +320,39 @@ struct CalendarEventsView: View {
         .onChange(of: appState.meetingRecorderCenter.savedTick) { _, _ in loadRecordings() }
         .onChange(of: vm.dailyEvents) { _, _ in rebuildSections(vm) }
         .onChange(of: recordings) { _, _ in rebuildSections(vm) }
+        .onChange(of: appState.recordingSearch?.isOpen ?? false) { _, isOpen in
+            if isOpen {
+                // The schedule is built anew when it returns, so it lands on Today again.
+                didAutoScrollToToday = false
+            } else {
+                // A recording may have been renamed or deleted in the search.
+                loadRecordings()
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func scheduleAndDetail(_ vm: CalendarViewModel) -> some View {
+        meetingsList
+            .frame(minWidth: 300, idealWidth: 350)
+
+        if let selected = selectedMeeting, let entry = Self.entry(for: selected, in: sections) {
+            Divider()
+            MeetingDetailView(
+                entry: entry,
+                userNotes: $userNotes,
+                onDeleted: { handleRecordingDeleted(from: selected) },
+                onChanged: loadRecordings,
+                onClose: { selectedMeeting = nil },
+                onOpenEvent: { link in openLinkedEvent(link, in: vm) }
+            )
+            // Recreates the pane per entry — the detail view's @State
+            // (`selectedRecordingID`, `descriptionExpanded`) relies on
+            // this wrapper for its reset-on-switch semantics.
+            .id(entry.id)
+            .frame(minWidth: 400, idealWidth: 500)
+            .transition(.move(edge: .trailing).combined(with: .opacity))
+        }
     }
 
     private func handleRecordingDeleted(from pane: MeetingSelection) {
@@ -365,10 +385,7 @@ struct CalendarEventsView: View {
         // the list past its top, so an in-scroll header would hide the only
         // ad-hoc Record affordance until the user scrolls all the way back up.
         VStack(spacing: 0) {
-            header
-                .padding(.horizontal)
-                .padding(.top, 12)
-                .padding(.bottom, 8)
+            MeetingsHeader(search: appState.recordingSearch)
             syncHealthBanner
             scrollableSections
         }
@@ -496,20 +513,6 @@ struct CalendarEventsView: View {
     /// OLDEST history day under the chronological ordering.
     static func todayScrollTarget(in sections: [MeetingDaySection], today: Date) -> Date? {
         sections.first { $0.id >= today }?.id ?? sections.last?.id
-    }
-
-    // MARK: - Header
-
-    private var header: some View {
-        HStack(spacing: 6) {
-            Image(systemName: "calendar")
-                .foregroundStyle(.blue)
-            Text("Meetings")
-                .font(.title2)
-                .fontWeight(.bold)
-            Spacer()
-            MeetingRecordButton(eventID: nil, title: nil)
-        }
     }
 
     // MARK: - Day Section
