@@ -43,13 +43,17 @@ final class StreamDeckAnswerReceiverTests: XCTestCase {
         var workbenches: WorkbenchesViewModel?
         /// Runs between the first checks and the ask's read.
         var beforeAskRead: (() -> Void)?
+        var onLockCheck: (() -> Void)?
         var log: [String] = []
 
         var environment: StreamDeckAnswerReceiver.Environment {
             .init(
                 now: { self.now },
                 uptime: { self.uptime },
-                isLocked: { self.locked },
+                isLocked: {
+                    self.onLockCheck?()
+                    return self.locked
+                },
                 workbenches: {
                     self.beforeAskRead?()
                     return self.workbenches
@@ -318,6 +322,7 @@ final class StreamDeckAnswerReceiverTests: XCTestCase {
     func testTwoCopiesTogetherAreOnePress() async throws {
         let ask = try await fileAsk()
         let raw = try press(ask).json()
+        let receiver = try XCTUnwrap(receiver) // before the pool is held: nothing may leave from then on
         let (reads, writes) = (DispatchSemaphore(value: 0), DispatchSemaphore(value: 0))
         // A barrier holds every read of the pool; the writer's next block holds its writes.
         await withCheckedContinuation { held in
@@ -332,7 +337,16 @@ final class StreamDeckAnswerReceiverTests: XCTestCase {
             passed += 1
             if passed == 2 { reads.signal() }
         }
-        let receiver = try XCTUnwrap(receiver)
+        // With both reads under way, the lock is asked again only by a copy on
+        // its way to write. A second one would queue behind the first's held
+        // write and neither would return, so it lets the writes go: the test
+        // then fails instead of hanging.
+        var writing = 0
+        mac.onLockCheck = {
+            guard passed == 2 else { return }
+            writing += 1
+            if writing == 2 { writes.signal() }
+        }
         @MainActor @Sendable func copy() async -> StreamDeckAnswerReceiver.Refusal? {
             let refusal = await receiver.receive(raw)
             // A copy that stopped too early never leaves the other one waiting.

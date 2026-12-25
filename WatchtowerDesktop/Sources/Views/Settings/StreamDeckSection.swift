@@ -14,7 +14,11 @@ final class StreamDeckSwitch {
     private(set) var isOn: Bool
     /// Stored, not asked on each draw: Observation cannot see the file system.
     private(set) var isInstalled: Bool
-    private(set) var error: String?
+    /// A failed write stays until the next switch action; a read error until
+    /// the key reads again.
+    var error: String? { writeError ?? readError }
+    private var writeError: String?
+    private var readError: String?
 
     private let keys: StreamDeckKeyStore
     private let pluginFolder: URL
@@ -53,21 +57,22 @@ final class StreamDeckSwitch {
         isOn = keys.keyID != nil
         do {
             _ = try keys.key() // reads no Keychain when off
-            error = nil
+            readError = nil
         } catch {
             log("Stream Deck: could not read the key: \(error)")
-            self.error = "Could not read the key from the Keychain. Turn this off and on again."
+            readError = "Could not read the key from the Keychain. Turn this off and on again."
         }
     }
 
     func set(_ on: Bool) {
-        error = nil
+        writeError = nil
+        readError = nil
         if on {
             do {
                 try keys.turnOn()
             } catch {
                 log("Stream Deck: could not save the key: \(error)")
-                self.error = "Could not save the key in the Keychain: \(Self.reason(error))"
+                writeError = "Could not save the key in the Keychain: \(Self.reason(error))"
             }
         } else {
             keys.turnOff()

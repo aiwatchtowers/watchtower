@@ -41,10 +41,11 @@ final class StreamDeckDeliveryTests: XCTestCase {
         let bus = DistributedNotificationCenter.default()
         if let observer { bus.removeObserver(observer) }
         bus.suspended = false
-        vm.asks.stop()
-        defaults.removePersistentDomain(forName: suite)
-        try? FileManager.default.removeItem(at: folder)
-        TestDatabase.cleanup(path: path)
+        // Each only if `setUp` got that far.
+        vm?.asks.stop()
+        defaults?.removePersistentDomain(forName: suite)
+        if let folder { try? FileManager.default.removeItem(at: folder) }
+        if !path.isEmpty { TestDatabase.cleanup(path: path) }
     }
 
     func testAPostFromThePluginsScriptWritesTheAnswer() async throws {
@@ -107,7 +108,8 @@ final class StreamDeckDeliveryTests: XCTestCase {
             let row = try XCTUnwrap(Row.fetchOne(d, sql: "SELECT status, answer FROM owner_asks WHERE id = ?", arguments: [ask]))
             return (row["status"] as String, row["answer"] as String)
         }
-        XCTAssertEqual(status, "answered")
+        // A refused write logs nothing in the receiver: the reason is the app's.
+        XCTAssertEqual(status, "answered", "answer errors: \(vm.asks.answerErrors)")
         XCTAssertEqual(try OwnerAskAnswer.decode(answer).answers.first?.labels, [label])
     }
 }

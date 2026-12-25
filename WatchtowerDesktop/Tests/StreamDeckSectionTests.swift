@@ -87,6 +87,19 @@ final class StreamDeckSectionTests: XCTestCase {
         XCTAssertNil(model.error)
     }
 
+    func testRefreshKeepsAWriteErrorUntilTheNextSwitchAction() {
+        keychain.onAdd = { throw StreamDeckKeyError.keychain(status: errSecInteractionNotAllowed) }
+        let model = makeSwitch()
+        model.set(true)
+        let failed = model.error
+        XCTAssertNotNil(failed)
+        model.refresh() // coming back to the app
+        XCTAssertEqual(model.error, failed)
+        keychain.onAdd = nil
+        model.set(true)
+        XCTAssertNil(model.error)
+    }
+
     func testBothKeychainFailuresAreLoggedWithoutTheKey() throws {
         let model = makeSwitch()
         keychain.onAdd = { throw StreamDeckKeyError.keychain(status: errSecInteractionNotAllowed) }
@@ -102,6 +115,25 @@ final class StreamDeckSectionTests: XCTestCase {
         XCTAssertTrue(log.last?.contains("\(errSecAuthFailed)") == true, "\(log)")
         let key = try XCTUnwrap(keychain.items.values.first.flatMap { String(data: $0, encoding: .utf8) })
         XCTAssertFalse(log.joined().contains(key))
+    }
+
+    /// The section draws nothing while hidden, so only the form can look for
+    /// the plugin: on appearing and on return to the app.
+    func testTheGeneralFormRefreshesTheSwitch() throws {
+        let file = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent() // Tests
+            .deletingLastPathComponent() // WatchtowerDesktop
+            .appendingPathComponent("Sources/Views/Settings/GeneralSettings.swift")
+        let code = try String(contentsOf: file, encoding: .utf8)
+            .components(separatedBy: "\n")
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.hasPrefix("//") }
+            .joined(separator: " ")
+        let form = try XCTUnwrap(code.components(separatedBy: ".formStyle(.grouped)").dropFirst().first)
+        XCTAssertTrue(form.contains(".onAppear { StreamDeckSwitch.live.refresh() }"))
+        XCTAssertTrue(form.contains(
+            ".onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) "
+                + "{ _ in StreamDeckSwitch.live.refresh() }"))
     }
 
     func testThePluginFolderIsTheStreamDeckOne() {
