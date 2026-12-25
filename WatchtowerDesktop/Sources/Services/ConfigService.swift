@@ -575,11 +575,12 @@ final class ConfigService {
     func agentPathError(_ id: String) -> String? { agentPathErrors[id] }
 
     /// The path field Settings → Workbench shows for the default agent: only
-    /// beside a local AI server, judged by the provider the form shows
-    /// (`effectiveAIProvider`), as the AI settings judge it.
-    func workbenchPathField(catalog: AIModelCatalog) -> AgentChoicePresentation.PathField? {
-        guard catalog.isLocalServer(effectiveAIProvider) else { return nil }
-        return AgentChoicePresentation.workbenchPathField(workbenchDefaultAgent)
+    /// one the AI settings do not show already, which is the preferred
+    /// provider's and its reserve's (`effectiveAIProvider`, `reservePeer`).
+    var workbenchPathField: AgentChoicePresentation.PathField? {
+        guard let field = AgentChoicePresentation.workbenchPathField(workbenchDefaultAgent),
+              field.id != effectiveAIProvider, field.id != reservePeer else { return nil }
+        return field
     }
 
     private func loadCLIPaths(_ yaml: [String: Any]) {

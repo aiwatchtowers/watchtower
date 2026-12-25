@@ -66,8 +66,8 @@ package enum AgentChoicePresentation {
     }
 
     /// The CLI path field Settings → Workbench shows for the default agent
-    /// beside a local AI server (the cloud AI settings show the primary
-    /// agent's and Codex's, a local server none): any session agent but the
+    /// when the AI settings do not show it
+    /// (`ConfigService.workbenchPathField`): any session agent but the
     /// primary whose row has a path setting gets one, for the row's id
     /// (`ConfigService.agentPath(_:)`, saved to `agents.<id>.path`) and
     /// labelled with its name. The same rows `ConfigService` reads paths for.
@@ -85,9 +85,12 @@ package enum AgentChoicePresentation {
     /// Settings' Default Agent choices: every agent that can start, plus the
     /// configured value when it is none of them, so the picker shows it
     /// ("unknown agent <id>", or a pending agent's name with
-    /// `AgentKind.launchRefusal` below) instead of an empty selection.
-    package static func defaultAgentChoices(current: AgentKind) -> [AgentKind] {
-        let offered = AgentKind.launchable
+    /// `AgentKind.launchRefusal` below) instead of an empty selection. One
+    /// the organization's policy forbids is left out the same way.
+    package static func defaultAgentChoices(
+        current: AgentKind, allowed: (String) -> Bool = { _ in true }
+    ) -> [AgentKind] {
+        let offered = AgentKind.launchable.filter { allowed($0.rawValue) }
         return offered.contains(current) ? offered : offered + [current]
     }
 

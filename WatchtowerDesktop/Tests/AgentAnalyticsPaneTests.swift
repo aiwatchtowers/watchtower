@@ -30,6 +30,21 @@ final class AgentAnalyticsPaneTests: XCTestCase {
         )
     }
 
+    /// An agent that reports no tokens shows its own units and the reason,
+    /// never dollars.
+    func testSessionsWithoutTokensShowTheirOwnUnitsNeverDollars() throws {
+        let sessions = try CodexAnalyticsShotFixtures.unmetered()
+        XCTAssertEqual(sessions.map(AgentAnalyticsFormat.sessionCost), ["1.5 AI units, tokens not reported", "tokens not reported"])
+        XCTAssertEqual(sessions.map(AgentAnalyticsFormat.sessionCostCell), ["1.5 AI units", "no price"])
+        XCTAssertEqual(sessions.map(AgentAnalyticsFormat.sessionCostHelp), ["Tokens not reported", "Tokens not reported"])
+        for compact in [false, true] {
+            let all = try texts(sessionRows(sessions, compact: compact))
+            XCTAssertTrue(all.contains("1.5 AI units"), "\(all)")
+            XCTAssertEqual(all.filter { $0 == "Copilot" }.count, 2, "\(all)")
+            XCTAssertFalse(all.contains { $0.contains("$") }, "\(all)")
+        }
+    }
+
     func testCodexRowTagAndNoPrice() throws {
         let overview = try CodexAnalyticsShotFixtures.overview()
         let codex = overview.sessions.filter { $0.agent == "codex" }
@@ -86,7 +101,7 @@ final class AgentAnalyticsPaneTests: XCTestCase {
 
     func testNotMeasuredCaptionForCodexBlocks() throws {
         let caption = AgentAnalyticsUnmeasuredShare.notMeasuredLine
-        XCTAssertEqual(caption, "Not measured for Codex sessions.")
+        XCTAssertEqual(caption, "Not measured for Codex and Copilot sessions.")
 
         // Claude Code and Codex: Context and Skills keep their findings and
         // add the caption; Trouble (which codex fills) has none.

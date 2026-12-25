@@ -34,6 +34,31 @@ final class OnboardingAgentProbesTests: XCTestCase {
         )
     }
 
+    private struct WriteFailed: Error {}
+
+    /// Continue writes the default agent, then the provider. A failure
+    /// between the two leaves `ai.provider` as it was; the next Continue
+    /// writes what is missing.
+    func testSaveAgentWritesTheProviderLast() async throws {
+        var calls: [[String]] = []
+        try await OnboardingGoalsModel.saveAgent("copilot", defaultAgent: "claude") { calls.append($0) }
+        XCTAssertEqual(calls, [["config", "set", "workbench.default_agent", "copilot"], ["config", "set", "ai.provider", "copilot"]])
+
+        calls = []
+        do {
+            try await OnboardingGoalsModel.saveAgent("copilot", defaultAgent: "claude") {
+                calls.append($0)
+                throw WriteFailed()
+            }
+            XCTFail("the failure must reach Continue")
+        } catch is WriteFailed {}
+        XCTAssertEqual(calls, [["config", "set", "workbench.default_agent", "copilot"]])
+
+        calls = []
+        try await OnboardingGoalsModel.saveAgent("copilot", defaultAgent: "copilot") { calls.append($0) }
+        XCTAssertEqual(calls, [["config", "set", "ai.provider", "copilot"]])
+    }
+
     func testResolveFollowsSymlinks() throws {
         let pkg = dir.appendingPathComponent("pkg")
         let bin = dir.appendingPathComponent("bin")

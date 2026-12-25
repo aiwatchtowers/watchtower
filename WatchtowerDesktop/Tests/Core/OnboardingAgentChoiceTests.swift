@@ -1,11 +1,14 @@
 import XCTest
+import WatchtowerTestSupport
 @testable import WatchtowerCore
 
 final class OnboardingAgentChoiceTests: XCTestCase {
     private typealias Choice = OnboardingAgentChoice
 
-    private func choice(_ claude: Choice.Status, _ codex: Choice.Status, configured: String? = nil) -> Choice {
-        var choice = Choice(statuses: [.claude: claude, .codex: codex])
+    private func choice(
+        _ claude: Choice.Status, _ codex: Choice.Status, _ copilot: Choice.Status = .notInstalled, configured: String? = nil
+    ) -> Choice {
+        var choice = Choice(statuses: [.claude: claude, .codex: codex, .copilot: copilot])
         choice.applyDefault(configured: configured)
         return choice
     }
@@ -70,7 +73,7 @@ final class OnboardingAgentChoiceTests: XCTestCase {
     }
 
     func testOtherProviderContinuesWithoutTiles() {
-        let other = Choice(statuses: [.claude: .notInstalled, .codex: .notInstalled], otherProvider: "Ollama")
+        let other = Choice(statuses: [.claude: .notInstalled, .codex: .notInstalled, .copilot: .notInstalled], otherProvider: "Ollama")
         XCTAssertTrue(other.canContinue)
         XCTAssertNil(other.setup)
         XCTAssertNil(other.providerToSave(configured: "ollama"))
@@ -115,7 +118,8 @@ final class OnboardingAgentChoiceTests: XCTestCase {
         )
         XCTAssertEqual(
             choice(.notInstalled, .notInstalled).caption,
-            "Watchtower needs Claude Code or Codex CLI on this Mac. Pick one, install it and sign in — it takes a couple of minutes."
+            "Watchtower needs Claude Code, Codex CLI or GitHub Copilot CLI on this Mac. "
+                + "Pick one, install it and sign in — it takes a couple of minutes."
         )
         // One forbidden, the other missing: still the "needs" caption.
         XCTAssertTrue(choice(.forbidden, .notInstalled).noneInstalled)
@@ -339,7 +343,7 @@ final class OnboardingAgentChoiceTests: XCTestCase {
 
     func testOtherProviderFailureBringsTilesBack() {
         var failed = Choice(
-            statuses: [.claude: .ready, .codex: .notInstalled],
+            statuses: [.claude: .ready, .codex: .notInstalled, .copilot: .notInstalled],
             otherProvider: "Ollama",
             otherProviderFailure: "Couldn’t reach the server."
         )
@@ -351,13 +355,66 @@ final class OnboardingAgentChoiceTests: XCTestCase {
         XCTAssertEqual(
             failed.caption,
             "Ollama, set in Settings → AI, didn’t answer: Couldn’t reach the server. "
-                + "Pick Claude Code or Codex CLI instead, or fix it in Settings and check again."
+                + "Pick Claude Code, Codex CLI or GitHub Copilot CLI instead, or fix it in Settings and check again."
         )
         XCTAssertEqual(Choice.Setup.docsLink, "Other ways to install")
     }
 
+    // MARK: GitHub Copilot
+
+    func testCopilotIsNeverPreselectedOverAReadyAgent() {
+        XCTAssertEqual(choice(.ready, .ready, .ready).selected, .claude)
+        XCTAssertEqual(choice(.notInstalled, .ready, .ready).selected, .codex)
+        XCTAssertEqual(choice(.notInstalled, .notInstalled, .ready).selected, .copilot)
+        XCTAssertEqual(choice(.ready, .ready, .signedOut, configured: "copilot").selected, .copilot)
+    }
+
+    func testCopilotReadyIsPickedAndSaved() {
+        var picked = choice(.ready, .notInstalled, .ready)
+        picked.pick(.copilot)
+        XCTAssertTrue(picked.canContinue)
+        XCTAssertNil(picked.setup)
+        XCTAssertEqual(picked.tile(.copilot).title, "GitHub Copilot CLI")
+        XCTAssertEqual(picked.tile(.copilot).status, "Ready · signed in")
+        XCTAssertEqual(picked.providerToSave(configured: "claude"), "copilot")
+    }
+
+    /// A tile that is not ready says what to do next, with the commands.
+    func testCopilotNotInstalledAndSignedOutNameTheNextStep() throws {
+        var missing = choice(.ready, .ready, .notInstalled)
+        missing.pick(.copilot)
+        let install = try XCTUnwrap(missing.setup)
+        XCTAssertEqual(install.title, "Install GitHub Copilot CLI")
+        XCTAssertEqual(install.steps.map(\.command), ["brew install copilot-cli", "copilot login"])
+        XCTAssertTrue(install.showsManualPath)
+        XCTAssertNotNil(install.docsURL)
+        XCTAssertFalse(missing.canContinue)
+
+        var signedOut = choice(.ready, .ready, .signedOut)
+        signedOut.pick(.copilot)
+        XCTAssertEqual(signedOut.signInToOpen, .copilot)
+        XCTAssertEqual(signedOut.terminalCommand, "copilot login")
+        let signIn = try XCTUnwrap(signedOut.setup)
+        XCTAssertEqual(signIn.title, "Sign in to GitHub Copilot CLI")
+        XCTAssertTrue(signIn.runsSignIn)
+        XCTAssertEqual(signedOut.continueHint, "Continue unlocks once GitHub Copilot CLI is ready")
+    }
+
+    func testCopilotFailureAndPolicy() throws {
+        var failed = choice(.ready, .ready, .failed("timed out"))
+        failed.pick(.copilot)
+        XCTAssertEqual(try XCTUnwrap(failed.setup).title, "Couldn’t check GitHub Copilot CLI")
+        XCTAssertEqual(failed.setup?.detail, "timed out")
+
+        var forbidden = choice(.notInstalled, .notInstalled, .forbidden, configured: "copilot")
+        forbidden.pick(.copilot)
+        XCTAssertEqual(forbidden.selected, .claude)
+        XCTAssertEqual(forbidden.tile(.copilot).status, "Turned off by your organization")
+        XCTAssertTrue(forbidden.caption.contains("needs Claude Code or Codex CLI on this Mac"), forbidden.caption)
+    }
+
     func testPolicyForbidsBoth() {
-        let both = choice(.forbidden, .forbidden)
+        let both = choice(.forbidden, .forbidden, .forbidden)
         XCTAssertNil(both.selected)
         XCTAssertFalse(both.canContinue)
         XCTAssertFalse(both.noneInstalled)

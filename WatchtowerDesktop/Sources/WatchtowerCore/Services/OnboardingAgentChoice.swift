@@ -153,7 +153,7 @@ package struct OnboardingAgentChoice: Equatable, Sendable {
     /// (Ollama, or an agent that cannot start yet): no tiles, one line.
     package var otherProvider: String?
     /// That provider's test failed: the tiles come back so the owner can
-    /// pick Claude Code or Codex instead.
+    /// pick one of them instead.
     package var otherProviderFailure: String?
     /// `otherProvider` is a known agent whose sessions cannot start yet.
     package var otherIsPendingAgent = false
@@ -322,7 +322,7 @@ package struct OnboardingAgentChoice: Equatable, Sendable {
         checkInFlight || Agent.launchable.contains { status($0) == .checking }
     }
 
-    /// Neither CLI is on this Mac (the policy may leave one out).
+    /// No agent's CLI is on this Mac (the policy may leave some out).
     package var noneInstalled: Bool {
         Agent.launchable.allSatisfy { status($0) == .notInstalled || status($0) == .forbidden }
             && Agent.launchable.contains { status($0) == .notInstalled }
@@ -332,16 +332,25 @@ package struct OnboardingAgentChoice: Equatable, Sendable {
 
     package static let title = "AI agent"
 
+    /// "A, B or C": the agents the owner can pick (the policy leaves some
+    /// out; all of them when it leaves nothing).
+    private var agentNames: String {
+        let allowed = Agent.launchable.filter { status($0) != .forbidden }
+        let names = (allowed.isEmpty ? Agent.launchable : allowed).map(\.productName)
+        guard let last = names.last, names.count > 1 else { return names.first ?? "" }
+        return names.dropLast().joined(separator: ", ") + " or " + last
+    }
+
     package var caption: String {
         if let otherProvider {
             if let otherProviderFailure {
                 return "\(otherProvider), set in Settings → AI, didn’t answer: \(otherProviderFailure) "
-                    + "Pick Claude Code or Codex CLI instead, or fix it in Settings and check again."
+                    + "Pick \(agentNames) instead, or fix it in Settings and check again."
             }
             return "Watchtower runs on \(otherProvider), set in Settings → AI."
         }
         if noneInstalled {
-            return "Watchtower needs Claude Code or Codex CLI on this Mac. Pick one, install it and sign in — it takes a couple of minutes."
+            return "Watchtower needs \(agentNames) on this Mac. Pick one, install it and sign in — it takes a couple of minutes."
         }
         return "Chat, briefings and Workbench run on it. You can change it later in Settings → AI."
     }

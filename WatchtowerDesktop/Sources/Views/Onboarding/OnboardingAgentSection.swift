@@ -32,7 +32,7 @@ struct OnboardingAgentSection: View {
                 Spacer(minLength: 0)
             }
             if choice.showsTiles {
-                HStack(spacing: Spacing.medium) {
+                LazyVGrid(columns: Self.tileColumns, spacing: Spacing.medium) {
                     ForEach(OnboardingAgentChoice.Agent.launchable, id: \.self) { agent in
                         tile(choice.tile(agent))
                     }
@@ -53,6 +53,11 @@ struct OnboardingAgentSection: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .card()
     }
+
+    /// The goal cards' two columns, so a third agent wraps under the first.
+    private static let tileColumns = Array(
+        repeating: GridItem(.flexible(), spacing: Spacing.medium), count: 2
+    )
 
     private func tile(_ tile: OnboardingAgentChoice.Tile) -> some View {
         Button { onPick(tile.agent) } label: {

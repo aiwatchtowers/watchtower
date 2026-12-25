@@ -762,13 +762,13 @@ final class CodeHandoffCenterTests: XCTestCase {
     /// with Codex the default a new session is Codex's.
     func testHandToSessionListsBothAgents() async throws {
         let (handoff, vm, project) = try await makeHandoffFixture()
-        terminals.agentLaunchArgs = { _, _ in AgentLaunchArgs(binary: "/Users/example/bin/codex", pathPrepend: "", args: []) }
+        terminals.agentLaunchArgs = { _, _, _ in AgentLaunchArgs(binary: "/Users/example/bin/codex", pathPrepend: "", args: []) }
         await vm.newSession(projectID: project.id, agent: .claude)
         await vm.newSession(projectID: project.id, agent: .codex)
         let kinds = handoff.choices(workbenchID: project.id).map(\.session.kind)
         XCTAssertEqual(Set(kinds), [.claude, .codex], "both agents' running sessions are offered")
         XCTAssertEqual(handoff.newSessionChoices(workbenchID: project.id).map(\.title),
-                       ["New Claude Code session", "New Codex session"])
+                       ["New Claude Code session", "New Codex session", "New Copilot session"])
 
         vm.readDefaultAgent = { .codex }
         await vm.reload()
@@ -790,7 +790,8 @@ final class CodeHandoffCenterTests: XCTestCase {
         let vm = WorkbenchesViewModel(dbPool: pool, cli: WorkbenchCLI(runner: runner), defaults: defaults)
         handoff.workbenches = vm
         await vm.refreshInstallStatus(projectID: project.id)
-        XCTAssertEqual(handoff.newSessionChoices(workbenchID: project.id).map(\.isAvailable), [true, false])
+        XCTAssertEqual(handoff.newSessionChoices(workbenchID: project.id).map(\.isAvailable), [true, false, false],
+                       "a CLI whose status does not name an agent cannot start it")
         XCTAssertEqual(handoff.defaultTarget(workbenchID: project.id), .newSession(.claude))
     }
 }

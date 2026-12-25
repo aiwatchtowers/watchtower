@@ -143,14 +143,21 @@ package final class AIModelCatalog {
 
     /// The display name shown before the catalog is read: a presentation
     /// fallback only, pinned to the Go catalog's `display_name` by
-    /// `ProviderCatalogRegistryTests`; an id it does not know shows as itself.
+    /// `ProviderCatalogRegistryTests`. An agent not named here shows its
+    /// row's product name without the "CLI"; an id nothing knows shows as
+    /// itself.
     nonisolated package static func fallbackDisplayName(_ id: String) -> String {
         switch id {
         case "claude": "Claude"
         case "codex": "Codex"
         case "ollama": "Ollama / Local"
-        default: id
+        default: AgentKind(rawValue: id)?.row.map(providerName) ?? id
         }
+    }
+
+    nonisolated private static func providerName(_ row: AgentRow) -> String {
+        let suffix = " CLI"
+        return row.productName.hasSuffix(suffix) ? String(row.productName.dropLast(suffix.count)) : row.productName
     }
 
     /// Provider id's plan facts; nil for a provider with no plan of the
