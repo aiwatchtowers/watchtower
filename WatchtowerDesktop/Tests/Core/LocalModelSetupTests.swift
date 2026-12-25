@@ -436,17 +436,17 @@ final class LocalModelSetupTests: XCTestCase {
         clock += 600
         cli.answer("models", models("slow", text: "slow"))
         await tick()
-        XCTAssertEqual(setup.step, .notFound)
+        guard setup.step == .notFound else { return XCTFail("the first slow answer counted") }
         clock += 29
         cli.answer("models", models("invalid", text: "invalid"))
         await tick()
-        XCTAssertEqual(setup.step, .notFound)
+        guard setup.step == .notFound else { return XCTFail("29 seconds were too many") }
         cli.answer("models", models("refused"))
         await tick()
         clock += 5
         cli.answer("models", models("invalid", text: "invalid"))
         await tick()
-        XCTAssertEqual(setup.step, .notFound, "it stopped in between, so the time begins again")
+        guard setup.step == .notFound else { return XCTFail("it stopped in between, so the time begins again") }
         clock += 30
         naps.tick()
         await until(.noValidAnswer("invalid"))
@@ -699,7 +699,7 @@ final class LocalModelSetupTests: XCTestCase {
         cli.fail("pull", stderr: "Error: no\n")
         setup.cancelDownload()
         await untilObserved { [setup] in setup?.isCancelling == false }
-        XCTAssertEqual(setup.step, .failed("no", fromOllama: false))
+        guard setup.step == .failed("no", fromOllama: false) else { return XCTFail("\(String(describing: setup.step))") }
         XCTAssertEqual(setup.row, .failed)
         setup.retry()
         await untilObserved { [puller] in puller.started.count == 2 }
