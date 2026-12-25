@@ -116,6 +116,11 @@ func typeFailure(err error) error {
 	case errors.Is(err, acpkit.ErrToolRefused): // neither replayed nor given to another provider
 		return failure(providers.Capability, logredact.Errorf(
 			"OpenCode was stopped, because it used a tool that this call does not allow (%w): %s", acpkit.ErrToolRefused, logredact.Text(redact(err.Error()))))
+	// The kit tells how the process ended only in its text. A clean exit is an
+	// answer that never came, any other end a crash.
+	case errors.Is(err, acpkit.ErrCrashed) && strings.HasPrefix(err.Error(), "acp agent exited (exit status 0)"):
+		return failure(providers.InvalidOutput, logredact.Errorf(
+			"OpenCode ended without finishing its answer: %s", logredact.Text(redact(err.Error()))))
 	case errors.Is(err, acpkit.ErrCrashed):
 		return failure(providers.Transport, logredact.Errorf(
 			"OpenCode stopped before it answered (%w): %s", ErrTransportCrashed, logredact.Text(redact(err.Error()))))
