@@ -1,6 +1,7 @@
 package copilot
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -88,10 +89,10 @@ func hookFileFor(quoted string) hookFile {
 	return f
 }
 
-// hookFilePath is Watchtower's hook file under Copilot's home, "" when the
-// home is unknown.
+// hookFilePath is Watchtower's hook file under the Copilot home a launch
+// uses (launchHomeDir), "" when the home is unknown.
 func hookFilePath(e harness.Env) string {
-	home := homeDir(e)
+	home := launchHomeDir(e).dir
 	if home == "" {
 		return ""
 	}
@@ -106,83 +107,120 @@ var (
 	// sits where Watchtower's goes; it is left alone.
 	errForeignHookFile = errors.New("copilot: hooks/watchtower.json was not written by Watchtower; " +
 		"move it aside to let Watchtower install its hooks")
+	errNoHookFile  = errors.New("copilot: hooks/watchtower.json is missing")
+	errOldHookFile = errors.New("copilot: hooks/watchtower.json is an earlier Watchtower's")
+	errHookCLIGone = errors.New("copilot: the watchtower CLI hooks/watchtower.json runs is not there")
+	// errHookFileBusy: the file kept appearing and going while it was
+	// installed.
+	errHookFileBusy = errors.New("copilot: hooks/watchtower.json keeps changing; not installed")
 )
 
+// earlierHookFiles are the shapes earlier releases wrote, built from the
+// quoted binary path as hookFileFor is. The rule for a change to
+// copilotEventMap or to the command: the shape it replaces is added here,
+// and its text stays in the test's shippedHookFiles with the new one beside
+// it; otherwise an upgrade reads its own older file as foreign and
+// never updates it (TestCopilotHookFileEveryShippedShapeIsOurs fails until
+// both are done). There is no marker field in the file: whether Copilot
+// accepts an unknown field is not established, and a marker would also
+// claim a file the owner edited.
+var earlierHookFiles []func(quoted string) hookFile
+
 // ownHookFile reports whether raw is a hook file Watchtower wrote: as JSON
-// it equals the generated file — every event, field, type and timeout —
-// with only the binary path free (read from the sessionStart command).
-// Any edit, an extra field or command included, makes it someone else's.
-// Only today's shape is accepted: a change to copilotEventMap or the
-// command shape must also accept the previous shape, or an upgrade reads
-// its own older file as foreign.
-func ownHookFile(raw []byte) bool {
+// it equals a generated file — every event, field, type and timeout — with
+// only the binary path free (read from the sessionStart command, returned
+// as quoted there). Any edit, an extra field or command included, makes it
+// someone else's. current is false for an earlier release's shape.
+func ownHookFile(raw []byte) (quoted string, current, ok bool) {
 	var got any
 	if json.Unmarshal(raw, &got) != nil {
-		return false
+		return "", false, false
 	}
 	var f hookFile
 	if json.Unmarshal(raw, &f) != nil || len(f.Hooks["sessionStart"]) == 0 {
-		return false
+		return "", false, false
 	}
-	quoted, _, ok := strings.Cut(f.Hooks["sessionStart"][0].Bash, hookCommandInfix)
+	quoted, _, ok = strings.Cut(f.Hooks["sessionStart"][0].Bash, hookCommandInfix)
 	if !ok || quoted == "" {
-		return false
+		return "", false, false
 	}
-	wantRaw, err := json.Marshal(hookFileFor(quoted))
+	if sameJSON(got, hookFileFor(quoted)) {
+		return quoted, true, true
+	}
+	for _, shape := range earlierHookFiles {
+		if sameJSON(got, shape(quoted)) {
+			return quoted, false, true
+		}
+	}
+	return "", false, false
+}
+
+// sameJSON reports that f marshals to the JSON value got.
+func sameJSON(got any, f hookFile) bool {
+	raw, err := json.Marshal(f)
 	if err != nil {
 		return false
 	}
 	var want any
-	if json.Unmarshal(wantRaw, &want) != nil {
-		return false
-	}
-	return reflect.DeepEqual(got, want)
+	return json.Unmarshal(raw, &want) == nil && reflect.DeepEqual(got, want)
 }
 
-// checkOwnership is nil when path is missing or holds Watchtower's own
-// file, errForeignHookFile otherwise. Anything but a regular file — a
-// symlink (dangling too), a FIFO, a folder — is foreign: the open follows
-// no symlink and never blocks, and the type is read from the open file.
-func checkOwnership(path string) error {
+// readOwnHookFile is the bytes of Watchtower's own file at path, nil when
+// there is none, and errForeignHookFile for anything else. Anything but a
+// regular file — a symlink (dangling too), a FIFO, a folder — is foreign:
+// the open follows no symlink and never blocks, and the type is read from
+// the open file.
+func readOwnHookFile(path string) ([]byte, error) {
 	file, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
 	if errors.Is(err, fs.ErrNotExist) {
-		return nil
+		return nil, nil
 	}
 	if err != nil {
-		return fmt.Errorf("%w: %w", errForeignHookFile, err)
+		return nil, fmt.Errorf("%w: %w", errForeignHookFile, err)
 	}
 	defer file.Close()
 	info, err := file.Stat()
 	if err != nil {
-		return fmt.Errorf("%w: %w", errForeignHookFile, err)
+		return nil, fmt.Errorf("%w: %w", errForeignHookFile, err)
 	}
 	if !info.Mode().IsRegular() || info.Size() > maxHookFileBytes {
-		return errForeignHookFile
+		return nil, errForeignHookFile
 	}
 	// One byte past the cap: a file that grew after the Fstat is still
 	// seen as too large, never judged by its first maxHookFileBytes.
 	raw, err := io.ReadAll(io.LimitReader(file, maxHookFileBytes+1))
 	if err != nil {
-		return fmt.Errorf("%w: %w", errForeignHookFile, err)
+		return nil, fmt.Errorf("%w: %w", errForeignHookFile, err)
 	}
-	if len(raw) > maxHookFileBytes || !ownHookFile(raw) {
-		return errForeignHookFile
+	if _, _, ok := ownHookFile(raw); len(raw) > maxHookFileBytes || !ok {
+		return nil, errForeignHookFile
 	}
-	return nil
+	return raw, nil
 }
 
 // maxHookFileBytes bounds the read of an existing hook file; Watchtower's
 // is about 1 KB, so a larger one is foreign.
 const maxHookFileBytes = 64 << 10
 
+// Test seams of InstallUser: beforeHookFilePublish runs between its read of
+// the file and its write.
+var (
+	beforeHookFilePublish = func() {}
+	linkFile              = os.Link
+)
+
 // InstallUser writes Watchtower's hook file running cli, the stable CLI
-// path the caller passes (temp + rename; the other files in the hook
-// folder are never touched). A hooks/watchtower.json Watchtower did not
-// write is left as it is and reported. Writers: every Watchtower process
-// passes the same stable path, so two installs at once write the same
-// bytes and the last rename wins; a foreign tool writing the same name
-// between the check and the rename is overwritten (a window of one
-// rename, accepted).
+// path the caller passes; the other files in the hook folder are never
+// touched. A file that already holds these bytes is left alone. A missing
+// one is published with a hard link, which fails when any file is there: a
+// file another tool put in meanwhile wins, and is read and judged like one
+// that was there before. Only Watchtower's own file (an earlier release's,
+// or one naming another CLI path) is replaced, by a rename after a second
+// look at it; a foreign file is left as it is and reported. Writers: every
+// Watchtower process passes the same stable path, so two installs at once
+// write the same bytes and either may win. What remains: another tool
+// replacing Watchtower's own file between that second look and the rename
+// loses its file (no system call renames over one known file only).
 func (Module) InstallUser(e harness.Env, cli string) error {
 	path := hookFilePath(e)
 	if path == "" {
@@ -191,10 +229,29 @@ func (Module) InstallUser(e harness.Env, cli string) error {
 	if cli == "" {
 		return errNoCLI
 	}
-	if err := checkOwnership(path); err != nil {
-		return err
+	want := renderHookFile(cli)
+	for range 3 {
+		have, err := readOwnHookFile(path)
+		if err != nil {
+			return err
+		}
+		if bytes.Equal(have, want) {
+			return nil
+		}
+		beforeHookFilePublish()
+		if have != nil {
+			return publish(path, want, func(tmp, path string) error {
+				if _, err := readOwnHookFile(path); err != nil {
+					return err
+				}
+				return renameFile(tmp, path)
+			})
+		}
+		if err = publish(path, want, linkFile); !errors.Is(err, fs.ErrExist) {
+			return err
+		}
 	}
-	return writeAtomic(path, renderHookFile(cli))
+	return errHookFileBusy
 }
 
 // RemoveUser removes Watchtower's hook file only; a missing one is no
@@ -204,13 +261,47 @@ func (Module) RemoveUser(e harness.Env) error {
 	if path == "" {
 		return errNoHome
 	}
-	if err := checkOwnership(path); err != nil {
+	if _, err := readOwnHookFile(path); err != nil {
 		return err
 	}
 	return removeFile(path)
 }
 
+// UserHooksInstalled is nil when Watchtower's hook file is in place as this
+// version writes it and the CLI it runs can run; else what is wrong. It
+// says nothing about a session already running: Copilot reads its hooks
+// when it starts.
+func (Module) UserHooksInstalled(e harness.Env) error {
+	path := hookFilePath(e)
+	if path == "" {
+		return errNoHome
+	}
+	raw, err := readOwnHookFile(path)
+	if err != nil {
+		return err
+	}
+	if raw == nil {
+		return errNoHookFile
+	}
+	quoted, current, _ := ownHookFile(raw)
+	if !current {
+		return errOldHookFile
+	}
+	if !runnable(shellUnquote(quoted)) {
+		return errHookCLIGone
+	}
+	return nil
+}
+
+// shellUnquote undoes sessionagent.ShellQuote.
+func shellUnquote(v string) string {
+	return strings.ReplaceAll(strings.TrimSuffix(strings.TrimPrefix(v, "'"), "'"), `'\''`, "'")
+}
+
 // HookConfigPaths is none: Copilot's hooks are user-level, none in the folder.
 func (Module) HookConfigPaths(string) []string { return nil }
 
-var _ harness.WorkbenchSetup = Module{}
+var (
+	_ harness.WorkbenchSetup = Module{}
+	_ harness.UserHooks      = Module{}
+)

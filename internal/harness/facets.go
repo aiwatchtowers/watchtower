@@ -203,6 +203,16 @@ type WorkbenchSetup interface {
 	CleanupFiles(runtimeDir string, live func() (map[string]bool, error)) ([]string, error)
 }
 
+// UserHooks is a module whose hooks live in a user-level file InstallUser
+// writes, so a session can run without them (another tool's file there, one
+// the owner removed), though Caps.Session.LaunchHooks says no folder file
+// holds them.
+type UserHooks interface {
+	// UserHooksInstalled is nil when the hooks are in place, ours and able
+	// to run, else what is wrong.
+	UserHooksInstalled(e Env) error
+}
+
 // SlackLive is the harness's half of Slack Live: the owner's own Slack
 // connector through the harness's CLI.
 type SlackLive interface {

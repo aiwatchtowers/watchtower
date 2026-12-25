@@ -88,6 +88,11 @@ func (adapter) LaunchCommand(s sessionagent.Start) sessionagent.LaunchCommand {
 	// Claude Code hooks Copilot runs from the folder then do nothing (P4).
 	words := []string{"exec", "env", "-u", sessionagent.FirstPromptEnv, "-u", sessionagent.LaunchScriptEnv,
 		sessionagent.ForeignHookRowEnv + `="$` + terminalSessionEnv + `"`}
+	// The launcher's own variables (COPILOT_HOME), after the login shell's
+	// profile so they win over it.
+	for _, kv := range s.Binary.Env {
+		words = append(words, sessionagent.ShellQuote(kv))
+	}
 	for _, a := range argv {
 		words = append(words, sessionagent.ShellQuote(a))
 	}
@@ -100,8 +105,10 @@ func (adapter) LaunchCommand(s sessionagent.Start) sessionagent.LaunchCommand {
 	}
 	return sessionagent.LaunchCommand{
 		Command: launchLoginCommand,
-		Env:     []string{sessionagent.LaunchScriptEnv + "=" + path + strings.Join(words, " ")},
-		Prompt:  prompt,
-		Runs:    true,
+		// Also in the host's own environment of the run, which the feed reads
+		// the home from (HomeOf).
+		Env:    append([]string{sessionagent.LaunchScriptEnv + "=" + path + strings.Join(words, " ")}, s.Binary.Env...),
+		Prompt: prompt,
+		Runs:   true,
 	}
 }

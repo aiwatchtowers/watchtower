@@ -37,6 +37,18 @@ func LoginShellWhich(l *LoginShellLimit, shell, name string) (string, error) {
 	return loginShellOutput(l, shell, "which "+name)
 }
 
+// LoginShellHome is the value of name, a variable that holds an agent's home
+// folder, in a login shell. Any other variable (a token's) is refused before
+// the shell starts.
+func LoginShellHome(l *LoginShellLimit, shell, name string) (string, error) {
+	if !homeVarName.MatchString(name) {
+		return "", errors.New("not a home variable")
+	}
+	return loginShellOutput(l, shell, `echo "$`+name+`"`)
+}
+
+var homeVarName = regexp.MustCompile(`\A[A-Z][A-Z0-9_]*_HOME\z`)
+
 var bareName = regexp.MustCompile(`\A[A-Za-z0-9_][A-Za-z0-9_-]*\z`)
 
 // loginShellOutput is the stdout of `<shell> -l -c <command>`. Unexported on

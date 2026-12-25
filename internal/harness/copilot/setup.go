@@ -11,7 +11,9 @@ import (
 // setup finds, installs and signs in to the Copilot CLI.
 type setup struct{}
 
-// Binary is agents.copilot.path when it names a file, a relative one joined
+// Binary is agents.copilot.path when it names a file ("" when that file
+// cannot be executed: the owner's choice is not replaced by another
+// binary), a relative one joined
 // to the working folder without cleaning (the probe runs in another folder,
 // and cleaning would drop a "symlink/.." step), else
 // the Env's finder (findBinary by default: the login shell's PATH plus the
@@ -20,6 +22,9 @@ func (setup) Binary(e harness.Env) (string, string) {
 	if e.Config != nil {
 		if p := e.Config.AgentPath(string(ID)); p != "" {
 			if info, err := os.Stat(p); err == nil && !info.IsDir() {
+				if !runnable(p) {
+					return "", bare
+				}
 				if filepath.IsAbs(p) {
 					return p, bare
 				}
@@ -40,6 +45,12 @@ func (setup) Binary(e harness.Env) (string, string) {
 		return p, bare
 	}
 	return "", bare
+}
+
+// runnable reports a file at p that can be executed.
+func runnable(p string) bool {
+	info, err := os.Stat(p)
+	return err == nil && info.Mode().IsRegular() && info.Mode()&0o111 != 0
 }
 
 // InstallRecipe is Homebrew's copilot-cli cask and GitHub's npm package;

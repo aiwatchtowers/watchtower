@@ -19,6 +19,7 @@ func TestMain(m *testing.M) {
 		fmt.Fprintf(os.Stderr, "testmain: %v\n", err)
 		os.Exit(1)
 	}
-	llmusage.SetSink(&ledgerSink{}) // else each call complains it has no ledger
+	loginHome = func() (string, bool) { return "", true } // never the machine's login shell
+	llmusage.SetSink(&ledgerSink{})                       // else each call complains it has no ledger
 	os.Exit(m.Run())
 }

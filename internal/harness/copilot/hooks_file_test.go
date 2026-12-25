@@ -290,3 +290,128 @@ func TestCopilotHookStaleBinaryPathAllows(t *testing.T) {
 		assert.Empty(t, out, event)
 	}
 }
+
+// shippedHookFiles is every hook file a release wrote, for the binary
+// /opt/acme/bin/watchtower, as compact JSON. Only ever add to it.
+var shippedHookFiles = []string{
+	`{"version":1,"hooks":{"Notification":[{"type":"command","bash":"'/opt/acme/bin/watchtower' workbench hook --agent copilot session-state || true","timeoutSec":10}],"PermissionRequest":[{"type":"command","bash":"'/opt/acme/bin/watchtower' workbench hook --agent copilot session-state || true","timeoutSec":10}],"agentStop":[{"type":"command","bash":"'/opt/acme/bin/watchtower' workbench hook --agent copilot ask-guard-stop || true","timeoutSec":10}],"postToolUse":[{"type":"command","bash":"'/opt/acme/bin/watchtower' workbench hook --agent copilot session-state || true","timeoutSec":10}],"preToolUse":[{"type":"command","bash":"'/opt/acme/bin/watchtower' workbench hook --agent copilot watchman-guard || true","timeoutSec":10}],"sessionStart":[{"type":"command","bash":"'/opt/acme/bin/watchtower' workbench hook --agent copilot brief || true","timeoutSec":10}],"userPromptSubmitted":[{"type":"command","bash":"'/opt/acme/bin/watchtower' workbench hook --agent copilot session-state || true","timeoutSec":10}]}}`,
+}
+
+// Every shape a release wrote is Watchtower's own, today's included. When
+// this fails after a change to the file: add the new shape above and the
+// old one to earlierHookFiles, so an upgrade replaces its own older file.
+func TestCopilotHookFileEveryShippedShapeIsOurs(t *testing.T) {
+	var now bytes.Buffer
+	require.NoError(t, json.Compact(&now, renderHookFile("/opt/acme/bin/watchtower")))
+	assert.Contains(t, shippedHookFiles, now.String())
+	assert.Len(t, shippedHookFiles, len(earlierHookFiles)+1)
+	for _, raw := range shippedHookFiles {
+		_, _, ok := ownHookFile([]byte(raw))
+		assert.True(t, ok, raw)
+	}
+}
+
+// earlierShape makes a file with only its first hook an earlier release's.
+func earlierShape(t *testing.T) (raw []byte) {
+	t.Helper()
+	shape := func(quoted string) hookFile {
+		f := hookFileFor(quoted)
+		f.Hooks = map[string][]hookCommand{"sessionStart": f.Hooks["sessionStart"]}
+		return f
+	}
+	prev := earlierHookFiles
+	earlierHookFiles = append(prev[:len(prev):len(prev)], shape)
+	t.Cleanup(func() { earlierHookFiles = prev })
+	return mustJSON(t, shape("'/opt/acme/old/watchtower'"))
+}
+
+// An upgraded install replaces and removes its own older file.
+func TestCopilotHookFileUpgradesItsEarlierShape(t *testing.T) {
+	old := earlierShape(t)
+	for _, remove := range []bool{false, true} {
+		e, path := hookFileWith(t, old)
+		if remove {
+			require.NoError(t, Module{}.RemoveUser(e))
+			assert.NoFileExists(t, path)
+			continue
+		}
+		require.ErrorIs(t, Module{}.UserHooksInstalled(e), errOldHookFile)
+		require.NoError(t, Module{}.InstallUser(e, fakeWatchtower))
+		raw, err := os.ReadFile(path)
+		require.NoError(t, err)
+		assert.Equal(t, string(renderHookFile(fakeWatchtower)), string(raw))
+	}
+}
+
+// hookFileWith is a home whose hooks/watchtower.json holds content (none
+// for nil).
+func hookFileWith(t *testing.T, content []byte) (harness.Env, string) {
+	t.Helper()
+	e, home := homeEnv(t)
+	path := filepath.Join(home, "hooks", "watchtower.json")
+	require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o700))
+	if content != nil {
+		require.NoError(t, os.WriteFile(path, content, 0o600))
+	}
+	return e, path
+}
+
+// A file that already holds the right bytes is not written again.
+func TestCopilotHookFileUnchangedIsNotWritten(t *testing.T) {
+	e, path := hookFileWith(t, renderHookFile(fakeWatchtower))
+	before, err := os.Stat(path)
+	require.NoError(t, err)
+	require.NoError(t, Module{}.InstallUser(e, fakeWatchtower))
+	after, err := os.Stat(path)
+	require.NoError(t, err)
+	assert.True(t, os.SameFile(before, after), "the same file, not a replacement")
+}
+
+// A file another tool writes between InstallUser's look and its write wins,
+// where there was none and where there was Watchtower's own.
+func TestCopilotHookFileForeignFileWinsTheRace(t *testing.T) {
+	for name, content := range map[string][]byte{"absent": nil, "ours": renderHookFile("/opt/acme/old/watchtower")} {
+		t.Run(name, func(t *testing.T) {
+			e, path := hookFileWith(t, content)
+			prev := beforeHookFilePublish
+			t.Cleanup(func() { beforeHookFilePublish = prev })
+			beforeHookFilePublish = func() { require.NoError(t, os.WriteFile(path, []byte(`{"mine":true}`), 0o600)) }
+			require.ErrorIs(t, Module{}.InstallUser(e, fakeWatchtower), errForeignHookFile)
+			raw, err := os.ReadFile(path)
+			require.NoError(t, err)
+			assert.JSONEq(t, `{"mine":true}`, string(raw))
+			entries, err := os.ReadDir(filepath.Dir(path))
+			require.NoError(t, err)
+			assert.Len(t, entries, 1, "no temp file left")
+		})
+	}
+}
+
+// A file that comes and goes while it is installed ends the install with an
+// error, never a loop.
+func TestCopilotHookFileBusy(t *testing.T) {
+	e, path := hookFileWith(t, nil)
+	prevHook, prevLink := beforeHookFilePublish, linkFile
+	t.Cleanup(func() { beforeHookFilePublish, linkFile = prevHook, prevLink })
+	looks := 0
+	beforeHookFilePublish = func() { looks++; require.NoError(t, os.WriteFile(path, []byte("{}"), 0o600)) }
+	linkFile = func(from, to string) error { defer os.Remove(path); return prevLink(from, to) }
+	require.ErrorIs(t, Module{}.InstallUser(e, fakeWatchtower), errHookFileBusy)
+	assert.Equal(t, 3, looks)
+}
+
+// The hooks are in place only when the file is there, ours, today's, and
+// names a CLI that can run.
+func TestCopilotUserHooksInstalled(t *testing.T) {
+	cli := filepath.Join(t.TempDir(), "it's here", "watchtower")
+	require.NoError(t, os.MkdirAll(filepath.Dir(cli), 0o700))
+	require.NoError(t, os.WriteFile(cli, []byte("#!/bin/sh\n"), 0o700))
+	e, path := hookFileWith(t, nil)
+	require.ErrorIs(t, Module{}.UserHooksInstalled(e), errNoHookFile)
+	require.NoError(t, Module{}.InstallUser(e, cli))
+	require.NoError(t, Module{}.UserHooksInstalled(e))
+	require.NoError(t, os.Chmod(cli, 0o600))
+	require.ErrorIs(t, Module{}.UserHooksInstalled(e), errHookCLIGone)
+	require.NoError(t, os.WriteFile(path, []byte("{}"), 0o600))
+	require.ErrorIs(t, Module{}.UserHooksInstalled(e), errForeignHookFile)
+}
