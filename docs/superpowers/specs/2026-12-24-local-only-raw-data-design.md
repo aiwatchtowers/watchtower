@@ -41,6 +41,11 @@ test covered digests, recaps, memory pages and tracks only; tracks came out thin
   "On this Mac" then means "on your own computers". The setting travels with the copy: without a local model of its
   own, the host leaves the work of ticked sources waiting, and the Mac catches up when it takes the work back. Whoever
   wants the text on the Mac alone unlinks the host.
+- (2026-12-24) Two gaps on that host cannot be closed from the Mac: a host with an older build ignores the setting,
+  and a change reaches it only when the Mac is online (not while the Mac is offline, or when it was made just before
+  the Mac sleeps). In both cases ticked text may go to the cloud from there.
+- (2026-12-24, ask #1370 of that day) Your own automations do not wait. When an `llm()` step needs the local model and
+  it is away, the run fails and is not repeated by itself. Waiting would need a change of contract AUTO-10.
 
 **Not in v1.** Jira, Linear, Confluence and calendar checkboxes; per-channel or per-account choice; installing or
 starting the local server for you; labelling the data itself.
@@ -211,6 +216,8 @@ binding is treated as cloud unless the in-process local loop marks it local.
   `export`, `inbox show`, `kb search` and the like) refuse for ticked sources when an agent runs them, recognised by
   the existing `aiconsent.AgentEnvMarkers`. In the owner's own terminal they work as before. (2026-12-24) Commands
   that mostly print summaries, such as `kb search` and `tracks show`, leave the text out and say how much.
+- **Tasks made from a message (2026-12-24):** **Make a Task** in the briefing and `inbox task N` do not copy the
+  message's text while its source is ticked: a cloud model reads the task's text later.
 
 The refusal text is the same everywhere: "<Source> is kept on this Mac, so its raw content isn't available here.
 Summaries are." The plan starts with a check of every registered tool, prompt block and printing command; each
@@ -246,7 +253,8 @@ The main switch cannot be turned on without a model. The user guide page for AI 
 
 (2026-12-24) With the switch off, the model, the server and the battery switch can still be set. A server on another
 machine is refused only while the switch is on or is being turned on. `watchtower ai local status`, `test` and `set`
-do the same in a terminal; an agent may not run `set`.
+do the same in a terminal; an agent may not run `set`. On an always-on host `set` changes only the server and the
+battery switch; the rest is set on the Mac.
 
 ## 7. Changes to existing behaviour
 

@@ -95,7 +95,7 @@ struct MobileSettingsView: View {
             model.alwaysOnHost?.disappeared()
         }
         .sheet(item: Binding(get: { model.pairing }, set: { if $0 == nil { model.pairingDismissed() } })) { sheet in
-            MobilePairingSheet(model: sheet, settings: model) { model.pairingDismissed() }
+            MobilePairingSheet(model: sheet) { model.pairingDismissed() }
                 .task { await sheet.start() }
         }
         .modifier(MobileSettingsDialogs(model: model))
@@ -496,7 +496,7 @@ private struct MobileSettingsDialogs: ViewModifier {
     // dismissal clears that before the confirm runs (#1163).
     func body(content: Content) -> some View {
         content
-            // While the pairing sheet is up, it asks the Allow… questions itself.
+            // No Allow… question opens under the pairing sheet.
             .modifier(MobileGrantDialogs(model: model, active: model.pairing == nil))
             .confirmationDialog(
                 Copy.removeQuestion(name: model.removeSubject?.name ?? Copy.thisPhone),

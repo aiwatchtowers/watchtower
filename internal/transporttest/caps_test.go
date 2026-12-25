@@ -9,9 +9,10 @@ import (
 // llmRow is the production-shaped part of a suite Caps row: the fields of
 // the spec's §3.3 table that providers.Capabilities also holds.
 // ClaudeAITools, ReservePeer, Connect (how the provider's agent guides
-// a connection, agent connect #2133) and ChatGate (which provider may run a
-// read-folder turn with the chat tools, chat workbench parity) are not
-// transport behaviour the suite drives, so they are left zero on both sides.
+// a connection, agent connect #2133), ChatGate (which provider may run a
+// read-folder turn with the chat tools, chat workbench parity) and
+// LocalServer (whose answers may be a local model's) are not transport
+// behaviour the suite drives, so they are left zero on both sides.
 func llmRow(c Caps) providers.Capabilities {
 	return providers.Capabilities{Tools: c.Tools, ToolEvents: c.ToolEvents, TextStream: c.TextStream,
 		Usage: c.Usage, CostReported: c.CostReported, Images: c.Images, PDFs: c.PDFs, WebSearch: c.WebSearch,
@@ -32,7 +33,7 @@ func TestTransportSuite_LLMCapsMatchProviders(t *testing.T) {
 			t.Errorf("%s: provider %q has no production capability row", a.Name, a.Provider)
 			continue
 		}
-		prod.ClaudeAITools, prod.ReservePeer, prod.Connect, prod.ChatGate = false, "", "", false
+		prod.ClaudeAITools, prod.ReservePeer, prod.Connect, prod.ChatGate, prod.LocalServer = false, "", "", false, false
 		if a.Name == "ollama" {
 			prod.Tools, prod.ToolEvents, prod.TurnCap = "none", false, "none"
 		}

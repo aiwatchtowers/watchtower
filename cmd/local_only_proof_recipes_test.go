@@ -1,0 +1,272 @@
+package cmd
+
+import (
+	"bytes"
+	"context"
+	"fmt"
+	"image"
+	"image/color"
+	"image/png"
+	"io"
+	"log"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"watchtower/internal/automations"
+	"watchtower/internal/automations/automationstest"
+	"watchtower/internal/automations/builtin"
+	"watchtower/internal/db"
+	"watchtower/internal/media"
+)
+
+// markedImage opens a picture that holds marker after its last chunk, where a
+// decoder does not look and the bytes sent keep it.
+type markedImage struct{ marker string }
+
+// Open implements media.Opener.
+func (m markedImage) Open(context.Context, db.MediaItem, int64) (io.ReadCloser, string, error) {
+	img := image.NewRGBA(image.Rect(0, 0, 64, 64))
+	seed := uint32(len(m.marker))
+	for i := range img.Pix {
+		seed = seed*1664525 + 1013904223
+		img.Pix[i] = byte(seed >> 24)
+	}
+	img.Set(0, 0, color.Black)
+	var b bytes.Buffer
+	if err := png.Encode(&b, img); err != nil {
+		return nil, "", err
+	}
+	b.WriteString(m.marker)
+	return io.NopCloser(&b), "image/png", nil
+}
+
+// imagePaths send a picture of a message and of two mails.
+var imagePaths = []proofPath{
+	{name: "pictures", noLocal: true, tags: []string{"media.describe"}, shows: []string{"email/gmailpicture", "email/imappicture", "slack/picture"},
+		run: func(t *testing.T, e *proofEnv) {
+			gen := cliGenerator(e.cfg)
+			p := newMediaPipeline(e.cfg, e.d, gen, log.New(io.Discard, "", 0))
+			var ts string
+			require.NoError(t, e.d.QueryRow(`SELECT ts FROM messages LIMIT 1`).Scan(&ts))
+			for _, pic := range []struct {
+				kind, marker, columns string
+				ref                   []any
+			}{
+				{"slack", mark("slack", "picture"), "slack_channel_id, slack_ts, imap_uid", []any{"C1", ts, nil}},
+				{"gmail", mark("email", "gmailpicture"), "gmail_account_id, gmail_message_id, imap_uid", []any{e.ids["gmail"], "m1", nil}},
+				{"imap", mark("email", "imappicture"), "imap_account_id, imap_uidvalidity, imap_uid", []any{e.ids["imap"], 1, 7}},
+			} {
+				p.Openers[pic.kind] = markedImage{pic.marker}
+				e.exec(t, `INSERT INTO media_items (kind, parent_kind, parent_key, locator, name, media_type, scope, content_at, `+pic.columns+`)
+					VALUES ('image', ?, ?, 'file:1', 'chart.png', 'image/png', ?, ?, ?, ?, ?)`,
+					append([]any{pic.kind, pic.kind + ":1", pic.kind, utc(time.Now())}, pic.ref...)...)
+			}
+			_, err := p.Run(t.Context(), time.Minute)
+			require.NoError(t, err)
+		}},
+}
+
+func TestLocalOnlyProof_Pictures(t *testing.T) {
+	for _, provider := range []string{"claude", "codex"} {
+		for _, p := range imagePaths {
+			t.Run(provider+" "+p.name, func(t *testing.T) { prove(t, p, provider) })
+		}
+	}
+}
+
+// readsAll is a script's read of one text of each source into seen.
+func readsAll(e *proofEnv) string {
+	return fmt.Sprintf(`const seen = (JSON.stringify(tool("list_messages", {channel: "backend", limit: 50})) +
+  JSON.stringify(tool("get_email", {account: "gmail:%d", id: "m1"})) + JSON.stringify(tool("get_transcript", {id: %d}))).replace(/%%/g, "");
+`, e.ids["gmail"], e.ids["transcript"])
+}
+
+const readsAllPermissions = "  - tool:list_messages\n  - tool:get_email\n  - tool:get_transcript\n"
+
+// runRecipe runs a recipe of the owner that read raw text of every source. A
+// session() step waits for the app, which starts a cloud agent with what the
+// step holds: that is recorded as sent, and the run ends there.
+func runRecipe(t *testing.T, e *proofEnv, permissions, script string, opts automationstest.SeedOptions) {
+	t.Helper()
+	recipe := "---\nname: Proof\ntrigger:\n  manual: true\npermissions:\n" + readsAllPermissions + permissions +
+		"outputs: [report]\n---\nA recipe of the proof.\n\n```js\n" + readsAll(e) + script + "\n```\n"
+	opts.Slug = "proof"
+	a := automationstest.SeedAutomation(t, e.d, recipe, opts)
+	id, _, err := e.d.EnqueueAutomationRun(db.EnqueueRequest{AutomationID: a.ID, Trigger: db.TriggerManual, Now: time.Now()})
+	require.NoError(t, err)
+	gen, closeGen := cliPooledGenerator(e.cfg)
+	defer closeGen()
+	exec := automations.NewExecutor(e.d, automationBackends(e.cfg, e.d, gen), automations.ExecutorOptions{})
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	ended := make(chan error, 1)
+	go func() {
+		_, err := exec.ExecuteInline(ctx, id)
+		ended <- err
+	}()
+	poll := time.NewTicker(10 * time.Millisecond)
+	defer poll.Stop()
+	for {
+		select {
+		case err := <-ended:
+			require.NoError(t, err)
+			return
+		case <-poll.C:
+		}
+		pending, err := e.d.PendingAutomationSessionSteps()
+		require.NoError(t, err)
+		if len(pending) > 0 {
+			e.cloud.record(t, fmt.Sprintf("%+v", pending))
+			cancel()
+			<-ended
+			return
+		}
+	}
+}
+
+// ownCopy replaces the shipped recipe of built-in id with the owner's copy:
+// script may use seen, what the copy read of every source.
+func ownCopy(t *testing.T, e *proofEnv, id, trigger, permissions, script string) {
+	t.Helper()
+	path := builtin.OwnerCopyPath(e.ws, id)
+	require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o700))
+	require.NoError(t, os.WriteFile(path, []byte("---\nname: Mine\ntrigger:\n  sync: "+trigger+"\npermissions:\n"+permissions+readsAllPermissions+
+		"---\nThe owner's copy.\n\n```js\n"+readsAll(e)+script+"\n```\n"), 0o600))
+	a := e.builtinRow(t, id)
+	require.True(t, a.Overridden)
+	require.Empty(t, a.ParseError)
+	require.NoError(t, e.d.ConfirmAutomation(a.ID, a.ApprovalHash, time.Now()))
+	e.moved(t, id)
+}
+
+// readBy are the markers readsAll brings into a script.
+var readBy = []string{"email/body", "email/subject", "meetings/transcript", "slack/message"}
+
+// recipePaths are the calls a script makes with text it read.
+var recipePaths = []proofPath{
+	{name: "llm", tags: []string{"automation.llm"}, shows: readBy, run: func(t *testing.T, e *proofEnv) {
+		runRecipe(t, e, "  - llm:light\n", `return llm("Sum up: " + seen);`, automationstest.SeedOptions{})
+	}},
+	{name: "llm with input", tags: []string{"automation.llm"}, shows: readBy, run: func(t *testing.T, e *proofEnv) {
+		runRecipe(t, e, "  - llm:light\n", `return llm("Sum up", {input: {text: seen}});`, automationstest.SeedOptions{})
+	}},
+	{name: "llm strong", tags: []string{"automation.llm.strong"}, shows: readBy, run: func(t *testing.T, e *proofEnv) {
+		runRecipe(t, e, "  - llm:strong\n", `return llm("Sum up: " + seen, {tier: "strong"});`, automationstest.SeedOptions{})
+	}},
+	{name: "agent", noLocal: true, shows: readBy, run: func(t *testing.T, e *proofEnv) {
+		runRecipe(t, e, "  - agent:run\n  - llm:light\n", `return agent("Handle this: " + seen).text;`, automationstest.SeedOptions{})
+	}},
+	{name: "agent, whatever the script says it read", noLocal: true, shows: readBy, run: func(t *testing.T, e *proofEnv) {
+		runRecipe(t, e, "  - agent:run\n  - llm:light\n", `try { throw new Error(seen); } catch (err) { return agent("Handle: " + err.message).text; }`,
+			automationstest.SeedOptions{})
+	}},
+	{name: "session", noLocal: true, shows: readBy, run: func(t *testing.T, e *proofEnv) {
+		wb := proofWorkbench(t, e)
+		runRecipe(t, e, "  - session:start\n", `return session({prompt: "Handle this: " + seen.slice(0, 1500) + seen.slice(-1500), wait: "none"}).status;`,
+			automationstest.SeedOptions{Scope: automations.Scope{Kind: automations.ScopeWorkbench, WorkbenchID: wb}})
+	}},
+	{name: "brief.compose with text the script read", tags: []string{"briefing.daily"}, shows: readBy, run: func(t *testing.T, e *proofEnv) {
+		ownCopy(t, e, morningBriefID, "morning_brief", "  - builtin:brief.compose\n", `brief.compose({prompt: builtin.defaultPrompt("brief") + "\nAlso:\n" + seen});`)
+		e.cli(t, "briefing", "generate")
+	}},
+	{name: "plan.compose with text the script read", noLocal: true, shows: readBy, run: func(t *testing.T, e *proofEnv) {
+		ownCopy(t, e, morningBriefID, "morning_brief", "  - builtin:brief.compose\n  - builtin:plan.compose\n",
+			`plan.compose({prompt: builtin.defaultPrompt("plan") + "\nAlso:\n" + seen});`)
+		e.cli(t, "day-plan", "generate")
+	}},
+	{name: "tracks.extract with text the script read", shows: readBy, run: func(t *testing.T, e *proofEnv) {
+		ownCopy(t, e, trackMyThreadsID, "tracks", "  - builtin:tracks.extract\n", `tracks.extract({prompt: builtin.defaultPrompt("extract") + "\nAlso:\n" + seen});`)
+		e.cli(t, "tracks", "generate")
+	}},
+	{name: "ideas.consolidate with text the script read", shows: readBy, run: func(t *testing.T, e *proofEnv) {
+		ownCopy(t, e, ideaFinderID, "ideas", "  - builtin:ideas.consolidate\n", `ideas.consolidate({prompt: builtin.defaultPrompt("consolidate") + "\nAlso:\n" + seen});`)
+		e.cli(t, "ideas", "mine")
+	}},
+	{name: "reaction.compose with text the script read", shows: readBy, run: func(t *testing.T, e *proofEnv) {
+		markedReaction(t, e)
+		ownCopy(t, e, reactionsID, "reactions", "  - builtin:reaction.compose\n", `reaction.compose({prompt: builtin.defaultPrompt("compose") + "\nAlso:\n" + seen});`)
+		e.cli(t, "reaction-commands", "poll")
+	}},
+	{name: "track.scan with text the script read", tags: []string{"customtrack.run"}, shows: readBy, run: func(t *testing.T, e *proofEnv) {
+		scanMine(t, e)
+	}},
+	{name: "track.scan over the past with text the script read", tags: []string{"customtrack.shortlist"}, shows: readBy, run: func(t *testing.T, e *proofEnv) {
+		scanMine(t, e, "--since", utc(time.Now().AddDate(0, 0, -20)))
+	}},
+}
+
+// scanMine scans a track whose watch recipe was changed by the owner to add
+// what it read to the instruction.
+func scanMine(t *testing.T, e *proofEnv, args ...string) {
+	t.Helper()
+	e.moved(t, customTracksID)
+	id, a := e.watchedTrack(t, "the budget")
+	e.exec(t, `UPDATE tracks SET last_run_at = ? WHERE id = ?`, utc(time.Now().Add(-time.Hour)), id)
+	text, err := os.ReadFile(a.Path)
+	require.NoError(t, err)
+	mine := strings.Replace(string(text), "track.scan({ instruction });", readsAll(e)+"track.scan({ instruction: instruction + seen });", 1)
+	mine = strings.Replace(mine, "permissions:\n", "permissions:\n"+readsAllPermissions, 1)
+	require.NotEqual(t, string(text), mine)
+	a = e.handEdit(t, a, []byte(mine))
+	require.Empty(t, a.ParseError)
+	require.NoError(t, e.d.ConfirmAutomation(a.ID, a.ApprovalHash, time.Now()))
+	e.cli(t, append([]string{"tracks", "scan", fmt.Sprint(id)}, args...)...)
+}
+
+func proofWorkbench(t *testing.T, e *proofEnv) int64 {
+	t.Helper()
+	folder, err := filepath.EvalSymlinks(t.TempDir())
+	require.NoError(t, err)
+	id := e.add(t, "workbench", `INSERT INTO projects (name, folder_path) VALUES ('Budget', ?)`, folder)
+	e.exec(t, `INSERT INTO workbench_folders (workbench_id, folder_path, position, added_by, name) VALUES (?, ?, 0, 'owner', 'budget')`, id, folder)
+	return id
+}
+
+func TestLocalOnlyProof_RecipesClaude(t *testing.T) {
+	for _, p := range recipePaths {
+		t.Run(p.name, func(t *testing.T) { prove(t, p, "claude") })
+	}
+}
+
+func TestLocalOnlyProof_RecipesCodex(t *testing.T) {
+	for _, p := range recipePaths {
+		t.Run(p.name, func(t *testing.T) { prove(t, p, "codex") })
+	}
+}
+
+// primitivePaths names the paths that prove each primitive which calls a model.
+var primitivePaths = map[string][]string{
+	"brief.compose":     {"briefing generate through the recipe", "brief.compose with text the script read"},
+	"plan.compose":      {"plan.compose with text the script read"},
+	"tracks.extract":    {"tracks generate through the recipe", "tracks.extract with text the script read"},
+	"ideas.consolidate": {"ideas mine through the recipe", "ideas.consolidate with text the script read"},
+	"reaction.compose":  {"reaction-commands poll through the recipe", "reaction.compose with text the script read"},
+	"track.scan":        {"tracks scan", "tracks scan over the past", "track.scan with text the script read", "track.scan over the past with text the script read"},
+}
+
+// Every way a recipe reaches a model has a path.
+func TestLocalOnlyProof_EveryRecipePrimitiveHasAPath(t *testing.T) {
+	names := map[string]bool{}
+	for _, p := range slices.Concat(callPaths, recipePaths) {
+		require.False(t, names[p.name], "two paths are called %q", p.name)
+		names[p.name] = true
+	}
+	for primitive, usesAI := range automations.PrimitiveUsesAI {
+		assert.Equal(t, usesAI, len(primitivePaths[primitive]) > 0, "%s calls a model: %v", primitive, usesAI)
+		for _, path := range primitivePaths[primitive] {
+			assert.True(t, names[path], "%s: no path %q", primitive, path)
+		}
+	}
+	for _, path := range []string{"llm", "llm strong", "agent", "session"} {
+		assert.True(t, names[path], path)
+	}
+}
+
+var _ media.Opener = markedImage{}

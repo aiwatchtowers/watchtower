@@ -1,3 +1,4 @@
+import ChatUI
 import SwiftUI
 import WatchtowerCore
 
@@ -202,6 +203,7 @@ struct CatchUpRecapDocument: View {
                 TextField("Correction…", text: $correction)
                     .textFieldStyle(.roundedBorder)
                 Button("Regenerate") {
+                    ComposedText.commit()
                     vm.regenerate(comment: correction)
                     correction = ""
                 }
@@ -324,6 +326,7 @@ struct CatchUpTopicCard: View {
     }
 
     private func submit(rating: Int) {
+        ComposedText.commit()
         let sent = comment
         vm.submitFeedback(topicIndex: index, rating: rating, comment: sent) {
             if comment == sent { comment = "" }

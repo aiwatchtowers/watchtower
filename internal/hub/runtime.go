@@ -133,7 +133,8 @@ type hubRuntime struct {
 	// Written by the worker, read by the pair's relay-code fallback too.
 	relDown atomic.Bool
 	pub     *slices.Publisher
-	wiring  *wiring // nil without a database
+	copier  *HeartbeatCopier // set before the first hold or release (refreshCopy)
+	wiring  *wiring          // nil without a database
 	// chatPush sends the chat_answer pushes (chat_turn_watch.go); set once
 	// the wiring is built, read by the chat runner's OnTurnEnd.
 	chatPush atomic.Pointer[chatPushWatch]
@@ -458,7 +459,11 @@ func newHubRuntime(ctx context.Context, s *supervisor, mode, name string) (*hubR
 	}
 	// The heartbeat's copy in each relay phone's mailbox (#2771).
 	copier := NewHeartbeatCopier(h.copyHeartbeat)
-	pc.OnSaved = onSavedWith(chatSaved, hb.(slices.HeartbeatStamper).Stamped, copier.Notify)
+	h.copier = copier
+	pc.OnSaved = onSavedWith(chatSaved, hb.(slices.HeartbeatStamper).Stamped, copier.Notify, copier.Refresh)
+	// The copy also carries the first-load hint (#3549): one more goes out when
+	// the hint moves.
+	pc.OnFirstLoad = copier.Refresh
 	pub = slices.NewPublisher(pc)
 	h.pub = pub
 	if h.sw != nil {
@@ -585,7 +590,7 @@ func hubKindOf(d *Desktop) string {
 func (h *hubRuntime) heartbeat(st *state.Store, name string) slices.HeartbeatFacts {
 	f := slices.HeartbeatFacts{
 		HubID: h.kr.HubIDText(), MacName: name, AppVersion: guide.Version, Flavor: wire.FlavorOf(BuildFlavor),
-		HubKind: hubKindOf(h.sup.o.Desktop), Clock: h.sup.o.Clock,
+		HubKind: hubKindOf(h.sup.o.Desktop), Clock: h.sup.o.Clock, FirstLoad: true,
 		LastPublishAt: func() (time.Time, bool) {
 			if h.pub == nil {
 				return time.Time{}, false

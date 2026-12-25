@@ -1,4 +1,5 @@
 import Foundation
+import SwiftUI
 import WatchtowerE2ETesting
 import WatchtowerInterface
 import WatchtowerKit
@@ -123,21 +124,52 @@ final class NotificationsSettingsWiringTests: XCTestCase {
         model.online = true
 
         let mac = NotificationsSettingsScreen(
-            model: model, workAlerts: true, anyShared: false, lastEdited: nil, hubDataArrived: true)
+            model: model, workAlerts: true, anyShared: false, lastEdited: nil, olderHub: true)
         XCTAssertEqual(mac.sharedFooter, "Update Watchtower on your Mac")
         XCTAssertFalse(mac.showsKinds)
         XCTAssertEqual([mac.pause, mac.quiet, mac.sendTo].map(\.enabled), [false, false, false])
         XCTAssertTrue(mac.device.enabled, "the device switch is this phone's own")
         let server = NotificationsSettingsScreen(
-            model: model, workAlerts: true, anyShared: false, lastEdited: nil, hubDataArrived: true,
+            model: model, workAlerts: true, anyShared: false, lastEdited: nil, olderHub: true,
             host: .server(device: nil))
         XCTAssertEqual(server.sharedFooter, "Update Watchtower on your tower")
 
         model.apply(record: DemoSeed.notificationSettings())
         let updated = NotificationsSettingsScreen(
-            model: model, workAlerts: true, anyShared: false, lastEdited: nil, hubDataArrived: true)
+            model: model, workAlerts: true, anyShared: false, lastEdited: nil, olderHub: true)
         XCTAssertEqual(updated.sharedFooter, "These settings are shared with your Mac.")
         XCTAssertTrue(updated.showsKinds)
+    }
+
+    /// A hub that announces the first load knows the settings record, so a missing one is late or in its `missing`,
+    /// not old (#3549): the usual footer, also after Open Inbox. The same screen without the capability asks for the
+    /// update.
+    func testAHubWithFirstLoadIsNeverAskedToUpdate() async throws {
+        HostedStack.setAccessibilityAutomation(true)
+        defer { HostedStack.setAccessibilityAutomation(false) }
+        let update = "Update Watchtower on your Mac"
+        for firstLoad in ["on", nil] {
+            let (env, session) = try await withHeartbeat(firstLoad: firstLoad)
+            let model = session.notificationSettings.model
+            let usual = { try XCTUnwrap(model.sharedFooter) }
+            let footers = { try self.hostedLabels(env) { $0.contains(update) || $0.contains(model.sharedFooter ?? "") } }
+
+            var labels = try footers()
+            guard firstLoad != nil else {
+                XCTAssertTrue(labels.contains(update), "an older hub: \(labels)")
+                continue
+            }
+            XCTAssertFalse(labels.contains(update), "\(labels)")
+            XCTAssertTrue(labels.contains(try usual()), "\(labels)")
+            let screen = NotificationsSettingsScreen(model: model, workAlerts: true, anyShared: false, lastEdited: nil)
+            XCTAssertEqual([screen.pause, screen.quiet, screen.sendTo].map(\.enabled), [false, false, false], "no record yet")
+
+            try session.beginFirstLoad(link: "nonce-1")
+            session.finishFirstLoad()
+            labels = try footers()
+            XCTAssertFalse(labels.contains(update), "after Open Inbox: \(labels)")
+            XCTAssertTrue(labels.contains(try usual()), "\(labels)")
+        }
     }
 
     /// A hub switch brings a new center: the feed's value differs even when the inputs read the same.
@@ -317,13 +349,46 @@ final class NotificationsSettingsWiringTests: XCTestCase {
         return env
     }
 
+    /// A linked hub on screen whose replica holds a heartbeat with `firstLoad` and no notification settings record.
+    private func withHeartbeat(firstLoad: String?) async throws -> (AppEnvironment, HubSession) {
+        let env = AppEnvironment(backend: .inMemoryDemo, defaults: try makeDefaults())
+        let transport = InMemoryCloudTransport()
+        let session = try makeSession(transport)
+        env.add(session)
+        env.activate(session.hubID)
+        await session.waitForBoot()
+        let now = Date(timeIntervalSince1970: Date().timeIntervalSince1970.rounded(.down))
+        let beat = HeartbeatPayload(
+            updatedAt: now, appVersion: "1", hubID: session.hubID, macName: "Acme Mac", flavor: .default,
+            lastPublishAt: now, lastRelayAt: now, relayBacklog: 0, accounts: [], enabledAt: now, ownerUser: "",
+            sharing: .none, capabilities: HeartbeatCapabilities(firstLoad: firstLoad))
+        try await transport.save([
+            try TestE2E.sealedDataRecord(
+                CloudRecordFactory.record(for: beat, modifiedAt: now), seq: TestPhone.nextSeqBlock())
+        ])
+        await session.refresh(.pull)
+        try await pollBounded({ env.workbenchReplica.snapshot.heartbeat != nil }, "the heartbeat read")
+        env.notificationSettings.startReading()
+        try await pollBounded({ env.notificationSettings.model.recordMissing }, "no settings record")
+        return (env, session)
+    }
+
+    /// The labels of Settings → Notifications, drawn until `ready` holds.
+    private func hostedLabels(_ env: AppEnvironment, ready: ([String]) -> Bool) throws -> [String] {
+        let linking = try AppRoot.demo(env, defaults: try makeDefaults()).linking
+        let host = HostedStack(NavigationStack { NotificationsSettingsView() }, env: env, linking: linking)
+        defer { host.close() }
+        XCTAssertTrue(host.pump { ready(HostedStack.accessibilityLabels(in: host.window)) })
+        return HostedStack.accessibilityLabels(in: host.window)
+    }
+
     private func queued(_ session: HubSession) -> PendingAction? {
         (try? session.store.pendingActions())?.first { $0.action.kind == .notificationsAct }
     }
 
-    private func makeSession() throws -> HubSession {
+    private func makeSession(_ transport: InMemoryCloudTransport = InMemoryCloudTransport()) throws -> HubSession {
         let session = try HubSession(
-            transport: InMemoryCloudTransport(),
+            transport: transport,
             replicaPath: try makeReplicaPath(),
             backend: .live,
             hubID: TestE2E.hubID.uuidString,

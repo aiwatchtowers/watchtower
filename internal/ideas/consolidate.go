@@ -1062,7 +1062,7 @@ func applyNewIdeaOp(tx *sql.Tx, database *db.DB, op consolidateOp, shownIDs map[
 	}
 	id, cerr := database.CreateIdeaTx(tx, idea)
 	if cerr != nil {
-		return false, refsRejected, mentionsDeduped, fmt.Errorf("creating %s %q: %w", kind, op.Title, cerr)
+		return false, refsRejected, mentionsDeduped, fmt.Errorf("creating %s: %w", kind, cerr)
 	}
 	for _, m := range valid {
 		m.IdeaID = id

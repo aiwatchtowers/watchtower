@@ -154,6 +154,8 @@ In **Settings → System → AI → On This Mac Only** you can tick **Slack**, *
 
 Chats, workbench agents and automation agents stay on Claude or Codex, so they stop getting the raw text of ticked sources. They still read summaries, digests, tracks, ideas and recaps. Live Slack is off while Slack is ticked, and so are the claude.ai tools for Slack or for mail; Microsoft 365 goes off as a whole, its calendar and files too.
 
+Ollama may keep working data from the texts it processes in its own cache on this Mac (`~/Library/Caches/ollama`), usually for 24 hours. To turn that off, set `OLLAMA_KV_CACHE_DISK_SIZE=0` before Ollama starts.
+
 ### What this does not protect
 <!-- learn: none -->
 

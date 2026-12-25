@@ -94,6 +94,9 @@ package enum LocalOnlyCopy {
     package static let confirmTitle = "Waiting work will go to Claude or Codex."
     package static let turnOff = "Turn Off"
     package static let cancel = "Cancel"
+    /// Ollama's own cache (0.40.22 and later), outside our encrypted database.
+    package static let cacheNote = "Ollama may keep working data from the texts it processes in its own cache on this Mac, "
+        + "usually for 24 hours. To turn that off, set OLLAMA_KV_CACHE_DISK_SIZE=0 before Ollama starts."
     /// `ai.local_only.sources`, in display order.
     package static let sources = [("slack", "Slack"), ("email", "Email"), ("meetings", "Meetings")]
 }

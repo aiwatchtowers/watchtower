@@ -170,7 +170,7 @@ func init() {
 	transcriptSaveCmd.Flags().StringVar(&transcriptSaveFlagTitle, "title", "", "transcript title (defaults to the event title or a timestamp)")
 	transcriptSaveCmd.Flags().StringVar(&transcriptSaveFlagLangStats, "lang-stats", "", "per-language duration stats JSON")
 	transcriptSaveCmd.Flags().BoolVar(&transcriptSaveFlagPrivate, "private", false, "save the recording as private: no recap or chapters are generated, now or later")
-	transcriptSaveCmd.Flags().BoolVar(&transcriptSaveFlagAuto, "auto", false, "the app's own save after a recording: a recap or chapters that must wait for the local model are made later by the daemon (recap_waiting in the envelope)")
+	transcriptSaveCmd.Flags().BoolVar(&transcriptSaveFlagAuto, "auto", false, "the app's own save after a recording: a recap or chapters that must wait for the local model are made later by the daemon (recap_waiting and chapters_waiting in the envelope)")
 
 	transcriptListCmd.Flags().StringVar(&transcriptListFlagEventID, "event-id", "", "filter transcripts by calendar event id")
 }
@@ -579,7 +579,8 @@ func runTranscriptRecap(cmd *cobra.Command, args []string) error {
 // (MEETPRIV-01) reports recap_skipped and chapters_skipped true with
 // recap_skipped_reason and chapters_skipped_reason "private". An --auto save
 // whose recap the daemon makes later adds recap_waiting=true; recap_ok is
-// false and recap_error holds the reason of the wait.
+// false and recap_error holds the reason of the wait. chapters_waiting=true
+// says the same of the chapters: their row waits.
 func printTranscriptEnvelope(cmd *cobra.Command, database *db.DB, id int64, recapErr, segmentsErr, speakersErr error, chaptersErr *error, skip saveSkip) error {
 	recapErrMsg := ""
 	if recapErr != nil {
@@ -621,6 +622,15 @@ func printTranscriptEnvelope(cmd *cobra.Command, database *db.DB, id int64, reca
 		}
 		envelope["chapters_ok"] = *chaptersErr == nil
 		envelope["chapters_error"] = chaptersErrMsg
+		if *chaptersErr != nil {
+			waiting, err := database.IsTranscriptWaiting(prompts.MeetingChapters, id)
+			if err != nil {
+				fmt.Fprintf(cmd.ErrOrStderr(), "warning: %v\n", err)
+			}
+			if waiting {
+				envelope["chapters_waiting"] = true
+			}
+		}
 	}
 
 	tr, err := database.GetMeetingTranscript(id)

@@ -318,7 +318,7 @@ func (p *Pipeline) runGmailExtractAccount(ctx context.Context, runID int64, step
 		default:
 			status = "error"
 			stats.GmailThreadsFailed += len(idxs)
-			p.logf("memory: gmail extract batch [%s] account %d: %v", batchChannelNames(windows, idxs), accountID, werr)
+			p.logf("memory: gmail extract of %d thread(s) of account %d: %v", len(idxs), accountID, werr)
 		}
 		recorded++
 		p.recordBatchStep(runID, stepOffset+recorded, stepOffset+recorded+len(batches), status, sent, idxs, usage, start)
@@ -357,9 +357,8 @@ func (p *Pipeline) extractGmailBatch(ctx context.Context, runID int64, mailReg *
 			msgToThread[m.messageID] = threads[idx].threadID
 		}
 	}
-	label := gmailBatchLabel(batch)
 
-	kept, usage, err := p.generateValidatedGmailEpisodes(ctx, mailReg, batch, msgToThread, label)
+	kept, usage, err := p.generateValidatedGmailEpisodes(ctx, mailReg, batch, msgToThread)
 	if err != nil {
 		return 0, usage, err
 	}
@@ -367,13 +366,13 @@ func (p *Pipeline) extractGmailBatch(ctx context.Context, runID int64, mailReg *
 		return 0, usage, nil // routine mail — a fully processed batch with nothing to keep
 	}
 
-	nodes, ids, err := p.buildGmailEpisodeNodes(label, kept, msgToThread)
+	nodes, ids, err := p.buildGmailEpisodeNodes(kept, msgToThread)
 	if err != nil {
 		return 0, usage, err
 	}
 	msg := CommitMsg{
 		Op:      "extract",
-		Summary: fmt.Sprintf("%d gmail episodes from [%s]", len(kept), label),
+		Summary: fmt.Sprintf("%d gmail episodes from %d thread(s)", len(kept), len(batch)),
 		Cause:   fmt.Sprintf("run:%d", runID),
 		NodeIDs: ids,
 	}
@@ -399,7 +398,7 @@ func (p *Pipeline) extractGmailBatch(ctx context.Context, runID int64, mailReg *
 // against gmail_messages through the mail resolver (a lookup error freezes
 // the batch, a positive miss drops the ref). usage is populated even on error,
 // so the caller's usage accounting is unaffected by where extraction failed.
-func (p *Pipeline) generateValidatedGmailEpisodes(ctx context.Context, mailReg *provenanceRegistry, batch []gmailThread, msgToThread map[string]string, label string) (kept []extractedEpisode, usage *digest.Usage, err error) {
+func (p *Pipeline) generateValidatedGmailEpisodes(ctx context.Context, mailReg *provenanceRegistry, batch []gmailThread, msgToThread map[string]string) (kept []extractedEpisode, usage *digest.Usage, err error) {
 	local := p.mailStaysLocal(ctx)
 	system, user := buildEmailEpisodesPrompt(p.getPrompt(prompts.MemoryExtractEmailEpisodes), p.Language, batch, len(batch))
 	raw, usage, _, err := p.generator.Generate(digest.WithSource(ctx, prompts.MemoryExtractEmailEpisodes), system, user, "")
@@ -434,7 +433,7 @@ func (p *Pipeline) generateValidatedGmailEpisodes(ctx context.Context, mailReg *
 		return nil, usage, err
 	}
 	if rejected > 0 {
-		p.logf("memory: gmail extract [%s]: refs_rejected=%d (MEM-01)", label, rejected)
+		p.logf("memory: gmail extract of %d thread(s): refs_rejected=%d (MEM-01)", len(batch), rejected)
 	}
 	return kept, usage, nil
 }
@@ -450,7 +449,7 @@ func (p *Pipeline) generateValidatedGmailEpisodes(ctx context.Context, mailReg *
 // the Slack builder does. A LookupMemoryAlias error (not a clean miss) fails the
 // batch (MEM-04): the alias is the idempotency key, so guessing "new" on a lookup
 // error could mint the very duplicate the alias exists to prevent.
-func (p *Pipeline) buildGmailEpisodeNodes(label string, kept []extractedEpisode, msgToThread map[string]string) (nodes []Node, ids []string, err error) {
+func (p *Pipeline) buildGmailEpisodeNodes(kept []extractedEpisode, msgToThread map[string]string) (nodes []Node, ids []string, err error) {
 	entityIdx := make(map[string]int)     // entity node ID → index in nodes
 	threadNodeIdx := make(map[string]int) // thread alias → episode node index in nodes (this batch)
 	var unresolved []db.EntityHint
@@ -480,10 +479,13 @@ func (p *Pipeline) buildGmailEpisodeNodes(label string, kept []extractedEpisode,
 			ids = append(ids, n.ID)
 		}
 
-		nodes, ids, unresolved = p.linkGmailEntityHints(label, ep, nodes, ids, nodes[nodeIdx].ID, title, entityIdx, unresolved)
+		nodes, ids, unresolved = p.linkGmailEntityHints(ep, nodes, ids, nodes[nodeIdx].ID, title, entityIdx, unresolved)
+	}
+	if n := len(unresolved); n > 0 {
+		p.logf("memory: gmail extract: %d entity hint(s) unresolved", n)
 	}
 	if err := p.db.RecordEntityHints(unresolved); err != nil {
-		p.logf("memory: record entity hints [%s]: %v", label, err)
+		p.logf("memory: record entity hints of gmail episodes: %v", err)
 	}
 	return nodes, ids, nil
 }
@@ -493,12 +495,11 @@ func (p *Pipeline) buildGmailEpisodeNodes(label string, kept []extractedEpisode,
 // unresolved hints for RecordEntityHints. entityIdx dedupes an entity across
 // episodes in this batch so it is appended to nodes/ids once and every
 // episode's link folds onto that same in-memory node.
-func (p *Pipeline) linkGmailEntityHints(label string, ep extractedEpisode, nodes []Node, ids []string, epNodeID, title string, entityIdx map[string]int, unresolved []db.EntityHint) ([]Node, []string, []db.EntityHint) {
+func (p *Pipeline) linkGmailEntityHints(ep extractedEpisode, nodes []Node, ids []string, epNodeID, title string, entityIdx map[string]int, unresolved []db.EntityHint) ([]Node, []string, []db.EntityHint) {
 	link := "- [[" + epNodeID + "|" + linkLabel(title) + "]]\n"
 	for _, hint := range ep.EntityHints {
 		en, rerr := Resolve(p.vault, p.db, hint)
 		if rerr != nil {
-			p.logf("memory: gmail extract [%s]: entity hint %q unresolved", label, hint)
 			if norm := strings.ToLower(strings.TrimSpace(hint)); norm != "" {
 				unresolved = append(unresolved, db.EntityHint{Hint: norm, EpisodeID: epNodeID})
 			}
@@ -636,23 +637,4 @@ func refsSameThread(refs []episodeRef, msgToThread map[string]string) bool {
 		}
 	}
 	return true
-}
-
-// gmailBatchLabel renders a batch's thread subjects for the commit summary and
-// logs, capped so a large batch cannot blow up a log line or vault message.
-func gmailBatchLabel(threads []gmailThread) string {
-	names := make([]string, len(threads))
-	for i, t := range threads {
-		s := oneLine(t.subject)
-		if s == "" {
-			s = "(no subject)"
-		}
-		names[i] = s
-	}
-	joined := strings.Join(names, ", ")
-	const maxLen = 200
-	if r := []rune(joined); len(r) > maxLen {
-		joined = string(r[:maxLen]) + "…"
-	}
-	return joined
 }

@@ -1687,8 +1687,7 @@ final class ScreenshotTourTests: XCTestCase {
         }
     }
 
-    /// A Workbench push (target, session, ask) or a pushed form, in a bare
-    /// stack without the tab bar.
+    /// A Workbench push (target, session, ask) or a pushed form, in a bare stack without the tab bar.
     private static func stack<Content: View>(
         _ content: @escaping @MainActor (AppEnvironment) -> Content
     ) -> @MainActor (AppEnvironment) -> AnyView {
@@ -1905,7 +1904,8 @@ final class ScreenshotTourTests: XCTestCase {
             Shot(number: "33", slug: "failure", source: source + "LinkedView.swift", reached: .leaf, make: leaf { _ in
                 LinkFailureView(failure: .expired)
             }),
-            Shot(number: "34", slug: "linked", source: source + "LinkedView.swift", reached: .leaf, make: leaf { _ in LinkedView(macName: mac) }),
+            Shot(number: "34", slug: "linked", source: "Features/FirstLoad/FirstLoadView.swift", reached: .leaf,
+                 make: leaf { _ in FirstLoadContent.sample(mac) }),
             Shot(number: "36", slug: "mac-switcher", source: "Features/Hubs/HubListSheet.swift", reached: .sheet, make: leaf { _ in
                 HubListSheet { _ in }
             }),

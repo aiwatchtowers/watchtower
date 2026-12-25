@@ -58,8 +58,6 @@ An action the owner pressed fails at once with the reason and queues nothing.
 **State.** Table `ai_local_state` (migration 00255): `waiting`, `failing` and `skipped` rows with ids only. A `waiting` row goes as soon as a call of its tag reaches the model. `failing` and `skipped` rows are deleted after 30 days (`phaseLocalState`). The settings screen shows how many items were skipped this week.
 
 **Recaps.** The app marks a recap as waiting before it calls. `phaseWaitingRecaps` makes waiting recaps, then chapters, for about 10 minutes of each cycle; if the recap waits, its chapters wait too. A recap the local model failed at is not repeated by itself; **Retry recap** runs it again. One that timed out locally rests for a day. A result is kept when the transcript was edited meanwhile, and dropped when the recording became private or was deleted.
-<!-- Task 17: check the recap area's texts against the finished screen. -->
-
 **Unticking.** Waiting work goes the usual way on the next cycle. When something waits, the app and `ai local set` ask first.
 
 ## Chats and agents

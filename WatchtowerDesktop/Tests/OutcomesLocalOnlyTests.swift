@@ -19,6 +19,7 @@ final class OutcomesLocalOnlyTests: XCTestCase {
     override func setUp() async throws {
         try await super.setUp()
         (dbManager, dbPath) = try TestDatabase.createDatabaseManager()
+        ProviderCatalogFixture.seedShared()
     }
 
     override func tearDown() async throws {

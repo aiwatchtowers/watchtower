@@ -213,6 +213,9 @@ final class AppState {
     /// Same pattern for "generate chapters" runs (Recap tab).
     let transcriptChaptersCenter = TranscriptChaptersCenter()
 
+    /// Same pattern for "Retry recap" runs.
+    let transcriptRecapCenter = TranscriptRecapCenter()
+
     /// Same pattern for a recording's Private toggle and Export runs.
     let recordingActionsCenter = RecordingActionsCenter()
 
@@ -871,6 +874,7 @@ final class AppState {
         // A recording captured before a crash/relaunch is surfaced once the
         // pool opens (`wireMeetingRecorderLoaders`): its pending row lives in
         // the database.
+        _ = DictationSession.shared // follows macOS dictation from launch, whoever starts it
         dictationMic.start()
         wireTranscriptionModelDownloads()
         installLifecycleHooks()

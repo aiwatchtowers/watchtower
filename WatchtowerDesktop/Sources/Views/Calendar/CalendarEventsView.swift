@@ -331,6 +331,8 @@ struct CalendarEventsView: View {
         // still queued or a failed one lingers — `phase` never reaches `.idle`
         // then, and the new row would never appear.
         .onChange(of: appState.meetingRecorderCenter.savedTick) { _, _ in loadRecordings() }
+        // The list marks recordings with a recap.
+        .onChange(of: appState.transcriptRecapCenter.ended) { _, _ in loadRecordings() }
         .onChange(of: vm.dailyEvents) { _, _ in rebuildSections(vm) }
         .onChange(of: recordings) { _, _ in rebuildSections(vm) }
     }

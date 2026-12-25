@@ -32,8 +32,9 @@
 3. What the owner types, pastes or presses for, and a target that already holds message text.
 4. Quick Connections and an automation's own `mcp()` and `shell()` arguments: they go to the server or command the owner gave them to.
 5. An agent that works around the rules: one that clears its environment markers, names another config file or opens the database itself. The rules keep text out of the ordinary paths; they are not a sandbox.
+6. An always-on host with an older build, which ignores the setting, and a change that has not reached the host yet: one made while the Mac is offline, or just before it sleeps.
 
-**The owner's always-on host** counts as the owner's own computer, not as an exception: raw Slack messages and mail are copied to it (transcripts never are), and the setting goes with them in the `config` record. There the work of a ticked source runs on that host's own local model, or waits. (2026-12-24, ruling R35. **Last check:** the code change and its guard tests are not in this branch yet; add the tests below when they are.)
+**The owner's always-on host** counts as the owner's own computer, not as an exception: raw Slack messages and mail are copied to it (transcripts never are), and the setting goes with them in the `config` record. There the work of a ticked source runs on that host's own local model, or waits.
 
 **Why locked:** The owner ticks a source because its text may not leave this Mac. One path that quietly falls back to the cloud breaks that promise, and nobody would see it happen.
 
@@ -45,7 +46,8 @@
 - Tools and search: `internal/tools/rawtext_test.go`: `TestRaw_EveryToolHidesTickedSources`, `TestRaw_SettingIsReadPerCall`; `internal/kb/hidden_test.go`: `TestHidden_SearchLeavesOutRawDocuments`; `cmd/raw_sources_test.go`: `TestInProcessLoops_ReadRawTextOnlyOnThisMac`, `TestMCPProcess_TickHoldsForTheNextCall`; `internal/agentloop/local_test.go`: `TestRawInput_GoesOnlyToAModelOnThisMac`.
 - Chats: `cmd/local_only_connectors_test.go`: `TestLocalOnly_SessionHidesTickedConnectors`, `TestLocalOnly_SlackLiveOff`, `TestLocalOnlyBackend_RebuildsOnAChangedTick`, `TestLocalOnly_AskAndREPLRefuse`; `cmd/local_only_history_test.go`: `TestLocalOnly_ComposedTurnLeavesOutLocalTurns`; Swift `EmbeddedChatLocalTurnsTests`, `InboxCardLocalOnlyTests`, `InboxAgentButtonLocalOnlyTests`, `OutcomesLocalOnlyTests`, `MeetingChatSurfaceTests.testLocalOnlyMeetingsSendTheRecapInsteadOfTheTranscript`, `IdeaChatSurfaceTests.testLocalOnlyDropsTheQuotesOfTickedSources`, `TrackChatSurfaceTests.testLocalOnlySlackDropsTheHintToReadMessages`.
 - Commands and automations: `cmd/local_only_guard_test.go`: `TestLocalOnly_PrintingCommandsUnderAgent`, `TestLocalOnly_ShellStepGetsNoRawText`; `cmd/raw_sources_agent_test.go`: `TestAutomationAgent_KeptSourceReachesNoCloudModel`, `TestAutomationAgent_RefusedAfterAPrimitiveReadKeptText`.
-- **To be added with Task 15:** the end-to-end proof (Go `-run LocalOnlyProof`, Swift `LocalOnlyPromptProofTests`), which is not in this branch yet.
+- Always-on host: `internal/aoh/config/local_only_test.go`: `TestAOHConfigCarriesLocalOnly`, `TestAOHConfigDamagedLocalOnlyHoldsTheHostAndNothingElse`; `internal/aoh/simtest/local_only_test.go` and `local_only_mail_test.go`: every `TestAOHLocalOnly_*`; `cmd/ai_local_aoh_test.go`: `TestAILocalSet_OnTheAlwaysOnHostIsRefused`.
+- End to end: a marker in every ticked source, and nothing handed to a cloud model holds it; the same run with the source unticked finds it. Go: every `TestLocalOnlyProof_*` in `cmd/local_only_proof*_test.go` (`go test ./cmd -run LocalOnlyProof`); Swift: `LocalOnlyPromptProofTests`.
 
 **Locked since:** 2026-12-24
 

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io/fs"
 	"net"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -136,6 +137,11 @@ type (
 		// TypingRequested: the phone's hello asks to type into sessions
 		// (always present, #2865).
 		TypingRequested bool `json:"typing_requested"`
+		// Grants and LinkedBefore: what the phone may do unless the owner
+		// changes it, and whether the hub already knows it. Both absent
+		// when the hub sent none (#3547).
+		Grants       *link.PhoneGrants `json:"grants,omitempty"`
+		LinkedBefore *bool             `json:"linked_before,omitempty"`
 	}
 	hubPairLinked struct {
 		Event    string `json:"event"`
@@ -155,6 +161,10 @@ type (
 		Code         string `json:"code,omitempty"`
 		MovesToRelay *bool  `json:"moves_to_relay,omitempty"`
 		Request      string `json:"request,omitempty"`
+		// Grants (optional, all four keys) is what the owner lets the
+		// phone do, passed to the hub with a yes (#3547). Raw: only a
+		// yes decodes it, a no ignores it whatever it holds.
+		Grants json.RawMessage `json:"grants,omitempty"`
 	}
 )
 
@@ -631,13 +641,14 @@ type pairRead struct {
 // replaced (a new request, code or moves_to_relay). An answer names the
 // line it answers ({"confirm":…,"code":…,"moves_to_relay":…,"request":…}
 // on stdin), and the hub refuses it, a yes or a no, code_changed when the
-// request moved on. Only while a single request was printed may a yes
-// leave them out (that line stands in); after a replacement an answer, a
-// yes or a no, without request is ambiguous. Either way the current sas
-// line is printed again and the owner answers again. A request that moved
-// to another pairing stream, or is gone from the hub, ends this one
-// (no_request: refused expired_code); stdin closing without an answer ends
-// it with no answer sent (errPairNoAnswer).
+// request moved on. A yes may carry the owner's grants ({"grants":{…}}),
+// passed to the hub as they are (#3547). Only while a single request was
+// printed may a yes leave the line's keys out (that line stands in); after a
+// replacement an answer, a yes or a no, without request is ambiguous. Either
+// way the current sas line is printed again and the owner answers again. A
+// request that moved to another pairing stream, or is gone from the hub,
+// ends this one (no_request: refused expired_code); stdin closing without an
+// answer ends it with no answer sent (errPairNoAnswer).
 func pairStream(cmd *cobra.Command, c *hub.ControlClient) error {
 	done := make(chan struct{})
 	defer close(done)
@@ -753,8 +764,8 @@ func pairStream(cmd *cobra.Command, c *hub.ControlClient) error {
 				continue // another phone while this one waits for the owner
 			}
 			line := hubPairSAS{Event: a.Event, DeviceID: a.DeviceID, Name: a.Name, Code: a.Code, MovesToRelay: a.MovesToRelay,
-				Request: a.Request, TypingRequested: a.TypingRequested}
-			if device != "" && line == shown {
+				Request: a.Request, TypingRequested: a.TypingRequested, Grants: a.Grants, LinkedBefore: a.LinkedBefore}
+			if device != "" && reflect.DeepEqual(line, shown) { // by value: the pointers differ
 				continue
 			}
 			// A new name alone is the same request. Defensive: the hub
@@ -786,9 +797,9 @@ func pairStream(cmd *cobra.Command, c *hub.ControlClient) error {
 	}
 }
 
-// errPairHubTooOld ends a pairing whose phone's request was replaced on a
-// running hub that sends no request id (older than this command): no yes
-// could name the request shown.
+// errPairHubTooOld ends a pairing on a running hub older than this command:
+// one that sends no request id, so no yes could name the request shown, or
+// no grants, so it would drop the owner's choice.
 var errPairHubTooOld = errors.New("the hub is out of date: restart Watchtower, then link again")
 
 // errPairNoAnswer ends a pairing whose stdin closed without sending an
@@ -807,10 +818,15 @@ var errPairNoAnswer = errors.New("stdin closed without sending an answer")
 // Stdin closing first (ans.eof) is errPairNoAnswer: nothing is sent.
 // A yes on a hub that names no request (shown.Request empty, a hub older
 // than this command) is errPairHubTooOld whatever the answer carries:
-// nothing could bind it to the request shown. A no still goes through.
+// nothing could bind it to the request shown. So is a yes with grants to a
+// line without them: the hub would link and ignore the choice (#3547). A no
+// still goes through, and never carries grants.
 func pairConfirmRequest(device string, shown hubPairSAS, replaced bool, ans pairAnswer) (hub.ControlRequest, bool, error) {
 	req := hub.ControlRequest{Op: hub.OpConfirm, Device: device, Confirm: ans.confirm, Code: ans.code,
 		MovesToRelay: ans.movesToRelay, Request: ans.request}
+	if ans.confirm {
+		req.Grants = ans.grants
+	}
 	switch {
 	case ans.eof:
 		return hub.ControlRequest{}, false, errPairNoAnswer
@@ -822,7 +838,7 @@ func pairConfirmRequest(device string, shown hubPairSAS, replaced bool, ans pair
 			req.Request = shown.Request
 		}
 		return req, true, nil
-	case shown.Request == "":
+	case shown.Request == "", ans.grants != nil && shown.Grants == nil:
 		return hub.ControlRequest{}, false, errPairHubTooOld
 	case replaced:
 		return req, ans.request != "", nil
@@ -840,21 +856,23 @@ func pairConfirmRequest(device string, shown hubPairSAS, replaced bool, ans pair
 	return req, true, nil
 }
 
-// pairAnswer is the owner's answer: confirm, and the sas line answered (its
+// pairAnswer is the owner's answer: confirm, the sas line answered (its
 // code, moves_to_relay and request; "" and nil when the answer left them
-// out). eof: stdin closed before any answer line.
+// out) and the chosen grants. eof: stdin closed before any answer line.
 type pairAnswer struct {
 	eof          bool
 	confirm      bool
 	code         string
 	movesToRelay *bool
 	request      string
+	grants       *link.PhoneGrants // nil: none chosen
 }
 
 // readPairConfirm reads the owner's
-// {"confirm":true|false,"code":…,"moves_to_relay":…,"request":…} line
-// (all but confirm optional); anything else is a no, and stdin closing
-// first is eof (no answer).
+// {"confirm":true|false,"code":…,"moves_to_relay":…,"request":…,"grants":…}
+// line (all but confirm optional). grants count on a yes alone, and need all
+// four keys there; null or absent is none chosen. Anything else is a no, and
+// stdin closing first is eof (no answer).
 func readPairConfirm(in *bufio.Scanner) pairAnswer {
 	for in.Scan() {
 		line := strings.TrimSpace(in.Text())
@@ -865,7 +883,11 @@ func readPairConfirm(in *bufio.Scanner) pairAnswer {
 		if json.Unmarshal([]byte(line), &c) != nil || c.Confirm == nil {
 			return pairAnswer{}
 		}
-		return pairAnswer{confirm: *c.Confirm, code: c.Code, movesToRelay: c.MovesToRelay, request: c.Request}
+		ans := pairAnswer{confirm: *c.Confirm, code: c.Code, movesToRelay: c.MovesToRelay, request: c.Request}
+		if ans.confirm && len(c.Grants) > 0 && json.Unmarshal(c.Grants, &ans.grants) != nil {
+			return pairAnswer{} // a yes that cannot be read is never a yes
+		}
+		return ans
 	}
 	return pairAnswer{eof: true}
 }
