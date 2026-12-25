@@ -2,6 +2,7 @@ package agentlogdb
 
 import (
 	"context"
+	"fmt"
 	"path/filepath"
 	"testing"
 	"time"
@@ -137,12 +138,18 @@ func TestAgentLogSessionFolders(t *testing.T) {
 	d := openPulled(t)
 	_, err := d.ApplyPulledBatch(pulledBatch("a", 0), AgentLogCursor{}, cursorAt("m1", time.Unix(1, 0)))
 	require.NoError(t, err)
-	got, err := d.AgentLogSessionFolders(pulledAgent)
+	many := []string{"ses_1"}
+	for i := range 40000 { // more than SQLite takes as variables
+		many = append(many, fmt.Sprint("other_", i))
+	}
+	got, err := d.AgentLogSessionFolders(pulledAgent, many)
 	require.NoError(t, err)
 	assert.Equal(t, map[string]string{"ses_1": "/work"}, got)
-	got, err = d.AgentLogSessionFolders("claude")
-	require.NoError(t, err)
-	assert.Empty(t, got)
+	for agent, ids := range map[string][]string{"claude": {"ses_1"}, pulledAgent: {"ses_2"}} {
+		got, err = d.AgentLogSessionFolders(agent, ids)
+		require.NoError(t, err)
+		assert.Empty(t, got)
+	}
 }
 
 // The agent's own cost, 0 included, survives every price table version and

@@ -568,11 +568,16 @@ func (d *DB) AgentLogSessionFolder(sessionUUID string) (string, bool, error) {
 	return folder, err == nil, err
 }
 
-// AgentLogSessionFolders returns the folder each stored session of agent was
-// matched to, by session id.
-func (d *DB) AgentLogSessionFolders(agent string) (map[string]string, error) {
+// AgentLogSessionFolders returns the folder each stored one of agent's
+// sessions was matched to, by session id.
+func (d *DB) AgentLogSessionFolders(agent string, sessions []string) (map[string]string, error) {
+	ids, err := json.Marshal(sessions) // one argument, however many there are
+	if err != nil {
+		return nil, fmt.Errorf("listing the folders of %s sessions: %w", agent, err)
+	}
 	out := map[string]string{}
-	err := d.agentLogRows(`SELECT session_uuid, folder_path FROM agent_log_sessions WHERE agent = ?`, []any{agent},
+	err = d.agentLogRows(`SELECT session_uuid, folder_path FROM agent_log_sessions
+		WHERE agent = ? AND session_uuid IN (SELECT value FROM json_each(?))`, []any{agent, string(ids)},
 		func(r *sql.Rows) error {
 			var session, folder string
 			if err := r.Scan(&session, &folder); err != nil {

@@ -331,3 +331,103 @@ func TestOpenCodeAnalyticsTooDeepSubagentIsCounted(t *testing.T) {
 	assert.Empty(t, g.scan().UnknownRecords)
 	assert.Equal(t, 1, g.exports(feedConv))
 }
+
+// Neither a sub-agent that always fails nor the time one was found at work
+// keeps that one from being read when it is done, one export a scan.
+func TestOpenCodeAnalyticsFailingSubagentStarvesNone(t *testing.T) {
+	for name, change := range map[string]func(*analyticsRig){
+		"the root is idle again": func(g *analyticsRig) { g.state(g.row, "waiting", idleAt.Add(time.Second)) },
+		"the program ended":      func(g *analyticsRig) { delete(g.live, g.row) },
+		"the interval is over":   func(g *analyticsRig) { g.now = g.now.Add(childRetryEvery) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			answers := func(child string) opencodetest.Script {
+				s := script(docOf(feedConv, "", answerMsg("msg_1", 10, spawnItem("call_1", "ses_0001", 11), spawnItem("call_2", "ses_0002", 12))),
+					docOf("ses_0001", feedConv, child))
+				s[argvOf("ses_0002")] = opencodetest.Step{Exit: 1}
+				return s
+			}
+			g := newAnalyticsRig(t, answers(workingMsg("msg_1", 13)))
+			g.live[g.row] = true
+			g.scan()
+			require.NotEmpty(t, g.cursor("ses_0001").WaitingAt)
+			g.answers(answers(answerMsg("msg_1", 13) + "," + idleMsg("msg_2", 20, "succeeded")))
+			g.slow()
+			change(g)
+			for range 2 {
+				g.scan()
+			}
+			assert.Contains(t, g.keys(), callKey("ses_0001", "msg_1"))
+			assert.NotEmpty(t, g.cursor("ses_0001").IdleAt)
+			assert.Equal(t, 1, g.exports("ses_0001"))
+		})
+	}
+}
+
+// Sub-agents named here but started by another conversation are asked for
+// once: they hold nobody back, and their own root still brings their rows.
+func TestOpenCodeAnalyticsForeignParent(t *testing.T) {
+	const own, x1, x2, sibling = "ses_0009", "ses_0001", "ses_0002", "ses_0003"
+	names := func(ids ...string) string {
+		var items []string
+		for i, id := range ids {
+			items = append(items, spawnItem(fmt.Sprint("call_", i), id, 11+i))
+		}
+		return answerMsg("msg_1", 10, items...)
+	}
+	child := func(id, parent string) string {
+		return docOf(id, parent, answerMsg("msg_1", 15), idleMsg("msg_2", 20, "succeeded"))
+	}
+	t.Run("another row's", func(t *testing.T) {
+		g := newAnalyticsRig(t, script(docOf(feedConv, "", names(x1, x2, sibling)), docOf(own, "", names(x1, x2)),
+			child(x1, own), child(x2, own), child(sibling, feedConv)))
+		g.slow()
+		for range 3 {
+			g.scan()
+		}
+		assert.Contains(t, g.keys(), callKey(sibling, "msg_1"))
+		assert.NotEmpty(t, g.cursor(feedConv).IdleAt)
+		assert.Equal(t, []int{1, 1, 1}, []int{g.exports(x1), g.exports(x2), g.exports(sibling)})
+		assert.NotContains(t, g.keys(), callKey(x1, "msg_1"))
+
+		g.state(g.addRow(own), "waiting", idleAt)
+		for range 2 {
+			g.scan()
+		}
+		assert.Equal(t, []string{x1, x2}, g.strings(`SELECT agent_id FROM agent_log_events WHERE session_uuid = 'ses_0009' AND agent_id <> '' ORDER BY 1`))
+		assert.NotEmpty(t, g.cursor(own).IdleAt)
+	})
+	t.Run("a sibling's", func(t *testing.T) {
+		answers := func() opencodetest.Script {
+			return script(docOf(feedConv, "", names(x1, x2)),
+				docOf(x1, feedConv, names(sibling), idleMsg("msg_2", 20, "succeeded")),
+				docOf(x2, feedConv, names(sibling), idleMsg("msg_2", 20, "succeeded")), child(sibling, x2))
+		}
+		failing := answers()
+		failing[argvOf(sibling)] = opencodetest.Step{Exit: 1}
+		g := newAnalyticsRig(t, failing)
+		g.scan()
+		for _, id := range []string{feedConv, x1, x2} { // whose it is, is not known yet
+			assert.Empty(t, g.cursor(id).IdleAt, id)
+		}
+		g.answers(answers())
+		g.scan()
+		assert.Contains(t, g.keys(), callKey(sibling, "msg_1"))
+		assert.NotEmpty(t, g.cursor(feedConv).IdleAt)
+	})
+}
+
+// A conversation open in a row that runs is not read again for an older row
+// that ended, whose end is not the end of its sub-agent.
+func TestOpenCodeAnalyticsNewestRowDecides(t *testing.T) {
+	g := newAnalyticsRig(t, script(docOf(feedConv, "", answerMsg("msg_1", 10, spawnItem("call_1", "ses_0001", 11))),
+		docOf("ses_0001", feedConv, workingMsg("msg_1", 12))))
+	g.live[g.row] = true
+	g.state(g.addRow(feedConv), "waiting", idleAt.Add(-time.Minute))
+	for range 2 {
+		g.scan()
+		assert.Equal(t, 1, g.exports("ses_0001"))
+		assert.Equal(t, []string{"-"}, g.strings(`SELECT COALESCE(finished, '-') FROM agent_log_subagents`))
+		assert.Empty(t, g.cursor("ses_0001").IdleAt)
+	}
+}

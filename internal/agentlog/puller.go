@@ -306,7 +306,11 @@ var errLiveRows = errors.New("the session host does not say which sessions run")
 
 // countSessions adds the conversations stored for this workbench.
 func (p *pulledScan) countSessions(agent string, rows []db.AgentConversation) error {
-	folders, err := p.st.al.AgentLogSessionFolders(agent)
+	ids := make([]string, len(rows))
+	for i, r := range rows {
+		ids[i] = r.SessionID
+	}
+	folders, err := p.st.al.AgentLogSessionFolders(agent, ids)
 	if err != nil {
 		return err
 	}

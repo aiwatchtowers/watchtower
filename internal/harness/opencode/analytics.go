@@ -48,8 +48,7 @@ func (module) SessionsToImport(rows []db.AgentConversation, cursors map[string]a
 		}
 		stamp, working := settledAt(r, hasCurrent[r.RowID], live)
 		busy[r.SessionID] = busy[r.SessionID] || working
-		cursor := cursors[r.SessionID]
-		if agentlogdb.CursorStamp(stamp) <= cursor.IdleAt || stamp.IsZero() || waits(cursor, stamp, now) && live(r.RowID) {
+		if stamp.IsZero() {
 			continue
 		}
 		c := agentlog.ImportCandidate{SessionID: r.SessionID, RowID: r.RowID, Stamp: stamp, RunSince: r.RunSince}
@@ -60,13 +59,17 @@ func (module) SessionsToImport(rows []db.AgentConversation, cursors map[string]a
 			out[i] = c
 		}
 	}
-	idle := out[:0]
+	// Only the newest row of a conversation says whether there is anything to
+	// read: an older one that ended knows nothing of the sub-agents at work.
+	todo := out[:0]
 	for _, c := range out {
-		if !busy[c.SessionID] {
-			idle = append(idle, c)
+		cursor := cursors[c.SessionID]
+		if busy[c.SessionID] || agentlogdb.CursorStamp(c.Stamp) <= cursor.IdleAt || waits(cursor, c.Stamp, now) && live(c.RowID) {
+			continue
 		}
+		todo = append(todo, c)
 	}
-	return idle
+	return todo
 }
 
 // waits says that the conversation was read for stamp, less than
@@ -126,7 +129,7 @@ func importWith(ctx context.Context, exports *reader, r agentlog.ImportRequest) 
 			return nil, err
 		}
 	}
-	im := &importer{exports: exports, r: r, seen: map[string]bool{r.SessionID: true},
+	im := &importer{exports: exports, r: r, seen: map[string]hold{r.SessionID: holdNone},
 		res: &agentlog.ImportResult{Unknown: map[string]int{}}}
 	if path != "" {
 		im.dir = filepath.Dir(path)
@@ -154,7 +157,9 @@ type importer struct {
 	r       agentlog.ImportRequest
 	dir     string // the row's config folder
 	home    string // the folder the conversation ran in
-	seen    map[string]bool
+	// seen is what each conversation read in this Import still waits for;
+	// two parents may name the same sub-agent.
+	seen map[string]hold
 	// spent: a sub-agent was read whose rows were not stored before, or a
 	// stored one with all below it. The next one is for the budget to allow.
 	spent bool
@@ -240,23 +245,38 @@ func (im *importer) children(ctx context.Context, doc *exportDoc, from, depth in
 		}
 		return nil, holdNone, nil
 	}
+	// The longest untried goes first, so each gets its turn whatever became of
+	// the others. Only one read for this very idle and found at work steps
+	// back, and no longer than a whole conversation would (waits).
+	now := im.r.Now()
+	steppedBack := func(ref childRef) bool {
+		return waits(im.r.Cursors[ref.id], im.r.Stamp, now) && !im.r.Ended()
+	}
 	sort.SliceStable(refs, func(i, j int) bool {
-		a, b := im.r.Cursors[refs[i].id], im.r.Cursors[refs[j].id]
-		if (a.WaitingAt == "") != (b.WaitingAt == "") {
-			return a.WaitingAt == "" // one that only works on has the least to bring
+		if a, b := steppedBack(refs[i]), steppedBack(refs[j]); a != b {
+			return b
 		}
-		return a.ImportedAt < b.ImportedAt // one that always fails goes last
+		return im.r.Cursors[refs[i].id].ImportedAt < im.r.Cursors[refs[j].id].ImportedAt
 	})
 	held = map[string]bool{}
 	for _, ref := range refs {
-		if im.seen[ref.id] || im.r.Cursors[ref.id].IdleAt > agentlogdb.CursorStamp(ref.at) {
+		if got, ok := im.seen[ref.id]; ok {
+			if got != holdNone {
+				held[ref.id], why = true, max(why, got)
+			}
+			continue
+		}
+		if im.r.Cursors[ref.id].IdleAt > agentlogdb.CursorStamp(ref.at) {
 			continue // read to its end after it was last named
+		}
+		if im.r.Cursors[notChildOf(doc.id, ref.id)].Revision > 0 {
+			continue
 		}
 		if im.spent && im.r.Stop() {
 			im.res.Incomplete, held[ref.id], why = true, true, holdBlocked
 			continue
 		}
-		im.seen[ref.id] = true
+		im.seen[ref.id] = holdNone // for one below that names it again
 		// One stored before is only the way to those below it, which may use
 		// the export a spent budget still allows.
 		im.spent = im.spent || im.r.Cursors[ref.id].Revision == 0
@@ -269,12 +289,20 @@ func (im *importer) children(ctx context.Context, doc *exportDoc, from, depth in
 			im.res.Failures = append(im.res.Failures, agentlog.ImportFailure{SessionID: ref.id, Err: err})
 			got = holdBlocked
 		}
+		if _, ok := im.seen[ref.id]; ok {
+			im.seen[ref.id] = got
+		}
 		if got != holdNone {
 			held[ref.id], why = true, max(why, got)
 		}
 	}
 	return held, why, nil
 }
+
+// notChildOf is the cursor that says that parent names child but did not start
+// it. It is no cursor of child's own: that one would tell the conversation
+// that did start it that its rows are stored.
+func notChildOf(parent, child string) string { return parent + "/" + child }
 
 // child imports one sub-agent; holdNone says that nothing more of it is to
 // come.
@@ -291,7 +319,12 @@ func (im *importer) child(ctx context.Context, parent string, ref childRef, dept
 	case doc.parent == "" || doc.updated.IsZero():
 		return holdBlocked, errFormat // whose it is, or whether it still runs, is not said
 	case doc.parent != parent:
-		return holdNone, nil // another conversation's: nothing of it is stored
+		// Another conversation's, which is still to read it: here or in a later
+		// Import. A parent never changes, so this one need not ask again.
+		delete(im.seen, ref.id)
+		im.res.Conversations = append(im.res.Conversations, agentlog.ImportedConversation{Next: agentlogdb.AgentLogCursor{
+			SessionID: notChildOf(parent, ref.id), IdleAt: agentlogdb.CursorStamp(asked)}})
+		return holdNone, nil
 	}
 	self := holdWorking
 	if doc.idleSince(ref.at) || ref.finished || doc.updated.Before(im.r.RunSince) || im.r.Ended() {

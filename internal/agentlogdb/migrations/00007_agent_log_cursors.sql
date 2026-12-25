@@ -7,6 +7,8 @@
 -- by agentlogdb.ApplyPulledBatch (compare-and-set, in the transaction of the
 -- imported rows; it writes every column) and TouchAgentLogCursor (a failed
 -- attempt: imported_at, waiting_at and revision).
+--   session_id       the conversation; '<parent>/<child>' instead says only
+--                    that parent names child but did not start it
 --   folder_path      the workbench folder of the scan
 --   last_message_id  the newest message whose rows, and those of every
 --                    subagent it names, are stored; '' = none yet
