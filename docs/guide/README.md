@@ -138,6 +138,7 @@ Every page of the guide is listed below, once, grouped by what it helps with.
 
 - [Slack Full through your workspace's app](features/slack-full.md) — set up Watchtower's Slack app for your company once, connect from its About page, and move off the retiring shared app
 - [iPhone](features/iphone.md) — answer asks, edit the Workbench board, start sessions and record meetings from your phone, through your own iCloud
+- [iPhone: first sync](features/iphone-first-sync.md) — the loading screen after linking: the percent, Open now, and what to do when it is slow or stops
 - [iPhone: permission prompts and interrupts](features/iphone-agent-prompts.md) — allow or deny a Claude Code permission prompt and interrupt a working agent from your phone
 - [iPhone: AI chat](features/iphone-chat.md) — ask and read your AI chats from the phone; a turn started there is answered by your Mac. Needs Relay
 - [iPhone: the workchat](features/iphone-workbench.md) — follow a session's chat, answer what waits on you and write to the agent from your phone, even while it works

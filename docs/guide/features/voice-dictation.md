@@ -8,7 +8,7 @@ You are mid-thought and typing would slow you down. Click the mic, say your ques
 
 ## How it works
 
-macOS does the speech recognition, so its dictation settings and Apple's privacy text apply to what you say. Watchtower only asks macOS to start, and the words arrive in the field as typed text. Nothing rewrites or cleans them.
+macOS does the speech recognition, so its dictation settings and Apple's privacy text apply to what you say. Watchtower only asks macOS to start and stop, and the words arrive in the field as typed text. Nothing rewrites or cleans them.
 
 ### Where the mic button appears
 <!-- learn
@@ -18,7 +18,7 @@ text: Click the mic in the corner of the text field you are in and speak: macOS 
 area: meetings
 level: basics
 kind: feature
-since: next
+since: 0.35.2
 replaces: [dictation-mic, dictation-raw, dictation-engine]
 changed: Dictation is now macOS's own, from one mic in whatever text field you are in.
 action: nav:chat
@@ -46,9 +46,9 @@ If nothing shows up, click the mic again. Watchtower then shows **Turn on Dictat
 
 1. Click into a text field.
 2. Click the mic and speak. The words can take a few seconds to appear.
-3. To finish, move to another field.
+3. To finish, send or save the text, or click the mic again.
 
-A second click on the mic does not stop dictation. Stop it by leaving the field, or the way you stop dictation anywhere on your Mac.
+Sending ends dictation however you started it, so nothing more lands in the emptied field. The cursor stays there. Leaving the field also ends it, and so does the way you stop dictation anywhere on your Mac. Buttons that only copy the text leave dictation running.
 
 During a [meeting recording](meeting-recording.md) your microphone is being recorded, so words you dictate are in the recording and its transcript too. To keep them out, mute the microphone in the recording controls first; dictation still works.
 
@@ -60,7 +60,7 @@ text: Press **⌃⌥D** in any app, say the idea and press **Save**: it lands in
 area: meetings
 level: next
 kind: shortcut
-since: next
+since: 0.35.2
 replaces: [dictation-quick-capture-finder, dictation-quick-capture]
 changed: It now uses macOS dictation and saves your words as they are, under the Inbox's Idea finder.
 action: hotkey:quick-capture

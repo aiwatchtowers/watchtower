@@ -1,5 +1,6 @@
 import CryptoKit
 import Foundation
+import GRDB
 import WatchtowerE2ETesting
 import WatchtowerKit
 @testable import WatchtowerSync
@@ -472,10 +473,18 @@ final class EphemeralRotationWiringTests: XCTestCase {
     /// returns the relay token it parked at.
     private func parkOnARecordInEpoch2(_ bed: Bed, _ session: HubSession) async throws -> Int? {
         XCTAssertNotNil(try offer(bed), "the link holds ephemeral state")
-        _ = try session.store.startRelayWait(at: Date().addingTimeInterval(-2 * SecureTransport.keyboxWaitCap))
         let control = ControlPayload(
             id: UUID().uuidString, kind: .resendFrom, deviceID: TestE2E.deviceID.uuidString, hubID: hubID, seq: 1)
         try await bed.writeControl(control, on: .relay, epoch: 2)
+        // The feed meets the record first, then its first sighting is moved back: a cycle that reads no pending record
+        // (a socket event's, before the control is there) ends a wait set earlier.
+        try await bed.fetch(session)
+        XCTAssertNotNil(try session.store.relayWaitSince(), "the feed waits on the record")
+        let sighting = Date().addingTimeInterval(-2 * SecureTransport.keyboxWaitCap).timeIntervalSince1970
+        try await session.store.writer.write { db in
+            try db.execute(
+                sql: "UPDATE replica_meta SET value = ? WHERE key = ?", arguments: [String(sighting), ReplicaStore.relayWaitSinceKey])
+        }
         try await bed.fetch(session)
         XCTAssertNotNil(try session.store.relayFeedParkedSince(), "parked")
         let parkedAt = try session.store.relayToken()?.value

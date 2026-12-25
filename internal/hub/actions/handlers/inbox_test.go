@@ -113,6 +113,31 @@ func (e *env) actRequest(target string, verb api.ActVerb, p api.ActParams) actio
 	return e.request(inboxActKind, nil, params)
 }
 
+// TestInboxActForwardsPressID is a guard (#3277): a press_id in the action's
+// params reaches the tower unchanged.
+func TestInboxActForwardsPressID(t *testing.T) {
+	const pressID = "6f1c2d3e-0000-4000-8000-0000000000aa"
+	f := &fakeAct{}
+	e := newInboxEnv(t, f.register)
+	e.linkGrants(true, true)
+	b, err := json.Marshal(api.ActRequest{
+		WriteParams: api.WriteParams{RequestID: "00000000-0000-4000-8000-0000000000f1", PressID: pressID},
+		Target:      "o1", Verb: api.ActDone, Params: api.ActParams{ContentHash: "h1"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var params map[string]any
+	if err := json.Unmarshal(b, &params); err != nil {
+		t.Fatal(err)
+	}
+	wantOutcome(t, e.h.inboxAct(context.Background(), e.request(inboxActKind, nil, params)), wire.StatusApplied, "")
+	calls := f.taken()
+	if len(calls) != 1 || calls[0].req.PressID != pressID {
+		t.Fatalf("calls %+v, want one with press_id %q", calls, pressID)
+	}
+}
+
 // everyVerb is one call of each inbox.act verb (and each approval verb).
 var everyVerb = []struct {
 	name   string

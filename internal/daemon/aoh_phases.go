@@ -40,6 +40,46 @@ type PhaseHooks interface {
 // resumer is a lease that wants to hear the host woke from sleep.
 type resumer interface{ Resume() }
 
+// towerCalls is the runner's settle window for the tower's non-idempotent
+// hub calls and guarded ones with a press id (host.Host.CallStart/CallEnd).
+type towerCalls interface {
+	CallStart() bool
+	CallEnd()
+}
+
+// TowerCall is the tower's settle window (tower.Options.Call): nil when the
+// daemon was given no hub dir, else a func that returns the window's
+// close. Unlinked, or a lease with no windows, it returns a no-op close
+// (no hand-back to wait). Linked, it opens a window on the runner, and
+// returns nil while the gate is closed, no runner is set or it does not
+// hold: the tower then refuses not_holder and begins nothing.
+func (d *Daemon) TowerCall() func() (end func()) {
+	if d.aoh.hubDir == "" {
+		return nil
+	}
+	return func() func() {
+		gated, held := d.writerAllowed()
+		switch {
+		case !gated:
+			return func() {}
+		case !held:
+			return nil
+		}
+		h := d.aoh.lease.Load()
+		if h == nil {
+			return nil
+		}
+		c, ok := h.LeaseSource.(towerCalls)
+		if !ok {
+			return func() {}
+		}
+		if !c.CallStart() {
+			return nil
+		}
+		return c.CallEnd
+	}
+}
+
 // cyclePhases are the gated phases of the cycle: each closes the phase
 // opened before it, then opens its own. Every name in gatedPhaseCalls is
 // here (TestAOHCyclePhasesMatchGatedCalls).

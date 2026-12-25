@@ -1645,6 +1645,8 @@
           "builtin_always": "on",
           "chat": "on",
           "chat_actions": "retry_dismiss",
+          "inbox": "on",
+          "press_ids": "on",
           "recordings": "on"
         },
         "enabled_at": 1730000000,
@@ -1663,6 +1665,8 @@
           "builtin_always": "on",
           "chat": "on",
           "chat_actions": "retry_dismiss",
+          "inbox": "on",
+          "press_ids": "on",
           "recordings": "on"
         },
         "enabled_at": 1730000000,
@@ -1680,7 +1684,49 @@
         "chat": "on",
         "chat_reason": null,
         "chat_actions": "retry_dismiss",
-        "builtin_always": "on"
+        "builtin_always": "on",
+        "inbox": "on",
+        "press_ids": "on"
+      }
+    },
+    {
+      "name": "first_load_on",
+      "json": {
+        "accounts": [],
+        "app_version": "1.0.0",
+        "capabilities": {
+          "first_load": "on",
+          "recordings": "on"
+        },
+        "enabled_at": 1730000000,
+        "flavor": "default",
+        "hub_id": "AAAAAAAA-0000-4000-8000-000000000001",
+        "mac_name": "Test Hub",
+        "owner_user": "",
+        "relay_backlog": 0,
+        "sharing": "none",
+        "updated_at": 1730000100
+      },
+      "expect": {
+        "accounts": [],
+        "app_version": "1.0.0",
+        "capabilities": {
+          "first_load": "on",
+          "recordings": "on"
+        },
+        "enabled_at": 1730000000,
+        "flavor": "default",
+        "hub_id": "AAAAAAAA-0000-4000-8000-000000000001",
+        "mac_name": "Test Hub",
+        "owner_user": "",
+        "relay_backlog": 0,
+        "sharing": "none",
+        "updated_at": 1730000100
+      },
+      "kit": {
+        "recordings_offered": true,
+        "is_mac": true,
+        "first_load": "on"
       }
     },
     {

@@ -70,6 +70,17 @@ final class MacTransportModelTests: XCTestCase {
         )
     }
 
+    /// #3529: an account that was not read says why, not always "Couldn't reach Relay."
+    func testAnUnknownAccountSaysWhy() throws {
+        let model = Model(
+            link: link(), grant: grant(), phase: .unknown, unconfirmedPurchase: false,
+            availability: .available(try RelayOrigin("https://relay.example.com")), session: facts(), macName: "Work Mac",
+            ownDeviceID: own, noAnswer: .attestation, now: now
+        )
+        XCTAssertTrue(model.rows.contains { $0.line == RelayNoAnswer.attestation.line })
+        XCTAssertFalse(model.rows.contains { $0.line == RelayNoAnswer.unreachable.line })
+    }
+
     private struct Expected {
         var line: String?
         var chosen = false

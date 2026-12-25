@@ -1,3 +1,4 @@
+import ChatUI
 import SwiftUI
 import WatchtowerCore
 
@@ -69,7 +70,7 @@ struct InboxNewIdeaRow: View {
                 Button("Cancel", action: onCancel)
                     .buttonStyle(.kitQuiet)
                     .disabled(isCreating)
-                Button("Create") { Task { await create() } }
+                Button("Create") { ComposedText.commit { Task { await create() } } }
                     .buttonStyle(.kitPrimary)
                     .keyboardShortcut(Self.createShortcut)
                     .disabled(!draft.canCreate || isCreating)

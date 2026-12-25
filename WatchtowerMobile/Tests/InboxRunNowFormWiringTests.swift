@@ -92,7 +92,12 @@ final class InboxRunNowFormWiringTests: XCTestCase {
 
         let press = Task { await InboxRunNow.send(model, form: nil, center: center) }
         try await poll({ hub.requests.count == 1 }, "Run Now queued")
-        XCTAssertEqual(hub.requests.first, model.request(.runNow, requestID: try XCTUnwrap(hub.requests.first?.requestID)))
+        // The tap's press id is the center's (`InboxCenter.press`); the rest is the model's request as today.
+        let pressID = try XCTUnwrap(hub.requests.first?.pressID)
+        XCTAssertEqual(
+            hub.requests.first,
+            InboxPress.withPressID(model.request(.runNow, requestID: try XCTUnwrap(hub.requests.first?.requestID)), pressID)
+        )
         XCTAssertNil(hub.requests.first?.params.input)
         hub.transport.settle(actionID: "act-1", .applied(result: nil))
         await press.value

@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -32,6 +33,10 @@ type testParams struct {
 	Note   string `json:"note"`
 	Fail   bool   `json:"fail"`   // fn returns a fault after its insert
 	Refuse bool   `json:"refuse"` // fn refuses with CodeChanged after its insert
+	// Target and Verb are what the replicated commands' Spec.PressKeyFor
+	// reads (holderFixture).
+	Target string `json:"target,omitempty"`
+	Verb   string `json:"verb,omitempty"`
 }
 
 type testResult struct {
@@ -50,6 +55,7 @@ type fixture struct {
 	t        *testing.T
 	d        *db.DB
 	tower    *Tower
+	runsMu   sync.Mutex // two deliveries may run handlers at once
 	runs     map[string]int
 	changed  [][]string
 	seenOnce string // the ledger state test.once saw before acting
@@ -105,17 +111,17 @@ func newFixtureWith(t *testing.T, extra func(r *Registry, o *Options)) *fixture 
 		return res.(testResult), nil
 	}
 	Register(r, "test.read", func(ctx context.Context, c *Ctx, _ struct{}) (readResult, error) {
-		f.runs["test.read"]++
+		f.ran("test.read")
 		var n int
 		err := c.DB.QueryRowContext(ctx, `SELECT COUNT(*) FROM test_rows`).Scan(&n)
 		return readResult{Rows: n}, err
 	}, Spec{Read: true, ChangeTables: []string{"test_rows"}})
 	Register(r, "test.guarded", func(ctx context.Context, c *Ctx, p testParams) (testResult, error) {
-		f.runs["test.guarded"]++
+		f.ran("test.guarded")
 		return insert(ctx, c, p)
 	}, Spec{Idempotent: true, ChangeTables: []string{"test_rows"}})
 	Register(r, "test.once", func(ctx context.Context, c *Ctx, p testParams) (testResult, error) {
-		f.runs["test.once"]++
+		f.ran("test.once")
 		row, err := c.DB.GetTowerRequest(ctx, p.RequestID)
 		if err != nil {
 			return testResult{}, err
@@ -142,6 +148,13 @@ func newFixtureWith(t *testing.T, extra func(r *Registry, o *Options)) *fixture 
 	f.opts = o
 	f.tower = New(d, o)
 	return f
+}
+
+// ran counts one run of command's handler.
+func (f *fixture) ran(command string) {
+	f.runsMu.Lock()
+	defer f.runsMu.Unlock()
+	f.runs[command]++
 }
 
 func (f *fixture) call(command string, params any) api.Response {

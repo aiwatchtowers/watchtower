@@ -101,10 +101,16 @@ final class InboxCenter {
     private(set) var inflight: [String: ActRequest] = [:]
     /// Each press's last answer that was not `ok` (a refusal, unknown, a local failure), by key.
     private(set) var answered: [String: Answer] = [:]
+    /// Queued presses this hub refused `not_holder` whose `reroute` waits on the lease, by action id: their rows read
+    /// busy meanwhile, so no Retry sends the press a second time while the reroute may still send it (#3277).
+    private(set) var rerouting: [String: ActRequest] = [:]
     /// The replica's `inbox_act` rows.
     private(set) var actions: [PendingAction] = []
     /// The outbox's Inbox lines: the `inbox_act` rows still on their way, and the ones it could not deliver.
     private(set) var outbox = InboxOutboxModel()
+    /// Presses whose resend the workspace declined in a way that keeps the refusal here with its Retry
+    /// (`keepRefusal`), by press id: read once by the queued reroute that asked.
+    @ObservationIgnored private var keptRefusals: Set<String> = []
     /// The screenshot tour's row states.
     private(set) var tourRows: [String: InboxRowState] = [:]
     /// A mark-read the hub applied (not `already`), shown pressed on its row until its own card settles it: read,
@@ -144,6 +150,9 @@ final class InboxCenter {
     /// (`reroute`): true when the Inbox on screen is another hub's and said so (`AppEnvironment.queuedPressDropped`),
     /// so the row's refusal here goes; false keeps it on this hub's row, with Retry.
     @ObservationIgnored var queuedPressDropped: @MainActor () -> Bool = { false }
+    /// A press applied here (its live `ok` or its applied echo), by its `press_id`: the workspace clears the other
+    /// hub's kept refusal of the same press (`forgetPress`), whose Retry would only be answered from the record.
+    @ObservationIgnored var pressApplied: (@MainActor (String) -> Void)?
     @ObservationIgnored private var tasks: [Task<Void, Never>] = []
     @ObservationIgnored private var observation: ResilientObservation?
     @ObservationIgnored private var replica = InboxReplicaSnapshot()
@@ -226,6 +235,7 @@ final class InboxCenter {
         if let tour = tourRows[row] { return tour }
         if let request = inflight.values.first(where: { InboxPress.row(of: $0) == row }) { return .busy(request) }
         if let wait = awaitingFeed[row] { return .busy(wait.request) }
+        if let request = rerouting.values.first(where: { InboxPress.row(of: $0) == row }) { return .busy(request) }
         if let newest = actions.filter({ InboxPress.row(of: $0) == row }).max(by: { $0.createdAt < $1.createdAt }),
            let request = InboxPress.request(of: newest) {
             switch newest.state {
@@ -234,7 +244,12 @@ final class InboxCenter {
                 switch InboxActSettlement.of(newest, hubName: hubName()) {
                 case .unknown?: return .unknown
                 case let .notDelivered(sentence)?: return .refused(sentence, .outbox(actionID: newest.id, request))
-                case let .refused(_, sentence)?: return .refused(sentence, .resend(request, dismiss: newest.id))
+                case let .refused(code, sentence)?:
+                    // A `not_holder` refusal wrote nothing, but the press may have applied on the other hub: its
+                    // Retry is the same press (a row from before press ids keys it by its request id, as `reroute`
+                    // does). Any other refusal's Retry is a new press.
+                    let pressID = code == .notHolder ? (request.pressID ?? request.requestID) : nil
+                    return .refused(sentence, .resend(InboxPress.withPressID(request, pressID), dismiss: newest.id))
                 case .applied?, nil: break
                 }
             }
@@ -421,14 +436,23 @@ final class InboxCenter {
     /// Returns false when nothing was sent (the row busy, unknown or not delivered), and for a resend also when it
     /// never reached the outbox (a local write failure) or was refused `not_holder` here too, so the refusal settles
     /// on the hub that refused first instead of dropping the press.
+    /// Each tap gets one `press_id` (shared press key spec §4.1), unless `request` names one already (a Retry, a
+    /// resend) or the row keeps a `not_holder` refusal of the same press (`InboxPress.key`), which may still apply on
+    /// the other hub: every send of it carries that id, so the towers apply the press once however often it is sent.
     @discardableResult
-    func press(_ request: @escaping @Sendable (String) -> ActRequest, isResend: Bool = false) async -> Bool {
+    func press(_ pressed: @escaping @Sendable (String) -> ActRequest, isResend: Bool = false) async -> Bool {
+        let pressID = pressed("").pressID ?? keptPressID(for: pressed("")) ?? UUID().uuidString.lowercased()
+        let request: @Sendable (String) -> ActRequest = { InboxPress.withPressID(pressed($0), pressID) }
         let probe = request("")
         let key = InboxPress.key(of: probe)
         let row = InboxPress.row(of: probe)
         let pressedAt = pressClock()
         switch rowState(row) {
-        case .busy?, .unknown?:
+        case let .busy(busy)?:
+            // A resend of the press this hub is already sending (the same `press_id`) is on its way here: sent. A row
+            // busy only with a reroute of it away from here (`rerouting`) delivers nothing here, so that is not sent.
+            return isResend && busy.pressID == probe.pressID && !onlyRerouting(row)
+        case .unknown?:
             return false
         case .refused(_, .outbox)?:
             // Not delivered: the row's only action is its named Retry (`retry`), the same request_id; any other
@@ -465,12 +489,14 @@ final class InboxCenter {
                 inflight[key] = probe
                 let resent = await resend(InboxPress.resent(probe, requestID: original), pressedAt)
                 inflight[key] = nil
+                // A live press keeps its refusal here whatever the workspace said (`answer` below).
+                keptRefusals.remove(pressID)
                 if resent {
                     resentOn(original)
                     return true
                 }
             }
-            answer(key, probe, .refused(refusal.sentence))
+            answer(key, probe, .refused(refusal.sentence), keepsPress: refusal.code == .notHolder)
             if refusal.code == .notHolder, isResend {
                 // The lease moved again: nothing was written here either, so the press was not sent. The refusing hub
                 // keeps its row; this hub's failed row goes, or a relaunch would send the press on from here as well.
@@ -478,13 +504,13 @@ final class InboxCenter {
                 return false
             }
         case .unknown:
-            answer(key, probe, .unknown)
+            answer(key, probe, .unknown, keepsPress: false)
         case let .failed(failure) where failure.kind == .down:
             // The client stopped waiting (its write limit) while the action still sits in the outbox: its replica
             // row shows it busy, and its settlement shows on the row whenever it comes.
             break
         case let .failed(failure):
-            answer(key, probe, .refused(failure.sentence))
+            answer(key, probe, .refused(failure.sentence), keepsPress: false)
         }
         // A resend counts as sent only once the holder queued it: a refusal before its outbox (a local write
         // failure) leaves the refusing hub's row as the press's only record, so `resentOn` must not dismiss it.
@@ -507,8 +533,9 @@ final class InboxCenter {
             if let dismiss { forget(dismiss) }
             let row = InboxPress.row(of: request)
             answered = answered.filter { InboxPress.row(of: $0.value.request) != row }
+            // The refusal's press id, when it kept one (`answer`, `rowState`): the same press sent again.
             await press { requestID in
-                ActRequest(requestID: requestID, target: request.target, verb: request.verb, params: request.params)
+                ActRequest(requestID: requestID, pressID: request.pressID, target: request.target, verb: request.verb, params: request.params)
             }
         }
     }
@@ -524,19 +551,54 @@ final class InboxCenter {
         }
     }
 
+    /// The press applied on the other hub of the workspace (`pressApplied` there): its refusal kept here goes, with
+    /// its failed replica row, so no Retry is left to send it again. A reroute of it still waiting is let go: its row
+    /// no longer reads busy, and its end (sent or not) says nothing (`reroute`).
+    func forgetPress(_ pressID: String) {
+        answered = answered.filter { $0.value.request.pressID != pressID }
+        keptRefusals.remove(pressID)
+        // A row without a press id of its own stands for it by its request id (`reroute`, `rowState`'s Retry), rerouted
+        // now or kept after its reroute: its row goes too.
+        let rerouted = Set(rerouting.filter { $0.value.pressID == pressID }.keys)
+        rerouting = rerouting.filter { !rerouted.contains($0.key) }
+        for row in actions where row.state == .failed
+            && (rerouted.contains(row.id) || InboxPress.request(of: row).map { $0.pressID ?? $0.requestID } == pressID) {
+            forget(row.id)
+        }
+    }
+
+    /// The press id a `not_holder` refusal on the row keeps for the same press (`rowState`'s Retry); nil otherwise.
+    private func keptPressID(for request: ActRequest) -> String? {
+        guard case let .refused(_, .resend(kept, _))? = rowState(InboxPress.row(of: request)),
+              InboxPress.key(of: kept) == InboxPress.key(of: request) else { return nil }
+        return kept.pressID
+    }
+
+    /// The row reads busy only because a reroute of its press waits (no press on its way here, none waiting on the
+    /// feed, no queued row).
+    private func onlyRerouting(_ row: String) -> Bool {
+        rerouting.values.contains { InboxPress.row(of: $0) == row }
+            && !inflight.values.contains { InboxPress.row(of: $0) == row } && awaitingFeed[row] == nil
+            && !actions.contains { $0.state == .pending && InboxPress.row(of: $0) == row }
+    }
+
     /// A failed replica row the row no longer shows: dismissed from the replica too.
     private func forget(_ actionID: String) {
         dismissRow(actionID)
         actions.removeAll { $0.id == actionID }
     }
 
-    private func answer(_ key: String, _ request: ActRequest, _ state: TowerActionState) {
+    /// `keepsPress`: the answer's Retry is the same press (a `not_holder` refusal, which wrote nothing here while the
+    /// press may apply on the other hub); otherwise the press id goes, so the owner's next press is a new one.
+    private func answer(_ key: String, _ request: ActRequest, _ state: TowerActionState, keepsPress: Bool) {
         answers += 1
-        answered[key] = Answer(request: request, state: state, seq: answers)
+        let kept = keepsPress ? request : InboxPress.withPressID(request, nil)
+        answered[key] = Answer(request: kept, state: state, seq: answers)
     }
 
     /// An `ok`: the row's earlier failures go (from the replica too), and a hiding verb hides it.
     private func succeeded(_ request: ActRequest, already: Bool) {
+        if let pressID = request.pressID { pressApplied?(pressID) }
         let row = InboxPress.row(of: request)
         answered = answered.filter { InboxPress.row(of: $0.value.request) != row }
         for failed in actions where failed.state == .failed && InboxPress.row(of: failed) == row {
@@ -636,7 +698,10 @@ final class InboxCenter {
     /// sent once to the holder as `press` sends a live refusal on (`resendNotHolder`: the same card, a free row,
     /// within the overlay's expiry after the row's creation); sent, the failed row here is dismissed. Not sent, it is
     /// dropped visibly: the Inbox on screen says a queued press was not applied (`queuedPressDropped`), and the row
-    /// here is dismissed then, so a relaunch does not say it again. A press still waiting resends itself (`press`).
+    /// here is dismissed then, so a relaunch does not say it again. Except while the pair's `press_ids` support is not
+    /// confirmed (a skew, a heartbeat not heard), or past its time while the other hub holds a resend of it (a
+    /// replay after the app was killed): the workspace then keeps the refusal here with its Retry (`keepRefusal`), on
+    /// a replay too, never inviting a new press. A press still waiting resends itself (`press`).
     /// An approval is never sent on (`carries`): its refusal stays on this hub's row, with Retry.
     /// The resend's request_id is the original's (`InboxPress.resent`): an app killed after the holder applied it but
     /// before the row here was dismissed sends it again on relaunch, and the holder's tower ledger answers that send
@@ -644,12 +709,27 @@ final class InboxCenter {
     private func reroute(_ row: PendingAction) {
         guard let resend = resendNotHolder, let request = InboxPress.request(of: row), request.verb != .approval else { return }
         let pressedRow = InboxPress.row(of: request)
-        guard !inflight.values.contains(where: { InboxPress.row(of: $0) == pressedRow }) else { return }
+        guard !inflight.values.contains(where: { InboxPress.row(of: $0) == pressedRow }), rerouting[row.id] == nil else { return }
+        // The row's own press id; a row queued before press ids has none, and its request id stands in (the same on
+        // every relaunch, so a reroute sent twice is one press).
+        let press = InboxPress.withPressID(request, request.pressID ?? request.requestID)
+        rerouting[row.id] = press
         Task { [weak self] in
-            let sent = await resend(InboxPress.resent(request, requestID: request.requestID), row.createdAt)
+            let sent = await resend(InboxPress.resent(press, requestID: request.requestID), row.createdAt)
             guard let self else { return }
-            if sent || queuedPressDropped() { forget(row.id) }
+            // Let go by `forgetPress` (the press applied on the other hub): its row is already gone, nothing to say.
+            guard rerouting.removeValue(forKey: row.id) != nil else { return }
+            // Not sent because the workspace keeps the refusal (a hub without `press_ids`, a heartbeat that never
+            // came): the row stays with its Retry, never dropped with the "not applied" line.
+            let kept = press.pressID.map { keptRefusals.remove($0) != nil } ?? false
+            if sent || (!kept && queuedPressDropped()) { forget(row.id) }
         }
+    }
+
+    /// The workspace did not send `pressID` on and its refusal must stay here with Retry (spec §2 skew, §5 heartbeat
+    /// that never came): a queued reroute then keeps the row instead of dropping it (`reroute`).
+    func keepRefusal(_ pressID: String) {
+        keptRefusals.insert(pressID)
     }
 
     /// Says the line `queuedPressDropped` asks for (the Inbox on screen is this hub's).
@@ -743,9 +823,18 @@ enum InboxPress {
     /// A `not_holder` press sent on to the holder (`InboxCenter.resendNotHolder`): the same press under a request_id
     /// derived from the refused one's, never a fresh one, so every send of it (the live resend, a relaunch's
     /// `reroute` of the refused row) is one request in the holder's tower ledger, which applies it once.
+    /// It carries the press's id (the original request id when the press has none), the key the towers dedupe by.
     static func resent(_ press: ActRequest, requestID: String) -> @Sendable (String) -> ActRequest {
         let resendID = "\(requestID):resend"
-        return { _ in ActRequest(requestID: resendID, target: press.target, verb: press.verb, params: press.params) }
+        let pressID = press.pressID ?? requestID
+        return { _ in ActRequest(requestID: resendID, pressID: pressID, target: press.target, verb: press.verb, params: press.params) }
+    }
+
+    /// `request` under `pressID` (nil: none).
+    static func withPressID(_ request: ActRequest, _ pressID: String?) -> ActRequest {
+        var request = request
+        request.pressID = pressID
+        return request
     }
 
     static func hides(_ request: ActRequest) -> Bool {

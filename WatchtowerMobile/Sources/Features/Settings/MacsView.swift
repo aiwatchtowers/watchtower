@@ -47,7 +47,8 @@ struct MacsView: View {
         guard let center else { return nil }
         return RelayCardModel(
             availability: availability, phase: center.phase, unconfirmedPurchase: center.unconfirmed != nil,
-            deletion: deletion?.state ?? .idle, hasIdentity: hasIdentity, subscription: subscription
+            deletion: deletion?.state ?? .idle, hasIdentity: hasIdentity, subscription: subscription,
+            noAnswer: center.readNoAnswer
         )
     }
 
@@ -102,6 +103,10 @@ struct MacsView: View {
         .sheet(item: $managing) { row in
             RelaySlotsView { managing = nil; linking.closeSlots() }
                 .task { await linking.manageSlots(for: row.id) }
+        }
+        // The link's slots screen ended by itself: a removal let the link go on, or the account's wipe took it.
+        .onChange(of: linking.relaySlots.finishing) { _, finishing in
+            if finishing == nil { managing = nil }
         }
     }
 
@@ -371,6 +376,8 @@ extension View {
 /// action. Texts and tones come from `RelayCardModel`.
 struct RelayCardView: View {
     let card: RelayCardModel
+    /// false keeps the towers row as text: the demo, and a link or unlink under way.
+    var managesTowers = true
     let act: (RelayCardModel.Action) -> Void
 
     var body: some View {
@@ -413,15 +420,11 @@ struct RelayCardView: View {
     private var content: some View {
         VStack(alignment: .leading, spacing: 0) {
             ForEach(card.rows, id: \.title) { row in
-                HStack(spacing: Spacing.medium) {
-                    // The value drops under the title when both do not fit (the largest text sizes).
-                    ViewThatFits(in: .horizontal) {
-                        cardRow(row, stacked: false)
-                        cardRow(row, stacked: true)
-                    }
-                    if card.line == nil, card.cardAction == .openSubscription {
-                        chevron
-                    }
+                if let action = row.action, managesTowers {
+                    Button { act(action) } label: { rowLine(row, opens: true).contentShape(Rectangle()) }
+                        .buttonStyle(.plain)
+                } else {
+                    rowLine(row, opens: card.line == nil && card.cardAction == .openSubscription)
                 }
             }
             if let line = card.line {
@@ -434,6 +437,19 @@ struct RelayCardView: View {
                     .foregroundStyle((card.actionEnabled ? PhoneTone.accent : PhoneTone.secondary).color)
                     .buttonStyle(.plain)
                     .disabled(!card.actionEnabled)
+            }
+        }
+    }
+
+    private func rowLine(_ row: RelayCardModel.Row, opens: Bool) -> some View {
+        HStack(spacing: Spacing.medium) {
+            // The value drops under the title when both do not fit (the largest text sizes).
+            ViewThatFits(in: .horizontal) {
+                cardRow(row, stacked: false)
+                cardRow(row, stacked: true)
+            }
+            if opens {
+                chevron
             }
         }
     }
