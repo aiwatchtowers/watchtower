@@ -875,7 +875,9 @@ private final class ViewReads: @unchecked Sendable {
             },
             transcriptMatches: { _ in try await self.read("matches") { [] } },
             people: {
-                try await self.read("people") { self.items.map { RecordingPeople(id: $0.id, names: self.names) } }
+                try await self.read("people") {
+                    self.items.map { RecordingPeople(id: $0.id, speakers: self.names, attendees: []) }
+                }
             },
             transcript: { _ in nil })
     }

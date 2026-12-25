@@ -1,8 +1,9 @@
 import Foundation
 import GRDB
 
-/// The Meetings tab's Google sign-in ends here, not in the tab: the owner may
-/// have left it, and Home and the sidebar follow the new account all the same.
+/// A Google sign-in ends here, not in the Meetings tab: the owner may have left
+/// it. Home and the sidebar follow the new account all the same, and an event
+/// link that waited for a calendar goes when none came.
 extension AppState {
     /// Gives `flow` its database, and hears of its end. The app's one flow
     /// (`GoogleConnectFlow.shared`) is made before any database is open.
@@ -14,6 +15,12 @@ extension AppState {
         }
         // Why the flow's own sign-in failed says nothing of the next one.
         googleAccountsViewModel?.onSignInStarted = { [weak flow] in flow?.error = nil }
+        // The accounts read themselves again and run `accountsChanged`.
+        googleAccountsViewModel?.onSignInEnded = { [weak self, weak flow] in
+            guard let self, let flow else { return }
+            let link = pendingCalendarEventID
+            Task { await self.rereadAndDropLink(link, google: flow) }
+        }
     }
 
     /// What a sign-in through the accounts does at its end (`accountsChanged`),
@@ -22,6 +29,10 @@ extension AppState {
         let link = pendingCalendarEventID
         // The accounts' own reload runs `accountsChanged`, unless it failed.
         if await googleAccountsViewModel?.refreshAsync(quiet: true) == nil { await accountsChanged() }
+        await rereadAndDropLink(link, google: flow)
+    }
+
+    private func rereadAndDropLink(_ link: String?, google flow: GoogleConnectFlow) async {
         await flow.calendar.checkStatusAsync()
         await calendarAccountsViewModel?.refreshAsync()
         dropLink(link, google: flow)

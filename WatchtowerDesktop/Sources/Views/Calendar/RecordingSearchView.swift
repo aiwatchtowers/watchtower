@@ -57,7 +57,7 @@ struct RecordingSearchView: View {
         HStack(spacing: 0) {
             VStack(spacing: 0) {
                 MeetingsHeader(search: model.isOpen || model.hasRecordings == true ? model : nil)
-                if model.hasRecordings != nil || model.state == .failed { notice }
+                if model.showsNotice { notice }
                 if model.isOpen {
                     searchRows
                 }

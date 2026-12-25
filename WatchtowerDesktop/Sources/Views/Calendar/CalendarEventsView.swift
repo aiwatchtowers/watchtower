@@ -335,14 +335,25 @@ struct CalendarEventsView: View {
     }
 
     private var signInWaitSpot: SignInWaitSpot {
-        Self.signInWaitSpot(appState.googleAccountsViewModel?.signIn, health: syncHealth)
+        Self.signInWaitSpot(appState.googleAccountsViewModel?.signIn, health: healthOnScreen)
+    }
+
+    /// `syncHealth` while the banner or the screen that tells it is there: the
+    /// search over the schedule has neither, and `connectNotice` not always.
+    private var healthOnScreen: CalendarSyncHealth {
+        let isTold = if let list = shownList {
+            shownPresence != .connected && list.showsNotice && !google.isRunning
+        } else {
+            showsConnectScreen || (shownPresence == .connected && appState.calendarViewModel != nil)
+        }
+        return isTold ? syncHealth : .ok
     }
 
     /// G4 (#2132): a Google sign-in no account banner carries waits at the
     /// top; when it fails, its error stays there (the banner shows its own).
     @ViewBuilder
     private func topSignInLine(_ vm: GoogleAccountsViewModel) -> some View {
-        if signInWaitSpot == .top || Self.showsSignInFailureAtTop(vm.failedSignIn, health: syncHealth) {
+        if signInWaitSpot == .top || Self.showsSignInFailureAtTop(vm.failedSignIn, health: healthOnScreen) {
             Group {
                 if signInWaitSpot == .top {
                     signInWaitLine(vm)

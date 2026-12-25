@@ -72,6 +72,8 @@ final class RecordingSearchModel {
     /// nil until the list was read: the no-calendar layout waits for it. A read
     /// that fails takes "no recordings" back.
     private(set) var hasRecordings: Bool? // swiftlint:disable:this discouraged_optional_boolean
+    /// The line over the list without a calendar waits for the list, or its failure.
+    var showsNotice: Bool { hasRecordings != nil || state == .failed }
     var openRecordingID: Int64?
     /// Counts the finished writes of a recording's screen. One can finish after
     /// the search closed, so the schedule watches this and reads again.
@@ -97,7 +99,10 @@ final class RecordingSearchModel {
 
     @ObservationIgnored private var peopleNumber = 0
     @ObservationIgnored private var peopleTask: Task<Void, Never>?
-    @ObservationIgnored private var peopleByID: [Int64: [String]]?
+    @ObservationIgnored private var speakersByID: [Int64: Set<String>]?
+    /// From the read that ended last, of the list or of the people: the filter
+    /// follows every refresh, and finds each name it has just offered.
+    @ObservationIgnored private var guestsByID: [Int64: [String]] = [:]
     /// The people were changed and not read since.
     @ObservationIgnored private var needsPeople = false
     /// The people read under way answers such a change; if it fails, the next
@@ -159,7 +164,7 @@ final class RecordingSearchModel {
         if !quietly, state == .failed, sections.isEmpty { state = .loading }
         needsArchive = true
         // Only names already read, or being read now, can be out of date.
-        let hasNames = peopleByID != nil || people == .loading
+        let hasNames = speakersByID != nil || people == .loading
         needsPeople = needsPeople || (peopleChanged && hasNames)
         startSearch()
         await settle()
@@ -194,7 +199,8 @@ final class RecordingSearchModel {
                 archiveDidLoad(current)
             }
             let query = RecordingQuery(text: text, filters: filters, now: now(), calendar: calendar)
-            let result = try await current.search(query, people: peopleByID, readers: readers)
+            let result = try await current.search(
+                query, speakers: speakersByID, guests: guestsByID, readers: readers)
             guard number == searchNumber else { return }
             show(result)
         } catch {
@@ -221,12 +227,13 @@ final class RecordingSearchModel {
 
     private func archiveDidLoad(_ loaded: RecordingArchive) {
         archive = loaded
+        guestsByID = loaded.guestsByID
         needsArchive = false
         hasRecordings = !loaded.items.isEmpty
         let ids = Set(loaded.items.map(\.id))
         if let openRecordingID, !ids.contains(openRecordingID) { self.openRecordingID = nil }
 
-        let hasNew = peopleByID.map { !ids.isSubset(of: $0.keys) } ?? false
+        let hasNew = speakersByID.map { !ids.isSubset(of: $0.keys) } ?? false
         if people != .notRead, needsPeople || hasNew { startPeopleRead() }
     }
 
@@ -270,15 +277,16 @@ final class RecordingSearchModel {
             let read = try await RecordingPeopleIndex.read(readers)
             guard number == peopleNumber else { return }
             peopleReadIsOwed = false
-            peopleByID = read.byID
+            speakersByID = read.speakersByID
+            guestsByID = read.guestsByID
             people = .names(read.names)
         } catch {
             guard number == peopleNumber else { return }
             Self.log.error("people read failed: \(error.localizedDescription)")
-            // A new recording needs no flag: its id is still missing in `peopleByID`.
+            // A new recording needs no flag: its id is still missing in `speakersByID`.
             // A failed first read owes nothing: the next one brings every name.
-            needsPeople = peopleByID != nil && (needsPeople || peopleReadIsOwed)
-            if peopleByID == nil { peopleReadIsOwed = false }
+            needsPeople = speakersByID != nil && (needsPeople || peopleReadIsOwed)
+            if speakersByID == nil { peopleReadIsOwed = false }
             people = .failed
             return
         }
@@ -393,8 +401,14 @@ private struct RecordingArchive: Sendable {
         return Self(items: items, entries: Dictionary(entries) { $1 })
     }
 
+    var guestsByID: [Int64: [String]] { entries.mapValues(\.attendees) }
+
+    /// `speakers` is nil until the people were read.
     func search(
-        _ query: RecordingQuery, people: [Int64: [String]]?, readers: RecordingSearchReaders
+        _ query: RecordingQuery,
+        speakers: [Int64: Set<String>]?,
+        guests: [Int64: [String]],
+        readers: RecordingSearchReaders
     ) async throws -> Result {
         let words = RecordingSearch.words(query.text)
         var transcriptIDs: [String: Set<Int64>] = [:]
@@ -406,8 +420,9 @@ private struct RecordingArchive: Sendable {
         var transcriptRows: Set<Int64> = []
         for item in items {
             try Task.checkCancellation()
-            guard let entry = entries[item.id],
-                  query.filters.allows(item, people: people?[item.id], now: query.now, calendar: query.calendar),
+            guard let entry = entries[item.id] else { continue }
+            let people = speakers.map { (guests[item.id] ?? []) + ($0[item.id] ?? []) }
+            guard query.filters.allows(item, people: people, now: query.now, calendar: query.calendar),
                   RecordingSearch.isMatch(
                     id: item.id, haystack: entry.haystack, words: words, transcriptIDs: transcriptIDs)
             else { continue }
@@ -470,12 +485,15 @@ private struct RecordingArchive: Sendable {
 
 /// Who is in each recording, and every name once, sorted.
 private struct RecordingPeopleIndex: Sendable {
-    let byID: [Int64: [String]]
+    let speakersByID: [Int64: Set<String>]
+    let guestsByID: [Int64: [String]]
     let names: [String]
 
     static func read(_ readers: RecordingSearchReaders) async throws -> Self {
         let people = try await readers.people()
         let names = Set(people.flatMap(\.names)).sorted { $0.localizedStandardCompare($1) == .orderedAscending }
-        return Self(byID: Dictionary(people.map { ($0.id, $0.names) }) { $1 }, names: names)
+        return Self(
+            speakersByID: Dictionary(people.map { ($0.id, $0.speakers) }) { $1 },
+            guestsByID: Dictionary(people.map { ($0.id, $0.attendees) }) { $1 }, names: names)
     }
 }

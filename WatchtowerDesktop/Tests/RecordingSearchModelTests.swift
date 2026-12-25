@@ -390,6 +390,26 @@ final class RecordingSearchModelTests: XCTestCase {
         XCTAssertEqual(ids(model), [1])
     }
 
+    /// The guests changed in the calendar. The 15 s refresh reads them, and the
+    /// speakers it does not read stay as they were.
+    func testThePersonFilterFollowsTheGuestsOfARefresh() async {
+        reads.add(1, title: "Guest", people: ["Anna Smith"])
+        reads.add(2, title: "Not yet a guest", people: ["Bob Lee"])
+        reads.add(3, title: "Speaker", speakers: ["Anna Smith"], people: ["Bob Lee"])
+        let model = await loadedModel()
+        await model.loadPeople()
+        model.filters.person = "Anna Smith"
+        await model.settle()
+        XCTAssertEqual(ids(model), [3, 1])
+
+        reads.setPeople(1, ["Bob Lee"])
+        reads.setPeople(2, ["Bob Lee", "Anna Smith"])
+        reads.setPeople(3, [])
+        await model.refresh()
+        XCTAssertEqual(ids(model), [3, 2])
+        XCTAssertEqual(reads.count("people"), 1)
+    }
+
     // MARK: The open recording
 
     func testOpenRecordingStaysWhenItsRowIsFilteredOut() async {
@@ -854,6 +874,8 @@ private final class FakeRecordingReads: @unchecked Sendable {
         var item: RecordingListItem
         var notes: String?
         var transcript: String
+        var speakers: [String]
+        /// The guests of its event.
         var people: [String]
     }
 
@@ -883,7 +905,9 @@ private final class FakeRecordingReads: @unchecked Sendable {
                 }
             },
             people: {
-                try await self.read("people") { $0.map { RecordingPeople(id: $0.key, names: $0.value.people) } }
+                try await self.read("people") {
+                    $0.map { RecordingPeople(id: $0.key, speakers: $0.value.speakers, attendees: $0.value.people) }
+                }
             },
             transcript: { id in try await self.read("transcript:\(id)") { $0[id]?.transcript } })
     }
@@ -926,6 +950,7 @@ private final class FakeRecordingReads: @unchecked Sendable {
         transcript: String = "",
         eventTitle: String? = nil,
         notes: String? = nil,
+        speakers: [String] = [],
         people: [String] = [],
         createdAt: String = "2026-05-14T09:00:00Z",
         isPrivate: Bool = false
@@ -933,7 +958,8 @@ private final class FakeRecordingReads: @unchecked Sendable {
         let item = RecordingListItem(
             id: id, eventID: nil, eventTitle: eventTitle, title: title, durationSec: 60, langStats: "{}",
             createdAt: createdAt, hasRecap: false, hasNotes: notes != nil, snippet: "", isPrivate: isPrivate)
-        lock.withLock { recordings[id] = Recording(item: item, notes: notes, transcript: transcript, people: people) }
+        let recording = Recording(item: item, notes: notes, transcript: transcript, speakers: speakers, people: people)
+        lock.withLock { recordings[id] = recording }
     }
 
     func remove(_ id: Int64) { lock.withLock { recordings[id] = nil } }

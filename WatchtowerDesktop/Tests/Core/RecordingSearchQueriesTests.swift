@@ -150,12 +150,10 @@ final class RecordingSearchQueriesTests: XCTestCase {
             try TestDatabase.insertMeetingTranscript(db, id: 2, segmentsJSON: "[broken")
             try TestDatabase.insertMeetingTranscript(db, id: 3, eventID: "evt-2")
             try TestDatabase.insertMeetingTranscript(db, id: 4, segmentsJSON: try segments([("Dana Lee", false)]))
-            XCTAssertEqual(try RecordingSearchQueries.fetchPeople(db), [
-                RecordingPeople(id: 1, names: ["Speaker 2", "Anna Smith", "bob@example.com"]),
-                RecordingPeople(id: 2, names: []),
-                RecordingPeople(id: 3, names: []),
-                RecordingPeople(id: 4, names: ["Dana Lee"])
-            ])
+            let people = try RecordingSearchQueries.fetchPeople(db)
+            XCTAssertEqual(people.map(\.id), [1, 2, 3, 4])
+            XCTAssertEqual(people.map(\.names), [["Speaker 2", "Anna Smith", "bob@example.com"], [], [], ["Dana Lee"]])
+            XCTAssertEqual(people.map(\.speakers), [["Speaker 2", "Anna Smith"], [], [], ["Dana Lee"]])
         }
     }
 

@@ -1,6 +1,7 @@
 import AppKit
 import GRDB
 import SwiftUI
+import UserNotifications
 import ViewInspector
 import WatchtowerCore
 import WatchtowerTestSupport
@@ -205,7 +206,98 @@ final class MeetingsNoCalendarViewTests: XCTestCase {
         XCTAssertNil(app.state.pendingCalendarEventID)
     }
 
+    /// The same for a sign-in of Settings, the Inbox or Reconnect.
+    func testALinkIsDroppedWhenASignInElsewhereFailsAfterTheTabWasLeft() async throws {
+        let app = try await makeApp()
+        let tab = host(app)
+        await pause.untilHeld()
+        let signIn = try await startSignInElsewhere(app)
+        app.state.pendingCalendarEventID = "evt-acme"
+        await settleScreen(tab)
+        await leaveTab(tab)
+        XCTAssertEqual(app.state.pendingCalendarEventID, "evt-acme")
+
+        await signIn.end(1)
+        await until("the link is dropped", in: tab) { app.state.pendingCalendarEventID == nil }
+    }
+
+    func testALinkWaitsWhenASignInElsewhereSucceedsAfterTheTabWasLeft() async throws {
+        let app = try await makeApp()
+        let tab = host(app)
+        await pause.untilHeld()
+        let signIn = try await startSignInElsewhere(app)
+        app.state.pendingCalendarEventID = "evt-acme"
+        await settleScreen(tab)
+        await leaveTab(tab)
+        try await landGoogleAccount(app)
+        await signIn.end(0)
+        await finishReads(app)
+        XCTAssertEqual(app.state.pendingCalendarEventID, "evt-acme")
+
+        screen.showsTab = true
+        await until("the event is open", in: tab) { self.isRecordingPaneShown(in: tab) }
+        XCTAssertNil(app.state.pendingCalendarEventID)
+    }
+
+    /// A tap on a meeting reminder shows its meeting, also over an open search.
+    func testAReminderTapOverTheSearchShowsItsEvent() async throws {
+        let app = try await makeApp(calendar: true)
+        let search = try XCTUnwrap(app.state.recordingSearch)
+        let tab = host(app)
+        search.open()
+        await until("the search is shown", in: tab) { !Self.views(PlainTextField.self, in: tab).isEmpty }
+        XCTAssertFalse(isRecordingPaneShown(in: tab))
+
+        await NotificationDelegate.route(
+            actionID: UNNotificationDefaultActionIdentifier,
+            userInfo: ["type": "meeting_reminder", "eventId": "evt-acme"],
+            appState: app.state, forwarded: false)
+        XCTAssertEqual(app.state.selectedDestination, .calendar)
+        await until("the event is open", in: tab) { self.isRecordingPaneShown(in: tab) }
+        XCTAssertFalse(search.isOpen)
+        await search.settle()
+    }
+
     // MARK: Sign-ins
+
+    /// Another calendar works, so the schedule shows with the banner of the broken
+    /// account. The search takes the banner away: what it said moves to the top.
+    func testReconnectKeepsItsProgressAndItsErrorInTheSearch() async throws {
+        let app = try await makeApp(calendar: true)
+        _ = try await app.pool.write {
+            try TestDatabase.insertGoogleAccount(
+                $0, email: "anna@example.com", calendarEnabled: true, status: "error", error: "token expired")
+        }
+        let accounts = addAccounts(to: app)
+        let search = try XCTUnwrap(app.state.recordingSearch)
+        let tab = host(app)
+        let line = SignInWaitCopy.google.line
+        try await withAccessibility {
+            await until("the banner", in: tab, turns: 5000) { Self.element("Reconnect", exactly: true, in: tab) != nil }
+            try press("Reconnect", in: tab)
+            let reconnect = try await signIn(of: accounts, in: app)
+            await until("the banner waits", in: tab, turns: 5000) { Self.count(line, in: tab) > 0 }
+            XCTAssertEqual(Self.count(line, in: tab), 1)
+
+            search.open()
+            await until("the search is shown", in: tab) { !Self.views(PlainTextField.self, in: tab).isEmpty }
+            await settleScreen(tab)
+            XCTAssertEqual(Self.count(line, in: tab), 1)
+            XCTAssertEqual(Self.count(SignInWaitCopy.google.cancelTitle, in: tab), 1)
+
+            await reconnect.end(1)
+            let error = try XCTUnwrap(accounts.error)
+            await until("the wait is over", in: tab, turns: 5000) { Self.count(line, in: tab) == 0 }
+            XCTAssertEqual(Self.count(error, in: tab), 1)
+
+            search.close()
+            await until("the banner is back", in: tab, turns: 5000) {
+                Self.element("Reconnect", exactly: true, in: tab) != nil
+            }
+            XCTAssertEqual(Self.count(error, in: tab), 1)
+        }
+        await search.settle()
+    }
 
     /// A first Google calendar changes no row of `calendar_accounts`, yet Home
     /// shows its calendar items and the owner is known at once.
@@ -848,6 +940,13 @@ final class MeetingsNoCalendarViewTests: XCTestCase {
             if let found = element(text, exactly: exactly, in: child as AnyObject) { return found }
         }
         return nil
+    }
+
+    /// How many texts or buttons say exactly `text`. An element that says it is
+    /// not looked into: its children only repeat it.
+    private static func count(_ text: String, in root: AnyObject) -> Int {
+        if element(text, exactly: true, in: root) === root { return 1 }
+        return (root.accessibilityChildren?() ?? []).reduce(0) { $0 + count(text, in: $1 as AnyObject) }
     }
 
     private static func views<V: NSView>(_ type: V.Type, in view: NSView) -> [V] {
