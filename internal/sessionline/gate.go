@@ -30,8 +30,9 @@ const BusyAfterSubmit = 30 * time.Second
 // Gate is the session condition for a line right before its paste, from the
 // session's state row (RunStartedAt set for the live run) and its agent's
 // capability row: hold is "" when the line may go, HoldNeedsApproval at a
-// permission prompt, HoldAgentBusy when the agent is neither idle nor
-// working, or works and its row does not TakesLineWhileWorking (an MCP form
+// permission prompt, HoldAgentBusy when the session's events are lost
+// (sessionstate.EventsLost), when the agent is neither idle nor working, or
+// works and its row does not TakesLineWhileWorking (an MCP form
 // it opens mid-turn would take the line). whileBusy reports a line that goes
 // while the agent works. A line just submitted holds too (JustSubmitted).
 func Gate(row sessionstate.Row, now time.Time) (hold string, whileBusy bool) {
@@ -47,6 +48,8 @@ func GateWith(row sessionstate.Row, now time.Time, caps sessionagent.Caps) (hold
 	switch {
 	case sessionstate.NeedsApproval(s):
 		return HoldNeedsApproval, false
+	case sessionstate.EventsLost(row):
+		return HoldAgentBusy, false
 	case !sessionstate.IsIdle(row, s) && !working:
 		return HoldAgentBusy, false
 	}
@@ -66,9 +69,11 @@ func JustSubmitted(submittedAt time.Time, row sessionstate.Row, now time.Time) b
 
 // Vouch is a delivery check's answer (PROJ-12, "the hooks vouch for the
 // run"): the Return goes only on a fresh read of a run whose hooks reported
-// and that shows no permission dialog; at a dialog the line answers it.
+// and that can show no permission dialog (sessionstate.MayShowDialog); at a
+// dialog the line answers it.
 func Vouch(row sessionstate.Row, s sessionstate.State, fresh bool) (fresh2, canSubmit, answersDialog bool) {
-	return fresh, fresh && sessionstate.HooksReported(row) && !sessionstate.NeedsApproval(s), sessionstate.NeedsApproval(s)
+	dialog := sessionstate.MayShowDialog(row, s)
+	return fresh, fresh && sessionstate.HooksReported(row) && !dialog, dialog
 }
 
 // Load reads the session's state row with runStarted (zero: no live run

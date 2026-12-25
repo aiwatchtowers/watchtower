@@ -49,7 +49,9 @@ func TestOpenCodeModuleInfo(t *testing.T) {
 	assert.True(t, c.Session.LaunchHooks, "the plugin runs the hooks, not the folder")
 	assert.False(t, c.Session.Analytics, "A1 flips it")
 	assert.NotNil(t, c.Session.StateEvents, "the registry JSON carries a list, never null")
-	assert.Equal(t, harness.PhoneCaps{}, c.Session.Phone())
+	assert.True(t, c.Session.MidturnInput, "L0-6: Enter after typed text while it works is a steer message")
+	assert.False(t, c.Session.TakesLineWhileWorking(), "no capture shows that every mid-turn form raises a state")
+	assert.Equal(t, harness.PhoneCaps{Input: true}, c.Session.Phone(), "a line goes in when idle; P4: no permission answer")
 
 	assert.True(t, has[harness.SessionAgent](h))
 	assert.False(t, has[harness.LLM](h))

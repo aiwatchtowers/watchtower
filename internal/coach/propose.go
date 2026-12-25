@@ -209,18 +209,19 @@ type textKey struct {
 }
 
 // keyOf normalises a destination's identity: wb only for per-workbench texts,
-// prompt only for prompt additions, skill only for skill destinations.
+// prompt only for prompt additions, skill only for skill destinations, one
+// dest for the destinations that share a file (textOf).
 func keyOf(dest string, wb int64, prompt, skill string) textKey {
-	if globalDestinations[dest] {
+	if isGlobal(dest) {
 		wb = 0
 	}
 	if dest != DestPromptAdd {
 		prompt = ""
 	}
-	if !skillDestinations[dest] {
+	if !isSkill(dest) {
 		skill = ""
 	}
-	return textKey{dest, wb, prompt, skill}
+	return textKey{textOf(dest), wb, prompt, skill}
 }
 
 // weeklyOpen counts the open proposals that hold a weekly slot: a chat
@@ -560,10 +561,7 @@ func ValidateAfter(t CurrentText, after string) error {
 	case DestSession, DestProcedure, DestChat, DestClaudeMDUser,
 		DestClaudeSkillUser, DestCodexSkillUser, DestCodexAgentsMDUser,
 		DestRepoClaudeMD, DestRepoAgentsMD, DestRepoClaudeSkill, DestRepoCodexSkill, DestRepoWorkflow:
-		if t.Budget > 0 && utf8.RuneCountInString(strings.TrimSpace(after)) > t.Budget {
-			return fmt.Errorf("the text is over its budget of %d characters", t.Budget)
-		}
-		return nil
+		return checkBudget(t, after)
 	case DestPromptAdd:
 		if err := PromptAdditionRefusal(t.PromptID); err != nil {
 			return err
@@ -622,7 +620,18 @@ func ValidateAfter(t CurrentText, after string) error {
 		}
 		return nil
 	}
+	if _, ok := harnessFileOf(t.Destination); ok {
+		return checkBudget(t, after)
+	}
 	return fmt.Errorf("unknown destination %q", t.Destination)
+}
+
+// checkBudget refuses an after-text over the destination's budget.
+func checkBudget(t CurrentText, after string) error {
+	if t.Budget > 0 && utf8.RuneCountInString(strings.TrimSpace(after)) > t.Budget {
+		return fmt.Errorf("the text is over its budget of %d characters", t.Budget)
+	}
+	return nil
 }
 
 // safeAllowVerbs is the coach's own allowlist for ~/.claude/settings.json

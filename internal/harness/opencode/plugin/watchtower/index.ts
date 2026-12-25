@@ -23,6 +23,7 @@ const STOP_HOOK_MS = 30_000 // the board check and the ask guard's model call
 const KILL_GRACE_MS = 2_000
 const SUBSCRIBE_TRIES = 5
 const SUBSCRIBE_RETRY_MS = 1_000
+const LOST_RETRY_MAX_MS = 60_000
 const CHILD_SILENCE_MS = 10 * 60_000
 const EVENT_LOG_CAP = 64 * 1024 * 1024
 const OUTPUT_CAP = 1024 * 1024
@@ -32,7 +33,7 @@ const TRUNCATED = '{"truncated":true}\n'
 
 type Obj = Record<string, any>
 type Result = { code: number; stdout: string; stderr: string }
-type Job = { kind: "hello" | "state" | "stop"; run: () => Promise<void> }
+type Job = { kind: "hello" | "state" | "stop" | "lost"; run: () => Promise<void> }
 type Child = { running: boolean; silent: boolean; timer?: any }
 
 const text = (v: unknown): v is string => typeof v === "string" && v !== ""
@@ -191,7 +192,9 @@ export default {
     // drops the stop guard of the last.
     let jobs: Job[] = []
     let draining = false
+    let lost = false // see streamLost
     function enqueue(job: Job) {
+      if (lost) return
       if (job.kind === "state" && jobs.at(-1)?.kind === "state") jobs.pop()
       jobs.push(job)
       if (!draining) void drain()
@@ -206,6 +209,34 @@ export default {
 
     const sendState = async (type: string, data: Obj, extra: Obj) => void (await answer("session-state", envelope(type, data, extra), HOOK_MS))
     const setState = (type: string, data: Obj, state: "working" | "approval" | "idle") => enqueue({ kind: "state", run: () => sendState(type, data, { state }) })
+
+    let retry: any // the one pause under way: the subscription's, then the lost report's
+    const pause = (ms: number) => new Promise<void>((next) => {
+      retry = setTimeout(next, ms)
+      retry?.unref?.()
+    })
+    // streamLost: no event will come, so nothing here can tell idle from a
+    // permission prompt. The row says so ("working, not watched"), which holds
+    // Watchtower's lines, and no later state of this run replaces it: what the
+    // timers and the last stop guard still think is a guess, and so is a state
+    // still in the queue. One already being sent lands before the report.
+    function streamLost(why: string) {
+      log("subscribe", `the event stream is lost, the row's state is no longer updated: ${why}`)
+      dropGuard()
+      jobs = jobs.filter((j) => j.kind !== "state")
+      if (SESSION_ID) enqueue({ kind: "lost", run: reportLost })
+      lost = true
+    }
+    // Until this report lands the row may still say idle, so it is sent until
+    // it does. A hook that recorded nothing says why on stderr and exits 0.
+    async function reportLost() {
+      for (let wait = SUBSCRIBE_RETRY_MS; !stop.signal.aborted; wait = Math.min(2 * wait, LOST_RETRY_MAX_MS)) {
+        const r = await run("session-state", envelope("event.stream.lost", {}, { state: "lost" }), HOOK_MS)
+        if (stop.signal.aborted || (r?.code === 0 && !r.stderr.trim())) return
+        log("lost", `the lost event stream is not on the row yet, trying again: ${r?.stderr ?? "the hook did not run"}`)
+        await pause(wait)
+      }
+    }
 
     // ---- permission requests ----
 
@@ -460,16 +491,10 @@ export default {
 
     // A stream that ends is opened again; SUBSCRIBE_TRIES in a row without an
     // event end it for good (a stream that had events counts as the first). The tool and permission hooks go on without it.
-    let retry: any
     void (async () => {
       let why = ""
       for (let tries = 0; tries < SUBSCRIBE_TRIES; ) {
-        if (tries > 0) {
-          await new Promise<void>((next) => {
-            retry = setTimeout(next, SUBSCRIBE_RETRY_MS)
-            retry?.unref?.()
-          })
-        }
+        if (tries > 0) await pause(SUBSCRIBE_RETRY_MS)
         tries++
         why = "it ended"
         try {
@@ -482,7 +507,7 @@ export default {
         }
         if (stop.signal.aborted) return
       }
-      log("subscribe", `the event stream is lost, the row's state is no longer updated: ${why}`)
+      streamLost(why)
     })()
 
     // ---- hooks ----

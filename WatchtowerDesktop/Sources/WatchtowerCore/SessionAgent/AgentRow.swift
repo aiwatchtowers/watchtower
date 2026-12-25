@@ -62,6 +62,9 @@ package struct AgentRow: Decodable, Equatable, Sendable {
         /// `launch-args` writes files for one session, and the session's run
         /// records its own start (Go's `harness.SessionPreparer`).
         package var preparesSession: Bool = false
+        /// A plugin of ours, loaded into each session, runs its hooks (Go's
+        /// `harness.Caps.HookPlugin`).
+        package var hookPlugin: Bool = false
 
         init() {}
 
@@ -73,6 +76,7 @@ package struct AgentRow: Decodable, Equatable, Sendable {
             quota = c.value("quota", false)
             unguarded = c.value("unguarded", false)
             preparesSession = c.value("prepares_session", false)
+            hookPlugin = c.value("hook_plugin", false)
         }
     }
 

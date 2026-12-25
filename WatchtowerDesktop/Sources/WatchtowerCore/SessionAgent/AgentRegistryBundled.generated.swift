@@ -103,8 +103,8 @@ enum AgentRegistryBundled {
       "interrupt_signal": "none",
       "idle_signal": false,
       "permission_wait": false,
-      "midturn_input": false,
-      "phone_input": false,
+      "midturn_input": true,
+      "phone_input": true,
       "elicitation": false,
       "registry_probe": false,
       "compressed_transcript": false,
@@ -548,8 +548,8 @@ enum AgentRegistryBundled {
           "interrupt_signal": "none",
           "idle_signal": false,
           "permission_wait": false,
-          "midturn_input": false,
-          "phone_input": false,
+          "midturn_input": true,
+          "phone_input": true,
           "elicitation": false,
           "registry_probe": false,
           "compressed_transcript": false,
@@ -567,7 +567,8 @@ enum AgentRegistryBundled {
         "assistant_connectors": false,
         "quota": false,
         "unguarded": true,
-        "prepares_session": true
+        "prepares_session": true,
+        "hook_plugin": true
       },
       "setup": {
         "version": null,

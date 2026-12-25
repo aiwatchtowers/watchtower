@@ -81,6 +81,9 @@ final class SessionLineDelivery {
         case stateReadFailed
         /// The session waits on a permission prompt.
         case needsApproval
+        /// Watchtower lost the agent's events: a permission prompt may be up
+        /// with nobody to tell.
+        case eventsLost
         /// The line's own gate held it.
         case gate
     }
@@ -89,6 +92,8 @@ final class SessionLineDelivery {
     enum HeldEvent: Equatable {
         /// Its session still waits on a permission prompt: not tried.
         case awaitingApproval
+        /// Watchtower lost its session's events: not tried, for this run.
+        case eventsLost
         /// Tried: where it went (`.held`/`.queued`: still held).
         case tried(Delivery)
     }
@@ -116,6 +121,11 @@ final class SessionLineDelivery {
     /// `SessionAgentStatus` is `needsApproval`): a line is held, never
     /// typed into the prompt.
     var needsApproval: (_ sessionID: Int64) -> Bool = { _ in false }
+    /// Whether Watchtower lost the session's events in this run
+    /// (`SessionAgentStatus.eventsLost`): a permission prompt may be up with
+    /// nobody to tell, so a line is held as for `needsApproval`, and no
+    /// Return follows a paste made before the loss was known.
+    var eventsLost: (_ sessionID: Int64) -> Bool = { _ in false }
     /// Whether the session's hooks reported during its current run — a
     /// state, or the mark of a run the agent has not turned to yet
     /// (`SessionAgentStatus.hooksReported`, board #396): only then may a
@@ -238,6 +248,7 @@ final class SessionLineDelivery {
     /// reads and changes that no delivery made itself (the app's wiring).
     func follow(_ agentStates: SessionAgentStateCenter?) {
         needsApproval = { [weak agentStates] id in agentStates?.statuses[id]?.state.kind == .needsApproval }
+        eventsLost = { [weak agentStates] id in agentStates?.statuses[id]?.eventsLost == true }
         hasHookState = { [weak agentStates] id in agentStates?.statuses[id]?.hooksReported == true }
         // A failed read (or no states at all) vouches for nothing: no Return.
         refreshStates = { [weak agentStates] in await agentStates?.poll() ?? false }
@@ -345,6 +356,12 @@ final class SessionLineDelivery {
               !isGoing(held.key, sessionID: held.sessionID) else { return }
         if needsApproval(held.sessionID) {
             held.onEvent(.awaitingApproval)
+            return
+        }
+        // The run it was held for may be over: then it goes the way of any
+        // held line of an ended run, below.
+        if eventsLost(held.sessionID), terminalCenter?.runs[held.sessionID] == held.run {
+            held.onEvent(.eventsLost)
             return
         }
         // Taken before any wait, so an overlapping call never sends it twice.
@@ -488,17 +505,25 @@ final class SessionLineDelivery {
         guard let center = terminalCenter, center.liveIDs.contains(sessionID), center.runs[sessionID] == run else {
             return .noSession
         }
-        if !fresh || needsApproval(sessionID) {
-            NSLog("%@: session %lld: %@ held — %@", key.logSource, sessionID, key.logNoun,
-                  fresh ? "permission prompt (needsApproval)" : "state read failed")
-            holdCauses[key] = fresh ? .needsApproval : .stateReadFailed
+        let cause: HoldCause? = if !fresh {
+            .stateReadFailed
+        } else if needsApproval(sessionID) {
+            .needsApproval
+        } else if eventsLost(sessionID) {
+            .eventsLost
+        } else {
+            nil
+        }
+        if let cause {
+            NSLog("%@: session %lld: %@ held — %@", key.logSource, sessionID, key.logNoun, cause.logReason)
+            holdCauses[key] = cause
             return .held
         }
         switch gate?(sessionID) ?? .go {
         case .go:
             return nil
         case .hold:
-            NSLog("%@: session %lld: %@ held — its own condition", key.logSource, sessionID, key.logNoun)
+            NSLog("%@: session %lld: %@ held — %@", key.logSource, sessionID, key.logNoun, HoldCause.gate.logReason)
             holdCauses[key] = .gate
             return .held
         case .drop:
@@ -539,10 +564,12 @@ final class SessionLineDelivery {
     /// Whether the line's Return may follow after the pause; the condition
     /// that withholds it is logged.
     private func mayReturn(key: LineKey, sessionID: Int64) -> Bool {
-        let withheld: String? = if !hasHookState(sessionID) {
+        let withheld: String? = if eventsLost(sessionID) {
+            HoldCause.eventsLost.logReason
+        } else if !hasHookState(sessionID) {
             "no hook state this run"
         } else if needsApproval(sessionID) {
-            "permission prompt (needsApproval)"
+            HoldCause.needsApproval.logReason
         } else {
             nil
         }
@@ -564,6 +591,18 @@ final class SessionLineDelivery {
         holdCauses[held.key] = nil
         queues[held.sessionID]?.removeAll { $0.order == held.order }
         if queues[held.sessionID]?.isEmpty == true { queues[held.sessionID] = nil }
+    }
+}
+
+extension SessionLineDelivery.HoldCause {
+    /// The app log's words for it.
+    fileprivate var logReason: String {
+        switch self {
+        case .stateReadFailed: "state read failed"
+        case .needsApproval: "permission prompt (needsApproval)"
+        case .eventsLost: "the agent's events are lost, a permission prompt may be up"
+        case .gate: "its own condition"
+        }
     }
 }
 

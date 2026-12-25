@@ -134,6 +134,25 @@ final class SessionControlTests: XCTestCase {
         XCTAssertEqual(try makeControl().lineCheck(session), .hold(.needsApproval))
     }
 
+    /// Lost events hold every line and the Esc, whatever kind the row reads:
+    /// a permission prompt may be up unseen.
+    func testLostEventsHoldBothLineChecksAndTheEsc() async throws {
+        let session = try await liveSession()
+        for kind in [SessionSwitcherPresentation.State.Kind.working, .stopped, .waitingOnAsk] {
+            statuses[session] = SessionAgentStatus(
+                sessionID: session, workbenchID: workbenchID, workbenchName: "acme", title: "Ship it",
+                state: .init(kind: kind, live: true, eventsLost: true), at: "2026-10-12T10:00:00.000Z"
+            )
+            let control = try makeControl()
+
+            XCTAssertEqual(control.lineCheck(session), .hold(.eventsLost), "\(kind)")
+            XCTAssertEqual(control.workchatLineCheck(session), .hold(.eventsLost), "\(kind)")
+            let interrupted = try await control.interrupt(session)
+            XCTAssertEqual(interrupted, .eventsLost, "\(kind)")
+        }
+        XCTAssertTrue(typed.isEmpty, "no Esc into a prompt nobody sees")
+    }
+
     func testLineHoldsAgentBusyWhenWorking() async throws {
         let session = try await liveSession()
         setState(session, .working)
@@ -479,6 +498,62 @@ final class SessionControlTests: XCTestCase {
 
         XCTAssertEqual(result, .sent)
         XCTAssertEqual(typed, [[0x1B]])
+    }
+
+    /// The states are read at Stop, not taken from the last poll: what was
+    /// stored since then sends no Esc.
+    func testInterruptReadsTheStateFresh() async throws {
+        let session = try await liveSession()
+        let newer: [(SessionSwitcherPresentation.State, SessionControl.InterruptResult)] = [
+            (.init(kind: .working, live: true, eventsLost: true), .eventsLost),
+            (.init(kind: .needsApproval, live: true), .awaitingApproval),
+            (.init(kind: .stopped, live: true), .notWorking)
+        ]
+        for (state, expected) in newer {
+            setState(session, .working)
+            delivery.refreshStates = { [self] in
+                statuses[session] = SessionAgentStatus(
+                    sessionID: session, workbenchID: workbenchID, workbenchName: "acme", title: "Ship it",
+                    state: state, at: "2026-10-12T10:00:00.000Z"
+                )
+                return true
+            }
+
+            let result = try await makeControl().interrupt(session)
+
+            XCTAssertEqual(result, expected)
+        }
+        XCTAssertTrue(typed.isEmpty, "no Esc")
+    }
+
+    func testInterruptSendsNothingAfterAFailedStateRead() async throws {
+        let session = try await liveSession()
+        setState(session, .working)
+        delivery.refreshStates = { false }
+
+        let result = try await makeControl().interrupt(session)
+
+        XCTAssertEqual(result, .stateReadFailed)
+        XCTAssertTrue(typed.isEmpty)
+    }
+
+    /// The Esc is for the run the owner stopped, not for the next one.
+    func testInterruptSendsNothingIntoARunStartedDuringTheRead() async throws {
+        let session = try await liveSession()
+        let stored = try await pool.read { try TerminalSessionQueries.fetch($0, id: session) }
+        let row = try XCTUnwrap(stored)
+        setState(session, .working)
+        delivery.refreshStates = { [self] in
+            processes[0].exit(0)
+            center.start(row, fresh: false)
+            return true
+        }
+
+        let result = try await makeControl().interrupt(session)
+
+        XCTAssertEqual(result, .notRunning)
+        XCTAssertTrue(center.liveIDs.contains(session), "the next run is up")
+        XCTAssertTrue(typed.isEmpty)
     }
 
     // MARK: - Permission

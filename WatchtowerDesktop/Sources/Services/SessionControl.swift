@@ -39,16 +39,17 @@ final class SessionControl {
 
     // MARK: - Line
 
-    enum LineHold: Equatable { case needsApproval, agentBusy, promptHasText }
+    enum LineHold: Equatable { case needsApproval, eventsLost, agentBusy, promptHasText }
     enum LineCheck: Equatable { case go, hold(LineHold), sessionGone }
 
     /// PROJ-16's session conditions right before a paste, read after a
     /// fresh state read: a session the states do not list was deleted; then
-    /// a permission prompt, a busy agent (or one turning to a line just
+    /// a permission prompt, lost events (a prompt may be up unseen), a busy agent (or one turning to a line just
     /// submitted), the owner's text in the prompt.
     func lineCheck(_ sessionID: Int64) -> LineCheck {
         guard let current = status(sessionID) else { return .sessionGone }
         if current.state.kind == .needsApproval { return .hold(.needsApproval) }
+        if current.eventsLost { return .hold(.eventsLost) }
         guard Self.isIdle(current), !justSubmitted(sessionID, status: current) else { return .hold(.agentBusy) }
         if terminalCenter.promptHoldsText(sessionID) { return .hold(.promptHasText) }
         return .go
@@ -58,7 +59,7 @@ final class SessionControl {
     /// works (Working, Agents working) does not hold the line, since Claude
     /// Code queues a line typed mid-turn and reads it at its next step, as
     /// in the terminal. A session not live, a run with no hook state yet, a
-    /// permission prompt, a line just submitted and text in the prompt
+    /// permission prompt, lost events, a line just submitted and text in the prompt
     /// still hold it. Used, in the Workchat and for the phone's lines (PROJ-16
     /// amended, ask #614), only for an agent whose capability row
     /// `takesLineWhileWorking` (Claude Code); every other kind (Codex: an MCP
@@ -66,6 +67,7 @@ final class SessionControl {
     func workchatLineCheck(_ sessionID: Int64) -> LineCheck {
         guard let current = status(sessionID) else { return .sessionGone }
         if current.state.kind == .needsApproval { return .hold(.needsApproval) }
+        if current.eventsLost { return .hold(.eventsLost) }
         guard Self.isIdle(current) || Self.isWorking(current) else { return .hold(.agentBusy) }
         if justSubmitted(sessionID, status: current) { return .hold(.agentBusy) }
         if terminalCenter.promptHoldsText(sessionID) { return .hold(.promptHasText) }
@@ -120,19 +122,38 @@ final class SessionControl {
 
     // MARK: - Interrupt
 
-    enum InterruptResult: Equatable { case sent, notRunning, notWorking, awaitingApproval }
+    enum InterruptResult: Equatable {
+        case sent, notRunning, notWorking, awaitingApproval, eventsLost
+        /// The states could not be read: nobody knows what an Esc would hit.
+        case stateReadFailed
+    }
 
     /// One Esc, only into a running session whose agent works and that
-    /// shows no permission prompt.
+    /// shows no permission prompt — nor may show one unseen (lost events).
+    /// The states are read here, not taken from the last poll, and the
+    /// checks run again after the last await, with nothing awaited between
+    /// them and the Esc: into the run the owner stopped, never the next one.
     func interrupt(_ sessionID: Int64) async throws -> InterruptResult {
-        guard terminalCenter.liveIDs.contains(sessionID) else { return .notRunning }
-        guard let current = status(sessionID), Self.isWorking(current) else { return .notWorking }
+        guard let run = terminalCenter.runs[sessionID] else { return .notRunning }
+        let fresh = await lineDelivery.refreshStates()
+        if let refused = interruptRefusal(sessionID, run: run, fresh: fresh) { return refused }
         // Claude Code draws a prompt before its hook reports it, so the
         // state above may still say Working: a pending request means a
         // prompt is on screen, and an Esc would reject it (spec §6).
         guard try await !hasPendingRequest(sessionID) else { return .awaitingApproval }
+        if let refused = interruptRefusal(sessionID, run: run, fresh: true) { return refused }
         guard terminalCenter.sendInterrupt(sessionID: sessionID) else { return .notRunning }
         return .sent
+    }
+
+    /// Why no Esc goes into `run` by the states as they are now; nil when it may.
+    private func interruptRefusal(_ sessionID: Int64, run: Int, fresh: Bool) -> InterruptResult? {
+        guard terminalCenter.liveIDs.contains(sessionID), terminalCenter.runs[sessionID] == run else { return .notRunning }
+        guard fresh else { return .stateReadFailed }
+        guard let current = status(sessionID) else { return .notWorking }
+        if current.state.kind == .needsApproval { return .awaitingApproval }
+        if current.eventsLost { return .eventsLost }
+        return Self.isWorking(current) ? nil : .notWorking
     }
 
     private func hasPendingRequest(_ sessionID: Int64) async throws -> Bool {

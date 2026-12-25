@@ -70,7 +70,8 @@ package struct SessionAgentStateRow: Decodable, FetchableRecord, Equatable, Send
     /// Why the session host's rollout watch cannot read this working codex
     /// row's rollout (migration 00175, Go writes): `missing`, `permission`,
     /// `compressed` or `unreadable`; nil = watched, or a database without
-    /// the column.
+    /// the column. A hook-plugin agent's row holds only `unreadable`, and
+    /// there it means `eventsLost`.
     package var agentWatchIssue: String?
     /// The highest round among the session's open asks hidden in the spec
     /// review author loop (`SpecLoopRoundSQL` in Go); 0 = none in the loop.
@@ -144,6 +145,18 @@ package struct SessionAgentStateRow: Decodable, FetchableRecord, Equatable, Send
 
     /// The row's agent; nil for a shell or a row built without a kind.
     package var agent: AgentKind? { kind.flatMap(AgentKind.init(rawValue:)) }
+
+    /// Watchtower lost this agent's events: its plugin reported (the mark's
+    /// one writer, Go `db.MarkHookPluginLost`) that the event stream is gone, so nobody can tell the session's state,
+    /// a permission prompt on screen included. The one reader of the pair
+    /// "hook-plugin agent + `unreadable`" here (Go `db.EventsLost`). The
+    /// stored code is `unreadable` because the column's CHECK has no code of
+    /// its own for it; a hook-plugin agent has no rollout, so the watch never
+    /// writes the code for one. Every screen and check reads this, never the
+    /// pair; the code shown is `lost`. Only a new run clears it.
+    package var eventsLost: Bool {
+        agentWatchIssue == "unreadable" && agent?.row?.caps.hookPlugin == true
+    }
 
     package enum CodingKeys: String, CodingKey {
         case id, title
@@ -276,8 +289,8 @@ package struct SessionAgentStatus: Equatable, Sendable {
             oldestAskID: row.openAsks > 0 ? row.oldestOpenAskID : nil,
             backgroundAgents: background?.agents ?? 0, backgroundShells: background?.shells ?? 0,
             openQuestionAsks: row.openQuestionAsks, openReviewAsks: row.openReviewAsks,
-            watchIssue: row.agentWatchIssue, specReviewRound: row.specReviewRound,
-            liveSubSessions: liveChildren
+            watchIssue: row.eventsLost ? "lost" : row.agentWatchIssue, specReviewRound: row.specReviewRound,
+            liveSubSessions: liveChildren, eventsLost: row.eventsLost
         )
     }
 
@@ -322,10 +335,11 @@ package struct SessionAgentStatus: Equatable, Sendable {
     }
 
     /// The row's hook state when it was written during the run started at
-    /// `startedAt`; nil otherwise.
+    /// `startedAt`; nil otherwise. Once the events are lost it reads working
+    /// whatever a late hook stored (Go `trustedHook`).
     package static func trustedHook(_ row: SessionAgentStateRow, startedAt: Date?) -> SessionAgentState? {
-        guard let stored = row.stored, writtenThisRun(row, startedAt: startedAt) else { return nil }
-        return stored
+        guard writtenThisRun(row, startedAt: startedAt) else { return nil }
+        return row.eventsLost ? .working : row.stored
     }
 
     /// Whether the row's `agent_state_at` was written during the run
@@ -340,7 +354,7 @@ package struct SessionAgentStatus: Equatable, Sendable {
     /// running, or finished/waiting on an ask/ready to check over a turn
     /// end) — where a hand-off may press Return.
     package var isAtPrompt: Bool {
-        guard state.live, at != nil else { return false }
+        guard state.live, at != nil, !eventsLost else { return false }
         switch state.kind {
         case .stopped, .failed, .finished, .waitingOnAsk, .readyToCheck, .background, .specReview,
              .subSessionsWorking: return true
@@ -350,8 +364,17 @@ package struct SessionAgentStatus: Equatable, Sendable {
 
     /// The session's hooks wrote during its current run — a hook state or
     /// the run's mark — so a permission prompt on screen would show as
-    /// `needsApproval`: an ask's answer may get its Return (PROJ-12).
-    package var hooksReported: Bool { at != nil || runMarked }
+    /// `needsApproval`: an ask's answer may get its Return (PROJ-12). Never
+    /// once the events are lost: a prompt would show nothing then.
+    package var hooksReported: Bool { !eventsLost && (at != nil || runMarked) }
+
+    /// `SessionAgentStateRow.eventsLost` (Go `sessionstate.EventsLost`).
+    package var eventsLost: Bool { state.eventsLost }
+
+    /// A permission prompt is on screen, or may be with nobody to tell: no
+    /// line is pasted, no Return and no Esc is sent (Go
+    /// `sessionstate.MayShowDialog`).
+    package var mayShowDialog: Bool { state.mayShowDialog }
 
     /// Whether this status still holds for a run started at `startedAt`:
     /// one without a trusted hook state always does, one with it only when
@@ -382,7 +405,8 @@ package struct SessionAgentStatus: Equatable, Sendable {
         shown.at = nil
         shown.state = .init(
             kind: kind, live: true, openAsks: state.openAsks, oldestAskID: state.oldestAskID,
-            openQuestionAsks: state.openQuestionAsks, openReviewAsks: state.openReviewAsks, liveSubSessions: state.liveSubSessions
+            openQuestionAsks: state.openQuestionAsks, openReviewAsks: state.openReviewAsks, liveSubSessions: state.liveSubSessions,
+            eventsLost: state.eventsLost
         )
         return shown
     }

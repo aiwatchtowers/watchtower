@@ -24,8 +24,8 @@ package struct AgentInputProfile: Sendable, Equatable {
     /// permission prompt whose async hook landed a little late.
     package let submitSettle: Duration
     /// Whether the owner's Backspace is known to erase one typed character,
-    /// so an erased draft frees the prompt (`DraftModel`): Claude Code's
-    /// only; otherwise any key leaves the draft inexact until a submit. Twin
+    /// so an erased draft frees the prompt (`DraftModel`): the
+    /// agent's own fact; otherwise any key leaves the draft inexact until a submit. Twin
     /// of Go `sessionhost.Profile.ExactDraft`.
     package let exactDraft: Bool
 

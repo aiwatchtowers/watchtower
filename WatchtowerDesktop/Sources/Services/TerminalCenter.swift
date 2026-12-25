@@ -251,6 +251,9 @@ final class TerminalCenter {
     /// Whether the session's agent shows a permission dialog right now (its
     /// agent status is `needsApproval`). Set by `WorkbenchesViewModel`.
     @ObservationIgnored var inputAnswersDialog: (_ sessionID: Int64) -> Bool = { _ in false }
+    /// Whether the session's events are lost (`SessionAgentStatus.eventsLost`):
+    /// `inputAnswersDialog` then holds for the rest of the run.
+    @ObservationIgnored var eventsLost: (_ sessionID: Int64) -> Bool = { _ in false }
     /// Session ids the owner focused, most recent last, without duplicates —
     /// fed to `TerminalSessionPolicy.activeSession`.
     private(set) var focusOrder: [Int64] = []

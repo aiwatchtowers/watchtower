@@ -285,6 +285,8 @@ struct SessionLineHint: View {
     let asks: OwnerAsksViewModel?
     /// How Watchman has the session; nil over its terminal.
     var heldBy: WatchmanArmedState?
+    /// The agent's events are lost: a line left typed says to look first.
+    private var eventsLost: Bool { center.eventsLost(session.id) }
 
     var body: some View {
         let shared = center.sharedPrompts.contains(session.id)
@@ -292,7 +294,7 @@ struct SessionLineHint: View {
         if center.states[session.id] != .running {
             EmptyView()
         } else if let hint = center.answerHints[session.id] {
-            AnswerReturnHint(hint: hint, shared: shared, agent: session.kind.agent, heldBy: heldBy) {
+            AnswerReturnHint(hint: hint, shared: shared, eventsLost: eventsLost, agent: session.kind.agent, heldBy: heldBy) {
                 // A held answer's Dismiss cancels its typing: the brief lists it.
                 if hint.isHeld, let asks {
                     asks.cancelHeldAnswers(sessionID: session.id)
@@ -318,10 +320,8 @@ struct SessionLineHint: View {
         let agent = session.kind.agent
         let note = if copied {
             OwnerAsksViewModel.copiedNote
-        } else if shared {
-            OwnerAsksViewModel.sentBesideTextNote(into: agent)
         } else {
-            OwnerAsksViewModel.sentNote(into: agent)
+            OwnerAsksViewModel.pastedNote(into: agent, besideText: shared, eventsLost: eventsLost)
         }
         return heldBy.map { WatchmanArmingCopy.takeBackFirst($0, note: note) } ?? note
     }
@@ -339,6 +339,7 @@ struct SessionLineHint: View {
 private struct AnswerReturnHint: View {
     let hint: TerminalCenter.AnswerHint
     let shared: Bool
+    let eventsLost: Bool
     /// The session's agent, named in the held text.
     let agent: AgentKind?
     let heldBy: WatchmanArmedState?
@@ -367,23 +368,24 @@ private struct AnswerReturnHint: View {
         switch hint {
         case .typed: "return"
         case .copied: "doc.on.clipboard"
-        case .held, .stillHeld, .queued: "hourglass"
+        case .held, .stillHeld, .heldEventsLost, .queued: "hourglass"
         }
     }
 
     private var text: String {
         switch hint {
         case .typed, .copied: heldBy.map { WatchmanArmingCopy.takeBackFirst($0, note: note) } ?? note
-        case .held, .stillHeld, .queued: note
+        case .held, .stillHeld, .heldEventsLost, .queued: note
         }
     }
 
     private var note: String {
         switch hint {
-        case .typed: shared ? OwnerAsksViewModel.answerTypedBesideTextNote : OwnerAsksViewModel.answerTypedNote
+        case .typed: OwnerAsksViewModel.answerTypedNote(besideText: shared, eventsLost: eventsLost)
         case .copied: OwnerAsksViewModel.answerCopiedNote
         case .held: OwnerAsksViewModel.answerHeldNote(for: agent)
         case .stillHeld: OwnerAsksViewModel.answerStillHeldNote
+        case .heldEventsLost: OwnerAsksViewModel.answerEventsLostNote(for: agent)
         case .queued: OwnerAsksViewModel.answerQueuedNote
         }
     }

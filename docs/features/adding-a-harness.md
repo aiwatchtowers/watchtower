@@ -59,6 +59,21 @@ change beyond its capability row.
    per-verb lines; switching them to the generic argv waits on the owner
    (guard WATCHMAN-05, the Desktop's install check and the Codex trust
    hashes read the exact lines).
+   **Typing into its terminal** is data of the module, never a check of its
+   name: `ComposerNewline`, `ComposerExactBackspace` and the `session.input`
+   row (`sessionhost.ProfileFor`, the Desktop's `AgentInputProfile`), with
+   its cases in `internal/sessionhost/testdata/draft_cases.json`, which Go
+   and Swift both run. Every line Watchtower types (an ask's answer, a phone
+   or Workchat line, `send_to_session`, bus and finish lines) goes through
+   the one host delivery: a bracketed paste, a pause, a Return. Over the
+   owner's draft it adds no Return, and a queued line is held with nothing
+   written. `MidturnInput` says that the agent takes a line while it works;
+   Watchtower sends one then only with `Elicitation` too (every form that
+   can open mid-turn raises a state), else the line waits for idle. OpenCode
+   has the first and not the second, as Codex. For OpenCode the paste is
+   assumed: the capture (L0-6) sent raw typed bytes, where CR submits and LF
+   breaks the line, and no bracketed paste. The tests prove the bytes the
+   host writes, not what OpenCode does with them.
 5. **Start**: a launch command, a not-found reason and message, and a wire
    value for the phone.
    An agent whose session id is not a UUID declares its format
@@ -176,6 +191,41 @@ change beyond its capability row.
    `TestOpenCodeRelaunchStoresTheFirstState`,
    `TestOpenCodeLaunchErrorAndHooksOrderByTime`; among the hooks
    `TestOpenCodeLateStateHookLoses`).
+   **A plugin that loses its events** says so. Nothing can then tell an idle
+   agent from one at a permission dialog, where a Return confirms. OpenCode's
+   plugin gives up after five subscriptions in a row (about 4 s) and sends
+   one last `session-state` hook, state `lost` (`harness.Event.StateLost`):
+   `db.MarkHookPluginLost` stores `working` with `agent_watch_issue =
+   unreadable`. On a hook-plugin kind that pair means "events lost" and
+   nothing else (`unreadable` is the stored code because the column's CHECK
+   has no other that fits; `SetAgentWatchIssue` and `ClearAgentWatchIssue`
+   skip those kinds). Never compare the pair yourself: ask `db.EventsLost` /
+   `sessionstate.EventsLost` in Go, `SessionAgentStateRow.eventsLost` in
+   Swift, or `MayShowDialog` where a check already asks for an approval
+   prompt. The wire and the tooltip use their own code, `lost`. Every line of
+   Watchtower's is held, before the paste and before the Return, and so is
+   the Esc of Interrupt; an automation's `session()` wait ends as
+   `not_watched`, and the row reads "Working · not watched" with its own
+   reason: start the session again. The owner's own
+   typing is untouched. The plugin reports no state after it, and only the
+   next run clears it (`StartHookPluginRun`); the paths:
+   - lost while idle, or before the first event: the row goes to the lost
+     state all the same;
+   - lost while working: the silent-child timers and a running stop guard are
+     stopped, so none says "idle" later; one already past its kill writes an
+     older stamp and loses;
+   - the report fails (a busy database, a hook that cannot start): it is sent
+     again, 1 s to 60 s apart, until it is stored. Until then, and during the
+     4 s of retries, the row keeps its last state and a line can still go;
+   - the agent or its plugin is killed: the run is over, nothing is typed into
+     it;
+   - the app or the hub starts again: the state is in the row, lines stay
+     held; the session host starts again: the run is gone with it, and the
+     next one clears the mark.
+   Tests: `plugin_test.ts` ("stream lost …", "the lost report fails …"),
+   `TestOpenCodeLostStreamHoldsEveryLine`,
+   `TestOpenCodeLostStreamHoldsThePhoneLine`,
+   `TestStartHookPluginRunMarksItsOwnRowOnly`.
 6. **Schema**: nothing. Since migration 00255 `terminal_sessions.kind`
    names no agent; the kind validator that `internal/harness/all` installs
    (`db.ValidateKind`) admits every registered module with a session and
@@ -192,7 +242,11 @@ change beyond its capability row.
    sign-in without a run), `ScreenRelay` (its screen starts behind
    `workbench <verb>`; hooks ask `Active`), `GatedChild` (the PATH of a chat
    child the permission gate answers for; required with `Caps.LLM.ChatGate`), `UserMCP` (its CLI registers MCP
-   servers for the user), and `Analytics.AnalyticsReport` (the report's
+   servers for the user), `CoachFolders` (a `Coach` whose files are plain
+   `AGENTS.md` and `skills/<name>/SKILL.md` in its own folders: name them, and
+   the coach's and the tuning session's destinations need no code of their
+   own; the Desktop's labels and the pinned set of
+   `TestCOACH01_HarnessDestinationsArePinned` do), and `Analytics.AnalyticsReport` (the report's
    per-agent advice text and cache rule).
 11. **Swift**: the Desktop's `AgentKind` case (in the registry's order) and
    its session adapter (`WatchtowerCore/SessionAgent/`, the one exhaustive

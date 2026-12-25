@@ -34,7 +34,7 @@ struct HandToSessionSheet: View {
                 ForEach(choices) { choice in
                     Text(Self.label(choice))
                         .tag(CodeHandoffTarget.session(choice.id))
-                        .selectionDisabled(choice.isWaitingForApproval)
+                        .selectionDisabled(choice.takesNoText)
                 }
                 ForEach(handoff.newSessionChoices(workbenchID: workbenchID)) { choice in
                     Text(choice.title)

@@ -61,7 +61,8 @@ func tuningDeps(cfg *config.Config) tuning.Deps {
 		Now: now,
 		CoachEnv: func() coach.Env {
 			home, _ := coachHome() // empty: the tuning tools refuse with "no home folder"
-			return coach.Env{Home: home, CodexHome: coach.CodexHomeFromEnv(), RepoState: coachRepoState()}
+			return coach.Env{Home: home, CodexHome: coach.CodexHomeFromEnv(), LoginEnv: coachLoginEnv,
+				RepoState: coachRepoState()}
 		},
 	}
 }

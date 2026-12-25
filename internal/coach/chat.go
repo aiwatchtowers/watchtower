@@ -53,7 +53,7 @@ func ValidateChatProposal(ctx context.Context, d *db.DB, e ChatEdit, env Env) (d
 		return db.CoachProposal{}, err
 	}
 	dest := e.Destination
-	if !chatDestinations[dest] && !repoDestinations[dest] {
+	if !isChatDestination(dest) {
 		return db.CoachProposal{}, refuse("destination %q cannot be edited from the chat", dest)
 	}
 	title, why := oneLine(e.Title), strings.TrimSpace(e.Why)
@@ -80,18 +80,18 @@ func ValidateChatProposal(ctx context.Context, d *db.DB, e ChatEdit, env Env) (d
 			return db.CoachProposal{}, err
 		}
 	}
-	if skillDestinations[dest] {
+	if isSkill(dest) {
 		if err := checkChatSkill(dest, e.Skill); err != nil {
 			return db.CoachProposal{}, err
 		}
 	}
-	if repoDestinations[dest] {
+	if isRepoFile(dest) {
 		if err := checkRepoChat(d, env, e); err != nil {
 			return db.CoachProposal{}, err
 		}
 	}
 	key := keyOf(dest, e.WorkbenchID, e.PromptID, e.Skill)
-	cur, err := ReadText(d, env, key.dest, key.wb, key.prompt, key.skill)
+	cur, err := ReadText(d, env, dest, key.wb, key.prompt, key.skill)
 	if err != nil {
 		return db.CoachProposal{}, readRefusal(err, key.skill)
 	}
@@ -138,7 +138,7 @@ func ValidateChatProposal(ctx context.Context, d *db.DB, e ChatEdit, env Env) (d
 		}
 	}
 	evidence, sources := chatEvidence(e.Evidence)
-	return db.CoachProposal{Origin: "chat", Fingerprint: fp, Kind: e.Kind, Destination: key.dest,
+	return db.CoachProposal{Origin: "chat", Fingerprint: fp, Kind: e.Kind, Destination: dest,
 		WorkbenchID: key.wb, PromptID: key.prompt, Skill: key.skill, Title: title, Why: why, Metric: e.Metric,
 		Signal: e.Signal, SignalArg: e.SignalArg, BeforeText: cur.Text, AfterText: after, Evidence: evidence,
 		Sources: sources}, nil
@@ -165,15 +165,15 @@ func checkChatArgs(d *db.DB, e ChatEdit) error {
 	switch {
 	case dest == DestPromptAdd && e.PromptID == "":
 		return refuse("prompt_addition needs prompt_id")
-	case skillDestinations[dest] && e.Skill == "":
+	case isSkill(dest) && e.Skill == "":
 		return refuse("%s needs skill", dest)
 	case dest != DestPromptAdd && e.PromptID != "":
 		return refuse("%s takes no prompt_id", dest)
-	case !skillDestinations[dest] && e.Skill != "":
+	case !isSkill(dest) && e.Skill != "":
 		return refuse("%s takes no skill", dest)
-	case repoDestinations[dest] && e.WorkbenchID == 0:
+	case isRepoFile(dest) && e.WorkbenchID == 0:
 		return refuse("%s needs workbench_id", dest)
-	case globalDestinations[dest] && e.WorkbenchID != 0:
+	case isGlobal(dest) && e.WorkbenchID != 0:
 		return refuse("%s has no per-workbench text", dest)
 	}
 	if e.WorkbenchID != 0 {
@@ -248,7 +248,8 @@ func readRefusal(err error, skill string) error {
 	case errors.Is(err, errUnsafeFile), errors.Is(err, errCodexRulesMissing), errors.Is(err, errCodexSkillTwice),
 		errors.Is(err, errClaudeMDNotRegular), errors.Is(err, errClaudeMDTooBig),
 		errors.Is(err, errSettingsNotRegular), errors.Is(err, errSettingsInvalid),
-		errors.Is(err, errWorkflowNotFound), errors.Is(err, errRepoFolderNotFound):
+		errors.Is(err, errWorkflowNotFound), errors.Is(err, errRepoFolderNotFound),
+		errors.Is(err, errFolderUnknown):
 		return refusal(err.Error())
 	}
 	return err
@@ -296,14 +297,20 @@ func chatEvidence(cited []string) ([]db.CoachEvidence, int) {
 
 // ReadText is the destination's current text, read the way Accept reads it.
 func ReadText(d *db.DB, env Env, dest string, wb int64, prompt, skill string) (CurrentText, error) {
-	a := &Applier{DB: d, Home: env.Home, CodexHome: env.CodexHome, RepoState: env.RepoState}
+	a := &Applier{DB: d, Home: env.Home, CodexHome: env.CodexHome, LoginEnv: env.LoginEnv,
+		RepoState: env.RepoState}
 	return a.readCurrent(db.CoachProposal{Destination: dest, WorkbenchID: wb, PromptID: prompt, Skill: skill})
 }
+
+// IsFolderUnknown reports whether a ReadText error says that the agent's
+// folder is a guess and lacks the file: neither there nor absent.
+func IsFolderUnknown(err error) bool { return errors.Is(err, errFolderUnknown) }
 
 // IsMissing reports whether a ReadText error only says the destination's
 // file does not exist (a skill, the Codex rules file, workflow.md): a reader
 // may show such a file as absent. A refused read (a symlink, too large, not
-// text) is not missing.
+// text) is not missing, nor is a file not found in a folder that is a guess
+// (errFolderUnknown): the real folder may have it.
 func IsMissing(err error) bool {
 	return errors.Is(err, errSkillNotFound) || errors.Is(err, errCodexRulesMissing) || errors.Is(err, errWorkflowNotFound)
 }

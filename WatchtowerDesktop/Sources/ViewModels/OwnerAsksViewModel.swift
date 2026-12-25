@@ -50,6 +50,9 @@ final class OwnerAsksViewModel {
         /// Written; the line went as the delivery says. An ask without a
         /// session counts as `.noSession`.
         case delivered(Delivery)
+        /// Written; the line is held (`.held`) because Watchtower lost the
+        /// agent's events (`SessionLineDelivery.HoldCause.eventsLost`).
+        case heldEventsLost
         /// Not written: the ask was no longer open (withdrawn, superseded).
         case withdrawn
 
@@ -66,6 +69,7 @@ final class OwnerAsksViewModel {
             case .delivered(.queued): OwnerAsksViewModel.answerQueuedNote
             case .delivered(.noSession): OwnerAsksViewModel.noSessionNote
             case .delivered(.unknown): OwnerAsksViewModel.answerUnknownNote
+            case .heldEventsLost: OwnerAsksViewModel.answerEventsLostNote(for: agent)
             case .withdrawn: OwnerAsksViewModel.withdrawnNote
             }
         }
@@ -94,6 +98,13 @@ final class OwnerAsksViewModel {
         "Pasted into \(agentNoteName(agent)) next to text not sent yet — press Return to send them together"
     }
     nonisolated static let sentBesideTextNote = sentBesideTextNote(into: .primary)
+    /// The pane's bar of a pasted line. `eventsLost`: it says to look at the
+    /// terminal first, for the reason `WorkchatOutgoing.lookFirst` gives.
+    nonisolated static func pastedNote(into agent: AgentKind?, besideText: Bool, eventsLost: Bool) -> String {
+        guard eventsLost else { return besideText ? sentBesideTextNote(into: agent) : sentNote(into: agent) }
+        let place = besideText ? " next to text not sent yet" : ""
+        return "Pasted into \(agentNoteName(agent))\(place), not sent. \(WorkchatOutgoing.lookFirst)"
+    }
     nonisolated static let copiedNote = "Prompt copied — press ⌘V in the terminal"
     nonisolated static func answerSentNote(to agent: AgentKind?) -> String {
         "Answer sent to \(agentNoteName(agent))"
@@ -105,6 +116,10 @@ final class OwnerAsksViewModel {
         "Answer saved — it goes to \(agentNoteName(agent)) once the permission prompt is resolved"
     }
     nonisolated static let answerHeldNote = answerHeldNote(for: .primary)
+    /// Held for the rest of this run: the next one's brief has the answer.
+    nonisolated static func answerEventsLostNote(for agent: AgentKind?) -> String {
+        "Answer saved — not typed: Watchtower lost \(agentNoteName(agent))'s events. Start the session again to give it the answer"
+    }
     nonisolated static let answerStillHeldNote =
         "Still waiting for the permission prompt — Dismiss to send the answer through the session's brief instead"
     nonisolated static let answerQueuedNote = "Answer saved — sending after the previous answer"
@@ -116,6 +131,11 @@ final class OwnerAsksViewModel {
     /// as a hand-off that crossed the answer (`TerminalCenter.sharedPrompts`).
     nonisolated static let answerTypedBesideTextNote =
         "Answer typed next to text not sent yet — press Return to send them together"
+    /// The same for an answer left typed (the drawer's notice, the pane's bar).
+    nonisolated static func answerTypedNote(besideText: Bool, eventsLost: Bool) -> String {
+        guard eventsLost else { return besideText ? answerTypedBesideTextNote : answerTypedNote }
+        return "Answer typed\(besideText ? " next to text not sent yet" : ""), not sent. \(WorkchatOutgoing.lookFirst)"
+    }
     nonisolated static let answerCopiedNote = "Answer copied — paste it into the terminal and press Return"
     nonisolated static let noSessionNote = "Answer saved — it goes to the session's brief when it starts"
     /// An automation's ask (spec §13.3): its run reads the answer, no session does.
@@ -327,6 +347,10 @@ final class OwnerAsksViewModel {
     var needsApproval: (_ sessionID: Int64) -> Bool {
         get { lineDelivery.needsApproval }
         set { lineDelivery.needsApproval = newValue }
+    }
+    var eventsLost: (_ sessionID: Int64) -> Bool {
+        get { lineDelivery.eventsLost }
+        set { lineDelivery.eventsLost = newValue }
     }
     var hasHookState: (_ sessionID: Int64) -> Bool {
         get { lineDelivery.hasHookState }
@@ -998,7 +1022,9 @@ final class OwnerAsksViewModel {
     func noticeText(_ notice: AnswerNotice, ask: OwnerAsk) -> String {
         if ask.automationRunID != nil, notice == .delivered(.noSession) { return Self.automationAnswerNote }
         let sessionID = answeredSessions[ask.id] ?? ask.sessionID
-        let text = notice.text(agent: sessionID.flatMap { terminalCenter?.agent(of: $0) })
+        let lost = notice == .delivered(.typed) && sessionID.map(lineDelivery.eventsLost) == true
+        let text = lost ? Self.answerTypedNote(besideText: false, eventsLost: true)
+            : notice.text(agent: sessionID.flatMap { terminalCenter?.agent(of: $0) })
         guard notice == .delivered(.typed) || notice == .delivered(.copied),
               let state = sessionID.flatMap(heldState) else { return text }
         return WatchmanArmingCopy.takeBackFirst(state, note: text)
@@ -1147,11 +1173,11 @@ final class OwnerAsksViewModel {
                 self?.heldAnswerTried(event, ask: ask, sessionID: sessionID)
             }
         }
-        answerNotices[askID] = .delivered(delivery)
+        answerNotices[askID] = answerNotice(delivery, askID: askID)
         if delivery == .unknown { quickAnswered[askID] = ask }
         answeredSessions[askID] = sessionAtWrite
         if delivery != .noSession, let sessionID = sessionAtWrite {
-            showHint(delivery, sessionID: sessionID)
+            showHint(delivery, askID: askID, sessionID: sessionID)
             if drawerAskIDs[projectID] == askID { closeDrawer(projectID: projectID) }
             onDelivered?(projectID, sessionID, delivery)
         }
@@ -1398,8 +1424,10 @@ final class OwnerAsksViewModel {
     /// Whether an answer to `askID` was written (its notice says where the
     /// line went): a Quick ask's row takes no more taps.
     func isAnswered(_ askID: Int64) -> Bool {
-        if case .delivered = answerNotices[askID] { return true }
-        return false
+        switch answerNotices[askID] {
+        case .delivered?, .heldEventsLost?: true
+        case .withdrawn?, nil: false
+        }
     }
 
     /// What became of the workbench's Quick answers (and of any answer that
@@ -1437,17 +1465,32 @@ final class OwnerAsksViewModel {
             // session's hint may be the earlier answer's by now.
             guard answerNotices[askID] == .delivered(.queued) else { return }
             answerNotices[askID] = .delivered(.held)
-            showHint(.held, sessionID: sessionID)
+            showHint(.held, askID: askID, sessionID: sessionID)
+        case .eventsLost:
+            // A prompt it waited for may still be up, but nobody can see its
+            // end now. Set once, and never over a notice the owner dismissed.
+            guard [.delivered(.held), .delivered(.queued)].contains(answerNotices[askID]) else { return }
+            answerNotices[askID] = .heldEventsLost
+            show(.heldEventsLost, sessionID: sessionID)
         case let .tried(delivery):
             // Dismissing the held notice forgot where the answer went.
             answeredSessions[askID] = sessionID
-            answerNotices[askID] = .delivered(delivery)
+            answerNotices[askID] = answerNotice(delivery, askID: askID)
             // Sent: its Quick notice, if any, has nothing left to say. Not
             // confirmed: the notice says so wherever the answer was given.
             if delivery == .submitted { quickAnswered[askID] = nil }
             if delivery == .unknown { quickAnswered[askID] = ask }
-            showHint(delivery, sessionID: sessionID)
+            showHint(delivery, askID: askID, sessionID: sessionID)
         }
+    }
+
+    /// The notice of an answer whose last try came to `delivery`.
+    private func answerNotice(_ delivery: Delivery, askID: Int64) -> AnswerNotice {
+        isHeldForLostEvents(delivery, askID: askID) ? .heldEventsLost : .delivered(delivery)
+    }
+
+    private func isHeldForLostEvents(_ delivery: Delivery, askID: Int64) -> Bool {
+        delivery == .held && lineDelivery.holdCause(.ask(askID)) == .eventsLost
     }
 
     /// The held bar's Dismiss: the session's held answers are not typed
@@ -1462,16 +1505,21 @@ final class OwnerAsksViewModel {
     /// The pane's hint for a line not sent yet. A submitted one needs none
     /// (the paste already cleared the session's hints), and an undelivered
     /// one has no running session to show it over.
-    private func showHint(_ delivery: Delivery, sessionID: Int64) {
+    private func showHint(_ delivery: Delivery, askID: Int64, sessionID: Int64) {
         let hint: TerminalCenter.AnswerHint? = switch delivery {
         case .typed: .typed
         case .copied: .copied
-        case .held: .held
+        case .held: isHeldForLostEvents(delivery, askID: askID) ? .heldEventsLost : .held
         case .queued: .queued
         // An unknown line asks for no Return: it may have arrived (P25).
         case .submitted, .noSession, .unknown: nil
         }
-        guard let hint, let center = terminalCenter else { return }
+        guard let hint else { return }
+        show(hint, sessionID: sessionID)
+    }
+
+    private func show(_ hint: TerminalCenter.AnswerHint, sessionID: Int64) {
+        guard let center = terminalCenter else { return }
         center.showAnswerHint(hint, sessionID: sessionID)
         if hint == .held { watchHold(sessionID: sessionID) }
     }

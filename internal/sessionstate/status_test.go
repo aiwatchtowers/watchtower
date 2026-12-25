@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"watchtower/internal/db"
+	_ "watchtower/internal/harness/all" // the hook-plugin kinds EventsLost reads
 )
 
 type fixtureRow struct {
@@ -30,6 +31,8 @@ type fixtureRow struct {
 	RunStartedAt          string  `json:"run_started_at"`
 	// LiveChildren is Row.LiveChildren (absent = 0).
 	LiveChildren int `json:"live_children"`
+	// AgentWatchIssue is agent_watch_issue as stored (absent or null = none).
+	AgentWatchIssue *string `json:"agent_watch_issue"`
 }
 
 type fixtureCase struct {
@@ -43,6 +46,10 @@ type fixtureCase struct {
 		NeedsApproval bool   `json:"needs_approval"`
 		// BackgroundShells is the shell count shown (absent = 0).
 		BackgroundShells int `json:"background_shells"`
+		// EventsLost and MayShowDialog: absent = false, but a case that
+		// needs approval always may show a dialog.
+		EventsLost    bool `json:"events_lost"`
+		MayShowDialog bool `json:"may_show_dialog"`
 	} `json:"expect"`
 }
 
@@ -73,6 +80,9 @@ func TestStatusFixtures(t *testing.T) {
 				OpenReviewAsks: c.Row.OpenReviewAsks, SpecReviewRound: c.Row.SpecReviewRound, RunStartedAt: c.Row.RunStartedAt,
 				LiveChildren: c.Row.LiveChildren,
 			}
+			if c.Row.AgentWatchIssue != nil {
+				r.AgentWatchIssue = *c.Row.AgentWatchIssue
+			}
 			s := Resolve(r, now)
 			if string(s) != c.Expect.State {
 				t.Errorf("state = %q, want %q", s, c.Expect.State)
@@ -88,6 +98,12 @@ func TestStatusFixtures(t *testing.T) {
 			}
 			if got := NeedsApproval(s); got != c.Expect.NeedsApproval {
 				t.Errorf("NeedsApproval = %v, want %v", got, c.Expect.NeedsApproval)
+			}
+			if got := EventsLost(r); got != c.Expect.EventsLost {
+				t.Errorf("EventsLost = %v, want %v", got, c.Expect.EventsLost)
+			}
+			if got, want := MayShowDialog(r, s), c.Expect.MayShowDialog || c.Expect.NeedsApproval; got != want {
+				t.Errorf("MayShowDialog = %v, want %v", got, want)
 			}
 			if got := BackgroundShells(r, now); got != c.Expect.BackgroundShells {
 				t.Errorf("BackgroundShells = %d, want %d", got, c.Expect.BackgroundShells)

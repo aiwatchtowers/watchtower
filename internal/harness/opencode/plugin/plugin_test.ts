@@ -148,7 +148,8 @@ class World {
     this.holdFd = fs.openSync(join(this.root, "hold"), fs.constants.O_RDWR)
     this.bell = new Bell(this.root)
     // The held cat starts before the bell rings, so a SIGTERM sent on the bell
-    // reaches it too; opened read-write, the bell never blocks an orphan.
+    // reaches it too, and "hold" is open by then, so release cannot come before
+    // the open; opened read-write, the bell never blocks an orphan.
     fs.writeFileSync(this.binary, `#!/bin/sh
 D='${this.root}'
 hook="$5"
@@ -156,7 +157,7 @@ hook="$5"
 [ -e "$D/deaf-$hook" ] && trap '' TERM
 [ -e "$D/term-$hook" ] && trap 'printf "%s %s\\n" "$$" "term-$hook" 1<> "$D/bell"; exit 143' TERM
 [ -e "$D/alive-$hook" ] && exec 9> "$D/alive"
-[ -e "$D/hold-$hook" ] && { cat "$D/hold" > /dev/null & }
+[ -e "$D/hold-$hook" ] && { exec 8< "$D/hold"; cat <&8 > /dev/null & }
 printf '%s %s\\n' "$$" "$hook" 1<> "$D/bell"
 wait
 [ -e "$D/out-$hook" ] && cat "$D/out-$hook"
@@ -173,6 +174,12 @@ exit 0
     this.set("hold", hook)
     this.set("alive", hook)
     this.aliveFd = fs.openSync(join(this.root, "alive"), fs.constants.O_RDWR) // so the hook's open does not wait
+  }
+  // release lets a hook held by set("hold", hook) go on to its end.
+  release(hook: string) {
+    this.unset("hold", hook)
+    fs.closeSync(this.holdFd) // its cat reads EOF
+    this.holdFd = fs.openSync("/dev/null", "r")
   }
   // gone, called while the held hook runs, resolves when none of its
   // processes is left.
@@ -1083,6 +1090,109 @@ test("the event stream keeps failing: five tries, one log line, no more", async 
   assert.equal(w.subscriptions, 5)
   await w.before() // the guards still work
   await w.bell.nth("watchman-guard")
+})
+
+// loseStream makes every subscription fail until the plugin gives up.
+async function loseStream() {
+  w.subscribeFails = true
+  await w.endStream()
+  for (let i = w.subscriptions; i < 5; i++) {
+    await w.clock.armed(1_000)
+    w.clock.advance(1_000)
+    while (w.subscriptions === i) await new Promise((r) => setImmediate(r))
+  }
+}
+const LOST = ["event.stream.lost", "lost"]
+
+test("stream lost while idle: the row is told once, after the stop guard", async () => {
+  await w.start()
+  await w.emit("session.execution.started", { sessionID: OWN })
+  await w.emit("session.execution.succeeded", { sessionID: OWN })
+  await w.bell.nth("ask-guard-stop")
+  await loseStream()
+  await w.bell.nth("session-state", 3)
+  await w.clock.drained()
+  w.clock.advance(60 * MINUTE)
+  await w.clock.drained()
+  assert.deepEqual(w.states(), [["hello", undefined], ["session.execution.started", "working"], LOST])
+})
+
+test("stream lost while working: neither a silent child nor a stopped guard says idle later", async () => {
+  await w.start()
+  await w.child()
+  await w.emit("session.execution.started", { sessionID: OWN })
+  await w.emit("session.execution.succeeded", { sessionID: OWN }) // the child still runs
+  await loseStream()
+  w.clock.advance(11 * MINUTE)
+  await w.clock.drained()
+  assert.deepEqual(w.states().at(-1), LOST)
+  assert.equal(w.states().filter(([, s]) => s === "idle").length, 0)
+  assert.equal(w.bell.of("ask-guard-stop").length, 0)
+})
+
+test("stream lost while the stop guard runs: the guard is stopped, no re-prompt, the loss comes last", async () => {
+  w.hold("ask-guard-stop")
+  await w.start()
+  await w.emit("session.execution.succeeded", { sessionID: OWN })
+  await w.bell.nth("ask-guard-stop")
+  await loseStream()
+  await w.gone()
+  await w.bell.nth("session-state", 2)
+  await w.clock.drained()
+  assert.deepEqual(w.states(), [["hello", undefined], LOST])
+  assert.deepEqual(w.prompts, [])
+})
+
+test("stream lost with states not sent yet: only the one being sent goes out before the loss", async () => {
+  await w.start()
+  await w.bell.nth("session-state")
+  await w.clock.drained()
+  w.set("hold", "session-state")
+  await w.emit("session.execution.started", { sessionID: OWN })
+  await w.bell.nth("session-state", 2)
+  await w.emit("session.execution.interrupted", { sessionID: OWN, reason: "user" }) // idle, waits for the hook under way
+  await loseStream()
+  w.release("session-state")
+  await w.bell.nth("session-state", 3)
+  await w.clock.drained()
+  assert.deepEqual(w.states(), [["hello", undefined], ["session.execution.started", "working"], LOST])
+})
+
+test("the lost report fails: it is sent again until the row has it", async () => {
+  await w.start()
+  await w.bell.nth("session-state")
+  await w.clock.drained()
+  w.set("err", "session-state", "watchtower: session state not recorded: database is locked")
+  await loseStream()
+  await w.bell.nth("session-state", 2)
+  await w.clock.armed(1_000) // exit 0 with a line on stderr is no success
+  w.unset("err", "session-state")
+  w.set("code", "session-state", "3")
+  w.clock.advance(1_000)
+  await w.bell.nth("session-state", 3)
+  await w.clock.armed(2_000)
+  w.unset("code", "session-state")
+  w.clock.advance(2_000)
+  await w.bell.nth("session-state", 4)
+  await w.clock.drained()
+  w.clock.advance(60 * MINUTE)
+  await w.clock.drained()
+  assert.deepEqual(w.states(), [["hello", undefined], LOST, LOST, LOST])
+  assert.equal(w.lines("plugin.log").filter((l) => l.includes("not on the row yet")).length, 1)
+})
+
+test("dispose while the lost report waits to be sent again: no more reports", async () => {
+  await w.start()
+  await w.bell.nth("session-state")
+  await w.clock.drained()
+  w.set("code", "session-state", "3")
+  await loseStream()
+  await w.bell.nth("session-state", 2)
+  await w.clock.armed(1_000)
+  w.dispose()
+  w.clock.advance(60 * MINUTE)
+  await new Promise((r) => setImmediate(r))
+  assert.equal(w.states().length, 2)
 })
 
 test("dispose between two tries: no new subscription", async () => {

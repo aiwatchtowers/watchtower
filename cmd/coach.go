@@ -160,8 +160,11 @@ type coachEnv struct {
 func (e *coachEnv) applier() *coach.Applier {
 	home, _ := coachHome() // empty: only a settings.json destination fails, with its own error
 	return &coach.Applier{DB: e.db, AgentLog: e.al, Home: home, CodexHome: coach.CodexHomeFromEnv(),
-		RepoState: coachRepoState(), RepoBranch: coachRepoBranch()}
+		LoginEnv: coachLoginEnv, RepoState: coachRepoState(), RepoBranch: coachRepoBranch()}
 }
+
+// coachLoginEnv is loginShellEnv as it is at the call.
+func coachLoginEnv() map[string]string { return loginShellEnv() }
 
 // coachRepoState is the coach's reader of one workbench repository file's git
 // state (coach.Applier.RepoState, coach.Env.RepoState): workbenchgit.PathStatus,

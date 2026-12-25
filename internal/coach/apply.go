@@ -41,7 +41,11 @@ type Applier struct {
 	// CodexHome is Codex's home ($CODEX_HOME when the owner set one); ""
 	// means <Home>/.codex.
 	CodexHome string
-	Now       func() time.Time
+	// LoginEnv is the owner's login shell's environment (nil map: this
+	// process's own), read only for a harness file: its variables may move the
+	// agent's config folder (harness.CoachFolders). nil means the default one.
+	LoginEnv func() map[string]string
+	Now      func() time.Time
 	// RepoState reads the git state of one workbench repository file
 	// (folder, its relative path); RepoBranch the branch checked out in a
 	// workbench folder ("detached:<short sha>" for a detached HEAD). Both are
@@ -70,7 +74,7 @@ type Applier struct {
 
 // env is where a's file destinations live.
 func (a *Applier) env() Env {
-	return Env{Home: a.Home, CodexHome: a.CodexHome, RepoState: a.RepoState}
+	return Env{Home: a.Home, CodexHome: a.CodexHome, LoginEnv: a.LoginEnv, RepoState: a.RepoState}
 }
 
 func (a *Applier) now() time.Time {
@@ -109,7 +113,7 @@ func (a *Applier) Accept(id int64, edited string) (AcceptResult, error) {
 	if p.Destination == DestPackOverlay {
 		r.PackCopiesUpdated, r.PackCopiesDrifted = a.rerenderPack(p.Skill)
 	}
-	if repoDestinations[p.Destination] {
+	if isRepoFile(p.Destination) {
 		r.WrittenPath, _ = RepoRelPath(p.Destination, p.Skill)
 	}
 	return r, nil
@@ -138,7 +142,7 @@ func (a *Applier) accept(p db.CoachProposal, edited string) (AcceptResult, error
 	// only, never on both sides.
 	now := a.now().UTC().Truncate(time.Second)
 	folder, pr := "", false
-	if repoDestinations[p.Destination] {
+	if isRepoFile(p.Destination) {
 		var err error
 		if folder, pr, err = a.repoRoute(p); err != nil { // a no_gh refusal needs no measure
 			return AcceptResult{}, fmt.Errorf("coach proposal %d (%s): %w", id, p.Destination, err)
@@ -161,7 +165,7 @@ func (a *Applier) accept(p db.CoachProposal, edited string) (AcceptResult, error
 // repository file of a pull-request folder.
 func (a *Applier) acceptLocal(p db.CoachProposal, edited string, baseline db.CoachBaseline, now time.Time) (string, error) {
 	id := p.ID
-	if repoDestinations[p.Destination] {
+	if isRepoFile(p.Destination) {
 		// The git check is not repeated after the write, which makes the path
 		// dirty itself (spec §4.3a).
 		if err := a.checkRepo(p); err != nil {
@@ -175,6 +179,9 @@ func (a *Applier) acceptLocal(p db.CoachProposal, edited string, baseline db.Coa
 	after := p.AfterText
 	if edited != "" {
 		after = edited
+	}
+	if cur.guessed && cur.Text != p.BeforeText {
+		return "", folderUnknown(p)
 	}
 	if cur.Text != p.BeforeText {
 		// Recovery only: an edited text always takes the normal path below.
@@ -194,6 +201,9 @@ func (a *Applier) acceptLocal(p db.CoachProposal, edited string, baseline db.Coa
 	}
 	w, err := a.writeDestination(p, cur, after, now)
 	if errors.Is(err, ErrStale) {
+		if cur.guessed {
+			return "", folderUnknown(p)
+		}
 		return "", a.supersede(p, now)
 	}
 	if err != nil {
@@ -208,6 +218,12 @@ func (a *Applier) acceptLocal(p db.CoachProposal, edited string, baseline db.Coa
 		return "", err
 	}
 	return branch, nil
+}
+
+// folderUnknown leaves p as it is: another text in a folder that is a guess
+// may be another file than p's.
+func folderUnknown(p db.CoachProposal) error {
+	return fmt.Errorf("coach proposal %d (%s): %w", p.ID, p.Destination, errFolderUnknown)
 }
 
 // supersede closes p because its destination no longer holds its before-text.
@@ -271,6 +287,10 @@ func (a *Applier) rollbackLocal(p db.CoachProposal, force bool) (string, error) 
 	holds, err := a.stillHolds(p, cur)
 	if err != nil {
 		return "", fmt.Errorf("coach proposal %d (%s): %w", id, p.Destination, err)
+	}
+	// Not even forced: the text it would replace may be another file's.
+	if !holds && cur.guessed {
+		return "", folderUnknown(p)
 	}
 	if !holds && !force {
 		return unifiedDiff(p.AfterText, cur.Text), fmt.Errorf("coach proposal %d (%s): %w", id, p.Destination, ErrChangedSince)
@@ -376,7 +396,7 @@ func (a *Applier) claudeMDPath() (string, error) {
 // (a symlink, invalid JSON) is an error here, not an empty list.
 func (a *Applier) readCurrent(p db.CoachProposal) (CurrentText, error) {
 	t := CurrentText{Destination: p.Destination, WorkbenchID: p.WorkbenchID, PromptID: p.PromptID, Skill: p.Skill}
-	if globalDestinations[p.Destination] && p.WorkbenchID != 0 {
+	if isGlobal(p.Destination) && p.WorkbenchID != 0 {
 		return CurrentText{}, errors.New("this destination has no per-workbench text")
 	}
 	switch p.Destination {
@@ -427,19 +447,31 @@ func (a *Applier) readCurrent(p db.CoachProposal) (CurrentText, error) {
 		}
 		t.WorkbenchID, t.PromptID = p.WorkbenchID, p.PromptID
 	case DestClaudeSkillUser, DestCodexSkillUser, DestCodexAgentsMDUser, DestCodexRulesAllow:
-		u, err := userFileOf(a.env(), p.Destination, p.Skill)
-		if err != nil {
-			return CurrentText{}, err
-		}
-		if t.Text, err = u.readText(); err != nil {
-			return CurrentText{}, err
-		}
-		t.Budget = BudgetOf(p.Destination, t.Text)
+		return a.readUserFile(p, t)
 	case DestRepoClaudeMD, DestRepoAgentsMD, DestRepoClaudeSkill, DestRepoCodexSkill, DestRepoWorkflow:
 		return a.readRepo(p, t)
 	default:
-		return CurrentText{}, errors.New("unknown destination")
+		switch f, ok := harnessFileOf(p.Destination); {
+		case !ok:
+			return CurrentText{}, errors.New("unknown destination")
+		case f.repo():
+			return a.readRepo(p, t)
+		}
+		return a.readUserFile(p, t)
 	}
+	return t, nil
+}
+
+// readUserFile reads p's file in the owner's home.
+func (a *Applier) readUserFile(p db.CoachProposal, t CurrentText) (CurrentText, error) {
+	u, err := userFileOf(a.env(), p.Destination, p.Skill)
+	if err != nil {
+		return CurrentText{}, err
+	}
+	if t.Text, err = u.readText(); err != nil {
+		return CurrentText{}, err
+	}
+	t.Budget, t.guessed = BudgetOf(p.Destination, t.Text), u.guessed
 	return t, nil
 }
 
@@ -491,7 +523,13 @@ func (a *Applier) writeDestination(p db.CoachProposal, cur CurrentText, after st
 	case DestRepoClaudeMD, DestRepoAgentsMD, DestRepoClaudeSkill, DestRepoCodexSkill, DestRepoWorkflow:
 		return a.writeRepoFile(p, cur, after)
 	}
-	return written{}, errNotSupported
+	switch f, ok := harnessFileOf(p.Destination); {
+	case !ok:
+		return written{}, errNotSupported
+	case f.repo():
+		return a.writeRepoFile(p, cur, after)
+	}
+	return a.writeUserFile(p, cur, after)
 }
 
 // writeAllow appends the rules the proposal adds (after − its before-text);
@@ -616,19 +654,7 @@ func (a *Applier) restoreDestination(p db.CoachProposal, cur CurrentText, now ti
 		}
 		return nil
 	case DestClaudeSkillUser, DestCodexSkillUser, DestCodexAgentsMDUser:
-		// Like CLAUDE.md: the file must still be what Rollback read. A created
-		// AGENTS.md goes back to its empty before-text and stays.
-		u, err := userFileOf(a.env(), p.Destination, p.Skill)
-		if err != nil {
-			return err
-		}
-		if err := u.replaceText(cur.Text, p.BeforeText); err != nil {
-			if errors.Is(err, u.kind.changed) {
-				return ErrChangedSince
-			}
-			return err
-		}
-		return nil
+		return a.restoreUserFile(p, cur)
 	case DestCodexRulesAllow:
 		// Only the lines this proposal added go, from the text Rollback read;
 		// the owner's own lines and bytes stay.
@@ -651,7 +677,30 @@ func (a *Applier) restoreDestination(p db.CoachProposal, cur CurrentText, now ti
 	case DestRepoClaudeMD, DestRepoAgentsMD, DestRepoClaudeSkill, DestRepoCodexSkill, DestRepoWorkflow:
 		return a.restoreRepoFile(p, cur)
 	}
-	return errNotSupported
+	switch f, ok := harnessFileOf(p.Destination); {
+	case !ok:
+		return errNotSupported
+	case f.repo():
+		return a.restoreRepoFile(p, cur)
+	}
+	return a.restoreUserFile(p, cur)
+}
+
+// restoreUserFile is Rollback of a user skill or AGENTS.md. Like CLAUDE.md:
+// the file must still be what Rollback read. A created AGENTS.md goes back to
+// its empty before-text and stays.
+func (a *Applier) restoreUserFile(p db.CoachProposal, cur CurrentText) error {
+	u, err := userFileOf(a.env(), p.Destination, p.Skill)
+	if err != nil {
+		return err
+	}
+	if err := u.replaceText(cur.Text, p.BeforeText); err != nil {
+		if errors.Is(err, u.kind.changed) {
+			return ErrChangedSince
+		}
+		return err
+	}
+	return nil
 }
 
 // CountLines counts each line of lines.

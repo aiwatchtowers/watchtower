@@ -102,6 +102,8 @@ final class WorkchatModel {
     /// Codex, whose mid-turn MCP forms raise no state), a shell and a kind
     /// not known yet keep the phone's busy hold.
     var holdsUntilIdle: Bool { agent.map { !caps($0).takesLineWhileWorking } ?? true }
+    /// Watchtower lost the session's events: a permission prompt may be up unseen.
+    var eventsLost: Bool { lineDelivery.eventsLost(sessionID) }
     /// The session capability rows (`AgentSessionCaps.of`; tests swap them).
     @ObservationIgnored private let caps: (AgentKind) -> AgentSessionCaps
     /// The session's terminal prompt line as its screen shows it (`TerminalCenter.promptPreview`):
@@ -225,6 +227,7 @@ final class WorkchatModel {
         ) { [weak self] event in
             switch event {
             case .awaitingApproval: self?.setHoldReason(id, .needsApproval)
+            case .eventsLost: self?.setHoldReason(id, .eventsLost)
             case let .tried(delivery): self?.settle(id, delivery)
             }
         }
@@ -256,9 +259,11 @@ final class WorkchatModel {
     private func holdReason(_ id: UUID) -> WorkchatOutgoing.HoldReason? {
         switch lineDelivery.holdCause(.workchat(id)) {
         case .needsApproval?: .needsApproval
+        case .eventsLost?: .eventsLost
         case .gate?:
             switch gateHolds[id] {
             case .needsApproval?: .needsApproval
+            case .eventsLost?: .eventsLost
             case .agentBusy?: .agentBusy
             case .promptHasText?: .promptHasText
             case nil: nil
@@ -489,6 +494,10 @@ final class WorkchatModel {
         case .awaitingApproval:
             // The prompt is drawn before its card shows.
             stopError = "A permission prompt is open — answer it on the card or in the terminal"
+        case .eventsLost:
+            stopError = "Watchtower lost this agent's events, so a permission prompt may be open — stop it in the terminal"
+        case .stateReadFailed:
+            stopError = "Could not read the agent's state, so it was not stopped — try again, or stop it in the terminal"
         case .notRunning:
             stopError = "The session is not running"
         case .sent, .notWorking:

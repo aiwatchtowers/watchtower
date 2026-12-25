@@ -11,8 +11,9 @@ struct SessionPromptNotice: View {
     let sessionID: Int64
 
     var body: some View {
-        if vm.sessionStatuses[sessionID]?.messageInPrompt == true {
+        if let status = vm.sessionStatuses[sessionID], status.messageInPrompt {
             SessionPromptNoticeBar(
+                eventsLost: status.eventsLost,
                 offersDismiss: vm.promptNoticeOffersDismiss,
                 showInTerminal: { Task { await vm.showTerminal(sessionID: sessionID, projectID: projectID) } },
                 dismiss: { Task { await vm.dismissPromptMessages(sessionID: sessionID, projectID: projectID) } }
@@ -23,6 +24,7 @@ struct SessionPromptNotice: View {
 
 /// The notice bar itself (`SessionPromptNotice`), on the warning tone.
 struct SessionPromptNoticeBar: View {
+    var eventsLost = false
     let offersDismiss: Bool
     let showInTerminal: () -> Void
     let dismiss: () -> Void
@@ -33,7 +35,7 @@ struct SessionPromptNoticeBar: View {
                 Image(systemName: "exclamationmark.triangle.fill")
                     .foregroundStyle(Tone.warning)
                     .accessibilityHidden(true)
-                Text(SessionNestingPresentation.promptNotice)
+                Text(SessionNestingPresentation.promptNotice(eventsLost: eventsLost))
                     .fixedSize(horizontal: false, vertical: true)
                 Spacer(minLength: Spacing.small)
                 Button(SessionNestingPresentation.showInTerminal, action: showInTerminal)

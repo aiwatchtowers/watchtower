@@ -20,6 +20,7 @@ import (
 	"watchtower/internal/harness"
 	"watchtower/internal/harness/opencode"
 	"watchtower/internal/harness/opencode/opencodetest"
+	"watchtower/internal/sessionline"
 	"watchtower/internal/sessionstate"
 	"watchtower/internal/watchmanact"
 	"watchtower/internal/watchmangoal"
@@ -598,6 +599,70 @@ func TestOpenCodeRelaunchStoresTheFirstState(t *testing.T) {
 	state, stamp = stored()
 	assert.Equal(t, "working", state)
 	assert.Equal(t, db.AgentStateStamp(base.Add(11*time.Second)), db.AgentStateStamp(stamp))
+}
+
+// The plugin lost its events: from any state every line of Watchtower's is
+// held and the row says its events are lost, a hook of the run that comes late
+// (a state hook too) lets nothing go, and the next run is watched again.
+func TestOpenCodeLostStreamHoldsEveryLine(t *testing.T) {
+	const lost, idle = "event.stream.lost", "session.execution.interrupted"
+	for _, c := range []struct{ name, event, state, stored string }{
+		{"while idle", idle, "idle", "waiting"},
+		{"while working", "session.execution.started", "working", "working"},
+		{"at a permission prompt", "permission.asked", "approval", "approval"},
+		{"before the first state", "hello", "", ""},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			database, _, row := openCodeRow(t)
+			base, at := hookClock(t)
+			start := base.Add(-time.Minute)
+			require.NoError(t, database.StartHookPluginRun(row, openCodeSession, start))
+			seen := func() (hold, issue string) {
+				t.Helper()
+				_, r, err := sessionline.Load(context.Background(), database, row, start, base.Add(time.Hour))
+				require.NoError(t, err)
+				hold, _ = sessionline.Gate(r, base.Add(time.Hour))
+				return hold, db.WatchIssueCode(r.Kind, r.AgentWatchIssue)
+			}
+			at(0)
+			openCodeState(t, c.event, c.state, ownEvent)
+			require.Equal(t, c.stored, storedAgentState(t, database, row))
+
+			// The report that fails says so: the plugin sends it again.
+			_, err := database.Exec(`CREATE TRIGGER refuse BEFORE UPDATE ON terminal_sessions BEGIN SELECT RAISE(ABORT, 'refused'); END`)
+			require.NoError(t, err)
+			at(5)
+			_, errOut, err := runOpenCodeHook(t, "session-state", envelope(t, lost, "lost", "{}"))
+			require.NoError(t, err)
+			assert.Contains(t, errOut, "session state not recorded")
+			_, err = database.Exec(`DROP TRIGGER refuse`)
+			require.NoError(t, err)
+
+			openCodeState(t, lost, "lost", "{}")
+			at(3) // took the clock before the loss, writes after it
+			_, _, err = runOpenCodeHook(t, "ask-guard-stop", envelope(t, "session.execution.succeeded", "", ownEvent))
+			require.NoError(t, err)
+			hold, issue := seen()
+			assert.Equal(t, sessionline.HoldAgentBusy, hold)
+			assert.Equal(t, db.WatchIssueLost, issue)
+			for i, late := range []struct{ event, state string }{
+				{idle, "idle"}, {"permission.asked", "approval"}, {"session.execution.started", "working"}, {"hello", ""}, {idle, "idle"},
+			} {
+				at([]int{4, 6, 7, 8, 9}[i]) // refused as older than the loss, or written after it
+				openCodeState(t, late.event, late.state, ownEvent)
+				hold, issue = seen()
+				assert.Equal(t, sessionline.HoldAgentBusy, hold, "a late %s", late.event)
+				assert.Equal(t, db.WatchIssueLost, issue, "a late %s", late.event)
+			}
+
+			start = base.Add(10 * time.Second)
+			require.NoError(t, database.StartHookPluginRun(row, openCodeSession, start))
+			at(11)
+			openCodeState(t, idle, "idle", ownEvent)
+			hold, issue = seen()
+			assert.Empty(t, hold+issue, "the next run")
+		})
+	}
 }
 
 // The host's own write, a start that never ran, orders with the hooks by time

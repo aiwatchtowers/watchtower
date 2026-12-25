@@ -27,6 +27,10 @@ func TestCoachDestinationLegacyValues(t *testing.T) {
 		{coach.DestRepoAgentsMD, "instructions_repo", "codex"},
 		{coach.DestRepoClaudeSkill, "skill_repo", "claude"},
 		{coach.DestRepoCodexSkill, "skill_repo", "codex"},
+		{"instructions_user:opencode", "instructions_user", "opencode"},
+		{"instructions_repo:opencode", "instructions_repo", "opencode"},
+		{"skill_user:opencode", "skill_user", "opencode"},
+		{"skill_repo:opencode", "skill_repo", "opencode"},
 	}
 	for _, c := range cases {
 		dest, h, ok := coach.LegacyDestination(c.name)

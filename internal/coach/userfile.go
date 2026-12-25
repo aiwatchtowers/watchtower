@@ -26,6 +26,14 @@ var (
 	errUnsafeFile    = errors.New("is a symlink, not a regular file, too large or not text")
 	errSkillNotFound = errors.New("skill not found")
 	errBadSkillName  = errors.New("not a skill name")
+	// errFolderUnknown stands for a file in a folder that is a guess
+	// (userFile.guessed) which is missing or is not the proposal's: it is
+	// neither read as empty nor created, and says nothing about the proposal.
+	// The process keeps the shell's failed read, so a tuning session, unlike
+	// the card's buttons, has to be started again.
+	errFolderUnknown = errors.New("your login shell, which may name another folder for the agent, did not answer, and " +
+		"the default folder has no such file or a different one; check that the shell starts, then try again " +
+		"(a tuning session has to be started again first)")
 	// errPackSkill refuses a user-skill edit of an installed Watchtower pack
 	// copy: the pack overlay is the way to change a pack skill.
 	errPackSkill = errors.New("is a Watchtower pack skill; change it through the pack overlay")
@@ -48,6 +56,8 @@ type Env struct {
 	Home string
 	// CodexHome is Codex's home ($CODEX_HOME); "" = <Home>/.codex.
 	CodexHome string
+	// LoginEnv is Applier.LoginEnv.
+	LoginEnv func() map[string]string
 	// RepoState is Applier.RepoState: no default here, so a nil one refuses
 	// every repository file proposal (never filed unchecked).
 	RepoState func(folder, rel string) (RepoFileState, error)
@@ -284,6 +294,9 @@ type userFile struct {
 	root   string
 	path   string
 	create bool
+	// guessed: the login shell, which may name another folder, did not
+	// answer. Only a file that holds the expected text is taken for the one.
+	guessed bool
 }
 
 // under is the userFile for rel below top, top resolved by resolveTop.
@@ -300,7 +313,7 @@ func userFileOf(e Env, dest, skill string) (userFile, error) {
 	if e.Home == "" {
 		return userFile{}, errors.New("no home folder")
 	}
-	if skillDestinations[dest] {
+	if isSkill(dest) {
 		if err := checkSkillName(skill); err != nil {
 			return userFile{}, err
 		}
@@ -329,6 +342,9 @@ func userFileOf(e Env, dest, skill string) (userFile, error) {
 			return userFile{}, err
 		}
 		return under(codexRulesKind, e.codexHome(), d.CoachRulesRel(), false)
+	}
+	if f, ok := harnessFileOf(dest); ok && !f.repo() {
+		return f.userFile(e, skill)
 	}
 	return userFile{}, errNotSupported
 }

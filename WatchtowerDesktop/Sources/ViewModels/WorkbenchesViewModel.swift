@@ -986,10 +986,12 @@ final class WorkbenchesViewModel {
         // Return only into a session whose hooks reported this run (a
         // state, or the mark of a run not yet turned to — board #396).
         lineDelivery.follow(agentStates)
-        // Keys typed into a permission dialog leave no draft in the prompt.
+        // Keys typed into a permission dialog leave no draft in the prompt; a
+        // dialog may be up unseen once the agent's events are lost.
         terminalCenter?.inputAnswersDialog = { [weak agentStates] id in
-            agentStates?.statuses[id]?.state.kind == .needsApproval
+            agentStates?.statuses[id]?.mayShowDialog == true
         }
+        terminalCenter?.eventsLost = { [weak agentStates] id in agentStates?.statuses[id]?.eventsLost == true }
         // The states' hooks are single slots: `follow` set them for the held
         // lines; these keep that call and add the panel's and the places'.
         agentStates?.onChange = { [weak self, weak lineDelivery, weak sessionPlaces = self.sessionPlaces] in

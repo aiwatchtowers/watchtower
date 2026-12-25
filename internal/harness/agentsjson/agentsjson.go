@@ -87,6 +87,8 @@ type Caps struct {
 	// PreparesSession: launch-args writes files for one session
 	// (harness.SessionPreparer), and the session's run marks itself.
 	PreparesSession bool `json:"prepares_session,omitempty"`
+	// HookPlugin: a plugin of ours runs its hooks (harness.Caps.HookPlugin).
+	HookPlugin bool `json:"hook_plugin,omitempty"`
 }
 
 // Setup is how the module's CLI is installed and signed in to; Found,
@@ -216,7 +218,7 @@ func rows() []Row {
 			Tag: info.Tag, Icon: info.Icon, Tint: info.Tint, DocsURL: info.DocsURL, WireAgent: info.WireAgent,
 			Roles: Roles{Session: session, LLM: llm},
 			Caps: Caps{LaunchViaCLI: c.LaunchViaCLI, AssistantConnectors: c.AssistantConnectors, Quota: c.Quota, Unguarded: c.Unguarded,
-				PreparesSession: prepares}}
+				PreparesSession: prepares, HookPlugin: c.HookPlugin}}
 		if session {
 			sc := c.Session
 			r.Caps.Session = &sc

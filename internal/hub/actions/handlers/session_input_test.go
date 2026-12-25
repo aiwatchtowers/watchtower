@@ -666,6 +666,51 @@ func TestProj16_AWorkingCodexSessionHoldsTheLineUntilIdle(t *testing.T) {
 	}
 }
 
+// OpenCode takes phone lines like Codex: held while it works, typed once it
+// stops, never into its permission prompt.
+func TestAWorkingOpenCodeSessionHoldsThePhoneLineUntilIdle(t *testing.T) {
+	le := newLineEnv(t)
+	sid := le.agentSession("opencode")
+	le.lp.start(sid)
+	le.setState(sid, "working")
+
+	wantOutcome(t, le.send(le.h, le.input(sid, "Also update the changelog")), wire.StatusHeld, inputReasonAgentBusy)
+	le.setStateAt(sid, "needs_approval", le.clock.Now().Add(time.Second))
+	le.h.DeliverHeld(context.Background())
+	settled(le.h)
+	wantPastes(t, le)
+
+	le.setStateAt(sid, "stopped", le.clock.Now().Add(2*time.Second))
+	le.h.DeliverHeld(context.Background())
+	settled(le.h)
+	wantPastes(t, le, "Also update the changelog")
+}
+
+// The OpenCode plugin lost its events while the session was idle: a line from
+// the phone is held, not typed into a dialog nobody reported, also after a
+// hub restart.
+func TestOpenCodeLostStreamHoldsThePhoneLine(t *testing.T) {
+	for _, before := range []string{"stopped", "working", "needs_approval"} {
+		t.Run(before, func(t *testing.T) {
+			le := newLineEnv(t)
+			sid := le.agentSession("opencode")
+			le.exec(`UPDATE terminal_sessions SET agent_session_id = 'ses_lost' WHERE id = ?`, sid)
+			le.lp.start(sid)
+			le.setState(sid, before)
+			if err := le.db.MarkHookPluginLost(sid, le.wb, "ses_lost", le.clock.Now().Add(time.Second)); err != nil {
+				t.Fatal(err)
+			}
+
+			wantOutcome(t, le.send(le.h, le.input(sid, "yes")), wire.StatusHeld, inputReasonAgentBusy)
+			wantOutcome(t, le.send(le.h, le.finish(sid)), wire.StatusHeld, inputReasonAgentBusy)
+			le.h = le.register()
+			le.h.DeliverHeld(context.Background())
+			settled(le.h)
+			wantPastes(t, le)
+		})
+	}
+}
+
 // The other side of the same gate: a Codex row that reported every mid-turn
 // dialog (TakesLineWhileWorking) takes the line while it works, sent while
 // busy, as Claude's does; Needs approval still holds the next one.

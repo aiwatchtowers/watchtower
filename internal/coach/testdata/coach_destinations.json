@@ -49,6 +49,26 @@
       "destination": "skill_user",
       "harness": "codex",
       "name": "codex_skill_user"
+    },
+    {
+      "destination": "instructions_repo",
+      "harness": "opencode",
+      "name": "instructions_repo:opencode"
+    },
+    {
+      "destination": "instructions_user",
+      "harness": "opencode",
+      "name": "instructions_user:opencode"
+    },
+    {
+      "destination": "skill_repo",
+      "harness": "opencode",
+      "name": "skill_repo:opencode"
+    },
+    {
+      "destination": "skill_user",
+      "harness": "opencode",
+      "name": "skill_user:opencode"
     }
   ],
   "neutral": [

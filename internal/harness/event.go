@@ -30,6 +30,10 @@ type Event struct {
 	// registered in this run. Only such a hook is the plugin's heartbeat
 	// (db.RecordHookPluginHeartbeat); false for every other agent.
 	ToolGuard bool `json:"-"`
+	// StateLost: a HookPlugin agent's plugin lost its events for good, so no
+	// state of this run can be known any more (db.MarkHookPluginLost). Such a
+	// hook names no Event.
+	StateLost bool `json:"-"`
 	// ToolUseID with TranscriptPath places a PostToolUse against the last
 	// Stop (board #368).
 	ToolUseID string `json:"tool_use_id"`

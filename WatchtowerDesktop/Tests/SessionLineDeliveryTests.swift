@@ -76,6 +76,27 @@ private final class ReadGate: @unchecked Sendable {
     }
 }
 
+/// One hook-plugin session's stored row, changed by a test.
+private final class StateRow: @unchecked Sendable {
+    private let lock = NSLock()
+    private var row: SessionAgentStateRow
+
+    init(id: Int64) {
+        row = SessionAgentStateRow(id: id, projectID: nil, title: "s", agentState: nil,
+                                   agentStateAt: "2999-01-01T00:00:00.000Z", workbenchName: nil)
+        row.kind = "opencode"
+    }
+
+    func set(_ state: String, watchIssue: String?) {
+        lock.withLock {
+            row.agentState = state
+            row.agentWatchIssue = watchIssue
+        }
+    }
+
+    func read() -> [SessionAgentStateRow] { lock.withLock { [row] } }
+}
+
 /// `SessionLineDelivery` (mobile POC spec §6.6): the one path a line takes
 /// into a session's prompt — an ask's answer or another line — under
 /// PROJ-12's rules, with one queue per session.
@@ -139,12 +160,15 @@ final class SessionLineDeliveryTests: XCTestCase {
         return vm
     }
 
-    /// A workbench with one running shell session and an open ask from it.
-    private func seed() async throws -> (project: Int64, session: TerminalSession, ask: Int64) {
+    /// A workbench with one running session (a shell) and an open ask from it.
+    private func seed(kind: TerminalSession.Kind = .shell) async throws -> (project: Int64, session: TerminalSession, ask: Int64) {
         let acme = folder.path
         let seeded = try await pool.write { d in
             let p = try TestDatabase.insertWorkbench(d, folder: acme)
-            let s = try TerminalSessionQueries.create(d, .init(projectID: p, kind: .shell, title: "zsh", folderPath: acme))
+            let s = try TerminalSessionQueries.create(d, .init(
+                projectID: p, kind: kind, title: "zsh", folderPath: acme,
+                agentSessionID: kind == .shell ? nil : UUID().uuidString.lowercased()
+            ))
             let ask = try TestDatabase.insertOwnerAsk(d, projectID: p, sessionID: s.id, payload: Self.questions)
             return (p, s, ask)
         }
@@ -156,6 +180,102 @@ final class SessionLineDeliveryTests: XCTestCase {
         await vm.asks.load(projectID: project)
         vm.asks.drafts.update(id) { $0.picks["a"] = .init(labels: ["Yes"]) }
         return try XCTUnwrap(vm.asks.openAsks[project]?.first { $0.id == id })
+    }
+
+    // MARK: - Lost events (PROJ-12)
+
+    /// Every line there is, by its key.
+    private static let everyKey: [SessionLineDelivery.LineKey] = [
+        .ask(1), .review(2), .specReview(3), .specReviewQuestion(4), .input("action-1"), .workchat(UUID()), .watchmanCorrection(5)
+    ]
+
+    /// Watchtower lost the agent's events: a permission prompt may be up with
+    /// nobody to tell, so no line of any kind is pasted; each stays held and
+    /// goes once the events are there again.
+    func testLostEventsHoldEveryLine() async throws {
+        let (_, s, _) = try await seed()
+        for key in Self.everyKey {
+            let vm = makeVM()
+            var lost = true
+            vm.lineDelivery.eventsLost = { $0 == s.id && lost }
+            var events: [SessionLineDelivery.HeldEvent] = []
+            let before = typed.count
+
+            let delivery = await vm.lineDelivery.deliverLine("line", key: key, sessionID: s.id) { events.append($0) }
+            await vm.lineDelivery.deliverHeld()
+
+            XCTAssertEqual(delivery, .held, "\(key)")
+            XCTAssertEqual(vm.lineDelivery.holdCause(key), .eventsLost, "\(key)")
+            XCTAssertEqual(events, [.eventsLost], "\(key)")
+            XCTAssertEqual(vm.lineDelivery.heldKeys(sessionID: s.id), [key])
+            XCTAssertEqual(typed.count, before, "nothing pasted: \(key)")
+
+            lost = false
+            await vm.lineDelivery.deliverHeld()
+            XCTAssertEqual(events, [.eventsLost, .tried(.submitted)], "\(key)")
+        }
+    }
+
+    /// The loss becomes known between the paste and the Return: no Return.
+    func testLostEventsAfterThePasteGetNoReturn() async throws {
+        let (_, s, _) = try await seed()
+        for (index, key) in Self.everyKey.enumerated() {
+            let vm = makeVM()
+            var lost = false
+            vm.lineDelivery.eventsLost = { _ in lost }
+            onPause = { lost = true }
+
+            let delivery = await vm.lineDelivery.deliverLine("line", key: key, sessionID: s.id) { _ in }
+
+            XCTAssertEqual(delivery, .typed, "\(key)")
+            XCTAssertEqual(typed.count, index + 1, "one paste: \(key)")
+            XCTAssertFalse(typed.contains([0x0D]), "no Return: \(key)")
+            // The next key starts over an empty prompt.
+            processes.last?.onExit?(0)
+            center.start(s, fresh: false)
+        }
+    }
+
+    /// The app's wiring, by the mark alone: a permission prompt held the
+    /// line, then the stream was lost and a late hook stored idle. The line
+    /// is still held and the owner's keys still count as the dialog's. The
+    /// next run's brief has the line, and that run takes the next one.
+    func testAnApprovalThenLostStillHoldsUntilANewRun() async throws {
+        let (_, s, _) = try await seed(kind: .claude)
+        let rows = StateRow(id: s.id)
+        rows.set("approval", watchIssue: nil)
+        let agentStates = SessionAgentStateCenter(
+            dbPool: pool, terminalCenter: center, interval: .seconds(3600), notifier: RecordingSessionNotifier(),
+            notificationCenter: NotificationCenter()
+        ) { _ in rows.read() }
+        let vm = makeVM(agentStates: agentStates)
+        var events: [SessionLineDelivery.HeldEvent] = []
+
+        let delivery = await vm.lineDelivery.deliverLine(Self.otherLine, key: .input("a"), sessionID: s.id) { events.append($0) }
+        await vm.lineDelivery.settled()
+        XCTAssertEqual(delivery, .held)
+        XCTAssertEqual(vm.lineDelivery.holdCause(.input("a")), .needsApproval)
+
+        for state in ["working", "waiting"] {
+            rows.set(state, watchIssue: "unreadable")
+            await agentStates.poll()
+            await vm.lineDelivery.settled()
+            XCTAssertEqual(events.last, .eventsLost, state)
+            XCTAssertTrue(center.inputAnswersDialog(s.id), "the prompt hint stays on: \(state)")
+        }
+        XCTAssertTrue(typed.isEmpty)
+        XCTAssertEqual(vm.lineDelivery.heldKeys(sessionID: s.id), [.input("a")])
+
+        processes[0].onExit?(0)
+        center.start(s, fresh: false)
+        rows.set("waiting", watchIssue: nil)
+        await agentStates.poll()
+        await vm.lineDelivery.settled()
+        XCTAssertEqual(events.last, .tried(.noSession), "the new run's brief has it")
+        XCTAssertTrue(typed.isEmpty)
+        XCTAssertFalse(center.inputAnswersDialog(s.id))
+        let next = await vm.lineDelivery.deliverLine("next", key: .input("b"), sessionID: s.id) { _ in }
+        XCTAssertEqual(next, .submitted)
     }
 
     // MARK: - Native lines (P9, P17, P25)

@@ -345,6 +345,24 @@ func runCodexSessionStateHook(h harness.Harness, stdin io.Reader, stderr io.Writ
 	reportStateHookError(stderr, err)
 }
 
+// recordHookPluginLost records that the plugin of the row's own session no
+// longer hears the agent (db.MarkHookPluginLost). The plugin sends the hook
+// again after an error.
+func recordHookPluginLost(row db.TerminalSession, in hookEvent, at time.Time) error {
+	if in.SessionID == "" || in.SessionID != row.AgentSessionID.String {
+		return nil
+	}
+	database, err := openHookDB()
+	if err != nil {
+		return err
+	}
+	defer database.Close()
+	if err := database.SetBusyTimeout(sessionRecordBusyTimeout); err != nil {
+		return err
+	}
+	return database.MarkHookPluginLost(row.ID, row.WorkbenchID.Int64, in.SessionID, at)
+}
+
 // openHeartbeatDB is a variable so a test can count the opens.
 var openHeartbeatDB = openHookDB
 
@@ -437,8 +455,12 @@ func followRouteThread(stderr io.Writer, row db.TerminalSession, in hookEvent, a
 // the transcript turn order is not needed. An event of another session (a
 // foreign id, or a row with no id yet: spec I6) writes nothing. After the
 // state write comes the session's worktree ledger, as for Claude Code. Every
-// event clears the row's watch issue (spec 2026-11-05 §3.5).
+// event clears the row's watch issue (spec 2026-11-05 §3.5), except the one
+// that says a plugin lost its events: it sets one.
 func recordCodexHookState(h harness.Harness, stderr io.Writer, row db.TerminalSession, in hookEvent, at time.Time) error {
+	if in.StateLost {
+		return recordHookPluginLost(row, in, at)
+	}
 	if !launchStateEvent(h, in.Event) || in.SessionID == "" || in.SessionID != row.AgentSessionID.String ||
 		(in.AgentTurnEvent() && in.AgentID == "") {
 		return nil
@@ -472,7 +494,8 @@ func recordCodexHookState(h harness.Harness, stderr io.Writer, row db.TerminalSe
 		err = recordAgentEvent(database, rowID, workbenchID, in, agentStateWrite{state: state, at: at, turn: turn})
 	}
 	// Any hook event of the row's session says the agent is heard again: a
-	// not-watched mark goes and the session host's watch re-arms (§3.5).
+	// not-watched mark goes and the session host's watch re-arms (§3.5). The
+	// mark of a plugin that lost its events stays (db.ClearAgentWatchIssue).
 	if _, clearErr := database.ClearAgentWatchIssue(rowID); clearErr != nil {
 		err = errors.Join(err, clearErr)
 	}

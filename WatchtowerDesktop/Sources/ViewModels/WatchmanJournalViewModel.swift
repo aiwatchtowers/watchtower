@@ -1087,6 +1087,8 @@ final class WatchmanJournalViewModel {
         store: WatchmanCorrectionSends,
         write: @escaping @Sendable (WatchmanFeedbackWrite) async throws -> Bool
     ) {
+        // Not on a permission prompt anybody can see: only that it waits.
+        if event == .eventsLost { store.states[item.id] = .done(WatchmanJournalCopy.waitingForSession(item.sessionID)) }
         guard case let .tried(delivery) = event else { return }
         if let sent = sentText(delivery, sessionID: item.sessionID) {
             store.states[item.id] = .done(sent)

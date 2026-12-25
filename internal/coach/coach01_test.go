@@ -21,6 +21,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"watchtower/internal/db"
+	"watchtower/internal/harness"
 	"watchtower/internal/prompts"
 )
 
@@ -295,6 +296,93 @@ func TestCOACH01_RepoFilesOnlyInTheWorkbenchFolder(t *testing.T) {
 		require.NoError(t, err)
 		assert.Empty(t, got, dest)
 	}
+}
+
+// COACH-01: the destinations a harness module brings through CoachFolders are
+// pinned here one by one, with the file each one is; the coach's own maps
+// stay as the guards above pin them. A tuning session may name them, the
+// weekly pass never does; the owner's two have no workbench text, the
+// repository's two need a workbench.
+func TestCOACH01_HarnessDestinationsArePinned(t *testing.T) {
+	var got []string
+	for _, h := range harness.With[harness.Coach]() {
+		c, _ := harness.As[harness.Coach](h)
+		for _, name := range c.CoachDestinations() {
+			if _, ok := harnessFileOf(name); ok {
+				got = append(got, name)
+			}
+			assert.True(t, isChatDestination(name), name)
+		}
+	}
+	want := []string{"instructions_user:opencode", "instructions_repo:opencode", "skill_user:opencode", "skill_repo:opencode"}
+	assert.ElementsMatch(t, want, got, "adding a destination is an owner decision: update COACH-01")
+
+	home, folder := t.TempDir(), t.TempDir()
+	config := filepath.Join(home, ".config", "opencode")
+	for dest, path := range map[string]string{
+		"instructions_user:opencode": filepath.Join(config, "AGENTS.md"),
+		"skill_user:opencode":        filepath.Join(config, "skills", "a", "SKILL.md"),
+	} {
+		u, err := userFileOf(Env{Home: home}, dest, map[bool]string{true: "a"}[isSkill(dest)])
+		require.NoError(t, err, dest)
+		assert.Equal(t, path, u.path)
+		assert.Equal(t, !isSkill(dest), u.create, "only AGENTS.md may be created")
+		assert.True(t, isGlobal(dest), dest)
+		assert.False(t, isRepoFile(dest), dest)
+		_, err = repoFileOf(folder, dest, "a")
+		require.ErrorIs(t, err, map[bool]error{true: errBadSkillName, false: errNotSupported}[isSkill(dest)], dest)
+	}
+	for dest, rel := range map[string]string{
+		"instructions_repo:opencode": "AGENTS.md",
+		"skill_repo:opencode":        ".opencode/skills/a/SKILL.md",
+	} {
+		u, err := repoFileOf(folder, dest, map[bool]string{true: "a"}[isSkill(dest)])
+		require.NoError(t, err, dest)
+		assert.Equal(t, filepath.Join(folder, filepath.FromSlash(rel)), u.path)
+		assert.Equal(t, folder, u.root)
+		assert.Equal(t, !isSkill(dest), u.create, "only AGENTS.md may be created")
+		assert.True(t, IsRepoDestination(dest), dest)
+		assert.False(t, isGlobal(dest), dest)
+		_, err = userFileOf(Env{Home: home}, dest, "a")
+		require.ErrorIs(t, err, errNotSupported, dest)
+	}
+
+	for _, dest := range want {
+		assert.False(t, textDestinations[dest], "%s is not a weekly destination", dest)
+		out, err := Validate(`{"proposals":[{"title":"t","why":"w","kind":"add","destination":"`+dest+
+			`","workbench_id":0,"prompt_id":"","find":"","replace":"x","metric":"corrections","signal":"none",`+
+			`"evidence":["s1","s2","s3"]}]}`, proposeInputs())
+		require.NoError(t, err)
+		assert.Empty(t, out, dest)
+	}
+	// A skill name never leaves its skills folder.
+	for _, bad := range []string{"../../x", "", "a/b", ".hidden"} {
+		_, err := userFileOf(Env{Home: home}, "skill_user:opencode", bad)
+		require.ErrorIs(t, err, errBadSkillName, bad)
+		_, err = repoFileOf(folder, "skill_repo:opencode", bad)
+		require.ErrorIs(t, err, errBadSkillName, bad)
+	}
+
+	// Below its root no link is followed: neither the file nor a folder.
+	outside := t.TempDir()
+	writeFile(t, filepath.Join(outside, "skills", "a", "SKILL.md"), "X")
+	require.NoError(t, os.Symlink(outside, filepath.Join(folder, ".opencode")))
+	require.NoError(t, os.MkdirAll(config, 0o700))
+	require.NoError(t, os.Symlink(filepath.Join(outside, "skills"), filepath.Join(config, "skills")))
+	require.NoError(t, os.Symlink(filepath.Join(outside, "skills", "a", "SKILL.md"), filepath.Join(config, "AGENTS.md")))
+	require.NoError(t, os.Symlink(filepath.Join(outside, "skills", "a", "SKILL.md"), filepath.Join(folder, "AGENTS.md")))
+	for _, dest := range want {
+		skill := map[bool]string{true: "a"}[isSkill(dest)]
+		u, err := userFileOf(Env{Home: home}, dest, skill)
+		if isRepoFile(dest) {
+			u, err = repoFileOf(folder, dest, skill)
+		}
+		require.NoError(t, err, dest)
+		_, err = u.readText()
+		require.ErrorIs(t, err, errUnsafeFile, dest)
+		require.ErrorIs(t, u.replaceText("X", "Y"), errUnsafeFile, dest)
+	}
+	assert.Equal(t, "X", readFile(t, filepath.Join(outside, "skills", "a", "SKILL.md")))
 }
 
 // folderFiles is every regular file below folder (relative, slash-separated)

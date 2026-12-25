@@ -50,4 +50,20 @@ func TestStartHookPluginRunMarksItsOwnRowOnly(t *testing.T) {
 
 	require.NoError(t, db.StartHookPluginRun(id, "ses_1", now))
 	assert.Empty(t, state())
+
+	issue := func() string {
+		var s string
+		require.NoError(t, db.QueryRow(`SELECT COALESCE(agent_watch_issue, '') FROM terminal_sessions WHERE id = ?`, id).Scan(&s))
+		return s
+	}
+	require.NoError(t, db.MarkHookPluginLost(id, wb, "ses_1", now.Add(-time.Second)))
+	require.NoError(t, db.MarkHookPluginLost(id, wb, "ses_2", now.Add(time.Second)))
+	set(`kind = 'claude'`)
+	require.NoError(t, db.MarkHookPluginLost(id, wb, "ses_1", now.Add(time.Second)))
+	set(`kind = 'newagent'`)
+	assert.Empty(t, state()+issue(), "an earlier run, another conversation, no plugin: nothing is lost")
+	require.NoError(t, db.MarkHookPluginLost(id, wb, "ses_1", now.Add(time.Second)))
+	assert.Equal(t, "working unreadable", state()+" "+issue())
+	require.NoError(t, db.StartHookPluginRun(id, "ses_1", now.Add(2*time.Second)))
+	assert.Empty(t, state()+issue(), "the next run is watched again")
 }
