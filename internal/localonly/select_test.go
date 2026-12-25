@@ -296,6 +296,41 @@ func TestGuard_ChangeDuringACallDoesNotMoveIt(t *testing.T) {
 	assert.Empty(t, r.local.tags())
 }
 
+// A call to the cloud asks right before each send whether it may still leave,
+// and asks the caller's own check too.
+func TestGuard_CloudCallAsksAgainBeforeEachSend(t *testing.T) {
+	r := newRig(t)
+	closed := errors.New("closed")
+	var own error
+	r.cloud.on = func(ctx context.Context, _ int, _ string) (string, error) {
+		require.NoError(t, digest.CheckSend(ctx))
+		own = closed
+		assert.ErrorIs(t, digest.CheckSend(ctx), closed, "the caller's own check stays")
+		own = nil
+		r.setting.LocalOnly.Sources = []string{config.LocalOnlySlack}
+		return "", digest.CheckSend(ctx)
+	}
+	_, err := call(digest.WithSendCheck(background("digest.channel"), func() error { return own }), r.wrap())
+	assert.ErrorIs(t, err, tickedInQueue)
+	assert.True(t, digest.ProviderDeferred(err))
+	assert.Empty(t, r.local.tags(), "the next try goes there")
+
+	r.setting.LocalOnly.Sources = nil
+	r.cloud.on = func(ctx context.Context, _ int, _ string) (string, error) {
+		r.readErr = errors.New("broken file")
+		return "", digest.CheckSend(ctx)
+	}
+	_, err = call(background("digest.channel"), r.wrap())
+	requireWaitReason(t, err, SettingsUnread)
+}
+
+func requireWaitReason(t *testing.T, err error, want Reason) {
+	t.Helper()
+	var wait *Waiting
+	require.ErrorAs(t, err, &wait)
+	assert.Equal(t, want, wait.Reason)
+}
+
 type isolatedGen struct {
 	fakeGen
 	dropped []string

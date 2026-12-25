@@ -181,19 +181,41 @@ func WithShortened(ctx context.Context) context.Context {
 	return context.WithValue(ctx, shortenedKey{}, true)
 }
 
-// shortenedError defers a shortened call that would go to the cloud. It is no
-// Waiting: the work does not wait for the local model any more.
-type shortenedError struct{}
+// heldBack defers a call to the cloud that the guard stops there, and says why.
+// It is no Waiting: the work does not wait for the local model.
+type heldBack string
 
-func (shortenedError) Error() string {
-	return "a text shortened for the local model does not go to the cloud"
-}
+const (
+	shortenedText heldBack = "a text shortened for the local model does not go to the cloud"
+	tickedInQueue heldBack = "a source of this call was set to stay on this Mac before the call was sent"
+)
+
+func (h heldBack) Error() string { return string(h) }
 
 // Unwrap implements errors.Unwrap.
-func (shortenedError) Unwrap() error { return digest.ErrAICall }
+func (heldBack) Unwrap() error { return digest.ErrAICall }
 
 // ProviderDeferred makes digest.ProviderDeferred true.
-func (shortenedError) ProviderDeferred() bool { return true }
+func (heldBack) ProviderDeferred() bool { return true }
+
+// askingAgain is ctx for a call to the cloud: the setting is asked again right
+// before each send, which may come long after Generate, when a worker is free
+// or when the first provider refused and the reserve one gets the prompt. held
+// is the error of a call that has to stay by then; the next try finds it here.
+// A call that holds nothing raw has nothing to ask.
+func (g guard) askingAgain(ctx context.Context, held error) context.Context {
+	if len(digest.RawSourcesFor(ctx)) == 0 {
+		return ctx
+	}
+	return digest.WithSendCheck(ctx, func() error {
+		if _, stays, err := g.staysHere(ctx); err != nil {
+			return err
+		} else if stays {
+			return held
+		}
+		return digest.CheckSend(ctx)
+	})
+}
 
 // Generate implements digest.Generator.
 func (g guard) Generate(ctx context.Context, system, user, session string) (string, *digest.Usage, string, error) {
@@ -203,13 +225,12 @@ func (g guard) Generate(ctx context.Context, system, user, session string) (stri
 	}
 	if !stays {
 		if shortened, _ := ctx.Value(shortenedKey{}).(bool); shortened {
-			return "", nil, "", shortenedError{}
+			return "", nil, "", shortenedText
 		}
-		// One that queues for a worker asks again (cmd's policyCheckedGenerator).
 		if err := digest.CheckSend(ctx); err != nil {
 			return "", nil, "", err
 		}
-		return g.cloud.Generate(ctx, system, user, session)
+		return g.cloud.Generate(g.askingAgain(ctx, tickedInQueue), system, user, session)
 	}
 	text, usage, err := g.generateLocal(ctx, ai, system, user)
 	return text, usage, "", err
@@ -229,7 +250,7 @@ func (g guard) GenerateWithImage(ctx context.Context, system, user, path, mediaT
 	if !ok {
 		return "", nil, providers.CapabilityError("", providers.Image, nil)
 	}
-	return inner.GenerateWithImage(ctx, system, user, path, mediaType)
+	return inner.GenerateWithImage(g.askingAgain(ctx, &Waiting{Reason: ImageHeld}), system, user, path, mediaType)
 }
 
 // ImageCapability reports whether the cloud generator takes images

@@ -132,6 +132,9 @@ func (g policyCheckedGenerator) GenerateWithImage(ctx context.Context, system, u
 	if !ok {
 		return "", nil, providers.CapabilityError(g.provider, providers.Image, nil)
 	}
+	if err := digest.CheckSend(ctx); err != nil {
+		return "", nil, err
+	}
 	return inner.GenerateWithImage(ctx, system, user, path, media)
 }
 
