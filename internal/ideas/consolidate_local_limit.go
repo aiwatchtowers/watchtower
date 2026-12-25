@@ -17,20 +17,16 @@ type unitPlan struct {
 	limit   int                    // the most units, 0 for any
 	failing map[string]bool        // the units that go alone
 	skipped func(item string) bool // the units passed over; nil for none
-	// recapsLocal: recaps are made on this Mac, so a waiting one has no end date.
-	recapsLocal bool
 }
 
 func (p *Pipeline) planUnits(ctx context.Context, limit int) unitPlan {
-	recapsLocal := p.staysLocal(ctx, prompts.MeetingRecap)
 	if !p.staysLocal(ctx, prompts.IdeasConsolidate) {
-		return unitPlan{limit: limit, recapsLocal: recapsLocal}
+		return unitPlan{limit: limit}
 	}
 	return unitPlan{
-		limit:       limit,
-		recapsLocal: recapsLocal,
-		failing:     p.localFailing(prompts.IdeasConsolidate),
-		skipped:     func(item string) bool { return p.localSkipped(prompts.IdeasConsolidate, item) },
+		limit:   limit,
+		failing: p.localFailing(prompts.IdeasConsolidate),
+		skipped: func(item string) bool { return p.localSkipped(prompts.IdeasConsolidate, item) },
 	}
 }
 

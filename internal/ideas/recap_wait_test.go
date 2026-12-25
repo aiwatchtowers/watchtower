@@ -1,8 +1,10 @@
 package ideas
 
 import (
+	"bytes"
 	"context"
 	"fmt"
+	"log"
 	"testing"
 	"time"
 
@@ -60,12 +62,12 @@ func (r *recapRig) run() int64 {
 	return mark
 }
 
-// However old the recording is, the mark stands before it while its recap
+// Past the 48 hours too the mark stands before a recording while its recap
 // waits. Once the recap is there, its ideas and those after it are extracted.
 func TestConsolidate_WaitingRecapHoldsTheMark(t *testing.T) {
 	r := newRecapRig(t, true)
-	before := r.recording("Before", `{"ideas":["first"],"key_decisions":[]}`, 61*dayAge)
-	waiting := r.recording("Waiting", "", 60*dayAge)
+	before := r.recording("Before", `{"ideas":["first"],"key_decisions":[]}`, 30*dayAge)
+	waiting := r.recording("Waiting", "", 29*dayAge)
 	after := r.recording("After", `{"ideas":["third"],"key_decisions":[]}`, time.Hour)
 
 	assert.Equal(t, before, r.run())
@@ -98,24 +100,20 @@ func TestConsolidate_RecapGivenUpOnHoldsNothing(t *testing.T) {
 	assert.Equal(t, id, r.run())
 }
 
-// With Meetings no longer ticked the cloud makes the recap in one of the next
-// cycles, so the mark still stands, but not for ever.
-func TestConsolidate_WaitingRecapAfterUntickingIsBounded(t *testing.T) {
-	for name, tc := range map[string]struct {
-		age   time.Duration
-		holds bool
-	}{
-		"the cloud can still make it": {age: 29 * dayAge, holds: true},
-		"it never came":               {age: 31 * dayAge},
-	} {
-		t.Run(name, func(t *testing.T) {
-			r := newRecapRig(t, false)
-			id := r.recording("Waiting", "", tc.age)
-			if mark := r.run(); tc.holds {
-				assert.Zero(t, mark)
-			} else {
-				assert.Equal(t, id, mark)
-			}
+// A recap that never comes, such as one the local model times out on every day,
+// does not hold the later meetings for ever, whether Meetings are ticked or not.
+func TestConsolidate_WaitingRecapIsBounded(t *testing.T) {
+	for _, ticked := range []bool{true, false} {
+		t.Run(fmt.Sprintf("ticked=%v", ticked), func(t *testing.T) {
+			r := newRecapRig(t, ticked)
+			var logged bytes.Buffer
+			r.p.logger = log.New(&logged, "", 0)
+			old := r.recording("Never came", "", 31*dayAge)
+			require.NoError(t, r.d.TranscriptTried("meeting.recap", old, time.Now()))
+			r.recording("May still come", "", 29*dayAge)
+
+			assert.Equal(t, old, r.run())
+			assert.Contains(t, logged.String(), fmt.Sprintf("recording %d: its recap still waits", old))
 		})
 	}
 }

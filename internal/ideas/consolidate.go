@@ -153,9 +153,9 @@ const (
 // treats it as recap-less for real (spec §7).
 const transcriptRecapWaitWindow = 48 * time.Hour
 
-// unlocalRecapWaitWindow bounds the wait for a recap that was left waiting for
-// the local model and may go to the cloud now.
-const unlocalRecapWaitWindow = 30 * 24 * time.Hour
+// waitingRecapWindow is the same for a recap that waits for the local model. One
+// that model times out on every day would hold the later meetings for ever.
+const waitingRecapWindow = 30 * 24 * time.Hour
 
 // transcriptRecap is the subset of meeting.recap's RecapResult the
 // consolidator cares about, parsed leniently from a transcript's resolved
@@ -568,7 +568,7 @@ func (m *materialAssembler) addStreams(streams []db.StreamDigest) {
 // recap-less transcript is skipped-and-counted (free) once it's no longer
 // recent enough to still be waiting on its recap (spec §7); a still-recent
 // one stops the pass entirely, giving the recap a chance to arrive next run.
-// So does one of any age whose recap waits for the local model (recapWaits).
+// So does an older one whose recap waits for the local model (recapWaits).
 func (m *materialAssembler) addTranscripts(transcripts []db.TranscriptForIdeas) error {
 	for _, t := range transcripts {
 		recap := parseTranscriptRecap(t.RecapJSON)
@@ -593,16 +593,16 @@ func (m *materialAssembler) addTranscripts(transcripts []db.TranscriptForIdeas) 
 
 // recapWaits reports whether the recap of a recording past
 // transcriptRecapWaitWindow is still to come: its meeting.recap row waits, and
-// the daemon makes it (phaseWaitingRecaps). With Meetings no longer ticked the
-// cloud makes it in the same or the next cycle; should that never work, the
-// recording is passed once it is unlocalRecapWaitWindow old.
+// the daemon makes it (phaseWaitingRecaps), through the cloud once Meetings are
+// no longer ticked. A recap given up on has no such row. A recording older than
+// waitingRecapWindow is passed all the same.
 func (m *materialAssembler) recapWaits(t db.TranscriptForIdeas) (bool, error) {
 	waits, err := m.p.db.IsTranscriptWaiting(prompts.MeetingRecap, t.ID)
 	if err != nil || !waits {
 		return false, err
 	}
-	if !m.plan.recapsLocal && !createdWithin(t.CreatedAt, unlocalRecapWaitWindow) {
-		m.p.logf("ideas: recording %d: its recap still waits after %v, going on without it", t.ID, unlocalRecapWaitWindow)
+	if !createdWithin(t.CreatedAt, waitingRecapWindow) {
+		m.p.logf("ideas: recording %d: its recap still waits after %v, going on without it", t.ID, waitingRecapWindow)
 		return false, nil
 	}
 	return true, nil
