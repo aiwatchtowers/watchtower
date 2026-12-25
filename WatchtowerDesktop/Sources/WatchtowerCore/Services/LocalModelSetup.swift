@@ -162,7 +162,10 @@ package final class LocalModelSetup {
     }
 
     /// Goes to the step that Settings shows in its row, or looks anew.
-    package func open() {
+    /// `savedModel` is the model in the settings: "ready" about another one,
+    /// chosen since, is out of date.
+    package func open(savedModel: String? = nil) {
+        if step == .ready, let savedModel, savedModel != chosen?.tag { step = nil }
         isOpen = true
         guard row == nil, step != .ready, !isSaving else { return }
         step = nil

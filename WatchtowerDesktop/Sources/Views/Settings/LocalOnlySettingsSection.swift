@@ -129,7 +129,7 @@ struct LocalOnlySettingsForm: View {
     /// refused one stays in the field with its reason.
     private func setUp() {
         Task {
-            if await model.isServerSaved() { setup.open() }
+            if await model.isServerSaved() { setup.open(savedModel: model.status?.model) }
         }
     }
 
