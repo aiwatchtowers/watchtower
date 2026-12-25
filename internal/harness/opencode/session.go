@@ -123,7 +123,7 @@ func (adapter) Caps() sessionagent.Caps {
 		LaunchHooks:   true,
 		StateEvents:   []string{"UserPromptSubmit", "PostToolUse", "PermissionRequest", "Interrupt", "Stop"},
 		FailureSignal: sessionagent.SignalNone, InterruptSignal: sessionagent.SignalNone,
-		MidturnInput: true, PhoneInput: true,
+		MidturnInput: true, PhoneInput: true, SubagentFeed: true,
 		AppSessionID: true,
 	}
 }
