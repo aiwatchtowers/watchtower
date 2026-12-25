@@ -224,7 +224,7 @@ func (c *Client) run(ctx context.Context, systemPrompt, userMessage string, emit
 	oaTools := append(c.buildTools(), ext.defs...)
 	var usage *ai.Usage
 	var lastContent string
-	turn := localTurn{binding: c.binding}
+	turn := localTurn{binding: c.binding, readRaw: ollama.HasCallOptions(ctx)}
 
 	for i := 0; i < c.maxIter; i++ {
 		out.startMessage()

@@ -52,6 +52,39 @@ final class EmbeddedChatLocalTurnsTests: XCTestCase {
         XCTAssertEqual(try notices(store), 1, "said once per switch")
     }
 
+    /// A local server can serve a cloud model, and only the CLI can tell: a turn
+    /// on one carries a second prompt without the local model's turns.
+    func testATurnOnALocalServerCarriesAPromptForAModelElsewhere() async throws {
+        let store = MemoryEmbeddedChatStore()
+        let engine = makeEngine(store)
+        _ = try await send("LOCAL-QUESTION", to: engine)
+        XCTAssertNil(ai.calls.last?.promptElsewhere, "nothing to leave out yet")
+        provider = "claude"
+        _ = try await send("CLOUD-QUESTION", to: engine)
+        XCTAssertNil(ai.calls.last?.promptElsewhere, "the one prompt already leaves them out")
+
+        provider = "ollama"
+        let whole = try await send("next", to: engine)
+        XCTAssertTrue(whole.contains("LOCAL-QUESTION"), whole)
+        let elsewhere = try XCTUnwrap(ai.calls.last?.promptElsewhere)
+        XCTAssertFalse(elsewhere.contains("LOCAL-QUESTION"), elsewhere)
+        XCTAssertTrue(elsewhere.contains("CLOUD-QUESTION"), elsewhere)
+        XCTAssertTrue(elsewhere.hasSuffix("next"), elsewhere)
+
+        localOnly = .off
+        _ = try await send("last", to: engine)
+        XCTAssertNil(ai.calls.last?.promptElsewhere, "nothing is ticked: one prompt, as before")
+    }
+
+    /// The prompt a CLI sends by default is the one that leaves the turns out.
+    func testTheCLIIsHandedTheWholePromptApart() throws {
+        let payload = WatchtowerAIService.stdinPayload(prompt: "WHOLE", systemPrompt: nil, promptElsewhere: "WITHOUT")
+        let object = try XCTUnwrap(JSONSerialization.jsonObject(with: payload) as? [String: String])
+        XCTAssertEqual(object, ["prompt": "WITHOUT", "local_prompt": "WHOLE"])
+        let service = try XCTUnwrap(WatchtowerAIService().withPrompt(elsewhere: "WITHOUT") as? WatchtowerAIService)
+        XCTAssertEqual(service.promptElsewhere, "WITHOUT")
+    }
+
     /// Once the switch was on, a config file that is missing or cut keeps the
     /// local model's turns out of the replay too.
     func testABadConfigFileKeepsTheTurnsOut() async throws {
