@@ -67,16 +67,19 @@ func CheckAddress(baseURL string) error {
 // A server that is down, or is not Ollama, is State{} with an error. An
 // address that is not loopback is State{} with no error, and gets no request.
 // The address is used exactly as the chat calls use it, so one they cannot
-// work with (ending in /v1) does not pass here either.
+// work with (ending in /v1) does not pass here either. AnswerFrom tells the
+// results apart, also those of the checks below.
 func CheckOnThisMac(ctx context.Context, baseURL, model string) (State, error) {
-	return newNativeAPI(checkClient, baseURL).checkOnThisMac(ctx, model)
+	st, err := newNativeAPI(checkClient, baseURL).checkOnThisMac(ctx, model)
+	return st, checked(err)
 }
 
 // CheckLocal is CheckOnThisMac plus the context size. Reading the size loads
 // the model, which can take a minute and a lot of memory, so that happens only
 // for a model that is on this Mac.
 func CheckLocal(ctx context.Context, baseURL, model string) (State, error) {
-	return newNativeAPI(checkClient, baseURL).checkLocal(ctx, model)
+	st, err := newNativeAPI(checkClient, baseURL).checkLocal(ctx, model)
+	return st, checked(err)
 }
 
 // CheckLoaded is CheckLocal without the loading, for a screen that is only
@@ -94,7 +97,7 @@ func Look(ctx context.Context, baseURL, model string) (names []string, st State,
 	a := newNativeAPI(checkClient, baseURL)
 	models, local, err := a.installed(ctx)
 	if err != nil || !local {
-		return nil, st, err
+		return nil, st, checked(err)
 	}
 	for _, m := range models {
 		if m.Name != "" && !m.isRemote() && !HasCloudName(m.Name) {
@@ -106,10 +109,10 @@ func Look(ctx context.Context, baseURL, model string) (names []string, st State,
 	}
 	st, err = a.describe(ctx, models, model)
 	if err != nil || !st.OnThisMac {
-		return names, st, err
+		return names, st, checked(err)
 	}
 	st.ContextTokens, err = a.loadedContext(ctx, model)
-	return names, st, err
+	return names, st, checked(err)
 }
 
 // installed reads the server's model list. An address that is not loopback is
@@ -130,6 +133,10 @@ func (a nativeAPI) installed(ctx context.Context) (models []listedModel, local b
 	}
 	if tags.Models == nil {
 		return nil, true, errors.New("ollama /api/tags: the answer has no model list")
+	}
+	// Another program's list, in which no model being found says nothing.
+	if slices.ContainsFunc(tags.Models, func(m listedModel) bool { return m.Name == "" && m.Model == "" }) {
+		return nil, true, errors.New("ollama /api/tags: the list has an entry without a name")
 	}
 	return tags.Models, true, nil
 }

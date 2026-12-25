@@ -23,6 +23,12 @@ const (
 	// SettingsUnread: the setting cannot be read, so nothing says that the
 	// call may leave this Mac.
 	SettingsUnread Reason = "settings_unread"
+	ServerSlow     Reason = "server_slow"
+	// ServerInvalid: the connection broke, or what answers is no working Ollama.
+	ServerInvalid Reason = "server_invalid"
+	// ModelBack: the call was planned for the cloud, and the local model can
+	// run again. The next try is planned for it.
+	ModelBack Reason = "model_back"
 )
 
 var reasonTexts = map[Reason]string{
@@ -35,6 +41,9 @@ var reasonTexts = map[Reason]string{
 	Busy:            "The local model is busy",
 	ImageHeld:       "The local model takes no images",
 	SettingsUnread:  "Watchtower's settings can't be read",
+	ServerSlow:      "Local server is slow to answer",
+	ServerInvalid:   "Local server gives no valid answer",
+	ModelBack:       "The local model is back. Try again.",
 }
 
 // Text is the reason as the owner reads it.
@@ -50,6 +59,9 @@ type Waiting struct {
 	Reason Reason
 	Cause  error // what was found out, for the log; may be nil
 	Sent   bool  // the local model was given the prompt before this came up
+	// Missing: a check before any sending found that nothing listens at the
+	// address or that the server does not list the model.
+	Missing bool
 }
 
 func (w *Waiting) Error() string { return w.Reason.Text() }

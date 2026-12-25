@@ -205,17 +205,16 @@ func (c *localCall) roomy(st ollama.State) error {
 
 // ready is nil only when a check confirmed that the model runs on this Mac.
 func (c *localCall) ready(st ollama.State, err error) error {
-	switch {
-	case c.run.Err() != nil:
+	if c.run.Err() != nil {
 		return c.run.Err()
-	case err != nil:
-		return c.waiting(c.run, ServerDown, err)
-	case st.OnThisMac:
-		return nil
-	case st.Reachable && !st.Installed:
-		return c.waiting(c.run, ModelMissing, nil)
 	}
-	return c.waiting(c.run, NotThisMac, nil)
+	answer := ollama.AnswerFrom(st, err)
+	if answer == ollama.AnswerReady {
+		return nil
+	}
+	wait := c.waiting(c.run, ReasonOf(answer), err)
+	wait.Missing = !c.sent && (answer == ollama.AnswerRefused || answer == ollama.AnswerNoModel)
+	return wait
 }
 
 // generate asks the model, a second time at once after a bad reply. The caller
@@ -286,15 +285,14 @@ func (c *localCall) explain(ctx context.Context, err error) error {
 		return &ItemError{Kind: BadReply, Cause: err}
 	case category == providers.ContextLimit:
 		return &ItemError{Kind: TooLong, Cause: err}
-	case category == providers.Model:
-		return c.failed(ModelMissing, category, err)
-	case category == providers.Overload || category == providers.RateLimit || category == providers.Auth:
-		return c.failed(ServerDown, category, err)
+	case category == providers.Model || category == providers.Overload ||
+		category == providers.RateLimit || category == providers.Auth:
+		return c.failed(ollama.AnswerOf(err), category, err)
 	}
 	// A dropped connection is the server going away, for example a restart: by
 	// the time it is asked again it may be back, and the item is not to blame.
 	if digest.NetworkFailure(err) || errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
-		return c.failed(ServerDown, category, err)
+		return c.failed(ollama.AnswerOf(err), category, err)
 	}
 	return c.itemUnlessDown(BadReply, err)
 }
@@ -315,21 +313,22 @@ func (c *localCall) itemUnlessDown(kind ItemKind, cause error) error {
 	case c.run.Err() != nil:
 		return c.run.Err()
 	case err != nil && !badReply(err):
-		return c.failed(ServerDown, providers.Unknown, cause)
+		return c.failed(ollama.AnswerOf(err), providers.Unknown, cause)
 	}
 	return &ItemError{Kind: kind, Cause: cause}
 }
 
 // failed is a Waiting after a model call. Only the category is logged: a
 // server's own message may quote the prompt.
-func (c *localCall) failed(r Reason, category providers.ErrorCategory, cause error) error {
+func (c *localCall) failed(a ollama.Answer, category providers.ErrorCategory, cause error) error {
+	r := ReasonOf(a)
 	c.logWaiting(c.run, r, string(category))
 	return &Waiting{Reason: r, Cause: cause}
 }
 
 // waiting is a Waiting found before anything raw was sent, so its cause holds
 // no raw text and is logged.
-func (g guard) waiting(ctx context.Context, r Reason, cause error) error {
+func (g guard) waiting(ctx context.Context, r Reason, cause error) *Waiting {
 	detail := ""
 	if cause != nil {
 		detail = cause.Error()

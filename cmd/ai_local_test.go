@@ -160,8 +160,30 @@ func TestAILocalStatus_WithNothingWaitingHasNoTime(t *testing.T) {
 	aiLocalFixture(t, section(true, "slack"))
 	emptyOllama(t)
 	st := aiLocalStatus(t)
-	assert.Equal(t, "Local server isn't running", st.Text)
+	assert.Equal(t, "Local server gives no valid answer", st.Text)
 	assert.Empty(t, st.WaitingSince)
+}
+
+func TestAILocalStatus_TellsAStoppedServerFromABrokenOne(t *testing.T) {
+	now := time.Date(2030, 3, 10, 15, 20, 0, 0, time.UTC)
+	const since = " · work has been waiting since 14:20"
+	for name, tc := range map[string]struct {
+		server      func(*testing.T)
+		state, text string
+	}{
+		"stopped":         {func(t *testing.T) { t.Setenv("WATCHTOWER_AI_OLLAMA_URL", "http://127.0.0.1:1") }, "server_down", "Local server isn't running" + since},
+		"no valid answer": {func(t *testing.T) { emptyOllama(t) }, "server_invalid", "Local server gives no valid answer" + since},
+	} {
+		t.Run(name, func(t *testing.T) {
+			d, _ := aiLocalFixture(t, section(true, "slack"))
+			tc.server(t)
+			aiLocalNow = func() time.Time { return now }
+			require.NoError(t, d.MarkLocalWaiting("digest.channel", "", now.Add(-time.Hour)))
+			st := aiLocalStatus(t)
+			assert.Equal(t, tc.state, st.State)
+			assert.Equal(t, tc.text, st.Text)
+		})
+	}
 }
 
 func TestAILocalStatus_Wire(t *testing.T) {
@@ -404,8 +426,12 @@ func TestAILocalTest(t *testing.T) {
 	})
 	t.Run("server without the model", func(t *testing.T) {
 		aiLocalFixture(t, section(true, "slack"))
-		emptyOllama(t)
-		assert.Equal(t, aiLocalTestJSON{Text: "Local server isn't running"}, run(t))
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = w.Write([]byte(`{"models":[]}`))
+		}))
+		t.Cleanup(srv.Close)
+		t.Setenv("WATCHTOWER_AI_OLLAMA_URL", srv.URL)
+		assert.Equal(t, aiLocalTestJSON{Text: "Model isn't installed"}, run(t))
 	})
 	t.Run("a server elsewhere gets nothing", func(t *testing.T) {
 		aiLocalFixture(t, section(true, "slack")+"  ollama_url: http://192.0.2.1:11434\n")

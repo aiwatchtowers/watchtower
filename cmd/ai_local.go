@@ -75,8 +75,7 @@ const (
 	localOff      = "off"
 	localReady    = "ready"
 	localNoSource = "no_source"
-	localSlow     = "server_slow" // no answer in time; work may still run
-	localManaged  = "managed"     // off, and the organization forbids turning it on
+	localManaged  = "managed" // off, and the organization forbids turning it on
 )
 
 // aiLocalStatusJSON is `ai local status --json`, what the settings screen
@@ -157,7 +156,10 @@ func readLocalStatus(ctx context.Context) aiLocalStatusJSON {
 		if setting.Model == "" {
 			st.Text = noModels
 		}
-	case localManaged, localReady, localNoSource, localSlow:
+	case localManaged, localReady, localNoSource:
+	case string(localonly.ServerSlow):
+		// The guard waits longer for each answer than this look, so work may
+		// still run.
 	default:
 		if !since.IsZero() {
 			st.Text += " · work has been waiting since " + sinceText(since, aiLocalNow())
@@ -166,18 +168,12 @@ func readLocalStatus(ctx context.Context) aiLocalStatusJSON {
 	return st
 }
 
-const localSlowText = "Local server is slow to answer"
-
 // localLook is what the server said within aiLocalLookLimit.
 type localLook struct {
 	models []string
 	state  ollama.State
 	err    error
 }
-
-// slow: the time ran out. The guard waits longer for each answer, so this does
-// not say that work cannot run.
-func (l localLook) slow() bool { return errors.Is(l.err, context.DeadlineExceeded) }
 
 func lookAtServer(ctx context.Context, ai config.AIConfig) localLook {
 	ctx, cancel := context.WithTimeout(ctx, aiLocalLookLimit)
@@ -198,10 +194,8 @@ func noModelsText(server string, seen localLook) string {
 	switch {
 	case err == nil && !netsec.IsLoopbackHost(u.Hostname()):
 		return localonly.NotThisMac.Text()
-	case seen.slow():
-		return localSlowText
 	case seen.err != nil:
-		return localonly.ServerDown.Text()
+		return localonly.ReasonOf(ollama.AnswerFrom(seen.state, seen.err)).Text()
 	}
 	return localonly.ModelMissing.Text()
 }
@@ -236,8 +230,6 @@ func localStateOf(ctx context.Context, ai config.AIConfig, allowed bool, seen lo
 	switch {
 	case err == nil:
 		return localReady, "Ready"
-	case errors.As(err, &wait) && wait.Reason == localonly.ServerDown && seen.slow():
-		return localSlow, localSlowText
 	case errors.As(err, &wait):
 		return string(wait.Reason), wait.Reason.Text()
 	}
