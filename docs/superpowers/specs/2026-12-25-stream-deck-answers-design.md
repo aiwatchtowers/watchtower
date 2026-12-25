@@ -1,6 +1,6 @@
 # Answering an ask from the Stream Deck
 
-**Status:** draft for the owner's review
+**Status:** approved (ask #3046)
 **Targets:** #3583 (Stream Deck), #3585 (this spec)
 **Mockups:** `docs/design/mockups/stream-deck-answers/` — `boards.png` (the two screens), `states.png` (every state of an option key), `settings.png` (the switch, light and dark)
 
