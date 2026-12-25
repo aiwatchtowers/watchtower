@@ -202,6 +202,47 @@ final class LocalOnlySettingsModelTests: XCTestCase {
         XCTAssertFalse(model.isSaving)
     }
 
+    /// A refused address in the field always has its reason under it.
+    func testARefusedServersReasonStaysAsLongAsTheAddress() async {
+        let reason = "The server http://192.0.2.1:1 isn't on this Mac"
+        cli.answer("status", status())
+        cli.answer("set", saved)
+        cli.refuseServer(reason)
+        let model = await makeModel()
+        model.serverDraft = "http://192.0.2.1:1"
+        await model.commitServer()
+        await model.refresh()
+        XCTAssertEqual(model.errorLine, reason, "the app became active")
+        await model.change(.enabled(false))
+        XCTAssertEqual(model.errorLine, reason, "another change was saved")
+
+        cli.fail("status", stderr: "Error: no such file\n")
+        await model.refresh()
+        XCTAssertEqual(model.errorLine, "no such file")
+        cli.answer("status", status())
+        await model.refresh()
+        XCTAssertEqual(model.errorLine, reason, "the state is read again")
+
+        model.serverDraft = "http://localhost:11434"
+        await model.commitServer()
+        XCTAssertNil(model.serverDraft)
+        XCTAssertNil(model.errorLine, "the saved address again")
+    }
+
+    func testClosingDropsARefusedServerAndItsReason() async {
+        cli.answer("status", status())
+        cli.refuseServer("The server http://192.0.2.1:1 isn't on this Mac")
+        let model = await makeModel()
+        model.serverDraft = "http://192.0.2.1:1"
+        await model.commitServer()
+        model.closed()
+        XCTAssertNil(model.serverDraft)
+        XCTAssertNil(model.errorLine)
+        await model.opened()
+        XCTAssertNil(model.serverDraft)
+        XCTAssertNil(model.errorLine)
+    }
+
     // MARK: Test
 
     private let failed = #"{"ok":false,"text":"Local server isn't running","context_tokens":0}"#
