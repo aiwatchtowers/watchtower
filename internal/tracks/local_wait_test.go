@@ -49,7 +49,7 @@ func TestRunForWindow_WaitStopsTheRunAndChargesNothing(t *testing.T) {
 		"the first batch has no quota":      {errs: []error{quota}, calls: 1, deferred: true},
 		"a batch worked, the next has none": {errs: []error{nil, quota}, calls: 2, deferred: true},
 		"an ordinary error goes on":         {errs: []error{errBatchGenerator}, calls: 2, owed: true},
-		"a failure at the item is a charge": {errs: []error{&localonly.ItemError{Kind: localonly.BadReply}}, calls: 2, owed: true},
+		"a bad reply is asked in halves":    {errs: []error{&localonly.ItemError{Kind: localonly.BadReply}}, calls: 4},
 	} {
 		t.Run(name, func(t *testing.T) {
 			database := testDB(t)
