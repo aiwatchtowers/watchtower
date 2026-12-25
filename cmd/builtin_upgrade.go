@@ -176,8 +176,9 @@ func startCustomTrackWatches(cfg *config.Config, database *db.DB, now time.Time,
 	start := func(t db.Track) error {
 		_, err := upgradeWatchStart(context.Background(), database, ix, cfg.WorkspaceDir(), t, watch.StartOptions{
 			Confirm: true, MatchTrack: true, Now: now,
-			// Only a recipe that an earlier attempt made can be deleted by now.
-			KnownOrigin: rec == nil,
+			// Before this move only the CLI made and ran watch recipes. Deleting
+			// one paused its track.
+			KnownOrigin: rec == nil && t.Enabled,
 		})
 		return err
 	}
