@@ -62,10 +62,7 @@ final class WatchmanSessionViewModelTests: XCTestCase {
     private func panel(
         criteria: [WatchmanGoalPanel.Criterion]? = nil,
         reachedAt: Date? = nil,
-        judgeDue: Bool = false,
-        judgeFailures: Int = 0,
-        judgeRunsDay: String = "",
-        judgeRuns: Int = 0
+        judgeFailures: Int = 0
     ) -> WatchmanGoalPanel {
         WatchmanGoalPanel(
             session: 42, workbenchID: 1, targetID: 4, goal: "Ship the cache layer", revision: 2,
@@ -75,8 +72,7 @@ final class WatchmanSessionViewModelTests: XCTestCase {
                 .init(id: 2, text: "No stale reads", verdict: .notMet, why: "One stale read in the soak"),
                 .init(id: 3, text: "Docs updated")
             ],
-            reachedAt: reachedAt, judgeDue: judgeDue, judgeFailures: judgeFailures, judgeRunsDay: judgeRunsDay,
-            judgeRuns: judgeRuns, autoMerge: "off"
+            reachedAt: reachedAt, judgeFailures: judgeFailures, autoMerge: "off"
         )
     }
 
@@ -526,28 +522,18 @@ final class WatchmanSessionViewModelTests: XCTestCase {
 
     // MARK: - Banners and the report
 
-    func testJudgingPausedBanner() async throws {
-        let paused = panel(judgeDue: true, judgeRunsDay: "2026-12-10", judgeRuns: WatchmanGoalPanel.maxJudgeRuns)
-        let (model, _, _) = try await ready(snapshot(paused))
-        XCTAssertEqual(model.judgeTrouble, .paused)
-        XCTAssertEqual(WatchmanSessionCopy.judgingPaused, "Judging paused until tomorrow")
-        let yesterday = panel(judgeDue: true, judgeRunsDay: "2026-12-09", judgeRuns: WatchmanGoalPanel.maxJudgeRuns)
-        let (fresh, _, _) = try await ready(snapshot(yesterday))
-        XCTAssertNil(fresh.judgeTrouble, "yesterday's runs do not pause today")
-    }
-
     func testCouldntJudgeBanner() async throws {
         let (model, _, _) = try await ready(snapshot(panel(judgeFailures: WatchmanGoalPanel.failuresShown)))
-        XCTAssertEqual(model.judgeTrouble, .failing)
+        XCTAssertTrue(model.judgeFailing)
         XCTAssertEqual(WatchmanSessionCopy.couldntJudge, "Couldn't judge · retry")
         let (fine, _, _) = try await ready(snapshot(panel(judgeFailures: WatchmanGoalPanel.failuresShown - 1)))
-        XCTAssertNil(fine.judgeTrouble)
+        XCTAssertFalse(fine.judgeFailing)
     }
 
     func testGoalReachedShowsReport() async throws {
         let (model, _, _) = try await ready(snapshot(panel(reachedAt: now, judgeFailures: 5)))
         XCTAssertTrue(model.isReached)
-        XCTAssertNil(model.judgeTrouble, "a reached goal shows no judging trouble")
+        XCTAssertFalse(model.judgeFailing, "a reached goal shows no judging trouble")
         let messages = [10, 11, 12, 13].map {
             ChatFeed.Message(id: $0, role: "assistant", text: "note \($0)", createdAt: now)
         }
