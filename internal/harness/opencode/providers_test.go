@@ -419,11 +419,12 @@ func TestOpenCodeProviders_OneCopyForACall(t *testing.T) {
 	raw, err := json.Marshal(calls())
 	require.NoError(t, err)
 	assert.NotContains(t, string(raw), literalKey)
-	require.NoError(t, filepath.WalkDir(f.env.Config.WorkspaceDir(), func(path string, d fs.DirEntry, err error) error {
+	workspace := os.DirFS(f.env.Config.WorkspaceDir())
+	require.NoError(t, fs.WalkDir(workspace, ".", func(path string, d fs.DirEntry, err error) error {
 		if err != nil || d.IsDir() {
 			return err
 		}
-		raw, err := os.ReadFile(path)
+		raw, err := fs.ReadFile(workspace, path)
 		assert.NotContains(t, string(raw), literalKey, path)
 		assert.NotContains(t, string(raw), shapedKey, path)
 		return err

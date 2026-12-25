@@ -83,9 +83,9 @@ func (c *Client) SetGate(ask ApproveFunc) { c.gate = newApprovalGate(ask) }
 // KeepSession keeps one process and one session between the turns: a Query
 // with the session id of the last one goes on in it. Any other id, a lost
 // process, a change of the gate, the servers, the environment or the owner's
-// provider definitions, or a restart of this one starts a new session with no memory of the
-// old, under a new id. The system prompt goes in with a session's first turn
-// only. The caller must Close the Client.
+// provider definitions, or a restart of this one starts a new session with no
+// memory of the old, under a new id. The system prompt goes in with a
+// session's first turn only. The caller must Close the Client.
 func (c *Client) KeepSession() { c.keep = true }
 
 // SetReplay sets the chat so far for the next run only. It goes ahead of the

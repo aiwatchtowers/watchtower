@@ -419,7 +419,8 @@ func (c *copier) reference(place, s string) (string, bool, *refusal) {
 		c.names = append(c.names, name)
 		return s, true, nil
 	}
-	path, full := m[3], ""
+	path := m[3]
+	var full string
 	switch rest, home := strings.CutPrefix(path, "~/"); {
 	case home:
 		dir := c.env("HOME")
