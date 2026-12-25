@@ -2118,6 +2118,8 @@ func (d *Daemon) prunePreUpgradePeopleCards(ctx context.Context) {
 // People.Enabled alone would still create an empty pipeline_runs row every
 // throttle window instead of skipping outright. Dual path with the Desktop's
 // readiness "Needs Slack Digests" (ReadinessFeature.runsOnlyWithDigests, #575).
+// A run that left people waiting for the local model does not stamp the
+// throttle: the next cycles run for them alone, until the day ends.
 func (d *Daemon) phasePeopleCards(ctx context.Context) {
 	// The one-time upgrade prune runs whatever the generation gates say:
 	// stored cards of non-partners must go even when no card is made (A13).
@@ -2129,11 +2131,17 @@ func (d *Daemon) phasePeopleCards(ctx context.Context) {
 		return
 	}
 	d.peoplePipe.DeferredSchedule = true
-	if err := d.peoplePipe.Preflight(ctx); err != nil {
-		if !digest.ProviderDeferred(err) && !isBenignShutdownErr(ctx, err) {
-			d.logger.Printf("people preflight error: %v", err)
+	waiting, err := d.peoplePipe.HasWaiting()
+	if err != nil {
+		d.logger.Printf("people: %v", err)
+	}
+	if !waiting { // else the run needs only the local model
+		if err := d.peoplePipe.Preflight(ctx); err != nil {
+			if !digest.ProviderDeferred(err) && !isBenignShutdownErr(ctx, err) {
+				d.logger.Printf("people preflight error: %v", err)
+			}
+			return
 		}
-		return
 	}
 	now := time.Now()
 	if !d.lastPeople.IsZero() && now.Sub(d.lastPeople) < 24*time.Hour {

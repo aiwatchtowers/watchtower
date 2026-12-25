@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -77,16 +78,139 @@ func TestPeople_LocalWaitSkipsOnlyThatPerson(t *testing.T) {
 
 	n, err := p.RunForWindow(aiconsent.WithAdmitted(context.Background(), "phase:people"), from, to)
 
-	require.NoError(t, err, "a run that made a card ends done")
-	assert.Equal(t, OutcomeGenerated, p.LastOutcome())
+	require.True(t, digest.ProviderDeferred(err), "the run is not done while someone waits: %v", err)
 	assert.Equal(t, 2, n)
 	assert.True(t, hasCard(t, database, "1:U1"))
 	assert.False(t, hasCard(t, database, "1:U2"), "not even an insufficient-data card")
 	assert.True(t, hasCard(t, database, "1:U3"))
 	assert.Equal(t, 1, strings.Count(buf.String(), "1 user(s) wait for the local model; no card"))
-	waiting, err := database.LocalWaitingByTag()
+	assert.Equal(t, []string{fmt.Sprintf("1:U2@%d-%d", int64(from), int64(to))}, waitingItems(t, database))
+}
+
+func waitingItems(t *testing.T, database *db.DB) []string {
+	t.Helper()
+	rows, err := database.LocalWaiting("people.reduce")
 	require.NoError(t, err)
-	assert.Empty(t, waiting, "people keep no waiting row")
+	var items []string
+	for _, r := range rows {
+		items = append(items, r.Item)
+	}
+	return items
+}
+
+// waitedRun is a pipeline whose run after a backfill left out 1:U2 and 1:U3.
+func waitedRun(t *testing.T) (*Pipeline, *splitGenerator, *db.DB, func() (int, error)) {
+	t.Helper()
+	database := testDB(t)
+	from, to := seedFullDataUsers(t, database)
+	gen := &splitGenerator{batchReply: batchCardJSON("1:U1"), reduceErr: &localonly.Waiting{Reason: localonly.ServerDown}}
+	p := New(database, testConfig(), gen, testLogger())
+	run := func() (int, error) {
+		to++ // the window ends now, so each run asks for another one
+		return p.RunBackfill(aiconsent.WithAdmitted(context.Background(), "phase:people"), from, to)
+	}
+	n, err := run()
+	require.True(t, digest.ProviderDeferred(err), "err = %v", err)
+	require.Equal(t, 1, n)
+	require.Len(t, waitingItems(t, database), 2)
+	require.Equal(t, 1, gen.reduces, "after the first wait the others are not asked for")
+	return p, gen, database, run
+}
+
+// The next runs are only for the people who wait, in the window they were left
+// out of.
+func TestPeople_WaitingPeopleAloneAreTriedAgain(t *testing.T) {
+	_, gen, database, run := waitedRun(t)
+
+	_, err := run()
+	require.True(t, digest.ProviderDeferred(err), "err = %v", err)
+	assert.Len(t, waitingItems(t, database), 2)
+
+	gen.reduceErr = nil
+	n, err := run()
+	require.NoError(t, err)
+	assert.Equal(t, 2, n)
+	assert.Equal(t, 1, gen.batches, "nobody else is made again")
+	assert.Empty(t, waitingItems(t, database))
+	first, err := database.GetLatestPeopleCard("1:U1")
+	require.NoError(t, err)
+	for _, id := range []string{"1:U2", "1:U3"} {
+		card, err := database.GetLatestPeopleCard(id)
+		require.NoError(t, err)
+		require.NotNil(t, card)
+		assert.Equal(t, first.PeriodTo, card.PeriodTo)
+	}
+}
+
+// routedSplitGenerator has the Claude/Codex reserve on, so the scheduled run
+// keeps its window open until it is acknowledged.
+type routedSplitGenerator struct{ splitGenerator }
+
+func (g *routedSplitGenerator) RoutingPreflight(context.Context) error { return nil }
+
+// Only the waiting people are left of the window: it does not stay open to be
+// run in place of the next day's.
+func TestPeople_WaitClosesTheScheduledWindow(t *testing.T) {
+	database := testDB(t)
+	seedFullDataUsers(t, database)
+	cfg := testConfig()
+	t.Setenv("HOME", t.TempDir())
+	require.NoError(t, os.MkdirAll(cfg.WorkspaceDir(), 0o700))
+	gen := &routedSplitGenerator{splitGenerator{batchReply: batchCardJSON("1:U1", "1:U3"),
+		reduceErr: &localonly.Waiting{Reason: localonly.ServerDown}}}
+	p := New(database, cfg, gen, testLogger())
+	p.DeferredSchedule, p.FirstRun = true, true
+	ctx := aiconsent.WithAdmitted(context.Background(), "phase:people")
+
+	_, err := p.Run(ctx)
+	require.True(t, digest.ProviderDeferred(err), "err = %v", err)
+	assert.NoFileExists(t, p.windowPath())
+	waiting, err := p.HasWaiting()
+	require.NoError(t, err)
+	assert.True(t, waiting)
+
+	gen.reduceErr = nil
+	n, err := p.Run(ctx)
+	require.NoError(t, err)
+	assert.Equal(t, 1, n)
+	assert.Equal(t, 1, gen.batches)
+}
+
+// A person excluded meanwhile, and one the model fails at, wait no more.
+func TestPeople_WaitingEndsWithoutACard(t *testing.T) {
+	_, gen, database, run := waitedRun(t)
+	_, err := database.Exec(`INSERT INTO people_card_exclusions (user_id) VALUES ('1:U2')`)
+	require.NoError(t, err)
+	gen.reduceErr = &localonly.ItemError{Kind: localonly.BadReply}
+
+	n, err := run()
+
+	require.NoError(t, err)
+	assert.Zero(t, n)
+	assert.Equal(t, 2, gen.reduces, "only 1:U3 is asked for")
+	assert.Empty(t, waitingItems(t, database))
+	assert.False(t, hasCard(t, database, "1:U2"))
+}
+
+// The two kinds of runs do not take each other's people, and an owner's run
+// keeps none.
+func TestPeople_WaitingBelongsToItsKindOfRun(t *testing.T) {
+	p, _, database, _ := waitedRun(t)
+	backfill, err := p.HasBackfillWaiting()
+	require.NoError(t, err)
+	assert.True(t, backfill)
+	scheduled, err := p.HasWaiting()
+	require.NoError(t, err)
+	assert.False(t, scheduled)
+
+	require.NoError(t, p.AcknowledgeWindow(context.Background()))
+	assert.Len(t, waitingItems(t, database), 2, "the scheduled run's end leaves them")
+
+	p.FirstRun = true // the window ends now, as the seeded digest does
+	from, to := p.currentWindow()
+	_, err = p.RunForWindow(aiconsent.WithOwnerStarted(context.Background()), from, to)
+	require.Error(t, err)
+	assert.Len(t, waitingItems(t, database), 2)
 }
 
 // No card at all: the run ends with the batch's own error, which is an

@@ -54,11 +54,14 @@ An action the owner pressed fails at once with the reason and queues nothing.
 | Ideas consolidation | a short registry, then fewer units; one unit alone also drops the older part of the registry, down to its newest quarter |
 | Recap, chapters | given up: "This meeting is too long for the local model" |
 
-**Attempts.** Three for a channel's window or piece, a mail thread, an ideas unit and a reaction command, for local calls only; then the item is passed and counted (MEM-04, IDEA-01, REACT-03). Pipelines that had a limit keep it; tracks count a digest the local model gave up on here too (`internal/tracks/local_limit.go`). Calls marked `LimitOnce` have nothing to skip.
+**Attempts.** Three for a channel's window or piece, a mail thread, an ideas unit and a reaction command, for local calls only; then the item is passed and counted (MEM-04, IDEA-01, REACT-03). Pipelines that had a limit keep it; tracks count a digest the local model gave up on here too (`internal/tracks/local_limit.go`). Calls marked `LimitOnce` have nothing to skip. Tracks halve a batch down to one digest after a bad reply or a timeout too, before an attempt is spent.
 
 **State.** Table `ai_local_state` (migration 00255): `waiting`, `failing` and `skipped` rows with ids only. A `waiting` row goes as soon as a call of its tag reaches the model. `failing` and `skipped` rows are deleted after 30 days (`phaseLocalState`). The settings screen shows how many items were skipped this week.
 
-**Recaps.** The app marks a recap as waiting before it calls. `phaseWaitingRecaps` makes waiting recaps, then chapters, for about 10 minutes of each cycle; if the recap waits, its chapters wait too. A recap the local model failed at is not repeated by itself; **Retry recap** runs it again. One that timed out locally rests for a day. A result is kept when the transcript was edited meanwhile, and dropped when the recording became private or was deleted.
+**Recaps.** The app marks a recap as waiting before it calls. `phaseWaitingRecaps` makes waiting recaps, then chapters, for about 10 minutes of each cycle; if the recap waits, its chapters wait too. A recap the local model failed at is not repeated by itself; **Retry recap** runs it again. One that timed out locally rests for a day. A result is kept when the transcript was edited meanwhile, and dropped when the recording became private or was deleted. Idea consolidation keeps its mark before a recording whose recap waits, however old it is; with Meetings no longer ticked for at most 30 days after the recording (`recapWaits`, `internal/ideas/consolidate.go`).
+
+**People cards.** Only a person the batch call had no card for gets a call of their own with raw messages (`people.reduce`). When that one has to wait, the person gets a `waiting` row with the run's window (`internal/guide/waiting.go`) and the others keep their cards. The next cycles try only these people, with no cloud call, and neither the day's stamp nor the one after a history backfill is written before nobody waits. A new day runs for everyone again.
+
 **Unticking.** Waiting work goes the usual way on the next cycle. When something waits, the app and `ai local set` ask first.
 
 ## Chats and agents

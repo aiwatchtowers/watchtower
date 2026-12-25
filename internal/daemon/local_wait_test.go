@@ -99,18 +99,77 @@ func TestPeople_LocalWaitSkipsOnlyThatPerson(t *testing.T) {
 		err: map[string]error{"people.reduce": errServerDown},
 	}
 	d, database := peopleWaitSetup(t, gen)
+	cards := func() (n int) {
+		require.NoError(t, database.QueryRow(`SELECT COUNT(*) FROM people_cards`).Scan(&n))
+		return n
+	}
 
-	d.phasePeopleCards(asBackground())
-	assert.False(t, d.lastPeople.IsZero(), "the run is stamped")
+	for range maxDailyAIAttempts + 1 {
+		d.phasePeopleCards(asBackground())
+	}
+	assert.True(t, d.lastPeople.IsZero(), "no stamp while someone waits")
 	assert.Zero(t, d.peopleAttempts)
+	assert.Equal(t, 1, gen.calls["people.batch"], "no second cloud call next cycle")
+	assert.Equal(t, maxDailyAIAttempts+1, gen.calls["people.reduce"])
+	assert.Equal(t, 2, cards())
+	assert.True(t, localWaits(t, database, "people.reduce"))
+
+	gen.answer("people.reduce")
+	d.phasePeopleCards(asBackground())
+	assert.False(t, d.lastPeople.IsZero(), "stamped once nobody waits")
+	assert.Equal(t, 1, gen.calls["people.batch"], "nobody else is made again")
+	assert.Equal(t, 3, cards())
+	assert.False(t, localWaits(t, database, "people.reduce"))
+}
+
+// answer makes the tag's calls work with a people card.
+func (g *tagGenerator) answer(tag string) {
+	delete(g.err, tag)
+	g.reply[tag] = `{"summary":"s","communication_style":"driver","decision_role":"contributor"}`
+}
+
+// People left out on an earlier day are part of the new day's run.
+func TestPeople_LocalWaitDoesNotHoldTheNextDay(t *testing.T) {
+	gen := &tagGenerator{reply: map[string]string{"people.batch": onePersonLeftOut}, err: map[string]error{"people.reduce": errServerDown}}
+	d, database := peopleWaitSetup(t, gen)
+	d.phasePeopleCards(asBackground())
+	_, err := database.Exec(`UPDATE ai_local_state SET item = '1:U2@1700000000-1700600000', at = '2026-01-01T00:00:00Z'`)
+	require.NoError(t, err)
+
+	_, err = database.Exec(`DELETE FROM people_cards`)
+	require.NoError(t, err)
 	d.phasePeopleCards(asBackground())
 
-	assert.Equal(t, 1, gen.calls["people.batch"], "no second cloud call next cycle")
-	assert.Equal(t, 1, gen.calls["people.reduce"])
-	var cards int
-	require.NoError(t, database.QueryRow(`SELECT COUNT(*) FROM people_cards`).Scan(&cards))
-	assert.Equal(t, 2, cards)
-	assert.False(t, localWaits(t, database, "people.reduce"), "people keep no waiting row")
+	assert.Equal(t, 2, gen.calls["people.batch"])
+	rows, err := database.LocalWaiting("people.reduce")
+	require.NoError(t, err)
+	require.Len(t, rows, 1)
+	assert.NotContains(t, rows[0].Item, "1700000000")
+	assert.Equal(t, 2026, rows[0].At.Year())
+	assert.Equal(t, time.January, rows[0].At.Month(), "waiting since the first day")
+}
+
+// onePersonLeftOut is a batch reply for peopleWaitSetup without 1:U2.
+const onePersonLeftOut = `[{"user_id":"1:U1","summary":"s","communication_style":"driver","decision_role":"contributor"},` +
+	`{"user_id":"1:U3","summary":"s","communication_style":"driver","decision_role":"contributor"}]`
+
+// The run after the Slack backfill is done, and stamped, only once nobody waits.
+func TestPeople_BackfillLocalWaitHoldsTheStamp(t *testing.T) {
+	gen := &tagGenerator{reply: map[string]string{"people.batch": onePersonLeftOut}, err: map[string]error{"people.reduce": errServerDown}}
+	d, database := peopleWaitSetup(t, gen)
+	floor := time.Now().AddDate(0, 0, -30)
+	for range maxDailyAIAttempts + 1 {
+		require.True(t, digest.ProviderDeferred(d.onSlackBackfillDone(asBackground(), floor)))
+	}
+	assert.False(t, d.historyBackfillHooksDone())
+	assert.Zero(t, d.peopleAttempts)
+	assert.Equal(t, 1, gen.calls["people.batch"], "the others are not made again")
+
+	gen.answer("people.reduce")
+	require.NoError(t, d.onSlackBackfillDone(asBackground(), floor))
+	assert.True(t, d.historyBackfillHooksDone())
+	assert.Equal(t, 1, gen.calls["people.batch"])
+	assert.False(t, localWaits(t, database, "people.reduce"))
 }
 
 func TestPeople_NoCardAndLocalWaitSpendsAnAttempt(t *testing.T) {
