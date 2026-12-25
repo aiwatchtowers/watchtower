@@ -55,17 +55,40 @@ func decideQueryLocalTurns(ctx context.Context, cfg *config.Config) {
 	decideLocalTurns(ctx, cfg, cfg.AI.LocalOnly, aiFlagConversation, cfg.AI.Provider, model)
 }
 
-// queryLocalTurnsNotice is localTurnsNoticeText for a saved `ai query` turn. A
-// composed one decided before its prompt was built. The Desktop builds the
-// others' prompts and leaves the same turns out itself (EmbeddedChatReplay),
-// except for a local server, whose model it cannot check.
-func queryLocalTurnsNotice(ctx context.Context, cfg *config.Config, dbPath string) string {
-	if len(tickedSources(cfg.AI.LocalOnly)) == 0 || (aiFlagCompose == "" && providers.CapsOf(cfg.AI.Provider).LocalServer) {
-		return ""
+// decideQueryPrompt is what an `ai query` run sends, decided right before it is
+// sent, the context to send it with, and the text the reply opens with.
+//
+// The Desktop builds an embedded chat's prompt and leaves the local model's
+// turns out of it (EmbeddedChatReplay). For a local server, whose model it
+// cannot check, it adds local_prompt, the prompt with those turns: only a model
+// confirmed to run on this Mac gets that one. A composed run decided before its
+// prompt was built.
+func decideQueryPrompt(ctx context.Context, cfg *config.Config, dbPath, prompt string) (sendCtx context.Context, send, notice string) {
+	local := aiQueryLocalPrompt
+	if len(tickedSources(cfg.AI.LocalOnly)) == 0 {
+		if local != "" {
+			prompt = local // unticked since the Desktop built the two
+		}
+		return ctx, prompt, ""
 	}
-	if aiFlagCompose == "" {
-		decideQueryLocalTurns(ctx, cfg)
+	if aiFlagCompose != "" {
+		return ctx, prompt, queryLocalTurnsNotice(dbPath)
 	}
+	if local == "" && (!aiFlagPersist || providers.CapsOf(cfg.AI.Provider).LocalServer) {
+		return ctx, prompt, "" // nothing was left out, or the Desktop said so itself
+	}
+	decideQueryLocalTurns(ctx, cfg)
+	if local != "" && !chat.LeavesOutLocalTurns(aiFlagConversation) {
+		return keepOnThisMac(ctx), local, ""
+	}
+	if !aiFlagPersist {
+		return ctx, prompt, chat.LocalTurnsLeftOut + "\n\n" // no saved turns to look the notice up in
+	}
+	return ctx, prompt, queryLocalTurnsNotice(dbPath)
+}
+
+// queryLocalTurnsNotice is localTurnsNoticeText for a saved `ai query` turn.
+func queryLocalTurnsNotice(dbPath string) string {
 	database, err := db.Open(dbPath)
 	if err != nil {
 		stderrLogf("conversation %d: checking for turns left out of the replay: %s", aiFlagConversation, diagnostics.ErrorClass(err.Error()))

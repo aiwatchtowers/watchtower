@@ -135,6 +135,13 @@ func ollamaOnThisMac(ctx context.Context, cfg *config.Config, model string) bool
 	return err == nil && st.OnThisMac
 }
 
+// keepOnThisMac marks a turn whose prompt may go only to a model on this Mac,
+// after onThisMac found it there: its requests connect to this Mac only, and
+// the tool loop checks the model again before each one.
+func keepOnThisMac(ctx context.Context) context.Context {
+	return ollama.WithCallOptions(ctx, ollama.CallOptions{})
+}
+
 // quickConnectionEnv is the environment a provider's child carries the
 // owner's Quick Connections in, when the transport constrains it: a codex
 // launch passes each server's env through its own environment, so a
