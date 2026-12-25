@@ -1,7 +1,9 @@
 package cmd
 
 import (
+	"context"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -50,6 +52,9 @@ func TestCopilotStopStoresTheTranscriptPath(t *testing.T) {
 	runCodexHook(t, `{"sessionId":"`+copilotSessionID+`","timestamp":0,"cwd":"/tmp/acme","source":"new","initialPrompt":"hi"}`,
 		"hook", "--agent", "copilot", "brief")
 	assert.Empty(t, storedTranscript(t, database, row))
+	ran, err := database.TerminalConversationRan(context.Background(), row, copilotSessionID)
+	require.NoError(t, err)
+	assert.True(t, ran, "the first prompt's sessionStart leaves the run's mark")
 
 	for _, stdin := range []string{copilotStop(older, "/opt/acme/older/events.jsonl"), copilotStop(copilotSessionID, "events.jsonl"),
 		copilotStop(copilotSessionID, "")} {
@@ -57,7 +62,7 @@ func TestCopilotStopStoresTheTranscriptPath(t *testing.T) {
 		assert.Empty(t, storedTranscript(t, database, row), stdin)
 	}
 
-	_, err := database.Exec(`CREATE TRIGGER no_path BEFORE UPDATE OF agent_transcript_path ON terminal_sessions
+	_, err = database.Exec(`CREATE TRIGGER no_path BEFORE UPDATE OF agent_transcript_path ON terminal_sessions
 		BEGIN SELECT RAISE(ABORT, 'refused'); END`)
 	require.NoError(t, err)
 	assert.Contains(t, copilotStopHook(t, copilotStop(copilotSessionID, path)), "transcript path not recorded")
@@ -94,6 +99,43 @@ func TestStopTranscriptLosesToANewConversation(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, storeStopTranscript(moduleOf(t, "copilot"), database, row, in))
 	assert.Empty(t, storedTranscript(t, database, id))
+}
+
+// Another process holds the write lock: the path's write gives up after the
+// hooks' own short wait, the Stop checks after it get the handle's own wait
+// back, and the next Stop stores the path.
+func TestStopTranscriptWaitsAShortTime(t *testing.T) {
+	const path = "/opt/acme/events.jsonl"
+	database, pid, _ := briefSessionFixture(t)
+	id := copilotRowIn(t, database, pid)
+	row, ok, err := resolveCodexHookRow(database, rowEnv(id), agentkind.Kind("copilot"))
+	require.NoError(t, err)
+	require.True(t, ok)
+	_, hook, err := openJiraCmdDB() // the hook's own handle
+	require.NoError(t, err)
+	t.Cleanup(func() { hook.Close() })
+	wait := func() (ms int64) {
+		require.NoError(t, hook.QueryRow(`PRAGMA busy_timeout`).Scan(&ms))
+		return ms
+	}
+	before := wait()
+	store := func() error {
+		return storeStopTranscript(moduleOf(t, "copilot"), hook, row,
+			hookEvent{Event: "Stop", SessionID: copilotSessionID, TranscriptPath: path})
+	}
+	tx, err := database.Begin() // BEGIN IMMEDIATE: the write lock
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = tx.Rollback() })
+	for range 2 {
+		start := time.Now()
+		require.Error(t, store())
+		assert.Less(t, time.Since(start), 3*sessionRecordBusyTimeout)
+		assert.Equal(t, before, wait())
+	}
+	require.NoError(t, tx.Rollback())
+	require.NoError(t, store())
+	assert.Equal(t, path, storedTranscript(t, database, id))
+	assert.Equal(t, before, wait())
 }
 
 // Codex's Stop leaves the path to its SessionStart, as before.

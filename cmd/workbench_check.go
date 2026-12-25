@@ -550,13 +550,19 @@ func runCodexStopHook(ctx context.Context, h harness.Harness, stdin io.Reader, s
 // agent whose SessionStart reports none (harness.StopTranscriptReporter). A
 // Stop of a conversation the row no longer runs writes nothing: the writer
 // checks the id again in its statement. The next Stop repeats a failed write.
+// The Stop checks follow, inside the hook's 10 s: the write waits for the
+// lock no longer than the hooks' other records, and the handle then gets
+// its own timeout back for them.
 func storeStopTranscript(h harness.Harness, database *db.DB, row db.TerminalSession, in hookEvent) error {
 	path := absTranscriptPath(in.TranscriptPath)
 	if _, ok := harness.As[harness.StopTranscriptReporter](h); !ok || path == row.TranscriptPath.String {
 		return nil
 	}
+	if err := database.SetBusyTimeout(sessionRecordBusyTimeout); err != nil {
+		return err
+	}
 	_, err := database.SetTerminalTranscriptPath(row.ID, row.WorkbenchID.Int64, in.SessionID, path)
-	return err
+	return errors.Join(err, database.SetBusyTimeout(db.DefaultBusyTimeout))
 }
 
 // recordCodexStopState records the Stop's "waiting" on row with the open
