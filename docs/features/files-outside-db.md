@@ -70,8 +70,8 @@
 
 ## Launch files of Copilot terminal sessions (2026-12-25, #3084)
 
-- **`<workspace>/harness/launch/copilot-mcp-<session id>.json`**: the MCP server entry of one session: the watchtower CLI's path, the workbench id, the session's row id. No token and no prompt. Written whole (temp file, then rename) before each start and resume. `workbench cleanup --apply` and the daemon's cleanup pass remove the files whose session no row names; if the rows cannot be read, they remove nothing.
-- **`~/.copilot/hooks/watchtower.json`**: Watchtower's hooks for Copilot, one file for all workspaces, naming the CLI store's copy. Each Copilot start writes it. A file of that name Watchtower did not write is never changed or removed, and no other file there is touched. `integrate remove` and `integrate user-setup --agent copilot --remove` take it out. Outside a Watchtower session every command in it does nothing.
+- **`<workspace>/harness/launch/copilot-mcp-<session id>.json`**: the MCP server entry of one session: the path of the watchtower binary that launched it (with `--config`/`--workspace` when they are not the defaults), the workbench id, the session's row id, and for an automation's session its run id and background origin. No token and no prompt. Written whole (temp file, then rename) before each start and resume. `workbench cleanup --apply` and the daemon's cleanup pass remove the files whose session no row names, and temp files of ours older than one hour; if the rows cannot be read, they remove nothing.
+- **`~/.copilot/hooks/watchtower.json`** (under `COPILOT_HOME` when the owner sets it, also only in the login shell): Watchtower's hooks for Copilot, one file for all workspaces, naming the CLI store's copy. Each Copilot start checks it and writes it when it is missing or an older one of ours. A file of that name Watchtower did not write is never changed or removed, and no other file there is touched. `integrate remove` and `integrate user-setup --agent copilot --remove` take it out. Outside a Watchtower session every command in it does nothing.
 
 ## Not in Stage A
 

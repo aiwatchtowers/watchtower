@@ -67,7 +67,13 @@ change beyond its capability row.
    and resume (`harness.PerSessionLaunch`), and call the module's
    `WorkbenchSetup.InstallUser` for hooks that live in the agent's user
    folder. `RemoveUser` is `integrate remove`'s, `CleanupFiles` is
-   `workbench cleanup`'s and the daemon's. Until the launch is built the
+   `workbench cleanup`'s and the daemon's. Such a module also implements
+   `harness.UserHooks`, which answers whether those hooks are really in
+   place (Watchman's arming and the ask guard ask it), and keeps every
+   shape of the file it ever shipped recognisable as its own. When the
+   agent's home can differ from this process's, the launch puts it in
+   `LaunchArgs.Env`; `NeverRan` makes a reopen start the session instead of
+   resuming one the agent never created. Until the launch is built the
    module implements `harness.LaunchPending` and every start refuses it.
    `internal/harness/copilot/cli_launch.go` is the example.
 6. **Schema**: nothing. Since migration 00255 `terminal_sessions.kind`
