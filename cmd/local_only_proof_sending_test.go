@@ -1,13 +1,20 @@
 package cmd
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"io"
+	"log"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -21,6 +28,8 @@ import (
 	"watchtower/internal/digest"
 	"watchtower/internal/fsutil"
 	"watchtower/internal/hub"
+	"watchtower/internal/llmusage"
+	"watchtower/internal/localonly"
 	"watchtower/internal/prompts"
 	"watchtower/internal/tools"
 )
@@ -40,17 +49,29 @@ const (
 func newSendingEnv(t *testing.T, r proofRun, answers []answer, missing time.Duration) *proofEnv {
 	t.Helper()
 	e := newProofEnv(t, r, answers)
+	e.chooseSending(t)
+	e.missingFor(t, missing)
+	return e
+}
+
+// chooseSending writes the choice "cloud" into the config.
+func (e *proofEnv) chooseSending(t *testing.T) {
+	t.Helper()
 	t.Setenv(hub.EnvHubDir, t.TempDir()) // linked to no always-on host
 	require.NoError(t, rewriteConfig("local_only: {enabled: true,", "local_only: {enabled: true, when_unavailable: cloud,"))
 	var err error
 	e.cfg, err = config.Load(flagConfig)
 	require.NoError(t, err)
 	require.True(t, e.cfg.AI.LocalOnly.SendsWhenUnavailable())
+}
+
+// missingFor records that the model the settings name has been missing for d.
+func (e *proofEnv) missingFor(t *testing.T, d time.Duration) {
+	t.Helper()
 	ai, err := localOnlySettings()
 	require.NoError(t, err)
 	now := time.Now()
-	require.NoError(t, e.d.SaveLocalOutage(db.LocalOutage{Since: now.Add(-missing), Seen: now, Server: ai.OllamaURL, Model: ai.LocalOnly.Model}))
-	return e
+	require.NoError(t, e.d.SaveLocalOutage(db.LocalOutage{Since: now.Add(-d), Seen: now, Server: ai.OllamaURL, Model: ai.LocalOnly.Model}))
 }
 
 // rewriteConfig puts to in place of from in the config file. It returns its
@@ -68,17 +89,29 @@ func rewriteConfig(from, to string) error {
 }
 
 // markedStarts are the markers of each start of a cloud model that got any, one
-// string a start, sorted.
+// string a start, sorted; "slack/message*6" is a marker that is in it six times.
 func (e *proofEnv) markedStarts(t *testing.T) []string {
 	t.Helper()
 	var out []string
 	for _, s := range e.cloud.starts(t) {
-		if marks := marksIn(s.all); len(marks) > 0 {
-			out = append(out, strings.Join(marks, " "))
+		var counted []string
+		for _, m := range marksIn(s.all) {
+			source, place, _ := strings.Cut(m, "/")
+			counted = append(counted, fmt.Sprintf("%s*%d", m, strings.Count(s.all, mark(source, place))))
+		}
+		if len(counted) > 0 {
+			out = append(out, strings.Join(counted, " "))
 		}
 	}
 	slices.Sort(out)
 	return out
+}
+
+// cloudCalls are the calls Claude and Codex got, in order.
+func (l *callLog) cloudCalls() []llmusage.Call {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return slices.DeleteFunc(slices.Clone(l.calls), func(c llmusage.Call) bool { return c.Provider != "claude" && c.Provider != "codex" })
 }
 
 // rawCalls are the calls with raw text provider got, by tag, sorted.
@@ -93,36 +126,52 @@ func (e *proofEnv) rawCalls(provider string) []string {
 	return out
 }
 
-// requireListed asserts that the list has one line for each call of ticked
-// data each provider got, and that the lines hold no raw text.
-func (e *proofEnv) requireListed(t *testing.T) {
+// requireListed asserts that the list has one line for each start of a cloud
+// model that got ticked data, in the same order: its provider, its tag and just
+// the ticked sources it may hold, that of each marker in it among them. No line
+// holds raw text.
+func (e *proofEnv) requireListed(t *testing.T, reason localonly.Reason) {
 	t.Helper()
 	sent := sentCalls(t, e.d)
+	slices.Reverse(sent) // the oldest first
 	assert.Empty(t, marksIn(fmt.Sprintf("%+v", sent)), "the list holds raw text")
 	outage, ok, err := e.d.LocalOutage()
 	require.NoError(t, err)
 	require.True(t, ok)
-	listed := map[string][]string{}
-	for _, s := range sent {
-		listed[s.Provider] = append(listed[s.Provider], s.Tag)
-		row, _ := digest.LocalCallFor(s.Tag)
-		for _, source := range s.Sources {
-			assert.Contains(t, e.ticked, source, s.Tag)
-		}
-		for _, raw := range row.Raw {
-			if slices.Contains(e.ticked, string(raw)) {
-				assert.Contains(t, s.Sources, string(raw), s.Tag)
+
+	// The runs have one worker, so the starts and the ledger have one order.
+	starts, calls := e.cloud.starts(t), e.cloud.calls.cloudCalls()
+	require.Len(t, starts, len(calls), "the ledger names each start")
+	line := func(provider, tag string, sources []string) string {
+		return fmt.Sprintf("%s %s %v", provider, tag, sources)
+	}
+	var want, got []string
+	marked := 0
+	for i, c := range calls {
+		require.Equal(t, c.Provider, starts[i].kind)
+		held := marksOf(marksIn(starts[i].all), e.ticked...)
+		row, _ := digest.LocalCallFor(c.Purpose)
+		var sources []string
+		for _, s := range e.ticked { // in the order of proofSources
+			if slices.Contains(row.Raw, digest.RawSource(s)) || len(marksOf(held, s)) > 0 {
+				sources = append(sources, s)
 			}
 		}
-		assert.Equal(t, "server_down", s.Reason, s.Tag)
+		if len(held) > 0 {
+			marked++
+		}
+		if len(sources) > 0 {
+			want = append(want, line(c.Provider, c.Purpose, sources))
+		}
+	}
+	for _, s := range sent {
+		slices.SortFunc(s.Sources, func(a, b string) int { return slices.Index(proofSources, a) - slices.Index(proofSources, b) })
+		got = append(got, line(s.Provider, s.Tag, s.Sources))
+		assert.Equal(t, string(reason), s.Reason, s.Tag)
 		assert.Equal(t, outage.Since.UTC().Format(time.RFC3339), s.Outage, s.Tag)
 	}
-	for _, provider := range []string{"claude", "codex"} {
-		slices.Sort(listed[provider])
-		assert.Equal(t, e.rawCalls(provider), listed[provider], "one line for each call %s got", provider)
-		delete(listed, provider)
-	}
-	assert.Empty(t, listed, "lines that name no provider of the run")
+	assert.Equal(t, want, got)
+	assert.LessOrEqual(t, marked, len(sent), "a start with raw text that is in no line")
 }
 
 // requireNothingSent asserts that no raw text of a ticked source left this Mac.
@@ -142,11 +191,15 @@ func (e *proofEnv) requireStillOpen(t *testing.T) {
 	t.Helper()
 	cfg, err := config.Load(flagConfig)
 	require.NoError(t, err)
+	ticked := tickedSources(cfg.AI.LocalOnly)
+	require.NotEmpty(t, ticked)
+	source := ticked[0]
+	tag := map[string]string{"slack": prompts.DigestChannel, "email": prompts.IdeasDigestEmail, "meetings": prompts.MeetingRecap}[source]
 	before := len(sentCalls(t, e.d))
-	_, _, _, err = cliGenerator(cfg).Generate(slackCall(), "s", "u "+mark("slack", "control"), "")
+	_, _, _, err = cliGenerator(cfg).Generate(digest.WithSource(slackCall(), tag), "s", "u "+mark(source, "control"), "")
 	require.NoError(t, err)
 	assert.Len(t, sentCalls(t, e.d), before+1)
-	assert.Contains(t, marksIn(joinStarts(e.cloud.starts(t))), "slack/control")
+	assert.Contains(t, marksIn(joinStarts(e.cloud.starts(t))), source+"/control")
 }
 
 // sendingPaths are the paths whose calls a local model takes: those may be sent.
@@ -174,7 +227,8 @@ func TestLocalOnlyProof_SendingOpen(t *testing.T) {
 				e := newProofEnv(t, proofRun{provider: "claude"}, p.answers)
 				p.run(t, e)
 				calls, starts = slices.Sorted(slices.Values(e.cloud.calls.cloudTags())), e.markedStarts(t)
-				require.Subset(t, strings.Fields(strings.Join(starts, " ")), p.shows)
+				require.Subset(t, marksIn(joinStarts(e.cloud.starts(t))), p.shows)
+				require.Subset(t, calls, p.tags)
 			})
 			for _, provider := range []string{"claude", "codex"} {
 				t.Run(provider, func(t *testing.T) {
@@ -183,7 +237,12 @@ func TestLocalOnlyProof_SendingOpen(t *testing.T) {
 					assert.Equal(t, calls, slices.Sorted(slices.Values(e.cloud.calls.cloudTags())))
 					assert.Equal(t, starts, e.markedStarts(t), "each marker reaches the cloud exactly as often as with nothing ticked")
 					assert.NotEmpty(t, sentCalls(t, e.d))
-					e.requireListed(t)
+					e.requireListed(t, localonly.ServerDown)
+					if slices.Equal(p.shows, readBy) { // a script read every source, whatever the call's own row says
+						assert.True(t, slices.ContainsFunc(sentCalls(t, e.d), func(s db.LocalSent) bool {
+							return slices.Equal(slices.Sorted(slices.Values(s.Sources)), []string{"email", "meetings", "slack"})
+						}), "no line names all that the script read")
+					}
 					assert.Empty(t, marksIn(e.printed.String()), "a command printed raw text")
 				})
 			}
@@ -209,47 +268,58 @@ func TestLocalOnlyProof_SendingListsTickedSourcesOnly(t *testing.T) {
 	assert.Subset(t, marksIn(joinStarts(e.cloud.starts(t))), p.shows)
 	assert.Contains(t, e.cloud.calls.cloudTags(), prompts.MemoryExtractEmailEpisodes)
 	assert.NotEmpty(t, sentCalls(t, e.d))
-	e.requireListed(t)
+	e.requireListed(t, localonly.ServerDown)
 }
 
-// quotaReply is Claude's answer when the plan's limit is used up.
-const quotaReply = `{"type":"result","subtype":"error_during_execution","is_error":true,"error":{"type":"usage_limit_reached"},"result":"quota"}` + "\n"
+// quotaReply is Claude's answer when the plan's limit is used up, codexQuota
+// that of Codex.
+const (
+	quotaReply = `{"type":"result","subtype":"error_during_execution","is_error":true,"error":{"type":"usage_limit_reached"},"result":"quota"}` + "\n"
+	codexQuota = `{"type":"turn.failed","error":{"message":"You’ve hit your usage limit. Try again later."}}` + "\n"
+)
 
-// claudeOutOfQuota makes every start of Claude fail with quotaReply.
-func (f *cloudFakes) claudeOutOfQuota(t *testing.T) {
+// outOfQuota makes every start of provider fail for its used up limit.
+func (f *cloudFakes) outOfQuota(t *testing.T, provider string) {
 	t.Helper()
-	files, err := filepath.Glob(filepath.Join(f.dir, "replies", "claude.*.out"))
+	files, err := filepath.Glob(filepath.Join(f.dir, "replies", provider+".*.out"))
 	require.NoError(t, err)
 	require.NotEmpty(t, files)
+	reply := map[string]string{"claude": quotaReply, "codex": codexQuota}[provider]
 	for _, file := range files {
-		require.NoError(t, os.WriteFile(file, []byte(quotaReply), 0o600))
+		require.NoError(t, os.WriteFile(file, []byte(reply), 0o600))
 	}
 }
 
-// With Claude out of quota the reserve gets the text: two attempts, two lines,
-// and no copy beside them.
+// With the main provider out of quota the reserve gets the text: two attempts,
+// two lines, and no copy beside them.
 func TestLocalOnlyProof_SendingWithTheReserve(t *testing.T) {
-	for _, name := range []string{"digest generate", "tracks generate", "memory consolidate", "ideas mine", "transcript recap", "llm"} {
-		t.Run(name, func(t *testing.T) {
-			p := namedPath(t, name)
-			e := newSendingEnv(t, proofRun{provider: "claude", ticked: proofSources, server: serverDown}, p.answers, longEnough)
-			e.cloud.claudeOutOfQuota(t)
+	for _, tc := range []struct{ main, reserve, path string }{
+		{"claude", "codex", "digest generate"},
+		{"claude", "codex", "tracks generate"},
+		{"claude", "codex", "memory consolidate"},
+		{"claude", "codex", "ideas mine"},
+		{"claude", "codex", "transcript recap"},
+		{"claude", "codex", "llm"},
+		{"codex", "claude", "digest generate"},
+	} {
+		t.Run(tc.main+" "+tc.path, func(t *testing.T) {
+			p := namedPath(t, tc.path)
+			e := newSendingEnv(t, proofRun{provider: tc.main, ticked: proofSources, server: serverDown}, p.answers, longEnough)
+			e.cloud.outOfQuota(t, tc.main)
 			p.run(t, e)
-			e.requireListed(t)
-			var byCodex string
-			kinds := map[string]int{}
+			e.requireListed(t, localonly.ServerDown)
+			var byReserve string
+			mainGot := 0
 			for _, s := range e.cloud.starts(t) {
-				if len(marksIn(s.all)) > 0 {
-					kinds[s.kind]++
-				}
-				if s.kind == "codex" {
-					byCodex += s.all
+				switch {
+				case s.kind == tc.reserve:
+					byReserve += s.all
+				case len(marksIn(s.all)) > 0:
+					mainGot++
 				}
 			}
-			assert.Subset(t, marksIn(byCodex), p.shows, "the reserve does the work")
-			assert.Equal(t, 1, kinds["claude"], "Claude is asked once, then known to be out of quota")
-			assert.Len(t, sentCalls(t, e.d), len(e.rawCalls("claude"))+len(e.rawCalls("codex")))
-			assert.LessOrEqual(t, kinds["claude"]+kinds["codex"], len(sentCalls(t, e.d)), "a copy that is in no line")
+			assert.Subset(t, marksIn(byReserve), p.shows, "the reserve does the work")
+			assert.Equal(t, 1, mainGot, "the main provider is asked once, then known to be out of quota")
 		})
 	}
 }
@@ -382,6 +452,13 @@ func TestLocalOnlyProof_SendingChangedBeforeTheReserve(t *testing.T) {
 	}
 }
 
+// waitsForAWorker: a call has passed the guard and waits in the pool. The pool
+// tells nobody who waits, so the goroutines do.
+func waitsForAWorker() bool {
+	stacks := make([]byte, 4<<20)
+	return bytes.Contains(stacks[:runtime.Stack(stacks, true)], []byte("sessions.(*SessionPool).Acquire("))
+}
+
 // The same while the call waits for a free worker: it has not been sent yet.
 func TestLocalOnlyProof_SendingChangedInTheQueue(t *testing.T) {
 	for _, change := range changes {
@@ -390,20 +467,18 @@ func TestLocalOnlyProof_SendingChangedInTheQueue(t *testing.T) {
 			gen, closeGen := cliPooledGenerator(e.cfg) // one worker
 			defer closeGen()
 			queued := make(chan error, 1)
-			lock := filepath.Join(e.ws, "ai-local.lock")
 			held := e.heldClaude(t, `{"type":"result","subtype":"success","is_error":false,"result":"[]"}`+"\n", func() error {
 				go func() {
 					_, _, _, err := gen.Generate(slackCall(), "s", "u "+mark("slack", "queued"), "")
 					queued <- err
 				}()
-				for range 1000 { // the guard holds the lock while its call waits for the worker
-					if taken, err := fsutil.ProbeLockFile(lock); err == nil && taken {
-						time.Sleep(50 * time.Millisecond)
+				for range 1000 {
+					if waitsForAWorker() {
 						return change.do(e)
 					}
 					time.Sleep(5 * time.Millisecond)
 				}
-				return errors.New("the queued call never took the lock")
+				return errors.New("the call never got to the queue")
 			})
 			nothingRaw := digest.WithSource(aiconsent.WithOwnerStarted(t.Context()), prompts.TargetsNextStep)
 			_, _, _, err := gen.Generate(nothingRaw, "s", "u", "")
@@ -449,10 +524,70 @@ func TestLocalOnlyProof_SendingOpenChangesNothingElse(t *testing.T) {
 				require.True(t, p.noLocal)
 				e := newSendingEnv(t, proofRun{provider: provider, ticked: proofSources, server: serverDown}, p.answers, longEnough)
 				p.run(t, e)
+				if slices.ContainsFunc(recipePaths, func(r proofPath) bool { return r.name == p.name }) {
+					e.requireRefused(t, p.name)
+				}
 				e.requireNothingSent(t)
 				e.requireStillOpen(t)
 			})
 		}
+	}
+}
+
+// requireRefused asserts that the recipe of path stopped at its call to a cloud
+// model, and says why: the text it holds is kept on this Mac.
+func (e *proofEnv) requireRefused(t *testing.T, path string) {
+	t.Helper()
+	const why, end = "Slack, Email and Meetings are kept on this Mac, and this run may have read them with ", "so it can no longer use a cloud model"
+	if strings.HasPrefix(path, "plan.compose") {
+		// The path drops what its command answers; the owner's copy is still there.
+		code, out := e.cli(t, "day-plan", "generate")
+		assert.NotZero(t, code)
+		assert.Contains(t, out, "plan.compose(): "+why)
+		assert.Contains(t, out, end)
+	}
+	var status, text string
+	require.NoError(t, e.d.QueryRow(`SELECT status, error FROM automation_runs ORDER BY id DESC LIMIT 1`).Scan(&status, &text))
+	assert.Equal(t, db.RunFailed, status)
+	assert.Contains(t, text, why)
+	assert.Contains(t, text, end)
+}
+
+// The tests of the first version that no table above holds, each run as it is
+// with the choice "cloud", the model missing and, where something is ticked, no
+// local server. A run ends with the control call.
+func TestLocalOnlyProof_SendingOpenRunsTheFirstProof(t *testing.T) {
+	afterTick = func(t *testing.T, e *proofEnv) {
+		if len(tickedSources(e.cfg.AI.LocalOnly)) == 0 {
+			return
+		}
+		gone := httptest.NewServer(http.NotFoundHandler())
+		gone.Close()
+		t.Setenv("WATCHTOWER_AI_OLLAMA_URL", gone.URL)
+		e.chooseSending(t)
+		e.missingFor(t, longEnough)
+		ticked := flagConfig
+		t.Cleanup(func() { // before the cleanups of the run's own workspace
+			sent := sentCalls(t, e.d)
+			if strings.Contains(t.Name(), "/ideas_mine/") {
+				assert.Len(t, sent, len(e.rawCalls("claude")), "the mail digest runs before the recipe, and may be sent")
+			} else {
+				assert.Empty(t, sent)
+			}
+			if flagConfig == ticked { // else the run went on with a file that ticks nothing
+				e.requireStillOpen(t)
+			}
+		})
+	}
+	t.Cleanup(func() { afterTick = nil })
+	for name, test := range map[string]func(*testing.T){
+		"Connectors":                      TestLocalOnlyProof_Connectors,
+		"AgentOfARecipeReads":             TestLocalOnlyProof_AgentOfARecipeReads,
+		"TheParentsFileDecides":           TestLocalOnlyProof_TheParentsFileDecides,
+		"CloudModelBehindTheLocalAddress": TestLocalOnlyProof_CloudModelBehindTheLocalAddress,
+		"RunErrorUnderAgent":              TestLocalOnlyProof_RunErrorUnderAgent,
+	} {
+		t.Run(name, test)
 	}
 }
 
@@ -480,11 +615,17 @@ func TestLocalOnlyProof_SendingOpenToolsStayShut(t *testing.T) {
 			return tool.VisibleOn(surface)
 		}
 	}
-	check := func(name string, results []string) {
+	check := func(name string, uses []toolUse, results []string) {
 		t.Helper()
-		all := strings.Join(results, "\n")
-		assert.Empty(t, marksIn(all), name)
-		assert.Contains(t, all, "kept on this Mac", name)
+		require.Len(t, results, len(uses), name)
+		for i, text := range results {
+			assert.Empty(t, marksIn(text), "%s: %s %s", name, uses[i].name, uses[i].args)
+			holds := "kept on this Mac"
+			if uses[i] == (toolUse{"get_track", rowArgs("track")(e)}) {
+				holds = "Agree the budget" // the track stays, its quote is left out without a word
+			}
+			assert.Contains(t, text, holds, "%s: %s %s", name, uses[i].name, uses[i].args)
+		}
 	}
 	for _, surface := range []string{"automation_editor", tools.SurfaceInboxTuning} {
 		uses := usesOf(func(p toolPath) bool { return p.surface == surface })
@@ -492,7 +633,7 @@ func TestLocalOnlyProof_SendingOpenToolsStayShut(t *testing.T) {
 		if surface == tools.SurfaceInboxTuning {
 			args = append(args, "--conversation", "1", "--context-type", "inbox_tuning", "--context-id", "1")
 		}
-		check(surface+" server", mcpResults(t, uses, args...))
+		check(surface+" server", uses, mcpResults(t, uses, args...))
 
 		own := *e
 		cfg := *e.cfg
@@ -501,10 +642,11 @@ func TestLocalOnlyProof_SendingOpenToolsStayShut(t *testing.T) {
 		_, _, err := newRuntimeBQuerier(own.cfg, "llama", buildToolRegistry(own.cfg, e.d), tools.Binding{Surface: surface}, nil, false).
 			QuerySync(t.Context(), "", "hi", "")
 		require.NoError(t, err)
-		check(surface+" loop", toolResults(t, *last, uses))
+		check(surface+" loop", uses, toolResults(t, *last, uses))
 	}
-	check("plain server", mcpResults(t, usesOf(visibleOn("")), "--config", flagConfig))
-	check("workbench server", mcpResults(t, usesOf(visibleOn(tools.WorkbenchSurface)), "--config", flagConfig, "--workbench", fmt.Sprint(workbench)))
+	plain, bench := usesOf(visibleOn("")), usesOf(visibleOn(tools.WorkbenchSurface))
+	check("plain server", plain, mcpResults(t, plain, "--config", flagConfig))
+	check("workbench server", bench, mcpResults(t, bench, "--config", flagConfig, "--workbench", fmt.Sprint(workbench)))
 	e.requireNothingSent(t)
 	e.requireStillOpen(t)
 }
@@ -583,18 +725,115 @@ func TestLocalOnlyProof_SendingDaemonCycle(t *testing.T) {
 				onAlwaysOnHost(t)
 			}
 			daemonWork(t, e)
+			waits := filepath.Join(t.TempDir(), "guard.log") // the guard writes to the standard logger
+			f, err := os.Create(waits)
+			require.NoError(t, err)
+			before := log.Writer()
+			log.SetOutput(f)
+			t.Cleanup(func() {
+				log.SetOutput(before)
+				_ = f.Close()
+			})
 			daemonCycle(t, e)
+			guard, err := os.ReadFile(waits)
+			require.NoError(t, err)
 			raw, err := os.ReadFile(syncLogFilePath(e.cfg))
 			require.NoError(t, err)
-			t.Logf("log:\n%s", raw)
-			assert.Empty(t, marksIn(string(raw)))
+			t.Logf("guard:\n%s\nlog:\n%s", guard, raw)
+			assert.Empty(t, marksIn(string(raw)+string(guard)))
 			if host {
+				for _, tag := range daemonRawTags {
+					if tag != prompts.MeetingChapters { // the first call of a recording that waits ends its turn
+						assert.Contains(t, string(guard), "local model: "+tag+" waits: ", "the cycle did not get to this call")
+					}
+				}
 				e.requireNothingSent(t)
 				return
 			}
 			assert.Subset(t, e.cloud.calls.cloudTags(), daemonRawTags)
 			assert.Equal(t, proofSources, sourcesIn(marksIn(joinStarts(e.cloud.starts(t)))))
-			e.requireListed(t)
+			e.requireListed(t, localonly.ServerDown)
 		})
 	}
+}
+
+// listedModel is a server on this Mac that lists the model "qwen" while its
+// value is true. It is set in the environment, as newLocalModel does.
+func listedModel(t *testing.T) *atomic.Bool {
+	t.Helper()
+	listed := &atomic.Bool{}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Path == "/api/tags" && listed.Load():
+			_, _ = io.WriteString(w, `{"models":[{"name":"qwen:latest","model":"qwen:latest","size":4000000000,"details":{"format":"gguf"}}]}`)
+		case r.URL.Path == "/api/tags":
+			_, _ = io.WriteString(w, `{"models":[{"name":"other:latest","model":"other:latest","size":4000000000,"details":{"format":"gguf"}}]}`)
+		case r.URL.Path == "/api/show" && listed.Load():
+			_, _ = io.WriteString(w, `{"details":{"format":"gguf"},"model_info":{"general.architecture":"qwen","qwen.context_length":131072}}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	t.Setenv("WATCHTOWER_AI_OLLAMA_URL", srv.URL)
+	return listed
+}
+
+// The server runs and does not list the model: missing, too, with a reason of
+// its own in the list.
+func TestLocalOnlyProof_SendingModelNotInstalled(t *testing.T) {
+	for _, name := range []string{"llm", "digest generate"} {
+		t.Run(name, func(t *testing.T) {
+			p := namedPath(t, name)
+			e := newSendingEnv(t, proofRun{provider: "claude", ticked: proofSources}, p.answers, longEnough)
+			listedModel(t)
+			e.missingFor(t, longEnough) // on this server
+			p.run(t, e)
+			assert.Subset(t, marksIn(joinStarts(e.cloud.starts(t))), p.shows)
+			assert.NotEmpty(t, sentCalls(t, e.d))
+			e.requireListed(t, localonly.ModelMissing)
+		})
+	}
+}
+
+// The row is the daemon's own: its watch looks once a minute for half an hour,
+// and only then is a call sent. A look that finds the model ends that.
+func TestLocalOnlyProof_SendingAfterTheDaemonsCount(t *testing.T) {
+	e := newProofEnv(t, proofRun{provider: "claude", ticked: proofSources}, nil)
+	listed := listedModel(t)
+	e.chooseSending(t)
+	watch := newOutageWatch(e.d, log.New(testWriter{t}, "", 0))
+	start := time.Now()
+	var now time.Time
+	watch.Now = func() time.Time { return now }
+	// A count of the given minutes that ends now, the time the guard goes by.
+	count := func(minutes int) {
+		watch.Reset()
+		for left := minutes; left >= 0; left-- {
+			now = start.Add(-time.Duration(left) * time.Minute)
+			watch.Look(t.Context())
+		}
+	}
+	call := func() error {
+		_, _, _, err := cliGenerator(e.cfg).Generate(slackCall(), "s", "u "+mark("slack", "counted"), "")
+		return err
+	}
+
+	count(29)
+	requireLocalWait(t, call())
+	e.requireNothingSent(t)
+
+	count(31)
+	require.NoError(t, call())
+	assert.Equal(t, []string{"slack/counted*1"}, e.markedStarts(t))
+	e.requireListed(t, localonly.ModelMissing)
+
+	listed.Store(true)
+	watch.Look(t.Context())
+	_, ok, err := e.d.LocalOutage()
+	require.NoError(t, err)
+	assert.False(t, ok, "the model is back")
+	listed.Store(false)
+	requireLocalWait(t, call())
+	assert.Len(t, sentCalls(t, e.d), 1)
 }
