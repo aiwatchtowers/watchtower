@@ -14,6 +14,7 @@ final class LocalOnlyMarkerTests: XCTestCase {
             let marked: [LocalOnlySettings.Source]
             let unmarked: [LocalOnlySettings.Source]
             let on: Bool
+            let folder: Bool? // swiftlint:disable:this discouraged_optional_boolean
         }
         let config: String
         let marker: String
@@ -31,12 +32,13 @@ final class LocalOnlyMarkerTests: XCTestCase {
     }
 
     /// A config file of its own; nil = there is none.
-    private func newFile(_ body: String?, marked: Bool = false) throws -> String {
+    private func newFile(_ body: String?, marked: Bool = false, folder: Bool = false) throws -> String {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("local-only-marker-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         addTeardownBlock { try? FileManager.default.removeItem(at: dir) }
         let path = dir.appendingPathComponent("config.yaml").path
         if let body { try LocalOnlyConfigFile.write(body, to: path) }
+        if folder { try FileManager.default.createDirectory(atPath: path, withIntermediateDirectories: false) }
         if marked { try LocalOnlyConfigFile.write("", to: LocalOnlyMarker.path(for: path)) }
         return path
     }
@@ -46,11 +48,11 @@ final class LocalOnlyMarkerTests: XCTestCase {
         XCTAssertEqual(LocalOnlyMarker.path(for: table.config), table.marker)
         XCTAssertFalse(table.cases.isEmpty)
         for item in table.cases {
-            let plain = try newFile(item.config)
+            let plain = try newFile(item.config, folder: item.folder ?? false)
             XCTAssertEqual(LocalOnlySettings.current(configPath: plain).ticked, item.unmarked, "\(item.name), no marker")
             XCTAssertEqual(LocalOnlyMarker.exists(for: plain), item.on, "\(item.name), no marker")
 
-            let marked = try newFile(item.config, marked: true)
+            let marked = try newFile(item.config, marked: true, folder: item.folder ?? false)
             XCTAssertEqual(LocalOnlySettings.current(configPath: marked).ticked, item.marked, "\(item.name), marker")
             XCTAssertTrue(LocalOnlyMarker.exists(for: marked), "\(item.name): no reader removes it")
         }

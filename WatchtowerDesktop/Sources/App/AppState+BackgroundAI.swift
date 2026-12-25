@@ -41,20 +41,30 @@ extension AppState {
 
     /// Settings' On This Mac Only section, over the same config.yaml as the
     /// rest of Settings, which re-reads the server address the CLI wrote.
-    func makeLocalOnlySettings() -> LocalOnlySettingsModel {
+    func makeLocalOnlySettings(
+        makeRunner: @escaping @Sendable () -> any CLIRunnerProtocol = { ProcessCLIRunner.makeDefault() ?? UnresolvedCLIRunner() }
+    ) -> LocalOnlySettingsModel {
         LocalOnlySettingsModel(
-            makeRunner: {
-                let runner: any CLIRunnerProtocol = ProcessCLIRunner.makeDefault() ?? UnresolvedCLIRunner()
-                return runner
-            },
+            makeRunner: makeRunner,
             configPath: { [sharedConfig] in sharedConfig.connectionConfigPath },
-            onSaved: { [weak self] in self?.sharedConfig.reloadOllamaURL() }
+            onSaved: { [weak self] in
+                self?.sharedConfig.reloadOllamaURL()
+                self?.reloadLocalOnly()
+            }
         )
     }
 
-    func makeBackgroundAIRefresher() -> BackgroundAIConsentRefresher {
-        BackgroundAIConsentRefresher(center: .default, activation: NSApplication.didBecomeActiveNotification) { [weak self] in
+    /// Re-reads what stays on this Mac: at launch, on app activation and after
+    /// a change on the screen, so that a redraw never reads config.yaml.
+    func reloadLocalOnly() {
+        let read = LocalOnlySettings.current()
+        if read != localOnly { localOnly = read }
+    }
+
+    func makeBackgroundAIRefresher(center: NotificationCenter = .default) -> BackgroundAIConsentRefresher {
+        BackgroundAIConsentRefresher(center: center, activation: NSApplication.didBecomeActiveNotification) { [weak self] in
             self?.reloadBackgroundAI()
+            self?.reloadLocalOnly()
         }
     }
 

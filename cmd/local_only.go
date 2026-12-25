@@ -33,8 +33,8 @@ var localCallSchemas = sync.OnceValue(func() map[string]*jsonschema.Schema {
 })
 
 // localOnlySeenOn holds the paths of the config files this process has read
-// with the switch on. From then on a file that does not say otherwise is an
-// error: a file caught while something writes it is missing, empty or cut, and
+// with the switch on, until it reads one that loads and says off. Till then a
+// file that does not say otherwise is an error: a file caught while something writes it is missing, empty or cut, and
 // reads as the switch being off. The marker (config.LocalOnlyMarked) says the
 // same to the processes that start later.
 var localOnlySeenOn sync.Map
@@ -71,9 +71,12 @@ func localOnlyPath() string {
 // now (config.ReadLocalOnly).
 func localOnlySettings() (config.AIConfig, error) {
 	path := localOnlyPath()
-	ai, _, err := config.ReadLocalOnly(path, localOnlyWasOn(path))
+	ai, said, err := config.ReadLocalOnly(path, localOnlyWasOn(path))
 	if err != nil {
 		return config.AIConfig{}, fmt.Errorf("reading the On This Mac Only setting: %w", err)
+	}
+	if said && !ai.LocalOnly.Enabled {
+		localOnlySeenOn.Delete(path)
 	}
 	noteLocalOnly(path, ai.LocalOnly)
 	return ai, nil

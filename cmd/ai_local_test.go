@@ -227,6 +227,24 @@ func TestAILocalStatus_UnreadableSettingsSayWhatToDo(t *testing.T) {
 	assert.Equal(t, "Watchtower's settings can't be read. Open config.yaml and correct it. All sources stay on this Mac.", st.Text)
 }
 
+// With the switch off the battery choice can be set and is shown; the switch
+// stays off.
+func TestAILocalSet_BatteryWithTheSwitchOff(t *testing.T) {
+	for name, ai := range map[string]string{"off": section(false, "slack"), "never used": ""} {
+		t.Run(name, func(t *testing.T) {
+			aiLocalFixture(t, ai)
+			localOllama(t, "OK")
+			for _, on := range []bool{true, false} {
+				require.True(t, aiLocalSet(t, fmt.Sprintf("--on-battery=%v", on)).Saved)
+				st := aiLocalStatus(t)
+				assert.Equal(t, on, st.OnBattery)
+				assert.Equal(t, "off", st.State)
+				assert.False(t, savedLocalOnly(t).Enabled)
+			}
+		})
+	}
+}
+
 func TestAILocalSet_WritesBothKeysAndKeepsTheRest(t *testing.T) {
 	aiLocalFixture(t, "  provider: claude # mine\n  background_runs: allowed\n")
 	localOllama(t, "OK")

@@ -5,11 +5,14 @@ import (
 	"errors"
 	"io/fs"
 	"os"
+
+	"gopkg.in/yaml.v3"
 )
 
 var (
 	errLocalOnlyNotSaid = errors.New("the config file does not say whether it is on")
-	// "sources: []" is nothing ticked; no list at all is a damaged file.
+	// "sources: []" is nothing ticked; no list, or an empty text or mapping in
+	// its place, is a damaged file.
 	errLocalOnlyNoSources = errors.New("the config file says it is on and names no sources")
 )
 
@@ -35,7 +38,7 @@ func readLocalOnly(path string, wasOn bool) (ai AIConfig, said bool, err error) 
 	}
 	cfg, err := LoadBytes(raw)
 	if err != nil {
-		if !wasOn && !bytes.Contains(bytes.ToLower(raw), []byte("local_only")) {
+		if !wasOn && localOnlyNeverOn(raw) {
 			return AIConfig{}, false, nil // broken elsewhere: this feature holds nothing up
 		}
 		return AIConfig{}, false, err
@@ -48,4 +51,23 @@ func readLocalOnly(path string, wasOn bool) (ai AIConfig, said bool, err error) 
 		return AIConfig{}, false, errLocalOnlyNoSources
 	}
 	return cfg.AI, enabled, nil
+}
+
+// localOnlyNeverOn reports whether bytes that LoadBytes refuses are damaged
+// outside ai.local_only only, and that section is absent or not switched on.
+func localOnlyNeverOn(raw []byte) bool {
+	if !bytes.Contains(bytes.ToLower(raw), []byte("local_only")) {
+		return true
+	}
+	var root map[string]any
+	if yaml.Unmarshal(raw, &root) != nil || CheckLocalOnlyUnambiguous(raw) != nil {
+		return false
+	}
+	section := fold(yamlMap(fold(root)["ai"]))["local_only"]
+	alone, err := yaml.Marshal(map[string]any{"ai": map[string]any{"local_only": section}})
+	if err != nil {
+		return false
+	}
+	cfg, err := LoadBytes(alone)
+	return err == nil && !cfg.AI.LocalOnly.Enabled
 }

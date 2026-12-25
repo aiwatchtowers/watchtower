@@ -35,6 +35,8 @@ struct InboxCardButtons: View {
 
     @State private var picking: AgentPick?
     @Environment(\.inboxShownPrimaries) private var shownPrimaries
+    /// Nil in a test or a design shot of the buttons alone.
+    @Environment(AppState.self) private var appState: AppState?
 
     var body: some View {
         let actions = drawsOwnActions ? InboxCardAction.ownActions(card) : []
@@ -123,7 +125,8 @@ struct InboxCardButtons: View {
         switch action.kind {
         case .link(let url): url.absoluteString
         case .chat: "Opens Chats with this card"
-        case let .agent(task, ref): InboxCardTexts.agentActionHelp(task, workbench: workbenchName(for: ref))
+        case let .agent(task, ref):
+            InboxCardTexts.agentActionHelp(task, workbench: workbenchName(for: ref), localOnly: appState?.localOnly ?? .off)
         case .reply: "Sends this choice to the automation"
         case .target: "Proposes a task; you approve it"
         }

@@ -99,6 +99,9 @@ type aiLocalStatusJSON struct {
 	OnBattery   bool     `json:"on_battery"`
 	Allowed     bool     `json:"allowed"`    // the organization allows local AI
 	WorkError   string   `json:"work_error"` // why the waiting work could not be read
+	// FileBroken: the switch is off, and Text says that config.yaml has to be
+	// corrected.
+	FileBroken bool `json:"file_broken"`
 }
 
 func runAILocalStatus(cmd *cobra.Command, _ []string) error {
@@ -161,7 +164,11 @@ func readLocalStatus(ctx context.Context) aiLocalStatusJSON {
 	st.State, st.Text = localStateOf(ctx, ai, st.Allowed, seen)
 	switch st.State {
 	case localOff:
-		if setting.Model == "" {
+		switch {
+		case file.cfg == nil: // so the model and the server are not known
+			st.Text = localonly.SettingsUnread.Text() + ". " + correctTheFile + "."
+			st.FileBroken = true
+		case setting.Model == "":
 			st.Text = noModels
 		}
 	case localManaged, localNoSource, localSlow:
