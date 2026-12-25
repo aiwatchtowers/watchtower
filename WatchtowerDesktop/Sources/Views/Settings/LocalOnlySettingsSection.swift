@@ -129,6 +129,13 @@ struct LocalOnlySettingsForm: View {
         if let skipped = status.skippedLine {
             Text(skipped).font(.caption).foregroundStyle(.secondary)
         }
+        if status.enabled {
+            Text(Copy.cacheNote)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .textSelection(.enabled)
+                .fixedSize(horizontal: false, vertical: true)
+        }
     }
 
     /// Off is no warning, also when its line says why there is no model.
