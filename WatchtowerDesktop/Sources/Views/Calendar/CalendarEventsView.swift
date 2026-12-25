@@ -504,7 +504,7 @@ struct CalendarEventsView: View {
         HStack(spacing: 6) {
             Image(systemName: "calendar")
                 .foregroundStyle(.blue)
-            Text("Calendar")
+            Text("Meetings")
                 .font(.title2)
                 .fontWeight(.bold)
             Spacer()

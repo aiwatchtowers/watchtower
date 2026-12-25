@@ -260,7 +260,7 @@ struct HomeDayContent: View {
                 .controlSize(.small)
                 .fixedSize()
             Spacer(minLength: Spacing.regular)
-            Button("Calendar ›") { onLink(.calendar) }
+            Button("Meetings ›") { onLink(.calendar) }
                 .buttonStyle(.kitQuiet)
                 .controlSize(.small)
         }
