@@ -48,6 +48,22 @@ package enum AutomationQueries {
         try Automation.fetchOne(db, sql: "SELECT * FROM automations WHERE id = ?", arguments: [id])
     }
 
+    /// The key of Go's `InstructionOriginLine`.
+    package static let instructionOriginKey = "instruction_origin"
+
+    /// Whether the recipe has the mark now or had it in an earlier run: twin of
+    /// Go's `automations.InstructionOriginUnknown`, dry runs left out as there. True
+    /// for a row that is gone.
+    package static func instructionOriginUnknown(_ db: Database, id: Int64) throws -> Bool {
+        try Bool.fetchOne(db, sql: """
+            SELECT instr(a.recipe_text, :key) > 0 OR EXISTS (
+                SELECT 1 FROM automation_runs r
+                WHERE r.automation_id = a.id AND r.trigger != 'dry_run' AND r.recipe_hash != ''
+                    AND instr(r.recipe_snapshot, :key) > 0)
+            FROM automations a WHERE a.id = :id
+            """, arguments: ["key": instructionOriginKey, "id": id]) ?? true
+    }
+
     private static let activeStatuses = "('queued','running','waiting')"
 
     private static func newestRunPerAutomation(_ db: Database, active: Bool, dryRuns: Bool = true) throws
