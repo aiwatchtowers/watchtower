@@ -117,7 +117,7 @@ final class LocalModelSetupScreenTests: XCTestCase {
             (.downloading, ["Step 2 of 3", "# Downloading \(Self.muse)", "bar 43", size + " · about 6 minutes left",
                             "You can close this window. The download goes on while Watchtower is open.", "left [Cancel Download] [[Close]]"]),
             (.stopped, ["Step 2 of 3", "# Download stopped", "bar 43", size,
-                        "Watchtower was closed before the download finished. If Ollama was restarted too, it may start over.",
+                        "The download stopped before it finished. Continue goes on where it was.",
                         another + "[[Continue]]"]),
             (.offline, ["Step 2 of 3", "# Download stopped", "bar 43", size, "! There is no internet connection.",
                         "What is already downloaded is kept.", another + "[[Try Again]]"]),
