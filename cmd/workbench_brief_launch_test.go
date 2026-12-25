@@ -101,7 +101,7 @@ func TestLaunchBrief_Unavailable(t *testing.T) {
 	d := sessionStartDeps(cfg, database)
 	require.NotNil(t, d.Brief)
 	brief := func(ctx context.Context, wb int64) string {
-		rest, ok := strings.CutPrefix(d.Brief(ctx, database, sessionstart.BriefRequest{Workbench: wb, Row: 1, Agent: string(opencode.ID)}), launchBriefHead+"\n")
+		rest, ok := strings.CutPrefix(d.Brief(ctx, database, sessionstart.BriefRequest{Workbench: wb, Row: 1, Agent: string(opencode.ID)})(), launchBriefHead+"\n")
 		assert.True(t, ok)
 		return rest
 	}
@@ -152,16 +152,37 @@ func TestLaunchArgs_BriefFileHoldsNoSyncedText(t *testing.T) {
 	assert.Contains(t, file, "is not included: use search_knowledge")
 }
 
+// The folder rules are those of the folder the session was placed in after the
+// slow parts were read: a worktree has its own workflow.md.
+func TestLaunchBrief_TheRulesAreOfThePlacedFolder(t *testing.T) {
+	database, wb, row := claudeRowFixture(t)
+	cfg, err := config.Load(flagConfig)
+	require.NoError(t, err)
+	p, err := database.GetWorkbench(wb)
+	require.NoError(t, err)
+	placed := t.TempDir()
+	for dir, rule := range map[string]string{p.FolderPath: "Rule of the checkout.", placed: "Rule of the worktree."} {
+		require.NoError(t, os.MkdirAll(filepath.Join(dir, ".watchtower"), 0o755))
+		require.NoError(t, os.WriteFile(filepath.Join(dir, ".watchtower", "workflow.md"), []byte(rule+"\n"), 0o600))
+	}
+	finish := launchBrief(cfg)(t.Context(), database, sessionstart.BriefRequest{Workbench: wb, Row: row, Agent: string(opencode.ID)})
+	_, err = database.Exec(`UPDATE terminal_sessions SET folder_path = ? WHERE id = ?`, placed, row)
+	require.NoError(t, err)
+	got := finish()
+	assert.Contains(t, got, "Rule of the worktree.")
+	assert.NotContains(t, got, "Rule of the checkout.")
+}
+
 // A slow part never holds a launch past the budget of the whole brief: it is
 // cut, the brief says that the check is partial and keeps the rest.
 func TestLaunchBrief_ASlowPartIsCutAtTheBudget(t *testing.T) {
-	database := writeActionsConfig(t)
+	database, wb, row := claudeRowFixture(t)
 	cfg, err := config.Load(flagConfig)
 	require.NoError(t, err)
-	folder := t.TempDir()
-	require.NoError(t, os.Mkdir(filepath.Join(folder, ".git"), 0o755)) // the drift check calls git only in a repository
-	wb, err := database.CreateWorkbench("acme", folder)
+	p, err := database.GetWorkbench(wb)
 	require.NoError(t, err)
+	require.NoError(t, os.Mkdir(filepath.Join(p.FolderPath, ".git"), 0o755)) // the drift check calls git only in a repository
+	briefPost(t, database, wb, "bench", "one")
 	addBriefTargets(t, database, wb, "Ship it")
 	setSessionTexts(t, database, wb, "Talk like a pirate.", "")
 
@@ -180,16 +201,17 @@ func TestLaunchBrief_ASlowPartIsCutAtTheBudget(t *testing.T) {
 	calls := 0
 	briefDriftGit = func(ctx context.Context, _ string, _ []byte, _ string, _ ...string) ([]byte, int, error) {
 		calls++
-		// The drift check has a shorter limit of its own: that git is cut by the
+		// The drift check has a limit of its own too: that git is cut by the
 		// budget shows only in whose context it gets.
 		assert.Equal(t, true, ctx.Value(budgetKey{}))
 		end() // the budget runs out while git works
 		<-ctx.Done()
 		return nil, -1, ctx.Err()
 	}
-	got := launchBrief(cfg)(t.Context(), database, sessionstart.BriefRequest{Workbench: wb, Row: 1, Agent: string(opencode.ID)})
+	got := launchBrief(cfg)(t.Context(), database, sessionstart.BriefRequest{Workbench: wb, Row: row, Agent: string(opencode.ID)})()
 	assert.Positive(t, calls)
 	assert.Contains(t, got, "the drift check ran out of time, so only part of the board was checked")
+	assert.Contains(t, got, "Unread in channels: bench 1", "read before the slow part")
 	assert.Contains(t, got, "Ship it")
 	assert.Contains(t, got, "Talk like a pirate.")
 }

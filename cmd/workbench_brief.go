@@ -199,7 +199,7 @@ func loadWorkbenchBrief(id int64, stderr io.Writer, agent, source string) string
 	}
 	defer database.Close()
 	carryOverWorkflowChecks(database, stderr)
-	return workbenchBriefFrom(context.Background(), database, id, briefReader{agent: agent, source: source, row: briefSessionRow()}, stderr, driftCacheDir(cfg))
+	return workbenchBriefFrom(context.Background(), database, id, briefReader{agent: agent, source: source, row: briefSessionRow()}, stderr, driftCacheDir(cfg))()
 }
 
 // briefReader is the session a brief is for: its agent, how it starts (the
@@ -219,29 +219,38 @@ var briefDriftGit workbenchcheck.Runner
 // workbenchBriefFrom is workbench id's brief for r, read from database: the
 // one body of the brief a hook prints and of the one a launch hands over
 // (launchBrief). It only reads; what cannot be read is a one-line brief.
-func workbenchBriefFrom(ctx context.Context, database *db.DB, id int64, r briefReader, stderr io.Writer, cacheDir string) string {
+func workbenchBriefFrom(ctx context.Context, database *db.DB, id int64, r briefReader, stderr io.Writer, cacheDir string) func() string {
+	unavailable := func(why string) func() string {
+		return func() string { return briefUnavailable(id, why) }
+	}
 	p, err := database.GetWorkbench(id)
 	if errors.Is(err, db.ErrWorkbenchNotFound) {
-		return briefUnavailable(id, "no longer exists")
+		return unavailable("no longer exists")
 	}
 	if err != nil {
-		return briefUnavailable(id, "is unavailable: "+err.Error())
+		return unavailable("is unavailable: " + err.Error())
 	}
 	if _, err := os.Stat(p.FolderPath); err != nil {
-		return briefUnavailable(id, fmt.Sprintf("folder %s is missing (moved or deleted?)", p.FolderPath))
+		return unavailable(fmt.Sprintf("folder %s is missing (moved or deleted?)", p.FolderPath))
 	}
 	return briefFromDB(ctx, database, p, r, stderr, cacheDir)
 }
 
-func briefFromDB(ctx context.Context, database *db.DB, p *db.Workbench, r briefReader, stderr io.Writer, cacheDir string) string {
+func briefFromDB(ctx context.Context, database *db.DB, p *db.Workbench, r briefReader, stderr io.Writer, cacheDir string) func() string {
+	unavailable := func(err error) func() string {
+		return func() string { return briefUnavailable(p.ID, "is unavailable: "+err.Error()) }
+	}
 	board, err := database.GetWorkbenchBoard(p.ID)
 	if err != nil {
-		return briefUnavailable(p.ID, "is unavailable: "+err.Error())
+		return unavailable(err)
 	}
 	comments, err := database.ListWorkbenchComments(db.WorkbenchCommentFilter{WorkbenchID: p.ID, NewForAgent: true})
 	if err != nil {
-		return briefUnavailable(p.ID, "is unavailable: "+err.Error())
+		return unavailable(err)
 	}
+	// Before the drift check, which can use up the caller's own budget
+	// (launchBriefBudget) and would leave the hint none.
+	hint := sessionChannelHint(ctx, database, p.ID, r.row, r.source, stderr)
 	driftCtx, cancel := context.WithTimeout(ctx, briefDriftBudget)
 	defer cancel()
 	// Open targets only: the hook blocks the session start, and the closed
@@ -263,14 +272,18 @@ func briefFromDB(ctx context.Context, database *db.DB, p *db.Workbench, r briefR
 	if !r.noSynced {
 		recent = loadBriefRecent(ctx, database, p.ID, now, stderr)
 	}
-	// The mismatch check reads the workbench folder, which resync updates; a
-	// session worktree's own copy follows on its next worktree install.
-	e := workbenchmethod.ResolveSession(database, p.ID, r.row)
-	// The board columns (PROJ-19) share the folder rules' reserved slot.
-	method := joinBriefLines(briefMethodSection(e, briefPresetMismatch(e, p.FolderPath, p.ID)), briefColumnsFor(database, p.ID))
-	return renderSessionBrief(board, p, comments, drift, recent, loadBriefAsks(database, p.ID, r.row, stderr), now,
-		briefRulesFor(e.Preset), method, joinBriefLines(briefReviewLines(database, p.ID, r.row, stderr), briefCleanupLine(database, p.ID, r.row, stderr), sessionChannelHint(ctx, database, p.ID, r.row, r.source, stderr)),
-		joinBriefLines(briefInstructionsSlot(database, p.ID, stderr), briefWatchmanLine(database, p.ID, r.row, r.agent, stderr)))
+	asks := loadBriefAsks(database, p.ID, r.row, stderr)
+	rowLines := joinBriefLines(briefReviewLines(database, p.ID, r.row, stderr), briefCleanupLine(database, p.ID, r.row, stderr), hint)
+	ownerLines := joinBriefLines(briefInstructionsSlot(database, p.ID, stderr), briefWatchmanLine(database, p.ID, r.row, r.agent, stderr))
+	return func() string {
+		// The mismatch check reads the workbench folder, which resync updates; a
+		// session worktree's own copy follows on its next worktree install.
+		e := workbenchmethod.ResolveSession(database, p.ID, r.row)
+		// The board columns (PROJ-19) share the folder rules' reserved slot.
+		method := joinBriefLines(briefMethodSection(e, briefPresetMismatch(e, p.FolderPath, p.ID)), briefColumnsFor(database, p.ID))
+		return renderSessionBrief(board, p, comments, drift, recent, asks, now,
+			briefRulesFor(e.Preset), method, rowLines, ownerLines)
+	}
 }
 
 // withoutCacheNotes drops the drift cache's "not saved" notes: a hook prints

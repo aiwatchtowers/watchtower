@@ -18,8 +18,9 @@ const launchBriefHead = "Watchtower wrote this brief for a start or resume of th
 	"The owner's instructions here are as of then too; they refresh when the session is started or resumed again.\n" +
 	"Recent source activity (Slack, Jira, Confluence) is not included: use search_knowledge."
 
-// launchBriefBudget bounds a whole launch brief, which a start waits for:
-// what is left then is skipped, and a drift check cut short says so.
+// launchBriefBudget bounds the slow parts of a launch brief, which a start
+// waits for: git, the channel counts and the folder lookups. A drift check cut
+// short says so. The board, comments and asks are plain local reads outside it.
 const launchBriefBudget = 2 * time.Second
 
 // launchBriefContext is the budget's context; a seam for tests.
@@ -33,11 +34,12 @@ var launchBriefContext = func(ctx context.Context) (context.Context, context.Can
 // session comes from r, never from this process's environment, which is the
 // launcher's. A brief that cannot be built is the hook's one-line
 // "unavailable" one; it never fails the launch.
-func launchBrief(cfg *config.Config) func(context.Context, *db.DB, sessionstart.BriefRequest) string {
-	return func(ctx context.Context, database *db.DB, r sessionstart.BriefRequest) string {
+func launchBrief(cfg *config.Config) func(context.Context, *db.DB, sessionstart.BriefRequest) func() string {
+	return func(ctx context.Context, database *db.DB, r sessionstart.BriefRequest) func() string {
 		ctx, cancel := launchBriefContext(ctx)
 		defer cancel()
-		return launchBriefHead + "\n" + workbenchBriefFrom(ctx, database, r.Workbench,
+		text := workbenchBriefFrom(ctx, database, r.Workbench,
 			briefReader{agent: r.Agent, source: "startup", row: r.Row, noSynced: true}, os.Stderr, driftCacheDir(cfg))
+		return func() string { return launchBriefHead + "\n" + text() }
 	}
 }

@@ -104,10 +104,12 @@ type Deps struct {
 	// Brief builds the workbench brief of a session about to launch, for an
 	// agent that takes it from a file of its session and not from a hook
 	// (harness.PrepareInput.Brief). It never fails: a brief that cannot be
-	// built is a line that says so. It bounds its own time (seconds) and is
-	// called outside the workbench's placement lock. nil = such an agent
-	// starts without one.
-	Brief func(ctx context.Context, d *db.DB, r BriefRequest) string
+	// built is a line that says so. The slow parts are done, within their own
+	// bound (seconds), when it returns: it is called outside the workbench's
+	// placement lock. The function it returns, called once the session has its
+	// folder, reads that folder's rules and gives the text. nil = such an
+	// agent starts without one.
+	Brief func(ctx context.Context, d *db.DB, r BriefRequest) func() string
 	// Integrate installs the workbench integration in a worktree a start
 	// just made (`workbench worktree create`'s install: the skill, the
 	// hooks and its own `claude mcp add`); nil installs nothing.
@@ -160,11 +162,11 @@ type BriefRequest struct {
 	Agent          string
 }
 
-// brief is the brief of a launch of row, "" for an agent that takes none from
-// a file of its session.
-func (d Deps) brief(ctx context.Context, wb, row int64, agent agentkind.Kind) string {
+// brief is Brief for a launch of row; its text is "" for an agent that takes
+// none from a file of its session.
+func (d Deps) brief(ctx context.Context, wb, row int64, agent agentkind.Kind) func() string {
 	if d.Brief == nil || !preparesSession(agent) {
-		return ""
+		return func() string { return "" }
 	}
 	return d.Brief(ctx, d.DB, BriefRequest{Workbench: wb, Row: row, Agent: string(agent)})
 }
@@ -1032,7 +1034,7 @@ func (s *newStart) finish(ctx context.Context) error {
 		return ErrAlreadyLaunched
 	}
 	// Built before the placement lock, which every start of the workbench
-	// waits for: the brief does not depend on the place.
+	// waits for; brief() below reads the rules of the folder it gets.
 	brief := s.d.brief(ctx, s.wb.id, s.id, s.agent)
 	// The workbench's placement lock, from the place decision until the run
 	// is in the host: another process's start then sees this one's run.
@@ -1102,7 +1104,7 @@ func (s *newStart) finish(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	run, err := launch(ctx, s.d, c, s.wb.id, s.id, newRowGen, dir, m, flags, brief, setup, setupNotice)
+	run, err := launch(ctx, s.d, c, s.wb.id, s.id, newRowGen, dir, m, flags, brief(), setup, setupNotice)
 	release()
 	if errors.Is(err, sessionhost.ErrRowRunning) {
 		// Another client (the Desktop) launched the row between the list
@@ -1875,7 +1877,7 @@ func reopen(ctx context.Context, d Deps, r existingRow) (handlers.StartResult, e
 		return handlers.StartResult{}, err
 	}
 	m.Resume = m.Resume && resumes(flags)
-	run, err := launch(ctx, d, c, r.workbench, r.id, gen, r.folder, m, flags, brief, "", "")
+	run, err := launch(ctx, d, c, r.workbench, r.id, gen, r.folder, m, flags, brief(), "", "")
 	release()
 	if errors.Is(err, sessionhost.ErrRowRunning) {
 		// A launch path outside the reopen lock (the Desktop's click or

@@ -161,7 +161,7 @@ func prepareLaunchRow(ctx context.Context, cfg *config.Config, agent string, wor
 	// that run stays.
 	brief := ""
 	if !launchRowRuns(ctx, cfg, rowID) {
-		brief = launchBrief(cfg)(ctx, database, sessionstart.BriefRequest{Workbench: workbenchID, Row: rowID, Agent: agent})
+		brief = launchBrief(cfg)(ctx, database, sessionstart.BriefRequest{Workbench: workbenchID, Row: rowID, Agent: agent})()
 	}
 	return sessionstart.PrepareSession(ctx, agent, row.FolderPath, harness.PrepareInput{Workspace: filepath.Dir(cfg.DBPath()), DBPath: cfg.DBPath(),
 		Row: rowID, SessionID: row.AgentSessionID.String, HookBinary: bin, LoginEnv: loginShellEnv, Brief: brief}, workbenchID) //nolint:wrapcheck // says what failed

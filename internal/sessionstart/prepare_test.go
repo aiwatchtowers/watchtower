@@ -229,7 +229,7 @@ func TestALostLaunchLeavesTheLiveRunAsItIs(t *testing.T) {
 				w.launched(res.SessionID)
 				w.reapAll()
 			}
-			d.Brief = func(context.Context, *db.DB, BriefRequest) string { return "ours" }
+			d.Brief = func(context.Context, *db.DB, BriefRequest) func() string { return func() string { return "ours" } }
 			plugin := filepath.Join(w.sessionDir(res.SessionID), "plugins", "watchtower", "index.ts")
 			var installed []byte
 			raced := false
@@ -683,11 +683,11 @@ func TestPrepareSession_NothingForTheOthers(t *testing.T) {
 		env, err := PrepareSession(t.Context(), agent, ws, harness.PrepareInput{Workspace: ws, Row: 1, Brief: "the board"}, 1)
 		require.NoError(t, err, agent)
 		assert.Empty(t, env, agent)
-		d := Deps{Brief: func(context.Context, *db.DB, BriefRequest) string {
+		d := Deps{Brief: func(context.Context, *db.DB, BriefRequest) func() string {
 			t.Errorf("a brief was built for %q", agent)
-			return "x"
+			return func() string { return "x" }
 		}}
-		assert.Empty(t, d.brief(t.Context(), 1, 1, agentkind.Kind(agent)))
+		assert.Empty(t, d.brief(t.Context(), 1, 1, agentkind.Kind(agent))())
 	}
 	entries, err := os.ReadDir(ws)
 	require.NoError(t, err)
@@ -847,7 +847,7 @@ func TestCheckWatchmanStart(t *testing.T) {
 func TestALaunchRefusedAfterItsFilesAreWritten(t *testing.T) {
 	w := newWorld(t)
 	d := w.preparedDeps()
-	d.Brief = func(context.Context, *db.DB, BriefRequest) string { return "ours" }
+	d.Brief = func(context.Context, *db.DB, BriefRequest) func() string { return func() string { return "ours" } }
 	res, err := Begin(context.Background(), d, handlers.StartRequest{Workbench: w.wb, Target: ptr(w.target("Ship it")), Place: "folder"})
 	require.NoError(t, err)
 	raced := false
@@ -883,7 +883,10 @@ func TestTheBriefIsBuiltBeforeThePlacementLock(t *testing.T) {
 	w := newWorld(t)
 	d := w.preparedDeps()
 	var order []string
-	d.Brief = func(context.Context, *db.DB, BriefRequest) string { order = append(order, "brief"); return "x" }
+	d.Brief = func(context.Context, *db.DB, BriefRequest) func() string {
+		order = append(order, "brief")
+		return func() string { return "x" }
+	}
 	stubPlacementLock(t, func(ctx context.Context, path string) (func(), error) {
 		order = append(order, "lock")
 		return fsutil.LockFile(ctx, path)
@@ -896,16 +899,39 @@ func TestTheBriefIsBuiltBeforeThePlacementLock(t *testing.T) {
 	assert.Equal(t, []string{"brief", "lock"}, order)
 }
 
+// The text is made once the row has its folder: a session worktree's own
+// rules can differ from those of the folder the row was created with.
+func TestTheBriefIsFinishedInTheSessionsFolder(t *testing.T) {
+	w := newWorld(t)
+	d := w.preparedDeps()
+	folder := func(row int64) (path string) {
+		assert.NoError(t, w.db.QueryRow(`SELECT folder_path FROM terminal_sessions WHERE id = ?`, row).Scan(&path))
+		return path
+	}
+	var before, after string
+	d.Brief = func(_ context.Context, _ *db.DB, r BriefRequest) func() string {
+		before = folder(r.Row)
+		return func() string { after = folder(r.Row); return "x" }
+	}
+	moved := t.TempDir()
+	res, err := Start(context.Background(), d, handlers.StartRequest{Workbench: w.wb, Target: ptr(w.target("Ship it")), Dir: moved})
+	require.NoError(t, err)
+	w.launched(res.SessionID)
+	assert.NotEqual(t, moved, before, "the case needs a row that moves")
+	assert.Equal(t, moved, after)
+}
+
 // Every launch hands the agent a new workbench brief of its own row; an
 // earlier launch's never stays. Opening the running session builds none.
 func TestStartWritesTheBrief(t *testing.T) {
 	w := newWorld(t)
 	d := w.preparedDeps()
 	var asked []BriefRequest
-	d.Brief = func(_ context.Context, database *db.DB, r BriefRequest) string {
+	d.Brief = func(_ context.Context, database *db.DB, r BriefRequest) func() string {
 		assert.Same(t, w.db, database)
 		asked = append(asked, r)
-		return "brief " + strconv.Itoa(len(asked))
+		text := "brief " + strconv.Itoa(len(asked))
+		return func() string { return text }
 	}
 	tid := w.target("Ship it")
 	res, err := Start(context.Background(), d, handlers.StartRequest{Workbench: w.wb, Target: ptr(tid), Place: "folder"})
