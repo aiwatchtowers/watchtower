@@ -118,5 +118,6 @@ var unsupported = map[string]string{
 var (
 	_ harness.LLM         = Module{}
 	_ harness.ProviderRow = Module{}
+	_ harness.Analytics   = Module{}
 	_ llmclient.Builder   = Module{}
 )

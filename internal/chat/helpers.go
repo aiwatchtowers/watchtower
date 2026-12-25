@@ -1,15 +1,14 @@
 package chat
 
 import (
-	"encoding/json"
 	"fmt"
 	"maps"
-	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"unicode/utf8"
 
-	"watchtower/internal/ai"
+	"watchtower/internal/chat/helperline"
 )
 
 // What a helper may add to a chat. Past maxHelperEvents texts and tool calls
@@ -26,9 +25,6 @@ const (
 	defaultHelperType    = "Helper"
 	helperDidNotFinish   = "the helper did not finish"
 	helperFailedNoReason = "the helper failed"
-	// backgroundLaunchPrefix opens the result of an Agent call whose helper
-	// runs on in the background: a notice, not the helper's result.
-	backgroundLaunchPrefix = "Async agent launched"
 )
 
 // helper is one sub-agent of the running turn, keyed by the Agent call that
@@ -62,58 +58,49 @@ type helperStep struct {
 	over bool
 }
 
-// claudeHelperLine is what only a helper's lines and the system/task_* lines
-// carry. The task's output_file is a local path and is not read.
-type claudeHelperLine struct {
-	UUID            string `json:"uuid"`
-	TaskID          string `json:"task_id"`
-	ToolUseID       string `json:"tool_use_id"`
-	TaskType        string `json:"task_type"`
-	SubagentType    string `json:"subagent_type"`
-	Description     string `json:"description"`
-	Prompt          string `json:"prompt"`
-	Status          string `json:"status"`
-	Summary         string `json:"summary"`
-	AgentID         string `json:"agent_id"`
-	TaskDescription string `json:"task_description"`
-	IsBackgrounded  bool   `json:"is_backgrounded"`
+// helperDialect is how the chat's CLI speaks of its helpers.
+type helperDialect interface {
+	// StartsHelper reports whether the CLI tool starts a helper.
+	StartsHelper(tool string) bool
+	// HelperReport is the helper's own report in the result of the call that
+	// started it; running says that the helper is still at work.
+	HelperReport(text string) (report string, running bool)
 }
 
-// isHelperLine reports whether l belongs to a helper and not to the chat's
-// own answer: any line with a parent call, and the CLI's notices of a task.
-func isHelperLine(l claudeLine) bool {
-	return l.parent() != "" || (l.Type == "system" && strings.HasPrefix(l.Subtype, "task_"))
+// turnBook is what a chat keeps of its running turn's tool calls and
+// helpers. mu guards all of it; the methods without a word on the lock want
+// it held.
+type turnBook struct {
+	turnID       func() string
+	dialect      helperDialect
+	internalTool func(tool string) bool // the CLI's own plumbing, never shown
+
+	mu          sync.Mutex
+	calls       map[string]toolCall // tool_use id → raw name and input, until its result
+	hidden      map[string]bool     // tool_use ids of internal tools
+	helpers     map[string]*helper  // the turn's helpers, by their Agent call
+	agents      map[string]string   // the CLI's agent id → that call
+	stale       map[string]bool     // earlier turns' helpers and their open calls
+	waits       map[string]toolCall // the turn's calls that asked the owner, as their request said
+	interrupted bool
 }
 
-// helperLine translates a line isHelperLine took (raw is the whole line).
-func (t *ClaudeTranslator) helperLine(l claudeLine, raw []byte) ([]Event, []toolResult, error) {
-	var in claudeHelperLine
-	// A field of an unexpected shape stays empty; the rest is still read.
-	_ = json.Unmarshal(raw, &in)
-	switch l.Type {
-	case "system":
-		switch l.Subtype {
-		case "task_started":
-			return t.helperStarted(in), nil, nil
-		case "task_notification":
-			return t.helperNotified(in), nil, nil
-		}
-	case "assistant", "user":
-		var m *claudeMessage
-		if l.Message != nil {
-			if err := json.Unmarshal(l.Message, &m); err != nil {
-				return nil, nil, fmt.Errorf("decoding a claude helper's message: %w", err)
-			}
-		}
-		events, results := t.helperMessage(l.parent(), l.Type, in, m.blocks())
-		return events, results, nil
+// helperLine translates a line of a helper: its events and its tool results.
+func (t *turnBook) helperLine(l helperline.Line) ([]Event, []toolResult) {
+	switch l.Kind {
+	case helperline.Started:
+		return t.helperStarted(l), nil
+	case helperline.Ended:
+		return t.helperNotified(l), nil
+	case helperline.Said, helperline.Returned:
+		return t.helperMessage(l)
 	}
-	return nil, nil, nil
+	return nil, nil
 }
 
 // HelperByAgent is the running turn's helper the CLI calls agentID: its id
-// (the Agent call) and its description.
-func (t *ClaudeTranslator) HelperByAgent(agentID string) (helperID, description string, ok bool) {
+// (the Agent call) and its description. Takes the lock.
+func (t *turnBook) HelperByAgent(agentID string) (helperID, description string, ok bool) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	h := t.helpers[t.agents[agentID]]
@@ -125,7 +112,7 @@ func (t *ClaudeTranslator) HelperByAgent(agentID string) (helperID, description 
 
 // startedBy is the call that has the tool_use id, the chat's own or a
 // helper's; the zero toolCall when none is open.
-func (t *ClaudeTranslator) startedBy(id string) toolCall {
+func (t *turnBook) startedBy(id string) toolCall {
 	if c, ok := t.calls[id]; ok {
 		return c
 	}
@@ -139,7 +126,7 @@ func (t *ClaudeTranslator) startedBy(id string) toolCall {
 
 // newHelper registers the helper of the Agent call id under what the call
 // itself says; the caller announces it.
-func (t *ClaudeTranslator) newHelper(id, agentID, description string) *helper {
+func (t *turnBook) newHelper(id, agentID, description string) *helper {
 	in, _ := decodeObject(t.startedBy(id).args)
 	if d := in.str("description"); d != "" {
 		description = d
@@ -151,7 +138,7 @@ func (t *ClaudeTranslator) newHelper(id, agentID, description string) *helper {
 	return h
 }
 
-func (t *ClaudeTranslator) nameAgent(h *helper, agentID string) {
+func (t *turnBook) nameAgent(h *helper, agentID string) {
 	if agentID != "" {
 		h.agentID = agentID
 		t.agents[agentID] = h.id
@@ -160,71 +147,67 @@ func (t *ClaudeTranslator) nameAgent(h *helper, agentID string) {
 
 // helperEvent is an event of h: its id and what it dropped so far are on
 // every one.
-func (t *ClaudeTranslator) helperEvent(h *helper, e Event) Event {
+func (t *turnBook) helperEvent(h *helper, e Event) Event {
 	e.TurnID, e.HelperID, e.Dropped = t.turnID(), h.id, h.dropped
 	h.told = h.dropped
 	return e
 }
 
-func (t *ClaudeTranslator) announce(h *helper) Event {
+func (t *turnBook) announce(h *helper) Event {
 	return t.helperEvent(h, Event{Type: EventHelperStart, AgentID: h.agentID, HelperType: h.kind,
 		Description: h.description, Task: h.task})
 }
 
-// helperStarted reads system/task_started: the helper's agent, type,
-// description and task. A task that is no agent (a command) is ignored.
-func (t *ClaudeTranslator) helperStarted(in claudeHelperLine) []Event {
-	id := in.ToolUseID
+// helperStarted reads a helper's start: its agent, type, description and
+// task. A task that is no agent (a command) is ignored.
+func (t *turnBook) helperStarted(in helperline.Line) []Event {
+	id := in.Call
 	if id == "" || t.stale[id] {
 		return nil
 	}
 	h := t.helpers[id]
 	if h == nil {
-		if in.TaskType != "local_agent" && in.SubagentType == "" && !isAgentTool(t.startedBy(id).raw) {
+		if !in.IsAgent && !t.dialect.StartsHelper(t.startedBy(id).raw) {
 			return nil
 		}
-		h = t.newHelper(id, in.TaskID, "")
+		h = t.newHelper(id, in.AgentID, "")
 	}
 	if h.named || h.ended {
 		return nil
 	}
-	h.named, h.background = true, in.IsBackgrounded
-	t.nameAgent(h, in.TaskID)
-	if in.SubagentType != "" {
-		h.kind = in.SubagentType
+	h.named, h.background = true, in.Background
+	t.nameAgent(h, in.AgentID)
+	if in.Type != "" {
+		h.kind = in.Type
 	}
 	if in.Description != "" {
 		h.description = in.Description
 	}
-	if in.Prompt != "" {
-		h.task = cutUTF8(in.Prompt, maxHelperTask)
+	if in.Task != "" {
+		h.task = cutUTF8(in.Task, maxHelperTask)
 	}
 	return []Event{t.announce(h)}
 }
 
-// isAgentTool reports whether the CLI tool name starts a helper (Task is its
-// older name).
-func isAgentTool(name string) bool { return name == "Agent" || name == "Task" }
-
-// helperNotified reads system/task_notification, the helper's end.
-func (t *ClaudeTranslator) helperNotified(in claudeHelperLine) []Event {
-	h := t.helpers[in.ToolUseID]
+// helperNotified reads the notice of a helper's end.
+func (t *turnBook) helperNotified(in helperline.Line) []Event {
+	h := t.helpers[in.Call]
 	if h == nil {
-		h = t.helpers[t.agents[in.TaskID]]
+		h = t.helpers[t.agents[in.AgentID]]
 	}
 	var events []Event
 	if h == nil {
-		if in.ToolUseID == "" || t.stale[in.ToolUseID] || !isAgentTool(t.startedBy(in.ToolUseID).raw) {
+		if in.Call == "" || t.stale[in.Call] || !t.dialect.StartsHelper(t.startedBy(in.Call).raw) {
 			return nil
 		}
-		h = t.newHelper(in.ToolUseID, in.TaskID, "")
+		h = t.newHelper(in.Call, in.AgentID, "")
 		events = append(events, t.announce(h))
 	}
 	if h.ended {
 		return events
 	}
-	if in.Status == "completed" {
-		result := in.Summary
+	if in.Status == helperline.Completed {
+		result := in.Report
 		if strings.TrimSpace(result) == "" {
 			result = h.lastText
 		}
@@ -237,21 +220,20 @@ func (t *ClaudeTranslator) helperNotified(in claudeHelperLine) []Event {
 	if t.interrupted {
 		return events // the store decides (see endHelpers)
 	}
-	if in.Status == "stopped" || in.Status == "killed" {
+	if in.Status == helperline.Stopped {
 		return append(events, t.endHelper(h, HelperStopped, h.lastText, ""))
 	}
-	return append(events, t.failHelper(h, in.Summary))
+	return append(events, t.failHelper(h, in.Report))
 }
 
 // helperCallResult reads the result of the Agent call id: the end of a
 // helper that had no notice of its own. Nil for any other call.
-func (t *ClaudeTranslator) helperCallResult(id, text string, isError bool) []Event {
+func (t *turnBook) helperCallResult(id, text string, isError bool) []Event {
 	h := t.helpers[id]
 	if h == nil || h.ended {
 		return nil
 	}
-	launched := strings.HasPrefix(strings.TrimSpace(text), backgroundLaunchPrefix)
-	text = handBackReport(text)
+	text, running := t.dialect.HelperReport(text)
 	switch {
 	case isError && t.interrupted:
 		return nil // the store decides (see endHelpers)
@@ -259,7 +241,7 @@ func (t *ClaudeTranslator) helperCallResult(id, text string, isError bool) []Eve
 		return []Event{t.failHelper(h, text)}
 	case h.resultPending:
 		return []Event{t.endHelper(h, HelperDone, text, "")}
-	case h.background || launched:
+	case h.background || running:
 		return nil
 	case h.lastText != "":
 		return []Event{t.endHelper(h, HelperDone, h.lastText, "")}
@@ -268,32 +250,7 @@ func (t *ClaudeTranslator) helperCallResult(id, text string, isError bool) []Eve
 	}
 }
 
-// handBackTrailer is what the CLI adds after a helper's report, whole and at
-// the very end (some CLIs leave the duration out): a line or a <usage> block
-// of the report's own stays.
-var handBackTrailer = regexp.MustCompile(`(?:^|\n)agentId: \S+\n<usage>subagent_tokens: \d+\ntool_uses: \d+(?:\nduration_ms: \d+)?</usage>\s*$`)
-
-// handBackReport is the helper's own report in the result of its Agent call:
-// the CLI frames it (a "[Subagent hand-back]" line, the report indented by
-// two spaces) and adds the agent's id and a <usage> block for the model. A
-// text without the frame loses only that trailer.
-func handBackReport(text string) string {
-	lines := strings.Split(text, "\n")
-	if i := slices.IndexFunc(lines, func(l string) bool { return strings.HasPrefix(l, "[Subagent hand-back]") }); i >= 0 {
-		var report []string
-		for _, l := range lines[i+1:] {
-			body, indented := strings.CutPrefix(l, "  ")
-			if !indented && strings.TrimSpace(l) != "" {
-				break // the trailer: every line of the report is indented
-			}
-			report = append(report, body)
-		}
-		return strings.TrimSpace(strings.Join(report, "\n"))
-	}
-	return strings.TrimSpace(handBackTrailer.ReplaceAllString(text, ""))
-}
-
-func (t *ClaudeTranslator) failHelper(h *helper, reason string) Event {
+func (t *turnBook) failHelper(h *helper, reason string) Event {
 	if reason = truncateRunes(collapseSpace(reason), SummaryMaxRunes); reason == "" {
 		reason = helperFailedNoReason
 	}
@@ -301,7 +258,7 @@ func (t *ClaudeTranslator) failHelper(h *helper, reason string) Event {
 }
 
 // endHelper ends h; its open steps end with it (the store closes them).
-func (t *ClaudeTranslator) endHelper(h *helper, status, result, reason string) Event {
+func (t *turnBook) endHelper(h *helper, status, result, reason string) Event {
 	h.ended = true
 	return t.helperEvent(h, Event{Type: EventHelperEnd, Status: status, Summary: cutUTF8(result, maxHelperTask), Error: reason})
 }
@@ -311,7 +268,7 @@ func (t *ClaudeTranslator) endHelper(h *helper, status, result, reason string) E
 // a closing session interrupt the CLI alike, and only the store knows which
 // it was (it ends them `stopped` or `failed` with the turn). One whose last
 // event came before its last dropped text is started again, for the count.
-func (t *ClaudeTranslator) endHelpers(interrupted bool) []Event {
+func (t *turnBook) endHelpers(interrupted bool) []Event {
 	var events []Event
 	for _, id := range slices.Sorted(maps.Keys(t.helpers)) {
 		switch h := t.helpers[id]; {
@@ -330,7 +287,7 @@ func (t *ClaudeTranslator) endHelpers(interrupted bool) []Event {
 
 // forgetHelpers drops the turn's helpers. Their ids stay known as stale: a
 // line one still prints must not become a helper of a later answer.
-func (t *ClaudeTranslator) forgetHelpers() {
+func (t *turnBook) forgetHelpers() {
 	for id, h := range t.helpers {
 		t.stale[id] = true
 		for step := range h.open {
@@ -338,7 +295,7 @@ func (t *ClaudeTranslator) forgetHelpers() {
 		}
 	}
 	for id, c := range t.calls {
-		if isAgentTool(c.raw) {
+		if t.dialect.StartsHelper(c.raw) {
 			t.stale[id] = true
 		}
 	}
@@ -352,7 +309,7 @@ func (t *ClaudeTranslator) forgetHelpers() {
 
 // loseHelperSteps ends the helpers' open steps after a skipped line
 // (closeLost).
-func (t *ClaudeTranslator) loseHelperSteps() (events []Event, ids []string) {
+func (t *turnBook) loseHelperSteps() (events []Event, ids []string) {
 	for _, hid := range slices.Sorted(maps.Keys(t.helpers)) {
 		h := t.helpers[hid]
 		for _, id := range slices.Sorted(maps.Keys(h.open)) {
@@ -368,41 +325,42 @@ func (t *ClaudeTranslator) loseHelperSteps() (events []Event, ids []string) {
 	return events, ids
 }
 
-// helperMessage translates a message of the helper of the Agent call parent:
-// the assistant's texts and tool calls, the user's tool results. A user text
-// is the task (task_started carries it) and is not said again. The results
-// go to the gate even when the helper is of an earlier turn: it may wait for
-// them.
-func (t *ClaudeTranslator) helperMessage(parent, role string, in claudeHelperLine, blocks []claudeContent) ([]Event, []toolResult) {
-	stale := t.stale[parent]
-	h := t.helpers[parent]
+// helperMessage translates a message of a helper: the texts and tool calls it
+// said, or the results it got back. A text it got is the task (its start
+// carries it) and is not said again. The results go to the gate even when the
+// helper is of an earlier turn: it may wait for them.
+func (t *turnBook) helperMessage(in helperline.Line) ([]Event, []toolResult) {
+	stale := t.stale[in.Call]
+	h := t.helpers[in.Call]
 	var events []Event
 	if h == nil {
-		h = &helper{id: parent, ended: true} // a stale one: nothing is told of it
+		h = &helper{id: in.Call, ended: true} // a stale one: nothing is told of it
 		if !stale {
-			h = t.newHelper(parent, in.AgentID, in.TaskDescription)
+			h = t.newHelper(in.Call, in.AgentID, in.Description)
 			events = append(events, t.announce(h))
 		}
 	}
-	key := in.UUID
+	key := in.Key
 	if key == "" {
 		h.keyless++
 		key = fmt.Sprintf("line-%d", h.keyless)
 	}
 	var results []toolResult
-	for i, c := range blocks {
+	for i, c := range in.Blocks {
 		switch {
-		case role == "user" && c.Type == "tool_result":
-			if t.hidden[c.ToolUseID] {
-				delete(t.hidden, c.ToolUseID)
+		case in.Kind == helperline.Returned:
+			if c.Kind != helperline.ToolResult {
+				continue
+			}
+			if t.hidden[c.ID] {
+				delete(t.hidden, c.ID)
 				continue
 			}
 			evs, res := t.helperStepEnd(h, c)
 			events, results = append(events, evs...), append(results, res)
-		case role != "assistant":
-		case c.Type == "text":
+		case c.Kind == helperline.Text:
 			events = append(events, t.helperText(h, fmt.Sprintf("%s:%d", key, i), c.Text)...)
-		case c.Type == "tool_use" && c.ID != "":
+		case c.Kind == helperline.ToolCall && c.ID != "":
 			if stale {
 				t.stale[c.ID] = true // a helper this one starts is as late
 			}
@@ -412,7 +370,7 @@ func (t *ClaudeTranslator) helperMessage(parent, role string, in claudeHelperLin
 	return events, results
 }
 
-func (t *ClaudeTranslator) helperText(h *helper, key, text string) []Event {
+func (t *turnBook) helperText(h *helper, key, text string) []Event {
 	if h.ended || strings.TrimSpace(text) == "" {
 		return nil
 	}
@@ -434,8 +392,8 @@ func (t *ClaudeTranslator) helperText(h *helper, key, text string) []Event {
 	return []Event{t.helperEvent(h, Event{Type: EventHelperText, EventKey: key, Text: text})}
 }
 
-func (t *ClaudeTranslator) helperStepStart(h *helper, c claudeContent) []Event {
-	if ai.IsClaudeInternalTool(c.Name) {
+func (t *turnBook) helperStepStart(h *helper, c helperline.Block) []Event {
+	if t.internalTool(c.Name) {
 		t.hidden[c.ID] = true
 		return nil
 	}
@@ -459,18 +417,18 @@ func (t *ClaudeTranslator) helperStepStart(h *helper, c claudeContent) []Event {
 // saw start ends no step (the step would have no name), but the gate hears
 // of it. One that asked the owner has a waiting step and a name, so it starts
 // here: the step would wait until the helper ends.
-func (t *ClaudeTranslator) helperStepEnd(h *helper, c claudeContent) ([]Event, toolResult) {
-	step, known := h.open[c.ToolUseID]
+func (t *turnBook) helperStepEnd(h *helper, c helperline.Block) ([]Event, toolResult) {
+	step, known := h.open[c.ID]
 	var events []Event
-	if asked, waited := t.waits[c.ToolUseID]; waited && !known {
-		events = t.helperStepStart(h, claudeContent{ID: c.ToolUseID, Name: asked.raw, Input: asked.args})
-		step, known = h.open[c.ToolUseID]
+	if asked, waited := t.waits[c.ID]; waited && !known {
+		events = t.helperStepStart(h, helperline.Block{ID: c.ID, Name: asked.raw, Input: asked.args})
+		step, known = h.open[c.ID]
 	}
-	delete(t.waits, c.ToolUseID)
-	delete(h.open, c.ToolUseID)
+	delete(t.waits, c.ID)
+	delete(h.open, c.ID)
 	end, res := readToolResult(c, step.toolCall, displayToolName(step.raw))
 	res.newLink = "" // a helper's page is not one the session published
-	events = append(events, t.helperCallResult(c.ToolUseID, res.text, res.isError)...)
+	events = append(events, t.helperCallResult(c.ID, res.text, res.isError)...)
 	if known { // a helper already ended stays so; its open step still ends
 		end.Type, end.DroppedStep = EventHelperToolEnd, step.over
 		events = append(events, t.helperEvent(h, end))
