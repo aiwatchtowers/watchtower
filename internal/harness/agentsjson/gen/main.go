@@ -1,7 +1,7 @@
 // Command gen writes the bundled agent_capabilities.json, the modules'
-// provider rows (internal/providers/caps/module_rows.json) and the Desktop's
+// provider rows (internal/providers/caps/module_rows.json), the Desktop's
 // generated Swift (the bundled registry string and the tests' agent
-// fixtures) from the harness registry (`make gen-agents`); -check compares
+// fixtures) and the chat's sign-in commands from the harness registry (`make gen-agents`); -check compares
 // instead and exits 1 when a file is out of date (`make gen-interface-check`).
 package main
 

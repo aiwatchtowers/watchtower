@@ -10,8 +10,6 @@
 WatchtowerChat/Sources/ChatUI/Composer/Routing/ChatRoutingAccessory.swift | ident builtinsNeedClaudeLine | 1
 WatchtowerChat/Sources/ChatWire/Routing/ChatRoutingStatus.swift | ident builtinsNeedClaude | 2
 WatchtowerChat/Sources/ChatWire/Routing/ChatRoutingStatus.swift | ident builtinsNeedClaudeLine | 1
-WatchtowerChatText/Sources/WatchtowerChatText/ChatErrorText.swift | literal "claude" | 1
-WatchtowerChatText/Sources/WatchtowerChatText/ChatErrorText.swift | literal "codex" | 1
 WatchtowerDesktop/Sources/App/AppState+CodeViewer.swift | ident onHandToClaude | 1
 WatchtowerDesktop/Sources/DesignKitCatalog/CatalogPages/ComponentPages.swift | literal "Codex" | 2
 WatchtowerDesktop/Sources/Services/AgentBrowser/BrowserIdentity.swift | ident claudeConfigDir | 8

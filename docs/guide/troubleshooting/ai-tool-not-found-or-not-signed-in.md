@@ -4,7 +4,7 @@ Chat replies fail, digests and briefings report "Didn't work yet", or Setup keep
 
 ## What you see
 
-- In Chats, a card: "The AI provider isn't signed in. Open Terminal and run: claude login" (or `codex login`, `copilot login`), with no **Retry**.
+- In Chats, a card: "The AI provider isn't signed in. Open Terminal and run: claude auth login" (or `codex login`, `opencode auth login`, `copilot login`), with no **Retry**.
 - In **Settings → System → AI**, **Not installed** or **Needs attention** under the provider, or after **Check connection**: "Claude CLI wasn't found" (or Codex, GitHub Copilot), or "Sign in to the Claude CLI in Terminal, then test connection again."
 - In a Workbench: "Claude Code was not found on your login-shell PATH. Install it, or add it to PATH, then Restart." or "Codex was not found." For Copilot: "GitHub Copilot CLI was not found."
 - A status line "Didn't work yet — retries automatically" whose reason names the tool.
@@ -22,7 +22,7 @@ During setup, use the **AI agent** section on the first screen: pick **Claude Co
 1. Open **Settings → System → AI** and check the **Preferred provider** (and the **Reserve provider**, if you use one).
 2. Press **Check connection**. It looks at the installed tool and its sign-in without sending an AI prompt.
 3. **Not installed**: install the tool, or type its full path into **Claude CLI path** / **Codex CLI path** / **GitHub Copilot CLI path** (empty means **Auto-detect**). In Terminal, `which claude` (or `which codex`, `which copilot`) prints the path.
-4. Not signed in: in Terminal run `claude auth login` (or `codex login`, `copilot login`), or start `claude` and sign in. Use the same macOS user that runs Watchtower.
+4. Not signed in: in Terminal run `claude auth login` (or `codex login`, `opencode auth login`, `copilot login`), or start `claude` and sign in. Use the same macOS user that runs Watchtower.
 5. **Not verified** means the sign-in can't be read without asking the provider. Press **Test connection**: it sends one short request with the **Strong model**, which may use paid quota. A failed test names the cause, for example "Provider request failed (auth)." or "(model)".
 6. A model error: empty **Light model** or **Strong model**, or pick **Provider default** in its menu. "Codex needs an update": run `codex update` in Terminal. "Isn't available on your Codex account": type a model your account offers, such as `gpt-5.6-sol`. "Ignored Watchtower's instructions": run `codex update` in Terminal, then **Test connection** again.
 7. Ollama / Local: start the server, check **Server URL** and that the chosen model exists, then **Test connection**.

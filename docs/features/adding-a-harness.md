@@ -487,7 +487,9 @@ only `AgentKind.launchable`, and a configured default that is pending is refused
 reason, never run as another agent. The same
 document without them is bundled as `agent_capabilities.json`
 (`make gen-agents`; `TestGenAgentsUpToDate` and `make gen-interface-check` fail on a
-stale copy).
+stale copy). The same command writes `SignInCommands.generated.swift` in
+`WatchtowerChatText`: the command the chat's "not signed in" error names
+(`harness.SignInCommand`, the module's `LoginArgv`).
 
 Tool classes replace tool-name checks. The Inbox approval wire (`api.Approval.tool_class`)
 always carries the class (`""` for none); only an older tower omits it, and the reader

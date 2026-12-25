@@ -84,6 +84,15 @@ type SetupCopy struct {
 	Updates map[string]Update
 }
 
+// SignInCommand is the command the chat tells the owner to run when h is not
+// signed in, its LoginArgv; "" for a module with no sign-in.
+func SignInCommand(h Harness) string {
+	if s := h.Setup(); s != nil {
+		return strings.Join(s.LoginArgv(), " ")
+	}
+	return ""
+}
+
 // LoginHelp is the help argv (binary first) whose output names the sign-in
 // command: as an indented row starting with IndentedRow, or containing
 // Text. Exactly one of the two is set.

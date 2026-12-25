@@ -410,8 +410,8 @@ func indented(v any) ([]byte, error) {
 }
 
 // GeneratedFiles is every file `make gen-agents` writes, by its path under
-// the repository root: both bundled JSON copies, the modules' provider rows
-// and the Desktop's two Swift files.
+// the repository root: both bundled JSON copies, the modules' provider rows,
+// the Desktop's two Swift files and the chat's sign-in commands.
 func GeneratedFiles() (map[string][]byte, error) {
 	capabilities, err := Capabilities()
 	if err != nil {
@@ -429,7 +429,12 @@ func GeneratedFiles() (map[string][]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	out := map[string][]byte{ModuleRowsFile: rows, SwiftBundledFile: bundled, SwiftFixtureFile: fixture}
+	signIn, err := swiftSignIn(Static().PrimaryProvider)
+	if err != nil {
+		return nil, err
+	}
+	out := map[string][]byte{ModuleRowsFile: rows, SwiftBundledFile: bundled, SwiftFixtureFile: fixture,
+		SwiftSignInFile: signIn}
 	for _, rel := range CapabilitiesFiles {
 		out[rel] = capabilities
 	}
@@ -438,7 +443,7 @@ func GeneratedFiles() (map[string][]byte, error) {
 
 // GeneratedPaths is GeneratedFiles' paths in Sync's order.
 func GeneratedPaths() []string {
-	return append(slices.Clone(CapabilitiesFiles), ModuleRowsFile, SwiftBundledFile, SwiftFixtureFile)
+	return append(slices.Clone(CapabilitiesFiles), ModuleRowsFile, SwiftBundledFile, SwiftFixtureFile, SwiftSignInFile)
 }
 
 // Sync compares every generated file under root with GeneratedFiles and

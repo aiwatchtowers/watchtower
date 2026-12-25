@@ -17,5 +17,3 @@ WatchtowerDesktop/Sources/WatchtowerCore/Services/AIModelCatalog.swift | fallbac
 WatchtowerDesktop/Sources/WatchtowerCore/Services/Automations/AutomationCardPresentation.swift | runtimeLine | "claude" | 1 | permanent: display copy of a session permission per agent
 WatchtowerDesktop/Sources/WatchtowerCore/Services/Automations/AutomationCardPresentation.swift | runtimeLine | "codex" | 1 | permanent: display copy of a session permission per agent
 WatchtowerDesktop/Sources/WatchtowerCore/Services/QuickConnectionsProviderNotice.swift | codexImportNotice | "codex" | 1 | permanent: the import source name (an owner's codex MCP config file), not a transport
-WatchtowerChatText/Sources/WatchtowerChatText/ChatErrorText.swift | signInHint | "claude" | 1 | permanent: display copy: the login command of the provider (moved from ChatErrorPresentation.swift, #1791)
-WatchtowerChatText/Sources/WatchtowerChatText/ChatErrorText.swift | signInHint | "codex" | 1 | permanent: display copy: the login command of the provider (moved from ChatErrorPresentation.swift, #1791)
