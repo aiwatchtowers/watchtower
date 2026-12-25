@@ -427,7 +427,7 @@ package struct CompanyBundle: Encodable, Equatable, Sendable {
 
     /// Strict base64url without padding: only the URL alphabet, and the
     /// canonical encoding of what it decodes to (no stray trailing bits).
-    private static func decodeBase64URL(_ wire: String) -> Data? {
+    static func decodeBase64URL(_ wire: String) -> Data? {
         guard wire.utf8.allSatisfy(isWireByte), wire.utf8.count % 4 != 1 else { return nil }
         var std = wire.replacingOccurrences(of: "-", with: "+").replacingOccurrences(of: "_", with: "/")
         std += String(repeating: "=", count: (4 - std.utf8.count % 4) % 4)
