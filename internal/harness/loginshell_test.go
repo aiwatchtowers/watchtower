@@ -83,6 +83,62 @@ func TestLoginShell_BackgroundChildKeepsTheAnswer(t *testing.T) {
 	}
 }
 
+// A limit that ends once the shell has answered, while a process its profile
+// left behind still holds stdout, costs neither the answer nor that process.
+func TestLoginShell_LateCancelSparesTheBackgroundChild(t *testing.T) {
+	pidFile := filepath.Join(t.TempDir(), "pid")
+	shell := writeShell(t, "/bin/sleep 600 &\necho $$ $! > '"+pidFile+".new'\nmv '"+pidFile+".new' '"+pidFile+"'\necho /opt/example/bin\n")
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	var out string
+	var err error
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		out, err = harness.LoginShellPATH(&harness.LoginShellLimit{Ctx: ctx, Timeout: time.Hour}, shell)
+	}()
+	var leader, child int
+	waitFor(func() bool {
+		b, _ := os.ReadFile(pidFile)
+		if f := strings.Fields(string(b)); len(f) == 2 {
+			leader, _ = strconv.Atoi(f[0])
+			child, _ = strconv.Atoi(f[1])
+		}
+		return child > 1
+	})
+	if child <= 1 {
+		cancel()
+		<-done
+		t.Fatal("the login shell did not start")
+	}
+	t.Cleanup(func() { _ = syscall.Kill(child, syscall.SIGKILL) })
+	// Reaped: from here on the lookup only drains stdout, for LoginShellReap.
+	if !waitFor(func() bool { return syscall.Kill(leader, 0) == syscall.ESRCH }) {
+		t.Error("the login shell did not end")
+	}
+	time.Sleep(harness.LoginShellReap / 10)
+	cancel()
+	<-done
+	if err != nil || strings.TrimSpace(out) != "/opt/example/bin" {
+		t.Errorf("output = %q, %v; want the shell's answer", out, err)
+	}
+	// A killed child is a zombie for a moment, which a signal still finds.
+	time.Sleep(200 * time.Millisecond)
+	if err := syscall.Kill(child, 0); err != nil {
+		t.Errorf("the profile's background process was killed: %v", err)
+	}
+}
+
+// waitFor polls ok for as long as harnesstest waits for a process.
+func waitFor(ok func() bool) bool {
+	for deadline := time.Now().Add(20 * time.Second); time.Now().Before(deadline); time.Sleep(time.Millisecond) {
+		if ok() {
+			return true
+		}
+	}
+	return false
+}
+
 // Without a limit nothing here would kill the shell on a Ctrl-C, so it stays
 // in this process's group, which the terminal signals. With one it leads its
 // own group.
@@ -193,26 +249,26 @@ func TestLoginShell_CancelWhileForkingLeavesNothing(t *testing.T) {
 			done <- err
 		}()
 		var pid int
-		for deadline := time.Now().Add(15 * time.Second); pid == 0 && time.Now().Before(deadline); time.Sleep(time.Millisecond) {
+		waitFor(func() bool {
 			b, _ := os.ReadFile(pidFile)
 			pid, _ = strconv.Atoi(strings.TrimSpace(string(b)))
-		}
+			return pid > 1
+		})
 		time.Sleep(time.Duration(i%10) * time.Millisecond)
 		cancel()
-		if err := <-done; err == nil {
-			t.Fatal("a cancelled login shell answered")
-		}
-		if pid == 0 {
+		err := <-done
+		if pid <= 1 {
 			t.Fatal("the login shell did not start")
 		}
-		// The killed children are launchd's to reap, which takes a moment.
-		gone := false
-		for deadline := time.Now().Add(5 * time.Second); !gone && time.Now().Before(deadline); time.Sleep(time.Millisecond) {
-			gone = syscall.Kill(-pid, 0) == syscall.ESRCH
-		}
-		if !gone {
+		// The killed children are init's to reap, which takes a moment.
+		groupGone := func() bool { return syscall.Kill(-pid, 0) == syscall.ESRCH }
+		if !waitFor(groupGone) {
 			_ = syscall.Kill(-pid, syscall.SIGKILL)
+			waitFor(groupGone)
 			t.Fatalf("run %d: a process of the cancelled login shell is still running", i)
+		}
+		if err == nil {
+			t.Fatal("a cancelled login shell answered")
 		}
 	}
 }
