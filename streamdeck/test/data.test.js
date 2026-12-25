@@ -1,8 +1,9 @@
 'use strict';
 const test = require('node:test'), assert = require('node:assert/strict'), path = require('node:path');
 const fs = require('node:fs'), os = require('node:os'), vm = require('node:vm');
+const { DatabaseSync } = require('node:sqlite');
 const { BIN, FIXTURE, KEY_ID } = require('./support.js');
-const data = require(path.join(BIN, 'data.js'));
+const data = require(path.join(BIN, 'data.js')), READY = require('../testdata/review-ready.json');
 
 const NOW = Date.parse('2030-01-01T12:00:00Z');
 const ago = (minutes) => new Date(NOW - minutes * 60e3).toISOString();
@@ -174,11 +175,92 @@ test('the watched asks come with their status and labels', async (t) => {
   });
   const got = await data.snapshot([1, 2, 3, 4, 5], run);
   assert.deepEqual(got.watched, new Map([
-    [1, { status: 'answered', labels: ['A'] }], [2, { status: 'withdrawn', labels: [] }], [3, { status: 'delivered', labels: [] }], [4, null],
-    [5, { status: 'open', labels: [] }]
+    [1, { status: 'answered', labels: ['A'], verdict: null }], [2, { status: 'withdrawn', labels: [], verdict: null }],
+    [3, { status: 'delivered', labels: [], verdict: null }], [4, null], [5, { status: 'open', labels: [], verdict: null }]
   ]));
   assert.deepEqual(got.wait.map((w) => w.ask), [5], 'an ask read as closed does not wait any more');
   assert.match(calls.map(([, args]) => args.at(-1)).find((q) => /a?\.?answer/.test(q)), /IN \(1,2,3,4,5\)/);
+});
+
+test('a stored answer of the wrong shape keeps its verdict and does not fail the read', async (t) => {
+  const bad = ['{"answers":{},"verdict":"approved"}', '{"answers":[null],"verdict":"approved"}', '{"answers":[{"labels":{}}],"verdict":"approved"}'];
+  const { run } = commands(t, { watched: [...bad, 'null', '7'].map((answer, i) => ({ id: i + 1, status: 'answered', answer })) });
+  const { watched } = await data.snapshot([1, 2, 3, 4, 5], run);
+  const got = (verdict) => ({ status: 'answered', labels: [], verdict });
+  assert.deepEqual([...watched.values()], [got('approved'), got('approved'), got('approved'), got(null), got(null)]);
+});
+
+// The plugin's own queries on a database that has the columns they read.
+function database(t, asks) {
+  const db = new DatabaseSync(':memory:'), { run } = commands(t);
+  t.after(() => db.close());
+  db.exec(`CREATE TABLE terminal_sessions (id INTEGER, project_id, title, kind, agent_state, agent_state_at, finished_at, agent_failed_at, agent_background,
+      agent_background_at, agent_background_shells, parent_session_id, last_active_at, delete_requested_at);
+    CREATE TABLE owner_asks (id INTEGER PRIMARY KEY, project_id INTEGER, session_id INTEGER, kind TEXT, level TEXT, title TEXT, payload TEXT, doc_type TEXT, status TEXT, answer TEXT);
+    CREATE TABLE spec_reviews (ask_id INTEGER PRIMARY KEY, status TEXT, loop TEXT, loop_end TEXT, ledger TEXT, open_items TEXT);`);
+  const ask = db.prepare('INSERT INTO owner_asks VALUES (?, 3, NULL, ?, ?, ?, ?, ?, ?, ?)');
+  const row = db.prepare('INSERT INTO spec_reviews VALUES (?, ?, ?, ?, ?, ?)');
+  asks.forEach((a, i) => {
+    const { kind = 'review', level = 'full', title = 'T', payload = '{}', doc_type = '', status = 'open', answer = '', row: r = null } = a;
+    ask.run(i + 1, kind, level, title, payload, doc_type, status, answer);
+    if (r) row.run(i + 1, r.status, r.loop, r.loop_end, r.ledger, r.open_items);
+  });
+  return async (cmd, args) => (args.includes('shell') ? JSON.stringify(db.prepare(args.at(-1)).all()) : run(cmd, args));
+}
+const QUICK = { kind: 'question', level: 'quick', payload: JSON.stringify({ questions: [QUESTION] }) };
+
+test('the shared cases, in SQL', async (t) => {
+  assert.equal(READY.cases.length, 33);
+  const { wait } = await data.snapshot([], database(t, [...READY.cases, QUICK]));
+  const byID = new Map(wait.map((w) => [w.ask, w]));
+  assert.equal(byID.size, 34, 'no case empties the list');
+  READY.cases.forEach((c, i) => assert.deepEqual([byID.get(i + 1).review, byID.get(i + 1).docType], [c.deck, c.doc_type], c.name));
+  const quick = byID.get(34);
+  assert.deepEqual([quick.quick, quick.review, quick.docType], [true, undefined, undefined]);
+});
+
+test('what cannot be read is told before a dispute, and an entry that is not an object is never read', async (t) => {
+  const settled = (ledger, open_items = '') => ({ doc_type: 'spec', row: { status: 'done', loop: 'owner', loop_end: 'settled', ledger, open_items } });
+  const { wait } = await data.snapshot([], database(t, [
+    settled('[{"verdict":"disputed"}]', 'not json'), settled('[{"verdict":"disputed"},"x"]'), settled('[null]'), settled('[["x"]]'), settled('null'), settled(' '),
+    settled('[{"verdict":null}]')
+  ]));
+  assert.deepEqual(wait.sort((a, b) => a.ask - b.ask).map((w) => w.review), ['other', 'other', 'other', 'other', 'other', 'other', 'open']);
+});
+
+test('a review keeps its title and document type as stored, for the MAC', async (t) => {
+  const { wait: [w] } = await data.snapshot([], database(t, [{ title: ' Ship "it" \u{1F680} ', doc_type: 'design' }]));
+  assert.deepEqual([w.title, w.docType, w.ask, w.project], [' Ship "it" \u{1F680} ', 'design', 1, 3]);
+});
+
+test('questions win over every rule 3 value', async (t) => {
+  for (const value of ['ready', 'open', 'other']) {
+    const c = READY.cases.find((x) => x.deck === value), payload = JSON.stringify({ questions: [QUESTION] });
+    assert.equal((await data.snapshot([], database(t, [{ ...c, payload }]))).wait[0].review, 'questions', value);
+  }
+});
+
+test('a review with an unreadable payload is other', async (t) => {
+  const bad = [
+    'broken', '', 'null', '[]', '5', '{"questions":{}}', '{"questions":"x"}', '{"questions":[null]}', '{"questions":[{"question":5}]}',
+    '{"questions":[{"question":"Which?","options":[null]}]}', JSON.stringify({ questions: [QUESTION, null] }),
+    '{"focus":{}}', '{"focus":[{"heading":"H"}]}', '{"checklist":["x"]}', '{"checklist":[null]}'
+  ];
+  const { wait } = await data.snapshot([], database(t, bad.map((payload) => ({ doc_type: 'design', payload }))));
+  assert.equal(wait.length, bad.length);
+  for (const w of wait) assert.equal(w.review, 'other', bad[w.ask - 1]);
+  const good = ['{}', '{"focus":null,"questions":null}', '{"focus":[{"text":"The limits"}],"questions":[],"checklist":[]}'];
+  for (const w of (await data.snapshot([], database(t, good.map((payload) => ({ doc_type: 'design', payload }))))).wait) assert.equal(w.review, 'ready', good[w.ask - 1]);
+});
+
+test('the result query returns the verdict', async (t) => {
+  const answer = (verdict) => JSON.stringify({ answers: [], checklist: [], comments: [], note: '', verdict });
+  const got = await data.snapshot([1, 2, 3], database(t, [
+    { status: 'answered', answer: answer('approved') }, { status: 'delivered', answer: answer('changes') }, { status: 'answered', answer: answer('') }
+  ]));
+  assert.deepEqual(got.watched, new Map([
+    [1, { status: 'answered', labels: [], verdict: 'approved' }], [2, { status: 'delivered', labels: [], verdict: 'changes' }], [3, { status: 'answered', labels: [], verdict: null }]
+  ]));
 });
 
 test('an answer is posted under its own name, after the check that the app runs', async () => {

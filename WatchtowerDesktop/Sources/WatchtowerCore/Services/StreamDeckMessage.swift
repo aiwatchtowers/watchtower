@@ -25,29 +25,42 @@ package struct StreamDeckMessage: Codable, Equatable, Sendable {
 
     /// The message in a notification's object; nil when it is too big or not
     /// this shape. It checks neither the version nor the MAC.
-    package static func parse(_ raw: String) -> Self? {
-        guard raw.utf8.count <= maxBytes else { return nil }
-        return try? JSONDecoder().decode(Self.self, from: Data(raw.utf8))
-    }
+    package static func parse(_ raw: String) -> Self? { StreamDeckWire.decode(raw) }
 
     /// Whether `mac` signs this message together with the question id and the
     /// option label read from the database. `key` is the 32 decoded bytes. The
     /// comparison takes constant time.
     package func hasValidMAC(key: Data, questionID: String, label: String) -> Bool {
-        guard let code = Self.decodeMAC(mac) else { return false }
+        StreamDeckWire.isValid(
+            mac: mac,
+            fields: [
+                "watchtower-deck-answer", String(v), self.key, String(ask), String(project),
+                questionID, String(option), label, nonce, String(at)
+            ],
+            key: key)
+    }
+}
+
+/// What every version of the Stream Deck message shares: the size limit, the
+/// field encoding under the MAC and the MAC's own text form.
+enum StreamDeckWire {
+    /// The JSON as `T`; nil when it is too big or not that shape.
+    static func decode<T: Decodable>(_ raw: String) -> T? {
+        guard raw.utf8.count <= StreamDeckMessage.maxBytes else { return nil }
+        return try? JSONDecoder().decode(T.self, from: Data(raw.utf8))
+    }
+
+    /// Whether `mac` signs `fields` with `key`, in constant time. The first
+    /// field names the kind of message, so a MAC never fits another kind.
+    static func isValid(mac: String, fields: [String], key: Data) -> Bool {
+        guard let code = decodeMAC(mac) else { return false }
         return HMAC<SHA256>.isValidAuthenticationCode(
-            code,
-            authenticating: signedBytes(questionID: questionID, label: label),
-            using: SymmetricKey(data: key))
+            code, authenticating: signedBytes(fields), using: SymmetricKey(data: key))
     }
 
     /// Each field as `<UTF-8 byte length>:<bytes>`, so no two field lists give
     /// the same bytes.
-    private func signedBytes(questionID: String, label: String) -> Data {
-        let fields = [
-            "watchtower-deck-answer", String(v), key, String(ask), String(project),
-            questionID, String(option), label, nonce, String(at)
-        ]
+    private static func signedBytes(_ fields: [String]) -> Data {
         var bytes = Data()
         for field in fields {
             bytes.append(contentsOf: "\(field.utf8.count):".utf8)

@@ -1,6 +1,6 @@
 'use strict';
 const test = require('node:test'), assert = require('node:assert/strict'), path = require('node:path');
-const { BIN, FIXTURE, KEY_ID, OTHER_KEY_ID, settle, option, ask, snapshot, rig } = require('./support.js');
+const { BIN, FIXTURE, KEY_ID, OTHER_KEY_ID, settle, option, ask, review, snapshot, rig } = require('./support.js');
 const { WAIT_MS } = require(path.join(BIN, 'answer.js'));
 
 const watched = (id, status, ...labels) => snapshot({ wait: [], watched: new Map([[id, { status, labels }]]) });
@@ -245,17 +245,123 @@ test('a locked Mac does not stop the clock of a sent message', async () => {
   assert.equal(r.posted.length, 2, 'the key is still in memory after the lock');
 });
 
-test('only an ask that is being sent asks for the fast poll', async () => {
+test('the fast poll lasts until the result is known or Not sent is over', async () => {
   const r = rig();
   await r.ready();
-  assert.equal(r.answers.sending, false);
+  assert.equal(r.answers.unsettled, false);
   r.answers.press(ask(), 0);
-  assert.equal(r.answers.sending, true);
+  assert.equal(r.answers.unsettled, true);
   r.pass(8000);
-  assert.equal(r.answers.sending, false);
+  assert.equal(r.answers.unsettled, true, 'a late write can still land');
+  r.pass(2000);
+  assert.equal(r.answers.unsettled, false);
 });
 
 test("8 s is at least twice the app's limit", () => {
   assert.equal(WAIT_MS, FIXTURE.limits.deck_wait_s * 1000);
   assert.ok(FIXTURE.limits.deck_wait_s >= 2 * FIXTURE.limits.app_max_age_s);
+});
+
+// Approve, on a finished review.
+const judged = (status, verdict = null) => snapshot({ wait: [], watched: new Map([[1, { status, labels: [], verdict }]]) });
+async function approving(post) {
+  const r = rig({ post });
+  await r.ready();
+  r.answers.approve(review());
+  assert.equal(r.answers.state(1).name, 'sending');
+  return r;
+}
+
+test('Approve posts the signed message with the title and the document type as stored', async () => {
+  const e = FIXTURE.review_examples[0], r = rig();
+  await r.ready();
+  r.answers.random = () => e.nonce;
+  r.clock.ms = e.at * 1000 + 999;
+  r.answers.update(snapshot({ keyID: e.key }));
+  if (e.key !== KEY_ID) { r.answers.approve(review()); await r.allow(); }
+  r.answers.approve(review(e.ask, { project: e.project, docType: e.doc_type, title: e.title }));
+  const { doc_type: _d, title: _t, ...wire } = e;
+  assert.deepEqual(r.posted, [wire]);
+});
+
+test('approved after the verdict approved, then home after 2 s', async () => {
+  for (const status of ['answered', 'delivered']) {
+    const r = await approving();
+    assert.deepEqual(r.answers.watch, [1]);
+    r.answers.update(judged('open'));
+    assert.equal(r.answers.state(1).name, 'sending');
+    r.answers.update(judged(status, 'approved')); // the deck's own approval, or one made on the Mac
+    assert.equal(r.answers.state(1).name, 'approved');
+    r.answers.approve(review());
+    assert.equal(r.posted.length, 1, 'a result has no press');
+    assert.deepEqual(r.pass(1999), []);
+    assert.equal(r.answers.state(1).name, 'approved');
+    assert.deepEqual(r.pass(1), [1]);
+    assert.equal(r.answers.state(1), null);
+  }
+});
+
+test('a review closed another way: Already closed', async () => {
+  for (const got of [judged('answered', 'changes'), judged('delivered', 'changes'), judged('answered'), judged('withdrawn'), snapshot({ watched: new Map([[1, null]]) })]) {
+    const r = await approving();
+    r.answers.update(got);
+    assert.equal(r.answers.state(1).name, 'closed');
+    assert.deepEqual(r.pass(2000), [1]);
+  }
+});
+
+test('an approval fails at 8 s and is live again 2 s later', async () => {
+  const r = await approving();
+  r.pass(7999);
+  r.answers.approve(review());
+  assert.equal(r.answers.state(1).name, 'sending');
+  assert.deepEqual(r.pass(1), []);
+  assert.equal(r.answers.state(1).name, 'failed');
+  r.pass(1999);
+  assert.equal(r.answers.state(1).name, 'failed');
+  r.answers.approve(review());
+  assert.equal(r.posted.length, 1, 'not live yet');
+  assert.deepEqual(r.pass(1), [], 'the review stays on the screen');
+  assert.equal(r.answers.state(1), null);
+  r.answers.approve(review());
+  assert.equal(r.posted.length, 2);
+  assert.notEqual(r.posted[0].nonce, r.posted[1].nonce);
+});
+
+test('a write that lands during Not sent: Approved', async () => {
+  const r = await approving();
+  r.pass(8000);
+  assert.deepEqual(r.answers.watch, [1]);
+  r.answers.update(judged('answered', 'approved'));
+  assert.equal(r.answers.state(1).name, 'approved');
+  assert.deepEqual(r.pass(2000), [1]);
+});
+
+test('the app is not running: an approval fails at once', async () => {
+  const r = await approving(async () => { throw new Error('Watchtower is not running'); });
+  await settle();
+  assert.equal(r.answers.state(1).name, 'failed');
+});
+
+test('after a restart the first Approve shows Allow on Mac and posts nothing', async () => {
+  for (const end of ['allow', 'deny']) {
+    const r = rig();
+    r.answers.update(snapshot({ wait: [review()] }));
+    r.answers.approve(review());
+    assert.equal(r.answers.state(1).name, 'allow');
+    assert.equal(r.children.length, 1);
+    await r[end]();
+    assert.equal(r.answers.state(1), null);
+    assert.deepEqual(r.posted, []);
+    r.answers.approve(review());
+    assert.equal(r.posted.length, end === 'allow' ? 1 : 0);
+  }
+});
+
+test('the switch is off: Approve reads nothing and sends nothing', async () => {
+  const r = rig();
+  r.answers.update(snapshot({ keyID: null }));
+  r.answers.approve(review());
+  assert.equal(r.answers.state(1), null);
+  assert.equal(r.children.length, 0);
 });

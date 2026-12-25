@@ -1,13 +1,17 @@
+import ChatUI
 import Foundation
 import GRDB
 import WatchtowerCore
 
 /// Answers a Quick ask from an option pressed on the owner's Stream Deck (spec
-/// 2026-12-25 Stream Deck answers §5, AGENT-07). The message comes over the
+/// 2026-12-25 Stream Deck answers §5, AGENT-07), and approves a finished
+/// document review from its **Approve** (spec 2026-12-25 Stream Deck reviews
+/// §4). The message comes over the
 /// distributed notification bus, where any process of this user can post, so
 /// it counts only with a valid MAC under the key in the login keychain, young,
 /// not repeated, and with the screen unlocked. It then runs the function the
-/// card's own button runs. A refusal writes and shows nothing.
+/// card's own button runs. A refusal writes no answer and shows nothing, except
+/// that a verified approval's refusal says why in the review's drawer.
 ///
 /// Apart from `NotificationForwarding`, which stays navigation-only.
 @MainActor
@@ -23,6 +27,9 @@ final class StreamDeckAnswerReceiver {
     enum Refusal: String {
         case off, unreadable, otherKey, old, repeated, locked, notOpenYet
         case askClosed, notQuick, badOption, keyUnreadable, badMAC, readFailed
+        /// A review only: it is not ready for the deck, a comment on it is not
+        /// finished, or a Fix comment could not be saved.
+        case notApprovable, commentOpen, commentNotSaved
     }
 
     struct Environment {
@@ -32,6 +39,12 @@ final class StreamDeckAnswerReceiver {
         var isLocked: () -> Bool
         /// Nil until the workspace is open.
         var workbenches: () -> WorkbenchesViewModel?
+        /// The app's one center: it holds the Fix texts the owner typed.
+        var threadCenter: () -> SpecReviewThreadCenter?
+        /// Makes the text macOS is still composing in a field ordinary text.
+        var commitText: () -> Void
+        /// Whether a field holds such text now.
+        var isComposing: () -> Bool
         var log: (String) -> Void
     }
 
@@ -67,6 +80,9 @@ final class StreamDeckAnswerReceiver {
                 uptime: { ContinuousClock.now - start },
                 isLocked: OwnerPresenceCenter.sessionScreenIsLocked,
                 workbenches: { NotificationDelegate.sharedAppState?.workbenchesViewModel },
+                threadCenter: { NotificationDelegate.sharedAppState?.specReviewThreadCenter },
+                commitText: { ComposedText.commit() },
+                isComposing: { ComposedText.isComposing },
                 log: log))
     }
 
@@ -88,52 +104,121 @@ final class StreamDeckAnswerReceiver {
     /// failures on the Mac.
     @discardableResult
     func receive(_ raw: String) async -> Refusal? {
-        let message = StreamDeckMessage.parse(raw)
+        let press = StreamDeckPress.parse(raw)
         do {
-            try await answer(message)
+            try await handle(press)
             return nil
         } catch {
             // The reason and the ask's number only: never a text of the ask.
-            let press = message.map { "press on ask #\($0.ask) refused" } ?? "press refused"
+            // An answer of a version this app does not know still names its ask.
+            let ask = press.map { Envelope($0).ask } ?? StreamDeckMessage.parse(raw)?.ask
+            let line = ask.map { "press on ask #\($0) refused" } ?? "press refused"
             let detail = error.detail.map { " (\($0))" } ?? ""
-            environment.log("StreamDeckAnswer: \(press): \(error.refusal.rawValue)\(detail)")
+            environment.log("StreamDeckAnswer: \(line): \(error.refusal.rawValue)\(detail)")
             return error.refusal
         }
     }
 
+    /// What both kinds of press carry and every check before the ask reads.
+    private struct Envelope {
+        let key: String
+        let ask: Int64
+        let project: Int64
+        let nonce: String
+        let at: Int64
+
+        init(_ press: StreamDeckPress) {
+            switch press {
+            case .answer(let message):
+                (key, ask, project, nonce, at) = (message.key, message.ask, message.project, message.nonce, message.at)
+            case .review(let message):
+                (key, ask, project, nonce, at) = (message.key, message.ask, message.project, message.nonce, message.at)
+            }
+        }
+    }
+
     /// The checks in the spec's order: what needs no ask first, then the ask
-    /// as stored, then the MAC, which covers the stored label.
-    private func answer(_ parsed: StreamDeckMessage?) async throws(Refused) {
+    /// as stored, then the MAC, which covers what the ask stores.
+    private func handle(_ press: StreamDeckPress?) async throws(Refused) {
         guard let keyID = keys.keyID else { throw Refused(.off) }
-        guard let message = parsed, message.v == 1 else { throw Refused(.unreadable) }
-        guard message.key == keyID else { throw Refused(.otherKey) }
-        try checkAge(message)
-        guard !isUsed(message.nonce) else { throw Refused(.repeated) }
+        guard let press else { throw Refused(.unreadable) }
+        let envelope = Envelope(press)
+        guard envelope.key == keyID else { throw Refused(.otherKey) }
+        try checkAge(envelope)
+        guard !isUsed(envelope.nonce) else { throw Refused(.repeated) }
         guard !environment.isLocked() else { throw Refused(.locked) }
         guard let workbenches = environment.workbenches() else { throw Refused(.notOpenYet) }
+        switch press {
+        case .answer(let message): try await answer(message, envelope, in: workbenches)
+        case .review(let message): try await approve(message, envelope, in: workbenches)
+        }
+    }
 
-        guard let ask = try await storedAsk(message, in: workbenches.asks), ask.isOpen else { throw Refused(.askClosed) }
+    private func answer(
+        _ message: StreamDeckMessage, _ envelope: Envelope, in workbenches: WorkbenchesViewModel
+    ) async throws(Refused) {
+        let ask = try await openAsk(envelope, in: workbenches.asks, undecodable: .readFailed)
+        // The rule the ask's card follows, so a press never answers more than a tap could.
         guard let row = OwnerAskQuickRow(ask: ask), !row.choices.isEmpty,
               let question = ask.payload.questions.first else { throw Refused(.notQuick) }
         // The stored order; the row puts the recommended option first.
         guard question.options.indices.contains(message.option) else { throw Refused(.badOption) }
         let label = question.options[message.option].label
-
-        guard message.hasValidMAC(key: try signingKey(), questionID: question.id, label: label) else { throw Refused(.badMAC) }
-        // Again: a copy of this press may have passed during the read. Only a
-        // valid press uses its nonce up, so a forged one cannot block it.
-        guard !isUsed(message.nonce) else { throw Refused(.repeated) }
-        nonces[message.nonce] = environment.uptime()
+        guard message.hasValidMAC(key: try signingKey(), questionID: question.id, label: label) else {
+            throw Refused(.badMAC)
+        }
+        try use(envelope.nonce)
         // The read may have waited: the press can be too old by now, or the Mac locked.
-        try checkAge(message)
-        guard !environment.isLocked() else { throw Refused(.locked) }
+        try checkAgeAndLock(envelope)
         await workbenches.answerQuick(ask, with: row.answer(picking: label))
     }
 
-    private func checkAge(_ message: StreamDeckMessage) throws(Refused) {
+    private func approve(
+        _ message: StreamDeckReviewMessage, _ envelope: Envelope, in workbenches: WorkbenchesViewModel
+    ) async throws(Refused) {
+        let ask = try await openAsk(envelope, in: workbenches.asks, undecodable: .notApprovable)
+        guard ask.kind == .review, ask.payload.questions.isEmpty else { throw Refused(.notApprovable) }
+        // Both as stored: the press counts only for the review the deck showed.
+        guard message.hasValidMAC(key: try signingKey(), docType: ask.docType, title: ask.title) else {
+            throw Refused(.badMAC)
+        }
+        try use(envelope.nonce)
+        func recheck() -> Refusal? {
+            // Turned off since, or off and on: that key signs nothing any more.
+            guard keys.keyID == envelope.key else { return .off }
+            do throws(Refused) {
+                try checkAgeAndLock(envelope)
+                return nil
+            } catch {
+                return error.refusal
+            }
+        }
+        let refusal = await workbenches.approveFromDeck(
+            ask,
+            threadCenter: environment.threadCenter(),
+            commitText: environment.commitText,
+            isComposing: environment.isComposing,
+            recheck: recheck)
+        if let refusal { throw Refused(refusal) }
+    }
+
+    private func checkAge(_ press: Envelope) throws(Refused) {
         // In Double: `at` is any Int64, and integer arithmetic could overflow.
-        let age = environment.now().timeIntervalSince1970 - Double(message.at)
+        let age = environment.now().timeIntervalSince1970 - Double(press.at)
         guard age <= Self.maxAge, age >= -Self.maxAhead else { throw Refused(.old) }
+    }
+
+    private func checkAgeAndLock(_ press: Envelope) throws(Refused) {
+        try checkAge(press)
+        guard !environment.isLocked() else { throw Refused(.locked) }
+    }
+
+    /// Checks the nonce again, because a copy of this press may have passed
+    /// during the read, and uses it up. Only for a press with a valid MAC, so
+    /// a forged one cannot block it.
+    private func use(_ nonce: String) throws(Refused) {
+        guard !isUsed(nonce) else { throw Refused(.repeated) }
+        nonces[nonce] = environment.uptime()
     }
 
     private func isUsed(_ nonce: String) -> Bool {
@@ -142,14 +227,21 @@ final class StreamDeckAnswerReceiver {
         return nonces[nonce] != nil
     }
 
-    private func storedAsk(_ message: StreamDeckMessage, in asks: OwnerAsksViewModel) async throws(Refused) -> OwnerAsk? {
+    /// `undecodable` is the refusal of an ask whose row or payload does not decode.
+    private func openAsk(
+        _ press: Envelope, in asks: OwnerAsksViewModel, undecodable: Refusal
+    ) async throws(Refused) -> OwnerAsk {
+        let stored: OwnerAsk?
         do {
-            return try await asks.storedAsk(askID: message.ask, projectID: message.project)
+            stored = try await asks.storedAsk(askID: press.ask, projectID: press.project)
         } catch {
             // A row that does not decode may quote its text in the error.
             let code = (error as? DatabaseError).map { "SQLite \($0.extendedResultCode.rawValue)" }
+            if error is DecodingError, undecodable != .readFailed { throw Refused(undecodable) }
             throw Refused(.readFailed, detail: code ?? "\(type(of: error))")
         }
+        guard let stored, stored.isOpen else { throw Refused(.askClosed) }
+        return stored
     }
 
     private func signingKey() throws(Refused) -> Data {

@@ -68,6 +68,23 @@ final class ComposedTextSubmitTests: XCTestCase {
         XCTAssertEqual(submits, 2, "with nothing composed a press works at once again")
     }
 
+    /// Marked text in the focused field, and only while it is marked: ordinary text there is in the binding already.
+    func testIsComposingFollowsMarkedText() throws {
+        let window = host(PlainEditor())
+        defer { window.close() }
+        XCTAssertFalse(ComposedText.isComposing)
+        try compose("the phrase", in: window)
+        XCTAssertTrue(ComposedText.isComposing)
+        ComposedText.commit()
+        XCTAssertFalse(ComposedText.isComposing)
+        XCTAssertEqual(try editor(in: window).string, "the phrase", "the text stays, and it is no longer composed")
+    }
+
+    private struct PlainEditor: View {
+        @State private var text = ""
+        var body: some View { TextEditor(text: $text) }
+    }
+
     // MARK: - Harness
 
     private func host(_ view: some View) -> NSWindow {

@@ -49,9 +49,7 @@ final class StreamDeckDeliveryTests: XCTestCase {
     }
 
     func testAPostFromThePluginsScriptWritesTheAnswer() async throws {
-        try XCTSkipIf(
-            ProcessInfo.processInfo.environment["CI"] != nil,
-            "A hosted runner may have no login session that carries distributed notifications; the gate on a Mac runs this test")
+        try skipOnHostedRunner()
         let label = "Да: в базе — 5:x 🚀"
         let (project, ask) = try await pool.write { d in
             let project = try TestDatabase.insertWorkbench(d)
@@ -61,13 +59,57 @@ final class StreamDeckDeliveryTests: XCTestCase {
             try d.execute(sql: "UPDATE owner_asks SET level = 'quick', origin = 'agent' WHERE id = ?", arguments: [ask])
             return (project, ask)
         }
+        let answer = try await deliver(ask: ask) { keyID, key in
+            try StreamDeckMessage(
+                v: 1, key: keyID, ask: ask, project: project, option: 1,
+                nonce: UUID().uuidString.lowercased(), at: Int64(self.now.timeIntervalSince1970), mac: "")
+                .signed(key: key, questionID: "q1", label: label)
+                .json()
+        }
+        XCTAssertEqual(answer.answers.first?.labels, [label])
+    }
 
+    /// The same way for an approval: the script posts version 2, whose
+    /// document type and title only the MAC knows.
+    func testAnApprovalFromThePluginsScriptReachesTheApp() async throws {
+        try skipOnHostedRunner()
+        let title = "Забор: 5:x 🚀 "
+        let (project, ask) = try await pool.write { d in
+            let project = try TestDatabase.insertWorkbench(d)
+            let ask = try TestDatabase.insertOwnerAsk(
+                d, projectID: project, kind: "review", title: title, docPath: "docs/fence.md")
+            try d.execute(sql: "UPDATE owner_asks SET doc_type = 'design' WHERE id = ?", arguments: [ask])
+            return (project, ask)
+        }
+        let answer = try await deliver(ask: ask) { keyID, key in
+            try StreamDeckReviewMessage(
+                v: 2, key: keyID, ask: ask, project: project, verdict: "approved",
+                nonce: UUID().uuidString.lowercased(), at: Int64(self.now.timeIntervalSince1970), mac: "")
+                .signed(key: key, docType: "design", title: title)
+                .json()
+        }
+        XCTAssertEqual(answer.verdict, .approved)
+    }
+
+    // MARK: - Helpers
+
+    private let now = Date(timeIntervalSince1970: 1_700_000_000)
+
+    private func skipOnHostedRunner() throws {
+        try XCTSkipIf(
+            ProcessInfo.processInfo.environment["CI"] != nil,
+            "A hosted runner may have no login session that carries distributed notifications; the gate on a Mac runs this test")
+    }
+
+    /// Posts `message` (built from the switch's key id and key) with the
+    /// plugin's script and returns the answer the app stored for `ask`.
+    private func deliver(ask: Int64, message: (_ keyID: String, _ key: Data) throws -> String) async throws -> OwnerAskAnswer {
         // Fulfilled once, by the stored answer or by a refusal's log line. The
         // clock stands still, so a slow start of the script is never an old press.
         let ended = expectation(description: "the receiver answered or refused")
         vm.asks.onAnswered = { ended.fulfill() }
         var log: [String] = []
-        let now = Date(timeIntervalSince1970: 1_700_000_000)
+        let now = now
         let keys = StreamDeckKeyStore(defaults: defaults, keychain: FakeStreamDeckKeychain()) { _ in }
         try keys.turnOn()
         let receiver = StreamDeckAnswerReceiver(keys: keys, environment: .init(
@@ -75,6 +117,9 @@ final class StreamDeckDeliveryTests: XCTestCase {
             uptime: { .zero },
             isLocked: { false },
             workbenches: { [vm] in vm },
+            threadCenter: { nil },
+            commitText: {},
+            isComposing: { false },
             log: {
                 log.append($0)
                 ended.fulfill()
@@ -85,14 +130,11 @@ final class StreamDeckDeliveryTests: XCTestCase {
         // is when the owner presses the deck: only an immediate post arrives.
         DistributedNotificationCenter.default().suspended = true
 
-        let message = StreamDeckMessage(
-            v: 1, key: try XCTUnwrap(keys.keyID), ask: ask, project: project, option: 1,
-            nonce: UUID().uuidString.lowercased(), at: Int64(now.timeIntervalSince1970), mac: "")
-            .signed(key: try XCTUnwrap(try keys.key()), questionID: "q1", label: label)
+        let raw = try message(try XCTUnwrap(keys.keyID), try XCTUnwrap(try keys.key()))
         let errors = folder.appendingPathComponent("stderr")
         let script = try GroupProcess.spawn(
             URL(fileURLWithPath: "/usr/bin/osascript"),
-            ["-l", "JavaScript", Self.post.path, try message.json(), name],
+            ["-l", "JavaScript", Self.post.path, raw, name],
             cwd: folder,
             env: ProcessInfo.processInfo.environment,
             stdout: folder.appendingPathComponent("stdout"),
@@ -110,6 +152,6 @@ final class StreamDeckDeliveryTests: XCTestCase {
         }
         // A refused write logs nothing in the receiver: the reason is the app's.
         XCTAssertEqual(status, "answered", "answer errors: \(vm.asks.answerErrors)")
-        XCTAssertEqual(try OwnerAskAnswer.decode(answer).answers.first?.labels, [label])
+        return try OwnerAskAnswer.decode(answer)
     }
 }

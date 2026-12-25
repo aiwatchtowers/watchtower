@@ -164,7 +164,7 @@ enum WatchmanFeed {
 }
 
 /// One decision in the chat: its time, what was asked and what Watchman did, on one line; OK / Correct… while it is
-/// yours to judge. The line opens the decision in the side panel.
+/// yours to judge, ✓ OK'd from the press on. The line opens the decision in the side panel.
 struct WatchmanDecisionLine: View {
     let model: WatchmanSessionViewModel
     let item: WatchmanItem
@@ -188,6 +188,9 @@ struct WatchmanDecisionLine: View {
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                if model.isOKd(item) {
+                    Text(WatchmanSessionCopy.okGiven).font(.caption).foregroundStyle(.secondary).fixedSize()
+                }
                 WatchmanFeedbackButtons(model: model, item: item)
             }
             if let line = model.feedbackLines[item.id] {

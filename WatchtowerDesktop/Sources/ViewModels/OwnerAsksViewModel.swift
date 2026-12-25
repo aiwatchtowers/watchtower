@@ -139,6 +139,12 @@ final class OwnerAsksViewModel {
 
     /// Never written to the DB; answering is what persists a draft.
     let drafts = OwnerAskDrafts()
+    /// The comment fields that hold unsaved text, each with its ask
+    /// (`reportUnsavedComment`). Not observed: read when an answer comes from
+    /// outside the drawer, never drawn.
+    @ObservationIgnored private var unsavedComments: [UUID: Int64] = [:]
+    /// The review screens whose discussions had unsent text (`trackDiscussionDrafts`).
+    @ObservationIgnored private let discussionModels = NSHashTable<SpecReviewModel>.weakObjects()
     /// Review snapshots rendered for the drawer.
     let reviewDocuments = OwnerAskReviewDocuments()
     /// Each workbench's open asks, oldest first, as last read.
@@ -1013,6 +1019,55 @@ final class OwnerAsksViewModel {
         answerNotices[askID] = nil
         answeredSessions[askID] = nil
         quickAnswered[askID] = nil
+    }
+
+    // MARK: - Unsaved comment text
+
+    /// One comment field's report (`View.reportsUnsavedComment`): it holds
+    /// text for `askID` that nobody saved, or no longer does. A field is on
+    /// one ask at a time, so its last report replaces the one before.
+    func reportUnsavedComment(askID: Int64, field: UUID, holdsText: Bool) {
+        unsavedComments[field] = holdsText ? askID : nil
+    }
+
+    /// A review screen whose discussions may hold unsent text
+    /// (`SpecReviewModel.setThreadDraft`). Held weakly: once the drawer lets
+    /// the screen's model go, its texts are gone and count no more.
+    func trackDiscussionDrafts(of model: SpecReviewModel) {
+        discussionModels.add(model)
+    }
+
+    /// The ask's review screen holds text the owner typed and did not save
+    /// or send: in a comment field, or in a discussion, hidden or on
+    /// another page too. Closing the drawer loses it.
+    func hasUnsavedComment(askID: Int64) -> Bool {
+        unsavedComments.values.contains(askID) || unsentDiscussion(askID: askID) != nil
+    }
+
+    /// The title of the discussion that holds such text (of several, the one
+    /// whose item key sorts first), so the owner can find a hidden one. Nil
+    /// while a comment field holds text too: a discussion is then not the
+    /// one place to look.
+    func unsentDiscussionTitle(askID: Int64) -> String? {
+        guard !unsavedComments.values.contains(askID), let found = unsentDiscussion(askID: askID) else { return nil }
+        return found.model.threadTitle(found.key)
+    }
+
+    /// Why a press on the owner's Stream Deck did not approve `askID`, above
+    /// the drawer's buttons; the next answer that saves clears it.
+    func reportDeckRefusal(askID: Int64, _ sentence: String) {
+        answerErrors[askID] = sentence
+    }
+
+    private func unsentDiscussion(askID: Int64) -> (model: SpecReviewModel, key: String)? {
+        discussionModels.allObjects
+            .filter { $0.ask.id == askID }
+            .flatMap { model in
+                model.threadDrafts
+                    .filter { !$0.value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+                    .map { (model: model, key: $0.key) }
+            }
+            .min { $0.key < $1.key }
     }
 
     // MARK: - Answering

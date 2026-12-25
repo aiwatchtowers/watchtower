@@ -1,5 +1,5 @@
 {
-  "about": "Shared by the Swift and the Node tests: the signed Stream Deck answer (docs/superpowers/specs/2026-12-25-stream-deck-answers-design.md, section 4). The key is a test key, bytes 0 to 31. question_id and label are signed but never sent.",
+  "about": "Shared by the Swift and the Node tests: the signed Stream Deck answer (docs/superpowers/specs/2026-12-25-stream-deck-answers-design.md, section 4). The key is a test key, bytes 0 to 31. question_id and label are signed but never sent. review_examples holds the signed approvals, version 2 (docs/superpowers/specs/2026-12-25-stream-deck-reviews-design.md, section 3): doc_type and title are signed as stored, spaces included, and never sent.",
   "notification": "com.watchtower.desktop.deck-answer",
   "limits": {
     "app_max_age_s": 4,
@@ -43,6 +43,44 @@
       "nonce": "00000000-0000-4000-8000-000000000001",
       "at": 1700000000,
       "mac": "55d3c40f77aff7dbd1e28867d4a8a818d74ba61f3ab4dcf16afb5612c779adef"
+    }
+  ],
+  "review_examples": [
+    {
+      "v": 2,
+      "key": "11111111-1111-4111-8111-111111111111",
+      "ask": 21,
+      "project": 3,
+      "doc_type": "spec",
+      "title": "Sync queue: retry rules",
+      "verdict": "approved",
+      "nonce": "00000000-0000-4000-8000-000000000001",
+      "at": 1700000000,
+      "mac": "7b704742082d2fa08e09123f9ef43a49fd44bce377da352b1797c6f7fdae4362"
+    },
+    {
+      "v": 2,
+      "key": "11111111-1111-4111-8111-111111111111",
+      "ask": 22,
+      "project": 3,
+      "doc_type": "design",
+      "title": "Экран «Почта»: кнопка \"Отправить\" 🚀",
+      "verdict": "approved",
+      "nonce": "00000000-0000-4000-8000-000000000002",
+      "at": 1700000000,
+      "mac": "20fc314dde2d8f3b97ec4ece05a62730c3d764ac040455fdc7b47dc8dfc0716c"
+    },
+    {
+      "v": 2,
+      "key": "11111111-1111-4111-8111-111111111111",
+      "ask": 23,
+      "project": 4,
+      "doc_type": "plan",
+      "title": "  Move the settings page  ",
+      "verdict": "approved",
+      "nonce": "00000000-0000-4000-8000-000000000003",
+      "at": 1700000000,
+      "mac": "cdf1170b06232ed6b2420cbc1399e37e6152b80457958db8121aa7df2552d9e0"
     }
   ]
 }

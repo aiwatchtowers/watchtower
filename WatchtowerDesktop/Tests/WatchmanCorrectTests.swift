@@ -180,6 +180,46 @@ final class WatchmanCorrectTests: XCTestCase {
         XCTAssertEqual(shown.page?.decided.first?.feedbackLine, "You corrected: Global.")
     }
 
+    /// The card reads OK'd from the press, before any reread shows it; a second press writes nothing, and a failed
+    /// save brings the buttons back.
+    func testOKShowsBeforeTheReread() async {
+        let recorder = Recorder()
+        let vm = model([item()], recorder: recorder)
+        recorder.writeFails = 1
+        await vm.ok(1826)
+        XCTAssertEqual(vm.page?.decided.first?.canJudge, true, "not saved: OK is offered again")
+        XCTAssertNil(vm.page?.decided.first?.feedbackLine)
+        XCTAssertNotNil(vm.actionError)
+        await vm.ok(1826)
+        await vm.ok(1826)
+        XCTAssertEqual(recorder.writes, [.ok(1826)])
+        XCTAssertEqual(vm.page?.decided.first?.canJudge, false, "the read still has no feedback")
+        XCTAssertEqual(vm.page?.decided.first?.feedbackLine, "You marked this OK — Watchman learns from it")
+    }
+
+    /// While the save is under way the card already reads OK'd, and a second press writes nothing.
+    func testOKShowsWhileSaving() async throws {
+        let recorder = Recorder()
+        let (vm, open) = gated(recorder, items: [item()])
+        let first = Task { await vm.ok(1826) }
+        try await waitForWrite(recorder)
+        XCTAssertEqual(vm.page?.decided.first?.canJudge, false)
+        XCTAssertEqual(vm.page?.decided.first?.feedbackLine, "You marked this OK — Watchman learns from it")
+        await vm.ok(1826)
+        XCTAssertEqual(recorder.writes, [.ok(1826)])
+        open()
+        _ = await first.value
+    }
+
+    /// Judged elsewhere: nothing was stored, so the card never claims an OK and the journal says why.
+    func testOKRefusedClaimsNothing() async {
+        let vm = model([item()], recorder: Recorder(), writes: false)
+        await vm.ok(1826)
+        XCTAssertEqual(vm.page?.decided.first?.canJudge, true)
+        XCTAssertNil(vm.page?.decided.first?.feedbackLine)
+        XCTAssertEqual(vm.actionError, WatchmanJournalCopy.judgedElsewhere)
+    }
+
     /// The correction is stored before anything is sent.
     func testCorrectStoresTextBeforeDelivery() async {
         let recorder = Recorder()
@@ -357,6 +397,52 @@ final class WatchmanCorrectTests: XCTestCase {
         let failing = WatchmanJournalViewModel { .init(nights: [], deciding: []) }
         await failing.ok(1)
         XCTAssertEqual(failing.actionError, "Couldn't save: the journal is read-only here")
+    }
+
+    /// A journal whose first write waits for `gate`; later ones answer at once, so a broken guard fails, not hangs.
+    private func gated(_ recorder: Recorder, items: [WatchmanItem] = []) -> (WatchmanJournalViewModel, open: () -> Void) {
+        let gate = AsyncStream<Void>.makeStream()
+        var actions = WatchmanJournalViewModel.Actions.none
+        actions.write = {
+            recorder.record($0)
+            if recorder.writes.count == 1 { for await _ in gate.stream { break } }
+            return true
+        }
+        let snapshot = WatchmanJournalViewModel.Snapshot(
+            nights: [WatchmanNight(date: date("2026-11-16T12:00:00Z"), decided: items)], deciding: [])
+        let vm = WatchmanJournalViewModel(read: { snapshot }, actions: actions)
+        vm.apply(.success(snapshot))
+        return (vm, { gate.continuation.yield() })
+    }
+
+    private func waitForWrite(_ recorder: Recorder) async throws {
+        for _ in 0..<500 where recorder.writes.isEmpty { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertFalse(recorder.writes.isEmpty, "the press writes")
+    }
+
+    /// A second Mark done while the first is being saved writes nothing; the button is back afterwards.
+    func testMarkDoneIsPressedOnceWhileSaving() async throws {
+        let recorder = Recorder()
+        let (vm, open) = gated(recorder)
+        let first = Task { await vm.markDone(1831) }
+        try await waitForWrite(recorder)
+        XCTAssertEqual(vm.markingDone, [1831])
+        await vm.markDone(1831)
+        XCTAssertEqual(recorder.writes, [.checkDone(1831)])
+        open()
+        _ = await first.value
+        XCTAssertTrue(vm.markingDone.isEmpty)
+    }
+
+    func testMarkDoneNotSavedComesBack() async {
+        let recorder = Recorder()
+        let vm = model([item()], recorder: recorder)
+        recorder.writeFails = 1
+        await vm.markDone(1831)
+        XCTAssertNotNil(vm.actionError)
+        XCTAssertTrue(vm.markingDone.isEmpty)
+        await vm.markDone(1831)
+        XCTAssertEqual(recorder.writes, [.checkDone(1831)])
     }
 
     /// Fix 1: Mark done on a waiting card clears it (owner_done_at), not feedback.

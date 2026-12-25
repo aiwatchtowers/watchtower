@@ -22,10 +22,10 @@ function frame() {
     send({ event: 'setImage', context, payload: { image: 'data:image/svg+xml;charset=utf8,' + encodeURIComponent(image), target: 0 } });
   }
 }
-// Twice a second while an answer is on its way, so its result shows soon.
+// Twice a second while a result is unknown: it shows soon, and a late write shows before Not sent is over.
 function schedule() {
   clearTimeout(timer);
-  fast = answers.sending; timer = setTimeout(poll, fast ? 500 : 2000);
+  fast = answers.unsettled; timer = setTimeout(poll, fast ? 500 : 2000);
 }
 async function poll() {
   timer = null;
@@ -48,7 +48,7 @@ ws.onmessage = async ({ data: raw }) => {
   if (m.event === 'keyDown' && !screen.locked) { // the keys go blank only at the next frame
     const k = sent.get(m.context); // what the key shows, not what a newer read would put there
     if (!k) return;
-    if (k.act) { k.act(); frame(); if (timer && !fast && answers.sending) schedule(); }
+    if (k.act) { k.act(); frame(); if (timer && !fast && answers.unsettled) schedule(); }
     if (k.go) try { await data.show(k.go); } catch (e) { send({ event: 'showAlert', context: m.context }); log('show failed: ' + e.message); }
   }
 };
