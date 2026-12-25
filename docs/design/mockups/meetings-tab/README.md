@@ -15,7 +15,12 @@ Issue #274. Mockup: [index.html](index.html).
 - Typing filters the list at once, on this Mac, without AI. It looks in the title, the transcript, the notes, the speaker names and the people of the linked meeting.
 - A word matches by its beginning, so other endings of the same word are found.
 - Each row shows the place that matched. A click opens the current recording screen: Recap, Notes, Transcript, Chat.
-- One filter, the period: Any time, Last 7 days, Last 30 days, Pick a day.
+- One **Filter** button under the field. Inside it:
+  - **When:** any time, 7 days, 30 days, pick a day.
+  - **Person:** a name from the speakers or the people of the linked meeting, with suggestions.
+  - **Only:** with notes, with recap, no meeting (not linked to a calendar event), private.
+- Filters that are on show as chips next to the button; × removes one. All filters and the typed text apply together.
+- Closing the search clears the text and the filters.
 - **Ask AI** opens the normal chat with the text already in the composer. The owner sends it.
 - Private recordings are found by this search, because nothing leaves the Mac. The chat still cannot see them.
 
@@ -33,5 +38,5 @@ Issue #274. Mockup: [index.html](index.html).
 
 ## Not included
 
-- Filters by language, length or recap.
+- Filters by language or length.
 - A separate AI search inside the tab: the chat already searches transcripts.
