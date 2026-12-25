@@ -2638,7 +2638,7 @@ func TestDeleteMarkedChildlessTerminalSession_KeepsAParent(t *testing.T) {
 func TestTerminalConversationRan(t *testing.T) {
 	d := openTestDB(t)
 	pid := newTestWorkbench(t, d)
-	id := newAgentStateRow(t, d, pid, "copilot", agentStateUUID)
+	id := newAgentStateRow(t, d, pid, "claude", agentStateUUID)
 	set := func(assign string) {
 		t.Helper()
 		if _, err := d.Exec(`UPDATE terminal_sessions SET `+assign+` WHERE id = ?`, id); err != nil {
