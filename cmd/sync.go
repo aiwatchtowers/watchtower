@@ -1384,6 +1384,7 @@ func runSyncDaemon(ctx context.Context, cfg *config.Config, database *db.DB, log
 	}
 	// Subscription limits: independent Claude and Codex readers (no AI).
 	wirePlanUsage(d, database, cfg, logger)
+	wireLocalOutage(d, database, logger)
 	// Refresh the shipped assistant skills in the workspace. Log-only: a skills
 	// directory we cannot write is not a reason to refuse to run the daemon.
 	deployShippedSkills(cfg, logger)

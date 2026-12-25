@@ -149,6 +149,7 @@ type Daemon struct {
 	cycleEvents         AutomationEvents // this sync cycle's bus, nil = none (beginAutomationEvents); runSync and startupCalendarSync only
 	planUsage           PlanUsageRunner  // nil = Claude plan limits not wired
 	planUsageDisable    func() error
+	localOutage         func(ctx context.Context)                    // nil = nobody counts how long the local model is missing
 	messages            MessageDeliverer                             // nil = agent messages not delivered by this daemon
 	specReviewLaunch    func(ctx context.Context, askID int64) error // nil = the spec review sweep is off
 	// sessionCleanup is one automatic session-cleanup pass (#2131,
@@ -689,6 +690,8 @@ func (d *Daemon) Run(ctx context.Context) error {
 	defer stopLearner()
 	stopPlanUsage := d.startPlanUsage(ctx)
 	defer stopPlanUsage()
+	stopLocalOutage := d.startLocalOutage(ctx)
+	defer stopLocalOutage()
 	stopMessages := d.startSessionMessages(ctx)
 	defer stopMessages()
 	stopSessionCleanup := d.startSessionCleanup(ctx)

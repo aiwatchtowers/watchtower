@@ -21,7 +21,6 @@ import (
 	"watchtower/internal/media"
 	"watchtower/internal/netsec"
 	"watchtower/internal/ollama"
-	"watchtower/internal/policy"
 	"watchtower/internal/providers"
 	"watchtower/internal/tools"
 )
@@ -197,13 +196,10 @@ func runAILocalSet(cmd *cobra.Command, _ []string) error {
 	return err
 }
 
-// sendingRefused refuses a choice to send that cannot come true, because the
-// organization forbids it, local AI, or every provider that could be called.
-// The reserve is one of those only while it is on.
+// sendingRefused refuses a choice to send that cannot come true
+// (localonly.SendingForbidden).
 func sendingRefused(ai config.AIConfig) error {
-	callable := providers.Allowed(ai.ConfiguredProviderID()) == nil ||
-		(ai.Fallback.Enabled && providers.Allowed(ai.Fallback.Provider) == nil)
-	if !callable || providers.Allowed("ollama") != nil || !policy.Current().CloudWhenLocalUnavailableAllowed() {
+	if localonly.SendingForbidden(ai) {
 		return errors.New("Managed by your organization") //nolint:staticcheck // ST1005: the settings screen's words
 	}
 	return nil
