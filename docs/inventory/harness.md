@@ -71,7 +71,7 @@
 
 **Status:** Enforced
 
-**Observable:** every LLM call of the `copilot` provider, for every role, gets a new private Copilot home of its own and leaves no prompt in it; when that home cannot be made, or resolves to the owner's, the call fails and never falls back to the owner's home. No call allows all tools. A refused permission request, and an MCP server of ours that did not start, fail the call instead of giving its text as the answer.
+**Observable:** every LLM call of the `copilot` provider, for every role, gets a new private Copilot home of its own and leaves no prompt in it once the call ends (when Watchtower itself is killed during a call, the leftover home goes at the workspace's next Copilot call); when that home cannot be made, or resolves to the owner's, the call fails and never falls back to the owner's home. No call allows all tools. A refused permission request, and an MCP server of ours that did not start, fail the call instead of giving its text as the answer.
 
 **Why locked:** the owner's own MCP servers, hooks and saved approvals would otherwise act inside background AI, prompts would stay on disk, and an answer made without our tools would look like a grounded one.
 

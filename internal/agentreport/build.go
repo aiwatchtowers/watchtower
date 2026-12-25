@@ -94,8 +94,9 @@ type Overview struct {
 	Since       string `json:"since"`
 	Until       string `json:"until"`
 	// Agent is the filter applied (AgentAll or an agent kind); Agents the agents
-	// with sessions in the filtered period; AgentFilter the agents to pick
-	// from, present only when both have sessions in the unfiltered period.
+	// with sessions in the filtered period; AgentFilter every agent
+	// with sessions in the unfiltered period, present only when there is more
+	// than one.
 	Agent       string        `json:"agent"`
 	Agents      []string      `json:"agents"`
 	AgentFilter []string      `json:"agent_filter,omitempty"`

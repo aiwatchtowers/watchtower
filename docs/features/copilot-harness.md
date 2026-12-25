@@ -63,7 +63,7 @@ Every call, a chat turn included, is one new `copilot --acp` process. No Copilot
 
 ## The home and the recorded home
 
-A launch decides Copilot's home once: `COPILOT_HOME` of the process (ignored inside a Watchtower session), else the login shell's (5 s limit), else `~/.copilot`. It writes the home into the session's MCP file as `WATCHTOWER_COPILOT_HOME`, only when it is certain. That is the **recorded home**: later launches, the feed, analytics, the title and Watchman's arming look there, also after the owner changes `COPILOT_HOME`. The name is our own because a child session would take `COPILOT_HOME` for the owner's choice. A chosen or recorded home is pinned with `COPILOT_HOME` in the launch.
+A launch decides Copilot's home once: `COPILOT_HOME` of the process (ignored inside a Watchtower session), else the login shell's (5 s limit), else `~/.copilot`. It writes the home into the session's MCP file as `WATCHTOWER_COPILOT_HOME`, only when it is certain. That is the **recorded home**: later launches, the feed, analytics, the title and Watchman's arming look there, also after the owner changes `COPILOT_HOME`. One thing moves a session: its events file is found in the newly chosen home, which is looked in first, or, when it is in neither, in the login shell's home or `~/.copilot` (`sessionHome`, `TestCopilotRecordRules`). The name is our own because a child session would take `COPILOT_HOME` for the owner's choice. A chosen or recorded home is pinned with `COPILOT_HOME` in the launch.
 
 A launch creates only an unpinned `~/.copilot`. Any other missing home stays missing, because it can be a disk that is not mounted.
 
@@ -98,7 +98,9 @@ The hub (phone lines) and the daemon (messages) decide by the row's state (`sess
 | Needs approval | held, `needs_approval` |
 | a turn ended | typed and submitted |
 
-A held line goes once, after the turn ends. The phone can cancel its line, and both a line and a message expire after 24 h. If a turn or a dialog starts between the paste and the Return, the Return is withheld (`sessionline.MayReturn`) and the text stays in the prompt, never pasted again. The phone then says to press Return on the tower. A message settles as `typed_not_submitted`, and its sender is told that it was typed and not submitted. The mark and the Return rules go by `midturn_input`, so Claude and Codex are not touched.
+A held line goes once, after the turn ends. The phone can cancel its line. A line or a message held by a live run expires after 24 h (a message's 24 h count from the start of that run when it was queued before it); a message to a stopped session waits for its next run up to 7 days (PROJ-23). If a turn or a dialog starts after the state was read, just before the paste or between the paste and the Return, the Return is withheld (`sessionline.MayReturn`) and the text stays in the prompt, never pasted again. The phone then says to press Return on the tower. A message settles as `typed_not_submitted`, and its sender is told that it was typed and not submitted. The mark and the Return rules go by `midturn_input`, so Claude and Codex are not touched.
+
+**The chat field on the Mac and Watchman's lines** follow the same two rules in the app (`SessionControl.lineCheck` and `mayReturn`): the mark alone holds a line, and a turn or a dialog that starts before the Return leaves the text in the prompt, not reported as sent. In a session with no turn yet the queued bubble reads "Waiting: sends after a turn ends. Start one in the terminal" (`LineHold.noTurnYet`); later it is the usual "Queued · sends when the agent stops". So the first prompt goes in the terminal, not in the chat field or from the phone. The app keeps its held lines in memory only: they are lost when it restarts.
 
 **An ask's answer and a review line** do not use this gate. They follow PROJ-12 (`askanswer`, `SessionLineDelivery.swift`), which submits into a working session too. Copilot takes such a line once and steers the current turn with it (one live run, Copilot 1.0.129, the line sent while a shell command ran):
 
@@ -108,7 +110,7 @@ A held line goes once, after the turn ends. The phone can cancel its line, and b
 
 At Needs approval the line is held, as PROJ-12 says. A tool allowed by a flag or a rule fires `PermissionRequest` with no dialog too, so the row can show Needs approval until that tool ends, and an ask's answer waits that long.
 
-**`midturn_input` is still false.** One run is thin evidence, and the mark and Return rules above guard a moment that was not observed. Their worst case is a line that waits, or text left visible in the prompt; no line is lost. The value alone would not let a phone line into a working session: that needs `elicitation` too.
+**`midturn_input` is still false.** One run is thin evidence, and the mark and Return rules above guard a moment that was not observed. Their worst case is a line that waits, or text left visible in the prompt; neither rule drops a line. The value alone would not let a phone line into a working session: that needs `elicitation` too.
 
 Not observed: a line sent during a text-only answer, during an MCP call or at the very end of a turn; a Return between `sessionStart` and the first `userPromptSubmitted`; a Return at a real permission dialog or an MCP form; Esc or Ctrl+C while the line is still pending.
 
@@ -152,7 +154,7 @@ With Copilot CLI 1.0.129, in a session started by hand from Watchtower's launch 
 
 Not checked live:
 
-- a line or **Finish** from the phone, or a message from another session, to a real Copilot session: only tests with a stand-in terminal cover it, and input while a turn runs was never observed;
+- a line or **Finish** from the phone, or a message from another session, to a real Copilot session: only tests with a stand-in terminal cover it. Input while a turn runs was seen in the one run described above, not through Watchtower's own delivery;
 - a session started from the Desktop app;
 - a real permission dialog, Esc and the `Notification` hook through Watchtower (the module's recordings of a dialog and a notification come from an older CLI, 1.0.125, run by hand);
 - the launch form with a first prompt (`--interactive`);

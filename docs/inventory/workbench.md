@@ -2948,7 +2948,7 @@ owner never saw.
 
 **Status:** Enforced
 
-**Observable:** a Copilot session whose row knows a run (the run's mark or a stored transcript path) is resumed whatever the disk says, and not knowing counts as a run. Only a row with no run, whose `events.jsonl` is in none of the homes that could be read, starts anew with its id; an empty session folder is no conversation. A session keeps the Copilot home its launch recorded, also after the owner changes `COPILOT_HOME`, until Start fresh.
+**Observable:** a Copilot session whose row knows a run (the run's mark or a stored transcript path) is resumed whatever the disk says, and not knowing counts as a run. Only a row with no run, whose `events.jsonl` is in none of the homes that could be read, starts anew with its id; an empty session folder is no conversation. A session keeps the Copilot home its launch recorded until Start fresh, also after the owner changes `COPILOT_HOME`, unless the conversation itself is found in the newly chosen home (or, when it is in neither, in the login shell's home or `~/.copilot`).
 
 **Why locked:** a home that is not mounted, unreadable or changed looks the same as an empty one; starting anew there would drop the owner's conversation without a word.
 
