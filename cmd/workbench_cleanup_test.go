@@ -25,6 +25,7 @@ import (
 	"watchtower/internal/fsutil"
 	"watchtower/internal/gitbin"
 	"watchtower/internal/sessioncleanup"
+	"watchtower/internal/sessionstart"
 	"watchtower/internal/workbenchgit"
 )
 
@@ -673,9 +674,37 @@ func TestWorkbenchDelete_CleansPlacedWorktreesKeepsDirtyOnes(t *testing.T) {
 	clean := f.placedSession("c")
 	dirty := f.placedSession("d")
 	require.NoError(t, os.WriteFile(filepath.Join(dirty, "README.md"), []byte("edited\n"), 0o644))
+	// The rows' own folders (the agent's config) go after the delete; a
+	// running one's stays (sessionDirRuns).
+	var dbFile string
+	require.NoError(t, f.database.QueryRow(`SELECT file FROM pragma_database_list WHERE name = 'main'`).Scan(&dbFile))
+	rows, err := f.database.Query(`SELECT id FROM terminal_sessions WHERE project_id = ? AND agent_session_id LIKE 'p-%' ORDER BY id`, f.wb)
+	require.NoError(t, err)
+	defer rows.Close()
+	var ids []int64
+	for rows.Next() {
+		var id int64
+		require.NoError(t, rows.Scan(&id))
+		ids = append(ids, id)
+	}
+	require.NoError(t, rows.Err())
+	require.Len(t, ids, 2)
+	sessionFolder := func(id int64) string {
+		return filepath.Join(filepath.Dir(dbFile), "sessions", strconv.FormatInt(id, 10))
+	}
+	for _, id := range ids {
+		require.NoError(t, os.MkdirAll(filepath.Join(sessionFolder(id), "opencode"), 0o700))
+	}
+	prevRuns := sessionDirRuns
+	sessionDirRuns = func(*config.Config, *db.DB) sessionstart.LiveRows {
+		return func(context.Context) (map[int64]time.Time, error) { return map[int64]time.Time{ids[1]: {}}, nil }
+	}
+	t.Cleanup(func() { sessionDirRuns = prevRuns })
 
 	out, _, err := runWorkbench(t, "delete", strconv.FormatInt(f.wb, 10), "--json")
 	require.NoError(t, err, out)
+	assert.NoDirExists(t, sessionFolder(ids[0]))
+	assert.DirExists(t, sessionFolder(ids[1]), "its launch still runs")
 	var res struct {
 		KeptWorktrees []string `json:"kept_worktrees"`
 	}
@@ -686,6 +715,43 @@ func TestWorkbenchDelete_CleansPlacedWorktreesKeepsDirtyOnes(t *testing.T) {
 	f.gitIn(f.repo, "rev-parse", "--verify", "-q", "refs/heads/wt/d") // a kept worktree keeps its branch
 	_, err = f.database.GetWorkbench(f.wb)
 	assert.ErrorIs(t, err, db.ErrWorkbenchNotFound)
+}
+
+// A session host whose runs cannot be read in time (the cleanup's bound ran
+// out) leaves the sessions' folders to the daemon's sweep; the delete still
+// finishes and prints its JSON.
+func TestWorkbenchDelete_UnknownRunsKeepTheSessionFolders(t *testing.T) {
+	f := newCleanupFixture(t)
+	prevRun, prevExe := workbenchCommandRunner, workbenchExecutable
+	workbenchCommandRunner = func(context.Context, string, string, ...string) ([]byte, error) { return nil, nil }
+	workbenchExecutable = func() (string, error) { return "/usr/local/bin/watchtower", nil }
+	prevRemove := workbenchRemoveInstall
+	workbenchRemoveInstall = func(context.Context, *config.Config, *db.Workbench) error { return nil }
+	t.Cleanup(func() {
+		workbenchCommandRunner, workbenchExecutable, workbenchRemoveInstall = prevRun, prevExe, prevRemove
+	})
+	f.placedSession("c")
+	var dbFile string
+	require.NoError(t, f.database.QueryRow(`SELECT file FROM pragma_database_list WHERE name = 'main'`).Scan(&dbFile))
+	var id int64
+	require.NoError(t, f.database.QueryRow(`SELECT id FROM terminal_sessions WHERE project_id = ?`, f.wb).Scan(&id))
+	folder := filepath.Join(filepath.Dir(dbFile), "sessions", strconv.FormatInt(id, 10))
+	require.NoError(t, os.MkdirAll(filepath.Join(folder, "opencode"), 0o700))
+	prevRuns := sessionDirRuns
+	sessionDirRuns = func(*config.Config, *db.DB) sessionstart.LiveRows {
+		return func(context.Context) (map[int64]time.Time, error) { return nil, context.DeadlineExceeded }
+	}
+	t.Cleanup(func() { sessionDirRuns = prevRuns })
+
+	out, stderr, err := runWorkbench(t, "delete", strconv.FormatInt(f.wb, 10), "--json")
+	require.NoError(t, err, out)
+	var res struct {
+		Deleted bool `json:"deleted"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(out), &res), out)
+	assert.True(t, res.Deleted)
+	assert.DirExists(t, folder, "liveness unknown: the daemon's sweep takes it")
+	assert.Contains(t, stderr, "removing the workbench's session folders failed")
 }
 
 // A placed row whose worktree the plan does not list (it was born long after

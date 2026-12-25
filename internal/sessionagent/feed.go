@@ -30,7 +30,7 @@ func ReadSession(ctx context.Context, d *db.DB, sessionID int64, toolUseID strin
 		return nil, err
 	}
 	if toolUseID != "" {
-		res, _, err := sessionfeed.FindSubagent(convs, toolUseID)
+		res, _, err := sessionfeed.FindSubagentContext(ctx, convs, toolUseID)
 		if err != nil {
 			return nil, err
 		}
@@ -40,11 +40,36 @@ func ReadSession(ctx context.Context, d *db.DB, sessionID int64, toolUseID strin
 	if sess.WorkbenchID.Valid {
 		lookup = sessionfeed.AskLookupFor(d, sess.WorkbenchID.Int64)
 	}
-	feed, err := sessionfeed.Build(convs, nil, lookup)
+	feed, err := sessionfeed.BuildContext(ctx, convs, nil, lookup)
 	if err != nil {
 		return nil, err
 	}
 	return feed.Entries, nil
+}
+
+// DropSession tells the session's module that the reader of what ReadSession
+// returned for the same arguments is done with it. A session that cannot be
+// looked up drops every chat the modules hold: a read after that is complete
+// all the same.
+func DropSession(ctx context.Context, d *db.DB, sessionID int64, toolUseID string, e harness.Env) {
+	convs, err := func() ([]sessionfeed.Conversation, error) {
+		sess, err := LoadSession(d, sessionID)
+		if err != nil {
+			return nil, err
+		}
+		a, ok := Of(sess.Kind)
+		if !ok {
+			return nil, nil
+		}
+		return a.Conversations(ctx, d, sessionID, sess.FolderPath, sess.TranscriptPath.String, e)
+	}()
+	if err != nil {
+		sessionfeed.DropAll()
+		return
+	}
+	for _, c := range convs {
+		c.Drop(toolUseID)
+	}
 }
 
 // ReadSessionLive is sessionfeed.LiveOf over the session's newest main

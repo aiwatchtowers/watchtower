@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -78,6 +79,17 @@ func newPort(d Deps, client *sessionhost.Client) *Port {
 	p.list = newSlot(socket, err, "", true)
 	p.prompt = newSlot(socket, err, "", true)
 	return p
+}
+
+// CheckWatchmanStart is the refusal a start Watchman makes of agent ("" =
+// the default agent now) would get for having no guard, with nothing
+// started; nil for any other agent, one the start itself refuses included.
+func (p *Port) CheckWatchmanStart(ctx context.Context, agent string) error {
+	kind, err := startAgent(p.d, agent)
+	if err != nil {
+		return nil //nolint:nilerr // the start reports it, as an ordinary failure
+	}
+	return checkGuarded(WithWatchmanStart(ctx), kind)
 }
 
 // Warm reaches the host now (starting one when none answers) on the
@@ -477,6 +489,15 @@ func (p *Port) ForgetLaunch(ctx context.Context, sessionID int64, launch uint64)
 	p.control.done(c, err)
 	return err
 }
+
+// RemoveSessionFolder removes the deleted session's own folder
+// (handlers.SessionFolderRemover, RemoveSessionDirs): a row still there or a
+// launch still running keeps it.
+func (p *Port) RemoveSessionFolder(ctx context.Context, sessionID int64) error {
+	return RemoveSessionDirs(ctx, p.d.DB, filepath.Dir(p.d.DBPath), []int64{sessionID}, p.Runs)
+}
+
+var _ handlers.SessionFolderRemover = (*Port)(nil)
 
 // find is the session's run in this scope on the control connection.
 func (p *Port) find(ctx context.Context, sessionID int64) (sessionhost.SessionInfo, bool, error) {

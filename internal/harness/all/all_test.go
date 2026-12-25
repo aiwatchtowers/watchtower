@@ -1,6 +1,7 @@
 package all
 
 import (
+	"errors"
 	"slices"
 	"testing"
 
@@ -12,9 +13,8 @@ import (
 // functions in dependency order, then by import path, so a module that
 // imports more than another can register later than its path suggests;
 // this pin catches that the moment it happens.
-// copilot follows the last module in; the plan puts it after opencode and
-// agy, which take their places before it when they move in.
-var displayOrder = []harness.ID{"claude", "codex", "ollama", "copilot"}
+// copilot follows opencode; the plan puts agy between them when it moves in.
+var displayOrder = []harness.ID{"claude", "codex", "ollama", "opencode", "copilot"}
 
 func TestAll_RegistersInDisplayOrder(t *testing.T) {
 	var got []harness.ID
@@ -32,5 +32,16 @@ func TestAll_RegistersInDisplayOrder(t *testing.T) {
 	}
 	if !slices.Equal(got[:len(want)], want) {
 		t.Fatalf("harness.All() = %v, want %v first, in that order", got, want)
+	}
+}
+
+// The session id of an OpenCode session is the app's (AppSessionID), so a
+// terminal_sessions row of it needs one, like Claude's.
+func TestValidKind_OpenCodeNeedsItsSessionID(t *testing.T) {
+	if err := validKind("opencode", "ses_example"); err != nil {
+		t.Errorf("validKind(opencode, id) = %v, want it accepted", err)
+	}
+	if err := validKind("opencode", ""); !errors.Is(err, errAppSessionIDMissing) {
+		t.Errorf("validKind(opencode, no id) = %v, want %v", err, errAppSessionIDMissing)
 	}
 }

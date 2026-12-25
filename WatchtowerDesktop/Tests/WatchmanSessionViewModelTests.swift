@@ -3,6 +3,7 @@ import ChatWire
 import DesignKit
 import Foundation
 import GRDB
+import ViewInspector
 @testable import WatchtowerDesktop
 import WatchtowerCore
 import WatchtowerTestSupport
@@ -140,6 +141,19 @@ final class WatchmanSessionViewModelTests: XCTestCase {
     }
 
     // MARK: - The panel
+
+    /// "New goal…" opens the arm sheet, which a session Watchman takes none of cannot have: no button for it.
+    func testTheReachedCardShowsNewGoalOnlyWhenItCanBeOpened() async throws {
+        let (model, _, _) = try await ready(snapshot(panel(reachedAt: now)))
+        let report = WatchmanReachedReport(note: "", handedAt: nil, reachedAt: now, state: .unarmed)
+        for newGoal in [nil, {}] as [(() -> Void)?] {
+            let card = WatchmanReachedCard(model: model, actions: WatchmanSessionActions(newGoal: newGoal), at: now, report: report)
+            let inspected = try card.inspect()
+            XCTAssertEqual((try? inspected.find(button: WatchmanSessionCopy.newGoal)) != nil, newGoal != nil)
+            XCTAssertNoThrow(try inspected.find(button: WatchmanSessionCopy.finish))
+            XCTAssertNoThrow(try inspected.find(button: WatchmanSessionCopy.progress))
+        }
+    }
 
     func testPanelRowsFromGoal() async throws {
         let (model, _, recorder) = try await ready()

@@ -1,6 +1,7 @@
 package sessionfeed
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"path/filepath"
@@ -131,12 +132,18 @@ type OwnerTurn struct {
 // not a regular file, is listed in missing by its agent session id; err is
 // only a read or decode failure of a file that exists.
 func OwnerTurns(convs []Conversation) (turns []OwnerTurn, missing []string, err error) {
+	return OwnerTurnsContext(context.Background(), convs)
+}
+
+// OwnerTurnsContext is OwnerTurns under ctx, as BuildContext. A conversation
+// its PulledFeed read only in part gives its turns and is in missing too.
+func OwnerTurnsContext(ctx context.Context, convs []Conversation) (turns []OwnerTurn, missing []string, err error) {
 	for _, c := range convs {
 		if c.Path == "" {
 			missing = append(missing, c.AgentSessionID)
 			continue
 		}
-		res, err := parseFile(c, 0)
+		res, err := readConversation(ctx, c, nil)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -146,6 +153,9 @@ func OwnerTurns(convs []Conversation) (turns []OwnerTurn, missing []string, err 
 		}
 		if res.Unknown["<zstd>"] > 0 || res.Unknown["<zstd-too-large>"] > 0 {
 			return nil, nil, fmt.Errorf("transcript %s: the compressed rollout could not be read", filepath.Base(c.Path))
+		}
+		if res.Partial {
+			missing = append(missing, c.AgentSessionID)
 		}
 		n := 0
 		for _, e := range res.Entries {

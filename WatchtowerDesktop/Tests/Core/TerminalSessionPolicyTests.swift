@@ -64,10 +64,10 @@ final class TerminalSessionPolicyTests: XCTestCase {
     }
 
     func testAgentKindNamesAndSQLList() {
-        XCTAssertEqual(AgentKind.allCases.map(\.displayName), ["Claude Code", "Codex", "Copilot"])
+        XCTAssertEqual(AgentKind.allCases.map(\.displayName), ["Claude Code", "Codex", "OpenCode", "Copilot"])
         XCTAssertEqual(AgentKind.allCases.map(\.displayName), AgentFixtures.rows.filter(\.session).map(\.displayName))
         XCTAssertEqual(AgentKind.sqlKinds, "(" + AgentFixtures.sessionKinds.map { "'\($0)'" }.joined(separator: ",") + ")")
-        XCTAssertEqual(AgentKind.sqlKinds, "('claude','codex','copilot')")
+        XCTAssertEqual(AgentKind.sqlKinds, "('claude','codex','opencode','copilot')")
     }
 
     func testSessionForTargetPicksMostRecent() {

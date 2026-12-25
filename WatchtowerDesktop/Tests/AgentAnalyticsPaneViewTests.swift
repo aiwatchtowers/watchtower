@@ -78,6 +78,29 @@ final class AgentAnalyticsPaneViewTests: XCTestCase {
     private typealias OverviewSnapshot = SessionReportCenter.Snapshot<AgentReportOverview>
     private typealias DetailSnapshot = SessionReportCenter.Snapshot<AgentSessionDetail>
 
+    /// A session with nothing imported is an empty state, not a page of zeros.
+    func testSessionWithNoImportedDataShowsTheEmptyState() throws {
+        let json = Self.fixture("agent-report-session-nodata")
+        let detail = try JSONDecoder().decode(AgentSessionDetail.self, from: json)
+        let view = AgentSessionAnalyticsView(snapshot: DetailSnapshot(value: detail), onBack: {},
+                                             actions: AnalyticsActionLog().actions)
+        let shown = try texts(view)
+        XCTAssertTrue(shown.contains("No imported data"), "\(shown)")
+        XCTAssertFalse(shown.contains("Where the time went"), "\(shown)")
+        XCTAssertFalse(shown.contains("Subagents"), "\(shown)")
+        XCTAssertFalse(shown.contains { $0.contains("$0") }, "\(shown)")
+    }
+
+    /// A failed reload after a no-data answer is shown beside the empty state.
+    func testEmptyStateShowsAFailedReload() throws {
+        let detail = try JSONDecoder().decode(AgentSessionDetail.self, from: Self.fixture("agent-report-session-nodata"))
+        let view = AgentSessionAnalyticsView(snapshot: DetailSnapshot(value: detail, error: "reload failed"), onBack: {},
+                                             actions: AnalyticsActionLog().actions)
+        let shown = try texts(view)
+        XCTAssertTrue(shown.contains("No imported data"), "\(shown)")
+        XCTAssertTrue(shown.contains("reload failed"), "\(shown)")
+    }
+
     nonisolated private static func fixture(_ name: String) -> Data {
         let url = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent()

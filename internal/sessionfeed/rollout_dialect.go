@@ -30,17 +30,7 @@ type Rollouts interface {
 type LiveRollouts interface {
 	// LiveStep is what one complete line says about the current turn; ok is
 	// false for a line that says nothing of it.
-	LiveStep(line []byte) (step LiveStep, ok bool)
-}
-
-// LiveStep is one line's news of the current turn.
-type LiveStep struct {
-	At time.Time
-	// Prompt: a new turn. Working: the agent works on the same one. Ended:
-	// it stopped, until the next line of another kind.
-	Prompt, Working, Ended bool
-	Start                  *LiveAction // a tool call that began
-	Done                   string      // the id of a tool call that ended
+	LiveStep(line []byte) (e LiveEvent, ok bool)
 }
 
 // ErrNoCodexModule is a Codex rollout read in a binary without the Codex

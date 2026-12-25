@@ -157,6 +157,33 @@ final class WatchmanArmingQueriesTests: XCTestCase {
         }
     }
 
+    /// A session of an agent Watchman cannot take is not held, by its own row
+    /// or by an armed target over it, and names no target once finished; the
+    /// strip offers it no hand-over. Its neighbour under the target is held.
+    func testUnguardedAgentsSessionIsNeverHeld() throws {
+        let kinds = AgentKind.allCases.map(TerminalSession.Kind.init)
+        let unguarded = try XCTUnwrap(kinds.first { !$0.canBeHandedToWatchman }, "no unguarded agent left: drop this test")
+        XCTAssertEqual(unguarded.agent?.row?.caps.unguarded, true)
+        XCTAssertTrue(TerminalSession.Kind.claude.canBeHandedToWatchman)
+        XCTAssertFalse(TerminalSession.Kind.shell.canBeHandedToWatchman)
+        XCTAssertFalse(TerminalSession.Kind.unsupported("newer").canBeHandedToWatchman)
+        try pool.write { db in
+            let target = try TestDatabase.insertWorkbenchTarget(db, projectID: project)
+            try TestDatabase.armWatchman(db, "target", target, at: Self.early)
+            let direct = try session(db, kind: unguarded)
+            try TestDatabase.armWatchman(db, "session", direct, at: Self.late)
+            let covered = try session(db, target: target, kind: unguarded)
+            let neighbour = try session(db, target: target)
+            XCTAssertEqual(Set(try WatchmanArmingQueries.armedSessions(db).keys), [neighbour])
+
+            for id in [covered, neighbour] {
+                try db.execute(sql: "UPDATE terminal_sessions SET finished_at = ? WHERE id = ?", arguments: [Self.late, id])
+            }
+            XCTAssertEqual(
+                try WatchmanArmingQueries.armedTargets(db, overFinished: [covered, neighbour]), [neighbour: [target]])
+        }
+    }
+
     /// PROJ-17: a session being deleted is not held, by its own row or by an
     /// armed target over it; its neighbour under that target still is, and
     /// an undone delete gives both back.

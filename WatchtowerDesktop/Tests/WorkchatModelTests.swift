@@ -197,10 +197,10 @@ final class WorkchatModelTests: XCTestCase {
         return session.id
     }
 
-    private func setState(_ sessionID: Int64, _ kind: SessionSwitcherPresentation.State.Kind) {
+    private func setState(_ sessionID: Int64, _ kind: SessionSwitcherPresentation.State.Kind, eventsLost: Bool = false) {
         statuses[sessionID] = SessionAgentStatus(
             sessionID: sessionID, workbenchID: workbenchID, workbenchName: "acme", title: "Ship it",
-            state: .init(kind: kind, live: true), at: SessionAgentStatus.formatStamp(clock.now)
+            state: .init(kind: kind, live: true, eventsLost: eventsLost), at: SessionAgentStatus.formatStamp(clock.now)
         )
     }
 
@@ -636,6 +636,28 @@ final class WorkchatModelTests: XCTestCase {
         await delivery.deliverHeld()
         XCTAssertEqual(model.outgoing.first?.state, .sent)
         XCTAssertNil(model.outgoing.first?.holdReason, "a line that went waits for nothing")
+    }
+
+    /// A message held by an approval stays held, with its own reason, when
+    /// the events are lost; Stop sends no Esc and says why.
+    func testLostEventsHoldTheMessageAndTheStop() async throws {
+        let session = try await liveSession()
+        setState(session, .needsApproval)
+        let model = try makeModel(session)
+        model.draft = "Approve first"
+        await model.send()
+
+        setState(session, .working, eventsLost: true)
+        delivery.eventsLost = { [weak self] in self?.statuses[$0]?.eventsLost == true }
+        await delivery.deliverHeld()
+
+        XCTAssertEqual(model.outgoing.first?.state, .queued)
+        XCTAssertEqual(model.outgoing.first?.holdReason, .eventsLost)
+        let stopped = await model.stop()
+        XCTAssertEqual(stopped, .eventsLost)
+        XCTAssertEqual(model.stopError,
+                       "Watchtower lost this agent's events, so a permission prompt may be open — stop it in the terminal")
+        XCTAssertTrue(processes.flatMap(\.inputs).isEmpty)
     }
 
     /// Spec §6.3: the prompt's line shows under a line held for its text,
@@ -1208,6 +1230,20 @@ final class WorkchatModelTests: XCTestCase {
 
         XCTAssertEqual(result, .awaitingApproval)
         XCTAssertTrue(processes.flatMap(\.inputs).isEmpty, "no Esc over a prompt")
+    }
+
+    func testStopAfterAFailedStateReadSaysSo() async throws {
+        let session = try await liveSession()
+        setState(session, .working)
+        delivery.refreshStates = { false }
+        let model = try makeModel(session)
+
+        let result = await model.stop()
+
+        XCTAssertEqual(result, .stateReadFailed)
+        XCTAssertEqual(model.stopError,
+                       "Could not read the agent's state, so it was not stopped — try again, or stop it in the terminal")
+        XCTAssertTrue(processes.flatMap(\.inputs).isEmpty)
     }
 
     func testStopSendsEscWhileWorking() async throws {

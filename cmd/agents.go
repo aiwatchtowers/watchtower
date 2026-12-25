@@ -14,6 +14,9 @@ import (
 	"watchtower/internal/agentreport"
 	"watchtower/internal/config"
 	"watchtower/internal/db"
+	// Every session agent is registered before the flags below name them.
+	_ "watchtower/internal/harness/all"
+	"watchtower/internal/sessionhost"
 )
 
 var agentsCmd = &cobra.Command{Use: "agents", Short: "Analytics of the coding-agent sessions run in a workbench"}
@@ -216,11 +219,12 @@ func runAgentsScan(cmd *cobra.Command, _ []string) error {
 	if err := moveAgentLogRows(cmd, database, al, path); err != nil {
 		return err
 	}
-	return printAgentsScan(cmd, database, al)
+	return printAgentsScan(cmd, cfg, database, al)
 }
 
-func printAgentsScan(cmd *cobra.Command, database *db.DB, al *agentlogdb.DB) error {
-	res, err := agentlog.Scan(cmd.Context(), database, al, flagAgentsWorkbench, agentlog.Options{ClaudeDir: agentsClaudeDir()})
+func printAgentsScan(cmd *cobra.Command, cfg *config.Config, database *db.DB, al *agentlogdb.DB) error {
+	res, err := agentlog.Scan(cmd.Context(), database, al, flagAgentsWorkbench, agentlog.Options{ClaudeDir: agentsClaudeDir(),
+		Env: agentsEnv(cfg), LiveRows: sessionhost.LiveRows(cfg.DBPath())})
 	if err != nil {
 		if res != nil && res.FailedFiles > 0 { // a failed progress write still returns what the scan did
 			fmt.Fprintf(cmd.ErrOrStderr(), "%d files failed (retried next scan); first: %v\n", res.FailedFiles, res.FirstFailure)
@@ -306,6 +310,10 @@ func runAgentsReport(cmd *cobra.Command, _ []string) error {
 	if det != nil {
 		if flagAgentsJSON {
 			return writeJSON(out, det)
+		}
+		if det.NoData {
+			fmt.Fprintf(out, "%s · no imported data\n", det.Session.UUID)
+			return nil
 		}
 		fmt.Fprintf(out, "%s · $%.2f · active %s\n", det.Session.UUID, det.Session.CostUSD, reportDur(det.Time.ActiveMS))
 		printReportTime(out, det.Time)

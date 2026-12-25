@@ -549,6 +549,9 @@ final class WorkbenchesViewModel {
     /// launched (Go hub 3 Task 8, `startInGo`). Unset (no CLI), the Swift
     /// launch path starts them.
     @ObservationIgnored var goSessionStart: GoSessionStartWait?
+    /// A seam for tests: the pause between two looks at a launch's record
+    /// (`confirmStart`).
+    @ObservationIgnored var startConfirmationSleep: @MainActor (Duration) async -> Void = { try? await Task.sleep(for: $0) }
     /// Per workbench, the starts that began (`beginStart`) and were not
     /// withdrawn (`withdrawStart`), by ticket: `startNoticeSerial` at each
     /// one's begin. The highest ticket is the latest start (#1190).
@@ -907,6 +910,14 @@ final class WorkbenchesViewModel {
     let cli: WorkbenchCLI?
     let defaults: UserDefaults
 
+    private static func recordHookNotice(_ sentence: String?, row: Int64, agent: AgentKind, in dbPool: DatabasePool) async {
+        do {
+            try await HookNotice.record(sentence, row: row, agent: agent.displayName, in: dbPool)
+        } catch {
+            NSLog("WorkbenchesViewModel: session %lld: the start notice was not recorded: %@", row, error.localizedDescription)
+        }
+    }
+
     init(
         dbPool: DatabasePool,
         cli: WorkbenchCLI?,
@@ -933,18 +944,13 @@ final class WorkbenchesViewModel {
             let service = TerminalTitleService(runner: cli.runner)
             titleService = { try await service.title(session: $0) }
             terminalCenter?.agentLaunchArgs = { try await cli.launchArgs(agent: $0, workbenchID: $1, session: $2) }
-            terminalCenter?.recordHookNotice = { [dbPool] row, agent, sentence in
-                do {
-                    try await HookNotice.record(sentence, row: row, agent: agent.displayName, in: dbPool)
-                } catch {
-                    NSLog("WorkbenchesViewModel: session %lld: the start notice was not recorded: %@", row, error.localizedDescription)
-                }
-            }
+            terminalCenter?.recordHookNotice = { [dbPool] in await Self.recordHookNotice($2, row: $0, agent: $1, in: dbPool) }
             let automations = AutomationsCLI(runner: cli.runner)
             asks.wakeAutomations = { try await automations.wake() }
             rescanAutomations = { try await automations.rescan(workbenchID: $0) }
             asks.folderCLI = cli
         }
+        terminalCenter?.runMark = { id in try dbPool.read { try TerminalSessionQueries.runMark($0, id: id) } }
         codeFiles.onAutomationRecipesChanged = { [weak self] in self?.automationRecipesChanged(workbenchID: $0) }
         terminalCenter?.onSessionExit = { [weak self] id, code, closedByApp in
             self?.sessionExited(id, code: code, closedByApp: closedByApp)
@@ -992,10 +998,12 @@ final class WorkbenchesViewModel {
         // Return only into a session whose hooks reported this run (a
         // state, or the mark of a run not yet turned to — board #396).
         lineDelivery.follow(agentStates)
-        // Keys typed into a permission dialog leave no draft in the prompt.
+        // Keys typed into a permission dialog leave no draft in the prompt; a
+        // dialog may be up unseen once the agent's events are lost.
         terminalCenter?.inputAnswersDialog = { [weak agentStates] id in
-            agentStates?.statuses[id]?.state.kind == .needsApproval
+            agentStates?.statuses[id]?.mayShowDialog == true
         }
+        terminalCenter?.eventsLost = { [weak agentStates] id in agentStates?.statuses[id]?.eventsLost == true }
         // The states' hooks are single slots: `follow` set them for the held
         // lines; these keep that call and add the panel's and the places'.
         agentStates?.onChange = { [weak self, weak lineDelivery, weak sessionPlaces = self.sessionPlaces] in

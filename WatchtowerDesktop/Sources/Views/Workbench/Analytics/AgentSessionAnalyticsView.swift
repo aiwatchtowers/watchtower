@@ -10,6 +10,15 @@ struct AgentSessionAnalyticsView: View {
     let onBack: () -> Void
     let actions: AgentAnalyticsActions
 
+    /// A session Watchtower holds nothing of: its figures would all be zeros.
+    static let noDataCopy = EmptyStateCopy(
+        icon: "chart.bar.xaxis",
+        title: "No imported data",
+        landsHere: "The time, subagents, hints and commands of a session show up here.",
+        feature: nil,
+        primaryAction: nil
+    )
+
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack {
@@ -23,7 +32,16 @@ struct AgentSessionAnalyticsView: View {
             .padding(.horizontal, 16)
             .padding(.vertical, 8)
             Divider()
-            if let detail = snapshot?.value {
+            if let detail = snapshot?.value, detail.noData {
+                if let staleError = snapshot?.error {
+                    staleLabel(staleError, help: "The last refresh failed; this is from an earlier run.")
+                        .padding(.horizontal, Spacing.large)
+                        .padding(.top, Spacing.regular)
+                }
+                FeatureEmptyState(copy: Self.noDataCopy, readiness: nil, syncLine: nil, turnOnError: nil,
+                                  isTurningOn: false) { _ in }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if let detail = snapshot?.value {
                 ScrollView {
                     content(detail, staleError: snapshot?.error)
                         .frame(maxWidth: 900, alignment: .leading)
@@ -45,6 +63,13 @@ struct AgentSessionAnalyticsView: View {
         }
     }
 
+    private func staleLabel(_ error: String, help: String) -> some View {
+        Label(error, systemImage: "exclamationmark.triangle")
+            .font(.caption)
+            .foregroundStyle(.orange)
+            .help(help)
+    }
+
     private func content(_ detail: AgentSessionDetail, staleError: String?) -> some View {
         let session = detail.session
         return VStack(alignment: .leading, spacing: 20) {
@@ -52,10 +77,7 @@ struct AgentSessionAnalyticsView: View {
                 Text("Session \(String(session.uuid.prefix(8)))").font(.headline)
                 Text(summary(detail)).font(.callout).foregroundStyle(.secondary)
                 if let staleError {
-                    Label(staleError, systemImage: "exclamationmark.triangle")
-                        .font(.caption)
-                        .foregroundStyle(.orange)
-                        .help("The last refresh failed; these numbers are from an earlier run.")
+                    staleLabel(staleError, help: "The last refresh failed; these numbers are from an earlier run.")
                 }
             }
             if session.oldFormat {

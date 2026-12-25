@@ -66,6 +66,16 @@ var coachGeneratorFactory = func(cfg *config.Config) digest.Generator {
 // $CODEX_HOME, else ~/.codex).
 var coachSessionEnv = func() harness.Env { return harness.Env{} }
 
+// sessionEnv is coachSessionEnv with the daemon's config, which names the CLI
+// a harness that reads its own chats asks (agents.<id>.path).
+func (d *Daemon) sessionEnv() harness.Env {
+	e := coachSessionEnv()
+	if e.Config == nil {
+		e.Config = d.config
+	}
+	return e
+}
+
 // Seams tests replace to count and script the steps.
 var (
 	// coachFileAtHead reads a workbench file at the folder's HEAD: the
@@ -198,7 +208,7 @@ func (d *Daemon) phaseCoach(ctx context.Context) {
 		} else {
 			d.logger.Printf("coach: %d judged, %d cut", judged, cuts)
 		}
-		in, err := coach.Collect(ctx, d.db, d.agentLog, instructions.NewFeedReader(ctx, d.db, coachSessionEnv()), now)
+		in, err := coach.Collect(ctx, d.db, d.agentLog, instructions.NewFeedReader(ctx, d.db, d.sessionEnv()), now)
 		if err != nil {
 			if ctx.Err() == nil {
 				d.markCoachFailed(now)

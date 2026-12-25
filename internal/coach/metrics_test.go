@@ -271,6 +271,8 @@ func TestAgentFor(t *testing.T) {
 		DestChat: "claude", DestSession: agentreport.AgentAll, DestProcedure: agentreport.AgentAll,
 		"codex_skill_user": "codex", "codex_agents_md_user": "codex", "codex_rules_allow": "codex",
 		"repo_agents_md": "codex", "repo_codex_skill": "codex",
+		"instructions_user:opencode": "opencode", "instructions_repo:opencode": "opencode",
+		"skill_user:opencode": "opencode", "skill_repo:opencode": "opencode",
 		"pack_overlay": agentreport.AgentAll, "repo_workflow": agentreport.AgentAll,
 	} {
 		assert.Equal(t, want, AgentFor(dest), dest)

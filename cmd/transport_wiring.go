@@ -99,8 +99,10 @@ var wirings = llmclient.WithBuilders(map[string]transportWiring{
 }, moduleWiring)
 
 // moduleWiring is the wiring of a module that builds its own clients. Its
-// chat is stateless per turn, as codex's, with the watchtower server on the
-// session's open database.
+// chat has the watchtower server on the session's open database; the turn
+// backend keeps one session of a client that can (and closes it), and else
+// every turn is a call of its own, as codex's. No approval gate: a module
+// with Caps.ChatGate needs a wiring of its own.
 func moduleWiring(h harness.Harness, b llmclient.Builder) transportWiring {
 	return transportWiring{
 		newChatBackend: func(w sessionWiring) (chat.Backend, error) {
@@ -116,7 +118,7 @@ func moduleWiring(h harness.Harness, b llmclient.Builder) transportWiring {
 				a.live.off(providers.ByID(string(h.ID())).DisplayName + " has no Slack connector")
 			}
 			return b.NewAgentClient(transport.Options{Config: a.cfg, Model: a.model, DBPath: a.dbPath, MCPArgs: a.mcpArgs,
-				MCPEnvVars: automationAgentServerEnv, ChildEnv: a.env})
+				MCPEnvVars: automationAgentServerEnv, ChildEnv: a.env, MaxTurns: automationAgentMaxTurns})
 		},
 	}
 }
@@ -517,24 +519,32 @@ func specReviewCodexClient(cfg *config.Config, model, folder, home string) *code
 // too old for one): an answer without the nonce means the prompt never
 // reached the model and fails as invalid_output, with a content-free stderr
 // line. Claude and Ollama keep the bare request. Both calls carry the
-// "probe" source (TierForSource).
-func runConnectionProbe(ctx context.Context, provider string, gen digest.Generator) error {
+// "probe" source (TierForSource). model is the one that answered, "" when the
+// provider did not say.
+func runConnectionProbe(ctx context.Context, provider string, gen digest.Generator) (model string, err error) {
 	probeCtx := digest.WithSource(ctx, "probe")
 	if providers.ByID(provider).ID != "codex" {
-		_, _, _, err := gen.Generate(probeCtx, "", "respond with exactly: OK", "")
-		return err
+		_, usage, _, err := gen.Generate(probeCtx, "", "respond with exactly: OK", "")
+		return usageModel(usage), err
 	}
 	nonce := "wt-probe-" + rand.Text()
-	text, _, _, err := gen.Generate(probeCtx, "You are a connection test. Reply with exactly this word and nothing else: "+nonce, "Reply now.", "")
+	text, usage, _, err := gen.Generate(probeCtx, "You are a connection test. Reply with exactly this word and nothing else: "+nonce, "Reply now.", "")
 	if err != nil {
-		return err
+		return "", err
 	}
 	// Case-insensitive: a model that lowercases the nonce still saw it.
 	if !strings.Contains(strings.ToLower(text), strings.ToLower(nonce)) {
 		stderrLogf("ai test: the codex answer (%d chars) lacks the system prompt's nonce", len(text))
-		return providers.WithFailure("codex", providers.InvalidOutput, errProbeNonceMissing)
+		return "", providers.WithFailure("codex", providers.InvalidOutput, errProbeNonceMissing)
 	}
-	return nil
+	return usageModel(usage), nil
+}
+
+func usageModel(u *digest.Usage) string {
+	if u == nil {
+		return ""
+	}
+	return u.Model
 }
 
 // errProbeNonceMissing is the codex probe's answer without its nonce: codex

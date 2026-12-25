@@ -40,7 +40,9 @@ func runAgentsRegistryCmd(t *testing.T, cfgBody string, args ...string) (string,
 		}
 		return e
 	}
-	t.Cleanup(func() { flagConfig, agentsEnv, flagAgentsListJSON = origCfg, origEnv, false })
+	t.Cleanup(func() {
+		flagConfig, agentsEnv, flagAgentsListJSON, flagAgentsListSkipAuth = origCfg, origEnv, false, false
+	})
 	var out bytes.Buffer
 	rootCmd.SetOut(&out)
 	rootCmd.SetErr(&bytes.Buffer{})
@@ -97,6 +99,31 @@ func TestAgentsJSONDefaults(t *testing.T) {
 	require.NoError(t, json.Unmarshal([]byte(out), &d), out)
 	assert.Equal(t, string(harness.DefaultID), d.DefaultAgent)
 	assert.Len(t, d.Harnesses, len(harness.All()))
+}
+
+// --skip-auth leaves every sign-in state out and nothing else.
+func TestAgentsJSONSkipAuth(t *testing.T) {
+	const cfg = "active_workspace: test\n"
+	setups := func(args ...string) (doc map[string]any, rows []map[string]any) {
+		out, err := runAgentsRegistryCmd(t, cfg, args...)
+		require.NoError(t, err)
+		require.NoError(t, json.Unmarshal([]byte(out), &doc), out)
+		for _, h := range doc["harnesses"].([]any) {
+			rows = append(rows, h.(map[string]any)["setup"].(map[string]any))
+		}
+		return doc, rows
+	}
+	short, rows := setups("--json", "--skip-auth")
+	for _, r := range rows {
+		assert.NotContains(t, r, "auth")
+	}
+	flagAgentsListSkipAuth = false // cobra keeps a flag between runs
+	full, rows := setups("--json")
+	for _, r := range rows {
+		assert.Contains(t, r, "auth")
+		delete(r, "auth")
+	}
+	assert.Equal(t, full, short)
 }
 
 // `agents --json` hands the sign-in probes a context that ends with the

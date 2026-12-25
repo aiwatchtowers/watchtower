@@ -158,7 +158,8 @@ type sessionPayload struct {
 	ReportPRLine        *string `json:"report_pr_line,omitempty"`
 	ReportPRLineClipped *bool   `json:"report_pr_line_clipped,omitempty"`
 	// WatchIssue is why the Mac cannot watch a working codex session
-	// (missing/permission/compressed/unreadable, spec 2026-11-05 §3.5);
+	// (missing/permission/compressed/unreadable, spec 2026-11-05 §3.5), or
+	// `lost`: a session's plugin lost its events (db.WatchIssueCode);
 	// absent when watched. The caption then reads "Working · not watched".
 	WatchIssue *string `json:"watch_issue,omitempty"`
 	// WatchHelp is the Mac's tooltip for WatchIssue (watchHelp, the Swift
@@ -329,7 +330,6 @@ func (s *TerminalSessionSource) published(ctx context.Context, tx *sql.Tx) ([]pu
 		p          publishedSession
 		row        sessionstate.Row
 		agentError string
-		watchIssue string
 		oldest     *int64
 	}
 	var rows []pending
@@ -349,15 +349,15 @@ FROM terminal_sessions s
 WHERE s.project_id IS NOT NULL AND s.kind IN `+agentkind.SQLKinds()+` AND s.`+db.NotDeletingSQL+`
 ORDER BY s.last_active_at DESC, s.id DESC`, nil, func(r *sql.Rows) error {
 		var (
-			p                            publishedSession
-			kind, agentError, watchIssue string
-			target, oldest, parent       sql.NullInt64
-			folderID                     sql.NullInt64
-			row                          sessionstate.Row
+			p                      publishedSession
+			kind, agentError       string
+			target, oldest, parent sql.NullInt64
+			folderID               sql.NullInt64
+			row                    sessionstate.Row
 		)
 		if err := r.Scan(&p.id, &p.workbenchID, &kind, &p.title, &target, &p.createdAt, &p.lastActiveAt, &parent,
 			&folderID, &row.AgentState, &row.AgentStateAt, &row.FinishedAt, &p.finishSummary, &row.AgentFailedAt, &agentError,
-			&row.AgentBackground, &row.AgentBackgroundAt, &row.AgentBackgroundShells, &watchIssue,
+			&row.AgentBackground, &row.AgentBackgroundAt, &row.AgentBackgroundShells, &row.AgentWatchIssue,
 			&row.OpenAsks, &oldest, &row.OpenQuestionAsks, &row.OpenReviewAsks, &row.SpecReviewRound); err != nil {
 			return err
 		}
@@ -385,7 +385,7 @@ ORDER BY s.last_active_at DESC, s.id DESC`, nil, func(r *sql.Rows) error {
 		if isLive {
 			row.RunStartedAt = db.AgentStateStamp(start)
 		}
-		rows = append(rows, pending{p: p, row: row, agentError: agentError, watchIssue: watchIssue, oldest: nullInt(oldest)})
+		rows = append(rows, pending{p: p, row: row, agentError: agentError, oldest: nullInt(oldest)})
 		return nil
 	})
 	if err != nil {
@@ -396,7 +396,7 @@ ORDER BY s.last_active_at DESC, s.id DESC`, nil, func(r *sql.Rows) error {
 		p := r.p
 		r.row.LiveChildren = liveChildren[p.id]
 		p.state = resolveState(r.row, now, r.agentError, r.oldest)
-		p.state.watchIssue = r.watchIssue
+		p.state.watchIssue = db.WatchIssueCode(r.row.Kind, r.row.AgentWatchIssue)
 		p.stateAt = stateAt(r.row, p.state)
 		if prompt, ok := live.CodexPermissionPrompts[p.id]; ok && p.state.live {
 			// Only the card and the counts/timeline derived from it use the
@@ -538,13 +538,16 @@ type sessionState struct {
 	oldestAskID              *int64 // nil without open asks
 	agents                   int    // background agents of a background session
 	shells                   int    // background shells of a background session (board #1712)
-	watchIssue               string // agent_watch_issue; shown only on a working session
+	watchIssue               string // db.WatchIssueCode; shown only on a working session
 }
 
 // watchHelp is SessionStatePresentation.watchIssueHelp: the tooltip of a
 // session not watched for issue (U6); a code it does not know reads as
 // unreadable. The Kit fixture workbench/watch_help.json pins both.
 func watchHelp(issue string) string {
+	if issue == db.WatchIssueLost {
+		return "Watchtower lost this agent's events, so it can't tell what the agent is doing. Start the session again."
+	}
 	reason := "Watchtower can't read this session's log."
 	switch issue {
 	case db.WatchIssueMissing:

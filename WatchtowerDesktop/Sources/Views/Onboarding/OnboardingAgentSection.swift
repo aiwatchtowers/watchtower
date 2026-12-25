@@ -33,7 +33,7 @@ struct OnboardingAgentSection: View {
             }
             if choice.showsTiles {
                 LazyVGrid(columns: Self.tileColumns, spacing: Spacing.medium) {
-                    ForEach(OnboardingAgentChoice.Agent.launchable, id: \.self) { agent in
+                    ForEach(OnboardingAgentChoice.offered, id: \.self) { agent in
                         tile(choice.tile(agent))
                     }
                 }

@@ -23,7 +23,7 @@ final class ProviderCapabilitiesTests: XCTestCase {
 
     func testDecodesGoFixture() throws {
         let rows = try Self.fixture().providers
-        XCTAssertEqual(rows.map(\.id), ["claude", "codex", "ollama", "copilot"])
+        XCTAssertEqual(rows.map(\.id), ["claude", "codex", "ollama", "opencode", "copilot"])
         let byID = Dictionary(uniqueKeysWithValues: rows.map { ($0.id, $0.capabilities) })
         let claude = try XCTUnwrap(byID["claude"])
         XCTAssertTrue(claude.images && claude.pdfs && claude.webSearch && claude.assistantConnectors)
@@ -39,6 +39,11 @@ final class ProviderCapabilitiesTests: XCTestCase {
         XCTAssertFalse(ollama.readsFolder)
         XCTAssertTrue(ollama.hasTools)
         XCTAssertEqual(ollama.reservePeer, "")
+        let opencode = try XCTUnwrap(byID["opencode"])
+        XCTAssertTrue(opencode.images && opencode.hasTools)
+        XCTAssertFalse(opencode.pdfs || opencode.webSearch || opencode.readsFolder || opencode.quota || opencode.chatGate)
+        XCTAssertEqual(opencode.reservePeer, "")
+        XCTAssertEqual(opencode.connect, "none")
         let copilot = try XCTUnwrap(byID["copilot"])
         XCTAssertTrue(copilot.images && copilot.hasTools)
         XCTAssertFalse(copilot.pdfs || copilot.webSearch || copilot.readsFolder || copilot.chatGate)

@@ -4,7 +4,7 @@ A workbench session can run GitHub Copilot CLI instead of Claude Code or Codex. 
 
 ## Why use it
 
-You may already have a GitHub Copilot plan, or want one more agent on the same board. A session's agent is its own choice, so one workbench can hold Claude Code, Codex and Copilot sessions side by side.
+You may already have a GitHub Copilot plan, or want one more agent on the same board. A session's agent is its own choice, so one workbench can hold Claude Code, Codex, OpenCode and Copilot sessions side by side.
 
 Copilot can also be the provider for Watchtower's own AI features. That is a separate choice; see [AI providers, models and cost](../../concepts/ai-providers-and-cost.md).
 

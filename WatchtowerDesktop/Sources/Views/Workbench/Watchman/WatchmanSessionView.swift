@@ -106,7 +106,7 @@ struct WatchmanSessionView: View {
             openSession: { id in Task { await vm.showSession(id: id) } },
             openChanges: { vm.showChanges(sessionID: $0, projectID: projectID) },
             finish: { vm.openCleanupScreen(projectID: projectID, sessionID: sessionID) },
-            newGoal: {
+            newGoal: !vm.offersWatchman(sessionID, projectID: projectID) ? nil : {
                 let name = vm.summaries.first { $0.id == projectID }?.project.name
                 Task { await center.handTo(.session(sessionID), workbench: name) }
             },

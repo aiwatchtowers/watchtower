@@ -1,5 +1,7 @@
 # Build output
 watchtower
+# (not the OpenCode plugin folder of the same name)
+!internal/harness/opencode/plugin/watchtower/
 build/
 WatchtowerMobile/DerivedData/
 build.next/

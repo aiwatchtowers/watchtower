@@ -399,10 +399,11 @@ func TestDiagnostics_FeaturesConfigGoneUnreadable(t *testing.T) {
 // provider to have both (a new provider must fill them).
 func TestDiagnostics_ProviderNamesPinned(t *testing.T) {
 	want := map[string][2]string{
-		"claude":  {ProviderClaude, ProviderClaude},
-		"codex":   {ProviderCodex, ProviderCodex},
-		"ollama":  {ProviderOllama, ProviderOllamaOption},
-		"copilot": {"GitHub Copilot", "GitHub Copilot"},
+		"claude":   {ProviderClaude, ProviderClaude},
+		"codex":    {ProviderCodex, ProviderCodex},
+		"ollama":   {ProviderOllama, ProviderOllamaOption},
+		"opencode": {"OpenCode", "OpenCode"},
+		"copilot":  {"GitHub Copilot", "GitHub Copilot"},
 	}
 	for _, p := range providers.All() {
 		w, ok := want[p.ID]

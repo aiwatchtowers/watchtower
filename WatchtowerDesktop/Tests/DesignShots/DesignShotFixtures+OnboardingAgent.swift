@@ -30,7 +30,7 @@ enum OnboardingAgentShotFixtures {
         configured: String? = nil,
         pick: OnboardingAgentChoice.Agent? = nil
     ) -> OnboardingAgentChoice {
-        var choice = OnboardingAgentChoice(statuses: [.claude: claude, .codex: codex, .copilot: third])
+        var choice = OnboardingAgentChoice(statuses: [.claude: claude, .codex: codex, .opencode: .notInstalled, .copilot: third])
         choice.applyDefault(configured: configured)
         if let pick { choice.pick(pick) }
         return choice
@@ -39,18 +39,19 @@ enum OnboardingAgentShotFixtures {
     private static var scenes: [Scene] {
         let bothReady = choice(.ready, .ready)
         var other = OnboardingAgentChoice(
-            statuses: [.claude: .ready, .codex: .notInstalled, .copilot: .notInstalled], otherProvider: AIModelCatalog.fallbackDisplayName("ollama")
+            statuses: [.claude: .ready, .codex: .notInstalled, .opencode: .notInstalled, .copilot: .notInstalled],
+            otherProvider: AIModelCatalog.fallbackDisplayName("ollama")
         )
         other.applyDefault(configured: "ollama")
         var otherFailed = OnboardingAgentChoice(
-            statuses: [.claude: .ready, .codex: .notInstalled, .copilot: .notInstalled],
+            statuses: [.claude: .ready, .codex: .notInstalled, .opencode: .notInstalled, .copilot: .notInstalled],
             otherProvider: AIModelCatalog.fallbackDisplayName("ollama"),
             otherProviderFailure: OnboardingAgentChoice.otherFailureLine(code: "transport", error: nil)
         )
         otherFailed.applyDefault(configured: "ollama")
         // A launch-pending agent's failure: nothing preselected.
         var pendingFailed = OnboardingAgentChoice(
-            statuses: [.claude: .ready, .codex: .notInstalled, .copilot: .notInstalled],
+            statuses: [.claude: .ready, .codex: .notInstalled, .opencode: .notInstalled, .copilot: .notInstalled],
             otherProvider: "Sample",
             otherProviderFailure: OnboardingAgentChoice.otherFailureLine(code: "transport", error: nil)
         )
@@ -224,7 +225,7 @@ enum OnboardingStepLiveShotFixtures {
         otherFailure: String? = nil
     ) -> OnboardingAgentCheckResult {
         OnboardingAgentCheckResult(
-            statuses: [.claude: claude, .codex: codex, .copilot: third], installs: installs, outdated: outdated,
+            statuses: [.claude: claude, .codex: codex, .opencode: .notInstalled, .copilot: third], installs: installs, outdated: outdated,
             otherProvider: other, otherProviderFailure: otherFailure
         )
     }

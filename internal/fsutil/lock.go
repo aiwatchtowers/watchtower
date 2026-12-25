@@ -7,6 +7,8 @@ import (
 	"os"
 	"syscall"
 	"time"
+
+	"golang.org/x/sys/unix"
 )
 
 // lockPollInterval is how often LockFile retries a held lock.
@@ -77,6 +79,75 @@ func TryLockFile(path string) (unlock func(), ok bool, err error) {
 		return nil, false, nil
 	}
 	return nil, false, fmt.Errorf("locking %s: %w", path, err)
+}
+
+// LockFileNoFollow is LockFile for a path another program of the user can
+// write: a link at path is refused (syscall.ELOOP), never followed, and the
+// descriptor opened is the one locked. Its errors do not name the path.
+func LockFileNoFollow(ctx context.Context, path string) (func(), error) {
+	f, err := openLockNoFollow(path)
+	if err != nil {
+		return nil, err
+	}
+	for {
+		unlock, ok, err := tryLockOpened(f)
+		if err != nil {
+			_ = f.Close()
+			return nil, err
+		}
+		if ok {
+			return unlock, nil
+		}
+		select {
+		case <-ctx.Done():
+			_ = f.Close()
+			return nil, fmt.Errorf("waiting for the lock: %w", ctx.Err())
+		case <-time.After(lockPollInterval):
+		}
+	}
+}
+
+// TryLockFileAt is LockFileNoFollow without the wait for the file name in the
+// open folder dir, so no swap of a folder on dir's path redirects it:
+// ok=false, with no error, when another holder has the lock.
+func TryLockFileAt(dir *os.File, name string) (unlock func(), ok bool, err error) {
+	fd, err := unix.Openat(int(dir.Fd()), name, unix.O_CREAT|unix.O_RDWR|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0o600)
+	if err != nil {
+		return nil, false, fmt.Errorf("opening lock file: %w", err)
+	}
+	f := os.NewFile(uintptr(fd), name)
+	if unlock, ok, err = tryLockOpened(f); !ok {
+		_ = f.Close()
+	}
+	return unlock, ok, err
+}
+
+func openLockNoFollow(path string) (*os.File, error) {
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR|syscall.O_NOFOLLOW, 0o600)
+	if err != nil {
+		var pe *os.PathError
+		if errors.As(err, &pe) {
+			err = pe.Err
+		}
+		return nil, fmt.Errorf("opening lock file: %w", err)
+	}
+	return f, nil
+}
+
+// tryLockOpened takes the lock on f when it is free; f stays open unless the
+// returned unlock closes it.
+func tryLockOpened(f *os.File) (unlock func(), ok bool, err error) {
+	err = flockNB(int(f.Fd()), syscall.LOCK_EX)
+	if errors.Is(err, syscall.EWOULDBLOCK) {
+		return nil, false, nil
+	}
+	if err != nil {
+		return nil, false, fmt.Errorf("locking: %w", err)
+	}
+	return func() {
+		_ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
+		_ = f.Close()
+	}, true, nil
 }
 
 // flockNB takes flock(how) on fd without waiting, retrying an interrupted

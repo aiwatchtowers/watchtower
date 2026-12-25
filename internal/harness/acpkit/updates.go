@@ -22,6 +22,8 @@ var (
 	// the host asking for it, by itself or killed by the kit for what it
 	// did: this Conn is over, and a new one can go on.
 	ErrCrashed = errors.New("acp agent crashed")
+	// ErrCleanExit is in it too when the agent ended by itself with status 0.
+	ErrCleanExit = errors.New("acp agent exited with status 0")
 )
 
 // Why a call the agent left open is over.
@@ -46,10 +48,36 @@ type ContentBlock struct {
 // of the agent's answer and UsageUpdate the turn's last usage_update, both as
 // the agent sent them, nil when it did not.
 type Result struct {
+	// Sent: at least a part of the prompt went to the agent. False only when
+	// the agent cannot have seen any of it.
+	Sent        bool
 	StopReason  string
 	Meta        json.RawMessage
 	Usage       json.RawMessage
 	UsageUpdate json.RawMessage
+}
+
+// StepKind is what a Step tells of.
+type StepKind int
+
+const (
+	// StepMessage is a piece of a message or of a thought, also an empty one.
+	// ID is its messageId as the agent sent it, "" when it gave none.
+	StepMessage StepKind = iota
+	// StepAnnounced is the first word of a tool call: it may still wait.
+	StepAnnounced
+	// StepStarted is a tool call that left "pending".
+	StepStarted
+	// StepEnded is a tool call that completed or failed.
+	StepEnded
+)
+
+// Step is a sign of how far a turn is that a StreamChunk has no place for. ID
+// is the call's for a tool. Calls the kit closes itself, because the turn is
+// over, make none.
+type Step struct {
+	Kind StepKind
+	ID   string
 }
 
 // turn is one Prompt's inbox, under Conn.mu. The pump puts an update here in
@@ -101,7 +129,8 @@ type unread struct {
 // Else the error is nil for every answer, so StopReason decides whether it is a
 // success: "cancelled", "refusal" and "max_tokens" come without an error too.
 // The agent's own error is an *RPCError, a lost agent ErrCrashed, a closed Conn
-// ErrClosed. Usage and UsageUpdate are filled as far as known also next to an
+// ErrClosed, and an agent killed for a tool it may not use ErrToolRefused; such
+// a tool behind the answer kills the agent too, but the answer stands. Usage and UsageUpdate are filled as far as known also next to an
 // error.
 func (s *Session) Prompt(ctx context.Context, blocks []ContentBlock, out chan<- ai.StreamChunk) (Result, error) {
 	c := s.conn
@@ -134,7 +163,7 @@ func (s *Session) Prompt(ctx context.Context, blocks []ContentBlock, out chan<- 
 	}()
 
 	var (
-		st        = translator{ignore: func() { c.ignored.Add(1) }}
+		st        = translator{ignore: func() { c.ignored.Add(1) }, watch: s.Watch}
 		ctxDone   = ctx.Done()
 		lifeDone  = c.life.Done()
 		answering = returned       // nil once the request is over
@@ -212,7 +241,9 @@ func (s *Session) Prompt(ctx context.Context, blocks []ContentBlock, out chan<- 
 // result is what Prompt returns once its request is over; lost when the
 // consumer did not get everything.
 func (c *Conn) result(ctx context.Context, t *turn, p *pending, raw json.RawMessage, err error, usage json.RawMessage, lost bool) (Result, error) {
-	res := Result{UsageUpdate: usage}
+	c.mu.Lock()
+	res := Result{Sent: p.sent, UsageUpdate: usage}
+	c.mu.Unlock()
 	if err == nil {
 		err = c.readAnswer(raw, &res)
 	}
@@ -455,11 +486,18 @@ type translator struct {
 	chunks []ai.StreamChunk // not sent yet
 	usage  json.RawMessage
 	ignore func()
+	watch  func(Step) // nil: nobody asks
 
 	calls   []*toolCall
 	shown   bool   // text of the turn went out
 	message string // the message it belongs to
 	apart   bool   // a tool call came since
+}
+
+func (t *translator) step(kind StepKind, id string) {
+	if t.watch != nil {
+		t.watch(Step{Kind: kind, ID: id})
+	}
 }
 
 func (t *translator) update(raw json.RawMessage) {
@@ -475,12 +513,15 @@ func (t *translator) update(raw json.RawMessage) {
 			t.ignore()
 			return
 		}
+		t.step(StepMessage, u.MessageID)
 		t.text(u.MessageID, c.Text)
 	case "tool_call", "tool_call_update":
 		t.tool(u)
 	case "usage_update":
 		t.usage = raw
-	case "agent_thought_chunk", "plan", "user_message_chunk", "available_commands_update",
+	case "agent_thought_chunk":
+		t.step(StepMessage, u.MessageID)
+	case "plan", "user_message_chunk", "available_commands_update",
 		"config_option_update", "current_mode_update", "session_info_update":
 		// Known, and nothing for a StreamChunk.
 	default:
@@ -512,6 +553,7 @@ func (t *translator) tool(u sessionUpdate) {
 	if i < 0 {
 		i = len(t.calls)
 		t.calls = append(t.calls, &toolCall{id: u.ToolCallID})
+		t.step(StepAnnounced, u.ToolCallID)
 	}
 	c := t.calls[i]
 	if u.Name != "" {
@@ -531,8 +573,12 @@ func (t *translator) tool(u sessionUpdate) {
 	}
 	switch u.Status {
 	case "in_progress":
+		if !c.started {
+			t.step(StepStarted, c.id)
+		}
 		t.start(c)
 	case "completed", "failed":
+		t.step(StepEnded, c.id)
 		t.end(c, u.Status == "completed", c.result())
 	}
 }

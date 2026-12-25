@@ -5,10 +5,17 @@ import Foundation
 /// the view only lays it out. Spec:
 /// `docs/superpowers/specs/2026-11-10-onboarding-agent-choice-design.md`.
 package struct OnboardingAgentChoice: Equatable, Sendable {
-    /// The agent kinds; the section offers the `launchable` ones, since its
+    /// The agent kinds; the section shows the `offered` ones, since its
     /// pick is also the workbench's default agent. Every per-agent value is the
     /// kind's adapter's `AgentSetup` (LLMTRANSPORT-01, ask #1211).
     package typealias Agent = AgentKind
+
+    /// The agents the section offers, in the registry's order: those that can
+    /// start a workbench session and run Watchtower's own AI. Any other would
+    /// get a tile whose check can only fail.
+    package static var offered: [Agent] {
+        Agent.launchable.filter { $0.row?.roles.llm == true }
+    }
 
     package enum Status: Equatable, Sendable {
         case checking
@@ -149,7 +156,7 @@ package struct OnboardingAgentChoice: Equatable, Sendable {
     }
     /// The owner tapped a tile: later checks never move the selection.
     package private(set) var picked = false
-    /// The config's `ai.provider` when it is none of the `launchable` agents
+    /// The config's `ai.provider` when it is none of the `offered` agents
     /// (Ollama, or an agent that cannot start yet): no tiles, one line.
     package var otherProvider: String?
     /// That provider's test failed: the tiles come back so the owner can
@@ -159,7 +166,7 @@ package struct OnboardingAgentChoice: Equatable, Sendable {
     package var otherIsPendingAgent = false
 
     package init(
-        statuses: [Agent: Status] = Dictionary(uniqueKeysWithValues: Agent.launchable.map { ($0, Status.checking) }),
+        statuses: [Agent: Status] = Dictionary(uniqueKeysWithValues: Self.offered.map { ($0, Status.checking) }),
         otherProvider: String? = nil,
         otherProviderFailure: String? = nil
     ) {
@@ -187,7 +194,7 @@ package struct OnboardingAgentChoice: Equatable, Sendable {
             selected = nil
             return
         }
-        let allowed = Agent.launchable.filter { status($0) != .forbidden }
+        let allowed = Self.offered.filter { status($0) != .forbidden }
         if let id = configured?.trimmingCharacters(in: .whitespaces), let agent = Agent(rawValue: id), allowed.contains(agent) {
             selected = agent
             return
@@ -322,13 +329,13 @@ package struct OnboardingAgentChoice: Equatable, Sendable {
     }
 
     package var isChecking: Bool {
-        checkInFlight || Agent.launchable.contains { status($0) == .checking }
+        checkInFlight || Self.offered.contains { status($0) == .checking }
     }
 
     /// No agent's CLI is on this Mac (the policy may leave some out).
     package var noneInstalled: Bool {
-        Agent.launchable.allSatisfy { status($0) == .notInstalled || status($0) == .forbidden }
-            && Agent.launchable.contains { status($0) == .notInstalled }
+        Self.offered.allSatisfy { status($0) == .notInstalled || status($0) == .forbidden }
+            && Self.offered.contains { status($0) == .notInstalled }
     }
 
     // MARK: Copy
@@ -338,8 +345,8 @@ package struct OnboardingAgentChoice: Equatable, Sendable {
     /// "A, B or C": the agents the owner can pick (the policy leaves some
     /// out; all of them when it leaves nothing).
     private var agentNames: String {
-        let allowed = Agent.launchable.filter { status($0) != .forbidden }
-        let names = (allowed.isEmpty ? Agent.launchable : allowed).map(\.productName)
+        let allowed = Self.offered.filter { status($0) != .forbidden }
+        let names = (allowed.isEmpty ? Self.offered : allowed).map(\.productName)
         guard let last = names.last, names.count > 1 else { return names.first ?? "" }
         return names.dropLast().joined(separator: ", ") + " or " + last
     }
@@ -506,7 +513,7 @@ package struct OnboardingAgentChoice: Equatable, Sendable {
         guard !canContinue else { return nil }
         if isChecking { return nil }
         guard let selected else {
-            return Agent.launchable.contains { status($0) == .ready }
+            return Self.offered.contains { status($0) == .ready }
                 ? "Pick an AI agent to continue" : "Continue unlocks once an AI agent is ready"
         }
         return "Continue unlocks once \(selected.productName) is ready"

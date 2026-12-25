@@ -39,9 +39,19 @@ package protocol SessionAgent: Sendable {
     /// the agent's transcript folder could not be listed, so "could not look"
     /// is never read as "none".
     func transcriptExists(id: String, storedPath: String?, home: URL?, in lookups: AgentTranscriptLookups) throws -> Bool
+    /// Whether `transcriptExists` can look at all (the row's
+    /// `transcript_lookup` names a lookup this build has). False: its false
+    /// means "not known", never "no conversation".
+    var looksUpTranscripts: Bool { get }
     /// The agent's transcript home in `environment` (the login shell's, which
     /// the launched agent reads); nil when its lookup needs none.
     func transcriptHome(environment: [String: String]) -> URL?
+    /// Whether `id` has the agent's session id format, exactly: its row's
+    /// (`AgentRow.SessionIDFormat`), else a lowercase canonical UUID. The id
+    /// goes into a shell command, so nothing looser passes.
+    func isValidSessionID(_ id: String) -> Bool
+    /// A fresh id of that format, for an agent whose id the app chooses.
+    func newSessionID() -> String
     /// Onboarding's install, sign-in and update data for the agent's CLI.
     var setup: AgentSetup { get }
 }
@@ -50,13 +60,20 @@ extension AgentKind {
     /// The kind's session adapter, over its registry row (an inert one for
     /// an unknown agent).
     package var session: any SessionAgent { DataSessionAgent(kind: self, row: row) }
+
+    /// Whether analytics read this kind's sessions only when a workbench
+    /// terminal started them: only a transcript found by its id alone lets
+    /// them read one started elsewhere.
+    package var countsTerminalSessionsOnly: Bool {
+        row?.session?.transcriptLookup != AgentRow.lookupSessionFile
+    }
 }
 
 /// One agent start a workbench terminal launch runs (Go `sessionagent.Start`).
 package struct AgentStart: Equatable, Sendable {
     /// The id the app chose for a new session (`AgentSessionCaps.appSessionID`),
     /// or the stored id a resume reopens; nil for a new session of an agent
-    /// that mints its own. The caller checked `TerminalLaunch.isValidSessionID`.
+    /// that mints its own. The caller checked `SessionAgent.isValidSessionID`.
     package var sessionID: String?
     /// A new session's first prompt.
     package var prompt: String?

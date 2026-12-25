@@ -41,9 +41,9 @@ type AgentReportEvent struct {
 // AgentReportSession is one session of the report window.
 type AgentReportSession struct {
 	SessionUUID, StartedAt, EndedAt, Model, GitBranch string
-	Agent                                             string // "claude" or "codex"
+	Agent                                             string // the agent kind (the row's agent_kind)
 	OldFormat                                         bool   // some source file has parser_version < 2 (a present one clears on its next scan)
-	Facts                                             bool   // every source file has parser_version >= 3, so the v2 facts were measured
+	Facts                                             bool   // every source file has parser_version >= 3, or the session was pulled (it has a cursor): the v2 facts were measured
 	// ReportedNanoAIU is AgentLogSession's; nil when the agent reported none.
 	ReportedNanoAIU *int64
 }
@@ -96,7 +96,8 @@ func (d *DB) reportSessions(ctx context.Context, projectID int64, where string, 
 				AND files.parser_version < ?),
 			EXISTS (SELECT 1 FROM files WHERE files.session_uuid = s.session_uuid)
 				AND NOT EXISTS (SELECT 1 FROM files WHERE files.session_uuid = s.session_uuid
-				AND files.parser_version < ?),
+				AND files.parser_version < ?)
+				OR EXISTS (SELECT 1 FROM agent_log_cursors c WHERE c.agent = s.agent AND c.session_id = s.session_uuid),
 			s.reported_nano_aiu
 		FROM agent_log_sessions s
 		WHERE s.project_id = ? AND `+where+`

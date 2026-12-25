@@ -6,9 +6,13 @@ final class OnboardingAgentChoiceTests: XCTestCase {
     private typealias Choice = OnboardingAgentChoice
 
     private func choice(
-        _ claude: Choice.Status, _ codex: Choice.Status, _ copilot: Choice.Status = .notInstalled, configured: String? = nil
+        _ claude: Choice.Status,
+        _ codex: Choice.Status,
+        _ copilot: Choice.Status = .notInstalled,
+        opencode: Choice.Status = .notInstalled,
+        configured: String? = nil
     ) -> Choice {
-        var choice = Choice(statuses: [.claude: claude, .codex: codex, .copilot: copilot])
+        var choice = Choice(statuses: [.claude: claude, .codex: codex, .opencode: opencode, .copilot: copilot])
         choice.applyDefault(configured: configured)
         return choice
     }
@@ -73,7 +77,10 @@ final class OnboardingAgentChoiceTests: XCTestCase {
     }
 
     func testOtherProviderContinuesWithoutTiles() {
-        let other = Choice(statuses: [.claude: .notInstalled, .codex: .notInstalled, .copilot: .notInstalled], otherProvider: "Ollama")
+        let other = Choice(
+            statuses: [.claude: .notInstalled, .codex: .notInstalled, .opencode: .notInstalled, .copilot: .notInstalled],
+            otherProvider: "Ollama"
+        )
         XCTAssertTrue(other.canContinue)
         XCTAssertNil(other.setup)
         XCTAssertNil(other.providerToSave(configured: "ollama"))
@@ -118,7 +125,7 @@ final class OnboardingAgentChoiceTests: XCTestCase {
         )
         XCTAssertEqual(
             choice(.notInstalled, .notInstalled).caption,
-            "Watchtower needs Claude Code, Codex CLI or GitHub Copilot CLI on this Mac. "
+            "Watchtower needs Claude Code, Codex CLI, OpenCode or GitHub Copilot CLI on this Mac. "
                 + "Pick one, install it and sign in — it takes a couple of minutes."
         )
         // One forbidden, the other missing: still the "needs" caption.
@@ -343,7 +350,7 @@ final class OnboardingAgentChoiceTests: XCTestCase {
 
     func testOtherProviderFailureBringsTilesBack() {
         var failed = Choice(
-            statuses: [.claude: .ready, .codex: .notInstalled, .copilot: .notInstalled],
+            statuses: [.claude: .ready, .codex: .notInstalled, .opencode: .notInstalled, .copilot: .notInstalled],
             otherProvider: "Ollama",
             otherProviderFailure: "Couldn’t reach the server."
         )
@@ -355,7 +362,7 @@ final class OnboardingAgentChoiceTests: XCTestCase {
         XCTAssertEqual(
             failed.caption,
             "Ollama, set in Settings → AI, didn’t answer: Couldn’t reach the server. "
-                + "Pick Claude Code, Codex CLI or GitHub Copilot CLI instead, or fix it in Settings and check again."
+                + "Pick Claude Code, Codex CLI, OpenCode or GitHub Copilot CLI instead, or fix it in Settings and check again."
         )
         XCTAssertEqual(Choice.Setup.docsLink, "Other ways to install")
     }
@@ -410,11 +417,11 @@ final class OnboardingAgentChoiceTests: XCTestCase {
         forbidden.pick(.copilot)
         XCTAssertEqual(forbidden.selected, .claude)
         XCTAssertEqual(forbidden.tile(.copilot).status, "Turned off by your organization")
-        XCTAssertTrue(forbidden.caption.contains("needs Claude Code or Codex CLI on this Mac"), forbidden.caption)
+        XCTAssertTrue(forbidden.caption.contains("needs Claude Code, Codex CLI or OpenCode on this Mac"), forbidden.caption)
     }
 
     func testPolicyForbidsBoth() {
-        let both = choice(.forbidden, .forbidden, .forbidden)
+        let both = choice(.forbidden, .forbidden, .forbidden, opencode: .forbidden)
         XCTAssertNil(both.selected)
         XCTAssertFalse(both.canContinue)
         XCTAssertFalse(both.noneInstalled)

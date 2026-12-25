@@ -14,7 +14,7 @@ A workbench has four parts:
 
 - **The folder.** Any folder; the workbench takes its name. Watchtower sets the folder up for the agent with a skill, hooks and a local connection to the board. All of it is local to your Mac and excluded from git.
 - **The board.** Targets as a tree: a feature, its tasks, their status and comments. The agent reads and writes it through Watchtower's tools, and you edit it on screen. See [Board and targets](board-and-targets.md).
-- **Sessions.** Claude Code, Codex or Copilot running in an embedded terminal in that folder. Each session reports its state, so a dot tells you whether it works, waits or has finished. See [Sessions](sessions.md).
+- **Sessions.** Claude Code, Codex, OpenCode or Copilot in an embedded terminal in that folder. Each session reports its state, so a dot tells you whether it works, waits or has finished. See [Sessions](sessions.md).
 - **Asks.** When the agent needs a review, a check or a decision, it files an ask and keeps working on what doesn't depend on you. See [Asks](asks.md).
 
 Nothing here changes your own terminal workflow. A session started in your own terminal app sees the same board.

@@ -100,6 +100,8 @@ type CurrentText struct {
 	Skill       string
 	Text        string
 	Budget      int
+	// guessed: Text is from a folder that is a guess (userFile.guessed).
+	guessed bool
 }
 
 // Inputs is everything the weekly pass shows the model. Accepted are the

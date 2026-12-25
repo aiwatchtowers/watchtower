@@ -77,6 +77,8 @@ var lookupByID = map[string]allowedRead{
 	"internal/db/terminal_sessions.go:DB.TerminalTranscriptPath":               {1, "one row by id"},
 	"internal/db/terminal_sessions.go:DB.PlacedSessions":                       {1, "a workbench delete cleans every placed row's worktree, deleting rows included"},
 	"internal/db/terminal_sessions.go:DB.HeldWorktreeBranches":                 {1, "a deleting row still reserves its worktree branch name"},
+	"internal/db/terminal_sessions.go:DB.WorkbenchSessionIDs":                  {1, "a workbench delete removes every row's session folder, deleting rows included (the cascade takes them all)"},
+	"internal/db/terminal_sessions.go:DB.SessionRunMark":                       {1, "one row by id: the launcher asks its own launch's mark, also while the row is being deleted (sessionstart then stops the run)"},
 	"internal/db/terminal_sessions.go:DB.RowAgentSessionIDs":                   {1, "cleanup ownership: a deleting row still owns its per-session launch files until the cascade, since an Undo keeps it (fail closed)"},
 	"internal/db/terminal_sessions.go:DB.TerminalAgentCwd":                     {1, "one row by id (hooks)"},
 	"internal/db/terminal_sessions.go:DB.TakeChatQuestion":                     {1, "one row by id in the escalation's write"},
@@ -89,9 +91,13 @@ var lookupByID = map[string]allowedRead{
 	"internal/db/workbench_agent_analytics.go:DB.ClaudeTerminalSessionIDs":     {1, "agent analytics: a transcript uuid to its row (spec §4)"},
 	"internal/db/workbench_agent_analytics.go:DB.CodexTerminalSessionIDs":      {1, "agent analytics: a transcript uuid to its row (spec §4)"},
 	"internal/db/workbench_agent_analytics.go:DB.WorkbenchCodexSessions":       {1, "agent analytics ingest: a deleting row's spend is still real (spec §4)"},
+	"internal/db/workbench_agent_analytics.go:DB.WorkbenchAgentConversations":  {1, "agent analytics ingest: a deleting row's spend is still real (spec §4)"},
 	"internal/db/workbench_agent_analytics.go:DB.AgentTerminalSessionIDs":      {1, "agent analytics: a log's session id to its row (spec §4)"},
 	"internal/db/workbench_agent_analytics.go:DB.WorkbenchAgentSessions":       {1, "agent analytics ingest: a deleting row's spend is still real (spec §4)"},
 	"internal/db/watchman_autofinish.go:watchmanMergeFolderTx":                 {1, "a new merge item's own session's folder by id, stored on the item at queue time: a deleting session's approved branch still lives in its folder"},
+	// sessionstart: a session folder's own row by id; a deleting row still
+	// owns its folder, which goes only once the row is gone.
+	"internal/sessionstart/sweep.go:sessionDirs": {1, "one folder's row by id: a deleting row keeps its folder until the cascade"},
 	// workbenchfolders: a merge rewinds every session's cursor of both benches.
 	"internal/workbenchfolders/merge.go:rewindChannelCursors": {1, "a merge rewinds every session's cursor of both benches by session id, deleting rows included; their cursors go with the cascade"},
 	// agentbus claims: a deleting session still holds its claims until the

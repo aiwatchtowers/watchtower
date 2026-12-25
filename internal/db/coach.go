@@ -235,8 +235,9 @@ func insertCoachProposal(x interface {
 // before the busy check, so a retry of the open proposal itself is not busy.
 // The busy check compares p's fields as given: callers pass them normalised
 // to the destination's key (coach keyOf), e.g. Skill only for a skill
-// destination.
-func (db *DB) InsertChatCoachProposal(p CoachProposal, convID *int64, now time.Time) (int64, error) {
+// destination. sameText are the other destination names of p's text (coach
+// SameText): a proposal open under one of them holds the text too.
+func (db *DB) InsertChatCoachProposal(p CoachProposal, convID *int64, now time.Time, sameText ...string) (int64, error) {
 	p.Origin = "chat"
 	p.ConversationID = convID
 	tx, err := db.Begin()
@@ -254,19 +255,21 @@ func (db *DB) InsertChatCoachProposal(p CoachProposal, convID *int64, now time.T
 	case !errors.Is(err, sql.ErrNoRows):
 		return 0, fmt.Errorf("checking coach fingerprint: %w", err)
 	}
-	dest, harness, err := encodeCoachDestination(p.Destination)
-	if err != nil {
-		return 0, fmt.Errorf("inserting chat coach proposal: %w", err)
-	}
-	var open int64
-	err = tx.QueryRow(`SELECT id FROM coach_proposals WHERE status = 'open' AND destination = ? AND harness IS ?
-		AND COALESCE(workbench_id, 0) = ? AND prompt_id = ? AND skill = ? LIMIT 1`,
-		dest, harness, p.WorkbenchID, p.PromptID, p.Skill).Scan(&open)
-	switch {
-	case err == nil:
-		return 0, fmt.Errorf("%w: #%d", ErrCoachTextBusy, open)
-	case !errors.Is(err, sql.ErrNoRows):
-		return 0, fmt.Errorf("checking open coach proposals: %w", err)
+	for _, name := range append([]string{p.Destination}, sameText...) {
+		dest, harness, err := encodeCoachDestination(name)
+		if err != nil {
+			return 0, fmt.Errorf("inserting chat coach proposal: %w", err)
+		}
+		var open int64
+		err = tx.QueryRow(`SELECT id FROM coach_proposals WHERE status = 'open' AND destination = ? AND harness IS ?
+			AND COALESCE(workbench_id, 0) = ? AND prompt_id = ? AND skill = ? LIMIT 1`,
+			dest, harness, p.WorkbenchID, p.PromptID, p.Skill).Scan(&open)
+		switch {
+		case err == nil:
+			return 0, fmt.Errorf("%w: #%d", ErrCoachTextBusy, open)
+		case !errors.Is(err, sql.ErrNoRows):
+			return 0, fmt.Errorf("checking open coach proposals: %w", err)
+		}
 	}
 	if convID != nil {
 		// Checked under the write lock rather than read off a foreign-key

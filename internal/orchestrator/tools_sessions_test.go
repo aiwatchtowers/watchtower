@@ -9,7 +9,9 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"watchtower/internal/agentkind"
 	"watchtower/internal/db"
+	_ "watchtower/internal/harness/all" // the registry's agents
 	"watchtower/internal/tools"
 )
 
@@ -384,6 +386,40 @@ func TestRestart_NotInstalledStopsNothing(t *testing.T) {
 	assert.Equal(t, []bool{true, false}, fx.fake.folderChecks, "a root's start is no sub-session's")
 }
 
+// TestRestart_RefusedAgentStopsNothing: the start would refuse the old
+// session's agent (Watchman may not start it): the restart refuses before
+// the stop, so the running session keeps running and its row is as it was.
+// Once the agent is accepted the restart goes as before.
+func TestRestart_RefusedAgentStopsNothing(t *testing.T) {
+	fx := newGoalFx(t)
+	fx.running(fx.in, 3)
+	exec(t, fx.d, `UPDATE terminal_sessions SET kind = 'codex' WHERE id = ?`, fx.in)
+	rowOf := func() (row string) {
+		t.Helper()
+		require.NoError(t, fx.d.QueryRow(`SELECT json_array(kind, folder_path, target_id, parent_session_id, agent_session_id,
+			launch_gen, last_active_at, finished_at, delete_requested_at) FROM terminal_sessions WHERE id = ?`, fx.in).Scan(&row))
+		return row
+	}
+	before, sessions := rowOf(), fx.count(`SELECT COUNT(*) FROM terminal_sessions`)
+	fx.fake.agentErr = errors.New("agent_unguarded: Watchman can't start sessions of it")
+	rc, err := fx.restart(fx.in)
+	require.NoError(t, err)
+	require.Equal(t, "failed", rc.Status)
+	assert.Equal(t, "agent_unguarded: Watchman can't start sessions of it; nothing was stopped", rc.Error)
+	assert.Equal(t, []string{"codex"}, fx.fake.agentChecks, "asked of the session's own agent")
+	assert.Empty(t, fx.fake.stops)
+	assert.Empty(t, fx.fake.startIns)
+	assert.Equal(t, before, rowOf())
+	assert.Equal(t, sessions, fx.count(`SELECT COUNT(*) FROM terminal_sessions`))
+
+	fx.fake.agentErr = nil
+	rc, err = fx.restart(fx.in)
+	appliedOn(t, rc, err, "an accepted agent")
+	assert.Equal(t, [][2]int64{{fx.in, 3}}, fx.fake.stops)
+	require.Len(t, fx.fake.startIns, 1)
+	assert.Equal(t, "codex", fx.fake.startIns[0].Agent)
+}
+
 // TestRestart_BriefNamesTheGoalChat: the restart brief names the chat it
 // came from.
 func TestRestart_BriefNamesTheGoalChat(t *testing.T) {
@@ -427,4 +463,11 @@ func TestRestart_StartFailsAfterStop(t *testing.T) {
 	assert.Equal(t, fx.in, fx.fake.startIns[1].ParentSessionID)
 	assert.True(t, fx.inTree(res.SessionID))
 	assert.Len(t, fx.fake.stops, 1, "nothing stopped twice")
+}
+
+// The agent argument's description names every registered session agent.
+func TestStartProjectSession_SchemaNamesTheAgents(t *testing.T) {
+	got := startProjectSessionTool(ToolDeps{}).InputSchema.Properties["agent"].Description
+	assert.Equal(t, agentkind.Choices("or")+"; empty = the default agent", got)
+	assert.Contains(t, got, "claude, codex")
 }

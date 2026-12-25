@@ -233,7 +233,9 @@ struct WatchmanReachedCard: View {
                         if report.offersFinish {
                             Button(WatchmanSessionCopy.finish, action: actions.finish).buttonStyle(.kitPrimary)
                         }
-                        Button(WatchmanSessionCopy.newGoal, action: actions.newGoal).buttonStyle(.kitSecondary)
+                        if let newGoal = actions.newGoal {
+                            Button(WatchmanSessionCopy.newGoal, action: newGoal).buttonStyle(.kitSecondary)
+                        }
                         Button(WatchmanSessionCopy.progress, action: model.openProgress).buttonStyle(.kitQuiet)
                     }
                     .controlSize(.small)

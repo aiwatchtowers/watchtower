@@ -94,6 +94,29 @@ final class SessionAgentTests: XCTestCase {
         )
     }
 
+    /// The id goes into a shell command: exactly the row's format, else a
+    /// lowercase canonical UUID.
+    func testSessionIDFormat() {
+        let own = AgentKind.opencode.session
+        let sample = "ses_0123456789abcdefABCDEFxyzZ"
+        XCTAssertTrue(own.isValidSessionID(sample))
+        let short = String(sample.dropLast())
+        let upper: String = "SES_" + String(sample.dropFirst(4))
+        let combining: String = String(sample.dropLast(2)) + "a\u{0301}"
+        let refused: [String] = [id, "", "ses_", short, sample + "0", upper, sample + "\n", short + "'", short + "é", combining]
+        for bad in refused {
+            XCTAssertFalse(own.isValidSessionID(bad), bad)
+        }
+        let minted = Set((0..<50).map { _ in own.newSessionID() })
+        XCTAssertEqual(minted.count, 50)
+        XCTAssertTrue(minted.allSatisfy(own.isValidSessionID))
+        for agent in [AgentKind.claude, .codex, AgentKind(registryID: "newagent")] {
+            XCTAssertTrue(agent.session.isValidSessionID(id))
+            XCTAssertTrue(TerminalLaunch.isValidSessionID(agent.session.newSessionID()))
+            XCTAssertFalse(agent.session.isValidSessionID(sample))
+        }
+    }
+
     /// An adapter calls only its own lookup, with what its agent reads.
     func testTranscriptLookupIsTheAdaptersOwn() throws {
         var calls: [String] = []
@@ -106,6 +129,13 @@ final class SessionAgentTests: XCTestCase {
         let copilot = AgentKind(registryID: "copilot").session
         XCTAssertTrue(try AgentKind.claude.session.transcriptExists(id: id, storedPath: "/x", home: home, in: lookups))
         XCTAssertFalse(try AgentKind.codex.session.transcriptExists(id: id, storedPath: "/r.jsonl", home: home, in: lookups))
+        // No lookup: nothing is asked, and its false says "not known".
+        XCTAssertFalse(try AgentKind.opencode.session.transcriptExists(id: id, storedPath: "/r", home: home, in: lookups))
+        XCTAssertTrue(AgentKind.claude.session.looksUpTranscripts)
+        XCTAssertTrue(AgentKind.codex.session.looksUpTranscripts)
+        XCTAssertTrue(copilot.looksUpTranscripts)
+        XCTAssertFalse(AgentKind.opencode.session.looksUpTranscripts)
+        XCTAssertFalse(AgentKind(registryID: "newagent").session.looksUpTranscripts)
         XCTAssertTrue(try copilot.transcriptExists(id: id, storedPath: nil, home: home, in: lookups))
         XCTAssertEqual(calls, ["claude \(id)", "codex \(id) /r.jsonl /Users/example/.codex", "copilot \(id) - /Users/example/.codex"])
     }

@@ -19,6 +19,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"watchtower/internal/agentkind"
 	"watchtower/internal/config"
 	"watchtower/internal/connectplay"
 	"watchtower/internal/connectwire"
@@ -252,7 +253,7 @@ func TestMCPWorkbenchMode_AgentFlagLabelsComments(t *testing.T) {
 	for _, bad := range []string{"shell", "Codex", "gemini"} {
 		mcpFlagAgent = bad
 		_, err = mcpModeOptions(cfg, database, "", nil)
-		assert.ErrorContains(t, err, "--agent must be claude, codex or copilot", bad)
+		assert.ErrorContains(t, err, "--agent must be "+agentkind.Choices("or"), bad)
 	}
 
 	mcpFlagAgent = "codex"

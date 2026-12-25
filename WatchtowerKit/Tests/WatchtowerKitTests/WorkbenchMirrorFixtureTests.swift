@@ -110,7 +110,7 @@ final class WorkbenchMirrorFixtureTests: XCTestCase {
             TerminalSessionState.Tone.knownValues.map(\.rawValue),
             ["green", "orange", "blue", "red", "secondary", "purple"]
         )
-        XCTAssertEqual(TerminalSessionState.Agent.knownValues.map(\.rawValue), ["claude_code", "codex_cli", "copilot"])
+        XCTAssertEqual(TerminalSessionState.Agent.knownValues.map(\.rawValue), ["claude_code", "codex_cli", "opencode", "copilot"])
         XCTAssertEqual(OwnerAsk.Kind.knownValues.map(\.rawValue), ["review", "check", "question"])
         XCTAssertEqual(OwnerAsk.Status.knownValues.map(\.rawValue), ["open", "answered", "delivered", "withdrawn"])
         XCTAssertEqual(OwnerAsk.WithdrawnReason.knownValues.map(\.rawValue), ["agent", "superseded"])
@@ -409,6 +409,19 @@ final class WorkbenchMirrorFixtureTests: XCTestCase {
         XCTAssertEqual(session.stateTone, .green)
         XCTAssertEqual(session.openAsks, 0)
         XCTAssertNil(session.oldestAskID)
+    }
+
+    /// A `watch_issue` code this phone does not know (here `lost`, and a
+    /// phone from before it): the text is the Mac's, so the row still reads.
+    func testTerminalSessionWithANewWatchIssueCodeDecodes() throws {
+        for code in ["lost", "future"] {
+            var json = try object("terminal_session")
+            json["watch_issue"] = code
+            json["watch_help"] = "help from the Mac"
+            let session = try TerminalSessionState.decode(payload: try data(json))
+            XCTAssertEqual(session.watchIssue, code)
+            XCTAssertEqual(session.watchHelp, "help from the Mac")
+        }
     }
 
     /// A record from a Mac older than G5 has no `watch_issue`: it still

@@ -108,8 +108,8 @@ final class AutomationEditorChatSurfaceTests: XCTestCase {
         XCTAssertTrue(done)
         XCTAssertEqual(mock.toolModes, [nil])
         XCTAssertFalse(spec.systemPrompt().contains("=== AGENT ACTIONS ==="))
-        XCTAssertTrue(spec.systemPrompt().contains("Tell the owner it needs Claude, Codex or GitHub Copilot."))
-        XCTAssertEqual(AutomationEditorChatSurface.unavailableHelp(), "Needs Claude, Codex or GitHub Copilot")
+        XCTAssertTrue(spec.systemPrompt().contains("Tell the owner it needs Claude, Codex, OpenCode or GitHub Copilot."))
+        XCTAssertEqual(AutomationEditorChatSurface.unavailableHelp(), "Needs Claude, Codex, OpenCode or GitHub Copilot")
     }
 
     /// GitHub Copilot is a CLI child: the editor chat has its tools there.

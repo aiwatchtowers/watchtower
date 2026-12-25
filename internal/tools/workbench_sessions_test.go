@@ -15,9 +15,11 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"watchtower/internal/agentbus"
+	"watchtower/internal/agentkind"
 	"watchtower/internal/aiconsent/aiconsenttest"
 	"watchtower/internal/db"
 	"watchtower/internal/devpack"
+	_ "watchtower/internal/harness/all"
 	"watchtower/internal/workbenchfiles"
 )
 
@@ -132,6 +134,13 @@ func TestStartSessionRunsInTheNamedFolder(t *testing.T) {
 	_, err = proposeIn(t, outside, fx.a, "start_session", fmt.Sprintf(`{"folder":%q,"brief":"b","reason":"r"}`, home.Name))
 	assert.Equal(t, "start_session needs a Watchtower terminal session", refusal(t, err))
 	assert.Len(t, w.args, 2, "a refused call starts nothing")
+}
+
+// The agent argument's schema text names every registered agent.
+func TestStartSessionSchemaNamesTheAgents(t *testing.T) {
+	schema := NewStartSession(nil, SessionDeps{}).InputSchema
+	require.Contains(t, schema.Properties, "agent")
+	assert.Equal(t, agentkind.Choices("or")+" (default: this session's agent)", schema.Properties["agent"].Description)
 }
 
 func TestStartSessionBriefStartsWithTheHeader(t *testing.T) {

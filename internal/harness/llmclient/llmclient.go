@@ -64,6 +64,9 @@ type Options struct {
 	// runs before a workspace exists too, so a module that keeps files of
 	// its own in the workspace uses a throw-away folder for it.
 	ConnectionTest bool
+	// MaxTurns caps the model turns of an agent client's call (AUTO-08); 0 =
+	// no cap. A transport whose Caps.TurnCap is "none" ignores it.
+	MaxTurns int
 }
 
 // ModelsFor is the light and strong model of provider id's generator under o.
@@ -85,8 +88,9 @@ func (o Options) ModelFor(id string) string {
 // Options that the module cannot honour is ignored: its Caps say so.
 type Builder interface {
 	NewGenerator(o Options) digest.Generator
-	// NewQuerier also answers the turns of a chat session (chat.TurnBackend
-	// replays the history into each).
+	// NewQuerier also answers the turns of a chat session (chat.NewTurnBackend
+	// replays the history into each, or into a new session only when the
+	// client can keep one).
 	NewQuerier(o Options) ai.Provider
 	// NewAgentClient is the headless child of one automation agent() call,
 	// a background role whoever started the run, with its cleanup.

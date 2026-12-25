@@ -271,6 +271,43 @@ final class TerminalCenterSubmitTests: XCTestCase {
         XCTAssertEqual(center.answerHints[s.id], .typed)
     }
 
+    /// The events were lost between an answer's paste and its Return: the
+    /// drawer and the pane's bar say to look at the terminal first, and the
+    /// owner's Return ends the bar although every key there may answer a
+    /// dialog. At an approval prompt a Return is the prompt's: the bar stays.
+    func testATypedAnswersBarWithLostEventsSaysToLookAndEndsOnTheReturn() async throws {
+        let (p, s, askID) = try await runningCodexSession()
+        let vm = makeVM()
+        var lost = false
+        var approval = false
+        vm.asks.eventsLost = { _ in lost }
+        center.eventsLost = { _ in lost }
+        center.inputAnswersDialog = { _ in lost || approval }
+        processes[0].host.pause = { _ in lost = true }
+        let ask = try await pickedAsk(vm, project: p, id: askID)
+
+        let delivery = await vm.asks.answer(ask)
+
+        XCTAssertEqual(delivery, .typed)
+        let notice = try XCTUnwrap(vm.asks.answerNotices[askID])
+        let look = "Answer typed, not sent. \(WorkchatOutgoing.lookFirst)"
+        XCTAssertEqual(vm.asks.noticeText(notice, ask: ask), look)
+        let hint = SessionLineHint(center: center, session: s, asks: vm.asks)
+        XCTAssertNoThrow(try hint.inspect().find(text: look))
+        XCTAssertEqual(OwnerAsksViewModel.pastedNote(into: .codex, besideText: false, eventsLost: true),
+                       "Pasted into Codex, not sent. \(WorkchatOutgoing.lookFirst)")
+
+        (lost, approval) = (false, true)
+        processes[0].onOwnerInput?([0x0D])
+        XCTAssertEqual(center.answerHints[s.id], .typed, "the Return answered the approval prompt")
+
+        (lost, approval) = (true, false)
+        processes[0].onOwnerInput?([0x1B, 0x5B, 0x42])
+        XCTAssertEqual(center.answerHints[s.id], .typed, "an arrow key submits nothing")
+        processes[0].onOwnerInput?([0x0D])
+        XCTAssertNil(center.answerHints[s.id])
+    }
+
     // MARK: - Owner-draft tracking
 
     /// The keys the capture saw, read under each profile: Codex's newline

@@ -14,6 +14,12 @@
       "wire_agent": "codex_cli"
     },
     {
+      "kind": "opencode",
+      "label": "opencode",
+      "display_name": "OpenCode",
+      "wire_agent": "opencode"
+    },
+    {
       "kind": "copilot",
       "label": "copilot-cli",
       "display_name": "Copilot",
@@ -112,6 +118,33 @@
       "claude_session_files": false,
       "wake": false,
       "native_route": ""
+    },
+    "opencode": {
+      "state_events": [
+        "UserPromptSubmit",
+        "PostToolUse",
+        "PermissionRequest",
+        "Interrupt",
+        "Stop"
+      ],
+      "failure_signal": "none",
+      "interrupt_signal": "none",
+      "idle_signal": false,
+      "permission_wait": false,
+      "midturn_input": true,
+      "phone_input": true,
+      "elicitation": false,
+      "registry_probe": false,
+      "compressed_transcript": false,
+      "subagent_feed": true,
+      "analytics": true,
+      "launch_hooks": true,
+      "background_tasks": false,
+      "app_session_id": true,
+      "analytics_context": false,
+      "claude_session_files": false,
+      "wake": false,
+      "native_route": ""
     }
   },
   "v": 1,
@@ -190,7 +223,8 @@
         },
         "launch_via_cli": false,
         "assistant_connectors": true,
-        "quota": true
+        "quota": true,
+        "unguarded": false
       },
       "setup": {
         "version": null,
@@ -371,7 +405,8 @@
         },
         "launch_via_cli": true,
         "assistant_connectors": false,
-        "quota": true
+        "quota": true,
+        "unguarded": false
       },
       "setup": {
         "version": null,
@@ -490,7 +525,8 @@
         },
         "launch_via_cli": false,
         "assistant_connectors": false,
-        "quota": false
+        "quota": false,
+        "unguarded": false
       },
       "setup": {
         "version": null,
@@ -514,6 +550,150 @@
         "delete": "",
         "permission_prompt": "",
         "not_found_reason": ""
+      }
+    },
+    {
+      "id": "opencode",
+      "label": "opencode",
+      "display_name": "OpenCode",
+      "product_name": "OpenCode",
+      "tag": "OpenCode",
+      "icon": "curlybraces",
+      "tint": "green",
+      "docs_url": "https://opencode.ai/docs/",
+      "wire_agent": "opencode",
+      "roles": {
+        "session": true,
+        "llm": true
+      },
+      "caps": {
+        "session": {
+          "state_events": [
+            "UserPromptSubmit",
+            "PostToolUse",
+            "PermissionRequest",
+            "Interrupt",
+            "Stop"
+          ],
+          "failure_signal": "none",
+          "interrupt_signal": "none",
+          "idle_signal": false,
+          "permission_wait": false,
+          "midturn_input": true,
+          "phone_input": true,
+          "elicitation": false,
+          "registry_probe": false,
+          "compressed_transcript": false,
+          "subagent_feed": true,
+          "analytics": true,
+          "launch_hooks": true,
+          "background_tasks": false,
+          "app_session_id": true,
+          "analytics_context": false,
+          "claude_session_files": false,
+          "wake": false,
+          "native_route": ""
+        },
+        "llm": {
+          "tools": "watchtower",
+          "tool_events": true,
+          "text_stream": "token",
+          "usage": "split",
+          "cost_reported": true,
+          "images": true,
+          "pdfs": false,
+          "web_search": false,
+          "read_folder": "none",
+          "turn_cap": "counted",
+          "interrupt": "in_turn",
+          "warm_session": true,
+          "claude_ai_tools": false,
+          "reserve_peer": "",
+          "quota": false,
+          "connect": "none",
+          "chat_gate": false,
+          "assistant_connectors": false
+        },
+        "launch_via_cli": true,
+        "assistant_connectors": false,
+        "quota": false,
+        "unguarded": true,
+        "prepares_session": true,
+        "hook_plugin": true
+      },
+      "setup": {
+        "version": null,
+        "install": {
+          "brew_cask": null,
+          "npm": "@opencode/cli",
+          "native": "curl -fsSL https://opencode.ai/v2/install | bash"
+        },
+        "login": {
+          "argv": [
+            "opencode",
+            "auth",
+            "login"
+          ]
+        },
+        "path_key": "agents.opencode.path",
+        "login_help": {
+          "argv": [
+            "opencode",
+            "auth",
+            "login",
+            "--help"
+          ],
+          "text": "opencode auth login"
+        },
+        "updates": {
+          "brew_formula": {
+            "command": "brew upgrade opencode"
+          },
+          "native": {
+            "args": [
+              "upgrade"
+            ]
+          },
+          "npm": {
+            "command": "npm install -g @opencode/cli@latest"
+          }
+        }
+      },
+      "session": {
+        "input": {
+          "submit": "\r",
+          "newline": "\n",
+          "settle_ms": 500,
+          "exact_draft": true,
+          "paste_settle_ms": 150
+        },
+        "transcript_lookup": "none",
+        "worktree_dir": "",
+        "settings_dirs": [
+          ".opencode"
+        ],
+        "env_scrub": [
+          "OPENCODE_SESSION_ID"
+        ],
+        "path_probe_dirs": [
+          ".opencode/bin/"
+        ],
+        "session_id": {
+          "prefix": "ses_",
+          "random": 26
+        }
+      },
+      "launch_pending": "",
+      "plan_usage": {
+        "has_usage": false,
+        "notify": false,
+        "surface_breakdown": false
+      },
+      "copy": {
+        "not_installed": "OpenCode 2 is needed — install it, run `opencode upgrade` if you have an older one, or set agents.opencode.path in Watchtower's config, then try again.",
+        "delete": "Its process stops and it leaves the list. OpenCode's own session record is kept.",
+        "permission_prompt": "OpenCode is waiting for your answer in its terminal.",
+        "not_found_reason": "agent_not_found"
       }
     },
     {
@@ -582,7 +762,8 @@
         },
         "launch_via_cli": true,
         "assistant_connectors": false,
-        "quota": false
+        "quota": false,
+        "unguarded": false
       },
       "setup": {
         "version": null,

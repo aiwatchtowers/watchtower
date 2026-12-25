@@ -59,7 +59,7 @@ The credential guard is the static scan `TestPlanUsage01_NoClaudeCredentialReade
 
 **Status:** Enforced
 
-**Observable:** Every model call made by a Watchtower Go process produces exactly one `llm_calls` row (or one spool line the daemon imports once), recorded by the leaf implementation that holds the provider's numbers; wrappers add none. Every process start and every HTTP request in an LLM-endpoint package sits in a function that records into `internal/llmusage`, or is listed with a reason as not a model call. A failed ledger write never changes the call's result. One provider label per backend: `claude`, `codex`, `ollama` (plain Ollama and runtime B). `http` is retired: runtime B wrote it until 2026-11-06, those rows stay as they are, and a reader that takes the provider maps a stored `http` to `ollama` through `providers.LedgerLabel` (today the `usage llm` spool reader; the report has no provider column).
+**Observable:** Every model call made by a Watchtower Go process produces exactly one `llm_calls` row (or one spool line the daemon imports once), recorded by the leaf implementation that holds the provider's numbers; wrappers add none. Every process start and every HTTP request in an LLM-endpoint package sits in a function that records into `internal/llmusage`, or is listed with a reason as not a model call. A failed ledger write never changes the call's result. One provider label per backend: `claude`, `codex`, `ollama` (plain Ollama and runtime B), `opencode`. `http` is retired: runtime B wrote it until 2026-11-06, those rows stay as they are, and a reader that takes the provider maps a stored `http` to `ollama` through `providers.LedgerLabel` (today the `usage llm` spool reader; the report has no provider column).
 
 **Why locked:** The Usage screen and Home's AI spend are only trustworthy if a new feature cannot bypass the ledger by forgetting to opt in; an unrecorded leaf is a silent undercount.
 
@@ -68,7 +68,7 @@ The credential guard is the static scan `TestPlanUsage01_NoClaudeCredentialReade
 - `internal/llmusage/leaves_test.go::TestLLMUsageLeavesCatchesNewLeaf` (the checker itself)
 - `internal/agentloop/agentloop_llmusage_test.go::TestLLMUSAGE01_AgentloopRecordsOllamaLabel`, `internal/providers/ledger_label_test.go::TestLLMUSAGE01_LedgerLabelHTTPReadsAsOllama`, `cmd/usage_llm_test.go::TestLLMUSAGE01_UsageLLMSpoolHTTPReadsAsOllama` (provider labels, N3)
 - `internal/llmusage/tokens_test.go::TestLLMUSAGE01_CallTokenKeysStayFlat` (the embedded token block keeps the spool line's keys)
-- per-leaf tests in `internal/digest`, `internal/harness/codex`, `internal/harness/ollama`, `internal/ai`, `internal/agentloop` and `internal/chat` (one fake response with known usage gives one row with the right split)
+- per-leaf tests in `internal/digest`, `internal/harness/codex`, `internal/harness/ollama`, `internal/harness/opencode` (`TestOpenCodeLLMUSAGE01_EachTurnRecordsOnce`: every turn whose prompt was sent, failed ones too), `internal/ai`, `internal/agentloop` and `internal/chat` (one fake response with known usage gives one row with the right split)
 
 **Locked since:** 2026-10-28
 

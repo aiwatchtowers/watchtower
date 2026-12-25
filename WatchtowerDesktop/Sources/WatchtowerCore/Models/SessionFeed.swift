@@ -289,10 +289,13 @@ package struct SessionFeedPayload: Decodable, Sendable {
     /// Each Claude Code conversation's transcript directory (the folder's or a worktree's project); empty from a
     /// `--subagent` read, a Codex session or an older CLI.
     package var transcriptDirs: [String: String]
+    /// The conversations of which an `--after` read's `entries` hold everything there is: what the store holds of
+    /// them is replaced, not added to. Empty otherwise and from an older CLI.
+    package var replaced: [String]
 
     private enum CodingKeys: String, CodingKey {
         case sessionID = "session_id"
-        case cursor, entries, subagents, activity, live, before
+        case cursor, entries, subagents, activity, live, before, replaced
         case liveOK = "live_ok", liveError = "live_error", transcriptDirs = "transcript_dirs"
     }
 
@@ -308,5 +311,6 @@ package struct SessionFeedPayload: Decodable, Sendable {
         liveError = try c.decodeIfPresent(String.self, forKey: .liveError)
         before = try c.decodeIfPresent(String.self, forKey: .before) ?? ""
         transcriptDirs = try c.decodeIfPresent([String: String].self, forKey: .transcriptDirs) ?? [:]
+        replaced = try c.decodeIfPresent([String].self, forKey: .replaced) ?? []
     }
 }

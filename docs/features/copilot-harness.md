@@ -146,7 +146,7 @@ Not observed: a line sent during a text-only answer, during an MCP call or at th
 - **A session stopped between its first `sessionStart` and its events file** has a mark and nothing to resume: Copilot's error, then **Start fresh**.
 - **Permission state.** A call that the owner's own allow rules let through sends the same `PermissionRequest` as a real dialog, so the row says "Needs approval" until the tool ends. Calls to our own MCP server are left out.
 - **Commits.** Watchman's history knows an agent's commit by Copilot's co-author trailer. With `include_coauthor` off, the commit is taken for the owner's.
-- **Managed Macs.** The "Needs Claude, Codex or GitHub Copilot" texts list every provider with tools, so they can name one that the organization's policy blocks.
+- **Managed Macs.** The "Needs Claude, Codex, OpenCode or GitHub Copilot" texts list every provider with tools, so they can name one that the organization's policy blocks.
 - No turn failure is read from a session, and there is no idle notice, live subagent view or context measurement.
 
 ## Checked live, and not

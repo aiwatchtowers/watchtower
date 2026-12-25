@@ -29,7 +29,7 @@ var keyDocs = map[string]KeyDoc{
 	KeyAllowAutomationShell: {Type: "boolean", Default: "true",
 		Effect: "Whether automations may run shell commands."},
 	KeyAllowedAIProviders: {Type: "array of strings", Default: "not set: every provider",
-		Effect: "Which AI providers may be used: claude, codex, ollama, copilot. A forbidden provider is never a fallback."},
+		Effect: "Which AI providers may be used: claude, codex, ollama, opencode, copilot. A forbidden provider is never a fallback."},
 	KeyAllowClaudeAITools: {Type: "boolean", Default: "true",
 		Effect: "Whether the chat may offer claude.ai publishing and connectors."},
 	KeyPurgeRevokedData: {Type: "boolean", Default: "not set: the person's own setting",

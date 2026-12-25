@@ -90,7 +90,7 @@ checked), so the sidecar never has two writers. Refusals print classes only.
 | `hub recording progress --upload <id> --phase transcribing\|diarizing\|summarizing [--percent N]` (tests and the lock-free path; Desktop uses the socket op) | `upload_id`, `status`, `phase`, `percent` |
 | `service install\|uninstall\|status` (phase 2, `cmd/service.go`; install/uninstall are owner verbs) | `manager`, `installed`, `running`, `linger` (null on darwin or without `loginctl`) |
 
-`watchtower workbench session start --workbench N [--target T] [--agent claude|codex|copilot] [--place folder|worktree|auto]
+`watchtower workbench session start --workbench N [--target T] [--agent claude|codex|opencode|copilot] [--place folder|worktree|auto]
 [--title T] [--automation-run R] [--brief-stdin] --json` answers at once (instant start, `session_id`, `state`,
 `folder_path`, `worktree_branch`) and a detached hidden `workbench session finish` places and launches the row in
 `session-host`. The first prompt comes on stdin only (`--brief-stdin`) and reaches the finish over an inherited pipe. A

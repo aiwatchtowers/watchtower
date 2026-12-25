@@ -50,4 +50,89 @@ extension WorkbenchesViewModelSessionsTests {
         let count = try await pool.read { try Int.fetchOne($0, sql: "SELECT COUNT(*) FROM terminal_sessions") }
         XCTAssertEqual(count, 0, "no row for a refused start")
     }
+
+    /// A run that ended without the record of its start is not a failed resume:
+    /// the row is started again as it is.
+    func testALaunchThatIsNotRecordedIsNoFailedResume() async throws {
+        let preparing = try XCTUnwrap(AgentKind.allCases.first { $0.row?.caps.preparesSession == true })
+        let p = try await workbenchWithFolder()
+        for (record, failed) in [(SessionRunRecord.missing, false), (.recorded, true), (.unknown, true)] {
+            let row = try await insertSession(.init(
+                projectID: p, kind: XCTUnwrap(TerminalSession.Kind(rawValue: preparing.rawValue)), title: "s", folderPath: acme,
+                agentSessionID: XCTUnwrap(preparing.session.newSessionID())
+            ))
+            let vm = makeVM() // sets the center's own `agentLaunchArgs`
+            center.agentLaunchArgs = { _, _, _ in AgentLaunchArgs(binary: "/Users/example/bin/agent", pathPrepend: "", args: []) }
+            await vm.open(row)
+            clock += 1
+            XCTAssertEqual(launches.last?.rowID, row.id)
+            processes.last?.runRecord = record
+            processes.last?.exit(GoSessionStartContract.runNotMarkedExit)
+            XCTAssertEqual(vm.resumeFailed.contains(row.id), failed, "\(record)")
+        }
+    }
+
+    /// A background reopen the Desktop launches itself is confirmed by the
+    /// run's mark too; one that never reached the host is a failure, a run
+    /// still going unmarked after the last look is running.
+    func testABackgroundReopenIsConfirmedByTheRunsMark() async throws {
+        let preparing = try XCTUnwrap(AgentKind.allCases.first { $0.row?.caps.preparesSession == true })
+        let p = try await workbenchWithFolder()
+        let cases: [(SessionRunRecord, WorkbenchesViewModel.TargetStartError?)] = [
+            (.missing, .failed(GoSessionStartContract.runNotMarkedReason)), (.unreached, .failed(GoSessionStartWait.noReason)),
+            (.recorded, nil), (.pending, nil)
+        ]
+        for (record, want) in cases {
+            let row = try await insertSession(.init(
+                projectID: p, kind: XCTUnwrap(TerminalSession.Kind(rawValue: preparing.rawValue)), title: "s", folderPath: acme,
+                agentSessionID: XCTUnwrap(preparing.session.newSessionID())
+            ))
+            let vm = makeVM() // sets the center's own `agentLaunchArgs`
+            center.agentLaunchArgs = { _, _, _ in AgentLaunchArgs(binary: "/Users/example/bin/agent", pathPrepend: "", args: []) }
+            newRunRecord = .pending
+            var looks = 0
+            vm.startConfirmationSleep = { [weak self] _ in
+                looks += 1
+                if looks == 2 { self?.processes.last?.runRecord = record }
+            }
+            var thrown: WorkbenchesViewModel.TargetStartError?
+            do {
+                _ = try await vm.resume(row, placement: .background)
+            } catch let error as WorkbenchesViewModel.TargetStartError {
+                thrown = error
+            }
+            XCTAssertEqual(thrown, want, "\(record)")
+            XCTAssertEqual(looks, record == .pending ? WorkbenchesViewModel.startConfirmationPolls : 2, "\(record)")
+        }
+    }
+
+    /// A session closed or deleted while its start is being confirmed is not
+    /// a started one.
+    func testASessionClosedDuringTheConfirmationIsNotStarted() async throws {
+        let preparing = try XCTUnwrap(AgentKind.allCases.first { $0.row?.caps.preparesSession == true })
+        let p = try await workbenchWithFolder()
+        for deletes in [false, true] {
+            let row = try await insertSession(.init(
+                projectID: p, kind: XCTUnwrap(TerminalSession.Kind(rawValue: preparing.rawValue)), title: "s", folderPath: acme,
+                agentSessionID: XCTUnwrap(preparing.session.newSessionID())
+            ))
+            let vm = makeVM()
+            center.agentLaunchArgs = { _, _, _ in AgentLaunchArgs(binary: "/Users/example/bin/agent", pathPrepend: "", args: []) }
+            newRunRecord = .pending
+            var looks = 0
+            vm.startConfirmationSleep = { [weak self] _ in
+                looks += 1
+                guard looks == 2 else { return }
+                if deletes { await vm.delete(row) } else { await self?.center.close(sessionID: row.id) }
+            }
+            var thrown: WorkbenchesViewModel.TargetStartError?
+            do {
+                _ = try await vm.resume(row, placement: .background)
+            } catch let error as WorkbenchesViewModel.TargetStartError {
+                thrown = error
+            }
+            XCTAssertEqual(thrown, .closedElsewhere, "deletes: \(deletes)")
+            XCTAssertEqual(looks, 2)
+        }
+    }
 }

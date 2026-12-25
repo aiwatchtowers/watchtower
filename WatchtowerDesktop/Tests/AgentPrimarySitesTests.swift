@@ -203,7 +203,7 @@ final class AgentPrimarySitesTests: XCTestCase {
         let path = dir.appendingPathComponent("config.yaml").path
         try "ai: {provider: claude}\n".write(toFile: path, atomically: true, encoding: .utf8)
         let config = ConfigService(configPath: path)
-        XCTAssertEqual(AgentChoicePresentation.defaultAgentChoices(current: config.workbenchDefaultAgent), [.claude, .codex, .copilot])
+        XCTAssertEqual(AgentChoicePresentation.defaultAgentChoices(current: config.workbenchDefaultAgent), [.claude, .codex, .opencode, .copilot])
         config.workbenchDefaultAgent = .copilot
         XCTAssertNil(AgentKind.copilot.launchRefusal)
         try config.save()

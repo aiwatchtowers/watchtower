@@ -95,9 +95,10 @@ package enum OnboardingAgentCheck {
     /// tested in parallel, each through the executable Go located.
     package static func run(_ probes: OnboardingAgentProbes) async -> OnboardingAgentCheckResult {
         var result = OnboardingAgentCheckResult()
+        let offered = OnboardingAgentChoice.offered
         let configured = probes.configuredProvider?.trimmingCharacters(in: .whitespaces) ?? ""
         // Any provider without a tile: no agent kind, or a known one that cannot start yet.
-        if !configured.isEmpty, !Agent.launchable.contains(where: { $0.rawValue == configured }) {
+        if !configured.isEmpty, !offered.contains(where: { $0.rawValue == configured }) {
             let answer = await probes.test(nil, nil)
             result.otherProvider = Agent(rawValue: configured)?.displayName ?? AIModelCatalog.fallbackDisplayName(configured)
             if !answer.ok {
@@ -116,7 +117,7 @@ package enum OnboardingAgentCheck {
     package static func runTiles(_ probes: OnboardingAgentProbes) async -> OnboardingAgentCheckResult {
         var result = OnboardingAgentCheckResult()
         let outcomes = await withTaskGroup(of: AgentOutcome.self) { group in
-            for agent in Agent.launchable {
+            for agent in OnboardingAgentChoice.offered {
                 group.addTask { await check(agent, probes) }
             }
             var all: [AgentOutcome] = []

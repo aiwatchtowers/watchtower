@@ -168,6 +168,9 @@ final class TerminalLaunchCodexTests: XCTestCase {
         XCTAssertEqual(try JSONDecoder().decode(AgentLaunchArgs.self, from: Data(json.utf8)),
                        AgentLaunchArgs(binary: "/opt/codex", pathPrepend: "/opt", args: ["-c", "a=b"]))
         XCTAssertThrowsError(try JSONDecoder().decode(AgentLaunchArgs.self, from: Data(#"{"error":"codex_not_found"}"#.utf8)))
+        let flags = #"{"binary":"/opt/a","path_prepend":"","args":[],"session_flag":"-s","prompt_flag":"-p","env":["A=b c"]}"#
+        XCTAssertEqual(try JSONDecoder().decode(AgentLaunchArgs.self, from: Data(flags.utf8)),
+                       AgentLaunchArgs(binary: "/opt/a", pathPrepend: "", args: [], sessionFlag: "-s", promptFlag: "-p", env: ["A=b c"]))
     }
 
     // MARK: - Running the command

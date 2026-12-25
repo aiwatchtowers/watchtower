@@ -651,6 +651,7 @@ struct SessionChatView: View {
                     working: workingForInput,
                     holdsUntilIdle: workchat.holdsUntilIdle,
                     holdPreview: workchat.holdPreview(for: line.id),
+                    eventsLost: workchat.eventsLost,
                     onSendTogether: { Task { await workchat.sendTogether(line.id) } },
                     onCancel: { workchat.cancel(line.id) },
                     onShowTerminal: showInTerminal
@@ -679,7 +680,7 @@ struct SessionChatView: View {
         guard let toID = message.toSessionID, let receiver = vm.session(toID, projectID: projectID) else { return nil }
         let state = vm.sessionState(receiver)
         let hold = PeerBubblePresentation.Hold.of(
-            receiverNeedsApproval: state.kind == .needsApproval,
+            receiverNeedsApproval: state.kind == .needsApproval, receiverEventsLost: state.eventsLost,
             receiverWorking: state.kind == .working || state.kind == .background)
         return PeerBubblePresentation.waiting(title: receiver.title, hold: hold,
                                               daemonRunning: !appState.readinessCenter.daemonDown)

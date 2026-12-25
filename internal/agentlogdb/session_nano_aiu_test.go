@@ -28,8 +28,7 @@ func TestMigration00007_SessionNanoAIU(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, old.Close())
 
-	d, err := Open(path)
-	require.NoError(t, err)
+	d := openUpTo(t, path, 7) // at 7: a later migration is not this Down's
 	t.Cleanup(func() { _ = d.Close() })
 	var aiu sql.NullInt64
 	require.NoError(t, d.QueryRow(`SELECT reported_nano_aiu FROM agent_log_sessions WHERE session_uuid = 's1'`).Scan(&aiu))

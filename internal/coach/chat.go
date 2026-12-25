@@ -91,7 +91,7 @@ func ValidateChatProposal(ctx context.Context, d *db.DB, e ChatEdit, env Env) (d
 		}
 	}
 	key := keyOf(dest, e.WorkbenchID, e.PromptID, e.Skill)
-	cur, err := ReadText(d, env, key.dest, key.wb, key.prompt, key.skill)
+	cur, err := ReadText(d, env, dest, key.wb, key.prompt, key.skill)
 	if err != nil {
 		return db.CoachProposal{}, readRefusal(err, key.skill)
 	}
@@ -138,7 +138,7 @@ func ValidateChatProposal(ctx context.Context, d *db.DB, e ChatEdit, env Env) (d
 		}
 	}
 	evidence, sources := chatEvidence(e.Evidence)
-	return db.CoachProposal{Origin: "chat", Fingerprint: fp, Kind: e.Kind, Destination: key.dest,
+	return db.CoachProposal{Origin: "chat", Fingerprint: fp, Kind: e.Kind, Destination: dest,
 		WorkbenchID: key.wb, PromptID: key.prompt, Skill: key.skill, Title: title, Why: why, Metric: e.Metric,
 		Signal: e.Signal, SignalArg: e.SignalArg, BeforeText: cur.Text, AfterText: after, Evidence: evidence,
 		Sources: sources}, nil
@@ -249,7 +249,8 @@ func readRefusal(err error, skill string) error {
 		errors.Is(err, errSkillInTwoFolders), errors.Is(err, errSkillFolderUnreadable), errors.Is(err, errInstructionsFolderMissing),
 		errors.Is(err, errClaudeMDNotRegular), errors.Is(err, errClaudeMDTooBig),
 		errors.Is(err, errSettingsNotRegular), errors.Is(err, errSettingsInvalid),
-		errors.Is(err, errWorkflowNotFound), errors.Is(err, errRepoFolderNotFound):
+		errors.Is(err, errWorkflowNotFound), errors.Is(err, errRepoFolderNotFound),
+		errors.Is(err, errFolderUnknown):
 		return refusal(err.Error())
 	}
 	return err
@@ -297,15 +298,22 @@ func chatEvidence(cited []string) ([]db.CoachEvidence, int) {
 
 // ReadText is the destination's current text, read the way Accept reads it.
 func ReadText(d *db.DB, env Env, dest string, wb int64, prompt, skill string) (CurrentText, error) {
-	a := &Applier{DB: d, Home: env.Home, CodexHome: env.CodexHome, Getenv: env.Getenv, RepoState: env.RepoState}
+	a := &Applier{DB: d, Home: env.Home, CodexHome: env.CodexHome, LoginEnv: env.LoginEnv, Getenv: env.Getenv,
+		RepoState: env.RepoState}
 	return a.readCurrent(db.CoachProposal{Destination: dest, WorkbenchID: wb, PromptID: prompt, Skill: skill})
 }
+
+// IsFolderUnknown reports whether a ReadText error says that the agent's
+// folder is a guess and lacks the file: neither there nor absent.
+func IsFolderUnknown(err error) bool { return errors.Is(err, errFolderUnknown) }
 
 // IsMissing reports whether a ReadText error only says the destination's
 // file does not exist (a skill, the Codex rules file, workflow.md, a module
 // instruction file whose folder is missing, in the workbench folder or, on
-// the pull-request route, on the default branch): a reader may show such a file
-// as absent. A refused read (a symlink, too large, not text) is not missing.
+// the pull-request route, on the default branch): a reader may show such a
+// file as absent. A refused read (a symlink, too large, not
+// text) is not missing, nor is a file not found in a folder that is a guess
+// (errFolderUnknown): the real folder may have it.
 func IsMissing(err error) bool {
 	return errors.Is(err, errSkillNotFound) || errors.Is(err, errCodexRulesMissing) || errors.Is(err, errWorkflowNotFound) ||
 		errors.Is(err, errInstructionsFolderMissing) || errors.Is(err, ErrParentMissing)

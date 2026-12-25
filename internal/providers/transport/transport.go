@@ -3,7 +3,8 @@
 // a caller states what it needs up front instead of probing a client for
 // optional setters. It is an adapter package (LLMTRANSPORT-01): it may name
 // the transports, and it imports the adapter packages to build their
-// clients; a module that builds its own (llmclient.Builder) is not named here. It lives under internal/providers, not in it, because every
+// clients; a module that builds its own (llmclient.Builder) is not named
+// here. It lives under internal/providers, not in it, because every
 // adapter imports internal/providers. The constructors that need the cmd
 // wiring (chat backends, the automation agent() runner) are in
 // cmd/transport_wiring.go.

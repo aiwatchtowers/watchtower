@@ -92,10 +92,12 @@ final class AgentSessionCapsTests: XCTestCase {
     /// Analytics' caption names the agents whose transcripts record no
     /// context breakdown, from the capability rows; nil when every one does.
     func testContextNotMeasuredCaption() {
-        XCTAssertEqual(AgentSessionCaps.contextNotMeasuredCaption(), "Not measured for Codex and Copilot sessions.")
+        XCTAssertEqual(AgentSessionCaps.contextNotMeasuredCaption(), "Not measured for Codex, OpenCode and Copilot sessions.")
         let all = AgentSessionCaps(midturnInput: false, phoneInput: false, permissionWait: false, idleSignal: false,
                                    elicitation: false, analyticsContext: true)
         XCTAssertNil(AgentSessionCaps.contextNotMeasuredCaption { _ in all })
+        XCTAssertEqual(AgentSessionCaps.contextNotMeasuredCaption { $0 == .codex ? .of($0) : all },
+                       "Not measured for Codex sessions.")
     }
     func testSubscriptionCapabilitiesMatchPublishedContracts() throws {
         let legacy = AgentKind.claude.session.subscriptionUsage
@@ -118,8 +120,18 @@ final class AgentSessionCapsTests: XCTestCase {
         XCTAssertFalse(scoped.sendsNotifications)
         XCTAssertEqual(PlanUsageProvider.codex.subscription.title, scoped.title)
 
+        var withoutPlan: [String] = []
         for kind in AgentKind.allCases {
             let row = try XCTUnwrap(AgentFixtures.row(kind.rawValue), kind.rawValue)
+            guard row.hasPlanUsage else {
+                // No plan contract to show: no plan surface lists the agent.
+                XCTAssertNil(PlanUsageProvider(rawValue: kind.rawValue), kind.rawValue)
+                XCTAssertFalse(PlanUsageProvider.allCases.contains { $0.rawValue == kind.rawValue }, kind.rawValue)
+                let screen = PlansScreenPresentation(statuses: [:], now: Date())
+                XCTAssertFalse(screen.providers.contains { $0.id.rawValue == kind.rawValue }, kind.rawValue)
+                withoutPlan.append(kind.rawValue)
+                continue
+            }
             let usage = kind.session.subscriptionUsage
             // An agent without a plan contract reads as an empty compact card titled by its id.
             XCTAssertEqual(usage.title, row.planTitle.isEmpty ? kind.rawValue : row.planTitle, kind.rawValue)
@@ -132,6 +144,7 @@ final class AgentSessionCapsTests: XCTestCase {
             XCTAssertEqual(usage.tint, row.tint, kind.rawValue)
             XCTAssertEqual(usage.icon, row.icon, kind.rawValue)
         }
+        XCTAssertEqual(withoutPlan, ["opencode", "copilot"], "Claude and Codex keep the checks above")
     }
 
 }

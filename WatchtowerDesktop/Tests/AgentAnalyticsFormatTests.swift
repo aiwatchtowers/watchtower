@@ -19,7 +19,7 @@ final class AgentAnalyticsFormatTests: XCTestCase {
     @MainActor
     func testAgentHelp() throws {
         XCTAssertEqual(AgentAnalyticsFormat.agentHelp,
-                       "Codex and Copilot sessions count when they were started from a Watchtower workbench terminal")
+                       "Codex, OpenCode and Copilot sessions count when they were started from a Watchtower workbench terminal")
         // The segments follow the agent kind registry: All, then each kind's product name.
         XCTAssertEqual(AgentAnalyticsCenter.Agent.allCases.map(AgentAnalyticsFormat.agentTitle),
                        ["All"] + AgentKind.allCases.map(\.displayName))

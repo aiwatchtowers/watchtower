@@ -1,0 +1,163 @@
+# Conformance row of harness opencode (internal/harness/conformance).
+# Regenerate with: go test ./internal/harness/conformance -update
+# The transport suite's matrix rows of this harness, byte for byte
+# (internal/transporttest/testdata/matrix.golden):
+opencode/batch fail-auth pass
+opencode/batch fail-model pass
+opencode/batch fail-overload pass
+opencode/batch fail-quota unsupported
+opencode/batch fail-rate-limit pass
+opencode/batch no-completion pass
+opencode/batch oversized-line pass
+opencode/batch plain-answer pass
+opencode/batch timeout-kill pass
+opencode/batch usage-cache pass
+opencode/chat fail-auth pass
+opencode/chat fail-model pass
+opencode/chat fail-overload pass
+opencode/chat fail-quota unsupported
+opencode/chat fail-rate-limit pass
+opencode/chat image pass
+opencode/chat interrupt-text pass
+opencode/chat interrupt-tool pass
+opencode/chat multi-turn-replay pass
+opencode/chat no-completion pass
+opencode/chat oversized-line pass
+opencode/chat pdf unsupported
+opencode/chat plain-answer pass
+opencode/chat quick-connection-tool unsupported
+opencode/chat timeout-kill pass
+opencode/chat tool-failed pass
+opencode/chat tool-ok pass
+opencode/chat two-messages pass
+opencode/chat usage-cache pass
+opencode/chat web-search unsupported
+opencode/session session-analytics pass
+opencode/session session-compressed-transcript unsupported
+opencode/session session-failure unsupported
+opencode/session session-foreign-id pass
+opencode/session session-idle-notice unsupported
+opencode/session session-interrupt unsupported
+opencode/session session-midturn-line unsupported
+opencode/session session-not-watched unsupported
+opencode/session session-older-event pass
+opencode/session session-permission unsupported
+opencode/session session-phone-refusals unsupported
+opencode/session session-prompt pass
+opencode/session session-start-sources unsupported
+opencode/session session-stop pass
+opencode/session session-subagent-feed pass
+opencode/session session-subagents unsupported
+opencode/session session-tool unsupported
+opencode/session session-transcript pass
+opencode/session session-unreadable-rollout unsupported
+opencode/stream fail-auth pass
+opencode/stream fail-model pass
+opencode/stream fail-overload pass
+opencode/stream fail-quota unsupported
+opencode/stream fail-rate-limit pass
+opencode/stream no-completion pass
+opencode/stream oversized-line pass
+opencode/stream plain-answer pass
+opencode/stream quick-connection-tool unsupported
+opencode/stream read-folder unsupported
+opencode/stream timeout-kill pass
+opencode/stream tool-failed pass
+opencode/stream tool-ok pass
+opencode/stream turn-cap-parallel pass
+opencode/stream turn-cap-sequential pass
+opencode/stream turn-cap-text pass
+opencode/stream two-messages pass
+opencode/stream usage-cache pass
+# Cells: pass, or unsupported with the module's reason.
+analytics/export-failure pass
+analytics/import pass
+analytics/import-again pass
+analytics/sessions-to-import pass
+coach/destinations pass
+coach/instruction-files pass
+coach/skill-folders pass
+failure/auth pass
+failure/overload pass
+failure/quota pass
+failure/rate-limit pass
+feed/cursor-resume pass
+feed/format-version pass
+feed/seq-gap pass
+feed/transcript pass
+feed/truncated-last-line pass
+feed/unknown-record pass
+llm/batch/fail-auth pass
+llm/batch/fail-model pass
+llm/batch/fail-overload pass
+llm/batch/fail-quota unsupported: how a spent limit reaches ACP was not captured, nor any plan numbers or reset time with it (#3621), so none is declared; the cell checks the typed failure alone (no quota capability)
+llm/batch/fail-rate-limit pass
+llm/batch/no-completion pass
+llm/batch/oversized-line pass
+llm/batch/plain-answer pass
+llm/batch/timeout-kill pass
+llm/batch/usage-cache pass
+llm/chat/fail-auth pass
+llm/chat/fail-model pass
+llm/chat/fail-overload pass
+llm/chat/fail-quota unsupported: how a spent limit reaches ACP was not captured, nor any plan numbers or reset time with it (#3621), so none is declared; the cell checks the typed failure alone (no quota capability)
+llm/chat/fail-rate-limit pass
+llm/chat/image pass
+llm/chat/interrupt-text pass
+llm/chat/interrupt-tool pass
+llm/chat/multi-turn-replay pass
+llm/chat/no-completion pass
+llm/chat/oversized-line pass
+llm/chat/pdf unsupported: no capture sends a PDF and Watchtower does not implement it yet, though OpenCode advertises embeddedContext, so an attached one is refused before the start (no pdfs capability, #3621)
+llm/chat/plain-answer pass
+llm/chat/quick-connection-tool unsupported: no Quick Connections: an ACP agent takes a server whole, so its tools cannot be narrowed to the owner's list (no quick_connections capability)
+llm/chat/timeout-kill pass
+llm/chat/tool-failed pass
+llm/chat/tool-ok pass
+llm/chat/two-messages pass
+llm/chat/usage-cache pass
+llm/chat/web-search unsupported: no capture shows how a web search is offered or bounded, so none is (no web_search capability, #3621)
+llm/stream/fail-auth pass
+llm/stream/fail-model pass
+llm/stream/fail-overload pass
+llm/stream/fail-quota unsupported: how a spent limit reaches ACP was not captured, nor any plan numbers or reset time with it (#3621), so none is declared; the cell checks the typed failure alone (no quota capability)
+llm/stream/fail-rate-limit pass
+llm/stream/no-completion pass
+llm/stream/oversized-line pass
+llm/stream/plain-answer pass
+llm/stream/quick-connection-tool unsupported: no Quick Connections: an ACP agent takes a server whole, so its tools cannot be narrowed to the owner's list (no quick_connections capability)
+llm/stream/read-folder unsupported: no capture shows how file reading is bounded to a folder, so a run that needs it is refused before the start (no read_folder capability, #3621)
+llm/stream/timeout-kill pass
+llm/stream/tool-failed pass
+llm/stream/tool-ok pass
+llm/stream/turn-cap-parallel pass
+llm/stream/turn-cap-sequential pass
+llm/stream/turn-cap-text pass
+llm/stream/two-messages pass
+llm/stream/usage-cache pass
+planusage/buckets unsupported: OpenCode has no plan limits of its own: each provider it is signed in to enforces its own, and OpenCode reports none
+session/session-analytics pass
+session/session-compressed-transcript unsupported: OpenCode's event log is never compressed (no compressed_transcript capability)
+session/session-failure unsupported: a failed turn runs the Stop guard and ends as any other turn, with no agent_failed_at (no failure_signal capability)
+session/session-foreign-id pass
+session/session-idle-notice unsupported: no OpenCode event reports an idle prompt (no idle_signal capability)
+session/session-interrupt unsupported: interrupt_signal is none: the plugin reports session.execution.interrupted as idle, read from OpenCode's event schema, and no live capture shows the event
+session/session-midturn-line unsupported: Watchtower's own lines wait until idle: no capture shows that every form OpenCode opens mid-turn reaches the plugin (no elicitation capability)
+session/session-not-watched unsupported: no transcript watch (no transcript_watch capability); a lost event stream is reported by the plugin instead (plugin_test.ts: stream lost while idle; its effect on the row: TestOpenCodeLostStreamHoldsEveryLine)
+session/session-older-event pass
+session/session-permission unsupported: a permission prompt is a state only: no process holds it for an answer (no permission_wait capability, spec P4)
+session/session-phone-refusals unsupported: no permission_wait capability, so the phone can neither answer a prompt nor interrupt
+session/session-prompt pass
+session/session-start-sources unsupported: no SessionStart hook: the app chooses the session id, and a conversation the owner switches to in the TUI is not followed (plugin_test.ts: another top-level session writes nothing)
+session/session-stop pass
+session/session-subagent-feed pass
+session/session-subagents unsupported: no subagent start or stop hook: the plugin itself keeps the session working while a child runs (plugin_test.ts: idle with running child; its effect on the row: TestOpenCodeIdleWithRunningChildStaysWorking)
+session/session-tool unsupported: the plugin makes no state call after a tool, so the row keeps the prompt's working (plugin_test.ts: the captured turn)
+session/session-transcript pass
+session/session-unreadable-rollout unsupported: no transcript watch (no transcript_watch capability); a lost event stream is reported by the plugin instead (plugin_test.ts: stream lost while idle; its effect on the row: TestOpenCodeLostStreamHoldsEveryLine)
+setup/auth/not-installed pass
+setup/auth/signed_in unsupported: the sign-in state comes from the CLI's own answer, which the suite's silent stand-in binary does not give (TestOpenCodeAuthStatus covers it)
+setup/auth/signed_out unsupported: the sign-in state comes from the CLI's own answer, which the suite's silent stand-in binary does not give (TestOpenCodeAuthStatus covers it)
+setup/auth/unknown pass
+setup/install-recipe pass
+setup/login pass

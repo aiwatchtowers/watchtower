@@ -1087,6 +1087,8 @@ final class WatchmanJournalViewModel {
         store: WatchmanCorrectionSends,
         write: @escaping @Sendable (WatchmanFeedbackWrite) async throws -> Bool
     ) {
+        // Not on a permission prompt anybody can see: only that it waits.
+        if event == .eventsLost { store.states[item.id] = .done(WatchmanJournalCopy.waitingForSession(item.sessionID)) }
         guard case let .tried(delivery) = event else { return }
         if let sent = sentText(delivery, sessionID: item.sessionID) {
             store.states[item.id] = .done(sent)
@@ -1139,7 +1141,7 @@ final class WatchmanJournalViewModel {
         case let .unsupportedAgent(kind): "this version cannot start a \(kind) session"
         case .cleaningUp: "the session is being deleted"
         case .closingElsewhere: "the session is being closed from the iPhone"
-        case .closedElsewhere: "the session was closed from the iPhone"
+        case .closedElsewhere: "the session was closed"
         }
     }
 

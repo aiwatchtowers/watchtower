@@ -321,19 +321,19 @@ func compressed(path string) bool {
 
 // LiveStep implements sessionfeed.LiveRollouts. assistant.turn_end ends one
 // model step; when more follow, the next line sets the turn working again.
-func (Module) LiveStep(line []byte) (sessionfeed.LiveStep, bool) {
+func (Module) LiveStep(line []byte) (sessionfeed.LiveEvent, bool) {
 	var l eventLine
 	if json.Unmarshal(line, &l) != nil {
-		return sessionfeed.LiveStep{}, false
+		return sessionfeed.LiveEvent{}, false
 	}
-	step := sessionfeed.LiveStep{At: stampOf(l.Timestamp)}
+	step := sessionfeed.LiveEvent{Known: true, At: stampOf(l.Timestamp)}
 	switch l.Type {
 	case "user.message":
-		step.Prompt = true
+		step.TurnStart = true
 	case "assistant.turn_start", "assistant.message":
 		step.Working = true
 	case "assistant.turn_end", "abort":
-		step.Ended = true
+		step.TurnEnd = true
 	case "tool.execution_start", "tool.execution_complete":
 		var d struct {
 			ID   string          `json:"toolCallId"`
@@ -341,16 +341,16 @@ func (Module) LiveStep(line []byte) (sessionfeed.LiveStep, bool) {
 			Args json.RawMessage `json:"arguments"`
 		}
 		if json.Unmarshal(l.Data, &d) != nil || d.ID == "" {
-			return sessionfeed.LiveStep{}, false
+			return sessionfeed.LiveEvent{}, false
 		}
 		if l.Type == "tool.execution_complete" {
 			step.Done = d.ID
 			break
 		}
-		step.Start = &sessionfeed.LiveAction{ID: d.ID, Tool: d.Tool,
-			Summary: cmp.Or(argString(d.Args, "command"), argString(d.Args, "path"), d.Tool)}
+		step.Start = &sessionfeed.LiveAction{ID: d.ID, Tool: d.Tool, StartedAt: step.At,
+			Summary: sessionfeed.ClipSummary(cmp.Or(argString(d.Args, "command"), argString(d.Args, "path"), d.Tool))}
 	default:
-		return sessionfeed.LiveStep{}, false
+		return sessionfeed.LiveEvent{}, false
 	}
 	return step, true
 }

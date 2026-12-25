@@ -1,6 +1,6 @@
 # Sessions
 
-A session is one Claude Code, Codex or Copilot conversation in an embedded terminal in a workbench folder. Use this page to read a session's state at a glance, and to start, resume and clear sessions.
+A session is one Claude Code, Codex, OpenCode or Copilot conversation in an embedded terminal in a workbench folder. Use this page to read a session's state, and to start, resume and clear sessions.
 
 ## Why use it
 

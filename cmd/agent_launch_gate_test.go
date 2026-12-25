@@ -29,7 +29,7 @@ func TestConfigSet_DefaultAgentRefusesAnAgentUntilLaunchable(t *testing.T) {
 
 	err := configSetCmd.RunE(configSetCmd, []string{"workbench.default_agent", pending})
 	require.Error(t, err)
-	assert.Contains(t, err.Error(), "must be claude, codex or copilot")
+	assert.Contains(t, err.Error(), "must be claude, codex, opencode or copilot")
 	assert.Contains(t, err.Error(), "Pending Agent sessions are not available yet")
 	data, err := os.ReadFile(configPath)
 	require.NoError(t, err)
@@ -50,6 +50,6 @@ func TestMCPAgentFlagRefusesAnAgentUntilLaunchable(t *testing.T) {
 	mcpFlagWorkbench = pid
 	mcpFlagAgent = pending
 	_, err = mcpModeOptions(cfg, database, "", nil)
-	assert.ErrorContains(t, err, "--agent must be claude, codex or copilot")
+	assert.ErrorContains(t, err, "--agent must be claude, codex, opencode or copilot")
 	assert.ErrorContains(t, err, "Pending Agent sessions are not available yet")
 }

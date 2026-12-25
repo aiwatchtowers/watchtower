@@ -56,7 +56,11 @@ final class HostedTerminalSession: TerminalSessionProcess {
     /// (only the one the refusal named) and waits for its exit or its
     /// forget (nil), or says why it could not; `reclaim` then writes
     /// Start fresh's conversation back over the id the winner's hook
-    /// stored, and the launch goes again once. A second refusal, a stop
+    /// stored, `prepare` makes the launch anew for that conversation, and it
+    /// goes again once, if the row is still Start fresh's (`stillOwns`
+    /// again: a launch of the row meanwhile ends the retry with the line and
+    /// no `undo`; files that could not be prepared end it with their reason
+    /// and the `undo`). A second refusal, a stop
     /// that could not be confirmed, and any failure of the retry before its
     /// child starts (a launch error, a connection lost before the launch
     /// went out) show `freshRefusedLine` or the error, run `undo` (the
@@ -72,6 +76,11 @@ final class HostedTerminalSession: TerminalSessionProcess {
     /// launch owns it) ends it with the line and no `undo`;
     /// `detachFromHost` cancels the stop and runs no `undo` (the host keeps
     /// any run for the next launch to reattach).
+    ///
+    /// A run the host took, retried or not, may still end before its agent
+    /// starts, without its mark on the row (`runMark`): the `undo` runs then
+    /// too (`launchedFresh`). An `undo` that fails is not tried again: the
+    /// pane says that the previous conversation was not given back.
     ///
     /// The row's conversation id has these writers while a retry is in
     /// flight: Start fresh's own write and `reclaim` (before the launch),
@@ -93,13 +102,38 @@ final class HostedTerminalSession: TerminalSessionProcess {
     /// back onto Start fresh's id after an `undo`: the row then names the
     /// conversation that run opened.
     struct FreshStart {
-        let stillOwns: @MainActor () async -> Bool
+        /// Throws when the row could not be read, which is not a lost row:
+        /// the winner is not stopped, or the retry ends with the reason if it
+        /// already was; the `undo` runs.
+        let stillOwns: @MainActor () async throws -> Bool
         let stopLive: @MainActor (_ run: String) async -> String?
-        let reclaim: @MainActor () async -> Bool
-        let undo: @MainActor () async -> Void
+        /// False: the row cannot be taken back. Throws when the write failed,
+        /// which ends the retry with the reason and the `undo`.
+        let reclaim: @MainActor () async throws -> Bool
+        /// Makes the retry's launch anew once the row is taken back: the
+        /// files and environment an agent's launch had prepared
+        /// (`launch-args --row`) may since have been prepared for the
+        /// winner's conversation. nil for a launch with nothing prepared: it
+        /// goes again as it is. Throws why it could not.
+        var prepare: (@MainActor () async throws -> TerminalLaunch)?
+        /// Throws when the row could not be written; a row that is no longer
+        /// Start fresh's is no failure.
+        let undo: @MainActor () async throws -> Void
     }
 
     var freshStart: FreshStart?
+    /// The mark the row's runs leave before their agent starts; its `read` is
+    /// nil for an agent whose runs leave none.
+    private var markCheck = SessionRunMarkCheck()
+    var runMark: (() throws -> String?)? {
+        get { markCheck.read }
+        set { markCheck.read = newValue }
+    }
+    var runRecord: SessionRunRecord { markCheck.current }
+    var endedUnmarked: Bool { markCheck.endedUnmarked }
+    /// The Start fresh the host's current run was launched for: `finishRun`
+    /// undoes it when the run ends without its mark.
+    private var launchedFresh: FreshStart?
     /// The current run's Start fresh launch, and whether it was retried.
     private var fresh: (start: FreshStart, launch: TerminalLaunch, retried: Bool)?
     /// The stop and retry of a refused Start fresh launch (`freshRefused`).
@@ -115,8 +149,8 @@ final class HostedTerminalSession: TerminalSessionProcess {
     /// last `start` or `attach`: from then on a lost connection is a
     /// disconnect to recover from (#1086), never the run's end, until the
     /// host lists the run as exited or no longer lists it. Also set for a
-    /// Start fresh retry lost after its launch went out (`runLost`): the
-    /// host may hold that run.
+    /// Start fresh launch lost after it went out (`runLost`): the host may
+    /// hold that run.
     private var hostHeld = false
     /// The pane's link to the host for the current run (#1086).
     enum HostLink: Equatable {
@@ -207,6 +241,7 @@ final class HostedTerminalSession: TerminalSessionProcess {
     /// The current run has not reached the host yet: no Launched or
     /// Attached since the last `start` or `attach`. An exit while it holds
     /// (the host could not be reached or started) means the run never ran.
+    /// Set again by a run that ends without its mark (`runRecord`).
     private(set) var neverStarted = false
     /// The pane's reason when the host cannot be reached or started.
     static let hostNotRunningReason = "the session host is not running"
@@ -249,13 +284,15 @@ final class HostedTerminalSession: TerminalSessionProcess {
         let key = SessionHostAttachRequest(row: row, run: UUID().uuidString.lowercased())
         pid = 0
         newRun()
+        markCheck.begin(launching: true)
         neverStarted = true
         terminal.dropsTerminalReplies = false
         let scope = scope()
         let agent = agent(row)
         let watch = watch(row)
-        connect(key) { [terminal] in
-            .json(.launch, SessionHostLaunchRequest(
+        connect(key) { [weak self, terminal] in
+            self?.markCheck.readBefore()
+            return .json(.launch, SessionHostLaunchRequest(
                 row: key.row, run: key.run, executable: launch.executable, args: launch.args,
                 env: launch.processEnvironment, cwd: launch.currentDirectory,
                 cols: terminal.getTerminal().cols, rows: terminal.getTerminal().rows, scope: scope, agent: agent,
@@ -271,6 +308,7 @@ final class HostedTerminalSession: TerminalSessionProcess {
     func attach(_ info: SessionHostSessionInfo) {
         fresh = nil
         newRun()
+        markCheck.begin(launching: false)
         neverStarted = true
         reattach(info)
     }
@@ -281,6 +319,7 @@ final class HostedTerminalSession: TerminalSessionProcess {
         recovering = nil
         settling = nil
         hostHeld = false
+        launchedFresh = nil
         heldLaunch = 0
         endOutage()
     }
@@ -295,6 +334,7 @@ final class HostedTerminalSession: TerminalSessionProcess {
         // `connect` clears a pending hang-up: a pane closed before the
         // refusal still hangs the attached run up once its pid arrives.
         let pending = hangUpOnBind
+        markCheck.attachInstead()
         connect(key) { .json(.attach, key) }
         hangUpOnBind = pending
     }
@@ -319,8 +359,14 @@ final class HostedTerminalSession: TerminalSessionProcess {
         fresh = (attempt.start, attempt.launch, true)
         let refusedKey = key
         freshRetry = Task { [weak self] in
-            let owns = await attempt.start.stillOwns()
+            let owns = try? await attempt.start.stillOwns()
             guard let self, self.waitsForRetry(refusedKey) else { return }
+            guard let owns else {
+                // Not read: the winner goes on, and the row returns to its
+                // conversation unless a newer launch has it (`undo` checks).
+                undo(attempt.start)
+                return adoptWinner(attempt.start, winner: winner)
+            }
             guard owns else { return adoptWinner(attempt.start, winner: winner) }
             let stopFailure = await attempt.start.stopLive(winner)
             guard waitsForRetry(refusedKey) else { return }
@@ -329,13 +375,60 @@ final class HostedTerminalSession: TerminalSessionProcess {
                 Self.logger.error("Start fresh: the winning run was not stopped: \(stopFailure, privacy: .public)")
                 return endFresh(attempt.start, line: true, undo: true)
             }
-            let reclaimed = await attempt.start.reclaim()
+            let reclaimed: Bool
+            do {
+                reclaimed = try await attempt.start.reclaim()
+            } catch {
+                return endUnprepared(attempt.start, error, refusedKey: refusedKey)
+            }
             guard waitsForRetry(refusedKey) else { return }
             if hangUpOnBind { return endFresh(attempt.start, line: false, undo: true) }
             guard reclaimed else { return endFresh(attempt.start, line: true, undo: false) }
+            guard let launch = await preparedAgain(attempt, refusedKey: refusedKey) else { return }
             freshRetry = nil
-            launchRun(attempt.launch)
+            fresh = (attempt.start, launch, true)
+            launchRun(launch)
         }
+    }
+
+    /// The retry's launch, prepared again for the conversation `reclaim` put
+    /// on the row; nil when the retry ended meanwhile, or ends here: the
+    /// pane closed, the files not prepared, or the row launched by another.
+    private func preparedAgain(
+        _ attempt: (start: FreshStart, launch: TerminalLaunch, retried: Bool), refusedKey: SessionHostAttachRequest?
+    ) async -> TerminalLaunch? {
+        guard let prepare = attempt.start.prepare else { return attempt.launch }
+        let launch: TerminalLaunch
+        let owns: Bool
+        do {
+            launch = try await prepare()
+            // A launch of the row while the files were prepared may have had
+            // them prepared for its own conversation: that launch has the row.
+            owns = try await attempt.start.stillOwns()
+        } catch {
+            endUnprepared(attempt.start, error, refusedKey: refusedKey)
+            return nil
+        }
+        guard waitsForRetry(refusedKey) else { return nil }
+        if hangUpOnBind {
+            endFresh(attempt.start, line: false, undo: true)
+            return nil
+        }
+        guard owns else {
+            endFresh(attempt.start, line: true, undo: false)
+            return nil
+        }
+        return launch
+    }
+
+    /// A retry that failed on this side after the winner was stopped: the pane
+    /// says why and the replaced conversation comes back.
+    private func endUnprepared(_ start: FreshStart, _ error: any Error, refusedKey: SessionHostAttachRequest?) {
+        guard waitsForRetry(refusedKey) else { return }
+        if !hangUpOnBind {
+            terminal.feed(text: "\r\n[Watchtower] Start fresh did not happen: \(error.localizedDescription)\r\n")
+        }
+        endFresh(start, line: false, undo: true)
     }
 
     /// The refused Start fresh launch `refusedKey` still waits for its retry.
@@ -369,11 +462,26 @@ final class HostedTerminalSession: TerminalSessionProcess {
         fresh = nil
         freshRetry = nil
         if line { terminal.feed(text: "\r\n[Watchtower] \(Self.freshRefusedLine)\r\n") }
-        if undo {
-            let undo = start.undo
-            Task { await undo() }
-        }
+        if undo { self.undo(start) }
         finishRun(code: nil, forget: false)
+    }
+
+    /// Gives the replaced conversation back, once. When that fails the row
+    /// stays on Start fresh's conversation, and the pane says so: at once, or
+    /// after the replay of the run it is about to show.
+    private func undo(_ start: FreshStart) {
+        Task {
+            do {
+                try await start.undo()
+            } catch {
+                let line = "The previous conversation was not given back: \(error.localizedDescription)"
+                if let held = lineAfterReplay {
+                    lineAfterReplay = "\(held)\r\n[Watchtower] \(line)"
+                } else {
+                    terminal.feed(text: "\r\n[Watchtower] \(line)\r\n")
+                }
+            }
+        }
     }
 
     /// `attach` within the current run (`lookUp`).
@@ -396,7 +504,7 @@ final class HostedTerminalSession: TerminalSessionProcess {
         terminal.removeFromSuperview()
         if !exited, hostHeld, !bound, let key {
             // Disconnected: no more reconnects; the run is looked up until
-            // it ended, then forgotten. A Start fresh retry lost before the
+            // it ended, then forgotten. A Start fresh launch lost before the
             // host answered whether it runs keeps its undo pending through
             // that look-up: `TerminalCenter.close` stops the row's runs
             // after this detach, so the undo runs (`finishRun`) only once
@@ -595,6 +703,7 @@ final class HostedTerminalSession: TerminalSessionProcess {
             bound = true
             hostHeld = true
             neverStarted = false
+            if let fresh { launchedFresh = fresh.start }
             fresh = nil
             attachedAt = now()
             lastRefusal = ""
@@ -711,10 +820,10 @@ final class HostedTerminalSession: TerminalSessionProcess {
     /// the host no longer lists is gone, with `reason` shown in the pane.
     /// No answer is never an exit.
     ///
-    /// A Start fresh retry whose launch went out but whose Launched never
-    /// came may run on in the host (PROJ-20 keeps a child through a
-    /// disconnect): it is looked up like a held run, its undo pending
-    /// (`lookUp` and `detach` decide it), instead of undone at once. A host
+    /// A Start fresh launch, first or retried, that went out but whose
+    /// Launched never came may run on in the host (PROJ-20 keeps a child
+    /// through a disconnect): it is looked up like a held run, its undo
+    /// pending (`lookUp` and `detach` decide it). A host
     /// that never answers leaves it pending: past `reconnectGiveUp` the
     /// pane is `.lost` until Reconnect or a close decides it. An app crash
     /// or Keep Sessions and Quit (`detachFromHost`) while it is pending
@@ -726,9 +835,7 @@ final class HostedTerminalSession: TerminalSessionProcess {
         Self.logger.error("hosted session lost: \(reason, privacy: .public)")
         let launchSent = requested
         closeTransport()
-        if !hostHeld, launchSent, fresh?.retried == true {
-            hostHeld = true
-        }
+        if launchSent, fresh != nil { hostHeld = true }
         guard hostHeld, let key else {
             terminal.feed(text: "\r\n[Watchtower] \(reason)\r\n")
             finishRun(code: nil, forget: false)
@@ -813,7 +920,7 @@ final class HostedTerminalSession: TerminalSessionProcess {
             }
             guard isRecovering(key) else { return }
             guard let info = sessions.first(where: { $0.row == key.row && $0.run == key.run }) else {
-                // A pending Start fresh undo runs here: its retry never
+                // A pending Start fresh undo runs here: its launch never
                 // reached the host (`finishRun`). What the host's order
                 // guarantees: a close the host made comes after its read
                 // loop handled the Launch or failed before it — it reads a
@@ -841,9 +948,11 @@ final class HostedTerminalSession: TerminalSessionProcess {
                 finishRun(code: nil, forget: false)
                 return
             }
-            // The host holds the run token: a pending Start fresh retry's
-            // child started, so the row stays on Start fresh's conversation
-            // and its undo is dropped, whether the run still goes or ended.
+            // The host holds the run token: a pending Start fresh's child
+            // started, so the row stays on Start fresh's conversation and its
+            // undo is dropped, whether the run still goes or ended (but for a
+            // run whose agent never started, `finishRun`).
+            if let fresh { launchedFresh = fresh.start }
             fresh = nil
             neverStarted = false
             if info.exited {
@@ -897,7 +1006,7 @@ final class HostedTerminalSession: TerminalSessionProcess {
                 }
                 guard waited < Self.settleWait else {
                     Self.logger.error("row \(key.row): the stopped run did not end in the session host; letting go of it")
-                    // A lost Start fresh retry that survived the close runs
+                    // A lost Start fresh launch that survived the close runs
                     // on Start fresh's conversation: no undo.
                     fresh = nil
                     exited = true
@@ -912,16 +1021,28 @@ final class HostedTerminalSession: TerminalSessionProcess {
 
     /// Ends the run; the session may be released by the last line.
     private func finishRun(code: Int32?, forget: Bool) {
+        let record = markCheck.end(code: code, reached: !neverStarted || code != nil)
         // A Start fresh retry that ends before its child started (the host
         // refused the launch, the connection was lost before the launch went
-        // out, the host does not list the run) gives the replaced id back;
+        // out, the host does not list the run) gives the replaced id back, as
+        // does a first launch that went out and was lost (`runLost`);
         // `endFresh`, `detach` and `lookUp` finding the run clear `fresh`
         // first, and a bound run cleared it on Launched, so the undo runs once.
-        if let attempt = fresh, attempt.retried {
-            let undo = attempt.start.undo
-            Task { await undo() }
+        // One whose run marked itself keeps its conversation, listed or not.
+        // An attached run's mark is another client's: its end is not ours.
+        if record == .recorded {
+            if markCheck.launched { neverStarted = false }
+        } else if let attempt = fresh, attempt.retried || hostHeld {
+            undo(attempt.start)
         }
         fresh = nil
+        // The run ended before its agent: nothing ran on Start fresh's
+        // conversation, and the end is not the session's own.
+        if record == .missing {
+            neverStarted = true
+            if let start = launchedFresh { undo(start) }
+        }
+        launchedFresh = nil
         exited = true
         feedLineAfterReplay()
         endOutage()

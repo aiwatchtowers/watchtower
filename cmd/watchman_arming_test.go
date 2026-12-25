@@ -18,6 +18,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"watchtower/internal/agentkind"
 	"watchtower/internal/agentlogdb"
 	"watchtower/internal/config"
 	"watchtower/internal/db"
@@ -339,6 +340,30 @@ func TestWatchmanArm_RefusesWhatCannotBeArmed(t *testing.T) {
 		require.Error(t, err, args)
 	}
 	assert.Empty(t, armingRows(t))
+}
+
+// A session of an agent whose tool calls nothing checks is refused by name
+// and left out of --all-running, alone or beside a session that can be armed.
+func TestWatchmanArm_RefusesUnguardedAgent(t *testing.T) {
+	prev := agentkind.Registry()
+	t.Cleanup(agentkind.KeepView())
+	agentkind.SetView(func() []agentkind.Descriptor {
+		return append(append([]agentkind.Descriptor(nil), prev...),
+			agentkind.Descriptor{Kind: "newagent", Label: "new-cli", DisplayName: "New", Unguarded: true})
+	})
+	wb, _ := watchmanFixture(t)
+	bare, _ := armSession(t, wb, "newagent", nil, false)
+	_, _, err := armCLI(t, "arm", "--session", strconv.FormatInt(bare, 10))
+	require.ErrorIs(t, err, watchmangoal.ErrUnguarded)
+	_, _, err = armCLI(t, "arm", "--all-running")
+	require.Error(t, err)
+	assert.Empty(t, armingRows(t))
+
+	claude, _ := armSession(t, wb, "claude", goalTarget(t, wb), false)
+	r, out, err := armCLI(t, "arm", "--all-running", "--json")
+	require.NoError(t, err, out)
+	require.Len(t, r.Armed, 1)
+	assert.Equal(t, claude, r.Armed[0].ID)
 }
 
 // A session that finishes (or moves to another workbench) after the arm

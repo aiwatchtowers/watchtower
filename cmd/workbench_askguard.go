@@ -162,7 +162,7 @@ func writeToolDenial(stdout io.Writer, h harness.Harness, reason string) {
 // path (runCodexStopHook) keeps its stderr lines.
 func runCodexAskGuardHook(h harness.Harness, stdin io.Reader, stdout io.Writer) {
 	defer func() { _ = recover() }()
-	row, in, ok := readCodexHook(h, stdin, io.Discard, "ask guard skipped", askGuardInputWait, hookStdinLimit, openAskGuardDB)
+	row, in, ok := readLaunchHook(h, stdin, io.Discard, "ask guard skipped", askGuardInputWait, hookStdinLimit, openAskGuardDB)
 	if !ok || in.ToolName != codexAskGuardTool {
 		return
 	}

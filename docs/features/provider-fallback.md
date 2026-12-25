@@ -42,7 +42,9 @@ A custom list drives every reserve decision: `providers.ReservePeer`,
 `providers.PairsFor` in the router (chat, tools, automations, generators) and
 the chat engine's routing catalog. An entry counts only when its module has the
 `LLM` facet and `Caps.Quota`; a registered harness that is not in the list is
-never picked (`TestRouterCustomPeersDriveTheReserve`). A custom list never
+never picked (`TestRouterCustomPeersDriveTheReserve`). OpenCode reports
+no quota, so it is never a reserve and has none, listed or not
+(`TestOpenCodeNeverTakesOverClaudeQuota`). A custom list never
 fails Load, so a pair the Desktop writes cannot lock the owner out: a reserve
 outside the list, an enabled fallback without a reserve, or an entry no
 provider knows is reported by diagnostics as "reserve invalid"
@@ -604,7 +606,10 @@ remain distinct from missing sign-in.
 **Test connection** warns before the button that it sends one short request using
 the selected provider's strong model and account, possibly spending paid quota.
 It uses the current form's model and CLI path without saving them, testing the
-light model, or falling back to another provider. The existing `ai test` command
+light model, or falling back to another provider. With no strong model chosen, a
+provider whose CLI picks one itself (`AIModelCatalog.picksOwnModel`: a CLI row
+without a registry default, OpenCode today) is tested without `--model`, and only
+the provider of the answer is compared; every other provider asks for a model. The existing `ai test` command
 now invokes the canonical isolated no-tools batch leaf: no owner startup hooks,
 MCP tools or shell snapshots. For codex the request carries a system prompt
 naming a fresh nonce, delivered the way every codex call delivers it (the

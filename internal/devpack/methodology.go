@@ -255,11 +255,17 @@ type MethodologyLayout struct {
 	Core, Flow, FlowPresent, SingleFile bool
 }
 
+// FolderSkillDirs are folder's skills directories the workbench install
+// writes: Claude Code's .claude/skills and Codex's .agents/skills.
+func FolderSkillDirs(folder string) []string {
+	return []string{filepath.Join(folder, ".claude", "skills"), filepath.Join(folder, ".agents", "skills")}
+}
+
 // FolderMethodologyLayout reads both skills directories of folder, writing
 // nothing; an unreadable copy counts as absent.
 func FolderMethodologyLayout(folder string) MethodologyLayout {
 	var l MethodologyLayout
-	for _, dir := range []string{filepath.Join(folder, ".claude", "skills"), filepath.Join(folder, ".agents", "skills")} {
+	for _, dir := range FolderSkillDirs(folder) {
 		core, err := StatusSkill(dir, workbenchSkill())
 		if err != nil || core.State == StateMissing || core.State == StateForeign {
 			continue

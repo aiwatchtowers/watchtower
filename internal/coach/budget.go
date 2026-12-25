@@ -22,7 +22,7 @@ func BudgetOf(destination, before string) int {
 		return instructions.MaxRunes
 	case DestPromptAdd:
 		return prompts.MaxAdditionRunes
-	case DestClaudeMDUser, DestCodexAgentsMDUser:
+	case DestClaudeMDUser, DestCodexAgentsMDUser, moduleInstructionsUser:
 		return claudeMDBudget(utf8.RuneCountInString(before))
 	case DestClaudeSkillUser, DestCodexSkillUser,
 		// The workbench repository files all follow the skill rule (spec §4.3a).

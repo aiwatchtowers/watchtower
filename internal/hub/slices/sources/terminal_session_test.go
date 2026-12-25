@@ -304,9 +304,13 @@ func TestWatchHelpMatchesKitFixture(t *testing.T) {
 	ids := map[string]int64{}
 	var live []int64
 	for issue := range issues {
-		id := insertSession(t, r.d, project, sessionSeed{kind: "codex"})
-		r.setState(id, stateSeed{state: ptr("working")})
-		exec(t, r.d, `UPDATE terminal_sessions SET agent_watch_issue = ? WHERE id = ?`, issue, id)
+		kind, state, stored := "codex", "working", issue
+		if issue == db.WatchIssueLost { // whatever a late hook wrote beside the mark
+			kind, state, stored = "opencode", "approval", db.WatchIssueUnreadable
+		}
+		id := insertSession(t, r.d, project, sessionSeed{kind: kind})
+		r.setState(id, stateSeed{state: ptr(state)})
+		exec(t, r.d, `UPDATE terminal_sessions SET agent_watch_issue = ? WHERE id = ?`, stored, id)
 		ids[issue] = id
 		live = append(live, id)
 	}
@@ -314,6 +318,8 @@ func TestWatchHelpMatchesKitFixture(t *testing.T) {
 	for issue, id := range ids {
 		if p := all[id]; p["watch_help"] != issues[issue] {
 			t.Errorf("%s: watch_help = %v, fixture %v", issue, all[id]["watch_help"], issues[issue])
+		} else if p["watch_issue"] != issue || p["state_caption"] != "Working · not watched" {
+			t.Errorf("%s: published as %v, %v", issue, p["watch_issue"], p["state_caption"])
 		}
 	}
 	if got := watchHelp("future"); got != issues["unreadable"] {
@@ -533,8 +539,9 @@ func TestSessionPublishesItsPhoneCaps(t *testing.T) {
 	r := newSessionRig(t)
 	project := insertWorkbench(t, r.d, "acme", "/tmp/acme")
 	ids := map[string]int64{
-		"claude": insertSession(t, r.d, project, sessionSeed{}),
-		"codex":  insertSession(t, r.d, project, sessionSeed{kind: "codex"}),
+		"claude":   insertSession(t, r.d, project, sessionSeed{}),
+		"codex":    insertSession(t, r.d, project, sessionSeed{kind: "codex"}),
+		"opencode": insertSession(t, r.d, project, sessionSeed{kind: "opencode"}),
 		// register_test.go registers copilot; its fixture row takes input only.
 		"copilot": insertSession(t, r.d, project, sessionSeed{kind: "copilot"}),
 	}

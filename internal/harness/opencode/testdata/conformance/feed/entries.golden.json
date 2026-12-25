@@ -1,0 +1,60 @@
+{
+  "entries": [
+    {
+      "id": "msg_1",
+      "kind": "owner",
+      "at": "2026-12-14T19:03:34Z",
+      "text": "Check the acme build.",
+      "conversation": "conformance"
+    },
+    {
+      "id": "msg_2:0",
+      "kind": "agent",
+      "at": "2026-12-14T19:03:38Z",
+      "text": "I will ask an agent to look.",
+      "conversation": "conformance"
+    },
+    {
+      "id": "opencode:ses_0001",
+      "kind": "subagent",
+      "at": "2026-12-14T19:03:43Z",
+      "subagent": {
+        "tool_use_id": "opencode:ses_0001",
+        "agent_id": "ses_0001",
+        "type": "explore",
+        "description": "Read the build log",
+        "status": "finished"
+      },
+      "conversation": "conformance"
+    },
+    {
+      "id": "msg_3:0",
+      "kind": "agent",
+      "at": "2026-12-14T19:03:47Z",
+      "text": "The build passes.",
+      "conversation": "conformance"
+    },
+    {
+      "id": "msg_3:1",
+      "kind": "agent",
+      "at": "2026-12-14T19:03:48Z",
+      "text": "I am checking the tests now.",
+      "conversation": "conformance"
+    }
+  ],
+  "subagents": [
+    {
+      "id": "opencode:ses_0001",
+      "kind": "subagent",
+      "at": "2026-12-14T19:03:43Z",
+      "subagent": {
+        "tool_use_id": "opencode:ses_0001",
+        "agent_id": "ses_0001",
+        "type": "explore",
+        "description": "Read the build log",
+        "status": "finished"
+      },
+      "conversation": "conformance"
+    }
+  ]
+}

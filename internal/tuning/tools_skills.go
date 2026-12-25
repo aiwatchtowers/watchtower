@@ -110,9 +110,11 @@ func skillTools(deps Deps) []*tools.Tool {
 			}),
 		readTool[listSkillsArgs]("get_agent_instructions",
 			"Read the owner's agent instructions with each one's budget: ~/.claude/CLAUDE.md, the Codex AGENTS.md, "+
+				"the AGENTS.md of OpenCode's config folder (when it has one), "+
 				"the Claude Code allow list, the Codex rules file, and the workbench folder's CLAUDE.md, AGENTS.md, "+
 				".watchtower/workflow.md and each other agent's instruction file (Copilot: .github/copilot-instructions.md) "+
-				"with their git state (clean, changed or not_git).",
+				"with their git state (clean, changed or not_git). other_destinations: the same file under another agent's "+
+				"destination; an edit with that name is measured on that agent's sessions.",
 			func(_ context.Context, d *db.DB, b tools.Binding, a listSkillsArgs) (any, error) {
 				return agentInstructions(d, deps, b, a.WorkbenchID)
 			}),
@@ -135,7 +137,7 @@ type listSkillsArgs struct {
 }
 
 type getSkillArgs struct {
-	Agent       string `json:"agent" jsonschema:"the agent of a list_skills row (claude, codex, copilot…) or watchtower"`
+	Agent       string `json:"agent" jsonschema:"the agent of a list_skills row (claude, codex, opencode, copilot…) or watchtower"`
 	Name        string `json:"name" jsonschema:"the skill's folder name, from list_skills"`
 	Scope       string `json:"scope,omitempty" jsonschema:"home (default) or workbench; a pack skill takes none"`
 	WorkbenchID int64  `json:"workbench_id,omitempty" jsonschema:"with scope workbench: the workbench; omit for this workbench"`
@@ -161,7 +163,8 @@ type skillText struct {
 
 // listSkills is list_skills: home skills, pack skills, then the workbench
 // folder's skills (when the chat has a workbench). A skills folder that
-// exists but cannot be listed, and a workbench folder that is gone, are rows
+// exists but cannot be listed, a folder that is only a guess and holds no
+// skill, and a workbench folder that is gone, are rows
 // with a note and no name: never an empty all-clear.
 func listSkills(d *db.DB, deps Deps, b tools.Binding, wbArg int64) ([]skillRow, error) {
 	env, err := deps.coachEnv()
@@ -191,25 +194,36 @@ func listSkills(d *db.DB, deps Deps, b tools.Binding, wbArg int64) ([]skillRow, 
 		k          skillKind
 		dirs       []string
 		twoFolders string
+		guess      error // dirs may not be the owner's (coach.HarnessFolder.Guess)
+	}
+	guesses := map[string]error{}
+	for _, f := range coach.HarnessFolders(env) {
+		guesses[f.Agent] = f.Guess
 	}
 	homes := []homeSkills{{k: codex, twoFolders: codexTwoFolders, dirs: []string{
 		filepath.Join(env.Home, ".agents", "skills"), filepath.Join(codexHomeOf(env.Home, env.CodexHome), "skills")}}}
 	for _, k := range moduleSkillKinds(kinds) {
 		if k.home != "" {
 			homes = append(homes, homeSkills{k: k, twoFolders: coach.SkillInTwoFoldersLine,
-				dirs: coach.ModuleUserSkillDirs(env, string(k.agent))})
+				dirs: coach.ModuleUserSkillDirs(env, string(k.agent)), guess: guesses[string(k.agent)]})
 		}
 	}
 	for _, h := range homes {
 		in := map[string][]string{}
+		read := true
 		for _, dir := range h.dirs {
 			names, ok := skillNames(filepath.Dir(dir), filepath.Base(dir))
 			if !ok {
+				read = false
 				unreadable(h.k, scopeHome, homePath(env.Home, dir))
 			}
 			for _, name := range names {
 				in[name] = append(in[name], filepath.Join(dir, name, "SKILL.md"))
 			}
+		}
+		if read && len(in) == 0 && h.guess != nil {
+			// Not "no skills": the owner's real folder may be another one.
+			out = append(out, skillRow{Agent: string(h.k.agent), Scope: scopeHome, Note: h.guess.Error()})
 		}
 		for _, name := range slices.Sorted(maps.Keys(in)) {
 			row := skillRow{Agent: string(h.k.agent), Scope: scopeHome, Name: name, Destination: h.k.home}
@@ -315,7 +329,7 @@ func getSkill(d *db.DB, deps Deps, b tools.Binding, a getSkillArgs) (*skillText,
 	}
 	switch {
 	case a.Agent != agentWatchtower && !agentkind.IsAgent(a.Agent):
-		return nil, &tools.ValidationError{Msg: fmt.Sprintf("invalid agent %q: must be an agent or watchtower", a.Agent)}
+		return nil, &tools.ValidationError{Msg: fmt.Sprintf("invalid agent %q: must be %s or watchtower", a.Agent, agentNames())}
 	case a.Scope != scopeHome && a.Scope != scopeWorkbench && a.Scope != scopePack:
 		return nil, &tools.ValidationError{Msg: fmt.Sprintf("invalid scope %q: must be home, workbench or (agent watchtower) pack", a.Scope)}
 	}
@@ -354,25 +368,41 @@ func getSkill(d *db.DB, deps Deps, b tools.Binding, a getSkillArgs) (*skillText,
 		row.Destination = k.repo
 		row.Path, _ = coach.RepoRelPath(k.repo, a.Name) // the name passed the skill-name check above
 	} else {
-		// The Claude skill's path, or the one Codex or module copy (none when
-		// the skill is in none or two of its folders: the read says which).
-		if k.module {
-			if p, ok := coach.ModuleSkillPath(env, string(k.agent), a.Name); ok {
-				row.Path = homePath(env.Home, p)
-			}
-		} else if k.home == coach.DestCodexSkillUser {
-			if p, ok := coach.CodexSkillPath(env, a.Name); ok {
-				row.Path = homePath(env.Home, p)
-			}
-		} else {
-			row.Path = homePath(env.Home, coach.ClaudeSkillPath(env, a.Name))
-		}
+		row.Path = homeSkillPath(env, k, a.Name)
 	}
 	cur, err := coach.ReadText(d, env, row.Destination, wb, "", a.Name)
 	if err != nil {
 		return nil, &tools.ValidationError{Msg: fmt.Sprintf("skill %s cannot be read: %v", a.Name, err), Err: err}
 	}
 	return &skillText{skillRow: row, Text: cur.Text, BudgetRunes: cur.Budget}, nil
+}
+
+// homeSkillPath is the path a home skill's row shows: the Claude skill's, the
+// one Codex copy or the one module copy ("" when the skill is in none or two
+// of its folders: the read says which).
+func homeSkillPath(env coach.Env, k skillKind, name string) string {
+	if k.module {
+		if p, ok := coach.ModuleSkillPath(env, string(k.agent), name); ok {
+			return homePath(env.Home, p)
+		}
+		return ""
+	}
+	if k.home == coach.DestCodexSkillUser {
+		if p, ok := coach.CodexSkillPath(env, name); ok {
+			return homePath(env.Home, p)
+		}
+		return ""
+	}
+	return homePath(env.Home, coach.ClaudeSkillPath(env, name))
+}
+
+// agentNames lists the agents for an error: "claude, codex, …".
+func agentNames() string {
+	var names []string
+	for _, k := range agentkind.All() {
+		names = append(names, string(k))
+	}
+	return strings.Join(names, ", ")
 }
 
 // packSkill is a pack skill as an install renders it: the shipped text with
@@ -414,10 +444,16 @@ func packSkill(d *db.DB, name string) (*skillText, error) {
 
 type instructionRow struct {
 	Destination string `json:"destination"`
+	// OtherDestinations are other agents' names of the same file
+	// (coach.SameText): an edit is measured on the sessions of its
+	// destination's agent.
+	OtherDestinations []string `json:"other_destinations,omitempty"`
 	// Path is "~/…" under the home folder, relative to the workbench folder
 	// for the workbench's files.
-	Path        string `json:"path"`
-	Exists      bool   `json:"exists"`
+	Path string `json:"path"`
+	// Exists is left out when nobody knows: the file is not in a folder that
+	// is only a guess (Error says so).
+	Exists      *bool  `json:"exists,omitempty"`
 	Text        string `json:"text"`
 	BudgetRunes int    `json:"budget_runes"`
 	// Git is the workbench file's git state: clean, changed or not_git;
@@ -434,7 +470,9 @@ const (
 	gitNotGit  = "not_git"
 )
 
-// agentInstructions is get_agent_instructions: the four home texts, then the
+// agentInstructions is get_agent_instructions: the four home texts, the
+// AGENTS.md of each harness file agent whose config folder exists (or is only
+// a guess), then the
 // workbench folder's three (when the chat has a workbench).
 func agentInstructions(d *db.DB, deps Deps, b tools.Binding, wbArg int64) ([]instructionRow, error) {
 	env, err := deps.coachEnv()
@@ -443,12 +481,19 @@ func agentInstructions(d *db.DB, deps Deps, b tools.Binding, wbArg int64) ([]ins
 	}
 	codexHome := codexHomeOf(env.Home, env.CodexHome)
 	out := []instructionRow{}
-	for _, h := range []struct{ dest, path string }{
+	home := []struct{ dest, path string }{
 		{coach.DestClaudeMDUser, filepath.Join(env.Home, ".claude", "CLAUDE.md")},
 		{coach.DestCodexAgentsMDUser, filepath.Join(codexHome, "AGENTS.md")},
 		{coach.DestSettingsAllow, filepath.Join(env.Home, ".claude", "settings.json")},
 		{coach.DestCodexRulesAllow, filepath.Join(codexHome, "rules", "default.rules")},
-	} {
+	}
+	for _, f := range coach.HarnessFolders(env) {
+		if _, err := os.Stat(f.User); errors.Is(err, fs.ErrNotExist) && f.Guess == nil {
+			continue // the agent is not in use here
+		}
+		home = append(home, struct{ dest, path string }{f.InstructionsUser, filepath.Join(f.User, "AGENTS.md")})
+	}
+	for _, h := range home {
 		row := instructionRow{Destination: h.dest, Path: homePath(env.Home, h.path)}
 		readInto(&row, h.path, func() (coach.CurrentText, error) { return coach.ReadText(d, env, h.dest, 0, "", "") })
 		out = append(out, row)
@@ -474,7 +519,7 @@ func agentInstructions(d *db.DB, deps Deps, b tools.Binding, wbArg int64) ([]ins
 	for _, dest := range append([]string{coach.DestRepoClaudeMD, coach.DestRepoAgentsMD, coach.DestRepoWorkflow},
 		coach.ModuleInstructionDests()...) {
 		rel, _ := coach.RepoRelPath(dest, "")
-		row := instructionRow{Destination: dest, Path: rel}
+		row := instructionRow{Destination: dest, OtherDestinations: coach.SameText(dest), Path: rel}
 		if gone {
 			row.Error = repoFolderGone
 			out = append(out, row)
@@ -504,18 +549,22 @@ func agentInstructions(d *db.DB, deps Deps, b tools.Binding, wbArg int64) ([]ins
 // readInto fills row from the file at path: a file the coach's reader calls
 // missing (the rules file, workflow.md) is an empty text with the budget of
 // an empty text, as AGENTS.md and CLAUDE.md read when absent; a refused read
-// (a symlink anywhere below the root, too large, not text) carries the reason.
+// (a symlink anywhere below the root, too large, not text) carries the reason, and one from a guessed folder does not say absent.
 func readInto(row *instructionRow, path string, read func() (coach.CurrentText, error)) {
 	_, err := os.Lstat(path)
-	row.Exists = !errors.Is(err, fs.ErrNotExist)
+	exists := !errors.Is(err, fs.ErrNotExist)
+	row.Exists = &exists
 	cur, err := read()
 	switch {
 	case err == nil:
 		row.Text, row.BudgetRunes = cur.Text, cur.Budget
 	case coach.IsMissing(err):
-		row.Exists, row.BudgetRunes = false, coach.BudgetOf(row.Destination, "")
+		exists, row.BudgetRunes = false, coach.BudgetOf(row.Destination, "")
 	default:
 		row.Error = err.Error()
+		if coach.IsFolderUnknown(err) {
+			row.Exists = nil
+		}
 	}
 }
 

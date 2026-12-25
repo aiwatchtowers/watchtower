@@ -263,18 +263,19 @@ func planLaunch(ctx context.Context, d Deps, agent agentkind.Kind, wb int64) (la
 // Two launches of one row at once (the Desktop's and this) each write the
 // session's files whole, for the same session, workbench and row; the last
 // one wins, and the host keeps only one run.
-func (p launchPlan) forSession(ctx context.Context, d Deps, wb, row int64, m Mode, failNotice string) (*sessionagent.LaunchArgs, string, error) {
+func (p launchPlan) forSession(ctx context.Context, d Deps, wb, row, gen int64, m Mode, failNotice string) (*sessionagent.LaunchArgs, string, error) {
 	if p.host == nil {
 		return p.args, failNotice, nil
 	}
+	of := db.SessionLaunch{Gen: gen, Conversation: m.SessionID}
 	la, setupNotice, err := p.host.SessionArgs(ctx, p.agent, harness.SessionLaunch{WorkbenchID: wb, SessionID: m.SessionID,
 		Env: SessionEnv(row, m.AutomationRunID, m.OriginEnv), Ran: ConversationRan(ctx, d.DB, row, m.SessionID)})
 	if errors.Is(err, harness.ErrBinaryNotFound) { // gone since planLaunch
-		d.failLaunch(ctx, row, failNotice, notFoundReason(agentkind.Kind(m.Agent)))
+		d.failLaunch(ctx, row, of, failNotice, notFoundReason(agentkind.Kind(m.Agent)))
 		return nil, "", &handlers.AgentNotFoundError{Agent: m.Agent}
 	}
 	if err != nil {
-		d.failLaunch(ctx, row, failNotice, "the launch could not be prepared: "+err.Error())
+		d.failLaunch(ctx, row, of, failNotice, "the launch could not be prepared: "+err.Error())
 		return nil, "", fmt.Errorf("session %d did not launch: %w", row, err)
 	}
 	if err := d.recordHookNotice(context.WithoutCancel(ctx), row, p.agent, setupNotice); err != nil {
@@ -332,11 +333,12 @@ func resumes(la *sessionagent.LaunchArgs) bool { return la == nil || !la.NeverRa
 
 // failLaunch records a launch that did not run on its row: failNotice, when
 // set, replaces the start notice first, so a reader that sees the failure
-// sees the notice too.
-func (d Deps) failLaunch(ctx context.Context, row int64, failNotice, reason string) {
+// sees the notice too. The failure is recorded only while the row still
+// holds the launch of.
+func (d Deps) failLaunch(ctx context.Context, row int64, of db.SessionLaunch, failNotice, reason string) {
 	bg := context.WithoutCancel(ctx)
 	if failNotice != "" {
 		_ = d.DB.SetTerminalSessionStartNotice(bg, row, failNotice)
 	}
-	_ = d.launchError(bg, row, reason)
+	_ = d.launchError(bg, row, of, reason)
 }

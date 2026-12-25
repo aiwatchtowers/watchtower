@@ -3,6 +3,7 @@ package sessionfeed
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -11,6 +12,8 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -24,9 +27,16 @@ import (
 type Conversation struct {
 	AgentSessionID, Path string
 	// Harness is the agent that wrote Path; "" reads as Claude Code. Any
-	// other harness's transcript is a rollout, read with that module's
-	// dialect (rolloutsOf): one without a dialect fails the read.
+	// other harness's transcript is read by that module itself (PulledFeed)
+	// or is a rollout, read with the module's dialect (rolloutsOf): one with
+	// neither fails the read.
 	Harness harness.ID
+	// Env is where a PulledFeed finds its CLI, set by the module's adapter;
+	// nil when no program may be started for this conversation.
+	Env *harness.Env
+	// FollowUp tells a PulledFeed that the caller has shown entries of this
+	// chat that the last answer lacked (BuildTailContext).
+	FollowUp bool
 }
 
 // Rollout reports that c is read with a harness module's rollout dialect
@@ -46,26 +56,40 @@ func (c Conversation) known() error {
 }
 
 // Cursor marks how far a caller has read: a conversation and a byte offset
-// into its transcript. Encoded "conv:offset".
+// into its transcript. Encoded "conv:offset", or "conv:offset@mark" for a
+// PulledFeed, whose mark only its module reads.
 type Cursor struct {
 	Conv   string
 	Offset int64
+	Mark   string
 }
 
-// ParseCursor decodes "conv:offset".
+var cursorMarkRe = regexp.MustCompile(`^[0-9.]{1,100}$`)
+
+// ParseCursor decodes a Cursor's String.
 func ParseCursor(s string) (Cursor, error) {
 	i := strings.LastIndex(s, ":")
 	if i <= 0 {
 		return Cursor{}, fmt.Errorf("bad cursor %q: want conv:offset", s)
 	}
-	off, err := strconv.ParseInt(s[i+1:], 10, 64)
+	offset, mark, marked := strings.Cut(s[i+1:], "@")
+	if marked && !cursorMarkRe.MatchString(mark) {
+		return Cursor{}, fmt.Errorf("bad cursor %q: malformed mark", s)
+	}
+	off, err := strconv.ParseInt(offset, 10, 64)
 	if err != nil || off < 0 {
 		return Cursor{}, fmt.Errorf("bad cursor %q: offset must be a non-negative integer", s)
 	}
-	return Cursor{Conv: s[:i], Offset: off}, nil
+	return Cursor{Conv: s[:i], Offset: off, Mark: mark}, nil
 }
 
-func (c Cursor) String() string { return c.Conv + ":" + strconv.FormatInt(c.Offset, 10) }
+func (c Cursor) String() string {
+	s := c.Conv + ":" + strconv.FormatInt(c.Offset, 10)
+	if c.Mark != "" {
+		s += "@" + c.Mark
+	}
+	return s
+}
 
 // AskLookup resolves an owner ask of the session's own workbench to its title
 // and rendered answer; ok is false when the ask is unknown.
@@ -80,7 +104,16 @@ type Feed struct {
 	Cursor    Cursor
 	Skipped   int
 	Unknown   map[string]int
+	// Replaced lists the conversations of which Entries holds everything
+	// though after pointed into them: the caller drops what it has of them.
+	Replaced []string
+	// Partial: a PulledFeed could not read all of a conversation.
+	Partial bool
 }
+
+// ErrPartialPage is an earlier page whose end is not in what could be read of
+// the chat just now. Asking again can answer.
+var ErrPartialPage = errors.New("the chat could not be read in full, so its earlier page is not known now")
 
 // Build assembles the chat of the conversations in ledger order. With after,
 // conversations before after.Conv are not read, that one is read from
@@ -89,7 +122,12 @@ type Feed struct {
 // callers upsert by ID. Task notifications get their result from the
 // agents' sidecar transcripts (fillTaskResults).
 func Build(convs []Conversation, after *Cursor, asks AskLookup) (*Feed, error) {
-	feed, dirs, err := build(convs, after, asks)
+	return BuildContext(context.Background(), convs, after, asks)
+}
+
+// BuildContext is Build that ends with ctx where a PulledFeed waits on its CLI.
+func BuildContext(ctx context.Context, convs []Conversation, after *Cursor, asks AskLookup) (*Feed, error) {
+	feed, dirs, err := build(ctx, convs, after, asks)
 	if err != nil {
 		return nil, err
 	}
@@ -101,12 +139,30 @@ func Build(convs []Conversation, after *Cursor, asks AskLookup) (*Feed, error) {
 // sidecar transcripts are read only for task notifications on that page. It
 // also returns the id to pass as before for the next older page.
 func BuildTail(convs []Conversation, after *Cursor, asks AskLookup, before string, n int) (*Feed, string, error) {
-	feed, dirs, err := build(convs, after, asks)
+	return BuildTailContext(context.Background(), convs, after, asks, before, n)
+}
+
+// BuildTailContext is BuildTail under ctx, as BuildContext.
+func BuildTailContext(ctx context.Context, convs []Conversation, after *Cursor, asks AskLookup, before string, n int) (*Feed, string, error) {
+	feed, dirs, err := build(ctx, convs, after, asks)
 	if err != nil {
 		return nil, "", err
 	}
 	start, end, err := tailBounds(feed.Entries, before, n)
+	if errors.Is(err, errNoEntry) && slices.ContainsFunc(convs, Conversation.Pulled) {
+		convs = slices.Clone(convs)
+		for i := range convs {
+			convs[i].FollowUp = true
+		}
+		if feed, dirs, err = build(ctx, convs, after, asks); err != nil {
+			return nil, "", err
+		}
+		start, end, err = tailBounds(feed.Entries, before, n)
+	}
 	if err != nil {
+		if feed.Partial && errors.Is(err, errNoEntry) {
+			err = ErrPartialPage
+		}
 		return nil, "", err
 	}
 	nextBefore := ""
@@ -119,8 +175,9 @@ func BuildTail(convs []Conversation, after *Cursor, asks AskLookup, before strin
 }
 
 // build is Build without the task results; dirs holds the session directory
-// of each entry's conversation (the sidecar root fillTaskResults reads).
-func build(convs []Conversation, after *Cursor, asks AskLookup) (*Feed, []string, error) {
+// of each entry's conversation (the sidecar root fillTaskResults reads; ""
+// for a PulledFeed, which has none).
+func build(ctx context.Context, convs []Conversation, after *Cursor, asks AskLookup) (*Feed, []string, error) {
 	feed := &Feed{Unknown: map[string]int{}}
 	var dirs []string
 	if after != nil {
@@ -150,11 +207,12 @@ func build(convs []Conversation, after *Cursor, asks AskLookup) (*Feed, []string
 			read = true
 			continue
 		}
+		var from *Cursor
 		start := int64(0)
 		if i == afterIdx {
-			start = after.Offset
+			from, start = after, after.Offset
 		}
-		res, err := parseFile(c, start)
+		res, err := readConversation(ctx, c, from)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -162,8 +220,15 @@ func build(convs []Conversation, after *Cursor, asks AskLookup) (*Feed, []string
 			addSubagents(subagentMarkers(c), false)
 			continue
 		}
-		dir := strings.TrimSuffix(c.Path, ".jsonl")
-		ResolveSubagents(dir, res.Entries)
+		dir := ""
+		if c.Pulled() {
+			if from != nil {
+				read = false // its offset can be 0 on a read on: no new conversation
+			}
+		} else {
+			dir = strings.TrimSuffix(c.Path, ".jsonl")
+			ResolveSubagents(dir, res.Entries)
+		}
 		addSubagents(res.Entries, true)
 		addSubagents(subagentMarkers(c), false)
 		if read && start == 0 {
@@ -175,7 +240,11 @@ func build(convs []Conversation, after *Cursor, asks AskLookup) (*Feed, []string
 		for range res.Entries {
 			dirs = append(dirs, dir)
 		}
-		feed.Cursor = Cursor{Conv: c.AgentSessionID, Offset: res.Offset}
+		feed.Cursor = Cursor{Conv: c.AgentSessionID, Offset: res.Offset, Mark: res.Mark}
+		if from != nil && res.Replaced {
+			feed.Replaced = append(feed.Replaced, c.AgentSessionID)
+		}
+		feed.Partial = feed.Partial || res.Partial
 		feed.Skipped += res.Skipped
 		addCounts(feed.Unknown, res.Unknown)
 	}
@@ -207,6 +276,9 @@ const maxTaskResultRunes = 600
 // result is a launch notice, never a report. Enrichment is best-effort: a
 // sidecar that cannot be read is logged and leaves the notice's own text.
 func fillTaskResults(sessionDir string, entries []Entry, cache map[string][]handback) {
+	if sessionDir == "" {
+		return
+	}
 	var metas map[string]subagentMeta
 	for i := range entries {
 		t := entries[i].Task
@@ -359,6 +431,18 @@ func fillAskAnswers(entries []Entry, asks AskLookup) {
 	}
 }
 
+// readConversation reads c from after (nil = from its start): a PulledFeed's
+// by its module, any other from its file.
+func readConversation(ctx context.Context, c Conversation, after *Cursor) (*Result, error) {
+	if p, ok := pulledOf(c); ok {
+		return p.ReadConversation(ctx, c, after)
+	}
+	if after != nil {
+		return parseFile(c, after.Offset)
+	}
+	return parseFile(c, 0)
+}
+
 // parseFile parses a conversation's transcript from byte offset start. A
 // missing or non-regular file yields nil, not an error.
 func parseFile(c Conversation, start int64) (*Result, error) {
@@ -429,9 +513,9 @@ func parseCodexFile(c Conversation, start int64) (*Result, error) {
 }
 
 // subagentMarkers lists a conversation's subagents for the feed: Claude's
-// from the sidecar meta files, Codex's from the rollout's live agents (the
-// same set FindSubagent opens, bounded to the live window). A rollout with no
-// readable activity lists none.
+// from the sidecar meta files, any other's from its file's live agents (for
+// Codex the same set FindSubagent opens), bounded to the live window. A file
+// with no readable activity lists none.
 func subagentMarkers(c Conversation) []Entry {
 	if !c.Rollout() {
 		return metaMarkers(strings.TrimSuffix(c.Path, ".jsonl"), c.AgentSessionID)
@@ -510,6 +594,8 @@ func TailPage(entries []Entry, before string, n int) (page []Entry, nextBefore s
 	return entries[start:end], nextBefore, nil
 }
 
+var errNoEntry = errors.New("no such entry")
+
 // tailBounds is the [start, end) range of entries TailPage returns.
 func tailBounds(entries []Entry, before string, n int) (start, end int, err error) {
 	if n < 1 {
@@ -528,7 +614,7 @@ func tailBounds(entries []Entry, before string, n int) (start, end int, err erro
 			}
 		}
 		if end < 0 {
-			return 0, 0, fmt.Errorf("before %q: no such entry", before)
+			return 0, 0, fmt.Errorf("before %q: %w", before, errNoEntry)
 		}
 		if matches > 1 {
 			// legacy Codex ids ("L<offset>") can repeat across conversations

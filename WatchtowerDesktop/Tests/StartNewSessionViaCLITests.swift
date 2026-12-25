@@ -187,6 +187,98 @@ final class StartNewSessionViaCLITests: XCTestCase {
         }
     }
 
+    /// The pane's end of Go's run: its attach answered.
+    private func paneRun(_ id: Int64) async -> FakeSessionHostTransport? {
+        await (center.process(for: id) as? HostedTerminalSession)?.connecting?.value
+        guard let pane = transports.last(where: { !$0.sent(.attach).isEmpty }) else { return nil }
+        pane.push(.json(.attached, SessionHostSessionInfo(row: id, run: "run-\(id)", pid: 4242, startedAtMs: 1, exited: false, code: nil)))
+        return pane
+    }
+
+    private func mark(_ id: Int64) async {
+        let pool = pool
+        try? await pool?.write { db in
+            try db.execute(sql: "UPDATE terminal_sessions SET agent_turns = '{\"since\":\"1760000000000\"}' WHERE id = ?", arguments: [id])
+        }
+    }
+
+    /// Go's run is listed running before its mark lands: the start is answered
+    /// by what comes of it, for an automation and a target alike. Over without
+    /// the mark, by the pane (whatever its code) or by Go's answer on the row:
+    /// a failed start. Marked: started, whatever its later exit. Still going
+    /// unmarked after the last look, or only its pane lost: running.
+    func testAStartIsConfirmedByTheRunsMark() async throws {
+        let preparing = try XCTUnwrap(AgentKind.allCases.first { $0.row?.caps.preparesSession == true })
+        vm.readDefaultAgent = { preparing }
+        enum Then: CaseIterable { case exits119, exits1, goSaysSo, goSaysSoLast, paneLost, marks, marksAndExits119, nothing }
+        let notMarked = WorkbenchesViewModel.TargetStartError.failed(GoSessionStartContract.runNotMarkedReason)
+        let run = try await automationRun()
+        for byTarget in [false, true] {
+            for then in Then.allCases {
+                onSleep = { [weak self] id, n in
+                    guard let self else { return }
+                    if n == 1 { launchRun(row: id) }
+                    if then == .goSaysSoLast, n == 1 + WorkbenchesViewModel.startConfirmationPolls {
+                        await recordOnRow(id, failure: GoSessionStartContract.runNotMarkedReason)
+                    }
+                    guard n == 3 else { return }
+                    switch then {
+                    case .exits119: await paneRun(id)?.push(.json(.exit, SessionHostExit(code: 119)))
+                    case .exits1: await paneRun(id)?.push(.json(.exit, SessionHostExit(code: 1)))
+                    case .goSaysSo: await recordOnRow(id, failure: GoSessionStartContract.runNotMarkedReason)
+                    case .marks: await mark(id)
+                    case .marksAndExits119:
+                        await mark(id)
+                        await paneRun(id)?.push(.json(.exit, SessionHostExit(code: 119)))
+                    case .paneLost:
+                        await (center.process(for: id) as? HostedTerminalSession)?.connecting?.value
+                        transports.last { !$0.sent(.attach).isEmpty }?.hangUp()
+                    case .goSaysSoLast, .nothing: break
+                    }
+                }
+                var thrown: WorkbenchesViewModel.TargetStartError?
+                do {
+                    if byTarget {
+                        let projectID = projectID
+                        let target = try await pool.write {
+                            try TestDatabase.insertWorkbenchTarget($0, projectID: projectID, text: "Ship it")
+                        }
+                        _ = try await vm.startForTarget(targetID: target, prompt: nil, mode: .new, placement: .background)
+                    } else {
+                        _ = try await vm.startAutomationSession(PendingSessionRequest(
+                            stepID: 1, runID: run, automationID: 3, projectID: projectID,
+                            automationName: "Sweep", prompt: "sweep", title: "Nightly sweep", agent: preparing
+                        ))
+                    }
+                } catch let error as WorkbenchesViewModel.TargetStartError {
+                    thrown = error
+                }
+                let fails = [.exits119, .exits1, .goSaysSo, .goSaysSoLast].contains(then)
+                XCTAssertEqual(thrown, fails ? notMarked : nil, "\(then), target: \(byTarget)")
+                let id = try XCTUnwrap(runner.startedIDs.last)
+                XCTAssertGreaterThanOrEqual(sleeps[id] ?? 0, 3, "\(then): the first look at a running run is no answer")
+            }
+        }
+    }
+
+    /// Go's run could not record its own start and ended before the start
+    /// was looked at: a failed start, never a started session.
+    func testARunThatIsNotRecordedIsAFailedStart() async throws {
+        let preparing = try XCTUnwrap(AgentKind.allCases.first { $0.row?.caps.preparesSession == true })
+        onSleep = { [weak self] id, n in
+            if n == 1 { self?.launchRun(row: id, exited: true, code: Int(GoSessionStartContract.runNotMarkedExit)) }
+        }
+        let run = try await automationRun()
+        let request = PendingSessionRequest(stepID: 1, runID: run, automationID: 3, projectID: projectID,
+                                            automationName: "Sweep", prompt: "sweep", title: "Nightly sweep", agent: preparing)
+        do {
+            _ = try await vm.startAutomationSession(request)
+            XCTFail("no agent ran")
+        } catch let error as WorkbenchesViewModel.TargetStartError {
+            XCTAssertEqual(error, .failed(GoSessionStartContract.runNotMarkedReason))
+        }
+    }
+
     func testNoSwiftLaunchOnNewSession() async throws {
         await vm.newSession(projectID: projectID, agent: .claude)
 

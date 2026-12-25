@@ -101,15 +101,11 @@ type workbenchMergeJSON struct {
 // socket means none run. A var for tests.
 var mergeLiveSessions = func(cfg *config.Config, database *db.DB) workbenchfolders.LiveBenchSessions {
 	return func(ctx context.Context, workbenchID int64) (int, error) {
-		socket, err := sessionhost.DefaultSocket()
-		if err != nil {
-			return 0, err //nolint:wrapcheck // advisory: any error falls back to the database count
-		}
 		// The host's live rows and those still live in an earlier darwin
 		// host (#3134); no host at all is none.
-		live, err := sessionhost.ScopeLiveRows(ctx, socket, sessionhost.Scope(cfg.DBPath()))
+		live, err := sessionhost.LiveRows(cfg.DBPath())(ctx)
 		if err != nil {
-			return 0, err //nolint:wrapcheck // advisory, as above
+			return 0, err //nolint:wrapcheck // advisory: any error falls back to the database count
 		}
 		rows, err := database.QueryContext(ctx, `SELECT id FROM terminal_sessions WHERE project_id = ? AND kind <> 'shell' AND `+
 			db.NotDeletingSQL, workbenchID)

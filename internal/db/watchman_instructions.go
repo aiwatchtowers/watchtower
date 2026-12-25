@@ -269,7 +269,8 @@ func ArmWatchmanSetTx(tx *sql.Tx, rows []WatchmanArming, text *string) (inserted
 // armedSessionIDs is the set of sessions the twin acts for now (the arming
 // rule of armedSessionsFrom), read inside tx.
 func armedSessionIDs(tx *sql.Tx) (map[int64]bool, error) {
-	rows, err := tx.Query(`SELECT id FROM (` + armedSessionsFrom + `)`)
+	//nolint:gosec // G202: armedSessionsFrom is a constant query over constant names and the agent kinds; every value is a bound arg.
+	rows, err := tx.Query(`SELECT id FROM (` + armedSessionsFrom() + `)`)
 	if err != nil {
 		return nil, fmt.Errorf("listing the armed sessions: %w", err)
 	}

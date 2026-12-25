@@ -55,12 +55,14 @@ package struct DataSessionAgent: SessionAgent {
                 return AgentLaunchCommand(command: "exit 127", prompt: start.newPrompt, runs: false)
             }
             let script = row.perSessionLaunch ? Self.perSessionScript(args, start: start) : Self.script(args, start: start)
-            // `env` is also in the host's own environment of the run, as in
-            // Go's start: the session feed reads the agent's home from there.
+            // `TerminalLaunch.make` puts the answer's `env` into the host's own
+            // environment of the run too, as Go's start does: the session feed
+            // reads the agent's home from there.
             return AgentLaunchCommand(
                 command: TerminalLaunch.agentCommandLauncher,
-                environment: ["\(TerminalLaunch.agentCommandEnv)=\(script)"] + (row.perSessionLaunch ? args.env : []),
-                prompt: start.newPrompt,
+                environment: ["\(TerminalLaunch.agentCommandEnv)=\(script)"],
+                // Behind a flag a prompt starting with "-" would read as another.
+                prompt: args.sessionFlag.isEmpty ? start.newPrompt : start.newPrompt.map(TerminalLaunch.positionalPrompt),
                 runs: true
             )
         }
@@ -117,12 +119,40 @@ package struct DataSessionAgent: SessionAgent {
     /// one starting with "-" is no flag. `env -u` drops both variables before
     /// the agent runs.
     static func script(_ launch: AgentLaunchArgs, start: AgentStart) -> String {
+        guard launch.sessionFlag.isEmpty else { return flagScript(launch, start: start) }
         let quote = TerminalLaunch.shellQuote
         var words = ["exec", "env", "-u", TerminalLaunch.firstPromptEnv, "-u", TerminalLaunch.agentCommandEnv,
                      quote(launch.binary)] + launch.args.map(quote)
         if start.resume, let id = start.sessionID { words += ["resume", quote(id)] }
         if start.newPrompt != nil { words += ["--", "\"$\(TerminalLaunch.firstPromptEnv)\""] }
         return pathPrefix(launch) + words.joined(separator: " ")
+    }
+
+    /// `script` for launch arguments with a session flag: `<binary>
+    /// <launch-args…> <session flag> '<id>' [<prompt flag> "$PROMPT"]`, a new
+    /// session and a resume alike, after the prepared files' notice line, if
+    /// any (`TerminalLaunch.launchNoticeEnv`), and their exports, evaluated
+    /// after the login profile so it cannot replace them
+    /// (`TerminalLaunch.launchExportsEnv`).
+    private static func flagScript(_ launch: AgentLaunchArgs, start: AgentStart) -> String {
+        let quote = TerminalLaunch.shellQuote
+        let notice = "\"$\(TerminalLaunch.launchNoticeEnv)\""
+        var words = ["exec", "env", "-u", TerminalLaunch.firstPromptEnv, "-u", TerminalLaunch.agentCommandEnv,
+                     "-u", TerminalLaunch.launchNoticeEnv, "-u", TerminalLaunch.launchExportsEnv,
+                     quote(launch.binary)] + launch.args.map(quote)
+        words += [quote(launch.sessionFlag), quote(start.sessionID ?? "")]
+        if start.newPrompt != nil { words += [quote(launch.promptFlag), "\"$\(TerminalLaunch.firstPromptEnv)\""] }
+        return "[ -z \(notice) ] || printf '%s\\n' \(notice); eval \"$\(TerminalLaunch.launchExportsEnv)\"; "
+            + pathPrefix(launch) + words.joined(separator: " ")
+    }
+
+    package func isValidSessionID(_ id: String) -> Bool {
+        guard let format = row?.session?.sessionID else { return TerminalLaunch.isValidSessionID(id) }
+        return format.isValid(id)
+    }
+
+    package func newSessionID() -> String {
+        row?.session?.sessionID?.newID() ?? UUID().uuidString.lowercased()
     }
 
     private static func pathPrefix(_ launch: AgentLaunchArgs) -> String {
@@ -158,6 +188,13 @@ package struct DataSessionAgent: SessionAgent {
         }
     }
 
+    package var looksUpTranscripts: Bool {
+        switch row?.session?.transcriptLookup {
+        case AgentRow.lookupSessionFile, AgentRow.lookupRollout, AgentRow.lookupSessionState: true
+        default: false
+        }
+    }
+
     /// A rollout's home (`$CODEX_HOME` when absolute, else `~/.codex`,
     /// `CodexRollout.home`) or a session-state agent's
     /// (`SessionStateTranscript.home`); a session-file lookup finds its folder itself.
@@ -182,8 +219,12 @@ extension AgentRow {
 
     /// `launch-args` resolves the start for one session, so it needs the
     /// session's id and row: the CLI launches the agent and the app chooses
-    /// its session id (Go `harness.PerSessionLaunch`).
-    package var perSessionLaunch: Bool { caps.launchViaCLI && caps.session?["app_session_id"] == true }
+    /// its session id (Go `harness.PerSessionLaunch`). Not a row that prepares
+    /// its sessions' files (`caps.preparesSession`): its flags are the same for
+    /// every session, and `launch-args` needs only the row.
+    package var perSessionLaunch: Bool {
+        caps.launchViaCLI && caps.session?["app_session_id"] == true && !caps.preparesSession
+    }
 }
 
 extension AgentInputProfile {

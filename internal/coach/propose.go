@@ -209,7 +209,8 @@ type textKey struct {
 }
 
 // keyOf normalises a destination's identity: wb only for per-workbench texts,
-// prompt only for prompt additions, skill only for skill destinations.
+// prompt only for prompt additions, skill only for skill destinations, one
+// dest for the destinations that share a file (textOf).
 func keyOf(dest string, wb int64, prompt, skill string) textKey {
 	if isGlobalDest(dest) {
 		wb = 0
@@ -220,7 +221,7 @@ func keyOf(dest string, wb int64, prompt, skill string) textKey {
 	if !isSkillDest(dest) {
 		skill = ""
 	}
-	return textKey{dest, wb, prompt, skill}
+	return textKey{textOf(dest), wb, prompt, skill}
 }
 
 // weeklyOpen counts the open proposals that hold a weekly slot: a chat
@@ -560,7 +561,7 @@ func ValidateAfter(t CurrentText, after string) error {
 	case DestSession, DestProcedure, DestChat, DestClaudeMDUser,
 		DestClaudeSkillUser, DestCodexSkillUser, DestCodexAgentsMDUser,
 		DestRepoClaudeMD, DestRepoAgentsMD, DestRepoClaudeSkill, DestRepoCodexSkill, DestRepoWorkflow,
-		moduleSkillUser, moduleSkillRepo, moduleInstructionsRepo:
+		moduleSkillUser, moduleInstructionsUser, moduleSkillRepo, moduleInstructionsRepo:
 		if t.Budget > 0 && utf8.RuneCountInString(strings.TrimSpace(after)) > t.Budget {
 			return fmt.Errorf("the text is over its budget of %d characters", t.Budget)
 		}

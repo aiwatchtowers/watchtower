@@ -1,0 +1,4 @@
+session: parent with 1 child subagent session; 11 messages in the parent export (+4 in the child); export size 15690 bytes
+service cold (service not running, first call spawns it): 1242 ms, rc=0
+service hot, 10 runs: p50=648 ms p95=1664 ms min=278 max=1664
+standalone (each call boots a private server; cold by nature), 10 runs: p50=2001 ms p95=4129 ms min=1265 max=4129

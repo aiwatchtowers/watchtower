@@ -405,6 +405,29 @@ func TestWATCHMAN04_NothingActsOnUnarmedSession(t *testing.T) {
 		// session, queues no final merge and journals nothing on a target
 		// that is not armed.
 		t.Run(c.name+"/no drive", func(t *testing.T) { driveUnarmed(t, c.unarmDrive) })
+		// The permission-evaluate hook answers no permission question of an
+		// unarmed session: neither allows a clean command nor denies and parks
+		// a hard limit's.
+		t.Run(c.name+"/no permission-evaluate opinion", func(t *testing.T) {
+			e := newTwinEnv(t)
+			branch := func(context.Context, string) string { return "feature/x" }
+			for command, armed := range map[string]string{"go test ./...": PermissionAllow, "git push origin main": PermissionDeny} {
+				e.arm()
+				q := PermissionQuestion{Tool: "Bash", Summary: command}
+				if got, _, err := EvaluatePermission(context.Background(), e.db, e.session, q, branch, time.Now()); err != nil || got != armed {
+					t.Fatalf("%s, armed: %q, %v, want %q", command, got, err, armed)
+				}
+				_, err := e.db.Exec(`DELETE FROM watchman_items`)
+				e.must(err)
+				c.unarm(e)
+				got, _, err := EvaluatePermission(context.Background(), e.db, e.session, q, branch, time.Now())
+				var parked int
+				e.must(e.db.QueryRow(`SELECT COUNT(*) FROM watchman_items`).Scan(&parked))
+				if err != nil || got != "" || parked != 0 {
+					t.Fatalf("%s, unarmed: %q, %v, %d parked: want no opinion", command, got, err, parked)
+				}
+			}
+		})
 	}
 	// The merge gate's owed check (spec 2026-12-01-watchman-autofinish §3):
 	// the relevance pass neither fetches nor calls the model for a request

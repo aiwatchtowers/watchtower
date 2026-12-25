@@ -30,6 +30,12 @@ type Descriptor struct {
 	Label string
 	// DisplayName is the kind's product name for UI and brief text.
 	DisplayName string
+	// Unguarded: nothing checks the kind's tool calls against Watchman's
+	// hard limits yet, so none of its sessions is ever armed.
+	Unguarded bool
+	// HookPlugin: a plugin of ours, loaded into each session, runs the kind's
+	// hooks (harness.Caps.HookPlugin).
+	HookPlugin bool
 	// NotLaunchable is, while the kind's session launch is not built yet,
 	// why: the kind is known (rows, hooks, feeds) but no start, default
 	// agent or agent flag may pick it (LaunchError). "" = launchable.
@@ -55,6 +61,14 @@ var view atomic.Pointer[func() []Descriptor]
 // after the table's rows, in the view's order. internal/harness calls it
 // once, from its init.
 func SetView(f func() []Descriptor) { view.Store(&f) }
+
+// KeepView returns the call that puts the present view back, for a test that
+// sets its own. The view itself is kept, not the rows it answers now: a
+// module registered later in the same test binary must still be seen.
+func KeepView() (restore func()) {
+	kept := view.Load()
+	return func() { view.Store(kept) }
+}
 
 // descriptors is every agent kind's descriptor: the table, with the
 // registered modules' rows over it.
@@ -234,4 +248,45 @@ func SQLKinds() string {
 		quoted[i] = "'" + string(d.Kind) + "'"
 	}
 	return "(" + strings.Join(quoted, ",") + ")"
+}
+
+// Unguarded reports whether the kind's sessions can never be armed
+// (Descriptor.Unguarded).
+func (k Kind) Unguarded() bool {
+	d, _ := lookup(string(k))
+	return d.Unguarded
+}
+
+// HookPlugin reports whether a plugin of ours runs the kind's hooks
+// (Descriptor.HookPlugin).
+func (k Kind) HookPlugin() bool {
+	d, _ := lookup(string(k))
+	return d.HookPlugin
+}
+
+// SQLHookPlugins is the kinds whose hooks a plugin of ours runs, as an SQL
+// list literal; an empty list, which no kind is in, when there is none.
+func SQLHookPlugins() string {
+	var quoted []string
+	for _, d := range descriptors() {
+		if d.HookPlugin {
+			quoted = append(quoted, "'"+string(d.Kind)+"'")
+		}
+	}
+	return "(" + strings.Join(quoted, ",") + ")"
+}
+
+// SQLGuarded is the condition " AND <column> NOT IN (…)" that leaves out the
+// kinds Watchman cannot take (Descriptor.Unguarded); "" when there is none.
+func SQLGuarded(column string) string {
+	var quoted []string
+	for _, d := range descriptors() {
+		if d.Unguarded {
+			quoted = append(quoted, "'"+string(d.Kind)+"'")
+		}
+	}
+	if len(quoted) == 0 {
+		return ""
+	}
+	return " AND " + column + " NOT IN (" + strings.Join(quoted, ",") + ")"
 }

@@ -49,14 +49,17 @@ type fakeSessions struct {
 	// folderErr is CheckFolder's answer; folderChecks its calls' sub flags.
 	folderErr    error
 	folderChecks []bool
-	delivery     string // the answer's delivery; "" = as the Answerer said
-	starts       []StartRequest
-	startIns     []watchmanact.StartPlace
-	stops        [][2]int64
-	answers      int
-	wakes        int
-	probe        func(where string) // called inside every effect
-	seq          int
+	// agentErr is CheckAgent's answer; agentChecks the agents it was asked of.
+	agentErr    error
+	agentChecks []string
+	delivery    string // the answer's delivery; "" = as the Answerer said
+	starts      []StartRequest
+	startIns    []watchmanact.StartPlace
+	stops       [][2]int64
+	answers     int
+	wakes       int
+	probe       func(where string) // called inside every effect
+	seq         int
 
 	// learnerWakes counts WakeLearner's calls.
 	learnerWakes int
@@ -77,6 +80,13 @@ type fakeSessions struct {
 	closes      [][2]int64
 	notifyErr   error
 	notifyPanic bool
+	// removeErr is RemoveFolder's answer, removePanic makes it panic;
+	// removed are its calls, removedLive whether the row still stood then
+	// (it must not: after the delete).
+	removeErr   error
+	removePanic bool
+	removed     []int64
+	removedLive []bool
 	// runPanic makes Run panic (close_session's re-checks past its mark).
 	runPanic bool
 	notified [][2]int64
@@ -170,6 +180,11 @@ func (f *fakeSessions) deps() ToolDeps {
 			f.folderChecks = append(f.folderChecks, sub)
 			return f.folderErr
 		},
+		CheckAgent: func(_ context.Context, agent string) error {
+			f.hit("check_agent")
+			f.agentChecks = append(f.agentChecks, agent)
+			return f.agentErr
+		},
 		Stop: func(_ context.Context, id int64, launch uint64) error {
 			f.hit("stop")
 			if cur, moved := f.launch[id]; moved && cur != launch {
@@ -209,6 +224,16 @@ func (f *fakeSessions) deps() ToolDeps {
 				panic("notice bug")
 			}
 			return f.notifyErr
+		},
+		RemoveFolder: func(ctx context.Context, id int64) error {
+			f.hit("remove_folder")
+			_, err := f.d.TerminalDeleteRequestedAt(ctx, id)
+			f.removed = append(f.removed, id)
+			f.removedLive = append(f.removedLive, !errors.Is(err, db.ErrTerminalSessionNotFound))
+			if f.removePanic {
+				panic("folder bug")
+			}
+			return f.removeErr
 		},
 		WakeLearner: func() { f.learnerWakes++ },
 		ChatsGone: func(ids []int64) {

@@ -11,6 +11,15 @@
     {"destination": "repo_codex_skill", "skill": "../x", "path": null},
     {"destination": "repo_claude_skill", "skill": "a/b", "path": null},
     {"destination": "repo_claude_skill", "skill": ".hidden", "path": null},
+    {"destination": "instructions_repo:opencode", "skill": "", "path": "AGENTS.md"},
+    {"destination": "skill_repo:opencode", "skill": "review-pr", "path": ".opencode/skills/review-pr/SKILL.md"},
+    {"destination": "skill_repo:opencode", "skill": "../x", "path": null},
+    {"destination": "instructions_user:opencode", "skill": "", "path": null},
+    {"destination": "skill_user:opencode", "skill": "review-pr", "path": null},
+    {"destination": "instructions_repo:copilot", "skill": "", "path": ".github/copilot-instructions.md"},
+    {"destination": "skill_repo:copilot", "skill": "review-pr", "path": ".github/skills/review-pr/SKILL.md"},
+    {"destination": "skill_repo:copilot", "skill": "../x", "path": null},
+    {"destination": "skill_user:copilot", "skill": "review-pr", "path": null},
     {"destination": "claude_md_user", "skill": "", "path": null},
     {"destination": "claude_skill_user", "skill": "review-pr", "path": null}
   ]

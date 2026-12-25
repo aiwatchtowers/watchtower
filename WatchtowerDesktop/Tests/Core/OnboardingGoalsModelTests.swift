@@ -25,9 +25,15 @@ final class OnboardingGoalsModelTests: XCTestCase {
         var onFeatures: ((Spy) -> Void)?
     }
 
-    private static let claudeReady = OnboardingAgentCheckResult(statuses: [.claude: .ready, .codex: .notInstalled, .copilot: .notInstalled])
-    private static let bothReady = OnboardingAgentCheckResult(statuses: [.claude: .ready, .codex: .ready, .copilot: .notInstalled])
-    private static let noneInstalled = OnboardingAgentCheckResult(statuses: [.claude: .notInstalled, .codex: .notInstalled, .copilot: .notInstalled])
+    private static let claudeReady = OnboardingAgentCheckResult(
+        statuses: [.claude: .ready, .codex: .notInstalled, .opencode: .notInstalled, .copilot: .notInstalled]
+    )
+    private static let bothReady = OnboardingAgentCheckResult(
+        statuses: [.claude: .ready, .codex: .ready, .opencode: .notInstalled, .copilot: .notInstalled]
+    )
+    private static let noneInstalled = OnboardingAgentCheckResult(
+        statuses: [.claude: .notInstalled, .codex: .notInstalled, .opencode: .notInstalled, .copilot: .notInstalled]
+    )
 
     private struct Failure: LocalizedError {
         let errorDescription: String?
@@ -213,7 +219,9 @@ final class OnboardingGoalsModelTests: XCTestCase {
     /// A check that finds the agent signed in ends a running sign-in, so
     /// coming back to the window can check again.
     func testCheckSettlesARunningSignIn() async {
-        spy.cliResult = OnboardingAgentCheckResult(statuses: [.claude: .signedOut, .codex: .notInstalled, .copilot: .notInstalled])
+        spy.cliResult = OnboardingAgentCheckResult(
+            statuses: [.claude: .signedOut, .codex: .notInstalled, .opencode: .notInstalled, .copilot: .notInstalled]
+        )
         let model = await readyModel()
         model.signInStarted()
         await model.runAgentCheck()
@@ -429,7 +437,9 @@ final class OnboardingGoalsModelTests: XCTestCase {
         let model = makeModel { await gate.runCheck() }
         let first = Task { await model.prepareGoalsStep(configuredLanguage: nil) }
         await yieldALot()
-        gate.release(0, with: OnboardingAgentCheckResult(statuses: [.claude: .signedOut, .codex: .notInstalled, .copilot: .notInstalled]))
+        gate.release(0, with: OnboardingAgentCheckResult(
+            statuses: [.claude: .signedOut, .codex: .notInstalled, .opencode: .notInstalled, .copilot: .notInstalled]
+        ))
         await first.value
         XCTAssertFalse(model.isCheckingAgents)
 
@@ -454,7 +464,9 @@ final class OnboardingGoalsModelTests: XCTestCase {
 
     /// M5: leaving the step mid sign-in is not the owner's Stop.
     func testSignInLeftIsIdleNotStopped() async {
-        spy.cliResult = OnboardingAgentCheckResult(statuses: [.claude: .signedOut, .codex: .notInstalled, .copilot: .notInstalled])
+        spy.cliResult = OnboardingAgentCheckResult(
+            statuses: [.claude: .signedOut, .codex: .notInstalled, .opencode: .notInstalled, .copilot: .notInstalled]
+        )
         let model = await readyModel()
         model.signInStarted()
         model.signInLeft()
@@ -662,7 +674,7 @@ final class OnboardingGoalsModelTests: XCTestCase {
         let model = OnboardingGoalsModel(
             defaults: defaults,
             systemLanguage: "Russian",
-            checkAgents: { OnboardingAgentCheckResult(statuses: [.claude: .ready, .codex: .notInstalled, .copilot: .notInstalled]) },
+            checkAgents: { Self.claudeReady },
             configuredProvider: { "claude" },
             actions: OnboardingGoalsActions(
                 initWorkspace: {
@@ -822,7 +834,7 @@ final class OnboardingGoalsModelTests: XCTestCase {
     /// GitHub Copilot is picked, never preselected, and saved as any agent;
     /// a failed save keeps the step on screen and Continue tries again.
     func testCopilotPickIsSavedAndAFailedSaveIsRetried() async {
-        spy.cliResult = OnboardingAgentCheckResult(statuses: [.claude: .ready, .codex: .ready, .copilot: .ready])
+        spy.cliResult = OnboardingAgentCheckResult(statuses: [.claude: .ready, .codex: .ready, .opencode: .ready, .copilot: .ready])
         let model = await readyModel()
         XCTAssertEqual(model.agentChoice.selected, .claude)
         model.pickAgent(.copilot)
@@ -878,7 +890,7 @@ final class OnboardingGoalsModelTests: XCTestCase {
 
     // MARK: Between the shipped ids
 
-    private static let allReady = OnboardingAgentCheckResult(statuses: [.claude: .ready, .codex: .ready, .copilot: .ready])
+    private static let allReady = OnboardingAgentCheckResult(statuses: [.claude: .ready, .codex: .ready, .opencode: .ready, .copilot: .ready])
 
     /// Every agent is ready; Ollama and an unknown id pass or fail by `works`.
     private func shippedModel(_ works: Bool = true, checks: Counter? = nil) -> OnboardingGoalsModel {
@@ -1220,7 +1232,9 @@ final class OnboardingGoalsModelTests: XCTestCase {
         for exitCode: Int32? in [nil, 1] {
             spy = Spy()
             registerSample()
-            var answer = OnboardingAgentCheckResult(statuses: [.claude: .signedOut, .codex: .signedOut, .copilot: .notInstalled])
+            var answer = OnboardingAgentCheckResult(
+                statuses: [.claude: .signedOut, .codex: .signedOut, .opencode: .notInstalled, .copilot: .notInstalled]
+            )
             let model = makeModel { answer }
             await model.prepareGoalsStep(configuredLanguage: nil)
             var closed = 0
@@ -1250,7 +1264,7 @@ final class OnboardingGoalsModelTests: XCTestCase {
         for exitCode: Int32? in [nil, 1] {
             spy = Spy()
             var answer = OnboardingAgentCheckResult(
-                statuses: [.claude: .ready, .codex: .signedOut, .copilot: .signedOut]
+                statuses: [.claude: .ready, .codex: .signedOut, .opencode: .notInstalled, .copilot: .signedOut]
             )
             let gate = GatedCheck()
             var gated = false
@@ -1289,7 +1303,9 @@ final class OnboardingGoalsModelTests: XCTestCase {
     /// A check that moves the preselection does the same.
     func testRecheckThatMovesThePreselectionResetsTheSignIn() async {
         spy.configured = nil
-        var answer = OnboardingAgentCheckResult(statuses: [.claude: .signedOut, .codex: .notInstalled, .copilot: .notInstalled])
+        var answer = OnboardingAgentCheckResult(
+            statuses: [.claude: .signedOut, .codex: .notInstalled, .opencode: .notInstalled, .copilot: .notInstalled]
+        )
         let model = makeModel { answer }
         await model.prepareGoalsStep(configuredLanguage: nil)
         model.signInStarted()

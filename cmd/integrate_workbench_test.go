@@ -23,6 +23,7 @@ import (
 	"watchtower/internal/harness"
 	"watchtower/internal/harness/codex"
 	"watchtower/internal/harness/harnesstest"
+	"watchtower/internal/harness/opencode"
 	"watchtower/internal/sessionagent"
 )
 
@@ -767,15 +768,17 @@ func TestIntegrateStatusCompat(t *testing.T) {
 	}
 	// An agent set up by its launch flags follows them: ready with its CLI,
 	// with nothing to repair in the folder (its row has no old field).
-	if len(parts) != 3 {
+	if len(parts) != 4 {
 		t.Fatalf("agents[] = %+v", parts)
 	}
-	flagged := parts[2]
-	parts = parts[:2]
-	if flagged.ID != "copilot" || !flagged.Found || flagged.State != harness.PartReady || !flagged.Skill || flagged.MCP != nil ||
-		flagged.GroupPrompt != old.GroupPrompt || flagged.Summary == "" || flagged.RepairArgv == nil || len(flagged.RepairArgv) != 0 {
-		t.Fatalf("copilot part = %+v", flagged)
+	for i, id := range []string{"opencode", "copilot"} {
+		flagged := parts[2+i]
+		if flagged.ID != id || !flagged.Found || flagged.State != harness.PartReady || !flagged.Skill || flagged.MCP != nil ||
+			flagged.GroupPrompt != old.GroupPrompt || flagged.Summary == "" || flagged.RepairArgv == nil || len(flagged.RepairArgv) != 0 {
+			t.Fatalf("%s part = %+v", id, flagged)
+		}
 	}
+	parts = parts[:2]
 	if len(parts) != 2 || parts[0].ID != string(devpack.WorkbenchAgent) || parts[1].ID != "codex" {
 		t.Fatalf("agents[] = %+v", parts)
 	}
@@ -812,17 +815,25 @@ func TestIntegrateStatusCompat(t *testing.T) {
 	}
 }
 
-// useCopilotBinary makes bin the Copilot CLI this test finds, "" for none.
-// Its home is an empty folder of the test's, returned.
+// useCopilotBinary makes bin the Copilot CLI this test finds, "" for none;
+// the other agent set up at launch, OpenCode, is found or missing with it.
+// Copilot's home is an empty folder of the test's, returned.
 func useCopilotBinary(t *testing.T, bin string) string {
 	t.Helper()
 	home := t.TempDir()
 	orig := launchArgsOverrides
 	t.Cleanup(func() { launchArgsOverrides = orig })
-	launchArgsOverrides = map[harness.ID]harness.Override{"copilot": {
-		Binary: func() (string, error) { return bin, nil },
-		Home:   func() string { return home },
-	}}
+	other := ""
+	if bin != "" {
+		other = "/opt/acme/bin/opencode"
+	}
+	launchArgsOverrides = map[harness.ID]harness.Override{
+		"copilot": {
+			Binary: func() (string, error) { return bin, nil },
+			Home:   func() string { return home },
+		},
+		opencode.ID: {Binary: func() (string, error) { return other, nil }},
+	}
 	return home
 }
 

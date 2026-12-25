@@ -17,6 +17,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"sync"
 	"time"
 
 	"watchtower/internal/agentkind"
@@ -88,6 +89,13 @@ type Caps struct {
 	LaunchViaCLI        bool                 `json:"launch_via_cli"`
 	AssistantConnectors bool                 `json:"assistant_connectors"`
 	Quota               bool                 `json:"quota"`
+	// Unguarded: Watchman takes no session of it (harness.Caps.Unguarded).
+	Unguarded bool `json:"unguarded"`
+	// PreparesSession: launch-args writes files for one session
+	// (harness.SessionPreparer), and the session's run marks itself.
+	PreparesSession bool `json:"prepares_session,omitempty"`
+	// HookPlugin: a plugin of ours runs its hooks (harness.Caps.HookPlugin).
+	HookPlugin bool `json:"hook_plugin,omitempty"`
 }
 
 // Setup is how the module's CLI is installed and signed in to; Found,
@@ -143,7 +151,7 @@ type Launch struct {
 // Static is the registry with no machine state: the bundled file's rows.
 func Static() Doc {
 	return withPrimary(Doc{V: Version, DefaultAgent: string(harness.DefaultID), DefaultProvider: config.DefaultAIProvider,
-		Harnesses: rows(nil)})
+		Harnesses: rows()})
 }
 
 // withPrimary is d with PrimaryAgent and PrimaryProvider set from its rows.
@@ -169,11 +177,17 @@ var authBudget = 10 * time.Second
 // Claude's and Codex's shells. Tests shorten it.
 var loginShellTimeout = harness.LoginShellTimeout
 
-// lookupLimit is the longest the binary lookups of one Live take: four login
-// shells (Claude Code one, Codex two, Copilot one), each killed after
-// harness.LoginShellTimeout plus LoginShellReap. The Desktop's
-// AgentRegistryLoader.timeout must stay above lookupLimit plus authBudget.
-const lookupLimit = 24 * time.Second
+// lookupLimit covers the login shells of one Live's binary lookups, even one
+// after another: five (Claude Code one, Codex two, OpenCode one, Copilot one),
+// each gone after harness.LoginShellTimeout plus LoginShellReap, 6 s. It does
+// not cover OpenCode's `--version` calls on top, up to 6 s for each candidate
+// binary: with one, the sum one after another is 36 s. The lookups run at
+// once, so the longest is what counts: Codex 12 s, OpenCode 6 s plus 6 s for
+// each candidate. A hung call ends OpenCode's search; only OpenCode 1
+// installs that answer slowly add up, and five of them pass the limit. The
+// Desktop's AgentRegistryLoader.timeout must stay above lookupLimit plus
+// authBudget.
+const lookupLimit = 30 * time.Second
 
 // Live is the registry as this machine sees it: the configured defaults and
 // each module's binary and sign-in state, read through e. ctx ends the login
@@ -196,13 +210,16 @@ func live(ctx context.Context, e harness.Env, auth bool) Doc {
 		d.DefaultProvider = e.Config.AI.Provider
 	}
 	e.LoginShell = &harness.LoginShellLimit{Ctx: ctx, Timeout: loginShellTimeout}
-	binaries := map[harness.ID]string{}
-	d.Harnesses = rows(func(h harness.Harness, s *Setup) {
-		path, _ := h.Setup().Binary(e)
-		binaries[h.ID()] = path
-		found := path != "" && filepath.IsAbs(path)
-		s.Found = &found
-		if found {
+	// Every module is looked up at once, so one that is slow (a login shell, a
+	// version call) does not add to the others; e is only read.
+	found := make([]string, len(d.Harnesses))
+	eachSetup(d.Harnesses, func(i int, m harness.Setup) {
+		path, _ := m.Binary(e)
+		found[i] = path
+		s := &d.Harnesses[i].Setup
+		ok := path != "" && filepath.IsAbs(path)
+		s.Found = &ok
+		if ok {
 			s.Path = path
 		}
 	})
@@ -213,18 +230,32 @@ func live(ctx context.Context, e harness.Env, auth bool) Doc {
 	// so a slow lookup takes nothing from their budget. A probe past the budget
 	// ends as unknown (Setup.AuthStatus reads ctx): one hung CLI never costs
 	// the caller the other rows.
+	binaries := map[harness.ID]string{}
+	for i, r := range d.Harnesses {
+		binaries[harness.ID(r.ID)] = found[i]
+	}
 	e.Overrides = withBinaries(e.Overrides, binaries)
 	ctx, cancel := context.WithTimeout(ctx, authBudget)
 	defer cancel()
-	for i := range d.Harnesses {
-		r := &d.Harnesses[i]
-		h, err := harness.Lookup(harness.ID(r.ID))
+	eachSetup(d.Harnesses, func(i int, m harness.Setup) {
+		d.Harnesses[i].Setup.Auth = &Auth{State: string(m.AuthStatus(ctx, e))}
+	})
+	return d
+}
+
+// eachSetup calls f at once for every row whose module has a Setup, with the
+// row's index, and waits for all of them.
+func eachSetup(rows []Row, f func(i int, m harness.Setup)) {
+	var wg sync.WaitGroup
+	for i := range rows {
+		h, err := harness.Lookup(harness.ID(rows[i].ID))
 		if err != nil || h.Setup() == nil {
 			continue
 		}
-		r.Setup.Auth = &Auth{State: string(h.Setup().AuthStatus(ctx, e))}
+		m := h.Setup()
+		wg.Go(func() { f(i, m) })
 	}
-	return d
+	wg.Wait()
 }
 
 // withBinaries is o with each module's lookup answered by found.
@@ -244,16 +275,18 @@ func withBinaries(o map[harness.ID]harness.Override, found map[harness.ID]string
 	return out
 }
 
-func rows(live func(harness.Harness, *Setup)) []Row {
+func rows() []Row {
 	out := []Row{}
 	for _, h := range harness.All() {
 		info, c := h.Info(), h.Caps()
 		_, session := harness.As[harness.SessionAgent](h)
 		_, llm := harness.As[harness.LLM](h)
+		_, prepares := harness.As[harness.SessionPreparer](h)
 		r := Row{ID: string(h.ID()), Label: info.Label, DisplayName: info.DisplayName, ProductName: info.ProductName,
 			Tag: info.Tag, Icon: info.Icon, Tint: info.Tint, DocsURL: info.DocsURL, WireAgent: info.WireAgent,
 			Roles: Roles{Session: session, LLM: llm},
-			Caps:  Caps{LaunchViaCLI: c.LaunchViaCLI, AssistantConnectors: c.AssistantConnectors, Quota: c.Quota}}
+			Caps: Caps{LaunchViaCLI: c.LaunchViaCLI, AssistantConnectors: c.AssistantConnectors, Quota: c.Quota, Unguarded: c.Unguarded,
+				PreparesSession: prepares, HookPlugin: c.HookPlugin}}
 		if p, ok := harness.As[harness.LaunchPending](h); ok {
 			r.LaunchPending = p.LaunchPending()
 		}
@@ -269,9 +302,6 @@ func rows(live func(harness.Harness, *Setup)) []Row {
 			inst := s.InstallRecipe()
 			r.Setup.Install = Install{BrewCask: orNull(inst.BrewCask), NPM: orNull(inst.NPM), Native: orNull(inst.Native)}
 			r.Setup.Login.Argv = s.LoginArgv()
-			if live != nil {
-				live(h, &r.Setup)
-			}
 		}
 		if p, ok := harness.As[harness.Presenter](h); ok {
 			pr := p.Presentation()

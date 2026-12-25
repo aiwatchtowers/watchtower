@@ -7,6 +7,7 @@ import (
 	"log"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"syscall"
 	"time"
 
@@ -34,18 +35,24 @@ var launchArgsOverrides map[harness.ID]harness.Override
 const agentNotFoundReason = "agent_not_found"
 
 var workbenchLaunchArgsCmd = &cobra.Command{
-	Use:   "launch-args --agent <id> --workbench N --json",
+	Use:   "launch-args --agent <id> --workbench N [--row N] --json",
 	Short: "Print how to launch an agent in a workbench terminal (agents the Desktop asks the CLI for)",
 	Long: "Prints one JSON object {\"binary\", \"path_prepend\", \"args\"} for an agent whose launch the\n" +
 		"Desktop asks the CLI for (caps.launch_via_cli in `watchtower agents --json`): the agent's binary\n" +
 		"(its configured path, else the lookup), its directory to put in front of PATH, and the launch\n" +
 		"flags (the workbench MCP server, the workbench hooks). \"env\", when present, holds NAME=value\n" +
-		"entries the agent must start with, over the login shell's profile. The caller appends the resume id and the\n" +
-		"prompt as the agent's module documents. No binary: exit 3 and {\"error\":\"<reason>\"} (the\n" +
-		"agent's not_found_reason, e.g. codex_not_found). A bad invocation (missing --json, no\n" +
+		"entries the agent must start with, over the login shell's profile. The caller adds the session\n" +
+		"id and the prompt: behind \"session_flag\" and \"prompt_flag\" when present; for an agent that\n" +
+		"needs --session (below) `--session-id <id>`, or `--resume <id>` and no prompt, in front of the\n" +
+		"args and `--interactive=<prompt>` behind them; else `resume <id>` and `-- <prompt>` behind\n" +
+		"them. No binary: exit 3 and {\"error\":\"<reason>\"} (the agent's\n" +
+		"not_found_reason, e.g. codex_not_found). A bad invocation (missing --json, no\n" +
 		"--workbench, an unknown agent, an agent whose argv the Desktop builds from its recipe, or no\n" +
-		"--session for an agent that needs it) exits 2 with a message on stderr.\n\n" +
-		"An agent whose session id the app chooses (caps.session.app_session_id) also needs --session\n" +
+		"--session or --row for an agent that needs it) exits 2 with a message on stderr.\n\n" +
+		"An agent whose sessions need files of their own (launch_pending in `watchtower agents --json`)\n" +
+		"needs --row N, the terminal session: its files are written with the id the row holds and \"env\"\n" +
+		"has their entries too; when they cannot be written, exit 1 and {\"error\":\"prepare_failed\"}.\n\n" +
+		"Any other agent whose session id the app chooses (caps.session.app_session_id) needs --session\n" +
 		"<id> and --row N, the row it runs on: its launch files are written for that session, and\n" +
 		"its user-level hooks (integrate user-setup). For a session an automation run started pass\n" +
 		"--automation-run N, for one background work started --origin background: the agent's own\n" +
@@ -54,7 +61,8 @@ var workbenchLaunchArgsCmd = &cobra.Command{
 		"row is saved: cleanup removes the files of a session no row names. \"notice\" is a line for the\n" +
 		"owner when the session starts without its hooks; \"never_ran\": true means the agent never\n" +
 		"created this session, so start it with its id instead of resuming it.",
-	// Opens no database here: --automation-run reads its run on its own.
+	// Opens no database here: --automation-run reads its run on its own, and
+	// so does --row for an agent with files to prepare.
 	PersistentPreRunE: func(*cobra.Command, []string) error { return nil },
 	Args:              cobra.NoArgs,
 	RunE: func(cmd *cobra.Command, _ []string) error {
@@ -68,6 +76,9 @@ var workbenchLaunchArgsCmd = &cobra.Command{
 		cfg, err := config.Load(flagConfig)
 		if err != nil {
 			return err
+		}
+		if flagWorkspace != "" {
+			cfg.ActiveWorkspace = flagWorkspace
 		}
 		h, _ := harness.Lookup(harness.ID(launchArgsFlagAgent)) // checkLaunchArgsFlags found it
 		ctx := cmd.Context()
@@ -92,8 +103,61 @@ var workbenchLaunchArgsCmd = &cobra.Command{
 		if err != nil {
 			return err
 		}
+		if _, ok := harness.As[harness.SessionPreparer](h); ok {
+			env, err := prepareLaunchRow(ctx, cfg, string(h.ID()), launchArgsFlagWorkbench, launchArgsFlagRow)
+			if err != nil {
+				if werr := writeJSON(cmd.OutOrStdout(), map[string]string{"error": "prepare_failed"}); werr != nil {
+					return werr
+				}
+				return &exitCodeError{code: 1, err: err}
+			}
+			out.Env = append(out.Env, env...)
+		}
 		return writeJSON(cmd.OutOrStdout(), out)
 	},
+}
+
+// launchArgsBusy is how long the row's read or write waits for another process's lock.
+const launchArgsBusy = 5 * time.Second
+
+// cliLaunchArgs is agent id's launch as its module resolves it;
+// harness.ErrBinaryNotFound when it has no binary or is not launched this
+// way.
+func cliLaunchArgs(id harness.ID, e harness.Env, bin string, workbenchID int64) (harness.LaunchArgs, error) {
+	h, err := harness.Lookup(id)
+	if err != nil {
+		return harness.LaunchArgs{}, err //nolint:wrapcheck // names the id
+	}
+	launcher, ok := harness.As[harness.CLILauncher](h)
+	if !ok {
+		return harness.LaunchArgs{}, harness.ErrBinaryNotFound
+	}
+	return launcher.CLILaunchArgs(e, harness.SessionLaunch{CLI: bin, WorkbenchID: workbenchID}) //nolint:wrapcheck // its not-found error is matched
+}
+
+// prepareLaunchRow writes the files of terminal session rowID before the
+// Desktop starts it, with the session id the row holds: the Desktop stored
+// it before it asked. The row is only read: whether this launch gets to run is
+// the session host's answer, and the run marks itself (workbench run-started).
+func prepareLaunchRow(ctx context.Context, cfg *config.Config, agent string, workbenchID, rowID int64) ([]string, error) {
+	bin, err := workbenchExecutable()
+	if err != nil {
+		return nil, fmt.Errorf("determining the watchtower binary path: %w", err)
+	}
+	database, err := db.OpenExistingRW(cfg.DBPath(), launchArgsBusy)
+	if err != nil {
+		return nil, fmt.Errorf("opening the database: %w", err)
+	}
+	defer database.Close()
+	row, err := database.GetTerminalSession(rowID)
+	if err != nil {
+		return nil, fmt.Errorf("reading terminal session %d: %w", rowID, err)
+	}
+	if row.Kind != agent || row.WorkbenchID.Int64 != workbenchID {
+		return nil, fmt.Errorf("terminal session %d is not a %s session of workbench %d", rowID, agent, workbenchID)
+	}
+	return sessionstart.PrepareSession(ctx, agent, row.FolderPath, harness.PrepareInput{Workspace: filepath.Dir(cfg.DBPath()), DBPath: cfg.DBPath(),
+		Row: rowID, SessionID: row.AgentSessionID.String, HookBinary: bin, LoginEnv: loginShellEnv}, workbenchID) //nolint:wrapcheck // says what failed
 }
 
 // launchArgsOutput is the verb's JSON: the launch, and a line for the owner
@@ -107,11 +171,7 @@ type launchArgsOutput struct {
 // (sessionstart.LaunchHost, as a start in Go does) for an agent whose flags
 // are made per session, else the flags alone.
 func launchArgsFor(ctx context.Context, cfg *config.Config, h harness.Harness) (launchArgsOutput, error) {
-	s := harness.SessionLaunch{WorkbenchID: launchArgsFlagWorkbench}
 	if harness.PerSessionLaunch(h) {
-		if flagWorkspace != "" {
-			cfg.ActiveWorkspace = flagWorkspace
-		}
 		if err := cfg.ValidateWorkspace(); err != nil {
 			return launchArgsOutput{}, err
 		}
@@ -119,18 +179,16 @@ func launchArgsFor(ctx context.Context, cfg *config.Config, h harness.Harness) (
 		if err != nil {
 			return launchArgsOutput{}, err
 		}
-		s.SessionID = launchArgsFlagSession
-		s.Ran = launchArgsRan(ctx, cfg)
-		s.Env = sessionstart.SessionEnv(launchArgsFlagRow, launchArgsFlagRun, launchArgsOrigin(cfg))
+		s := harness.SessionLaunch{WorkbenchID: launchArgsFlagWorkbench, SessionID: launchArgsFlagSession, Ran: launchArgsRan(ctx, cfg),
+			Env: sessionstart.SessionEnv(launchArgsFlagRow, launchArgsFlagRun, launchArgsOrigin(cfg))}
 		la, notice, err := host.SessionArgs(ctx, h, s)
 		return launchArgsOutput{LaunchArgs: la, Notice: notice}, err //nolint:wrapcheck // ErrBinaryNotFound is matched
 	}
-	var err error
-	if s.CLI, err = workbenchExecutable(); err != nil {
+	bin, err := workbenchExecutable()
+	if err != nil {
 		return launchArgsOutput{}, fmt.Errorf("determining the watchtower binary path: %w", err)
 	}
-	launcher, _ := harness.As[harness.CLILauncher](h)
-	la, err := launcher.CLILaunchArgs(harness.Env{Config: cfg, Overrides: launchArgsOverrides}, s)
+	la, err := cliLaunchArgs(h.ID(), harness.Env{Config: cfg, Overrides: launchArgsOverrides}, bin, launchArgsFlagWorkbench)
 	return launchArgsOutput{LaunchArgs: la}, err //nolint:wrapcheck // ErrBinaryNotFound is matched
 }
 
@@ -194,7 +252,7 @@ func init() {
 	c.Flags().StringVar(&launchArgsFlagAgent, "agent", "", "agent id (an agent with caps.launch_via_cli)")
 	c.Flags().Int64Var(&launchArgsFlagWorkbench, "workbench", 0, "workbench id")
 	c.Flags().StringVar(&launchArgsFlagSession, "session", "", "the agent session id the start or resume uses (a UUID the caller chose)")
-	c.Flags().Int64Var(&launchArgsFlagRow, "row", 0, "the terminal session row it runs on")
+	c.Flags().Int64Var(&launchArgsFlagRow, "row", 0, "the terminal session row it runs on (an agent with session files of its own)")
 	c.Flags().Int64Var(&launchArgsFlagRun, "automation-run", 0, "the automation run that started the session (0: none)")
 	c.Flags().StringVar(&launchArgsFlagOrigin, "origin", originOwnerFlag, "who started the session: owner or background")
 	c.Flags().BoolVar(&launchArgsFlagJSON, "json", false, "print JSON (the only output format)")
@@ -225,6 +283,9 @@ func checkLaunchArgsFlags() error {
 		if launchArgsFlagRow == 0 {
 			return usageError("%s needs --row N, the terminal session it runs on", h.Info().DisplayName)
 		}
+	}
+	if _, ok := harness.As[harness.SessionPreparer](h); ok && launchArgsFlagRow == 0 {
+		return usageError("--row N is required for %s", h.Info().DisplayName)
 	}
 	if launchArgsFlagRun < 0 {
 		return usageError("--automation-run must be an automation run id")

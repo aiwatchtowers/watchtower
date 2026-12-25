@@ -470,6 +470,109 @@
       }
     },
     {
+      "name": "providers_opencode_allowed",
+      "raw": {
+        "AllowedAIProviders": [
+          "opencode"
+        ]
+      },
+      "want": {
+        "managed": true,
+        "domain": "com.watchtower.desktop",
+        "keys": {
+          "AllowedSources": null,
+          "MobileSync": null,
+          "AllowedQuickConnections": null,
+          "AllowAutomationShell": null,
+          "AllowedAIProviders": [
+            "opencode"
+          ],
+          "AllowClaudeAITools": null,
+          "PurgeRevokedData": null,
+          "PurgeGraceHours": null,
+          "AllowBackgroundAI": null,
+          "SlackApps": null,
+          "CompanyBundle": null,
+          "AllowAtlassianAPIToken": null,
+          "AllowOwnGoogleProject": null
+        },
+        "reserved_not_enforced": [],
+        "errors": []
+      }
+    },
+    {
+      "name": "providers_opencode_denied",
+      "raw": {
+        "AllowedAIProviders": [
+          "claude",
+          "codex",
+          "ollama"
+        ]
+      },
+      "want": {
+        "managed": true,
+        "domain": "com.watchtower.desktop",
+        "keys": {
+          "AllowedSources": null,
+          "MobileSync": null,
+          "AllowedQuickConnections": null,
+          "AllowAutomationShell": null,
+          "AllowedAIProviders": [
+            "claude",
+            "codex",
+            "ollama"
+          ],
+          "AllowClaudeAITools": null,
+          "PurgeRevokedData": null,
+          "PurgeGraceHours": null,
+          "AllowBackgroundAI": null,
+          "SlackApps": null,
+          "CompanyBundle": null,
+          "AllowAtlassianAPIToken": null,
+          "AllowOwnGoogleProject": null
+        },
+        "reserved_not_enforced": [],
+        "errors": []
+      }
+    },
+    {
+      "name": "providers_opencode_mixed",
+      "raw": {
+        "AllowedAIProviders": [
+          "opencode",
+          "gpt"
+        ]
+      },
+      "want": {
+        "managed": true,
+        "domain": "com.watchtower.desktop",
+        "keys": {
+          "AllowedSources": null,
+          "MobileSync": null,
+          "AllowedQuickConnections": null,
+          "AllowAutomationShell": null,
+          "AllowedAIProviders": [
+            "opencode"
+          ],
+          "AllowClaudeAITools": null,
+          "PurgeRevokedData": null,
+          "PurgeGraceHours": null,
+          "AllowBackgroundAI": null,
+          "SlackApps": null,
+          "CompanyBundle": null,
+          "AllowAtlassianAPIToken": null,
+          "AllowOwnGoogleProject": null
+        },
+        "reserved_not_enforced": [],
+        "errors": [
+          {
+            "key": "AllowedAIProviders",
+            "problem": "unknown_value"
+          }
+        ]
+      }
+    },
+    {
       "name": "providers_copilot",
       "raw": {
         "AllowedAIProviders": [

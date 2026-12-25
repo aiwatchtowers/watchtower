@@ -64,7 +64,7 @@ func TestPlanLaunchMakesPerSessionFlags(t *testing.T) {
 	lookups := 0
 	host, home := launchHost(t, bin, &lookups)
 	d := w.deps()
-	d.CodexArgs = nil // asking it would answer "not found"
+	d.LaunchArgs = nil // asking it would answer "not found"
 	d.LaunchHost = func() (LaunchHost, error) { return host, nil }
 
 	plan, err := planLaunch(context.Background(), d, perSessionKind, w.wb)
@@ -74,7 +74,7 @@ func TestPlanLaunchMakesPerSessionFlags(t *testing.T) {
 
 	row := w.perSessionRow()
 	m := Mode{Agent: perSessionKind, SessionID: perSessionID, AutomationRunID: 9, OriginEnv: []string{"EXAMPLE_ORIGIN=x"}}
-	la, _, err := plan.forSession(context.Background(), d, w.wb, row, m, "")
+	la, _, err := plan.forSession(context.Background(), d, w.wb, row, newRowGen, m, "")
 	require.NoError(t, err)
 	assert.Equal(t, bin, la.Binary)
 	assert.Equal(t, 1, lookups, "the login shell is asked once")
@@ -132,7 +132,7 @@ func TestForSessionFailureIsRecorded(t *testing.T) {
 	row := w.perSessionRow()
 	m := Mode{Agent: perSessionKind, SessionID: perSessionID}
 
-	_, _, err = plan.forSession(context.Background(), d, w.wb, row, m, "setup did not run")
+	_, _, err = plan.forSession(context.Background(), d, w.wb, row, newRowGen, m, "setup did not run")
 	require.Error(t, err)
 	assert.Contains(t, w.row(row).agentError, "the launch could not be prepared")
 	assert.True(t, w.row(row).failed)
@@ -140,7 +140,7 @@ func TestForSessionFailureIsRecorded(t *testing.T) {
 
 	require.NoError(t, os.Remove(host.RuntimeDir))
 	require.NoError(t, os.Remove(bin))
-	_, _, err = plan.forSession(context.Background(), d, w.wb, row, m, "")
+	_, _, err = plan.forSession(context.Background(), d, w.wb, row, newRowGen, m, "")
 	var nf *handlers.AgentNotFoundError
 	require.ErrorAs(t, err, &nf)
 	assert.Equal(t, notFoundReason(perSessionKind), w.row(row).agentError)
@@ -161,7 +161,7 @@ func TestForSessionForeignHookFileIsANotice(t *testing.T) {
 	require.NoError(t, err)
 	row := w.perSessionRow()
 	require.NoError(t, w.db.SetTerminalSessionStartNotice(context.Background(), row, "Placed."))
-	la, _, err := plan.forSession(context.Background(), d, w.wb, row, Mode{Agent: perSessionKind, SessionID: perSessionID}, "")
+	la, _, err := plan.forSession(context.Background(), d, w.wb, row, newRowGen, Mode{Agent: perSessionKind, SessionID: perSessionID}, "")
 	require.NoError(t, err)
 	assert.NotNil(t, la)
 	raw, err := os.ReadFile(foreign)
@@ -173,7 +173,7 @@ func TestForSessionForeignHookFileIsANotice(t *testing.T) {
 	// Launched again and again it is said once, and once the hooks go in it
 	// is gone: the start's own line stays all the while.
 	launch := func() {
-		_, _, err := plan.forSession(context.Background(), d, w.wb, row, Mode{Agent: perSessionKind, SessionID: perSessionID}, "")
+		_, _, err := plan.forSession(context.Background(), d, w.wb, row, newRowGen, Mode{Agent: perSessionKind, SessionID: perSessionID}, "")
 		require.NoError(t, err)
 	}
 	first := w.startNotice(row)
@@ -255,7 +255,7 @@ func TestPlanLaunchHungLoginShell(t *testing.T) {
 	home := filepath.Join(hung.Dir, ".copilot")
 	require.NoError(t, os.Mkdir(home, 0o700)) // a guess is not created
 	asked := harnesstest.SetLoginShell(t, "echo x > \"$HOME/asked\"\n")
-	la, _, err := plan.forSession(context.Background(), d, w.wb, w.perSessionRow(), Mode{Agent: perSessionKind, SessionID: perSessionID}, "")
+	la, _, err := plan.forSession(context.Background(), d, w.wb, w.perSessionRow(), newRowGen, Mode{Agent: perSessionKind, SessionID: perSessionID}, "")
 	require.NoError(t, err)
 	assert.NoFileExists(t, filepath.Join(asked, "asked"))
 	assert.Equal(t, home, la.Home.Dir)

@@ -99,7 +99,9 @@ final class OnboardingGoalsStepTests: XCTestCase {
         )
     }
 
-    private static let claudeSignedOut = OnboardingAgentCheckResult(statuses: [.claude: .signedOut, .codex: .notInstalled, .copilot: .notInstalled])
+    private static let claudeSignedOut = OnboardingAgentCheckResult(
+        statuses: [.claude: .signedOut, .codex: .notInstalled, .opencode: .notInstalled, .copilot: .notInstalled]
+    )
 
     /// A coordinator whose model shows Claude signed out and its sign-in running.
     private func runningSignIn() async throws -> (OnboardingSignInCoordinator, FakeSession) {
@@ -186,7 +188,7 @@ final class OnboardingGoalsStepTests: XCTestCase {
             path: "/Users/acme/.local/share/claude/versions/1.0.88", kind: .native, executable: executable
         )
         fakes.result = OnboardingAgentCheckResult(
-            statuses: [.claude: .signedOut, .codex: .notInstalled, .copilot: .notInstalled],
+            statuses: [.claude: .signedOut, .codex: .notInstalled, .opencode: .notInstalled, .copilot: .notInstalled],
             installs: [.claude: install],
             outdated: [.claude]
         )
@@ -208,7 +210,8 @@ final class OnboardingGoalsStepTests: XCTestCase {
     func testLeavingDuringTheRecheckOpensNoTerminal() async throws {
         let install = Choice.Install(path: "/Users/acme/.local/share/claude/versions/1.0.88", kind: .native)
         fakes.result = OnboardingAgentCheckResult(
-            statuses: [.claude: .signedOut, .codex: .notInstalled, .copilot: .notInstalled], installs: [.claude: install], outdated: [.claude]
+            statuses: [.claude: .signedOut, .codex: .notInstalled, .opencode: .notInstalled, .copilot: .notInstalled],
+            installs: [.claude: install], outdated: [.claude]
         )
         let coordinator = makeCoordinator()
         await coordinator.model.runAgentCheck()
@@ -230,7 +233,9 @@ final class OnboardingGoalsStepTests: XCTestCase {
     /// terminal closes and the model leaves `.running`.
     func testCheckAgainReadyClosesTheTerminal() async throws {
         let (coordinator, session) = try await runningSignIn()
-        fakes.result = OnboardingAgentCheckResult(statuses: [.claude: .ready, .codex: .notInstalled, .copilot: .notInstalled])
+        fakes.result = OnboardingAgentCheckResult(
+            statuses: [.claude: .ready, .codex: .notInstalled, .opencode: .notInstalled, .copilot: .notInstalled]
+        )
         await coordinator.checkAgain()
         XCTAssertEqual(session.stops, 1)
         XCTAssertEqual(coordinator.model.agentChoice.signIn, .idle)
@@ -275,7 +280,9 @@ final class OnboardingGoalsStepTests: XCTestCase {
         try FileManager.default.createDirectory(at: configDir, withIntermediateDirectories: true)
         try Data().write(to: blocker)
         configPathOverride = blocker.appendingPathComponent("config.yaml").path
-        fakes.result = OnboardingAgentCheckResult(statuses: [.claude: .notInstalled, .codex: .notInstalled, .copilot: .notInstalled])
+        fakes.result = OnboardingAgentCheckResult(
+            statuses: [.claude: .notInstalled, .codex: .notInstalled, .opencode: .notInstalled, .copilot: .notInstalled]
+        )
         let coordinator = makeCoordinator()
         await coordinator.model.runAgentCheck()
         fakes.picked = "/opt/acme/bin/claude"
@@ -292,12 +299,16 @@ final class OnboardingGoalsStepTests: XCTestCase {
     }
 
     func testChooseExecutableSavesThePickedAgentsPath() async throws {
-        fakes.result = OnboardingAgentCheckResult(statuses: [.claude: .notInstalled, .codex: .notInstalled, .copilot: .notInstalled])
+        fakes.result = OnboardingAgentCheckResult(
+            statuses: [.claude: .notInstalled, .codex: .notInstalled, .opencode: .notInstalled, .copilot: .notInstalled]
+        )
         let coordinator = makeCoordinator()
         await coordinator.model.runAgentCheck()
 
         fakes.picked = "/opt/acme/bin/codex"
-        fakes.result = OnboardingAgentCheckResult(statuses: [.claude: .notInstalled, .codex: .ready, .copilot: .notInstalled])
+        fakes.result = OnboardingAgentCheckResult(
+            statuses: [.claude: .notInstalled, .codex: .ready, .opencode: .notInstalled, .copilot: .notInstalled]
+        )
         await coordinator.chooseExecutable(for: .codex)
         let saved = try String(contentsOfFile: configPath, encoding: .utf8)
         XCTAssertEqual(saved, "agents:\n  codex:\n    path: /opt/acme/bin/codex\n")

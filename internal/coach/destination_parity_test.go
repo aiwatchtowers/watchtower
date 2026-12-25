@@ -60,7 +60,7 @@ func TestCoachDestinationsFixture(t *testing.T) {
 		}
 		return a.Destination < b.Destination
 	})
-	require.Positive(t, generic, "Copilot's destinations take the generic name")
+	require.Positive(t, generic, "OpenCode's and Copilot's destinations take the generic name")
 	got.Neutral = append([]string(nil), db.CoachNeutralDestinations...)
 	raw, err := json.MarshalIndent(got, "", "  ")
 	require.NoError(t, err)

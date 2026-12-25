@@ -23,7 +23,8 @@ var copilotAdapter = &Adapter{
 	Provider: "copilot",
 	Caps: Caps{Tools: "watchtower", ToolEvents: true, TextStream: "token", Usage: "split",
 		Images: true, ReadFolder: "none", TurnCap: "none", Interrupt: "kill_turn", ChildProcess: true,
-		FailureSignal: "none", InterruptSignal: "pull", PhoneInput: true, Analytics: true},
+		FailureSignal: "none", InterruptSignal: "pull", PhoneInput: true, Analytics: true,
+		SessionStart: true, OwnerText: true, ToolState: true},
 	Batch: func(r *run) digest.Generator { return copilot.NewGenerator(fakeModel, fakeModel, copilotConfig()) },
 	Stream: func(r *run) chat.Querier {
 		return readFolderRefusal(r, copilotClient(r))

@@ -129,7 +129,7 @@ package struct AgentSessionCaps: Equatable, Sendable {
     package static func idleNoticeCaption(caps: (AgentKind) -> Self = of) -> String? {
         let names = AgentKind.allCases.filter { !caps($0).idleSignal }.map(\.displayName)
         guard !names.isEmpty else { return nil }
-        return "Idle notices are not available for \(names.joined(separator: " and ")) sessions."
+        return "Idle notices are not available for \(AgentKind.nameList(names)) sessions."
     }
 
     /// Agent analytics' caption for the Context and Skills blocks (U4): the
@@ -138,6 +138,6 @@ package struct AgentSessionCaps: Equatable, Sendable {
     package static func contextNotMeasuredCaption(caps: (AgentKind) -> Self = of) -> String? {
         let names = AgentKind.allCases.filter { !caps($0).analyticsContext }.map(\.displayName)
         guard !names.isEmpty else { return nil }
-        return "Not measured for \(names.joined(separator: " and ")) sessions."
+        return "Not measured for \(AgentKind.nameList(names)) sessions."
     }
 }

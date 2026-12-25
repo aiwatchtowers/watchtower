@@ -592,6 +592,7 @@ func watchmanFailure(step string, err error, gone, msg string) actions.Outcome {
 		{watchmangoal.ErrTakenBack, "taken_back"},
 		{watchmangoal.ErrSessionFinished, "finished"},
 		{watchmangoal.ErrSessionNotAgent, "not_agent"},
+		{watchmangoal.ErrUnguarded, "not_agent"},
 		{watchmangoal.ErrTooLateToUndo, "too_late"},
 		{watchmangoal.ErrAlreadyArmed, "already_armed"},
 		{watchmangoal.ErrAutoMergeUnset, "merge_unset"},
@@ -601,6 +602,10 @@ func watchmanFailure(step string, err error, gone, msg string) actions.Outcome {
 		if errors.Is(err, c.err) {
 			return conflict(c.code, c.err.Error())
 		}
+	}
+	var silent *watchmangoal.SilentAgentError
+	if errors.As(err, &silent) { // not_agent: the phone's code for a session Watchman can't take
+		return conflict("not_agent", silent.Error())
 	}
 	if errors.Is(err, sql.ErrNoRows) {
 		return failed(reasonNotFound, gone)

@@ -11,6 +11,8 @@ import (
 	"testing"
 
 	"watchtower/internal/gitbin"
+	"watchtower/internal/harness"
+	_ "watchtower/internal/harness/all" // the registry the program runs with
 )
 
 // cacheRepo is a fresh git repository in a temp folder with files (path →
@@ -93,6 +95,27 @@ func TestCacheFolderPath_RefusesProtectedNames(t *testing.T) {
 		if want := name + " is never a cache: it can hold unsaved work."; r.Message != want {
 			t.Fatalf("%s: text = %q, want %q", raw, r.Message, want)
 		}
+	}
+}
+
+// Every registered session agent's settings directory is protected, a new
+// agent's with no line here.
+func TestCacheFolderPath_RefusesEveryAgentsSettingsDirs(t *testing.T) {
+	t.Parallel()
+	var dirs []string
+	for _, h := range harness.All() {
+		p, ok := harness.As[harness.Presenter](h)
+		if !ok || p.Presentation().Session == nil {
+			continue
+		}
+		dirs = append(dirs, p.Presentation().Session.SettingsDirs...)
+	}
+	if !slices.Contains(dirs, ".opencode") {
+		t.Fatalf("the registry's settings directories = %v, want .opencode among them", dirs)
+	}
+	for _, dir := range dirs {
+		_, r := CleanCacheFolderPath("a/" + dir + "/z")
+		wantRefusal(t, r, RefusalProtected)
 	}
 }
 

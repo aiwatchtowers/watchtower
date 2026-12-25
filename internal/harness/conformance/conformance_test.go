@@ -26,10 +26,11 @@ func init() {
 // TestConformance_<id> (a "-" of the id is "_" in the name). Each runs the
 // whole suite on its module against internal/harness/<id>/testdata/conformance.
 
-func TestConformance_claude(t *testing.T)  { runModule(t) }
-func TestConformance_codex(t *testing.T)   { runModule(t) }
-func TestConformance_copilot(t *testing.T) { runModule(t) }
-func TestConformance_ollama(t *testing.T)  { runModule(t) }
+func TestConformance_claude(t *testing.T)   { runModule(t) }
+func TestConformance_codex(t *testing.T)    { runModule(t) }
+func TestConformance_copilot(t *testing.T)  { runModule(t) }
+func TestConformance_ollama(t *testing.T)   { runModule(t) }
+func TestConformance_opencode(t *testing.T) { runModule(t) }
 
 // runModule runs the suite on the registered module the test's name names.
 func runModule(t *testing.T) {
@@ -154,6 +155,36 @@ func TestConformance_DeclaredGapPasses(t *testing.T) {
 			_, problems := verdictsOf(t, fake{unsupported: d})
 			if !slices.ContainsFunc(problems, func(p string) bool { return strings.HasPrefix(p, edit.want) }) {
 				t.Errorf("want a problem starting %q, got %q", edit.want, problems)
+			}
+		})
+	}
+}
+
+// TestConformance_PlanUsageGapWithoutTheFacet: a module with no PlanUsage
+// facet has no plan-usage cell, unless it declares why it has no plan
+// limits; the declaration needs a reason, like any other.
+func TestConformance_PlanUsageGapWithoutTheFacet(t *testing.T) {
+	for name, c := range map[string]struct {
+		declared map[string]string
+		cell     bool
+		problem  string
+	}{
+		"not declared": {},
+		"declared":     {declared: map[string]string{planUsageCell: "no plan of its own"}, cell: true},
+		"no reason": {declared: map[string]string{planUsageCell: ""}, cell: true,
+			problem: planUsageCell + ": declared unsupported with no reason"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			cells, problems := verdictsOf(t, fake{unsupported: c.declared})
+			if got := slices.ContainsFunc(cells, func(c cell) bool { return c.id == planUsageCell }); got != c.cell {
+				t.Errorf("plan-usage cell present = %v, want %v", got, c.cell)
+			}
+			i := slices.IndexFunc(problems, func(p string) bool { return strings.HasPrefix(p, planUsageCell) })
+			switch {
+			case c.problem == "" && i >= 0:
+				t.Errorf("unexpected problem %q", problems[i])
+			case c.problem != "" && (i < 0 || !strings.HasPrefix(problems[i], c.problem)):
+				t.Errorf("want a problem starting %q, got %q", c.problem, problems)
 			}
 		})
 	}

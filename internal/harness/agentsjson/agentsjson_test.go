@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -22,6 +23,7 @@ import (
 	"watchtower/internal/harness/copilot"
 	"watchtower/internal/harness/copilot/copilottest"
 	"watchtower/internal/harness/harnesstest"
+	"watchtower/internal/harness/opencode"
 )
 
 // The bundled agent_capabilities.json (both copies) and the Desktop's two
@@ -63,6 +65,11 @@ func TestStaticRowsFromModules(t *testing.T) {
 		assert.Equal(t, r.Roles.Session, r.Session != nil, r.ID)
 		assert.Equal(t, r.Roles.Session, r.Caps.Session != nil, r.ID)
 		assert.Equal(t, r.Roles.LLM, r.Caps.LLM != nil, r.ID)
+		h, err := harness.Lookup(harness.ID(r.ID))
+		require.NoError(t, err)
+		assert.Equal(t, h.Caps().Unguarded, r.Caps.Unguarded, r.ID)
+		_, prepares := harness.As[harness.SessionPreparer](h)
+		assert.Equal(t, prepares, r.Caps.PreparesSession, r.ID)
 		if r.Caps.LaunchViaCLI {
 			assert.Nil(t, r.Launch, r.ID)
 		}
@@ -166,8 +173,12 @@ func ConnectorCallToolOf(r Row) string {
 	return ""
 }
 
-// setupProbe is a module whose Setup counts the binary lookups it gets.
-type setupProbe struct{ lookups *int }
+// setupProbe is a module whose Setup counts the binary lookups it gets and
+// calls auth, when set, for each sign-in check.
+type setupProbe struct {
+	lookups *int
+	auth    func()
+}
 
 func (setupProbe) ID() harness.ID { return "setup-probe" }
 func (setupProbe) Info() harness.Info {
@@ -181,7 +192,10 @@ func (p setupProbe) Binary(harness.Env) (string, string) {
 }
 func (setupProbe) InstallRecipe() harness.Install { return harness.Install{NPM: "@example/probe-cli"} }
 func (setupProbe) LoginArgv() []string            { return []string{"probe-cli", "login"} }
-func (setupProbe) AuthStatus(context.Context, harness.Env) harness.AuthState {
+func (p setupProbe) AuthStatus(context.Context, harness.Env) harness.AuthState {
+	if p.auth != nil {
+		p.auth()
+	}
 	return harness.AuthSignedIn
 }
 
@@ -236,6 +250,96 @@ func TestSetupShapeMatchesSpec(t *testing.T) {
 	assert.Equal(t, 1, lookups, "the live document looks the binary up once, for its status")
 }
 
+// LivePaths (`agents --json --skip-auth`) asks no module for its sign-in
+// state; the rest of the document is Live's.
+func TestLiveSkipAuth(t *testing.T) {
+	lookups, asked := 0, false
+	t.Cleanup(harness.RegisterTemporary(setupProbe{lookups: &lookups, auth: func() { asked = true }}))
+	e := noBinaries(t)
+	d := LivePaths(context.Background(), e)
+	assert.False(t, asked)
+	assert.Equal(t, 1, lookups)
+	assert.NotContains(t, probeRow(t, d), "auth")
+	full := Live(context.Background(), e)
+	assert.True(t, asked)
+	for i := range full.Harnesses {
+		full.Harnesses[i].Setup.Auth = nil
+	}
+	assert.Equal(t, full, d)
+}
+
+// blockedProbe is a module whose binary lookup, or with inAuth its sign-in
+// probe, hangs until free is closed.
+type blockedProbe struct {
+	setupProbe
+	inAuth bool
+	free   chan struct{}
+}
+
+func (blockedProbe) ID() harness.ID         { return "blocked-probe" }
+func (p blockedProbe) Setup() harness.Setup { return p }
+func (p blockedProbe) Binary(harness.Env) (string, string) {
+	if !p.inAuth {
+		<-p.free
+	}
+	return "", "probe-cli"
+}
+
+func (p blockedProbe) AuthStatus(context.Context, harness.Env) harness.AuthState {
+	if p.inAuth {
+		<-p.free
+	}
+	return harness.AuthUnknown
+}
+
+// reachedProbe is setupProbe that closes reached in its binary lookup.
+type reachedProbe struct {
+	setupProbe
+	reached chan struct{}
+}
+
+func (p reachedProbe) Setup() harness.Setup { return p }
+func (p reachedProbe) Binary(e harness.Env) (string, string) {
+	close(p.reached)
+	return p.setupProbe.Binary(e)
+}
+
+// The modules are asked at once: one stuck in its lookup or in its sign-in
+// probe holds up none of those after it, and the rows keep the registry's
+// order.
+func TestLiveProbesConcurrently(t *testing.T) {
+	t.Run("lookup", func(t *testing.T) {
+		free, reached, lookups := make(chan struct{}), make(chan struct{}), 0
+		t.Cleanup(harness.RegisterTemporary(blockedProbe{free: free}))
+		t.Cleanup(harness.RegisterTemporary(reachedProbe{setupProbe{lookups: &lookups}, reached}))
+		assertAskedAtOnce(t, free, reached)
+	})
+	t.Run("sign-in", func(t *testing.T) {
+		free, reached, lookups := make(chan struct{}), make(chan struct{}), 0
+		t.Cleanup(harness.RegisterTemporary(blockedProbe{inAuth: true, free: free}))
+		t.Cleanup(harness.RegisterTemporary(setupProbe{lookups: &lookups, auth: func() { close(reached) }}))
+		assertAskedAtOnce(t, free, reached)
+	})
+}
+
+func assertAskedAtOnce(t *testing.T, free, reached chan struct{}) {
+	t.Helper()
+	e := noBinaries(t)
+	got := make(chan Doc, 1)
+	go func() { got <- Live(context.Background(), e) }()
+	<-reached // while the earlier module still blocks
+	close(free)
+	var ids, want []string
+	for _, r := range (<-got).Harnesses {
+		ids = append(ids, r.ID)
+	}
+	for _, h := range harness.All() {
+		want = append(want, string(h.ID()))
+	}
+	assert.Equal(t, want, ids)
+	assert.Equal(t, []string{"blocked-probe", "setup-probe"}, ids[len(ids)-2:])
+}
+
 // LivePaths finds the binaries as Live does but asks no module for its
 // sign-in state: the plain `agents` list shows none, so no probe runs.
 func TestLivePathsRunsNoAuthProbe(t *testing.T) {
@@ -267,14 +371,30 @@ func (noAuthProbe) AuthStatus(context.Context, harness.Env) harness.AuthState {
 // deadlineProbe is setupProbe that records the deadline its probe gets.
 type deadlineProbe struct {
 	setupProbe
+	mu        *sync.Mutex // the modules are asked at once
 	deadlines *[]time.Time
 }
 
 func (p deadlineProbe) Setup() harness.Setup { return p }
 func (p deadlineProbe) AuthStatus(ctx context.Context, _ harness.Env) harness.AuthState {
 	d, _ := ctx.Deadline()
+	p.mu.Lock()
+	defer p.mu.Unlock()
 	*p.deadlines = append(*p.deadlines, d)
 	return harness.AuthSignedIn
+}
+
+// Two agents are told apart by icon and by colour wherever both can show.
+func TestSessionAgentsHaveTheirOwnIconAndTint(t *testing.T) {
+	icons, tints := map[string]string{}, map[string]string{}
+	for _, r := range Static().Harnesses {
+		if !r.Roles.Session {
+			continue
+		}
+		assert.Empty(t, icons[r.Icon], "%s: icon %s is taken", r.ID, r.Icon)
+		assert.Empty(t, tints[r.Tint], "%s: tint %s is taken", r.ID, r.Tint)
+		icons[r.Icon], tints[r.Tint] = r.ID, r.ID
+	}
 }
 
 type secondDeadlineProbe struct{ deadlineProbe }
@@ -285,10 +405,12 @@ func (p secondDeadlineProbe) Setup() harness.Setup { return p }
 // Every sign-in probe of one document shares one budget: they end together,
 // however many modules probe.
 func TestLiveProbesShareOneBudget(t *testing.T) {
-	lookups, deadlines := 0, []time.Time{}
-	p := deadlineProbe{setupProbe{lookups: &lookups}, &deadlines}
+	deadlines := []time.Time{}
+	p := deadlineProbe{setupProbe{lookups: new(int)}, &sync.Mutex{}, &deadlines}
 	t.Cleanup(harness.RegisterTemporary(p))
-	t.Cleanup(harness.RegisterTemporary(secondDeadlineProbe{p}))
+	second := p
+	second.lookups = new(int) // the modules are looked up at once
+	t.Cleanup(harness.RegisterTemporary(secondDeadlineProbe{second}))
 	Live(context.Background(), noBinaries(t))
 	require.Len(t, deadlines, 2)
 	assert.False(t, deadlines[0].IsZero(), "a probe with no deadline")
@@ -298,6 +420,7 @@ func TestLiveProbesShareOneBudget(t *testing.T) {
 // orderProbe is setupProbe that records its calls in order.
 type orderProbe struct {
 	setupProbe
+	mu        *sync.Mutex // the modules are asked at once
 	calls     *[]string
 	auth      *time.Time
 	lookedUp  *time.Time
@@ -306,6 +429,8 @@ type orderProbe struct {
 
 func (p orderProbe) Setup() harness.Setup { return p }
 func (p orderProbe) Binary(e harness.Env) (string, string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
 	*p.calls = append(*p.calls, "binary")
 	time.Sleep(p.slowStart)
 	*p.lookedUp = time.Now()
@@ -313,6 +438,8 @@ func (p orderProbe) Binary(e harness.Env) (string, string) {
 }
 
 func (p orderProbe) AuthStatus(ctx context.Context, _ harness.Env) harness.AuthState {
+	p.mu.Lock()
+	defer p.mu.Unlock()
 	*p.calls = append(*p.calls, "auth")
 	*p.auth, _ = ctx.Deadline()
 	return harness.AuthSignedIn
@@ -328,12 +455,21 @@ func (p secondOrderProbe) Setup() harness.Setup { return p }
 func TestLiveLookupsSpendNoSignInBudget(t *testing.T) {
 	lookups, calls := 0, []string{}
 	var deadline, lookedUp time.Time
-	p := orderProbe{setupProbe{lookups: &lookups}, &calls, &deadline, &lookedUp, 20 * time.Millisecond}
+	p := orderProbe{setupProbe{lookups: &lookups}, &sync.Mutex{}, &calls, &deadline, &lookedUp, 20 * time.Millisecond}
 	t.Cleanup(harness.RegisterTemporary(p))
 	t.Cleanup(harness.RegisterTemporary(secondOrderProbe{p}))
 	Live(context.Background(), noBinaries(t))
 	assert.Equal(t, []string{"binary", "binary", "auth", "auth"}, calls)
 	assert.GreaterOrEqual(t, deadline.Sub(lookedUp), authBudget)
+}
+
+// withoutOpenCode keeps OpenCode's own lookup out: it asks an installed
+// `opencode` its version, and it searches the system's folders whatever HOME
+// and PATH a test sets.
+func withoutOpenCode() harness.Env {
+	return harness.Env{Overrides: map[harness.ID]harness.Override{
+		opencode.ID: {Binary: func() (string, error) { return "", nil }},
+	}}
 }
 
 // A login shell that hangs costs each lookup its cap, never the list.
@@ -344,7 +480,7 @@ func TestLivePathsHungLoginShellIsCapped(t *testing.T) {
 	hung := harnesstest.SetHungLoginShell(t)
 	var d Doc
 	done := make(chan struct{})
-	go func() { defer close(done); d = LivePaths(context.Background(), harness.Env{}) }()
+	go func() { defer close(done); d = LivePaths(context.Background(), withoutOpenCode()) }()
 	require.NoError(t, hung.Join(done))
 	assert.Len(t, d.Harnesses, len(harness.All()))
 	require.NoError(t, hung.Gone())
@@ -373,13 +509,14 @@ func TestLiveProbesStartNoLoginShell(t *testing.T) {
 	assert.Equal(t, paths, runs(func() { Live(t.Context(), e) }))
 }
 
-// lookupLimit covers every login shell the modules' lookups may run, each at
-// its full timeout. A child process runs them, with a login shell that only
-// logs its start.
+// lookupLimit covers every login shell the modules' lookups may run, one
+// after another and each at its full timeout. OpenCode's `--version` calls are
+// not counted: lookupLimit's comment has their sum. A child process runs them,
+// with a login shell that only logs its start.
 func TestLookupLimitCoversEveryLoginShell(t *testing.T) {
 	const child = "WT_TEST_LOOKUP_CHILD"
 	if os.Getenv(child) != "" {
-		LivePaths(t.Context(), harness.Env{})
+		LivePaths(t.Context(), withoutOpenCode())
 		return
 	}
 	dir := t.TempDir()
@@ -391,7 +528,7 @@ func TestLookupLimitCoversEveryLoginShell(t *testing.T) {
 	require.NoError(t, err, "%s", out)
 	runs, err := os.ReadFile(log)
 	require.NoError(t, err, "no lookup ran the login shell")
-	n := strings.Count(string(runs), "run")
+	n := strings.Count(string(runs), "run") + 1 // OpenCode's lookup, left out, runs one
 	// Fewer than the limit counts where a CLI is installed in a system folder.
 	assert.LessOrEqual(t, n, int(lookupLimit/(harness.LoginShellTimeout+harness.LoginShellReap)))
 }

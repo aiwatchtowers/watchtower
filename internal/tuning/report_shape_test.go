@@ -216,3 +216,32 @@ func TestReportShaping_RealReportTypes(t *testing.T) {
 	assert.Equal(t, float64(3000), lane["segments"])
 	assert.Equal(t, map[string]any{"tool": float64(3_000_000)}, lane["ms_by_category"])
 }
+
+// A session with nothing imported says so whatever sections are asked for,
+// and only such a session carries the key.
+func TestGetAgentSession_NoDataSurvivesSections(t *testing.T) {
+	f := newFixture(t)
+	noData := true
+	f.deps.AgentSession = func(context.Context, *db.DB, int64, string) (any, error) {
+		return &agentreport.SessionDetail{Session: agentreport.SessionRow{UUID: "s-1"}, NoData: noData}, nil
+	}
+	reg := tools.New(f.d)
+	for _, tl := range ReadTools(f.deps) {
+		require.NoError(t, reg.Register(tl))
+	}
+	read := func(args string) map[string]any {
+		res, err := reg.CallRead(context.Background(), "get_agent_session", json.RawMessage(args), f.binding(fmt.Sprint(f.wb)))
+		require.NoError(t, err)
+		raw, err := json.Marshal(res)
+		require.NoError(t, err)
+		var got map[string]any
+		require.NoError(t, json.Unmarshal(raw, &got))
+		return got
+	}
+
+	assert.Equal(t, true, read(`{"session":"s-1","sections":["time"]}`)["no_data"])
+	assert.Equal(t, true, read(`{"session":"s-1"}`)["no_data"])
+	noData = false
+	assert.NotContains(t, read(`{"session":"s-1","sections":["time"]}`), "no_data")
+	assert.NotContains(t, read(`{"session":"s-1"}`), "no_data")
+}

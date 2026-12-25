@@ -55,6 +55,13 @@ package struct TerminalLaunch: Equatable, Sendable {
     /// Names the automation run that started the session (AGENT-07): the
     /// CLI refuses owner-only writes under it (Go `RunEnvMarker`).
     package static let automationRunEnv = "WATCHTOWER_AUTOMATION_RUN_ID"
+    /// A line for the owner that the start prints before the agent runs and
+    /// then unsets (Go `harness.LaunchNoticeEnv`).
+    package static let launchNoticeEnv = "WATCHTOWER_LAUNCH_NOTICE"
+    /// Shell text `export NAME='value' …` of prepared session files that the
+    /// start evaluates after the login profile and then unsets (Go
+    /// `harness.LaunchExportsEnv`).
+    package static let launchExportsEnv = "WATCHTOWER_LAUNCH_EXPORTS"
     /// Names the row a process was started for, so hooks another agent left
     /// in the folder do nothing when this one runs them (Go
     /// `sessionagent.ForeignHookRowEnv`).
@@ -90,13 +97,14 @@ package struct TerminalLaunch: Equatable, Sendable {
         self.rowID = rowID
     }
 
-    /// Does not validate a session id: callers check `isValidSessionID`
-    /// first. The agent's own command comes from its session adapter
+    /// Does not validate a session id: callers check
+    /// `SessionAgent.isValidSessionID` first. The agent's own command comes from its session adapter
     /// (`SessionAgent.launchCommand`). `rowID` reaches an agent launch's
     /// environment as `sessionRowEnv`. An agent whose hooks arrive with its
     /// launch flags runs as `launch-args` resolved it (`launchArgs`); without
     /// one there is no binary to run, and the launch exits 127 (the agent's
-    /// not-found line). `automationRunID` reaches every agent launch, a resume
+    /// not-found line); `launchArgs.env` joins the terminal's environment as
+    /// it is, last, never through a shell command. `automationRunID` reaches every agent launch, a resume
     /// included, as `automationRunEnv`; a shell never carries it, nor
     /// `originEnvironment` (the run's background AI admission,
     /// `TerminalSession.agentOriginEnvironment`; Go `Mode.OriginEnv`).
@@ -133,6 +141,7 @@ package struct TerminalLaunch: Equatable, Sendable {
         if let setupText { launch.environment.append("\(setupCommandEnv)=\(setupText)") }
         if let automationRunID { launch.environment.append("\(automationRunEnv)=\(automationRunID)") }
         launch.environment += originEnvironment
+        if command.runs { launch.environment += launchArgs?.env ?? [] }
         return launch
     }
 
@@ -179,8 +188,9 @@ package struct TerminalLaunch: Equatable, Sendable {
     }
 
     /// Lowercase canonical UUID only, any version (Claude Code's v4, Codex's
-    /// v7; same as Go's `uuidRe`): the id is interpolated into a shell
-    /// command, so nothing else may pass.
+    /// v7; same as Go's `uuidRe`): the format of every agent whose row names
+    /// none (`SessionAgent.isValidSessionID`). The id is interpolated into a
+    /// shell command, so nothing else may pass.
     package static func isValidSessionID(_ id: String) -> Bool {
         let scalars = Array(id.unicodeScalars)
         guard scalars.count == 36 else { return false }
@@ -236,15 +246,19 @@ package struct TerminalLaunch: Equatable, Sendable {
     /// The terminal pane's line after the session ends. 127 is the shell's
     /// "command not found": `exec claude` found no `claude` on the login
     /// shell's PATH, which a bare exit code would not tell the owner. For
-    /// Codex it also names a `launch-args` that found no `codex`. A shell
-    /// (`agent` nil) names no agent.
-    package static func exitMessage(code: Int32?, agent: AgentKind?) -> String {
+    /// Codex it also names a `launch-args` that found no `codex`. A run that
+    /// ended without the record of its start (`recorded` false) never ran its
+    /// agent, whatever its code. A shell (`agent` nil) names no agent.
+    package static func exitMessage(code: Int32?, agent: AgentKind?, recorded: Bool = true) -> String {
         guard let agent else {
             switch code {
             case 127?: return "The shell found no command to run (code 127)."
             case let code?: return "The session exited (code \(code))."
             case nil: return "The session exited."
             }
+        }
+        if !recorded {
+            return "\(agent.displayName) did not start: \(GoSessionStartContract.runNotMarkedReason). Start it again."
         }
         return switch code {
         case 127?: agent.session.notFoundMessage
@@ -254,12 +268,13 @@ package struct TerminalLaunch: Equatable, Sendable {
     }
 }
 
-/// The session a start is resolved for, for an agent launched per session
-/// (`AgentRow.perSessionLaunch`): its agent session id, its
-/// `terminal_sessions` row (saved before the call), and what the launch's
+/// The session a start is resolved for: its `terminal_sessions` row (saved
+/// before the call) and, for an agent launched per session
+/// (`AgentRow.perSessionLaunch`), its agent session id and what the launch's
 /// environment says about its automation run.
 package struct AgentLaunchSession: Equatable, Sendable {
-    package let sessionID: String
+    /// Nil for an agent whose launch is the same for every session.
+    package let sessionID: String?
     package let rowID: Int64
     /// The run that started the session; nil for none.
     package let automationRunID: Int64?
@@ -267,7 +282,7 @@ package struct AgentLaunchSession: Equatable, Sendable {
     /// (`TerminalSession.agentOriginEnvironment` is not empty).
     package let isBackground: Bool
 
-    package init(sessionID: String, rowID: Int64, automationRunID: Int64? = nil, isBackground: Bool = false) {
+    package init(sessionID: String? = nil, rowID: Int64, automationRunID: Int64? = nil, isBackground: Bool = false) {
         self.sessionID = sessionID
         self.rowID = rowID
         self.automationRunID = automationRunID
@@ -277,7 +292,7 @@ package struct AgentLaunchSession: Equatable, Sendable {
     /// The `launch-args` flags; `--automation-run` and `--origin` are left
     /// out for a session without a run and for the owner's.
     package var arguments: [String] {
-        var args = ["--session", sessionID, "--row", String(rowID)]
+        var args = (sessionID.map { ["--session", $0] } ?? []) + ["--row", String(rowID)]
         if let automationRunID { args += ["--automation-run", String(automationRunID)] }
         if isBackground { args += ["--origin", "background"] }
         return args
@@ -288,27 +303,42 @@ package struct AgentLaunchSession: Equatable, Sendable {
 /// (spec 2026-10-12 §4.2), for a `launch_via_cli` agent: its binary, the folder to put ahead of
 /// `PATH` (its own, so an nvm install finds `node`), and the argv elements
 /// that follow the binary (the update-check, MCP and hook
-/// overrides), each one raw.
+/// overrides), each one raw. `sessionFlag` and `promptFlag` are the flags the
+/// session id (a new session's and a resumed one's alike) and the first
+/// prompt go behind; without a session flag the start is
+/// `[resume <id>] [-- <prompt>]`. `env` is the environment the session's
+/// prepared files need (Go `harness.LaunchArgs`).
 package struct AgentLaunchArgs: Decodable, Equatable, Sendable {
     package let binary: String
     package let pathPrepend: String
     package let args: [String]
+    package let sessionFlag: String
+    package let promptFlag: String
     /// What the owner should know about this start (the agent's hooks could
     /// not be installed, say); nil when nothing.
     package let notice: String?
     /// `NAME=value` entries the agent must start with, over what the login
-    /// shell's profile sets (its home folder; never a secret).
+    /// shell's profile sets (its home folder, its prepared files; never a secret).
     package let env: [String]
     /// The agent never created this session, so it starts with its id: there
     /// is nothing to resume.
     package let neverRan: Bool
 
     package init(
-        binary: String, pathPrepend: String, args: [String], notice: String? = nil, env: [String] = [], neverRan: Bool = false
+        binary: String,
+        pathPrepend: String,
+        args: [String],
+        sessionFlag: String = "",
+        promptFlag: String = "",
+        notice: String? = nil,
+        env: [String] = [],
+        neverRan: Bool = false
     ) {
         self.binary = binary
         self.pathPrepend = pathPrepend
         self.args = args
+        self.sessionFlag = sessionFlag
+        self.promptFlag = promptFlag
         self.notice = notice
         self.env = env
         self.neverRan = neverRan
@@ -322,6 +352,8 @@ package struct AgentLaunchArgs: Decodable, Equatable, Sendable {
             binary: try keys.decode(String.self, forKey: .binary),
             pathPrepend: try keys.decode(String.self, forKey: .pathPrepend),
             args: try keys.decode([String].self, forKey: .args),
+            sessionFlag: try keys.decodeIfPresent(String.self, forKey: .sessionFlag) ?? "",
+            promptFlag: try keys.decodeIfPresent(String.self, forKey: .promptFlag) ?? "",
             notice: try keys.decodeIfPresent(String.self, forKey: .notice),
             env: try keys.decodeIfPresent([String].self, forKey: .env) ?? [],
             neverRan: try keys.decodeIfPresent(Bool.self, forKey: .neverRan) ?? false
@@ -331,6 +363,8 @@ package struct AgentLaunchArgs: Decodable, Equatable, Sendable {
     enum CodingKeys: String, CodingKey {
         case binary, args, notice, env
         case pathPrepend = "path_prepend"
+        case sessionFlag = "session_flag"
+        case promptFlag = "prompt_flag"
         case neverRan = "never_ran"
     }
 }

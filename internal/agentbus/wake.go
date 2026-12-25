@@ -62,8 +62,8 @@ const ReasonStaleOpenWake = "stale_open_wake"
 // is no run, and a launch error after a real run keeps that run. No hook
 // races the launch error over it: the error is written before the child
 // starts, and the next launch's SessionStart replaces the whole value. A
-// wake's failed launch (SetTerminalSessionWakeLaunchError) also keeps
-// finished_at, so a finished sub-session stays one the parent alone wakes.
+// wake's failed launch (SetSessionLaunchError) also keeps finished_at, so a
+// finished sub-session stays one the parent alone wakes.
 //
 // A state, a failure or a finish alone is not a run: a run without the
 // hooks is never fed a line (sessionline), so waking it would be wasted.

@@ -72,3 +72,37 @@ func TestRoutingRevisionLateProvider(t *testing.T) {
 		}
 	}
 }
+
+// agents.opencode.path is part of the revision while OpenCode serves a call,
+// as the main provider, the reserve or a peer; a config that does not use it
+// keeps its revision whatever the path.
+func TestRoutingRevisionOpenCodePath(t *testing.T) {
+	const id = "opencode"
+	at := func(use func(*config.Config), path string) string {
+		cfg := revisionConfig(nil)
+		use(cfg)
+		if path != "" {
+			cfg.Agents = map[string]config.AgentConfig{id: {Path: path}}
+		}
+		return RoutingRevision(cfg)
+	}
+	for name, use := range map[string]func(*config.Config){
+		"main":    func(c *config.Config) { c.AI.Provider = id },
+		"reserve": func(c *config.Config) { c.AI.Fallback.Provider = id },
+		"peer":    func(c *config.Config) { c.AI.Fallback.Peers = []string{"claude", id} },
+	} {
+		found, first, second := at(use, ""), at(use, "/opt/one/opencode"), at(use, "/opt/two/opencode")
+		if found == first || first == second || found == second {
+			t.Errorf("%s: a changed path kept the revision: %s, %s, %s", name, found, first, second)
+		}
+	}
+	for name, use := range map[string]func(*config.Config){
+		"default": func(*config.Config) {},
+		"codex":   func(c *config.Config) { c.AI.Provider = "codex" },
+		"copilot": func(c *config.Config) { c.AI.Fallback.Peers = []string{"claude", "copilot"} },
+	} {
+		if at(use, "") != at(use, "/opt/one/opencode") {
+			t.Errorf("%s: the path of an unused OpenCode changed the revision", name)
+		}
+	}
+}

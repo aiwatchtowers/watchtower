@@ -131,7 +131,7 @@ struct SessionScreenContent: View {
         return replica.snapshot.targets.first { $0.id == targetID }?.text ?? ""
     }
 
-    private func reached(_ action: WatchmanReachedCard.Action) {
+    private func reached(_ action: WatchmanSessionViewModel.ReachedAction) {
         switch action {
         case .finish:
             Task {

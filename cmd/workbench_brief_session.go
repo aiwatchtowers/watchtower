@@ -16,7 +16,6 @@ import (
 	"watchtower/internal/harness"
 	"watchtower/internal/sessionhost"
 	"watchtower/internal/sessionstart"
-	"watchtower/internal/terminal"
 	"watchtower/internal/tools"
 )
 
@@ -89,7 +88,7 @@ func recordTerminalSessionID(h harness.Harness, stdin io.Reader, workbenchID int
 	if !switches && !newRun {
 		return start, nil
 	}
-	if !terminal.IsSessionID(hook.SessionID) {
+	if !harness.ValidSessionID(h.ID(), hook.SessionID) {
 		return start, fmt.Errorf("the %s hook input carries no session id (%q)", hook.Source, briefClip(hook.SessionID, 40))
 	}
 	_, database, err := openJiraCmdDB()
@@ -251,11 +250,11 @@ func startSource(ev hookEvent) string {
 // startup, unless it is routeThread: under codex-run the screen's own thread
 // as its relay registered it (spec 2026-12-21 P32), so /new's startup moves
 // the row while a nested `codex exec`'s, another id, does not. "" is no
-// thread known. A missing or non-UUID id writes nothing.
-func planCodexSessionStart(stored sql.NullString, ev hookEvent, routeThread string) sessionStartPlan {
+// thread known. A missing id, or one not in kind's format, writes nothing.
+func planCodexSessionStart(kind string, stored sql.NullString, ev hookEvent, routeThread string) sessionStartPlan {
 	source := startSource(ev)
 	switch {
-	case !terminal.IsSessionID(ev.SessionID):
+	case !harness.ValidSessionID(harness.ID(kind), ev.SessionID):
 		return sessionStartNone
 	case !stored.Valid:
 		return sessionStartSet
@@ -291,7 +290,7 @@ func recordCodexSessionStart(h harness.Harness, stdin io.Reader, stderr io.Write
 	}
 	start.ev = ev
 	thread := startRouteThread(stderr, row, ev, os.Getenv)
-	if planCodexSessionStart(row.AgentSessionID, ev, thread) == sessionStartNone {
+	if planCodexSessionStart(row.Kind, row.AgentSessionID, ev, thread) == sessionStartNone {
 		noteForeignCodexSession(stderr, row, ev.SessionID, "SessionStart ("+startSource(ev)+")")
 	}
 	err = applyLaunchSessionStart(database, row, ev, thread, hookNow())
@@ -338,7 +337,7 @@ func askRouteThread(stderr io.Writer, what string, row db.TerminalSession, sessi
 			fmt.Fprintf(stderr, "watchtower: %s: route thread not read: internal_error\n", what)
 		}
 	}()
-	if !terminal.IsSessionID(sessionID) || !row.AgentSessionID.Valid || row.AgentSessionID.String == sessionID {
+	if !harness.ValidSessionID(harness.ID(row.Kind), sessionID) || !row.AgentSessionID.Valid || row.AgentSessionID.String == sessionID {
 		return ""
 	}
 	token, host := getenv(sessionhost.RunTokenEnv), getenv(sessionhost.RunHostSocketEnv)
@@ -371,7 +370,7 @@ func askRouteThread(stderr io.Writer, what string, row db.TerminalSession, sessi
 // clear reads first and writes only a set issue).
 // The mark is stamped at.
 func applyLaunchSessionStart(database *db.DB, row db.TerminalSession, ev hookEvent, routeThread string, at time.Time) error {
-	plan := planCodexSessionStart(row.AgentSessionID, ev, routeThread)
+	plan := planCodexSessionStart(row.Kind, row.AgentSessionID, ev, routeThread)
 	path := codexPathToStore(row, ev, plan)
 	current := row.AgentSessionID.Valid && row.AgentSessionID.String == ev.SessionID
 	if plan == sessionStartNone && path == "" && !current {

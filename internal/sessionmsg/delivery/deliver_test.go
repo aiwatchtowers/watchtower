@@ -435,6 +435,39 @@ func TestProj23_NeverIntoAPermissionPromptOrADraft(t *testing.T) {
 	assert.Equal(t, "delivered", w.row(t, id).state)
 }
 
+// Lost events hold a message and a finish line before any paste, from any
+// state, a permission prompt the mark replaced included; the next run takes
+// them.
+func TestProj23_LostEventsHoldTheLine(t *testing.T) {
+	for _, before := range []string{"waiting", "working", "approval"} {
+		t.Run(before, func(t *testing.T) {
+			w := newWorld(t)
+			from := w.session(t, "Planner", "waiting", 0)
+			to := w.session(t, "Worker", before, 0)
+			_, err := w.d.Exec(`UPDATE terminal_sessions SET kind = 'opencode', agent_session_id = 'ses_1' WHERE id = ?`, to)
+			require.NoError(t, err)
+			require.NoError(t, w.d.MarkHookPluginLost(to, w.wb, "ses_1", runStart.Add(2*time.Minute)))
+			w.port.setRun(to, runStart, true)
+			msg := w.queue(t, sessionmsg.KindMessage, from, to, "hello")
+			fin := w.queue(t, sessionmsg.KindFinished, from, to, "done")
+
+			w.del.Tick(t.Context())
+			w.setState(t, to, "waiting", runStart.Add(3*time.Minute), false) // a hook still under way
+			w.del.Tick(t.Context())
+			assert.Empty(t, w.port.deliveries())
+			assert.Equal(t, "queued", w.row(t, msg).state)
+			assert.Equal(t, "queued", w.row(t, fin).state)
+
+			next := runStart.Add(5 * time.Minute)
+			require.NoError(t, w.d.StartHookPluginRun(to, "ses_1", next))
+			w.setState(t, to, "waiting", next.Add(time.Second), false)
+			w.port.setRun(to, next, true)
+			w.del.Tick(t.Context())
+			assert.NotEmpty(t, w.port.deliveries(), "the next run is heard again")
+		})
+	}
+}
+
 func TestProj23_AtMostOnce(t *testing.T) {
 	w := newWorld(t)
 	from := w.session(t, "Planner", "waiting", 0)
@@ -688,6 +721,35 @@ func TestPromptFlagClearedByUserPromptSubmit(t *testing.T) {
 	w.setState(t, to, "working", sentAt.Add(2*time.Minute), false)
 	w.del.Tick(t.Context())
 	assert.True(t, w.row(t, id).cleared)
+}
+
+// The mark of lost events stores `working` after the paste as well: no proof
+// that the typed line went. The host's own read, or the next run, still
+// clears the flag.
+func TestPromptFlagKeptWhenTheEventsAreLost(t *testing.T) {
+	for name, end := range map[string]func(w *world, to int64){
+		"the host reads an empty prompt": func(w *world, _ int64) {
+			w.port.prompt = func(context.Context) (bool, bool, error) { return false, true, nil }
+		},
+		"a new run": func(w *world, to int64) { w.port.setRun(to, sentAt.Add(time.Hour), true) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			w := newWorld(t)
+			from, to := w.session(t, "A", "waiting", 0), w.session(t, "B", "waiting", 0)
+			w.port.setRun(to, runStart, true)
+			id := w.typed(t, from, to)
+			_, err := w.d.Exec(`UPDATE terminal_sessions SET kind = 'opencode', agent_session_id = 'ses_1' WHERE id = ?`, to)
+			require.NoError(t, err)
+			require.NoError(t, w.d.MarkHookPluginLost(to, w.wb, "ses_1", sentAt.Add(time.Minute)))
+
+			w.del.Tick(t.Context())
+			assert.False(t, w.row(t, id).cleared)
+
+			end(w, to)
+			w.del.Tick(t.Context())
+			assert.True(t, w.row(t, id).cleared)
+		})
+	}
 }
 
 // A native line fires UserPromptSubmit (`working`) without touching the

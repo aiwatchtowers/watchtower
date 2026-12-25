@@ -21,9 +21,9 @@ import (
 // a same-package record* helper that does). A function that runs claude or
 // codex for a model answer never belongs here: it records.
 var knownNonLLMExec = map[string]string{
+	"acpkit.(*Conn).spawn":               "starts a harness module's ACP agent and runs no turn itself; the module's LLM facet records each turn (Copilot: copilot.recordCall; OpenCode: opencode.recordTurn, TestOpenCodeLLMUSAGE01_EachTurnRecordsOnce)",
 	"hub.(*tuneRunner).command":          "spawns the daemon's own `watchtower ai query --persist --compose inbox_tuning` child for a phone Tune turn; the child records its model call itself (ai query's usage), so the hub records nothing (no double count)",
 	"cmd.execCheckinSpawner":             "spawns the daemon's own `watchtower ai query --checkin` child for a Watchman check-in; the child records its model call itself (purpose watchman.checkin), so the spawner records nothing (no double count)",
-	"acpkit.(*Conn).spawn":               "starts a harness module's ACP agent and runs no turn itself; recording a turn's usage is owed by the module's LLM facet (Copilot: copilot.recordCall)",
 	"acpkittest.spawnGrandchild":         "the fake ACP agent (tests only) starting its own copy as a grandchild",
 	"agentfiles.WorktreeRoots":           "git worktree list",
 	"agentbrowser.runCommand":            "runs macOS `security find-generic-password` to read a browser's Safe Storage key for the cookie import, no model call",
@@ -59,6 +59,8 @@ var knownNonLLMExec = map[string]string{
 	"codewalk.gitListFiles":              "git ls-files",
 	"codex.codexVersion":                 "codex --version probe",
 	"codex.appServerProcess":             "codex app-server for hook trust and quota reads, no model call",
+	"opencode.runEnv":                    "opencode --version, auth list and models (sign-in state, the Settings model list) and the login shell's PATH and environment, no model call",
+	"opencode.runExport":                 "opencode session export: prints a stored chat for the session feed, no model call",
 	"harness.loginShellOutput":           "unexported; its callers LoginShellPATH and LoginShellWhich run only `echo $PATH` and `which <bare binary name>`, for the binary lookups, no model call",
 	"copilot.probeAuth":                  "copilot sessions list --remote --json: the sign-in probe, lists the account's remote sessions, no model call",
 	"daemon.runPSLocaleIndependent":      "ps -p",

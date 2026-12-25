@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"errors"
@@ -20,6 +21,7 @@ import (
 
 	"encoding/json"
 	"watchtower/internal/agentbus"
+	"watchtower/internal/agentkind"
 	"watchtower/internal/agentlogdb"
 	"watchtower/internal/aiconsent"
 	"watchtower/internal/askanswer"
@@ -44,6 +46,7 @@ import (
 	"watchtower/internal/fsutil"
 	"watchtower/internal/gmail"
 	"watchtower/internal/guide"
+	"watchtower/internal/harness"
 	"watchtower/internal/hub"
 	"watchtower/internal/hub/actions/handlers"
 	hubplatform "watchtower/internal/hub/platform"
@@ -1516,6 +1519,14 @@ func startChatEngine(ctx context.Context, cfg *config.Config, writer func() bool
 	}
 	// chat.sock lives until stop, not until ctx: the hub stops first.
 	srvCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
+	// The folders of deleted sessions: the Go deletes remove their own, this
+	// takes the Desktop's and what a crash left, now and every period, until
+	// the stop (before write closes).
+	swept := make(chan struct{})
+	go func() {
+		defer close(swept)
+		sweepSessionDirs(srvCtx, write, ws, sessionstart.HostRuns(sessionStartDeps(cfg, write)), logger, sessionDirSweepEvery)
+	}()
 	served := make(chan struct{})
 	if l, err := chatengine.Listen(chatengine.SocketPath(ws, tmp)); err != nil {
 		logger.Printf("chat: chat.sock not served (%s)", chatStartClass(err))
@@ -1532,6 +1543,7 @@ func startChatEngine(ctx context.Context, cfg *config.Config, writer func() bool
 	return eng, func() {
 		cancel()
 		<-served
+		<-swept
 		// Detach, never Close: the sessions and their turns run on; only
 		// chat_shutdown (the owner's stops) ends them.
 		closeCtx, done := context.WithTimeout(context.Background(), chatEngineCloseBudget)
@@ -1541,6 +1553,31 @@ func startChatEngine(ctx context.Context, cfg *config.Config, writer func() bool
 		done()
 		_ = write.Close()
 		_ = read.Close()
+	}
+}
+
+// sessionDirSweepEvery is how often the daemon removes the own folders of
+// sessions deleted since (a Desktop delete, a delete whose host could not
+// say, a crash mid-delete).
+const sessionDirSweepEvery = 10 * time.Minute
+
+// sweepSessionDirs runs sessionstart.SweepSessionDirs now and then every
+// period until ctx ends. A failed sweep is logged by class and retried at
+// the next period.
+func sweepSessionDirs(ctx context.Context, d *db.DB, ws string, live sessionstart.LiveRows, logger *log.Logger, every time.Duration) {
+	t := time.NewTicker(every)
+	defer t.Stop()
+	for {
+		if n, err := sessionstart.SweepSessionDirs(ctx, d, ws, live); err != nil {
+			logger.Printf("sessions: the session folder sweep failed (%s)", chatStartClass(err))
+		} else if n > 0 {
+			logger.Printf("sessions: removed %d folder(s) of deleted sessions", n)
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		}
 	}
 }
 
@@ -1578,6 +1615,22 @@ func chatRoutingCatalog(cfg *config.Config) func(context.Context) *chatengine.Ro
 	}
 }
 
+// currentDefaultAgent reads workbench.default_agent afresh on every call (the
+// daemon's cfg when the file is missing or empty, which config.Load would
+// answer with the built-in default, or cannot be read): a refused agent's card
+// tells the owner to set another one, which must not wait for a daemon restart.
+func currentDefaultAgent(cfg *config.Config) func() agentkind.Kind {
+	return func() agentkind.Kind {
+		cur := cfg
+		if text, err := os.ReadFile(flagConfig); err == nil && len(bytes.TrimSpace(text)) > 0 {
+			if c, err := config.Load(flagConfig); err == nil {
+				cur = c
+			}
+		}
+		return agentkind.Kind(cur.Workbench.DefaultAgent)
+	}
+}
+
 // watchmanHeldKey is the twin's held answer lines' key (its own ledger file
 // in the workspace; the hub's stays under askanswer.HeldMetaKey in its store).
 const watchmanHeldKey = "watchman_held_asks"
@@ -1589,10 +1642,15 @@ const watchmanHeldKey = "watchman_held_asks"
 // continues (no arming: a new session is armed only through its target's).
 // It returns the func that closes the port.
 func wireWatchmanTwin(d *daemon.Daemon, cfg *config.Config, database *db.DB) (closePort func()) {
-	port := sessionstart.NewPort(sessionStartDeps(cfg, database), nil)
+	startDeps := sessionStartDeps(cfg, database)
+	startDeps.DefaultAgent = currentDefaultAgent(cfg)
+	port := sessionstart.NewPort(startDeps, nil)
 	answerer := watchmanAnswerer(database, port, cfg.WorkspaceDir())
 	start, stop, startIn := watchmanStarts(port)
-	d.SetWatchmanTwin(answerer, port.Live, start, stop, startIn, watchmanSessionFeed(database))
+	// CheckWatchmanStart and the starts must come from the same port: were the
+	// check to pass an agent the start refuses, a refused fix would restart its
+	// deadline on every pass.
+	d.SetWatchmanTwin(answerer, port.Live, start, stop, startIn, port.CheckWatchmanStart, watchmanSessionFeed(database))
 	d.SetWatchmanJudge(watchmanJudgeDeps(cfg, database))
 	d.SetWatchmanCheckin(watchmanCheckinDeps(cfg, database))
 	return func() { _ = port.Close() }
@@ -1640,7 +1698,8 @@ type watchmanPort interface {
 	StopLaunch(context.Context, int64, uint64) error
 }
 
-// watchmanStarts is the twin's three session closures over port: start (a
+// watchmanStarts is the twin's three session closures over port, whose
+// starts are Watchman's (sessionstart.WithWatchmanStart): start (a
 // session for a target with a brief), stop (one launch of a session; a run
 // that changed maps to watchmanact.ErrRunChanged) and startIn (a start at a
 // place: directory, agent, workbench folder and parent session).
@@ -1648,7 +1707,7 @@ func watchmanStarts(port watchmanPort) (start func(context.Context, int64, int64
 	stop func(context.Context, int64, uint64) error,
 	startIn func(context.Context, watchmanact.StartPlace) (int64, error)) {
 	start = func(ctx context.Context, workbenchID, targetID int64, brief string) (int64, error) {
-		res, err := port.Start(ctx, handlers.StartRequest{Workbench: workbenchID, Target: &targetID, Brief: brief})
+		res, err := port.Start(sessionstart.WithWatchmanStart(ctx), handlers.StartRequest{Workbench: workbenchID, Target: &targetID, Brief: brief})
 		return res.SessionID, err
 	}
 	stop = func(ctx context.Context, sessionID int64, launch uint64) error {
@@ -1659,7 +1718,7 @@ func watchmanStarts(port watchmanPort) (start func(context.Context, int64, int64
 		return err
 	}
 	startIn = func(ctx context.Context, p watchmanact.StartPlace) (int64, error) {
-		res, err := port.Start(ctx, handlers.StartRequest{Workbench: p.WorkbenchID, Target: &p.TargetID, Brief: p.Brief, Dir: p.Dir, Agent: p.Agent, FolderID: p.FolderID,
+		res, err := port.Start(sessionstart.WithWatchmanStart(ctx), handlers.StartRequest{Workbench: p.WorkbenchID, Target: &p.TargetID, Brief: p.Brief, Dir: p.Dir, Agent: p.Agent, FolderID: p.FolderID,
 			ParentSessionID: p.ParentSessionID})
 		return res.SessionID, err
 	}
@@ -1876,6 +1935,7 @@ func startGoHub(ctx context.Context, cfg *config.Config, database *db.DB, tw *to
 	}
 	o.Watchman = phoneWatchmanDeps(cfg, database, logger)
 	o.Activity = sessionActivity(database, logger.Writer())
+	o.AgentEnv = harness.Env{Config: cfg}
 	o.PlanUsageEnabled = planUsageEnabled
 	// The spend runs inside the publisher's cycle: three report reads over
 	// the ledger (~0.1 s for 30k calls, measured), at most once per the

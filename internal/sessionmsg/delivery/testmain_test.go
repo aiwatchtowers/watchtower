@@ -6,7 +6,7 @@ import (
 	"testing"
 
 	"watchtower/internal/db"
-	_ "watchtower/internal/harness/all" // the line gate reads the session kinds' caps
+	_ "watchtower/internal/harness/all" // the session kinds' caps, the hook-plugin kinds a lost mark belongs to
 )
 
 // TestMain installs the db schema template cache before running tests, so

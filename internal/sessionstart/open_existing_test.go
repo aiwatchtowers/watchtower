@@ -116,7 +116,7 @@ func TestPhoneStartUsesDefaultAgent(t *testing.T) {
 	writeScript(t, codexBin, "printf ran > '"+w.stub+"/codex.'\"$"+SessionRowEnv+"\"\n")
 	d := w.deps()
 	d.DefaultAgent = func() agentkind.Kind { return agentkind.Codex }
-	d.CodexArgs = func(context.Context, int64) (devpack.LaunchArgs, error) {
+	d.LaunchArgs = func(context.Context, agentkind.Kind, int64) (devpack.LaunchArgs, error) {
 		return devpack.LaunchArgs{Binary: codexBin}, nil
 	}
 	res, err := Start(context.Background(), d, handlers.StartRequest{Workbench: w.wb, Target: ptr(w.target("Ship that")), Place: "folder"})
@@ -146,6 +146,13 @@ func TestPhoneStartRefusesAnUnknownDefaultAgent(t *testing.T) {
 			assert.Equal(t, 0, w.sessionCount(), "no session row, no Claude Code in its place")
 		})
 	}
+}
+
+// A start that names an agent no harness registers is refused with the
+// agents there are, read from the registry.
+func TestStartRefusesAnUnknownNamedAgent(t *testing.T) {
+	_, err := startAgent(Deps{}, "sample-agent")
+	assert.EqualError(t, err, `agent must be `+agentkind.Choices("or")+`, got "sample-agent"`)
 }
 
 // An unknown configured default only refuses a new session: open_existing

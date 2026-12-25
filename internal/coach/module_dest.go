@@ -16,18 +16,21 @@ import (
 
 // Module destinations: a harness module's coach destinations beyond the
 // built-in names (the ones a module added after the legacy names, e.g.
-// "skill_user:<id>"). Each is a neutral destination of one of three classes
+// "skill_user:<id>"). Each is a neutral destination of one of four classes
 // whose paths come from the module's Coach facet — SkillFolders for the
-// skills, the first InstructionFiles entry for the instruction file — and
-// whose rules are those of the built-in of its class: the user skill (a
-// global chat destination under the home, never created), the workbench
-// skill and the workbench instruction file (repository files, the latter
-// created when absent in an existing folder). The weekly run never proposes
+// skills, the first InstructionFiles entry for the instruction file, and
+// CoachFolders for the owner's files of a module that has it (harnessfile.go)
+// — and whose rules are those of the built-in of its class: the user skill (a
+// global chat destination under the home, never created), the user instruction
+// file (the same, created when absent; CoachFolders modules only), the
+// workbench skill and the workbench instruction file (repository files, the
+// latter created when absent in an existing folder). The weekly run never proposes
 // to one from scratch: a tuning chat names it; the judge may file a weekly
 // cut of an accepted user skill edit with a no_effect verdict (writeCut),
 // and only the owner's Accept writes either (COACH-01).
 const (
 	moduleSkillUser        = "skill_user"
+	moduleInstructionsUser = "instructions_user"
 	moduleSkillRepo        = "skill_repo"
 	moduleInstructionsRepo = "instructions_repo"
 )
@@ -58,6 +61,11 @@ func moduleDestOf(name string) (class, harnessID string, ok bool) {
 	switch dest {
 	case moduleSkillUser, moduleSkillRepo, moduleInstructionsRepo:
 		return dest, h, true
+	case moduleInstructionsUser:
+		// Only the CoachFolders facet says where that file is.
+		if _, ok := coachFoldersOf(h); ok {
+			return dest, h, true
+		}
 	}
 	return "", "", false
 }
@@ -78,11 +86,13 @@ func destClass(name string) string {
 }
 
 func isChatDest(name string) bool {
-	return chatDestinations[name] || destClass(name) == moduleSkillUser
+	c := destClass(name)
+	return chatDestinations[name] || c == moduleSkillUser || c == moduleInstructionsUser
 }
 
 func isGlobalDest(name string) bool {
-	return globalDestinations[name] || destClass(name) == moduleSkillUser
+	c := destClass(name)
+	return globalDestinations[name] || c == moduleSkillUser || c == moduleInstructionsUser
 }
 
 func isRepoDest(name string) bool {
@@ -148,8 +158,14 @@ func moduleInstructionFile(harnessID string) string {
 }
 
 // ModuleUserSkillDirs are a module's home skill folders: its "~/" entries
-// below e.Home and its absolute ones, in the facet's order.
+// below e.Home and its absolute ones, in the facet's order; the one in the
+// owner's folder for a module with CoachFolders.
 func ModuleUserSkillDirs(e Env, harnessID string) []string {
+	if c, ok := coachFoldersOf(harnessID); ok {
+		login, _ := readLogin(e)
+		dir, _ := c.CoachFolders(e.Home, login)
+		return []string{filepath.Join(dir, "skills")}
+	}
 	c, ok := coachOf(harnessID)
 	if !ok {
 		return nil
@@ -297,11 +313,12 @@ func ModuleSkillKinds() []ModuleSkills {
 }
 
 // ModuleInstructionDests are the module workbench instruction-file
-// destinations, sorted.
+// destinations, sorted, without the ones that edit the workbench's AGENTS.md:
+// that text is repo_agents_md's (textOf).
 func ModuleInstructionDests() []string {
 	var out []string
 	for name, class := range moduleDestinations() {
-		if class == moduleInstructionsRepo {
+		if class == moduleInstructionsRepo && textOf(name) == name {
 			out = append(out, name)
 		}
 	}

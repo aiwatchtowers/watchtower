@@ -103,6 +103,10 @@ func TestMain(m *testing.M) {
 		if dir := os.Getenv(testCodexSocketDirEnv); dir != "" {
 			relaySocketDir = func() (string, error) { return dir, nil }
 		}
+		// The joined run-started test's busy bound (test binary only).
+		if busy, err := time.ParseDuration(os.Getenv(testRunStartedBusyEnv)); err == nil {
+			runStartedBusy = busy
+		}
 		// The consent end-to-end test's CLI reads ai.background_runs from
 		// its config.yaml, as the shipped binary does (test binary only).
 		if os.Getenv(realConsentEnv) == "1" {

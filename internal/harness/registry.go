@@ -28,12 +28,15 @@ type registry struct {
 	// first read and after any change to list; gen counts those changes, so
 	// a map built from an older list is never stored.
 	classes map[string]string
-	gen     uint64
+	// settings is the settings-directory set settingsDirs built from list,
+	// kept as classes is.
+	settings map[string]bool
+	gen      uint64
 }
 
 // changed drops the views built from list. Call it with mu held.
 func (r *registry) changed() {
-	r.classes = nil
+	r.classes, r.settings = nil, nil
 	r.gen++
 }
 

@@ -27,7 +27,7 @@ func (w *world) perSessionDeps() (d Deps, host LaunchHost, home string) {
 	lookups := 0
 	host, home = launchHost(w.t, bin, &lookups)
 	d = w.deps()
-	d.CodexArgs = nil
+	d.LaunchArgs = nil
 	d.LaunchHost = func() (LaunchHost, error) { return host, nil }
 	return d, host, home
 }

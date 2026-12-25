@@ -70,7 +70,7 @@ func (r *redactor) addCredential(v string) {
 // "sid=x; y=z", {"key":"x"}.
 func (r *redactor) addValue(v string) {
 	r.add(v)
-	for _, part := range strings.FieldsFunc(v, func(c rune) bool { return strings.ContainsRune(" \t\r\n=&?:/@,;\"'`\\{}[]()", c) }) {
+	for _, part := range strings.FieldsFunc(v, func(c rune) bool { return strings.ContainsRune(" \t\r\n=&?#:/@,;\"'`\\{}[]()", c) }) {
 		r.add(part)
 	}
 }

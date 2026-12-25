@@ -5,32 +5,38 @@ import XCTest
 final class AgentChoicePresentationTests: XCTestCase {
     func testNewSessionMenuListsEveryAgentDisablesMissing() {
         let all = AgentChoicePresentation.newSessionAgentChoices { _ in true }
-        XCTAssertEqual(all.map(\.title), ["New Claude Code session", "New Codex session", "New Copilot session"])
-        XCTAssertEqual(all.map(\.isAvailable), [true, true, true])
-        XCTAssertEqual(all.map(\.hint), [nil, nil, nil])
+        XCTAssertEqual(all.map(\.title), ["New Claude Code session", "New Codex session", "New OpenCode session", "New Copilot session"])
+        XCTAssertEqual(all.map(\.isAvailable), [true, true, true, true])
+        XCTAssertEqual(all.map(\.hint), [nil, nil, nil, nil])
 
         let noCodex = AgentChoicePresentation.newSessionAgentChoices { $0 == .claude }
-        XCTAssertEqual(noCodex.map(\.agent), [.claude, .codex, .copilot], "a missing agent stays listed")
+        XCTAssertEqual(noCodex.map(\.agent), [.claude, .codex, .opencode, .copilot], "a missing agent stays listed")
         XCTAssertEqual(noCodex[1].title, "New Codex session (not installed)")
         XCTAssertFalse(noCodex[1].isAvailable)
         XCTAssertEqual(noCodex[1].hint, "Codex was not found. Install it, or set agents.codex.path in Watchtower's config.")
+
+        XCTAssertEqual(noCodex[2].title, "New OpenCode session (not installed)")
+        XCTAssertFalse(noCodex[2].isAvailable)
+        XCTAssertEqual(noCodex[2].hint, "OpenCode was not found. Install it, or set agents.opencode.path in Watchtower's config.")
 
         let noClaude = AgentChoicePresentation.newSessionAgentChoices { $0 == .codex }
         XCTAssertFalse(noClaude[0].isAvailable)
         XCTAssertTrue(noClaude[0].hint?.contains("agents.claude.path") == true)
 
         let none = AgentChoicePresentation.newSessionAgentChoices { _ in false }
-        XCTAssertEqual(none.map(\.isAvailable), [false, false, false])
+        XCTAssertEqual(none.map(\.isAvailable), [false, false, false, false])
     }
 
     func testWorkOnMenuOffersTheOtherAgents() {
         XCTAssertEqual(AgentChoicePresentation.workOnOthers(defaultAgent: .claude) { _ in true }.map(\.title),
-                       ["Work on It with Codex", "Work on It with Copilot"])
+                       ["Work on It with Codex", "Work on It with OpenCode", "Work on It with Copilot"])
         XCTAssertEqual(AgentChoicePresentation.workOnOthers(defaultAgent: .codex) { _ in true }.map(\.title),
-                       ["Work on It with Claude Code", "Work on It with Copilot"])
+                       ["Work on It with Claude Code", "Work on It with OpenCode", "Work on It with Copilot"])
         let missing = AgentChoicePresentation.workOnOthers(defaultAgent: .claude) { _ in false }
-        XCTAssertEqual(missing.map(\.title), ["Work on It with Codex (not installed)", "Work on It with Copilot (not installed)"])
-        XCTAssertEqual(missing.map(\.isAvailable), [false, false])
+        XCTAssertEqual(missing.map(\.title), [
+            "Work on It with Codex (not installed)", "Work on It with OpenCode (not installed)", "Work on It with Copilot (not installed)"
+        ])
+        XCTAssertEqual(missing.map(\.isAvailable), [false, false, false])
     }
 
     func testPolicyDropsDisallowedAgent() {
@@ -39,7 +45,8 @@ final class AgentChoicePresentationTests: XCTestCase {
         XCTAssertEqual(AgentChoicePresentation.workOnOthers(defaultAgent: .claude, policy: claudeOnly) { _ in true }, [])
         let none = ManagedPolicy.normalize(["AllowedAIProviders": [String]()])
         XCTAssertEqual(AgentChoicePresentation.newSessionAgentChoices(policy: none) { _ in true }, [])
-        XCTAssertEqual(AgentChoicePresentation.newSessionAgentChoices(policy: .none) { _ in true }.count, 3)
+        XCTAssertEqual(AgentChoicePresentation.newSessionAgentChoices(policy: .none) { _ in true }.map(\.agent),
+                       [.claude, .codex, .opencode, .copilot])
     }
 
     /// The not-found copy names the key every writer writes
@@ -72,7 +79,9 @@ final class AgentChoicePresentationTests: XCTestCase {
     /// Strings per agent: nothing on a Codex path names Claude Code, and the
     /// Claude Code wording is what it always was.
     func testNoClaudeCodeStringOnCodexPaths() {
-        let workOn = AgentChoicePresentation.workOnOthers(defaultAgent: .claude) { _ in false }.filter { $0.agent == .codex }
+        let others = AgentChoicePresentation.workOnOthers(defaultAgent: .claude) { _ in false }
+        XCTAssertEqual(others.map(\.agent), [.codex, .opencode, .copilot])
+        let workOn = others.filter { $0.agent == .codex }
         XCTAssertEqual(workOn.count, 1)
         let codexStrings = [
             AgentChoicePresentation.workOnHelp(existing: nil, defaultAgent: .codex),
@@ -86,6 +95,10 @@ final class AgentChoicePresentationTests: XCTestCase {
         for text in codexStrings {
             XCTAssertFalse(text.contains("Claude"), text)
             XCTAssertTrue(text.contains("Codex") || text.contains("codex"), text)
+        }
+        for text in others.filter({ $0.agent == .opencode }).flatMap({ [$0.title, $0.hint ?? ""] }) {
+            XCTAssertFalse(text.contains("Claude") || text.contains("Codex") || text.contains("codex"), text)
+            XCTAssertTrue(text.contains("OpenCode"), text)
         }
         XCTAssertEqual(AgentChoicePresentation.workOnHelp(existing: nil, defaultAgent: .claude),
                        "Start a Claude Code session for this target")

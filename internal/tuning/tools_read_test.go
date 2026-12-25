@@ -512,3 +512,17 @@ func TestGoalScope_GetAgentSessionNoGoal(t *testing.T) {
 	assert.Equal(t, "this chat has no project", ve.Msg)
 	assert.Empty(t, g.read)
 }
+
+// The report reads' agent argument names every registered agent.
+func TestReadTools_AgentSchemaNamesTheAgents(t *testing.T) {
+	f := newFixture(t)
+	seen := 0
+	for _, tl := range ReadTools(f.deps) {
+		if tl.Name != "get_agent_report" && tl.Name != "list_agent_sessions" {
+			continue
+		}
+		seen++
+		assert.Equal(t, "claude, codex, opencode or copilot; omit for every agent", tl.InputSchema.Properties["agent"].Description, tl.Name)
+	}
+	assert.Equal(t, 2, seen)
+}

@@ -199,6 +199,14 @@ package final class AIModelCatalog {
         provider(id)?.kind == "http"
     }
 
+    /// Whether provider id's CLI picks a model itself while none is chosen:
+    /// the registry has no default for it. False for a server (it needs a
+    /// chosen model) and for an unknown id.
+    package func picksOwnModel(_ id: String) -> Bool {
+        guard let row = provider(id) else { return false }
+        return row.kind == "cli" && row.defaultStrong.isEmpty
+    }
+
     /// Whether provider id is known to run as a CLI child (the registry's
     /// `kind`): false for a local server, an unknown id or a catalog not read
     /// yet, so AGENT-04's tool surfaces fail closed.
@@ -207,7 +215,7 @@ package final class AIModelCatalog {
     }
 
     /// The providers whose chats get tools (`isKnownCLI`), as a sentence
-    /// names them: "Claude, Codex or GitHub Copilot". A neutral phrase before
+    /// names them: "Claude, Codex, OpenCode or GitHub Copilot". A neutral phrase before
     /// the catalog is read.
     package var toolProviderNames: String {
         let names = providers.filter { isKnownCLI($0.id) }.map(\.displayName)

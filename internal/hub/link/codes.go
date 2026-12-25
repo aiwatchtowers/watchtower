@@ -92,7 +92,7 @@ func (c *Center) issue(ck *cloudKitFields, token string) (wire.LinkPayload, stri
 	}
 	// The CloudKit code a relay code replaces (nil otherwise): read again
 	// under ck.mu below; a close that takes it meanwhile refuses its own.
-	var replaced *openCode
+	var replaced *liveCode
 	if ck == nil {
 		c.ck.mu.Lock()
 		replaced = c.ck.open
@@ -155,7 +155,7 @@ func (c *Center) issue(ck *cloudKitFields, token string) (wire.LinkPayload, stri
 	case ck != nil:
 		// On screen in the same step that retired every other code: a relay
 		// code issued meanwhile can never be displaced by an older one.
-		c.ck.open = &openCode{nonce: p.Nonce, exp: time.Unix(p.Exp, 0).UTC()}
+		c.ck.open = &liveCode{nonce: p.Nonce, exp: time.Unix(p.Exp, 0).UTC()}
 	case c.ck.open != nil:
 		// A relay code replaces the CloudKit code on screen: off screen now
 		// (a close of it refuses nobody waiting on the relay code), closed as

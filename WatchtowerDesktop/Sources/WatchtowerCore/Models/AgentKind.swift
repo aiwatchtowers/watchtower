@@ -24,6 +24,12 @@ package struct AgentKind: RawRepresentable, Hashable, Sendable {
         AgentRegistry.shared.sessionRows.map { Self(registryID: $0.id) }
     }
 
+    /// "A, B and C": how a sentence names several agents.
+    package static func nameList(_ names: [String]) -> String {
+        guard let last = names.last, names.count > 1 else { return names.first ?? "" }
+        return names.dropLast().joined(separator: ", ") + " and " + last
+    }
+
     /// The kinds a start may pick, in the registry's order: what every choice
     /// list offers (Go's `agentkind.LaunchableNames`).
     package static var launchable: [Self] { allCases.filter { $0.launchRefusal == nil } }
@@ -79,6 +85,16 @@ package struct AgentKind: RawRepresentable, Hashable, Sendable {
     /// Every agent kind as an SQL list, `('a','b')`, so no query spells the
     /// list by hand.
     package static var sqlKinds: String {
-        "(" + allCases.map { "'\($0.rawValue)'" }.joined(separator: ",") + ")"
+        sqlList(allCases)
+    }
+
+    /// The kinds Watchman takes no session of, as an SQL list; `()`, which
+    /// SQLite reads as no value, when there is none.
+    package static var sqlUnguardedKinds: String {
+        sqlList(allCases.filter { $0.row?.caps.unguarded == true })
+    }
+
+    private static func sqlList(_ kinds: [Self]) -> String {
+        "(" + kinds.map { "'\($0.rawValue)'" }.joined(separator: ",") + ")"
     }
 }

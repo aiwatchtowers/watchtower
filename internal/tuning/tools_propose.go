@@ -60,7 +60,7 @@ func ProposalTools(deps Deps) []*tools.Tool {
 			if err != nil {
 				return nil, err
 			}
-			id, err := fileProposal(d, p, nil, deps.Now())
+			id, err := fileProposal(d, p, deps.Now())
 			if err != nil {
 				return nil, err
 			}
@@ -75,7 +75,7 @@ var signalEnum = []any{agentreport.SignalRepeatRuns, agentreport.SignalFailStrea
 	agentreport.SignalInterrupts, agentreport.SignalSpecFindings, agentreport.SignalNone}
 
 type proposeArgs struct {
-	Destination string   `json:"destination" jsonschema:"prompt_addition, chat, session, procedure, claude_md_user, claude_settings_allow, claude_skill_user, codex_skill_user, codex_agents_md_user, codex_rules_allow, pack_overlay, repo_claude_md, repo_agents_md, repo_claude_skill, repo_codex_skill, repo_workflow, or one list_skills or get_agent_instructions names (skill_user:<agent>)"`
+	Destination string   `json:"destination" jsonschema:"prompt_addition, chat, session, procedure, claude_md_user, claude_settings_allow, claude_skill_user, codex_skill_user, codex_agents_md_user, codex_rules_allow, pack_overlay, repo_claude_md, repo_agents_md, repo_claude_skill, repo_codex_skill, repo_workflow, or one list_skills or get_agent_instructions names (skill_user:<agent>, skill_repo:<agent>, instructions_user:<agent> or instructions_repo:<agent>)"`
 	WorkbenchID int64    `json:"workbench_id,omitempty" jsonschema:"the workbench of a per-workbench destination; a repository destination (repo_*, skill_repo:*, instructions_repo:*) defaults to this workbench"`
 	PromptID    string   `json:"prompt_id,omitempty" jsonschema:"the prompt of a prompt_addition, from list_prompts"`
 	Skill       string   `json:"skill,omitempty" jsonschema:"the skill of a skill or pack_overlay destination, from list_skills"`
@@ -192,12 +192,11 @@ func insertAfter(find, after string) string {
 	}
 }
 
-// fileProposal inserts p as the open chat proposal of conversation conv (nil =
-// none: a workbench session has no conversation). A
-// fingerprint another call filed between validation and this insert is
+// fileProposal inserts p as an open chat proposal of no conversation (a
+// workbench session has none). A fingerprint another call filed between validation and this insert is
 // "already proposed as #N", never a success.
-func fileProposal(d *db.DB, p db.CoachProposal, conv *int64, now time.Time) (int64, error) {
-	id, err := d.InsertChatCoachProposal(p, conv, now)
+func fileProposal(d *db.DB, p db.CoachProposal, now time.Time) (int64, error) {
+	id, err := d.InsertChatCoachProposal(p, nil, now, coach.SameText(p.Destination)...)
 	switch {
 	case err != nil:
 		return 0, err

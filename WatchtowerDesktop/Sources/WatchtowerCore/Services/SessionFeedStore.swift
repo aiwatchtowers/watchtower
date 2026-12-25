@@ -147,7 +147,8 @@ package final class SessionFeedStore: ObservableObject {
             trace?.mark(.exit)
             let payload = try Self.decode(data)
             trace?.mark(.decode)
-            merge(payload.entries)
+            for conversation in payload.replaced { replace(conversation, with: payload.entries) }
+            merge(payload.entries.filter { !payload.replaced.contains($0.conversation) || $0.kind == "separator" })
             mergeSubagents(payload.entries.filter { $0.kind == "subagent" } + payload.subagents)
             mergeTranscriptDirs(payload.transcriptDirs)
             // Only a tail read prints `before`; an `--after` read leaves it.
@@ -192,11 +193,22 @@ package final class SessionFeedStore: ObservableObject {
         }
         loadingEarlierPage = true
         defer { loadingEarlierPage = false }
+        while true {
+            let asked = before
+            let added = await readEarlierPage(before: asked)
+            // A poll replaced the conversation meanwhile and `before` moved: the page before the new one is read.
+            guard added == nil, hasEarlierPage else { return added ?? 0 }
+        }
+    }
+
+    /// One read of the page before `asked`; nil when `before` moved while it waited.
+    private func readEarlierPage(before asked: String) async -> Int? {
         do {
             let data = try await read([
                 "workbench", "session-feed", "--session", String(sessionID), "--json",
-                "--tail", String(Self.tailSize), "--before", before
+                "--tail", String(Self.tailSize), "--before", asked
             ])
+            guard asked == before else { return nil }
             let payload = try Self.decode(data)
             let added = prepend(payload.entries)
             mergeSubagents(payload.entries.filter { $0.kind == "subagent" } + payload.subagents)
@@ -205,6 +217,7 @@ package final class SessionFeedStore: ObservableObject {
             setBefore(payload.before)
             return WorkchatFeedAdapter.dialog(added).count
         } catch {
+            guard asked == before else { return nil }
             if Self.refusesBefore(error) {
                 // The same id fails every time: paging ends quietly (no
                 // error with a Retry that could never succeed).
@@ -422,6 +435,37 @@ package final class SessionFeedStore: ObservableObject {
                 entries.append(entry)
             }
         }
+    }
+
+    /// The conversation as the CLI rebuilt it (`replaced`): its entries take the place of the ones held, in transcript
+    /// order; the separator and the other conversations stay. While an earlier page exists that starts inside it, the
+    /// entries before the first one held stay behind that page, which then ends at the new first one.
+    private func replace(_ conversation: String, with incoming: [SessionFeedEntry]) {
+        func isOwn(_ entry: SessionFeedEntry) -> Bool { entry.conversation == conversation && entry.kind != "separator" }
+        var seen = Set(entries.filter { !isOwn($0) }.map(\.id))
+        var fresh = incoming.filter {
+            isOwn($0) && SessionFeedEntry.knownKinds.contains($0.kind) && seen.insert($0.id).inserted
+        }
+        let held = entries.filter(isOwn)
+        let startsInside = hasEarlierPage && entries.first.map(isOwn) == true
+        if startsInside {
+            let ids = Set(fresh.map(\.id))
+            if let first = held.first(where: { ids.contains($0.id) }), let cut = fresh.firstIndex(where: { $0.id == first.id }) {
+                fresh.removeFirst(cut)
+            } else {
+                fresh.removeFirst(max(0, fresh.count - max(Self.tailSize, held.count)))
+            }
+        }
+        let slot = entries.firstIndex(where: isOwn)
+            ?? entries.lastIndex { $0.conversation == conversation }.map { $0 + 1 } ?? entries.count
+        var merged = entries
+        merged.removeAll(where: isOwn)
+        merged.insert(contentsOf: fresh, at: slot)
+        if merged != entries {
+            entries = merged
+            index = Dictionary(merged.enumerated().map { ($1.id, $0) }) { first, _ in first }
+        }
+        if startsInside, let first = fresh.first { setBefore(first.id) }
     }
 
     /// An earlier page goes in front; an entry already held stays where it

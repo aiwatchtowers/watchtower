@@ -58,6 +58,16 @@
       ]
     },
     {
+      "id": "opencode",
+      "found": true,
+      "skill": true,
+      "mcp": null,
+      "group_prompt": true,
+      "state": "ready",
+      "summary": "OpenCode: set up at each session start",
+      "repair_argv": []
+    },
+    {
       "id": "copilot",
       "found": true,
       "skill": true,

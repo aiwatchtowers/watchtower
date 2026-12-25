@@ -32,13 +32,17 @@ package final class AgentRegistryLoader {
         case stopped
     }
 
-    /// `agents --json` reads no database, but an agent's sign-in probe may
-    /// run its CLI and reach the network. Go kills each login shell its binary
-    /// lookups run (at most 24 s in all, `agentsjson.lookupLimit`), then ends
-    /// all probes after one shared 10 s (`authBudget`) and reports them
-    /// unknown; this stays above both, so a hung one never costs the other rows.
-    package static let timeout: TimeInterval = 40
-    static let args = ["agents", "--json"]
+    /// `agents --json --skip-auth` reads no database and no network, and is
+    /// normally far below this. Go kills each login shell its binary lookups
+    /// run (at most 30 s in all, `agentsjson.lookupLimit`, which also says
+    /// what OpenCode's version calls add) and ends the
+    /// sign-in probes an older CLI's answer still makes after one shared 10 s
+    /// (`authBudget`); this stays above both, so a hung one never costs the
+    /// other rows.
+    package static let timeout: TimeInterval = 45
+    /// The sign-in states are left out: nothing here reads them, and asking
+    /// may start an agent's own server on every activation.
+    static let args = ["agents", "--json", "--skip-auth"]
 
     private let registry: AgentRegistry
     private let runner: @MainActor () -> (any CLIRunnerProtocol)?

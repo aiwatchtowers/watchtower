@@ -74,7 +74,8 @@ extension WorkbenchesViewModel {
         /// The iPhone is closing this session (the hub marked its row and
         /// has not decided): it does not resume.
         case closingElsewhere
-        /// The row is gone: the iPhone closed it.
+        /// The row is gone: the iPhone closed it; or the session was closed
+        /// while its start was being confirmed (`confirmStart`).
         case closedElsewhere
     }
 
@@ -836,7 +837,7 @@ extension WorkbenchesViewModel {
         if checkLaunch {
             // The row may still read as it was before: nothing launched.
             if let refusal { throw TargetStartError.failed(refusal) }
-            try launchCheck(row)
+            try await launchCheck(row)
         }
         return row
     }
@@ -986,10 +987,10 @@ extension WorkbenchesViewModel {
                     }
                     return gen == held
                 } catch {
-                    // Unproven is not owned: a run that may be newer is never stopped.
+                    // Unproven, not lost: the retry says so and never stops a run on it.
                     NSLog("WorkbenchesViewModel: could not read session %lld's launch generation for Start fresh: %@",
                           replaced.id, error.localizedDescription)
-                    return false
+                    throw error
                 }
             },
             reclaim: {
@@ -1006,7 +1007,7 @@ extension WorkbenchesViewModel {
                 } catch {
                     NSLog("WorkbenchesViewModel: could not take session %lld back for Start fresh: %@",
                           replaced.id, error.localizedDescription)
-                    return false
+                    throw error
                 }
             },
             undo: {
@@ -1020,8 +1021,10 @@ extension WorkbenchesViewModel {
                         )
                     }
                 } catch {
+                    // Once only: the pane says that it was not given back.
                     NSLog("WorkbenchesViewModel: could not restore session %lld's conversation: %@",
                           replaced.id, error.localizedDescription)
+                    throw error
                 }
             }
         )
@@ -1140,10 +1143,10 @@ extension WorkbenchesViewModel {
     /// The center's exit hook: a relaunch of a stored id (a resume, or a
     /// `--session-id` when no transcript was found) that exits non-zero within
     /// `resumeFailureWindow` of launch is a failed resume. 127 is not: Claude
-    /// Code was not found, and Start fresh would fail the same way. An exit
-    /// Watchtower did not cause (`closedByApp` false) also starts the
-    /// automatic cleanup of a finished placed session
-    /// (`startPlacedCleanup`), which decides itself whether the row
+    /// Code was not found, and Start fresh would fail the same way. Nor is a
+    /// run that ended without the record of its start: no agent ran. An exit Watchtower
+    /// did not cause (`closedByApp` false) also starts the automatic cleanup of
+    /// a finished placed session (`startPlacedCleanup`), which decides itself whether the row
     /// qualifies.
     func sessionExited(_ id: Int64, code: Int32?, closedByApp: Bool = false) {
         // A row marked deleted whose run outlived the last launch (board
@@ -1155,7 +1158,8 @@ extension WorkbenchesViewModel {
             Task.detached(priority: .utility) { store.remove(sessionID: id) }
         }
         guard let started = resumeStarts.removeValue(forKey: id) else { return }
-        if let code, code != 0, code != 127, now().timeIntervalSince(started) < Self.resumeFailureWindow {
+        if let code, code != 0, code != 127, terminalCenter?.endedUnmarked(id) != true,
+           now().timeIntervalSince(started) < Self.resumeFailureWindow {
             resumeFailed.insert(id)
         }
     }
@@ -1229,7 +1233,7 @@ extension WorkbenchesViewModel {
     /// (`AgentSessionCaps.appSessionID`, Claude Code's `--session-id`), or nil
     /// for an agent that mints its own (its first SessionStart stores it).
     private static func newSessionID(for agent: AgentKind) -> String? {
-        agent.session.caps.appSessionID ? UUID().uuidString.lowercased() : nil
+        agent.session.caps.appSessionID ? agent.session.newSessionID() : nil
     }
 
     func project(id: Int64) async -> Workbench? {
@@ -1361,7 +1365,7 @@ extension WorkbenchesViewModel {
                 + setup.trimmingCharacters(in: .whitespacesAndNewlines)
             setStartNotice(line, projectID: projectID, start: start, appending: true)
         }
-        if checkLaunch { try launchCheck(row) }
+        if checkLaunch { try await launchCheck(row) }
         return row
     }
 
@@ -1520,7 +1524,7 @@ extension WorkbenchesViewModel {
         placeInLayout(row, fresh: true, placement: placement, ticket: ticket)
         await loadSessions(projectID: projectID)
         if isLatest, let previous, previous != id { await refreshTitle(sessionID: previous) }
-        if checkLaunch { try goLaunchCheck(row, outcome: outcome, agent: agent) }
+        if checkLaunch { try await goLaunchCheck(row, outcome: outcome, agent: agent, wait: wait) }
         return row
     }
 
@@ -1635,19 +1639,6 @@ extension WorkbenchesViewModel {
         return .failed(message)
     }
 
-    /// `launchCheck` for a Go start: a missing agent — Go's reason, or a run
-    /// that exited 127 at once — is `agentNotFound`.
-    private func goLaunchCheck(_ row: TerminalSession, outcome: GoLaunchOutcome, agent: AgentKind) throws {
-        switch outcome {
-        case let .failed(reason) where reason == GoSessionStartContract.agentNotFoundReason(agent.rawValue):
-            throw TargetStartError.agentNotFound(agent)
-        case let .launched(info) where info.exited && info.code == 127:
-            throw TargetStartError.agentNotFound(agent)
-        default:
-            try launchCheck(row)
-        }
-    }
-
     /// The pane line of a start Go could not finish: a missing agent as the
     /// Swift launch shows it (`TerminalLaunch.exitMessage`), else Go's reason
     /// after the app's prefix, as the host-down line is.
@@ -1688,28 +1679,6 @@ extension WorkbenchesViewModel {
             let message = "Could not create a terminal session: \(error.localizedDescription)"
             reportStartError(message, projectID: new.projectID, ticket: ticket)
             throw TargetStartError.failed(message)
-        }
-    }
-
-    /// A launch `TerminalCenter` refused (`.unavailable`: the folder is
-    /// gone, no valid Claude session id) or could not make (no center) is
-    /// the caller's failure, thrown, never a success. It is only logged: a
-    /// background session has no pane to show it, and an on-screen one
-    /// shows `.unavailable` in its pane already.
-    private func launchCheck(_ row: TerminalSession) throws {
-        guard let failure = launchFailure(row) else { return }
-        NSLog("WorkbenchesViewModel: session %lld did not launch: %@", row.id, failure)
-        if let agent = terminalCenter?.missingAgent[row.id] { throw TargetStartError.agentNotFound(agent) }
-        throw TargetStartError.failed(failure)
-    }
-
-    /// Why `row`'s launch did not run — no process state (no terminal center,
-    /// or it never started) or a launch `TerminalCenter` refused — else nil.
-    private func launchFailure(_ row: TerminalSession) -> String? {
-        switch terminalCenter?.states[row.id] {
-        case nil: "Session #\(row.id) did not start."
-        case let .unavailable(reason)?: reason
-        default: nil
         }
     }
 

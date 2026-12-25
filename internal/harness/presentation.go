@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strings"
 )
 
 // The data a module hands the Swift side (spec 2026-12-13 "Data to Swift"):
@@ -105,7 +106,8 @@ const ToolClassConnectorCall = "connector_call"
 type SessionProfile struct {
 	Input InputProfile `json:"input"`
 	// TranscriptLookup names the transcript reader the Desktop uses
-	// (a neutral value, never an id).
+	// (a neutral value, never an id). "none": it has no reader, so it does
+	// not know whether a conversation exists and never says there is none.
 	TranscriptLookup string `json:"transcript_lookup"`
 	// WorktreeDir is where the agent keeps its worktrees, relative to the
 	// folder; "" when it keeps none there.
@@ -118,6 +120,16 @@ type SessionProfile struct {
 	// PathProbeDirs are the install roots, relative to the home folder,
 	// the Desktop's binary lookup probes.
 	PathProbeDirs []string `json:"path_probe_dirs"`
+	// SessionID is the agent's session id format; nil is a lowercase
+	// canonical UUID.
+	SessionID *SessionIDFormat `json:"session_id,omitempty"`
+}
+
+// SessionIDFormat is a session id of Prefix and exactly Random characters of
+// 0-9A-Za-z.
+type SessionIDFormat struct {
+	Prefix string `json:"prefix"`
+	Random int    `json:"random"`
 }
 
 // InputProfile is the agent's composer keys: Submit sends the prompt,
@@ -219,20 +231,31 @@ type SessionLaunch struct {
 
 // PerSessionLaunch reports a module whose launch flags are made for one
 // session: `workbench launch-args` answers them and the app chooses the
-// session id, so they can be asked for only once the row has its id.
+// session id, so they can be asked for only once the row has its id. Not a
+// SessionPreparer: its flags are the same for every session, and what is
+// per session goes into the files its PrepareSession writes.
 func PerSessionLaunch(h Harness) bool {
 	c := h.Caps()
-	return c.LaunchViaCLI && c.Session.AppSessionID
+	_, prepares := As[SessionPreparer](h)
+	return c.LaunchViaCLI && c.Session.AppSessionID && !prepares
 }
 
 // LaunchArgs is a CLILauncher's answer: the binary, its directory to put
-// in front of PATH, and the flags the caller appends the prompt to.
+// in front of PATH, the flags, and how the caller appends the session id
+// and the prompt to them.
 type LaunchArgs struct {
 	Binary      string   `json:"binary"`
 	PathPrepend string   `json:"path_prepend"`
 	Args        []string `json:"args"`
+	// SessionFlag and PromptFlag say how the caller appends the session id
+	// (on a start and on a resume alike) and the first prompt: each behind
+	// its flag. Empty: `resume <id>` on a resume only, the prompt after `--`.
+	SessionFlag string `json:"session_flag,omitempty"`
+	PromptFlag  string `json:"prompt_flag,omitempty"`
 	// Env are NAME=value entries the agent must start with, over whatever
-	// the login shell's profile sets (a home folder; never a secret).
+	// the login shell's profile sets (a home folder; never a secret): the
+	// module's own, then what a SessionPreparer's PrepareSession returned for
+	// the row the caller named.
 	Env []string `json:"env,omitempty"`
 	// NeverRan: the row knows no run of the session (SessionLaunch.Ran) and
 	// the agent's homes hold no trace of it, so there is nothing to resume and
@@ -283,6 +306,40 @@ func toolClasses(r *registry) map[string]string {
 	r.mu.Lock()
 	if r.gen == gen {
 		r.classes = out
+	}
+	r.mu.Unlock()
+	return out
+}
+
+// IsSettingsDir reports whether name is a per-folder settings directory of a
+// registered session agent (SessionProfile.SettingsDirs), whatever its case.
+func IsSettingsDir(name string) bool { return isSettingsDir(global, name) }
+
+func isSettingsDir(r *registry, name string) bool { return settingsDirs(r)[strings.ToLower(name)] }
+
+// settingsDirs is every registered session agent's settings directories,
+// lower case, built once per registry state (toolClasses). The caller must
+// not change it.
+func settingsDirs(r *registry) map[string]bool {
+	r.mu.RLock()
+	have, gen := r.settings, r.gen
+	r.mu.RUnlock()
+	if have != nil {
+		return have
+	}
+	// Built outside the lock: Presentation is the module's own code.
+	out := map[string]bool{}
+	for _, h := range with[Presenter](r) {
+		p, _ := As[Presenter](h)
+		if s := p.Presentation().Session; s != nil {
+			for _, dir := range s.SettingsDirs {
+				out[strings.ToLower(dir)] = true
+			}
+		}
+	}
+	r.mu.Lock()
+	if r.gen == gen {
+		r.settings = out
 	}
 	r.mu.Unlock()
 	return out

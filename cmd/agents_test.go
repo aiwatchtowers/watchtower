@@ -24,7 +24,10 @@ import (
 	"watchtower/internal/agentlog"
 	"watchtower/internal/agentlogdb"
 	"watchtower/internal/agentreport"
+	"watchtower/internal/config"
 	"watchtower/internal/db"
+	"watchtower/internal/harness"
+	"watchtower/internal/harness/opencode/opencodetest"
 )
 
 func runAgentsCmd(t *testing.T, args ...string) string {
@@ -715,4 +718,32 @@ func TestAgentsHistoryJSON_PinnedKeys(t *testing.T) {
 	one := runAgentsCmd(t, "history", "--workbench", wb, "--by", "day", "--agent", "claude")
 	assert.Equal(t, 30, strings.Count(one, "\n"), "one line per bucket")
 	assert.NotContains(t, one, "own AI", "one workbench has no own AI")
+}
+
+// scan reads OpenCode's conversations through the configured CLI, once.
+func TestAgentsScan_ImportsOpenCode(t *testing.T) {
+	wb := agentsFixture(t)
+	id := strconv.FormatInt(wb, 10)
+	runAgentsCmd(t, "enable", "--workbench", id)
+	cfg, err := workspaceConfigFromFlags()
+	require.NoError(t, err)
+	database, err := db.Open(cfg.DBPath())
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = database.Close() })
+	var folder string
+	require.NoError(t, database.QueryRow(`SELECT folder_path FROM projects WHERE id = ?`, wb).Scan(&folder))
+	bin := opencodetest.FakeBinary(t, opencodetest.Script{"session export ses_1 --standalone": {Stdout: `{"info":{"id":"ses_1","location":{"directory":"` +
+		folder + `"},"time":{"updated":1793880000000}},"messages":[{"id":"msg_1","type":"user","time":{"created":1793880000000},"text":"go","files":[]}]}`}})
+	prev := agentsEnv
+	agentsEnv = func(cfg *config.Config) harness.Env {
+		return harness.Env{Config: cfg, Overrides: map[harness.ID]harness.Override{"opencode": {Binary: func() (string, error) { return bin, nil }}}}
+	}
+	t.Cleanup(func() { agentsEnv = prev })
+	_, err = database.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, agent_session_id, agent_state, agent_state_at)
+		VALUES (?, 'opencode', 'T', ?, 'ses_1', 'waiting', '2026-11-05T12:00:00.000Z')`, wb, folder)
+	require.NoError(t, err)
+
+	assert.Contains(t, runAgentsCmd(t, "scan", "--workbench", id), "2 sessions, 1 files read, 0 unchanged, 2 events written")
+	assert.Contains(t, runAgentsCmd(t, "scan", "--workbench", id), "2 sessions, 0 files read, 1 unchanged, 0 events written")
+	assert.Len(t, opencodetest.Calls(t, bin), 1)
 }

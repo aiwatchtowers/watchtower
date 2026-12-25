@@ -89,14 +89,18 @@ type Deps struct {
 	// DefaultAgent is `workbench.default_agent` for a start that names no
 	// agent (nil or "" = Claude; an id no agent kind has refuses the start).
 	DefaultAgent func() agentkind.Kind
-	// CodexArgs is `workbench launch-args --agent codex` for the workbench;
-	// devpack.ErrCodexNotFound when there is no codex binary. nil = Codex
-	// cannot be launched (not found).
-	CodexArgs func(ctx context.Context, workbenchID int64) (devpack.LaunchArgs, error)
+	// LaunchArgs is `workbench launch-args --agent <agent>` for the
+	// workbench (harness.CLILauncher); harness.ErrBinaryNotFound or
+	// devpack.ErrCodexNotFound when the agent has no binary. nil = an agent
+	// launched that way cannot be (not found).
+	LaunchArgs func(ctx context.Context, agent agentkind.Kind, workbenchID int64) (devpack.LaunchArgs, error)
 	// LaunchHost is what a launch whose flags are made per session needs
 	// (harness.PerSessionLaunch, session_args.go); nil = such an agent
 	// cannot be launched (not found).
 	LaunchHost func() (LaunchHost, error)
+	// LoginEnv is the owner's login shell environment for an agent's session
+	// files (harness.PrepareInput.LoginEnv); nil reads this process's.
+	LoginEnv func() map[string]string
 	// Integrate installs the workbench integration in a worktree a start
 	// just made (`workbench worktree create`'s install: the skill, the
 	// hooks and its own `claude mcp add`); nil installs nothing.
@@ -122,7 +126,8 @@ type Deps struct {
 	SkillKnowsGroups func(ctx context.Context, workbenchID int64, agent agentkind.Kind) bool
 	// LaunchWatch, when positive, watches a launch that long: an exit 127
 	// is *handlers.AgentNotFoundError (the phone's claude_not_found /
-	// codex_not_found), any other exit the session's own end.
+	// codex_not_found), a run that ended without marking itself
+	// ErrRunNotMarked, any other exit the session's own end.
 	LaunchWatch time.Duration
 	// Hidden is the session ids waiting in the Desktop's Undo batch
 	// (PROJ-17): an open_existing start never reopens one and starts a new
@@ -135,6 +140,8 @@ type Deps struct {
 	// wake narrows a reopen to the deliverer's wake (Port.Wake); nil for
 	// every other open.
 	wake *WakeGuard
+	// beforeWatchPoll runs before each look of watchLaunch, for tests.
+	beforeWatchPoll func(row int64)
 	// gitRun runs the placement's git (nil = a real process); the tests'
 	// recorder.
 	gitRun workbenchcheck.Runner
@@ -437,7 +444,8 @@ func placementTurn(wb int64, fn func()) {
 //  4. the session-host Launch under the workspace's scope and the agent;
 //  5. the launch checked (launchCheck): a refused launch, an unreachable
 //     host or a failed placement is an error, never a started session; with
-//     d.LaunchWatch an exit 127 is *handlers.AgentNotFoundError.
+//     d.LaunchWatch an exit 127 is *handlers.AgentNotFoundError and a run that
+//     is over without having marked itself ErrRunNotMarked.
 //
 // Begin is steps 1 alone (the CLI's instant start, #942) and Finish steps
 // 2–5 for its row, in another process.
@@ -670,6 +678,9 @@ func begin(ctx context.Context, d Deps, r handlers.StartRequest) (st *newStart, 
 		if agent, err = startAgent(d, r.Agent); err != nil {
 			return nil, nil, res, err
 		}
+		if err = checkGuarded(ctx, agent); err != nil {
+			return nil, nil, res, err
+		}
 	}
 	wb, err := loadWorkbench(ctx, d.DB, r.Workbench, r.FolderID)
 	if err != nil {
@@ -708,7 +719,10 @@ func begin(ctx context.Context, d Deps, r handlers.StartRequest) (st *newStart, 
 		}
 	}
 	if agent == "" {
-		if agent, err = startAgent(d, ""); err != nil {
+		if agent, err = startAgent(d, ""); err == nil {
+			err = checkGuarded(ctx, agent)
+		}
+		if err != nil {
 			release()
 			return nil, nil, res, err
 		}
@@ -778,23 +792,56 @@ func startAgent(d Deps, name string) (agentkind.Kind, error) {
 	return agent, nil
 }
 
-// sharedLaunchArgs is `launch-args` for the launch of an agent whose flags are the
-// same for every session of a workbench (sessionagent.Caps.LaunchHooks:
-// Codex; nil for Claude; planLaunch sends a harness.PerSessionLaunch agent
+// CodeAgentUnguarded refuses a start Watchman makes of an agent whose tool
+// calls nothing checks against Watchman's limits (harness.Caps.Unguarded).
+const CodeAgentUnguarded = workbenchfolders.CodeAgentUnguarded
+
+type watchmanStartKey struct{}
+
+// WithWatchmanStart marks ctx as a start Watchman makes, not the owner: one
+// of an Unguarded agent is refused (checkGuarded).
+func WithWatchmanStart(ctx context.Context) context.Context {
+	return context.WithValue(ctx, watchmanStartKey{}, true)
+}
+
+// IsWatchmanStart reports whether ctx carries WithWatchmanStart.
+func IsWatchmanStart(ctx context.Context) bool {
+	v, _ := ctx.Value(watchmanStartKey{}).(bool)
+	return v
+}
+
+// checkGuarded refuses Watchman's start of an Unguarded agent, the agent
+// named; it never picks another one. The owner's starts are not checked.
+func checkGuarded(ctx context.Context, agent agentkind.Kind) error {
+	if !IsWatchmanStart(ctx) || !agent.Unguarded() {
+		return nil
+	}
+	name := agent.DisplayName()
+	if name == "" {
+		name = string(agent)
+	}
+	return &workbenchfolders.Refusal{Code: CodeAgentUnguarded, Agent: string(agent), Detail: fmt.Sprintf(
+		"Watchman can't start sessions of %s: nothing checks %s's tool calls against Watchman's limits. Start it yourself.",
+		name, name)}
+}
+
+// sharedLaunchArgs is `launch-args` for the launch of an agent whose flags
+// are the same for every session of a workbench (harness.Caps.LaunchViaCLI;
+// nil for the others; planLaunch sends a harness.PerSessionLaunch agent
 // elsewhere); a missing binary is *handlers.AgentNotFoundError.
 func sharedLaunchArgs(ctx context.Context, d Deps, agent agentkind.Kind, wb int64) (*devpack.LaunchArgs, error) {
-	if a, ok := sessionagent.For(agent); !ok || !a.Caps().LaunchHooks {
-		return nil, nil
+	if h, err := harness.Lookup(harness.ID(agent)); err != nil || !h.Caps().LaunchViaCLI {
+		return nil, nil //nolint:nilerr // no module: Launch refuses the kind
 	}
-	if d.CodexArgs == nil {
+	if d.LaunchArgs == nil {
 		return nil, &handlers.AgentNotFoundError{Agent: string(agent)}
 	}
-	la, err := d.CodexArgs(ctx, wb)
-	if errors.Is(err, devpack.ErrCodexNotFound) {
+	la, err := d.LaunchArgs(ctx, agent, wb)
+	if errors.Is(err, harness.ErrBinaryNotFound) || errors.Is(err, devpack.ErrCodexNotFound) {
 		return nil, &handlers.AgentNotFoundError{Agent: string(agent)}
 	}
 	if err != nil {
-		return nil, fmt.Errorf("codex launch arguments: %w", err)
+		return nil, fmt.Errorf("%s launch arguments: %w", agent, err)
 	}
 	return &la, nil
 }
@@ -861,8 +908,11 @@ func (s *newStart) insert(ctx context.Context) error {
 	}
 	n.AutomationRunID = s.automationRun
 	if a, ok := sessionagent.For(s.agent); ok && a.Caps().AppSessionID {
-		s.claudeID = NewSessionID()
-		n.AgentSessionID = s.claudeID
+		id := NewSessionID()
+		if f := harness.SessionIDFormatOf(harness.ID(s.agent)); f != nil {
+			id = f.New()
+		}
+		s.claudeID, n.AgentSessionID = id, id
 	}
 	if beforeInsert != nil {
 		beforeInsert()
@@ -1023,11 +1073,11 @@ func (s *newStart) finish(ctx context.Context) error {
 		p := s.prompt
 		m.Prompt = &p
 	}
-	flags, setupNotice, err := s.launch.forSession(ctx, s.d, s.wb.id, s.id, m, setupNotice)
+	flags, setupNotice, err := s.launch.forSession(ctx, s.d, s.wb.id, s.id, newRowGen, m, setupNotice)
 	if err != nil {
 		return err
 	}
-	run, err := launch(ctx, s.d, c, s.id, dir, m, flags, setup, setupNotice)
+	run, err := launch(ctx, s.d, c, s.wb.id, s.id, newRowGen, dir, m, flags, setup, setupNotice)
 	release()
 	if errors.Is(err, sessionhost.ErrRowRunning) {
 		// Another client (the Desktop) launched the row between the list
@@ -1051,7 +1101,7 @@ func (s *newStart) finish(ctx context.Context) error {
 		}
 		return fmt.Errorf("Session #%d was deleted before it started.", s.id) //nolint:staticcheck // Swift's sentence, verbatim
 	}
-	if err := watchLaunch(ctx, s.d, c, s.id, run, s.agent); err != nil {
+	if err := watchLaunch(ctx, s.d, c, run, s.agent); err != nil {
 		return err
 	}
 	s.prepareSpare(placed)
@@ -1092,38 +1142,80 @@ func (s *newStart) setNotice(ctx context.Context, notice string) {
 	}
 }
 
+// newRowGen is the launch_gen a new row is born with (the column's default):
+// the generation of its first launch, which Begin and Finish share.
+const newRowGen = 0
+
+// launchedRun is a run launch put in the session host.
+type launchedRun struct {
+	row  int64
+	id   string // the host's run token
+	of   db.SessionLaunch
+	mark string // the run mark on the row right before (db.SessionRunMark)
+}
+
 // watchLaunch is SessionStartStopHandlers.exitedNotFound: for d.LaunchWatch
-// the launch run is watched while it runs; an exit 127 within it is the
-// agent not found (recorded on the row too), any other exit the session's
-// own end.
-func watchLaunch(ctx context.Context, d Deps, c *sessionhost.Client, row int64, run string, agent agentkind.Kind) error {
+// the launched run is watched while it runs; an exit 127 within it is the
+// agent not found, any other exit the session's own end.
+//
+// The run of an agent with session files first records itself on the row, and
+// only that record says that the agent started: a run that is over without it
+// is ErrRunNotMarked, whatever its exit code and whoever forgot it in the host
+// (an attached Desktop does, before the next look here). So is a run whose
+// host stopped answering and that did not record itself within the watch. One
+// still going at the end of the watch counts as started: a login profile may
+// be slower than the watch. A record that cannot be read is asked for until
+// the watch ends; then harness.RunNotMarkedExit alone is ErrRunNotMarked.
+// From the record on it is watched as any other run.
+// Both failures are recorded on the row too, unless it was launched again since.
+func watchLaunch(ctx context.Context, d Deps, c *sessionhost.Client, run launchedRun, agent agentkind.Kind) error {
 	if d.LaunchWatch <= 0 {
 		return nil
 	}
+	awaitsMark := preparesSession(agent)
 	deadline := time.Now().Add(d.LaunchWatch)
+	var code *int // the run's exit, kept past its forget
 	for {
-		list, err := c.List(ctx)
-		if err != nil {
-			return nil //nolint:nilerr // the launch ran; a failed watch read is no refusal
+		if d.beforeWatchPoll != nil {
+			d.beforeWatchPoll(run.row)
 		}
+		list, listErr := c.List(ctx)
 		var info *sessionhost.SessionInfo
 		for i := range list {
-			if list[i].Row == row && list[i].Run == run {
+			if list[i].Row == run.row && list[i].Run == run.id {
 				info = &list[i]
 			}
 		}
-		if info == nil {
-			return nil
+		live := info != nil && !info.Exited
+		if info != nil && info.Exited {
+			code = info.Code
 		}
-		if info.Exited {
-			if info.Code != nil && *info.Code == 127 {
-				_ = d.launchError(context.WithoutCancel(ctx), row, notFoundReason(agent))
-				return &handlers.AgentNotFoundError{Agent: string(agent)}
+		last := !time.Now().Before(deadline)
+		// After the list: a run that is over there has written its mark by now.
+		if awaitsMark && ctx.Err() == nil {
+			notMarked := false
+			switch d.runMark(ctx, run) {
+			case marked:
+				awaitsMark = false
+			case unmarked:
+				notMarked = !live && (listErr == nil || last)
+			case unreadable:
+				notMarked = last && code != nil && *code == harness.RunNotMarkedExit
 			}
-			return nil
+			if notMarked {
+				d.recordFailure(ctx, run, RunNotMarkedReason)
+				return ErrRunNotMarked
+			}
 		}
-		if !time.Now().Before(deadline) {
-			return nil
+		switch {
+		case ctx.Err() != nil:
+			return nil //nolint:nilerr // the caller gave up; the launch itself ran
+		case awaitsMark && !last: // still going, or the host or the row does not say
+		case code != nil && *code == 127:
+			d.recordFailure(ctx, run, notFoundReason(agent))
+			return &handlers.AgentNotFoundError{Agent: string(agent)}
+		case last || listErr != nil || !live:
+			return nil //nolint:nilerr // the launch ran; a failed watch read is no refusal
 		}
 		select {
 		case <-ctx.Done():
@@ -1131,6 +1223,52 @@ func watchLaunch(ctx context.Context, d Deps, c *sessionhost.Client, row int64, 
 		case <-time.After(launchWatchStep):
 		}
 	}
+}
+
+// markState is what a launched run's row says about its start.
+type markState int
+
+const (
+	unmarked markState = iota
+	marked
+	unreadable
+)
+
+// runMark says whether run recorded itself on its row: the mark is not the one
+// read right before the launch. The row's launch generation says nothing here:
+// a Desktop that only attaches to the run raises it too. A row that is gone
+// has no mark.
+func (d Deps) runMark(ctx context.Context, run launchedRun) markState {
+	mark, err := d.DB.SessionRunMark(ctx, run.row)
+	switch {
+	case errors.Is(err, db.ErrTerminalSessionNotFound):
+		return unmarked
+	case err != nil:
+		log.Printf("sessionstart: session %d: the run mark could not be read (%s)", run.row, errClass(err))
+		return unreadable
+	case mark == "" || mark == run.mark:
+		return unmarked
+	}
+	return marked
+}
+
+// recordFailure is launchError for a run already launched: the caller has its
+// answer, so a write that fails is only logged.
+func (d Deps) recordFailure(ctx context.Context, run launchedRun, reason string) {
+	if err := d.launchError(context.WithoutCancel(ctx), run.row, run.of, reason); err != nil {
+		log.Printf("sessionstart: session %d: the failed launch was not recorded (%s)", run.row, errClass(err))
+	}
+}
+
+// preparesSession reports an agent with session files of its own, the only
+// one whose start command evaluates harness.LaunchExportsEnv.
+func preparesSession(agent agentkind.Kind) bool {
+	h, err := harness.Lookup(harness.ID(agent))
+	if err != nil {
+		return false
+	}
+	_, ok := harness.As[harness.SessionPreparer](h)
+	return ok
 }
 
 // notFoundReason is agent_error's reason for a missing agent binary.
@@ -1344,11 +1482,16 @@ func (s *newStart) markFailed(ctx context.Context, reason string) {
 // host's row_running refusal (sessionhost.ErrRowRunning: another client's
 // run of the row is live), returned unrecorded for the caller to answer; failNotice, when
 // set, replaces the row's start_notice first (the setup command that never
-// ran), so a reader that sees the failure sees the notice too.
-func launch(ctx context.Context, d Deps, c *sessionhost.Client, row int64, dir string, m Mode,
+// ran), so a reader that sees the failure sees the notice too. The files an
+// agent's session needs (PrepareSession) are written right before the host
+// is asked; when they cannot be, nothing launches and the next open writes
+// them again. gen is the row's launch_gen as this launch wrote it: a failure is
+// recorded only while the row still holds it, never on a newer launch.
+func launch(ctx context.Context, d Deps, c *sessionhost.Client, wb, row, gen int64, dir string, m Mode,
 	codex *devpack.LaunchArgs, setup, failNotice string,
-) (run string, err error) {
-	failed := func(reason string) { d.failLaunch(ctx, row, failNotice, reason) }
+) (run launchedRun, err error) {
+	run = launchedRun{row: row, id: NewSessionID(), of: db.SessionLaunch{Gen: gen, Conversation: m.SessionID}}
+	failed := func(reason string) { d.failLaunch(ctx, row, run.of, failNotice, reason) }
 	shell := d.Shell
 	if shell == "" {
 		shell = os.Getenv("SHELL")
@@ -1356,22 +1499,40 @@ func launch(ctx context.Context, d Deps, c *sessionhost.Client, row int64, dir s
 	spec, err := Launch(m, row, dir, shell, codex, setup)
 	if err != nil {
 		failed("the launch could not be built")
-		return "", err
+		return run, err
 	}
-	run = NewSessionID()
+	env, err := PrepareSession(ctx, m.Agent, dir, harness.PrepareInput{Workspace: filepath.Dir(d.DBPath), DBPath: d.DBPath, Row: row,
+		SessionID: m.SessionID, HookBinary: d.CLIPath, LoginEnv: d.LoginEnv}, wb)
+	if err != nil {
+		failed("the session's files could not be prepared: " + err.Error())
+		return run, fmt.Errorf("session %d did not launch: %w", row, err)
+	}
+	spec.Env = append(spec.Env, env...)
+	// Nothing of the run is written here, neither before the host answers (a
+	// launch it refuses as row_running would wipe the state of the live run)
+	// nor after (the run's first hooks may already have written): the run
+	// marks itself, in env's LaunchExportsEnv.
+	if preparesSession(agentkind.Kind(m.Agent)) {
+		// A row gone meanwhile launches and is stopped by the caller.
+		run.mark, err = d.DB.SessionRunMark(context.WithoutCancel(ctx), row)
+		if err != nil && !errors.Is(err, db.ErrTerminalSessionNotFound) {
+			failed("the session could not be read before its launch")
+			return run, err //nolint:wrapcheck // the db names the row
+		}
+	}
 	_, err = c.Launch(ctx, sessionhost.LaunchReq{
-		Row: row, Run: run, Executable: spec.Executable, Args: spec.Args,
+		Row: row, Run: run.id, Executable: spec.Executable, Args: spec.Args,
 		Env: append(baseEnv(spec.Executable), spec.Env...), Cwd: spec.Dir, Cols: launchCols, Rows: launchRows,
 		Scope: d.scope(), Agent: m.Agent, Watch: watchSpec(d, m.Agent),
 	})
 	if errors.Is(err, sessionhost.ErrRowRunning) {
 		// Another client launched the row first (the host keeps one live
 		// run per row): no failure of the row; the caller answers its run.
-		return "", fmt.Errorf("session %d is already running: %w", row, err)
+		return run, fmt.Errorf("session %d is already running: %w", row, err)
 	}
 	if err != nil {
 		failed(launchFailure(err))
-		return "", fmt.Errorf("session %d did not launch: %w", row, err)
+		return run, fmt.Errorf("session %d did not launch: %w", row, err)
 	}
 	return run, nil
 }
@@ -1640,6 +1801,7 @@ func reopen(ctx context.Context, d Deps, r existingRow) (handlers.StartResult, e
 		}
 	}
 	var stored string
+	var gen int64
 	touch, args := `UPDATE terminal_sessions SET last_active_at = strftime('%Y-%m-%dT%H:%M:%SZ','now'),
 		launch_gen = launch_gen + 1
 		WHERE id = ?`, []any{r.id}
@@ -1647,7 +1809,7 @@ func reopen(ctx context.Context, d Deps, r existingRow) (handlers.StartResult, e
 		touch += ` AND COALESCE(agent_session_id, '') = ? AND ` + db.NotDeletingSQL
 		args = append(args, judged)
 	}
-	err = d.DB.QueryRowContext(ctx, touch+` RETURNING COALESCE(agent_session_id, '')`, args...).Scan(&stored)
+	err = d.DB.QueryRowContext(ctx, touch+` RETURNING COALESCE(agent_session_id, ''), launch_gen`, args...).Scan(&stored, &gen)
 	switch {
 	case err == nil:
 		r.agentSessionID = stored
@@ -1665,12 +1827,12 @@ func reopen(ctx context.Context, d Deps, r existingRow) (handlers.StartResult, e
 	if beforeReopenLaunch != nil {
 		beforeReopenLaunch(r.id)
 	}
-	flags, _, err := plan.forSession(ctx, d, r.workbench, r.id, m, "")
+	flags, _, err := plan.forSession(ctx, d, r.workbench, r.id, gen, m, "")
 	if err != nil {
 		return handlers.StartResult{}, err
 	}
 	m.Resume = m.Resume && resumes(flags)
-	run, err := launch(ctx, d, c, r.id, r.folder, m, flags, "", "")
+	run, err := launch(ctx, d, c, r.workbench, r.id, gen, r.folder, m, flags, "", "")
 	release()
 	if errors.Is(err, sessionhost.ErrRowRunning) {
 		// A launch path outside the reopen lock (the Desktop's click or
@@ -1697,7 +1859,7 @@ func reopen(ctx context.Context, d Deps, r existingRow) (handlers.StartResult, e
 		// error, not ErrWakeReplaced: the wake row settles failed, so the
 		// cool-down holds instead of an uncharged retry next tick.
 		if gone, rerr := deletingSince(ctx, d, r.id); gone || rerr != nil {
-			if serr := stopWakeRun(ctx, c, d.scope(), r.id, run); serr != nil {
+			if serr := stopWakeRun(ctx, c, d.scope(), r.id, run.id); serr != nil {
 				hostErr = serr
 				log.Printf("sessionstart: session %d: the wake's run of a deleting row could not be stopped (%s)", r.id, errClass(serr))
 				return handlers.StartResult{}, fmt.Errorf("waking session %d: the row was marked deleting after the launch, and its run's exit is not confirmed: %w", r.id, serr)
@@ -1709,7 +1871,7 @@ func reopen(ctx context.Context, d Deps, r existingRow) (handlers.StartResult, e
 		}
 	}
 	if err == nil {
-		err = watchLaunch(ctx, d, c, r.id, run, agent)
+		err = watchLaunch(ctx, d, c, run, agent)
 	}
 	if err != nil {
 		hostErr = err
@@ -1761,15 +1923,12 @@ func deletingSince(ctx context.Context, d Deps, row int64) (bool, error) {
 	return false, nil
 }
 
-// launchError records on row a launch that never ran. A wake's launch
-// keeps finished_at (SetTerminalSessionWakeLaunchError): a failed
+// launchError records on row that its launch l never ran, unless the row was
+// launched again since. A wake's launch keeps finished_at: a failed
 // automatic launch must not turn a finished sub-session into one any peer
 // may wake.
-func (d Deps) launchError(ctx context.Context, row int64, reason string) error {
-	if d.wake != nil {
-		return d.DB.SetTerminalSessionWakeLaunchError(ctx, row, reason, d.now()) //nolint:wrapcheck // the db names the row
-	}
-	return d.DB.SetTerminalSessionLaunchError(ctx, row, reason, d.now()) //nolint:wrapcheck // the db names the row
+func (d Deps) launchError(ctx context.Context, row int64, l db.SessionLaunch, reason string) error {
+	return d.DB.SetSessionLaunchError(ctx, row, l, reason, d.now(), d.wake != nil) //nolint:wrapcheck // the db names the row
 }
 
 // findRun is the row's run in this scope: the running one, else the latest

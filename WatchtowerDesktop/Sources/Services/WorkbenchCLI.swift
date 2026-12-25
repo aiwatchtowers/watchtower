@@ -1673,20 +1673,22 @@ struct WorkbenchCLI {
 
     /// How to launch `agent` in workbench `workbenchID` (spec 2026-10-12
     /// §4.2): its binary, `PATH` prefix and argv. Exit 3 is "no binary for
-    /// the agent", thrown as `WorkbenchCLIError.agentNotFound`. `session` for
-    /// an agent launched per session, whose MCP file the call also writes
-    /// (the last whole write wins; a repeated call writes the same).
+    /// the agent", thrown as `WorkbenchCLIError.agentNotFound`. For an agent
+    /// whose sessions need files of their own (`AgentRow.perSessionLaunch`,
+    /// `caps.preparesSession`) the call also writes those of `session` (the
+    /// last whole write wins; a repeated call writes the same); exit 1 when it
+    /// could not.
     func launchArgs(
-        agent: AgentKind, workbenchID: Int64, session: AgentLaunchSession? = nil
+        agent: AgentKind, workbenchID: Int64, session: AgentLaunchSession
     ) async throws -> AgentLaunchArgs {
         let args = ["workbench", "launch-args", "--agent", agent.rawValue, "--workbench", String(workbenchID)]
-            + (session?.arguments ?? []) + ["--json"]
+            + session.arguments + ["--json"]
         let data: Data
         do {
-            data = if session == nil {
-                try await runner.run(args: args)
-            } else {
+            data = if session.sessionID != nil || agent.row?.caps.preparesSession == true {
                 try await runner.run(args: args, timeout: Self.launchArgsTimeout)
+            } else {
+                try await runner.run(args: args)
             }
         } catch CLIRunnerError.nonZeroExit(code: 3, _) {
             throw WorkbenchCLIError.agentNotFound(agent)
@@ -1698,7 +1700,7 @@ struct WorkbenchCLI {
         }
     }
 
-    /// A per-session start waits on `launch-args`: a hung CLI must not leave
+    /// A start that needs files of its session waits on `launch-args`: a hung CLI must not leave
     /// the pane starting for good.
     static let launchArgsTimeout: TimeInterval = 30
 

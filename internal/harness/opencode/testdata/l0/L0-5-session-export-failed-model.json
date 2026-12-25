@@ -1,0 +1,54 @@
+{
+  "info": {
+    "id": "ses_abc",
+    "projectID": "35f76ce7c47fe5b2fc9c327138ade3a960bbe945",
+    "model": {
+      "id": "model",
+      "providerID": "nosuch",
+      "variant": "default"
+    },
+    "cost": 0,
+    "tokens": {
+      "input": 0,
+      "output": 0,
+      "reasoning": 0,
+      "cache": {
+        "read": 0,
+        "write": 0
+      }
+    },
+    "outcome": "failed",
+    "time": {
+      "created": 1797274045181,
+      "updated": 1797274050454,
+      "busy": 1797274050827,
+      "idle": 1797274051870
+    },
+    "location": {
+      "directory": "$SCRATCH/work"
+    }
+  },
+  "messages": [
+    {
+      "id": "msg_275e18b02001H5J2dLUKwDMBUM",
+      "time": {
+        "created": 1797274051864
+      },
+      "text": "say hi",
+      "files": [],
+      "type": "user"
+    },
+    {
+      "id": "msg_275e1a51e001sjrdsmYCRKiIrB",
+      "time": {
+        "created": 1797274051870
+      },
+      "type": "idle",
+      "outcome": "failed",
+      "error": {
+        "type": "provider.no-route",
+        "message": "Model unavailable: nosuch/model"
+      }
+    }
+  ]
+}

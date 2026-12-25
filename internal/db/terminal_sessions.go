@@ -317,6 +317,28 @@ func (db *DB) ClearTerminalDeleteRequested(ctx context.Context, id int64, stamp 
 	return nil
 }
 
+// WorkbenchSessionIDs is every session row of workbench workbenchID, by id
+// (the rows its delete takes with it).
+func (db *DB) WorkbenchSessionIDs(ctx context.Context, workbenchID int64) ([]int64, error) {
+	rows, err := db.QueryContext(ctx, `SELECT id FROM terminal_sessions WHERE project_id = ? ORDER BY id`, workbenchID)
+	if err != nil {
+		return nil, fmt.Errorf("listing the sessions of workbench %d: %w", workbenchID, err)
+	}
+	defer func() { _ = rows.Close() }()
+	var ids []int64
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, fmt.Errorf("listing the sessions of workbench %d: %w", workbenchID, err)
+		}
+		ids = append(ids, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("listing the sessions of workbench %d: %w", workbenchID, err)
+	}
+	return ids, nil
+}
+
 // DeleteMarkedTerminalSession deletes row id of a clean phone close, only
 // while it still carries the close's stamp. False when the mark was cleared
 // or replaced meanwhile (a Mac Resume), or the row is gone.
@@ -676,8 +698,12 @@ type AgentOrder struct {
 // at is later than the stored time (a late async hook never overwrites a
 // newer state; order.Stop over a tool run's `working` is the one exception,
 // and keeps the later stored time), with onlyFrom set the stored state is
-// onlyFrom (or `approval` with order.OrFromApproval), with order.NotOverApproval the stored state is not `approval`,
-// and order's turn guard holds. The background agent count
+// onlyFrom (or `approval` with order.OrFromApproval), with
+// order.NotOverApproval the stored state is not `approval`, and order's turn
+// guard holds. A row whose hooks our plugin runs
+// (agentkind.Descriptor.HookPlugin) also refuses a write stamped before its
+// last launch: StartHookPluginRun left no stored time to lose to. The
+// background agent count
 // (board #411) follows the state: a `working` NULLs agent_background and
 // agent_background_at (a main turn began, or a subagent's tool result
 // outranks background); the Stop's `waiting` stores order.Background and order.Shells
@@ -786,7 +812,8 @@ func (db *DB) SetTerminalAgentState(id, workbenchID int64, sessionID, state stri
 		  AND (? = 0 OR agent_state IS NOT 'approval')
 		  AND (? = 0 OR agent_turn_end IS ?)
 		  AND (? = '' OR (agent_state = 'approval' AND finished_at IS NULL AND agent_failed_at IS NULL
-		                  AND agent_state_at = ? AND agent_transcript_path = ? AND `+approvalTurnExpr+` = ?))`,
+		                  AND agent_state_at = ? AND agent_transcript_path = ? AND `+approvalTurnExpr+` = ?))
+		  AND (kind NOT IN `+agentkind.SQLHookPlugins()+` OR COALESCE(`+runStartExpr+` <= ?, 1))`,
 		state, order.ApprovalTurnID, order.ApprovalTurnID, stamp, stamp,
 		failed, state, stamp, stamp, failedAt, failed, state, agentError,
 		toolRun, turnEnd, order.TurnEnd, keepBackground, keepShells, background, keepBackground, keepShells, backgroundAt,
@@ -794,7 +821,7 @@ func (db *DB) SetTerminalAgentState(id, workbenchID int64, sessionID, state stri
 		state, fromPrompt,
 		order.Cwd, stamp, stamp, order.Cwd, order.Cwd, stamp, stamp, stamp,
 		id, workbenchID, sessionID, state, failed, agentError,
-		state, fromPrompt, state, keepShells, background, shells, turnEnd, order.TurnEnd, state, order.ApprovalTurnID, stamp, stop, onlyFrom, onlyFrom, orFromApproval, notOverApproval, seenTurn, order.SeenTurnEnd, expectedTurn, expectedStateAt, expectedPath, expectedTurn)
+		state, fromPrompt, state, keepShells, background, shells, turnEnd, order.TurnEnd, state, order.ApprovalTurnID, stamp, stop, onlyFrom, onlyFrom, orFromApproval, notOverApproval, seenTurn, order.SeenTurnEnd, expectedTurn, expectedStateAt, expectedPath, expectedTurn, stamp)
 	if err != nil {
 		return false, fmt.Errorf("setting terminal session %d agent state: %w", id, err)
 	}
@@ -1313,20 +1340,50 @@ const launchErrorRunes = 60
 // later run writes over it as over any failure. ErrTerminalSessionNotFound
 // when the row is gone.
 func (db *DB) SetTerminalSessionLaunchError(ctx context.Context, id int64, reason string, at time.Time) error {
-	return db.setLaunchError(ctx, id, reason, at, false)
+	return db.setLaunchError(ctx, id, reason, at, false, "")
 }
 
-// SetTerminalSessionWakeLaunchError is SetTerminalSessionLaunchError for an
-// automatic launch (the agent bus's wake): finished_at stays, so a finished
-// sub-session whose wake failed is still finished and keeps the
-// parent-only wake rule (agentbus.Wakeable).
-func (db *DB) SetTerminalSessionWakeLaunchError(ctx context.Context, id int64, reason string, at time.Time) error {
-	return db.setLaunchError(ctx, id, reason, at, true)
+// SessionLaunch names one launch of a row: the row's launch_gen and the
+// conversation the launch opens ("" = none yet).
+type SessionLaunch struct {
+	Gen          int64
+	Conversation string
+}
+
+// SetSessionLaunchError is SetTerminalSessionLaunchError for the launch l of
+// the row only: a row launched again since (launch_gen), moved to another
+// conversation, or gone keeps what it has, since the failure is not its own
+// (nil then). keepFinished is for an automatic launch (the agent bus's wake):
+// finished_at stays, so a finished sub-session whose wake failed is still
+// finished and keeps the parent-only wake rule (agentbus.Wakeable).
+func (db *DB) SetSessionLaunchError(ctx context.Context, id int64, l SessionLaunch, reason string, at time.Time, keepFinished bool) error {
+	err := db.setLaunchError(ctx, id, reason, at, keepFinished, ` AND launch_gen = ? AND COALESCE(agent_session_id, '') = ?`, l.Gen, l.Conversation)
+	if errors.Is(err, ErrTerminalSessionNotFound) {
+		return nil
+	}
+	return err
+}
+
+// SessionRunMark reads row id's run mark: the stamp the row's last run wrote
+// before its agent started (StartHookPluginRun; for another agent its
+// SessionStart hook's), "" when there is none. Every other writer of
+// agent_turns keeps the stamp or clears it, so a stamp that differs from the
+// one read before a launch is a later run's. No write lock holds this read up.
+// ErrTerminalSessionNotFound when the row is gone.
+func (db *DB) SessionRunMark(ctx context.Context, id int64) (mark string, err error) {
+	err = db.QueryRowContext(ctx, `SELECT COALESCE(`+runStartExpr+`, '') FROM terminal_sessions WHERE id = ?`, id).Scan(&mark)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", ErrTerminalSessionNotFound
+	}
+	if err != nil {
+		return "", fmt.Errorf("reading the run mark of terminal session %d: %w", id, err)
+	}
+	return mark, nil
 }
 
 // setLaunchError is the launch error write; keepFinished leaves
-// finished_at as it is (else it is cleared).
-func (db *DB) setLaunchError(ctx context.Context, id int64, reason string, at time.Time, keepFinished bool) error {
+// finished_at as it is (else it is cleared); only, with args, narrows the row.
+func (db *DB) setLaunchError(ctx context.Context, id int64, reason string, at time.Time, keepFinished bool, only string, args ...any) error {
 	if r := []rune(reason); len(r) > launchErrorRunes {
 		reason = string(r[:launchErrorRunes])
 	}
@@ -1339,7 +1396,7 @@ func (db *DB) setLaunchError(ctx context.Context, id int64, reason string, at ti
 		agent_failed_at = ?, agent_error = ?
 		WHERE id = ?`
 	}
-	res, err := db.ExecContext(ctx, query, stamp, stamp, reason, id)
+	res, err := db.ExecContext(ctx, query+only, append([]any{stamp, stamp, reason, id}, args...)...)
 	if err != nil {
 		return fmt.Errorf("recording the launch error of terminal session %d: %w", id, err)
 	}

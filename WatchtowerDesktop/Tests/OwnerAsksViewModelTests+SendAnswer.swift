@@ -84,4 +84,36 @@ extension OwnerAsksViewModelTests {
         XCTAssertEqual(stored.status, "answered")
         XCTAssertNil(try OwnerAskAnswer.decode(stored.answer).verdict)
     }
+
+    /// PROJ-12: an answer held by an approval, whose session then loses its
+    /// events, stays held with its own reason; so does one written after.
+    func testProj12_AnAnswerIsHeldOnceTheEventsAreLost() async throws {
+        let (p, s, askID) = try await seed()
+        let otherID = try await fileAnotherAsk(project: p, sessionID: s.id)
+        center.start(s, fresh: true)
+        let vm = makeVM()
+        await vm.asks.load(projectID: p)
+        let asks = try XCTUnwrap(vm.asks.openAsks[p])
+        pick(vm, askID)
+        pick(vm, otherID)
+        var approval = true
+        vm.asks.needsApproval = { _ in approval }
+        let first = await vm.asks.answer(try XCTUnwrap(asks.first { $0.id == askID }))
+        XCTAssertEqual(first, .held)
+        XCTAssertEqual(vm.asks.answerNotices[askID], .delivered(.held))
+
+        approval = false
+        vm.asks.eventsLost = { _ in true }
+        await vm.asks.deliverHeldAnswers()
+        XCTAssertEqual(vm.asks.answerNotices[askID], .heldEventsLost)
+        XCTAssertEqual(vm.asks.answerNotices[askID]?.text, OwnerAsksViewModel.answerEventsLostNote(for: .primary))
+        let second = await vm.asks.answer(try XCTUnwrap(asks.first { $0.id == otherID }))
+
+        XCTAssertEqual(second, .held)
+        XCTAssertEqual(vm.asks.answerNotices[otherID], .heldEventsLost)
+        XCTAssertEqual(center.answerHints[s.id], .heldEventsLost)
+        XCTAssertTrue(typed.isEmpty, "nothing pasted, no Return")
+        let stored = try await status(otherID)
+        XCTAssertEqual(stored.status, "answered")
+    }
 }

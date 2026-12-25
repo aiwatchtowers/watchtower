@@ -13,6 +13,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/google/jsonschema-go/jsonschema"
+
 	"watchtower/internal/agentbus"
 	"watchtower/internal/agentkind"
 	"watchtower/internal/aiconsent"
@@ -69,8 +71,16 @@ type startSessionArgs struct {
 	Brief    string `json:"brief" jsonschema:"the sub-session's task, at most 20000 characters"`
 	Title    string `json:"title,omitempty" jsonschema:"optional title, at most 200 characters"`
 	TargetID int64  `json:"target_id,omitempty" jsonschema:"the target it works on (optional)"`
-	Agent    string `json:"agent,omitempty" jsonschema:"the agent to run, such as claude or codex; an unknown one is refused with the list (default: this session's agent)"`
+	Agent    string `json:"agent,omitempty"` // described in startSessionSchema
 	Reason   string `json:"reason" jsonschema:"one sentence: why this work goes to a sub-session"`
+}
+
+// startSessionSchema is startSessionArgs' schema with the agent argument
+// naming the registered agents, which a struct tag cannot.
+func startSessionSchema() *jsonschema.Schema {
+	schema := mustSchema[startSessionArgs]("start_session")
+	schema.Properties["agent"].Description = agentkind.Choices("or") + " (default: this session's agent)"
+	return schema
 }
 
 // startSessionResult is start_session's answer: folder is the folder's
@@ -98,7 +108,7 @@ func NewStartSession(sessionEnv func() string, deps SessionDeps) *Tool {
 			"arrives as `[Message to #<id> not delivered: the sub-session did not start: …]`. At most 3 levels deep and 6 " +
 			"live under one root session (`limit`); a folder without Watchtower's install is refused (`not_installed`). " +
 			"Applied immediately.",
-		InputSchema: mustSchema[startSessionArgs]("start_session"),
+		InputSchema: startSessionSchema(),
 		Access:      AccessWrite,
 		Surfaces:    sessionToolSurfaces,
 		Validate: func(_ context.Context, _ *db.DB, raw json.RawMessage) error {

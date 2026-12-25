@@ -65,7 +65,7 @@ func ratio(num, den float64, n int) Value {
 // workbench 0 the agent metrics cover the analytics-on workbenches only, while
 // the spec-review and review-comment counts cover every workbench. Sessions
 // that start at or after until are left out. agent keeps one agent's sessions
-// (agentreport.AgentAll, "claude" or "codex"; see AgentFor): it filters the
+// (agentreport.AgentAll or an agent kind; see AgentFor): it filters the
 // four agent metrics only, the spec-review and review-comment counts belong to
 // no agent.
 func Measure(main *db.DB, al *agentlogdb.DB, workbenchID int64, since, until time.Time, agent string) (Metrics, error) {

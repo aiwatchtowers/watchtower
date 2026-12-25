@@ -72,12 +72,11 @@ enum AgentAnalyticsFormat {
         return "All"
     }
 
-    /// The agent filter's tooltip: a session whose transcript is found only
-    /// through its terminal row is never read when it was started elsewhere
-    /// (D57, ask #1144).
+    /// The agent filter's tooltip: a session of these kinds started elsewhere
+    /// has no terminal row and is never read (D57, ask #1144).
     static var agentHelp: String {
-        let names = AgentKind.allCases.filter { $0.row?.session?.transcriptLookup != AgentRow.lookupSessionFile }.map(\.displayName)
-        return "\(names.joined(separator: " and ")) sessions count when they were started from a Watchtower workbench terminal"
+        let names = AgentKind.allCases.filter(\.countsTerminalSessionsOnly).map(\.displayName)
+        return "\(AgentKind.nameList(names)) sessions count when they were started from a Watchtower workbench terminal"
     }
 
     /// The picker shows when more than one agent has sessions in the

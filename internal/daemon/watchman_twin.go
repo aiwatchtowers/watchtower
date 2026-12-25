@@ -50,12 +50,14 @@ const watchmanRelevanceTick = 60 * time.Second
 // reads the session's review place (LiveReviewPlace) and its PR's base
 // through gh (GHPRBase). live reads a session's live run from the same
 // session port the Answerer delivers through (the stall watch; nil = off).
+// checkAgent refuses an agent Watchman may not start (TwinDeps.CheckAgent).
 func (d *Daemon) SetWatchmanTwin(a *askanswer.Answerer, live func(ctx context.Context, sessionID int64) (askanswer.LiveRun, bool, error),
 	start func(ctx context.Context, workbenchID, targetID int64, brief string) (int64, error),
 	stop func(ctx context.Context, sessionID int64, launch uint64) error,
 	startIn func(ctx context.Context, p watchmanact.StartPlace) (int64, error),
+	checkAgent func(ctx context.Context, agent string) error,
 	feed func(ctx context.Context, sessionID int64, n int) ([]string, error)) {
-	d.watchmanTwin = watchmanact.NewTwin(d.watchmanTwinDeps(a, live, start, stop, startIn, feed))
+	d.watchmanTwin = watchmanact.NewTwin(d.watchmanTwinDeps(a, live, start, stop, startIn, checkAgent, feed))
 }
 
 // watchmanTwinDeps is SetWatchmanTwin's wiring, apart from the Twin it feeds
@@ -64,6 +66,7 @@ func (d *Daemon) watchmanTwinDeps(a *askanswer.Answerer, live func(ctx context.C
 	start func(ctx context.Context, workbenchID, targetID int64, brief string) (int64, error),
 	stop func(ctx context.Context, sessionID int64, launch uint64) error,
 	startIn func(ctx context.Context, p watchmanact.StartPlace) (int64, error),
+	checkAgent func(ctx context.Context, agent string) error,
 	feed func(ctx context.Context, sessionID int64, n int) ([]string, error)) watchmanact.TwinDeps {
 	return watchmanact.TwinDeps{
 		DB:       d.db,
@@ -79,6 +82,7 @@ func (d *Daemon) watchmanTwinDeps(a *askanswer.Answerer, live func(ctx context.C
 		StartSession:   start,
 		StopSession:    stop,
 		StartSessionIn: startIn,
+		CheckAgent:     checkAgent,
 		AIAllowed: func() bool {
 			read := d.consent
 			if read == nil {
