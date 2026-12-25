@@ -44,16 +44,21 @@ package struct LocalOnlySettings: Equatable, Sendable {
         }
     }
 
-    /// Why raw text of `sources` is missing (Go: `rawKeptNotice`), each named
-    /// once in display order; "" for none.
-    package static func notice(_ sources: [Source]) -> String {
+    /// "Slack, Email and Meetings": each source once, in display order; "" for
+    /// none.
+    static func names(_ sources: [Source]) -> String {
         let names = Source.allCases.filter(sources.contains).map(\.name)
-        guard let last = names.last else { return "" }
-        guard names.count > 1 else {
-            return "\(last) is kept on this Mac, so its raw content isn't available here. Summaries are."
+        guard let last = names.last, names.count > 1 else { return names.joined() }
+        return names.dropLast().joined(separator: ", ") + " and " + last
+    }
+
+    /// Why raw text of `sources` is missing (Go: `rawKeptNotice`); "" for none.
+    package static func notice(_ sources: [Source]) -> String {
+        switch Set(sources).count {
+        case 0: ""
+        case 1: "\(names(sources)) is kept on this Mac, so its raw content isn't available here. Summaries are."
+        default: "\(names(sources)) are kept on this Mac, so their raw content isn't available here. Summaries are."
         }
-        return names.dropLast().joined(separator: ", ")
-            + " and \(last) are kept on this Mac, so their raw content isn't available here. Summaries are."
     }
 
     /// A source an automation run may hold raw text of, and the step it came by

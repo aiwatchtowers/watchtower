@@ -30,7 +30,8 @@ enum LocalOnlyShotFixtures {
             """
             {"state":"\(state)","text":"\(text)","skipped_week":\(skipped),"models":\(models),"enabled":\(enabled),
              "sources":\(enabled ? sources : "[]"),"model":"\(model ?? (enabled ? "local-model:30b" : ""))","server":"\(server)",
-             "on_battery":false,"allowed":\(allowed),"waiting_text":"\(waitingText)","work_error":"\(workError)","file_broken":\(fileBroken)}
+             "on_battery":false,"allowed":\(allowed),"waiting_text":"\(waitingText)","work_error":"\(workError)","file_broken":\(fileBroken),
+             "when_unavailable":"wait","cloud_allowed":\(allowed),"cloud_capable":true,"host_waits":false,"sent_week":0}
             """
         }
     }

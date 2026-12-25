@@ -6,7 +6,8 @@ import WatchtowerCore
 /// Settings → System → AI → On This Mac Only: which sources' raw text only a
 /// model on this Mac may read. Every change goes through `watchtower ai local
 /// set` at once, never into the unsaved form. The state is read when the
-/// section shows and when the app becomes active; nothing polls. Renders
+/// section shows, when the app becomes active and after the form around it is
+/// saved; nothing polls. Renders
 /// nothing without an `AppState` in the environment (design shots of the
 /// provider form).
 struct LocalOnlySettingsSection: View {
@@ -14,7 +15,7 @@ struct LocalOnlySettingsSection: View {
 
     var body: some View {
         if let model = appState?.localOnlySettings, let setup = appState?.localModelSetup {
-            LocalOnlySettingsPane(model: model, setup: setup)
+            LocalOnlySettingsPane(model: model, setup: setup, saveCount: appState?.sharedConfig.saveCount ?? 0)
         }
     }
 }
@@ -23,6 +24,9 @@ struct LocalOnlySettingsSection: View {
 struct LocalOnlySettingsPane: View {
     let model: LocalOnlySettingsModel
     let setup: LocalModelSetup
+    /// Saves of the form around the section: its AI provider decides whether
+    /// ticked data can be sent.
+    var saveCount = 0
     /// A closed Settings window does not always send `onDisappear`.
     @State private var window = WindowPresence.onScreen
 
@@ -36,6 +40,7 @@ struct LocalOnlySettingsPane: View {
             .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
                 Task { await model.refresh() }
             }
+            .onChange(of: saveCount) { Task { await model.refresh() } }
     }
 
     /// The setup's window goes with Settings; a download goes on.
@@ -51,6 +56,7 @@ struct LocalOnlySettingsForm: View {
     private static let fieldWidth: CGFloat = 270
     /// Beside Set Up….
     private static let menuWidth: CGFloat = 180
+    private static let unavailableWidth: CGFloat = 200
 
     @Bindable var model: LocalOnlySettingsModel
     let setup: LocalModelSetup
@@ -77,6 +83,10 @@ struct LocalOnlySettingsForm: View {
         }
         .sheet(isPresented: isSettingUp) {
             LocalModelSetupSheet(setup: setup)
+        }
+        .sheet(item: $model.sendingQuestion) { LocalSendingQuestionSheet(model: model, question: $0) }
+        .sheet(item: $model.sentList) { list in
+            LocalSentSheet(list: list) { model.sentList = nil }
         }
         .onChange(of: setup.isOpen) { _, isOpen in
             // Ollama may run now, or have another model.
@@ -179,6 +189,35 @@ struct LocalOnlySettingsForm: View {
                 .labelsHidden()
                 .disabled(isOff(status, .onBattery(!status.onBattery)))
         }
+        unavailableRow(status)
+    }
+
+    /// What happens to ticked data without the local model, and what the
+    /// choice means now.
+    @ViewBuilder
+    private func unavailableRow(_ status: LocalOnlyStatus) -> some View {
+        SettingRow(title: Copy.whenUnavailable) {
+            Picker(Copy.whenUnavailable, selection: Binding(
+                get: { status.unavailableChoice }, set: { choice in Task { await model.choose(choice) } }
+            )) {
+                ForEach(LocalOnlyUnavailable.allCases, id: \.self) { Text($0.title).tag($0) }
+            }
+            .labelsHidden()
+            .frame(width: Self.unavailableWidth, alignment: .trailing)
+            .disabled(isOff(status, .whenUnavailable(.cloud)))
+        }
+        .foregroundStyle(status.allows(.whenUnavailable(.cloud)) ? .primary : .tertiary)
+        switch status.sendingLock {
+        case .organization: ManagedByOrganizationBadge()
+        case .provider: Text(Copy.otherProvider).font(.caption).foregroundStyle(.secondary)
+        case nil: EmptyView()
+        }
+        if let sending = status.sendingLine {
+            Text(sending)
+                .foregroundStyle(Tone.warning)
+                .textSelection(.enabled)
+                .fixedSize(horizontal: false, vertical: true)
+        }
     }
 
     @ViewBuilder
@@ -206,6 +245,13 @@ struct LocalOnlySettingsForm: View {
                 .foregroundStyle(Tone.warning)
                 .textSelection(.enabled)
                 .fixedSize(horizontal: false, vertical: true)
+        }
+        if let sent = status.sentLine {
+            HStack(alignment: .firstTextBaseline, spacing: Spacing.medium) {
+                Text(sent).font(.caption).foregroundStyle(.secondary)
+                Spacer(minLength: Spacing.medium)
+                Button(Copy.show) { model.showSent() }.buttonStyle(.kitSecondary)
+            }
         }
         if let skipped = status.skippedLine {
             Text(skipped).font(.caption).foregroundStyle(.secondary)

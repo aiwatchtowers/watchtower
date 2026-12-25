@@ -837,6 +837,7 @@ enum DesignShotCatalog {
             + BackgroundAIConsentShotFixtures.shots // Background AI consent spec (#1886), design only.
             + LocalOnlyShotFixtures.shots // Settings' On This Mac Only section (spec 2026-12-24).
             + LocalModelSetupShotFixtures.shots // Its setup window and the Local model row (spec 2026-12-25).
+            + LocalUnavailableShotFixtures.shots // What happens without the local model (same spec).
             + RecapWaitShotFixtures.shots // A recording whose recap or chapters wait for the local model (same spec).
             + WatchmanShotFixtures.shots // Watchman spec (#1824), design only.
             + WatchmanGoalSheetShotFixtures.shots // Hand over with a goal (#2732, mockup §3).

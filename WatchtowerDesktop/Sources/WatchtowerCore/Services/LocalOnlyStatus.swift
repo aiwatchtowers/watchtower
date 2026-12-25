@@ -28,6 +28,17 @@ package struct LocalOnlyStatus: Decodable, Equatable, Sendable {
     package var download: PullLine?
     /// The tested models' names by tag; an older CLI does not send it.
     package var modelNames: [String: String]?
+    /// The saved choice, also while it can't come true. An older CLI sends
+    /// none of these; then the work waits.
+    package var whenUnavailable: LocalOnlyUnavailable?
+    /// The organization lets ticked data go to a provider that would be called.
+    package var cloudAllowed: Bool? // swiftlint:disable:this discouraged_optional_boolean
+    /// The main AI provider is Claude or Codex.
+    package var cloudCapable: Bool? // swiftlint:disable:this discouraged_optional_boolean
+    /// This is an always-on host, where ticked data always waits.
+    package var hostWaits: Bool? // swiftlint:disable:this discouraged_optional_boolean
+    /// Calls sent to Claude or Codex in the last 7 days; nil when unreadable.
+    package var sentWeek: Int?
 
     /// A tested model's name, else Ollama's tag.
     package func modelName(_ tag: String) -> String { modelNames?[tag] ?? tag }
@@ -49,6 +60,43 @@ package struct LocalOnlyStatus: Decodable, Equatable, Sendable {
         case workError = "work_error"
         case fileBroken = "file_broken"
         case modelNames = "model_names"
+        case whenUnavailable = "when_unavailable"
+        case cloudAllowed = "cloud_allowed"
+        case cloudCapable = "cloud_capable"
+        case hostWaits = "host_waits"
+        case sentWeek = "sent_week"
+    }
+
+    /// What the menu shows: Wait while sending can't come true, whatever is saved.
+    package var unavailableChoice: LocalOnlyUnavailable {
+        canSend ? whenUnavailable ?? .wait : .wait
+    }
+
+    private var canSend: Bool { cloudAllowed == true && cloudCapable == true && hostWaits == false }
+
+    /// Why the menu is locked on Wait. An always-on host has no text for it.
+    package enum SendingLock: Sendable { case organization, provider }
+    package var sendingLock: SendingLock? {
+        guard enabled, hostWaits != true else { return nil }
+        if cloudAllowed == false { return .organization }
+        return cloudCapable == false ? .provider : nil
+    }
+
+    /// While sending is allowed: which sources can leave.
+    package var sendingLine: String? {
+        guard enabled, unavailableChoice == .cloud, !sources.isEmpty else { return nil }
+        return LocalOnlyCopy.sending(sourceNames)
+    }
+
+    /// Stays after the local model is back or the switch is off.
+    package var sentLine: String? {
+        guard let sentWeek, sentWeek > 0 else { return nil }
+        return "\(sentWeek) \(sentWeek == 1 ? "item" : "items") sent to Claude or Codex this week"
+    }
+
+    /// The ticked sources in words: "Slack and Email".
+    var sourceNames: String {
+        LocalOnlySettings.names(sources.compactMap(LocalOnlySettings.Source.init))
     }
 
     package var isReady: Bool { state == "ready" }
@@ -79,6 +127,24 @@ package struct LocalOnlyStatus: Decodable, Equatable, Sendable {
         case .source(_, true): enabled && allowed
         case .onBattery(false): allowed || (enabled && !isDamaged)
         case .model, .server, .onBattery(true): allowed
+        case .whenUnavailable: canSend && enabled && !sources.isEmpty && (allowed || !isDamaged)
+        }
+    }
+}
+
+/// What happens to ticked data while the local model is unavailable
+/// (`ai.local_only.when_unavailable`). An unknown word waits, as in Go.
+package enum LocalOnlyUnavailable: String, CaseIterable, Decodable, Sendable {
+    case wait, cloud
+
+    package init(from decoder: any Decoder) throws {
+        self = Self(rawValue: try decoder.singleValueContainer().decode(String.self)) ?? .wait
+    }
+
+    package var title: String {
+        switch self {
+        case .wait: "Wait"
+        case .cloud: "Send to Claude or Codex"
         }
     }
 }
@@ -90,11 +156,14 @@ package enum LocalOnlyChange: Equatable, Sendable {
     case model(String)
     case server(String)
     case onBattery(Bool)
+    case whenUnavailable(LocalOnlyUnavailable)
 
-    /// Takes protection away: never held up by an address still being typed.
+    /// Takes protection away, or stops the sending: never held up by an
+    /// address still being typed.
     var turnsOff: Bool {
         switch self {
         case let .enabled(on), let .source(_, on), let .onBattery(on): !on
+        case .whenUnavailable(let choice): choice == .wait
         case .model, .server: false
         }
     }
@@ -106,6 +175,7 @@ package enum LocalOnlyChange: Equatable, Sendable {
         case .model(let name): ["--model=\(name)"]
         case .server(let url): ["--server=\(url)"]
         case .onBattery(let on): ["--on-battery=\(on)"]
+        case .whenUnavailable(let choice): ["--when-unavailable=\(choice.rawValue)"]
         }
     }
 }
@@ -118,6 +188,24 @@ package enum LocalOnlyCopy {
     package static let chooseModelFirst = "Choose a local model first"
     package static let server = "Local server"
     package static let onBattery = "Run on battery power"
+    package static let whenUnavailable = "When the local model is unavailable"
+    package static let otherProvider = "Sending needs Claude or Codex as your AI provider."
+    package static func sending(_ sources: String) -> String {
+        "Ticked data can leave this Mac: raw text from \(sources) goes to Claude or Codex when the local model has been missing for 30 minutes."
+    }
+    package static let sendingTitle = "Let ticked data leave this Mac?"
+    package static func sendingQuestion(_ sources: String) -> String {
+        "When the local server or model has been missing for 30 minutes, Watchtower will send raw text from \(sources) "
+            + "to Claude or Codex. Work that is already waiting goes too."
+    }
+    package static let sendingIsFinal = "What was sent can't be taken back."
+    package static let allowSending = "Allow Sending"
+    package static let keepWaiting = "Keep Waiting"
+    package static let sentTitle = "Sent to Claude or Codex"
+    package static let sentKept = "Kept for 30 days. The text itself is not kept here."
+    package static let sentUnreadable = "Couldn't read the list."
+    package static let close = "Close"
+    package static let tryAgain = "Try Again"
     package static let test = "Test"
     package static let confirmTitle = "Waiting work will go to Claude or Codex."
     package static let turnOff = "Turn Off"
@@ -176,6 +264,15 @@ package final class LocalOnlySettingsModel {
     /// long as the field holds that address.
     @ObservationIgnored private var serverRefusal: (address: String, reason: String)?
     package var confirmation: Confirmation?
+    /// Asked before **Send to Claude or Codex** is saved.
+    package struct SendingQuestion: Identifiable, Equatable, Sendable {
+        package let text: String
+        /// One question at a time: a new text changes the open window.
+        package var id: Bool { true }
+    }
+    package var sendingQuestion: SendingQuestion?
+    /// The window with what was sent, while it is open.
+    package var sentList: LocalSentList?
     /// Why the last test failed, until the next look at the state. A line of
     /// its own: the status line keeps its reason and waiting time. Nil when
     /// that line gives the same reason.
@@ -187,6 +284,9 @@ package final class LocalOnlySettingsModel {
     @ObservationIgnored private var testRun: Task<Void, Never>?
     /// Counts reads and writes: a read that a later one overtook is dropped.
     @ObservationIgnored private var generation = 0
+    /// The file was saved elsewhere while a write reads back: that answer may
+    /// be older.
+    @ObservationIgnored private var isReadOld = false
     /// Counts saved changes: a test of the settings before one is dropped.
     @ObservationIgnored private var changes = 0
     @ObservationIgnored private let makeRunner: @Sendable () -> any CLIRunnerProtocol
@@ -211,6 +311,8 @@ package final class LocalOnlySettingsModel {
     package func closed() {
         isOpen = false
         confirmation = nil
+        sendingQuestion = nil
+        sentList = nil
         dropServerDraft()
         testRun?.cancel()
     }
@@ -222,7 +324,10 @@ package final class LocalOnlySettingsModel {
     }
 
     package func refresh() async {
-        guard !isSaving else { return } // the write reads back itself
+        guard !isSaving else {
+            isReadOld = true // the write reads back itself
+            return
+        }
         await read(clearsError: true)
     }
 
@@ -234,6 +339,7 @@ package final class LocalOnlySettingsModel {
             let read = try JSONDecoder().decode(LocalOnlyStatus.self, from: data)
             guard mine == generation else { return }
             status = read
+            updateSendingQuestion()
             testFailure = nil
             if clearsError || errorLine == nil {
                 errorLine = serverRefusal.flatMap { $0.address == unsavedServer ? $0.reason : nil }
@@ -243,7 +349,16 @@ package final class LocalOnlySettingsModel {
             guard mine == generation, !Task.isCancelled else { return }
             testFailure = nil
             status = nil // what is saved is not known, so nothing is claimed
+            updateSendingQuestion()
             errorLine = Self.reason(error)
+        }
+    }
+
+    /// The question names what is ticked now, and goes when nothing can be sent.
+    private func updateSendingQuestion() {
+        guard sendingQuestion != nil else { return }
+        sendingQuestion = status.flatMap {
+            $0.allows(.whenUnavailable(.cloud)) ? SendingQuestion(text: LocalOnlyCopy.sendingQuestion($0.sourceNames)) : nil
         }
     }
 
@@ -285,6 +400,31 @@ package final class LocalOnlySettingsModel {
         return unsavedServer == nil && isOpen
     }
 
+    /// The menu's choice. Waiting is saved at once, sending only after the
+    /// owner allowed it.
+    package func choose(_ choice: LocalOnlyUnavailable) async {
+        guard let status, status.allows(.whenUnavailable(choice)), choice != status.unavailableChoice else { return }
+        switch choice {
+        case .wait: await change(.whenUnavailable(.wait))
+        case .cloud: if isOpen { sendingQuestion = SendingQuestion(text: LocalOnlyCopy.sendingQuestion(status.sourceNames)) }
+        }
+    }
+
+    /// The answer to `sendingQuestion`. Nothing is saved when sending can't
+    /// come true any more.
+    package func allowSending() async {
+        guard sendingQuestion != nil, !isSaving else { return }
+        sendingQuestion = nil
+        guard status?.allows(.whenUnavailable(.cloud)) == true else { return }
+        await change(.whenUnavailable(.cloud))
+    }
+
+    package func keepWaiting() { sendingQuestion = nil }
+
+    package func showSent() {
+        sentList = LocalSentList { [self] in try await makeRunner().run(args: command("sent")) }
+    }
+
     package func confirm(_ asked: Confirmation) async {
         confirmation = nil
         await write([asked.args], confirmed: asked.waiting)
@@ -315,7 +455,10 @@ package final class LocalOnlySettingsModel {
                 errorLine = reason
             }
         }
-        await read(clearsError: false)
+        repeat {
+            isReadOld = false
+            await read(clearsError: false)
+        } while isReadOld
     }
 
     private func set(_ args: [String], confirmed: Int?) async throws {

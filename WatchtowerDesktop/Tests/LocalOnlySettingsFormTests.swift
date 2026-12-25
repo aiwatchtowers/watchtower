@@ -246,7 +246,7 @@ final class LocalOnlySettingsFormTests: XCTestCase {
     func testSetUpIsAloneUntilThereIsAModel() async throws {
         cli.answer("status", rowStatus(models: "[]"))
         let model = await openedModel()
-        XCTAssertThrowsError(try form(model).find(ViewType.Picker.self))
+        XCTAssertThrowsError(try form(model).find(ViewType.Picker.self) { try $0.labelView().text().string() == "Local model" })
         try form(model).find(button: "Set Up Local Model…").tap()
         await opens()
 
