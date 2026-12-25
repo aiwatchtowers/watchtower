@@ -2,8 +2,10 @@ package cmd
 
 import (
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -93,7 +95,17 @@ func (s *openCodeStub) assertGone(t *testing.T) {
 	require.NoError(t, err)
 	pid, err := strconv.Atoi(strings.TrimSpace(string(raw)))
 	require.NoError(t, err)
-	assert.ErrorIs(t, syscall.Kill(-pid, 0), syscall.ESRCH, "OpenCode's process group is gone")
+	err = syscall.Kill(-pid, 0)
+	// macOS can answer EPERM for a moment after the last process was reaped,
+	// see groupGone in internal/ai. One that stays keeps answering it.
+	for range 100000 {
+		if !errors.Is(err, syscall.EPERM) {
+			break
+		}
+		runtime.Gosched()
+		err = syscall.Kill(-pid, 0)
+	}
+	assert.ErrorIs(t, err, syscall.ESRCH, "OpenCode's process group is gone")
 }
 
 const openCodeDone = `{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"ses_1","update":{"sessionUpdate":"agent_message_chunk","messageId":"m1","content":{"type":"text","text":"done"}}}}` + "\n"
