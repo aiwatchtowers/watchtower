@@ -9,6 +9,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"watchtower/internal/daemon"
 	"watchtower/internal/db"
 	"watchtower/internal/providers"
 )
@@ -19,9 +20,6 @@ var aiLocalSentCmd = &cobra.Command{
 	Args:  cobra.NoArgs,
 	RunE:  runAILocalSent,
 }
-
-// aiLocalSentDays is how long the daemon keeps the list (its localStateKeep).
-const aiLocalSentDays = 30
 
 // aiLocalSentJSON is `ai local sent --json`, newest first.
 type aiLocalSentJSON struct {
@@ -64,7 +62,7 @@ func runAILocalSent(cmd *cobra.Command, _ []string) error {
 		lines = append(lines, strings.Join([]string{at, s.Tag, strings.Join(names, ", "), provider}, " · "))
 	}
 	if len(lines) == 0 {
-		lines = append(lines, fmt.Sprintf("Nothing was sent to Claude or Codex in the last %d days.", aiLocalSentDays))
+		lines = append(lines, fmt.Sprintf("Nothing was sent to Claude or Codex in the last %d days.", daemon.LocalStateKeep/(24*time.Hour)))
 	}
 	_, err = fmt.Fprintln(cmd.OutOrStdout(), strings.Join(lines, "\n"))
 	return err
@@ -80,5 +78,5 @@ func readLocalSent() ([]db.LocalSent, error) {
 		return nil, err
 	}
 	defer database.Close()
-	return database.ListLocalSent(aiLocalNow().AddDate(0, 0, -aiLocalSentDays))
+	return database.ListLocalSent(aiLocalNow().Add(-daemon.LocalStateKeep))
 }

@@ -30,7 +30,7 @@ import (
 var aiLocalCmd = &cobra.Command{
 	Use:               "local",
 	Short:             "Process selected data on this Mac only",
-	Long:              "Raw text of the sources chosen here goes only to a model on this Mac. While that model cannot run, the work waits; it never goes to the cloud by itself.",
+	Long:              "Raw text of the sources chosen here goes only to a model on this Mac. While that model cannot run, the work waits, unless you allowed sending it to Claude or Codex.",
 	PersistentPreRunE: func(*cobra.Command, []string) error { return nil },
 }
 
@@ -118,6 +118,9 @@ type aiLocalStatusJSON struct {
 	WhenUnavailable string `json:"when_unavailable"`
 	CloudAllowed    bool   `json:"cloud_allowed"`
 	CloudCapable    bool   `json:"cloud_capable"`
+	// HostWaits: this is an always-on host, or may be one, so ticked data is
+	// never sent from here, whatever is saved.
+	HostWaits bool `json:"host_waits"`
 	// CloudFrom is when work may go to Claude or Codex, or began to: RFC 3339,
 	// "" while it waits. Sending: a call was sent in this outage.
 	CloudFrom string `json:"cloud_from"`
@@ -231,7 +234,7 @@ func readLocalStatus(ctx context.Context) aiLocalStatusJSON {
 	}
 	var missing bool
 	st.State, st.Text, missing = localStateOf(ctx, ai, st.Allowed, seen)
-	sends := localonly.SendingAllowed(guarded) && !localHostWaits()
+	sends := localonly.SendingAllowed(guarded) && !st.HostWaits
 	switch st.State {
 	case localOff:
 		switch {
@@ -258,6 +261,8 @@ func readLocalStatus(ctx context.Context) aiLocalStatusJSON {
 		switch {
 		case sends && missing && work.outage.GoesOn(aiLocalNow(), guarded.OllamaURL, guarded.LocalOnly.Model):
 			st.Text += st.goesToCloud(work, guarded)
+		case sends && missing && work.unread:
+			// The daemon may be sending with the database it holds open.
 		case sends || !since.IsZero():
 			st.Text += workWaitsText(since)
 		}
@@ -269,6 +274,7 @@ func readLocalStatus(ctx context.Context) aiLocalStatusJSON {
 // whether it can come true. Both the file and the environment have to allow
 // it, as in localonly.SendingAllowed.
 func (st *aiLocalStatusJSON) readChoice(file localOnlyFile, ai config.AIConfig) {
+	st.HostWaits = localHostWaits()
 	st.WhenUnavailable = config.LocalOnlyWait
 	if ai.LocalOnly.SendsWhenUnavailable() {
 		st.WhenUnavailable = config.LocalOnlyCloud
@@ -383,8 +389,9 @@ func localStateOf(ctx context.Context, ai config.AIConfig, allowed bool, seen lo
 // localWork is what the database says about work for the local model.
 type localWork struct {
 	since  time.Time        // since when work waits; zero: nothing does
-	outage localonly.Outage // zero: none, or it can't be read, so nothing is sent
+	outage localonly.Outage // zero: none, or unread
 	sent   bool             // a call was sent because of outage
+	unread bool             // the outage or the list can't be read
 }
 
 // readWork fills in what waits, is held, was skipped or was sent. Work that no
@@ -392,6 +399,7 @@ type localWork struct {
 func (st *aiLocalStatusJSON) readWork(cfg *config.Config, setting config.LocalOnlyConfig) (work localWork, err error) {
 	database, err := openLocalWork(cfg)
 	if err != nil {
+		work.unread = true
 		return work, err
 	}
 	if database == nil {
@@ -402,6 +410,7 @@ func (st *aiLocalStatusJSON) readWork(cfg *config.Config, setting config.LocalOn
 	// Not a WorkError: the waiting work can be read, and the app shows an
 	// unreadable list by itself.
 	if err := st.readSent(database, &work); err != nil {
+		work.unread = true
 		stderrLogf("%v", err)
 	}
 	waiting, err := database.LocalWaitingByTag()
@@ -424,14 +433,20 @@ func (st *aiLocalStatusJSON) readWork(cfg *config.Config, setting config.LocalOn
 }
 
 // readSent fills in how much was sent this week, and the outage with whether
-// anything was sent in it. Without the list the guard sends nothing, so the
-// outage is left out then.
+// anything was sent in it. A missing table is no error: the app is newer than
+// the daemon, which makes the tables, and without them nothing is sent.
 func (st *aiLocalStatusJSON) readSent(database *db.DB, work *localWork) error {
+	if ok, err := database.HasTable("ai_local_sent"); err != nil || !ok {
+		return err
+	}
 	week, err := database.CountLocalSent(aiLocalNow().AddDate(0, 0, -7))
 	if err != nil {
 		return err
 	}
 	st.SentWeek = &week
+	if ok, err := database.HasTable("ai_local_outage"); err != nil || !ok {
+		return err
+	}
 	outage, ok, err := database.LocalOutage()
 	if err != nil || !ok {
 		return err

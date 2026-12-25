@@ -300,7 +300,7 @@ func TestAILocalStatus_FieldsForTheApp(t *testing.T) {
 	require.NoError(t, json.Unmarshal([]byte(out), &wire))
 	for _, field := range []string{"state", "text", "waiting_since", "waiting_text", "held_images", "skipped_week", "models",
 		"enabled", "sources", "model", "server", "on_battery", "allowed", "work_error", "download", "model_names",
-		"when_unavailable", "cloud_allowed", "cloud_capable", "cloud_from", "sending", "sent_week"} {
+		"when_unavailable", "cloud_allowed", "cloud_capable", "cloud_from", "sending", "sent_week", "host_waits"} {
 		assert.Contains(t, wire, field)
 	}
 	assert.JSONEq(t, `{"muse-glimmer-1.5:30b":"Muse Glimmer 1.5","qwen4:35b-a3b-nvfp4":"Qwen 4 35B"}`, string(wire["model_names"]))

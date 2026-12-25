@@ -4,12 +4,16 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"watchtower/internal/config"
 	"watchtower/internal/db"
 	"watchtower/internal/localonly"
 	"watchtower/internal/ollama"
@@ -78,11 +82,17 @@ func TestAILocalStatus_SendingTexts(t *testing.T) {
 			require.NoError(t, err)
 			require.NoError(t, d.SaveLocalOutage(db.LocalOutage{Since: since, Seen: now, Server: ai.OllamaURL, Model: "other"}))
 		}, workWaits, waitingSince1420, false},
+		// The daemon may be sending: nothing says that work waits.
 		"the row can't be read": {todayAt(15, 20), func(t *testing.T, d *db.DB, now time.Time) {
 			saveOutage(t, d, since, now)
 			_, err := d.Exec(`UPDATE ai_local_outage SET since = 'then'`)
 			require.NoError(t, err)
-		}, workWaits, waitingSince1420, false},
+		}, "", "", false},
+		"the list can't be read": {todayAt(15, 20), func(t *testing.T, d *db.DB, now time.Time) {
+			saveOutage(t, d, since, now)
+			_, err := d.Exec(`ALTER TABLE ai_local_sent RENAME COLUMN at TO sent_at`)
+			require.NoError(t, err)
+		}, "", "", false},
 	} {
 		for reason, server := range map[string]func(t *testing.T){
 			"Local server isn't running": func(t *testing.T) { t.Setenv("WATCHTOWER_AI_OLLAMA_URL", "http://127.0.0.1:1") },
@@ -227,6 +237,7 @@ func TestAILocalStatus_DefaultIsUnchanged(t *testing.T) {
 			d, _ := aiLocalFixture(t, section(true, "slack")+line)
 			requireTextsOfWait(t, d, func(t *testing.T, st aiLocalStatusJSON) {
 				assert.Equal(t, "wait", st.WhenUnavailable)
+				assert.False(t, st.HostWaits)
 				assert.True(t, st.CloudAllowed)
 				assert.True(t, st.CloudCapable)
 			})
@@ -235,7 +246,11 @@ func TestAILocalStatus_DefaultIsUnchanged(t *testing.T) {
 	t.Run("cloud on the always-on host", func(t *testing.T) {
 		d, _ := aiLocalFixture(t, sendingSection("slack"))
 		onAlwaysOnHost(t)
-		requireTextsOfWait(t, d, func(t *testing.T, st aiLocalStatusJSON) { assert.Equal(t, "cloud", st.WhenUnavailable) })
+		requireTextsOfWait(t, d, func(t *testing.T, st aiLocalStatusJSON) {
+			assert.Equal(t, "cloud", st.WhenUnavailable)
+			assert.True(t, st.HostWaits)
+			assert.True(t, st.CloudAllowed, "the organization forbids nothing")
+		})
 	})
 	t.Run("cloud with the switch off or nothing ticked", func(t *testing.T) {
 		for ai, text := range map[string]string{
@@ -274,6 +289,20 @@ func TestAILocalStatus_ProvidersForbidden(t *testing.T) {
 				assert.False(t, st.CloudAllowed)
 				assert.True(t, st.CloudCapable)
 				assert.Equal(t, "cloud", st.WhenUnavailable, "the saved choice")
+			})
+		})
+	}
+	for name, providers := range map[string]struct{ file, env string }{
+		"the file's":        {"claude", "codex"},
+		"the environment's": {"codex", "claude"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			d, _ := aiLocalFixture(t, "  provider: "+providers.file+"\n"+sendingSection("slack"))
+			t.Setenv("WATCHTOWER_AI_PROVIDER", providers.env)
+			policytest.Set(t, only("ollama", "codex"))
+			requireTextsOfWait(t, d, func(t *testing.T, st aiLocalStatusJSON) {
+				assert.False(t, st.CloudAllowed)
+				assert.True(t, st.CloudCapable)
 			})
 		})
 	}
@@ -339,6 +368,15 @@ func TestAILocalStatus_OutageFromYesterday(t *testing.T) {
 	assert.Equal(t, "Local server isn't running · work has been going to Claude or Codex since "+from, aiLocalStatus(t).Text)
 }
 
+func TestAILocalStatus_OpensAfterMidnight(t *testing.T) {
+	d, _ := aiLocalFixture(t, stoppedOllama(t)+sendingSection("slack"))
+	now, since := todayAt(23, 50), todayAt(23, 45)
+	aiLocalNow = func() time.Time { return now }
+	saveOutage(t, d, since, now)
+	from := since.AddDate(0, 0, 1).Format("Jan 2") + ", 00:15"
+	assert.Equal(t, "Local server isn't running · work goes to Claude or Codex from "+from, aiLocalStatus(t).Text)
+}
+
 func TestAILocalStatus_SentWeek(t *testing.T) {
 	d, _ := aiLocalFixture(t, "")
 	now := time.Now()
@@ -355,20 +393,73 @@ func TestAILocalStatus_SentWeek(t *testing.T) {
 	assert.Contains(t, out, `"sent_week":2`, "also with the switch off")
 }
 
+// stderrOf returns what run writes to the process's stderr.
+func stderrOf(t *testing.T, run func()) string {
+	t.Helper()
+	log, err := os.Create(filepath.Join(t.TempDir(), "stderr"))
+	require.NoError(t, err)
+	defer log.Close()
+	old := os.Stderr
+	defer func() { os.Stderr = old }()
+	os.Stderr = log
+	run()
+	text, err := os.ReadFile(log.Name())
+	require.NoError(t, err)
+	return string(text)
+}
+
 func TestAILocalStatus_SentWeekUnreadable(t *testing.T) {
 	d, _ := aiLocalFixture(t, stoppedOllama(t)+sendingSection("slack"))
 	now := todayAt(15, 20)
 	aiLocalNow = func() time.Time { return now }
 	saveOutage(t, d, todayAt(14, 20), now)
 	require.NoError(t, d.MarkLocalWaiting("digest.channel", "", todayAt(14, 20)))
-	_, err := d.Exec(`DROP TABLE ai_local_sent`)
+	status := func() (st aiLocalStatusJSON, stderr string) {
+		stderr = stderrOf(t, func() { st = aiLocalStatus(t) })
+		assert.Nil(t, st.SentWeek)
+		assert.Empty(t, st.WorkError, "the waiting work was read")
+		return st, stderr
+	}
+	_, err := d.Exec(`ALTER TABLE ai_local_sent RENAME COLUMN at TO sent_at`)
 	require.NoError(t, err)
-	out, err := runAILocal(t, "status", "--json")
-	require.NoError(t, err)
-	assert.Contains(t, out, `"sent_week":null`)
+	st, stderr := status()
+	assert.Equal(t, "Local server isn't running", st.Text)
+	assert.Contains(t, stderr, "counting sent calls")
+
+	// The app is newer than the daemon, which has not made the tables yet:
+	// nothing can be sent, and nothing is wrong.
+	for _, table := range []string{"ai_local_outage", "ai_local_sent"} {
+		_, err = d.Exec(`DROP TABLE ` + table)
+		require.NoError(t, err)
+		if table == "ai_local_outage" {
+			_, err = d.Exec(`ALTER TABLE ai_local_sent RENAME COLUMN sent_at TO at`)
+			require.NoError(t, err)
+			var st aiLocalStatusJSON
+			assert.Empty(t, stderrOf(t, func() { st = aiLocalStatus(t) }))
+			assert.Equal(t, "Local server isn't running"+waitingSince1420, st.Text)
+		}
+	}
+	st, stderr = status()
+	assert.Empty(t, stderr)
+	assert.Equal(t, "Local server isn't running"+waitingSince1420, st.Text)
+}
+
+func TestAILocalStatus_UnreadableDatabaseClaimsNothing(t *testing.T) {
+	d, _ := aiLocalFixture(t, stoppedOllama(t)+sendingSection("slack"))
+	require.NoError(t, d.Close())
+	path := (&config.Config{ActiveWorkspace: "acme"}).DBPath()
+	require.NoError(t, os.WriteFile(path, []byte(strings.Repeat("no database ", 1000)), 0o600))
 	st := aiLocalStatus(t)
-	assert.Equal(t, "Local server isn't running"+waitingSince1420, st.Text, "without the list nothing is sent")
-	assert.Empty(t, st.WorkError, "the waiting work was read")
+	assert.Equal(t, "Local server isn't running", st.Text)
+	assert.NotEmpty(t, st.WorkError)
+	assert.Nil(t, st.SentWeek)
+	aiLocalDeps.OnBattery = func() (bool, error) { return true, nil }
+	assert.Equal(t, "Waiting for power"+workWaits, aiLocalStatus(t).Text, "this never leads to sending")
+}
+
+func TestAILocal_HelpNamesTheChoiceToSend(t *testing.T) {
+	assert.Equal(t, "Raw text of the sources chosen here goes only to a model on this Mac. While that model cannot run, "+
+		"the work waits, unless you allowed sending it to Claude or Codex.", aiLocalCmd.Long)
 }
 
 // A setting that cannot be read promises nothing, and its choice is not known.
