@@ -16,8 +16,6 @@ import (
 
 const (
 	pullTick = time.Second
-	// pullPolicyEvery is how often a running download reads the policy again.
-	pullPolicyEvery = 30 * time.Second
 	// pullRetryAfter and pullSilence hold only in the window after a sleep.
 	pullRetryAfter = 10 * time.Second // from a break to the next request
 	pullSilence    = 30 * time.Second // a stream without a line for so long is dead
@@ -59,8 +57,25 @@ type Puller struct {
 // state is a refusal: nothing was asked for. When ctx ends, the state stays
 // PullRunning, and the next Run goes on.
 func (p Puller) Run(ctx context.Context, m Model, out func(PullState)) (PullState, error) {
-	if err := p.refuse(ctx, m); err != nil {
+	// before is the download that was over when this one came, or was to be:
+	// its result is not the one to wait for. Any other one that the lock
+	// brings is followed, so a cancel in the meantime ends this one too.
+	before := ""
+	if cur, ok := readPullFile(p.Dir); ok && (cur.final() || cur.Model != m.Tag || cancelAsked(p.Dir, cur.ID)) {
+		before = cur.ID
+	}
+	if err := p.refuse(m); err != nil {
 		return PullState{}, err
+	}
+	// A download that runs already has its place on the disk.
+	diskFits := false
+	if cur, live, ok := ReadPull(p.Dir); !live {
+		if err := p.refuseDisk(ctx, m); err != nil {
+			return PullState{}, err
+		}
+		diskFits = true
+	} else if ok && !cur.final() && cur.Model != m.Tag {
+		return PullState{}, alreadyDownloading(cur.Model)
 	}
 	if p.Now == nil {
 		p.Now = time.Now
@@ -83,10 +98,7 @@ func (p Puller) Run(ctx context.Context, m Model, out func(PullState)) (PullStat
 		return PullState{}, fmt.Errorf("creating the settings folder: %w", err)
 	}
 
-	// before is the download that was over when this one came: its result is
-	// not the one to wait for.
-	before, waited := "", false
-	for {
+	for waited := false; ; waited = true {
 		unlock, free, err := p.lock(ctx, waited)
 		if err != nil {
 			return PullState{}, err
@@ -94,18 +106,27 @@ func (p Puller) Run(ctx context.Context, m Model, out func(PullState)) (PullStat
 		cur, ok := readPullFile(p.Dir)
 		if free {
 			defer unlock()
-			if ok && waited && cur.ID != before {
-				return p.takeOver(ctx, m, cur, out)
+			followed := ok && cur.ID != before
+			if followed && (cur.final() || cur.Model != m.Tag || cancelAsked(p.Dir, cur.ID)) {
+				return p.endWith(m, cur, out)
+			}
+			if !diskFits {
+				if err := p.refuseDisk(ctx, m); err != nil && followed {
+					cur.State, cur.ErrorKind, cur.Error = PullFailed, PullServer, err.Error()
+					out(cur)
+					return cur, writePullFile(p.Dir, cur)
+				} else if err != nil {
+					return PullState{}, err
+				}
+			}
+			if followed {
+				return p.download(ctx, m, cur, out)
 			}
 			return p.begin(ctx, m, cur, ok, out)
 		}
 		if ok && !cur.final() && cur.Model != m.Tag {
 			return PullState{}, alreadyDownloading(cur.Model)
 		}
-		if ok && !waited && cur.final() {
-			before = cur.ID
-		}
-		waited = true
 		switch {
 		case !ok || cur.ID == before: // the other one has not written its state yet
 			out(PullState{Model: m.Tag, State: PullRunning})
@@ -144,8 +165,8 @@ func alreadyDownloading(tag string) error {
 	return refusal(name + " is already downloading")
 }
 
-// refuse says why m cannot be downloaded to this computer.
-func (p Puller) refuse(ctx context.Context, m Model) error {
+// refuse says why m is not for this computer, whatever the disk says.
+func (p Puller) refuse(m Model) error {
 	if err := p.Allowed(); err != nil {
 		return err
 	}
@@ -165,47 +186,48 @@ func (p Puller) refuse(ctx context.Context, m Model) error {
 	if !judged[i].FitsMemory {
 		return refusal("Needs more memory than this Mac has.")
 	}
-	// What an earlier try left in Ollama takes its place on the disk already.
-	room := machine
-	if cur, ok := readPullFile(p.Dir); ok && cur.Model == m.Tag && cur.State != PullDone {
-		room.FreeBytes += cur.Done
-	}
-	if Judge(list, room, nil, "")[i].FitsDisk || Judge(list, room, p.Installed(ctx), "")[i].FitsDisk {
-		return nil
-	}
-	return refusal(m.DiskText(machine.FreeGB()))
+	return nil
 }
 
-// begin starts a download with the lock held, or goes on with a stopped one.
+// refuseDisk says that the disk is too small for m, by what is known before
+// Ollama names its own numbers (pullWorker.diskShort).
+func (p Puller) refuseDisk(ctx context.Context, m Model) error {
+	machine, err := p.Machine()
+	if err != nil {
+		return err
+	}
+	machine.Left, _ = readPullFile(p.Dir)
+	judged := Judge([]Model{m}, machine, nil, "")[0]
+	if judged.FitsDisk || Judge([]Model{m}, machine, p.Installed(ctx), "")[0].FitsDisk {
+		return nil
+	}
+	return refusal(judged.DiskText(machine.FreeGB()))
+}
+
+// begin starts a new download with the lock held.
 func (p Puller) begin(ctx context.Context, m Model, cur PullState, ok bool, out func(PullState)) (PullState, error) {
 	st := PullState{ID: newPullID(), Model: m.Tag, State: PullRunning}
 	if ok && cur.Model == m.Tag && cur.State != PullDone {
 		st.Done, st.Total = cur.Done, cur.Total // Ollama goes on from there
-		if !cur.final() && !cancelAsked(p.Dir, cur.ID) {
-			return p.download(ctx, cur, out)
-		}
 	}
 	if err := removeCancels(p.Dir); err != nil {
 		return PullState{}, err
 	}
-	return p.download(ctx, st, out)
+	return p.download(ctx, m, st, out)
 }
 
-// takeOver ends the following of cur, whose process let go of the lock: with
-// its result, or by going on in its place. A cancel comes first.
-func (p Puller) takeOver(ctx context.Context, m Model, cur PullState, out func(PullState)) (PullState, error) {
-	switch {
-	case cur.final():
-		out(cur)
-		return cur, nil
-	case cur.Model != m.Tag:
+// endWith ends the following of cur, which nobody may go on with.
+func (p Puller) endWith(m Model, cur PullState, out func(PullState)) (PullState, error) {
+	if !cur.final() && cur.Model != m.Tag {
 		return PullState{}, alreadyDownloading(cur.Model)
-	case cancelAsked(p.Dir, cur.ID):
-		cur.State = PullCancelled
-		out(cur)
-		return cur, writePullFile(p.Dir, cur)
 	}
-	return p.download(ctx, cur, out)
+	var err error
+	if !cur.final() {
+		cur.State = PullCancelled
+		err = writePullFile(p.Dir, cur)
+	}
+	out(cur)
+	return cur, err
 }
 
 // Cancel stops the download, whoever runs it, and returns its final state. A
@@ -264,8 +286,9 @@ func (p Puller) putAway(id string) error {
 }
 
 // download runs st's download with the lock held.
-func (p Puller) download(ctx context.Context, st PullState, out func(PullState)) (PullState, error) {
-	w := &pullWorker{Puller: p, out: out, st: st, saved: st, best: st.Done, last: p.Now().Round(0)}
+func (p Puller) download(ctx context.Context, m Model, st PullState, out func(PullState)) (PullState, error) {
+	w := &pullWorker{Puller: p, model: m, out: out, st: st, best: st.Done}
+	w.last = w.wall()
 	if err := writePullFile(p.Dir, st); err != nil {
 		return PullState{}, err
 	}
@@ -305,16 +328,16 @@ func (p Puller) download(ctx context.Context, st PullState, out func(PullState))
 // own: wall time since the start, sleep included, that never goes back.
 type pullWorker struct {
 	Puller
-	out  func(PullState)
-	over bool  // st is final
-	err  error // the final state could not be written
+	model Model
+	out   func(PullState)
+	over  bool  // st is final
+	err   error // the final state could not be written
 
-	st, saved PullState
-	stream    *pullStream // nil between two tries
+	st     PullState
+	stream *pullStream // nil between two tries
 
 	last    time.Time     // the wall clock at the last look
 	clock   time.Duration // the own clock at the last look
-	policy  time.Duration // the last look at the policy
 	heard   time.Duration // the stream's last line or start, or the last waking
 	moved   time.Duration // the last progress, or the last waking
 	awake   time.Duration // the end of the window after a sleep
@@ -323,6 +346,7 @@ type pullWorker struct {
 	prev    ollama.PullProgress // this stream's last line
 	best    int64               // the most bytes seen done
 	lastErr error               // the last break since the last progress
+	judged  int64               // the total the disk was last judged by
 }
 
 type pullStream struct {
@@ -356,18 +380,19 @@ func (w *pullWorker) stop() {
 	w.stream = nil
 }
 
+// wall is the time of day alone: the monotonic clock, which Sub would use
+// otherwise, stands still while the Mac sleeps.
+func (w *pullWorker) wall() time.Time { return w.Now().Round(0) }
+
 // now is the own clock's time.
-func (w *pullWorker) now() time.Duration {
-	// Round(0): the monotonic clock stands still while the Mac sleeps.
-	return w.clock + max(0, w.Now().Round(0).Sub(w.last))
-}
+func (w *pullWorker) now() time.Duration { return w.clock + max(0, w.wall().Sub(w.last)) }
 
 // look moves the clock on and notices a sleep. A stream may break before the
 // first tick after the waking, so a break looks too.
 func (w *pullWorker) look() {
 	now := w.now()
 	slept := now-w.clock > w.SleepGap
-	w.last, w.clock = w.Now().Round(0), now
+	w.last, w.clock = w.wall(), now
 	if slept {
 		w.awake = now + w.WakeWindow
 		w.heard, w.moved = now, now
@@ -388,6 +413,29 @@ func (w *pullWorker) line(line ollama.PullProgress) {
 	if line.Total > 0 {
 		w.st.Done, w.st.Total = line.Done, line.Total
 	}
+	if err := w.diskShort(line); err != nil {
+		w.fail(err)
+	}
+}
+
+// diskShort judges the disk by Ollama's own numbers, once they are there: what
+// an earlier try left may be gone from Ollama. Later only another big part
+// counts: the total grows with each part, and the bytes that come in take
+// their space themselves.
+func (w *pullWorker) diskShort(line ollama.PullProgress) error {
+	const bigPart = bytesPerGB
+	if line.Done >= line.Total || w.judged > 0 && line.Total-w.judged < bigPart {
+		return nil
+	}
+	w.judged = line.Total
+	machine, err := w.Machine()
+	if err != nil {
+		return nil //nolint:nilerr // it was read a moment ago; a full disk Ollama reports itself
+	}
+	if need := needsFree(line.Total - line.Done); machine.FreeBytes < need {
+		return refusal(diskText(w.model.Name, gbUp(need), machine.FreeGB()))
+	}
+	return nil
 }
 
 // checking: all bytes are there, and Ollama checks and stores them.
@@ -414,12 +462,9 @@ func (w *pullWorker) tick(ctx context.Context) {
 		w.end(PullCancelled, "", "")
 		return
 	}
-	if w.clock-w.policy >= pullPolicyEvery {
-		w.policy = w.clock
-		if err := w.Allowed(); err != nil {
-			w.end(PullFailed, PullPolicy, err.Error())
-			return
-		}
+	if err := w.Allowed(); err != nil {
+		w.end(PullFailed, PullPolicy, err.Error())
+		return
 	}
 	if w.stream != nil && w.inWindow() && w.clock-w.heard >= pullSilence && !checking(w.prev) {
 		w.stop()
@@ -440,8 +485,10 @@ func (w *pullWorker) tick(ctx context.Context) {
 	if w.over {
 		return
 	}
-	if w.st != w.saved && writePullFile(w.Dir, w.st) == nil {
-		w.saved = w.st // a write that failed is tried again at the next tick
+	// Also a file that was damaged meanwhile: a cancel needs its id. A write
+	// that fails is tried again at the next tick.
+	if saved, ok := readPullFile(w.Dir); !ok || saved != w.st {
+		_ = writePullFile(w.Dir, w.st)
 	}
 	w.out(w.st)
 }
@@ -473,11 +520,14 @@ func (w *pullWorker) finish(state, kind, text string) (PullState, error) {
 
 func pullFailure(err error) (kind, text string) {
 	var said *ollama.PullError
+	var own refusal
 	switch {
 	case errors.Is(err, errStalled):
 		return PullStalled, errStalled.Error()
+	case errors.As(err, &own):
+		return PullServer, own.Error()
 	case !errors.As(err, &said):
-		return PullOther, localonly.ReasonOf(ollama.AnswerOf(err)).Text()
+		return PullServer, localonly.ReasonOf(ollama.AnswerOf(err)).Text()
 	case offline(said.Message):
 		return PullOffline, said.Message
 	}

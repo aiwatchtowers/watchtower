@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 
@@ -55,6 +56,7 @@ func runAILocalModels(cmd *cobra.Command, _ []string) error {
 	if err != nil {
 		return err
 	}
+	machine.Left, _, _ = localsetup.ReadPull(filepath.Dir(localOnlyPath()))
 
 	got := aiLocalModelsJSON{
 		Server:   file.cfg.AI.OllamaURL,

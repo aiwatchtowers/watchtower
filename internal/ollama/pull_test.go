@@ -108,6 +108,30 @@ func TestPull_AnAddressElsewhereGetsNoRequest(t *testing.T) {
 	require.Zero(t, requests.Load())
 }
 
+func TestPull_FollowsNoRedirect(t *testing.T) {
+	var elsewhere atomic.Int64
+	for _, status := range []int{http.StatusFound, http.StatusTemporaryRedirect} {
+		other := handlerServer(func(w http.ResponseWriter, _ *http.Request) {
+			elsewhere.Add(1)
+			_, _ = io.WriteString(w, `{"status":"success"}`)
+		})(t)
+		url := handlerServer(func(w http.ResponseWriter, r *http.Request) {
+			http.Redirect(w, r, other+"/api/pull", status)
+		})(t)
+		require.Error(t, Pull(context.Background(), url, "acme:1b", func(PullProgress) {}))
+		require.Zero(t, elsewhere.Load())
+	}
+}
+
+func TestPull_NeverUsesAProxy(t *testing.T) {
+	for _, host := range []string{"LOCALHOST", "localhost", "127.0.0.1"} {
+		seen := useProxy(t)
+		url := strings.Replace(pullServer(http.StatusOK, `{"status":"success"}`)(t), "127.0.0.1", host, 1)
+		require.NoError(t, Pull(context.Background(), url, "acme:1b", func(PullProgress) {}), host)
+		require.Zero(t, seen.Load(), host)
+	}
+}
+
 func TestPull_ACancelEndsASilentStream(t *testing.T) {
 	reached := make(chan struct{})
 	url := handlerServer(func(w http.ResponseWriter, r *http.Request) {

@@ -81,14 +81,18 @@ func runAILocalPull(cmd *cobra.Command, args []string) error {
 		fmt.Fprintln(cmd.OutOrStdout()) // the progress stays on one line
 	}
 	switch {
+	case st.State == localsetup.PullDone:
+		// Ollama has the model, also when that could not be written down.
+		if err != nil {
+			fmt.Fprintln(cmd.ErrOrStderr(), err)
+		}
+		return nil
 	case errors.Is(err, context.Canceled):
 		return &exitCodeError{code: 1, err: errQuietExit}
 	case err != nil:
 		return err
-	case st.State != localsetup.PullDone:
-		return &exitCodeError{code: 1, err: errQuietExit}
 	}
-	return nil
+	return &exitCodeError{code: 1, err: errQuietExit}
 }
 
 func newAILocalPuller(dir string) (localsetup.Puller, error) {

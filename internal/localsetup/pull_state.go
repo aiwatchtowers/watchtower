@@ -28,7 +28,8 @@ const (
 	PullOffline = "offline" // no internet connection
 	PullStalled = "stalled" // no progress for Puller.Stall
 	PullPolicy  = "policy"  // the organization turned local AI off
-	PullOther   = "other"
+	PullServer  = "server"  // what we found out ourselves, in our words
+	PullOther   = "other"   // anything else, in Ollama's words
 )
 
 // PullState is the one model download of this computer, the last one when none

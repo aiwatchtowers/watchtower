@@ -272,7 +272,7 @@ func TestPull_StreamClosesThenContinues(t *testing.T) {
 	c := r.request()
 	c.line("pulling a", 43, 100)
 	r.breaks(c, errCut)
-	r.failed(PullOther, "Local server gives no valid answer")
+	r.failed(PullServer, "Local server gives no valid answer")
 	assert.Equal(t, int64(43), r.st.Done)
 
 	again := r.run()
@@ -397,18 +397,18 @@ func TestPull_RefusesMemoryAndDisk(t *testing.T) {
 		left      *PullState // by an earlier try
 		want      string     // "": not refused
 	}{
-		"47 GB of memory":         {model: muse(t), machine: Machine{47, plenty}, want: "No tested model fits this Mac"},
-		"the other one would fit": {model: qwen, machine: Machine{48, plenty}, want: "Needs more memory than this Mac has."},
-		"28 GB free": {model: muse(t), machine: Machine{48, 28 * gb},
+		"47 GB of memory":         {model: muse(t), machine: Machine{MemoryGB: 47, FreeBytes: plenty}, want: "No tested model fits this Mac"},
+		"the other one would fit": {model: qwen, machine: Machine{MemoryGB: 48, FreeBytes: plenty}, want: "Needs more memory than this Mac has."},
+		"28 GB free": {model: muse(t), machine: Machine{MemoryGB: 48, FreeBytes: 28 * gb},
 			want: "Muse Glimmer 1.5 needs 29 GB of free space, and this Mac has 28 GB."},
-		"29 GB free":          {model: muse(t), machine: Machine{48, 29 * gb}},
-		"28 GB and installed": {model: muse(t), machine: Machine{48, 28 * gb}, installed: []string{museTag}},
-		"9 GB are there already": {model: muse(t), machine: Machine{48, 20 * gb},
+		"29 GB free":          {model: muse(t), machine: Machine{MemoryGB: 48, FreeBytes: 29 * gb}},
+		"28 GB and installed": {model: muse(t), machine: Machine{MemoryGB: 48, FreeBytes: 28 * gb}, installed: []string{museTag}},
+		"9 GB are there already": {model: muse(t), machine: Machine{MemoryGB: 48, FreeBytes: 20 * gb},
 			left: &PullState{State: PullRunning, Done: 9 * gb, Total: 19 * gb}},
-		"9 GB of another model": {model: muse(t), machine: Machine{48, 20 * gb},
+		"9 GB of another model": {model: muse(t), machine: Machine{MemoryGB: 48, FreeBytes: 20 * gb},
 			left: &PullState{Model: qwenTag, State: PullRunning, Done: 9 * gb, Total: 36 * gb},
 			want: "Muse Glimmer 1.5 needs 29 GB of free space, and this Mac has 20 GB."},
-		"was done and deleted": {model: muse(t), machine: Machine{48, 20 * gb},
+		"was done and deleted": {model: muse(t), machine: Machine{MemoryGB: 48, FreeBytes: 20 * gb},
 			left: &PullState{State: PullDone, Done: 19 * gb, Total: 19 * gb},
 			want: "Muse Glimmer 1.5 needs 29 GB of free space, and this Mac has 20 GB."},
 	} {
@@ -457,7 +457,6 @@ func TestPull_PolicyInTheMiddle(t *testing.T) {
 	c := r.request()
 	r.seconds(10)
 	r.forbid()
-	r.seconds(19)
 	assert.Equal(t, PullFailed, r.tick(time.Second).State)
 	r.failed(PullPolicy, "Local AI is turned off by your organization")
 	<-c.gone

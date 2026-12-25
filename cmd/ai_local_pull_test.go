@@ -214,6 +214,66 @@ func TestAILocalPull_RefusedUnderAnAgent(t *testing.T) {
 	noPullFiles(t)
 }
 
+func TestAILocalPull_ForbiddenInTheMiddle(t *testing.T) {
+	aiLocalFixture(t, "")
+	onMachine(t, localsetup.Machine{MemoryGB: 64, FreeBytes: 413 * diskGB}, nil)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.ReadAll(r.Body) // else the server does not notice that the client is gone
+		_, _ = io.WriteString(w, `{"status":"pulling a","digest":"a","total":100,"completed":7}`+"\n")
+		w.(http.Flusher).Flush()
+		policytest.Set(t, map[string]any{policy.KeyAllowedAIProviders: []any{"claude"}})
+		<-r.Context().Done()
+	}))
+	t.Cleanup(srv.Close)
+	t.Setenv("WATCHTOWER_AI_OLLAMA_URL", srv.URL)
+	out, err := runAILocal(t, "pull", museTag, "--json")
+	require.ErrorIs(t, err, errQuietExit)
+	states := pullStates(t, out)
+	last := states[len(states)-1]
+	assert.Equal(t, "failed", last.State)
+	assert.Equal(t, "policy", last.ErrorKind)
+	assert.Equal(t, "Local AI is turned off by your organization", last.Error)
+}
+
+// The model is in Ollama, so the last line and the exit both say done.
+func TestAILocalPull_DoneThatCannotBeWrittenDown(t *testing.T) {
+	aiLocalFixture(t, "")
+	onMachine(t, localsetup.Machine{MemoryGB: 64, FreeBytes: 413 * diskGB}, nil)
+	dir := filepath.Dir(flagConfig)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		assert.NoError(t, os.Chmod(dir, 0o500))
+		_, _ = io.WriteString(w, pullDone)
+	}))
+	t.Cleanup(srv.Close)
+	t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
+	t.Setenv("WATCHTOWER_AI_OLLAMA_URL", srv.URL)
+	out, errOut, err := runRootCmd(t, aiLocalCmds, "ai", "local", "pull", museTag, "--json")
+	require.NoError(t, err)
+	states := pullStates(t, out)
+	assert.Equal(t, "done", states[len(states)-1].State)
+	assert.Contains(t, errOut, "ai-local-pull.json")
+}
+
+// `ai local models` and `ai local pull` judge the disk by one rule.
+func TestAILocalPull_TheListAgreesAboutAStoppedDownload(t *testing.T) {
+	for free, fits := range map[int64]bool{20: true, 19: false} {
+		aiLocalFixture(t, "")
+		onMachine(t, localsetup.Machine{MemoryGB: 64, FreeBytes: free * diskGB}, nil)
+		pullOllama(t, pullDone, "")
+		require.NoError(t, os.WriteFile(filepath.Join(filepath.Dir(flagConfig), "ai-local-pull.json"),
+			[]byte(`{"id":"0123456789abcdef","model":"muse-glimmer-1.5:30b","state":"running","done":9000000000,"total":19000000000}`), 0o600))
+		m := aiLocalModels(t).Models[0]
+		assert.Equal(t, 20, m.NeedsFreeGB)
+		assert.Equal(t, fits, m.FitsDisk)
+		_, err := runAILocal(t, "pull", museTag, "--json")
+		if fits {
+			require.NoError(t, err)
+		} else {
+			require.EqualError(t, err, "Muse Glimmer 1.5 needs 20 GB of free space, and this Mac has 19 GB.")
+		}
+	}
+}
+
 // The app is gone, so nobody reads the lines any more: the process ends at the
 // next one, also while Ollama says nothing, and leaves a stopped download.
 func TestAILocalPull_ProcessEndsWhenTheParentDies(t *testing.T) {
