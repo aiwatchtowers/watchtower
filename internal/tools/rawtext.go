@@ -279,16 +279,18 @@ func hideTrack(call Call, t *db.Track) {
 	}
 }
 
-// HideWatchInstruction replaces the instruction of a track bound to a watch
-// recipe with KeptOnThisMac's text when the recipe may read a hidden source, and
-// returns those sources: its script words the instruction, so it can quote what
-// it read. An instruction the owner wrote for a track of no recipe stays.
+// HideWatchInstruction replaces the instruction of a track with KeptOnThisMac's
+// text when the watch recipe behind it may read a hidden source, and returns
+// those sources: its script words the instruction, so it can quote what it read.
+// A track of no recipe counts as reading every source: only a custom track has an
+// instruction, and that of a deleted recipe stays on its track with nothing left
+// to tell what the recipe read.
 func HideWatchInstruction(t *db.Track, recipeSources func(automationID int64) []string, hidden []string) []string {
-	if t.AutomationID == 0 || t.Instruction == "" {
+	if t.Instruction == "" {
 		return nil
 	}
 	sources := AllLocalSources()
-	if recipeSources != nil {
+	if t.AutomationID != 0 && recipeSources != nil {
 		sources = recipeSources(t.AutomationID)
 	}
 	var kept []string

@@ -181,7 +181,8 @@ func contains(list []string, s string) bool {
 }
 
 // A watch's instruction is hidden only while its recipe may read a ticked
-// source, and the reader is told so. Without the recipes' sources any counts.
+// source, and the reader is told so. Without the recipes' sources any counts,
+// and so does it without the recipe: track 10 may be the track of a deleted one.
 func TestRaw_WatchInstruction(t *testing.T) {
 	f := newRawFixture(t)
 	read := func(id string) string {
@@ -192,12 +193,16 @@ func TestRaw_WatchInstruction(t *testing.T) {
 	f.ticked = AllLocalSources()
 	assert.Contains(t, read("6"), KeptOnThisMac(config.LocalOnlyEmail))
 	assert.Contains(t, read("8"), "watch the refund")
-	assert.Contains(t, read("10"), "watch the invoice")
+	assert.NotContains(t, read("10"), "watch the invoice")
+	assert.Contains(t, read("10"), KeptOnThisMac(AllLocalSources()...))
 	f.reg.SetRecipeSources(nil)
 	assert.NotContains(t, read("8"), "watch the refund")
-	assert.Contains(t, read("10"), "watch the invoice")
+	assert.NotContains(t, read("10"), "watch the invoice")
+	f.ticked = []string{config.LocalOnlyMeetings}
+	assert.NotContains(t, read("10"), "watch the invoice", "any one source is enough")
 	f.ticked = nil
 	assert.Contains(t, read("6"), watchMarker)
+	assert.Contains(t, read("10"), "watch the invoice")
 }
 
 // Every trigger the Inbox can hold is classified; an unknown one is hidden while

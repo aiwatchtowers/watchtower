@@ -60,7 +60,7 @@ While Slack, Email or Meetings is ticked under **On This Mac Only**, a recipe st
 
 Text a recipe saves with `state.set` keeps its source. When a later run gets it back with `state.get` or `state.all`, that counts as reading the source, so the same steps fail. Dates, times, numbers and yes/no values don't count. A value saved before this rule counts as any source the recipe may read or could read in an earlier run, until the recipe saves it again.
 
-If a watch you changed in the chat may read a ticked source, or could before you changed it, chats and agents that open its track don't see the watch instruction, since it may quote that text. You still see it on the track, and the scan still uses it.
+If a watch you changed in the chat may read a ticked source, or could before you changed it, chats and agents that open its track don't see the watch instruction, since it may quote that text. The same goes for a track whose watch was deleted, while any source is ticked. You still see the instruction on the track, and the scan still uses it.
 
 **When the local model is away**, a run whose `llm()` step needs it fails and is not repeated on its own, a scheduled one included. That holds on your Mac and on an [always-on host](../start/always-on-host.md). Start the model, then press **Rerun** in the automation's **History**.
 

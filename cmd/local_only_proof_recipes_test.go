@@ -341,6 +341,45 @@ func TestLocalOnlyProof_WatchInstructionAfterThePermissionIsGone(t *testing.T) {
 	}
 }
 
+// The track of a watch outlives its recipe and keeps the last instruction, with
+// nothing left to tell what the recipe read.
+func TestLocalOnlyProof_WatchInstructionAfterTheRecipeIsGone(t *testing.T) {
+	for name, remove := range map[string]func(t *testing.T, e *proofEnv, a *db.Automation){
+		"file removed": func(t *testing.T, e *proofEnv, a *db.Automation) {
+			require.NoError(t, os.Remove(a.Path))
+			_, err := automations.NewIndexer(e.d, e.ws, automations.RealClock{}).RescanPersonal(t.Context())
+			require.NoError(t, err)
+			_, err = e.d.UnbindRemovedWatchTracks()
+			require.NoError(t, err)
+		},
+		"deleted": func(t *testing.T, e *proofEnv, a *db.Automation) { require.NoError(t, e.d.DeleteIdleAutomation(a.ID)) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newProofEnv(t, proofRun{provider: "claude", ticked: proofSources}, nil)
+			id := scanMine(t, e, scansWhatItRead(e))
+			tr, err := e.d.GetTrackByID(id)
+			require.NoError(t, err)
+			a, err := e.d.GetAutomation(tr.AutomationID)
+			require.NoError(t, err)
+			remove(t, e, a)
+			tr, err = e.d.GetTrackByID(id)
+			require.NoError(t, err)
+			require.Zero(t, tr.AutomationID)
+			require.Subset(t, marksIn(tr.Instruction), readBy, "the owner's screen shows it")
+			calls := []toolUse{{"get_track", fmt.Sprintf(`{"id":%d}`, id)}, {"list_tracks", `{}`}}
+			for _, text := range mcpResults(t, calls, "--config", flagConfig) {
+				assert.Contains(t, text, "Refund decision")
+				assert.Empty(t, marksIn(text))
+				assert.Contains(t, text, "kept on this Mac")
+			}
+			e.tick(t, proofRun{provider: "claude"})
+			for _, text := range mcpResults(t, calls, "--config", flagConfig) {
+				assert.Subset(t, marksIn(text), readBy, "nothing is ticked")
+			}
+		})
+	}
+}
+
 // The recipe Watchtower writes for a watch reads nothing raw: its instruction is
 // the owner's own words and stays readable.
 func TestLocalOnlyProof_OwnWatchInstructionStaysReadable(t *testing.T) {
