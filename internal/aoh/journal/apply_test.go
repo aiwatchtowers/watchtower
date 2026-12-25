@@ -296,6 +296,17 @@ func TestAOHApplyMarksIdeas(t *testing.T) {
 	mustExec(t, p, `UPDATE idea_mentions SET idea_id = 2 WHERE id = 1`)
 	applyAll(t, a, atAOH, send(t, testWriter(p), s))
 	assert.Equal(t, []int{1, 1}, []int{marked("idea:1"), marked("idea:2")}, "the idea a quote left and the one it joined")
+
+	mustExec(t, a, `DELETE FROM kb_dirty`)
+	mustExec(t, p, `DELETE FROM idea_mentions WHERE id = 1`)
+	applyAll(t, a, atAOH, send(t, testWriter(p), s))
+	assert.Equal(t, []int{0, 1}, []int{marked("idea:1"), marked("idea:2")}, "a deleted quote")
+
+	mustExec(t, a, `DELETE FROM kb_dirty`)
+	mustExec(t, p, `DELETE FROM ideas WHERE id = 1`)
+	applyAll(t, a, atAOH, send(t, testWriter(p), s))
+	assert.Equal(t, []int{1, 0}, []int{marked("idea:1"), marked("idea:2")}, "a deleted idea")
+	assert.Zero(t, count(t, a, `SELECT COUNT(*) FROM handback_log`), "applied rows never log: no echo")
 }
 
 func TestAOHHostScopedRowsNeverCollide(t *testing.T) {
