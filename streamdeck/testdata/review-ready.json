@@ -1,0 +1,323 @@
+{
+  "about": "Shared by the Swift and the Node tests: which reviews the Stream Deck may approve (docs/superpowers/specs/2026-12-25-stream-deck-reviews-design.md, section 1, rule 3). Every case is an open review with a readable payload and no questions. row is its spec_reviews row, or null when it has none; ledger and open_items are the text exactly as the database stores it. deck is what the deck makes of it. ready: the deck shows Approve, and the Mac accepts the press. open: the deck shows Open on Mac with \"The review has open points.\"; the loop ended early, or a ledger entry is not resolved. other: the deck shows Open on Mac with \"Look at this review on your Mac.\"; there is no finished loop, or the row cannot be read. The Mac refuses a press on an open and on an other review alike.",
+  "cases": [
+    {
+      "name": "spec: settled, every entry resolved",
+      "doc_type": "spec",
+      "row": {
+        "status": "done",
+        "loop": "owner",
+        "loop_end": "settled",
+        "ledger": "[{\"key\":\"bs1\",\"kind\":\"blind_spot\",\"text\":\"The document does not say what happens after a restart.\",\"note\":\"\",\"round\":1,\"reply\":{\"key\":\"bs1\",\"reply\":\"fixed\",\"note\":\"Added to the text.\"},\"severity\":\"major\",\"verdict\":\"resolved\",\"verdict_note\":\"\",\"settled\":2},{\"key\":\"da1\",\"kind\":\"decided_alone\",\"text\":\"The retry limit is five.\",\"note\":\"\",\"round\":1,\"reply\":{\"key\":\"da1\",\"reply\":\"fixed\",\"note\":\"Added to the text.\"},\"severity\":\"major\",\"verdict\":\"resolved\",\"verdict_note\":\"\",\"settled\":2}]",
+        "open_items": "[]"
+      },
+      "deck": "ready"
+    },
+    {
+      "name": "spec: settled, the ledger is an empty string",
+      "doc_type": "spec",
+      "row": {
+        "status": "done",
+        "loop": "owner",
+        "loop_end": "settled",
+        "ledger": "",
+        "open_items": ""
+      },
+      "deck": "ready"
+    },
+    {
+      "name": "spec: settled, the ledger is an empty list",
+      "doc_type": "spec",
+      "row": {
+        "status": "done",
+        "loop": "owner",
+        "loop_end": "settled",
+        "ledger": "[]",
+        "open_items": "[]"
+      },
+      "deck": "ready"
+    },
+    {
+      "name": "plan: settled, every entry resolved",
+      "doc_type": "plan",
+      "row": {
+        "status": "done",
+        "loop": "owner",
+        "loop_end": "settled",
+        "ledger": "[{\"key\":\"bs1\",\"kind\":\"blind_spot\",\"text\":\"The document does not say what happens after a restart.\",\"note\":\"\",\"round\":1,\"reply\":{\"key\":\"bs1\",\"reply\":\"fixed\",\"note\":\"Added to the text.\"},\"severity\":\"major\",\"verdict\":\"resolved\",\"verdict_note\":\"\",\"settled\":2},{\"key\":\"da1\",\"kind\":\"decided_alone\",\"text\":\"The retry limit is five.\",\"note\":\"\",\"round\":1,\"reply\":{\"key\":\"da1\",\"reply\":\"fixed\",\"note\":\"Added to the text.\"},\"severity\":\"major\",\"verdict\":\"resolved\",\"verdict_note\":\"\",\"settled\":2}]",
+        "open_items": "[]"
+      },
+      "deck": "ready"
+    },
+    {
+      "name": "plan: settled, the ledger is an empty string",
+      "doc_type": "plan",
+      "row": {
+        "status": "done",
+        "loop": "owner",
+        "loop_end": "settled",
+        "ledger": "",
+        "open_items": ""
+      },
+      "deck": "ready"
+    },
+    {
+      "name": "plan: settled, the ledger is an empty list",
+      "doc_type": "plan",
+      "row": {
+        "status": "done",
+        "loop": "owner",
+        "loop_end": "settled",
+        "ledger": "[]",
+        "open_items": "[]"
+      },
+      "deck": "ready"
+    },
+    {
+      "name": "design: no review row",
+      "doc_type": "design",
+      "row": null,
+      "deck": "ready"
+    },
+    {
+      "name": "other: no review row",
+      "doc_type": "other",
+      "row": null,
+      "deck": "ready"
+    },
+    {
+      "name": "spec: settled, one entry disputed",
+      "doc_type": "spec",
+      "row": {
+        "status": "done",
+        "loop": "owner",
+        "loop_end": "settled",
+        "ledger": "[{\"key\":\"bs1\",\"kind\":\"blind_spot\",\"text\":\"The document does not say what happens after a restart.\",\"note\":\"\",\"round\":1,\"reply\":{\"key\":\"bs1\",\"reply\":\"fixed\",\"note\":\"Added to the text.\"},\"severity\":\"major\",\"verdict\":\"resolved\",\"verdict_note\":\"\",\"settled\":2},{\"key\":\"da1\",\"kind\":\"decided_alone\",\"text\":\"The retry limit is five.\",\"note\":\"\",\"round\":1,\"reply\":{\"key\":\"da1\",\"reply\":\"disagree\",\"note\":\"The queue is empty after a restart.\"},\"severity\":\"major\",\"verdict\":\"disputed\",\"verdict_note\":\"A limit of five is not enough for a slow network.\",\"settled\":2}]",
+        "open_items": "[]"
+      },
+      "deck": "open"
+    },
+    {
+      "name": "spec: settled, one entry unsettled",
+      "doc_type": "spec",
+      "row": {
+        "status": "done",
+        "loop": "owner",
+        "loop_end": "settled",
+        "ledger": "[{\"key\":\"bs1\",\"kind\":\"blind_spot\",\"text\":\"The document does not say what happens after a restart.\",\"note\":\"\",\"round\":1,\"reply\":{\"key\":\"bs1\",\"reply\":\"fixed\",\"note\":\"Added to the text.\"},\"severity\":\"major\",\"verdict\":\"resolved\",\"verdict_note\":\"\",\"settled\":2},{\"key\":\"da1\",\"kind\":\"decided_alone\",\"text\":\"The retry limit is five.\",\"note\":\"\",\"round\":1,\"reply\":{\"key\":\"da1\",\"reply\":\"fixed\",\"note\":\"Added to the text.\"},\"severity\":\"major\",\"verdict\":\"unsettled\",\"verdict_note\":\"The author did not answer\",\"settled\":2}]",
+        "open_items": "[]"
+      },
+      "deck": "open"
+    },
+    {
+      "name": "spec: settled, an entry without a verdict",
+      "doc_type": "spec",
+      "row": {
+        "status": "done",
+        "loop": "owner",
+        "loop_end": "settled",
+        "ledger": "[{\"key\":\"bs1\",\"kind\":\"blind_spot\",\"text\":\"The document does not say what happens after a restart.\",\"note\":\"\",\"round\":1,\"reply\":{\"key\":\"bs1\",\"reply\":\"fixed\",\"note\":\"Added to the text.\"},\"severity\":\"major\",\"verdict\":\"resolved\",\"verdict_note\":\"\",\"settled\":2},{\"key\":\"da1\",\"kind\":\"decided_alone\",\"text\":\"The retry limit is five.\",\"note\":\"\",\"round\":1,\"reply\":{\"key\":\"da1\",\"reply\":\"fixed\",\"note\":\"Added to the text.\"},\"severity\":\"major\",\"verdict_note\":\"\",\"settled\":2}]",
+        "open_items": "[]"
+      },
+      "deck": "open"
+    },
+    {
+      "name": "spec: the loop ended early (stalled), empty ledger",
+      "doc_type": "spec",
+      "row": {
+        "status": "done",
+        "loop": "owner",
+        "loop_end": "stalled",
+        "ledger": "",
+        "open_items": ""
+      },
+      "deck": "open"
+    },
+    {
+      "name": "spec: the loop ended early (cap), empty ledger",
+      "doc_type": "spec",
+      "row": {
+        "status": "done",
+        "loop": "owner",
+        "loop_end": "cap",
+        "ledger": "",
+        "open_items": ""
+      },
+      "deck": "open"
+    },
+    {
+      "name": "spec: the loop ended early (reviewer_failed), empty ledger",
+      "doc_type": "spec",
+      "row": {
+        "status": "done",
+        "loop": "owner",
+        "loop_end": "reviewer_failed",
+        "ledger": "",
+        "open_items": ""
+      },
+      "deck": "open"
+    },
+    {
+      "name": "spec: no review row",
+      "doc_type": "spec",
+      "row": null,
+      "deck": "other"
+    },
+    {
+      "name": "spec: the review is queued",
+      "doc_type": "spec",
+      "row": {
+        "status": "queued",
+        "loop": "owner",
+        "loop_end": "settled",
+        "ledger": "",
+        "open_items": ""
+      },
+      "deck": "other"
+    },
+    {
+      "name": "spec: the review is running",
+      "doc_type": "spec",
+      "row": {
+        "status": "running",
+        "loop": "owner",
+        "loop_end": "settled",
+        "ledger": "",
+        "open_items": ""
+      },
+      "deck": "other"
+    },
+    {
+      "name": "spec: the review is failed",
+      "doc_type": "spec",
+      "row": {
+        "status": "failed",
+        "loop": "owner",
+        "loop_end": "settled",
+        "ledger": "",
+        "open_items": ""
+      },
+      "deck": "other"
+    },
+    {
+      "name": "spec: the review is skipped",
+      "doc_type": "spec",
+      "row": {
+        "status": "skipped",
+        "loop": "owner",
+        "loop_end": "settled",
+        "ledger": "",
+        "open_items": ""
+      },
+      "deck": "other"
+    },
+    {
+      "name": "spec: a plain review, no loop",
+      "doc_type": "spec",
+      "row": {
+        "status": "done",
+        "loop": "",
+        "loop_end": "",
+        "ledger": "",
+        "open_items": ""
+      },
+      "deck": "other"
+    },
+    {
+      "name": "spec: the loop has no end",
+      "doc_type": "spec",
+      "row": {
+        "status": "done",
+        "loop": "owner",
+        "loop_end": "",
+        "ledger": "",
+        "open_items": ""
+      },
+      "deck": "other"
+    },
+    {
+      "name": "design: a review row",
+      "doc_type": "design",
+      "row": {
+        "status": "done",
+        "loop": "owner",
+        "loop_end": "settled",
+        "ledger": "[{\"key\":\"bs1\",\"kind\":\"blind_spot\",\"text\":\"The document does not say what happens after a restart.\",\"note\":\"\",\"round\":1,\"reply\":{\"key\":\"bs1\",\"reply\":\"fixed\",\"note\":\"Added to the text.\"},\"severity\":\"major\",\"verdict\":\"resolved\",\"verdict_note\":\"\",\"settled\":2},{\"key\":\"da1\",\"kind\":\"decided_alone\",\"text\":\"The retry limit is five.\",\"note\":\"\",\"round\":1,\"reply\":{\"key\":\"da1\",\"reply\":\"fixed\",\"note\":\"Added to the text.\"},\"severity\":\"major\",\"verdict\":\"resolved\",\"verdict_note\":\"\",\"settled\":2}]",
+        "open_items": "[]"
+      },
+      "deck": "other"
+    },
+    {
+      "name": "spec: the ledger is not JSON",
+      "doc_type": "spec",
+      "row": {
+        "status": "done",
+        "loop": "owner",
+        "loop_end": "settled",
+        "ledger": "not json",
+        "open_items": "[]"
+      },
+      "deck": "other"
+    },
+    {
+      "name": "spec: the ledger is an object",
+      "doc_type": "spec",
+      "row": {
+        "status": "done",
+        "loop": "owner",
+        "loop_end": "settled",
+        "ledger": "{}",
+        "open_items": "[]"
+      },
+      "deck": "other"
+    },
+    {
+      "name": "spec: the ledger is a list of strings",
+      "doc_type": "spec",
+      "row": {
+        "status": "done",
+        "loop": "owner",
+        "loop_end": "settled",
+        "ledger": "[\"x\"]",
+        "open_items": "[]"
+      },
+      "deck": "other"
+    },
+    {
+      "name": "spec: the open items are not JSON",
+      "doc_type": "spec",
+      "row": {
+        "status": "done",
+        "loop": "owner",
+        "loop_end": "settled",
+        "ledger": "[{\"key\":\"bs1\",\"kind\":\"blind_spot\",\"text\":\"The document does not say what happens after a restart.\",\"note\":\"\",\"round\":1,\"reply\":{\"key\":\"bs1\",\"reply\":\"fixed\",\"note\":\"Added to the text.\"},\"severity\":\"major\",\"verdict\":\"resolved\",\"verdict_note\":\"\",\"settled\":2},{\"key\":\"da1\",\"kind\":\"decided_alone\",\"text\":\"The retry limit is five.\",\"note\":\"\",\"round\":1,\"reply\":{\"key\":\"da1\",\"reply\":\"fixed\",\"note\":\"Added to the text.\"},\"severity\":\"major\",\"verdict\":\"resolved\",\"verdict_note\":\"\",\"settled\":2}]",
+        "open_items": "not json"
+      },
+      "deck": "other"
+    },
+    {
+      "name": "spec: the open items are an object",
+      "doc_type": "spec",
+      "row": {
+        "status": "done",
+        "loop": "owner",
+        "loop_end": "settled",
+        "ledger": "[{\"key\":\"bs1\",\"kind\":\"blind_spot\",\"text\":\"The document does not say what happens after a restart.\",\"note\":\"\",\"round\":1,\"reply\":{\"key\":\"bs1\",\"reply\":\"fixed\",\"note\":\"Added to the text.\"},\"severity\":\"major\",\"verdict\":\"resolved\",\"verdict_note\":\"\",\"settled\":2},{\"key\":\"da1\",\"kind\":\"decided_alone\",\"text\":\"The retry limit is five.\",\"note\":\"\",\"round\":1,\"reply\":{\"key\":\"da1\",\"reply\":\"fixed\",\"note\":\"Added to the text.\"},\"severity\":\"major\",\"verdict\":\"resolved\",\"verdict_note\":\"\",\"settled\":2}]",
+        "open_items": "{}"
+      },
+      "deck": "other"
+    },
+    {
+      "name": "spec: the open items are a list of strings",
+      "doc_type": "spec",
+      "row": {
+        "status": "done",
+        "loop": "owner",
+        "loop_end": "settled",
+        "ledger": "[{\"key\":\"bs1\",\"kind\":\"blind_spot\",\"text\":\"The document does not say what happens after a restart.\",\"note\":\"\",\"round\":1,\"reply\":{\"key\":\"bs1\",\"reply\":\"fixed\",\"note\":\"Added to the text.\"},\"severity\":\"major\",\"verdict\":\"resolved\",\"verdict_note\":\"\",\"settled\":2},{\"key\":\"da1\",\"kind\":\"decided_alone\",\"text\":\"The retry limit is five.\",\"note\":\"\",\"round\":1,\"reply\":{\"key\":\"da1\",\"reply\":\"fixed\",\"note\":\"Added to the text.\"},\"severity\":\"major\",\"verdict\":\"resolved\",\"verdict_note\":\"\",\"settled\":2}]",
+        "open_items": "[\"x\"]"
+      },
+      "deck": "other"
+    }
+  ]
+}
