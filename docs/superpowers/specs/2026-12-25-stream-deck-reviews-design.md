@@ -2,7 +2,7 @@
 
 **Status:** in review
 **Targets:** #3583 (Stream Deck), #3590 (this spec)
-**Mockup:** `docs/design/mockups/stream-deck-reviews/` (approved in ask #3084)
+**Mockup:** `docs/design/mockups/stream-deck-reviews/` (approved in ask #3084; `boards-2.png` there adds the text from review round 2)
 **Builds on:** `docs/superpowers/specs/2026-12-25-stream-deck-answers-design.md` ("the answers spec"), which is in main
 
 ## 1. What and why
@@ -23,13 +23,13 @@ An ask is **ready for the deck** when all of these hold:
    - `spec` or `plan`: its `spec_reviews` row has `status = 'done'`, `loop = 'owner'`, `loop_end = 'settled'`, and every entry of its `ledger` has the verdict `resolved`;
    - any other document type: it has no `spec_reviews` row.
 
-A loop can settle with a dispute: the author disagreed and the reviewer kept the finding. The ledger check keeps such a review off the deck, also when the owner has already marked the dispute on the Mac. An unreadable ledger fails the check.
+A loop can settle with a dispute: the author disagreed and the reviewer kept the finding. The ledger check keeps such a review off the deck, also when the owner has already marked the dispute on the Mac. An empty ledger passes: a reviewer that found nothing stores an empty string, not `[]`. A ledger that is not empty and cannot be read fails the check. Swift reads such a ledger as an empty list with `loopUnreadable` set, so the receiver checks that flag too.
 
 Everything else shows **Open on Mac** and one reason:
 
 - `It has questions to answer.`
 - `The review has open points.` when the loop ended early or its ledger has an entry that is not `resolved`.
-- `Look at this review on your Mac.` in every other case: no finished loop (a skipped, failed, running or plain review), or data that cannot be read. This text is new since the mockup, because "open points" would be untrue there.
+- `Look at this review on your Mac.` in every other case: no finished loop (a skipped, failed, running or plain review), or data that cannot be read. This text is newer than the approved boards, because "open points" would be untrue there; `boards-2.png` shows it.
 
 Rule 3 is narrower than the Mac on purpose. The Mac also approves with one press a spec whose review was skipped, or a plain review with every finding marked. The deck sends these to the Mac: the rule stays short enough to be the same in SQL and in Swift, and the most common finished review (a settled loop without a dispute) is covered.
 
@@ -83,10 +83,12 @@ A version 1 message for a review is still refused as `notQuick`. A version 2 mes
 
 **Loading and sending.** A new function on `WorkbenchesViewModel` does steps 12 to 14, and the receiver passes in the check of step 13:
 
+- It first calls `ComposedText.commit()`, as the Mac's **Approve** does. Text that macOS is still composing (dictation, an input method) then becomes ordinary text: in the note it goes with the approval, in a comment field it counts as unsaved text. The check for unsaved text runs after the load, when the fields have reported it.
 - It builds a `SpecReviewModel` for the ask, with the app's shared `SpecReviewThreadCenter`, and calls `load()`. A failed read refuses with `readFailed`; it is never taken as "no review row".
 - It refuses with `notApprovable` when rule 3 of §1 does not hold, when the model's `needsApproveConfirm` is true, or when its `answerBlocker` is set (for example the note is too long).
 - It refuses with `commentOpen` when a comment on this review is not finished: a Fix comment that is still being drafted, or a comment field on the Mac that holds text the owner has not saved. Sending closes the drawer, and that text would be lost.
 - It saves the open Fix texts with `flushFixDrafts()`. If one cannot be saved, it refuses with `commentNotSaved` and the approval is not sent.
+- Just before it sends, it looks once more: if a field in a Watchtower window is composing again, or a comment field now holds unsaved text, it refuses with `commentOpen`.
 - It sends `model.answer(verdict: .approved)` through `answerQuick`, the path the deck's answers already use. The answer carries the margin comments, the note and the loop's comments, as on the Mac. When the line is held or the session is stopped, the Mac shows its usual notice.
 
 **Unsaved comment fields.** That text lives only in the review screen today, in seven places:
@@ -199,7 +201,7 @@ No guard test is relaxed or renamed.
 | # | Task | Depends on | Tests |
 |---|---|---|---|
 | 1 | Message version 2 in Swift and Node, with shared signed examples (§3) | none | Each example verifies on both sides; any changed field fails; a MAC of one kind fails for the other; a wrong verdict, a missing field and an oversized message are refused; version 1 still parses |
-| 2 | The receiver and the approve function (§4, §7, §8) | 1 | One test per refusal, each checking that no answer was written; each row of rule 3, including skipped, failed, running, early-ended and missing rows, a settled loop with a dispute (marked and not marked) and an unreadable ledger; a review with questions; an unreadable payload; a failed read; the stored answer equals the drawer's for margin comments, a note and a Fix text; an unsaved and a still-drafted Fix text; unsaved text in each of the seven comment fields, and none after it is saved, cleared or closed; the sentence in the drawer for each such refusal, and that a refusal before the MAC check writes none; age and lock changed during the load; a closed ask; a new round; deck and Mac pressed together give one write; a held line leaves the Mac's notice; the log holds no ask text |
+| 2 | The receiver and the approve function (§4, §7, §8) | 1 | One test per refusal, each checking that no answer was written; each row of rule 3, including skipped, failed, running, early-ended and missing rows, a settled loop with a dispute (marked and not marked), an unreadable ledger, and an empty ledger that is ready; a review with questions; an unreadable payload; a failed read; the stored answer equals the drawer's for margin comments, a note and a Fix text; an unsaved and a still-drafted Fix text; unsaved text in each of the seven comment fields, and none after it is saved, cleared or closed; text still being composed in the note (it is in the stored answer) and in a comment field (refused), and composing that starts during the load (refused); the sentence in the drawer for each such refusal, and that a refusal before the MAC check writes none; age and lock changed during the load; a closed ask; a new round; deck and Mac pressed together give one write; a held line leaves the Mac's notice; the log holds no ask text |
 | 3 | The plugin (§5) | 1 | Each row of both tables in §5; the same rule 3 cases as task 2, from one shared list of cases; an answer with another verdict; a late write; a review that stops being ready on the screen; app not running; plugin restart; snapshots against the mockup |
 | 4 | The switch label and the documents (§6, §9) | 2, 3 | `StreamDeckSectionTests` for the label, and that a stored key id keeps the switch on; `go test ./docs/guide`; leak check; the release check of §6 before the merge. Documents: AGENT-07, PROJ-12, `docs/features/stream-deck.md`, its summary in `docs/features/README.md`, the guide pages `features/stream-deck.md` and `reference/settings.md`, and the Stream Deck line in the guide's contents (`docs/guide/README.md`) |
 
@@ -217,6 +219,6 @@ A press on a real deck needs an installed build with the receiver. The owner cho
 - My calls, open to correction:
   - The deck approves fewer reviews than the Mac's one press does (§1, rule 3).
   - A comment that is not finished stops an approval from the deck, though not one on the Mac: at the deck the owner may not see the open field.
-  - A third reason text, `Look at this review on your Mac.`, also shown beside **Not sent**. The mockup did not have it.
+  - A third reason text, `Look at this review on your Mac.`, also shown beside **Not sent**. The boards approved in ask #3084 did not have it; `boards-2.png` shows it.
   - A second message version, instead of a change to the first.
   - The amendments to AGENT-07 and PROJ-12 (§9).
