@@ -104,7 +104,9 @@ type Deps struct {
 	// Brief builds the workbench brief of a session about to launch, for an
 	// agent that takes it from a file of its session and not from a hook
 	// (harness.PrepareInput.Brief). It never fails: a brief that cannot be
-	// built is a line that says so. nil = such an agent starts without one.
+	// built is a line that says so. It bounds its own time (seconds) and is
+	// called outside the workbench's placement lock. nil = such an agent
+	// starts without one.
 	Brief func(ctx context.Context, d *db.DB, r BriefRequest) string
 	// Integrate installs the workbench integration in a worktree a start
 	// just made (`workbench worktree create`'s install: the skill, the
@@ -152,12 +154,19 @@ type Deps struct {
 	gitRun workbenchcheck.Runner
 }
 
-// BriefRequest is the session Deps.Brief is for. Resume is false for the
-// first launch of its conversation.
+// BriefRequest is the session Deps.Brief is for.
 type BriefRequest struct {
 	Workbench, Row int64
 	Agent          string
-	Resume         bool
+}
+
+// brief is the brief of a launch of row, "" for an agent that takes none from
+// a file of its session.
+func (d Deps) brief(ctx context.Context, wb, row int64, agent agentkind.Kind) string {
+	if d.Brief == nil || !preparesSession(agent) {
+		return ""
+	}
+	return d.Brief(ctx, d.DB, BriefRequest{Workbench: wb, Row: row, Agent: string(agent)})
 }
 
 func (d Deps) now() time.Time {
@@ -1022,6 +1031,9 @@ func (s *newStart) finish(ctx context.Context) error {
 	if info, ok := findRun(list, s.d.scope(), s.id); ok && !info.Exited {
 		return ErrAlreadyLaunched
 	}
+	// Built before the placement lock, which every start of the workbench
+	// waits for: the brief does not depend on the place.
+	brief := s.d.brief(ctx, s.wb.id, s.id, s.agent)
 	// The workbench's placement lock, from the place decision until the run
 	// is in the host: another process's start then sees this one's run.
 	unlock, err := s.lockPlacement(ctx)
@@ -1090,7 +1102,7 @@ func (s *newStart) finish(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	run, err := launch(ctx, s.d, c, s.wb.id, s.id, newRowGen, dir, m, flags, setup, setupNotice)
+	run, err := launch(ctx, s.d, c, s.wb.id, s.id, newRowGen, dir, m, flags, brief, setup, setupNotice)
 	release()
 	if errors.Is(err, sessionhost.ErrRowRunning) {
 		// Another client (the Desktop) launched the row between the list
@@ -1498,10 +1510,11 @@ func (s *newStart) markFailed(ctx context.Context, reason string) {
 // ran), so a reader that sees the failure sees the notice too. The files an
 // agent's session needs (PrepareSession) are written right before the host
 // is asked; when they cannot be, nothing launches and the next open writes
-// them again. gen is the row's launch_gen as this launch wrote it: a failure is
+// them again. brief goes into those files; a row another client launched
+// meanwhile keeps the files its run reads. gen is the row's launch_gen as this launch wrote it: a failure is
 // recorded only while the row still holds it, never on a newer launch.
 func launch(ctx context.Context, d Deps, c *sessionhost.Client, wb, row, gen int64, dir string, m Mode,
-	codex *devpack.LaunchArgs, setup, failNotice string,
+	codex *devpack.LaunchArgs, brief, setup, failNotice string,
 ) (run launchedRun, err error) {
 	run = launchedRun{row: row, id: NewSessionID(), of: db.SessionLaunch{Gen: gen, Conversation: m.SessionID}}
 	failed := func(reason string) { d.failLaunch(ctx, row, run.of, failNotice, reason) }
@@ -1514,13 +1527,21 @@ func launch(ctx context.Context, d Deps, c *sessionhost.Client, wb, row, gen int
 		failed("the launch could not be built")
 		return run, err
 	}
-	in := harness.PrepareInput{Workspace: filepath.Dir(d.DBPath), DBPath: d.DBPath, Row: row,
-		SessionID: m.SessionID, HookBinary: d.CLIPath, LoginEnv: d.LoginEnv}
-	if d.Brief != nil {
-		in.Brief = func(ctx context.Context) string {
-			return d.Brief(ctx, d.DB, BriefRequest{Workbench: wb, Row: row, Agent: m.Agent, Resume: m.Resume})
+	if preparesSession(agentkind.Kind(m.Agent)) {
+		// Asked again right before the files are written: the caller's look is
+		// as old as the place and the brief took. A run that comes up after
+		// this one is refused by the host below, its files already ours.
+		list, err := c.List(ctx)
+		if err != nil {
+			failed("the session host could not be read")
+			return run, fmt.Errorf("session %d did not launch: %w", row, err)
+		}
+		if info, ok := findRun(list, d.scope(), row); ok && !info.Exited {
+			return run, fmt.Errorf("session %d is already running: %w", row, sessionhost.ErrRowRunning)
 		}
 	}
+	in := harness.PrepareInput{Workspace: filepath.Dir(d.DBPath), DBPath: d.DBPath, Row: row,
+		SessionID: m.SessionID, HookBinary: d.CLIPath, LoginEnv: d.LoginEnv, Brief: brief}
 	env, err := PrepareSession(ctx, m.Agent, dir, in, wb)
 	if err != nil {
 		failed("the session's files could not be prepared: " + err.Error())
@@ -1791,6 +1812,9 @@ func reopen(ctx context.Context, d Deps, r existingRow) (handlers.StartResult, e
 	if !known {
 		return handlers.StartResult{}, &handlers.AgentNotFoundError{Agent: r.kind}
 	}
+	// Built once the row is known not to run, under its reopen lock alone:
+	// no other session waits for it.
+	brief := d.brief(ctx, r.workbench, r.id, agent)
 	// The launch's touch bumps launch_gen and reads the conversation id in
 	// one statement (#2965). Writers of the id meanwhile: the Desktop's
 	// Start fresh (a new id, its own launch_gen bump), its undo (writes
@@ -1851,7 +1875,7 @@ func reopen(ctx context.Context, d Deps, r existingRow) (handlers.StartResult, e
 		return handlers.StartResult{}, err
 	}
 	m.Resume = m.Resume && resumes(flags)
-	run, err := launch(ctx, d, c, r.workbench, r.id, gen, r.folder, m, flags, "", "")
+	run, err := launch(ctx, d, c, r.workbench, r.id, gen, r.folder, m, flags, brief, "", "")
 	release()
 	if errors.Is(err, sessionhost.ErrRowRunning) {
 		// A launch path outside the reopen lock (the Desktop's click or

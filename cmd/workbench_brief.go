@@ -204,11 +204,17 @@ func loadWorkbenchBrief(id int64, stderr io.Writer, agent, source string) string
 
 // briefReader is the session a brief is for: its agent, how it starts (the
 // SessionStart source: startup, resume, compact, …; "" = not known) and its
-// terminal_sessions row, 0 when there is none.
+// terminal_sessions row, 0 when there is none. noSynced leaves out the text
+// of synced sources (the recent section): the brief goes to a file.
 type briefReader struct {
 	agent, source string
 	row           int64
+	noSynced      bool
 }
+
+// briefDriftGit runs the drift check's git; nil = real processes. A seam for
+// tests.
+var briefDriftGit workbenchcheck.Runner
 
 // workbenchBriefFrom is workbench id's brief for r, read from database: the
 // one body of the brief a hook prints and of the one a launch hands over
@@ -249,18 +255,22 @@ func briefFromDB(ctx context.Context, database *db.DB, p *db.Workbench, r briefR
 		drift = workbenchcheck.Report{WorkbenchID: p.ID, Git: true, Findings: []workbenchcheck.Finding{}, Skipped: []workbenchcheck.FolderSkip{},
 			Notes: []string{workbenchcheck.ClipNote(err.Error())}}
 	} else {
-		drift = workbenchcheck.Check(driftCtx, p.ID, board, workbenchcheck.Options{Folder: p.FolderPath, FolderOf: folderOf, OpenOnly: true, CacheDir: cacheDir})
+		drift = workbenchcheck.Check(driftCtx, p.ID, board, workbenchcheck.Options{Folder: p.FolderPath, FolderOf: folderOf, OpenOnly: true, Run: briefDriftGit, CacheDir: cacheDir})
 		drift.Notes = withoutCacheNotes(drift.Notes)
 	}
 	now := time.Now()
+	var recent *briefRecent
+	if !r.noSynced {
+		recent = loadBriefRecent(ctx, database, p.ID, now, stderr)
+	}
 	// The mismatch check reads the workbench folder, which resync updates; a
 	// session worktree's own copy follows on its next worktree install.
 	e := workbenchmethod.ResolveSession(database, p.ID, r.row)
 	// The board columns (PROJ-19) share the folder rules' reserved slot.
 	method := joinBriefLines(briefMethodSection(e, briefPresetMismatch(e, p.FolderPath, p.ID)), briefColumnsFor(database, p.ID))
-	return renderSessionBrief(board, p, comments, drift, loadBriefRecent(ctx, database, p.ID, now), loadBriefAsks(database, p.ID, r.row), now,
-		briefRulesFor(e.Preset), method, joinBriefLines(briefReviewLines(database, p.ID, r.row), briefCleanupLine(database, p.ID, r.row), sessionChannelHint(ctx, database, p.ID, r.row, r.source, stderr)),
-		joinBriefLines(briefInstructionsSlot(database, p.ID), briefWatchmanLine(database, p.ID, r.row, r.agent, stderr)))
+	return renderSessionBrief(board, p, comments, drift, recent, loadBriefAsks(database, p.ID, r.row, stderr), now,
+		briefRulesFor(e.Preset), method, joinBriefLines(briefReviewLines(database, p.ID, r.row, stderr), briefCleanupLine(database, p.ID, r.row, stderr), sessionChannelHint(ctx, database, p.ID, r.row, r.source, stderr)),
+		joinBriefLines(briefInstructionsSlot(database, p.ID, stderr), briefWatchmanLine(database, p.ID, r.row, r.agent, stderr)))
 }
 
 // withoutCacheNotes drops the drift cache's "not saved" notes: a hook prints
@@ -287,10 +297,10 @@ type briefAsks struct {
 	err    error
 }
 
-func loadBriefAsks(database *db.DB, workbenchID, sessionID int64) *briefAsks {
+func loadBriefAsks(database *db.DB, workbenchID, sessionID int64, stderr io.Writer) *briefAsks {
 	list, others, err := database.AnsweredAsksForBrief(workbenchID, sessionID)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "watchtower: workbench %d brief: answered asks: %v\n", workbenchID, err)
+		fmt.Fprintf(stderr, "watchtower: workbench %d brief: answered asks: %v\n", workbenchID, err)
 		return &briefAsks{err: err}
 	}
 	return &briefAsks{list: list, others: others}
@@ -301,7 +311,7 @@ func loadBriefAsks(database *db.DB, workbenchID, sessionID int64) *briefAsks {
 // newline-joined; "" when there are none or the session is not known. A
 // read error is one line, never a silent skip. They ride with the rules and
 // the cleanup line, whose room is set aside before the board is fitted.
-func briefReviewLines(database *db.DB, workbenchID, sessionID int64) string {
+func briefReviewLines(database *db.DB, workbenchID, sessionID int64, stderr io.Writer) string {
 	if sessionID == 0 {
 		return ""
 	}
@@ -321,7 +331,7 @@ func briefReviewLines(database *db.DB, workbenchID, sessionID int64) string {
 		lines = append(lines, reviewRoundLine(r, n))
 	}
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "watchtower: workbench %d brief: review rounds: %v\n", workbenchID, err)
+		fmt.Fprintf(stderr, "watchtower: workbench %d brief: review rounds: %v\n", workbenchID, err)
 		return "Review rounds: could not be read (" + briefClip(err.Error(), briefLineChars) + ")"
 	}
 	return strings.Join(lines, "\n")
@@ -368,10 +378,10 @@ func sessionChannelHint(ctx context.Context, database *db.DB, workbenchID, sessi
 // briefInstructionsSlot is the owner's session instructions block; "" when
 // there are none. A failed read is logged and renders no slot: the brief
 // never fails.
-func briefInstructionsSlot(database *db.DB, workbenchID int64) string {
+func briefInstructionsSlot(database *db.DB, workbenchID int64, stderr io.Writer) string {
 	t, err := instructions.Load(database, workbenchID)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "watchtower: workbench %d brief: owner instructions: %v\n", workbenchID, err)
+		fmt.Fprintf(stderr, "watchtower: workbench %d brief: owner instructions: %v\n", workbenchID, err)
 		return ""
 	}
 	return instructions.BriefSlot(t)
@@ -432,14 +442,14 @@ type briefRecent struct {
 // fast whatever the index size; a timeout is shown as the error line.
 const briefRecentTimeout = 2 * time.Second
 
-func loadBriefRecent(ctx context.Context, database *db.DB, workbenchID int64, now time.Time) *briefRecent {
+func loadBriefRecent(ctx context.Context, database *db.DB, workbenchID int64, now time.Time, stderr io.Writer) *briefRecent {
 	ctx, cancel := context.WithTimeout(ctx, briefRecentTimeout)
 	defer cancel()
 	r := readBriefRecent(ctx, database, workbenchID, now)
 	if r != nil && r.err != nil {
 		// The section may be left out for room; stderr keeps the failure
 		// visible on a manual run or in claude --debug (exit stays 0).
-		fmt.Fprintf(os.Stderr, "watchtower: workbench %d brief: recent in workbench sources: %v\n", workbenchID, r.err)
+		fmt.Fprintf(stderr, "watchtower: workbench %d brief: recent in workbench sources: %v\n", workbenchID, r.err)
 	}
 	return r
 }

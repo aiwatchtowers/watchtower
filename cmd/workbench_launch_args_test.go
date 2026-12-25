@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"os"
@@ -18,6 +19,7 @@ import (
 	"watchtower/internal/harness"
 	"watchtower/internal/harness/opencode"
 	"watchtower/internal/sessionagent"
+	"watchtower/internal/sessionhost"
 )
 
 const launchArgsTestBin = "/Users/example/Library/Application Support/Watchtower/bin/watchtower"
@@ -34,11 +36,15 @@ func setupLaunchArgs(t *testing.T, codexPath string, find func() (string, error)
 		body += "codex_path: " + codexPath + "\n"
 	}
 	require.NoError(t, os.WriteFile(cfgFile, []byte(body), 0o600))
-	origCfg, origExe, origOverrides := flagConfig, workbenchExecutable, launchArgsOverrides
+	origCfg, origExe, origOverrides, origDial := flagConfig, workbenchExecutable, launchArgsOverrides, dialSessionHost
+	// Never this Mac's own session host.
+	dialSessionHost = func(context.Context, string) (*sessionhost.Client, error) { return nil, errors.New("no session host") }
 	flagConfig = cfgFile
 	workbenchExecutable = func() (string, error) { return launchArgsTestBin, nil }
 	launchArgsOverrides = map[harness.ID]harness.Override{"codex": {Binary: find}}
-	t.Cleanup(func() { flagConfig, workbenchExecutable, launchArgsOverrides = origCfg, origExe, origOverrides })
+	t.Cleanup(func() {
+		flagConfig, workbenchExecutable, launchArgsOverrides, dialSessionHost = origCfg, origExe, origOverrides, origDial
+	})
 }
 
 func runLaunchArgs(t *testing.T, args ...string) (string, int) {

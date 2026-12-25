@@ -31,8 +31,7 @@ const (
 	// briefName is the workbench brief, named in the config's "instructions".
 	briefName = "workbench-brief.md"
 	// lockWait bounds the wait for another launcher preparing the same
-	// session: its work is a few small files and the brief (some seconds at
-	// worst).
+	// session: its work is a few small files.
 	lockWait = 30 * time.Second
 )
 
@@ -44,9 +43,10 @@ var writeFile = fsutil.WriteFileAtomic
 // <workspace>/sessions/<row>/opencode (spec P9): links to the owner's global
 // config entries, the plugin, the workbench brief, then the config files, so
 // a config never names a file that is not there. Two launchers of one row
-// take turns (prepare.lock) and write the same content but for the brief,
-// where the later and so newer one stands; one that died half-way is repaired
-// by the next. The plugin's events.jsonl and plugin.log are never
+// take turns (prepare.lock) and write the same content but for the brief: each
+// brings its own, built before the lock, and the last to write stands. One
+// that died half-way is repaired by the next. The plugin's events.jsonl and
+// plugin.log are never
 // touched, nor is anything in the owner's folder.
 func (module) PrepareSession(ctx context.Context, s harness.PrepareInput) ([]string, error) {
 	if !filepath.IsAbs(s.Workspace) || !filepath.IsAbs(s.DBPath) || s.Row <= 0 {
@@ -76,7 +76,7 @@ func (module) PrepareSession(ctx context.Context, s harness.PrepareInput) ([]str
 	}
 	defer unlock()
 	dir = filepath.Join(dir, bareName)
-	notices, err := writeSessionFiles(ctx, dir, ownerConfigDir(s.LoginEnv), s)
+	notices, err := writeSessionFiles(dir, ownerConfigDir(s.LoginEnv), s)
 	if err != nil {
 		return nil, fmt.Errorf("opencode session: %w", err)
 	}
@@ -96,7 +96,7 @@ func (module) PrepareSession(ctx context.Context, s harness.PrepareInput) ([]str
 }
 
 // writeSessionFiles writes dir's content, under the session's lock.
-func writeSessionFiles(ctx context.Context, dir, owner string, s harness.PrepareInput) (notices []string, err error) {
+func writeSessionFiles(dir, owner string, s harness.PrepareInput) (notices []string, err error) {
 	plugins := filepath.Join(dir, pluginsDir)
 	own := filepath.Join(plugins, pluginName)
 	plugin, err := renderPlugin(pluginParams{Binary: s.HookBinary, Dir: dir})
@@ -142,7 +142,7 @@ func writeSessionFiles(ctx context.Context, dir, owner string, s harness.Prepare
 	if err := writeFile(filepath.Join(own, "index.ts"), plugin, 0o600); err != nil {
 		return nil, fmt.Errorf("installing the plugin: %w", errClean(err))
 	}
-	brief, err := writeBrief(ctx, dir, s)
+	brief, err := writeBrief(dir, s.Brief)
 	if err != nil {
 		return nil, err
 	}
@@ -171,23 +171,26 @@ func writeSessionFiles(ctx context.Context, dir, owner string, s harness.Prepare
 }
 
 // writeBrief writes the session's workbench brief in dir and returns its
-// path. OpenCode has no hook that adds text at a session's start: it reads
-// the files its config names in "instructions", after the owner's AGENTS.md,
-// and tells a resumed or running session what changed in one. The brief is
-// built under the session's lock, so the last writer's is the newest; an
-// earlier launch's never stays, "" and no file when there is none to give.
-func writeBrief(ctx context.Context, dir string, s harness.PrepareInput) (path string, err error) {
+// path, "" when there is none. OpenCode has no hook that adds text at a
+// session's start: it reads the files its config names in "instructions",
+// after the owner's AGENTS.md, and tells a resumed or running session what
+// changed in one. An empty text keeps the brief an earlier launch wrote; a
+// link in its place is removed, never read or written through.
+func writeBrief(dir, text string) (path string, err error) {
 	path = filepath.Join(dir, briefName)
-	if s.Brief == nil {
-		if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
-			return "", fmt.Errorf("removing an old workbench brief: %w", errClean(err))
+	if text != "" {
+		if err := writeFile(path, []byte(text+"\n"), 0o600); err != nil {
+			return "", fmt.Errorf("writing the workbench brief: %w", errClean(err))
 		}
-		return "", nil
+		return path, nil
 	}
-	if err := writeFile(path, []byte(s.Brief(ctx)+"\n"), 0o600); err != nil {
-		return "", fmt.Errorf("writing the workbench brief: %w", errClean(err))
+	if info, err := os.Lstat(path); err == nil && info.Mode().IsRegular() {
+		return path, nil
 	}
-	return path, nil
+	if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return "", fmt.Errorf("removing what is in the workbench brief's place: %w", errClean(err))
+	}
+	return "", nil
 }
 
 // linkedFolders is every owner folder this session was ever linked to, with

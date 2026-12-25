@@ -140,12 +140,12 @@ type PrepareInput struct {
 	// session's shell has too (nil, or a nil map when it could not be read:
 	// this process's environment stands for it).
 	LoginEnv func() map[string]string
-	// Brief builds the workbench brief as of now, its first line saying that
-	// it is a snapshot. It takes seconds at worst, writes nothing to the
-	// database and always returns a text. Only a module whose agent has no
-	// hook that prints the brief (HookBrief) calls it, or the agent would get
-	// it twice; nil = there is none to give.
-	Brief func(ctx context.Context) string
+	// Brief is the workbench brief for this launch, built before the module
+	// is asked, so no lock of the module's waits for it; its first line says
+	// that it is a snapshot. Only a module whose agent has no hook that
+	// prints the brief (HookBrief) uses it, or the agent would get it twice.
+	// "" = no new one: a brief an earlier launch wrote stays.
+	Brief string
 }
 
 // Feed reads the agent's transcripts into the Workchat feed.

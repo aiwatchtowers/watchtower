@@ -3,7 +3,9 @@ package cmd
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"io"
+	"net"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -18,6 +20,8 @@ import (
 	"watchtower/internal/config"
 	"watchtower/internal/db"
 	"watchtower/internal/harness/opencode"
+	"watchtower/internal/kb"
+	"watchtower/internal/sessionhost"
 	"watchtower/internal/sessionstart"
 )
 
@@ -64,15 +68,17 @@ func TestLaunchArgs_WritesTheBrief(t *testing.T) {
 	setSessionTexts(t, database, wb, "Talk like a pirate.", "")
 	first := launch()
 	lines := strings.Split(first, "\n")
-	assert.Equal(t, launchBriefSnapshot, lines[0])
+	assert.Equal(t, launchBriefHead, strings.Join(lines[:2], "\n"))
 	assert.Contains(t, lines[0], "snapshot")
 	assert.Contains(t, lines[0], "workbench_board")
+	// That tool answers with instructions for editing them, not for work.
+	assert.NotContains(t, first, "get_agent_instructions")
 	assert.Contains(t, first, "Talk like a pirate.")
 	assert.Contains(t, first, "workbench cleanup --session "+strconv.FormatInt(row, 10), "the launched row's own line")
 
 	// The same text the hook prints inside that session.
 	t.Setenv(terminalSessionEnv, strconv.FormatInt(row, 10))
-	assert.Equal(t, launchBriefSnapshot+"\n"+loadWorkbenchBrief(wb, io.Discard, string(opencode.ID), "startup")+"\n", first)
+	assert.Equal(t, launchBriefHead+"\n"+loadWorkbenchBrief(wb, io.Discard, string(opencode.ID), "startup")+"\n", first)
 
 	addBriefTargets(t, database, wb, "A newer target")
 	assert.NotContains(t, first, "A newer target")
@@ -81,7 +87,7 @@ func TestLaunchArgs_WritesTheBrief(t *testing.T) {
 	p, err := database.GetWorkbench(wb)
 	require.NoError(t, err)
 	require.NoError(t, os.Remove(p.FolderPath))
-	assert.Equal(t, launchBriefSnapshot+"\n"+loadWorkbenchBrief(wb, io.Discard, string(opencode.ID), "")+"\n", launch())
+	assert.Equal(t, launchBriefHead+"\n"+loadWorkbenchBrief(wb, io.Discard, string(opencode.ID), "")+"\n", launch())
 	assert.Contains(t, launchBriefFile(t, ws, row), "is missing (moved or deleted?)")
 	assert.NotContains(t, launchBriefFile(t, ws, row), "A newer target", "an earlier brief never stays")
 }
@@ -95,8 +101,8 @@ func TestLaunchBrief_Unavailable(t *testing.T) {
 	d := sessionStartDeps(cfg, database)
 	require.NotNil(t, d.Brief)
 	brief := func(ctx context.Context, wb int64) string {
-		first, rest, _ := strings.Cut(d.Brief(ctx, database, sessionstart.BriefRequest{Workbench: wb, Row: 1, Agent: string(opencode.ID)}), "\n")
-		assert.Equal(t, launchBriefSnapshot, first)
+		rest, ok := strings.CutPrefix(d.Brief(ctx, database, sessionstart.BriefRequest{Workbench: wb, Row: 1, Agent: string(opencode.ID)}), launchBriefHead+"\n")
+		assert.True(t, ok)
 		return rest
 	}
 	assert.Equal(t, "Watchtower: workbench 77 no longer exists.", brief(t.Context(), 77))
@@ -125,4 +131,142 @@ func TestLaunchBrief_Unavailable(t *testing.T) {
 	got := brief(t.Context(), wb)
 	assert.Contains(t, got, "Watchtower: workbench "+strconv.FormatInt(wb, 10)+" is unavailable: ")
 	assert.NotContains(t, got, "\n")
+}
+
+// The file keeps no text of a synced source: the hook's brief names a recent
+// issue, the file says where to look for one.
+func TestLaunchArgs_BriefFileHoldsNoSyncedText(t *testing.T) {
+	database, ws, row, args := preparedLaunchRow(t, string(opencode.ID))
+	r, err := database.GetTerminalSession(row)
+	require.NoError(t, err)
+	wb := r.WorkbenchID.Int64
+	seedRecentIssue(t, database, wb, "PROJ-1", "Confidential outage")
+
+	assert.Contains(t, loadWorkbenchBrief(wb, io.Discard, "claude", "startup"), "PROJ-1 Confidential outage")
+	out, code := runLaunchArgs(t, append(args, "--row", strconv.FormatInt(row, 10))...)
+	require.Equal(t, 0, code, out)
+	file := launchBriefFile(t, ws, row)
+	assert.NotContains(t, file, "Confidential outage")
+	assert.NotContains(t, file, "PROJ-1")
+	assert.NotContains(t, file, "Recent in workbench sources")
+	assert.Contains(t, file, "is not included: use search_knowledge")
+}
+
+// A slow part never holds a launch past the budget of the whole brief: it is
+// cut, the brief says that the check is partial and keeps the rest.
+func TestLaunchBrief_ASlowPartIsCutAtTheBudget(t *testing.T) {
+	database := writeActionsConfig(t)
+	cfg, err := config.Load(flagConfig)
+	require.NoError(t, err)
+	folder := t.TempDir()
+	require.NoError(t, os.Mkdir(filepath.Join(folder, ".git"), 0o755)) // the drift check calls git only in a repository
+	wb, err := database.CreateWorkbench("acme", folder)
+	require.NoError(t, err)
+	addBriefTargets(t, database, wb, "Ship it")
+	setSessionTexts(t, database, wb, "Talk like a pirate.", "")
+
+	origContext, origGit := launchBriefContext, briefDriftGit
+	t.Cleanup(func() { launchBriefContext, briefDriftGit = origContext, origGit })
+	var end context.CancelFunc
+	type budgetKey struct{}
+	launchBriefContext = func(ctx context.Context) (context.Context, context.CancelFunc) {
+		budget, cancel := origContext(ctx)
+		until, ok := budget.Deadline()
+		assert.True(t, ok)
+		assert.LessOrEqual(t, time.Until(until), launchBriefBudget)
+		end = cancel
+		return context.WithValue(budget, budgetKey{}, true), cancel
+	}
+	calls := 0
+	briefDriftGit = func(ctx context.Context, _ string, _ []byte, _ string, _ ...string) ([]byte, int, error) {
+		calls++
+		// The drift check has a shorter limit of its own: that git is cut by the
+		// budget shows only in whose context it gets.
+		assert.Equal(t, true, ctx.Value(budgetKey{}))
+		end() // the budget runs out while git works
+		<-ctx.Done()
+		return nil, -1, ctx.Err()
+	}
+	got := launchBrief(cfg)(t.Context(), database, sessionstart.BriefRequest{Workbench: wb, Row: 1, Agent: string(opencode.ID)})
+	assert.Positive(t, calls)
+	assert.Contains(t, got, "the drift check ran out of time, so only part of the board was checked")
+	assert.Contains(t, got, "Ship it")
+	assert.Contains(t, got, "Talk like a pirate.")
+}
+
+// launch-args for a row the session host runs already (another client
+// started it) leaves the brief that session reads; a run that ended, a run of
+// another workspace and a host that does not answer do not.
+func TestLaunchArgs_KeepsTheBriefOfARunningSession(t *testing.T) {
+	database, ws, row, args := preparedLaunchRow(t, string(opencode.ID))
+	args = append(args, "--row", strconv.FormatInt(row, 10))
+	r, err := database.GetTerminalSession(row)
+	require.NoError(t, err)
+	launch := func() string {
+		t.Helper()
+		out, code := runLaunchArgs(t, args...)
+		require.Equal(t, 0, code, out)
+		return launchBriefFile(t, ws, row)
+	}
+	first := launch()
+	scope := sessionhost.Scope(filepath.Join(ws, "watchtower.db"))
+	other := sessionhost.SessionInfo{Row: row, Scope: "another"}
+
+	addBriefTargets(t, database, r.WorkbenchID.Int64, "A newer target")
+	listingHost(t, other, sessionhost.SessionInfo{Row: row, Scope: scope})
+	assert.Equal(t, first, launch())
+	listingHost(t, other, sessionhost.SessionInfo{Row: row, Scope: scope, Exited: true})
+	assert.Contains(t, launch(), "A newer target")
+}
+
+// A database that cannot be read (here damaged; the same for one whose key is
+// locked) refuses the launch at the row, before the brief: nothing is written,
+// not even a one-line brief.
+func TestLaunchArgs_UnreadableDatabaseWritesNoBrief(t *testing.T) {
+	database, ws, row, args := preparedLaunchRow(t, string(opencode.ID))
+	require.NoError(t, database.Close())
+	require.NoError(t, os.WriteFile(filepath.Join(ws, "watchtower.db"), []byte(strings.Repeat("not a database ", 512)), 0o600))
+	out, code := runLaunchArgs(t, append(args, "--row", strconv.FormatInt(row, 10))...)
+	assert.Equal(t, 1, code)
+	assert.JSONEq(t, `{"error":"prepare_failed"}`, out)
+	assert.NoDirExists(t, filepath.Join(ws, "sessions"))
+}
+
+// listingHost is a session host that answers List with runs, for one test.
+func listingHost(t *testing.T, runs ...sessionhost.SessionInfo) {
+	t.Helper()
+	prev := dialSessionHost
+	t.Cleanup(func() { dialSessionHost = prev })
+	dialSessionHost = func(ctx context.Context, _ string) (*sessionhost.Client, error) {
+		client, host := net.Pipe()
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			defer func() { _ = host.Close() }()
+			if !answerHello(host) {
+				return
+			}
+			if ft, _, err := sessionhost.ReadFrame(host); err != nil || ft != sessionhost.List {
+				return
+			}
+			if b, err := json.Marshal(sessionhost.ListResp{Sessions: runs}); err == nil {
+				_ = sessionhost.WriteFrame(host, sessionhost.Listed, b)
+			}
+		}()
+		t.Cleanup(func() { _ = client.Close(); <-done })
+		return sessionhost.NewClient(ctx, client)
+	}
+}
+
+// seedRecentIssue puts an issue updated an hour ago in a Jira source of
+// workbench wb and in the knowledge index.
+func seedRecentIssue(t *testing.T, database *db.DB, wb int64, key, summary string) {
+	t.Helper()
+	_, err := database.AddWorkbenchSource(db.WorkbenchSource{WorkbenchID: wb, Kind: "jira_project", Ref: "PROJ"})
+	require.NoError(t, err)
+	at := time.Now().UTC().Add(-time.Hour).Format(time.RFC3339)
+	require.NoError(t, database.UpsertJiraIssue(db.JiraIssue{AccountID: db.SeedTestJiraAccount(t, database), ID: key, Key: key, ProjectKey: "PROJ",
+		Summary: summary, Status: "Open", StatusCategory: "new", CreatedAt: at, UpdatedAt: at, SyncedAt: at}))
+	_, err = kb.Run(context.Background(), database, kb.Options{})
+	require.NoError(t, err)
 }

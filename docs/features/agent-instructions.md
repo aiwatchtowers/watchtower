@@ -6,7 +6,7 @@ Spec: `docs/superpowers/specs/2026-10-17-agent-instructions-design.md`. Owner de
 
 The owner's own standing directions for the agents working in a workbench, as plain text in two fields, each with a global value and a per-workbench addition:
 
-- **Session instructions** reach the agent in the brief of every new workbench session (Claude Code and Codex).
+- **Session instructions** reach the agent in the brief of every new workbench session (Claude Code and Codex, whose hook prints it, and OpenCode, which reads it from a file of its session, `sessions/<row>/opencode/workbench-brief.md`).
 - **Target procedure** reaches the agent in the result of `update_target` each time it sets a target `in_progress`.
 
 The owner's repeated lines reach the owner as agent coach proposals (since 2026-10-28; the daily miner below is retired). The model only proposes; only the owner's Accept (or Add of a suggestion not moved to the coach) changes text. The agent has no tool to read or change these texts, and nothing lands in the workbench folder.
@@ -30,7 +30,7 @@ One package owns validation and rendering, so the brief, `update_target` and Pre
 
 ## The brief — `cmd/workbench_brief.go`
 
-`renderSessionBrief` and the Codex path (`runCodexBrief`) both place the slot after the board rules and the folder rules. The cap is `briefMaxCharsFor(slot)` = 4000 + the rendered slot's size (plus its joining newline; 4000 with no slot), so the board, comments and asks keep exactly the room they had; the slot is inline in full, never cut to a pointer. Texts are read when the brief is built: an edit applies from the next new session. They are the owner's words, injected as instructions on purpose, not fenced as data.
+`renderSessionBrief` (Claude Code, and the OpenCode file through `launchBrief`) and the Codex path (`runCodexBrief`) both place the slot after the board rules and the folder rules. The cap is `briefMaxCharsFor(slot)` = 4000 + the rendered slot's size (plus its joining newline; 4000 with no slot), so the board, comments and asks keep exactly the room they had; the slot is inline in full, never cut to a pointer. Texts are read when the brief is built: an edit applies from the next new session; an OpenCode session also gets it when it is resumed, since every start and resume writes its file again. They are the owner's words, injected as instructions on purpose, not fenced as data.
 
 ## Taking a target — `internal/tools/workbench_targets.go`
 
@@ -89,7 +89,7 @@ Since 2026-10-26 the agent coach (`docs/features/agent-coach.md`, board #1120) a
 ## Limits
 
 - No per-target texts, variables, structured rule list or phone sync. Remember applies to chats only; facts and decisions about the world are a separate design.
-- Edits reach running sessions only through `procedure`; their brief keeps the text they started with.
+- Edits reach running sessions only through `procedure`; their brief keeps the text they started with. An OpenCode session gets the new text when it is started or resumed again.
 - The miner is retired; the coach's own 3-source floor applies to new proposals.
 
 ## Tests

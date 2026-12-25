@@ -11,7 +11,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -777,9 +776,6 @@ func TestOpenCodeOwnerFolderFromTheLoginProfile(t *testing.T) {
 // config file, in order, after AGENTS.md. The owner's entries and AGENTS.md
 // stay as they are.
 func TestOpenCodeBrief(t *testing.T) {
-	brief := func(text string) func(context.Context) string {
-		return func(context.Context) string { return text }
-	}
 	path := func(in harness.PrepareInput) string {
 		return filepath.Join(in.Workspace, "sessions", "12", "opencode", briefName)
 	}
@@ -794,7 +790,7 @@ func TestOpenCodeBrief(t *testing.T) {
 	}
 	t.Run("no owner config", func(t *testing.T) {
 		_, in := prepareHome(t)
-		in.Brief = brief("the board")
+		in.Brief = "the board"
 		dir, env := prepare(t, in)
 		assert.Equal(t, "the board\n", read(t, in))
 		assert.Equal(t, []any{path(in)}, readConfig(t, dir)["instructions"])
@@ -806,7 +802,7 @@ func TestOpenCodeBrief(t *testing.T) {
 		put(t, filepath.Join(owner, "opencode.jsonc"), `{"instructions": ["~/b.md"]}`)
 		put(t, filepath.Join(owner, "AGENTS.md"), "mine")
 		before := snapshot(t, owner)
-		in.Brief = brief("the board")
+		in.Brief = "the board"
 		dir, env := prepare(t, in)
 		assert.Equal(t, []any{"a.md", "https://example.com/a.md"}, readConfig(t, dir)["instructions"])
 		assert.Equal(t, []any{"~/b.md", path(in)}, readJSON(t, filepath.Join(dir, "opencode.jsonc"))["instructions"])
@@ -820,7 +816,7 @@ func TestOpenCodeBrief(t *testing.T) {
 		owner, in := prepareHome(t)
 		put(t, filepath.Join(owner, "opencode.json"), `{"instructions": ["a.md"]}`)
 		put(t, filepath.Join(owner, "opencode.jsonc"), `{}`)
-		in.Brief = brief("the board")
+		in.Brief = "the board"
 		dir, _ := prepare(t, in)
 		assert.Equal(t, []any{"a.md"}, readConfig(t, dir)["instructions"])
 		assert.Equal(t, []any{path(in)}, readJSON(t, filepath.Join(dir, "opencode.jsonc"))["instructions"])
@@ -828,7 +824,7 @@ func TestOpenCodeBrief(t *testing.T) {
 	t.Run("instructions that are no list", func(t *testing.T) {
 		owner, in := prepareHome(t)
 		put(t, filepath.Join(owner, "opencode.json"), `{"instructions": "a.md"}`)
-		in.Brief = brief("the board")
+		in.Brief = "the board"
 		dir, env := prepare(t, in)
 		assert.Equal(t, []any{path(in)}, readConfig(t, dir)["instructions"])
 		assert.Contains(t, noticeOf(env), `"instructions" in your OpenCode config`)
@@ -836,14 +832,25 @@ func TestOpenCodeBrief(t *testing.T) {
 	t.Run("each launch replaces it", func(t *testing.T) {
 		_, in := prepareHome(t)
 		for _, text := range []string{"the board", "is unavailable"} {
-			in.Brief = brief(text)
+			in.Brief = text
 			prepare(t, in)
 			assert.Equal(t, text+"\n", read(t, in))
 		}
-		in.Brief = nil
+	})
+	// A caller that has no new brief (the row runs already) leaves the one
+	// the running session reads, and the config still names it; with none
+	// written yet there is nothing to name.
+	t.Run("no new one keeps the last", func(t *testing.T) {
+		_, in := prepareHome(t)
 		dir, _ := prepare(t, in)
 		assert.NoFileExists(t, path(in))
 		assert.NotContains(t, readConfig(t, dir), "instructions")
+		in.Brief = "the board"
+		prepare(t, in)
+		in.Brief = ""
+		dir, _ = prepare(t, in)
+		assert.Equal(t, "the board\n", read(t, in))
+		assert.Equal(t, []any{path(in)}, readConfig(t, dir)["instructions"])
 	})
 	// Neither a link put in its place nor an owner's file of its name is
 	// ever written through or read as the brief.
@@ -853,12 +860,15 @@ func TestOpenCodeBrief(t *testing.T) {
 		put(t, mine, "mine")
 		require.NoError(t, os.MkdirAll(filepath.Dir(path(in)), 0o700))
 		require.NoError(t, os.Symlink(mine, path(in)))
-		in.Brief = brief("the board")
+		in.Brief = "the board"
 		prepare(t, in)
 		assert.Equal(t, "the board\n", read(t, in))
-		in.Brief = nil
-		prepare(t, in)
+		require.NoError(t, os.Remove(path(in)))
+		require.NoError(t, os.Symlink(mine, path(in)))
+		in.Brief = ""
+		dir, _ := prepare(t, in)
 		assert.NoFileExists(t, path(in))
+		assert.NotContains(t, readConfig(t, dir), "instructions")
 		b, err := os.ReadFile(mine)
 		require.NoError(t, err)
 		assert.Equal(t, "mine", string(b))
@@ -867,7 +877,7 @@ func TestOpenCodeBrief(t *testing.T) {
 	// names a brief that is not there; the next launch repairs the folder.
 	t.Run("the brief cannot be written", func(t *testing.T) {
 		_, in := prepareHome(t)
-		in.Brief = brief(secret)
+		in.Brief = secret
 		failWrites(t, briefName, func(path string) {
 			require.NoError(t, os.WriteFile(path+".tmp-1", []byte(secret), 0o600))
 		})
@@ -888,9 +898,9 @@ func TestOpenCodeBrief(t *testing.T) {
 	// names the same path.
 	t.Run("the config cannot be written after it", func(t *testing.T) {
 		_, in := prepareHome(t)
-		in.Brief = brief("old")
+		in.Brief = "old"
 		dir, _ := prepare(t, in)
-		in.Brief = brief("new")
+		in.Brief = "new"
 		failWrites(t, "opencode.json", nil)
 		_, err := module{}.PrepareSession(t.Context(), in)
 		require.Error(t, err)
@@ -900,20 +910,32 @@ func TestOpenCodeBrief(t *testing.T) {
 		prepare(t, in)
 		assert.Equal(t, "new\n", read(t, in))
 	})
-	// Two launchers of one row: the brief is built under the lock, so the
-	// last to write has the newest.
-	t.Run("the later launcher's brief stands", func(t *testing.T) {
+	// Two launchers of one row: each writes its own brief under the lock, so
+	// the last to write stands, whole.
+	t.Run("the last launcher's brief stands", func(t *testing.T) {
 		_, in := prepareHome(t)
-		var built atomic.Int64
-		in.Brief = func(context.Context) string { return strconv.FormatInt(built.Add(1), 10) }
+		var mu sync.Mutex
+		last := ""
+		writeFile = func(path string, data []byte, perm os.FileMode) error {
+			if filepath.Base(path) == briefName {
+				mu.Lock()
+				defer mu.Unlock()
+				last = string(data)
+			}
+			return fsutil.WriteFileAtomic(path, data, perm)
+		}
+		t.Cleanup(func() { writeFile = fsutil.WriteFileAtomic })
 		var wg sync.WaitGroup
-		for range 8 {
+		for i := range 8 {
+			mine := in
+			mine.Brief = "brief " + strconv.Itoa(i)
 			wg.Go(func() {
-				_, err := module{}.PrepareSession(context.Background(), in)
+				_, err := module{}.PrepareSession(context.Background(), mine)
 				assert.NoError(t, err)
 			})
 		}
 		wg.Wait()
-		assert.Equal(t, "8\n", read(t, in))
+		assert.Equal(t, last, read(t, in))
+		assert.Regexp(t, `^brief \d\n$`, last)
 	})
 }
