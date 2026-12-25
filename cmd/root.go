@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -23,6 +24,7 @@ import (
 	"watchtower/internal/fsutil"
 	"watchtower/internal/llmusage"
 	"watchtower/internal/logredact"
+	"watchtower/internal/providers"
 	"watchtower/internal/repl"
 
 	"github.com/spf13/cobra"
@@ -254,7 +256,7 @@ func init() {
 	rootCmd.PersistentFlags().StringVar(&flagWorkspace, "workspace", "", "workspace name to use")
 	rootCmd.PersistentFlags().StringVar(&flagConfig, "config", defaultConfigPath(), "path to config file")
 	rootCmd.PersistentFlags().BoolVarP(&flagVerbose, "verbose", "v", false, "enable verbose output")
-	rootCmd.PersistentFlags().StringVar(&flagProvider, "provider", "", "AI provider to use (claude|codex|ollama)")
+	rootCmd.PersistentFlags().StringVar(&flagProvider, "provider", "", "AI provider to use ("+strings.Join(providers.IDs(), "|")+")")
 }
 
 // defaultConfigPath honors WATCHTOWER_CONFIG_PATH when set, so a dev/verification

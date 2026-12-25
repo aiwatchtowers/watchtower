@@ -184,7 +184,7 @@ Commands for an [always-on host](../start/always-on-host.md). Add `--json` to `s
 | `watchtower usage plans --json [--now] [--provider all\|claude\|codex]` | Separate subscription snapshots; `--now` refreshes selected sources, with partial results on failure |
 | `watchtower usage llm [--since today\|week\|7d\|30d] [--json]` | AI calls, tokens and cost: Watchtower, your automations, chats, workbenches ([AI providers, models and cost](../concepts/ai-providers-and-cost.md)) |
 | `watchtower prompts`, `tune` | Prompt templates and feedback-based tuning |
-| `--provider claude\|codex\|ollama` | Per-command provider override |
+| `--provider claude\|codex\|ollama\|opencode` | Per-command provider override |
 
 `terminal` and `chat` are helpers the Desktop app calls; `ai` is too, apart from `ai models` and `ai background`.
 

@@ -27,7 +27,7 @@
     "key": "AllowedAIProviders",
     "type": "array of strings",
     "default": "not set: every provider",
-    "effect": "Which AI providers may be used: claude, codex, ollama. A forbidden provider is never a fallback."
+    "effect": "Which AI providers may be used: claude, codex, ollama, opencode. A forbidden provider is never a fallback."
   },
   {
     "key": "AllowClaudeAITools",

@@ -48,7 +48,6 @@ cmd/ai_session_routing.go | ident resolveClaudeAI | 1
 cmd/automations_backends.go | ident OllamaURL | 1
 cmd/automations_backends.go | ident codex | 1
 cmd/automations_backends.go | ident codexAgentHome | 1
-cmd/automations_backends.go | ident codexAgentServerEnv | 2
 cmd/automations_backends.go | ident newCodexHome | 2
 cmd/automations_backends.go | ident ownerCodexHome | 2
 cmd/automations_backends.go | ident removeCodexHome | 2
@@ -208,7 +207,6 @@ cmd/transport_wiring.go | ident claudeSlackLiveProbe | 1
 cmd/transport_wiring.go | ident claudeSlackLiveWiring | 2
 cmd/transport_wiring.go | ident codex | 7
 cmd/transport_wiring.go | ident codexAgentHome | 1
-cmd/transport_wiring.go | ident codexAgentServerEnv | 1
 cmd/transport_wiring.go | ident codexAgentSlackApps | 1
 cmd/transport_wiring.go | ident codexSessionClient | 2
 cmd/transport_wiring.go | ident codexSlack | 2

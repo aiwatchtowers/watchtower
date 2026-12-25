@@ -45,7 +45,7 @@ func TestOpenCodeModuleInfo(t *testing.T) {
 	assert.True(t, c.Unguarded, "Normalize maps only the shell tool: no path arms a session")
 	assert.True(t, c.HookPlugin)
 	assert.Equal(t, caps.Capabilities{Tools: "watchtower", ToolEvents: true, TextStream: "token", Usage: "split",
-		CostReported: true, Images: true, ReadFolder: "none", TurnCap: "none", Interrupt: "in_turn", WarmSession: true,
+		CostReported: true, Images: true, ReadFolder: "none", TurnCap: "counted", Interrupt: "in_turn", WarmSession: true,
 		Connect: "none"}, c.LLM, "no quota, no reserve peer, no chat gate")
 	assert.True(t, c.Session.AppSessionID)
 	assert.False(t, c.Session.PermissionWait, "P4")

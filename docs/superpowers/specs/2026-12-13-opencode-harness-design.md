@@ -119,7 +119,7 @@ Facts from the research (OpenCode 2.5.1, docs read 2026-12-13); **unverified** i
 | model list + effort | `opencode models`; variant |
 | streaming text + tool events + MCP tools | ACP updates; MCP stdio/http |
 | images/PDFs | images yes (`promptCapabilities.image`); PDFs as embedded context if L0-1 shows it, else declared |
-| chat gate per tool call | K3 |
+| chat gate per tool call | K3; `chat_gate` stays false in L2: no capture proves the wildcard `ask`, and no caller wires the gate |
 | sandboxed read-folder | `session/new` cwd + permissions deny write (L0-9) |
 | isolated batch | as above |
 | warm session, interrupt, mid-turn input | one process per chat (warm); `session/cancel`; steering (`_meta.steering`) for mid-turn input |
@@ -269,9 +269,9 @@ Found by grep over `docs/inventory/` and over the tests that read the files this
 | `TestTransportSuite_LLMCapsMatchProviders` (`caps_test.go`), `_SessionCapsMatchAgentKind` (`sessions_test.go`), `_EveryCellResolved` (`matrix_test.go`) | yes after new rows | rows + `go test ./internal/transporttest -update`; golden diff limited to `opencode` lines — S7, L3 |
 | `TestLLMTRANSPORT01_CapsTableMatchesRegistry` (`internal/providers/completeness_test.go`), `_ConstructorsCoverRegistry` (`internal/providers/transport/transport_test.go`) | yes | caps row, constructors entry — L2 |
 | `TestRegistry_SubscriptionRowsComplete` (`internal/providers/registry_test.go`) | yes if half-filled | all four `Subscription` fields — L2 |
-| `TestCapabilities_TableMatchesSpec`, `_OneProviderSet`, `TestCaps_ChatGateOnlyClaude`, `TestCaps_ConnectColumn` (`internal/providers/capabilities_test.go`) | yes (literal want maps; `config.KnownAIProvider` literal in `internal/config/ai_routing.go`) | add `opencode` to each want map (chat gate: true via K3 — the test's name is today's fact, its assertion stays per-row) and to `KnownAIProvider` — L2 |
+| `TestCapabilities_TableMatchesSpec`, `_OneProviderSet`, `TestCaps_ChatGateOnlyClaude`, `TestCaps_ConnectColumn` (`internal/providers/capabilities_test.go`) | yes (literal want maps; `config.KnownAIProvider` literal in `internal/config/ai_routing.go`) | add `opencode` to each want map (chat gate: false in L2, see §"chat gate per tool call"; the test keeps its meaning); `KnownAIProvider` reads the capability table — L2 |
 | `TestLLMTRANSPORT01_WiringCoversRegistry`, `TestTransportWiring_EveryRegistryIDHasConstructors` (`cmd/transport_wiring_test.go`) | yes | cmd wiring entry — L2 |
-| `TestDiagnostics_ProviderNamesPinned` (`internal/diagnostics/lines_config_test.go`), `TestDiagnostics_FormOptions` (`cmd/diagnostics_test.go`) | yes | `ProviderOpenCode` name + report option, option in `.github/ISSUE_TEMPLATE/bug_report.yml` — L2 |
+| `TestDiagnostics_ProviderNamesPinned` (`internal/diagnostics/lines_config_test.go`), `TestDiagnostics_FormOptions` (`cmd/diagnostics_test.go`) | yes | the name comes from the module's provider row (HARNESS-03 forbids a hand-written `ProviderOpenCode`) + report option, option in `.github/ISSUE_TEMPLATE/bug_report.yml` — L2 |
 | `TestAIModels_JSONShape`, `TestAIModels_JSONCarriesCapabilities` (`cmd/ai_models_test.go`) | yes (`Len 3`, Swift fixture byte-equal) | `Len 4`, `-update` regenerates `WatchtowerDesktop/Tests/Core/Fixtures/ai_models_capabilities.json` — L2 |
 | `TestConfigSet_DefaultAgentIsValidated` (`cmd/config_test.go`), `TestMCPWorkbenchMode_AgentFlagLabelsComments` (`cmd/mcp_test.go`) | yes (`cmd` sees `opencode` through `harness/all`; text "claude or codex") | expected text from the registry list ("claude, codex or opencode") — S1 |
 | `--agent` of `agents`/`coach` (`cmd/agents_test.go`, `cmd/coach_test.go`; literal in `cmd/agents.go`, `cmd/coach.go`, `internal/agentreport/build.go`) | no, but the product would refuse `--agent opencode` | validation and text from the registry — A2 |

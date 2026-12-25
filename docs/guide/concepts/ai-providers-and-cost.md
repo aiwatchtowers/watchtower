@@ -18,6 +18,9 @@ since: 0.24.0
 | **Claude** (default) | The Claude Code command-line tool | Installed and signed in |
 | **Codex** | The Codex command-line tool | Installed and signed in |
 | **Ollama / Local** | Any OpenAI-compatible server (Ollama, LM Studio, vLLM), at `http://localhost:11434` unless you change it | A running server and a chosen model |
+| **OpenCode** | The OpenCode command-line tool, version 2 (`opencode`) | Installed and signed in to a provider in OpenCode |
+
+OpenCode sends the text to the AI provider you signed in to in OpenCode. It runs every background feature and Watchtower's tools and reads images. It has no PDF reading, web search, project folder reading, Quick Connections, reserve provider or plan limits in Watchtower. A provider you defined only in your own `opencode.json` does not work here.
 
 Setup checks the Claude or Codex tool and keeps **Continue** off until it finds one ([Set up Watchtower](../start/setup.md)). When no provider is picked and only Codex is installed, setup picks Codex for you. If Watchtower cannot find the tool, set its path under **Settings → System → AI** (the field shows "Auto-detect"), then press **Test connection**. The main chat also has a provider and model pill for switching per chat. If your company's profile limits providers, the provider picker in **Settings → System → AI** lists only those; a configured provider it forbids shows "(not allowed)" there, and every AI call fails until you pick another.
 
@@ -44,6 +47,7 @@ Defaults:
 - **Claude:** the aliases `haiku` (light) and `opus` (strong), which move to the newest model of each class without a Watchtower update.
 - **Codex:** `gpt-5.6-luna` (light) and `gpt-5.6-sol` (strong), the models the Codex tool offers on a ChatGPT sign-in. A newer model such as `gpt-6-astra` needs an up-to-date Codex: run `codex update`, then type it into **Strong model**.
 - **Ollama / Local:** none, so pick a model; one model then serves both tiers.
+- **OpenCode:** none. While a tier is empty, OpenCode picks a model of the provider you signed in to; Watchtower does not read the default in your own `opencode.json`. To choose one, type it as `provider/model`. OpenCode's own free models work only when you type one.
 
 Override either tier in **Light model** and **Strong model**, or press **Provider default** to clear it.
 

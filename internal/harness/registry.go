@@ -220,6 +220,7 @@ func checkFacets(h Harness, c Caps) error {
 	_, session := As[SessionAgent](h)
 	_, lines := As[NativeLines](h)
 	_, gated := As[GatedChild](h)
+	_, row := As[ProviderRow](h)
 	hasLLM := c.LLM != (caps.Capabilities{})
 	hasSession := !reflect.ValueOf(c.Session).IsZero()
 	switch {
@@ -227,6 +228,8 @@ func checkFacets(h Harness, c Caps) error {
 		return fmt.Errorf("Caps.LLM is set but the module does not implement LLM")
 	case llm && !hasLLM:
 		return fmt.Errorf("the module implements LLM but Caps.LLM is zero")
+	case row && !llm:
+		return fmt.Errorf("the module implements ProviderRow but not LLM")
 	case c.Quota && !llm:
 		return fmt.Errorf("Caps.Quota is set but the module does not implement LLM")
 	case hasSession && !session:

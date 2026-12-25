@@ -88,11 +88,14 @@ type turnRequest struct {
 	model   string   // "provider/model#variant"; "" = OpenCode's default
 	system  string
 	user    string
+	replay  string // the chat so far, ahead of user in a new session only
 	images  []string
 	mcp     []acpkit.MCPServer
 	gate    acpkit.PermissionGate
 	tools   toolSet
 	workDir string // where the agent's empty folder goes; "" = the temp folder
+
+	maxTurns int // model turns the call may take; 0 = no limit
 }
 
 // turnResult is what is known of a turn, also of a failed one.
@@ -275,6 +278,35 @@ func promptBlocks(system, user string, images []string) ([]acpkit.ContentBlock, 
 	return blocks, nil
 }
 
+// turnLimit counts the model turns of a call in its stream; ACP tells none.
+// Tools started before all earlier ones returned are of one model turn; the
+// first text or tool behind a returned one is of the next. Tools of one turn
+// that run one after the other count as more, so it may stop a call early,
+// never late.
+type turnLimit struct {
+	max      int
+	turns    int
+	open     int
+	returned bool
+}
+
+// passed counts c and reports whether the call is over its limit.
+func (l *turnLimit) passed(c ai.StreamChunk) bool {
+	start := c.Tool != nil && !c.Tool.Done
+	if start || c.Text != "" {
+		if l.turns == 0 || l.returned && l.open == 0 {
+			l.turns, l.returned = l.turns+1, false
+		}
+	}
+	switch {
+	case start:
+		l.open++
+	case c.Tool != nil:
+		l.open, l.returned = max(l.open-1, 0), true
+	}
+	return l.max > 0 && l.turns > l.max
+}
+
 // answer collects a turn's text.
 type answer struct {
 	all   strings.Builder // everything, for the estimate
@@ -310,6 +342,7 @@ func (a *agent) stream(ctx context.Context, blocks []acpkit.ContentBlock, each f
 // note come before the delete, so a slow one costs neither.
 func oneShot(ctx context.Context, r turnRequest, toolsAreAnAnswer bool, each func(ai.StreamChunk)) (string, turnResult, llmusage.Tokens, error) {
 	start := time.Now()
+	r.user = r.replay + r.user
 	blocks, err := promptBlocks(r.system, r.user, r.images)
 	if err != nil {
 		return settle(ctx, r, start, turnResult{}, &answer{}, toolsAreAnAnswer, err)
@@ -322,13 +355,24 @@ func oneShot(ctx context.Context, r turnRequest, toolsAreAnAnswer bool, each fun
 	return a.turn(ctx, r, start, blocks, toolsAreAnAnswer, each)
 }
 
-// turn is one settled turn on a.
+// turn is one settled turn on a. At maxTurns it is cancelled and fails, also
+// when OpenCode was done before the cancel reached it.
 func (a *agent) turn(ctx context.Context, r turnRequest, start time.Time, blocks []acpkit.ContentBlock, toolsAreAnAnswer bool, each func(ai.StreamChunk)) (string, turnResult, llmusage.Tokens, error) {
 	var got answer
-	res, err := a.stream(ctx, blocks, func(c ai.StreamChunk) {
+	limit, over := turnLimit{max: r.maxTurns}, false
+	limited, stop := context.WithCancel(ctx)
+	defer stop()
+	res, err := a.stream(limited, blocks, func(c ai.StreamChunk) {
+		if over = over || limit.passed(c); over {
+			stop()
+			return
+		}
 		got.add(c)
 		each(c)
 	})
+	if over {
+		err = failure(providers.Budget, fmt.Errorf("stopped after %d model turns", r.maxTurns))
+	}
 	return settle(ctx, r, start, res, &got, toolsAreAnAnswer, err)
 }
 

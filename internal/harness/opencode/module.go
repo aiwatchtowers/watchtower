@@ -14,6 +14,7 @@ import (
 
 	"watchtower/internal/agentlog"
 	"watchtower/internal/harness"
+	"watchtower/internal/harness/llmclient"
 	"watchtower/internal/providers/caps"
 	"watchtower/internal/sessionagent"
 	"watchtower/internal/sessionfeed"
@@ -57,8 +58,30 @@ func (module) Info() harness.Info {
 // gated turns need a harness.GatedChild and a caller that wires SetGate, and
 // a row that promises it without them would let such a turn run ungated.
 var llmCaps = caps.Capabilities{Tools: caps.ToolsWatchtower, ToolEvents: true, TextStream: "token", Usage: "split",
-	CostReported: true, Images: true, ReadFolder: caps.ReadFolderNone, TurnCap: "none", Interrupt: "in_turn",
+	CostReported: true, Images: true, ReadFolder: caps.ReadFolderNone, TurnCap: "counted", Interrupt: "in_turn",
 	WarmSession: true, Connect: caps.ConnectNone}
+
+// ProviderRow implements harness.ProviderRow; run `make gen-agents` after a
+// change here or in llmCaps. No default model: which
+// ones exist depends on the providers the owner signed in to, so OpenCode
+// picks one (never one of its own free models, modelRefusal). A default in
+// the owner's opencode.json does not count: the calls do not read that file.
+func (module) ProviderRow() caps.ModuleRow {
+	const name = "OpenCode"
+	return caps.ModuleRow{
+		DisplayName:  name,
+		Kind:         "cli",
+		ReportName:   name,
+		ReportOption: name,
+		Subscription: caps.Subscription{
+			AgentName: name,
+			Plan:      "the AI provider you signed in to in OpenCode",
+			Usage: "the AI provider you signed in to in OpenCode: OpenCode sends it the text of each run, " +
+				"and the runs count toward your limits or your bill there, the same as when you use OpenCode yourself",
+			Limit: "your OpenCode provider's",
+		},
+	}
+}
 
 // Caps marks the sessions Unguarded: Normalize maps only the `shell` tool, so
 // the guard of an armed session would refuse every other tool as unread. The
@@ -96,6 +119,8 @@ var (
 	_ harness.SessionAgent     = module{}
 	_ harness.Feed             = module{}
 	_ harness.LLM              = module{}
+	_ harness.ProviderRow      = module{}
+	_ llmclient.Builder        = module{}
 	_ harness.Analytics        = module{}
 	_ agentlog.AnalyticsPuller = module{}
 	_ sessionfeed.PulledFeed   = module{}

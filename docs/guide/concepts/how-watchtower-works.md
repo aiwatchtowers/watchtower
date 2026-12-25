@@ -10,7 +10,7 @@ Watchtower copies your work into a database on your Mac, then a background sync 
 2. **A local database** holds a copy of what the sources return, on your Mac (and on an [always-on host](../start/always-on-host.md), if you link one). The app and the command-line tool both read it.
 3. **Pipelines** are AI and mechanical jobs that read the database and write results back: digests, tracks, briefings and so on. Tabs show those results.
 
-The AI runs through the Claude Code or Codex command-line tool (or a local server); see [AI providers, models and cost](ai-providers-and-cost.md).
+The AI runs through the Claude Code, Codex or OpenCode command-line tool (or a local server); see [AI providers, models and cost](ai-providers-and-cost.md).
 
 ## What one sync cycle does
 <!-- learn
@@ -65,7 +65,7 @@ Times are local. "Every cycle" means every 15 minutes by default.
 | Next-step suggestions | Every cycle, for targets with none or a stale one | Next Step Suggestions on |
 | Briefing, then day plan | Once a day, at or after 08:00 (**Time** on the [Morning brief](../features/automations-built-in.md) card), in one run; the plan's conflicts are re-checked every cycle after | Morning brief on; Watchtower knows who you are |
 | History backfill | After everything else, while a new source is loading | A newly connected source |
-| Image and link descriptions | Every cycle, before the search index, up to 2 minutes | Knowledge search on; images need Claude or Codex |
+| Image and link descriptions | Every cycle, before the search index, up to 2 minutes | Knowledge search on; images need Claude, Codex or OpenCode |
 | Search index | Every cycle, in slices of up to 60 seconds | Knowledge search on (on by default) |
 | Agent analytics | Every cycle | A Workbench with agent analytics enabled |
 | Snoozed items coming back | Every cycle | Nothing |

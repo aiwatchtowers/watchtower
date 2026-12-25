@@ -31,10 +31,12 @@ type Client struct {
 	noServers  bool
 	toolEvents bool
 	keep       bool
+	maxTurns   int
 	gate       acpkit.PermissionGate
 
 	mu     sync.Mutex
 	images []string
+	replay string
 	shut   bool           // by Close: no call starts any more
 	calls  sync.WaitGroup // the admitted ones; Add only under mu while not shut
 
@@ -86,6 +88,18 @@ func (c *Client) SetGate(ask ApproveFunc) { c.gate = newApprovalGate(ask) }
 // only. The caller must Close the Client.
 func (c *Client) KeepSession() { c.keep = true }
 
+// SetReplay sets the chat so far for the next run only. It goes ahead of the
+// message when the run starts a new session; one that goes on has it already.
+func (c *Client) SetReplay(text string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.replay = text
+}
+
+// SetMaxTurns ends a call that begins its model turn n+1, as a Budget
+// failure.
+func (c *Client) SetMaxTurns(n int) { c.maxTurns = n }
+
 // Close ends the Client: every running call is cancelled, the kept session is
 // deleted from OpenCode's database (best effort) and its process killed. It
 // returns when no process of the Client is left, also when nobody drains the
@@ -130,18 +144,20 @@ func (c *Client) SetImages(paths []string) {
 	c.images = slices.Clone(paths)
 }
 
-func (c *Client) takeImages() []string {
+// takeNext is what was set for the next run only.
+func (c *Client) takeNext() (images []string, replay string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	images := c.images
-	c.images = nil
-	return images
+	images, replay = c.images, c.replay
+	c.images, c.replay = nil, ""
+	return images, replay
 }
 
 func (c *Client) request(system, user string) turnRequest {
+	images, replay := c.takeNext()
 	r := turnRequest{
 		env: c.env, signIn: &c.signIn, base: c.childEnv, model: c.model, system: system, user: user,
-		images: c.takeImages(), gate: c.gate,
+		replay: replay, images: images, gate: c.gate, maxTurns: c.maxTurns,
 	}
 	if c.dbPath != "" && !c.noServers {
 		r.mcp = []acpkit.MCPServer{c.watchtowerServer()}
@@ -208,6 +224,8 @@ func (c *Client) call(ctx context.Context, r turnRequest, sessionID string, tool
 	}
 	if c.live != nil {
 		r.system = "" // the session has it from its first turn
+	} else {
+		r.user = r.replay + r.user
 	}
 	blocks, err := promptBlocks(r.system, r.user, r.images)
 	if err != nil {

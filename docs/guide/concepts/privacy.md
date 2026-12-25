@@ -108,13 +108,13 @@ Other backup tools may ignore Time Machine's flag: exclude the two folders there
 Most of what Watchtower knows lives in the database; a few things are files beside it.
 
 - **Logs** name channels, people and meetings by id and record counts and errors, never message text, titles or AI answers. Log files from an earlier version may hold text until they rotate out.
-- **AI calls leave no session files.** Watchtower's own Claude and Codex calls write nothing to the agent's history folder; a chat picks up again from its saved messages. Workbench sessions are the agent's own and keep their history.
+- **AI calls leave no session files.** Watchtower's own Claude and Codex calls write nothing to the agent's history folder; a chat picks up again from its saved messages. OpenCode saves every conversation in its own database; Watchtower asks it to delete ours when the call or the chat ends, and one that is cut off can stay there. Workbench sessions are the agent's own and keep their history.
 - **Still files:** meeting recordings, chat attachments, target images, Memory's notes and sign-in files, readable only by your user. FileVault protects them at rest; when it is off, Settings → Privacy and Connections → Slack say so and open its settings.
 - **What you paste into a session's Workchat** is deleted when that session ends.
 
 ## What goes to your AI provider
 
-Every AI feature sends the relevant text to the provider you chose in [AI providers, models and cost](ai-providers-and-cost.md), and it arrives under the terms of your own Claude, Codex or other account. Watchtower does not control that provider's retention.
+Every AI feature sends the relevant text to the provider you chose in [AI providers, models and cost](ai-providers-and-cost.md), and it arrives under the terms of your own Claude, Codex or other account. With OpenCode it goes to the provider you signed in to in OpenCode. Watchtower does not control that provider's retention.
 
 - **Digests, tracks, people and rollups:** message text of the channels that are not muted for AI.
 - **Mail and Jira digests:** the text of new mail and changed issues and comments.

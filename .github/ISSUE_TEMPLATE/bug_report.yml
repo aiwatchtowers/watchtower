@@ -48,6 +48,7 @@ body:
         - Claude Code
         - Codex
         - Ollama (or another local server)
+        - OpenCode
         - Not set up yet
     validations:
       required: true

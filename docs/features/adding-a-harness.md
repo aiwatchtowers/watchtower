@@ -1,9 +1,9 @@
 # Adding a harness
 
 A harness is either an **LLM transport** (a provider Watchtower calls for
-text, tools and chat: today claude, codex, ollama) or a **Workbench session
-agent** (a coding agent a terminal session runs: today Claude Code and
-Codex CLI). Each starts from one registry entry. The checklist below is
+text, tools and chat: today claude, codex, ollama, opencode) or a **Workbench session
+agent** (a coding agent a terminal session runs: today Claude Code,
+Codex CLI and OpenCode). Each starts from one registry entry. The checklist below is
 short on purpose: its executable form is the completeness tests, which
 name the harness and exactly what it lacks (`harness X: …`), in both
 directions — a registered harness missing a piece, and a row somewhere
@@ -271,14 +271,34 @@ change beyond its capability row.
 
 ## An LLM transport
 
-1. **Register the provider** in `internal/providers`' `registry`.
+A new LLM harness writes nothing by hand in `internal/providers`,
+`internal/providers/transport` or `cmd/transport_wiring.go`: HARNESS-03 keeps
+its name out of them. (The rows of `claude`, `codex` and `ollama` there are
+older than the mechanism below.)
+
+1. **Provider row**: the module implements `harness.ProviderRow` (display
+   name, kind, default models, report names, subscription). `make gen-agents`
+   writes the rows of all such modules, each with the module's id and its
+   `Caps().LLM`, into `internal/providers/caps/module_rows.json`. The provider
+   registry and the capability table embed that file, because they sit below
+   the modules and must know every provider in a binary that links none. A
+   stale file fails `TestGenAgentsUpToDate` and `make gen-interface-check`; a
+   broken row, or a second row for an id, stops the program at start. In a
+   merge conflict take either side whole and run `make gen-agents` again.
+   Generated rows come after the older ones and have `RevisionWhenUsed`.
    A provider whose runs draw on the owner's own plan fills `Subscription`
    (agent name, plan, usage limits): the background-AI consent text
    (`watchtower ai background allow`) reads it; a model server leaves it nil.
-2. **Capabilities**: its row in `internal/providers/caps`.
-3. **Factory**: constructors in `internal/providers/transport`
-   (`constructors`) and cmd's wiring in `cmd/transport_wiring.go`
-   (`wirings`).
+2. **Capabilities**: `Caps().LLM` as a literal in the module, never read back
+   from `internal/providers/caps` (its table is generated from it).
+3. **Factory**: the module implements `llmclient.Builder`
+   (`internal/harness/llmclient`): `NewGenerator`, `NewQuerier` (also behind
+   the chat's turns) and `NewAgentClient` (an automation's `agent()`, always a
+   background role), each from the neutral `llmclient.Options`. The factory
+   (`transport.constructors`) and cmd's wiring (`wirings`, through
+   `moduleWiring`) take every registered builder. Two transports for one id
+   panic at start; a module without a builder stays `ErrUnwired`.
+   `internal/harness/opencode/clients.go` is the example.
 4. **Failures**: a classifier that types its failures
    (`providers.Failure` categories, each mapped by `chat.CodeForFailure`);
    the suite's `fail-*` cells prove it.
@@ -307,8 +327,8 @@ contract suite's own result, read from its `matrix.golden` (`llm/<level>/…`,
 `session/…`; a module whose suite rows carry other names lists them in
 `testdata/conformance/transport_rows`; a row belongs to one module only).
 Phase 0 reads that result rather than re-running the scenarios through the
-module, because the LLM facet carries no transport constructor yet; the
-transport suite pins the golden. Around it the suite runs typed
+module, because three of the modules build no clients of their own
+(`llmclient.Builder`); the transport suite pins the golden. Around it the suite runs typed
 failures from recorded output (`failure/<kind>`, through the module's
 `ReplayFailure`), the session feed on a recorded transcript (`feed/…`:
 whole, cut mid-line, an unknown record; `feed/format-version` is a gap

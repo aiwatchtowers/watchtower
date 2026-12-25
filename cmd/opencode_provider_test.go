@@ -1,0 +1,201 @@
+package cmd
+
+import (
+	"os"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"watchtower/internal/aiconsent"
+	"watchtower/internal/aiconsent/aiconsenttest"
+	"watchtower/internal/automations"
+	"watchtower/internal/chat"
+	"watchtower/internal/config"
+	"watchtower/internal/db"
+	"watchtower/internal/harness/opencode/opencodetest"
+	"watchtower/internal/policy/policytest"
+	"watchtower/internal/providers/transport"
+)
+
+// openCodeStub is a signed-in OpenCode 2 whose `acp` answers every prompt with
+// turn. It touches the ready file of the server it is given, as a started
+// `watchtower mcp` would.
+type openCodeStub struct{ dir, bin string }
+
+func newOpenCodeStub(t *testing.T, turn string) (*openCodeStub, *config.Config) {
+	t.Helper()
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("OPENCODE_CONFIG_DIR", "")
+	dir := t.TempDir()
+	for name, text := range map[string]string{
+		"initialize": `{"jsonrpc":"2.0","id":%ID%,"result":{"protocolVersion":1,"agentCapabilities":{"promptCapabilities":{"image":true},"sessionCapabilities":{"delete":{}}}}}`,
+		"new": `{"jsonrpc":"2.0","id":%ID%,"result":{"sessionId":"ses_1","configOptions":[{"type":"select","id":"model","name":"Model","category":"model",` +
+			`"currentValue":"acme/large","options":[{"value":"acme/large","name":"L"}]}]}}`,
+		"prompt": turn + `{"jsonrpc":"2.0","id":%ID%,"result":{"stopReason":"end_turn"}}`,
+		"delete": `{"jsonrpc":"2.0","id":%ID%,"result":{}}`,
+	} {
+		require.NoError(t, os.WriteFile(filepath.Join(dir, name), []byte(text+"\n"), 0o600))
+	}
+	script := `cd '` + dir + `'; echo $$ > pid
+while IFS= read -r line; do printf '%s\n' "$line" >> got
+id=$(printf '%s' "$line" | /usr/bin/sed -n 's/.*"id":\([0-9]*\).*/\1/p')
+ready=$(printf '%s' "$line" | /usr/bin/sed -n 's/.*"--automation-ready-file","\([^"]*\)".*/\1/p')
+if [ -n "$ready" ]; then : > "$ready"; fi
+for m in initialize session/new session/prompt session/delete; do
+case "$line" in *'"method":"'$m'"'*) /usr/bin/sed "s/%ID%/$id/" "${m#session/}" ;; esac
+done; done`
+	bin := opencodetest.FakeBinary(t, opencodetest.Script{
+		"--version":                            {Stdout: "opencode v2.5.1\n"},
+		"auth list --format json --standalone": {Stdout: `[{"id":"acme"}]`},
+		"acp":                                  {Exec: []string{"/bin/sh", "-c", script}},
+	})
+	return &openCodeStub{dir: dir, bin: bin}, &config.Config{
+		ActiveWorkspace: "acme", AI: config.AIConfig{Provider: "opencode"},
+		Agents: map[string]config.AgentConfig{"opencode": {Path: bin}},
+	}
+}
+
+func (s *openCodeStub) launches(t *testing.T) (n int) {
+	t.Helper()
+	for _, call := range opencodetest.Calls(t, s.bin) {
+		if call == "acp" {
+			n++
+		}
+	}
+	return n
+}
+
+func (s *openCodeStub) prompts(t *testing.T) (out []string) {
+	t.Helper()
+	raw, err := os.ReadFile(filepath.Join(s.dir, "got"))
+	require.NoError(t, err)
+	for line := range strings.Lines(string(raw)) {
+		if strings.Contains(line, `"method":"session/prompt"`) {
+			out = append(out, line)
+		}
+	}
+	return out
+}
+
+func (s *openCodeStub) assertGone(t *testing.T) {
+	t.Helper()
+	raw, err := os.ReadFile(filepath.Join(s.dir, "pid"))
+	require.NoError(t, err)
+	pid, err := strconv.Atoi(strings.TrimSpace(string(raw)))
+	require.NoError(t, err)
+	assert.ErrorIs(t, syscall.Kill(-pid, 0), syscall.ESRCH, "OpenCode's process group is gone")
+}
+
+const openCodeDone = `{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"ses_1","update":{"sessionUpdate":"agent_message_chunk","messageId":"m1","content":{"type":"text","text":"done"}}}}` + "\n"
+
+// openCodeTurns is an answer of n model turns, one tool call in each but the
+// last.
+func openCodeTurns(n int) string {
+	var b strings.Builder
+	for i := range n - 1 {
+		head := `{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"ses_1","update":{"toolCallId":"t` + strconv.Itoa(i) + `","sessionUpdate":`
+		b.WriteString(head + `"tool_call","name":"watchtower_list_targets","title":"x","status":"pending"}}}` + "\n")
+		b.WriteString(head + `"tool_call_update","status":"completed","rawInput":{}}}}` + "\n")
+	}
+	return b.String() + openCodeDone
+}
+
+// AUTO-08's cap holds on OpenCode too, the run's process is gone on both
+// ends, and no provider key of the host reaches it.
+func TestOpenCodeAgent_StopsAtTheSameCap(t *testing.T) {
+	for _, turns := range []int{12, 13} {
+		t.Run(strconv.Itoa(turns), func(t *testing.T) {
+			stub, cfg := newOpenCodeStub(t, openCodeTurns(turns))
+			for _, key := range []string{"ANTHROPIC_API_KEY", "OPENAI_API_KEY"} {
+				t.Setenv(key, "placeholder")
+			}
+			f := newAgentFixture(t, cfg, `return agent("triage").text`, "")
+			run := f.run(t, db.TriggerManual)
+			if turns == 12 {
+				require.Equal(t, db.RunSucceeded, run.Status, run.Error)
+			} else {
+				require.Equal(t, db.RunFailed, run.Status)
+				assert.Contains(t, run.Error, "stopped after 12 model turns")
+				assert.Equal(t, automations.StepError, f.agentStep(t, run.ID).Status)
+			}
+			assert.Equal(t, 1, stub.launches(t))
+			stub.assertGone(t)
+			assert.False(t, slices.ContainsFunc(opencodetest.Environ(t, stub.bin), func(kv string) bool { // the environment stays out of the log
+				return strings.HasPrefix(kv, "ANTHROPIC_API_KEY=") || strings.HasPrefix(kv, "OPENAI_API_KEY=")
+			}), "a provider key reached the run")
+		})
+	}
+}
+
+// A chat's turns share one OpenCode, the second without the history; Close
+// ends it.
+func TestOpenCodeChatBackend_KeepsOneProcess(t *testing.T) {
+	policytest.Set(t, nil)
+	stub, cfg := newOpenCodeStub(t, openCodeDone)
+	d := db.OpenTestDB(t)
+	res, err := d.Exec(`INSERT INTO chat_conversations (title, created_at, updated_at) VALUES ('Main', 1, 1)`)
+	require.NoError(t, err)
+	id, err := res.LastInsertId()
+	require.NoError(t, err)
+	conv := &db.ChatConversation{ID: id}
+	backend, err := wiringFor("opencode").newChatBackend(sessionWiring{cfg: cfg, database: d, dbPath: "x.db", conv: conv, prompt: "SYS"})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = backend.Close() })
+	backend = policyCheckedBackend{Backend: backend, provider: "opencode"}
+	_, err = backend.Start(t.Context())
+	require.NoError(t, err)
+	for range 2 {
+		var last chat.Event
+		require.NoError(t, backend.Turn(t.Context(), chat.Command{TurnID: "t1", Text: "hi"}, func(e chat.Event) { last = e }))
+		require.Equal(t, chat.StatusComplete, last.Status)
+	}
+	assert.Equal(t, 1, stub.launches(t))
+	prompts := stub.prompts(t)
+	require.Len(t, prompts, 2)
+	assert.Contains(t, prompts[0], "SYS")
+	assert.NotContains(t, prompts[1], "SYS")
+
+	// The organization forbids OpenCode while the process waits.
+	policytest.Set(t, map[string]any{"AllowedAIProviders": []any{"claude"}})
+	err = backend.Turn(t.Context(), chat.Command{TurnID: "t1", Text: "hi"}, func(chat.Event) {})
+	require.Error(t, err)
+	assert.Len(t, stub.prompts(t), 2, "nothing more is sent")
+	require.NoError(t, backend.Close())
+	stub.assertGone(t)
+}
+
+// BGAI-01 on this provider: without the owner's background consent no
+// background call starts anything of OpenCode, not even its version check.
+func TestOpenCodeBackground_NoConsentStartsNothing(t *testing.T) {
+	policytest.Set(t, nil)
+	aiconsenttest.Use(t, "daemon", nil, false)
+	stub, cfg := newOpenCodeStub(t, openCodeDone)
+
+	_, _, _, err := legacyCLIGenerator(cfg).Generate(t.Context(), "", "user", "")
+	require.ErrorIs(t, err, aiconsent.ErrPaused)
+	_, _, err = newAIClientWithModel(cfg, "", "").QuerySync(t.Context(), "", "hi", "")
+	require.ErrorIs(t, err, aiconsent.ErrPaused)
+	_, cleanup, err := newQueryClient(cfg, "", transport.Options{})
+	require.ErrorIs(t, err, aiconsent.ErrPaused)
+	cleanup()
+	_, err = (&cliAgentRunner{cfg: cfg, provider: "opencode", prepared: true}).Run(t.Context(), automations.AgentRequest{
+		Instruction: "triage", Tools: []string{}, Deadline: time.Now().Add(time.Minute),
+		BeforeModelCall: func() error { return nil }, AfterModelCall: func(int, int) {},
+	})
+	require.ErrorIs(t, err, aiconsent.ErrPaused)
+	_, _, _, err = checkedGenerator(cfg).Generate(t.Context(), "", "user", "")
+	require.ErrorIs(t, err, aiconsent.ErrPaused)
+	assert.Empty(t, opencodetest.Calls(t, stub.bin))
+
+	text, _, _, err := checkedGenerator(cfg).Generate(aiconsent.WithOwnerStarted(t.Context()), "", "user", "")
+	require.NoError(t, err, "the owner's own call runs")
+	assert.Equal(t, "done", text)
+	stub.assertGone(t)
+}

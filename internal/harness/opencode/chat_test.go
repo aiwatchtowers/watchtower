@@ -408,3 +408,101 @@ func TestOpenCodeGateWindow(t *testing.T) {
 	assert.False(t, allow, "a yes after the window")
 	require.ErrorIs(t, err, context.DeadlineExceeded)
 }
+
+// The replay goes into a new session only, ahead of the message: the first
+// one, and the one after a process that was lost between two turns.
+func TestOpenCodeChatReplay(t *testing.T) {
+	f := scripted(t, nil)
+	c := f.client(t, "", "")
+	c.KeepSession()
+	turn := func(sid string) string {
+		c.SetReplay("the chat so far\n\n")
+		_, sid = ask(t, c, sid)
+		return sid
+	}
+	sid := turn(turn(""))
+	_ = c.live.conn.Close()
+	sid = turn(sid)
+	_, _ = ask(t, c, "") // set for one run only
+	prompts := f.requests(t, "session/prompt")
+	require.Len(t, prompts, 4)
+	for n, want := range []bool{true, false, true, false} {
+		assert.Equal(t, want, strings.Contains(prompts[n], `Request:\n\nthe chat so far\n\nhi`), "turn %d", n+1)
+	}
+	assert.Equal(t, 3, f.launches(t))
+	assert.Equal(t, "ses_1", sid)
+}
+
+// toolTurns is an answer of n model turns, one watchtower call in each but
+// the last.
+func toolTurns(n int) string {
+	var b strings.Builder
+	update := func(kind, id, rest string) {
+		b.WriteString(`{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"ses_1","update":{"sessionUpdate":"` + kind +
+			`","toolCallId":"` + id + `",` + rest + `}}}` + "\n")
+	}
+	for i := range n - 1 {
+		id := "t" + strconv.Itoa(i)
+		update("tool_call", id, `"name":"watchtower_list_targets","title":"x","status":"pending"`)
+		update("tool_call_update", id, `"status":"completed","rawInput":{}`)
+	}
+	return b.String()
+}
+
+// AUTO-08's cap on this transport: the call stops when its model turn n+1
+// begins, whether OpenCode goes on or is done by then.
+func TestOpenCodeMaxTurns(t *testing.T) {
+	for name, tc := range map[string]struct {
+		answer  string
+		stopped bool
+	}{
+		"twelve":                 {toolTurns(12) + stops("end_turn"), false},
+		"thirteen, already done": {toolTurns(13) + stops("end_turn"), true},
+		"thirteen, going on":     {toolTurns(13) + saysHello, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			quickGrace(t)
+			calls := ledger(t)
+			f := scripted(t, map[string]string{"session/prompt": tc.answer})
+			c := f.client(t, "", "x.db")
+			c.SetMaxTurns(12)
+			text, _, err := c.QuerySync(t.Context(), "", "hi", "")
+			if !tc.stopped {
+				require.NoError(t, err)
+				assert.Equal(t, "Hello", text)
+				return
+			}
+			assert.Equal(t, providers.Budget, failureOf(t, err).Category)
+			assert.Contains(t, err.Error(), "stopped after 12 model turns")
+			assert.Equal(t, 1, f.launches(t))
+			assert.Len(t, calls(), 1, "the tokens were spent")
+			pid, convErr := strconv.Atoi(strings.TrimSpace(readFile(t, f.got+".pid")))
+			require.NoError(t, convErr)
+			assert.ErrorIs(t, syscall.Kill(pid, 0), syscall.ESRCH, "reaped; its group is acpkit's to prove")
+		})
+	}
+}
+
+func TestOpenCodeTurnLimit(t *testing.T) {
+	text := ai.StreamChunk{Text: "x"}
+	start := ai.StreamChunk{Tool: &ai.ToolEvent{ID: "a"}}
+	end := ai.StreamChunk{Tool: &ai.ToolEvent{ID: "a", Done: true}}
+	boundary := ai.StreamChunk{ToolBoundary: true}
+	for name, tc := range map[string]struct {
+		chunks []ai.StreamChunk
+		want   int
+	}{
+		"text":                    {[]ai.StreamChunk{text, text}, 1},
+		"text, then its tool":     {[]ai.StreamChunk{text, boundary, start, end}, 1},
+		"the answer after a tool": {[]ai.StreamChunk{boundary, start, end, text}, 2},
+		"two tools of one turn":   {[]ai.StreamChunk{start, start, end, end, text}, 2},
+		"text while a tool runs":  {[]ai.StreamChunk{start, start, end, text, end, text}, 2},
+		"tools one after another": {[]ai.StreamChunk{start, end, start, end}, 2},
+	} {
+		var l turnLimit
+		for _, c := range tc.chunks {
+			assert.False(t, l.passed(c), "%s: 0 is no limit", name)
+		}
+		assert.Equal(t, tc.want, l.turns, name)
+	}
+}
