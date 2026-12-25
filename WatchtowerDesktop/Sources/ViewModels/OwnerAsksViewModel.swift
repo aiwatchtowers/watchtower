@@ -145,6 +145,9 @@ final class OwnerAsksViewModel {
     @ObservationIgnored private var unsavedComments: [UUID: Int64] = [:]
     /// The review marks being written, and the comments no write has stored.
     let markWrites = SpecReviewMarkWrites()
+    /// The text in the comment composer of each ask's document, by ask: it stays with its ask while the drawer shows
+    /// another one, and goes with the drawer (`hideDrawer`) or the ask's answer.
+    private var composerTexts: [Int64: (projectID: Int64, text: String)] = [:]
     /// The review screens whose discussions had unsent text (`trackDiscussionDrafts`).
     @ObservationIgnored private let discussionModels = NSHashTable<SpecReviewModel>.weakObjects()
     /// Review snapshots rendered for the drawer.
@@ -749,6 +752,7 @@ final class OwnerAsksViewModel {
         leaveClosedList(projectID: projectID)
         drawerKeysActive.remove(projectID)
         drawerExpanded = false
+        composerTexts = composerTexts.filter { $0.value.projectID != projectID }
         for (askID, project) in explainProjects where project == projectID { closeExplain(askID) }
     }
 
@@ -1039,6 +1043,13 @@ final class OwnerAsksViewModel {
         discussionModels.add(model)
     }
 
+    func composerText(askID: Int64) -> String { composerTexts[askID]?.text ?? "" }
+
+    func setComposerText(_ ask: OwnerAsk, _ text: String) {
+        guard composerText(askID: ask.id) != text else { return }
+        composerTexts[ask.id] = text.isEmpty ? nil : (ask.projectID, text)
+    }
+
     /// The ask's review screen holds text the owner typed and did not save
     /// or send: in a comment field, in a comment whose write runs or failed,
     /// or in a discussion, hidden or on another page too.
@@ -1048,6 +1059,7 @@ final class OwnerAsksViewModel {
 
     private func holdsCommentText(askID: Int64) -> Bool {
         unsavedComments.values.contains(askID) || markWrites.holdsComment(askID: askID)
+            || !composerText(askID: askID).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
     /// The title of the discussion that holds such text (of several, the one
@@ -1214,6 +1226,7 @@ final class OwnerAsksViewModel {
         answerErrors[askID] = nil
         drafts.discard(askID)
         markWrites.discard(askID: askID)
+        composerTexts[askID] = nil
         let line = OwnerAskPrompt.line(id: askID, kind: ask.kind, answer: answer)
         var delivery = Delivery.noSession
         // Never typed, held or queued for an automation's ask, whatever

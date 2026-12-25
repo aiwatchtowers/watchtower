@@ -96,6 +96,15 @@ final class SpecReviewCommentWriteTests: XCTestCase {
         }
     }
 
+    /// The classic view's margin composer: its text goes with the ask's answer, and only that ask's.
+    func testASentAnswerDropsTheComposersText() async throws {
+        for id in [askID, otherAskID] { asks.setComposerText(try openAsk(id), words) }
+        let model = try await makeModel()
+        guard case .delivered = await model.approve() else { return XCTFail("not sent") }
+        XCTAssertFalse(asks.hasUnsavedComment(askID: askID))
+        XCTAssertEqual(asks.composerText(askID: otherAskID), words)
+    }
+
     // MARK: - A failed write
 
     /// A mark without words that could not be stored stops the answer that waited for it; there is nothing to keep.

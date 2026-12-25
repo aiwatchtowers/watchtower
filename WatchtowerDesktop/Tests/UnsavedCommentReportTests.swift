@@ -88,7 +88,7 @@ final class UnsavedCommentReportTests: XCTestCase {
     private static let fields: [Field] = [
         Field(name: "document margin", view: { test, model in
             AnyView(OwnerAskReviewBody(asks: test.asks, ask: model.ask, editable: true))
-        }, opens: .passage(unfolds: false), saves: "Comment"),
+        }, opens: .passage(unfolds: false), saves: "Comment", outlivesView: true),
         Field(name: "chapter margin", view: { test, model in
             AnyView(ChapterHost(asks: test.asks, model: model))
         }, opens: .passage(unfolds: true), saves: "Comment"),
@@ -202,6 +202,48 @@ final class UnsavedCommentReportTests: XCTestCase {
             XCTAssertTrue(asks.hasUnsavedComment(askID: askID), field.name)
             screen.close()
             asks.closeDrawer(projectID: projectID)
+        }
+    }
+
+    /// Paging the drawer to another ask (through its first load, which shows nothing) leaves the words with the ask
+    /// they were written on.
+    func testAMarginCommentStaysWithItsAsk() async throws {
+        let margin = try XCTUnwrap(Self.fields.first { $0.name == "document margin" })
+        let other = try XCTUnwrap(asks.openAsks[projectID]?.first { $0.id == otherAskID })
+        for throughLoading in [false, true] {
+            asks.openDrawer(askID: askID, projectID: projectID)
+            let (screen, editor) = try await open(margin)
+            let ask = try XCTUnwrap(screen.model?.ask)
+            type(words, into: editor)
+            let typed = await settles { asks.hasUnsavedComment(askID: askID) }
+            XCTAssertTrue(typed)
+            PopoverWindows.clickOutside()
+            await turns(screen)
+
+            if throughLoading { screen.show(Color.clear) }
+            screen.show(OwnerAskReviewBody(asks: asks, ask: other, editable: true))
+            let rendered = await settles { asks.reviewDocuments.rendered[otherAskID] != nil }
+            XCTAssertTrue(rendered)
+            await turns(screen)
+            XCTAssertFalse(asks.hasUnsavedComment(askID: otherAskID), "the other ask has no words")
+            XCTAssertTrue(asks.hasUnsavedComment(askID: askID), "hidden, and still unsaved")
+            let otherEditor = try await openComposer(on: "Intro text", in: screen, "the other ask")
+            XCTAssertEqual(otherEditor.string, "")
+            type("Other words", into: otherEditor)
+            let both = await settles { asks.hasUnsavedComment(askID: otherAskID) }
+            XCTAssertTrue(both)
+            PopoverWindows.clickOutside()
+
+            screen.show(OwnerAskReviewBody(asks: asks, ask: ask, editable: true))
+            await turns(screen)
+            let again = try await openComposer(on: "Muting", in: screen, "back")
+            let restored = await settles { again.string == words }
+            XCTAssertTrue(restored)
+
+            asks.closeDrawer(projectID: projectID)
+            XCTAssertFalse(asks.hasUnsavedComment(askID: askID), "the drawer closed")
+            XCTAssertFalse(asks.hasUnsavedComment(askID: otherAskID), "the drawer closed")
+            screen.close()
         }
     }
 

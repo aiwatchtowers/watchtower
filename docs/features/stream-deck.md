@@ -12,7 +12,7 @@ A plugin for an Elgato Stream Deck XL shows what waits for the owner and the sta
 | Receiver | `Sources/Services/StreamDeckAnswerReceiver.swift`, observed by the surviving app instance only |
 | Approve | `Sources/ViewModels/WorkbenchesViewModel+DeckApproval.swift` |
 | Which reviews are ready | `SpecReviewLoop.readyForDeck` (`WatchtowerCore`) and its SQL twin `REVIEW` in `data.js` |
-| Unfinished comments | the view modifier `reportsUnsavedComment` (`UnsavedCommentReport.swift`), `OwnerAsksViewModel.hasUnsavedComment` |
+| Unfinished comments | the view modifier `reportsUnsavedComment` (`UnsavedCommentReport.swift`), `OwnerAsksViewModel.hasUnsavedComment`, `SpecReviewMarkWrites.swift` (comments being written, or whose write failed) |
 | Switch | `Sources/Views/Settings/StreamDeckSection.swift` (Settings → General): **Answer asks and approve reviews from the Stream Deck**, one switch for both, off by default |
 
 The plugin is **installed by hand** and is not part of a release: `make deck-plugin` writes `build/Watchtower.streamDeckPlugin`, and opening that file installs it (Stream Deck software 7.1+). `make app` swaps `build/` out, so build the file again after an app build.
@@ -84,7 +84,7 @@ A failed read is `readFailed`. There is no reply message: the plugin reads the r
 
 ## Unfinished comments
 
-Sending closes the drawer, so a press is refused while the review has text the owner typed and did not save or send, though the Mac's own **Approve** is not. The margin composers (`OwnerAskReviewBody`, `SpecReviewChapterDocument`) and the comment fields of the dispute card, the Fix row, the mark comment and the mark controls report it to `OwnerAsksViewModel` by ask id while they hold more than spaces. A discussion's unsent text is counted from the review screen's model, also with its field hidden. A Fix comment still being drafted counts too. The note, saved margin comments and Fix drafts go with the approval.
+Sending closes the drawer, so a press is refused while the review has text the owner typed and did not save or send, though the Mac's own **Approve** is not. The chapter margin composer (`SpecReviewChapterDocument`) and the comment fields of the dispute card, the Fix row, the mark comment and the mark controls report it to `OwnerAsksViewModel` by ask id while they hold more than spaces. The text in the classic view's margin composer (`OwnerAskReviewBody`) is kept there by ask, so it still counts for its own ask while the drawer shows another one. A saved comment counts until it is stored; one whose write failed counts until the owner saves it again or cancels it. A discussion's unsent text is counted from the review screen's model, also with its field hidden. A Fix comment still being drafted counts too. The note, saved margin comments and Fix drafts go with the approval.
 
 ## The deck
 
