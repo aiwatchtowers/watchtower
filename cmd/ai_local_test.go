@@ -373,13 +373,172 @@ func TestAILocalSet_ForbiddingPolicyAllowsOnlyOff(t *testing.T) {
 	assert.Equal(t, []string{"slack"}, savedLocalOnly(t).Sources)
 }
 
+const (
+	sendingNeedsClaudeOrCodex = "Sending needs Claude or Codex as your AI provider.\n"
+	managedByOrganization     = "Managed by your organization"
+)
+
+func canLeave(sources string) string {
+	return "Ticked data can leave this Mac: raw text from " + sources +
+		" goes to Claude or Codex when the local model has been missing for 30 minutes.\n"
+}
+
+func TestAILocalSet_WhenUnavailable(t *testing.T) {
+	for name, tc := range map[string]struct {
+		sources []string
+		want    string
+	}{
+		"nothing ticked": {nil, "Saved.\n"},
+		"one":            {[]string{"email"}, "Saved.\n" + canLeave("Email")},
+		"two":            {[]string{"slack", "email"}, "Saved.\n" + canLeave("Slack and Email")},
+		"three":          {[]string{"slack", "email", "meetings"}, "Saved.\n" + canLeave("Slack, Email and Meetings")},
+	} {
+		t.Run(name, func(t *testing.T) {
+			aiLocalFixture(t, section(true, tc.sources...))
+			out, err := runAILocal(t, "set", "--when-unavailable", "cloud")
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, out)
+			assert.True(t, savedLocalOnly(t).SendsWhenUnavailable())
+
+			out, err = runAILocal(t, "set", "--when-unavailable", "wait")
+			require.NoError(t, err)
+			assert.Equal(t, "Saved.\n", out)
+			assert.Equal(t, config.LocalOnlyWait, savedLocalOnly(t).WhenUnavailable)
+		})
+	}
+
+	t.Run("the names are those after the change", func(t *testing.T) {
+		aiLocalFixture(t, section(true, "slack"))
+		out, err := runAILocal(t, "set", "--when-unavailable", "cloud", "--add-source", "meetings", "--remove-source", "slack")
+		require.NoError(t, err)
+		assert.Equal(t, "Saved.\n"+canLeave("Meetings"), out)
+	})
+	t.Run("another change keeps the choice and says nothing of it", func(t *testing.T) {
+		aiLocalFixture(t, section(true, "slack")+"    when_unavailable: cloud\n")
+		out, err := runAILocal(t, "set", "--on-battery=true")
+		require.NoError(t, err)
+		assert.Equal(t, "Saved.\n", out)
+		assert.True(t, savedLocalOnly(t).SendsWhenUnavailable())
+	})
+	t.Run("without the choice the file does not name it", func(t *testing.T) {
+		aiLocalFixture(t, section(true, "slack"))
+		require.True(t, aiLocalSet(t, "--on-battery=true").Saved)
+		assert.NotContains(t, fileText(t), "when_unavailable")
+	})
+	t.Run("JSON has no text", func(t *testing.T) {
+		aiLocalFixture(t, section(true, "slack"))
+		out, err := runAILocal(t, "set", "--json", "--when-unavailable", "cloud")
+		require.NoError(t, err)
+		assert.Equal(t, `{"saved":true,"needs_confirmation":false,"waiting":0}`+"\n", out)
+	})
+	t.Run("another word", func(t *testing.T) {
+		for _, word := range []string{"Cloud", "yes", ""} {
+			aiLocalFixture(t, section(true, "slack"))
+			before := fileText(t)
+			_, err := runAILocal(t, "set", "--when-unavailable", word)
+			require.ErrorContains(t, err, "use wait or cloud")
+			assert.Equal(t, before, fileText(t))
+		}
+	})
+	t.Run("settings of which nobody knows where they send", func(t *testing.T) {
+		aiLocalFixture(t, "  provider: nobody\n"+section(false, "slack"))
+		before := fileText(t)
+		_, err := runAILocal(t, "set", "--when-unavailable", "cloud")
+		require.ErrorContains(t, err, "nobody")
+		assert.Equal(t, before, fileText(t))
+	})
+}
+
+func TestAILocalSet_WhenUnavailableUnderPolicy(t *testing.T) {
+	allow := func(ids ...any) map[string]any { return map[string]any{policy.KeyAllowedAIProviders: ids} }
+	const reserve = "  fallback: {provider: codex, enabled: true}\n"
+	for name, tc := range map[string]struct {
+		ai      string
+		policy  map[string]any
+		allowed bool
+	}{
+		"the key forbids":                              {"", map[string]any{policy.KeyAllowCloudWhenLocalUnavailable: false}, false},
+		"the key has a wrong type":                     {"", map[string]any{policy.KeyAllowCloudWhenLocalUnavailable: 1}, false},
+		"the key allows":                               {"", map[string]any{policy.KeyAllowCloudWhenLocalUnavailable: true}, true},
+		"local AI forbidden":                           {"", allow("claude", "codex"), false},
+		"Claude and Codex forbidden":                   {reserve, allow("ollama"), false},
+		"the only provider forbidden":                  {"", allow("ollama", "codex"), false},
+		"the reserve allowed, but off":                 {"  fallback: {provider: codex, enabled: false}\n", allow("ollama", "codex"), false},
+		"the main provider forbidden, not the reserve": {reserve, allow("ollama", "codex"), true},
+		"the reserve forbidden, not the main provider": {reserve, allow("ollama", "claude"), true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			aiLocalFixture(t, tc.ai+section(true, "slack"))
+			policytest.Set(t, tc.policy)
+			before := fileText(t)
+			out, err := runAILocal(t, "set", "--when-unavailable", "cloud")
+			if tc.allowed {
+				require.NoError(t, err)
+				assert.Equal(t, "Saved.\n"+canLeave("Slack"), out)
+				return
+			}
+			require.EqualError(t, err, managedByOrganization)
+			assert.Equal(t, before, fileText(t))
+
+			require.True(t, aiLocalSet(t, "--when-unavailable", "wait").Saved)
+			assert.False(t, savedLocalOnly(t).SendsWhenUnavailable())
+		})
+	}
+}
+
+// Only the main provider decides: a reserve that is on is the other one of
+// Claude and Codex.
+func TestAILocalSet_CloudWithAnotherProvider(t *testing.T) {
+	for name, tc := range map[string]struct {
+		ai   string
+		want string
+	}{
+		"Ollama":                    {"  provider: ollama\n" + section(true, "slack"), "Saved.\n" + sendingNeedsClaudeOrCodex},
+		"Ollama, nothing ticked":    {"  provider: ollama\n" + section(true), "Saved.\n" + sendingNeedsClaudeOrCodex},
+		"Claude":                    {"  provider: claude\n" + section(true, "slack"), "Saved.\n" + canLeave("Slack")},
+		"Codex":                     {"  provider: codex\n" + section(true, "slack"), "Saved.\n" + canLeave("Slack")},
+		"Claude, reserve Codex":     {"  provider: claude\n  fallback: {provider: codex, enabled: true}\n" + section(true, "slack"), "Saved.\n" + canLeave("Slack")},
+		"Codex, reserve Claude":     {"  provider: codex\n  fallback: {provider: claude, enabled: true}\n" + section(true, "slack"), "Saved.\n" + canLeave("Slack")},
+		"Claude, reserve Codex off": {"  provider: claude\n  fallback: {provider: codex, enabled: false}\n" + section(true, "slack"), "Saved.\n" + canLeave("Slack")},
+		"Codex, reserve Claude off": {"  provider: codex\n  fallback: {provider: claude, enabled: false}\n" + section(true, "slack"), "Saved.\n" + canLeave("Slack")},
+	} {
+		t.Run(name, func(t *testing.T) {
+			aiLocalFixture(t, tc.ai)
+			out, err := runAILocal(t, "set", "--when-unavailable", "cloud")
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, out)
+			assert.True(t, savedLocalOnly(t).SendsWhenUnavailable())
+
+			out, err = runAILocal(t, "set", "--when-unavailable", "wait")
+			require.NoError(t, err)
+			assert.Equal(t, "Saved.\n", out)
+		})
+	}
+}
+
+// The file changes after it was read, while the server is asked.
+func TestAILocalSet_TheChoiceIsNotSavedOverAnotherWrite(t *testing.T) {
+	aiLocalFixture(t, section(false, "slack"))
+	other := ""
+	aiLocalDeps.CheckOnThisMac = func(context.Context, string, string) (ollama.State, error) {
+		other = strings.Replace(fileText(t), "[slack]", "[email]", 1)
+		require.NoError(t, os.WriteFile(flagConfig, []byte(other), 0o600))
+		return ollama.State{Installed: true, OnThisMac: true}, nil
+	}
+	_, err := runAILocal(t, "set", "--when-unavailable", "cloud", "--enabled=true")
+	require.ErrorIs(t, err, config.ErrConfigChanged)
+	require.NotEmpty(t, other)
+	assert.Equal(t, other, fileText(t))
+}
+
 func TestAILocalSet_RefusedUnderAnAgent(t *testing.T) {
 	aiLocalFixture(t, section(true, "slack"))
 	before := fileText(t)
 	for _, marker := range aiconsent.AgentEnvMarkers {
 		t.Run(marker, func(t *testing.T) {
 			t.Setenv(marker, "1")
-			for _, args := range [][]string{{"--enabled=false"}, {"--remove-source", "slack"}, {"--server", "http://localhost:1"}} {
+			for _, args := range [][]string{{"--enabled=false"}, {"--remove-source", "slack"}, {"--server", "http://localhost:1"},
+				{"--when-unavailable", "cloud"}, {"--when-unavailable", "wait"}} {
 				_, err := runAILocal(t, append([]string{"set"}, args...)...)
 				require.ErrorContains(t, err, marker)
 			}

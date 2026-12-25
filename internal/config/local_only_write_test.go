@@ -71,6 +71,93 @@ func TestRewriteLocalOnly_AlwaysSpellsBothKeys(t *testing.T) {
 	}
 }
 
+func TestRewriteLocalOnly_KeepsWhenUnavailable(t *testing.T) {
+	const cloud = "ai:\n  local_only:\n    enabled: true\n    sources: [slack]\n    model: local-model\n    when_unavailable: cloud # mine\n"
+	load := func(t *testing.T, data []byte) LocalOnlyConfig {
+		t.Helper()
+		cfg, err := LoadBytes(data)
+		require.NoError(t, err)
+		return cfg.AI.LocalOnly
+	}
+	t.Run("the switch off and on", func(t *testing.T) {
+		data := []byte(cloud)
+		for _, on := range []bool{false, true} {
+			c := load(t, data)
+			c.Enabled = on
+			var err error
+			data, err = RewriteLocalOnly(data, c, true, nil)
+			require.NoError(t, err)
+			assert.True(t, load(t, data).SendsWhenUnavailable())
+			assert.Contains(t, string(data), "when_unavailable: cloud # mine")
+		}
+	})
+	t.Run("a version that knows only the keys before it", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "config.yaml")
+		require.NoError(t, os.WriteFile(path, []byte(cloud), 0o600))
+		// The always-on copy still writes its keys one by one and no others.
+		_, err := WriteLocalOnlyCopy(path, &LocalOnlyCopy{State: LocalOnlyOff, Sources: []string{LocalOnlyEmail}, Model: "other-model"})
+		require.NoError(t, err)
+		data, err := os.ReadFile(path)
+		require.NoError(t, err)
+		assert.Equal(t, LocalOnlyConfig{Sources: []string{LocalOnlyEmail}, Model: "other-model", WhenUnavailable: LocalOnlyCloud}, load(t, data))
+	})
+	t.Run("a word of a later version", func(t *testing.T) {
+		data := []byte(strings.Replace(cloud, "cloud", "later", 1))
+		data, err := RewriteLocalOnly(data, load(t, data), true, nil)
+		require.NoError(t, err)
+		assert.Contains(t, string(data), "when_unavailable: later")
+	})
+	t.Run("absent stays absent", func(t *testing.T) {
+		data, err := RewriteLocalOnly(nil, tickedSlack, true, nil)
+		require.NoError(t, err)
+		assert.NotContains(t, string(data), "when_unavailable")
+	})
+	t.Run("no word becomes absent", func(t *testing.T) {
+		data := []byte(strings.Replace(cloud, "cloud", "[cloud]", 1))
+		data, err := RewriteLocalOnly(data, load(t, data), true, nil)
+		require.NoError(t, err)
+		assert.NotContains(t, string(data), "when_unavailable")
+	})
+}
+
+// A repair keeps the choice only when every spelling agrees on it.
+func TestSalvageLocalOnly_WhenUnavailable(t *testing.T) {
+	const section = "ai:\n  local_only:\n    enabled: true\n    sources: [jira]\n"
+	for name, tc := range map[string]struct {
+		yaml  string
+		sends bool
+	}{
+		"cloud":            {section + "    when_unavailable: cloud\n", true},
+		"cloud, dotted":    {section + "ai.local_only.when_unavailable: cloud\n", true},
+		"cloud and wait":   {section + "    when_unavailable: cloud\nai.local_only.when_unavailable: wait\n", false},
+		"a list":           {section + "    when_unavailable: [cloud]\n", false},
+		"cloud, but Cloud": {section + "    when_unavailable: Cloud\n", false},
+		"absent":           {section, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			got, _, _ := SalvageLocalOnly([]byte(tc.yaml))
+			assert.Equal(t, tc.sends, got.SendsWhenUnavailable())
+		})
+	}
+}
+
+// The always-on host never sends, so it is not told of the choice.
+func TestLocalOnlyCopy_LeavesOutTheChoice(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	const on = "ai:\n  local_only:\n    enabled: true\n    sources: [slack]\n    model: local-model\n"
+	require.NoError(t, os.WriteFile(path, []byte(on), 0o600))
+	before := ReadLocalOnlyCopy(path)
+	require.NoError(t, os.WriteFile(path, []byte(on+"    when_unavailable: cloud\n"), 0o600))
+	assert.Equal(t, before, ReadLocalOnlyCopy(path))
+
+	host := filepath.Join(t.TempDir(), "config.yaml")
+	_, err := WriteLocalOnlyCopy(host, ReadLocalOnlyCopy(path))
+	require.NoError(t, err)
+	written, err := os.ReadFile(host)
+	require.NoError(t, err)
+	assert.NotContains(t, string(written), "when_unavailable")
+}
+
 func TestRewriteLocalOnly_CanLeaveTheSwitchUnsaid(t *testing.T) {
 	for _, before := range []string{"", "ai:\n  local_only:\n    Enabled:\n    model: m\n"} {
 		out, err := RewriteLocalOnly([]byte(before), LocalOnlyConfig{Model: "local-model"}, false, nil)

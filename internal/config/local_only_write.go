@@ -45,7 +45,8 @@ func SaveLocalOnly(path string, read, next []byte, last func() error) error {
 }
 
 // RewriteLocalOnly returns a config.yaml's bytes with c as ai.local_only, in
-// one section that spells every key, and with ollamaURL, when given, as
+// one section that spells every key (when_unavailable only when c has a word
+// for it), and with ollamaURL, when given, as
 // ai.ollama_url ("" drops the key). Without sayEnabled the file does not say
 // enabled: a daemon that saw the switch on takes only a written off as off, so
 // one that nobody chose must not appear. Every other spelling of these keys goes,
@@ -86,6 +87,12 @@ func RewriteLocalOnly(data []byte, c LocalOnlyConfig, sayEnabled bool, ollamaURL
 			return nil, err
 		}
 	}
+	// Left out until the owner chooses, so no other change adds it to a file.
+	if c.WhenUnavailable == "" {
+		dropYAMLKeys(section, func(key string) bool { return key == "when_unavailable" })
+	} else if err := setYAMLKey(section, "when_unavailable", c.WhenUnavailable); err != nil {
+		return nil, err
+	}
 	putYAMLNode(ai, "local_only", section)
 	switch {
 	case ollamaURL == nil:
@@ -119,14 +126,15 @@ func checkRewritten(data []byte, c LocalOnlyConfig) error {
 	}
 	v := viper.New()
 	v.SetConfigType("yaml")
-	var got LocalOnlyConfig
 	if err := v.ReadConfig(bytes.NewReader(data)); err != nil {
 		return fmt.Errorf("reading the new config: %w", err)
 	}
-	if err := v.UnmarshalKey("ai.local_only", &got); err != nil {
+	got, err := unmarshalLocalOnly(v)
+	if err != nil {
 		return fmt.Errorf("reading the new config: %w", err)
 	}
-	if got.Enabled != c.Enabled || got.Model != c.Model || got.OnBattery != c.OnBattery || !slices.Equal(got.Sources, c.Sources) {
+	if got.Enabled != c.Enabled || got.Model != c.Model || got.OnBattery != c.OnBattery ||
+		got.WhenUnavailable != c.WhenUnavailable || !slices.Equal(got.Sources, c.Sources) {
 		return errors.New("config.yaml sets ai.local_only in a way that cannot be rewritten: remove it from the file and try again")
 	}
 	return nil
@@ -289,6 +297,9 @@ func SalvageLocalOnly(data []byte) (c LocalOnlyConfig, said, clean bool) {
 	}
 	battery, ok := agreedBool(values["on_battery"])
 	c.OnBattery = ok && battery
+	if word, ok := agreed(values["when_unavailable"]); ok && word == LocalOnlyCloud {
+		c.WhenUnavailable = word // any other word waits, as an absent one does
+	}
 	c.Enabled, said = agreedBool(values["enabled"])
 	return c, said, said || sections == 0
 }

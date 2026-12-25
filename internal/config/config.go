@@ -85,6 +85,31 @@ type LocalOnlyConfig struct {
 	Model string `mapstructure:"model"`
 	// OnBattery lets the local model run while the Mac is on battery.
 	OnBattery bool `mapstructure:"on_battery"`
+	// WhenUnavailable is the file's when_unavailable, one of the words below;
+	// ask SendsWhenUnavailable. unmarshalLocalOnly fills it, so that a value
+	// that is no text waits like any unknown word instead of failing the load.
+	WhenUnavailable string `mapstructure:"-" json:",omitempty"`
+}
+
+// The words of ai.local_only.when_unavailable.
+const (
+	LocalOnlyWait  = "wait"
+	LocalOnlyCloud = "cloud"
+)
+
+// SendsWhenUnavailable reports whether the owner chose to send ticked data to
+// Claude or Codex while the local model is missing. Any other word waits.
+func (c LocalOnlyConfig) SendsWhenUnavailable() bool { return c.WhenUnavailable == LocalOnlyCloud }
+
+// unmarshalLocalOnly reads ai.local_only from v, which holds a config file and
+// is not bound to the environment.
+func unmarshalLocalOnly(v *viper.Viper) (LocalOnlyConfig, error) {
+	var c LocalOnlyConfig
+	if err := v.UnmarshalKey("ai.local_only", &c); err != nil {
+		return LocalOnlyConfig{}, err
+	}
+	c.WhenUnavailable, _ = v.Get("ai.local_only.when_unavailable").(string)
+	return c, nil
 }
 
 // Covers reports whether source's raw text must stay on this Mac.
@@ -658,8 +683,8 @@ func LoadBytes(raw []byte) (*Config, error) {
 	// ai.local_only is read before the environment is bound: only the file
 	// decides it, so a variable set for one command (by an agent in the
 	// terminal, say) cannot switch the protection off.
-	var localOnly LocalOnlyConfig
-	if err := v.UnmarshalKey("ai.local_only", &localOnly); err != nil {
+	localOnly, err := unmarshalLocalOnly(v)
+	if err != nil {
 		return nil, fmt.Errorf("unmarshaling ai.local_only: %w", err)
 	}
 	// Viper takes "" for off and any number for on.

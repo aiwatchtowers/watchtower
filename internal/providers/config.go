@@ -63,8 +63,13 @@ func RoutingRevision(cfg *config.Config) string {
 	}
 	// Left out at its defaults, so the revision stays the one computed before
 	// the setting existed and an upgrade alone reloads nothing.
+	// when_unavailable is left out in the same way while it waits.
 	var localOnly *config.LocalOnlyConfig
-	if c := cfg.AI.LocalOnly; c.Enabled || len(c.Sources) > 0 || c.Model != "" || c.OnBattery {
+	c := cfg.AI.LocalOnly
+	if !c.SendsWhenUnavailable() {
+		c.WhenUnavailable = ""
+	}
+	if c.Enabled || len(c.Sources) > 0 || c.Model != "" || c.OnBattery || c.WhenUnavailable != "" {
 		localOnly = &c
 	}
 	payload := struct {

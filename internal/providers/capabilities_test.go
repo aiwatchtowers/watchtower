@@ -56,6 +56,20 @@ func TestCapabilities_OneProviderSet(t *testing.T) {
 	assert.True(t, Pairs("", "codex"), `"" pairs as the default provider`)
 }
 
+// LOCAL-01 names Claude and Codex as the only ones that may get ticked data.
+// A new provider that would pass here goes to the owner first.
+func TestTakesTicked(t *testing.T) {
+	var takes []string
+	for _, p := range All() {
+		if TakesTicked(p.ID) {
+			takes = append(takes, p.ID)
+		}
+	}
+	assert.ElementsMatch(t, []string{"claude", "codex"}, takes)
+	assert.True(t, TakesTicked(""), `"" is the default provider`)
+	assert.False(t, TakesTicked("gemini"))
+}
+
 // The JSON keys the Desktop decodes (ProviderCapabilities.swift).
 func TestCapabilities_JSONKeysPinned(t *testing.T) {
 	c, _ := CapsFor("claude")

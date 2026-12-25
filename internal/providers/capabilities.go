@@ -31,6 +31,15 @@ func RunsChild(id string) bool {
 	return false
 }
 
+// TakesTicked reports whether data ticked in On This Mac Only may be sent to
+// provider id once the owner allowed sending; "" is the default provider.
+func TakesTicked(id string) bool {
+	if id == "" {
+		id = registry[0].ID
+	}
+	return RunsChild(id)
+}
+
 // Pairs reports whether preferred and reserve form a fallback pair; ""
 // is the default provider.
 func Pairs(preferred, reserve string) bool {

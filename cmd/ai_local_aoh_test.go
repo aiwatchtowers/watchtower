@@ -39,7 +39,7 @@ func TestAILocalSet_OnTheAlwaysOnHostIsRefused(t *testing.T) {
 	before := fileText(t)
 	for _, args := range [][]string{{"--enabled=true"}, {"--enabled=false"}, {"--add-source", "email"}, {"--remove-source", "slack"},
 		{"--model", "qwen"}, {"--on-battery=true", "--enabled=true"}, {"--server", "http://localhost:1", "--add-source", "email"},
-		{"--json", "--enabled=true"}} {
+		{"--json", "--enabled=true"}, {"--when-unavailable", "cloud"}, {"--when-unavailable", "wait"}} {
 		out, err := runAILocal(t, append([]string{"set"}, args...)...)
 		require.EqualError(t, err, changeItOnYourMac, "%v", args)
 		assert.NotContains(t, out, "aved", "%v", args)

@@ -130,6 +130,27 @@ func TestRoutingRevision_UnchangedWithLocalOnlyAtDefaults(t *testing.T) {
 	}
 }
 
+// The same for a setting in use before when_unavailable existed.
+func TestRoutingRevision_UnchangedWhileTheChoiceIsToWait(t *testing.T) {
+	const (
+		beforeLocalOnly = "5228f3d1d7eafac57bcb4066dfed2af65c9c5cb443eac30bbe6f589d4b2c5aa1"
+		beforeTheChoice = "048e6f79e0f2e4e51fba66c3c00ba391c9a23f9429ad17568cd127aa95300105"
+	)
+	for _, choice := range []string{"", config.LocalOnlyWait, "Cloud"} {
+		cfg := revisionConfig()
+		cfg.AI.LocalOnly.WhenUnavailable = choice
+		if got := RoutingRevision(cfg); got != beforeLocalOnly {
+			t.Fatalf("%q alone: revision = %s, want %s", choice, got, beforeLocalOnly)
+		}
+		cfg.AI.LocalOnly = config.LocalOnlyConfig{
+			Enabled: true, Sources: []string{config.LocalOnlySlack}, Model: "local-model", WhenUnavailable: choice,
+		}
+		if got := RoutingRevision(cfg); got != beforeTheChoice {
+			t.Fatalf("%q: revision = %s, want %s", choice, got, beforeTheChoice)
+		}
+	}
+}
+
 func TestRoutingRevision_ChangesWithLocalOnly(t *testing.T) {
 	base := config.LocalOnlyConfig{Enabled: true, Sources: []string{config.LocalOnlySlack}, Model: "local-model"}
 	revision := func(c config.LocalOnlyConfig) string {
@@ -142,6 +163,8 @@ func TestRoutingRevision_ChangesWithLocalOnly(t *testing.T) {
 		"sources":    func(c *config.LocalOnlyConfig) { c.Sources = []string{config.LocalOnlySlack, config.LocalOnlyEmail} },
 		"model":      func(c *config.LocalOnlyConfig) { c.Model = "other-model" },
 		"on_battery": func(c *config.LocalOnlyConfig) { c.OnBattery = true },
+
+		"when_unavailable": func(c *config.LocalOnlyConfig) { c.WhenUnavailable = config.LocalOnlyCloud },
 	} {
 		t.Run(name, func(t *testing.T) {
 			changed := base
