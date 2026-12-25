@@ -20,6 +20,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/klauspost/compress/zstd"
+
 	"watchtower/internal/agentkind"
 	"watchtower/internal/agentlog"
 	"watchtower/internal/agentlogdb"
@@ -35,6 +37,7 @@ import (
 	"watchtower/internal/sessionhost"
 	"watchtower/internal/sessionline"
 	"watchtower/internal/sessionstart"
+	"watchtower/internal/terminal"
 )
 
 // The Workbench session rows (spec §4.1, second table): each drives the
@@ -285,10 +288,14 @@ const (
 )
 
 // opencodeCall is one `workbench hook` call of the plugin: the hook event it
-// stands for and the envelope the plugin writes on stdin.
+// stands for and the envelope the plugin writes on stdin. A Stop call has no
+// state key.
 func opencodeCall(hook, event, state string, extra map[string]any) hookCall {
-	set := map[string]any{"event": event, "state": state, "tool_guard": true,
+	set := map[string]any{"event": event, "tool_guard": true,
 		"payload": map[string]any{"sessionID": opencodeSessionID}}
+	if state != "" {
+		set["state"] = state
+	}
 	for k, v := range extra {
 		set[k] = v
 	}
@@ -323,6 +330,11 @@ func installedOpenCodeHooks(t *testing.T, dir string, wb int64) map[string][]str
 	return out
 }
 
+// opencodeSession checks the hook commands the written plugin names, the
+// database they write and the feed. The fixtures below restate the plugin's
+// calls: which of OpenCode's events makes which call is plugin_test.ts's
+// (TestOpenCodePluginScript), and the log folder the plugin is pointed at is
+// TestOpenCodePluginInstalled's.
 var opencodeSession = &sessionAgent{
 	kind:           "opencode",
 	conversationID: opencodeSessionID,
@@ -345,8 +357,8 @@ var opencodeSession = &sessionAgent{
 	},
 	installed: installedOpenCodeHooks,
 	events: map[sessionStep][]hookCall{
-		stepPrompt:     {opencodeCall("UserPromptSubmit", "session.execution.started", "working", nil)},
-		stepTool:       {opencodeCall("PostToolUse", "session.tool.success", "working", nil)},
+		stepPrompt: {opencodeCall("UserPromptSubmit", "session.execution.started", "working", nil)},
+		// No stepTool: the plugin makes no state call after a tool.
 		stepPermission: {opencodeCall("PermissionRequest", "permission.asked", "approval", nil)},
 		stepStop: {opencodeCall("Stop", "session.execution.succeeded", "",
 			map[string]any{"stop_hook_active": false, "last_assistant_message": ""})},
@@ -354,6 +366,8 @@ var opencodeSession = &sessionAgent{
 		stepFailure: {opencodeCall("Stop", "session.execution.failed", "",
 			map[string]any{"stop_hook_active": false, "last_assistant_message": ""})},
 		stepInterrupt: {opencodeCall("Interrupt", "session.execution.interrupted", "idle", nil)},
+		// The plugin never sends this one: it names its own session_id and
+		// drops another conversation's events. It checks the command's own.
 		stepForeignPrompt: {opencodeCall("UserPromptSubmit", "session.execution.started", "working",
 			map[string]any{"session_id": opencodeForeignID, "payload": map[string]any{"sessionID": opencodeForeignID}})},
 	},
@@ -367,21 +381,29 @@ var opencodeSession = &sessionAgent{
 
 // writeOpenCodeLog writes the session's event log as the plugin does: the
 // module's recorded log, under the suite's conversation id. OpenCode never
-// compresses it, so "zstd" puts compressed bytes where the log belongs.
+// compresses it, so "zstd" puts the same log, compressed, where it belongs.
 func writeOpenCodeLog(t *testing.T, path, kind string) {
 	t.Helper()
 	src := filepath.Join("..", "harness", "opencode", "testdata", "conformance", "feed", "transcript.jsonl")
-	switch kind {
-	case "missing":
+	if kind == "missing" {
 		return
-	case "zstd":
-		src = filepath.Join("testdata", "codex", "session_rollout_ok.jsonl.zst")
 	}
 	raw, err := os.ReadFile(src)
 	if err != nil {
 		t.Fatal(err)
 	}
-	writeFile(t, path, string(bytes.ReplaceAll(raw, []byte(`"conformance"`), []byte(`"`+opencodeSessionID+`"`))))
+	raw = bytes.ReplaceAll(raw, []byte(`"conformance"`), []byte(`"`+opencodeSessionID+`"`))
+	if kind == "zstd" {
+		enc, err := zstd.NewWriter(nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		raw = enc.EncodeAll(raw, nil)
+		if err := enc.Close(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeFile(t, path, string(raw))
 }
 
 // claudeSettingsHooks reads the command hooks of a Claude Code settings file.
@@ -450,7 +472,7 @@ func newSessionEnv(t *testing.T, ag *sessionAgent) *sessionEnv {
 	}
 	e.transcript = ag.transcriptPath(e)
 	res, err := d.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, agent_session_id, agent_transcript_path)
-		VALUES (?, ?, 's', ?, ?, ?)`, e.workbench, ag.kind, e.folder, e.sessionID, e.transcript)
+		VALUES (?, ?, 's', ?, ?, NULLIF(?, ''))`, e.workbench, ag.kind, e.folder, e.sessionID, storedTranscriptPath(t, ag.kind, e.transcript))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -794,7 +816,7 @@ func (e *sessionEnv) importAnalytics(ag *sessionAgent) (string, error) {
 	var row sql.NullInt64
 	err = al.QueryRow(`SELECT agent, terminal_session_id FROM agent_log_sessions WHERE session_uuid = ?`, e.sessionID).Scan(&agent, &row)
 	if errors.Is(err, sql.ErrNoRows) {
-		return "", fmt.Errorf("nothing imported (missing %d, outside the workbench %d)", res.CodexRolloutsMissing, res.CodexOutsideWorkbench)
+		return "", fmt.Errorf("%w (missing %d, outside the workbench %d)", errNothingImported, res.CodexRolloutsMissing, res.CodexOutsideWorkbench)
 	}
 	if err != nil {
 		return "", err
@@ -803,6 +825,26 @@ func (e *sessionEnv) importAnalytics(ag *sessionAgent) (string, error) {
 		return "", fmt.Errorf("the analytics session is not attached to row %d (%v)", e.row, row)
 	}
 	return agent, nil
+}
+
+// errNothingImported: the scan ran and stored no session for the row.
+var errNothingImported = errors.New("nothing imported")
+
+// storedTranscriptPath is what the row of an agent of kind holds: path where
+// production can store one (the adapter asks for it, or a SessionStart
+// reports it), else "".
+func storedTranscriptPath(t *testing.T, kind, path string) string {
+	t.Helper()
+	a, ok := sessionagent.Of(kind)
+	if !ok {
+		t.Fatalf("no session adapter for %s", kind)
+	}
+	if a.StoresTranscriptPath() || slices.ContainsFunc(a.HookSpecs(), func(h sessionagent.HookSpec) bool {
+		return h.Event == "SessionStart"
+	}) {
+		return path
+	}
+	return ""
 }
 
 // title is the owner text the AI title is made from.
@@ -910,7 +952,7 @@ func transcriptReadable(r *sessionResult) error {
 // adapter gives none must say so, never an empty or a foreign title.
 func titleReadable(c *Cell, r *sessionResult) error {
 	if !c.A.Caps.Has(CapOwnerText) {
-		if r.TitleErr == nil || r.Title != "" {
+		if !errors.Is(r.TitleErr, terminal.ErrNoTranscript) || r.Title != "" {
 			return fmt.Errorf("an agent without owner text gave the title %q (%v)", r.Title, r.TitleErr)
 		}
 		return nil
@@ -941,7 +983,17 @@ func wantStates(want ...string) func(c *Cell, r *sessionResult) error {
 
 var sessionScenarios = []*Scenario{
 	sessionScenario("session-prompt", nil, "", []sessionStep{stepPrompt}, wantStates("working")),
-	sessionScenario("session-tool", nil, "", []sessionStep{stepPrompt, stepTool}, wantStates("working", "working")),
+	sessionScenario("session-tool", []Cap{CapToolState}, "", []sessionStep{stepPrompt, stepTool},
+		func(c *Cell, r *sessionResult) error {
+			if c.Supported {
+				return wantStates("working", "working")(c, r)
+			}
+			// Nothing reports the call: the prompt's state stays.
+			if r.PullErr == nil || !slices.Equal(r.States, []string{"working", "working"}) {
+				return fmt.Errorf("without a tool state the row went %v (%v)", r.States, r.PullErr)
+			}
+			return nil
+		}),
 	sessionScenario("session-permission", []Cap{CapPermissionWait}, "", []sessionStep{stepPrompt, stepPermission},
 		func(c *Cell, r *sessionResult) error {
 			if err := wantStates("working", "approval")(c, r); err != nil {
@@ -1067,8 +1119,9 @@ var sessionScenarios = []*Scenario{
 	withFixture(sessionScenario("session-analytics", []Cap{CapAnalytics}, "", nil,
 		func(c *Cell, r *sessionResult) error {
 			if !c.Supported {
-				if r.Imported != "" {
-					return fmt.Errorf("an agent without analytics was imported as %q", r.Imported)
+				if r.Imported != "" || !errors.Is(r.ImportErr, errNothingImported) {
+					return fmt.Errorf("an agent without analytics was imported as %q (%v), want a scan that stores nothing",
+						r.Imported, r.ImportErr)
 				}
 				return nil
 			}
@@ -1084,7 +1137,10 @@ var sessionScenarios = []*Scenario{
 	withFixture(sessionScenario("session-subagent-feed", []Cap{CapSubagentFeed}, "subagents", nil,
 		func(c *Cell, r *sessionResult) error {
 			if !c.Supported {
-				return r.FeedErr // the capability claims nothing about the list
+				if r.FeedErr == nil && r.FeedSubagents != 0 {
+					return fmt.Errorf("%d subagents listed without a subagent feed", r.FeedSubagents)
+				}
+				return r.FeedErr
 			}
 			if r.FeedErr != nil {
 				return r.FeedErr
@@ -1197,8 +1253,10 @@ var sessionScenarios = []*Scenario{
 }
 
 // hooksOnly is the unsupported branch of the transcript-watch rows: an
-// agent with no watch has its row driven by its hooks alone, and nothing
-// marks it unwatched.
+// agent with no transcript watch has its row driven by its hooks, and no
+// watch marks it. A hook may still report a watch issue of its own:
+// OpenCode's plugin does when its event stream is lost
+// (TestOpenCodeLostStreamHoldsEveryLine).
 func hooksOnly(r *sessionResult) error {
 	if len(r.States) == 0 || r.States[0] != "working" {
 		return fmt.Errorf("the prompt hook left the row %v", r.States)
@@ -1370,8 +1428,16 @@ func TestTransportSuite_SessionHookCapsMatchAdapter(t *testing.T) {
 		if got := events["SessionStart"]; a.Caps.SessionStart != got {
 			t.Errorf("%s: suite SessionStart = %v, the adapter's hook table says %v", a.Name, a.Caps.SessionStart, got)
 		}
+		if events["SubagentStart"] != events["SubagentStop"] {
+			t.Errorf("%s: the hook table has only one of SubagentStart and SubagentStop", a.Name)
+		}
 		if got := events["SubagentStart"] && events["SubagentStop"]; a.Caps.SubagentTurns != got {
 			t.Errorf("%s: suite SubagentTurns = %v, the adapter's hook table says %v", a.Name, a.Caps.SubagentTurns, got)
+		}
+		// Every table names PostToolUse (OpenCode's for an answered
+		// permission), so the fact here is the row's own tool call.
+		if got := len(a.Session.events[stepTool]) > 0; a.Caps.ToolState != got {
+			t.Errorf("%s: suite ToolState = %v, its session row reports a tool call: %v", a.Name, a.Caps.ToolState, got)
 		}
 	}
 }

@@ -73,6 +73,7 @@ const (
 	CapSessionStart  Cap = "session_start"
 	CapSubagentTurns Cap = "subagent_turns"
 	CapOwnerText     Cap = "owner_text"
+	CapToolState     Cap = "tool_state"
 )
 
 // Caps is an adapter's capability row, the target values of the spec's
@@ -116,6 +117,8 @@ type Caps struct {
 	// OwnerText: the session adapter's Transcript gives the owner's text,
 	// which the AI title is made from.
 	OwnerText bool
+	// ToolState: the state is reported after a tool call.
+	ToolState bool
 }
 
 // Has reports whether the row offers c.
@@ -169,6 +172,8 @@ func (c Caps) Has(want Cap) bool {
 		return c.SubagentTurns
 	case CapOwnerText:
 		return c.OwnerText
+	case CapToolState:
+		return c.ToolState
 	}
 	panic("unknown capability " + string(want))
 }
@@ -227,7 +232,7 @@ var adapters = []*Adapter{
 			Interrupt: "in_turn", WarmSession: true, ChildProcess: true, Quota: true,
 			FailureSignal: "hook", InterruptSignal: "hook", IdleSignal: true, PermissionWait: true,
 			MidturnInput: true, RegistryProbe: true, SubagentFeed: true, Analytics: true,
-			SessionStart: true, SubagentTurns: true, OwnerText: true},
+			SessionStart: true, SubagentTurns: true, OwnerText: true, ToolState: true},
 		Batch: func(r *run) digest.Generator {
 			g := digest.NewClaudeGenerator(fakeModel, fakeModel, bins.claude)
 			g.SetIsolatedChild() // cmd/generator.go routedGenerator
@@ -284,7 +289,7 @@ var adapters = []*Adapter{
 			// (S5: its MCP forms raise no state), no idle signal (S10).
 			FailureSignal: "pull", InterruptSignal: "pull",
 			RegistryProbe: true, CompressedTranscript: true, SubagentFeed: true, Analytics: true,
-			SessionStart: true, SubagentTurns: true, OwnerText: true},
+			SessionStart: true, SubagentTurns: true, OwnerText: true, ToolState: true},
 		Batch: func(r *run) digest.Generator {
 			g := codex.NewCodexGenerator(fakeModel, fakeModel, bins.codex)
 			g.SetIsolatedChild() // cmd/generator.go routedGenerator
