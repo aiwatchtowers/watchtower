@@ -105,6 +105,20 @@ test('a Quick ask carries what an answer needs', async (t) => {
   assert.deepEqual(calls.find(([cmd]) => cmd === '/usr/bin/defaults')[1], ['read', 'com.watchtower.desktop', 'streamDeck.keyID']);
 });
 
+// ChatQuestionParser trims labels with .whitespacesAndNewlines, which is not the set of JavaScript's trim().
+// A label that differs from the app's by one character gives another MAC, and the app refuses the answer.
+test('labels are trimmed as the app trims them', async (t) => {
+  const label = async (text) => (await data.snapshot([], commands(t, { asks: [row([{ ...QUESTION, options: [{ label: text }, { label: 'B' }] }])] }).run)).wait[0].options[0].label;
+  assert.equal(await label('\ufeffA\ufeff'), '\ufeffA\ufeff', 'U+FEFF stays');
+  assert.equal(await label('\u200bA\u200b'), 'A', 'U+200B goes');
+  assert.equal(await label('\u0085A\u0085'), 'A', 'U+0085 goes');
+  assert.equal(await label(' \t\r\n\u00a0\u3000A b\u2028\u2029'), 'A b');
+});
+
+test('the id of a question is signed as it is stored', async (t) => {
+  assert.equal((await data.snapshot([], commands(t, { asks: [row([{ ...QUESTION, id: ' q ' }])] }).run)).wait[0].questionID, ' q ');
+});
+
 test('a question without an id has the id the app gives it', async (t) => {
   for (const id of [undefined, '']) {
     assert.equal((await data.snapshot([], commands(t, { asks: [row([{ ...QUESTION, id }])] }).run)).wait[0].questionID, '1');

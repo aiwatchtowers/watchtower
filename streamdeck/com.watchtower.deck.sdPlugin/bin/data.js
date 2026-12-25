@@ -80,12 +80,15 @@ async function results(run, ids) {
   }
   return found;
 }
+// Trims what Swift's .whitespacesAndNewlines trims. JavaScript's trim() also takes U+FEFF and leaves U+0085 and U+200B.
+const SPACE = '[\\t-\\r \\x85\\xa0\\u1680\\u2000-\\u200b\\u2028\\u2029\\u202f\\u205f\\u3000]+', EDGES = new RegExp(`^${SPACE}|${SPACE}$`, 'g');
+const trim = (s) => s.replace(EDGES, '');
 // What the deck needs of an ask's one question. `quick` as OwnerAskQuickRow in the Desktop: only those can be
 // answered here. `index` is the place in the stored order; id and labels read as ChatQuestionParser does, for the MAC.
 function question(a) {
   let p = {}; try { p = JSON.parse(a.payload) || {}; } catch { /* shown without its question */ }
   const all = p.questions || [], q = all[0] || {};
-  const options = (q.options || []).map((o, index) => ({ label: (o.label || '').trim(), description: o.description || '', recommended: !!o.recommended, index }));
+  const options = (q.options || []).map((o, index) => ({ label: trim(o.label || ''), description: o.description || '', recommended: !!o.recommended, index }));
   const quick = a.level === 'quick' && a.kind === 'question' && all.length === 1 && !q.multi && options.length > 0 && options.length <= 3;
   return { question: q.question || '', questionID: q.id || '1', options, quick };
 }

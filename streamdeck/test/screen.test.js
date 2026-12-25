@@ -112,25 +112,72 @@ test('the option keys in every state', async () => {
   assert.equal(said(cold.keys()[8]), 'Allow on Mac');
   let o = await opened();
   o.press(8); add(o.s);
-  o.read(result('answered', 'In the database')); o.s.fx = null; add(o.s);
+  o.read(result('answered', 'In the database')); add(o.s);
   o = await opened();
-  o.press(8); o.read(result('withdrawn')); o.s.fx = null; add(o.s);
+  o.press(8); o.read(result('withdrawn')); add(o.s);
   o = await opened();
   o.press(8); o.pass(8000); add(o.s);
   add(card(ask(), undefined, { keyID: null })); add(card(ask(1, { quick: false })));
   matches('states.svg', rows, 3);
 });
 
+// One screen in each state an option can be in after a press on the first one.
+const STATES = {
+  allow: async () => { const s = card(ask()); s.keys()[8].act(); return s; },
+  sending: async () => { const o = await opened(); o.press(8); return o.s; },
+  sent: async () => { const o = await opened(); o.press(8); o.read(result('answered', 'In the database')); return o.s; },
+  closed: async () => { const o = await opened(); o.press(8); o.read(result('withdrawn')); return o.s; },
+  failed: async () => { const o = await opened(); o.press(8); o.pass(8000); return o.s; }
+};
+
 test('descriptions, Back and On Mac stay in every state', async () => {
-  const o = await opened(), before = o.s.keys();
-  o.press(8);
-  const keys = o.s.keys();
-  for (let i = 0; i < 32; i++) if (![8, 16, 24].includes(i)) assert.equal(keys[i].image, before[i].image, `key ${i}`);
-  assert.equal(keys[31].go.askId, '1');
-  o.press(23);
-  assert.equal(o.s.open, null);
-  assert.equal(o.r.answers.state(1).name, 'sending', 'Back does not take the answer back');
+  const before = card(ask()).keys();
+  for (const [name, reach] of Object.entries(STATES)) {
+    const s = await reach(), keys = s.keys();
+    assert.equal(keys[8].image, D.state(name));
+    for (let i = 0; i < 32; i++) if (![8, 16, 24].includes(i)) assert.equal(keys[i].image, before[i].image, `${name}, key ${i}`);
+    assert.deepEqual(keys[31].go, before[31].go, name);
+    keys[23].act();
+    assert.equal(s.open, null, name);
+    assert.equal(s.answers.state(1).name, name, 'Back does not take the answer back');
+  }
 });
+
+test('only an option drawn live has a press', async () => {
+  const live = card(ask()).keys();
+  for (const i of [8, 16, 24]) assert.equal(typeof live[i].act, 'function');
+  for (const [name, reach] of Object.entries(STATES)) {
+    const keys = (await reach()).keys();
+    for (const i of [8, 16, 24]) assert.deepEqual(Object.keys(keys[i]), ['image'], `${name}, key ${i}`);
+  }
+});
+
+test('no wave runs over a result', async () => {
+  for (const [extra, name] of [[result('withdrawn'), 'closed'], [result('answered', 'In the database'), 'sent'], [{ wait: [ask(1), ask(2)] }, 'sending']]) {
+    const o = await opened();
+    o.press(8);
+    const plain = o.s.keys().map((k) => k.image);
+    o.read(extra);
+    for (let i = 0; i < 9; i++) {
+      const keys = o.s.keys();
+      assert.equal(keys[8].image, D.state(name), `${name}, frame ${i}`);
+      assert.equal(keys[0].image, plain[0]);
+      o.s.tick();
+    }
+    keysAfterBack(o.s);
+  }
+  // A wave that already runs ends at the press.
+  const o = await opened();
+  o.s.update({ ...SNAPSHOT, wait: [ask(1), ask(2)] });
+  o.press(8);
+  o.s.tick();
+  assert.equal(o.s.keys()[8].image, D.state('sending'));
+});
+// The main screen after a result starts without the rest of a wave.
+function keysAfterBack(s) {
+  s.keys()[23].act();
+  assert.doesNotMatch(s.keys().map((k) => k.image).join(''), /fill="#(ffb340|30d158)" fill-opacity/);
+}
 
 test('the answer is shown on its own screen after the ask left the list, then the main screen', async () => {
   for (const [labels, word] of [[['In the database'], 'Sent'], [['In a file'], 'Already closed']]) {
@@ -139,7 +186,6 @@ test('the answer is shown on its own screen after the ask left the list, then th
     o.read({}); // left the open list; this read did not know of the press
     assert.equal(said(o.s.keys()[8]), 'Sending');
     o.read(result('answered', ...labels));
-    o.s.fx = null;
     assert.equal(said(o.s.keys()[8]), word);
     o.pass(1999);
     assert.equal(o.s.open, 'a1');
@@ -193,7 +239,6 @@ test('the Mac locks during sending', async () => {
   blank(o.s.keys());
   o.pass(9000);
   o.read(result('answered', 'In the database'));
-  o.s.fx = null;
   assert.equal(said(o.s.keys()[8]), 'Sent');
   // Unlocked later: an answered ask is gone, an open one can be pressed again.
   for (const [wait, open] of [[[], null], [[ask()], 'a1']]) {
@@ -274,6 +319,16 @@ test('flags, joined emoji and accents are cut whole', () => {
   }
   const cut = D.tape((FLAG + ' ').repeat(900), 2).map((image) => said({ image })).join(' ');
   assert.equal(cut.replaceAll(FLAG, '').trim(), '…');
+});
+
+test('a line of emoji stays inside the key', () => {
+  // Apple Color Emoji is one em wide from 27 px up, the sizes the deck draws.
+  for (const one of [FLAG, FAMILY, '\u{1F680}', '\u2764\ufe0f', '1\ufe0f\u20e3']) {
+    for (const image of [...D.tape(one.repeat(40), 8), D.option(one.repeat(8), 0)]) {
+      const size = +image.match(/font-size="([\d.]+)"/)[1];
+      for (const line of words({ image })) assert.ok(line.split(one).length - 1 <= 124 / size, `${line} at ${size}`);
+    }
+  }
 });
 
 test('a line that ends in an ellipsis stays inside the key', () => {

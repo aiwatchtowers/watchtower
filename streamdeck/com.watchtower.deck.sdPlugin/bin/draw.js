@@ -15,7 +15,9 @@ const n = (v) => Math.round(v * 10) / 10;
 // Letters as a person sees them: a flag, a joined emoji or a letter with its accent is one, and is never cut.
 const segmenter = new Intl.Segmenter('en', { granularity: 'grapheme' });
 const letters = (s) => Array.from(segmenter.segment(s), (x) => x.segment);
-const advance = (c) => W[c] || W[c[0]] || 600;
+// The font has no emoji; macOS draws them one em wide.
+const EMOJI = /[\p{Extended_Pictographic}\p{Regional_Indicator}\ufe0f\u20e3]/u;
+const advance = (c) => W[c] || (EMOJI.test(c) ? 1000 : W[c[0]] || 600);
 const width = (s, size) => letters(s).reduce((sum, c) => sum + advance(c), 0) * size / 1000;
 const svg = (body, grad) => `<svg xmlns="http://www.w3.org/2000/svg" width="144" height="144" viewBox="0 0 144 144">${grad
   ? `<defs><linearGradient id="g" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="${grad[0]}"/><stop offset="1" stop-color="${grad[1]}"/></linearGradient></defs><rect width="144" height="144" fill="url(#g)"/>`

@@ -11,7 +11,7 @@ async function start(first) {
   const fakes = {
     './screen.js': require(path.join(BIN, 'screen.js')),
     './key.js': { KeyReader: class extends KeyReader { constructor(o) { super({ ...o, spawn }); } } },
-    './answer.js': { Answerer: class extends Answerer { constructor(o) { super({ ...o, now: () => clock.ms }); } } },
+    './answer.js': { Answerer: class extends Answerer { constructor(o) { super({ ...o, now: () => clock.ms }); p.answers = this; } } },
     './data.js': {
       snapshot: async (watch) => { p.watches.push(watch); if (p.data instanceof Error) throw p.data; return p.data; },
       week: async () => 62, show: async (go) => { p.shown.push(go); },
@@ -75,14 +75,57 @@ test('once the new order is drawn, a press acts on it', async () => {
 });
 
 test('two asks with the same picture: the press acts on the one drawn last', async () => {
-  const p = await start(snapshot({ wait: [ask(1)] })), before = p.sent.length;
-  p.data = snapshot({ wait: [ask(2)] });
+  const same = [ask(1), ask(2)], p = await start(snapshot({ wait: same }));
+  const pictures = () => p.sent.filter((m) => m.event === 'setImage').length, before = pictures();
+  p.data = snapshot({ wait: [...same].reverse() });
   await p.poll();
-  p.data = snapshot({ wait: [ask(2)] });
-  for (let i = 0; i < 20; i++) p.frame(); // past the wave of the new ask
-  assert.ok(p.sent.length > before);
+  p.frame();
+  assert.equal(pictures(), before, 'the keys look the same, so nothing was sent');
   await p.press(0);
   assert.equal(p.shown[0].askId, '2');
+});
+
+test('after the dialog closes, no option answers before it is drawn live', async () => {
+  const p = await start(snapshot());
+  await p.press(0); await p.press(8);
+  p.children[0].exit(0, FIXTURE.key + '\n'); await settle();
+  assert.match(p.image(8), />Allow</);
+  await p.press(8); await p.press(16);
+  assert.deepEqual(p.posted, []);
+  p.frame();
+  await p.press(16);
+  assert.deepEqual(p.posted.map((m) => m.option), [1]);
+});
+
+test('after Not sent, no option answers before it is drawn live', async () => {
+  const p = await ready();
+  await p.press(8);
+  p.clock.ms += 8000; p.frame();
+  assert.match(p.image(8), />Not</);
+  p.clock.ms += 2000;
+  // The state may end without a frame: here the next one has not come yet.
+  p.answers.tick();
+  await p.press(8); await p.press(16);
+  assert.equal(p.posted.length, 1);
+  p.frame();
+  await p.press(16);
+  assert.deepEqual(p.posted.map((m) => m.option), [0, 1]);
+});
+
+test('a press between the lock and the next frame does nothing', async () => {
+  const p = await ready();
+  p.data = { locked: true };
+  await p.poll();
+  const shown = p.shown.length;
+  await p.press(8); await p.press(31);
+  assert.deepEqual(p.posted, []);
+  assert.equal(p.shown.length, shown, 'nor does it open the Mac');
+  const cold = await start(snapshot());
+  await cold.press(0);
+  cold.data = { locked: true };
+  await cold.poll();
+  await cold.press(8);
+  assert.equal(cold.children.length, 0, 'no dialog on a locked Mac');
 });
 
 test('a key with no picture yet does nothing', async () => {

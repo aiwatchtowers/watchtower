@@ -20,6 +20,8 @@ class Screen {
   }
   // The open ask left the list, but the result of its press is still to be shown.
   held() { return ['sending', 'sent', 'closed'].includes(this.answers.state(this.item.ask)?.name); }
+  // The open ask shows what became of a press. No wave runs over it: a wave's colour would change the result's.
+  result() { return !['allow', undefined].includes(this.answers.state(this.item.ask)?.name); }
   tick() {
     this.t++;
     for (const id of this.answers.tick()) if (this.open === 'a' + id) this.open = null;
@@ -39,6 +41,7 @@ class Screen {
     }
     put(24, D.button('Mac'), { go: {} }); put(31, D.limit(this.level), { go: { type: 'plan_usage' } });
     if (this.open) this.card(this.item, put); else this.home(d, put, t);
+    if (this.open && this.result()) this.fx = null;
     if (this.fx) {
       const age = t - this.fx.at;
       if (age > (this.fx.kind === 'ripple' ? 9 : 12)) this.fx = null;
@@ -79,8 +82,9 @@ class Screen {
     const best = (o) => o.recommended, order = [...w.options.filter(best), ...w.options.filter((o) => !best(o))];
     order.forEach((o, row) => {
       const at = 8 + row * 8;
-      const image = !s ? D.option(o.label, this.t) : s.option === o.index ? D.state(s.name) : D.dimmed(o.label, this.t);
-      put(at, image, { act: () => this.answers.press(w, o.index) }); // Answerer ignores a press that is not live
+      // Only a key drawn live answers: its state can end before the next frame draws it live again.
+      if (!s) put(at, D.option(o.label, this.t), { act: () => this.answers.press(w, o.index) });
+      else put(at, s.option === o.index ? D.state(s.name) : D.dimmed(o.label, this.t));
       D.tape([best(o) && 'Best pick.', o.description].filter(Boolean).join(' '), 6).forEach((x, i) => put(at + 1 + i, x));
     });
   }

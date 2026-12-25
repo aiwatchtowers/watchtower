@@ -45,7 +45,7 @@ ws.onmessage = async ({ data: raw }) => {
   const m = JSON.parse(raw);
   if (m.event === 'willAppear') { const c = m.payload.coordinates; if (c && c.row < 4 && c.column < 8) { cells.set(m.context, c.row * 8 + c.column); sent.delete(m.context); } }
   if (m.event === 'willDisappear') { cells.delete(m.context); sent.delete(m.context); }
-  if (m.event === 'keyDown') {
+  if (m.event === 'keyDown' && !screen.locked) { // the keys go blank only at the next frame
     const k = sent.get(m.context); // what the key shows, not what a newer read would put there
     if (!k) return;
     if (k.act) { k.act(); frame(); if (timer && !fast && answers.sending) schedule(); }
