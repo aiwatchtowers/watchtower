@@ -707,3 +707,19 @@ func allRulesInput() (HintInput, evset) {
 	}
 	return in, s
 }
+
+// OpenCode reads AGENTS.md and has its own read, grep and glob tools: C4 never
+// sends its owner to CLAUDE.md.
+func TestHintsC4_OpenCodeAdvice(t *testing.T) {
+	for _, lang := range []Lang{English, Russian} {
+		in := weekInput(7, map[string]*DaySpend{"x": {period: periodSpend{agent: "opencode", bashRead: 10}}})
+		in.Lang = lang
+		hs := hintsOf(Hints(in), "C4")
+		require.Len(t, hs, 1)
+		assert.Contains(t, hs[0].Action, "AGENTS.md")
+		assert.Contains(t, hs[0].Action, "read, grep")
+		assert.NotContains(t, hs[0].Action, "CLAUDE.md")
+		assert.Contains(t, hs[0].Finding, "read, grep")
+		assert.NotContains(t, hs[0].Finding, "Read, Grep")
+	}
+}

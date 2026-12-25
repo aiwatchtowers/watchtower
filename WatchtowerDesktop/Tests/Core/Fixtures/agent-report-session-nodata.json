@@ -1,0 +1,48 @@
+{
+  "session": {
+    "session_uuid": "ses_fixture_2",
+    "agent": "opencode",
+    "cost_estimated_calls": 0,
+    "started_at": "",
+    "ended_at": "",
+    "model": "",
+    "branch": "",
+    "active_ms": 0,
+    "cost_usd": 0,
+    "avg_parallel": 0,
+    "old_format": false,
+    "prs": []
+  },
+  "time": {
+    "model_ms": 0,
+    "tools": {
+      "build_test": 0,
+      "git": 0,
+      "read_search": 0,
+      "edit": 0,
+      "mcp": 0,
+      "subagents_fg": 0,
+      "other": 0
+    },
+    "background_ms": 0,
+    "owner_ms": 0,
+    "away_ms": 0,
+    "active_ms": 0,
+    "wall_ms": 0
+  },
+  "subagents": {
+    "count": 0,
+    "foreground": 0,
+    "background": 0,
+    "peak": 0,
+    "serial": 0,
+    "busy_ms": 0,
+    "union_ms": 0,
+    "blocked_ms": 0,
+    "avg_parallel": 0
+  },
+  "hints": [],
+  "lanes": [],
+  "commands": [],
+  "no_data": true
+}

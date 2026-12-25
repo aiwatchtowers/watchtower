@@ -33,11 +33,11 @@ func addOpenCodeSession(t *testing.T, database *db.DB, wb int64, id string) (ter
 }
 
 // scriptOpenCode makes `agents scan` read OpenCode's conversations from a fake
-// CLI: ses_1 with a failed command and a subagent ses_2, an hour ago, on a
+// CLI: ses_1 with a failed command and a subagent ses_2, starting at at, on a
 // model whose price OpenCode knows to be zero.
-func scriptOpenCode(t *testing.T, folder string) {
+func scriptOpenCode(t *testing.T, folder string, at time.Time) {
 	t.Helper()
-	ms := time.Now().Add(-time.Hour).UnixMilli()
+	ms := at.UnixMilli()
 	answer := func(id string, at int64, content string) string {
 		return fmt.Sprintf(`{"id":%q,"type":"assistant","time":{"created":%d,"streamed":%d,"completed":%d},"model":{"id":"m1","providerID":"acme"},
 			"cost":0,"tokens":{"input":10,"output":20,"reasoning":0,"cache":{"read":30,"write":40}},"content":[%s]}`, id, at, at+1000, at+2000, content)
@@ -71,23 +71,39 @@ func scriptOpenCode(t *testing.T, folder string) {
 	t.Cleanup(func() { agentsEnv = prev })
 }
 
-// openCodeFixture is a workbench with one OpenCode session, not yet imported.
-func openCodeFixture(t *testing.T) (wb, terminalID int64) {
+// openCodeFixture is a workbench with one OpenCode session, not yet imported,
+// whose conversation started at at, an hour ago.
+func openCodeFixture(t *testing.T) (wb, terminalID int64, at time.Time) {
 	t.Helper()
 	wb = agentsFixture(t)
 	runAgentsCmd(t, "enable", "--workbench", strconv.FormatInt(wb, 10))
 	var mainPath string
 	database := openAgentsTestMain(t, &mainPath)
 	terminalID, folder := addOpenCodeSession(t, database, wb, "ses_1")
-	scriptOpenCode(t, folder)
-	return wb, terminalID
+	at = time.Now().Add(-time.Hour)
+	scriptOpenCode(t, folder, at)
+	return wb, terminalID, at
+}
+
+// pinHistoryClock sets `agents history` half an hour after at, in a zone where
+// at is 10:00, so the session is on the history's today whatever the clock and
+// the zone of the host.
+func pinHistoryClock(t *testing.T, at time.Time) {
+	t.Helper()
+	u := at.UTC()
+	zone := time.FixedZone("test", 10*3600-(u.Hour()*3600+u.Minute()*60+u.Second()))
+	prevNow, prevZone := agentsHistoryNow, agentsHistoryZone
+	agentsHistoryNow = func() time.Time { return at.Add(30 * time.Minute) }
+	agentsHistoryZone = func() *time.Location { return zone }
+	t.Cleanup(func() { agentsHistoryNow, agentsHistoryZone = prevNow, prevZone })
 }
 
 // An imported OpenCode session is in the session report, stats, report and
 // history like any other: tokens, its own cost, tools, failures, time and the
 // subagent.
 func TestAgentsReport_OpenCodeSession(t *testing.T) {
-	wb, terminalID := openCodeFixture(t)
+	wb, terminalID, at := openCodeFixture(t)
+	pinHistoryClock(t, at)
 	id := strconv.FormatInt(wb, 10)
 	runAgentsCmd(t, "scan", "--workbench", id)
 	wantTokens := agentlogdb.AgentLogTokens{Input: 20, Output: 40, CacheRead: 60, CacheWrite5m: 80}
@@ -115,8 +131,20 @@ func TestAgentsReport_OpenCodeSession(t *testing.T) {
 	var st agentsStatsJSON
 	require.NoError(t, json.Unmarshal([]byte(runAgentsCmd(t, "stats", "--workbench", id, "--json")), &st))
 	flagAgentsJSON = false
-	assert.GreaterOrEqual(t, st.Sessions, 1)
-	assert.GreaterOrEqual(t, st.OwnerTurns, 1)
+	// The fixture's Claude session adds 10 input, 5 output and 100 cache-write
+	// tokens, a cost, and no turn or tool: the rest is OpenCode's.
+	assert.Equal(t, 2, st.Sessions)
+	assert.Equal(t, agentlogdb.AgentLogTokens{Input: 30, Output: 45, CacheRead: 60, CacheWrite5m: 180}, st.Tokens)
+	assert.Equal(t, 1, st.OwnerTurns)
+	assert.Equal(t, []agentlogdb.AgentLogCount{{Name: "Agent", Count: 1}, {Name: "Bash", Count: 1}}, st.Tools)
+	assert.Equal(t, map[string]int{"error": 1, "ok": 1}, st.Outcomes)
+	require.Len(t, st.PerSession, 2)
+	oc := st.PerSession[0]
+	assert.Equal(t, "ses_1", oc.SessionUUID)
+	assert.Equal(t, "acme/m1", oc.Model)
+	assert.Equal(t, 2, oc.APICalls)
+	assert.Zero(t, oc.CostUSD)
+	assert.Equal(t, 1, oc.ToolErrors)
 
 	var det agentreport.SessionDetail
 	require.NoError(t, json.Unmarshal([]byte(runAgentsCmd(t, "report", "--workbench", id, "--session", "ses_1", "--json")), &det))
@@ -136,14 +164,14 @@ func TestAgentsReport_OpenCodeSession(t *testing.T) {
 	}
 	require.NoError(t, json.Unmarshal([]byte(history), &h))
 	require.NotEmpty(t, h.Buckets)
-	assert.Equal(t, 1, h.Buckets[len(h.Buckets)-1].Sessions+h.Buckets[len(h.Buckets)-2].Sessions, "an hour ago is today or yesterday")
+	assert.Equal(t, 1, h.Buckets[len(h.Buckets)-1].Sessions, "the OpenCode session, today")
 
 	cfg, err := workspaceConfigFromFlags()
 	require.NoError(t, err)
 	database, err := db.Open(cfg.DBPath())
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = database.Close() })
-	ids, err := database.LedgerTerminalSessionIDs("opencode", []string{"ses_1"})
+	ids, err := database.LedgerTerminalSessionIDs(wb, "opencode", []string{"ses_1"})
 	require.NoError(t, err)
 	assert.Equal(t, map[string]int64{"ses_1": terminalID}, ids)
 }
@@ -151,10 +179,10 @@ func TestAgentsReport_OpenCodeSession(t *testing.T) {
 // A terminal session whose conversation is not imported yet has no data, which
 // is not an error; a uuid no session of the workbench ran stays unknown.
 func TestAgentsReport_SessionBeforeImport(t *testing.T) {
-	wb, _ := openCodeFixture(t)
+	wb, _, _ := openCodeFixture(t)
 	id := strconv.FormatInt(wb, 10)
 
-	assert.Equal(t, "ses_1 · no data yet\n", runAgentsCmd(t, "report", "--workbench", id, "--session", "ses_1"))
+	assert.Equal(t, "ses_1 · no imported data\n", runAgentsCmd(t, "report", "--workbench", id, "--session", "ses_1"))
 	var det agentreport.SessionDetail
 	require.NoError(t, json.Unmarshal([]byte(runAgentsCmd(t, "report", "--workbench", id, "--session", "ses_1", "--json")), &det))
 	assert.True(t, det.NoData)

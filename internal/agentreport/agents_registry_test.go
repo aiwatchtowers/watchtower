@@ -37,3 +37,66 @@ func TestHistory_UnknownAgentNamesTheChoices(t *testing.T) {
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "("+FilterChoices()+")")
 }
+
+// ledgerRow is one OpenCode terminal session of workbench wb on conversation
+// uuid, in a folder of its own.
+func ledgerRow(t *testing.T, d testDBs, wb int64, uuid, name string) (id int64, folder string) {
+	t.Helper()
+	folder = filepath.Join(t.TempDir(), name)
+	res, err := d.Exec(`INSERT INTO workbench_folders (workbench_id, folder_path, position, added_by, name)
+		VALUES (?, ?, (SELECT COUNT(*) + 9 FROM workbench_folders), 'owner', ?)`, wb, folder, name)
+	require.NoError(t, err)
+	folderID, err := res.LastInsertId()
+	require.NoError(t, err)
+	res, err = d.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, agent_session_id, workbench_folder_id)
+		VALUES (?, 'opencode', 'T', ?, ?, ?)`, wb, folder, uuid, folderID)
+	require.NoError(t, err)
+	id, err = res.LastInsertId()
+	require.NoError(t, err)
+	return id, folder
+}
+
+// One conversation on rows of two workbenches: each report reads the folder of
+// its own workbench's row, not of the oldest row of any.
+func TestSessionFolder_ReadsItsOwnWorkbenchRow(t *testing.T) {
+	d, wb := buildDB(t)
+	other, err := d.CreateWorkbench("other", t.TempDir())
+	require.NoError(t, err)
+	_, theirs := ledgerRow(t, d, other, "ses_1", "theirs")
+	_, ours := ledgerRow(t, d, wb, "ses_1", "ours")
+	s := agentlogdb.AgentReportSession{SessionUUID: "ses_1", Agent: "opencode"}
+
+	got, err := sessionFolder(d.DB, wb, s)
+	require.NoError(t, err)
+	assert.Equal(t, ours, got)
+	got, err = sessionFolder(d.DB, other, s)
+	require.NoError(t, err)
+	assert.Equal(t, theirs, got)
+}
+
+// Two rows of one workbench on one conversation: the oldest wins, as the
+// conversation started in its folder. A row being deleted is passed over, and
+// with none left the workbench folder is read.
+func TestSessionFolder_OldestLiveRowWins(t *testing.T) {
+	d, wb := buildDB(t)
+	first, started := ledgerRow(t, d, wb, "ses_1", "started")
+	second, resumed := ledgerRow(t, d, wb, "ses_1", "resumed")
+	s := agentlogdb.AgentReportSession{SessionUUID: "ses_1", Agent: "opencode"}
+	folder := func() string {
+		got, err := sessionFolder(d.DB, wb, s)
+		require.NoError(t, err)
+		return got
+	}
+	deleting := func(id int64) {
+		_, err := d.Exec(`UPDATE terminal_sessions SET delete_requested_at = '2026-10-01T00:00:00Z' WHERE id = ?`, id)
+		require.NoError(t, err)
+	}
+
+	assert.Equal(t, started, folder())
+	deleting(first)
+	assert.Equal(t, resumed, folder())
+	deleting(second)
+	w, err := d.GetWorkbench(wb)
+	require.NoError(t, err)
+	assert.Equal(t, w.FolderPath, folder())
+}

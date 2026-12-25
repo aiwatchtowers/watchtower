@@ -27,7 +27,7 @@ var reportMeta = []string{"workbench_id", "since", "until", "agent", "agents", "
 	"enabled", "old_format_sessions", "import"}
 
 // sessionMeta are the session drill-down keys every session read keeps.
-var sessionMeta = []string{"session"}
+var sessionMeta = []string{"session", "no_data"}
 
 // reportRows is the row limit a read asked for, defaulted and clamped like
 // every list read (tools.DefaultListLimit, tools.MaxListLimit), so READ-01's

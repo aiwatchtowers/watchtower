@@ -500,7 +500,7 @@ func BuildSession(main *db.DB, al *agentlogdb.DB, workbenchID int64, sessionUUID
 	return det, nil
 }
 
-// notImported answers for a session without stored rows: "no data yet" when a
+// notImported answers for a session without stored rows: "no imported data" when a
 // terminal session of the workbench carries its uuid, else not found.
 func notImported(main *db.DB, workbenchID int64, sessionUUID string) (*SessionDetail, error) {
 	kind, err := main.WorkbenchAgentSessionKind(workbenchID, sessionUUID)
@@ -527,7 +527,9 @@ func sessionFolder(main *db.DB, workbenchID int64, s agentlogdb.AgentReportSessi
 	}
 	lookup, known := lookups[s.Agent]
 	if !known {
-		lookup = func(uuids []string) (map[string]int64, error) { return main.LedgerTerminalSessionIDs(s.Agent, uuids) }
+		lookup = func(uuids []string) (map[string]int64, error) {
+			return main.LedgerTerminalSessionIDs(workbenchID, s.Agent, uuids)
+		}
 	}
 	ids, err := lookup([]string{s.SessionUUID})
 	if err != nil {

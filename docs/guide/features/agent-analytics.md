@@ -45,7 +45,7 @@ Codex sessions count too, but only the ones started from a Watchtower workbench 
 
 A Codex session has times, tokens, cost, tool calls, failures and interrupts, its sub-agent threads included. Codex inputs above 272K tokens show less than OpenAI bills. Context and Skills say **Not measured for Codex sessions**, because a rollout does not record what loads before your first message.
 
-OpenCode sessions started from a workbench terminal count once a turn ends or the session closes, at the cost OpenCode reports, without Context and Skills. Until then `--session` says **no data yet**.
+OpenCode sessions started from a workbench terminal count once a turn ends or the session closes, at the cost OpenCode reports, without Context and Skills. Before that: **no imported data**.
 
 Besides counts, Watchtower stores sizes (of tool results and start-up parts), what a compaction dropped, and each failure's class. Token figures from bytes are estimates, at the first call's ratio.
 

@@ -312,7 +312,7 @@ func runAgentsReport(cmd *cobra.Command, _ []string) error {
 			return writeJSON(out, det)
 		}
 		if det.NoData {
-			fmt.Fprintf(out, "%s · no data yet\n", det.Session.UUID)
+			fmt.Fprintf(out, "%s · no imported data\n", det.Session.UUID)
 			return nil
 		}
 		fmt.Fprintf(out, "%s · $%.2f · active %s\n", det.Session.UUID, det.Session.CostUSD, reportDur(det.Time.ActiveMS))

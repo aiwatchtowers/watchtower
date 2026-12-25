@@ -744,7 +744,7 @@
           },
           "agent": {
             "type": "string",
-            "description": "claude or codex; omit for both agents"
+            "description": "claude, codex or opencode; omit for every agent"
           },
           "sections": {
             "type": [
@@ -783,7 +783,7 @@
           },
           "agent": {
             "type": "string",
-            "description": "claude or codex; omit for both agents"
+            "description": "claude, codex or opencode; omit for every agent"
           },
           "limit": {
             "type": "integer",
