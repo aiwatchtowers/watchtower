@@ -271,6 +271,30 @@ func TestPeople_WaitingEndsWithoutACard(t *testing.T) {
 	}
 }
 
+// Whoever got a card meanwhile, from `people generate`, is not made again. A
+// fallback card does not count.
+func TestPeople_WaitingPersonWithACardIsNotMadeAgain(t *testing.T) {
+	p, gen, database, run := waitedRun(t)
+	people, err := p.waitingPeople(true)
+	require.NoError(t, err)
+	for id, status := range map[string]string{"1:U2": "active", "1:U3": "insufficient_data"} {
+		_, err = database.UpsertPeopleCard(db.PeopleCard{UserID: id, PeriodFrom: people[0].from,
+			PeriodTo: people[0].to, Summary: "made meanwhile", Status: status})
+		require.NoError(t, err)
+	}
+	gen.reduceErr = nil
+
+	n, err := run()
+
+	require.NoError(t, err)
+	assert.Equal(t, 1, n)
+	assert.Equal(t, 2, gen.reduces, "one call before, one for 1:U3")
+	assert.Empty(t, waitingItems(t, database))
+	card, err := database.GetLatestPeopleCard("1:U2")
+	require.NoError(t, err)
+	assert.Equal(t, "made meanwhile", card.Summary)
+}
+
 // A card for one of them: the one the model failed at is dropped, as in a run
 // for everyone, also when a third has to go on waiting.
 func TestPeople_WaitingFailureBesideACardIsDropped(t *testing.T) {

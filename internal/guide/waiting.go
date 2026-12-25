@@ -212,6 +212,10 @@ func (p *Pipeline) runWaiting(ctx context.Context, people []waitingPerson) (int,
 	if err != nil {
 		return 0, err
 	}
+	covered, err := p.coveredUsers(from, to)
+	if err != nil {
+		return 0, err
+	}
 	situations, err := p.db.GetSituationsForWindow(from, to)
 	if err != nil {
 		return 0, fmt.Errorf("loading situations: %w", err)
@@ -226,7 +230,7 @@ func (p *Pipeline) runWaiting(ctx context.Context, people []waitingPerson) (int,
 	var failure error // of one of them, the local model's if there is one
 	for i, w := range people {
 		s, ok := byID[w.userID]
-		if !ok { // excluded, or gone
+		if !ok || covered[w.userID] { // excluded or gone, or made meanwhile
 			p.forgetWaiting(w)
 			continue
 		}
