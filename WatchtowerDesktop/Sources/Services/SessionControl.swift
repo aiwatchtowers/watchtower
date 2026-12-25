@@ -22,24 +22,33 @@ final class SessionControl {
     private let lineDelivery: SessionLineDelivery
     private let status: Status
     private let now: () -> Date
+    /// The session capability rows (`AgentSessionCaps.of`; tests swap them).
+    private let caps: (AgentKind) -> AgentSessionCaps
 
     init(
         dbPool: DatabasePool,
         terminalCenter: TerminalCenter,
         lineDelivery: SessionLineDelivery,
         status: @escaping Status,
-        now: @escaping () -> Date = Date.init
+        now: @escaping () -> Date = Date.init,
+        caps: @escaping (AgentKind) -> AgentSessionCaps = AgentSessionCaps.of
     ) {
         self.dbPool = dbPool
         self.terminalCenter = terminalCenter
         self.lineDelivery = lineDelivery
         self.status = status
         self.now = now
+        self.caps = caps
     }
 
     // MARK: - Line
 
-    enum LineHold: Equatable { case needsApproval, agentBusy, promptHasText }
+    enum LineHold: Equatable {
+        case needsApproval, agentBusy, promptHasText
+        /// No hook reported in this run and the agent takes no line mid-turn: the owner starts its first turn in the
+        /// terminal (Copilot's hooks report nothing before a prompt).
+        case noTurnYet
+    }
     enum LineCheck: Equatable { case go, hold(LineHold), sessionGone }
 
     /// PROJ-16's session conditions right before a paste, read after a
@@ -49,7 +58,9 @@ final class SessionControl {
     func lineCheck(_ sessionID: Int64) -> LineCheck {
         guard let current = status(sessionID) else { return .sessionGone }
         if current.state.kind == .needsApproval { return .hold(.needsApproval) }
-        guard Self.isIdle(current), !justSubmitted(sessionID, status: current) else { return .hold(.agentBusy) }
+        guard isIdle(sessionID, status: current), !justSubmitted(sessionID, status: current) else {
+            return .hold(waitsForFirstTurn(sessionID, status: current) ? .noTurnYet : .agentBusy)
+        }
         if terminalCenter.promptHoldsText(sessionID) { return .hold(.promptHasText) }
         return .go
     }
@@ -66,10 +77,20 @@ final class SessionControl {
     func workchatLineCheck(_ sessionID: Int64) -> LineCheck {
         guard let current = status(sessionID) else { return .sessionGone }
         if current.state.kind == .needsApproval { return .hold(.needsApproval) }
-        guard Self.isIdle(current) || Self.isWorking(current) else { return .hold(.agentBusy) }
+        guard isIdle(sessionID, status: current) || Self.isWorking(current) else { return .hold(.agentBusy) }
         if justSubmitted(sessionID, status: current) { return .hold(.agentBusy) }
         if terminalCenter.promptHoldsText(sessionID) { return .hold(.promptHasText) }
         return .go
+    }
+
+    /// Whether the Return of a line pasted into an idle session may still follow (Go `sessionline.MayReturn`), from the
+    /// states read again after the paste. An agent without `midturnInput` is not known to take a Return in a turn or
+    /// a dialog that began meanwhile: the line stays typed for the owner. The prompt is not asked: the line is in it.
+    /// Every other agent keeps the delivery's own word (PROJ-12).
+    func mayReturn(_ sessionID: Int64) -> Bool {
+        if takesMidturnInput(sessionID) { return true }
+        guard let current = status(sessionID), current.state.kind != .needsApproval else { return false }
+        return isIdle(sessionID, status: current) && !justSubmitted(sessionID, status: current)
     }
 
     /// PROJ-16's condition (2) for a phone's line the Mac types itself (the Watchman courier, #2732), asked at each
@@ -103,6 +124,25 @@ final class SessionControl {
               now().timeIntervalSince(submitted) < Self.submitSettle else { return false }
         guard let stamp = status.at.flatMap(SessionAgentStatus.parseStamp) else { return true }
         return stamp <= submitted
+    }
+
+    /// The session's agent, from the terminal center's row, takes input mid-turn; false for a shell or a kind not
+    /// known (Go reads an unknown kind as no capabilities).
+    private func takesMidturnInput(_ sessionID: Int64) -> Bool {
+        terminalCenter.agent(of: sessionID).map { caps($0).midturnInput } ?? false
+    }
+
+    /// Idle for a line (Go `sessionline.GateWith`): `isIdle`, but a run's mark with no hook state is idle only for an
+    /// agent with `midturnInput`. The mark can come with the first prompt (Copilot's sessionStart), and then a turn
+    /// is starting.
+    private func isIdle(_ sessionID: Int64, status: SessionAgentStatus) -> Bool {
+        Self.isIdle(status) && (status.at != nil || takesMidturnInput(sessionID))
+    }
+
+    /// `LineHold.noTurnYet`: a running agent without `midturnInput` whose hooks reported nothing in this run.
+    private func waitsForFirstTurn(_ sessionID: Int64, status: SessionAgentStatus) -> Bool {
+        status.state.live && !status.hooksReported && !Self.isWorking(status)
+            && terminalCenter.agent(of: sessionID) != nil && !takesMidturnInput(sessionID)
     }
 
     /// The agent is idle for the current run: its turn ended — Stopped,

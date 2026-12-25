@@ -28,6 +28,8 @@ package struct WorkchatOutgoing: Identifiable, Equatable, Sendable {
         case agentBusy
         /// The terminal prompt holds text not submitted.
         case promptHasText
+        /// No turn began in this run, and the agent takes a line only after one ended: the owner starts it in the terminal.
+        case noTurnYet
     }
 
     package let id: UUID
@@ -108,6 +110,7 @@ package struct WorkchatOutgoing: Identifiable, Equatable, Sendable {
         case .needsApproval?: "Waiting: answer the permission prompt in the terminal"
         case .agentBusy?: working && holdsUntilIdle ? "Queued · sends when the agent stops" : "Queued · sends in a moment"
         case .promptHasText?: "Waiting: the terminal prompt holds text"
+        case .noTurnYet?: "Waiting: sends after a turn ends. Start one in the terminal"
         case nil: nil
         }
     }
