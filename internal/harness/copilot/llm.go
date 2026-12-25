@@ -91,7 +91,7 @@ type turnRequest struct {
 
 // turnResult is what is known of a call, also of a failed one.
 type turnResult struct {
-	prompted bool // the prompt was sent
+	prompted bool // Copilot may have seen the prompt (acpkit.Result.Sent)
 	tokens   *llmusage.Tokens
 }
 
@@ -168,7 +168,6 @@ func turn(ctx context.Context, r turnRequest, out chan<- ai.StreamChunk) (turnRe
 	if err != nil {
 		return fail(err)
 	}
-	res.prompted = true
 	chunks := make(chan ai.StreamChunk)
 	var relay sync.WaitGroup
 	relay.Go(func() {
@@ -184,6 +183,7 @@ func turn(ctx context.Context, r turnRequest, out chan<- ai.StreamChunk) (turnRe
 	answer, err := session.Prompt(turnCtx, blocks, chunks)
 	close(chunks)
 	relay.Wait()
+	res.prompted = answer.Sent
 	res.tokens = readUsage(answer.Usage)
 	if failed := watch.err(); failed != nil && ctx.Err() == nil {
 		return res, failed

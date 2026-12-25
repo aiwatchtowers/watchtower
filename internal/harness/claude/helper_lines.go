@@ -30,16 +30,17 @@ type helperFields struct {
 	AgentID         string `json:"agent_id"`
 	TaskDescription string `json:"task_description"`
 	IsBackgrounded  bool   `json:"is_backgrounded"`
+
+	Message json.RawMessage `json:"message"`
 }
 
 // HelperLine reads a line of a helper: any line with a parent call, and the
 // CLI's notices of a task. ok is false for every other line, the chat's own.
 func (*Stream) HelperLine(raw []byte) (line helperline.Line, ok bool, err error) {
 	var head struct {
-		Type    string          `json:"type"`
-		Subtype string          `json:"subtype"`
-		Parent  *string         `json:"parent_tool_use_id"`
-		Message json.RawMessage `json:"message"`
+		Type    string  `json:"type"`
+		Subtype string  `json:"subtype"`
+		Parent  *string `json:"parent_tool_use_id"`
 	}
 	if err := json.Unmarshal(raw, &head); err != nil {
 		return helperline.Line{}, false, fmt.Errorf("decoding claude stream line: %w", err)
@@ -62,7 +63,7 @@ func (*Stream) HelperLine(raw []byte) (line helperline.Line, ok bool, err error)
 		if head.Type == "user" {
 			kind = helperline.Returned
 		}
-		blocks, err := helperBlocks(head.Message)
+		blocks, err := helperBlocks(in.Message)
 		if err != nil {
 			return helperline.Line{}, true, err
 		}

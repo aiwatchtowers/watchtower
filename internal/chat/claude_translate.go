@@ -287,7 +287,6 @@ func (t *ClaudeTranslator) translate(line []byte) (fedLine, *llmusage.Call, erro
 	if l.SessionID != "" {
 		t.sessionID = l.SessionID
 	}
-	l.limit = t.stream.Observe(line)
 	f := fedLine{sessionID: l.SessionID}
 	// First, whatever its type: a helper's line is never the chat's own (CHAT-02).
 	if h, ok, err := t.stream.HelperLine(line); ok || err != nil {
@@ -296,6 +295,7 @@ func (t *ClaudeTranslator) translate(line []byte) (fedLine, *llmusage.Call, erro
 		}
 		return f, nil, err
 	}
+	l.limit = t.stream.Observe(line)
 	switch l.Type {
 	case "stream_event":
 		if l.Event != nil {

@@ -16,8 +16,10 @@ import (
 )
 
 // quitter answers the first requests with answers, one each, and exits with
-// status 0 at the next one, after last (no line end) and stderr.
-func quitter(t *testing.T, answers []string, last, stderr string) *fakeCopilot {
+// status 0 at the next one, after last (no line end) and stderr. With deaf it
+// closes its stdin before its last answer and exits after it: nothing more can
+// reach it.
+func quitter(t *testing.T, answers []string, last, stderr string, deaf bool) *fakeCopilot {
 	t.Helper()
 	dir := t.TempDir()
 	for name, text := range map[string]string{"last": last, "stderr": stderr} {
@@ -30,12 +32,18 @@ func quitter(t *testing.T, answers []string, last, stderr string) *fakeCopilot {
 			t.Fatal(err)
 		}
 	}
+	final := -1
+	if deaf {
+		final = len(answers) - 1
+	}
 	return installFake(t, []string{"/bin/sh", "-c", `n=0
 while IFS= read -r line; do
 id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
 [ -n "$id" ] || continue
 if [ ! -f '` + dir + `'/$n ]; then cat '` + dir + `/last'; cat '` + dir + `/stderr' >&2; exit 0; fi
+if [ $n -eq ` + fmt.Sprint(final) + ` ]; then exec 0<&-; fi
 sed "s/%ID%/$id/" '` + dir + `'/$n
+if [ $n -eq ` + fmt.Sprint(final) + ` ]; then exit 0; fi
 n=$((n+1))
 done`})
 }
@@ -50,19 +58,21 @@ func TestCopilotCleanExit(t *testing.T) {
 	for name, tc := range map[string]struct {
 		answers      []string
 		last, stderr string
+		deaf         bool
 		want         providers.ErrorCategory
 	}{
-		"before the initialize answer": {want: providers.Transport},
-		"at session/new":               {answers: started[:1], want: providers.Transport},
-		"after the prompt":             {answers: started, want: providers.InvalidOutput},
-		"after a part of the text":     {answers: started, last: part + "\n", want: providers.InvalidOutput},
-		"in the middle of a line":      {answers: started, last: part[:len(part)/2], want: providers.InvalidOutput},
-		"offline":                      {answers: started, stderr: "connect ECONNREFUSED 127.0.0.1:9", want: providers.Transport},
-		"429 before the prompt":        {stderr: "request failed: 429 Too Many Requests", want: providers.RateLimit},
+		"before the initialize answer":       {want: providers.Transport},
+		"at session/new":                     {answers: started[:1], want: providers.Transport},
+		"between session/new and the prompt": {answers: started, deaf: true, want: providers.Transport},
+		"after the prompt":                   {answers: started, want: providers.InvalidOutput},
+		"after a part of the text":           {answers: started, last: part + "\n", want: providers.InvalidOutput},
+		"in the middle of a line":            {answers: started, last: part[:len(part)/2], want: providers.InvalidOutput},
+		"offline":                            {answers: started, stderr: "connect ECONNREFUSED 127.0.0.1:9", want: providers.Transport},
+		"429 before the prompt":              {stderr: "request failed: 429 Too Many Requests", want: providers.RateLimit},
 	} {
 		t.Run(name, func(t *testing.T) {
 			calls := ledger(t)
-			f := quitter(t, tc.answers, tc.last, tc.stderr)
+			f := quitter(t, tc.answers, tc.last, tc.stderr, tc.deaf)
 			_, _, _, err := digest.WithCallTimeout(NewGenerator("light", "strong", f.cfg), time.Minute).Generate(ctxFor(t), "system", "user", "")
 			if got := failureOf(t, err); got.Category != tc.want {
 				t.Fatalf("category %q, want %q: %v", got.Category, tc.want, logredact.Full(err))
@@ -76,8 +86,8 @@ func TestCopilotCleanExit(t *testing.T) {
 			if got := errors.Is(err, errNoAnswer); got != (tc.want == providers.InvalidOutput) {
 				t.Errorf("errNoAnswer = %v", got)
 			}
-			if got := calls(); len(got) != 1 || got[0].OK {
-				t.Errorf("ledger %+v, want one failed row", got)
+			if got := calls(); len(got) != 1 || got[0].OK || tc.deaf && got[0].Input > 0 {
+				t.Errorf("ledger %+v, want one failed row, with no tokens for a prompt that never left", got)
 			}
 		})
 	}
