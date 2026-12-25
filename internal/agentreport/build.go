@@ -16,8 +16,8 @@ import (
 // AgentAll is the report's filter for every agent's sessions.
 const AgentAll = "all"
 
-// ErrUnknownAgent refuses an agent filter other than all, claude or codex.
-var ErrUnknownAgent = errors.New("agent must be all, claude or codex")
+// ErrUnknownAgent refuses an agent filter that ValidAgent does not take.
+var ErrUnknownAgent = errors.New("unknown agent")
 
 // ErrSessionNotFound is BuildSession's error for a session the workbench
 // does not have.
@@ -26,6 +26,16 @@ var ErrSessionNotFound = errors.New("session not found")
 // ValidAgent says whether agent is a filter BuildOverview takes ("" = all).
 func ValidAgent(agent string) bool {
 	return agent == "" || agent == AgentAll || agentkind.IsAgent(agent)
+}
+
+// AgentChoices is the filters ValidAgent takes as one list, for usage text
+// and refusals: AgentAll and every registered agent kind. It reads the
+// registry at the call, so ask after the harness modules have registered.
+func AgentChoices() string { return AgentAll + ", " + agentkind.Choices("or") }
+
+// unknownAgent is ErrUnknownAgent for agent, with the filters there are.
+func unknownAgent(agent string) error {
+	return fmt.Errorf("%w %q (must be %s)", ErrUnknownAgent, agent, AgentChoices())
 }
 
 // agentsOf is the sorted agents of sessions that keep accepts (nil = every
@@ -83,7 +93,7 @@ type Overview struct {
 	Enabled     bool   `json:"enabled"`
 	Since       string `json:"since"`
 	Until       string `json:"until"`
-	// Agent is the filter applied (all, claude or codex); Agents the agents
+	// Agent is the filter applied (AgentAll or an agent kind); Agents the agents
 	// with sessions in the filtered period; AgentFilter the agents to pick
 	// from, present only when both have sessions in the unfiltered period.
 	Agent       string        `json:"agent"`
@@ -258,15 +268,15 @@ func flatten(by map[string][]agentlogdb.AgentReportEvent) []agentlogdb.AgentRepo
 	return out
 }
 
-// BuildOverview reports a workbench's sessions of agent (all, claude or codex;
-// "" = all, anything else is ErrUnknownAgent) that started or ended at or
+// BuildOverview reports a workbench's sessions of agent (AgentAll or an agent
+// kind; "" = all, anything else is ErrUnknownAgent) that started or ended at or
 // after since (zero = all) up to now, with the hints written in lang. It
 // answers whatever the analytics switch: an off workbench shows the rows it
 // has. main (watchtower.db: the switch, the board) and al (agentlog.db) are
 // only read.
 func BuildOverview(main *db.DB, al *agentlogdb.DB, workbenchID int64, since, now time.Time, lang Lang, agent string) (*Overview, error) {
 	if !ValidAgent(agent) {
-		return nil, ErrUnknownAgent
+		return nil, unknownAgent(agent)
 	}
 	if agent == "" {
 		agent = AgentAll

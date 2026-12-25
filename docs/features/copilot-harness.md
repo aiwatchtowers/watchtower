@@ -80,7 +80,7 @@ Copilot makes the folder `session-state/<id>` at startup, before any prompt. So 
 | knows no run | the events file is there, or a home could not be read | `--resume` |
 | knows no run | nowhere | `--session-id`, a new conversation |
 
-In the last case a notice, from the session's second launch on, says "Watchtower could not check for an earlier Copilot conversation of this session: …" when the expected home is missing, is a dead link or is not known. A resume that Copilot refuses ends with its own error, and the app offers **Start fresh**. Go decides in `sessionstart.resumes`, the Desktop in `TerminalCenter.mode`. The full table is in the plan (Task C8, third fix round).
+In the last case a notice, from the session's second launch on, says "Watchtower could not check for an earlier Copilot conversation of this session: …" when the expected home is missing, is a dead link or is not known. The start notice holds this sentence once, however many launches in a row repeat it, and the next launch with nothing to say removes it. A resume that Copilot refuses ends with its own error, and the app offers **Start fresh**. Go decides in `sessionstart.resumes`, the Desktop in `TerminalCenter.mode`. The full table is in the plan (Task C8, third fix round).
 
 `sessionStart` comes with the first prompt and sets the mark. `agentStop` is the first hook with a transcript path, so the Stop hook stores it (`harness.StopTranscriptReporter`).
 
@@ -107,7 +107,7 @@ In the last case a notice, from the session's second launch on, says "Watchtower
 
 ## Limits
 
-- **A session whose hooks never ran** has no mark and no path. If its home is then gone, it starts anew with the same id, with the notice above. If the home was made again empty, it starts anew with no notice.
+- **A session whose hooks never ran** has no mark and no path. If its home is then gone, it starts anew with the same id, with the notice above, shown once and gone at the next clean launch. If the home was made again empty, it starts anew with no notice.
 - **An interruption in the first turn** is not seen until the next hook: the watch has no transcript path yet. The row stays Working or Needs approval.
 - **A mistyped `COPILOT_HOME`** is recorded and stays that session's home after the variable is fixed, until **Start fresh**, which the app offers only after a failed resume; else a new session is the way out.
 - **A failed resume makes a folder.** `--resume` in a missing home makes Copilot create that home, which can get in the way of a disk that is not mounted.

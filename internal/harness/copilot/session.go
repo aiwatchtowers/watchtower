@@ -26,7 +26,8 @@ import (
 // the app starts with its own session id, hooks from the user-level file
 // ~/.copilot/hooks/watchtower.json (hooks_file.go), each finding its row
 // through WATCHTOWER_TERMINAL_SESSION_ID like Codex's launch hooks. The
-// feed, the probe and the transcript readers arrive with Task C3.
+// feed reader is feed_events.go, the pull watch feed_turn.go; there is no
+// registry to probe (Probe).
 type adapter struct{}
 
 func (adapter) Kind() sessionagent.Kind { return sessionagent.Kind(ID) }
@@ -213,7 +214,8 @@ func conversations(d *db.DB, rowID int64, storedPath string, e harness.Env) ([]s
 	return all, nil
 }
 
-// SessionModel: unknown until the feed reader (Task C3).
+// SessionModel: unknown. The events file names the model, but nothing reads
+// it for the row yet.
 func (adapter) SessionModel(context.Context, *db.DB, *db.TerminalSession, harness.Env) (string, error) {
 	return "", nil
 }
