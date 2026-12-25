@@ -198,6 +198,7 @@ struct SpecReviewDisputeCard: View {
                         minHeight: CommentTextEditor.formMinHeight,
                         maxHeight: CommentTextEditor.formMaxHeight
                     )
+                    .reportsUnsavedComment(comment, askID: model.ask.id, to: model.asks)
                     HStack(spacing: Spacing.regular) {
                         ForEach(SpecReviewCardActions.buttons(for: unanswered ? .unanswered : .dispute), id: \.self) {
                             button($0, key: key)
@@ -321,6 +322,7 @@ struct SpecReviewFixRow: View {
                 maxHeight: CommentTextEditor.formMaxHeight,
                 onSubmit: save
             ) { editing = false }
+            .reportsUnsavedComment(text, askID: model.ask.id, to: model.asks)
             HStack(spacing: Spacing.regular) {
                 Spacer()
                 Button("Cancel") { editing = false }.buttonStyle(.kitQuiet)

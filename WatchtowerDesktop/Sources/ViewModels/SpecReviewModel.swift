@@ -121,6 +121,7 @@ final class SpecReviewModel {
 
     func setThreadDraft(_ key: String, _ text: String) {
         threadDrafts[key] = text.isEmpty ? nil : text
+        asks.trackDiscussionDrafts(of: self)
     }
     /// What **Add to review** made of a thread's proposed finding, by
     /// `proposalKey`: added, or Go's refusal.
@@ -1561,7 +1562,7 @@ extension SpecReviewModel {
     }
 
     /// The thread's conversation title: the item's own line.
-    private func threadTitle(_ key: String) -> String {
+    func threadTitle(_ key: String) -> String {
         if key == SpecReviewThreadKey.documentKey { return "The whole document" }
         if let heading = chapterThreads.first(where: { $0.key == key })?.heading {
             return heading

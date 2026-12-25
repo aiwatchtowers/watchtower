@@ -21,7 +21,7 @@ public enum ComposedText {
     /// view as busy.
     @MainActor
     public static func commit(keepsDictation: Bool = false, then work: @escaping @MainActor () -> Void) {
-        guard focusedTextViews.contains(where: { $0.hasMarkedText() }) else {
+        guard isComposing else {
             commit(keepsDictation: keepsDictation)
             return work()
         }
@@ -33,6 +33,10 @@ public enum ComposedText {
             work()
         }
     }
+
+    /// A focused text view of any of the app's windows holds a phrase macOS is still composing. SwiftUI's own
+    /// `TextEditor` has not written that phrase to its binding yet.
+    @MainActor public static var isComposing: Bool { focusedTextViews.contains { $0.hasMarkedText() } }
 
     @MainActor private static var isWaiting = false
 
