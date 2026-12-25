@@ -35,6 +35,7 @@ func newOpenCodeStub(t *testing.T, turn string) (*openCodeStub, *config.Config) 
 	t.Helper()
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("OPENCODE_CONFIG_DIR", "")
+	t.Setenv("XDG_CONFIG_HOME", "")
 	dir := t.TempDir()
 	for name, text := range map[string]string{
 		"initialize": `{"jsonrpc":"2.0","id":%ID%,"result":{"protocolVersion":1,"agentCapabilities":{"promptCapabilities":{"image":true},"sessionCapabilities":{"delete":{}}}}}`,

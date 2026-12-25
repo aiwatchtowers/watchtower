@@ -65,7 +65,8 @@ var llmCaps = caps.Capabilities{Tools: caps.ToolsWatchtower, ToolEvents: true, T
 // change here or in llmCaps. No default model: which
 // ones exist depends on the providers the owner signed in to, so OpenCode
 // picks one (never one of its own free models, modelRefusal). A default in
-// the owner's opencode.json does not count: the calls do not read that file.
+// the owner's opencode.json does not count: the calls take only the providers
+// of that file.
 func (module) ProviderRow() caps.ModuleRow {
 	const name = "OpenCode"
 	return caps.ModuleRow{
