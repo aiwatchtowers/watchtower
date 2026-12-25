@@ -314,6 +314,51 @@ final class TerminalCenterPerSessionLaunchTests: XCTestCase {
         XCTAssertEqual(held, "Placed.")
     }
 
+    private static let doubt = "Watchtower could not check for an earlier Copilot conversation of this session: "
+        + "the Copilot folder /Volumes/My disk. v2/.copilot is not there. A new conversation starts."
+
+    /// A launch that could not check for an earlier conversation, twice, then
+    /// one that could: one copy on the row and on screen, then none. A pile an
+    /// older build left on the row goes in one launch.
+    func testTheDoubtIsSaidOnceAndGoesWithTheLaunchThatHasNone() async throws {
+        let row = try await row()
+        let workbench = try XCTUnwrap(row.projectID)
+        try await setStoredNotice("Placed. \(Self.doubt) \(Self.doubt)", row.id)
+        for _ in 1...2 {
+            answerWith(FakeCLIRunner(stdout: Self.answer(notice: Self.doubt)))
+            await vm.open(row)
+            XCTAssertEqual(vm.startNotice[workbench], Self.doubt)
+            let held = try await storedNotice(row.id)
+            XCTAssertEqual(held, "Placed. " + Self.doubt)
+            processes.last?.exit(0)
+        }
+
+        answerWith(FakeCLIRunner(stdout: Self.answer()))
+        await vm.open(row)
+        XCTAssertEqual(launches.count, 3)
+        XCTAssertNil(vm.startNotice[workbench])
+        let held = try await storedNotice(row.id)
+        XCTAssertEqual(held, "Placed.")
+    }
+
+    /// A Go start's banner has both sentences in one line: the next launch
+    /// here takes out the one that is over and says the other once.
+    func testALaunchAfterAGoStartKeepsOnlyWhatItStillSays() async throws {
+        let row = try await row()
+        let workbench = try XCTUnwrap(row.projectID)
+        let notice = "Placed. \(Self.hooks("read-only")) \(Self.doubt)"
+        vm.startNotice[workbench] = notice
+        vm.noteHookSentence(of: notice, row: row.id, agent: .copilot, projectID: workbench)
+        answerWith(FakeCLIRunner(stdout: Self.answer(notice: Self.doubt)))
+        await vm.open(row)
+        XCTAssertEqual(vm.startNotice[workbench], "Placed. " + Self.doubt)
+        processes.last?.exit(0)
+
+        answerWith(FakeCLIRunner(stdout: Self.answer()))
+        await vm.open(row)
+        XCTAssertEqual(vm.startNotice[workbench], "Placed.")
+    }
+
     /// Two workbenches say the same sentence: each one's banner follows its
     /// own sessions. Another session of the same workbench keeps it.
     func testAnotherWorkbenchsSentenceKeepsNoBannerHere() async throws {
@@ -335,6 +380,25 @@ final class TerminalCenterPerSessionLaunchTests: XCTestCase {
         await vm.open(same)
         XCTAssertNil(vm.startNotice[home])
         XCTAssertEqual(vm.startNotice[other], said)
+    }
+
+    /// Two sessions of a workbench share one of two sentences: it is shown
+    /// once, and it stays while the other session still says it.
+    func testASharedSentenceIsShownOnceBesideTheOther() async throws {
+        let first = try await row()
+        let second = try await row(id: "00000000-0000-4000-8000-000000000032")
+        let workbench = try XCTUnwrap(first.projectID)
+        let hooks = Self.hooks("read-only")
+        answerWith(FakeCLIRunner(stdout: Self.answer(notice: hooks)))
+        await vm.open(first)
+        answerWith(FakeCLIRunner(stdout: Self.answer(notice: "\(hooks) \(Self.doubt)")))
+        await vm.open(second)
+        XCTAssertEqual(vm.startNotice[workbench], "\(hooks) \(Self.doubt)")
+
+        answerWith(FakeCLIRunner(stdout: Self.answer()))
+        processes[1].exit(0)
+        await vm.open(second)
+        XCTAssertEqual(vm.startNotice[workbench], hooks)
     }
 
     /// Closed and started again while the CLI prepares: the older call

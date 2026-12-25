@@ -3,9 +3,8 @@ import WatchtowerTestSupport
 import XCTest
 @testable import WatchtowerCore
 
-/// `HookNotice`, half of a Go/Swift pair: the table is Go's
-/// `TestWithHookNotice` (internal/sessionstart/session_args_test.go), case
-/// for case. A change on one side goes to the other.
+/// `HookNotice`, half of a Go/Swift pair: the table is the one Go's
+/// `TestWithHookNotice` runs (internal/sessionstart/testdata/start_notice.json).
 final class HookNoticeTests: XCTestCase {
     private static func hooks(_ reason: String) -> String {
         "Watchtower's Copilot hooks are not installed, so the board will not follow this session: \(reason)"
@@ -15,30 +14,53 @@ final class HookNoticeTests: XCTestCase {
     private let old = hooks("a: b. c")
     private let now = hooks("other")
 
-    func testReplacingIsGosWithHookNotice() {
-        let cases: [(name: String, held: String, sentence: String, want: String)] = [
-            ("nothing", "", "", ""),
-            ("kept as it is", "Placed.  Twice", "", "Placed.  Twice"),
-            ("added", "Placed.", now, "Placed. " + now),
-            ("added alone", "", now, now),
-            ("cleared", old, "", ""),
-            ("cleared after", "Placed. " + old, "", "Placed."),
-            ("cleared in between", "Placed. " + old + " Setup failed.", "", "Placed. Setup failed."),
-            ("replaced", "Placed. " + old, now, "Placed. " + now),
-            ("another agent's", "Watchtower's Acme hooks are not installed, x", "", "Watchtower's Acme hooks are not installed, x")
-        ]
-        for c in cases {
-            XCTAssertEqual(HookNotice.replacing(in: c.held, agent: "Copilot", with: c.sentence), c.want, c.name)
-            if c.sentence.isEmpty {
-                XCTAssertEqual(HookNotice.replacing(in: c.held, agent: "Copilot", with: nil), c.want, c.name)
+    private struct Table: Decodable {
+        struct Case: Decodable {
+            let name: String
+            let held: String
+            let sentence: String
+            let want: String
+        }
+        let agent: String
+        let texts: [String: String]
+        let cases: [Case]
+
+        /// `{name}` in a case is one of the texts.
+        func fill(_ text: String) -> String {
+            texts.reduce(text) { $0.replacingOccurrences(of: "{\($1.key)}", with: $1.value) }
+        }
+    }
+
+    private func table() throws -> Table {
+        let url = URL(fileURLWithPath: #filePath) // …/WatchtowerDesktop/Tests/Core/<this file>
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .appendingPathComponent("internal/sessionstart/testdata/start_notice.json")
+        return try JSONDecoder().decode(Table.self, from: Data(contentsOf: url))
+    }
+
+    func testReplacingIsGosWithHookNotice() throws {
+        let table = try table()
+        XCTAssertFalse(table.cases.isEmpty)
+        for c in table.cases {
+            let sentence = table.fill(c.sentence)
+            let got = HookNotice.replacing(in: table.fill(c.held), agent: table.agent, with: sentence)
+            XCTAssertEqual(got, table.fill(c.want), c.name)
+            XCTAssertEqual(HookNotice.replacing(in: got, agent: table.agent, with: sentence), got, "\(c.name), once more")
+            if sentence.isEmpty {
+                XCTAssertEqual(HookNotice.replacing(in: table.fill(c.held), agent: table.agent, with: nil), table.fill(c.want), c.name)
             }
         }
     }
 
-    func testTheSentenceInANotice() {
-        XCTAssertEqual(HookNotice.sentence(in: "Placed. " + old + " Setup failed.", agent: "Copilot"), old)
-        XCTAssertNil(HookNotice.sentence(in: "Placed.", agent: "Copilot"))
-        XCTAssertNil(HookNotice.sentence(in: old, agent: "Acme"))
+    func testTheSentencesInANotice() throws {
+        let doubt = try XCTUnwrap(try table().texts["doubt"])
+        XCTAssertEqual(HookNotice.sentences(in: "Placed. " + old + " Setup failed.", agent: "Copilot"), [old])
+        XCTAssertEqual(HookNotice.sentences(in: [doubt, "Placed.", old, doubt].joined(separator: " "), agent: "Copilot"), [old, doubt])
+        XCTAssertEqual(HookNotice.sentences(in: "Placed.", agent: "Copilot"), [])
+        XCTAssertEqual(HookNotice.sentences(in: old + doubt, agent: "Acme"), [])
     }
 
     // MARK: - The row

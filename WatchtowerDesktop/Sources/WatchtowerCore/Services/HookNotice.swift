@@ -1,39 +1,57 @@
 import Foundation
 import GRDB
 
-/// The one sentence a row's start notice (`terminal_sessions.start_notice`)
-/// says about hooks that did not go in, for an agent launched per session.
+/// The sentences a row's start notice (`terminal_sessions.start_notice`)
+/// says about the launch of an agent launched per session: hooks that did not
+/// go in, and an earlier conversation that could not be checked for.
 /// Go twin, a dual path: `withHookNotice` and `recordHookNotice`
-/// (internal/sessionstart/session_args.go); `HookNoticeTests` runs the cases
-/// of Go's `TestWithHookNotice`.
+/// (internal/sessionstart/session_args.go); `HookNoticeTests` and Go's
+/// `TestWithHookNotice` run one table (testdata/start_notice.json).
 ///
-/// Writers of the column: Go's starts (the place, the setup command, this
-/// sentence) and the Desktop's launches (this sentence alone). Each write
+/// Writers of the column: Go's starts (the place, the setup command, these
+/// sentences) and the Desktop's launches (these sentences alone). Each write
 /// holds only while the notice is the one that was read, so another
 /// writer's text is never lost.
 package enum HookNotice {
-    static func head(_ displayName: String) -> String {
-        "Watchtower's \(displayName) hooks are not installed, so the board will not follow this session: "
+    /// What frames each sentence; the reason stands in between.
+    private static func frames(_ displayName: String) -> [(head: String, tail: String)] {
+        [
+            ("Watchtower's \(displayName) hooks are not installed, so the board will not follow this session: ",
+             ". Watchtower tries again at the next start."),
+            ("Watchtower could not check for an earlier \(displayName) conversation of this session: ",
+             ". A new conversation starts.")
+        ]
     }
 
-    static let tail = ". Watchtower tries again at the next start."
-
-    /// `held` with the agent's hook sentence replaced by `sentence` (nil: the
-    /// hooks went in); everything else in it stays.
+    /// `held` with the agent's sentences, every copy of them, replaced by
+    /// `sentence` (nil: this launch has none); everything else in it stays.
+    /// The setup command's line ends with the command the owner copies, so
+    /// the sentence goes before it.
     package static func replacing(in held: String, agent displayName: String, with sentence: String?) -> String {
         let new = sentence ?? ""
-        guard let range = range(in: held, agent: displayName) else {
-            return new.isEmpty ? held : joined([held, new])
+        var (kept, found) = split(held, agent: displayName)
+        if found.isEmpty, new.isEmpty { return held }
+        var setup = ""
+        for (index, part) in kept.enumerated() {
+            guard let at = part.range(of: GoSessionStartContract.setupNotRunPrefix, options: .literal) else { continue }
+            kept[index] = String(part[..<at.lowerBound])
+            setup = joined([String(part[at.lowerBound...]), setup])
         }
-        return joined([String(held[..<range.lowerBound]), String(held[range.upperBound...]), new])
+        return joined(kept + [new, setup])
     }
 
-    /// The agent's hook sentence in `held`, nil when it has none.
-    package static func sentence(in held: String, agent displayName: String) -> String? {
-        range(in: held, agent: displayName).map { String(held[$0]) }
+    /// The agent's sentences in `held`, each once: the hooks', then the
+    /// earlier conversation's.
+    package static func sentences(in held: String, agent displayName: String) -> [String] {
+        split(held, agent: displayName).found.reduce(into: []) { if !$0.contains($1) { $0.append($1) } }
     }
 
-    /// Puts the hook sentence of one launch into the row's start notice: the
+    /// `text` without any copy of `sentence`.
+    package static func removing(_ sentence: String, from text: String) -> String {
+        joined(text.components(separatedBy: sentence))
+    }
+
+    /// Puts the sentences of one launch into the row's start notice: the
     /// notice is read, then written only while it still reads the same;
     /// another writer's text wins and is looked at once more. A row that is
     /// gone or marked for deletion is left as it is.
@@ -47,12 +65,28 @@ package enum HookNotice {
         throw HookNoticeError.keepsChanging
     }
 
-    /// From the head to the end of the tail; to the end of the text when the
-    /// tail is missing.
-    private static func range(in held: String, agent displayName: String) -> Range<String.Index>? {
-        guard let start = held.range(of: head(displayName), options: .literal) else { return nil }
-        let end = held.range(of: tail, options: .literal, range: start.upperBound..<held.endIndex)?.upperBound
-        return start.lowerBound..<(end ?? held.endIndex)
+    /// `held` cut at the agent's sentences. A head without its tail is
+    /// another text and stays.
+    private static func split(_ held: String, agent displayName: String) -> (kept: [String], found: [String]) {
+        var kept = [held]
+        var found: [String] = []
+        for frame in frames(displayName) {
+            var rest = kept
+            kept = []
+            while !rest.isEmpty {
+                let part = rest.removeFirst()
+                guard let head = part.range(of: frame.head, options: .literal),
+                      let tail = part.range(of: frame.tail, options: .literal, range: head.upperBound..<part.endIndex)
+                else {
+                    kept.append(part)
+                    continue
+                }
+                kept.append(String(part[..<head.lowerBound]))
+                found.append(String(part[head.lowerBound..<tail.upperBound]))
+                rest.insert(String(part[tail.upperBound...]), at: 0)
+            }
+        }
+        return (kept, found)
     }
 
     private static func joined(_ parts: [String]) -> String {
