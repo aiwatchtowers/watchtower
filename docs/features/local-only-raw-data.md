@@ -72,7 +72,7 @@ They stay on Claude or Codex, so the text is kept from them:
 - **Tasks from a message.** Make a Task in the briefing and `inbox task N` name the message without its text while its source is ticked.
 - **Connectors.** Slack Live is off while Slack is ticked. The claude.ai connectors for Slack, and for Gmail, Outlook and Microsoft 365 (the whole connector, calendar and files included), are off for their source.
 - **Earlier local answers** (`internal/chat/local_turns.go`) are left out of what a cloud model gets, with one line that says so. Titles, coach, suggestions and memory leave them out too.
-- **Commands run by an agent** (`cmd/local_only_guard.go`, `aiconsent.UnderAgent`). Refused: `inbox`, `inbox show`, `inbox task`, `meeting-prep transcript show` and `export`, `automations outputs`, `db shell`. Text left out: `kb search`, `meeting-prep transcript list`, `tracks show`, `actions list`, `show` and `reject`, `automations runs`, `steps` and `dry-run`. The owner's own terminal is not touched.
+- **Commands run by an agent** (`cmd/local_only_guard.go`, `aiconsent.UnderAgent`). Refused: `inbox`, `inbox show`, `inbox task`, `meeting-prep transcript show` and `export`, `automations outputs`, `db shell`. Text left out: `kb search`, `meeting-prep transcript list`, `tracks show`, `actions list`, `show` and `reject`, `automations runs`, `steps` and `dry-run`, a watch's instruction in `automations show --json`, and the error of a failed recipe in `briefing generate`, `day-plan generate`, `tracks generate`, `tracks scan`, `ideas mine` and `reaction-commands list`. The owner's own terminal is not touched.
 - **`watchtower ask`** and the interactive prompt refuse for everybody while anything is ticked.
 
 A running chat is rebuilt on the first turn after a change.
@@ -97,7 +97,7 @@ The setting goes with the text: the `config` record has a field of its own for i
 
 Text can still reach a cloud model or an outside server this way. The guide's privacy page tells the owner the same:
 
-- **Already made or sent.** Summaries and their quotes, targets made from a message, titles of meetings; old chats and sessions; a turn or call that was running when the source was ticked. What a recipe stored in `state` or on a card before the tick.
+- **Already made or sent.** Summaries and their quotes, targets made from a message, titles of meetings; old chats and sessions; a turn or call that was running when the source was ticked. What a recipe put on a card before the tick. Text it kept in `state` is covered: it carries its source ([automations.md](automations.md)).
 - **Given by the owner.** What the owner types or pastes, artifact comments, "remember" notes, and the owner's own sent messages (`get_writing_style`).
 - **Other servers.** Quick Connections, an automation's `mcp()` and `shell()` arguments, meeting-notes connectors on claude.ai.
 - **Hints.** A search that finds an idea or a transcript shows that a word occurs in it.

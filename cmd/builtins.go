@@ -327,7 +327,7 @@ func runBuiltinNow(ctx context.Context, r *builtin.Runner, id string, in automat
 		return builtinNowError(name, err)
 	}
 	if run.Status != db.RunSucceeded {
-		return wait.or(fmt.Errorf("%s run #%d %s: %s", name, run.ID, run.Status, run.Error))
+		return wait.or(fmt.Errorf("%s run #%d %s: %s", name, run.ID, run.Status, runErrorText(run.Error)))
 	}
 	return nil
 }

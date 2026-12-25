@@ -822,6 +822,7 @@ func runMCP(cmd *cobra.Command, args []string) error {
 		// bindings key on their conversation or run, everything else here.
 		internalmcp.WithReadSession(mcpProcessSessionKey(os.Getenv, os.Getpid())),
 		internalmcp.WithHiddenSources(hiddenSourcesFor(cfg)),
+		internalmcp.WithRecipeSources(recipeSourcesFor(cfg, database)),
 	}
 	modeOpts, err := mcpModeOptions(cfg, database, turn, turnFunc)
 	if err != nil {
