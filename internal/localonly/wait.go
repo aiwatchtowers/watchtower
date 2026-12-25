@@ -119,7 +119,8 @@ func OverLimit(err error, system, user string) bool {
 // call used no tokens.
 func NotSent(err error) bool {
 	var refused *CloudOnly
-	if errors.As(err, &refused) {
+	var held heldBack
+	if errors.As(err, &refused) || errors.As(err, &held) {
 		return true
 	}
 	var wait *Waiting
