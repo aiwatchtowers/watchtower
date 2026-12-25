@@ -24,9 +24,9 @@ func TestAOHTriggersSurviveAutomationRunsRebuild(t *testing.T) {
 			require.NoError(t, err)
 			// Back to a file before 00250 and 00251, so also before the
 			// notifications migrations above them (00252, 00253),
-			// owner_asks.line_unknown (00254) and the transcripts' prefix
-			// index (00255): goose refuses to apply versions below the
-			// file's current one.
+			// owner_asks.line_unknown (00254), the transcripts' prefix
+			// index (00255) and the sign-ins (00256): goose refuses to
+			// apply versions below the file's current one.
 			_, err = d.Exec(`ALTER TABLE automations DROP COLUMN inputs_json`)
 			require.NoError(t, err)
 			_, err = d.Exec(`ALTER TABLE owner_asks DROP COLUMN line_unknown`)
@@ -35,7 +35,7 @@ func TestAOHTriggersSurviveAutomationRunsRebuild(t *testing.T) {
 				_, err = d.Exec(`DROP TRIGGER ` + trg)
 				require.NoError(t, err)
 			}
-			for _, tbl := range []string{"notification_events", "notification_settings", "notification_routes", "transcripts_prefix_fts"} {
+			for _, tbl := range []string{"notification_events", "notification_settings", "notification_routes", "transcripts_prefix_fts", "account_secrets"} {
 				_, err = d.Exec(`DROP TABLE ` + tbl)
 				require.NoError(t, err)
 			}

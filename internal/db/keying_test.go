@@ -89,14 +89,14 @@ func (f *fakeKeySource) calls() (forNew, existing int) {
 }
 
 // useKeySource installs ks for the test and restores the previous source.
-func useKeySource(t *testing.T, ks KeySource) {
+func useKeySource(t testing.TB, ks KeySource) {
 	t.Helper()
 	prev := SetKeySource(ks)
 	t.Cleanup(func() { SetKeySource(prev) })
 }
 
 // plaintextFixture writes the migrated template to a new plaintext file.
-func plaintextFixture(t *testing.T) string {
+func plaintextFixture(t testing.TB) string {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "plain.db")
 	if written, err := writeTemplateFile(path); err != nil || !written {
@@ -106,13 +106,13 @@ func plaintextFixture(t *testing.T) string {
 }
 
 // encryptedFixture writes a migrated database encrypted with key to dst.
-func encryptedFixture(t *testing.T, dst string, key []byte) {
+func encryptedFixture(t testing.TB, dst string, key []byte) {
 	t.Helper()
 	exportFile(t, plaintextFixture(t), nil, dst, key)
 }
 
 // rawOpen opens path on one private connection with key (nil: none).
-func rawOpen(t *testing.T, path string, key []byte) *sql.DB {
+func rawOpen(t testing.TB, path string, key []byte) *sql.DB {
 	t.Helper()
 	c := &sqlcipher.Connector{Path: path}
 	if key != nil {
@@ -126,7 +126,7 @@ func rawOpen(t *testing.T, path string, key []byte) *sql.DB {
 
 // exportFile exports src (keyed with srcKey, nil: plaintext) to dst under
 // key through ExportEncrypted.
-func exportFile(t *testing.T, src string, srcKey []byte, dst string, key []byte) {
+func exportFile(t testing.TB, src string, srcKey []byte, dst string, key []byte) {
 	t.Helper()
 	d := rawOpen(t, src, srcKey)
 	ctx := context.Background()

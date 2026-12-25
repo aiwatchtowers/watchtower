@@ -214,7 +214,7 @@ func TestAllTablesExist(t *testing.T) {
 		"linear_issue_history", "linear_cycles", "linear_projects", "linear_relations", "linear_user_map",
 		"plan_usage_samples", "plan_usage_status", "history_backfill",
 		"automation_tool_grants", "linear_workflow_states", "linear_labels", "builtin_migrations",
-		"db_maintenance", "account_purges", "spec_reviews", "spec_review_marks", "spec_review_questions", "spec_review_thread_findings", "learn_seen", "coach_proposals", "prompt_additions", "skill_pack_overlays", "llm_calls", "llm_daily",
+		"db_maintenance", "account_purges", "account_secrets", "spec_reviews", "spec_review_marks", "spec_review_questions", "spec_review_thread_findings", "learn_seen", "coach_proposals", "prompt_additions", "skill_pack_overlays", "llm_calls", "llm_daily",
 		"inbox_folders", "inbox_folder_state", "inbox_folder_routes", "tower_requests",
 		"handback_log", "handback_applying", "handback_applied", "handback_account_map", "handback_row_order",
 		"handback_ship_state", "handback_batches", "handback_batch_rows", "handback_skipped", "handback_apply_skipped", "handback_ship_saving", "handback_ship_replace", "handback_watermarks", "handback_account_stall", "handback_account_seen", "handback_batch_directory", "handback_host_secret", "owner_actions", "handback_action_outbox", "owner_presses",

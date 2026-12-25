@@ -409,18 +409,19 @@ func (s *Store) ForNew(dir string) ([]byte, error) {
 }
 
 // replaceStale handles a sidecar whose key failed with cause. Key loss or a
-// damaged sidecar with no database in dir sets the sidecar (and a recovery
-// file) aside and mints afresh; with a database it is ErrKeyMissing; any
-// other cause is returned as is.
+// damaged sidecar with no encrypted database in dir sets the sidecar (a
+// recovery file and a dev key file with it) aside and mints afresh: only
+// sign-ins sealed under the lost key go with it. With an encrypted database
+// it is ErrKeyMissing; any other cause is returned as is.
 func (s *Store) replaceStale(dir string, cause error) ([]byte, error) {
 	if !errors.Is(cause, ErrKeyMissing) && !errors.Is(cause, ErrSidecarCorrupt) {
 		return nil, cause
 	}
-	present, err := databasePresent(dir)
+	encrypted, err := encryptedPresent(dir)
 	if err != nil {
 		return nil, err
 	}
-	if present {
+	if encrypted {
 		if errors.Is(cause, ErrKeyMissing) {
 			return nil, cause
 		}
@@ -748,29 +749,6 @@ func setAsideKeyIDs(dir string) map[string]bool {
 		}
 	}
 	return ids
-}
-
-// databasePresent: any database file in dir that is not absent.
-func databasePresent(dir string) (bool, error) {
-	for _, main := range mainDatabaseFiles {
-		for _, name := range []string{main, main + "-wal"} {
-			// A -wal is read transiently: SQLite takes no POSIX lock on one,
-			// and every open/close cycle of the database leaves a new -wal
-			// inode, which a kept descriptor would hold on disk.
-			classify := dbfile.Classify
-			if name != main {
-				classify = dbfile.ClassifyTransient
-			}
-			state, err := classify(filepath.Join(dir, name))
-			if err != nil {
-				return false, err
-			}
-			if state != dbfile.Absent {
-				return true, nil
-			}
-		}
-	}
-	return false, nil
 }
 
 // encryptedPresent: an encrypted watchtower.db or agentlog.db in dir.

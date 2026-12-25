@@ -5000,3 +5000,12 @@ CREATE TABLE IF NOT EXISTS notification_events (
   created_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_notification_events_created ON notification_events(created_at, key);
+
+-- account_secrets: the sign-ins of the connected accounts, sealed (internal/db/secrets.go): not readable with SQL. kind = secretstore.Kind, account_id = that connector's account row. Never journalled.
+CREATE TABLE IF NOT EXISTS account_secrets (
+    kind       TEXT    NOT NULL,
+    account_id INTEGER NOT NULL,
+    sealed     BLOB    NOT NULL,
+    updated_at TEXT    NOT NULL,  -- UTC, milliseconds
+    PRIMARY KEY (kind, account_id)
+);

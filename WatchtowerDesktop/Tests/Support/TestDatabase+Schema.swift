@@ -3011,6 +3011,13 @@ CREATE VIRTUAL TABLE IF NOT EXISTS transcripts_prefix_fts USING fts5(
     text, content='', contentless_delete=1, detail=none,
     tokenize="unicode61 remove_diacritics 2 categories 'L* N* Co M*'"
 );
+CREATE TABLE IF NOT EXISTS account_secrets (
+    kind       TEXT    NOT NULL,
+    account_id INTEGER NOT NULL,
+    sealed     BLOB    NOT NULL,
+    updated_at TEXT    NOT NULL,  -- UTC, milliseconds
+    PRIMARY KEY (kind, account_id)
+);
 CREATE TABLE IF NOT EXISTS handback_log (
     id             INTEGER PRIMARY KEY AUTOINCREMENT,
     tbl            TEXT NOT NULL,

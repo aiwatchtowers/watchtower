@@ -175,7 +175,7 @@ Only Go creates keys (`workspace init`, `db migrate`, any creating `db.Open`), u
 | a pending file whose key is gone, an encrypted database present | `ErrKeyMissing`; nothing deleted |
 | a pending file, Keychain `ErrLocked` or `ErrNoEntitlement` | returns that error; nothing deleted, no mint (a `dev` key is never minted over a `mac` pending file) |
 
-A `dbkey.json` whose key is missing or damaged **with no database beside it** (a crashed onboarding, a deleted folder) is set aside as `dbkey.json.stale-<UTC stamp>`, its `dbkey.recovery` and `dbkey.dev` with it, and a new key is minted. With a database beside it the answer is `ErrKeyMissing`: no process ever creates a new key while an encrypted database exists. Any other failure (locked, no entitlement) leaves everything as it is, so a dev build never takes over a signed workspace.
+A `dbkey.json` whose key is missing or damaged **with no encrypted database beside it** (a crashed onboarding, a deleted folder, a plaintext workspace brought to a new Mac) is set aside as `dbkey.json.stale-<UTC stamp>`, its `dbkey.recovery` and `dbkey.dev` with it, and a new key is minted. Beside an encrypted `watchtower.db` or `agentlog.db` the answer is `ErrKeyMissing`: no process ever creates a new key while an encrypted database exists. Any other failure (locked, no entitlement) leaves everything as it is, so a dev build never takes over a signed workspace.
 
 ### `db.KeySource` and the header rule
 

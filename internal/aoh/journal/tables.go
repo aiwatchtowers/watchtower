@@ -1190,6 +1190,7 @@ var Tables = map[string]TableSpec{
 	"orchestrator_turns":        {Class: Never}, // Watchman orchestrator chat
 	"orchestrator_undo":         {Class: Never}, // Watchman orchestrator chat
 	"orchestrator_answers":      {Class: Never}, // Watchman orchestrator, workbench asks
+	"account_secrets":           {Class: Never}, // sealed sign-ins: the key stays on the Mac
 	"browser_grants":            {Class: Never}, // agent browser, workbench sessions
 	"browser_logins":            {Class: Never}, // agent browser saved cookies: private
 	"browser_sign_ins":          {Class: Never}, // agent browser sign-in asks
