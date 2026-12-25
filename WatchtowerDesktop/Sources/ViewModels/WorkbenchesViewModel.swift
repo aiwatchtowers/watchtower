@@ -555,6 +555,9 @@ final class WorkbenchesViewModel {
     @ObservationIgnored var startsBegun: [Int64: [Int: Int]] = [:]
     /// Per workbench, the lines `startNotice` was joined from (`setStartNotice`).
     @ObservationIgnored var startNoticeLines: [Int64: [StartNoticeLine]] = [:]
+    /// The hook sentence each session's last launch left on `startNotice`, by row
+    /// (`showLaunchNotice`).
+    @ObservationIgnored var launchNoticeLines: [Int64: String] = [:]
     /// Counts the lines `setStartNotice` has shown, so a start knows which
     /// lines came after it began.
     @ObservationIgnored var startNoticeSerial = 0
@@ -929,7 +932,14 @@ final class WorkbenchesViewModel {
         if let cli {
             let service = TerminalTitleService(runner: cli.runner)
             titleService = { try await service.title(session: $0) }
-            terminalCenter?.agentLaunchArgs = { try await cli.launchArgs(agent: $0, workbenchID: $1) }
+            terminalCenter?.agentLaunchArgs = { try await cli.launchArgs(agent: $0, workbenchID: $1, session: $2) }
+            terminalCenter?.recordHookNotice = { [dbPool] row, agent, sentence in
+                do {
+                    try await HookNotice.record(sentence, row: row, agent: agent.displayName, in: dbPool)
+                } catch {
+                    NSLog("WorkbenchesViewModel: session %lld: the start notice was not recorded: %@", row, error.localizedDescription)
+                }
+            }
             let automations = AutomationsCLI(runner: cli.runner)
             asks.wakeAutomations = { try await automations.wake() }
             rescanAutomations = { try await automations.rescan(workbenchID: $0) }

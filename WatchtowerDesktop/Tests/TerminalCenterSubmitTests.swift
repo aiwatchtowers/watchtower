@@ -172,6 +172,26 @@ final class TerminalCenterSubmitTests: XCTestCase {
         XCTAssertEqual(slept, [AgentInputProfile.codex.pasteSettle])
     }
 
+    /// GitHub Copilot CLI drops a Return that comes with the paste: its
+    /// registry row puts 150 ms between them.
+    func testAnotherAgentsPasteWaitsItsOwnSettleTime() async throws {
+        let acme = folder.path
+        let row = try await pool.write { d in
+            try TerminalSessionQueries.create(d, .init(
+                projectID: TestDatabase.insertWorkbench(d, folder: acme), kind: .init(rawValue: "copilot"), title: "c",
+                folderPath: acme, agentSessionID: "00000000-0000-4000-8000-000000000031"
+            ))
+        }
+        center.start(row, fresh: true, launchArgs: AgentLaunchArgs(binary: "/Users/example/bin/copilot", pathPrepend: "", args: []))
+        processes[0].hostDelivers = false
+
+        let delivery = await center.deliver("Fix the flaky test", sessionID: row.id) { true }
+
+        XCTAssertEqual(delivery, .submitted)
+        XCTAssertEqual(typed, [paste("Fix the flaky test"), [0x0D]])
+        XCTAssertEqual(slept, [.milliseconds(150)])
+    }
+
     /// A multi-line hand-off keeps its line breaks inside the one paste and
     /// goes as one prompt (one CR); an answer's line breaks are dropped.
     func testCodexMultilineAnswerOnePrompt() async throws {

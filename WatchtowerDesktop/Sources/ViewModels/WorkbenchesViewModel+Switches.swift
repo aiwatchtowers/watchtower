@@ -1,4 +1,5 @@
 import Foundation
+import WatchtowerCore
 
 /// Ordering of the owner's session switches in a workbench (board #187).
 extension WorkbenchesViewModel {
@@ -122,6 +123,34 @@ extension WorkbenchesViewModel {
         }
         startNoticeLines[projectID] = shown
         startNotice[projectID] = shown.isEmpty ? nil : shown.map(\.text).joined(separator: " ")
+    }
+
+    /// Remembers the hook sentence a Go start put into its notice, so the
+    /// row's next launch here can replace it (`showLaunchNotice`).
+    func noteHookSentence(of notice: String?, row id: Int64, agent: AgentKind) {
+        guard agent.row?.perSessionLaunch == true else { return }
+        launchNoticeLines[id] = notice.flatMap { HookNotice.sentence(in: $0, agent: agent.displayName) }
+    }
+
+    /// What the last launch of `row` said (`AgentLaunchArgs.notice`), on
+    /// `startNotice`: it replaces the hook sentence the row's launch before
+    /// it left there, and nothing to say removes that sentence. The rest of a
+    /// line, other starts' lines, and a sentence another session still says,
+    /// stay.
+    func showLaunchNotice(_ notice: String?, of row: TerminalSession) {
+        guard let projectID = row.projectID, let agent = row.kind.agent else { return }
+        let old = launchNoticeLines[row.id]
+        launchNoticeLines[row.id] = notice
+        if let old, old != notice, !launchNoticeLines.values.contains(old) {
+            let kept = shownStartLines(projectID: projectID).compactMap { line -> StartNoticeLine? in
+                guard line.text.contains(old) else { return line }
+                let text = HookNotice.replacing(in: line.text, agent: agent.displayName, with: nil)
+                return text.isEmpty ? nil : StartNoticeLine(text: text, serial: line.serial, start: line.start)
+            }
+            startNoticeLines[projectID] = kept
+            startNotice[projectID] = kept.isEmpty ? nil : kept.map(\.text).joined(separator: " ")
+        }
+        if let notice { setStartNotice(notice, projectID: projectID, start: 0, appending: true) }
     }
 
     /// The lines of the shown start notice: as last written by

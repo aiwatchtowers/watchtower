@@ -1111,6 +1111,8 @@ struct SessionStartRequest: Equatable {
 enum WorkbenchCLIError: LocalizedError, Equatable {
     /// `launch-args` found no binary for the agent (exit 3).
     case agentNotFound(AgentKind)
+    /// `launch-args` answered something that is not its JSON.
+    case unreadableLaunchArgs(AgentKind)
     /// `spec-review start` exited 3: a reviewer run is already in progress.
     case specReviewRunning
     /// The command printed bytes that are not UTF-8 text.
@@ -1132,6 +1134,8 @@ enum WorkbenchCLIError: LocalizedError, Equatable {
         case let .unreadableOutput(command): "`watchtower \(command)` printed text that is not UTF-8"
         case let .unexpectedOutput(command): "`watchtower \(command)` did not print an id"
         case let .agentNotFound(agent): TerminalLaunch.exitMessage(code: 127, agent: agent)
+        case let .unreadableLaunchArgs(agent):
+            "Could not prepare the \(agent.displayName) launch: the watchtower CLI gave an answer this app cannot read."
         case let .refused(message): message
         case let .startRefused(_, message): message
         }
@@ -1669,17 +1673,34 @@ struct WorkbenchCLI {
 
     /// How to launch `agent` in workbench `workbenchID` (spec 2026-10-12
     /// §4.2): its binary, `PATH` prefix and argv. Exit 3 is "no binary for
-    /// the agent", thrown as `WorkbenchCLIError.agentNotFound`.
-    func launchArgs(agent: AgentKind, workbenchID: Int64) async throws -> AgentLaunchArgs {
+    /// the agent", thrown as `WorkbenchCLIError.agentNotFound`. `session` for
+    /// an agent launched per session, whose MCP file the call also writes
+    /// (the last whole write wins; a repeated call writes the same).
+    func launchArgs(
+        agent: AgentKind, workbenchID: Int64, session: AgentLaunchSession? = nil
+    ) async throws -> AgentLaunchArgs {
+        let args = ["workbench", "launch-args", "--agent", agent.rawValue, "--workbench", String(workbenchID)]
+            + (session?.arguments ?? []) + ["--json"]
         let data: Data
         do {
-            data = try await runner.run(args: ["workbench", "launch-args", "--agent", agent.rawValue,
-                                               "--workbench", String(workbenchID), "--json"])
+            data = if session == nil {
+                try await runner.run(args: args)
+            } else {
+                try await runner.run(args: args, timeout: Self.launchArgsTimeout)
+            }
         } catch CLIRunnerError.nonZeroExit(code: 3, _) {
             throw WorkbenchCLIError.agentNotFound(agent)
         }
-        return try JSONDecoder().decode(AgentLaunchArgs.self, from: data)
+        do {
+            return try JSONDecoder().decode(AgentLaunchArgs.self, from: data)
+        } catch {
+            throw WorkbenchCLIError.unreadableLaunchArgs(agent)
+        }
     }
+
+    /// A per-session start waits on `launch-args`: a hung CLI must not leave
+    /// the pane starting for good.
+    static let launchArgsTimeout: TimeInterval = 30
 
     /// Queues the spec reviewer for review ask `askID`. `force` re-runs a row
     /// that is done, failed or skipped (without it the CLI exits 3 on those,

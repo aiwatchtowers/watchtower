@@ -126,7 +126,8 @@ package enum TerminalSessionQueries {
     }
 
     /// Where a start Go runs (`workbench session start`, Go hub 3 Task 8)
-    /// stands for its row, as the row says it. Read-only: Go writes it.
+    /// stands for its row, as the row says it. Go writes it; the Desktop only
+    /// its launches' hook sentence in the notice (`HookNotice`).
     /// (Deliberately not part of `TerminalSession`: only a start reads it.)
     package struct GoStartRow: Equatable, Sendable {
         /// Go recorded the start's failure (`agent_failed_at` set): its
@@ -152,6 +153,25 @@ package enum TerminalSessionQueries {
         let reason: String? = row["agent_error"]
         let notice: String? = row["start_notice"]
         return GoStartRow(failure: failedAt == nil ? nil : reason ?? "", notice: notice?.isEmpty == false ? notice : nil)
+    }
+
+    /// The row's start notice as `HookNotice` edits it, "" for none; nil when
+    /// the row is gone or marked for deletion.
+    static func startNotice(_ db: Database, id: Int64) throws -> String? {
+        try String.fetchOne(
+            db, sql: "SELECT COALESCE(start_notice, '') FROM terminal_sessions WHERE id = ? AND delete_requested_at IS NULL",
+            arguments: [id]
+        )
+    }
+
+    /// Writes the start notice while it still reads `held`; false when
+    /// another writer changed it (or the row is gone).
+    static func replaceStartNotice(_ db: Database, id: Int64, held: String, with next: String) throws -> Bool {
+        try db.execute(
+            sql: "UPDATE terminal_sessions SET start_notice = NULLIF(?, '') WHERE id = ? AND COALESCE(start_notice, '') = ?",
+            arguments: [next, id, held]
+        )
+        return db.changesCount > 0
     }
 
     /// Whether row `id`'s agent called `finish_session` and has not worked

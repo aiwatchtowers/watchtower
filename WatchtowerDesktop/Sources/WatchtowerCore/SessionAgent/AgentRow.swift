@@ -100,6 +100,10 @@ package struct AgentRow: Decodable, Equatable, Sendable {
     package struct Setup: Decodable, Equatable, Sendable {
         /// The vendor's install script (`install.native`).
         package var installNative: String?
+        /// The Homebrew cask (`install.brew_cask`) and the npm package
+        /// (`install.npm`) of an agent installed that way.
+        package var installBrewCask: String?
+        package var installNPM: String?
         /// The sign-in, executable first (`login.argv`).
         package var loginArgv: [String] = []
         /// The config key a manually picked executable is saved under
@@ -119,6 +123,8 @@ package struct AgentRow: Decodable, Equatable, Sendable {
             let c = try decoder.container(keyedBy: AnyKey.self)
             let install = c.optional("install") as Install?
             installNative = install?.native
+            installBrewCask = install?.brewCask
+            installNPM = install?.npm
             loginArgv = (c.optional("login") as Login?)?.argv ?? []
             pathKey = c.value("path_key", "")
             legacyPathKey = c.value("legacy_path_key", "")
@@ -126,7 +132,24 @@ package struct AgentRow: Decodable, Equatable, Sendable {
             updates = c.value("updates", [:])
         }
 
-        private struct Install: Decodable { var native: String? }
+        /// The install shown to the owner: the vendor's own script, else
+        /// Homebrew, else npm; empty when the row names none.
+        package var installCommand: String {
+            if let installNative { return installNative }
+            if let installBrewCask { return "brew install \(installBrewCask)" }
+            return installNPM.map { "npm install -g \($0)" } ?? ""
+        }
+
+        private struct Install: Decodable {
+            var native: String?
+            var brewCask: String?
+            var npm: String?
+
+            private enum CodingKeys: String, CodingKey {
+                case native, npm
+                case brewCask = "brew_cask"
+            }
+        }
         private struct Login: Decodable { var argv: [String]? }
     }
 

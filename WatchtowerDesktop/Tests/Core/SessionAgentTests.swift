@@ -94,11 +94,14 @@ final class SessionAgentTests: XCTestCase {
         let home = URL(fileURLWithPath: "/Users/example/.codex")
         let lookups = AgentTranscriptLookups(
             sessionFile: { calls.append("claude \($0)"); return true },
-            rollout: { calls.append("codex \($0) \($1 ?? "-") \($2?.path ?? "-")"); return false }
+            rollout: { calls.append("codex \($0) \($1 ?? "-") \($2?.path ?? "-")"); return false },
+            sessionState: { calls.append("copilot \($0) \($1 ?? "-") \($2?.path ?? "-")"); return true }
         )
+        let copilot = AgentKind(registryID: "copilot").session
         XCTAssertTrue(try AgentKind.claude.session.transcriptExists(id: id, storedPath: "/x", home: home, in: lookups))
         XCTAssertFalse(try AgentKind.codex.session.transcriptExists(id: id, storedPath: "/r.jsonl", home: home, in: lookups))
-        XCTAssertEqual(calls, ["claude \(id)", "codex \(id) /r.jsonl /Users/example/.codex"])
+        XCTAssertTrue(try copilot.transcriptExists(id: id, storedPath: nil, home: home, in: lookups))
+        XCTAssertEqual(calls, ["claude \(id)", "codex \(id) /r.jsonl /Users/example/.codex", "copilot \(id) - /Users/example/.codex"])
     }
 
     /// The phone's reason for a start whose binary is missing (the Kit's
@@ -106,10 +109,15 @@ final class SessionAgentTests: XCTestCase {
     func testNotFoundReason() {
         XCTAssertEqual(AgentKind.claude.session.notFoundReason, "claude_not_found")
         XCTAssertEqual(AgentKind.codex.session.notFoundReason, "codex_not_found")
+        XCTAssertEqual(AgentKind(registryID: "copilot").session.notFoundReason, "copilot_not_found")
     }
 
     func testTranscriptHome() {
         XCTAssertNil(AgentKind.claude.session.transcriptHome(environment: ["CODEX_HOME": "/x"]))
         XCTAssertEqual(AgentKind.codex.session.transcriptHome(environment: ["CODEX_HOME": "/x/codex"])?.path, "/x/codex")
+        let copilot = AgentKind(registryID: "copilot").session
+        XCTAssertEqual(copilot.transcriptHome(environment: ["COPILOT_HOME": "/x/cp", "CODEX_HOME": "/x/codex"])?.path, "/x/cp")
+        XCTAssertEqual(copilot.transcriptHome(environment: ["COPILOT_HOME": "rel"])?.lastPathComponent, ".copilot",
+                       "a relative home is ignored")
     }
 }

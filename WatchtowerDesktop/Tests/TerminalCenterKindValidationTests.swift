@@ -30,7 +30,7 @@ final class TerminalCenterKindValidationTests: XCTestCase {
         }
         center.shell = { "/bin/zsh" }
         center.transcriptExists = { _ in false }
-        center.agentLaunchArgs = { [weak self] agent, _ in
+        center.agentLaunchArgs = { [weak self] agent, _, _ in
             self?.argsCalls.append(agent)
             return AgentLaunchArgs(binary: "/Users/example/bin/agent", pathPrepend: "", args: [])
         }

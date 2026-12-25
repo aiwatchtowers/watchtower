@@ -1512,6 +1512,7 @@ extension WorkbenchesViewModel {
             throw await failedMove(row, message: notice ?? reason, ticket: ticket, start: start)
         }
         setStartNotice(placing.folder.notice, notice, projectID: projectID, start: start)
+        noteHookSentence(of: notice, row: id, agent: agent)
         let isLatest = ticket.map { isLatestSwitch($0, projectID: projectID) } ?? false
         let previous = terminalCenter?.focusOrder.last
         if ticket != nil { notYetTitledStreak[id] = nil }
@@ -1766,6 +1767,7 @@ extension WorkbenchesViewModel {
             default:
                 resumeStarts[row.id] = nil
             }
+            showLaunchNotice(center.launchNotice[row.id], of: row)
             // Asked again: a later switch may have begun during the awaits.
             if let ticket, isLatestSwitch(ticket, projectID: row.projectID) { center.focus(row.id) }
         }
@@ -2049,6 +2051,7 @@ extension WorkbenchesViewModel {
     func forgetProcessState(_ sessionID: Int64) {
         resumeStarts[sessionID] = nil
         resumeFailed.remove(sessionID)
+        launchNoticeLines[sessionID] = nil
         // A deleted session's overview run never outlives it.
         reviewModels.removeValue(forKey: sessionID)?.shutDown()
         feedStores[sessionID] = nil

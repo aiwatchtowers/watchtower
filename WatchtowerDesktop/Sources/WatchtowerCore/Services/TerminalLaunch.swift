@@ -55,6 +55,10 @@ package struct TerminalLaunch: Equatable, Sendable {
     /// Names the automation run that started the session (AGENT-07): the
     /// CLI refuses owner-only writes under it (Go `RunEnvMarker`).
     package static let automationRunEnv = "WATCHTOWER_AUTOMATION_RUN_ID"
+    /// Names the row a process was started for, so hooks another agent left
+    /// in the folder do nothing when this one runs them (Go
+    /// `sessionagent.ForeignHookRowEnv`).
+    package static let foreignHookRowEnv = "WATCHTOWER_FOREIGN_HOOK_ROW"
     /// The first prompt of a new `claude` session.
     package static let firstPromptEnv = "WATCHTOWER_FIRST_PROMPT"
 
@@ -250,6 +254,36 @@ package struct TerminalLaunch: Equatable, Sendable {
     }
 }
 
+/// The session a start is resolved for, for an agent launched per session
+/// (`AgentRow.perSessionLaunch`): its agent session id, its
+/// `terminal_sessions` row (saved before the call), and what the launch's
+/// environment says about its automation run.
+package struct AgentLaunchSession: Equatable, Sendable {
+    package let sessionID: String
+    package let rowID: Int64
+    /// The run that started the session; nil for none.
+    package let automationRunID: Int64?
+    /// The session's agent carries the background AI origin
+    /// (`TerminalSession.agentOriginEnvironment` is not empty).
+    package let isBackground: Bool
+
+    package init(sessionID: String, rowID: Int64, automationRunID: Int64? = nil, isBackground: Bool = false) {
+        self.sessionID = sessionID
+        self.rowID = rowID
+        self.automationRunID = automationRunID
+        self.isBackground = isBackground
+    }
+
+    /// The `launch-args` flags; `--automation-run` and `--origin` are left
+    /// out for a session without a run and for the owner's.
+    package var arguments: [String] {
+        var args = ["--session", sessionID, "--row", String(rowID)]
+        if let automationRunID { args += ["--automation-run", String(automationRunID)] }
+        if isBackground { args += ["--origin", "background"] }
+        return args
+    }
+}
+
 /// `watchtower workbench launch-args --agent <id> --workbench N --json`
 /// (spec 2026-10-12 §4.2), for a `launch_via_cli` agent: its binary, the folder to put ahead of
 /// `PATH` (its own, so an nvm install finds `node`), and the argv elements
@@ -259,15 +293,44 @@ package struct AgentLaunchArgs: Decodable, Equatable, Sendable {
     package let binary: String
     package let pathPrepend: String
     package let args: [String]
+    /// What the owner should know about this start (the agent's hooks could
+    /// not be installed, say); nil when nothing.
+    package let notice: String?
+    /// `NAME=value` entries the agent must start with, over what the login
+    /// shell's profile sets (its home folder; never a secret).
+    package let env: [String]
+    /// The agent never created this session, so it starts with its id: there
+    /// is nothing to resume.
+    package let neverRan: Bool
 
-    package init(binary: String, pathPrepend: String, args: [String]) {
+    package init(
+        binary: String, pathPrepend: String, args: [String], notice: String? = nil, env: [String] = [], neverRan: Bool = false
+    ) {
         self.binary = binary
         self.pathPrepend = pathPrepend
         self.args = args
+        self.notice = notice
+        self.env = env
+        self.neverRan = neverRan
+    }
+
+    /// Everything after `args` may be missing: the CLI leaves out what it has
+    /// nothing to say about, and an older one does not know it.
+    package init(from decoder: any Decoder) throws {
+        let keys = try decoder.container(keyedBy: CodingKeys.self)
+        self.init(
+            binary: try keys.decode(String.self, forKey: .binary),
+            pathPrepend: try keys.decode(String.self, forKey: .pathPrepend),
+            args: try keys.decode([String].self, forKey: .args),
+            notice: try keys.decodeIfPresent(String.self, forKey: .notice),
+            env: try keys.decodeIfPresent([String].self, forKey: .env) ?? [],
+            neverRan: try keys.decodeIfPresent(Bool.self, forKey: .neverRan) ?? false
+        )
     }
 
     enum CodingKeys: String, CodingKey {
-        case binary, args
+        case binary, args, notice, env
         case pathPrepend = "path_prepend"
+        case neverRan = "never_ran"
     }
 }

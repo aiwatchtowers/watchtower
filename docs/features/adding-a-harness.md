@@ -90,9 +90,12 @@ change beyond its capability row.
    per-agent advice text and cache rule).
 11. **Swift**: the Desktop's `AgentKind` case (in the registry's order) and
    its session adapter (`WatchtowerCore/SessionAgent/`, the one exhaustive
-   switch in `AgentKind.session`), and the Kit's
-   `TerminalSessionState.Agent.knownValues` (the `wire_agent`). Copy the
-   fixture into the Kit's Resources. `AgentKindRegistryTests` (Desktop) and
+   switch in `AgentKind.session`). Copy the fixture into the Kit's
+   Resources: `TerminalSessionState.Agent.knownValues` reads its
+   `wire_agent` values from there. An agent with `launch_via_cli` needs no
+   Swift launch code: the Desktop calls `workbench launch-args` before each
+   start and resume (`AgentRow.perSessionLaunch`), and its hook sentence in
+   `start_notice` is a Go/Swift pair (`withHookNotice`, `HookNotice.swift`). `AgentKindRegistryTests` (Desktop) and
    `AgentSessionCapabilitiesTests` (Kit) fail until the kind, its
    `display_name` and `wire_agent` match the fixture both ways. An older
    app that meets the new kind shows its sessions as not supported
