@@ -203,7 +203,7 @@ struct RecordingSearchReaders: Sendable {
 
 Rules: a change of `text` or `filters` raises the request number and cancels the running request; a result with an old number is dropped. `refresh()` reads list and fields again and keeps text, filters, sections and `openRecordingID` until the new result is in. `close()` clears text, filters and `openRecordingID`. A refresh whose list lacks `openRecordingID` clears it. `state` is `.loading` only while there are no rows; a failed refresh is `.failed` and keeps text and filters.
 
-People: read when Filter first opens. After that a refresh reads them again only with `peopleChanged: true` (an edit in the recording screen) or when the new list has an id that the last people read did not have. A plain 15-second refresh parses no `segments_json`.
+People: read every time Filter opens (`loadPeople()`); the names of the last read stay on screen until the new ones are in. Once they were read, a refresh reads them again only with `peopleChanged: true` (an edit in the recording screen, or the search coming back on screen, because a speaker may have been renamed in the schedule or by the CLI) or when the new list has an id that the last people read did not have. A plain 15-second refresh parses no `segments_json`.
 
 Transcript places: the model keeps the set of rows on screen (`rowAppeared`, `rowDisappeared`). After every new result it reads the place of each such row again, under the request number of that result. A change of text removes the old places at once; a refresh keeps them until the new ones are in.
 
@@ -213,7 +213,7 @@ Transcript places: the model keeps the set of rows on screen (`rowAppeared`, `ro
   - Filters: `testFiltersAndTextCombine`, `testSeveralOnlyBoxesAllHold`, `testSevenDaysIsTodayAndSixBefore` (23:59 and 00:01 in a non-UTC zone), `testSevenDaysMovesWithTheClock`, `testAnUnparsableDateMatchesNoWhenFilter`, `testAPersonThatDisappearedKeepsItsChip`.
   - Open recording: `testOpenRecordingStaysWhenItsRowIsFilteredOut`, `testOpenRecordingClosesWhenDeleted`, `testCloseClearsTextFiltersAndOpenRecording`, `testANewModelStartsClosed`.
   - Rows: `testTitleMatchAndFirstOtherField` (order event, people, notes, transcript), `testTranscriptPlaceIsReadOnlyForAnAppearedRow`, `testNewTextReadsThePlaceOfRowsAlreadyOnScreen` (the old place is gone at once, the new one comes without a second `rowAppeared`), `testRefreshReadsThePlaceAgainAfterTheTranscriptChanged`, `testALatePlaceForOldTextIsDropped`.
-  - People: `testPlainRefreshDoesNotReadPeopleAgain`, `testANewRecordingOrAnEditReadsPeopleAgain`.
+  - People: `testPlainRefreshDoesNotReadPeopleAgain`, `testANewRecordingOrAnEditReadsPeopleAgain`, `testOpeningFilterAgainShowsARenamedSpeaker` (same recording id, new name: it is suggested and the filter finds the recording).
   - Ask AI: `testAskAILine` with exactly `Find in my meeting recordings: launch. Person: Anna Smith. When: 30 days.`, the no-text form, `""` for nothing, nil with Private; `testMeetPriv02AskAILineHoldsOnlyTextAndLabels` (a private row's title, notes and transcript are not in the line).
 - [ ] **Step 2: Run, see them fail.** `make test-swift FILTER='RecordingSearchModelTests|RecordingSearchFiltersTests'`
 - [ ] **Step 3: Implement**, wire `AppState`, and add the two Ask AI guards to MEETPRIV-02's guard list in `docs/inventory/meetings.md`.
@@ -233,7 +233,7 @@ Transcript places: the model keeps the set of rows on screen (`rowAppeared`, `ro
 - Consumes: `RecordingSearchModel`, `AppState.openHelpChat(prefill:)`, `SearchField`, `RecordingDetailView`, `MeetingRecorderCenter.savedTick`.
 - Produces: `RecordingSearchView(model: RecordingSearchModel, onOpenEvent: ((CalendarQueries.EventLink) -> Void)?)`, which draws list and recording pane, and hides the field row while `model.isOpen` is false (Task 6 uses that).
 
-Behaviour that the spec leaves to the code: the placeholder is "Word, person or title"; the magnifier is lit while open. The view refreshes on appear, on `savedTick`, on the recording screen's `onDeleted` and `onChanged` (the last with `peopleChanged: true`), and in a `.task` loop every 15 s. `.onExitCommand` closes the filter popover if it is open, else the search. **Open event** and `pendingCalendarEventID` call `model.close()` before `openLinkedEvent`.
+Behaviour that the spec leaves to the code: the placeholder is "Word, person or title"; the magnifier is lit while open. The view refreshes on appear and on the recording screen's `onChanged` (both with `peopleChanged: true`), on `savedTick`, on `onDeleted`, and in a `.task` loop every 15 s. `.onExitCommand` closes the filter popover if it is open, else the search. **Open event** and `pendingCalendarEventID` call `model.close()` before `openLinkedEvent`.
 
 - [ ] **Step 1: Write the failing tests**
   - `testMagnifierOpensAndClosesTheSearch`; `testEscClosesThePopoverFirstThenTheSearch`.
@@ -294,7 +294,7 @@ enum CalendarPresence: Equatable {
 ```
 
 - `GoogleAuthService` gains `private(set) var hasRead: Bool` and `private(set) var readFailed: Bool`; a failed read no longer changes `isConnected`. A check with no database yet (`dbPool == nil`) is not a read: it leaves `hasRead`, `readFailed` and `isConnected` as they are. `CalendarAccountsViewModel` gains `private(set) var hasRead: Bool`; it already keeps `accounts` and has `readError`. While `AppState.calendarAccountsViewModel` is nil, `other` is nil.
-- `refreshSyncHealth()`, the body of the 15-second loop and of **Try again**, also awaits `calendarAccountsViewModel.refreshAsync()`. Today the loop reads only the Google status.
+- `refreshSyncHealth()`, the body of the 15-second loop and of **Try again**, also awaits `calendarAccountsViewModel.refreshAsync()`. Today the loop reads only the Google status. A successful `refreshAsync()` also clears `error` when it still holds the text that a failed read put there; the error of an action (add, rename, remove) stays.
 - The change from `none` to `connected` with `openRecordingID` set and no waiting link calls `model.open()` (decision 5). `open()` keeps `openRecordingID`.
 - `appState.autoDownloadTranscriptionModel()`, called today only by the schedule's `onAppear` (line 326), moves to the tab's own `onAppear`, so it runs in every state.
 - `signInRunning` = `google.isRunning` or `googleAccountsViewModel.isConnecting`.
@@ -306,6 +306,7 @@ enum CalendarPresence: Equatable {
   - `testLinkActionTable`.
   - `testFailedStatusReadKeepsIsConnected` (Google) with connected → failing read → good read; a failed first read has `hasRead == false`; `testCheckWithoutADatabaseIsNotARead`: no pool → `hasRead == false`, presence stays `checking`, a waiting link stays.
   - `testFailedCalDAVReadRecoversOnTheNextLoopPass`: the accounts read fails first, then works; one more `refreshSyncHealth()` leaves `checkFailed` for `connected`, with Google read and not connected.
+  - In `CalendarAccountsViewModelTests`: `testGoodReadClearsTheReadErrorButNotAnActionError`.
   - Views: `testLinkBeforeStatusOpensOnceConnected`; `testLinkDuringAFirstSignInOpensAfterIt`; `testLinkInNoneIsDropped` (a calendar connected later opens nothing); `testSignInElsewhereKeepsScheduleSearchAndOpenRecording`; `testFirstCalendarKeepsTheOpenRecording` (search closed, recording open in `none`, sign-in ends → search open, same recording); `testAWaitingLinkWinsOverTheOpenRecording`; `testModelDownloadIsAskedForWithoutACalendar`; `testNoneWithRecordingsShowsConnectLineAndList`; `testNoneWithoutRecordingsShowsTheConnectScreenAndRecordButNoMagnifier`; `testFailedRecordingReadIsNeverNoRecordings` ("Couldn't load recordings", **Try again**); `testCheckFailedOffersTryAgain` ("Couldn't check your calendars"); `testBrokenGoogleAccountShowsReconnectInsteadOfTheConnectLine`; `testEventNameIsPlainTextWithoutACalendar`.
 - [ ] **Step 2: Run, see them fail.** `make test-swift FILTER='CalendarPresenceTests|MeetingsNoCalendarViewTests|GoogleConnectFlowTests'`
 - [ ] **Step 3: Implement.** In `none` the list is `RecordingSearchView(model:onOpenEvent: nil)`. **Connect ▾** calls the same actions as today's two buttons, and both sheets stay attached in every state. The line reads "Connect a calendar to see your meetings here."; while a sign-in runs it shows its progress and **Cancel**.
