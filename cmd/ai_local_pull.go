@@ -50,7 +50,9 @@ func runAILocalPull(cmd *cobra.Command, args []string) error {
 	dir := filepath.Dir(localOnlyPath())
 	if aiLocalPullCancel {
 		st, err := localsetup.Puller{Dir: dir}.Cancel(run)
-		if err != nil {
+		if errors.Is(err, context.Canceled) { // given up by a signal
+			return &exitCodeError{code: 1, err: errQuietExit}
+		} else if err != nil {
 			return err
 		}
 		return printPull(cmd, st)

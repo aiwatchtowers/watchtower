@@ -133,10 +133,26 @@ func Version(ctx context.Context, baseURL string) (string, error) {
 		return "", checked(err)
 	}
 	if answer.Version == "" {
-		return "", checked(errors.New("ollama /api/version: the answer has no version"))
+		return "", checked(replyError{errors.New("ollama /api/version: the answer has no version")})
 	}
 	return answer.Version, nil
 }
+
+// OtherProgram reports whether a program that is not Ollama answers at
+// baseURL: an HTTP reply came and holds no version of Ollama's. A connection
+// that broke, no answer and an address elsewhere say nothing: false. It is for
+// an address whose answer was AnswerInvalid.
+func OtherProgram(ctx context.Context, baseURL string) bool {
+	_, err := Version(ctx, baseURL)
+	var reply replyError
+	return errors.As(err, &reply)
+}
+
+// replyError is about an HTTP reply that came in whole, or with a status that
+// is no success, and cannot be used.
+type replyError struct{ error }
+
+func (e replyError) Unwrap() error { return e.error }
 
 func (a nativeAPI) isLoopback() (bool, error) {
 	u, err := url.Parse(a.root)
@@ -331,14 +347,14 @@ func (a nativeAPI) call(ctx context.Context, method, path string, in, out any) e
 
 	if resp.StatusCode != http.StatusOK {
 		b, _ := io.ReadAll(io.LimitReader(resp.Body, 1024))
-		return logredact.Errorf("ollama %s returned HTTP %d: %s", path, resp.StatusCode, logredact.Text(b))
+		return replyError{logredact.Errorf("ollama %s returned HTTP %d: %s", path, resp.StatusCode, logredact.Text(b))}
 	}
 	b, err := io.ReadAll(io.LimitReader(resp.Body, maxNativeAnswer))
 	if err != nil {
 		return fmt.Errorf("ollama %s: reading the answer: %w", path, err)
 	}
 	if err := json.Unmarshal(b, out); err != nil {
-		return fmt.Errorf("ollama %s: decoding the answer: %w", path, err)
+		return replyError{fmt.Errorf("ollama %s: decoding the answer: %w", path, err)}
 	}
 	return nil
 }

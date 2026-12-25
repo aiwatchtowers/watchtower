@@ -30,14 +30,17 @@ var aiLocalMachine = localsetup.ReadMachine
 
 // aiLocalModelsJSON is `ai local models --json`, what the setup window shows.
 type aiLocalModelsJSON struct {
-	Models     []localsetup.Judged `json:"models"`
-	Ollama     string              `json:"ollama"`      // ready, refused, slow, invalid or elsewhere
-	OllamaText string              `json:"ollama_text"` // why it is not ready
-	Version    string              `json:"version"`     // "" when it could not be read
-	Server     string              `json:"server"`
-	MemoryGB   int                 `json:"memory_gb"`
-	FreeGB     int                 `json:"free_gb"`
-	Allowed    bool                `json:"allowed"` // the organization allows local AI
+	Models []localsetup.Judged `json:"models"`
+	// Ollama is ready, refused, slow, invalid or elsewhere; "" when the server
+	// was not asked: local AI is forbidden, or no model fits the memory.
+	Ollama       string `json:"ollama"`
+	OllamaText   string `json:"ollama_text"`   // why it is not ready
+	OtherProgram bool   `json:"other_program"` // invalid, and what answers is not Ollama
+	Version      string `json:"version"`       // "" when it could not be read
+	Server       string `json:"server"`
+	MemoryGB     int    `json:"memory_gb"`
+	FreeGB       int    `json:"free_gb"`
+	Allowed      bool   `json:"allowed"` // the organization allows local AI
 }
 
 func runAILocalModels(cmd *cobra.Command, _ []string) error {
@@ -67,25 +70,39 @@ func runAILocalModels(cmd *cobra.Command, _ []string) error {
 	if got.Server == "" {
 		got.Server = ollama.DefaultBaseURL
 	}
-	ctx, cancel := context.WithTimeout(cmd.Context(), aiLocalLookLimit)
-	defer cancel()
-	installed, st, err := ollama.Look(ctx, got.Server, "")
-	if err == nil && st.Reachable {
-		got.Ollama = "ready"
-		if got.Version, err = ollama.Version(ctx, got.Server); err != nil {
-			fmt.Fprintf(cmd.ErrOrStderr(), "Ollama's version can't be read: %v\n", err)
-		}
-	} else {
-		answer := ollama.AnswerFrom(st, err)
-		got.Ollama, got.OllamaText = setupAnswer(answer), localonly.ReasonOf(answer).Text()
+	got.Models = localsetup.Judge(localsetup.Models(), machine, nil, "")
+	if got.Allowed && got.fitsMemory() {
+		installed := got.look(cmd)
+		got.Models = localsetup.Judge(localsetup.Models(), machine, installed, got.Version)
 	}
-	got.Models = localsetup.Judge(localsetup.Models(), machine, installed, got.Version)
 
 	if aiLocalFlagJSON {
 		return json.NewEncoder(cmd.OutOrStdout()).Encode(got)
 	}
 	_, err = fmt.Fprintln(cmd.OutOrStdout(), got.lines())
 	return err
+}
+
+// look asks the server what it is and which models it has.
+func (l *aiLocalModelsJSON) look(cmd *cobra.Command) (installed []string) {
+	ctx, cancel := context.WithTimeout(cmd.Context(), aiLocalLookLimit)
+	defer cancel()
+	installed, st, err := ollama.Look(ctx, l.Server, "")
+	if err == nil && st.Reachable {
+		l.Ollama = "ready"
+		if l.Version, err = ollama.Version(ctx, l.Server); err != nil {
+			fmt.Fprintf(cmd.ErrOrStderr(), "Ollama's version can't be read: %v\n", err)
+		}
+		return installed
+	}
+	answer := ollama.AnswerFrom(st, err)
+	l.Ollama, l.OllamaText = setupAnswer(answer), localonly.ReasonOf(answer).Text()
+	l.OtherProgram = answer == ollama.AnswerInvalid && ollama.OtherProgram(ctx, l.Server)
+	return installed
+}
+
+func (l *aiLocalModelsJSON) fitsMemory() bool {
+	return slices.ContainsFunc(l.Models, func(m localsetup.Judged) bool { return m.FitsMemory })
 }
 
 // setupAnswer is the JSON's word for an answer that is not ready.
@@ -120,7 +137,7 @@ func (l aiLocalModelsJSON) lines() string {
 		}
 	}
 	lines = append(lines, fmt.Sprintf("This Mac: %d GB memory, %d GB free.", l.MemoryGB, l.FreeGB))
-	if !slices.ContainsFunc(l.Models, func(m localsetup.Judged) bool { return m.FitsMemory }) {
+	if !l.fitsMemory() {
 		lines = append(lines, "No tested model fits this Mac")
 	}
 	if l.OllamaText != "" {
