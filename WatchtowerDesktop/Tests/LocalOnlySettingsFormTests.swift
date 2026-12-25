@@ -1,3 +1,4 @@
+import DesignKit
 import SwiftUI
 import ViewInspector
 import WatchtowerTestSupport
@@ -46,9 +47,15 @@ final class LocalOnlySettingsFormTests: XCTestCase {
         await settled(model, reads: reads + 1)
     }
 
+    /// The read back was asked for; its answer arrives within a few turns.
     private func settled(_ model: LocalOnlySettingsModel, reads: Int) async {
         await cli.untilCalled("status", times: reads)
-        while model.isSaving { await Task.yield() }
+        var turns = 0
+        while model.isSaving || model.isTesting {
+            turns += 1
+            guard turns < 5_000 else { return XCTFail("the change or the test did not end") }
+            try? await Task.sleep(for: .milliseconds(1))
+        }
     }
 
     private func dialog(_ model: LocalOnlySettingsModel) throws -> InspectableView<ViewType.ConfirmationDialog> {
@@ -125,6 +132,61 @@ final class LocalOnlySettingsFormTests: XCTestCase {
         XCTAssertThrowsError(try dialog(model))
         XCTAssertEqual(try field().input(), "http://localhost:11434", "the saved address")
         XCTAssertEqual(cli.sets, [["--enabled=false"]], "closing writes nothing")
+    }
+
+    func testTheMainSwitchGoesOn() async throws {
+        cli.answer("set", saved)
+        cli.answer("status", status(enabled: false, sources: []), status(sources: []))
+        let model = await openedModel()
+        try await press(.main, model)
+        XCTAssertEqual(cli.sets, [["--enabled=true"]])
+        XCTAssertTrue(try toggle(.main, model).isOn())
+    }
+
+    func testChoosingAModelAndSubmittingAServerWriteThem() async throws {
+        cli.answer("set", saved)
+        cli.answer("status", status())
+        let model = await openedModel()
+        try LocalOnlySettingsForm(model: model).inspect().find(ViewType.Picker.self).select(value: "other:latest")
+        await settled(model, reads: 2)
+
+        let field = try LocalOnlySettingsForm(model: model).inspect().find(ViewType.TextField.self)
+        try field.setInput("http://127.0.0.1:2")
+        try field.callOnSubmit()
+        await settled(model, reads: 3)
+        XCTAssertEqual(cli.sets, [["--model=other:latest"], ["--server=http://127.0.0.1:2"]])
+        XCTAssertNil(model.serverDraft)
+    }
+
+    func testTheTestButtonRunsATestAndShowsWhyItFailed() async throws {
+        cli.answer("status", status())
+        cli.answer("test", #"{"ok":false,"text":"Local server isn't running"}"#)
+        let model = await openedModel()
+        try LocalOnlySettingsForm(model: model).inspect().find(button: "Test").tap()
+        await settled(model, reads: 2)
+        XCTAssertEqual(cli.modelOrigins, [.owner])
+        XCTAssertNoThrow(try LocalOnlySettingsForm(model: model).inspect().find(text: "Local server isn't running"))
+    }
+
+    /// Green only when nothing waits.
+    func testTheStateLinesTone() {
+        let ready = LocalOnlyStatus(state: "ready", text: "Ready")
+        var waiting = ready
+        waiting.waitingText = "work has been waiting since 14:20"
+        var blank = ready
+        blank.waitingText = ""
+        let off = LocalOnlyStatus(state: "off", text: "", enabled: false)
+        let down = LocalOnlyStatus(state: "server_down", text: "")
+        XCTAssertEqual([ready, blank, waiting, down, off].map(LocalOnlySettingsForm.statusColor),
+                       [Tone.success, Tone.success, Tone.warning, Tone.warning, .secondary])
+    }
+
+    /// Off with a file that is broken elsewhere: the CLI names the file.
+    func testTheLineOfABrokenFileIsShownWithTheSwitchOff() async throws {
+        let line = "Watchtower's settings can't be read. Open config.yaml and correct it."
+        cli.answer("status", status(enabled: false).replacingOccurrences(of: #""text":"""#, with: "\"text\":\"\(line)\""))
+        let form = LocalOnlySettingsForm(model: await openedModel())
+        XCTAssertNoThrow(try form.inspect().find(text: line))
     }
 
     func testTheStateLineSaysSinceWhenAndWhy() async throws {

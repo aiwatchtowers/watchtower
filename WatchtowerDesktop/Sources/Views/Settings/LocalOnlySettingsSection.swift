@@ -113,7 +113,7 @@ struct LocalOnlySettingsForm: View {
                 ManagedByOrganizationBadge()
             } else {
                 Text(status.line)
-                    .foregroundStyle(statusColor(status))
+                    .foregroundStyle(Self.statusColor(status))
                     .fixedSize(horizontal: false, vertical: true)
             }
             Spacer(minLength: Spacing.medium)
@@ -145,9 +145,9 @@ struct LocalOnlySettingsForm: View {
     }
 
     /// Off is no warning, also when its line says why there is no model.
-    private func statusColor(_ status: LocalOnlyStatus) -> Color {
+    static func statusColor(_ status: LocalOnlyStatus) -> Color {
         guard status.enabled else { return .secondary }
-        return status.isReady ? Tone.success : Tone.warning
+        return status.isReady && (status.waitingText ?? "").isEmpty ? Tone.success : Tone.warning
     }
 
     private func isOff(_ status: LocalOnlyStatus, _ change: LocalOnlyChange) -> Bool {

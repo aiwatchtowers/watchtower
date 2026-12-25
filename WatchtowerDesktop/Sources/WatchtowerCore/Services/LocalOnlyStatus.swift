@@ -141,9 +141,9 @@ package final class LocalOnlySettingsModel {
     package private(set) var errorLine: String?
     /// The server field's text while it differs from the saved address.
     package var serverDraft: String?
-    /// Why the address in the field was refused: shown again after every read
-    /// for as long as that text is there.
-    @ObservationIgnored private var serverRefusal: String?
+    /// The last refused address and why: shown again after every read for as
+    /// long as the field holds that address.
+    @ObservationIgnored private var serverRefusal: (address: String, reason: String)?
     package var confirmation: Confirmation?
     /// Why the last test failed, until the next look at the state. A line of
     /// its own: the status line keeps its reason and waiting time. Nil when
@@ -186,7 +186,7 @@ package final class LocalOnlySettingsModel {
 
     private func dropServerDraft() {
         serverDraft = nil
-        if errorLine == serverRefusal { errorLine = nil }
+        if errorLine == serverRefusal?.reason { errorLine = nil }
         serverRefusal = nil
     }
 
@@ -204,7 +204,9 @@ package final class LocalOnlySettingsModel {
             guard mine == generation else { return }
             status = read
             testFailure = nil
-            if clearsError || errorLine == nil { errorLine = unsavedServer == nil ? nil : serverRefusal }
+            if clearsError || errorLine == nil {
+                errorLine = serverRefusal.flatMap { $0.address == unsavedServer ? $0.reason : nil }
+            }
         } catch {
             // Cancelled: the section closed, and reads again when it opens.
             guard mine == generation, !Task.isCancelled else { return }
@@ -271,7 +273,7 @@ package final class LocalOnlySettingsModel {
                 try await set(args, confirmed: confirmed)
             } catch {
                 let reason = Self.reason(error)
-                if Self.setsServer(args) { serverRefusal = reason }
+                if let address = Self.server(in: args) { serverRefusal = (address, reason) }
                 errorLine = reason
             }
         }
@@ -284,14 +286,17 @@ package final class LocalOnlySettingsModel {
         let answer = try JSONDecoder().decode(SetAnswer.self, from: data)
         if answer.saved {
             changes += 1
-            if Self.setsServer(args) { dropServerDraft() }
+            if Self.server(in: args) != nil { dropServerDraft() }
             onSaved()
         } else if isOpen {
             confirmation = Confirmation(args: args, waiting: answer.waiting)
         }
     }
 
-    private static func setsServer(_ args: [String]) -> Bool { args.contains { $0.hasPrefix("--server=") } }
+    /// The address a `set` writes, if it writes one.
+    private static func server(in args: [String]) -> String? {
+        args.first { $0.hasPrefix("--server=") }.map { String($0.dropFirst("--server=".count)) }
+    }
 
     private struct TestAnswer: Decodable {
         let ok: Bool

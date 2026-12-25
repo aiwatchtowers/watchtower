@@ -229,6 +229,21 @@ final class LocalOnlySettingsModelTests: XCTestCase {
         XCTAssertNil(model.errorLine, "the saved address again")
     }
 
+    func testARefusalIsNotShownForAnotherAddress() async {
+        let reason = "The server http://192.0.2.1:1 isn't on this Mac"
+        cli.answer("status", status())
+        cli.refuseServer(reason)
+        let model = await makeModel()
+        model.serverDraft = "http://192.0.2.1:1 "
+        await model.commitServer()
+        model.serverDraft = "http://192.0.2.2:1"
+        await model.refresh()
+        XCTAssertNil(model.errorLine, "this one was not tried yet")
+        model.serverDraft = "http://192.0.2.1:1"
+        await model.refresh()
+        XCTAssertEqual(model.errorLine, reason)
+    }
+
     func testClosingDropsARefusedServerAndItsReason() async {
         cli.answer("status", status())
         cli.refuseServer("The server http://192.0.2.1:1 isn't on this Mac")

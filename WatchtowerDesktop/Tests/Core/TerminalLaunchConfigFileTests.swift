@@ -34,8 +34,8 @@ final class TerminalLaunchConfigFileTests: XCTestCase {
         process.currentDirectoryURL = dir
         var environment = ["PATH": "\(dir.path):/usr/bin:/bin"]
         for entry in launch.environment {
-            let parts = entry.split(separator: "=", maxSplits: 1).map(String.init)
-            environment[parts[0]] = parts[1]
+            let parts = entry.split(separator: "=", maxSplits: 1, omittingEmptySubsequences: false)
+            environment[String(parts[0])] = parts.dropFirst().first.map(String.init) ?? ""
         }
         process.environment = environment
         let out = Pipe()
