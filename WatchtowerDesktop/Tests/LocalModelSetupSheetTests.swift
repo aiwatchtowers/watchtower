@@ -330,7 +330,7 @@ final class LocalModelSetupSheetTests: XCTestCase {
     }
 
     func testAModelThatDoesNotFitCannotBePressed() async throws {
-        for (state, isOff) in [(State.choose, false), (.choose48, true)] {
+        for (state, isOff) in [(State.choose, false), (.oneFits, true)] {
             let sheet = try LocalModelSetupSheet(setup: await stage(state).setup).inspect()
             let name = try sheet.find(text: "Qwen 4 35B")
             XCTAssertEqual(try name.find(ViewType.Button.self, relation: .parent).isDisabled(), isOff, state.rawValue)

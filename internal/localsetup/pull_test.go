@@ -349,6 +349,45 @@ func TestPull_StallsAfterTheLimit(t *testing.T) {
 	})
 }
 
+// On a full disk Ollama reports no error, it repeats the same bytes.
+func TestPull_StallsOnAFullDisk(t *testing.T) {
+	const stalled = "The download isn't moving"
+	for name, tc := range map[string]struct {
+		free       int64 // at the stall
+		err        error // of Machine, at the stall
+		noTotal    bool
+		kind, text string
+	}{
+		"full":              {free: gb, kind: PullServer, text: "Muse Glimmer 1.5 needs 20 GB of free space, and this Mac has 1 GB."},
+		"one byte short":    {free: 10*gb - 1, kind: PullServer, text: "Muse Glimmer 1.5 needs 20 GB of free space, and this Mac has 9 GB."},
+		"just enough":       {free: 10 * gb, kind: PullStalled, text: stalled},
+		"cannot be read":    {err: errors.New("no answer"), kind: PullStalled, text: stalled},
+		"without any total": {noTotal: true, kind: PullStalled, text: stalled},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newPullRig(t)
+			var atStall atomic.Bool
+			r.p.Machine = func() (Machine, error) {
+				if atStall.Load() {
+					return Machine{MemoryGB: 64, FreeBytes: tc.free}, tc.err
+				}
+				return Machine{MemoryGB: 64, FreeBytes: plenty}, nil
+			}
+			r.run()
+			c := r.request()
+			if !tc.noTotal {
+				c.line("pulling a", 9*gb, 19*gb)
+			}
+			r.seconds(1) // the disk is judged by Ollama's numbers
+			atStall.Store(true)
+			r.seconds(298)
+			assert.Equal(t, PullFailed, r.tick(time.Second).State)
+			r.failed(tc.kind, tc.text)
+			<-c.gone
+		})
+	}
+}
+
 func TestPull_Offline(t *testing.T) {
 	r := newPullRig(t)
 	r.run()
@@ -388,6 +427,11 @@ func TestPull_TagIsGone(t *testing.T) {
 }
 
 func TestPull_RefusesMemoryAndDisk(t *testing.T) {
+	// The models of today's list need the same memory; here one needs more.
+	list := models
+	t.Cleanup(func() { models = list })
+	models = Models()
+	models[1].MinMemoryGB = 128
 	qwen, ok := Find(qwenTag)
 	require.True(t, ok)
 	for name, tc := range map[string]struct {
@@ -397,18 +441,18 @@ func TestPull_RefusesMemoryAndDisk(t *testing.T) {
 		left      *PullState // by an earlier try
 		want      string     // "": not refused
 	}{
-		"47 GB of memory":         {model: muse(t), machine: Machine{MemoryGB: 47, FreeBytes: plenty}, want: "No tested model fits this Mac"},
-		"the other one would fit": {model: qwen, machine: Machine{MemoryGB: 48, FreeBytes: plenty}, want: "Needs more memory than this Mac has."},
-		"28 GB free": {model: muse(t), machine: Machine{MemoryGB: 48, FreeBytes: 28 * gb},
+		"63 GB of memory":         {model: muse(t), machine: Machine{MemoryGB: 63, FreeBytes: plenty}, want: "No tested model fits this Mac"},
+		"the other one would fit": {model: qwen, machine: Machine{MemoryGB: 64, FreeBytes: plenty}, want: "Needs more memory than this Mac has."},
+		"28 GB free": {model: muse(t), machine: Machine{MemoryGB: 64, FreeBytes: 28 * gb},
 			want: "Muse Glimmer 1.5 needs 29 GB of free space, and this Mac has 28 GB."},
-		"29 GB free":          {model: muse(t), machine: Machine{MemoryGB: 48, FreeBytes: 29 * gb}},
-		"28 GB and installed": {model: muse(t), machine: Machine{MemoryGB: 48, FreeBytes: 28 * gb}, installed: []string{museTag}},
-		"9 GB are there already": {model: muse(t), machine: Machine{MemoryGB: 48, FreeBytes: 20 * gb},
+		"29 GB free":          {model: muse(t), machine: Machine{MemoryGB: 64, FreeBytes: 29 * gb}},
+		"28 GB and installed": {model: muse(t), machine: Machine{MemoryGB: 64, FreeBytes: 28 * gb}, installed: []string{museTag}},
+		"9 GB are there already": {model: muse(t), machine: Machine{MemoryGB: 64, FreeBytes: 20 * gb},
 			left: &PullState{State: PullRunning, Done: 9 * gb, Total: 19 * gb}},
-		"9 GB of another model": {model: muse(t), machine: Machine{MemoryGB: 48, FreeBytes: 20 * gb},
+		"9 GB of another model": {model: muse(t), machine: Machine{MemoryGB: 64, FreeBytes: 20 * gb},
 			left: &PullState{Model: qwenTag, State: PullRunning, Done: 9 * gb, Total: 36 * gb},
 			want: "Muse Glimmer 1.5 needs 29 GB of free space, and this Mac has 20 GB."},
-		"was done and deleted": {model: muse(t), machine: Machine{MemoryGB: 48, FreeBytes: 20 * gb},
+		"was done and deleted": {model: muse(t), machine: Machine{MemoryGB: 64, FreeBytes: 20 * gb},
 			left: &PullState{State: PullDone, Done: 19 * gb, Total: 19 * gb},
 			want: "Muse Glimmer 1.5 needs 29 GB of free space, and this Mac has 20 GB."},
 	} {

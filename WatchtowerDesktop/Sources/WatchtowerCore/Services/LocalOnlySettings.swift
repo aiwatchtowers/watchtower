@@ -3,9 +3,9 @@ import os
 import Yams
 
 /// `ai.local_only` in config.yaml (Go: `config.LocalOnlyConfig`): the raw text
-/// of a ticked source goes only to a model on this Mac, so no chat prompt or
-/// attachment may carry it. Read only: `watchtower ai local set` is the one
-/// writer. Both sides must judge a file alike, so the reader refuses what Go's
+/// of a ticked source is kept from cloud models, so no chat prompt or
+/// attachment may carry it (Go's `when_unavailable` covers Watchtower's own
+/// calls only). Read only: `watchtower ai local set` is the one writer. Both sides must judge a file alike, so the reader refuses what Go's
 /// loader refuses.
 package struct LocalOnlySettings: Equatable, Sendable {
     /// In display order, with the names Settings gives them.

@@ -137,10 +137,11 @@ var PrimitiveRawSources = map[string][]string{
 // tool() read of its own can return, what an agent() on this Mac read before it
 // answered, and what an earlier run had read when it kept a value state.get() or
 // state.all() gave (raw_state.go). The script runs on this Mac, so it reads a source kept here; from
-// then on the run sends nothing to a cloud model while the owner keeps that
-// source: agent()'s runner and session() refuse, a primitive's model calls carry
+// then on, llm() aside, the run sends nothing to a cloud model while the owner
+// keeps that source: agent()'s runner and session() refuse, a primitive's model calls carry
 // the sources to the guard before the cloud (digest.WithCarriedSources), and
-// llm() goes to the local model by its own tag.
+// llm() goes to the local model by its own tag, or to the cloud when the owner
+// allowed that and the model is missing (localonly's send.go).
 //
 // It reads the journal: a step is there before its call runs, so an answer, an
 // empty one and an error count alike, and a resumed run's stored steps are there

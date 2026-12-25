@@ -164,7 +164,6 @@ func TestAILocalPull_Refusals(t *testing.T) {
 		want    string
 	}{
 		"32 GB":            {museTag, localsetup.Machine{MemoryGB: 32, FreeBytes: fits}, "", nil, "No tested model fits this Mac"},
-		"too big for 48":   {"Qwen 4 35B", localsetup.Machine{MemoryGB: 48, FreeBytes: fits}, "", nil, "Needs more memory than this Mac has."},
 		"not a tested one": {"acme:1b", localsetup.Machine{MemoryGB: 64, FreeBytes: fits}, "", nil, "is not a tested model"},
 		"another computer": {museTag, localsetup.Machine{MemoryGB: 64, FreeBytes: fits}, "http://192.0.2.10:11434", nil, "Server or model isn't on this Mac"},
 		"the organization": {museTag, localsetup.Machine{MemoryGB: 64, FreeBytes: fits}, "",

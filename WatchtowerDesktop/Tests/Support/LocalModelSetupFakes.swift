@@ -99,7 +99,7 @@ package final class LocalModelSetupStage {
     /// The shots of the mockup, by its groups, then the states it lacks.
     package enum State: String, CaseIterable, Sendable {
         case notFound, notRunning, didNotStart, otherComputer, otherProgram, serverSlow, serverInvalid, forbidden
-        case choose, choose48, tooLittleMemory, littleDisk, installed, updateOllama
+        case choose, oneFits, tooLittleMemory, littleDisk, installed, updateOllama
         case downloading, stopped, offline, failed, testing, timedOut, onBattery, contextTooSmall, testFailed, saveFailed, ready
         case first, settingsUnread, busy, cancelFailed
         case opening, failedOwnWords, longMessage, sizeUnknown, checkingAgain, cancelling, serverNotSaved
@@ -162,6 +162,7 @@ package final class LocalModelSetupStage {
         text: String = "",
         server: String = "http://127.0.0.1:11434",
         memory: Int = 64,
+        qwenNeeds: Int = 64,
         free: Int = 412,
         installed: Bool = false,
         old: Bool = false,
@@ -170,12 +171,12 @@ package final class LocalModelSetupStage {
     ) -> String {
         """
         {"models":[
-          {"name":"Muse Glimmer 1.5","tag":"\(muse)","line":"The most accurate in our tests. Slower.","download_gb":19,"min_memory_gb":48,
-           "min_ollama":"0.40.25","needs_free_gb":29,"installed":\(installed),"fits_memory":\(memory >= 48),"fits_disk":\(installed || free >= 29),
-           "needs_newer_ollama":\(old),"recommended":\(memory >= 48)},
+          {"name":"Muse Glimmer 1.5","tag":"\(muse)","line":"The most accurate in our tests. Slower.","download_gb":19,"min_memory_gb":64,
+           "min_ollama":"0.40.25","needs_free_gb":29,"installed":\(installed),"fits_memory":\(memory >= 64),"fits_disk":\(installed || free >= 29),
+           "needs_newer_ollama":\(old),"recommended":\(memory >= 64)},
           {"name":"Qwen 4 35B","tag":"\(qwen)","line":"The fastest in our tests. Sometimes puts Chinese characters into answers.",
-           "download_gb":36,"min_memory_gb":64,"min_ollama":"0.40.25","needs_free_gb":46,"installed":false,"fits_memory":\(memory >= 64),
-           "fits_disk":\(free >= 46),"needs_newer_ollama":\(old),"recommended":false}],
+           "download_gb":36,"min_memory_gb":\(qwenNeeds),"min_ollama":"0.40.25","needs_free_gb":46,"installed":false,
+           "fits_memory":\(memory >= qwenNeeds),"fits_disk":\(free >= 46),"needs_newer_ollama":\(old),"recommended":false}],
          "ollama":"\(answer)","ollama_text":"\(text)","other_program":\(other),"version":"0.40.10","server":"\(server)",
          "memory_gb":\(memory),"free_gb":\(free),"allowed":\(allowed)}
         """
@@ -191,7 +192,7 @@ package final class LocalModelSetupStage {
             await reachOllama(state)
         case .forbidden: await look(Self.models("", allowed: false))
         case .choose: await look(Self.models())
-        case .choose48: await look(Self.models(memory: 48, free: 180))
+        case .oneFits: await look(Self.models(qwenNeeds: 128, free: 180))
         case .tooLittleMemory: await look(Self.models("", memory: 32))
         case .littleDisk: await look(Self.models(free: 12))
         case .installed: await look(Self.models(free: 393, installed: true))

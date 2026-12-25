@@ -49,7 +49,7 @@ final class LocalModelSetupScreenTests: XCTestCase {
 
     private static let muse = "Muse Glimmer 1.5"
     private static let looking = "~ Looking for Ollama"
-    private static let museLines = " | The most accurate in our tests. Slower. | 19 GB download · 48 GB memory or more"
+    private static let museLines = " | The most accurate in our tests. Slower. | 19 GB download · 64 GB memory or more"
     private static let qwenCard = "( ) Qwen 4 35B | The fastest in our tests. Sometimes puts Chinese characters into answers. "
         + "| 36 GB download · 64 GB memory or more"
     private static func mac(_ memory: Int, _ free: Int) -> String {
@@ -85,12 +85,12 @@ final class LocalModelSetupScreenTests: XCTestCase {
         let muse = "(x) Muse Glimmer 1.5 <Recommended>" + Self.museLines
         await check([
             (.choose, head + [muse, Self.qwenCard, Self.mac(64, 412), "[Cancel] [[Download 19 GB]]"]),
-            (.choose48, head + [
-                muse, "( ) Qwen 4 35B off | Needs more memory than this Mac has. | 36 GB download · 64 GB memory or more",
-                Self.mac(48, 180), "[Cancel] [[Download 19 GB]]"
+            (.oneFits, head + [
+                muse, "( ) Qwen 4 35B off | Needs more memory than this Mac has. | 36 GB download · 128 GB memory or more",
+                Self.mac(64, 180), "[Cancel] [[Download 19 GB]]"
             ]),
             (.tooLittleMemory, [
-                "# No tested model fits this Mac", "The models that passed our tests need 48 GB of memory or more. This Mac has 32 GB.",
+                "# No tested model fits this Mac", "The models that passed our tests need 64 GB of memory or more. This Mac has 32 GB.",
                 "You can still add a smaller model in Ollama yourself and choose it under Local model. The ones we tried missed too much.",
                 "[[Close]]"
             ]),

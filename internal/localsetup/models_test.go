@@ -29,7 +29,7 @@ func TestModels_ListIsValid(t *testing.T) {
 
 func TestModels_TheTestedOnes(t *testing.T) {
 	assert.Equal(t, []Model{
-		{Name: "Muse Glimmer 1.5", Tag: museTag, DownloadGB: 19, MinMemoryGB: 48, MinOllama: "0.40.25",
+		{Name: "Muse Glimmer 1.5", Tag: museTag, DownloadGB: 19, MinMemoryGB: 64, MinOllama: "0.40.25",
 			Line: "The most accurate in our tests. Slower."},
 		{Name: "Qwen 4 35B", Tag: qwenTag, DownloadGB: 36, MinMemoryGB: 64, MinOllama: "0.40.21",
 			Line: "The fastest in our tests. Sometimes puts Chinese characters into answers."},
