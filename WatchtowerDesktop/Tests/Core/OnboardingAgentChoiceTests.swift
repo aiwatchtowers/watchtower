@@ -428,6 +428,84 @@ final class OnboardingAgentChoiceTests: XCTestCase {
         XCTAssertEqual(both.continueHint, "Continue unlocks once an AI agent is ready")
     }
 
+    // MARK: OpenCode
+
+    func testOnlyOpenCodeReadyIsPreselectedAndSaved() {
+        let only = choice(.notInstalled, .notInstalled, opencode: .ready)
+        XCTAssertEqual(only.selected, .opencode)
+        XCTAssertTrue(only.canContinue)
+        XCTAssertNil(only.setup)
+        XCTAssertEqual(only.tile(.opencode).title, "OpenCode")
+        XCTAssertEqual(only.tile(.opencode).status, "Ready · signed in")
+        XCTAssertEqual(only.providerToSave(configured: nil), "opencode")
+    }
+
+    func testClaudeReadyBeatsOpenCodeReady() {
+        let all = choice(.ready, .ready, opencode: .ready)
+        XCTAssertEqual(all.selected, .claude)
+        XCTAssertEqual(all.providerToSave(configured: nil), "claude")
+    }
+
+    /// P15: installed and signed out is not ready. A ready agent wins over
+    /// it. As the only installed agent it is still selected, by the shared
+    /// "first installed" rule of `applyDefault` (the same for every agent),
+    /// which shows its sign-in; Continue stays locked.
+    func testOpenCodeSignedOutIsNotReady() throws {
+        XCTAssertEqual(choice(.notInstalled, .ready, opencode: .signedOut).selected, .codex)
+
+        let only = choice(.notInstalled, .notInstalled, opencode: .signedOut)
+        XCTAssertEqual(only.tile(.opencode).status, "Installed · not signed in")
+        XCTAssertEqual(only.tile(.opencode).tone, .warning)
+        XCTAssertEqual(only.selected, .opencode)
+        XCTAssertFalse(only.canContinue)
+        XCTAssertNil(only.providerToSave(configured: nil))
+        XCTAssertEqual(only.continueHint, "Continue unlocks once OpenCode is ready")
+        XCTAssertEqual(
+            choice(.signedOut, .notInstalled).continueHint, "Continue unlocks once Claude Code is ready",
+            "the same hint as a signed-out Claude"
+        )
+        XCTAssertEqual(only.signInToOpen, .opencode)
+        XCTAssertEqual(only.terminalCommand, "opencode auth login")
+        let panel = try XCTUnwrap(only.setup)
+        XCTAssertEqual(panel.title, "Sign in to OpenCode")
+        XCTAssertTrue(panel.runsSignIn)
+    }
+
+    func testOpenCodeNotInstalledNamesInstallAndSignIn() throws {
+        var missing = choice(.notInstalled, .notInstalled)
+        missing.pick(.opencode)
+        let panel = try XCTUnwrap(missing.setup)
+        XCTAssertEqual(panel.title, "Install OpenCode")
+        XCTAssertEqual(panel.steps.map(\.command), ["curl -fsSL https://opencode.ai/v2/install | bash", "opencode auth login"])
+        XCTAssertTrue(panel.showsManualPath)
+        XCTAssertEqual(panel.docsURL, "https://opencode.ai/docs/")
+        XCTAssertFalse(missing.canContinue)
+    }
+
+    func testOpenCodeTurnedOffByPolicy() {
+        var forbidden = choice(.ready, .notInstalled, opencode: .forbidden)
+        forbidden.pick(.opencode)
+        XCTAssertEqual(forbidden.selected, .claude)
+        XCTAssertFalse(forbidden.tile(.opencode).enabled)
+        XCTAssertEqual(forbidden.tile(.opencode).status, "Turned off by your organization")
+    }
+
+    /// A sign-in state the CLI could not tell is Check failed with a panel
+    /// (its Check again button is `Setup.checkAgain`), never signed out.
+    func testOpenCodeUnknownSignInIsCheckFailed() throws {
+        let line = Choice.failureMessage(.opencode, code: "capability", error: nil)
+        var unknown = choice(.notInstalled, .notInstalled, opencode: .failed(line))
+        XCTAssertEqual(unknown.tile(.opencode).status, "Check failed")
+        XCTAssertFalse(unknown.canContinue)
+        XCTAssertNil(unknown.signInToOpen)
+        let panel = try XCTUnwrap(unknown.setup)
+        XCTAssertEqual(panel.title, "Couldn’t check OpenCode")
+        XCTAssertEqual(panel.detail, line)
+        XCTAssertFalse(panel.busy)
+        unknown.checkStarted()
+        XCTAssertEqual(unknown.setup?.busy, true)
+    }
+
     // MARK: Outdated CLI (asks #1161, #1163)
 
     /// `claude auth --help` of Claude Code 2.1.322.

@@ -207,6 +207,39 @@ final class OnboardingGoalsModelTests: XCTestCase {
         XCTAssertFalse(spy.calls.contains("workspace init"))
     }
 
+    private static let openCodeReady = OnboardingAgentCheckResult(
+        statuses: [.claude: .notInstalled, .codex: .notInstalled, .opencode: .ready, .copilot: .notInstalled]
+    )
+
+    /// Three tiles on screen and OpenCode picked: nothing is written before
+    /// Continue, so closing the app there leaves the config as it was.
+    func testNothingIsWrittenForOpenCodeBeforeContinue() async {
+        spy.configured = nil
+        spy.cliResult = OnboardingAgentCheckResult(
+            statuses: [.claude: .ready, .codex: .ready, .opencode: .ready, .copilot: .notInstalled]
+        )
+        let model = await readyModel()
+        model.pickAgent(.opencode)
+        XCTAssertEqual(model.agentChoice.selected, .opencode)
+        XCTAssertEqual(spy.calls, [])
+        XCTAssertFalse(model.wroteChanges)
+    }
+
+    /// The two writes' order is `saveAgent`'s (the app target's tests); here
+    /// its failure keeps the step, `ai.provider` still unset.
+    func testOpenCodeSaveFailureKeepsTheProviderUnset() async {
+        spy.configured = nil
+        spy.cliResult = Self.openCodeReady
+        spy.saveError = Failure(errorDescription: "permission denied")
+        let model = await readyModel()
+        XCTAssertEqual(model.agentChoice.selected, .opencode)
+        let route = await model.submit(hasSlackAccount: false)
+        XCTAssertNil(route)
+        XCTAssertEqual(spy.calls, ["agent opencode"])
+        XCTAssertNil(spy.configured)
+        XCTAssertEqual(model.continueError, OnboardingAgentChoice.saveFailure + " permission denied")
+    }
+
     func testSignInExitZeroRechecks() async {
         spy.cliResult = Self.noneInstalled
         let model = await readyModel()

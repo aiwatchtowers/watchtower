@@ -79,6 +79,14 @@ final class OnboardingAgentPathConfigTests: XCTestCase {
     /// character, so a malformed `ai.background_runs` would turn into
     /// `allowed`), and bytes no Swift string carries off the default agent.
     /// A line-wrapped base64 is valid (#2850).
+    /// Choose the executable… for OpenCode writes its own `agents` node.
+    func testSettingOpenCodesPathWritesItsOwnKey() throws {
+        XCTAssertEqual(
+            try OnboardingAgentPathConfig.settingPath("/opt/opencode", for: .opencode, in: "agents:\n  claude:\n    path: /c\n"),
+            "agents:\n  claude:\n    path: /c\n  opencode:\n    path: /opt/opencode\n"
+        )
+    }
+
     func testSettingRefusesABinaryGoCannotReadAsText() throws {
         for (content, key, reason) in [
             ("ai:\n  background_runs: !!binary YWxsb3dl!ZA==\n", "ai.background_runs", "not valid base64"),

@@ -291,6 +291,11 @@ final class DesignShotsTests: XCTestCase {
         })
     }
 
+    /// The seven scenes of `docs/design/mockups/harness-opencode` alone.
+    func testOpenCodeShotsRender() throws {
+        try renderShots(OnboardingAgentShotFixtures.openCodeShots + HarnessSettingsShotFixtures.openCodeShots)
+    }
+
     /// The plan limits without a token spec's mockups (#1885).
     func testPlanLimitsNoTokenShotsRender() throws {
         try renderShots(PlanLimitsNoTokenShotFixtures.shots)

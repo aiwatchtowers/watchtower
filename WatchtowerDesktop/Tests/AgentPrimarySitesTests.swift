@@ -194,6 +194,23 @@ final class AgentPrimarySitesTests: XCTestCase {
         }
     }
 
+    /// OpenCode's bundled row: its path shows as the default agent when it is
+    /// not the preferred provider, a local AI server included.
+    func testOpenCodeAsTheDefaultAgentShowsItsPathUnlessPreferred() throws {
+        let catalog = AIModelCatalog(providers: ProviderCatalogFixture.providers())
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("wt-field-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let path = dir.appendingPathComponent("config.yaml").path
+        for (provider, shown) in [("claude", true), ("codex", true), ("ollama", true), ("opencode", false)] {
+            try "ai: {provider: \(provider)}\nworkbench: {default_agent: opencode}\n"
+                .write(toFile: path, atomically: true, encoding: .utf8)
+            let field = ConfigService(configPath: path, catalog: catalog).workbenchPathField
+            XCTAssertEqual(field?.id, shown ? "opencode" : nil, provider)
+            XCTAssertEqual(field?.label, shown ? "OpenCode CLI path" : nil, provider)
+        }
+    }
+
     /// Default Agent takes an agent whose CLI is not installed: it is saved
     /// and read back, and its first start says what is missing.
     func testDefaultAgentCopilotSavedWhenNotInstalled() throws {
