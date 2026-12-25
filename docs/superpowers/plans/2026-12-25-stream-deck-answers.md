@@ -309,7 +309,7 @@ Rules the tests pin:
 - Test: `WatchtowerDesktop/Tests/StreamDeckDeliveryTests.swift`
 - Modify: `.github/workflows/ci.yml` (the gate's `swift` paths gain `streamdeck/com.watchtower.deck.sdPlugin/bin/post.jxa`)
 
-- [ ] **Step 1:** Write `testAPostFromThePluginsScriptWritesTheAnswer`: a seeded Quick ask whose option label is not ASCII; a receiver registered with `observe(_:name:)` under a name unique to the test; a signed message posted by `/usr/bin/osascript -l JavaScript <repo>/streamdeck/…/bin/post.jxa <json> <name>`. It asserts exit 0 and the stored answer. The test waits for the receiver's result through an expectation that the environment fulfils, not by polling or a delay. `tearDown` removes the observer and ends the `osascript` process group if it still runs.
+- [ ] **Step 1:** Write `testAPostFromThePluginsScriptWritesTheAnswer`: a seeded Quick ask whose option label is not ASCII; a receiver registered with `observe(_:name:)` under a name unique to the test; a signed message posted by `/usr/bin/osascript -l JavaScript <repo>/streamdeck/…/bin/post.jxa <json> <name>`. It asserts exit 0 and the stored answer. The test waits for the receiver's result through an expectation that the environment fulfils, not by polling or a delay. In CI the test is skipped (`XCTSkipIf` on the `CI` environment variable, with that reason in the message): a hosted runner may have no login session that carries distributed notifications, and the result there would say nothing about the owner's Mac. The gate on this Mac runs it before the PR and must show it passed, not skipped. CI still pins the name and the `observe` call (Tasks 2 and 5). `tearDown` removes the observer and ends the `osascript` process group if it still runs.
 - [ ] **Step 2:** Run `make test-swift FILTER=StreamDeckDeliveryTests`: PASS. This test was never red, so break it once: change the name passed to `observe`, see it fail, restore it.
 - [ ] **Step 3:** `make lint-swift`: clean. Commit: `test(desktop): a press posted by the plugin's script reaches the receiver`.
 
@@ -338,7 +338,7 @@ Rules the tests pin:
 1. Whole-branch review by Claude and `codex-review` together; fixes.
 2. The full gate once: `make test`, `make test-swift`, `make lint-all`, `make deck-test`, and the other CI jobs that run locally.
 3. PR into main; merge after the review converges and CI is green.
-4. `make deck-plugin`, and tell the owner how to install the file. After the first app build with the receiver, read the app's log for one real press on the owner's deck, and record the result in the feature note. The plugin's version is new, so the Stream Deck software replaces the concept. Answering works once the owner runs an app build that has the receiver; before that the deck shows `Turn on in Settings`.
+4. `make deck-plugin`, and tell the owner how to install the file. After the first app build with the receiver, check the owner's first real press by its result: the ask's stored answer is the pressed option, and the deck showed `Sent`. The log is for a refusal only; a success writes no line there. Record the result in the feature note. The plugin's version is new, so the Stream Deck software replaces the concept. Answering works once the owner runs an app build that has the receiver; before that the deck shows `Turn on in Settings`.
 
 ## Spec coverage
 
