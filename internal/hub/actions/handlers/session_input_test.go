@@ -386,7 +386,7 @@ func (le *lineEnv) liveSession() int64 {
 func (le *lineEnv) agentSession(kind string) int64 {
 	le.t.Helper()
 	var agentID any
-	if kind == "claude" || kind == "codex" {
+	if kind == "claude" || kind == "codex" || kind == "copilot" {
 		agentID = "00000000-0000-4000-8000-0000000000" + strconv.Itoa(10+le.seq)
 		le.seq++
 	}

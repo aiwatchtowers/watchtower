@@ -535,7 +535,7 @@ func TestSessionPublishesItsPhoneCaps(t *testing.T) {
 	ids := map[string]int64{
 		"claude": insertSession(t, r.d, project, sessionSeed{}),
 		"codex":  insertSession(t, r.d, project, sessionSeed{kind: "codex"}),
-		// register_test.go registers copilot; its fixture row is all false.
+		// register_test.go registers copilot; its fixture row takes input only.
 		"copilot": insertSession(t, r.d, project, sessionSeed{kind: "copilot"}),
 	}
 	all := payloads(t, r.source(nil, time.Time{}, nil))

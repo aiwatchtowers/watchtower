@@ -31,7 +31,7 @@ var ErrNotFound = errors.New("not found")
 // none writes anything.
 func ReadTools(deps Deps) []*tools.Tool {
 	return append([]*tools.Tool{
-		readTool[reportArgs]("get_agent_report",
+		agentFilterTool(readTool[reportArgs]("get_agent_report",
 			"Read one workbench's agent analytics report (agents report JSON): totals, time, subagents, models, "+
 				"commands, hints, context, skills (used rows and never_used), trouble, tasks and sessions. Rows past "+
 				"limit are counted in <section>_more. Too big for one read: refused with each section's size; ask for "+
@@ -46,8 +46,8 @@ func ReadTools(deps Deps) []*tools.Tool {
 					return nil, err
 				}
 				return shapeReport(rep, reportMeta, a.Sections, reportRows(a.Limit), retryReport)
-			}),
-		readTool[sessionListArgs]("list_agent_sessions",
+			})),
+		agentFilterTool(readTool[sessionListArgs]("list_agent_sessions",
 			"List one workbench's agent sessions in a period, newest first, with cost, time and PRs (get_agent_report's "+
 				"sessions section); rows past limit are counted in sessions_more.",
 			func(ctx context.Context, d *db.DB, b tools.Binding, a sessionListArgs) (any, error) {
@@ -61,7 +61,7 @@ func ReadTools(deps Deps) []*tools.Tool {
 					return nil, err
 				}
 				return shapeReport(rep, reportMeta, []string{"sessions"}, reportRows(a.Limit), retrySessions)
-			}),
+			})),
 		readTool[sessionArgs]("get_agent_session",
 			"Read one agent session's report: session, time split, subagents, hints, lanes (each agent's timeline as "+
 				"totals per category and tool class) and commands. sections and limit work as in get_agent_report.",
@@ -127,7 +127,7 @@ func ReadTools(deps Deps) []*tools.Tool {
 type reportArgs struct {
 	WorkbenchID int64    `json:"workbench_id,omitempty" jsonschema:"the workbench; omit for this workbench"`
 	Days        int      `json:"days" jsonschema:"the period in days back from now; 0 = the whole retention, at most 90"`
-	Agent       string   `json:"agent,omitempty" jsonschema:"claude or codex; omit for both agents"`
+	Agent       string   `json:"agent,omitempty"`
 	Sections    []string `json:"sections,omitempty" jsonschema:"the report sections to return, e.g. [\"time\",\"skills\"]; omit for all"`
 	Limit       int      `json:"limit,omitempty" jsonschema:"rows kept in every list section; default 50, at most 200"`
 }
@@ -135,7 +135,7 @@ type reportArgs struct {
 type sessionListArgs struct {
 	WorkbenchID int64  `json:"workbench_id,omitempty" jsonschema:"the workbench; omit for this workbench"`
 	Days        int    `json:"days" jsonschema:"the period in days back from now; 0 = the whole retention, at most 90"`
-	Agent       string `json:"agent,omitempty" jsonschema:"claude or codex; omit for both agents"`
+	Agent       string `json:"agent,omitempty"`
 	Limit       int    `json:"limit,omitempty" jsonschema:"sessions to return, newest first; default 50, at most 200"`
 }
 
@@ -177,6 +177,13 @@ func readTool[A any](name, desc string, run func(context.Context, *db.DB, tools.
 	}
 }
 
+// agentFilterTool describes t's agent argument with the registered agent
+// kinds, the values reportScope takes: a struct tag cannot read the registry.
+func agentFilterTool(t *tools.Tool) *tools.Tool {
+	t.InputSchema.Properties["agent"].Description = agentkind.Choices("or") + "; omit for every agent"
+	return t
+}
+
 // reportScope checks a report read's arguments and returns its workbench;
 // days past 90 are clamped in a.
 func reportScope(d *db.DB, b tools.Binding, a *reportArgs) (int64, error) {
@@ -184,7 +191,7 @@ func reportScope(d *db.DB, b tools.Binding, a *reportArgs) (int64, error) {
 	case a.Days < 0:
 		return 0, &tools.ValidationError{Msg: "days must not be negative"}
 	case a.Agent != "" && !agentkind.IsAgent(a.Agent):
-		return 0, &tools.ValidationError{Msg: fmt.Sprintf("invalid agent %q: must be claude or codex", a.Agent)}
+		return 0, &tools.ValidationError{Msg: fmt.Sprintf("invalid agent %q: must be %s", a.Agent, agentkind.Choices("or"))}
 	}
 	a.Days = min(a.Days, maxReportDays)
 	return workbenchOf(d, b, a.WorkbenchID)

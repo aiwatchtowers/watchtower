@@ -35,7 +35,7 @@ The chat panel beside the diff (toolbar button or ⌥⌘C) has a **Reviewer | Au
 
 - **"Start a round to send".** The round was sent or approved. Press **Refresh** to open the next round, then send the answer.
 - **An answer failed or timed out.** The reply shows its error; press **Retry**.
-- **The answer says it could not read the code.** The configured AI provider cannot read files (Ollama). Switch to Claude or Codex in Settings.
+- **The answer says it could not read the code.** The configured AI provider cannot read files (Ollama or GitHub Copilot). Switch to Claude or Codex in Settings.
 
 ## Related
 

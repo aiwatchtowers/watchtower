@@ -136,7 +136,7 @@ session/session-failure unsupported: a failed turn is not pulled from the transc
 session/session-foreign-id pass
 session/session-idle-notice unsupported: Copilot gives no idle signal (no idle_signal capability)
 session/session-interrupt pass
-session/session-midturn-line unsupported: Copilot takes no input mid-turn (no midturn_input capability)
+session/session-midturn-line unsupported: a line is held while Copilot works (midturn_input is off on one capture, and no elicitation capability)
 session/session-not-watched unsupported: a failed turn is not pulled from the transcript (no transcript_watch capability)
 session/session-older-event pass
 session/session-permission unsupported: Copilot sessions have no permission wait (no permission_wait capability)

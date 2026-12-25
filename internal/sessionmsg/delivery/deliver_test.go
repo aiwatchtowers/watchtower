@@ -66,7 +66,8 @@ type fakePort struct {
 
 	checks []handlers.CheckAnswer
 	// hostRule answers as session-host's afterPause does: a Check that is
-	// not Fresh leaves the text typed (TypedCheckFailed).
+	// not Fresh, or that allows no Return, leaves the text typed
+	// (TypedCheckFailed, TypedCannotSubmit).
 	hostRule bool
 
 	delivered   []handlers.DeliverRequest
@@ -201,13 +202,13 @@ func (p *fakePort) Deliver(ctx context.Context, r handlers.DeliverRequest) (hand
 	if p.onPaste != nil {
 		p.onPaste()
 	}
-	stale := false
+	stale, noReturn := false, false
 	if r.Check != nil {
 		a := r.Check(ctx)
 		p.mu.Lock()
 		p.checks = append(p.checks, a)
 		p.mu.Unlock()
-		stale = !a.Fresh
+		stale, noReturn = !a.Fresh, !a.CanSubmit
 	}
 	if p.onDel != nil {
 		p.onDel()
@@ -225,6 +226,9 @@ func (p *fakePort) Deliver(ctx context.Context, r handlers.DeliverRequest) (hand
 	p.delivered = append(p.delivered, r)
 	if p.hostRule && stale {
 		return handlers.DeliverResult{Outcome: handlers.DeliverTyped, Reason: sessionhost.TypedCheckFailed}, nil
+	}
+	if p.hostRule && noReturn {
+		return handlers.DeliverResult{Outcome: handlers.DeliverTyped, Reason: sessionhost.TypedCannotSubmit}, nil
 	}
 	if len(p.outcomes) == 0 {
 		return handlers.DeliverResult{Outcome: handlers.DeliverSubmitted}, nil

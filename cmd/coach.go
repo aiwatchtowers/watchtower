@@ -75,7 +75,7 @@ func init() {
 		Args: cobra.NoArgs, RunE: func(c *cobra.Command, _ []string) error { return coachRun(c, runCoachStatus) }}
 	statusCmd.Flags().Int64Var(&coachFlagWorkbench, "workbench", 0, "workbench id (default: every workbench with analytics on)")
 	statusCmd.Flags().IntVar(&coachFlagDays, "days", coachDefaultDays, "length of the period in days (1 to 90)")
-	statusCmd.Flags().StringVar(&coachFlagAgent, "agent", agentreport.AgentAll, "whose sessions the agent metrics count: all, claude or codex")
+	statusCmd.Flags().StringVar(&coachFlagAgent, "agent", agentreport.AgentAll, "whose sessions the agent metrics count: "+agentreport.AgentChoices())
 	proposalsCmd := &cobra.Command{Use: "proposals", Short: "List the coach's proposals",
 		Args: cobra.NoArgs, RunE: func(c *cobra.Command, _ []string) error { return coachRun(c, runCoachProposals) }}
 	proposalsCmd.Flags().StringVar(&coachFlagStatus, "status", "open", "open, accepted, declined or all")
@@ -313,7 +313,7 @@ func runCoachStatus(_ *cobra.Command, e *coachEnv) (any, error) {
 		return nil, fmt.Errorf("--days must be between 1 and %d, not %d", coachMaxDays, coachFlagDays)
 	}
 	if coachFlagAgent == "" || !agentreport.ValidAgent(coachFlagAgent) {
-		return nil, fmt.Errorf("--agent must be all, claude or codex, not %q", coachFlagAgent)
+		return nil, fmt.Errorf("--agent must be %s, not %q", agentreport.AgentChoices(), coachFlagAgent)
 	}
 	period := time.Duration(coachFlagDays) * 24 * time.Hour
 	now := time.Now().UTC()

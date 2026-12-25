@@ -26,7 +26,8 @@ import (
 // the app starts with its own session id, hooks from the user-level file
 // ~/.copilot/hooks/watchtower.json (hooks_file.go), each finding its row
 // through WATCHTOWER_TERMINAL_SESSION_ID like Codex's launch hooks. The
-// feed, the probe and the transcript readers arrive with Task C3.
+// feed reader is feed_events.go, the pull watch feed_turn.go; there is no
+// registry to probe (Probe).
 type adapter struct{}
 
 func (adapter) Kind() sessionagent.Kind { return sessionagent.Kind(ID) }
@@ -213,7 +214,8 @@ func conversations(d *db.DB, rowID int64, storedPath string, e harness.Env) ([]s
 	return all, nil
 }
 
-// SessionModel: unknown until the feed reader (Task C3).
+// SessionModel: unknown. The events file names the model, but nothing reads
+// it for the row yet.
 func (adapter) SessionModel(context.Context, *db.DB, *db.TerminalSession, harness.Env) (string, error) {
 	return "", nil
 }
@@ -241,12 +243,18 @@ func (adapter) NewProgramStatus() sessionagent.ProgramStatus { return nil }
 // which Watch's reader pulls: InterruptSignal is pull. Failure is not
 // heard yet, so FailureSignal is none; Caps.RolloutWatch is on through
 // InterruptSignal. Analytics: the session's events.jsonl is imported
-// (ParseSessionLog, Task C5).
+// (ParseSessionLog, Task C5). PhoneInput: a phone line is typed into the
+// idle composer (capture 0.4). MidturnInput stays off although a line sent
+// during a shell command steered the turn and was taken once (capture 0.4):
+// that is one run, and an Enter between sessionStart and the first
+// userPromptSubmitted was not observed. So a line waits for the turn's end
+// (sessionline), the first prompt's turn included. PermissionWait is off.
 func (adapter) Caps() sessionagent.Caps {
 	return sessionagent.Caps{
 		StateEvents:     []string{"SessionStart", "UserPromptSubmit", "PermissionRequest", "Notification", "PostToolUse", "Interrupt", "Stop"},
 		FailureSignal:   sessionagent.SignalNone,
 		InterruptSignal: sessionagent.SignalPull,
+		PhoneInput:      true,
 		LaunchHooks:     true,
 		AppSessionID:    true,
 		Analytics:       true,

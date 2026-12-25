@@ -67,6 +67,25 @@
 
 **Locked since:** 2026-12-14
 
+## HARNESS-04 — A Copilot LLM call runs apart from the owner's Copilot and answers only with our tools
+
+**Status:** Enforced
+
+**Observable:** every LLM call of the `copilot` provider, for every role, gets a new private Copilot home of its own and leaves no prompt in it once the call ends (when Watchtower itself is killed during a call, the leftover home goes at the workspace's next Copilot call); when that home cannot be made, or resolves to the owner's, the call fails and never falls back to the owner's home. No call allows all tools. A refused permission request, and an MCP server of ours that did not start, fail the call instead of giving its text as the answer.
+
+**Why locked:** the owner's own MCP servers, hooks and saved approvals would otherwise act inside background AI, prompts would stay on disk, and an answer made without our tools would look like a grounded one.
+
+**Test guards:**
+- `internal/harness/copilot/private_home_test.go::TestCopilotEveryRoleGetsAFreshPrivateHome`
+- `internal/harness/copilot/private_home_test.go::TestCopilotNoPromptIsLeftInThePrivateHome`
+- `internal/harness/copilot/private_home_test.go::TestCopilotRefusesAHomeOfTheOwner`
+- `internal/harness/copilot/llm_test.go::TestCopilotIsolatedHomeRequired`
+- `internal/harness/copilot/llm_test.go::TestCopilotSessionTurnsAllowAllOff`
+- `internal/harness/copilot/tool_watch_test.go::TestCopilotRefusedPermissionIsNoAnswer`
+- `internal/harness/copilot/tool_watch_test.go::TestCopilotToolsThatDidNotStartFailTheCall`
+
+**Locked since:** 2026-12-25
+
 ## Changelog
 
 - 2026-12-13 — HARNESS-01, HARNESS-02 created with the harness core (plan 2026-12-13-harness-modules-phase0, Task 1).
@@ -80,3 +99,4 @@
 - 2026-12-21 — HARNESS-03's Swift half in Task 10's review round: merge-base comparison (`testHARNESS03BaselineNoWiderThanBase`, Go's base refs), literals compared by value (escapes, multi-line indentation, line continuations), each fixed part of an interpolated literal checked, `#/…/#` regex literals skipped, a line comment ends at "\r\n" and "\r", the generated-file exemption an explicit list pinned to generator headers, a byte-level lexer (the repository scan from ~105 s to a few seconds); the baseline is unchanged (187 lines, `baselineCeiling` 409).
 - 2026-12-24 — HARNESS-03's baselines raised once, on merging main (4405d9d7f1) into the umbrella, by owner decision (ask #3002): only the sites main's own code brought in, at their exact counts. Go: `baselineCeiling` 2055 → 2098 (45 hits added in `internal/agentlog/claude.go` and `internal/chat/{asked_by,claude_backend,claude_forward,claude_helpers,claude_translate}.go`, 2 lowered in `cmd/integrate.go`). Swift: 381 → 389 (`WatchtowerDesktop/Sources/Services/AgentBrowser/BrowserIdentity.swift`). `TestHARNESS03_BaselineNoWiderThanBase` and `testHARNESS03BaselineNoWiderThanBase` stay red for these sites on this one merge. Target #3536 moves this code into the modules before the umbrella's PR into main and brings the ceilings back.
 - 2026-12-24 — HARNESS-02 strengthened (#3578): an automation's `session()` refuses an unknown non-empty `workbench.default_agent` by its id instead of running Claude Code (`TestHARNESS02_SessionUnknownDefaultRefused`); only an empty setting is Claude's.
+- 2026-12-25 — HARNESS-04 added with the Copilot module's documentation (#3084); its guards exist since the LLM transport (#3035). No other entry changed.

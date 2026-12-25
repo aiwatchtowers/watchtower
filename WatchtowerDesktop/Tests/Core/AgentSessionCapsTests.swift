@@ -74,7 +74,7 @@ final class AgentSessionCapsTests: XCTestCase {
             rolloutWatch: true, launchHooks: true
         ))
         XCTAssertEqual(AgentSessionCaps.of(AgentKind(registryID: "copilot")), AgentSessionCaps(
-            midturnInput: false, phoneInput: false, permissionWait: false, idleSignal: false, elicitation: false,
+            midturnInput: false, phoneInput: true, permissionWait: false, idleSignal: false, elicitation: false,
             rolloutWatch: true, pullEndsApproval: true, launchHooks: true, appSessionID: true
         ))
         XCTAssertFalse(AgentSessionCaps.of(AgentKind.claude).rolloutWatch, "Claude's StopFailure hook reports a failed turn")

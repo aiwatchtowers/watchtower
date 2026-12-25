@@ -20,6 +20,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"watchtower/internal/agentkind"
 	"watchtower/internal/agentlog"
 	"watchtower/internal/agentlogdb"
 	"watchtower/internal/agentreport"
@@ -543,7 +544,7 @@ func TestAgentsReport_AgentFlagRefusesUnknown(t *testing.T) {
 	rootCmd.SetArgs([]string{"agents", "report", "--workbench", "1", "--agent", "gemini"})
 	t.Cleanup(func() { flagAgentsWorkbench, flagAgentsAgent = 0, agentreport.AgentAll; rootCmd.SetArgs(nil) })
 	// No workspace is configured: the flag is refused before anything is read.
-	assert.EqualError(t, rootCmd.Execute(), "--agent must be all, claude or codex")
+	assert.EqualError(t, rootCmd.Execute(), "--agent must be all, "+agentkind.Choices("or"))
 }
 
 // The text report prints a session's tokens note (the JSON's tokens_note)
