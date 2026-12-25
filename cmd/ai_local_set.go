@@ -30,8 +30,9 @@ import (
 var aiLocalSetCmd = &cobra.Command{
 	Use:   "set",
 	Short: "Change what stays on this Mac",
-	Long: "Changes only what its flags name, at once. When a change lets waiting work go to Claude or Codex, " +
-		"nothing is written until --confirm-waiting names how much of it may go.",
+	Long: "Changes only what its flags name, at once. When turning this off or removing a source lets waiting work " +
+		"go to Claude or Codex, nothing is written until --confirm-waiting names how much of it may go. " +
+		"--when-unavailable cloud is saved without that question, and covers work that already waits.",
 	Args: cobra.NoArgs,
 	RunE: runAILocalSet,
 }
