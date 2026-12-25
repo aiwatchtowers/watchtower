@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"slices"
@@ -16,6 +17,7 @@ import (
 	"watchtower/internal/aiconsent"
 	"watchtower/internal/aiconsent/aiconsenttest"
 	"watchtower/internal/automations"
+	"watchtower/internal/automations/automationstest"
 	"watchtower/internal/chat"
 	"watchtower/internal/config"
 	"watchtower/internal/db"
@@ -198,4 +200,78 @@ func TestOpenCodeBackground_NoConsentStartsNothing(t *testing.T) {
 	require.NoError(t, err, "the owner's own call runs")
 	assert.Equal(t, "done", text)
 	stub.assertGone(t)
+}
+
+// aiTest runs `ai test` in this process on a config with text, and returns its
+// answer.
+func aiTest(t *testing.T, text, path, model string) (answer struct {
+	OK        bool   `json:"ok"`
+	Provider  string `json:"provider"`
+	Model     string `json:"model"`
+	Error     string `json:"error"`
+	ErrorCode string `json:"error_code"`
+}) {
+	t.Helper()
+	policytest.Set(t, nil)
+	file := filepath.Join(t.TempDir(), "config.yaml")
+	require.NoError(t, os.WriteFile(file, []byte(text), 0o600))
+	oldConfig, oldPath, oldModel, oldProvider := flagConfig, aiTestCLIPath, aiFlagModel, flagProvider
+	t.Cleanup(func() {
+		flagConfig, aiTestCLIPath, aiFlagModel, flagProvider = oldConfig, oldPath, oldModel, oldProvider
+	})
+	flagConfig, aiTestCLIPath, aiFlagModel, flagProvider = file, path, model, "opencode"
+	out := captureStdout(t, func() { require.NoError(t, runAITest(aiTestCmd, nil)) })
+	require.NoError(t, json.Unmarshal([]byte(out), &answer))
+	return answer
+}
+
+// `ai test --cli-path` tests the binary it was given: not the saved one, and
+// none that the finder knows when the given one cannot be used. With no model
+// asked for it names the one that answered.
+func TestOpenCodeAITest_RunsTheGivenPath(t *testing.T) {
+	saved, _ := newOpenCodeStub(t, openCodeDone)
+	given, _ := newOpenCodeStub(t, openCodeDone)
+	t.Setenv("PATH", filepath.Dir(saved.bin)+":/usr/bin:/bin") // the finder's
+	text := "active_workspace: acme\nai: {provider: opencode}\nagents: {opencode: {path: '" + saved.bin + "'}}\n"
+
+	got := aiTest(t, text, given.bin, "")
+	assert.True(t, got.OK, got.Error)
+	assert.Equal(t, "opencode", got.Provider)
+	assert.Equal(t, "acme/large", got.Model, "the model that answered")
+	assert.Equal(t, 1, given.launches(t))
+	assert.Empty(t, opencodetest.Calls(t, saved.bin))
+	given.assertGone(t)
+
+	old := opencodetest.FakeBinary(t, opencodetest.Script{"--version": {Stdout: "1.19.6\n"}})
+	for name, path := range map[string]string{
+		"missing": filepath.Join(t.TempDir(), "opencode"), "relative": "opencode", "a folder": t.TempDir(), "OpenCode 1": old,
+	} {
+		got := aiTest(t, text, path, "acme/large")
+		assert.False(t, got.OK, name)
+		assert.Equal(t, "transport", got.ErrorCode, name)
+		assert.Contains(t, got.Error, "cannot be used", name)
+		assert.Equal(t, "acme/large", got.Model, name)
+	}
+	assert.Zero(t, saved.launches(t), "no fallback to the CLI the finder knows")
+}
+
+// An agent() step is on the model of its own tier: with only the strong one
+// set, a light step leaves the choice to OpenCode.
+func TestOpenCodeAgent_LightTierIsNotTheStrongModel(t *testing.T) {
+	for _, tc := range []struct{ tier, status string }{
+		{"light", db.RunSucceeded},
+		{"strong", db.RunFailed},
+	} {
+		stub, cfg := newOpenCodeStub(t, openCodeDone)
+		cfg.AI.Models.Strong = "acme/not-offered" // a call that asks for it is refused
+		f := newAgentFixture(t, cfg, `return "seeded"`, "")
+		recipe := strings.Replace(agentRecipeText(`return agent("triage", {tier: "`+tc.tier+`"}).text`, ""), "llm:light", "llm:"+tc.tier, 1)
+		f.a = automationstest.SeedAutomation(t, f.d, recipe, automationstest.SeedOptions{Slug: "agent-tier"})
+		run := f.run(t, db.TriggerManual)
+		require.Equal(t, tc.status, run.Status, run.Error)
+		if tc.status == db.RunFailed {
+			assert.Contains(t, run.Error, "does not offer this model")
+		}
+		stub.assertGone(t)
+	}
 }

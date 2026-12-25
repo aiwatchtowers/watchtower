@@ -132,6 +132,11 @@ func open(ctx context.Context, r turnRequest) (_ *agent, err error) {
 	if err := ctx.Err(); err != nil {
 		return nil, typeFailure(err)
 	}
+	base := r.base
+	if base == nil {
+		base = os.Environ()
+	}
+	ctx = withBase(ctx, base)
 	if err := r.signIn.check(ctx, r.env); err != nil {
 		return nil, err
 	}
@@ -145,10 +150,6 @@ func open(ctx context.Context, r turnRequest) (_ *agent, err error) {
 	configDir, err := writeCallConfig(r.env, r.tools)
 	if err != nil {
 		return nil, err
-	}
-	base := r.base
-	if base == nil {
-		base = os.Environ()
 	}
 	dir, remove, err := emptyDir(r.workDir)
 	if err != nil {

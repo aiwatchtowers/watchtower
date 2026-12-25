@@ -4,6 +4,7 @@ package opencodetest
 
 import (
 	"bufio"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -61,7 +62,8 @@ func FakeBinary(t testing.TB, script Script) string {
 				t.Fatalf("fake opencode: %v", err)
 			}
 		}
-		fmt.Fprintf(&b, "%s)\n/bin/cat \"$dir/%d.out\"\n/bin/cat \"$dir/%d.err\" >&2\n", quote(argv), n, n)
+		fmt.Fprintf(&b, "%s)\n/usr/bin/env > \"$dir/%s\"\n/bin/cat \"$dir/%d.out\"\n/bin/cat \"$dir/%d.err\" >&2\n",
+			quote(argv), envFileOf(argv), n, n)
 		if step.Hang || step.LeaveChild {
 			// The fake and its child hold the FIFO open while they live, so
 			// its end of file means both are gone.
@@ -109,7 +111,21 @@ func Calls(t testing.TB, bin string) []string {
 // Environ is the environment of the last call of the fake at bin.
 func Environ(t testing.TB, bin string) []string {
 	t.Helper()
-	b, err := os.ReadFile(filepath.Join(filepath.Dir(bin), envFile))
+	return readEnv(t, filepath.Join(filepath.Dir(bin), envFile))
+}
+
+// EnvironOf is the environment of the last call with argv, one of the
+// script's; it fails when there was none.
+func EnvironOf(t testing.TB, bin, argv string) []string {
+	t.Helper()
+	return readEnv(t, filepath.Join(filepath.Dir(bin), envFileOf(argv)))
+}
+
+func envFileOf(argv string) string { return envFile + "." + hex.EncodeToString([]byte(argv)) }
+
+func readEnv(t testing.TB, path string) []string {
+	t.Helper()
+	b, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatalf("fake opencode: %v", err)
 	}

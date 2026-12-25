@@ -292,8 +292,12 @@ func callContext(ctx context.Context) (context.Context, context.CancelFunc) {
 // own that is killed when ctx or callTimeout ends and once the call
 // returned. It runs in the temporary folder, so no project's OpenCode
 // config is picked up, with the tool folders ahead of PATH: an npm install
-// starts through `node`.
+// starts through `node`. Its environment is that of the AI call it is for
+// (withBase), else this process's.
 func run(ctx context.Context, bin string, args ...string) ([]byte, error) {
+	if base, ok := ctx.Value(baseKey{}).([]string); ok {
+		return runEnv(ctx, probeEnv(ctx, base, bin), bin, args...)
+	}
 	return runEnv(ctx, append(os.Environ(), "PATH="+childPATH(bin)), bin, args...)
 }
 
@@ -351,14 +355,26 @@ var loginPATH = sync.OnceValue(func() string {
 
 // loginShellPATH is the last line the login shell prints, after whatever
 // its startup files do; "" when the shell fails. printenv prints it the
-// same way under every shell (fish's $PATH is a list).
+// same way under every shell (fish's $PATH is a list). The answer serves every
+// call of this process, so the shell gets shellEnv alone, no call's own.
 func loginShellPATH(ctx context.Context, shell string) string {
-	out, err := run(ctx, shell, "-l", "-c", "/usr/bin/printenv PATH")
+	out, err := runEnv(ctx, shellEnv(), shell, "-l", "-c", "/usr/bin/printenv PATH")
 	if err != nil {
 		return ""
 	}
 	lines := strings.Split(strings.TrimSpace(string(out)), "\n")
 	return strings.TrimSpace(lines[len(lines)-1])
+}
+
+// shellEnv is what a login shell needs of this process's environment to find
+// and run its startup files. No key or token.
+func shellEnv() (env []string) {
+	for _, name := range []string{"HOME", "USER", "LOGNAME", "SHELL", "PATH", "TMPDIR", "LANG", "LC_ALL", "LC_CTYPE", "ZDOTDIR", "XDG_CONFIG_HOME", dataHomeEnv} {
+		if v, ok := os.LookupEnv(name); ok {
+			env = append(env, name+"="+v)
+		}
+	}
+	return env
 }
 
 // findBinary is the installed `opencode`; "" when there is none.

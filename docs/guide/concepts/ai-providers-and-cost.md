@@ -20,7 +20,7 @@ since: 0.24.0
 | **Ollama / Local** | Any OpenAI-compatible server (Ollama, LM Studio, vLLM), at `http://localhost:11434` unless you change it | A running server and a chosen model |
 | **OpenCode** | The OpenCode command-line tool, version 2 (`opencode`) | Installed and signed in to a provider in OpenCode |
 
-OpenCode sends the text to the AI provider you signed in to in OpenCode. It runs every background feature and Watchtower's tools and reads images. It has no PDF reading, web search, project folder reading, Quick Connections, reserve provider or plan limits in Watchtower. A provider you defined only in your own `opencode.json` does not work here.
+OpenCode sends the text to the AI provider you signed in to in OpenCode. It runs the background features and Watchtower's tools and reads images. An automation's AI step gets no provider keys from the environment, so it needs a provider you signed in to with `opencode auth login`; a key set only in the environment is not enough there. It has no PDF reading, web search, project folder reading, Quick Connections, reserve provider or plan limits in Watchtower. A provider you defined only in your own `opencode.json` does not work here.
 
 Setup checks the Claude or Codex tool and keeps **Continue** off until it finds one ([Set up Watchtower](../start/setup.md)). When no provider is picked and only Codex is installed, setup picks Codex for you. If Watchtower cannot find the tool, set its path under **Settings → System → AI** (the field shows "Auto-detect"), then press **Test connection**. The main chat also has a provider and model pill for switching per chat. If your company's profile limits providers, the provider picker in **Settings → System → AI** lists only those; a configured provider it forbids shows "(not allowed)" there, and every AI call fails until you pick another.
 
@@ -69,7 +69,7 @@ action: hotkey:settings
 
 If you have both Claude Code and Codex, the other one can stand in when your plan's quota runs out. In **Settings → System → AI**, choose your **Preferred provider**, check the other provider's models and CLI path under **Reserve provider**, then turn on **Use reserve when limits are reached** and save. The switch starts off; installing or testing the other CLI never turns it on.
 
-**Check connection** checks the installed CLI without sending an AI prompt. **Not verified** means sign-in cannot safely be confirmed from metadata; **Test connection** sends one short request with that provider's strong model and account, possibly using paid quota. It tests your unsaved model and path without testing the light model or switching to the reserve.
+**Check connection** checks the installed CLI without sending an AI prompt. **Not verified** means sign-in cannot safely be confirmed from metadata; **Test connection** sends one short request with that provider's strong model and account, possibly using paid quota. With **OpenCode** and no **Strong model**, it tests the model OpenCode picks and names it. It tests your unsaved model and path without testing the light model or switching to the reserve.
 
 **Saved provider limits → Check again** only reads local quota metadata and is limited to once a minute. A reset time passing does not prove recovery; a waiting safe request must succeed. Saving shows **Applying provider settings** until the background service confirms the saved configuration; it takes the change without a restart, and tasks already running and Workbench sessions carry on; **Retry** after an apply failure checks the latest saved settings.
 

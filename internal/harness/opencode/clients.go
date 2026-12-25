@@ -1,6 +1,11 @@
 package opencode
 
 import (
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+
 	"watchtower/internal/ai"
 	"watchtower/internal/digest"
 	"watchtower/internal/harness/llmclient"
@@ -20,9 +25,15 @@ func (module) NewGenerator(o llmclient.Options) digest.Generator {
 func (module) NewQuerier(o llmclient.Options) ai.Provider { return newClient(o) }
 
 // NewAgentClient implements llmclient.Builder: one process for the run's
-// single call, gone at the cleanup at the latest.
+// single call, gone at the cleanup at the latest. The runner has resolved the
+// model for the step's tier, so an empty one is that tier's: OpenCode's own
+// default, never the strong model of the config.
 func (module) NewAgentClient(o llmclient.Options) (ai.Provider, func(), error) {
 	c := newClient(o)
+	c.model = o.Model
+	if o.ChildEnv != nil {
+		c.SetChildEnv(withDataHome(o.ChildEnv))
+	}
 	c.SetMaxTurns(o.MaxTurns)
 	return c, func() { _ = c.Close() }, nil
 }
@@ -41,4 +52,18 @@ func newClient(o llmclient.Options) *Client {
 		c.EmitToolEvents()
 	}
 	return c
+}
+
+// dataHomeEnv moves OpenCode's data folder, where its stored sign-in is.
+const dataHomeEnv = "XDG_DATA_HOME"
+
+// withDataHome is env, the limited one of an automation's child, with the path
+// of OpenCode's data folder when this process has it moved (adapter.Home):
+// without it a signed-in OpenCode looks signed out. A path, never a key.
+func withDataHome(env []string) []string {
+	path := os.Getenv(dataHomeEnv)
+	if !filepath.IsAbs(path) || slices.ContainsFunc(env, func(kv string) bool { return strings.HasPrefix(kv, dataHomeEnv+"=") }) {
+		return env
+	}
+	return append(slices.Clone(env), dataHomeEnv+"="+path)
 }

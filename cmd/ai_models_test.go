@@ -152,6 +152,7 @@ func TestAIModels_HumanOutput(t *testing.T) {
 	assert.Contains(t, out, "strong: opus")
 	assert.Contains(t, out, "Codex (codex)")
 	assert.Contains(t, out, "Ollama / Local (ollama)")
+	assert.Contains(t, out, "OpenCode (opencode)\n    light:  (provider default)\n    strong: (provider default)\n", "a CLI that picks its own model needs none")
 }
 
 // `ai models --json` carries each provider's capability row under

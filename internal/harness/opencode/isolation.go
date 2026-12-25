@@ -173,6 +173,22 @@ var droppedEnv = map[string]bool{
 // callEnv is base for an `opencode` at bin that serves ctx, on the private
 // config folder. Provider keys stay as they are, unread.
 func callEnv(ctx context.Context, base []string, bin, configDir string) []string {
+	return append(probeEnv(ctx, base, bin), configDirEnv+"="+configDir)
+}
+
+// baseKey carries the environment a call starts from in its context.
+type baseKey struct{}
+
+// withBase makes every CLI call for ctx (run: `--version`, `auth list`,
+// `models`) get what the call's own `opencode acp` gets of base, so none has
+// more than it, and a sign-in is only one that it has too.
+func withBase(ctx context.Context, base []string) context.Context {
+	return context.WithValue(ctx, baseKey{}, base)
+}
+
+// probeEnv is callEnv but for the config folder: a provider only the owner's
+// opencode.json has counts for the sign-in, and modelRefusal tells of it.
+func probeEnv(ctx context.Context, base []string, bin string) []string {
 	env := make([]string, 0, len(base)+4)
 	for _, kv := range aiconsent.OwnerEnv(base) {
 		if name, _, _ := strings.Cut(kv, "="); !droppedEnv[name] {
@@ -180,7 +196,7 @@ func callEnv(ctx context.Context, base []string, bin, configDir string) []string
 		}
 	}
 	env = append(env, aiconsent.ChildEnv(ctx)...)
-	return append(env, "PATH="+childPATH(bin), configDirEnv+"="+configDir)
+	return append(env, "PATH="+childPATH(bin))
 }
 
 // emptyDir is a fresh 0700 folder for a call to run in, under root ("" = the

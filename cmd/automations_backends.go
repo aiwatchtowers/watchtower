@@ -140,8 +140,8 @@ const automationAgentSystemPrompt = "You are one step of an automation script th
 	"A write tool records a proposal the owner reviews later; do not wait for it and do not ask the owner anything."
 
 // newAutomationAgentRunner is agent()'s runner for the configured provider:
-// claude and codex run a headless CLI child bound to the automation-run MCP
-// server (spec §20 D3); any other provider runs the runtime-B loop in
+// one that runs a CLI (providers.RunsChild) gets a headless child bound to the
+// automation-run MCP server (spec §20 D3); any other runs the runtime-B loop in
 // process. configPath is the config file this process loaded (--config):
 // the child's `watchtower mcp` is pointed at it, since the allowlisted env
 // drops WATCHTOWER_CONFIG_PATH.
@@ -182,11 +182,12 @@ func tierModel(cfg *config.Config, provider, tier string) string {
 	return light
 }
 
-// cliAgentRunner runs agent() as one headless claude/codex query whose only
+// cliAgentRunner runs agent() as one headless query of the provider's CLI whose only
 // tools are the `mcp --chat --surface automation --automation-run N` server's
 // (the effective set plus get_action; never a Quick Connection). The child
-// gets only PATH, HOME, LANG, USER and the run marker (codex also CODEX_HOME,
-// a scrubbed per-run home: codexAgentHome), runs in its own
+// gets only automationAgentEnv and PATH (codex also CODEX_HOME, a scrubbed
+// per-run home: codexAgentHome; a module can add the path of its CLI's data
+// folder), runs in its own
 // process group (killed as a group on cancel or deadline), and is metered
 // once: BeforeModelCall before it starts, its usage — or an estimate — after.
 // Its server runs under this process's config and workspace (--config,
@@ -195,7 +196,7 @@ type cliAgentRunner struct {
 	cfg        *config.Config
 	configPath string // "" = the child's default
 	dbPath     string
-	provider   string // "claude" | "codex"
+	provider   string // a registry id whose calls run a CLI child (providers.RunsChild)
 	router     *providerrouting.Router
 	prepared   bool
 	// database is the slack:live bookkeeping's (the Slack Live status the

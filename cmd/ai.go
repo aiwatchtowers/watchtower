@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -21,6 +22,9 @@ import (
 	"watchtower/internal/config"
 	"watchtower/internal/connectplay"
 	"watchtower/internal/db"
+	"watchtower/internal/digest"
+	"watchtower/internal/harness"
+	"watchtower/internal/harness/llmclient"
 	"watchtower/internal/harness/ollama"
 	"watchtower/internal/inboxtune"
 	"watchtower/internal/instructions"
@@ -708,19 +712,23 @@ func runAITest(_ *cobra.Command, _ []string) error {
 			return enc.Encode(map[string]any{"ok": false, "error": "CLI path is unavailable for HTTP providers", "provider": cfg.AI.Provider, "model": model})
 		}
 		leafCfg.ClaudePath, leafCfg.CodexPath = aiTestCLIPath, aiTestCLIPath
-		leafCfg.Agents = nil // so AgentPath answers the test path too
+		// A map of its own: cfg's is shared.
+		leafCfg.Agents = map[string]config.AgentConfig{cfg.AI.Provider: {Path: aiTestCLIPath}}
 	}
 	// Consent and the policy per call (BGAI-02): the owner's own test runs;
 	// a background child of this command is refused while paused.
-	gen := policyCheckedGenerator{
+	gen := &modelRecorder{Generator: policyCheckedGenerator{
 		inner:    transport.For(cfg.AI.Provider).NewGenerator(transport.Options{Config: &leafCfg, Model: model, IsolatedChild: true}),
 		provider: cfg.AI.Provider,
-	}
+	}}
 	ctx, shutdown := notifyShutdownContext(context.Background(), stderrLogf)
 	defer shutdown()
 	ctx, cancel := context.WithTimeout(ctx, 45*time.Second)
 	defer cancel()
 	err = providers.Allowed(cfg.AI.Provider)
+	if err == nil && aiTestCLIPath != "" {
+		err = checkTestCLIPath(ctx, &leafCfg)
+	}
 	if err == nil {
 		err = runConnectionProbe(ctx, cfg.AI.Provider, gen)
 	}
@@ -728,11 +736,52 @@ func runAITest(_ *cobra.Command, _ []string) error {
 		return enc.Encode(map[string]any{"ok": false, "error": connectionTestError(err), "error_code": connectionTestCode(err), "provider": cfg.AI.Provider, "model": model})
 	}
 
+	// With no model asked for, the CLI chose: name the one that answered.
 	return enc.Encode(map[string]any{
 		"ok":       true,
 		"provider": cfg.AI.Provider,
-		"model":    model,
+		"model":    cmp.Or(model, gen.model),
 	})
+}
+
+// modelRecorder keeps the model that answered the last call, "" when the
+// provider did not say.
+type modelRecorder struct {
+	digest.Generator
+	model string
+}
+
+func (g *modelRecorder) Generate(ctx context.Context, systemPrompt, userMessage, sessionID string) (string, *digest.Usage, string, error) {
+	text, usage, id, err := g.Generator.Generate(ctx, systemPrompt, userMessage, sessionID)
+	if usage != nil {
+		g.model = usage.Model
+	}
+	return text, usage, id, err
+}
+
+// errTestCLIPath is a --cli-path that the provider's module will not run.
+var errTestCLIPath = errors.New("the CLI at this path cannot be used")
+
+// checkTestCLIPath refuses a --cli-path that a module building its own clients
+// would replace with the CLI its finder knows (a missing file, a relative path,
+// an old version): the test would pass on another binary than the one named.
+// The claude and codex transports run the path as it is. It can run the CLI's
+// version check, so it comes behind the policy and the consent.
+func checkTestCLIPath(ctx context.Context, cfg *config.Config) error {
+	if err := aiconsent.Check(ctx); err != nil {
+		return err
+	}
+	h, _ := harness.Lookup(harness.ID(cfg.AI.Provider))
+	if h == nil {
+		return nil // no module: nothing to find
+	}
+	if _, builds := harness.As[llmclient.Builder](h); !builds || h.Setup() == nil {
+		return nil
+	}
+	if bin, _ := h.Setup().Binary(harness.Env{Config: cfg}); bin != aiTestCLIPath {
+		return providers.WithFailure(cfg.AI.Provider, providers.Transport, errTestCLIPath)
+	}
+	return nil
 }
 
 // The Desktop boundary contains classifications, never arbitrary child stderr,
@@ -751,6 +800,9 @@ func connectionTestError(err error) string {
 	}
 	if errors.Is(err, errProbeNonceMissing) { // error_code stays invalid_output
 		return "Codex answered but ignored Watchtower's instructions. Update the Codex CLI, or check its config, and test again."
+	}
+	if errors.Is(err, errTestCLIPath) {
+		return "The CLI at this path cannot be used. Give the full path of a supported version, or clear it to find the CLI automatically."
 	}
 	var failure *providers.Failure
 	if errors.As(err, &failure) {
@@ -836,8 +888,8 @@ func runAIModels(cmd *cobra.Command, _ []string) error {
 			active = "*"
 		}
 		fmt.Fprintf(w, "%s %s (%s)\n", active, p.DisplayName, p.ID)
-		fmt.Fprintf(w, "    light:  %s\n", orPickHint(p.ResolvedLight))
-		fmt.Fprintf(w, "    strong: %s\n", orPickHint(p.ResolvedStrong))
+		fmt.Fprintf(w, "    light:  %s\n", modelOrHint(p, p.ResolvedLight))
+		fmt.Fprintf(w, "    strong: %s\n", modelOrHint(p, p.ResolvedStrong))
 		if p.LiveModels {
 			switch {
 			case p.Error != "":
@@ -852,10 +904,13 @@ func runAIModels(cmd *cobra.Command, _ []string) error {
 	return nil
 }
 
-// orPickHint renders an unresolved (empty) model as an instruction instead
-// of a blank — only ollama can resolve empty, since it ships no default.
-func orPickHint(model string) string {
+// modelOrHint renders an empty model of p instead of a blank: a local server
+// has no default, so there it is an instruction; a CLI picks one itself.
+func modelOrHint(p aiModelsProvider, model string) string {
 	if model == "" {
+		if !p.LiveModels {
+			return "(provider default)"
+		}
 		return "(not set — pick a model, e.g. via ai.models.strong)"
 	}
 	return model
