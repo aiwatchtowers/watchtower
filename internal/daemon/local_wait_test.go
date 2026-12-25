@@ -240,9 +240,10 @@ func TestPeople_BackfillRunHasItsOwnAttempts(t *testing.T) {
 	assert.True(t, d.historyBackfillHooksDone())
 }
 
-// The local model comes back only to fail at the one person who waited: neither
-// run is stamped as done, and each spends its own attempts.
-func TestPeople_WaitingPersonTheModelFailsAtHoldsTheStamp(t *testing.T) {
+// The local model comes back only to fail at the one person who waited. Each run
+// spends its own attempts; the scheduled one is not stamped, the one after a
+// backfill drops the person at its third and is done.
+func TestPeople_WaitingPersonTheModelFailsAt(t *testing.T) {
 	gen := &tagGenerator{reply: map[string]string{"people.batch": onePersonLeftOut}, err: map[string]error{"people.reduce": errServerDown}}
 	d, _ := backfillHookSetup(t, gen, true)
 	floor := time.Now().AddDate(0, 0, -30)
@@ -257,12 +258,13 @@ func TestPeople_WaitingPersonTheModelFailsAtHoldsTheStamp(t *testing.T) {
 	assert.Equal(t, maxDailyAIAttempts, gen.calls["people.reduce"])
 	assert.True(t, d.lastPeople.IsZero())
 
-	for range maxDailyAIAttempts + 2 {
-		_ = d.onSlackBackfillDone(asBackground(), floor)
+	for range maxDailyAIAttempts - 1 {
+		require.True(t, localonly.IsItemError(d.onSlackBackfillDone(asBackground(), floor)))
 	}
+	require.NoError(t, d.onSlackBackfillDone(asBackground(), floor))
 	assert.Equal(t, 2*maxDailyAIAttempts, gen.calls["people.reduce"])
 	assert.Zero(t, gen.calls["people.batch"])
-	assert.False(t, d.historyBackfillHooksDone(), "still due tomorrow")
+	assert.True(t, d.historyBackfillHooksDone())
 }
 
 // Attempts spent before a restart hold back the people run, not the mentions.

@@ -266,7 +266,7 @@ func (d *Daemon) onSlackBackfillDone(ctx context.Context, floor time.Time) error
 		return err // no stamp: the people run is still due
 	}
 	if people {
-		if peopleErr := d.backfillPeople(ctx, floor); err == nil {
+		if peopleErr := d.backfillPeople(ctx, floor, localFailures == maxDailyAIAttempts-1); err == nil {
 			err = peopleErr
 		}
 	}
@@ -314,11 +314,11 @@ func (d *Daemon) mentionsMark(floor time.Time) string {
 	return mark
 }
 
-func (d *Daemon) backfillPeople(ctx context.Context, floor time.Time) (err error) {
+func (d *Daemon) backfillPeople(ctx context.Context, floor time.Time, lastTry bool) (err error) {
 	d.trackedPipelineRun("people-backfill", func() pipelineRunStats {
 		inTok0, outTok0, cost0, totalAPI0 := d.peoplePipe.AccumulatedUsage()
 		var n int
-		n, err = d.peoplePipe.RunBackfill(ctx, float64(floor.Unix()), float64(time.Now().Unix()))
+		n, err = d.peoplePipe.RunBackfill(ctx, float64(floor.Unix()), float64(time.Now().Unix()), lastTry)
 		if err != nil {
 			d.logger.Printf("history backfill: people cards: %v", err)
 		}

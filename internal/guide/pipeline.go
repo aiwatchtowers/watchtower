@@ -126,6 +126,7 @@ type Pipeline struct {
 	lastOutcome RunOutcome
 	localWait   error // LocalWait
 	backfilling bool  // the run is RunBackfill's
+	lastTry     bool  // see RunBackfill
 	rest        *backfillRest
 }
 

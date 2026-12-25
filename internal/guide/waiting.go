@@ -103,11 +103,13 @@ type backfillRest struct {
 // RunBackfill makes the cards of the window a history backfill filled. While
 // an earlier run from the same floor has people waiting for the local model it
 // is only for them, and then for those the window had not reached yet. Rows of
-// another floor are replaced by a run for everyone.
-func (p *Pipeline) RunBackfill(ctx context.Context, from, to float64) (int, error) {
+// another floor are replaced by a run for everyone. lastTry says that a failure
+// of the local model now would be the last one allowed today: whom it fails at
+// is then dropped, so that they cannot hold the backfill for good.
+func (p *Pipeline) RunBackfill(ctx context.Context, from, to float64, lastTry bool) (int, error) {
 	p.localWait = nil
-	p.backfilling = true
-	defer func() { p.backfilling = false }()
+	p.backfilling, p.lastTry = true, lastTry
+	defer func() { p.backfilling, p.lastTry = false, false }()
 	people, err := p.waitingPeople(true)
 	if err != nil {
 		return 0, err
@@ -130,6 +132,10 @@ func (p *Pipeline) RunBackfill(ctx context.Context, from, to float64) (int, erro
 		p.rest = nil
 	}
 	n, err := p.RunForWindow(ctx, from, to)
+	if p.rest != nil && len(people) == 0 && lastTry && localonly.IsItemError(err) { // not at the first try of the pass
+		p.logger.Printf("people: giving up on the people a history backfill reached last: %v", err)
+		err = nil
+	}
 	if err == nil {
 		p.rest = nil
 	}
@@ -278,12 +284,13 @@ func (p *Pipeline) runWaiting(ctx context.Context, people []waitingPerson) (int,
 // settleFailedWaiting ends a run of runWaiting for the people whose call
 // failed. Beside a card that was made they are dropped until the next window,
 // as in a run for everyone. With no card at all they stay due and the run
-// fails, or it would be stamped as done.
+// fails, or it would be stamped as done; only the last try of a backfill drops
+// them then too.
 func (p *Pipeline) settleFailedWaiting(failed []waitingPerson, failure error, made int) error {
 	if len(failed) == 0 {
 		return nil
 	}
-	if made == 0 {
+	if made == 0 && !(p.lastTry && localonly.IsItemError(failure)) {
 		return fmt.Errorf("no people card was made, the calls for %d user(s) failed: %w", len(failed), failure)
 	}
 	p.logger.Printf("people: the calls for %d user(s) failed; no card", len(failed))

@@ -111,7 +111,7 @@ func waitedRun(t *testing.T) (*Pipeline, *splitGenerator, *db.DB, func() (int, e
 	p := New(database, testConfig(), gen, testLogger())
 	run := func() (int, error) {
 		to++ // the window ends now, so each run asks for another one
-		return p.RunBackfill(aiconsent.WithAdmitted(context.Background(), "phase:people"), from, to)
+		return p.RunBackfill(aiconsent.WithAdmitted(context.Background(), "phase:people"), from, to, false)
 	}
 	n, err := run()
 	require.True(t, digest.ProviderDeferred(err), "err = %v", err)
@@ -159,7 +159,7 @@ func TestPeople_BackfillWithAnOlderFloorIsRunInFull(t *testing.T) {
 	require.NoError(t, err)
 	from, to := people[0].from-30*86400, people[0].to+1
 
-	n, err := p.RunBackfill(aiconsent.WithAdmitted(context.Background(), "phase:people"), from, to)
+	n, err := p.RunBackfill(aiconsent.WithAdmitted(context.Background(), "phase:people"), from, to, false)
 
 	require.True(t, digest.ProviderDeferred(err), "err = %v", err)
 	assert.Equal(t, 1, n)
@@ -269,6 +269,69 @@ func TestPeople_WaitingEndsWithoutACard(t *testing.T) {
 			assert.True(t, hasCard(t, database, "1:U3"))
 		})
 	}
+}
+
+// The last try of the day after a backfill: whom the local model fails at is
+// dropped although nobody got a card, and the rest goes on. Who has to wait is
+// kept, and so is everybody when the cloud failed.
+func TestPeople_BackfillLastTryDropsTheFailed(t *testing.T) {
+	bad := &localonly.ItemError{Kind: localonly.BadReply}
+	wait := &localonly.Waiting{Reason: localonly.ServerDown}
+	overloaded := errors.New("overloaded")
+	for name, tc := range map[string]struct {
+		reduce  []error
+		waiting int
+		want    error
+	}{
+		"all fail":       {[]error{bad, bad}, 0, nil},
+		"one waits":      {[]error{bad, wait}, 1, wait},
+		"cloud failure":  {[]error{overloaded, overloaded}, 2, overloaded},
+		"all still wait": {[]error{wait}, 2, wait},
+	} {
+		t.Run(name, func(t *testing.T) {
+			p, gen, database, _ := waitedRun(t)
+			people, err := p.waitingPeople(true)
+			require.NoError(t, err)
+			var buf bytes.Buffer
+			p.logger = log.New(&buf, "", 0)
+			gen.reduceErrs = tc.reduce
+
+			_, err = p.RunBackfill(aiconsent.WithAdmitted(context.Background(), "phase:people"), people[0].from, people[0].to+1, true)
+
+			if tc.want == nil {
+				require.NoError(t, err)
+				assert.Contains(t, buf.String(), "people: the calls for 2 user(s) failed; no card")
+			} else {
+				require.ErrorIs(t, err, tc.want)
+				assert.Equal(t, tc.want == error(wait), digest.ProviderDeferred(err))
+			}
+			assert.Len(t, waitingItems(t, database), tc.waiting)
+			assert.Equal(t, 1, gen.batches, "nobody is made again")
+		})
+	}
+}
+
+// The pass for people added meanwhile has a last try of its own.
+func TestPeople_BackfillPassGivesUpAtItsLastTry(t *testing.T) {
+	p, gen, database, _ := waitedRun(t)
+	people, err := p.waitingPeople(true)
+	require.NoError(t, err)
+	seedUser(t, database, "1:U4", "dave")
+	for i := range MinSituationMessages + 2 {
+		seedPartnerMessage(t, database, "C1", fmt.Sprintf("%.6f", people[0].from+4*86400+float64(i*60)), "1:U4", fmt.Sprintf("more %d", i))
+	}
+	run := func(lastTry bool) error {
+		_, err := p.RunBackfill(aiconsent.WithAdmitted(context.Background(), "phase:people"), people[0].from, people[0].to+1, lastTry)
+		return err
+	}
+	bad := &localonly.ItemError{Kind: localonly.BadReply}
+	gen.batchReply, gen.reduceErrs = `[]`, []error{bad, bad, bad}
+
+	require.ErrorIs(t, run(true), bad, "the first try at 1:U4 is not the last")
+	require.ErrorIs(t, run(false), bad)
+	require.NoError(t, run(true))
+	assert.Equal(t, 3, gen.batches-1)
+	assert.False(t, hasCard(t, database, "1:U4"))
 }
 
 // Whoever got a card meanwhile, from `people generate`, is not made again. A
