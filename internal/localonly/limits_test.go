@@ -174,7 +174,26 @@ func TestLocal_BatteryIsReadAgainAfterTheSecondLoad(t *testing.T) {
 		requireWaiting(t, r, err, OnBattery)
 		assert.Equal(t, 2, checks, "unplugged during the second load")
 		assert.Empty(t, r.local.tags())
+		held, err := fsutil.ProbeLockFile(r.lockPath(lockFile))
+		require.NoError(t, err)
+		assert.False(t, held)
 	})
+}
+
+func TestLocal_BatteryIsReadAgainBeforeTheSecondTry(t *testing.T) {
+	r := newRig(t, config.LocalOnlySlack)
+	unplugged := false
+	r.d.OnBattery = func() (bool, error) { return unplugged, nil }
+	r.local.on = func(context.Context, int, string) (string, error) {
+		unplugged = true
+		return "sorry", nil
+	}
+	_, err := call(background("digest.channel"), r.wrap())
+	requireWaiting(t, r, err, OnBattery)
+	assert.Equal(t, []string{"digest.channel"}, r.local.tags(), "one bad reply, no second request")
+	held, err := fsutil.ProbeLockFile(r.lockPath(lockFile))
+	require.NoError(t, err)
+	assert.False(t, held)
 }
 
 // The wait for the model has no limit, so what was found out before it may be

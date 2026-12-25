@@ -41,7 +41,7 @@ A call that goes to the cloud and may have to wait on the way asks the setting a
 
 **The server's trouble** (`localonly.Waiting`) makes the work wait: no attempt is spent, the watermark stays, the next cycle tries again. It is a `digest.ProviderDeferred`. The texts are the ones the settings screen shows: "Local server isn't running", "Model isn't installed", "Server or model isn't on this Mac", "Local model's context is too small", "Waiting for power", "Local AI is turned off by your organization", "The local model is busy", "The local model takes no images", "Watchtower's settings can't be read". Go and Swift hold the same list (`TestReasonTextsMatchTheDesktopList`).
 
-**One item's trouble** (`localonly.ItemError`) must not hold up the rest: "The text is too long for the local model", "The local model took too long to answer", "The local model's answer can't be used". A broken reply gets one second try at once. After a timeout a one-word call tells whether the server is still there: if not, it is the server's trouble.
+**One item's trouble** (`localonly.ItemError`) must not hold up the rest: "The text is too long for the local model", "The local model took too long to answer", "The local model's answer can't be used". A broken reply gets one second try at once, unless policy or battery stops it by then. After a timeout a one-word call tells whether the server is still there: if not, it is the server's trouble.
 
 An action the owner pressed fails at once with the reason and queues nothing.
 
@@ -99,10 +99,10 @@ The setting goes with the text: the `config` record has a field of its own for i
 
 ## What is not protected
 
-Text can still reach a cloud model or an outside server this way. The guide's privacy page tells the owner the same:
+Text can still reach a cloud model or an outside server this way. The guide's privacy page tells the owner the same, except where another page is named:
 
 - **Already made or sent.** Summaries and their quotes, targets made from a message, titles of meetings; old chats and sessions; a turn or call that was running when the source was ticked. What a recipe put on a card before the tick. Text it kept in `state` is covered: it carries its source ([automations.md](automations.md)).
-- **Single values a recipe kept.** A number, a date, a time or a yes/no that a later run gets with `state.get()` carries no source, so an amount or a deadline read out of a message can reach a cloud `agent()` or `session()`. Cursors are such values, and counting them would stop recipes that send no text. `state.all()` has no such exception: it gives the keys too. (Not on the privacy page yet: the exception waits for the owner's word.)
+- **Single values a recipe kept.** A number, a date, a time or a yes/no that a later run gets with `state.get()` carries no source, so an amount or a deadline read out of a message can reach a cloud `agent()` or `session()`. Cursors are such values, and counting them would stop recipes that send no text. `state.all()` has no such exception: it gives the keys too. (The guide says this in [Automations: safety](../guide/features/automations-safety.md).)
 - **Given by the owner.** What the owner types or pastes, artifact comments, "remember" notes, and the owner's own sent messages (`get_writing_style`).
 - **Other servers.** Quick Connections, an automation's `mcp()` and `shell()` arguments, meeting-notes connectors on claude.ai.
 - **Hints.** A search that finds an idea or a transcript shows that a word occurs in it.

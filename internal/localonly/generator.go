@@ -59,7 +59,7 @@ func (g guard) generateLocal(ctx context.Context, ai config.AIConfig, system, us
 	run, stop := untilCancelled(ctx)
 	defer stop()
 	c := &localCall{
-		guard: g, run: run, url: ai.OllamaURL, model: ai.LocalOnly.Model, reply: reply,
+		guard: g, run: run, setting: ai.LocalOnly, url: ai.OllamaURL, model: ai.LocalOnly.Model, reply: reply,
 		gen: g.d.NewLocal(ai.OllamaURL, ai.LocalOnly.Model), system: system, user: user,
 	}
 	unlock, waited, err := c.loadAndLock()
@@ -206,6 +206,7 @@ func (r replyShape) accepts(text string) error {
 type localCall struct {
 	guard
 	run          context.Context // ends when the caller cancels, not at its deadline
+	setting      config.LocalOnlyConfig
 	url, model   string
 	gen          digest.Generator
 	reply        replyShape
@@ -260,9 +261,12 @@ func (c *localCall) generate(ctx context.Context) (string, *digest.Usage, error)
 	text, usage, err := c.try(ctx)
 	var item *ItemError
 	if errors.As(err, &item) && item.Kind == BadReply {
-		var second *digest.Usage
-		text, second, err = c.try(ctx)
-		usage = sum(usage, second)
+		// The first try can have taken minutes, and the Mac be unplugged since.
+		if err = c.available(c.run, c.setting); err == nil {
+			var second *digest.Usage
+			text, second, err = c.try(ctx)
+			usage = sum(usage, second)
+		}
 	}
 	if c.sent {
 		markSent(err)
