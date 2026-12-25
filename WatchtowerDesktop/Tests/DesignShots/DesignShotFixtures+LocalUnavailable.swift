@@ -43,7 +43,7 @@ enum LocalUnavailableShotFixtures {
         Sample(name: "wait", state: "server_down", text: down + since, choice: "wait"),
         Sample(name: "allowed", state: "ready", text: "Ready"),
         Sample(name: "first-30-minutes", state: "server_down", text: down + " · work goes to Claude or Codex from 14:50"),
-        Sample(name: "sending", state: "server_down", text: down + " · work has been going to Claude or Codex since 14:50", sentWeek: 14),
+        Sample(name: "sending", state: "server_down", text: down + " · since 14:50 work can go to Claude or Codex", sentWeek: 14),
         Sample(name: "back", state: "ready", text: "Ready", sentWeek: 14),
         Sample(name: "slow", state: "server_slow", text: "Local server is slow to answer" + since),
         Sample(name: "invalid", state: "server_invalid", text: "Local server gives no valid answer · work waits"),

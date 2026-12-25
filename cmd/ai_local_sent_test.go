@@ -49,7 +49,7 @@ const (
 	workWaits        = " · work waits"
 	waitingSince1420 = " · work has been waiting since 14:20"
 	goesFrom1450     = " · work goes to Claude or Codex from 14:50"
-	goingSince1450   = " · work has been going to Claude or Codex since 14:50"
+	canGoSince1450   = " · since 14:50 work can go to Claude or Codex"
 )
 
 func TestAILocalStatus_SendingTexts(t *testing.T) {
@@ -68,11 +68,14 @@ func TestAILocalStatus_SendingTexts(t *testing.T) {
 		"open, nothing sent yet": {todayAt(15, 20), func(t *testing.T, d *db.DB, now time.Time) {
 			saveOutage(t, d, since, now)
 			addSent(t, d, now.Add(-24*time.Hour), since.Add(-24*time.Hour)) // of another outage
-		}, goesFrom1450, goesFrom1450, false},
+		}, canGoSince1450, canGoSince1450, false},
+		"the count ends this second": {todayAt(14, 50), func(t *testing.T, d *db.DB, now time.Time) {
+			saveOutage(t, d, since, now)
+		}, canGoSince1450, canGoSince1450, false},
 		"sending": {todayAt(15, 20), func(t *testing.T, d *db.DB, now time.Time) {
 			saveOutage(t, d, since, now.Add(-2*time.Minute))
 			addSent(t, d, now.Add(-20*time.Minute), since)
-		}, goingSince1450, goingSince1450, true},
+		}, canGoSince1450, canGoSince1450, true},
 		"seen too long ago": {todayAt(15, 20), func(t *testing.T, d *db.DB, now time.Time) {
 			saveOutage(t, d, since, now.Add(-2*time.Minute-time.Second))
 			addSent(t, d, now.Add(-20*time.Minute), since)
@@ -109,7 +112,7 @@ func TestAILocalStatus_SendingTexts(t *testing.T) {
 					assert.Equal(t, reason+ending, st.Text)
 					assert.Equal(t, tc.sending, st.Sending)
 					from := ""
-					if ending == goesFrom1450 || ending == goingSince1450 {
+					if ending == goesFrom1450 || ending == canGoSince1450 {
 						from = todayAt(14, 50).UTC().Format(time.RFC3339)
 					}
 					assert.Equal(t, from, st.CloudFrom)
@@ -353,7 +356,7 @@ func TestAILocalStatus_AnotherProvider(t *testing.T) {
 			st := aiLocalStatus(t)
 			assert.True(t, st.CloudCapable)
 			assert.True(t, st.Sending)
-			assert.Equal(t, "Local server isn't running"+goingSince1450, st.Text)
+			assert.Equal(t, "Local server isn't running"+canGoSince1450, st.Text)
 		})
 	}
 }
@@ -364,9 +367,7 @@ func TestAILocalStatus_OutageFromYesterday(t *testing.T) {
 	aiLocalNow = func() time.Time { return now }
 	saveOutage(t, d, since, now)
 	from := since.Format("Jan 2") + ", 14:50"
-	assert.Equal(t, "Local server isn't running · work goes to Claude or Codex from "+from, aiLocalStatus(t).Text)
-	addSent(t, d, now, since)
-	assert.Equal(t, "Local server isn't running · work has been going to Claude or Codex since "+from, aiLocalStatus(t).Text)
+	assert.Equal(t, "Local server isn't running · since "+from+" work can go to Claude or Codex", aiLocalStatus(t).Text)
 }
 
 func TestAILocalStatus_OpensAfterMidnight(t *testing.T) {

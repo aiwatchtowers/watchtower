@@ -314,15 +314,17 @@ func (st *aiLocalStatusJSON) readChoice(file localOnlyFile, ai config.AIConfig) 
 }
 
 // goesToCloud is the end of the status line in an outage that goes on: from
-// when work goes to Claude or Codex, or since when it has.
+// when work goes to Claude or Codex, or, once the 30 minutes are over, since
+// when it can. Whether any went is only in Sending: the line says the same
+// before and after the first entry.
 func (st *aiLocalStatusJSON) goesToCloud(work localWork, ai config.AIConfig) string {
 	now, from := aiLocalNow(), work.outage.OpensAt()
 	st.CloudFrom = from.UTC().Format(time.RFC3339)
 	st.Sending = work.sent && work.outage.Open(now, ai.OllamaURL, ai.LocalOnly.Model)
-	if st.Sending {
-		return " · work has been going to Claude or Codex since " + sinceText(from, now)
+	if now.Before(from) {
+		return " · work goes to Claude or Codex from " + sinceText(from, now)
 	}
-	return " · work goes to Claude or Codex from " + sinceText(from, now)
+	return " · since " + sinceText(from, now) + " work can go to Claude or Codex"
 }
 
 // workWaitsText is the end of the status line while work waits; since is zero

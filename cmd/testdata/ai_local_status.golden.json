@@ -1,7 +1,7 @@
 {
   "sending": {
     "state": "model_missing",
-    "text": "Model isn't installed · work has been going to Claude or Codex since 14:50",
+    "text": "Model isn't installed · since 14:50 work can go to Claude or Codex",
     "waiting_since": "2030-03-10T09:20:00Z",
     "waiting_text": "",
     "held_images": 0,

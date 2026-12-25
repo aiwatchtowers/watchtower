@@ -19,7 +19,7 @@ final class LocalOnlyWireTests: XCTestCase {
     func testStatus() throws {
         let samples = try JSONDecoder().decode([String: LocalOnlyStatus].self, from: sample("ai_local_status"))
         var expected = LocalOnlyStatus(
-            state: "model_missing", text: "Model isn't installed · work has been going to Claude or Codex since 14:50",
+            state: "model_missing", text: "Model isn't installed · since 14:50 work can go to Claude or Codex",
             skippedWeek: 1, models: ["other:latest"], enabled: true, sources: ["slack", "email"], model: "qwen",
             server: "http://127.0.0.1:11434", onBattery: true, allowed: true, waitingText: "", workError: "", fileBroken: false,
             download: PullLine(
