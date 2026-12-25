@@ -502,6 +502,17 @@ func TestAILocalSent(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, `{"items":[]}`+"\n", out)
 	})
+	t.Run("a database without the table", func(t *testing.T) {
+		d, _ := aiLocalFixture(t, "")
+		_, err := d.Exec(`DROP TABLE ai_local_sent`)
+		require.NoError(t, err)
+		out, err := runAILocal(t, "sent", "--json")
+		require.NoError(t, err)
+		assert.Equal(t, `{"items":[]}`+"\n", out)
+		out, err = runAILocal(t, "sent")
+		require.NoError(t, err)
+		assert.Equal(t, "Nothing was sent to Claude or Codex in the last 30 days.\n", out)
+	})
 	t.Run("newest first, 30 days", func(t *testing.T) {
 		d, _ := aiLocalFixture(t, section(false))
 		aiLocalNow = func() time.Time { return now }
@@ -526,8 +537,8 @@ func TestAILocalSent(t *testing.T) {
 	})
 	t.Run("unreadable", func(t *testing.T) {
 		for name, damage := range map[string]func(t *testing.T, d *db.DB){
-			"no table": func(t *testing.T, d *db.DB) {
-				_, err := d.Exec(`DROP TABLE ai_local_sent`)
+			"another table of that name": func(t *testing.T, d *db.DB) {
+				_, err := d.Exec(`ALTER TABLE ai_local_sent RENAME COLUMN at TO sent_at`)
 				require.NoError(t, err)
 			},
 			"a damaged row": func(t *testing.T, d *db.DB) {

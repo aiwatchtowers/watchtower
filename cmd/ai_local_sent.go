@@ -78,5 +78,10 @@ func readLocalSent() ([]db.LocalSent, error) {
 		return nil, err
 	}
 	defer database.Close()
+	// The program can be newer than the daemon, which makes the table; without
+	// it nothing was sent.
+	if ok, err := database.HasTable("ai_local_sent"); err != nil || !ok {
+		return nil, err
+	}
 	return database.ListLocalSent(aiLocalNow().Add(-daemon.LocalStateKeep))
 }

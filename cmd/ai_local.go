@@ -435,8 +435,8 @@ func (st *aiLocalStatusJSON) readWork(cfg *config.Config, setting config.LocalOn
 		return work, nil
 	}
 	defer database.Close()
-	// Not a WorkError: the waiting work can be read, and the app shows an
-	// unreadable list by itself.
+	// Not a WorkError: the waiting work can be read. The app leaves out the
+	// line with the count, and Show with it; only stderr says why.
 	if err := st.readSent(database, &work); err != nil {
 		work.unread = true
 		stderrLogf("%v", err)
