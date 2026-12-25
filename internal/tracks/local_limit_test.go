@@ -28,6 +28,7 @@ type smallGenerator struct {
 	answered  []string
 	waitAfter int // answers before the model goes away, 0 for never
 	cloud     bool
+	refusal   error // what a refused prompt gets, too long when nil
 }
 
 func (g *smallGenerator) StaysLocal(context.Context) bool { return !g.cloud }
@@ -40,6 +41,9 @@ func (g *smallGenerator) Generate(_ context.Context, sys, user, _ string) (strin
 	topics := strings.Count(prompt, "\nTopic: ")
 	if g.maxTopics > 0 && topics > g.maxTopics || strings.Contains(prompt, poisonTopic) {
 		g.refused++
+		if g.refusal != nil {
+			return "", nil, "", g.refusal
+		}
 		return "", nil, "", &localonly.ItemError{Kind: localonly.TooLong}
 	}
 	g.answered = append(g.answered, prompt)
@@ -225,6 +229,47 @@ func TestLocalTooLong_UnsplittableTopicIsSkippedAtTheLimit(t *testing.T) {
 	w.gen.cloud = true
 	require.NoError(t, w.run())
 	assert.Greater(t, w.gen.refused, refused, "the cloud is offered every digest")
+}
+
+// A batch the local model gave no usable answer to is halved down to one digest
+// before anything is charged: the good channels around the bad one are read, and
+// only the bad one spends its attempts and is then skipped.
+func TestLocalFailedBatch_OnlyTheBadDigestIsCharged(t *testing.T) {
+	for _, kind := range []localonly.ItemKind{localonly.BadReply, localonly.TimedOut} {
+		t.Run(fmt.Sprint(kind), func(t *testing.T) {
+			w := newLocalWindow(t, 3)
+			w.addTopic("C2", poisonTopic)
+			w.gen.refusal = &localonly.ItemError{Kind: kind}
+
+			for attempt := 1; attempt <= 3; attempt++ {
+				w.gen.answered, w.gen.refused = nil, 0
+				require.NoError(t, w.run(), "attempt %d", attempt)
+				assert.Equal(t, 1, w.gen.timesAnswered("(C1)"))
+				assert.Equal(t, 1, w.gen.timesAnswered("(C3)"))
+				assert.Zero(t, w.gen.timesAnswered("(C2)"), "one digest is not split by its topics")
+				if attempt < 3 {
+					require.Len(t, w.failing(), 1)
+					assert.True(t, strings.HasPrefix(w.failing()[0], "C2@"))
+					assert.Equal(t, 1, retryDigestCount(t, w.db))
+				}
+			}
+			assert.Equal(t, 1, w.skipped())
+			assert.Zero(t, retryDigestCount(t, w.db))
+		})
+	}
+}
+
+// A cloud batch that fails is one call; the watermark waits for it, as ever.
+func TestCloudFailedBatch_IsNotSplit(t *testing.T) {
+	w := newLocalWindow(t, 3)
+	w.addTopic("C2", poisonTopic)
+	w.gen.cloud, w.gen.refusal = true, errBatchGenerator
+
+	require.ErrorContains(t, w.run(), "all 1 track batch(es) failed")
+
+	assert.Equal(t, 1, w.gen.refused)
+	assert.Empty(t, w.gen.answered)
+	assert.Empty(t, w.failing())
 }
 
 // Nothing but the topic that cannot be split: the watermark waits for its

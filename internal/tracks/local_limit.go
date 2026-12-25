@@ -13,15 +13,33 @@ import (
 	"watchtower/internal/prompts"
 )
 
-// A batch too long for the local model is asked again at once in halves, down
-// to one channel and then by its topics. Only what cannot be split has failed.
+// A batch the local model failed at is asked again at once in halves, down to
+// one digest; one too long for it also by the topics of a digest. Only what
+// cannot be split has failed.
 // A digest gets three attempts of the local model (ai_local_state): until then
 // it stays in the retry set, after the last one it is passed over and counted
 // as skipped. Cloud failures keep the attempts of the retry set itself.
 // internal/digest/local_limit.go does the same for channel digests.
 
-// smallerBatch returns what to ask the local model in place of a batch that is
-// too long for it, none when it cannot be made smaller.
+// partsAfter returns what to ask in place of a batch that failed with err, none
+// when the batch has failed for good. A cloud batch is never split.
+func partsAfter(err error, batch []digestEntry) [][]digestEntry {
+	if tooLongForLocal(err) || localonly.IsItemError(err) && digestsWithTopics(batch) > 1 {
+		return smallerBatch(batch)
+	}
+	return nil
+}
+
+func digestsWithTopics(batch []digestEntry) int {
+	n := 0
+	for _, e := range batch {
+		n += len(e.withTopics(e.topics).digests)
+	}
+	return n
+}
+
+// smallerBatch returns what to ask the local model in place of a batch it
+// failed at, none when it cannot be made smaller.
 func smallerBatch(batch []digestEntry) [][]digestEntry {
 	if mid := len(batch) / 2; mid > 0 {
 		return [][]digestEntry{batch[:mid], batch[mid:]}

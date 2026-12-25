@@ -829,8 +829,8 @@ type trackBatchResult struct {
 // runTrackBatches runs each AI batch sequentially (per-batch errors logged but
 // don't abort the run) and reports how many batches stored tracks, how many
 // failed, and the last failure — so an all-failed window can be surfaced as an
-// error instead of being stamped as a clean run with zero tracks. A batch too
-// long for the local model is replaced by its parts.
+// error instead of being stamped as a clean run with zero tracks. A batch the
+// local model failed at is replaced by its parts (partsAfter).
 func (p *Pipeline) runTrackBatches(ctx context.Context, batches [][]digestEntry, userID, userName string, from, to float64) trackBatchResult {
 	var res trackBatchResult
 	for i := 0; i < len(batches); i++ {
@@ -869,12 +869,10 @@ func (p *Pipeline) runTrackBatches(ctx context.Context, batches [][]digestEntry,
 				res.aborted = err
 				break
 			}
-			if tooLongForLocal(err) {
-				if parts := smallerBatch(batch); len(parts) > 0 {
-					batches = slices.Concat(batches[:i], parts, batches[i+1:])
-					i-- // the first part takes this place
-					continue
-				}
+			if parts := partsAfter(err, batch); len(parts) > 0 {
+				batches = slices.Concat(batches[:i], parts, batches[i+1:])
+				i-- // the first part takes this place
+				continue
 			}
 			res.failed++
 			res.lastErr = err
