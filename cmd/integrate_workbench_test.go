@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -18,6 +19,7 @@ import (
 	"watchtower/internal/devpack"
 	"watchtower/internal/harness"
 	"watchtower/internal/harness/codex"
+	"watchtower/internal/sessionagent"
 )
 
 // fakeWorkbenchClaude keeps the local-scope registrations per cwd and server
@@ -78,6 +80,7 @@ func useFakeWorkbenchClaude(t *testing.T) *fakeWorkbenchClaude {
 	prev := workbenchCommandRunner
 	workbenchCommandRunner = f.run
 	t.Cleanup(func() { workbenchCommandRunner = prev })
+	useCopilotBinary(t, "") // a status asks for every agent, never for this Mac's
 	return f
 }
 
@@ -359,6 +362,7 @@ func codexSkillPath(folder string) string {
 func TestIntegrateStatusJSON_HasCodexObjectAndKeepsClaudeKeys(t *testing.T) {
 	useFakeWorkbenchClaude(t)
 	useFakeCmdCodex(t)
+	useCopilotBinary(t, "/opt/acme/bin/copilot")
 	p := testWorkbench(t)
 	var out bytes.Buffer
 	if err := runWorkbenchInstall(context.Background(), &out, p); err != nil {
@@ -735,6 +739,7 @@ func TestIntegrateWorkbenchStatusJSON_PermissionWaitKey(t *testing.T) {
 func TestIntegrateStatusCompat(t *testing.T) {
 	useFakeWorkbenchClaude(t)
 	useFakeCmdCodex(t)
+	useCopilotBinary(t, "/opt/acme/bin/copilot")
 	p := testWorkbench(t)
 	var out bytes.Buffer
 	if err := runWorkbenchInstall(context.Background(), &out, p); err != nil {
@@ -755,6 +760,17 @@ func TestIntegrateStatusCompat(t *testing.T) {
 	var old workbenchStatusJSON
 	if err := json.Unmarshal(out.Bytes(), &old); err != nil {
 		t.Fatal(err)
+	}
+	// An agent set up by its launch flags follows them: ready with its CLI,
+	// with nothing to repair in the folder (its row has no old field).
+	if len(parts) != 3 {
+		t.Fatalf("agents[] = %+v", parts)
+	}
+	flagged := parts[2]
+	parts = parts[:2]
+	if flagged.ID != "copilot" || !flagged.Found || flagged.State != harness.PartReady || !flagged.Skill || flagged.MCP != nil ||
+		flagged.GroupPrompt != old.GroupPrompt || flagged.Summary == "" || flagged.RepairArgv == nil || len(flagged.RepairArgv) != 0 {
+		t.Fatalf("copilot part = %+v", flagged)
 	}
 	if len(parts) != 2 || parts[0].ID != string(devpack.WorkbenchAgent) || parts[1].ID != "codex" {
 		t.Fatalf("agents[] = %+v", parts)
@@ -789,6 +805,93 @@ func TestIntegrateStatusCompat(t *testing.T) {
 	}
 	if got != string(want) {
 		t.Fatalf("the pre-agents[] shape drifted:\n%s", got)
+	}
+}
+
+// useCopilotBinary makes bin the Copilot CLI this test finds, "" for none.
+// Its home is an empty folder of the test's, returned.
+func useCopilotBinary(t *testing.T, bin string) string {
+	t.Helper()
+	home := t.TempDir()
+	orig := launchArgsOverrides
+	t.Cleanup(func() { launchArgsOverrides = orig })
+	launchArgsOverrides = map[harness.ID]harness.Override{"copilot": {
+		Binary: func() (string, error) { return bin, nil },
+		Home:   func() string { return home },
+	}}
+	return home
+}
+
+// Every session agent has a row, whatever this command knows of it.
+func TestIntegrateStatus_EverySessionAgent(t *testing.T) {
+	useCopilotBinary(t, "")
+	var want, got []string
+	for _, a := range sessionagent.All() {
+		want = append(want, string(a.Kind()))
+	}
+	for _, p := range statusParts(context.Background(), devpack.WorkbenchStatus{}) {
+		got = append(got, p.ID)
+	}
+	if !slices.Equal(got, want) || !slices.Contains(got, "copilot") {
+		t.Fatalf("agents[] = %v, want %v", got, want)
+	}
+}
+
+// The user-level hook file never takes the agent away: a start writes a
+// missing one, and another tool's is a notice.
+func TestIntegrateStatus_LaunchFlagAgentHookFile(t *testing.T) {
+	for name, tc := range map[string]struct{ file, notice string }{
+		"absent":  {},
+		"foreign": {`{"version":1,"hooks":{"sessionStart":[]}}`, "was not written by Watchtower"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			useFakeWorkbenchClaude(t)
+			useFakeCmdCodex(t)
+			file := filepath.Join(useCopilotBinary(t, "/opt/acme/bin/copilot"), "hooks", "watchtower.json")
+			if tc.file != "" {
+				if err := os.MkdirAll(filepath.Dir(file), 0o700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(file, []byte(tc.file), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			var out bytes.Buffer
+			if err := runWorkbenchStatus(context.Background(), &out, testWorkbench(t), true); err != nil {
+				t.Fatal(err)
+			}
+			var st workbenchStatusJSON
+			if err := json.Unmarshal(out.Bytes(), &st); err != nil {
+				t.Fatal(err)
+			}
+			p := st.Agents[len(st.Agents)-1]
+			if p.ID != "copilot" || !p.Found || p.State != harness.PartReady ||
+				(p.Notice == "") != (tc.notice == "") || !strings.Contains(p.Notice, tc.notice) {
+				t.Fatalf("copilot part = %+v", p)
+			}
+			if raw, _ := os.ReadFile(file); string(raw) != tc.file {
+				t.Fatalf("status changed the hook file: %q", raw)
+			}
+		})
+	}
+}
+
+// Without its CLI, or the folder's skill, the row says so.
+func TestIntegrateStatus_LaunchFlagAgentAbsent(t *testing.T) {
+	useFakeWorkbenchClaude(t)
+	useFakeCmdCodex(t)
+	useCopilotBinary(t, "")
+	var out bytes.Buffer
+	if err := runWorkbenchStatus(context.Background(), &out, testWorkbench(t), true); err != nil {
+		t.Fatal(err)
+	}
+	var st workbenchStatusJSON
+	if err := json.Unmarshal(out.Bytes(), &st); err != nil {
+		t.Fatal(err)
+	}
+	last := st.Agents[len(st.Agents)-1]
+	if last.ID != "copilot" || last.Found || last.Skill || last.State != harness.PartAbsent {
+		t.Fatalf("copilot part = %+v", last)
 	}
 }
 

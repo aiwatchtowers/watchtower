@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -19,6 +20,7 @@ import (
 	"watchtower/internal/harness"
 	"watchtower/internal/harness/claude"
 	"watchtower/internal/harness/codex"
+	"watchtower/internal/sessionagent"
 	"watchtower/internal/workbenchmethod"
 )
 
@@ -587,6 +589,58 @@ func integrateRepairArgv(id harness.ID, wb int64) []string {
 	return nil
 }
 
+// statusParts is the row of every session agent, in the registry's order:
+// one of folder (the agents set up in the folder, by id), or for an agent
+// each start sets up itself a row that is ready as soon as its CLI is there,
+// with nothing to repair. Such an agent reads the folder's .claude/skills.
+func statusParts(ctx context.Context, st devpack.WorkbenchStatus, folder ...harness.WorkbenchPart) []harness.WorkbenchPart {
+	cfg, err := config.Load(flagConfig)
+	if err != nil {
+		cfg = nil // the agent's own lookup, without a configured path
+	}
+	e := launchEnv(cfg)
+	ctx, cancel := context.WithTimeout(ctx, harness.LoginShellTimeout) // for all lookups together
+	defer cancel()
+	e.LoginShell = &harness.LoginShellLimit{Ctx: ctx, Timeout: harness.LoginShellTimeout}
+	var parts []harness.WorkbenchPart
+	for _, a := range sessionagent.All() {
+		id := string(a.Kind())
+		if i := slices.IndexFunc(folder, func(p harness.WorkbenchPart) bool { return p.ID == id }); i >= 0 {
+			parts = append(parts, folder[i])
+			continue
+		}
+		p := harness.WorkbenchPart{ID: id, State: harness.PartAbsent,
+			Skill: st.Skill.State != devpack.StateMissing, GroupPrompt: st.GroupPrompt,
+			RepairArgv: []string{}}
+		if h, err := harness.Lookup(harness.ID(id)); err == nil {
+			p.Summary = h.Info().DisplayName + ": set up at each session start"
+			if bin, _ := h.Setup().Binary(e); bin != "" {
+				p.Found, p.State = true, harness.PartReady
+				p.Notice = foreignHooksNotice(ctx, h, e)
+			}
+		}
+		parts = append(parts, p)
+	}
+	return parts
+}
+
+// foreignHooksNotice is the warning for another tool's file where h's
+// user-level hook file goes; "" otherwise (a start repairs the rest).
+func foreignHooksNotice(ctx context.Context, h harness.Harness, e harness.Env) string {
+	hooks, ok := harness.As[harness.UserHooks](h)
+	if !ok {
+		return ""
+	}
+	if r, ok := hooks.(harness.LaunchHomes); ok {
+		home := r.ResolveLaunchHome(ctx, e)
+		e.LaunchHome = &home
+	}
+	if err := hooks.UserHooksInstalled(e); errors.Is(err, harness.ErrHooksForeign) {
+		return err.Error()
+	}
+	return ""
+}
+
 // legacyNotice is the warning for a folder set up under the old Projects
 // name; "" for any other.
 func legacyNotice(legacy bool, wb int64) string {
@@ -645,7 +699,7 @@ func runWorkbenchStatus(ctx context.Context, w io.Writer, p *db.Workbench, asJSO
 		enc := json.NewEncoder(w)
 		enc.SetIndent("", "  ")
 		return enc.Encode(workbenchStatusJSON{
-			Agents:      parts,
+			Agents:      statusParts(ctx, st, parts...),
 			WorkbenchID: p.ID, Folder: p.FolderPath,
 			Skill: string(st.Skill.State), SkillPath: st.Skill.Path,
 			Hook: st.Hook, StopHook: st.StopHook, MCP: st.MCP, ClaudeFound: st.CLIFound,
