@@ -47,7 +47,7 @@ func (Module) SessionLogFile(e harness.Env, sessionID, _ string) (string, bool, 
 		return homes
 	}
 	p, ok, err := locateSessionLog(homeDirIn(e, homes, holdsPlainLog), sessionID)
-	if _, override := e.Overrides[ID]; ok || err != nil || override {
+	if ok || err != nil || e.Overrides[ID].Home != nil {
 		return p, ok, err
 	}
 	own := recordedHomeIn(e.LaunchDir, sessionID, func() []string { return nil }, holdsPlainLog)
