@@ -160,20 +160,46 @@ func permittedRawSources(a *db.Automation, reg ToolRegistry) []string {
 
 // stateRead is the summary of a state.get() or state.all() step whose value can
 // hold text: rawReads reads the sources back, also in a resumed run, whose
-// value comes from its log and not from the state as it is now.
+// value comes from its log and not from the state as it is now. A Cut value is
+// the start of the JSON, kept as a string.
 type stateRead struct {
 	Value      any       `json:"value"`
 	RawSources *[]string `json:"raw_sources"`
+	Cut        bool      `json:"cut,omitempty"`
 }
 
 // finishStateRead closes step with v, the JSON the script gets. The value is cut
-// until the whole fits StepClipBytes.
+// until the whole fits StepClipBytes. ShownStepResult shows it.
 func finishStateRead(step *Step, v json.RawMessage, sources []string) {
 	summary := marshalForStep(stateRead{Value: v, RawSources: &sources})
-	for text := clipUTF8(string(v), StepClipBytes); len(summary) > StepClipBytes && text != ""; text = clipUTF8(text, len(text)/2) {
-		summary = marshalForStep(stateRead{Value: text, RawSources: &sources})
+	for text := string(v); len(summary) > StepClipBytes && text != ""; {
+		// A byte of JSON takes at most two inside a JSON string, so half of the
+		// excess never cuts too much.
+		text = clipUTF8(text, min(StepClipBytes, len(text)-(len(summary)-StepClipBytes+1)/2))
+		summary = marshalForStep(stateRead{Value: text, RawSources: &sources, Cut: true})
 	}
 	step.Finish(db.StepFinish{Status: StepOK, ResultSummary: summary})
+}
+
+// ShownStepResult is the result of s as its reader sees it: of a stateRead the
+// value alone. The app does the same (AutomationCardPresentation.shownResult).
+func ShownStepResult(s db.AutomationRunStep) string {
+	if s.Kind != StepKindState || s.Name == "set" {
+		return s.ResultSummary
+	}
+	var read struct {
+		Value      json.RawMessage `json:"value"`
+		RawSources *[]string       `json:"raw_sources"`
+		Cut        bool            `json:"cut"`
+	}
+	if json.Unmarshal([]byte(s.ResultSummary), &read) != nil || read.RawSources == nil {
+		return s.ResultSummary
+	}
+	var text string
+	if read.Cut && json.Unmarshal(read.Value, &text) == nil {
+		return text
+	}
+	return string(read.Value)
 }
 
 // stateStepRawSources are the sources a state step gave the script. One that

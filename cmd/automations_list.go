@@ -226,7 +226,7 @@ func printAutomationSteps(cmd *cobra.Command, steps []db.AutomationRunStep) {
 		if s.Error != "" {
 			fmt.Fprintf(w, " — %s", s.Error)
 		} else if s.ResultSummary != "" {
-			fmt.Fprintf(w, " — %s", s.ResultSummary)
+			fmt.Fprintf(w, " — %s", automations.ShownStepResult(s))
 		}
 		fmt.Fprintln(w)
 	}
@@ -345,7 +345,7 @@ func newAutomationStepsJSON(steps []db.AutomationRunStep) []automationStepJSON {
 	for _, s := range steps {
 		out = append(out, automationStepJSON{
 			ID: s.ID, RunID: s.RunID, Seq: s.Seq, Kind: s.Kind, Name: s.Name, ArgsJSON: s.ArgsJSON,
-			ResultSummary: s.ResultSummary, Status: s.Status, Auto: s.Auto, Permission: s.Permission,
+			ResultSummary: automations.ShownStepResult(s), Status: s.Status, Auto: s.Auto, Permission: s.Permission,
 			ActionID: s.ActionID, AskID: s.AskID, SessionID: s.SessionID, InputTokens: s.InputTokens,
 			OutputTokens: s.OutputTokens, TokensEstimated: s.TokensEstimated, ReportedCostUSD: s.ReportedCostUSD,
 			DurationMS: s.DurationMS, Error: s.Error, StartedAt: s.StartedAt, FinishedAt: s.FinishedAt,

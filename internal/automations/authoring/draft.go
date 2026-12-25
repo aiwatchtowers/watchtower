@@ -461,7 +461,7 @@ func dryRunOf(ctx context.Context, d *db.DB, rep *automations.DryRunReport) (*Dr
 	}
 	for _, s := range rep.Steps {
 		out.Steps = append(out.Steps, DraftStep{
-			Seq: s.Seq, Kind: s.Kind, Name: s.Name, Status: s.Status, Args: s.ArgsJSON, Result: s.ResultSummary,
+			Seq: s.Seq, Kind: s.Kind, Name: s.Name, Status: s.Status, Args: s.ArgsJSON, Result: automations.ShownStepResult(s),
 			Permission: s.Permission, Error: s.Error, Tokens: s.InputTokens + s.OutputTokens,
 		})
 	}

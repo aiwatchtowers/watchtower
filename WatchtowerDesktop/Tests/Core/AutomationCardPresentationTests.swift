@@ -274,6 +274,28 @@ final class AutomationCardPresentationTests: XCTestCase {
                        "⊘ list_jira_issues — needs jira:read@OPS")
     }
 
+    /// The sources kept beside a state value are the engine's: the owner sees the value.
+    func testStepLineShowsAStateValueAlone() {
+        func line(_ name: String, _ summary: String, kind: String = "state") -> String {
+            ACP.stepLine(AutomationRunStep(kind: kind, name: name, resultSummary: summary, status: "ok"))
+        }
+        func shows(_ value: String, for name: String, _ summary: String) {
+            XCTAssertEqual(line(name, summary), line(name, value))
+            XCTAssertTrue(line(name, summary).hasSuffix(" — " + value), line(name, summary))
+        }
+        shows(#""text""#, for: "get", #"{"value":"text","raw_sources":["email"]}"#)
+        shows(#"{"b":1.50,"a":"x \u003cb\u003e"}"#, for: "all",
+              #"{"value":{"b":1.50,"a":"x \u003cb\u003e"},"raw_sources":[]}"#)
+        shows(#"",\"raw_sources\":[""#, for: "get", #"{"value":",\"raw_sources\":[","raw_sources":["slack"]}"#)
+        shows(#"{"k":"xx"#, for: "all", #"{"value":"{\"k\":\"xx","raw_sources":["email","slack"],"cut":true}"#)
+
+        shows(#""1758000000.000100""#, for: "get", #""1758000000.000100""#)
+        shows(#"{"value":"before the update"}"#, for: "all", #"{"value":"before the update"}"#)
+        let looksLike = #"{"value":"x","raw_sources":["email"]}"#
+        shows(looksLike, for: "set", looksLike)
+        XCTAssertTrue(line("get", looksLike, kind: "tool").hasSuffix(looksLike))
+    }
+
     func testShellWarningOnlyWithShellEntries() {
         XCTAssertNil(ACP.shellWarning(permissions: ["llm:light", "gmail:read@*"]))
         XCTAssertNotNil(ACP.shellWarning(permissions: ["llm:light", #"shell:"make test""#]))
