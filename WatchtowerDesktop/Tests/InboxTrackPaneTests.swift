@@ -492,6 +492,40 @@ final class InboxTrackPaneTests: XCTestCase {
         XCTAssertEqual(row["instruction"] as String?, "watch the refund decision")
     }
 
+    /// **Edit** of a bound track is off until its recipe is read, in the watch's
+    /// section and in the one shown before it; an unbound track has no recipe to
+    /// read and stays editable (testCustomTrackControlsOnTheCard).
+    func testEditIsOffUntilTheRecipeIsRead() async throws {
+        let bound = try bind(try track(custom: true), to: 42)
+        let state = Box(TrackCardState(track: bound))
+        func section(_ model: WatchTrackControls) -> WatchTrackSection {
+            WatchTrackSection(watch: model, state: state.binding) { _ in }
+        }
+        let before = CustomTrackControlsSection(track: bound, controls: RecordingCustomTrackControls(), state: state.binding) {}
+        XCTAssertTrue(try before.inspect().find(button: "Edit").isDisabled(), "its controls are not built yet")
+        state.value.editingInstruction = true
+        XCTAssertThrowsError(try before.inspect().find(ViewType.TextField.self), "an editor left open closes")
+        state.value.editingInstruction = false
+
+        let model = watch(bound, runner: FakeCLIRunner(stdout: Self.watchJSON()))
+        XCTAssertTrue(try section(model).inspect().find(button: "Edit").isDisabled(), "not read yet")
+        state.value.editingInstruction = true
+        XCTAssertThrowsError(try section(model).inspect().find(ViewType.TextField.self))
+        state.value.editingInstruction = false
+
+        let failed = watch(bound, runner: FakeCLIRunner(error: CLIRunnerError.nonZeroExit(code: 1, stderr: "no such automation")))
+        await failed.load()
+        XCTAssertTrue(try section(failed).inspect().find(button: "Edit").isDisabled(), "the read failed")
+        XCTAssertNoThrow(try section(failed).inspect().find(text: "no such automation"))
+
+        // The card still shows the track's column; the editor starts from the recipe.
+        await model.load()
+        try section(model).inspect().find(button: "Edit").tap()
+        XCTAssertTrue(state.value.editingInstruction)
+        XCTAssertEqual(state.value.instruction, "watch the refund decision")
+        XCTAssertEqual(model.instructionDraft, "watch the refund owner")
+    }
+
     /// A watch changed in the chat: the instruction is read-only, with the
     /// line and **Edit in Chat** on its recipe.
     func testEditedWatchShowsEditInChat() async throws {
