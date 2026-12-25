@@ -315,7 +315,7 @@ final class StreamDeckApprovalTests: XCTestCase {
         let disputed = try XCTUnwrap(cases.first { $0.name.contains("disputed") })
         let ask = try await fileReview(disputed.docType, review: disputed.row)
         let entries = try await drawer(ask).disputes
-        for entry in entries { await try drawer(ask).pick(entry.item.key, reviewerRight: false) }
+        for entry in entries { _ = await try drawer(ask).pick(entry.item.key, reviewerRight: false).value }
         let left = try await drawer(ask).unpickedDisputeCount
         XCTAssertEqual(entries.count, 1)
         XCTAssertEqual(left, 0)
@@ -676,13 +676,11 @@ final class StreamDeckApprovalTests: XCTestCase {
         }
         pool.asyncWriteWithoutTransaction { _ in writer.wait() }
         let saved = expectation(description: "saved")
-        open.keepReported(Self.words) {
-            await open.mark("bs1", .comment, body: Self.words)
-            // Runs after the field's report is taken back.
-            Task { @MainActor in
-                readers.open()
-                saved.fulfill()
-            }
+        let write = open.saveComment("bs1", body: Self.words)
+        Task {
+            _ = await write.value
+            readers.open()
+            saved.fulfill()
         }
         try await assertRefusedAsUnfinished(ask, "the writer is held", gates: [writer, readers])
         XCTAssertTrue(vm.asks.hasUnsavedComment(askID: ask))

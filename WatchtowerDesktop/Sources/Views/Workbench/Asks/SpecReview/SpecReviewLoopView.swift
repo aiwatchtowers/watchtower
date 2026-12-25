@@ -41,6 +41,7 @@ struct SpecReviewLoopView: View {
                 unanswered
                 fixed
                 SpecReviewMarginCommentList(model: model)
+                SpecReviewStrandedComments(model: model)
                 CommentTextEditor(
                     text: Binding(get: { model.note }, set: { model.note = $0 }),
                     draftKey: model.ask.id,
@@ -99,7 +100,9 @@ struct SpecReviewLoopView: View {
     private var fixed: some View {
         let fixes = model.fixes
         if !fixes.isEmpty {
-            DisclosureGroup(isExpanded: $fixesExpanded) {
+            // A Reopen comment that could not be stored is never folded away.
+            let failed = fixes.contains { model.failedComment($0.item.key) != nil }
+            DisclosureGroup(isExpanded: Binding(get: { fixesExpanded || failed }, set: { fixesExpanded = $0 })) {
                 VStack(alignment: .leading, spacing: Spacing.small) {
                     ForEach(fixes, id: \.item.key) { SpecReviewFixRow(model: model, entry: $0) }
                 }
@@ -192,14 +195,27 @@ struct SpecReviewDisputeCard: View {
             case .viewed, nil:
                 VStack(alignment: .leading, spacing: Spacing.small) {
                     CommentTextEditor(
-                        text: $comment,
+                        text: Binding(
+                            get: { model.keptComment(key)?.text ?? comment },
+                            set: { if model.keptComment(key) == nil { comment = $0 } else { model.editFailedComment(key, text: $0) } }
+                        ),
                         placeholder: unanswered ? "Comment for the author (optional, goes with Fix)"
                             : "Comment for the author (optional, goes with Reviewer is right)",
                         minHeight: CommentTextEditor.formMinHeight,
                         maxHeight: CommentTextEditor.formMaxHeight
                     )
-                    .reportsUnsavedComment(comment, askID: model.ask.id, to: model.asks)
+                    .disabled(model.keptComment(key) != nil && model.failedComment(key) == nil)
+                    // A pick's own words count until they are stored (`SpecReviewMarkWrites`).
+                    .reportsUnsavedComment(model.keptComment(key) == nil ? comment : "", askID: model.ask.id, to: model.asks)
+                    SpecReviewCommentError(model: model, key: key)
                     HStack(spacing: Spacing.regular) {
+                        if model.failedComment(key) != nil {
+                            Button("Cancel") {
+                                comment = ""
+                                model.discardFailedComment(key)
+                            }
+                            .buttonStyle(.kitQuiet)
+                        }
                         ForEach(SpecReviewCardActions.buttons(for: unanswered ? .unanswered : .dispute), id: \.self) {
                             button($0, key: key)
                         }
@@ -217,14 +233,14 @@ struct SpecReviewDisputeCard: View {
         case .reviewerRight, .fix:
             Button(button == .fix ? "Fix" : "Reviewer is right") {
                 ComposedText.commit()
-                let body = comment
-                model.keepReported(body) { await model.pick(key, reviewerRight: true, body: body) }
+                comment = model.keptComment(key)?.text ?? comment
+                model.pick(key, reviewerRight: true, body: comment)
             }
             .buttonStyle(.kitSecondary)
             .help("The author must fix it")
         case .authorRight, .skip:
             Button(button == .skip ? "Skip" : "Author is right") {
-                Task { await model.pick(key, reviewerRight: false) }
+                model.pick(key, reviewerRight: false)
             }
             .buttonStyle(.kitSecondary)
             .help("Keep the document as it is")
@@ -273,6 +289,8 @@ struct SpecReviewFixRow: View {
             }
             if editing {
                 editor
+            } else if model.failedComment(key) != nil {
+                SpecReviewFailedCommentEditor(model: model, key: key, placeholder: Self.placeholder, saveTitle: "Reopen")
             } else if model.marks[key]?.state == .comment {
                 VStack(alignment: .leading, spacing: Spacing.tight) {
                     HStack(spacing: Spacing.regular) {
@@ -313,11 +331,13 @@ struct SpecReviewFixRow: View {
         .background(Fill.rest, in: RoundedRectangle(cornerRadius: Radius.row))
     }
 
+    private static let placeholder = "What is wrong with the fix?"
+
     private var editor: some View {
         VStack(alignment: .leading, spacing: Spacing.small) {
             CommentTextEditor(
                 text: $text,
-                placeholder: "What is wrong with the fix?",
+                placeholder: Self.placeholder,
                 focusOnAppear: true,
                 minHeight: CommentTextEditor.formMinHeight,
                 maxHeight: CommentTextEditor.formMaxHeight,
@@ -337,8 +357,8 @@ struct SpecReviewFixRow: View {
 
     private func save() {
         ComposedText.commit()
-        let body = text
-        let key = entry.item.key
-        model.keepReported(body) { if await model.reopen(key, body: body) { editing = false } }
+        guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        model.reopen(entry.item.key, body: text)
+        editing = false
     }
 }

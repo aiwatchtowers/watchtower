@@ -75,7 +75,7 @@ final class UnsavedCommentReportTests: XCTestCase {
         var saves: String?
         /// A mark the item needs before the field is offered.
         var mark: String?
-        /// Its text outlives the view (the screen's model keeps it).
+        /// Its text outlives the view (the screen's model or the drawer keeps it).
         var outlivesView = false
     }
 
@@ -115,6 +115,8 @@ final class UnsavedCommentReportTests: XCTestCase {
             // Saved, or cleared where nothing is saved.
             var (screen, editor) = try await open(field)
             try await assertTyping(in: editor, field.name)
+            // The drawer's composer counts at once: its button is drawn a turn later.
+            await turns(screen)
             if let saves = field.saves {
                 try press(saves, in: try XCTUnwrap(editor.window))
             } else {
@@ -132,8 +134,10 @@ final class UnsavedCommentReportTests: XCTestCase {
             screen.show(EmptyView())
             if field.outlivesView {
                 let gone = await settles(turns: 200) { !asks.hasUnsavedComment(askID: askID) }
-                XCTAssertFalse(gone, "\(field.name): the text is still in the screen's model")
+                XCTAssertFalse(gone, "\(field.name): the text is still kept")
                 screen.model?.setThreadDraft(SpecReviewThreadKey.documentKey, "")
+                asks.closeDrawer(projectID: projectID)
+                XCTAssertFalse(asks.hasUnsavedComment(askID: askID), field.name)
             } else {
                 let gone = await settles { !asks.hasUnsavedComment(askID: askID) }
                 XCTAssertTrue(gone, "\(field.name): the view is gone")
@@ -186,6 +190,7 @@ final class UnsavedCommentReportTests: XCTestCase {
             type(words, into: editor)
             let typed = await settles { asks.hasUnsavedComment(askID: askID) }
             XCTAssertTrue(typed, field.name)
+            await turns(screen)
             PopoverWindows.clickOutside()
             await turns(screen)
             XCTAssertNil(PopoverWindows.last, "\(field.name): closed")
@@ -196,6 +201,7 @@ final class UnsavedCommentReportTests: XCTestCase {
             XCTAssertTrue(restored, "\(field.name): the words are back")
             XCTAssertTrue(asks.hasUnsavedComment(askID: askID), field.name)
             screen.close()
+            asks.closeDrawer(projectID: projectID)
         }
     }
 
@@ -224,7 +230,7 @@ final class UnsavedCommentReportTests: XCTestCase {
 
     /// The screen goes away while the write waits: the comment still counts until the write returns, and no longer.
     func testAScreenClosedDuringTheWriteCountsUntilItEnds() async throws {
-        for field in markFields + Self.fields.filter({ $0.name == "dispute" || $0.name == "confirmed fix" }) {
+        for field in savedFields {
             let (screen, editor) = try await open(field)
             type(words, into: editor)
             let writer = HeldWriter(pool)
@@ -242,32 +248,62 @@ final class UnsavedCommentReportTests: XCTestCase {
         }
     }
 
-    func testAFailedMarkWriteEndsTheReport() async throws {
-        for field in markFields {
+    /// The write fails while the owner is on another page: the item's editor is open with the words and the reason
+    /// when they come back. **Cancel** there drops them; a save that works stores them.
+    func testAFailedWriteOpensTheEditorWithTheWords() async throws {
+        for (field, stores) in savedFields.flatMap({ [($0, false), ($0, true)] }) {
+            let name = "\(field.name), \(stores ? "saved again" : "cancelled")"
             let (screen, editor) = try await open(field)
+            let model = try XCTUnwrap(screen.model)
             type(words, into: editor)
-            try await pool.write { d in
-                for event in ["INSERT", "UPDATE"] {
-                    try d.execute(sql: """
-                        CREATE TRIGGER refuse_mark_\(event) BEFORE \(event) ON spec_review_marks
-                        BEGIN SELECT RAISE(ABORT, 'refused'); END
-                        """)
-                }
-            }
+            try await refuseMarks()
             let writer = HeldWriter(pool)
             defer { writer.release() }
             try await saveWhileHeld(field, editor, in: screen)
+            screen.show(EmptyView())
+            await turns()
+            XCTAssertTrue(asks.hasUnsavedComment(askID: askID), "\(name): another page")
 
             writer.release()
+            let failed = await settles { model.lastError?.hasPrefix("Could not save the mark") == true }
+            XCTAssertTrue(failed, name)
+            await turns()
+            XCTAssertTrue(asks.hasUnsavedComment(askID: askID), "\(name): not stored")
+            try await allowMarks()
+            screen.show(try field.view(self, model))
+            let again = try await textField(in: screen.window)
+            XCTAssertEqual(again.string, words, name)
+            try press(stores ? try XCTUnwrap(field.saves) : "Cancel", in: screen.window)
             let ended = await settles { !asks.hasUnsavedComment(askID: askID) }
-            XCTAssertTrue(ended, field.name)
-            XCTAssertEqual(screen.model?.lastError?.hasPrefix("Could not save the mark"), true, field.name)
-            try await pool.write { d in
-                for event in ["INSERT", "UPDATE"] { try d.execute(sql: "DROP TRIGGER refuse_mark_\(event)") }
-            }
+            XCTAssertTrue(ended, name)
+            XCTAssertNil(model.lastError, name)
+            let stored = try await storedBody(key(of: field))
+            XCTAssertEqual(stored, stores ? words : field.mark.map { _ in "" }, name)
+            let first = first(in: screen.hosting) { (view: NSTextView) in view.isEditable }
+            XCTAssertNotEqual(first?.string, words, "\(name): the words left the field")
             screen.close()
         }
     }
+
+    private func refuseMarks() async throws {
+        try await pool.write { d in
+            for event in ["INSERT", "UPDATE"] {
+                try d.execute(sql: """
+                    CREATE TRIGGER refuse_mark_\(event) BEFORE \(event) ON spec_review_marks
+                    BEGIN SELECT RAISE(ABORT, 'refused'); END
+                    """)
+            }
+        }
+    }
+
+    private func allowMarks() async throws {
+        try await pool.write { d in
+            for event in ["INSERT", "UPDATE"] { try d.execute(sql: "DROP TRIGGER refuse_mark_\(event)") }
+        }
+    }
+
+    /// The four fields whose **Save** writes a mark.
+    private var savedFields: [Field] { Self.fields.filter { ["picked side", "finding", "dispute", "confirmed fix"].contains($0.name) } }
 
     /// The two editors that close before their mark is written.
     private var markFields: [Field] { Self.fields.filter { $0.name == "picked side" || $0.name == "finding" } }

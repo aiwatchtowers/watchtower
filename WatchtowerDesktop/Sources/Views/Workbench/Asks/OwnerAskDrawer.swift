@@ -514,6 +514,7 @@ struct OwnerAskDrawer: View {
         specReview = model
         showClassic = model.row == nil
         specReviewLoadedFor = ask.id
+        await model.followMarkWrites()
         await model.followReviewer()
     }
 
