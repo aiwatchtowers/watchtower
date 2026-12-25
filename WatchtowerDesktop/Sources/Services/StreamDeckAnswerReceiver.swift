@@ -184,6 +184,8 @@ final class StreamDeckAnswerReceiver {
         }
         try use(envelope.nonce)
         func recheck() -> Refusal? {
+            // Turned off since, or off and on: that key signs nothing any more.
+            guard keys.keyID == envelope.key else { return .off }
             do throws(Refused) {
                 try checkAgeAndLock(envelope)
                 return nil

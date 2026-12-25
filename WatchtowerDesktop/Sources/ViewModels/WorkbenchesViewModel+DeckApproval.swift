@@ -8,9 +8,9 @@ extension WorkbenchesViewModel {
     /// margin comments, note, Fix texts and delivery. Refuses when the review
     /// is not ready for the deck, or when a comment on it is not finished:
     /// the answer closes the drawer, and that text would be lost. The drawer
-    /// then says why. `recheck` is the receiver's own last check (age, lock),
-    /// run once the reads and the Fix writes are done; its refusal shows
-    /// nothing. Nil = handed to `answerQuick`, which reports its own failures.
+    /// then says why. `recheck` is the receiver's own last check (switch, age,
+    /// lock), run once the reads and the Fix writes are done; its refusal
+    /// shows nothing. Nil = handed to `answerQuick`, which reports its own failures.
     ///
     /// The caller has verified the message; `ask` is as stored.
     func approveFromDeck(
@@ -34,7 +34,7 @@ extension WorkbenchesViewModel {
         await model.load()
         guard model.lastError == nil else { return refuse(.readFailed, openHere) }
         guard SpecReviewLoop.readyForDeck(docType: ask.docType, row: model.row),
-              !model.needsApproveConfirm, model.answerBlocker == nil else {
+              model.row?.resultUnreadable != true, !model.needsApproveConfirm, model.answerBlocker == nil else {
             return refuse(.notApprovable, openHere)
         }
 
@@ -49,12 +49,17 @@ extension WorkbenchesViewModel {
             asks.hasUnsavedComment(askID: ask.id) || model.fixDrafts.values.contains(where: \.isDrafting)
         }
         if unsavedBeforeLoad || hasUnfinished() { return refuseUnfinished() }
-        guard await model.flushFixDrafts() else {
-            return refuse(.commentNotSaved, "a Fix comment could not be saved.")
-        }
+        let fixNotSaved = "a Fix comment could not be saved."
+        guard await model.flushFixDrafts() else { return refuse(.commentNotSaved, fixNotSaved) }
         if let refusal = recheck() { return refusal }
-        // The last look: nothing may suspend between it and the answer.
+        // The last look: nothing may suspend between it and the call of
+        // `answerQuick`. That one reads and writes on its own, as for the Mac.
         if isComposing() || hasUnfinished() { return refuseUnfinished() }
+        // The saves above close every field, so words here came during them.
+        let hasUnsavedFix = model.fixDrafts.values.contains {
+            !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        }
+        if hasUnsavedFix { return refuse(.commentNotSaved, fixNotSaved) }
         await answerQuick(ask, with: model.answer(verdict: .approved))
         return nil
     }

@@ -337,6 +337,18 @@ final class StreamDeckApprovalTests: XCTestCase {
         }
     }
 
+    /// The reviewer's result: the Mac shows nothing of an unreadable one, so
+    /// the owner looks first. None at all is a review that found nothing.
+    func testAnUnreadableResultIsNotApproved() async throws {
+        let ask = try await fileReview("spec", review: Review())
+        for result in ["not json", #"{"blind_spots":"none"}"#] {
+            try await execute("UPDATE spec_reviews SET result = ? WHERE ask_id = ?", [result, ask])
+            try await assertRefused(try press(ask, docType: "spec"), .notApprovable, sentence: Self.openHere, result)
+        }
+        try await execute("UPDATE spec_reviews SET result = '' WHERE ask_id = ?", [ask])
+        try await assertApproved(try press(ask, docType: "spec"), "no result")
+    }
+
     func testAgent07_ReviewBadMACWritesNothing() async throws {
         let ask = try await fileReview("spec", review: Review())
         let other = try await fileReview("spec", review: Review())
@@ -440,14 +452,42 @@ final class StreamDeckApprovalTests: XCTestCase {
         try await assertApproved(try press(pressed, docType: "spec"))
         XCTAssertEqual(statusWhenTyped, "answered")
 
+        XCTAssertNil(threads.fixDrafts[fixKey("da1", pressed)], "the Fix text is saved")
+        try await assertSameAnswer(
+            pressed, as: clicked, typed: clickedBytes, holding: ["Which hour?", "Go on", "Still open for me", Self.words])
+    }
+
+    /// The same for a design, which the classic drawer shows.
+    func testProj12_DeckApproveOfADesignStoresTheClassicDrawersAnswer() async throws {
+        let (clicked, pressed) = (try await fileReview(), try await fileReview())
+        let anchor = CommentAnchor(quote: "at night", prefix: "The gate closes ", suffix: ".", heading: "Fence")
+        let comment = OwnerAskCommentDraft(anchor: anchor, body: "Which hour?")
+        for ask in [clicked, pressed] {
+            vm.asks.editDraft(ask) {
+                $0.comments = [comment]
+                $0.note = "Go on"
+            }
+        }
+        let stored = try await vm.asks.storedAsk(askID: clicked, projectID: project)
+        let delivery = await vm.asks.answer(try XCTUnwrap(stored), verdict: .approved)
+        XCTAssertEqual(delivery, .submitted)
+        let clickedBytes = process.inputs
+        XCTAssertEqual(clickedBytes.count, 2, "one paste and its Return")
+
+        try await assertApproved(try press(pressed))
+        try await assertSameAnswer(pressed, as: clicked, typed: clickedBytes, holding: ["Which hour?", "Go on"])
+    }
+
+    /// `pressed` holds the answer `clicked` holds, with `texts` in it, and its
+    /// line was typed after `clickedBytes` and differs only in the number.
+    private func assertSameAnswer(
+        _ pressed: Int64, as clicked: Int64, typed clickedBytes: [[UInt8]], holding texts: [String]
+    ) async throws {
         let (clickedRow, pressedRow) = (try await row(clicked), try await row(pressed))
         XCTAssertEqual(pressedRow["answer"], clickedRow["answer"])
         XCTAssertEqual(pressedRow["status"], clickedRow["status"])
         let answer = try XCTUnwrap(pressedRow["answer"].flatMap(String.fromDatabaseValue))
-        for text in ["Which hour?", "Go on", "Still open for me", Self.words] {
-            XCTAssertTrue(answer.contains(text), "\(text): \(answer)")
-        }
-        XCTAssertNil(threads.fixDrafts[fixKey("da1", pressed)], "the Fix text is saved")
+        for text in texts { XCTAssertTrue(answer.contains(text), "\(text): \(answer)") }
         XCTAssertEqual(vm.asks.answerNotices[pressed]?.text, vm.asks.answerNotices[clicked]?.text)
         let expected = try XCTUnwrap(String(bytes: clickedBytes[0], encoding: .utf8))
             .replacingOccurrences(of: "#\(clicked) ", with: "#\(pressed) ")
@@ -611,42 +651,55 @@ final class StreamDeckApprovalTests: XCTestCase {
         try await assertApproved(try press(ask, docType: "spec"), "all finished")
     }
 
+    /// Holds database blocks until it is opened; it then lets every one pass.
+    private final class Gate: Sendable {
+        private let semaphore = DispatchSemaphore(value: 0)
+
+        func open() { semaphore.signal() }
+
+        func wait() {
+            semaphore.wait()
+            semaphore.signal()
+        }
+    }
+
     /// A comment whose write is still under way counts, also when that write
     /// ends during the load: the review was read before it.
     func testACommentStillBeingSavedStopsTheApproval() async throws {
         let ask = try await fileReview("spec", review: Review())
         let open = try await drawer(ask)
-        let writer = DispatchSemaphore(value: 0)
         let pool = try XCTUnwrap(pool)
+        let (writer, readers) = (Gate(), Gate())
+        defer {
+            writer.open()
+            readers.open()
+        }
         pool.asyncWriteWithoutTransaction { _ in writer.wait() }
         let saved = expectation(description: "saved")
-        // Every reader is taken while the writer goes on, so the load waits for the comment's write.
-        let readers = DispatchSemaphore(value: 0)
-        let count = pool.configuration.maximumReaderCount
         open.keepReported(Self.words) {
             await open.mark("bs1", .comment, body: Self.words)
             // Runs after the field's report is taken back.
             Task { @MainActor in
-                (0..<count).forEach { _ in readers.signal() }
+                readers.open()
                 saved.fulfill()
             }
         }
-        try await assertRefusedWhileWriting(ask, "the writer is held")
+        try await assertRefusedAsUnfinished(ask, "the writer is held", gates: [writer, readers])
         XCTAssertTrue(vm.asks.hasUnsavedComment(askID: ask))
 
+        // Every reader is taken before the writer goes on, so the load waits for the comment's write.
         mac.onCommit = {
-            let taken = DispatchSemaphore(value: 0)
-            for _ in 0..<count {
+            let taken = DispatchGroup()
+            for _ in 0..<pool.configuration.maximumReaderCount {
+                taken.enter()
                 pool.asyncRead { _ in
-                    taken.signal()
+                    taken.leave()
                     readers.wait()
                 }
             }
-            (0..<count).forEach { _ in taken.wait() }
-            writer.signal()
+            taken.notify(queue: .global()) { writer.open() }
         }
-        try await assertRefused(
-            try press(ask, docType: "spec"), .commentOpen, sentence: Self.unfinished, "saved during the load")
+        try await assertRefusedAsUnfinished(ask, "saved during the load", gates: [writer, readers])
         await fulfillment(of: [saved], timeout: 10)
         XCTAssertFalse(vm.asks.hasUnsavedComment(askID: ask))
         mac.onCommit = nil
@@ -657,9 +710,20 @@ final class StreamDeckApprovalTests: XCTestCase {
         XCTAssertTrue(answer.contains(Self.words), answer)
     }
 
-    private func assertRefusedWhileWriting(_ ask: Int64, _ name: String, line: UInt = #line) async throws {
-        try await assertRefused(
-            try press(ask, docType: "spec"), .commentOpen, sentence: Self.unfinished, name, line: line)
+    /// A press that waits for a held gate, which only a broken check does,
+    /// fails here; the gates then open, so the test ends.
+    private func assertRefusedAsUnfinished(_ ask: Int64, _ name: String, gates: [Gate], line: UInt = #line) async throws {
+        let message = try press(ask, docType: "spec")
+        let ended = expectation(description: name)
+        let pressing = Task {
+            defer { ended.fulfill() }
+            try await assertRefused(message, .commentOpen, sentence: Self.unfinished, name, line: line)
+        }
+        if await XCTWaiter().fulfillment(of: [ended], timeout: 10) != .completed {
+            XCTFail("\(name): the press waits for the held database", line: line)
+            gates.forEach { $0.open() }
+        }
+        try await pressing.value
     }
 
     func testAComposedNoteGoesWithTheApproval() async throws {
@@ -698,6 +762,34 @@ final class StreamDeckApprovalTests: XCTestCase {
         XCTAssertEqual(threads.fixDrafts[fixKey("da1", ask)]?.text, Self.words, "the text stays in its field")
     }
 
+    /// A Fix the owner started while the others were being saved: its words
+    /// are ready, but no write took them.
+    func testAFixWrittenDuringTheSavesStopsTheApproval() async throws {
+        let ask = try await fileReview("spec", review: Review())
+        typeFix("da1", on: ask)
+        let late = fixKey("bs1", ask)
+        // Runs inside the write of `da1`, so before the approval goes on.
+        let started = DatabaseFunction("late_fix", argumentCount: 0) { [threads] _ in
+            Task { @MainActor in
+                threads?.fixDrafts[late] = SpecReviewFixDraft(text: Self.words, ownerTyped: true, isDrafting: false)
+            }
+            return nil
+        }
+        try await pool.write { d in
+            d.add(function: started)
+            try d.execute(sql: """
+                CREATE TEMP TRIGGER late_fix_trigger AFTER INSERT ON main.spec_review_marks BEGIN SELECT late_fix(); END
+                """)
+        }
+        try await assertRefused(try press(ask, docType: "spec"), .commentNotSaved, sentence: Self.notSaved)
+        XCTAssertNil(threads.fixDrafts[fixKey("da1", ask)], "the first one is saved")
+        XCTAssertEqual(threads.fixDrafts[late]?.text, Self.words, "the text stays in its field")
+
+        try await execute("DROP TRIGGER late_fix_trigger")
+        try await assertApproved(try press(ask, docType: "spec"), "a new press saves it")
+        XCTAssertNil(threads.fixDrafts[late])
+    }
+
     // MARK: - Time
 
     func testAgeAndLockAreCheckedAgainAfterTheLoad() async throws {
@@ -706,6 +798,18 @@ final class StreamDeckApprovalTests: XCTestCase {
         try await assertRefused(try press(ask), .old, "too old after the load")
         mac.duringTheLoad { [mac] in mac.locked = true }
         try await assertRefused(try press(ask), .locked, "locked during the load")
+    }
+
+    func testTheSwitchIsCheckedAgainAfterTheLoad() async throws {
+        let ask = try await fileReview()
+        mac.duringTheLoad { [keys] in keys?.turnOff() }
+        try await assertRefused(try press(ask), .off, "turned off during the load")
+        try keys.turnOn()
+        mac.duringTheLoad { [keys] in
+            keys?.turnOff()
+            do { try keys?.turnOn() } catch { XCTFail("\(error)") }
+        }
+        try await assertRefused(try press(ask), .off, "off and on: the press's key is gone")
     }
 
     func testTheNextAnswerClearsTheSentence() async throws {
