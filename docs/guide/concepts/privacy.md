@@ -167,7 +167,7 @@ To turn the cache off for the Ollama app:
 
 If you start Ollama yourself with `ollama serve`, set `OLLAMA_KV_CACHE_DISK_SIZE=0` for that command.
 
-From then on Ollama writes no new cache files. Files that are already there may stay. To remove them, quit Ollama first, then delete the folder `~/Library/Caches/ollama`. Your models are in another folder, `~/.ollama/models`.
+From then on Ollama writes no new cache files. Do not count on it to remove the files that are already there: in our test they stayed. To remove them, quit Ollama first, then delete the folder `~/Library/Caches/ollama`. Your models are in another folder, `~/.ollama/models`.
 
 ### What this does not protect
 <!-- learn: none -->
