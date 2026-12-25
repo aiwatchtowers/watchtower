@@ -74,11 +74,6 @@ final class OnboardingAgentPathConfigTests: XCTestCase {
         )
     }
 
-    /// A `!!binary` value Go cannot read as text refuses the write, under
-    /// any key, naming it: base64 Go refuses (Yams decodes past the stray
-    /// character, so a malformed `ai.background_runs` would turn into
-    /// `allowed`), and bytes no Swift string carries off the default agent.
-    /// A line-wrapped base64 is valid (#2850).
     /// Choose the executable… for OpenCode writes its own `agents` node.
     func testSettingOpenCodesPathWritesItsOwnKey() throws {
         XCTAssertEqual(
@@ -87,6 +82,11 @@ final class OnboardingAgentPathConfigTests: XCTestCase {
         )
     }
 
+    /// A `!!binary` value Go cannot read as text refuses the write, under
+    /// any key, naming it: base64 Go refuses (Yams decodes past the stray
+    /// character, so a malformed `ai.background_runs` would turn into
+    /// `allowed`), and bytes no Swift string carries off the default agent.
+    /// A line-wrapped base64 is valid (#2850).
     func testSettingRefusesABinaryGoCannotReadAsText() throws {
         for (content, key, reason) in [
             ("ai:\n  background_runs: !!binary YWxsb3dl!ZA==\n", "ai.background_runs", "not valid base64"),

@@ -479,8 +479,8 @@ final class OnboardingAgentChoiceTests: XCTestCase {
         XCTAssertEqual(running.setup?.signInNoteWarns, false)
     }
 
-    /// A row from a CLI that knows no `login_note` decodes, and its sign-in
-    /// reads the browser line.
+    /// With no `login_note` in either source, the CLI's row and the bundled
+    /// one, the row decodes and its sign-in reads the browser line.
     @MainActor
     func testARowWithoutALoginNoteShowsTheBrowserLine() throws {
         let saved = AgentRegistry.shared.snapshot
@@ -504,6 +504,25 @@ final class OnboardingAgentChoiceTests: XCTestCase {
         )
     }
 
+    /// An older CLI's OpenCode row knows no `login_note`: the app reads it over
+    /// the bundled registry, so the bundled line stays.
+    func testAnOlderCLIsRowKeepsTheBundledLoginNote() throws {
+        var json = try XCTUnwrap(JSONSerialization.jsonObject(with: AgentRegistry.bundledData) as? [String: Any])
+        var older = try XCTUnwrap((json["harnesses"] as? [[String: Any]])?.first { $0["id"] as? String == "opencode" })
+        var setup = try XCTUnwrap(older["setup"] as? [String: Any])
+        XCTAssertNotNil(setup.removeValue(forKey: "login_note"))
+        older["setup"] = setup
+        json["harnesses"] = try XCTUnwrap(json["harnesses"] as? [[String: Any]]).map { row in
+            row["id"] as? String == "opencode" ? older : row
+        }
+        let merged = try AgentRegistry.decode(try JSONSerialization.data(withJSONObject: json))
+        let note = merged.rows.first { $0.id == "opencode" }?.setup.loginNote
+        XCTAssertEqual(
+            note,
+            "Pick a provider in the terminal below and sign in to it. When it’s done, this closes and Watchtower checks again."
+        )
+    }
+
     func testOpenCodeNotInstalledNamesInstallAndSignIn() throws {
         var missing = choice(.notInstalled, .notInstalled)
         missing.pick(.opencode)
@@ -523,20 +542,21 @@ final class OnboardingAgentChoiceTests: XCTestCase {
         XCTAssertEqual(forbidden.tile(.opencode).status, "Turned off by your organization")
     }
 
-    /// A sign-in state the CLI could not tell is Check failed with a panel
-    /// (its Check again button is `Setup.checkAgain`), never signed out.
-    func testOpenCodeUnknownSignInIsCheckFailed() throws {
+    /// A connection test that failed for another reason than the sign-in is
+    /// Check failed with a panel (its Check again button is
+    /// `Setup.checkAgain`), never signed out.
+    func testOpenCodeFailedTestIsCheckFailed() throws {
         let line = Choice.failureMessage(.opencode, code: "capability", error: nil)
-        var unknown = choice(.notInstalled, .notInstalled, opencode: .failed(line))
-        XCTAssertEqual(unknown.tile(.opencode).status, "Check failed")
-        XCTAssertFalse(unknown.canContinue)
-        XCTAssertNil(unknown.signInToOpen)
-        let panel = try XCTUnwrap(unknown.setup)
+        var failed = choice(.notInstalled, .notInstalled, opencode: .failed(line))
+        XCTAssertEqual(failed.tile(.opencode).status, "Check failed")
+        XCTAssertFalse(failed.canContinue)
+        XCTAssertNil(failed.signInToOpen)
+        let panel = try XCTUnwrap(failed.setup)
         XCTAssertEqual(panel.title, "Couldn’t check OpenCode")
         XCTAssertEqual(panel.detail, line)
         XCTAssertFalse(panel.busy)
-        unknown.checkStarted()
-        XCTAssertEqual(unknown.setup?.busy, true)
+        failed.checkStarted()
+        XCTAssertEqual(failed.setup?.busy, true)
     }
 
     // MARK: Outdated CLI (asks #1161, #1163)

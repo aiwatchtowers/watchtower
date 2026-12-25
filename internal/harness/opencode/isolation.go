@@ -131,6 +131,7 @@ type agentConfig struct {
 // call never starts on the definitions of another, and one that died half-way
 // is repaired by the next. A folder of older definitions stays, because a
 // running call can have it; it has no key. OpenCode may add files of its own.
+// A connection test has the same files in a folder of its own (probeFolder).
 func writeCallConfig(e harness.Env, tools toolSet, p ownerProviders) (string, error) {
 	if e.Config == nil || e.Config.ActiveWorkspace == "" {
 		return "", isolationError(errors.New("no active workspace"))
@@ -142,6 +143,12 @@ func writeCallConfig(e harness.Env, tools toolSet, p ownerProviders) (string, er
 	if err := fsutil.MakePrivateDir(dir); err != nil {
 		return "", isolationError(err)
 	}
+	return writeCallConfigIn(filepath.Join(dir, "harness"), tools, p)
+}
+
+// writeCallConfigIn is writeCallConfig in the folder root, made when it is not
+// there.
+func writeCallConfigIn(root string, tools toolSet, p ownerProviders) (string, error) {
 	docs, err := callDocuments(tools, p)
 	if err != nil {
 		return "", isolationError(err)
@@ -154,9 +161,9 @@ func writeCallConfig(e harness.Env, tools toolSet, p ownerProviders) (string, er
 		}
 		name += "-" + hex.EncodeToString(hash.Sum(nil))[:16]
 	}
-	for _, d := range []string{"harness", name} {
-		dir = filepath.Join(dir, d)
-		if err := ensureDir(dir); err != nil {
+	dir := filepath.Join(root, name)
+	for _, d := range []string{root, dir} {
+		if err := ensureDir(d); err != nil {
 			return "", isolationError(err)
 		}
 	}
@@ -243,6 +250,28 @@ func probeEnv(ctx context.Context, base []string, bin string) []string {
 	}
 	env = append(env, aiconsent.ChildEnv(ctx)...)
 	return append(env, "PATH="+childPATH(bin))
+}
+
+// probeFolder is a fresh 0700 folder in the temp folder for everything of one
+// connection test: onboarding tests before there is a workspace, and a test
+// leaves nothing in one. The owner's sign-in works from here too: it is in
+// OpenCode's data folder, which stays where it is.
+//
+// A killed process leaves it, without a key in it. The stale-temp sweep, at
+// each start of ours and in the daemon, knows the name and passes over a held
+// one.
+func probeFolder() (dir string, remove func(), err error) {
+	dir, err = os.MkdirTemp("", fsutil.AgentCallTempPrefix)
+	if err != nil {
+		return "", nil, isolationError(err)
+	}
+	release, err := fsutil.HoldTempHome(dir)
+	remove = func() { _ = os.RemoveAll(dir); release() }
+	if err != nil {
+		remove()
+		return "", nil, isolationError(err)
+	}
+	return dir, remove, nil
 }
 
 // emptyDir is a fresh 0700 folder for a call to run in, under root ("" = the

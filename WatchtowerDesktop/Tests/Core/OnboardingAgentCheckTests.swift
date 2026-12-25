@@ -192,7 +192,8 @@ final class OnboardingAgentCheckTests: XCTestCase {
             (nil, .ready),
             ("auth", .signedOut),
             ("policy", .forbidden),
-            // An unknown sign-in state: Go types it as anything but `auth`.
+            // A failed test. A sign-in state Go cannot tell is no failure: the
+            // call goes on, and OpenCode's own answer to it is the result.
             ("capability", .failed(OnboardingAgentChoice.failureMessage(.opencode, code: "capability", error: "boom")))
         ]
         let help: @Sendable (Agent, String) async -> String? = { _, _ in "  opencode auth login\n" }
