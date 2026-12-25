@@ -59,3 +59,79 @@ test('a failed read draws No data and nothing else', () => {
   assert.deepEqual(keys[12], { image: D.button('data') });
   keys.forEach((k, i) => { if (i !== 11 && i !== 12) assert.deepEqual(k, { image: D.svg('') }, `key ${i}`); });
 });
+
+// Every picture goes through encodeURIComponent in the frame timer: half a surrogate pair throws there.
+const encodable = (keys) => keys.forEach((k, i) => assert.doesNotThrow(() => encodeURIComponent(k.image), `key ${i}`));
+const ROCKETS = '\u{1F680}'.repeat(8);
+
+test('a title of emoji is wrapped by code point', () => {
+  const s = screen({
+    ...SNAPSHOT, sessions: [session(1, 'green', 'work', ROCKETS)],
+    wait: [{ key: 'a1', ask: 1, kind: 'question', title: ROCKETS, question: ROCKETS, options: [ROCKETS], bench: 1, session: 1 }]
+  });
+  encodable(s.keys());
+  s.keys()[0].act();
+  encodable(s.keys());
+});
+
+test('a question cut with an ellipsis keeps its last emoji whole', () => {
+  const question = '\u{1F680} '.repeat(600);
+  const s = screen({ ...SNAPSHOT, wait: [{ ...SNAPSHOT.wait[0], question }] });
+  s.keys()[0].act();
+  const keys = s.keys();
+  assert.match(keys[15].image, /…<\/text>/);
+  encodable(keys);
+});
+
+const blank = (keys) => keys.forEach((k, i) => assert.deepEqual(k, { image: D.svg('') }, `key ${i}`));
+const LOCKED = { locked: true };
+
+test('a locked first snapshot blanks the deck, and unlocking draws it', () => {
+  const s = screen(LOCKED);
+  assert.equal(s.keys().length, 32);
+  blank(s.keys());
+  s.update(SNAPSHOT);
+  assert.deepEqual(s.keys().map((k) => k.image), screen().keys().map((k) => k.image));
+});
+
+test('locking and unlocking keeps the open ask and starts no wave', () => {
+  const s = screen();
+  s.keys()[0].act();
+  const before = s.keys().map((k) => k.image);
+  s.update(LOCKED);
+  blank(s.keys());
+  s.update(SNAPSHOT);
+  assert.equal(s.fx, null);
+  assert.equal(s.open, 'a1');
+  assert.deepEqual(s.keys().map((k) => k.image), before);
+});
+
+const ring = (level) => D.limit(level);
+
+test('a full week is a full circle', () => {
+  for (const level of [100, 99.99, 104]) {
+    assert.match(ring(level), /<circle cx="72" cy="72" r="58" fill="none" stroke="#ff453a"/, String(level));
+    assert.doesNotMatch(ring(level), /<path/);
+  }
+  assert.match(ring(99), /<path d="M72 14A58 58 0 1 1 68\.4 14\.1"/);
+});
+
+test('an unknown week is the grey ring with a dash', () => {
+  const image = new Screen();
+  image.update(SNAPSHOT);
+  const key = image.keys()[31].image;
+  assert.equal(key, ring(null));
+  assert.match(key, /stroke="#2a2e38"/);
+  assert.match(key, />–<\/text>/);
+  assert.match(key, />week<\/text>/);
+  assert.doesNotMatch(key, /<path|%|#30d158/);
+});
+
+test('a failed limit read drops the old number and is logged', async () => {
+  const s = screen(), logged = [];
+  await s.readLimit(async () => { throw new Error('no CLI'); }, (m) => logged.push(m));
+  assert.equal(s.level, null);
+  assert.deepEqual(logged, ['limits failed: no CLI']);
+  await s.readLimit(async () => 7, () => {});
+  assert.equal(s.level, 7);
+});

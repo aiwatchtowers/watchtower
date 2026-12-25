@@ -45,7 +45,9 @@ async function live(run) {
 }
 // The order of SessionAgentStatus.effective in the Desktop, for the states the deck shows.
 function state(s, host, children, now = Date.now()) {
-  const hook = host && s.at && Date.parse(s.at) >= host.started_at_ms ? s.st : null;
+  let hook = host && s.at && Date.parse(s.at) >= host.started_at_ms ? s.st : null;
+  // As SessionAgentStatus.showingCodexPrompt(false): the dialog is gone, the stored approval is over.
+  if (hook === 'approval' && host.codex_permission_prompt === false) hook = 'working';
   const make = (tone, face, name) => ({ tone, face, name });
   const wait = make('orange', 'wait', 'wait'), work = make('green', 'work', 'work');
   if (hook === 'approval' || (host && host.codex_permission_prompt)) return make('orange', 'wait', 'approval');
@@ -62,7 +64,9 @@ function state(s, host, children, now = Date.now()) {
   return host ? work : make('grey', 'stopped', 'stopped');
 }
 async function snapshot(run = exec) {
-  const [rows, asks, host, lock] = await Promise.all([sql(run, SQL), sql(run, ASKS), live(run), run('/usr/sbin/ioreg', ['-n', 'Root', '-d1'])]);
+  // The lock comes first: a locked Mac reads nothing else, and its blank deck does not wait for anything.
+  if (/"IOConsoleLocked" = Yes/.test(await run('/usr/sbin/ioreg', ['-n', 'Root', '-d1']))) return { locked: true };
+  const [rows, asks, host] = await Promise.all([sql(run, SQL), sql(run, ASKS), live(run)]);
   const kids = new Map();
   for (const r of rows) if (host.map.has(r.id) && r.parent) kids.set(r.parent, (kids.get(r.parent) || 0) + 1);
   const all = rows.map((r) => ({ ...r, live: host.map.has(r.id), ...state(r, host.map.get(r.id), kids.get(r.id)) }));
@@ -79,12 +83,12 @@ async function snapshot(run = exec) {
         question: q ? q.question || q.text || q.title || '' : '', options: q ? (q.options || []).map((o) => (typeof o === 'string' ? o : o.label || '')) : [] };
     }).sort((a, b) => b.live - a.live)
   ];
-  return { sessions, wait, hostUp: host.answered, locked: /"IOConsoleLocked" = Yes/.test(lock) };
+  return { sessions, wait, hostUp: host.answered, locked: false };
 }
 async function week(run = exec) {
   const d = JSON.parse(await run(CLI, ['usage', 'plans', '--json']));
-  const l = d.providers.find((p) => p.provider === 'claude').status.limits.find((x) => x.key === 'weekly_all');
-  return Math.round(l.percent);
+  const l = d.providers?.find((p) => p.provider === 'claude')?.status?.limits?.find((x) => x.key === 'weekly_all');
+  return typeof l?.percent === 'number' ? Math.round(l.percent) : null;
 }
 // The channel a second copy of the app uses to hand over a clicked notification. The app only navigates on it.
 const JXA = `function run(a){a[1]=a[1]||'com.watchtower.desktop.forwarded-notification-response';ObjC.import('Foundation');$.NSDistributedNotificationCenter.defaultCenter.postNotificationNameObjectUserInfoDeliverImmediately(a[1],a[0],$(),true)}`;

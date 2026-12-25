@@ -50,3 +50,41 @@ test('show posts nothing when the app is closed', async () => {
   await assert.rejects(data.show({}, async (cmd) => { calls.push(cmd); throw new Error('no such process'); }));
   assert.deepEqual(calls, ['/usr/bin/pgrep']);
 });
+
+for (const [what, prompt, name] of [['on screen', true, 'approval'], ['gone', false, 'work'], ['not reported', undefined, 'approval']]) {
+  test(`state: approval with the codex permission prompt ${what}`, () => {
+    assert.equal(data.state(hook('approval'), { ...HOST, codex_permission_prompt: prompt }, 0, NOW).name, name);
+  });
+}
+
+const IOREG = '/usr/sbin/ioreg';
+
+test('a locked Mac is read first and nothing else is read', async () => {
+  const calls = [];
+  const got = await data.snapshot(async (cmd) => { calls.push(cmd); return '"IOConsoleLocked" = Yes'; });
+  assert.deepEqual(got, { locked: true });
+  assert.deepEqual(calls, [IOREG]);
+});
+
+test('a failed lock read is a failed snapshot', async () => {
+  const calls = [];
+  await assert.rejects(data.snapshot(async (cmd) => { calls.push(cmd); throw new Error('no ioreg'); }), /no ioreg/);
+  assert.deepEqual(calls, [IOREG]);
+});
+
+const plans = (claude) => async () => JSON.stringify({ providers: [{ provider: 'claude', ...claude }] });
+
+test('the week limit is a rounded percent', async () => {
+  assert.equal(await data.week(plans({ status: { limits: [{ key: 'weekly_all', percent: 61.6 }] } })), 62);
+});
+
+test('no reading of the week limit is null, not zero', async () => {
+  assert.equal(await data.week(plans({ status: null })), null);
+  assert.equal(await data.week(plans({ status: { limits: null } })), null);
+  assert.equal(await data.week(plans({ status: { limits: [{ key: 'session', percent: 3 }] } })), null);
+  assert.equal(await data.week(async () => '{"providers":[]}'), null);
+});
+
+test('a failed read of the week limit throws', async () => {
+  await assert.rejects(data.week(async () => { throw new Error('no CLI'); }), /no CLI/);
+});

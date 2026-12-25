@@ -2,9 +2,12 @@
 'use strict';
 const D = require('./draw.js');
 class Screen {
-  constructor() { this.t = 0; this.data = null; this.level = 0; this.error = ''; this.open = null; this.page = 0; this.fx = null; }
+  constructor() { this.t = 0; this.data = null; this.locked = false; this.level = null; this.error = ''; this.open = null; this.page = 0; this.fx = null; }
   update(data) {
-    const old = this.data; this.data = data; this.error = '';
+    this.error = ''; this.locked = data.locked;
+    // The data before the lock is kept, so unlocking compares with it.
+    if (data.locked) { this.fx = null; return; }
+    const old = this.data; this.data = data;
     if (!old) return;
     const had = new Set(old.wait.map((w) => w.key)), has = new Set(data.wait.map((w) => w.key));
     const fresh = data.wait.findIndex((w) => !had.has(w.key));
@@ -14,16 +17,19 @@ class Screen {
     else if (closed) this.fx = { kind: 'boom', at: this.t };
   }
   tick() { this.t++; }
+  async readLimit(week, log) {
+    try { this.level = await week(); } catch (e) { this.level = null; log('limits failed: ' + e.message); }
+  }
   // [{ image, go?, act? }] — go: a payload for the app; act: a change of the deck's own screen.
   keys() {
     const t = this.t, d = this.data, out = [];
     const put = (i, image, press = {}) => { out[i] = { image, ...press }; };
     for (let i = 0; i < 32; i++) put(i, D.svg(''));
+    if (this.locked && !this.error) return out;
     if (this.error || !d) {
       if (this.error) { put(11, D.button('No')); put(12, D.button('data')); }
       return out;
     }
-    if (d.locked) return out;
     put(24, D.button('Mac'), { go: {} }); put(31, D.limit(this.level), { go: { type: 'plan_usage' } });
     const item = this.open && d.wait.find((w) => w.key === this.open);
     if (item) this.card(item, put); else this.home(d, put, t);

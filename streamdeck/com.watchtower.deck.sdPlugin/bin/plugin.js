@@ -24,7 +24,7 @@ async function poll() {
   setTimeout(poll, 2000);
 }
 async function limits() {
-  try { screen.level = await data.week(); } catch (e) { log('limits failed: ' + e.message); }
+  await screen.readLimit(data.week, log);
   setTimeout(limits, 60000);
 }
 ws.onopen = () => { send({ event: arg('-registerEvent'), uuid: arg('-pluginUUID') }); poll(); limits(); setInterval(frame, 250); };

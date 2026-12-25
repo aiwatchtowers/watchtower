@@ -25,9 +25,10 @@ function wrap(str, size) {
     const last = out[out.length - 1];
     if (last !== undefined && width(last + ' ' + w, size) <= ROOM) { out[out.length - 1] = last + ' ' + w; continue; }
     while (width(w, size) > ROOM) {
-      let k = w.length - 1; while (k > 1 && width(w.slice(0, k) + '-', size) > ROOM) k--;
-      k = Math.max(1, Math.min(k, w.length - 3)); // never leaves one or two letters alone
-      out.push(w.slice(0, k) + '-'); w = w.slice(k);
+      const c = [...w]; // by code point: half a surrogate pair cannot be URI-encoded
+      let k = c.length - 1; while (k > 1 && width(c.slice(0, k).join('') + '-', size) > ROOM) k--;
+      k = Math.max(1, Math.min(k, c.length - 3)); // never leaves one or two letters alone
+      out.push(c.slice(0, k).join('') + '-'); w = c.slice(k).join('');
     }
     out.push(w);
   }
@@ -61,17 +62,23 @@ function session(s, t) {
 const waiting = (w, t) => svg(title(w.title, t, INK), w.kind === 'hand' && Math.floor(t / 3) % 2 ? PALE : AMBER);
 const more = (count) => svg(text('+' + count, 72, 90, 54, '#ffbe4d', 'middle'), DARK);
 const button = (word, grad = DARK) => svg(text(word, 72, 84, 38, '#fff', 'middle'), grad);
-// The week's plan limit as a ring.
-function limit(level) {
-  const c = level >= 90 ? TONE.red.c : level >= 70 ? TONE.orange.c : TONE.green.c, a = Math.min(0.9999, level / 100) * 2 * Math.PI;
+// The week's plan limit as a ring; null (no reading) is the empty ring.
+const ring = (stroke) => `<circle cx="72" cy="72" r="58" fill="none" stroke="${stroke}" stroke-width="11"/>`;
+function arc(level) {
+  const c = level >= 90 ? TONE.red.c : level >= 70 ? TONE.orange.c : TONE.green.c, a = level / 100 * 2 * Math.PI;
+  if (level >= 99.9) return ring(c); // an arc that ends where it starts draws nothing
   const x = n(72 + 58 * Math.sin(a)), y = n(72 - 58 * Math.cos(a));
-  return svg(`<circle cx="72" cy="72" r="58" fill="none" stroke="#2a2e38" stroke-width="11"/><path d="M72 14A58 58 0 ${a > Math.PI ? 1 : 0} 1 ${x} ${y}" fill="none" stroke="${c}" stroke-width="11" stroke-linecap="round"/>${text(level + '%', 72, 82, 42, '#fff', 'middle')}${text('week', 72, 106, 24, '#9aa1ae', 'middle')}`);
+  return `<path d="M72 14A58 58 0 ${a > Math.PI ? 1 : 0} 1 ${x} ${y}" fill="none" stroke="${c}" stroke-width="11" stroke-linecap="round"/>`;
+}
+function limit(level) {
+  const known = level !== null;
+  return svg(ring('#2a2e38') + (known ? arc(level) : '') + text(known ? level + '%' : '–', 72, 82, 42, '#fff', 'middle') + text('week', 72, 106, 24, '#9aa1ae', 'middle'));
 }
 // The question on the card, read key by key; an answer is one amber key.
 function tape(str, keys) {
   const size = whole(str, 33) ? 33 : 28, l = wrap(str, size), out = [];
   for (let i = 0; i < l.length; i += 3) out.push(l.slice(i, i + 3));
-  if (out.length > keys) { out.length = keys; const k = out[keys - 1]; k[k.length - 1] = k[k.length - 1].slice(0, -1) + '…'; }
+  if (out.length > keys) { out.length = keys; const k = out[keys - 1]; k[k.length - 1] = [...k[k.length - 1]].slice(0, -1).join('') + '…'; }
   return out.map((x) => svg(block(x, size, '#fff'), DARK));
 }
 const option = (o, t) => svg(title(o, t, INK), AMBER);
