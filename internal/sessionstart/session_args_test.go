@@ -70,7 +70,7 @@ func TestPlanLaunchMakesPerSessionFlags(t *testing.T) {
 
 	row := w.perSessionRow()
 	m := Mode{Agent: perSessionKind, SessionID: perSessionID, AutomationRunID: 9, OriginEnv: []string{"EXAMPLE_ORIGIN=x"}}
-	la, err := plan.forSession(context.Background(), d, w.wb, row, m, "", "")
+	la, err := plan.forSession(context.Background(), d, w.wb, row, m, "")
 	require.NoError(t, err)
 	assert.Equal(t, bin, la.Binary)
 	assert.Equal(t, 1, lookups, "the login shell is asked once")
@@ -128,7 +128,7 @@ func TestForSessionFailureIsRecorded(t *testing.T) {
 	row := w.perSessionRow()
 	m := Mode{Agent: perSessionKind, SessionID: perSessionID}
 
-	_, err = plan.forSession(context.Background(), d, w.wb, row, m, "placed", "setup did not run")
+	_, err = plan.forSession(context.Background(), d, w.wb, row, m, "setup did not run")
 	require.Error(t, err)
 	assert.Contains(t, w.row(row).agentError, "the launch could not be prepared")
 	assert.True(t, w.row(row).failed)
@@ -136,7 +136,7 @@ func TestForSessionFailureIsRecorded(t *testing.T) {
 
 	require.NoError(t, os.Remove(host.RuntimeDir))
 	require.NoError(t, os.Remove(bin))
-	_, err = plan.forSession(context.Background(), d, w.wb, row, m, "", "")
+	_, err = plan.forSession(context.Background(), d, w.wb, row, m, "")
 	var nf *handlers.AgentNotFoundError
 	require.ErrorAs(t, err, &nf)
 	assert.Equal(t, notFoundReason(perSessionKind), w.row(row).agentError)
@@ -156,7 +156,8 @@ func TestForSessionForeignHookFileIsANotice(t *testing.T) {
 	plan, err := planLaunch(context.Background(), d, perSessionKind, w.wb)
 	require.NoError(t, err)
 	row := w.perSessionRow()
-	la, err := plan.forSession(context.Background(), d, w.wb, row, Mode{Agent: perSessionKind, SessionID: perSessionID}, "Placed.", "")
+	require.NoError(t, w.db.SetTerminalSessionStartNotice(context.Background(), row, "Placed."))
+	la, err := plan.forSession(context.Background(), d, w.wb, row, Mode{Agent: perSessionKind, SessionID: perSessionID}, "")
 	require.NoError(t, err)
 	assert.NotNil(t, la)
 	raw, err := os.ReadFile(foreign)
@@ -164,4 +165,39 @@ func TestForSessionForeignHookFileIsANotice(t *testing.T) {
 	assert.JSONEq(t, `{"mine":true}`, string(raw))
 	assert.Regexp(t, `^Placed\. Watchtower's .* hooks are not installed`, w.startNotice(row))
 	assert.Empty(t, w.row(row).agentError)
+
+	// Launched again and again it is said once, and once the hooks go in it
+	// is gone: the start's own line stays all the while.
+	launch := func() {
+		_, err := plan.forSession(context.Background(), d, w.wb, row, Mode{Agent: perSessionKind, SessionID: perSessionID}, "")
+		require.NoError(t, err)
+	}
+	first := w.startNotice(row)
+	launch()
+	assert.Equal(t, first, w.startNotice(row))
+	require.NoError(t, os.Remove(foreign))
+	launch()
+	assert.Equal(t, "Placed.", w.startNotice(row))
+	launch()
+	assert.Equal(t, "Placed.", w.startNotice(row))
+}
+
+// Only the hook sentence of the agent itself is taken out of a notice.
+func TestWithHookNotice(t *testing.T) {
+	agent, err := harness.Lookup(perSessionKind)
+	require.NoError(t, err)
+	old, now := hookNotice(agent, errors.New("a: b. c")), hookNotice(agent, errors.New("other"))
+	for name, c := range map[string]struct{ held, sentence, want string }{
+		"nothing":            {"", "", ""},
+		"kept as it is":      {"Placed.  Twice", "", "Placed.  Twice"},
+		"added":              {"Placed.", now, "Placed. " + now},
+		"added alone":        {"", now, now},
+		"cleared":            {old, "", ""},
+		"cleared after":      {"Placed. " + old, "", "Placed."},
+		"cleared in between": {"Placed. " + old + " Setup failed.", "", "Placed. Setup failed."},
+		"replaced":           {"Placed. " + old, now, "Placed. " + now},
+		"another agent's":    {"Watchtower's Acme hooks are not installed, x", "", "Watchtower's Acme hooks are not installed, x"},
+	} {
+		assert.Equal(t, c.want, withHookNotice(c.held, agent, c.sentence), name)
+	}
 }
