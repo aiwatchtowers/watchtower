@@ -27,7 +27,8 @@
 1. **Labels in the Ask AI line** are those of the popover, not of the chip: the spec's own line says `When: 30 days.` while the chip on screen 4 reads "Last 30 days". The order is text, Person, When, Only. A picked day reads `When: 14 May 2026.`; several Only boxes read `Only: with notes, no meeting.` With no text the line starts `Find in my meeting recordings.`
 2. **The no-calendar list is the search's own list** with nothing typed and the field hidden, so there is one list, one refresh and one open recording.
 3. **"Couldn't check your calendars"** is a fourth value, `checkFailed`, beside the spec's three. It is `checking` after a failed first read.
-4. **A recording whose date cannot be parsed** stays in the list under the oldest day, as in the schedule, and matches no When filter.
+4. **A recording whose date cannot be parsed** stays in the list under the oldest day, as in the schedule, and matches no When filter: the app cannot say it is from the last 7 days. The app writes this date itself, so only a damaged row is affected.
+5. **An open recording when the first calendar connects.** The tab goes from the no-calendar layout to the open search with that recording, not to the schedule, so nothing closes while you read. Closing the search shows the schedule. A waiting event link wins over this: it closes the search as always.
 
 ## Review Focus
 
@@ -196,18 +197,23 @@ struct RecordingSearchReaders: Sendable {
     private(set) var hasRecordings: Bool?
     var openRecordingID: Int64?
     init(readers: RecordingSearchReaders, now: @escaping () -> Date = Date.init, calendar: Calendar = .current)
-    func open(); func close(); func refresh() async; func loadPeople() async; func rowAppeared(_ id: Int64) async
+    func open(); func close(); func refresh(peopleChanged: Bool = false) async; func loadPeople() async; func rowAppeared(_ id: Int64) async; func rowDisappeared(_ id: Int64)
 }
 ```
 
-Rules: a change of `text` or `filters` raises the request number and cancels the running request; a result with an old number is dropped. `refresh()` reads list and fields again (and people, when they were read before) and keeps text, filters, sections and `openRecordingID` until the new result is in. `close()` clears text, filters and `openRecordingID`. A refresh whose list lacks `openRecordingID` clears it. `state` is `.loading` only while there are no rows; a failed refresh is `.failed` and keeps text and filters.
+Rules: a change of `text` or `filters` raises the request number and cancels the running request; a result with an old number is dropped. `refresh()` reads list and fields again and keeps text, filters, sections and `openRecordingID` until the new result is in. `close()` clears text, filters and `openRecordingID`. A refresh whose list lacks `openRecordingID` clears it. `state` is `.loading` only while there are no rows; a failed refresh is `.failed` and keeps text and filters.
+
+People: read when Filter first opens. After that a refresh reads them again only with `peopleChanged: true` (an edit in the recording screen) or when the new list has an id that the last people read did not have. A plain 15-second refresh parses no `segments_json`.
+
+Transcript places: the model keeps the set of rows on screen (`rowAppeared`, `rowDisappeared`). After every new result it reads the place of each such row again, under the request number of that result. A change of text removes the old places at once; a refresh keeps them until the new ones are in.
 
 - [ ] **Step 1: Write the failing tests**
   - Requests: `testNewestTextWinsWhenReadsFinishInReverse` (two held readers), `testClearingTheTextDuringAReadShowsEverything`, `testTypingDoesNotReadTheFieldsAgain`.
   - Failures: `testFailedReadKeepsTextAndFiltersThenRecovers` (`.failed`, never `.nothingFound`), `testFailedPeopleReadLeavesTheOtherFilters`, `testFailedPlaceReadShowsTheRowWithoutIt`.
   - Filters: `testFiltersAndTextCombine`, `testSeveralOnlyBoxesAllHold`, `testSevenDaysIsTodayAndSixBefore` (23:59 and 00:01 in a non-UTC zone), `testSevenDaysMovesWithTheClock`, `testAnUnparsableDateMatchesNoWhenFilter`, `testAPersonThatDisappearedKeepsItsChip`.
   - Open recording: `testOpenRecordingStaysWhenItsRowIsFilteredOut`, `testOpenRecordingClosesWhenDeleted`, `testCloseClearsTextFiltersAndOpenRecording`, `testANewModelStartsClosed`.
-  - Rows: `testTitleMatchAndFirstOtherField` (order event, people, notes, transcript), `testTranscriptPlaceIsReadOnlyForAnAppearedRow`.
+  - Rows: `testTitleMatchAndFirstOtherField` (order event, people, notes, transcript), `testTranscriptPlaceIsReadOnlyForAnAppearedRow`, `testNewTextReadsThePlaceOfRowsAlreadyOnScreen` (the old place is gone at once, the new one comes without a second `rowAppeared`), `testRefreshReadsThePlaceAgainAfterTheTranscriptChanged`, `testALatePlaceForOldTextIsDropped`.
+  - People: `testPlainRefreshDoesNotReadPeopleAgain`, `testANewRecordingOrAnEditReadsPeopleAgain`.
   - Ask AI: `testAskAILine` with exactly `Find in my meeting recordings: launch. Person: Anna Smith. When: 30 days.`, the no-text form, `""` for nothing, nil with Private; `testMeetPriv02AskAILineHoldsOnlyTextAndLabels` (a private row's title, notes and transcript are not in the line).
 - [ ] **Step 2: Run, see them fail.** `make test-swift FILTER='RecordingSearchModelTests|RecordingSearchFiltersTests'`
 - [ ] **Step 3: Implement**, wire `AppState`, and add the two Ask AI guards to MEETPRIV-02's guard list in `docs/inventory/meetings.md`.
@@ -227,7 +233,7 @@ Rules: a change of `text` or `filters` raises the request number and cancels the
 - Consumes: `RecordingSearchModel`, `AppState.openHelpChat(prefill:)`, `SearchField`, `RecordingDetailView`, `MeetingRecorderCenter.savedTick`.
 - Produces: `RecordingSearchView(model: RecordingSearchModel, onOpenEvent: ((CalendarQueries.EventLink) -> Void)?)`, which draws list and recording pane, and hides the field row while `model.isOpen` is false (Task 6 uses that).
 
-Behaviour that the spec leaves to the code: the placeholder is "Word, person or title"; the magnifier is lit while open. The view refreshes on appear, on `savedTick`, on the recording screen's `onDeleted`/`onChanged`, and in a `.task` loop every 15 s. `.onExitCommand` closes the filter popover if it is open, else the search. **Open event** and `pendingCalendarEventID` call `model.close()` before `openLinkedEvent`.
+Behaviour that the spec leaves to the code: the placeholder is "Word, person or title"; the magnifier is lit while open. The view refreshes on appear, on `savedTick`, on the recording screen's `onDeleted` and `onChanged` (the last with `peopleChanged: true`), and in a `.task` loop every 15 s. `.onExitCommand` closes the filter popover if it is open, else the search. **Open event** and `pendingCalendarEventID` call `model.close()` before `openLinkedEvent`.
 
 - [ ] **Step 1: Write the failing tests**
   - `testMagnifierOpensAndClosesTheSearch`; `testEscClosesThePopoverFirstThenTheSearch`.
@@ -237,9 +243,10 @@ Behaviour that the spec leaves to the code: the placeholder is "Word, person or 
   - `testAnEventLinkClosesTheSearchAndSelectsTheEvent`, from `pendingCalendarEventID` and from an open recording.
   - `testAskAIPrefillsAndSendsNothing` (an existing draft is kept); `testAskAIIsHiddenWithThePrivateFilter`.
   - `testFailedSearchOffersTryAgain`: text "Couldn't search recordings"; a press reads again.
+  - `testFailedPeopleReadShowsTryAgainOnlyInThePersonPart`: When and Only still work; a press reads people again.
 - [ ] **Step 2: Run, see them fail.** `make test-swift FILTER=RecordingSearchViewTests`
 - [ ] **Step 3: Implement.** Loading and error use the shared empty state in `Views/Components/`.
-- [ ] **Step 4: Add design shots** `meetings-schedule`, `meetings-search-open`, `meetings-search-typed`, `meetings-search-filter`, `meetings-search-nothing`, `meetings-search-loading`, `meetings-search-failed`; run `make desktop-shots DESKTOP_SHOTS=<scratch dir>`; compare the light and dark images with mockup screens 1–5.
+- [ ] **Step 4: Add design shots** `meetings-schedule`, `meetings-search-open`, `meetings-search-typed`, `meetings-search-filter`, `meetings-search-nothing`, `meetings-search-loading`, `meetings-search-failed`, `meetings-search-people-failed`; run `make desktop-shots DESKTOP_SHOTS=<scratch dir>`; compare the light and dark images with mockup screens 1–5.
 - [ ] **Step 5: Run** `make test-swift FILTER='RecordingSearchViewTests|MeetingsScreenTests|CalendarEventsViewTests|MeetingRecordingRowTests|MeetingDetailViewTests|HomeLinkTests|HomeLinkRoutingTests'` and `make lint-swift` → pass, the existing suites unedited.
 - [ ] **Step 6: Commit.** `feat(desktop): search in recordings (#274)`
 
@@ -286,7 +293,10 @@ enum CalendarPresence: Equatable {
 }
 ```
 
-- `GoogleAuthService` gains `private(set) var hasRead: Bool` and `private(set) var readFailed: Bool`; a failed read no longer changes `isConnected`. `CalendarAccountsViewModel` gains `private(set) var hasRead: Bool`; it already keeps `accounts`.
+- `GoogleAuthService` gains `private(set) var hasRead: Bool` and `private(set) var readFailed: Bool`; a failed read no longer changes `isConnected`. A check with no database yet (`dbPool == nil`) is not a read: it leaves `hasRead`, `readFailed` and `isConnected` as they are. `CalendarAccountsViewModel` gains `private(set) var hasRead: Bool`; it already keeps `accounts` and has `readError`. While `AppState.calendarAccountsViewModel` is nil, `other` is nil.
+- `refreshSyncHealth()`, the body of the 15-second loop and of **Try again**, also awaits `calendarAccountsViewModel.refreshAsync()`. Today the loop reads only the Google status.
+- The change from `none` to `connected` with `openRecordingID` set and no waiting link calls `model.open()` (decision 5). `open()` keeps `openRecordingID`.
+- `appState.autoDownloadTranscriptionModel()`, called today only by the schedule's `onAppear` (line 326), moves to the tab's own `onAppear`, so it runs in every state.
 - `signInRunning` = `google.isRunning` or `googleAccountsViewModel.isConnecting`.
 - `next`: a source never read → `checkFailed` when `readFailed`, else `checking`. Either source connected → `connected`, except from `none` with a sign-in running, which stays `none`. Both false → `none`.
 - `linkAction`: `connected` → open; `none` with no sign-in → drop; everything else → wait. A waiting link stays in `pendingCalendarEventID` and is looked at again on each change of presence.
@@ -294,8 +304,9 @@ enum CalendarPresence: Equatable {
 - [ ] **Step 1: Write the failing tests**
   - `testNextTable`: every row of the rules above, among them connected + failed read → connected, connected + running sign-in → connected, none + sign-in that has already landed → none until it ends, checking + sign-in + connected → connected.
   - `testLinkActionTable`.
-  - `testFailedStatusReadKeepsIsConnected` (Google) with connected → failing read → good read; a failed first read has `hasRead == false`.
-  - Views: `testLinkBeforeStatusOpensOnceConnected`; `testLinkDuringAFirstSignInOpensAfterIt`; `testLinkInNoneIsDropped` (a calendar connected later opens nothing); `testSignInElsewhereKeepsScheduleSearchAndOpenRecording`; `testNoneWithRecordingsShowsConnectLineAndList`; `testNoneWithoutRecordingsShowsTheConnectScreenAndRecordButNoMagnifier`; `testFailedRecordingReadIsNeverNoRecordings` ("Couldn't load recordings", **Try again**); `testCheckFailedOffersTryAgain` ("Couldn't check your calendars"); `testBrokenGoogleAccountShowsReconnectInsteadOfTheConnectLine`; `testEventNameIsPlainTextWithoutACalendar`.
+  - `testFailedStatusReadKeepsIsConnected` (Google) with connected → failing read → good read; a failed first read has `hasRead == false`; `testCheckWithoutADatabaseIsNotARead`: no pool → `hasRead == false`, presence stays `checking`, a waiting link stays.
+  - `testFailedCalDAVReadRecoversOnTheNextLoopPass`: the accounts read fails first, then works; one more `refreshSyncHealth()` leaves `checkFailed` for `connected`, with Google read and not connected.
+  - Views: `testLinkBeforeStatusOpensOnceConnected`; `testLinkDuringAFirstSignInOpensAfterIt`; `testLinkInNoneIsDropped` (a calendar connected later opens nothing); `testSignInElsewhereKeepsScheduleSearchAndOpenRecording`; `testFirstCalendarKeepsTheOpenRecording` (search closed, recording open in `none`, sign-in ends → search open, same recording); `testAWaitingLinkWinsOverTheOpenRecording`; `testModelDownloadIsAskedForWithoutACalendar`; `testNoneWithRecordingsShowsConnectLineAndList`; `testNoneWithoutRecordingsShowsTheConnectScreenAndRecordButNoMagnifier`; `testFailedRecordingReadIsNeverNoRecordings` ("Couldn't load recordings", **Try again**); `testCheckFailedOffersTryAgain` ("Couldn't check your calendars"); `testBrokenGoogleAccountShowsReconnectInsteadOfTheConnectLine`; `testEventNameIsPlainTextWithoutACalendar`.
 - [ ] **Step 2: Run, see them fail.** `make test-swift FILTER='CalendarPresenceTests|MeetingsNoCalendarViewTests|GoogleConnectFlowTests'`
 - [ ] **Step 3: Implement.** In `none` the list is `RecordingSearchView(model:onOpenEvent: nil)`. **Connect ▾** calls the same actions as today's two buttons, and both sheets stay attached in every state. The line reads "Connect a calendar to see your meetings here."; while a sign-in runs it shows its progress and **Cancel**.
 - [ ] **Step 4: Add design shots** `meetings-none-recordings`, `meetings-none-empty`, `meetings-checking`, `meetings-check-failed`, `meetings-recordings-failed`, `meetings-none-signing-in`; compare the first two with screens 6–7, light and dark.
