@@ -210,10 +210,12 @@ final class LocalModelSetupTests: XCTestCase {
         await untilObserved { [setup] in setup?.progress?.percent == 43 }
     }
 
+    /// One more look, up to the next wait or to another step.
     private func tick() async {
         let before = naps.asked.count
+        let step = setup.step
         naps.tick()
-        await untilObserved { [naps] in naps.asked.count > before }
+        await untilObserved { [naps, setup] in naps.asked.count > before || setup?.step != step }
     }
 
     private let look = ["status", "models"]
@@ -396,7 +398,13 @@ final class LocalModelSetupTests: XCTestCase {
         ollama.opens = false
         await open(.notRunning)
         setup.openOllama()
+        // Without polling beside it, the released call ends in `didNotStart`.
+        let limit = Task { [ollama] in
+            try await Task.sleep(for: .seconds(5))
+            ollama.release()
+        }
         await untilObserved { [naps] in naps.asked.count == 1 }
+        limit.cancel()
         XCTAssertEqual(setup.step, .notRunning)
         clock += 30
         await tick()
@@ -446,7 +454,9 @@ final class LocalModelSetupTests: XCTestCase {
     /// No waiting makes another program Ollama.
     func testAnotherProgramAtTheAddress() async {
         cli.answer("models", models("invalid", text: "invalid", other: true))
-        await open(.otherProgram(server: "http://127.0.0.1:11434"))
+        setup.open()
+        await untilObserved { [setup] in setup?.step != nil }
+        XCTAssertEqual(setup.step, .otherProgram(server: "http://127.0.0.1:11434"))
         XCTAssertNil(setup.row)
         cli.answer("models", models("refused"))
         setup.retry()
@@ -455,8 +465,8 @@ final class LocalModelSetupTests: XCTestCase {
         setup.openOllama()
         await untilObserved { [naps] in naps.asked.count == 1 }
         cli.answer("models", models("invalid", text: "invalid", other: true))
-        naps.tick()
-        await until(.otherProgram(server: "http://127.0.0.1:11434"))
+        await tick()
+        XCTAssertEqual(setup.step, .otherProgram(server: "http://127.0.0.1:11434"))
         XCTAssertFalse(setup.isOpeningOllama)
         XCTAssertEqual(LocalOnlyCopy.otherProgram(at: "http://127.0.0.1:11434"), "Another program answers at http://127.0.0.1:11434.")
     }
@@ -622,7 +632,8 @@ final class LocalModelSetupTests: XCTestCase {
         puller.endsAtOnce = false
         cli.fail("pull", stderr: "Error: There is no download to cancel\n")
         setup.cancelDownload()
-        await untilObserved { [puller, naps] in puller.stops == 1 && naps.asked.count == 1 }
+        await untilObserved { [naps, setup] in naps.asked.count == 1 || setup?.isCancelling == false }
+        XCTAssertEqual(puller.stops, 1)
         XCTAssertFalse(commands.contains("pull --cancel"), "the worker still runs")
         XCTAssertTrue(setup.isCancelling)
         puller.end("")
@@ -636,7 +647,7 @@ final class LocalModelSetupTests: XCTestCase {
         await openDownloading()
         puller.endsAtOnce = false
         setup.cancelDownload()
-        await untilObserved { [naps] in naps.asked.count == 1 }
+        await untilObserved { [naps, setup] in naps.asked.count == 1 || setup?.isCancelling == false }
         XCTAssertEqual(naps.asked, [.seconds(5)])
         naps.tick()
         await until(.choose)
