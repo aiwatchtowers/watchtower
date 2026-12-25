@@ -10,7 +10,7 @@ A concept Stream Deck XL plugin already shows what waits for the owner and the s
 
 **Goal:** press an ask, read its question and options, press an option, and the answer is sent as if the owner had clicked that option on the Mac.
 
-**Which asks:** Quick asks with options. That is one question with one answer and 2 or 3 options, labels up to 40 characters and descriptions up to 100 (`asks.LevelNote`). A single question with 4 options or longer texts is stored as a Full ask, so the deck does not answer it: its descriptions carry context that the deck has no room to show.
+**Which asks:** Quick asks with options. That is one question with one answer and 2 or 3 options, labels up to 40 characters and descriptions up to 100 (`asks.LevelNote`). A single question with 4 options or longer texts is stored as a Full ask, so the deck does not answer it: its texts can be longer than the deck has room for.
 
 **Not in this spec:** a typed reply, every Full ask, other decks than the XL, and shipping the plugin with a release. These asks still open on the Mac, as today. The other parts of #3583 are later steps, each with its own spec (failure, race and test for each path):
 
@@ -81,18 +81,20 @@ A refusal writes nothing, shows nothing and logs one line with the reason and th
 
 The look the owner agreed on stays as it is in the spike, and the move into the repository must keep it: no icons and no scenery; full titles in large text; what waits for the owner on the first row, sessions below it in Watchtower's state colours. `boards.png` is the reference.
 
-- **Options.** A Quick ask with options shows each one as an amber key.
+- **Options.** A Quick ask with options shows the question on the first row, and one option per row below it: an amber key, and its description on the six keys beside it. The order is the card's: the recommended option first, and its description starts with `Best pick.` (alone when it has no description; the word "Recommended" does not fit a key at a readable size). `Back` and `On Mac` are in the last column. A question too long for its row ends with `…`; `On Mac` shows it whole. The message still carries the option's index in the stored order.
 - **Any other ask**, a chat question without options included, shows one key, `Open on Mac`, in place of the options.
 - **The switch is off:** one key, `Turn on in Settings`, in place of the options. It opens the ask on the Mac.
 - **After a press** the pressed key shows the state and the other options are dimmed and do nothing (`states.png`):
 
 | State | When | Then |
 |---|---|---|
-| `Allow on Mac` | The key is not read yet; nothing is sent | Options live again when the dialog closes |
+| `Allow on Mac` | The key is not read yet; nothing is sent | Options live again when the dialog closes, allowed or denied |
 | `Sending` | The message is posted | Up to 8 s |
 | `Sent` | The ask is answered with this label | 2 s, then the main screen |
 | `Already closed` | The ask is answered with another label, withdrawn or superseded | 2 s, then the main screen |
 | `Not sent` | Still open after 8 s | 2 s, then the options are live again |
+
+**One dialog at a time.** The plugin runs one Keychain read, whatever ask is on the screen. `Back` and `On Mac` work while the dialog waits. An option pressed meanwhile, in this ask or another, shows `Allow on Mac` too; it starts no second read and is not sent. When the dialog closes, options are live in every ask. If the plugin stops while the dialog is open, it ends the `security` process it started.
 
 **A late answer.** The app accepts a press for 4 s and the deck waits 8 s, so a message that was held up is refused before the deck says `Not sent`. One case remains: the app accepted the press in time, and the database write itself took more than 4 s. Then the first option may be saved after `Not sent`. A second press cannot overwrite it: the write is guarded, and the deck shows `Already closed`.
 
@@ -120,6 +122,7 @@ The writers are the Mac card or drawer, the deck (through the same function), th
 | The app quits after the write, before the line is typed | The answer is saved; the session gets it as it does today for the same quit after a card click. The deck adds no new state. |
 | The session is stopped, or the line is held (PROJ-12) | As a click on the card: saved, and the notice is on the Mac. The deck shows `Sent`. |
 | Keychain dialog denied or closed | Nothing sent; `Allow on Mac` again on the next press |
+| The Keychain dialog is left open | No second dialog and nothing sent; every option press shows `Allow on Mac` (§6) |
 | The switch turned off and on while the plugin runs | The old key is refused; the plugin sees the new key id and asks for the new key on the next press |
 | The plugin or the deck software restarts | The key is gone from memory; the next option press asks again |
 | The app's own Keychain read fails | Refused and logged; the switch's section says to turn it off and on |
@@ -163,7 +166,7 @@ If one does fail, stop and ask the owner; never relax it.
 | 1 | Key store: create, read, turn off (§3) | Fake Keychain: key id saved only after the add; off refuses even when the delete fails; a new key gets a new id; read failure is reported |
 | 2 | Message and receiver (§4, §5) | One test per refusal, each asserting nothing written; wrong label, option or question id fails the MAC; nonce repeated; old and future `at`, and `at` that expires during the read (test clock); ask with no options refused; screen locked; full ask refused; valid press stores the same answer JSON as the card; ask closed first by another writer; two presses give one write; logs hold no text |
 | 3 | The switch (§7) | Hidden without the plugin; shown when on; failed write leaves it off; off and on gives a new key id and refuses the old key; shots against `settings.png` |
-| 4 | Move the plugin from the spike into `streamdeck/`, add answering (§6) | `node --test`: every state of §6 and plugin row of §9; the deck's 8 s is at least twice the app's 4 s (both read from the shared fixture); main screen and ask screen drawn as in `boards.png` (fixed SVG output); the key never appears in arguments or logs; the first press is not sent. A CI step runs them. |
+| 4 | Move the plugin from the spike into `streamdeck/`, add answering (§6) | `node --test`: every state of §6 and plugin row of §9; the deck's 8 s is at least twice the app's 4 s (both read from the shared fixture); recommended option first and marked, with the stored index sent; option pressed in a second ask during a pending Keychain read starts no second read and sends nothing; the `security` process is ended on stop; main screen and ask screen drawn as in `boards.png` (fixed SVG output); the key never appears in arguments or logs; the first press is not sent. A CI step runs them. |
 | 5 | Docs: AGENT-07 and PROJ-12 amendments, feature note, guide page `stream-deck.md` | `go test ./docs/guide`, leak check |
 
 Tasks 2 and 4 share one fixture, `streamdeck/testdata/answer-mac.json` (the two time limits, and signed examples with non-ASCII and `:` in a label), read by both the Swift and the Node tests, so the two sides cannot drift.
@@ -178,6 +181,7 @@ Tasks 2 and 4 share one fixture, `streamdeck/testdata/answer-mac.json` (the two 
 - No Touch ID — conversation. The Keychain dialog of §3 is macOS's own, once per start of the deck software.
 - Large text, what waits for the owner first, then sessions in Watchtower's colours; full titles; no icons, no scenery — conversation.
 - My calls, open to correction:
+  - Each option has its own row with its description beside it, and the recommended one is first.
   - Quick asks with options only; approvals, Inbox and reviews are later steps (#3588–#3590).
   - Refused while the screen is locked.
   - The press that opens the dialog is not sent, so no answer lands minutes after the press.
