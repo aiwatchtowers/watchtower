@@ -42,7 +42,7 @@ func TestPolicyShow_JSONKeys(t *testing.T) {
 	require.True(t, ok)
 	wantKeys(t, keys, "AllowedSources", "MobileSync", "AllowedQuickConnections", "AllowAutomationShell",
 		"AllowedAIProviders", "AllowClaudeAITools", "PurgeRevokedData", "PurgeGraceHours", "AllowBackgroundAI", "SlackApps",
-		"CompanyBundle", "AllowAtlassianAPIToken", "AllowOwnGoogleProject")
+		"CompanyBundle", "AllowAtlassianAPIToken", "AllowOwnGoogleProject", "AllowCloudWhenLocalUnavailable")
 	assert.Equal(t, true, m["managed"])
 	assert.Equal(t, "com.watchtower.desktop", m["domain"])
 	assert.Equal(t, "off", keys["MobileSync"])
@@ -90,6 +90,7 @@ func TestPolicyShow_PlainNoProfile(t *testing.T) {
 	assert.Contains(t, out, "PurgeRevokedData: not set\n")
 	assert.Contains(t, out, "PurgeGraceHours: not set\n")
 	assert.Contains(t, out, "AllowBackgroundAI: not set\n")
+	assert.Contains(t, out, "AllowCloudWhenLocalUnavailable: not set\n")
 	assert.Contains(t, out, "SlackApps: not set\n")
 	assert.NotContains(t, out, "Not enforced")
 	assert.NotContains(t, out, "Profile problems")

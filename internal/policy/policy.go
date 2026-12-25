@@ -38,6 +38,8 @@ const (
 	KeyCompanyBundle          = "CompanyBundle"
 	KeyAllowAtlassianAPIToken = "AllowAtlassianAPIToken"
 	KeyAllowOwnGoogleProject  = "AllowOwnGoogleProject"
+	// Whether ticked data may be sent while the local model is missing.
+	KeyAllowCloudWhenLocalUnavailable = "AllowCloudWhenLocalUnavailable"
 )
 
 // The reserved keys: read and shown, not enforced in this version.
@@ -52,6 +54,7 @@ var Keys = []string{
 	KeyAllowedSources, KeyMobileSync, KeyAllowedQuickConnections, KeyAllowAutomationShell,
 	KeyAllowedAIProviders, KeyAllowClaudeAITools, KeyPurgeRevokedData, KeyPurgeGraceHours, KeyAllowBackgroundAI,
 	KeySlackApps, KeyCompanyBundle, KeyAllowAtlassianAPIToken, KeyAllowOwnGoogleProject,
+	KeyAllowCloudWhenLocalUnavailable,
 }
 
 // ReservedKeys are named now and enforced by their own boards later.
@@ -104,6 +107,8 @@ type Keyset struct {
 	CompanyBundle          *string `json:"CompanyBundle"`
 	AllowAtlassianAPIToken *bool   `json:"AllowAtlassianAPIToken"`
 	AllowOwnGoogleProject  *bool   `json:"AllowOwnGoogleProject"`
+
+	AllowCloudWhenLocalUnavailable *bool `json:"AllowCloudWhenLocalUnavailable"`
 }
 
 // SlackApp is one Slack app a company provisions: the workspace it belongs to
@@ -175,6 +180,9 @@ func Normalize(raw map[string]any) Policy {
 	}
 	if v, ok := raw[KeyAllowOwnGoogleProject]; ok {
 		ks.AllowOwnGoogleProject = n.boolean(KeyAllowOwnGoogleProject, v, false)
+	}
+	if v, ok := raw[KeyAllowCloudWhenLocalUnavailable]; ok {
+		ks.AllowCloudWhenLocalUnavailable = n.boolean(KeyAllowCloudWhenLocalUnavailable, v, false)
 	}
 	n.reserved(raw)
 	return n.p
@@ -540,6 +548,13 @@ func (p Policy) AtlassianAPITokenAllowed() bool {
 // Google through their own Google Cloud project.
 func (p Policy) OwnGoogleProjectAllowed() bool {
 	return p.Keys.AllowOwnGoogleProject == nil || *p.Keys.AllowOwnGoogleProject
+}
+
+// CloudWhenLocalUnavailableAllowed reports whether a person may choose that
+// data kept on this Mac goes to Claude or Codex while the local model is
+// missing.
+func (p Policy) CloudWhenLocalUnavailableAllowed() bool {
+	return p.Keys.AllowCloudWhenLocalUnavailable == nil || *p.Keys.AllowCloudWhenLocalUnavailable
 }
 
 // SlackApps returns the Slack apps the profile provisions; nil when the key

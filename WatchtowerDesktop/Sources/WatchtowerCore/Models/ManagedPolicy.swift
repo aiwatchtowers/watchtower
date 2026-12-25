@@ -23,6 +23,7 @@ package struct ManagedPolicy: Equatable, Sendable {
         case companyBundle = "CompanyBundle"
         case allowAtlassianAPIToken = "AllowAtlassianAPIToken"
         case allowOwnGoogleProject = "AllowOwnGoogleProject"
+        case allowCloudWhenLocalUnavailable = "AllowCloudWhenLocalUnavailable"
         case requireDatabaseEncryption = "RequireDatabaseEncryption"
         case retentionDays = "RetentionDays"
         case bulkReadLimits = "BulkReadLimits"
@@ -74,6 +75,7 @@ package struct ManagedPolicy: Equatable, Sendable {
     package var companyBundle: String?
     package var allowAtlassianAPIToken: Bool? // swiftlint:disable:this discouraged_optional_boolean
     package var allowOwnGoogleProject: Bool? // swiftlint:disable:this discouraged_optional_boolean
+    package var allowCloudWhenLocalUnavailable: Bool? // swiftlint:disable:this discouraged_optional_boolean
     package var reservedNotEnforced: [String] = []
     package var problems: [Problem] = []
 
@@ -119,6 +121,9 @@ package struct ManagedPolicy: Equatable, Sendable {
             p.slackApps = p.slackApps(v)
         }
         p.normalizeCompanyKeys(raw)
+        if let v = raw[Key.allowCloudWhenLocalUnavailable.rawValue] {
+            p.allowCloudWhenLocalUnavailable = p.boolean(.allowCloudWhenLocalUnavailable, v, restrictive: false)
+        }
         p.normalizeReserved(raw)
         return p
     }
@@ -315,6 +320,10 @@ package struct ManagedPolicy: Equatable, Sendable {
 
     package var ownGoogleProjectAllowed: Bool { allowOwnGoogleProject ?? true }
 
+    /// Whether a person may choose that data kept on this Mac goes to Claude
+    /// or Codex while the local model is missing.
+    package var cloudWhenLocalUnavailableAllowed: Bool { allowCloudWhenLocalUnavailable ?? true }
+
     /// Whether the key decides its controls (they are locked).
     package func isLocked(_ key: Key) -> Bool {
         switch key {
@@ -331,6 +340,7 @@ package struct ManagedPolicy: Equatable, Sendable {
         case .companyBundle: companyBundle != nil
         case .allowAtlassianAPIToken: allowAtlassianAPIToken != nil
         case .allowOwnGoogleProject: allowOwnGoogleProject != nil
+        case .allowCloudWhenLocalUnavailable: allowCloudWhenLocalUnavailable != nil
         case .requireDatabaseEncryption, .retentionDays, .bulkReadLimits: reservedNotEnforced.contains(key.rawValue)
         }
     }

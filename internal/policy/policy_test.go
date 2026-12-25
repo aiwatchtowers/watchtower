@@ -87,6 +87,8 @@ func TestPolicy01_WrongTypesFailClosed(t *testing.T) {
 		{KeyAllowAtlassianAPIToken, 1, func(p Policy) bool { return !p.AtlassianAPITokenAllowed() }},
 		{KeyAllowOwnGoogleProject, "true", func(p Policy) bool { return !p.OwnGoogleProjectAllowed() }},
 		{KeyPurgeGraceHours, "24", func(p Policy) bool { _, set := p.PurgeGraceHours(); return !set }},
+		{KeyAllowCloudWhenLocalUnavailable, 1, func(p Policy) bool { return !p.CloudWhenLocalUnavailableAllowed() }},
+		{KeyAllowCloudWhenLocalUnavailable, "true", func(p Policy) bool { return !p.CloudWhenLocalUnavailableAllowed() }},
 	}
 	for _, c := range cases {
 		t.Run(c.key, func(t *testing.T) {
@@ -116,6 +118,7 @@ func TestPolicy_AbsentKeysRestrictNothing(t *testing.T) {
 	assert.Empty(t, p.CompanyBundle())
 	assert.True(t, p.AtlassianAPITokenAllowed())
 	assert.True(t, p.OwnGoogleProjectAllowed())
+	assert.True(t, p.CloudWhenLocalUnavailableAllowed())
 }
 
 // TestPolicy_PurgeGraceHoursRange pins that PurgeGraceHours is kept only as
