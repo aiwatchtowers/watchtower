@@ -375,7 +375,7 @@ func (p *Pipeline) RunForWindow(ctx context.Context, owner db.Owner, from, to fl
 			}
 		}
 	}
-	p.rememberCut(res, err)
+	p.rememberCut(ctx, res, err)
 	return stored, err
 }
 

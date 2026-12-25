@@ -405,6 +405,41 @@ func TestLocalFailedBatch_AnswersOfARunCutOffAreKept(t *testing.T) {
 	assert.Len(t, w.gen.answered, 1, "a finished run forgets: its own bookkeeping holds from here")
 }
 
+// A slow model that answers every call: each run is ended in its second call,
+// from outside or by a wait, and the next one goes on where it stopped.
+func TestLocalSlowModel_RunsCutOffFinishTheWindow(t *testing.T) {
+	const channels, batches = 60, 4
+	for name, tc := range map[string]struct {
+		run   func(w *localWindow) error
+		cloud bool
+	}{
+		"cut off": {run: (*localWindow).runCut},
+		"wait": {run: func(w *localWindow) error {
+			w.gen.waitAfter = len(w.gen.answered) + 1
+			return w.run()
+		}},
+		"cloud, as before": {run: (*localWindow).runCut, cloud: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			w := newLocalWindow(t, channels)
+			w.gen.cloud = tc.cloud
+			for range batches - 1 {
+				require.Error(t, tc.run(w))
+			}
+			if tc.cloud {
+				require.Error(t, tc.run(w))
+				assert.Equal(t, w.gen.answered[0], w.gen.answered[1], "the cloud starts over")
+				return
+			}
+			require.NoError(t, tc.run(w))
+			assert.Len(t, w.gen.answered, batches)
+			for i := 1; i <= channels; i++ {
+				assert.Equal(t, 1, w.gen.timesAnswered(fmt.Sprintf("(C%d)", i)), "channel C%d", i)
+			}
+		})
+	}
+}
+
 // The run ends right after the call about one digest timed out.
 func TestLocalFailedBatch_ChargeOutlivesTheRun(t *testing.T) {
 	w := newLocalWindow(t, 1)

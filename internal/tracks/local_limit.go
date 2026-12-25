@@ -89,12 +89,13 @@ func oneDigest(batch []digestEntry) (one []digestEntry, rest []db.Digest) {
 	return []digestEntry{e.withTopics(of)}, rest
 }
 
-// cutRuns is what the next run has to know when runs are ended from outside
-// after a timeout of the local model. The Track my threads built-in has 15
-// minutes, a call may take 10, so halving never gets down to one digest there.
+// cutRuns is what the next run has to know when runs of the local model are
+// ended before their last batch, from outside or by a wait. The Track my
+// threads built-in has 15 minutes, a call may take 10: halving never gets down
+// to one digest there, and a slow model never gets to the last batches.
 // It is kept in memory: after a restart one run more is lost.
 type cutRuns struct {
-	oneFirst bool            // ask about one digest alone before anything else
+	oneFirst bool            // after a timeout: ask about one digest alone before anything else
 	read     map[string]bool // localItem of those read meanwhile: the watermark has not moved
 }
 
@@ -129,13 +130,13 @@ func (p *Pipeline) withoutReadInCut(ctx context.Context, digests []db.Digest) []
 
 // rememberCut keeps p.cut for the next run. A run that ended well moves the
 // watermark and forgets it.
-func (p *Pipeline) rememberCut(res trackBatchResult, err error) {
+func (p *Pipeline) rememberCut(ctx context.Context, res trackBatchResult, err error) {
 	if err == nil {
 		p.cut = cutRuns{}
 		return
 	}
 	p.cut.oneFirst = res.aborted != nil && (p.cut.oneFirst || res.timedOut)
-	if !p.cut.oneFirst {
+	if res.aborted == nil || !p.staysLocal(context.WithoutCancel(ctx)) {
 		return
 	}
 	open := map[int]bool{}
