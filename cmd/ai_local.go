@@ -107,6 +107,9 @@ type aiLocalStatusJSON struct {
 	OnBattery   bool     `json:"on_battery"`
 	Allowed     bool     `json:"allowed"`    // the organization allows local AI
 	WorkError   string   `json:"work_error"` // why the waiting work could not be read
+	// FileBroken: the switch is off, and Text says that config.yaml has to be
+	// corrected.
+	FileBroken bool `json:"file_broken"`
 	// Download is the model download that runs, stopped or failed; null otherwise.
 	Download *aiLocalDownload `json:"download"`
 	// ModelNames are the tested models' names by tag, installed or not.
@@ -238,6 +241,9 @@ func readLocalStatus(ctx context.Context) aiLocalStatusJSON {
 	switch st.State {
 	case localOff:
 		switch {
+		case file.cfg == nil: // so the model and the server are not known
+			st.Text = localonly.SettingsUnread.Text() + ". " + correctTheFile + "."
+			st.FileBroken = true
 		case setting.Model != "":
 		case len(st.Models) == 0:
 			st.Text = "Set up a local model to turn this on"

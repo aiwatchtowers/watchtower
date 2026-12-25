@@ -22,8 +22,6 @@ struct TranscriptSectionView: View {
     /// Reads begun so far; only the last one's rows are shown.
     @State private var loads = 0
 
-    static let bottomGap: CGFloat = 20
-
     var body: some View {
         // Not a Group: an empty one runs no `onAppear`, so nothing would ever load.
         VStack(alignment: .leading, spacing: 0) {
@@ -47,7 +45,7 @@ struct TranscriptSectionView: View {
                     }
                 }
                 // The host's gap, here so that an event without recordings has none.
-                .padding(.bottom, Self.bottomGap)
+                .padding(.bottom, Spacing.page)
             }
         }
         .onAppear(perform: load)

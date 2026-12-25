@@ -8,11 +8,11 @@ Contracts: LOCAL-01 and LOCAL-02 in [docs/inventory/local-only.md](../inventory/
 
 `ai.local_only` in `config.yaml`: `enabled`, `sources` (`slack`, `email`, `meetings`), `model`, `on_battery`. The server address is `ai.ollama_url`. One model serves both tiers.
 
-`watchtower ai local status|test|set` (`cmd/ai_local*.go`) is the only writer; `config set` refuses these keys, and `set` is refused under an agent. The Desktop section (`LocalOnlySettingsSection.swift`) calls the same verbs with `--json` and applies each change at once, not through **Save**. `status` never loads a model. The model, the server and the battery switch can be set while the main switch is off (on the screen only the model and the server); a server elsewhere is refused only while the switch is on or being turned on.
+`watchtower ai local status|test|set` (`cmd/ai_local*.go`) is the only writer; `config set` refuses these keys, and `set` is refused under an agent. The Desktop section (`LocalOnlySettingsSection.swift`) calls the same verbs with `--json` and applies each change at once, not through **Save**. `status` never loads a model. The model, the server and the battery switch can be set while the main switch is off; a server elsewhere is refused only while the switch is on or being turned on.
 
 The server must be a real Ollama: the checks use its own endpoints (`/api/tags`, `/api/show`, `/api/ps`, `/api/generate`). LM Studio or vLLM, which the "Ollama / Local" provider accepts, read as "Local server isn't running" here. So does an address ending in `/v1`.
 
-**The marker.** `config.yaml.local-only` next to the config remembers that the switch was on, so a lost or damaged section does not read as "off": then every source counts as ticked. See [files-outside-db.md](files-outside-db.md) for its rules.
+**The marker.** `config.yaml.local-only` next to the config remembers that the switch was on, so a lost or damaged section does not read as "off": then every source counts as ticked. Go and the Desktop judge every file alike, also one that is broken in another section: both test against `internal/config/testdata/local_only_marker.json`, and the Desktop's lists of config keys and providers (`ConfigShape+Keys.swift`) are generated from Go (`go test ./internal/config -run TestDesktopConfigShape -update` after a new key or provider). A file broken elsewhere holds nothing back for someone who never turned the switch on, and the status line then says to correct config.yaml. A file that is there and can't be opened (no permission, a folder in its place) holds everything, for everyone. See [files-outside-db.md](files-outside-db.md) for its rules.
 
 ## How a call is decided
 

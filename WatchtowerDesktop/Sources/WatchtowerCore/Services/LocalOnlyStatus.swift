@@ -17,11 +17,30 @@ package struct LocalOnlyStatus: Decodable, Equatable, Sendable {
     package var onBattery = false
     /// The organization allows local AI.
     package var allowed = true
+    /// Since when work waits although the model is ready.
+    package var waitingText: String?
+    /// Why the waiting work could not be read.
+    package var workError: String?
+    /// Off, and the line says that config.yaml has to be corrected; an older
+    /// CLI does not send it.
+    package var fileBroken: Bool? // swiftlint:disable:this discouraged_optional_boolean
+
+    package var line: String {
+        [text, waitingText ?? ""].filter { !$0.isEmpty }.joined(separator: " · ")
+    }
+
+    package var workErrorLine: String? {
+        guard enabled, let workError, !workError.isEmpty else { return nil }
+        return "Waiting work can't be read: \(workError)"
+    }
 
     private enum CodingKeys: String, CodingKey {
         case state, text, models, enabled, sources, model, server, allowed
         case skippedWeek = "skipped_week"
         case onBattery = "on_battery"
+        case waitingText = "waiting_text"
+        case workError = "work_error"
+        case fileBroken = "file_broken"
     }
 
     package var isReady: Bool { state == "ready" }
@@ -48,9 +67,10 @@ package struct LocalOnlyStatus: Decodable, Equatable, Sendable {
         switch change {
         case .enabled(true): allowed && !model.isEmpty
         case .enabled(false): true
-        case .source(_, false), .onBattery(false): enabled && (allowed || !isDamaged)
-        case .source(_, true), .onBattery(true): enabled && allowed
-        case .model, .server: allowed
+        case .source(_, false): enabled && (allowed || !isDamaged)
+        case .source(_, true): enabled && allowed
+        case .onBattery(false): allowed || (enabled && !isDamaged)
+        case .model, .server, .onBattery(true): allowed
         }
     }
 }
@@ -125,6 +145,9 @@ package final class LocalOnlySettingsModel {
     package private(set) var errorLine: String?
     /// The server field's text while it differs from the saved address.
     package var serverDraft: String?
+    /// The last refused address and why: shown again after every read for as
+    /// long as the field holds that address.
+    @ObservationIgnored private var serverRefusal: (address: String, reason: String)?
     package var confirmation: Confirmation?
     /// Why the last test failed, until the next look at the state. A line of
     /// its own: the status line keeps its reason and waiting time. Nil when
@@ -156,11 +179,19 @@ package final class LocalOnlySettingsModel {
         await refresh()
     }
 
-    /// A write under way goes on; a test does not (its process ends).
+    /// A write under way goes on; a test does not (its process ends). An
+    /// address that was not saved goes with its reason.
     package func closed() {
         isOpen = false
         confirmation = nil
+        dropServerDraft()
         testRun?.cancel()
+    }
+
+    private func dropServerDraft() {
+        serverDraft = nil
+        if errorLine == serverRefusal?.reason { errorLine = nil }
+        serverRefusal = nil
     }
 
     package func refresh() async {
@@ -177,7 +208,9 @@ package final class LocalOnlySettingsModel {
             guard mine == generation else { return }
             status = read
             testFailure = nil
-            if clearsError { errorLine = nil }
+            if clearsError || errorLine == nil {
+                errorLine = serverRefusal.flatMap { $0.address == unsavedServer ? $0.reason : nil }
+            }
         } catch {
             // Cancelled: the section closed, and reads again when it opens.
             guard mine == generation, !Task.isCancelled else { return }
@@ -212,7 +245,7 @@ package final class LocalOnlySettingsModel {
     /// Saves the typed address, if it is not the saved one.
     package func commitServer() async {
         guard let typed = unsavedServer else {
-            serverDraft = nil
+            dropServerDraft()
             return
         }
         await change(.server(typed))
@@ -243,7 +276,9 @@ package final class LocalOnlySettingsModel {
             do {
                 try await set(args, confirmed: confirmed)
             } catch {
-                errorLine = Self.reason(error)
+                let reason = Self.reason(error)
+                if let address = Self.server(in: args) { serverRefusal = (address, reason) }
+                errorLine = reason
             }
         }
         await read(clearsError: false)
@@ -255,11 +290,16 @@ package final class LocalOnlySettingsModel {
         let answer = try JSONDecoder().decode(SetAnswer.self, from: data)
         if answer.saved {
             changes += 1
-            if args.contains(where: { $0.hasPrefix("--server=") }) { serverDraft = nil }
+            if Self.server(in: args) != nil { dropServerDraft() }
             onSaved()
         } else if isOpen {
             confirmation = Confirmation(args: args, waiting: answer.waiting)
         }
+    }
+
+    /// The address a `set` writes, if it writes one.
+    private static func server(in args: [String]) -> String? {
+        args.first { $0.hasPrefix("--server=") }.map { String($0.dropFirst("--server=".count)) }
     }
 
     private struct TestAnswer: Decodable {

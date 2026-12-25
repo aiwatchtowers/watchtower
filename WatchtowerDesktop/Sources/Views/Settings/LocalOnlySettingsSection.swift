@@ -104,7 +104,6 @@ struct LocalOnlySettingsForm: View {
                 .labelsHidden()
                 .disabled(isOff(status, .onBattery(!status.onBattery)))
         }
-        .foregroundStyle(status.enabled ? .primary : .tertiary)
     }
 
     @ViewBuilder
@@ -113,8 +112,8 @@ struct LocalOnlySettingsForm: View {
             if status.isLocked {
                 ManagedByOrganizationBadge()
             } else {
-                Text(status.text)
-                    .foregroundStyle(statusColor(status))
+                Text(status.line)
+                    .foregroundStyle(Self.statusColor(status))
                     .fixedSize(horizontal: false, vertical: true)
             }
             Spacer(minLength: Spacing.medium)
@@ -125,6 +124,13 @@ struct LocalOnlySettingsForm: View {
         }
         if let failure = model.testFailure {
             Text(failure).font(.caption).foregroundStyle(Tone.warning).textSelection(.enabled)
+        }
+        if let unread = status.workErrorLine {
+            Text(unread)
+                .font(.caption)
+                .foregroundStyle(Tone.warning)
+                .textSelection(.enabled)
+                .fixedSize(horizontal: false, vertical: true)
         }
         if let skipped = status.skippedLine {
             Text(skipped).font(.caption).foregroundStyle(.secondary)
@@ -138,10 +144,11 @@ struct LocalOnlySettingsForm: View {
         }
     }
 
-    /// Off is no warning, also when its line says why there is no model.
-    private func statusColor(_ status: LocalOnlyStatus) -> Color {
-        guard status.enabled else { return .secondary }
-        return status.isReady ? Tone.success : Tone.warning
+    /// Off is no warning, also when its line says why there is no model; a
+    /// config.yaml that has to be corrected is one.
+    static func statusColor(_ status: LocalOnlyStatus) -> Color {
+        guard status.enabled else { return status.fileBroken == true ? Tone.warning : .secondary }
+        return status.isReady && (status.waitingText ?? "").isEmpty ? Tone.success : Tone.warning
     }
 
     private func isOff(_ status: LocalOnlyStatus, _ change: LocalOnlyChange) -> Bool {

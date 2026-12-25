@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"os"
+	"regexp"
 	"testing"
 
 	"github.com/google/jsonschema-go/jsonschema"
@@ -212,6 +214,36 @@ func TestInboxTriggerSource(t *testing.T) {
 	for _, trigger := range []string{"jira_assigned", "linear_assigned", "calendar_invite", "decision_made", "briefing_ready", "target_due"} {
 		_, raw := inboxTriggerSource(trigger)
 		assert.False(t, raw, trigger)
+	}
+}
+
+// The table the Desktop reads too (LocalOnlySettingsTests.testRawOrigins)
+// names every trigger the database takes.
+func TestInboxTriggerOrigins(t *testing.T) {
+	raw, err := os.ReadFile("testdata/inbox_trigger_origins.json")
+	require.NoError(t, err)
+	var table struct{ Origins map[string]string }
+	require.NoError(t, json.Unmarshal(raw, &table))
+	for trigger, want := range table.Origins {
+		local, raw := inboxTriggerSource(trigger)
+		got := local
+		switch {
+		case !raw:
+			got = "none"
+		case local == "":
+			got = "any"
+		}
+		assert.Equal(t, want, got, trigger)
+	}
+
+	var ddl string
+	require.NoError(t, db.OpenTestDB(t).QueryRow(`SELECT sql FROM sqlite_master WHERE name = 'inbox_items'`).Scan(&ddl))
+	check := regexp.MustCompile(`trigger_type IN \(([^)]*)\)`).FindStringSubmatch(ddl)
+	require.Len(t, check, 2, ddl)
+	triggers := regexp.MustCompile(`'([a-z_]+)'`).FindAllStringSubmatch(check[1], -1)
+	require.NotEmpty(t, triggers)
+	for _, trigger := range triggers {
+		assert.Contains(t, table.Origins, trigger[1])
 	}
 }
 

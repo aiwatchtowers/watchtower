@@ -3,6 +3,7 @@ package config
 import (
 	"bytes"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/spf13/viper"
@@ -95,8 +96,10 @@ func inAnyPair(id string) bool {
 	return ok && c.ReservePeer != ""
 }
 
+var knownAIProviders = []string{"claude", "codex", "ollama"}
+
 // KnownAIProvider validates IDs without the registry's historical display fallback.
-func KnownAIProvider(id string) bool { return id == "claude" || id == "codex" || id == "ollama" }
+func KnownAIProvider(id string) bool { return slices.Contains(knownAIProviders, id) }
 
 // PreserveEmptyModelBuckets retains YAML `provider: {}` entries that Viper's
 // leaf-key unmarshaller otherwise drops. Their presence means Default.

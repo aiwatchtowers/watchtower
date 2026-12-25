@@ -114,7 +114,7 @@ package enum InboxCardTexts {
     /// one space — clipped to `agentHelpLimit` characters with an ellipsis.
     /// While a source stays on this Mac the press only makes the task.
     package static func agentActionHelp(
-        _ task: String, workbench: String?, localOnly: LocalOnlySettings = .current()
+        _ task: String, workbench: String?, localOnly: LocalOnlySettings
     ) -> String {
         let place = workbench ?? "the workbench you pick"
         let lead = localOnly.ticked.isEmpty
