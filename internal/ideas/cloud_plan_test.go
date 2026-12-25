@@ -101,6 +101,88 @@ func TestIdeasEmail_BackInBetween(t *testing.T) {
 	assert.Empty(t, r.rows())
 }
 
+func (r *unitRig) outage() *outageGen {
+	gen := &outageGen{limitGen: r.gen}
+	r.p.generator = gen
+	return gen
+}
+
+// One call holds every unit and the full registry, the unit passed over and the
+// one that failed included, as with the sources unticked.
+func TestIdeasConsolidate_PlansForTheCloudWhileOpen(t *testing.T) {
+	r := newUnitRig(t, "a", "poison", "failed", "d")
+	gen := r.outage()
+	gen.open = true
+	r.know(1, "Known", "its essence")
+	poison := fmt.Sprintf("stream digest %d", r.ids["poison"])
+	failed := fmt.Sprintf("stream digest %d", r.ids["failed"])
+	for _, item := range slices.Concat(slices.Repeat([]string{poison}, 3), []string{failed}) {
+		_, _, err := r.d.RecordLocalFailure("ideas.consolidate", item, time.Now())
+		require.NoError(t, err)
+	}
+
+	_, err := r.run()
+	require.NoError(t, err)
+	assert.Equal(t, []string{"a poison failed d"}, r.gen.took())
+	assert.Contains(t, r.lastPrompt(), "its essence")
+	assert.Equal(t, r.ids["d"], r.floor())
+	assert.Equal(t, 1, gen.plans, "one question a plan")
+	assert.Zero(t, gen.unmarked)
+}
+
+// The model goes away in the middle of a run that already cut its input: what
+// is left goes to the cloud in one portion, with the full registry.
+func TestIdeasConsolidate_OpensDuringARun(t *testing.T) {
+	r := newUnitRig(t, "a", "b", "c", "d", "e", "f", "g", "h")
+	gen := r.outage()
+	r.know(1, "Known", "its essence")
+	r.gen.on = func(call int) error {
+		switch call {
+		case 1, 2, 3:
+			return tooLong()
+		case 4:
+			gen.open = true
+		}
+		return nil
+	}
+	_, err := r.run()
+	require.NoError(t, err)
+	took := r.gen.took()
+	require.Len(t, took, 5)
+	assert.Equal(t, []string{"a b", "c d e f g h"}, took[3:])
+	assert.Contains(t, r.lastPrompt(), "its essence")
+	assert.NotContains(t, r.lastPrompt(), titlesOnlyNote)
+	assert.Equal(t, r.ids["h"], r.floor())
+	assert.Empty(t, r.rows())
+}
+
+// The owner's Find Ideas gets the reason alone from the same error (cmd's
+// ownerError).
+func TestIdeasConsolidate_BackInBetween(t *testing.T) {
+	r := newUnitRig(t, "a", "failed", "c")
+	gen := r.outage()
+	item := fmt.Sprintf("stream digest %d", r.ids["failed"])
+	_, _, err := r.d.RecordLocalFailure("ideas.consolidate", item, time.Now())
+	require.NoError(t, err)
+	before := r.rows()
+	gen.open, gen.back = true, true
+	for range 3 {
+		_, err := r.run()
+		requireModelBack(t, err)
+		assert.Equal(t, "The local model is back. Try again.", localonly.AsWait(err).Error())
+	}
+	assert.Empty(t, r.gen.took(), "no model got the text")
+	assert.Zero(t, r.floor())
+	assert.Subset(t, r.rows(), before, "the count stays")
+	assert.NotContains(t, fmt.Sprint(r.rows()), "skipped")
+
+	gen.open = false
+	_, err = r.run()
+	require.NoError(t, err)
+	assert.Equal(t, []string{"a", "failed", "c"}, r.gen.took(), "the portions of the local model")
+	assert.Equal(t, r.ids["c"], r.floor())
+}
+
 // A backfill waits at the chunk it was at.
 func TestIdeasEmail_BackInBetweenOfABackfill(t *testing.T) {
 	r := newMailRig(t, "a", "b")
