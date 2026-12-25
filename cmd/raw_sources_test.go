@@ -82,7 +82,35 @@ func TestHiddenSources_SwitchSeenAtTheStart(t *testing.T) {
 			return reg.HiddenFor(tools.Binding{Surface: "main"})
 		}
 	}
+	// The loops and runners get a registry of a config that never saw the switch
+	// on, so their own note is what counts.
+	loop := func(name string) func(*testing.T, *config.Config) []string {
+		return func(t *testing.T, cfg *config.Config) []string {
+			url, result := rawSourcesOllama(t, "https://cloud.example.com")
+			cfg.AI.Provider, cfg.AI.OllamaURL = "ollama", url
+			cfg.AI.Models.Light, cfg.AI.Models.Strong = "llama", "llama"
+			require.NoError(t, os.Remove(flagConfig))
+			require.NoError(t, inProcessLoops(t)[name](cfg, &config.Config{ActiveWorkspace: "acme"}, rawSourcesDB(t)))
+			assert.Contains(t, *result, "kept on this Mac")
+			return keptRawSources()
+		}
+	}
 	for name, hidden := range map[string]func(*testing.T, *config.Config) []string{
+		"chat session loop":           loop("chat session"),
+		"ai query loop":               loop("ai query"),
+		"automation agent, runtime B": loop("automation agent"),
+		"automation agent, claude": func(t *testing.T, cfg *config.Config) []string {
+			stub := newClaudeStub(t, `{"type":"result","result":"done"}`)
+			cfg.ClaudePath = stub.path
+			require.NoError(t, os.Remove(flagConfig))
+			runner := &cliAgentRunner{cfg: cfg, provider: "claude", prepared: true}
+			_, err := runner.Run(context.Background(), automations.AgentRequest{
+				Instruction: "hi", Deadline: time.Now().Add(time.Minute), RawSources: []string{config.LocalOnlySlack},
+			})
+			assert.ErrorIs(t, err, tools.ErrKeptOnThisMac)
+			assert.Zero(t, stub.pid(), "no child started")
+			return keptRawSources()
+		},
 		"chat registry":       registry(buildToolRegistry),
 		"automation registry": registry(buildAutomationRegistry),
 		"server or loop": func(t *testing.T, cfg *config.Config) []string {
@@ -220,24 +248,25 @@ func rawSourcesOllama(t *testing.T, remoteHost string) (url string, toolResult *
 	return srv.URL, toolResult
 }
 
-// The three in-process loops read raw text of a kept source only when the
-// server at ai.ollama_url runs the model on this Mac.
-func TestInProcessLoops_ReadRawTextOnlyOnThisMac(t *testing.T) {
-	rawSourcesConfig(t)(keepsMeetings)
-	loops := map[string]func(cfg *config.Config, database *db.DB) error{
-		"chat session": func(cfg *config.Config, database *db.DB) error {
+// inProcessLoops runs one turn of each of the three in-process loops. regCfg is
+// the config of the registry a loop is given; the chat session builds its own
+// from cfg.
+func inProcessLoops(t *testing.T) map[string]func(cfg, regCfg *config.Config, database *db.DB) error {
+	t.Helper()
+	return map[string]func(cfg, regCfg *config.Config, database *db.DB) error{
+		"chat session": func(cfg, _ *config.Config, database *db.DB) error {
 			loop := runtimeBSessionClient(sessionWiring{cfg: cfg, database: database,
 				conv: &db.ChatConversation{ID: 1}, model: "llama", turnFile: filepath.Join(t.TempDir(), "turn")})
 			_, _, err := loop.QuerySync(context.Background(), "", "hi", "")
 			return err
 		},
-		"ai query": func(cfg *config.Config, database *db.DB) error {
-			loop := newRuntimeBQuerier(cfg, "llama", buildToolRegistry(cfg, database), tools.Binding{Surface: "main"}, nil, false)
+		"ai query": func(cfg, regCfg *config.Config, database *db.DB) error {
+			loop := newRuntimeBQuerier(cfg, "llama", buildToolRegistry(regCfg, database), tools.Binding{Surface: "main"}, nil, false)
 			_, _, err := loop.QuerySync(context.Background(), "", "hi", "")
 			return err
 		},
-		"automation agent": func(cfg *config.Config, database *db.DB) error {
-			runner := &runtimeBAgentRunner{cfg: cfg, database: database, reg: buildAutomationRegistry(cfg, database)}
+		"automation agent": func(cfg, regCfg *config.Config, database *db.DB) error {
+			runner := &runtimeBAgentRunner{cfg: cfg, database: database, reg: buildAutomationRegistry(regCfg, database)}
 			manifest, err := automations.ParseManifest([]string{"transcripts:read", "agent:run"}, nil, automations.Scope{Kind: automations.ScopePersonal})
 			if err != nil {
 				return err
@@ -258,7 +287,13 @@ func TestInProcessLoops_ReadRawTextOnlyOnThisMac(t *testing.T) {
 			return err
 		},
 	}
-	for name, run := range loops {
+}
+
+// The three in-process loops read raw text of a kept source only when the
+// server at ai.ollama_url runs the model on this Mac.
+func TestInProcessLoops_ReadRawTextOnlyOnThisMac(t *testing.T) {
+	rawSourcesConfig(t)(keepsMeetings)
+	for name, run := range inProcessLoops(t) {
 		for _, tc := range []struct {
 			name, remoteHost string
 			hidden           bool
@@ -271,7 +306,7 @@ func TestInProcessLoops_ReadRawTextOnlyOnThisMac(t *testing.T) {
 				cfg := &config.Config{ActiveWorkspace: "acme"}
 				cfg.AI.Provider, cfg.AI.OllamaURL = "ollama", url
 				cfg.AI.Models.Light, cfg.AI.Models.Strong = "llama", "llama"
-				require.NoError(t, run(cfg, rawSourcesDB(t)))
+				require.NoError(t, run(cfg, cfg, rawSourcesDB(t)))
 				require.NotEmpty(t, *result)
 				if tc.hidden {
 					assert.Contains(t, *result, "kept on this Mac")

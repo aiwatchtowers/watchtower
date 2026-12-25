@@ -111,6 +111,17 @@ func queryLocalTurnsNotice(dbPath string) string {
 	return localTurnsNoticeText(database, aiFlagConversation, aiFlagTurn)
 }
 
+// sendQueryTurn decides what an `ai query` run sends and sends it at once. A
+// refusal goes through the stream, so the written turn ends with the reason.
+func sendQueryTurn(ctx context.Context, cfg *config.Config, dbPath string, client ai.Provider, systemPrompt, prompt string, files []chat.Attachment) (<-chan ai.StreamChunk, <-chan error, <-chan string, func()) {
+	sendCtx, prompt, notice, err := decideQueryPrompt(ctx, cfg, dbPath, prompt)
+	if err != nil {
+		client = newRefusedProvider(err)
+	}
+	textCh, errCh, sidCh, release := turnStream(sendCtx, client, systemPrompt, prompt, aiFlagSessionID, files)
+	return opensWith(ctx, notice, textCh), errCh, sidCh, release
+}
+
 // opensWith is in with text as its first chunk.
 func opensWith(ctx context.Context, text string, in <-chan ai.StreamChunk) <-chan ai.StreamChunk {
 	if text == "" {

@@ -43,7 +43,7 @@ extension ReviewStubRunner: CLIStreamingRunner {
         let (output, c) = AsyncStream<Data>.makeStream()
         for line in lines { c.yield(line + Data("\n".utf8)) }
         if ends { c.finish() }
-        return CLIStreamedRun(output: output, exit: { 0 }, stop: { c.finish() })
+        return CLIStreamedRun(output: output, exit: { .init(status: 0) }, stop: { c.finish() })
     }
 }
 

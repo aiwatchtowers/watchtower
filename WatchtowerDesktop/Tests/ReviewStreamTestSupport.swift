@@ -47,7 +47,7 @@ final class FakeOverviewProcess: @unchecked Sendable {
     var run: CLIStreamedRun {
         CLIStreamedRun(
             output: output,
-            exit: { await self.exitStatus() },
+            exit: { CLIStreamedRun.Exit(status: await self.exitStatus()) },
             stop: {
                 self.lock.withLock { self.stops += 1 }
                 self.finish(status: 143)
