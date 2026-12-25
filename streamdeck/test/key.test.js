@@ -64,6 +64,25 @@ test('a read that ends after the key id changed is dropped', async () => {
   }
 });
 
+// A dialog left hidden must not hold back the dialog for the new key.
+test('a read for another id ends the old process and starts its own; the old one ending late changes nothing', async () => {
+  for (const change of [(keys) => keys.current(OTHER_KEY_ID), () => {}]) {
+    const { keys, children } = reader(), old = keys.read(KEY_ID);
+    change(keys);
+    const next = keys.read(OTHER_KEY_ID);
+    assert.equal(children[0].killed, true);
+    assert.equal(children.length, 2);
+    assert.equal(children[1].args[4], OTHER_KEY_ID);
+    children[0].exit(null);
+    assert.equal(await old, false);
+    assert.equal(keys.busy, true, 'the newer read is still waiting');
+    keys.stop();
+    assert.equal(children[1].killed, true, 'and it is still the one that stop ends');
+    children[1].exit(null);
+    assert.equal(await next, false);
+  }
+});
+
 test('a changed key id drops the key in memory', async () => {
   const { keys, children } = reader(), read = keys.read(KEY_ID);
   children[0].exit(0, FIXTURE.key + '\n');

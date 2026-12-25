@@ -5,31 +5,39 @@ const child = require('node:child_process');
 class KeyReader {
   constructor({ spawn = child.spawn, log = () => {} } = {}) {
     this.spawn = spawn; this.log = log;
-    this.wanted = null; // the key id in use now; a read of any other one is dropped
-    this.id = null; this.key = null; this.process = null; this.reading = null;
+    this.id = null; this.key = null;
+    this.process = null; this.reading = null; this.readingID = null; // the one read under way
   }
   get busy() { return this.reading !== null; }
-  // The key of this id if it is in memory. Another id drops the key.
+  // The key of this id if it is in memory. Another id drops the key and ends a read of the old one.
   current(id) {
-    this.wanted = id;
+    this.abandon(id);
     if (this.id !== id) this.drop();
     return this.key;
   }
   // Whether the key is in memory now. One read at a time: a second call waits for the first dialog.
   read(id) {
-    this.wanted = id;
-    this.reading ??= this.run(id).then((key) => {
+    this.abandon(id);
+    if (this.reading) return this.reading;
+    const reading = this.run(id).then((key) => {
+      if (this.reading !== reading) return false; // abandoned: the state is a newer read's
       this.reading = null; this.process = null;
-      if (!key || this.wanted !== id) return false;
+      if (!key) return false;
       this.id = id; this.key = key;
       return true;
     });
-    return this.reading;
+    this.readingID = id;
+    return (this.reading = reading);
+  }
+  // Ends the read under way, and its process, when it is for another id than this one.
+  abandon(id) {
+    if (!this.reading || this.readingID === id) return;
+    this.process?.kill();
+    this.process = null; this.reading = null;
   }
   stop() {
-    this.wanted = null;
+    this.abandon(null);
     this.drop();
-    this.process?.kill();
   }
   drop() { this.key?.fill(0); this.key = null; this.id = null; }
   // The 32 bytes, or null. No time limit: the dialog waits for the owner.

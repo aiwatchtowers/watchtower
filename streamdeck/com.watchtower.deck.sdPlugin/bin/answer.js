@@ -30,8 +30,8 @@ class Answerer {
       nonce: this.random(), at: Math.floor(now / 1000)
     }), id).catch(() => { if (this.states.get(id) === sent) this.show(id, sent, 'failed'); });
   }
-  // The dialog closed, with the key or without it.
-  allowed() { for (const [id, s] of this.states) if (s.name === 'allow') this.states.delete(id); }
+  // A dialog closed, with the key or without it. A read ended for a newer one leaves that one's keys as they are.
+  allowed() { if (!this.keys.busy) for (const [id, s] of this.states) if (s.name === 'allow') this.states.delete(id); }
   show(id, s, name) { this.states.set(id, { ...s, name, until: this.now() + SHOW_MS }); }
   update(snapshot) {
     if (snapshot.locked) return; // it knows nothing of the key id or the asks

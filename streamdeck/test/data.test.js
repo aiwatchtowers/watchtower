@@ -135,6 +135,28 @@ test('any other shape is not a Quick ask', async (t) => {
   assert.deepEqual(wait.map((w) => w.quick), other.map(() => false));
 });
 
+test('a payload of the wrong shape reads as one that does not parse, and the rest is drawn', async (t) => {
+  const bad = [
+    { ...QUESTION, options: {} }, { ...QUESTION, options: 'AB' }, { ...QUESTION, options: [null] }, { ...QUESTION, options: [{ label: 'A' }, null] },
+    { ...QUESTION, options: [{ label: 5 }] }, { ...QUESTION, question: { text: 'Which?' } }
+  ].map((q, i) => row([q], { id: i + 10 }));
+  const session = { id: 4, bench: 3, title: 'Mail drafts', st: null, seen: new Date().toISOString() };
+  const { run } = commands(t, { rows: [session], asks: [row([], { id: 1, payload: 'broken' }), ...bad, row([QUESTION], { id: 2 })] });
+  const got = await data.snapshot([], run), [broken, ...rest] = got.wait, healthy = rest.pop();
+  const blank = ({ question, questionID, options, quick }) => ({ question, questionID, options, quick });
+  assert.equal(rest.length, bad.length);
+  for (const w of rest) assert.deepEqual(blank(w), blank(broken), `ask ${w.ask}`);
+  assert.deepEqual([healthy.ask, healthy.quick, healthy.options.length], [2, true, 2]);
+  assert.deepEqual(got.sessions.map((s) => s.id), [4]);
+});
+
+// The parser's message quotes what it could not read, and the plugin logs the message.
+test('output that is not JSON fails with a fixed message', async (t) => {
+  const { run } = commands(t);
+  const cut = async (cmd, args) => (args.includes('shell') ? '[{"title":"Paint the fence' : run(cmd, args));
+  await assert.rejects(data.snapshot([], cut), { message: 'db shell printed no JSON' });
+});
+
 test('no key id means the switch is off; a read that broke is a failed snapshot', async (t) => {
   const off = Object.assign(new Error('Command failed: defaults'), { code: 1 });
   assert.equal((await data.snapshot([], commands(t, { keyID: off }).run)).keyID, null);

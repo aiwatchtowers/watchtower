@@ -15,7 +15,11 @@ const SQL = `SELECT s.id, s.project_id AS bench, s.title, s.agent_state AS st, s
  (SELECT COUNT(*) FROM spec_reviews r JOIN owner_asks a ON a.id=r.ask_id WHERE a.session_id=s.id AND a.status='open' AND r.loop='author') AS spec
  FROM terminal_sessions s WHERE s.kind<>'shell' AND s.project_id IS NOT NULL AND s.delete_requested_at IS NULL ORDER BY s.last_active_at DESC LIMIT 60;`;
 const ASKS = `SELECT a.id, a.project_id AS bench, a.session_id AS session, a.kind, a.level, a.title, a.payload FROM owner_asks a WHERE a.status='open' AND ${HIDDEN} ORDER BY a.id DESC;`;
-const sql = async (run, q) => JSON.parse((await run(CLI, ['db', 'shell', '--json', '-c', q])).trim() || '[]');
+// The parser's message quotes its input, which holds ask text, and the message goes to the log.
+async function sql(run, q) {
+  const out = (await run(CLI, ['db', 'shell', '--json', '-c', q])).trim() || '[]';
+  try { return JSON.parse(out); } catch { throw new Error('db shell printed no JSON'); }
+}
 
 function hostList(sock) {
   return new Promise((ok, no) => {
@@ -86,11 +90,16 @@ const trim = (s) => s.replace(EDGES, '');
 // What the deck needs of an ask's one question. `quick` as OwnerAskQuickRow in the Desktop: only those can be
 // answered here. `index` is the place in the stored order; id and labels read as ChatQuestionParser does, for the MAC.
 function question(a) {
-  let p = {}; try { p = JSON.parse(a.payload) || {}; } catch { /* shown without its question */ }
-  const all = p.questions || [], q = all[0] || {};
+  try { return parsed(a, JSON.parse(a.payload) || {}); }
+  catch { return parsed(a, {}); } // not JSON, or not of this shape: shown without its question
+}
+// Throws on a payload of another shape.
+function parsed(a, p) {
+  const all = p.questions || [], q = all[0] || {}, text = q.question || '';
+  if (typeof text !== 'string') throw new TypeError('not a question');
   const options = (q.options || []).map((o, index) => ({ label: trim(o.label || ''), description: o.description || '', recommended: !!o.recommended, index }));
   const quick = a.level === 'quick' && a.kind === 'question' && all.length === 1 && !q.multi && options.length > 0 && options.length <= 3;
-  return { question: q.question || '', questionID: q.id || '1', options, quick };
+  return { question: text, questionID: q.id || '1', options, quick };
 }
 // `watch`: ids of asks whose result the caller waits for.
 async function snapshot(watch = [], run = exec) {

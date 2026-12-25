@@ -185,6 +185,25 @@ test('a key id that changes during the read: the old key is dropped', async () =
   assert.deepEqual(r.posted, []);
 });
 
+test('a key id that changes while the dialog is open: the old read is ended and the next press asks for the new key', async () => {
+  const r = rig();
+  r.answers.update(snapshot());
+  r.answers.press(ask(), 0);
+  r.answers.update(snapshot({ keyID: OTHER_KEY_ID }));
+  assert.equal(r.children[0].killed, true);
+  r.answers.press(ask(), 1);
+  assert.equal(r.children.length, 2);
+  assert.ok(r.children[1].args.includes(OTHER_KEY_ID));
+  r.children[0].exit(null); // the ended process closes late
+  await settle();
+  assert.deepEqual(r.answers.state(1), { name: 'allow', option: 1 });
+  assert.equal(r.keys.busy, true);
+  await r.allow();
+  assert.equal(r.answers.state(1), null);
+  r.answers.press(ask(), 1);
+  assert.equal(r.posted[0].key, OTHER_KEY_ID);
+});
+
 test('the switch is off: a press reads nothing and sends nothing', async () => {
   const r = rig();
   await r.ready();
