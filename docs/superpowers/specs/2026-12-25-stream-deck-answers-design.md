@@ -73,7 +73,7 @@ It is separate from `NotificationForwarding`, which stays navigation-only.
 4. Refuse if the workspace is not open yet.
 5. Read the ask from the database. Refuse if it is not open, or `OwnerAskQuickRow(ask:)` is nil or has no choices, or `option` is out of range.
 6. Check `mac` in constant time against the values just read. Remember the nonce.
-7. Check the 4 s limit again, because step 5 may have waited. Then call `WorkbenchesViewModel.answerQuick(ask, with: row.answer(picking: label))`. This is the function an option button on the card calls.
+7. Check the 4 s limit and the screen lock again, because step 5 may have waited; a Mac locked meanwhile refuses as `locked`. Then call `WorkbenchesViewModel.answerQuick(ask, with: row.answer(picking: label))`. This is the function an option button on the card calls.
 
 A refusal writes nothing, shows nothing and logs one line with the reason and the ask id, never any text. There is no reply message: the plugin reads the result from the database, which it polls anyway: every 2 s, and every 500 ms for the at most 8 s of `Sending`.
 
@@ -94,7 +94,7 @@ The look the owner agreed on stays as it is in the spike, and the move into the 
 | `Already closed` | The ask is answered with another label, withdrawn or superseded | 2 s, then the main screen |
 | `Not sent` | Still open after 8 s | 2 s, then the options are live again |
 
-**One dialog at a time.** The plugin runs one Keychain read, whatever ask is on the screen. `Back` and `On Mac` work while the dialog waits. An option pressed meanwhile, in this ask or another, shows `Allow on Mac` too; it starts no second read and is not sent. When the dialog closes, options are live in every ask. If the plugin stops while the dialog is open, it ends the `security` process it started.
+**One dialog at a time.** The plugin runs one Keychain read, whatever ask is on the screen. `Back` and `On Mac` work while the dialog waits. In the ask where the dialog was opened, the dimmed options do nothing. An option pressed meanwhile in another ask shows `Allow on Mac` too; it starts no second read and is not sent. When the dialog closes, options are live in every ask. If the plugin stops while the dialog is open, it ends the `security` process it started.
 
 **A late answer.** The app accepts a press for 4 s and the deck waits 8 s, so a message that was held up is refused before the deck says `Not sent`. One case remains: the app accepted the press in time, and the database write itself took more than 4 s. Then the first option may be saved after `Not sent`. A second press cannot overwrite it: the write is guarded, and the deck shows `Already closed`.
 
@@ -123,7 +123,7 @@ The writers are the Mac card or drawer, the deck (through the same function), th
 | The app quits after the write, before the line is typed | The answer is saved; the session gets it as it does today for the same quit after a card click. The deck adds no new state. |
 | The session is stopped, or the line is held (PROJ-12) | As a click on the card: saved, and the notice is on the Mac. The deck shows `Sent`. |
 | Keychain dialog denied or closed | Nothing sent; `Allow on Mac` again on the next press |
-| The Keychain dialog is left open | No second dialog and nothing sent; every option press shows `Allow on Mac` (§6) |
+| The Keychain dialog is left open | No second dialog and nothing sent; a press in another ask shows `Allow on Mac`, a dimmed option of the same ask does nothing (§6) |
 | The switch turned off and on while the plugin runs | The old key is refused; the plugin sees the new key id and asks for the new key on the next press |
 | The plugin or the deck software restarts | The key is gone from memory; the next option press asks again |
 | The app's own Keychain read fails | Refused and logged; the switch's section says to turn it off and on |
