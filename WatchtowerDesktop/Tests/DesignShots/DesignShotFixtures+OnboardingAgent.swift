@@ -26,10 +26,11 @@ enum OnboardingAgentShotFixtures {
     private static func choice(
         _ claude: OnboardingAgentChoice.Status,
         _ codex: OnboardingAgentChoice.Status,
+        _ third: OnboardingAgentChoice.Status = .notInstalled,
         configured: String? = nil,
         pick: OnboardingAgentChoice.Agent? = nil
     ) -> OnboardingAgentChoice {
-        var choice = OnboardingAgentChoice(statuses: [.claude: claude, .codex: codex])
+        var choice = OnboardingAgentChoice(statuses: [.claude: claude, .codex: codex, .copilot: third])
         choice.applyDefault(configured: configured)
         if let pick { choice.pick(pick) }
         return choice
@@ -38,18 +39,18 @@ enum OnboardingAgentShotFixtures {
     private static var scenes: [Scene] {
         let bothReady = choice(.ready, .ready)
         var other = OnboardingAgentChoice(
-            statuses: [.claude: .ready, .codex: .notInstalled], otherProvider: AIModelCatalog.fallbackDisplayName("ollama")
+            statuses: [.claude: .ready, .codex: .notInstalled, .copilot: .notInstalled], otherProvider: AIModelCatalog.fallbackDisplayName("ollama")
         )
         other.applyDefault(configured: "ollama")
         var otherFailed = OnboardingAgentChoice(
-            statuses: [.claude: .ready, .codex: .notInstalled],
+            statuses: [.claude: .ready, .codex: .notInstalled, .copilot: .notInstalled],
             otherProvider: AIModelCatalog.fallbackDisplayName("ollama"),
             otherProviderFailure: OnboardingAgentChoice.otherFailureLine(code: "transport", error: nil)
         )
         otherFailed.applyDefault(configured: "ollama")
         // A launch-pending agent's failure: nothing preselected.
         var pendingFailed = OnboardingAgentChoice(
-            statuses: [.claude: .ready, .codex: .notInstalled],
+            statuses: [.claude: .ready, .codex: .notInstalled, .copilot: .notInstalled],
             otherProvider: "Sample",
             otherProviderFailure: OnboardingAgentChoice.otherFailureLine(code: "transport", error: nil)
         )
@@ -71,7 +72,17 @@ enum OnboardingAgentShotFixtures {
         var rechecking = signingIn
         rechecking.signInEnded(exitCode: 0)
         rechecking.checkStarted()
+        var copilotSigningIn = choice(.ready, .notInstalled, .signedOut, pick: .copilot)
+        copilotSigningIn.signInStarted()
         return [
+            Scene(name: "copilot-ready", choice: choice(.ready, .ready, .ready, pick: .copilot)),
+            Scene(name: "copilot-signed-out", choice: copilotSigningIn),
+            Scene(name: "copilot-missing", choice: choice(.ready, .notInstalled, pick: .copilot)),
+            Scene(name: "copilot-failed", choice: choice(
+                .ready, .ready, .failed(OnboardingAgentChoice.failureMessage(.copilot, code: "timeout", error: nil)), pick: .copilot
+            )),
+            Scene(name: "copilot-policy", choice: choice(.ready, .ready, .forbidden)),
+            Scene(name: "copilot-ready-narrow", choice: choice(.ready, .ready, .ready, pick: .copilot), narrow: true),
             Scene(name: "checking", choice: OnboardingAgentChoice()),
             Scene(name: "both-ready", choice: bothReady),
             Scene(name: "both-ready-codex", choice: choice(.ready, .ready, pick: .codex)),
@@ -89,7 +100,7 @@ enum OnboardingAgentShotFixtures {
                 .notInstalled
             )),
             Scene(name: "policy", choice: choice(.forbidden, .ready)),
-            Scene(name: "policy-both", choice: choice(.forbidden, .forbidden)),
+            Scene(name: "policy-both", choice: choice(.forbidden, .forbidden, .forbidden)),
             Scene(name: "other-provider", choice: other),
             Scene(name: "other-provider-failed", choice: otherFailed),
             Scene(name: "pending-agent-failed", choice: pendingFailed),
@@ -206,13 +217,14 @@ enum OnboardingStepLiveShotFixtures {
     private static func result(
         _ claude: Choice.Status,
         _ codex: Choice.Status,
+        _ third: Choice.Status = .notInstalled,
         installs: [Choice.Agent: Choice.Install] = [:],
         outdated: Set<Choice.Agent> = [],
         other: String? = nil,
         otherFailure: String? = nil
     ) -> OnboardingAgentCheckResult {
         OnboardingAgentCheckResult(
-            statuses: [.claude: claude, .codex: codex], installs: installs, outdated: outdated,
+            statuses: [.claude: claude, .codex: codex, .copilot: third], installs: installs, outdated: outdated,
             otherProvider: other, otherProviderFailure: otherFailure
         )
     }
@@ -238,6 +250,14 @@ enum OnboardingStepLiveShotFixtures {
                 $0.signInStarted()
                 await $0.signInEnded(exitCode: 0)
             },
+            Scene(name: "copilot-ready", result: result(.ready, .ready, .ready)) { $0.pickAgent(.copilot) },
+            Scene(name: "copilot-signed-out-stopped", result: result(.ready, .ready, .signedOut)) {
+                $0.pickAgent(.copilot)
+                $0.signInStarted()
+                $0.signInStopped()
+            },
+            Scene(name: "copilot-missing", result: result(.ready, .ready)) { $0.pickAgent(.copilot) },
+            Scene(name: "copilot-policy", result: result(.ready, .ready, .forbidden)),
             Scene(name: "none", result: none),
             Scene(name: "none-codex", result: none) { $0.pickAgent(.codex) },
             Scene(name: "none-narrow", result: none, narrow: true),
@@ -245,7 +265,7 @@ enum OnboardingStepLiveShotFixtures {
                 .failed(Choice.failureMessage(.claude, code: "timeout", error: nil)), .notInstalled
             )),
             Scene(name: "policy", result: result(.forbidden, .ready)),
-            Scene(name: "policy-both", result: result(.forbidden, .forbidden)),
+            Scene(name: "policy-both", result: result(.forbidden, .forbidden, .forbidden)),
             Scene(name: "other-provider", result: result(.ready, .notInstalled, other: ollama), configured: "ollama"),
             Scene(
                 name: "other-provider-failed",
