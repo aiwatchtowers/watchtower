@@ -207,7 +207,8 @@ func (p *Pipeline) consolidate(ctx context.Context, from, to time.Time, mem *wor
 	p.countedTopics = nil
 	var run localRun
 	for {
-		in, err := p.gatherUnits(p.maxPromptChars(), from, to, mem, p.planUnits(ctx, run.limit))
+		planned, local := p.planFor(ctx, prompts.IdeasConsolidate)
+		in, err := p.gatherUnits(p.maxPromptChars(), from, to, mem, p.planUnits(local, &run))
 		if err != nil {
 			return proposed, mentionsDeduped, fmt.Errorf("gathering consolidate input: %w", err)
 		}
@@ -219,7 +220,7 @@ func (p *Pipeline) consolidate(ctx context.Context, from, to time.Time, mem *wor
 			return proposed, mentionsDeduped, p.consumeWithoutOps(in)
 		}
 		run.begin(in)
-		created, deduped, err := p.consolidateUnits(ctx, in, &run, prompt)
+		created, deduped, err := p.consolidateUnits(planned, local, in, &run, prompt)
 		proposed += created
 		mentionsDeduped += deduped
 		if err != nil {
@@ -247,14 +248,14 @@ func (p *Pipeline) consumeWithoutOps(in *consolidateInput) error {
 }
 
 // consolidateUnits is one call: it asks the model about the gathered input and
-// applies its ops. run says how far the registry of a local prompt is cut, and
-// learns its size and whether it could fit uncut.
-func (p *Pipeline) consolidateUnits(ctx context.Context, in *consolidateInput, run *localRun, prompt string) (proposed, mentionsDeduped int, err error) {
+// applies its ops. ctx and local are the input's plan (planFor). run says how
+// far the registry of a local prompt is cut, and learns its size and whether it
+// could fit uncut.
+func (p *Pipeline) consolidateUnits(ctx context.Context, local bool, in *consolidateInput, run *localRun, prompt string) (proposed, mentionsDeduped int, err error) {
 	registry, err := p.db.ListIdeasForPrompt()
 	if err != nil {
 		return 0, 0, fmt.Errorf("listing registry for prompt: %w", err)
 	}
-	local := p.staysLocal(ctx, prompts.IdeasConsolidate)
 	callCtx := digest.WithSource(ctx, prompts.IdeasConsolidate)
 	run.registrySize = len(registry)
 	fullSection := registrySection(registry)

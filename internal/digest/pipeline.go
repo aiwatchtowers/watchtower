@@ -752,7 +752,8 @@ func (p *Pipeline) runChannelWindows(ctx context.Context, windows []channelWindo
 	entries := p.buildBatchEntries(windows, nowUnix)
 	entries = p.applyDigestCooldown(entries)
 	p.loadLocalFailures()
-	if StaysLocal(WithSource(ctx, localItemTag), p.generator) {
+	ctx, local := PlanFor(ctx, p.generator, localItemTag)
+	if local {
 		entries = p.planLocal(entries)
 	}
 	if len(entries) == 0 {
