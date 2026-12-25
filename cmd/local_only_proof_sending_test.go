@@ -30,6 +30,8 @@ import (
 	"watchtower/internal/hub"
 	"watchtower/internal/llmusage"
 	"watchtower/internal/localonly"
+	"watchtower/internal/policy"
+	"watchtower/internal/policy/policytest"
 	"watchtower/internal/prompts"
 	"watchtower/internal/tools"
 )
@@ -452,20 +454,27 @@ func (e *proofEnv) heldClaude(t *testing.T, reply string, then func() error) <-c
 // unless the source was unticked (no reason).
 var changes = []sendingChange{
 	{name: "back to Wait", reason: localonly.ServerDown,
-		do: func(*proofEnv) error { return rewriteConfig("when_unavailable: cloud", "when_unavailable: wait") }},
+		do: func(*testing.T, *proofEnv) error {
+			return rewriteConfig("when_unavailable: cloud", "when_unavailable: wait")
+		}},
 	{name: "the switch lost", reason: localonly.SettingsUnread,
-		do: func(*proofEnv) error { return os.WriteFile(flagConfig, []byte("ai: ["), 0o600) }},
+		do: func(*testing.T, *proofEnv) error { return os.WriteFile(flagConfig, []byte("ai: ["), 0o600) }},
 	{name: "the model is back", reason: localonly.ServerDown, ends: true,
-		do: func(e *proofEnv) error { return e.d.ClearLocalOutage(context.Background()) }},
+		do: func(_ *testing.T, e *proofEnv) error { return e.d.ClearLocalOutage(context.Background()) }},
 	{name: "another model chosen", reason: localonly.ServerDown,
-		do: func(*proofEnv) error { return rewriteConfig("model: qwen", "model: other") }},
+		do: func(*testing.T, *proofEnv) error { return rewriteConfig("model: qwen", "model: other") }},
+	{name: "both providers forbidden", reason: localonly.ServerDown,
+		do: func(t *testing.T, _ *proofEnv) error {
+			policytest.Set(t, map[string]any{policy.KeyAllowedAIProviders: []any{"ollama"}})
+			return nil
+		}},
 	{name: "Slack unticked",
-		do: func(*proofEnv) error { return rewriteConfig("sources: [slack, ", "sources: [") }},
+		do: func(*testing.T, *proofEnv) error { return rewriteConfig("sources: [slack, ", "sources: [") }},
 }
 
 type sendingChange struct {
 	name   string
-	do     func(e *proofEnv) error
+	do     func(t *testing.T, e *proofEnv) error
 	reason localonly.Reason
 	ends   bool // the outage itself
 }
@@ -473,11 +482,11 @@ type sendingChange struct {
 func (c sendingChange) sends() bool { return c.reason == "" }
 
 // apply makes the change right after a look, so nothing else can have shut sending.
-func (c sendingChange) apply(e *proofEnv) error {
+func (c sendingChange) apply(t *testing.T, e *proofEnv) error {
 	if err := e.lookAgain(); err != nil {
 		return err
 	}
-	return c.do(e)
+	return c.do(t, e)
 }
 
 // requireCause asserts that the outage was no reason to stop, unless the change
@@ -499,7 +508,7 @@ func TestLocalOnlyProof_SendingChangedBeforeTheReserve(t *testing.T) {
 	for _, change := range changes {
 		t.Run(change.name, func(t *testing.T) {
 			e := newSendingEnv(t, proofRun{provider: "claude", ticked: proofSources, server: serverDown}, nil, longEnough)
-			held := e.heldClaude(t, quotaReply, func() error { return change.apply(e) })
+			held := e.heldClaude(t, quotaReply, func() error { return change.apply(t, e) })
 			code, out := e.cli(t, "profile", "style-sample")
 			require.NoError(t, <-held)
 			change.requireCause(t, e)
@@ -547,7 +556,7 @@ func TestLocalOnlyProof_SendingChangedInTheQueue(t *testing.T) {
 				}()
 				for range 1000 {
 					if waitsForAWorker() {
-						return change.apply(e)
+						return change.apply(t, e)
 					}
 					time.Sleep(5 * time.Millisecond)
 				}

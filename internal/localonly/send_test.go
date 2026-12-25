@@ -843,6 +843,69 @@ func TestSend_PlannedButBack(t *testing.T) {
 	})
 }
 
+// The provider's leaf asks the organization's policy before the guard's last
+// check, so a provider forbidden on the way ends the call there.
+func TestSend_ForbiddenOnTheWay(t *testing.T) {
+	// forbidden is a rig whose leaf finds the providers other than allowed
+	// forbidden.
+	forbidden := func(t *testing.T, allowed ...any) *sendRig {
+		r := newSendRig(t)
+		ask := r.cloud.on
+		r.cloud.on = func(ctx context.Context, n int, tag string) (string, error) {
+			policytest.Set(t, map[string]any{policy.KeyAllowedAIProviders: allowed})
+			if err := providers.Allowed("claude"); err != nil {
+				return "", err
+			}
+			return ask(ctx, n, tag)
+		}
+		return r
+	}
+	t.Run("the call waits", func(t *testing.T) {
+		r := forbidden(t, "ollama")
+		_, err := call(background("digest.channel"), r.wrap())
+		r.requireWaits(t, err, ModelMissing)
+	})
+	t.Run("planned for the cloud", func(t *testing.T) {
+		r := forbidden(t, "ollama")
+		_, err := call(digest.WithCloudPlan(background("digest.channel")), r.wrap())
+		r.requireWaits(t, err, ModelBack)
+	})
+	t.Run("the settings are lost too", func(t *testing.T) {
+		r := forbidden(t, "ollama")
+		leaf := r.cloud.on
+		r.cloud.on = func(ctx context.Context, n int, tag string) (string, error) {
+			r.change(func() { r.readErr = errors.New("unreadable") })
+			return leaf(ctx, n, tag)
+		}
+		_, err := call(background("digest.channel"), r.wrap())
+		r.requireWaits(t, err, SettingsUnread)
+	})
+	t.Run("unticked too: a cloud call like any other", func(t *testing.T) {
+		r := forbidden(t, "ollama")
+		leaf := r.cloud.on
+		r.cloud.on = func(ctx context.Context, n int, tag string) (string, error) {
+			r.change(func() { r.setting.LocalOnly.Sources = nil })
+			return leaf(ctx, n, tag)
+		}
+		_, err := call(background("digest.channel"), r.wrap())
+		require.ErrorIs(t, err, policy.ErrNotAllowed)
+		assert.False(t, digest.ProviderDeferred(err))
+	})
+	t.Run("never ticked", func(t *testing.T) {
+		r := forbidden(t, "ollama")
+		r.setting.LocalOnly.Sources = nil
+		_, err := call(background("digest.channel"), r.wrap())
+		require.ErrorIs(t, err, policy.ErrNotAllowed)
+		assert.False(t, digest.ProviderDeferred(err))
+	})
+	t.Run("allowed", func(t *testing.T) {
+		r := forbidden(t, "ollama", "claude")
+		text, err := call(background("digest.channel"), r.wrap())
+		require.NoError(t, err)
+		assert.Equal(t, "cloud", text)
+	})
+}
+
 // A provider's failure is that of any cloud call, and the text does not go out
 // a second time.
 func TestSend_CloudFailureKeepsItsPlace(t *testing.T) {

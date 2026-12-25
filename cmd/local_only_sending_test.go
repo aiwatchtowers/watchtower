@@ -242,7 +242,7 @@ func TestLocalOnlySending_OneOfTwoProvidersForbidden(t *testing.T) {
 				}
 				assert.Contains(t, status, "Claude or Codex")
 				if tc.quota {
-					require.Error(t, err)
+					requireLocalWait(t, err)
 					return
 				}
 				require.NoError(t, err)

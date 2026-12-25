@@ -9,6 +9,7 @@ import (
 	"watchtower/internal/config"
 	"watchtower/internal/digest"
 	"watchtower/internal/ollama"
+	"watchtower/internal/policy"
 	"watchtower/internal/providers"
 )
 
@@ -108,6 +109,8 @@ func (c *localCall) send(ctx context.Context, away *Waiting) (string, *digest.Us
 		return text, usage, next, nil
 	case s.refused != nil:
 		return "", usage, "", s.refused
+	case errors.Is(err, policy.ErrNotAllowed):
+		return "", usage, "", s.forbidden(err)
 	case c.run.Err() == nil && !time.Now().Before(deadline):
 		if err = markCap(digest.LimitError(callLimit, err)); !digest.HitCallCap(err) {
 			return "", usage, "", away // it was never sent
@@ -132,19 +135,12 @@ func (s *cloudSend) check(ctx context.Context) error {
 		return err
 	}
 	c := s.call
-	ai, kept, err := c.keptHere(c.run)
+	kept, outage, err := s.stillOpen()
 	if err != nil {
 		return s.refuse(err)
 	}
 	if len(kept) == 0 {
 		return nil // unticked meanwhile: a cloud call like any other
-	}
-	outage, open := c.sendingOpen(c.run, ai)
-	if !open || serverKey(ai.OllamaURL) != serverKey(c.ai.OllamaURL) || !ollama.SameModel(ai.LocalOnly.Model, c.ai.LocalOnly.Model) {
-		if digest.CloudPlanned(c.run) {
-			return s.refuse(c.waiting(c.run, ModelBack, nil))
-		}
-		return s.refuse(s.away)
 	}
 	if !noted || !providers.TakesTicked(provider) {
 		return s.refuse(s.away)
@@ -166,6 +162,42 @@ func (s *cloudSend) check(ctx context.Context) error {
 		return s.refuse(s.away)
 	}
 	return ctx.Err()
+}
+
+// stillOpen reads the settings and the outage again: the sources of the call
+// that are ticked now, none when it is a cloud call like any other, and the
+// outage because of which it may go; or why it waits.
+func (s *cloudSend) stillOpen() (kept []string, outage Outage, err error) {
+	c := s.call
+	ai, kept, err := c.keptHere(c.run)
+	if err != nil || len(kept) == 0 {
+		return nil, Outage{}, err
+	}
+	outage, open := c.sendingOpen(c.run, ai)
+	if open && serverKey(ai.OllamaURL) == serverKey(c.ai.OllamaURL) && ollama.SameModel(ai.LocalOnly.Model, c.ai.LocalOnly.Model) {
+		return kept, outage, nil
+	}
+	if digest.CloudPlanned(c.run) {
+		return nil, Outage{}, c.waiting(c.run, ModelBack, nil)
+	}
+	return nil, Outage{}, s.away
+}
+
+// forbidden is what the caller gets when the organization forbids the provider
+// that was to be called. The provider's leaf and the router find that out
+// before they ask check. Ticked text waits; for a source unticked meanwhile
+// refusal stands, as for any cloud call.
+func (s *cloudSend) forbidden(refusal error) error {
+	kept, _, err := s.stillOpen()
+	switch {
+	case err != nil:
+		return err
+	case len(kept) == 0:
+		return refusal
+	}
+	// Only the reserve is forbidden, and the main provider is out of quota.
+	s.call.logWaiting(s.call.run, s.away.Reason, refusal.Error())
+	return s.away
 }
 
 func (s *cloudSend) refuse(err error) error {
