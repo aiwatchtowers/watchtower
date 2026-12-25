@@ -104,6 +104,8 @@ Besides `~/.claude/projects`, rollouts under `$CODEX_HOME/sessions` (and `$CODEX
 
 A Codex sub-agent's rollout is also read when, and only when, a rollout Watchtower already reads names it in a spawn event (`collab_agent_spawn_end.new_thread_id`) and its own `session_meta` names that rollout's thread, or another sub-agent of the same session linked the same way, as its parent: it is looked for under the same `sessions`/`archived_sessions` roots, by that thread id only, never through a symlink, and only its first line is read before that check. It is stored under its root's session and counts in the root's workbench whatever its own cwd. No other Codex rollout is opened.
 
+**Copilot (amended 2026-12-25, owner approved in ask #3052, board #3035):** a Copilot session's log, `<Copilot home>/session-state/<session id>/events.jsonl`, is read only for a `copilot` `terminal_sessions` row of the workbench, by that row's session id: one session's own file at a time, never a walk of the home and never through a symlink below `session-state`. A stored path is not followed. A log with no row, or with another workbench's or another agent's row, is never opened.
+
 **Why locked:** The same directory holds every project the owner ever ran; reading an unrelated one would leak it into this workbench's analytics.
 
 **Test guards:**
@@ -117,6 +119,8 @@ A Codex sub-agent's rollout is also read when, and only when, a rollout Watchtow
 - `internal/agentlog/codex_test.go::TestAgentlog04_CodexLongestFolderWins`
 - `internal/agentlog/codex_test.go::TestAgentlog04_CodexStoredPathInSymlinkedFolderSkipped`
 - `internal/agentlog/codex_subagent_test.go::TestAgentlog04_CodexUnnamedRolloutNeverOpened`
+- `internal/harness/copilot/analytics_test.go::TestCopilotImportSkipsForeignSessions`
+- `internal/harness/copilot/analytics_paths_test.go::TestCopilotSessionLogStrictLocate`
 
 **Locked since:** 2026-10-15
 
@@ -126,10 +130,13 @@ A Codex sub-agent's rollout is also read when, and only when, a rollout Watchtow
 
 **Observable:** The core never writes, moves or deletes anything under `~/.claude` or `$CODEX_HOME` (a compressed rollout is decompressed in memory only, through `internal/rollout`). There is no write call on transcript paths under `internal/agentlog`; reviewers check that `os.OpenFile`, `os.Create` and `os.Remove` usage stays absent there.
 
+**Copilot (amended 2026-12-25, owner approved in ask #3052, board #3035):** the same holds for the Copilot home: the analytics only read `events.jsonl`. Watchtower's own hook file there is written by the session launch and `integrate user-setup`, not by the analytics (PROJ-27).
+
 **Why locked:** The transcripts are the agent's own state; modifying them could corrupt a resumable session.
 
 **Test guards:**
 - `internal/agentlog/codex_test.go::TestAgentlog05_CodexReadOnly` (codex: plain and compressed rollouts, every file's mode, mtime and hash under `CODEX_HOME` unchanged, nothing added; extended, not relaxed, to cover sub-agent rollouts too: a parent, a child and a grandchild)
+- `internal/harness/copilot/analytics_test.go::TestAgentlog05_CopilotReadOnly` (every entry of the Copilot home unchanged after two scans, nothing added)
 
 **Locked since:** 2026-10-15
 
@@ -178,6 +185,7 @@ A Codex sub-agent's rollout is also read when, and only when, a rollout Watchtow
 
 ## Changelog
 
+- 2026-12-25 (Copilot, board #3035, **owner approved in ask #3052**): AGENTLOG-04 and AGENTLOG-05 name Copilot's session logs; `TestAgentlog05_CopilotReadOnly` added. No guard relaxed or renamed.
 - 2026-10-15 (board #297): file created, AGENTLOG-01..05.
 - 2026-10-15 (board #297, final review): guards added — `TestParseClaude_UUIDLessRecordsKeepDistinctKeys` (02), `TestScan_SessionlessRecordDoesNotStopOtherFiles` and `TestScan_FailedBatchSkipsFileAndContinues` (03), `TestListTranscripts_SymlinkedSubagentsDirSkipped` (04); robustness notes on 02/03. Nothing relaxed.
 - 2026-10-16 (board #298): AGENTLOG-06 (time adds up) and AGENTLOG-07 (hints cite evidence) added; AGENTLOG-01 gains the parser v2 shapes (`#<id>` board targets, `bash <script>`, first-real-command shell verb) and the guards `TestShellTarget_FirstRealCommand`, `TestToolUses_AgentCallTargetAndBackground`, `TestToolResults_AgentIDAndAsync`, `TestToolTarget_WorkbenchTargetID`; AGENTLOG-06 also guarded by `TestTimeModel_WaitClosedByTrigger` (a notification closes background work, a hook record is model). Nothing relaxed.

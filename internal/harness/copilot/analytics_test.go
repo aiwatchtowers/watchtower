@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -327,6 +328,46 @@ func TestCopilotImportSkipsForeignSessions(t *testing.T) {
 	after, err := os.Stat(f.logPath(noRow))
 	require.NoError(t, err)
 	assert.Equal(t, info.ModTime(), after.ModTime(), "the foreign log is left as it was")
+}
+
+// AGENTLOG-05, copilot: a scan, and a second one, leaves every entry of the
+// Copilot home as it was (mode, mtime, bytes), with nothing added or removed.
+func TestAgentlog05_CopilotReadOnly(t *testing.T) {
+	f := newImportFixture(t)
+	f.write(importSession, analyticsFixture(t))
+	f.session(f.wb, string(ID), importSession)
+	before := homeSnapshot(t, f.home)
+	for range 2 {
+		require.NoError(t, f.scan().FirstFailure)
+		require.NotZero(t, f.count(`SELECT COUNT(*) FROM agent_log_events`), "the log was read")
+		assert.Equal(t, before, homeSnapshot(t, f.home))
+	}
+}
+
+// homeSnapshot is every entry under root with its mode, mtime and, for a
+// regular file, its bytes.
+func homeSnapshot(t *testing.T, root string) map[string]string {
+	t.Helper()
+	out := map[string]string{}
+	require.NoError(t, filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		fi, err := d.Info()
+		if err != nil {
+			return err
+		}
+		out[p] = fi.Mode().String() + " " + fi.ModTime().String()
+		if fi.Mode().IsRegular() {
+			body, err := os.ReadFile(p)
+			if err != nil {
+				return err
+			}
+			out[p] += " " + string(body)
+		}
+		return nil
+	}))
+	return out
 }
 
 // An unreadable log fails its file, naming the session and never the path;

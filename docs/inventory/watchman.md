@@ -87,11 +87,14 @@ Two modes read the same table: the twin and the backtest are **strict** (every s
 
 **Observable:** `workbench watchman-guard --workbench N` is installed only by `integrate claude-code --workbench N` (and its resync, Re-run Setup and Repair) as exactly one `PreToolUse` command entry in its own `"*"` group, synchronous, `timeout: 5`, beside the ask tool block and the state hook (PROJ-04), and taken out by `integrate remove`; Codex sessions get it as one more launch-flag `PreToolUse` hook (no matcher, timeout 5) in `codex.CodexHookSet`. Nothing else installs or edits it: arming never touches the folder's settings. The hook always exits 0; its stdout is the decision.
 
+**Copilot (amended 2026-12-25, owner approved in ask #3052, board #3035; a real widening):** Copilot sessions get the guard as the one `preToolUse` command of Watchtower's own `hooks/watchtower.json` in the Copilot home (`workbench hook --agent copilot watchman-guard`, timeout 10). A Copilot session's launch or `integrate user-setup --agent copilot` writes that file, and `integrate user-setup --agent copilot --remove` takes it out; PROJ-27 holds for it. Outside a Watchtower terminal the hook does nothing, and arming never writes the file.
+
 **Why locked:** One install path keeps the owner's settings rules (PROJ-04) and the removal in force; a guard written by arming would edit his repository behind his back and could outlive a removal.
 
 **Test guards:**
 - `internal/devpack/workbench_watchman_guard_test.go::TestWATCHMAN05_GuardInstalledOnlyByIntegrate` (one entry in its own `"*"` group, a second install changes nothing, the removal takes it out, no other file of the package names its spec)
 - supporting: `internal/harness/codex/workbench_hooks_test.go::TestCodexHookSet_GoldenOrderAndTimeouts`; `internal/devpack/workbench_ask_guard_test.go::TestProj04_AskGuardReplacesOurEditedPromptAndKeepsOwnerHooks` (four `PreToolUse` groups)
+- Copilot: `internal/harness/copilot/hooks_file_test.go::TestCopilotHookFileGolden` (the guard is the file's one `preToolUse` command), `internal/harness/copilot/hooks_file_test.go::TestCopilotRemoveHookFile`; supporting: `cmd/workbench_hook_foreign_test.go::TestWATCHMAN01_CopilotDeniesWithItsOwnJSON`
 
 **Locked since:** 2026-11-18
 
@@ -164,6 +167,7 @@ Two modes read the same table: the twin and the backtest are **strict** (every s
 
 ## Changelog
 
+- 2026-12-25 (Copilot, board #3035, **owner approved in ask #3052**): WATCHMAN-05 widened: the guard is also in Copilot's user-level hook file, written by a Copilot launch or `integrate user-setup`. The Claude Code and Codex paths are unchanged. No guard relaxed or renamed.
 - 2026-12-15 — one Watchman (#3058, **owner approval ask #2622**): the project console, its turn path, its tools, Now and undo are removed. **WATCHMAN-04 amended:** the orchestrator chat leaves the arming's writers (old `armed_by = 'orchestrator'` rows stay as data); `HandOver` drops the `orchestrator` origin. Guards removed with the code they pinned: `TestWATCHMAN04_OrchestratorArmsOnlyInOwnerTurn`, `TestWATCHMAN04_OrchestratorTurnsOnOnlyByHandOver`, `TestWATCHMAN04_OrchestratorToolsNotOnSessionMCP` (its goal-chat half lives on as `cmd/ai_query_compose_watchman_test.go::TestWatchmanGoalTools_NotOnOtherServers`) and the `TestOrchestratorHandOver_*`/`TestOrchestratorTurnOn_StdoutStaysClean` supporting tests; `TestHandOver_WithoutReviews` loses only the `orchestrator` row. WATCHMAN-01/03/06 and `TestWATCHMAN04_NothingActsOnUnarmedSession` are unchanged.
 - 2026-12-13 — the agent browser (#2816, spec `docs/superpowers/specs/2026-12-12-agent-browser-design.md`): additive, no guard relaxed — the Watchman chat's `answer_ask` refuses a browser grant ask and the twin parks one ("a browser grant is the owner's alone") before any model call, both failing closed on a database error; the contract and its guards live in [agent-browser.md](agent-browser.md) as BROWSER-04.
 - 2026-12-13 — Watchman goal chat session control (#2986, **owner approval asks #2525 and #2543**, spec `docs/superpowers/specs/2026-12-13-watchman-chat-session-control.md` §8): **WATCHMAN-04 amended**, strengthening elsewhere, no guard relaxed or renamed. The goal chat may stop, restart, start, close, message and answer an ask for any session in its goal's tree, in an owner's turn (Mac, or a phone within its grants), whether or not the session is armed; it never arms or disarms. `TestWATCHMAN04_NothingActsOnUnarmedSession` and `TestWATCHMAN06_NoActingImports` are unchanged.
