@@ -252,7 +252,7 @@ func TestOpenCodeAITest_RunsTheGivenPath(t *testing.T) {
 		assert.Contains(t, got.Error, "cannot be used", name)
 		assert.Equal(t, "acme/large", got.Model, name)
 	}
-	assert.Zero(t, saved.launches(t), "no fallback to the CLI the finder knows")
+	assert.Empty(t, opencodetest.Calls(t, saved.bin), "no fallback to the CLI the finder knows, not even its --version")
 }
 
 // An agent() step is on the model of its own tier: with only the strong one

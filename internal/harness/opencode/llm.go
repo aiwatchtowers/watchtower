@@ -285,7 +285,8 @@ func promptBlocks(system, user string, images []string) ([]acpkit.ContentBlock, 
 // one announced behind a returned tool, with no new id since, is of the next.
 // The same holds for a message without an id. Tools of one turn that are
 // announced one after the other, each behind the return of the last, count as
-// more, so it may stop a call early, never late.
+// more, so it may stop a call early. It stops one late only when a tool that
+// started never returned: turns that carry no message id are not counted then.
 type turnLimit struct {
 	max      int
 	turns    int

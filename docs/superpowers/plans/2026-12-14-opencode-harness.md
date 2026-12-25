@@ -297,7 +297,7 @@ Every task below lists: **Depends on**, **Guards touched** (from the spec's "Gua
 
 ### Task L3: Transport-suite LLM rows
 
-**Files:** Modify `internal/transporttest` LLM rows + golden. The turn cap is `counted` since L2 (by message id and by the announcement of a tool), so the `turn-cap-*` cells must pass, not be declared. Remaining limit: tools of one message announced one by one, each behind the return of the last, count as a turn each (stopped early, never late); the open capture "one message with several tools" (#3621) settles whether OpenCode does that.
+**Files:** Modify `internal/transporttest` LLM rows + golden. The turn cap is `counted` since L2 (by message id and by the announcement of a tool), so the `turn-cap-*` cells must pass, not be declared. Remaining limit: tools of one message announced one by one, each behind the return of the last, count as a turn each (stopped early); a tool that started and never returned leaves later turns without a message id uncounted; the open capture "one message with several tools" (#3621) settles whether OpenCode does that.
 
 **Depends on:** L2. **Guards touched:** `TestTransportSuite_LLMCapsMatchProviders`, `_EveryCellResolved`, `TestTransportSuite` golden (Claude/Codex/Ollama rows byte-identical). **Failure tests:** every declared LLM gap carries its reason (PDFs if L0-1 shows no embedded context; isolation if L0-8 forces `unsupported`). **Race:** n/a.
 

@@ -22,7 +22,6 @@ import (
 	"watchtower/internal/config"
 	"watchtower/internal/connectplay"
 	"watchtower/internal/db"
-	"watchtower/internal/digest"
 	"watchtower/internal/harness"
 	"watchtower/internal/harness/llmclient"
 	"watchtower/internal/harness/ollama"
@@ -717,10 +716,10 @@ func runAITest(_ *cobra.Command, _ []string) error {
 	}
 	// Consent and the policy per call (BGAI-02): the owner's own test runs;
 	// a background child of this command is refused while paused.
-	gen := &modelRecorder{Generator: policyCheckedGenerator{
+	gen := policyCheckedGenerator{
 		inner:    transport.For(cfg.AI.Provider).NewGenerator(transport.Options{Config: &leafCfg, Model: model, IsolatedChild: true}),
 		provider: cfg.AI.Provider,
-	}}
+	}
 	ctx, shutdown := notifyShutdownContext(context.Background(), stderrLogf)
 	defer shutdown()
 	ctx, cancel := context.WithTimeout(ctx, 45*time.Second)
@@ -729,8 +728,9 @@ func runAITest(_ *cobra.Command, _ []string) error {
 	if err == nil && aiTestCLIPath != "" {
 		err = checkTestCLIPath(ctx, &leafCfg)
 	}
+	var answered string
 	if err == nil {
-		err = runConnectionProbe(ctx, cfg.AI.Provider, gen)
+		answered, err = runConnectionProbe(ctx, cfg.AI.Provider, gen)
 	}
 	if err != nil {
 		return enc.Encode(map[string]any{"ok": false, "error": connectionTestError(err), "error_code": connectionTestCode(err), "provider": cfg.AI.Provider, "model": model})
@@ -740,23 +740,8 @@ func runAITest(_ *cobra.Command, _ []string) error {
 	return enc.Encode(map[string]any{
 		"ok":       true,
 		"provider": cfg.AI.Provider,
-		"model":    cmp.Or(model, gen.model),
+		"model":    cmp.Or(model, answered),
 	})
-}
-
-// modelRecorder keeps the model that answered the last call, "" when the
-// provider did not say.
-type modelRecorder struct {
-	digest.Generator
-	model string
-}
-
-func (g *modelRecorder) Generate(ctx context.Context, systemPrompt, userMessage, sessionID string) (string, *digest.Usage, string, error) {
-	text, usage, id, err := g.Generator.Generate(ctx, systemPrompt, userMessage, sessionID)
-	if usage != nil {
-		g.model = usage.Model
-	}
-	return text, usage, id, err
 }
 
 // errTestCLIPath is a --cli-path that the provider's module will not run.
@@ -766,7 +751,8 @@ var errTestCLIPath = errors.New("the CLI at this path cannot be used")
 // would replace with the CLI its finder knows (a missing file, a relative path,
 // an old version): the test would pass on another binary than the one named.
 // The claude and codex transports run the path as it is. It can run the CLI's
-// version check, so it comes behind the policy and the consent.
+// version check, so it comes behind the policy and the consent. The finder is
+// off here: no other binary runs.
 func checkTestCLIPath(ctx context.Context, cfg *config.Config) error {
 	if err := aiconsent.Check(ctx); err != nil {
 		return err
@@ -778,7 +764,9 @@ func checkTestCLIPath(ctx context.Context, cfg *config.Config) error {
 	if _, builds := harness.As[llmclient.Builder](h); !builds || h.Setup() == nil {
 		return nil
 	}
-	if bin, _ := h.Setup().Binary(harness.Env{Config: cfg}); bin != aiTestCLIPath {
+	noFinder := func() (string, error) { return "", errTestCLIPath }
+	env := harness.Env{Config: cfg, Overrides: map[harness.ID]harness.Override{h.ID(): {Binary: noFinder}}}
+	if bin, _ := h.Setup().Binary(env); bin != aiTestCLIPath {
 		return providers.WithFailure(cfg.AI.Provider, providers.Transport, errTestCLIPath)
 	}
 	return nil

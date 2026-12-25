@@ -535,7 +535,10 @@ func TestOpenCodeTurnLimit(t *testing.T) {
 		"a thought, then its text":         {[]acpkit.Step{thought("1"), thought("1"), message("1")}, 1},
 		"a tool ahead of its own text":     {[]acpkit.Step{announce("a"), message("1"), end("a"), message("2")}, 2},
 		"a tool turn between two messages": {[]acpkit.Step{message("1"), announce("a"), end("a"), announce("b"), end("b"), message("2")}, 3},
-		"a call that never ran":            {[]acpkit.Step{announce("a"), announce("b"), end("a"), message("2")}, 2},
+		"a tool that never returned hides turns without an id": {[]acpkit.Step{
+			announce("a"), start("a"), announce("b"), start("b"), end("b"), text, message("2"),
+		}, 2},
+		"a call that never ran": {[]acpkit.Step{announce("a"), announce("b"), end("a"), message("2")}, 2},
 	} {
 		var l turnLimit
 		for _, s := range tc.steps {

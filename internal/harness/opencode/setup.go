@@ -367,8 +367,10 @@ func loginShellPATH(ctx context.Context, shell string) string {
 }
 
 // shellEnv is what a login shell needs of this process's environment to find
-// and run its startup files. No key or token.
-func shellEnv() (env []string) {
+// and run its startup files. No key or token. Never nil: exec gives a nil
+// environment the whole of this process's.
+func shellEnv() []string {
+	env := []string{}
 	for _, name := range []string{"HOME", "USER", "LOGNAME", "SHELL", "PATH", "TMPDIR", "LANG", "LC_ALL", "LC_CTYPE", "ZDOTDIR", "XDG_CONFIG_HOME", dataHomeEnv} {
 		if v, ok := os.LookupEnv(name); ok {
 			env = append(env, name+"="+v)

@@ -1,6 +1,7 @@
 package opencode
 
 import (
+	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -110,4 +111,16 @@ func TestOpenCodeAgentClient_EmptyModelIsNotTheStrongOne(t *testing.T) {
 		assert.Equal(t, model, p.(*Client).model)
 	}
 	assert.Equal(t, paidModel, module{}.NewQuerier(llmclient.Options{Config: cfg}).(*Client).model, "a chat is on the strong tier")
+}
+
+// exec gives a child with a nil environment the whole of this process's.
+func TestOpenCodeShellEnv_NeverNil(t *testing.T) {
+	for _, kv := range os.Environ() {
+		name, _, _ := strings.Cut(kv, "=")
+		t.Setenv(name, "") // restored at the end
+		require.NoError(t, os.Unsetenv(name))
+	}
+	env := shellEnv()
+	assert.NotNil(t, env)
+	assert.Empty(t, env)
 }
