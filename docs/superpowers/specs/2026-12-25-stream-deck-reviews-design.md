@@ -1,6 +1,6 @@
 # Approving a review from the Stream Deck
 
-**Status:** in review
+**Status:** approved (ask #3087); §4 clarified after plan review round 1: a hidden discussion text still counts
 **Targets:** #3583 (Stream Deck), #3590 (this spec)
 **Mockup:** `docs/design/mockups/stream-deck-reviews/` (approved in ask #3084; `boards-2.png` there adds the text from review round 2)
 **Builds on:** `docs/superpowers/specs/2026-12-25-stream-deck-answers-design.md` ("the answers spec"), which is in main
@@ -97,7 +97,7 @@ A version 1 message for a review is still refused as `notQuick`. A version 2 mes
 - the comment fields in `SpecReviewDisputeCard`, `SpecReviewFixRow`, `SpecReviewMarkComment` and `SpecReviewMarkControls`;
 - the discussion composer in `SpecReviewThreadView`.
 
-The note, saved margin comments and Fix drafts are already kept outside the view and go with the approval. Each of the seven reports to `OwnerAsksViewModel`, by ask id, while it holds text that is not only spaces, and stops when the text is saved, cleared or its view goes away. The fields themselves do not change, and neither does the Mac's own **Approve**.
+The note, saved margin comments and Fix drafts are already kept outside the view and go with the approval. Each of the seven reports to `OwnerAsksViewModel`, by ask id, while it holds text that is not only spaces, and stops when the text is saved, cleared or its view goes away. A discussion text is the exception: the review screen keeps it after its field is hidden or the page changes, so it counts until it is sent or cleared, or until that screen is closed. The fields themselves do not change, and neither does the Mac's own **Approve**.
 
 **The owner sees why.** After a valid MAC, a refusal at step 12 or while saving also puts one sentence in the ask's `answerErrors`, which the drawer already shows above its buttons: `The Stream Deck did not approve this: a comment is not finished.`, `… a Fix comment could not be saved.` or `… open the review here.` The next answer to that ask clears it. The deck shows **Not sent** with `Look at this review on your Mac.` beside it.
 

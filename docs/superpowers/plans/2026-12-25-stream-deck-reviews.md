@@ -65,7 +65,7 @@ Cases the spec implies but does not list. Each has a test in the task named.
   - `package struct StreamDeckReviewMessage: Codable, Equatable, Sendable` with `v: Int, key: String, ask: Int64, project: Int64, verdict: String, nonce: String, at: Int64, mac: String`; `static func parse(_ raw: String) -> Self?`; `func hasValidMAC(key: Data, docType: String, title: String) -> Bool`
   - `package enum StreamDeckPress { case answer(StreamDeckMessage), review(StreamDeckReviewMessage) }` with `static func parse(_ raw: String) -> Self?`: reads `v` first; 1 gives `.answer`, 2 with verdict `approved` gives `.review`, anything else nil
 - Produces (Node): `reviewMessage({ key, keyID, ask, project, docType, title, nonce, at }) -> string`, exported beside `message`
-- Produces (shared): `review-ready.json` = `{"about", "cases": [{"name", "doc_type", "row": null | {"status","loop","loop_end","ledger"}, "deck": "ready" | "open" | "other"}]}`. `ledger` is the stored text, not JSON inside JSON.
+- Produces (shared): `review-ready.json` = `{"about", "cases": [{"name", "doc_type", "row": null | {"status","loop","loop_end","ledger","open_items"}, "deck": "ready" | "open" | "other"}]}`. `ledger` and `open_items` are the stored text, as strings.
 
 - [ ] **Step 1:** Add at least three `review_examples`: a spec with an ASCII title, a design with a Cyrillic title that has quotes and an emoji, and a title with spaces at its ends. Compute each MAC with a one-off script in the scratchpad that uses neither implementation under test.
 - [ ] **Step 2:** Write `review-ready.json` with these cases:
@@ -83,6 +83,7 @@ Cases the spec implies but does not list. Each has a test in the task named.
 | spec: done, `loop` `""` (a plain review), and `loop_end` `""` | other |
 | design with a row | other |
 | ledger `not json`; ledger `{}`; ledger `["x"]` | other |
+| settled, every entry `resolved`, but `open_items` is `not json`, `{}` or `["x"]` | other |
 
 - [ ] **Step 3:** Write the failing tests. Swift: `testEveryReviewExampleVerifies`, `testAnyChangedReviewFieldFails` (one row per signed field, the two unsent ones included), `testAMACOfOneKindFailsForTheOther` (both directions), `testAWrongVerdictIsRefused`, `testAMissingFieldOrAnOversizedMessageIsRefused`, `testVersionOneStillParses`. Node: every `review_examples` entry gives exactly its MAC, and the posted JSON holds neither the title nor the document type.
 - [ ] **Step 4:** Run `make test-swift FILTER='StreamDeckReviewMessageTests|StreamDeckMessageTests'` and `make deck-test`. Expected: the new tests fail.
@@ -99,15 +100,17 @@ Cases the spec implies but does not list. Each has a test in the task named.
 - Create: `WatchtowerDesktop/Sources/Views/Workbench/Asks/UnsavedCommentReport.swift` (a view modifier), `WatchtowerDesktop/Tests/UnsavedCommentReportTests.swift`
 - Modify: `WatchtowerDesktop/Sources/ViewModels/OwnerAsksViewModel.swift`
 - Modify, one modifier line per field: `OwnerAskReviewBody` and `SpecReviewChapterDocument` (margin composers); `SpecReviewDisputeCard`, `SpecReviewFixRow`, `SpecReviewMarkComment`, `SpecReviewMarkControls` (comment fields); `SpecReviewThreadView` (discussion composer)
+- Modify: `WatchtowerDesktop/Sources/ViewModels/SpecReviewModel.swift` (`setThreadDraft` only)
 - Modify: `WatchtowerChat/Sources/ChatUI/Platform/macOS/ComposedText.swift`; test in `WatchtowerDesktop/Tests/ComposedTextSubmitTests.swift`
 
 **Interfaces:**
 - Produces:
   - `OwnerAsksViewModel.reportUnsavedComment(askID: Int64, field: UUID, holdsText: Bool)` and `func hasUnsavedComment(askID: Int64) -> Bool`. The storage is `@ObservationIgnored`, so typing redraws nothing.
   - `View.reportsUnsavedComment(_ text: String, askID: Int64, to asks: OwnerAsksViewModel)`. Each view instance has its own `field` UUID. It reports on appear, on a change of the text or of the ask, and withdraws on disappear. Text of spaces and newlines only does not count.
+  - `OwnerAsksViewModel.trackDiscussionDrafts(of: SpecReviewModel)`, called by `setThreadDraft`. A discussion text outlives its field: the model keeps it in `threadDrafts` after **Hide** or a page change. The view model holds the model weakly, and `hasUnsavedComment` also reads the `threadDrafts` of each live model of that ask. The text counts until it is sent or cleared, or until the drawer lets its model go.
   - `ComposedText.isComposing: Bool` (public, `@MainActor`): a focused text view of any of the app's windows has marked text.
 
-- [ ] **Step 1:** Write the failing tests. `testEachOfTheSevenFieldsReportsAndStops` is a table: it hosts each real view in a window, types into its `NSTextView` as `ComposedTextSubmitTests` does, and checks `hasUnsavedComment` after typing, after typing spaces only, after the save or clear, and after the view is removed. Also `testTwoFieldsOfOneAskReportSeparately`, `testAFieldThatMovesToAnotherAskReportsTheNewOne`, `testAnotherAsksTextDoesNotCount`, `testIsComposingFollowsMarkedText` (true with marked text, false after `commit()`).
+- [ ] **Step 1:** Write the failing tests. `testEachOfTheSevenFieldsReportsAndStops` is a table: it hosts each real view in a window, types into its `NSTextView` as `ComposedTextSubmitTests` does, and checks `hasUnsavedComment` after typing, after typing spaces only, after the save or clear, and after the view is removed (for the discussion composer the text still counts then). `testAHiddenDiscussionTextStillCounts`: type, **Hide**, and it counts; go to another page, and it counts; send or clear it, or release the drawer's model, and it does not. A withdrawn message that **Stop** puts back counts too. Also `testTwoFieldsOfOneAskReportSeparately`, `testAFieldThatMovesToAnotherAskReportsTheNewOne`, `testAnotherAsksTextDoesNotCount`, `testIsComposingFollowsMarkedText` (true with marked text, false after `commit()`).
 - [ ] **Step 2:** Run `make test-swift FILTER='UnsavedCommentReportTests|ComposedTextSubmitTests'`. Expected: the new tests fail.
 - [ ] **Step 3:** Implement. No field's behaviour or look changes. If one field cannot be hosted in a test, tell the controller; do not replace it with a scan of the source.
 - [ ] **Step 4:** Run `make test-swift FILTER='UnsavedCommentReportTests|ComposedText|SpecReviewViewTests|SpecReviewModelTests|SpecReviewChapterCommentTests|OwnerAsksViewModelTests'`, `make chat-test` and `make lint-swift`. Expected: PASS.
@@ -122,7 +125,7 @@ Cases the spec implies but does not list. Each has a test in the task named.
 **Files:**
 - Create: `WatchtowerDesktop/Sources/ViewModels/WorkbenchesViewModel+DeckApproval.swift`, `WatchtowerDesktop/Tests/StreamDeckApprovalTests.swift`
 - Modify: `WatchtowerDesktop/Sources/Services/StreamDeckAnswerReceiver.swift`, `WatchtowerDesktop/Sources/ViewModels/OwnerAsksViewModel.swift`, `WatchtowerDesktop/Sources/WatchtowerCore/Models/SpecReviewLoop.swift`
-- Modify: `WatchtowerDesktop/Tests/StreamDeckAnswerReceiverTests.swift` (only its environment builder, for the new fields), `WatchtowerDesktop/Tests/StreamDeckMessage+Signed.swift` (signing helper for version 2)
+- Modify: `WatchtowerDesktop/Tests/StreamDeckAnswerReceiverTests.swift` (only its environment builder, for the new fields), `WatchtowerDesktop/Tests/StreamDeckMessage+Signed.swift` (signing helper for version 2), `WatchtowerDesktop/Tests/StreamDeckDeliveryTests.swift` (one new test)
 
 **Interfaces:**
 - Consumes: `StreamDeckPress`, `StreamDeckReviewMessage`, `review-ready.json` (Task 1); `hasUnsavedComment`, `ComposedText.isComposing` (Task 2)
@@ -161,13 +164,16 @@ Cases the spec implies but does not list. Each has a test in the task named.
 | `testComposingThatStartsDuringTheLoadStopsTheApproval` | the second look |
 | `testAFixThatCannotBeSavedStopsTheApproval` | `commentNotSaved` and its sentence |
 | `testAgeAndLockAreCheckedAgainAfterTheLoad` | both; no sentence |
+| `testAFailedWriteLeavesTheReviewOpen` | a trigger makes the `owner_asks` update fail: the row stays open and unchanged, nothing is typed, `answerErrors` has the app's own message; once the trigger is gone, a new press approves |
 | `testNoCLIIsNotOpenYet`, `testATooLongNoteIsNotApproved` | the refusals |
 | `testAClosedAskAndAnEarlierRoundStayAsTheyAre` | answered, and withdrawn for a new round: `askClosed`; the new round stays open |
 | `testDeckAndMacTogetherWriteOnce` | one answer; both orders |
 | `testAHeldLineLeavesTheMacsNotice` | the approval is stored and `quickNotices` has the notice |
 | `testTheNextAnswerClearsTheSentence` | `answerErrors` is empty after the Mac's **Approve** |
 
-- [ ] **Step 2:** Run `make test-swift FILTER=StreamDeckApprovalTests`. Expected: FAIL.
+  In `StreamDeckDeliveryTests`, `testAnApprovalFromThePluginsScriptReachesTheApp`: the plugin's own `post.jxa` posts a version 2 message on the real notification bus, and the review is stored as approved. It shares the set-up of the version 1 test. The message text comes from the Swift signer; Task 1's shared examples prove that `sign.js` writes the same MAC.
+
+- [ ] **Step 2:** Run `make test-swift FILTER='StreamDeckApprovalTests|StreamDeckDeliveryTests'`. Expected: the new tests fail.
 - [ ] **Step 3:** Implement. The checks before the ask is read are shared by both kinds, not copied. The nonce store is one for both.
 - [ ] **Step 4:** Run `make test-swift FILTER='StreamDeck|SpecReview|OwnerAsk|WorkbenchesViewModel|AppBodyObservation|LLMTransport'` and `make lint-swift`. Expected: PASS, with `testAgent07_FullAskWritesNothing` and the source-reading tests untouched.
 - [ ] **Step 5:** Commit: `feat(stream-deck): approve a review through the drawer's own path`.
@@ -197,7 +203,7 @@ Cases the spec implies but does not list. Each has a test in the task named.
   - `answer.test.js`: the answer verdict `changes` gives **Already closed**; an approval made on the Mac gives **Approved**; a write that lands during **Not sent** gives **Approved**; 8 s and 2 s by the fake clock; app not running gives **Not sent** at once; `closed while the Keychain dialog is open`; after a restart the first press shows **Allow on Mac** and posts nothing.
   - Snapshots `review-ready.svg`, `review-open.svg`, `review-approved.svg`, `review-failed.svg`. Compare each with `boards.png` and `boards-2.png` by eye and say so in the report.
 - [ ] **Step 2:** Run `make deck-test`. Expected: the new tests fail.
-- [ ] **Step 3:** Implement. In the SQL, test `json_valid`, then that the ledger is an array, then that each entry is an object, each inside a `CASE`, so a bad ledger is a value and not an error. The fixture of `an ask the deck cannot answer: Open on Mac` keeps a review with open points.
+- [ ] **Step 3:** Implement. In the SQL, for `ledger` and `open_items` alike, test `json_valid`, then that the value is an array, then that each entry is an object, each inside a `CASE`, so bad data is a value and not an error. The fixture of `an ask the deck cannot answer: Open on Mac` keeps a review with open points.
 - [ ] **Step 4:** Run `make deck-test`. Expected: PASS.
 - [ ] **Step 5:** Commit: `feat(stream-deck): Approve key for a finished review`.
 
@@ -227,7 +233,7 @@ Cases the spec implies but does not list. Each has a test in the task named.
 2. The full gate once: `make test`, `make test-swift`, `make lint-all`, `make chat-test`, `make deck-test`, and the other CI jobs that run locally.
 3. Release check of spec §6: `git fetch --tags && git tag --contains 819e4f9c78`. It must print no release tag. If it prints one, do not merge; ask the owner how approvals are turned on.
 4. One PR into main; merge after the review converges and CI is green, with step 3 repeated just before the merge.
-5. `make deck-plugin`, and put the file where the owner has the earlier one. No app build and no release (ask #3080). After the release, check the first real press by the stored answer and record it in the feature note.
+5. `make deck-plugin`, and give the owner the path of the built file. The owner's earlier copy and the installed plugin are not touched; the final report says that **Approve** works only with an app version that has this change. No app build and no release (ask #3080). After the release, check the first real press by the stored answer and record it in the feature note.
 
 ## Spec coverage
 
@@ -239,6 +245,6 @@ Cases the spec implies but does not list. Each has a test in the task named.
 | §5 deck | 4 |
 | §6 switch and release check | 5; "After the tasks" 3 and 4 |
 | §7 writers and races | 3 (`testDeckAndMacTogetherWriteOnce`, `testAClosedAskAndAnEarlierRoundStayAsTheyAre`); 4 (another verdict) |
-| §8 failures | app rows: 3; plugin rows: 4. A quit after the write and a stopped session are today's `answerQuick` paths, pinned by the PROJ-12 tests |
+| §8 failures | app rows, a failed write included: 3; plugin rows: 4. A quit after the write and a stopped session are today's `answerQuick` paths, pinned by the PROJ-12 tests |
 | §9 amendments and guards | 3, 5 |
 | §10 existing tests | 2 step 4, 3 step 4, 4 step 3 |
