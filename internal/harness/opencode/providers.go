@@ -30,8 +30,9 @@ type ownerProviders struct {
 	// refused are the providers that are not copied, by canonicalProvider. A
 	// provider refused in one place is copied from none.
 	refused map[string]refusal
-	// keyEnv are the variables the copied definitions name. The child has them
-	// from its own environment; nothing is added to it.
+	// keyEnv are the variables the copied definitions name whose values may be
+	// keys, for redaction. The child has them from its own environment; nothing
+	// is added to it.
 	keyEnv []string
 }
 
@@ -80,9 +81,8 @@ func readOwnerProviders(base []string) (ownerProviders, error) {
 	}
 	p := ownerProviders{refused: map[string]refusal{}}
 	c := &copier{dir: dir, env: envOf(base)}
-	for _, name := range ownerConfigFiles {
-		path := filepath.Join(dir, name)
-		data, err := readStable(path)
+	for i, f := range readSnapshot(dir) {
+		name, path, data, err := ownerConfigFiles[i], f.path, f.data, f.err
 		if errors.Is(err, fs.ErrNotExist) {
 			continue
 		}
@@ -195,20 +195,49 @@ func envOf(env []string) func(string) string {
 // readOwnerConfig is readOwnerFile; tests replace it.
 var readOwnerConfig = readOwnerFile
 
-// readStable reads the file at path as one version of it: when it was replaced
-// or written to meanwhile, it is read again.
-func readStable(path string) ([]byte, error) {
+// ownerText is one of the owner's files as it was read.
+type ownerText struct {
+	path string
+	data []byte
+	err  error
+}
+
+// readSnapshot reads the owner's files, one for each of ownerConfigFiles, as
+// they were at one time: when one was replaced, written to, made or removed
+// meanwhile, all are read again.
+func readSnapshot(dir string) []ownerText {
+	files := make([]ownerText, len(ownerConfigFiles))
+	for i, name := range ownerConfigFiles {
+		files[i].path = filepath.Join(dir, name)
+	}
+	changed := 0
 	for range 3 {
-		before, berr := os.Stat(path)
-		data, err := readOwnerConfig(path)
-		after, aerr := os.Stat(path)
-		if berr != nil && aerr != nil {
-			return nil, err
+		before := make([]os.FileInfo, len(files))
+		for i, f := range files {
+			before[i], _ = os.Stat(f.path) // nil: not there
 		}
-		if berr == nil && aerr == nil && os.SameFile(before, after) &&
-			before.Size() == after.Size() && before.ModTime().Equal(after.ModTime()) {
-			return data, err
+		for i := range files {
+			files[i].data, files[i].err = readOwnerConfig(files[i].path)
+		}
+		changed = -1
+		for i, f := range files {
+			if after, _ := os.Stat(f.path); !sameVersion(before[i], after, f.err) {
+				changed = i
+			}
+		}
+		if changed < 0 {
+			return files
 		}
 	}
-	return nil, errors.New("it changed while it was read")
+	files[changed].err = errors.New("it changed while it was read")
+	return files
+}
+
+// sameVersion reports that a file read with err was the same before and after;
+// nil is a file that was not there.
+func sameVersion(before, after os.FileInfo, err error) bool {
+	if before == nil || after == nil {
+		return before == nil && after == nil && err != nil
+	}
+	return os.SameFile(before, after) && before.Size() == after.Size() && before.ModTime().Equal(after.ModTime())
 }

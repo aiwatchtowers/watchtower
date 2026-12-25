@@ -92,7 +92,7 @@ func TestOpenCodeProviders_CopiesDefinitionsWithReferences(t *testing.T) {
 	key := ownerFile(t, "key.txt", literalKey)
 	ownerFile(t, configName, `{"model":"acme/large","mcp":{"x":{"command":["`+literalKey+`"]}},"plugin":["evil"],"agents":{"a":{}},
 "provider":{"old":{"npm":"@ai-sdk/openai-compatible","name":"`+shapedKey+`","api":"https://llm.example.com/v1","env":["`+keyVar+`"],
- "whitelist":["a"],"options":{"apiKey":"{env:`+keyVar+`}","headers":{"X-Key":"{file:./key.txt}"},"setCacheKey":true,"timeout":false},
+ "whitelist":["a","@cf/big:7b"],"blacklist":["b"],"options":{"apiKey":"{env:`+keyVar+`}","headers":{"X-Key":"{file:./key.txt}"},"setCacheKey":true,"timeout":false},
  "models":{"@cf/big:7b":{"name":"Big","tool_call":true,"limit":{"context":1000,"output":10},"cost":{"input":0.5},"modalities":{"input":["text"]},
   "variants":{"high":{"reasoningEffort":"high","disabled":false}}}}}}}`)
 	ownerFile(t, "opencode.jsonc", `{ // native
@@ -109,6 +109,7 @@ func TestOpenCodeProviders_CopiesDefinitionsWithReferences(t *testing.T) {
 	assert.Equal(t, []string{keyVar}, p.keyEnv)
 	require.Len(t, p.docs, 2)
 	assert.JSONEq(t, `{"provider":{"old":{"npm":"@ai-sdk/openai-compatible","api":"https://llm.example.com/v1","env":["`+keyVar+`"],
+"whitelist":["a","@cf/big:7b"],"blacklist":["b"],
 "options":{"apiKey":"{env:`+keyVar+`}","headers":{"X-Key":"{file:`+key+`}"},"setCacheKey":true,"timeout":false},
 "models":{"@cf/big:7b":{"tool_call":true,"limit":{"context":1000,"output":10},"cost":{"input":0.5},"modalities":{"input":["text"]},
 "variants":{"high":{"reasoningEffort":"high","disabled":false}}}}}}}`, string(p.docs[0].cfg.raw()))
@@ -174,6 +175,23 @@ func TestOpenCodeProviders_RefusesWhatCanBeAKey(t *testing.T) {
 		"package version":         `"npm":"@ai-sdk/openai@1.0.0"`,
 		"package of a model":      `"models":{"m":{"provider":{"npm":"evil"}}}`,
 		"brace in a path":         `"settings":{"apiKey":"{file:a\\b}"}`,
+		"whitelist":               `"whitelist":["` + shapedKey + `"]`,
+		"blacklist, wrong form":   `"blacklist":` + k,
+		"below a key, a number":   `"settings":{"apiKey":{"value":12345678}}`,
+		"below a key, a type":     `"settings":{"apiKey":{"type":` + k + `}}`,
+		"below a key, a list":     `"settings":{"apiKey":[{"mode":` + k + `}]}`,
+		"below a key, a URL":      `"settings":{"credentials":{"url":"https://example.com/` + literalKey + `"}}`,
+		"below a key, a part":     `"settings":{"credentials":{"url":"https://{env:` + keyVar + `}.example.com/` + literalKey + `"}}`,
+		"below a key, a header":   `"settings":{"auth":{"headers":{"X-Title":` + k + `}}}`,
+		"below a key, a name":     `"settings":{"auth":{"` + literalKey + `1":"{env:` + keyVar + `}"}}`,
+		"true in a key":           `"settings":{"apiKey":"true"}`,
+		"numeric key, camel":      `"settings":{"subscriptionKey":12345678}`,
+		"numeric key, body":       `"body":{"gateway_token":12345678}`,
+		"numeric pin":             `"options":{"tls":{"clientPin":12345678}}`,
+		"numeric passcode":        `"models":{"m":{"options":{"passcode":[12345678]}}}`,
+		"known family, a key":     `"headers":{"Helicone-Property-Token":` + k + `}`,
+		"file named as a key":     `"settings":{"apiKey":"{file:~/sk-` + literalKey + `}"}`,
+		"folder named as a key":   `"settings":{"apiKey":"{file:/tmp/ghp_` + literalKey + `/key}"}`,
 	} {
 		t.Run(name, func(t *testing.T) {
 			ownerHome(t)
@@ -191,6 +209,23 @@ func TestOpenCodeProviders_RefusesWhatCanBeAKey(t *testing.T) {
 			assert.NoError(t, p.refusalOf("good/m"))
 		})
 	}
+	// Text in braces is a reference or refused, in every field that takes one
+	// inside its text.
+	for _, ref := range []string{`{env:sk-` + literalKey + `\\\\}`, `{env:\"sk-` + literalKey + `\"}`, `{env:` + literalKey + `\u0007}`, `{env:}`, `{` + literalKey + `}`, `{env:{env:` + keyVar + `}}`,
+		`{file:` + literalKey + `}`, `{env:` + keyVar + `}{env:sk-` + literalKey + `\t}`, `Bearer {env:` + keyVar + `}`} {
+		for _, field := range []string{`"api":%s`, `"settings":{"baseURL":%s}`, `"settings":{"enterpriseUrl":%s}`, `"options":{"endpoint":%s}`,
+			`"body":{"image":{"url":%s}}`, `"options":{"instanceUrl":%s}`, `"headers":{"HTTP-Referer":%s}`, `"settings":{"headers":{"HTTP-Referer":%s}}`,
+			`"models":{"m":{"provider":{"api":%s}}}`, `"models":{"m":{"variants":{"v":{"baseURL":%s}}}}`} {
+			ownerHome(t)
+			members := fmt.Sprintf(field, `"https://h.example.com/`+ref+`"`)
+			ownerFile(t, configName, native(members))
+			text, p := copied(t)
+			assert.Empty(t, text, members)
+			if err := p.refusalOf("acme/m"); assert.Error(t, err, members) {
+				assert.NotContains(t, logredact.Full(err), literalKey, members)
+			}
+		}
+	}
 	t.Run("the id is a key", func(t *testing.T) {
 		ownerHome(t)
 		ownerFile(t, configName, `{"providers":{"`+shapedKey+`":{},`+good+`}}`)
@@ -198,6 +233,119 @@ func TestOpenCodeProviders_RefusesWhatCanBeAKey(t *testing.T) {
 		assert.NotContains(t, text, shapedKey)
 		assert.NotContains(t, logredact.Full(p.refusalOf(shapedKey+"/m")), shapedKey)
 	})
+}
+
+// Options and headers that OpenCode's documentation shows, and names that only
+// sound like a key, do not cost the owner his provider.
+func TestOpenCodeProviders_CopiesHarmlessText(t *testing.T) {
+	for _, members := range []string{
+		`"models":{"m":{"options":{"provider":{"order":["baseten"],"allow_fallbacks":false}}}}`,
+		`"models":{"m":{"options":{"order":["anthropic","vertex"],"only":["vertex"],"zeroDataRetention":true}}}`,
+		`"options":{"headers":{"Helicone-Cache-Enabled":"true","Helicone-User-Id":"opencode","Helicone-Property-App":"cli","Helicone-Session-Id":"a-1"}}`,
+		`"headers":{"X-Gateway-Tenant":"engineering","X-Model-Tier":"coding","X-Team":"platform","x-bf-dim-team":"platform",
+"x-portkey-config":"pc-team-defaults","x-portkey-fetch-integrated-models":"true"}`,
+		`"body":{"metadata":{"application":"opencode"},"service_tier":"flex","foo":"false"}`,
+		`"options":{"instanceUrl":"https://gitlab.example.com","setCacheKey":true,"promptCacheKey":5}`,
+		`"settings":{"maxTokens":5,"max_output_tokens":5,"thinking":{"budgetTokens":5},"tokenLimit":5,"keyboardDelay":5,"keepAlive":5,"author":5,"pinned":5,"passthrough":5}`,
+		`"settings":{"apiKey":{"value":"{env:` + keyVar + `}"},"useAuth":true}`,
+	} {
+		ownerHome(t)
+		ownerFile(t, configName, native(members))
+		text, p := copied(t)
+		assert.Empty(t, p.refused, members)
+		if text != "" {
+			assert.JSONEq(t, native(members), text)
+		}
+	}
+}
+
+// The error says where, not that it is a key, and both ways out; a name that
+// can be a key is not in it.
+func TestOpenCodeProviders_RefusalNamesThePlace(t *testing.T) {
+	k := `"` + literalKey + `"`
+	for members, want := range map[string]string{
+		`"models":{"y":{"options":{"provider":{"sorting":` + k + `}}}}`:                     `model "y", options.provider.sorting has a value`,
+		`"models":{"y":{"variants":{"high":{"foo":[` + k + `]}}}}`:                          `model "y", variant "high", foo has a value`,
+		`"models":{"y":{"variants":[{"id":"low","headers":{"X-Foo":` + k + `}}]}}`:          `model "y", variant "low", headers.X-Foo has a value`,
+		`"models":{"y":{"variants":[{"body":{"foo":` + k + `},"id":"` + shapedKey + `"}]}}`: `model "y", a variant, `,
+		`"settings":{"apiKey":` + k + `}`:                                                   `settings.apiKey is for a key`,
+		`"extra":{"a":` + k + `}`:                                                           `extra is a field that Watchtower does not know`,
+		`"` + shapedKey + `":` + k:                                                          `(a name that is not shown)`,
+	} {
+		ownerHome(t)
+		ownerFile(t, configName, native(members))
+		_, p := copied(t)
+		say := logredact.Full(p.refusalOf("acme/y"))
+		assert.Contains(t, say, `provider "acme"`)
+		assert.Contains(t, say, want)
+		assert.Contains(t, say, "remove the field")
+		assert.NotContains(t, say, literalKey)
+		assert.NotContains(t, say, shapedKey)
+	}
+}
+
+func TestOpenCodeSaysKey(t *testing.T) {
+	for want, names := range map[bool]string{
+		true: `key apiKey APIKey apikey api_key x-api-key OPENAI_API_KEY subscriptionKey subscriptionkey clientPin client_pin gatewayToken gatewaytoken
+			accessTokens token tokens passcode passphrase password passwd dbPass clientSecret awsSecretAccessKey accessKeyId credentials Authorization
+			Helicone-Auth x-portkey-api-key oauth cookie maxTokensApiKey userJWT key2 x-bf-vk-key cacheKeySecret`,
+		false: `maxTokens max_tokens maxtokens max_output_tokens maxCompletionTokens budgetTokens tokenLimit token_count tokenBudget totalTokens input_tokens
+			keyboard keyboardLayout keepAlive setCacheKey promptCacheKey prompt_cache_key supportsPromptCacheKey author tokenizer pinned mapping passthrough
+			compass region baseURL x-portkey-config ACME_REGION ACME_GATE timeout`,
+	} {
+		for name := range strings.FieldsSeq(names) {
+			assert.Equal(t, want, saysKey(name), name)
+		}
+	}
+}
+
+// A file of another agent's sign-in, an SSH key or Watchtower's own is never
+// sent to a provider, however the path is written; any other file may be.
+func TestOpenCodeProviders_ForeignFiles(t *testing.T) {
+	ownerHome(t)
+	home := os.Getenv("HOME")
+	dir := func(name string) string {
+		require.NoError(t, os.MkdirAll(filepath.Dir(filepath.Join(home, name)), 0o700))
+		return filepath.Join(home, name)
+	}
+	moved := t.TempDir()
+	for _, name := range []string{"CODEX_HOME", "CLAUDE_CONFIG_DIR", "COPILOT_HOME"} {
+		t.Setenv(name, filepath.Join(moved, name))
+		require.NoError(t, os.MkdirAll(filepath.Join(moved, name), 0o700))
+		put(t, filepath.Join(moved, name, "auth.json"), literalKey)
+	}
+	refused := []string{filepath.Join(moved, "CODEX_HOME/auth.json"), filepath.Join(moved, "CLAUDE_CONFIG_DIR/auth.json"), filepath.Join(moved, "COPILOT_HOME/auth.json")}
+	for _, name := range []string{".codex/auth.json", ".claude/.credentials.json", ".claude.json", ".claude.json.backup.1", ".copilot/config.json",
+		".ssh/id_ed25519", ".config/watchtower/config.yaml", ".local/share/watchtower/acme/x", "Library/Application Support/Watchtower/x"} {
+		put(t, dir(name), literalKey)
+		refused = append(refused, "~/"+name, filepath.Join(home, name), "../../"+name, "~/.config/../"+name)
+	}
+	require.NoError(t, os.Symlink(dir(".codex/auth.json"), dir("link")))
+	require.NoError(t, os.Symlink(dir(".ssh"), dir("folder")))
+	refused = append(refused, "~/link", "~/folder/id_ed25519")
+	if _, err := os.Stat(filepath.Join(home, ".CODEX")); err == nil { // a disk that ignores case
+		refused = append(refused, "~/.CODEX/Auth.json")
+	}
+	// The folder is a link to where the file really is.
+	target := t.TempDir()
+	put(t, filepath.Join(target, "hosts"), literalKey)
+	require.NoError(t, os.RemoveAll(dir(".copilot")))
+	require.NoError(t, os.Symlink(target, dir(".copilot")))
+	refused = append(refused, filepath.Join(target, "hosts"))
+	for _, path := range refused {
+		ownerFile(t, configName, native(`"settings":{"apiKey":"{file:`+path+`}"}`))
+		text, p := copied(t)
+		assert.Empty(t, text, path)
+		assert.Contains(t, logredact.Full(p.refusalOf("acme/m")), "another agent's sign-in", path)
+	}
+	for _, name := range []string{".secrets/key", ".codex-keys/key", ".netrc", "0f8fad5b-d9cb-469f-a165-70867728950e/key", strings.Repeat("ab12", 10) + "/key"} {
+		path := dir(name)
+		put(t, path, literalKey)
+		require.NoError(t, os.Chmod(path, 0)) // looked at, not read
+		ownerFile(t, configName, native(`"settings":{"apiKey":"{file:~/`+name+`}"}`))
+		text, _ := copied(t)
+		assert.Contains(t, text, "{file:~/"+name+"}")
+	}
 }
 
 // A reference that OpenCode would take for an empty text is told of before the
@@ -220,12 +368,17 @@ func TestOpenCodeProviders_References(t *testing.T) {
 		"ours":              {"{env:WATCHTOWER_SESSION_ID}", "WATCHTOWER_SESSION_ID", providers.Model},
 		"another sign-in":   {"{env:CLAUDE_CODE_OAUTH_TOKEN}", "CLAUDE_CODE_OAUTH_TOKEN", providers.Model},
 		"not a name":        {"{env:A-B}", "no name of an environment variable", providers.Model},
+		"Copilot's sign-in": {"{env:COPILOT_GITHUB_TOKEN}", "COPILOT_GITHUB_TOKEN", providers.Model},
+		"GitHub's CLI":      {"{env:GH_TOKEN}", "GH_TOKEN", providers.Model},
+		"GitHub Models":     {"{env:GITHUB_TOKEN}", "", ""},
 		"another's API key": {"{env:ANTHROPIC_API_KEY}", "", ""},
 	} {
 		t.Run(name, func(t *testing.T) {
 			ownerHome(t)
 			t.Setenv("ACME_QUOTED", literalKey+`"`)
-			t.Setenv("ANTHROPIC_API_KEY", literalKey)
+			for _, name := range []string{"ANTHROPIC_API_KEY", "GITHUB_TOKEN", "GH_TOKEN", "COPILOT_GITHUB_TOKEN"} {
+				t.Setenv(name, literalKey)
+			}
 			t.Setenv("OPENCODE_CONFIG", literalKey)
 			ownerFile(t, configName, native(`"settings":{"apiKey":"`+tc.ref+`"}`))
 			text, p := copied(t)
@@ -357,6 +510,21 @@ func TestOpenCodeProviders_FileReplacedWhileRead(t *testing.T) {
 	text, _ := copied(t)
 	assert.Contains(t, text, "new1.example.com")
 	assert.Equal(t, 2, reads)
+	readOwnerConfig = readOwnerFile
+
+	// The owner moves the provider to the first file after that was read, and
+	// before the second is: one version of both has it.
+	second := filepath.Join(filepath.Dir(path), "opencode.jsonc")
+	require.NoError(t, os.Rename(path, second))
+	readOwnerConfig = func(p string) ([]byte, error) {
+		if _, err := os.Stat(second); p == second && err == nil {
+			require.NoError(t, os.Rename(second, path))
+		}
+		return readOwnerFile(p)
+	}
+	_, p := copied(t)
+	require.Len(t, p.docs, 1)
+	assert.Equal(t, configName, p.docs[0].name)
 	readOwnerConfig = readOwnerFile
 
 	swap(100)
@@ -497,6 +665,40 @@ func TestOpenCodeProviders_ErrorHidesTheReferencedValue(t *testing.T) {
 	assert.NotContains(t, logredact.Full(err), literalKey)
 }
 
+// A region or a gateway's host in the environment is no key, and an error
+// about it stays readable.
+func TestOpenCodeProviders_ErrorKeepsWhatIsNoKey(t *testing.T) {
+	for name, tc := range map[string]struct {
+		members, value string
+		hidden         bool
+	}{
+		"region":                {`"settings":{"region":"{env:ACME_PART}"}`, "us-east-1", false},
+		"host":                  {`"settings":{"baseURL":"https://{env:ACME_PART}/v1"}`, "llm.example.com", false},
+		"URL":                   {`"api":"{env:ACME_PART}"`, "https://llm.example.com/v1", false},
+		"URL with a user":       {`"api":"{env:ACME_PART}"`, "https://u:pw123456@llm.example.com/v1", true},
+		"known, with a key":     {`"settings":{"region":"{env:ACME_PART}"}`, shapedKey, true},
+		"unknown setting":       {`"settings":{"foo":"{env:ACME_PART}"}`, "us-east-1", true},
+		"both":                  {`"settings":{"region":"{env:ACME_PART}","apiKey":"{env:ACME_PART}"}`, "us-east-1", true},
+		"env":                   {`"env":["ACME_PART"]`, "us-east-1", true},
+		"region below a secret": {`"settings":{"auth":{"region":"{env:ACME_PART}"}}`, "us-east-1", true},
+	} {
+		ownerHome(t)
+		t.Setenv("ACME_PART", tc.value)
+		ownerFile(t, configName, native(tc.members))
+		_, p := copied(t)
+		require.Empty(t, p.refused, name)
+		assert.Equal(t, tc.hidden, len(p.keyEnv) == 1, name)
+	}
+
+	f := scripted(t, map[string]string{"session/new": newSession("acme/m"), "session/prompt": rpcFails("-32603", "no model in us-east-1 for "+literalKey, "{}")})
+	t.Setenv("ACME_PART", "us-east-1")
+	t.Setenv(keyVar, literalKey)
+	ownerFile(t, configName, native(`"settings":{"region":"{env:ACME_PART}","apiKey":"{env:`+keyVar+`}"}`))
+	_, _, err := generateWith(t, f, "")
+	assert.Contains(t, logredact.Full(err), "us-east-1")
+	assert.NotContains(t, logredact.Full(err), literalKey)
+}
+
 // A kept chat goes on in its process while the definitions are the same, also
 // when they change during its turn; the next turn has the new ones.
 func TestOpenCodeProviders_KeptProcessFollowsTheDefinitions(t *testing.T) {
@@ -557,20 +759,22 @@ func TestOpenCodeProviders_Writers(t *testing.T) {
 	}
 	wg.Wait()
 
-	// Died between its two files, and half-way in one.
-	dir, err := writeCallConfig(f.env, noTools, copies[0])
+	// Died between its two files, and half-way in one. The next call on these
+	// definitions repairs the folder it runs in.
+	_, _, err := generateWith(t, f, "")
 	require.NoError(t, err)
+	dir := callFolder(t, f)
+	want := configFiles(t, f.bin, "acp")
+	require.Len(t, want, 2)
 	require.NoError(t, os.Remove(filepath.Join(dir, "opencode.jsonc")))
 	put(t, filepath.Join(dir, configName), `{"permissions":[`)
 	_, _, err = generateWith(t, f, "")
 	require.NoError(t, err)
-	_, err = writeCallConfig(f.env, noTools, copies[0])
-	require.NoError(t, err)
-	raw, err := os.ReadFile(filepath.Join(dir, configName))
-	require.NoError(t, err)
-	assert.True(t, json.Valid(raw))
-	assert.FileExists(t, filepath.Join(dir, "opencode.jsonc"))
+	assert.Equal(t, dir, callFolder(t, f), "the same folder")
+	assert.Equal(t, want, configFiles(t, f.bin, "acp"))
 
+	dir, err = writeCallConfig(f.env, noTools, copies[0])
+	require.NoError(t, err)
 	was := writeFile
 	writeFile = func(path string, data []byte, mode os.FileMode) error {
 		if filepath.Base(path) != configName {
@@ -582,6 +786,19 @@ func TestOpenCodeProviders_Writers(t *testing.T) {
 	require.NoError(t, os.Remove(filepath.Join(dir, "opencode.jsonc")))
 	_, err = writeCallConfig(f.env, noTools, copies[0])
 	require.ErrorIs(t, err, ErrIsolationUnavailable)
+}
+
+// callFolder is the private config folder of the last call.
+func callFolder(t *testing.T, f *fakeLLM) string {
+	t.Helper()
+	dir := ""
+	for _, kv := range opencodetest.EnvironOf(t, f.bin, "acp") {
+		if v, ok := strings.CutPrefix(kv, configDirEnv+"="); ok {
+			dir = v
+		}
+	}
+	require.NotEmpty(t, dir)
+	return dir
 }
 
 func TestOpenCodeKeyLike(t *testing.T) {

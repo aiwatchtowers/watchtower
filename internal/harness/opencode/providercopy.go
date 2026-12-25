@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 
+	"watchtower/internal/chatsandbox"
 	"watchtower/internal/providers"
 )
 
@@ -21,25 +22,83 @@ import (
 // when it has any text, which can be a key, the whole provider is refused. A
 // place that takes a key (a setting, a header, the body) keeps text only as a
 // reference, {env:NAME} or {file:path}, or when the field is known to hold
-// something else and the text does not look like a key. So a literal key is
-// refused even in a field that Watchtower does not know.
+// something else and the text does not look like a key. Below a field whose name
+// says key nothing but references is copied. So a literal key is refused even
+// in a field that Watchtower does not know; the price is that harmless text
+// there is refused too.
 
-// copyRule copies the value of one field; nil is a field that is left out. place
-// names the field for the owner.
-type copyRule func(c *copier, place string, raw json.RawMessage) (json.RawMessage, *refusal)
+// copyRule copies the value of the field at p; nil is a field that is left out.
+type copyRule func(c *copier, p place, raw json.RawMessage) (json.RawMessage, *refusal)
+
+// place is where in a provider's definition a value is. Names that are not
+// plain, or look like a key, are not in its text.
+type place struct {
+	of     string // `model "m", variant "high"`; "" is the provider itself
+	field  string // "options.provider.order"
+	secret bool   // a name on the way says key
+}
+
+func (p place) String() string {
+	switch {
+	case p.of == "" && p.field == "":
+		return "its definition"
+	case p.of != "" && p.field != "":
+		return p.of + ", " + p.field
+	}
+	return p.of + p.field
+}
+
+// in is the field key of p.
+func (p place) in(key string) place {
+	p.secret = p.secret || saysKey(key)
+	if !fieldName.MatchString(key) || keyLike(key) {
+		key = "(a name that is not shown)"
+	}
+	if p.field != "" {
+		key = p.field + "." + key
+	}
+	p.field = key
+	return p
+}
+
+// part is the model or variant called name of p.
+func (p place) part(kind, name string) place {
+	text := "a " + kind
+	if literalText.MatchString(name) && !keyLike(name) {
+		text = kind + ` "` + name + `"`
+	}
+	if p.of != "" {
+		text = p.of + ", " + text
+	}
+	return place{of: text}
+}
+
+// mayBeKey refuses the value at p. It does not know that it is a key.
+func (p place) mayBeKey() *refusal {
+	what := " has a value that Watchtower does not know to be harmless, so it may be a key: "
+	if p.secret {
+		what = " is for a key and has something else than a reference (a placeholder counts too): "
+	}
+	return refuse(p.String() + what + "write it as {env:NAME} or {file:path}, or remove the field")
+}
+
+// unknown refuses a field that no rule copies.
+func (p place) unknown() *refusal {
+	return refuse(p.String() + " is a field that Watchtower does not know, and its text may be a key: remove the field")
+}
 
 // copier copies the providers of one config folder.
 type copier struct {
 	dir   string // {file:…} is relative to it
 	env   func(name string) string
-	names []string // the variables the copies name
+	names []string // the variables of the copies whose values may be keys
 }
 
 var (
 	providerFields, modelFields, variantFields map[string]copyRule
 
 	// notCopied are fields a call does not need, whatever is in them.
-	notCopied = []string{"id", "name", "whitelist", "blacklist", "release_date", "releaseDate", "experimental", "realtime"}
+	notCopied = []string{"id", "name", "release_date", "releaseDate", "experimental", "realtime"}
 )
 
 func init() { // the rules of a model refer to each other
@@ -53,6 +112,7 @@ func init() { // the rules of a model refer to each other
 	}
 	providerFields = map[string]copyRule{
 		"npm": packageName, "package": packageName, "api": address, "env": envNames, "canonical": literal,
+		"whitelist": literals, "blacklist": literals,
 		"compatibility": plain, "discovery": plain, "options": settings, "settings": settings, "headers": headers, "body": settings,
 		"models": models, "identity": identity,
 	}
@@ -78,29 +138,101 @@ func init() {
 }
 
 // plainSettings are the settings and body fields, as plainName has them, whose
-// text is no key: names of places, modes and levels.
-var plainSettings = map[string]bool{
-	"region": true, "location": true, "project": true, "profile": true, "resourcename": true, "apiversion": true,
-	"type": true, "mode": true, "effort": true, "reasoningeffort": true, "reasoningsummary": true, "summary": true,
-	"thinkinglevel": true, "verbosity": true, "textverbosity": true, "servicetier": true, "include": true,
-	"transport": true, "encoding": true, "ttl": true, "warming": true, "promptcacheretention": true,
-}
+// text is no key: names of places, modes, levels, durations and upstreams.
+var plainSettings = nameSet(
+	// opencode.ai/docs/providers, /docs/models, /docs/config and config.json.
+	"region", "location", "project", "profile", "resourceName", "transport", "encoding", "service_tier", "application",
+	"reasoningEffort", "reasoningSummary", "effort", "type", "mode", "ttl", "warming", "interval", "duration",
+	// opencode.ai/v1/docs/models and /v1/docs/providers (OpenCode 1).
+	"textVerbosity", "include", "order", "only",
+	// The options of the AI SDK's packages that OpenCode passes through
+	// (ai-sdk.dev), and the same fields of OpenAI's request body.
+	"apiVersion", "thinkingLevel", "promptCacheRetention", "verbosity", "summary")
 
 // addressSettings are the settings with a URL.
-var addressSettings = map[string]bool{"baseurl": true, "enterpriseurl": true, "endpoint": true, "url": true}
+var addressSettings = nameSet("baseURL", "enterpriseUrl", "endpoint", "url", "instanceUrl")
 
-// plainHeaders are the headers whose text is no key.
-var plainHeaders = map[string]bool{"anthropicversion": true, "anthropicbeta": true, "openaibeta": true, "xtitle": true}
+// plainHeaders are the headers whose text is no key, and headerFamily the
+// start of more of them (Helicone-Property-Session).
+var plainHeaders = nameSet(
+	// opencode.ai/docs/providers and /docs/models.
+	"X-Gateway-Tenant", "X-Model-Tier", "X-Team", "x-bf-dim-team", "x-portkey-config",
+	// opencode.ai/v1/docs/providers.
+	"Helicone-User-Id", "Helicone-Prompt-Id", "Helicone-Session-Id", "Helicone-Session-Name",
+	// Of the providers themselves: Anthropic, OpenAI, OpenRouter.
+	"anthropic-version", "anthropic-beta", "openai-beta", "X-Title")
 
-func plainName(name string) string {
-	return strings.ToLower(strings.NewReplacer("_", "", "-", "").Replace(name))
+const headerFamily = "heliconeproperty"
+
+func nameSet(names ...string) map[string]bool {
+	set := map[string]bool{}
+	for _, name := range names {
+		set[plainName(name)] = true
+	}
+	return set
 }
 
-const (
-	useReference = "write it as {env:NAME} or {file:path}, so that the key itself is not in opencode.json"
-	keyWritten   = " has text that can be a key (a placeholder counts too): " + useReference
-	unknownForm  = " has a form that Watchtower does not know"
+func plainName(name string) string {
+	return strings.ToLower(strings.NewReplacer("_", "", "-", "", ".", "").Replace(name))
+}
+
+var (
+	// nameWord is a word of a camelCase, snake_case, kebab-case or dotted name.
+	nameWord = regexp.MustCompile(`[A-Z]+[a-z]*|[a-z]+`)
+	// keyWords say key alone, keyEnds at the end of a word (gatewaytoken), and
+	// keyParts anywhere in a name.
+	keyWords = nameSet("pass", "pwd", "pin", "pins", "cred", "creds", "auth", "oauth", "bearer", "cookie", "cookies", "jwt", "otp",
+		"authentication")
+	keyEnds  = regexp.MustCompile(`(?:key|token)s?$`)
+	keyParts = regexp.MustCompile(`apikey|accesskey|privatekey|secret|passw|passcode|passphrase|credential|authorization`)
+	// noKeys end so and are no key: a prompt cache's key, a gateway's name and
+	// a count of model tokens.
+	noKeys = regexp.MustCompile(`cachekeys?$|^portkey$|^(?:max|min|budget|num|total|input|output)\w*tokens$`)
+	// countWords make a name with "token" in it a count of model tokens, and
+	// textWords one with "tokens".
+	countWords = nameSet("max", "min", "budget", "limit", "count")
+	textWords  = nameSet("total", "input", "output", "reasoning", "thinking", "completion", "prompt", "cached", "num")
 )
+
+// words are the words of name in lower case. The last capital of several
+// starts the next word: APIKey is api, key.
+func words(name string) []string {
+	var out []string
+	for _, w := range nameWord.FindAllString(name, -1) {
+		caps := len(w) - len(strings.TrimLeft(w, "ABCDEFGHIJKLMNOPQRSTUVWXYZ"))
+		if caps > 1 && caps < len(w) {
+			out = append(out, strings.ToLower(w[:caps-1]))
+			w = w[caps-1:]
+		}
+		out = append(out, strings.ToLower(w))
+	}
+	return out
+}
+
+// saysKey reports a name of a field, a header or a variable whose value is a
+// key. A count of tokens is none, nor what is about a prompt cache's key.
+func saysKey(name string) bool {
+	if keyParts.MatchString(plainName(name)) {
+		return true
+	}
+	all := words(name)
+	has := func(set map[string]bool) bool { return slices.ContainsFunc(all, func(w string) bool { return set[w] }) }
+	for i, w := range all {
+		switch {
+		case keyWords[w]:
+			return true
+		case !keyEnds.MatchString(w), noKeys.MatchString(w),
+			w == "key" && i > 0 && all[i-1] == "cache",
+			w == "token" && has(countWords),
+			w == "tokens" && (has(countWords) || has(textWords)):
+			continue
+		}
+		return true
+	}
+	return false
+}
+
+const unknownForm = " has a form that Watchtower does not know"
 
 func refuse(why string) *refusal { return &refusal{category: providers.Model, why: why} }
 
@@ -114,7 +246,7 @@ func (c *copier) provider(id string, raw json.RawMessage) (json.RawMessage, *ref
 		return nil, refuse("its name is not letters, digits and . _ @ -, or looks like a key")
 	}
 	names := len(c.names)
-	out, why := fields(providerFields)(c, "its definition", raw)
+	out, why := fields(providerFields)(c, place{}, raw)
 	if why != nil {
 		c.names = c.names[:names]
 		why.name = name
@@ -125,10 +257,10 @@ func (c *copier) provider(id string, raw json.RawMessage) (json.RawMessage, *ref
 
 // fields is the rule of an object with only these fields.
 func fields(rules map[string]copyRule) copyRule {
-	return func(c *copier, place string, raw json.RawMessage) (json.RawMessage, *refusal) {
+	return func(c *copier, p place, raw json.RawMessage) (json.RawMessage, *refusal) {
 		in, off := parseObject(raw)
 		if off >= 0 {
-			return nil, refuse(place + unknownForm)
+			return nil, refuse(p.String() + unknownForm)
 		}
 		out := object{}
 		for _, m := range in {
@@ -138,11 +270,11 @@ func fields(rules map[string]copyRule) copyRule {
 				continue
 			case !known:
 				if hasText(m.raw) {
-					return nil, refuse(place + " has a field that Watchtower does not know, and its text can be a key")
+					return nil, p.in(m.key).unknown()
 				}
 				continue
 			}
-			v, why := r(c, "its "+m.key, m.raw)
+			v, why := r(c, p.in(m.key), m.raw)
 			if why != nil {
 				return nil, why
 			}
@@ -156,15 +288,15 @@ func fields(rules map[string]copyRule) copyRule {
 func hasText(raw json.RawMessage) bool { return bytes.IndexByte(raw, '"') >= 0 }
 
 // each is raw, an object, with every value copied by r, and its names checked.
-func (c *copier) each(place string, raw json.RawMessage, name *regexp.Regexp, r func(key string, raw json.RawMessage) (json.RawMessage, *refusal)) (json.RawMessage, *refusal) {
+func (c *copier) each(p place, raw json.RawMessage, name *regexp.Regexp, r func(key string, raw json.RawMessage) (json.RawMessage, *refusal)) (json.RawMessage, *refusal) {
 	in, off := parseObject(raw)
 	if off >= 0 {
-		return nil, refuse(place + unknownForm)
+		return nil, refuse(p.String() + unknownForm)
 	}
 	out := object{}
 	for _, m := range in {
-		if !name.MatchString(m.key) || keyLike(m.key) {
-			return nil, refuse(place + " has a name in it that is not plain, or looks like a key")
+		if !name.MatchString(m.key) || keyLike(m.key) || p.secret && !letters.MatchString(m.key) {
+			return nil, refuse(p.String() + " has a name in it that is not plain, or looks like a key")
 		}
 		if string(m.raw) == "null" {
 			continue
@@ -178,23 +310,28 @@ func (c *copier) each(place string, raw json.RawMessage, name *regexp.Regexp, r 
 	return out.raw(), nil
 }
 
-func models(c *copier, place string, raw json.RawMessage) (json.RawMessage, *refusal) {
-	return c.each(place, raw, literalText, func(_ string, raw json.RawMessage) (json.RawMessage, *refusal) {
-		return fields(modelFields)(c, "one of its models", raw)
+func models(c *copier, p place, raw json.RawMessage) (json.RawMessage, *refusal) {
+	return c.each(p, raw, literalText, func(name string, raw json.RawMessage) (json.RawMessage, *refusal) {
+		return fields(modelFields)(c, p.part("model", name), raw)
 	})
 }
 
 // variants are an object of settings by name (OpenCode 1) or a list of objects.
-func variants(c *copier, place string, raw json.RawMessage) (json.RawMessage, *refusal) {
+func variants(c *copier, p place, raw json.RawMessage) (json.RawMessage, *refusal) {
 	items, ok := parseList(raw)
 	if !ok {
-		return c.each(place, raw, literalText, func(_ string, raw json.RawMessage) (json.RawMessage, *refusal) {
-			return settings(c, place, raw)
+		return c.each(p, raw, literalText, func(name string, raw json.RawMessage) (json.RawMessage, *refusal) {
+			return settings(c, p.part("variant", name), raw)
 		})
 	}
 	for i := range items {
+		id := ""
+		if in, off := parseObject(items[i]); off < 0 {
+			raw, _ := in.get("id")
+			id, _ = stringOf(raw)
+		}
 		var why *refusal
-		if items[i], why = fields(variantFields)(c, "one of its variants", items[i]); why != nil {
+		if items[i], why = fields(variantFields)(c, p.part("variant", id), items[i]); why != nil {
 			return nil, why
 		}
 	}
@@ -203,90 +340,108 @@ func variants(c *copier, place string, raw json.RawMessage) (json.RawMessage, *r
 
 // settings are options a provider's package reads, or fields of the request's
 // body: any name can be in them, at any depth.
-func settings(c *copier, place string, raw json.RawMessage) (json.RawMessage, *refusal) {
-	return c.each(place, raw, fieldName, func(key string, raw json.RawMessage) (json.RawMessage, *refusal) {
-		return c.setting(place, key, raw)
+func settings(c *copier, p place, raw json.RawMessage) (json.RawMessage, *refusal) {
+	return c.each(p, raw, fieldName, func(key string, raw json.RawMessage) (json.RawMessage, *refusal) {
+		return c.setting(p.in(key), plainName(key), raw)
 	})
 }
 
-func (c *copier) setting(place, key string, raw json.RawMessage) (json.RawMessage, *refusal) {
-	name := plainName(key)
+func (c *copier) setting(p place, name string, raw json.RawMessage) (json.RawMessage, *refusal) {
 	switch raw[0] {
 	case '{':
 		if name == "headers" {
-			return headers(c, place, raw)
+			return headers(c, p, raw)
 		}
-		return settings(c, place, raw)
+		return settings(c, p, raw)
 	case '[':
 		items, _ := parseList(raw)
 		for i := range items {
 			var why *refusal
-			if items[i], why = c.setting(place, key, items[i]); why != nil {
+			if items[i], why = c.setting(p, name, items[i]); why != nil {
 				return nil, why
 			}
 		}
 		return listJSON(items), nil
 	case '"':
 		if addressSettings[name] {
-			return address(c, place, raw)
+			return address(c, p, raw)
 		}
-		return c.keyOr(place, raw, plainSettings[name])
+		return c.keyOr(p, raw, plainSettings[name])
+	case 't', 'f', 'n':
+		return raw, nil
 	}
-	if keyName.MatchString(name) { // a number can be a key too
-		return nil, refuse(place + keyWritten)
+	if p.secret { // a number can be a key too
+		return nil, p.mayBeKey()
 	}
 	return raw, nil
 }
 
-func headers(c *copier, place string, raw json.RawMessage) (json.RawMessage, *refusal) {
-	return c.each(place, raw, fieldName, func(key string, raw json.RawMessage) (json.RawMessage, *refusal) {
-		name := plainName(key)
+func headers(c *copier, p place, raw json.RawMessage) (json.RawMessage, *refusal) {
+	return c.each(p, raw, fieldName, func(key string, raw json.RawMessage) (json.RawMessage, *refusal) {
+		name, p := plainName(key), p.in(key)
 		if name == "httpreferer" {
-			return address(c, place, raw)
+			return address(c, p, raw)
 		}
-		return c.keyOr(place, raw, plainHeaders[name])
+		return c.keyOr(p, raw, plainHeaders[name] || strings.HasPrefix(name, headerFamily))
 	})
 }
 
-// keyOr is text in a place that takes a key: a reference, nothing at all or,
-// where known says that it is no key, plain text.
-func (c *copier) keyOr(place string, raw json.RawMessage, known bool) (json.RawMessage, *refusal) {
+// keyOr is text in a place that can take a key: a reference, nothing at all or,
+// when no name says key, true, false and, where known says that it is no key,
+// plain text.
+func (c *copier) keyOr(p place, raw json.RawMessage, known bool) (json.RawMessage, *refusal) {
 	s, ok := stringOf(raw)
 	if !ok {
-		return nil, refuse(place + keyWritten)
+		return nil, p.mayBeKey()
 	}
-	ref, is, why := c.reference(place, s)
+	known = known && !p.secret
+	ref, is, why := c.reference(p, s, known)
 	switch {
 	case why != nil:
 		return nil, why
 	case is:
 		return quoteJSON(ref), nil
-	case s == "", known && literalText.MatchString(s) && !keyLike(s):
+	case s == "", !p.secret && (s == "true" || s == "false"), known && literalText.MatchString(s) && !keyLike(s):
 		return quoteJSON(s), nil
 	}
-	return nil, refuse(place + keyWritten)
+	return nil, p.mayBeKey()
 }
 
 // literal is a name: of a model, a family, a state.
-func literal(_ *copier, place string, raw json.RawMessage) (json.RawMessage, *refusal) {
+func literal(_ *copier, p place, raw json.RawMessage) (json.RawMessage, *refusal) {
 	s, ok := stringOf(raw)
 	if !ok || !literalText.MatchString(s) || keyLike(s) {
-		return nil, refuse(place + " is not a plain name, or looks like a key")
+		return nil, refuse(p.String() + " is not a plain name, or looks like a key")
 	}
 	return quoteJSON(s), nil
 }
 
+// literals are names of models.
+func literals(c *copier, p place, raw json.RawMessage) (json.RawMessage, *refusal) {
+	items, ok := parseList(raw)
+	if !ok {
+		return nil, refuse(p.String() + unknownForm)
+	}
+	for i := range items {
+		var why *refusal
+		if items[i], why = literal(c, p, items[i]); why != nil {
+			return nil, why
+		}
+	}
+	return listJSON(items), nil
+}
+
 // plain is a value of limits, prices and abilities: numbers, yes or no, and
 // names, in plainFields.
-func plain(c *copier, place string, raw json.RawMessage) (json.RawMessage, *refusal) {
+func plain(c *copier, p place, raw json.RawMessage) (json.RawMessage, *refusal) {
 	switch raw[0] {
 	case '"':
-		return literal(c, place, raw)
+		return literal(c, p, raw)
 	case '[':
 		items, _ := parseList(raw)
 		for i := range items {
 			var why *refusal
-			if items[i], why = plain(c, place, items[i]); why != nil {
+			if items[i], why = plain(c, p, items[i]); why != nil {
 				return nil, why
 			}
 		}
@@ -297,11 +452,11 @@ func plain(c *copier, place string, raw json.RawMessage) (json.RawMessage, *refu
 		for _, m := range in {
 			if !plainFields[m.key] {
 				if hasText(m.raw) {
-					return nil, refuse(place + " has a field that Watchtower does not know, and its text can be a key")
+					return nil, p.in(m.key).unknown()
 				}
 				continue
 			}
-			v, why := plain(c, place, m.raw)
+			v, why := plain(c, p.in(m.key), m.raw)
 			if why != nil {
 				return nil, why
 			}
@@ -314,7 +469,7 @@ func plain(c *copier, place string, raw json.RawMessage) (json.RawMessage, *refu
 
 // identity is a sign-in defined elsewhere in the owner's config, some of them
 // by a command; none is copied.
-func identity(*copier, string, json.RawMessage) (json.RawMessage, *refusal) {
+func identity(*copier, place, json.RawMessage) (json.RawMessage, *refusal) {
 	return nil, refuse("it signs in with an identity of your opencode.json, which Watchtower does not copy")
 }
 
@@ -327,25 +482,25 @@ var packagePattern = regexp.MustCompile(`^(?:(?:aisdk:)?@ai-sdk/[a-z0-9][a-z0-9-
 	`|google|google-vertex(?:/gemini|/chat|/responses|/messages)?|azure(?:/chat|/responses)?` +
 	`|amazon-bedrock(?:/mantle(?:/chat|/messages|/responses)?)?|openrouter|xai))$`)
 
-func packageName(_ *copier, place string, raw json.RawMessage) (json.RawMessage, *refusal) {
+func packageName(_ *copier, p place, raw json.RawMessage) (json.RawMessage, *refusal) {
 	s, ok := stringOf(raw)
 	if !ok || !packagePattern.MatchString(s) || keyLike(s) {
-		return nil, refuse(place + " is not one of the provider packages that OpenCode documents (@ai-sdk/…, @opencode/ai/providers/…)")
+		return nil, refuse(p.String() + " is not one of the provider packages that OpenCode documents (@ai-sdk/…, @opencode/ai/providers/…)")
 	}
 	return quoteJSON(s), nil
 }
 
-func envNames(c *copier, place string, raw json.RawMessage) (json.RawMessage, *refusal) {
+func envNames(c *copier, p place, raw json.RawMessage) (json.RawMessage, *refusal) {
 	items, ok := parseList(raw)
 	if !ok {
-		return nil, refuse(place + unknownForm)
+		return nil, refuse(p.String() + unknownForm)
 	}
 	for i, it := range items {
 		name, _ := stringOf(it)
-		if why := checkEnvName(place, name); why != nil {
+		if why := checkEnvName(p, name); why != nil {
 			return nil, why
 		}
-		c.names = append(c.names, name)
+		c.refers(name, false)
 		items[i] = quoteJSON(name)
 	}
 	return listJSON(items), nil
@@ -353,12 +508,12 @@ func envNames(c *copier, place string, raw json.RawMessage) (json.RawMessage, *r
 
 // address is an http(s) URL without a user, a query or a fragment, where keys
 // go. It can be a reference, or have {env:NAME} in it.
-func address(c *copier, place string, raw json.RawMessage) (json.RawMessage, *refusal) {
+func address(c *copier, p place, raw json.RawMessage) (json.RawMessage, *refusal) {
 	s, ok := stringOf(raw)
 	if !ok {
-		return nil, refuse(place + unknownForm)
+		return nil, refuse(p.String() + unknownForm)
 	}
-	ref, is, why := c.reference(place, s)
+	ref, is, why := c.reference(p, s, !p.secret)
 	switch {
 	case why != nil:
 		return nil, why
@@ -366,10 +521,19 @@ func address(c *copier, place string, raw json.RawMessage) (json.RawMessage, *re
 		return quoteJSON(ref), nil
 	case s == "":
 		return quoteJSON(s), nil
+	case p.secret:
+		return nil, p.mayBeKey()
 	}
-	plain := envRef.ReplaceAllStringFunc(s, func(ref string) string {
-		if _, _, bad := c.reference(place, ref); bad != nil && why == nil {
+	plain := braces.ReplaceAllStringFunc(s, func(part string) string {
+		if !strings.HasPrefix(part, "{env:") {
+			return part // refused below
+		}
+		_, is, bad := c.reference(p, part, true)
+		if why == nil {
 			why = bad
+		}
+		if !is {
+			return part
 		}
 		return "x"
 	})
@@ -379,7 +543,7 @@ func address(c *copier, place string, raw json.RawMessage) (json.RawMessage, *re
 	u, err := url.Parse(plain)
 	if err != nil || u.Scheme != "http" && u.Scheme != "https" || u.Host == "" || u.User != nil ||
 		strings.ContainsAny(plain, "?#{}$\"\\<> ") || keyLike(plain) || keyLike(u.Path) {
-		return nil, refuse(place + " has an address that is not plain http(s), or with a part that can be a key: write that part, or all of it, as {env:NAME}")
+		return nil, refuse(p.String() + " has an address that is not plain http(s), or with a part that may be a key: write that part, or all of it, as {env:NAME}, or remove the field")
 	}
 	return quoteJSON(s), nil
 }
@@ -388,81 +552,145 @@ var (
 	// refPattern is text that is one reference, alone or behind the scheme of
 	// an Authorization header.
 	refPattern = regexp.MustCompile(`^((?i:bearer |basic |token )?)\{(env|file):([^{}"\\\x00-\x1f]+)\}$`)
-	envRef     = regexp.MustCompile(`\{env:[^{}]*\}`)
+	braces     = regexp.MustCompile(`\{[^{}]*\}`)
 )
 
 // reference reports whether s is a reference, and gives it as it goes in the
 // copy: a relative path in full, since the copy is in another folder. "~/"
 // stays: OpenCode reads it as the home folder. What it refers to must be
 // there, because OpenCode takes a missing one for an empty text. The file is
-// not read.
-func (c *copier) reference(place, s string) (string, bool, *refusal) {
+// not read. harmless is a place whose text is no key.
+func (c *copier) reference(p place, s string, harmless bool) (string, bool, *refusal) {
 	m := refPattern.FindStringSubmatch(s)
 	if m == nil {
 		return "", false, nil
 	}
-	if m[2] == "env" {
-		name := m[3]
-		if why := checkEnvName(place, name); why != nil {
-			return "", false, why
-		}
-		switch v := c.env(name); {
-		case v == "":
-			return "", false, &refusal{category: providers.Auth, why: place + " needs the environment variable " + name +
-				", which this call does not have. Watchtower does not read your shell's startup files, and an automation gets no key: a {file:path} works for both"}
-		case strings.ContainsFunc(v, func(r rune) bool { return r < ' ' || r == '"' || r == '\\' }):
-			// OpenCode puts the value into the text of the file, permissions
-			// and all, before it reads the JSON.
-			return "", false, &refusal{category: providers.Auth, why: place + " needs the environment variable " + name +
-				", and its value has a quote, a backslash or a line break, which breaks OpenCode's config"}
-		}
-		c.names = append(c.names, name)
-		return s, true, nil
+	if m[2] == "file" {
+		path, why := c.keyFile(p, m[3])
+		return m[1] + "{file:" + path + "}", why == nil, why
 	}
-	path := m[3]
-	var full string
-	switch rest, home := strings.CutPrefix(path, "~/"); {
-	case home:
+	name := m[3]
+	if why := checkEnvName(p, name); why != nil {
+		return "", false, why
+	}
+	switch v := c.env(name); {
+	case v == "":
+		return "", false, &refusal{category: providers.Auth, why: p.String() + " needs the environment variable " + name +
+			", which this call does not have. Watchtower does not read your shell's startup files, and an automation's agent step gets no key: a {file:path} works for both"}
+	case strings.ContainsFunc(v, func(r rune) bool { return r < ' ' || r == '"' || r == '\\' }):
+		// OpenCode puts the value into the text of the file, permissions
+		// and all, before it reads the JSON.
+		return "", false, &refusal{category: providers.Auth, why: p.String() + " needs the environment variable " + name +
+			", and its value has a quote, a backslash or a line break, which breaks OpenCode's config"}
+	}
+	c.refers(name, harmless)
+	return s, true, nil
+}
+
+// refers notes that the copy names a variable. Its value is hidden in
+// OpenCode's errors, unless the place is harmless and neither the variable's
+// name nor its value looks like a key.
+func (c *copier) refers(name string, harmless bool) {
+	v := c.env(name)
+	if !harmless || saysKey(name) || keyLike(v) || strings.ContainsAny(v, "@?") {
+		c.names = append(c.names, name)
+	}
+}
+
+// keyFile is the path of a {file:path} as it goes in the copy.
+func (c *copier) keyFile(p place, path string) (string, *refusal) {
+	if secretShapes.MatchString(path) {
+		return "", refuse(p.String() + " names a file whose path looks like a key: write the key into the file and give the file another name")
+	}
+	full := filepath.Clean(path)
+	if rest, home := strings.CutPrefix(path, "~/"); home {
 		dir := c.env("HOME")
 		if dir == "" {
 			dir, _ = os.UserHomeDir()
 		}
 		full = filepath.Join(dir, rest)
-	case filepath.IsAbs(path):
-		full = path
-	default:
+	} else if !filepath.IsAbs(path) {
 		full = filepath.Join(c.dir, path)
-		path = full
+	}
+	if !strings.HasPrefix(path, "~/") || strings.Contains(path, "..") {
+		path = full // the file that is checked here is the one OpenCode opens
 	}
 	if strings.ContainsAny(path, "{}\"\\") {
-		return "", false, refuse(place + " names a file whose path has a brace, a quote or a backslash")
+		return "", refuse(p.String() + " names a file whose path has a brace, a quote or a backslash")
 	}
-	if info, err := os.Stat(full); err != nil || !info.Mode().IsRegular() {
-		return "", false, &refusal{category: providers.Auth, why: place + " names a file for the key that is not there or cannot be read"}
+	info, err := os.Stat(full)
+	target, lerr := filepath.EvalSymlinks(full)
+	if c.foreign(full) || lerr == nil && c.foreign(target) {
+		return "", refuse(p.String() + " names a file of another agent's sign-in, of ~/.ssh or of Watchtower, which is not a provider's key: put the key into a file of its own")
 	}
-	return m[1] + "{file:" + path + "}", true, nil
+	if err != nil || lerr != nil || !info.Mode().IsRegular() {
+		return "", &refusal{category: providers.Auth, why: p.String() + " names a file for the key that is not there or cannot be read"}
+	}
+	return path, nil
+}
+
+// foreignFiles are, in the home folder, the sign-ins of the other agents, the
+// SSH keys and Watchtower's own config and data; foreignHomes the variables
+// that move an agent's folder. OpenCode would send such a file to the
+// provider's server.
+var (
+	foreignFiles = []string{".codex", ".claude", ".claude.json", ".copilot", ".ssh",
+		".config/watchtower", ".local/share/watchtower", "Library/Application Support/Watchtower"}
+	foreignHomes = []string{"CODEX_HOME", "CLAUDE_CONFIG_DIR", "COPILOT_HOME"}
+)
+
+// foreign reports whether path is one of them or in one, whatever its case and
+// where a link leads. Nothing is read.
+func (c *copier) foreign(path string) bool {
+	var list []string
+	user, _ := os.UserHomeDir()
+	homes := []string{c.env("HOME"), user}
+	for _, home := range homes {
+		if filepath.IsAbs(home) {
+			for _, name := range foreignFiles {
+				list = append(list, filepath.Join(home, name))
+			}
+		}
+	}
+	for _, name := range foreignHomes {
+		for _, dir := range []string{c.env(name), os.Getenv(name)} {
+			// One that holds the whole home folder says nothing.
+			if filepath.IsAbs(dir) && !slices.ContainsFunc(homes, func(h string) bool { return chatsandbox.Within(h, filepath.Clean(dir), true) }) {
+				list = append(list, filepath.Clean(dir))
+			}
+		}
+	}
+	path = chatsandbox.Lexical(path)
+	return slices.ContainsFunc(list, func(p string) bool {
+		if chatsandbox.Within(path, p, true) || strings.HasPrefix(strings.ToLower(path), strings.ToLower(p)+".backup") {
+			return true
+		}
+		target, err := filepath.EvalSymlinks(p)
+		return err == nil && chatsandbox.Within(path, chatsandbox.Lexical(target), true)
+	})
 }
 
 // ownEnv and ownEnvPrefixes are variables no provider may name. OpenCode sends
 // the value of a named one to the provider's server, and they are the
 // system's, OpenCode's own, Watchtower's, or the sign-in of another agent:
-// never a key of this provider. The API keys of other providers
+// never a key of this provider. GITHUB_TOKEN stays allowed: it is the key of
+// GitHub Models. The API keys of other providers
 // (ANTHROPIC_API_KEY, OPENAI_API_KEY) may be named: that is how a gateway for
 // them is set up, and the owner wrote it.
 var (
 	ownEnv = []string{"PATH", "HOME", "SHELL", "USER", "LOGNAME", "PWD", "OLDPWD", "TMPDIR", "LANG", "TERM", "IFS", "ENV", "BASH_ENV",
-		"ZDOTDIR", "SSH_AUTH_SOCK"}
-	ownEnvPrefixes = []string{"LD_", "DYLD_", "NODE_", "BUN_", "NPM_", "XDG_", "LC_", "OPENCODE_", "WATCHTOWER_", "CLAUDE", "CODEX_"}
+		"ZDOTDIR", "SSH_AUTH_SOCK", "GH_TOKEN"}
+	ownEnvPrefixes = []string{"LD_", "DYLD_", "NODE_", "BUN_", "NPM_", "XDG_", "LC_", "OPENCODE_", "WATCHTOWER_", "CLAUDE", "CODEX_", "COPILOT_"}
 	envName        = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]{0,99}$`)
 )
 
-func checkEnvName(place, name string) *refusal {
+func checkEnvName(p place, name string) *refusal {
 	if !envName.MatchString(name) || keyLike(name) {
-		return refuse(place + " has something that is no name of an environment variable, or looks like a key")
+		return refuse(p.String() + " has something that is no name of an environment variable, or looks like a key")
 	}
 	upper := strings.ToUpper(name)
 	if slices.Contains(ownEnv, upper) || slices.ContainsFunc(ownEnvPrefixes, func(p string) bool { return strings.HasPrefix(upper, p) }) {
-		return refuse(place + " names the environment variable " + name + ", which is not a provider's key")
+		return refuse(p.String() + " names the environment variable " + name + ", which is not a provider's key")
 	}
 	return nil
 }
@@ -471,8 +699,7 @@ var (
 	providerID  = regexp.MustCompile(`^[A-Za-z0-9._@-]{1,64}$`)
 	fieldName   = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_.-]{0,63}$`)
 	literalText = regexp.MustCompile(`^[A-Za-z0-9/@][A-Za-z0-9 ._:,/@+~-]{0,199}$`)
-	// keyName is a plainName that says key.
-	keyName = regexp.MustCompile(`apikey|accesskey|secret|passw|passphrase|credential|authorization|cookie|(?:access|auth|bearer|session|refresh|api)token|^token$|^key$`)
+	letters     = regexp.MustCompile(`^[A-Za-z_-]+$`)
 
 	alnumRun = regexp.MustCompile(`[A-Za-z0-9]{20,}`)
 	tokenRun = regexp.MustCompile(`[A-Za-z0-9_+=]{32,}`)

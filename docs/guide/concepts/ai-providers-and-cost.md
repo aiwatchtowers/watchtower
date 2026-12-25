@@ -21,7 +21,7 @@ since: 0.24.0
 | **OpenCode** | The OpenCode command-line tool, version 2 (`opencode`) | Installed and signed in to a provider in OpenCode |
 | **GitHub Copilot** | The GitHub Copilot command-line tool (`copilot`) | Installed and signed in |
 
-OpenCode sends the text to the AI provider you signed in to in OpenCode. It runs the background features and Watchtower's tools and reads images. An automation's AI step gets no provider keys from the environment, so it needs a provider you signed in to with `opencode auth login`; a key set only in the environment is not enough there. It has no PDF reading, web search, project folder reading, Quick Connections, reserve provider or plan limits in Watchtower. It can also use [a provider from your own `opencode.json`](#use-a-provider-from-your-opencodejson).
+OpenCode sends the text to the AI provider you signed in to in OpenCode. It runs the background features and Watchtower's tools and reads images. It has no PDF reading, web search, project folder reading, Quick Connections, reserve provider or plan limits in Watchtower. It can also use [a provider from your own `opencode.json`](#use-a-provider-from-your-opencodejson). An automation's `agent()` step gets no provider key from the environment: sign in with `opencode auth login`, or keep the key in a file (below). An `llm()` step works like any other AI call of Watchtower.
 
 GitHub Copilot runs every background feature, Watchtower's tools and images. It has no PDF reading, web search, commands and file edits, Quick Connections, reserve provider or plan limits in Watchtower.
 
@@ -40,17 +40,21 @@ since: next
 
 Watchtower's AI calls through OpenCode can use a provider, such as your company's gateway, that you defined in OpenCode's global config folder (`~/.config/opencode`, `opencode.json` or `opencode.jsonc`). Watchtower copies the definition without the key, so write the key as a reference:
 
-- `"apiKey": "{file:~/.secrets/acme-key}"` works for everything, automations included.
-- `"apiKey": "{env:ACME_KEY}"` works only when Watchtower itself has the variable. It does not read your shell profile, and an automation's AI step never gets it.
+- `"apiKey": "{file:~/.secrets/acme-key}"` works everywhere.
+- `"apiKey": "{env:ACME_KEY}"` works only when Watchtower itself has the variable. It does not read your shell profile.
 
 Then type the model as `provider/model` in **Settings → System → AI**. A change in the file counts from the next call.
 
 A provider is refused, and the error names it and says why, when:
 
-- a key, a header or another unknown value is written as plain text (a placeholder such as `none` counts too: remove it);
+- a key is written as plain text (a placeholder such as `none` counts too);
+- another option or header has plain text that Watchtower does not know to be harmless, even when it is not a key;
 - the address has a user name, a `?` part or something that looks like a key;
 - its package is not one that OpenCode documents (`@ai-sdk/…`, `@opencode/ai/…`);
-- the variable is not set, or the key's file is not there.
+- the variable is not set, or the key's file is not there;
+- the reference points to another agent's sign-in, `~/.ssh` or Watchtower's own files.
+
+For plain text there are two ways out: write the value as a reference, or remove the field. The rule is strict on purpose: a provider with one unknown harmless option is refused rather than copied with a possible key. `whitelist` and `blacklist` are kept, so a model you blocked stays blocked.
 
 If the file itself is broken, no AI call through OpenCode starts until you fix it. A project's `opencode.json`, and the tools, MCP servers, plugins, agents and default model of yours, are never used here.
 
