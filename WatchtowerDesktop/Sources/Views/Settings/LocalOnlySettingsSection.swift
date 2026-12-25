@@ -68,6 +68,7 @@ struct LocalOnlySettingsForm: View {
                 controls(status).foregroundStyle(status.isLocked ? .tertiary : .primary)
                 statusRows(status)
             }
+            if let kept = model.keptSendingLine { sendingText(kept) }
             if let error = model.errorLine {
                 Text(error).font(.caption).foregroundStyle(Tone.error).textSelection(.enabled)
             }
@@ -212,12 +213,14 @@ struct LocalOnlySettingsForm: View {
         case .provider: Text(Copy.otherProvider).font(.caption).foregroundStyle(.secondary)
         case nil: EmptyView()
         }
-        if let sending = status.sendingLine {
-            Text(sending)
-                .foregroundStyle(Tone.warning)
-                .textSelection(.enabled)
-                .fixedSize(horizontal: false, vertical: true)
-        }
+        if let sending = status.sendingLine { sendingText(sending) }
+    }
+
+    private func sendingText(_ line: String) -> some View {
+        Text(line)
+            .foregroundStyle(Tone.warning)
+            .textSelection(.enabled)
+            .fixedSize(horizontal: false, vertical: true)
     }
 
     @ViewBuilder

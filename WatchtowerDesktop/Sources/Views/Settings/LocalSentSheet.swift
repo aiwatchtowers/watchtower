@@ -10,6 +10,9 @@ struct LocalSendingQuestionSheet: View {
 
     let model: LocalOnlySettingsModel
     let question: LocalOnlySettingsModel.SendingQuestion
+    /// With macOS keyboard navigation on, a stray Space presses the focused
+    /// button; the first one in the row is Allow Sending.
+    @FocusState private var isKeepWaitingFocused: Bool
 
     var body: some View {
         VStack(alignment: .leading, spacing: Spacing.cozy) {
@@ -24,6 +27,7 @@ struct LocalSendingQuestionSheet: View {
                 Button(Copy.keepWaiting) { model.keepWaiting() }
                     .buttonStyle(.kitPrimary)
                     .keyboardShortcut(.defaultAction)
+                    .focused($isKeepWaitingFocused)
             }
             .font(nil) // the button styles have their own
             .padding(.top, Spacing.compact)
@@ -32,6 +36,7 @@ struct LocalSendingQuestionSheet: View {
         .font(.body)
         .padding(Spacing.large)
         .frame(width: Self.width)
+        .defaultFocus($isKeepWaitingFocused, true)
         .background {
             Button("") { model.keepWaiting() }.keyboardShortcut(.cancelAction).hidden()
         }

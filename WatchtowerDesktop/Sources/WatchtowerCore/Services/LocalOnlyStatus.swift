@@ -252,6 +252,9 @@ package final class LocalOnlySettingsModel {
     }
 
     package private(set) var status: LocalOnlyStatus?
+    /// The last known `sendingLine` while the state can't be read: the sending
+    /// may go on.
+    package private(set) var keptSendingLine: String?
     /// A change is being written and read back: the controls are off, so two
     /// quick clicks cannot be written in the wrong order.
     package private(set) var isSaving = false
@@ -339,6 +342,7 @@ package final class LocalOnlySettingsModel {
             let read = try JSONDecoder().decode(LocalOnlyStatus.self, from: data)
             guard mine == generation else { return }
             status = read
+            keptSendingLine = nil
             updateSendingQuestion()
             testFailure = nil
             if clearsError || errorLine == nil {
@@ -348,7 +352,8 @@ package final class LocalOnlySettingsModel {
             // Cancelled: the section closed, and reads again when it opens.
             guard mine == generation, !Task.isCancelled else { return }
             testFailure = nil
-            status = nil // what is saved is not known, so nothing is claimed
+            if let status { keptSendingLine = status.sendingLine }
+            status = nil // what is saved is not known, so nothing else is claimed
             updateSendingQuestion()
             errorLine = Self.reason(error)
         }

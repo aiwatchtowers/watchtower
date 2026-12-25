@@ -22,6 +22,8 @@ enum LocalUnavailableShotFixtures {
         var capable = true
         var host = false
         var sentWeek = 0
+        /// The next read fails.
+        var isLost = false
 
         var json: String {
             """
@@ -52,7 +54,8 @@ enum LocalUnavailableShotFixtures {
         Sample(name: "three-sources", state: "ready", text: "Ready", sources: #"["slack","email","meetings"]"#),
         Sample(name: "off-sent", state: "off", text: "", enabled: false, sentWeek: 1),
         Sample(name: "policy-off", state: "managed", text: "Managed by your organization", enabled: false, allowed: false,
-               cloudAllowed: false, sentWeek: 1)
+               cloudAllowed: false, sentWeek: 1),
+        Sample(name: "status-lost", state: "ready", text: "Ready", isLost: true)
     ]
 
     static var shots: [DesignShot] {
@@ -79,6 +82,10 @@ enum LocalUnavailableShotFixtures {
         cli.answer("status", sample.json)
         let model = LocalOnlySettingsModel(makeRunner: { cli }, configPath: { "config.yaml" })
         await model.opened()
+        if sample.isLost {
+            cli.fail("status", stderr: "Error: config.yaml can't be read: permission denied")
+            await model.refresh()
+        }
         return model
     }
 

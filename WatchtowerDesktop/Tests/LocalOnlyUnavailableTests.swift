@@ -354,6 +354,27 @@ final class LocalOnlyUnavailableTests: XCTestCase {
         XCTAssertNil(waits.status?.sendingLine)
     }
 
+    /// Sending may go on while the state can't be read, so the line stays
+    /// beside the error until a state is read again.
+    func testTheOrangeLineOutlivesAFailedRead() async throws {
+        let model = await opened(Status(choice: "cloud"))
+        cli.fail("status", stderr: "Error: the file is busy")
+        for _ in 1...2 {
+            await model.refresh()
+            XCTAssertNil(model.status)
+            XCTAssertTrue(try shows(Self.orange, model))
+            XCTAssertTrue(try shows("the file is busy", model))
+        }
+        cli.answer("status", Status().json)
+        await model.refresh()
+        XCTAssertFalse(try shows(Self.orange, model), "a read state decides again")
+
+        cli.fail("status", stderr: "Error: the file is busy")
+        await model.refresh()
+        XCTAssertTrue(try shows("the file is busy", model))
+        XCTAssertFalse(try shows(Self.orange, model), "the last state had no line")
+    }
+
     func testSentLine() async throws {
         for (week, line) in [("0", nil), ("1", "1 item sent to Claude or Codex this week"),
                              ("14", "14 items sent to Claude or Codex this week"), ("null", nil)] as [(String, String?)] {
