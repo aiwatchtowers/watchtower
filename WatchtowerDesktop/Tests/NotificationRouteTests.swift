@@ -147,7 +147,7 @@ final class NotificationRouteTests: XCTestCase {
             "decision", "track", "track_update", "task_overdue", "target_extract",
             "daily_summary", "voice_label", "meeting_reminder", "meeting_stop_recording",
             "test", "briefing", "board_config_changed", "meeting_transcript", "project", "update", "agent_action", "plan_usage",
-            "automation_run", "account_purge"
+            "automation_run", "account_purge", "local_sent"
         ]
         let actionIDs = [
             UNNotificationDefaultActionIdentifier,
@@ -267,6 +267,28 @@ final class NotificationRouteTests: XCTestCase {
         )
         XCTAssertEqual(withoutID.selectedDestination, .digests)
         XCTAssertNil(withoutID.pendingDecisionID)
+    }
+
+    /// A click on the notice about ticked data opens Settings on System, where
+    /// its AI part is, self-received or forwarded alike.
+    func testLocalSentPushOpensSystemSettings() async {
+        let center = RecordingNotificationCenter()
+        NotificationService(routes: TestNotificationRoutes().store, center: center)
+            .sendLocalSentNotice(sources: [.slack], reason: "server_down")
+        for forwarded in [false, true] {
+            let appState = AppState.isolated()
+            appState.settingsTab = .connections
+            var opened = 0
+            appState.openSettingsWindow = { opened += 1 }
+            await NotificationDelegate.route(
+                actionID: UNNotificationDefaultActionIdentifier,
+                userInfo: center.requests.first?.content.userInfo ?? [:],
+                appState: appState,
+                forwarded: forwarded
+            )
+            XCTAssertEqual(appState.settingsTab, .system, "forwarded: \(forwarded)")
+            XCTAssertEqual(opened, 1, "forwarded: \(forwarded)")
+        }
     }
 
     /// The navigation-only types, forwarded and self-received alike: same table, same

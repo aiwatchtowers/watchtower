@@ -37,7 +37,8 @@ enum NotificationsShotFixtures {
         .accountPurge: ("Data removal after revoked access", ""),
         .accountUpdate: ("Update available", ""),
         .accountPhoneTyping: ("A phone asks to type on this Mac", ""),
-        .accountBoardConfig: ("Jira board settings changed", "")
+        .accountBoardConfig: ("Jira board settings changed", ""),
+        .accountLocalSent: ("Ticked data is being sent", "")
     ]
 
     /// The shipped defaults: every kind on its default routes, the default

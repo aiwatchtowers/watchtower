@@ -38,8 +38,8 @@ func TestNotificationSettingsSource_OneRecordFromTower(t *testing.T) {
 	if err := json.Unmarshal(items[0].Payload, &st); err != nil {
 		t.Fatal(err)
 	}
-	if len(st.Kinds) != 22 || len(st.Categories) != 6 {
-		t.Fatalf("%d kinds, %d categories; want 22 and 6", len(st.Kinds), len(st.Categories))
+	if len(st.Kinds) != 23 || len(st.Categories) != 6 {
+		t.Fatalf("%d kinds, %d categories; want 23 and 6", len(st.Kinds), len(st.Categories))
 	}
 	if st.LinkedPhones == nil || *st.LinkedPhones != 2 || !st.PhoneLimitedToAgents {
 		t.Fatalf("linked_phones %v, phone_limited_to_agents %v", st.LinkedPhones, st.PhoneLimitedToAgents)

@@ -115,6 +115,7 @@ var kinds = []Kind{
 	macOnly("account.update", "account", "Update available", ""),
 	macOnly("account.phone_typing", "account", "A phone asks to type on this Mac", ""),
 	macOnly("account.board_config", "account", "Jira board settings changed", ""),
+	macOnly("account.local_sent", "account", "Ticked data is being sent", ""),
 }
 
 var kindIndex = func() map[string]int {

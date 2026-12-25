@@ -56,8 +56,8 @@ func TestNotify03_DefaultsMatchPreModuleBehaviour(t *testing.T) {
 
 func TestCatalog_Table(t *testing.T) {
 	kinds := Kinds()
-	if len(kinds) != 22 {
-		t.Fatalf("len(Kinds()) = %d, want 22", len(kinds))
+	if len(kinds) != 23 {
+		t.Fatalf("len(Kinds()) = %d, want 23", len(kinds))
 	}
 	cats := map[string]bool{}
 	for _, c := range Categories() {
@@ -102,7 +102,8 @@ func TestCatalog_Table(t *testing.T) {
 	}
 	sameIDs(t, "Mac-incapable kinds", kindIDs(func(k Kind) bool { return !k.MacCapable }), "agent.chat_answer")
 	sameIDs(t, "phone-incapable kinds", kindIDs(func(k Kind) bool { return !k.PhoneCapable }),
-		"meeting.call_audio_silent", "targets.extract", "account.update", "account.phone_typing", "account.board_config")
+		"meeting.call_audio_silent", "targets.extract", "account.update", "account.phone_typing", "account.board_config",
+		"account.local_sent")
 }
 
 func TestCatalog_Golden(t *testing.T) {

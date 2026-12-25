@@ -507,6 +507,25 @@ final class NotificationService: @unchecked Sendable {
         post(Self.accountPurgeRequest(notice), kind: .accountPurge)
     }
 
+    /// Ticked data goes to Claude or Codex because the local model is missing
+    /// (`LocalSentWatch`, once per outage); a click opens Settings → System.
+    /// `reason` is the list entry's. One fixed identifier, so a later
+    /// outage's banner replaces the older one.
+    func sendLocalSentNotice(sources: [LocalOnlySettings.Source], reason: String) {
+        let names = sources.map(\.name)
+        let list = names.count < 2
+            ? names.joined()
+            : names.dropLast().joined(separator: ", ") + " and " + names[names.count - 1]
+        let content = UNMutableNotificationContent()
+        content.title = "\(list) text is going to Claude or Codex"
+        content.body = reason == "model_missing"
+            ? "The local model isn't installed. Set it up again to keep the data on this Mac."
+            : "The local server isn't running. Open Ollama to keep the data on this Mac."
+        content.sound = .default
+        content.userInfo = ["type": "local_sent"]
+        post(UNNotificationRequest(identifier: "local-sent", content: content, trigger: nil), kind: .accountLocalSent)
+    }
+
     /// A run started from the "Run Automation…" palette or the tray ended
     /// (spec §12.7); one identifier per run, so a second post replaces the
     /// first. The texts come from `AutomationRunNotifier`. Its emit key is
