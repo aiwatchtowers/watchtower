@@ -27,11 +27,11 @@
 
 1. **The old file name comes from the kind** (`Kind.FileName(id)`), so `Item` needs no `File` argument and the daemon can find every old file by itself.
 2. **Two error classes.** `ErrSignInAgain`: the key is gone or the seal does not open. `ErrUnavailable`: anything that may pass (locked Keychain, busy database, full disk). Code that marks an account as signed out or failed skips `ErrUnavailable` (F9).
-3. **"Is there a sign-in?" can fail.** Every store's `Exists() bool` becomes `Exists() (bool, error)`, so the compiler names every caller and a busy database never reads as "no sign-in". Task 2 Step 8 says what each caller does with the error.
+3. **"Is there a sign-in?" can fail.** Every store's `Exists() bool` becomes `Exists() (bool, error)`, so the compiler names every caller and a busy database never reads as "no sign-in". Task 2 Step 8 says what each caller does with the error. This departs from the spec's goal that the stores' callers stay as they are: the callers of `Exists` (about 28 lines in `cmd`) change; the callers of every other method do not.
 4. **An equal time means the row wins.** Before the move deletes a file it checks that the file has not changed since it was read; if it has, the file stays for the next read.
 5. **A Mac folder on Linux with a plaintext database** follows the lost-key rule: its key can never load there, so a new sign-in creates a new key. Sign-ins saved on the Mac do not open there, and a recovery phrase does not help without a Keychain: the user signs in to each account again. With an encrypted database nothing changes: it refuses with today's text ("Use the installed app…"), never with the advice to enter a phrase or start fresh.
 6. **Spec task T2 is split** into Task 2 (stores and the move) and Task 3 (refresh and removal), because a reviewer can accept one and send back the other.
-7. **A removal deletes the sign-in first, the account row second**, in every command, as the always-on config step already does. A failed delete is an error and the account stays, so the command can be run again. Today the CalDAV, IMAP, Outlook and MCP removals delete the row first and only warn.
+7. **A removal deletes the sign-in first, the account row second**, in every command, as the always-on config step already does. A failed delete, or a failed check before it, is an error and the account stays, so the command can be run again. Today the Google, CalDAV, IMAP, Outlook and MCP removals delete the row first and only warn.
 
 ## Review Focus
 
@@ -149,12 +149,13 @@ func NewSecretBackend(keys KeySource) secretstore.Backend // nil keys: the insta
 
 ### Task 2: The stores move over (#3617, part 1)
 
-**Depends on:** Task 1. **Weight:** hard. **Promise:** callers stay as they are; old files move by themselves; an interrupted move loses nothing.
+**Depends on:** Task 1. **Weight:** hard. **Promise:** only the callers of `Exists` and `Path` change; old files move by themselves; an interrupted move loses nothing.
 
 **Files:**
 - Create: `internal/secretstore/move.go`, `move_test.go`; `internal/db/secrets_move_test.go`
 - Modify the stores: `internal/slack/token_store.go`, `internal/calendar/auth.go`, `internal/calendar/credentials.go`, `internal/gmail/auth.go`, `internal/jira/auth.go`, `internal/linear/token_store.go`, `internal/imap/credentials.go`, `internal/caldav/credentials.go`, `internal/externalmcp/secret_store.go`, `internal/oauthclient/store.go`
 - Modify every production caller of `Exists()`: `grep -rn '\.Exists()' cmd --include='*.go'`
+- Modify: `internal/daemon/daemon.go`, `internal/daemon/history_backfill.go` (the Google retry of Step 8)
 - Modify: `cmd/google_legacy.go`, `cmd/jira_legacy.go`, `cmd/sync.go` (daemon start), `cmd/calendar.go:313`, `cmd/gmail.go:302` (drop the "Token file" line), `internal/company/discover.go`, `internal/purge/run.go` (`DeleteSignInFiles`)
 - Modify contracts: `docs/inventory/` entries SLACK-01, LINEAR-02, LINEAR-03, QC-01, QC-03, QC-04, PURGE-02, BACKUP-01, FEAT-03, wording from the spec's table, each with a changelog line naming ask #3101
 - Test: every test that calls `.Path()` or writes a token file (`grep -rn '\.Path()' cmd internal --include='*_test.go'` limited to these stores); `TestMain` of each store package installs `secretstoretest.New()`
@@ -188,13 +189,15 @@ Keep each store's answer for "nothing saved": Slack and MCP `(nil, nil)`; `oauth
   | Caller of `Exists` | On an error |
   |---|---|
   | Sync start, Jira and Linear (`cmd/sync.go`) | log it and wire the account anyway: its client loads the token in each pass, so the next pass tries again; the row does not change |
-  | Sync start, Google (`cmd/sync.go`) | log it and skip the account until the background sync starts again, because its client needs the token at wiring; the row does not change |
+  | Sync start, Google (`cmd/sync.go`) | log it, leave the row, and wire the account at a later cycle (below the table) |
   | `rollbackNewGoogleRow` (`cmd/google.go`) | keep the row, print a warning |
   | `googleCredentialsFile` (`cmd/oauth_resolve.go`), `replaceGoogleCredentials`, the two callers of `company.IsOwnProject` | return the error; never fall back to another client |
-  | `deleteFileStore` (`cmd/google.go`) | warn, as for a failed delete |
+  | `deleteFileStore` (`cmd/google.go`) | return the error, as for a failed delete; Task 3 stops the removal on it |
   | `cmd/media_mail.go` | return the error, not `ErrSourceOff` |
   | Jira, Confluence, Linear, Gmail and Calendar commands and chat tools | return the error, not "run login" |
   | Status lines (`cmd/calendar.go`, `cmd/gmail.go`) | print `unknown`, neither connected nor disconnected |
+
+  Google needs its token at wiring, so `wireGoogleSyncers` also returns the ids it skipped for `ErrUnavailable` (from `Exists`, `Load` or the client's credentials). The daemon gets one hook that wires only those ids; it runs at the start of each sync cycle while any id is left, before the calendar phase, and adds the new syncers. An account removed or stopped by policy meanwhile is dropped from the list. The history backfill reads the same Gmail list, so both go through one mutex. `TestGoogleSkippedAtStartIsWiredNextCycle`: the first cycle has no key, the row stays `ok`; the second has it, and mail and calendar sync once each, with no second syncer in the third cycle.
 - [ ] **Step 9: `internal/company/discover.go`** reads through `calendar.CredentialStore` and `oauthclient.Store`; its candidates stay the same in its existing tests.
 - [ ] **Step 10: Guards.** SLACK-01: every table except `account_secrets` keeps its count, and `account_secrets` loses exactly the removed account's row. QC-03: `TestSecretStore_RoundTrip` checks that the row exists and does not contain the marker; `TestConnections_AddHTTPWithoutSecretStdinCreatesNoSecretFile` checks no row and no file. LINEAR-02, POLICY-03 and FEAT-03 fixtures read and write through the store. Assertions otherwise stay. Update the inventory text.
 - [ ] **Step 11: Run.** `go test ./internal/{secretstore,db,slack,slackauth,calendar,gmail,jira,linear,imap,caldav,externalmcp,oauthclient,company,purge,features,daemon,repl,sync,chat}/...`, full `go test ./cmd -timeout 20m` once at the end (it holds most of the guards), `make lint-diff` — PASS.
@@ -220,10 +223,10 @@ Keep each store's answer for "nothing saved": Slack and MCP `(nil, nil)`; `oauth
   - F17 `TestOutlookRefreshDoesNotOverwriteANewSignIn`: a refresh is held inside its request; the sign-in's save waits for the lock and is the value that stays.
   - F19 `TestRemovalWinsOverARefreshInFlight` for Jira, Outlook, MCP, both orders: no row and no file is left. A refresh that waited sends no request.
   - `TestRemovalWithABusyLockDeletesNothing` for every removal command in the list: an expired context or a short `signInLockTimeout` with the lock held; the command fails, and the account row and the sign-in are both still there.
-  - `TestRemovalKeepsTheRowWhenTheSignInStays` for every removal command in the list: the backend's `Delete` fails; the command fails and the row is still there; a second run removes both.
+  - `TestRemovalKeepsTheRowWhenTheSignInStays` for every removal command in the list: one case where the backend's `Delete` fails, and for Google also one where `Has` fails and one where `Load` gives `ErrUnavailable`; the command fails and the row is still there; a second run removes both.
 - [ ] **Step 3: Run.** `go test ./internal/slackauth ./internal/jira ./internal/linear ./internal/mcpoauth`, `go test ./cmd -run 'Refresh|Removal|Outlook'` — FAIL.
 - [ ] **Step 4: Refresh.** Under the lock: load, check due, `CheckWritable`, request, save, one retry of the save. MCP calls `CheckWritable` only when a refresh is due. Outlook holds the lock over load, refresh and save; a failed second save keeps today's log line. For MCP a failed `CheckWritable` records `error`, not `revoked`.
-- [ ] **Step 5: Removal.** Under the lock: revoke at the service where the command does so today (its failure stays a warning), delete the sign-in, delete the `oauthclient` record; then delete the account row or mark it removed. A timeout leaves the account whole. A failed delete is an error and the row stays: this replaces the warnings in `cmd/caldav.go`, `cmd/imap.go`, `cmd/outlook.go` and `cmd/connections.go`. The clean-up after a sign-in that just failed keeps its warnings, so the first error stays the one shown.
+- [ ] **Step 5: Removal.** Under the lock: revoke at the service where the command does so today (its failure stays a warning), delete the sign-in, delete the `oauthclient` record; then delete the account row or mark it removed. A timeout leaves the account whole. A failed delete is an error and the row stays: this replaces the warnings in `cmd/google.go`, `cmd/caldav.go`, `cmd/imap.go`, `cmd/outlook.go` and `cmd/connections.go`. `removeGoogleAccount` stops before any change when `Load` gives `ErrUnavailable` (a damaged token still does not block it), moves `DeleteGoogleAccount` after all four sign-in deletes, and revokes the grant after the lock, as today, also when only the row's delete failed: the token is gone by then. The clean-up after a sign-in that just failed keeps its warnings, so the first error stays the one shown.
 - [ ] **Step 6: P1 `TestMarkerNeverInErrorsOrLogs`:** a marker in every kind; fail in turn the key, the open, the insert, the read-back, the delete, and feed damaged JSON; search the returned errors and the captured log.
 - [ ] **Step 7: Run.** The packages of Step 3 in full, `go test ./internal/purge ./internal/externalmcp`, `go test ./cmd -run 'Jira|Outlook|Imap|Caldav|Google|Linear|Connections|Aoh|AOH|Generator|Slack|Marker' -timeout 20m`, `make lint-diff` — PASS.
 - [ ] **Step 8: Commit.** `fix: refresh and removal of a sign-in hold its lock (#994)`
@@ -262,7 +265,7 @@ Keep each store's answer for "nothing saved": Slack and MCP `(nil, nil)`; `oauth
 
 - [ ] **Step 1: Write the failing tests.**
   - `TestForNewWithoutAKeychainMakesADevKey`: `dbkey.dev` has mode 0600, the same key comes back on the second call; `db.Open` on a new file gives `dbfile.Encrypted`.
-  - `TestForNewOnLinuxReplacesAMacSidecar`: a `mac` sidecar, no Keychain. Plaintext database: before the new sign-in every load is `ErrSignInAgain`; the save sets the old key files aside and makes a new key. Encrypted database: an error, no file changed; `errors.Is` finds `ErrNoEntitlement`, not `ErrKeyMissing`. A case in `cmd/dbkey_errors_test.go` pins that the CLI then answers `no_entitlement` with `keySentenceNoEntitlement`, so neither a phrase nor Start Fresh is offered.
+  - `TestForNewOnLinuxReplacesAMacSidecar`: a `mac` sidecar, no Keychain. Plaintext database: before the new sign-in every load is `ErrSignInAgain`; the save sets the old key files aside and makes a new key. Encrypted database: an error, no file changed; `errors.Is` finds `ErrNoEntitlement`, not `ErrKeyMissing`. A case in `cmd/dbkey_errors_test.go` pins that the CLI then answers `no_entitlement` with `keySentenceNoEntitlement`, so neither a phrase nor Start Fresh is offered. Both cases run again with only `dbkey.json.pending` in the folder (an encryption stopped on the Mac).
   - `TestEncryptWithADevKey`: an old plaintext database is encrypted, `--check` says due before and not due after.
   - `TestEncryptReplacesALostKey`: `dbkey.json` without its key, plaintext database: the run succeeds with a new key. A locked Keychain: the run fails and changes nothing.
   - F13 `TestSecretsSurviveEncryption`: rows saved on a plaintext database open after success, and after a run stopped at each existing interruption point and then finished.
@@ -274,7 +277,7 @@ Keep each store's answer for "nothing saved": Slack and MCP `(nil, nil)`; `oauth
   - F20 `TestKeyStatusDatabaseLine`: plaintext with a key gives `not encrypted, sign-ins are sealed`; plaintext without one gives `not encrypted`; encrypted lines for both kinds stay as they are.
   - `TestLogEncryptionDueForADevKey`: the existing line is logged.
 - [ ] **Step 2: Run.** `go test ./internal/dbkey ./internal/dbencrypt ./internal/db`, `go test ./cmd -run 'Encrypt|Key|Recovery'` — FAIL.
-- [ ] **Step 3: Implement.** With no Keychain on the platform, `load` of a `mac` sidecar reports a new `dbkey.ErrOtherPlatform` that wraps `ErrNoEntitlement`, so every existing text, code and status stays. Only two places tell it apart: `replaceStale` treats it as a lost key when no database is encrypted, and `internal/db/secrets.go` maps it to `ErrSignInAgain`. An unentitled Mac build still reports plain `ErrNoEntitlement` and changes no file. In `dbencrypt`'s `key()`, a lost key goes through the same rule as `ForNew`: export one method on `Store` rather than copy the rule. `databaseLine` starts from the state of `watchtower.db`. Tests that pinned a plaintext Linux database now expect an encrypted one; list each in the report. `CreateRecovery` refuses for kind `dev` as today.
+- [ ] **Step 3: Implement.** With no Keychain on the platform, `load` of a `mac` sidecar reports a new `dbkey.ErrOtherPlatform` that wraps `ErrNoEntitlement`, so every existing text, code and status stays. Only three places tell it apart: `replaceStale` and `recoverOrMint` (a pending key) treat it as a lost key when no database is encrypted, where `dropPending` skips its Keychain deletes because there is no Keychain, and `internal/db/secrets.go` maps it to `ErrSignInAgain`. An unentitled Mac build still reports plain `ErrNoEntitlement` and changes no file. In `dbencrypt`'s `key()`, a lost key goes through the same rule as `ForNew`: export one method on `Store` rather than copy the rule. `databaseLine` starts from the state of `watchtower.db`. Tests that pinned a plaintext Linux database now expect an encrypted one; list each in the report. `CreateRecovery` refuses for kind `dev` as today.
 - [ ] **Step 4: Run** the same commands plus `go test ./internal/secretstore/... ./internal/purge` and `go test ./cmd -run 'Hub|Headless|Sync'` — PASS. Then the Linux build job's own commands from `.github/workflows/linux-build.yml`, as far as they run here; name what does not. `make lint-diff`.
 - [ ] **Step 5: Commit.** `feat: encrypt the database on Linux with a key file (#994)`
 
