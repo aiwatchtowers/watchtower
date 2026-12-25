@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -403,6 +404,45 @@ func TestLocalFailedBatch_AnswersOfARunCutOffAreKept(t *testing.T) {
 	w.gen.maxTopics, w.gen.answered = 0, nil
 	require.NoError(t, w.run())
 	assert.Len(t, w.gen.answered, 1, "a finished run forgets: its own bookkeeping holds from here")
+}
+
+// blockingGenerator holds its first call, whatever its context says.
+type blockingGenerator struct {
+	*smallGenerator
+	entered, release chan struct{}
+	called           atomic.Bool
+}
+
+func (g *blockingGenerator) Generate(ctx context.Context, sys, user, session string) (string, *digest.Usage, string, error) {
+	if !g.called.Swap(true) {
+		close(g.entered)
+		<-g.release
+	}
+	return g.smallGenerator.Generate(ctx, sys, user, session)
+}
+
+// The script sandbox leaves a run behind that has not ended 2 s after its
+// cancel. The next run does not start beside it: they share the pipeline.
+func TestRun_NotBesideOneThatIsStillEnding(t *testing.T) {
+	w := newLocalWindow(t, 3)
+	gen := &blockingGenerator{smallGenerator: w.gen, entered: make(chan struct{}), release: make(chan struct{})}
+	w.pipe.generator = gen
+	ctx, cancel := context.WithCancel(aiconsent.WithAdmitted(context.Background(), "phase:tracks"))
+	defer cancel()
+	first := make(chan error, 1)
+	go func() {
+		_, _, err := w.pipe.Run(ctx)
+		first <- err
+	}()
+	<-gen.entered
+	cancel()
+
+	err := w.run()
+	close(gen.release)
+	<-first
+
+	require.ErrorIs(t, err, errStillRunning)
+	require.NoError(t, w.run())
 }
 
 // A slow model that answers every call: each run is ended in its second call,

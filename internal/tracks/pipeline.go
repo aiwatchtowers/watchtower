@@ -4,6 +4,7 @@ package tracks
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"regexp"
@@ -110,6 +111,8 @@ type Pipeline struct {
 	// promptOverride and lastPromptNote belong to one RunWith (see RunOptions).
 	promptOverride string
 	lastPromptNote string
+
+	running sync.Mutex // held by RunWith
 
 	cut cutRuns // see local_limit.go
 
@@ -265,8 +268,13 @@ func (p *Pipeline) HasMaterial() (bool, error) {
 	return len(digests) > 0, nil
 }
 
-// RunWith is Run with run options.
+// RunWith is Run with run options. It refuses to start beside a run that has
+// not ended: a cancelled one may still be at work.
 func (p *Pipeline) RunWith(ctx context.Context, opts RunOptions) (int, int, error) {
+	if !p.running.TryLock() {
+		return 0, 0, errStillRunning
+	}
+	defer p.running.Unlock()
 	p.promptOverride = opts.Prompt
 	p.lastPromptNote = ""
 	defer func() { p.promptOverride = "" }()
@@ -334,6 +342,9 @@ func (p *Pipeline) RunWith(ctx context.Context, opts RunOptions) (int, int, erro
 	stored, err := p.RunForWindow(ctx, owner, from, to, digestsSinceISO)
 	return stored, 0, err
 }
+
+// errStillRunning: an earlier run was cancelled and has not ended yet.
+var errStillRunning = errors.New("an earlier tracks run is still ending")
 
 // maxBatchRetryAttempts bounds how many runs a digest whose extraction batch
 // failed is re-offered to (see track_retry_digests): a transient failure gets
