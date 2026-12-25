@@ -7,6 +7,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"slices"
+	"strings"
+
+	"watchtower/internal/ollama"
 )
 
 // Model is a local model that passed our tests.
@@ -58,9 +61,11 @@ func parseModels(data []byte) []Model {
 // Models is the list, the one to prefer first.
 func Models() []Model { return slices.Clone(models) }
 
-// Find is the listed model with this name or tag.
+// Find is the listed model with this name or tag, in any case.
 func Find(nameOrTag string) (Model, bool) {
-	i := slices.IndexFunc(models, func(m Model) bool { return m.Name == nameOrTag || m.Tag == nameOrTag })
+	i := slices.IndexFunc(models, func(m Model) bool {
+		return strings.EqualFold(m.Name, nameOrTag) || ollama.SameModel(m.Tag, nameOrTag)
+	})
 	if i < 0 {
 		return Model{}, false
 	}

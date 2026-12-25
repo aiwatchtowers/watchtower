@@ -4,6 +4,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+
+	"watchtower/internal/ollama"
 )
 
 // Judged is a listed model and how it suits this computer.
@@ -29,7 +31,7 @@ func Judge(models []Model, m Machine, installed []string, version string) []Judg
 		j := Judged{
 			Model:            model,
 			NeedsFreeGB:      gbUp(need),
-			Installed:        slices.Contains(installed, model.Tag),
+			Installed:        slices.ContainsFunc(installed, func(name string) bool { return ollama.SameModel(name, model.Tag) }),
 			FitsMemory:       m.MemoryGB >= model.MinMemoryGB,
 			NeedsNewerOllama: olderThan(version, model.MinOllama),
 		}

@@ -283,7 +283,13 @@ type listedModel struct {
 }
 
 func (m listedModel) is(model string) bool {
-	return slices.Contains([]string{m.Name, m.Model}, withTag(model))
+	return SameModel(m.Name, model) || SameModel(m.Model, model)
+}
+
+// SameModel reports whether two names are one model for Ollama: upper and lower
+// case are the same to it, and a missing tag is ":latest".
+func SameModel(a, b string) bool {
+	return strings.EqualFold(withTag(a), withTag(b))
 }
 
 // withTag adds the tag Ollama assumes when a model's name has none.

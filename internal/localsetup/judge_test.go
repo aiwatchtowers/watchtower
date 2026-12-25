@@ -65,6 +65,7 @@ func TestJudge_Disk(t *testing.T) {
 		"one byte short":              {29*gb - 1, nil, false},
 		"29 GB":                       {29 * gb, nil, true},
 		"installed, 1 GB":             {gb, []string{"acme:latest", museTag}, true},
+		"installed in another case":   {gb, []string{"Muse-Glimmer-1.5:30B"}, true},
 		"another tag installed, 1 GB": {gb, []string{"muse-glimmer-1.5:latest"}, false},
 	} {
 		muse, _ := judge(t, Machine{MemoryGB: 64, FreeBytes: tc.free}, tc.installed, "")

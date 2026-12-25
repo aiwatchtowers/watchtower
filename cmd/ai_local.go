@@ -225,6 +225,7 @@ func readLocalStatus(ctx context.Context) aiLocalStatusJSON {
 		seen = lookAtServer(ctx, ai)
 		st.Models = append(st.Models, seen.models...)
 	}
+	st.spellModels()
 
 	if unread {
 		noModels := ""
@@ -274,6 +275,27 @@ func readLocalStatus(ctx context.Context) aiLocalStatusJSON {
 		}
 	}
 	return st
+}
+
+// spellModels writes each model the way our list has it, else the way the
+// server does. To Ollama upper and lower case are the same; the app compares
+// the names as text.
+func (st *aiLocalStatusJSON) spellModels() {
+	var known []string
+	for _, m := range localsetup.Models() {
+		known = append(known, m.Tag)
+	}
+	spell := func(name string) string {
+		if i := slices.IndexFunc(known, func(k string) bool { return strings.EqualFold(k, name) }); i >= 0 {
+			return known[i]
+		}
+		return name
+	}
+	for i, name := range st.Models {
+		st.Models[i] = spell(name)
+	}
+	known = append(known, st.Models...)
+	st.Model = spell(st.Model)
 }
 
 // readChoice fills in what the owner chose for a missing local model, and

@@ -108,7 +108,7 @@ With `when_unavailable: cloud` a call that would wait goes to Claude or Codex wi
 - The provider can take ticked data (`providers.TakesTicked`: Claude or Codex), by the settings file and by the environment.
 - The policy allows the choice (`AllowCloudWhenLocalUnavailable`), local AI, and the main provider. An allowed reserve does not help: the router stops at a forbidden main provider.
 - This computer is not an always-on host. A host link that can't be read counts as one.
-- The outage is open: 30 minutes long, last seen at most 2 minutes ago, for the same server and model.
+- The outage is open: 30 minutes long, last seen at most 2 minutes ago, for the same server and model. Names of models are compared as Ollama does, whatever their case (`ollama.SameModel`).
 
 **The count** (`OutageWatch`, daemon only) looks once a minute, also while sync is paused. Any other answer, more than 2 minutes between two looks (sleep), a start or an orderly stop of the daemon and every `ai local set` start it anew. Table `ai_local_outage` has one row: `since`, `seen`, `server`, `model`.
 

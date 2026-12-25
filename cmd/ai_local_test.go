@@ -215,6 +215,39 @@ func TestAILocalStatus_Wire(t *testing.T) {
 	assert.Equal(t, "Ready", st.Text, "a held image does not wait for the model")
 }
 
+// The app finds the chosen model among the installed ones, and its name, by the
+// very text.
+func TestAILocalStatus_OneSpellingOfAModel(t *testing.T) {
+	const respelled = "Muse-Glimmer-1.5:30B"
+	for name, tc := range map[string]struct {
+		saved, listed string
+		model         string
+		models        []string
+		state         string
+	}{
+		"a tested one, the setting differs":     {respelled, museTag, museTag, []string{museTag}, "ready"},
+		"a tested one, the server's differs":    {museTag, respelled, museTag, []string{museTag}, "ready"},
+		"a tested one that is not installed":    {respelled, "acme:1b", museTag, []string{"acme:1b"}, "model_missing"},
+		"another one, as the server writes it":  {"ACME:1b", "Acme:1B", "Acme:1B", []string{"Acme:1B"}, "ready"},
+		"another one, not installed, as it was": {"Other:1B", "acme:1b", "Other:1B", []string{"acme:1b"}, "model_missing"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			aiLocalFixture(t, strings.Replace(section(true, "slack"), "model: qwen", "model: "+tc.saved, 1))
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				answers := map[string]string{"/api/tags": `{"models":[{"name":"` + tc.listed + `"}]}`, "/api/show": `{"model_info":{"a":1}}`, "/api/ps": `{"models":[]}`}
+				_, _ = w.Write([]byte(answers[r.URL.Path]))
+			}))
+			t.Cleanup(srv.Close)
+			t.Setenv("WATCHTOWER_AI_OLLAMA_URL", srv.URL)
+			st := aiLocalStatus(t)
+			assert.Equal(t, tc.model, st.Model)
+			assert.Equal(t, tc.models, st.Models)
+			assert.Equal(t, tc.state, st.State)
+			assert.Equal(t, tc.saved, savedLocalOnly(t).Model, "the file is not touched")
+		})
+	}
+}
+
 func TestAILocalStatus_DoesNotLoadTheModel(t *testing.T) {
 	aiLocalFixture(t, section(true, "slack"))
 	var paths []string

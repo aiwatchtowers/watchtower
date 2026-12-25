@@ -8,6 +8,7 @@ import (
 
 	"watchtower/internal/config"
 	"watchtower/internal/digest"
+	"watchtower/internal/ollama"
 	"watchtower/internal/providers"
 )
 
@@ -139,7 +140,7 @@ func (s *cloudSend) check(ctx context.Context) error {
 		return nil // unticked meanwhile: a cloud call like any other
 	}
 	outage, open := c.sendingOpen(c.run, ai)
-	if !open || serverKey(ai.OllamaURL) != serverKey(c.ai.OllamaURL) || ai.LocalOnly.Model != c.ai.LocalOnly.Model {
+	if !open || serverKey(ai.OllamaURL) != serverKey(c.ai.OllamaURL) || !ollama.SameModel(ai.LocalOnly.Model, c.ai.LocalOnly.Model) {
 		if digest.CloudPlanned(c.run) {
 			return s.refuse(c.waiting(c.run, ModelBack, nil))
 		}

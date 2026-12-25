@@ -415,6 +415,13 @@ func TestSend_LastCheckDecides(t *testing.T) {
 		_, err := call(background("digest.channel"), r.wrap())
 		r.requireWaits(t, err, ModelMissing)
 	})
+	t.Run("the same model in another case", func(t *testing.T) {
+		r := newSendRig(t)
+		r.before = func() { r.change(func() { r.setting.LocalOnly.Model = "Local-Model" }) }
+		_, err := call(background("digest.channel"), r.wrap())
+		require.NoError(t, err)
+		assert.Equal(t, []string{"entry claude", "sent claude"}, r.events.all())
+	})
 	t.Run("the caller's own check", func(t *testing.T) {
 		r := newSendRig(t)
 		closed := errors.New("closed")

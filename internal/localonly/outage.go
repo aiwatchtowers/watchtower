@@ -51,7 +51,7 @@ func (o Outage) Open(now time.Time, baseURL, model string) bool {
 // empty model matches none.
 func (o Outage) GoesOn(now time.Time, baseURL, model string) bool {
 	server := serverKey(baseURL)
-	return server != "" && model != "" && o.Server == server && o.Model == model && watched(o.Seen, now.Round(0))
+	return server != "" && model != "" && o.Server == server && ollama.SameModel(o.Model, model) && watched(o.Seen, now.Round(0))
 }
 
 // serverKey is the form in which server addresses are stored and compared. It
@@ -166,7 +166,7 @@ func (w *OutageWatch) Look(ctx context.Context) {
 	// The row holds whole seconds. Since is rounded up and Seen down: neither
 	// may open sending early or keep it open longer.
 	seen := now.Truncate(time.Second)
-	if w.saved.Server == server && w.saved.Model == model && watched(w.saved.Seen, now) {
+	if w.saved.Server == server && ollama.SameModel(w.saved.Model, model) && watched(w.saved.Seen, now) {
 		extended, err := w.Extend(w.saved, seen)
 		if err != nil {
 			w.log(err)

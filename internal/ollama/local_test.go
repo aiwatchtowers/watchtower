@@ -329,6 +329,46 @@ func TestCheckOnThisMac_DoesNotFollowRedirects(t *testing.T) {
 	}
 }
 
+func TestSameModel(t *testing.T) {
+	for _, tc := range []struct {
+		a, b string
+		same bool
+	}{
+		{"acme:30b", "acme:30b", true},
+		{"Acme:30B", "acme:30b", true},
+		{"acme:30b", "ACME:30b", true},
+		{"Acme", "acme:latest", true},
+		{"acme:Latest", "acme", true},
+		{"Example.com/Team/Acme", "example.com/team/acme:latest", true},
+		{"acme:30b", "acme", false},
+		{"acme:30b", "acme:3b", false},
+		{"team/acme", "acme", false},
+	} {
+		require.Equal(t, tc.same, SameModel(tc.a, tc.b), "%q %q", tc.a, tc.b)
+	}
+}
+
+// Ollama runs an installed model whatever the case its name is asked in.
+func TestCheckLocal_CaseOfTheNameDoesNotMatter(t *testing.T) {
+	entry := func(name, fields string) string {
+		return `{"models":[{"name":"` + name + `","model":"` + name + `"` + fields + `}]}`
+	}
+	for _, names := range [][2]string{{"acme:30b", "Acme:30B"}, {"Acme:30B", "acme:30b"}, {"Acme:latest", "acme"}} {
+		listed, asked := names[0], names[1]
+		f := newFakeOllama()
+		f.tags, f.ps = entry(listed, ""), entry(listed, `,"context_length":65536`)
+		st, err := CheckLocal(context.Background(), f.start(t), asked)
+		require.NoError(t, err)
+		require.Equal(t, State{Reachable: true, Installed: true, OnThisMac: true, ContextTokens: 65536}, st, asked)
+
+		f = newFakeOllama()
+		f.tags = entry(listed, `,"remote_host":"https://example.com"`)
+		st, err = CheckLocal(context.Background(), f.start(t), asked)
+		require.NoError(t, err)
+		require.Equal(t, State{Reachable: true, Installed: true}, st, "the cloud mark of %s holds for %s", listed, asked)
+	}
+}
+
 func TestCheckLocal_ModelRunningTwiceUsesTheSmallerContext(t *testing.T) {
 	entry := func(size string) string { return `{"name":"acme:latest","context_length":` + size + `}` }
 	for _, sizes := range [][]string{{"65536", "32768", "0"}, {"0", "32768", "65536"}} {
