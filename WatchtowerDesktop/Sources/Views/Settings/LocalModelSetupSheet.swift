@@ -112,7 +112,7 @@ struct LocalModelSetupSheet: View {
                     .accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: Spacing.tight) {
                     HStack(spacing: Spacing.compact) {
-                        Text(card.name).fontWeight(.semibold)
+                        Text(card.name).fontWeight(.semibold).foregroundStyle(card.isEnabled ? .primary : .secondary)
                         if card.isRecommended { Chip(text: Screen.recommended, color: Tone.success) }
                         if card.isInstalled { Chip(text: Screen.installed, color: .secondary) }
                     }
@@ -126,7 +126,7 @@ struct LocalModelSetupSheet: View {
             .card(selected: card.isSelected, fill: card.isSelected ? Fill.selected : Fill.card)
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(ModelCardStyle())
         .disabled(!card.isEnabled || isBusy)
         .accessibilityAddTraits(card.isSelected ? .isSelected : [])
     }
@@ -171,5 +171,13 @@ struct LocalModelSetupSheet: View {
         case .chooseAnotherModel: setup.chooseAnotherModel()
         case .cancelDownload: setup.cancelDownload()
         }
+    }
+}
+
+/// `.plain` fades a disabled label, and with it the reason the model can't be
+/// chosen.
+private struct ModelCardStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label.opacity(configuration.isPressed ? 0.7 : 1)
     }
 }
