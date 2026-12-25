@@ -303,9 +303,9 @@ func TestCopilotReadersFindTheSessionsHome(t *testing.T) {
 	got, ok, err := Module{}.SessionLogFile(harness.Env{LaunchDir: dir}, sid, "")
 	require.NoError(t, err)
 	assert.True(t, ok)
-	real, err := filepath.EvalSymlinks(log)
+	resolved, err := filepath.EvalSymlinks(log)
 	require.NoError(t, err)
-	assert.Equal(t, real, got)
+	assert.Equal(t, resolved, got)
 
 	res, err := d.Exec(`INSERT INTO terminal_sessions (kind, title, folder_path, agent_session_id)
 		VALUES ('copilot', 's', ?, ?)`, t.TempDir(), sid)
@@ -315,7 +315,7 @@ func TestCopilotReadersFindTheSessionsHome(t *testing.T) {
 	all, err := adapter{}.AllConversations(context.Background(), d, row, "", "", harness.Env{})
 	require.NoError(t, err)
 	require.Len(t, all, 1)
-	assert.Equal(t, real, all[0].Path)
+	assert.Equal(t, resolved, all[0].Path)
 
 	require.NoError(t, os.WriteFile(mcpConfigPath(dir, sid), []byte(`{"mcpServers":`), 0o600))
 	assert.Empty(t, recordedHome(dir, sid))
