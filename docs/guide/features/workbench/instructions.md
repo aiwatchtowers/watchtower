@@ -1,6 +1,6 @@
 # Your instructions
 
-Your instructions are standing directions you write once ("answer me in English", "test only what you touched") and every agent in a workbench, and the AI chat, follows. They work the same for Claude Code, Codex and GitHub Copilot.
+Your instructions are standing directions you write once ("answer me in English", "test only what you touched") and every agent in a workbench, and the AI chat, follows. They work the same for Claude Code, Codex, OpenCode and GitHub Copilot.
 
 ## Why use it
 
@@ -23,7 +23,7 @@ There are two fields, each with a global text and an addition per workbench, plu
 - **Session instructions** (**For chats and agents** in Settings) are placed in the brief of every new session, and reach every chat too. The agent sees the global text, then the workbench's own text.
 - **Target procedure** reaches the agent each time it sets a target to In progress, in the answer to that update. It also arrives when it takes a target that is already In progress again.
 
-Each text holds up to 1,000 characters. A change reaches new sessions only: a running or resumed session keeps the instructions it started with. The target procedure is read at the moment of use, so it applies from the next target even in a running session.
+Each text holds up to 1,000 characters. A change reaches new sessions only: a running or resumed session keeps the instructions it started with. An OpenCode session reads them again each time it is resumed. The target procedure is read at the moment of use, so it applies from the next target even in a running session.
 
 The texts are stored in Watchtower, never in your folder, and are not part of the repository. The folder's `workflow.md` is different: it is the team's committed rules, see [Methodology](methodology.md).
 

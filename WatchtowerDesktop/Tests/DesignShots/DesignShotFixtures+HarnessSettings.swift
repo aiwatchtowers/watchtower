@@ -4,12 +4,28 @@ import WatchtowerCore
 import WatchtowerTestSupport
 @testable import WatchtowerDesktop
 
-/// Settings with GitHub Copilot in both agent lists: scenes 3 and 4 of
-/// `docs/design/mockups/harness-copilot`. A menu does not open in a shot, so
-/// its rows are listed under the control.
+/// Settings with GitHub Copilot and OpenCode in both agent lists: scenes 3
+/// and 4 of `docs/design/mockups/harness-copilot`, and the two Settings
+/// scenes of `docs/design/mockups/harness-opencode`. A menu does not open in
+/// a shot, so its rows are listed under the control.
 @MainActor
 enum HarnessSettingsShotFixtures {
+    /// The Settings scenes of `docs/design/mockups/harness-opencode`.
+    static var openCodeShots: [DesignShot] {
+        let size = NSSize(width: 640, height: 0)
+        return [
+            DesignShot(name: "settings-ai", size: size) { provider("ai: {provider: opencode}\n") },
+            DesignShot(name: "settings-workbench", size: size) {
+                workbench("ai: {provider: claude}\nworkbench: {default_agent: opencode}\n")
+            }
+        ]
+    }
+
     static var shots: [DesignShot] {
+        openCodeShots + copilotShots
+    }
+
+    private static var copilotShots: [DesignShot] {
         let size = NSSize(width: 640, height: 0)
         let forbids = ManagedPolicy.normalize(["AllowedAIProviders": ["claude", "codex"]])
         return [

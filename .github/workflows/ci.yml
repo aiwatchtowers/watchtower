@@ -124,6 +124,9 @@ jobs:
               - 'WatchtowerDesktop/Sources/**'
               - 'WatchtowerDesktop/Tests/Core/Fixtures/**'
               - 'WatchtowerDesktop/Tests/Support/TestDatabase+Schema.swift'
+              # make gen-agents' output in a tree the go filter skips: a hand
+              # edit must run the stale check.
+              - 'WatchtowerChatText/Sources/WatchtowerChatText/SignInCommands.generated.swift'
               - 'WatchtowerKit/Sources/WatchtowerKit/Resources/agent_capabilities.json'
               - 'WatchtowerKit/Sources/WatchtowerSync/Link/LinkPayload.swift'
               - 'WatchtowerKit/Sources/WatchtowerSync/Relay/RelayRecordKind.swift'

@@ -16,21 +16,42 @@ enum OnboardingAgentShotFixtures {
     }
 
     static var shots: [DesignShot] {
-        scenes.map { scene in
-            DesignShot(name: "onboarding-agent-\(scene.name)", size: NSSize(width: scene.narrow ? 600 : 860, height: 0)) {
-                AnyView(StepView(scene: scene))
-            }
+        scenes.map { shot($0, name: "onboarding-agent-\($0.name)") } + openCodeShots
+    }
+
+    /// The onboarding scenes of `docs/design/mockups/harness-opencode`, under
+    /// their names there.
+    static var openCodeShots: [DesignShot] {
+        openCodeScenes.map { shot($0, name: "onboarding-\($0.name)") }
+    }
+
+    private static func shot(_ scene: Scene, name: String) -> DesignShot {
+        DesignShot(name: name, size: NSSize(width: scene.narrow ? 600 : 860, height: 0)) {
+            AnyView(StepView(scene: scene))
         }
+    }
+
+    private static var openCodeScenes: [Scene] {
+        var signingIn = choice(.notInstalled, .notInstalled, opencode: .signedOut)
+        signingIn.signInStarted()
+        return [
+            Scene(name: "three-claude-ready", choice: choice(.ready, .ready, opencode: .ready)),
+            Scene(name: "only-opencode-ready", choice: choice(.notInstalled, .notInstalled, opencode: .ready)),
+            Scene(name: "opencode-not-installed", choice: choice(.notInstalled, .notInstalled, pick: .opencode)),
+            Scene(name: "opencode-signed-out", choice: signingIn),
+            Scene(name: "policy-opencode-off", choice: choice(.ready, .notInstalled, opencode: .forbidden))
+        ]
     }
 
     private static func choice(
         _ claude: OnboardingAgentChoice.Status,
         _ codex: OnboardingAgentChoice.Status,
         _ third: OnboardingAgentChoice.Status = .notInstalled,
+        opencode: OnboardingAgentChoice.Status = .notInstalled,
         configured: String? = nil,
         pick: OnboardingAgentChoice.Agent? = nil
     ) -> OnboardingAgentChoice {
-        var choice = OnboardingAgentChoice(statuses: [.claude: claude, .codex: codex, .opencode: .notInstalled, .copilot: third])
+        var choice = OnboardingAgentChoice(statuses: [.claude: claude, .codex: codex, .opencode: opencode, .copilot: third])
         choice.applyDefault(configured: configured)
         if let pick { choice.pick(pick) }
         return choice
@@ -152,7 +173,10 @@ enum OnboardingAgentShotFixtures {
         var body: some View {
             VStack(alignment: .leading, spacing: Spacing.tight) {
                 Text("$ \(command)")
-                if command.hasSuffix("update") {
+                if command.hasPrefix("opencode ") {
+                    Text("Select a provider to sign in to")
+                    Text("❯ Example provider ▍")
+                } else if command.hasSuffix("update") {
                     Text("Current version: 1.0.88")
                     Text("Checking for updates… ▍")
                 } else {

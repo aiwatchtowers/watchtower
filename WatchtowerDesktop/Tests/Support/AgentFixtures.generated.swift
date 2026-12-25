@@ -77,6 +77,7 @@ package enum AgentFixtures {
             installNative: "curl -fsSL https://claude.ai/install.sh | bash",
             loginArgv: ["claude", "auth", "login"],
             loginHelpArgv: ["claude", "auth", "--help"],
+            loginNote: "",
             pathKey: "agents.claude.path",
             legacyPathKey: "claude_path",
             nativeRoots: [".claude/local/", ".local/share/claude/"],
@@ -119,6 +120,7 @@ package enum AgentFixtures {
             installNative: "curl -fsSL https://chatgpt.com/codex/install.sh | sh",
             loginArgv: ["codex", "login"],
             loginHelpArgv: ["codex", "login", "--help"],
+            loginNote: "",
             pathKey: "agents.codex.path",
             legacyPathKey: "codex_path",
             nativeRoots: [".codex/packages/standalone/"],
@@ -161,6 +163,7 @@ package enum AgentFixtures {
             installNative: nil,
             loginArgv: [],
             loginHelpArgv: [],
+            loginNote: "",
             pathKey: "",
             legacyPathKey: "",
             nativeRoots: [],
@@ -205,6 +208,7 @@ package enum AgentFixtures {
             installNative: "curl -fsSL https://opencode.ai/v2/install | bash",
             loginArgv: ["opencode", "auth", "login"],
             loginHelpArgv: ["opencode", "auth", "login", "--help"],
+            loginNote: "Pick a provider in the terminal below and sign in to it. When it’s done, this closes and Watchtower checks again.",
             pathKey: "agents.opencode.path",
             legacyPathKey: "",
             nativeRoots: [".opencode/bin/"],
@@ -247,6 +251,7 @@ package enum AgentFixtures {
             installNative: nil,
             loginArgv: ["copilot", "login"],
             loginHelpArgv: ["copilot", "login", "--help"],
+            loginNote: "",
             pathKey: "agents.copilot.path",
             legacyPathKey: "",
             nativeRoots: [".local/bin/"],
@@ -300,6 +305,7 @@ package struct AgentFixtureRow: Sendable {
     package let installNative: String?
     package let loginArgv: [String]
     package let loginHelpArgv: [String]
+    package let loginNote: String
     package let pathKey: String
     package let legacyPathKey: String
     package let nativeRoots: [String]

@@ -840,16 +840,33 @@ func useCopilotBinary(t *testing.T, bin string) string {
 // signalled runs f, sends this process SIGTERM once the login shell f waits
 // for is up, and returns f's error; f must end well before the lookup's own
 // limit. The test's handler keeps the signal from ending the test binary.
+// On a loaded machine f's own limit can end the shell before it is up: f then
+// runs again, so f starts with its output reset.
 func signalled(t *testing.T, hung *harnesstest.HungShell, f func() error) error {
 	t.Helper()
 	sig := make(chan os.Signal, 1)
 	signal.Notify(sig, syscall.SIGTERM)
 	t.Cleanup(func() { signal.Stop(sig) })
 	var got error
-	done := make(chan struct{})
-	go func() { defer close(done); got = f() }()
-	if err := hung.Started(); err != nil {
-		t.Fatal(err)
+	var done chan struct{}
+	run := func() {
+		ended := make(chan struct{})
+		done = ended
+		go func() { defer close(ended); got = f() }()
+	}
+	run()
+	up := make(chan error, 1)
+	go func() { up <- hung.Started() }()
+	for waiting := true; waiting; {
+		select {
+		case err := <-up:
+			if err != nil {
+				t.Fatal(err)
+			}
+			waiting = false
+		case <-done:
+			run()
+		}
 	}
 	start := time.Now()
 	if err := syscall.Kill(os.Getpid(), syscall.SIGTERM); err != nil {
@@ -873,7 +890,10 @@ func TestIntegrateStatus_SIGTERMEndsAHungLookup(t *testing.T) {
 	p := testWorkbench(t)
 	hung := harnesstest.SetHungLoginShell(t)
 	var out bytes.Buffer
-	err := signalled(t, hung, func() error { return runWorkbenchStatus(context.Background(), &out, p, true) })
+	err := signalled(t, hung, func() error {
+		out.Reset()
+		return runWorkbenchStatus(context.Background(), &out, p, true)
+	})
 	if !errors.Is(err, context.Canceled) || out.Len() != 0 {
 		t.Fatalf("err = %v, output %q", err, out.String())
 	}

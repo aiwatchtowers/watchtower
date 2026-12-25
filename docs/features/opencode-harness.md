@@ -1,0 +1,238 @@
+# OpenCode as a harness (2026-12-25)
+
+OpenCode 2 (`opencode`) is both an LLM provider and a Workbench session agent
+(kind `opencode`). Spec
+[2026-12-13-opencode-harness-design.md](../superpowers/specs/2026-12-13-opencode-harness-design.md),
+plan [2026-12-14-opencode-harness.md](../superpowers/plans/2026-12-14-opencode-harness.md).
+Everything here was captured on OpenCode 2.5.1 with no provider signed in
+(`internal/harness/opencode/testdata/l0/FINDINGS.md`) and tested with stubs.
+
+## What works
+
+| Area | With OpenCode |
+|---|---|
+| Watchtower's own AI calls | text and images, tools over MCP, token usage and reported cost |
+| Not in calls | PDF, web search, folder reading, Quick Connections, an approval gate for OpenCode's own tools (Watchtower's write proposals still wait for approval), reserve provider, plan limits |
+| Workbench sessions | the workbench brief as a file, state, board, asks, comments, resume, Workchat, analytics, coach and tuning |
+| Not in sessions | permission answers and Interrupt from the phone, idle notices, Watchman |
+
+## Key files
+
+| Path | What |
+|---|---|
+| `internal/harness/opencode/module.go` | registration, capabilities, provider row |
+| `setup.go`, `models.go`, `presentation.go` | binary (v1 counts as not installed), sign-in check, install and update lines, typing profile |
+| `llm.go`, `chat.go`, `clients.go`, `usage.go`, `failure.go` | the calls |
+| `isolation.go`, `providercopy.go`, `providers.go` | the private config folder of a call |
+| `session.go`, `prepare.go`, `ownerconfig.go`, `permissions.go` | a session's launch and config folder |
+| `plugin.go`, `plugin/watchtower/index.ts`, `normalize.go` | the plugin and its events |
+| `feed.go`, `feedlog.go`, `feedexport.go`, `feedmap.go`, `feedhold.go` | the Workchat feed |
+| `analytics.go`, `analytics_export.go`, `coach.go` | analytics ingest, instruction and skill folders |
+| `conformance.go` | the declared gaps (`unsupported`) |
+| `internal/harness/acpkit` | the ACP process and session, shared with Copilot |
+
+## An LLM call
+
+One process per call: `opencode acp`, one session, one prompt, the process
+group killed afterwards. A chat (`Client`) keeps its process and session
+between turns of one Watchtower process. A restart, a lost process, or a
+change of tools, environment or provider definitions starts a new session
+with no memory, and so does a failed or interrupted turn; the chat so far is
+sent ahead of the message, the transcript cut to 24,000 characters (the
+oldest dropped), earlier text files under their own limit
+(`TestOpenCodeChatReplay`). A one-shot call cannot be resumed.
+
+**The private folder.** A call never runs on the owner's config.
+`OPENCODE_CONFIG_DIR` points at `<workspace>/harness/opencode-llm` (no tools),
+`opencode-llm-tools` (only `watchtower_*`) or `opencode-llm-gated` (every tool
+asks; no caller wires it today), with a hash suffix when providers are copied.
+OpenCode is killed and the call fails on the first sign of a tool outside the
+set, but that tool may already have run once. A connection test keeps the same
+files in a throw-away `wt-agent-call-*` temp folder, removed when it ends, so it
+works before there is a workspace.
+The folder replaces OpenCode's global config folder; the sign-in lives in
+OpenCode's data folder and is kept. The call runs in a new empty 0700 folder,
+so no project config is read. When the private folder cannot be made, the call
+fails (`ErrIsolationUnavailable`), never falling back to the owner's.
+
+**What is copied from the owner's config:** the provider definitions of the
+global `opencode.json` and `opencode.jsonc` (sections `provider` and
+`providers`; `providers` wins, as in OpenCode), and only with each key as
+`{env:NAME}` or `{file:path}`. A literal key, or anything else that could be
+one, refuses that whole provider, as does a variable that is not set. The refusal is returned when the call asks
+for that provider (category Model, or Auth for a missing variable or key
+file) and is appended to other sign-in and model errors. A file that cannot be
+read or parsed fails every call (Capability), naming line and column for invalid JSON. Nothing
+else of the owner's is used: no tools, MCP servers, plugins, agents or default
+model. Tests: `TestOpenCodeProviders_*`.
+
+**Sign-in and model.** Signed out is a typed `auth` failure before the prompt
+(`TestOpenCodeLLMSignedOutRefusesAuth`): `opencode auth list` is read, then
+`models`, where any provider other than `opencode/` counts as signed in. The
+free `opencode/*` models answer without a sign-in, so a session that reports
+one the owner did not choose fails as `auth`, and a model other than the one
+asked for fails before anything is sent (`TestOpenCodeLLMModelRefusals`). A
+model is `provider/model#variant`; the variant sets the effort option.
+
+**Failures.** `failure.go` types them: auth, quota, rate limit, overload,
+transport, model, else unknown. A tool outside the call's list is Capability
+and is not replayed or rerouted. A process that exits non-zero or is killed is
+`transport_crashed`, whatever it wrote. An exit with status 0 takes the category
+its **last** stderr line names; with none there it is InvalidOutput after the
+prompt was sent and a crash before it (`ErrCleanExit`,
+`TestOpenCodeLLMCleanExit`, `TestOpenCodeOtherExitsStayCrashes`). The stderr
+rules were not checked against a real failure. Error text is redacted.
+
+**Usage.** `recordTurn` writes the one `llm_calls` row of every turn whose
+prompt was sent, failed ones too; it is the only writer of an OpenCode row
+(`TestOpenCodeLLMUSAGE01_EachTurnRecordsOnce`,
+`TestOpenCodeLLMUSAGE01_NoRowForAPromptNotSent`). Cost is the difference of
+the session's running total; the captures show only 0.
+
+**Quota.** `Caps.Quota=false`: a spent limit has no reset time, nothing
+switches to a reserve because of it, and OpenCode is never the reserve
+(`TestOpenCodeHasNoPlanLimits`, `TestOpenCodeNeverTakesOverClaudeQuota`).
+
+**Policy and consent.** `AllowedAIProviders` and background AI consent apply
+by provider id (`TestOpenCodeBackground_NoConsentStartsNothing`). An
+automation's `agent()` child gets `XDG_DATA_HOME` (where the sign-in is), never
+a provider key (`TestOpenCodeAgentClient_Environment`).
+
+## A session
+
+`workbench launch-args` gives the binary, `--standalone` and the names of the
+session and prompt flags; `sessionstart` or the app makes of them a login shell
+command that execs `opencode --standalone -s <id>`, with `-p <prompt>` on a new
+session only. The
+app chooses the id (`ses_` and 26 characters); `-s` continues it or creates it,
+so there is no start/resume split. No model is passed: the TUI has no flag and
+keeps the session's last one. `--standalone` keeps the session's environment
+away from OpenCode's machine-wide background service.
+
+**The session folder.** `PrepareSession` writes
+`<workspace>/sessions/<row>/opencode/` under `prepare.lock` and points
+`OPENCODE_CONFIG_DIR` at it: links to the entries of the owner's config folder,
+his settings merged into the config, the `watchtower-workbench` MCP server,
+the skill folders and our plugin. The merged config (0600) keeps the owner's
+provider settings as they are, a literal key included: the key-free rule above
+is for calls only. The owner's folder is never written
+(`TestOpenCodeSessionConfigNeverWritesThroughALink`). An owner file that cannot
+be read gives a notice and the session starts without it, unlike a call, which
+fails. Launch notices are printed in the terminal only.
+
+**Permissions.** OpenCode allows what no rule matches. With no `permissions`,
+`permission` or `tools` key in any owner file, Watchtower adds `ask` for
+`shell`, `edit` and `write`. The same questions go in front of the owner's rules
+when some of those are not in a form OpenCode reads, with a notice. No valid
+owner rule is changed or overridden
+(`TestOpenCodeDefaultAskNeverOverridesOwnerRules`). The prompt is answered in
+the terminal. `permission-evaluate` answers only for an armed session.
+
+**The plugin is the signal source.** There are no shell hooks. The plugin runs
+`watchtower workbench hook --agent opencode <hook>` for turn state, the tool
+guards, permission requests and the stop guard, and appends the session's
+durable events to `events.jsonl`. A hook that hangs or fails decides nothing.
+The run marks itself (`workbench run-started`, else exit 119) and state writes
+order by time; see [adding-a-harness.md](adding-a-harness.md), "plugin of
+ours". A background subagent keeps the session working while it runs
+(`TestOpenCodeIdleWithRunningChildStaysWorking`).
+
+**Events lost.** When the event stream is gone for good the plugin reports
+`lost`: the row reads **Working · not watched**, and every line, Return and Esc
+of Watchtower's is held until a new run (`TestOpenCodeLostStreamHoldsEveryLine`,
+`TestOpenCodeLostStreamHoldsThePhoneLine`). A plugin that did not load leaves
+the run with no state.
+
+**Typing.** Return submits, a line feed breaks the line, backspace is exact.
+Lines wait until idle: `MidturnInput` without `Elicitation`. The bracketed
+paste is assumed; the capture sent raw bytes.
+
+**The workbench brief.** OpenCode has no SessionStart hook. Each start and
+resume writes the brief, with the owner's session instructions, to
+`workbench-brief.md` (0600) in the session's config folder and names it last in
+the config's `instructions`, after the owner's entries. It is a snapshot: its
+first line names the workbench tools for the current state. It holds no text
+synced from Slack, Jira or Confluence and points to `search_knowledge` for it.
+A launch that finds the session running leaves the file as it is. The slow parts
+(git, channel counts, folder lookups) share a 2 s budget and are cut when it runs
+out; the folder rules are those of the folder the session was placed in. Not
+proven live (#3621).
+
+**Workchat.** The feed reads `events.jsonl`, which the plugin stops writing at
+64 MiB. When the log has a gap, was truncated or fell behind, it runs
+`opencode session export` (15 s and 128 MiB limits, at most once a minute, no
+`WATCHTOWER_` variables, so no second plugin writes). The reader writes
+neither log nor export and keeps its cache in memory. A failure shows
+**Couldn't read OpenCode's transcript** and is retried. Watchtower never opens
+OpenCode's database.
+
+**Analytics.** A conversation is exported once it is idle, ended or replaced,
+never inside a transaction, and stored without content (AGENTLOG-09). Cost is
+the one OpenCode reports. The daemon and `agents scan` can both import: the row
+is compared by revision and a lost race writes nothing
+(`TestOpenCodeAnalyticsLostRaceWritesNothing`).
+
+**Coach and tuning.** Instructions are `AGENTS.md`, skills `.opencode/skills`
+and `<config>/skills`; destinations `instructions_user|repo:opencode` and
+`skill_user|repo:opencode` (COACH-01). Accept writes the owner's folder, never
+a session's.
+
+## When something fails
+
+| Case | What happens |
+|---|---|
+| App crashes, updates or quits with the sessions kept | the session host keeps the agent running and the app attaches to it again |
+| Session host closes, the Mac restarts, or **Stop Sessions and Quit** | the agent stops; the next open runs `-s <id>` again |
+| Crash between prepare and launch, or half-way through writing files | the next prepare writes them again (temp and rename; the main config file last) |
+| Run cannot mark itself (no database, busy too long) | exit 119, no agent; the launcher writes `agent_error` |
+| Two launches of one row | the host refuses the second; `prepare.lock` orders the file writes; the plugin file holds no session id |
+| Plugin loses the event stream or cannot report it | **Working · not watched**, lines held; the report is retried until stored |
+| Watchtower dies during a call | the prompt stays in OpenCode's database; a finished call deletes its session on best effort |
+| Restart of Watchtower during a chat | a new OpenCode session, the chat so far sent ahead |
+| Analytics import crashes part-way | stored slices keep their cursor; the rest is read next time |
+
+**Writers of shared data.** Session folder: `PrepareSession` under its lock;
+`events.jsonl` and `plugin.log`: the plugin only (prepare never touches them).
+Call folders: any process, temp and rename, content fixed by the hash. Session
+state: the plugin's hooks and the launcher, by time; a lost mark is cleared only
+by a new run. `llm_calls`: `recordTurn`. Analytics rows: daemon or
+`agents scan`, by revision.
+
+## Guards
+
+LLMTRANSPORT-01 and the session scenarios (`TestConformance_opencode`,
+`Caps.Unsupported`), HARNESS-03 (`TestHARNESS03_NamesStayInModules`),
+AGENTLOG-09 (`TestAGENTLOG09_OpenCodeStoresNoContent`), AGENT-07
+(`OPENCODE_SESSION_ID`, `TestAgent07_CLIApproveRefusedUnderAgent`), COACH-01
+(`TestCOACH01_HarnessDestinationsArePinned`), WATCHMAN-01/-04
+(`TestOpenCodeWatchmanGuardHook`, `TestWatchmanDoesNotTakeOpenCodeYet`,
+`TestWatchmanRefusesToArmOpenCodeWithoutPlugin`), PROJ-12/16/23 (the lost-events
+tests above).
+
+## Known limits
+
+The declared cells are in `conformance.go`.
+
+- **Calls:** no PDF, web search, folder reading or Quick Connections; how a
+  spent limit reaches ACP was not captured; no chat approval gate is wired. An
+  automation's turn limit is counted from the steps ACP shows, so several tool
+  calls of one turn can stop a call early.
+- **Watchman** takes no OpenCode session (`Caps.Unguarded`): only the `shell`
+  tool is mapped for its guard (#3542).
+- **State:** a failed turn ends like any turn; no idle notice; no state call
+  after a tool; subagents have no hooks.
+- **Phone:** no permission answer and no Interrupt.
+- **The brief** is not refreshed while a session runs, and `instructions` apply to
+  the whole OpenCode process: subagents and other conversations opened in the
+  same TUI may see it (not proven). A conversation switched inside the TUI is
+  not followed. Work in repositories outside the workbench is not reported.
+- **Undo** in the TUI has no handling in the feed.
+- **No transcript file** is stored for a session; the feed reads the event log.
+
+## Not proven against a live OpenCode (#3621)
+
+Captured on 2.5.1 with free and local models and one invalid-key error, tested
+with stubs afterwards. Not
+checked live: sign-in with a paid provider, its usage and cost, quota and
+rate-limit errors, the stderr texts, the bracketed paste into the composer,
+the interrupt event, `OPENCODE_SESSION_ID` in a live shell tool.

@@ -18,6 +18,7 @@ import (
 	"watchtower/internal/harness"
 	"watchtower/internal/harness/codex"
 	"watchtower/internal/providers"
+	"watchtower/internal/sessionhost"
 	"watchtower/internal/sessionstart"
 	"watchtower/internal/terminal"
 )
@@ -156,8 +157,25 @@ func prepareLaunchRow(ctx context.Context, cfg *config.Config, agent string, wor
 	if row.Kind != agent || row.WorkbenchID.Int64 != workbenchID {
 		return nil, fmt.Errorf("terminal session %d is not a %s session of workbench %d", rowID, agent, workbenchID)
 	}
+	// The caller learns from the host that the row runs already; the brief of
+	// that run stays.
+	brief := ""
+	if !launchRowRuns(ctx, cfg, rowID) {
+		brief = launchBrief(cfg)(ctx, database, sessionstart.BriefRequest{Workbench: workbenchID, Row: rowID, Agent: agent})()
+	}
 	return sessionstart.PrepareSession(ctx, agent, row.FolderPath, harness.PrepareInput{Workspace: filepath.Dir(cfg.DBPath()), DBPath: cfg.DBPath(),
-		Row: rowID, SessionID: row.AgentSessionID.String, HookBinary: bin, LoginEnv: loginShellEnv}, workbenchID) //nolint:wrapcheck // says what failed
+		Row: rowID, SessionID: row.AgentSessionID.String, HookBinary: bin, LoginEnv: loginShellEnv, Brief: brief}, workbenchID) //nolint:wrapcheck // says what failed
+}
+
+// launchRowRunsWait bounds the question whether the row runs, the dial and
+// the answer together.
+const launchRowRunsWait = time.Second
+
+// launchRowRuns asks the session host whether it runs rowID, without starting
+// one. A host elsewhere than sessionhost.DefaultSocket is not found: a no.
+func launchRowRuns(ctx context.Context, cfg *config.Config, rowID int64) bool {
+	socket, err := sessionhost.DefaultSocket()
+	return err == nil && sessionstart.Dialer(dialSessionHost).RowRuns(ctx, socket, cfg.DBPath(), rowID, launchRowRunsWait)
 }
 
 // launchArgsOutput is the verb's JSON: the launch, and a line for the owner

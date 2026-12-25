@@ -3,7 +3,7 @@ package cmd
 import (
 	"errors"
 	"fmt"
-	"os"
+	"io"
 
 	"watchtower/internal/db"
 	"watchtower/internal/devpack"
@@ -16,15 +16,14 @@ import (
 // known — no or an invalid env var, a gone row, a row of another workbench —
 // or the binary path cannot be read; a read failure is one stderr line, never
 // a failed brief.
-func briefCleanupLine(database *db.DB, workbenchID int64) string {
-	sessionID, ok, err := terminalSessionRowID()
-	if err != nil || !ok {
-		return "" // an invalid env var is already reported by recordTerminalSessionID
+func briefCleanupLine(database *db.DB, workbenchID, sessionID int64, stderr io.Writer) string {
+	if sessionID == 0 {
+		return ""
 	}
 	row, err := database.GetTerminalSession(sessionID)
 	if err != nil {
 		if !errors.Is(err, db.ErrTerminalSessionNotFound) {
-			fmt.Fprintf(os.Stderr, "watchtower: workbench %d brief: cleanup line: %v\n", workbenchID, err)
+			fmt.Fprintf(stderr, "watchtower: workbench %d brief: cleanup line: %v\n", workbenchID, err)
 		}
 		return ""
 	}
@@ -33,7 +32,7 @@ func briefCleanupLine(database *db.DB, workbenchID int64) string {
 	}
 	bin, err := workbenchExecutable()
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "watchtower: workbench %d brief: cleanup line: %v\n", workbenchID, err)
+		fmt.Fprintf(stderr, "watchtower: workbench %d brief: cleanup line: %v\n", workbenchID, err)
 		return ""
 	}
 	return "Cleanup: " + devpack.CleanupCommand(bin, sessionID) +

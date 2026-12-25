@@ -231,6 +231,15 @@ fi
 mutant 'WatchtowerKit/Sources/**' go_input "$WORK_DIR/guard.reads" "the payload guard scans the Kit's Swift"
 mutant 'WatchtowerMobile/**/*.swift' go_input "$WORK_DIR/guard.reads" "the payload guard scans the phone's Swift"
 
+# make gen-agents writes the chat's sign-in commands outside the trees the
+# `go` filter covers: a hand edit must still reach Go's stale check.
+SIGN_IN=WatchtowerChatText/Sources/WatchtowerChatText/SignInCommands.generated.swift
+git ls-files "$SIGN_IN" > "$WORK_DIR/signin.reads"
+[ -s "$WORK_DIR/signin.reads" ] || note_fail "$SIGN_IN is not tracked — update this check"
+missing="$(uncovered "$WORK_DIR/go_input.re" < "$WORK_DIR/signin.reads")"
+[ -z "$missing" ] && echo "ok: the generated sign-in commands are in the go_input filter" || note_fail "$SIGN_IN misses the go_input filter"
+mutant "$SIGN_IN" go_input "$WORK_DIR/signin.reads" "the stale check covers the generated sign-in commands"
+
 # 3. Swift tests that build Go code. Each one's packages are mapped by hand.
 builders="$({ git grep -lE '"/go"|env go|"go", *"(build|run|test|list|vet|generate)"' -- "${SWIFT_TESTS[@]}" || true; } | sed 's#.*/##' | sort | tr '\n' ' ')"
 if [ "$builders" = "CodeNavRealCLITests.swift GoInteropHelper.swift " ]; then

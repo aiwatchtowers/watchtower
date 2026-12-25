@@ -28,6 +28,20 @@ func (d Dialer) With(ctx context.Context, hostSocket string, wait time.Duration,
 	return fn(ctx, c)
 }
 
+// RowRuns reports whether the host at hostSocket has a live run of row of the
+// workspace at dbPath. No host, and one that does not answer within wait, is
+// a no: only the host's own answer to a launch is final.
+func (d Dialer) RowRuns(ctx context.Context, hostSocket, dbPath string, row int64, wait time.Duration) bool {
+	runs := false
+	err := d.With(ctx, hostSocket, wait, func(ctx context.Context, c *sessionhost.Client) error {
+		list, err := c.List(ctx)
+		info, ok := findRun(list, sessionhost.Scope(dbPath), row)
+		runs = ok && !info.Exited
+		return err //nolint:wrapcheck // dropped below
+	})
+	return err == nil && runs
+}
+
 // RegisterRoute gives the host at hostSocket the address of the input
 // channel of the run m.RunToken names, within wait.
 //

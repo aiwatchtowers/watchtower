@@ -16,6 +16,9 @@ package struct AgentSetup: Equatable, Sendable {
     package var loginHelpArguments: [String]
     /// What in that help text marks the sign-in command.
     package var loginHelp: LoginHelpMarker
+    /// The line above the sign-in terminal while the sign-in runs, for a
+    /// sign-in that asks something there first; empty is the browser line.
+    package var signInNote: String
     /// The vendor's install page (Homebrew, npm and the rest).
     package var installDocsURL: String
     /// The config key a manually picked executable is saved under.

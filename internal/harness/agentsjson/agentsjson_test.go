@@ -133,6 +133,16 @@ func TestStaticRowsCarryTheDesktopsData(t *testing.T) {
 	}
 }
 
+// Only OpenCode's sign-in asks something in the terminal before any browser,
+// so only its row replaces the line above the sign-in terminal.
+func TestStaticRowsCarryTheLoginNote(t *testing.T) {
+	want := map[string]string{"opencode": "Pick a provider in the terminal below and sign in to it. " +
+		"When it’s done, this closes and Watchtower checks again."}
+	for _, r := range Static().Harnesses {
+		assert.Equal(t, want[r.ID], r.Setup.LoginNote, r.ID)
+	}
+}
+
 // noBinaries is an Env in which no real module finds its binary or home
 // (an empty PATH and HOME too), so Live never runs a CLI installed on the
 // machine (copilot's sign-in probe would reach the network with a real

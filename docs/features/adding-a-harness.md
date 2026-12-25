@@ -487,7 +487,9 @@ only `AgentKind.launchable`, and a configured default that is pending is refused
 reason, never run as another agent. The same
 document without them is bundled as `agent_capabilities.json`
 (`make gen-agents`; `TestGenAgentsUpToDate` and `make gen-interface-check` fail on a
-stale copy).
+stale copy). The same command writes `SignInCommands.generated.swift` in
+`WatchtowerChatText`: the command the chat's "not signed in" error names
+(`harness.SignInCommand`, the module's `LoginArgv`).
 
 Tool classes replace tool-name checks. The Inbox approval wire (`api.Approval.tool_class`)
 always carries the class (`""` for none); only an older tower omits it, and the reader
@@ -509,3 +511,25 @@ phase 0 leaves fixed:
 - The compact layout reads the window keys `session`/`weekly_all` (`internal/planusage/menubar.go`,
   the Desktop's compact panel); a module with other windows brings namespaced keys and
   their readers.
+
+## Lessons from OpenCode
+
+- **A plugin as the signal source** works for an agent with no shell hooks, but
+  it can lose events, fail to load or be replaced by an update. It needs a
+  "lost" state that holds every line, a mark of the run that does not depend on
+  the plugin, and a capture for each tool name before the guard may trust it
+  (`Caps.HookPlugin`, `Caps.Unguarded`, item 5 above).
+- **A feed from an event log** (`sessionfeed.PulledFeed`) for an agent with no
+  transcript file: the log is append only with a sequence number, a gap or a
+  cut falls back to the agent's export, and the reader writes neither.
+- **Pulled facet methods** (`agentlog.AnalyticsPuller`, `PulledFeed`,
+  `sessionfeed.Dropper`): the host asks the module for data instead of reading
+  files. The module bounds each pull in time and size, opens no transaction and
+  writes nothing. For analytics the host (`agentlog.Scan`) stores each
+  returned batch in its own short transaction, which compares that cursor's
+  revision (`ApplyPulledBatch`).
+- **A session without SessionStart** gets the board brief and the owner's session
+  instructions only through its `SessionPreparer`: write `PrepareInput.Brief` to
+  a file its own config names, as OpenCode does.
+
+See [opencode-harness.md](opencode-harness.md).

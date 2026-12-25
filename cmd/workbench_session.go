@@ -500,6 +500,7 @@ func sessionStartDeps(cfg *config.Config, database *db.DB) sessionstart.Deps {
 		return cliLaunchArgs(harness.ID(agent), harness.Env{Config: cfg, Overrides: overrides}, bin, workbenchID)
 	}
 	d.LoginEnv = loginShellEnv
+	d.Brief = launchBrief(cfg)
 	d.LaunchHost = func() (sessionstart.LaunchHost, error) { return sessionLaunchHost(cfg) }
 	d.Integrate = installWorktreeIntegration
 	d.InstallFiles = installWorktreeFiles

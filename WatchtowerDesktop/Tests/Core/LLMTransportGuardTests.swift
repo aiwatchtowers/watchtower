@@ -4,7 +4,7 @@ import XCTest
 /// identity. The Swift twin of the Go guard in `internal/transporttest`:
 /// it scans `WatchtowerDesktop/Sources`, `WatchtowerKit/Sources`, `WatchtowerChatText/Sources` and
 /// `WatchtowerChat/Sources` for
-/// `== "claude"`-style literals, `.claude`/`.codex`/`.ollama` comparisons
+/// `== "claude"`-style literals, `.claude`/`.codex`/`.ollama`/`.opencode` comparisons
 /// or cases (the Kit's `.claudeCode`/`.codexCLI` too) and array-literal
 /// `.contains` membership tests. Every hit today is listed in
 /// `Fixtures/llmtransport_allow_swift.txt`, keyed by file and enclosing
@@ -76,6 +76,9 @@ final class LLMTransportGuardTests: XCTestCase {
         var isCodex: Bool {
             kind == .codexCLI
         }
+        func open(provider: String, kind: AgentKind) -> Bool {
+            provider == "opencode" || kind == .opencode
+        }
         """
         let got = Self.hits(in: source, file: "X.swift")
         let want: [String: Int] = [
@@ -85,15 +88,17 @@ final class LLMTransportGuardTests: XCTestCase {
             "X.swift | pick | .claude": 2,
             "X.swift | pick | .codex": 4,
             "X.swift | pick | .ollama": 2,
-            "X.swift | var isCodex | .codexCLI": 1
+            "X.swift | var isCodex | .codexCLI": 1,
+            #"X.swift | open | "opencode""#: 1,
+            "X.swift | open | .opencode": 1
         ]
         XCTAssertEqual(got, want)
     }
 
     // MARK: - Checker
 
-    private static let literals = "claude|codex|ollama"
-    private static let cases = "claude|codex|ollama|claudeCode|codexCLI"
+    private static let literals = "claude|codex|ollama|opencode"
+    private static let cases = "claude|codex|ollama|opencode|claudeCode|codexCLI"
     private static let enumCase = #"(?:\b[A-Z]\w*(?:\.[A-Z]\w*)*)?\.(\#(cases))\b"#
 
     // A comparison against a literal or an enum case, either side.

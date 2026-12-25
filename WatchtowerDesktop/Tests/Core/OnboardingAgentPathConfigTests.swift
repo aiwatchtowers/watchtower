@@ -74,6 +74,14 @@ final class OnboardingAgentPathConfigTests: XCTestCase {
         )
     }
 
+    /// Choose the executable… for OpenCode writes its own `agents` node.
+    func testSettingOpenCodesPathWritesItsOwnKey() throws {
+        XCTAssertEqual(
+            try OnboardingAgentPathConfig.settingPath("/opt/opencode", for: .opencode, in: "agents:\n  claude:\n    path: /c\n"),
+            "agents:\n  claude:\n    path: /c\n  opencode:\n    path: /opt/opencode\n"
+        )
+    }
+
     /// A `!!binary` value Go cannot read as text refuses the write, under
     /// any key, naming it: base64 Go refuses (Yams decodes past the stray
     /// character, so a malformed `ai.background_runs` would turn into

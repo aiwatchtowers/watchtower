@@ -76,9 +76,21 @@ type SetupCopy struct {
 	LegacyPathKey string
 	// LoginHelp tells whether the installed CLI has the sign-in command.
 	LoginHelp *LoginHelp
+	// LoginNote is the line above the sign-in terminal while the sign-in
+	// runs; empty is the Desktop's browser line.
+	LoginNote string
 	// Updates is the update command per install way (the Install keys:
 	// "native", "brew_cask", "npm"); a way without one gets no update.
 	Updates map[string]Update
+}
+
+// SignInCommand is the command the chat tells the owner to run when h is not
+// signed in, its LoginArgv; "" for a module with no sign-in.
+func SignInCommand(h Harness) string {
+	if s := h.Setup(); s != nil {
+		return strings.Join(s.LoginArgv(), " ")
+	}
+	return ""
 }
 
 // LoginHelp is the help argv (binary first) whose output names the sign-in

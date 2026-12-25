@@ -18,6 +18,7 @@ import (
 
 	"watchtower/internal/chat"
 	"watchtower/internal/chatstore"
+	"watchtower/internal/harness"
 	"watchtower/internal/ideas"
 	"watchtower/internal/instructions"
 	"watchtower/internal/providers"
@@ -479,14 +480,20 @@ func errorRetryable(code string) bool {
 		code != "tools_unverified"
 }
 
-// signInHint: a CLI provider signs in with `<id> login` (an empty provider is
-// the default one); any other (an HTTP server) has no login, only settings.
+// signInHint names the module's sign-in command (an empty provider is the
+// default one). A provider with no sign-in (an HTTP server) or one no module
+// registers has only its settings. WatchtowerChatText reads the same commands
+// from a generated file (`make gen-agents`).
 func signInHint(provider string) string {
-	p := providers.ByID(provider)
-	if provider != "" && p.ID != provider || p.Kind != "cli" {
-		return "Check its settings in Settings → AI."
+	if provider == "" {
+		provider = providers.ByID("").ID
 	}
-	return "Open Terminal and run: " + p.ID + " login"
+	if h, err := harness.Lookup(harness.ID(provider)); err == nil {
+		if c := harness.SignInCommand(h); c != "" {
+			return "Open Terminal and run: " + c
+		}
+	}
+	return "Check its settings in Settings → AI."
 }
 
 // routingNotePart is which provider answers the running turn (from the

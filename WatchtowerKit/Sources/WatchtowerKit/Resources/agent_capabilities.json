@@ -645,6 +645,7 @@
           ],
           "text": "opencode auth login"
         },
+        "login_note": "Pick a provider in the terminal below and sign in to it. When it’s done, this closes and Watchtower checks again.",
         "updates": {
           "brew_formula": {
             "command": "brew upgrade opencode"

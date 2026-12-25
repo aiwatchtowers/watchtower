@@ -126,6 +126,9 @@ package struct AgentRow: Decodable, Equatable, Sendable {
         /// written or removed. Empty for an agent that never had one.
         package var legacyPathKey: String = ""
         package var loginHelp: LoginHelp?
+        /// The line above the sign-in terminal while the sign-in runs;
+        /// empty is the browser line.
+        package var loginNote: String = ""
         /// The update per install kind key (`native`, `brew_cask`, `npm`, …).
         package var updates: [String: Update] = [:]
 
@@ -141,6 +144,7 @@ package struct AgentRow: Decodable, Equatable, Sendable {
             pathKey = c.value("path_key", "")
             legacyPathKey = c.value("legacy_path_key", "")
             loginHelp = c.optional("login_help")
+            loginNote = c.value("login_note", "")
             updates = c.value("updates", [:])
         }
 

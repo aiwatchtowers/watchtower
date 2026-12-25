@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"os"
+	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
@@ -97,6 +98,7 @@ type turnRequest struct {
 	gate    acpkit.PermissionGate
 	tools   toolSet
 	workDir string // where the agent's empty folder goes; "" = the temp folder
+	probe   bool   // a connection test: all its files in one throw-away folder, no workspace needed
 
 	maxTurns int // model turns the call may take; 0 = no limit
 }
@@ -106,6 +108,27 @@ func (r turnRequest) baseEnv() []string {
 		return os.Environ()
 	}
 	return r.base
+}
+
+// configFolder is the private config folder of the call: the workspace's, which
+// stays, or a connection test's throw-away one, in which r then also runs.
+func (r *turnRequest) configFolder() (dir string, remove func(), err error) {
+	if !r.probe {
+		dir, err = writeCallConfig(r.env, r.tools, *r.owner)
+		return dir, func() {}, err
+	}
+	root, remove, err := probeFolder()
+	if err != nil {
+		return "", nil, err
+	}
+	if dir, err = writeCallConfigIn(filepath.Join(root, "config"), r.tools, *r.owner); err != nil {
+		remove()
+		return "", nil, err
+	}
+	if r.workDir == "" {
+		r.workDir = root
+	}
+	return dir, remove, nil
 }
 
 // turnResult is what is known of a turn, also of a failed one.
@@ -155,10 +178,16 @@ func open(ctx context.Context, r turnRequest) (_ *agent, err error) {
 	if err := r.owner.refusalOf(model); err != nil {
 		return nil, err
 	}
-	configDir, err := writeCallConfig(r.env, r.tools, *r.owner)
+	configDir, removeConfig, err := r.configFolder()
 	if err != nil {
 		return nil, err
 	}
+	var a *agent // its end removes the folder, once the process is gone
+	defer func() {
+		if a == nil {
+			removeConfig()
+		}
+	}()
 	ctx = withBase(ctx, base, configDir)
 	if err := r.signIn.check(ctx, r.env); err != nil {
 		return nil, r.owner.explain(err)
@@ -177,7 +206,7 @@ func open(ctx context.Context, r turnRequest) (_ *agent, err error) {
 	// The process may outlive ctx: a cancelled turn is still to be deleted,
 	// and a chat's process waits for the next one. ctx ends only the start.
 	life, kill := context.WithCancel(context.WithoutCancel(ctx))
-	a := &agent{consent: aiconsent.ChildEnv(ctx), request: r, release: func() { kill(); remove() }}
+	a = &agent{consent: aiconsent.ChildEnv(ctx), request: r, release: func() { kill(); remove(); removeConfig() }}
 	defer func() {
 		if err != nil {
 			a.end(ctx)
@@ -477,6 +506,7 @@ type Generator struct {
 	env           harness.Env
 	signIn        signIn
 	light, strong string
+	probe         bool // turnRequest.probe
 }
 
 // NewGenerator is a Generator on cfg's binary and workspace. It asks OpenCode
@@ -490,7 +520,7 @@ func (g *Generator) request(ctx context.Context, system, user string) turnReques
 	if digest.TierForContext(ctx) == digest.TierLight {
 		model = g.light
 	}
-	return turnRequest{env: g.env, signIn: &g.signIn, model: model, system: system, user: user}
+	return turnRequest{env: g.env, signIn: &g.signIn, model: model, system: system, user: user, probe: g.probe}
 }
 
 // Generate implements digest.Generator. The call's session is gone after it,

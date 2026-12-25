@@ -15,7 +15,9 @@ import (
 // goes with the call, so there is no IsolatedChild to turn on.
 func (module) NewGenerator(o llmclient.Options) digest.Generator {
 	light, strong := o.ModelsFor(string(ID))
-	return NewGenerator(light, strong, o.Config)
+	g := NewGenerator(light, strong, o.Config)
+	g.probe = o.ConnectionTest
+	return g
 }
 
 // NewQuerier implements llmclient.Builder. ExternalMCP and ReadFolder are
