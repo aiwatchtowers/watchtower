@@ -100,3 +100,20 @@ func TestSessionFolder_OldestLiveRowWins(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, w.FolderPath, folder())
 }
+
+// An older terminal that switched to the conversation later does not win over
+// the one it started in.
+func TestSessionFolder_LaterSwitchDoesNotWin(t *testing.T) {
+	d, wb := buildDB(t)
+	older, _ := ledgerRow(t, d, wb, "ses_0", "older")
+	_, started := ledgerRow(t, d, wb, "ses_1", "started")
+	_, err := d.Exec(`UPDATE terminal_session_agent_sessions SET first_seen_at = '2026-10-01T00:00:00Z'`)
+	require.NoError(t, err)
+	switched, err := d.SwitchTerminalAgentSessionID(older, wb, "ses_1")
+	require.NoError(t, err)
+	require.True(t, switched)
+
+	got, err := sessionFolder(d.DB, wb, agentlogdb.AgentReportSession{SessionUUID: "ses_1", Agent: "opencode"})
+	require.NoError(t, err)
+	assert.Equal(t, started, got)
+}

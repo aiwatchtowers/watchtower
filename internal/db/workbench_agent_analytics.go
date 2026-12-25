@@ -65,13 +65,13 @@ func (db *DB) CodexTerminalSessionIDs(uuids []string) (map[string]int64, error) 
 
 // LedgerTerminalSessionIDs maps each of uuids that a terminal session of the
 // workbench and kind ran, by the agent session ledger, to that session's id.
-// Of several the oldest wins: the conversation started in its folder. A row
-// being deleted is passed over.
+// Of several the first to run the conversation wins (the older row within one
+// second): it started in that folder. A row being deleted is passed over.
 func (db *DB) LedgerTerminalSessionIDs(workbenchID int64, kind string, uuids []string) (map[string]int64, error) {
 	return db.terminalSessionIDs(`SELECT ts.id FROM terminal_session_agent_sessions a
 		JOIN terminal_sessions ts ON ts.id = a.terminal_session_id
 		WHERE a.agent_session_id = ? AND ts.kind = ? AND ts.project_id = ? AND ts.`+NotDeletingSQL+`
-		ORDER BY ts.id LIMIT 1`, uuids, kind, workbenchID)
+		ORDER BY a.first_seen_at, ts.id LIMIT 1`, uuids, kind, workbenchID)
 }
 
 // WorkbenchAgentSessionKind is the kind of the terminal session of the

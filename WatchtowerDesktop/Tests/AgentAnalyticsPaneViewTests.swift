@@ -91,6 +91,16 @@ final class AgentAnalyticsPaneViewTests: XCTestCase {
         XCTAssertFalse(shown.contains { $0.contains("$0") }, "\(shown)")
     }
 
+    /// A failed reload after a no-data answer is shown beside the empty state.
+    func testEmptyStateShowsAFailedReload() throws {
+        let detail = try JSONDecoder().decode(AgentSessionDetail.self, from: Self.fixture("agent-report-session-nodata"))
+        let view = AgentSessionAnalyticsView(snapshot: DetailSnapshot(value: detail, error: "reload failed"), onBack: {},
+                                             actions: AnalyticsActionLog().actions)
+        let shown = try texts(view)
+        XCTAssertTrue(shown.contains("No imported data"), "\(shown)")
+        XCTAssertTrue(shown.contains("reload failed"), "\(shown)")
+    }
+
     nonisolated private static func fixture(_ name: String) -> Data {
         let url = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent()
