@@ -89,6 +89,69 @@ func oneDigest(batch []digestEntry) (one []digestEntry, rest []db.Digest) {
 	return []digestEntry{e.withTopics(of)}, rest
 }
 
+// cutRuns is what the next run has to know when runs are ended from outside
+// after a timeout of the local model. The Track my threads built-in has 15
+// minutes, a call may take 10, so halving never gets down to one digest there.
+// It is kept in memory: after a restart one run more is lost.
+type cutRuns struct {
+	oneFirst bool            // ask about one digest alone before anything else
+	read     map[string]bool // localItem of those read meanwhile: the watermark has not moved
+}
+
+// oneFirst puts one digest of the first batch before the batches, after a run
+// that was cut off.
+func (p *Pipeline) oneFirst(ctx context.Context, batches [][]digestEntry) [][]digestEntry {
+	if !p.cut.oneFirst || len(batches) == 0 || !p.staysLocal(ctx) {
+		return batches
+	}
+	one, _ := oneDigest(batches[0])
+	if one == nil {
+		return batches
+	}
+	id := one[0].digests[0].ID
+	var rest []digestEntry
+	for _, e := range batches[0] {
+		others := slices.DeleteFunc(slices.Clone(e.topics), func(t db.DigestTopic) bool { return t.DigestID == id })
+		if len(others) > 0 {
+			rest = append(rest, e.withTopics(others))
+		}
+	}
+	return slices.Concat([][]digestEntry{one, rest}, batches[1:])
+}
+
+// withoutReadInCut leaves out the digests read by runs that were cut off.
+func (p *Pipeline) withoutReadInCut(ctx context.Context, digests []db.Digest) []db.Digest {
+	if len(p.cut.read) == 0 || !p.staysLocal(ctx) {
+		return digests
+	}
+	return slices.DeleteFunc(digests, func(d db.Digest) bool { return p.cut.read[localItem(d)] })
+}
+
+// rememberCut keeps p.cut for the next run. A run that ended well moves the
+// watermark and forgets it.
+func (p *Pipeline) rememberCut(res trackBatchResult, err error) {
+	if err == nil {
+		p.cut = cutRuns{}
+		return
+	}
+	p.cut.oneFirst = res.aborted != nil && (p.cut.oneFirst || res.timedOut)
+	if !p.cut.oneFirst {
+		return
+	}
+	open := map[int]bool{}
+	for _, d := range slices.Concat(res.unreached, res.localFailed, res.unsplit) {
+		open[d.ID] = true
+	}
+	if p.cut.read == nil {
+		p.cut.read = map[string]bool{}
+	}
+	for _, d := range res.succeededDigests {
+		if !open[d.ID] {
+			p.cut.read[localItem(d)] = true
+		}
+	}
+}
+
 func tooLongForLocal(err error) bool { return localKind(err) == localonly.TooLong }
 
 // localKind is how the local model failed, empty for any other error.
@@ -125,18 +188,17 @@ func (p *Pipeline) withoutSkipped(ctx context.Context, digests []db.Digest) []db
 	})
 }
 
-// countLocalFailures counts one attempt for each digest the local model failed
-// at in this run, however many pieces of it failed, and forgets the attempts at
-// those that succeeded. The ones with attempts left go to res.owed, and so do,
-// without an attempt, those no call was left for. Nothing counts once the source
-// may leave this Mac: the cloud gets them next.
-func (p *Pipeline) countLocalFailures(ctx context.Context, res *trackBatchResult) {
-	failed := map[int]bool{}
-	for _, d := range res.localFailed {
-		if failed[d.ID] {
+// chargeLocalFailure counts one attempt for each digest the local model failed
+// at in this run, however many pieces of it failed. It does so at once: the run
+// may be ended any moment. The ones with attempts left go to res.owed. Nothing
+// counts once the source may leave this Mac: the cloud gets them next.
+func (p *Pipeline) chargeLocalFailure(ctx context.Context, res *trackBatchResult, digests []db.Digest) {
+	ctx = context.WithoutCancel(ctx)
+	for _, d := range digests {
+		if slices.ContainsFunc(res.localFailed, func(f db.Digest) bool { return f.ID == d.ID }) {
 			continue
 		}
-		failed[d.ID] = true
+		res.localFailed = append(res.localFailed, d)
 		if p.staysLocal(ctx) {
 			attempts, skipped, err := p.db.RecordLocalFailure(prompts.TracksExtractBatch, localItem(d), time.Now())
 			if err != nil {
@@ -148,6 +210,15 @@ func (p *Pipeline) countLocalFailures(ctx context.Context, res *trackBatchResult
 			}
 		}
 		res.owed = append(res.owed, d.ID)
+	}
+}
+
+// settleLocalFailures adds the digests no call was left for to res.owed,
+// without an attempt, and forgets the attempts at those that succeeded.
+func (p *Pipeline) settleLocalFailures(res *trackBatchResult) {
+	failed := map[int]bool{}
+	for _, d := range res.localFailed {
+		failed[d.ID] = true
 	}
 	for _, d := range res.unsplit {
 		if !failed[d.ID] {

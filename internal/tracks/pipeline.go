@@ -111,6 +111,8 @@ type Pipeline struct {
 	promptOverride string
 	lastPromptNote string
 
+	cut cutRuns // see local_limit.go
+
 	// jiraKeyDetector, if set, detects Jira keys in extracted tracks.
 	jiraKeyDetector interface {
 		ProcessTrack(trackID int, text string, sourceRefs string, channelIDs string) (int, error)
@@ -358,7 +360,7 @@ func (p *Pipeline) RunForWindow(ctx context.Context, owner db.Owner, from, to fl
 		return 0, err
 	}
 	fresh, retry, retryIDs := p.splitRetryDigests(digests)
-	fresh, retry = p.withoutSkipped(ctx, fresh), p.withoutSkipped(ctx, retry)
+	fresh, retry = p.withoutReadInCut(ctx, p.withoutSkipped(ctx, fresh)), p.withoutSkipped(ctx, retry)
 
 	stored, res, err := p.extractFromDigests(ctx, owner, fresh, retry, from, to)
 	if err == nil || res.aborted != nil || res.failed > 0 {
@@ -369,10 +371,11 @@ func (p *Pipeline) RunForWindow(ctx context.Context, owner db.Owner, from, to fl
 				// batches' digests on the promise that the retry set owes
 				// them; with that write lost they would be skipped for good.
 				// Fail the run so the watermark stays put instead.
-				return stored, fmt.Errorf("recording %d failed batch(es) for retry: %w", res.failed, serr)
+				err = fmt.Errorf("recording %d failed batch(es) for retry: %w", res.failed, serr)
 			}
 		}
 	}
+	p.rememberCut(res, err)
 	return stored, err
 }
 
@@ -418,7 +421,7 @@ func (p *Pipeline) splitRetryDigests(digests []db.Digest) (fresh, retry []db.Dig
 // attempt, while a digest that fails even on its own still gives up.
 //
 // A digest the local model failed at has its attempts counted elsewhere
-// (countLocalFailures): it only stays in the set while it has some left.
+// (chargeLocalFailure, settleLocalFailures): it only stays in the set while it has some left.
 func (p *Pipeline) settleRetryDigests(retryIDs map[int]bool, res trackBatchResult) error {
 	if err := p.db.OweTrackRetryDigests(res.owed); err != nil {
 		return err
@@ -510,7 +513,7 @@ func (p *Pipeline) extractFromDigests(ctx context.Context, owner db.Owner, fresh
 		len(allEntries), totalTopicCount, userName, len(batches)))
 
 	res = p.runTrackBatches(ctx, batches, userID, userName, from, to)
-	p.countLocalFailures(ctx, &res)
+	p.settleLocalFailures(&res)
 
 	p.LastStepDurationSeconds = 0 // reset to avoid duplicate step recording on final progress
 	p.progress(len(batches), len(batches), fmt.Sprintf("Found %d tracks for @%s across %d channels", res.stored, userName, len(allEntries)))
@@ -828,8 +831,9 @@ type trackBatchResult struct {
 	failedDigests    []int
 	unreached        []db.Digest // of the batches left when the loop stopped early
 	localFailed      []db.Digest // of the batches the local model failed at
+	timedOut         bool        // a call timed out on the local model
 	unsplit          []db.Digest // of those it failed at that no call was left to halve
-	owed             []int       // of localFailed and unsplit, those to try again (countLocalFailures)
+	owed             []int       // of localFailed and unsplit, those to try again (chargeLocalFailure, settleLocalFailures)
 }
 
 // runTrackBatches runs each AI batch sequentially (per-batch errors logged but
@@ -842,6 +846,7 @@ func (p *Pipeline) runTrackBatches(ctx context.Context, batches [][]digestEntry,
 	var res trackBatchResult
 	spare := maxHalvingCalls
 	timeouts := 0 // in a row
+	batches = p.oneFirst(ctx, batches)
 	i := 0
 	for ; i < len(batches); i++ {
 		batch := batches[i]
@@ -869,7 +874,8 @@ func (p *Pipeline) runTrackBatches(ctx context.Context, batches [][]digestEntry,
 			// A batch cut off mid-call by a cancelled run is a shutdown, not a
 			// provider failure: attribute it as such, or the last batch of a
 			// window would report "all N batch(es) failed" on a clean Ctrl-C.
-			if ctxErr := ctx.Err(); ctxErr != nil {
+			// What the local model failed at before the end still counts.
+			if ctxErr := ctx.Err(); ctxErr != nil && !localonly.IsItemError(err) {
 				res.aborted = ctxErr
 				break
 			}
@@ -881,6 +887,7 @@ func (p *Pipeline) runTrackBatches(ctx context.Context, batches [][]digestEntry,
 			}
 			if localKind(err) == localonly.TimedOut {
 				timeouts++
+				res.timedOut = true
 			} else if !localonly.NotSent(err) {
 				timeouts = 0
 			}
@@ -916,7 +923,7 @@ func (p *Pipeline) runTrackBatches(ctx context.Context, batches [][]digestEntry,
 				p.logger.Printf("tracks: no calls left in this run to halve a batch of %d channel(s), it follows in the next one", len(batch))
 				res.unsplit = append(res.unsplit, batchDigests(batch)...)
 			} else if localonly.IsItemError(err) {
-				res.localFailed = append(res.localFailed, batchDigests(batch)...)
+				p.chargeLocalFailure(ctx, &res, batchDigests(batch))
 			} else {
 				for _, d := range batchDigests(batch) {
 					res.failedDigests = append(res.failedDigests, d.ID)

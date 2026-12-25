@@ -29,18 +29,28 @@ type smallGenerator struct {
 	waitAfter int // answers before the model goes away, 0 for never
 	cloud     bool
 	refusal   error // what a refused prompt gets, too long when nil
+	onRefusal func()
+	cut       func() // ends the run during its second call, nil for never
+	calls     int    // of a run with cut
 }
 
 func (g *smallGenerator) StaysLocal(context.Context) bool { return !g.cloud }
 
 func (g *smallGenerator) Generate(_ context.Context, sys, user, _ string) (string, *digest.Usage, string, error) {
 	prompt := sys + user
+	if g.calls++; g.cut != nil && g.calls == 2 {
+		g.cut()
+		return "", nil, "", context.Canceled
+	}
 	if g.waitAfter > 0 && len(g.answered) == g.waitAfter {
 		return "", nil, "", &localonly.Waiting{Reason: localonly.ServerDown}
 	}
 	topics := strings.Count(prompt, "\nTopic: ")
 	if g.maxTopics > 0 && topics > g.maxTopics || strings.Contains(prompt, poisonTopic) {
 		g.refused++
+		if g.onRefusal != nil {
+			g.onRefusal()
+		}
 		if g.refusal != nil {
 			return "", nil, "", g.refusal
 		}
@@ -83,6 +93,18 @@ func newLocalWindow(t *testing.T, channels int) *localWindow {
 func (w *localWindow) run() error {
 	w.t.Helper()
 	_, _, err := w.pipe.Run(aiconsent.WithAdmitted(context.Background(), "phase:tracks"))
+	return err
+}
+
+// runCut is run with a context that is cancelled during the second call, as
+// the built-in's minutes end it.
+func (w *localWindow) runCut() error {
+	w.t.Helper()
+	ctx, cancel := context.WithCancel(aiconsent.WithAdmitted(context.Background(), "phase:tracks"))
+	defer cancel()
+	w.gen.cut, w.gen.calls = cancel, 0
+	defer func() { w.gen.cut = nil }()
+	_, _, err := w.pipe.Run(ctx)
 	return err
 }
 
@@ -336,6 +358,68 @@ func TestLocalFailedBatch_ModelTimesOutOnEverything(t *testing.T) {
 	}
 	assert.Equal(t, channels, w.skipped())
 	assert.Zero(t, retryDigestCount(t, w.db))
+}
+
+// A run is cut off in its second call after the first one timed out: nothing
+// is charged, for no digest was asked about alone. The next runs ask about one
+// first, and its charge is stored although they are cut off too. So all are
+// passed over in the end.
+func TestLocalFailedBatch_RunsCutOffAfterATimeoutEnd(t *testing.T) {
+	const channels = 4
+	w := newLocalWindow(t, channels)
+	_, err := w.db.Exec(`UPDATE digest_topics SET title = ?`, poisonTopic)
+	require.NoError(t, err)
+	w.gen.refusal = &localonly.ItemError{Kind: localonly.TimedOut, Sent: true}
+
+	require.ErrorIs(t, w.runCut(), context.Canceled)
+	assert.Empty(t, w.failing())
+	require.ErrorIs(t, w.runCut(), context.Canceled)
+	assert.Len(t, w.failing(), 1)
+
+	runs := 2
+	for ; runs <= 3*channels+2 && w.runCut() != nil; runs++ {
+	}
+	assert.LessOrEqual(t, runs, 3*channels+1, "each run after the first charges one")
+	assert.Equal(t, channels, w.skipped())
+	assert.Zero(t, retryDigestCount(t, w.db))
+}
+
+// The model answers a single digest and the run is cut off again: that digest
+// is not read a second time, or the runs would never get past it.
+func TestLocalFailedBatch_AnswersOfARunCutOffAreKept(t *testing.T) {
+	w := newLocalWindow(t, 3)
+	w.gen.maxTopics = 1
+	w.gen.refusal = &localonly.ItemError{Kind: localonly.TimedOut, Sent: true}
+
+	for range 3 {
+		require.ErrorIs(t, w.runCut(), context.Canceled)
+	}
+	require.NoError(t, w.runCut())
+	for i := 1; i <= 3; i++ {
+		assert.Equal(t, 1, w.gen.timesAnswered(fmt.Sprintf("(C%d)", i)), "channel C%d", i)
+	}
+	assert.Empty(t, w.failing())
+
+	w.gen.maxTopics, w.gen.answered = 0, nil
+	require.NoError(t, w.run())
+	assert.Len(t, w.gen.answered, 1, "a finished run forgets: its own bookkeeping holds from here")
+}
+
+// The run ends right after the call about one digest timed out.
+func TestLocalFailedBatch_ChargeOutlivesTheRun(t *testing.T) {
+	w := newLocalWindow(t, 1)
+	_, err := w.db.Exec(`UPDATE digest_topics SET title = ?`, poisonTopic)
+	require.NoError(t, err)
+	w.gen.refusal = &localonly.ItemError{Kind: localonly.TimedOut, Sent: true}
+	ctx, cancel := context.WithCancel(aiconsent.WithAdmitted(context.Background(), "phase:tracks"))
+	defer cancel()
+	w.gen.onRefusal = cancel
+
+	_, _, err = w.pipe.Run(ctx)
+
+	require.Error(t, err)
+	assert.Len(t, w.failing(), 1)
+	assert.Equal(t, 1, retryDigestCount(t, w.db))
 }
 
 // The single digest asked about after maxTimeouts is answered: the model works,
