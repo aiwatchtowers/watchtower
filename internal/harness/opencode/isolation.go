@@ -34,24 +34,82 @@ type permissionRule struct {
 	Effect   string `json:"effect"`
 }
 
-// callPermissions is what a call may do. OpenCode allows what no rule names
-// (P14), and only an `ask` rule makes it send a permission request.
+// toolSet is which tools a call may use.
+type toolSet int
+
+const (
+	noTools    toolSet = iota // text only
+	ownTools                  // those of Watchtower's MCP server, and no other
+	gatedTools                // all, each put to the owner
+)
+
+// serverName is Watchtower's MCP server in OpenCode. OpenCode's permission
+// action, and the name the model sees, of an MCP tool is "<server>_<tool>",
+// with "_" for whatever is no letter, digit, "_" or "-"
+// (opencode.ai/docs/permissions).
+const (
+	serverName = "watchtower"
+	ownPrefix  = serverName + "_"
+)
+
+// configDirs are apart, so that the bytes in each never change.
+var configDirs = map[toolSet]string{
+	noTools: "opencode-llm", ownTools: "opencode-llm-tools", gatedTools: "opencode-llm-gated",
+}
+
+// callPermissions is what a call may do. OpenCode allows what its built-in
+// rules allow (reading files, fetching pages) unless a rule of ours says
+// otherwise, and of all rules the last one that matches wins, so the
+// exception stands behind the wildcard (opencode.ai/docs/permissions). A tool
+// that is denied for every resource is not offered to the model at all.
 //
-// Without a gate nobody could answer, so the tools that change something are
-// denied. With one, every tool call is put to it: the "*" action is the
-// documented form of OpenCode's own base rule, not proved by a capture
-// (L0-9 captured `ask` for the shell tool).
-func callPermissions(gated bool) []permissionRule {
-	if gated {
+// Without a gate nobody could answer, so all is denied but our own tools.
+// Only the shell tool under `ask` was captured (L0-9); that the wildcard
+// covers every tool under acp is OpenCode's word. allowedTools is the second
+// line behind it.
+func callPermissions(tools toolSet) []permissionRule {
+	switch tools {
+	case gatedTools:
 		return []permissionRule{{"*", "*", "ask"}}
+	case ownTools:
+		return []permissionRule{{"*", "*", "deny"}, {ownPrefix + "*", "*", "allow"}}
+	case noTools:
 	}
-	return []permissionRule{{"edit", "*", "deny"}, {"write", "*", "deny"}, {"shell", "*", "deny"}}
+	return []permissionRule{{"*", "*", "deny"}}
+}
+
+// allowedTools is acpkit.Spec.Tools for the same set: OpenCode is killed on
+// the first sign of any other tool. That tool can have run by then.
+func allowedTools(tools toolSet) func(name string) bool {
+	switch tools {
+	case gatedTools:
+		return nil
+	case ownTools:
+		return func(name string) bool { return strings.HasPrefix(name, ownPrefix) }
+	case noTools:
+	}
+	return func(string) bool { return false }
+}
+
+// callConfig is the private opencode.json.
+type callConfig struct {
+	Permissions []permissionRule       `json:"permissions"`
+	Agents      map[string]agentConfig `json:"agents"`
+}
+
+type agentConfig struct {
+	Disabled bool `json:"disabled"`
 }
 
 // writeCallConfig makes the OPENCODE_CONFIG_DIR of Watchtower's own AI calls,
-// <workspace>/harness/opencode-llm (opencode-llm-gated with a gate), and
-// returns it. It is the only place that decides what is in the private
-// opencode.json: the permissions, and nothing of the owner's config.
+// <workspace>/harness/<configDirs>, and returns it. It is the only place that
+// decides what is in the private opencode.json: the permissions, no title
+// agent, and nothing of the owner's config.
+//
+// The title agent names a new session: a second model call with the prompt's
+// text, on the provider's small model, which the owner did not choose. Without
+// it a session just has no name. That "disabled" removes a built-in agent is
+// documented (opencode.ai/docs/agents); no capture proves it for this one.
 //
 // So a provider defined only in the owner's opencode.json does not exist for
 // these calls, however signed in AuthStatus says the owner is. A stored
@@ -64,7 +122,7 @@ func callPermissions(gated bool) []permissionRule {
 // by temp file and rename, and only when the file differs. So it does not
 // matter who wins, and one that died half-way is repaired by the next.
 // OpenCode may add files of its own.
-func writeCallConfig(e harness.Env, gated bool) (string, error) {
+func writeCallConfig(e harness.Env, tools toolSet) (string, error) {
 	if e.Config == nil || e.Config.ActiveWorkspace == "" {
 		return "", isolationError(errors.New("no active workspace"))
 	}
@@ -75,17 +133,13 @@ func writeCallConfig(e harness.Env, gated bool) (string, error) {
 	if err := fsutil.MakePrivateDir(dir); err != nil {
 		return "", isolationError(err)
 	}
-	name := "opencode-llm"
-	if gated {
-		name = "opencode-llm-gated"
-	}
-	for _, d := range []string{"harness", name} {
+	for _, d := range []string{"harness", configDirs[tools]} {
 		dir = filepath.Join(dir, d)
 		if err := ensureDir(dir); err != nil {
 			return "", isolationError(err)
 		}
 	}
-	doc, err := json.Marshal(map[string][]permissionRule{"permissions": callPermissions(gated)})
+	doc, err := json.Marshal(callConfig{Permissions: callPermissions(tools), Agents: map[string]agentConfig{"title": {Disabled: true}}})
 	if err != nil {
 		return "", isolationError(err)
 	}

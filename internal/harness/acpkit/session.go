@@ -42,8 +42,10 @@ type Session struct {
 // an http server for an agent that takes none. The model is set before the
 // other options, because it decides which of them exist.
 //
-// The agent keeps a session whose options failed (nothing was prompted in it):
-// after an error the caller closes the Conn.
+// When only the options failed, the session exists all the same: it comes back
+// next to the error, to be deleted and for nothing else. A session/new that
+// ctx cut off may have made one too, whose id nobody knows. After an error the
+// caller closes the Conn.
 func (c *Conn) NewSession(ctx context.Context, cwd string, mcp []MCPServer, opts map[string]string) (*Session, error) {
 	servers, err := c.mcpServers(mcp)
 	if err != nil {
@@ -57,11 +59,13 @@ func (c *Conn) NewSession(ctx context.Context, cwd string, mcp []MCPServer, opts
 	if err := json.Unmarshal(raw, &res); err != nil || res.SessionId == "" {
 		return nil, c.badAnswer(acp.AgentMethodSessionNew, raw)
 	}
+	s := &Session{ID: string(res.SessionId), conn: c}
 	offered, err := c.setOptions(ctx, res.SessionId, res.ConfigOptions, opts)
 	if err != nil {
-		return nil, err
+		return s, err
 	}
-	return &Session{ID: string(res.SessionId), Model: currentModel(offered), conn: c}, nil
+	s.Model = currentModel(offered)
+	return s, nil
 }
 
 // Delete asks the agent to forget the session and what it stored of it. An

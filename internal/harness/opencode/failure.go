@@ -112,7 +112,10 @@ func typeFailure(err error) error {
 	var rpc *acpkit.RPCError
 	switch {
 	case errors.As(err, &rpc):
-		return described(categoryOf(rpc), rpc.Error()+dataText(rpc.Data))
+		return described(categoryOf(rpc), rpc.Error()+dataText(rpc))
+	case errors.Is(err, acpkit.ErrToolRefused): // neither replayed nor given to another provider
+		return failure(providers.Capability, logredact.Errorf(
+			"OpenCode was stopped, because it used a tool that this call does not allow (%w): %s", acpkit.ErrToolRefused, logredact.Text(redact(err.Error()))))
 	case errors.Is(err, acpkit.ErrCrashed):
 		return failure(providers.Transport, logredact.Errorf(
 			"OpenCode stopped before it answered (%w): %s", ErrTransportCrashed, logredact.Text(redact(err.Error()))))
@@ -152,26 +155,27 @@ const (
 const maxDataText = 500
 
 // secretShapes are keys and tokens an error can echo. The kit takes only the
-// values it knows out of the message, and leaves the data as it is.
+// values it knows out.
 var secretShapes = regexp.MustCompile(`\b(?:sk|pk|rk|gsk|xai|hf|gh[a-z]|github_pat)[-_][A-Za-z0-9_-]{6,}|\bAIza[A-Za-z0-9_-]{10,}|\beyJ[A-Za-z0-9_.-]+` +
 	`|(?i:\bbearer\s+)[^\s"',]+|(?i:[A-Z0-9_-]*(?:token|secret|password|key)["']?\s*[=:]\s*["']?)[^\s"',]+`)
 
 func redact(text string) string { return secretShapes.ReplaceAllString(text, "[redacted]") }
 
 // dataText is the words of a JSON-RPC error's data, to go after its message.
-func dataText(raw json.RawMessage) string {
-	data := readErrorData(raw)
+func dataText(e *acpkit.RPCError) string {
+	data := readErrorData(e.Data)
+	hide := func(text string) string { return redact(e.Redact(text)) }
 	text := data.Message
 	if text == "" {
 		text = data.Details
 	}
 	// Redacted before the cut, so no part of a secret is left at its edge.
-	text = redact(strings.TrimSpace(text))
+	text = hide(strings.TrimSpace(text))
 	if r := []rune(text); len(r) > maxDataText {
 		text = string(r[:maxDataText]) + "…"
 	}
 	if data.Type != "" {
-		text = strings.TrimSpace(redact(data.Type) + " " + text)
+		text = strings.TrimSpace(hide(data.Type) + " " + text)
 	}
 	if text == "" {
 		return ""

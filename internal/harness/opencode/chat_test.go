@@ -5,8 +5,12 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"path/filepath"
+	"strconv"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -116,6 +120,64 @@ func TestOpenCodeChatCloseEndsARunningTurn(t *testing.T) {
 	assert.Nil(t, c.live)
 }
 
+// Close returns when the process of every running one-shot call is reaped, and
+// a call after it does not start; also when nobody reads what a call streams.
+func TestOpenCodeCloseWaitsForOneShotCalls(t *testing.T) {
+	quickGrace(t)
+	was := flushGrace
+	flushGrace = time.Millisecond
+	t.Cleanup(func() { flushGrace = was })
+	many := strings.Repeat(saysHello+"\n", 200) // more than a Query's channel holds
+	for name, answers := range map[string]string{"hangs": saysHello, "nobody reads": many} {
+		t.Run(name, func(t *testing.T) {
+			calls := ledger(t)
+			f := scripted(t, map[string]string{"session/prompt": answers})
+			c := f.client(t, "", "")
+			chunks, errs, ids := c.Query(t.Context(), "", "hi", "")
+			assert.Equal(t, "Hello", (<-chunks).Text)
+			pid, err := strconv.Atoi(strings.TrimSpace(readFile(t, f.got+".pid")))
+			require.NoError(t, err)
+
+			closed := make(chan error)
+			for range 3 {
+				go func() { closed <- c.Close() }()
+			}
+			for range 3 {
+				require.NoError(t, <-closed)
+			}
+			require.ErrorIs(t, syscall.Kill(pid, 0), syscall.ESRCH, "reaped")
+			require.Len(t, calls(), 1)
+			require.NoError(t, c.Close())
+
+			ran := opencodetest.Calls(t, f.bin)
+			late, lateErrs, lateIDs := c.Query(t.Context(), "", "hi", "")
+			require.Len(t, lateErrs, 1, "refused before Query returns")
+			assert.Equal(t, providers.Cancelled, failureOf(t, <-lateErrs).Category)
+			_, open := <-late
+			assert.False(t, open)
+			_, open = <-lateIDs
+			assert.False(t, open)
+			_, _, err = c.QuerySync(t.Context(), "", "hi", "")
+			assert.Equal(t, providers.Cancelled, failureOf(t, err).Category)
+			assert.Equal(t, ran, opencodetest.Calls(t, f.bin), "not even the sign-in was asked")
+			assert.Len(t, calls(), 1)
+
+			for range chunks {
+			}
+			assert.Equal(t, providers.Cancelled, failureOf(t, <-errs).Category)
+			_, open = <-ids
+			assert.False(t, open)
+		})
+	}
+}
+
+func readFile(t *testing.T, path string) string {
+	t.Helper()
+	raw, err := os.ReadFile(path)
+	require.NoError(t, err)
+	return string(raw)
+}
+
 // A turn that waits for the one before it ends with its own caller.
 func TestOpenCodeChatWaitingTurnEndsWithItsCaller(t *testing.T) {
 	f := scripted(t, nil)
@@ -148,12 +210,12 @@ func TestOpenCodeToolChunksPerProtocol(t *testing.T) {
 		return `{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"ses_1","update":{` + u + "}}}\n"
 	}
 	turn := saysHello + "\n" +
-		update(`"sessionUpdate":"tool_call","toolCallId":"t1","title":"shell","kind":"execute","status":"pending","rawInput":{"command":"ls"}`) +
+		update(`"sessionUpdate":"tool_call","toolCallId":"t1","name":"watchtower_today","title":"today","kind":"other","status":"pending","rawInput":{}`) +
 		update(`"sessionUpdate":"tool_call_update","toolCallId":"t1","status":"completed","content":[]`) +
 		update(`"sessionUpdate":"agent_message_chunk","messageId":"m2","content":{"type":"text","text":"Done"}`) +
 		`{"jsonrpc":"2.0","id":%ID%,"result":{"stopReason":"end_turn"}}`
 	read := func(v2 bool) (all []ai.StreamChunk) {
-		c := scripted(t, map[string]string{"session/prompt": turn}).client(t, "", "")
+		c := scripted(t, map[string]string{"session/prompt": turn}).client(t, "", "x.db")
 		if v2 {
 			c.EmitToolEvents()
 		}
@@ -201,6 +263,8 @@ func TestOpenCodeToolsServer(t *testing.T) {
 	_, _, err := c.QuerySync(t.Context(), "", "hi", "")
 	require.NoError(t, err)
 	assert.Equal(t, providers.ToolPreflight, c.InvocationProfile())
+	assert.JSONEq(t, `{"permissions":[{"action":"*","resource":"*","effect":"deny"},`+
+		`{"action":"watchtower_*","resource":"*","effect":"allow"}],"agents":{"title":{"disabled":true}}}`, privateConfig(t, f, "opencode-llm-tools"))
 	c.SetNoMCPServers()
 	_, _, err = c.QuerySync(t.Context(), "", "hi", "")
 	require.NoError(t, err)
@@ -209,6 +273,22 @@ func TestOpenCodeToolsServer(t *testing.T) {
 	assert.Contains(t, got[0], `"args":["mcp","--db-path","x.db","--chat"]`)
 	assert.Contains(t, got[0], `"env":[{"name":"WT_TEST_SOCKET","value":"sock"}]`)
 	assert.Contains(t, got[1], `"mcpServers":[]`)
+
+	// No servers is no tools: a gate does not bring them back.
+	c.SetGate(func(context.Context, Approval) (bool, error) { return true, nil })
+	_, _, err = c.QuerySync(t.Context(), "", "hi", "")
+	require.NoError(t, err)
+	assert.Contains(t, privateConfig(t, f, "opencode-llm"), `"deny"`)
+}
+
+// privateConfig is the opencode.json of the last call, which used folder.
+func privateConfig(t *testing.T, f *fakeLLM, folder string) string {
+	t.Helper()
+	dir := filepath.Join(f.env.Config.WorkspaceDir(), "harness", folder)
+	assert.Contains(t, opencodetest.Environ(t, f.bin), configDirEnv+"="+dir)
+	raw, err := os.ReadFile(filepath.Join(dir, configName))
+	require.NoError(t, err)
+	return string(raw)
 }
 
 // The gate gets the request's own words: the stream said another input for
@@ -230,13 +310,8 @@ func TestOpenCodeGateShowsTheRequest(t *testing.T) {
 	assert.JSONEq(t, `{"command":"touch probe.txt","workdir":"/work"}`, string(asked[0].Input))
 	assert.Equal(t, []string{"/work"}, asked[0].Paths)
 
-	dir, err := writeCallConfig(f.env, true)
-	require.NoError(t, err)
-	assert.Contains(t, opencodetest.Environ(t, f.bin), configDirEnv+"="+dir)
-	raw, err := os.ReadFile(dir + "/" + configName)
-	require.NoError(t, err)
-	assert.JSONEq(t, `{"permissions":[{"action":"*","resource":"*","effect":"ask"}]}`, string(raw))
-	assert.True(t, strings.HasSuffix(dir, "opencode-llm-gated"), "apart from the calls without a gate")
+	assert.JSONEq(t, `{"permissions":[{"action":"*","resource":"*","effect":"ask"}],"agents":{"title":{"disabled":true}}}`,
+		privateConfig(t, f, "opencode-llm-gated"), "apart from the calls without a gate")
 }
 
 func TestOpenCodeGateRefusals(t *testing.T) {

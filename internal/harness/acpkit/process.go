@@ -70,6 +70,14 @@ type Spec struct {
 	// Gate is asked about every tool call the agent asks about. Without one
 	// they are all rejected.
 	Gate PermissionGate
+	// Tools says which tools the agent may use at all; nil allows all. The
+	// first sign of any other (a tool call, an update of one, a permission
+	// request; one without a name counts as another) kills the agent's process
+	// group and ends the Conn with ErrToolRefused. This is a second line behind
+	// the agent's own configuration: it limits the damage, it does not prevent
+	// it, because the agent can have run the tool by the time it tells of it.
+	// Called from one goroutine at a time.
+	Tools func(name string) bool
 	// Grace is how long the agent gets to finish on its own where the kit
 	// waits for it: to exit once it closed its pipes, to read a cancelled
 	// request, to end a cancelled turn, and a process that left the group to
@@ -77,6 +85,10 @@ type Spec struct {
 	// a turn after a cancel or a Close. 0 is the default.
 	Grace time.Duration
 }
+
+// ErrToolRefused is in the error of a call whose agent was killed for a tool
+// that Spec.Tools does not allow. It is no crash: a new Conn would do the same.
+var ErrToolRefused = errors.New("the agent used a tool it may not use")
 
 // RPCError is the agent's own JSON-RPC error, for the module to type. Its
 // fields are as the agent sent them and can echo a secret; Error() is safe
@@ -86,7 +98,18 @@ type RPCError struct {
 	Message string
 	Data    json.RawMessage
 
-	text string // Message without secrets, bounded
+	text   string // Message without secrets, bounded
+	redact func(string) string
+}
+
+// Redact takes the secrets the agent was given out of text, a decoded piece
+// of Data, as Error does for the Message. Nothing is known for an RPCError the
+// kit did not make.
+func (e *RPCError) Redact(text string) string {
+	if e.redact == nil {
+		return text
+	}
+	return e.redact(text)
 }
 
 func (e *RPCError) Error() string { return fmt.Sprintf("acp error %d: %s", e.Code, e.text) }
@@ -112,7 +135,9 @@ type Conn struct {
 	grace  time.Duration
 	mcp    []MCPServer
 	gate   PermissionGate
-	http   bool // the agent takes http MCP servers
+	tools  func(name string) bool
+	vetted map[string]bool // the ids of tool calls that tools allowed; the pump's own
+	http   bool            // the agent takes http MCP servers
 	// deletes: the agent advertises session/delete.
 	deletes bool
 	// What the agent takes in a prompt.
@@ -160,6 +185,7 @@ type pending struct {
 	// Of a prompt only.
 	turn    *turn         // open from the request to the answer
 	written chan struct{} // closed when the request has left, or failed to
+	sent    bool          // some of the request has left; under Conn.mu
 }
 
 // Start runs the agent and shakes hands. ctx is the whole life of the
@@ -181,6 +207,8 @@ func newConn(s Spec) *Conn {
 		grace:       s.Grace,
 		mcp:         s.MCPServers,
 		gate:        s.Gate,
+		tools:       s.Tools,
+		vetted:      map[string]bool{},
 		sending:     make(chan *pending, 1),
 		asked:       map[string]*pending{},
 		kill:        make(chan struct{}),
@@ -499,8 +527,9 @@ func (c *Conn) answered(m message) {
 // none of it: it gives the connection up at 1024 notifications in its queue,
 // and it cannot order the answers with session/cancel.
 func (c *Conn) forward(m message, line []byte) bool {
-	var err error
+	err := c.vet(m)
 	switch {
+	case err != nil:
 	case m.ID != nil:
 		err = c.admit(m, len(line))
 	case m.Method == acp.ClientMethodSessionUpdate:
@@ -512,6 +541,46 @@ func (c *Conn) forward(m message, line []byte) bool {
 		c.stop(err)
 	}
 	return err == nil
+}
+
+// vet is the error of an agent that uses a tool it may not use (Spec.Tools).
+// It reads every tool call update and permission request, whole or not, in a
+// turn or not.
+func (c *Conn) vet(m message) error {
+	type toolUse struct {
+		Kind string `json:"sessionUpdate"`
+		ID   string `json:"toolCallId"`
+		Name string `json:"name"`
+	}
+	var p struct {
+		Update   toolUse `json:"update"`
+		ToolCall toolUse `json:"toolCall"`
+	}
+	if c.tools == nil {
+		return nil
+	}
+	_ = json.Unmarshal(m.Params, &p) // an odd field stays empty, and is refused for that
+	use := p.ToolCall
+	switch m.Method {
+	case acp.ClientMethodSessionRequestPermission:
+	case acp.ClientMethodSessionUpdate:
+		use = p.Update
+		if !strings.HasPrefix(use.Kind, "tool_call") {
+			return nil
+		}
+	default:
+		return nil
+	}
+	switch {
+	case use.Name != "" && c.tools(use.Name):
+		c.vetted[use.ID] = true
+		return nil
+	case use.Name != "":
+		return fmt.Errorf("%w: %s", ErrToolRefused, c.head([]byte(use.Name)))
+	case use.Kind != "tool_call" && c.vetted[use.ID]: // more about a call that was let through
+		return nil
+	}
+	return fmt.Errorf("%w: it did not name it", ErrToolRefused)
 }
 
 func readLine(r *bufio.Reader) ([]byte, error) {
@@ -550,6 +619,9 @@ func (w agentStdin) Write(p []byte) (int, error) {
 		w.c.leaving()
 	}
 	if call != nil && call.written != nil {
+		w.c.mu.Lock()
+		call.sent = n > 0 || err == nil
+		w.c.mu.Unlock()
 		close(call.written)
 	}
 	return n, err
@@ -618,7 +690,8 @@ func (c *Conn) request(ctx context.Context, p *pending, method string, params an
 		}
 	}
 	if e := answer.Error; e != nil {
-		return nil, &RPCError{Code: e.Code, Message: e.Message, Data: e.Data, text: c.head([]byte(e.Message))}
+		return nil, &RPCError{Code: e.Code, Message: e.Message, Data: e.Data, text: c.head([]byte(e.Message)),
+			redact: func(s string) string { return c.secrets.redact(s, false, false) }}
 	}
 	return answer.Result, nil
 }
@@ -628,7 +701,7 @@ func (c *Conn) failure() error {
 	c.mu.Lock()
 	reason := c.reason
 	c.mu.Unlock()
-	if errors.Is(reason, ErrClosed) || errors.Is(reason, context.Canceled) || errors.Is(reason, context.DeadlineExceeded) {
+	if errors.Is(reason, ErrToolRefused) || errors.Is(reason, ErrClosed) || errors.Is(reason, context.Canceled) || errors.Is(reason, context.DeadlineExceeded) {
 		return reason
 	}
 	if errors.Is(reason, errExited) {

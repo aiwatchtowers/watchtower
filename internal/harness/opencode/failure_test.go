@@ -77,3 +77,21 @@ func TestOpenCodeReplayFailure(t *testing.T) {
 	require.Error(t, module{}.ReplayFailure([]byte("no json")))
 	assert.ErrorContains(t, module{}.ReplayFailure([]byte(`{"result":{}}`)), "is no error")
 }
+
+// A secret of the call's environment has no shape of its own: only the kit
+// knows it. OpenCode puts it in the data alone.
+func TestOpenCodeFailureDataHidesTheEnvironment(t *testing.T) {
+	const secret = "blue-horse-42"
+	t.Setenv("ACME_API_KEY", secret)
+	for _, field := range []string{"message", "details", "type"} {
+		t.Run(field, func(t *testing.T) {
+			f := scripted(t, map[string]string{"session/prompt": rpcFails("-32603", "Internal error", `{"`+field+`":"key `+secret+` refused"}`)})
+			_, _, err := generateWith(t, f, "")
+			require.Error(t, err)
+			full := logredact.Full(err)
+			assert.NotContains(t, full, secret)
+			assert.NotContains(t, err.Error(), secret)
+			assert.Contains(t, full, "refused")
+		})
+	}
+}

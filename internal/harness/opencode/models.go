@@ -23,7 +23,7 @@ func Models(ctx context.Context, e harness.Env) ([]string, error) {
 	if bin == "" {
 		return nil, errNoBinary()
 	}
-	dir, err := writeCallConfig(e, false)
+	dir, err := writeCallConfig(e, noTools)
 	if err != nil {
 		return nil, err
 	}

@@ -134,8 +134,9 @@ func rpcFails(code, message, data string) string {
 
 // scripted is a fakeLLM that answers each request with the given lines, and
 // ends with its stdin. A key is a method, or "method needle" for the requests
-// that have the needle too; the answer "exit" ends the agent. It has OpenCode's own model names, which
-// the kit's fake agent has not.
+// that have the needle too; one that begins with a quote is itself looked for in any line. The answer
+// "exit" ends the agent. It has OpenCode's own model names, which the kit's
+// fake agent has not.
 func scripted(t *testing.T, answers map[string]string) *fakeLLM {
 	t.Helper()
 	all := map[string]string{
@@ -146,7 +147,8 @@ func scripted(t *testing.T, answers map[string]string) *fakeLLM {
 	}
 	dir := t.TempDir()
 	got := filepath.Join(dir, "got")
-	script := `while IFS= read -r line; do printf '%s\n' "$line" >> '` + got + `'
+	script := `echo $$ > '` + got + `.pid'
+while IFS= read -r line; do printf '%s\n' "$line" >> '` + got + `'
 id=$(printf '%s' "$line" | /usr/bin/sed -n 's/.*"id":\([0-9]*\).*/\1/p')
 case "$line" in
 `
@@ -155,6 +157,9 @@ case "$line" in
 	for _, key := range keys {
 		method, needle, _ := strings.Cut(key, " ")
 		pattern := `*'"method":"` + method + `"'*'` + needle + `'*) `
+		if strings.HasPrefix(key, `"`) {
+			pattern = "*'" + key + "'*) "
+		}
 		if all[key] == "exit" {
 			script += pattern + "exit 3 ;;\n"
 			continue
@@ -333,8 +338,10 @@ func TestOpenCodeLLMTierAndVariant(t *testing.T) {
 	assert.Contains(t, set, `"value":"high"`)
 }
 
-// The private config: three deny rules and nothing else, no owner folder, an
-// empty working folder, no MCP server, no workbench session.
+// A text-only call. Its private config refuses every tool, has no title agent
+// and nothing of the owner's; an empty working folder, no MCP server, no
+// workbench session. That OpenCode heeds the config is its own word, so an
+// agent that uses a tool all the same is killed, and the call fails for good.
 func TestOpenCodeIsolatedBatchRefusesTools(t *testing.T) {
 	f := scripted(t, nil)
 	owner := filepath.Join(os.Getenv("HOME"), ".config", "opencode")
@@ -352,8 +359,7 @@ func TestOpenCodeIsolatedBatchRefusesTools(t *testing.T) {
 	dir := filepath.Join(f.env.Config.WorkspaceDir(), "harness", "opencode-llm")
 	raw, err := os.ReadFile(filepath.Join(dir, configName))
 	require.NoError(t, err)
-	assert.JSONEq(t, `{"permissions":[{"action":"edit","resource":"*","effect":"deny"},`+
-		`{"action":"write","resource":"*","effect":"deny"},{"action":"shell","resource":"*","effect":"deny"}]}`, string(raw))
+	assert.JSONEq(t, `{"permissions":[{"action":"*","resource":"*","effect":"deny"}],"agents":{"title":{"disabled":true}}}`, string(raw))
 	info, err := os.Stat(dir)
 	require.NoError(t, err)
 	assert.Equal(t, os.FileMode(0o700), info.Mode().Perm())
@@ -368,21 +374,67 @@ func TestOpenCodeIsolatedBatchRefusesTools(t *testing.T) {
 	assert.NotContains(t, strings.Join(env, "\n"), "=leak")
 	assert.Contains(t, f.requests(t, "session/new")[0], `"mcpServers":[]`)
 	assert.Equal(t, before, snapshot(t, owner))
+
+	for name, use := range toolUses("read") {
+		t.Run(name, func(t *testing.T) {
+			calls := ledger(t)
+			f := scripted(t, map[string]string{"session/prompt": use + "\n" + stops("end_turn")})
+			text, _, err := generateWith(t, f, "")
+			assertToolRefused(t, err)
+			assert.Empty(t, text)
+			assert.Equal(t, 1, f.launches(t), "not tried again")
+			assert.Empty(t, f.requests(t, "session/delete"), "its process is gone")
+			require.Len(t, calls(), 1, "the prompt was sent")
+			assert.False(t, calls()[0].OK)
+		})
+	}
+	t.Run("not even one of ours", func(t *testing.T) {
+		_, _, err := generateWith(t, scripted(t, map[string]string{"session/prompt": toolUses("watchtower_today")["a call"] + "\n" + stops("end_turn")}), "")
+		assertToolRefused(t, err)
+	})
 }
 
-// A permission request without a gate is refused: the scenario ends its turn
-// as cancelled only then.
-func TestOpenCodeLLMRefusesPermission(t *testing.T) {
-	f := kitFake(t, "permission")
-	c := f.client(t, "", "")
-	c.EmitToolEvents()
-	chunks, errs, _ := c.Query(t.Context(), "", "hi", "")
-	refused := false
-	for chunk := range chunks {
-		refused = refused || chunk.Tool != nil && chunk.Tool.Done && !chunk.Tool.OK
+// toolUses is an agent that uses the tool, in each way it can say so.
+func toolUses(tool string) map[string]string {
+	update := `{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"ses_1","update":{"sessionUpdate":"%s","toolCallId":"t1","name":"` + tool + `","title":"x","status":"pending"}}}`
+	return map[string]string{
+		"a call":    strings.Replace(update, "%s", "tool_call", 1),
+		"an update": strings.Replace(update, "%s", "tool_call_update", 1),
+		"a request": `{"jsonrpc":"2.0","id":0,"method":"session/request_permission","params":{"sessionId":"ses_1","toolCall":{"toolCallId":"t1","name":"` + tool +
+			`","rawInput":{"path":"/x"}},"options":[{"optionId":"once","kind":"allow_once"},{"optionId":"reject","kind":"reject_once"}]}}`,
 	}
-	assert.Equal(t, providers.Cancelled, failureOf(t, <-errs).Category)
-	assert.True(t, refused)
+}
+
+// Capability: neither replayed nor given to another provider.
+func assertToolRefused(t *testing.T, err error) {
+	t.Helper()
+	assert.Equal(t, providers.Capability, failureOf(t, err).Category)
+	require.ErrorIs(t, err, acpkit.ErrToolRefused)
+	assert.NotErrorIs(t, err, ErrTransportCrashed)
+}
+
+// A permission request about one of our own tools, without a gate, is refused:
+// the agent lives to say how its turn ended. One about any other tool kills it.
+func TestOpenCodeLLMRefusesPermission(t *testing.T) {
+	f := scripted(t, map[string]string{
+		"session/prompt":      toolUses("watchtower_today")["a request"],
+		`"optionId":"reject"`: `{"jsonrpc":"2.0","id":3,"result":{"stopReason":"cancelled"}}`, // to the prompt
+	})
+	_, _, err := f.client(t, "", "x.db").QuerySync(t.Context(), "", "hi", "")
+	assert.Equal(t, providers.Cancelled, failureOf(t, err).Category)
+	assert.Len(t, f.requests(t, "session/delete"), 1)
+
+	for name, use := range toolUses("shell") {
+		t.Run(name, func(t *testing.T) {
+			f := scripted(t, map[string]string{"session/prompt": use + "\n" + stops("end_turn")})
+			c := f.client(t, "", "x.db")
+			c.KeepSession()
+			_, _, err := c.QuerySync(t.Context(), "", "hi", "")
+			assertToolRefused(t, err)
+			assert.Nil(t, c.live)
+			assert.Equal(t, 1, f.launches(t))
+		})
+	}
 }
 
 func TestOpenCodeLLMConfigFolder(t *testing.T) {
@@ -414,7 +466,7 @@ func TestOpenCodeLLMConfigFolder(t *testing.T) {
 	// a link is replaced, never written through.
 	t.Run("repaired", func(t *testing.T) {
 		f := scripted(t, nil)
-		dir, err := writeCallConfig(f.env, false)
+		dir, err := writeCallConfig(f.env, noTools)
 		require.NoError(t, err)
 		target := filepath.Join(t.TempDir(), "target")
 		put(t, target, "theirs")
@@ -423,10 +475,10 @@ func TestOpenCodeLLMConfigFolder(t *testing.T) {
 		require.NoError(t, err)
 		require.NoError(t, os.Remove(path))
 		require.NoError(t, os.Symlink(target, path))
-		_, err = writeCallConfig(f.env, false)
+		_, err = writeCallConfig(f.env, noTools)
 		require.NoError(t, err)
 		put(t, path, `{"permissions":[`)
-		_, err = writeCallConfig(f.env, false)
+		_, err = writeCallConfig(f.env, noTools)
 		require.NoError(t, err)
 		got, err := os.ReadFile(path)
 		require.NoError(t, err)
@@ -440,7 +492,7 @@ func TestOpenCodeLLMConfigFolder(t *testing.T) {
 		var wg sync.WaitGroup
 		for range 8 {
 			wg.Go(func() {
-				dir, err := writeCallConfig(f.env, false)
+				dir, err := writeCallConfig(f.env, noTools)
 				if assert.NoError(t, err) {
 					raw, err := os.ReadFile(filepath.Join(dir, configName))
 					assert.NoError(t, err)
@@ -756,3 +808,64 @@ func ask(t *testing.T, c *Client, sessionID string) (string, string) {
 }
 
 var _ ai.Provider = (*Client)(nil)
+
+// A prompt that never left has no row, whatever kept it.
+func TestOpenCodeLLMUSAGE01_NoRowForAPromptNotSent(t *testing.T) {
+	picture := filepath.Join(t.TempDir(), "a.png")
+	require.NoError(t, os.WriteFile(picture, []byte("\x89PNG\r\n\x1a\nrest"), 0o600))
+	for name, answers := range map[string]map[string]string{
+		"no images": {"initialize": strings.Replace(helloAnswer, `"image":true`, `"image":false`, 1)},
+		"sent":      nil,
+	} {
+		t.Run(name, func(t *testing.T) {
+			calls := ledger(t)
+			f := scripted(t, answers)
+			c := f.client(t, "", "")
+			c.SetImages([]string{picture})
+			_, _, err := c.QuerySync(t.Context(), "", "hi", "")
+			if name == "sent" {
+				require.NoError(t, err)
+				assert.Len(t, calls(), 1)
+				return
+			}
+			assert.Equal(t, providers.Capability, failureOf(t, err).Category)
+			assert.Empty(t, f.requests(t, "session/prompt"))
+			assert.Empty(t, calls())
+		})
+	}
+	t.Run("the agent is gone", func(t *testing.T) {
+		calls := ledger(t)
+		f := scripted(t, nil)
+		a, err := open(t.Context(), turnRequest{env: f.env, signIn: &signIn{}})
+		require.NoError(t, err)
+		require.NoError(t, a.conn.Close())
+		_, _, _, err = a.turn(t.Context(), turnRequest{}, time.Now(), []acpkit.ContentBlock{{Text: "x"}}, false, func(ai.StreamChunk) {})
+		a.end(t.Context())
+		require.Error(t, err)
+		assert.Empty(t, calls())
+	})
+}
+
+// Only a "signed in" is remembered: after an unknown state the CLI is asked
+// again, and its "no" counts.
+func TestOpenCodeUnknownSignInIsNotRemembered(t *testing.T) {
+	state := func(step opencodetest.Step) harness.Env {
+		return installLLM(t, nil, opencodetest.Script{authCall: step, modelsCall: {Stdout: "opencode/free-one\n"}}).env
+	}
+	unknown, out, in := state(opencodetest.Step{Stderr: "port in use", Exit: 1}), state(opencodetest.Step{Stdout: "[]"}), state(signedIn)
+	var s signIn
+	require.NoError(t, s.check(t.Context(), unknown), "OpenCode answers for itself")
+	assert.Equal(t, providers.Auth, failureOf(t, s.check(t.Context(), out)).Category)
+	require.NoError(t, s.check(t.Context(), in))
+	require.NoError(t, s.check(t.Context(), out), "remembered")
+}
+
+// The session of a call whose option failed is deleted as any other.
+func TestOpenCodeFailedOptionDeletesTheSession(t *testing.T) {
+	calls := ledger(t)
+	f := scripted(t, map[string]string{"session/set_config_option": rpcFails("-32603", "no", "{}")})
+	_, _, err := generateWith(t, f, "openai/gpt-5.6-luna")
+	require.Error(t, err)
+	assert.Len(t, f.requests(t, "session/delete"), 1)
+	assert.Empty(t, calls())
+}

@@ -63,13 +63,14 @@ func (s *signIn) check(ctx context.Context, e harness.Env) error {
 	if err := ctx.Err(); err != nil {
 		return typeFailure(err)
 	}
-	switch state { //nolint:exhaustive // signed in and unknown go on
+	switch state { //nolint:exhaustive // an unknown state is not remembered: the next call asks again
 	case harness.AuthSignedOut:
 		return failure(providers.Auth, errors.New(signInText)) //nolint:staticcheck // ST1005: a sentence for the owner
 	case harness.AuthNotInstalled:
 		return errNoBinary()
+	case harness.AuthSignedIn:
+		s.ok.Store(true)
 	}
-	s.ok.Store(true)
 	return nil
 }
 
@@ -88,12 +89,13 @@ type turnRequest struct {
 	images  []string
 	mcp     []acpkit.MCPServer
 	gate    acpkit.PermissionGate
+	tools   toolSet
 	workDir string // where the agent's empty folder goes; "" = the temp folder
 }
 
 // turnResult is what is known of a turn, also of a failed one.
 type turnResult struct {
-	prompted bool   // the prompt was sent: the turn counts
+	prompted bool   // some of the prompt was sent: the turn counts
 	model    string // the one OpenCode named for the session
 	tokens   *llmusage.Tokens
 	cost     *float64
@@ -125,7 +127,7 @@ func open(ctx context.Context, r turnRequest) (_ *agent, err error) {
 	if bin == "" {
 		return nil, errNoBinary()
 	}
-	configDir, err := writeCallConfig(r.env, r.gate != nil)
+	configDir, err := writeCallConfig(r.env, r.tools)
 	if err != nil {
 		return nil, err
 	}
@@ -149,7 +151,7 @@ func open(ctx context.Context, r turnRequest) (_ *agent, err error) {
 	started := context.AfterFunc(ctx, kill)
 	a.conn, err = acpkit.Start(life, acpkit.Spec{
 		Argv: []string{bin, "acp"}, Env: callEnv(ctx, base, bin, configDir), Dir: dir,
-		MCPServers: r.mcp, Gate: r.gate, Grace: agentGrace,
+		MCPServers: r.mcp, Gate: r.gate, Tools: allowedTools(r.tools), Grace: agentGrace,
 	})
 	started()
 	if ctx.Err() != nil {
@@ -166,6 +168,7 @@ func open(ctx context.Context, r turnRequest) (_ *agent, err error) {
 	if variant != "" {
 		opts["effort"] = variant
 	}
+	// Also with an error, when only an option failed: end then deletes it.
 	a.session, err = a.conn.NewSession(ctx, dir, nil, opts)
 	if err != nil {
 		return nil, typeFailure(err)
@@ -189,9 +192,8 @@ func modelRefusal(asked, got string) error {
 
 // prompt runs one turn and sends its answer to out, which stays open.
 func (a *agent) prompt(ctx context.Context, blocks []acpkit.ContentBlock, out chan<- ai.StreamChunk) (turnResult, error) {
-	res := turnResult{prompted: true, model: a.session.Model}
 	answer, err := a.session.Prompt(ctx, blocks, out)
-	res.tokens = readUsage(answer.Usage)
+	res := turnResult{prompted: answer.Sent, model: a.session.Model, tokens: readUsage(answer.Usage)}
 	// ACP counts the cost over the session, a row is one turn. The captures
 	// have only 0, so that OpenCode counts so too is not proved.
 	if total := readCost(answer.UsageUpdate); total != nil {
@@ -340,7 +342,7 @@ func settle(ctx context.Context, r turnRequest, start time.Time, res turnResult,
 	return text, res, tokens, nil
 }
 
-// Generator is OpenCode for the background pipelines: no tools of ours and no
+// Generator is OpenCode for the background pipelines: no tools and no
 // sessions.
 type Generator struct {
 	env           harness.Env

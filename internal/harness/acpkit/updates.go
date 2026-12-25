@@ -46,6 +46,9 @@ type ContentBlock struct {
 // of the agent's answer and UsageUpdate the turn's last usage_update, both as
 // the agent sent them, nil when it did not.
 type Result struct {
+	// Sent: at least a part of the prompt went to the agent. False only when
+	// the agent cannot have seen any of it.
+	Sent        bool
 	StopReason  string
 	Meta        json.RawMessage
 	Usage       json.RawMessage
@@ -101,7 +104,8 @@ type unread struct {
 // Else the error is nil for every answer, so StopReason decides whether it is a
 // success: "cancelled", "refusal" and "max_tokens" come without an error too.
 // The agent's own error is an *RPCError, a lost agent ErrCrashed, a closed Conn
-// ErrClosed. Usage and UsageUpdate are filled as far as known also next to an
+// ErrClosed, and an agent killed for a tool it may not use ErrToolRefused; such
+// a tool behind the answer kills the agent too, but the answer stands. Usage and UsageUpdate are filled as far as known also next to an
 // error.
 func (s *Session) Prompt(ctx context.Context, blocks []ContentBlock, out chan<- ai.StreamChunk) (Result, error) {
 	c := s.conn
@@ -212,7 +216,9 @@ func (s *Session) Prompt(ctx context.Context, blocks []ContentBlock, out chan<- 
 // result is what Prompt returns once its request is over; lost when the
 // consumer did not get everything.
 func (c *Conn) result(ctx context.Context, t *turn, p *pending, raw json.RawMessage, err error, usage json.RawMessage, lost bool) (Result, error) {
-	res := Result{UsageUpdate: usage}
+	c.mu.Lock()
+	res := Result{Sent: p.sent, UsageUpdate: usage}
+	c.mu.Unlock()
 	if err == nil {
 		err = c.readAnswer(raw, &res)
 	}

@@ -36,6 +36,8 @@ type Client struct {
 
 	mu     sync.Mutex
 	images []string
+	shut   bool           // by Close: no call starts any more
+	calls  sync.WaitGroup // the admitted ones; Add only under mu while not shut
 
 	// busy has the token of the running turn; its holder owns live.
 	busy   chan struct{}
@@ -62,7 +64,8 @@ func (c *Client) SetMCPArgs(args []string) { c.mcpArgs = args }
 // watchtower MCP server.
 func (c *Client) SetMCPEnvVars(names []string) { c.mcpEnvVars = names }
 
-// SetNoMCPServers runs with no MCP server at all.
+// SetNoMCPServers runs with no MCP server and no other tool at all, also when
+// a gate is set.
 func (c *Client) SetNoMCPServers() { c.noServers = true }
 
 // SetChildEnv sets the environment OpenCode starts from.
@@ -71,8 +74,8 @@ func (c *Client) SetChildEnv(env []string) { c.childEnv = slices.Clone(env) }
 // EmitToolEvents switches Query to the protocol-v2 chat events.
 func (c *Client) EmitToolEvents() { c.toolEvents = true }
 
-// SetGate puts every tool call to the owner. Without a gate the tools that
-// change something are denied and the others run unasked.
+// SetGate puts every tool call to the owner. Without a gate the tools of the
+// watchtower MCP server run unasked and all others are denied.
 func (c *Client) SetGate(ask ApproveFunc) { c.gate = newApprovalGate(ask) }
 
 // KeepSession keeps one process and one session between the turns: a Query
@@ -82,14 +85,32 @@ func (c *Client) SetGate(ask ApproveFunc) { c.gate = newApprovalGate(ask) }
 // only. The caller must Close the Client.
 func (c *Client) KeepSession() { c.keep = true }
 
-// Close ends the chat: a running turn is cancelled, the kept session is
-// deleted from OpenCode's database (best effort) and its process killed. No
-// Query works after it. It can be called more than once.
+// Close ends the Client: every running call is cancelled, the kept session is
+// deleted from OpenCode's database (best effort) and its process killed. It
+// returns when no process of the Client is left, also when nobody drains the
+// channels of a Query: that costs flushGrace. A call after it is refused. It
+// can be called more than once, from any goroutine.
 func (c *Client) Close() error {
+	c.mu.Lock()
+	c.shut = true
+	c.mu.Unlock()
 	c.close()
+	c.calls.Wait()
 	c.busy <- struct{}{}
 	defer func() { <-c.busy }()
 	c.drop(context.Background())
+	return nil
+}
+
+// admit counts a call in, so that Close waits for it: call counts it out. The
+// error is that of a closed Client.
+func (c *Client) admit() error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.shut {
+		return typeFailure(acpkit.ErrClosed)
+	}
+	c.calls.Add(1)
 	return nil
 }
 
@@ -123,6 +144,13 @@ func (c *Client) request(system, user string) turnRequest {
 	}
 	if c.dbPath != "" && !c.noServers {
 		r.mcp = []acpkit.MCPServer{c.watchtowerServer()}
+		r.tools = ownTools
+	}
+	switch {
+	case c.noServers:
+		r.gate = nil
+	case r.gate != nil:
+		r.tools = gatedTools
 	}
 	return r
 }
@@ -144,14 +172,15 @@ func (c *Client) watchtowerServer() acpkit.MCPServer {
 		}
 	}
 	return acpkit.MCPServer{
-		Name: "watchtower", Command: bin, Env: env,
+		Name: serverName, Command: bin, Env: env,
 		Args: append([]string{"mcp", "--db-path", c.dbPath}, c.mcpArgs...),
 	}
 }
 
-// call is one turn, with toolsAreAnAnswer as in settle. The id is of the
+// call is one admitted turn, with toolsAreAnAnswer as in settle. The id is of the
 // session the next turn can go on in, "" when there is none.
 func (c *Client) call(ctx context.Context, r turnRequest, sessionID string, toolsAreAnAnswer bool, each func(ai.StreamChunk)) (text, id string, res turnResult, tokens llmusage.Tokens, err error) {
+	defer c.calls.Done()
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	defer context.AfterFunc(c.closed, cancel)()
@@ -206,7 +235,15 @@ func (c *Client) Query(ctx context.Context, systemPrompt, userMessage, sessionID
 	errCh := make(chan error, 1)
 	sidCh := make(chan string, 1)
 	r := c.request(systemPrompt, userMessage) // now: the caller may set the next turn's images while this one runs
+	if err := c.admit(); err != nil {
+		errCh <- err
+		close(textCh)
+		close(errCh)
+		close(sidCh)
+		return textCh, errCh, sidCh
+	}
 
+	grace := flushGrace
 	go func() {
 		defer close(textCh)
 		defer close(errCh)
@@ -215,7 +252,7 @@ func (c *Client) Query(ctx context.Context, systemPrompt, userMessage, sessionID
 		// has flushGrace for the rest.
 		flush, stop := context.WithCancel(context.WithoutCancel(ctx))
 		defer stop()
-		expire := func() { time.AfterFunc(flushGrace, stop) }
+		expire := func() { time.AfterFunc(grace, stop) }
 		defer context.AfterFunc(ctx, expire)()
 		defer context.AfterFunc(c.closed, expire)()
 		send := func(chunk ai.StreamChunk) {
@@ -265,7 +302,11 @@ var flushGrace = 2 * time.Second
 
 // QuerySync implements ai.Provider.
 func (c *Client) QuerySync(ctx context.Context, systemPrompt, userMessage, sessionID string) (string, *ai.Usage, error) {
-	text, _, _, tokens, err := c.call(ctx, c.request(systemPrompt, userMessage), sessionID, false, func(ai.StreamChunk) {})
+	r := c.request(systemPrompt, userMessage)
+	if err := c.admit(); err != nil {
+		return "", nil, err
+	}
+	text, _, _, tokens, err := c.call(ctx, r, sessionID, false, func(ai.StreamChunk) {})
 	if err != nil {
 		return "", nil, err
 	}
