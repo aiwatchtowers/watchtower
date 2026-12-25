@@ -39,7 +39,9 @@ func checked(err error) error {
 }
 
 // AnswerFrom is the answer in the result of CheckOnThisMac, CheckLocal,
-// CheckLoaded or Look.
+// CheckLoaded or Look for a named model. AnswerNoModel needs a model list that
+// was read (Reachable). A zero State without an error is an address elsewhere,
+// which gets no request.
 func AnswerFrom(st State, err error) Answer {
 	var failed checkError
 	switch {

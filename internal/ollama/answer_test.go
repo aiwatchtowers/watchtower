@@ -3,6 +3,7 @@ package ollama
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -183,6 +184,8 @@ func TestAnswer_NoErrorPathLeavesItUnknown(t *testing.T) {
 		"load error": fakeServer(func(f *fakeOllama) {
 			f.load = `{"error":"not enough memory"}`
 		}),
+		"no list":       fakeServer(func(f *fakeOllama) { f.tags = `{}` }),
+		"not described": fakeServer(func(f *fakeOllama) { f.show = `{}` }),
 	}
 	for _, path := range []string{"/api/tags", "/api/show", "/api/generate", "/api/ps"} {
 		servers["HTTP 500 at "+path] = fakeServer(func(f *fakeOllama) { f.status[path] = 500 })
@@ -198,12 +201,27 @@ func TestAnswer_NoErrorPathLeavesItUnknown(t *testing.T) {
 			if err != nil {
 				failed[name] = true
 				require.NotEqual(t, AnswerReady, AnswerFrom(st, err), "%s, %s", name, check)
+				require.Equal(t, AnswerFrom(st, err), AnswerFrom(st, fmt.Errorf("wrapped: %w", err)), "%s, %s", name, check)
 			}
 		}
 	}
 	require.Len(t, failed, len(servers), "each server makes a check fail")
+}
 
-	require.Equal(t, AnswerUnknown, AnswerFrom(State{}, errors.New("no check said this")))
+// Only a list that was read can say that the model is missing.
+func TestAnswer_AStateAloneNeverSaysMissing(t *testing.T) {
+	odd := errors.New("no check said this")
+	require.Equal(t, AnswerUnknown, AnswerFrom(State{}, odd))
+	require.Equal(t, AnswerUnknown, AnswerFrom(State{Reachable: true}, odd))
+	require.Equal(t, AnswerElsewhere, AnswerFrom(State{}, nil), "an address elsewhere")
+	require.Equal(t, AnswerNoModel, AnswerFrom(State{Reachable: true}, nil))
+
+	for _, tags := range []string{``, `{}`, `{"models":null}`, `{"models":[`, `<html>`} {
+		url := fakeServer(func(f *fakeOllama) { f.tags = tags })(t)
+		for check, ask := range checks {
+			require.Equal(t, AnswerInvalid, AnswerFrom(ask(context.Background(), url, "acme")), "%s: %q", check, tags)
+		}
+	}
 }
 
 func TestAnswerOf_ACallThatFailedAfterItWasSent(t *testing.T) {
