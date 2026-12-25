@@ -72,6 +72,11 @@ final class RecordingSearchModel {
     /// nil until the list was read once: the no-calendar layout waits for it.
     private(set) var hasRecordings: Bool? // swiftlint:disable:this discouraged_optional_boolean
     var openRecordingID: Int64?
+    /// Counts the finished writes of a recording's screen. One can finish after
+    /// the search closed, so the schedule watches this and reads again.
+    private(set) var writeTick = 0
+    /// Counts the times the keyboard is to go back to the search field.
+    private(set) var fieldFocusTick = 0
 
     @ObservationIgnored private let readers: RecordingSearchReaders
     @ObservationIgnored private let now: () -> Date
@@ -126,13 +131,26 @@ final class RecordingSearchModel {
         openRecordingID = nil
     }
 
+    /// The owner closed or deleted the open recording. The keyboard goes back to
+    /// the field, or Esc would reach nothing.
+    func closeRecording() {
+        openRecordingID = nil
+        fieldFocusTick += 1
+    }
+
+    /// A recording's screen changed or deleted its recording.
+    func recordingWritten() { writeTick += 1 }
+
     /// Reads the recordings again. `peopleChanged`: a speaker may have been
     /// renamed, so the people are read again too, if they ever were.
-    /// After a failure with no rows to keep, it shows that it is loading.
-    func refresh(peopleChanged: Bool = false) async {
-        if state == .failed, sections.isEmpty { state = .loading }
+    /// After a failure with no rows to keep, it shows that it is loading;
+    /// `quietly` (nobody pressed Try again) leaves the error until rows come.
+    func refresh(peopleChanged: Bool = false, quietly: Bool = false) async {
+        if !quietly, state == .failed, sections.isEmpty { state = .loading }
         needsArchive = true
-        needsPeople = needsPeople || peopleChanged
+        // Only names already read, or being read now, can be out of date.
+        let hasNames = peopleByID != nil || people == .loading
+        needsPeople = needsPeople || (peopleChanged && hasNames)
         startSearch()
         await settle()
     }
@@ -233,7 +251,9 @@ final class RecordingSearchModel {
             guard number == peopleNumber else { return }
             Self.log.error("people read failed: \(error.localizedDescription)")
             // A new recording needs no flag: its id is still missing in `peopleByID`.
-            needsPeople = needsPeople || peopleReadIsOwed
+            // A failed first read owes nothing: the next one brings every name.
+            needsPeople = peopleByID != nil && (needsPeople || peopleReadIsOwed)
+            if peopleByID == nil { peopleReadIsOwed = false }
             people = .failed
             return
         }

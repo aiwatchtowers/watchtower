@@ -862,6 +862,7 @@ enum DesignShotCatalog {
             + WelcomeTourShotFixtures.shots // The welcome tour screen: toolbar, Explore, fallback (spec 2026-12-10).
             + NotificationsShotFixtures.shots // The Notifications rail item (notifications plan Task 11).
             + TargetMoveSheetShotFixtures.shots // The Targets tab's Move to… sheet (spec 2026-12-20).
+            + MeetingsShotFixtures.shots // The Meetings tab and its search in recordings (spec 2026-12-25).
     }
 }
 
@@ -932,6 +933,7 @@ enum DesignShotFixtures {
         SessionDecisionsBuiltShotFixtures.cleanUp()
         RoutingPillShotFixtures.cleanUp()
         NotificationsShotFixtures.cleanUp()
+        MeetingsShotFixtures.cleanUp()
         if let newTaskPoolPath { TestDatabase.cleanup(path: newTaskPoolPath) }
         newTaskPoolPath = nil
         UserDefaults().removePersistentDomain(forName: defaultsSuite)

@@ -204,6 +204,30 @@ final class RecordingSearchModelTests: XCTestCase {
         XCTAssertEqual(model.state, .rows)
     }
 
+    /// The 15-second refresh reads behind the error; only Try again shows loading.
+    func testAQuietRefreshLeavesTheErrorOnScreen() async {
+        reads.add(1, title: "One")
+        reads.fail("list")
+        let model = await loadedModel()
+
+        reads.hold("list")
+        let failing = Task { await model.refresh(quietly: true) }
+        await reads.untilHeld("list")
+        XCTAssertEqual(model.state, .failed)
+        reads.release("list")
+        await failing.value
+        XCTAssertEqual(model.state, .failed)
+
+        reads.recover()
+        reads.hold("list")
+        let working = Task { await model.refresh(quietly: true) }
+        await reads.untilHeld("list")
+        XCTAssertEqual(model.state, .failed)
+        reads.release("list")
+        await working.value
+        XCTAssertEqual(model.state, .rows)
+    }
+
     func testFailedReadKeepsTextAndFiltersThenRecovers() async {
         reads.add(1, title: "Launch", notes: "launch")
         let model = await loadedModel()
@@ -672,6 +696,63 @@ final class RecordingSearchModelTests: XCTestCase {
         XCTAssertEqual(model.people, .names(["Anna Smith"]))
         await model.refresh()
         XCTAssertEqual(reads.count("people"), 4)
+    }
+
+    /// Nothing was read, so nothing is out of date: the Filter window reads it all.
+    func testAnEditBeforeAnyPeopleReadIsNotOwed() async {
+        reads.add(1, title: "One", people: ["Anna Smith"])
+        let model = makeModel()
+        await model.refresh(peopleChanged: true)
+        reads.fail("people")
+        await model.loadPeople()
+        await model.refresh(quietly: true)
+        // The tab comes back: still nothing read that an edit could make old.
+        await model.refresh(peopleChanged: true, quietly: true)
+        await model.refresh(quietly: true)
+        XCTAssertEqual(model.people, .failed)
+        XCTAssertEqual(reads.count("people"), 1)
+    }
+
+    /// The first read began before the edit, so its answer is already old.
+    func testAnEditDuringTheFirstPeopleReadIsNotLost() async {
+        reads.add(1, title: "One", people: ["Speaker 2"])
+        let model = await loadedModel()
+        reads.hold("people")
+        let first = Task { await model.loadPeople() }
+        await reads.untilHeld("people")
+        reads.setPeople(1, ["Anna Smith"])
+        await model.refresh(peopleChanged: true)
+        reads.release("people")
+        await first.value
+        XCTAssertEqual(model.people, .names(["Anna Smith"]))
+    }
+
+    /// A first read brings everything, so a failed one waits for the Filter
+    /// window, also when it answers an edit: the next refreshes leave the error.
+    func testAFailedReadForAnEditDuringTheFirstPeopleReadIsNotRepeated() async {
+        reads.add(1, title: "One", people: ["Speaker 2"])
+        let model = await loadedModel()
+        reads.hold("people")
+        let first = Task { await model.loadPeople() }
+        await reads.untilHeld("people")
+        reads.setPeople(1, ["Anna Smith"])
+        reads.fail("people")
+        await model.refresh(peopleChanged: true)
+        reads.release("people")
+        await first.value
+        XCTAssertEqual(model.people, .failed)
+        let count = reads.count("people")
+
+        await model.refresh(quietly: true)
+        await model.refresh(quietly: true)
+        XCTAssertEqual(model.people, .failed)
+        XCTAssertEqual(reads.count("people"), count)
+
+        reads.recover()
+        await model.loadPeople()
+        XCTAssertEqual(model.people, .names(["Anna Smith"]))
+        await model.refresh(quietly: true)
+        XCTAssertEqual(reads.count("people"), count + 1)
     }
 
     func testOpeningFilterAgainShowsARenamedSpeaker() async {
