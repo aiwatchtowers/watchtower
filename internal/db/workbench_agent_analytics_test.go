@@ -92,3 +92,33 @@ func TestWorkbenchAgentConversations(t *testing.T) {
 		{RowID: b, SessionID: "ses_1", Current: true, FirstSeen: first},
 	}, got)
 }
+
+// A conversation the row came back to is replaced again by the next one: the
+// latest arrival counts, not the first.
+func TestWorkbenchAgentConversations_ReplacedAgain(t *testing.T) {
+	d := openTestDB(t)
+	wb, err := d.CreateWorkbench("acme", t.TempDir())
+	require.NoError(t, err)
+	res, err := d.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, agent_session_id) VALUES (?, 'opencode', 't', '/w', 'ses_a')`, wb)
+	require.NoError(t, err)
+	row, err := res.LastInsertId()
+	require.NoError(t, err)
+	first := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
+	for i, conv := range []string{"ses_a", "ses_b", "ses_a", "ses_c"} {
+		_, err = d.Exec(`UPDATE terminal_sessions SET agent_session_id = ? WHERE id = ?`, conv, row)
+		require.NoError(t, err)
+		if i != 2 {
+			_, err = d.Exec(`UPDATE terminal_session_agent_sessions SET first_seen_at = ? WHERE agent_session_id = ?`,
+				first.Add(time.Duration(i)*time.Minute).Format(time.RFC3339), conv)
+			require.NoError(t, err)
+		}
+	}
+	got, err := d.WorkbenchAgentConversations(wb, "opencode")
+	require.NoError(t, err)
+	at := map[string]time.Time{}
+	for _, c := range got {
+		at[c.SessionID] = c.ReplacedAt
+	}
+	last := first.Add(3 * time.Minute)
+	assert.Equal(t, map[string]time.Time{"ses_a": last, "ses_b": last, "ses_c": {}}, at)
+}

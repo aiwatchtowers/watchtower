@@ -105,7 +105,7 @@ func sessionsToImportStatus(p agentlog.AnalyticsPuller) string {
 			cursors["ses_0000"] = agentlogdb.AgentLogCursor{SessionID: "ses_0000", IdleAt: agentlogdb.CursorStamp(c.read)}
 		}
 		got := p.SessionsToImport([]db.AgentConversation{{RowID: 1, SessionID: "ses_0000", Current: true, State: c.state,
-			StateAt: analyticsIdle, FirstSeen: analyticsIdle.Add(-time.Hour)}}, cursors, func(int64) bool { return true })
+			StateAt: analyticsIdle, FirstSeen: analyticsIdle.Add(-time.Hour)}}, cursors, analyticsIdle, func(int64) bool { return true })
 		switch {
 		case (len(got) == 1) != c.want:
 			return fmt.Sprintf("%s: %d candidate(s)", c.name, len(got))

@@ -129,9 +129,10 @@ type AgentConversation struct {
 	State             string
 	StateAt, RunSince time.Time
 	FirstSeen         time.Time
-	// ReplacedAt is when the row's next conversation was first seen, zero for
-	// its newest one. The ledger keeps no visits: a conversation resumed and
-	// left again has the time of the first replacement.
+	// ReplacedAt is when the newest of the row's conversations that came after
+	// this one was first seen, zero for the newest itself. The ledger keeps no
+	// visits: a conversation resumed and left again for one the row already
+	// had is not seen as left again.
 	ReplacedAt time.Time
 }
 
@@ -141,7 +142,7 @@ type AgentConversation struct {
 func (db *DB) WorkbenchAgentConversations(workbenchID int64, kind string) ([]AgentConversation, error) {
 	rows, err := db.Query(`SELECT ts.id, a.agent_session_id, COALESCE(ts.agent_session_id, '') = a.agent_session_id,
 			COALESCE(ts.agent_state, ''), ts.agent_state_at, `+runStartExpr+`, a.first_seen_at,
-			(SELECT MIN(n.first_seen_at) FROM terminal_session_agent_sessions n
+			(SELECT MAX(n.first_seen_at) FROM terminal_session_agent_sessions n
 			 WHERE n.terminal_session_id = ts.id AND n.agent_session_id <> a.agent_session_id AND n.first_seen_at >= a.first_seen_at)
 		FROM terminal_session_agent_sessions a JOIN terminal_sessions ts ON ts.id = a.terminal_session_id
 		WHERE ts.project_id = ? AND ts.kind = ? AND a.agent_session_id <> ''

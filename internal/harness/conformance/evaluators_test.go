@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"watchtower/internal/agentlog"
 	"watchtower/internal/agentlogdb"
@@ -134,11 +135,11 @@ type puller struct {
 	swallows bool
 }
 
-func (p puller) SessionsToImport(rows []db.AgentConversation, cursors map[string]agentlogdb.AgentLogCursor, live func(int64) bool) []agentlog.ImportCandidate {
+func (p puller) SessionsToImport(rows []db.AgentConversation, cursors map[string]agentlogdb.AgentLogCursor, now time.Time, live func(int64) bool) []agentlog.ImportCandidate {
 	if p.pick != nil {
 		return p.pick(p.AnalyticsPuller, rows, cursors)
 	}
-	return p.AnalyticsPuller.SessionsToImport(rows, cursors, live)
+	return p.AnalyticsPuller.SessionsToImport(rows, cursors, now, live)
 }
 
 func (p puller) Import(ctx context.Context, r agentlog.ImportRequest) (*agentlog.ImportResult, error) {
@@ -169,7 +170,7 @@ func TestConformance_AnalyticsCellsCatchABrokenImporter(t *testing.T) {
 	}{
 		{"the working importer", puller{}, ""},
 		{"picks what it read", puller{pick: func(p agentlog.AnalyticsPuller, rows []db.AgentConversation, _ map[string]agentlogdb.AgentLogCursor) []agentlog.ImportCandidate {
-			return p.SessionsToImport(rows, nil, func(int64) bool { return true })
+			return p.SessionsToImport(rows, nil, analyticsIdle, func(int64) bool { return true })
 		}}, "analytics/sessions-to-import"},
 		{"ignores the cursor", puller{change: func(r *agentlog.ImportRequest) { r.Cursors = nil }}, "analytics/import-again"},
 		{"hides a failed export", puller{swallows: true}, "analytics/export-failure"},

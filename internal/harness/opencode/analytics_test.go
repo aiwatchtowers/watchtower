@@ -130,7 +130,7 @@ func (g *analyticsRig) exports(id string) int {
 
 func (g *analyticsRig) cursor(id string) agentlogdb.AgentLogCursor {
 	g.t.Helper()
-	all, err := g.al.AgentLogCursors(string(ID))
+	all, err := g.al.AgentLogCursors(string(ID), g.folder)
 	require.NoError(g.t, err)
 	return all[id]
 }
@@ -308,8 +308,8 @@ func TestOpenCodeAnalyticsCursorAfterIdle(t *testing.T) {
 	landed := idleAt.Add(time.Second) // before the import's own time
 	g.calls = func() { g.state(g.row, "waiting", landed) }
 	g.scan()
-	assert.Equal(t, agentlogdb.AgentLogCursor{Agent: "opencode", SessionID: feedConv, LastMessageID: "msg_3",
-		ImportedAt: agentlogdb.CursorStamp(g.now), IdleAt: agentlogdb.CursorStamp(idleAt)}, g.cursor(feedConv))
+	assert.Equal(t, agentlogdb.AgentLogCursor{Agent: "opencode", SessionID: feedConv, Folder: g.folder, LastMessageID: "msg_3",
+		ImportedAt: agentlogdb.CursorStamp(g.now), IdleAt: agentlogdb.CursorStamp(idleAt), Revision: 1}, g.cursor(feedConv))
 
 	g.calls = nil
 	g.answers(script(docOf(feedConv, "", userMsg("msg_1", 0), answerMsg("msg_2", 10), idleMsg("msg_3", 20, "succeeded"),
@@ -358,7 +358,7 @@ func TestOpenCodeAnalyticsSessionsToImport(t *testing.T) {
 				cursors["ses_1"] = agentlogdb.AgentLogCursor{IdleAt: agentlogdb.CursorStamp(tc.read)}
 			}
 			var got []time.Time
-			for _, c := range (module{}).SessionsToImport(tc.rows, cursors, func(int64) bool { return tc.live }) {
+			for _, c := range (module{}).SessionsToImport(tc.rows, cursors, idleAt, func(int64) bool { return tc.live }) {
 				assert.Equal(t, "ses_1", c.SessionID)
 				got = append(got, c.Stamp)
 			}
@@ -493,6 +493,7 @@ func TestOpenCodeAnalyticsRunningChildIsReadLater(t *testing.T) {
 	parent = append(parent, resultMsg("msg_4", "ses_0001", 41), answerMsg("msg_5", 42), idleMsg("msg_6", 50, "succeeded"))
 	g.answers(script(docOf(feedConv, "", parent...), docOf("ses_0001", feedConv, child...),
 		docOf("ses_0002", "ses_0001", userMsg("msg_1", 15), answerMsg("msg_2", 16), idleMsg("msg_3", 25, "succeeded"))))
+	g.state(g.row, "waiting", idleAt.Add(30*time.Second)) // the parent's turn after the result
 	g.scan()
 	assert.Equal(t, "msg_6", g.cursor(feedConv).LastMessageID)
 	assert.Equal(t, []string{"ses_0001|1|1", "ses_0002|2|1"},
@@ -692,7 +693,7 @@ func TestOpenCodeAnalyticsLostRaceWritesNothing(t *testing.T) {
 	g := newAnalyticsRig(t, script(docOf(feedConv, "", userMsg("msg_1", 0))))
 	g.calls = func() {
 		_, err := g.al.ApplyPulledBatch(agentlogdb.AgentLogBatch{}, agentlogdb.AgentLogCursor{},
-			agentlogdb.AgentLogCursor{Agent: "opencode", SessionID: feedConv, LastMessageID: "msg_7", IdleAt: agentlogdb.CursorStamp(idleAt)})
+			agentlogdb.AgentLogCursor{Agent: "opencode", SessionID: feedConv, Folder: g.folder, LastMessageID: "msg_7", IdleAt: agentlogdb.CursorStamp(idleAt)})
 		assert.NoError(t, err)
 	}
 	res := g.scan()

@@ -2,6 +2,7 @@ package opencode
 
 import (
 	"encoding/json"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"time"
@@ -63,7 +64,9 @@ type childRef struct {
 	finished  bool // the conversation has its result
 }
 
-func (d *exportDoc) setInfo(info exportInfo) {
+// setInfo is errFormat when the export does not say where the conversation
+// ran: that is no "another folder's", which would settle it for good.
+func (d *exportDoc) setInfo(info exportInfo) error {
 	d.id, d.parent = info.ID, info.ParentID
 	var loc struct {
 		Directory string `json:"directory"`
@@ -71,12 +74,16 @@ func (d *exportDoc) setInfo(info exportInfo) {
 	var times struct {
 		Updated int64 `json:"updated"`
 	}
-	// One of another shape stays empty: an empty folder is owned by no
-	// workbench, an empty name or time says nothing.
+	// One of another shape stays empty: no folder is refused here, no time
+	// by child, and an empty name says nothing.
 	_ = json.Unmarshal(info.Agent, &d.agent)
 	_ = json.Unmarshal(info.Location, &loc)
 	_ = json.Unmarshal(info.Time, &times)
 	d.dir, d.updated = loc.Directory, at(times.Updated)
+	if !filepath.IsAbs(d.dir) {
+		return errFormat
+	}
+	return nil
 }
 
 // after is where the messages after the one last read begin. When the
@@ -91,12 +98,51 @@ func (d *exportDoc) after(read string) (from int, last string) {
 	return 0, ""
 }
 
-// children are the sub-agents named in the messages at from and later, each as its
-// latest mention says.
-func (d *exportDoc) children(from int) []childRef {
+// slice is the end of the messages at from and later that make at most
+// maxRows rows (0: no bound), at least one of them.
+func (d *exportDoc) slice(from, maxRows int, root bool) int {
+	rows := 0
+	for i := from; i < len(d.messages); i++ {
+		rows += d.messages[i].rows(root)
+		if maxRows > 0 && rows > maxRows && i > from {
+			return i
+		}
+	}
+	return len(d.messages)
+}
+
+// rows is how many events and tool results the message becomes; a sub-agent
+// has no owner turns.
+func (m docMessage) rows(root bool) int {
+	n := 0
+	if m.trigger != "" && root {
+		n++
+	}
+	if m.isCall() {
+		n++
+	}
+	for _, t := range m.tools {
+		if n++; t.outcome != "" {
+			n++
+		}
+	}
+	return n
+}
+
+// isCall says the message is an answer of the model with a price or tokens.
+func (m docMessage) isCall() bool {
+	return m.kind == kindAssistant && (m.done || m.cost != nil) && (m.tokens != nil || m.cost != nil)
+}
+
+// children are the sub-agents named in the messages at from and later.
+func (d *exportDoc) children(from int) []childRef { return childrenOf(d.messages[from:]) }
+
+// childrenOf are the sub-agents named in messages, each as its latest mention
+// says.
+func childrenOf(messages []docMessage) []childRef {
 	var out []childRef
 	at := map[string]int{}
-	for _, m := range d.messages[from:] {
+	for _, m := range messages {
 		for _, r := range m.refs {
 			i, ok := at[r.id]
 			if !ok {
@@ -121,10 +167,14 @@ func (d *exportDoc) idleSince(at time.Time) bool {
 	return m.kind == "idle" && !m.created.Before(at)
 }
 
-// outcome is whether a sub-agent did its work; nil while it works.
+// outcome is whether a sub-agent did its work; nil while it works, and when
+// its idle does not say.
 func (d *exportDoc) outcome(ended func() bool) *bool {
 	ok := false
 	if n := len(d.messages); n > 0 && d.messages[n-1].kind == "idle" {
+		if d.messages[n-1].outcome == "" {
+			return nil
+		}
 		ok = d.messages[n-1].outcome == "succeeded"
 	} else if !ended() {
 		return nil
@@ -221,7 +271,9 @@ func (d *exportDoc) said(m *docMessage, msg message) {
 	case m.kind == "synthetic" || (!typed && strings.HasPrefix(msg.Text, resultOpen)):
 		m.trigger = "notification"
 		if child, agent, state, ok := msg.subagentResult(); ok {
-			m.refs = []childRef{{id: child, agent: agent, at: m.created, finished: state != "running"}}
+			_, attrs := msg.result()
+			said := first(msg.Metadata.State, attrs["state"]) != "" // the feed takes a missing state for completed
+			m.refs = []childRef{{id: child, agent: agent, at: m.created, finished: said && state != "running"}}
 		}
 	case !typed || strings.HasPrefix(strings.TrimSpace(msg.Text), briefPrefix):
 		m.trigger = "hook"

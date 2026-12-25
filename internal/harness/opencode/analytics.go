@@ -27,9 +27,15 @@ func (module) AnalyticsReport() harness.AnalyticsReport {
 	return harness.AnalyticsReport{PauseKeepsCache: true}
 }
 
+// childRetryEvery is how long a conversation that waits only for a sub-agent
+// at work is left alone while nothing says that anything changed. The
+// sub-agent's end is no idle of its row, so without a last look now and then
+// its rows would come only with the owner's next turn.
+const childRetryEvery = time.Hour
+
 // SessionsToImport is agentlog.AnalyticsPuller's choice of conversations.
 func (module) SessionsToImport(rows []db.AgentConversation, cursors map[string]agentlogdb.AgentLogCursor,
-	live func(int64) bool) []agentlog.ImportCandidate {
+	now time.Time, live func(int64) bool) []agentlog.ImportCandidate {
 	hasCurrent := map[int64]bool{}
 	for _, r := range rows {
 		hasCurrent[r.RowID] = hasCurrent[r.RowID] || r.Current
@@ -42,7 +48,8 @@ func (module) SessionsToImport(rows []db.AgentConversation, cursors map[string]a
 		}
 		stamp, working := settledAt(r, hasCurrent[r.RowID], live)
 		busy[r.SessionID] = busy[r.SessionID] || working
-		if agentlogdb.CursorStamp(stamp) <= cursors[r.SessionID].IdleAt || stamp.IsZero() {
+		cursor := cursors[r.SessionID]
+		if agentlogdb.CursorStamp(stamp) <= cursor.IdleAt || stamp.IsZero() || waits(cursor, stamp, now) && live(r.RowID) {
 			continue
 		}
 		c := agentlog.ImportCandidate{SessionID: r.SessionID, RowID: r.RowID, Stamp: stamp, RunSince: r.RunSince}
@@ -62,10 +69,20 @@ func (module) SessionsToImport(rows []db.AgentConversation, cursors map[string]a
 	return idle
 }
 
+// waits says that the conversation was read for stamp, less than
+// childRetryEvery ago, and that all that was missing is a sub-agent's end. A
+// clock set back does not make it wait longer.
+func waits(c agentlogdb.AgentLogCursor, stamp, now time.Time) bool {
+	since := now.Sub(agentlogdb.ParseCursorStamp(c.ImportedAt))
+	return c.WaitingAt == agentlogdb.CursorStamp(stamp) && since >= 0 && since < childRetryEvery
+}
+
 // settledAt is the moment up to which the conversation's row says it did all
 // it had to; working instead when it is doing something now. A row whose
 // program is gone keeps the state it died in, and a relaunch clears that
-// state, so its new run's start stands for what the last one left.
+// state, so its new run's start stands for what the last one left. A row that
+// never had a state (the plugin did not load) is read once as it runs, and
+// again when its program is gone: that is a moment after the start.
 func settledAt(r db.AgentConversation, rowHasCurrent bool, live func(int64) bool) (at time.Time, working bool) {
 	switch {
 	case !r.Current:
@@ -78,7 +95,11 @@ func settledAt(r db.AgentConversation, rowHasCurrent bool, live func(int64) bool
 		}
 		return at.Add(time.Second), false // the ledger keeps whole seconds
 	case r.State == "":
-		return later(r.RunSince, r.FirstSeen), false
+		at = later(r.RunSince, r.FirstSeen)
+		if !at.IsZero() && !live(r.RowID) {
+			at = at.Add(time.Millisecond)
+		}
+		return at, false
 	case r.State != "waiting" && live(r.RowID):
 		return time.Time{}, true
 	}
@@ -120,7 +141,7 @@ func importWith(ctx context.Context, exports *reader, r agentlog.ImportRequest) 
 		return nil, agentlog.ErrForeignFolder
 	}
 	im.home = doc.dir
-	if _, err := im.conversation(ctx, doc, lane{}, r.Cursors[r.SessionID].IdleAt, agentlogdb.CursorStamp(r.Stamp)); err != nil {
+	if _, err := im.conversation(ctx, doc, lane{}, agentlogdb.CursorStamp(r.Stamp), holdNone); err != nil {
 		return nil, err
 	}
 	return im.res, nil
@@ -134,9 +155,20 @@ type importer struct {
 	dir     string // the row's config folder
 	home    string // the folder the conversation ran in
 	seen    map[string]bool
-	tried   int // sub-agents exported
-	res     *agentlog.ImportResult
+	// spent: a sub-agent was read whose rows were not stored before, or a
+	// stored one with all below it. The next one is for the budget to allow.
+	spent bool
+	res   *agentlog.ImportResult
 }
+
+// hold is what keeps a conversation from being read to its end.
+type hold int
+
+const (
+	holdNone    hold = iota
+	holdWorking      // it, or a sub-agent below it, is still at work
+	holdBlocked      // a sub-agent failed or is left for the next scan
+)
 
 // lane is where a conversation's rows go: the zero one is the root's own,
 // a sub-agent's names it.
@@ -152,7 +184,9 @@ func (im *importer) export(ctx context.Context, id string) (*exportDoc, error) {
 	if err != nil {
 		return nil, err
 	}
-	doc.setInfo(info)
+	if err := doc.setInfo(info); err != nil {
+		return nil, err
+	}
 	for kind, n := range doc.unknown {
 		im.res.Unknown[kind] += n
 	}
@@ -161,100 +195,127 @@ func (im *importer) export(ctx context.Context, id string) (*exportDoc, error) {
 
 // conversation imports what doc has after its cursor: first the sub-agents
 // named there, so that the cursor never passes one whose rows are not in the
-// result. idle_at becomes settled when all of them were read to their end,
-// and stays was otherwise.
-func (im *importer) conversation(ctx context.Context, doc *exportDoc, l lane, was, settled string) (whole bool, err error) {
-	old := im.r.Cursors[doc.id].LastMessageID
-	from, last := doc.after(old)
-	held, err := im.children(ctx, doc, from, l.depth+1)
+// result. idle_at becomes settled when nothing holds the conversation, self
+// (what the caller knows of it) included, and stays as it was otherwise.
+func (im *importer) conversation(ctx context.Context, doc *exportDoc, l lane, settled string, self hold) (hold, error) {
+	old := im.r.Cursors[doc.id]
+	from, last := doc.after(old.LastMessageID)
+	held, why, err := im.children(ctx, doc, from, l.depth+1)
 	if err != nil {
-		return false, err
+		return holdBlocked, err
 	}
-	for _, m := range doc.messages[from:] {
-		if m.unfinished() || m.names(held) {
-			break
+	why = max(why, self)
+	passed := false // the cursor is at a message that stays before it
+	for {
+		to := doc.slice(from, im.r.MaxRows, l.child == "")
+		for _, m := range doc.messages[from:to] {
+			if passed = passed || m.unfinished() || m.names(held); !passed {
+				last = first(m.id, last)
+			}
 		}
-		last = first(m.id, last)
+		next := agentlogdb.AgentLogCursor{SessionID: doc.id, LastMessageID: last, IdleAt: old.IdleAt}
+		end := to == len(doc.messages)
+		switch {
+		case end && why == holdNone:
+			next.IdleAt = settled
+		case end && why == holdWorking:
+			next.WaitingAt = agentlogdb.CursorStamp(im.r.Stamp)
+		}
+		im.res.Conversations = append(im.res.Conversations, agentlog.ImportedConversation{Next: next, Batch: im.batch(doc, from, to, l)})
+		if end {
+			return why, nil
+		}
+		from = to
 	}
-	next := agentlogdb.AgentLogCursor{SessionID: doc.id, LastMessageID: last, IdleAt: settled}
-	if len(held) > 0 {
-		next.IdleAt = was
-	}
-	im.res.Conversations = append(im.res.Conversations, agentlog.ImportedConversation{Next: next, Batch: im.batch(doc, from, l)})
-	return len(held) == 0, nil
 }
 
 // children imports the sub-agents named in the messages at from and later, and returns
-// the ones the conversation still waits for: running, failed, or left for the
-// next scan. The error is ctx's.
-func (im *importer) children(ctx context.Context, doc *exportDoc, from, depth int) (held map[string]bool, err error) {
+// the ones the conversation still waits for, with the strongest reason. The
+// error is ctx's.
+func (im *importer) children(ctx context.Context, doc *exportDoc, from, depth int) (held map[string]bool, why hold, err error) {
 	refs := doc.children(from)
-	sort.SliceStable(refs, func(i, j int) bool { // one that always fails goes last
-		return im.r.Cursors[refs[i].id].ImportedAt < im.r.Cursors[refs[j].id].ImportedAt
+	if depth > sessionfeed.MaxSubagentDepth {
+		if len(refs) > 0 {
+			im.res.Unknown["subagent-too-deep"] += len(refs)
+		}
+		return nil, holdNone, nil
+	}
+	sort.SliceStable(refs, func(i, j int) bool {
+		a, b := im.r.Cursors[refs[i].id], im.r.Cursors[refs[j].id]
+		if (a.WaitingAt == "") != (b.WaitingAt == "") {
+			return a.WaitingAt == "" // one that only works on has the least to bring
+		}
+		return a.ImportedAt < b.ImportedAt // one that always fails goes last
 	})
 	held = map[string]bool{}
 	for _, ref := range refs {
-		if im.seen[ref.id] || depth > sessionfeed.MaxSubagentDepth || im.r.Cursors[ref.id].IdleAt > agentlogdb.CursorStamp(ref.at) {
+		if im.seen[ref.id] || im.r.Cursors[ref.id].IdleAt > agentlogdb.CursorStamp(ref.at) {
 			continue // read to its end after it was last named
 		}
-		if im.tried > 0 && im.r.Stop() {
-			im.res.Incomplete, held[ref.id] = true, true
+		if im.spent && im.r.Stop() {
+			im.res.Incomplete, held[ref.id], why = true, true, holdBlocked
 			continue
 		}
 		im.seen[ref.id] = true
-		im.tried++
-		read, err := im.child(ctx, doc.id, ref, depth)
+		// One stored before is only the way to those below it, which may use
+		// the export a spent budget still allows.
+		im.spent = im.spent || im.r.Cursors[ref.id].Revision == 0
+		got, err := im.child(ctx, doc.id, ref, depth)
+		im.spent = true
 		if ctx.Err() != nil {
-			return nil, ctx.Err()
+			return nil, holdBlocked, ctx.Err()
 		}
 		if err != nil {
 			im.res.Failures = append(im.res.Failures, agentlog.ImportFailure{SessionID: ref.id, Err: err})
+			got = holdBlocked
 		}
-		if err != nil || !read {
-			held[ref.id] = true
+		if got != holdNone {
+			held[ref.id], why = true, max(why, got)
 		}
 	}
-	return held, nil
+	return held, why, nil
 }
 
-// child imports one sub-agent; read says that nothing more of it is to come.
-func (im *importer) child(ctx context.Context, parent string, ref childRef, depth int) (read bool, err error) {
+// child imports one sub-agent; holdNone says that nothing more of it is to
+// come.
+func (im *importer) child(ctx context.Context, parent string, ref childRef, depth int) (hold, error) {
 	asked := im.r.Now() // what it writes from here on is not in the export
 	doc, err := im.export(ctx, ref.id)
 	switch {
 	case errors.Is(err, errNoSession):
 		im.res.Conversations = append(im.res.Conversations, agentlog.ImportedConversation{Next: agentlogdb.AgentLogCursor{
 			SessionID: ref.id, LastMessageID: im.r.Cursors[ref.id].LastMessageID, IdleAt: agentlogdb.CursorStamp(asked)}})
-		return true, nil
+		return holdNone, nil
 	case err != nil:
-		return false, err
+		return holdBlocked, err
+	case doc.parent == "" || doc.updated.IsZero():
+		return holdBlocked, errFormat // whose it is, or whether it still runs, is not said
 	case doc.parent != parent:
-		return true, nil // another conversation's: nothing of it is stored
+		return holdNone, nil // another conversation's: nothing of it is stored
 	}
-	ended := doc.idleSince(ref.at) || ref.finished || doc.updated.Before(im.r.RunSince) || im.r.Ended()
-	was := im.r.Cursors[ref.id].IdleAt
-	settled := was
-	if ended {
-		settled = agentlogdb.CursorStamp(asked)
+	self := holdWorking
+	if doc.idleSince(ref.at) || ref.finished || doc.updated.Before(im.r.RunSince) || im.r.Ended() {
+		self = holdNone
 	}
 	l := lane{child: ref.id, kind: programName(first(doc.agent, ref.agent)), depth: depth}
-	whole, err := im.conversation(ctx, doc, l, was, settled)
-	return whole && ended, err
+	return im.conversation(ctx, doc, l, agentlogdb.CursorStamp(asked), self)
 }
 
-// batch is the rows of doc's messages at from and later. Everything in it is keyed
+// batch is the rows of doc's messages from up to to. Everything in it is keyed
 // by ids, so a message mapped again writes the same rows.
-func (im *importer) batch(doc *exportDoc, from int, l lane) agentlogdb.AgentLogBatch {
+func (im *importer) batch(doc *exportDoc, from, to int, l lane) agentlogdb.AgentLogBatch {
 	b := &batch{im: im, doc: doc, lane: l, session: im.r.SessionID}
 	b.out.Lane = l.child
-	for i, m := range doc.messages[from:] {
+	for i, m := range doc.messages[from:to] {
 		b.message(from+i, m)
 	}
-	for _, ref := range doc.children(from) {
-		b.out.Subagents = append(b.out.Subagents, agentlogdb.AgentSubagent{SessionUUID: b.session, AgentID: ref.id,
-			AgentType: programName(ref.agent), Depth: l.depth + 1, SpawnLink: true})
+	if b.linksChildren() {
+		for _, ref := range childrenOf(doc.messages[from:to]) {
+			b.out.Subagents = append(b.out.Subagents, agentlogdb.AgentSubagent{SessionUUID: b.session, AgentID: ref.id,
+				AgentType: programName(ref.agent), Depth: l.depth + 1, SpawnLink: true})
+		}
 	}
-	if l.child != "" {
+	if l.child != "" && to == len(doc.messages) {
 		b.out.Subagents = append(b.out.Subagents, agentlogdb.AgentSubagent{SessionUUID: b.session, AgentID: l.child,
 			AgentType: l.kind, Depth: l.depth, Finished: doc.outcome(im.r.Ended)})
 	}
@@ -280,6 +341,9 @@ func (b *batch) ref(id string) string { return source(b.doc.id) + "/" + id }
 
 func source(id string) string { return string(ID) + ":" + id }
 
+// linksChildren is false at the depth where sub-agents are counted, not read.
+func (b *batch) linksChildren() bool { return b.lane.depth < sessionfeed.MaxSubagentDepth }
+
 func (b *batch) add(i int, at time.Time, e agentlogdb.AgentLogEvent) {
 	e.SessionUUID, e.TS = b.session, at.Format(analyticsTime)
 	e.AgentID, e.IsSidechain = b.lane.child, b.lane.child != ""
@@ -294,7 +358,7 @@ func (b *batch) message(i int, m docMessage) {
 	if m.kind != kindAssistant {
 		return
 	}
-	if (m.done || m.cost != nil) && (m.tokens != nil || m.cost != nil) {
+	if m.isCall() {
 		b.call(i, m)
 	}
 	for _, t := range m.tools {
@@ -333,7 +397,7 @@ func (b *batch) tool(i int, t docTool) {
 	use := b.ref(t.id)
 	e := agentlogdb.AgentLogEvent{Key: "tool:" + use, Kind: "tool", Name: t.name, Target: b.target(t), Outcome: "pending"}
 	b.add(i, t.at, e)
-	if t.child != "" {
+	if t.child != "" && b.linksChildren() {
 		b.out.Spawns = append(b.out.Spawns, agentlogdb.AgentSpawn{Key: e.Key, AgentID: t.child})
 	}
 	if t.outcome != "" {

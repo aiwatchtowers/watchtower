@@ -568,6 +568,25 @@ func (d *DB) AgentLogSessionFolder(sessionUUID string) (string, bool, error) {
 	return folder, err == nil, err
 }
 
+// AgentLogSessionFolders returns the folder each stored session of agent was
+// matched to, by session id.
+func (d *DB) AgentLogSessionFolders(agent string) (map[string]string, error) {
+	out := map[string]string{}
+	err := d.agentLogRows(`SELECT session_uuid, folder_path FROM agent_log_sessions WHERE agent = ?`, []any{agent},
+		func(r *sql.Rows) error {
+			var session, folder string
+			if err := r.Scan(&session, &folder); err != nil {
+				return err
+			}
+			out[session] = folder
+			return nil
+		})
+	if err != nil {
+		return nil, fmt.Errorf("listing the folders of %s sessions: %w", agent, err)
+	}
+	return out, nil
+}
+
 // CodexResumeState is what a codex rollout read that starts past offset 0
 // needs from the stored session: its model and its home working directory
 // ("" for both when the session is not stored).

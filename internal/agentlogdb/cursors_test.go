@@ -32,7 +32,7 @@ func pulledBatch(key string, cost float64) AgentLogBatch {
 }
 
 func cursorAt(msg string, idle time.Time) AgentLogCursor {
-	return AgentLogCursor{Agent: pulledAgent, SessionID: "ses_1", LastMessageID: msg, ImportedAt: CursorStamp(idle.Add(time.Second)), IdleAt: CursorStamp(idle)}
+	return AgentLogCursor{Agent: pulledAgent, SessionID: "ses_1", Folder: "/work", LastMessageID: msg, ImportedAt: CursorStamp(idle.Add(time.Second)), IdleAt: CursorStamp(idle), Revision: 1}
 }
 
 func eventCount(t *testing.T, d *DB) (n int) {
@@ -53,7 +53,7 @@ func TestApplyPulledBatch_LoserWritesNothing(t *testing.T) {
 	require.NoError(t, err)
 	assert.False(t, lost)
 	assert.Equal(t, 1, eventCount(t, d))
-	cs, err := d.AgentLogCursors(pulledAgent)
+	cs, err := d.AgentLogCursors(pulledAgent, "/work")
 	require.NoError(t, err)
 	assert.Equal(t, map[string]AgentLogCursor{"ses_1": cursorAt("m1", idle)}, cs)
 
@@ -71,7 +71,7 @@ func TestApplyPulledBatch_FailedRowKeepsCursor(t *testing.T) {
 	b.Events[0].SessionUUID = "ses_unknown" // refused by the foreign key
 	_, err := d.ApplyPulledBatch(b, AgentLogCursor{}, cursorAt("m1", time.Unix(1, 0)))
 	require.Error(t, err)
-	cs, err := d.AgentLogCursors(pulledAgent)
+	cs, err := d.AgentLogCursors(pulledAgent, "/work")
 	require.NoError(t, err)
 	assert.Empty(t, cs)
 }
@@ -79,16 +79,70 @@ func TestApplyPulledBatch_FailedRowKeepsCursor(t *testing.T) {
 func TestTouchAgentLogCursor_MovesOnlyTheAttempt(t *testing.T) {
 	d := openPulled(t)
 	idle := time.Date(2026, 12, 1, 10, 1, 0, 0, time.UTC)
-	require.NoError(t, d.TouchAgentLogCursor(pulledAgent, "ses_1", "2026-12-01T09:00:00.000Z"))
-	won, err := d.ApplyPulledBatch(pulledBatch("a", 0), AgentLogCursor{}, cursorAt("m1", idle))
+	require.NoError(t, d.TouchAgentLogCursor(pulledAgent, "ses_1", "/work", "2026-12-01T09:00:00.000Z"))
+	cs, err := d.AgentLogCursors(pulledAgent, "/work")
+	require.NoError(t, err)
+	require.Equal(t, int64(1), cs["ses_1"].Revision)
+	next := cursorAt("m1", idle)
+	next.WaitingAt = "2026-12-01T10:00:00.000Z"
+	won, err := d.ApplyPulledBatch(pulledBatch("a", 0), cs["ses_1"], next)
 	require.NoError(t, err)
 	assert.True(t, won, "a touched conversation is still at its start")
-	require.NoError(t, d.TouchAgentLogCursor(pulledAgent, "ses_1", "2026-12-02T09:00:00.000Z"))
-	cs, err := d.AgentLogCursors(pulledAgent)
+	require.NoError(t, d.TouchAgentLogCursor(pulledAgent, "ses_1", "/work", "2026-12-02T09:00:00.000Z"))
+	cs, err = d.AgentLogCursors(pulledAgent, "/work")
 	require.NoError(t, err)
 	want := cursorAt("m1", idle)
-	want.ImportedAt = "2026-12-02T09:00:00.000Z"
+	want.ImportedAt, want.Revision = "2026-12-02T09:00:00.000Z", 3
 	assert.Equal(t, want, cs["ses_1"])
+}
+
+// A write that leaves every other column as it was still counts: whoever read
+// the cursor before it writes nothing.
+func TestApplyPulledBatch_RevisionIsWhatIsCompared(t *testing.T) {
+	d := openPulled(t)
+	at := cursorAt("m1", time.Unix(1, 0))
+	for i, write := range []func() error{
+		func() error { _, err := d.ApplyPulledBatch(pulledBatch("a", 0), at, at); return err },
+		func() error { return d.TouchAgentLogCursor(pulledAgent, "ses_1", "/work", at.ImportedAt) },
+	} {
+		_, err := d.Exec(`DELETE FROM agent_log_cursors`)
+		require.NoError(t, err)
+		_, err = d.ApplyPulledBatch(pulledBatch("a", 0), AgentLogCursor{}, at)
+		require.NoError(t, err)
+		require.NoError(t, write())
+		won, err := d.ApplyPulledBatch(pulledBatch("b", 0), at, at)
+		require.NoError(t, err)
+		assert.False(t, won, "write %d", i)
+	}
+	assert.Equal(t, 1, eventCount(t, d))
+}
+
+// Two workbenches that meet the same conversation each have a cursor of it.
+func TestAgentLogCursors_PerFolder(t *testing.T) {
+	d := openPulled(t)
+	own, other := cursorAt("m1", time.Unix(1, 0)), cursorAt("", time.Unix(9, 0))
+	other.Folder = "/other"
+	for _, next := range []AgentLogCursor{own, other} {
+		won, err := d.ApplyPulledBatch(AgentLogBatch{}, AgentLogCursor{}, next)
+		require.NoError(t, err)
+		assert.True(t, won)
+	}
+	require.NoError(t, d.TouchAgentLogCursor(pulledAgent, "ses_1", "/other", "x"))
+	cs, err := d.AgentLogCursors(pulledAgent, "/work")
+	require.NoError(t, err)
+	assert.Equal(t, map[string]AgentLogCursor{"ses_1": own}, cs)
+}
+
+func TestAgentLogSessionFolders(t *testing.T) {
+	d := openPulled(t)
+	_, err := d.ApplyPulledBatch(pulledBatch("a", 0), AgentLogCursor{}, cursorAt("m1", time.Unix(1, 0)))
+	require.NoError(t, err)
+	got, err := d.AgentLogSessionFolders(pulledAgent)
+	require.NoError(t, err)
+	assert.Equal(t, map[string]string{"ses_1": "/work"}, got)
+	got, err = d.AgentLogSessionFolders("claude")
+	require.NoError(t, err)
+	assert.Empty(t, got)
 }
 
 // The agent's own cost, 0 included, survives every price table version and

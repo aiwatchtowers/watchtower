@@ -20,9 +20,11 @@ import (
 type AnalyticsPuller interface {
 	// SessionsToImport picks the conversations that have something to read:
 	// idle ones whose idle is newer than the cursor's idle_at, and ones that
-	// ended or were replaced since. live says whether a row's program runs
-	// now; it is asked only when the answer matters.
-	SessionsToImport(rows []db.AgentConversation, cursors map[string]agentlogdb.AgentLogCursor, live func(rowID int64) bool) []ImportCandidate
+	// ended or were replaced since. One that waits only for a sub-agent still
+	// at work (the cursor's waiting_at) is left alone for a while. live says
+	// whether a row's program runs now; it is asked only when the answer
+	// matters.
+	SessionsToImport(rows []db.AgentConversation, cursors map[string]agentlogdb.AgentLogCursor, now time.Time, live func(rowID int64) bool) []ImportCandidate
 	// Import exports one conversation, with the sub-agent conversations it
 	// started, and maps what comes after their cursors. It opens no
 	// transaction and writes nothing. Its errors are shown: they name no path
@@ -46,7 +48,7 @@ type ImportRequest struct {
 	ImportCandidate
 	Env     harness.Env
 	Main    *db.DB                               // watchtower.db, read only
-	Cursors map[string]agentlogdb.AgentLogCursor // every cursor of the agent, by conversation id
+	Cursors map[string]agentlogdb.AgentLogCursor // the workbench's cursors of the agent, by conversation id
 	Folder  string                               // the workbench folder tool targets are relative to
 	// Owns says whether a conversation that ran in dir belongs to the
 	// workbench (AGENTLOG-04).
@@ -58,12 +60,17 @@ type ImportRequest struct {
 	// during one.
 	Stop func() bool
 	Now  func() time.Time
+	// MaxRows bounds one ImportedConversation, which is one transaction; 0 is
+	// no bound. A single message with more rows is still stored whole.
+	MaxRows int
 }
 
 // ImportResult is what one Import read.
 type ImportResult struct {
 	// Conversations are in the order to store: a sub-agent before the
-	// conversation that started it, which comes last.
+	// conversation that started it, which comes last. A long one is several
+	// in a row, cut between messages, each with its own cursor; only the last
+	// of them moves idle_at.
 	Conversations []ImportedConversation
 	Unknown       map[string]int // message types the module does not know
 	// Failures are the sub-agents whose export failed; what else was read is
@@ -79,8 +86,8 @@ type ImportFailure struct {
 }
 
 // ImportedConversation is one conversation's rows and where its cursor goes.
-// Next has the conversation's id, its last message and idle_at; Scan fills
-// the rest. A batch without rows only moves the cursor.
+// Next has the conversation's id, its last message, idle_at and waiting_at;
+// Scan fills the rest. A batch without rows only moves the cursor.
 type ImportedConversation struct {
 	Next  agentlogdb.AgentLogCursor
 	Batch agentlogdb.AgentLogBatch
@@ -143,13 +150,13 @@ func (p *pulledScan) module(ctx context.Context, h harness.Harness) error {
 	if err != nil || len(rows) == 0 {
 		return err
 	}
-	cursors, err := p.st.al.AgentLogCursors(agent)
+	cursors, err := p.st.al.AgentLogCursors(agent, p.wb.FolderPath)
 	if err != nil {
 		return err
 	}
 	puller, _ := harness.As[AnalyticsPuller](h)
 	live := func(rowID int64) bool { return p.isLive(ctx, rowID) }
-	todo := puller.SessionsToImport(rows, cursors, live)
+	todo := puller.SessionsToImport(rows, cursors, p.o.Now(), live)
 	sort.SliceStable(todo, func(i, j int) bool {
 		return cursors[todo[i].SessionID].ImportedAt < cursors[todo[j].SessionID].ImportedAt
 	})
@@ -162,7 +169,7 @@ func (p *pulledScan) module(ctx context.Context, h harness.Harness) error {
 			return err
 		}
 	}
-	return p.countSessions(rows)
+	return p.countSessions(agent, rows)
 }
 
 // conversation imports one candidate. Only a failure of agentlog.db's own
@@ -175,7 +182,7 @@ func (p *pulledScan) conversation(ctx context.Context, puller AnalyticsPuller, a
 	}
 	got, err := puller.Import(ctx, ImportRequest{ImportCandidate: c, Env: p.o.Env, Main: p.st.main, Cursors: cursors,
 		Folder: p.wb.FolderPath, Owns: owns, Ended: func() bool { return !p.isLive(ctx, c.RowID) },
-		Stop: p.stop, Now: p.o.Now})
+		Stop: p.stop, Now: p.o.Now, MaxRows: batchRows})
 	if ctx.Err() != nil {
 		p.res.Incomplete = true
 		return nil //nolint:nilerr // the scan was stopped, the conversation did not fail
@@ -187,11 +194,11 @@ func (p *pulledScan) conversation(ctx context.Context, puller AnalyticsPuller, a
 	}
 	if err != nil {
 		p.res.fail(&pulledFailure{agent: agent, session: c.SessionID, err: err})
-		return p.st.al.TouchAgentLogCursor(agent, c.SessionID, agentlogdb.CursorStamp(p.o.Now()))
+		return p.touch(agent, c.SessionID, cursors)
 	}
 	for _, f := range got.Failures {
 		p.res.fail(&pulledFailure{agent: agent, session: f.SessionID, err: f.Err})
-		if err := p.st.al.TouchAgentLogCursor(agent, f.SessionID, agentlogdb.CursorStamp(p.o.Now())); err != nil {
+		if err := p.touch(agent, f.SessionID, cursors); err != nil {
 			return err
 		}
 	}
@@ -200,10 +207,14 @@ func (p *pulledScan) conversation(ctx context.Context, puller AnalyticsPuller, a
 		p.res.UnknownRecords[agent+":"+safeKind(kind)] += n
 	}
 	for _, conv := range got.Conversations {
+		if ctx.Err() != nil {
+			p.res.Incomplete = true
+			return nil //nolint:nilerr // what is stored stands, the next scan goes on from it
+		}
 		stored, err := p.apply(agent, c, conv, cursors)
 		if err != nil {
 			p.res.fail(&pulledFailure{agent: agent, session: conv.Next.SessionID, err: err})
-			return p.st.al.TouchAgentLogCursor(agent, c.SessionID, agentlogdb.CursorStamp(p.o.Now()))
+			return p.touch(agent, c.SessionID, cursors)
 		}
 		if !stored {
 			return nil // another scan read it meanwhile: its rows and its cursor stand
@@ -212,15 +223,29 @@ func (p *pulledScan) conversation(ctx context.Context, puller AnalyticsPuller, a
 	return nil
 }
 
+// touch records a failed attempt.
+func (p *pulledScan) touch(agent, session string, cursors map[string]agentlogdb.AgentLogCursor) error {
+	at := agentlogdb.CursorStamp(p.o.Now())
+	if err := p.st.al.TouchAgentLogCursor(agent, session, p.wb.FolderPath, at); err != nil {
+		return err
+	}
+	c := cursors[session]
+	c.Agent, c.SessionID, c.Folder, c.ImportedAt, c.WaitingAt = agent, session, p.wb.FolderPath, at, ""
+	c.Revision++
+	cursors[session] = c
+	return nil
+}
+
 // apply stores one conversation's rows together with its cursor.
 func (p *pulledScan) apply(agent string, c ImportCandidate, conv ImportedConversation, cursors map[string]agentlogdb.AgentLogCursor) (bool, error) {
-	next := conv.Next
-	next.Agent, next.ImportedAt = agent, agentlogdb.CursorStamp(p.o.Now())
+	next, old := conv.Next, cursors[conv.Next.SessionID]
+	next.Agent, next.Folder, next.ImportedAt = agent, p.wb.FolderPath, agentlogdb.CursorStamp(p.o.Now())
+	next.Revision = old.Revision + 1
 	for i := range conv.Batch.Sessions {
 		s := &conv.Batch.Sessions[i]
 		s.Agent, s.FolderPath, s.ProjectID, s.TerminalSessionID = agent, p.wb.FolderPath, &p.wb.ID, &c.RowID
 	}
-	stored, err := p.st.al.ApplyPulledBatch(conv.Batch, cursors[next.SessionID], next)
+	stored, err := p.st.al.ApplyPulledBatch(conv.Batch, old, next)
 	if err != nil || !stored {
 		return false, err
 	}
@@ -247,11 +272,23 @@ func (p *pulledScan) owns(session string) (func(dir string) bool, error) {
 	}, nil
 }
 
-// isLive asks the session host once per scan. When it cannot say, every row
-// counts as running: nothing is taken for ended by mistake.
+// liveRowsTimeout bounds the question to the session host, which answers from
+// memory: one that takes the connection and stays silent must not stop the
+// daemon's phase.
+const liveRowsTimeout = 10 * time.Second
+
+// boundLiveRows is a variable so that a test need not wait for the timeout.
+var boundLiveRows = func(ctx context.Context) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(ctx, liveRowsTimeout)
+}
+
+// isLive asks the session host once per scan. When it cannot say, or not in
+// time, every row counts as running: nothing is taken for ended by mistake.
 func (p *pulledScan) isLive(ctx context.Context, rowID int64) bool {
 	if !p.liveAsked && p.o.LiveRows != nil {
-		live, err := p.o.LiveRows(ctx)
+		asking, cancel := boundLiveRows(ctx)
+		live, err := p.o.LiveRows(asking)
+		cancel()
 		switch {
 		case err != nil && ctx.Err() == nil:
 			p.res.fail(errLiveRows)
@@ -268,17 +305,14 @@ func (p *pulledScan) isLive(ctx context.Context, rowID int64) bool {
 var errLiveRows = errors.New("the session host does not say which sessions run")
 
 // countSessions adds the conversations stored for this workbench.
-func (p *pulledScan) countSessions(rows []db.AgentConversation) error {
-	seen := map[string]bool{}
+func (p *pulledScan) countSessions(agent string, rows []db.AgentConversation) error {
+	folders, err := p.st.al.AgentLogSessionFolders(agent)
+	if err != nil {
+		return err
+	}
 	for _, r := range rows {
-		if seen[r.SessionID] {
-			continue
-		}
-		seen[r.SessionID] = true
-		folder, ok, err := p.st.al.AgentLogSessionFolder(r.SessionID)
-		if err != nil {
-			return err
-		}
+		folder, ok := folders[r.SessionID]
+		delete(folders, r.SessionID) // a conversation of two rows counts once
 		if ok && equalFold(folder, p.wb.FolderPath) {
 			p.res.Sessions++
 		}

@@ -1,7 +1,7 @@
 agent_log_context_parts
 agent_log_cursors
-  agent=opencode  session_id=ses_0000  last_message_id=msg_0010  imported_at=2027-01-01T10:01:00.000Z  idle_at=2027-01-01T10:00:00.000Z
-  agent=opencode  session_id=ses_0001  last_message_id=msg_0003  imported_at=2027-01-01T10:01:00.000Z  idle_at=2027-01-01T10:01:00.000Z
+  agent=opencode  session_id=ses_0000  folder_path=$FOLDER  last_message_id=msg_0010  imported_at=2027-01-01T10:01:00.000Z  idle_at=2027-01-01T10:00:00.000Z  revision=1
+  agent=opencode  session_id=ses_0001  folder_path=$FOLDER  last_message_id=msg_0003  imported_at=2027-01-01T10:01:00.000Z  idle_at=2027-01-01T10:01:00.000Z  revision=1
 agent_log_daily
 agent_log_disk_snapshots
 agent_log_events

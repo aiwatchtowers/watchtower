@@ -4,6 +4,9 @@ import (
 	"context"
 	"errors"
 	"io/fs"
+	"net"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -13,6 +16,7 @@ import (
 	"watchtower/internal/agentlogdb"
 	"watchtower/internal/db"
 	"watchtower/internal/harness"
+	"watchtower/internal/sessionhost"
 )
 
 const pulledAgent = "pulled-agent"
@@ -29,7 +33,7 @@ func (fakePuller) Info() harness.Info   { return harness.Info{Label: "Pulled", D
 func (fakePuller) Setup() harness.Setup { return nil }
 func (fakePuller) Caps() harness.Caps   { return harness.Caps{} }
 
-func (fakePuller) SessionsToImport(rows []db.AgentConversation, cursors map[string]agentlogdb.AgentLogCursor, live func(int64) bool) []ImportCandidate {
+func (fakePuller) SessionsToImport(rows []db.AgentConversation, cursors map[string]agentlogdb.AgentLogCursor, _ time.Time, live func(int64) bool) []ImportCandidate {
 	var out []ImportCandidate
 	for _, r := range rows {
 		if (r.State == "waiting" || !live(r.RowID)) && cursors[r.SessionID].IdleAt == "" {
@@ -90,7 +94,7 @@ func (f *fixture) pull(ctx context.Context, change func(*Options)) *Result {
 
 func (f *fixture) pulledCursors() map[string]agentlogdb.AgentLogCursor {
 	f.t.Helper()
-	all, err := f.al.AgentLogCursors(pulledAgent)
+	all, err := f.al.AgentLogCursors(pulledAgent, f.folder)
 	require.NoError(f.t, err)
 	return all
 }
@@ -182,7 +186,7 @@ func TestScan_PulledLosesRaceWritesNothing(t *testing.T) {
 	f := newFixture(t)
 	f.pulled(func(r ImportRequest) (*ImportResult, error) {
 		_, err := f.al.ApplyPulledBatch(agentlogdb.AgentLogBatch{}, agentlogdb.AgentLogCursor{},
-			agentlogdb.AgentLogCursor{Agent: pulledAgent, SessionID: r.SessionID, LastMessageID: "other", IdleAt: "x"})
+			agentlogdb.AgentLogCursor{Agent: pulledAgent, SessionID: r.SessionID, Folder: f.folder, LastMessageID: "other", IdleAt: "x"})
 		return nil, err
 	})
 	f.pulledRow("s1", "waiting")
@@ -286,4 +290,105 @@ func TestScan_PulledSubagentFailureAndUnknownKinds(t *testing.T) {
 	assert.True(t, res.Incomplete)
 	assert.Equal(t, map[string]int{"pulled-agent:new-kind": 2, "pulled-agent:other": 1}, res.UnknownRecords)
 	assert.NotEmpty(t, f.pulledCursors()["child"].ImportedAt)
+}
+
+// A session host that takes the connection and never answers is one that does
+// not say what runs: the scan goes on without it.
+func TestScan_PulledSilentSessionHost(t *testing.T) {
+	f := newFixture(t)
+	asked := f.pulled(nil)
+	f.pulledRow("s1", "working")
+	f.pulledRow("s2", "waiting")
+
+	dir, err := os.MkdirTemp("/tmp", "wt-host") // a socket's path is at most 104 bytes
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	socket := filepath.Join(dir, "s.sock")
+	t.Setenv(sessionhost.SocketEnv, socket)
+	l, err := net.Listen("unix", socket)
+	require.NoError(t, err)
+	accepted := make(chan struct{})
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		var held []net.Conn
+		for {
+			c, err := l.Accept()
+			if err != nil {
+				for _, c := range held {
+					_ = c.Close()
+				}
+				return
+			}
+			if held = append(held, c); len(held) == 1 {
+				close(accepted)
+			}
+		}
+	}()
+	t.Cleanup(func() { _ = l.Close(); <-done })
+
+	old := boundLiveRows
+	t.Cleanup(func() { boundLiveRows = old })
+	boundLiveRows = func(ctx context.Context) (context.Context, context.CancelFunc) {
+		ctx, cancel := old(ctx)
+		until, ok := ctx.Deadline()
+		assert.True(t, ok)
+		assert.LessOrEqual(t, time.Until(until), liveRowsTimeout)
+		go func() { <-accepted; cancel() }() // the timeout, without the wait
+		return ctx, cancel
+	}
+	res := f.pull(t.Context(), func(o *Options) { o.LiveRows = sessionhost.LiveRows(filepath.Join(dir, "watchtower.db")) })
+	assert.Equal(t, []string{"s2"}, *asked, "s1 may still run")
+	assert.Equal(t, 1, res.FailedFiles)
+	assert.ErrorIs(t, res.FirstFailure, errLiveRows)
+	assert.False(t, res.Incomplete)
+}
+
+// A daemon that quits between two slices leaves the stored one, with its
+// cursor.
+func TestScan_PulledStoppedBetweenSlices(t *testing.T) {
+	f := newFixture(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	read := false
+	f.pulled(func(r ImportRequest) (*ImportResult, error) {
+		read = true
+		assert.Equal(t, batchRows, r.MaxRows)
+		first, last := pulledTurn(r), pulledTurn(r)
+		first.Next.LastMessageID, first.Next.IdleAt = "m0", ""
+		last.Batch.Events[0].Key = "owner_turn:last"
+		return &ImportResult{Conversations: []ImportedConversation{first, last}}, nil
+	})
+	f.pulledRow("s1", "waiting")
+	res, _ := Scan(ctx, f.d, f.al, f.wb, Options{ClaudeDir: f.claude, CodexHome: f.codex, Now: func() time.Time {
+		if read {
+			cancel() // the first slice asks for its time
+		}
+		return time.Now()
+	}})
+	require.NotNil(t, res)
+	assert.True(t, res.Incomplete)
+	assert.Zero(t, res.FailedFiles)
+	assert.Equal(t, 1, res.EventsWritten)
+	assert.Equal(t, "m0", f.pulledCursors()["s1"].LastMessageID)
+	assert.Empty(t, f.pulledCursors()["s1"].IdleAt)
+}
+
+// A conversation of two rows counts once, one stored for another folder or
+// not at all does not count.
+func TestScan_PulledSessionsCounted(t *testing.T) {
+	f := newFixture(t)
+	f.pulled(func(r ImportRequest) (*ImportResult, error) {
+		if r.SessionID == "s3" {
+			return nil, ErrNoSuchSession
+		}
+		return nil, nil
+	})
+	for _, s := range []string{"s1", "s1", "s2", "s3"} {
+		f.pulledRow(s, "waiting")
+	}
+	f.pull(t.Context(), nil)
+	_, err := f.al.Exec(`UPDATE agent_log_sessions SET folder_path = '/elsewhere' WHERE session_uuid = 's2'`)
+	require.NoError(t, err)
+	assert.Equal(t, 1, f.pull(t.Context(), nil).Sessions)
 }

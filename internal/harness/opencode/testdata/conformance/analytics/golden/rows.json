@@ -3,9 +3,12 @@
     "Next": {
       "Agent": "",
       "SessionID": "ses_0001",
+      "Folder": "",
       "LastMessageID": "msg_0003",
       "ImportedAt": "",
-      "IdleAt": "2027-01-01T10:00:00.000Z"
+      "IdleAt": "2027-01-01T10:00:00.000Z",
+      "WaitingAt": "",
+      "Revision": 0
     },
     "Batch": {
       "File": {
@@ -193,9 +196,12 @@
     "Next": {
       "Agent": "",
       "SessionID": "ses_0000",
+      "Folder": "",
       "LastMessageID": "msg_0010",
       "ImportedAt": "",
-      "IdleAt": "2027-01-01T10:00:00.000Z"
+      "IdleAt": "2027-01-01T10:00:00.000Z",
+      "WaitingAt": "",
+      "Revision": 0
     },
     "Batch": {
       "File": {
