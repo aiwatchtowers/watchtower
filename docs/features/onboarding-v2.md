@@ -242,17 +242,22 @@ Watchtower becoming the active app) writes nothing, drops the stale result and
 an older tap, and checks the new provider; the owner then presses Continue
 again. The same comparison runs once more after Continue's own CLI steps, right
 before the goals are saved. A tap made after the change wins, also while that
-check runs and also when Settings moved to Ollama or an unknown id, unless the
-tapped agent is not ready and the configured one passed
-(then the configured one stays and nothing is written). A change during the
-check runs one more. A sign-in belongs to the agent it was opened for: a change
-of the selection, whoever makes it, resets it and stops its terminal. Ollama or
-an unknown id set under the step
-never traps the owner: when its test passes, Continue goes on with it, and when
-it fails, the tiles come back with a ready agent preselected as on a first
-check. One window stays open: a Settings write that lands inside Continue's own
-`config set ai.provider` call is overwritten by it (the last write of the file
-wins); a later one is caught by the second comparison.
+check runs and also when Settings moved to Ollama, unless the tapped agent is
+not ready and the configured one passed (then the configured one stays and
+nothing is written). A change during the check runs one more. A sign-in belongs
+to the agent it was opened for: a change of the selection, whoever makes it,
+resets it and stops its terminal. When Settings moves to the agent already
+selected, the selection does not change, so its sign-in stays open. Ollama set
+under the step never traps the owner: when its test passes, Continue goes on
+with it, and when it fails, the tiles come back with a ready agent preselected
+as on a first check. An id Watchtower does not know has no such way out: it
+comes from a hand edit of `config.yaml` or from another version (`config set`
+refuses it), Go's `config.Load` then refuses the whole file, so `ai test` and
+every tile's `ai which` fail and Continue stays blocked, with nothing written,
+until the file is fixed (repair from the step: #3586). One window stays open: a
+Settings write that lands inside Continue's own `config set ai.provider` call is
+overwritten by it (the last write of the file wins); a later one is caught by
+the second comparison.
 
 **People load.** A Slack account connected during onboarding (or one
 already there on a relaunch mid-onboarding) starts `watchtower sync --users-only --progress-json

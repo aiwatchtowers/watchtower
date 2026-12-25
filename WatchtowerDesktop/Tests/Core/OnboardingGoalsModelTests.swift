@@ -947,28 +947,65 @@ final class OnboardingGoalsModelTests: XCTestCase {
         XCTAssertEqual(savedAgents, [])
     }
 
-    /// Ollama and an unknown id never trap the owner: a passing one goes on,
-    /// a failing one gives the tiles back.
-    func testCodexToOllamaOrAnUnknownIDKeepsAWayOut() async {
-        for provider in ["ollama", "acme-llm"] {
-            for works in [true, false] {
-                spy = Spy()
-                spy.configured = "codex"
-                let model = shippedModel(works)
-                await model.prepareGoalsStep(configuredLanguage: nil)
-                XCTAssertEqual(model.agentChoice.selected, .codex)
-                spy.configured = provider
-                let stopped = await model.submit(hasSlackAccount: true)
-                XCTAssertNil(stopped, provider)
-                XCTAssertEqual(spy.calls, [], provider)
-                XCTAssertEqual(model.agentChoice.showsTiles, !works, provider)
-                XCTAssertTrue(model.canContinue, provider)
-                if !works { model.pickAgent(.codex) }
-                let route = await model.submit(hasSlackAccount: true)
-                XCTAssertNotNil(route, provider)
-                XCTAssertEqual(savedAgents, works ? [] : ["agent codex"], provider)
-            }
+    /// Ollama never traps the owner: a passing one goes on, a failing one
+    /// gives the tiles back.
+    func testCodexToOllamaKeepsAWayOut() async {
+        for works in [true, false] {
+            spy = Spy()
+            spy.configured = "codex"
+            let model = shippedModel(works)
+            await model.prepareGoalsStep(configuredLanguage: nil)
+            XCTAssertEqual(model.agentChoice.selected, .codex)
+            spy.configured = "ollama"
+            let stopped = await model.submit(hasSlackAccount: true)
+            XCTAssertNil(stopped)
+            XCTAssertEqual(spy.calls, [])
+            XCTAssertEqual(model.agentChoice.showsTiles, !works)
+            XCTAssertTrue(model.canContinue)
+            if !works { model.pickAgent(.codex) }
+            let route = await model.submit(hasSlackAccount: true)
+            XCTAssertNotNil(route)
+            XCTAssertEqual(savedAgents, works ? [] : ["agent codex"])
         }
+    }
+
+    /// An id no CLI knows, written into the file by hand: Go's `config.Load`
+    /// refuses the whole file, so `ai test` and every tile's `ai which` fail.
+    /// The step blocks and writes nothing, a tap included, until the file is
+    /// fixed (a way out from the step itself is #3586); then it goes on.
+    func testCodexToAnUnknownIDBlocksUntilTheConfigIsFixed() async {
+        spy.configured = "codex"
+        let spy = self.spy
+        let model = makeModel {
+            let refused = spy.configured == "acme-llm"
+            return await OnboardingAgentCheck.run(OnboardingAgentProbes(
+                configuredProvider: spy.configured,
+                allowed: { _ in true },
+                locate: { _ in refused ? .failed("unknown AI provider \"acme-llm\"") : .found("/opt/example/agent") },
+                resolve: { $0 },
+                help: { _, _ in "" },
+                test: { _, _ in .init(ok: !refused, error: refused ? "Could not read provider configuration" : nil) },
+                home: "/home/example"
+            ))
+        }
+        await model.prepareGoalsStep(configuredLanguage: nil)
+        XCTAssertEqual(model.agentChoice.selected, .codex)
+        spy.configured = "acme-llm"
+        for tap in [false, true] {
+            if tap { model.pickAgent(.codex) }
+            let stopped = await model.submit(hasSlackAccount: true)
+            XCTAssertNil(stopped)
+            XCTAssertFalse(model.canContinue)
+            XCTAssertTrue(model.agentChoice.showsTiles)
+            XCTAssertNotNil(model.agentChoice.otherProviderFailure)
+            XCTAssertEqual(spy.calls, [])
+        }
+        spy.configured = "codex"
+        await model.windowBecameActive()
+        XCTAssertEqual(model.agentChoice.selected, .codex)
+        let route = await model.submit(hasSlackAccount: true)
+        XCTAssertNotNil(route)
+        XCTAssertEqual(savedAgents, [])
     }
 
     func testTapAfterAChangeBetweenShippedIDsWins() async {
@@ -1097,23 +1134,20 @@ final class OnboardingGoalsModelTests: XCTestCase {
     /// Settings moves on from the pending agent while its recheck runs: a tap
     /// made after that change wins over the provider that replaced it too.
     func testTapWinsOverTheProviderThatReplacedThePendingAgent() async {
-        for (provider, name) in [("ollama", "Ollama / Local"), ("acme-llm", "acme-llm")] {
-            spy = Spy()
-            let gate = GatedCheck()
-            let (model, pressed) = await overtakenModel(gate)
-            spy.configured = provider
-            gate.release(1, with: Self.answer("sample-agent") { _ in true })
-            await yieldALot()
-            XCTAssertEqual(gate.calls, 3)
-            model.pickAgent(.claude)
-            gate.release(2, with: OnboardingAgentCheckResult(otherProvider: name))
-            _ = await pressed.value
-            XCTAssertTrue(model.agentChoice.showsTiles, provider)
-            XCTAssertEqual(model.agentChoice.selected, .claude, provider)
-            let route = await model.submit(hasSlackAccount: true)
-            XCTAssertNotNil(route, provider)
-            XCTAssertEqual(savedAgents, ["agent claude"], provider)
-        }
+        let gate = GatedCheck()
+        let (model, pressed) = await overtakenModel(gate)
+        spy.configured = "ollama"
+        gate.release(1, with: Self.answer("sample-agent") { _ in true })
+        await yieldALot()
+        XCTAssertEqual(gate.calls, 3)
+        model.pickAgent(.claude)
+        gate.release(2, with: OnboardingAgentCheckResult(otherProvider: "Ollama / Local"))
+        _ = await pressed.value
+        XCTAssertTrue(model.agentChoice.showsTiles)
+        XCTAssertEqual(model.agentChoice.selected, .claude)
+        let route = await model.submit(hasSlackAccount: true)
+        XCTAssertNotNil(route)
+        XCTAssertEqual(savedAgents, ["agent claude"])
     }
 
     /// The same tap on an agent that is not ready yields to the provider.
@@ -1206,6 +1240,49 @@ final class OnboardingGoalsModelTests: XCTestCase {
             model.pickAgent(.codex)
             XCTAssertEqual(model.agentChoice.signIn, .idle)
             XCTAssertEqual(model.agentChoice.signInToOpen, .codex)
+        }
+    }
+
+    /// Settings moves to the agent the owner is signing in to: the terminal
+    /// (or its exit message) stays through the check. Any other provider
+    /// still closes it, and the pick is dropped either way.
+    func testTheAgentBeingSignedInToKeepsItsSignInWhenItBecomesTheProvider() async {
+        for exitCode: Int32? in [nil, 1] {
+            spy = Spy()
+            var answer = OnboardingAgentCheckResult(
+                statuses: [.claude: .ready, .codex: .signedOut, .copilot: .signedOut]
+            )
+            let gate = GatedCheck()
+            var gated = false
+            let model = makeModel { gated ? await gate.runCheck() : answer }
+            await model.prepareGoalsStep(configuredLanguage: nil)
+            var closed = 0
+            model.onSignInClosed = { closed += 1 }
+            model.pickAgent(.copilot)
+            model.signInStarted()
+            if let exitCode { await model.signInEnded(exitCode: exitCode) }
+            let shown = model.agentChoice.signIn
+
+            spy.configured = " copilot "
+            gated = true
+            let pressed = Task { await model.runAgentCheck() }
+            await yieldALot()
+            XCTAssertEqual(model.agentChoice.selected, .copilot, "while the check runs")
+            XCTAssertEqual(model.agentChoice.signIn, shown, "while the check runs")
+            gate.release(0, with: answer)
+            await pressed.value
+            XCTAssertEqual(model.agentChoice.selected, .copilot)
+            XCTAssertEqual(model.agentChoice.signIn, shown)
+            XCTAssertFalse(model.agentChoice.picked, "the provider holds it now, not the older tap")
+            XCTAssertEqual(closed, 0)
+
+            gated = false
+            answer.statuses[.claude] = .signedOut
+            spy.configured = "codex"
+            await model.runAgentCheck()
+            XCTAssertEqual(model.agentChoice.selected, .codex)
+            XCTAssertEqual(model.agentChoice.signIn, .idle)
+            XCTAssertEqual(closed, exitCode == nil ? 1 : 0)
         }
     }
 

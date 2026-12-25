@@ -188,7 +188,7 @@ package struct OnboardingAgentChoice: Equatable, Sendable {
             return
         }
         let allowed = Agent.launchable.filter { status($0) != .forbidden }
-        if let configured, let agent = Agent(rawValue: configured), allowed.contains(agent) {
+        if let id = configured?.trimmingCharacters(in: .whitespaces), let agent = Agent(rawValue: id), allowed.contains(agent) {
             selected = agent
             return
         }
@@ -213,13 +213,15 @@ package struct OnboardingAgentChoice: Equatable, Sendable {
 
     /// Drops what the step held about the overtaken provider: its line, the
     /// preselection (its sign-in with it) and, unless the owner tapped after
-    /// the change, the pick.
-    package mutating func dropOvertaken(keepingPick: Bool) {
+    /// the change, the pick. When `configured`, the new provider, is the agent
+    /// already selected, the selection and its sign-in stay.
+    package mutating func dropOvertaken(keepingPick: Bool, configured: String) {
         otherProvider = nil
         otherProviderFailure = nil
         otherIsPendingAgent = false
         guard !(picked && keepingPick) else { return }
         picked = false
+        guard selected?.rawValue != configured.trimmingCharacters(in: .whitespaces) else { return }
         selected = nil
     }
 

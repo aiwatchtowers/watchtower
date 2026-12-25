@@ -219,7 +219,7 @@ package final class OnboardingGoalsModel {
         let now = configuredProvider() ?? ""
         let keepingPick = !OnboardingAgentChoice.overtaken(pickedProvider, by: now)
         let overtaken = (agentChoice.picked && !keepingPick) || OnboardingAgentChoice.overtaken(checkedProvider, by: now)
-        if overtaken { agentChoice.dropOvertaken(keepingPick: keepingPick) }
+        if overtaken { agentChoice.dropOvertaken(keepingPick: keepingPick, configured: now) }
         checkedProvider = now
         return overtaken
     }
