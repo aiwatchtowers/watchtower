@@ -115,15 +115,42 @@ func Look(ctx context.Context, baseURL, model string) (names []string, st State,
 	return names, st, checked(err)
 }
 
+// Version is the version of the Ollama server at baseURL. An address that is
+// not loopback gets no request; AnswerOf reads its error as AnswerElsewhere.
+func Version(ctx context.Context, baseURL string) (string, error) {
+	a := newNativeAPI(checkClient, baseURL)
+	local, err := a.isLoopback()
+	if err != nil {
+		return "", checked(err)
+	}
+	if !local {
+		return "", checked(fmt.Errorf("the ollama address is %w", errElsewhere))
+	}
+	var answer struct {
+		Version string `json:"version"`
+	}
+	if err := a.quickCall(ctx, http.MethodGet, "/api/version", nil, &answer); err != nil {
+		return "", checked(err)
+	}
+	if answer.Version == "" {
+		return "", checked(errors.New("ollama /api/version: the answer has no version"))
+	}
+	return answer.Version, nil
+}
+
+func (a nativeAPI) isLoopback() (bool, error) {
+	u, err := url.Parse(a.root)
+	if err != nil {
+		return false, fmt.Errorf("parsing the ollama address: %w", err)
+	}
+	return netsec.IsLoopbackHost(u.Hostname()), nil
+}
+
 // installed reads the server's model list. An address that is not loopback is
 // not asked: local is false.
 func (a nativeAPI) installed(ctx context.Context) (models []listedModel, local bool, err error) {
-	u, err := url.Parse(a.root)
-	if err != nil {
-		return nil, false, fmt.Errorf("parsing the ollama address: %w", err)
-	}
-	if !netsec.IsLoopbackHost(u.Hostname()) {
-		return nil, false, nil
+	if local, err := a.isLoopback(); err != nil || !local {
+		return nil, false, err
 	}
 	var tags struct {
 		Models []listedModel `json:"models"`
