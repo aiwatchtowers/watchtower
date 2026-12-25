@@ -781,7 +781,8 @@ func (p *Pipeline) emailDigestPass(ctx context.Context, mb mailbox, floor float6
 	}
 
 	threads := groupThreads(msgs)
-	passed := p.passedMail(ctx, mb, threads)
+	ctx, local := p.planFor(ctx, prompts.IdeasDigestEmail)
+	passed := p.passedMail(local, mb, threads)
 	shown, win := p.renderEmailWindow(mb, msgs, threads, passed, p.maxPromptChars())
 	if !win.ok {
 		// Unreachable: the drain leaves every message at the boundary
@@ -794,7 +795,7 @@ func (p *Pipeline) emailDigestPass(ctx context.Context, mb mailbox, floor float6
 	if err := digest.Preflight(digest.WithSource(ctx, prompts.IdeasDigestEmail), p.generator); err != nil {
 		return floor, err
 	}
-	topics, done, mineErr := p.mineMail(ctx, mb, shown, passed)
+	topics, done, mineErr := p.mineMail(ctx, local, mb, shown, passed)
 	if mineErr != nil {
 		if !keepPart {
 			return floor, mineErr

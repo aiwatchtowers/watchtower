@@ -26,6 +26,12 @@ func (p *Pipeline) staysLocal(ctx context.Context, tag string) bool {
 	return digest.StaysLocal(digest.WithSource(ctx, tag), p.generator)
 }
 
+// planFor decides once where the calls of the tag are to run (digest.PlanFor):
+// their input is made for local, and they get the context returned.
+func (p *Pipeline) planFor(ctx context.Context, tag string) (planned context.Context, local bool) {
+	return digest.PlanFor(ctx, p.generator, tag)
+}
+
 // localBadReply turns err, a reply that cannot be used, into a failure of the
 // local model when it gave the reply. Nothing in the reply names who did, so the
 // setting is read on both sides of the call (local is the one before): a change

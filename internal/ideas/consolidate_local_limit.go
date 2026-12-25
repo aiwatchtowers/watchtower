@@ -19,12 +19,14 @@ type unitPlan struct {
 	skipped func(item string) bool // the units passed over; nil for none
 }
 
-func (p *Pipeline) planUnits(ctx context.Context, limit int) unitPlan {
-	if !p.staysLocal(ctx, prompts.IdeasConsolidate) {
-		return unitPlan{limit: limit}
+// planUnits plans the next input of run. One for the cloud holds all that is
+// left, also after the local model cut the inputs before it.
+func (p *Pipeline) planUnits(local bool, run *localRun) unitPlan {
+	if !local {
+		return unitPlan{limit: run.left}
 	}
 	return unitPlan{
-		limit:   limit,
+		limit:   run.limit,
 		failing: p.localFailing(prompts.IdeasConsolidate),
 		skipped: func(item string) bool { return p.localSkipped(prompts.IdeasConsolidate, item) },
 	}
