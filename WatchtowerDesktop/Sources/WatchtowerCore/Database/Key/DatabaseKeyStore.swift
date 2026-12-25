@@ -146,7 +146,7 @@ package struct SecItemDatabaseKeychain: DatabaseKeychain {
 /// since macOS 11 with no replacement for "fail, never prompt" short of
 /// LocalAuthentication (Go's backend uses the same pair). Read through a
 /// protocol so the deprecation is stated once, here.
-private protocol AuthenticationUIConstants {
+protocol AuthenticationUIConstants {
     static var key: String { get }
     static var fail: String { get }
 }
@@ -158,7 +158,7 @@ private enum DeprecatedAuthenticationUI: AuthenticationUIConstants {
     static var fail: String { kSecUseAuthenticationUIFail as String }
 }
 
-private let authenticationUI: AuthenticationUIConstants.Type = DeprecatedAuthenticationUI.self
+let authenticationUI: AuthenticationUIConstants.Type = DeprecatedAuthenticationUI.self
 
 /// Reads a workspace's database key (spec §5.1, §5.4). It never creates or
 /// writes anything: only Go mints keys and writes the Keychain. A loaded key

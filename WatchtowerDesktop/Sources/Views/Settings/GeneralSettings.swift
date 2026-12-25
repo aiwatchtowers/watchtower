@@ -2,7 +2,8 @@ import SwiftUI
 import WatchtowerCore
 
 /// General tab — app-wide preferences that belong to no single feature:
-/// the assistant language (`digest.language`) and the automation leader key.
+/// the assistant language (`digest.language`), the automation leader key and
+/// answering from the Stream Deck.
 struct GeneralSettings: View {
     @Bindable var config: ConfigService
 
@@ -20,8 +21,15 @@ struct GeneralSettings: View {
                     .foregroundStyle(.secondary)
             }
             AutomationLeaderKeySection()
+            StreamDeckSection(model: .live)
         }
         .formStyle(.grouped)
+        // On the form, which is there while the Stream Deck section is not:
+        // the plugin is installed outside the app.
+        .onAppear { StreamDeckSwitch.live.refresh() }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            StreamDeckSwitch.live.refresh()
+        }
         .padding(.horizontal)
         .padding(.top, 4)
         .safeAreaInset(edge: .bottom) { ConfigSaveBar(config: config) }

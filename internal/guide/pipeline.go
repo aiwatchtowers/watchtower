@@ -646,12 +646,8 @@ func (p *Pipeline) RunForWindow(ctx context.Context, from, to float64) (int, err
 	if err := p.settleLocalWaits(ctx, waits, aiCards, aiFailures, from, to); err != nil {
 		return total, err
 	}
-	if aiCards == 0 && aiFailures > 0 {
-		var item *localonly.ItemError
-		if errors.As(materialErr, &item) { // the caller counts what the local model failed at
-			return total, fmt.Errorf("no people card produced by AI: all %d user(s) fell back: %w", aiFailures, item)
-		}
-		return total, fmt.Errorf("no people card produced by AI: all %d user(s) fell back", aiFailures)
+	if err := noAICardError(aiCards, aiFailures, materialErr); err != nil {
+		return total, err
 	}
 	if excluded := skipped - len(waits.people); excluded > 0 {
 		p.logger.Printf("people: %d user(s) excluded during the run; no card", excluded)
@@ -677,6 +673,19 @@ func (p *Pipeline) RunForWindow(ctx context.Context, from, to float64) (int, err
 		return total, waits.wait // the cards that were made stay
 	}
 	return total, nil
+}
+
+// noAICardError fails a run in which the AI made no card and every person fell
+// back.
+func noAICardError(aiCards, aiFailures int, materialErr error) error {
+	if aiCards > 0 || aiFailures == 0 {
+		return nil
+	}
+	var item *localonly.ItemError
+	if errors.As(materialErr, &item) { // the caller counts what the local model failed at
+		return fmt.Errorf("no people card produced by AI: all %d user(s) fell back: %w", aiFailures, item)
+	}
+	return fmt.Errorf("no people card produced by AI: all %d user(s) fell back", aiFailures)
 }
 
 // errOmitted: the batch reply left a person out.

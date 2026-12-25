@@ -1,0 +1,55 @@
+// Fakes the tests share. Nothing here starts a process or waits on real time.
+'use strict';
+const { EventEmitter } = require('node:events'), path = require('node:path');
+const BIN = path.join(__dirname, '../com.watchtower.deck.sdPlugin/bin');
+const FIXTURE = require('../testdata/answer-mac.json');
+
+// `security`: records how it was started; the test ends it with exit().
+function fakeSpawn() {
+  const children = [];
+  const spawn = (cmd, args, options) => {
+    const child = Object.assign(new EventEmitter(), { cmd, args, options, stdout: new EventEmitter(), killed: false });
+    child.kill = () => { child.killed = true; };
+    child.exit = (code, out = '') => { if (out) child.stdout.emit('data', Buffer.from(out)); child.emit('close', code); };
+    children.push(child);
+    return child;
+  };
+  return { spawn, children };
+}
+// Lets every settled promise run its handlers.
+const settle = () => new Promise((ok) => setImmediate(ok));
+
+const KEY_ID = '11111111-1111-4111-8111-111111111111', OTHER_KEY_ID = '22222222-2222-4222-8222-222222222222';
+const option = (index, label, description = '', recommended = false) => ({ label, description, recommended, index });
+// The sample texts of docs/design/mockups/stream-deck-answers/boards.png.
+const ask = (id = 1, extra = {}) => ({
+  key: 'a' + id, ask: id, kind: 'question', title: 'Where do we keep mail drafts', question: 'Where do we keep the draft text before it is sent?',
+  bench: 1, project: 1, session: 1, live: true, quick: true, questionID: 'q1',
+  options: [
+    option(0, 'In the database', 'Survives a restart, and the draft is encrypted with the rest.', true),
+    option(1, 'In a file', 'Simple to read by hand, but a second place to clean up.'),
+    option(2, 'Do not keep it', 'Nothing to store. A restart loses the text.')
+  ],
+  ...extra
+});
+const snapshot = (extra = {}) => ({ locked: false, hostUp: true, sessions: [], wait: [ask()], keyID: KEY_ID, watched: new Map(), ...extra });
+
+// An Answerer over fakes: a clock that moves by hand, posts that are kept, a Keychain read the test ends.
+function rig({ post } = {}) {
+  const { Answerer } = require(path.join(BIN, 'answer.js')), { KeyReader } = require(path.join(BIN, 'key.js'));
+  const { spawn, children } = fakeSpawn(), clock = { ms: 1700000000999 }, posted = [];
+  const keys = new KeyReader({ spawn });
+  const answers = new Answerer({
+    keys, now: () => clock.ms, random: () => '00000000-0000-4000-8000-00000000000' + (posted.length + 1),
+    post: async (json, id) => { posted.push(JSON.parse(json)); if (post) await post(json, id); }
+  });
+  return {
+    answers, keys, children, clock, posted,
+    pass(ms) { clock.ms += ms; return answers.tick(); },
+    async allow() { children.at(-1).exit(0, FIXTURE.key + '\n'); await settle(); },
+    async deny() { children.at(-1).exit(128); await settle(); },
+    // The key is in memory, as after one Allow.
+    async ready() { answers.update(snapshot()); answers.press(ask(), 0); await this.allow(); }
+  };
+}
+module.exports = { BIN, FIXTURE, KEY_ID, OTHER_KEY_ID, fakeSpawn, settle, option, ask, snapshot, rig };
