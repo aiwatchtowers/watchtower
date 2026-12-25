@@ -239,7 +239,9 @@ final class LocalModelSetupTests: XCTestCase {
             cli.answer("status", status)
             cli.answer("models", models)
             ollama.isInstalled = isInstalled
-            await open(step)
+            setup.open()
+            await untilObserved { [setup] in setup?.step != nil }
+            XCTAssertEqual(setup.step, step)
             XCTAssertNil(setup.row, "\(step)")
             let work = setup.work
             setup.sheetClosed()
@@ -248,6 +250,33 @@ final class LocalModelSetupTests: XCTestCase {
         }
         assertCommands(cases.flatMap { _ in look })
         XCTAssertEqual(puller.started, [])
+    }
+
+    /// What the settings say does not wait for a server that hangs.
+    func testTheSettingsAnswerWhileTheModelsHang() async {
+        for (status, step) in [
+            (status(allowed: false), LocalModelSetup.Step.forbidden),
+            (status("settings_unread", text: "unread"), .settingsUnread("unread")),
+            (status(download: download("stopped")), .stopped)
+        ] {
+            cli.answer("status", status)
+            cli.hold("models")
+            var isLate = false
+            let limit = Task { [cli] in
+                try await Task.sleep(for: .seconds(5))
+                isLate = true
+                cli.release("models")
+            }
+            setup.open()
+            await untilObserved { [setup] in setup?.step != nil }
+            limit.cancel()
+            XCTAssertFalse(isLate, "\(step) waited for the models")
+            XCTAssertEqual(setup.step, step)
+            let work = setup.work
+            setup.cancel()
+            await work?.value
+            await setup.puttingAway?.value
+        }
     }
 
     func testTheWholeWay() async {
@@ -457,8 +486,8 @@ final class LocalModelSetupTests: XCTestCase {
         await untilObserved { [naps] in naps.asked.count == 1 }
         let polling = setup.work
         setup.sheetClosed()
+        naps.tick() // ends a wait that the closing did not
         await polling?.value
-        naps.tick()
         assertCommands(look)
         XCTAssertNil(setup.step)
         XCTAssertNil(setup.row)
@@ -534,7 +563,8 @@ final class LocalModelSetupTests: XCTestCase {
             setup.startDownload()
             await untilObserved { [puller] in puller.started.count == index + 1 }
             if kind.isEmpty { puller.end(text) } else { puller.finish("failed", error: text, kind: kind) }
-            await until(step)
+            await setup.work?.value
+            XCTAssertEqual(setup.step, step)
             XCTAssertEqual(setup.row, row, kind)
             setup.cancel()
             XCTAssertNil(setup.step)
@@ -561,7 +591,8 @@ final class LocalModelSetupTests: XCTestCase {
         await open(.choose)
         cli.answer("status", status("settings_unread", text: "unread"))
         setup.startDownload()
-        await until(.settingsUnread("unread"))
+        await untilObserved { [setup, puller] in setup?.step == .settingsUnread("unread") || !puller.started.isEmpty }
+        XCTAssertEqual(setup.step, .settingsUnread("unread"))
         XCTAssertEqual(puller.started, [])
         XCTAssertNil(setup.row)
     }
@@ -786,7 +817,8 @@ final class LocalModelSetupTests: XCTestCase {
             cli.answer("test", failedTest(reason, "text"))
             await open(.choose)
             setup.startDownload()
-            await until(step)
+            await setup.work?.value
+            XCTAssertEqual(setup.step, step)
             setup.cancel()
         }
         cli.fail("test", stderr: "Error: boom\n")

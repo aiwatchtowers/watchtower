@@ -17,7 +17,8 @@ struct OllamaApp: OllamaAppProviding {
             _ = try await NSWorkspace.shared.openApplication(at: url, configuration: NSWorkspace.OpenConfiguration())
             return true
         } catch {
-            NSLog("OllamaApp: opening Ollama failed: %@", String(describing: error))
+            let error = error as NSError // its text may hold a path in the home folder
+            NSLog("OllamaApp: opening Ollama failed: %@ %ld", error.domain, error.code)
             return false
         }
     }

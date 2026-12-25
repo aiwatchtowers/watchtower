@@ -40,13 +40,17 @@ final class LocalModelPullStreamerTests: XCTestCase {
     }
 
     private func assertGroupEnds(file: StaticString = #filePath, line: UInt = #line) async {
+        await bounded { !groups.isEmpty }
         let started = groups
         XCTAssertFalse(started.isEmpty, "the stub did not start", file: file, line: line)
-        let deadline = ContinuousClock.now + .seconds(10)
-        while started.contains(where: { killpg($0, 0) == 0 }), ContinuousClock.now < deadline {
-            try? await Task.sleep(for: .milliseconds(20))
-        }
+        await bounded { !started.contains { killpg($0, 0) == 0 } }
         XCTAssertFalse(started.contains { killpg($0, 0) == 0 }, "the process group still runs", file: file, line: line)
+    }
+
+    /// Up to 10 seconds: a process tells nobody here when it begins or ends.
+    private func bounded(_ condition: () -> Bool) async {
+        let deadline = ContinuousClock.now + .seconds(10)
+        while !condition(), ContinuousClock.now < deadline { try? await Task.sleep(for: .milliseconds(20)) }
     }
 
     func testLinesArriveOneByOne() async throws {
@@ -127,6 +131,8 @@ final class LocalModelPullStreamerTests: XCTestCase {
         let stream = puller.start(model: "m")
         puller.stop()
         _ = await end(of: stream) {}
+        // It may have been stopped before the stub named itself.
+        await bounded { !groups.contains { killpg($0, 0) == 0 } }
         for pid in groups { XCTAssertNotEqual(killpg(pid, 0), 0) }
     }
 }

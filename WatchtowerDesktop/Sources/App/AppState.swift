@@ -52,7 +52,7 @@ final class AppState {
     let managedPolicy: ManagedPolicyCenter
     @ObservationIgnored private(set) lazy var backgroundAIRefresher = makeBackgroundAIRefresher() // #1886, started with the policy
     var backgroundAIConsentSheet = BackgroundAIConsentSheet() // #1886, AppState+BackgroundAI
-    @ObservationIgnored private(set) lazy var localOnlySettings = makeLocalOnlySettings() // a write or a test outlives the Settings window
+    @ObservationIgnored lazy var localOnlySettings = makeLocalOnlySettings() // a write or a test outlives the Settings window; tests set their own
     @ObservationIgnored private(set) lazy var localModelSetup = makeLocalModelSetup() // a download outlives the sheet and Settings
     var localOnly = LocalOnlySettings.off // for what a screen draws, `reloadLocalOnly()`; a press reads the file itself
     var isDBAvailable: Bool { databaseManager != nil }
