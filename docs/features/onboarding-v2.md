@@ -237,17 +237,22 @@ tiles come back with nothing preselected and a **Check again** button, so only
 the owner's pick replaces it. `ai.provider` has two writers here, Settings → AI
 and this step's Continue, and the later choice wins: the step remembers the
 provider configured when its check started and at the owner's last tap, and when
-Settings has since moved it to or from a pending agent, Continue (or
+Settings has since changed it (any change of the trimmed id), Continue (or
 Watchtower becoming the active app) writes nothing, drops the stale result and
 an older tap, and checks the new provider; the owner then presses Continue
 again. The same comparison runs once more after Continue's own CLI steps, right
 before the goals are saved. A tap made after the change wins, also while that
-check runs and also when Settings moved from the pending agent to Ollama or an
-unknown id, unless the tapped agent is not ready and the configured one passed
+check runs and also when Settings moved to Ollama or an unknown id, unless the
+tapped agent is not ready and the configured one passed
 (then the configured one stays and nothing is written). A change during the
 check runs one more. A sign-in belongs to the agent it was opened for: a change
-of the selection, whoever makes it, resets it and stops its terminal. Changes among Claude, Codex, Ollama and unknown ids start no
-such recheck.
+of the selection, whoever makes it, resets it and stops its terminal. Ollama or
+an unknown id set under the step
+never traps the owner: when its test passes, Continue goes on with it, and when
+it fails, the tiles come back with a ready agent preselected as on a first
+check. One window stays open: a Settings write that lands inside Continue's own
+`config set ai.provider` call is overwritten by it (the last write of the file
+wins); a later one is caught by the second comparison.
 
 **People load.** A Slack account connected during onboarding (or one
 already there on a relaunch mid-onboarding) starts `watchtower sync --users-only --progress-json

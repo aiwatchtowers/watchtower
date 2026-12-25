@@ -203,11 +203,12 @@ package struct OnboardingAgentChoice: Equatable, Sendable {
         return Agent(rawValue: id)?.launchRefusal != nil
     }
 
-    /// `ai.provider` moved from `known` to `now` to or from a pending agent:
+    /// `ai.provider` moved from `known` to `now`, whichever ids these are:
     /// what the step shows is about a provider that is no longer configured.
+    /// A nil `known` is "not looked at yet"; an unset provider is "".
     package static func overtaken(_ known: String?, by now: String?) -> Bool {
-        let (old, new) = (known?.trimmingCharacters(in: .whitespaces) ?? "", now?.trimmingCharacters(in: .whitespaces) ?? "")
-        return old != new && (isPendingAgent(old) || isPendingAgent(new))
+        guard let known else { return false }
+        return known.trimmingCharacters(in: .whitespaces) != (now ?? "").trimmingCharacters(in: .whitespaces)
     }
 
     /// Drops what the step held about the overtaken provider: its line, the

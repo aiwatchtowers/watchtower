@@ -876,22 +876,130 @@ final class OnboardingGoalsModelTests: XCTestCase {
         XCTAssertTrue(model.canContinue)
     }
 
-    /// Changes among the providers the step always knew start no recheck.
-    func testChangeBetweenOtherProvidersBehavesAsBefore() async {
-        let calls = Counter()
-        let model = makeModel {
-            calls.value += 1
-            return Self.claudeReady
+    // MARK: Between the shipped ids
+
+    private static let allReady = OnboardingAgentCheckResult(statuses: [.claude: .ready, .codex: .ready, .copilot: .ready])
+
+    /// Every agent is ready; Ollama and an unknown id pass or fail by `works`.
+    private func shippedModel(_ works: Bool = true, checks: Counter? = nil) -> OnboardingGoalsModel {
+        let spy = self.spy
+        return makeModel(checkTiles: { Self.allReady }, checkAgents: {
+            checks?.value += 1
+            var result = Self.allReady
+            guard let id = spy.configured, OnboardingAgentChoice.Agent(rawValue: id) == nil else { return result }
+            result.otherProvider = id
+            result.otherProviderFailure = works ? nil : "Couldn’t reach it."
+            return result
+        })
+    }
+
+    /// The later choice wins: Continue writes nothing over it, checks the new
+    /// agent and shows it; pressed again it goes on.
+    func testClaudeToCopilotBeforeContinueIsKept() async {
+        for tapped in [false, true] {
+            spy = Spy()
+            let checks = Counter()
+            let model = shippedModel(checks: checks)
+            await model.prepareGoalsStep(configuredLanguage: nil)
+            if tapped { model.pickAgent(.codex) }
+            spy.configured = "copilot"
+            let stopped = await model.submit(hasSlackAccount: true)
+            XCTAssertNil(stopped)
+            XCTAssertEqual(spy.calls, [])
+            XCTAssertEqual(checks.value, 2)
+            XCTAssertEqual(model.agentChoice.selected, .copilot, "tapped before: \(tapped)")
+            let route = await model.submit(hasSlackAccount: true)
+            XCTAssertNotNil(route)
+            XCTAssertEqual(savedAgents, [])
+            XCTAssertEqual(spy.configured, "copilot")
         }
+    }
+
+    /// The new agent is not ready: Continue does not finish on it.
+    func testClaudeToASignedOutCopilotBlocksContinue() async {
+        var answer = Self.claudeReady
+        let model = makeModel { answer }
         await model.prepareGoalsStep(configuredLanguage: nil)
-        for provider in ["codex", "ollama", "acme-llm"] {
-            spy.configured = provider
-            await model.windowBecameActive()
-            XCTAssertEqual(calls.value, 1)
-        }
+        spy.configured = "copilot"
+        answer.statuses[.copilot] = .signedOut
+        await model.windowBecameActive()
+        XCTAssertEqual(model.agentChoice.selected, .copilot)
+        XCTAssertFalse(model.canContinue)
+        model.pickAgent(.claude)
         let route = await model.submit(hasSlackAccount: true)
         XCTAssertNotNil(route)
         XCTAssertEqual(savedAgents, ["agent claude"])
+    }
+
+    func testClaudeToCodexDuringContinueIsTestedBeforeTheGoalsAreSaved() async {
+        let checks = Counter()
+        let model = shippedModel(checks: checks)
+        await model.prepareGoalsStep(configuredLanguage: nil)
+        spy.onFeatures = { $0.configured = "codex" }
+        let stopped = await model.submit(hasSlackAccount: true)
+        XCTAssertNil(stopped)
+        XCTAssertNil(defaults.object(forKey: OnboardingGoalsModel.goalsKey))
+        XCTAssertEqual(checks.value, 2)
+        XCTAssertEqual(model.agentChoice.selected, .codex)
+        spy.onFeatures = nil
+        let route = await model.submit(hasSlackAccount: true)
+        XCTAssertNotNil(route)
+        XCTAssertEqual(savedAgents, [])
+    }
+
+    /// Ollama and an unknown id never trap the owner: a passing one goes on,
+    /// a failing one gives the tiles back.
+    func testCodexToOllamaOrAnUnknownIDKeepsAWayOut() async {
+        for provider in ["ollama", "acme-llm"] {
+            for works in [true, false] {
+                spy = Spy()
+                spy.configured = "codex"
+                let model = shippedModel(works)
+                await model.prepareGoalsStep(configuredLanguage: nil)
+                XCTAssertEqual(model.agentChoice.selected, .codex)
+                spy.configured = provider
+                let stopped = await model.submit(hasSlackAccount: true)
+                XCTAssertNil(stopped, provider)
+                XCTAssertEqual(spy.calls, [], provider)
+                XCTAssertEqual(model.agentChoice.showsTiles, !works, provider)
+                XCTAssertTrue(model.canContinue, provider)
+                if !works { model.pickAgent(.codex) }
+                let route = await model.submit(hasSlackAccount: true)
+                XCTAssertNotNil(route, provider)
+                XCTAssertEqual(savedAgents, works ? [] : ["agent codex"], provider)
+            }
+        }
+    }
+
+    func testTapAfterAChangeBetweenShippedIDsWins() async {
+        for provider in ["copilot", "ollama", nil] {
+            spy = Spy()
+            let checks = Counter()
+            let model = shippedModel(checks: checks)
+            await model.prepareGoalsStep(configuredLanguage: nil)
+            spy.configured = provider
+            model.pickAgent(.codex)
+            let route = await model.submit(hasSlackAccount: true)
+            XCTAssertNotNil(route)
+            XCTAssertEqual(savedAgents, ["agent codex"])
+            XCTAssertEqual(checks.value, 1, "no recheck")
+        }
+    }
+
+    /// The same id in other spacing, and an unset provider, are no change.
+    func testTheSameProviderIsNoChange() async {
+        for (first, now) in [("claude", " claude "), (nil, ""), (nil, nil)] as [(String?, String?)] {
+            spy = Spy()
+            spy.configured = first
+            let checks = Counter()
+            let model = shippedModel(checks: checks)
+            await model.prepareGoalsStep(configuredLanguage: nil)
+            spy.configured = now
+            await model.windowBecameActive()
+            let route = await model.submit(hasSlackAccount: true)
+            XCTAssertNotNil(route)
+            XCTAssertEqual(checks.value, 1)
+        }
     }
 
     /// A step whose provider became `sample-agent` and whose Continue

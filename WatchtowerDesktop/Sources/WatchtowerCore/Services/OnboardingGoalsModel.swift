@@ -78,6 +78,7 @@ package final class OnboardingGoalsModel {
     @ObservationIgnored private let configuredProvider: () -> String?
     /// `ai.provider` when the last check started, and at the owner's last
     /// tap: Continue compares them with the config (`providerOvertaken`).
+    /// "" is an unset provider, nil no check or tap yet.
     @ObservationIgnored private var checkedProvider: String?
     @ObservationIgnored private var pickedProvider: String?
     @ObservationIgnored private let actions: OnboardingGoalsActions
@@ -163,7 +164,7 @@ package final class OnboardingGoalsModel {
         agentChoice.checkStarted()
         let task = Task { [checkAgents, checkTiles] in
             var result: OnboardingAgentCheckResult
-            // This run met a change to or from a pending agent.
+            // This run met a change of the provider.
             var overtook = false
             repeat {
                 guard generation == cliCheckGeneration else { return }
@@ -173,7 +174,7 @@ package final class OnboardingGoalsModel {
                 if let checkTiles, agentChoice.picked, result.otherProvider != nil, result.otherProviderFailure == nil,
                    overtook || OnboardingAgentChoice.isPendingAgent(checkedProvider) {
                     // The owner's tap wins over the pending agent, and over
-                    // whatever replaced it, unless the tapped one is not
+                    // the provider Settings set before it, unless it is not
                     // ready: that would block the step while the configured
                     // provider works.
                     let tiles = await checkTiles()
@@ -203,11 +204,11 @@ package final class OnboardingGoalsModel {
     package func pickAgent(_ agent: OnboardingAgentChoice.Agent) {
         guard agentChoice.status(agent) != .forbidden else { return }
         agentChoice.pick(agent)
-        pickedProvider = configuredProvider()
+        pickedProvider = configuredProvider() ?? ""
     }
 
-    /// Settings moved `ai.provider` to or from a pending agent after the
-    /// check, or after the owner's tap when there is one.
+    /// Settings changed `ai.provider` after the check, or after the owner's
+    /// tap when there is one: the later choice wins.
     private var providerOvertaken: Bool {
         OnboardingAgentChoice.overtaken(agentChoice.picked ? pickedProvider : checkedProvider, by: configuredProvider())
     }
@@ -215,7 +216,7 @@ package final class OnboardingGoalsModel {
     /// A check starts on the provider configured now; what the step held
     /// about an overtaken one goes. True when there was one.
     private func adoptConfiguredProvider() -> Bool {
-        let now = configuredProvider()
+        let now = configuredProvider() ?? ""
         let keepingPick = !OnboardingAgentChoice.overtaken(pickedProvider, by: now)
         let overtaken = (agentChoice.picked && !keepingPick) || OnboardingAgentChoice.overtaken(checkedProvider, by: now)
         if overtaken { agentChoice.dropOvertaken(keepingPick: keepingPick) }
