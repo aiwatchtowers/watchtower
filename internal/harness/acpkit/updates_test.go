@@ -945,6 +945,7 @@ func TestACPKitPromptWaitsForItsCancel(t *testing.T) {
 	cancel()
 	over := <-waits
 	w.until("session/prompt")
+	spinUntil(cancelWaitsToWrite) // or the answer comes first, and there is nothing to cancel
 	if err := syscall.Kill(w.agent, syscall.SIGUSR1); err != nil {
 		t.Fatal(err)
 	}
@@ -963,6 +964,18 @@ func TestACPKitPromptWaitsForItsCancel(t *testing.T) {
 		t.Errorf("the other Prompt = %v", e.err)
 	}
 	w.gone()
+}
+
+// cancelWaitsToWrite reports a cancel that waits for the pipe to the agent. No
+// test of this package runs beside another.
+func cancelWaitsToWrite() bool {
+	stacks := make([]byte, 1<<20)
+	for g := range strings.SplitSeq(string(stacks[:runtime.Stack(stacks, true)]), "\n\n") {
+		if strings.Contains(g, "(*Conn).cancelTurn(") && strings.Contains(g, "(*Mutex).Lock(") {
+			return true
+		}
+	}
+	return false
 }
 
 func TestACPKitBusy(t *testing.T) {
