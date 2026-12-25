@@ -4050,3 +4050,15 @@ Entry format:
 - rule-gap (candidate, dim 9, Swift): *an optimistic mark set on press is taken back on every outcome that did not store it: a throw and a `false` ("wrote nothing") alike. A helper whose `landed` is true for a write that changed no row is the tell.*
 - rule-gap (candidate, dim 7): *a test of an in-flight guard blocks only the first call, so a broken guard fails an assertion and does not hang or recurse.*
 - outcome: TBD
+
+## 2026-12-25 — feature/local-llm-setup (On This Mac Only v2: local model setup, sending ticked data to Claude or Codex after a 30-minute outage; panel: prosecutor (4) + codex (0) + silent-failure-hunter (9) + pr-test-analyzer (7) + code-reviewer (8); judge verified by reading, no runs) — verdict: changes-needed
+
+- contested: silent 2 (the status line says "has been going to Claude or Codex" while quota, a pause or a lost login holds everything). Upheld as major although the spec prescribes the words: the fix is a sentence that is true in every case, not a detector of reasons. [6]
+- contested: silent 7 ("Saved" with the old 30-minute count still alive). Kept as minor. The obvious fix (clear first, refuse on error) would have blocked the choice on a database without the new table; a missing table has to count as "nothing to clear". [6/9]
+- false-positive: silent 9 (the count line vanishes when the list can't be read) is the spec's own rule. tests 7 (two downloads at the same moment) is covered by `TestPull_WaitsForTheStateOfTheOther`. [6/7]
+- miss: codex returned 0 findings and missed F1 and F2. F2 (a model name in another case counts as missing) was rated minor by the lane that found it; a try on a live server showed that the model runs, and that longer names (`library/…`) have the same hole. [6/8]
+- weak-dimension: 6 for contract documents. The briefs named `docs/inventory/` as waiting for the owner, so no lane checked the contract's wording against the plan.
+- rule-gap (candidate, dim 6): *when a spec amends an inventory contract, the review checks that `docs/inventory/` is in the diff and that its wording matches the approved text; a feature note that links to the contract is no substitute.*
+- rule-gap (candidate, dim 7): *a function that says "this may happen" (allowed, sending, will retry) has one test through the component that does it; three tests of the promise alone held F1 in place.*
+- rule-gap (candidate, dim 6): *a status line that claims an ongoing action is derived from the last time it happened, or worded as a permission.*
+- outcome: TBD
