@@ -555,9 +555,9 @@ final class WorkbenchesViewModel {
     @ObservationIgnored var startsBegun: [Int64: [Int: Int]] = [:]
     /// Per workbench, the lines `startNotice` was joined from (`setStartNotice`).
     @ObservationIgnored var startNoticeLines: [Int64: [StartNoticeLine]] = [:]
-    /// The hook sentence each session's last launch left on `startNotice`, by row
-    /// (`showLaunchNotice`).
-    @ObservationIgnored var launchNoticeLines: [Int64: String] = [:]
+    /// The hook sentence each session's last launch left on its workbench's
+    /// `startNotice`, by row (`showLaunchNotice`).
+    @ObservationIgnored var launchNoticeLines: [Int64: LaunchNoticeLine] = [:]
     /// Counts the lines `setStartNotice` has shown, so a start knows which
     /// lines came after it began.
     @ObservationIgnored var startNoticeSerial = 0

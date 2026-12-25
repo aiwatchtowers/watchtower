@@ -880,6 +880,9 @@ final class TerminalCenter {
             repeat {
                 asked = perSession ? launchSession(session) : nil
                 args = try await agentLaunchArgs(agent, workbenchID, asked)
+                // Closed, or replaced by a newer launch, meanwhile: the row's
+                // notice is that launch's to write.
+                guard pendingLaunches[id] == token else { return nil }
                 if perSession { await recordHookNotice?(id, agent, args.notice) }
             } while perSession && pendingLaunches[id] == token && launchSession(session) != asked
         } catch {

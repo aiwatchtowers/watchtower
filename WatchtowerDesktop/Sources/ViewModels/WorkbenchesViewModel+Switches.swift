@@ -127,21 +127,22 @@ extension WorkbenchesViewModel {
 
     /// Remembers the hook sentence a Go start put into its notice, so the
     /// row's next launch here can replace it (`showLaunchNotice`).
-    func noteHookSentence(of notice: String?, row id: Int64, agent: AgentKind) {
+    func noteHookSentence(of notice: String?, row id: Int64, agent: AgentKind, projectID: Int64) {
         guard agent.row?.perSessionLaunch == true else { return }
         launchNoticeLines[id] = notice.flatMap { HookNotice.sentence(in: $0, agent: agent.displayName) }
+            .map { LaunchNoticeLine(projectID: projectID, text: $0) }
     }
 
     /// What the last launch of `row` said (`AgentLaunchArgs.notice`), on
     /// `startNotice`: it replaces the hook sentence the row's launch before
     /// it left there, and nothing to say removes that sentence. The rest of a
-    /// line, other starts' lines, and a sentence another session still says,
-    /// stay.
+    /// line, other starts' lines, and a sentence another session of the same
+    /// workbench still says, stay.
     func showLaunchNotice(_ notice: String?, of row: TerminalSession) {
         guard let projectID = row.projectID, let agent = row.kind.agent else { return }
-        let old = launchNoticeLines[row.id]
-        launchNoticeLines[row.id] = notice
-        if let old, old != notice, !launchNoticeLines.values.contains(old) {
+        let old = launchNoticeLines[row.id]?.text
+        launchNoticeLines[row.id] = notice.map { LaunchNoticeLine(projectID: projectID, text: $0) }
+        if let old, old != notice, !launchNoticeLines.values.contains(LaunchNoticeLine(projectID: projectID, text: old)) {
             let kept = shownStartLines(projectID: projectID).compactMap { line -> StartNoticeLine? in
                 guard line.text.contains(old) else { return line }
                 let text = HookNotice.replacing(in: line.text, agent: agent.displayName, with: nil)
@@ -181,6 +182,13 @@ extension WorkbenchesViewModel {
         }
         sessionActionErrors[projectID] = message
     }
+}
+
+/// A session's hook sentence and the workbench whose start notice has it
+/// (`launchNoticeLines`).
+struct LaunchNoticeLine: Equatable {
+    let projectID: Int64
+    let text: String
 }
 
 /// One line of a workbench's start notice: the start that showed it and

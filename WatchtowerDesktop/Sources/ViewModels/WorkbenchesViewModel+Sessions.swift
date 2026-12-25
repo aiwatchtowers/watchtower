@@ -1512,7 +1512,7 @@ extension WorkbenchesViewModel {
             throw await failedMove(row, message: notice ?? reason, ticket: ticket, start: start)
         }
         setStartNotice(placing.folder.notice, notice, projectID: projectID, start: start)
-        noteHookSentence(of: notice, row: id, agent: agent)
+        noteHookSentence(of: notice, row: id, agent: agent, projectID: projectID)
         let isLatest = ticket.map { isLatestSwitch($0, projectID: projectID) } ?? false
         let previous = terminalCenter?.focusOrder.last
         if ticket != nil { notYetTitledStreak[id] = nil }

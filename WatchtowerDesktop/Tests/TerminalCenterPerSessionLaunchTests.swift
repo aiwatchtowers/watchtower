@@ -71,11 +71,12 @@ final class TerminalCenterPerSessionLaunchTests: XCTestCase {
 
     /// The saved row of a session, as `create` leaves it; `trigger` puts it
     /// under an automation run.
-    private func row(id: String? = nil, trigger: String? = nil) async throws -> TerminalSession {
+    private func row(id: String? = nil, trigger: String? = nil, newWorkbench: Bool = false) async throws -> TerminalSession {
         let folder = folder.path, id = id ?? self.id, kind = kind
         let saved = try await pool.write { db in
-            let workbench = try Int64.fetchOne(db, sql: "SELECT id FROM projects LIMIT 1")
-                ?? TestDatabase.insertWorkbench(db, folder: folder)
+            let first = newWorkbench ? nil : try Int64.fetchOne(db, sql: "SELECT id FROM projects LIMIT 1")
+            let workbench = try first
+                ?? TestDatabase.insertWorkbench(db, folder: newWorkbench ? folder + "/second" : folder)
             let run = try trigger.map { try TestDatabase.insertAutomationRun(db, automationID: TestDatabase.insertAutomation(db), trigger: $0) }
             return try TerminalSessionQueries.create(db, .init(projectID: workbench, kind: kind, title: "c", folderPath: folder,
                                                                agentSessionID: id, automationRunID: run)).id
@@ -311,6 +312,56 @@ final class TerminalCenterPerSessionLaunchTests: XCTestCase {
         XCTAssertNil(center.launchNotice[row.id])
         let held = try await storedNotice(row.id)
         XCTAssertEqual(held, "Placed.")
+    }
+
+    /// Two workbenches say the same sentence: each one's banner follows its
+    /// own sessions. Another session of the same workbench keeps it.
+    func testAnotherWorkbenchsSentenceKeepsNoBannerHere() async throws {
+        let here = try await row()
+        let same = try await row(id: "00000000-0000-4000-8000-000000000032")
+        let there = try await row(id: "00000000-0000-4000-8000-000000000033", newWorkbench: true)
+        let (home, other) = (try XCTUnwrap(here.projectID), try XCTUnwrap(there.projectID))
+        XCTAssertNotEqual(home, other)
+        let said = Self.hooks("read-only")
+        answerWith(FakeCLIRunner(stdout: Self.answer(notice: said)))
+        for row in [here, same, there] { await vm.open(row) }
+        XCTAssertEqual(vm.startNotice[other], said)
+
+        answerWith(FakeCLIRunner(stdout: Self.answer()))
+        processes[0].exit(0)
+        await vm.open(here)
+        XCTAssertEqual(vm.startNotice[home], said, "the other session here still says it")
+        processes[1].exit(0)
+        await vm.open(same)
+        XCTAssertNil(vm.startNotice[home])
+        XCTAssertEqual(vm.startNotice[other], said)
+    }
+
+    /// Closed and started again while the CLI prepares: the older call
+    /// answers last, and nothing of it is kept.
+    func testACancelledLaunchThatAnswersLastKeepsTheNewerSentence() async throws {
+        let row = try await row()
+        let center = try XCTUnwrap(center)
+        answerWith(FakeCLIRunner(stdout: Self.answer(notice: Self.hooks("read-only"))))
+        let slow = try XCTUnwrap(runner)
+        let newer = FakeCLIRunner(stdout: Self.answer(notice: Self.hooks("disk full")))
+        slow.onRun = { @MainActor [self] _ in
+            await center.close(sessionID: row.id)
+            answerWith(newer)
+            await vm.open(row)
+        }
+
+        let old = await center.launch(row, fresh: false)
+
+        XCTAssertNil(old)
+        XCTAssertEqual(slow.invocations.count, 1)
+        XCTAssertEqual(newer.invocations.count, 1)
+        XCTAssertEqual(launches.count, 1)
+        XCTAssertEqual(center.states[row.id], .running)
+        let held = try await storedNotice(row.id)
+        XCTAssertEqual(held, Self.hooks("disk full"))
+        XCTAssertEqual(center.launchNotice[row.id], Self.hooks("disk full"))
+        XCTAssertEqual(vm.startNotice[try XCTUnwrap(row.projectID)], Self.hooks("disk full"))
     }
 
     /// The notice is recorded before the process; a write that fails is not
