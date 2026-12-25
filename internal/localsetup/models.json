@@ -4,7 +4,7 @@
     "tag": "muse-glimmer-1.5:30b",
     "line": "The most accurate in our tests. Slower.",
     "download_gb": 19,
-    "min_memory_gb": 48,
+    "min_memory_gb": 64,
     "min_ollama": "0.40.25"
   },
   {

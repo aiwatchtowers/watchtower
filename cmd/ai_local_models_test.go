@@ -131,6 +131,7 @@ func TestAILocalModels_NoLookThatNobodyNeeds(t *testing.T) {
 	}{
 		"forbidden":         {64, map[string]any{policy.KeyAllowedAIProviders: []any{"claude"}}},
 		"too little memory": {32, nil},
+		"just under":        {63, nil},
 	} {
 		t.Run(name, func(t *testing.T) {
 			aiLocalFixture(t, "")
@@ -171,19 +172,19 @@ func TestAILocalModels_JSONElsewhereGetsNoRequest(t *testing.T) {
 
 func TestAILocalModels_Wire(t *testing.T) {
 	aiLocalFixture(t, "")
-	onMachine(t, localsetup.Machine{MemoryGB: 48, FreeBytes: 12 * diskGB}, nil)
+	onMachine(t, localsetup.Machine{MemoryGB: 64, FreeBytes: 12 * diskGB}, nil)
 	setupOllama(t, `{"models":[{"name":"muse-glimmer-1.5:30b"}]}`, "0.40.10")
 	out, err := runAILocal(t, "models", "--json")
 	require.NoError(t, err)
 	assert.JSONEq(t, `{"models":[
 		{"name":"Muse Glimmer 1.5","tag":"muse-glimmer-1.5:30b","line":"The most accurate in our tests. Slower.",
-		 "download_gb":19,"needs_free_gb":29,"min_memory_gb":48,"min_ollama":"0.40.25",
+		 "download_gb":19,"needs_free_gb":29,"min_memory_gb":64,"min_ollama":"0.40.25",
 		 "installed":true,"fits_memory":true,"fits_disk":true,"needs_newer_ollama":true,"recommended":true},
 		{"name":"Qwen 4 35B","tag":"qwen4:35b-a3b-nvfp4","line":"The fastest in our tests. Sometimes puts Chinese characters into answers.",
 		 "download_gb":36,"needs_free_gb":46,"min_memory_gb":64,"min_ollama":"0.40.21",
-		 "installed":false,"fits_memory":false,"fits_disk":false,"needs_newer_ollama":true,"recommended":false}],
+		 "installed":false,"fits_memory":true,"fits_disk":false,"needs_newer_ollama":true,"recommended":false}],
 		"ollama":"ready","ollama_text":"","other_program":false,"version":"0.40.10","server":"`+os.Getenv("WATCHTOWER_AI_OLLAMA_URL")+`",
-		"memory_gb":48,"free_gb":12,"allowed":true}`, out)
+		"memory_gb":64,"free_gb":12,"allowed":true}`, out)
 }
 
 // A private build may not say its version: no reason to stop.
@@ -267,31 +268,33 @@ func TestAILocalModels_Terminal(t *testing.T) {
 			func(t *testing.T) { setupOllama(t, `{"models":[{"name":"muse-glimmer-1.5:30b"}]}`, "0.41.0") }, nil,
 			`Muse Glimmer 1.5 (muse-glimmer-1.5:30b) · Recommended · Installed
   The most accurate in our tests. Slower.
-  19 GB download · 48 GB memory or more
+  19 GB download · 64 GB memory or more
 Qwen 4 35B (qwen4:35b-a3b-nvfp4)
   The fastest in our tests. Sometimes puts Chinese characters into answers.
   36 GB download · 64 GB memory or more
 This Mac: 64 GB memory, 412 GB free.
 `},
-		"48 GB, full disk, old Ollama": {
-			localsetup.Machine{MemoryGB: 48, FreeBytes: 12 * diskGB},
+		"64 GB, full disk, old Ollama": {
+			localsetup.Machine{MemoryGB: 64, FreeBytes: 12 * diskGB},
 			func(t *testing.T) { setupOllama(t, `{"models":[]}`, "0.40.10") }, nil,
 			`Muse Glimmer 1.5 (muse-glimmer-1.5:30b) · Recommended
   The most accurate in our tests. Slower.
-  19 GB download · 48 GB memory or more
+  19 GB download · 64 GB memory or more
   Muse Glimmer 1.5 needs 29 GB of free space, and this Mac has 12 GB.
   Muse Glimmer 1.5 needs Ollama 0.40.25 or newer. This Mac has 0.40.10.
 Qwen 4 35B (qwen4:35b-a3b-nvfp4)
-  Needs more memory than this Mac has.
+  The fastest in our tests. Sometimes puts Chinese characters into answers.
   36 GB download · 64 GB memory or more
-This Mac: 48 GB memory, 12 GB free.
+  Qwen 4 35B needs 46 GB of free space, and this Mac has 12 GB.
+  Qwen 4 35B needs Ollama 0.40.21 or newer. This Mac has 0.40.10.
+This Mac: 64 GB memory, 12 GB free.
 `},
 		"64 GB, stopped": {
 			localsetup.Machine{MemoryGB: 64, FreeBytes: 412 * diskGB},
 			func(t *testing.T) { t.Setenv("WATCHTOWER_AI_OLLAMA_URL", "http://127.0.0.1:1") }, nil,
 			`Muse Glimmer 1.5 (muse-glimmer-1.5:30b) · Recommended
   The most accurate in our tests. Slower.
-  19 GB download · 48 GB memory or more
+  19 GB download · 64 GB memory or more
 Qwen 4 35B (qwen4:35b-a3b-nvfp4)
   The fastest in our tests. Sometimes puts Chinese characters into answers.
   36 GB download · 64 GB memory or more
@@ -303,7 +306,7 @@ Local server isn't running
 			func(t *testing.T) { t.Setenv("WATCHTOWER_AI_OLLAMA_URL", "http://127.0.0.1:1") }, forbid,
 			`Muse Glimmer 1.5 (muse-glimmer-1.5:30b)
   Needs more memory than this Mac has.
-  19 GB download · 48 GB memory or more
+  19 GB download · 64 GB memory or more
 Qwen 4 35B (qwen4:35b-a3b-nvfp4)
   Needs more memory than this Mac has.
   36 GB download · 64 GB memory or more

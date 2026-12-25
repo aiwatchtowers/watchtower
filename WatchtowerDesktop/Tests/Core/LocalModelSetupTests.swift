@@ -66,6 +66,7 @@ final class LocalModelSetupTests: XCTestCase {
         _ answer: String = "ready",
         text: String = "",
         memory: Int = 64,
+        qwenNeeds: Int = 64,
         disk: Bool = true,
         installed: Bool = false,
         old: Bool = false,
@@ -80,8 +81,8 @@ final class LocalModelSetupTests: XCTestCase {
             """
         }
         return """
-        {"models":[\(model("Muse Glimmer 1.5", muse, needs: 48, installed: installed, old: old, first: true)),
-         \(model("Qwen 4 35B", qwen, needs: 64, installed: false, old: false, first: false))],
+        {"models":[\(model("Muse Glimmer 1.5", muse, needs: 64, installed: installed, old: old, first: true)),
+         \(model("Qwen 4 35B", qwen, needs: qwenNeeds, installed: false, old: false, first: false))],
          "ollama":"\(answer)","ollama_text":"\(text)","other_program":\(other),"version":"0.40.10","server":"http://127.0.0.1:11434","memory_gb":\(memory),
          "free_gb":100,"allowed":\(allowed)}
         """
@@ -225,7 +226,7 @@ final class LocalModelSetupTests: XCTestCase {
     }
 
     func testAnotherModelIsChosenOnlyIfItFits() async {
-        cli.answer("models", models(memory: 48))
+        cli.answer("models", models(qwenNeeds: 128))
         await open(.choose)
         setup.choose(qwen)
         XCTAssertEqual(setup.chosen?.tag, muse)

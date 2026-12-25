@@ -139,7 +139,7 @@ Setup does not turn On This Mac Only on: do that and tick the sources afterwards
 
 | Model | Download | Mac memory | In our tests |
 |---|---|---|---|
-| Muse Glimmer 1.5 | 19 GB | 48 GB or more | The most accurate, slower |
+| Muse Glimmer 1.5 | 19 GB | 64 GB or more | The most accurate, slower |
 | Qwen 4 35B | 36 GB | 64 GB or more | The fastest, sometimes puts Chinese characters into answers |
 
 Keep 10 GB of disk free on top of the download. With less memory setup offers no model: the smaller ones we tried missed too much. You can still add one in Ollama yourself and choose it under **Local model**. It must handle at least 32,000 tokens of context.

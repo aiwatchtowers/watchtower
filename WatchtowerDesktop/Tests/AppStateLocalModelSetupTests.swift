@@ -38,7 +38,7 @@ final class AppStateLocalModelSetupTests: XCTestCase {
         let cli = LocalOnlyCLI()
         cli.answer("status", status(model: ""))
         cli.answer("models", """
-        {"models":[{"name":"M","tag":"m:1","line":"","download_gb":19,"min_memory_gb":48,"min_ollama":"0.40.25","needs_free_gb":29,
+        {"models":[{"name":"M","tag":"m:1","line":"","download_gb":19,"min_memory_gb":64,"min_ollama":"0.40.25","needs_free_gb":29,
          "installed":true,"fits_memory":true,"fits_disk":true,"needs_newer_ollama":false,"recommended":true}],
          "ollama":"ready","ollama_text":"","other_program":false,"version":"0.41.0","server":"http://localhost:1","memory_gb":64,
          "free_gb":100,"allowed":true}

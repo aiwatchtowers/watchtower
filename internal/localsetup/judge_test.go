@@ -24,14 +24,34 @@ func judge(t *testing.T, m Machine, installed []string, version string) (muse, q
 }
 
 func TestJudge_Memory(t *testing.T) {
-	for memory, want := range map[int]struct{ muse, qwen bool }{
-		47: {false, false}, 48: {true, false}, 63: {true, false}, 64: {true, true},
-	} {
+	for memory, fits := range map[int]bool{63: false, 64: true} {
 		muse, qwen := judge(t, Machine{MemoryGB: memory, FreeBytes: plenty}, nil, "")
-		assert.Equal(t, want.muse, muse.FitsMemory, "%d GB", memory)
-		assert.Equal(t, want.qwen, qwen.FitsMemory, "%d GB", memory)
-		assert.Equal(t, want.muse, muse.Recommended, "%d GB", memory)
+		assert.Equal(t, fits, muse.FitsMemory, "%d GB", memory)
+		assert.Equal(t, fits, qwen.FitsMemory, "%d GB", memory)
+		assert.Equal(t, fits, muse.Recommended, "%d GB", memory)
 		assert.False(t, qwen.Recommended, "%d GB: only the first that fits", memory)
+	}
+}
+
+// Both models of today's list need the same memory; others may not.
+func TestJudge_MemoryWithDifferentLimits(t *testing.T) {
+	small, big := Model{Tag: "acme:1b", MinMemoryGB: 64}, Model{Tag: "acme:2b", MinMemoryGB: 128}
+	type flags struct{ fits, recommended bool }
+	for name, tc := range map[string]struct {
+		list   []Model
+		memory int
+		want   [2]flags
+	}{
+		"none":                     {[]Model{small, big}, 63, [2]flags{}},
+		"the first, at its limit":  {[]Model{small, big}, 64, [2]flags{{true, true}, {}}},
+		"the first, under the big": {[]Model{small, big}, 127, [2]flags{{true, true}, {}}},
+		"both":                     {[]Model{small, big}, 128, [2]flags{{true, true}, {true, false}}},
+		"only the second":          {[]Model{big, small}, 64, [2]flags{{}, {true, true}}},
+	} {
+		got := Judge(tc.list, Machine{MemoryGB: tc.memory, FreeBytes: plenty}, nil, "")
+		for i, want := range tc.want {
+			assert.Equal(t, want, flags{got[i].FitsMemory, got[i].Recommended}, "%s: %s", name, got[i].Tag)
+		}
 	}
 }
 

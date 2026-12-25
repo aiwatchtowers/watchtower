@@ -14,7 +14,8 @@ enum LocalModelSetupShotFixtures {
     private typealias State = LocalModelSetupStage.State
 
     static var shots: [DesignShot] {
-        State.allCases.map(sheet) + [
+        // No Mac shows oneFits today: both listed models need the same memory.
+        State.allCases.filter { $0 != .oneFits }.map(sheet) + [
             row("no-model", models: "[]", text: "Set up a local model to turn this on"),
             row("none-chosen", models: #"["muse-glimmer-1.5:30b"]"#, text: "Choose a local model to turn this on"),
             row("chosen", models: #"["muse-glimmer-1.5:30b"]"#, model: "muse-glimmer-1.5:30b", text: ""),
