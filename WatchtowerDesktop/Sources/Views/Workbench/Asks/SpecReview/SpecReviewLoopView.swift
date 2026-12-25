@@ -213,7 +213,7 @@ struct SpecReviewDisputeCard: View {
         .controlSize(.small)
         .disabled(model.isAnswering)
         // The words of a pick that could not be stored are in the drawer's list now.
-        .onChange(of: model.failedComment(key) != nil) { _, failed in if failed { comment = "" } }
+        .onChange(of: model.failedComment(key) != nil) { _, failed in if failed { comment = model.cardText(key, typed: comment) } }
     }
 
     /// The pick's words while they are written: the field waits with them.

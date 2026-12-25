@@ -307,13 +307,21 @@ final class SpecReviewModel {
         return finding ?? keptComment(key)?.about ?? marks[key]?.about ?? ""
     }
 
-    /// Why the mark was not stored; nil once it is.
+    private struct AskClosed: LocalizedError {
+        var errorDescription: String? { "This ask is closed." }
+    }
+
+    /// Why the mark was not stored; nil once it is. A comment on a closed ask is refused: no answer would carry it.
     private func writeMark(_ key: String, _ state: SpecReviewMarkState, body: String, about: String) async -> String? {
         let askID = ask.id
         let mark = SpecReviewMark(key: key, state: state, body: body, about: about)
         let stamp = now()
         do {
             try await dbPool.write { db in
+                if state == .comment {
+                    let status = try String.fetchOne(db, sql: "SELECT status FROM owner_asks WHERE id = ?", arguments: [askID])
+                    guard status == OwnerAskStatus.open.rawValue else { throw AskClosed() }
+                }
                 try SpecReviewQueries.setMark(db, askID: askID, mark: mark, now: stamp)
             }
             marks[key] = mark
@@ -354,6 +362,12 @@ final class SpecReviewModel {
 
     func failedComment(_ key: String) -> SpecReviewMarkWrites.Kept? {
         keptComment(key).flatMap { $0.error == nil ? nil : $0 }
+    }
+
+    /// The dispute card's field once a write of its item failed: empty when the drawer's list has these words now;
+    /// others, typed since, stay.
+    func cardText(_ key: String, typed: String) -> String {
+        failedComment(key)?.text == typed.trimmingCharacters(in: .whitespacesAndNewlines) ? "" : typed
     }
 
     /// The items whose comment could not be stored (`SpecReviewFailedComments`).

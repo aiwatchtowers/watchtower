@@ -185,6 +185,71 @@ final class SpecReviewCommentWriteTests: XCTestCase {
         XCTAssertEqual(asks.answerErrors[askID], "Another reason.")
     }
 
+    /// A comment that is being saved again may fail again: the sentence stays until that is known.
+    func testTheAnswersErrorWaitsForACommentSavedAgain() async throws {
+        let model = try await makeModel()
+        try await refuseMarks()
+        for key in ["bs:1", "da:1"] { _ = await model.saveComment(key, body: words).value }
+        _ = await model.approve()
+        let gate = Gate(result: "refused")
+        let again = asks.markWrites.start(askID: askID, key: "bs:1", comment: words) { await gate.wait() }
+        model.discardFailedComment("da:1")
+        XCTAssertNotNil(asks.answerErrors[askID], "bs:1 is still being saved")
+        gate.open()
+        _ = await again.value
+        XCTAssertNotNil(asks.answerErrors[askID], "bs:1 failed again")
+        model.discardFailedComment("bs:1")
+        XCTAssertNil(asks.answerErrors[askID])
+    }
+
+    /// The sentence about a mark goes once every mark that failed is stored.
+    func testTheAnswersErrorGoesWithTheStoredMark() async throws {
+        let model = try await makeModel()
+        let gate = Gate(result: "refused")
+        for key in ["bs:1", "da:1"] { asks.markWrites.start(askID: askID, key: key) { await gate.wait() } }
+        let approving = Task { await model.approve() }
+        await turns()
+        gate.open()
+        _ = await approving.value
+        await model.mark("bs:1", .ok)
+        XCTAssertNotNil(asks.answerErrors[askID], "da:1 is not stored")
+        await model.mark("da:1", .ok)
+        XCTAssertNil(asks.answerErrors[askID])
+    }
+
+    /// The ask was answered elsewhere and this screen does not know yet: no answer would carry the comment.
+    func testACommentIsNotStoredOnAClosedAsk() async throws {
+        let model = try await makeModel()
+        try await close(askID)
+        let stored = await model.saveComment("bs:1", body: words).value
+        XCTAssertFalse(stored)
+        let body = try await storedBody("bs:1")
+        XCTAssertNil(body)
+        XCTAssertEqual(model.failedComment("bs:1")?.text, words, "the words are kept")
+        XCTAssertEqual(model.lastError, "Could not save the mark: This ask is closed.")
+    }
+
+    /// An answer from this Mac, which only a dismissal can be while a comment failed, ends the list.
+    func testADismissalClearsTheList() async throws {
+        let model = try await makeModel()
+        try await refuseMarks()
+        _ = await model.saveComment("bs:1", body: words).value
+        guard case .delivered = await asks.answer(model.ask, with: OwnerAskAnswer(dismissed: true)) else {
+            return XCTFail("not sent")
+        }
+        XCTAssertEqual(asks.markWrites.failedKeys(askID: askID), [])
+    }
+
+    /// The dispute card's field after a failed write: the words that are in the list now go, other words stay.
+    func testAFailedWriteLeavesOtherWordsOnTheCard() async throws {
+        let model = try await makeModel()
+        XCTAssertEqual(model.cardText("bs:1", typed: words), words, "nothing failed")
+        try await refuseMarks()
+        _ = await model.pick("bs:1", reviewerRight: true, body: words + " \n").value
+        XCTAssertEqual(model.cardText("bs:1", typed: words + " \n"), "")
+        XCTAssertEqual(model.cardText("bs:1", typed: "Other words"), "Other words")
+    }
+
     func testPickAndReopenTellAFailedWrite() async throws {
         let model = try await makeModel()
         try await refuseMarks()
@@ -378,6 +443,13 @@ final class SpecReviewCommentWriteTests: XCTestCase {
     private func storedAnswer(_ id: Int64) async throws -> String {
         try await pool.read { d in
             try String.fetchOne(d, sql: "SELECT answer FROM owner_asks WHERE id = ?", arguments: [id]) ?? ""
+        }
+    }
+
+    /// The ask is withdrawn, or answered from the phone.
+    private func close(_ id: Int64) async throws {
+        try await pool.write { d in
+            try d.execute(sql: "UPDATE owner_asks SET status = 'withdrawn' WHERE id = ?", arguments: [id])
         }
     }
 

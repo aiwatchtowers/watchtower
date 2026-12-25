@@ -2,6 +2,7 @@ import AppKit
 import ChatUI
 import GRDB
 import SwiftUI
+import ViewInspector
 import WatchtowerCore
 import WatchtowerTestSupport
 import XCTest
@@ -360,6 +361,56 @@ final class UnsavedCommentReportTests: XCTestCase {
             model.discardFailedComment(key)
             screen.close()
         }
+    }
+
+    /// The ask closed (withdrawn, or answered from the phone) under the drawer, or the owner opened it again closed: the
+    /// words are still there to copy, nothing offers to save them, and one button takes them off the list.
+    func testAClosedAskListsTheWordsWithoutSave() async throws {
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: "UnsavedCommentReportTests-closed-\(UUID().uuidString)"))
+        let bench = WorkbenchesViewModel(dbPool: pool, cli: WorkbenchCLI(runner: FakeCLIRunner()), defaults: defaults)
+        defer { bench.asks.stop() }
+        asks = bench.asks
+        let (id, project) = (askID, projectID)
+        try await pool.write { d in
+            try d.execute(sql: "UPDATE owner_asks SET doc_type = 'spec' WHERE id = ?", arguments: [id])
+        }
+        await asks.load(projectID: projectID)
+        let model = try await makeModel()
+        try await refuseMarks()
+        _ = await model.saveComment("da:1", body: words).value
+        guard case .invalid = await model.approve() else { return XCTFail("sent") }
+        let under = host(OwnerAskDrawer(vm: bench, ask: model.ask), model: model)
+        let field: NSTextView? = await find(in: under.window) { $0.isEditable && $0.string == self.words }
+        XCTAssertNotNil(field, "open")
+
+        let closed = try await pool.write { d in
+            try d.execute(sql: "UPDATE owner_asks SET status = 'withdrawn' WHERE id = ?", arguments: [id])
+            return try OwnerAskQueries.ask(d, id: id, projectID: project)
+        }
+        let drawer = OwnerAskDrawer(vm: bench, ask: try XCTUnwrap(closed))
+        under.show(drawer)
+        for (screen, name) in [(under, "under the drawer"), (host(drawer, model: model), "opened again")] {
+            await turns(screen)
+            let editable = first(in: screen.hosting) { (view: NSTextView) in view.isEditable && view.string == words }
+            XCTAssertNil(editable, name)
+            let shown = labels(in: screen.window)
+            XCTAssertTrue(shown.contains(words), "\(name): \(shown)")
+            XCTAssertFalse(shown.contains("Save"), name)
+        }
+        let list = try SpecReviewUnsentComments(writes: asks.markWrites, askID: askID).inspect()
+        for text in ["Local db", words, "This ask is closed, so these comments were not sent. Copy them if you need them."] {
+            XCTAssertNoThrow(try list.find(text: text), text)
+        }
+        // The buttons' bar says "Save it again" only where something can be saved.
+        func bar(_ ask: OwnerAsk) throws -> InspectableView<ViewType.ClassifiedView> {
+            try OwnerAskAnswerBar(asks: asks, ask: ask, showsVerdicts: true, statusLine: "").inspect()
+        }
+        XCTAssertNoThrow(try bar(model.ask).find(text: OwnerAsksViewModel.commentNotSavedMessage))
+        XCTAssertThrowsError(try bar(drawer.ask).find(text: OwnerAsksViewModel.commentNotSavedMessage))
+        try press("Remove", in: under.window)
+        XCTAssertFalse(asks.hasUnsavedComment(askID: askID))
+        await turns(under)
+        XCTAssertFalse(labels(in: under.window).contains(words))
     }
 
     /// The write fails while the owner is on another page: the words are in the drawer's list, and the item's card
@@ -821,13 +872,27 @@ final class UnsavedCommentReportTests: XCTestCase {
         return nil
     }
 
+    /// Every label and text of the window, through accessibility.
+    private func labels(in window: NSWindow) -> [String] {
+        func collect(_ element: AnyObject) -> [String] {
+            let value: Any? = (element as? any NSAccessibilityProtocol)?.accessibilityValue()
+            return [element.accessibilityLabel?(), value as? String].compactMap(\.self)
+                + (element.accessibilityChildren?() ?? []).flatMap { collect($0 as AnyObject) }
+        }
+        window.contentView?.layoutSubtreeIfNeeded()
+        assistiveClient(true)
+        defer { assistiveClient(false) }
+        return window.contentView.map(collect) ?? []
+    }
+
+    private func assistiveClient(_ isOn: Bool) {
+        (NSApplication.shared as AnyObject).accessibilitySetValue?(
+            isOn, forAttribute: NSAccessibility.Attribute(rawValue: "AXEnhancedUserInterface"))
+    }
+
     /// Presses the hosted button itself, through accessibility (as `ComposedTextSubmitTests`); the first of that
     /// title.
     private func press(_ label: String, in window: NSWindow) throws {
-        func assistiveClient(_ isOn: Bool) {
-            (NSApplication.shared as AnyObject).accessibilitySetValue?(
-                isOn, forAttribute: NSAccessibility.Attribute(rawValue: "AXEnhancedUserInterface"))
-        }
         func find(_ element: AnyObject) -> AnyObject? {
             if element.accessibilityRole?() == .button, element.accessibilityLabel?() == label { return element }
             return (element.accessibilityChildren?() ?? []).lazy.compactMap { find($0 as AnyObject) }.first

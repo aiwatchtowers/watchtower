@@ -385,7 +385,7 @@ final class OwnerAsksViewModel {
         self.defaults = defaults
         drawerWidth = Self.clampDrawerWidth(defaults.object(forKey: Self.drawerWidthKey) as? Double ?? Self.defaultDrawerWidth)
         markWrites.onNoneFailed = { [weak self] askID in
-            guard let self, answerErrors[askID] == Self.commentNotSavedMessage else { return }
+            guard let self, let error = answerErrors[askID], Self.isNotSavedMessage(error) else { return }
             answerErrors[askID] = nil
         }
     }
@@ -1274,6 +1274,8 @@ final class OwnerAsksViewModel {
     static let commentNotSavedMessage = "A comment could not be saved, so nothing was sent. Save it again or cancel it."
     /// The same for a mark without the owner's words, which nothing keeps.
     static let markNotSavedMessage = "A mark could not be saved, so nothing was sent. Check your marks and try again."
+
+    static func isNotSavedMessage(_ message: String) -> Bool { [commentNotSavedMessage, markNotSavedMessage].contains(message) }
 
     /// The answer carries the ask's review marks (`specReviewAnswer`).
     private func sendsMarks(_ ask: OwnerAsk, _ answer: OwnerAskAnswer) -> Bool {
