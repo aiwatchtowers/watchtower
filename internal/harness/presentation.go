@@ -183,10 +183,46 @@ type Launcher interface {
 // CLILauncher is a module with Caps.LaunchViaCLI: `workbench launch-args
 // --agent <id>` prints its per-start argv.
 type CLILauncher interface {
-	// CLILaunchArgs resolves the agent's binary and launch flags for a
-	// session of workbenchID; bin is the watchtower binary its hooks call.
-	// No agent binary is ErrBinaryNotFound.
-	CLILaunchArgs(e Env, bin string, workbenchID int64) (LaunchArgs, error)
+	// CLILaunchArgs resolves the agent's binary and launch flags for one
+	// start of a session. No agent binary is ErrBinaryNotFound. A module
+	// whose session id the app chooses (Caps.Session.AppSessionID) answers
+	// per session: it needs s.SessionID, may write that session's files
+	// into s.RuntimeDir, and refuses the start when it cannot.
+	CLILaunchArgs(e Env, s SessionLaunch) (LaunchArgs, error)
+}
+
+// SessionLaunch is the start a CLILauncher answers for.
+type SessionLaunch struct {
+	// CLI is the watchtower binary the agent's hooks and MCP server run.
+	CLI string
+	// MCPCLI and MCPArgs, when set, are the binary the session's own MCP
+	// entry runs instead of CLI (the launching one, where CLI is the stable
+	// copy a persistent hook file names) and the global flags that keep its
+	// server on the launching config and workspace.
+	MCPCLI      string
+	MCPArgs     []string
+	WorkbenchID int64
+	// SessionID is the id the app chose, "" for an agent that mints its own.
+	SessionID string
+	// RuntimeDir holds per-session launch files (WorkbenchSetup.CleanupFiles
+	// removes the ended sessions'); it may not exist yet.
+	RuntimeDir string
+	// Env are the NAME=value entries the session's watchtower MCP server
+	// must see (the row id, the run, the background AI origin), for an
+	// agent not known to pass its own environment on.
+	Env []string
+	// Ran: the row that starts SessionID knows a run of it, or could not be
+	// asked (sessionstart.ConversationRan). The launch then never answers
+	// NeverRan.
+	Ran bool
+}
+
+// PerSessionLaunch reports a module whose launch flags are made for one
+// session: `workbench launch-args` answers them and the app chooses the
+// session id, so they can be asked for only once the row has its id.
+func PerSessionLaunch(h Harness) bool {
+	c := h.Caps()
+	return c.LaunchViaCLI && c.Session.AppSessionID
 }
 
 // LaunchArgs is a CLILauncher's answer: the binary, its directory to put
@@ -195,6 +231,23 @@ type LaunchArgs struct {
 	Binary      string   `json:"binary"`
 	PathPrepend string   `json:"path_prepend"`
 	Args        []string `json:"args"`
+	// Env are NAME=value entries the agent must start with, over whatever
+	// the login shell's profile sets (a home folder; never a secret).
+	Env []string `json:"env,omitempty"`
+	// NeverRan: the row knows no run of the session (SessionLaunch.Ran) and
+	// the agent's homes hold no trace of it, so there is nothing to resume and
+	// a reopen starts it with its id instead. False when a home could not be
+	// read: the agent then says itself that the session is lost.
+	NeverRan bool `json:"never_ran,omitempty"`
+	// Unchecked, with NeverRan, is why an earlier conversation could still
+	// exist where the lookup could not see it, in words for the owner; "" when
+	// there is no such doubt, a session's first launch included.
+	Unchecked string `json:"-"`
+	// Home is the agent's home this session's launch uses, nil when it names
+	// none: the caller installs the user-level setup there (Env.LaunchHome).
+	// It differs from the Env.LaunchHome the launch got when the session's
+	// conversation is in the home of an earlier launch.
+	Home *LaunchHome `json:"-"`
 }
 
 // ErrBinaryNotFound means no binary of the agent could be resolved.

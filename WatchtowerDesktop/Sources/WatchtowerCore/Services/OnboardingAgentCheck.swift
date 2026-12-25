@@ -62,7 +62,7 @@ package struct OnboardingAgentCheckResult: Equatable, Sendable {
     package var statuses: [OnboardingAgentChoice.Agent: OnboardingAgentChoice.Status] = [:]
     package var installs: [OnboardingAgentChoice.Agent: OnboardingAgentChoice.Install] = [:]
     package var outdated: Set<OnboardingAgentChoice.Agent> = []
-    /// The display name of a working provider other than claude / codex.
+    /// The display name of a configured provider that has no tile.
     package var otherProvider: String?
     package var otherProviderFailure: String?
 
@@ -96,16 +96,27 @@ package enum OnboardingAgentCheck {
     package static func run(_ probes: OnboardingAgentProbes) async -> OnboardingAgentCheckResult {
         var result = OnboardingAgentCheckResult()
         let configured = probes.configuredProvider?.trimmingCharacters(in: .whitespaces) ?? ""
-        if !configured.isEmpty, Agent(rawValue: configured) == nil {
+        // Any provider without a tile: no agent kind, or a known one that cannot start yet.
+        if !configured.isEmpty, !Agent.launchable.contains(where: { $0.rawValue == configured }) {
             let answer = await probes.test(nil, nil)
-            result.otherProvider = AIModelCatalog.fallbackDisplayName(configured)
+            result.otherProvider = Agent(rawValue: configured)?.displayName ?? AIModelCatalog.fallbackDisplayName(configured)
             if !answer.ok {
                 result.otherProviderFailure = OnboardingAgentChoice.otherFailureLine(code: answer.errorCode, error: answer.error)
             }
             if answer.ok { return result }
         }
+        let tiles = await runTiles(probes)
+        result.statuses = tiles.statuses
+        result.installs = tiles.installs
+        result.outdated = tiles.outdated
+        return result
+    }
+
+    /// The tiles' agents alone, whatever provider is configured.
+    package static func runTiles(_ probes: OnboardingAgentProbes) async -> OnboardingAgentCheckResult {
+        var result = OnboardingAgentCheckResult()
         let outcomes = await withTaskGroup(of: AgentOutcome.self) { group in
-            for agent in Agent.allCases {
+            for agent in Agent.launchable {
                 group.addTask { await check(agent, probes) }
             }
             var all: [AgentOutcome] = []

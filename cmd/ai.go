@@ -112,7 +112,7 @@ var aiCmd = &cobra.Command{
 var aiQueryCmd = &cobra.Command{
 	Use:   "query",
 	Short: "Stream an AI query through the configured provider",
-	Long:  "Sends a prompt to the configured AI provider (Claude or Codex) and streams the response as JSON lines. Intended for programmatic use by the desktop app.",
+	Long:  "Sends a prompt to the configured AI provider (" + providers.Names(func(providers.Provider) bool { return true }) + ") and streams the response as JSON lines. Intended for programmatic use by the desktop app.",
 	Args:  cobra.MaximumNArgs(1),
 	RunE:  runAIQuery,
 }
@@ -146,12 +146,12 @@ var aiTestCmd = &cobra.Command{
 	RunE:              runAITest,
 }
 
-// aiWhichCmd reports the claude/codex executable Go's own lookup would run.
+// aiWhichCmd reports the agent executable Go's own lookup would run.
 var aiWhichCmd = &cobra.Command{
 	Use:               "which",
 	PersistentPreRunE: func(*cobra.Command, []string) error { return nil },
 	Short:             "Print the agent CLI binary watchtower would run",
-	Long:              "Prints {\"provider\",\"path\",\"found\"} for --provider claude|codex: the configured agents.<id>.path (else the legacy claude_path/codex_path) when it is an executable file, else the same lookup every spawn uses. Read-only: no request, no auth read, no config write.",
+	Long:              "Prints {\"provider\",\"path\",\"found\"} for --provider " + agentkind.Choices("or") + ": the configured agents.<id>.path (else the legacy claude_path/codex_path) when it is an executable file, else the same lookup every spawn uses. Read-only: no request, no auth read, no config write.",
 	RunE:              runAIWhich,
 }
 
@@ -591,7 +591,8 @@ func runAIQuery(cmd *cobra.Command, args []string) error {
 		// answer (spec 2026-11-05 §3.3, read_folder none). A routed query
 		// checks the provider it selects (toolRouteProvider).
 		return refuseQuery(enc, providers.CapabilityError(cfg.AI.Provider, providers.ReviewReadonly,
-			fmt.Errorf("--read-folder: the %s provider has no file tools, so it cannot read the folder; use Claude or Codex for questions about code", cfg.AI.Provider)))
+			fmt.Errorf("--read-folder: the %s provider has no file tools, so it cannot read the folder; use %s for questions about code", cfg.AI.Provider,
+				providers.Names(func(p providers.Provider) bool { return p.Caps.ReadsFolder() }))))
 	}
 
 	ctx, err = queryContext(ctx, aiFlagPurpose)
@@ -708,12 +709,12 @@ func runAITest(_ *cobra.Command, _ []string) error {
 			return enc.Encode(map[string]any{"ok": false, "error": "CLI path is unavailable for HTTP providers", "provider": cfg.AI.Provider, "model": model})
 		}
 		leafCfg.ClaudePath, leafCfg.CodexPath = aiTestCLIPath, aiTestCLIPath
-		leafCfg.Agents = nil // so AgentPath answers the test path too
+		leafCfg.Agents = map[string]config.AgentConfig{cfg.AI.Provider: {Path: aiTestCLIPath}}
 	}
 	// Consent and the policy per call (BGAI-02): the owner's own test runs;
 	// a background child of this command is refused while paused.
 	gen := policyCheckedGenerator{
-		inner:    transport.For(cfg.AI.Provider).NewGenerator(transport.Options{Config: &leafCfg, Model: model, IsolatedChild: true}),
+		inner:    transport.For(cfg.AI.Provider).NewGenerator(transport.Options{Config: &leafCfg, Model: model, IsolatedChild: true, ConnectionTest: true}),
 		provider: cfg.AI.Provider,
 	}
 	ctx, shutdown := notifyShutdownContext(context.Background(), stderrLogf)
@@ -1150,9 +1151,13 @@ func chatMCPArgs() []string {
 // WATCHTOWER_CONFIG_PATH default included — is joined to this process's
 // working folder; an absolute one goes as given (never cleaned: through a
 // symlink, "a/link/.." is not "a"). --workspace is a name, not a path.
-func configScopeArgs() []string {
+func configScopeArgs() []string { return configScopeArgsOver(defaultConfigPath()) }
+
+// configScopeArgsOver is configScopeArgs for a child that reads known, when
+// absolute, without being told.
+func configScopeArgsOver(known string) []string {
 	var args []string
-	if flagConfig != "" && (flagConfig != defaultConfigPath() || !filepath.IsAbs(flagConfig)) {
+	if flagConfig != "" && (flagConfig != known || !filepath.IsAbs(flagConfig)) {
 		path := flagConfig
 		if !filepath.IsAbs(path) {
 			if cwd, err := os.Getwd(); err == nil {

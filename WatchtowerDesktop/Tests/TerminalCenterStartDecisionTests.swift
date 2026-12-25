@@ -62,7 +62,7 @@ final class TerminalCenterStartDecisionTests: XCTestCase {
     // MARK: - Helpers
 
     private func stubLaunchArgs() {
-        center.agentLaunchArgs = { [weak self] _, workbenchID in
+        center.agentLaunchArgs = { [weak self] _, workbenchID, _ in
             guard let self else { throw CancellationError() }
             argsCalls.append(workbenchID)
             return try argsResult.get()
@@ -401,7 +401,7 @@ final class TerminalCenterStartDecisionTests: XCTestCase {
     /// starts nothing more.
     func testACloseWhileWaitingStartsNothing() async throws {
         let row = try await codexRow(try await workbench())
-        center.agentLaunchArgs = { [weak self] _, _ in
+        center.agentLaunchArgs = { [weak self] _, _, _ in
             await self?.center.close(sessionID: row.id)
             return Self.codexArgs
         }
@@ -411,7 +411,7 @@ final class TerminalCenterStartDecisionTests: XCTestCase {
         XCTAssertNil(center.states[row.id])
 
         var second: TerminalLaunch.Mode?? = .none
-        center.agentLaunchArgs = { [weak self] _, _ in
+        center.agentLaunchArgs = { [weak self] _, _, _ in
             second = await self?.center.launch(row, fresh: true)
             return Self.codexArgs
         }
@@ -495,7 +495,7 @@ final class TerminalCenterStartDecisionTests: XCTestCase {
         let vm = makeVM()
         await vm.reload()
         vm.selectedWorkbenchID = a
-        center.agentLaunchArgs = { [weak vm] _, _ in
+        center.agentLaunchArgs = { [weak vm] _, _, _ in
             vm?.selectedWorkbenchID = b  // the owner leaves mid-launch
             return Self.codexArgs
         }

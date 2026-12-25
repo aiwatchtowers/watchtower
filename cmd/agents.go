@@ -52,14 +52,14 @@ func init() {
 	report.Flags().StringVar(&flagAgentsSince, "since", "", "first day of the period (YYYY-MM-DD, UTC)")
 	report.Flags().IntVar(&flagAgentsDays, "days", 7, "period length in days (0 = all)")
 	report.Flags().StringVar(&flagAgentsSession, "session", "", "one session's drill-down")
-	report.Flags().StringVar(&flagAgentsAgent, "agent", agentreport.AgentAll, "the agent's sessions only: all, claude or codex")
+	report.Flags().StringVar(&flagAgentsAgent, "agent", agentreport.AgentAll, "the agent's sessions only: "+agentreport.AgentChoices())
 	report.MarkFlagsMutuallyExclusive("since", "days")
 	_ = report.MarkFlagRequired("workbench")
 	agentsCmd.AddCommand(report)
 	history := &cobra.Command{Use: "history", Short: "Agent spend per day, week or month, with the tuning markers", RunE: runAgentsHistory}
 	history.Flags().Int64Var(&flagAgentsWorkbench, "workbench", 0, "workbench id (0 = every workbench)")
 	history.Flags().StringVar(&flagAgentsBy, "by", "", "bucket: day (30), week (26, from Monday) or month (12)")
-	history.Flags().StringVar(&flagAgentsAgent, "agent", agentreport.AgentAll, "the agent's sessions only: all, claude or codex")
+	history.Flags().StringVar(&flagAgentsAgent, "agent", agentreport.AgentAll, "the agent's sessions only: "+agentreport.AgentChoices())
 	history.Flags().BoolVar(&flagAgentsJSON, "json", false, "print JSON")
 	_ = history.MarkFlagRequired("by")
 	agentsCmd.AddCommand(history)
@@ -277,7 +277,7 @@ func runAgentsStats(cmd *cobra.Command, _ []string) error {
 
 func runAgentsReport(cmd *cobra.Command, _ []string) error {
 	if !agentreport.ValidAgent(flagAgentsAgent) {
-		return errors.New("--agent must be all, claude or codex")
+		return fmt.Errorf("--agent must be %s", agentreport.AgentChoices())
 	}
 	now := time.Now().UTC()
 	var since time.Time
@@ -309,6 +309,7 @@ func runAgentsReport(cmd *cobra.Command, _ []string) error {
 		}
 		fmt.Fprintf(out, "%s · $%.2f · active %s\n", det.Session.UUID, det.Session.CostUSD, reportDur(det.Time.ActiveMS))
 		printReportTime(out, det.Time)
+		printTokensNotes(out, []agentreport.SessionRow{det.Session})
 		printReportHints(out, det.Hints)
 		return nil
 	}
@@ -318,6 +319,7 @@ func runAgentsReport(cmd *cobra.Command, _ []string) error {
 	fmt.Fprintf(out, "%d sessions · $%.2f · active %s · away %s\n", ov.Totals.Sessions, ov.Totals.CostUSD,
 		reportDur(ov.Totals.ActiveMS), reportDur(ov.Totals.AwayMS))
 	printReportTime(out, ov.Time)
+	printTokensNotes(out, ov.Sessions)
 	printReportHints(out, ov.Hints)
 	return nil
 }
@@ -358,8 +360,8 @@ func runAgentsHistory(cmd *cobra.Command, _ []string) error {
 
 // agentsReportValue is `agents report`'s value: one session's detail when
 // session is set, else the workbench's overview from since (zero = the whole
-// retention) for agent (all, claude or codex), over the workspace's database;
-// spend says whether the overview gets its spend block (AddSpend).
+// retention) for agent (agentreport.AgentAll or an agent kind), over the
+// workspace's database; spend says whether the overview gets its spend block (AddSpend).
 func agentsReportValue(cfg *config.Config, wb int64, since, now time.Time, session, agent string, spend bool) (*agentreport.Overview, *agentreport.SessionDetail, error) {
 	database, al, _, err := openAgentsDBs(cfg)
 	if err != nil {
@@ -419,6 +421,19 @@ func printReportTime(w io.Writer, t agentreport.TimeSplit) {
 	fmt.Fprintf(w, "model %s · tools %s · background %s · owner %s · away %s\n",
 		reportDur(t.ModelMS), reportDur(t.Tools.Total()),
 		reportDur(t.BackgroundMS), reportDur(t.OwnerMS), reportDur(t.AwayMS))
+}
+
+// printTokensNotes prints each distinct TokensNote of rows once, so the text
+// report says what the JSON's tokens_note does: a session whose agent
+// reports no token counts shows zero tokens without them being measured.
+func printTokensNotes(w io.Writer, rows []agentreport.SessionRow) {
+	seen := map[string]bool{}
+	for _, r := range rows {
+		if r.TokensNote != "" && !seen[r.TokensNote] {
+			seen[r.TokensNote] = true
+			fmt.Fprintf(w, "note: %s\n", r.TokensNote)
+		}
+	}
 }
 
 func printReportHints(w io.Writer, hints []agentreport.Hint) {

@@ -216,15 +216,19 @@ func runWorkbenchCleanup(cmd *cobra.Command, _ []string) error {
 		}
 		return err
 	}
-	if stream != nil { // the Desktop's stream: its pinned shape, no coach scratch folders
+	if stream != nil { // the Desktop's stream: its pinned shape, no coach scratch folders or launch files (the daemon's pass removes those)
 		return stream.done(res)
 	}
 	scratch := coachScratchStep(cmd.ErrOrStderr(), f, req.CallerSessionID, time.Now())
+	launchFiles := launchFilesStep(cmd.ErrOrStderr(), f, req.CallerSessionID, dbPath, database)
 	if f.json {
-		return writeJSON(cmd.OutOrStdout(), cleanupJSON{Result: res, CoachScratch: scratch})
+		return writeJSON(cmd.OutOrStdout(), cleanupJSON{Result: res, CoachScratch: scratch, LaunchFiles: launchFiles})
 	}
 	printCleanupResult(cmd.OutOrStdout(), res)
 	printCoachScratch(cmd.OutOrStdout(), scratch, f.apply)
+	for _, p := range launchFiles {
+		fmt.Fprintf(cmd.OutOrStdout(), "  %-7s %-8s %s — an ended session's launch file\n", "removed", "launch", p)
+	}
 	return nil
 }
 

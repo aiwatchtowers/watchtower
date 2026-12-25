@@ -33,6 +33,10 @@ type AgentLogSession struct {
 	SessionUUID, Agent, FolderPath, HomeCWD, SourcePath, GitBranch, Model, StartedAt, EndedAt string
 	ProjectID, TerminalSessionID                                                              *int64
 	ReportedCostUSD                                                                           *float64
+	// ReportedNanoAIU is the session's billed AI units in nano-AIU as its
+	// agent's log last reported them (a running total, latest wins; nil =
+	// none). Not USD: no price converts it.
+	ReportedNanoAIU *int64
 }
 
 // AgentLogEvent is one agent_log_events row, unique by Key.
@@ -66,6 +70,11 @@ type AgentToolResult struct {
 	SpawnedAgentID                     string
 	Background                         bool
 	ResultBytes                        *int64
+	// KeepDenied leaves a row already settled "denied" as it is: the
+	// result of a call whose denial an earlier slice or scan stored (a
+	// dialect that writes the denial and the failed completion as two
+	// records sets it on the completion).
+	KeepDenied bool
 }
 
 // AgentContextPart is the size of one baseline part of a lane's first API call.
@@ -256,9 +265,10 @@ func (d *DB) ApplyAgentLogBatch(b AgentLogBatch) (bool, error) {
 			if _, err := tx.Exec(`UPDATE agent_log_events SET outcome = ?, error_class = ?,
 				lines_added = ?, lines_removed = ?, result_bytes = ?,
 				duration_ms = CAST(ROUND((julianday(?) - julianday(ts)) * 86400000) AS INTEGER)
-				WHERE key = ? AND (? IS NULL OR session_uuid IN (SELECT value FROM json_each(?))) AND (? = '' OR agent_id = ?)`,
+				WHERE key = ? AND (? IS NULL OR session_uuid IN (SELECT value FROM json_each(?))) AND (? = '' OR agent_id = ?)
+				AND NOT (? AND outcome = 'denied')`,
 				r.Outcome, r.ErrorClass, r.LinesAdded, r.LinesRemoved, r.ResultBytes, r.TS,
-				"tool:"+r.ToolUseID, owners, owners, b.Lane, b.Lane); err != nil {
+				"tool:"+r.ToolUseID, owners, owners, b.Lane, b.Lane, r.KeepDenied); err != nil {
 				return fmt.Errorf("pairing tool result: %w", err)
 			}
 			// A result only a replayed copy carries (the owner's transcript
@@ -370,6 +380,12 @@ func upsertAgentLogSession(tx *sql.Tx, s AgentLogSession) error {
 		s.SourcePath, s.GitBranch, s.Model, s.StartedAt, s.EndedAt, s.ReportedCostUSD)
 	if err != nil {
 		return fmt.Errorf("upserting agent log session: %w", err)
+	}
+	if s.ReportedNanoAIU != nil { // a running total: the batch's figure replaces the stored one (slices commit in file order)
+		if _, err := tx.Exec(`UPDATE agent_log_sessions SET reported_nano_aiu = ? WHERE session_uuid = ?`,
+			*s.ReportedNanoAIU, s.SessionUUID); err != nil {
+			return fmt.Errorf("storing the session's reported AI units: %w", err)
+		}
 	}
 	return nil
 }
@@ -557,6 +573,21 @@ func (d *DB) AgentLogSessionFolder(sessionUUID string) (string, bool, error) {
 		return "", false, nil
 	}
 	return folder, err == nil, err
+}
+
+// SessionHomeCWD is the stored session's home working directory ("" when
+// the session is not stored): a SessionLogs read that starts past offset 0
+// resolves relative paths against it.
+func (d *DB) SessionHomeCWD(sessionUUID string) (string, error) {
+	var cwd string
+	err := d.QueryRow(`SELECT home_cwd FROM agent_log_sessions WHERE session_uuid = ?`, sessionUUID).Scan(&cwd)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("reading session %s: %w", sessionUUID, err)
+	}
+	return cwd, nil
 }
 
 // CodexResumeState is what a codex rollout read that starts past offset 0

@@ -54,16 +54,19 @@ func resetMCPFlags(t *testing.T) {
 	t.Helper()
 	chat, project, chatProject, agent := mcpFlagChat, mcpFlagWorkbench, mcpFlagChatProject, mcpFlagAgent
 	surface, run, runTools, ready := mcpFlagSurface, mcpFlagAutomationRun, mcpFlagAutomationTools, mcpFlagAutomationReadyFile
+	handshake := mcpFlagReadyFile
 	chatWorkbench, chatBrowser, targets := mcpFlagChatWorkbench, mcpFlagChatBrowser, mcpFlagTargets
 	conv, turn, turnFile, ctxType, ctxID := mcpFlagConversation, mcpFlagTurn, mcpFlagTurnFile, mcpFlagContextType, mcpFlagContextID
 	t.Cleanup(func() {
 		mcpFlagChat, mcpFlagWorkbench, mcpFlagChatProject, mcpFlagAgent = chat, project, chatProject, agent
 		mcpFlagSurface, mcpFlagAutomationRun, mcpFlagAutomationTools, mcpFlagAutomationReadyFile = surface, run, runTools, ready
+		mcpFlagReadyFile = handshake
 		mcpFlagChatWorkbench, mcpFlagChatBrowser, mcpFlagTargets = chatWorkbench, chatBrowser, targets
 		mcpFlagConversation, mcpFlagTurn, mcpFlagTurnFile, mcpFlagContextType, mcpFlagContextID = conv, turn, turnFile, ctxType, ctxID
 	})
 	mcpFlagChat, mcpFlagWorkbench, mcpFlagChatProject, mcpFlagAgent, mcpFlagChatWorkbench = false, 0, 0, "", 0
 	mcpFlagSurface, mcpFlagAutomationRun, mcpFlagAutomationTools, mcpFlagAutomationReadyFile = "main", 0, nil, ""
+	mcpFlagReadyFile = ""
 	mcpFlagChatBrowser, mcpFlagTargets = false, false
 	mcpFlagConversation, mcpFlagTurn, mcpFlagTurnFile, mcpFlagContextType, mcpFlagContextID = 0, "", "", "", ""
 }
@@ -249,7 +252,7 @@ func TestMCPWorkbenchMode_AgentFlagLabelsComments(t *testing.T) {
 	for _, bad := range []string{"shell", "Codex", "gemini"} {
 		mcpFlagAgent = bad
 		_, err = mcpModeOptions(cfg, database, "", nil)
-		assert.ErrorContains(t, err, "--agent must be claude or codex", bad)
+		assert.ErrorContains(t, err, "--agent must be claude, codex or copilot", bad)
 	}
 
 	mcpFlagAgent = "codex"

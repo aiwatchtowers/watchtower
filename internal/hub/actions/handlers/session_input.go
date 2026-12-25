@@ -344,7 +344,11 @@ func (h *Handlers) deliverPhoneLine(ctx context.Context, l phoneLine, live LiveR
 	res, err := h.d.Sessions.Deliver(ctx, DeliverRequest{
 		SessionID: l.sessionID, Run: live.Run, Text: l.line, HoldIfPromptText: true, Settle: submitSettle,
 		Check: func(ctx context.Context) CheckAnswer {
-			return vouch(h.readState(ctx, l.sessionID, live))
+			s, row, fresh := h.readState(ctx, l.sessionID, live)
+			a := vouch(s, row, fresh)
+			agent, _ := agentkind.Parse(row.Kind)
+			a.CanSubmit = a.CanSubmit && sessionline.MayReturn(row, h.d.Clock(), sessionCaps(agent))
+			return a
 		},
 	})
 	if err != nil {

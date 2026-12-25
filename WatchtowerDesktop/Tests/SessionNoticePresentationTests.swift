@@ -5,21 +5,21 @@ import XCTest
 import WatchtowerCore
 import WatchtowerTestSupport
 
-/// U7 (plan Task G7, S10): codex reports no idle prompt, so the
+/// U7 (plan Task G7, S10): Codex and Copilot report no idle prompt, so the
 /// Notifications screen says so under "Session stopped or finished" (it was
 /// Settings → Notifications' Workbench row before the notifications module).
 /// The line comes from the capability rows, never from a kind check.
 @MainActor
 final class SessionNoticePresentationTests: XCTestCase {
-    func testIdleNoticeDisclosedAsUnavailableForCodex() async throws {
-        XCTAssertEqual(AgentSessionCaps.idleNoticeCaption(), "Idle notices are not available for Codex sessions.")
+    func testIdleNoticeDisclosedAsUnavailableForCodexAndCopilot() async throws {
+        XCTAssertEqual(AgentSessionCaps.idleNoticeCaption(), "Idle notices are not available for Codex and Copilot sessions.")
 
         let state = NotificationsShotFixtures.state()
         let stopped = try XCTUnwrap(state.kinds.first { $0.id == "agent.session_stopped" })
         let caption = NotificationsKindCard.rowCaption(kind: stopped, idleCaption: AgentSessionCaps.idleNoticeCaption())
         XCTAssertEqual(
             caption,
-            "Stopped, finished, a goal reached or a check-in.\nIdle notices are not available for Codex sessions."
+            "Stopped, finished, a goal reached or a check-in.\nIdle notices are not available for Codex and Copilot sessions."
         )
         let vm = NotificationsViewModel(tower: NotificationsShotFixtures.tower(state), defaults: .standard, now: Date.init)
         await vm.load()

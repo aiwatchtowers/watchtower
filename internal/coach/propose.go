@@ -211,13 +211,13 @@ type textKey struct {
 // keyOf normalises a destination's identity: wb only for per-workbench texts,
 // prompt only for prompt additions, skill only for skill destinations.
 func keyOf(dest string, wb int64, prompt, skill string) textKey {
-	if globalDestinations[dest] {
+	if isGlobalDest(dest) {
 		wb = 0
 	}
 	if dest != DestPromptAdd {
 		prompt = ""
 	}
-	if !skillDestinations[dest] {
+	if !isSkillDest(dest) {
 		skill = ""
 	}
 	return textKey{dest, wb, prompt, skill}
@@ -556,10 +556,11 @@ func kindFits(kind, before, after string) bool {
 // overlay one line per row, at most packOverlayMaxRunes in all, for a skill
 // the pack ships.
 func ValidateAfter(t CurrentText, after string) error {
-	switch t.Destination {
+	switch destClass(t.Destination) {
 	case DestSession, DestProcedure, DestChat, DestClaudeMDUser,
 		DestClaudeSkillUser, DestCodexSkillUser, DestCodexAgentsMDUser,
-		DestRepoClaudeMD, DestRepoAgentsMD, DestRepoClaudeSkill, DestRepoCodexSkill, DestRepoWorkflow:
+		DestRepoClaudeMD, DestRepoAgentsMD, DestRepoClaudeSkill, DestRepoCodexSkill, DestRepoWorkflow,
+		moduleSkillUser, moduleSkillRepo, moduleInstructionsRepo:
 		if t.Budget > 0 && utf8.RuneCountInString(strings.TrimSpace(after)) > t.Budget {
 			return fmt.Errorf("the text is over its budget of %d characters", t.Budget)
 		}

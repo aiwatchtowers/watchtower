@@ -56,6 +56,16 @@
         "--workbench",
         "7"
       ]
+    },
+    {
+      "id": "copilot",
+      "found": true,
+      "skill": true,
+      "mcp": null,
+      "group_prompt": true,
+      "state": "ready",
+      "summary": "Copilot: set up at each session start",
+      "repair_argv": []
     }
   ]
 }

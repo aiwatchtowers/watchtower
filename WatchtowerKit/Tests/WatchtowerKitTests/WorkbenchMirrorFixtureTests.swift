@@ -110,7 +110,7 @@ final class WorkbenchMirrorFixtureTests: XCTestCase {
             TerminalSessionState.Tone.knownValues.map(\.rawValue),
             ["green", "orange", "blue", "red", "secondary", "purple"]
         )
-        XCTAssertEqual(TerminalSessionState.Agent.knownValues.map(\.rawValue), ["claude_code", "codex_cli"])
+        XCTAssertEqual(TerminalSessionState.Agent.knownValues.map(\.rawValue), ["claude_code", "codex_cli", "copilot"])
         XCTAssertEqual(OwnerAsk.Kind.knownValues.map(\.rawValue), ["review", "check", "question"])
         XCTAssertEqual(OwnerAsk.Status.knownValues.map(\.rawValue), ["open", "answered", "delivered", "withdrawn"])
         XCTAssertEqual(OwnerAsk.WithdrawnReason.knownValues.map(\.rawValue), ["agent", "superseded"])

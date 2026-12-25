@@ -22,6 +22,8 @@ import (
 	"watchtower/internal/config"
 	"watchtower/internal/db"
 	"watchtower/internal/devpack"
+	"watchtower/internal/harness"
+	"watchtower/internal/harness/harnesstest"
 	"watchtower/internal/watchman"
 	"watchtower/internal/watchmanact"
 	"watchtower/internal/watchmangoal"
@@ -923,6 +925,39 @@ func TestWatchmanArm_WarnsWhenTheGuardHookIsMissing(t *testing.T) {
 	assert.Contains(t, text, want)
 }
 
+// An agent whose hooks are a user-level file is named when that file is
+// missing or another tool's, once however many of its sessions are covered,
+// and not when Watchtower's is in place.
+func TestWatchmanArm_WarnsWhenTheUserHookFileIsNotOurs(t *testing.T) {
+	wb, _ := watchmanFixture(t)
+	home, exe := t.TempDir(), writeFakeCodex(t) // any executable
+	orig := launchArgsOverrides
+	t.Cleanup(func() { launchArgsOverrides = orig })
+	launchArgsOverrides = map[harness.ID]harness.Override{"copilot": {Home: func() string { return home }}}
+	tid := goalTarget(t, wb)
+	armSession(t, wb, "copilot", tid, false)
+	armSession(t, wb, "copilot", tid, false)
+	warning := func() string {
+		r, raw, err := armCLI(t, "arm", "--target", strconv.FormatInt(tid, 10), "--check", "--json")
+		require.NoError(t, err, raw)
+		return r.HooksWarning
+	}
+	const head = "Copilot: the Watchman guard hook is not installed ("
+	missing := warning()
+	assert.True(t, strings.HasPrefix(missing, head), missing)
+	assert.Contains(t, missing, "is missing")
+	assert.Equal(t, 1, strings.Count(missing, head))
+
+	module, err := harness.Lookup("copilot")
+	require.NoError(t, err)
+	setup, _ := harness.As[harness.WorkbenchSetup](module)
+	require.NoError(t, setup.InstallUser(launchEnv(nil), exe))
+	assert.Empty(t, warning())
+
+	require.NoError(t, os.WriteFile(filepath.Join(home, "hooks", "watchtower.json"), []byte("{}"), 0o600))
+	assert.Contains(t, warning(), "was not written by Watchtower")
+}
+
 // The protection check asks about the repositories the armed scope covers:
 // a session's own bench folder (not only the home folder), and for a target
 // every live folder of its bench (#2003).
@@ -987,4 +1022,91 @@ func TestWatchmanProtectionWarning_EveryRepoNamed(t *testing.T) {
 		watchmanProtectionWarning(context.Background(), []string{"/code/app", "/code/safe", "/code/hub"}))
 	assert.Equal(t, warn, watchmanProtectionWarning(context.Background(), []string{"/code/hub"}))
 	assert.Empty(t, watchmanProtectionWarning(context.Background(), []string{"/code/safe"}))
+}
+
+// Two covered sessions and no answer from the login shell: it is asked once.
+// A session deleted while the hooks are checked is skipped, and a cancelled
+// command waits for no shell.
+func TestWatchmanGuardHookWarnings_OneHomeLookup(t *testing.T) {
+	wb, _ := watchmanFixture(t)
+	tid := goalTarget(t, wb)
+	first, _ := armSession(t, wb, "copilot", tid, false)
+	second, _ := armSession(t, wb, "copilot", tid, false)
+	var path string
+	d := openAgentsTestMain(t, &path)
+	rows := []db.WatchmanArming{{Scope: "target", RefID: tid}}
+	warn := func(ctx context.Context) string {
+		var out string
+		require.NoError(t, watchmanGuardHookWarnings(ctx, d, rows, &out))
+		return out
+	}
+	const head = "Copilot: the Watchman guard hook is not installed ("
+
+	dir := harnesstest.SetLoginShell(t, "echo x >> \"$HOME/asked\"\nexit 1\n") // a failure is asked again
+	assert.Contains(t, warn(t.Context()), head)
+	asked, err := os.ReadFile(filepath.Join(dir, "asked"))
+	require.NoError(t, err)
+	assert.Equal(t, "x\n", string(asked))
+
+	require.NoError(t, os.Remove(filepath.Join(dir, "asked")))
+	gone, cancel := context.WithCancel(t.Context())
+	cancel()
+	var none string
+	require.ErrorIs(t, watchmanGuardHookWarnings(gone, d, rows, &none), context.Canceled, "an interrupted arming ends")
+	assert.NoFileExists(t, filepath.Join(dir, "asked"))
+
+	orig := launchArgsOverrides
+	t.Cleanup(func() { launchArgsOverrides = orig })
+	home := t.TempDir()
+	launchArgsOverrides = map[harness.ID]harness.Override{"copilot": {Home: func() string {
+		_, err := d.Exec(`DELETE FROM terminal_sessions WHERE id IN (?, ?)`, first, second) // whichever comes next is gone
+		assert.NoError(t, err)
+		return home
+	}}}
+	assert.Equal(t, 1, strings.Count(warn(t.Context()), head))
+}
+
+// SIGTERM during a hung lookup ends the arming before anything is armed, and
+// takes the login shell along.
+func TestWatchmanGuardHookWarnings_SIGTERMEndsAHungLookup(t *testing.T) {
+	wb, _ := watchmanFixture(t)
+	tid := goalTarget(t, wb)
+	armSession(t, wb, "copilot", tid, false)
+	var path string
+	d := openAgentsTestMain(t, &path)
+	hung := harnesstest.SetHungLoginShell(t)
+	var out string
+	err := signalled(t, hung, func() error {
+		return watchmanGuardHookWarnings(context.Background(), d, []db.WatchmanArming{{Scope: "target", RefID: tid}}, &out)
+	})
+	require.ErrorIs(t, err, context.Canceled)
+	require.NoError(t, hung.Gone())
+}
+
+// Arming looks for the hook file where each covered session was launched,
+// not where this process would launch one.
+func TestWatchmanArm_LooksInEachSessionsHome(t *testing.T) {
+	wb, _ := watchmanFixture(t)
+	const with, without = "00000000-0000-4000-8000-000000000201", "00000000-0000-4000-8000-000000000202"
+	home, bare, exe := t.TempDir(), t.TempDir(), writeFakeCodex(t)
+	t.Setenv("COPILOT_HOME", t.TempDir())
+	module, err := harness.Lookup("copilot")
+	require.NoError(t, err)
+	setup, _ := harness.As[harness.WorkbenchSetup](module)
+	require.NoError(t, setup.InstallUser(harness.Env{LaunchHome: &harness.LaunchHome{Dir: home}}, exe))
+
+	arm := func(sid, home string) string {
+		tid := goalTarget(t, wb)
+		id, _ := armSession(t, wb, "copilot", tid, false)
+		var path string
+		d := openAgentsTestMain(t, &path)
+		_, err := d.Exec(`UPDATE terminal_sessions SET agent_session_id = ? WHERE id = ?`, sid, id)
+		require.NoError(t, err)
+		recordCopilotHome(t, d, sid, home)
+		r, raw, err := armCLI(t, "arm", "--session", strconv.FormatInt(id, 10), "--check", "--json")
+		require.NoError(t, err, raw)
+		return r.HooksWarning
+	}
+	assert.Empty(t, arm(with, home))
+	assert.Contains(t, arm(without, bare), "Copilot: the Watchman guard hook is not installed (")
 }

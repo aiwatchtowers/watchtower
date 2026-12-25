@@ -31,8 +31,10 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"watchtower/internal/config"
 	"watchtower/internal/db"
 	"watchtower/internal/digest"
+	"watchtower/internal/harness/copilot"
 	"watchtower/internal/kb"
 	"watchtower/internal/llmusage"
 )
@@ -1133,10 +1135,27 @@ func TestPipeline_FinishFailureCountsAnAttempt(t *testing.T) {
 	assert.Equal(t, 1, st.Failed)
 }
 
+// installationFault is a harness module's failure that hits every image call
+// alike, as the pipeline's bounded generator returns it.
+func installationFault(t *testing.T) error {
+	t.Helper()
+	bin := filepath.Join(t.TempDir(), "copilot")
+	require.NoError(t, os.WriteFile(bin, []byte("#!/bin/sh\nexit 1\n"), 0o700))
+	cfg := &config.Config{Agents: map[string]config.AgentConfig{"copilot": {Path: bin}}}
+	image := filepath.Join(t.TempDir(), "x.png")
+	require.NoError(t, os.WriteFile(image, noisePNG(t, 8, 8, 1), 0o600))
+	gen, ok := digest.ImageCapable(digest.WithCallTimeout(copilot.NewGenerator("", "", cfg), time.Minute), context.Background())
+	require.True(t, ok)
+	_, _, err := gen.GenerateWithImage(digest.WithWorkDir(context.Background(), t.TempDir()), "s", "u", image, "image/png")
+	require.ErrorIs(t, err, copilot.ErrIsolationUnavailable)
+	return err
+}
+
 // A model call that failed for a reason outside the item (the provider
 // down, the CLI missing, the process killed) spends no attempt and ends the
 // run; a malformed reply and a per-item timeout still count.
 func TestPipeline_ModelUnavailableSpendsNoAttempt(t *testing.T) {
+	noPrivateHome := installationFault(t)
 	for _, c := range []struct {
 		name string
 		err  error
@@ -1144,6 +1163,7 @@ func TestPipeline_ModelUnavailableSpendsNoAttempt(t *testing.T) {
 		{"transport", digest.WithCause(errors.New("API Error: Connection error"), digest.ErrAICall)},
 		{"cli not found", &exec.Error{Name: "claude", Err: exec.ErrNotFound}},
 		{"network", &net.OpError{Op: "dial", Net: "tcp", Err: syscall.ECONNREFUSED}},
+		{"no private home", noPrivateHome},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			e := newEnv(t)

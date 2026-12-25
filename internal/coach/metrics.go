@@ -154,8 +154,12 @@ func (m Metrics) OfSignal(id, arg string) Value {
 // target procedure (both agents' briefs, update_target), the skill pack
 // overlay and the workbench's workflow.md — on every session (owner, ask
 // #1196); every other destination on Claude sessions. The chat instructions
-// stay on Claude: they reach the AI chats, not an agent session.
+// stay on Claude: they reach the AI chats, not an agent session. A module
+// destination is measured on its own harness's sessions.
 func AgentFor(destination string) string {
+	if h := ModuleDestinationAgent(destination); h != "" {
+		return h
+	}
 	switch destination {
 	case DestCodexSkillUser, DestCodexAgentsMDUser, DestCodexRulesAllow, DestRepoAgentsMD, DestRepoCodexSkill:
 		return string(agentkind.Codex)

@@ -1,6 +1,7 @@
 package db
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -2628,4 +2629,51 @@ func TestDeleteMarkedChildlessTerminalSession_KeepsAParent(t *testing.T) {
 	if ok, err := d.DeleteMarkedTerminalSession(ctx, id, closeStampA); err != nil || !ok {
 		t.Fatalf("the phone close's delete with a child = %v, %v; want true (unchanged)", ok, err)
 	}
+}
+
+// What a launch asks of its row: a run's mark or a transcript path of that
+// conversation. The mark outlives a turn and a change of the session id;
+// broken agent_turns hold none. A row that holds another conversation, is
+// being deleted or is gone does not answer.
+func TestTerminalConversationRan(t *testing.T) {
+	d := openTestDB(t)
+	pid := newTestWorkbench(t, d)
+	id := newAgentStateRow(t, d, pid, "claude", agentStateUUID)
+	set := func(assign string) {
+		t.Helper()
+		if _, err := d.Exec(`UPDATE terminal_sessions SET `+assign+` WHERE id = ?`, id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	check := func(why, uuid string, want bool, wantErr error) {
+		t.Helper()
+		ran, err := d.TerminalConversationRan(context.Background(), id, uuid)
+		if ran != want || !errors.Is(err, wantErr) {
+			t.Errorf("%s: ran=%v err=%v, want %v %v", why, ran, err, want, wantErr)
+		}
+	}
+	wrote := writeResult(t)
+	check("new row", agentStateUUID, false, nil)
+	t0 := time.Now().UTC().Truncate(time.Millisecond)
+	if !wrote(d.MarkTerminalAgentRun(id, pid, agentStateUUID, t0, "")) {
+		t.Fatal("not marked")
+	}
+	check("marked", agentStateUUID, true, nil)
+	if !wrote(d.SetTerminalAgentState(id, pid, agentStateUUID, "waiting", t0.Add(time.Second), "", nil, false, AgentOrder{})) {
+		t.Fatal("no state")
+	}
+	check("after a turn", agentStateUUID, true, nil)
+	if !wrote(d.SwitchTerminalAgentSessionID(id, pid, codexOtherUUID)) {
+		t.Fatal("not switched")
+	}
+	check("switched", codexOtherUUID, true, nil)
+	check("the conversation before", agentStateUUID, false, ErrTerminalSessionNotFound)
+	set(`agent_turns = NULL`)
+	check("cleared", codexOtherUUID, false, nil)
+	set(`agent_turns = '{"since":'`)
+	check("broken turns", codexOtherUUID, false, nil)
+	set(`agent_transcript_path = '/opt/acme/events.jsonl'`)
+	check("a path", codexOtherUUID, true, nil)
+	set(`delete_requested_at = '2026-01-01T00:00:00Z'`)
+	check("being deleted", codexOtherUUID, false, ErrTerminalSessionNotFound)
 }

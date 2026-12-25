@@ -608,6 +608,8 @@ func TestAgent07_CLIApproveRefusedUnderAgent(t *testing.T) {
 	// A child an automation run starts is an agent too (spec 2026-10-14
 	// §10, §14.3): the marker list carries its variable.
 	require.Contains(t, agentEnvMarkers, "WATCHTOWER_AUTOMATION_RUN_ID")
+	// Copilot CLI's processes carry COPILOT_CLI=1 (harness Copilot, #3035).
+	require.Contains(t, agentEnvMarkers, "COPILOT_CLI")
 	for _, marker := range agentEnvMarkers {
 		t.Run(marker, func(t *testing.T) {
 			database := writeActionsConfig(t)

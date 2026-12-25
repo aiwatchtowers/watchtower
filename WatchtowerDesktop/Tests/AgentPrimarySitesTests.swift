@@ -98,9 +98,9 @@ final class AgentPrimarySitesTests: XCTestCase {
     func testThePickerShowsAnUnknownDefaultAsItsOwnRow() {
         let unknown = AgentKind(registryID: "sample-agent")
         let choices = AgentChoicePresentation.defaultAgentChoices(current: unknown)
-        XCTAssertEqual(choices, AgentKind.allCases + [unknown])
+        XCTAssertEqual(choices, AgentKind.launchable + [unknown])
         XCTAssertEqual(choices.last?.displayName, "unknown agent sample-agent")
-        XCTAssertEqual(AgentChoicePresentation.defaultAgentChoices(current: .codex), AgentKind.allCases)
+        XCTAssertEqual(AgentChoicePresentation.defaultAgentChoices(current: .codex), AgentKind.launchable)
     }
 
     /// The refusal of a start whose default agent is unknown names the id
@@ -155,8 +155,9 @@ final class AgentPrimarySitesTests: XCTestCase {
         }
     }
 
-    /// Settings → Workbench shows the default agent's path beside a local AI
-    /// server, judged by the provider Settings shows (`effectiveAIProvider`):
+    /// Settings → Workbench shows the default agent's path when the AI
+    /// settings do not (the preferred provider's and its reserve's), judged
+    /// by the provider Settings shows (`effectiveAIProvider`):
     /// an unset `ai.provider` is the registry's primary provider, local here.
     func testTheWorkbenchPathFieldReadsTheEffectiveProvider() throws {
         var snapshot = AgentRegistry.Snapshot.bundled(defaultAgent: "codex")
@@ -170,11 +171,70 @@ final class AgentPrimarySitesTests: XCTestCase {
         for (yaml, shown) in [("workbench: {default_agent: codex}\n", true),
                               ("ai: {provider: \"\"}\nworkbench: {default_agent: codex}\n", true),
                               ("ai: {provider: claude}\nworkbench: {default_agent: codex}\n", false),
-                              ("ai: {provider: ollama}\nworkbench: {default_agent: claude}\n", false)] {
+                              ("ai: {provider: ollama}\nworkbench: {default_agent: claude}\n", false),
+                              ("ai: {provider: copilot}\nworkbench: {default_agent: codex}\n", true)] {
             try yaml.write(toFile: path, atomically: true, encoding: .utf8)
-            let field = ConfigService(configPath: path).workbenchPathField(catalog: catalog)
+            let field = ConfigService(configPath: path, catalog: catalog).workbenchPathField
             XCTAssertEqual(field?.id, shown ? "codex" : nil, yaml)
         }
+    }
+
+    /// GitHub Copilot as the default agent: its path has a place to be set
+    /// beside any other preferred provider, once.
+    func testADefaultAgentOutsideTheAISettingsShowsItsPathOnce() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("wt-field-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let path = dir.appendingPathComponent("config.yaml").path
+        for (provider, shown) in [("claude", true), ("codex", true), ("ollama", true), ("copilot", false)] {
+            try "ai: {provider: \(provider)}\nworkbench: {default_agent: copilot}\n".write(toFile: path, atomically: true, encoding: .utf8)
+            let field = ConfigService(configPath: path).workbenchPathField
+            XCTAssertEqual(field?.id, shown ? "copilot" : nil, provider)
+            XCTAssertEqual(field?.label, shown ? "Copilot CLI path" : nil, provider)
+        }
+    }
+
+    /// Default Agent takes an agent whose CLI is not installed: it is saved
+    /// and read back, and its first start says what is missing.
+    func testDefaultAgentCopilotSavedWhenNotInstalled() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("wt-default-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let path = dir.appendingPathComponent("config.yaml").path
+        try "ai: {provider: claude}\n".write(toFile: path, atomically: true, encoding: .utf8)
+        let config = ConfigService(configPath: path)
+        XCTAssertEqual(AgentChoicePresentation.defaultAgentChoices(current: config.workbenchDefaultAgent), [.claude, .codex, .copilot])
+        config.workbenchDefaultAgent = .copilot
+        XCTAssertNil(AgentKind.copilot.launchRefusal)
+        try config.save()
+        XCTAssertEqual(ConfigService.readWorkbenchDefaultAgent(configPath: path), .copilot)
+        XCTAssertEqual(ConfigService(configPath: path).effectiveAIProvider, "claude", "the AI provider is another setting")
+    }
+
+    /// The organization's policy leaves an agent out of Default Agent; the
+    /// configured one stays listed, and its start is refused.
+    func testDefaultAgentLeavesOutWhatThePolicyForbids() {
+        let policy = ManagedPolicy.normalize(["AllowedAIProviders": ["claude", "codex"]])
+        XCTAssertEqual(AgentChoicePresentation.defaultAgentChoices(current: .claude, allowed: policy.providerAllowed), [.claude, .codex])
+        XCTAssertEqual(AgentChoicePresentation.defaultAgentChoices(current: .copilot, allowed: policy.providerAllowed),
+                       [.claude, .codex, .copilot])
+        XCTAssertNotNil(ConnectionTest.policyRefusal(provider: "copilot", policy: policy))
+        let starts = AgentChoicePresentation.newSessionAgentChoices(policy: policy) { _ in true }
+        let others = AgentChoicePresentation.workOnOthers(defaultAgent: .claude, policy: policy) { _ in true }
+        XCTAssertEqual(starts.map(\.agent), [.claude, .codex])
+        XCTAssertEqual(others.map(\.agent), [.codex])
+    }
+
+    /// An agent without the AI-provider role is a default agent only.
+    func testAnAgentWithoutTheProviderRoleIsOfferedForSessionsOnly() {
+        AgentRegistry.shared.replace(.bundled(adding: "sample-agent", displayName: "Sample"))
+        let sample = AgentKind(registryID: "sample-agent")
+        XCTAssertTrue(AgentChoicePresentation.defaultAgentChoices(current: .claude).contains(sample))
+        let preferred = ProviderSettingsCopy.preferredChoices(
+            catalogIDs: AIModelCatalog(providers: ProviderCatalogFixture.providers()).providerIDs, preferred: "claude"
+        ) { _ in true }
+        XCTAssertFalse(preferred.contains("sample-agent"))
+        XCTAssertTrue(preferred.contains("copilot"))
     }
 
     func testAConfigWithoutADefaultAgentReadsClaudeCodeAndWritesNothing() throws {

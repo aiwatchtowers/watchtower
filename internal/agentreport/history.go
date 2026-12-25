@@ -77,7 +77,7 @@ func BuildHistory(main *db.DB, al *agentlogdb.DB, workbenchID int64, by, agent s
 		return nil, fmt.Errorf("--by must be day, week or month, not %q", by)
 	}
 	if !ValidAgent(agent) {
-		return nil, fmt.Errorf("unknown agent %q (all, claude or codex)", agent)
+		return nil, unknownAgent(agent)
 	}
 	if agent == "" {
 		agent = AgentAll

@@ -1,0 +1,158 @@
+# Conformance row of harness copilot (internal/harness/conformance).
+# Regenerate with: go test ./internal/harness/conformance -update
+# The transport suite's matrix rows of this harness, byte for byte
+# (internal/transporttest/testdata/matrix.golden):
+copilot/batch fail-auth pass
+copilot/batch fail-model pass
+copilot/batch fail-overload pass
+copilot/batch fail-quota unsupported
+copilot/batch fail-rate-limit pass
+copilot/batch no-completion pass
+copilot/batch oversized-line pass
+copilot/batch plain-answer pass
+copilot/batch timeout-kill pass
+copilot/batch usage-cache pass
+copilot/chat fail-auth pass
+copilot/chat fail-model pass
+copilot/chat fail-overload pass
+copilot/chat fail-quota unsupported
+copilot/chat fail-rate-limit pass
+copilot/chat image pass
+copilot/chat interrupt-text pass
+copilot/chat interrupt-tool pass
+copilot/chat multi-turn-replay pass
+copilot/chat no-completion pass
+copilot/chat oversized-line pass
+copilot/chat pdf unsupported
+copilot/chat plain-answer pass
+copilot/chat quick-connection-tool unsupported
+copilot/chat timeout-kill pass
+copilot/chat tool-failed pass
+copilot/chat tool-ok pass
+copilot/chat two-messages pass
+copilot/chat usage-cache pass
+copilot/chat web-search unsupported
+copilot/session session-analytics pass
+copilot/session session-compressed-transcript unsupported
+copilot/session session-failure unsupported
+copilot/session session-foreign-id pass
+copilot/session session-idle-notice unsupported
+copilot/session session-interrupt pass
+copilot/session session-midturn-line unsupported
+copilot/session session-not-watched unsupported
+copilot/session session-older-event pass
+copilot/session session-permission unsupported
+copilot/session session-phone-refusals unsupported
+copilot/session session-prompt pass
+copilot/session session-start-sources pass
+copilot/session session-stop pass
+copilot/session session-subagent-feed unsupported
+copilot/session session-subagents unsupported
+copilot/session session-tool pass
+copilot/session session-transcript pass
+copilot/session session-unreadable-rollout unsupported
+copilot/stream fail-auth pass
+copilot/stream fail-model pass
+copilot/stream fail-overload pass
+copilot/stream fail-quota unsupported
+copilot/stream fail-rate-limit pass
+copilot/stream no-completion pass
+copilot/stream oversized-line pass
+copilot/stream plain-answer pass
+copilot/stream quick-connection-tool unsupported
+copilot/stream read-folder unsupported
+copilot/stream timeout-kill pass
+copilot/stream tool-failed pass
+copilot/stream tool-ok pass
+copilot/stream turn-cap-parallel unsupported
+copilot/stream turn-cap-sequential unsupported
+copilot/stream turn-cap-text unsupported
+copilot/stream two-messages pass
+copilot/stream usage-cache pass
+# Cells: pass, or unsupported with the module's reason.
+analytics/import pass
+coach/destinations pass
+coach/instruction-files pass
+coach/skill-folders pass
+failure/auth pass
+failure/overload pass
+failure/quota unsupported: Copilot tells no plan quota apart from a rate limit, so a used-up allowance is typed rate_limit without a reset time (no quota capability)
+failure/rate-limit pass
+feed/format-version unsupported: the session feed checks no transcript format version; Copilot's reader reads on through another events.jsonl format and shows a notice instead (TestCopilotFeedNewerVersionKeepsKnownItems)
+feed/transcript pass
+feed/truncated-last-line pass
+feed/unknown-record pass
+llm/batch/fail-auth pass
+llm/batch/fail-model pass
+llm/batch/fail-overload pass
+llm/batch/fail-quota unsupported: Copilot tells no plan quota apart from a rate limit (no quota capability)
+llm/batch/fail-rate-limit pass
+llm/batch/no-completion pass
+llm/batch/oversized-line pass
+llm/batch/plain-answer pass
+llm/batch/timeout-kill pass
+llm/batch/usage-cache pass
+llm/chat/fail-auth pass
+llm/chat/fail-model pass
+llm/chat/fail-overload pass
+llm/chat/fail-quota unsupported: Copilot tells no plan quota apart from a rate limit (no quota capability)
+llm/chat/fail-rate-limit pass
+llm/chat/image pass
+llm/chat/interrupt-text pass
+llm/chat/interrupt-tool pass
+llm/chat/multi-turn-replay pass
+llm/chat/no-completion pass
+llm/chat/oversized-line pass
+llm/chat/pdf unsupported: the Copilot chat takes no PDF attachment (no pdfs capability)
+llm/chat/plain-answer pass
+llm/chat/quick-connection-tool unsupported: ACP cannot limit a mounted server to the allowed tools, so quick connections are not mounted (no quick_connections capability)
+llm/chat/timeout-kill pass
+llm/chat/tool-failed pass
+llm/chat/tool-ok pass
+llm/chat/two-messages pass
+llm/chat/usage-cache pass
+llm/chat/web-search unsupported: Watchtower's transport gives Copilot no web search (no web_search capability)
+llm/stream/fail-auth pass
+llm/stream/fail-model pass
+llm/stream/fail-overload pass
+llm/stream/fail-quota unsupported: Copilot tells no plan quota apart from a rate limit (no quota capability)
+llm/stream/fail-rate-limit pass
+llm/stream/no-completion pass
+llm/stream/oversized-line pass
+llm/stream/plain-answer pass
+llm/stream/quick-connection-tool unsupported: ACP cannot limit a mounted server to the allowed tools, so quick connections are not mounted (no quick_connections capability)
+llm/stream/read-folder unsupported: a one-shot call reads no folder (no read_folder capability)
+llm/stream/timeout-kill pass
+llm/stream/tool-failed pass
+llm/stream/tool-ok pass
+llm/stream/turn-cap-parallel unsupported: Copilot has no turn limit (no turn_cap capability)
+llm/stream/turn-cap-sequential unsupported: Copilot has no turn limit (no turn_cap capability)
+llm/stream/turn-cap-text unsupported: Copilot has no turn limit (no turn_cap capability)
+llm/stream/two-messages pass
+llm/stream/usage-cache pass
+session/session-analytics pass
+session/session-compressed-transcript unsupported: Copilot writes no compressed transcript (no compressed_transcript capability)
+session/session-failure unsupported: a failed turn is not pulled from the transcript (no transcript_watch capability)
+session/session-foreign-id pass
+session/session-idle-notice unsupported: Copilot gives no idle signal (no idle_signal capability)
+session/session-interrupt pass
+session/session-midturn-line unsupported: a line is held while Copilot works (midturn_input is off on one capture, and no elicitation capability)
+session/session-not-watched unsupported: a failed turn is not pulled from the transcript (no transcript_watch capability)
+session/session-older-event pass
+session/session-permission unsupported: Copilot sessions have no permission wait (no permission_wait capability)
+session/session-phone-refusals unsupported: Copilot sessions have no permission wait for the phone to refuse (no permission_wait capability)
+session/session-prompt pass
+session/session-start-sources pass
+session/session-stop pass
+session/session-subagent-feed unsupported: subagents have no transcript of their own in the feed (no subagent_feed capability)
+session/session-subagents unsupported: its subagent hooks were not captured (no subagent_turns capability)
+session/session-tool pass
+session/session-transcript pass
+session/session-unreadable-rollout unsupported: a failed turn is not pulled from the transcript (no transcript_watch capability)
+setup/auth/not-installed pass
+setup/auth/signed_in pass
+setup/auth/signed_out unsupported: the sign-in state comes from the exit of `copilot sessions list --remote --json`, not from a home folder: the suite's binary exits 0, which reads as signed in; TestCopilotAuthStatusProbe covers the other exits (no exit maps to signed out: C0 capture 0.5 could not produce a signed-out answer)
+setup/auth/unknown unsupported: the sign-in state comes from the exit of `copilot sessions list --remote --json`, not from a home folder: the suite's binary exits 0, which reads as signed in; TestCopilotAuthStatusProbe covers the other exits
+setup/install-recipe pass
+setup/login pass
+setup/workbench-user-install pass

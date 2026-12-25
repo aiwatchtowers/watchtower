@@ -1,0 +1,368 @@
+[
+ {
+  "jsonrpc": "2.0",
+  "id": 1,
+  "result": {
+   "protocolVersion": 1,
+   "agentCapabilities": {
+    "auth": {
+     "logout": {}
+    },
+    "loadSession": true,
+    "mcpCapabilities": {
+     "http": true,
+     "sse": true
+    },
+    "promptCapabilities": {
+     "image": true,
+     "audio": false,
+     "embeddedContext": true
+    },
+    "sessionCapabilities": {
+     "close": {},
+     "list": {}
+    }
+   },
+   "agentInfo": {
+    "name": "Copilot",
+    "title": "Copilot",
+    "version": "1.0.125"
+   },
+   "authMethods": [
+    {
+     "id": "example",
+     "name": "Log in with Copilot CLI",
+     "description": "example",
+     "_meta": {
+      "terminal-auth": {
+       "command": "example",
+       "args": [
+        "example"
+       ],
+       "label": "Copilot Login"
+      }
+     }
+    }
+   ],
+   "_meta": {
+    "steering": {
+     "supported": true
+    }
+   }
+  }
+ },
+ {
+  "jsonrpc": "2.0",
+  "method": "session/update",
+  "params": {
+   "sessionId": "00000000-0000-4000-8000-000000000001",
+   "update": {
+    "sessionUpdate": "available_commands_update",
+    "availableCommands": [
+     {
+      "name": "add-dir",
+      "description": "example",
+      "input": {
+       "hint": "example"
+      }
+     },
+     {
+      "name": "allow-all",
+      "description": "example",
+      "input": {
+       "hint": "example"
+      }
+     },
+     {
+      "name": "permissions",
+      "description": "example",
+      "input": {
+       "hint": "example"
+      }
+     }
+    ]
+   }
+  }
+ },
+ {
+  "jsonrpc": "2.0",
+  "id": 2,
+  "result": {
+   "configOptions": [
+    {
+     "type": "select",
+     "id": "example",
+     "name": "Mode",
+     "category": "mode",
+     "description": "example",
+     "currentValue": "example",
+     "options": [
+      {
+       "value": "https://agentclientprotocol.com/protocol/session-modes#agent",
+       "name": "Agent",
+       "description": "example"
+      },
+      {
+       "value": "https://agentclientprotocol.com/protocol/session-modes#plan",
+       "name": "Plan",
+       "description": "example"
+      },
+      {
+       "value": "https://agentclientprotocol.com/protocol/session-modes#autopilot",
+       "name": "Autopilot",
+       "description": "example"
+      }
+     ]
+    },
+    {
+     "type": "select",
+     "id": "example",
+     "name": "Permissions",
+     "category": "permissions",
+     "description": "example",
+     "currentValue": "off",
+     "options": [
+      {
+       "value": "off",
+       "name": "Manual",
+       "description": "example"
+      },
+      {
+       "value": "auto",
+       "name": "Assisted",
+       "description": "example"
+      },
+      {
+       "value": "on",
+       "name": "Allow All",
+       "description": "example"
+      }
+     ]
+    }
+   ],
+   "modes": {
+    "availableModes": [
+     {
+      "id": "https://agentclientprotocol.com/protocol/session-modes#agent",
+      "name": "Agent",
+      "description": "example"
+     },
+     {
+      "id": "https://agentclientprotocol.com/protocol/session-modes#plan",
+      "name": "Plan",
+      "description": "example"
+     },
+     {
+      "id": "https://agentclientprotocol.com/protocol/session-modes#autopilot",
+      "name": "Autopilot",
+      "description": "example"
+     }
+    ],
+    "currentModeId": "example"
+   },
+   "sessionId": "00000000-0000-4000-8000-000000000001"
+  }
+ },
+ {
+  "jsonrpc": "2.0",
+  "method": "session/update",
+  "params": {
+   "sessionId": "00000000-0000-4000-8000-000000000001",
+   "update": {
+    "sessionUpdate": "config_option_update",
+    "configOptions": [
+     {
+      "type": "select",
+      "id": "example",
+      "name": "Mode",
+      "category": "mode",
+      "description": "example",
+      "currentValue": "example",
+      "options": [
+       {
+        "value": "https://agentclientprotocol.com/protocol/session-modes#agent",
+        "name": "Agent",
+        "description": "example"
+       },
+       {
+        "value": "https://agentclientprotocol.com/protocol/session-modes#plan",
+        "name": "Plan",
+        "description": "example"
+       },
+       {
+        "value": "https://agentclientprotocol.com/protocol/session-modes#autopilot",
+        "name": "Autopilot",
+        "description": "example"
+       }
+      ]
+     },
+     {
+      "type": "select",
+      "id": "example",
+      "name": "Permissions",
+      "category": "permissions",
+      "description": "example",
+      "currentValue": "off",
+      "options": [
+       {
+        "value": "off",
+        "name": "Manual",
+        "description": "example"
+       },
+       {
+        "value": "auto",
+        "name": "Assisted",
+        "description": "example"
+       },
+       {
+        "value": "on",
+        "name": "Allow All",
+        "description": "example"
+       }
+      ]
+     }
+    ]
+   }
+  }
+ },
+ {
+  "jsonrpc": "2.0",
+  "method": "session/update",
+  "params": {
+   "sessionId": "00000000-0000-4000-8000-000000000001",
+   "update": {
+    "sessionUpdate": "session_info_update",
+    "title": "Reply with the single word OK.",
+    "updatedAt": "2026-01-01T00:00:00.000Z"
+   }
+  }
+ },
+ {
+  "jsonrpc": "2.0",
+  "method": "session/update",
+  "params": {
+   "sessionId": "00000000-0000-4000-8000-000000000001",
+   "update": {
+    "sessionUpdate": "usage_update",
+    "used": 0,
+    "size": 0
+   }
+  }
+ },
+ {
+  "jsonrpc": "2.0",
+  "method": "session/update",
+  "params": {
+   "sessionId": "00000000-0000-4000-8000-000000000001",
+   "update": {
+    "sessionUpdate": "agent_message_chunk",
+    "content": {
+     "type": "text",
+     "text": "example"
+    },
+    "messageId": "00000000-0000-4000-8000-000000000017"
+   }
+  }
+ },
+ {
+  "jsonrpc": "2.0",
+  "id": 3,
+  "result": {
+   "stopReason": "end_turn",
+   "usage": {
+    "inputTokens": 0,
+    "outputTokens": 0,
+    "totalTokens": 0,
+    "thoughtTokens": 0,
+    "cachedReadTokens": 0,
+    "cachedWriteTokens": 0
+   }
+  }
+ },
+ {
+  "jsonrpc": "2.0",
+  "method": "session/update",
+  "params": {
+   "sessionId": "00000000-0000-4000-8000-000000000001",
+   "update": {
+    "sessionUpdate": "tool_call",
+    "toolCallId": "call_example",
+    "title": "printf 'hi' > hello.txt",
+    "kind": "execute",
+    "status": "pending",
+    "rawInput": {
+     "command": "example",
+     "description": "example"
+    }
+   }
+  }
+ },
+ {
+  "jsonrpc": "2.0",
+  "id": 0,
+  "method": "session/request_permission",
+  "params": {
+   "sessionId": "00000000-0000-4000-8000-000000000001",
+   "toolCall": {
+    "toolCallId": "call_example",
+    "title": "printf 'hi' > hello.txt",
+    "kind": "execute",
+    "status": "pending",
+    "rawInput": {
+     "command": "example",
+     "commands": [
+      "example"
+     ]
+    }
+   },
+   "options": [
+    {
+     "optionId": "allow_once",
+     "kind": "allow_once",
+     "name": "Allow once"
+    },
+    {
+     "optionId": "allow_always",
+     "kind": "allow_always",
+     "name": "Always allow"
+    },
+    {
+     "optionId": "reject_once",
+     "kind": "reject_once",
+     "name": "Deny"
+    }
+   ]
+  }
+ },
+ {
+  "jsonrpc": "2.0",
+  "method": "session/update",
+  "params": {
+   "sessionId": "00000000-0000-4000-8000-000000000001",
+   "update": {
+    "sessionUpdate": "tool_call_update",
+    "toolCallId": "call_example",
+    "status": "failed",
+    "rawOutput": {
+     "message": "example",
+     "code": "example"
+    }
+   }
+  }
+ },
+ {
+  "jsonrpc": "2.0",
+  "id": 4,
+  "result": {
+   "stopReason": "end_turn",
+   "usage": {
+    "inputTokens": 0,
+    "outputTokens": 0,
+    "totalTokens": 0,
+    "thoughtTokens": 0,
+    "cachedReadTokens": 0,
+    "cachedWriteTokens": 0
+   }
+  }
+ }
+]

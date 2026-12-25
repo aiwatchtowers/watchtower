@@ -50,3 +50,34 @@ func TestDB_CodexSessionsResolveTerminalIDs(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, map[string]int64{"cx-2": cx2, "cx-3": cx2}, ids)
 }
+
+// The generic queries of an agent whose module imports its own logs: only
+// the rows of that kind on that workbench, one per agent session id.
+func TestDB_AgentSessionsByKind(t *testing.T) {
+	d := openTestDB(t)
+	wb, err := d.CreateWorkbench("acme", t.TempDir())
+	require.NoError(t, err)
+	other, err := d.CreateWorkbench("other", t.TempDir())
+	require.NoError(t, err)
+	insert := func(project int64, kind string, sid, path any) int64 {
+		t.Helper()
+		res, err := d.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, agent_session_id, agent_transcript_path)
+			VALUES (?, ?, 't', '/w', ?, ?)`, project, kind, sid, path)
+		require.NoError(t, err)
+		id, err := res.LastInsertId()
+		require.NoError(t, err)
+		return id
+	}
+	a1 := insert(wb, "agent-x", "s-1", "/h/s-1/log.jsonl")
+	insert(wb, "agent-x", "s-1", nil) // a resume of s-1: listed once
+	insert(wb, "agent-y", "s-2", nil) // another agent's row
+	o := insert(other, "agent-x", "s-9", nil)
+
+	rows, err := d.WorkbenchAgentSessions(wb, "agent-x")
+	require.NoError(t, err)
+	assert.Equal(t, []AgentAnalyticsRow{{ID: a1, SessionID: "s-1", TranscriptPath: "/h/s-1/log.jsonl"}}, rows)
+
+	ids, err := d.AgentTerminalSessionIDs("agent-x", []string{"s-1", "s-2", "s-9", "nope"})
+	require.NoError(t, err)
+	assert.Equal(t, map[string]int64{"s-1": a1, "s-9": o}, ids, "a row of another kind never resolves")
+}

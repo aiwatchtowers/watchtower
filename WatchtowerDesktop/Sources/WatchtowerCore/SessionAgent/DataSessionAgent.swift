@@ -25,7 +25,8 @@ package struct DataSessionAgent: SessionAgent {
         return AgentSessionCaps(
             midturnInput: caps["midturn_input"], phoneInput: caps["phone_input"],
             permissionWait: caps["permission_wait"], idleSignal: caps["idle_signal"], elicitation: caps["elicitation"],
-            rolloutWatch: caps.failureSignal == "pull", launchHooks: caps["launch_hooks"],
+            rolloutWatch: caps.failureSignal == "pull" || caps.interruptSignal == "pull",
+            pullEndsApproval: caps.interruptSignal == "pull" && caps.failureSignal != "pull", launchHooks: caps["launch_hooks"],
             appSessionID: caps["app_session_id"], analyticsContext: caps["analytics_context"]
         )
     }
@@ -53,9 +54,12 @@ package struct DataSessionAgent: SessionAgent {
             guard let args = start.launchArgs else {
                 return AgentLaunchCommand(command: "exit 127", prompt: start.newPrompt, runs: false)
             }
+            let script = row.perSessionLaunch ? Self.perSessionScript(args, start: start) : Self.script(args, start: start)
+            // `env` is also in the host's own environment of the run, as in
+            // Go's start: the session feed reads the agent's home from there.
             return AgentLaunchCommand(
                 command: TerminalLaunch.agentCommandLauncher,
-                environment: ["\(TerminalLaunch.agentCommandEnv)=\(Self.script(args, start: start))"],
+                environment: ["\(TerminalLaunch.agentCommandEnv)=\(script)"] + (row.perSessionLaunch ? args.env : []),
                 prompt: start.newPrompt,
                 runs: true
             )
@@ -118,24 +122,51 @@ package struct DataSessionAgent: SessionAgent {
                      quote(launch.binary)] + launch.args.map(quote)
         if start.resume, let id = start.sessionID { words += ["resume", quote(id)] }
         if start.newPrompt != nil { words += ["--", "\"$\(TerminalLaunch.firstPromptEnv)\""] }
-        let path = launch.pathPrepend.isEmpty ? "" : "PATH=\(quote(launch.pathPrepend)):\"$PATH\" "
-        return path + words.joined(separator: " ")
+        return pathPrefix(launch) + words.joined(separator: " ")
     }
 
-    /// The row's own lookup: "session_file" by id alone, "rollout" by the
-    /// stored path and the home; any other (or an unknown agent) finds none.
+    private static func pathPrefix(_ launch: AgentLaunchArgs) -> String {
+        launch.pathPrepend.isEmpty ? "" : "PATH=\(TerminalLaunch.shellQuote(launch.pathPrepend)):\"$PATH\" "
+    }
+
+    /// The `launch-args` script of an agent started per session
+    /// (`AgentRow.perSessionLaunch`), byte for byte as Go's `LaunchCommand`
+    /// (internal/harness/copilot/launch.go) writes it: `<binary> --session-id
+    /// '<id>' <launch-args…> [--interactive="$PROMPT"]`, or `--resume '<id>'`
+    /// and no prompt. The prompt is the option's own value, so one starting
+    /// with "-" is no flag. `foreignHookRowEnv` names the row the process was
+    /// started with: the hooks of another agent that this one runs from the
+    /// folder then do nothing. `launch.env` is set here too, after the login
+    /// shell's profile, so it wins over what the profile exports.
+    static func perSessionScript(_ launch: AgentLaunchArgs, start: AgentStart) -> String {
+        let quote = TerminalLaunch.shellQuote
+        var words = ["exec", "env", "-u", TerminalLaunch.firstPromptEnv, "-u", TerminalLaunch.agentCommandEnv,
+                     "\(TerminalLaunch.foreignHookRowEnv)=\"$\(TerminalLaunch.sessionRowEnv)\""]
+            + (launch.env + [launch.binary, start.resume ? "--resume" : "--session-id", start.sessionID ?? ""] + launch.args).map(quote)
+        if start.newPrompt != nil { words.append("\"--interactive=$\(TerminalLaunch.firstPromptEnv)\"") }
+        return pathPrefix(launch) + words.joined(separator: " ")
+    }
+
+    /// The row's own lookup: "session_file" by id alone, "rollout" and
+    /// "session_state" by the stored path and the home; any other (or an unknown agent) finds none.
     package func transcriptExists(id: String, storedPath: String?, home: URL?, in lookups: AgentTranscriptLookups) throws -> Bool {
         switch row?.session?.transcriptLookup {
         case AgentRow.lookupSessionFile: lookups.sessionFile(id)
         case AgentRow.lookupRollout: try lookups.rollout(id, storedPath, home)
+        case AgentRow.lookupSessionState: lookups.sessionState(id, storedPath, home)
         default: false
         }
     }
 
     /// A rollout's home (`$CODEX_HOME` when absolute, else `~/.codex`,
-    /// `CodexRollout.home`); a session-file lookup finds its folder itself.
+    /// `CodexRollout.home`) or a session-state agent's
+    /// (`SessionStateTranscript.home`); a session-file lookup finds its folder itself.
     package func transcriptHome(environment: [String: String]) -> URL? {
-        row?.session?.transcriptLookup == AgentRow.lookupRollout ? CodexRollout.home(environment: environment) : nil
+        switch row?.session?.transcriptLookup {
+        case AgentRow.lookupRollout: CodexRollout.home(environment: environment)
+        case AgentRow.lookupSessionState: SessionStateTranscript.home(environment: environment)
+        default: nil
+        }
     }
 
     package var setup: AgentSetup { AgentSetup(row: row) }
@@ -145,8 +176,14 @@ extension AgentRow {
     /// `launch.prompt`: the first prompt is the last argument.
     static let promptPositional = "positional"
     /// `session.transcript_lookup` values.
-    static let lookupSessionFile = "session_file"
+    package static let lookupSessionFile = "session_file"
     static let lookupRollout = "rollout"
+    static let lookupSessionState = "session_state"
+
+    /// `launch-args` resolves the start for one session, so it needs the
+    /// session's id and row: the CLI launches the agent and the app chooses
+    /// its session id (Go `harness.PerSessionLaunch`).
+    package var perSessionLaunch: Bool { caps.launchViaCLI && caps.session?["app_session_id"] == true }
 }
 
 extension AgentInputProfile {
@@ -167,7 +204,7 @@ extension AgentSetup {
         let help = setup?.loginHelp
         self.init(
             productName: row?.productName ?? "",
-            installCommand: setup?.installNative ?? "",
+            installCommand: setup?.installCommand ?? "",
             signInArguments: Array((setup?.loginArgv ?? []).dropFirst()),
             loginHelpArguments: Array((help?.argv ?? []).dropFirst()),
             loginHelp: help?.indentedRow.map(LoginHelpMarker.indentedRow) ?? .text(help?.text ?? ""),

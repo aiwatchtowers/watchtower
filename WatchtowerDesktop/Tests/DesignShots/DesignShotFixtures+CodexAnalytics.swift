@@ -50,6 +50,34 @@ enum CodexAnalyticsShotFixtures {
         return try JSONDecoder().decode(AgentReportOverview.self, from: JSONSerialization.data(withJSONObject: json))
     }
 
+    /// Sessions of an agent that reports no tokens: its own units, the note,
+    /// never dollars.
+    static func unmeteredSessions() -> AnyView {
+        do {
+            let sessions = try unmetered()
+            return AnyView(VStack(alignment: .leading, spacing: Spacing.regular) {
+                Text("Sessions").font(.subheadline.weight(.semibold))
+                AgentAnalyticsSessionsTable(sessions: sessions, actions: actions)
+            }
+            .padding(Spacing.page)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            .detailBackground())
+        } catch {
+            return DesignShotFixtures.failure(error)
+        }
+    }
+
+    static func unmetered() throws -> [AgentSessionRow] {
+        var reported = session(uuid: "55555555-aaaa-bbbb-cccc-000000000005", model: "sample-model", branch: "feature/search-box",
+                               activeMS: 1_260_000, calls: 0)
+        reported["agent"] = "copilot"
+        reported["tokens_note"] = "tokens not reported"
+        var silent = reported
+        silent["session_uuid"] = "66666666-aaaa-bbbb-cccc-000000000006"
+        reported["reported_nano_aiu"] = 1_500_000_000
+        return try JSONDecoder().decode([AgentSessionRow].self, from: JSONSerialization.data(withJSONObject: [reported, silent]))
+    }
+
     private static let codexSessions: [[String: Any]] = [
         session(uuid: "33333333-aaaa-bbbb-cccc-000000000003", model: "gpt-6-sol", branch: "feature/cache-keys",
                 activeMS: 1_860_000, calls: 14),

@@ -165,8 +165,8 @@ WatchtowerDesktop/Sources/WatchtowerCore/Utilities/Constants.swift | ident claud
 WatchtowerDesktop/Sources/WatchtowerCore/Utilities/Constants.swift | ident codexHome | 7
 WatchtowerDesktop/Sources/WatchtowerCore/Utilities/Constants.swift | ident probeCodexHomeMarker | 3
 WatchtowerKit/Sources/WatchtowerKit/Models/AgentSessionCapabilities.swift | ident claudeSessionFiles | 2
-WatchtowerKit/Sources/WatchtowerKit/Models/TerminalSessionState.swift | ident claudeCode | 2
-WatchtowerKit/Sources/WatchtowerKit/Models/TerminalSessionState.swift | ident codexCLI | 2
+WatchtowerKit/Sources/WatchtowerKit/Models/TerminalSessionState.swift | ident claudeCode | 1
+WatchtowerKit/Sources/WatchtowerKit/Models/TerminalSessionState.swift | ident codexCLI | 1
 WatchtowerKit/Sources/WatchtowerKit/Models/TerminalSessionState.swift | literal "claude_code" | 1
 WatchtowerKit/Sources/WatchtowerKit/Models/TerminalSessionState.swift | literal "codex_cli" | 1
 WatchtowerKit/Sources/WatchtowerSync/Relay/ActionReason.swift | ident claudeNotFound | 1

@@ -61,6 +61,8 @@ type Server struct {
 	callGate    func(ctx context.Context, t *tools.Tool, args json.RawMessage) (json.RawMessage, error)
 	resultCheck func(result []byte) error
 	readSession string
+
+	readyFile string // WithReadyFile
 }
 
 // ServerOption customizes NewServer additively, so existing call sites keep
@@ -115,6 +117,13 @@ func WithResultCheck(check func(result []byte) error) ServerOption {
 // whichever registry the server mounts, the dev-mode one included.
 func WithReadSession(key string) ServerOption {
 	return func(srv *Server) { srv.readSession = key }
+}
+
+// WithReadyFile makes the server create path once a client confirmed its
+// initialize answer. For a caller whose agent CLI answers all the same when
+// this server never came up.
+func WithReadyFile(path string) ServerOption {
+	return func(srv *Server) { srv.readyFile = path }
 }
 
 // NewServer builds an MCP server over the given database and registers every

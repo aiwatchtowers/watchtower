@@ -1,10 +1,10 @@
 # Agent analytics
 
-Agent analytics reads the history of the Claude Code and Codex sessions that ran in a workbench folder and totals their tokens, cost, tools and errors. It shows what your agents cost and did. The workbench page's **Analytics** view shows it (see [Session report and analytics](workbench/session-report.md#read-the-analytics-view)), and the `watchtower agents` commands print it.
+Agent analytics reads the history of the Claude Code, Codex and Copilot sessions that ran in a workbench folder and totals their tokens, cost, tools and errors. It shows what your agents cost and did. The workbench page's **Analytics** view shows it (see [Session report and analytics](workbench/session-report.md#read-the-analytics-view)), and the `watchtower agents` commands print it.
 
 ## Why use it
 
-Agent bills and habits are invisible until you add them up. Analytics turns the transcripts Claude Code already writes into numbers: what a week of sessions cost, what loads into every session before you type, which tools failed, and which skills ran. It also names the one change worth making first.
+Analytics turns the transcripts Claude Code already writes into numbers: what a week of sessions cost, what loads into every session before you type, which tools failed, and which skills ran. It also names the one change to make first.
 
 ## How it works
 <!-- learn
@@ -39,11 +39,11 @@ When the table changes, older rows are re-priced from their stored tokens.
 
 Once on, the background daemon keeps the numbers current: each cycle it reads only new lines, for up to 30 seconds, in small portions.
 
-Turning it on returns at once. The daemon then loads the history already on disk in the background, a little each cycle, and the **Analytics** view shows **Loading history — N files so far** until it is done. Turning it off or deleting the workbench keeps what was stored; a new workbench on the same folder picks it up.
+Turning it on returns at once. The daemon then loads the history already on disk in the background, and the **Analytics** view shows **Loading history — N files so far** until it is done. Turning it off or deleting the workbench keeps what was stored; a new workbench on the folder picks it up.
 
-Codex sessions count too, but only the ones started from a Watchtower workbench terminal; a plain shell or a `codex exec` run is never read. Watchtower reads their rollout files under `$CODEX_HOME/sessions` or `$CODEX_HOME/archived_sessions` (`~/.codex` by default), only when the session ran in the workbench folder or one of its worktrees.
+Codex sessions count too, but only those started from a Watchtower terminal; a plain shell or a `codex exec` run is never read. Watchtower reads their rollout files under `$CODEX_HOME` (`~/.codex` by default), only when the session ran in the workbench folder or one of its worktrees.
 
-A Codex session has times, tokens, cost, tool calls, failed commands and interrupts, and its sub-agent threads count under it. Very long Codex sessions (inputs above 272K tokens) show less than OpenAI bills. Context and Skills say **Not measured for Codex sessions**, because a rollout does not record what loads before your first message.
+A Codex session has times, tokens, cost, tool calls, failed commands and interrupts, and its sub-agent threads count under it. Very long Codex sessions (inputs above 272K tokens) show less than OpenAI bills. Copilot sessions count too, if started from a workbench terminal; their usage is in **AI credits**, not money. Context and Skills say **Not measured for Codex and Copilot sessions**: their logs do not record what loads before your first message.
 
 Besides counts, Watchtower stores sizes (of tool results and start-up parts), what a compaction dropped, and each failure's class. Bytes become tokens with the first call's ratio, so token figures are estimates.
 
@@ -58,7 +58,7 @@ watchtower agents disable --workbench 3
 - `enable` turns it on and nudges the daemon to start loading the folder's history. With no daemon running it says so; the history loads once the daemon starts.
 - `scan` reads new lines on demand.
 - `stats` prints totals and a per-session breakdown: tokens, `cost_usd`, `tools` and `outcomes` (separate keys), skills and owner turns.
-- `report` prints what the **Analytics** view shows (`--json`; `--session <uuid>`; `--agent claude` or `codex`). **Where the money goes** is only in the `--json` overview, not with `--session`.
+- `report` prints what the **Analytics** view shows (`--json`; `--session <uuid>`; `--agent claude`, `codex` or `copilot`). **Where the money goes** is only in the `--json` overview, not with `--session`.
 - `disable` stops reading.
 
 `watchtower agents history --by week` prints the spend history (see below). Find a workbench's number with `watchtower workbench list`.
@@ -98,7 +98,7 @@ since: 0.28.1
 action: nav:projects
 -->
 
-The header has **All**, **Claude Code** and **Codex** (when both agents have sessions; the pick also applies to **How it's going**), the period (**1 day**, **7 days** or **30 days**) and **Tune**. Above the statistics sit the coach's sections (see [Agent coach](agent-coach.md)). Under **Statistics** the view starts with the totals, then **The main thing**: the hint that would save the most, in your assistant's language, with a button: **Copy Allow Rules** (for `.claude/settings.json`), **Open Session**, **Open Waiting for You** or **Open `<path>`**.
+The header has **All**, **Claude Code**, **Codex** and **Copilot** (when more than one agent has sessions; the pick also applies to **How it's going**), the period (**1 day**, **7 days** or **30 days**) and **Tune**. Above the statistics sit the coach's sections (see [Agent coach](agent-coach.md)). Under **Statistics** the view starts with the totals, then **The main thing**: the hint that would save the most, in your assistant's language, with a button: **Copy Allow Rules** (for `.claude/settings.json`), **Open Session**, **Open Waiting for You** or **Open `<path>`**.
 
 - **Context** starts with a sentence saying what matters, then shows what a session carries before your first message (instructions, skills, tools, hooks) and what grew it afterwards: which tools and files, thinking, files read three or more times without an edit, compactions, and the size of your `CLAUDE.md` and rules.
 - **Skills** (with its own sentence) shows which skills ran and how, and which listed skills never did. Once five sessions over a week were measured, never-used skills are suggested for removal because each one's listing costs tokens in every session.

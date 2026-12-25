@@ -384,7 +384,9 @@ extension InboxTuningPanelTests {
     /// The no-tools line: the catalog's read failure when that is why
     /// (moved from the retired title tests).
     func testUnavailableHelpWithAFailingCatalog() async {
-        XCTAssertEqual(InboxTuningChatSurface.unavailableHelp(), InboxTuningTexts.noTools)
+        let read = AIModelCatalog(providers: ProviderCatalogFixture.providers())
+        XCTAssertEqual(InboxTuningChatSurface.unavailableHelp(catalog: read),
+                       "Tuning tools need Claude, Codex or GitHub Copilot — pick one in Settings → System → AI")
         let failing = AIModelCatalog { nil }
         await failing.loadRetrying(retryDelays: []) { _ in }
         XCTAssertEqual(InboxTuningChatSurface.unavailableHelp(catalog: failing), AIModelCatalog.unreadNotice)

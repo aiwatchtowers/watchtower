@@ -101,6 +101,10 @@ final class WorkchatModelTests: XCTestCase {
             base.workchatLineCheck(sessionID)
         }
 
+        func mayReturn(_ sessionID: Int64) -> Bool {
+            base.mayReturn(sessionID)
+        }
+
         func isWorking(_ sessionID: Int64) -> Bool {
             base.isWorking(sessionID)
         }

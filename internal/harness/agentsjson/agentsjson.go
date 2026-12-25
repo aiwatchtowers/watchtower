@@ -1,7 +1,8 @@
 // Package agentsjson builds the harness registry's JSON for the Swift side
 // (spec 2026-12-13-harness-modules-design "Data to Swift"): the document
-// `watchtower agents --json` prints, and the bundled
-// agent_capabilities.json `make gen-agents` writes. Every value comes from
+// `watchtower agents --json` prints, and the files `make gen-agents` writes:
+// the bundled agent_capabilities.json, and for the Go provider tables the
+// modules' own provider rows. Every value comes from
 // a registered module (harness.Info, Caps, Setup and Presentation); this
 // package names no harness.
 package agentsjson
@@ -12,9 +13,11 @@ import (
 	"encoding/json"
 	"errors"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
+	"time"
 
 	"watchtower/internal/agentkind"
 	"watchtower/internal/config"
@@ -56,6 +59,10 @@ type Row struct {
 	Caps        Caps                    `json:"caps"`
 	Setup       Setup                   `json:"setup"`
 	Session     *harness.SessionProfile `json:"session,omitempty"`
+	// LaunchPending is why no session of this agent can be started yet, ""
+	// for one that can (harness.LaunchPending). Never omitted: a reader that
+	// fills missing keys from an older bundled row must see the "".
+	LaunchPending string `json:"launch_pending"`
 	// Launch is the session argv recipe of a module the Desktop launches
 	// itself; nil for one it asks `workbench launch-args` for, or that runs
 	// no session.
@@ -152,9 +159,33 @@ func withPrimary(d Doc) Doc {
 	return d
 }
 
+// authBudget is how long all sign-in probes of one Live may take together,
+// counted once every binary is looked up. A signed-in Copilot probe takes
+// about 7 s (testdata/capture-1.0.125). Tests shorten it.
+var authBudget = 10 * time.Second
+
+// loginShellTimeout caps each login shell of one Live's binary lookups. Only
+// this document's lookups are capped: the daemon and every start wait for
+// Claude's and Codex's shells. Tests shorten it.
+var loginShellTimeout = harness.LoginShellTimeout
+
+// lookupLimit is the longest the binary lookups of one Live take: four login
+// shells (Claude Code one, Codex two, Copilot one), each killed after
+// harness.LoginShellTimeout plus LoginShellReap. The Desktop's
+// AgentRegistryLoader.timeout must stay above lookupLimit plus authBudget.
+const lookupLimit = 24 * time.Second
+
 // Live is the registry as this machine sees it: the configured defaults and
-// each module's binary and sign-in state, read through e.
-func Live(ctx context.Context, e harness.Env) Doc {
+// each module's binary and sign-in state, read through e. ctx ends the login
+// shells and the probes; the rows read before it ended are not trustworthy.
+func Live(ctx context.Context, e harness.Env) Doc { return live(ctx, e, true) }
+
+// LivePaths is Live without the sign-in state: auth stays out of the rows,
+// so no module runs its sign-in probe (a child process for some, seconds
+// long). For the plain-text `agents` list, which never shows auth.
+func LivePaths(ctx context.Context, e harness.Env) Doc { return live(ctx, e, false) }
+
+func live(ctx context.Context, e harness.Env, auth bool) Doc {
 	d := Static()
 	if h, err := harness.Resolve("", e.Config); err == nil {
 		d.DefaultAgent = string(h.ID())
@@ -164,16 +195,53 @@ func Live(ctx context.Context, e harness.Env) Doc {
 	if e.Config != nil && e.Config.AI.Provider != "" {
 		d.DefaultProvider = e.Config.AI.Provider
 	}
+	e.LoginShell = &harness.LoginShellLimit{Ctx: ctx, Timeout: loginShellTimeout}
+	binaries := map[harness.ID]string{}
 	d.Harnesses = rows(func(h harness.Harness, s *Setup) {
 		path, _ := h.Setup().Binary(e)
+		binaries[h.ID()] = path
 		found := path != "" && filepath.IsAbs(path)
 		s.Found = &found
 		if found {
 			s.Path = path
 		}
-		s.Auth = &Auth{State: string(h.Setup().AuthStatus(ctx, e))}
 	})
+	if !auth {
+		return d
+	}
+	// The probes get the binaries just found instead of looking them up again,
+	// so a slow lookup takes nothing from their budget. A probe past the budget
+	// ends as unknown (Setup.AuthStatus reads ctx): one hung CLI never costs
+	// the caller the other rows.
+	e.Overrides = withBinaries(e.Overrides, binaries)
+	ctx, cancel := context.WithTimeout(ctx, authBudget)
+	defer cancel()
+	for i := range d.Harnesses {
+		r := &d.Harnesses[i]
+		h, err := harness.Lookup(harness.ID(r.ID))
+		if err != nil || h.Setup() == nil {
+			continue
+		}
+		r.Setup.Auth = &Auth{State: string(h.Setup().AuthStatus(ctx, e))}
+	}
 	return d
+}
+
+// withBinaries is o with each module's lookup answered by found.
+func withBinaries(o map[harness.ID]harness.Override, found map[harness.ID]string) map[harness.ID]harness.Override {
+	out := make(map[harness.ID]harness.Override, len(found))
+	maps.Copy(out, o)
+	for id, path := range found {
+		v := out[id]
+		v.Binary = func() (string, error) {
+			if path == "" {
+				return "", errors.New("no binary found")
+			}
+			return path, nil
+		}
+		out[id] = v
+	}
+	return out
 }
 
 func rows(live func(harness.Harness, *Setup)) []Row {
@@ -186,6 +254,9 @@ func rows(live func(harness.Harness, *Setup)) []Row {
 			Tag: info.Tag, Icon: info.Icon, Tint: info.Tint, DocsURL: info.DocsURL, WireAgent: info.WireAgent,
 			Roles: Roles{Session: session, LLM: llm},
 			Caps:  Caps{LaunchViaCLI: c.LaunchViaCLI, AssistantConnectors: c.AssistantConnectors, Quota: c.Quota}}
+		if p, ok := harness.As[harness.LaunchPending](h); ok {
+			r.LaunchPending = p.LaunchPending()
+		}
 		if session {
 			sc := c.Session
 			r.Caps.Session = &sc
@@ -269,14 +340,7 @@ func Capabilities() ([]byte, error) {
 		f.Kinds = append(f.Kinds, kindRow{Kind: string(k.Kind), Label: k.Label, DisplayName: k.DisplayName, WireAgent: a.WireAgent()})
 		f.Agents[string(k.Kind)] = a.Caps()
 	}
-	var buf bytes.Buffer
-	enc := json.NewEncoder(&buf)
-	enc.SetEscapeHTML(false)
-	enc.SetIndent("", "  ")
-	if err := enc.Encode(f); err != nil {
-		return nil, err
-	}
-	return buf.Bytes(), nil
+	return indented(f)
 }
 
 // CapabilitiesFiles are the bundled file's paths under the repository root.
@@ -285,9 +349,37 @@ var CapabilitiesFiles = []string{
 	filepath.Join("WatchtowerKit", "Sources", "WatchtowerKit", "Resources", "agent_capabilities.json"),
 }
 
+// ModuleRowsFile is the rows of the modules that declare their own provider
+// row, by its path under the repository root.
+var ModuleRowsFile = filepath.Join("internal", "providers", "caps", "module_rows.json")
+
+// moduleRows is ModuleRowsFile's bytes: every registered module with the
+// ProviderRow facet, in registration order.
+func moduleRows() ([]byte, error) {
+	rows := []caps.ModuleRow{}
+	for _, h := range harness.With[harness.ProviderRow]() {
+		p, _ := harness.As[harness.ProviderRow](h)
+		r := p.ProviderRow()
+		r.ID, r.Caps = string(h.ID()), h.Caps().LLM
+		rows = append(rows, r)
+	}
+	return indented(rows)
+}
+
+func indented(v any) ([]byte, error) {
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	enc.SetIndent("", "  ")
+	if err := enc.Encode(v); err != nil {
+		return nil, err
+	}
+	return buf.Bytes(), nil
+}
+
 // GeneratedFiles is every file `make gen-agents` writes, by its path under
-// the repository root: both bundled JSON copies and the Desktop's two Swift
-// files.
+// the repository root: both bundled JSON copies, the modules' provider rows
+// and the Desktop's two Swift files.
 func GeneratedFiles() (map[string][]byte, error) {
 	capabilities, err := Capabilities()
 	if err != nil {
@@ -301,7 +393,11 @@ func GeneratedFiles() (map[string][]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	out := map[string][]byte{SwiftBundledFile: bundled, SwiftFixtureFile: fixture}
+	rows, err := moduleRows()
+	if err != nil {
+		return nil, err
+	}
+	out := map[string][]byte{ModuleRowsFile: rows, SwiftBundledFile: bundled, SwiftFixtureFile: fixture}
 	for _, rel := range CapabilitiesFiles {
 		out[rel] = capabilities
 	}
@@ -310,7 +406,7 @@ func GeneratedFiles() (map[string][]byte, error) {
 
 // GeneratedPaths is GeneratedFiles' paths in Sync's order.
 func GeneratedPaths() []string {
-	return append(slices.Clone(CapabilitiesFiles), SwiftBundledFile, SwiftFixtureFile)
+	return append(slices.Clone(CapabilitiesFiles), ModuleRowsFile, SwiftBundledFile, SwiftFixtureFile)
 }
 
 // Sync compares every generated file under root with GeneratedFiles and

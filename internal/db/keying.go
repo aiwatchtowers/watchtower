@@ -318,6 +318,14 @@ func siblingDB(path string) string {
 	return ""
 }
 
+// Path is the database file the handle opened, "" for one in memory.
+func (db *DB) Path() string {
+	if db.connector == nil {
+		return ""
+	}
+	return db.connector.path
+}
+
 // Keyed reports whether the handle opened its file keyed, or one of its
 // connections has opened keyed since (the file was encrypted underneath it);
 // once true it stays true. After a restore turns the file plaintext again it

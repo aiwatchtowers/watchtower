@@ -386,12 +386,12 @@ func (r *cliAgentRunner) mcpArgs(req automations.AgentRequest) []string {
 	return args
 }
 
-// codexAgentServerEnv is what codex passes through to the agent's watchtower
-// server: codex starts MCP servers with a filtered environment, and the
+// automationAgentServerEnv is what reaches the agent's watchtower server
+// where the CLI does not pass its own environment on (Claude Code does): the
 // server refuses to start without the run marker (mcpAutomationOptions); the
 // run's AI origin (automationAgentEnv) goes along so the server's model calls
-// are the run's (#1886). Claude passes its own environment to the server.
-var codexAgentServerEnv = []string{automations.RunEnvMarker, aiconsent.EnvOrigin, aiconsent.EnvAdmitted}
+// are the run's (#1886).
+var automationAgentServerEnv = []string{automations.RunEnvMarker, aiconsent.EnvOrigin, aiconsent.EnvAdmitted}
 
 // codexAgentHome is the CODEX_HOME of one agent() codex child, a fresh 0700
 // temp folder the caller removes after the run (the returned remove), with
@@ -408,7 +408,7 @@ func codexAgentHome(dbPath string, mcpArgs []string) (dir string, remove func(),
 	if err != nil {
 		return "", nil, err
 	}
-	config := "web_search = \"disabled\"\n\n" + codex.WatchtowerServerTOML(dbPath, mcpArgs, codexAgentServerEnv)
+	config := "web_search = \"disabled\"\n\n" + codex.WatchtowerServerTOML(dbPath, mcpArgs, automationAgentServerEnv)
 	if err := os.WriteFile(filepath.Join(dir, "config.toml"), []byte(config), 0o600); err != nil {
 		remove()
 		return "", nil, fmt.Errorf("writing the agent's codex config: %w", err)

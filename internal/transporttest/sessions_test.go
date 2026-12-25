@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -24,6 +25,7 @@ import (
 	"watchtower/internal/automations"
 	"watchtower/internal/db"
 	"watchtower/internal/devpack"
+	"watchtower/internal/harness"
 	"watchtower/internal/harness/codex"
 	"watchtower/internal/hub/actions/handlers"
 	"watchtower/internal/sessionagent"
@@ -76,6 +78,9 @@ type sessionAgent struct {
 	// the agent, including guards. TestLLMTRANSPORT01_SessionHarnessComplete checks each
 	// of the adapter's HookSpecs is among them.
 	installed func(t *testing.T, dir string, workbenchID int64) map[string][]string
+	// sessionStart is the SessionStart hook call of a source; nil = Claude
+	// Code's name with a minimal payload, or codex's captured one.
+	sessionStart func(source string) hookCall
 	// events maps an intent to the hook events it fires, each with the
 	// payload fixture it starts from ("" = a minimal payload) and fields
 	// to set.
@@ -347,10 +352,18 @@ func (e *sessionEnv) payload(c hookCall) []byte {
 			e.t.Fatal(err)
 		}
 	}
-	m["session_id"] = e.sessionID
 	m["cwd"] = e.folder
-	m["transcript_path"] = e.transcript
-	m["hook_event_name"] = c.event
+	if _, camel := m["sessionId"]; camel {
+		// Copilot's own names; the payload's shape says which event it is.
+		m["sessionId"] = e.sessionID
+		if _, ok := m["transcriptPath"]; ok {
+			m["transcriptPath"] = e.transcript
+		}
+	} else {
+		m["session_id"] = e.sessionID
+		m["transcript_path"] = e.transcript
+		m["hook_event_name"] = c.event
+	}
 	for k, v := range c.set {
 		m[k] = v
 	}
@@ -393,19 +406,21 @@ func (e *sessionEnv) fire(c hookCall) {
 	}
 }
 
-// environ is the hooks' environment: the cell's own HOME and CODEX_HOME,
-// so session cells run in parallel, and no WATCHTOWER_* variable of the
+// environ is the hooks' environment: the cell's own HOME, CODEX_HOME and
+// COPILOT_HOME, so session cells run in parallel, and no WATCHTOWER_* variable of the
 // developer's shell (a config path would point the hooks at a real
 // workspace).
 func (e *sessionEnv) environ() []string {
 	var env []string
 	for _, kv := range os.Environ() {
 		if !strings.HasPrefix(kv, "HOME=") && !strings.HasPrefix(kv, "CODEX_HOME=") &&
+			!strings.HasPrefix(kv, "COPILOT_HOME=") &&
 			!strings.HasPrefix(kv, "WATCHTOWER_") {
 			env = append(env, kv)
 		}
 	}
-	return append(env, "HOME="+e.home, "CODEX_HOME="+filepath.Join(e.home, ".codex"))
+	return append(env, "HOME="+e.home, "CODEX_HOME="+filepath.Join(e.home, ".codex"),
+		"COPILOT_HOME="+filepath.Join(e.home, ".copilot"))
 }
 
 func (e *sessionEnv) stopBackground() {
@@ -538,12 +553,16 @@ func (ag *sessionAgent) run(t *testing.T, s *Scenario) *sessionResult {
 // agent's hooks do not report it.
 func (ag *sessionAgent) play(e *sessionEnv, step sessionStep, res *sessionResult) {
 	if source, ok := strings.CutPrefix(string(step), "session-start:"); ok {
+		if id, ok := nextSessionIDs[source]; ok {
+			e.sessionID = id // a new conversation per source
+		}
+		if ag.sessionStart != nil {
+			e.fire(ag.sessionStart(source))
+			return
+		}
 		payload := "codex_hooks/session_start_" + source + ".json"
 		if ag.kind == "claude" {
 			payload = ""
-		}
-		if id, ok := nextSessionIDs[source]; ok {
-			e.sessionID = id // a new conversation per source
 		}
 		e.fire(hookCall{event: "SessionStart", payload: payload, set: map[string]any{"source": source}})
 		return
@@ -624,7 +643,11 @@ func (e *sessionEnv) importAnalytics(ag *sessionAgent) (string, error) {
 		}
 		writeFile(t, e.transcript, b.String())
 	default:
-		raw, err := os.ReadFile(filepath.Join("testdata", "codex", "session_rollout_ok.jsonl"))
+		file := "session_rollout_ok.jsonl"
+		if ag.kind == "copilot" {
+			file = "session_events_ok.jsonl"
+		}
+		raw, err := os.ReadFile(filepath.Join("testdata", ag.kind, file))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -642,7 +665,9 @@ func (e *sessionEnv) importAnalytics(ag *sessionAgent) (string, error) {
 		return "", err
 	}
 	res, err := agentlog.Scan(context.Background(), e.db, al, e.workbench,
-		agentlog.Options{ClaudeDir: filepath.Join(e.home, ".claude"), CodexHome: filepath.Join(e.home, ".codex")})
+		agentlog.Options{ClaudeDir: filepath.Join(e.home, ".claude"), CodexHome: filepath.Join(e.home, ".codex"),
+			Env: harness.Env{Overrides: map[harness.ID]harness.Override{
+				harness.ID(ag.kind): {Home: func() string { return ag.agentHome(e) }}}}})
 	if err != nil {
 		return "", err
 	}
@@ -809,6 +834,16 @@ var sessionScenarios = []*Scenario{
 	sessionScenario("session-stop", nil, "", []sessionStep{stepPrompt, stepStop}, wantStates("working", "waiting")),
 	sessionScenario("session-failure", []Cap{CapFailureSignal}, "rollout_failed", []sessionStep{stepPrompt, stepFailure},
 		func(c *Cell, r *sessionResult) error {
+			if !c.Supported {
+				// Nothing tells of a failed turn, and nothing makes one up.
+				if err := hooksOnly(r); err != nil {
+					return err
+				}
+				if r.PullErr == nil || r.Row.AgentFailure != nil {
+					return errors.New("an agent without a failure signal reported a failed turn")
+				}
+				return nil
+			}
 			if err := wantStates("working", "waiting")(c, r); err != nil {
 				return err
 			}
@@ -819,8 +854,18 @@ var sessionScenarios = []*Scenario{
 		}),
 	sessionScenario("session-interrupt", []Cap{CapInterruptSignal}, "rollout_aborted", []sessionStep{stepPrompt, stepInterrupt},
 		wantStates("working", "waiting")),
-	sessionScenario("session-subagents", nil, "", []sessionStep{stepPrompt, stepSubagentStart, stepSubagentStop},
+	sessionScenario("session-subagents", []Cap{CapSubagentTurns}, "", []sessionStep{stepPrompt, stepSubagentStart, stepSubagentStop},
 		func(c *Cell, r *sessionResult) error {
+			if !c.Supported {
+				// No hook tells of a subagent, so none is ever counted.
+				if err := hooksOnly(r); err != nil {
+					return err
+				}
+				if r.PullErr == nil || r.OpenTurns[1] != 0 || r.OpenTurns[2] != 0 {
+					return fmt.Errorf("open subagent turns %v of an agent that reports none", r.OpenTurns)
+				}
+				return nil
+			}
 			if err := wantStates("working", "*", "*")(c, r); err != nil {
 				return err
 			}
@@ -888,9 +933,15 @@ var sessionScenarios = []*Scenario{
 		}), func(f *Fixture) { f.Analytics = true }),
 	// The session's subagents reach the feed's Subagents list (S8).
 	withFixture(sessionScenario("session-subagent-feed", []Cap{CapSubagentFeed}, "subagents", nil,
-		func(_ *Cell, r *sessionResult) error {
+		func(c *Cell, r *sessionResult) error {
 			if r.FeedErr != nil {
 				return r.FeedErr
+			}
+			if !c.Supported {
+				if r.FeedSubagents != 0 {
+					return fmt.Errorf("%d subagents listed for an agent whose feed has none", r.FeedSubagents)
+				}
+				return nil
 			}
 			if r.FeedSubagents != 1 {
 				return fmt.Errorf("%d subagents listed in the feed, want 1", r.FeedSubagents)
@@ -916,6 +967,10 @@ var sessionScenarios = []*Scenario{
 				name := agent.DisplayName()
 				want["permission_answer"] = name + " sessions can't answer this permission from the phone yet. Answer it on your tower."
 				want["session_interrupt"] = name + " sessions can't be interrupted from the phone yet. Stop it on your tower."
+			}
+			if !c.A.Caps.PhoneInput {
+				msg := agent.DisplayName() + " sessions can't take messages from the phone yet. Type it on your tower."
+				want["session_input"], want["session_finish_request"] = msg, msg
 			}
 			for kind, msg := range want {
 				got, refused := handlers.PhoneRefusal(kind, agent)
@@ -1076,6 +1131,11 @@ func codexPull(t *testing.T, e *sessionEnv, step sessionStep, res *sessionResult
 func codexProbe(t *testing.T, e *sessionEnv) error {
 	writeCodexRollout(t, e.transcript, "rollout_failed")
 	restampRollout(t, e.transcript, time.Now())
+	return sessionProbe(e)
+}
+
+// sessionProbe runs `workbench session-probe` on the row.
+func sessionProbe(e *sessionEnv) error {
 	cmd := exec.Command(bins.watchtower, "workbench", "session-probe",
 		"--workbench", strconv.FormatInt(e.workbench, 10), "--session", strconv.FormatInt(e.row, 10))
 	cmd.Dir = e.folder
@@ -1148,7 +1208,8 @@ func TestTransportSuite_SessionCapsMatchAgentKind(t *testing.T) {
 			a.Caps.MidturnInput != ak.TakesLineWhileWorking() || a.Caps.FailureSignal != ak.FailureSignal ||
 			a.Caps.InterruptSignal != ak.InterruptSignal || a.Caps.RegistryProbe != ak.RegistryProbe ||
 			a.Caps.CompressedTranscript != ak.CompressedTranscript || a.Caps.SubagentFeed != ak.SubagentFeed ||
-			a.Caps.Analytics != ak.Analytics {
+			a.Caps.SubagentTurns != slices.Contains(ak.StateEvents, "SubagentStart") ||
+			a.Caps.PhoneInput != ak.PhoneInput || a.Caps.Analytics != ak.Analytics {
 			t.Errorf("%s: suite caps %+v disagree with the session adapter %+v", a.Name, a.Caps, ak)
 		}
 	}

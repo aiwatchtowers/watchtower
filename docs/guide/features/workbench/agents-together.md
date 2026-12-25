@@ -20,7 +20,7 @@ Two agents on one bench used to see only each other's live sessions, and a messa
 
 A session is woken only when all of these hold:
 
-- Its agent is Claude Code. A Codex session is never woken: its message waits until you resume it yourself.
+- Its agent is Claude Code. A Codex or Copilot session is never woken: its message waits until you resume it yourself.
 - It has run with Watchtower's state hooks before. A session in a folder without the hooks, or one whose last run kept no run mark (for example an old one cleared before this update), waits for you to open it.
 - A finished session is woken only by the session that started it.
 - Its target is not done, dismissed or archived, and no other session of the same Watchman target is running.
@@ -32,7 +32,7 @@ A message that waits 7 days with no run is dropped as expired, and its sender is
 
 **What stays yours.** A post, a claim or a message from another agent never answers your asks, approves anything or changes your instructions. A wake never happens while the session runs.
 
-**While you type.** Watchtower's messages reach a running Claude Code or Codex session through the agent's own input, not the terminal prompt. They arrive while you type, your draft stays as it is, and nothing is sent for you. A session with no such input yet (one just switched to another thread, for example) still gets the line typed, after it waits for an empty prompt. Your own words from the phone still wait for an empty prompt. A session that was open before the update changes after you restart it. If Watchtower can't tell that a message arrived, the sender is told it **may have arrived** and nothing is sent twice.
+**While you type.** Watchtower's messages reach a running Claude Code or Codex session through the agent's own input, not the terminal prompt. They arrive while you type, your draft stays as it is, and nothing is sent for you. A Copilot session has no such input, and another session may not have it yet (one just switched to another thread, for example): it still gets the line typed, after it waits for an empty prompt. Your own words from the phone still wait for an empty prompt. A session that was open before the update changes after you restart it. If Watchtower can't tell that a message arrived, the sender is told it **may have arrived** and nothing is sent twice.
 
 ## Using it
 

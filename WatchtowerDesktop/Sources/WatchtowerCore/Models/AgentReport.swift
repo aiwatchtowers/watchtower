@@ -187,8 +187,16 @@ package struct AgentSessionRow: Decodable, Equatable, Sendable {
     package let avgParallel: Double
     package let oldFormat: Bool
     package let prs: [String]
+    /// Why the session has no token counts ("tokens not reported by …"):
+    /// its agent's transcripts carry none. Nil when they do.
+    package var tokensNote: String?
+    /// The session's usage as the agent itself reports it, in billionths of
+    /// an AI credit (GitHub Copilot). Never money. Nil when there is none, or from a CLI
+    /// that does not send it.
+    package var reportedNanoAIU: Int64?
 
     enum CodingKeys: String, CodingKey {
+        case tokensNote = "tokens_note", reportedNanoAIU = "reported_nano_aiu"
         case model, branch, prs, agent
         case uuid = "session_uuid", startedAt = "started_at", endedAt = "ended_at"
         case activeMS = "active_ms", costUSD = "cost_usd", avgParallel = "avg_parallel"
@@ -246,9 +254,9 @@ package struct AgentReportOverview: Decodable, Equatable, Sendable {
     package let enabled: Bool
     package let since: String
     package let until: String
-    /// The agent filter applied (`all`, `claude`, `codex`), the agents with
-    /// sessions in the filtered period, and `["claude","codex"]` when both
-    /// have sessions in the unfiltered period; absent from an older CLI.
+    /// The agent filter applied (`all` or an agent id), the agents with
+    /// sessions in the filtered period, and the agents of the unfiltered
+    /// period when more than one has sessions there; absent from an older CLI.
     package let agent: String?
     package let agents: [String]?
     package let agentFilter: [String]?

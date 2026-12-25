@@ -2,9 +2,12 @@ package harness
 
 import (
 	"context"
+	"errors"
+	"path/filepath"
 	"time"
 
 	"watchtower/internal/providers"
+	"watchtower/internal/providers/caps"
 )
 
 // The facets are the optional roles a module plays. A consumer asks for one
@@ -97,6 +100,15 @@ type LLM interface {
 	ClassifyFailure(err error) providers.Failure
 }
 
+// ProviderRow is an LLM harness that declares its own row of the provider
+// registry (its ID and Caps come from the module). `make gen-agents` writes
+// the rows of all such modules into internal/providers/caps/module_rows.json,
+// where the provider tables read them. The first three modules have rows
+// written by hand and no such facet; every new LLM harness has it.
+type ProviderRow interface {
+	ProviderRow() caps.ModuleRow
+}
+
 // Account is a harness whose CLI has credentials of its own: an API key
 // variable and a plan sign-in. The always-on host's key store and model
 // route read it through providers. A harness without one (a local server)
@@ -139,11 +151,28 @@ type AnalyticsReport struct {
 	PauseKeepsCache bool
 }
 
+// CommitCoAuthor is an agent that signs the commits it makes with a
+// co-author trailer: the address in that trailer, by which a commit is told
+// from the owner's own (Watchman's git source). An address, never a name: a
+// person can share the agent's.
+type CommitCoAuthor interface {
+	CommitCoAuthorEmail() string
+}
+
 // Coach is where the agent coach may write instructions for the agent.
 type Coach interface {
 	// InstructionFiles are the instruction-file names the agent reads in a
-	// folder (CLAUDE.md, AGENTS.md, …).
+	// folder (CLAUDE.md, AGENTS.md, …), relative to it with forward slashes.
+	// The first is the file the instructions_repo destination edits.
 	InstructionFiles() []string
+	// SkillFolders are the folders the agent loads skills from, each holding
+	// <name>/SKILL.md: a relative path is inside the workbench folder (the
+	// first relative one is the skill_repo folder), a "~/" path is under the
+	// owner's home, an absolute path (a home the owner moved through the
+	// agent's own variable) is used as is. getenv is the environment those
+	// variables are read from (the caller's seam: os.Getenv in production);
+	// nil reads none, so the module's defaults apply.
+	SkillFolders(getenv func(string) string) []string
 	// CoachDestinations are the coach destinations the agent has, each
 	// neutral destination (instructions_user, instructions_repo, skill_user,
 	// skill_repo, settings_allow, rules_allow) to the name the coach's LLM
@@ -153,6 +182,13 @@ type Coach interface {
 	CoachDestinations() map[string]string
 }
 
+// CoachDestinationName is the name of a coach destination a module added
+// after the legacy names: "<destination>:<harness id>", the same text the
+// Desktop shows for a pair it has no name for, so no Swift table follows it.
+func CoachDestinationName(destination string, id ID) string {
+	return destination + ":" + string(id)
+}
+
 // WorkbenchSetup integrates the agent with a workbench folder: hooks,
 // skills, the MCP entry, trust.
 type WorkbenchSetup interface {
@@ -160,11 +196,52 @@ type WorkbenchSetup interface {
 	// folder; integrate merges its own entries and never removes foreign
 	// ones.
 	HookConfigPaths(folder string) []string
+	// InstallUser writes the agent's user-level setup (hook files outside
+	// any folder) running cli, the stable watchtower CLI path the caller
+	// passes (never the running binary, so every writer writes the same
+	// bytes); RemoveUser removes only what InstallUser wrote. nil for a
+	// module with none.
+	InstallUser(e Env, cli string) error
+	RemoveUser(e Env) error
+	// CleanupFiles removes the per-session files in runtimeDir (the folder a
+	// CLILauncher gets as SessionLaunch.RuntimeDir) of sessions whose agent
+	// session id is not in live's answer, and returns the removed paths. It
+	// lists the folder first and calls live after, so a start whose row was
+	// committed before it wrote its file is never taken for an ended one; a
+	// live that fails removes nothing.
+	CleanupFiles(runtimeDir string, live func() (map[string]bool, error)) ([]string, error)
 }
+
+// UserHooks is a module whose hooks live in a user-level file InstallUser
+// writes, so a session can run without them (another tool's file there, one
+// the owner removed), though Caps.Session.LaunchHooks says no folder file
+// holds them.
+type UserHooks interface {
+	// UserHooksInstalled is nil when the hooks are in place, ours and able
+	// to run, else what is wrong: ErrHooksForeign when the owner has to act.
+	UserHooksInstalled(e Env) error
+}
+
+// ErrHooksForeign says another tool's file sits where UserHooks' goes. No start
+// replaces it; every other problem of the file the next start repairs.
+var ErrHooksForeign = errors.New("was not written by Watchtower")
 
 // SlackLive is the harness's half of Slack Live: the owner's own Slack
 // connector through the harness's CLI.
 type SlackLive interface {
 	// SlackLiveBinary is the CLI the Slack Live probe runs.
 	SlackLiveBinary(e Env) string
+}
+
+// AbsEnv is the variable name read through getenv when it holds an absolute
+// path, else "" (a nil getenv reads nothing): how a module honours a home
+// the owner moved ($CODEX_HOME, $COPILOT_HOME) — a relative value is not one.
+func AbsEnv(getenv func(string) string, name string) string {
+	if getenv == nil {
+		return ""
+	}
+	if v := getenv(name); filepath.IsAbs(v) {
+		return v
+	}
+	return ""
 }

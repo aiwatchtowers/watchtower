@@ -208,7 +208,8 @@ gen-interface-check:
 
 # Writes the bundled agent_capabilities.json (internal/sessionagent and the
 # Kit's Resources, the same bytes) and the Desktop's generated Swift (the
-# bundled registry string, the tests' agent fixtures) from the harness
+# bundled registry string, the tests' agent fixtures) and the modules' own
+# provider rows (internal/providers/caps/module_rows.json) from the harness
 # registry; the check runs in gen-interface-check.
 gen-agents:
 	go run ./internal/harness/agentsjson/gen -root .

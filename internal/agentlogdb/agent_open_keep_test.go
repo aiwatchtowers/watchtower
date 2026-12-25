@@ -97,8 +97,9 @@ func TestMigration00006_KeepsWhat00004And00005Added(t *testing.T) {
 	require.Contains(t, strings.Join(before, "\n"), "idx_agent_log_events_kind_ts")
 	require.NoError(t, raw.Close())
 
-	d, err := Open(path)
+	raw, err = db.OpenSidecar(path, migrationsUpTo(t, 6)) // at 6: a later migration's columns are not this one's
 	require.NoError(t, err)
+	d := &DB{raw}
 	t.Cleanup(func() { _ = d.Close() })
 	assert.Equal(t, before, dumpAll(t, d.DB))
 

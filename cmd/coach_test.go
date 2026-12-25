@@ -19,6 +19,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"watchtower/internal/agentkind"
 	"watchtower/internal/agentlogdb"
 	"watchtower/internal/agentreport"
 	"watchtower/internal/coach"
@@ -678,7 +679,7 @@ func TestCoachStatus_AgentFlag(t *testing.T) {
 	for _, bad := range []string{"gemini", ""} {
 		_, err := runCoach(t, "", "status", "--agent", bad)
 		require.Error(t, err, bad)
-		assert.Contains(t, err.Error(), "--agent must be all, claude or codex")
+		assert.Contains(t, err.Error(), "--agent must be all, "+agentkind.Choices("or"))
 	}
 }
 
