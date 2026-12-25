@@ -62,6 +62,23 @@ func TestTranscriptsPrefixFTS_FindsHalfTypedWords(t *testing.T) {
 	assert.Empty(t, prefixHits(t, d, "дизаи"))
 }
 
+// A combining mark is part of its word. Split at the marks, one typed word
+// would be a phrase, which a detail=none index refuses with an error.
+func TestTranscriptsPrefixFTS_KeepsCombiningMarksInWords(t *testing.T) {
+	t.Parallel()
+	d := openTestDB(t)
+	hindi := insertTranscriptText(t, d, "यह किताब नई")
+	hebrew := insertTranscriptText(t, d, "[Anna Smith] שָׁלוֹם")
+	other := insertTranscriptText(t, d, "дизайн café")
+
+	assert.Equal(t, []int64{hindi}, prefixHits(t, d, "किताब"))
+	assert.Equal(t, []int64{hindi}, prefixHits(t, d, "किता"), "half-typed")
+	assert.Equal(t, []int64{hebrew}, prefixHits(t, d, "שָׁלוֹם"))
+	assert.Equal(t, []int64{other}, prefixHits(t, d, "дизай"))
+	assert.Empty(t, prefixHits(t, d, "дизаи"))
+	assert.Equal(t, []int64{other}, prefixHits(t, d, "cafe"))
+}
+
 func TestTranscriptsPrefixFTS_TriggersFollowTheRow(t *testing.T) {
 	t.Parallel()
 	d := openTestDB(t)

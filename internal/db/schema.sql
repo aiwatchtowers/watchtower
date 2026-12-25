@@ -1495,10 +1495,11 @@ END;
 -- Unstemmed words of the same transcripts, for the Meetings tab's search of
 -- half-typed words (migration 00255). Contentless: rowid =
 -- meeting_transcripts.id, no text can be read back; "ё" is indexed as "е".
+-- M* keeps combining marks (Hindi, pointed Hebrew) inside a word.
 -- owner-only: includes private recordings; no Go reader (MEETPRIV-02)
 CREATE VIRTUAL TABLE IF NOT EXISTS transcripts_prefix_fts USING fts5(
     text, content='', contentless_delete=1, detail=none,
-    tokenize='unicode61 remove_diacritics 2'
+    tokenize="unicode61 remove_diacritics 2 categories 'L* N* Co M*'"
 );
 
 CREATE TRIGGER IF NOT EXISTS meeting_transcripts_prefix_ai AFTER INSERT ON meeting_transcripts

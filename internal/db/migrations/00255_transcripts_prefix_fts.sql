@@ -3,11 +3,13 @@
 -- tab's search (#274). transcripts_fts keeps porter stems, so a half-typed
 -- "meetin" finds nothing there. Contentless: rowid = meeting_transcripts.id
 -- and the text is stored nowhere twice. "ё" is indexed as "е".
+-- M* keeps combining marks inside a word: split at them, one Hindi word is a
+-- phrase, which detail=none refuses with an error.
 -- owner-only: includes private recordings; no Go reader (MEETPRIV-02).
 -- No IF NOT EXISTS: a leftover object fails the migration as a whole.
 CREATE VIRTUAL TABLE transcripts_prefix_fts USING fts5(
     text, content='', contentless_delete=1, detail=none,
-    tokenize='unicode61 remove_diacritics 2'
+    tokenize="unicode61 remove_diacritics 2 categories 'L* N* Co M*'"
 );
 
 -- +goose StatementBegin

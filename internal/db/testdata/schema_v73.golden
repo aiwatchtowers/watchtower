@@ -4134,7 +4134,7 @@ CREATE TABLE 'transcripts_fts_idx'(segid, term, pgno, PRIMARY KEY(segid, term)) 
 table	transcripts_prefix_fts
 CREATE VIRTUAL TABLE transcripts_prefix_fts USING fts5(
 text, content='', contentless_delete=1, detail=none,
-tokenize='unicode61 remove_diacritics 2'
+tokenize="unicode61 remove_diacritics 2 categories 'L* N* Co M*'"
 )
 
 table	transcripts_prefix_fts_config
