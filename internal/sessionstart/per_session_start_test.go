@@ -142,3 +142,23 @@ func TestPerSessionAgentMissingLeavesNoRow(t *testing.T) {
 	assert.Zero(t, w.sessionCount())
 	assert.NoDirExists(t, host.RuntimeDir)
 }
+
+// A first launch that did not run leaves both on the row: the hook sentence
+// this launch recorded and the setup command that never ran, last, since the
+// readers take everything after its prefix as the command.
+func TestFailedLaunchKeepsTheHookSentence(t *testing.T) {
+	w := newWorld(t)
+	_, err := w.db.Exec(`UPDATE projects SET worktree_setup = 'make deps' WHERE id = ?`, w.wb)
+	require.NoError(t, err)
+	d, _, home := w.perSessionDeps()
+	foreign := filepath.Join(home, "hooks", "watchtower.json")
+	require.NoError(t, os.MkdirAll(filepath.Dir(foreign), 0o700))
+	require.NoError(t, os.WriteFile(foreign, []byte("{}"), 0o600))
+	d.Shell = w.stub + "/no-such-shell"
+	begun, err := Begin(context.Background(), d, handlers.StartRequest{Workbench: w.wb, Agent: perSessionKind})
+	require.NoError(t, err)
+	id := begun.SessionID
+	require.Error(t, Finish(context.Background(), d, id, "worktree", "", false))
+	assert.True(t, w.row(id).failed)
+	assert.Regexp(t, `hooks are not installed.* `+SetupNotRunPrefix+`make deps$`, w.notice(id))
+}

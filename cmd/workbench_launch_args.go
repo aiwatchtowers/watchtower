@@ -4,6 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
+	"os/signal"
+	"syscall"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -45,7 +48,8 @@ var workbenchLaunchArgsCmd = &cobra.Command{
 		"<id> and --row N, the row it runs on: its launch files are written for that session, and\n" +
 		"its user-level hooks (integrate user-setup). For a session an automation run started pass\n" +
 		"--automation-run N, for one background work started --origin background: the agent's own\n" +
-		"watchtower calls then carry that origin. A run's own record decides over --origin. Call it before each start and resume, after the\n" +
+		"watchtower calls then carry that origin. A run's own record decides over --origin,\n" +
+		"and one that cannot be read is background. Call it before each start and resume, after the\n" +
 		"row is saved: cleanup removes the files of a session no row names. \"notice\" is a line for the\n" +
 		"owner when the session starts without its hooks; \"never_ran\": true means the agent never\n" +
 		"created this session, so start it with its id instead of resuming it.",
@@ -65,7 +69,15 @@ var workbenchLaunchArgsCmd = &cobra.Command{
 			return err
 		}
 		h, _ := harness.Lookup(harness.ID(launchArgsFlagAgent)) // checkLaunchArgsFlags found it
-		out, err := launchArgsFor(cfg, h)
+		parent := cmd.Context()
+		if parent == nil {
+			parent = context.Background()
+		}
+		// A login shell the launch asks leads its own process group, so a
+		// signal to this one reaches it only through ctx.
+		ctx, stop := signal.NotifyContext(parent, os.Interrupt, syscall.SIGTERM)
+		defer stop()
+		out, err := launchArgsFor(ctx, cfg, h)
 		if errors.Is(err, harness.ErrBinaryNotFound) {
 			if werr := writeJSON(cmd.OutOrStdout(), map[string]string{"error": notFoundReason(h)}); werr != nil {
 				return werr
@@ -89,7 +101,7 @@ type launchArgsOutput struct {
 // launchArgsFor makes h's launch: with its session's files and its hooks
 // (sessionstart.LaunchHost, as a start in Go does) for an agent whose flags
 // are made per session, else the flags alone.
-func launchArgsFor(cfg *config.Config, h harness.Harness) (launchArgsOutput, error) {
+func launchArgsFor(ctx context.Context, cfg *config.Config, h harness.Harness) (launchArgsOutput, error) {
 	s := harness.SessionLaunch{WorkbenchID: launchArgsFlagWorkbench}
 	if harness.PerSessionLaunch(h) {
 		if flagWorkspace != "" {
@@ -104,7 +116,7 @@ func launchArgsFor(cfg *config.Config, h harness.Harness) (launchArgsOutput, err
 		}
 		s.SessionID = launchArgsFlagSession
 		s.Env = sessionstart.SessionEnv(launchArgsFlagRow, launchArgsFlagRun, launchArgsOrigin(cfg))
-		la, notice, err := host.SessionArgs(h, s)
+		la, notice, err := host.SessionArgs(ctx, h, s)
 		return launchArgsOutput{LaunchArgs: la, Notice: notice}, err //nolint:wrapcheck // ErrBinaryNotFound is matched
 	}
 	var err error
@@ -127,8 +139,9 @@ const launchArgsRunBusy = 2 * time.Second
 
 // launchArgsOrigin is the session's background AI origin (BGAI-01), as a
 // start in Go gives it: the run's own (sessionstart.RunOriginEnv), and
-// --origin for a session no run started or a run that cannot be read. An
-// unread run is never admitted.
+// --origin for a session no run started. A run that cannot be read is
+// background work and never admitted, whatever --origin says: the caller
+// does not know better than the record.
 func launchArgsOrigin(cfg *config.Config) []string {
 	if launchArgsFlagRun != 0 {
 		database, err := db.OpenExisting(cfg.DBPath(), launchArgsRunBusy)
@@ -139,6 +152,7 @@ func launchArgsOrigin(cfg *config.Config) []string {
 				return env
 			}
 		}
+		return sessionstart.BackgroundOriginEnv()
 	}
 	if launchArgsFlagOrigin == originBackgroundFlag {
 		return sessionstart.BackgroundOriginEnv()

@@ -43,14 +43,14 @@ func launchFilesIn(t *testing.T) []string {
 	t.Helper()
 	cfg, err := loadWorkbenchCLIConfig()
 	require.NoError(t, err)
-	entries, err := os.ReadDir(launchRuntimeDir(cfg.DBPath()))
+	entries, err := os.ReadDir(harness.LaunchFilesDir(cfg.DBPath()))
 	if errors.Is(err, os.ErrNotExist) {
 		return nil
 	}
 	require.NoError(t, err)
 	var out []string
 	for _, e := range entries {
-		out = append(out, filepath.Join(launchRuntimeDir(cfg.DBPath()), e.Name()))
+		out = append(out, filepath.Join(harness.LaunchFilesDir(cfg.DBPath()), e.Name()))
 	}
 	return out
 }
@@ -101,12 +101,17 @@ func TestSessionLaunchHostMCPEntry(t *testing.T) {
 	origWorkspace := flagWorkspace
 	t.Cleanup(func() { flagWorkspace = origWorkspace }) // setupLaunchArgs restores flagConfig
 	custom := flagConfig
+	linked := filepath.Dir(custom) + "/link/../config.yaml"
+	cwd, err := os.Getwd()
+	require.NoError(t, err)
 	for _, c := range []struct {
 		config, workspace string
 		want              []string
 	}{
 		{builtinConfigPath(), "", nil},
 		{custom, "", []string{"--config", custom}},
+		{linked, "", []string{"--config", linked}}, // as given: "link/.." is not the folder link is in
+		{"rel/config.yaml", "", []string{"--config", filepath.Join(cwd, "rel", "config.yaml")}},
 		{builtinConfigPath(), "acme", []string{"--workspace", "acme"}},
 	} {
 		flagConfig, flagWorkspace = c.config, c.workspace
@@ -171,6 +176,13 @@ func TestLaunchArgs_OriginInTheMCPFile(t *testing.T) {
 	raw = fileFor(t, "--automation-run", "3")
 	assert.Contains(t, raw, `"`+sessionstart.AutomationRunEnv+`":"3"`)
 	assert.NotContains(t, raw, "WATCHTOWER_AI_ORIGIN")
+
+	// A run that cannot be read is background whatever the flag says, and
+	// never admitted.
+	raw = fileFor(t, "--automation-run", "999", "--origin", "owner")
+	assert.Contains(t, raw, `"`+sessionstart.AutomationRunEnv+`":"999"`)
+	assert.Contains(t, raw, background)
+	assert.NotContains(t, raw, "WATCHTOWER_AI_ADMITTED")
 }
 
 func TestLaunchArgs_PerSessionAgentFailures(t *testing.T) {
@@ -343,7 +355,7 @@ func (f *cleanupFixture) launchFiles(t *testing.T) (live, ended string) {
 	require.NoError(t, err)
 	_, err = f.database.Exec(`UPDATE terminal_sessions SET agent_session_id = ? WHERE id = ?`, launchHostSession, f.session)
 	require.NoError(t, err)
-	dir := launchRuntimeDir(cfg.DBPath())
+	dir := harness.LaunchFilesDir(cfg.DBPath())
 	require.NoError(t, os.MkdirAll(dir, 0o700))
 	live = filepath.Join(dir, "copilot-mcp-"+launchHostSession+".json")
 	ended = filepath.Join(dir, "copilot-mcp-00000000-0000-4000-8000-000000000052.json")

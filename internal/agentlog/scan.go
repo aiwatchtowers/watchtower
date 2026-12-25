@@ -112,6 +112,9 @@ func Scan(ctx context.Context, main *db.DB, al *agentlogdb.DB, id int64, o Optio
 	if o.Sessions == nil {
 		o.Sessions = sessionagent.For
 	}
+	if o.Env.LaunchDir == "" {
+		o.Env.LaunchDir = harness.LaunchFilesDir(main.Path())
+	}
 	wb, err := main.GetWorkbench(id)
 	if err != nil {
 		return nil, err

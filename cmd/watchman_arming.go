@@ -274,7 +274,7 @@ func watchmanGuardHookWarnings(database *db.DB, rows []db.WatchmanArming, text *
 	if err != nil {
 		return err
 	}
-	seen, seenAgent := map[string]bool{}, map[string]bool{}
+	seen, said := map[string]bool{}, map[string]bool{}
 	for _, s := range live {
 		covered := false
 		for _, r := range rows {
@@ -296,15 +296,22 @@ func watchmanGuardHookWarnings(database *db.DB, rows []db.WatchmanArming, text *
 		// watchman-guard row included) gets the guard from them, never from
 		// a settings file. One whose hooks are a user-level file
 		// (harness.UserHooks) has the guard only while that file is
-		// Watchtower's: checked once per agent.
+		// Watchtower's in the home that session uses: said once per problem.
 		if !covered {
 			continue
 		}
 		if sessionagent.CapsOf(s.Kind).LaunchHooks {
-			if name, err := userHooksProblem(s.Kind); err != nil && !seenAgent[s.Kind] {
-				seenAgent[s.Kind] = true
-				addLine(text, fmt.Sprintf("%s: the Watchman guard hook is not installed (%v) — run `watchtower integrate user-setup --agent %s`, then restart the session",
-					name, err, s.Kind))
+			row, err := database.GetTerminalSession(s.SessionID)
+			if err != nil {
+				return err
+			}
+			if name, err := userHooksProblem(s.Kind, sessionEnv(launchEnv(nil), database, row.AgentSessionID.String)); err != nil {
+				line := fmt.Sprintf("%s: the Watchman guard hook is not installed (%v) — run `watchtower integrate user-setup --agent %s`, then restart the session",
+					name, err, s.Kind)
+				if !said[line] {
+					said[line] = true
+					addLine(text, line)
+				}
 			}
 			continue
 		}
@@ -320,9 +327,9 @@ func watchmanGuardHookWarnings(database *db.DB, rows []db.WatchmanArming, text *
 }
 
 // userHooksProblem is what is wrong with the user-level hooks of agent kind
-// and the agent's name; nil when they are in place, or when its hooks do not
-// live in a user-level file.
-func userHooksProblem(kind string) (name string, err error) {
+// where e looks for them and the agent's name; nil when they are in place,
+// or when its hooks do not live in a user-level file.
+func userHooksProblem(kind string, e harness.Env) (name string, err error) {
 	h, err := harness.Lookup(harness.ID(kind))
 	if err != nil {
 		return "", nil //nolint:nilerr // no module: no such file
@@ -331,7 +338,7 @@ func userHooksProblem(kind string) (name string, err error) {
 	if !ok {
 		return "", nil
 	}
-	return h.Info().DisplayName, hooks.UserHooksInstalled(launchEnv(nil)) //nolint:wrapcheck // the module names itself
+	return h.Info().DisplayName, hooks.UserHooksInstalled(e) //nolint:wrapcheck // the module names itself
 }
 
 // sidecarWarning is the text form of a failed sidecar rewrite.

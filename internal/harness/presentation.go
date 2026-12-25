@@ -234,8 +234,10 @@ type LaunchArgs struct {
 	// to resume and a reopen starts it with its id instead. False when that
 	// is not certain.
 	NeverRan bool `json:"never_ran,omitempty"`
-	// Home is the agent's home this launch uses, "" when it names none:
-	// where the caller installs the user-level setup.
+	// Home is the agent's home this session's launch uses, "" when it names
+	// none: the caller installs the user-level setup there (Env.LaunchHome).
+	// It differs from the Env.LaunchHome the launch got when the session's
+	// conversation is in the home of an earlier launch.
 	Home string `json:"-"`
 }
 

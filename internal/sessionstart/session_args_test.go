@@ -7,12 +7,14 @@ import (
 	"path/filepath"
 	"strconv"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"watchtower/internal/config"
 	"watchtower/internal/harness"
+	"watchtower/internal/harness/harnesstest"
 	"watchtower/internal/hub/actions/handlers"
 )
 
@@ -70,7 +72,7 @@ func TestPlanLaunchMakesPerSessionFlags(t *testing.T) {
 
 	row := w.perSessionRow()
 	m := Mode{Agent: perSessionKind, SessionID: perSessionID, AutomationRunID: 9, OriginEnv: []string{"EXAMPLE_ORIGIN=x"}}
-	la, err := plan.forSession(context.Background(), d, w.wb, row, m, "")
+	la, _, err := plan.forSession(context.Background(), d, w.wb, row, m, "")
 	require.NoError(t, err)
 	assert.Equal(t, bin, la.Binary)
 	assert.Equal(t, 1, lookups, "the login shell is asked once")
@@ -128,7 +130,7 @@ func TestForSessionFailureIsRecorded(t *testing.T) {
 	row := w.perSessionRow()
 	m := Mode{Agent: perSessionKind, SessionID: perSessionID}
 
-	_, err = plan.forSession(context.Background(), d, w.wb, row, m, "setup did not run")
+	_, _, err = plan.forSession(context.Background(), d, w.wb, row, m, "setup did not run")
 	require.Error(t, err)
 	assert.Contains(t, w.row(row).agentError, "the launch could not be prepared")
 	assert.True(t, w.row(row).failed)
@@ -136,7 +138,7 @@ func TestForSessionFailureIsRecorded(t *testing.T) {
 
 	require.NoError(t, os.Remove(host.RuntimeDir))
 	require.NoError(t, os.Remove(bin))
-	_, err = plan.forSession(context.Background(), d, w.wb, row, m, "")
+	_, _, err = plan.forSession(context.Background(), d, w.wb, row, m, "")
 	var nf *handlers.AgentNotFoundError
 	require.ErrorAs(t, err, &nf)
 	assert.Equal(t, notFoundReason(perSessionKind), w.row(row).agentError)
@@ -157,7 +159,7 @@ func TestForSessionForeignHookFileIsANotice(t *testing.T) {
 	require.NoError(t, err)
 	row := w.perSessionRow()
 	require.NoError(t, w.db.SetTerminalSessionStartNotice(context.Background(), row, "Placed."))
-	la, err := plan.forSession(context.Background(), d, w.wb, row, Mode{Agent: perSessionKind, SessionID: perSessionID}, "")
+	la, _, err := plan.forSession(context.Background(), d, w.wb, row, Mode{Agent: perSessionKind, SessionID: perSessionID}, "")
 	require.NoError(t, err)
 	assert.NotNil(t, la)
 	raw, err := os.ReadFile(foreign)
@@ -169,7 +171,7 @@ func TestForSessionForeignHookFileIsANotice(t *testing.T) {
 	// Launched again and again it is said once, and once the hooks go in it
 	// is gone: the start's own line stays all the while.
 	launch := func() {
-		_, err := plan.forSession(context.Background(), d, w.wb, row, Mode{Agent: perSessionKind, SessionID: perSessionID}, "")
+		_, _, err := plan.forSession(context.Background(), d, w.wb, row, Mode{Agent: perSessionKind, SessionID: perSessionID}, "")
 		require.NoError(t, err)
 	}
 	first := w.startNotice(row)
@@ -196,8 +198,101 @@ func TestWithHookNotice(t *testing.T) {
 		"cleared after":      {"Placed. " + old, "", "Placed."},
 		"cleared in between": {"Placed. " + old + " Setup failed.", "", "Placed. Setup failed."},
 		"replaced":           {"Placed. " + old, now, "Placed. " + now},
+		"before the setup":   {"Placed. " + SetupNotRunPrefix + "make", now, "Placed. " + now + " " + SetupNotRunPrefix + "make"},
+		"cleared before it":  {"Placed. " + old + " " + SetupNotRunPrefix + "make", "", "Placed. " + SetupNotRunPrefix + "make"},
 		"another agent's":    {"Watchtower's Acme hooks are not installed, x", "", "Watchtower's Acme hooks are not installed, x"},
 	} {
 		assert.Equal(t, c.want, withHookNotice(c.held, agent, c.sentence), name)
 	}
+}
+
+// ownLookups is a LaunchHost whose lookups run the test's login shell: the
+// agent is in a well-known folder of dir, the shell's HOME.
+func ownLookups(t *testing.T, dir string) LaunchHost {
+	t.Helper()
+	t.Setenv("COPILOT_HOME", "")
+	bin := filepath.Join(dir, ".local", "bin", "copilot")
+	require.NoError(t, os.MkdirAll(filepath.Dir(bin), 0o700))
+	writeScript(t, bin, "exit 0\n")
+	return LaunchHost{CLI: "/opt/acme/bin/watchtower", RuntimeDir: filepath.Join(t.TempDir(), "launch"),
+		Env: harness.Env{Config: &config.Config{}}}
+}
+
+// A login shell that hangs costs a launch one timeout, all of it in
+// planLaunch: under the locks of forSession none is started, and the home
+// found is the one the flags and the hooks use.
+func TestPlanLaunchHungLoginShell(t *testing.T) {
+	w := newWorld(t)
+	hung := harnesstest.SetHungLoginShell(t)
+	host := ownLookups(t, hung.Dir)
+	d := w.deps()
+	d.LaunchHost = func() (LaunchHost, error) { return host, nil }
+	var plan launchPlan
+	var err error
+	done, start := make(chan struct{}), time.Now()
+	go func() {
+		defer close(done)
+		plan, err = planLaunch(context.Background(), d, perSessionKind, w.wb)
+	}()
+	require.NoError(t, hung.Join(done))
+	require.NoError(t, err)
+	assert.Less(t, time.Since(start), harness.LoginShellTimeout*3/2)
+	require.NoError(t, hung.Gone())
+
+	asked := harnesstest.SetLoginShell(t, "echo x > \"$HOME/asked\"\n")
+	la, _, err := plan.forSession(context.Background(), d, w.wb, w.perSessionRow(), Mode{Agent: perSessionKind, SessionID: perSessionID}, "")
+	require.NoError(t, err)
+	assert.NoFileExists(t, filepath.Join(asked, "asked"))
+	home := filepath.Join(hung.Dir, ".copilot")
+	assert.Equal(t, home, la.Home)
+	assert.Empty(t, la.Env, "a guess is not pinned")
+	assert.FileExists(t, filepath.Join(home, "hooks", "watchtower.json"))
+}
+
+// A cancelled start ends its login shells at once and is no missing agent.
+func TestPlanLaunchCancelled(t *testing.T) {
+	for name, installed := range map[string]bool{"installed": true, "lookup cut short": false} {
+		t.Run(name, func(t *testing.T) {
+			w := newWorld(t)
+			hung := harnesstest.SetHungLoginShell(t)
+			host := ownLookups(t, hung.Dir)
+			d := w.deps()
+			d.LaunchHost = func() (LaunchHost, error) { return host, nil }
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			if !installed { // a lookup the cancel cut short finds nothing
+				host.Env.Overrides = map[harness.ID]harness.Override{harness.ID(perSessionKind): {
+					Binary: func() (string, error) { <-ctx.Done(); return "", harness.ErrBinaryNotFound }}}
+			}
+			var err error
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				_, err = planLaunch(ctx, d, perSessionKind, w.wb)
+			}()
+			require.NoError(t, hung.Started())
+			start := time.Now()
+			cancel()
+			require.NoError(t, hung.Join(done))
+			assert.Less(t, time.Since(start), harness.LoginShellTimeout/2)
+			require.ErrorIs(t, err, context.Canceled)
+			require.NoError(t, hung.Gone())
+			assert.NoDirExists(t, host.RuntimeDir)
+		})
+	}
+}
+
+// A row marked for deletion keeps its notice, marked after the read too.
+func TestRecordHookNoticeLeavesADeletingRow(t *testing.T) {
+	w := newWorld(t)
+	agent, err := harness.Lookup(perSessionKind)
+	require.NoError(t, err)
+	row := w.perSessionRow()
+	require.NoError(t, w.db.SetTerminalSessionStartNotice(context.Background(), row, "Placed."))
+	w.markDeleting(row) // between the read and the write
+	swapped, err := w.deps().swapStartNotice(context.Background(), row, "Placed.", "x")
+	require.NoError(t, err)
+	assert.False(t, swapped)
+	require.NoError(t, w.deps().recordHookNotice(context.Background(), row, agent, "x"))
+	assert.Equal(t, "Placed.", w.startNotice(row))
 }

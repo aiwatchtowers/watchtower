@@ -38,29 +38,18 @@ func stableCLIPath() (string, error) {
 	return bin, nil
 }
 
-// launchRuntimeDir is the folder of per-session launch files
-// (harness.SessionLaunch.RuntimeDir) of the workspace whose database is at
-// dbPath. It is beside the database so that cleanup compares the files with
-// the rows that own them.
-func launchRuntimeDir(dbPath string) string {
-	return filepath.Join(filepath.Dir(dbPath), "harness", "launch")
-}
-
 // launchMCPArgs are the global flags a session's MCP server needs to read
-// the config and workspace this process uses: none for the defaults.
-func launchMCPArgs() ([]string, error) {
-	var args []string
-	if flagConfig != "" && flagConfig != builtinConfigPath() {
-		path, err := filepath.Abs(flagConfig)
-		if err != nil {
-			return nil, fmt.Errorf("resolving the config path: %w", err)
-		}
-		args = append(args, "--config", path)
-	}
-	if flagWorkspace != "" {
-		args = append(args, "--workspace", flagWorkspace)
-	}
-	return args, nil
+// the config and workspace this process uses: none for the built-in
+// defaults. A default from WATCHTOWER_CONFIG_PATH is named: the agent need
+// not pass that variable on.
+func launchMCPArgs() []string { return configScopeArgsOver(builtinConfigPath()) }
+
+// sessionEnv is e for the agent session sessionID of database's workspace: a
+// module that records each session's home beside its launch files answers
+// that one (harness.Env.Session).
+func sessionEnv(e harness.Env, database *db.DB, sessionID string) harness.Env {
+	e.Session, e.LaunchDir = sessionID, harness.LaunchFilesDir(database.Path())
+	return e
 }
 
 // launchEnv is the harness Env of a per-session launch: agentSeamsEnv with
@@ -84,12 +73,8 @@ func sessionLaunchHost(cfg *config.Config) (sessionstart.LaunchHost, error) {
 	if err != nil {
 		return sessionstart.LaunchHost{}, fmt.Errorf("determining the watchtower binary path: %w", err)
 	}
-	mcpArgs, err := launchMCPArgs()
-	if err != nil {
-		return sessionstart.LaunchHost{}, err
-	}
-	return sessionstart.LaunchHost{Env: launchEnv(cfg), CLI: cli, MCPCLI: bin, MCPArgs: mcpArgs,
-		RuntimeDir: launchRuntimeDir(cfg.DBPath())}, nil
+	return sessionstart.LaunchHost{Env: launchEnv(cfg), CLI: cli, MCPCLI: bin, MCPArgs: launchMCPArgs(),
+		RuntimeDir: harness.LaunchFilesDir(cfg.DBPath())}, nil
 }
 
 // cleanupLaunchFiles removes the per-session launch files of every module
@@ -101,7 +86,7 @@ func cleanupLaunchFiles(dbPath string, database *db.DB) ([]string, error) {
 	var errs []error
 	for _, h := range harness.With[harness.WorkbenchSetup]() {
 		setup, _ := harness.As[harness.WorkbenchSetup](h)
-		paths, err := setup.CleanupFiles(launchRuntimeDir(dbPath), database.RowAgentSessionIDs)
+		paths, err := setup.CleanupFiles(harness.LaunchFilesDir(dbPath), database.RowAgentSessionIDs)
 		removed = append(removed, paths...)
 		if err != nil {
 			errs = append(errs, err)

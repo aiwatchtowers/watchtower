@@ -1150,9 +1150,13 @@ func chatMCPArgs() []string {
 // WATCHTOWER_CONFIG_PATH default included — is joined to this process's
 // working folder; an absolute one goes as given (never cleaned: through a
 // symlink, "a/link/.." is not "a"). --workspace is a name, not a path.
-func configScopeArgs() []string {
+func configScopeArgs() []string { return configScopeArgsOver(defaultConfigPath()) }
+
+// configScopeArgsOver is configScopeArgs for a child that reads known, when
+// absolute, without being told.
+func configScopeArgsOver(known string) []string {
 	var args []string
-	if flagConfig != "" && (flagConfig != defaultConfigPath() || !filepath.IsAbs(flagConfig)) {
+	if flagConfig != "" && (flagConfig != known || !filepath.IsAbs(flagConfig)) {
 		path := flagConfig
 		if !filepath.IsAbs(path) {
 			if cwd, err := os.Getwd(); err == nil {

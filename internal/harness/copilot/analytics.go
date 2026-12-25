@@ -34,9 +34,10 @@ import (
 const analyticsParserVersion = 3
 
 // SessionLogFile is the session's events.jsonl under the Copilot home e
-// names (agentlog.SessionLogs), in its one canonical spelling; the stored
+// names for it (homeDir; agentlog.SessionLogs), in its one canonical spelling; the stored
 // path is not followed (locateSessionLog).
 func (Module) SessionLogFile(e harness.Env, sessionID, _ string) (string, bool, error) {
+	e.Session = sessionID
 	return locateSessionLog(homeDir(e), sessionID)
 }
 

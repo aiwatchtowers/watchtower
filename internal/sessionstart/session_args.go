@@ -6,8 +6,10 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"maps"
 	"strconv"
 	"strings"
+	"sync"
 
 	"watchtower/internal/agentkind"
 	"watchtower/internal/db"
@@ -26,6 +28,52 @@ type LaunchHost struct {
 	CLI, RuntimeDir string
 	MCPCLI          string
 	MCPArgs         []string
+
+	// resolved: Env answers the binary and the home without a login shell
+	// (resolve).
+	resolved bool
+}
+
+// resolve asks for everything a launch of agent needs from a login shell,
+// once: its binary and its home (harness.LaunchHomes). The two run side by
+// side, so a shell that hangs costs one harness.LoginShellTimeout, and ctx
+// ends both. No binary is harness.ErrBinaryNotFound.
+func (h LaunchHost) resolve(ctx context.Context, agent harness.Harness) (LaunchHost, error) {
+	if h.resolved {
+		return h, nil
+	}
+	env := h.Env
+	env.LoginShell = &harness.LoginShellLimit{Ctx: ctx, Timeout: harness.LoginShellTimeout}
+	homes, hasHome := harness.As[harness.LaunchHomes](agent)
+	homeCtx, noHome := context.WithCancel(ctx)
+	defer noHome()
+	var wg sync.WaitGroup
+	if hasHome {
+		wg.Go(func() {
+			home := homes.ResolveLaunchHome(homeCtx, env)
+			h.Env.LaunchHome = &home
+		})
+	}
+	bin, _ := agent.Setup().Binary(env)
+	if bin == "" {
+		noHome()
+	}
+	wg.Wait()
+	if err := ctx.Err(); err != nil {
+		return h, fmt.Errorf("%s launch: %w", agent.Info().DisplayName, err)
+	}
+	if bin == "" {
+		return h, harness.ErrBinaryNotFound
+	}
+	overrides := maps.Clone(h.Env.Overrides)
+	if overrides == nil {
+		overrides = map[harness.ID]harness.Override{}
+	}
+	o := overrides[agent.ID()]
+	o.Binary = func() (string, error) { return bin, nil }
+	overrides[agent.ID()] = o
+	h.Env.Overrides, h.resolved = overrides, true
+	return h, nil
 }
 
 // hookNoticeHead and hookNoticeTail frame the one sentence a start notice
@@ -42,15 +90,22 @@ func hookNotice(agent harness.Harness, err error) string {
 
 // withHookNotice is the start notice held with agent's hook sentence
 // replaced by sentence ("" = the hooks went in); everything else in it (the
-// placement, the setup command) stays.
+// placement, the setup command) stays. The setup command's line ends with
+// the command the owner copies, so the sentence goes before it.
 func withHookNotice(held string, agent harness.Harness, sentence string) string {
-	parts := make([]string, 0, 3)
+	parts := make([]string, 0, 4)
 	before, rest, found := strings.Cut(held, fmt.Sprintf(hookNoticeHead, agent.Info().DisplayName))
 	after := ""
 	if found {
 		_, after, _ = strings.Cut(rest, hookNoticeTail)
 	}
-	for _, p := range []string{before, after, sentence} {
+	setup := ""
+	for _, part := range []*string{&before, &after} {
+		if i := strings.Index(*part, SetupNotRunPrefix); i >= 0 {
+			*part, setup = (*part)[:i], strings.TrimSpace((*part)[i:]+" "+setup)
+		}
+	}
+	for _, p := range []string{before, after, sentence, setup} {
 		if p = strings.TrimSpace(p); p != "" {
 			parts = append(parts, p)
 		}
@@ -67,19 +122,28 @@ func withHookNotice(held string, agent harness.Harness, sentence string) string 
 // nothing may launch; a setup that cannot be written is only the notice for
 // the owner: the session works without hooks, its state on the board does
 // not follow it. Every start writes the setup again, so a moved CLI or a
-// deleted file heals at the next one. Used by this package's starts and by
+// deleted file heals at the next one. The setup goes into the home the
+// launch answered (LaunchArgs.Home), never one looked up again. ctx ends the
+// lookups of a host not resolved yet. Used by this package's starts and by
 // `workbench launch-args`.
-func (h LaunchHost) SessionArgs(agent harness.Harness, s harness.SessionLaunch) (la harness.LaunchArgs, notice string, err error) {
+func (h LaunchHost) SessionArgs(ctx context.Context, agent harness.Harness, s harness.SessionLaunch) (la harness.LaunchArgs, notice string, err error) {
 	launcher, ok := harness.As[harness.CLILauncher](agent)
 	if !ok {
 		return harness.LaunchArgs{}, "", fmt.Errorf("%s has no launch flags of its own", agent.Info().DisplayName)
+	}
+	if h, err = h.resolve(ctx, agent); err != nil {
+		return harness.LaunchArgs{}, "", err
 	}
 	s.CLI, s.RuntimeDir, s.MCPCLI, s.MCPArgs = h.CLI, h.RuntimeDir, h.MCPCLI, h.MCPArgs
 	if la, err = launcher.CLILaunchArgs(h.Env, s); err != nil {
 		return harness.LaunchArgs{}, "", err //nolint:wrapcheck // the module names itself; ErrBinaryNotFound is matched
 	}
 	if setup, ok := harness.As[harness.WorkbenchSetup](agent); ok {
-		if err := setup.InstallUser(h.Env, h.CLI); err != nil {
+		env := h.Env
+		if la.Home != "" {
+			env.LaunchHome = &harness.LaunchHome{Dir: la.Home, Chosen: true, LoginKnown: true}
+		}
+		if err := setup.InstallUser(env, h.CLI); err != nil {
 			notice = hookNotice(agent, err)
 		}
 	}
@@ -112,8 +176,9 @@ type launchPlan struct {
 
 // planLaunch resolves agent's launch as far as it can be without a session,
 // writing nothing: a missing binary is *handlers.AgentNotFoundError, before
-// any row exists. The binary found is kept for forSession, so the lookup
-// (a login shell) runs once.
+// any row exists. The binary and the home found are kept for forSession
+// (LaunchHost.resolve): the callers hold a placement or reopen lock there,
+// and no login shell runs under one.
 func planLaunch(ctx context.Context, d Deps, agent agentkind.Kind, wb int64) (launchPlan, error) {
 	h, err := harness.Lookup(harness.ID(agent))
 	if err != nil || !harness.PerSessionLaunch(h) {
@@ -128,18 +193,11 @@ func planLaunch(ctx context.Context, d Deps, agent agentkind.Kind, wb int64) (la
 	if err != nil {
 		return launchPlan{}, fmt.Errorf("%s launch: %w", h.Info().DisplayName, err)
 	}
-	bin, _ := h.Setup().Binary(host.Env)
-	if bin == "" {
+	if host, err = host.resolve(ctx, h); errors.Is(err, harness.ErrBinaryNotFound) {
 		return launchPlan{}, notFound
+	} else if err != nil {
+		return launchPlan{}, err
 	}
-	overrides := map[harness.ID]harness.Override{}
-	for id, o := range host.Env.Overrides {
-		overrides[id] = o
-	}
-	o := overrides[h.ID()]
-	o.Binary = func() (string, error) { return bin, nil }
-	overrides[h.ID()] = o
-	host.Env.Overrides = overrides
 	return launchPlan{agent: h, host: &host}, nil
 }
 
@@ -148,29 +206,34 @@ func planLaunch(ctx context.Context, d Deps, agent agentkind.Kind, wb int64) (la
 // launch) and returned: nothing launches. A hook setup that could not be
 // written is a sentence in the row's start notice, beside what the start
 // already said there, and the launch goes on; a launch whose hooks went in
-// takes an earlier launch's sentence out (recordHookNotice).
+// takes an earlier launch's sentence out (recordHookNotice). The answer's
+// failNotice, for launch, has the sentence too, so a launch that then fails
+// does not drop it from the row.
 //
 // Two launches of one row at once (the Desktop's and this) each write the
 // session's files whole, for the same session, workbench and row; the last
 // one wins, and the host keeps only one run.
-func (p launchPlan) forSession(ctx context.Context, d Deps, wb, row int64, m Mode, failNotice string) (*sessionagent.LaunchArgs, error) {
+func (p launchPlan) forSession(ctx context.Context, d Deps, wb, row int64, m Mode, failNotice string) (*sessionagent.LaunchArgs, string, error) {
 	if p.host == nil {
-		return p.args, nil
+		return p.args, failNotice, nil
 	}
-	la, setupNotice, err := p.host.SessionArgs(p.agent, harness.SessionLaunch{WorkbenchID: wb, SessionID: m.SessionID,
+	la, setupNotice, err := p.host.SessionArgs(ctx, p.agent, harness.SessionLaunch{WorkbenchID: wb, SessionID: m.SessionID,
 		Env: SessionEnv(row, m.AutomationRunID, m.OriginEnv)})
 	if errors.Is(err, harness.ErrBinaryNotFound) { // gone since planLaunch
 		d.failLaunch(ctx, row, failNotice, notFoundReason(agentkind.Kind(m.Agent)))
-		return nil, &handlers.AgentNotFoundError{Agent: m.Agent}
+		return nil, "", &handlers.AgentNotFoundError{Agent: m.Agent}
 	}
 	if err != nil {
 		d.failLaunch(ctx, row, failNotice, "the launch could not be prepared: "+err.Error())
-		return nil, fmt.Errorf("session %d did not launch: %w", row, err)
+		return nil, "", fmt.Errorf("session %d did not launch: %w", row, err)
 	}
 	if err := d.recordHookNotice(context.WithoutCancel(ctx), row, p.agent, setupNotice); err != nil {
 		log.Printf("sessionstart: session %d: the start notice was not recorded (%s)", row, errClass(err))
 	}
-	return &la, nil
+	if failNotice != "" { // "" leaves the row's notice, and the sentence in it
+		failNotice = withHookNotice(failNotice, p.agent, setupNotice)
+	}
+	return &la, failNotice, nil
 }
 
 // recordHookNotice puts agent's hook sentence of this launch ("" for none)
@@ -192,16 +255,23 @@ func (d Deps) recordHookNotice(ctx context.Context, row int64, agent harness.Har
 		if next == held {
 			return nil
 		}
-		res, err := d.DB.ExecContext(ctx, `UPDATE terminal_sessions SET start_notice = NULLIF(?, '')
-			WHERE id = ? AND COALESCE(start_notice, '') = ?`, next, row, held)
-		if err != nil {
-			return fmt.Errorf("recording the start notice of session %d: %w", row, err)
-		}
-		if n, err := res.RowsAffected(); err != nil || n > 0 {
-			return err //nolint:wrapcheck // the caller logs its class only
+		if swapped, err := d.swapStartNotice(ctx, row, held, next); err != nil || swapped {
+			return err
 		}
 	}
 	return errors.New("the start notice keeps changing")
+}
+
+// swapStartNotice writes next where row still holds held and is not marked
+// for deletion, and reports whether it wrote.
+func (d Deps) swapStartNotice(ctx context.Context, row int64, held, next string) (bool, error) {
+	res, err := d.DB.ExecContext(ctx, `UPDATE terminal_sessions SET start_notice = NULLIF(?, '')
+		WHERE id = ? AND COALESCE(start_notice, '') = ? AND `+db.NotDeletingSQL, next, row, held)
+	if err != nil {
+		return false, fmt.Errorf("recording the start notice of session %d: %w", row, err)
+	}
+	n, err := res.RowsAffected()
+	return n > 0, err //nolint:wrapcheck // the caller logs its class only
 }
 
 // resumes reports whether a reopen of row resumes its conversation: always,

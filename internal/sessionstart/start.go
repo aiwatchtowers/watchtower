@@ -1023,7 +1023,7 @@ func (s *newStart) finish(ctx context.Context) error {
 		p := s.prompt
 		m.Prompt = &p
 	}
-	flags, err := s.launch.forSession(ctx, s.d, s.wb.id, s.id, m, setupNotice)
+	flags, setupNotice, err := s.launch.forSession(ctx, s.d, s.wb.id, s.id, m, setupNotice)
 	if err != nil {
 		return err
 	}
@@ -1665,7 +1665,7 @@ func reopen(ctx context.Context, d Deps, r existingRow) (handlers.StartResult, e
 	if beforeReopenLaunch != nil {
 		beforeReopenLaunch(r.id)
 	}
-	flags, err := plan.forSession(ctx, d, r.workbench, r.id, m, "")
+	flags, _, err := plan.forSession(ctx, d, r.workbench, r.id, m, "")
 	if err != nil {
 		return handlers.StartResult{}, err
 	}

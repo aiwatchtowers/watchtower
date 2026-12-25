@@ -32,6 +32,7 @@ type fakeLogs struct {
 	harness.SessionAgent // declared by the Session caps; never called here
 	lookup               func(sid, stored string) (string, bool, error)
 	cwds                 *[]string
+	env                  *harness.Env // the last Env SessionLogFile was given
 }
 
 func (fakeLogs) ID() harness.ID       { return fakeLogsID }
@@ -41,7 +42,10 @@ func (fakeLogs) Caps() harness.Caps {
 	return harness.Caps{Session: harness.SessionCaps{Analytics: true}}
 }
 func (fakeLogs) SessionLogParserVersion() int { return 3 }
-func (m fakeLogs) SessionLogFile(_ harness.Env, sid, stored string) (string, bool, error) {
+func (m fakeLogs) SessionLogFile(e harness.Env, sid, stored string) (string, bool, error) {
+	if m.env != nil {
+		*m.env = e
+	}
 	return m.lookup(sid, stored)
 }
 
@@ -326,4 +330,15 @@ func TestSessionLogs_VanishedBeforeOpen(t *testing.T) {
 	assert.Zero(t, res.FailedFiles)
 	assert.Equal(t, int64(-1), f.offset("s1"))
 	assert.Equal(t, int64(len("a\n")), f.offset("s2"))
+}
+
+// A module finds what a launch left beside the scanned database.
+func TestSessionLogs_LaunchFilesOfTheDatabase(t *testing.T) {
+	var e harness.Env
+	var f *logsFixture
+	f = newLogsFixture(t, fakeLogs{env: &e, lookup: func(sid, _ string) (string, bool, error) { return f.path(sid), true, nil }})
+	f.session("s1")
+	f.write("s1", "a\n")
+	require.NoError(t, f.scan().FirstFailure)
+	assert.Equal(t, harness.LaunchFilesDir(filepath.Join(f.dir, "w.db")), e.LaunchDir)
 }

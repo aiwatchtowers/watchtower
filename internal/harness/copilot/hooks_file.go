@@ -10,8 +10,10 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"strings"
 	"syscall"
+	"time"
 
 	"watchtower/internal/harness"
 	"watchtower/internal/sessionagent"
@@ -90,9 +92,17 @@ func hookFileFor(quoted string) hookFile {
 }
 
 // hookFilePath is Watchtower's hook file under the Copilot home a launch
-// uses (launchHomeDir), "" when the home is unknown.
+// uses (e.LaunchHome, else launchHomeOf), "" when the home is unknown. Asked
+// about a session (e.Session), it is the file in that session's own home:
+// the one its last launch recorded.
 func hookFilePath(e harness.Env) string {
-	home := launchHomeDir(e).dir
+	home := ""
+	if o, ok := e.Overrides[ID]; !ok || o.Home == nil {
+		home = recordedHome(e.LaunchDir, e.Session)
+	}
+	if home == "" {
+		home = launchHomeOf(e).Dir
+	}
 	if home == "" {
 		return ""
 	}
@@ -229,6 +239,7 @@ func (Module) InstallUser(e harness.Env, cli string) error {
 	if cli == "" {
 		return errNoCLI
 	}
+	removeStaleHookTemps(filepath.Dir(path))
 	want := renderHookFile(cli)
 	for range 3 {
 		have, err := readOwnHookFile(path)
@@ -254,13 +265,37 @@ func (Module) InstallUser(e harness.Env, cli string) error {
 	return errHookFileBusy
 }
 
-// RemoveUser removes Watchtower's hook file only; a missing one is no
-// error, a foreign one stays and is reported.
+// hookTempRe is a temp file publish made beside the hook file: os.CreateTemp
+// puts digits for its "*".
+var hookTempRe = regexp.MustCompile(`^` + regexp.QuoteMeta(tempPrefix+hookFileName) + `\.[0-9]+` + regexp.QuoteMeta(tempSuffix) + `$`)
+
+// removeStaleHookTemps removes the temp files a killed InstallUser left in
+// the hook folder dir: regular files of exactly that name, older than
+// staleTempAge (a younger one may be another process's write). The folder is
+// Copilot's: a failure is left for the next install, the hooks work without.
+func removeStaleHookTemps(dir string) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return
+	}
+	for _, e := range entries {
+		if !hookTempRe.MatchString(e.Name()) {
+			continue
+		}
+		if info, err := e.Info(); err == nil && info.Mode().IsRegular() && time.Since(info.ModTime()) > staleTempAge {
+			_ = removeFile(filepath.Join(dir, e.Name()))
+		}
+	}
+}
+
+// RemoveUser removes Watchtower's hook file only, and its stale temp files;
+// a missing one is no error, a foreign one stays and is reported.
 func (Module) RemoveUser(e harness.Env) error {
 	path := hookFilePath(e)
 	if path == "" {
 		return errNoHome
 	}
+	removeStaleHookTemps(filepath.Dir(path))
 	if _, err := readOwnHookFile(path); err != nil {
 		return err
 	}
@@ -298,10 +333,20 @@ func shellUnquote(v string) string {
 	return strings.ReplaceAll(strings.TrimSuffix(strings.TrimPrefix(v, "'"), "'"), `'\''`, "'")
 }
 
+// CommitCoAuthorEmail implements harness.CommitCoAuthor. The CLI adds
+// "Co-authored-by: Copilot <…>" to the commits it creates (its changelog,
+// setting include_coauthor); the address is the one in public commits of
+// GitHub's own repositories, not in a capture of ours. An owner who turns
+// the setting off leaves nothing to tell the commit by.
+func (Module) CommitCoAuthorEmail() string {
+	return "223556219+Copilot@users.noreply.github.com" // leak-check:allow (the public GitHub account of Copilot)
+}
+
 // HookConfigPaths is none: Copilot's hooks are user-level, none in the folder.
 func (Module) HookConfigPaths(string) []string { return nil }
 
 var (
 	_ harness.WorkbenchSetup = Module{}
 	_ harness.UserHooks      = Module{}
+	_ harness.CommitCoAuthor = Module{}
 )

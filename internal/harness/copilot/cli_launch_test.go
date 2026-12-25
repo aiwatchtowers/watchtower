@@ -51,18 +51,19 @@ func TestCopilotCLILaunchArgs(t *testing.T) {
 	require.NoError(t, err)
 	assert.JSONEq(t, `{"mcpServers":{"watchtower-workbench":{"type":"local","command":"/opt/acme app/bin/watchtower",
 		"args":["mcp","--workbench","7","--agent","copilot"],"tools":["*"],
-		"env":{"WATCHTOWER_TERMINAL_SESSION_ID":"42","EXAMPLE":"a=b"}}}}`, string(raw))
+		"env":{"COPILOT_HOME":"`+home+`","WATCHTOWER_TERMINAL_SESSION_ID":"42","EXAMPLE":"a=b"}}}}`, string(raw))
 
 	// The next launch of the session replaces the file whole; its entry runs
 	// the launching binary on the launching config.
-	_, err = Module{}.CLILaunchArgs(launchEnv(t, bin), harness.SessionLaunch{
+	_, err = Module{}.CLILaunchArgs(e, harness.SessionLaunch{
 		MCPCLI: "/opt/acme/dev/watchtower", MCPArgs: []string{"--workspace", "acme"},
 		CLI: "/opt/acme/bin/watchtower", WorkbenchID: 7, SessionID: sid, RuntimeDir: dir})
 	require.NoError(t, err)
 	raw, err = os.ReadFile(path)
 	require.NoError(t, err)
 	assert.JSONEq(t, `{"mcpServers":{"watchtower-workbench":{"type":"local","command":"/opt/acme/dev/watchtower",
-		"args":["mcp","--workbench","7","--agent","copilot","--workspace","acme"],"tools":["*"]}}}`, string(raw))
+		"args":["mcp","--workbench","7","--agent","copilot","--workspace","acme"],"tools":["*"],
+		"env":{"COPILOT_HOME":"`+home+`"}}}}`, string(raw))
 }
 
 // No binary (none found, a bare name, a path that is gone) is

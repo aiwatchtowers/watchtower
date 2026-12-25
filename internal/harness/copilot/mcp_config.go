@@ -1,8 +1,10 @@
 package copilot
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -10,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"watchtower/internal/devpack"
 	"watchtower/internal/terminal"
 )
 
@@ -38,6 +41,40 @@ func writeMCPConfig(runtimeDir, sessionID string, cfg []byte) (string, error) {
 		return "", err
 	}
 	return path, nil
+}
+
+// maxMCPConfigBytes bounds the read of a session's MCP file: ours is under a
+// few KB.
+const maxMCPConfigBytes = 1 << 20
+
+// recordedHome is the Copilot home session's last launch used, from the
+// session's MCP file (sessionMCPConfig wrote it), "" when none is known: no
+// file (a session of an earlier release, one that ended and was cleaned up),
+// one that cannot be read, or one with no home in it.
+func recordedHome(runtimeDir, sessionID string) string {
+	if runtimeDir == "" || !terminal.IsSessionID(sessionID) {
+		return ""
+	}
+	f, err := os.Open(mcpConfigPath(runtimeDir, sessionID))
+	if err != nil {
+		return ""
+	}
+	defer f.Close()
+	raw, err := io.ReadAll(io.LimitReader(f, maxMCPConfigBytes))
+	if err != nil {
+		return ""
+	}
+	var cfg struct {
+		Servers map[string]mcpServer `json:"mcpServers"`
+	}
+	if json.Unmarshal(raw, &cfg) != nil {
+		return ""
+	}
+	home := cfg.Servers[devpack.WorkbenchMCPServerName].Env[homeVar]
+	if !filepath.IsAbs(home) {
+		return ""
+	}
+	return home
 }
 
 // staleTempAge is how old a temp file must be before cleanup takes it for

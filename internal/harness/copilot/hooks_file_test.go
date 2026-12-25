@@ -11,6 +11,7 @@ import (
 	"sync"
 	"syscall"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -414,4 +415,51 @@ func TestCopilotUserHooksInstalled(t *testing.T) {
 	require.ErrorIs(t, Module{}.UserHooksInstalled(e), errHookCLIGone)
 	require.NoError(t, os.WriteFile(path, []byte("{}"), 0o600))
 	require.ErrorIs(t, Module{}.UserHooksInstalled(e), errForeignHookFile)
+}
+
+// An install or a removal takes the temp files a killed install left, once
+// old, and nothing else in Copilot's folder.
+func TestCopilotHookFileStaleTemps(t *testing.T) {
+	for name, act := range map[string]func(harness.Env) error{
+		"install": func(e harness.Env) error { return Module{}.InstallUser(e, fakeWatchtower) },
+		"remove":  Module{}.RemoveUser,
+	} {
+		t.Run(name, func(t *testing.T) {
+			e, home := homeEnv(t)
+			dir, old := filepath.Join(home, "hooks"), time.Now().Add(-2*staleTempAge)
+			require.NoError(t, os.MkdirAll(dir, 0o700))
+			add := func(name string, at time.Time) string {
+				p := filepath.Join(dir, name)
+				require.NoError(t, os.WriteFile(p, nil, 0o600))
+				require.NoError(t, os.Chtimes(p, at, at))
+				return p
+			}
+			stale := add(".watchtower.json.123.tmp", old)
+			keep := []string{
+				add(".watchtower.json.456.tmp", time.Now()),
+				add(".watchtower.json.mine.tmp", old),
+				add(".watchtower.json.123.tmp.bak", old),
+				add(".watchtower.json..tmp", old),
+				add("x.watchtower.json.123.tmp", old),
+				add(".other.json.123.tmp", old),
+			}
+			folder := filepath.Join(dir, ".watchtower.json.789.tmp")
+			require.NoError(t, os.Mkdir(folder, 0o700))
+			require.NoError(t, os.Chtimes(folder, old, old))
+			require.NoError(t, act(e))
+			assert.NoFileExists(t, stale)
+			assert.DirExists(t, folder)
+			for _, p := range keep {
+				assert.FileExists(t, p)
+			}
+		})
+	}
+	// The name looked for is the one a write really uses.
+	orig := linkFile
+	t.Cleanup(func() { linkFile = orig })
+	var tmp string
+	linkFile = func(from, to string) error { tmp = filepath.Base(from); return orig(from, to) }
+	e, _ := homeEnv(t)
+	require.NoError(t, Module{}.InstallUser(e, fakeWatchtower))
+	assert.Regexp(t, hookTempRe, tmp)
 }

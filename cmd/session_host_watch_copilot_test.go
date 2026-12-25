@@ -10,7 +10,9 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"watchtower/internal/agentkind"
 	"watchtower/internal/db"
+	"watchtower/internal/harness"
 	"watchtower/internal/harness/copilot"
 	"watchtower/internal/sessionagent"
 )
@@ -178,4 +180,44 @@ func TestSessionProbe_CopilotAbortedTurnIsWaiting(t *testing.T) {
 	var issue sql.NullString
 	require.NoError(t, database.QueryRow(`SELECT agent_watch_issue FROM terminal_sessions WHERE id = ?`, pull.ID).Scan(&issue))
 	assert.False(t, issue.Valid)
+}
+
+// recordCopilotHome leaves the launch file of session sid as a launch in
+// home does: the home is in the server entry's environment.
+func recordCopilotHome(t *testing.T, database *db.DB, sid, home string) {
+	t.Helper()
+	h, err := harness.Lookup(copilot.ID)
+	require.NoError(t, err)
+	cli, ok := harness.As[harness.CLILauncher](h)
+	require.True(t, ok)
+	bin := writeFakeCodex(t) // any executable
+	_, err = cli.CLILaunchArgs(harness.Env{
+		LaunchHome: &harness.LaunchHome{Dir: home, Chosen: true, Login: home, LoginKnown: true},
+		Overrides:  map[harness.ID]harness.Override{copilot.ID: {Binary: func() (string, error) { return bin, nil }}},
+	}, harness.SessionLaunch{CLI: bin, WorkbenchID: 1, SessionID: sid, RuntimeDir: harness.LaunchFilesDir(database.Path())})
+	require.NoError(t, err)
+}
+
+// What looks for a Copilot session after its launch uses the home it was
+// launched in, though this process's COPILOT_HOME is another: the probe,
+// the title and the work chat's conversations.
+func TestSessionProbe_CopilotLaunchHome(t *testing.T) {
+	database, pull, _ := copilotPull(t, agentStateWorking, copilotAbortAt.Add(-time.Minute))
+	home := os.Getenv("COPILOT_HOME")
+	t.Setenv("COPILOT_HOME", t.TempDir())
+	runSessionProbe(t, pull.WorkbenchID, pull.ID)
+	assert.Equal(t, agentStateWorking, codexRow(t, database, pull.ID).AgentState.String, "no record: not found")
+
+	recordCopilotHome(t, database, copilotSession, home)
+	owner, err := readTerminalOwnerText(database, agentkind.Kind(copilot.ID), copilotSession, "")
+	require.NoError(t, err)
+	assert.NotEmpty(t, owner)
+	a, ok := sessionagent.Of(string(copilot.ID))
+	require.True(t, ok)
+	convs, err := a.Conversations(t.Context(), database, pull.ID, "", "", sessionFeedEnv())
+	require.NoError(t, err)
+	require.Len(t, convs, 1)
+	assert.Contains(t, convs[0].Path, copilotSession)
+	runSessionProbe(t, pull.WorkbenchID, pull.ID)
+	assert.Equal(t, agentStateWaiting, codexRow(t, database, pull.ID).AgentState.String)
 }

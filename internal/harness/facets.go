@@ -150,6 +150,14 @@ type AnalyticsReport struct {
 	PauseKeepsCache bool
 }
 
+// CommitCoAuthor is an agent that signs the commits it makes with a
+// co-author trailer: the address in that trailer, by which a commit is told
+// from the owner's own (Watchman's git source). An address, never a name: a
+// person can share the agent's.
+type CommitCoAuthor interface {
+	CommitCoAuthorEmail() string
+}
+
 // Coach is where the agent coach may write instructions for the agent.
 type Coach interface {
 	// InstructionFiles are the instruction-file names the agent reads in a

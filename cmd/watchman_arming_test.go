@@ -1022,3 +1022,31 @@ func TestWatchmanProtectionWarning_EveryRepoNamed(t *testing.T) {
 	assert.Equal(t, warn, watchmanProtectionWarning(context.Background(), []string{"/code/hub"}))
 	assert.Empty(t, watchmanProtectionWarning(context.Background(), []string{"/code/safe"}))
 }
+
+// Arming looks for the hook file where each covered session was launched,
+// not where this process would launch one.
+func TestWatchmanArm_LooksInEachSessionsHome(t *testing.T) {
+	wb, _ := watchmanFixture(t)
+	const with, without = "00000000-0000-4000-8000-000000000201", "00000000-0000-4000-8000-000000000202"
+	home, bare, exe := t.TempDir(), t.TempDir(), writeFakeCodex(t)
+	t.Setenv("COPILOT_HOME", t.TempDir())
+	module, err := harness.Lookup("copilot")
+	require.NoError(t, err)
+	setup, _ := harness.As[harness.WorkbenchSetup](module)
+	require.NoError(t, setup.InstallUser(harness.Env{LaunchHome: &harness.LaunchHome{Dir: home}}, exe))
+
+	arm := func(sid, home string) string {
+		tid := goalTarget(t, wb)
+		id, _ := armSession(t, wb, "copilot", tid, false)
+		var path string
+		d := openAgentsTestMain(t, &path)
+		_, err := d.Exec(`UPDATE terminal_sessions SET agent_session_id = ? WHERE id = ?`, sid, id)
+		require.NoError(t, err)
+		recordCopilotHome(t, d, sid, home)
+		r, raw, err := armCLI(t, "arm", "--session", strconv.FormatInt(id, 10), "--check", "--json")
+		require.NoError(t, err, raw)
+		return r.HooksWarning
+	}
+	assert.Empty(t, arm(with, home))
+	assert.Contains(t, arm(without, bare), "Copilot: the Watchman guard hook is not installed (")
+}
