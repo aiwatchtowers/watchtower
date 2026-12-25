@@ -5,6 +5,7 @@
 opencode/batch fail-auth pass
 opencode/batch fail-model pass
 opencode/batch fail-overload pass
+opencode/batch fail-quota unsupported
 opencode/batch fail-rate-limit pass
 opencode/batch no-completion pass
 opencode/batch oversized-line pass
@@ -14,11 +15,13 @@ opencode/batch usage-cache pass
 opencode/chat fail-auth pass
 opencode/chat fail-model pass
 opencode/chat fail-overload pass
+opencode/chat fail-quota unsupported
 opencode/chat fail-rate-limit pass
 opencode/chat image pass
 opencode/chat interrupt-text pass
 opencode/chat interrupt-tool pass
 opencode/chat multi-turn-replay pass
+opencode/chat no-completion pass
 opencode/chat oversized-line pass
 opencode/chat pdf unsupported
 opencode/chat plain-answer pass
@@ -51,6 +54,7 @@ opencode/session session-unreadable-rollout unsupported
 opencode/stream fail-auth pass
 opencode/stream fail-model pass
 opencode/stream fail-overload pass
+opencode/stream fail-quota unsupported
 opencode/stream fail-rate-limit pass
 opencode/stream no-completion pass
 opencode/stream oversized-line pass
@@ -86,6 +90,7 @@ feed/unknown-record pass
 llm/batch/fail-auth pass
 llm/batch/fail-model pass
 llm/batch/fail-overload pass
+llm/batch/fail-quota unsupported: OpenCode types a spent limit as a quota but gives no plan numbers and no reset time; the cell checks that typed failure (no quota capability)
 llm/batch/fail-rate-limit pass
 llm/batch/no-completion pass
 llm/batch/oversized-line pass
@@ -95,11 +100,13 @@ llm/batch/usage-cache pass
 llm/chat/fail-auth pass
 llm/chat/fail-model pass
 llm/chat/fail-overload pass
+llm/chat/fail-quota unsupported: OpenCode types a spent limit as a quota but gives no plan numbers and no reset time; the cell checks that typed failure (no quota capability)
 llm/chat/fail-rate-limit pass
 llm/chat/image pass
 llm/chat/interrupt-text pass
 llm/chat/interrupt-tool pass
 llm/chat/multi-turn-replay pass
+llm/chat/no-completion pass
 llm/chat/oversized-line pass
 llm/chat/pdf unsupported: OpenCode's initialize answer advertises images and no PDFs, so an attached one is refused before the start (no pdfs capability)
 llm/chat/plain-answer pass
@@ -113,6 +120,7 @@ llm/chat/web-search unsupported: no capture shows how a web search is offered or
 llm/stream/fail-auth pass
 llm/stream/fail-model pass
 llm/stream/fail-overload pass
+llm/stream/fail-quota unsupported: OpenCode types a spent limit as a quota but gives no plan numbers and no reset time; the cell checks that typed failure (no quota capability)
 llm/stream/fail-rate-limit pass
 llm/stream/no-completion pass
 llm/stream/oversized-line pass

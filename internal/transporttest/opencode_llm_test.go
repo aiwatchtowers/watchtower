@@ -14,6 +14,9 @@ import (
 var opencodeAdapter = &Adapter{
 	Name:     "opencode",
 	Provider: "opencode",
+	// The capture types the free limit (provider.free-limit) and gives no
+	// reset time (harness/opencode/failure.go).
+	QuotaWithoutPlan: true,
 	Caps: Caps{Tools: "watchtower", ToolEvents: true, TextStream: "token", Usage: "split", CostReported: true,
 		Images: true, ReadFolder: "none", TurnCap: "counted", Interrupt: "in_turn", WarmSession: true, ChildProcess: true,
 		FailureSignal: "none", InterruptSignal: "none", SubagentFeed: true, PhoneInput: true, Analytics: true},

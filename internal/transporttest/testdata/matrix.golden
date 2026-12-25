@@ -234,6 +234,7 @@ ollama/stream usage-cache unsupported
 opencode/batch fail-auth pass
 opencode/batch fail-model pass
 opencode/batch fail-overload pass
+opencode/batch fail-quota unsupported
 opencode/batch fail-rate-limit pass
 opencode/batch no-completion pass
 opencode/batch oversized-line pass
@@ -243,11 +244,13 @@ opencode/batch usage-cache pass
 opencode/chat fail-auth pass
 opencode/chat fail-model pass
 opencode/chat fail-overload pass
+opencode/chat fail-quota unsupported
 opencode/chat fail-rate-limit pass
 opencode/chat image pass
 opencode/chat interrupt-text pass
 opencode/chat interrupt-tool pass
 opencode/chat multi-turn-replay pass
+opencode/chat no-completion pass
 opencode/chat oversized-line pass
 opencode/chat pdf unsupported
 opencode/chat plain-answer pass
@@ -280,6 +283,7 @@ opencode/session session-unreadable-rollout unsupported
 opencode/stream fail-auth pass
 opencode/stream fail-model pass
 opencode/stream fail-overload pass
+opencode/stream fail-quota unsupported
 opencode/stream fail-rate-limit pass
 opencode/stream no-completion pass
 opencode/stream oversized-line pass

@@ -37,6 +37,7 @@ import (
 	"watchtower/internal/harness/copilot"
 	"watchtower/internal/kb"
 	"watchtower/internal/llmusage"
+	"watchtower/internal/providers"
 )
 
 // --- fixtures ---------------------------------------------------------------
@@ -1164,6 +1165,7 @@ func TestPipeline_ModelUnavailableSpendsNoAttempt(t *testing.T) {
 		{"cli not found", &exec.Error{Name: "claude", Err: exec.ErrNotFound}},
 		{"network", &net.OpError{Op: "dial", Net: "tcp", Err: syscall.ECONNREFUSED}},
 		{"no private home", noPrivateHome},
+		{"spent limit", providers.WithFailure("opencode", providers.Quota, errors.New("free usage limit reached"))},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			e := newEnv(t)

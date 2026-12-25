@@ -202,6 +202,16 @@ type Adapter struct {
 	Stream   func(r *run) chat.Querier
 	Chat     func(r *run) chat.Backend
 	Session  *sessionAgent
+	// QuotaWithoutPlan declares a transport that types a spent limit as a
+	// quota but knows no plan numbers, so its Caps have no Quota: fail-quota
+	// then wants the quota category with no reset time. Any other transport
+	// without Caps.Quota must report a rate limit (assertQuota).
+	QuotaWithoutPlan bool
+	// NoRowWithoutResult declares the ledger's v1 limit: a warm chat's usage
+	// arrives only with the turn's result line, so a turn that ends without
+	// one leaves no llm_calls row (assertNoCompletion). Any other transport
+	// records the failed call.
+	NoRowWithoutResult bool
 }
 
 func (a *Adapter) levels() []Level {
@@ -231,8 +241,9 @@ const (
 // adapters is every transport of the suite.
 var adapters = []*Adapter{
 	{
-		Name:     "claude",
-		Provider: "claude",
+		Name:               "claude",
+		Provider:           "claude",
+		NoRowWithoutResult: true,
 		Caps: Caps{Tools: "watchtower+quick_connections", ToolEvents: true, TextStream: "token", Usage: "split",
 			CostReported: true, Images: true, PDFs: true, WebSearch: true, ReadFolder: "tools", TurnCap: "native",
 			Interrupt: "in_turn", WarmSession: true, ChildProcess: true, Quota: true,

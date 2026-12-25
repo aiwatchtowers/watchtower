@@ -8,6 +8,7 @@ import (
 
 	"watchtower/internal/db"
 	"watchtower/internal/digest"
+	"watchtower/internal/providers"
 )
 
 // ErrorClasses are the only values a media_items.error column holds.
@@ -74,7 +75,7 @@ func ClassifyError(err error) string {
 
 // modelUnavailable reports a failed model call that says nothing about the
 // item: the provider or its CLI could not serve any request (digest.ErrAICall
-// — the network, an outage, a login —, the CLI not found or not started, the
+// — the network, an outage, a login —, a spent limit, the CLI not found or not started, the
 // process killed by a signal before it replied). Such a call spends no
 // attempt. A per-item timeout (the call's own deadline) and a malformed
 // reply (ErrBadOutput) are about the item and do.
@@ -86,7 +87,7 @@ func modelUnavailable(err error) bool {
 	}
 	var execErr *exec.Error
 	var exitErr *exec.ExitError
-	return errors.Is(err, digest.ErrAICall) || errors.Is(err, exec.ErrNotFound) || errors.As(err, &execErr) ||
+	return errors.Is(err, digest.ErrAICall) || providers.IsQuota(err) || errors.Is(err, exec.ErrNotFound) || errors.As(err, &execErr) ||
 		(errors.As(err, &exitErr) && !exitErr.Exited()) || digest.NetworkFailure(err)
 }
 
