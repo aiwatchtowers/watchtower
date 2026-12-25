@@ -53,6 +53,35 @@ final class CalendarAccountsViewModelTests: XCTestCase {
         XCTAssertTrue(vm.accounts.isEmpty)
     }
 
+    /// The Meetings tab reads the accounts every 15 s, and the hook reads every
+    /// connected source: it runs for the first good read and for a change only.
+    func testTheHookRunsOnTheFirstGoodReadAndOnAChange() async throws {
+        let pool = try makePool()
+        let vm = CalendarAccountsViewModel(dbPool: pool)
+        var calls = 0
+        vm.onAccountsChanged = { calls += 1 }
+        let hide = "ALTER TABLE calendar_accounts RENAME TO moved"
+        let show = "ALTER TABLE moved RENAME TO calendar_accounts"
+
+        try await pool.write { try $0.execute(sql: hide) }
+        await vm.refreshAsync()
+        XCTAssertEqual(calls, 0, "a failed read")
+        try await pool.write { try $0.execute(sql: show) }
+        await vm.refreshAsync()
+        XCTAssertEqual(calls, 1, "the first good read, though it found none")
+        await vm.refreshAsync()
+        XCTAssertEqual(calls, 1, "nothing changed")
+
+        _ = try await pool.write { try TestDatabase.insertCalendarAccount($0) }
+        await vm.refreshAsync()
+        XCTAssertEqual(calls, 2, "an account came")
+        try await pool.write { try $0.execute(sql: "UPDATE calendar_accounts SET status = 'error'") }
+        await vm.refreshAsync()
+        XCTAssertEqual(calls, 3, "an account broke")
+        await vm.refreshAsync()
+        XCTAssertEqual(calls, 3)
+    }
+
     /// The Meetings tab reads the accounts again and again: a good read takes
     /// back what a failed one said, and neither touches the error of an action.
     func testGoodReadClearsTheReadErrorButNotAnActionError() async throws {

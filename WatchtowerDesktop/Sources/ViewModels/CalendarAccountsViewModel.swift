@@ -35,7 +35,8 @@ final class CalendarAccountsViewModel {
 
     // MARK: - Refresh
 
-    /// Called after every successful reload. Injected by AppState, which
+    /// Called after the first good read and after one that changed `accounts`,
+    /// not after every pass of the Meetings tab. Injected by AppState, which
     /// re-reads the connected sources the sidebar gates on.
     var onAccountsChanged: (() async -> Void)?
 
@@ -56,13 +57,14 @@ final class CalendarAccountsViewModel {
         do {
             let rows = try await dbPool.read { db in try CalendarAccountQueries.fetchAll(db) }
             guard reads.end(number) else { return }
+            let isNews = !hasRead || accounts != rows
             if accounts != rows { accounts = rows }
             if !hasRead { hasRead = true }
             if readError != nil {
                 if error == readError { error = nil }
                 readError = nil
             }
-            await onAccountsChanged?()
+            if isNews { await onAccountsChanged?() }
         } catch {
             guard !Task.isCancelled, reads.end(number) else { return }
             let text = "Failed to load accounts: \(error.localizedDescription)"

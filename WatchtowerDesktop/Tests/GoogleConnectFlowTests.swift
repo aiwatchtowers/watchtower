@@ -108,13 +108,17 @@ final class GoogleConnectFlowTests: XCTestCase {
     func testACancelledStatusReadIsNotAFailure() async throws {
         let (manager, path) = try TestDatabase.createDatabaseManager()
         addTeardownBlock { TestDatabase.cleanup(path: path) }
+        _ = try await manager.dbPool.write { try TestDatabase.insertGoogleAccount($0, calendarEnabled: true) }
         let status = GoogleAuthService()
         status.configure(dbPool: manager.dbPool)
+        await status.checkStatusAsync()
+        XCTAssertTrue(status.isConnected)
+
         let read = Task { await status.checkStatusAsync() }
         read.cancel()
         await read.value
         XCTAssertFalse(status.readFailed)
-        await status.checkStatusAsync()
+        XCTAssertTrue(status.isConnected, "the last good read stands")
         XCTAssertTrue(status.hasRead)
     }
 

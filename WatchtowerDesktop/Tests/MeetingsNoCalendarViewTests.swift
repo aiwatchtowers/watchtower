@@ -18,6 +18,7 @@ final class MeetingsNoCalendarViewTests: XCTestCase {
 
     private var window: NSWindow?
     private let pause = HeldPause()
+    private let screen = Screen()
 
     override func tearDown() async throws {
         window?.close()
@@ -103,7 +104,124 @@ final class MeetingsNoCalendarViewTests: XCTestCase {
         XCTAssertNil(app.state.pendingCalendarEventID)
     }
 
+    /// The tab goes away while the calendars are read once more: the link still
+    /// goes, and does not open with a calendar connected later.
+    func testALinkIsDroppedWhenTheTabIsLeftDuringTheReread() async throws {
+        let app = try await makeApp()
+        let tab = host(app)
+        await pause.untilHeld()
+        let reads = await holdReads(app)
+        app.state.pendingCalendarEventID = "evt-acme"
+        await settleScreen(tab)
+        await leaveTab(tab)
+        XCTAssertEqual(app.state.pendingCalendarEventID, "evt-acme")
+
+        await reads.release()
+        await until("the link is dropped", in: tab) { app.state.pendingCalendarEventID == nil }
+
+        try await app.pool.write { _ = try TestDatabase.insertCalendarAccount($0) }
+        await app.state.calendarAccountsViewModel?.refreshAsync()
+        screen.showsTab = true
+        await withAccessibility {
+            await until("the schedule is shown", in: tab, turns: 5000) { Self.element(Self.event, in: tab) != nil }
+        }
+        XCTAssertFalse(isRecordingPaneShown(in: tab))
+    }
+
+    /// The sign-in brought a calendar, and the tab went away before it was
+    /// read: the link waits for the tab instead of opening on the one that is gone.
+    func testALinkWaitsWhenTheTabIsLeftAfterASignIn() async throws {
+        let app = try await makeApp()
+        let tab = host(app)
+        await pause.untilHeld()
+        let signIn = try await startSignInElsewhere(app)
+        app.state.pendingCalendarEventID = "evt-acme"
+        await settleScreen(tab)
+        try await landGoogleAccount(app)
+
+        let reads = await holdReads(app)
+        await signIn.end(0)
+        await settleScreen(tab)
+        await leaveTab(tab)
+        await reads.release()
+        await finishReads(app)
+        XCTAssertTrue(app.flow.calendar.isConnected, "the read did land")
+        XCTAssertEqual(app.state.pendingCalendarEventID, "evt-acme")
+
+        screen.showsTab = true
+        await until("the event is open", in: tab) { self.isRecordingPaneShown(in: tab) }
+        XCTAssertNil(app.state.pendingCalendarEventID)
+    }
+
+    /// The same with a sign-in that brought nothing: the link has nowhere to go.
+    func testALinkIsDroppedWhenTheTabIsLeftAfterAFailedSignIn() async throws {
+        let app = try await makeApp()
+        let tab = host(app)
+        await pause.untilHeld()
+        let signIn = try await startSignInElsewhere(app)
+        app.state.pendingCalendarEventID = "evt-acme"
+        await settleScreen(tab)
+
+        let reads = await holdReads(app)
+        await signIn.end(1)
+        await settleScreen(tab)
+        await leaveTab(tab)
+        XCTAssertEqual(app.state.pendingCalendarEventID, "evt-acme")
+        await reads.release()
+        await until("the link is dropped", in: tab) { app.state.pendingCalendarEventID == nil }
+    }
+
     // MARK: Sign-ins
+
+    /// The Inbox or Settings signs in through the accounts, not through the
+    /// tab's own flow: the first calendar and a link wait for its end too.
+    func testASignInThroughTheAccountsHoldsTheFirstCalendarAndALink() async throws {
+        let app = try await makeApp()
+        let tab = host(app)
+        let signIn = try await startSignInElsewhere(app)
+        XCTAssertFalse(app.flow.isRunning)
+        app.state.pendingCalendarEventID = "evt-acme"
+        try await landGoogleAccount(app)
+        await app.flow.calendar.checkStatusAsync()
+        XCTAssertTrue(app.flow.calendar.isConnected)
+        await settleScreen(tab)
+        XCTAssertEqual(app.state.calendarPresence, CalendarPresence.none)
+        XCTAssertEqual(app.state.pendingCalendarEventID, "evt-acme")
+
+        await signIn.end(0)
+        await until("the event is open", in: tab) { self.isRecordingPaneShown(in: tab) }
+        XCTAssertEqual(app.state.calendarPresence, .connected)
+        XCTAssertNil(app.state.pendingCalendarEventID)
+    }
+
+    /// A broken account and no recordings: the sign-in started on the connect
+    /// screen keeps its progress and Cancel when a first recording brings the list.
+    func testTheListKeepsTheSignInOfTheConnectScreen() async throws {
+        let app = try await makeApp(recordings: false)
+        _ = try await app.pool.write {
+            try TestDatabase.insertGoogleAccount(
+                $0, email: "anna@example.com", calendarEnabled: true, status: "error", error: "token expired")
+        }
+        let tab = host(app)
+        try await withAccessibility {
+            await until("the connect screen", in: tab, turns: 5000) {
+                Self.element("Google Calendar can't sync", in: tab) != nil
+            }
+            let signIn = try await startSignIn(app)
+            try await app.pool.write { try TestDatabase.insertMeetingTranscript($0, id: 7, title: "Voice note") }
+            app.state.meetingRecorderCenter.transcriptSaved()
+            await until("the list", in: tab, turns: 5000) { Self.element("Voice note", in: tab) != nil }
+            XCTAssertNotNil(Self.element("Connecting Google...", in: tab))
+            XCTAssertNotNil(Self.element("Cancel", in: tab))
+
+            await signIn.end(1)
+            await until("the reason", in: tab, turns: 5000) {
+                Self.element("Google Calendar for anna@example.com can't sync", in: tab) != nil
+            }
+            let error = try XCTUnwrap(app.flow.error)
+            XCTAssertNotNil(Self.element(error, in: tab), "why the sign-in failed")
+        }
+    }
 
     /// The Inbox or Settings runs a Google sign-in: the calendar that is
     /// connected already stays on screen, with everything open in it.
@@ -308,6 +426,59 @@ final class MeetingsNoCalendarViewTests: XCTestCase {
         }
     }
 
+    /// "No recordings" was read once; the read that would show the first one fails.
+    func testAFailedReadAfterAnEmptyOneIsNotNoRecordings() async throws {
+        let app = try await makeApp(recordings: false)
+        let tab = host(app)
+        try await withAccessibility {
+            await until("the connect screen", in: tab, turns: 5000) { Self.element(Self.connectScreen, in: tab) != nil }
+            // One write, so that no read sees the recording before reads fail.
+            try await app.pool.write { db in
+                try TestDatabase.insertMeetingTranscript(db, id: 7, title: "Voice note")
+                try db.execute(sql: "ALTER TABLE meeting_transcripts RENAME TO moved")
+            }
+            app.state.meetingRecorderCenter.transcriptSaved()
+            await until("the failure", in: tab, turns: 5000) {
+                Self.element("Couldn't load recordings", in: tab) != nil
+            }
+            XCTAssertNil(Self.element(Self.connectScreen, in: tab))
+
+            try await rename("moved", to: "meeting_transcripts", in: app)
+            try press("Try again", in: tab)
+            await until("the recording is shown", in: tab, turns: 5000) {
+                XCTAssertNil(Self.element(Self.connectScreen, in: tab), "not while it tries again")
+                return Self.element("Voice note", in: tab) != nil
+            }
+        }
+    }
+
+    /// There were no recordings before the first calendar. One was made since,
+    /// and the calendar goes while the tab is open.
+    func testRemovingTheCalendarShowsARecordingMadeSince() async throws {
+        let app = try await makeApp(recordings: false)
+        let tab = host(app)
+        try await withAccessibility {
+            await until("the connect screen", in: tab, turns: 5000) { Self.element(Self.connectScreen, in: tab) != nil }
+            await pause.untilHeld()
+            try await app.pool.write { _ = try TestDatabase.insertCalendarAccount($0) }
+            await app.state.calendarAccountsViewModel?.refreshAsync()
+            await until("the schedule is shown", in: tab, turns: 5000) { Self.element(Self.event, in: tab) != nil }
+            try await app.pool.write { db in
+                try TestDatabase.insertMeetingTranscript(db, id: 7, title: "Voice note")
+                try db.execute(sql: "DELETE FROM calendar_accounts")
+            }
+
+            // No pass of the tab runs: the change alone brings the list.
+            await app.state.calendarAccountsViewModel?.refreshAsync()
+            var sawConnectScreen = false
+            await until("the list", in: tab, turns: 5000) {
+                sawConnectScreen = sawConnectScreen || Self.element(Self.connectScreen, in: tab) != nil
+                return Self.element(Self.connectLine, in: tab) != nil && Self.element("Voice note", in: tab) != nil
+            }
+            XCTAssertFalse(sawConnectScreen)
+        }
+    }
+
     func testCheckFailedOffersTryAgain() async throws {
         let app = try await makeApp(readsAccounts: false)
         try await rename("calendar_accounts", to: "moved", in: app)
@@ -426,6 +597,68 @@ final class MeetingsNoCalendarViewTests: XCTestCase {
         return SignIn(stub: app.stub, run: run, pid: pid)
     }
 
+    /// The Inbox's and Settings' sign-in, which the tab did not start.
+    private func startSignInElsewhere(_ app: App) async throws -> SignIn {
+        let path = app.stub.path
+        let accounts = GoogleAccountsViewModel(dbPool: app.pool, daemon: FakeDaemonRestarter()) { path }
+        accounts.loginEnvironment = { [:] }
+        app.state.googleAccountsViewModel = accounts
+        addTeardownBlock { @MainActor in accounts.cancelConnect() }
+        XCTAssertTrue(accounts.addAccount(calendar: true, gmail: false, clientID: "", clientSecret: ""))
+        let run = try XCTUnwrap(accounts.signInTask)
+        let pid = try await app.stub.nextRun(or: run)
+        return SignIn(stub: app.stub, run: run, pid: pid)
+    }
+
+    /// Reads that wait until the test lets them go.
+    private struct HeldReads {
+        let gate: DispatchSemaphore
+        let barrier: Task<Void, Error>
+
+        func release() async {
+            gate.signal()
+            _ = await barrier.result
+        }
+    }
+
+    /// Every read of the database that begins after this waits for `release`.
+    private func holdReads(_ app: App) async -> HeldReads {
+        let pool = app.pool
+        let gate = DispatchSemaphore(value: 0)
+        let (held, hold) = AsyncStream<Void>.makeStream()
+        let barrier = Task.detached {
+            try pool.barrierWriteWithoutTransaction { _ in
+                hold.yield()
+                gate.wait()
+            }
+        }
+        for await _ in held { break }
+        return HeldReads(gate: gate, barrier: barrier)
+    }
+
+    /// Lets the reads under way, and those that follow them, end.
+    private func finishReads(_ app: App) async {
+        for _ in 0..<20 {
+            await turnOfTheMainQueue()
+            try? await app.pool.barrierWriteWithoutTransaction { _ in }
+        }
+        await turnOfTheMainQueue()
+    }
+
+    /// Lets the screen take in a change, and start what it asks for.
+    private func settleScreen(_ tab: NSView) async {
+        for _ in 0..<5 {
+            tab.layoutSubtreeIfNeeded()
+            await turnOfTheMainQueue()
+        }
+    }
+
+    private func leaveTab(_ tab: NSView) async {
+        let before = screen.timesLeft
+        screen.showsTab = false
+        await until("the tab is left", in: tab) { self.screen.timesLeft == before + 1 }
+    }
+
     private func landGoogleAccount(_ app: App) async throws {
         _ = try await app.pool.write {
             try TestDatabase.insertGoogleAccount($0, email: "anna@example.com", calendarEnabled: true)
@@ -443,7 +676,7 @@ final class MeetingsNoCalendarViewTests: XCTestCase {
 
     /// Mounts the tab in a window that is never shown.
     private func host(_ app: App) -> NSView {
-        let host = NSHostingView(rootView: view(app))
+        let host = NSHostingView(rootView: Shell(screen: screen, tab: AnyView(view(app))))
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 900, height: 600), styleMask: [.borderless],
                               backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
@@ -507,6 +740,25 @@ final class MeetingsNoCalendarViewTests: XCTestCase {
 
     private static func views<V: NSView>(_ type: V.Type, in view: NSView) -> [V] {
         (view as? V).map { [$0] } ?? view.subviews.flatMap { views(type, in: $0) }
+    }
+}
+
+/// Whether the Meetings tab is the one on screen.
+@MainActor
+@Observable
+private final class Screen {
+    var showsTab = true
+    var timesLeft = 0
+}
+
+private struct Shell: View {
+    let screen: Screen
+    let tab: AnyView
+
+    var body: some View {
+        if screen.showsTab {
+            tab.onDisappear { screen.timesLeft += 1 }
+        }
     }
 }
 

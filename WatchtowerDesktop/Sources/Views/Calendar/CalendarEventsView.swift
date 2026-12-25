@@ -22,6 +22,8 @@ private final class NowLineFrameBox {
 private final class TabReads {
     /// The newest event being opened; leaving the tab raises it too.
     var openingEvent = 0
+    /// Counts the times the tab was left.
+    var timesLeft = 0
     var health = ReadOrder()
 }
 
@@ -150,6 +152,8 @@ struct CalendarEventsView: View {
         if now != before {
             appState.calendarPresence = now
             eventLinkError = nil
+            // Nobody read the recordings behind the schedule.
+            if now == .none { appState.recordingSearch?.rereadIfEmpty() }
         }
         if now == .connected, appeared || before != .connected, let vm = appState.calendarViewModel {
             // The schedule is new on screen, so it lands on Today.
@@ -169,24 +173,25 @@ struct CalendarEventsView: View {
         switch appState.calendarPresence.linkAction(signInRunning: signInRunning) {
         case .wait: break
         case .open: if let vm = appState.calendarViewModel { openPendingEvent(in: vm) }
-        case .drop: dropPendingEvent(id)
+        // The status on hand can be older than a sign-in made in Settings.
+        case .drop: rereadAndFollow(link: id)
         }
     }
 
-    /// Without a calendar a link leads nowhere, and goes without a word. The
-    /// status on hand can be older than a sign-in made in Settings, so it is
-    /// read once more first.
-    private func dropPendingEvent(_ id: String) {
-        let number = reads.openingEvent
+    /// Reads the calendars once more and follows what they say. Without a
+    /// calendar `link` leads nowhere, and goes without a word, also when the tab
+    /// was left meanwhile. A tab that was left opens nothing: its link waits.
+    private func rereadAndFollow(link: String?) {
+        let reads = reads
+        let timesLeft = reads.timesLeft
         Task {
             await refreshSyncHealth()
-            guard number == reads.openingEvent, appState.pendingCalendarEventID == id else { return }
-            if presence.linkAction(signInRunning: signInRunning) == .drop {
-                NSLog("CalendarEventsView: deep-linked event %@ dropped: no calendar", id)
+            if let link, appState.pendingCalendarEventID == link,
+               presence.linkAction(signInRunning: signInRunning) == .drop {
+                NSLog("CalendarEventsView: deep-linked event %@ dropped: no calendar", link)
                 appState.pendingCalendarEventID = nil
-            } else {
-                follow()
             }
+            if timesLeft == reads.timesLeft { follow() }
         }
     }
 
@@ -208,17 +213,16 @@ struct CalendarEventsView: View {
             appState.autoDownloadTranscriptionModel()
         }
         // An event read that ends after the tab was left opens nothing.
-        .onDisappear { reads.openingEvent += 1 }
+        .onDisappear {
+            reads.openingEvent += 1
+            reads.timesLeft += 1
+        }
         .onChange(of: presence) { _, _ in follow() }
         .onChange(of: appState.calendarViewModel == nil) { _, _ in follow(appeared: true) }
         .onChange(of: appState.pendingCalendarEventID) { _, _ in followPendingLink() }
         // A sign-in ended: read what it brought now, not at the next pass.
         .onChange(of: signInRunning) { _, isRunning in
-            guard !isRunning else { return }
-            Task {
-                await refreshSyncHealth()
-                follow()
-            }
+            if !isRunning { rereadAndFollow(link: appState.pendingCalendarEventID) }
         }
         .onChange(of: showsConnectScreen, initial: true) { _, isShown in
             // Its search field went with the last recording.
@@ -284,6 +288,8 @@ struct CalendarEventsView: View {
     /// Nothing to show without a calendar: no recordings, or no workspace yet.
     private var showsConnectScreen: Bool {
         guard appState.databaseManager != nil else { return true }
+        // The last calendar went: `follow` first has the recordings read again.
+        guard appState.calendarPresence != .connected else { return false }
         return shownPresence == .none && appState.recordingSearch?.hasRecordings == false
     }
 
@@ -1133,10 +1139,20 @@ struct CalendarEventsView: View {
     }
 
     /// Over the recordings without a calendar: why there is none, or how to get one.
+    /// A sign-in the tab started keeps its progress and Cancel, and then its error.
     @ViewBuilder
     private var connectNotice: some View {
-        if case .accountError = syncHealth {
-            syncHealthBanner
+        if case .accountError = syncHealth, !google.isRunning {
+            VStack(alignment: .leading, spacing: 0) {
+                syncHealthBanner
+                if let error = google.error {
+                    Text(error)
+                        .font(.caption)
+                        .foregroundStyle(Tone.error)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .padding([.horizontal, .bottom], Spacing.cozy)
+                }
+            }
         } else {
             CalendarConnectLine(
                 isConnecting: google.isRunning,

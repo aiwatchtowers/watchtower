@@ -69,7 +69,8 @@ final class RecordingSearchModel {
     /// The last result. It stays while a newer one is read, and after a failure.
     private(set) var sections: [Section] = []
     private(set) var people: People = .notRead
-    /// nil until the list was read once: the no-calendar layout waits for it.
+    /// nil until the list was read: the no-calendar layout waits for it. A read
+    /// that fails takes "no recordings" back.
     private(set) var hasRecordings: Bool? // swiftlint:disable:this discouraged_optional_boolean
     var openRecordingID: Int64?
     /// Counts the finished writes of a recording's screen. One can finish after
@@ -200,7 +201,22 @@ final class RecordingSearchModel {
             guard number == searchNumber else { return }
             Self.log.error("search failed: \(error.localizedDescription)")
             state = .failed
+            forgetNoRecordings()
         }
+    }
+
+    /// "No recordings" may be old: says nothing of them until they are read again.
+    func rereadIfEmpty() {
+        guard hasRecordings == false else { return }
+        forgetNoRecordings()
+        if sections.isEmpty { state = .loading }
+        startSearch()
+    }
+
+    private func forgetNoRecordings() {
+        guard hasRecordings == false else { return }
+        hasRecordings = nil
+        needsArchive = true
     }
 
     private func archiveDidLoad(_ loaded: RecordingArchive) {
