@@ -112,7 +112,7 @@ var aiCmd = &cobra.Command{
 var aiQueryCmd = &cobra.Command{
 	Use:   "query",
 	Short: "Stream an AI query through the configured provider",
-	Long:  "Sends a prompt to the configured AI provider (Claude or Codex) and streams the response as JSON lines. Intended for programmatic use by the desktop app.",
+	Long:  "Sends a prompt to the configured AI provider (" + providers.Names(func(providers.Provider) bool { return true }) + ") and streams the response as JSON lines. Intended for programmatic use by the desktop app.",
 	Args:  cobra.MaximumNArgs(1),
 	RunE:  runAIQuery,
 }
@@ -591,7 +591,8 @@ func runAIQuery(cmd *cobra.Command, args []string) error {
 		// answer (spec 2026-11-05 §3.3, read_folder none). A routed query
 		// checks the provider it selects (toolRouteProvider).
 		return refuseQuery(enc, providers.CapabilityError(cfg.AI.Provider, providers.ReviewReadonly,
-			fmt.Errorf("--read-folder: the %s provider has no file tools, so it cannot read the folder; use Claude or Codex for questions about code", cfg.AI.Provider)))
+			fmt.Errorf("--read-folder: the %s provider has no file tools, so it cannot read the folder; use %s for questions about code", cfg.AI.Provider,
+				providers.Names(func(p providers.Provider) bool { return p.Caps.ReadsFolder() }))))
 	}
 
 	ctx, err = queryContext(ctx, aiFlagPurpose)

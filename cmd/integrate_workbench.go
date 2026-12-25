@@ -696,10 +696,14 @@ func runWorkbenchStatus(ctx context.Context, w io.Writer, p *db.Workbench, asJSO
 		parts[i].RepairArgv = integrateRepairArgv(harness.ID(parts[i].ID), p.ID)
 	}
 	if asJSON {
+		agents := statusParts(codexCtx, st, parts...)
+		if err := codexCtx.Err(); err != nil {
+			return fmt.Errorf("reading the agents' status: %w", err) // a signal: the lookups said nothing
+		}
 		enc := json.NewEncoder(w)
 		enc.SetIndent("", "  ")
 		return enc.Encode(workbenchStatusJSON{
-			Agents:      statusParts(ctx, st, parts...),
+			Agents:      agents,
 			WorkbenchID: p.ID, Folder: p.FolderPath,
 			Skill: string(st.Skill.State), SkillPath: st.Skill.Path,
 			Hook: st.Hook, StopHook: st.StopHook, MCP: st.MCP, ClaudeFound: st.CLIFound,

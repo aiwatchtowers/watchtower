@@ -251,6 +251,12 @@ func TestCopilotRecordRules(t *testing.T) {
 	drop := func(home func(recordHomes) string) func(*testing.T, recordHomes) {
 		return func(t *testing.T, h recordHomes) { require.NoError(t, os.RemoveAll(home(h))) }
 	}
+	recreate := func(home func(recordHomes) string) func(*testing.T, recordHomes) {
+		return func(t *testing.T, h recordHomes) {
+			drop(home)(t, h)
+			require.NoError(t, os.MkdirAll(filepath.Join(home(h), "session-state"), 0o700))
+		}
+	}
 	noAnswer := func(recordHomes) string { return "no answer" }
 	type home = func(recordHomes) string
 	for name, c := range map[string]struct {
@@ -275,9 +281,14 @@ func TestCopilotRecordRules(t *testing.T) {
 		"moved along":             {inA, hold(inA, inB), inB, inB, "both", inB, false, false},
 		"moved, the old one gone": {inA, func(t *testing.T, h recordHomes) { hold(inB)(t, h); drop(inA)(t, h) }, inB, inB, "both", inB, false, false},
 		"moved to the default":    {inA, hold(inUser), none, inUser, "", inUser, false, false},
-		// A record, and the session is really new.
-		"never ran":            {inA, func(t *testing.T, h recordHomes) { holdSession(t, h.a, otherSID) }, inB, inB, "both", inB, true, false},
-		"never ran, unchanged": {inA, func(t *testing.T, h recordHomes) { holdSession(t, h.a, otherSID) }, inA, inA, "both", inA, true, true},
+		// A record, and no session: a launch that failed before its first turn
+		// looks like a home that was lost and made again, empty or used since.
+		"not seen, changed":           {inA, func(t *testing.T, h recordHomes) { holdSession(t, h.a, otherSID) }, inB, inA, "both", inA, false, false},
+		"not seen, unchanged":         {inA, func(t *testing.T, h recordHomes) { holdSession(t, h.a, otherSID) }, inA, inA, "both", inA, false, false},
+		"recreated empty, changed":    {inA, recreate(inA), inB, inA, "both", inA, false, false},
+		"recreated empty, unchanged":  {inA, recreate(inA), inA, inA, "both", inA, false, false},
+		"default recreated empty":     {inUser, recreate(inUser), none, inUser, "both", inUser, false, false},
+		"default recreated, variable": {inUser, recreate(inUser), inB, inUser, "both", inUser, false, false},
 		// A record, anything else.
 		"unchanged":                              {inA, hold(inA), inA, inA, "both", inA, false, false},
 		"variable changed":                       {inA, hold(inA), inB, inA, "both", inA, false, false},
@@ -293,7 +304,7 @@ func TestCopilotRecordRules(t *testing.T) {
 		"no answer, default record":              {inUser, hold(inUser), noAnswer, inUser, "both", inUser, false, false},
 		"no answer, default record, not seen":    {inUser, nothing, noAnswer, inUser, "both", inUser, false, false},
 		"no answer, the session is in the guess": {inA, hold(inUser), noAnswer, inA, "both", inA, false, false},
-		"never ran, but the choice is missing": {inA, func(t *testing.T, h recordHomes) {
+		"not seen, and the choice is missing": {inA, func(t *testing.T, h recordHomes) {
 			holdSession(t, h.a, otherSID)
 			drop(inB)(t, h)
 		}, inB, inA, "both", inA, false, false},
@@ -380,6 +391,28 @@ func TestCopilotNewIDTakesTheRecordedHome(t *testing.T) {
 	holdSession(t, home, otherSID)
 	assert.Equal(t, home, adapter{}.Home(e))
 	assert.Equal(t, home, recordedHome(dir, otherSID))
+}
+
+// The conversations of a row read the folder of launch files once, however
+// many of its ids have no record of their own.
+func TestCopilotConversationsReadTheRecordsOnce(t *testing.T) {
+	ownHomes(t)
+	d := db.OpenTestDB(t)
+	res, err := d.Exec(`INSERT INTO terminal_sessions (kind, title, folder_path, agent_session_id)
+		VALUES ('copilot', 's', ?, ?)`, t.TempDir(), sid)
+	require.NoError(t, err)
+	row, err := res.LastInsertId()
+	require.NoError(t, err)
+	_, err = d.Exec(`INSERT INTO terminal_session_agent_sessions (terminal_session_id, agent_session_id, first_seen_at)
+		VALUES (?, ?, '2026-01-01T00:00:00Z')`, row, otherSID)
+	require.NoError(t, err)
+	reads, prev := 0, readLaunchDir
+	readLaunchDir = func(dir string) ([]os.DirEntry, error) { reads++; return prev(dir) }
+	t.Cleanup(func() { readLaunchDir = prev })
+	all, err := adapter{}.AllConversations(context.Background(), d, row, "", "", harness.Env{LaunchDir: t.TempDir()})
+	require.NoError(t, err)
+	assert.Len(t, all, 2)
+	assert.Equal(t, 1, reads)
 }
 
 // A pipe or a link in the place of a launch file is no record, and no reader

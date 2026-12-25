@@ -11,6 +11,7 @@ import (
 	"os"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"watchtower/internal/db"
@@ -191,10 +192,14 @@ func conversations(d *db.DB, rowID int64, storedPath string, e harness.Env) ([]s
 	if err != nil {
 		return nil, err //nolint:wrapcheck // the db package names the read
 	}
+	homes := sync.OnceValue(func() []string { // one read of the folder for all ids
+		homes, _ := recordedHomes(e.LaunchDir) // unreadable: no record
+		return homes
+	})
 	var all []sessionfeed.Conversation
 	for _, l := range ledger {
 		e.Session = l.AgentSessionID
-		path, _ := LocateEvents(homeDir(e), e.Session, storedPath)
+		path, _ := LocateEvents(homeDirIn(e, homes), e.Session, storedPath)
 		all = append(all, sessionfeed.Conversation{AgentSessionID: e.Session, Path: path, Harness: ID})
 	}
 	return all, nil

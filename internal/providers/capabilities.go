@@ -41,10 +41,14 @@ func RunsChild(id string) bool {
 
 // ChildNames is the display names of the providers that run an MCP child
 // (RunsChild), as text: "A, B or C".
-func ChildNames() string {
+func ChildNames() string { return Names(func(p Provider) bool { return p.Kind == "cli" }) }
+
+// Names is the display names of the providers keep holds for, as text: "A,
+// B or C".
+func Names(keep func(Provider) bool) string {
 	var names []string
 	for _, p := range rows() {
-		if p.Kind == "cli" {
+		if keep(p) {
 			names = append(names, p.DisplayName)
 		}
 	}

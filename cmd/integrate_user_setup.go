@@ -86,6 +86,9 @@ func userSetupConfig() (*config.Config, error) {
 	}
 	if flagWorkspace != "" {
 		cfg.ActiveWorkspace = flagWorkspace
+		if err := cfg.ValidateWorkspace(); err != nil { // it becomes a path
+			return nil, err //nolint:wrapcheck // names the workspace
+		}
 	}
 	return cfg, nil
 }

@@ -317,6 +317,15 @@ func TestIntegrateUserSetup(t *testing.T) {
 	require.Error(t, err)
 	assert.FileExists(t, other)
 
+	origWorkspace := flagWorkspace
+	t.Cleanup(func() { flagWorkspace = origWorkspace })
+	flagWorkspace = "../acme"
+	for _, args := range [][]string{{"--agent", "copilot"}, {"--agent", "copilot", "--remove"}} {
+		_, err = runUserSetup(t, args...)
+		require.ErrorContains(t, err, "invalid workspace name")
+	}
+	flagWorkspace = origWorkspace
+
 	_, err = runUserSetup(t, "--agent", "gemini")
 	require.ErrorContains(t, err, "unknown --agent")
 }

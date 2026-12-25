@@ -24,17 +24,17 @@ const (
 // the old file or the whole new one, never a part. A failed write or rename
 // removes the temp file and leaves the old one as it was.
 func writeAtomic(path string, data []byte) error {
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return fmt.Errorf("copilot: creating %s: %w", filepath.Dir(path), err)
+	}
 	return publish(path, data, func(tmp, path string) error { return renameFile(tmp, path) })
 }
 
 // publish writes data to a temp file beside path (tempPattern) and lets
-// place put it at path; the temp file is gone after, whatever place did.
+// place put it at path; the temp file is gone after, whatever place did. It
+// makes no folder: a missing one is fs.ErrNotExist.
 func publish(path string, data []byte, place func(tmp, path string) error) error {
-	dir := filepath.Dir(path)
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return fmt.Errorf("copilot: creating %s: %w", dir, err)
-	}
-	f, err := os.CreateTemp(dir, tempPrefix+filepath.Base(path)+".*"+tempSuffix)
+	f, err := os.CreateTemp(filepath.Dir(path), tempPrefix+filepath.Base(path)+".*"+tempSuffix)
 	if err != nil {
 		return fmt.Errorf("copilot: writing %s: %w", path, err)
 	}

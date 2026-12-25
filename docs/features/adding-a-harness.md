@@ -82,7 +82,8 @@ change beyond its capability row.
    under a name of your own, since a child session would take the agent's
    own variable for the owner's choice; a lookup with no answer changes
    nothing; a home that is not there is not created, and proves nothing
-   about the session. An agent that signs commits states its
+   about the session; a session with a record is never `NeverRan`, since
+   its home may be an empty one made again. An agent that signs commits states its
    trailer's address (`harness.CommitCoAuthor`), and its command name
    (`Setup.LoginArgv` or the launch recipe) keeps cleanup from ending its
    processes. Until the launch is built the
