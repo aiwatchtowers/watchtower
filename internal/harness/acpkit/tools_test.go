@@ -108,8 +108,10 @@ func update(status string) string {
 }
 
 const (
-	starts = `{"sessionUpdate":"tool_call","toolCallId":"1","name":"t","title":"private","status":"pending"}`
-	output = `{"sessionUpdate":"tool_call_update","toolCallId":"1","status":"in_progress","rawOutput":{"a":"private"}}`
+	starts  = `{"sessionUpdate":"tool_call","toolCallId":"1","name":"t","title":"private","status":"pending"}`
+	output  = `{"sessionUpdate":"tool_call_update","toolCallId":"1","status":"in_progress","rawOutput":{"a":"private"}}`
+	result  = `{"sessionUpdate":"tool_call_update","toolCallId":"1","status":"in_progress","content":[{"type":"content","content":{"type":"text","text":"private"}}]}`
+	preview = `{"sessionUpdate":"tool_call_update","toolCallId":"1","status":"in_progress","content":[{"type":"diff","path":"/a","oldText":"b","newText":"c"}]}`
 )
 
 // With Spec.MustAsk a call that ran, and was not allowed, kills the agent.
@@ -139,6 +141,9 @@ func TestACPKitMustAsk(t *testing.T) {
 		"rejected":                   {no, turn(starts, update("in_progress"), asks(901, "s"), update("failed"))},
 		"failed before it could ask": {yes, turn(starts, update("failed"))},
 		"the id again, asked again":  {yes, turn(starts, asks(901, "s"), update("completed"), starts, asks(902, "s"), update("completed"))},
+		"a preview of what it asks":  {yes, turn(starts, preview, asks(901, "s"), result, update("completed"))},
+		"no result yet":              {yes, turn(starts, `{"sessionUpdate":"tool_call_update","toolCallId":"1","status":"in_progress","content":[]}`, asks(901, "s"), update("completed"))},
+		"failed, then asked again":   {yes, turn(starts, asks(901, "s"), update("failed"), update("failed"), starts, asks(902, "s"), update("completed"))},
 		"rejected, then asked again": {secondTime(), turn(starts, asks(901, "s"), asks(902, "s"), update("completed"))},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -155,6 +160,10 @@ func TestACPKitMustAsk(t *testing.T) {
 	}{
 		"completed":                {yes, turn(starts, update("in_progress"), update("completed"))},
 		"output":                   {yes, turn(starts, output)},
+		"output as content":        {yes, turn(starts, result)},
+		"allowed, then rejected":   {firstTime(), turn(starts, asks(901, "s"), asks(902, "s"), update("completed"))},
+		"failed, and run":          {yes, turn(starts, asks(901, "s"), update("failed"), update("completed"))},
+		"failed, the id not asked": {yes, turn(starts, asks(901, "s"), update("failed"), update("in_progress"), result)},
 		"born completed":           {yes, turn(`{"sessionUpdate":"tool_call","toolCallId":"1","name":"t","status":"completed"}`)},
 		"no id":                    {yes, turn(`{"sessionUpdate":"tool_call","name":"t","status":"completed"}`)},
 		"a status that is no text": {yes, turn(`{"sessionUpdate":"tool_call_update","toolCallId":"1","status":["completed"]}`)},
@@ -180,6 +189,12 @@ func TestACPKitMustAsk(t *testing.T) {
 			wantOneLine(t, text, "tool")
 		})
 	}
+}
+
+// firstTime is a gate that allows once and then rejects.
+func firstTime() gateFunc {
+	n := 0
+	return func(context.Context, PermissionRequest) (bool, error) { n++; return n == 1, nil }
 }
 
 // secondTime is a gate that rejects once and then allows.

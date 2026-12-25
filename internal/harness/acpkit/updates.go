@@ -55,6 +55,29 @@ type Result struct {
 	UsageUpdate json.RawMessage
 }
 
+// StepKind is what a Step tells of.
+type StepKind int
+
+const (
+	// StepMessage is a piece of a message or of a thought, also an empty one.
+	// ID is its messageId as the agent sent it, "" when it gave none.
+	StepMessage StepKind = iota
+	// StepAnnounced is the first word of a tool call: it may still wait.
+	StepAnnounced
+	// StepStarted is a tool call that left "pending".
+	StepStarted
+	// StepEnded is a tool call that completed or failed.
+	StepEnded
+)
+
+// Step is a sign of how far a turn is that a StreamChunk has no place for. ID
+// is the call's for a tool. Calls the kit closes itself, because the turn is
+// over, make none.
+type Step struct {
+	Kind StepKind
+	ID   string
+}
+
 // turn is one Prompt's inbox, under Conn.mu. The pump puts an update here in
 // wire order and never waits for the consumer. It is open from the moment the
 // request is written until the pump sees the answer. An update names only its
@@ -138,7 +161,7 @@ func (s *Session) Prompt(ctx context.Context, blocks []ContentBlock, out chan<- 
 	}()
 
 	var (
-		st        = translator{ignore: func() { c.ignored.Add(1) }}
+		st        = translator{ignore: func() { c.ignored.Add(1) }, watch: s.Watch}
 		ctxDone   = ctx.Done()
 		lifeDone  = c.life.Done()
 		answering = returned       // nil once the request is over
@@ -461,11 +484,18 @@ type translator struct {
 	chunks []ai.StreamChunk // not sent yet
 	usage  json.RawMessage
 	ignore func()
+	watch  func(Step) // nil: nobody asks
 
 	calls   []*toolCall
 	shown   bool   // text of the turn went out
 	message string // the message it belongs to
 	apart   bool   // a tool call came since
+}
+
+func (t *translator) step(kind StepKind, id string) {
+	if t.watch != nil {
+		t.watch(Step{Kind: kind, ID: id})
+	}
 }
 
 func (t *translator) update(raw json.RawMessage) {
@@ -481,12 +511,15 @@ func (t *translator) update(raw json.RawMessage) {
 			t.ignore()
 			return
 		}
+		t.step(StepMessage, u.MessageID)
 		t.text(u.MessageID, c.Text)
 	case "tool_call", "tool_call_update":
 		t.tool(u)
 	case "usage_update":
 		t.usage = raw
-	case "agent_thought_chunk", "plan", "user_message_chunk", "available_commands_update",
+	case "agent_thought_chunk":
+		t.step(StepMessage, u.MessageID)
+	case "plan", "user_message_chunk", "available_commands_update",
 		"config_option_update", "current_mode_update", "session_info_update":
 		// Known, and nothing for a StreamChunk.
 	default:
@@ -518,6 +551,7 @@ func (t *translator) tool(u sessionUpdate) {
 	if i < 0 {
 		i = len(t.calls)
 		t.calls = append(t.calls, &toolCall{id: u.ToolCallID})
+		t.step(StepAnnounced, u.ToolCallID)
 	}
 	c := t.calls[i]
 	if u.Name != "" {
@@ -537,8 +571,12 @@ func (t *translator) tool(u sessionUpdate) {
 	}
 	switch u.Status {
 	case "in_progress":
+		if !c.started {
+			t.step(StepStarted, c.id)
+		}
 		t.start(c)
 	case "completed", "failed":
+		t.step(StepEnded, c.id)
 		t.end(c, u.Status == "completed", c.result())
 	}
 }

@@ -483,25 +483,63 @@ func TestOpenCodeMaxTurns(t *testing.T) {
 	}
 }
 
+// OpenCode announces the calls of one message and then runs them one by one:
+// that is one model turn, however many calls it has.
+func TestOpenCodeMaxTurns_ManyToolsOfOneMessage(t *testing.T) {
+	var b strings.Builder
+	update := func(id, rest string) {
+		b.WriteString(`{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"ses_1","update":{"toolCallId":"` + id + `",` + rest + `}}}` + "\n")
+	}
+	for i := range 13 {
+		update("t"+strconv.Itoa(i), `"sessionUpdate":"tool_call","name":"watchtower_list_targets","title":"x","status":"pending"`)
+	}
+	for i := range 13 {
+		update("t"+strconv.Itoa(i), `"sessionUpdate":"tool_call_update","status":"in_progress"`)
+		update("t"+strconv.Itoa(i), `"sessionUpdate":"tool_call_update","status":"completed"`)
+	}
+	c := scripted(t, map[string]string{"session/prompt": b.String() + stops("end_turn")}).client(t, "", "x.db")
+	c.SetMaxTurns(2)
+	text, _, err := c.QuerySync(t.Context(), "", "hi", "")
+	require.NoError(t, err)
+	assert.Equal(t, "Hello", text)
+}
+
 func TestOpenCodeTurnLimit(t *testing.T) {
-	text := ai.StreamChunk{Text: "x"}
-	start := ai.StreamChunk{Tool: &ai.ToolEvent{ID: "a"}}
-	end := ai.StreamChunk{Tool: &ai.ToolEvent{ID: "a", Done: true}}
-	boundary := ai.StreamChunk{ToolBoundary: true}
+	text := acpkit.Step{Kind: acpkit.StepMessage}
+	message := func(id string) acpkit.Step { return acpkit.Step{Kind: acpkit.StepMessage, ID: id} }
+	thought := func(id string) acpkit.Step { return message(id + ":reasoning:0") }
+	announce := func(id string) acpkit.Step { return acpkit.Step{Kind: acpkit.StepAnnounced, ID: id} }
+	start := func(id string) acpkit.Step { return acpkit.Step{Kind: acpkit.StepStarted, ID: id} }
+	end := func(id string) acpkit.Step { return acpkit.Step{Kind: acpkit.StepEnded, ID: id} }
 	for name, tc := range map[string]struct {
-		chunks []ai.StreamChunk
-		want   int
+		steps []acpkit.Step
+		want  int
 	}{
-		"text":                    {[]ai.StreamChunk{text, text}, 1},
-		"text, then its tool":     {[]ai.StreamChunk{text, boundary, start, end}, 1},
-		"the answer after a tool": {[]ai.StreamChunk{boundary, start, end, text}, 2},
-		"two tools of one turn":   {[]ai.StreamChunk{start, start, end, end, text}, 2},
-		"text while a tool runs":  {[]ai.StreamChunk{start, start, end, text, end, text}, 2},
-		"tools one after another": {[]ai.StreamChunk{start, end, start, end}, 2},
+		"text":                    {[]acpkit.Step{text, text}, 1},
+		"text, then its tool":     {[]acpkit.Step{text, announce("a"), start("a"), end("a")}, 1},
+		"the answer after a tool": {[]acpkit.Step{announce("a"), start("a"), end("a"), text}, 2},
+		"text while a tool runs": {[]acpkit.Step{
+			announce("a"), start("a"), announce("b"), start("b"), end("a"), text, end("b"), text,
+		}, 2},
+		"tools one after another": {[]acpkit.Step{announce("a"), start("a"), end("a"), announce("b"), start("b"), end("b")}, 2},
+		"announced together, run in sequence": {[]acpkit.Step{
+			announce("a"), announce("b"), announce("c"), start("a"), end("a"), start("b"), end("b"), start("c"), end("c"),
+		}, 1},
+		"the same, then the answer": {[]acpkit.Step{
+			thought("1"), announce("a"), announce("b"), announce("c"), end("a"), end("b"), end("c"), message("2"), message("2"),
+		}, 2},
+		"a tool for each message": {[]acpkit.Step{
+			message("1"), announce("a"), end("a"), message("2"), announce("b"), end("b"), message("3"),
+		}, 3},
+		"messages without a tool":          {[]acpkit.Step{message("1"), message("2")}, 2},
+		"a thought, then its text":         {[]acpkit.Step{thought("1"), thought("1"), message("1")}, 1},
+		"a tool ahead of its own text":     {[]acpkit.Step{announce("a"), message("1"), end("a"), message("2")}, 2},
+		"a tool turn between two messages": {[]acpkit.Step{message("1"), announce("a"), end("a"), announce("b"), end("b"), message("2")}, 3},
+		"a call that never ran":            {[]acpkit.Step{announce("a"), announce("b"), end("a"), message("2")}, 2},
 	} {
 		var l turnLimit
-		for _, c := range tc.chunks {
-			assert.False(t, l.passed(c), "%s: 0 is no limit", name)
+		for _, s := range tc.steps {
+			assert.False(t, l.passed(s), "%s: 0 is no limit", name)
 		}
 		assert.Equal(t, tc.want, l.turns, name)
 	}

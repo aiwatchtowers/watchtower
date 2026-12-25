@@ -82,6 +82,9 @@ type Spec struct {
 	// MustAsk is for an agent that has to ask before it runs any tool: one
 	// that tells of a call that ran (it completed, or has output) without an
 	// allow of Gate for its id is killed as with Tools, again a second line.
+	// The last answer about an id counts, and "failed" ends its allow.
+	// Output is rawOutput, or content of a call that is not "pending"; a diff
+	// is none, it can be the preview of an edit that asks.
 	// "in_progress" is no sign of it: an agent can say so while it asks. Nor
 	// is "failed": a call that was rejected or had a bad input ends so too, and
 	// the kit cannot tell it from one that ran unasked and failed.
@@ -407,6 +410,10 @@ func (c *Conn) supervise(readers *sync.WaitGroup) {
 	// yet keeps it from going to somebody else: signal first.
 	c.signalGroup(c.cmd.Process.Pid)
 	<-exited
+	// Again: on macOS the first can miss a child that is being forked at that
+	// moment. A process of the group that itself forks right now can still get
+	// one past this; after the reap nobody may be signalled any more.
+	c.signalGroup(c.cmd.Process.Pid)
 	c.state, _ = c.cmd.Process.Wait()
 	c.stdin.Close()
 
@@ -563,11 +570,35 @@ type callKey struct{ session, call string }
 // toolUse is what an update or a permission request says of a tool call. The
 // fields that decide are raw: a value of another type is no missing one.
 type toolUse struct {
-	Kind   json.RawMessage `json:"sessionUpdate"`
-	ID     string          `json:"toolCallId"`
-	Name   json.RawMessage `json:"name"`
-	Status json.RawMessage `json:"status"`
-	Output json.RawMessage `json:"rawOutput"`
+	Kind    json.RawMessage `json:"sessionUpdate"`
+	ID      string          `json:"toolCallId"`
+	Name    json.RawMessage `json:"name"`
+	Status  json.RawMessage `json:"status"`
+	Output  json.RawMessage `json:"rawOutput"`
+	Content json.RawMessage `json:"content"`
+}
+
+// hasResult reports whether an update with that status shows what the call
+// gave (Spec.MustAsk). A new call without a status is pending.
+func (u toolUse) hasResult(kind, status string) bool {
+	switch {
+	case given(u.Output):
+		return true
+	case !given(u.Content), status == "pending", status == "" && kind == "tool_call":
+		return false
+	}
+	var parts []struct {
+		Type string `json:"type"`
+	}
+	if json.Unmarshal(u.Content, &parts) != nil {
+		return true
+	}
+	for _, p := range parts {
+		if p.Type != "diff" {
+			return true
+		}
+	}
+	return false
 }
 
 // textOf is the value of a field that is a string or not there ("").
@@ -641,7 +672,11 @@ func (c *Conn) mayRun(key callKey, kind string, use toolUse) bool {
 		delete(c.granted, key)
 		granted = false
 	}
-	if kind == "" || status != "completed" && (status == "failed" || !given(use.Output)) {
+	if status == "failed" && kind != "" {
+		delete(c.granted, key)
+		return true
+	}
+	if kind == "" || status != "completed" && !use.hasResult(kind, status) {
 		return true
 	}
 	if granted && status == "completed" {

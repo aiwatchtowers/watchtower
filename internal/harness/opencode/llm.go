@@ -278,34 +278,63 @@ func promptBlocks(system, user string, images []string) ([]acpkit.ContentBlock, 
 	return blocks, nil
 }
 
-// turnLimit counts the model turns of a call in its stream; ACP tells none.
-// Tools started before all earlier ones returned are of one model turn; the
-// first text or tool behind a returned one is of the next. Tools of one turn
-// that run one after the other count as more, so it may stop a call early,
-// never late.
+// turnLimit counts the model turns of a call by its steps; ACP tells none. A
+// message and its thoughts carry one id, so an unseen id is a new turn. A tool
+// carries none and belongs to the turn that announced it, however late it runs:
+// one announced behind a returned tool, with no new id since, is of the next.
+// The same holds for a message without an id. Tools of one turn that are
+// announced one after the other, each behind the return of the last, count as
+// more, so it may stop a call early, never late.
 type turnLimit struct {
 	max      int
 	turns    int
-	open     int
-	returned bool
+	seen     map[string]bool // message ids
+	named    bool            // the turn has its id
+	running  map[string]bool // tools that started and did not return
+	returned bool            // a tool of the turn did
 }
 
-// passed counts c and reports whether the call is over its limit.
-func (l *turnLimit) passed(c ai.StreamChunk) bool {
-	start := c.Tool != nil && !c.Tool.Done
-	if start || c.Text != "" {
-		if l.turns == 0 || l.returned && l.open == 0 {
-			l.turns, l.returned = l.turns+1, false
-		}
+func (l *turnLimit) next(named bool) {
+	l.turns, l.named, l.returned = l.turns+1, named, false
+}
+
+// passed counts s and reports whether the call is over its limit.
+func (l *turnLimit) passed(s acpkit.Step) bool {
+	if l.seen == nil {
+		l.seen, l.running = map[string]bool{}, map[string]bool{}
 	}
-	switch {
-	case start:
-		l.open++
-	case c.Tool != nil:
-		l.open, l.returned = max(l.open-1, 0), true
+	behind := l.turns == 0 || l.returned && len(l.running) == 0
+	switch s.Kind {
+	case acpkit.StepMessage:
+		id, _, _ := strings.Cut(s.ID, thoughtMark)
+		switch {
+		case id == "":
+			if behind {
+				l.next(false)
+			}
+		case l.seen[id]:
+		case l.turns > 0 && !l.named && !l.returned: // the id of the turn that is on
+			l.named = true
+		default:
+			l.next(true)
+		}
+		l.seen[id] = true
+	case acpkit.StepAnnounced:
+		if behind {
+			l.next(false)
+		}
+	case acpkit.StepStarted:
+		l.running[s.ID] = true
+	case acpkit.StepEnded:
+		delete(l.running, s.ID)
+		l.returned = true
 	}
 	return l.max > 0 && l.turns > l.max
 }
+
+// thoughtMark follows the message's id in the id of its thoughts (captures
+// L0-1, L0-8, L0-9).
+const thoughtMark = ":reasoning:"
 
 // answer collects a turn's text.
 type answer struct {
@@ -323,13 +352,28 @@ func (a *answer) add(c ai.StreamChunk) {
 	a.last.WriteString(c.Text)
 }
 
-// stream is prompt with each chunk given to each.
-func (a *agent) stream(ctx context.Context, blocks []acpkit.ContentBlock, each func(ai.StreamChunk)) (turnResult, error) {
-	chunks := make(chan ai.StreamChunk)
+// stream is prompt with each chunk given to each and each step to step, both
+// from one goroutine and in the order they came.
+func (a *agent) stream(ctx context.Context, blocks []acpkit.ContentBlock, step func(acpkit.Step), each func(ai.StreamChunk)) (turnResult, error) {
+	chunks, steps := make(chan ai.StreamChunk), make(chan acpkit.Step)
+	a.session.Watch = func(s acpkit.Step) {
+		select {
+		case steps <- s:
+		case <-ctx.Done(): // nothing is counted any more
+		}
+	}
 	var reader sync.WaitGroup
 	reader.Go(func() {
-		for c := range chunks {
-			each(c)
+		for {
+			select {
+			case s := <-steps:
+				step(s)
+			case c, ok := <-chunks:
+				if !ok {
+					return
+				}
+				each(c)
+			}
 		}
 	})
 	res, err := a.prompt(ctx, blocks, chunks)
@@ -362,9 +406,12 @@ func (a *agent) turn(ctx context.Context, r turnRequest, start time.Time, blocks
 	limit, over := turnLimit{max: r.maxTurns}, false
 	limited, stop := context.WithCancel(ctx)
 	defer stop()
-	res, err := a.stream(limited, blocks, func(c ai.StreamChunk) {
-		if over = over || limit.passed(c); over {
+	res, err := a.stream(limited, blocks, func(s acpkit.Step) {
+		if over = over || limit.passed(s); over {
 			stop()
+		}
+	}, func(c ai.StreamChunk) {
+		if over {
 			return
 		}
 		got.add(c)

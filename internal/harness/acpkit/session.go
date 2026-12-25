@@ -32,6 +32,11 @@ type Session struct {
 	// done: the one asked for, else the agent's own default. "" when the
 	// agent offers no model option.
 	Model string
+	// Watch, when set before a Prompt, is told of each Step of its turn, in
+	// the order the agent sent them, from the goroutine of Prompt: ahead of
+	// the chunks of the same update and behind all earlier ones. Prompt waits
+	// for it, so it must return soon once the ctx of Prompt is over.
+	Watch func(Step)
 
 	conn *Conn
 }

@@ -533,6 +533,37 @@ func TestACPKitSignalsBeforeReaping(t *testing.T) {
 	}
 }
 
+// A child that the first signal misses, as macOS can for one that is being
+// forked, gets the second: when the leader is dead and before it is reaped.
+func TestACPKitGroupSignalledTwice(t *testing.T) {
+	w := newWatch(t)
+	s := w.spec("child")
+	c := newConn(s)
+	kill, signals := c.signalGroup, 0
+	c.signalGroup = func(pid int) {
+		signals++
+		if c.state != nil {
+			t.Error("the group was signalled after its leader was reaped")
+		}
+		if signals == 1 {
+			_ = syscall.Kill(pid, syscall.SIGKILL) // the leader alone
+			return
+		}
+		if err := waitExit(pid); err != nil {
+			t.Errorf("the second signal came with the leader reaped: %v", err)
+		}
+		kill(pid)
+	}
+	if err := c.run(t.Context(), s); err != nil {
+		t.Fatal(err)
+	}
+	_ = c.Close()
+	w.gone()
+	if signals != 2 {
+		t.Errorf("%d signals, want 2", signals)
+	}
+}
+
 // Nothing runs on our side after a SIGKILL of this process: the agent sees
 // its stdin end and leaves.
 func TestACPKitHostKilled(t *testing.T) {
