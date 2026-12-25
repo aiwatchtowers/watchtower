@@ -516,6 +516,87 @@ func TestAILocalSet_CloudWithAnotherProvider(t *testing.T) {
 	}
 }
 
+// The daemon may run without the terminal's environment, and the other way
+// round: sending is promised only if it holds for both.
+func TestAILocalSet_CloudJudgesTheFileAndTheEnvironment(t *testing.T) {
+	const line = "Saved.\n" + sendingNeedsClaudeOrCodex
+	for name, tc := range map[string]struct {
+		file, env string
+		allowed   []any
+		want      string // "" is the organization's refusal
+	}{
+		"file ollama, env claude":              {"ollama", "claude", nil, line},
+		"file claude, env ollama":              {"claude", "ollama", nil, line},
+		"file claude, env codex":               {"claude", "codex", nil, "Saved.\n" + canLeave("Slack")},
+		"file forbidden, env allowed":          {"claude", "codex", []any{"ollama", "codex"}, ""},
+		"file allowed, env forbidden":          {"codex", "claude", []any{"ollama", "codex"}, ""},
+		"both forbidden":                       {"claude", "codex", []any{"ollama"}, ""},
+		"file ollama, env claude is forbidden": {"ollama", "claude", []any{"ollama"}, ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			aiLocalFixture(t, "  provider: "+tc.file+"\n"+section(true, "slack"))
+			t.Setenv("WATCHTOWER_AI_PROVIDER", tc.env)
+			if tc.allowed != nil {
+				policytest.Set(t, map[string]any{policy.KeyAllowedAIProviders: tc.allowed})
+			}
+			before := fileText(t)
+			out, err := runAILocal(t, "set", "--when-unavailable", "cloud")
+			if tc.want == "" {
+				require.EqualError(t, err, managedByOrganization)
+				assert.Equal(t, before, fileText(t))
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, out)
+		})
+	}
+	t.Run("the file names nobody", func(t *testing.T) {
+		aiLocalFixture(t, "  provider: nobody\n"+section(true, "slack"))
+		t.Setenv("WATCHTOWER_AI_PROVIDER", "claude")
+		before := fileText(t)
+		_, err := runAILocal(t, "set", "--when-unavailable", "cloud")
+		require.ErrorContains(t, err, "nobody")
+		assert.Equal(t, before, fileText(t))
+	})
+}
+
+// While the file was damaged nothing was sent, so a repair does not start it.
+func TestAILocalSet_ARepairDoesNotSwitchSendingOn(t *testing.T) {
+	const on = "  local_only:\n    enabled: true\n    model: qwen\n"
+	const ticked = on + "    sources: [slack]\n"
+	const all = "Slack, Email and Meetings"
+	for name, tc := range map[string]struct {
+		ai, root string // YAML under "ai:" and after it
+		repair   string
+		sources  string // the ticked ones after the repair
+	}{
+		"the list of sources is lost": {on + "    when_unavailable: cloud\n", "", "--on-battery=true", all},
+		"a dotted choice":             {ticked, "ai.local_only.when_unavailable: cloud\n", "--enabled=true", "Slack"},
+		"a dotted switch":             {ticked + "    when_unavailable: cloud\n", "ai.local_only.enabled: true\n", "--enabled=true", "Slack"},
+		"the choice twice":            {ticked + "    when_unavailable: cloud\n    When_Unavailable: cloud\n", "", "--enabled=true", "Slack"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			damage := func(t *testing.T) {
+				_, path := aiLocalFixture(t, tc.ai)
+				localOllama(t, "OK")
+				require.NoError(t, os.WriteFile(path, []byte(fileText(t)+tc.root), 0o600))
+			}
+			damage(t)
+			out, err := runAILocal(t, "set", tc.repair)
+			require.NoError(t, err)
+			assert.Equal(t, "Saved.\n", out)
+			assert.True(t, savedLocalOnly(t).Covers("slack"))
+			assert.False(t, savedLocalOnly(t).SendsWhenUnavailable())
+
+			damage(t)
+			out, err = runAILocal(t, "set", tc.repair, "--when-unavailable", "cloud")
+			require.NoError(t, err)
+			assert.Equal(t, "Saved.\n"+canLeave(tc.sources), out)
+			assert.True(t, savedLocalOnly(t).SendsWhenUnavailable())
+		})
+	}
+}
+
 // The file changes after it was read, while the server is asked.
 func TestAILocalSet_TheChoiceIsNotSavedOverAnotherWrite(t *testing.T) {
 	aiLocalFixture(t, section(false, "slack"))

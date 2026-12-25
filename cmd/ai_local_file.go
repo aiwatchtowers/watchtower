@@ -64,6 +64,9 @@ func readLocalOnlyFile(path string) (localOnlyFile, error) {
 	if f.lost && len(f.kept.Sources) == 0 {
 		f.kept.Sources = everythingHeld().Sources
 	}
+	if f.refused || f.lost {
+		f.kept.WhenUnavailable = "" // it sent nothing, and a repair must not start that
+	}
 	return f, nil
 }
 

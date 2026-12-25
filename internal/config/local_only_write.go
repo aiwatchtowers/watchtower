@@ -46,12 +46,12 @@ func SaveLocalOnly(path string, read, next []byte, last func() error) error {
 
 // RewriteLocalOnly returns a config.yaml's bytes with c as ai.local_only, in
 // one section that spells every key (when_unavailable only when c has a word
-// for it), and with ollamaURL, when given, as
-// ai.ollama_url ("" drops the key). Without sayEnabled the file does not say
-// enabled: a daemon that saw the switch on takes only a written off as off, so
-// one that nobody chose must not appear. Every other spelling of these keys goes,
-// so a file that LoadBytes refuses for its ai.local_only is repaired and none
-// can override the new values. All else keeps its place, case and comments.
+// for it), and with ollamaURL, when given, as ai.ollama_url ("" drops the key).
+// Without sayEnabled the file does not say enabled: a daemon that saw the
+// switch on takes only a written off as off, so one that nobody chose must not
+// appear. Every other spelling of these keys goes, so a file that LoadBytes
+// refuses for its ai.local_only is repaired and none can override the new
+// values. All else keeps its place, case and comments.
 func RewriteLocalOnly(data []byte, c LocalOnlyConfig, sayEnabled bool, ollamaURL *string) ([]byte, error) {
 	doc, comments, err := configDocument(data)
 	if err != nil {
@@ -248,7 +248,8 @@ func dropYAMLKeys(m *yaml.Node, drop func(key string) bool) {
 
 // SalvageLocalOnly reads what it can of ai.local_only from bytes LoadBytes
 // refuses, over all its spellings: every known source any of them ticks, and
-// the values they agree on. said: they say whether the switch is on. clean is
+// the values they agree on. It leaves out when_unavailable: a refused file sent
+// nothing, so its repair waits. said: they say whether the switch is on. clean is
 // false when they are there and do not say it, or cannot be read.
 func SalvageLocalOnly(data []byte) (c LocalOnlyConfig, said, clean bool) {
 	var root map[string]any
@@ -297,9 +298,6 @@ func SalvageLocalOnly(data []byte) (c LocalOnlyConfig, said, clean bool) {
 	}
 	battery, ok := agreedBool(values["on_battery"])
 	c.OnBattery = ok && battery
-	if word, ok := agreed(values["when_unavailable"]); ok && word == LocalOnlyCloud {
-		c.WhenUnavailable = word // any other word waits, as an absent one does
-	}
 	c.Enabled, said = agreedBool(values["enabled"])
 	return c, said, said || sections == 0
 }

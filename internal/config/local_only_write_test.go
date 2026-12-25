@@ -120,23 +120,20 @@ func TestRewriteLocalOnly_KeepsWhenUnavailable(t *testing.T) {
 	})
 }
 
-// A repair keeps the choice only when every spelling agrees on it.
+// A repair never switches sending on: a file that was refused sent nothing.
 func TestSalvageLocalOnly_WhenUnavailable(t *testing.T) {
 	const section = "ai:\n  local_only:\n    enabled: true\n    sources: [jira]\n"
-	for name, tc := range map[string]struct {
-		yaml  string
-		sends bool
-	}{
-		"cloud":            {section + "    when_unavailable: cloud\n", true},
-		"cloud, dotted":    {section + "ai.local_only.when_unavailable: cloud\n", true},
-		"cloud and wait":   {section + "    when_unavailable: cloud\nai.local_only.when_unavailable: wait\n", false},
-		"a list":           {section + "    when_unavailable: [cloud]\n", false},
-		"cloud, but Cloud": {section + "    when_unavailable: Cloud\n", false},
-		"absent":           {section, false},
+	for name, yaml := range map[string]string{
+		"cloud":            section + "    when_unavailable: cloud\n",
+		"cloud, dotted":    section + "ai.local_only.when_unavailable: cloud\n",
+		"cloud and wait":   section + "    when_unavailable: cloud\nai.local_only.when_unavailable: wait\n",
+		"a list":           section + "    when_unavailable: [cloud]\n",
+		"cloud, but Cloud": section + "    when_unavailable: Cloud\n",
+		"absent":           section,
 	} {
 		t.Run(name, func(t *testing.T) {
-			got, _, _ := SalvageLocalOnly([]byte(tc.yaml))
-			assert.Equal(t, tc.sends, got.SendsWhenUnavailable())
+			got, _, _ := SalvageLocalOnly([]byte(yaml))
+			assert.False(t, got.SendsWhenUnavailable())
 		})
 	}
 }

@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -209,13 +210,15 @@ func sendingRefused(ai config.AIConfig) error {
 }
 
 // sendingNote says what a saved choice to send means: the text of the settings
-// screen's orange line, or that the AI provider gets no ticked data.
-func sendingNote(ai config.AIConfig) string {
-	if !providers.TakesTicked(ai.ConfiguredProviderID()) {
-		return "Sending needs Claude or Codex as your AI provider."
+// screen's orange line, or that one of the main providers gets no ticked data.
+func sendingNote(sources []string, mainProviders ...string) string {
+	for _, id := range mainProviders {
+		if !providers.TakesTicked(id) {
+			return "Sending needs Claude or Codex as your AI provider."
+		}
 	}
 	var names []string
-	for _, id := range ai.LocalOnly.Sources {
+	for _, id := range sources {
 		names = append(names, strings.ToUpper(id[:1])+id[1:])
 	}
 	if len(names) == 0 {
@@ -280,10 +283,15 @@ func setLocalOnly(ctx context.Context, ch localOnlyChange, confirmed int) (aiLoc
 		if loadErr != nil { // nothing says to which provider
 			return aiLocalSetJSON{}, fmt.Errorf("loading config: %w", loadErr)
 		}
-		if err := sendingRefused(cfg.AI); err != nil {
+		inFile, err := config.AIRoutingInFile(next)
+		if err != nil {
+			return aiLocalSetJSON{}, fmt.Errorf("loading config: %w", err)
+		}
+		// Both: the environment may name another provider than the file.
+		if err := cmp.Or(sendingRefused(inFile), sendingRefused(cfg.AI)); err != nil {
 			return aiLocalSetJSON{}, err
 		}
-		result.note = sendingNote(cfg.AI)
+		result.note = sendingNote(after.Sources, inFile.ConfiguredProviderID(), cfg.AI.ConfiguredProviderID())
 	}
 
 	count, done := workLetGo(cfg, held, after)
