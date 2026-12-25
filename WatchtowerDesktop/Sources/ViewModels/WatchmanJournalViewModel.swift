@@ -269,10 +269,11 @@ final class WatchmanJournalViewModel {
     @ObservationIgnored private var undoReads: [Int64: Int] = [:]
     /// Items whose Undo is off: pressed, and no snapshot read since the write applied.
     private(set) var undoing: Set<Int64> = []
-    /// Decisions OK'd here: judged from the press on, before the reread shows it. A failed save takes the id out;
-    /// a stored OK is never taken back, so it stays.
+    /// Decisions OK'd here: judged from the press on, before the reread shows it. A refused or failed save takes
+    /// the id out; a stored OK is never taken back, so it stays.
     private var okPressed: Set<Int64> = []
-    /// Items whose Mark done is under way (the press and the reread after it): the button is off meanwhile.
+    /// Items whose Mark done is under way: the button is off meanwhile. A reread overtaken by a newer one can give
+    /// it back a moment before the item leaves; a press then writes nothing.
     private(set) var markingDone: Set<Int64> = []
     @ObservationIgnored private let actions: Actions
 
@@ -631,18 +632,21 @@ final class WatchmanJournalViewModel {
     /// OK: the twin's decision stands and becomes a precedent (WATCHMAN-03).
     /// Returns this press's failure (nil = saved), for a caller that shows
     /// it under the item: `actionError` is the last press's, whichever item.
+    /// An OK refused because the decision was judged elsewhere is a failure
+    /// too. A press on one already OK'd is ignored (nil).
     @discardableResult
     func ok(_ itemID: Int64) async -> String? {
         guard okPressed.insert(itemID).inserted else { return nil }
         let write = actions.write
-        let saved = await save { try await write(.ok(itemID)) }
-        if !saved.landed { okPressed.remove(itemID) }
-        return saved.error
+        let error = await save(notWritten: WatchmanJournalCopy.judgedElsewhere) { try await write(.ok(itemID)) }.error
+        if error != nil { okPressed.remove(itemID) }
+        return error
     }
 
     /// Mark done on a check nobody ran (it was run), or on a waiting item
     /// (the owner dealt with it): either leaves its list.
-    /// Returns the failed write's line; nil when it saved.
+    /// Returns the failed write's line; nil when it saved, or when the press
+    /// was ignored because one is under way.
     @discardableResult
     func markDone(_ itemID: Int64) async -> String? {
         guard markingDone.insert(itemID).inserted else { return nil }

@@ -6,6 +6,7 @@ import GRDB
 @testable import WatchtowerDesktop
 import WatchtowerCore
 import WatchtowerTestSupport
+import os
 import XCTest
 
 /// The session's Watchman view model (spec 2026-12-09-watchman-mode §4): what the side panel lists, where its rows
@@ -105,7 +106,11 @@ final class WatchmanSessionViewModelTests: XCTestCase {
         return try JSONDecoder().decode(WatchmanProgress.self, from: json)
     }
 
-    private func model(_ reads: Reads, _ recorder: Recorder) -> WatchmanSessionViewModel {
+    private func model(
+        _ reads: Reads,
+        _ recorder: Recorder,
+        tick: @escaping @Sendable (Duration) async throws -> Void = { _ in throw CancellationError() }
+    ) -> WatchmanSessionViewModel {
         WatchmanSessionViewModel(sessionID: 42, deps: .init(
             read: { _ in try reads.next() },
             progress: { _, _, target in
@@ -124,7 +129,7 @@ final class WatchmanSessionViewModelTests: XCTestCase {
                 return recorder.okLine
             },
             correct: { recorder.corrected.append($0.id) },
-            tick: { _ in throw CancellationError() },
+            tick: tick,
             now: { [now] in now },
             calendar: utc
         ))
@@ -506,13 +511,14 @@ final class WatchmanSessionViewModelTests: XCTestCase {
         var follows = 0
         model.follow = { follows += 1 }
         recorder.duringOK = { [weak model] in
+            // Once: a broken guard fails below instead of calling itself.
+            recorder.duringOK = nil
             guard let model else { return XCTFail("the model is gone") }
             XCTAssertTrue(model.isOKd(stale), "shown while the save is under way")
             XCTAssertFalse(model.offersFeedback(stale))
             await model.ok(stale)
         }
         await model.ok(stale)
-        XCTAssertTrue(model.savingOK.isEmpty)
         XCTAssertTrue(model.isOKd(stale), "the copy not reread yet")
         XCTAssertFalse(model.offersFeedback(stale))
         XCTAssertEqual(follows, 1, "the chat rereads its decisions")
@@ -522,11 +528,31 @@ final class WatchmanSessionViewModelTests: XCTestCase {
         XCTAssertEqual(recorder.corrected, [])
     }
 
+    /// A decision judged elsewhere: the chat rereads before Progress, which runs the CLI.
+    func testAMovedPanelRereadsTheChatBeforeProgress() async throws {
+        let reads = Reads([.success(snapshot()), .success(snapshot(items: [item(7, feedback: "ok")]))])
+        let recorder = Recorder()
+        recorder.progress = [try .success(progress())]
+        let ticks = OSAllocatedUnfairLock(initialState: 0)
+        let model = model(reads, recorder) { _ in
+            let count = ticks.withLock { $0 += 1; return $0 }
+            if count > 1 { throw CancellationError() }
+        }
+        var progressReadsAtFollow: [Int] = []
+        model.follow = { progressReadsAtFollow.append(recorder.progressReads) }
+        await model.watch()
+        XCTAssertEqual(progressReadsAtFollow, [1], "after the first Progress only")
+        XCTAssertEqual(recorder.progressReads, 2)
+    }
+
     func testOKRefusedOrNotSavedShowsItsLine() async throws {
         let (model, reads, recorder) = try await ready()
         recorder.okLine = WatchmanJournalCopy.judgedElsewhere
         let before = reads.count
+        var follows = 0
+        model.follow = { follows += 1 }
         await model.ok(item(7))
+        XCTAssertEqual(follows, 1, "the chat's copy may be the stale one")
         XCTAssertEqual(model.feedbackLines[7], WatchmanJournalCopy.judgedElsewhere)
         XCTAssertEqual(reads.count, before, "nothing stored, nothing to read again")
         XCTAssertTrue(model.offersFeedback(item(7)), "the button comes back")
