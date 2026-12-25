@@ -235,7 +235,7 @@ func (s *session) onKick() {
 // spawn starts the process; a failure ends the held turn as an error, as
 // the Mac's failTurn does.
 func (s *session) spawn(held *heldTurn) bool {
-	argv := s.cfg.argv(s.conv, s.r.c.DBPath)
+	argv := append(s.cfg.argv(s.conv, s.r.c.DBPath), s.r.c.Flags...)
 	if s.r.listening() {
 		argv = append(argv, "--listen", s.r.sessionSocket(s.conv))
 	}
@@ -285,7 +285,7 @@ func (s *session) startTurn(held *heldTurn) {
 		}
 	}
 	err := s.send(chat.Command{Type: chat.CommandTurn, TurnID: held.st.TurnID, Text: held.st.SendText,
-		Attachments: held.st.Attachments, Replay: held.st.Replay})
+		LocalText: held.st.LocalSendText, Attachments: held.st.Attachments, Replay: held.st.Replay})
 	if err != nil {
 		// The pipe is gone: the process is exiting; end finalizes the turn.
 		log.Printf("chatengine: conversation %d: sending turn %s failed (%s)", s.conv, held.st.TurnID, errClass(err))
@@ -707,7 +707,7 @@ func (s *session) onAttached(ev chat.Event) {
 	if err == nil {
 		cur.st = st
 		err = s.send(chat.Command{Type: chat.CommandTurn, TurnID: st.TurnID, Text: st.SendText,
-			Attachments: st.Attachments, Replay: st.Replay})
+			LocalText: st.LocalSendText, Attachments: st.Attachments, Replay: st.Replay})
 	}
 	if err == nil {
 		log.Printf("chatengine: conversation %d: turn %s sent to its reattached session", s.conv, st.TurnID)

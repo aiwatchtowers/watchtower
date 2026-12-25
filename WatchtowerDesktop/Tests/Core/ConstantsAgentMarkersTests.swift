@@ -15,6 +15,19 @@ final class ConstantsAgentMarkersTests: XCTestCase {
         XCTAssertEqual(Constants.withoutAgentMarkers(env), ["PATH": "/usr/bin", "HOME": "/Users/example"])
     }
 
+    /// Children start in another folder than the app, and an empty variable is
+    /// an unset one to Go.
+    func testAChildGetsTheAppsConfigFile() {
+        let name = Constants.configPathEnv
+        XCTAssertEqual(Constants.configFileNamed(in: [name: "other.yaml"], folder: "/data"), "/data/other.yaml")
+        XCTAssertEqual(Constants.configFileNamed(in: [name: "/x/other.yaml"], folder: "/data"), "/x/other.yaml")
+        XCTAssertNil(Constants.configFileNamed(in: [name: ""]))
+        XCTAssertNil(Constants.configFileNamed(in: [:]))
+        XCTAssertEqual(Constants.appEnvironment([name: "other.yaml"])[name],
+                       FileManager.default.currentDirectoryPath + "/other.yaml")
+        XCTAssertNil(Constants.appEnvironment([name: ""])[name])
+    }
+
     func testMarkersMatchTheGoListAndTheTerminalVariable() {
         XCTAssertEqual(
             Constants.agentEnvMarkers,

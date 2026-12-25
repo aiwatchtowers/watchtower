@@ -694,7 +694,8 @@ package struct AutomationListItem: Identifiable, Equatable, Sendable {
 
 /// A `session()` step waiting for the Desktop to launch its session (spec
 /// §13.1): its run waits for the app. `title` is the step's resolved title
-/// (Go's `⚙ <title or name> · run #N`), `agent` the resolved agent.
+/// (Go's `⚙ <title or name> · run #N`), `agent` the resolved agent, `reads`
+/// what the run may have put into the prompt.
 package struct PendingSessionRequest: Equatable, Sendable {
     package let stepID: Int64
     package let runID: Int64
@@ -704,6 +705,7 @@ package struct PendingSessionRequest: Equatable, Sendable {
     package let prompt: String
     package let title: String
     package let agent: AgentKind
+    package let reads: [LocalOnlySettings.ScriptRead]
 
     package init(
         stepID: Int64,
@@ -713,8 +715,10 @@ package struct PendingSessionRequest: Equatable, Sendable {
         automationName: String,
         prompt: String,
         title: String,
-        agent: AgentKind
+        agent: AgentKind,
+        reads: [LocalOnlySettings.ScriptRead] = []
     ) {
+        self.reads = reads
         self.stepID = stepID
         self.runID = runID
         self.automationID = automationID

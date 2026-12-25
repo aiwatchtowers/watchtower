@@ -29,9 +29,9 @@ enum InboxCardPress: Equatable {
             // Agent… sends it): a card can quote anyone.
             let full = InboxCardTexts.agentActionTask(card, task: task)
             switch InboxAgentHandoff.workbench(for: ref, card: card, workbenches: workbenches) {
-            case .workbench(let id): return .command(.agent(InboxCardSubject(card), task: full, workbench: .id(id)))
+            case .workbench(let id): return .command(.agent(InboxCardSubject(card), task: full, workbench: .id(id), byAutomation: true))
             case .pick where !workbenches.isEmpty: return .pick(task: full)
-            case .pick: return .command(.agent(InboxCardSubject(card), task: full, workbench: ref))
+            case .pick: return .command(.agent(InboxCardSubject(card), task: full, workbench: ref, byAutomation: true))
             }
         case .reply:
             guard buttons.replySends(at: action.index) else { return .command(.openAutomation(card)) }

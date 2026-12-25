@@ -297,7 +297,8 @@ enum RelaySubscriptionPress {
         deletion: RelayAccountDeletion? = nil,
         open: () -> Void,
         confirmDeletion: () -> Void = {},
-        manage: () -> Void = {}
+        manage: () -> Void = {},
+        manageTowers: () -> Void = {}
     ) -> Task<Void, Never>? {
         switch action {
         case .openSubscription:
@@ -319,6 +320,9 @@ enum RelaySubscriptionPress {
             return Task { await deletion.retry() }
         case .manageSubscription:
             manage()
+            return nil
+        case .manageTowers:
+            manageTowers()
             return nil
         }
     }

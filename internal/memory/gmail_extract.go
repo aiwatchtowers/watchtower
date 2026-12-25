@@ -15,12 +15,14 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"time"
 
 	"watchtower/internal/db"
 	"watchtower/internal/digest"
+	"watchtower/internal/localonly"
 	"watchtower/internal/prompts"
 )
 
@@ -53,7 +55,8 @@ type gmailThread struct {
 	participants []string // distinct "name <email>" senders, first-seen order
 	messages     []gmailExtractMsg
 	tsUnix       []float64
-	truncated    int // count of older messages dropped by the poison-thread cap (0 = none)
+	truncated    int          // count of older messages dropped by the poison-thread cap or for the local model (0 = none)
+	whole        *gmailThread // the thread before it was shortened for the local model, nil when it was not
 }
 
 // groupGmailThreads groups the (globally ts-ordered) messages into per-thread
@@ -214,6 +217,9 @@ func (p *Pipeline) runGmailExtract(ctx context.Context, runID int64, stepOffset 
 			p.logf("memory: gmail extract account %d: %v", acct.ID, aerr)
 		}
 		recorded += n
+		if digest.ProviderDeferred(aerr) {
+			break // the accounts share the model
+		}
 	}
 	return recorded, nil
 }
@@ -228,8 +234,11 @@ func (p *Pipeline) runGmailExtract(ctx context.Context, runID int64, stepOffset 
 // batching small threads into one AI call. The watermark advances only behind
 // committed thread batches (MEM-04); a per-batch AI/lookup failure freezes
 // every thread in that batch and re-extracts next run, never failing the run
-// (batch isolation, the Slack extractor's contract). Returns the number of
-// Gmail batch pipeline_steps rows recorded for this account.
+// (batch isolation, the Slack extractor's contract). A batch the local model
+// failed at is halved instead, a thread too long for it loses older messages,
+// and one it failed at three times is passed over (gmail_local_limit.go).
+// Returns the number of Gmail batch pipeline_steps rows recorded for this
+// account.
 func (p *Pipeline) runGmailExtractAccount(ctx context.Context, runID int64, stepOffset int, mailReg *provenanceRegistry, accountID int64, acc *usageAccumulator, stats *RunStats) (int, error) {
 	wm, err := p.db.MemoryGmailWatermark(accountID)
 	if err != nil {
@@ -259,35 +268,60 @@ func (p *Pipeline) runGmailExtractAccount(ctx context.Context, runID int64, step
 			tsUnix: t.tsUnix,
 		}
 	}
-	done := make([]bool, len(threads))
-	current := wm
+	failing := p.localMailFailing()
+	done, alone := p.planLocalMail(ctx, accountID, threads, failing)
+	current := p.advanceGmailWatermark(accountID, windows, done, wm)
 
-	batches := groupWindowsIntoBatches(windows,
+	batches := batchWindowsWithSolo(windows, alone,
 		orDefault(p.cfg.BatchMaxChannels, 20), orDefault(p.cfg.BatchMaxMessages, 1500))
+	batches = slices.DeleteFunc(batches, func(idxs []int) bool { return done[idxs[0]] }) // passed over
 
 	recorded := 0
-	for bi, idxs := range batches {
+	for len(batches) > 0 {
 		if ctx.Err() != nil {
-			p.logf("memory: gmail extraction interrupted, %d threads left for account %d next run", remainingWindows(batches[bi:]), accountID)
+			p.logf("memory: gmail extraction interrupted, %d threads left for account %d next run", remainingWindows(batches), accountID)
 			break
 		}
+		idxs := batches[0]
 		start := time.Now()
-		episodes, usage, werr := p.extractGmailBatch(ctx, runID, mailReg, threads, idxs)
+		callCtx := p.readyMail(ctx, threads, idxs)
+		sent := sentMail(windows, threads, idxs)
+		episodes, usage, werr := p.extractGmailBatch(callCtx, runID, mailReg, threads, idxs)
 		acc.add(usage)
+		if stats.waits(werr) {
+			return recorded, fmt.Errorf("%d threads left for the next run: %w", remainingWindows(batches), werr)
+		}
+		batches = batches[1:]
+		smaller := p.smallerMail(ctx, threads, idxs, werr)
+		if len(smaller) > 0 {
+			p.logf("memory: gmail extract of %d thread(s) of account %d: %v; trying less at once", len(idxs), accountID, werr)
+			batches = slices.Insert(batches, 0, smaller...)
+			if localonly.NotSent(werr) {
+				continue // too long for the local model: no call was made
+			}
+		}
 		status := "done"
-		if werr != nil {
-			status = "error"
-			stats.GmailThreadsFailed += len(idxs)
-			p.logf("memory: gmail extract batch [%s] account %d: %v", batchChannelNames(windows, idxs), accountID, werr)
-		} else {
+		switch {
+		case werr == nil:
 			for _, i := range idxs {
 				done[i] = true
+				p.clearLocalMailFailures(accountID, threads[i], failing)
 			}
 			stats.GmailEpisodes += episodes
 			current = p.advanceGmailWatermark(accountID, windows, done, current)
+		case len(smaller) > 0:
+			status = "error" // its threads are still to come
+		case len(idxs) == 1 && p.countLocalMailFailure(ctx, accountID, threads[idxs[0]], werr):
+			status = "skipped"
+			done[idxs[0]] = true
+			current = p.advanceGmailWatermark(accountID, windows, done, current)
+		default:
+			status = "error"
+			stats.GmailThreadsFailed += len(idxs)
+			p.logf("memory: gmail extract of %d thread(s) of account %d: %v", len(idxs), accountID, werr)
 		}
-		p.recordBatchStep(runID, stepOffset+bi+1, stepOffset+len(batches), status, windows, idxs, usage, start)
 		recorded++
+		p.recordBatchStep(runID, stepOffset+recorded, stepOffset+recorded+len(batches), status, sent, idxs, usage, start)
 	}
 	return recorded, nil
 }
@@ -323,9 +357,8 @@ func (p *Pipeline) extractGmailBatch(ctx context.Context, runID int64, mailReg *
 			msgToThread[m.messageID] = threads[idx].threadID
 		}
 	}
-	label := gmailBatchLabel(batch)
 
-	kept, usage, err := p.generateValidatedGmailEpisodes(ctx, mailReg, batch, msgToThread, label)
+	kept, usage, err := p.generateValidatedGmailEpisodes(ctx, mailReg, batch, msgToThread)
 	if err != nil {
 		return 0, usage, err
 	}
@@ -333,13 +366,13 @@ func (p *Pipeline) extractGmailBatch(ctx context.Context, runID int64, mailReg *
 		return 0, usage, nil // routine mail — a fully processed batch with nothing to keep
 	}
 
-	nodes, ids, err := p.buildGmailEpisodeNodes(label, kept, msgToThread)
+	nodes, ids, err := p.buildGmailEpisodeNodes(kept, msgToThread)
 	if err != nil {
 		return 0, usage, err
 	}
 	msg := CommitMsg{
 		Op:      "extract",
-		Summary: fmt.Sprintf("%d gmail episodes from [%s]", len(kept), label),
+		Summary: fmt.Sprintf("%d gmail episodes from %d thread(s)", len(kept), len(batch)),
 		Cause:   fmt.Sprintf("run:%d", runID),
 		NodeIDs: ids,
 	}
@@ -365,9 +398,11 @@ func (p *Pipeline) extractGmailBatch(ctx context.Context, runID int64, mailReg *
 // against gmail_messages through the mail resolver (a lookup error freezes
 // the batch, a positive miss drops the ref). usage is populated even on error,
 // so the caller's usage accounting is unaffected by where extraction failed.
-func (p *Pipeline) generateValidatedGmailEpisodes(ctx context.Context, mailReg *provenanceRegistry, batch []gmailThread, msgToThread map[string]string, label string) (kept []extractedEpisode, usage *digest.Usage, err error) {
+func (p *Pipeline) generateValidatedGmailEpisodes(ctx context.Context, mailReg *provenanceRegistry, batch []gmailThread, msgToThread map[string]string) (kept []extractedEpisode, usage *digest.Usage, err error) {
+	local := p.mailStaysLocal(ctx)
 	system, user := buildEmailEpisodesPrompt(p.getPrompt(prompts.MemoryExtractEmailEpisodes), p.Language, batch, len(batch))
 	raw, usage, _, err := p.generator.Generate(digest.WithSource(ctx, prompts.MemoryExtractEmailEpisodes), system, user, "")
+	localonly.NoteCall(ctx, p.db, p.logf, prompts.MemoryExtractEmailEpisodes, err)
 	if err != nil {
 		return nil, usage, fmt.Errorf("generate: %w", err)
 	}
@@ -381,7 +416,14 @@ func (p *Pipeline) generateValidatedGmailEpisodes(ctx context.Context, mailReg *
 
 	valid, malformed := splitMalformedEmail(eps, msgToThread)
 	if malformed > 0 {
-		return nil, usage, fmt.Errorf("memory: gmail extract returned %d episode(s) with zero or cross-thread refs — schema-degenerate reply", malformed)
+		err := fmt.Errorf("memory: gmail extract returned %d episode(s) with zero or cross-thread refs — schema-degenerate reply", malformed)
+		// Nothing in the reply names who gave it. The setting is read on both
+		// sides of the call, so a change during it counts nothing.
+		if local && p.mailStaysLocal(ctx) {
+			p.logf("%v", err) // the ItemError does not show its cause
+			err = &localonly.ItemError{Kind: localonly.BadReply, Cause: err, Sent: true}
+		}
+		return nil, usage, err
 	}
 	// MEM-01/MEM-12: every mail: ref validates against gmail_messages through the
 	// mail resolver; a lookup error freezes the batch (re-extracted next run), a
@@ -391,7 +433,7 @@ func (p *Pipeline) generateValidatedGmailEpisodes(ctx context.Context, mailReg *
 		return nil, usage, err
 	}
 	if rejected > 0 {
-		p.logf("memory: gmail extract [%s]: refs_rejected=%d (MEM-01)", label, rejected)
+		p.logf("memory: gmail extract of %d thread(s): refs_rejected=%d (MEM-01)", len(batch), rejected)
 	}
 	return kept, usage, nil
 }
@@ -407,7 +449,7 @@ func (p *Pipeline) generateValidatedGmailEpisodes(ctx context.Context, mailReg *
 // the Slack builder does. A LookupMemoryAlias error (not a clean miss) fails the
 // batch (MEM-04): the alias is the idempotency key, so guessing "new" on a lookup
 // error could mint the very duplicate the alias exists to prevent.
-func (p *Pipeline) buildGmailEpisodeNodes(label string, kept []extractedEpisode, msgToThread map[string]string) (nodes []Node, ids []string, err error) {
+func (p *Pipeline) buildGmailEpisodeNodes(kept []extractedEpisode, msgToThread map[string]string) (nodes []Node, ids []string, err error) {
 	entityIdx := make(map[string]int)     // entity node ID → index in nodes
 	threadNodeIdx := make(map[string]int) // thread alias → episode node index in nodes (this batch)
 	var unresolved []db.EntityHint
@@ -437,10 +479,13 @@ func (p *Pipeline) buildGmailEpisodeNodes(label string, kept []extractedEpisode,
 			ids = append(ids, n.ID)
 		}
 
-		nodes, ids, unresolved = p.linkGmailEntityHints(label, ep, nodes, ids, nodes[nodeIdx].ID, title, entityIdx, unresolved)
+		nodes, ids, unresolved = p.linkGmailEntityHints(ep, nodes, ids, nodes[nodeIdx].ID, title, entityIdx, unresolved)
+	}
+	if n := len(unresolved); n > 0 {
+		p.logf("memory: gmail extract: %d entity hint(s) unresolved", n)
 	}
 	if err := p.db.RecordEntityHints(unresolved); err != nil {
-		p.logf("memory: record entity hints [%s]: %v", label, err)
+		p.logf("memory: record entity hints of gmail episodes: %v", err)
 	}
 	return nodes, ids, nil
 }
@@ -450,12 +495,11 @@ func (p *Pipeline) buildGmailEpisodeNodes(label string, kept []extractedEpisode,
 // unresolved hints for RecordEntityHints. entityIdx dedupes an entity across
 // episodes in this batch so it is appended to nodes/ids once and every
 // episode's link folds onto that same in-memory node.
-func (p *Pipeline) linkGmailEntityHints(label string, ep extractedEpisode, nodes []Node, ids []string, epNodeID, title string, entityIdx map[string]int, unresolved []db.EntityHint) ([]Node, []string, []db.EntityHint) {
+func (p *Pipeline) linkGmailEntityHints(ep extractedEpisode, nodes []Node, ids []string, epNodeID, title string, entityIdx map[string]int, unresolved []db.EntityHint) ([]Node, []string, []db.EntityHint) {
 	link := "- [[" + epNodeID + "|" + linkLabel(title) + "]]\n"
 	for _, hint := range ep.EntityHints {
 		en, rerr := Resolve(p.vault, p.db, hint)
 		if rerr != nil {
-			p.logf("memory: gmail extract [%s]: entity hint %q unresolved", label, hint)
 			if norm := strings.ToLower(strings.TrimSpace(hint)); norm != "" {
 				unresolved = append(unresolved, db.EntityHint{Hint: norm, EpisodeID: epNodeID})
 			}
@@ -593,23 +637,4 @@ func refsSameThread(refs []episodeRef, msgToThread map[string]string) bool {
 		}
 	}
 	return true
-}
-
-// gmailBatchLabel renders a batch's thread subjects for the commit summary and
-// logs, capped so a large batch cannot blow up a log line or vault message.
-func gmailBatchLabel(threads []gmailThread) string {
-	names := make([]string, len(threads))
-	for i, t := range threads {
-		s := oneLine(t.subject)
-		if s == "" {
-			s = "(no subject)"
-		}
-		names[i] = s
-	}
-	joined := strings.Join(names, ", ")
-	const maxLen = 200
-	if r := []rune(joined); len(r) > maxLen {
-		joined = string(r[:maxLen]) + "…"
-	}
-	return joined
 }

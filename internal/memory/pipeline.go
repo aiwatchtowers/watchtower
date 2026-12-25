@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"math"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -11,6 +12,7 @@ import (
 	"watchtower/internal/config"
 	"watchtower/internal/db"
 	"watchtower/internal/digest"
+	"watchtower/internal/localonly"
 	"watchtower/internal/logredact"
 	"watchtower/internal/prompts"
 )
@@ -51,6 +53,7 @@ type RunStats struct {
 	WindowsFailed       int   // windows whose extraction failed (watermark frozen for them)
 	WindowsQuarantined  int   // windows quarantined this run after spending their attempt budget (MEM-04)
 	MessagesQuarantined int   // loaded messages skipped because their window is quarantined
+	Waits               error // the first call that had to wait for the model (nothing is counted for one)
 	Episodes            int   // episode nodes written by the extractor
 	RefsRejected        int   // provenance refs dropped by MEM-01 validation
 	Malformed           int   // shape-degenerate extractor episodes (parsed but zero refs)
@@ -550,6 +553,18 @@ func (p *Pipeline) completeRun(runID int64, acc *usageAccumulator, items int, pF
 	}
 }
 
+// waits notes an extraction call that has to wait for the model and reports
+// whether err is one.
+func (s *RunStats) waits(err error) bool {
+	if !digest.ProviderDeferred(err) {
+		return false
+	}
+	if s.Waits == nil {
+		s.Waits = err
+	}
+	return true
+}
+
 // runWindow is one per-channel extraction window plus the ts_unix of each of
 // its messages (parallel to Messages, ascending) for watermark math.
 type runWindow struct {
@@ -613,14 +628,33 @@ func (p *Pipeline) runExtract(ctx context.Context, runID int64, stepOffset int, 
 	var failed []failedBatch
 	lastCommitted := -1
 	recorded := 0
-	for bi, idxs := range batches {
+	for bi := 0; len(batches) > 0; bi++ {
 		if ctx.Err() != nil {
-			p.logf("memory: extraction interrupted, %d windows left for the next run", remainingWindows(batches[bi:]))
+			p.logf("memory: extraction interrupted, %d windows left for the next run", remainingWindows(batches))
 			break
 		}
+		idxs := batches[0]
 		start := time.Now()
 		episodes, rejected, malformed, usage, werr := p.extractBatch(ctx, runID, windows, idxs)
 		acc.add(usage)
+		if stats.waits(werr) {
+			// The batch never ran: no failure of its windows, no step row.
+			p.logf("memory: extraction waits (%v), %d windows left for the next run", werr, remainingWindows(batches))
+			break
+		}
+		batches = batches[1:]
+		if grown, smaller := smallerExtract(windows, idxs, werr); len(smaller) > 0 {
+			p.logf("memory: extraction of %d window(s): %v; trying less at once", len(idxs), werr)
+			batches = slices.Insert(batches, 0, smaller...)
+			if !localonly.NotSent(werr) { // a call was made for nothing: show what it used
+				recorded++
+				p.recordBatchStep(runID, stepOffset+recorded, stepOffset+recorded+len(batches), "error", windows, idxs, usage, start)
+			}
+			windows = grown
+			done = slices.Concat(done, make([]bool, len(windows)-len(done)))
+			stats.Windows = len(windows)
+			continue
+		}
 		stats.Malformed += malformed
 		status := "done"
 		if werr != nil {
@@ -646,9 +680,10 @@ func (p *Pipeline) runExtract(ctx context.Context, runID int64, stepOffset int, 
 			stats.RefsRejected += rejected
 			current = p.advanceWatermark(windows, done, current)
 		}
-		p.recordBatchStep(runID, stepOffset+bi+1, stepOffset+len(batches), status, windows, idxs, usage, start)
 		recorded++
+		p.recordBatchStep(runID, stepOffset+recorded, stepOffset+recorded+len(batches), status, windows, idxs, usage, start)
 	}
+	stepsPlanned := stepOffset + recorded + len(batches)
 
 	quarantined := p.countFailures(budget, windows, failed, lastCommitted)
 	if len(quarantined) > 0 {
@@ -657,9 +692,9 @@ func (p *Pipeline) runExtract(ctx context.Context, runID int64, stepOffset int, 
 		}
 		stats.WindowsQuarantined += len(quarantined)
 		p.advanceWatermark(windows, done, current)
-		total := stepOffset + len(batches) + len(quarantined)
+		total := stepsPlanned + len(quarantined)
 		for qi, i := range quarantined {
-			p.recordBatchStep(runID, stepOffset+len(batches)+qi+1, total, "quarantined", windows, []int{i}, nil, time.Now())
+			p.recordBatchStep(runID, stepsPlanned+qi+1, total, "quarantined", windows, []int{i}, nil, time.Now())
 			recorded++
 		}
 	}
@@ -769,9 +804,10 @@ func groupWindowsIntoBatches(windows []runWindow, maxChannels, maxMessages int) 
 	return batches
 }
 
-// batchChannelNames renders a batch's channel names for logging and the
+// batchChannelNames renders the channel names of a batch for logging and the
 // pipeline_steps channel_name column, capped so a large batch cannot blow up
-// a log line or DB column.
+// a log line or DB column. A window of mail is named by its subject, which
+// belongs in the column only: never log the names of a mail batch.
 func batchChannelNames(windows []runWindow, idxs []int) string {
 	names := make([]string, len(idxs))
 	for i, idx := range idxs {
@@ -902,6 +938,8 @@ func (p *Pipeline) extractBatch(ctx context.Context, runID int64, windows []runW
 	system, user, source := p.batchPrompts(windows, idxs)
 	var raw string
 	raw, usage, _, err = p.generator.Generate(digest.WithSource(ctx, source), system, user, "")
+	// One row for the step, whichever of its two prompts this batch used.
+	localonly.NoteCall(ctx, p.db, p.logf, prompts.MemoryExtractEpisodes, err)
 	if err != nil {
 		return 0, 0, 0, usage, fmt.Errorf("generate: %w", err)
 	}
@@ -1050,16 +1088,18 @@ func (p *Pipeline) buildEpisodeNodes(label string, kept []extractedEpisode) (nod
 			if link(hint, linkLine) {
 				continue
 			}
-			// Unresolved hint: no entity page matches it yet. Log as before
-			// and persist it for concept-entity promotion once it recurs
+			// Unresolved hint: no entity page matches it yet. Persist
+			// it for concept-entity promotion once it recurs
 			// across enough distinct episodes (spec goal 6). Keyed on the
 			// episode id, so re-extracting the same episode never
 			// double-counts. Normalized the same way conceptAlias expects.
-			p.logf("memory: extract [%s]: entity hint %q unresolved", label, hint)
 			if norm := strings.ToLower(strings.TrimSpace(hint)); norm != "" {
 				unresolved = append(unresolved, db.EntityHint{Hint: norm, EpisodeID: n.ID})
 			}
 		}
+	}
+	if n := len(unresolved); n > 0 {
+		p.logf("memory: extract [%s]: %d entity hint(s) unresolved", label, n)
 	}
 	// Accumulation runs whenever memory is enabled (harmless when the semantic
 	// tier is off): promotion reads it later, gated separately. A record

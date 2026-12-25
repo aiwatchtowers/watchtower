@@ -81,8 +81,13 @@ enum TrackChatSurface {
         memoryChatEnabled: Bool = Constants.memorySurfacesChatEnabled(),
         memoryVaultDir: String? = Constants.memoryVaultDir(),
         skillsDir: String? = SkillsCatalog.defaultDir(),
-        hasToolMode: Bool = false
+        hasToolMode: Bool = false,
+        localOnly: LocalOnlySettings = .current()
     ) -> String {
+        let messagesTool = localOnly.covers(.slack) ? LocalOnlySettings.notice([.slack]) : """
+        list_messages — search/list the user's Slack messages by person, channel, and/or keyword, \
+        newest first. Pass this track's channel ids (listed above) as `channel` to scan its traffic.
+        """
         let ws: Workspace? = try? dbPool.read { db in
             try WorkspaceQueries.fetchWorkspace(db)
         }
@@ -137,8 +142,7 @@ enum TrackChatSurface {
         - search_knowledge / get_knowledge_document — relevance search across Slack, mail, Jira, Confluence, calendar, \
         transcripts, recaps, digests, decisions and ideas; open a hit in full by its ref. Pass 2-5 queries: \
         key terms, synonyms, Russian and English variants, stems ending in * for Russian word forms.
-        - list_messages — search/list the user's Slack messages by person, channel, and/or keyword, \
-        newest first. Pass this track's channel ids (listed above) as `channel` to scan its traffic.
+        - \(messagesTool)
         - get_person / list_people — people cards; list_targets / get_target, list_tracks, \
         list_digests, list_jira_issues — work context.
         \(ChatPromptRules.sourcesRule(hasToolMode: hasToolMode))
@@ -147,7 +151,7 @@ enum TrackChatSurface {
         Slack team ID: \(teamID)
         Slack web domain: \(domain).slack.com
 
-        \(Self.linkingGuidance(teamID: teamID, domain: domain))
+        \(Self.linkingGuidance(teamID: teamID, domain: domain, readsMessages: !localOnly.covers(.slack)))
         """ + skillsSuffix + "\n\n" + ChatQuestionsContract.promptBlock
     }
 
@@ -156,9 +160,12 @@ enum TrackChatSurface {
     /// function-body-length limit.
     private static func linkingGuidance(
         teamID: String,
-        domain: String
+        domain: String,
+        readsMessages: Bool
     ) -> String {
-        """
+        let messagesRule = readsMessages
+            ? "\n- list_messages returns channel_id, ts, and thread_ts for every message, so you can always build correct links" : ""
+        return """
         === LINKING RULES ===
         ALWAYS use markdown links with descriptive text in the user's language. Never output bare URLs.
 
@@ -178,8 +185,7 @@ enum TrackChatSurface {
 
         Rules:
         - Every referenced message MUST have a link
-        - Link text describes WHAT is linked, not "link" or "click here"
-        - list_messages returns channel_id, ts, and thread_ts for every message, so you can always build correct links
+        - Link text describes WHAT is linked, not "link" or "click here"\(messagesRule)
         - \(ChatPromptRules.knowledgeLinkRule)
         - NEVER link to a channel when the user asked for a specific message — resolve the actual ts first
 

@@ -105,6 +105,9 @@ type Options struct {
 	// While one of them is kept on this Mac, no request goes to a model that
 	// is not confirmed to run here.
 	RawInput []string
+	// OnRawRead learns, right before the read, which sources' raw text a tool
+	// read as a model on this Mac can return: the answer may then quote it.
+	OnRawRead func(sources []string)
 }
 
 // NewClient builds a runtime-B client. baseURL is the OpenAI-compatible server
@@ -221,7 +224,7 @@ func (c *Client) run(ctx context.Context, systemPrompt, userMessage string, emit
 	oaTools := append(c.buildTools(), ext.defs...)
 	var usage *ai.Usage
 	var lastContent string
-	turn := localTurn{binding: c.binding}
+	turn := localTurn{binding: c.binding, readRaw: ollama.HasCallOptions(ctx)}
 
 	for i := 0; i < c.maxIter; i++ {
 		out.startMessage()
@@ -360,6 +363,11 @@ func (c *Client) dispatch(ctx context.Context, call oaToolCall, ext mountedExter
 		result = rc
 	default:
 		turn.readRaw = turn.readRaw || turn.binding.LocalModel
+		if turn.binding.LocalModel && c.opts.OnRawRead != nil {
+			if raw := t.RawSourcesOf(args); len(raw) > 0 {
+				c.opts.OnRawRead(raw)
+			}
+		}
 		data, err := c.reg.CallRead(ctx, name, args, turn.binding)
 		if err != nil {
 			return errJSON(err.Error())

@@ -18,6 +18,15 @@ const (
 	localPS   = `{"models":[{"name":"acme:latest","model":"acme:latest","context_length":65536}]}`
 )
 
+func TestCheckAddress(t *testing.T) {
+	for address, ok := range map[string]bool{
+		"": true, DefaultBaseURL: true, "https://example.com:11434": true,
+		"localhost:11434": false, "ftp://example.com": false, "http://:11434": false, "http://%zz": false,
+	} {
+		require.Equal(t, ok, CheckAddress(address) == nil, "%q", address)
+	}
+}
+
 // fakeOllama serves the native endpoints. Like the real server, /api/ps lists
 // nothing until /api/generate has loaded the model.
 type fakeOllama struct {
@@ -251,6 +260,37 @@ func TestCheckOnThisMac_OnlyAsksAboutTheModel(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, State{Reachable: true, Installed: true, OnThisMac: true}, st)
 	require.Equal(t, []string{"GET /api/tags", "POST /api/show"}, f.seen())
+}
+
+func TestCheckLoaded_NeverLoadsTheModel(t *testing.T) {
+	f := newFakeOllama()
+	url := f.start(t)
+	st, err := CheckLoaded(context.Background(), url, "acme")
+	require.NoError(t, err)
+	require.Equal(t, State{Reachable: true, Installed: true, OnThisMac: true}, st, "not loaded: the context size is unknown")
+	require.NotContains(t, f.seen(), "POST /api/generate")
+
+	_, err = CheckLocal(context.Background(), url, "acme")
+	require.NoError(t, err)
+	st, err = CheckLoaded(context.Background(), url, "acme")
+	require.NoError(t, err)
+	require.Equal(t, 65536, st.ContextTokens)
+}
+
+func TestLook_LeavesOutCloudModels(t *testing.T) {
+	f := newFakeOllama()
+	f.tags = `{"models":[{"name":"acme:latest","model":"acme:latest"},{"name":"big:cloud","model":"big:cloud"},
+		{"name":"big:120b-cloud"},{"name":"proxied:latest","remote_host":"https://example.com"},
+		{"name":"alias:latest","remote_model":"big"},{"name":"small:7b","model":"small:7b"}]}`
+	models, _, err := Look(context.Background(), f.start(t), "")
+	require.NoError(t, err)
+	require.Equal(t, []string{"acme:latest", "small:7b"}, models)
+}
+
+func TestLook_AsksOnlyThisMac(t *testing.T) {
+	models, _, err := Look(context.Background(), "http://192.0.2.1:11434", "")
+	require.NoError(t, err)
+	require.Empty(t, models)
 }
 
 func TestCheckOnThisMac_SeesAModelThatBecameACloudOne(t *testing.T) {

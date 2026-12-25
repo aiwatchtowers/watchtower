@@ -22,7 +22,6 @@ import (
 	"watchtower/internal/dbkey"
 	"watchtower/internal/fsutil"
 	"watchtower/internal/llmusage"
-	"watchtower/internal/logredact"
 	"watchtower/internal/repl"
 
 	"github.com/spf13/cobra"
@@ -208,7 +207,7 @@ const runTriggerBusy = 2 * time.Second
 
 // printFinalError prints the command's final error. It is for the owner (a
 // terminal, or the Desktop that shows a failed command's stderr), so CLI
-// stderr and HTTP bodies show in full (logredact.Full) — except in the
+// stderr and HTTP bodies show in full (ownerError) — except in the
 // detached daemon, whose stderr is watchtower.log. errQuietExit prints
 // nothing: its exit code says it all. A database key failure prints its one
 // sentence (explainKeyError), in every process.
@@ -221,7 +220,7 @@ func printFinalError(w io.Writer, err error, detached bool) {
 	case detached:
 		_, _ = fmt.Fprintln(w, err)
 	default:
-		_, _ = fmt.Fprintln(w, logredact.Full(err))
+		_, _ = fmt.Fprintln(w, ownerError(err))
 	}
 }
 
@@ -256,13 +255,16 @@ func init() {
 	rootCmd.PersistentFlags().StringVar(&flagProvider, "provider", "", "AI provider to use (claude|codex|ollama)")
 }
 
+// configPathEnv names the config file of this process and of its children.
+const configPathEnv = "WATCHTOWER_CONFIG_PATH"
+
 // defaultConfigPath honors WATCHTOWER_CONFIG_PATH when set, so a dev/verification
 // run (and any subprocess it spawns, e.g. the Desktop app's `sync --daemon`
 // child) can be pointed at an isolated config without an explicit --config flag
 // at every call site. Mirrors the Desktop app's Constants.configPath override —
 // same env var name, same fallback-to-real-path behavior when unset.
 func defaultConfigPath() string {
-	if p := os.Getenv("WATCHTOWER_CONFIG_PATH"); p != "" {
+	if p := os.Getenv(configPathEnv); p != "" {
 		return p
 	}
 	return builtinConfigPath()
@@ -282,6 +284,9 @@ func runREPL(cmd *cobra.Command, args []string) error {
 	cfg, err := config.Load(flagConfig)
 	if err != nil {
 		return fmt.Errorf("loading config: %w", err)
+	}
+	if err := refuseWholeDatabaseAI(withCurrentLocalOnly(cfg).AI.LocalOnly); err != nil {
+		return err
 	}
 	if flagWorkspace != "" {
 		cfg.ActiveWorkspace = flagWorkspace
@@ -331,7 +336,8 @@ func runREPL(cmd *cobra.Command, args []string) error {
 // and the configured provider's policy first — also ahead of the reserve
 // routing, which on a resumed turn checks only the session's provider — then
 // the long-lived checkedAIClient routes it. The call's ctx and the current
-// state decide (spec §4.3).
+// state decide (spec §4.3); a source ticked meanwhile refuses the call too.
 func replAIProvider(cfg *config.Config) ai.Provider {
-	return policyCheckedProvider{inner: checkedAIClient(cfg, cfg.DBPath()), provider: cfg.AI.Provider}
+	noteLocalOnly(localOnlyPath(), cfg.AI.LocalOnly) // a file cut later must not read as the switch off
+	return wholeDatabaseProvider{policyCheckedProvider{inner: checkedAIClient(cfg, cfg.DBPath()), provider: cfg.AI.Provider}}
 }

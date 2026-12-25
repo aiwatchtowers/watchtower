@@ -3965,6 +3965,14 @@ Entry format:
 - rule-gap (candidate, dim 8): *a new field a Go `api` answer carries for the owner (an error, a note) has a Swift reader in the same change; grep the generated type's property in Sources, not only in Tests.*
 - rule-gap (candidate, dim 5, recurrence of AGENT-05 parity): *a new tool that creates rows checks its sibling creator's reclaim guard (`SourceID "action:<id>"` + `TargetForAction`) and copies it; "all-or-nothing in one tx" is not reclaim-safety.*
 - rule-gap (useful, existing): §9 swallowed error plus Review process "invariant asserted in a comment". This caught the pre-existing swallow in `updateTargetOn`, now inside a Tx whose doc promises all-or-nothing.
+
+## 2026-12-21 — wt/3347-ios-webkit-api-features-setenabled (board #3347, ask #2819: private `WKPreferences` selectors compiled for macOS only, the phone's html artifacts run no page JavaScript; 7 files +157/−44; panel: prosecutor (7) + codex (3); pr-review-toolkit unavailable; judge verified by reading, no runs) — verdict: changes-needed
+
+- contested: F1/C1 (a static `<a>` in the markup still preconnects when the owner taps it, with page JS off). Upheld as major: main's switch covered it, a listener measured the connection, and the inventory entry called the change a strengthening. "No script can click" is not "no link is activated". [6/8]
+- false-positive: codex C3 (`firstHit()` waits without a bound). The repo bans wall-clock guards in tests, and `make mobile-test` already fails a hung test through `MOBILE_TEST_LIMIT`. [7]
+- miss: no lane listed what else the removed switch covered. The feature is WebKit's `LinkPreconnect`, so a `<link rel="preconnect">` in the markup (no tap, no script) needs a listener measurement of its own; unmeasured at this round, raised by the judge. [6/8]
+- weak-dimension: 7 — an "absence" test (no title, zero hits) that the error page would also pass; assert that the page under test is really shown.
+- rule-gap (candidate, dim 6/8): *a change that replaces a platform switch with another barrier lists every path the switch covered (script click, owner's tap, markup-only hints) and measures each against a listener with a control; covering the path the old test exercised is not enough.*
 - outcome: TBD
 
 ## 2026-12-16 — feature/3123-lean-agent-context (PR #1254, umbrella final vs 808d29046: workbench skill pack v30 = lean SKILL.md core + `internal/workbenchguide` topics behind the session-only `workbench_guide` read tool, shorter MCP tool/property descriptions with schemas unchanged; 73 files +4902/−449; panel: prosecutor (7) + codex (4); pr-review-toolkit unavailable; judge verified by reading, no runs) — verdict: changes-needed
@@ -4009,4 +4017,14 @@ Entry format:
 - weak-dimension: 7. The guard hosts `DemoTourFrame` directly, so reverting the one `ReadyRootView` call site keeps it green, and its `> safeTop + 20` bound only loosely stands in for "below the banner".
 - rule-gap (candidate, dim 6): *a fix whose comment names a framework mechanism ("X ignores Y") greps for the other uses of Y in the same tree and either fixes them or files them.*
 - rule-gap (candidate, dim 7, phone): *a hosted UIKit layout test uses `HostedStack` (or the same animations-off, `.distantPast` pump), never `RunLoop.run(before: now + Δ)` loops.*
+- outcome: TBD
+
+## 2026-12-24 — wt/session-8-3-followups (#3550: the slots screen names and wholly unlinks an iCloud link still moving to Relay, a failed registration says its refusal, `ACCOUNT_DELETED` on the list's read runs the wipe; #3557: the phone's workspace fixture closes its databases; 10 files, mostly tests; panel: prosecutor (6) + codex (3); pr-review-toolkit unavailable; judge verified by reading, no runs) — verdict: approve (minors only)
+
+- contested: codex P1 (the alert passes only the Mac id, so "not linked on this iPhone" can become a full unlink if an upgrade records the id meanwhile). Cut to minor. The shape predates the branch, and a listed Mac is already in a slot, so the upgrade goes from `addingSlot` to `setRelayIdentity` with no relay call between: the diff widens the window by almost nothing. The confirmation still should not authorise more than it said. [6]
+- false-positive: none refuted. The kept-removal half of the `names` vs `mayHoldSlot` finding is intended (the link wins); the slot leak behind it is in `slotToFree`, on main too. [6]
+- miss: none by lane. Both lanes traced past the error the test injects at the protocol seam: `accountState()` registers first, and that wrapper drops the cause. [6/7]
+- weak-dimension: 7. The read's test fails the fake `accountState` with the raw relay error, a shape the production op throws only for a phone that is already registered.
+- rule-gap (candidate, dim 9): *an error wrapper that maps its cause to an optional (`refusal: nil` for "anything else") keeps the cause; a reader that branches on one specific error (`meansDeleted`) is checked against every wrapper the call can throw.*
+- rule-gap (candidate, dim 6): *a confirmation carries what it confirmed (the row's kind and link), not only an id matched again at press time.*
 - outcome: TBD

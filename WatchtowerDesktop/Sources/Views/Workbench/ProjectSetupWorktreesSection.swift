@@ -1,3 +1,4 @@
+import ChatUI
 import SwiftUI
 import WatchtowerCore
 
@@ -136,6 +137,7 @@ struct ProjectSetupWorktreesSection: View {
     }
 
     private func add() {
+        ComposedText.commit()
         let text = draft.trimmingCharacters(in: .whitespaces)
         guard !busy, !text.isEmpty else { return }
         write(.add(text)) {

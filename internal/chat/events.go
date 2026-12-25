@@ -262,9 +262,13 @@ type Attachment struct {
 
 // Command is one JSONL line on the session's stdin.
 type Command struct {
-	Type        string       `json:"type"`
-	TurnID      string       `json:"turn_id,omitempty"`
-	Text        string       `json:"text,omitempty"`
+	Type   string `json:"type"`
+	TurnID string `json:"turn_id,omitempty"`
+	Text   string `json:"text,omitempty"`
+	// LocalText ("" = Text) replaces Text for a model on this Mac: it may hold
+	// raw text of a source the owner keeps there. The session, which checks the
+	// model before each turn, decides (OnThisMac).
+	LocalText   string       `json:"local_text,omitempty"`
 	Attachments []Attachment `json:"attachments,omitempty"`
 	Replay      bool         `json:"replay,omitempty"`
 }

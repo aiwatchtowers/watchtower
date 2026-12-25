@@ -249,13 +249,18 @@ package enum AgentToolsContract {
     /// none — the target chat's context re-injection precedent. Not persisted.
     /// `status` is the word each row's line says (its stored status unless a
     /// surface says it otherwise: the Inbox Tune chat's dismissed failure).
+    /// `statusOnly` leaves the result and the error out (Go
+    /// `chatstore.OutcomesText`): either may quote raw text of a source kept
+    /// on this Mac.
     package static func actionsSinceLastTurnBlock(
         _ rows: [AgentAction],
+        statusOnly: Bool = false,
         status: (AgentAction) -> String = { $0.status }
     ) -> String? {
         guard !rows.isEmpty else { return nil }
         let lines = rows.map { row -> String in
             var line = "- #\(row.id) \(row.tool): \(status(row))"
+            if statusOnly { return line }
             if row.tool == BuiltinCallProposal.tool {
                 let words = builtinOutcomeWords(row)
                 if !words.isEmpty { line += " — \(words)" }

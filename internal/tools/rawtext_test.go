@@ -202,6 +202,25 @@ func TestSearchKnowledge_NamesOnlyTheSourcesAskedFor(t *testing.T) {
 	assert.Equal(t, KeptOnThisMac("email"), out)
 }
 
+func TestRawSourcesOf(t *testing.T) {
+	search := NewSearchKnowledge()
+	for args, want := range map[string][]string{
+		`{"sources":["jira","guide"]}`:   nil,
+		`{"sources":["slack","jira"]}`:   {"slack"},
+		`{"sources":["imap"]}`:           {"email"},
+		`{"sources":["idea"]}`:           AllLocalSources(),
+		`{"sources":["not_classified"]}`: AllLocalSources(),
+		`{"sources":[]}`:                 AllLocalSources(),
+		`{"sources":"jira"}`:             AllLocalSources(),
+		`{"sources":["jira"],"quer`:      AllLocalSources(),
+		``:                               AllLocalSources(),
+	} {
+		assert.Equal(t, want, search.RawSourcesOf(json.RawMessage(args)), args)
+	}
+	emails := NewListEmails()
+	assert.Equal(t, emails.RawSources, emails.RawSourcesOf(json.RawMessage(`{"sources":["jira"]}`)))
+}
+
 // The Linear dossier takes its threads and meetings from the same helpers with
 // its own keys.
 func TestRaw_LinearTaskContext(t *testing.T) {
@@ -256,6 +275,17 @@ func TestKeptOnThisMac(t *testing.T) {
 	assert.Equal(t, "Slack is kept on this Mac, so its raw content isn't available here. Summaries are.", KeptOnThisMac("slack"))
 	assert.Equal(t, "Slack, Email and Meetings are kept on this Mac, so their raw content isn't available here. Summaries are.",
 		KeptOnThisMac("meetings", "email", "slack"))
+}
+
+// The Desktop words the same refusal (LocalOnlySettings.refusal(after:)); its
+// test holds the same two texts.
+func TestKeptAfterRead(t *testing.T) {
+	assert.Equal(t, "Email is kept on this Mac, and this run may have read it with list_emails, so it can no longer use a cloud model. "+
+		"Use llm(), which runs on this Mac, or untick Email in Settings → AI → On This Mac Only.",
+		KeptAfterRead([]string{"email"}, []string{"list_emails"}))
+	assert.Equal(t, "Slack and Meetings are kept on this Mac, and this run may have read them with search_knowledge and agent(), so it can no longer use a cloud model. "+
+		"Use llm(), which runs on this Mac, or untick Slack and Meetings in Settings → AI → On This Mac Only.",
+		KeptAfterRead([]string{"meetings", "slack"}, []string{"search_knowledge", "agent()"}))
 }
 
 // READ-01's second half: a CompanyData tool says what it does with raw text.

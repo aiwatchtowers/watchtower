@@ -561,6 +561,29 @@ final class ArtifactPanelModelTests: XCTestCase {
         XCTAssertNil(model.savedElsewhere, "the owner saw it: no reminder on every switch")
     }
 
+    /// The shown answer has its own version, but the save landed on the one the edit began from: the engine keeps an
+    /// edit of a local model's version there while a source stays on this Mac. The panel says so here too.
+    func testASaveInAnotherAnswerIsSaidBesideTheShownVersion() async throws {
+        let (first, second) = try await storeTwoAnswers()
+        try show(first)
+        let writer = DatabaseArtifactWriter(db: dbQueue)
+        writer.afterWrite = { [self] in
+            try await dbQueue.write { db in
+                try db.execute(sql: "UPDATE chat_artifacts SET message_id = ? WHERE version = 3", arguments: [first])
+            }
+        }
+        let model = makeModel(writer: writer)
+        model.beginEdit()
+        model.editText = "typed by the owner"
+        try show(second)
+        model.reload()
+        await model.saveEdit()
+        XCTAssertFalse(model.isEditing)
+        XCTAssertEqual(model.versions.map(\.version), [2])
+        XCTAssertEqual(model.displayed?.content, "second answer")
+        XCTAssertEqual(model.savedElsewhereText, "Your edit was saved as v3 in another answer")
+    }
+
     func testASaveOnTheShownAnswerSaysNothing() async throws {
         let (first, _) = try await storeTwoAnswers()
         let model = makeModel()

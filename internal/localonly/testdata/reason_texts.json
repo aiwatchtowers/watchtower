@@ -1,0 +1,11 @@
+[
+  "Local AI is turned off by your organization",
+  "Local model's context is too small",
+  "Local server isn't running",
+  "Model isn't installed",
+  "Server or model isn't on this Mac",
+  "The local model is busy",
+  "The local model takes no images",
+  "Waiting for power",
+  "Watchtower's settings can't be read"
+]

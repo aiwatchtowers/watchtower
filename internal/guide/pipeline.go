@@ -17,6 +17,7 @@ import (
 	"watchtower/internal/config"
 	"watchtower/internal/db"
 	"watchtower/internal/digest"
+	"watchtower/internal/localonly"
 	"watchtower/internal/logredact"
 	"watchtower/internal/prompts"
 	"watchtower/internal/providers"
@@ -123,6 +124,7 @@ type Pipeline struct {
 	profile      *db.UserProfile
 
 	lastOutcome RunOutcome
+	localWait   error // LocalWait
 }
 
 // New creates a new people card pipeline.
@@ -149,6 +151,13 @@ func (p *Pipeline) LastOutcome() RunOutcome {
 	return p.lastOutcome
 }
 
+// LocalWait is why the last Run left out people the batch call had no card
+// for: their own call has to wait for the local model. Nil when it left out
+// none, when the batch call itself failed, or when the run ended with another
+// error (Run's error then says that). For the owner's command: a scheduled run
+// counts as done without these people.
+func (p *Pipeline) LocalWait() error { return p.localWait }
+
 // SetPromptStore sets an optional prompt store for loading customized prompts.
 func (p *Pipeline) SetPromptStore(store *prompts.Store) {
 	p.promptStore = store
@@ -169,6 +178,7 @@ func (p *Pipeline) AccumulatedUsage() (int, int, float64, int) {
 // pipeline_runs row on every throttled cycle when reached with the daemon's
 // old People.Enabled-only gate (Digest off, People on).
 func (p *Pipeline) Run(ctx context.Context) (int, error) {
+	p.localWait = nil
 	// Reset accumulated usage from previous run (pipeline is reused across daemon cycles).
 	p.totalInputTokens.Store(0)
 	p.totalOutputTokens.Store(0)
@@ -397,17 +407,19 @@ func (p *Pipeline) RunForWindow(ctx context.Context, from, to float64) (int, err
 	// card fell back (batch error, user missing from the reply, store error) —
 	// so a run in which the AI produced nothing is not reported as a success.
 	var aiCards, aiFailures int
-	// skipped counts people excluded mid-run: no card, not a failure, and not
-	// counted as completed.
+	// skipped counts people who get no card in this run (excluded mid-run, or
+	// see localWaits): not a failure, and not counted as completed.
 	var skipped int
-	skip := func(userID string) {
+	skipFor := func(userID, reason string) {
 		skipped++
 		// A skip is no step: the previous card's metrics must not be
 		// recorded for it by an OnProgress consumer.
 		p.clearLastStep()
-		p.progress(int(completed.Load())+skipped, totalUsers, fmt.Sprintf("@%s skipped (excluded)", p.userName(userID)))
+		p.progress(int(completed.Load())+skipped, totalUsers, fmt.Sprintf("@%s skipped (%s)", p.userName(userID), reason))
 	}
+	skip := func(userID string) { skipFor(userID, "excluded") }
 	var materialErr error
+	waits := localWaits{skip: skipFor}
 
 	// Phase 1: Batch processing for low-data users (fast, cheap).
 	if len(batchEntries) > 0 {
@@ -468,7 +480,7 @@ func (p *Pipeline) RunForWindow(ctx context.Context, from, to float64) (int, err
 				}
 				if !ok {
 					aiFailures++
-					materialErr = errors.Join(materialErr, errors.New("people batch omitted a required user"))
+					materialErr = errors.Join(materialErr, errOmitted)
 					if serr != nil {
 						materialErr = errors.Join(materialErr, serr)
 						p.logger.Printf("people: batch missing user %s, fallback error: %v", entry.stats.UserID, serr)
@@ -536,6 +548,8 @@ func (p *Pipeline) RunForWindow(ctx context.Context, from, to float64) (int, err
 					if ferr := p.processUser(ctx, entry.stats, from, to, entry.situations); errors.Is(ferr, errCardSkipped) {
 						skip(entry.stats.UserID)
 						continue
+					} else if waits.add(entry.stats.UserID, ferr, err) {
+						continue
 					} else if ferr != nil {
 						if deferred := p.deferredCardError(ferr, materialErr, aiFailures, false); deferred != nil {
 							return int(completed.Load()), deferred
@@ -570,6 +584,9 @@ func (p *Pipeline) RunForWindow(ctx context.Context, from, to float64) (int, err
 					continue
 				}
 				if !ok {
+					if waits.add(entry.stats.UserID, serr, errOmitted) {
+						continue
+					}
 					if ferr := serr; ferr != nil {
 						if deferred := p.deferredCardError(ferr, materialErr, aiFailures, false); deferred != nil {
 							return int(completed.Load()), deferred
@@ -608,11 +625,14 @@ func (p *Pipeline) RunForWindow(ctx context.Context, from, to float64) (int, err
 	if err := ctx.Err(); err != nil {
 		return total, fmt.Errorf("people cards interrupted after %d of %d user(s): %w", total, totalUsers, err)
 	}
+	if err := p.settleLocalWaits(waits, aiCards); err != nil {
+		return total, err
+	}
 	if aiCards == 0 && aiFailures > 0 {
 		return total, fmt.Errorf("no people card produced by AI: all %d user(s) fell back", aiFailures)
 	}
-	if skipped > 0 {
-		p.logger.Printf("people: %d user(s) excluded during the run; no card", skipped)
+	if excluded := skipped - waits.count; excluded > 0 {
+		p.logger.Printf("people: %d user(s) excluded during the run; no card", excluded)
 	}
 	if total == 0 && skipped > 0 {
 		// Everyone left was excluded meanwhile: nothing was made, so the run
@@ -632,6 +652,53 @@ func (p *Pipeline) RunForWindow(ctx context.Context, from, to float64) (int, err
 	}
 
 	return total, nil
+}
+
+// errOmitted: the batch reply left a person out.
+var errOmitted = errors.New("people batch omitted a required user")
+
+// localWaits collects the people of one run whose own call has to wait for the
+// local model: no card, not even a fallback one, and the run goes on.
+type localWaits struct {
+	skip     func(userID, reason string) // reports a person left without a card
+	count    int
+	batchErr error // why the first of them needed that call
+	omitted  error // LocalWait, once the run ends without another error
+}
+
+// add takes the person in when err, from their own call, is a wait for the
+// local model, and reports whether it was. cause is why the batch gave them no
+// card.
+func (w *localWaits) add(userID string, err, cause error) bool {
+	var wait *localonly.Waiting
+	if !errors.As(err, &wait) {
+		return false
+	}
+	if w.count == 0 {
+		w.batchErr = cause
+		if errors.Is(cause, errOmitted) {
+			w.omitted = wait
+		}
+	}
+	w.count++
+	w.skip(userID, wait.Reason.Text())
+	return true
+}
+
+// settleLocalWaits records the waits of a run that reached its end, and fails
+// the run when it made no card.
+func (p *Pipeline) settleLocalWaits(waits localWaits, aiCards int) error {
+	if waits.count == 0 {
+		return nil
+	}
+	p.localWait = waits.omitted
+	p.logger.Printf("people: %d user(s) wait for the local model; no card", waits.count)
+	if aiCards == 0 {
+		// Without a card the run is a failed attempt at the batch, not a
+		// wait: it would send the batch to the cloud again every cycle.
+		return fmt.Errorf("no people card was made: %w", waits.batchErr)
+	}
+	return nil
 }
 
 // deferredCardError keeps one policy for required batch/individual work: stop

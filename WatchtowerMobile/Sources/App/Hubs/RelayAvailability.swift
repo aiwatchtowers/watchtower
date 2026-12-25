@@ -359,7 +359,7 @@ struct HostedRelayLinkOps: RelayLinkOps {
             case .unreachable?: .unreachable
             default: nil
             }
-            throw RelayRegistrationFailed(refusal: refusal)
+            throw RelayRegistrationFailed(refusal: refusal, cause: error)
         }
     }
 

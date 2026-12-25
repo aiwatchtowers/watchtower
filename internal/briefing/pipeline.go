@@ -12,6 +12,7 @@ import (
 	"watchtower/internal/config"
 	"watchtower/internal/db"
 	"watchtower/internal/digest"
+	"watchtower/internal/localonly"
 	"watchtower/internal/logredact"
 	"watchtower/internal/prompts"
 	watchtowerslack "watchtower/internal/slack"
@@ -259,6 +260,7 @@ func (p *Pipeline) RunForDateWith(ctx context.Context, date string, opts RunOpti
 	p.logger.Printf("briefing: generating for %s on %s", currentUserID, date)
 
 	response, usage, _, err := p.generator.Generate(digest.WithSource(ctx, "briefing.daily"), systemPrompt, "Generate the daily briefing.", "")
+	localonly.NoteCall(ctx, p.db, p.logger.Printf, "briefing.daily", err)
 	if err != nil {
 		return 0, fmt.Errorf("generating briefing: %w", err)
 	}

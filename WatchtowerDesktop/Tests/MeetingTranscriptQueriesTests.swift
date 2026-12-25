@@ -39,6 +39,8 @@ final class MeetingTranscriptQueriesTests: XCTestCase {
             let rows = try MeetingTranscriptQueries.fetchForEvent(db, eventID: "evt-1")
             XCTAssertEqual(rows.map(\.id), [2, 1])
             XCTAssertEqual(rows.map(\.title), ["newer", "older"])
+            XCTAssertEqual(rows.map(\.transcriptText), ["", ""], "a list reads no texts")
+            XCTAssertEqual(try MeetingTranscriptQueries.fetchText(db, id: 1), "text")
         }
     }
 
@@ -518,7 +520,7 @@ final class MeetingTranscriptQueriesTests: XCTestCase {
         }
         XCTAssertTrue(try hint(), "the copied recap still predates the relabel")
 
-        // What Go's storeTranscriptRecap writes on `transcript recap 1`.
+        // What Go's storeRecap writes on `transcript recap 1`.
         try db.write { db in
             try db.execute(sql: "UPDATE meeting_recaps SET updated_at = '2999-01-01T00:00:00Z' WHERE transcript_id = 1")
             try db.execute(sql: "UPDATE meeting_transcripts SET summary_updated_at = '2999-01-01T00:00:00Z' WHERE id = 1")

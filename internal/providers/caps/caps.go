@@ -67,6 +67,12 @@ type Capabilities struct {
 	// without it (codex's shell reads under its sandbox with no press) keeps
 	// a read-folder turn tool-free (`ai query` refuses the pair).
 	ChatGate bool `json:"chat_gate"`
+	// LocalServer: the provider's models run on a server whose address the
+	// owner sets, so a model may run on this Mac and its answers may quote
+	// raw text kept here (ai.local_only). Whether one does is for the
+	// transport to check. Not in the JSON: the Desktop reads it from the
+	// registry row's kind.
+	LocalServer bool `json:"-"`
 }
 
 // table is every provider's row, by provider id.
@@ -83,7 +89,8 @@ var table = map[string]Capabilities{
 	// The chat and `ai query --tools chat` run runtime B (agentloop) with
 	// the watchtower tools and the Quick Connections.
 	"ollama": {Tools: ToolsWithConnections, ToolEvents: true, TextStream: "token", Usage: "totals",
-		ReadFolder: ReadFolderNone, TurnCap: "native", Interrupt: "kill_turn", Connect: ConnectNone},
+		ReadFolder: ReadFolderNone, TurnCap: "native", Interrupt: "kill_turn", Connect: ConnectNone,
+		LocalServer: true},
 }
 
 // For is id's row; false for an unknown id.
@@ -95,6 +102,11 @@ func For(id string) (Capabilities, bool) {
 // IDs is every provider id with a row, sorted: the completeness guard
 // checks it against the provider registry in both directions.
 func IDs() []string { return slices.Sorted(maps.Keys(table)) }
+
+// LocalServerIDs is every provider id whose row says LocalServer, sorted.
+func LocalServerIDs() []string {
+	return slices.DeleteFunc(IDs(), func(id string) bool { return !table[id].LocalServer })
+}
 
 // HasTools reports whether the transport runs the watchtower tools.
 func (c Capabilities) HasTools() bool { return c.Tools != "" && c.Tools != ToolsNone }

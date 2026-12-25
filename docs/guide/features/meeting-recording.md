@@ -59,7 +59,7 @@ When headphones or AirPods connect or disconnect, the capture reattaches to the 
 
 ### Transcription is local
 
-Audio never leaves your Mac. Only the transcript text goes to your AI provider, for the recap. A [private recording](meeting-recording-private-and-export.md) sends nothing.
+Audio never leaves your Mac. Only the transcript text goes to the AI you chose, for the recap. A [private recording](meeting-recording-private-and-export.md) sends nothing.
 
 Pick the **Engine** in **Settings → Meetings**. Only engines available on your Mac are listed:
 
@@ -179,10 +179,11 @@ An imported voice only suggests a name until you confirm it. Turn the whole feat
 - **Only your voice in the transcript:** call audio was not captured. The **No call audio** warning fires during the call so you can fix it.
 - **Different people share one "Speaker N":** lower **Diarization threshold** (0.3 to 0.9) in **Settings → Meetings**.
 - **Transcription or recap failed:** the audio is kept. Use **Retry** on the failed pill, **Re-transcribe** under the transcript, or **Generate recap** on the Recap tab.
-- **The app quit mid-recording:** at the next launch the pill offers **Transcribe recovered recording** (the very end may be missing); dismiss it to skip.
-- **"Speaker names were updated — regenerate the recap?":** names changed after the recap was made. Nothing regenerates on its own; click **Regenerate**.
+- **"Recap is waiting…":** it comes once the local model is back.
+- **The app quit mid-recording:** at the next launch the pill offers **Transcribe recovered recording** (the very end may be missing); or dismiss it.
+- **"Speaker names were updated — regenerate the recap?":** names changed after the recap. Nothing regenerates on its own; click **Regenerate**.
 
-Recording or transcript failing? See [Recording or transcript problems](../troubleshooting/recording-or-transcript-problems.md).
+More: [Recording or transcript problems](../troubleshooting/recording-or-transcript-problems.md).
 
 ## Related
 

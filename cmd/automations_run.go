@@ -349,7 +349,7 @@ func runAutomationsDryRun(cmd *cobra.Command, args []string) error {
 		return err
 	}
 	if len(hidden) > 0 {
-		noteRawHidden(cmd, hiddenCount+hideStepText(steps), hidden)
+		noteRawHidden(cmd, hiddenCount+hideStepText(steps, buildAutomationRegistry(cfg, database)), hidden)
 	}
 	printDryRun(cmd, a, out, steps)
 	return nil

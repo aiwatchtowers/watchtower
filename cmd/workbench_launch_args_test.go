@@ -83,7 +83,8 @@ func TestLaunchArgs_CodexPathConfigWins(t *testing.T) {
 	assert.Equal(t, launchArgsTestBin, la.Binary)
 	assert.Equal(t, []string{"workbench", "codex-run", "--", configured, "-c", "check_for_update_on_startup=false"}, la.Args[:6],
 		"the update notice would take a typed Enter as consent to npm install")
-	assert.Contains(t, la.Args, `mcp_servers.watchtower-workbench.args=["mcp","--workbench","7","--agent","codex"]`)
+	assert.Contains(t, la.Args, `mcp_servers.watchtower-workbench.args=["mcp","--workbench","7","--agent","codex","--config","`+flagConfig+`"]`,
+		"the server reads the config file this command was given")
 	assert.Contains(t, la.Args, `mcp_servers.watchtower-workbench.command="`+launchArgsTestBin+`"`)
 }
 

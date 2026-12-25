@@ -765,9 +765,9 @@ func TestCapabilityForPrimitive_DefaultsToBuiltinPrefix(t *testing.T) {
 	}
 }
 
-// session() hands its prompt to a cloud agent, and it has no refusal like
-// agent()'s (AgentRequest.RawSources): no recipe can hold both it and a
-// primitive that returns raw text. If this fails, session() needs that refusal.
+// session() hands its prompt to a cloud agent: no recipe can hold both it and a
+// primitive that returns raw text. A tool() read can be with it, so session()
+// also refuses by itself (TestSession_RefusedAfterAToolReadKeptText).
 func TestRawPrimitive_NeverTogetherWithSession(t *testing.T) {
 	for name, sources := range PrimitiveRawSources {
 		if len(sources) == 0 {

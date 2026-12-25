@@ -30,6 +30,9 @@ const (
 	callLimit = 10 * time.Minute
 	// answerLimit bounds the one-word call that asks whether the server works.
 	answerLimit = time.Minute
+
+	// probePrompt asks whether the model answers at all. It holds no raw text.
+	probePrompt = "Reply with the word OK."
 )
 
 // generateLocal runs one call on the local model, or returns a Waiting or an
@@ -45,10 +48,10 @@ func (g guard) generateLocal(ctx context.Context, ai config.AIConfig, system, us
 	if err := g.d.Consent(ctx); err != nil {
 		return "", nil, err
 	}
-	if err := g.d.Allowed(); err != nil {
-		return "", nil, g.waiting(ctx, Policy, err)
+	if err := g.available(ctx, ai.LocalOnly); err != nil {
+		return "", nil, err
 	}
-	if err := g.powered(ctx, ai.LocalOnly); err != nil {
+	if err := g.notBusy(ctx); err != nil {
 		return "", nil, err
 	}
 
@@ -71,9 +74,18 @@ func (g guard) generateLocal(ctx context.Context, ai config.AIConfig, system, us
 		return "", nil, err
 	}
 	if promptTokens(system, user) > c.promptLimit {
-		return "", nil, &ItemError{Kind: TooLong}
+		return "", nil, &ItemError{Kind: TooLong, Limit: c.promptLimit}
 	}
 	return c.generate()
+}
+
+// available is a Waiting while the organization or the battery stands in the
+// way of any local call.
+func (g guard) available(ctx context.Context, setting config.LocalOnlyConfig) error {
+	if err := g.d.Allowed(); err != nil {
+		return g.waiting(ctx, Policy, err)
+	}
+	return g.powered(ctx, setting)
 }
 
 // powered is a Waiting while the Mac runs on battery and the owner has not
@@ -113,7 +125,7 @@ func (g guard) replyFor(ctx context.Context) (replyShape, error) {
 	if row.Reasoning {
 		r.options.Reasoning = "medium"
 	}
-	if row.Reply == digest.ReplyText {
+	if row.Reply == digest.ReplyText || len(row.Raw) == 0 { // nothing raw: Test's prompt
 		return r, nil
 	}
 	schema := g.d.Schema(tag)
@@ -176,10 +188,18 @@ func (c *localCall) load() error {
 	if err := c.ready(st, err); err != nil {
 		return err
 	}
+	if err := c.roomy(st); err != nil {
+		return err
+	}
+	c.promptLimit = int64(st.ContextTokens - replyTokens)
+	return nil
+}
+
+// roomy is a Waiting when the model runs with too small a context.
+func (c *localCall) roomy(st ollama.State) error {
 	if st.ContextTokens < minContextTokens {
 		return c.waiting(c.run, ContextTooSmall, fmt.Errorf("the server reports %d tokens", st.ContextTokens))
 	}
-	c.promptLimit = int64(st.ContextTokens - replyTokens)
 	return nil
 }
 
@@ -226,6 +246,9 @@ func (c *localCall) try(ctx context.Context) (string, *digest.Usage, error) {
 		return "", nil, &ItemError{Kind: TimedOut, Cause: ctx.Err()}
 	}
 	if err := c.ready(st, err); err != nil {
+		return "", nil, err
+	}
+	if err := digest.CheckSend(ctx); err != nil {
 		return "", nil, err
 	}
 	// The options, even empty, also keep the request on this Mac: no proxy, no
@@ -287,7 +310,7 @@ func badReply(err error) bool {
 func (c *localCall) itemUnlessDown(kind ItemKind, cause error) error {
 	ctx, cancel := context.WithTimeout(digest.WithSource(c.run, "probe"), answerLimit)
 	defer cancel()
-	_, _, _, err := c.gen.Generate(ollama.WithCallOptions(ctx, ollama.CallOptions{Reasoning: "none"}), "", "Reply with the word OK.", "")
+	_, _, _, err := c.gen.Generate(ollama.WithCallOptions(ctx, ollama.CallOptions{Reasoning: "none"}), "", probePrompt, "")
 	switch {
 	case c.run.Err() != nil:
 		return c.run.Err()

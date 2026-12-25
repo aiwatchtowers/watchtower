@@ -56,6 +56,7 @@ import (
 	"watchtower/internal/llmusage"
 	"watchtower/internal/logredact"
 	"watchtower/internal/media"
+	"watchtower/internal/meeting"
 	"watchtower/internal/notify"
 	"watchtower/internal/oauthclient"
 	"watchtower/internal/ownerconfirm"
@@ -1333,6 +1334,9 @@ func runSyncDaemon(ctx context.Context, cfg *config.Config, database *db.DB, log
 	mediaPipe := newMediaPipeline(cfg, database, gen, logger)
 	wireSlackMedia(mediaPipe, orchestrators, newIssueKeyDetector(cfg, database, logger), logger)
 	d.SetMediaPipeline(mediaPipe)
+	meetingPipe := meeting.New(database, cfg, gen, logger)
+	meetingPipe.SetPromptStore(prompts.New(database, nil))
+	d.SetMeetingPipeline(meetingPipe)
 	// Seed jira_accounts from a pre-multi-account legacy token file
 	// before wiring, so a single-account install keeps syncing without
 	// a re-login.
@@ -1475,7 +1479,7 @@ func startChatEngine(ctx context.Context, cfg *config.Config, writer func() bool
 	// Sessions run detached on their sockets (Workspace): a restart leaves
 	// the turns running and the next engine reattaches (D23).
 	eng := chatengine.New(chatengine.Config{Exe: exe, DBPath: dbPath, Dir: filepath.Join(ws, "chatengine"),
-		Workspace: ws, TempDir: tmp,
+		Workspace: ws, TempDir: tmp, Flags: configScopeArgs(),
 		DB: write, Read: read, FilesDir: filepath.Join(ws, chatstore.FilesDirName), SkillsDir: skills.Dir(ws),
 		// The AI title after a chat's first complete answer, `watchtower chat
 		// title`'s code; the automatic routing's preferred provider is the
@@ -2663,7 +2667,7 @@ func runPostSyncPipelines(ctx context.Context, database *db.DB, cfg *config.Conf
 	}
 	n, usage, err := pipe.Run(ctx)
 	if err != nil {
-		digestSpinner.Stop(fmt.Sprintf("Digest error: %v", err))
+		digestSpinner.Stop(fmt.Sprintf("Digest error: %v", reasonAlone(err)))
 	} else if n > 0 {
 		if usage != nil && (usage.InputTokens() > 0 || usage.OutputTokens() > 0) {
 			digestSpinner.Stop(fmt.Sprintf("Generated %d digest(s) (%d+%d tokens)",
@@ -2688,8 +2692,14 @@ func runPostSyncPipelines(ctx context.Context, database *db.DB, cfg *config.Conf
 			peopleSpinner.UpdateProgress(done, total, status)
 		}
 		pn, err := peoplePipe.Run(ctx)
-		if err != nil {
-			peopleSpinner.Stop(fmt.Sprintf("People cards error: %v", err))
+		wait := peoplePipe.LocalWait()
+		if wait != nil {
+			err = wait
+		}
+		if wait != nil && pn > 0 {
+			peopleSpinner.Stop(fmt.Sprintf("Generated %d people card(s); others wait: %v", pn, wait))
+		} else if err != nil {
+			peopleSpinner.Stop(fmt.Sprintf("People cards error: %v", reasonAlone(err)))
 		} else if pn > 0 {
 			peopleSpinner.Stop(fmt.Sprintf("Generated %d people card(s)", pn))
 		} else {

@@ -988,6 +988,18 @@ func TestSteps_MarkIsNonFinal(t *testing.T) {
 	wantErrIs(t, "mark of a missing step", d.MarkAutomationRunStep(999, "waiting", StepFinish{}), ErrAutomationRunStepNotFound)
 }
 
+func TestSteps_MarkKeepsTheSummaryItIsNotGiven(t *testing.T) {
+	d := openTestDB(t)
+	_, run := seedRunningAutomationRun(t, d)
+	id := mustAppendAutomationRunStep(t, d, run, "session", "waiting")
+	for _, summary := range []string{`{"raw_reads":[]}`, ""} {
+		if err := d.MarkAutomationRunStep(id, "waiting", StepFinish{ResultSummary: summary}); err != nil {
+			t.Fatal(err)
+		}
+		wantStep(t, d, run, []any{"waiting", int64(0), int64(0), false, `{"raw_reads":[]}`})
+	}
+}
+
 func TestSteps_FinishWritesPermissionOnlyWhenSet(t *testing.T) {
 	d := openTestDB(t)
 	_, run := seedRunningAutomationRun(t, d)

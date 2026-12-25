@@ -17,6 +17,7 @@ import Foundation
 /// through `runModel(args:origin:…)`, which names who started it.
 package enum ModelCommands {
     package static let paths: [[String]] = [
+        ["ai", "local", "test"],
         ["ai", "query"],
         ["ai", "session"],
         ["ai", "test"],

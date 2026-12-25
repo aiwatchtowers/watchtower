@@ -35,22 +35,36 @@ func seedRawTranscript(t *testing.T, d *db.DB) {
 // transcriptAgentRecipe reads a transcript in the script and hands whatever it
 // got to agent(), which may read it itself too.
 func transcriptAgentRecipe() string {
-	text := agentRecipeText(`let seen;
-try { seen = JSON.stringify(tool("get_transcript", {id: 7})); } catch (e) { seen = e.message; }
-return agent("Handle this: " + seen).text;`, "")
-	return strings.Replace(text, "  - tool:list_targets\n", "  - tool:get_transcript\n", 1)
+	return transcriptRecipe(`const seen = JSON.stringify(tool("get_transcript", {id: 7}));
+return agent("Handle this: " + seen).text;`)
+}
+
+// transcriptRecipe is script with leave to read transcripts and to call agent().
+func transcriptRecipe(script string) string {
+	return strings.Replace(agentRecipeText(script, ""), "  - tool:list_targets\n", "  - tool:get_transcript\n", 1)
 }
 
 // An agent() step on a cloud model gets a kept source's raw text neither from
-// an earlier tool() step in its instruction nor from its own tools. Unticked,
-// both carry it.
+// an earlier tool() step, after which it never starts, nor from its own tools.
+// Unticked, both carry it.
 func TestAutomationAgent_KeptSourceReachesNoCloudModel(t *testing.T) {
+	const agentFirst = `const text = agent("Handle this").text;
+if (!JSON.stringify(tool("get_transcript", {id: 7})).includes("` + rawWords + `")) throw new Error("the script reads it");
+return text;`
+	caught := transcriptRecipe(`let seen;
+try { seen = JSON.stringify(tool("get_transcript", {id: 7})); } catch (e) { seen = e.message; }
+return agent("Handle this: " + seen).text;`)
+	keepsSlack := strings.Replace(keepsMeetings, "meetings", "slack", 1)
 	for _, tc := range []struct {
-		name, config string
-		raw          bool
+		name, config, recipe string
+		refused              bool
+		raw, inInstruction   bool
 	}{
-		{"ticked", keepsMeetings, false},
-		{"unticked", "active_workspace: acme\n", true},
+		{"ticked, read first", keepsMeetings, transcriptAgentRecipe(), true, false, false},
+		{"ticked, read first in a try", keepsMeetings, caught, true, false, false},
+		{"ticked, agent first", keepsMeetings, transcriptRecipe(agentFirst), false, false, false},
+		{"another source ticked", keepsSlack, transcriptAgentRecipe(), false, true, true},
+		{"unticked", "active_workspace: acme\n", transcriptAgentRecipe(), false, true, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			rawSourcesConfig(t)(tc.config)
@@ -73,15 +87,21 @@ func TestAutomationAgent_KeptSourceReachesNoCloudModel(t *testing.T) {
 			cfg.AI.Provider, cfg.AI.OllamaURL = "ollama", srv.URL
 			d := db.OpenTestDB(t)
 			seedRawTranscript(t, d)
-			a := automationstest.SeedAutomation(t, d, transcriptAgentRecipe(), automationstest.SeedOptions{Slug: "raw"})
+			a := automationstest.SeedAutomation(t, d, tc.recipe, automationstest.SeedOptions{Slug: "raw"})
 			f := &agentFixture{d: d, a: a, exec: automations.NewExecutor(d,
 				automationBackends(cfg, d, &automationstest.FakeGenerator{}), automations.ExecutorOptions{})}
 
 			run := f.run(t, db.TriggerManual)
 
+			if tc.refused {
+				require.Equal(t, db.RunFailed, run.Status)
+				assert.Contains(t, run.Error, "agent(): Meetings is kept on this Mac")
+				assert.Empty(t, sent, "no call to the cloud")
+				return
+			}
 			require.Equal(t, db.RunSucceeded, run.Status, run.Error)
 			require.Len(t, sent, 2)
-			assert.Equal(t, tc.raw, strings.Contains(sent[0], rawWords), "the instruction, from the earlier step")
+			assert.Equal(t, tc.inInstruction, strings.Contains(sent[0], rawWords), "the instruction, from the earlier step")
 			var last struct {
 				Messages []struct{ Role, Content string } `json:"messages"`
 			}
@@ -182,6 +202,65 @@ func TestAutomationAgent_RefusedAfterAPrimitiveReadKeptText(t *testing.T) {
 			require.Equal(t, db.RunSucceeded, run.Status, run.Error)
 			require.Len(t, sent, 1)
 			assert.Contains(t, sent[0], rawWords)
+		})
+	}
+}
+
+// An agent() on this Mac reads a kept source by itself; what it returns to the
+// script goes to no agent() on a cloud model. One that read nothing marks nothing.
+func TestAutomationAgent_LocalAgentsAnswerReachesNoCloudModel(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		reads, fails bool
+	}{{"it read a transcript", true, false}, {"it read one and failed", true, true}, {"it called no tool", false, false}} {
+		t.Run(tc.name, func(t *testing.T) {
+			sent := map[string][]string{} // by model
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/api/tags":
+					_, _ = io.WriteString(w, `{"models":[{"name":"llama:latest"},{"name":"big:latest","remote_host":"https://cloud.example.com"}]}`)
+				case "/api/show":
+					_, _ = io.WriteString(w, `{"model_info":{"general.architecture":"acme"}}`)
+				default:
+					body, _ := io.ReadAll(r.Body)
+					var req struct{ Model string }
+					_ = json.Unmarshal(body, &req)
+					sent[req.Model] = append(sent[req.Model], string(body))
+					switch {
+					case req.Model == "llama" && tc.reads && len(sent["llama"]) == 1:
+						_, _ = io.WriteString(w, `{"choices":[{"message":{"role":"assistant","tool_calls":[{"id":"c1","type":"function","function":{"name":"get_transcript","arguments":"{\"id\":7}"}}]}}]}`)
+					case req.Model == "llama" && tc.fails:
+						http.Error(w, rawWords, http.StatusInternalServerError)
+					default:
+						_ = json.NewEncoder(w).Encode(textReply("the answer", 1, 1))
+					}
+				}
+			}))
+			t.Cleanup(srv.Close)
+			cfg := ollamaConfig(t, srv.URL)
+			cfg.AI.Models.Light, cfg.AI.Models.Strong = "llama", "big"
+			rawSourcesConfig(t)(keepsMeetings)
+			d := db.OpenTestDB(t)
+			seedRawTranscript(t, d)
+			recipe := strings.Replace(transcriptRecipe(`let text;
+try { text = agent("Read it").text } catch (e) { text = e.message }
+return agent("Handle: " + text, {tier: "strong"}).text;`), "  - llm:light\n", "  - llm:light\n  - llm:strong\n", 1)
+			a := automationstest.SeedAutomation(t, d, recipe, automationstest.SeedOptions{Slug: "raw"})
+			f := &agentFixture{d: d, a: a, exec: automations.NewExecutor(d,
+				automationBackends(cfg, d, &automationstest.FakeGenerator{}), automations.ExecutorOptions{})}
+
+			run := f.run(t, db.TriggerManual)
+
+			if !tc.reads {
+				require.Equal(t, db.RunSucceeded, run.Status, run.Error)
+				assert.Len(t, sent["big"], 1)
+				return
+			}
+			require.GreaterOrEqual(t, len(sent["llama"]), 2)
+			assert.Contains(t, sent["llama"][1], rawWords, "the model on this Mac reads it")
+			assert.Equal(t, db.RunFailed, run.Status)
+			assert.Contains(t, run.Error, "agent(): Meetings is kept on this Mac")
+			assert.Empty(t, sent["big"], "no call to the cloud")
 		})
 	}
 }

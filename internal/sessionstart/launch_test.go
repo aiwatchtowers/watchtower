@@ -29,6 +29,7 @@ type launchCase struct {
 	Codex           *devpack.LaunchArgs `json:"codex"`
 	Setup           string              `json:"setup"`
 	AutomationRunID int64               `json:"automation_run_id"`
+	ConfigFile      string              `json:"config_file"`
 	Want            struct {
 		Executable string   `json:"executable"`
 		Args       []string `json:"args"`
@@ -50,13 +51,14 @@ func readCases[T any](t *testing.T, name string) []T {
 
 func TestLaunchFixtures(t *testing.T) {
 	cases := readCases[launchCase](t, "launch_cases.json")
-	assert.Len(t, cases, 28, "a new case is added in TerminalLaunchFixtureTests and regenerated")
+	assert.Len(t, cases, 34, "a new case is added in TerminalLaunchFixtureTests and regenerated")
 	for _, c := range cases {
 		m := Mode{
 			Agent: c.Mode.Agent, SessionID: c.Mode.SessionID, Prompt: c.Mode.Prompt,
 			Resume: c.Mode.Resume, AutomationRunID: c.AutomationRunID,
 		}
 		got, err := Launch(m, c.Row, c.Dir, c.Shell, c.Codex, c.Setup)
+		got = got.WithConfigFile(c.ConfigFile)
 		require.NoError(t, err, c.Name)
 		assert.Equal(t, c.Want.Executable, got.Executable, c.Name)
 		assert.Equal(t, c.Want.Args, got.Args, c.Name)

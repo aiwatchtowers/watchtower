@@ -1,0 +1,28 @@
+{
+  "comment": "What a process that starts now makes of a config file, with and without the marker beside it (Go: cmd/local_only_marker_test.go, Swift: LocalOnlyMarkerTests). config null = no file. keeps = the sources kept on this Mac. on = the file says on, so a read of it leaves the marker.",
+  "config": "config.yaml",
+  "marker": "config.yaml.local-only",
+  "cases": [
+    {"name": "missing file", "config": null, "marked": ["slack", "email", "meetings"], "unmarked": [], "on": false},
+    {"name": "empty", "config": "", "marked": ["slack", "email", "meetings"], "unmarked": [], "on": false},
+    {"name": "no section", "config": "ai:\n  provider: claude\n", "marked": ["slack", "email", "meetings"], "unmarked": [], "on": false},
+    {"name": "cut before the section", "config": "ai:\n", "marked": ["slack", "email", "meetings"], "unmarked": [], "on": false},
+    {"name": "cut after the name", "config": "ai:\n  local_only:\n", "marked": ["slack", "email", "meetings"], "unmarked": [], "on": false},
+    {"name": "no switch", "config": "ai:\n  local_only:\n    model: local-model\n    sources: [slack]\n", "marked": ["slack", "email", "meetings"], "unmarked": [], "on": false},
+    {"name": "switch without a value", "config": "ai:\n  local_only:\n    enabled:\n", "marked": ["slack", "email", "meetings"], "unmarked": [], "on": false},
+    {"name": "switch is an empty text", "config": "ai:\n  local_only:\n    enabled: \"\"\n    model: local-model\n    sources: [slack]\n", "marked": ["slack", "email", "meetings"], "unmarked": ["slack", "email", "meetings"], "on": false},
+    {"name": "switch is a word", "config": "ai:\n  local_only:\n    enabled: \"off\"\n    model: local-model\n    sources: [slack]\n", "marked": ["slack", "email", "meetings"], "unmarked": ["slack", "email", "meetings"], "on": false},
+    {"name": "switch is a number", "config": "ai:\n  local_only:\n    enabled: 2\n    model: local-model\n    sources: [slack]\n", "marked": ["slack", "email", "meetings"], "unmarked": ["slack", "email", "meetings"], "on": false},
+    {"name": "not YAML", "config": "ai: [broken\n", "marked": ["slack", "email", "meetings"], "unmarked": [], "on": false},
+    {"name": "not YAML, names the key", "config": "ai: [broken\nlocal_only: x\n", "marked": ["slack", "email", "meetings"], "unmarked": ["slack", "email", "meetings"], "on": false},
+    {"name": "section is a word", "config": "ai:\n  local_only: off\n", "marked": ["slack", "email", "meetings"], "unmarked": ["slack", "email", "meetings"], "on": false},
+    {"name": "on without a model", "config": "ai:\n  local_only:\n    enabled: true\n    sources: [slack]\n", "marked": ["slack", "email", "meetings"], "unmarked": ["slack", "email", "meetings"], "on": false},
+    {"name": "on, unknown source", "config": "ai:\n  local_only:\n    enabled: true\n    model: local-model\n    sources: [jira]\n", "marked": ["slack", "email", "meetings"], "unmarked": ["slack", "email", "meetings"], "on": false},
+    {"name": "on", "config": "ai:\n  local_only:\n    enabled: true\n    model: local-model\n    sources: [slack]\n", "marked": ["slack"], "unmarked": ["slack"], "on": true},
+    {"name": "on, nothing ticked", "config": "ai:\n  local_only:\n    enabled: true\n    model: local-model\n    sources: []\n", "marked": [], "unmarked": [], "on": true},
+    {"name": "on without the list", "config": "ai:\n  local_only:\n    enabled: true\n    model: local-model\n", "marked": ["slack", "email", "meetings"], "unmarked": ["slack", "email", "meetings"], "on": false},
+    {"name": "on, list without a value", "config": "ai:\n  local_only:\n    enabled: true\n    model: local-model\n    sources:\n", "marked": ["slack", "email", "meetings"], "unmarked": ["slack", "email", "meetings"], "on": false},
+    {"name": "off without the list", "config": "ai:\n  local_only:\n    enabled: false\n    model: local-model\n", "marked": [], "unmarked": [], "on": false},
+    {"name": "off by hand", "config": "ai:\n  local_only:\n    enabled: false\n    model: local-model\n    sources: [slack]\n", "marked": [], "unmarked": [], "on": false}
+  ]
+}

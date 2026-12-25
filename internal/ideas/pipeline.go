@@ -52,6 +52,9 @@ type Pipeline struct {
 	// unverifiable".
 	slackRefsDropped int
 	refsRejected     int
+	// countedTopics are the digest topics whose drops the current consolidate
+	// run has counted: a local run can render a topic for several inputs.
+	countedTopics map[int64]bool
 
 	// abandonedProjectLogged memoes the "no longer holding the ideas floor"
 	// line per (account, stalled sync stamp, UTC day), so a permanently broken
@@ -61,6 +64,10 @@ type Pipeline struct {
 	// lastPromptNote is "" or the sentence saying the last consolidate fell
 	// back to the built-in template (see LastPromptNote).
 	lastPromptNote string
+
+	// mailBatch is, per mailbox, the most threads the next local pass puts in a
+	// call, set when a halved one was cut short (mailBatches).
+	mailBatch map[mailbox]int
 }
 
 // New creates a new ideas pipeline.

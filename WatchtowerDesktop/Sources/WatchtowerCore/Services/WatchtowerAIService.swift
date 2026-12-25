@@ -4,8 +4,12 @@ import Foundation
 /// Replaces direct Claude/Codex subprocess invocations — the desktop app
 /// no longer needs to know about AI provider binaries or their PATH.
 package final class WatchtowerAIService: AIServiceProtocol, Sendable {
+    /// `withPrompt(elsewhere:)`; nil for a turn with one prompt.
+    package let promptElsewhere: String?
 
-    package init() {}
+    package init(promptElsewhere: String? = nil) { self.promptElsewhere = promptElsewhere }
+
+    package func withPrompt(elsewhere: String) -> any AIServiceProtocol { Self(promptElsewhere: elsewhere) }
 
     package func stream(
         prompt: String,
@@ -340,23 +344,29 @@ package final class WatchtowerAIService: AIServiceProtocol, Sendable {
         let prompt: String
         let systemPrompt: String?
         let ownerText: String?
+        let localPrompt: String?
 
         enum CodingKeys: String, CodingKey {
             case prompt
             case systemPrompt = "system_prompt"
             case ownerText = "owner_text"
+            case localPrompt = "local_prompt"
         }
     }
 
     /// The bytes `run` writes to the CLI's stdin for `--prompt-stdin`: one
     /// JSON object `{"prompt": …, "system_prompt": …}`, the system prompt
-    /// left out when there is none.
-    package static func stdinPayload(prompt: String, systemPrompt: String?, ownerText: String? = nil) -> Data {
+    /// left out when there is none. With `promptElsewhere` that one is
+    /// `prompt`, and the whole prompt goes apart from it, as `local_prompt`.
+    package static func stdinPayload(
+        prompt: String, systemPrompt: String?, ownerText: String? = nil, promptElsewhere: String? = nil
+    ) -> Data {
         let system = systemPrompt.flatMap { $0.isEmpty ? nil : $0 }
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
         // Strings never fail to encode.
-        return (try? encoder.encode(StdinQuery(prompt: prompt, systemPrompt: system, ownerText: ownerText))) ?? Data()
+        return (try? encoder.encode(StdinQuery(prompt: promptElsewhere ?? prompt, systemPrompt: system, ownerText: ownerText,
+                                               localPrompt: promptElsewhere == nil ? nil : prompt))) ?? Data()
     }
 
     /// Writes `payload` to the CLI's stdin pipe and closes it. The write end
@@ -418,7 +428,8 @@ package final class WatchtowerAIService: AIServiceProtocol, Sendable {
         let stderr = Pipe()
         process.standardOutput = stdout
         process.standardError = stderr
-        let stdinPrompt = Self.stdinPayload(prompt: prompt, systemPrompt: systemPrompt, ownerText: persist?.ownerText)
+        let stdinPrompt = Self.stdinPayload(prompt: prompt, systemPrompt: systemPrompt, ownerText: persist?.ownerText,
+                                            promptElsewhere: promptElsewhere)
         let stdin = Pipe()
         process.standardInput = stdin
 

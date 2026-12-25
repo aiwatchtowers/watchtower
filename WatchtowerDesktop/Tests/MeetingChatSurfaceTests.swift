@@ -133,6 +133,54 @@ final class MeetingChatSurfaceTests: XCTestCase {
             .contains("PASTED-RECAP"))
     }
 
+    /// On This Mac Only: with Meetings ticked the prompt carries the recap and
+    /// neither the transcript nor a hint to read it; otherwise it is unchanged.
+    func testLocalOnlyMeetingsSendTheRecapInsteadOfTheTranscript() async throws {
+        let transcript = try loadTranscript()
+        let recap = MeetingRecap.Content(summary: "RECAP-SUMMARY", keyDecisions: ["ship v2"], actionItems: [], openQuestions: [])
+        func prompt(_ localOnly: LocalOnlySettings) -> String {
+            MeetingChatSurface.buildSystemPrompt(
+                transcript: transcript, recapContent: recap, dbPool: dbManager.dbPool,
+                memoryChatEnabled: false, memoryVaultDir: nil, skillsDir: nil, localOnly: localOnly)
+        }
+        let kept = prompt(.init(ticked: [.meetings]))
+        for gone in ["we agreed to ship v2 on friday", "TRANSCRIPT EXCERPT", "get_transcript", "Quote the transcript"] {
+            XCTAssertFalse(kept.contains(gone), gone)
+        }
+        for stays in ["RECAP-SUMMARY", "- ship v2", "Transcript id: 7\n", LocalOnlySettings.notice([.meetings]), "- list_messages, "] {
+            XCTAssertTrue(kept.contains(stays), stays)
+        }
+        let slack = prompt(.init(ticked: [.slack]))
+        XCTAssertFalse(slack.contains("list_messages"), slack)
+
+        let off = prompt(.off)
+        XCTAssertEqual(off, prompt(.init(ticked: [.email])))
+        XCTAssertFalse(off.contains("kept on this Mac"))
+        XCTAssertTrue(off.contains("Transcript id: 7 (fetch the FULL text with the get_transcript tool)\nRecap summary: RECAP-SUMMARY"))
+        XCTAssertTrue(off.contains("""
+        Decisions:
+        - ship v2
+
+        === TRANSCRIPT EXCERPT (may mix ru/uk/en; a "[label]" line prefix identifies the speaker — \
+        "[Я]" is the recording owner, "[Speaker N]" an unidentified voice, anything else a real name; \
+        a line with no prefix carries no attribution) ===
+        we agreed to ship v2 on friday
+        (full transcript shown)
+
+        === TOOLS (local Watchtower data — already connected; use them, never ask the user) ===
+        """), off)
+        XCTAssertTrue(off.contains("""
+        - get_transcript / list_transcripts — the full transcript text of this and other recordings.
+        - list_messages, get_person / list_people, get_target / list_tracks — surrounding work context.
+        Never ask
+        """), off)
+        XCTAssertTrue(off.contains("""
+        - Be concise; this is a working discussion, not a report.
+        - Quote the transcript verbatim when the user asks "what exactly was said".
+
+        """), off)
+    }
+
     func testCreatesConversationWithMeetingContext() async throws {
         let transcript = try loadTranscript()
         _ = try await MeetingChatSurface.conversationID(transcriptID: 7, title: transcript.title, dbPool: dbManager.dbPool)
@@ -251,6 +299,16 @@ final class MeetingChatSurfaceTests: XCTestCase {
     }
 
     /// The question card is taught on this surface too (spec 2026-10-02).
+    func testLocalOnlyOutlivesABadConfigFile() throws {
+        let transcript = try loadTranscript()
+        try LocalOnlyConfigFile.afterTheSwitchWasOn("meetings") { state in
+            let prompt = MeetingChatSurface.buildSystemPrompt(
+                transcript: transcript, recapContent: nil, dbPool: dbManager.dbPool,
+                memoryChatEnabled: false, memoryVaultDir: nil, skillsDir: nil)
+            XCTAssertFalse(prompt.contains("we agreed to ship v2 on friday") || prompt.contains("get_transcript"), state)
+        }
+    }
+
     func testSystemPromptTeachesTheQuestionCard() async throws {
         let transcript = try loadTranscript()
         let prompt = MeetingChatSurface.buildSystemPrompt(

@@ -147,8 +147,10 @@ type Binding struct {
 	// LocalModel says the model reading the answer runs on this Mac, so a
 	// source kept on this Mac is not hidden from it. False means a cloud
 	// model. Set only by the in-process runtime-B loops, for one turn, after
-	// ollama.CheckOnThisMac passed for that turn's model (agentloop); never
-	// from a flag. Not persisted.
+	// ollama.CheckOnThisMac passed for that turn's model (agentloop), and by a
+	// recipe script's own tool() read, which no model sees (automations'
+	// readTool; the run's later cloud calls are refused); never from a flag.
+	// Not persisted.
 	LocalModel bool
 	// AutomationRunID is the automation run a call is made for. Set only by
 	// the automations executor (with Surface AutomationSurface), never with
@@ -291,6 +293,9 @@ type Tool struct {
 	// sets it when its answer can carry such text all the same.
 	RawText    RawMark
 	RawSources []string
+	// rawSourcesIn narrows RawSources to what a call with args can return, for
+	// a tool whose arguments prove it; RawSourcesOf asks it.
+	rawSourcesIn func(args json.RawMessage) []string
 	// RawHint follows the refusal of a RawRefuse tool: where the summary is.
 	RawHint string
 	// AlwaysAsk marks a local write too broad to ever run without the

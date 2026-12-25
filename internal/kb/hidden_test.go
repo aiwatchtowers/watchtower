@@ -201,6 +201,77 @@ func TestHidden_IdeaThatReceivedQuotesIsFoundAfterTheNextRun(t *testing.T) {
 	}
 }
 
+// An answer of the local model may quote raw text, so an artifact the owner kept
+// from one is hidden while anything is; an artifact of a cloud answer is not.
+func TestHidden_ArtifactsOfTheLocalModel(t *testing.T) {
+	ctx := context.Background()
+	d := db.OpenTestDB(t)
+	exec(t, d, `INSERT INTO chat_conversations (id, title, created_at, updated_at) VALUES (5, 'Planning', 1, 1)`)
+	exec(t, d, `INSERT INTO chat_messages (id, conversation_id, role, text, provider, created_at) VALUES
+		(1, 5, 'assistant', 'x', 'claude', 1), (2, 5, 'assistant', 'x', 'ollama', 2), (3, 5, 'assistant', 'x', NULL, 3)`)
+	version := func(message int, key string, version, edited int, text string) {
+		exec(t, d, `INSERT INTO chat_artifacts (conversation_id, message_id, artifact_key, version, kind, title, content, edited, created_at)
+			VALUES (5, ?, ?, ?, 'document', ?, ?, ?, 1)`, message, key, version, key, text, edited)
+	}
+	keep := func(key string, version int, at string) {
+		exec(t, d, `INSERT INTO chat_knowledge_artifacts (conversation_id, artifact_key, version, kept_at) VALUES (5, ?, ?, ?)
+			ON CONFLICT (conversation_id, artifact_key) DO UPDATE SET version = excluded.version, kept_at = excluded.kept_at`, key, version, at)
+	}
+	reindex := func() {
+		_, err := Reindex(ctx, d, []string{"chat_artifact"}, testNow())
+		require.NoError(t, err)
+	}
+	version(1, "cloud", 1, 0, "кэш")
+	version(3, "old", 1, 0, "кэш") // before answers recorded their provider
+	version(2, "local", 1, 0, "кэш")
+	version(2, "local", 2, 1, "кэш, the owner's words") // an owner's version names the answer it was made from
+	version(2, "both", 1, 0, "кэш zebrafinch")
+	version(1, "both", 2, 0, "кэш")
+	for key, v := range map[string]int{"cloud": 1, "old": 1, "local": 2, "both": 1} {
+		keep(key, v, "2026-09-11T10:00:00Z")
+	}
+	reindex()
+	find := func(word string, hidden ...string) []string {
+		res, err := Search(ctx, d, Request{Queries: []string{word}, Limit: MaxLimit, Now: testNow(), Hidden: hidden})
+		require.NoError(t, err)
+		return hitRefs(res)
+	}
+	kept := func(ref string) {
+		t.Helper()
+		v, err := GetDocument(ctx, d, ref, DocOptions{Hidden: []string{config.LocalOnlyEmail}})
+		var hidden *HiddenError
+		require.ErrorAs(t, err, &hidden, ref)
+		assert.Equal(t, DocView{}, v)
+		_, err = GetDocument(ctx, d, ref, DocOptions{})
+		require.NoError(t, err, "nothing is hidden from the local model")
+	}
+	const cloud, old, local, both = "chat_artifact:5:cloud", "chat_artifact:5:old", "chat_artifact:5:local", "chat_artifact:5:both"
+
+	assert.ElementsMatch(t, []string{cloud, old, local, both}, find("кэш"))
+	for _, s := range everyLocalSource {
+		assert.ElementsMatch(t, []string{cloud, old}, find("кэш", s), s)
+	}
+	kept(local)
+	kept(both)
+
+	// The owner keeps the cloud answer's version instead: the index still holds
+	// the local one until its next run.
+	keep("both", 2, "2026-09-12T10:00:00Z")
+	assert.Equal(t, []string{both}, find("zebrafinch"))
+	assert.Empty(t, find("zebrafinch", config.LocalOnlySlack))
+	kept(both)
+	reindex()
+	assert.ElementsMatch(t, []string{cloud, old, both}, find("кэш", config.LocalOnlySlack))
+
+	// A new title changes nothing about where the text came from.
+	exec(t, d, `UPDATE chat_conversations SET title = 'Renamed' WHERE id = 5`)
+	assert.ElementsMatch(t, []string{cloud, old, both}, find("кэш", config.LocalOnlySlack))
+
+	// No longer kept, but still in the index: nothing says whose text it is.
+	exec(t, d, `DELETE FROM chat_knowledge_artifacts WHERE artifact_key = 'cloud'`)
+	kept(cloud)
+}
+
 // Every index source and every source an idea can quote is classified, so a new
 // one cannot be added without deciding whose raw text it holds. Until then it
 // counts as raw text of any source.
@@ -287,6 +358,7 @@ func TestHiddenIn(t *testing.T) {
 	two := []string{config.LocalOnlySlack, config.LocalOnlyEmail}
 	assert.Equal(t, two, HiddenIn(nil, two), "no filter searches everything")
 	assert.Equal(t, two, HiddenIn([]string{"idea", "jira"}, two), "an idea can quote any source")
+	assert.Equal(t, two, HiddenIn([]string{"chat_artifact"}, two), "the local model may have written it from any source")
 	assert.Equal(t, []string{"email"}, HiddenIn([]string{"jira", "gmail"}, two))
 	assert.Empty(t, HiddenIn([]string{"jira", "transcript"}, two))
 	assert.Empty(t, HiddenIn(nil, nil))

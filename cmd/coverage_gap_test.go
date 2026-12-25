@@ -459,7 +459,7 @@ func TestRunChannels_SortByName(t *testing.T) {
 	channelsCmd.SetOut(buf)
 	channelsFlagSort = "name"
 	channelsFlagType = ""
-	defer func() { channelsFlagSort = "" }()
+	defer func() { channelsFlagSort = "name" }()
 
 	err := channelsCmd.RunE(channelsCmd, nil)
 	require.NoError(t, err)

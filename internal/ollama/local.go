@@ -45,6 +45,19 @@ var checkClient = &http.Client{
 	CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 }
 
+// CheckAddress refuses a base URL the client cannot call; "" is the default
+// address. It sends no request.
+func CheckAddress(baseURL string) error {
+	if baseURL == "" {
+		return nil
+	}
+	u, err := url.Parse(baseURL)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" {
+		return fmt.Errorf("%q is not a server address: it starts with http:// or https://", baseURL)
+	}
+	return nil
+}
+
 // CheckOnThisMac reports whether model on the Ollama server at baseURL runs on
 // this Mac. It guards raw text, so it fails closed: an answer it cannot read
 // never gives OnThisMac. It does not load the model, so ContextTokens stays 0
@@ -66,28 +79,74 @@ func CheckLocal(ctx context.Context, baseURL, model string) (State, error) {
 	return newNativeAPI(checkClient, baseURL).checkLocal(ctx, model)
 }
 
-func (a nativeAPI) checkOnThisMac(ctx context.Context, model string) (State, error) {
-	var st State
+// CheckLoaded is CheckLocal without the loading, for a screen that is only
+// looked at: ContextTokens stays 0 while the model is not loaded.
+func CheckLoaded(ctx context.Context, baseURL, model string) (State, error) {
+	_, st, err := Look(ctx, baseURL, model)
+	return st, err
+}
+
+// Look is CheckLoaded that also lists the installed models that run on this
+// Mac, cloud models left out, from one reading of the server's list. The names
+// are valid next to an error too. An address that is not loopback has none and
+// gets no request. With no model it only lists.
+func Look(ctx context.Context, baseURL, model string) (names []string, st State, err error) {
+	a := newNativeAPI(checkClient, baseURL)
+	models, local, err := a.installed(ctx)
+	if err != nil || !local {
+		return nil, st, err
+	}
+	for _, m := range models {
+		if m.Name != "" && !m.isRemote() && !HasCloudName(m.Name) {
+			names = append(names, m.Name)
+		}
+	}
+	if model == "" {
+		return names, State{Reachable: true}, nil
+	}
+	st, err = a.describe(ctx, models, model)
+	if err != nil || !st.OnThisMac {
+		return names, st, err
+	}
+	st.ContextTokens, err = a.loadedContext(ctx, model)
+	return names, st, err
+}
+
+// installed reads the server's model list. An address that is not loopback is
+// not asked: local is false.
+func (a nativeAPI) installed(ctx context.Context) (models []listedModel, local bool, err error) {
 	u, err := url.Parse(a.root)
 	if err != nil {
-		return st, fmt.Errorf("parsing the ollama address: %w", err)
+		return nil, false, fmt.Errorf("parsing the ollama address: %w", err)
 	}
 	if !netsec.IsLoopbackHost(u.Hostname()) {
-		return st, nil
+		return nil, false, nil
 	}
-
 	var tags struct {
 		Models []listedModel `json:"models"`
 	}
 	if err := a.quickCall(ctx, http.MethodGet, "/api/tags", nil, &tags); err != nil {
-		return st, err
+		return nil, true, err
 	}
 	if tags.Models == nil {
-		return st, errors.New("ollama /api/tags: the answer has no model list")
+		return nil, true, errors.New("ollama /api/tags: the answer has no model list")
 	}
-	st.Reachable = true
-	remote := hasCloudName(model)
-	for _, m := range tags.Models {
+	return tags.Models, true, nil
+}
+
+func (a nativeAPI) checkOnThisMac(ctx context.Context, model string) (State, error) {
+	models, local, err := a.installed(ctx)
+	if err != nil || !local {
+		return State{}, err
+	}
+	return a.describe(ctx, models, model)
+}
+
+// describe finds model among the server's models and asks where it runs.
+func (a nativeAPI) describe(ctx context.Context, models []listedModel, model string) (State, error) {
+	st := State{Reachable: true}
+	remote := HasCloudName(model)
+	for _, m := range models {
 		if m.is(model) {
 			st.Installed = true
 			remote = remote || m.isRemote()
@@ -131,6 +190,13 @@ func (a nativeAPI) checkLocal(ctx context.Context, model string) (State, error) 
 	if load.Error != "" {
 		return st, logredact.Errorf("ollama /api/generate: loading the model failed: %s", logredact.Text(load.Error))
 	}
+	st.ContextTokens, err = a.loadedContext(ctx, model)
+	return st, err
+}
+
+// loadedContext is the context the model runs with now, 0 when it is not
+// loaded or the server does not say.
+func (a nativeAPI) loadedContext(ctx context.Context, model string) (int, error) {
 	var running struct {
 		Models []struct {
 			listedModel
@@ -138,15 +204,16 @@ func (a nativeAPI) checkLocal(ctx context.Context, model string) (State, error) 
 		} `json:"models"`
 	}
 	if err := a.quickCall(ctx, http.MethodGet, "/api/ps", nil, &running); err != nil {
-		return st, err
+		return 0, err
 	}
+	tokens := 0
 	for _, m := range running.Models {
 		// Listed twice, either copy may answer: count on the smaller one.
-		if m.is(model) && m.ContextLength > 0 && (st.ContextTokens == 0 || m.ContextLength < st.ContextTokens) {
-			st.ContextTokens = m.ContextLength
+		if m.is(model) && m.ContextLength > 0 && (tokens == 0 || m.ContextLength < tokens) {
+			tokens = m.ContextLength
 		}
 	}
-	return st, nil
+	return tokens, nil
 }
 
 // remoteMark holds the fields Ollama sets on a model it proxies to another
@@ -177,9 +244,9 @@ func withTag(model string) string {
 	return model + ":latest"
 }
 
-// hasCloudName reports Ollama's naming of cloud models: "name:cloud",
+// HasCloudName reports Ollama's naming of cloud models: "name:cloud",
 // "name:size-cloud".
-func hasCloudName(model string) bool {
+func HasCloudName(model string) bool {
 	name := strings.TrimSuffix(strings.ToLower(model), ":latest")
 	return strings.HasSuffix(name, ":cloud") || strings.HasSuffix(name, "-cloud")
 }

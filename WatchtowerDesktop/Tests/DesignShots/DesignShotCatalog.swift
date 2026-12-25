@@ -835,6 +835,8 @@ enum DesignShotCatalog {
             + DictationShotFixtures.shots // "Turn on Dictation" at the mic (#3483).
             + WorkbenchStripChipShotFixtures.shots // The compact session strip's popovers (spec 2026-12-09).
             + BackgroundAIConsentShotFixtures.shots // Background AI consent spec (#1886), design only.
+            + LocalOnlyShotFixtures.shots // Settings' On This Mac Only section (spec 2026-12-24).
+            + RecapWaitShotFixtures.shots // A recording whose recap or chapters wait for the local model (same spec).
             + WatchmanShotFixtures.shots // Watchman spec (#1824), design only.
             + WatchmanGoalSheetShotFixtures.shots // Hand over with a goal (#2732, mockup §3).
             + WatchmanSessionShotFixtures.shots // The session's Watchman view (#2732, mockup §4–§7).

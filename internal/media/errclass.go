@@ -77,9 +77,13 @@ func ClassifyError(err error) string {
 // — the network, an outage, a login —, the CLI not found or not started, the
 // process killed by a signal before it replied). Such a call spends no
 // attempt. A per-item timeout (the call's own deadline) and a malformed
-// reply (ErrBadOutput) are about the item and do.
+// reply (ErrBadOutput) are about the item and do. A deferred call spends none
+// either, checked first: a provider's timeout may be what deferred it.
 func modelUnavailable(err error) bool {
 	var model modelError
+	if errors.As(err, &model) && digest.ProviderDeferred(err) {
+		return true
+	}
 	if !errors.As(err, &model) || errors.Is(err, context.DeadlineExceeded) ||
 		errors.Is(err, context.Canceled) || errors.Is(err, ErrBadOutput) {
 		return false

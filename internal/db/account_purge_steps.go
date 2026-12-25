@@ -116,12 +116,13 @@ func (s *purgeSteps) knowledge(kind, prefix string) {
 // (gmail | jira | linear): each digest's pending knowledge marks, then its
 // knowledge documents, as key ranges (ids read by PurgeSteps outside any
 // transaction) — the marks first, so a re-render cannot bring a document
-// back after its step —, then the digests.
+// back after its step —, and its local model count, then the digests.
 func (s *purgeSteps) streamDigests(kind string, accountID int64, ids []int64) {
 	for _, id := range ids {
 		lo, hi := prefixRange(fmt.Sprintf("stream_digest:%d:", id))
 		s.del("stream digest marks", "kb_dirty", `source = 'stream_digest' AND key >= ? AND key < ?`, lo, hi)
 		s.del("stream digest documents", "kb_documents", `id >= ? AND id < ?`, lo, hi)
+		s.del("local ideas state", "ai_local_state", `tag = 'ideas.consolidate' AND item = ?`, fmt.Sprintf("stream digest %d", id))
 	}
 	if kind == "gmail" || kind == "jira" {
 		s.del("extraction receipts", "ideas_extraction_windows", `source = ? AND account_id = ?`, kind, accountID)
@@ -260,6 +261,10 @@ func slackSteps(s *purgeSteps, id int64) {
 	s.del("digest feedback", "feedback", `(entity_type = 'digest' AND entity_id IN (SELECT CAST(id AS TEXT) FROM (`+digestsOfAccount+`)))
 		OR (entity_type = 'decision' AND substr(entity_id, 1, instr(entity_id, ':') - 1) IN (SELECT CAST(id AS TEXT) FROM (`+digestsOfAccount+`)))`,
 		lo, hi, lo, hi)
+	// Topics the local model failed at in ideas, while the topics still tell
+	// whose they are.
+	s.del("local ideas state", "ai_local_state", `tag = 'ideas.consolidate' AND item IN (SELECT 'digest topic ' || t.id
+		FROM digest_topics t JOIN digests d ON d.id = t.digest_id WHERE d.channel_id >= ? AND d.channel_id < ?)`, lo, hi)
 	s.del("digests", "digests", inRange("channel_id"), lo, hi)
 
 	// Tracks whose every channel belongs to the account; events and states
@@ -276,6 +281,11 @@ func slackSteps(s *purgeSteps, id int64) {
 	s.del("people cards", "people_cards", inRange("user_id"), lo, hi)
 	s.del("people card exclusions", "people_card_exclusions", inRange("user_id"), lo, hi)
 	s.del("user interactions", "user_interactions", `(user_a >= ? AND user_a < ?) OR (user_b >= ? AND user_b < ?)`, lo, hi, lo, hi)
+
+	// Channel digests and reactions the local model failed at: their items
+	// start with the namespaced channel id.
+	s.del("local model state", "ai_local_state",
+		`tag IN ('digest.channel', 'reactioncmd.command') AND item >= ? AND item < ?`, lo, hi)
 
 	// Account-keyed ledgers and links.
 	s.del("issue links", "issue_slack_links", inRange("channel_id"), lo, hi)
@@ -328,6 +338,15 @@ func googleSteps(s *purgeSteps, id int64, digests []int64) {
 		Count: `SELECT count(*) FROM calendar_calendars WHERE account_id = ?`,
 		Args:  []any{id},
 	})
+
+	// Mail threads the local model failed at in memory: their items start with
+	// the account's id.
+	lo, hi := prefixRange(fmt.Sprintf("%d:", id))
+	s.del("local model state", "ai_local_state",
+		`tag = 'memory.extract_email_episodes' AND item >= ? AND item < ?`, lo, hi)
+	// In ideas they start with the thread's ref tag, gmail:<account>:<thread>.
+	s.del("local ideas state", "ai_local_state",
+		`tag = 'ideas.digest_email' AND item >= ? AND item < ?`, gLo, gHi)
 
 	s.streamDigests("gmail", id, digests)
 	s.knowledge("gmail", gmailPrefix)

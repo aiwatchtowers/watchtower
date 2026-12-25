@@ -37,6 +37,12 @@ func WithCallOptions(ctx context.Context, o CallOptions) context.Context {
 	return context.WithValue(ctx, callOptionsKey{}, o)
 }
 
+// HasCallOptions reports whether ctx is marked by WithCallOptions.
+func HasCallOptions(ctx context.Context) bool {
+	_, ok := callOptionsFrom(ctx)
+	return ok
+}
+
 func callOptionsFrom(ctx context.Context) (CallOptions, bool) {
 	o, ok := ctx.Value(callOptionsKey{}).(CallOptions)
 	return o, ok
