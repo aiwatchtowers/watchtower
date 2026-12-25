@@ -58,9 +58,10 @@ jobs:
   #            scripts/tests/test-ci-path-filters.sh fails when a test starts
   #            reading a path across the line that its filter misses.
   #   mobile — the iPhone app, the Kit it builds on, the Makefile or this file.
+  #   deck   — the Stream Deck plugin, the Makefile or this file.
   # A push (main included) and workflow_dispatch always run everything; the
   # nightly schedule runs only the race pass and Swift UI Tests (go, swift,
-  # mobile and guide false).
+  # mobile, guide and deck false).
   # It also picks where Swift Test runs (scripts/ci-pick-runner.sh): the
   # owner's Mac when its self-hosted runner is online (set up by
   # scripts/ci-runner/setup-mac-runner.sh), else macos-26 — always for a fork
@@ -83,6 +84,7 @@ jobs:
       swift: ${{ github.event_name != 'schedule' && (github.event_name != 'pull_request' || steps.scope.outputs.swift == 'true') }}
       mobile: ${{ github.event_name != 'schedule' && (github.event_name != 'pull_request' || steps.filter.outputs.mobile == 'true') }}
       guide: ${{ github.event_name != 'schedule' && (github.event_name != 'pull_request' || steps.filter.outputs.guide == 'true') }}
+      deck: ${{ github.event_name != 'schedule' && (github.event_name != 'pull_request' || steps.filter.outputs.deck == 'true') }}
       swifttest: ${{ steps.pick.outputs.swifttest || '"macos-26"' }}
     steps:
       # every: a file counts for a filter only when it matches all of its
@@ -106,6 +108,8 @@ jobs:
               - '{WatchtowerMobile/**,WatchtowerKit/**,WatchtowerChatText/**,WatchtowerInterface/**,WatchtowerChat/**,Makefile,.github/workflows/ci.yml}'
             guide:
               - 'docs/guide/**'
+            deck:
+              - '{streamdeck/**,Makefile,.github/workflows/ci.yml}'
 
       # The cross-read lists (outputs: go = filter.go or scope.go_input,
       # swift = scope.swift), matched with `some`, the default: a file
@@ -164,6 +168,8 @@ jobs:
               - 'internal/tower/api/testdata/**'
               - 'internal/tower/api/envelope.go'
               - 'internal/aoh/{lease,peer}/testdata/**'
+              - 'streamdeck/testdata/**'
+              - 'streamdeck/com.watchtower.deck.sdPlugin/bin/post.jxa'
               - 'internal/db/schema.sql'
               - 'internal/chat/{artifacts_examples,questions_contract}.md'
               - 'internal/features/registry.go'
@@ -251,6 +257,22 @@ jobs:
         # import only guide.Version). scripts/tests/test-ci-path-filters.sh
         # keeps this list in step with the guide's importers.
         run: go test ./docs/guide/ ./internal/kb/ ./internal/chat/ ./internal/learn/ ./internal/connectplay/
+
+  # The Stream Deck plugin: plain Node, no dependencies to install.
+  deck-plugin:
+    name: Deck Plugin
+    needs: gate
+    if: needs.gate.outputs.run == 'true' && needs.gate.outputs.deck == 'true'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+
+      - name: Deck tests
+        run: make deck-test
 
   go-lint:
     name: Go Lint

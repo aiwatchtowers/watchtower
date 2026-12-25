@@ -473,7 +473,13 @@ final class OwnerAsksViewModel {
     /// Writes no state.
     func linkedAsk(askID: Int64, projectID: Int64) async throws -> OwnerAsk? {
         if let ask = openAsks[projectID]?.first(where: { $0.id == askID }) { return ask }
-        return try await dbPool.read { try OwnerAskQueries.visibleAsk($0, id: askID, projectID: projectID) }
+        return try await storedAsk(askID: askID, projectID: projectID)
+    }
+
+    /// `linkedAsk` as the database has it now, never from the open list, which
+    /// may be behind: what a press on the Stream Deck is checked against.
+    func storedAsk(askID: Int64, projectID: Int64) async throws -> OwnerAsk? {
+        try await dbPool.read { try OwnerAskQueries.visibleAsk($0, id: askID, projectID: projectID) }
     }
 
     /// "⚙ <automation> · run #N" for an ask an automation run filed, as the
