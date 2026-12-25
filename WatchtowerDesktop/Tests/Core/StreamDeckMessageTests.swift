@@ -24,34 +24,38 @@ final class StreamDeckMessageTests: XCTestCase {
             }
         }
 
+        /// The signing key, base64url text as the Keychain holds it.
+        let key: String
         let examples: [Example]
+
+        func signingKey() throws -> Data { try XCTUnwrap(CompanyBundle.decodeBase64URL(key)) }
     }
 
-    /// The fixture's key: bytes 0…31.
-    private static let key = Data(0..<32)
-
-    private func examples() throws -> [Fixture.Example] {
+    private func fixture() throws -> Fixture {
         let url = URL(fileURLWithPath: #filePath)   // …/WatchtowerDesktop/Tests/Core/<this file>
             .deletingLastPathComponent()             // Tests/Core
             .deletingLastPathComponent()             // Tests
             .deletingLastPathComponent()             // WatchtowerDesktop
             .deletingLastPathComponent()             // repo root
             .appendingPathComponent("streamdeck/testdata/answer-mac.json")
-        return try JSONDecoder().decode(Fixture.self, from: Data(contentsOf: url)).examples
+        return try JSONDecoder().decode(Fixture.self, from: Data(contentsOf: url))
     }
 
     func testEveryFixtureExampleVerifies() throws {
-        let examples = try examples()
-        XCTAssertEqual(examples.count, 3)
-        for example in examples {
+        let fixture = try fixture()
+        let key = try fixture.signingKey()
+        XCTAssertEqual(fixture.examples.count, 3)
+        for example in fixture.examples {
             XCTAssertTrue(
-                example.message.hasValidMAC(key: Self.key, questionID: example.questionID, label: example.label),
+                example.message.hasValidMAC(key: key, questionID: example.questionID, label: example.label),
                 "ask \(example.message.ask)")
         }
     }
 
     func testAnyChangedFieldFailsTheMAC() throws {
-        let example = try XCTUnwrap(try examples().first)
+        let fixture = try fixture()
+        let key = try fixture.signingKey()
+        let example = try XCTUnwrap(fixture.examples.first)
         let good = example.message
         func changed(
             v: Int? = nil,
@@ -84,12 +88,12 @@ final class StreamDeckMessageTests: XCTestCase {
         ]
         for (field, message) in messages {
             XCTAssertFalse(
-                message.hasValidMAC(key: Self.key, questionID: example.questionID, label: example.label), field)
+                message.hasValidMAC(key: key, questionID: example.questionID, label: example.label), field)
         }
-        XCTAssertFalse(good.hasValidMAC(key: Self.key, questionID: "q2", label: example.label), "question id")
-        XCTAssertFalse(good.hasValidMAC(key: Self.key, questionID: example.questionID, label: "No"), "label")
+        XCTAssertFalse(good.hasValidMAC(key: key, questionID: "q2", label: example.label), "question id")
+        XCTAssertFalse(good.hasValidMAC(key: key, questionID: example.questionID, label: "No"), "label")
         XCTAssertFalse(
-            good.hasValidMAC(key: Data(1..<33), questionID: example.questionID, label: example.label), "signing key")
+            good.hasValidMAC(key: Data(key.reversed()), questionID: example.questionID, label: example.label), "signing key")
     }
 
     func testParseRefuses() throws {

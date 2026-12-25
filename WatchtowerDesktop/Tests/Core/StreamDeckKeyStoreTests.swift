@@ -3,6 +3,7 @@ import os
 import Security
 import XCTest
 @testable import WatchtowerCore
+import WatchtowerTestSupport
 
 /// The Stream Deck key's life: made, read back and turned off. Every test uses
 /// a fake keychain; none touches the owner's.
@@ -152,51 +153,5 @@ final class StreamDeckKeyStoreTests: XCTestCase {
         // Nothing is cached: a read that works again gives the key.
         keychain.readResult = nil
         XCTAssertEqual(try store.key()?.count, 32)
-    }
-}
-
-/// An in-memory keychain with seams for its failures.
-private final class FakeStreamDeckKeychain: StreamDeckKeychain {
-    private struct State {
-        var items: [String: Data] = [:]
-        var addCount = 0
-        var onAdd: (@Sendable () throws -> Void)?
-        var onDelete: (@Sendable () throws -> Void)?
-        var readResult: Result<Data?, StreamDeckKeyError>?
-    }
-
-    private let state = OSAllocatedUnfairLock(initialState: State())
-
-    var items: [String: Data] { state.withLock { $0.items } }
-    var addCount: Int { state.withLock { $0.addCount } }
-    /// Runs first in `add` / `delete`; a throw fails the call.
-    var onAdd: (@Sendable () throws -> Void)? {
-        get { state.withLock { $0.onAdd } }
-        set { state.withLock { $0.onAdd = newValue } }
-    }
-    var onDelete: (@Sendable () throws -> Void)? {
-        get { state.withLock { $0.onDelete } }
-        set { state.withLock { $0.onDelete = newValue } }
-    }
-    /// Replaces what `read` finds.
-    var readResult: Result<Data?, StreamDeckKeyError>? {
-        get { state.withLock { $0.readResult } }
-        set { state.withLock { $0.readResult = newValue } }
-    }
-
-    func add(_ value: Data, account: String) throws {
-        state.withLock { $0.addCount += 1 }
-        try onAdd?()
-        state.withLock { $0.items[account] = value }
-    }
-
-    func read(account: String) throws -> Data? {
-        if let readResult { return try readResult.get() }
-        return state.withLock { $0.items[account] }
-    }
-
-    func delete(account: String) throws {
-        try onDelete?()
-        state.withLock { $0.items[account] = nil }
     }
 }
