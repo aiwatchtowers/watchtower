@@ -64,8 +64,8 @@ var (
 
 func init() {
 	aiCmd.AddCommand(aiLocalCmd)
-	aiLocalCmd.AddCommand(aiLocalStatusCmd, aiLocalTestCmd, aiLocalSetCmd)
-	for _, c := range []*cobra.Command{aiLocalStatusCmd, aiLocalTestCmd, aiLocalSetCmd} {
+	aiLocalCmd.AddCommand(aiLocalStatusCmd, aiLocalTestCmd, aiLocalSetCmd, aiLocalModelsCmd)
+	for _, c := range []*cobra.Command{aiLocalStatusCmd, aiLocalTestCmd, aiLocalSetCmd, aiLocalModelsCmd} {
 		c.Flags().BoolVar(&aiLocalFlagJSON, "json", false, "output JSON")
 	}
 }
