@@ -1,6 +1,6 @@
 # Stream Deck
 
-A plugin for an Elgato Stream Deck XL shows what waits for the owner and the state of every session, and answers Quick asks: press an ask, then one of its options, and the answer is stored and delivered as a click on the card. Spec: `docs/superpowers/specs/2026-12-25-stream-deck-answers-design.md` (ask #3046). Contracts: AGENT-07 (`docs/inventory/agent-actions.md`), PROJ-12 (`docs/inventory/workbench.md`). No schema, Go, hub or phone change.
+A plugin for an Elgato Stream Deck XL shows what waits for the owner and the state of up to 16 workbench sessions (live, or active in the last 12 h; shell sessions left out), and answers Quick asks: press an ask, then one of its options, and the answer is stored and delivered as a click on the card. Spec: `docs/superpowers/specs/2026-12-25-stream-deck-answers-design.md` (ask #3046). Contracts: AGENT-07 (`docs/inventory/agent-actions.md`), PROJ-12 (`docs/inventory/workbench.md`). No schema, Go, hub or phone change.
 
 ## Parts
 
@@ -55,7 +55,7 @@ Then `WorkbenchesViewModel.answerQuick`, the card button's own call. A failed re
 - **Main screen:** what waits for the owner on the first row, sessions below in Watchtower's state colours. Pressing a waiting item shows it on the deck and opens it on the Mac.
 - **An ask:** the question on the first row, an option a row with its description beside it, the recommended one first (its description starts with `Best pick.`), `Back` and `On Mac` in the last column.
 - **`Open on Mac`** replaces the options for every item the deck does not answer: a Full ask (four options included), a review, a check, a question without options, an approval card. **`Turn on in Settings`** replaces them for a Quick ask while the switch is off. Both open the item on the Mac.
-- A locked Mac blanks every key and nothing but the lock is read; presses are ignored.
+- A locked Mac blanks every key and no ask or session is read (the plan limit read goes on); presses are ignored.
 
 After a press the pressed key shows the state, and the other options are dimmed and do nothing:
 
@@ -84,7 +84,7 @@ Not checked by hand yet: a real press by the owner on a deck against the install
 - macOS asks for the key once after each start of the Stream Deck software.
 - Any local process can post the notification, so it can fill the log and cause Keychain reads; it cannot write an answer without the key.
 - It does not protect against a malicious program running as the owner: it can change the plugin's files, read its memory or trick the owner into pressing Allow (AGENT-07's stated limit).
-- A press accepted in time whose database write itself takes more than 4 s can be saved after the deck says `Not sent`. A second press cannot overwrite it and shows `Already closed`.
+- A press accepted in time whose database write itself takes more than 4 s can be saved after the deck says `Not sent`. A second press cannot overwrite it: it shows `Sent` for the same option and `Already closed` for another.
 - Wide characters without a measured width (Chinese, Japanese, arrows) can run off a key; emoji are handled.
 
 ## Keychain check
