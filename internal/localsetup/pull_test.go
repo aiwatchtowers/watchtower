@@ -147,6 +147,23 @@ func (r *pullRig) request() *pullCall {
 	}
 }
 
+// pending is a request that waits for an answer now, or nil. One the worker gave
+// up meanwhile, before the test took it, is passed over: nobody reads its answer.
+func (r *pullRig) pending() *pullCall {
+	for {
+		select {
+		case c := <-r.calls:
+			select {
+			case <-c.gone:
+			default:
+				return c
+			}
+		default:
+			return nil
+		}
+	}
+}
+
 // pass moves the clock without a tick, as a sleep does.
 func (r *pullRig) pass(d time.Duration) {
 	r.mu.Lock()
@@ -804,12 +821,10 @@ func TestPull_SleepNoNetwork(t *testing.T) {
 			answer(c)
 			for i := 1; i < 300; i++ {
 				require.Equal(t, PullRunning, r.tick(time.Second).State, "after %d s", i)
-				select {
-				case c := <-r.calls:
+				if c := r.pending(); c != nil {
 					c.line("pulling manifest", 0, 0)
 					c.line("pulling a", 40, 100) // what is there already is no progress
 					answer(c)
-				default:
 				}
 			}
 			r.tick(time.Second)
@@ -844,10 +859,8 @@ func TestPull_SleepAgainInTheWindow(t *testing.T) {
 	r.breaks(r.request(), errNoNetwork)
 	for i := 1; i < 300; i++ {
 		require.Equal(t, PullRunning, r.tick(time.Second).State, "after %d s", i)
-		select {
-		case c := <-r.calls:
+		if c := r.pending(); c != nil {
 			r.breaks(c, errNoNetwork)
-		default:
 		}
 	}
 	r.tick(time.Second)
@@ -903,10 +916,8 @@ func TestPull_CancelAndPolicyInTheWindow(t *testing.T) {
 			if r.tick(time.Second).State != PullRunning {
 				break
 			}
-			select {
-			case c := <-r.calls:
+			if c := r.pending(); c != nil {
 				r.breaks(c, errNoNetwork)
-			default:
 			}
 		}
 		r.failed(PullPolicy, "Local AI is turned off by your organization")
