@@ -1134,6 +1134,8 @@ var Tables = map[string]TableSpec{
 	"external_connection_tools": {Class: HostLocal}, // each host lists its own Quick Connection tools
 	"media_state":               {Class: HostLocal}, // the media phase runs per host
 	"ai_local_state":            {Class: HostLocal}, // work waiting for, or failed on, this host's own local model
+	"ai_local_outage":           {Class: HostLocal}, // how long this host's own local model is missing
+	"ai_local_sent":             {Class: HostLocal}, // calls this host sent to a provider meanwhile
 	"meeting_prep_cache":        {Class: HostLocal}, // cache
 	// the outbox of notices this host detected, read by this host's own
 	// hub and pruned after 7 days; a peer's rows would push them twice
