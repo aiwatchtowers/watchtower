@@ -48,12 +48,10 @@ ${cloud?`<p class="w">Ticked data can leave this Mac: raw text from Slack and Em
 ${row(`<span class="${cls}">${status}</span>`,bt("Test",on?"":"o"))}${extra}</div>`;
 const chosen=`<span>${bt("Set Up…")} <span class="f" style="display:inline-block;width:180px">Muse Glimmer 1.5 ⌄</span></span>`;
 const M={
-muse:["Muse Glimmer 1.5","19 GB download · 32 GB memory or more","The most accurate in our tests. Slower."],
-qwen:["Qwen 4 35B","36 GB download · 64 GB memory or more","The fastest in our tests. Sometimes puts Chinese characters into answers."],
-gemma:["Gemma 4 12B","8 GB download · 16 GB memory or more","Smaller and simpler."],
-q9:["Qwen 3.5 9B","7 GB download · 16 GB memory or more","The smallest here. Expect weaker summaries."]};
+muse:["Muse Glimmer 1.5","19 GB download · 48 GB memory or more","The most accurate in our tests. Slower."],
+qwen:["Qwen 4 35B","36 GB download · 64 GB memory or more","The fastest in our tests. Sometimes puts Chinese characters into answers."]};
 const mod=(k,sel,tags="",over="",dim=0)=>`<div class="m ${sel?"sel":""} ${dim?"o":""}"><i class="rd"></i><span><span class="n">${M[k][0]}</span>${tags}</span><span></span><span class="d">${over||M[k][2]}<br>${M[k][1]}</span></div>`;
-const rec='<span class="tag rec">Recommended</span>',un='<span class="tag">Not tested by us</span>',inst='<span class="tag">Installed</span>',tight='<span class="tag">Tight on this Mac</span>';
+const rec='<span class="tag rec">Recommended</span>',inst='<span class="tag">Installed</span>';
 const mac=(m,d)=>`<p class="s" style="margin-top:10px">This Mac: ${m} GB memory, ${d} GB free. For another model, add it in Ollama and choose it under Local model.</p>`;
 const pick="Choose a model",dl=(p,t)=>`<div class="bar"><i style="width:${p}%"></i></div><p class="s">${t}</p>`;
 const G=[
@@ -69,12 +67,11 @@ const G=[
 ["Turned off by the organization, during setup",sheet(0,"Local AI is turned off by your organization","<p>Setup can't go on. Nothing was changed.</p>"+foot("",bt("Close","p")))],
 ]],
 ["models","Setup, step 2: the model",[
-["Mac with 48 GB or more (here 64 GB)",sheet(2,pick,mod("muse",1,rec)+mod("qwen",0)+mod("gemma",0,un)+mod("q9",0,un)+mac(64,412)+foot("",bt("Cancel"),bt("Download 19 GB","p")))],
-["Mac with 32 GB",sheet(2,pick,mod("gemma",1,'<span class="tag rec">Fits this Mac</span>'+un)+mod("muse",0,tight,"The most accurate in our tests. Other apps may slow down while it works.")+mod("q9",0,un)+mod("qwen",0,"","Needs more memory than this Mac has.",1)+mac(32,180)+foot("",bt("Cancel"),bt("Download 8 GB","p")))],
-["Mac with 16 GB: nothing is recommended",sheet(2,pick,"<p class='w'>This Mac has little memory for a local model. These two may run, but other apps can slow down.</p>"+mod("q9",0,un+tight)+mod("gemma",0,un+tight)+mod("muse",0,"","Needs more memory than this Mac has.",1)+mod("qwen",0,"","Needs more memory than this Mac has.",1)+mac(16,95)+foot("",bt("Cancel"),bt("Download","p o")))],
-["Mac under 48 GB, only if the small models fail our tests",sheet(2,"No tested model fits this Mac","<p>The models we tested need 48 GB of memory. This Mac has 32 GB.</p><p>You can add a smaller model in Ollama yourself and choose it under Local model.</p>"+foot("",bt("Close","p")))],
-["Not enough disk space",sheet(2,pick,mod("muse",1,rec)+mod("qwen",0)+mod("gemma",0,un)+mod("q9",0,un)+"<p class='w'>Muse Glimmer 1.5 needs 29 GB of free space, and this Mac has 12 GB. Free some space or choose a smaller model.</p>"+foot("",bt("Cancel"),bt("Check Again"),bt("Download 19 GB","p o")))],
-["Already on this Mac",sheet(2,pick,mod("muse",1,rec+inst)+mod("qwen",0)+mod("gemma",0,un)+mod("q9",0,un)+mac(64,393)+foot("",bt("Cancel"),bt("Use This Model","p")))],
+["Mac with 64 GB or more",sheet(2,pick,mod("muse",1,rec)+mod("qwen",0)+mac(64,412)+foot("",bt("Cancel"),bt("Download 19 GB","p")))],
+["Mac with 48 GB",sheet(2,pick,mod("muse",1,rec)+mod("qwen",0,"","Needs more memory than this Mac has.",1)+mac(48,180)+foot("",bt("Cancel"),bt("Download 19 GB","p")))],
+["Mac with less than 48 GB: comes before step 1",sheet(0,"No tested model fits this Mac","<p>The models that passed our tests need 48 GB of memory or more. This Mac has 32 GB.</p><p>You can still add a smaller model in Ollama yourself and choose it under Local model. The ones we tried missed too much.</p>"+foot("",bt("Close","p")))],
+["Not enough disk space",sheet(2,pick,mod("muse",1,rec)+mod("qwen",0)+"<p class='w'>Muse Glimmer 1.5 needs 29 GB of free space, and this Mac has 12 GB. Free some space, then check again.</p>"+foot("",bt("Cancel"),bt("Check Again"),bt("Download 19 GB","p o")))],
+["Already on this Mac",sheet(2,pick,mod("muse",1,rec+inst)+mod("qwen",0)+mac(64,393)+foot("",bt("Cancel"),bt("Use This Model","p")))],
 ["Ollama is too old for the model",sheet(2,"Update Ollama","<p>Muse Glimmer 1.5 needs Ollama 0.40.25 or newer. This Mac has 0.40.10.</p><p>Install the new version from the site. Watchtower goes on when it is running.</p><p class='s'><i class='spin'></i>Waiting for the new version</p>"+foot(bt("Choose Another Model"),bt("Cancel"),bt("Open ollama.com","p")))],
 ]],
 ["download","Setup, steps 2 and 3: download and test",[
@@ -85,10 +82,10 @@ const G=[
 ["No internet",sheet(2,"Download stopped",dl(43,"8.2 of 19 GB")+"<p class='w'>There is no internet connection.</p><p>What is already downloaded is kept.</p>"+foot(bt("Choose Another Model"),bt("Cancel"),bt("Try Again","p")))],
 ["Download failed for another reason",sheet(2,"Download failed","<p class='w'>Ollama couldn't download Muse Glimmer 1.5.</p><p class='s'>Ollama's message: write error: no space left on device</p>"+foot(bt("Choose Another Model"),bt("Cancel"),bt("Try Again","p")))],
 ["Testing",sheet(3,"Testing Muse Glimmer 1.5","<p><i class='spin'></i>Asking the model a short made-up question. The first start can take a few minutes.</p>"+foot("",bt("Cancel")))],
-["The test failed",sheet(3,"Muse Glimmer 1.5 doesn't work yet","<p class='w'>The model didn't answer in time.</p><p>Quit apps that use a lot of memory and try again, or choose a smaller model. Your settings were not changed.</p>"+foot(bt("Choose Another Model"),bt("Cancel"),bt("Try Again","p")))],
+["The test failed",sheet(3,"Muse Glimmer 1.5 doesn't work yet","<p class='w'>The model didn't answer in time.</p><p>Quit apps that use a lot of memory and try again, or choose another model. Your settings were not changed.</p>"+foot(bt("Choose Another Model"),bt("Cancel"),bt("Try Again","p")))],
 ["The test failed: on battery",sheet(3,"Connect this Mac to power","<p>Watchtower is set not to use the local model on battery power, so the test waits. Connect power, then try again.</p>"+foot("",bt("Cancel"),bt("Try Again","p")))],
 ["The test failed: context too small",sheet(3,"Muse Glimmer 1.5 doesn't work yet","<p class='w'>Local model's context is too small.</p><p>In Ollama's settings, move the context length to 32k or more, then try again.</p>"+foot(bt("Choose Another Model"),bt("Cancel"),bt("Try Again","p")))],
-["Done",sheet(3,"Muse Glimmer 1.5 is ready","<p class='g'>The model answered and is now your local model.</p><p>Nothing else changes until you turn on <b>Process selected data on this Mac only</b> and tick what stays here.</p>"+foot("",bt("Done","p")))],
+["Done",sheet(3,"Muse Glimmer 1.5 is ready","<p class='g'>The model answered and is now your local model.</p><p>Nothing else changes until you turn on <b>Process selected data on this Mac only</b> and tick what stays here.</p><p class='s'>Ollama may keep working data from the texts it processes in its own cache on this Mac, usually for 24 hours. To turn that off, set OLLAMA_KV_CACHE_DISK_SIZE=0 before Ollama starts.</p>"+foot("",bt("Done","p")))],
 ]],
 ["unavailable","When the local model is unavailable",[
 ["Wait (default): as today",section({on:1,ticks:2,model:chosen,cls:"w",status:"Local server isn't running · work has been waiting since 14:20"})],

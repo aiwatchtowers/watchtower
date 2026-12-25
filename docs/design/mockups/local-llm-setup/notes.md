@@ -2,7 +2,8 @@
 
 Mockup: `index.html` (`#dark` for dark), shots beside it. Extends the spec of 2026-12-24 (its D6). Owner's decision: ask #1380.
 *Proposal* = not decided yet. **Since 2026-12-25 the spec `docs/superpowers/specs/2026-12-25-local-llm-setup-design.md` decides;
-where these notes differ, it wins.** Added with it: nine states, and the names of work in the list as the Usage screen has them.
+where these notes differ, it wins.** Out since the test of 2026-12-25: the two small models (setup starts at 48 GB) and the
+named copy; what is said about them below is history. Added with the spec: new states, and the names of work in the list as the Usage screen has them.
 
 ## 1. Setup
 
