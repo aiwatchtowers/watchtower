@@ -2,6 +2,33 @@
 # Regenerate with: go test ./internal/harness/conformance -update
 # The transport suite's matrix rows of this harness, byte for byte
 # (internal/transporttest/testdata/matrix.golden):
+opencode/batch fail-auth pass
+opencode/batch fail-model pass
+opencode/batch fail-overload pass
+opencode/batch fail-rate-limit pass
+opencode/batch no-completion pass
+opencode/batch oversized-line pass
+opencode/batch plain-answer pass
+opencode/batch timeout-kill pass
+opencode/batch usage-cache pass
+opencode/chat fail-auth pass
+opencode/chat fail-model pass
+opencode/chat fail-overload pass
+opencode/chat fail-rate-limit pass
+opencode/chat image pass
+opencode/chat interrupt-text pass
+opencode/chat interrupt-tool pass
+opencode/chat multi-turn-replay pass
+opencode/chat oversized-line pass
+opencode/chat pdf unsupported
+opencode/chat plain-answer pass
+opencode/chat quick-connection-tool unsupported
+opencode/chat timeout-kill pass
+opencode/chat tool-failed pass
+opencode/chat tool-ok pass
+opencode/chat two-messages pass
+opencode/chat usage-cache pass
+opencode/chat web-search unsupported
 opencode/session session-analytics pass
 opencode/session session-compressed-transcript unsupported
 opencode/session session-failure unsupported
@@ -21,17 +48,85 @@ opencode/session session-subagents unsupported
 opencode/session session-tool unsupported
 opencode/session session-transcript pass
 opencode/session session-unreadable-rollout unsupported
+opencode/stream fail-auth pass
+opencode/stream fail-model pass
+opencode/stream fail-overload pass
+opencode/stream fail-rate-limit pass
+opencode/stream no-completion pass
+opencode/stream oversized-line pass
+opencode/stream plain-answer pass
+opencode/stream quick-connection-tool unsupported
+opencode/stream read-folder unsupported
+opencode/stream timeout-kill pass
+opencode/stream tool-failed pass
+opencode/stream tool-ok pass
+opencode/stream turn-cap-parallel pass
+opencode/stream turn-cap-sequential pass
+opencode/stream turn-cap-text pass
+opencode/stream two-messages pass
+opencode/stream usage-cache pass
 # Cells: pass, or unsupported with the module's reason.
 analytics/export-failure pass
 analytics/import pass
 analytics/import-again pass
 analytics/sessions-to-import pass
+coach/destinations pass
+coach/instruction-files pass
+coach/skill-folders pass
+failure/auth pass
+failure/overload pass
+failure/quota pass
+failure/rate-limit pass
 feed/cursor-resume pass
 feed/format-version pass
 feed/seq-gap pass
 feed/transcript pass
 feed/truncated-last-line pass
 feed/unknown-record pass
+llm/batch/fail-auth pass
+llm/batch/fail-model pass
+llm/batch/fail-overload pass
+llm/batch/fail-rate-limit pass
+llm/batch/no-completion pass
+llm/batch/oversized-line pass
+llm/batch/plain-answer pass
+llm/batch/timeout-kill pass
+llm/batch/usage-cache pass
+llm/chat/fail-auth pass
+llm/chat/fail-model pass
+llm/chat/fail-overload pass
+llm/chat/fail-rate-limit pass
+llm/chat/image pass
+llm/chat/interrupt-text pass
+llm/chat/interrupt-tool pass
+llm/chat/multi-turn-replay pass
+llm/chat/oversized-line pass
+llm/chat/pdf unsupported: OpenCode's initialize answer advertises images and no PDFs, so an attached one is refused before the start (no pdfs capability)
+llm/chat/plain-answer pass
+llm/chat/quick-connection-tool unsupported: no Quick Connections: an ACP agent takes a server whole, so its tools cannot be narrowed to the owner's list (no quick_connections capability)
+llm/chat/timeout-kill pass
+llm/chat/tool-failed pass
+llm/chat/tool-ok pass
+llm/chat/two-messages pass
+llm/chat/usage-cache pass
+llm/chat/web-search unsupported: no capture shows how a web search is offered or bounded, so none is (no web_search capability, #3621)
+llm/stream/fail-auth pass
+llm/stream/fail-model pass
+llm/stream/fail-overload pass
+llm/stream/fail-rate-limit pass
+llm/stream/no-completion pass
+llm/stream/oversized-line pass
+llm/stream/plain-answer pass
+llm/stream/quick-connection-tool unsupported: no Quick Connections: an ACP agent takes a server whole, so its tools cannot be narrowed to the owner's list (no quick_connections capability)
+llm/stream/read-folder unsupported: no capture shows how file reading is bounded to a folder, so a run that needs it is refused before the start (no read_folder capability, #3621)
+llm/stream/timeout-kill pass
+llm/stream/tool-failed pass
+llm/stream/tool-ok pass
+llm/stream/turn-cap-parallel pass
+llm/stream/turn-cap-sequential pass
+llm/stream/turn-cap-text pass
+llm/stream/two-messages pass
+llm/stream/usage-cache pass
 planusage/buckets unsupported: OpenCode has no plan limits of its own: each provider it is signed in to enforces its own, and OpenCode reports none
 session/session-analytics pass
 session/session-compressed-transcript unsupported: OpenCode's event log is never compressed (no compressed_transcript capability)

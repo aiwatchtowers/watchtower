@@ -35,7 +35,8 @@
           "EndedAt": "",
           "ProjectID": null,
           "TerminalSessionID": null,
-          "ReportedCostUSD": null
+          "ReportedCostUSD": null,
+          "ReportedNanoAIU": null
         }
       ],
       "Events": [
@@ -173,7 +174,8 @@
           "LinesRemoved": 0,
           "SpawnedAgentID": "",
           "Background": false,
-          "ResultBytes": 315
+          "ResultBytes": 315,
+          "KeepDenied": false
         }
       ],
       "ContextParts": null,
@@ -228,7 +230,8 @@
           "EndedAt": "2026-12-14T19:13:54.523Z",
           "ProjectID": null,
           "TerminalSessionID": null,
-          "ReportedCostUSD": null
+          "ReportedCostUSD": null,
+          "ReportedNanoAIU": null
         }
       ],
       "Events": [
@@ -653,7 +656,8 @@
           "LinesRemoved": 0,
           "SpawnedAgentID": "",
           "Background": false,
-          "ResultBytes": 315
+          "ResultBytes": 315,
+          "KeepDenied": false
         },
         {
           "ToolUseID": "opencode:ses_0000/call_0001",
@@ -664,7 +668,8 @@
           "LinesRemoved": 0,
           "SpawnedAgentID": "",
           "Background": true,
-          "ResultBytes": 480
+          "ResultBytes": 480,
+          "KeepDenied": false
         }
       ],
       "ContextParts": null,

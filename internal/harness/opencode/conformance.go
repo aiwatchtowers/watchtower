@@ -32,6 +32,11 @@ func (module) ReplayFailure(recorded []byte) error {
 
 // unsupported are the conformance cells OpenCode cannot pass, with why.
 var unsupported = map[string]string{
+	"llm/chat/pdf":                          "OpenCode's initialize answer advertises images and no PDFs, so an attached one is refused before the start (no pdfs capability)",
+	"llm/chat/quick-connection-tool":        "no Quick Connections: an ACP agent takes a server whole, so its tools cannot be narrowed to the owner's list (no quick_connections capability)",
+	"llm/chat/web-search":                   "no capture shows how a web search is offered or bounded, so none is (no web_search capability, #3621)",
+	"llm/stream/quick-connection-tool":      "no Quick Connections: an ACP agent takes a server whole, so its tools cannot be narrowed to the owner's list (no quick_connections capability)",
+	"llm/stream/read-folder":                "no capture shows how file reading is bounded to a folder, so a run that needs it is refused before the start (no read_folder capability, #3621)",
 	"planusage/buckets":                     "OpenCode has no plan limits of its own: each provider it is signed in to enforces its own, and OpenCode reports none",
 	"setup/auth/signed_in":                  "the sign-in state comes from the CLI's own answer, which the suite's silent stand-in binary does not give (TestOpenCodeAuthStatus covers it)",
 	"setup/auth/signed_out":                 "the sign-in state comes from the CLI's own answer, which the suite's silent stand-in binary does not give (TestOpenCodeAuthStatus covers it)",

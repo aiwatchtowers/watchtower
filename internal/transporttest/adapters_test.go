@@ -28,6 +28,7 @@ import (
 	"watchtower/internal/harness/codex"
 	"watchtower/internal/harness/copilot"
 	"watchtower/internal/harness/ollama"
+	"watchtower/internal/harness/opencode"
 	"watchtower/internal/llmusage"
 	"watchtower/internal/providers"
 	"watchtower/internal/tools"
@@ -335,15 +336,7 @@ var adapters = []*Adapter{
 			return chat.NewTurnBackend(runtimeB(r), r.chatDB(), r.conv, chat.WithSystemPrompt(sysPrompt))
 		},
 	},
-	{
-		// Session level only: the provider of this id and its LLM levels
-		// land with plan tasks L2 and L3, and the guards that ask every row
-		// for a registered provider stay red until then.
-		Name:     "opencode",
-		Provider: "opencode",
-		Caps:     Caps{FailureSignal: "none", InterruptSignal: "none", SubagentFeed: true, PhoneInput: true, Analytics: true},
-		Session:  opencodeSession,
-	},
+	opencodeAdapter,
 }
 
 // codexClient is the codex chat/query client as cmd builds it
@@ -397,8 +390,11 @@ func readFolderRefusal(r *run, q chat.Querier) chat.Querier {
 		return q
 	}
 	name := "ollama"
-	if _, ok := q.(*copilot.Client); ok {
+	switch q.(type) {
+	case *copilot.Client:
 		name = "copilot"
+	case *opencode.Client:
+		name = "opencode"
 	}
 	return refusingQuerier{providers.CapabilityError(name, providers.ReviewReadonly,
 		fmt.Errorf("--read-folder: the %s provider has no file tools, so it cannot read the folder", name))}

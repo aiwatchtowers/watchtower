@@ -1,0 +1,16 @@
+# synthetic: the message shapes are those of the 2.5.1 captures (internal/harness/opencode/testdata/l0), the texts and the model are made up
+# one process and one session take both turns
+#! stdin-has "initialize"
+{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1,"agentCapabilities":{"loadSession":true,"mcpCapabilities":{"http":true,"sse":false},"promptCapabilities":{"embeddedContext":true,"image":true},"sessionCapabilities":{"additionalDirectories":{},"close":{},"delete":{},"fork":{},"list":{},"resume":{}},"_meta":{"opencode/child-session-updates":true}},"authMethods":[{"description":"Run `opencode auth login` in the terminal","name":"Login with opencode","id":"opencode-login"}],"_meta":{"steering":{"supported":true}},"agentInfo":{"name":"OpenCode","version":"2.5.1"}}}
+#! stdin-has session/new
+{"jsonrpc":"2.0","id":2,"result":{"sessionId":"ses_0000000000000000000000000","configOptions":[{"id":"model","name":"Model","category":"model","type":"select","currentValue":"opencode/big-pickle","options":[{"value":"opencode/big-pickle","name":"Big Pickle"},{"value":"fixture-model","name":"Fixture"}]}]}}
+#! stdin-has session/set_config_option
+{"jsonrpc":"2.0","id":3,"result":{"configOptions":[{"id":"model","name":"Model","category":"model","type":"select","currentValue":"fixture-model","options":[{"value":"opencode/big-pickle","name":"Big Pickle"},{"value":"fixture-model","name":"Fixture"}]}]}}
+#! stdin-has session/prompt
+{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"ses_0000000000000000000000000","update":{"sessionUpdate":"agent_message_chunk","messageId":"msg_1","content":{"type":"text","text":"Exactly three words."}}}}
+{"jsonrpc":"2.0","id":4,"result":{"stopReason":"end_turn","usage":{"inputTokens":7,"outputTokens":20,"totalTokens":1027,"thoughtTokens":0,"cachedReadTokens":1000},"_meta":{}}}
+#! stdin-has session/prompt
+{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"ses_0000000000000000000000000","update":{"sessionUpdate":"agent_message_chunk","messageId":"msg_2","content":{"type":"text","text":"Exactly three words."}}}}
+{"jsonrpc":"2.0","id":5,"result":{"stopReason":"end_turn","usage":{"inputTokens":7,"outputTokens":20,"totalTokens":1027,"thoughtTokens":0,"cachedReadTokens":1000},"_meta":{}}}
+#! stdin-has session/delete
+{"jsonrpc":"2.0","id":6,"result":{}}
