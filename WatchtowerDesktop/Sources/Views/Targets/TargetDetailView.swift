@@ -31,7 +31,6 @@ struct TargetDetailView: View {
     @State private var jiraIssue: JiraIssue?
     /// The Linear issue of a `source_type = 'linear'` target (`tracker_issues`).
     @State private var linearIssue: TrackerIssue?
-    @State private var jiraConnected = false
     @State private var jiraSiteURL: String?
     @State private var links: [TargetLink] = []
     @State private var parentTarget: Target?
@@ -116,7 +115,6 @@ struct TargetDetailView: View {
             tabContent
         }
         .onAppear {
-            jiraConnected = JiraQueries.isConnected()
             jiraSiteURL = JiraConfigHelper.readSiteURL()
             syncState()
             loadJiraIssue()

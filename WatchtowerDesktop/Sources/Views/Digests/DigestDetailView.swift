@@ -80,19 +80,19 @@ struct DigestDetailView: View {
         }
         .navigationTitle(channelName.map { "#\($0)" } ?? "Digest")
         .task {
-            jiraConnected = JiraQueries.isConnected()
             jiraSiteURL = JiraConfigHelper.readSiteURL()
             withoutJiraEnabled = JiraConfigHelper.readWithoutJiraDetection()
 
             if let dbManager = appState.databaseManager {
-                digestTopics = (try? dbManager.dbPool.read { db in
+                jiraConnected = (try? await dbManager.dbPool.read { try JiraQueries.isConnected($0) }) ?? false
+                digestTopics = (try? await dbManager.dbPool.read { db in
                     try DigestQueries.fetchTopics(db, digestID: digest.id)
                 }) ?? []
 
                 // Anchor the channel deep link to the first message in the
                 // digest window so Slack opens on the digested messages.
                 if !digest.channelID.isEmpty {
-                    let firstTS: String? = try? dbManager.dbPool.read { db in
+                    let firstTS: String? = try? await dbManager.dbPool.read { db in
                         try MessageQueries.fetchByTimeRange(
                             db,
                             channelID: digest.channelID,
@@ -116,7 +116,7 @@ struct DigestDetailView: View {
 
                 // Load Jira issues linked to this digest
                 if jiraConnected {
-                    let issues = (try? dbManager.dbPool.read { db in
+                    let issues = (try? await dbManager.dbPool.read { db in
                         try JiraQueries.fetchIssuesForDigest(
                             db, digestID: digest.id
                         )
