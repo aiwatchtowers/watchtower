@@ -116,8 +116,8 @@ type aiLocalStatusJSON struct {
 	ModelNames map[string]string `json:"model_names"`
 
 	// WhenUnavailable is the saved choice, wait or cloud, also while it cannot
-	// come true. CloudAllowed: the organization lets ticked data go to a
-	// provider that would be called. CloudCapable: the main provider takes it.
+	// come true. CloudAllowed: the organization lets ticked data go to the main
+	// provider. CloudCapable: the main provider takes it.
 	WhenUnavailable string `json:"when_unavailable"`
 	CloudAllowed    bool   `json:"cloud_allowed"`
 	CloudCapable    bool   `json:"cloud_capable"`

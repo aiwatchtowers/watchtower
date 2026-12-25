@@ -95,12 +95,11 @@ func SendingAllowed(ai config.AIConfig) bool {
 }
 
 // SendingForbidden reports whether the organization forbids sending ticked
-// data, local AI, or every provider that could be called. The reserve is one
-// of those only while it is on.
+// data, local AI, or the main provider. An allowed reserve does not help: the
+// router never goes from a forbidden main provider to it.
 func SendingForbidden(ai config.AIConfig) bool {
-	callable := providers.Allowed(ai.ConfiguredProviderID()) == nil ||
-		(ai.Fallback.Enabled && providers.Allowed(ai.Fallback.Provider) == nil)
-	return !callable || providers.Allowed("ollama") != nil || !policy.Current().CloudWhenLocalUnavailableAllowed()
+	return providers.Allowed(ai.ConfiguredProviderID()) != nil || providers.Allowed("ollama") != nil ||
+		!policy.Current().CloudWhenLocalUnavailableAllowed()
 }
 
 // OutageWatch records how long the local model has been missing. Only the

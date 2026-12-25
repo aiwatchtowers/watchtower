@@ -464,7 +464,7 @@ func TestSendingAllowed_ProvidersForbidden(t *testing.T) {
 		on         bool // the reserve
 		wantSender bool
 	}{
-		"main only, reserve on":     {[]any{"ollama", "codex"}, true, true},
+		"main only, reserve on":     {[]any{"ollama", "codex"}, true, false},
 		"main only, reserve off":    {[]any{"ollama", "codex"}, false, false},
 		"reserve only, reserve on":  {[]any{"ollama", "claude"}, true, true},
 		"reserve only, reserve off": {[]any{"ollama", "claude"}, false, true},

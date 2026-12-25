@@ -504,7 +504,7 @@ func TestAILocalSet_WhenUnavailableUnderPolicy(t *testing.T) {
 		"Claude and Codex forbidden":                   {reserve, allow("ollama"), false},
 		"the only provider forbidden":                  {"", allow("ollama", "codex"), false},
 		"the reserve allowed, but off":                 {"  fallback: {provider: codex, enabled: false}\n", allow("ollama", "codex"), false},
-		"the main provider forbidden, not the reserve": {reserve, allow("ollama", "codex"), true},
+		"the main provider forbidden, not the reserve": {reserve, allow("ollama", "codex"), false},
 		"the reserve forbidden, not the main provider": {reserve, allow("ollama", "claude"), true},
 	} {
 		t.Run(name, func(t *testing.T) {

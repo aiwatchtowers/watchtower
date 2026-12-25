@@ -280,6 +280,7 @@ func TestAILocalStatus_ProvidersForbidden(t *testing.T) {
 	}{
 		"main and reserve":  {reserve, only("ollama")},
 		"main, no reserve":  {"", only("ollama", "codex")},
+		"main, reserve on":  {reserve, only("ollama", "codex")},
 		"the choice itself": {"", map[string]any{policy.KeyAllowCloudWhenLocalUnavailable: false}},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -306,9 +307,9 @@ func TestAILocalStatus_ProvidersForbidden(t *testing.T) {
 			})
 		})
 	}
-	t.Run("the reserve is allowed", func(t *testing.T) {
+	t.Run("only the reserve is forbidden", func(t *testing.T) {
 		d, _ := aiLocalFixture(t, stoppedOllama(t)+reserve+sendingSection("slack"))
-		policytest.Set(t, only("ollama", "codex"))
+		policytest.Set(t, only("ollama", "claude"))
 		now := todayAt(14, 30)
 		aiLocalNow = func() time.Time { return now }
 		saveOutage(t, d, todayAt(14, 20), now)

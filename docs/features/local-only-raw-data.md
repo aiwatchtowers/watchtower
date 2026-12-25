@@ -106,7 +106,7 @@ With `when_unavailable: cloud` a call that would wait goes to Claude or Codex wi
 
 - The switch is on, the source is ticked, the choice is `cloud`.
 - The provider can take ticked data (`providers.TakesTicked`: Claude or Codex), by the settings file and by the environment.
-- The policy allows the choice (`AllowCloudWhenLocalUnavailable`), local AI, and at least one of the providers to call.
+- The policy allows the choice (`AllowCloudWhenLocalUnavailable`), local AI, and the main provider. An allowed reserve does not help: the router stops at a forbidden main provider.
 - This computer is not an always-on host. A host link that can't be read counts as one.
 - The outage is open: 30 minutes long, last seen at most 2 minutes ago, for the same server and model.
 
