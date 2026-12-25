@@ -22,6 +22,7 @@ import (
 	"watchtower/internal/digest"
 	"watchtower/internal/fsutil"
 	"watchtower/internal/ollama"
+	"watchtower/internal/powerstate"
 	"watchtower/internal/providers"
 )
 
@@ -142,6 +143,17 @@ func TestLocal_Battery(t *testing.T) {
 	r.d.OnBattery = func() (bool, error) { return false, errors.New("no power source") }
 	_, err = call(background("digest.channel"), r.wrap())
 	assert.NoError(t, err, "no battery information counts as mains power")
+}
+
+// Production leaves Deps.OnBattery out: the guard then asks this Mac's own power
+// source.
+func TestLocal_AsksTheRealPowerSourceByDefault(t *testing.T) {
+	r := newRig(t, config.LocalOnlySlack)
+	r.d.OnBattery = nil
+	t.Cleanup(powerstate.SetBatteryReaderForTest(func() (bool, error) { return true, nil }))
+	_, err := call(background("digest.channel"), r.wrap())
+	requireWaiting(t, r, err, OnBattery)
+	assert.Empty(t, r.local.tags())
 }
 
 func TestLocal_PausedBackgroundAIIsRefusedAsToday(t *testing.T) {
