@@ -77,9 +77,9 @@ func TestCopilotLaunchHome(t *testing.T) {
 			setLoginHome(t, c.login, c.ok)
 			la := launchIn(t)
 			assert.Equal(t, c.want, la.Home.Dir)
-			var want []string
+			want := []string{noToolCache}
 			if c.pinned {
-				want = []string{"COPILOT_HOME=" + c.want}
+				want = append(want, "COPILOT_HOME="+c.want)
 			}
 			assert.Equal(t, want, la.Env)
 			require.NoError(t, Module{}.InstallUser(harness.Env{}, fakeWatchtower))
@@ -123,8 +123,10 @@ func TestCopilotLoginHomeRemembersAnswers(t *testing.T) {
 	assert.Equal(t, 2, asked)
 }
 
-// A session is taken for never created only when every home it could be in
-// was read and has none; anything else is resumed.
+// Only the session's events file is a trace of it. Copilot 1.0.129 makes the
+// session's folder at startup and leaves it without that file when no prompt
+// came; --resume of such a session fails. A home that is not there holds
+// none; one that cannot be read says nothing.
 func TestCopilotNeverRan(t *testing.T) {
 	mk := func(t *testing.T, parts ...string) {
 		t.Helper()
@@ -135,19 +137,18 @@ func TestCopilotNeverRan(t *testing.T) {
 		setup func(t *testing.T, user, login string)
 	}{
 		"nothing anywhere":    {true, func(*testing.T, string, string) {}},
-		"another session":     {true, func(t *testing.T, _, login string) { mk(t, login, "session-state", otherSID) }},
-		"its folder":          {false, func(t *testing.T, _, login string) { mk(t, login, "session-state", sid) }},
-		"in the default home": {false, func(t *testing.T, user, _ string) { mk(t, user, "session-state", sid) }},
+		"another session":     {true, func(t *testing.T, _, login string) { holdSession(t, login, otherSID) }},
+		"started, no prompt":  {true, func(t *testing.T, _, login string) { startupFolder(t, login, sid) }},
+		"its events file":     {false, func(t *testing.T, _, login string) { holdSession(t, login, sid) }},
+		"in the default home": {false, func(t *testing.T, user, _ string) { holdSession(t, user, sid) }},
 		"unreadable folder": {false, func(t *testing.T, _, login string) {
 			mk(t, login, "session-state")
 			require.NoError(t, os.Chmod(filepath.Join(login, "session-state"), 0))
 			t.Cleanup(func() { _ = os.Chmod(filepath.Join(login, "session-state"), 0o700) })
 		}},
-		"a chosen home that is gone": {false, func(t *testing.T, _, login string) { require.NoError(t, os.Remove(login)) }},
-		"sessions linked to a disk that is gone": {false, func(t *testing.T, _, login string) {
-			require.NoError(t, os.Symlink(filepath.Join(login, "gone"), filepath.Join(login, "session-state")))
-		}},
-		"no answer from the login shell": {false, func(t *testing.T, _, _ string) { setLoginHome(t, "", false) }},
+		"no file in its place":           {false, func(t *testing.T, _, login string) { mk(t, login, "session-state", sid, eventsFile) }},
+		"a chosen home that is gone":     {true, func(t *testing.T, _, login string) { require.NoError(t, os.Remove(login)) }},
+		"no answer from the login shell": {true, func(t *testing.T, _, _ string) { setLoginHome(t, "", false) }},
 	} {
 		t.Run(name, func(t *testing.T) {
 			user, login := ownHomes(t), t.TempDir()
@@ -224,13 +225,22 @@ func TestCopilotLaunchUsesTheResolvedHome(t *testing.T) {
 // recordHomes are the homes of a rule: ~/.copilot and two chosen ones.
 type recordHomes struct{ user, a, b string }
 
+// startupFolder is what Copilot 1.0.129 leaves of a session with no prompt.
+func startupFolder(t *testing.T, home, id string) string {
+	t.Helper()
+	dir := filepath.Join(home, "session-state", id)
+	require.NoError(t, os.MkdirAll(dir, 0o700))
+	return dir
+}
+
+// holdSession is startupFolder after the first prompt: with the events file.
 func holdSession(t *testing.T, home, id string) {
 	t.Helper()
-	require.NoError(t, os.MkdirAll(filepath.Join(home, "session-state", id), 0o700))
+	require.NoError(t, os.WriteFile(filepath.Join(startupFolder(t, home, id), eventsFile), []byte("{}\n"), 0o600))
 }
 
 // The rules of the recorded home, a case or more for each row of the table
-// in the plan's as-built notes (Task C8, third round). Each launch is
+// in the plan's as-built notes (Task C8). Each launch is
 // followed by the hooks' install, as a start does it, and made twice: what
 // the first leaves behind must not change the second. No launch creates a
 // home but an unpinned ~/.copilot.
@@ -251,6 +261,9 @@ func TestCopilotRecordRules(t *testing.T) {
 	drop := func(home func(recordHomes) string) func(*testing.T, recordHomes) {
 		return func(t *testing.T, h recordHomes) { require.NoError(t, os.RemoveAll(home(h))) }
 	}
+	startup := func(home func(recordHomes) string) func(*testing.T, recordHomes) {
+		return func(t *testing.T, h recordHomes) { startupFolder(t, home(h), sid) }
+	}
 	recreate := func(home func(recordHomes) string) func(*testing.T, recordHomes) {
 		return func(t *testing.T, h recordHomes) {
 			drop(home)(t, h)
@@ -266,48 +279,51 @@ func TestCopilotRecordRules(t *testing.T) {
 		used   home
 		pinned string // which launches pin it: "both", "second" (from the record), "" for none
 		after  home
-		first  bool // never_ran of the first launch, and of the second
-		second bool
+		never  bool // never_ran, the same for both launches
 	}{
-		// No record, the choice is certain.
-		"new, chosen":                       {none, nothing, inA, inA, "both", inA, true, false},
-		"new, default":                      {none, nothing, none, inUser, "second", inUser, true, false},
-		"no record, the chosen is missing":  {none, drop(inA), inA, inA, "both", inA, false, false},
-		"no record, the session is there":   {none, hold(inA), inA, inA, "both", inA, false, false},
-		"no record, the session is in user": {none, hold(inUser), inA, inA, "both", inA, false, false},
-		// No record, no answer.
-		"new, no answer": {none, nothing, noAnswer, inUser, "", none, false, false},
-		// A record, and the session is in the certain choice.
-		"moved along":             {inA, hold(inA, inB), inB, inB, "both", inB, false, false},
-		"moved, the old one gone": {inA, func(t *testing.T, h recordHomes) { hold(inB)(t, h); drop(inA)(t, h) }, inB, inB, "both", inB, false, false},
-		"moved to the default":    {inA, hold(inUser), none, inUser, "", inUser, false, false},
-		// A record, and no session: a launch that failed before its first turn
-		// looks like a home that was lost and made again, empty or used since.
-		"not seen, changed":           {inA, func(t *testing.T, h recordHomes) { holdSession(t, h.a, otherSID) }, inB, inA, "both", inA, false, false},
-		"not seen, unchanged":         {inA, func(t *testing.T, h recordHomes) { holdSession(t, h.a, otherSID) }, inA, inA, "both", inA, false, false},
-		"recreated empty, changed":    {inA, recreate(inA), inB, inA, "both", inA, false, false},
-		"recreated empty, unchanged":  {inA, recreate(inA), inA, inA, "both", inA, false, false},
-		"default recreated empty":     {inUser, recreate(inUser), none, inUser, "both", inUser, false, false},
-		"default recreated, variable": {inUser, recreate(inUser), inB, inUser, "both", inUser, false, false},
-		// A record, anything else.
-		"unchanged":                              {inA, hold(inA), inA, inA, "both", inA, false, false},
-		"variable changed":                       {inA, hold(inA), inB, inA, "both", inA, false, false},
-		"variable gone":                          {inA, hold(inA), none, inA, "both", inA, false, false},
-		"variable set since the default":         {inUser, hold(inUser), inA, inUser, "both", inUser, false, false},
-		"record missing, unchanged":              {inA, drop(inA), inA, inA, "both", inA, false, false},
-		"record missing, variable changed":       {inA, drop(inA), inB, inA, "both", inA, false, false},
-		"record missing, variable gone":          {inA, drop(inA), none, inA, "both", inA, false, false},
-		"default missing, variable set":          {inUser, drop(inUser), inB, inUser, "both", inUser, false, false},
-		"record with no session-state, changed":  {inA, nothing, inB, inA, "both", inA, false, false},
-		"record with no session-state":           {inA, nothing, inA, inA, "both", inA, false, false},
-		"no answer, chosen record":               {inA, hold(inA), noAnswer, inA, "both", inA, false, false},
-		"no answer, default record":              {inUser, hold(inUser), noAnswer, inUser, "both", inUser, false, false},
-		"no answer, default record, not seen":    {inUser, nothing, noAnswer, inUser, "both", inUser, false, false},
-		"no answer, the session is in the guess": {inA, hold(inUser), noAnswer, inA, "both", inA, false, false},
-		"not seen, and the choice is missing": {inA, func(t *testing.T, h recordHomes) {
-			holdSession(t, h.a, otherSID)
-			drop(inB)(t, h)
-		}, inB, inA, "both", inA, false, false},
+		// No record, and the session is seen nowhere.
+		"new, chosen":                      {none, nothing, inA, inA, "both", inA, true},
+		"new, default":                     {none, nothing, none, inUser, "second", inUser, true},
+		"no record, the chosen is missing": {none, drop(inA), inA, inA, "both", inA, true},
+		"new, no answer":                   {none, nothing, noAnswer, inUser, "", none, true},
+		// The session is seen: it stays there, the certain choice first.
+		"no record, the session is there":        {none, hold(inA), inA, inA, "both", inA, false},
+		"no record, the session is in user":      {none, hold(inUser), inA, inUser, "both", inUser, false},
+		"no answer, the session is in user":      {none, hold(inUser), noAnswer, inUser, "", none, false},
+		"moved along":                            {inA, hold(inA, inB), inB, inB, "both", inB, false},
+		"moved, the old one gone":                {inA, func(t *testing.T, h recordHomes) { hold(inB)(t, h); drop(inA)(t, h) }, inB, inB, "both", inB, false},
+		"moved to the default":                   {inA, hold(inUser), none, inUser, "", inUser, false},
+		"unchanged":                              {inA, hold(inA), inA, inA, "both", inA, false},
+		"variable changed":                       {inA, hold(inA), inB, inA, "both", inA, false},
+		"variable gone":                          {inA, hold(inA), none, inA, "both", inA, false},
+		"variable set since the default":         {inUser, hold(inUser), inA, inUser, "both", inUser, false},
+		"no answer, chosen record":               {inA, hold(inA), noAnswer, inA, "both", inA, false},
+		"no answer, default record":              {inUser, hold(inUser), noAnswer, inUser, "both", inUser, false},
+		"no answer, the record before the guess": {inA, hold(inA, inUser), noAnswer, inA, "both", inA, false},
+		"no answer, the session is in the guess": {inA, hold(inUser), noAnswer, inUser, "both", inUser, false},
+		// A record, and the session is seen nowhere: the record stays its
+		// home, and says nothing about a run.
+		"started without a prompt":            {inA, startup(inA), inA, inA, "both", inA, true},
+		"started without a prompt, changed":   {inA, startup(inA), inB, inA, "both", inA, true},
+		"other sessions, changed":             {inA, func(t *testing.T, h recordHomes) { holdSession(t, h.a, otherSID) }, inB, inA, "both", inA, true},
+		"no session-state":                    {inA, nothing, inA, inA, "both", inA, true},
+		"no session-state, changed":           {inA, nothing, inB, inA, "both", inA, true},
+		"recreated empty":                     {inA, recreate(inA), inA, inA, "both", inA, true},
+		"recreated empty, changed":            {inA, recreate(inA), inB, inA, "both", inA, true},
+		"default recreated empty":             {inUser, recreate(inUser), none, inUser, "both", inUser, true},
+		"default recreated, variable":         {inUser, recreate(inUser), inB, inUser, "both", inUser, true},
+		"record missing":                      {inA, drop(inA), inA, inA, "both", inA, true},
+		"record missing, variable changed":    {inA, drop(inA), inB, inA, "both", inA, true},
+		"record missing, variable gone":       {inA, drop(inA), none, inA, "both", inA, true},
+		"default missing, variable set":       {inUser, drop(inUser), inB, inUser, "both", inUser, true},
+		"no answer, default record, not seen": {inUser, nothing, noAnswer, inUser, "both", inUser, true},
+		"not seen, and the choice is missing": {inA, drop(inB), inB, inA, "both", inA, true},
+		// A record whose home cannot be read says nothing.
+		"record unreadable": {inA, func(t *testing.T, h recordHomes) {
+			dir := filepath.Dir(startupFolder(t, h.a, sid))
+			require.NoError(t, os.Chmod(dir, 0))
+			t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
+		}, inB, inA, "both", inA, false},
 	} {
 		t.Run(name, func(t *testing.T) {
 			h, dir := recordHomes{user: ownHomes(t), a: t.TempDir(), b: t.TempDir()}, t.TempDir()
@@ -332,13 +348,13 @@ func TestCopilotRecordRules(t *testing.T) {
 			for i := range 2 {
 				la := launchWith(t, dir)
 				assert.Equal(t, used, la.Home.Dir)
-				var env []string
+				env := []string{noToolCache}
 				if c.pinned == "both" || c.pinned == "second" && i == 1 {
-					env = []string{"COPILOT_HOME=" + used}
+					env = append(env, "COPILOT_HOME="+used)
 				}
 				assert.Equal(t, env, la.Env)
 				assert.Equal(t, c.after(h), recordedHome(dir, sid))
-				assert.Equal(t, []bool{c.first, c.second}[i], la.NeverRan, "launch %d", i+1)
+				assert.Equal(t, c.never, la.NeverRan, "launch %d", i+1)
 				err := Module{}.InstallUser(harness.Env{LaunchHome: la.Home}, fakeWatchtower)
 				if missing {
 					require.ErrorIs(t, err, errHomeMissing)
@@ -366,7 +382,7 @@ func TestCopilotPinStaysInItsSession(t *testing.T) {
 	t.Setenv("WATCHTOWER_TERMINAL_SESSION_ID", "41")
 	la := launchIn(t)
 	assert.Equal(t, user, la.Home.Dir)
-	assert.Empty(t, la.Env)
+	assert.Equal(t, []string{noToolCache}, la.Env)
 }
 
 // The login shell gives what the owner's profile sets, not what this process
@@ -387,6 +403,7 @@ func TestCopilotNewIDTakesTheRecordedHome(t *testing.T) {
 	launchWith(t, dir)
 	setLoginHome(t, "", true)
 	e := harness.Env{LaunchDir: dir, Session: otherSID}
+	startupFolder(t, home, otherSID)
 	assert.Equal(t, user, adapter{}.Home(e))
 	holdSession(t, home, otherSID)
 	assert.Equal(t, home, adapter{}.Home(e))

@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"watchtower/internal/db"
+	"watchtower/internal/devpack"
 	"watchtower/internal/harness"
 	"watchtower/internal/sessionagent"
 	"watchtower/internal/sessionfeed"
@@ -64,7 +65,11 @@ type copilotPayload struct {
 // (userPromptSubmitted), toolResult (postToolUse), toolName alone
 // (preToolUse), stopReason or stop_hook_active (agentStop), reason
 // (sessionEnd). A shape none of those match keeps an empty event, which
-// every hook ignores. Copilot's shell tool "bash" reads as "Bash", the name
+// every hook ignores. So does a permissionRequest for our own MCP server's
+// tools: Copilot sends one for each call, also one --allow-tool lets through
+// with no dialog (live, 1.0.129). Another call allowed that way has the same
+// payload as a real dialog and still reads as one. The transcript path comes
+// with agentStop only. Copilot's shell tool "bash" reads as "Bash", the name
 // the Watchman guard and the permission summary know; sessionStart's
 // source "new" reads as "startup", a new run.
 func (adapter) Normalize(raw []byte) (sessionagent.Event, error) {
@@ -119,6 +124,9 @@ func (adapter) Normalize(raw []byte) (sessionagent.Event, error) {
 func copilotEvent(p copilotPayload) string {
 	switch {
 	case p.HookName == "permissionRequest":
+		if strings.HasPrefix(p.ToolName, devpack.WorkbenchMCPServerName+"/") {
+			return "" // allowed at launch (launchFlags): no dialog
+		}
 		return "PermissionRequest"
 	case p.Source != nil:
 		return "SessionStart"
@@ -260,8 +268,8 @@ func (adapter) NotFoundMessage() string {
 	return "GitHub Copilot CLI was not found. Install it, or set its path in Watchtower's config, then try again."
 }
 
-// StoresTranscriptPath: the row keeps the path of the session's events file
-// (spec: the app picks the id, so the path is known up front).
+// StoresTranscriptPath: the row keeps the path of the session's events file,
+// which the first agentStop reports (StopReportsTranscript).
 func (adapter) StoresTranscriptPath() bool { return true }
 
 func (adapter) Binary(e harness.Env) (string, string) { return setup{}.Binary(e) }
@@ -345,3 +353,9 @@ var _ harness.ToolDenier = Module{}
 func (Module) RunsForeignHooks() {}
 
 var _ harness.ForeignHookRunner = Module{}
+
+// StopReportsTranscript marks that sessionStart names no transcript and
+// agentStop does (live, 1.0.129).
+func (Module) StopReportsTranscript() {}
+
+var _ harness.StopTranscriptReporter = Module{}

@@ -230,9 +230,10 @@ type LaunchArgs struct {
 	// Env are NAME=value entries the agent must start with, over whatever
 	// the login shell's profile sets (a home folder; never a secret).
 	Env []string `json:"env,omitempty"`
-	// NeverRan: the agent holds no trace of the session, so there is nothing
-	// to resume and a reopen starts it with its id instead. False when that
-	// is not certain.
+	// NeverRan: the agent's homes hold no trace of the session, so there is
+	// nothing to resume and a reopen starts it with its id instead, unless the
+	// row has a transcript path (the session ran: resume, and let the agent
+	// say that it is lost). False when a home could not be read.
 	NeverRan bool `json:"never_ran,omitempty"`
 	// Home is the agent's home this session's launch uses, nil when it names
 	// none: the caller installs the user-level setup there (Env.LaunchHome).

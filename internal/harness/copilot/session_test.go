@@ -39,6 +39,24 @@ func TestCopilotNormalizeUnknownShape(t *testing.T) {
 	assert.Empty(t, ev.Event)
 }
 
+// Copilot 1.0.129 fires permissionRequest for our own server's tools too,
+// which every launch allows: no dialog, so no event. Any other call has the
+// payload of a real dialog and reads as one.
+func TestCopilotNormalizeOwnToolAsksNothing(t *testing.T) {
+	for tool, want := range map[string]string{
+		"watchtower-workbench/workbench_info": "",
+		"watchtower-workbench-other/info":     "PermissionRequest",
+		"watchtower-workbench":                "PermissionRequest",
+		"acme/watchtower-workbench/info":      "PermissionRequest",
+		"bash":                                "PermissionRequest",
+	} {
+		ev, err := adapter{}.Normalize([]byte(`{"hookName":"permissionRequest","sessionId":"` + sid +
+			`","timestamp":0,"cwd":"/tmp/acme","toolName":"` + tool + `","toolInput":{},"permissionSuggestions":[]}`))
+		require.NoError(t, err)
+		assert.Equal(t, want, ev.Event, tool)
+	}
+}
+
 // A cancelled tool's postToolUse is an Interrupt; any other result a
 // PostToolUse (TestCopilotEscInPermissionDialogNotStuckWorking pins the row).
 func TestCopilotNormalizeCancelledTool(t *testing.T) {

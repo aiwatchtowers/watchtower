@@ -246,7 +246,7 @@ func TestPlanLaunchHungLoginShell(t *testing.T) {
 	require.NoError(t, err)
 	assert.NoFileExists(t, filepath.Join(asked, "asked"))
 	assert.Equal(t, home, la.Home.Dir)
-	assert.Empty(t, la.Env, "a guess is not pinned")
+	assert.Equal(t, []string{"COPILOT_MCP_TOOL_CACHE=false"}, la.Env, "a guess is not pinned")
 	assert.FileExists(t, filepath.Join(home, "hooks", "watchtower.json"))
 }
 

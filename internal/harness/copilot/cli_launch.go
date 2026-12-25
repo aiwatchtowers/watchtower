@@ -29,11 +29,11 @@ type mcpServer struct {
 // workbench server run by s.CLI; a file that cannot be written refuses the
 // start (never a session without its MCP). The server is pre-approved, as
 // Codex's is (spec D3): Copilot otherwise asks before each call. The binary
-// is resolved first, so a start without one leaves no file. The answer also
-// names the home the hook file goes to, pinned in the child's environment
-// when it is chosen or recorded, and whether the session's conversation was
-// ever created (sessionHome). The login shell is asked here only when the
-// caller did not (e.LaunchHome).
+// is resolved first, so a start without one leaves no file. The answer turns
+// Copilot's MCP tool cache off (noToolCache), and names the home the hook
+// file goes to, pinned in the child's environment when it is chosen or
+// recorded, and whether the session left a trace (sessionHome). The login
+// shell is asked here only when the caller did not (e.LaunchHome).
 func (Module) CLILaunchArgs(e harness.Env, s harness.SessionLaunch) (harness.LaunchArgs, error) {
 	bin, _ := setup{}.Binary(e)
 	if !filepath.IsAbs(bin) || !runnable(bin) {
@@ -55,9 +55,9 @@ func (Module) CLILaunchArgs(e harness.Env, s harness.SessionLaunch) (harness.Lau
 	if err != nil {
 		return harness.LaunchArgs{}, err
 	}
-	var env []string
+	env := []string{noToolCache}
 	if home.Chosen {
-		env = []string{homeVar + "=" + home.Dir}
+		env = append(env, homeVar+"="+home.Dir)
 	}
 	return harness.LaunchArgs{Binary: bin, PathPrepend: filepath.Dir(bin), Env: env, Home: &home, NeverRan: neverRan,
 		Args: launchFlags(launchSpec{MCPConfig: path, AllowTools: []string{devpack.WorkbenchMCPServerName}})}, nil

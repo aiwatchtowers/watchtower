@@ -12,7 +12,7 @@ import (
 )
 
 // homeDir is the Copilot home a reader looks in: the Env override, else the
-// recorded home of session e.Session when the session's folder is there
+// recorded home of session e.Session when the session's events file is there
 // (recordedHome), else COPILOT_HOME when absolute, else ~/.copilot ("" when
 // the user home is unknown). Copilot owns everything under it; Watchtower
 // only reads it, except the hook file. It never asks the login shell.
@@ -119,68 +119,60 @@ func launchHomeOf(e harness.Env) harness.LaunchHome {
 }
 
 // sessionHome is the home a launch of session id uses, and whether the
-// session never ran. p is the home this launch would choose, rec the
-// recorded one ("" for none). The rules are the table in the plan's
-// as-built notes of Task C8: rec stays the session's home unless the session
-// was seen in p, and a session with a record is never one that never ran: an
-// earlier launch was handed to Copilot, and a home without the session may be
-// an empty one made again in the place of a lost one. A home taken from the
-// record is pinned.
+// session never ran as far as the disk says. p is the home this launch would
+// choose, rec the recorded one ("" for none). Only the session's events file
+// is a trace of it (sessionTrace): Copilot makes the session's folder at
+// startup, before any prompt, and --resume of such a session fails. The
+// session stays where it is seen; when it is seen nowhere, rec stays its
+// home, and it never ran unless one of the homes could not be read. A record
+// alone says nothing. The caller resumes all the same when the row knows a
+// transcript path (harness.LaunchArgs.NeverRan). A home other than p is
+// pinned. The table is in the plan's as-built notes of Task C8.
 func sessionHome(e harness.Env, p harness.LaunchHome, rec, id string) (home harness.LaunchHome, neverRan bool) {
-	if rec == "" {
-		return p, sessionNeverRan(e, p, id)
+	at := func(dir string) harness.LaunchHome {
+		h := p
+		h.Dir, h.Chosen = dir, true
+		return h
 	}
-	if (p.Chosen || p.LoginKnown) && holdsSession(p.Dir, id) {
-		return p, false
+	homes := []harness.LaunchHome{}
+	if rec == "" || p.Chosen || p.LoginKnown { // else p is a guess, and rec is not
+		homes = append(homes, p)
 	}
-	p.Dir, p.Chosen = rec, true
-	return p, false
-}
-
-// sessionNeverRan reports that Copilot never created session id, which no
-// launch has recorded: every home it could be in was read and has none
-// (lacksSession). Anything less is
-// false and the session is resumed: Copilot then says so itself, where
-// starting the id anew could lose a conversation.
-func sessionNeverRan(e harness.Env, p harness.LaunchHome, id string) bool {
-	homes := []string{p.Dir}
-	if p.Login != "" {
-		homes = append(homes, p.Login)
+	if rec != "" {
+		homes = append(homes, at(rec))
 	}
 	if o, ok := e.Overrides[ID]; !ok || o.Home == nil {
-		homes = append(homes, defaultHome())
+		homes = append(homes, at(p.Login), at(defaultHome()))
 	}
-	for _, home := range homes {
-		if !lacksSession(home, id) {
-			return false
+	neverRan = sessionIDRe.MatchString(id)
+	for _, h := range homes {
+		seen, read := sessionTrace(h.Dir, id)
+		if seen {
+			return h, false
 		}
+		neverRan = neverRan && read
 	}
-	return p.LoginKnown && sessionIDRe.MatchString(id)
+	if rec != "" {
+		return at(rec), neverRan
+	}
+	return p, neverRan
 }
 
-// holdsSession reports session id's folder in dir.
+// holdsSession reports session id's events file in dir.
 func holdsSession(dir, id string) bool {
-	info, err := os.Stat(filepath.Join(dir, "session-state", id))
-	return dir != "" && sessionIDRe.MatchString(id) && err == nil && info.IsDir()
+	_, ok := LocateEvents(dir, id, "")
+	return ok
 }
 
-// lacksSession reports a home that was read and has no folder of session id.
-// A home that is not there proves nothing (a disk not mounted), but for
-// ~/.copilot. A link that leads nowhere is not read.
-func lacksSession(home, id string) bool {
-	if home == "" {
-		return false
+// sessionTrace looks for session id's events file in home. read is false
+// when home could not be asked: no permission, or something in the file's
+// place that is not this session's. A home that is not there was read.
+func sessionTrace(home, id string) (seen, read bool) {
+	if home == "" || holdsSession(home, id) {
+		return home != "", true
 	}
-	for _, dir := range []string{home, filepath.Join(home, "session-state")} {
-		if _, err := os.Lstat(dir); errors.Is(err, fs.ErrNotExist) {
-			return dir != home || home == defaultHome()
-		}
-		if info, err := os.Stat(dir); err != nil || !info.IsDir() {
-			return false
-		}
-	}
-	_, err := os.Lstat(filepath.Join(home, "session-state", id))
-	return errors.Is(err, fs.ErrNotExist)
+	_, err := os.Stat(filepath.Join(home, "session-state", id, eventsFile))
+	return false, errors.Is(err, fs.ErrNotExist)
 }
 
 var _ harness.LaunchHomes = Module{}

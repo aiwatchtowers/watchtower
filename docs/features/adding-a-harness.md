@@ -81,9 +81,11 @@ change beyond its capability row.
    in the home that launch recorded. The rules of such a record: keep it
    under a name of your own, since a child session would take the agent's
    own variable for the owner's choice; a lookup with no answer changes
-   nothing; a home that is not there is not created, and proves nothing
-   about the session; a session with a record is never `NeverRan`, since
-   its home may be an empty one made again. An agent that signs commits states its
+   nothing; a home that is not there is not created; a record is no sign
+   that the session ran, only what the agent itself writes in a turn is. An
+   agent whose transcript path comes with Stop, not SessionStart, says so
+   (`harness.StopTranscriptReporter`): the stored path is what keeps a
+   session whose home was lost on resume. An agent that signs commits states its
    trailer's address (`harness.CommitCoAuthor`), and its command name
    (`Setup.LoginArgv` or the launch recipe) keeps cleanup from ending its
    processes. Until the launch is built the

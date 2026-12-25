@@ -62,8 +62,10 @@ func TestPerSessionAgentStartsAndResumes(t *testing.T) {
 	assert.True(t, strings.HasPrefix(argv[6], "--interactive="), argv[6])
 
 	w.reapAll()
-	require.NoError(t, os.MkdirAll(filepath.Join(home, "session-state", id), 0o700)) // the agent's own
-	require.NoError(t, os.Remove(file[1:]))                                          // a cleanup took it meanwhile
+	events := filepath.Join(home, "session-state", id, "events.jsonl") // the agent's own
+	require.NoError(t, os.MkdirAll(filepath.Dir(events), 0o700))
+	require.NoError(t, os.WriteFile(events, []byte("{}\n"), 0o600))
+	require.NoError(t, os.Remove(file[1:])) // a cleanup took it meanwhile
 	again, err := Start(context.Background(), d, handlers.StartRequest{Workbench: w.wb, Target: ptr(tid), OpenExisting: true})
 	require.NoError(t, err)
 	assert.Equal(t, got.SessionID, again.SessionID)
@@ -71,12 +73,12 @@ func TestPerSessionAgentStartsAndResumes(t *testing.T) {
 	assert.FileExists(t, file[1:])
 }
 
-// A first launch that failed before the agent created its session is started
-// again with the id, not resumed; a transcript the row knows is resumed
+// A first launch that failed, or ended with no prompt (the agent leaves an
+// empty session folder), is started again with the id, not resumed; a transcript the row knows is resumed
 // whatever the disk says.
 func TestPerSessionAgentThatNeverRanStartsAnew(t *testing.T) {
 	w := newWorld(t)
-	d, _, _ := w.perSessionDeps()
+	d, _, home := w.perSessionDeps()
 	tid := w.target("Ship it")
 	got, err := Start(context.Background(), d, handlers.StartRequest{
 		Workbench: w.wb, Target: ptr(tid), Agent: perSessionKind, Place: "folder"})
@@ -89,6 +91,8 @@ func TestPerSessionAgentThatNeverRanStartsAnew(t *testing.T) {
 		require.NoError(t, err)
 		return w.ranArgv(got.SessionID)[:2]
 	}
+	assert.Equal(t, []string{"--session-id", id}, again())
+	require.NoError(t, os.MkdirAll(filepath.Join(home, "session-state", id), 0o700))
 	assert.Equal(t, []string{"--session-id", id}, again())
 	_, err = w.db.Exec(`UPDATE terminal_sessions SET agent_transcript_path = '/opt/acme/events.jsonl' WHERE id = ?`, got.SessionID)
 	require.NoError(t, err)

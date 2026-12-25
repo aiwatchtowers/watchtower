@@ -535,12 +535,28 @@ func runCodexStopHook(ctx context.Context, h harness.Harness, stdin io.Reader, s
 		}
 		return
 	}
+	if err := storeStopTranscript(h, database, row, in); err != nil {
+		fmt.Fprintf(stderr, "watchtower: transcript path not recorded: %s\n", hookErrorText(err))
+	}
 	if codexCombinedStopBlocked(ctx, stdout, stderr, cfg, database, row, in, at) {
 		return
 	}
 	if err := recordCodexStopState(database, row, in, at); err != nil {
 		fmt.Fprintf(stderr, "watchtower: session state not recorded: %s\n", hookErrorText(err))
 	}
+}
+
+// storeStopTranscript stores the transcript path a Stop reports, for an
+// agent whose SessionStart reports none (harness.StopTranscriptReporter). A
+// Stop of a conversation the row no longer runs writes nothing: the writer
+// checks the id again in its statement. The next Stop repeats a failed write.
+func storeStopTranscript(h harness.Harness, database *db.DB, row db.TerminalSession, in hookEvent) error {
+	path := absTranscriptPath(in.TranscriptPath)
+	if _, ok := harness.As[harness.StopTranscriptReporter](h); !ok || path == row.TranscriptPath.String {
+		return nil
+	}
+	_, err := database.SetTerminalTranscriptPath(row.ID, row.WorkbenchID.Int64, in.SessionID, path)
+	return err
 }
 
 // recordCodexStopState records the Stop's "waiting" on row with the open

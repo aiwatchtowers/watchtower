@@ -449,7 +449,7 @@ func setAgentSessionIDOn(db txExecer, id, workbenchID int64, sessionID, transcri
 }
 
 // SetTerminalTranscriptPath stores path, the transcript path a SessionStart
-// of conversation sessionID reported, on workbench workbenchID's agent row
+// (or a Stop: harness.StopTranscriptReporter) of conversation sessionID reported, on workbench workbenchID's agent row
 // id (either agent kind; only codex readers use it in v1). The row must
 // still run sessionID. false when path is "", nothing changed or a guard
 // held it back.

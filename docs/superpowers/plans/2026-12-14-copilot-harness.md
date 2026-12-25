@@ -304,7 +304,7 @@ Each task's tests pin its rows (spec "Writers of the same data").
 - **A later shape of the file.** Whoever changes what `InstallUser` writes adds the old shape to `earlierHookFiles`: a file is ours when it equals a shape Watchtower has shipped, for whatever CLI path it names. `TestCopilotHookFileEveryShippedShapeIsOurs` fails until that is done.
 - **`harness.UserHooks`** says whether the user-level hooks are really in place (ours, current, and the CLI they name is there). Watchman's arming warning and the ask guard ask it; an agent with no such file is judged as before.
 - **`COPILOT_HOME`.** The launch decides the home once (the process's variable, else the login shell's, else `~/.copilot`), puts the hooks there and, when a variable named it, gives the session the same value (`env`). If the login shell gives no answer, nothing is pinned and the hooks go to `~/.copilot`.
-- **Resume** (narrowed in the fourth round below: a session with a recorded home never gets it). `never_ran` is true only when the home was read and holds nothing of the session: the start then uses `--session-id`. A home that is missing or cannot be read, and a row with a stored transcript path, keep `--resume`: Copilot then says itself that it has no such session, and no conversation is replaced by an empty one.
+- **Resume.** `never_ran` makes a start use `--session-id` in place of `--resume`; the rule is the table below. A row with a stored transcript path keeps `--resume` whatever `never_ran` says: Copilot then says itself that it has no such session, and no conversation is replaced by an empty one.
 - **MCP entry** names the binary that launches, with `--config`/`--workspace` when they are not the defaults; the hook file keeps the CLI store's copy.
 - **Origin.** `launch-args --automation-run` and `--origin` put the same variables in the MCP file as a Go start. The run's own record decides; a run that cannot be read is background whatever the flag says, and never admitted.
 - **Cleanup** works on the folder of the database it opened, and also takes temp files of ours older than one hour.
@@ -321,15 +321,20 @@ Each task's tests pin its rows (spec "Writers of the same data").
 
 Each launch writes the session's home into its MCP file (`WATCHTOWER_COPILOT_HOME` in the server entry): that is the record, R. P is the home this launch would choose: the process's `COPILOT_HOME`, else the login shell's, else `~/.copilot`. P is certain when the variable is set or the login shell answered. This table replaces what the second round says about the record; `TestCopilotRecordRules` has a case for each row.
 
-| State | Home used | Pinned (`COPILOT_HOME` in the launch) | Record after | `never_ran` |
-|---|---|---|---|---|
-| No R, P certain | P | only when the owner chose it | P | only when really new |
-| No R, P not certain (the login shell did not answer) | `~/.copilot` | no | none | false |
-| R, and the session is in a certain P | P | only when the owner chose it | P | false |
-| R, anything else: P is R, R is missing, R was made again empty, the session is not seen, no answer | R | yes | R | false |
+Rewritten in the fourth round from what Copilot 1.0.129 does. **The only trace of a session is its `session-state/<id>/events.jsonl`.** Copilot makes the folder at startup, before any prompt, and leaves it there without that file.
 
-- **Really new** means: no launch has recorded a home for the session, the login shell answered, and P, the login shell's home and `~/.copilot` were each read and none has the session. An existing home with no `session-state` folder is proof. A missing home is proof only when it is `~/.copilot`. A folder that cannot be read, or a link that leads nowhere, is never proof.
-- **A session with a record is never really new** (fourth round). R can go missing and be made again empty, by Copilot or by the owner, and other sessions can then run in it: from the folders alone this looks the same as a launch that failed before its first turn. An empty conversation in the place of a lost one says nothing to the owner, so both resume in R. For the failed launch the resume is expected to end with Copilot's own error, and the Desktop then offers Start fresh (a relaunch that exits non-zero within its failure window). The cost: a session opened and closed before Copilot stored anything needs Start fresh too. Not checked with the real Copilot: when it creates `session-state/<id>`, and that `--resume` of an unknown id exits non-zero.
+| The events file is | Home used | Pinned (`COPILOT_HOME` in the launch) | Record after | `never_ran` |
+|---|---|---|---|---|
+| in P (P certain) | P | only when the owner chose it | P | false |
+| in R, else in the login shell's home, else in `~/.copilot` | that home | yes, unless it is an uncertain P with no R | that home, unless it is an uncertain P with no R | false |
+| nowhere, and there is an R | R | yes | R | true |
+| nowhere, no R | P | only when the owner chose it | P when certain, else none | true |
+| not known: a home could not be read (no permission, or something else in the file's place) | R, else P | as above | as above | false |
+
+- **What starts.** `never_ran` false: `--resume`. `never_ran` true and no stored transcript path: `--session-id`. `never_ran` true and a stored path: `--resume`; the session ran and its home lost it, so Copilot prints its error and exits 1, and the Desktop offers Start fresh. Go decides this in `Deps.resumes`, the Desktop in `TerminalCenter.mode`; both read it the same way.
+- **The stored path is the durable sign of a run.** `sessionStart` has no transcript path, `agentStop` has, so the Stop hook stores it (`harness.StopTranscriptReporter`; Codex's Stop does not). Writers of `agent_transcript_path`: SessionStart (Codex), Stop (Copilot), and a change of the session id, which clears it. Each write needs the row to run that session id, so a late Stop of an older conversation writes nothing. A failed write is one line on stderr, and the next Stop repeats it.
+- **A record is no sign of a run**, and neither is a missing home: launch-args makes the record before Copilot starts. Two calls with no start in between give the same answer.
+- **Limit.** A session that never ended a turn (killed or cancelled in the first one) has no stored path. If its home is then gone or made again empty, it starts as a new, empty conversation with the same id. While the home is missing the start notice says that the hooks do not go in.
 - **Who makes a home.** A launch creates only an unpinned `~/.copilot`, and only when the login shell answered. Any other missing home (a disk not mounted, a folder removed, a path typed wrong) is left missing: the hooks do not go in and the start notice says so. Copilot makes a new home itself, and the next start puts the hooks in. `integrate user-setup`, which the owner runs, may create the home.
 - **An id with no record of its own** (a new conversation inside Copilot, Start fresh) takes the home of any other launch file whose home has the session; its next launch writes its own record. Cleanup keeps the launch files of every id in a row's ledger until the row is deleted. The feed looks for each conversation of a row in that conversation's own home. Limits: a session whose home no launch file names is looked for where the reader's own process would look; a session launched before the record existed has none until its next launch.
 - **The pin does not travel.** Our MCP server gets the record under our own name, never `COPILOT_HOME`. A process inside a Watchtower session (`WATCHTOWER_TERMINAL_SESSION_ID` is set) does not take its own `COPILOT_HOME` for the owner's choice, and the login shell is asked without the variable in its environment. Limit: a home set only in the environment of the app (`launchctl setenv`) is not seen by a session that another session starts.
@@ -343,12 +348,24 @@ Each launch writes the session's home into its MCP file (`WATCHTOWER_COPILOT_HOM
 - The refusals of the Inbox's Tune chat and of the narrow chats name the providers from the registry (`providers.ChildNames`).
 
 **As built (the fourth fix round of C8's Go half, 2026-12-25):**
-- The record's rule for a session that is not seen is changed in the table above. `TestCopilotRecordRules` has the home made again empty, with P changed and unchanged.
+- The table of the recorded home above is new, with its rule for `never_ran` and the path stored from Stop.
+- **Our own tools ask nothing.** Copilot sends `permissionRequest` for each call, also one that `--allow-tool` lets through with no dialog. One for a tool of our own server (`watchtower-workbench/<tool>`) is no event. Limit: any other call allowed without a dialog (the owner's own allow rules) has the same payload as a real dialog, so the row says "approval" until the tool ends. A real dialog also sends the `permission_prompt` notification.
+- **Tool cache.** Each session launch sets `COPILOT_MCP_TOOL_CACHE=false`, as each LLM call does.
 - `integrate status --json` ends with an error and prints no JSON when a signal comes during the agents' lookup.
 - `integrate user-setup --remove` fails, after it cleaned the home in use, when the folder of launch files cannot be read. A `--workspace` that is no valid name is refused before it becomes a path.
 - An install makes the hook folder once, at its start. A home that goes after that is not made again: the hooks do not go in.
 - The feed reads the folder of launch files at most once for all conversations of a row.
 - `ai query --help`, the `--read-folder` refusal and the connect refusal name the providers from the registry (`providers.Names`). Copilot is not named in the two refusals: its row has no file tools and guides no connection.
+- **The host's abort watch works from the second turn on.** The session host's watch follows only a row with a stored path, so before this change it followed no Copilot row; only the app's background probe saw an abort. In the first turn that is still so.
+
+**Live facts of Copilot CLI 1.0.129 (2026-12-25, a session started by hand from our launch flags):**
+- `--session-id <id>` starts with the session's MCP file, and works on a folder that an earlier start left without `events.jsonl`. `--resume <id>` after a real turn works. `--resume <id>` with no events file prints "No session, task, or name matched" and exits 1; in a new home it leaves only `config.json`, a lock and logs, no `session-state`.
+- A new session in a missing home makes the home, `session-state` included.
+- `sessionStart` comes only with the first prompt: until then the row has no state.
+- `sessionStart` is `{sessionId, timestamp, cwd, source, initialPrompt}`; `agentStop` adds `transcriptPath` and `stopReason`.
+- `permissionRequest` names an MCP tool `<server>/<tool>`, `preToolUse` and `postToolUse` name it `<server>-<tool>`. `permissionSuggestions` is empty with and without a dialog.
+- Without `COPILOT_MCP_TOOL_CACHE=false` each session id leaves a file of about 64 KB in the CLI's `mcp-tools` cache; with it none appears.
+- The AI units of a session (`reported_nano_aiu`) are not zero and reach the report JSON.
 
 - [ ] **Step 1:** `make desktop-shots DESKTOP_SHOTS=<scratch>/before` on the track head. **Step 2:** tests → FAIL → fixtures → `make test-swift FILTER='OnboardingAgent|SystemSettingsWorkbench|OnboardingGoalsModel|DesignShots|PlanUsageNotice'` PASS, `make lint-swift`. **Step 3:** shots `after`: Claude/Codex scenes pixel-equal to `before`; Copilot scenes match the mockup. **Step 4:** commit.
 

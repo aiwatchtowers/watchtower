@@ -96,7 +96,7 @@ func TestCopilotChatWriteToolsOnlyPropose(t *testing.T) {
 	flagConfig = filepath.Join(t.TempDir(), "config.yaml")
 	require.NoError(t, os.WriteFile(flagConfig, []byte("active_workspace: acme\n"), 0o600))
 	aiFlagSurface, aiFlagConversation, aiFlagTurn = "main", 7, "t1"
-	t.Cleanup(func() { flagConfig, aiFlagSurface, aiFlagConversation, aiFlagTurn = wasConfig, "", 0, "" })
+	t.Cleanup(func() { flagConfig, aiFlagSurface, aiFlagConversation, aiFlagTurn = wasConfig, "main", 0, "" })
 	cfg := &config.Config{ActiveWorkspace: "acme"}
 	cfg.Agents = map[string]config.AgentConfig{"copilot": {Path: bin}}
 	q := transport.For("copilot").NewQuerier(transport.Options{Config: cfg, DBPath: dbPath, MCPArgs: chatMCPArgs()})
