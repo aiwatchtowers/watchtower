@@ -27,13 +27,13 @@ Recordings live only inside the Calendar tab. Two things follow:
 
 ### Author's choices (the owner confirms in this review)
 
-- A1. A second search index over transcripts is added by a migration. The existing one stores word stems, so a half-typed English word finds nothing (see Approaches).
-- A2. "ё" and "е" are the same letter for this search, in what is typed and in what is searched.
+- A1. A second search index over transcripts is added by a migration. The existing one stores word stems, so a half-typed English word finds nothing (see Approaches). It runs once for every user on update: about 2 s and 3 MB per 1,000 recordings, measured on synthetic data.
+- A2. "ё" and "е" are the same letter for this search. "й" and "и" are not, nor are "ї" and "і". Latin letters match with or without their marks: "cafe" finds "café".
 - A3. Several words must all be found in the recording, but each may be in a different place: "acme launch" finds a recording whose guest is Acme and whose transcript says "launch".
 - A4. A person is found by the name the calendar gives, or by the email if there is no name. A speaker still called "Speaker 2" is found only under that label.
-- A5. **Ask AI** puts `Find in my meeting recordings: <typed text>` in the composer. With nothing typed it only opens the chat. Filters are not passed.
-- A6. The recording open on the right stays open when typing or a filter removes its row from the list. It closes by its own close button, by picking another row, or by leaving the search.
-- A7. The search is not remembered: closing it, leaving the tab or restarting the app clears the text and the filters.
+- A5. **Ask AI** puts one line in the composer: `Find in my meeting recordings: launch. Person: Anna Smith. When: 30 days.` The filters go in as their chip labels, so none is lost silently. With neither text nor filters it only opens the chat. With the **Private** filter on there is no Ask AI, because the chat cannot see those recordings.
+- A6. The recording open on the right stays open when typing or a filter removes its row from the list. It closes by its own close button, by picking another row, or by closing the search.
+- A7. Closing the search clears the text and the filters, as does restarting the app. Going to another tab and back keeps the search as it was.
 - A8. The schedule keeps its 200-recording limit. Only the search and the no-calendar list are unlimited.
 - A9. In the no-calendar state a broken Google account shows today's "Google Calendar can't sync" banner with **Reconnect** in place of the Connect line.
 - A10. **7 days** means today and the six days before it, in the Mac's time zone; **30 days** likewise.
@@ -76,31 +76,41 @@ CREATE VIRTUAL TABLE transcripts_prefix_fts USING fts5(
   - `fetchPeople`: per recording, the distinct speakers of `segments_json` (deleted lines excluded) and the attendee names. Read only when the Filter popover first opens, because it parses every transcript's segments.
 - New pure `RecordingSearch` in `WatchtowerCore`:
   - `words(text)`: split on everything that is not a letter or a digit, drop empties, fold;
-  - `fold`: NFC, lower case, no diacritics, "ё" as "е";
+  - `fold`: NFC, lower case, "ё" as "е", marks removed from Latin letters only. It is the index's own rule: `unicode61 remove_diacritics 2` strips Latin marks but keeps "й" and "ї" (checked: `"дизай"*` finds "дизайн", `"дизаи"*` does not). Foundation's `diacriticInsensitive` is not used, because it turns "й" into "и". One table of cases (й, ё, ї, é, upper case) runs through the real index and through `fold`, and both must agree;
   - a recording matches when every word begins some word of its title, event title, notes, attendee names or transcript;
-  - `place(in:words:)`: about 80 characters around the first match, with the matched range. A match in the title is highlighted in the title itself. Otherwise the row gets one extra line from the first field that matched: event title, people, notes, transcript. No place found: the row shows without one.
+  - `place(in:words:)`: about 80 characters around the first match, with the matched range. As on screen 3 of the mockup, a match in the title is highlighted there, and the row also gets one extra line from the first other field that matched: event title, people, notes, transcript. No other field matched, or no place found: the row has no extra line.
 - FTS input is only the output of `words`, each quoted, so quotes, `*`, `AND` or `NEAR` typed by the user cannot change or break the query. Text with no letter or digit counts as nothing typed.
 
 ### 3. The search
 
-`RecordingSearchModel` (`@MainActor @Observable`) holds the text, the filters, the rows and the state: `loading`, `rows`, `nothingFound`, `failed`. `RecordingSearchView` draws it. Both are new files; `CalendarEventsView` only gains the button and the switch.
+`RecordingSearchModel` (`@MainActor @Observable`) is owned by `AppState`, so it outlives a tab switch. It holds the text, the filters, the rows, the open recording and the state: `loading`, `rows`, `nothingFound`, `failed`. `RecordingSearchView` draws it. Both are new files; `CalendarEventsView` only gains the button and the switch.
 
 - Every read runs off the main thread. Each change of text or filter starts a new numbered request and cancels the last; a result with an old number is dropped, so the newest typed text always wins.
 - The place of a transcript match is read per row when the row appears on screen, not for the whole list.
-- It refreshes when the recorder saves (`savedTick`), after a delete or an edit in the recording screen, and every 15 seconds while open, for writes by the daemon or the CLI. A refresh keeps the text, the filters, the scroll and the open recording.
+- It refreshes when the recorder saves (`savedTick`), after a delete or an edit in the recording screen, and every 15 seconds while the search is on screen, for writes by the daemon or the CLI. A refresh keeps the text, the filters, the scroll and the open recording.
 - An open recording that was deleted elsewhere closes on the next refresh.
 - The magnifier or Esc closes the search. Esc first closes an open popover. A link to an event (`pendingCalendarEventID`, or **Open event** in a recording) also closes it, then lands on the event in the schedule as today.
 - **Filter**: When, Person, Only, as in the mockup. "With notes" and "With recap" use the same rule as the row badges. "No meeting" is `event_id IS NULL`. Several "Only" boxes must all hold.
-- **Ask AI** calls `AppState.openHelpChat(prefill:)`, which keeps an existing draft and adds the text on a new line. It sends nothing.
+- **Loading and errors** have no screen of their own in the mockup. They use the place and the block of screen 5 (icon, one line, one button), which is the style guide's shared empty state: a spinner with "Loading recordings…" only when there are no rows yet, or the error line with **Try again**. Both are in the design shots.
+- **Ask AI** calls `AppState.openHelpChat(prefill:)` with the line of A5. It keeps an existing draft and adds the text on a new line. It sends nothing.
 
 ### 4. The sidebar
 
 - `SidebarDestination.calendar` has the title "Meetings" and no source gate. Its raw value stays `calendar`: saved selections, Learn and tour links use it.
 - The orange mark and the "Google is not connected" hints go, in the wide sidebar and in the rail.
-- `homeFeedSourcesAllowed` used the tab's visibility to decide whether Home shows calendar rows. It now asks for a connected calendar directly, so Home does not change.
+- `homeFeedSourcesAllowed` used the tab's visibility to decide whether Home shows calendar rows. It now asks for a connected calendar directly, so Home shows the same rows.
+- Home's **Calendar ›** button leads to this tab and becomes **Meetings ›**. In the welcome tour the "Calendar" card becomes "Meetings", and its line "A connected calendar for the tab" becomes "A connected calendar for the schedule". The phone's Calendar card stays: the phone app is not renamed.
 - The welcome tour stops listing the calendar module as hidden, and its **Open** works without a calendar.
 
 ### 5. Without a calendar
+
+The tab has three states, not two: `checking`, `connected`, `none`. Today "not read yet" and "read failed" both look like "not connected".
+
+- `checking` lasts until both the Google status and the CalDAV/ICS accounts have been read once. The tab shows the loading block, never the connect screen. An event link waits.
+- A failed read keeps the last known state, or `checking` if there is none, and the 15-second loop reads again. Until the first success the tab shows "Couldn't check your calendars" with **Try again**. Today a failed read makes a connected calendar look disconnected.
+- While a Google sign-in started from this tab's Connect runs, the schedule gives way to the no-calendar layout, as today. An open search and an open recording stay, and an event link waits until the sign-in ends.
+
+`none` looks like this:
 
 | | Recordings | None |
 |---|---|---|
@@ -110,7 +120,7 @@ CREATE VIRTUAL TABLE transcripts_prefix_fts USING fts5(
 - **Connect ▾** has Google Calendar and iCloud / CalDAV / ICS, wired to the same actions as today's two buttons. While a Google sign-in runs, the line shows its progress and **Cancel**.
 - The recordings are read before the state is chosen. If that read fails, the tab shows "Couldn't load recordings" and **Try again**, never "no recordings".
 - The event name in a recording is plain text here: there is no schedule to open.
-- An event link that arrives in this state is dropped, so it does not jump the tab later when a calendar is connected.
+- An event link is dropped only in `none`, with no sign-in running, so it does not jump the tab later when a calendar is connected.
 
 ## Privacy
 
@@ -133,8 +143,10 @@ This search shows private recordings: its reader is the owner, on this Mac. Noth
 | The search read fails (database busy or closed) | "Couldn't search recordings" with **Try again**; text and filters stay. Never "nothing found" | T3: model with a failing reader, then a working one |
 | Reading people for the filter fails | The Person part says so with **Try again**; the other filters work | T3 |
 | An older read finishes last | Its result is dropped | T3: two held readers released in reverse order |
+| An event link arrives before the calendar status is read, or during a sign-in | It waits, then opens the event | T6: link first, status second; and a link during a sign-in |
+| The calendar status read fails | The last known state stays; the next tick reads again | T6: connected, then a failing read, then a good one |
 | A recording is deleted while it is open or listed | The row goes on refresh, the pane closes | T3 |
-| The app quits with the search open | It opens on the schedule | T4: a new view starts closed |
+| The app quits with the search open | It opens on the schedule | T4: a new model starts closed, and one kept over a tab switch keeps its text |
 | A bad `attendees` or `segments_json` value | That recording has no people; the others are not affected | T2 |
 | A place cannot be read | The row shows without it | T2 |
 
@@ -148,6 +160,8 @@ This search shows private recordings: its reader is the owner, on this Mac. Noth
 | `SidebarSectionTests.testRailDotForCalendarConnection` | Fails to compile: the parameter goes. Replaced by "Meetings never has a dot" |
 | `SidebarSectionTests` root items, line 34 | Stays: same items, same order |
 | `HomeCenterTests.testFeedSourcesFollowTheCalendar` | Stays green unedited: it proves §4's Home rule |
+| `HomeViewTests+Day` lines 228-229 | Fail: they look for the button "Calendar ›". The name changes to "Meetings ›" |
+| `WelcomeTourDataTests`, `WelcomeTourPageTests`, `WelcomeTourRoutesTests` | Stay: ids and routes do not change, only two texts. T5 runs them |
 | `EmptyStateTabWiringTests.testCalendarEmptyOffersConnect` | Stays: the connect screen keeps its text and actions |
 | `MeetingsScreenTests`, `CalendarEventsViewTests`, `HomeLinkTests`, `GoogleSignInWaitViewTests` | Stay: the schedule and its statics are not changed |
 | `MeetingTranscriptQueriesTests` list tests | Stay: the default limit is still 200 |
@@ -161,12 +175,12 @@ None of the failing sidebar tests is in `docs/inventory/`.
 
 | Promise | Task | Test |
 |---|---|---|
-| Half-typed words, "ё", index follows insert, edit, clear and delete; migration refills and is safe to stop; private guard | T1 index and migration (Go) | `internal/db` trigger, migration and guard tests |
-| Words, folding, matching across fields, place, odd input, unlimited list, people | T2 queries and `RecordingSearch` (Core and Desktop) | table tests; queries on a test database |
+| Half-typed words, "ё", "й", index follows insert, edit, clear and delete; migration refills and is safe to stop; private guard | T1 index and migration (Go) | `internal/db` trigger, migration and guard tests |
+| Words, folding, a Russian word with "й" typed and found in a transcript end to end, matching across fields, place, odd input, unlimited list, people | T2 queries and `RecordingSearch` (Core and Desktop) | table tests; queries on a test database |
 | Newest wins, filters combine, refresh, failure states, Ask AI text | T3 `RecordingSearchModel` | model tests with fake readers |
-| Button, Esc, chips, popover, open recording stays, links close the search | T4 search view in the tab | view tests; design shots light and dark, screens 1–5 |
-| Title, always visible, no mark, Home unchanged, tour | T5 sidebar | the sidebar, Home and tour tests above |
-| No-calendar states, failed read, dropped link | T6 no-calendar states | view tests; design shots, screens 6–7 |
+| Button, Esc, chips, popover, open recording stays, links close the search | T4 search view in the tab | view tests; design shots light and dark, screens 1–5, loading and error |
+| Title, always visible, no mark, Home's rows and button, tour | T5 sidebar | the sidebar, Home and tour tests above |
+| `checking` and `none`, failed reads, waiting and dropped links, a sign-in with the search open | T6 no-calendar states | view tests; design shots, screens 6–7 |
 | Words in the app and the guide | T7 docs | `go test ./docs/guide` |
 
 T1 and T5 depend on nothing. T2 needs T1, T3 needs T2, T4 needs T3, T6 needs T4 and T5, T7 comes last.
