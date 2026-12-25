@@ -103,6 +103,7 @@ Per-feature notes — architecture, contracts, dual paths, v1 limits — live in
 - Agent bus — directory, channels, claims and wakes between a workbench's sessions — `agent-bus.md`
 - Agent browser — a WebKit browser inside the Mac app for workbench sessions and the main chat, behind an owner grant — `agent-browser.md`
 - Always-on hub — `always-on-hub.md`
+- Stream Deck — answering asks from it — `stream-deck.md`
 
 ---
 
@@ -121,6 +122,7 @@ The user-facing guide lives in `docs/guide/` (start at `docs/guide/README.md`). 
 - Mobile Kit: `make kit-test FILTER=<TestClass>` (`WatchtowerKit/`, no ML stack); an unfiltered `make test-swift` runs the Desktop suite and then the whole Kit suite.
 - Tower interface: `make gen-interface` rewrites the generated Swift (`WatchtowerInterface/…/Generated/`) and `internal/tower/interface_version.go` from the commands `internal/tower/commands` registers — run it after changing any `internal/tower/api` type or registration (never hand-edit a generated file); `make gen-interface-check` (CI's Go job and `make lint-all`) fails on a stale one. `make interface-test FILTER=<TestClass>` runs the Foundation-only `WatchtowerInterface/` package (its generated `GoldenRoundTripTests` read `internal/tower/api/testdata`); an unfiltered `make test-swift` runs it too. See `docs/features/tower-interface.md`.
 - iPhone app: `make mobile-build`, `make mobile-test MOBILE_FILTER=<TestClass>` (simulator `SIM`, default `iPhone 18 Pro`; override with one your Xcode has); the `mobile-build/test/run/shots` recipes build into `WatchtowerMobile/DerivedData` per checkout (not `build/`, which `make app` swaps; `MOBILE_DD=<dir>` changes it, `-derivedDataPath` through `MOBILE_XCB_EXTRA` is refused; `mobile-archive`/`testflight` keep Xcode's global DerivedData), `make mobile-gen` after editing `WatchtowerMobile/project.yml`. Builds are unsigned; tests are signed to run locally with the test-only `WatchtowerMobile/StoreKitTesting.entitlements`; device and archive signing come from the gitignored `WatchtowerMobile/Signing.xcconfig`.
+- Stream Deck plugin (`streamdeck/`): `make deck-test` (Node 24+), `make deck-plugin` builds `build/Watchtower.streamDeckPlugin`.
 - Lint: `make lint-diff` (issues introduced vs origin/main). Full `make lint` is the gate.
 
 **Gate:** full `make test`, `make test-swift` (includes the Kit), `make lint-all` (lints the Desktop, Kit, chat text, interface and phone trees, and runs `make gen-interface-check`); with phone changes also `make mobile-test`; plus every other job in `.github/workflows/*.yml` run locally by its own command (Leak Check included: `scripts/leak-check.sh`, since nothing is pushed before an umbrella merge). Any failure blocks the merge; a job that cannot run locally is named in the report.
