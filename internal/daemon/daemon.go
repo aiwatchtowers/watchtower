@@ -2033,6 +2033,9 @@ func (d *Daemon) runTracksTracked(run func() (int, int, error)) (int, int, error
 		} else if n > 0 || updated > 0 {
 			d.logger.Printf("tracks: created %d, updated %d", n, updated)
 		}
+		if errors.Is(runErr, tracks.ErrStillRunning) {
+			return pipelineRunStats{err: runErr} // the rest is the other run's
+		}
 		inTok, outTok, cost, totalAPI := d.tracksPipe.AccumulatedUsage()
 		stats := pipelineRunStats{
 			items: n + updated, inTok: inTok, outTok: outTok,

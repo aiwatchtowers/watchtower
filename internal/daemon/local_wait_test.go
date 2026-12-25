@@ -556,6 +556,21 @@ func TestTracks_WaitIsDueAgain(t *testing.T) {
 // before the reset make no call, and the first one after it does the work. The
 // phase's own ctx has no deadline, which the router needs to try a provider
 // again (it sets its own).
+// A refused run gets a failed row without the window and usage of the run that
+// is still ending.
+func TestTracks_RefusedRunHasNoStatsOfTheOther(t *testing.T) {
+	f := newSlotFixture(t, nil)
+	f.d.tracksPipe.LastFrom, f.d.tracksPipe.LastTo = 1000, 2000
+	_, _, err := f.d.runTracksTracked(func() (int, int, error) { return 0, 0, tracks.ErrStillRunning })
+	require.ErrorIs(t, err, tracks.ErrStillRunning)
+	runs, err := f.db.GetPipelineRuns(1)
+	require.NoError(t, err)
+	require.Len(t, runs, 1)
+	assert.Equal(t, "error", runs[0].Status)
+	assert.Nil(t, runs[0].PeriodFrom)
+	assert.Nil(t, runs[0].PeriodTo)
+}
+
 func TestTracks_QuotaWaitEndsAtTheReset(t *testing.T) {
 	f := newSlotFixture(t, func(cfg *config.Config) {
 		cfg.AI.Provider = "claude"

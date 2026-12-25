@@ -422,27 +422,53 @@ func (g *blockingGenerator) Generate(ctx context.Context, sys, user, session str
 }
 
 // The script sandbox leaves a run behind that has not ended 2 s after its
-// cancel. The next run does not start beside it: they share the pipeline.
-func TestRun_NotBesideOneThatIsStillEnding(t *testing.T) {
-	w := newLocalWindow(t, 3)
-	gen := &blockingGenerator{smallGenerator: w.gen, entered: make(chan struct{}), release: make(chan struct{})}
-	w.pipe.generator = gen
-	ctx, cancel := context.WithCancel(aiconsent.WithAdmitted(context.Background(), "phase:tracks"))
-	defer cancel()
-	first := make(chan error, 1)
-	go func() {
-		_, _, err := w.pipe.Run(ctx)
-		first <- err
-	}()
-	<-gen.entered
-	cancel()
+// cancel. A local run does not start beside such a local one: they share
+// Pipeline.cut. A cloud run asks nobody, as before On This Mac Only, and leaves
+// cut alone.
+func TestRun_BesideOneThatIsStillEnding(t *testing.T) {
+	for name, tc := range map[string]struct {
+		firstCloud, secondCloud bool
+		want                    error
+	}{
+		"local beside local": {false, false, ErrStillRunning},
+		"cloud beside cloud": {true, true, nil},
+		"cloud beside local": {false, true, nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			w := newLocalWindow(t, 3)
+			w.gen.cloud = tc.firstCloud
+			gen := &blockingGenerator{smallGenerator: w.gen, entered: make(chan struct{}), release: make(chan struct{})}
+			w.pipe.generator = gen
+			w.pipe.cut.oneFirst = true
+			ctx, cancel := context.WithCancel(aiconsent.WithAdmitted(context.Background(), "phase:tracks"))
+			defer cancel()
+			first := make(chan error, 1)
+			go func() {
+				_, _, err := w.pipe.Run(ctx)
+				first <- err
+			}()
+			<-gen.entered
+			cancel()
+			w.gen.cloud = tc.secondCloud
 
-	err := w.run()
-	close(gen.release)
-	<-first
+			// What the ending run may do to cut at any moment: with -race, any use
+			// of it by the second run is reported.
+			wrote := make(chan struct{})
+			go func() {
+				w.pipe.cut.read = map[string]bool{"left alone": true}
+				close(wrote)
+			}()
+			err := w.run()
+			<-wrote
+			assert.Equal(t, cutRuns{oneFirst: true, read: map[string]bool{"left alone": true}}, w.pipe.cut)
+			close(gen.release)
+			<-first
 
-	require.ErrorIs(t, err, errStillRunning)
-	require.NoError(t, w.run())
+			require.ErrorIs(t, err, tc.want)
+			w.gen.cloud = false
+			require.NoError(t, w.run(), "the lock is free again")
+		})
+	}
 }
 
 // A slow model that answers every call: each run is ended in its second call,

@@ -112,9 +112,8 @@ type Pipeline struct {
 	promptOverride string
 	lastPromptNote string
 
-	running sync.Mutex // held by RunWith
-
-	cut cutRuns // see local_limit.go
+	running sync.Mutex // held by a run whose calls stay local
+	cut     cutRuns    // see local_limit.go; only under running
 
 	// jiraKeyDetector, if set, detects Jira keys in extracted tracks.
 	jiraKeyDetector interface {
@@ -268,13 +267,17 @@ func (p *Pipeline) HasMaterial() (bool, error) {
 	return len(digests) > 0, nil
 }
 
-// RunWith is Run with run options. It refuses to start beside a run that has
-// not ended: a cancelled one may still be at work.
+// RunWith is Run with run options. A run whose calls stay local does not start
+// beside another such run: a cancelled one may still be at work.
 func (p *Pipeline) RunWith(ctx context.Context, opts RunOptions) (int, int, error) {
-	if !p.running.TryLock() {
-		return 0, 0, errStillRunning
+	var cut *cutRuns
+	if p.staysLocal(ctx) {
+		if !p.running.TryLock() {
+			return 0, 0, ErrStillRunning
+		}
+		defer p.running.Unlock()
+		cut = &p.cut
 	}
-	defer p.running.Unlock()
 	p.promptOverride = opts.Prompt
 	p.lastPromptNote = ""
 	defer func() { p.promptOverride = "" }()
@@ -339,12 +342,14 @@ func (p *Pipeline) RunWith(ctx context.Context, opts RunOptions) (int, int, erro
 		time.Unix(int64(to), 0).Format("2006-01-02 15:04"),
 		currentUserID)
 
-	stored, err := p.RunForWindow(ctx, owner, from, to, digestsSinceISO)
+	stored, err := p.runWindow(ctx, cut, owner, from, to, digestsSinceISO)
 	return stored, 0, err
 }
 
-// errStillRunning: an earlier run was cancelled and has not ended yet.
-var errStillRunning = errors.New("an earlier tracks run is still ending")
+// ErrStillRunning refuses a run of the local model beside one that was
+// cancelled and has not ended yet. It says nothing about the pipeline's state:
+// LastFrom, AccumulatedUsage and the like are the other run's.
+var ErrStillRunning = errors.New("an earlier tracks run is still ending")
 
 // maxBatchRetryAttempts bounds how many runs a digest whose extraction batch
 // failed is re-offered to (see track_retry_digests): a transient failure gets
@@ -360,20 +365,26 @@ const maxBatchRetryAttempts = 3
 // the durable retry set and every later run re-offers them next to the new
 // digests, until their batch succeeds or has failed maxBatchRetryAttempts times.
 func (p *Pipeline) RunForWindow(ctx context.Context, owner db.Owner, from, to float64, digestsSinceISO ...string) (int, error) {
-	p.loadCaches()
-
 	sinceISO := ""
 	if len(digestsSinceISO) > 0 {
 		sinceISO = digestsSinceISO[0]
 	}
+	return p.runWindow(ctx, nil, owner, from, to, sinceISO)
+}
+
+// runWindow is RunForWindow with what earlier runs cut off left, nil for a run
+// that neither uses nor keeps it (the cloud).
+func (p *Pipeline) runWindow(ctx context.Context, cut *cutRuns, owner db.Owner, from, to float64, sinceISO string) (int, error) {
+	p.loadCaches()
+
 	digests, err := p.fetchDigestsForWindow(sinceISO, from, to)
 	if err != nil {
 		return 0, err
 	}
 	fresh, retry, retryIDs := p.splitRetryDigests(digests)
-	fresh, retry = p.withoutReadInCut(ctx, p.withoutSkipped(ctx, fresh)), p.withoutSkipped(ctx, retry)
+	fresh, retry = cut.withoutRead(p.withoutSkipped(ctx, fresh)), p.withoutSkipped(ctx, retry)
 
-	stored, res, err := p.extractFromDigests(ctx, owner, fresh, retry, from, to)
+	stored, res, err := p.extractFromDigests(ctx, cut, owner, fresh, retry, from, to)
 	if err == nil || res.aborted != nil || res.failed > 0 {
 		if serr := p.settleRetryDigests(retryIDs, res); serr != nil {
 			p.logger.Printf("tracks: warning: could not record failed batches for retry: %v", serr)
@@ -386,7 +397,7 @@ func (p *Pipeline) RunForWindow(ctx context.Context, owner db.Owner, from, to fl
 			}
 		}
 	}
-	p.rememberCut(ctx, res, err)
+	cut.remember(res, err, p.staysLocal(context.WithoutCancel(ctx)))
 	return stored, err
 }
 
@@ -482,7 +493,7 @@ func (p *Pipeline) settleRetryDigests(retryIDs map[int]bool, res trackBatchResul
 
 // extractFromDigests runs relevance filtering and the AI batches over the
 // loaded digests and reports the batch outcome alongside the run error.
-func (p *Pipeline) extractFromDigests(ctx context.Context, owner db.Owner, fresh, retry []db.Digest, from, to float64) (int, trackBatchResult, error) {
+func (p *Pipeline) extractFromDigests(ctx context.Context, cut *cutRuns, owner db.Owner, fresh, retry []db.Digest, from, to float64) (int, trackBatchResult, error) {
 	var res trackBatchResult
 	userID := owner.ID
 	profile, allActive := p.loadWindowContext(owner)
@@ -523,7 +534,7 @@ func (p *Pipeline) extractFromDigests(ctx context.Context, owner db.Owner, fresh
 	p.progress(0, len(batches), fmt.Sprintf("Scanning %d channels (%d topics) for @%s in %d batch(es)...",
 		len(allEntries), totalTopicCount, userName, len(batches)))
 
-	res = p.runTrackBatches(ctx, batches, userID, userName, from, to)
+	res = p.runTrackBatches(ctx, cut.askOneFirst(batches), userID, userName, from, to)
 	p.settleLocalFailures(&res)
 
 	p.LastStepDurationSeconds = 0 // reset to avoid duplicate step recording on final progress
@@ -857,7 +868,6 @@ func (p *Pipeline) runTrackBatches(ctx context.Context, batches [][]digestEntry,
 	var res trackBatchResult
 	spare := maxHalvingCalls
 	timeouts := 0 // in a row
-	batches = p.oneFirst(ctx, batches)
 	i := 0
 	for ; i < len(batches); i++ {
 		batch := batches[i]

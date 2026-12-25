@@ -93,16 +93,17 @@ func oneDigest(batch []digestEntry) (one []digestEntry, rest []db.Digest) {
 // ended before their last batch, from outside or by a wait. The Track my
 // threads built-in has 15 minutes, a call may take 10: halving never gets down
 // to one digest there, and a slow model never gets to the last batches.
-// It is kept in memory: after a restart one run more is lost.
+// It is kept in memory: after a restart one run more is lost. A run that goes to
+// the cloud has none (nil) and behaves as if there were nothing.
 type cutRuns struct {
 	oneFirst bool            // after a timeout: ask about one digest alone before anything else
 	read     map[string]bool // localItem of those read meanwhile: the watermark has not moved
 }
 
-// oneFirst puts one digest of the first batch before the batches, after a run
+// askOneFirst puts one digest of the first batch before the batches, after a run
 // that was cut off.
-func (p *Pipeline) oneFirst(ctx context.Context, batches [][]digestEntry) [][]digestEntry {
-	if !p.cut.oneFirst || len(batches) == 0 || !p.staysLocal(ctx) {
+func (c *cutRuns) askOneFirst(batches [][]digestEntry) [][]digestEntry {
+	if c == nil || !c.oneFirst || len(batches) == 0 {
 		return batches
 	}
 	one, _ := oneDigest(batches[0])
@@ -120,35 +121,39 @@ func (p *Pipeline) oneFirst(ctx context.Context, batches [][]digestEntry) [][]di
 	return slices.Concat([][]digestEntry{one, rest}, batches[1:])
 }
 
-// withoutReadInCut leaves out the digests read by runs that were cut off.
-func (p *Pipeline) withoutReadInCut(ctx context.Context, digests []db.Digest) []db.Digest {
-	if len(p.cut.read) == 0 || !p.staysLocal(ctx) {
+// withoutRead leaves out the digests read by runs that were cut off.
+func (c *cutRuns) withoutRead(digests []db.Digest) []db.Digest {
+	if c == nil || len(c.read) == 0 {
 		return digests
 	}
-	return slices.DeleteFunc(digests, func(d db.Digest) bool { return p.cut.read[localItem(d)] })
+	return slices.DeleteFunc(digests, func(d db.Digest) bool { return c.read[localItem(d)] })
 }
 
-// rememberCut keeps p.cut for the next run. A run that ended well moves the
-// watermark and forgets it.
-func (p *Pipeline) rememberCut(ctx context.Context, res trackBatchResult, err error) {
-	if err == nil {
-		p.cut = cutRuns{}
+// remember is called at the end of a run, for the next one. A run that ended
+// well moves the watermark and forgets. stillLocal is false when the source was
+// unticked meanwhile: the cloud may have read the last of it.
+func (c *cutRuns) remember(res trackBatchResult, err error, stillLocal bool) {
+	if c == nil {
 		return
 	}
-	p.cut.oneFirst = res.aborted != nil && (p.cut.oneFirst || res.timedOut)
-	if res.aborted == nil || !p.staysLocal(context.WithoutCancel(ctx)) {
+	if err == nil {
+		*c = cutRuns{}
+		return
+	}
+	c.oneFirst = res.aborted != nil && (c.oneFirst || res.timedOut)
+	if res.aborted == nil || !stillLocal {
 		return
 	}
 	open := map[int]bool{}
 	for _, d := range slices.Concat(res.unreached, res.localFailed, res.unsplit) {
 		open[d.ID] = true
 	}
-	if p.cut.read == nil {
-		p.cut.read = map[string]bool{}
+	if c.read == nil {
+		c.read = map[string]bool{}
 	}
 	for _, d := range res.succeededDigests {
 		if !open[d.ID] {
-			p.cut.read[localItem(d)] = true
+			c.read[localItem(d)] = true
 		}
 	}
 }
