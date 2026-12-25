@@ -357,10 +357,15 @@ func TestOpenCodeIsolatedBatchRefusesTools(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "Hello", text)
 
-	dir := filepath.Join(f.env.Config.WorkspaceDir(), "harness", "opencode-llm")
+	dirs, err := filepath.Glob(filepath.Join(f.env.Config.WorkspaceDir(), "harness", "*"))
+	require.NoError(t, err)
+	require.Len(t, dirs, 1)
+	dir := dirs[0]
+	assert.Regexp(t, `^opencode-llm-[0-9a-f]{16}$`, filepath.Base(dir))
 	raw, err := os.ReadFile(filepath.Join(dir, configName))
 	require.NoError(t, err)
-	assert.JSONEq(t, `{"permissions":[{"action":"*","resource":"*","effect":"deny"}],"agents":{"title":{"disabled":true}}}`, string(raw))
+	assert.JSONEq(t, `{"permissions":[{"action":"*","resource":"*","effect":"deny"}],"agents":{"title":{"disabled":true}},"provider":{"mycorp":{}}}`,
+		string(raw), "the owner's provider, and not his MCP server")
 	info, err := os.Stat(dir)
 	require.NoError(t, err)
 	assert.Equal(t, os.FileMode(0o700), info.Mode().Perm())
