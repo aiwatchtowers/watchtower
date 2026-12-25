@@ -794,6 +794,63 @@ final class CodeHandoffCenterTests: XCTestCase {
                        "a CLI whose status does not name an agent cannot start it")
         XCTAssertEqual(handoff.defaultTarget(workbenchID: project.id), .newSession(.claude))
     }
+
+    /// The status the CLI really prints (Go's golden, and its row for an
+    /// agent that is not installed) decides Copilot's entry in the three
+    /// places that start a session: the New session menus, Work on It's menu
+    /// and Hand to session.
+    func testTheCLIsStatusDecidesCopilotInEveryMenu() async throws {
+        let (handoff, _, project) = try await makeHandoffFixture()
+        let targetID = try await pool.write { db -> Int64 in
+            let id = try TestDatabase.insertTarget(db)
+            try db.execute(sql: "UPDATE targets SET project_id = ? WHERE id = ?", arguments: [project.id, id])
+            return id
+        }
+        let fetched = try await pool.read { try TargetQueries.fetchByID($0, id: Int(targetID)) }
+        let target = try XCTUnwrap(fetched)
+        for found in [true, false] {
+            let runner = FakeCLIRunner(stdout: try Self.goStatus(copilotFound: found))
+            let vm = WorkbenchesViewModel(dbPool: pool, cli: WorkbenchCLI(runner: runner), defaults: defaults)
+            handoff.workbenches = vm
+            await vm.refreshInstallStatus(projectID: project.id)
+            let status = try XCTUnwrap(vm.installStatus[project.id])
+            XCTAssertEqual(status.agents.map(\.id), ["claude", "codex", "copilot"])
+            XCTAssertFalse(status.needsRepair, "a missing Copilot asks for no Repair")
+
+            let expected: [AgentKind: Bool] = [.claude: true, .codex: true, .copilot: found]
+            let menu = AgentChoicePresentation.newSessionAgentChoices { vm.agentAvailable($0, projectID: project.id) }
+            XCTAssertEqual(availability(menu), expected, "New session")
+            XCTAssertEqual(availability(handoff.newSessionChoices(workbenchID: project.id)), expected, "Hand to session")
+
+            let others = WorkOnTargetButton.otherAgents(target, vm: vm)
+            XCTAssertEqual(availability(others), expected.filter { $0.key != vm.defaultAgent }, "Work on It")
+            XCTAssertEqual(others.first { $0.agent == .copilot }?.hint == nil, found, "a missing agent says why")
+        }
+    }
+
+    private func availability(_ choices: [AgentChoice]) -> [AgentKind: Bool] {
+        Dictionary(uniqueKeysWithValues: choices.map { ($0.agent, $0.isAvailable) })
+    }
+
+    /// `integrate status --json` from Go's golden; not found is the row
+    /// `statusParts` (`cmd/integrate_workbench.go`) gives without a binary.
+    private static func goStatus(copilotFound: Bool) throws -> Data {
+        let url = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent() // CodeNav
+            .deletingLastPathComponent() // Tests
+            .deletingLastPathComponent() // WatchtowerDesktop
+            .deletingLastPathComponent() // repo root
+            .appendingPathComponent("cmd/testdata/integrate_status_codex.golden.json")
+        let data = try Data(contentsOf: url)
+        guard !copilotFound else { return data }
+        var object = try XCTUnwrap(try JSONSerialization.jsonObject(with: data) as? [String: Any])
+        var agents = try XCTUnwrap(object["agents"] as? [[String: Any]])
+        let index = try XCTUnwrap(agents.firstIndex { $0["id"] as? String == "copilot" })
+        agents[index]["found"] = false
+        agents[index]["state"] = "absent"
+        object["agents"] = agents
+        return try JSONSerialization.data(withJSONObject: object)
+    }
 }
 
 /// Whether a Send returned true, read while its task may still run.
