@@ -195,6 +195,8 @@ final class WorkchatOutgoingTests: XCTestCase {
         XCTAssertEqual(caption(.agentBusy, working: true), "Queued · sends in a moment", "an agent that takes the line")
         XCTAssertEqual(caption(.agentBusy, working: true, holds: true), "Queued · sends when the agent stops")
         XCTAssertEqual(caption(.noTurnYet, holds: true), "Waiting: sends after a turn ends. Start one in the terminal")
+        XCTAssertEqual(caption(.hooksMissing, holds: true),
+                       "Cannot send: the agent's hooks are missing, so Watchtower cannot see when it is free. Type in the terminal")
         XCTAssertEqual(caption(.promptHasText), "Waiting: the terminal prompt holds text")
         XCTAssertEqual(caption(.promptHasText, working: true), "Waiting: the terminal prompt holds text")
         XCTAssertEqual(WorkchatOutgoing.caption(state: .typed, working: false, holdsUntilIdle: false,

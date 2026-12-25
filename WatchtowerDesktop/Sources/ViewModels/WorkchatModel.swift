@@ -264,6 +264,7 @@ final class WorkchatModel {
             case .needsApproval?: .needsApproval
             case .agentBusy?: .agentBusy
             case .noTurnYet?: .noTurnYet
+            case .hooksMissing?: .hooksMissing
             case .promptHasText?: .promptHasText
             case nil: nil
             }

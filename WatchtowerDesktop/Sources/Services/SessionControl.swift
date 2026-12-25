@@ -48,6 +48,8 @@ final class SessionControl {
         /// No hook reported in this run and the agent takes no line mid-turn: the owner starts its first turn in the
         /// terminal (Copilot's hooks report nothing before a prompt).
         case noTurnYet
+        /// The same, but the session's launch could not put the hooks in: none will report, so the line never goes.
+        case hooksMissing
     }
     enum LineCheck: Equatable { case go, hold(LineHold), sessionGone }
 
@@ -59,7 +61,8 @@ final class SessionControl {
         guard let current = status(sessionID) else { return .sessionGone }
         if current.state.kind == .needsApproval { return .hold(.needsApproval) }
         guard isIdle(sessionID, status: current), !justSubmitted(sessionID, status: current) else {
-            return .hold(waitsForFirstTurn(sessionID, status: current) ? .noTurnYet : .agentBusy)
+            guard waitsForFirstTurn(sessionID, status: current) else { return .hold(.agentBusy) }
+            return .hold(current.hooksMissing ? .hooksMissing : .noTurnYet)
         }
         if terminalCenter.promptHoldsText(sessionID) { return .hold(.promptHasText) }
         return .go
@@ -86,6 +89,7 @@ final class SessionControl {
     /// Whether the Return of a line pasted into an idle session may still follow (Go `sessionline.MayReturn`), from the
     /// states read again after the paste. An agent without `midturnInput` is not known to take a Return in a turn or
     /// a dialog that began meanwhile: the line stays typed for the owner. The prompt is not asked: the line is in it.
+    /// Unlike Go's, it also asks that no line was just submitted (`justSubmitted`), which Go's callers check apart.
     /// Every other agent keeps the delivery's own word (PROJ-12).
     func mayReturn(_ sessionID: Int64) -> Bool {
         if takesMidturnInput(sessionID) { return true }
@@ -139,7 +143,7 @@ final class SessionControl {
         Self.isIdle(status) && (status.at != nil || takesMidturnInput(sessionID))
     }
 
-    /// `LineHold.noTurnYet`: a running agent without `midturnInput` whose hooks reported nothing in this run.
+    /// `LineHold.noTurnYet` or `.hooksMissing`: a running agent without `midturnInput` whose hooks reported nothing in this run.
     private func waitsForFirstTurn(_ sessionID: Int64, status: SessionAgentStatus) -> Bool {
         status.state.live && !status.hooksReported && !Self.isWorking(status)
             && terminalCenter.agent(of: sessionID) != nil && !takesMidturnInput(sessionID)

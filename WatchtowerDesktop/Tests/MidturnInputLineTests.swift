@@ -199,6 +199,55 @@ final class MidturnInputLineTests: XCTestCase {
         XCTAssertEqual(returns, 1)
     }
 
+    /// The session's status as the app reads it: its row, so also after an app restart.
+    private func readStatus(_ session: Int64) async throws -> SessionAgentStatus? {
+        let rows = try await pool.read { try TerminalSessionQueries.fetchAgentStates($0, liveIDs: [session]) }
+        return SessionAgentStatus.resolve(rows, liveIDs: [session], startedAt: [session: clock.now], now: clock.now)[session]
+    }
+
+    /// Copilot's hooks did not go in, so nothing ever reports: the bubble says that instead of a promise, also after a
+    /// turn in the terminal and with the state read from the row alone. Nothing is typed; Cancel gives the text back.
+    func testALineToASessionWithoutHooksSaysTheyAreMissing() async throws {
+        let session = try await start(Self.copilot)
+        try await HookNotice.record(
+            "Watchtower's Copilot hooks are not installed, so the board will not follow this session: x. "
+                + "Watchtower tries again at the next start.",
+            row: session, agent: "Copilot", in: pool
+        )
+        status = try await readStatus(session)
+        XCTAssertEqual(control().lineCheck(session), .hold(.hooksMissing))
+        let model = model(session, Self.copilot)
+        model.draft = "Then run the linter"
+        await model.send()
+        await delivery.deliverHeld()
+
+        XCTAssertEqual(model.outgoing.first?.state, .queued)
+        XCTAssertEqual(caption(model), "Cannot send: the agent's hooks are missing, so Watchtower cannot see when it is free. "
+            + "Type in the terminal")
+        XCTAssertTrue(process.inputs.isEmpty)
+
+        model.cancel(try XCTUnwrap(model.outgoing.first?.id))
+        XCTAssertTrue(model.outgoing.isEmpty)
+        XCTAssertEqual(model.draft, "Then run the linter")
+    }
+
+    /// The hooks went in, whatever else the start notice says: the first turn is what the line waits for. So does a
+    /// session whose next launch put the hooks in.
+    func testALineToASessionWithHooksWaitsForItsFirstTurn() async throws {
+        let session = try await start(Self.copilot)
+        status = try await readStatus(session)
+        XCTAssertEqual(control().lineCheck(session), .hold(.noTurnYet), "no notice")
+
+        let doubt = "Watchtower could not check for an earlier Copilot conversation of this session: x. A new conversation starts."
+        let missing = "Watchtower's Copilot hooks are not installed, so the board will not follow this session: x. "
+            + "Watchtower tries again at the next start."
+        for sentence in [doubt, missing, nil] {
+            try await HookNotice.record(sentence, row: session, agent: "Copilot", in: pool)
+            status = try await readStatus(session)
+            XCTAssertEqual(control().lineCheck(session), .hold(sentence == missing ? .hooksMissing : .noTurnYet), sentence ?? "none")
+        }
+    }
+
     /// The owner changes their mind: Cancel gives the text back.
     func testAFreshCopilotSessionsLineCanBeCancelled() async throws {
         let session = try await start(Self.copilot)

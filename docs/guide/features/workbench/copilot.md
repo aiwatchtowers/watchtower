@@ -45,7 +45,7 @@ action: nav:projects
 ## When it's empty or wrong
 
 - **"(not installed)" next to Copilot.** Watchtower cannot find the `copilot` command. When Copilot is the default, **Settings → System → Workbench** shows a path field for it.
-- **"Watchtower's Copilot hooks are not installed, so the board will not follow this session".** The notice gives the reason. The session still runs, but shows no state. Fix the cause and start the session again. If the file `hooks/watchtower.json` is another tool's, rename it first.
+- **"Watchtower's Copilot hooks are not installed, so the board will not follow this session".** The notice gives the reason. The session still runs, but shows no state, and a line in the chat field says **Cannot send: the agent's hooks are missing, so Watchtower cannot see when it is free. Type in the terminal**. Press **Cancel** to get the text back, and type it in the terminal. Fix the cause and start the session again. If the file `hooks/watchtower.json` is another tool's, rename it first.
 - **The first session in a new `COPILOT_HOME` shows no state.** Watchtower does not create that folder; Copilot does. Stop and resume the session.
 - **Resume ends with an error from Copilot.** It has no saved conversation for this session. Press **Start fresh**.
 - **"Watchtower could not check for an earlier Copilot conversation of this session".** Copilot's home folder could not be found or read, for example on a disk that is not connected. A new conversation starts.

@@ -30,6 +30,8 @@ package struct WorkchatOutgoing: Identifiable, Equatable, Sendable {
         case promptHasText
         /// No turn began in this run, and the agent takes a line only after one ended: the owner starts it in the terminal.
         case noTurnYet
+        /// The agent's hooks did not go in at this session's start, so its turns are not seen: the line never goes.
+        case hooksMissing
     }
 
     package let id: UUID
@@ -111,6 +113,8 @@ package struct WorkchatOutgoing: Identifiable, Equatable, Sendable {
         case .agentBusy?: working && holdsUntilIdle ? "Queued · sends when the agent stops" : "Queued · sends in a moment"
         case .promptHasText?: "Waiting: the terminal prompt holds text"
         case .noTurnYet?: "Waiting: sends after a turn ends. Start one in the terminal"
+        case .hooksMissing?:
+            "Cannot send: the agent's hooks are missing, so Watchtower cannot see when it is free. Type in the terminal"
         case nil: nil
         }
     }
