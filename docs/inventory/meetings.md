@@ -126,7 +126,7 @@
 
 **Observable:** `transcript export <id> --format txt|md|srt|json [--output <file>]` works for private and public recordings alike, renders through `meeting.RenderTranscriptExport` (deleted utterances never exported; srt without segments exits 1 `transcript <id>: no timed segments`; any other format with no utterance left exits 1 `transcript <id>: nothing to export` and writes no file; a failed calendar-event lookup only leaves the md `Event:` line out, with a stderr warning), writes to stdout or to a file created 0600, and calls no model.
 
-**Exception (owner ask #1355):** when an AI agent runs `transcript export` (one of the `aiconsent.AgentEnvMarkers` is set; `aiconsent.UnderAgent`) while On This Mac Only is on with Meetings ticked, or while that setting cannot be read, it exits 1 before the record is read and creates no file. The owner in a terminal and the Desktop, whose child processes carry no marker, are unaffected.
+**Exception (owner ask #1355 of 2026-12-24):** when an AI agent runs `transcript export` (one of the `aiconsent.AgentEnvMarkers` is set; `aiconsent.UnderAgent`) while On This Mac Only is on with Meetings ticked, or while that setting cannot be read, it exits 1 before the record is read and creates no file. The owner in a terminal and the Desktop, whose child processes carry no marker, are unaffected.
 
 **Test guards:**
 - `cmd/meeting_transcript_private_test.go::TestMeetPriv05_ExportPrivateToFile0600`
