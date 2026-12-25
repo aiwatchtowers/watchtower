@@ -193,7 +193,7 @@ match wins:
   `daemonOldStillRunningText`), or a `watchtower` call stopped at its bound. **Retry**, **Open
   Logs** (the Logs window), **Dismiss**. Only a successful start or restart
   clears it (`DaemonStartQueue.restart`, the banner's Start, a bring-up, the
-  Calendar restart, Reset LLM data), or a daemon newly up
+  Meetings tab's restart, Reset LLM data), or a daemon newly up
   (`DaemonManager.onRunningChanged` fires on a flip only): a poll that merely
   sees the old daemon still running after a failed restart leaves it.
 - `stopped` — `ReadinessCenter.daemonDown`, the same

@@ -182,7 +182,7 @@ An imported voice only suggests a name until you confirm it. Turn the whole feat
 - **The app quit mid-recording:** at the next launch the pill offers **Transcribe recovered recording** (the very end may be missing); dismiss it to skip.
 - **"Speaker names were updated — regenerate the recap?":** names changed after the recap was made. Nothing regenerates on its own; click **Regenerate**.
 
-Failing? See [Recording or transcript problems](../troubleshooting/recording-or-transcript-problems.md).
+Recording failing? See [Recording or transcript problems](../troubleshooting/recording-or-transcript-problems.md).
 
 ## Related
 

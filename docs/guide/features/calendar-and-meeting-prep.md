@@ -35,7 +35,7 @@ Google Calendar fetches `calendar.sync_days_ahead` days ahead (7 by default). Ch
 
 The **Meetings** tab is in the menu with or without a calendar, and **Record** is in its header. With recordings but no calendar, it lists every recording, newest first. Above them it says **Connect a calendar to see your meetings here.** and has a **Connect** button.
 
-With no calendar and no recordings, the tab offers **Connect Google Calendar** and **Connect iCloud / CalDAV / ICS calendar**. When Google Calendar can't sync and you have recordings, a banner with **Reconnect** replaces the **Connect** line. Without a calendar, the meeting named in a recording's **Linked to:** line doesn't open.
+When a Google account can't sync, a banner with **Reconnect** stands there instead of that line. With no calendar and no recordings, the tab offers **Connect Google Calendar** and **Connect iCloud / CalDAV / ICS calendar**. Without a calendar, the meeting named in a recording's **Linked to:** line doesn't open.
 
 ### What Prepare reads
 <!-- learn
@@ -101,7 +101,7 @@ To change reminders, open [Notifications](notifications.md) in the sidebar: the 
 
 ### Find a recording
 <!-- learn
-id: recording-search
+id: calendar-find-recording
 title: Find an old recording
 text: In **Meetings**, click the magnifying glass and type a word, a name or a title from the recording.
 area: meetings
@@ -111,12 +111,12 @@ since: next
 action: nav:calendar
 -->
 
-Click the magnifying glass in the **Meetings** header and type in **Word, person or title**. It searches all your recordings: titles, meeting names, people, notes and transcripts. The magnifying glass appears once you have a recording.
+Click the magnifying glass in the **Meetings** header and type in **Word, person or title**. It searches all your recordings: titles, meeting names, people, notes and transcripts. With a calendar connected the magnifying glass is always there; without one it appears once you have a recording.
 
 A recording matches when every word you type starts a word somewhere in it. Letter case doesn't matter, "ё" matches "е", and accents on Latin letters are ignored. Click the magnifying glass again or press Esc to close the search.
 
 - **Filter:** **When** (**7 days**, **30 days** or **Pick a day…**), **Person** (one at a time) and **Only** (**With notes**, **With recap**, **No meeting**, **Private**). A recording must match every filter you set, and each shows as a chip you can remove.
-- **Ask AI:** opens the chat with your words and filters in the message field. Nothing is sent until you send it.
+- **Ask AI:** opens the chat with your words and filters in the message field. Nothing is sent until you send it. The message carries the chosen person's name, even one known only from a private recording, so check it first.
 
 The search finds [private recordings](meeting-recording-private-and-export.md), and the chat does not. So **Ask AI** is hidden while **Private** is on.
 
@@ -139,7 +139,8 @@ No recording? In the same pane, **Recap from text** under **Meeting Notes** writ
 
 ## When it's empty or wrong
 
-- **Only recordings, no meetings:** no Google Calendar or CalDAV/ICS calendar is connected. Click **Connect** above the list.
+- **"Connect a calendar to see your meetings here.":** no calendar is connected. Click **Connect**; if a Google account can't sync, a **Reconnect** banner shows instead.
+- **Only recordings, and no such line:** see [Calendar events are missing](../troubleshooting/calendar-events-missing.md).
 - **"Couldn't check your calendars":** click **Try again**.
 - **"No meetings yet":** nothing has synced, or no calendar is connected. A banner or the connect buttons say which.
 - **"Calendar sync is off":** Google Calendar is connected but sync is switched off. Click **Turn On Calendar Sync**.
