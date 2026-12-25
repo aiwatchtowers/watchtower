@@ -71,6 +71,16 @@
 - **Limit: a process remembers "on".** One that read "on" forgets it only when it reads a file that loads and says off. If the setting is lost before that read, it holds everything until such a read or a restart; a new process, `ai local status` and the settings screen among them, says "off" then, so the screen does not explain the wait.
 - **Limit: no fsync.** Neither config.yaml nor the marker is synced to the disk. A power cut right after the first "on" can lose both, and the Mac reads as off.
 
+## The download of a local model (2026-12-25)
+
+Three files beside config.yaml, all 0600. They name a listed model and byte counts, no message data. Ollama's error text in the state file may hold a path or a URL, so it is never logged.
+
+- **`ai-local-pull.lock`**: a flock, held by the one `ai local pull` that downloads.
+- **`ai-local-pull.json`**: the state of the last download. Only the holder of the lock writes it, atomically and at most once a second. `running` with the lock free means that the process is gone: stopped.
+- **`ai-local-pull-<id>.cancel`**: an empty file by which `ai local pull --cancel` tells the running download to end. `<id>` is that download's own (16 hex digits), so a late cancel cannot hit the next one. A new download removes the old ones.
+
+The model itself is in Ollama's own folder.
+
 ## Not in Stage A
 
 Stage B (spec §4; needs #603 Stage 2, the key, whose source now exists: Go `dbkey.Store.Existing(dir)` and Swift `DatabaseKeyStore.key(forDatabaseAt:)` return the workspace's raw key for FILES-02's derivation, see [db-encryption.md](db-encryption.md)): the sealed-file primitive and FILES-02, new recordings (S1, S2) and chat attachments (S8) sealed, `hubstate.db` keyed (S11), the memory vault in the database for new installs (G1, S10), and tokens and credentials into the encrypted database. Stage C (needs #603 Stage 3): the one-time step (spec §3) for existing installs, which also deletes the pre-redaction `watchtower.log*`/`daemon.log*` copies.
