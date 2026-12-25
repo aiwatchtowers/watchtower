@@ -2,7 +2,7 @@
 // how often it polls, and that it ends the Keychain read when it stops.
 'use strict';
 const test = require('node:test'), assert = require('node:assert/strict'), fs = require('node:fs'), path = require('node:path');
-const { BIN, FIXTURE, fakeSpawn, settle, ask, snapshot } = require('./support.js');
+const { BIN, FIXTURE, fakeSpawn, settle, ask, review, snapshot } = require('./support.js');
 
 async function start(first) {
   const { spawn, children } = fakeSpawn(), clock = { ms: 1700000000000 };
@@ -188,4 +188,41 @@ test('the plugin stops during a key read: security is ended', async () => {
     assert.equal(p.children[0].killed, true, how);
     assert.deepEqual(p.exits, [0]);
   }
+});
+
+test('Approve from the press to Approved', async () => {
+  const p = await start(snapshot({ wait: [review()] }));
+  await p.press(0);
+  assert.equal(p.shown[0].askId, '1');
+  await p.press(8);
+  assert.match(p.image(8), />Allow</);
+  p.children[0].exit(0, FIXTURE.key + '\n'); await settle();
+  await p.press(8);
+  assert.deepEqual(p.posted, [], 'not before it is drawn live');
+  p.frame();
+  await p.press(8);
+  assert.deepEqual(p.posted.map((m) => [m.v, m.ask, m.verdict]), [[2, 1, 'approved']]);
+  assert.match(p.image(8), />Sending</);
+  assert.equal(p.pollTimer().ms, 500);
+  await p.poll();
+  assert.deepEqual(p.watches.at(-1), [1]);
+  p.data = snapshot({ wait: [], watched: new Map([[1, { status: 'answered', labels: [], verdict: 'approved' }]]) });
+  await p.poll();
+  p.frame();
+  assert.match(p.image(8), />Approved</);
+  assert.equal(p.pollTimer().ms, 2000);
+  p.clock.ms += 2000; p.frame();
+  assert.match(p.image(24), />Mac</);
+});
+
+test('an approval that could not be posted is logged without the title', async () => {
+  const p = await start(snapshot({ wait: [review()] }));
+  await p.press(0); await p.press(8);
+  p.children[0].exit(0, FIXTURE.key + '\n'); await settle();
+  p.frame();
+  p.postError = new Error('Watchtower is not running');
+  await p.press(8);
+  p.frame();
+  assert.match(p.image(8), />Not</);
+  assert.deepEqual(p.logs(), ['ask 1 not sent: Watchtower is not running']);
 });

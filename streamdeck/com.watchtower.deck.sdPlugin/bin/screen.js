@@ -1,6 +1,9 @@
 // The screen: what each of the 32 keys shows now and what its press does.
 'use strict';
 const D = require('./draw.js');
+const LOOK = 'Look at this review on your Mac.';
+const REASON = { questions: 'It has questions to answer.', open: 'The review has open points.' }; // any other: LOOK
+const DOCUMENT = { spec: 'Spec', design: 'Design', plan: 'Plan' };
 class Screen {
   constructor(answers) { this.answers = answers; this.t = 0; this.data = null; this.locked = false; this.level = null; this.error = ''; this.open = null; this.item = null; this.page = 0; this.fx = null; }
   update(data) {
@@ -19,7 +22,7 @@ class Screen {
     else if (closed) this.fx = { kind: 'boom', at: this.t };
   }
   // The open ask left the list, but the result of its press is still to be shown.
-  held() { return ['sending', 'sent', 'closed'].includes(this.answers.state(this.item.ask)?.name); }
+  held() { return ['sending', 'sent', 'approved', 'closed'].includes(this.answers.state(this.item.ask)?.name); }
   // The open ask shows what became of a press. No wave runs over it: a wave's colour would change the result's.
   result() { return !['allow', undefined].includes(this.answers.state(this.item.ask)?.name); }
   tick() {
@@ -66,16 +69,25 @@ class Screen {
     if (w.ask) p.askId = String(w.ask);
     return p;
   }
-  // One ask: its question on the first row, then an option a row with its description beside it.
+  // One ask: its question on the first row, then an option a row with its description beside it, or a review's one row.
   card(w, put) {
     const go = this.route(w), s = w.ask ? this.answers.state(w.ask) : null;
     for (let i = 0; i < 32; i++) put(i, D.svg(''));
-    D.tape(w.kind === 'hand' ? 'Needs approval: ' + w.title : w.question || w.title, 8).forEach((image, i) => put(i, image, { go }));
-    if (!w.quick) put(8, D.state('open'), { go });
+    D.tape(w.kind === 'hand' ? 'Needs approval: ' + w.title : (w.kind !== 'review' && w.question) || w.title, 8).forEach((image, i) => put(i, image, { go }));
+    if (w.kind === 'review') this.review(w, s, go, put);
+    else if (!w.quick) put(8, D.state('open'), { go });
     else if (!this.data.keyID && (!s || s.name === 'allow')) put(8, D.state('off'), { go });
     else this.options(w, s, put);
     put(23, D.button('Back'), { act: () => { this.open = null; } });
     put(31, D.button('On Mac', [D.TONE.blue.a, D.TONE.blue.b]), { go });
+  }
+  // Key 8 and the text beside it. A press that is on its way keeps its state, whatever the review becomes meanwhile.
+  review(w, s, go, put) {
+    const say = (words) => D.tape(words, 6).forEach((x, i) => put(9 + i, x)), pressed = s && s.name !== 'allow';
+    if (!pressed && w.review !== 'ready') { put(8, D.state('open'), { go }); say(REASON[w.review] || LOOK); return; }
+    if (!pressed && !this.data.keyID) { put(8, D.state('off'), { go }); return; }
+    if (s) put(8, D.state(s.name)); else put(8, D.state('approve'), { act: () => this.answers.approve(w) });
+    say(s?.name === 'failed' ? LOOK : `${DOCUMENT[w.docType] || 'Document'}. Read it on your Mac, then press.`);
   }
   // The card's order (OwnerAskQuickRow): recommended first. A press carries the stored index.
   options(w, s, put) {

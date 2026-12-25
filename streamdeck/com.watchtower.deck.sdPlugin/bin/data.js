@@ -14,7 +14,19 @@ const SQL = `SELECT s.id, s.project_id AS bench, s.title, s.agent_state AS st, s
  (SELECT COUNT(*) FROM owner_asks a WHERE a.session_id=s.id AND a.status='open' AND a.kind='question' AND ${HIDDEN}) AS questions,
  (SELECT COUNT(*) FROM spec_reviews r JOIN owner_asks a ON a.id=r.ask_id WHERE a.session_id=s.id AND a.status='open' AND r.loop='author') AS spec
  FROM terminal_sessions s WHERE s.kind<>'shell' AND s.project_id IS NOT NULL AND s.delete_requested_at IS NULL ORDER BY s.last_active_at DESC LIMIT 60;`;
-const ASKS = `SELECT a.id, a.project_id AS bench, a.session_id AS session, a.kind, a.level, a.title, a.payload FROM owner_asks a WHERE a.status='open' AND ${HIDDEN} ORDER BY a.id DESC;`;
+// Whether the stored text is '' or a JSON list of objects. Each CASE lets the next step see only what it can read:
+// a JSON function given bad text is an error, and an error would empty the whole deck.
+const readable = (column) => `CASE WHEN ${column}='' THEN 1 WHEN NOT json_valid(${column}) THEN 0 WHEN json_type(${column})<>'array' THEN 0
+ ELSE NOT EXISTS (SELECT 1 FROM json_each(${column}) e WHERE e.type<>'object') END`;
+// Which reviews the deck may approve, by their reviewer: the twin of SpecReviewLoop.readyForDeck in the Desktop.
+// Both sides test streamdeck/testdata/review-ready.json, which says what each value means.
+const REVIEW = `CASE WHEN a.kind<>'review' THEN NULL
+ WHEN a.doc_type NOT IN ('spec','plan') THEN CASE WHEN EXISTS (SELECT 1 FROM spec_reviews r WHERE r.ask_id=a.id) THEN 'other' ELSE 'ready' END
+ ELSE COALESCE((SELECT CASE WHEN r.status<>'done' OR r.loop<>'owner' OR r.loop_end='' THEN 'other' WHEN r.loop_end<>'settled' THEN 'open'
+  WHEN NOT (${readable('r.ledger')}) OR NOT (${readable('r.open_items')}) THEN 'other' WHEN r.ledger='' THEN 'ready'
+  WHEN EXISTS (SELECT 1 FROM json_each(r.ledger) e WHERE json_extract(e.value,'$.verdict') IS NOT 'resolved') THEN 'open' ELSE 'ready' END
+  FROM spec_reviews r WHERE r.ask_id=a.id), 'other') END`;
+const ASKS = `SELECT a.id, a.project_id AS bench, a.session_id AS session, a.kind, a.level, a.title, a.payload, a.doc_type, ${REVIEW} AS review FROM owner_asks a WHERE a.status='open' AND ${HIDDEN} ORDER BY a.id DESC;`;
 // The parser's message quotes its input, which holds ask text, and the message goes to the log.
 async function sql(run, q) {
   const out = (await run(CLI, ['db', 'shell', '--json', '-c', q])).trim() || '[]';
@@ -74,13 +86,13 @@ async function keyID(run) {
   try { return (await run('/usr/bin/defaults', ['read', 'com.watchtower.desktop', 'streamDeck.keyID'])).trim() || null; }
   catch (e) { if (e.code === 1) return null; throw e; } // 1: no such key. Anything else is a failed read, not "off".
 }
-// Status and picked labels of the given asks; null for a row that is gone.
+// Status, picked labels and verdict of the given asks; null for a row that is gone.
 async function results(run, ids) {
   const found = new Map(ids.map((id) => [id, null]));
   if (!ids.length) return found;
   for (const r of await sql(run, `SELECT a.id, a.status, a.answer FROM owner_asks a WHERE a.id IN (${ids.map(Number)});`)) {
-    let answer = {}; try { answer = JSON.parse(r.answer) || {}; } catch { /* open, or not readable: no label */ }
-    found.set(r.id, { status: r.status, labels: (answer.answers || []).flatMap((a) => a.labels || []) });
+    let answer = {}; try { answer = JSON.parse(r.answer) || {}; } catch { /* open, or not readable: no label, no verdict */ }
+    found.set(r.id, { status: r.status, labels: (answer.answers || []).flatMap((a) => a.labels || []), verdict: answer.verdict || null });
   }
   return found;
 }
@@ -101,6 +113,17 @@ function parsed(a, p) {
   const quick = a.level === 'quick' && a.kind === 'question' && all.length === 1 && !q.multi && options.length > 0 && options.length <= 3;
   return { question: text, questionID: q.id || '1', options, quick };
 }
+// What the deck makes of a review: 'ready', or why it is not. Questions win over what SQL found; a payload that
+// the app cannot read (OwnerAskPayload.decode) is 'other', because the app would refuse its approval.
+function review(a) {
+  const texts = (list) => (list ?? []).every((x) => typeof x.text === 'string');
+  try {
+    const p = JSON.parse(a.payload), all = p.questions ?? [];
+    if (Array.isArray(p) || typeof p !== 'object' || !texts(p.focus) || !texts(p.checklist)) return 'other';
+    if (!all.every((q) => q && parsed(a, { questions: [q] }))) return 'other';
+    return all.length ? 'questions' : a.review;
+  } catch { return 'other'; }
+}
 // `watch`: ids of asks whose result the caller waits for.
 async function snapshot(watch = [], run = exec) {
   // The lock comes first: a locked Mac reads nothing else, and its blank deck does not wait for anything.
@@ -117,7 +140,7 @@ async function snapshot(watch = [], run = exec) {
     // The two reads are not one moment: an ask already read as closed does not wait.
     ...asks.filter((a) => (watched.get(a.id)?.status ?? 'open') === 'open').map((a) => {
       const own = byID.get(a.session);
-      return { key: 'a' + a.id, ask: a.id, kind: a.kind, title: a.title, bench: a.bench, project: a.bench, session: a.session, live: !!(own && own.live), ...question(a) };
+      return { key: 'a' + a.id, ask: a.id, kind: a.kind, title: a.title, bench: a.bench, project: a.bench, session: a.session, live: !!(own && own.live), ...question(a), ...(a.kind === 'review' && { docType: a.doc_type, review: review(a) }) };
     }).sort((a, b) => b.live - a.live)
   ];
   return { sessions, wait, hostUp: host.answered, locked: false, keyID: id, watched };
@@ -134,5 +157,5 @@ async function notify(run, json, ...name) {
   await run('/usr/bin/osascript', ['-l', 'JavaScript', path.join(__dirname, 'post.jxa'), json, ...name]).catch(() => { throw new Error('osascript failed'); });
 }
 const show = (payload, run = exec) => notify(run, JSON.stringify({ actionID: 'deck', payload })); // the app only navigates on it
-const post = (json, run = exec) => notify(run, json, NOTIFICATION); // a signed answer
+const post = (json, run = exec) => notify(run, json, NOTIFICATION); // a signed answer or approval
 module.exports = { snapshot, week, show, post, state };
