@@ -109,9 +109,9 @@ func TestWriteLocalOnlyCopy(t *testing.T) {
 func TestWriteLocalOnlyCopy_FailedOnIsHeld(t *testing.T) {
 	path := markerFile(t, markerOff)
 	dir := filepath.Dir(path)
-	require.NoError(t, os.Chmod(dir, 0o500)) //nolint:gosec // a folder needs its x bit
+	require.NoError(t, os.Chmod(dir, 0o500))
 	t.Cleanup(func() {
-		_ = os.Chmod(dir, 0o700) //nolint:gosec // as above
+		_ = os.Chmod(dir, 0o700)
 		ReleaseLocalOnly(path)
 	})
 
