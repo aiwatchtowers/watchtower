@@ -3007,6 +3007,10 @@ CREATE TABLE IF NOT EXISTS notification_events (
   deeplink   TEXT NOT NULL DEFAULT '',
   created_at TEXT NOT NULL
 );
+CREATE VIRTUAL TABLE IF NOT EXISTS transcripts_prefix_fts USING fts5(
+    text, content='', contentless_delete=1, detail=none,
+    tokenize='unicode61 remove_diacritics 2'
+);
 CREATE TABLE IF NOT EXISTS handback_log (
     id             INTEGER PRIMARY KEY AUTOINCREMENT,
     tbl            TEXT NOT NULL,
@@ -4062,6 +4066,25 @@ WHEN NEW.status NOT IN ('queued','running','waiting')
 BEGIN
     DELETE FROM automation_run_replay WHERE run_id = NEW.id;
     UPDATE automation_runs SET resume_pending = 0 WHERE id = NEW.id AND resume_pending = 1;
+END;
+CREATE TRIGGER IF NOT EXISTS meeting_transcripts_prefix_ai AFTER INSERT ON meeting_transcripts
+WHEN NEW.transcript_text != ''
+BEGIN
+    DELETE FROM transcripts_prefix_fts WHERE rowid = NEW.id;
+    INSERT INTO transcripts_prefix_fts(rowid, text)
+    VALUES (NEW.id, replace(replace(NEW.transcript_text, 'ё', 'е'), 'Ё', 'Е'));
+END;
+CREATE TRIGGER IF NOT EXISTS meeting_transcripts_prefix_ad AFTER DELETE ON meeting_transcripts
+BEGIN
+    DELETE FROM transcripts_prefix_fts WHERE rowid = OLD.id;
+END;
+CREATE TRIGGER IF NOT EXISTS meeting_transcripts_prefix_au AFTER UPDATE OF transcript_text ON meeting_transcripts
+WHEN OLD.transcript_text != NEW.transcript_text
+BEGIN
+    DELETE FROM transcripts_prefix_fts WHERE rowid = OLD.id;
+    INSERT INTO transcripts_prefix_fts(rowid, text)
+    SELECT NEW.id, replace(replace(NEW.transcript_text, 'ё', 'е'), 'Ё', 'Е')
+    WHERE NEW.transcript_text != '';
 END;
 """#
 }
