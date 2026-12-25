@@ -31,12 +31,14 @@ Every sign-in is a plain JSON file (mode 0600) next to the database: `slack_toke
 
 ### Author's choices (the owner confirms in this review)
 
-- A1. **A lost database key also loses the sign-ins.** After "Start fresh", or on another Mac, every account must be signed in again. Today the files survive Start fresh.
+- A1. **A lost database key also loses the sign-ins.** After "Start fresh", or on another Mac without a recovery phrase, every account must be signed in again. Today the files survive both. This follows from D1: a sign-in that opens without the key is not protected by it. **With a recovery phrase nothing is lost:** the phrase restores the same database key, so the rows open, and "Your accounts keep working" stays true.
 - A2. **Going back to an older version means signing in again.** The old version looks for files that are gone.
 - A3. On Linux, and in a Mac build without Keychain access, the key is a file beside the database (`dbkey.dev`, as today for such Mac builds). That protects a copied database file, not a copied folder. The guide says this in plain words.
-- A4. A Mac build without Keychain access may now encrypt an existing database as well; today it is skipped with `no_keychain`.
+- A4. A Mac build without Keychain access may now encrypt an existing database as well; today it is skipped with `no_keychain`. Such builds are development and unsigned ones. They use the same key file as Linux, so a separate rule for them would be extra code (D5).
 - A5. An old file is still read until its move succeeds. This is the migration, not a second store: nothing writes a file any more.
 - A6. The inventory contracts listed under "Contracts that change" get new wording. Their promises stay; only the place of storage changes.
+- A7. **Moving to a new Mac before the database is encrypted loses the sign-ins.** Today the files travel with the folder. The app encrypts an existing database at its first launch, so this concerns only an install where that step was skipped or failed, or a Mac without the app. A recovery phrase cannot be made in that state (see "The recovery phrase"), and the guide says: let the encryption finish and make a phrase before you move. Making the phrase work for a plaintext database would need a second way to verify a key and a new screen.
+- A8. **An existing Linux database is encrypted by a command, not by itself.** This is what a Mac without the app does today: the owner runs `watchtower db encrypt` once. The step swaps the database file and must have it to itself, and on such a host no app launch gives that moment. Until then the sign-ins are sealed, but the rest of the database is readable. `watchtower db encrypt --check` says it is due, and the guide's Linux and headless pages give the command.
 
 ## Approaches
 
@@ -82,7 +84,9 @@ The value is the same JSON the file held.
 - Associated data: `watchtower/account-secrets/v1`, the kind and the account id, separated by zero bytes. A row copied to another account or kind does not open.
 - The key comes from the installed `db.KeySource`. Reading uses `Existing` and never creates a key. Writing uses `ForNew`, which returns the existing key or creates it. `db encrypt` later uses that same key, so encrypting the database changes nothing here.
 
-**Lost key beside a plaintext database.** Today `ForNew` refuses when the key is gone and any database file is present. The user could then never sign in again. It will refuse only when an *encrypted* database file is present (`encryptedPresent` already exists). Otherwise it sets the old key files aside, as it does today for an empty folder, and creates a new key.
+**Lost key beside a plaintext database.** Today `ForNew` refuses when the key is gone and any database file is present. The user could then never sign in again. It will refuse only when an *encrypted* database file is present (`encryptedPresent` already exists). Otherwise it sets the old key files aside, as it does today for an empty folder, and creates a new key. Only `ErrKeyMissing` counts as gone; a locked Keychain or a missing entitlement changes nothing. `db encrypt` follows the same rule. Without it, a folder brought to a new Mac before encryption would have a `dbkey.json` whose key is not there, and the encryption step would fail at every launch.
+
+**The recovery phrase.** It restores the database key itself, so it restores the sign-ins of an encrypted database with no new code. One rule changes: a workspace can now have a key while its database is still plaintext, and `CreateRecovery` would make a phrase that `Unlock` later refuses. `CreateRecovery` will refuse while `watchtower.db` is plaintext, with "encrypt the database first".
 
 ### 3. The code
 
@@ -111,7 +115,9 @@ The daemon runs the same step for every account at start, so accounts nobody rea
 
 ### 5. Refresh tokens that work once
 
-Some services give a new refresh token on each refresh, and the old one stops working. If the new one cannot be saved, the account is signed out. So before a refresh that saves its result (Slack, Jira, Linear, MCP servers) the code calls `CheckWritable`, which writes the current value back to its row. That proves the key, the database lock and the disk. If it fails, no refresh is sent and the old token stays good. If the save after the refresh fails, it is tried once more, as Slack does today.
+Some services give a new refresh token on each refresh, and the old one stops working. If the new one cannot be saved, the account is signed out. So before a refresh that saves its result (Slack, Jira, Linear, Outlook, MCP servers) the code calls `CheckWritable`, which writes the current value back to its row. That proves the key, the database lock and the disk. If it fails, no refresh is sent and the old token stays good. If the save after the refresh fails, it is tried once more, as Slack does today.
+
+Outlook (`outlookAuthenticator` in `cmd/sync.go`) today reads, refreshes and saves without a lock, and only logs a failed save. It will hold the account lock over all three steps, and `watchtower outlook` will hold it for its save. A refresh that started before a new sign-in then cannot overwrite it. If both saves fail, the log line stays, as today.
 
 ### 6. Desktop
 
@@ -122,14 +128,14 @@ Some services give a new refresh token on each refresh, and the old one stops wo
 ### 7. Linux encryption (#3620)
 
 - `dbkey.Store` without a Keychain reports kind `dev` instead of "unsupported", and `ForNew` creates a key file. A new Linux database is then encrypted from the start.
-- `dbencrypt` accepts kind `dev`, so `watchtower db encrypt` works on an existing Linux database. Nothing runs it automatically there; the daemon only logs that it is due.
+- `dbencrypt` accepts kind `dev`, so `watchtower db encrypt` works on an existing Linux database. Nothing runs it automatically there (A8). At each start the daemon logs the line it already logs on a Mac: the database is not encrypted yet, stop the background sync and run `watchtower db encrypt`. Today `logEncryptionDue` is silent for kind `dev`.
 
 ## Who writes the data, and who wins
 
 | Writer | When | Race |
 |---|---|---|
 | Sign-in commands (`slack`, `google`, `jira`, `linear`, `imap`, `caldav`, `outlook`, `connections`) | the user signs in | under the account lock where the command takes it today; the last sign-in wins |
-| Refresh (`internal/slackauth`, `internal/jira`, `internal/linear`, MCP servers in `generator.go`) | token is due | under the account lock; the one who waited reads again and uses the fresh token |
+| Refresh (`internal/slackauth`, `internal/jira`, `internal/linear`, Outlook in `cmd/sync.go`, MCP servers in `generator.go`) | token is due | under the account lock; the one who waited reads again and uses the fresh token |
 | Always-on sign-in (`cmd/aoh_oauth_host.go`), connection import (`cmd/connections_import.go`) | link, import | as sign-in commands |
 | The move of old files | first read, daemon start | only with the account lock; the newer of file and row wins |
 | Remove, sign-out, purge | the user or the purge | as today; the purge holds the account lock, outside any database transaction (PURGE-02) |
@@ -154,6 +160,10 @@ An older process that finds its file gone treats that account as signed out unti
 | Key lost, database encrypted | the database does not open, as today; Start fresh, then sign in again | F11, plus the existing Start fresh tests |
 | Row damaged or moved to another account | the seal does not open; "sign in again"; the next sign-in replaces the row | F12 |
 | `db encrypt` stops half-way, is restored, or succeeds | the rows open with the same key in each case | F13 |
+| Encrypted folder on a new Mac, unlocked with the phrase | the same key is back; every sign-in opens | F14 |
+| Plaintext folder on a new Mac (A7) | "sign in again" for each account; `db encrypt` creates a new key and succeeds; `CreateRecovery` refuses while the database is plaintext | F15 |
+| Daemon starts with old files of every kind, one of them unreadable | all others move; the bad one stays and is logged; a second start changes nothing | F16 |
+| Outlook refresh overlaps a new Outlook sign-in | the lock orders them; the new sign-in stays | F17 |
 | Database restored from an older copy | tokens from then come back; a rotated one no longer works, so the user signs in again | documented, no test |
 | The computer's clock went back during the move | the older of file and row may win; at worst one new sign-in | documented, no test |
 
@@ -174,6 +184,9 @@ An older process that finds its file gone treats that account as signed out unti
 | QC-04 | unchanged meaning: saved before use | the read path changes, the assertions stay |
 | PURGE-02 | "sign-in files" becomes "sign-in rows and old files"; the one lock hold and "outside any transaction" stay | `TestPurge02_EveryAccountTableCovered` gains the table |
 | SLACKFULL-02 | unchanged | `TestAppSetup_SecretNeverStored` stays as it is |
+| BACKUP-01 | the behaviour is unchanged. "Why locked" says a backup would hold "sign-in files"; it becomes "sign-ins (sealed in the database; readable where the key file lies beside it)" | `TestBackup01_*` stay as they are |
+| POLICY-03 | unchanged: a forbidden sign-in is kept, not deleted. `policy.md` names `google_credentials_<id>.json` and "token file" only in dated changelog entries; those are history and stay | its guards in `cmd/jira_apitoken_test.go` and the Google policy tests check that the sign-in is kept; where they look for the file, they look for the row |
+| FEAT-03 (`features.md`) | "an enabled account whose token file is missing" becomes "whose sign-in is missing"; the enable still fails and the feature stays off | the hook's guards in `internal/features` and `cmd` keep their assertions; where a fixture writes a token file, it saves through the store |
 
 Tests that pin a plaintext Linux database change with #3620: `internal/db/keying_offdarwin_test.go`, `internal/dbkey/store_test.go`, `internal/dbencrypt/check_test.go`, `internal/dbencrypt/encrypt_test.go`, `cmd/db_encrypt_test.go`. `TestAllTablesExist`, the schema golden and the generated Swift test schema gain the table.
 
@@ -184,9 +197,9 @@ Dozens of test files name a token file or use a store. A small test backend, in 
 | Task | Content | Tests | Depends on |
 |---|---|---|---|
 | T1 (#3616) | table, seal, `internal/secretstore`, backend, new-key rule | F10, F12, fixed seal vector, key rule | none |
-| T2 (#3617) | stores, the move, legacy files, `CheckWritable`, daemon step, remove and purge, contracts and their guards | F1–F9, P1, P2 | T1 |
+| T2 (#3617) | stores, the move, legacy files, `CheckWritable`, daemon step, remove and purge, contracts and their guards | F1–F9, F16, F17, P1, P2 | T1 |
 | T3 (#3618) | `JiraQueries.isConnected` from the database | `JiraQueriesTests`: connected, removed, none, old file alone | none |
-| T4 (#3620) | Linux encryption | new Linux database is encrypted; `db encrypt` on an old one; F11, F13 | T1 |
-| T5 (#3619) | guide (`privacy.md`, `quick-connections.md`), privacy policy, feature notes, full gate, PR | Guide Check | T1–T4 |
+| T4 (#3620) | Linux encryption, the key rule in `db encrypt`, `CreateRecovery` on a plaintext database | new Linux database is encrypted; `db encrypt` on an old one; `--check` and the daemon log say it is due; F11, F13, F14, F15 | T1 |
+| T5 (#3619) | guide (`privacy.md` with the move to a new Mac, `headless-host.md`, `quick-connections.md`), privacy policy, feature notes, full gate, PR | Guide Check | T1–T4 |
 
 T2 also measures one read on a scratch database. The target is under 10 ms; if it is higher, the backend keeps one open handle per process and reopens it when the file changes.
