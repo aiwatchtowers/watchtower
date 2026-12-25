@@ -215,6 +215,7 @@ func buildToolRegistryFor(cfg *config.Config, database *db.DB, bigChat bool) *to
 	installApprovalHook(cfg, database)
 	reg := tools.New(database)
 	reg.SetHiddenSources(hiddenSourcesFor(cfg))
+	reg.SetRecipeSources(recipeSourcesFor(cfg, database))
 	regTools := []*tools.Tool{
 		tools.NewCreateTarget(),
 		tools.NewCreateJiraIssue(jiraClientFactory(cfg)),

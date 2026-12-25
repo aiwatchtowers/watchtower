@@ -50,16 +50,20 @@ An action the owner pressed fails at once with the reason and queues nothing.
 | Work | What happens |
 |---|---|
 | Batches | halved, down to one item |
+| A channel's digests (tracks) | split by topics; a topic that cannot be split spends an attempt of its digest |
 | A channel's window (digests, memory) | cut at a whole second, the older half first; one run can write several digests for a channel |
 | A mail thread (memory) | loses its older half until it fits |
 | Ideas consolidation | a short registry, then fewer units; one unit alone also drops the older part of the registry, down to its newest quarter |
 | Recap, chapters | given up: "This meeting is too long for the local model" |
 
-**Attempts.** Three for a channel's window or piece, a mail thread, an ideas unit and a reaction command, for local calls only; then the item is passed and counted (MEM-04, IDEA-01, REACT-03). Pipelines that had a limit keep it. Calls marked `LimitOnce` have nothing to skip.
+**Attempts.** Three for a channel's window or piece, a mail thread, an ideas unit and a reaction command, for local calls only; then the item is passed and counted (MEM-04, IDEA-01, REACT-03). Pipelines that had a limit keep it; tracks count a digest the local model gave up on here too (`internal/tracks/local_limit.go`). Calls marked `LimitOnce` have nothing to skip. Tracks halve a batch down to one digest after a bad reply or a timeout too, before an attempt is spent. A run spends at most 25 calls on such halves (`maxHalvingCalls`). After three timeouts in a row (`maxTimeouts`) it asks about one digest alone, unless one is charged already, and stops if that times out too. The digests it did not get to keep their attempts and follow in the next run. The Track my threads built-in cancels its run after 15 minutes, which one timeout and a second call exceed. So a run cut off after a timeout makes the next one ask about one digest alone first (`cutRuns`, in memory); its failure is counted at once, and digests read by a run that ended before its last batch, from outside or by a wait, are not read again. The other phases of the cycle (inbox, ideas, morning brief) wait for the tracks run: at most 15 minutes for the built-in, about 45 for the legacy phase when every call times out. Slow calls that succeed have no common limit there.
 
 **State.** Table `ai_local_state` (migration 00255): `waiting`, `failing` and `skipped` rows with ids only. A `waiting` row goes as soon as a call of its tag reaches the model. `failing` and `skipped` rows are deleted after 30 days (`phaseLocalState`). The settings screen shows how many items were skipped this week.
 
-**Recaps.** The app marks a recap as waiting before it calls. `phaseWaitingRecaps` makes waiting recaps, then chapters, for about 10 minutes of each cycle; if the recap waits, its chapters wait too. A recap the local model failed at is not repeated by itself; **Retry recap** runs it again. One that timed out locally rests for a day. A result is kept when the transcript was edited meanwhile, and dropped when the recording became private or was deleted.
+**Recaps.** The app marks a recap as waiting before it calls. `phaseWaitingRecaps` makes waiting recaps, then chapters, for about 10 minutes of each cycle; if the recap waits, its chapters wait too. A recap the local model failed at is not repeated by itself; **Retry recap** runs it again. One that timed out locally rests for a day. A result is kept when the transcript was edited meanwhile, and dropped when the recording became private or was deleted. Idea consolidation keeps its mark before a recording whose recap waits, for at most 30 days after the recording (`waitingRecapWindow`, `internal/ideas/consolidate.go`); then it goes on without that meeting's ideas and logs it. A recap given up on holds nothing.
+
+**People cards.** Only a person the batch call had no card for gets a call of their own with raw messages (`people.reduce`). When that one has to wait, the person gets a `waiting` row with the run's window (`internal/guide/waiting.go`) and the others keep their cards. The next cycles try only these people, with no cloud call, and neither the day's stamp nor the one after a history backfill is written before nobody waits. When a call fails otherwise, that person is dropped if somebody else got a card in that run; if nobody did, they stay due and the run counts as failed. A new day runs for everyone again.
+
 **Unticking.** Waiting work goes the usual way on the next cycle. When something waits, the app and `ai local set` ask first.
 
 ## Chats and agents
@@ -72,7 +76,7 @@ They stay on Claude or Codex, so the text is kept from them:
 - **Tasks from a message.** Make a Task in the briefing and `inbox task N` name the message without its text while its source is ticked.
 - **Connectors.** Slack Live is off while Slack is ticked. The claude.ai connectors for Slack, and for Gmail, Outlook and Microsoft 365 (the whole connector, calendar and files included), are off for their source.
 - **Earlier local answers** (`internal/chat/local_turns.go`) are left out of what a cloud model gets, with one line that says so. Titles, coach, suggestions and memory leave them out too.
-- **Commands run by an agent** (`cmd/local_only_guard.go`, `aiconsent.UnderAgent`). Refused: `inbox`, `inbox show`, `inbox task`, `meeting-prep transcript show` and `export`, `automations outputs`, `db shell`. Text left out: `kb search`, `meeting-prep transcript list`, `tracks show`, `actions list`, `show` and `reject`, `automations runs`, `steps` and `dry-run`. The owner's own terminal is not touched.
+- **Commands run by an agent** (`cmd/local_only_guard.go`, `aiconsent.UnderAgent`). Refused: `inbox`, `inbox show`, `inbox task`, `meeting-prep transcript show` and `export`, `automations outputs`, `db shell`. Text left out: `kb search`, `meeting-prep transcript list`, `tracks show`, `actions list`, `show` and `reject`, `automations runs`, `steps` and `dry-run`, a watch's instruction in `automations show --json`, and the error of a failed recipe in `briefing generate`, `day-plan generate`, `tracks generate`, `tracks scan`, `ideas mine` and `reaction-commands list`. The owner's own terminal is not touched.
 - **`watchtower ask`** and the interactive prompt refuse for everybody while anything is ticked.
 
 A running chat is rebuilt on the first turn after a change.
@@ -97,7 +101,7 @@ The setting goes with the text: the `config` record has a field of its own for i
 
 Text can still reach a cloud model or an outside server this way. The guide's privacy page tells the owner the same:
 
-- **Already made or sent.** Summaries and their quotes, targets made from a message, titles of meetings; old chats and sessions; a turn or call that was running when the source was ticked. What a recipe stored in `state` or on a card before the tick.
+- **Already made or sent.** Summaries and their quotes, targets made from a message, titles of meetings; old chats and sessions; a turn or call that was running when the source was ticked. What a recipe put on a card before the tick. Text it kept in `state` is covered: it carries its source ([automations.md](automations.md)).
 - **Given by the owner.** What the owner types or pastes, artifact comments, "remember" notes, and the owner's own sent messages (`get_writing_style`).
 - **Other servers.** Quick Connections, an automation's `mcp()` and `shell()` arguments, meeting-notes connectors on claude.ai.
 - **Hints.** A search that finds an idea or a transcript shows that a word occurs in it.

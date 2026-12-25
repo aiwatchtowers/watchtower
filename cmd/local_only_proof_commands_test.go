@@ -55,11 +55,20 @@ var printPaths = []printPath{
 	{"automations runs", rowCommand("automation", "automations", "runs"), []string{"slack/runerror"}},
 	{"automations steps", rowCommand("run", "automations", "steps"), []string{"slack/step", "email/step", "meetings/step"}},
 	{"automations dry-run", rowCommand("reader", "automations", "dry-run"), []string{"slack/message", "email/body", "meetings/transcript"}},
+	{"automations show", rowCommand("watch", "automations", "show", "--json"), watchMarks},
+	{"reaction-commands list", fixedCommand("reaction-commands", "list"), []string{"slack/reactionerror"}},
 }
+
+const printsRunError = "raw text is only in the error it fails with, and a row of printPaths has to succeed; TestLocalOnlyProof_RunErrorUnderAgent runs it"
 
 // printsApart are the guarded commands a test elsewhere runs.
 var printsApart = map[string]string{
-	"inbox task": "prints an id only; TestLocalOnly_InboxTaskCopiesNothing proves that no target keeps the text",
+	"inbox task":        "prints an id only; TestLocalOnly_InboxTaskCopiesNothing proves that no target keeps the text",
+	"briefing generate": printsRunError,
+	"day-plan generate": printsRunError,
+	"tracks generate":   printsRunError,
+	"tracks scan":       printsRunError,
+	"ideas mine":        printsRunError,
 }
 
 func seedCommands(t *testing.T, e *proofEnv) {
@@ -72,6 +81,8 @@ func seedCommands(t *testing.T, e *proofEnv) {
 		e.exec(t, `UPDATE agent_actions SET result_json = ?, error = ? WHERE id = ?`, `"`+mark("slack", "actionresult")+`"`, mark("slack", "actionerror"), id)
 		e.ids[status] = id
 	}
+	e.exec(t, `INSERT INTO reaction_commands (account_id, channel_id, message_ts, emoji, status, error)
+		VALUES (1, 'C1', '1.1', 'eyes', 'failed', ?)`, mark("slack", "reactionerror"))
 	e.ids["reader"] = automationstest.SeedAutomation(t, e.d, "---\nname: Reader\ntrigger:\n  manual: true\npermissions:\n"+readsAllPermissions+
 		"outputs: [report]\n---\nReads.\n\n```js\n"+readsAll(e)+"output.report({title: \"Reader\", body: seen});\n```\n", automationstest.SeedOptions{Slug: "reader"}).ID
 }
@@ -195,7 +206,6 @@ var quietCommands = []quietCommand{
 	{path: "memory recall", args: processed, holds: processed + " plan"},
 	{path: "people", holds: processed},
 	{path: "profile", holds: processed},
-	{path: "reaction-commands list", holds: processed},
 	{path: "targets", holds: processed},
 	{path: "targets show", row: "target", holds: processed},
 	{path: "targets note list", row: "target", holds: processed + " note"},
@@ -217,7 +227,6 @@ var quietCommands = []quietCommand{
 // quietElsewhere are the commands a path of another table runs: prove looks at
 // what each command of a path printed.
 var quietElsewhere = map[string]string{
-	"briefing generate":                "briefing generate",
 	"catchup run":                      "catchup run",
 	"chat title":                       "chat title",
 	"meeting-prep recap":               "meeting-prep recap",
@@ -229,7 +238,6 @@ var quietElsewhere = map[string]string{
 	"profile style-sample":             "profile style-sample",
 	"targets extract":                  "targets extract from a Slack item",
 	"targets next-step":                "next step of a target",
-	"tracks scan":                      "tracks scan",
 }
 
 // quietNotRun are the commands no table runs, each with its reason.

@@ -2,6 +2,7 @@ package automations
 
 import (
 	"context"
+	"encoding/json"
 	"os"
 	"slices"
 	"strings"
@@ -155,4 +156,124 @@ func callAfterRead(t *testing.T, name, reader string, fn PrimitiveFunc, reg Tool
 	b := Backends{Registry: reg, Primitives: map[string]PrimitiveFunc{name: fn}}
 	_, err = newBuiltinSDK(b).call(env, name, map[string]any{promptKeyOf(name): "P"}, nil)
 	return err
+}
+
+func TestRecipeRawSources(t *testing.T) {
+	d := db.OpenTestDB(t)
+	reg := tools.New(nil)
+	for _, tool := range []*tools.Tool{tools.NewListMessages(), tools.NewListEmails()} {
+		if err := reg.Register(tool); err != nil {
+			t.Fatal(err)
+		}
+	}
+	recipe := func(permission string) string {
+		return "---\nname: Watch\ntrigger: {sync: custom_tracks}\npermissions:\n  - track:scan\n" + permission +
+			"---\nWatches.\n\n```js\ntrack.scan({ instruction: \"x\" });\n```\n"
+	}
+	for text, want := range map[string][]string{
+		recipe(""):                       nil,
+		recipe("  - tool:list_emails\n"): {config.LocalOnlyEmail},
+		recipe("  - tool:gone\n"):        tools.AllLocalSources(),
+		"not a recipe":                   tools.AllLocalSources(),
+	} {
+		got := RecipeRawSources(d, &db.Automation{Slug: "watch-1", Scope: string(ScopePersonal), RecipeText: text}, reg)
+		slices.Sort(got)
+		slices.Sort(want)
+		if !slices.Equal(slices.Compact(got), want) {
+			t.Errorf("%.90q: %v, want %v", text, got, want)
+		}
+	}
+}
+
+// The notes do not use up the owner's room in the state.
+func TestCommitBuffer_NotesAreNotCounted(t *testing.T) {
+	b := NewCommitBuffer(nil)
+	// {"k":"…"} is 8 bytes and the text.
+	if err := b.Set("k", strings.Repeat("x", MaxStateBytes-8), "slack", "email"); err != nil {
+		t.Fatalf("a state of exactly the limit: %v", err)
+	}
+	stored := b.Commit().StateJSON
+	if len(stored) <= MaxStateBytes {
+		t.Fatalf("stored %d bytes; want the note beside a full state", len(stored))
+	}
+	next := NewCommitBuffer(stored)
+	if sources, known := next.RawSources("k"); !known || !slices.Equal(sources, []string{"slack", "email"}) {
+		t.Errorf("sources = %v, %v", sources, known)
+	}
+	if err := next.Set("n", 1); err == nil {
+		t.Error("the owner's own keys still count")
+	}
+}
+
+// The owner reads the value in a step, never the sources kept beside it: byte
+// for byte what a step without them keeps, a cut value too.
+func TestShownStepResult(t *testing.T) {
+	for _, value := range []string{
+		`"text"`, `"{\"cut\":\"a"`, `{"mail":"a \u003cb\u003e","n":1.50}`, `["a"]`, `null`,
+		`"` + strings.Repeat("x", StepClipBytes-2) + `"`,
+		`"` + strings.Repeat("x", StepClipBytes-1) + `"`,
+		`"` + strings.Repeat(`\"`, StepClipBytes) + `"`,
+		`{"k":"` + strings.Repeat("é", StepClipBytes) + `"}`,
+	} {
+		j := NewMemoryJournal()
+		j.Begin(StepKindState, "get", nil).OK(json.RawMessage(value))
+		step := j.Begin(StepKindState, "get", nil)
+		step.holdFinish() // as Env.Call does: the step is closed twice
+		finishStateRead(step, json.RawMessage(value), []string{"email"})
+		step.releaseFinish(nil)
+		plain, read := j.Steps()[0], j.Steps()[1]
+		if got := ShownStepResult(read); got != plain.ResultSummary {
+			t.Errorf("%.20q: shown as %d bytes, %.40q; want %d bytes", value, len(got), got, len(plain.ResultSummary))
+		}
+		if got := stepRawSources(read, nil); !slices.Equal(got, []string{"email"}) {
+			t.Errorf("%.20q: sources %v", value, got)
+		}
+	}
+	const looksLike = `{"value":"x","raw_sources":["email"]}`
+	for _, s := range []db.AutomationRunStep{
+		{Kind: StepKindTool, Name: "get", ResultSummary: looksLike},
+		{Kind: StepKindState, Name: "set", ResultSummary: looksLike},
+		{Kind: StepKindState, Name: "get", ResultSummary: `"1758000000.000100"`},
+		{Kind: StepKindState, Name: "all", ResultSummary: `{"value":"before the update"}`},
+		{Kind: StepKindState, Name: "get"},
+	} {
+		if got := ShownStepResult(s); got != s.ResultSummary {
+			t.Errorf("%+v: shown as %q", s, got)
+		}
+	}
+}
+
+// A state step says what it gave, however long the value; one from before the
+// update says nothing, and its text counts as any source's.
+func TestStateStep_KeepsWhatItGave(t *testing.T) {
+	summary := func(v any, sources ...string) string {
+		raw, err := json.Marshal(v)
+		if err != nil {
+			t.Fatal(err)
+		}
+		j := NewMemoryJournal()
+		finishStateRead(j.Begin(StepKindState, "get", nil), raw, append([]string{}, sources...))
+		return j.Steps()[0].ResultSummary
+	}
+	email := []string{"email"}
+	for name, tc := range map[string]struct {
+		step, summary string
+		want          []string
+	}{
+		"text":                         {"get", summary("text", "email"), email},
+		"long text":                    {"get", summary(strings.Repeat("\"", 3*StepClipBytes), "email"), email},
+		"long text of no source":       {"all", summary(map[string]any{"k": strings.Repeat("x", 3*StepClipBytes)}), nil},
+		"undefined, or an error":       {"get", "", nil},
+		"a cursor":                     {"get", `"1758000000.000100"`, nil},
+		"nothing kept":                 {"all", "{}", nil},
+		"text, before the update":      {"get", `"text"`, tools.AllLocalSources()},
+		"an object, before it":         {"all", `{"mail":"text"}`, tools.AllLocalSources()},
+		"cut text, before it":          {"get", `"text`, tools.AllLocalSources()},
+		"set gives the script nothing": {"set", `"text"`, nil},
+	} {
+		got := stepRawSources(db.AutomationRunStep{Kind: StepKindState, Name: tc.step, ResultSummary: tc.summary}, nil)
+		if !slices.Equal(got, tc.want) {
+			t.Errorf("%s: %v; want %v", name, got, tc.want)
+		}
+	}
 }

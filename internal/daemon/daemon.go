@@ -285,6 +285,10 @@ type Daemon struct {
 	peopleAttemptDate   string // YYYY-MM-DD the counter below is for
 	peopleAttempts      int
 
+	// mentionsBackfilled is the mentionsMark of the last mention backfill that
+	// succeeded (onSlackBackfillDone); in memory only.
+	mentionsBackfilled string
+
 	// noOwnerLoggedDay maps a phase to the UTC day its "no owner identity"
 	// skip line was last printed (logNoOwnerOnce).
 	noOwnerLoggedDay map[string]string
@@ -2029,6 +2033,9 @@ func (d *Daemon) runTracksTracked(run func() (int, int, error)) (int, int, error
 		} else if n > 0 || updated > 0 {
 			d.logger.Printf("tracks: created %d, updated %d", n, updated)
 		}
+		if errors.Is(runErr, tracks.ErrStillRunning) {
+			return pipelineRunStats{err: runErr} // the rest is the other run's
+		}
 		inTok, outTok, cost, totalAPI := d.tracksPipe.AccumulatedUsage()
 		stats := pipelineRunStats{
 			items: n + updated, inTok: inTok, outTok: outTok,
@@ -2118,6 +2125,8 @@ func (d *Daemon) prunePreUpgradePeopleCards(ctx context.Context) {
 // People.Enabled alone would still create an empty pipeline_runs row every
 // throttle window instead of skipping outright. Dual path with the Desktop's
 // readiness "Needs Slack Digests" (ReadinessFeature.runsOnlyWithDigests, #575).
+// A run that left people waiting for the local model does not stamp the
+// throttle: the next cycles run for them alone, until the day ends.
 func (d *Daemon) phasePeopleCards(ctx context.Context) {
 	// The one-time upgrade prune runs whatever the generation gates say:
 	// stored cards of non-partners must go even when no card is made (A13).
@@ -2129,11 +2138,17 @@ func (d *Daemon) phasePeopleCards(ctx context.Context) {
 		return
 	}
 	d.peoplePipe.DeferredSchedule = true
-	if err := d.peoplePipe.Preflight(ctx); err != nil {
-		if !digest.ProviderDeferred(err) && !isBenignShutdownErr(ctx, err) {
-			d.logger.Printf("people preflight error: %v", err)
+	waiting, err := d.peoplePipe.HasWaiting()
+	if err != nil {
+		d.logger.Printf("people: %v", err)
+	}
+	if !waiting { // else the run needs only the local model
+		if err := d.peoplePipe.Preflight(ctx); err != nil {
+			if !digest.ProviderDeferred(err) && !isBenignShutdownErr(ctx, err) {
+				d.logger.Printf("people preflight error: %v", err)
+			}
+			return
 		}
-		return
 	}
 	now := time.Now()
 	if !d.lastPeople.IsZero() && now.Sub(d.lastPeople) < 24*time.Hour {
@@ -2714,8 +2729,8 @@ func (d *Daemon) phaseBriefingAt(ctx context.Context, now time.Time) {
 			// point — RunForDate's benign skips (no owner, handled above;
 			// "no data yet", (0, nil)) never consume budget; only a real
 			// error does. A refusal because background AI is paused, and a
-			// call that has to wait for the model, are deferred, not an attempt.
-			if !errors.Is(err, aiconsent.ErrPaused) && !digest.ProviderDeferred(err) {
+			// call that has to wait for the local model, are deferred, not an attempt.
+			if !errors.Is(err, aiconsent.ErrPaused) && localonly.AsWait(err) == nil {
 				d.recordBriefingAttempt(today)
 			}
 			d.logger.Printf("briefing error: %v", err)
