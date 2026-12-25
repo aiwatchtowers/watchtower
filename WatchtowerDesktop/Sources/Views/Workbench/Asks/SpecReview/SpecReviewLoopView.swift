@@ -198,6 +198,7 @@ struct SpecReviewDisputeCard: View {
                         minHeight: CommentTextEditor.formMinHeight,
                         maxHeight: CommentTextEditor.formMaxHeight
                     )
+                    .reportsUnsavedComment(comment, askID: model.ask.id, to: model.asks)
                     HStack(spacing: Spacing.regular) {
                         ForEach(SpecReviewCardActions.buttons(for: unanswered ? .unanswered : .dispute), id: \.self) {
                             button($0, key: key)
@@ -216,7 +217,8 @@ struct SpecReviewDisputeCard: View {
         case .reviewerRight, .fix:
             Button(button == .fix ? "Fix" : "Reviewer is right") {
                 ComposedText.commit()
-                Task { await model.pick(key, reviewerRight: true, body: comment) }
+                let body = comment
+                model.keepReported(body) { await model.pick(key, reviewerRight: true, body: body) }
             }
             .buttonStyle(.kitSecondary)
             .help("The author must fix it")
@@ -321,6 +323,7 @@ struct SpecReviewFixRow: View {
                 maxHeight: CommentTextEditor.formMaxHeight,
                 onSubmit: save
             ) { editing = false }
+            .reportsUnsavedComment(text, askID: model.ask.id, to: model.asks)
             HStack(spacing: Spacing.regular) {
                 Spacer()
                 Button("Cancel") { editing = false }.buttonStyle(.kitQuiet)
@@ -336,6 +339,6 @@ struct SpecReviewFixRow: View {
         ComposedText.commit()
         let body = text
         let key = entry.item.key
-        Task { if await model.reopen(key, body: body) { editing = false } }
+        model.keepReported(body) { if await model.reopen(key, body: body) { editing = false } }
     }
 }

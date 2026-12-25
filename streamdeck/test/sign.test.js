@@ -1,10 +1,11 @@
 'use strict';
 const test = require('node:test'), assert = require('node:assert/strict'), path = require('node:path');
 const { BIN, FIXTURE } = require('./support.js');
-const { message, NOTIFICATION } = require(path.join(BIN, 'sign.js'));
+const { message, reviewMessage, NOTIFICATION } = require(path.join(BIN, 'sign.js'));
 
 const key = Buffer.from(FIXTURE.key, 'base64url');
 const sign = (e) => message({ key, keyID: e.key, ask: e.ask, project: e.project, questionID: e.question_id, option: e.option, label: e.label, nonce: e.nonce, at: e.at });
+const signReview = (e) => reviewMessage({ key, keyID: e.key, ask: e.ask, project: e.project, docType: e.doc_type, title: e.title, nonce: e.nonce, at: e.at });
 
 test("every fixture example has the fixture's mac", () => {
   assert.equal(FIXTURE.examples.length, 3);
@@ -25,4 +26,21 @@ test('the message holds no label and no question id', () => {
 
 test("the notification name is the fixture's", () => {
   assert.equal(NOTIFICATION, FIXTURE.notification);
+});
+
+test("every review example has the fixture's mac", () => {
+  assert.equal(FIXTURE.review_examples.length, 3);
+  for (const e of FIXTURE.review_examples) {
+    const { doc_type: _d, title: _t, ...wire } = e;
+    assert.deepEqual(JSON.parse(signReview(e)), wire);
+  }
+});
+
+test('the review message holds no title and no document type', () => {
+  for (const e of FIXTURE.review_examples) {
+    const raw = signReview({ ...e, doc_type: 'document-type-7', title: 'Ship "it"' });
+    assert.deepEqual(Object.keys(JSON.parse(raw)), ['v', 'key', 'ask', 'project', 'verdict', 'nonce', 'at', 'mac']);
+    assert.doesNotMatch(raw, /document-type-7|Ship/);
+    assert.ok(!raw.includes(FIXTURE.key));
+  }
 });

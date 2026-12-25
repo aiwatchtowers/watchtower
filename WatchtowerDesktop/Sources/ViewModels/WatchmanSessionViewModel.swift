@@ -62,7 +62,10 @@ final class WatchmanSessionViewModel {
     var focusMessage: Int64?
     /// A decision's OK refused or not saved, by item.
     private(set) var feedbackLines: [Int64: String] = [:]
-    private(set) var savingOK: Set<Int64> = []
+    /// Decisions OK'd in this view, from the press on: the chat and the panel hold their own copies of a decision,
+    /// and a copy not reread yet must not offer OK again. A refused or failed save takes the id out; a stored OK is
+    /// never taken back, so it stays.
+    private var okPressed: Set<Int64> = []
     /// A decision opened by id that neither list holds (an older line of
     /// the chat), reread with the panel while its drill-in is open.
     private(set) var opened: WatchmanItem?
@@ -128,8 +131,9 @@ final class WatchmanSessionViewModel {
             await load()
             ticks += 1
             let moved = snapshot != before
-            if moved || ticks.isMultiple(of: Self.progressEvery) { await readProgress() }
+            // The chat first: Progress runs the CLI, and a decision judged meanwhile would keep its buttons until then.
             if moved || ticks.isMultiple(of: Self.followEvery) { await follow?() }
+            if moved || ticks.isMultiple(of: Self.progressEvery) { await readProgress() }
         }
     }
 
@@ -219,7 +223,12 @@ final class WatchmanSessionViewModel {
 
     /// A decision OK and Correct… are offered on: a real choice, not yet answered.
     func offersFeedback(_ item: WatchmanItem) -> Bool {
-        item.isJudgeable && item.feedback.isEmpty && !item.isAutofinish
+        item.isJudgeable && item.feedback.isEmpty && !item.isAutofinish && !isOKd(item)
+    }
+
+    /// The owner's OK stands on it, from the press on: a refused or failed save takes it back.
+    func isOKd(_ item: WatchmanItem) -> Bool {
+        item.feedback == "ok" || (item.feedback.isEmpty && okPressed.contains(item.id))
     }
 
     /// What waits for the owner under the goal (parked, handed back, a failed step): the report's "Left for you".
@@ -272,14 +281,18 @@ final class WatchmanSessionViewModel {
     // MARK: - Feedback
 
     func ok(_ item: WatchmanItem) async {
-        guard offersFeedback(item), savingOK.insert(item.id).inserted else { return }
-        defer { savingOK.remove(item.id) }
-        if let line = await deps.ok(item) {
-            feedbackLines[item.id] = line
-        } else {
-            feedbackLines[item.id] = nil
+        guard offersFeedback(item) else { return }
+        okPressed.insert(item.id)
+        feedbackLines[item.id] = nil
+        let line = await deps.ok(item)
+        feedbackLines[item.id] = line
+        if line == nil {
             await load()
+        } else {
+            okPressed.remove(item.id)
         }
+        // The chat has its own copy of the decision, and `watch` sees no move after the reread above.
+        await follow?()
     }
 
     func correct(_ item: WatchmanItem) {
