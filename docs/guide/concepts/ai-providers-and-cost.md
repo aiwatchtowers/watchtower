@@ -88,6 +88,39 @@ An automatic chat moves to the reserve at a quota limit even when it was offered
 
 To stop using the reserve, turn off **Use reserve when limits are reached** and save. Without it, chats never move to another provider. Future jobs use the preferred provider and active work finishes with its current settings; your model settings, chats, pending source data, usage and sign-ins stay in place.
 
+## Keep Slack, mail or meetings on this Mac
+<!-- learn
+id: ai-on-this-mac-only
+title: Keep raw messages on this Mac
+text: Tick Slack, Email or Meetings in **On This Mac Only**: a local model reads their raw text, not Claude or Codex.
+area: setup
+level: power
+kind: feature
+since: next
+action: hotkey:settings
+-->
+
+You can use Claude or Codex and still keep some sources away from them. In **Settings → System → AI → On This Mac Only**, tick **Slack**, **Email** or **Meetings**: AI work that reads their raw text then runs on a model on this Mac. [Privacy](privacy.md#keep-raw-text-on-this-mac) says what this protects and what it does not.
+
+You need [Ollama](https://ollama.com) running on this Mac and a model in it that handles at least 32,000 tokens of context. Other local servers, such as LM Studio, do not work for this. Watchtower does not install or start the server.
+
+1. Choose the model in **Local model**. Change **Local server** only if yours is not at the usual address.
+2. Turn on **Process selected data on this Mac only**, then tick the sources. Changes here apply at once, without **Save**.
+3. Press **Test**. It runs one short prompt and checks the context size. If **Local model's context is too small** shows, raise the context length in Ollama's settings: Ollama must load the model with at least 32,000 tokens.
+4. Decide on **Run on battery power**. With it off, the work waits until the Mac is plugged in.
+
+**What runs locally.** Everything that can see the ticked text: digests, tracks, people cards, memory, mail digests and recaps, and also the briefing, Catch Up, meeting prep, ideas, reaction commands and `llm()` steps of automations. A local model is slower and can miss more. It does one thing at a time, and a button you press goes before background work.
+
+**When the model is away.** The work waits and starts by itself later. The line in the section says why, for example **Local server isn't running** or **Waiting for power**, and since when. Two things do not wait: something you started yourself fails at once and tells you the reason, and so does a run of your own automation, which is not repeated.
+
+**When the model fails on something.** After three tries Watchtower passes that one mail thread, stretch of a channel or idea source, so it will be missing from digests, memory or ideas. **N items skipped this week** counts them. Memory reads a very long mail thread without its oldest part.
+
+**What stops.** Images from ticked sources get no description, and `watchtower ask` refuses while anything is ticked; ask in the chat instead. In chats, answers a local model gave earlier are not sent to Claude or Codex.
+
+**Turning it off.** If work is waiting, Watchtower asks first: **Waiting work will go to Claude or Codex.** Choose **Turn Off** or **Cancel**.
+
+**When something is wrong.** **Server or model isn't on this Mac** means the address points to another machine, or Ollama runs that model in the cloud. **Watchtower's settings can't be read** means the settings file is damaged: until you repair it as the line says, all three sources stay on this Mac.
+
 ## What drives cost
 <!-- learn
 id: ai-mute-channel

@@ -155,6 +155,12 @@ package protocol AIServiceProtocol: Sendable {
         connectArgs: [String],
         extraEnvironment: [String: String]
     ) -> AsyncThrowingStream<StreamEvent, Error>
+
+    /// This service for one turn whose `prompt` holds earlier answers of a
+    /// local model while a source is kept on this Mac. The CLI sends that
+    /// prompt only to a model it has confirmed to run here, else `elsewhere`.
+    /// No default: a service that ignored it would send the whole prompt.
+    func withPrompt(elsewhere: String) -> any AIServiceProtocol
 }
 
 extension AIServiceProtocol {

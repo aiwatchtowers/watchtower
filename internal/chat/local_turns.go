@@ -16,6 +16,9 @@ import (
 // localTurnsNotice tells the owner so, as the first line of the reply.
 const localTurnsNotice = "Earlier answers from the local model were not sent to this model: they may quote what you keep on this Mac."
 
+// LocalTurnsLeftOut is that line for a chat with no saved turns.
+const LocalTurnsLeftOut = localTurnsNotice
+
 // leaveOutLocal holds the conversations whose replays leave out the turns the
 // local model answered. A process serves one turn of a chat at a time.
 var leaveOutLocal sync.Map // conversation id → struct{}

@@ -132,8 +132,12 @@ enum FileVaultProcess {
         posix_spawn_file_actions_init(&actions)
         defer { posix_spawn_file_actions_destroy(&actions) }
         posix_spawn_file_actions_addopen(&actions, 0, "/dev/null", O_RDONLY, 0)
-        posix_spawn_file_actions_adddup2(&actions, writeFD, 1)
-        posix_spawn_file_actions_adddup2(&actions, writeFD, 2)
+        for target in [STDOUT_FILENO, STDERR_FILENO]
+        where SpawnStandardStream.add(writeFD, as: target, to: &actions) != 0 {
+            close(readFD)
+            close(writeFD)
+            throw CocoaError(.fileReadUnknown)
+        }
 
         var attr: posix_spawnattr_t?
         posix_spawnattr_init(&attr)

@@ -104,6 +104,12 @@ func splitPoint(text []rune) int {
 
 // contentHash fingerprints everything written for a document, so an unchanged
 // render skips the write (Onyx's gate 2).
+//
+// It also proves that an indexed idea is current while a source is kept on
+// this Mac (ideaTextIsCurrent). A change to this hash, to the chunking or to
+// how an idea renders makes every stored idea differ, so cloud models lose
+// ideas that did not change until each is rendered again: a release with such
+// a change must force a rebuild of the "idea" source.
 func contentHash(d *Doc, chunks []Chunk) string {
 	h := sha256.New()
 	anchor, _ := json.Marshal(d.Anchor)

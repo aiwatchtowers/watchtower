@@ -62,7 +62,7 @@ func section(enabled bool, sources ...string) string {
 	return fmt.Sprintf("  local_only:\n    enabled: %v\n    model: qwen\n    sources: [%s]\n", enabled, strings.Join(sources, ", "))
 }
 
-var aiLocalCmds = []*cobra.Command{aiLocalStatusCmd, aiLocalTestCmd, aiLocalSetCmd, aiLocalModelsCmd}
+var aiLocalCmds = []*cobra.Command{aiLocalStatusCmd, aiLocalTestCmd, aiLocalSetCmd, aiLocalModelsCmd, aiLocalPullCmd}
 
 func runAILocal(t *testing.T, args ...string) (string, error) {
 	t.Helper()

@@ -470,11 +470,13 @@ private final class HoldFirstAnswerTower: TowerSending, @unchecked Sendable {
         key: String,
         params: (String) -> Params
     ) async -> TowerActOutcome<Resp> {
-        let outcome: TowerActOutcome<Resp> = await fake.act(command, key: key, params: params)
+        // Decided before the call goes out: a test that saw the first call may
+        // send the second at once, and that one must not be the held one.
         let hold = command == self.command && seen.withLock { seen in
             defer { seen = true }
             return !seen
         }
+        let outcome: TowerActOutcome<Resp> = await fake.act(command, key: key, params: params)
         if hold { for await _ in gate {} }
         return outcome
     }

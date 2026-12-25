@@ -16,7 +16,9 @@ var errModelLeftThisMac = errors.New("the model is no longer confirmed to run on
 
 // localTurn is what one run knows about its model: binding is the client's,
 // with LocalModel as the last check found it, and readRaw says that a tool was
-// read as a local model, so the conversation may hold raw text from then on.
+// read as a local model, so the conversation may hold raw text from then on. It
+// is set from the start when the caller marked the turn as one that must stay on
+// this Mac (ollama.WithCallOptions): its user message may hold such text.
 type localTurn struct {
 	binding tools.Binding
 	readRaw bool

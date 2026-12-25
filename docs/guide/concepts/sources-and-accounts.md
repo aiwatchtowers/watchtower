@@ -43,6 +43,8 @@ If your Claude or ChatGPT account has its Slack connector turned on, the assista
 
 **What is not kept.** A Live answer stays in that chat and nowhere else. A conversation that used Live feeds no ideas, memory, coach, target next steps or Knowledge, and **Add to Knowledge** is disabled on its artifacts. A `remember:` line is saved only when it is your own words.
 
+**When it is off.** While **Slack** is ticked in [On This Mac Only](ai-providers-and-cost.md#keep-slack-mail-or-meetings-on-this-mac), Live Slack is off: it would send messages to Claude or ChatGPT.
+
 **Automations.** An automation can read through the connector when its recipe asks for **Live Slack** (`slack:live`), but at most once an hour: a tighter schedule is refused, and a run that comes sooner ends cancelled with "Live Slack: at most once an hour". Its Slack writes are still proposals you approve, and its outputs stay in the Inbox but do not appear in the briefing.
 
 **Codex.** A Codex chat reads through the connector only with a ChatGPT login, and read-only. With Live alone and no connected Slack account, it cannot send a Slack message; connect Slack to send.

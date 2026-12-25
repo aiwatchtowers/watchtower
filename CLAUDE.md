@@ -33,6 +33,7 @@ Per-feature notes — architecture, contracts, dual paths, v1 limits — live in
 - Images become knowledge (links are never opened) — `media-knowledge.md`
 - Corporate policy through managed preferences — `mdm-policy.md`
 - Background AI consent — `background-ai-consent.md`
+- On This Mac Only (raw Slack, mail and transcripts go only to a local model) — `local-only-raw-data.md`
 - Bulk-read limits + audit log — `bulk-read-limits.md`
 - Knowledge search — `knowledge-search.md`
 - Confluence knowledge connector — `confluence-knowledge-connector.md`

@@ -29,6 +29,7 @@ import (
 	"watchtower/internal/externalmcp"
 	"watchtower/internal/extract"
 	"watchtower/internal/gittest"
+	"watchtower/internal/localsetup"
 	"watchtower/internal/ownerconfirm"
 	"watchtower/internal/policy"
 	"watchtower/internal/sessioncleanup"
@@ -117,6 +118,13 @@ func TestMain(m *testing.M) {
 		if sock := os.Getenv(testBrowserSockEnv); sock != "" {
 			browserDial = func(ctx context.Context, _ string, h browserwire.Hello) (*browserwire.Client, error) {
 				return wiretest.DialSock(ctx, sock, h)
+			}
+		}
+		// The download test must not depend on this computer's memory and
+		// disk (test binary only).
+		if os.Getenv(testBigMachineEnv) == "1" {
+			aiLocalMachine = func(string) (localsetup.Machine, error) {
+				return localsetup.Machine{MemoryGB: 64, FreeBytes: 500 * diskGB}, nil
 			}
 		}
 		// The source-guard Execute test's policy (test binary only; the

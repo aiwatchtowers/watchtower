@@ -1,3 +1,4 @@
+import WatchtowerTestSupport
 import XCTest
 @testable import WatchtowerCore
 
@@ -38,6 +39,15 @@ final class FileVaultStatusTests: XCTestCase {
     func testSpawnReadsOutput() async throws {
         let out = try await FileVaultProcess.output(executable: "/bin/echo", arguments: ["FileVault is On."])
         XCTAssertEqual(FileVaultStatus.parse(out), .on)
+    }
+
+    /// #3572: a pipe numbered `OPEN_MAX` or above still reaches the child.
+    func testSpawnReadsOutputThroughAHighDescriptor() async throws {
+        let high = try HighDescriptors()
+        defer { high.release() }
+        try high.occupyTheLowOnes()
+        let out = try await FileVaultProcess.output(executable: "/bin/echo", arguments: ["FileVault is On."])
+        XCTAssertEqual(out, "FileVault is On.\n")
     }
 
     func testSpawnNonZeroExitThrows() async {

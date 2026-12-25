@@ -19,11 +19,28 @@ type Model struct {
 	MinOllama   string `json:"min_ollama"` // the smallest version that runs it
 }
 
-// spareGB stays free on the disk after a download.
-const spareGB = 10
+const (
+	bytesPerGB = 1_000_000_000
+	// spareGB stays free on the disk after a download.
+	spareGB = 10
+)
 
-// NeedsFreeGB is the free disk space a download of the model asks for.
-func (m Model) NeedsFreeGB() int { return m.DownloadGB + spareGB }
+// needsFree is the free disk space for a download with left bytes to come, the
+// one rule for the list and for a download that runs.
+func needsFree(left int64) int64 { return max(0, left) + spareGB*bytesPerGB }
+
+// gbUp rounds up, and Machine.FreeGB down: so a sentence about too little
+// space never names the same number twice.
+func gbUp(bytes int64) int { return int((bytes + bytesPerGB - 1) / bytesPerGB) }
+
+func diskText(name string, needGB, freeGB int) string {
+	return fmt.Sprintf("%s needs %d GB of free space, and this Mac has %d GB.", name, needGB, freeGB)
+}
+
+// DiskText says that freeGB of free space is too little for the download.
+func (j Judged) DiskText(freeGB int) string {
+	return diskText(j.Name, j.NeedsFreeGB, freeGB)
+}
 
 //go:embed models.json
 var modelsJSON []byte

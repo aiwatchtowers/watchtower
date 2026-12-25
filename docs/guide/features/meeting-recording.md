@@ -59,7 +59,7 @@ When headphones or AirPods connect or disconnect, the capture reattaches to the 
 
 ### Transcription is local
 
-Audio never leaves your Mac. Only the transcript text goes to your AI provider, for the recap. A [private recording](meeting-recording-private-and-export.md) sends nothing.
+Audio never leaves your Mac. Only the transcript text goes to the AI you chose, for the recap. A [private recording](meeting-recording-private-and-export.md) sends nothing.
 
 Pick the **Engine** in **Settings → Meetings**. Only engines available on your Mac are listed:
 
