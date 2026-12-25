@@ -21,6 +21,7 @@ extension AIProvider {
     package static let claude = AIProvider(registryID: "claude")
     package static let codex = AIProvider(registryID: "codex")
     package static let ollama = AIProvider(registryID: "ollama")
+    package static let opencode = AIProvider(registryID: "opencode")
 }
 
 extension PlanUsageProvider {
@@ -37,7 +38,7 @@ package enum AgentFixtures {
     /// The session rows' ids, in the registry's order.
     package static let sessionKinds: [String] = ["claude", "codex", "opencode"]
     /// The LLM rows' ids (the chat's providers), in the registry's order.
-    package static let llmProviders: [String] = ["claude", "codex", "ollama"]
+    package static let llmProviders: [String] = ["claude", "codex", "ollama", "opencode"]
     /// The rows with plan usage, in the registry's order.
     package static let planUsageProviders: [String] = ["claude", "codex"]
     /// Every stored tool name of the connector_call class.
@@ -180,7 +181,7 @@ package enum AgentFixtures {
             docsURL: "https://opencode.ai/docs/",
             wireAgent: "opencode",
             session: true,
-            llm: false,
+            llm: true,
             launchViaCLI: true,
             assistantConnectors: false,
             unguarded: true,

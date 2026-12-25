@@ -113,6 +113,8 @@ type Conn struct {
 	mcp    []MCPServer
 	gate   PermissionGate
 	http   bool // the agent takes http MCP servers
+	// deletes: the agent advertises session/delete.
+	deletes bool
 	// What the agent takes in a prompt.
 	prompts acp.PromptCapabilities
 
@@ -290,6 +292,7 @@ func (c *Conn) initialize(ctx context.Context) error {
 			res.ProtocolVersion, acp.ProtocolVersionNumber, c.head(raw)))
 	}
 	c.http = res.AgentCapabilities.McpCapabilities.Http
+	c.deletes = res.AgentCapabilities.SessionCapabilities.Delete != nil
 	c.prompts = res.AgentCapabilities.PromptCapabilities
 	return nil
 }
@@ -303,6 +306,11 @@ func (c *Conn) Close() error {
 	<-c.done
 	return nil
 }
+
+// Alive reports whether the Conn still takes calls: false from the moment the
+// agent is lost, killed or closed. It is a snapshot; an agent can die right
+// behind a true, and the next call then says so.
+func (c *Conn) Alive() bool { return c.ending.Err() == nil && c.life.Err() == nil }
 
 // stop ends the connection for reason and kills the agent.
 func (c *Conn) stop(reason error) {

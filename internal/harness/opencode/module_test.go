@@ -44,7 +44,9 @@ func TestOpenCodeModuleInfo(t *testing.T) {
 	assert.True(t, c.LaunchViaCLI)
 	assert.True(t, c.Unguarded, "Normalize maps only the shell tool: no path arms a session")
 	assert.True(t, c.HookPlugin)
-	assert.Equal(t, caps.Capabilities{}, c.LLM, "L1 and L2 bring the transport")
+	assert.Equal(t, caps.Capabilities{Tools: "watchtower", ToolEvents: true, TextStream: "token", Usage: "split",
+		CostReported: true, Images: true, ReadFolder: "none", TurnCap: "none", Interrupt: "in_turn", WarmSession: true,
+		Connect: "none"}, c.LLM, "no quota, no reserve peer, no chat gate")
 	assert.True(t, c.Session.AppSessionID)
 	assert.False(t, c.Session.PermissionWait, "P4")
 	assert.True(t, c.Session.LaunchHooks, "the plugin runs the hooks, not the folder")
@@ -55,7 +57,7 @@ func TestOpenCodeModuleInfo(t *testing.T) {
 	assert.Equal(t, harness.PhoneCaps{Input: true}, c.Session.Phone(), "a line goes in when idle; P4: no permission answer")
 
 	assert.True(t, has[harness.SessionAgent](h))
-	assert.False(t, has[harness.LLM](h))
+	assert.True(t, has[harness.LLM](h))
 	assert.True(t, has[harness.Feed](h))
 	assert.False(t, has[harness.PlanUsage](h))
 	assert.True(t, has[harness.Analytics](h))

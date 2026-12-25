@@ -23,12 +23,15 @@ type Script map[string]Step
 // Step is one answer: the text of both streams, then the exit code. Hang
 // writes them and never exits; a child process of its own hangs with it
 // (WaitHang, Hang.WaitGone). LeaveChild exits as scripted and leaves a child
-// that holds both streams open (WaitChildGone).
+// that holds both streams open (WaitChildGone). Exec becomes that command
+// (same pid, with the streams and the environment of the call) in place of an
+// exit: for a fake agent behind `opencode acp`, which the caller reaps.
 type Step struct {
 	Stdout, Stderr string
 	Exit           int
 	Hang           bool
 	LeaveChild     bool
+	Exec           []string
 }
 
 const (
@@ -70,6 +73,13 @@ echo $$ >&3
 		}
 		if step.Hang {
 			b.WriteString("wait\n")
+		}
+		if len(step.Exec) > 0 {
+			b.WriteString("exec")
+			for _, arg := range step.Exec {
+				b.WriteString(" " + quote(arg))
+			}
+			b.WriteString("\n")
 		}
 		fmt.Fprintf(&b, "exit %d ;;\n", step.Exit)
 	}

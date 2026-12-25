@@ -1,0 +1,396 @@
+package opencode
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/http"
+	"os"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"watchtower/internal/ai"
+	"watchtower/internal/aiconsent"
+	"watchtower/internal/config"
+	"watchtower/internal/digest"
+	"watchtower/internal/fsutil"
+	"watchtower/internal/harness"
+	"watchtower/internal/harness/acpkit"
+	"watchtower/internal/llmusage"
+	"watchtower/internal/logredact"
+	"watchtower/internal/providers"
+)
+
+// The LLM transport (spec 2026-12-13-opencode-harness-design): `opencode acp`
+// on Watchtower's own private config (writeCallConfig). A background call is
+// one process with one session and one prompt, killed with its process group
+// when the call returns; a chat can keep its own process (Client.KeepSession).
+// So a crash or a restart of this process loses only what ran, and the next
+// call starts anew.
+//
+// OpenCode stores every session, prompt included, in its own database in the
+// data folder, which the private config does not move. A session nobody can
+// go on with is deleted there, best effort (agent.end).
+
+// ownProvider is OpenCode's own provider, whose free models anybody gets.
+const ownProvider = "opencode/"
+
+// Waits; tests replace them.
+var (
+	// forgetContext bounds the delete of a session: it is the last thing of a
+	// call whose answer is ready.
+	forgetContext = func(ctx context.Context) (context.Context, context.CancelFunc) {
+		return context.WithTimeout(ctx, 2*time.Second)
+	}
+	// agentGrace is acpkit.Spec.Grace; 0 is the kit's default.
+	agentGrace time.Duration
+)
+
+// signIn remembers that a transport's owner is signed in, so that only the
+// first call asks the CLI. A "no" is not remembered: signing in is enough to
+// go on.
+type signIn struct{ ok atomic.Bool }
+
+// check is the auth or not-installed failure of a call that must not start.
+// An unknown state goes on: OpenCode then answers for itself.
+func (s *signIn) check(ctx context.Context, e harness.Env) error {
+	if s.ok.Load() {
+		return nil
+	}
+	state := setup{}.AuthStatus(ctx, e)
+	if err := ctx.Err(); err != nil {
+		return typeFailure(err)
+	}
+	switch state { //nolint:exhaustive // signed in and unknown go on
+	case harness.AuthSignedOut:
+		return failure(providers.Auth, errors.New(signInText)) //nolint:staticcheck // ST1005: a sentence for the owner
+	case harness.AuthNotInstalled:
+		return errNoBinary()
+	}
+	s.ok.Store(true)
+	return nil
+}
+
+func errNoBinary() error {
+	return failure(providers.Transport, errors.New("OpenCode 2 was not found: install it or set its path in Settings"))
+}
+
+// turnRequest is one call.
+type turnRequest struct {
+	env     harness.Env
+	signIn  *signIn
+	base    []string // the environment to start from; nil = this process's
+	model   string   // "provider/model#variant"; "" = OpenCode's default
+	system  string
+	user    string
+	images  []string
+	mcp     []acpkit.MCPServer
+	gate    acpkit.PermissionGate
+	workDir string // where the agent's empty folder goes; "" = the temp folder
+}
+
+// turnResult is what is known of a turn, also of a failed one.
+type turnResult struct {
+	prompted bool   // the prompt was sent: the turn counts
+	model    string // the one OpenCode named for the session
+	tokens   *llmusage.Tokens
+	cost     *float64
+}
+
+// agent is one OpenCode process with one session. It serves one call, or one
+// chat (Client.KeepSession), never two.
+type agent struct {
+	conn    *acpkit.Conn
+	session *acpkit.Session
+	cost    float64  // of the session so far
+	consent []string // the origin its process was started for
+	release func()
+}
+
+// open starts an agent for r. Every way to refuse a call before it costs
+// anything is here: the caller has sent no prompt when it fails.
+func open(ctx context.Context, r turnRequest) (_ *agent, err error) {
+	if err := ctx.Err(); err != nil {
+		return nil, typeFailure(err)
+	}
+	if err := r.signIn.check(ctx, r.env); err != nil {
+		return nil, err
+	}
+	bin := setup{}.binary(ctx, r.env)
+	if err := ctx.Err(); err != nil {
+		return nil, typeFailure(err)
+	}
+	if bin == "" {
+		return nil, errNoBinary()
+	}
+	configDir, err := writeCallConfig(r.env, r.gate != nil)
+	if err != nil {
+		return nil, err
+	}
+	base := r.base
+	if base == nil {
+		base = os.Environ()
+	}
+	dir, remove, err := emptyDir(r.workDir)
+	if err != nil {
+		return nil, typeFailure(fmt.Errorf("creating the call's folder: %w", err))
+	}
+	// The process may outlive ctx: a cancelled turn is still to be deleted,
+	// and a chat's process waits for the next one. ctx ends only the start.
+	life, kill := context.WithCancel(context.WithoutCancel(ctx))
+	a := &agent{consent: aiconsent.ChildEnv(ctx), release: func() { kill(); remove() }}
+	defer func() {
+		if err != nil {
+			a.end(ctx)
+		}
+	}()
+	started := context.AfterFunc(ctx, kill)
+	a.conn, err = acpkit.Start(life, acpkit.Spec{
+		Argv: []string{bin, "acp"}, Env: callEnv(ctx, base, bin, configDir), Dir: dir,
+		MCPServers: r.mcp, Gate: r.gate, Grace: agentGrace,
+	})
+	started()
+	if ctx.Err() != nil {
+		return nil, typeFailure(ctx.Err())
+	}
+	if err != nil {
+		return nil, typeFailure(err)
+	}
+	model, variant := splitModel(r.model)
+	opts := map[string]string{}
+	if model != "" {
+		opts["model"] = model
+	}
+	if variant != "" {
+		opts["effort"] = variant
+	}
+	a.session, err = a.conn.NewSession(ctx, dir, nil, opts)
+	if err != nil {
+		return nil, typeFailure(err)
+	}
+	return a, modelRefusal(model, a.session.Model)
+}
+
+// modelRefusal is why the session's model may not answer. OpenCode falls back
+// to its own free models when no provider reaches it, and Watchtower's prompts
+// go to one only when the owner named it.
+func modelRefusal(asked, got string) error {
+	switch {
+	case got == "" || asked != "" && asked != got:
+		return failure(providers.Model, errors.New("OpenCode did not say that it uses the chosen model, so nothing was sent to it"))
+	case asked == "" && strings.HasPrefix(got, ownProvider):
+		return failure(providers.Auth, errors.New(signInText+". Only OpenCode's own free models are here for Watchtower, "+ //nolint:staticcheck // ST1005: sentences for the owner
+			"and it uses one only when you choose it in Settings. "+configOnlyText))
+	}
+	return nil
+}
+
+// prompt runs one turn and sends its answer to out, which stays open.
+func (a *agent) prompt(ctx context.Context, blocks []acpkit.ContentBlock, out chan<- ai.StreamChunk) (turnResult, error) {
+	res := turnResult{prompted: true, model: a.session.Model}
+	answer, err := a.session.Prompt(ctx, blocks, out)
+	res.tokens = readUsage(answer.Usage)
+	// ACP counts the cost over the session, a row is one turn. The captures
+	// have only 0, so that OpenCode counts so too is not proved.
+	if total := readCost(answer.UsageUpdate); total != nil {
+		turn := max(*total-a.cost, 0)
+		a.cost, res.cost = *total, &turn
+	}
+	if err != nil {
+		return res, typeFailure(err)
+	}
+	return res, stopError(answer.StopReason)
+}
+
+// end is the last of the agent: it asks OpenCode to delete the session with
+// what it stored of it, then kills the process group. A delete that OpenCode
+// does not offer, refuses or does not answer changes nothing: the session
+// stays in its database, as it does when this process dies before this point.
+func (a *agent) end(ctx context.Context) {
+	if a.conn != nil {
+		if a.session != nil && a.conn.Alive() {
+			ctx, cancel := forgetContext(context.WithoutCancel(ctx))
+			_ = a.session.Delete(ctx)
+			cancel()
+		}
+		_ = a.conn.Close()
+	}
+	a.release()
+}
+
+// stopError is the failure of a turn that ended with a reason other than its
+// own end; the kit reports those without an error.
+func stopError(reason string) error {
+	category := providers.InvalidOutput
+	switch reason {
+	case "end_turn":
+		return nil
+	case "cancelled": // also after a refused permission (capture L0-9)
+		category = providers.Cancelled
+	case "refusal":
+		category = providers.Policy
+	}
+	return failure(category, logredact.Errorf("OpenCode stopped before the end of its answer: %s", logredact.Text(reason)))
+}
+
+// promptBlocks is the prompt: the system prompt ahead of the request, since
+// ACP has no place of its own for it, then the images. The text never starts
+// with "/", which names one of OpenCode's own commands.
+func promptBlocks(system, user string, images []string) ([]acpkit.ContentBlock, error) {
+	text := "Request:\n\n" + user
+	if system != "" {
+		text = "Instructions:\n\n" + system + "\n\n" + text
+	}
+	blocks := []acpkit.ContentBlock{{Text: text}}
+	for _, path := range images {
+		if err := digest.CheckImageFile(path); err != nil {
+			return nil, failure(providers.Capability, err)
+		}
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return nil, failure(providers.Capability, fmt.Errorf("reading the image: %w", err))
+		}
+		mime := http.DetectContentType(data)
+		if !strings.HasPrefix(mime, "image/") {
+			return nil, failure(providers.Capability, errors.New("the attached file is no image OpenCode can read"))
+		}
+		blocks = append(blocks, acpkit.ContentBlock{Data: data, MIMEType: mime})
+	}
+	return blocks, nil
+}
+
+// answer collects a turn's text.
+type answer struct {
+	all   strings.Builder // everything, for the estimate
+	last  strings.Builder // since the last tool step: the final answer
+	tools bool            // a tool step ran
+}
+
+func (a *answer) add(c ai.StreamChunk) {
+	if c.ToolBoundary {
+		a.last.Reset()
+	}
+	a.tools = a.tools || c.Tool != nil || c.ToolBoundary
+	a.all.WriteString(c.Text)
+	a.last.WriteString(c.Text)
+}
+
+// stream is prompt with each chunk given to each.
+func (a *agent) stream(ctx context.Context, blocks []acpkit.ContentBlock, each func(ai.StreamChunk)) (turnResult, error) {
+	chunks := make(chan ai.StreamChunk)
+	var reader sync.WaitGroup
+	reader.Go(func() {
+		for c := range chunks {
+			each(c)
+		}
+	})
+	res, err := a.prompt(ctx, blocks, chunks)
+	close(chunks)
+	reader.Wait()
+	return res, err
+}
+
+// oneShot is one whole call on an agent of its own. The row and the host's
+// note come before the delete, so a slow one costs neither.
+func oneShot(ctx context.Context, r turnRequest, toolsAreAnAnswer bool, each func(ai.StreamChunk)) (string, turnResult, llmusage.Tokens, error) {
+	start := time.Now()
+	blocks, err := promptBlocks(r.system, r.user, r.images)
+	if err != nil {
+		return settle(ctx, r, start, turnResult{}, &answer{}, toolsAreAnAnswer, err)
+	}
+	a, err := open(ctx, r)
+	if err != nil {
+		return settle(ctx, r, start, turnResult{}, &answer{}, toolsAreAnAnswer, err)
+	}
+	defer a.end(ctx)
+	return a.turn(ctx, r, start, blocks, toolsAreAnAnswer, each)
+}
+
+// turn is one settled turn on a.
+func (a *agent) turn(ctx context.Context, r turnRequest, start time.Time, blocks []acpkit.ContentBlock, toolsAreAnAnswer bool, each func(ai.StreamChunk)) (string, turnResult, llmusage.Tokens, error) {
+	var got answer
+	res, err := a.stream(ctx, blocks, func(c ai.StreamChunk) {
+		got.add(c)
+		each(c)
+	})
+	return settle(ctx, r, start, res, &got, toolsAreAnAnswer, err)
+}
+
+// settle ends every call, also one that never reached a model: the final
+// text, the host's status, the ledger row, the error for the caller.
+// toolsAreAnAnswer: a turn that shows only tool steps is no empty one. The host
+// is told before the row is written, so a slow write past the call's deadline
+// does not make a refusal look cut.
+func settle(ctx context.Context, r turnRequest, start time.Time, res turnResult, got *answer, toolsAreAnAnswer bool, err error) (string, turnResult, llmusage.Tokens, error) {
+	text := strings.TrimSpace(got.last.String())
+	if err == nil && text == "" && (!toolsAreAnAnswer || !got.tools) {
+		err = failure(providers.InvalidOutput, errors.New("OpenCode returned an empty result"))
+	}
+	if err == nil {
+		providers.NoteHostOutcome(string(ID), nil)
+	} else {
+		providers.NoteHostCall(ctx, string(ID), err)
+	}
+	tokens := recordTurn(ctx, start, res, r.system+r.user, got.all.String(), err == nil)
+	if err != nil {
+		return "", res, tokens, providers.ContextFailure(string(ID), ctx, err)
+	}
+	return text, res, tokens, nil
+}
+
+// Generator is OpenCode for the background pipelines: no tools of ours and no
+// sessions.
+type Generator struct {
+	env           harness.Env
+	signIn        signIn
+	light, strong string
+}
+
+// NewGenerator is a Generator on cfg's binary and workspace. It asks OpenCode
+// nothing yet; the first call checks the sign-in.
+func NewGenerator(light, strong string, cfg *config.Config) *Generator {
+	return &Generator{env: harness.Env{Config: cfg}, light: light, strong: strong}
+}
+
+func (g *Generator) request(ctx context.Context, system, user string) turnRequest {
+	model := g.strong
+	if digest.TierForContext(ctx) == digest.TierLight {
+		model = g.light
+	}
+	return turnRequest{env: g.env, signIn: &g.signIn, model: model, system: system, user: user}
+}
+
+// Generate implements digest.Generator. The call's session is gone after it,
+// so the session id is empty.
+func (g *Generator) Generate(ctx context.Context, systemPrompt, userMessage, _ string) (string, *digest.Usage, string, error) {
+	text, usage, err := generate(ctx, g.request(ctx, systemPrompt, userMessage))
+	return text, usage, "", err
+}
+
+// GenerateWithImage is Generate with one image, with the call's folder under
+// the digest.WithWorkDir root.
+func (g *Generator) GenerateWithImage(ctx context.Context, systemPrompt, userMessage, imagePath, _ string) (string, *digest.Usage, error) {
+	root, ok := digest.WorkDirFromContext(ctx)
+	if !ok {
+		return "", nil, errors.New("image call without a work directory (digest.WithWorkDir)")
+	}
+	if err := fsutil.MakePrivateDir(root); err != nil {
+		return "", nil, fmt.Errorf("creating the media work root: %w", err)
+	}
+	r := g.request(ctx, systemPrompt, userMessage)
+	r.images, r.workDir = []string{imagePath}, root
+	return generate(ctx, r)
+}
+
+func generate(ctx context.Context, r turnRequest) (string, *digest.Usage, error) {
+	text, res, tokens, err := oneShot(ctx, r, false, func(ai.StreamChunk) {})
+	if err != nil {
+		return "", nil, err
+	}
+	return text, &digest.Usage{Model: res.model, Tokens: tokens}, nil
+}
+
+// InvocationProfile identifies text generation as an isolated batch call.
+func (g *Generator) InvocationProfile() providers.InvocationProfile { return providers.BatchText }

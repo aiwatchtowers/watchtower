@@ -357,7 +357,6 @@ func TestHubWatchmanHandOver_Refusals(t *testing.T) {
 	wantOutcome(t, out, wire.StatusFailed, reasonNotFound)
 	// OpenCode: not to be taken yet, and that refusal comes before the one of
 	// a plugin that did not report since the launch.
-	opencodetest.KnownProvider(t)
 	silent := e.agentSession()
 	e.exec(`UPDATE terminal_sessions SET kind = 'opencode' WHERE id = ?`, silent)
 	out = e.act("watchman_hand_over", silent, goalOf(0, 0))

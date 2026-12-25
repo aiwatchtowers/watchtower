@@ -25,7 +25,6 @@ import (
 	"watchtower/internal/devpack"
 	"watchtower/internal/harness"
 	"watchtower/internal/harness/opencode"
-	"watchtower/internal/harness/opencode/opencodetest"
 	"watchtower/internal/hub/actions/handlers"
 	"watchtower/internal/providers/caps"
 	"watchtower/internal/sessionhost"
@@ -37,7 +36,6 @@ import (
 // environment, and stays up. The owner's config folder is a temp one.
 func (w *world) preparedDeps() Deps {
 	w.t.Helper()
-	opencodetest.KnownProvider(w.t)
 	home := w.t.TempDir()
 	w.t.Setenv("HOME", home)
 	w.t.Setenv("XDG_CONFIG_HOME", "")
@@ -758,12 +756,30 @@ func TestOpenCodeReopenKeepsTheLiveRun(t *testing.T) {
 	assert.False(t, silent)
 }
 
-// The provider policy is asked before anything else: until OpenCode is a
-// known AI provider a start of it is refused, and no row or file is made.
+// The provider policy is asked before anything else: a start of an agent that
+// is no known AI provider is refused, and no row or file is made.
 func TestStartRefusesAnUnknownProvider(t *testing.T) {
 	w := newWorld(t)
 	d := w.preparedDeps()
-	caps.SetRegistryView(caps.RegistryView{}) // preparedDeps' cleanup puts the registry's back
+	t.Cleanup(func() { // the view internal/harness installs
+		caps.SetRegistryView(caps.RegistryView{
+			IDs: func() (ids []string) {
+				for _, h := range harness.With[harness.LLM]() {
+					ids = append(ids, string(h.ID()))
+				}
+				return ids
+			},
+			Row: func(id string) (caps.Capabilities, bool) {
+				for _, h := range harness.With[harness.LLM]() {
+					if string(h.ID()) == id {
+						return h.Caps().LLM, true
+					}
+				}
+				return caps.Capabilities{}, false
+			},
+		})
+	})
+	caps.SetRegistryView(caps.RegistryView{})
 	_, err := Begin(context.Background(), d, handlers.StartRequest{Workbench: w.wb, Target: ptr(w.target("Ship it")), Place: "folder"})
 	require.EqualError(t, err, `unknown AI provider "opencode"`)
 	assert.NoDirExists(t, filepath.Join(filepath.Dir(w.dbPath), "sessions"))

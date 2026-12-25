@@ -24,7 +24,6 @@ import (
 	"watchtower/internal/fsutil"
 	"watchtower/internal/gitbin"
 	"watchtower/internal/harness/codex"
-	"watchtower/internal/harness/opencode/opencodetest"
 	"watchtower/internal/sessionstart"
 	"watchtower/internal/workbenchcheck"
 	"watchtower/internal/workbenchgit"
@@ -363,7 +362,6 @@ func TestSpareCodexTrustFailureLeavesItUnmarkedUntilTheNextPrep(t *testing.T) {
 // OpenCode's plugin runs its hooks: a new worktree for it needs nothing of
 // Codex's, on either install path, though Codex is there.
 func TestWorktreeForOpenCodeInstallsNothingOfCodex(t *testing.T) {
-	opencodetest.KnownProvider(t)
 	f := newWorktreeFixture(t)
 	useFakeCmdCodex(t)
 	started := 0

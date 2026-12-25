@@ -104,3 +104,4 @@ No interactive route works headless (`auth login --method key --answer ...` reje
 - Signed-in `auth list` shape for a real OAuth/subscription connection (the bogus-key shape is `type:"credential",method:"key"`; OAuth/`external` connections may use another `type`).
 - Real `provider.rate-limit` / `provider.quota` (paid) payloads and `retry-after` data.
 - Real-model tool/permission behaviour on a paid model (the local Ollama model exercised all hooks); 200-message export latency (only 11 messages measured).
+- Inferred, not captured (2026-12-25, for Watchtower's own AI calls): that a provider key in the environment and a local Ollama work under `opencode acp` with a private `OPENCODE_CONFIG_DIR`; that `usage_update.cost.amount` counts over the session; that `session/delete` removes the prompt from `opencode.db`; a `{"action":"*","resource":"*","effect":"ask"}` rule.

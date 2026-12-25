@@ -1,6 +1,7 @@
 package acpkit
 
 import (
+	"errors"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -178,4 +179,97 @@ func TestACPKitOptionsOnCapture(t *testing.T) {
 			t.Errorf("options set: %q", set)
 		}
 	})
+}
+
+// The session's model is the one asked for, else the agent's own.
+func TestACPKitSessionModel(t *testing.T) {
+	for name, tc := range map[string]struct {
+		opts map[string]string
+		want string
+	}{
+		"the agent's default": {nil, "small"},
+		"the one asked for":   {map[string]string{"model": "big"}, "big"},
+		"asked for already":   {map[string]string{"model": "small"}, "small"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s, err := start(t, newWatch(t), "ok").NewSession(t.Context(), "/", nil, tc.opts)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if s.Model != tc.want {
+				t.Errorf("Model = %q, want %q", s.Model, tc.want)
+			}
+		})
+	}
+}
+
+func TestACPKitDeleteSession(t *testing.T) {
+	open := func(t *testing.T, w *watch, scenario string) (*Conn, *Session) {
+		t.Helper()
+		c := start(t, w, scenario)
+		s, err := c.NewSession(t.Context(), "/", nil, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return c, s
+	}
+	t.Run("asked by its id", func(t *testing.T) {
+		w := newWatch(t)
+		_, s := open(t, w, "deletes")
+		if err := s.Delete(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		if line := w.until("session/delete"); !strings.Contains(line, `"sessionId":"s"`) {
+			t.Errorf("sent %s", line)
+		}
+	})
+	t.Run("not advertised, not asked", func(t *testing.T) {
+		w := newWatch(t)
+		c, s := open(t, w, "ok")
+		wantCategory(t, s.Delete(t.Context()), providers.Capability)
+		_ = c.Close()
+		for _, line := range w.gone() {
+			if strings.Contains(line, "session/delete") {
+				t.Errorf("sent %s", line)
+			}
+		}
+	})
+	t.Run("the agent answers with an error, and stays usable", func(t *testing.T) {
+		w := newWatch(t)
+		c, s := open(t, w, "deleteerror")
+		var rpc *RPCError
+		if err := s.Delete(t.Context()); !errors.As(err, &rpc) || rpc.Code != -32603 {
+			t.Errorf("Delete = %v, want the agent's error", err)
+		}
+		if _, err := c.NewSession(t.Context(), "/", nil, nil); err != nil {
+			t.Errorf("the next session: %v", err)
+		}
+	})
+	t.Run("the agent dies of it", func(t *testing.T) {
+		w := newWatch(t)
+		_, s := open(t, w, "deletecrash")
+		if err := s.Delete(t.Context()); !errors.Is(err, ErrCrashed) {
+			t.Errorf("Delete = %v, want ErrCrashed", err)
+		}
+		w.gone()
+	})
+}
+
+// Alive tells a caller that keeps a Conn between turns when to replace it.
+func TestACPKitAlive(t *testing.T) {
+	w := newWatch(t)
+	c := start(t, w, "deletecrash")
+	s, err := c.NewSession(t.Context(), "/", nil, nil)
+	if err != nil || !c.Alive() {
+		t.Fatalf("NewSession: %v, alive %v", err, c.Alive())
+	}
+	_ = s.Delete(t.Context()) // the agent dies of it
+	if c.Alive() {
+		t.Error("alive after its agent died")
+	}
+	closed := start(t, newWatch(t), "ok")
+	_ = closed.Close()
+	if closed.Alive() {
+		t.Error("alive after Close")
+	}
 }

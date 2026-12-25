@@ -28,6 +28,10 @@ type MCPServer struct {
 // Session is one conversation inside an agent process.
 type Session struct {
 	ID string
+	// Model is the value of the agent's model option once NewSession is
+	// done: the one asked for, else the agent's own default. "" when the
+	// agent offers no model option.
+	Model string
 
 	conn *Conn
 }
@@ -38,8 +42,8 @@ type Session struct {
 // an http server for an agent that takes none. The model is set before the
 // other options, because it decides which of them exist.
 //
-// The agent keeps a session whose options failed, and there is no way to
-// drop it: after an error the caller closes the Conn.
+// The agent keeps a session whose options failed (nothing was prompted in it):
+// after an error the caller closes the Conn.
 func (c *Conn) NewSession(ctx context.Context, cwd string, mcp []MCPServer, opts map[string]string) (*Session, error) {
 	servers, err := c.mcpServers(mcp)
 	if err != nil {
@@ -53,10 +57,24 @@ func (c *Conn) NewSession(ctx context.Context, cwd string, mcp []MCPServer, opts
 	if err := json.Unmarshal(raw, &res); err != nil || res.SessionId == "" {
 		return nil, c.badAnswer(acp.AgentMethodSessionNew, raw)
 	}
-	if err := c.setOptions(ctx, res.SessionId, res.ConfigOptions, opts); err != nil {
+	offered, err := c.setOptions(ctx, res.SessionId, res.ConfigOptions, opts)
+	if err != nil {
 		return nil, err
 	}
-	return &Session{ID: string(res.SessionId), conn: c}, nil
+	return &Session{ID: string(res.SessionId), Model: currentModel(offered), conn: c}, nil
+}
+
+// Delete asks the agent to forget the session and what it stored of it. An
+// agent that does not advertise session/delete is not asked: that is a
+// Capability error, as a refusal is an *RPCError and a lost agent ErrCrashed.
+// nil says only that the agent answered yes. No Prompt of the session may run,
+// and none may follow.
+func (s *Session) Delete(ctx context.Context) error {
+	if !s.conn.deletes {
+		return capabilityError("the agent does not offer %s", acp.AgentMethodSessionDelete)
+	}
+	_, err := s.conn.call(ctx, acp.AgentMethodSessionDelete, acp.DeleteSessionRequest{SessionId: acp.SessionId(s.ID)})
+	return err
 }
 
 func (c *Conn) mcpServers(own []MCPServer) ([]acp.McpServer, error) {
@@ -104,18 +122,18 @@ func (c *Conn) addMCPSecrets(s MCPServer) {
 }
 
 // setOptions sets want one by one. Each answer carries the options as they
-// are now: a new model brings its own.
-func (c *Conn) setOptions(ctx context.Context, id acp.SessionId, offered []acp.SessionConfigOption, want map[string]string) error {
+// are now: a new model brings its own. It returns the last ones.
+func (c *Conn) setOptions(ctx context.Context, id acp.SessionId, offered []acp.SessionConfigOption, want map[string]string) ([]acp.SessionConfigOption, error) {
 	left := maps.Clone(want)
 	for len(left) > 0 {
 		o := nextOption(offered, left)
 		if o == nil {
-			return capabilityError("the agent has no option %q", slices.Sorted(maps.Keys(left)))
+			return nil, capabilityError("the agent has no option %q", slices.Sorted(maps.Keys(left)))
 		}
 		value := left[string(o.Id)]
 		delete(left, string(o.Id))
 		if !offers(o.Options, value) {
-			return valueError(o, "has no value %q", value)
+			return nil, valueError(o, "has no value %q", value)
 		}
 		if string(o.CurrentValue) == value {
 			continue
@@ -124,24 +142,33 @@ func (c *Conn) setOptions(ctx context.Context, id acp.SessionId, offered []acp.S
 			ValueId: &acp.SetSessionConfigOptionValueId{SessionId: id, ConfigId: o.Id, Value: acp.SessionConfigValueId(value)},
 		})
 		if err != nil {
-			return err
+			return nil, err
 		}
 		var res acp.SetSessionConfigOptionResponse
 		if err := json.Unmarshal(raw, &res); err != nil || len(res.ConfigOptions) == 0 {
-			return c.badAnswer(acp.AgentMethodSessionSetConfigOption, raw)
+			return nil, c.badAnswer(acp.AgentMethodSessionSetConfigOption, raw)
 		}
 		offered = res.ConfigOptions
 	}
 	for _, name := range slices.Sorted(maps.Keys(want)) {
 		o := nextOption(offered, map[string]string{name: want[name]})
 		if o == nil {
-			return capabilityError("the agent dropped the option %q", name)
+			return nil, capabilityError("the agent dropped the option %q", name)
 		}
 		if string(o.CurrentValue) != want[name] {
-			return valueError(o, "did not take the value %q", want[name])
+			return nil, valueError(o, "did not take the value %q", want[name])
 		}
 	}
-	return nil
+	return offered, nil
+}
+
+func currentModel(offered []acp.SessionConfigOption) string {
+	for _, o := range offered {
+		if o.Select != nil && isModel(o.Select) {
+			return string(o.Select.CurrentValue)
+		}
+	}
+	return ""
 }
 
 // nextOption is the offered option to set next: the model, else the first in

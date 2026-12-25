@@ -294,13 +294,23 @@ func callContext(ctx context.Context) (context.Context, context.CancelFunc) {
 // config is picked up, with the tool folders ahead of PATH: an npm install
 // starts through `node`.
 func run(ctx context.Context, bin string, args ...string) ([]byte, error) {
+	return runEnv(ctx, append(os.Environ(), "PATH="+childPATH(bin)), bin, args...)
+}
+
+// childPATH is the PATH an `opencode` at bin runs with.
+func childPATH(bin string) string {
+	home, _ := os.UserHomeDir()
+	dirs := append([]string{filepath.Dir(bin)}, searchDirs(os.Getenv("PATH"), home)...)
+	return strings.Join(dirs, string(filepath.ListSeparator))
+}
+
+// runEnv is run with exactly env.
+func runEnv(ctx context.Context, env []string, bin string, args ...string) ([]byte, error) {
 	ctx, cancel := callContext(ctx)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, bin, args...)
 	cmd.Dir = os.TempDir()
-	home, _ := os.UserHomeDir()
-	dirs := append([]string{filepath.Dir(bin)}, searchDirs(os.Getenv("PATH"), home)...)
-	cmd.Env = append(os.Environ(), "PATH="+strings.Join(dirs, string(filepath.ListSeparator)))
+	cmd.Env = env
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.Cancel = func() error { return killGroup(cmd) }
 	cmd.WaitDelay = pipeGraceOf(ctx)

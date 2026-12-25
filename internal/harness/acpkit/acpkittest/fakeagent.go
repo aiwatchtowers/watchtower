@@ -264,7 +264,7 @@ func (a *fakeAgent) options() string {
 // oddities are the words that has asks for, all of them: a scenario with
 // another word is a typo, and fails at once.
 var oddities = []string{
-	"ok", "boolid", "burst", "child", "closesstdout", "cutoff", "deaf", "dies", "dropsmode", "endless", "eof",
+	"ok", "boolid", "burst", "child", "closesstdout", "cutoff", "deaf", "deletecrash", "deleteerror", "deletes", "dies", "dropsmode", "endless", "eof",
 	"escaped", "garbage", "grandchild", "hangsup", "hasty", "intrusive", "lastanswer", "lasterror", "noanswer",
 	"nofiles", "nohttp", "noimage", "nooptions", "noresult", "notrpc", "nullid", "nulloptions", "oddid",
 	"respelled", "rpcerror", "silent", "silentsession", "stderr", "stuckoptions", "talkative", "v2",
@@ -309,6 +309,8 @@ func runAgent(scenario string) {
 			a.newSession(m)
 		case "session/prompt":
 			a.prompt(m)
+		case "session/delete":
+			a.deleteSession(m)
 		case "session/set_config_option":
 			for name, options := range map[string]string{"noanswer": `{}`, "nulloptions": `{"configOptions":null}`, "nooptions": `{"configOptions":[]}`} {
 				if a.has(name) {
@@ -364,11 +366,26 @@ func (a *fakeAgent) initialize(m inbound) {
 		os.Stdout.Close()
 		outlive()
 	default:
-		a.send(`{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":1,"agentCapabilities":{"mcpCapabilities":{"http":%t},"promptCapabilities":{"image":%t,"embeddedContext":%t}}}}`,
+		deletes := ""
+		if a.has("deletes") || a.has("deleteerror") || a.has("deletecrash") {
+			deletes = `"sessionCapabilities":{"delete":{}},`
+		}
+		a.send(`{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":1,"agentCapabilities":{`+deletes+`"mcpCapabilities":{"http":%t},"promptCapabilities":{"image":%t,"embeddedContext":%t}}}}`,
 			m.ID, !a.has("nohttp"), !a.has("noimage"), !a.has("nofiles"))
 	}
 	if a.has("deaf") {
 		outlive()
+	}
+}
+
+func (a *fakeAgent) deleteSession(m inbound) {
+	switch {
+	case a.has("deletecrash"):
+		os.Exit(3)
+	case a.has("deleteerror"):
+		a.send(`{"jsonrpc":"2.0","id":%s,"error":{"code":-32603,"message":"database is locked"}}`, m.ID)
+	default:
+		a.send(`{"jsonrpc":"2.0","id":%s,"result":{}}`, m.ID)
 	}
 }
 

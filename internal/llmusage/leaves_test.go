@@ -21,7 +21,7 @@ import (
 // a same-package record* helper that does). A function that runs claude or
 // codex for a model answer never belongs here: it records.
 var knownNonLLMExec = map[string]string{
-	"acpkit.(*Conn).spawn":               "starts a harness module's ACP agent and runs no turn itself; recording a turn's usage is owed by the module's LLM facet (OpenCode: task L1)",
+	"acpkit.(*Conn).spawn":               "starts a harness module's ACP agent and runs no turn itself; the module's LLM facet records each turn (opencode.recordTurn, TestOpenCodeLLMUSAGE01_EachTurnRecordsOnce)",
 	"hub.(*tuneRunner).command":          "spawns the daemon's own `watchtower ai query --persist --compose inbox_tuning` child for a phone Tune turn; the child records its model call itself (ai query's usage), so the hub records nothing (no double count)",
 	"cmd.execCheckinSpawner":             "spawns the daemon's own `watchtower ai query --checkin` child for a Watchman check-in; the child records its model call itself (purpose watchman.checkin), so the spawner records nothing (no double count)",
 	"agentfiles.WorktreeRoots":           "git worktree list",
@@ -62,7 +62,7 @@ var knownNonLLMExec = map[string]string{
 	"codex.loginShellPATH":               "login shell `echo $PATH`",
 	"codex.loginShellWhich":              "login shell `which codex`",
 	"codex.appServerProcess":             "codex app-server for hook trust and quota reads, no model call",
-	"opencode.run":                       "opencode --version, auth list and models (sign-in state) and the login shell's PATH and environment, no model call",
+	"opencode.runEnv":                    "opencode --version, auth list and models (sign-in state, the Settings model list) and the login shell's PATH and environment, no model call",
 	"opencode.runExport":                 "opencode session export: prints a stored chat for the session feed, no model call",
 	"daemon.runPSLocaleIndependent":      "ps -p",
 	"externalmcp.stdioTransport":         "starts an owner Quick Connection's MCP server (a tool server, not an LLM) to list its tools",

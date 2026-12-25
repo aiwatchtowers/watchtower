@@ -15,6 +15,8 @@ import (
 // Values of the string fields.
 const (
 	ToolsNone = "none"
+	// ToolsWatchtower is the watchtower tools alone.
+	ToolsWatchtower = "watchtower"
 	// ToolsWithConnections is the watchtower tools plus the owner's Quick
 	// Connections.
 	ToolsWithConnections = "watchtower+quick_connections"

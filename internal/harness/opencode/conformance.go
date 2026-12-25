@@ -1,5 +1,35 @@
 package opencode
 
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+
+	"watchtower/internal/harness/acpkit"
+)
+
+// ReplayFailure is the error a call returns for OpenCode's recorded JSON-RPC
+// error answer (conformance.FailureReplayer). auth is a capture; quota has the
+// captured type and text of an event (L0-1), overload and rate-limit a
+// documented type, all three in the shape of the captured answer: how ACP
+// carries them was not captured.
+func (module) ReplayFailure(recorded []byte) error {
+	var line struct {
+		Error *struct {
+			Code    int             `json:"code"`
+			Message string          `json:"message"`
+			Data    json.RawMessage `json:"data"`
+		} `json:"error"`
+	}
+	if err := json.Unmarshal(bytes.TrimSpace(recorded), &line); err != nil {
+		return err
+	}
+	if line.Error == nil {
+		return errors.New("opencode: the recorded answer is no error")
+	}
+	return typeFailure(&acpkit.RPCError{Code: line.Error.Code, Message: line.Error.Message, Data: line.Error.Data})
+}
+
 // unsupported are the conformance cells OpenCode cannot pass, with why.
 var unsupported = map[string]string{
 	"planusage/buckets":                     "OpenCode has no plan limits of its own: each provider it is signed in to enforces its own, and OpenCode reports none",
