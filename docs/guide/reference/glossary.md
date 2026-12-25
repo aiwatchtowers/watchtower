@@ -22,11 +22,11 @@ Terms the guide uses, in alphabetical order. Each links to the page that explain
 - **Proposal** — a write the assistant suggests and applies only after you approve it (unless you set that tool to run without approval). See [Chats](../features/ai-chat.md).
 - **Quick Connection** — an external tool server you add so the assistant can read from it. See [Quick Connections](../features/quick-connections.md).
 - **Recipe** — the file that defines an automation: a header, a permission list and a short script. See [Automations](../features/automations.md).
-- **Session** — one Claude Code, Codex or GitHub Copilot agent running in a workbench's folder. See [Sessions](../features/workbench/sessions.md).
+- **Session** — one Claude Code, Codex, OpenCode or GitHub Copilot agent running in a workbench's folder. See [Sessions](../features/workbench/sessions.md).
 - **Skill** — a reusable instruction sheet that teaches the assistant a kind of task. Manage them in **Settings** → **Profile**. See [Settings](settings.md).
 - **Source** — a connected service Watchtower reads: Slack, Google, mail, Jira, Linear, calendars. See [Sources and accounts](../concepts/sources-and-accounts.md).
 - **Target** — a concrete to-do with an owner and a deadline. In a workbench, targets are the cards on the board. See [Targets](../features/targets.md).
 - **Track** — one line of work that needs your eye (a request, decision or follow-up), mined from Slack digests. See [Tracks](../features/tracks.md).
 - **Trust** — per tool, whether the assistant's write waits for your approval or applies at once. See [Settings](settings.md).
-- **Workbench** — a folder-bound board where Claude Code, Codex or GitHub Copilot works your targets. See [Workbench](../features/workbench/README.md).
+- **Workbench** — a folder-bound board where Claude Code, Codex, OpenCode or GitHub Copilot works your targets. See [Workbench](../features/workbench/README.md).
 - **Worktree** — a separate git checkout a session can work in, so parallel agents do not collide. See [Worktrees and cleanup](../features/workbench/worktrees-and-cleanup.md).

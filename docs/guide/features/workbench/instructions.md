@@ -1,6 +1,6 @@
 # Your instructions
 
-Your instructions are standing directions you write once ("answer me in English", "test only what you touched") and every agent in a workbench, and the AI chat, follows. They work the same for Claude Code, Codex and GitHub Copilot.
+Your instructions are standing directions you write once ("answer me in English", "test only what you touched") and every agent in a workbench, and the AI chat, follows. They work the same for Claude Code, Codex and GitHub Copilot. An OpenCode session gets your target procedure, but not your session instructions.
 
 ## Why use it
 

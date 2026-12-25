@@ -31,7 +31,7 @@ A session that was running when Watchtower updated keeps the old ask tools, whic
 4. **Session not running:** press **Resume** or **Restart**. The agent reads the answer when it starts.
 5. **Green dot only, or an orange install icon:** open the **…** menu in the workbench's title row and choose **Repair install**; it only adds what is missing. **Re-run Setup** brings an older folder fully up to date.
 6. **Working that never changes:** you may have interrupted the agent with Esc or Ctrl+C. That reports nothing, so send a prompt.
-7. **"Claude Code was not found …" "Codex was not found …" or "GitHub Copilot CLI was not found …":** see [The Claude or Codex tool is not found or not signed in](ai-tool-not-found-or-not-signed-in.md).
+7. **"Claude Code was not found …" "Codex was not found …", "OpenCode 2 is needed …" or "GitHub Copilot CLI was not found …":** see [The Claude or Codex tool is not found or not signed in](ai-tool-not-found-or-not-signed-in.md).
 8. A Codex session with no state: **Repair install**, then start a new session.
 9. **"verdict: required for a review":** press **Restart** on the session, or in Claude Code type `/mcp` to reconnect. Your answer is kept, and the agent reads it then.
 

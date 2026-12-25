@@ -78,6 +78,7 @@ Per-feature notes — architecture, contracts, dual paths, v1 limits — live in
 - Model & Provider Registry — `model-provider-registry.md`
 - Adding a harness (LLM transport or session agent) — `adding-a-harness.md`
 - GitHub Copilot — an LLM provider and a workbench session agent — `copilot-harness.md`
+- OpenCode — an LLM provider and a workbench session agent — `opencode-harness.md`
 - Menu-Bar Tray + Daemon Lifecycle + CLI Binary Store — `tray-daemon-lifecycle.md`
 - Database compaction at launch — `db-compact.md`
 - Database encryption — `db-encryption.md`

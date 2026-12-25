@@ -509,3 +509,22 @@ phase 0 leaves fixed:
 - The compact layout reads the window keys `session`/`weekly_all` (`internal/planusage/menubar.go`,
   the Desktop's compact panel); a module with other windows brings namespaced keys and
   their readers.
+
+## Lessons from OpenCode
+
+- **A plugin as the signal source** works for an agent with no shell hooks, but
+  it can lose events, fail to load or be replaced by an update. It needs a
+  "lost" state that holds every line, a mark of the run that does not depend on
+  the plugin, and a capture for each tool name before the guard may trust it
+  (`Caps.HookPlugin`, `Caps.Unguarded`, item 5 above).
+- **A feed from an event log** (`sessionfeed.PulledFeed`) for an agent with no
+  transcript file: the log is append only with a sequence number, a gap or a
+  cut falls back to the agent's export, and the reader writes neither.
+- **Pulled facet methods** (`agentlog.AnalyticsPuller`, `PulledFeed`,
+  `sessionfeed.Dropper`): the host asks the module for data instead of reading
+  files. The module bounds each pull in time and size, keeps it out of any
+  database transaction, and compares a revision before it writes.
+- **A session without SessionStart** gets no board brief and no owner's session
+  instructions; check what that hook carries before declaring one unsupported.
+
+See [opencode-harness.md](opencode-harness.md).
