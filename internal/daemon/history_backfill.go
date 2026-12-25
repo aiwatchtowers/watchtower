@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"time"
 
@@ -395,9 +396,14 @@ func backfillErr(err error) error {
 // the network (dial, DNS, reset, a cut body), a busy database, and a Gmail or
 // token-endpoint 429/5xx or quota 403. A chunk failure made of several errors
 // (digest.ChunkErrors) is transient only when every one of them is, each
-// judged alone: one data error makes it a strike (F8), a wait beside a counted
-// failure does not.
+// judged alone: one data error makes it a strike (F8). A quota wait beside any
+// other failure is a strike too; a wait for the local model is not.
 func transientErr(err error) bool {
+	// A typed wait joined with an ordinary cause must not inherit the wait's
+	// legacy ErrAICall marker and hide the material/storage error.
+	if hasQuotaWait(err) {
+		return digest.ProviderDeferred(err)
+	}
 	var chunk *digest.ChunkErrors
 	if errors.As(err, &chunk) && len(chunk.Errs) > 0 {
 		for _, e := range chunk.Errs {
@@ -407,9 +413,7 @@ func transientErr(err error) bool {
 		}
 		return true
 	}
-	// A typed wait joined with an ordinary cause must not inherit the wait's
-	// legacy ErrAICall marker and hide the material/storage error.
-	if hasProviderWait(err) {
+	if hasProviderWait(err) { // of the local model
 		return digest.ProviderDeferred(err)
 	}
 	var gmailErr *gmail.StatusError
@@ -444,6 +448,17 @@ func hasProviderWait(err error) bool {
 		return hasProviderWait(one.Unwrap())
 	}
 	return false
+}
+
+// hasQuotaWait is hasProviderWait without the waits for the local model.
+func hasQuotaWait(err error) bool {
+	if err == nil {
+		return false
+	}
+	if many, ok := err.(interface{ Unwrap() []error }); ok {
+		return slices.ContainsFunc(many.Unwrap(), hasQuotaWait)
+	}
+	return hasQuotaWait(errors.Unwrap(err)) || digest.ProviderDeferred(err) && localonly.AsWait(err) == nil
 }
 
 func (s slackSource) Process(ctx context.Context, from, to time.Time) (bool, error) {

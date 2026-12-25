@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"slices"
 	"strings"
 	"testing"
@@ -66,11 +67,27 @@ func TestHistoryBackfill_LocalItemFailureHoldsTheChunk(t *testing.T) {
 	assert.Equal(t, 1, countSkipped(t, database))
 }
 
-// The same goes for a quota wait beside a transport failure, without any local
-// model.
-func TestBackfillErr_WaitBesideATransportFailureHolds(t *testing.T) {
-	err := backfillErr(&digest.ChunkErrors{Errs: []error{historyProviderWait{}, digest.ErrAICall}})
-	assert.ErrorIs(t, err, historybackfill.ErrHold)
+// Waits beside another failure in one chunk. A quota wait strikes the chunk, as
+// before On This Mac Only; a wait for the local model holds it, unless the other
+// failure is about the data.
+func TestBackfillErr_OnlyALocalWaitBesideATransientFailureHolds(t *testing.T) {
+	quota, local := error(historyProviderWait{}), fmt.Errorf("wrapped: %w", errServerDown)
+	transient := map[string]error{
+		"AI call": digest.ErrAICall,
+		"timeout": context.DeadlineExceeded,
+		"network": io.ErrUnexpectedEOF,
+		"lock":    digest.ErrDigestLocked,
+	}
+	for name, other := range transient {
+		t.Run(name, func(t *testing.T) {
+			assert.NotErrorIs(t, backfillErr(&digest.ChunkErrors{Errs: []error{quota, other}}), historybackfill.ErrHold, "quota")
+			assert.ErrorIs(t, backfillErr(&digest.ChunkErrors{Errs: []error{local, other}}), historybackfill.ErrHold, "local")
+			assert.NotErrorIs(t, backfillErr(&digest.ChunkErrors{Errs: []error{local, quota, other}}), historybackfill.ErrHold, "both")
+		})
+	}
+	assert.ErrorIs(t, backfillErr(&digest.ChunkErrors{Errs: []error{local, digest.ErrLocalRetry}}), historybackfill.ErrHold)
+	assert.NotErrorIs(t, backfillErr(&digest.ChunkErrors{Errs: []error{local, errors.New("not JSON")}}), historybackfill.ErrHold)
+	assert.True(t, digest.ProviderDeferred(backfillErr(&digest.ChunkErrors{Errs: []error{local, quota}})), "nothing but waits")
 }
 
 // fetchedSource is a slackSource whose messages are already stored.
