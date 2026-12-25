@@ -1,10 +1,10 @@
 # Agent analytics
 
-Agent analytics reads the history of the Claude Code and Codex sessions that ran in a workbench folder and totals their tokens, cost, tools and errors. It shows what your agents cost and did. The workbench page's **Analytics** view shows it (see [Session report and analytics](workbench/session-report.md#read-the-analytics-view)), and the `watchtower agents` commands print it.
+Agent analytics reads the history of the Claude Code, Codex and OpenCode sessions that ran in a workbench folder and totals their tokens, cost, tools and errors. It shows what your agents cost and did. The workbench page's **Analytics** view shows it (see [Session report and analytics](workbench/session-report.md#read-the-analytics-view)), and the `watchtower agents` commands print it.
 
 ## Why use it
 
-Agent bills and habits are invisible until you add them up. Analytics turns the transcripts Claude Code already writes into numbers: what a week of sessions cost, what loads into every session before you type, which tools failed, and which skills ran. It also names the one change worth making first.
+Agent bills and habits are invisible until you add them up. Analytics turns transcripts into numbers: what a week of sessions cost, what loads into every session before you type, which tools failed, and which skills ran. It also names the change to make first.
 
 ## How it works
 <!-- learn
@@ -29,21 +29,23 @@ since: 0.27.0
 action: nav:projects
 -->
 
-You turn analytics on per workbench. Watchtower then reads the transcript files Claude Code keeps under `~/.claude/projects/`, picks the ones that belong to the workbench folder (or one of its git worktrees, including worktrees that cleanup has removed) and stores one row per API call, tool call, skill and error in the local database. It copies no prompt or reply text, only counts and a pointer back to the file.
+You turn analytics on per workbench. Watchtower then reads Claude Code's transcripts under `~/.claude/projects/`, picks the ones that belong to the workbench folder (or one of its git worktrees, including worktrees that cleanup has removed) and stores one row per API call, tool call, skill and error in the local database. It copies no prompt or reply text, only counts and a file pointer.
 
-Each API call counts once, even when a resumed or forked session replays it.
+Each API call counts once, even in a resumed or forked session.
 
 Cost is computed when a call is stored, from a built-in price table. An unknown model costs 0; the totals count calls with **no price**.
 
-When the table changes, older rows are re-priced from their stored tokens.
+When the table changes, older rows are re-priced.
 
 Once on, the background daemon keeps the numbers current: each cycle it reads only new lines, for up to 30 seconds, in small portions.
 
-Turning it on returns at once. The daemon then loads the history already on disk in the background, a little each cycle, and the **Analytics** view shows **Loading history — N files so far** until it is done. Turning it off or deleting the workbench keeps what was stored; a new workbench on the same folder picks it up.
+Turning it on returns at once. The daemon then loads the existing history a little each cycle, and the **Analytics** view shows **Loading history — N files so far** until it is done. Turning it off or deleting the workbench keeps what was stored; a new workbench on the same folder picks it up.
 
 Codex sessions count too, but only the ones started from a Watchtower workbench terminal; a plain shell or a `codex exec` run is never read. Watchtower reads their rollout files under `$CODEX_HOME/sessions` or `$CODEX_HOME/archived_sessions` (`~/.codex` by default), only when the session ran in the workbench folder or one of its worktrees.
 
-A Codex session has times, tokens, cost, tool calls, failed commands and interrupts, and its sub-agent threads count under it. Very long Codex sessions (inputs above 272K tokens) show less than OpenAI bills. Context and Skills say **Not measured for Codex sessions**, because a rollout does not record what loads before your first message.
+A Codex session has times, tokens, cost, tool calls, failures and interrupts, its sub-agent threads included. Codex inputs above 272K tokens show less than OpenAI bills. Context and Skills say **Not measured for Codex sessions**, because a rollout does not record what loads before your first message.
+
+OpenCode sessions started from a workbench terminal count once a turn ends or the session closes, at the cost OpenCode reports, without Context and Skills.
 
 Besides counts, Watchtower stores sizes (of tool results and start-up parts), what a compaction dropped, and each failure's class. Bytes become tokens with the first call's ratio, so token figures are estimates.
 
