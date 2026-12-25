@@ -118,8 +118,13 @@ change beyond its capability row.
    Resources: `TerminalSessionState.Agent.knownValues` reads its
    `wire_agent` values from there. An agent with `launch_via_cli` needs no
    Swift launch code: the Desktop calls `workbench launch-args` before each
-   start and resume (`AgentRow.perSessionLaunch`), and its hook sentence in
-   `start_notice` is a Go/Swift pair (`withHookNotice`, `HookNotice.swift`). `AgentKindRegistryTests` (Desktop) and
+   start and resume (`AgentRow.perSessionLaunch`), and its two sentences in
+   `start_notice` (its hooks did not go in; an earlier conversation could not
+   be checked for) are a Go/Swift pair (`withHookNotice`, `HookNotice.swift`).
+   Every launch removes all copies of both, then adds its own; a sentence's
+   head without its ending is kept as someone else's text. Both sides run one
+   table, `internal/sessionstart/testdata/start_notice.json`.
+   `AgentKindRegistryTests` (Desktop) and
    `AgentSessionCapabilitiesTests` (Kit) fail until the kind, its
    `display_name` and `wire_agent` match the fixture both ways. An older
    app that meets the new kind shows its sessions as not supported

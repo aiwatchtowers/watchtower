@@ -80,13 +80,15 @@ Copilot makes the folder `session-state/<id>` at startup, before any prompt. So 
 | knows no run | the events file is there, or a home could not be read | `--resume` |
 | knows no run | nowhere | `--session-id`, a new conversation |
 
-In the last case a notice, from the session's second launch on, says "Watchtower could not check for an earlier Copilot conversation of this session: …" when the expected home is missing, is a dead link or is not known. The start notice holds this sentence once, however many launches in a row repeat it, and the next launch with nothing to say removes it. A resume that Copilot refuses ends with its own error, and the app offers **Start fresh**. Go decides in `sessionstart.resumes`, the Desktop in `TerminalCenter.mode`. The full table is in the plan (Task C8, third fix round).
+In the last case a notice, from the session's second launch on, says "Watchtower could not check for an earlier Copilot conversation of this session: …" when the expected home is missing, is a dead link or is not known. Every launch removes all copies of this sentence and of the hooks one ("Watchtower's Copilot hooks are not installed …") from the start notice, then adds the ones that hold now. A sentence's head without its ending is kept as someone else's text. A resume that Copilot refuses ends with its own error, and the app offers **Start fresh**. Go decides in `sessionstart.resumes`, the Desktop in `TerminalCenter.mode`. The full table is in the plan (Task C8, third fix round).
 
 `sessionStart` comes with the first prompt and sets the mark. `agentStop` is the first hook with a transcript path, so the Stop hook stores it (`harness.StopTranscriptReporter`).
 
-## A line from the phone
+## A line from the phone or another session
 
-The hub decides by the row's state (`sessionline.Gate`, PROJ-16):
+A Copilot session started or resumed with no prompt holds every phone line and every message from another session until its first turn ends. That first prompt has to be typed on the Mac: nothing sent from outside can start it. A start with a prompt of its own (**Work on It**) needs no typing; lines go once that turn ends.
+
+The hub (phone lines) and the daemon (messages) decide by the row's state (`sessionline.Gate`, PROJ-16, PROJ-23):
 
 | The row | The line |
 |---|---|
@@ -96,7 +98,9 @@ The hub decides by the row's state (`sessionline.Gate`, PROJ-16):
 | Needs approval | held, `needs_approval` |
 | a turn ended | typed and submitted |
 
-A held line goes once, after the turn ends. The phone can cancel it, and it expires after 24 h. If a turn or a dialog starts between the paste and the Return, the Return is withheld and the phone says to press it on the tower (`sessionline.MayReturn`). The mark and the Return rules go by `midturn_input`, so Claude and Codex are not touched. The mark rule also holds messages from other sessions; the Return rule is the phone's only.
+A held line goes once, after the turn ends. The phone can cancel its line, and both a line and a message expire after 24 h. If a turn or a dialog starts between the paste and the Return, the Return is withheld (`sessionline.MayReturn`) and the text stays in the prompt, never pasted again. The phone then says to press Return on the tower. A message settles as `typed_not_submitted`, and its sender is told that it was typed and not submitted. The mark and the Return rules go by `midturn_input`, so Claude and Codex are not touched.
+
+**An ask's answer and a review line** do not use this gate. They follow PROJ-12 (`askanswer`, `SessionLineDelivery.swift`), which submits into a working session too. What Copilot does with that Return was not observed.
 
 ## Usage
 
@@ -138,7 +142,7 @@ With Copilot CLI 1.0.129, in a session started by hand from Watchtower's launch 
 
 Not checked live:
 
-- a line or **Finish** from the phone to a real Copilot session: only tests with a stand-in terminal cover it, and input while a turn runs was never observed;
+- a line or **Finish** from the phone, or a message from another session, to a real Copilot session: only tests with a stand-in terminal cover it, and input while a turn runs was never observed;
 - a session started from the Desktop app;
 - a real permission dialog, Esc and the `Notification` hook through Watchtower (the module's recordings of a dialog and a notification come from an older CLI, 1.0.125, run by hand);
 - the launch form with a first prompt (`--interactive`);

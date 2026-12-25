@@ -35,8 +35,7 @@ const BusyAfterSubmit = 30 * time.Second
 // it opens mid-turn would take the line). A run's mark with no turn yet is
 // idle only for an agent with MidturnInput: the mark can come with the first
 // prompt (Copilot's sessionStart does), and then a turn is starting.
-// whileBusy reports a line that goes
-// while the agent works. A line just submitted holds too (JustSubmitted).
+// whileBusy reports a line that goes while the agent works. A line just submitted holds too (JustSubmitted).
 func Gate(row sessionstate.Row, now time.Time) (hold string, whileBusy bool) {
 	agent, _ := agentkind.Parse(row.Kind)
 	return GateWith(row, now, sessionagent.CapsOf(string(agent)))

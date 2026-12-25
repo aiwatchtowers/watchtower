@@ -19,8 +19,8 @@ Differences from Claude Code you may notice:
 - **State** appears with your first message. Until then the session shows no state.
 - **Permissions.** Copilot asks in its own terminal, and the session shows **Needs approval**. There is no card to answer in Workchat or on the iPhone.
 - **Workchat.** A line you send while Copilot works waits for the end of the turn: **Queued · sends when the agent stops**.
-- **iPhone.** You can write to a Copilot session once a turn has ended. Until then your line waits. A session opened or resumed with no message yet also makes it wait: send that message on the Mac. You cannot stop a turn from the phone.
-- **Messages from other sessions** never wake a stopped Copilot session. They wait until you resume it.
+- **iPhone.** You can write to a Copilot session once a turn has ended. Until then your line waits. A session opened or resumed with no message yet holds your lines until its first turn ends, so type the first message on the Mac. You cannot stop a turn from the phone.
+- **Messages from other sessions** never wake a stopped Copilot session. They wait until you resume it, type a message on the Mac and that turn ends.
 - **Idle notices** are not available for Copilot sessions.
 - **Usage** shows in Copilot's own **AI credits**, not in money.
 
