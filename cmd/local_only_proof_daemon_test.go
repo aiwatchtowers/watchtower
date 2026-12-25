@@ -245,6 +245,16 @@ func TestLocalOnlyProof_DaemonWiring(t *testing.T) {
 	} {
 		assert.True(t, daemon[call], "runSyncDaemon must call %s", call)
 	}
+	// The proof's cycles do not reach these four.
+	pipelines := funcExprs(t, "sync.go", "wireDaemonPipelines")
+	for _, call := range []string{
+		"inbox.New(database, cfg, gen, logger)", "d.SetInboxPipeline(inboxPipe)",
+		"dayplan.New(database, cfg, gen, logger)", "d.SetDayPlanPipeline(dayPlanPipe)",
+		"targets.New(database, &cfg.Targets, gen, nil, cfg.Digest.Language, logger)", "d.SetNextStepPipeline(nextStepPipe)",
+		"newMediaPipeline(cfg, database, gen, logger)", "d.SetMediaPipeline(mediaPipe)",
+	} {
+		assert.True(t, pipelines[call], "wireDaemonPipelines must call %s", call)
+	}
 	assert.True(t, funcExprs(t, "sync.go", "startChatEngine")["Flags: configScopeArgs()"], "startChatEngine must hand configScopeArgs() on")
 }
 

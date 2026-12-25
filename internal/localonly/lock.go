@@ -18,7 +18,8 @@ const (
 	ownerLockFile = "ai-local-owner.lock"
 
 	// ownerWait bounds how long an owner's action waits for the two locks. The
-	// time its model takes to load is not part of it.
+	// time its own model takes to load is not part of it; the load of another
+	// button's, which holds ownerLockFile meanwhile, is.
 	ownerWait = 10 * time.Minute
 	lockPoll  = 25 * time.Millisecond
 )

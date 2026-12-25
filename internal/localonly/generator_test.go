@@ -161,7 +161,7 @@ func TestLocal_UnreadablePowerSourceIsLoggedOnce(t *testing.T) {
 	assert.Contains(t, lines[0], "no power source")
 }
 
-// Production leaves Deps.OnBattery out:the guard then asks this Mac's own power
+// Production leaves Deps.OnBattery out: the guard then asks this Mac's own power
 // source.
 func TestLocal_AsksTheRealPowerSourceByDefault(t *testing.T) {
 	r := newRig(t, config.LocalOnlySlack)
