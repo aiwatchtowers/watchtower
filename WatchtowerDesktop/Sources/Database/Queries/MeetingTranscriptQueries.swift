@@ -71,8 +71,8 @@ enum MeetingTranscriptQueries {
     /// NEVER selected here, only a 200-char snippet plus booleans; the
     /// calendar_events LEFT JOIN pulls the linked event's title ONLY, no
     /// heavy event columns; the added OR is still index-backed EXISTS, not a
-    /// new column selection.
-    static func fetchRecordingList(_ db: Database, limit: Int = 200) throws -> [RecordingListItem] {
+    /// new column selection. `limit: nil` returns every recording.
+    static func fetchRecordingList(_ db: Database, limit: Int? = 200) throws -> [RecordingListItem] {
         try RecordingListItem.fetchAll(
             db,
             sql: """
@@ -91,7 +91,7 @@ enum MeetingTranscriptQueries {
                 ORDER BY t.created_at DESC, t.id DESC
                 LIMIT ?
                 """,
-            arguments: [limit])
+            arguments: [limit ?? -1])
     }
 
     /// Direct notes write from the editor (GRDB, no CLI round-trip — same

@@ -76,7 +76,7 @@ CREATE VIRTUAL TABLE transcripts_prefix_fts USING fts5(
   - `transcriptMatches(word)`: the ids from `transcripts_prefix_fts` for one word;
   - `fetchPeople`: per recording, the distinct speakers of `segments_json` (deleted lines excluded) and the attendee names. Read when the Filter popover opens, never on a plain 15-second refresh, because it parses every transcript's segments.
 - New pure `RecordingSearch` in `WatchtowerCore`:
-  - `words(text)`: split on everything that is not a letter or a digit, drop empties, fold;
+  - `words(text)`: split on everything that is not a letter or a digit, except that marks stay with their word, drop empties, fold;
   - `fold`: NFC, lower case, "ё" as "е", marks removed from Latin letters only. It is the index's own rule: `unicode61 remove_diacritics 2` strips Latin marks but keeps "й" and "ї" (checked: `"дизай"*` finds "дизайн", `"дизаи"*` does not). Foundation's `diacriticInsensitive` is not used, because it turns "й" into "и". One table of cases (й, ё, ї, é, upper case) runs through the real index and through `fold`, and both must agree;
   - a recording matches when every word begins some word of its title, event title, notes, attendee names or transcript;
   - `place(in:words:)`: about 80 characters around the first match, with the matched range. As on screen 3 of the mockup, a match in the title is highlighted there, and the row also gets one extra line from the first other field that matched: event title, people, notes, transcript. No other field matched, or no place found: the row has no extra line.
