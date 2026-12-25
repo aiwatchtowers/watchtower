@@ -1,0 +1,88 @@
+{
+  "sending": {
+    "state": "model_missing",
+    "text": "Model isn't installed · work has been going to Claude or Codex since 14:50",
+    "waiting_since": "2030-03-10T09:20:00Z",
+    "waiting_text": "",
+    "held_images": 0,
+    "skipped_week": 1,
+    "models": [
+      "other:latest"
+    ],
+    "enabled": true,
+    "sources": [
+      "slack",
+      "email"
+    ],
+    "model": "qwen",
+    "server": "http://127.0.0.1:11434",
+    "on_battery": true,
+    "allowed": true,
+    "work_error": "",
+    "file_broken": false,
+    "download": {
+      "id": "0123456789abcdef",
+      "model": "muse-glimmer-1.5:30b",
+      "name": "Muse Glimmer 1.5",
+      "state": "failed",
+      "done": 8000000000,
+      "total": 19000000000,
+      "error": "no space left on device",
+      "error_kind": "other"
+    },
+    "model_names": {
+      "muse-glimmer-1.5:30b": "Muse Glimmer 1.5",
+      "qwen4:35b-a3b-nvfp4": "Qwen 4 35B"
+    },
+    "when_unavailable": "cloud",
+    "cloud_allowed": true,
+    "cloud_capable": true,
+    "host_waits": false,
+    "cloud_from": "2030-03-10T09:50:00Z",
+    "sending": true,
+    "sent_week": 2
+  },
+  "sent_unreadable": {
+    "state": "model_missing",
+    "text": "Model isn't installed",
+    "waiting_since": "2030-03-10T09:20:00Z",
+    "waiting_text": "",
+    "held_images": 0,
+    "skipped_week": 1,
+    "models": [
+      "other:latest"
+    ],
+    "enabled": true,
+    "sources": [
+      "slack",
+      "email"
+    ],
+    "model": "qwen",
+    "server": "http://127.0.0.1:11434",
+    "on_battery": true,
+    "allowed": true,
+    "work_error": "",
+    "file_broken": false,
+    "download": {
+      "id": "0123456789abcdef",
+      "model": "muse-glimmer-1.5:30b",
+      "name": "Muse Glimmer 1.5",
+      "state": "failed",
+      "done": 8000000000,
+      "total": 19000000000,
+      "error": "no space left on device",
+      "error_kind": "other"
+    },
+    "model_names": {
+      "muse-glimmer-1.5:30b": "Muse Glimmer 1.5",
+      "qwen4:35b-a3b-nvfp4": "Qwen 4 35B"
+    },
+    "when_unavailable": "cloud",
+    "cloud_allowed": true,
+    "cloud_capable": true,
+    "host_waits": false,
+    "cloud_from": "",
+    "sending": false,
+    "sent_week": null
+  }
+}

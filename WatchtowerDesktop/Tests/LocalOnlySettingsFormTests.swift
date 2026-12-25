@@ -246,7 +246,8 @@ final class LocalOnlySettingsFormTests: XCTestCase {
     func testSetUpIsAloneUntilThereIsAModel() async throws {
         cli.answer("status", rowStatus(models: "[]"))
         let model = await openedModel()
-        XCTAssertThrowsError(try form(model).find(ViewType.Picker.self))
+        let menus = try form(model).findAll(ViewType.Picker.self).map { try $0.labelView().text().string() }
+        XCTAssertEqual(menus, [LocalOnlyCopy.whenUnavailable], "no model menu")
         try form(model).find(button: "Set Up Local Model…").tap()
         await opens()
 
@@ -340,6 +341,25 @@ final class LocalOnlySettingsFormTests: XCTestCase {
         await opens()
         XCTAssertNoThrow(try form(model).find(text: reason))
         XCTAssertEqual(try form(model).find(ViewType.TextField.self).input(), "http://192.0.2.1:1")
+    }
+
+    /// A second press during the save would open the window at once, and the
+    /// first one again after the owner closed it.
+    func testShowWaitsForTheAddressBeingSaved() async throws {
+        await stage.reach(.downloading)
+        stage.setup.sheetClosed()
+        cli.answer("set", saved)
+        cli.answer("status", rowStatus(models: "[]"))
+        let model = await openedModel()
+        XCTAssertFalse(try form(model).find(button: "Show").isDisabled())
+        model.serverDraft = "http://127.0.0.1:2"
+        cli.hold("set")
+        try form(model).find(button: "Show").tap()
+        _ = await settles { !cli.sets.isEmpty }
+        XCTAssertTrue(try form(model).find(button: "Show").isDisabled())
+        cli.release("set")
+        await opens()
+        XCTAssertFalse(try form(model).find(button: "Show").isDisabled())
     }
 
     /// Settings closed while the address was being saved: no window later.

@@ -299,6 +299,11 @@ final class DesignShotsTests: XCTestCase {
         try renderShots(LocalModelSetupShotFixtures.shots)
     }
 
+    /// What happens to ticked data without the local model, every state (same spec).
+    func testLocalUnavailableShotsRender() throws {
+        try renderShots(LocalUnavailableShotFixtures.shots)
+    }
+
     /// A recording's Recap tab without a recap or chapters (same spec).
     func testRecapWaitShotsRender() throws {
         try renderShots(RecapWaitShotFixtures.shots)
