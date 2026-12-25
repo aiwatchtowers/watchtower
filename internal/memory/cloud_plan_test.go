@@ -19,12 +19,13 @@ type outageGen struct {
 	*mailLimitGen
 	open, back  bool
 	plans       int
-	opensAtPlan int // sending opens at this question, 0 for never
-	unmarked    int // calls made without the mark of a cloud plan
-	refused     int // calls planned for the cloud that the model's return stopped
+	opensAtPlan int  // sending opens at this question, 0 for never
+	unmarked    int  // calls made without the mark of a cloud plan
+	refused     int  // calls planned for the cloud that the model's return stopped
+	unread      bool // the outage cannot be read after the plan: the work counts as local
 }
 
-func (g *outageGen) StaysLocal(context.Context) bool { return !g.open }
+func (g *outageGen) StaysLocal(context.Context) bool { return !g.open || g.unread }
 
 func (g *outageGen) PlanCall(ctx context.Context) (context.Context, bool) {
 	g.plans++
@@ -101,6 +102,25 @@ func TestMemoryMail_BackInBetween(t *testing.T) {
 	r.run()
 	assert.Equal(t, []string{"poison", "beta"}, r.gen.took(), "the portions of the local model")
 	assert.Equal(t, r.ts["beta"], r.watermark(1))
+}
+
+// A useless reply of the cloud is no attempt of the local model, although the
+// guard says "local" on both sides of the call: the outage could not be read
+// before it, and the model was back after it.
+func TestMemoryMail_BadCloudReplyIsNoLocalAttempt(t *testing.T) {
+	r := newMailLimitRig(t, "alpha")
+	gen := r.outage()
+	gen.wrong = map[string]bool{"alpha": true}
+	gen.on = func(int) error { gen.open = false; return nil }
+	gen.unread = true
+	for range 3 {
+		gen.open = true
+		assert.Equal(t, 1, r.run().GmailThreadsFailed)
+	}
+	assert.Equal(t, []string{"alpha", "alpha", "alpha"}, r.gen.took())
+	assert.Zero(t, gen.unmarked)
+	assert.Empty(t, r.rows())
+	assert.Zero(t, r.watermark(1), "the watermark stays, as after any bad cloud reply")
 }
 
 // A thread the local model could not take whole gets its messages back when

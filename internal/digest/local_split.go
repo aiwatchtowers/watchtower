@@ -13,8 +13,13 @@ import (
 // is past the load limit and between two cycles. Only a piece that cannot be
 // made smaller counts as a failed attempt.
 
-// StaysLocal reports whether the call on ctx would run on the local model.
+// StaysLocal reports whether the call on ctx would run on the local model. One
+// of a plan for the cloud never does, whatever the guard could read by now: no
+// failure of it counts as the local model's.
 func StaysLocal(ctx context.Context, gen Generator) bool {
+	if CloudPlanned(ctx) {
+		return false
+	}
 	gen = ResolveGenerator(ctx, gen)
 	if local, ok := gen.(interface{ StaysLocal(context.Context) bool }); ok {
 		return local.StaysLocal(ctx)

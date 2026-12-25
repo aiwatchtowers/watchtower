@@ -20,12 +20,13 @@ import (
 type outageGen struct {
 	*limitGen
 	open, back bool
+	unread     bool // the outage cannot be read after the plan: the work counts as local
 	plans      int
 	unmarked   int // calls made without the mark of a cloud plan
 }
 
 func (g *outageGen) StaysLocal(ctx context.Context) bool {
-	return !g.open && len(digest.RawSourcesFor(ctx)) > 0
+	return (!g.open || g.unread) && len(digest.RawSourcesFor(ctx)) > 0
 }
 
 func (g *outageGen) PlanCall(ctx context.Context) (context.Context, bool) {
@@ -181,6 +182,32 @@ func TestIdeasConsolidate_BackInBetween(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, []string{"a", "failed", "c"}, r.gen.took(), "the portions of the local model")
 	assert.Equal(t, r.ids["c"], r.floor())
+}
+
+// A useless reply of the cloud is no attempt of the local model, although the
+// guard says "local" on both sides of the call: the outage could not be read
+// before it, and the model was back after it.
+func TestIdeas_BadCloudReplyIsNoLocalAttempt(t *testing.T) {
+	for name, rig := range map[string]func() (*outageGen, func() error, func() []string){
+		"e-mail": func() (*outageGen, func() error, func() []string) {
+			r := newMailRig(t, "a")
+			return r.outage(), r.run, r.rows
+		},
+		"consolidation": func() (*outageGen, func() error, func() []string) {
+			r := newUnitRig(t, "a")
+			return r.outage(), func() error { _, err := r.run(); return err }, r.rows
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			gen, run, rows := rig()
+			gen.open, gen.unread, gen.invent = true, true, true
+			gen.on = func(int) error { gen.open = false; return nil }
+			require.NoError(t, run(), "made-up refs are dropped, as for any cloud reply")
+			assert.Len(t, gen.took(), 1)
+			assert.Zero(t, gen.unmarked)
+			assert.Empty(t, rows())
+		})
+	}
 }
 
 // A backfill waits at the chunk it was at.
