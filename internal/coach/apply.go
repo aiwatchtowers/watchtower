@@ -180,6 +180,9 @@ func (a *Applier) acceptLocal(p db.CoachProposal, edited string, baseline db.Coa
 	if edited != "" {
 		after = edited
 	}
+	if cur.guessed && cur.Text != p.BeforeText {
+		return "", folderUnknown(p)
+	}
 	if cur.Text != p.BeforeText {
 		// Recovery only: an edited text always takes the normal path below.
 		if cur.Text == p.AfterText {
@@ -198,6 +201,9 @@ func (a *Applier) acceptLocal(p db.CoachProposal, edited string, baseline db.Coa
 	}
 	w, err := a.writeDestination(p, cur, after, now)
 	if errors.Is(err, ErrStale) {
+		if cur.guessed {
+			return "", folderUnknown(p)
+		}
 		return "", a.supersede(p, now)
 	}
 	if err != nil {
@@ -212,6 +218,12 @@ func (a *Applier) acceptLocal(p db.CoachProposal, edited string, baseline db.Coa
 		return "", err
 	}
 	return branch, nil
+}
+
+// folderUnknown leaves p as it is: another text in a folder that is a guess
+// may be another file than p's.
+func folderUnknown(p db.CoachProposal) error {
+	return fmt.Errorf("coach proposal %d (%s): %w", p.ID, p.Destination, errFolderUnknown)
 }
 
 // supersede closes p because its destination no longer holds its before-text.
@@ -275,6 +287,10 @@ func (a *Applier) rollbackLocal(p db.CoachProposal, force bool) (string, error) 
 	holds, err := a.stillHolds(p, cur)
 	if err != nil {
 		return "", fmt.Errorf("coach proposal %d (%s): %w", id, p.Destination, err)
+	}
+	// Not even forced: the text it would replace may be another file's.
+	if !holds && cur.guessed {
+		return "", folderUnknown(p)
 	}
 	if !holds && !force {
 		return unifiedDiff(p.AfterText, cur.Text), fmt.Errorf("coach proposal %d (%s): %w", id, p.Destination, ErrChangedSince)
@@ -455,7 +471,7 @@ func (a *Applier) readUserFile(p db.CoachProposal, t CurrentText) (CurrentText, 
 	if t.Text, err = u.readText(); err != nil {
 		return CurrentText{}, err
 	}
-	t.Budget = BudgetOf(p.Destination, t.Text)
+	t.Budget, t.guessed = BudgetOf(p.Destination, t.Text), u.guessed
 	return t, nil
 }
 

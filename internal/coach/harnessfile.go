@@ -61,8 +61,8 @@ func (f harnessFile) skill() bool {
 
 // userFile is where the owner's file is, like userFileOf (which has checked
 // the home folder and the skill's name). When the login shell could not be
-// read the folder is a guess: a file that is there may be edited, a missing
-// one is errFolderUnknown.
+// read the folder is a guess: a file there that holds the expected text may be
+// edited, a missing or a different one is errFolderUnknown.
 func (f harnessFile) userFile(e Env, skill string) (userFile, error) {
 	login := e.LoginEnv
 	guess := false
@@ -71,14 +71,16 @@ func (f harnessFile) userFile(e Env, skill string) (userFile, error) {
 		login, guess = func() map[string]string { return env }, env == nil
 	}
 	dir, _ := f.folders.CoachFolders(e.Home, login)
+	kind, rel, create := agentsMDKind, "AGENTS.md", !guess
 	if f.skill() {
-		return under(skillFileKind, dir, filepath.Join("skills", skill, "SKILL.md"), false)
+		kind, rel, create = skillFileKind, filepath.Join("skills", skill, "SKILL.md"), false
 	}
-	kind := agentsMDKind
 	if guess {
 		kind.missing = errFolderUnknown
 	}
-	return under(kind, dir, "AGENTS.md", !guess)
+	u, err := under(kind, dir, rel, create)
+	u.guessed = guess
+	return u, err
 }
 
 // repoRel is the repository file, like RepoRelPath.

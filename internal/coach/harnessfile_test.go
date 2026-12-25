@@ -189,6 +189,57 @@ func TestHarnessFile_UnknownFolderCreatesNothing(t *testing.T) {
 	assert.Equal(t, "After it.", readFile(t, def))
 }
 
+// The guessed folder may hold a file, or a skill, that is not the proposal's:
+// another text there supersedes nothing, passes for no finished Accept, and
+// Rollback, forced too, does not write over it.
+func TestHarnessFile_UnknownFolderWithAnotherFile(t *testing.T) {
+	for _, tc := range []struct{ dest, skill, rel string }{
+		{ocUser, "", "AGENTS.md"},
+		{ocSkillUser, "a", filepath.Join("skills", "a", "SKILL.md")},
+	} {
+		t.Run(tc.dest, func(t *testing.T) {
+			d := openDBs(t)
+			a := newApplier(t, d)
+			moved := t.TempDir()
+			t.Setenv("OPENCODE_CONFIG_DIR", "")
+			t.Setenv("XDG_CONFIG_HOME", "")
+			def := filepath.Join(a.Home, ".config", "opencode", tc.rel)
+			path := filepath.Join(moved, tc.rel)
+			writeFile(t, path, "Before.")
+			answers := func() map[string]string { return map[string]string{"OPENCODE_CONFIG_DIR": moved} }
+			silent := func() map[string]string { return nil }
+			id := propose(t, d, db.CoachProposal{Destination: tc.dest, Skill: tc.skill, BeforeText: "Before.", AfterText: "After."})
+
+			a.LoginEnv = silent
+			for _, other := range []string{"Another file.", "After."} {
+				writeFile(t, def, other)
+				err := a.acceptErr(id, "")
+				require.ErrorIs(t, err, errFolderUnknown)
+				assert.NotContains(t, err.Error(), a.Home)
+				assert.Equal(t, "open", proposal(t, d, id).Status)
+				assert.Equal(t, other, readFile(t, def))
+			}
+
+			a.LoginEnv = answers
+			require.NoError(t, a.acceptErr(id, ""))
+			assert.Equal(t, "After.", readFile(t, path))
+
+			a.LoginEnv = silent
+			writeFile(t, def, "Another file.")
+			diff, err := a.Rollback(id, true)
+			require.ErrorIs(t, err, errFolderUnknown)
+			assert.Empty(t, diff)
+			assert.Equal(t, "Another file.", readFile(t, def))
+			assert.Equal(t, "accepted", proposal(t, d, id).Status)
+
+			a.LoginEnv = answers
+			_, err = a.Rollback(id, false)
+			require.NoError(t, err)
+			assert.Equal(t, "Before.", readFile(t, path))
+		})
+	}
+}
+
 // The owner's edit between the read and the write wins, and a status write
 // that fails puts the text back only while the file is still Accept's.
 func TestHarnessFile_OwnerEditWins(t *testing.T) {
