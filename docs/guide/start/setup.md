@@ -39,7 +39,7 @@ Every AI feature runs through the Claude Code, Codex, OpenCode or GitHub Copilot
 
 If the tool is not installed, the panel shows an install command with a copy button (no Node.js needed) and the sign-in command. **Other ways to install** opens the vendor's page for Homebrew and npm. Press **Check again**, or just come back to the window.
 
-If it is installed but signed out, the browser opens to sign in and a small terminal shows its progress. When sign-in finishes, the terminal closes and the tile turns ready. A tool too old to sign in from here updates first. If sign-in stops, press **Sign in again**.
+If it is installed but signed out, the browser opens to sign in and a small terminal shows its progress. OpenCode first asks in that terminal which provider to use. When sign-in finishes, the terminal closes and the tile turns ready. A tool too old to sign in from here updates first. If sign-in stops, press **Sign in again**.
 
 A **Check failed** tile says why under it. "Watchtower couldn’t run the check (…)" means Watchtower itself failed, not the tool: update or reinstall Watchtower, then press **Check again**.
 

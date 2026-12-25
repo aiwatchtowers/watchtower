@@ -13,8 +13,8 @@ Everything here was captured on OpenCode 2.5.1 with no provider signed in
 |---|---|
 | Watchtower's own AI calls | text and images, tools over MCP, token usage and reported cost |
 | Not in calls | PDF, web search, folder reading, Quick Connections, approvals in chat, reserve provider, plan limits |
-| Workbench sessions | state, board, asks, comments, resume, Workchat, analytics, coach and tuning |
-| Not in sessions | the session-start brief, permission answers and Interrupt from the phone, idle notices, Watchman |
+| Workbench sessions | the workbench brief as a file, state, board, asks, comments, resume, Workchat, analytics, coach and tuning |
+| Not in sessions | permission answers and Interrupt from the phone, idle notices, Watchman |
 
 ## Key files
 
@@ -134,10 +134,14 @@ the run with no state.
 Lines wait until idle: `MidturnInput` without `Elicitation`. The bracketed
 paste is assumed; the capture sent raw bytes.
 
-**No session-start brief.** `HookSpecs` has no SessionStart, so a session gets
-no board brief and none of the owner's session instructions at its start. It
-has the MCP tools and the `watchtower-workbench` skill, and `update_target`
-still returns the target procedure.
+**The workbench brief.** OpenCode has no SessionStart hook. Each start and
+resume writes the brief, with the owner's session instructions, to
+`workbench-brief.md` (0600) in the session's config folder and names it last in
+the config's `instructions`, after the owner's entries. It is a snapshot: its
+first line names the workbench tools for the current state. It holds no text
+synced from Slack, Jira or Confluence and points to `search_knowledge` for it.
+A launch that finds the session running leaves the file as it is. Not proven
+live (#3621).
 
 **Workchat.** The feed reads `events.jsonl`. When the log has a gap, was
 truncated or fell behind, it runs `opencode session export` (15 s limit, no
@@ -199,12 +203,12 @@ The declared cells are in `conformance.go`.
 - **State:** a failed turn ends like any turn; no idle notice; no state call
   after a tool; subagents have no hooks.
 - **Phone:** no permission answer and no Interrupt.
-- **No session-start brief** (above). A conversation switched inside the TUI is
+- **The brief** is not refreshed while a session runs, and `instructions` apply to
+  the whole OpenCode process: subagents and other conversations opened in the
+  same TUI may see it (not proven). A conversation switched inside the TUI is
   not followed. Work in repositories outside the workbench is not reported.
 - **Undo** in the TUI has no handling in the feed.
 - **No transcript file** is stored for a session; the feed reads the event log.
-- **Chat error card** says `opencode login`; the command is
-  `opencode auth login`.
 
 ## Not proven against a live OpenCode (#3621)
 

@@ -524,7 +524,8 @@ phase 0 leaves fixed:
   `sessionfeed.Dropper`): the host asks the module for data instead of reading
   files. The module bounds each pull in time and size, keeps it out of any
   database transaction, and compares a revision before it writes.
-- **A session without SessionStart** gets no board brief and no owner's session
-  instructions; check what that hook carries before declaring one unsupported.
+- **A session without SessionStart** gets the board brief and the owner's session
+  instructions only through its `SessionPreparer`: write `PrepareInput.Brief` to
+  a file its own config names, as OpenCode does.
 
 See [opencode-harness.md](opencode-harness.md).
