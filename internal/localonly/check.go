@@ -2,6 +2,7 @@ package localonly
 
 import (
 	"context"
+	"errors"
 
 	"watchtower/internal/config"
 	"watchtower/internal/digest"
@@ -42,6 +43,20 @@ func Check(ctx context.Context, ai config.AIConfig, d Deps) error {
 		return c.roomy(st)
 	}
 	return nil
+}
+
+// FailureReason is the word a screen tells Test's failures apart by: a Reason,
+// "timed_out", or "" for one that has only its text.
+func FailureReason(err error) string {
+	var wait *Waiting
+	var item *ItemError
+	switch {
+	case errors.As(err, &wait):
+		return string(wait.Reason)
+	case errors.As(err, &item) && item.Kind == TimedOut:
+		return string(TimedOut)
+	}
+	return ""
 }
 
 // Test runs one made-up prompt the way a guarded call runs: the same checks,

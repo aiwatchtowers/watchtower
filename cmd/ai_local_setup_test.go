@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"context"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -11,12 +12,14 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"watchtower/internal/config"
 	"watchtower/internal/fsutil"
+	"watchtower/internal/ollama"
 )
 
 // otherOllama holds the model "other" and answers its chats. It returns the
@@ -114,6 +117,42 @@ func TestAILocalTest_ModelFlagKeepsTheOtherRules(t *testing.T) {
 		t.Setenv("WATCHTOWER_AI_OLLAMA_URL", srv.URL)
 		assert.Equal(t, "Server or model isn't on this Mac", testLocalModel(t, "--model", "big:cloud").Text)
 	})
+}
+
+func TestAILocalTest_Reason(t *testing.T) {
+	for name, tc := range map[string]struct {
+		prepare func(*testing.T)
+		want    aiLocalTestJSON
+	}{
+		"battery": {func(t *testing.T) {
+			localOllama(t, "OK")
+			aiLocalDeps.OnBattery = func() (bool, error) { return true, nil }
+		}, aiLocalTestJSON{Text: "Waiting for power", Reason: "on_battery"}},
+		"context too small": {func(t *testing.T) {
+			localOllama(t, "OK")
+			aiLocalDeps.CheckLocal = func(context.Context, string, string) (ollama.State, error) {
+				return ollama.State{Reachable: true, Installed: true, OnThisMac: true, ContextTokens: 8192}, nil
+			}
+		}, aiLocalTestJSON{Text: "Local model's context is too small", ContextTokens: 8192, Reason: "context_too_small"}},
+		"no answer in time": {func(t *testing.T) {
+			slowOllama(t, "/api/generate")
+			aiLocalTestLimit = 200 * time.Millisecond
+		}, aiLocalTestJSON{Text: "The test took too long and was stopped", Reason: "timed_out"}},
+		"server refused": {func(t *testing.T) {
+			t.Setenv("WATCHTOWER_AI_OLLAMA_URL", "http://127.0.0.1:1")
+		}, aiLocalTestJSON{Text: "Local server isn't running", Reason: "server_down"}},
+		"settings can't be read": {func(t *testing.T) {
+			writeAILocalConfig(t, section(true, "jira"))
+		}, aiLocalTestJSON{Text: "Watchtower's settings can't be read", Reason: "settings_unread"}},
+		"passed": {func(t *testing.T) { localOllama(t, "OK") },
+			aiLocalTestJSON{OK: true, Text: "Ready", ContextTokens: 131072}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			aiLocalFixture(t, section(true, "slack"))
+			tc.prepare(t)
+			assert.Equal(t, tc.want, testLocalModel(t, "--model", "qwen"))
+		})
+	}
 }
 
 func TestAILocalStatus_Download(t *testing.T) {

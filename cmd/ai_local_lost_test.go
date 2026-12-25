@@ -294,5 +294,5 @@ func TestAILocalTest_EndsAfterItsLimit(t *testing.T) {
 			return ollama.State{}, context.DeadlineExceeded
 		}
 	}
-	assert.Equal(t, aiLocalTestJSON{Text: "The test took too long and was stopped"}, aiLocalTest(context.Background()))
+	assert.Equal(t, aiLocalTestJSON{Text: "The test took too long and was stopped", Reason: "timed_out"}, aiLocalTest(context.Background()))
 }

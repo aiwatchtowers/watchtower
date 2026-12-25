@@ -353,6 +353,7 @@ type aiLocalTestJSON struct {
 	OK            bool   `json:"ok"`
 	Text          string `json:"text"`
 	ContextTokens int    `json:"context_tokens"` // 0 when not found out
+	Reason        string `json:"reason"`         // localonly.FailureReason
 }
 
 func runAILocalTest(cmd *cobra.Command, _ []string) error {
@@ -375,7 +376,7 @@ func runAILocalTest(cmd *cobra.Command, _ []string) error {
 func aiLocalTest(ctx context.Context) aiLocalTestJSON {
 	ai, err := localOnlySettings()
 	if err != nil {
-		return aiLocalTestJSON{Text: localonly.SettingsUnread.Text()}
+		return aiLocalTestJSON{Text: localonly.SettingsUnread.Text(), Reason: string(localonly.SettingsUnread)}
 	}
 	if aiLocalTestModel != "" {
 		ai.LocalOnly.Model = aiLocalTestModel
@@ -398,10 +399,10 @@ func aiLocalTest(ctx context.Context) aiLocalTestJSON {
 	defer shutdown()
 	tokens, err := localonly.Test(aiconsent.WithOwnerStarted(run), cfg, ai, aiLocalDeps)
 	if err != nil && errors.Is(context.Cause(limited), errTooLong) {
-		err = errTooLong
+		return aiLocalTestJSON{Text: errTooLong.Error(), ContextTokens: tokens, Reason: string(localonly.TimedOut)}
 	}
 	if err != nil {
-		return aiLocalTestJSON{Text: err.Error(), ContextTokens: tokens}
+		return aiLocalTestJSON{Text: err.Error(), ContextTokens: tokens, Reason: localonly.FailureReason(err)}
 	}
 	return aiLocalTestJSON{OK: true, Text: "Ready", ContextTokens: tokens}
 }
