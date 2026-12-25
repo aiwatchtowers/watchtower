@@ -86,6 +86,67 @@ func TestAILocalModels_JSON(t *testing.T) {
 	}
 }
 
+// "invalid" stays the word; other_program says that the answer came from a
+// program that is not Ollama, not from an Ollama in trouble.
+func TestAILocalModels_AnotherProgramAtTheAddress(t *testing.T) {
+	cut := func(w http.ResponseWriter, _ *http.Request) {
+		if conn, _, err := w.(http.Hijacker).Hijack(); err == nil {
+			_ = conn.Close()
+		}
+	}
+	for name, tc := range map[string]struct {
+		handler http.HandlerFunc
+		other   bool
+	}{
+		"404":  {http.NotFound, true},
+		"HTML": {func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, "<html>") }, true},
+		"Ollama, broken list": {func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path != "/api/version" {
+				w.WriteHeader(http.StatusInternalServerError)
+				return
+			}
+			_, _ = io.WriteString(w, `{"version":"0.40.25"}`)
+		}, false},
+		"connection cut": {cut, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			aiLocalFixture(t, "")
+			onMachine(t, localsetup.Machine{MemoryGB: 64}, nil)
+			srv := httptest.NewServer(tc.handler)
+			t.Cleanup(srv.Close)
+			t.Setenv("WATCHTOWER_AI_OLLAMA_URL", srv.URL)
+			got := aiLocalModels(t)
+			assert.Equal(t, "invalid", got.Ollama)
+			assert.Equal(t, "Local server gives no valid answer", got.OllamaText)
+			assert.Equal(t, tc.other, got.OtherProgram)
+		})
+	}
+}
+
+// The window stops at the policy and at the memory before it needs the server.
+func TestAILocalModels_NoLookThatNobodyNeeds(t *testing.T) {
+	for name, tc := range map[string]struct {
+		memory int
+		policy map[string]any
+	}{
+		"forbidden":         {64, map[string]any{policy.KeyAllowedAIProviders: []any{"claude"}}},
+		"too little memory": {32, nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			aiLocalFixture(t, "")
+			onMachine(t, localsetup.Machine{MemoryGB: tc.memory}, nil)
+			policytest.Set(t, tc.policy)
+			requests := emptyOllama(t)
+			got := aiLocalModels(t)
+			assert.Zero(t, requests.Load())
+			assert.Empty(t, got.Ollama)
+			assert.Empty(t, got.OllamaText)
+			assert.Equal(t, os.Getenv("WATCHTOWER_AI_OLLAMA_URL"), got.Server)
+			assert.Len(t, got.Models, 2)
+		})
+	}
+}
+
 // 0.0.0.0 reaches this Mac but is no loopback address, so the server would see
 // a connection that is made.
 func TestAILocalModels_JSONElsewhereGetsNoRequest(t *testing.T) {
@@ -121,7 +182,7 @@ func TestAILocalModels_Wire(t *testing.T) {
 		{"name":"Qwen 4 35B","tag":"qwen4:35b-a3b-nvfp4","line":"The fastest in our tests. Sometimes puts Chinese characters into answers.",
 		 "download_gb":36,"needs_free_gb":46,"min_memory_gb":64,"min_ollama":"0.40.21",
 		 "installed":false,"fits_memory":false,"fits_disk":false,"needs_newer_ollama":true,"recommended":false}],
-		"ollama":"ready","ollama_text":"","version":"0.40.10","server":"`+os.Getenv("WATCHTOWER_AI_OLLAMA_URL")+`",
+		"ollama":"ready","ollama_text":"","other_program":false,"version":"0.40.10","server":"`+os.Getenv("WATCHTOWER_AI_OLLAMA_URL")+`",
 		"memory_gb":48,"free_gb":12,"allowed":true}`, out)
 }
 
@@ -225,6 +286,18 @@ Qwen 4 35B (qwen4:35b-a3b-nvfp4)
   36 GB download · 64 GB memory or more
 This Mac: 48 GB memory, 12 GB free.
 `},
+		"64 GB, stopped": {
+			localsetup.Machine{MemoryGB: 64, FreeBytes: 412 * diskGB},
+			func(t *testing.T) { t.Setenv("WATCHTOWER_AI_OLLAMA_URL", "http://127.0.0.1:1") }, nil,
+			`Muse Glimmer 1.5 (muse-glimmer-1.5:30b) · Recommended
+  The most accurate in our tests. Slower.
+  19 GB download · 48 GB memory or more
+Qwen 4 35B (qwen4:35b-a3b-nvfp4)
+  The fastest in our tests. Sometimes puts Chinese characters into answers.
+  36 GB download · 64 GB memory or more
+This Mac: 64 GB memory, 412 GB free.
+Local server isn't running
+`},
 		"32 GB, stopped, forbidden": {
 			localsetup.Machine{MemoryGB: 32, FreeBytes: 412 * diskGB},
 			func(t *testing.T) { t.Setenv("WATCHTOWER_AI_OLLAMA_URL", "http://127.0.0.1:1") }, forbid,
@@ -236,7 +309,6 @@ Qwen 4 35B (qwen4:35b-a3b-nvfp4)
   36 GB download · 64 GB memory or more
 This Mac: 32 GB memory, 412 GB free.
 No tested model fits this Mac
-Local server isn't running
 Local AI is turned off by your organization
 `},
 	} {
