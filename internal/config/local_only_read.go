@@ -47,5 +47,9 @@ func readLocalOnly(path string, wasOn bool) (ai AIConfig, said bool, err error) 
 	case cfg.AI.LocalOnly.Enabled && !sources:
 		return AIConfig{}, false, errLocalOnlyNoSources
 	}
+	// A failure holds nothing up but the choice to send, which needs InFile.
+	if inFile, err := AIRoutingInFile(raw); err == nil {
+		cfg.AI.InFile = &inFile
+	}
 	return cfg.AI, enabled, nil
 }

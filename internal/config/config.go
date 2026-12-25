@@ -66,6 +66,10 @@ type AIConfig struct {
 	ClaudeAI ClaudeAIConfig `mapstructure:"claude_ai"`
 	// LocalOnly names the sources whose raw text stays on this Mac (#1351).
 	LocalOnly LocalOnlyConfig `mapstructure:"local_only"`
+	// InFile is the provider and its reserve as config.yaml names them
+	// (AIRoutingInFile), where the fields above may come from the environment.
+	// Only ReadLocalOnly sets it, and nil means that nobody could read them.
+	InFile *AIConfig `mapstructure:"-" json:"-"`
 }
 
 // The sources ai.local_only.sources accepts.

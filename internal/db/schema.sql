@@ -4979,11 +4979,13 @@ CREATE TABLE IF NOT EXISTS ai_local_state (
     PRIMARY KEY (kind, tag, item)
 );
 
--- ai_local_outage: at most one row, present while the local model is missing (see 00257). since = first found missing, seen = the last look that found it missing, both UTC '2006-01-02T15:04:05Z'.
+-- ai_local_outage: at most one row, present while the local model is missing (see 00257). since = first found missing, seen = the last look that found it missing, both UTC '2006-01-02T15:04:05Z'; server and model = what was looked for, '' matches none.
 CREATE TABLE IF NOT EXISTS ai_local_outage (
-    id    INTEGER PRIMARY KEY CHECK (id = 1),
-    since TEXT NOT NULL,
-    seen  TEXT NOT NULL
+    id     INTEGER PRIMARY KEY CHECK (id = 1),
+    since  TEXT NOT NULL,
+    seen   TEXT NOT NULL,
+    server TEXT NOT NULL DEFAULT '',
+    model  TEXT NOT NULL DEFAULT ''
 );
 
 -- ai_local_sent: calls of ticked data sent to a provider because the local model was missing (see 00257). Never text or message ids. at = UTC '2006-01-02T15:04:05Z', tag = the AI call's tag, sources = JSON array of the ticked sources, outage = the since of the outage the call belongs to. Rows are deleted 30 days after at.

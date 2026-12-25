@@ -4,7 +4,9 @@
 --
 -- ai_local_outage: at most one row, present while the local model is missing.
 -- since = when it was first found missing, seen = the last look that found it
--- missing. Only the daemon writes it.
+-- missing, server and model = what was looked for. For any other server or
+-- model the row says nothing, and '' matches none. Only the daemon writes it;
+-- `ai local set` deletes it, so that the count begins anew.
 --
 -- ai_local_sent: one row per call sent to a provider because of an outage,
 -- written before the text leaves; a call whose row cannot be written is not
@@ -14,9 +16,11 @@
 -- Neither table holds text, an account or a message id, so an account purge
 -- has nothing to delete here.
 CREATE TABLE ai_local_outage (
-    id    INTEGER PRIMARY KEY CHECK (id = 1),
-    since TEXT NOT NULL,
-    seen  TEXT NOT NULL
+    id     INTEGER PRIMARY KEY CHECK (id = 1),
+    since  TEXT NOT NULL,
+    seen   TEXT NOT NULL,
+    server TEXT NOT NULL DEFAULT '',
+    model  TEXT NOT NULL DEFAULT ''
 );
 
 CREATE TABLE ai_local_sent (
