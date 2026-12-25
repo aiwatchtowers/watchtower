@@ -384,14 +384,17 @@ func (w *pullWorker) stop() {
 func (w *pullWorker) wall() time.Time { return w.Now().Round(0) }
 
 // now is the own clock's time.
-func (w *pullWorker) now() time.Duration { return w.clock + max(0, w.wall().Sub(w.last)) }
+func (w *pullWorker) now() time.Duration { return w.at(w.wall()) }
+
+func (w *pullWorker) at(wall time.Time) time.Duration { return w.clock + max(0, wall.Sub(w.last)) }
 
 // look moves the clock on and notices a sleep. A stream may break before the
 // first tick after the waking, so a break looks too.
 func (w *pullWorker) look() {
-	now := w.now()
+	wall := w.wall() // read once: time between two readings would be lost
+	now := w.at(wall)
 	slept := now-w.clock > w.SleepGap
-	w.last, w.clock = w.wall(), now
+	w.last, w.clock = wall, now
 	if slept {
 		w.awake = now + w.WakeWindow
 		w.heard, w.moved = now, now
