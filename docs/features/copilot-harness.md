@@ -14,7 +14,7 @@ GitHub Copilot CLI (`copilot`) is a harness module, `internal/harness/copilot`: 
 | Onboarding and Settings | yes: the third **AI agent** tile, install and sign-in panel, path field, **Default Agent**. It is never preselected over a ready Claude or Codex |
 | Agent coach and tuning | yes: `.github/copilot-instructions.md`, `AGENTS.md`, Copilot's skill folders |
 | Reserve provider, plan limits, **Connect with an agent**, Live Slack | no (`reserve_peer` empty, `quota` false, `connect` none) |
-| Phone | the session, its state and its chat show; no typing, no permission answer, no interrupt (`phone_input`, `permission_wait`, `elicitation` false) |
+| Phone | the session, its state and its chat show; a line and **Finish** go in once a turn has ended (`phone_input`), never while Copilot works (`midturn_input`, `elicitation` false); no permission answer, no interrupt (`permission_wait`, `elicitation` false) |
 | Agent bus | a message is typed into the terminal (`native_route` empty); a stopped session is never woken (`wake` false) |
 
 What the module does not support is named, with the reason, in its `Caps().Unsupported`; the conformance suite fails when a named cell starts to pass.
@@ -84,6 +84,20 @@ In the last case a notice, from the session's second launch on, says "Watchtower
 
 `sessionStart` comes with the first prompt and sets the mark. `agentStop` is the first hook with a transcript path, so the Stop hook stores it (`harness.StopTranscriptReporter`).
 
+## A line from the phone
+
+The hub decides by the row's state (`sessionline.Gate`, PROJ-16):
+
+| The row | The line |
+|---|---|
+| started, no prompt yet (a resumed session too) | held, `agent_busy`: no hook reported in this run. Copilot refuses an Enter during its start-up and keeps the text, so nothing is typed |
+| only the run mark | held, `agent_busy`: the mark comes with the first prompt, so a turn is starting |
+| Working, also after an Esc that no hook reports | held, `agent_busy`, until the next hook |
+| Needs approval | held, `needs_approval` |
+| a turn ended | typed and submitted |
+
+A held line goes once, after the turn ends. The phone can cancel it, and it expires after 24 h. If a turn or a dialog starts between the paste and the Return, the Return is withheld and the phone says to press it on the tower (`sessionline.MayReturn`). The mark and the Return rules go by `midturn_input`, so Claude and Codex are not touched. The mark rule also holds messages from other sessions; the Return rule is the phone's only.
+
 ## Usage
 
 - **LLM calls** go into `llm_calls` with the tokens Copilot reports, or an estimate by length when it reports none. There is no price: the cost is empty.
@@ -108,7 +122,7 @@ In the last case a notice, from the session's second launch on, says "Watchtower
 ## Limits
 
 - **A session whose hooks never ran** has no mark and no path. If its home is then gone, it starts anew with the same id, with the notice above, shown once and gone at the next clean launch. If the home was made again empty, it starts anew with no notice.
-- **An interruption in the first turn** is not seen until the next hook: the watch has no transcript path yet. The row stays Working or Needs approval.
+- **An interruption in the first turn** is not seen until the next hook: the watch has no transcript path yet. The row stays Working or Needs approval, and a line from the phone waits.
 - **A mistyped `COPILOT_HOME`** is recorded and stays that session's home after the variable is fixed, until **Start fresh**, which the app offers only after a failed resume; else a new session is the way out.
 - **A failed resume makes a folder.** `--resume` in a missing home makes Copilot create that home, which can get in the way of a disk that is not mounted.
 - **The first session in a chosen home that does not exist yet** runs without hooks: Watchtower does not create the home, Copilot does, and the next start puts the hooks in.
@@ -124,6 +138,7 @@ With Copilot CLI 1.0.129, in a session started by hand from Watchtower's launch 
 
 Not checked live:
 
+- a line or **Finish** from the phone to a real Copilot session: only tests with a stand-in terminal cover it, and input while a turn runs was never observed;
 - a session started from the Desktop app;
 - a real permission dialog, Esc and the `Notification` hook through Watchtower (the module's recordings of a dialog and a notification come from an older CLI, 1.0.125, run by hand);
 - the launch form with a first prompt (`--interactive`);

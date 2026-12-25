@@ -446,7 +446,7 @@
           "idle_signal": false,
           "permission_wait": false,
           "midturn_input": false,
-          "phone_input": false,
+          "phone_input": true,
           "elicitation": false,
           "registry_probe": false,
           "compressed_transcript": false,

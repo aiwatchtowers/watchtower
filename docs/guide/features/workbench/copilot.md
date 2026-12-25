@@ -19,7 +19,7 @@ Differences from Claude Code you may notice:
 - **State** appears with your first message. Until then the session shows no state.
 - **Permissions.** Copilot asks in its own terminal, and the session shows **Needs approval**. There is no card to answer in Workchat or on the iPhone.
 - **Workchat.** A line you send while Copilot works waits for the end of the turn: **Queued · sends when the agent stops**.
-- **iPhone.** You can follow a Copilot session, but not write to it or stop its turn.
+- **iPhone.** You can write to a Copilot session once a turn has ended. Until then your line waits. A session opened or resumed with no message yet also makes it wait: send that message on the Mac. You cannot stop a turn from the phone.
 - **Messages from other sessions** never wake a stopped Copilot session. They wait until you resume it.
 - **Idle notices** are not available for Copilot sessions.
 - **Usage** shows in Copilot's own **AI credits**, not in money.
@@ -48,7 +48,7 @@ action: nav:projects
 - **Resume ends with an error from Copilot.** It has no saved conversation for this session. Press **Start fresh**.
 - **"Watchtower could not check for an earlier Copilot conversation of this session".** Copilot's home folder could not be found or read, for example on a disk that is not connected. A new conversation starts.
 - **You changed `COPILOT_HOME` and an old session still uses the old folder.** A session keeps the folder it started in, so its conversation is not lost. Start a new session to use the new folder.
-- **A session still shows Working after you stopped its very first turn.** Watchtower sees the stop only from the second turn on. Your next message corrects it.
+- **A session still shows Working after you stopped its very first turn.** Watchtower sees the stop only from the second turn on. Your next message on the Mac corrects it; a line from the iPhone waits until then.
 - **Needs approval, but the terminal has no question.** Your own Copilot rules allowed the command. The state changes when the command ends.
 
 ## Related

@@ -46,7 +46,7 @@ final class AgentSessionCapabilitiesTests: XCTestCase {
         let copilot = try XCTUnwrap(AgentSessionCapabilities.of("copilot"))
         XCTAssertEqual(copilot.failureSignal, "none")
         XCTAssertTrue(copilot.rolloutWatch, "its interrupted turns are read from the transcript")
-        XCTAssertFalse(copilot.phoneInput)
+        XCTAssertTrue(copilot.phoneInput)
         XCTAssertFalse(copilot.takesLineWhileWorking)
         XCTAssertFalse(copilot.takesInterrupt)
         XCTAssertTrue(copilot.appSessionID)

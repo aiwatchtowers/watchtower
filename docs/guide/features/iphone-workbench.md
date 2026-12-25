@@ -21,7 +21,7 @@ No terminal output reaches the phone. The Mac sends the dialog while the screen 
 
 The phone keeps up to 20 chats from the last 7 days, encrypted. A kept chat shows at once with **as of 12 min ago** under it until the fresh one arrives. A long chat can show its newest 40 messages first, under **Loading earlier messages…**. A chat opens where you left it: [Where a chat opens](where-a-chat-opens.md).
 
-A Claude Code session takes your line while it works, at its next step. A Codex session takes it when idle; while it works, the Mac holds it. A refused line shows the Mac's reason. Writing needs **Type into sessions from this phone** and the Mac's **Allow…**; see [Let the phone do more](iphone.md#let-the-phone-do-more).
+A Claude Code session takes your line while it works, at its next step. A Codex or Copilot session takes it when idle; while it works, the Mac holds it. A refused line shows the Mac's reason. Writing needs **Type into sessions from this phone** and the Mac's **Allow…**; see [Let the phone do more](iphone.md#let-the-phone-do-more).
 
 ## Using it
 
@@ -108,7 +108,7 @@ Type into **Message the session…** and send; **+** [adds images](iphone-images
 
 ### Stop, finish or see the report
 
-**⋯** has **Stop**, **Finish** (wrap up), **Interrupt**, **Report and timeline**, **Open board target** and [**Close Session…**](iphone-close-session.md). **Stop**, **Interrupt**, **Close Session…** need **Type into sessions** and the Mac's **Allow…**. Codex takes no phone **Interrupt**.
+**⋯** has **Stop**, **Finish** (wrap up), **Interrupt**, **Report and timeline**, **Open board target** and [**Close Session…**](iphone-close-session.md). **Stop**, **Interrupt**, **Close Session…** need **Type into sessions** and the Mac's **Allow…**. Codex and Copilot take no phone **Interrupt**.
 
 ### Find a target on the board
 <!-- learn
