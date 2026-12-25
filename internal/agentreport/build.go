@@ -71,6 +71,10 @@ type SessionRow struct {
 	// agent's log records the calls without them ("tokens not reported by
 	// <agent>"); "" when any call carries tokens, or there is no call.
 	TokensNote string `json:"tokens_note,omitempty"`
+	// ReportedNanoAIU is the session's AI units as its agent's log reports
+	// them, in nano-units: absent when unknown, a 0 is a reported 0. It is
+	// the agent's own unit, never turned into dollars.
+	ReportedNanoAIU *int64 `json:"reported_nano_aiu,omitempty"`
 }
 
 // Overview is the report of one workbench over a period (`agents report --json`).
@@ -169,7 +173,7 @@ func assemble(sessions []agentlogdb.AgentReportSession, allEvents map[string][]a
 	for _, s := range sessions {
 		evs := allEvents[s.SessionUUID]
 		row := SessionRow{UUID: s.SessionUUID, Agent: s.Agent, StartedAt: s.StartedAt, EndedAt: s.EndedAt, Model: s.Model,
-			Branch: s.GitBranch, OldFormat: s.OldFormat, PRs: []string{}}
+			Branch: s.GitBranch, OldFormat: s.OldFormat, PRs: []string{}, ReportedNanoAIU: s.ReportedNanoAIU}
 		var in, out, read, w5m, w1h int64
 		compactions, calls := 0, 0
 		for _, e := range evs {
