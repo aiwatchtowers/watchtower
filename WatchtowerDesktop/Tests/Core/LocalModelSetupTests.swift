@@ -467,7 +467,7 @@ final class LocalModelSetupTests: XCTestCase {
         XCTAssertEqual(setup.step, .ready)
         XCTAssertEqual(commands.count, 6, "the same model: nothing was asked")
         setup.open(savedModel: "test-model")
-        XCTAssertNotEqual(setup.step, .ready)
+        guard setup.step != .ready else { return XCTFail("ready is about another model") }
         await until(.choose)
         XCTAssertEqual(cli.sets, [["--model=\(muse)"]], "a look saves nothing")
     }
