@@ -33,6 +33,18 @@ func TestPlanCall_FallsBackToStaysLocal(t *testing.T) {
 	}
 }
 
+func TestPlanFor_KeepsTheTagOut(t *testing.T) {
+	planned, local := PlanFor(context.Background(), &cloudPlanner{}, "digest.channel")
+	assert.False(t, local)
+	assert.True(t, CloudPlanned(planned))
+	_, tagged := SourceFromContext(planned)
+	assert.False(t, tagged)
+
+	planned, local = PlanFor(context.Background(), &limitGenerator{}, "digest.channel")
+	assert.True(t, local)
+	assert.Equal(t, context.Background(), planned)
+}
+
 func TestPlanCall_AsksTheGeneratorsOwnPlan(t *testing.T) {
 	ctx := WithSource(context.Background(), "digest.channel")
 	for name, gen := range map[string]Generator{

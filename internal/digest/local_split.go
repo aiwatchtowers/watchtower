@@ -56,6 +56,16 @@ func PlanCall(ctx context.Context, gen Generator) (planned context.Context, loca
 	return ctx, StaysLocal(ctx, gen)
 }
 
+// PlanFor is PlanCall for the calls of a tag. The context it returns for them is
+// ctx without the tag, which each call still names itself.
+func PlanFor(ctx context.Context, gen Generator, tag string) (planned context.Context, local bool) {
+	tagged, local := PlanCall(WithSource(ctx, tag), gen)
+	if CloudPlanned(tagged) {
+		ctx = WithCloudPlan(ctx)
+	}
+	return ctx, local
+}
+
 func isVisible(m db.Message) bool { return m.Text != "" && !m.IsDeleted }
 
 // smaller returns the older half of the entry, by visible messages, cut
