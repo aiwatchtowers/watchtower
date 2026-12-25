@@ -37,8 +37,26 @@ final class GoogleConnectFlow {
     /// `isRunning` anyway, and let the in-flight Task launch the OAuth
     /// subprocess completely uncancellably — worse, the reset `isRunning`
     /// let a second `connect()` start a second, PARALLEL OAuth flow (N1).
-    private var connectTask: Task<Void, Never>?
+    private(set) var connectTask: Task<Void, Never>?
     private var dbPool: DatabasePool?
+    /// Called after each sign-in, however it ended: a cancelled one may have
+    /// saved its account first. Injected by AppState, which outlives the tab.
+    @ObservationIgnored var onSignInEnded: (() async -> Void)?
+
+    /// A test gives a stand-in CLI and a daemon that is not restarted.
+    @ObservationIgnored private let cliPath: () -> String?
+    @ObservationIgnored private let restartDaemon: @Sendable () async -> Void
+    @ObservationIgnored private let loginEnvironment: @Sendable () async -> [String: String]
+
+    init(
+        cliPath: @escaping () -> String? = Constants.findCLIPath,
+        restartDaemon: @escaping @Sendable () async -> Void = { await DaemonManager.restartLoggingQueued() },
+        loginEnvironment: @escaping @Sendable () async -> [String: String] = { await Constants.resolvedEnvironmentAsync() }
+    ) {
+        self.cliPath = cliPath
+        self.restartDaemon = restartDaemon
+        self.loginEnvironment = loginEnvironment
+    }
 
     var fullyConnected: Bool { calendar.isConnected && gmail.isConnected }
 
@@ -92,7 +110,7 @@ final class GoogleConnectFlow {
     /// the whole selection.
     func connect() {
         guard !isRunning, hasSelection else { return }
-        guard let cliPath = Constants.findCLIPath() else {
+        guard let cliPath = self.cliPath() else {
             error = "Watchtower CLI not found"
             return
         }
@@ -116,7 +134,7 @@ final class GoogleConnectFlow {
                 accounts = []
             }
 
-            let environment = await Constants.resolvedEnvironmentAsync()
+            let environment = await loginEnvironment()
 
             // cancel() may also have fired during the DB read or the
             // environment await above — the only await points before the
@@ -165,7 +183,14 @@ final class GoogleConnectFlow {
         // pre-launch DB-read window (see connectTask's doc comment above),
         // not the process-termination below, which only covers the case
         // where a process already exists.
-        connectTask?.cancel()
+        if let run = connectTask {
+            run.cancel()
+            // Told once the CLI is gone, from a task that is not cancelled.
+            Task {
+                await run.value
+                await onSignInEnded?()
+            }
+        }
         connectTask = nil
         if let process = loginProcess, process.isRunning {
             process.terminate()
@@ -193,9 +218,10 @@ final class GoogleConnectFlow {
         // syncers are wired only at daemon startup, and a restart runs an
         // immediate sync + AI pipeline cycle so data shows up right away.
         if (wantCalendar && calendar.isConnected) || (wantGmail && gmail.isConnected) {
-            Task { await DaemonManager.restartLoggingQueued() }
+            Task { await restartDaemon() }
         }
         isRunning = false
+        await onSignInEnded?()
     }
 
     /// Runs a pre-configured Process, draining stdout and stderr concurrently (`ProcessPipes`, SB3).

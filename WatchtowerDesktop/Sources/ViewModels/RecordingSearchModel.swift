@@ -69,7 +69,8 @@ final class RecordingSearchModel {
     /// The last result. It stays while a newer one is read, and after a failure.
     private(set) var sections: [Section] = []
     private(set) var people: People = .notRead
-    /// nil until the list was read once: the no-calendar layout waits for it.
+    /// nil until the list was read: the no-calendar layout waits for it. A read
+    /// that fails takes "no recordings" back.
     private(set) var hasRecordings: Bool? // swiftlint:disable:this discouraged_optional_boolean
     var openRecordingID: Int64?
     /// Counts the finished writes of a recording's screen. One can finish after
@@ -77,6 +78,10 @@ final class RecordingSearchModel {
     private(set) var writeTick = 0
     /// Counts the times the keyboard is to go back to the search field.
     private(set) var fieldFocusTick = 0
+    /// The last tick leaves the keyboard to a text the owner types in.
+    private(set) var fieldYieldsKeyboard = false
+    /// The field takes the keyboard when it appears.
+    private(set) var fieldTakesKeyboard = true
 
     @ObservationIgnored private let readers: RecordingSearchReaders
     @ObservationIgnored private let now: () -> Date
@@ -116,7 +121,10 @@ final class RecordingSearchModel {
     }
 
     /// Shows the search and reads the recordings again. An open recording stays.
-    func open() {
+    ///
+    /// `takesKeyboard` false: it opened by itself, so the keyboard stays where it is.
+    func open(takesKeyboard: Bool = true) {
+        fieldTakesKeyboard = takesKeyboard
         isOpen = true
         if sections.isEmpty { state = .loading }
         needsArchive = true
@@ -132,9 +140,11 @@ final class RecordingSearchModel {
     }
 
     /// The owner closed or deleted the open recording. The keyboard goes back to
-    /// the field, or Esc would reach nothing.
-    func closeRecording() {
+    /// the field, or Esc would reach nothing. A delete ends later than its press,
+    /// so then the field takes the keyboard only from a place where no one types.
+    func closeRecording(afterDelete: Bool = false) {
         openRecordingID = nil
+        fieldYieldsKeyboard = afterDelete
         fieldFocusTick += 1
     }
 
@@ -191,7 +201,22 @@ final class RecordingSearchModel {
             guard number == searchNumber else { return }
             Self.log.error("search failed: \(error.localizedDescription)")
             state = .failed
+            forgetNoRecordings()
         }
+    }
+
+    /// "No recordings" may be old: says nothing of them until they are read again.
+    func rereadIfEmpty() {
+        guard hasRecordings == false else { return }
+        forgetNoRecordings()
+        if sections.isEmpty { state = .loading }
+        startSearch()
+    }
+
+    private func forgetNoRecordings() {
+        guard hasRecordings == false else { return }
+        hasRecordings = nil
+        needsArchive = true
     }
 
     private func archiveDidLoad(_ loaded: RecordingArchive) {

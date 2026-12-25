@@ -42,9 +42,12 @@ struct RecordingSearchView: View {
     let onOpenEvent: ((CalendarQueries.EventLink) -> Void)?
     /// Between two quiet refreshes; a test replaces it.
     var pause: @Sendable () async throws -> Void = { try await Task.sleep(for: .seconds(15)) }
+    /// Under the header, once there is a list or a failure to stand over.
+    var notice: AnyView?
 
     @Environment(AppState.self) private var appState
     @State private var isFilterShown = false
+    @State private var paneKeyboard = PaneKeyboard()
 
     private static let chipMaxWidth: CGFloat = 160
     /// Filter, its chips and Ask AI are one height, so they share a line.
@@ -53,7 +56,8 @@ struct RecordingSearchView: View {
     var body: some View {
         HStack(spacing: 0) {
             VStack(spacing: 0) {
-                MeetingsHeader(search: model)
+                MeetingsHeader(search: model.isOpen || model.hasRecordings == true ? model : nil)
+                if model.hasRecordings != nil || model.state == .failed { notice }
                 if model.isOpen {
                     searchRows
                 }
@@ -66,7 +70,7 @@ struct RecordingSearchView: View {
                 RecordingDetailView(
                     transcriptID: id,
                     onDeleted: {
-                        if model.openRecordingID == id { model.closeRecording() }
+                        if model.openRecordingID == id { model.closeRecording(afterDelete: true) }
                         model.recordingWritten()
                         refreshQuietly()
                     },
@@ -75,10 +79,11 @@ struct RecordingSearchView: View {
                         refreshQuietly(peopleChanged: true)
                     },
                     onOpenEvent: onOpenEvent,
-                    onClose: model.closeRecording
+                    onClose: closePane
                 )
                 .id(id)
                 .frame(minWidth: 400, idealWidth: 500)
+                .background(PaneKeyboardProbe(keyboard: paneKeyboard))
                 .transition(.move(edge: .trailing).combined(with: .opacity))
             }
         }
@@ -104,6 +109,8 @@ struct RecordingSearchView: View {
         }
     }
 
+    private func closePane() { model.closeRecording() }
+
     /// Not asked for by a press, so an error on screen stays while it reads.
     private func refreshQuietly(peopleChanged: Bool = false) {
         Task { await model.refresh(peopleChanged: peopleChanged, quietly: true) }
@@ -119,8 +126,9 @@ struct RecordingSearchView: View {
                     .foregroundStyle(.secondary)
                     .accessibilityHidden(true)
                 SearchField(
-                    text: $model.text, placeholder: "Word, person or title", focusesOnAppear: true,
-                    focusRequest: model.fieldFocusTick)
+                    text: $model.text, placeholder: "Word, person or title", focusesOnAppear: model.fieldTakesKeyboard,
+                    focusRequest: model.fieldFocusTick
+                ) { model.fieldYieldsKeyboard && paneKeyboard.isInATextOutsideThePane(in: $0) }
                     .frame(height: ListLayout.lineMinHeight)
                 if !model.text.isEmpty {
                     Button {
@@ -241,16 +249,17 @@ struct RecordingSearchView: View {
         } else {
             switch model.state {
             case .loading, .rows:
-                emptyState("Loading recordings…") { ProgressView().controlSize(.small) }
+                MeetingsMessage(icon: Self.icon, title: "Loading recordings…") { ProgressView().controlSize(.small) }
             case .failed:
-                emptyState(Self.failedText, button: "Try again", action: tryAgain) { EmptyView() }
+                MeetingsMessage(icon: Self.icon, title: failedText, button: "Try again", action: tryAgain) { EmptyView() }
             case .nothingFound:
                 if model.hasRecordings == false, model.text.isEmpty, model.filters.isEmpty {
-                    emptyState("No recordings yet") { EmptyView() }
+                    MeetingsMessage(icon: Self.icon, title: "No recordings yet") { EmptyView() }
                 } else {
                     let line = askAILine
-                    emptyState(
-                        "No recordings match",
+                    MeetingsMessage(
+                        icon: Self.icon,
+                        title: "No recordings match",
                         detail: line == nil ? "Try fewer words." : "Try fewer words, or ask the chat.",
                         button: line == nil ? nil : "Ask AI",
                         action: { askAI(line ?? "") },
@@ -260,32 +269,21 @@ struct RecordingSearchView: View {
         }
     }
 
-    private static let failedText = "Couldn't search recordings"
+    private static let icon = "waveform"
+
+    /// Without the search the list was only read, not searched.
+    private var failedText: String {
+        model.isOpen ? "Couldn't search recordings" : "Couldn't load recordings"
+    }
 
     private func tryAgain() {
         Task { await model.refresh() }
     }
 
-    private func emptyState(
-        _ title: String,
-        detail: String = "",
-        button: String? = nil,
-        action: @escaping () -> Void = {},
-        @ViewBuilder extra: () -> some View
-    ) -> some View {
-        FeatureEmptyState(
-            copy: EmptyStateCopy(
-                icon: "waveform", title: title, landsHere: detail, feature: nil,
-                primaryAction: button.map { .tabAction(label: $0) }),
-            readiness: nil, syncLine: nil, turnOnError: nil, isTurningOn: false,
-            onAction: { _ in action() },
-            extra: extra)
-    }
-
     /// Over the rows of the last good search.
     private var errorLine: some View {
         HStack(spacing: Spacing.regular) {
-            Text(Self.failedText).font(.caption).foregroundStyle(Tone.error)
+            Text(failedText).font(.caption).foregroundStyle(Tone.error)
             Spacer(minLength: 0)
             Button("Try again", action: tryAgain)
                 .buttonStyle(.kitSecondary)

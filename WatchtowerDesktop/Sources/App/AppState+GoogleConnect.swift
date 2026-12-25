@@ -1,0 +1,57 @@
+import Foundation
+import GRDB
+
+/// The Meetings tab's Google sign-in ends here, not in the tab: the owner may
+/// have left it, and Home and the sidebar follow the new account all the same.
+extension AppState {
+    /// Gives `flow` its database, and hears of its end. The app's one flow
+    /// (`GoogleConnectFlow.shared`) is made before any database is open.
+    func adopt(_ flow: GoogleConnectFlow, dbPool: DatabasePool) {
+        flow.configure(dbPool: dbPool)
+        flow.onSignInEnded = { [weak self, weak flow] in
+            guard let self, let flow else { return }
+            await signInEnded(flow)
+        }
+        // Why the flow's own sign-in failed says nothing of the next one.
+        googleAccountsViewModel?.onSignInStarted = { [weak flow] in flow?.error = nil }
+    }
+
+    /// What a sign-in through the accounts does at its end (`accountsChanged`),
+    /// and then a link that waited for a calendar goes if none came.
+    private func signInEnded(_ flow: GoogleConnectFlow) async {
+        let link = pendingCalendarEventID
+        // The accounts' own reload runs `accountsChanged`, unless it failed.
+        if await googleAccountsViewModel?.refreshAsync(quiet: true) == nil { await accountsChanged() }
+        await flow.calendar.checkStatusAsync()
+        await calendarAccountsViewModel?.refreshAsync()
+        dropLink(link, google: flow)
+    }
+
+    /// Without a calendar `link` leads nowhere, and goes without a word, unless
+    /// a newer one took its place.
+    func dropLink(_ link: String?, google flow: GoogleConnectFlow) {
+        guard let link, pendingCalendarEventID == link,
+              readPresence(google: flow).linkAction(signInRunning: isGoogleSignInRunning(flow)) == .drop
+        else { return }
+        NSLog("Meetings: deep-linked event %@ dropped: no calendar", link)
+        pendingCalendarEventID = nil
+    }
+
+    /// A Google sign-in runs, wherever it was started.
+    func isGoogleSignInRunning(_ flow: GoogleConnectFlow) -> Bool {
+        flow.isRunning || googleAccountsViewModel?.isConnecting == true
+    }
+
+    /// What the last reads say of the calendars. Any source counts: a Google
+    /// account, or one CalDAV or ICS account that works.
+    func readPresence(google flow: GoogleConnectFlow) -> CalendarPresence {
+        let status = flow.calendar
+        let accounts = calendarAccountsViewModel
+        return .next(
+            after: calendarPresence,
+            google: status.hasRead ? status.isConnected : nil,
+            other: accounts?.hasRead == true ? accounts?.accounts.contains { $0.isOK } : nil,
+            readFailed: status.readFailed || accounts?.readError != nil,
+            signInRunning: isGoogleSignInRunning(flow))
+    }
+}

@@ -6,6 +6,11 @@ import WatchtowerCore
 @Observable
 final class GoogleAuthService {
     var isConnected: Bool = false
+    /// `isConnected` was read at least once; until then it says nothing.
+    private(set) var hasRead = false
+    /// The latest read failed. `isConnected` keeps what the last good one said.
+    private(set) var readFailed = false
+    @ObservationIgnored private var reads = ReadOrder()
     var isAuthenticating: Bool = false
     var error: String?
 
@@ -112,15 +117,22 @@ final class GoogleAuthService {
     /// DB-derived value before continuing (e.g. `GoogleConnectFlow.
     /// finishConnect` deciding what was actually granted) must await this
     /// directly instead of racing the fire-and-forget `checkStatus()`.
+    ///
+    /// Without a database it is no read, and changes nothing. A failed read
+    /// keeps `isConnected`; one whose task was cancelled did not fail.
     func checkStatusAsync() async {
-        guard let dbPool else {
-            isConnected = false
-            return
-        }
+        guard let dbPool else { return }
+        let number = reads.begin()
         do {
-            isConnected = try await dbPool.read { db in try GoogleAccountQueries.hasConnectedCalendarAccount(db) }
+            let connected = try await dbPool.read { db in try GoogleAccountQueries.hasConnectedCalendarAccount(db) }
+            guard reads.end(number) else { return }
+            if isConnected != connected { isConnected = connected }
+            if !hasRead { hasRead = true }
+            if readFailed { readFailed = false }
         } catch {
-            isConnected = false
+            guard !Task.isCancelled, reads.end(number) else { return }
+            if !readFailed { NSLog("GoogleAuthService: calendar status read failed: %@", "\(error)") }
+            readFailed = true
         }
     }
 

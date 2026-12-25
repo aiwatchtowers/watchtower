@@ -12,6 +12,8 @@ struct SearchField: NSViewRepresentable {
     var focusesOnAppear = false
     /// Takes the keyboard each time this changes.
     var focusRequest = 0
+    /// Asked when `focusRequest` changes: true leaves the keyboard where it is.
+    var leavesKeyboard: (@MainActor (NSWindow) -> Bool)?
 
     func makeNSView(context: Context) -> PlainTextField {
         let field = PlainTextField()
@@ -35,7 +37,7 @@ struct SearchField: NSViewRepresentable {
         }
         if context.coordinator.focusRequest != focusRequest {
             context.coordinator.focusRequest = focusRequest
-            nsView.takeKeyboardAfterUpdate()
+            if nsView.window.flatMap({ leavesKeyboard?($0) }) != true { nsView.takeKeyboardAfterUpdate() }
         }
     }
 

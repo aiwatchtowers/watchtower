@@ -95,6 +95,8 @@ final class GoogleAccountsViewModel {
     /// makes ends in one. Injected by AppState, which re-resolves the owner
     /// identity here (OWNER-01; the CatchUp `onRecapsChanged` precedent).
     var onAccountsChanged: (() async -> Void)?
+    /// Called when one of this model's browser sign-ins starts.
+    @ObservationIgnored var onSignInStarted: (() -> Void)?
 
     /// Cross-process writes (the CLI subprocess, or the daemon's Calendar/Gmail
     /// syncers) don't fire GRDB's ValueObservation, so callers reload on
@@ -292,6 +294,7 @@ final class GoogleAccountsViewModel {
         isConnecting = true
         signIn = place
         error = nil
+        onSignInStarted?()
         process.executableURL = URL(fileURLWithPath: cliPath)
         process.currentDirectoryURL = Constants.processWorkingDirectory()
         authProcess = process

@@ -321,6 +321,48 @@ final class AppStateTests: XCTestCase {
         XCTAssertEqual(appState.owner.source, .google)
     }
 
+    /// The Meetings tab signs in through the app's one flow, which tells the app
+    /// when it ends.
+    func testTheAppsGoogleFlowTellsOfItsEnd() async throws {
+        let appState = AppState.isolated()
+        appState.databaseManager = dbManager
+        appState.initGoogleAccounts(dbPool: dbManager.dbPool)
+        addTeardownBlock { @MainActor in GoogleConnectFlow.shared.onSignInEnded = nil }
+        await appState.googleAccountsViewModel?.refreshAsync()
+        XCTAssertFalse(appState.featureVisibility.connectedSources.calendar)
+
+        try await dbManager.dbPool.write { db in
+            _ = try TestDatabase.insertGoogleAccount(db, email: "me@x.com", calendarEnabled: true)
+        }
+        await GoogleConnectFlow.shared.onSignInEnded?()
+        XCTAssertTrue(appState.featureVisibility.connectedSources.calendar)
+        XCTAssertEqual(appState.owner.id, "google:me@x.com")
+        XCTAssertEqual(appState.googleAccountsViewModel?.accounts.count, 1)
+    }
+
+    /// The sources could not be read when a calendar came: the next look at the
+    /// unchanged calendar accounts reads them.
+    func testAFailedSourcesReadIsMadeAgainWithTheNextAccountsRead() async throws {
+        let appState = AppState.isolated()
+        appState.databaseManager = dbManager
+        appState.initCalendarAccounts(dbPool: dbManager.dbPool)
+        let vm = try XCTUnwrap(appState.calendarAccountsViewModel)
+        await vm.refreshAsync()
+        XCTAssertFalse(appState.featureVisibility.connectedSources.calendar)
+
+        try await dbManager.dbPool.write { db in
+            _ = try TestDatabase.insertCalendarAccount(db)
+            try db.execute(sql: "ALTER TABLE linear_accounts RENAME TO moved")
+        }
+        await vm.refreshAsync()
+        XCTAssertEqual(vm.accounts.count, 1)
+        XCTAssertFalse(appState.featureVisibility.connectedSources.calendar)
+
+        try await dbManager.dbPool.write { try $0.execute(sql: "ALTER TABLE moved RENAME TO linear_accounts") }
+        await vm.refreshAsync()
+        XCTAssertTrue(appState.featureVisibility.connectedSources.calendar)
+    }
+
     /// The Jira accounts VM's reload hook re-resolves the owner too.
     func testOwner02JiraAccountReloadRefreshesOwner() async throws {
         let appState = AppState.isolated()
