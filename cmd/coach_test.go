@@ -675,10 +675,27 @@ func TestCoachStatus_AgentFlag(t *testing.T) {
 	assert.InDelta(t, 0.0, *codex, 1e-9, "Codex sessions only")
 	assert.Equal(t, all, corrections("--agent", "all"))
 
+	// With no session of an agent every metric is unknown, not 0.
+	out, err := runCoach(t, "", "status", "--agent", "opencode", "--json")
+	require.NoError(t, err, out)
+	var none coachStatusJSON
+	require.NoError(t, json.Unmarshal([]byte(out), &none))
+	assert.Nil(t, none.Metrics.Corrections.Value)
+	assert.Nil(t, none.Metrics.TaskCostUSD.Value)
+	assert.Nil(t, none.Metrics.OwnerLoop.Value)
+
+	// OpenCode sessions count like any other agent's.
+	seedCoachAgentSession(t, al, "opencode", "so", wb, tid, 1)
+	opencode, all := corrections("--agent", "opencode"), corrections()
+	require.NotNil(t, opencode)
+	require.NotNil(t, all)
+	assert.InDelta(t, 1.0, *opencode, 1e-9)
+	assert.InDelta(t, 3.0, *all, 1e-9)
+
 	for _, bad := range []string{"gemini", ""} {
 		_, err := runCoach(t, "", "status", "--agent", bad)
 		require.Error(t, err, bad)
-		assert.Contains(t, err.Error(), "--agent must be all, claude or codex")
+		assert.Contains(t, err.Error(), "--agent must be all, claude, codex or opencode")
 	}
 }
 

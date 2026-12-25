@@ -546,7 +546,7 @@ func TestAgentsReport_AgentFlagRefusesUnknown(t *testing.T) {
 	rootCmd.SetArgs([]string{"agents", "report", "--workbench", "1", "--agent", "gemini"})
 	t.Cleanup(func() { flagAgentsWorkbench, flagAgentsAgent = 0, agentreport.AgentAll; rootCmd.SetArgs(nil) })
 	// No workspace is configured: the flag is refused before anything is read.
-	assert.EqualError(t, rootCmd.Execute(), "--agent must be all, claude or codex")
+	assert.EqualError(t, rootCmd.Execute(), "--agent must be all, claude, codex or opencode")
 }
 
 // Review round 4: only the paths that emit the spend block pay for its

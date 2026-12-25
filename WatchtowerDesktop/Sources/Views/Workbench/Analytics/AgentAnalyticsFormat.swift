@@ -45,11 +45,16 @@ enum AgentAnalyticsFormat {
         return "All"
     }
 
-    /// The agent filter's tooltip: a Codex session started elsewhere has no
-    /// terminal row and is never read (D57, ask #1144).
-    static let agentHelp = "Codex sessions count when they were started from a Watchtower workbench terminal"
+    /// The agent filter's tooltip: a session of these kinds started elsewhere
+    /// has no terminal row and is never read (D57, ask #1144).
+    static var agentHelp: String {
+        let names = AgentKind.allCases.filter(\.countsTerminalSessionsOnly).map(\.displayName)
+        let list = names.count < 2 ? names.joined()
+            : names.dropLast().joined(separator: ", ") + " and " + names[names.count - 1]
+        return "\(list) sessions count when they were started from a Watchtower workbench terminal"
+    }
 
-    /// The picker shows when both agents have sessions in the unfiltered
+    /// The picker shows when two or more agents have sessions in the unfiltered
     /// period, or a filter other than All is chosen (so it can be undone).
     static func showsAgentPicker(_ overview: AgentReportOverview, filter: AgentAnalyticsCenter.Agent) -> Bool {
         overview.agentFilter != nil || filter != .all

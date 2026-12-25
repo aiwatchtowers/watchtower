@@ -184,7 +184,7 @@ func reportScope(d *db.DB, b tools.Binding, a *reportArgs) (int64, error) {
 	case a.Days < 0:
 		return 0, &tools.ValidationError{Msg: "days must not be negative"}
 	case a.Agent != "" && !agentkind.IsAgent(a.Agent):
-		return 0, &tools.ValidationError{Msg: fmt.Sprintf("invalid agent %q: must be claude or codex", a.Agent)}
+		return 0, &tools.ValidationError{Msg: fmt.Sprintf("invalid agent %q: must be %s", a.Agent, agentkind.Choices("or"))}
 	}
 	a.Days = min(a.Days, maxReportDays)
 	return workbenchOf(d, b, a.WorkbenchID)

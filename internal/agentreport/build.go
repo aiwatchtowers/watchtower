@@ -16,8 +16,19 @@ import (
 // AgentAll is the report's filter for every agent's sessions.
 const AgentAll = "all"
 
-// ErrUnknownAgent refuses an agent filter other than all, claude or codex.
-var ErrUnknownAgent = errors.New("agent must be all, claude or codex")
+// ErrUnknownAgent refuses an agent filter other than all or a registered
+// agent kind.
+var ErrUnknownAgent error = unknownAgent{}
+
+// unknownAgent writes its text when asked: the harness registry may install
+// its agents after this package's variables are set.
+type unknownAgent struct{}
+
+func (unknownAgent) Error() string { return "agent must be " + FilterChoices() }
+
+// FilterChoices is what an agent filter takes, for usage text and refusals
+// ("all, claude or codex").
+func FilterChoices() string { return AgentAll + ", " + agentkind.Choices("or") }
 
 // ErrSessionNotFound is BuildSession's error for a session the workbench
 // does not have.
@@ -56,7 +67,7 @@ type Totals struct {
 // (stored before the parser kept timing) has no time fields.
 type SessionRow struct {
 	UUID               string   `json:"session_uuid"`
-	Agent              string   `json:"agent"`                // "claude" or "codex"
+	Agent              string   `json:"agent"`                // the agent kind
 	CostEstimatedCalls int      `json:"cost_estimated_calls"` // API calls of a model without a price: tokens only, cost 0 ("no price")
 	StartedAt          string   `json:"started_at"`
 	EndedAt            string   `json:"ended_at"`
@@ -75,9 +86,10 @@ type Overview struct {
 	Enabled     bool   `json:"enabled"`
 	Since       string `json:"since"`
 	Until       string `json:"until"`
-	// Agent is the filter applied (all, claude or codex); Agents the agents
+	// Agent is the filter applied (all or an agent kind); Agents the agents
 	// with sessions in the filtered period; AgentFilter the agents to pick
-	// from, present only when both have sessions in the unfiltered period.
+	// from, present only when two or more have sessions in the unfiltered
+	// period.
 	Agent       string        `json:"agent"`
 	Agents      []string      `json:"agents"`
 	AgentFilter []string      `json:"agent_filter,omitempty"`
@@ -138,6 +150,9 @@ type SessionDetail struct {
 	Hints     []Hint       `json:"hints"`
 	Lanes     []Lane       `json:"lanes"`
 	Commands  []CommandRow `json:"commands"`
+	// NoData says a terminal session of the workbench carries the uuid but no
+	// rows of it are stored yet: only Session's uuid and agent are set.
+	NoData bool `json:"no_data,omitempty"`
 }
 
 // built is everything BuildOverview and BuildSession derive from the rows.
@@ -241,7 +256,7 @@ func flatten(by map[string][]agentlogdb.AgentReportEvent) []agentlogdb.AgentRepo
 	return out
 }
 
-// BuildOverview reports a workbench's sessions of agent (all, claude or codex;
+// BuildOverview reports a workbench's sessions of agent (all or an agent kind;
 // "" = all, anything else is ErrUnknownAgent) that started or ended at or
 // after since (zero = all) up to now, with the hints written in lang. It
 // answers whatever the analytics switch: an off workbench shows the rows it
@@ -447,7 +462,7 @@ func BuildSession(main *db.DB, al *agentlogdb.DB, workbenchID int64, sessionUUID
 	}
 	i := slices.IndexFunc(all, func(s agentlogdb.AgentReportSession) bool { return s.SessionUUID == sessionUUID })
 	if i < 0 {
-		return nil, fmt.Errorf("session %s not found in workbench %d: %w", sessionUUID, workbenchID, ErrSessionNotFound)
+		return notImported(main, workbenchID, sessionUUID)
 	}
 	events, err := al.AgentReportEvents([]string{sessionUUID})
 	if err != nil {
@@ -485,19 +500,34 @@ func BuildSession(main *db.DB, al *agentlogdb.DB, workbenchID int64, sessionUUID
 	return det, nil
 }
 
+// notImported answers for a session without stored rows: "no data yet" when a
+// terminal session of the workbench carries its uuid, else not found.
+func notImported(main *db.DB, workbenchID int64, sessionUUID string) (*SessionDetail, error) {
+	kind, err := main.WorkbenchAgentSessionKind(workbenchID, sessionUUID)
+	if err != nil {
+		return nil, err
+	}
+	if kind == "" {
+		return nil, fmt.Errorf("session %s not found in workbench %d: %w", sessionUUID, workbenchID, ErrSessionNotFound)
+	}
+	return &SessionDetail{NoData: true, Session: SessionRow{UUID: sessionUUID, Agent: kind, PRs: []string{}},
+		Hints: []Hint{}, Lanes: []Lane{}, Commands: []CommandRow{}}, nil
+}
+
 // sessionFolder is the bench folder agent session s ran for (its terminal
 // row's folder, db.SessionFolderPath; spec §6.9): the folder whose CLAUDE.md
 // and rules the session's context block measures. A session with no
 // terminal row on the workbench reads the workbench folder.
 func sessionFolder(main *db.DB, workbenchID int64, s agentlogdb.AgentReportSession) (string, error) {
-	// The lookup is chosen by the agent's own key, not by a name check.
+	// The lookup is chosen by the agent's own key, not by a name check; an
+	// agent without its own goes through the agent session ledger.
 	lookups := map[string]func([]string) (map[string]int64, error){
 		string(agentkind.Claude): main.ClaudeTerminalSessionIDs,
 		string(agentkind.Codex):  main.CodexTerminalSessionIDs,
 	}
 	lookup, known := lookups[s.Agent]
 	if !known {
-		lookup = main.ClaudeTerminalSessionIDs
+		lookup = func(uuids []string) (map[string]int64, error) { return main.LedgerTerminalSessionIDs(s.Agent, uuids) }
 	}
 	ids, err := lookup([]string{s.SessionUUID})
 	if err != nil {

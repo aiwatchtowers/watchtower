@@ -34,7 +34,7 @@ type startArgs struct {
 	TargetID int64  `json:"target_id,omitempty" jsonschema:"the project's target to work on; give this or prompt"`
 	Prompt   string `json:"prompt,omitempty" jsonschema:"what the session does, when it has no target"`
 	Folder   string `json:"folder,omitempty" jsonschema:"the project folder's name to start in; empty = the home folder"`
-	Agent    string `json:"agent,omitempty" jsonschema:"claude or codex; empty = the default agent"`
+	Agent    string `json:"agent,omitempty"` // described in startProjectSessionTool
 	// ParentSessionID makes the new session that session's sub-session. It
 	// must be in the goal's tree; 0 is the default parent (goalParent).
 	// There is no hand-over argument: the input schema refuses a
@@ -44,7 +44,15 @@ type startArgs struct {
 	Reason          string `json:"reason"`
 }
 
+// startProjectSessionTool names the registered agents in the agent
+// argument's description, which a struct tag cannot.
 func startProjectSessionTool(deps ToolDeps) *tools.Tool {
+	t := startProjectSession(deps)
+	t.InputSchema.Properties["agent"].Description = agentkind.Choices("or") + "; empty = the default agent"
+	return t
+}
+
+func startProjectSession(deps ToolDeps) *tools.Tool {
 	return goalWriteTool("start_project_session",
 		"Start a session in this project: on one of its targets, or with a prompt. It starts at once; the feed links the new session.",
 		deps,
