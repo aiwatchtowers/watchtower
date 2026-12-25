@@ -1,6 +1,8 @@
 'use strict';
 const test = require('node:test'), assert = require('node:assert/strict'), path = require('node:path');
-const data = require(path.join(__dirname, '../com.watchtower.deck.sdPlugin/bin/data.js'));
+const fs = require('node:fs'), os = require('node:os');
+const { BIN, FIXTURE, KEY_ID } = require('./support.js');
+const data = require(path.join(BIN, 'data.js'));
 
 const NOW = Date.parse('2030-01-01T12:00:00Z');
 const ago = (minutes) => new Date(NOW - minutes * 60e3).toISOString();
@@ -37,12 +39,14 @@ for (const [what, row, host, children, tone, face, name] of CASES) {
   });
 }
 
+const POST = path.join(BIN, 'post.jxa');
+
 test('show passes the payload to the script as an argument, never inside it', async () => {
   const calls = [];
   const payload = { type: 'project', projectId: '1', pane: 'terminal', subjectId: `"'); run(` };
   await data.show(payload, async (cmd, args) => { calls.push([cmd, args]); return ''; });
   assert.deepEqual(calls.map(([cmd]) => cmd), ['/usr/bin/pgrep', '/usr/bin/osascript']);
-  assert.deepEqual(calls[1][1], ['-l', 'JavaScript', '-e', data.JXA, JSON.stringify({ actionID: 'deck', payload })]);
+  assert.deepEqual(calls[1][1], ['-l', 'JavaScript', POST, JSON.stringify({ actionID: 'deck', payload })]);
 });
 
 test('show posts nothing when the app is closed', async () => {
@@ -61,21 +65,115 @@ const IOREG = '/usr/sbin/ioreg';
 
 test('a locked Mac is read first and nothing else is read', async () => {
   const calls = [];
-  const got = await data.snapshot(async (cmd) => { calls.push(cmd); return '"IOConsoleLocked" = Yes'; });
+  const got = await data.snapshot([], async (cmd) => { calls.push(cmd); return '"IOConsoleLocked" = Yes'; });
   assert.deepEqual(got, { locked: true });
   assert.deepEqual(calls, [IOREG]);
 });
 
 test('a failed lock read is a failed snapshot', async () => {
   const calls = [];
-  await assert.rejects(data.snapshot(async (cmd) => { calls.push(cmd); throw new Error('no ioreg'); }), /no ioreg/);
+  await assert.rejects(data.snapshot([], async (cmd) => { calls.push(cmd); throw new Error('no ioreg'); }), /no ioreg/);
   assert.deepEqual(calls, [IOREG]);
+});
+
+// Every command of a snapshot, answered from a table; the session host's folder is empty.
+function commands(t, { rows = [], asks = [], watched = [], keyID = KEY_ID } = {}) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'deck-')), calls = [];
+  t.after(() => fs.rmSync(dir, { recursive: true }));
+  const run = async (cmd, args) => {
+    calls.push([cmd, args]);
+    if (cmd === IOREG) return '';
+    if (cmd === '/usr/bin/getconf') return dir + '\n';
+    if (cmd === '/usr/bin/defaults') { if (keyID instanceof Error) throw keyID; return keyID + '\n'; }
+    const q = args.at(-1);
+    return JSON.stringify(/FROM terminal_sessions/.test(q) ? rows : /a\.payload/.test(q) ? asks : watched);
+  };
+  return { run, calls };
+}
+const row = (question, extra = {}) => ({ id: 7, bench: 3, session: null, kind: 'question', level: 'quick', title: 'T', payload: JSON.stringify({ questions: question }), ...extra });
+const QUESTION = { id: 'q1', question: 'Which?', options: [{ label: ' A ' }, { label: 'B', description: 'why', recommended: true }] };
+
+test('a Quick ask carries what an answer needs', async (t) => {
+  const { run, calls } = commands(t, { asks: [row([QUESTION])] });
+  const got = await data.snapshot([], run), [w] = got.wait;
+  assert.equal(got.keyID, KEY_ID);
+  assert.deepEqual([w.ask, w.project, w.questionID, w.quick], [7, 3, 'q1', true]);
+  assert.deepEqual(w.options, [
+    { label: 'A', description: '', recommended: false, index: 0 }, { label: 'B', description: 'why', recommended: true, index: 1 }
+  ]);
+  assert.deepEqual(got.watched, new Map());
+  assert.deepEqual(calls.find(([cmd]) => cmd === '/usr/bin/defaults')[1], ['read', 'com.watchtower.desktop', 'streamDeck.keyID']);
+});
+
+test('a question without an id has the id the app gives it', async (t) => {
+  for (const id of [undefined, '']) {
+    assert.equal((await data.snapshot([], commands(t, { asks: [row([{ ...QUESTION, id }])] }).run)).wait[0].questionID, '1');
+  }
+});
+
+test('any other shape is not a Quick ask', async (t) => {
+  const four = { ...QUESTION, options: ['A', 'B', 'C', 'D'].map((label) => ({ label })) };
+  const other = [
+    row([QUESTION], { level: 'full' }), row([QUESTION], { kind: 'check' }), row([QUESTION, QUESTION]), row([{ ...QUESTION, multi: true }]),
+    row([{ ...QUESTION, options: [] }]), row([four]), row([]), row([], { payload: 'null' }), row([], { payload: 'broken' })
+  ];
+  const { wait } = await data.snapshot([], commands(t, { asks: other }).run);
+  assert.deepEqual(wait.map((w) => w.quick), other.map(() => false));
+});
+
+test('no key id means the switch is off; a read that broke is a failed snapshot', async (t) => {
+  const off = Object.assign(new Error('Command failed: defaults'), { code: 1 });
+  assert.equal((await data.snapshot([], commands(t, { keyID: off }).run)).keyID, null);
+  assert.equal((await data.snapshot([], commands(t, { keyID: '' }).run)).keyID, null);
+  const killed = Object.assign(new Error('timed out'), { code: null, killed: true });
+  await assert.rejects(data.snapshot([], commands(t, { keyID: killed }).run), /timed out/);
+});
+
+test('the watched asks come with their status and labels', async (t) => {
+  const answer = (labels, other = '') => JSON.stringify({ answers: [{ id: 'q1', labels, other }], checklist: [], comments: [], note: '', verdict: '' });
+  const { run, calls } = commands(t, {
+    asks: [row([QUESTION], { id: 1 }), row([QUESTION], { id: 5 })], // read a moment earlier than the watched ones
+    watched: [{ id: 1, status: 'answered', answer: answer(['A']) }, { id: 2, status: 'withdrawn', answer: '' }, { id: 3, status: 'delivered', answer: 'broken' },
+      { id: 5, status: 'open', answer: '' }]
+  });
+  const got = await data.snapshot([1, 2, 3, 4, 5], run);
+  assert.deepEqual(got.watched, new Map([
+    [1, { status: 'answered', labels: ['A'] }], [2, { status: 'withdrawn', labels: [] }], [3, { status: 'delivered', labels: [] }], [4, null],
+    [5, { status: 'open', labels: [] }]
+  ]));
+  assert.deepEqual(got.wait.map((w) => w.ask), [5], 'an ask read as closed does not wait any more');
+  assert.match(calls.map(([, args]) => args.at(-1)).find((q) => /a?\.?answer/.test(q)), /IN \(1,2,3,4,5\)/);
+});
+
+test('an answer is posted under its own name, after the check that the app runs', async () => {
+  const calls = [];
+  await data.post('{"v":1}', async (cmd, args) => { calls.push([cmd, args]); return ''; });
+  assert.deepEqual(calls.map(([cmd]) => cmd), ['/usr/bin/pgrep', '/usr/bin/osascript']);
+  assert.deepEqual(calls[1][1], ['-l', 'JavaScript', POST, '{"v":1}', FIXTURE.notification]);
+});
+
+test('an answer that is not posted says why, without the command line', async () => {
+  const fail = (at) => async (cmd, args) => { if (cmd === at) throw new Error('Command failed: ' + cmd + args.join(' ')); return ''; };
+  await assert.rejects(data.post('{"v":1}', fail('/usr/bin/pgrep')), { message: 'Watchtower is not running' });
+  await assert.rejects(data.post('{"v":1}', fail('/usr/bin/osascript')), { message: 'osascript failed' });
 });
 
 const plans = (claude) => async () => JSON.stringify({ providers: [{ provider: 'claude', ...claude }] });
 
 test('the week limit is a rounded percent', async () => {
   assert.equal(await data.week(plans({ status: { limits: [{ key: 'weekly_all', percent: 61.6 }] } })), 62);
+});
+
+test('the week limit is asked for Claude only', async () => {
+  const calls = [];
+  await data.week(async (cmd, args) => { calls.push(args); return '{"providers":[]}'; });
+  assert.deepEqual(calls, [['usage', 'plans', '--json', '--provider', 'claude']]);
+});
+
+test('a stale week limit is no value', async () => {
+  const limits = [{ key: 'weekly_all', percent: 61.6 }];
+  assert.equal(await data.week(plans({ status: { stale: true, limits } })), null);
+  assert.equal(await data.week(plans({ status: { stale: false, limits } })), 62);
 });
 
 test('no reading of the week limit is null, not zero', async () => {

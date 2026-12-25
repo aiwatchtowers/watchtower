@@ -1,7 +1,9 @@
-// Reading only: the installed CLI's read-only shell, the session host's list, the lock state.
+// Reads: the installed CLI's read-only shell, the session host's list, the lock state, the key id.
+// Writes nothing; show() and post() hand a notification to the app.
 'use strict';
 const { execFile } = require('node:child_process');
 const fs = require('node:fs'), net = require('node:net'), os = require('node:os'), path = require('node:path');
+const { NOTIFICATION } = require('./sign.js');
 const CLI = path.join(os.homedir(), 'Library/Application Support/Watchtower/bin/watchtower');
 // Every outside command goes through a `run` parameter, so tests pass a fake one.
 const exec = (cmd, args) => new Promise((ok, no) => execFile(cmd, args, { timeout: 8000, maxBuffer: 1 << 24 }, (e, out) => (e ? no(e) : ok(out))));
@@ -12,7 +14,7 @@ const SQL = `SELECT s.id, s.project_id AS bench, s.title, s.agent_state AS st, s
  (SELECT COUNT(*) FROM owner_asks a WHERE a.session_id=s.id AND a.status='open' AND a.kind='question' AND ${HIDDEN}) AS questions,
  (SELECT COUNT(*) FROM spec_reviews r JOIN owner_asks a ON a.id=r.ask_id WHERE a.session_id=s.id AND a.status='open' AND r.loop='author') AS spec
  FROM terminal_sessions s WHERE s.kind<>'shell' AND s.project_id IS NOT NULL AND s.delete_requested_at IS NULL ORDER BY s.last_active_at DESC LIMIT 60;`;
-const ASKS = `SELECT a.id, a.project_id AS bench, a.session_id AS session, a.kind, a.title, a.payload FROM owner_asks a WHERE a.status='open' AND ${HIDDEN} ORDER BY a.id DESC;`;
+const ASKS = `SELECT a.id, a.project_id AS bench, a.session_id AS session, a.kind, a.level, a.title, a.payload FROM owner_asks a WHERE a.status='open' AND ${HIDDEN} ORDER BY a.id DESC;`;
 const sql = async (run, q) => JSON.parse((await run(CLI, ['db', 'shell', '--json', '-c', q])).trim() || '[]');
 
 function hostList(sock) {
@@ -63,10 +65,35 @@ function state(s, host, children, now = Date.now()) {
   if (hook === 'waiting') return make('grey', 'stopped', 'stopped');
   return host ? work : make('grey', 'stopped', 'stopped');
 }
-async function snapshot(run = exec) {
+// The key id Watchtower's switch wrote, or null: the switch is off.
+async function keyID(run) {
+  try { return (await run('/usr/bin/defaults', ['read', 'com.watchtower.desktop', 'streamDeck.keyID'])).trim() || null; }
+  catch (e) { if (e.code === 1) return null; throw e; } // 1: no such key. Anything else is a failed read, not "off".
+}
+// Status and picked labels of the given asks; null for a row that is gone.
+async function results(run, ids) {
+  const found = new Map(ids.map((id) => [id, null]));
+  if (!ids.length) return found;
+  for (const r of await sql(run, `SELECT a.id, a.status, a.answer FROM owner_asks a WHERE a.id IN (${ids.map(Number)});`)) {
+    let answer = {}; try { answer = JSON.parse(r.answer) || {}; } catch { /* open, or not readable: no label */ }
+    found.set(r.id, { status: r.status, labels: (answer.answers || []).flatMap((a) => a.labels || []) });
+  }
+  return found;
+}
+// What the deck needs of an ask's one question. `quick` as OwnerAskQuickRow in the Desktop: only those can be
+// answered here. `index` is the place in the stored order; id and labels read as ChatQuestionParser does, for the MAC.
+function question(a) {
+  let p = {}; try { p = JSON.parse(a.payload) || {}; } catch { /* shown without its question */ }
+  const all = p.questions || [], q = all[0] || {};
+  const options = (q.options || []).map((o, index) => ({ label: (o.label || '').trim(), description: o.description || '', recommended: !!o.recommended, index }));
+  const quick = a.level === 'quick' && a.kind === 'question' && all.length === 1 && !q.multi && options.length > 0 && options.length <= 3;
+  return { question: q.question || '', questionID: q.id || '1', options, quick };
+}
+// `watch`: ids of asks whose result the caller waits for.
+async function snapshot(watch = [], run = exec) {
   // The lock comes first: a locked Mac reads nothing else, and its blank deck does not wait for anything.
   if (/"IOConsoleLocked" = Yes/.test(await run('/usr/sbin/ioreg', ['-n', 'Root', '-d1']))) return { locked: true };
-  const [rows, asks, host] = await Promise.all([sql(run, SQL), sql(run, ASKS), live(run)]);
+  const [rows, asks, watched, host, id] = await Promise.all([sql(run, SQL), sql(run, ASKS), results(run, watch), live(run), keyID(run)]);
   const kids = new Map();
   for (const r of rows) if (host.map.has(r.id) && r.parent) kids.set(r.parent, (kids.get(r.parent) || 0) + 1);
   const all = rows.map((r) => ({ ...r, live: host.map.has(r.id), ...state(r, host.map.get(r.id), kids.get(r.id)) }));
@@ -75,25 +102,25 @@ async function snapshot(run = exec) {
   const sessions = all.filter((s) => s.live || recent(s)).sort((a, b) => b.live - a.live || b.id - a.id).slice(0, 16).sort((a, b) => a.id - b.id);
   const wait = [
     ...all.filter((s) => s.name === 'approval').map((s) => ({ key: 'p' + s.id, kind: 'hand', title: s.title, bench: s.bench, session: s.id })),
-    ...asks.map((a) => {
-      let p = {}; try { p = JSON.parse(a.payload); } catch { /* shown without its question */ }
-      const q = (p.questions || [])[0];
+    // The two reads are not one moment: an ask already read as closed does not wait.
+    ...asks.filter((a) => (watched.get(a.id)?.status ?? 'open') === 'open').map((a) => {
       const own = byID.get(a.session);
-      return { key: 'a' + a.id, ask: a.id, kind: a.kind, title: a.title, bench: a.bench, session: a.session, live: !!(own && own.live),
-        question: q ? q.question || q.text || q.title || '' : '', options: q ? (q.options || []).map((o) => (typeof o === 'string' ? o : o.label || '')) : [] };
+      return { key: 'a' + a.id, ask: a.id, kind: a.kind, title: a.title, bench: a.bench, project: a.bench, session: a.session, live: !!(own && own.live), ...question(a) };
     }).sort((a, b) => b.live - a.live)
   ];
-  return { sessions, wait, hostUp: host.answered, locked: false };
+  return { sessions, wait, hostUp: host.answered, locked: false, keyID: id, watched };
 }
 async function week(run = exec) {
-  const d = JSON.parse(await run(CLI, ['usage', 'plans', '--json']));
-  const l = d.providers?.find((p) => p.provider === 'claude')?.status?.limits?.find((x) => x.key === 'weekly_all');
+  const d = JSON.parse(await run(CLI, ['usage', 'plans', '--json', '--provider', 'claude']));
+  const s = d.providers?.find((p) => p.provider === 'claude')?.status;
+  const l = s?.stale ? null : s?.limits?.find((x) => x.key === 'weekly_all'); // an old reading is no reading
   return typeof l?.percent === 'number' ? Math.round(l.percent) : null;
 }
-// The channel a second copy of the app uses to hand over a clicked notification. The app only navigates on it.
-const JXA = `function run(a){a[1]=a[1]||'com.watchtower.desktop.forwarded-notification-response';ObjC.import('Foundation');$.NSDistributedNotificationCenter.defaultCenter.postNotificationNameObjectUserInfoDeliverImmediately(a[1],a[0],$(),true)}`;
-async function show(payload, run = exec) {
-  await run('/usr/bin/pgrep', ['-f', '^/Applications/Watchtower.app/Contents/MacOS/WatchtowerDesktop']); // refuses when the app is closed
-  await run('/usr/bin/osascript', ['-l', 'JavaScript', '-e', JXA, JSON.stringify({ actionID: 'deck', payload })]);
+// Both ways into the app need it running: a notification posted to a closed app is lost.
+async function notify(run, json, ...name) {
+  await run('/usr/bin/pgrep', ['-f', '^/Applications/Watchtower.app/Contents/MacOS/WatchtowerDesktop']).catch(() => { throw new Error('Watchtower is not running'); });
+  await run('/usr/bin/osascript', ['-l', 'JavaScript', path.join(__dirname, 'post.jxa'), json, ...name]).catch(() => { throw new Error('osascript failed'); });
 }
-module.exports = { JXA, snapshot, week, show, state };
+const show = (payload, run = exec) => notify(run, JSON.stringify({ actionID: 'deck', payload })); // the app only navigates on it
+const post = (json, run = exec) => notify(run, json, NOTIFICATION); // a signed answer
+module.exports = { snapshot, week, show, post, state };

@@ -1,0 +1,148 @@
+// plugin.js itself, run with a fake socket, fake timers and fake data: which action a press takes,
+// how often it polls, and that it ends the Keychain read when it stops.
+'use strict';
+const test = require('node:test'), assert = require('node:assert/strict'), fs = require('node:fs'), path = require('node:path');
+const { BIN, FIXTURE, fakeSpawn, settle, ask, snapshot } = require('./support.js');
+
+async function start(first) {
+  const { spawn, children } = fakeSpawn(), clock = { ms: 1700000000000 };
+  const p = { children, clock, sent: [], shown: [], posted: [], watches: [], timers: [], exits: [], data: first, postError: null };
+  const { KeyReader } = require(path.join(BIN, 'key.js')), { Answerer } = require(path.join(BIN, 'answer.js'));
+  const fakes = {
+    './screen.js': require(path.join(BIN, 'screen.js')),
+    './key.js': { KeyReader: class extends KeyReader { constructor(o) { super({ ...o, spawn }); } } },
+    './answer.js': { Answerer: class extends Answerer { constructor(o) { super({ ...o, now: () => clock.ms }); } } },
+    './data.js': {
+      snapshot: async (watch) => { p.watches.push(watch); if (p.data instanceof Error) throw p.data; return p.data; },
+      week: async () => 62, show: async (go) => { p.shown.push(go); },
+      post: async (json) => { p.posted.push(JSON.parse(json)); if (p.postError) throw p.postError; }
+    }
+  };
+  const handlers = {};
+  const process = {
+    argv: ['node', 'plugin.js', '-port', '1', '-pluginUUID', 'u', '-registerEvent', 'register'],
+    on: (event, f) => { handlers[event] = f; },
+    exit: (code) => { p.exits.push(code); handlers.exit?.(code); }
+  };
+  let ws;
+  class WebSocket { constructor() { ws = this; this.readyState = 1; } send(m) { p.sent.push(JSON.parse(m)); } }
+  const setTimeout = (f, ms) => { const t = { f, ms }; p.timers.push(t); return t; };
+  const clearTimeout = (t) => { p.timers = p.timers.filter((x) => x !== t); };
+  const setInterval = (f, ms) => { p.frame = f; p.frameMs = ms; };
+  new Function('require', 'process', 'WebSocket', 'setTimeout', 'clearTimeout', 'setInterval', fs.readFileSync(path.join(BIN, 'plugin.js'), 'utf8'))(
+    (name) => fakes[name], process, WebSocket, setTimeout, clearTimeout, setInterval);
+  p.press = async (key) => { ws.onmessage({ data: JSON.stringify({ event: 'keyDown', context: 'c' + key }) }); await settle(); };
+  p.appear = (key) => ws.onmessage({ data: JSON.stringify({ event: 'willAppear', context: 'c' + key, payload: { coordinates: { row: key >> 3, column: key % 8 } } }) });
+  p.pollTimer = () => p.timers.find((t) => t.ms !== 60000);
+  p.poll = async () => { const t = p.pollTimer(); clearTimeout(t); t.f(); await settle(); };
+  p.image = (key) => decodeURIComponent(p.sent.findLast((m) => m.event === 'setImage' && m.context === 'c' + key).payload.image);
+  p.logs = () => p.sent.filter((m) => m.event === 'logMessage').map((m) => m.payload.message);
+  p.close = () => ws.onclose(); p.signal = () => handlers.SIGTERM();
+  ws.onopen();
+  await settle();
+  for (let i = 0; i < 32; i++) p.appear(i);
+  p.frame();
+  return p;
+}
+const TWO = [ask(1, { title: 'First' }), ask(2, { title: 'Second', session: 2 })];
+// The ask is open on the deck and the key is in memory.
+async function ready() {
+  const p = await start(snapshot());
+  await p.press(0); await p.press(8);
+  p.children[0].exit(0, FIXTURE.key + '\n'); await settle();
+  p.frame();
+  return p;
+}
+
+test('a press acts on the item the key shows, not on a newer order', async () => {
+  const p = await start(snapshot({ wait: TWO }));
+  assert.match(p.image(0), />First</);
+  p.data = snapshot({ wait: [...TWO].reverse() });
+  await p.poll(); // read, but not drawn yet
+  await p.press(0);
+  assert.equal(p.shown[0].askId, '1');
+  assert.match(p.image(23), />Back</);
+});
+
+test('once the new order is drawn, a press acts on it', async () => {
+  const p = await start(snapshot({ wait: TWO }));
+  p.data = snapshot({ wait: [...TWO].reverse() });
+  await p.poll();
+  p.frame();
+  assert.match(p.image(0), />Second</);
+  await p.press(0);
+  assert.equal(p.shown[0].askId, '2');
+});
+
+test('two asks with the same picture: the press acts on the one drawn last', async () => {
+  const p = await start(snapshot({ wait: [ask(1)] })), before = p.sent.length;
+  p.data = snapshot({ wait: [ask(2)] });
+  await p.poll();
+  p.data = snapshot({ wait: [ask(2)] });
+  for (let i = 0; i < 20; i++) p.frame(); // past the wave of the new ask
+  assert.ok(p.sent.length > before);
+  await p.press(0);
+  assert.equal(p.shown[0].askId, '2');
+});
+
+test('a key with no picture yet does nothing', async () => {
+  const p = await start(snapshot());
+  p.appear(0);
+  await p.press(0);
+  assert.deepEqual(p.shown, []);
+});
+
+test('sending polls every 500 ms at once, and watches the ask', async () => {
+  const p = await ready();
+  assert.equal(p.pollTimer().ms, 2000);
+  await p.press(8);
+  assert.equal(p.posted.length, 1);
+  assert.match(p.image(8), />Sending</);
+  const fast = p.pollTimer();
+  assert.equal(fast.ms, 500);
+  await p.press(16); // a dimmed option: no second message, and the poll is not put off
+  assert.equal(p.posted.length, 1);
+  assert.equal(p.pollTimer(), fast);
+  await p.poll();
+  assert.deepEqual(p.watches.at(-1), [1]);
+  assert.equal(p.pollTimer().ms, 500);
+  p.data = snapshot({ wait: [], watched: new Map([[1, { status: 'answered', labels: ['In the database'] }]]) });
+  await p.poll();
+  assert.equal(p.pollTimer().ms, 2000);
+  p.frame();
+  assert.match(p.image(8), />Sent</);
+  assert.equal(p.timers.filter((t) => t.ms !== 60000).length, 1, 'one poll loop');
+});
+
+test('a failed read during sending is not a closed ask', async () => {
+  const p = await ready();
+  await p.press(8);
+  p.data = new Error('no CLI');
+  await p.poll();
+  assert.equal(p.pollTimer().ms, 500);
+  p.data = snapshot();
+  await p.poll();
+  p.frame();
+  assert.match(p.image(8), />Sending</);
+});
+
+test('a message that could not be posted is logged with the reason and the ask id only', async () => {
+  const p = await ready();
+  p.postError = new Error('Watchtower is not running');
+  await p.press(8);
+  p.frame();
+  assert.match(p.image(8), />Not</);
+  assert.deepEqual(p.logs(), ['ask 1 not sent: Watchtower is not running']);
+});
+
+test('the plugin stops during a key read: security is ended', async () => {
+  for (const how of ['close', 'signal']) {
+    const p = await start(snapshot());
+    await p.press(0); await p.press(8);
+    assert.equal(p.children.length, 1);
+    assert.equal(p.children[0].killed, false);
+    p[how]();
+    assert.equal(p.children[0].killed, true, how);
+    assert.deepEqual(p.exits, [0]);
+  }
+});

@@ -9,9 +9,14 @@ const TONE = {
   red: { c: '#ff453a', a: '#d63a31', b: '#701510' }, grey: { c: '#98989d', a: '#585d69', b: '#2b2e37' }
 };
 const INK = '#231300', DARK = ['#20242d', '#12141a'], AMBER = ['#ffbe4d', '#ff8f0a'], PALE = ['#ffe3ae', '#ffbe4d'];
-const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+// Ask texts are written by others: XML's own signs are escaped, and what XML or a URI cannot carry is replaced.
+const esc = (s) => String(s).toWellFormed().replace(/[\0-\x08\x0b\x0c\x0e-\x1f\ufffe\uffff]/g, '\ufffd').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 const n = (v) => Math.round(v * 10) / 10;
-const width = (s, size) => [...s].reduce((sum, c) => sum + (W[c] || 600), 0) * size / 1000;
+// Letters as a person sees them: a flag, a joined emoji or a letter with its accent is one, and is never cut.
+const segmenter = new Intl.Segmenter('en', { granularity: 'grapheme' });
+const letters = (s) => Array.from(segmenter.segment(s), (x) => x.segment);
+const advance = (c) => W[c] || W[c[0]] || 600;
+const width = (s, size) => letters(s).reduce((sum, c) => sum + advance(c), 0) * size / 1000;
 const svg = (body, grad) => `<svg xmlns="http://www.w3.org/2000/svg" width="144" height="144" viewBox="0 0 144 144">${grad
   ? `<defs><linearGradient id="g" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="${grad[0]}"/><stop offset="1" stop-color="${grad[1]}"/></linearGradient></defs><rect width="144" height="144" fill="url(#g)"/>`
   : '<rect width="144" height="144" fill="#000"/>'}${body}</svg>`;
@@ -19,18 +24,22 @@ const text = (s, x, y, size, fill = '#fff', anchor = 'start') =>
   `<text x="${x}" y="${n(y)}" font-family="Avenir Next Condensed" font-weight="600" font-size="${size}" text-anchor="${anchor}" fill="${fill}">${esc(s)}</text>`;
 
 // Whole words into lines of the key's width. A word is cut only when it cannot fit alone.
+// One pass: every letter is measured once, and each line carries its width in font units.
 function wrap(str, size) {
-  const out = [];
-  for (let w of str.split(/\s+/).filter(Boolean)) {
-    const last = out[out.length - 1];
-    if (last !== undefined && width(last + ' ' + w, size) <= ROOM) { out[out.length - 1] = last + ' ' + w; continue; }
-    while (width(w, size) > ROOM) {
-      const c = [...w]; // by code point: half a surrogate pair cannot be URI-encoded
-      let k = c.length - 1; while (k > 1 && width(c.slice(0, k).join('') + '-', size) > ROOM) k--;
-      k = Math.max(1, Math.min(k, c.length - 3)); // never leaves one or two letters alone
-      out.push(c.slice(0, k).join('') + '-'); w = c.slice(k).join('');
+  const out = [], fits = (units) => units * size / 1000 <= ROOM;
+  let used = 0;
+  for (const word of str.split(/\s+/).filter(Boolean)) {
+    const c = letters(word), w = c.map(advance);
+    let rest = w.reduce((a, b) => a + b, 0), from = 0;
+    if (out.length && fits(used + W[' '] + rest)) { out[out.length - 1] += ' ' + word; used += W[' '] + rest; continue; }
+    while (!fits(rest)) {
+      let k = 0, line = 0;
+      while (from + k < c.length - 1 && (k === 0 || fits(line + w[from + k] + W['-']))) line += w[from + k++];
+      for (const most = Math.max(1, c.length - from - 3); k > most;) line -= w[from + --k]; // never leaves one or two letters alone
+      if (!k) break; // one letter wider than the key
+      out.push(c.slice(from, from + k).join('') + '-'); from += k; rest -= line;
     }
-    out.push(w);
+    out.push(c.slice(from).join('')); used = rest;
   }
   return out;
 }
@@ -78,14 +87,27 @@ function limit(level) {
 function tape(str, keys) {
   const size = whole(str, 33) ? 33 : 28, l = wrap(str, size), out = [];
   for (let i = 0; i < l.length; i += 3) out.push(l.slice(i, i + 3));
-  if (out.length > keys) { out.length = keys; const k = out[keys - 1]; k[k.length - 1] = [...k[k.length - 1]].slice(0, -1).join('') + '…'; }
+  if (out.length > keys) {
+    out.length = keys;
+    const k = out[keys - 1], last = letters(k.at(-1));
+    do last.pop(); while (width(last.join('') + '…', size) > ROOM);
+    k[k.length - 1] = last.join('').trimEnd() + '…';
+  }
   return out.map((x) => svg(block(x, size, '#fff'), DARK));
 }
-const option = (o, t) => svg(title(o, t, INK), AMBER);
+const option = (label, t) => svg(title(label, t, INK), AMBER);
+// The other options after a press.
+const dimmed = (label, t) => svg(title(label, t, '#9aa1ae'), DARK);
+// The words that stand on an option's key instead of its label.
+const STATE = {
+  allow: ['Allow on Mac', 'blue'], sending: ['Sending', 'grey'], sent: ['Sent', 'green'], closed: ['Already closed', 'grey'], failed: ['Not sent', 'red'],
+  off: ['Turn on in Settings', 'blue'], open: ['Open on Mac', 'blue']
+};
+const state = (name) => { const [words, tone] = STATE[name]; return svg(title(words, 0, '#fff'), [TONE[tone].a, TONE[tone].b]); };
 // The ripple of a new ask and the glow of a closed one.
 function wave(col, row, from, age, color) {
   const d = Math.hypot(col - from % COLS, row - Math.floor(from / COLS)), hit = 1 - Math.abs(d - age * 1.3) / 1.5;
   return hit > 0 ? `<rect width="144" height="144" fill="${color}" fill-opacity="${n(hit * 0.9)}"/>` : '';
 }
 const over = (image, layer) => image.replace('</svg>', layer + '</svg>');
-module.exports = { TONE, svg, session, waiting, more, button, limit, tape, option, wave, over };
+module.exports = { TONE, svg, session, waiting, more, button, limit, tape, option, dimmed, state, wave, over };

@@ -2,9 +2,10 @@
 'use strict';
 const D = require('./draw.js');
 class Screen {
-  constructor() { this.t = 0; this.data = null; this.locked = false; this.level = null; this.error = ''; this.open = null; this.page = 0; this.fx = null; }
+  constructor(answers) { this.answers = answers; this.t = 0; this.data = null; this.locked = false; this.level = null; this.error = ''; this.open = null; this.item = null; this.page = 0; this.fx = null; }
   update(data) {
     this.error = ''; this.locked = data.locked;
+    this.answers.update(data);
     // The data before the lock is kept, so unlocking compares with it.
     if (data.locked) { this.fx = null; return; }
     const old = this.data; this.data = data;
@@ -12,11 +13,17 @@ class Screen {
     const had = new Set(old.wait.map((w) => w.key)), has = new Set(data.wait.map((w) => w.key));
     const fresh = data.wait.findIndex((w) => !had.has(w.key));
     const closed = old.wait.some((w) => !has.has(w.key));
-    if (this.open && !has.has(this.open)) this.open = null;
+    this.item = data.wait.find((w) => w.key === this.open) || this.item;
+    if (this.open && !has.has(this.open) && !this.held()) this.open = null;
     if (fresh >= 0) { this.page = 0; this.fx = { kind: 'ripple', from: Math.min(fresh, 7), at: this.t }; }
     else if (closed) this.fx = { kind: 'boom', at: this.t };
   }
-  tick() { this.t++; }
+  // The open ask left the list, but the result of its press is still to be shown.
+  held() { return ['sending', 'sent', 'closed'].includes(this.answers.state(this.item.ask)?.name); }
+  tick() {
+    this.t++;
+    for (const id of this.answers.tick()) if (this.open === 'a' + id) this.open = null;
+  }
   async readLimit(week, log) {
     try { this.level = await week(); } catch (e) { this.level = null; log('limits failed: ' + e.message); }
   }
@@ -31,8 +38,7 @@ class Screen {
       return out;
     }
     put(24, D.button('Mac'), { go: {} }); put(31, D.limit(this.level), { go: { type: 'plan_usage' } });
-    const item = this.open && d.wait.find((w) => w.key === this.open);
-    if (item) this.card(item, put); else this.home(d, put, t);
+    if (this.open) this.card(this.item, put); else this.home(d, put, t);
     if (this.fx) {
       const age = t - this.fx.at;
       if (age > (this.fx.kind === 'ripple' ? 9 : 12)) this.fx = null;
@@ -47,7 +53,7 @@ class Screen {
     const many = d.wait.length > 8, size = many ? 7 : 8, pages = Math.ceil(d.wait.length / size) || 1;
     if (this.page >= pages) this.page = 0;
     const from = this.page * size;
-    d.wait.slice(from, from + size).forEach((w, i) => put(i, D.waiting(w, t), { go: this.route(w), act: () => { this.open = w.key; } }));
+    d.wait.slice(from, from + size).forEach((w, i) => put(i, D.waiting(w, t), { go: this.route(w), act: () => { this.open = w.key; this.item = w; } }));
     if (many) put(7, D.more(d.wait.length - Math.min(size, d.wait.length - from)), { act: () => { this.page = (this.page + 1) % pages; } });
     d.sessions.forEach((s, i) => put(8 + i, D.session(s, t), { go: { type: 'project', projectId: String(s.bench), pane: 'terminal', subjectId: String(s.id) } }));
   }
@@ -57,15 +63,26 @@ class Screen {
     if (w.ask) p.askId = String(w.ask);
     return p;
   }
+  // One ask: its question on the first row, then an option a row with its description beside it.
   card(w, put) {
-    const go = this.route(w), opts = (w.options || []).slice(0, 8);
-    const body = w.kind === 'hand' ? 'Needs approval: ' + w.title : w.question || w.title;
-    const room = opts.length ? 16 : 24;
-    for (let i = 0; i < 24; i++) put(i, D.svg(''));
-    D.tape(body, room).forEach((image, i) => put(i, image, { go }));
-    opts.forEach((o, i) => put(16 + i, D.option(o, this.t), { go }));
-    put(24, D.button('Back'), { act: () => { this.open = null; } });
-    put(25, D.button('On Mac', [D.TONE.blue.a, D.TONE.blue.b]), { go });
+    const go = this.route(w), s = w.ask ? this.answers.state(w.ask) : null;
+    for (let i = 0; i < 32; i++) put(i, D.svg(''));
+    D.tape(w.kind === 'hand' ? 'Needs approval: ' + w.title : w.question || w.title, 8).forEach((image, i) => put(i, image, { go }));
+    if (!w.quick) put(8, D.state('open'), { go });
+    else if (!this.data.keyID && (!s || s.name === 'allow')) put(8, D.state('off'), { go });
+    else this.options(w, s, put);
+    put(23, D.button('Back'), { act: () => { this.open = null; } });
+    put(31, D.button('On Mac', [D.TONE.blue.a, D.TONE.blue.b]), { go });
+  }
+  // The card's order (OwnerAskQuickRow): recommended first. A press carries the stored index.
+  options(w, s, put) {
+    const best = (o) => o.recommended, order = [...w.options.filter(best), ...w.options.filter((o) => !best(o))];
+    order.forEach((o, row) => {
+      const at = 8 + row * 8;
+      const image = !s ? D.option(o.label, this.t) : s.option === o.index ? D.state(s.name) : D.dimmed(o.label, this.t);
+      put(at, image, { act: () => this.answers.press(w, o.index) }); // Answerer ignores a press that is not live
+      D.tape([best(o) && 'Best pick.', o.description].filter(Boolean).join(' '), 6).forEach((x, i) => put(at + 1 + i, x));
+    });
   }
 }
 module.exports = { Screen };

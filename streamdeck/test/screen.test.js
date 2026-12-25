@@ -3,34 +3,34 @@
 'use strict';
 const test = require('node:test'), assert = require('node:assert/strict');
 const fs = require('node:fs'), path = require('node:path');
-const BIN = path.join(__dirname, '../com.watchtower.deck.sdPlugin/bin');
+const { BIN, OTHER_KEY_ID, option, ask, snapshot, rig } = require('./support.js');
 const { Screen } = require(path.join(BIN, 'screen.js')), D = require(path.join(BIN, 'draw.js'));
 
 // The sample texts of docs/design/mockups/stream-deck-answers/boards.png.
 const session = (id, tone, face, title) => ({ id, bench: 1, title, tone, face, live: true });
 const SNAPSHOT = {
-  locked: false,
+  ...snapshot(),
   sessions: [
     session(1, 'green', 'work', 'Mail drafts are lost after a restart'), session(2, 'orange', 'wait', 'Flaky API tests'),
     session(3, 'purple', 'check', 'Search spec'), session(4, 'blue', 'finished', 'Export to CSV'),
     session(5, 'red', 'failed', 'Relay reconnect'), session(6, 'grey', 'stopped', 'Guide pages')
   ],
   wait: [
-    { key: 'a1', ask: 1, kind: 'question', title: 'Where do we keep mail drafts', question: 'Where do we keep the draft text before it is sent?',
-      options: ['In the database', 'In a file', 'Do not keep it'], bench: 1, session: 1 },
+    ask(1),
     { key: 'a2', ask: 2, kind: 'review', title: 'Search spec review', bench: 1, session: 3 }
   ]
 };
-const screen = (data = SNAPSHOT) => { const s = new Screen(); s.level = 62; s.update(data); return s; };
+const screen = (data = SNAPSHOT, answers = rig().answers) => { const s = new Screen(answers); s.level = 62; s.update(data); return s; };
 
 // One picture of the whole deck. Every key names its gradient "g", so each gets its own id here.
-function sheet(keys) {
-  const cells = keys.map(({ image }, i) => `<svg x="${(i % 8) * 168}" y="${(i >> 3) * 168}"` +
+function sheet(keys, columns = 8) {
+  const w = columns * 168 - 24, h = Math.ceil(keys.length / columns) * 168 - 24;
+  const cells = keys.map(({ image }, i) => `<svg x="${(i % columns) * 168}" y="${Math.floor(i / columns) * 168}"` +
     image.slice('<svg'.length).replace('id="g"', `id="g${i}"`).replace('url(#g)', `url(#g${i})`));
-  return `<svg xmlns="http://www.w3.org/2000/svg" width="1320" height="648" viewBox="0 0 1320 648">\n${cells.join('\n')}\n</svg>\n`;
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}" viewBox="0 0 ${w} ${h}">\n${cells.join('\n')}\n</svg>\n`;
 }
-function matches(name, keys) {
-  const file = path.join(__dirname, '../testdata', name), got = sheet(keys);
+function matches(name, keys, columns) {
+  const file = path.join(__dirname, '../testdata', name), got = sheet(keys, columns);
   if (process.env.UPDATE_SNAPSHOTS) fs.writeFileSync(file, got);
   assert.equal(got, fs.readFileSync(file, 'utf8'), name);
 }
@@ -39,10 +39,190 @@ test('the main screen', () => {
   matches('main.svg', screen().keys());
 });
 
-test('the screen of an ask with options', () => {
-  const s = screen();
+// The screen of one ask, opened by its key.
+function card(item, answers, extra = {}) {
+  const s = screen({ ...SNAPSHOT, wait: [item], ...extra }, answers);
   s.keys()[0].act();
-  matches('ask.svg', s.keys());
+  return s;
+}
+const words = (key) => [...key.image.matchAll(/<text[^>]*>([^<]*)<\/text>/g)].map((m) => m[1]);
+const said = (key) => words(key).join(' ');
+
+test('the screen of an ask with three options', () => {
+  matches('ask.svg', card(ask()).keys());
+});
+
+test('the screen of an ask with two options', () => {
+  const keys = card(ask(1, { options: ask().options.slice(0, 2) })).keys();
+  matches('ask-two.svg', keys);
+  assert.deepEqual(keys[24], { image: D.svg('') });
+});
+
+test('a long question ends in an ellipsis', () => {
+  const question = 'Where do we keep the draft text before it is sent, ' + 'and who may read it there, '.repeat(9) + 'if at all?';
+  const keys = card(ask(1, { question })).keys();
+  assert.match(said(keys[7]), /…$/);
+  assert.equal(said(keys[8]), 'In the database');
+  matches('ask-long.svg', keys);
+});
+
+test('a recommended option is first, and without a description it says Best pick. alone', () => {
+  const keys = card(ask(1, { options: [option(0, 'In a file', 'Simple to read by hand.'), option(1, 'In the database', '', true)] })).keys();
+  assert.equal(said(keys[8]), 'In the database');
+  assert.equal(said(keys[9]), 'Best pick.');
+  assert.equal(said(keys[10]), '');
+  assert.equal(said(keys[16]), 'In a file');
+  matches('ask-best-pick.svg', keys);
+});
+
+test('the switch is off: Turn on in Settings opens the ask on the Mac', () => {
+  const keys = card(ask(), undefined, { keyID: null }).keys();
+  matches('ask-off.svg', keys);
+  assert.equal(said(keys[8]), 'Turn on in Settings');
+  assert.deepEqual(keys[8].go, keys[31].go);
+  assert.equal(keys[8].act, undefined);
+  for (const i of [16, 24]) assert.deepEqual(keys[i], { image: D.svg('') });
+});
+
+test('an ask the deck cannot answer: Open on Mac', () => {
+  const full = card(ask(1, { quick: false })).keys(), chat = card(ask(1, { quick: false, options: [] })).keys();
+  matches('ask-open.svg', full);
+  matches('ask-open.svg', chat);
+  assert.equal(said(full[8]), 'Open on Mac');
+  assert.deepEqual(full[8].go, { type: 'project', projectId: '1', pane: 'terminal', subjectId: '1', askId: '1' });
+  // With the switch off too: turning it on would not help.
+  assert.equal(said(card(ask(1, { quick: false }), undefined, { keyID: null }).keys()[8]), 'Open on Mac');
+});
+
+// The ask is open, the key is in memory; press(i) presses key i.
+async function opened(post) {
+  const r = rig({ post });
+  await r.ready();
+  const s = card(ask(), r.answers), press = (i) => s.keys()[i].act();
+  return { r, s, press, read: (extra) => s.update({ ...SNAPSHOT, wait: [], ...extra }), pass: (ms) => { r.clock.ms += ms; s.tick(); s.fx = null; } };
+}
+const result = (status, ...labels) => ({ watched: new Map([[1, { status, labels }]]) });
+
+test('the option keys in every state', async () => {
+  const rows = [], add = (s) => { const k = s.keys(); rows.push(k[8], k[16], k[24]); };
+  const cold = card(ask());
+  add(cold);
+  cold.keys()[8].act();
+  add(cold);
+  assert.equal(said(cold.keys()[8]), 'Allow on Mac');
+  let o = await opened();
+  o.press(8); add(o.s);
+  o.read(result('answered', 'In the database')); o.s.fx = null; add(o.s);
+  o = await opened();
+  o.press(8); o.read(result('withdrawn')); o.s.fx = null; add(o.s);
+  o = await opened();
+  o.press(8); o.pass(8000); add(o.s);
+  add(card(ask(), undefined, { keyID: null })); add(card(ask(1, { quick: false })));
+  matches('states.svg', rows, 3);
+});
+
+test('descriptions, Back and On Mac stay in every state', async () => {
+  const o = await opened(), before = o.s.keys();
+  o.press(8);
+  const keys = o.s.keys();
+  for (let i = 0; i < 32; i++) if (![8, 16, 24].includes(i)) assert.equal(keys[i].image, before[i].image, `key ${i}`);
+  assert.equal(keys[31].go.askId, '1');
+  o.press(23);
+  assert.equal(o.s.open, null);
+  assert.equal(o.r.answers.state(1).name, 'sending', 'Back does not take the answer back');
+});
+
+test('the answer is shown on its own screen after the ask left the list, then the main screen', async () => {
+  for (const [labels, word] of [[['In the database'], 'Sent'], [['In a file'], 'Already closed']]) {
+    const o = await opened();
+    o.press(8);
+    o.read({}); // left the open list; this read did not know of the press
+    assert.equal(said(o.s.keys()[8]), 'Sending');
+    o.read(result('answered', ...labels));
+    o.s.fx = null;
+    assert.equal(said(o.s.keys()[8]), word);
+    o.pass(1999);
+    assert.equal(o.s.open, 'a1');
+    o.pass(1);
+    assert.equal(o.s.open, null);
+    assert.equal(said(o.s.keys()[24]), 'Mac');
+  }
+});
+
+test('the open ask follows the newest read of it', async () => {
+  const o = await opened();
+  o.read({ wait: [ask(1, { options: [option(0, 'In a table'), option(1, 'B')] })] });
+  assert.equal(said(o.s.keys()[8]), 'In a table');
+});
+
+test('a result does not close the screen of another ask', async () => {
+  const o = await opened(), both = [ask(1), ask(2, { title: 'Another one' })];
+  o.press(8);
+  o.press(23);
+  o.read({ wait: both });
+  o.s.fx = null;
+  o.press(1);
+  o.read({ wait: [both[1]], ...result('answered', 'In the database') });
+  o.pass(2000);
+  assert.equal(o.s.open, 'a2');
+});
+
+test('an ask closed elsewhere before a press goes back to the main screen', async () => {
+  const o = await opened();
+  o.read({});
+  assert.equal(o.s.open, null);
+});
+
+test('Not sent, then the options are live again on the same screen', async () => {
+  const o = await opened();
+  o.press(8);
+  o.pass(8000);
+  assert.equal(said(o.s.keys()[8]), 'Not sent');
+  o.pass(2000);
+  assert.equal(o.s.open, 'a1');
+  assert.equal(said(o.s.keys()[8]), 'In the database');
+  o.press(16);
+  assert.equal(o.r.posted.at(-1).option, 1);
+});
+
+test('the Mac locks during sending', async () => {
+  // Unlocked in time: the read that unlocks the deck also brings the result.
+  let o = await opened();
+  o.press(8);
+  o.s.update(LOCKED);
+  blank(o.s.keys());
+  o.pass(9000);
+  o.read(result('answered', 'In the database'));
+  o.s.fx = null;
+  assert.equal(said(o.s.keys()[8]), 'Sent');
+  // Unlocked later: an answered ask is gone, an open one can be pressed again.
+  for (const [wait, open] of [[[], null], [[ask()], 'a1']]) {
+    o = await opened();
+    o.press(8);
+    o.s.update(LOCKED);
+    o.pass(8000); o.pass(2000); o.pass(60000);
+    blank(o.s.keys());
+    o.read({ wait });
+    assert.equal(o.s.open, open);
+  }
+  o.s.fx = null;
+  assert.equal(said(o.s.keys()[8]), 'In the database');
+});
+
+test('the switch turned off while the dialog is open shows Turn on in Settings', () => {
+  const s = card(ask());
+  s.keys()[8].act();
+  s.update({ ...SNAPSHOT, wait: [ask()], keyID: null });
+  assert.equal(said(s.keys()[8]), 'Turn on in Settings');
+  s.update({ ...SNAPSHOT, wait: [ask()], keyID: OTHER_KEY_ID });
+  assert.equal(said(s.keys()[8]), 'Allow on Mac', 'the old dialog is still there');
+});
+
+test('ask texts are escaped, and what XML forbids is replaced', () => {
+  const bad = '<b>&"\u0007\ud83d';
+  const keys = card(ask(1, { question: bad, options: [option(0, bad, bad), option(1, 'B')] })).keys();
+  for (const i of [0, 8, 9]) assert.equal(said(keys[i]), '&lt;b&gt;&amp;&quot;\ufffd\ufffd', `key ${i}`);
+  encodable(keys);
 });
 
 test('a locked Mac draws 32 empty keys that do nothing', () => {
@@ -67,7 +247,7 @@ const ROCKETS = '\u{1F680}'.repeat(8);
 test('a title of emoji is wrapped by code point', () => {
   const s = screen({
     ...SNAPSHOT, sessions: [session(1, 'green', 'work', ROCKETS)],
-    wait: [{ key: 'a1', ask: 1, kind: 'question', title: ROCKETS, question: ROCKETS, options: [ROCKETS], bench: 1, session: 1 }]
+    wait: [ask(1, { title: ROCKETS, question: ROCKETS, options: [option(0, ROCKETS, ROCKETS), option(1, 'B')] })]
   });
   encodable(s.keys());
   s.keys()[0].act();
@@ -79,8 +259,41 @@ test('a question cut with an ellipsis keeps its last emoji whole', () => {
   const s = screen({ ...SNAPSHOT, wait: [{ ...SNAPSHOT.wait[0], question }] });
   s.keys()[0].act();
   const keys = s.keys();
-  assert.match(keys[15].image, /…<\/text>/);
+  assert.match(keys[7].image, /…<\/text>/);
   encodable(keys);
+});
+
+const FLAG = '\u{1F1FA}\u{1F1E6}', FAMILY = '\u{1F468}\u200D\u{1F469}\u200D\u{1F467}', ACCENT = 'e\u0301';
+
+test('flags, joined emoji and accents are cut whole', () => {
+  for (const one of [FLAG, FAMILY, ACCENT]) {
+    const lines = D.tape(one.repeat(40), 8).flatMap((image) => words({ image }));
+    assert.ok(lines.length > 2);
+    for (const line of lines) assert.equal(line.replaceAll(one, '').replace(/-$/, ''), '', JSON.stringify(line));
+    assert.equal(lines.join('').replaceAll('-', ''), one.repeat(40));
+  }
+  const cut = D.tape((FLAG + ' ').repeat(900), 2).map((image) => said({ image })).join(' ');
+  assert.equal(cut.replaceAll(FLAG, '').trim(), '…');
+});
+
+test('a line that ends in an ellipsis stays inside the key', () => {
+  const last = words({ image: D.tape(('i'.repeat(15) + ' ').repeat(200), 1)[0] }).at(-1), W = require(path.join(BIN, 'widths.json'));
+  assert.match(last, /…$/);
+  assert.ok([...last].reduce((sum, c) => sum + W[c], 0) * 33 / 1000 <= 124, last);
+});
+
+test('the work of wrapping a long word grows with its length, not with its square', () => {
+  // draw.js reads a letter's width from this table once for each time it measures the letter.
+  const W = require(path.join(BIN, 'widths.json')), q = W.q;
+  const reads = (length) => {
+    let count = 0;
+    Object.defineProperty(W, 'q', { configurable: true, enumerable: true, get() { count++; return q; } });
+    try { D.tape('q'.repeat(length), 8); } finally { Object.defineProperty(W, 'q', { configurable: true, enumerable: true, writable: true, value: q }); }
+    return count;
+  };
+  const once = reads(900);
+  assert.ok(once >= 900 && once <= 900 * 6, `${once} reads`);
+  assert.ok(reads(1800) <= once * 2.1);
 });
 
 const blank = (keys) => keys.forEach((k, i) => assert.deepEqual(k, { image: D.svg('') }, `key ${i}`));
@@ -117,7 +330,7 @@ test('a full week is a full circle', () => {
 });
 
 test('an unknown week is the grey ring with a dash', () => {
-  const image = new Screen();
+  const image = new Screen(rig().answers);
   image.update(SNAPSHOT);
   const key = image.keys()[31].image;
   assert.equal(key, ring(null));

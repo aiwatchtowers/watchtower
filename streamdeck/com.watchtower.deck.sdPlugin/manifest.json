@@ -1,6 +1,6 @@
 {
   "$schema": "https://schemas.elgato.com/streamdeck/plugins/manifest.json",
-  "UUID": "com.watchtower.deck", "Name": "Watchtower Deck", "Version": "0.1.3.0", "Author": "Watchtower",
+  "UUID": "com.watchtower.deck", "Name": "Watchtower Deck", "Version": "0.2.0.0", "Author": "Watchtower",
   "Description": "What waits for you and your sessions, live.", "Category": "Watchtower",
   "Icon": "img/plugin", "CategoryIcon": "img/category", "CodePath": "bin/plugin.js", "SDKVersion": 2,
   "Nodejs": { "Version": "24" }, "Software": { "MinimumVersion": "7.1" },
