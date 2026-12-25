@@ -69,6 +69,10 @@ const (
 	// CapQuota: the transport can report a subscription quota with its reset
 	// (a local OpenAI-compatible server has no subscription).
 	CapQuota Cap = "quota"
+	// The session facts above (Caps.SessionStart and the two after it).
+	CapSessionStart  Cap = "session_start"
+	CapSubagentTurns Cap = "subagent_turns"
+	CapOwnerText     Cap = "owner_text"
 )
 
 // Caps is an adapter's capability row, the target values of the spec's
@@ -104,6 +108,14 @@ type Caps struct {
 	SubagentFeed         bool
 	// Analytics: the session's transcript reaches agent analytics (S9).
 	Analytics bool
+	// SessionStart: a SessionStart hook moves the row to the conversation
+	// the agent is in after a resume, clear or compact.
+	SessionStart bool
+	// SubagentTurns: the hooks report a subagent's start and stop.
+	SubagentTurns bool
+	// OwnerText: the session adapter's Transcript gives the owner's text,
+	// which the AI title is made from.
+	OwnerText bool
 }
 
 // Has reports whether the row offers c.
@@ -151,6 +163,12 @@ func (c Caps) Has(want Cap) bool {
 		return c.FailureSignal == "pull"
 	case CapAnalytics:
 		return c.Analytics
+	case CapSessionStart:
+		return c.SessionStart
+	case CapSubagentTurns:
+		return c.SubagentTurns
+	case CapOwnerText:
+		return c.OwnerText
 	}
 	panic("unknown capability " + string(want))
 }
@@ -208,7 +226,8 @@ var adapters = []*Adapter{
 			CostReported: true, Images: true, PDFs: true, WebSearch: true, ReadFolder: "tools", TurnCap: "native",
 			Interrupt: "in_turn", WarmSession: true, ChildProcess: true, Quota: true,
 			FailureSignal: "hook", InterruptSignal: "hook", IdleSignal: true, PermissionWait: true,
-			MidturnInput: true, RegistryProbe: true, SubagentFeed: true, Analytics: true},
+			MidturnInput: true, RegistryProbe: true, SubagentFeed: true, Analytics: true,
+			SessionStart: true, SubagentTurns: true, OwnerText: true},
 		Batch: func(r *run) digest.Generator {
 			g := digest.NewClaudeGenerator(fakeModel, fakeModel, bins.claude)
 			g.SetIsolatedChild() // cmd/generator.go routedGenerator
@@ -264,7 +283,8 @@ var adapters = []*Adapter{
 			// no permission wait (S3, owner ask #521), no line while it works
 			// (S5: its MCP forms raise no state), no idle signal (S10).
 			FailureSignal: "pull", InterruptSignal: "pull",
-			RegistryProbe: true, CompressedTranscript: true, SubagentFeed: true, Analytics: true},
+			RegistryProbe: true, CompressedTranscript: true, SubagentFeed: true, Analytics: true,
+			SessionStart: true, SubagentTurns: true, OwnerText: true},
 		Batch: func(r *run) digest.Generator {
 			g := codex.NewCodexGenerator(fakeModel, fakeModel, bins.codex)
 			g.SetIsolatedChild() // cmd/generator.go routedGenerator
@@ -303,6 +323,15 @@ var adapters = []*Adapter{
 		Chat: func(r *run) chat.Backend {
 			return chat.NewTurnBackend(runtimeB(r), r.chatDB(), r.conv, chat.WithSystemPrompt(sysPrompt))
 		},
+	},
+	{
+		// Session level only: the provider of this id and its LLM levels
+		// land with plan tasks L2 and L3, and the guards that ask every row
+		// for a registered provider stay red until then.
+		Name:     "opencode",
+		Provider: "opencode",
+		Caps:     Caps{FailureSignal: "none", InterruptSignal: "none", SubagentFeed: true},
+		Session:  opencodeSession,
 	},
 }
 
