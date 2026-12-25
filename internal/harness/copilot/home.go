@@ -177,10 +177,11 @@ func sessionTrace(home, id string) (seen, read bool) {
 }
 
 // uncheckedHome is why the home a session should be in (rec, else p) could
-// not be asked, for harness.LaunchArgs.Unchecked: it is not there, it is or
-// holds a link to something that is not there (a disk not mounted), or the
+// not be asked, for harness.LaunchArgs.Unchecked: it is not there, it is a
+// link to something that is not there (a disk not mounted), or its
+// session-state, session id's folder there or its events file is, or the
 // login shell did not say which one it is. "" when it was asked.
-func uncheckedHome(p harness.LaunchHome, rec string) string {
+func uncheckedHome(p harness.LaunchHome, rec, id string) string {
 	if rec == "" && !p.Chosen && !p.LoginKnown {
 		return "the login shell did not say which Copilot folder it uses, and only " + p.Dir + " was looked in"
 	}
@@ -192,8 +193,10 @@ func uncheckedHome(p harness.LaunchHome, rec string) string {
 		return "the Copilot folder " + home + " is not there"
 	}
 	state := filepath.Join(home, "session-state")
-	if _, err := os.Lstat(state); err == nil && gone(state) { // a link; no session-state at all is an answer
-		return "the Copilot folder " + state + " is a link to a folder that is not there"
+	for _, at := range [][2]string{{state, "folder"}, {filepath.Join(state, id), "folder"}, {filepath.Join(state, id, eventsFile), "file"}} {
+		if _, err := os.Lstat(at[0]); err == nil && gone(at[0]) { // a link; no such name at all is an answer
+			return "the Copilot " + at[1] + " " + at[0] + " is a link to a " + at[1] + " that is not there"
+		}
 	}
 	return ""
 }

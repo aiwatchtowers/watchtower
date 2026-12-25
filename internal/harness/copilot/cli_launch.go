@@ -52,7 +52,7 @@ func (Module) CLILaunchArgs(e harness.Env, s harness.SessionLaunch) (harness.Lau
 	neverRan = neverRan && !s.Ran
 	unchecked := ""
 	if neverRan && launchedBefore(s.RuntimeDir, s.SessionID) { // asked before this launch writes the file
-		unchecked = uncheckedHome(chosen, rec)
+		unchecked = uncheckedHome(chosen, rec, s.SessionID)
 	}
 	cfg, err := sessionMCPConfig(s, home)
 	if err != nil {

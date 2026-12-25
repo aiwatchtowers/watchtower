@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"testing"
 	"time"
@@ -398,6 +399,13 @@ func TestCopilotRecordRulesWithTheRow(t *testing.T) {
 		"session-state is a dead link": {true, true, func(t *testing.T, home string) {
 			require.NoError(t, os.Symlink(filepath.Join(t.TempDir(), "gone"), filepath.Join(home, "session-state")))
 		}, true, "/session-state is a link to a folder that is not there"},
+		"the session's folder is a dead link": {true, true, func(t *testing.T, home string) {
+			require.NoError(t, os.Remove(startupFolder(t, home, sid)))
+			require.NoError(t, os.Symlink(filepath.Join(t.TempDir(), "gone"), filepath.Join(home, "session-state", sid)))
+		}, true, "/session-state/" + sid + " is a link to a folder that is not there"},
+		"the events file is a dead link": {true, true, func(t *testing.T, home string) {
+			require.NoError(t, os.Symlink(filepath.Join(t.TempDir(), "gone"), filepath.Join(startupFolder(t, home, sid), eventsFile)))
+		}, true, "/session-state/" + sid + "/" + eventsFile + " is a link to a file that is not there"},
 		"unreadable": {true, true, func(t *testing.T, home string) {
 			dir := filepath.Dir(startupFolder(t, home, sid))
 			require.NoError(t, os.Chmod(dir, 0))
@@ -447,7 +455,8 @@ func TestCopilotRecordRulesWithTheRow(t *testing.T) {
 						assert.Contains(t, la.Unchecked, "the login shell did not say")
 						assert.Contains(t, la.Unchecked, user)
 					default:
-						assert.Equal(t, "the Copilot folder "+home+c.doubt, la.Unchecked)
+						kind := map[bool]string{true: "file", false: "folder"}[strings.Contains(c.doubt, "link to a file")]
+						assert.Equal(t, "the Copilot "+kind+" "+home+c.doubt, la.Unchecked)
 					}
 				}
 			})
