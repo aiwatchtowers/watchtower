@@ -22,12 +22,8 @@ func TestRecipe_InstructionOrigin(t *testing.T) {
 	if got := string(approvalCanonical(marked)); got != want {
 		t.Errorf("canonical = %s; want %s", got, want)
 	}
-	last := func(r *Recipe) ApprovalField { f := ApprovalFields(r); return f[len(f)-1] }
-	if got := last(plain); got != (ApprovalField{"instruction_origin", ""}) {
-		t.Errorf("field without the mark = %+v", got)
-	}
-	if got := last(marked); got != (ApprovalField{"instruction_origin", "unknown"}) {
-		t.Errorf("field = %+v", got)
+	if got := ApprovalFields(marked)[len(ApprovalFields(plain)):]; len(got) != 1 || got[0] != (ApprovalField{"instruction_origin", "unknown"}) {
+		t.Errorf("the mark's fields = %+v", got)
 	}
 	for _, bad := range []string{"instruction_origin: owner", "instruction_origin: [unknown]", "instruction_origin:"} {
 		if _, err := ParseRecipe("a", recipeWith(fm+bad+"\n", "log(1);\n"), personal); err == nil {

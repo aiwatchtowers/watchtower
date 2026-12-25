@@ -84,10 +84,10 @@ type ApprovalField struct {
 // confirmation sheet's Changed block shows them (spec §12.2, D26): trigger,
 // missed, budget_tokens, budget_minutes, concurrency, artifacts ("feed" or
 // "living"), inputs (InputsJSON, "[]" without a start form), outputs,
-// permissions, scope, script, instruction_origin ("" when not set). Two recipes with
-// equal fields have equal approval hashes.
+// permissions, scope, script, and instruction_origin when it is set. Two
+// recipes with equal fields have equal approval hashes.
 func ApprovalFields(r *Recipe) []ApprovalField {
-	return []ApprovalField{
+	fields := []ApprovalField{
 		{"trigger", canonicalText(canonicalTrigger(r.Trigger))},
 		{"missed", string(r.Missed)},
 		{"budget_tokens", strconv.Itoa(r.Budget.Tokens)},
@@ -99,8 +99,11 @@ func ApprovalFields(r *Recipe) []ApprovalField {
 		{"permissions", canonicalText(normalizedPermissions(r.Permissions))},
 		{"scope", r.Scope.String()},
 		{"script", r.Script},
-		{instructionOriginKey, r.InstructionOrigin},
 	}
+	if r.InstructionOrigin != "" {
+		fields = append(fields, ApprovalField{instructionOriginKey, r.InstructionOrigin})
+	}
+	return fields
 }
 
 // artifactsOf is r's lifecycle, feed for a hand-built Recipe that leaves it

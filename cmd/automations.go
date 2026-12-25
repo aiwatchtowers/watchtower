@@ -521,6 +521,12 @@ func automationChanges(database *db.DB, a *db.Automation, current *automations.R
 func diffApprovalFields(confirmed, current *automations.Recipe) []automationChangeJSON {
 	changes := []automationChangeJSON{}
 	before, after := automations.ApprovalFields(confirmed), automations.ApprovalFields(current)
+	// A mark that only one of them has is the last field of that one.
+	if len(before) < len(after) {
+		before = append(before, automations.ApprovalField{})
+	} else if len(after) < len(before) {
+		after = append(after, automations.ApprovalField{Name: before[len(after)].Name})
+	}
 	for i, f := range after {
 		if before[i].Value == f.Value {
 			continue
