@@ -31,7 +31,7 @@ Every sign-in is a plain JSON file (mode 0600) next to the database: `slack_toke
 
 ### Author's choices (the owner confirms in this review)
 
-- A1. **A lost database key also loses the sign-ins.** After "Start fresh", or on another Mac without a recovery phrase, every account must be signed in again. Today the files survive both. This follows from D1: a sign-in that opens without the key is not protected by it. **With a recovery phrase nothing is lost:** the phrase restores the same database key, so the rows open, and "Your accounts keep working" stays true.
+- A1. **A lost database key also loses the sign-ins.** After "Start fresh", after "Restore Unencrypted Copy" (offered only when the key is gone for good), or on another Mac without a recovery phrase, every account must be signed in again. Today the files survive all three. This follows from D1: a sign-in that opens without the key is not protected by it. **With a recovery phrase nothing is lost:** the phrase restores the same database key, so the rows open, and "Your accounts keep working" stays true.
 - A2. **Going back to an older version means signing in again.** The old version looks for files that are gone.
 - A3. On Linux, and in a Mac build without Keychain access, the key is a file beside the database (`dbkey.dev`, as today for such Mac builds). That protects a copied database file, not a copied folder. The guide says this in plain words.
 - A4. A Mac build without Keychain access may now encrypt an existing database as well; today it is skipped with `no_keychain`. Such builds are development and unsigned ones. They use the same key file as Linux, so a separate rule for them would be extra code (D5).
@@ -84,9 +84,11 @@ The value is the same JSON the file held.
 - Associated data: `watchtower/account-secrets/v1`, the kind and the account id, separated by zero bytes. A row copied to another account or kind does not open.
 - The key comes from the installed `db.KeySource`. Reading uses `Existing` and never creates a key. Writing uses `ForNew`, which returns the existing key or creates it. `db encrypt` later uses that same key, so encrypting the database changes nothing here.
 
-**Lost key beside a plaintext database.** Today `ForNew` refuses when the key is gone and any database file is present. The user could then never sign in again. It will refuse only when an *encrypted* database file is present (`encryptedPresent` already exists). Otherwise it sets the old key files aside, as it does today for an empty folder, and creates a new key. Only `ErrKeyMissing` counts as gone; a locked Keychain or a missing entitlement changes nothing. `db encrypt` follows the same rule. Without it, a folder brought to a new Mac before encryption would have a `dbkey.json` whose key is not there, and the encryption step would fail at every launch.
+**Lost key beside a plaintext database.** Today `ForNew` refuses when the key is gone and any database file is present. The user could then never sign in again. It will refuse only when an *encrypted* database file is present (`encryptedPresent` already exists). Otherwise it sets the old key files aside, as it does today for an empty folder, and creates a new key. Two states count as gone: the key is missing (`ErrKeyMissing`), or `dbkey.json` or the key file is damaged (`ErrSidecarCorrupt`). These are the two that `replaceStale` already handles for an empty folder. In both, reading a sign-in says "sign in again", and the next sign-in works. A locked Keychain, a missing entitlement or a file that cannot be read changes nothing: the key may still be good. `db encrypt` follows the same rule. Without it, a folder brought to a new Mac before encryption would have a `dbkey.json` whose key is not there, and the encryption step would fail at every launch.
 
-**The recovery phrase.** It restores the database key itself, so it restores the sign-ins of an encrypted database with no new code. One rule changes: a workspace can now have a key while its database is still plaintext, and `CreateRecovery` would make a phrase that `Unlock` later refuses. `CreateRecovery` will refuse while `watchtower.db` is plaintext, with "encrypt the database first".
+**What Watchtower says about encryption.** A workspace can now have a key while its database is plaintext. `watchtower db key status` takes its "Database" line from the kind of the key, so it would say "encrypted" about a readable file. It will take the line from the state of `watchtower.db`, which it already reads: a plaintext file is "not encrypted", whatever key lies beside it, with "sign-ins are sealed" added when there is a key. The Mac's Settings line already goes by the file (`DatabaseKeyStore.status(forDatabaseAt:)` returns `.plaintext` before it looks at the key); a test will pin that.
+
+**The recovery phrase.** It restores the database key itself, so it restores the sign-ins of an encrypted database with no new code. One rule changes: beside a plaintext database `CreateRecovery` would make a phrase that `Unlock` later refuses. `CreateRecovery` will refuse while `watchtower.db` is plaintext, with "encrypt the database first".
 
 ### 3. The code
 
@@ -119,6 +121,8 @@ Some services give a new refresh token on each refresh, and the old one stops wo
 
 Outlook (`outlookAuthenticator` in `cmd/sync.go`) today reads, refreshes and saves without a lock, and only logs a failed save. It will hold the account lock over all three steps, and `watchtower outlook` will hold it for its save. A refresh that started before a new sign-in then cannot overwrite it. If both saves fail, the log line stays, as today.
 
+**Every removal takes the account lock.** Today the purge and the removal of a Linear account do. The removal of a Jira, Outlook or MCP account does not, so a refresh in flight can save its token after the delete, and a working token stays behind for an account that is gone. Every command that deletes a sign-in (`remove`, `logout`, the always-on config and unlink steps) will hold the lock while it deletes. A refresh that waited for the lock reads again, finds nothing and saves nothing. If the lock is not free within a minute, the removal fails with an error and deletes nothing, as for Linear today.
+
 ### 6. Desktop
 
 `JiraQueries.isConnected()` looks for `jira_token*.json` in every workspace folder. It will take the open database and ask: is there a `jira_accounts` row whose status is not `removed` or `purged`? Its five callers pass the database. Swift never opens a sealed value.
@@ -138,7 +142,7 @@ Outlook (`outlookAuthenticator` in `cmd/sync.go`) today reads, refreshes and sav
 | Refresh (`internal/slackauth`, `internal/jira`, `internal/linear`, Outlook in `cmd/sync.go`, MCP servers in `generator.go`) | token is due | under the account lock; the one who waited reads again and uses the fresh token |
 | Always-on sign-in (`cmd/aoh_oauth_host.go`), connection import (`cmd/connections_import.go`) | link, import | as sign-in commands |
 | The move of old files | first read, daemon start | only with the account lock; the newer of file and row wins |
-| Remove, sign-out, purge | the user or the purge | as today; the purge holds the account lock, outside any database transaction (PURGE-02) |
+| Remove, sign-out, purge | the user or the purge | under the account lock, outside any database transaction (PURGE-02 for the purge); the removal wins over a refresh in flight |
 | An older Watchtower still running after an update | its own refresh | writes a file under the same lock; the next read imports it |
 
 An older process that finds its file gone treats that account as signed out until it restarts. The token itself is safe in the database.
@@ -156,14 +160,17 @@ An older process that finds its file gone treats that account as signed out unti
 | The same process holds the lock and reads | no self-deadlock; the value is returned | F7 |
 | Refresh result cannot be saved | found before the refresh; no request is sent | F8 |
 | Keychain locked | an error that says so; the account is not marked as signed out | F9 |
-| Key lost, database plaintext | reading says "sign in again"; a new sign-in creates a new key and works | F10 |
+| Key lost, or `dbkey.json` damaged, database plaintext | reading says "sign in again"; a new sign-in sets the old key files aside, creates a new key and works. A locked Keychain in the same place changes no file | F10 |
 | Key lost, database encrypted | the database does not open, as today; Start fresh, then sign in again | F11, plus the existing Start fresh tests |
 | Row damaged or moved to another account | the seal does not open; "sign in again"; the next sign-in replaces the row | F12 |
-| `db encrypt` stops half-way, is restored, or succeeds | the rows open with the same key in each case | F13 |
+| `db encrypt` stops half-way and is finished later, or succeeds | the rows open with the same key | F13 |
+| `db encrypt --restore-plaintext` ("Restore Unencrypted Copy") | it runs only when the key is gone for good, and it sets `dbkey.json` aside. The database opens; every account says "sign in again"; a new sign-in creates a new key and works (A1) | F18 |
 | Encrypted folder on a new Mac, unlocked with the phrase | the same key is back; every sign-in opens | F14 |
 | Plaintext folder on a new Mac (A7) | "sign in again" for each account; `db encrypt` creates a new key and succeeds; `CreateRecovery` refuses while the database is plaintext | F15 |
 | Daemon starts with old files of every kind, one of them unreadable | all others move; the bad one stays and is logged; a second start changes nothing | F16 |
 | Outlook refresh overlaps a new Outlook sign-in | the lock orders them; the new sign-in stays | F17 |
+| An account is removed while its refresh is in flight (Jira, Outlook, MCP) | the lock orders them; no row and no file is left | F19 |
+| A key beside a plaintext database | `db key status` and the Mac's Settings both say "not encrypted" | F20 |
 | Database restored from an older copy | tokens from then come back; a rotated one no longer works, so the user signs in again | documented, no test |
 | The computer's clock went back during the move | the older of file and row may win; at worst one new sign-in | documented, no test |
 
@@ -197,9 +204,9 @@ Dozens of test files name a token file or use a store. A small test backend, in 
 | Task | Content | Tests | Depends on |
 |---|---|---|---|
 | T1 (#3616) | table, seal, `internal/secretstore`, backend, new-key rule | F10, F12, fixed seal vector, key rule | none |
-| T2 (#3617) | stores, the move, legacy files, `CheckWritable`, daemon step, remove and purge, contracts and their guards | F1–F9, F16, F17, P1, P2 | T1 |
-| T3 (#3618) | `JiraQueries.isConnected` from the database | `JiraQueriesTests`: connected, removed, none, old file alone | none |
-| T4 (#3620) | Linux encryption, the key rule in `db encrypt`, `CreateRecovery` on a plaintext database | new Linux database is encrypted; `db encrypt` on an old one; `--check` and the daemon log say it is due; F11, F13, F14, F15 | T1 |
-| T5 (#3619) | guide (`privacy.md` with the move to a new Mac, `headless-host.md`, `quick-connections.md`), privacy policy, feature notes, full gate, PR | Guide Check | T1–T4 |
+| T2 (#3617) | stores, the move, legacy files, `CheckWritable`, daemon step, remove (now under the lock) and purge, contracts and their guards | F1–F9, F16, F17, F19, P1, P2 | T1 |
+| T3 (#3618) | `JiraQueries.isConnected` from the database | `JiraQueriesTests`: connected, removed, none, old file alone; F20 (Settings) | none |
+| T4 (#3620) | Linux encryption, the key rule in `db encrypt`, `CreateRecovery` on a plaintext database, the `db key status` line | new Linux database is encrypted; `db encrypt` on an old one; `--check` and the daemon log say it is due; F11, F13, F14, F15, F18, F20 (CLI) | T1 |
+| T5 (#3619) | guide (`privacy.md` with the move to a new Mac, `database-cannot-be-unlocked.md`: after Restore Unencrypted Copy, sign in to each account again, `headless-host.md`, `quick-connections.md`), privacy policy, feature notes, full gate, PR | Guide Check | T1–T4 |
 
 T2 also measures one read on a scratch database. The target is under 10 ms; if it is higher, the backend keeps one open handle per process and reopens it when the file changes.
