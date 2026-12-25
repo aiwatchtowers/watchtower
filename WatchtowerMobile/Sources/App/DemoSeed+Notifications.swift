@@ -46,7 +46,8 @@ extension DemoSeed {
             DemoKind("account.purge", "account", "Data removal after revoked access", "", true, true, false),
             DemoKind("account.update", "account", "Update available", "", true, false, false),
             DemoKind("account.phone_typing", "account", "A phone asks to type on this tower", "", true, false, false),
-            DemoKind("account.board_config", "account", "Jira board settings changed", "", true, false, false)
+            DemoKind("account.board_config", "account", "Jira board settings changed", "", true, false, false),
+            DemoKind("account.local_sent", "account", "Ticked data is being sent", "", true, false, false)
         ]
         let lockedMac: Set = ["meeting.still_recording", "account.purge"]
         let hubNative: Set = ["agent.ask", "agent.permission", "agent.session_stopped", "agent.session_failed", "agent.chat_answer"]

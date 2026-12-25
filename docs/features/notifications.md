@@ -34,7 +34,7 @@ edits everything, a phone edits the iPhone column and the global rules.
 
 ## Catalog (`internal/notify/catalog.go`)
 
-`notify.Kinds()` is an ordered static registry of 22 kinds; `notify.Categories()` gives the six categories in screen
+`notify.Kinds()` is an ordered static registry of 23 kinds; `notify.Categories()` gives the six categories in screen
 order: `agents` "Agents & Workbench", `meetings` "Meetings", `briefing` "Briefing & Decisions", `automations`
 "Automations", `targets` "Targets", `account` "Account & System". A `Kind` has `ID` (dotted, stable), `Category`,
 `Title`, `Caption`, `MacCapable`, `PhoneCapable`, `DefaultMac`, `DefaultPhone`, `LockedMac` and `HubNative`.
@@ -44,7 +44,7 @@ order: `agents` "Agents & Workbench", `meetings` "Meetings", `briefing` "Briefin
 | Hub-native (on for Mac and iPhone) | `agent.ask`, `agent.permission`, `agent.session_stopped`, `agent.session_failed`; `agent.chat_answer` (iPhone only) |
 | Both devices, Mac on / iPhone off | `agent.target_done`, `agent.action_approval`, `meeting.reminder`, `meeting.transcript`, `meeting.voices_to_label`, `briefing.ready`, `briefing.decision`, `automation.run`, `automation.disabled`, `account.plan_limit` |
 | Locked on the Mac (only Pause silences it), iPhone off | `meeting.still_recording`, `account.purge` |
-| Mac only | `meeting.call_audio_silent`, `targets.extract`, `account.update`, `account.phone_typing`, `account.board_config` |
+| Mac only | `meeting.call_audio_silent`, `targets.extract`, `account.update`, `account.phone_typing`, `account.board_config`, `account.local_sent` |
 
 The defaults reproduce the behaviour before the module (NOTIFY-03): the iPhone gets only the hub-native kinds, the Mac
 gets every kind it can show. The test notification is not a kind and ignores every rule.
@@ -211,6 +211,11 @@ Detail in [go-hub.md](go-hub.md) ("Notification settings from the phone") and
   summary is an `automation.disabled` notice. The holding centers keep key = identifier (deviation 13).
   `DigestWatcher`'s 5-per-poll Mac cap does not cap the phone: the tail is emitted too. There is no `linked_phones`
   check: the 7-day prune bounds the outbox. The Mac never evaluates the phone decision.
+- **`account.local_sent`** ("Ticked data is being sent") is posted by `LocalSentWatch`, once per outage of the local
+  model, when the outage's first entry appears in `ai_local_sent` (a 30 s poll, since Go writes the list). The outage
+  counts as told (`UserDefaults` `localSent.lastOutageTold`) also when the notice was held back, so it never comes
+  later. At the app's start it is posted only while the outage goes on. It names every ticked source; a click opens
+  Settings → System.
 - **A failed emit** is logged as a code, not retried (it would land past the 5-minute freshness), and recorded in
   `UserDefaults` `notifications.lastEmitFailureAt`, which a successful emit clears. The screen shows "Some notices could
   not be sent to iPhone · <time>" unless no iPhone is linked (an unknown count still shows it). The screen's count is

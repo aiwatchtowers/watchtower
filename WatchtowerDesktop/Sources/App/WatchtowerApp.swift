@@ -118,7 +118,7 @@ class NotificationDelegate: NSObject, UNUserNotificationCenterDelegate {
                 appState?.selectedDestination = .digests
             }
         case "track", "track_update", "briefing", "task_overdue", "target_extract", "daily_summary", "update",
-             "agent_action", "plan_usage":
+             "agent_action", "plan_usage", "local_sent":
             routeNavigation(userInfo["type"] as? String, userInfo: userInfo, appState: appState)
         case "account_purge":
             appState?.openAccountConnection(source: userInfo["source"] as? String ?? "")
@@ -194,6 +194,9 @@ class NotificationDelegate: NSObject, UNUserNotificationCenterDelegate {
         case "plan_usage":
             UserDefaults.standard.set(UsageView.Tab.plan.rawValue, forKey: UsageView.selectedTabKey)
             appState?.selectedDestination = .usage
+        case "local_sent":
+            // Settings → System holds AI → On This Mac Only.
+            appState?.openSettings(.system, anchor: nil)
         case "update":
             // An update push opens the Software Update window, where it installs.
             if let present = appState?.updateService.presentUpdateWindow {

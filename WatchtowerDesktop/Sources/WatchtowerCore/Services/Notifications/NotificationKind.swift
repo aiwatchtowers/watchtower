@@ -101,6 +101,7 @@ package enum NotificationKind: String, CaseIterable, Sendable {
     case accountUpdate = "account.update"
     case accountPhoneTyping = "account.phone_typing"
     case accountBoardConfig = "account.board_config"
+    case accountLocalSent = "account.local_sent"
 
     package var info: NotificationKindInfo {
         switch self {
@@ -117,7 +118,7 @@ package enum NotificationKind: String, CaseIterable, Sendable {
         case .targetsExtract: .macOnly(.targets)
         case .accountPlanLimit: .both(.account)
         case .accountPurge: .both(.account, locked: true)
-        case .accountUpdate, .accountPhoneTyping, .accountBoardConfig: .macOnly(.account)
+        case .accountUpdate, .accountPhoneTyping, .accountBoardConfig, .accountLocalSent: .macOnly(.account)
         }
     }
 }

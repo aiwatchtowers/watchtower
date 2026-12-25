@@ -142,7 +142,7 @@ func TestGet_ReturnsCatalogEffectiveRoutesSettingsAndPhones(t *testing.T) {
 	st := readState(t, f, tower.Origin{Transport: "hub", Device: "phone"})
 	require.Len(t, st.Categories, 6)
 	assert.Equal(t, api.NotificationCategory{ID: "agents", Title: "Agents & Workbench"}, st.Categories[0])
-	require.Len(t, st.Kinds, 22)
+	require.Len(t, st.Kinds, 23)
 	assert.Equal(t, "agent.ask", st.Kinds[0].ID, "catalog order")
 
 	ready := kindState(t, st, "briefing.ready")

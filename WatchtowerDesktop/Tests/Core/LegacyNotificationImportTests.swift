@@ -45,7 +45,8 @@ final class LegacyNotificationImportTests: XCTestCase {
         "account.purge": (.ok, .routeOff),
         "account.update": (.ok, .notCapable),
         "account.phone_typing": (.ok, .notCapable),
-        "account.board_config": (.ok, .notCapable)
+        "account.board_config": (.ok, .notCapable),
+        "account.local_sent": (.ok, .notCapable)
     ]
 
     /// Each old switch and the kinds it silenced on the Mac.
