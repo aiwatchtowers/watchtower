@@ -215,7 +215,7 @@ func sendingNote(sources []string, mainProviders ...string) string {
 	}
 	var names []string
 	for _, id := range sources {
-		names = append(names, strings.ToUpper(id[:1])+id[1:])
+		names = append(names, localSourceName(id))
 	}
 	if len(names) == 0 {
 		return ""
@@ -225,6 +225,14 @@ func sendingNote(sources []string, mainProviders ...string) string {
 		list += " and "
 	}
 	return fmt.Sprintf("Ticked data can leave this Mac: raw text from %s%s goes to Claude or Codex when the local model has been missing for 30 minutes.", list, last)
+}
+
+// localSourceName is the settings screen's name of a source.
+func localSourceName(id string) string {
+	if id == "" {
+		return ""
+	}
+	return strings.ToUpper(id[:1]) + id[1:]
 }
 
 // errWaitingWork stops a write that would send waiting work to the cloud.

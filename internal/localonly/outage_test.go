@@ -157,6 +157,19 @@ func TestOutage_OpensAfter30Minutes(t *testing.T) {
 	}
 }
 
+// The status names the time from which data may go before that time comes.
+func TestOutage_GoesOnBeforeItOpens(t *testing.T) {
+	const server, model = "http://localhost:11434", "local-model"
+	o := Outage{Since: outageStart, Seen: outageStart, Server: server, Model: model}
+	assert.True(t, o.GoesOn(outageStart, server, model))
+	assert.False(t, o.Open(outageStart, server, model))
+	assert.True(t, o.GoesOn(outageStart.Add(2*time.Minute), server, model))
+	assert.False(t, o.GoesOn(outageStart.Add(2*time.Minute+time.Second), server, model), "nobody looked since")
+	assert.False(t, o.GoesOn(outageStart, "http://localhost:1", model))
+	assert.False(t, o.GoesOn(outageStart, server, "other"))
+	assert.False(t, Outage{}.GoesOn(outageStart, server, model), "no outage")
+}
+
 func TestOutage_OpensOnlyForItsServerAndModel(t *testing.T) {
 	at := outageStart.Add(30 * time.Minute)
 	for name, tc := range map[string]struct {

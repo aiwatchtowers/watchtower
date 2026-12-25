@@ -16,6 +16,7 @@ ai background status
 ai connect-guard
 ai local models
 ai local pull
+ai local sent
 ai local set
 ai local status
 ai local test
