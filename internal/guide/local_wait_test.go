@@ -281,18 +281,25 @@ func TestPeople_DeferredBatchStillStopsTheRun(t *testing.T) {
 	}
 }
 
-// An ordinary failure of the fallback counts as it did.
+// An ordinary failure of the fallback counts as it did. The local model's can be
+// told from the cloud's.
 func TestPeople_OrdinaryReduceErrorIsAFailure(t *testing.T) {
 	for name, reduceErr := range map[string]error{
 		"cloud":         errors.New("boom"),
 		"at the person": &localonly.ItemError{Kind: localonly.BadReply},
 	} {
+		want := "no people card produced by AI: all 3 user(s) fell back"
+		local := localonly.IsItemError(reduceErr)
+		if local {
+			want += ": " + reduceErr.Error()
+		}
 		t.Run(name, func(t *testing.T) {
 			database := testDB(t)
 			from, to := seedFullDataUsers(t, database)
 			gen := &splitGenerator{batchReply: `[]`, reduceErr: reduceErr}
 			n, err := New(database, testConfig(), gen, testLogger()).RunForWindow(context.Background(), from, to)
-			require.EqualError(t, err, "no people card produced by AI: all 3 user(s) fell back")
+			require.EqualError(t, err, want)
+			assert.Equal(t, local, localonly.IsItemError(err))
 			assert.Equal(t, 3, n)
 		})
 	}

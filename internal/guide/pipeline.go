@@ -642,6 +642,10 @@ func (p *Pipeline) RunForWindow(ctx context.Context, from, to float64) (int, err
 		return total, err
 	}
 	if aiCards == 0 && aiFailures > 0 {
+		var item *localonly.ItemError
+		if errors.As(materialErr, &item) { // the caller counts what the local model failed at
+			return total, fmt.Errorf("no people card produced by AI: all %d user(s) fell back: %w", aiFailures, item)
+		}
 		return total, fmt.Errorf("no people card produced by AI: all %d user(s) fell back", aiFailures)
 	}
 	if excluded := skipped - len(waits.people); excluded > 0 {

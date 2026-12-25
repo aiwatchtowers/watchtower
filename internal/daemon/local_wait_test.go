@@ -1,11 +1,14 @@
 package daemon
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"log"
 	"os"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"testing"
 	"time"
@@ -20,6 +23,7 @@ import (
 	"watchtower/internal/digest"
 	"watchtower/internal/guide"
 	"watchtower/internal/ideas"
+	"watchtower/internal/inbox"
 	"watchtower/internal/localonly"
 	"watchtower/internal/providerhealth"
 	"watchtower/internal/providerrouting"
@@ -182,36 +186,106 @@ func TestPeople_NoCardAndLocalWaitSpendsAnAttempt(t *testing.T) {
 	assert.True(t, d.lastPeople.IsZero())
 }
 
-// The one-time run after the Slack backfill spends the same attempts, so a
-// batch that fails does not go to the cloud on every Step.
-func TestPeople_BackfillRunSharesTheAttempts(t *testing.T) {
-	gen := &tagGenerator{err: map[string]error{"people.batch": errors.New("overloaded"), "people.reduce": errServerDown}}
-	d, _ := peopleWaitSetup(t, gen)
-	floor := time.Now().AddDate(0, 0, -30)
-	require.Error(t, d.onSlackBackfillDone(asBackground(), floor))
-	assert.Equal(t, 1, d.peopleAttempts)
-	for range maxDailyAIAttempts + 3 {
-		_ = d.onSlackBackfillDone(asBackground(), floor)
-	}
-	d.phasePeopleCards(asBackground())
-	assert.Equal(t, maxDailyAIAttempts, gen.calls["people.batch"])
-	assert.False(t, d.historyBackfillHooksDone(), "still due tomorrow")
+// localReduce is a tagGenerator whose people.reduce calls stay on this Mac.
+type localReduce struct{ *tagGenerator }
 
-	d.peopleAttemptDate = time.Now().AddDate(0, 0, -1).Format(time.DateOnly)
-	gen.err = nil
-	gen.reply = map[string]string{"people.batch": `[{"user_id":"1:U1","summary":"s","communication_style":"driver","decision_role":"contributor"},` +
-		`{"user_id":"1:U3","summary":"s","communication_style":"driver","decision_role":"contributor"}]`,
-		"people.reduce": `{"summary":"s","communication_style":"driver","decision_role":"contributor"}`,
-		"people.team":   `{"summary":"team","tips":[]}`}
+func (localReduce) StaysLocal(ctx context.Context) bool {
+	tag, _ := digest.SourceFromContext(ctx)
+	return tag == "people.reduce"
+}
+
+// backfillHookSetup is peopleWaitSetup with a mention backfill to count.
+func backfillHookSetup(t *testing.T, gen *tagGenerator, local bool) (d *Daemon, mentionRuns func() int) {
+	t.Helper()
+	d, database := peopleWaitSetup(t, gen)
+	if local {
+		d.SetPeoplePipeline(guide.New(database, d.config, localReduce{gen}, d.logger))
+	}
+	var logged bytes.Buffer
+	d.config.Inbox.Enabled = true
+	d.SetInboxPipeline(inbox.New(database, d.config, gen, log.New(&logged, "", 0)))
+	return d, func() int { return strings.Count(logged.String(), "inbox: backfill mentions: since=") }
+}
+
+// localBadReply leaves every person to a local model that gives no usable card.
+func localBadReply() *tagGenerator {
+	return &tagGenerator{reply: map[string]string{"people.batch": `[]`, "people.team": `{"summary":"team","tips":[]}`},
+		err: map[string]error{"people.reduce": &localonly.ItemError{Kind: localonly.BadReply}}}
+}
+
+// The local model may fail the one-time run after the Slack backfill three
+// times a day. The mentions are backfilled once meanwhile, and the scheduled
+// people run keeps its own attempts.
+func TestPeople_BackfillRunHasItsOwnAttempts(t *testing.T) {
+	gen := localBadReply()
+	d, mentionRuns := backfillHookSetup(t, gen, true)
+	floor := time.Now().AddDate(0, 0, -30)
+	for range maxDailyAIAttempts {
+		require.Error(t, d.onSlackBackfillDone(asBackground(), floor))
+	}
+	for range 3 {
+		require.NoError(t, d.onSlackBackfillDone(asBackground(), floor))
+	}
+	assert.Equal(t, maxDailyAIAttempts, gen.calls["people.batch"])
+	assert.Equal(t, 1, mentionRuns())
+	assert.False(t, d.historyBackfillHooksDone(), "still due tomorrow")
+	assert.Zero(t, d.peopleAttempts)
+	assert.NoFileExists(t, d.peopleAttemptsPath())
+
+	yesterday := time.Now().AddDate(0, 0, -1).Format(time.DateOnly)
+	require.NoError(t, saveAttemptMarker(d.backfillLocalFailuresPath(), attemptMarker{date: yesterday, attempts: maxDailyAIAttempts}))
+	gen.answer("people.reduce")
 	require.NoError(t, d.onSlackBackfillDone(asBackground(), floor))
 	assert.True(t, d.historyBackfillHooksDone())
+}
+
+// Attempts spent before a restart hold back the people run, not the mentions.
+func TestPeople_BackfillSpentAttemptsLetTheMentionsRun(t *testing.T) {
+	gen := localBadReply()
+	d, mentionRuns := backfillHookSetup(t, gen, true)
+	floor := time.Now().AddDate(0, 0, -30)
+	today := time.Now().Format(time.DateOnly)
+	require.NoError(t, saveAttemptMarker(d.backfillLocalFailuresPath(), attemptMarker{date: today, attempts: maxDailyAIAttempts}))
+	for range 3 {
+		require.NoError(t, d.onSlackBackfillDone(asBackground(), floor))
+	}
+	assert.Equal(t, 1, mentionRuns())
+	assert.Zero(t, gen.calls["people.batch"])
+
+	require.NoError(t, d.onSlackBackfillDone(asBackground(), floor.AddDate(0, 0, -30)))
+	assert.Equal(t, 2, mentionRuns(), "an older floor has mentions of its own")
+}
+
+// A failure of the cloud is not limited, whether the switch is on or off:
+// every Step retries both hooks and no attempts are counted.
+func TestPeople_BackfillCloudFailureIsNotLimited(t *testing.T) {
+	for name, tc := range map[string]struct {
+		local  bool
+		reduce error
+	}{
+		"switch off": {false, errors.New("overloaded")},
+		"switch on":  {true, errServerDown},
+	} {
+		t.Run(name, func(t *testing.T) {
+			gen := &tagGenerator{err: map[string]error{"people.batch": errors.New("overloaded"), "people.reduce": tc.reduce}}
+			d, mentionRuns := backfillHookSetup(t, gen, tc.local)
+			d.peopleAttemptDate, d.peopleAttempts = time.Now().Format(time.DateOnly), maxDailyAIAttempts
+			for range maxDailyAIAttempts + 2 {
+				require.Error(t, d.onSlackBackfillDone(asBackground(), time.Now().AddDate(0, 0, -30)))
+			}
+			assert.Equal(t, maxDailyAIAttempts+2, gen.calls["people.batch"], "the scheduled phase's spent attempts do not count here")
+			assert.Equal(t, maxDailyAIAttempts+2, mentionRuns())
+			assert.Equal(t, maxDailyAIAttempts, d.peopleAttempts)
+			assert.NoFileExists(t, d.backfillLocalFailuresPath())
+		})
+	}
 }
 
 func TestPeople_BackfillRunThatWaitsSpendsNoAttempt(t *testing.T) {
 	for name, tc := range deferrals {
 		t.Run(name, func(t *testing.T) {
 			gen := &tagGenerator{err: map[string]error{"people.batch": tc.wait}}
-			d, _ := peopleWaitSetup(t, gen)
+			d, _ := backfillHookSetup(t, gen, true)
 			for range maxDailyAIAttempts + 1 {
 				require.Error(t, d.onSlackBackfillDone(asBackground(), time.Now().AddDate(0, 0, -30)))
 			}

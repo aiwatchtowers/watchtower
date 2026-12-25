@@ -16,6 +16,7 @@ import (
 	"watchtower/internal/gmail"
 	"watchtower/internal/historybackfill"
 	"watchtower/internal/ideas"
+	"watchtower/internal/localonly"
 	"watchtower/internal/sync"
 )
 
@@ -234,31 +235,35 @@ func (d *Daemon) historyBackfillHooksDone() bool {
 // is done: the mention backfill and a people-card run over [floor, now]. The
 // runner calls it on every Step while that holds; the stamp file makes it
 // run-once, and is written only when both succeeded, so a failure is retried
-// on the next Step. The people run leaves lastPeople alone, but shares the
-// day's people attempts with phasePeopleCards: once they are spent it is due
-// again tomorrow. While it left people waiting for the local model, a Step only
-// tries those again. The runner calls it under its budget ctx.
+// on the next Step. Neither touches lastPeople nor the
+// attempt budgets. The runner calls it under its budget ctx.
+//
+// While people.reduce stays on this Mac, the people run may fail at the local
+// model three times a day, by a counter of its own; then it is due again
+// tomorrow. While it left people waiting for that model, a Step only tries
+// those again. Neither repeats a mention backfill that succeeded.
 func (d *Daemon) onSlackBackfillDone(ctx context.Context, floor time.Time) error {
 	if d.historyBackfillHooksDone() {
 		return nil
 	}
 	people := d.config.People.Enabled && d.config.Digest.Enabled && d.peoplePipe != nil
+	localFailures, waiting := 0, false
 	if people {
-		if d.peopleAttemptsExhausted(time.Now().Format(time.DateOnly)) {
-			return nil // no stamp: the people run is still due
+		if d.peoplePipe.ReduceStaysLocal(ctx) {
+			localFailures = d.backfillLocalFailuresToday()
 		}
-		waiting, err := d.peoplePipe.HasBackfillWaiting()
-		if err != nil {
+		var err error
+		if waiting, err = d.peoplePipe.HasBackfillWaiting(); err != nil {
 			return err
 		}
-		if waiting {
-			if err := d.backfillPeople(ctx, floor); err != nil {
-				return err
-			}
-			people = false
-		}
 	}
-	err := d.backfillMentions(ctx, floor)
+	var err error
+	if localFailures == 0 && !waiting || !d.mentionsBackfilledFrom.Equal(floor) {
+		err = d.backfillMentions(ctx, floor)
+	}
+	if localFailures >= maxDailyAIAttempts {
+		return err // no stamp: the people run is still due
+	}
 	if people {
 		if peopleErr := d.backfillPeople(ctx, floor); err == nil {
 			err = peopleErr
@@ -286,6 +291,7 @@ func (d *Daemon) backfillMentions(ctx context.Context, floor time.Time) error {
 	}
 	d.logger.Printf("history backfill: mention backfill created %d item(s) from %d candidate(s)",
 		res.TotalCreated, res.TotalCandidates)
+	d.mentionsBackfilledFrom = floor
 	return nil
 }
 
@@ -302,14 +308,39 @@ func (d *Daemon) backfillPeople(ctx context.Context, floor time.Time) (err error
 		reportErr := err
 		if isLoopCancelErr(ctx, err) {
 			reportErr = nil // cancelled, not failed: no stamp, retried on a later Step
-		} else if err != nil && !digest.ProviderDeferred(err) {
-			d.recordPeopleAttempt(time.Now().Format(time.DateOnly))
+		} else if localonly.IsItemError(err) {
+			d.recordBackfillLocalFailure()
 		}
 		inTok, outTok, cost, totalAPI := d.peoplePipe.AccumulatedUsage()
 		return pipelineRunStats{items: n, inTok: inTok - inTok0, outTok: outTok - outTok0,
 			cost: cost - cost0, totalAPI: totalAPI - totalAPI0, err: reportErr}
 	})
 	return err
+}
+
+func (d *Daemon) backfillLocalFailuresPath() string {
+	return filepath.Join(d.config.WorkspaceDir(), "people_backfill_attempts.txt")
+}
+
+// backfillLocalFailuresToday is how many people runs of onSlackBackfillDone
+// the local model failed today.
+func (d *Daemon) backfillLocalFailuresToday() int {
+	m := loadAttemptMarker(d.backfillLocalFailuresPath())
+	if m.date != time.Now().Format(time.DateOnly) {
+		return 0
+	}
+	return m.attempts
+}
+
+func (d *Daemon) recordBackfillLocalFailure() {
+	n := d.backfillLocalFailuresToday() + 1
+	marker := attemptMarker{date: time.Now().Format(time.DateOnly), attempts: n}
+	if err := saveAttemptMarker(d.backfillLocalFailuresPath(), marker); err != nil {
+		d.logger.Printf("history backfill: saving the people attempts: %v", err)
+	}
+	if n == maxDailyAIAttempts {
+		d.logger.Printf("history backfill: people cards: the local model failed %d times today, will retry tomorrow", n)
+	}
 }
 
 // slackSource backfills one Slack account: search fetch, then chunk digests
