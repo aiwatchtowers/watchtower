@@ -29,16 +29,18 @@ import (
 
 var (
 	errServerDown = &localonly.Waiting{Reason: localonly.ServerDown}
+	errModelBack  = &localonly.Waiting{Reason: localonly.ModelBack}
 	errNoQuota    = &providerrouting.Deferred{Provider: "claude"}
 )
 
-// deferrals are the two waits a call can end with. Neither spends anything;
-// only the local model's is noted as work that waits for it (row).
+// deferrals are the waits a call can end with. None spends anything; only the
+// local model's are noted as work that waits for it (row).
 var deferrals = map[string]struct {
 	wait error
 	row  bool
 }{
 	"local model":    {errServerDown, true},
+	"model is back":  {errModelBack, true},
 	"provider quota": {errNoQuota, false},
 }
 
