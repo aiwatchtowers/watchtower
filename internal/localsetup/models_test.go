@@ -53,6 +53,11 @@ func TestFind(t *testing.T) {
 	}
 }
 
+func TestWholeGiB(t *testing.T) {
+	assert.Equal(t, 48, wholeGiB(48<<30))
+	assert.Equal(t, 47, wholeGiB(48<<30-1))
+}
+
 func TestReadMachine(t *testing.T) {
 	m, err := ReadMachine(t.TempDir())
 	require.NoError(t, err)

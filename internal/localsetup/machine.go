@@ -12,6 +12,8 @@ type Machine struct {
 	FreeBytes int64 // on the disk of the home folder
 }
 
+func wholeGiB(bytes uint64) int { return int(bytes >> 30) }
+
 // ReadMachine reads the memory, and the free space of the disk that holds home.
 func ReadMachine(home string) (Machine, error) {
 	memory, err := memoryBytes()
@@ -23,7 +25,7 @@ func ReadMachine(home string) (Machine, error) {
 		return Machine{}, fmt.Errorf("reading the free space of %s: %w", home, err)
 	}
 	return Machine{
-		MemoryGB: int(memory >> 30),
+		MemoryGB: wholeGiB(memory),
 		// Bsize is uint32 on darwin and int64 on linux; uint64 fits both.
 		FreeBytes: int64(disk.Bavail * uint64(disk.Bsize)),
 	}, nil

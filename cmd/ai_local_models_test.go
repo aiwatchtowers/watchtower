@@ -140,6 +140,29 @@ func TestAILocalModels_AVersionThatCannotBeRead(t *testing.T) {
 	assert.Contains(t, errOut, "/api/version")
 }
 
+func TestAILocalModels_AVersionThatNeverComes(t *testing.T) {
+	aiLocalFixture(t, "")
+	onMachine(t, localsetup.Machine{MemoryGB: 64}, nil)
+	aiLocalLookLimit = 500 * time.Millisecond
+	release := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/version" {
+			<-release
+			return
+		}
+		_, _ = io.WriteString(w, `{"models":[{"name":"muse-glimmer-1.5:30b"}]}`)
+	}))
+	t.Cleanup(srv.Close)
+	t.Cleanup(func() { close(release) })
+	t.Setenv("WATCHTOWER_AI_OLLAMA_URL", srv.URL)
+	started := time.Now()
+	got := aiLocalModels(t)
+	assert.Less(t, time.Since(started), 5*time.Second, "the look's limit, not the 10 s of one question")
+	assert.Equal(t, "ready", got.Ollama)
+	assert.Empty(t, got.Version)
+	assert.True(t, got.Models[0].Installed)
+}
+
 func TestAILocalModels_ForbiddenByTheOrganization(t *testing.T) {
 	aiLocalFixture(t, "")
 	onMachine(t, localsetup.Machine{MemoryGB: 64}, nil)
