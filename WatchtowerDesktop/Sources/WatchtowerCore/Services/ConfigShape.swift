@@ -3,7 +3,7 @@ import Foundation
 /// Whether Go takes a config.yaml as settings at all (`config.LoadBytes`). A
 /// file it refuses over any key is one the CLI and the daemon cannot read, so
 /// the app must not read a part of it as if nothing were wrong
-/// (`LocalOnlySettings`). `keys` is generated from Go's `Config`; the rules
+/// (`LocalOnlySettings`). `keys` and `reservePeers` are generated from Go; the rules
 /// here are those of its weak decoding and of `AIConfig.Validate`. A value
 /// that only Go's rarest conversions would take ("0x10" as text) counts as
 /// refused.
@@ -20,17 +20,14 @@ enum ConfigShape {
         func text(_ path: String) -> String {
             leaves[path].flatMap(ClaudeAIConnectorSwitches.scalarText) ?? ""
         }
-        let provider = text("ai.provider").isEmpty ? "claude" : text("ai.provider")
+        let provider = text("ai.provider").isEmpty ? defaultProvider : text("ai.provider")
         let reserve = text("ai.fallback.provider")
         let isReserveOn = leaves["ai.fallback.enabled"].flatMap { try? ClaudeAIConnectorSwitches.weakBool($0, key: "") } ?? false
-        guard providers.contains(provider), buckets.isSubset(of: providers) else { return false }
+        guard reservePeers[provider] != nil, buckets.allSatisfy({ reservePeers[$0] != nil }) else { return false }
         if reserve.isEmpty { return !isReserveOn }
-        return pair.contains(reserve) && reserve != provider && (!isReserveOn || pair.contains(provider))
+        guard let peer = reservePeers[reserve], !peer.isEmpty, reserve != provider else { return false }
+        return !isReserveOn || (peer == provider && reservePeers[provider] == reserve)
     }
-
-    private static let providers: Set<String> = ["claude", "codex", "ollama"]
-    /// The two that can stand in for each other.
-    private static let pair: Set<String> = ["claude", "codex"]
 
     /// Walks the document as viper flattens it: keys in lower case, a dot
     /// splits a key, an empty value says nothing.

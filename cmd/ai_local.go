@@ -161,7 +161,10 @@ func readLocalStatus(ctx context.Context) aiLocalStatusJSON {
 	st.State, st.Text = localStateOf(ctx, ai, st.Allowed, seen)
 	switch st.State {
 	case localOff:
-		if setting.Model == "" {
+		switch {
+		case file.cfg == nil: // so the model and the server are not known
+			st.Text = localonly.SettingsUnread.Text() + ". " + correctTheFile + "."
+		case setting.Model == "":
 			st.Text = noModels
 		}
 	case localManaged, localNoSource, localSlow:

@@ -258,3 +258,71 @@ func TestAILocalSet_TheFirstOnHasNothingTicked(t *testing.T) {
 		})
 	}
 }
+
+const offBrokenElsewhere = "ai:\n  workers: abc\n  local_only:\n    enabled: false\n    model: local-model\n    sources: [slack]\n"
+
+// The switch was turned off in Settings, which removes the marker: a process
+// that saw it on judges a later file as a new one would.
+func TestLocalOnlySeenOn_ACleanOffForgetsIt(t *testing.T) {
+	path := localOnlyConfigFile(t, tickedYAML(true, "slack"))
+	require.Len(t, tickedSources(currentLocalOnly()), 1)
+	require.NoError(t, os.WriteFile(path, []byte(tickedYAML(false, "slack")), 0o600))
+	require.NoError(t, os.Remove(path+markerSuffix))
+	require.Empty(t, tickedSources(currentLocalOnly()))
+	require.NoError(t, os.WriteFile(path, []byte(offBrokenElsewhere), 0o600))
+	assert.Empty(t, tickedSources(currentLocalOnly()))
+}
+
+// Any other file leaves it remembered, also one that says off in a file that
+// does not load.
+func TestLocalOnlySeenOn_NoOtherFileForgetsIt(t *testing.T) {
+	files := map[string]string{"off, broken elsewhere": offBrokenElsewhere}
+	for name, body := range notAnAnswer {
+		files[name] = body
+	}
+	for name, body := range files {
+		t.Run(name, func(t *testing.T) {
+			path := localOnlyConfigFile(t, tickedYAML(true, "slack"))
+			require.Len(t, tickedSources(currentLocalOnly()), 1)
+			require.NoError(t, os.Remove(path+markerSuffix))
+			require.NoError(t, os.WriteFile(path, []byte(body), 0o600))
+			require.Len(t, tickedSources(currentLocalOnly()), 3)
+			require.NoError(t, os.WriteFile(path, nil, 0o600))
+			assert.Len(t, tickedSources(currentLocalOnly()), 3)
+		})
+	}
+	t.Run("missing", func(t *testing.T) {
+		path := localOnlyConfigFile(t, tickedYAML(true, "slack"))
+		require.Len(t, tickedSources(currentLocalOnly()), 1)
+		require.NoError(t, os.Remove(path+markerSuffix))
+		require.NoError(t, os.Remove(path))
+		for range 2 {
+			assert.Len(t, tickedSources(currentLocalOnly()), 3)
+		}
+	})
+}
+
+// Off, and another section keeps the file from loading: nothing is held, and
+// the line names the file to correct, not the model or the server.
+func TestAILocalStatus_OffAndBrokenElsewhere(t *testing.T) {
+	seen := 0
+	for _, tc := range markerCases(t) {
+		if tc.Config == nil || len(tc.Unmarked) > 0 {
+			continue
+		}
+		if _, err := config.LoadBytes([]byte(*tc.Config)); err == nil {
+			continue
+		}
+		seen++
+		t.Run(tc.Name, func(t *testing.T) {
+			aiLocalFixture(t, "")
+			localOllama(t, "OK")
+			require.NoError(t, os.WriteFile(flagConfig, []byte(*tc.Config), 0o600))
+			st := aiLocalStatus(t)
+			assert.Equal(t, "off", st.State)
+			assert.False(t, st.Enabled)
+			assert.Equal(t, "Watchtower's settings can't be read. Open config.yaml and correct it.", st.Text)
+		})
+	}
+	assert.GreaterOrEqual(t, seen, 5)
+}

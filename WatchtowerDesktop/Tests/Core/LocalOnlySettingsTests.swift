@@ -99,6 +99,38 @@ final class LocalOnlySettingsTests: XCTestCase {
         }
     }
 
+    private let offBrokenElsewhere =
+        "ai:\n  workers: abc\n  local_only:\n    enabled: false\n    model: local-model\n    sources: [slack]\n"
+
+    /// Turned off in Settings, which removes the marker: the app judges a later
+    /// file as one that starts now would (Go: `TestLocalOnlySeenOn_*`).
+    func testACleanOffForgetsThatItWasOn() throws {
+        let on = LocalOnlyConfigFile.on("slack")
+        try LocalOnlyConfigFile.with(on) { path in
+            XCTAssertEqual(LocalOnlySettings.current().ticked, [.slack])
+            try LocalOnlyConfigFile.write(on.replacingOccurrences(of: "true", with: "false"), to: path)
+            try FileManager.default.removeItem(atPath: LocalOnlyMarker.path(for: path))
+            XCTAssertEqual(LocalOnlySettings.current(), .off)
+            try LocalOnlyConfigFile.write(offBrokenElsewhere, to: path)
+            XCTAssertEqual(LocalOnlySettings.current(), .off)
+        }
+    }
+
+    func testNoOtherFileForgetsThatItWasOn() throws {
+        var files = LocalOnlyConfigFile.notAnAnswer
+        files["off, broken elsewhere"] = .some(offBrokenElsewhere)
+        for (state, body) in files {
+            try LocalOnlyConfigFile.with(LocalOnlyConfigFile.on("slack")) { path in
+                XCTAssertEqual(LocalOnlySettings.current().ticked, [.slack])
+                try FileManager.default.removeItem(atPath: LocalOnlyMarker.path(for: path))
+                try LocalOnlyConfigFile.write(body, to: path)
+                XCTAssertEqual(LocalOnlySettings.current(), .everything, state)
+                try LocalOnlyConfigFile.write("", to: path)
+                XCTAssertEqual(LocalOnlySettings.current(), .everything, "\(state), then empty")
+            }
+        }
+    }
+
     /// The app runs for days: once it has read the switch as on, only a file
     /// that says off opens the text again (Go: `readLocalOnly`).
     func testOnceOnOnlyAnExplicitOffTurnsItOff() throws {

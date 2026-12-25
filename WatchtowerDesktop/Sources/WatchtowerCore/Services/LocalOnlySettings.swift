@@ -102,7 +102,7 @@ package struct LocalOnlySettings: Equatable, Sendable {
     /// The setting as the file at `path` has it now. A file that cannot be read,
     /// or is broken and names `local_only`, keeps every source on this Mac; one
     /// broken elsewhere holds nothing up. Once this process has read the switch
-    /// as on, any file that does not say otherwise keeps them all too: a file
+    /// as on, and until it reads a file that loads and says off, any file that does not say otherwise keeps them all too: a file
     /// caught while something writes it is missing, empty or cut, and reads as
     /// the switch being off (Go: `readLocalOnly`). `LocalOnlyMarker` says the same
     /// to an app that starts later.
@@ -121,6 +121,8 @@ package struct LocalOnlySettings: Equatable, Sendable {
             if file.enabled {
                 seenOn.withLock { _ = $0.insert(path) }
                 LocalOnlyMarker.keepOrLog(for: path)
+            } else if file.saysEnabled {
+                seenOn.withLock { _ = $0.remove(path) }
             }
             return file.settings
         } catch {
@@ -139,7 +141,8 @@ package struct LocalOnlySettings: Equatable, Sendable {
 
     // MARK: - Reading
 
-    /// The files this process has read with the switch on. By path, so a test's
+    /// The files this process has read with the switch on and not cleanly off
+    /// since (Go: `localOnlySeenOn`). By path, so a test's
     /// own file starts anew.
     private static let seenOn = OSAllocatedUnfairLock(initialState: Set<String>())
 

@@ -13,6 +13,9 @@ import (
 	"watchtower/internal/tools"
 )
 
+// correctTheFile is the only way out of damage outside ai.local_only.
+const correctTheFile = "Open config.yaml and correct it"
+
 // localOnlyFile is what config.yaml says about On This Mac Only, also when it
 // says it in a way config.Load refuses.
 type localOnlyFile struct {
@@ -94,7 +97,7 @@ func (f localOnlyFile) unreadText(allowed bool, noModels string) string {
 	hint := "Change any setting below the switch to repair them." // each goes with --enabled=true
 	switch {
 	case f.cfg == nil:
-		hint = "Open config.yaml and correct it."
+		hint = correctTheFile + "."
 	case !allowed:
 		hint = localonly.Policy.Text() + "."
 	case f.kept.Model == "":
@@ -110,7 +113,7 @@ func (f localOnlyFile) unreadText(allowed bool, noModels string) string {
 func (f localOnlyFile) refusal() string {
 	hint := "Add --enabled=true to repair them, or --enabled=false to turn the switch off"
 	if f.cfg == nil {
-		hint = "Open config.yaml and correct it"
+		hint = correctTheFile
 	}
 	return localonly.SettingsUnread.Text() + ". " + hint
 }
