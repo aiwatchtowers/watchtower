@@ -322,7 +322,31 @@ func TestAILocalStatus_OffAndBrokenElsewhere(t *testing.T) {
 			assert.Equal(t, "off", st.State)
 			assert.False(t, st.Enabled)
 			assert.Equal(t, "Watchtower's settings can't be read. Open config.yaml and correct it.", st.Text)
+			assert.True(t, st.FileBroken)
 		})
 	}
 	assert.GreaterOrEqual(t, seen, 5)
+}
+
+// The flag is for that line alone.
+func TestAILocalStatus_FileBrokenIsOnlyThatLine(t *testing.T) {
+	for name, tc := range map[string]struct{ config, state string }{
+		"off":                   {"ai:\n" + section(false, "slack"), "off"},
+		"off, no model":         {"active_workspace: acme\n", "off"},
+		"ready":                 {"ai:\n" + section(true, "slack"), "ready"},
+		"on, broken elsewhere":  {"ai:\n" + section(true, "slack") + "sync: [broken\n", "settings_unread"},
+		"on, a damaged section": {"ai:\n" + section(true, "jira"), "settings_unread"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			aiLocalFixture(t, "")
+			localOllama(t, "OK")
+			require.NoError(t, os.WriteFile(flagConfig, []byte(tc.config), 0o600))
+			st := aiLocalStatus(t)
+			assert.Equal(t, tc.state, st.State)
+			assert.False(t, st.FileBroken)
+		})
+	}
+	out, err := runAILocal(t, "status", "--json")
+	require.NoError(t, err)
+	assert.Contains(t, out, `"file_broken":`)
 }

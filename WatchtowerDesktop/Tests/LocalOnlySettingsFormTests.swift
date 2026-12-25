@@ -168,8 +168,9 @@ final class LocalOnlySettingsFormTests: XCTestCase {
         XCTAssertNoThrow(try LocalOnlySettingsForm(model: model).inspect().find(text: "Local server isn't running"))
     }
 
-    /// Green only when nothing waits.
-    func testTheStateLinesTone() {
+    /// Green only when nothing waits; off is plain unless config.yaml is broken,
+    /// which only the CLI's field says.
+    func testTheStateLinesTone() async throws {
         let ready = LocalOnlyStatus(state: "ready", text: "Ready")
         var waiting = ready
         waiting.waitingText = "work has been waiting since 14:20"
@@ -179,14 +180,19 @@ final class LocalOnlySettingsFormTests: XCTestCase {
         let down = LocalOnlyStatus(state: "server_down", text: "")
         XCTAssertEqual([ready, blank, waiting, down, off].map(LocalOnlySettingsForm.statusColor),
                        [Tone.success, Tone.success, Tone.warning, Tone.warning, .secondary])
-    }
 
-    /// Off with a file that is broken elsewhere: the CLI names the file.
-    func testTheLineOfABrokenFileIsShownWithTheSwitchOff() async throws {
-        let line = "Watchtower's settings can't be read. Open config.yaml and correct it."
-        cli.answer("status", status(enabled: false).replacingOccurrences(of: #""text":"""#, with: "\"text\":\"\(line)\""))
-        let form = LocalOnlySettingsForm(model: await openedModel())
-        XCTAssertNoThrow(try form.inspect().find(text: line))
+        let broken = "Watchtower's settings can't be read. Open config.yaml and correct it."
+        for (line, extra, tone) in [
+            ("Local server isn't running", #","file_broken":false"#, Color.secondary),
+            (broken, #","file_broken":true"#, Tone.warning),
+            (broken, "", .secondary) // an older CLI: the text decides nothing
+        ] {
+            cli.answer("status", status(enabled: false, extra: extra)
+                .replacingOccurrences(of: #""text":"""#, with: "\"text\":\"\(line)\""))
+            let model = await openedModel()
+            XCTAssertNoThrow(try LocalOnlySettingsForm(model: model).inspect().find(text: line))
+            XCTAssertEqual(LocalOnlySettingsForm.statusColor(try XCTUnwrap(model.status)), tone, line + extra)
+        }
     }
 
     func testTheStateLineSaysSinceWhenAndWhy() async throws {

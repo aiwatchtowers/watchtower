@@ -144,9 +144,10 @@ struct LocalOnlySettingsForm: View {
         }
     }
 
-    /// Off is no warning, also when its line says why there is no model.
+    /// Off is no warning, also when its line says why there is no model; a
+    /// config.yaml that has to be corrected is one.
     static func statusColor(_ status: LocalOnlyStatus) -> Color {
-        guard status.enabled else { return .secondary }
+        guard status.enabled else { return status.fileBroken == true ? Tone.warning : .secondary }
         return status.isReady && (status.waitingText ?? "").isEmpty ? Tone.success : Tone.warning
     }
 

@@ -21,6 +21,9 @@ package struct LocalOnlyStatus: Decodable, Equatable, Sendable {
     package var waitingText: String?
     /// Why the waiting work could not be read.
     package var workError: String?
+    /// Off, and the line says that config.yaml has to be corrected; an older
+    /// CLI does not send it.
+    package var fileBroken: Bool? // swiftlint:disable:this discouraged_optional_boolean
 
     package var line: String {
         [text, waitingText ?? ""].filter { !$0.isEmpty }.joined(separator: " · ")
@@ -37,6 +40,7 @@ package struct LocalOnlyStatus: Decodable, Equatable, Sendable {
         case onBattery = "on_battery"
         case waitingText = "waiting_text"
         case workError = "work_error"
+        case fileBroken = "file_broken"
     }
 
     package var isReady: Bool { state == "ready" }

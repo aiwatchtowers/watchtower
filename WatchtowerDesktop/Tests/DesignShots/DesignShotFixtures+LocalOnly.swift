@@ -22,12 +22,14 @@ enum LocalOnlyShotFixtures {
         var model: String?
         var waitingText = ""
         var workError = ""
+        var server = "http://127.0.0.1:11434"
+        var fileBroken = false
 
         var json: String {
             """
             {"state":"\(state)","text":"\(text)","skipped_week":\(skipped),"models":\(models),"enabled":\(enabled),
-             "sources":\(enabled ? sources : "[]"),"model":"\(model ?? (enabled ? "local-model:30b" : ""))","server":"http://127.0.0.1:11434",
-             "on_battery":false,"allowed":\(allowed),"waiting_text":"\(waitingText)","work_error":"\(workError)"}
+             "sources":\(enabled ? sources : "[]"),"model":"\(model ?? (enabled ? "local-model:30b" : ""))","server":"\(server)",
+             "on_battery":false,"allowed":\(allowed),"waiting_text":"\(waitingText)","work_error":"\(workError)","file_broken":\(fileBroken)}
             """
         }
     }
@@ -40,7 +42,8 @@ enum LocalOnlyShotFixtures {
         Sample(name: "ready-waiting", state: "ready", text: "Ready",
                waitingText: "work has been waiting since 14:20", workError: "database is locked"),
         Sample(name: "off-broken-file", state: "off",
-               text: "Watchtower's settings can't be read. Open config.yaml and correct it.", enabled: false, models: "[]"),
+               text: "Watchtower's settings can't be read. Open config.yaml and correct it.", enabled: false, models: "[]",
+               server: "", fileBroken: true),
         Sample(name: "off-no-models", state: "off", text: "Local server isn't running", enabled: false, models: "[]"),
         Sample(name: "server-down-day", state: "server_down",
                text: "Local server isn't running · work has been waiting since Dec 22, 14:20"),
