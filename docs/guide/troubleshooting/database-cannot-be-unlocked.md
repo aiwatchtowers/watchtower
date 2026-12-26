@@ -50,19 +50,19 @@ Watchtower's database is encrypted with a key that stays in this Mac's Keychain 
 11. On a Mac without the app, run `watchtower sync stop`, then `watchtower db encrypt --restore-plaintext`.
 12. A sentence under the buttons after Restore: **Watchtower can't read its database key right now. Unlock this Mac and try again.** or **Another process still has the database open. Quit it and try again.**: do that, then Restore again. **The unencrypted copy is damaged and can't be restored.** or **Watchtower couldn't run the database command. The details are in the log.**: use **Report a Problem…**.
 13. **This database file is damaged**: a recovery phrase can't help. Use **Report a Problem…**, or choose **Start fresh** (step 9), which sets the damaged file aside without deleting it.
-14. **Its key file (dbkey.dev) is missing** (Linux, where the key is a file): [stop the background sync](#keys-on-a-linux-host), then copy `dbkey.dev` back into the workspace folder from the machine or backup the folder came from. There is no recovery phrase: without the file nobody can open the database, and `watchtower db start-fresh` starts empty.
+14. **Its key file (dbkey.dev) is missing** (Linux, where the key is a file): [stop the background sync](#keys-on-a-linux-host), then copy `dbkey.dev` and `dbkey.json` back into the workspace folder from the machine or backup the folder came from. There is no recovery phrase: without `dbkey.dev` nobody can open the database, and `watchtower db start-fresh` starts empty.
 15. **Won't use its key file (dbkey.dev)**: run `chmod 600` on `dbkey.dev` in the workspace folder, then try again. The background sync service retries by itself. `chmod` does not help when `dbkey.dev` is a socket, a symlink or a directory: stop the background sync, move it out of the folder, keep it, and put the key file itself there, readable only by you. If the disk keeps no file permissions, move the workspace folder to one that does.
-16. **Found watchtower.db.encrypting … watchtower.db is missing or empty**: the `.encrypting` file may be your only copy, so Watchtower makes no empty database, on Linux and Mac. Stop the background sync and quit the app. If you moved `watchtower.db`, put that same file back with its `-wal` and `-shm` files, not an older copy. If you do not have it, move `watchtower.db-wal` and `watchtower.db-shm` out of the folder if they are there, keep them, and rename `watchtower.db.encrypting` to `watchtower.db`. The same goes for `agentlog.db`; meanwhile the background sync runs without agent analytics.
+16. **Found watchtower.db.encrypting … watchtower.db is missing or empty**: the `.encrypting` file may be your only copy, so Watchtower makes no empty database, on Linux and Mac. Stop the background sync and quit the app first. If you moved `watchtower.db`, put that same file back, not an older copy, with its `-wal` and `-shm` files if you moved them too. If you do not have it, move `watchtower.db-wal` and `watchtower.db-shm` out of the folder if they are there, keep them, and rename `watchtower.db.encrypting` to `watchtower.db`. The same goes for `agentlog.db`; meanwhile the background sync runs without agent analytics.
 17. **Watchtower found two unencrypted databases, watchtower.db and watchtower.db.encrypting, and cannot tell which one has your data, so it changed nothing.** You see this in the terminal or the log; on a Mac the app shows nothing and it is only in the log. Watchtower keeps both files and encrypts nothing until you choose. Stop the background sync and quit the app, keep the file with the right data as `watchtower.db`, and move the other one out of the folder. If the right one is `watchtower.db.encrypting`, first move `watchtower.db`, `watchtower.db-wal` and `watchtower.db-shm` out together, then rename it to `watchtower.db`. The same goes for `agentlog.db`.
 
 ## Keys on a Linux host
 <!-- learn: none -->
 
-On Linux the database key is the file `dbkey.dev`, and `dbkey.json` holds its id. A backup needs both together with `watchtower.db`. Without `dbkey.dev` nobody can open an encrypted database.
+On Linux the database key is the file `dbkey.dev`, and `dbkey.json` holds its id. A backup needs both together with `watchtower.db`. Without `dbkey.dev` nobody can open an encrypted database, and with `dbkey.json` missing it does not open either.
 
 Stop the background sync before you move a `dbkey` file or put one back (`watchtower sync stop`, or `systemctl --user stop watchtower.service`): otherwise it may make a new key between your two steps. Start it again with `watchtower service install`.
 
-`watchtower db key status` shows **Database: encrypted, key in the file dbkey.dev (keep it with every backup of the database)**.
+`watchtower db key status` shows **Database: encrypted, key in the file dbkey.dev (keep it and dbkey.json with every backup of the database)**.
 
 ### The key is lost before the database is encrypted
 
@@ -74,7 +74,9 @@ Watchtower's encryption did not finish: dbkey.dev is missing, and sign-ins may n
 
 The line names what is missing or damaged. You have these ways:
 
-- **Put the old key files back.** If the line says to move a damaged file out first, do that and keep it. Do not overwrite a `dbkey` file made since the loss.
+- **Put the old key files back.** Stop the background sync first. If a `dbkey` file was made since the loss, or a `dbkey...stale-...` file has appeared, a new key is in use: change no `dbkey` file.
+
+  A new key can appear without a new sign-in: an old sign-in file moved at the start, or a token refreshed in the background, makes one. If there is no new key and the line says to move a damaged file out first, do that and keep it.
 - **Sign in to an account again, or run `watchtower db encrypt`** with the background sync stopped. Both make a new key and rename `dbkey.json` and `dbkey.dev` to end in `.stale-<time>`. Sign in to your other accounts again.
 
 While `watchtower.db` or `agentlog.db` is encrypted, only the old key files help. If the line says **agentlog.db is encrypted with another key, or is damaged.**, put no key file back: keep every `dbkey` file and move the `agentlog.db` files out as the line says.
