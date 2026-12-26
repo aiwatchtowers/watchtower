@@ -18,7 +18,7 @@ An OpenCode session cannot be handed to Watchman today (`Caps.Unguarded`). Two t
 | # | Decision | Source |
 |---|---|---|
 | D1 | OpenCode must work across Watchtower, not only in the workbench. | comment #1455 on #2850 |
-| D2 | Copilot waits for OpenCode; both go to `main` in one umbrella PR. Whether that includes this work is P5. | ask #3070 |
+| D2 | Copilot waits for OpenCode; both go to `main` in one umbrella PR. This work is not part of it (P5). | ask #3070 |
 | D3 | The real `opencode` runs only isolated, signed out, with a free model. The captures here go further and use a local stub instead of any real model. | ask #3097 |
 | D4 | A session under Watchman may start another agent from its shell: left as it is and described. | ask #3005 |
 
@@ -30,7 +30,7 @@ An OpenCode session cannot be handed to Watchman today (`Caps.Unguarded`). Two t
 | P2 | **Every** forced branch move in an armed session (`git branch -D`, `-f`, `-M`, `checkout -B`) stays the owner's, a throwaway branch of the session's own included: the call is refused, a `guard` item goes to the journal, and the owner sees it in Waiting for you. | This is how the guard works today for Claude Code and Codex: it knows the current branch, never the list of shared ones, and an unknown list fails closed (WATCHMAN-01). OpenCode gets the same. Reading the shared branches in the guard would spare the owner these questions; it changes all agents and needs its own target. |
 | P3 | One guard hook that crashes or runs past 5 s lets that call run, as for Claude Code and Codex. If the guard keeps failing (three calls in a row over at least 10 s), an armed OpenCode session is stopped with the reason (§3). | One rule per call for all agents. The stop is new and only for a plugin agent, because nobody else would report it. |
 | P4 | OpenCode tools whose input was never captured stay refused in an armed session. The agent is told to use another tool. | Safe by default. Task 1 captured the common ones. |
-| P5 | The umbrella PR may go to `main` before this work. OpenCode then ships with "Watchman takes no OpenCode session", as its docs say now. | The gap is refused and described, not silent. The other choice is to hold Copilot and OpenCode until this is done. |
+| P5 | Decided, ask #3113: the umbrella PR goes to `main` before this work, which follows in a PR of its own. OpenCode then ships with "Watchman takes no OpenCode session", as its docs say now. | The gap is refused and described, not silent. The other choice is to hold Copilot and OpenCode until this is done. |
 | P6 | Editing OpenCode's settings files becomes the owner's decision in every armed session, Claude Code and Codex included. | Such a file can allow a tool or replace the plugin, as `.claude/settings.json` can. |
 | P7 | The code inside `execute` is not read. Every call it makes is checked instead: MCP tools and OpenCode's own by their hooks, `fetch` by OpenCode's permission check. A `GET` to any address passes, as `webfetch` does; any other method is refused. | The capture found no other way out of that code. The checks see the true name and address, also when the code hides them, so nothing has to be guessed from its text. |
 | P8 | After an app update, an armed OpenCode launch is refused while an old terminal host is still running. The owner restarts the host, which ends the sessions open in it. | The old host cannot stop a session whose plugin is silent. Launches outside an arming go on, except one that still holds an unsent first prompt. |
@@ -267,7 +267,7 @@ Inventory: WATCHMAN-01 gets OpenCode's settings files and the stop of a silent s
 | 7 | Desktop default | none | a missing field shows no button | Swift `AgentRowTests` |
 | 8 | Lift `Unguarded`, turn the pinned tests, docs, guide, inventory | 2 to 7 | OpenCode is handed over like the other agents | the pinned tests above, Go and Swift; conformance; one live run of an armed session against the stub: read, edit, MCP pass, `git push origin main` refused, the held first prompt typed by the real host; the time from launch to the mark with the real program, cold and warm |
 
-Tasks 1, 4 and 7 can run in parallel, then 2, 5 and 6, then 3 and 8. Each task is reviewed by the prosecutor and codex; the full gate runs once, before the merge into the umbrella.
+Tasks 1, 4 and 7 can run in parallel, then 2, 5 and 6, then 3 and 8. Each task is reviewed by the prosecutor and codex; the full gate runs once, before this work's own PR.
 
 ## Not checked, and limits
 
