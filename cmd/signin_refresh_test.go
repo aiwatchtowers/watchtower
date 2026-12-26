@@ -123,6 +123,16 @@ func (f *refreshFixture) value() string {
 	return string(value)
 }
 
+// assertLocked fails when the sign-in's lock is free, and leaves it so.
+func (f *refreshFixture) assertLocked(msg string) {
+	f.t.Helper()
+	unlock, err := f.signIn().Lock(doneCtx())
+	if err == nil {
+		unlock()
+	}
+	assert.Error(f.t, err, msg)
+}
+
 // captureLog collects the standard logger until the test ends.
 func captureLog(t *testing.T) *bytes.Buffer {
 	t.Helper()
@@ -191,8 +201,7 @@ func TestOutlookRefreshDoesNotOverwriteANewSignIn(t *testing.T) {
 	database := f.database()
 	signedIn := make(chan error, 1)
 	f.during = func() {
-		_, err := f.signIn().Lock(doneCtx())
-		assert.Error(t, err, "the refresh does not hold the sign-in's lock")
+		f.assertLocked("the refresh does not hold the sign-in's lock")
 		go func() {
 			signedIn <- saveEmailSignIn(context.Background(), database, f.wsDir, f.id,
 				&imap.Credentials{RefreshToken: "rt-signed-in"}, nil, io.Discard)
@@ -234,8 +243,7 @@ func TestRemovalWinsOverARefreshInFlight(t *testing.T) {
 			f := newRefreshFixture(t, command)
 			removed := make(chan error, 1)
 			f.during = func() {
-				_, err := f.signIn().Lock(doneCtx())
-				assert.Error(t, err, "the refresh does not hold the sign-in's lock")
+				f.assertLocked("the refresh does not hold the sign-in's lock")
 				go func() { removed <- f.run(context.Background()) }()
 			}
 			_ = f.refresh() // the request after it may find the account gone
@@ -250,8 +258,7 @@ func TestRemovalWinsOverARefreshInFlight(t *testing.T) {
 			removals := 0
 			remove := func() {
 				hooks.beforeDelete = func() {
-					_, err := f.signIn().Lock(doneCtx())
-					assert.Error(t, err, "the removal does not hold the sign-in's lock")
+					f.assertLocked("the removal does not hold the sign-in's lock")
 				}
 				removals++
 				assert.NoError(t, f.run(context.Background()))
