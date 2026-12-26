@@ -1,6 +1,6 @@
 # Stream Deck: one workbench at a time, a picker, a screensaver
 
-Design for target #3730. Open [index.html](index.html) in a browser: its keys can be pressed and it runs at the plugin's own four frames a second. Existing keys are drawn by the plugin's own `draw.js`; the new ones are drawn in the same way. Sample data only.
+Design for target #3730. The [spec](../../../superpowers/specs/2026-12-27-stream-deck-bench-screens-design.md) wins where they differ. Open [index.html](index.html) in a browser: its keys can be pressed and it runs at the plugin's own four frames a second. Existing keys are drawn by the plugin's own `draw.js`; the new ones are drawn in the same way. Sample data only.
 
 ## Inside a workbench
 
