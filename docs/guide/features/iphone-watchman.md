@@ -36,7 +36,7 @@ The phone needs **Start sessions from this phone** on, and your Mac must allow i
 
 ### Watch or take back a session
 <!-- learn: none -->
-A session Watchman does not have shows a shield in its header, and **Hand to Watchman** in **⋯**. Once handed over, the shield in the toolbar opens **Progress**, **Goal and criteria…**, **Instruction…**, **Journal for this session** and **Take back**. A reached goal shows **Finish**, **New goal…** and **Progress**.
+A session you can hand over shows a shield in its header, and **Hand to Watchman** in **⋯**. Once handed over, the shield in the toolbar opens **Progress**, **Goal and criteria…**, **Instruction…**, **Journal for this session** and **Take back**. A reached goal shows **Finish**, **New goal…** and **Progress**.
 
 ## When it's empty or wrong
 <!-- learn: none -->
