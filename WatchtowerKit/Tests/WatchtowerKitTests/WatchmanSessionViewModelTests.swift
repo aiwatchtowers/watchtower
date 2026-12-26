@@ -324,6 +324,23 @@ final class WatchmanSessionViewModelTests: XCTestCase {
         }
     }
 
+    /// An untouched goal sheet follows the record to the session's own target; closed there, it erases nothing.
+    func testAnUntouchedSheetThatFollowedTheRecordLeavesTheKeptText() throws {
+        let phone = Phone()
+        phone.model.receive(record: Phone.record(merging: .notSet))
+        phone.model.openHandOver(targetText: "Export")
+        try XCTUnwrap(phone.model.form).goal = "Typed goal"
+        phone.model.closeForm()
+        phone.model.receive(record: Phone.record(
+            armed: true, armedTargetID: 300, revision: 3, goal: "Parent goal", merging: .notSet, goalTargetID: 300))
+        phone.model.openGoal(targetText: "Export")
+        phone.model.receive(record: Phone.record(armed: true, revision: 1, goal: "Own goal", merging: .notSet))
+        XCTAssertEqual(phone.model.form?.goal, "Own goal")
+        phone.model.closeForm()
+        phone.model.openGoal(targetText: "Export")
+        XCTAssertEqual(phone.model.form?.goal, "Typed goal")
+    }
+
     /// The session got its target only after the sheet was closed: the text comes back in the goal edit.
     func testTextTypedBeforeTheSessionHadATargetIsRestored() throws {
         let phone = Phone()

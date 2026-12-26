@@ -226,8 +226,9 @@ public final class WatchmanSessionViewModel {
         dropDraft()
         if form.purpose == .instruction {
             keptInstruction = form.typedInstruction.map { Kept(text: $0, writeID: form.writeID) }
-        } else {
-            keptGoals[form.targetID] = form.typed.map { Kept(text: $0, writeID: form.writeID, handOverSent: form.handOverSent) }
+        } else if let typed = form.typed {
+            // An untouched sheet leaves what waits: it may have followed the record to a target it did not open on.
+            keptGoals[form.targetID] = Kept(text: typed, writeID: form.writeID, handOverSent: form.handOverSent)
         }
         self.form = nil
         if let seen = failures.first(where: { $0.id == form.refusedID }) { forget(seen) }
