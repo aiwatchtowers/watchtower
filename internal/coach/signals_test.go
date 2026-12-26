@@ -388,6 +388,41 @@ func TestCollect_HintBecomesSignal(t *testing.T) {
 	assert.Equal(t, wb, h.WorkbenchID)
 	assert.Contains(t, h.Text, " Action: ")
 	assert.NotContains(t, h.Text, "Action: \n")
+	assert.NotContains(t, h.Text, "Agents:", "Claude Code alone")
+	assert.Equal(t, []string{"claude"}, h.agents)
+}
+
+// A hint of another agent's sessions says whose it is, after the cut, and
+// cannot back a rule for Claude Code's settings.
+func TestCollect_HintNamesItsAgents(t *testing.T) {
+	fakeHome(t)
+	d := openDBs(t)
+	wb, _ := d.workbench(t, "acme", 0)
+	uuid, path := "p1", "/tmp/x/p1.jsonl"
+	at := func(s int) string { return sigNow.Add(-time.Hour).Add(time.Duration(s) * time.Second).Format(tsLayout) }
+	evs := []agentlogdb.AgentLogEvent{{Kind: "owner_turn", Trigger: "owner", TS: at(0)}}
+	for i := range agentreport.DenialMin {
+		evs = append(evs, agentlogdb.AgentLogEvent{Kind: "tool", Name: "Bash", Target: "go test", Outcome: "denied",
+			ErrorClass: agentreport.DenialRule, TS: at(10 + i)})
+	}
+	for i := range evs {
+		evs[i].SessionUUID, evs[i].SrcPath, evs[i].SrcOffset, evs[i].Key = uuid, path, int64(i), fmt.Sprintf("%s:%d", uuid, i)
+	}
+	_, err := d.al.ApplyAgentLogBatch(agentlogdb.AgentLogBatch{
+		File: agentlogdb.AgentLogFile{Path: path, Agent: "copilot", ReadOffset: 10, ParserVersion: 4}, ExpectOffset: -1,
+		Sessions: []agentlogdb.AgentLogSession{{SessionUUID: uuid, Agent: "copilot", ProjectID: &wb, FolderPath: "/w", HomeCWD: "/w",
+			SourcePath: path, StartedAt: at(0), EndedAt: at(60), Model: "gpt-5.6"}},
+		Events: evs,
+	})
+	require.NoError(t, err)
+	in, err := Collect(context.Background(), d.DB, d.al, noFeed, sigNow)
+	require.NoError(t, err)
+	h := sigByRef(in.Signals)[fmt.Sprintf("hint:T2@wb%d", wb)]
+	require.Equal(t, KindHint, h.Kind)
+	assert.Contains(t, h.Text, " Agents: Copilot. Signal: denied, now 3.00 per session.")
+	assert.NotContains(t, h.Text, ".claude")
+	assert.False(t, h.backsAgent(AgentFor(DestSettingsAllow)))
+	assert.True(t, h.backsAgent(AgentFor(DestSession)))
 }
 
 // A fired hint names its signal and the window's rate, so the proposer can

@@ -621,3 +621,46 @@ func TestCoachPrompt_SignalsMatchGo(t *testing.T) {
 		assert.Contains(t, tmpl, `"`+id+`" (`+agentreport.SignalLabel(id, "")+`)`, id)
 	}
 }
+
+// The owner's ~/.claude/settings.json gets an allow rule from Claude Code's
+// own hints alone: another agent's blocked or slow calls say nothing of its
+// permissions. A ref several agents' hints share counts when one is its own.
+func TestValidate_SettingsAllowNeedsItsAgentsHints(t *testing.T) {
+	hint := func(id string, agents ...string) Signal {
+		return Signal{Ref: "hint:" + id + "@wb1", Kind: KindHint, WorkbenchID: 1, Text: "x", counter: "denied", agents: agents}
+	}
+	reply := signalReply(signalProposal(DestSettingsAllow, "Bash(go test:*)", "denied", "go", "s1", "s2", "hint:T2@wb1"))
+	for _, tc := range []struct {
+		name  string
+		hints []Signal
+		kept  bool
+	}{
+		{"claude", []Signal{hint("T2", "claude")}, true},
+		{"agent not known", []Signal{hint("T2")}, true},
+		{"claude among several", []Signal{hint("T2", "claude", "codex")}, true},
+		{"one ref, two hints", []Signal{hint("T2", "copilot"), hint("T2", "claude")}, true},
+		{"copilot", []Signal{hint("T2", "copilot")}, false},
+		{"codex and opencode", []Signal{hint("T2", "codex", "opencode")}, false},
+		{"no module registers it", []Signal{hint("T2", "someone-new")}, false},
+	} {
+		in := proposeInputs()
+		in.Signals = append(in.Signals, tc.hints...)
+		got, err := Validate(reply, in)
+		require.NoError(t, err, tc.name)
+		assert.Equal(t, tc.kept, len(got) == 1, tc.name)
+		// The same evidence still backs an edit that every agent reads.
+		got, err = Validate(signalReply(signalProposal(DestSession, "Run one package.", "denied", "go", "s1", "s2", "hint:T2@wb1")), in)
+		require.NoError(t, err, tc.name)
+		assert.Len(t, got, 1, tc.name)
+	}
+
+	// With enough other sources the proposal stays, without the foreign ref.
+	in := proposeInputs()
+	in.Signals = append(in.Signals, hint("T2", "copilot"))
+	got, err := Validate(signalReply(signalProposal(DestSettingsAllow, "Bash(go test:*)", "denied", "go", "s1", "s2", "s3", "hint:T2@wb1")), in)
+	require.NoError(t, err)
+	require.Len(t, got, 1)
+	for _, e := range got[0].Evidence {
+		assert.NotEqual(t, "hint", e.Kind)
+	}
+}

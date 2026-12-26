@@ -243,7 +243,8 @@ func weeklyOpen(open []db.CoachProposal) int {
 // (agentreport.ValidSignal: a reply with no signal writes nothing); evidence
 // keeps only refs of in.Signals and must rest on minDistinctSources distinct
 // sources (recounted here, never taken from the model) and fits the signal
-// (signalFits); find is "" (append) or occurs exactly
+// (signalFits), and an allow rule never rests on the hints of other agents
+// (foreignRef); find is "" (append) or occurs exactly
 // once; the resulting text passes ValidateAfter; its fingerprint is not one of
 // in's proposals or an earlier one of this reply; and no other open or kept
 // proposal edits the same text (accepting one would supersede the other).
@@ -319,8 +320,13 @@ func Validate(raw string, in Inputs) ([]db.CoachProposal, error) {
 		if !ok || busy[key] {
 			continue
 		}
-		evidence, sources := citedEvidence(m.Evidence, refs)
-		if sources < minDistinctSources || !signalFits(m.Signal, m.Evidence, measured) {
+		cited := m.Evidence
+		if m.Destination == DestSettingsAllow {
+			agent := AgentFor(m.Destination)
+			cited = slices.DeleteFunc(slices.Clone(cited), func(ref string) bool { return foreignRef(in.Signals, ref, agent) })
+		}
+		evidence, sources := citedEvidence(cited, refs)
+		if sources < minDistinctSources || !signalFits(m.Signal, cited, measured) {
 			continue
 		}
 		after, ok := applyEdit(t, m.Find, m.Replace)
@@ -412,6 +418,22 @@ func fingerprint(key textKey, before, after string) (fp string, ok bool) {
 		name = key.skill
 	}
 	return fmt.Sprintf("%s|%d|%s|%s|%s", key.dest, key.wb, name, r, a), true
+}
+
+// foreignRef is whether every signal of the ref rests on other agents than
+// agent; false for a ref the inputs do not have.
+func foreignRef(sigs []Signal, ref, agent string) bool {
+	found := false
+	for _, s := range sigs {
+		if s.Ref != strings.TrimSpace(ref) {
+			continue
+		}
+		if s.backsAgent(agent) {
+			return false
+		}
+		found = true
+	}
+	return found
 }
 
 // citedEvidence keeps the cited refs found in the input (deduplicated, in
