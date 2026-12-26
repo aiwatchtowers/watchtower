@@ -11,6 +11,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"watchtower/internal/harness"
+	"watchtower/internal/harness/llmclient"
 	"watchtower/internal/providers/caps"
 	"watchtower/internal/sessionagent"
 	"watchtower/internal/terminal"
@@ -44,7 +45,8 @@ func TestAgyModuleInfo(t *testing.T) {
 
 	assert.True(t, has[harness.SessionAgent](h))
 	assert.True(t, has[harness.LLM](h))
-	assert.False(t, has[harness.ProviderRow](h))
+	assert.True(t, has[harness.ProviderRow](h))
+	assert.True(t, has[llmclient.Builder](h))
 	assert.False(t, has[harness.Feed](h))
 	assert.True(t, has[harness.PlanUsage](h))
 	a, ok := harness.As[harness.Analytics](h)

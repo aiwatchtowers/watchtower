@@ -117,7 +117,6 @@ func (f *fakeAgy) roots(t *testing.T) []string {
 	for _, args := range f.launches(t) {
 		m := rootFlags.FindStringSubmatch(args)
 		require.NotNil(t, m, args)
-		require.Equal(t, m[1], m[2])
 		require.NotContains(t, roots, m[1])
 		roots = append(roots, m[1])
 	}
@@ -210,7 +209,8 @@ func asks(id, name, input string) string {
 
 // runFakeAgy is the process: the answers of the captures, options that keep
 // their state, and prompts that say their own answer (play). It starts only on
-// a private root.
+// a private root, takes the data folder under the folder of --gemini-dir as agy
+// does, and reports the settings it found there.
 func runFakeAgy(dir string) int {
 	has := func(name string) bool { _, err := os.Stat(filepath.Join(dir, name)); return err == nil }
 	args := os.Args[1:]
@@ -222,8 +222,10 @@ func runFakeAgy(dir string) int {
 		fmt.Fprintln(os.Stderr, "error: --gemini-dir "+args[2]+" must not be absolute")
 		return 1
 	}
-	data := filepath.Join(os.Getenv("HOME"), args[4])
-	if err := fillRoot(filepath.Join(os.Getenv("HOME"), args[2]), data, has(locksFiles)); err != nil {
+	gemini := filepath.Join(os.Getenv("HOME"), args[2])
+	data := filepath.Join(gemini, args[4])
+	settings, _ := os.ReadFile(filepath.Join(data, settingsFile))
+	if err := errors.Join(appendLine(filepath.Join(dir, "settings"), string(settings)), fillRoot(gemini, data, has(locksFiles))); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		return 2
 	}
@@ -315,6 +317,15 @@ func runFakeAgy(dir string) int {
 			}
 		}
 	}
+}
+
+func appendLine(path, line string) error {
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0o600)
+	if err != nil {
+		return err
+	}
+	_, err = f.WriteString(line + "\n")
+	return errors.Join(err, f.Close())
 }
 
 // dataMark stands in a prompt for the data folder of the process that gets it.

@@ -4,7 +4,7 @@ import XCTest
 /// identity. The Swift twin of the Go guard in `internal/transporttest`:
 /// it scans `WatchtowerDesktop/Sources`, `WatchtowerKit/Sources`, `WatchtowerChatText/Sources` and
 /// `WatchtowerChat/Sources` for
-/// `== "claude"`-style literals, `.claude`/`.codex`/`.ollama`/`.opencode`/`.copilot` comparisons
+/// `== "claude"`-style literals, `.claude`/`.codex`/`.ollama`/`.opencode`/`.agy`/`.copilot` comparisons
 /// or cases (the Kit's `.claudeCode`/`.codexCLI` too) and array-literal
 /// `.contains` membership tests. Every hit today is listed in
 /// `Fixtures/llmtransport_allow_swift.txt`, keyed by file and enclosing
@@ -82,6 +82,9 @@ final class LLMTransportGuardTests: XCTestCase {
         func pilot(provider: String, kind: AgentKind) -> Bool {
             provider == "copilot" || kind == .copilot
         }
+        func gravity(provider: String, kind: AgentKind) -> Bool {
+            provider == "agy" || kind == .agy
+        }
         """
         let got = Self.hits(in: source, file: "X.swift")
         let want: [String: Int] = [
@@ -95,15 +98,17 @@ final class LLMTransportGuardTests: XCTestCase {
             #"X.swift | open | "opencode""#: 1,
             "X.swift | open | .opencode": 1,
             #"X.swift | pilot | "copilot""#: 1,
-            "X.swift | pilot | .copilot": 1
+            "X.swift | pilot | .copilot": 1,
+            #"X.swift | gravity | "agy""#: 1,
+            "X.swift | gravity | .agy": 1
         ]
         XCTAssertEqual(got, want)
     }
 
     // MARK: - Checker
 
-    private static let literals = "claude|codex|ollama|opencode|copilot"
-    private static let cases = "claude|codex|ollama|opencode|copilot|claudeCode|codexCLI"
+    private static let literals = "claude|codex|ollama|opencode|agy|copilot"
+    private static let cases = "claude|codex|ollama|opencode|agy|copilot|claudeCode|codexCLI"
     private static let enumCase = #"(?:\b[A-Z]\w*(?:\.[A-Z]\w*)*)?\.(\#(cases))\b"#
 
     // A comparison against a literal or an enum case, either side.

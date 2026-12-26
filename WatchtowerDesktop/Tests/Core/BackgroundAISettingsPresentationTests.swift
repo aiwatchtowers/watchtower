@@ -33,6 +33,13 @@ final class BackgroundAISettingsPresentationTests: XCTestCase {
         )
     }
 
+    /// A provider that only its Go-written row describes: the caption names
+    /// the plan of that row.
+    func testAllowedAgyNamesThePlanOfItsRow() {
+        let shown = Presentation.make(state: state("allowed"), agent: .fixture("agy"), isSaving: false, error: nil, configUnreadable: false)
+        XCTAssertTrue(shown.caption.hasSuffix(", using the Google account you signed in to in Antigravity CLI."), shown.caption)
+    }
+
     func testPausedOwnerAndUnanswered() {
         for answer in ["paused", nil] {
             let shown = Presentation.make(state: state(answer), agent: .claude, isSaving: false, error: nil, configUnreadable: false)

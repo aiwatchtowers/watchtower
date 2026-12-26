@@ -604,6 +604,109 @@
       }
     },
     {
+      "name": "providers_agy_allowed",
+      "raw": {
+        "AllowedAIProviders": [
+          "agy"
+        ]
+      },
+      "want": {
+        "managed": true,
+        "domain": "com.watchtower.desktop",
+        "keys": {
+          "AllowedSources": null,
+          "MobileSync": null,
+          "AllowedQuickConnections": null,
+          "AllowAutomationShell": null,
+          "AllowedAIProviders": [
+            "agy"
+          ],
+          "AllowClaudeAITools": null,
+          "PurgeRevokedData": null,
+          "PurgeGraceHours": null,
+          "AllowBackgroundAI": null,
+          "SlackApps": null,
+          "CompanyBundle": null,
+          "AllowAtlassianAPIToken": null,
+          "AllowOwnGoogleProject": null
+        },
+        "reserved_not_enforced": [],
+        "errors": []
+      }
+    },
+    {
+      "name": "providers_agy_denied",
+      "raw": {
+        "AllowedAIProviders": [
+          "claude",
+          "codex",
+          "ollama"
+        ]
+      },
+      "want": {
+        "managed": true,
+        "domain": "com.watchtower.desktop",
+        "keys": {
+          "AllowedSources": null,
+          "MobileSync": null,
+          "AllowedQuickConnections": null,
+          "AllowAutomationShell": null,
+          "AllowedAIProviders": [
+            "claude",
+            "codex",
+            "ollama"
+          ],
+          "AllowClaudeAITools": null,
+          "PurgeRevokedData": null,
+          "PurgeGraceHours": null,
+          "AllowBackgroundAI": null,
+          "SlackApps": null,
+          "CompanyBundle": null,
+          "AllowAtlassianAPIToken": null,
+          "AllowOwnGoogleProject": null
+        },
+        "reserved_not_enforced": [],
+        "errors": []
+      }
+    },
+    {
+      "name": "providers_agy_mixed",
+      "raw": {
+        "AllowedAIProviders": [
+          "agy",
+          "gpt"
+        ]
+      },
+      "want": {
+        "managed": true,
+        "domain": "com.watchtower.desktop",
+        "keys": {
+          "AllowedSources": null,
+          "MobileSync": null,
+          "AllowedQuickConnections": null,
+          "AllowAutomationShell": null,
+          "AllowedAIProviders": [
+            "agy"
+          ],
+          "AllowClaudeAITools": null,
+          "PurgeRevokedData": null,
+          "PurgeGraceHours": null,
+          "AllowBackgroundAI": null,
+          "SlackApps": null,
+          "CompanyBundle": null,
+          "AllowAtlassianAPIToken": null,
+          "AllowOwnGoogleProject": null
+        },
+        "reserved_not_enforced": [],
+        "errors": [
+          {
+            "key": "AllowedAIProviders",
+            "problem": "unknown_value"
+          }
+        ]
+      }
+    },
+    {
       "name": "providers_mixed",
       "raw": {
         "AllowedAIProviders": [

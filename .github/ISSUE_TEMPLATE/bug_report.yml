@@ -49,6 +49,7 @@ body:
         - Codex
         - Ollama (or another local server)
         - OpenCode
+        - Antigravity
         - GitHub Copilot
         - Not set up yet
     validations:

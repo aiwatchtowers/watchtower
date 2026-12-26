@@ -27,8 +27,10 @@ import (
 // agy's sign-in works from any root, but not from another HOME. So HOME stays,
 // and the root is given by two flags that must be relative to it (L0 facts).
 //
-// Writers: the agy process started with the root, with its children, writes
-// what is in it. Removers: the Watchtower process that made it, and the sweep
+// Writers: Watchtower writes one file into a root, once and before its agy
+// starts: the read rules (writeReadRules). From then on the agy process started
+// with the root, with its children, writes what is in it, and may rewrite that
+// file too. Removers: the Watchtower process that made it, and the sweep
 // that every Watchtower process runs before it makes a new one. The maker holds
 // a flock on the folder itself, and the sweep removes only what it can lock:
 // so a held root always wins over a sweep, and of two removers the one with the
@@ -48,10 +50,28 @@ var ErrIsolationUnavailable = errors.New("isolation_unavailable")
 // the sweep removes whatever nobody holds.
 const privateHome = ".local/share/watchtower/.agy-home"
 
-// The two folders agy gets in a private root. It makes them itself.
+// The two folders agy gets in a private root, the second inside the first: agy
+// resolves --app-data-dir under the folder of --gemini-dir.
+//
+// UNVERIFIED: agy took the short value on the flag, but no signed-in turn has
+// run with it yet.
 const (
 	geminiFolder = "gemini" // --gemini-dir
 	dataFolder   = "data"   // --app-data-dir
+)
+
+// settingsFile is agy's settings, in the data folder.
+const settingsFile = "settings.json"
+
+// The read rules of a root. agy reads files without asking, and tells of a read
+// only when it is done (toolGuard). A chat's rule asks for every read, so that
+// the guard answers it first; a batch or image call has no tools and is denied.
+//
+// UNVERIFIED: whether agy obeys them. They protect nothing until a live run
+// shows that; the guard stays the last line.
+const (
+	chatReadRules  = `{"permissions":{"ask":["read_file(*)"]}}`
+	batchReadRules = `{"permissions":{"deny":["read_file(*)"]}}`
 )
 
 // privateRoot is the root of one agy process, held until remove.
@@ -116,7 +136,31 @@ func newPrivateRoot(env []string) (*privateRoot, error) {
 // flags puts an agy process on the root.
 func (r *privateRoot) flags() []string {
 	at := privateHome + "/" + r.name + "/"
-	return []string{"--gemini-dir", at + geminiFolder, "--app-data-dir", at + dataFolder}
+	return []string{"--gemini-dir", at + geminiFolder, "--app-data-dir", dataFolder}
+}
+
+// writeReadRules puts the rules of the call into the root's data folder. Call it
+// before agy starts. It makes the folders and the file itself: anything already
+// at one of the names, a link too, is an error.
+func (r *privateRoot) writeReadRules(chat bool) error {
+	rules := batchReadRules
+	if chat {
+		rules = chatReadRules
+	}
+	dir := r.name + "/" + geminiFolder
+	if err := r.base.Mkdir(dir, 0o700); err != nil {
+		return err
+	}
+	dir += "/" + dataFolder
+	if err := r.base.Mkdir(dir, 0o700); err != nil {
+		return err
+	}
+	f, err := r.base.OpenFile(dir+"/"+settingsFile, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		return err
+	}
+	_, err = f.WriteString(rules)
+	return errors.Join(err, f.Close())
 }
 
 // remove removes the root. Call it once, when the process group is gone. What

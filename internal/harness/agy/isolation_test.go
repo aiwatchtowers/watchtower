@@ -22,7 +22,7 @@ import (
 	"watchtower/internal/providers"
 )
 
-var rootFlags = regexp.MustCompile(`^acp --gemini-dir (\.local/share/watchtower/\.agy-home/[0-9a-f]{16})/gemini --app-data-dir (\.local/share/watchtower/\.agy-home/[0-9a-f]{16})/data$`)
+var rootFlags = regexp.MustCompile(`^acp --gemini-dir (\.local/share/watchtower/\.agy-home/[0-9a-f]{16})/gemini --app-data-dir data$`)
 
 func mode(t *testing.T, path string) os.FileMode {
 	t.Helper()
@@ -276,7 +276,7 @@ func TestAgyFailedRemoval(t *testing.T) {
 	}
 	f := newFakeAgy(t, locksFiles)
 	text, err := generateOn(t, f, "hi")
-	locked := filepath.Join(f.home, f.roots(t)[0], dataFolder, "conversations")
+	locked := filepath.Join(f.home, f.roots(t)[0], geminiFolder, dataFolder, "conversations")
 	t.Cleanup(func() { _ = os.Chmod(locked, 0o700) })
 	require.NoError(t, err)
 	assert.Equal(t, "Hello", text)
@@ -337,6 +337,47 @@ var callers = map[string]func(t *testing.T, f *fakeAgy) error{
 	},
 }
 
+func onRootMade(t *testing.T, do func(*privateRoot)) {
+	t.Helper()
+	was := rootMade
+	rootMade = do
+	t.Cleanup(func() { rootMade = was })
+}
+
+// Every agy finds the read rules of its kind of call in the data folder it
+// uses. Whether the real one obeys them is not known.
+func TestAgyReadRules(t *testing.T) {
+	const ask, deny = `{"permissions":{"ask":["read_file(*)"]}}`, `{"permissions":{"deny":["read_file(*)"]}}`
+	for name, want := range map[string]string{"chat": ask, "batch": deny} {
+		t.Run(name, func(t *testing.T) {
+			f := newFakeAgy(t)
+			require.NoError(t, callers[name](t, f))
+			require.NoError(t, callers[name](t, f), "a new process gets them anew")
+			assert.Equal(t, []string{want, want}, f.lines(t, "settings"))
+		})
+	}
+	t.Run("image", func(t *testing.T) {
+		f := newFakeAgy(t)
+		image := filepath.Join(t.TempDir(), "x.png")
+		require.NoError(t, os.WriteFile(image, []byte("\x89PNG\r\n\x1a\n"), 0o600))
+		ctx := digest.WithWorkDir(ctxFor(t), filepath.Join(t.TempDir(), "work"))
+		_, _, err := NewGenerator("", "", f.cfg).GenerateWithImage(ctx, "", "hi", image, "")
+		require.NoError(t, err)
+		assert.Equal(t, []string{deny}, f.lines(t, "settings"))
+	})
+	t.Run("private", func(t *testing.T) {
+		r, err := newPrivateRoot([]string{"HOME=" + t.TempDir()})
+		require.NoError(t, err)
+		defer r.remove()
+		require.NoError(t, r.writeReadRules(true))
+		data := filepath.Join(r.path, geminiFolder, dataFolder)
+		assert.Equal(t, os.ModeDir|0o700, mode(t, filepath.Dir(data)))
+		assert.Equal(t, os.ModeDir|0o700, mode(t, data))
+		assert.Equal(t, os.FileMode(0o600), mode(t, filepath.Join(data, settingsFile)))
+		assert.Error(t, r.writeReadRules(true), "written once")
+	})
+}
+
 // No call runs on the owner's normal root, chat or background: without the
 // private one it fails, typed, and is not tried again.
 func TestAgyIsolatedRootRequired(t *testing.T) {
@@ -374,6 +415,31 @@ func TestAgyIsolatedRootRequired(t *testing.T) {
 				assert.Empty(t, f.launches(t))
 				assert.DirExists(t, theirs)
 			})
+			for what, plant := range map[string]func(*privateRoot) error{
+				"a link in the settings' place": func(r *privateRoot) error {
+					if err := os.MkdirAll(filepath.Join(r.path, geminiFolder, dataFolder), 0o700); err != nil {
+						return err
+					}
+					return os.Symlink(filepath.Join(os.Getenv("HOME"), "theirs"), filepath.Join(r.path, geminiFolder, dataFolder, settingsFile))
+				},
+				"a link in the folder's place": func(r *privateRoot) error {
+					return os.Symlink(os.Getenv("HOME"), filepath.Join(r.path, geminiFolder))
+				},
+				"the root is gone": func(r *privateRoot) error { return os.Remove(r.path) },
+			} {
+				t.Run("the read rules cannot be written: "+what, func(t *testing.T) {
+					f := newFakeAgy(t)
+					onRootMade(t, func(r *privateRoot) { require.NoError(t, plant(r)) })
+					err := call(t, f)
+					assert.Equal(t, providers.Capability, failureOf(t, err).Category)
+					require.ErrorIs(t, err, ErrIsolationUnavailable)
+					assert.NotContains(t, err.Error(), f.home)
+					assert.Empty(t, f.launches(t))
+					assert.Empty(t, f.rootsLeft(t))
+					assert.NoFileExists(t, filepath.Join(f.home, "theirs"), "nothing was written through the link")
+					assert.NoDirExists(t, filepath.Join(f.home, dataFolder))
+				})
+			}
 			t.Run("refused by agy", func(t *testing.T) {
 				f := newFakeAgy(t, refusesRoot)
 				err := call(t, f)

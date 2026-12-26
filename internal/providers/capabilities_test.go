@@ -28,6 +28,8 @@ func TestCapabilities_TableMatchesSpec(t *testing.T) {
 			WarmSession: true, Connect: "none"},
 		"copilot": {Tools: "watchtower", ToolEvents: true, TextStream: "token", Usage: "split",
 			Images: true, ReadFolder: "none", TurnCap: "none", Interrupt: "kill_turn", Connect: "none"},
+		"agy": {Tools: "watchtower", ToolEvents: true, TextStream: "token", Usage: "split",
+			Images: true, ReadFolder: "none", TurnCap: "none", Interrupt: "in_turn", WarmSession: true, Connect: "none"},
 	}
 	for _, p := range All() {
 		got, ok := CapsFor(p.ID)
@@ -48,7 +50,7 @@ func TestCapabilities_OneProviderSet(t *testing.T) {
 		assert.True(t, ok, "%s: no capability row", p.ID)
 		assert.True(t, config.KnownAIProvider(p.ID), "%s: not a known config provider", p.ID)
 	}
-	for _, id := range []string{"claude", "codex", "ollama", "opencode", "copilot", "gemini", ""} {
+	for _, id := range []string{"claude", "codex", "ollama", "opencode", "copilot", "agy", "gemini", ""} {
 		_, inTable := CapsFor(id)
 		assert.Equal(t, config.KnownAIProvider(id), inTable, id)
 	}
@@ -58,6 +60,7 @@ func TestCapabilities_OneProviderSet(t *testing.T) {
 	assert.True(t, RunsChild("codex"))
 	assert.True(t, RunsChild("opencode"))
 	assert.True(t, RunsChild("copilot"))
+	assert.True(t, RunsChild("agy"))
 	assert.False(t, RunsChild("ollama"))
 	assert.False(t, RunsChild("gemini"))
 	assert.True(t, PairsFor(nil, "", "codex"), `"" pairs as the default provider`)
@@ -84,7 +87,7 @@ func TestCapabilities_JSONKeysPinned(t *testing.T) {
 // tool call of a chat run for the owner, so only claude runs a read-folder
 // turn with the chat tools; codex's shell and ollama's runtime B do not.
 func TestCaps_ChatGateOnlyClaude(t *testing.T) {
-	want := map[string]bool{"claude": true, "codex": false, "ollama": false, "opencode": false, "copilot": false}
+	want := map[string]bool{"claude": true, "codex": false, "ollama": false, "opencode": false, "copilot": false, "agy": false}
 	for _, p := range All() {
 		got, ok := CapsFor(p.ID)
 		require.True(t, ok, p.ID)
@@ -98,7 +101,7 @@ func TestCaps_ChatGateOnlyClaude(t *testing.T) {
 // codex stays words until its browser path passes (S3); every registry
 // provider names a value, so the Desktop never guesses one.
 func TestCaps_ConnectColumn(t *testing.T) {
-	want := map[string]string{"claude": "browser", "codex": "words", "ollama": "none", "opencode": "none", "copilot": "none"}
+	want := map[string]string{"claude": "browser", "codex": "words", "ollama": "none", "opencode": "none", "copilot": "none", "agy": "none"}
 	for _, p := range All() {
 		got, ok := CapsFor(p.ID)
 		require.True(t, ok, p.ID)

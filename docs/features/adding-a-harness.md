@@ -1,7 +1,7 @@
 # Adding a harness
 
 A harness is either an **LLM transport** (a provider Watchtower calls for
-text, tools and chat: today claude, codex, ollama, opencode, copilot) or a **Workbench session
+text, tools and chat: today claude, codex, ollama, opencode, agy, copilot) or a **Workbench session
 agent** (a coding agent a terminal session runs: today Claude Code,
 Codex CLI, OpenCode and GitHub Copilot CLI). Each starts from one registry entry. The checklist below is
 short on purpose: its executable form is the completeness tests, which
@@ -357,8 +357,8 @@ older than the mechanism below.)
    (`transport.constructors`) and cmd's wiring (`wirings`, through
    `moduleWiring`) take every registered builder. Two transports for one id
    panic at start; a module without a builder stays `ErrUnwired`.
-   `internal/harness/copilot/clients.go` and
-   `internal/harness/opencode/clients.go` are the examples. An LLM call must
+   `internal/harness/copilot/clients.go`, `internal/harness/opencode/clients.go`
+   and `internal/harness/agy/clients.go` are the examples. An LLM call must
    not take in the owner's own MCP servers, hooks or saved approvals of that
    CLI, nor leave its prompt on disk: Copilot gives every call a home of
    its own and removes it (`private_home.go`). A permission request gets a

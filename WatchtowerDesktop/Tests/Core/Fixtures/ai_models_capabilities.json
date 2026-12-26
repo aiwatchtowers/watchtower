@@ -119,6 +119,37 @@
       }
     },
     {
+      "id": "agy",
+      "display_name": "Antigravity",
+      "kind": "cli",
+      "capabilities": {
+        "tools": "watchtower",
+        "tool_events": true,
+        "text_stream": "token",
+        "usage": "split",
+        "cost_reported": false,
+        "images": true,
+        "pdfs": false,
+        "web_search": false,
+        "read_folder": "none",
+        "turn_cap": "none",
+        "interrupt": "in_turn",
+        "warm_session": true,
+        "claude_ai_tools": false,
+        "reserve_peer": "",
+        "quota": false,
+        "connect": "none",
+        "chat_gate": false,
+        "assistant_connectors": false
+      },
+      "subscription": {
+        "agent_name": "Antigravity CLI",
+        "plan": "the Google account you signed in to in Antigravity CLI",
+        "usage": "the Google account you signed in to in Antigravity CLI and count toward its Antigravity limits, the same as when you use Antigravity CLI yourself",
+        "limit": "Antigravity's"
+      }
+    },
+    {
       "id": "copilot",
       "display_name": "GitHub Copilot",
       "kind": "cli",

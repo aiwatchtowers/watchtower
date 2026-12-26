@@ -347,6 +347,27 @@ func TestAgyMayAskToReadADescription(t *testing.T) {
 	assert.Contains(t, strings.Join(f.lines(t, "got"), "\n"), `"optionId":"allow"`)
 }
 
+// An ask rule of the settings file (chatReadRules) makes agy ask for both reads
+// of a normal step: the guard says yes to the description, then to the tool,
+// and the turn ends as without the rule, in one process.
+func TestAgyAskRuleSequence(t *testing.T) {
+	f := newFakeAgy(t)
+	read := `{"Path":"` + dataMark + `/mcp/watchtower/x.json"}`
+	c := chat(t, f)
+	a := ask(t, c, play(
+		toolCall("tool_call", "pending", "r", readTool, read), asks("r", readTool, read), toolCall("tool_call_update", "completed", "r", readTool, read),
+		toolCall("tool_call", "pending", "t", mcpTool, ownInput), asks("t", mcpTool, ownInput), toolCall("tool_call_update", "completed", "t", mcpTool, ownInput),
+		says("Done."), endsWith("end_turn")), "")
+	require.NoError(t, a.err, logredact.Full(a.err))
+	assert.Equal(t, "Done.", strings.TrimSpace(a.text))
+	require.Len(t, a.tools, 2, "the read is no step of the answer")
+	for _, tool := range a.tools {
+		assert.True(t, strings.HasPrefix(tool.Name, "mcp__watchtower__"), tool.Name)
+	}
+	assert.Equal(t, 2, strings.Count(strings.Join(f.lines(t, "got"), "\n"), `"optionId":"allow"`))
+	assert.Len(t, f.lines(t, "settings"), 1, "one process")
+}
+
 // Only the captured keys are read, spelled as captured and each once: a
 // decoder that takes another spelling, or the first of two, would see a call
 // that the guard has not checked.

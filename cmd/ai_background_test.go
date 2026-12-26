@@ -254,6 +254,11 @@ func TestAIBackground_ConsentText(t *testing.T) {
 	copilot := consentText("copilot", "", 5, 7)
 	assert.Contains(t, copilot, "Watchtower uses GitHub Copilot on this Mac")
 	assert.Contains(t, copilot, "These runs use your own GitHub Copilot plan and count toward its usage limits, the same as when you use GitHub Copilot yourself.")
+
+	agy := consentText("agy", "", 5, 7)
+	assert.Contains(t, agy, "Watchtower uses Antigravity CLI on this Mac")
+	assert.Contains(t, agy, "These runs use the Google account you signed in to in Antigravity CLI and count toward its Antigravity limits, the same as when you use Antigravity CLI yourself. Watchtower never pays for, sees or shares your sign-in.")
+	assert.NotContains(t, agy, "switch to")
 }
 
 func TestConfigSet_RefusesBackgroundRunsKey(t *testing.T) {
@@ -646,6 +651,7 @@ func TestAIBackground_ConsentTextSharedGolden(t *testing.T) {
 			{"ollama", "", 5, 7}, {"ollama", "codex", 15, 30}, {"claude", "ollama", 15, 30}, {"codex", "codex", 15, 30},
 			{"opencode", "", 5, 7},
 			{"copilot", "", 5, 7},
+			{"agy", "", 5, 7},
 		} {
 			g := consentGolden{Agent: c.agent, Reserve: c.reserve, PollMinutes: c.poll, BackfillDays: c.backfill}
 			out = append(out, parseConsentText(t, g, consentText(c.agent, c.reserve, c.poll, c.backfill)))

@@ -5,12 +5,13 @@ import (
 	"maps"
 
 	"watchtower/internal/harness"
+	"watchtower/internal/harness/llmclient"
 	"watchtower/internal/providers/caps"
 	"watchtower/internal/sessionagent"
 )
 
-// ID is the Antigravity CLI harness's id: the agent kind and the config
-// key agents.agy.
+// ID is the Antigravity CLI harness's id: the agent kind, the provider id and
+// the config key agents.agy.
 const ID harness.ID = "agy"
 
 // bare is the command name the binary lookup falls back to.
@@ -21,11 +22,11 @@ func init() { harness.Register(New()) }
 // New is the Antigravity harness module. internal/harness/all registers it.
 func New() harness.Harness { return module{} }
 
-// module is the Antigravity harness: Setup, the LLM transport over ACP
-// (Generator, Client), a session agent that cannot be started yet
+// module is the Antigravity harness: Setup, the provider row and the LLM
+// transport over ACP (llm.go, chat.go, clients.go), a session agent that cannot be started yet
 // (LaunchPending), and the plan-usage reader, which nothing polls yet
-// (Caps().Quota is off). It has no provider row yet, so no role can choose the
-// transport. It serves no feed facet, and its analytics import nothing.
+// (Caps().Quota is off). It serves no feed facet, and its analytics import
+// nothing.
 type module struct{}
 
 // ID implements harness.Harness.
@@ -58,6 +59,27 @@ func (module) Caps() harness.Caps {
 	return harness.Caps{LLM: llmCaps, Session: adapter{}.Caps(), Unsupported: maps.Clone(unsupported)}
 }
 
+// ProviderRow implements harness.ProviderRow; run `make gen-agents` after a
+// change here or in llmCaps. No default model: which ones exist depends on the
+// owner's account, so agy picks its own default. No LiveModels: that catalog
+// path asks an Ollama server, and none starts `agy models` (Models).
+func (module) ProviderRow() caps.ModuleRow {
+	const name = "Antigravity"
+	return caps.ModuleRow{
+		DisplayName:  name,
+		Kind:         "cli",
+		ReportName:   name,
+		ReportOption: name,
+		Subscription: caps.Subscription{
+			AgentName: "Antigravity CLI",
+			Plan:      "the Google account you signed in to in Antigravity CLI",
+			Usage: "the Google account you signed in to in Antigravity CLI and count toward its Antigravity limits, " +
+				"the same as when you use Antigravity CLI yourself",
+			Limit: "Antigravity's",
+		},
+	}
+}
+
 // Setup implements harness.Harness.
 func (module) Setup() harness.Setup { return setup{} }
 
@@ -87,6 +109,8 @@ func (module) AnalyticsReport() harness.AnalyticsReport { return harness.Analyti
 
 var (
 	_ harness.LLM           = module{}
+	_ harness.ProviderRow   = module{}
+	_ llmclient.Builder     = module{}
 	_ harness.Analytics     = module{}
 	_ harness.SessionAgent  = module{}
 	_ harness.LaunchPending = module{}

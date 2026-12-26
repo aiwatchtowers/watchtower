@@ -176,10 +176,10 @@ func ownCall(input json.RawMessage) (tool string, args json.RawMessage, ok bool)
 // ownDescription reports whether a readTool call reads the description of one
 // of our tools: <private root>/…/mcp/watchtower/<tool>.json, that is there and,
 // with its links resolved, is still a file directly in such a folder.
-// UNVERIFIED: the capture is of the owner's root,
-// .gemini/antigravity-cli/mcp/<server>/. Were the place another one in a
-// private root, every chat that uses a tool would be stopped here, and nothing
-// more would be let through.
+// Live runs of 2026-12-26 showed them at <data folder>/mcp/<server>/<tool>.json.
+// UNVERIFIED: that the short --app-data-dir (dataFolder) keeps that place in a
+// signed-in turn. Were it another one, every chat that uses a tool would be
+// stopped here, and nothing more would be let through.
 func (g *toolGuard) ownDescription(input json.RawMessage) bool {
 	in, ok := capturedFields(input, "Path")
 	path := text(in["Path"])
