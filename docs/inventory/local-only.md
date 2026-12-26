@@ -10,7 +10,7 @@
 
 **Module:** `internal/localonly/` (the guard), `internal/digest/local_calls.go` (the table of AI calls), `internal/ollama/local.go` (is it on this Mac), `internal/config/local_only_*.go` (setting and marker), `internal/tools/rawtext.go` and `internal/tools/company_data.go` (read tools), `internal/kb/hidden.go` (search), `internal/chat/local_turns.go` (chat history), `cmd/local_only*.go`, `cmd/ai_local*.go`, `cmd/raw_sources.go`, `WatchtowerDesktop/Sources/WatchtowerCore/Services/LocalOnly*.swift`. Feature note: [docs/features/local-only-raw-data.md](../features/local-only-raw-data.md). Spec: `docs/superpowers/specs/2026-12-24-local-only-raw-data-design.md`.
 
-"Ticked source" below means Slack, Email or Meetings chosen in On This Mac Only while its switch is on. "Raw text" is what the source delivered: Slack messages, mail subjects, senders and bodies, transcripts. Summaries, digests, ideas, tracks and recaps made from it are not raw text, also when they quote it.
+"Ticked source" below means Slack, Email or Meetings chosen in On This Mac Only while its switch is on. "Raw text" is what the source delivered: Slack messages, mail subjects and bodies, transcripts. Who sent a message or a mail (a name or an address) is not raw text: chats, agents and tasks may show it. Summaries, digests, ideas, tracks and recaps made from it are not raw text, also when they quote it.
 
 ## LOCAL-01 — Raw text of a ticked source never goes to a cloud model
 
@@ -29,7 +29,7 @@
 
 1. Summaries and everything else already made from the raw text, their quotes included.
 2. What was sent before the source was ticked, and a turn, call or session that was already running then.
-3. What the owner types, pastes or presses for, and a target that already holds message text.
+3. What the owner types, pastes or presses for, what an automation of the owner writes into an idea, a track, a target, a reminder or an ask, numbers, dates and yes/no values a recipe keeps in its state, and a target that already holds message text.
 4. Quick Connections and an automation's own `mcp()` and `shell()` arguments: they go to the server or command the owner gave them to.
 5. An agent that works around the rules: one that clears its environment markers, names another config file or opens the database itself. The rules keep text out of the ordinary paths; they are not a sandbox.
 6. An always-on host with an older build, which ignores the setting, and a change that has not reached the host yet: one made while the Mac is offline, or just before it sleeps.
@@ -48,6 +48,7 @@
 - Tools and search: `internal/tools/rawtext_test.go`: `TestRaw_EveryToolHidesTickedSources`, `TestRaw_SettingIsReadPerCall`; `internal/kb/hidden_test.go`: `TestHidden_SearchLeavesOutRawDocuments`; `cmd/raw_sources_test.go`: `TestInProcessLoops_ReadRawTextOnlyOnThisMac`, `TestMCPProcess_TickHoldsForTheNextCall`; `internal/agentloop/local_test.go`: `TestRawInput_GoesOnlyToAModelOnThisMac`.
 - Chats: `cmd/local_only_connectors_test.go`: `TestLocalOnly_SessionHidesTickedConnectors`, `TestLocalOnly_SlackLiveOff`, `TestLocalOnlyBackend_RebuildsOnAChangedTick`, `TestLocalOnly_AskAndREPLRefuse`; `cmd/local_only_history_test.go`: `TestLocalOnly_ComposedTurnLeavesOutLocalTurns`; Swift `EmbeddedChatLocalTurnsTests`, `InboxCardLocalOnlyTests`, `InboxAgentButtonLocalOnlyTests`, `OutcomesLocalOnlyTests`, `MeetingChatSurfaceTests.testLocalOnlyMeetingsSendTheRecapInsteadOfTheTranscript`, `IdeaChatSurfaceTests.testLocalOnlyDropsTheQuotesOfTickedSources`, `TrackChatSurfaceTests.testLocalOnlySlackDropsTheHintToReadMessages`.
 - Commands and automations: `cmd/local_only_guard_test.go`: `TestLocalOnly_PrintingCommandsUnderAgent`, `TestLocalOnly_ShellStepGetsNoRawText`; `cmd/raw_sources_agent_test.go`: `TestAutomationAgent_KeptSourceReachesNoCloudModel`, `TestAutomationAgent_RefusedAfterAPrimitiveReadKeptText`.
+- What a recipe keeps, and a watch's instruction: `TestState_LaterRunKnowsWhereAValueCameFrom`, `TestState_ValueWithoutANote`, `TestState_ScriptNeverSeesTheNote`, `TestSession_RefusedAfterStateGaveKeptText`, `TestAuto08_ResumedRunRemembersWhatStateGave`, `TestRaw_WatchInstruction`, `TestRecipeRawSources`, `TestRecipeRawSources_TextKeptInState`, `TestLocalOnlyProof_WatchInstructionStaysOnThisMac`, `TestLocalOnlyProof_WatchInstructionAfterThePermissionIsGone`, `TestLocalOnlyProof_OwnWatchInstructionStaysReadable`, `TestLocalOnlyProof_RunErrorUnderAgent`.
 - Always-on host: `internal/aoh/config/local_only_test.go`: `TestAOHConfigCarriesLocalOnly`, `TestAOHConfigDamagedLocalOnlyHoldsTheHostAndNothingElse`; `internal/aoh/simtest/local_only_test.go` and `local_only_mail_test.go`: every `TestAOHLocalOnly_*`; `cmd/ai_local_aoh_test.go`: `TestAILocalSet_OnTheAlwaysOnHostIsRefused`.
 - End to end: a marker in every ticked source, and nothing handed to a cloud model holds it; the same run with the source unticked finds it. Go: every `TestLocalOnlyProof_*` in `cmd/local_only_proof*_test.go` (`go test ./cmd -run LocalOnlyProof`); Swift: `LocalOnlyPromptProofTests`.
 
@@ -69,4 +70,5 @@
 
 ## Changelog
 
+- 2026-12-26 (**owner approved in ask #1477**), before the feature shipped: LOCAL-01 — who sent a message or a mail is not raw text; exception 3 names what an automation writes and the numbers, dates and yes/no values it keeps; guards added for a recipe's state and a watch's instruction. `TestLocal_NotReadyWaits`: two rows wait for a reason of their own, both still wait.
 - 2026-12-24: LOCAL-01 and LOCAL-02 written with the feature. Contracts of other modules amended or extended by it: MEM-04, IDEA-01, REACT-03, MEETPRIV-05, READ-01; see their files.
