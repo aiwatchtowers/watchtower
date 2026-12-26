@@ -23,6 +23,7 @@ import (
 	"watchtower/internal/chat"
 	"watchtower/internal/config"
 	"watchtower/internal/db"
+	"watchtower/internal/harness/acpkit/acpkittest"
 	"watchtower/internal/harness/opencode/opencodetest"
 	"watchtower/internal/policy/policytest"
 	"watchtower/internal/providers/transport"
@@ -35,6 +36,40 @@ type openCodeStub struct{ dir, bin string }
 
 func newOpenCodeStub(t *testing.T, turn string) (*openCodeStub, *config.Config) {
 	t.Helper()
+	return newOpenCodeFolderStub(t, turn, folderServerNever)
+}
+
+// What becomes of the tool server of a folder call in the stub: shell lines it
+// runs for each request ($line), before it answers. The server is another
+// process, a stand-in for `watchtower mcp` that locks the ready file.
+const (
+	folderServerNever = ""
+	folderServerLives = `
+case "$line" in *'"method":"session/new"'*)
+	/usr/bin/mkfifo in up
+	folder_ready=$(printf '%s' "$line" | /usr/bin/sed -n 's/.*"--ready-file","\([^"]*\)".*/\1/p')
+	%SERVER% "$folder_ready" 0<>in >up &
+	server=$!
+	read x < up ;;
+esac`
+	folderServerDies = folderServerLives + `
+case "$line" in *'"method":"session/prompt"'*) kill -9 $server; wait $server 2>/dev/null ;; esac`
+	// The prompt is never answered; the FIFO "prompted" tells the test that it came.
+	folderServerSilent = folderServerLives + `
+case "$line" in *'"method":"session/prompt"'*) echo up > prompted; while read -r x; do :; done; exit ;; esac`
+)
+
+// newOpenCodeFolderStub is newOpenCodeStub that does with the tool server of a
+// folder call what server says.
+func newOpenCodeFolderStub(t *testing.T, turn, server string) (*openCodeStub, *config.Config) {
+	t.Helper()
+	if strings.Contains(server, "%SERVER%") {
+		var argv []string
+		for _, arg := range acpkittest.Command(t, acpkittest.ToolServer) {
+			argv = append(argv, "'"+arg+"'")
+		}
+		server = strings.ReplaceAll(server, "%SERVER%", strings.Join(argv, " "))
+	}
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("OPENCODE_CONFIG_DIR", "")
 	t.Setenv("XDG_CONFIG_HOME", "")
@@ -48,8 +83,10 @@ func newOpenCodeStub(t *testing.T, turn string) (*openCodeStub, *config.Config) 
 	} {
 		require.NoError(t, os.WriteFile(filepath.Join(dir, name), []byte(text+"\n"), 0o600))
 	}
+	require.NoError(t, syscall.Mkfifo(filepath.Join(dir, "prompted"), 0o600))
 	script := `cd '` + dir + `'; echo $$ > pid
 while IFS= read -r line; do printf '%s\n' "$line" >> got
+` + server + `
 id=$(printf '%s' "$line" | /usr/bin/sed -n 's/.*"id":\([0-9]*\).*/\1/p')
 ready=$(printf '%s' "$line" | /usr/bin/sed -n 's/.*"--automation-ready-file","\([^"]*\)".*/\1/p')
 if [ -n "$ready" ]; then : > "$ready"; fi
@@ -77,12 +114,17 @@ func (s *openCodeStub) launches(t *testing.T) (n int) {
 	return n
 }
 
-func (s *openCodeStub) prompts(t *testing.T) (out []string) {
+func (s *openCodeStub) prompts(t *testing.T) []string {
+	t.Helper()
+	return s.requests(t, "session/prompt")
+}
+
+func (s *openCodeStub) requests(t *testing.T, method string) (out []string) {
 	t.Helper()
 	raw, err := os.ReadFile(filepath.Join(s.dir, "got"))
 	require.NoError(t, err)
 	for line := range strings.Lines(string(raw)) {
-		if strings.Contains(line, `"method":"session/prompt"`) {
+		if strings.Contains(line, `"method":"`+method+`"`) {
 			out = append(out, line)
 		}
 	}
@@ -113,7 +155,31 @@ func (s *openCodeStub) assertGone(t *testing.T) {
 	assert.ErrorIs(t, err, syscall.ESRCH, "OpenCode's process group is gone")
 }
 
-const openCodeDone = `{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"ses_1","update":{"sessionUpdate":"agent_message_chunk","messageId":"m1","content":{"type":"text","text":"done"}}}}` + "\n"
+// mcpArgs is the arguments of the one MCP server of the stub's one session.
+func (s *openCodeStub) mcpArgs(t *testing.T) []string {
+	t.Helper()
+	sessions := s.requests(t, "session/new")
+	require.Len(t, sessions, 1)
+	var m struct {
+		Params struct {
+			MCPServers []struct {
+				Args []string `json:"args"`
+			} `json:"mcpServers"`
+		} `json:"params"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(sessions[0]), &m))
+	require.Len(t, m.Params.MCPServers, 1)
+	return m.Params.MCPServers[0].Args
+}
+
+// openCodeSays is an answer of one model turn with text.
+func openCodeSays(text string) string {
+	quoted, _ := json.Marshal(text)
+	return `{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"ses_1","update":{"sessionUpdate":"agent_message_chunk","messageId":"m1","content":{"type":"text","text":` +
+		string(quoted) + `}}}}` + "\n"
+}
+
+var openCodeDone = openCodeSays("done")
 
 // openCodeTurns is an answer of n model turns, one tool call in each but the
 // last.

@@ -22,6 +22,7 @@ import (
 	"watchtower/internal/harness/codex"
 	"watchtower/internal/harness/llmclient"
 	"watchtower/internal/providers"
+	"watchtower/internal/providers/caps"
 	"watchtower/internal/providers/transport"
 	"watchtower/internal/slacklive"
 	"watchtower/internal/specreview"
@@ -467,12 +468,21 @@ func newCodexAgentClient(a agentClientWiring) (ai.Provider, func(), error) {
 }
 
 // specReviewReadFolder runs the reviewer as a read-folder child of the
-// configured provider (claude or codex; the caller checked the capability)
-// and returns its answer. The error is already labelled for the caller.
+// configured provider (the caller checked that it reads folders) and returns
+// its answer. The error is already labelled for the caller.
 func specReviewReadFolder(ctx context.Context, cfg *config.Config, model, folder, system, user string) (string, error) {
 	if transport.Unwired(cfg.AI.Provider) {
 		// providers.ByID would read such an id as Claude.
 		return "", wrapSpecReviewErr("reviewer", transport.UnwiredError(cfg.AI.Provider))
+	}
+	if p := providers.ByID(cfg.AI.Provider); p.Caps.ReadFolder == caps.ReadFolderFolderTools {
+		c, cleanup, err := specReviewModuleClient(cfg, model, folder)
+		defer cleanup()
+		if err != nil {
+			return "", wrapSpecReviewErr(p.ID+" reviewer", err)
+		}
+		out, _, err := c.QuerySync(ctx, system, user, "")
+		return out, wrapSpecReviewErr(p.ID+" reviewer", err)
 	}
 	if providers.ByID(cfg.AI.Provider).ID == "codex" {
 		home, removeHome, err := specReviewCodexHome()
@@ -485,6 +495,34 @@ func specReviewReadFolder(ctx context.Context, cfg *config.Config, model, folder
 	}
 	out, _, err := specReviewClaudeClient(cfg, model, folder).QuerySync(ctx, system, user, "")
 	return out, wrapSpecReviewErr("claude reviewer", err)
+}
+
+// moduleBuilder is provider id's module when it builds its own clients. A var
+// for tests.
+var moduleBuilder = func(id string) (llmclient.Builder, bool) {
+	h, err := harness.Lookup(harness.ID(id))
+	if err != nil {
+		return nil, false
+	}
+	return harness.As[llmclient.Builder](h)
+}
+
+// specReviewModuleClient is the reviewer on a provider that reads a folder
+// through Watchtower's own tools: its module's agent client, with those tools
+// as the only MCP server and the turn cap of the other reviewers. The cleanup
+// is never nil; the caller runs it after an error too. A provider whose module
+// builds no client is transport.ErrUnwired, never another provider's client.
+func specReviewModuleClient(cfg *config.Config, model, folder string) (ai.Provider, func(), error) {
+	id := providers.ByID(cfg.AI.Provider).ID
+	b, ok := moduleBuilder(id)
+	if !ok {
+		return nil, func() {}, transport.UnwiredError(id)
+	}
+	c, cleanup, err := b.NewAgentClient(transport.Options{Config: cfg, Model: model, ReadFolder: folder, NoMCP: true, MaxTurns: specreview.MaxTurns})
+	if cleanup == nil {
+		cleanup = func() {}
+	}
+	return c, cleanup, err
 }
 
 // specReviewClaudeClient: no database path, so no --mcp-config; with
