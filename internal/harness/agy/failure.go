@@ -23,10 +23,11 @@ var (
 // is Quota, all else Unknown. A model's own limit has that model as Bucket,
 // spelled as the caller asked for it, which is what the router compares. With
 // no model known ("") it stays Unknown, as Codex's unknown labels do: one
-// model's limit never makes the whole account wait. Only agy's own JSON-RPC error is read, never an answer,
-// a tool's output or stderr. The text names no reset time, so ResetAt is
-// zero. It is no method of module yet: ClassifyFailure would make the module
-// an LLM harness, which the registry refuses without LLM capabilities.
+// model's limit never makes the whole account wait. Only agy's own JSON-RPC
+// error is read, never an answer, a tool's output or stderr. The text names
+// no reset time, so ResetAt is zero. It is no method of module yet:
+// ClassifyFailure would make the module an LLM harness, which the registry
+// refuses without LLM capabilities.
 func classifyFailure(err error, model string) providers.Failure {
 	if err == nil {
 		return providers.Failure{}
