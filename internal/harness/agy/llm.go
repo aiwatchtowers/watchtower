@@ -44,8 +44,12 @@ var (
 	chatMode = "accept-edits"
 	// agentGrace is acpkit.Spec.Grace; 0 is the kit's default.
 	agentGrace time.Duration
-	// rootMade sees a private root before the read rules go into it.
-	rootMade = func(*privateRoot) {}
+	// rootMade sees a private root before its folders and the read rules go
+	// into it, foldersMade between the two.
+	rootMade    = func(*privateRoot) {}
+	foldersMade = func(*privateRoot) {}
+	// writeRules writes the read rules.
+	writeRules = (*os.File).WriteString
 )
 
 var errNoBinary = errors.New("Antigravity CLI was not found: install it or set its path in Settings") //nolint:staticcheck // ST1005: starts with the product name
@@ -116,7 +120,7 @@ func open(ctx context.Context, r turnRequest) (_ *agent, err error) {
 		return nil, isolationError(r.chat, err)
 	}
 	rootMade(root)
-	if err := root.writeReadRules(r.chat); err != nil {
+	if err := root.writeReadRules(len(r.mcp) > 0); err != nil {
 		root.remove()
 		return nil, isolationError(r.chat, err)
 	}

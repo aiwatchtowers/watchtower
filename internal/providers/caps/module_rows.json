@@ -46,8 +46,8 @@
     "report_option": "Antigravity",
     "subscription": {
       "agent_name": "Antigravity CLI",
-      "plan": "the Google account you signed in to in Antigravity CLI",
-      "usage": "the Google account you signed in to in Antigravity CLI and count toward its Antigravity limits, the same as when you use Antigravity CLI yourself",
+      "plan": "the Google account or API key set up in Antigravity CLI",
+      "usage": "the Google account or API key set up in Antigravity CLI, and the runs count toward your limits or your bill there, the same as when you use Antigravity CLI yourself",
       "limit": "Antigravity's"
     },
     "caps": {

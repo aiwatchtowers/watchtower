@@ -72,9 +72,9 @@ func (module) ProviderRow() caps.ModuleRow {
 		ReportOption: name,
 		Subscription: caps.Subscription{
 			AgentName: "Antigravity CLI",
-			Plan:      "the Google account you signed in to in Antigravity CLI",
-			Usage: "the Google account you signed in to in Antigravity CLI and count toward its Antigravity limits, " +
-				"the same as when you use Antigravity CLI yourself",
+			Plan:      "the Google account or API key set up in Antigravity CLI",
+			Usage: "the Google account or API key set up in Antigravity CLI, " +
+				"and the runs count toward your limits or your bill there, the same as when you use Antigravity CLI yourself",
 			Limit: "Antigravity's",
 		},
 	}

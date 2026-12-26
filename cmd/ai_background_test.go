@@ -257,7 +257,7 @@ func TestAIBackground_ConsentText(t *testing.T) {
 
 	agy := consentText("agy", "", 5, 7)
 	assert.Contains(t, agy, "Watchtower uses Antigravity CLI on this Mac")
-	assert.Contains(t, agy, "These runs use the Google account you signed in to in Antigravity CLI and count toward its Antigravity limits, the same as when you use Antigravity CLI yourself. Watchtower never pays for, sees or shares your sign-in.")
+	assert.Contains(t, agy, "These runs use the Google account or API key set up in Antigravity CLI, and the runs count toward your limits or your bill there, the same as when you use Antigravity CLI yourself. Watchtower never pays for, sees or shares your sign-in.")
 	assert.NotContains(t, agy, "switch to")
 }
 

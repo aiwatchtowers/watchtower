@@ -186,7 +186,7 @@
     "backfill_days": 7,
     "title": "Let Watchtower run AI in the background?",
     "intro": "Watchtower uses Antigravity CLI on this Mac to write your digests, briefings, tracks and people cards, and to run your automations. Most of this starts on its own, on a schedule or after each sync, without you asking each time.",
-    "plan": "These runs use the Google account you signed in to in Antigravity CLI and count toward its Antigravity limits, the same as when you use Antigravity CLI yourself. Watchtower never pays for, sees or shares your sign-in.",
+    "plan": "These runs use the Google account or API key set up in Antigravity CLI, and the runs count toward your limits or your bill there, the same as when you use Antigravity CLI yourself. Watchtower never pays for, sees or shares your sign-in.",
     "reserve_line": null,
     "what_runs_title": "What can run on its own",
     "what_runs": [

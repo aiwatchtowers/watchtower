@@ -12,6 +12,7 @@ import (
 	"regexp"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -337,15 +338,16 @@ var callers = map[string]func(t *testing.T, f *fakeAgy) error{
 	},
 }
 
-func onRootMade(t *testing.T, do func(*privateRoot)) {
+// swap sets one of the package's test seams for the test.
+func swap[T any](t *testing.T, seam *T, value T) {
 	t.Helper()
-	was := rootMade
-	rootMade = do
-	t.Cleanup(func() { rootMade = was })
+	was := *seam
+	*seam = value
+	t.Cleanup(func() { *seam = was })
 }
 
-// Every agy finds the read rules of its kind of call in the data folder it
-// uses. Whether the real one obeys them is not known.
+// Every agy finds the read rules in the data folder it uses: a call with our
+// server may be asked about a read, any other has none. Whether the real one obeys them is not known.
 func TestAgyReadRules(t *testing.T) {
 	const ask, deny = `{"permissions":{"ask":["read_file(*)"]}}`, `{"permissions":{"deny":["read_file(*)"]}}`
 	for name, want := range map[string]string{"chat": ask, "batch": deny} {
@@ -354,6 +356,19 @@ func TestAgyReadRules(t *testing.T) {
 			require.NoError(t, callers[name](t, f))
 			require.NoError(t, callers[name](t, f), "a new process gets them anew")
 			assert.Equal(t, []string{want, want}, f.lines(t, "settings"))
+		})
+	}
+	for name, mute := range map[string]func(*Client){
+		"chat without servers":    (*Client).SetNoMCPServers,
+		"chat without a database": func(c *Client) { c.dbPath = "" },
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFakeAgy(t)
+			c := NewClient("", "x.db", f.cfg)
+			mute(c)
+			_, _, err := c.QuerySync(ctxFor(t), "", "hi", "")
+			require.NoError(t, err)
+			assert.Equal(t, []string{deny}, f.lines(t, "settings"))
 		})
 	}
 	t.Run("image", func(t *testing.T) {
@@ -415,28 +430,42 @@ func TestAgyIsolatedRootRequired(t *testing.T) {
 				assert.Empty(t, f.launches(t))
 				assert.DirExists(t, theirs)
 			})
-			for what, plant := range map[string]func(*privateRoot) error{
-				"a link in the settings' place": func(r *privateRoot) error {
-					if err := os.MkdirAll(filepath.Join(r.path, geminiFolder, dataFolder), 0o700); err != nil {
-						return err
-					}
-					return os.Symlink(filepath.Join(os.Getenv("HOME"), "theirs"), filepath.Join(r.path, geminiFolder, dataFolder, settingsFile))
+			for what, fault := range map[string]func(t *testing.T){
+				"a link in the folder's place": func(t *testing.T) {
+					swap(t, &rootMade, func(r *privateRoot) {
+						require.NoError(t, os.Symlink(os.Getenv("HOME"), filepath.Join(r.path, geminiFolder)))
+					})
 				},
-				"a link in the folder's place": func(r *privateRoot) error {
-					return os.Symlink(os.Getenv("HOME"), filepath.Join(r.path, geminiFolder))
+				"the root is gone": func(t *testing.T) {
+					swap(t, &rootMade, func(r *privateRoot) { require.NoError(t, os.Remove(r.path)) })
 				},
-				"the root is gone": func(r *privateRoot) error { return os.Remove(r.path) },
+				"a file in the settings' place": func(t *testing.T) {
+					swap(t, &foldersMade, func(r *privateRoot) {
+						require.NoError(t, os.WriteFile(filepath.Join(r.path, geminiFolder, dataFolder, settingsFile), []byte("{}"), 0o600))
+					})
+				},
+				// Inside the root: a link out of it is refused by os.Root alone.
+				"a link in the settings' place": func(t *testing.T) {
+					swap(t, &foldersMade, func(r *privateRoot) {
+						require.NoError(t, os.Symlink("other.json", filepath.Join(r.path, geminiFolder, dataFolder, settingsFile)))
+					})
+				},
+				"a full disk": func(t *testing.T) {
+					swap(t, &writeRules, func(f *os.File, rules string) (int, error) {
+						n, _ := f.WriteString(rules[:5])
+						return n, &os.PathError{Op: "write", Path: filepath.Join(os.Getenv("HOME"), f.Name()), Err: syscall.ENOSPC}
+					})
+				},
 			} {
 				t.Run("the read rules cannot be written: "+what, func(t *testing.T) {
 					f := newFakeAgy(t)
-					onRootMade(t, func(r *privateRoot) { require.NoError(t, plant(r)) })
+					fault(t)
 					err := call(t, f)
 					assert.Equal(t, providers.Capability, failureOf(t, err).Category)
 					require.ErrorIs(t, err, ErrIsolationUnavailable)
 					assert.NotContains(t, err.Error(), f.home)
 					assert.Empty(t, f.launches(t))
 					assert.Empty(t, f.rootsLeft(t))
-					assert.NoFileExists(t, filepath.Join(f.home, "theirs"), "nothing was written through the link")
 					assert.NoDirExists(t, filepath.Join(f.home, dataFolder))
 				})
 			}

@@ -64,14 +64,15 @@ const (
 const settingsFile = "settings.json"
 
 // The read rules of a root. agy reads files without asking, and tells of a read
-// only when it is done (toolGuard). A chat's rule asks for every read, so that
-// the guard answers it first; a batch or image call has no tools and is denied.
+// only when it is done (toolGuard). With our server mounted agy has to read the
+// descriptions of its tools, so the rule asks and the guard answers first. Any
+// other call has no tools, a chat's too, and its reads are denied.
 //
 // UNVERIFIED: whether agy obeys them. They protect nothing until a live run
 // shows that; the guard stays the last line.
 const (
-	chatReadRules  = `{"permissions":{"ask":["read_file(*)"]}}`
-	batchReadRules = `{"permissions":{"deny":["read_file(*)"]}}`
+	askReadRules  = `{"permissions":{"ask":["read_file(*)"]}}`
+	denyReadRules = `{"permissions":{"deny":["read_file(*)"]}}`
 )
 
 // privateRoot is the root of one agy process, held until remove.
@@ -139,13 +140,13 @@ func (r *privateRoot) flags() []string {
 	return []string{"--gemini-dir", at + geminiFolder, "--app-data-dir", dataFolder}
 }
 
-// writeReadRules puts the rules of the call into the root's data folder. Call it
-// before agy starts. It makes the folders and the file itself: anything already
-// at one of the names, a link too, is an error.
-func (r *privateRoot) writeReadRules(chat bool) error {
-	rules := batchReadRules
-	if chat {
-		rules = chatReadRules
+// writeReadRules puts the rules into the root's data folder; mounted: the call
+// has our server. Call it before agy starts. It makes the folders and the file
+// itself: anything already at one of the names, a link too, is an error.
+func (r *privateRoot) writeReadRules(mounted bool) error {
+	rules := denyReadRules
+	if mounted {
+		rules = askReadRules
 	}
 	dir := r.name + "/" + geminiFolder
 	if err := r.base.Mkdir(dir, 0o700); err != nil {
@@ -155,11 +156,12 @@ func (r *privateRoot) writeReadRules(chat bool) error {
 	if err := r.base.Mkdir(dir, 0o700); err != nil {
 		return err
 	}
+	foldersMade(r)
 	f, err := r.base.OpenFile(dir+"/"+settingsFile, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
 		return err
 	}
-	_, err = f.WriteString(rules)
+	_, err = writeRules(f, rules)
 	return errors.Join(err, f.Close())
 }
 

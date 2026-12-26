@@ -37,7 +37,7 @@ final class BackgroundAISettingsPresentationTests: XCTestCase {
     /// the plan of that row.
     func testAllowedAgyNamesThePlanOfItsRow() {
         let shown = Presentation.make(state: state("allowed"), agent: .fixture("agy"), isSaving: false, error: nil, configUnreadable: false)
-        XCTAssertTrue(shown.caption.hasSuffix(", using the Google account you signed in to in Antigravity CLI."), shown.caption)
+        XCTAssertTrue(shown.caption.hasSuffix(", using the Google account or API key set up in Antigravity CLI."), shown.caption)
     }
 
     func testPausedOwnerAndUnanswered() {

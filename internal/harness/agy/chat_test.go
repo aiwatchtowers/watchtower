@@ -347,7 +347,7 @@ func TestAgyMayAskToReadADescription(t *testing.T) {
 	assert.Contains(t, strings.Join(f.lines(t, "got"), "\n"), `"optionId":"allow"`)
 }
 
-// An ask rule of the settings file (chatReadRules) makes agy ask for both reads
+// An ask rule of the settings file (askReadRules) makes agy ask for both reads
 // of a normal step: the guard says yes to the description, then to the tool,
 // and the turn ends as without the rule, in one process.
 func TestAgyAskRuleSequence(t *testing.T) {
