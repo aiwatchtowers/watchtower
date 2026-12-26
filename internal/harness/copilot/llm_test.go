@@ -119,7 +119,8 @@ func rpcError(text string) string {
 // answers our refusal of a permission. %ID% is the request's id, %SERVER% the
 // name our MCP server got. That server comes up at once; with the answer
 // "server" set to "slow" it is ready only at the prompt, with "exits" never. It
-// ends with its stdin.
+// ends with its stdin. %ASK% is the id of the last request, for the answer to
+// "session/cancel", which has none.
 func scripted(t *testing.T, answers map[string]string) (f *fakeCopilot, got string) {
 	t.Helper()
 	all := map[string]string{"initialize": helloAnswer, "session/new": newAnswer, "session/prompt": turnAnswer}
@@ -132,6 +133,7 @@ func scripted(t *testing.T, answers map[string]string) (f *fakeCopilot, got stri
 	got = filepath.Join(dir, "got")
 	script := `while IFS= read -r line; do printf '%s\n' "$line" >> '` + got + `'
 id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
+ask=${id:-$ask}
 name=$(printf '%s' "$line" | sed -n 's/.*"name":"\(watchtower_[0-9a-f]*\)".*/\1/p')
 server=${name:-$server}
 file=$(printf '%s' "$line" | sed -n 's/.*"--ready-file","\([^"]*\)".*/\1/p')
@@ -150,7 +152,7 @@ case "$line" in
 		if method == "refused" {
 			match = `"optionId":"reject_once"`
 		}
-		script += `*'` + match + `'*) sed "s/%ID%/$id/;s/%SERVER%/$server/" '` + file + "' ;;\n"
+		script += `*'` + match + `'*) sed "s/%ID%/$id/;s/%ASK%/$ask/;s/%SERVER%/$server/" '` + file + "' ;;\n"
 	}
 	return installFake(t, []string{"/bin/sh", "-c", script + "esac; done"}), got
 }
