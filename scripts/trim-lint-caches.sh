@@ -143,7 +143,7 @@ merged_prs() {
 # another one started from it, and a detached checkout may be of that branch.
 merged() {
     local head own refs
-    head=$(git -C "$1" rev-parse HEAD) || return 1
+    head=$(git -C "$1" rev-parse HEAD 2>/dev/null) || return 1
     own=$(git -C "$1" symbolic-ref -q HEAD || true)
     set -- "$1" refs/remotes/origin/main refs/heads/main
     case "$own" in
@@ -154,6 +154,14 @@ merged() {
     [ -z "$refs" ] || return 0
     merged_prs
     grep -qxF -- "$head" <<<"$prs"
+}
+
+# finished <worktree> <its git folder>: not locked, nothing uncommitted, merged.
+finished() {
+    local changes
+    [ ! -e "$2/locked" ] || return 1
+    changes=$(GIT_OPTIONAL_LOCKS=0 git -C "$1" status --porcelain --untracked-files=normal 2>/dev/null) || return 1
+    [ -z "$changes" ] && merged "$1"
 }
 
 # occupied <worktree>: a process of this user works in it or names a path in it.
@@ -190,8 +198,7 @@ while IFS= read -r checkout; do
         builds+=("$build")
     done
     [ "${#builds[@]}" -gt 0 ] || continue
-    changes=$(GIT_OPTIONAL_LOCKS=0 git -C "$checkout" status --porcelain --untracked-files=normal 2>/dev/null) || continue
-    [ -z "$changes" ] && merged "$checkout" || continue
+    finished "$checkout" "$gitdir" || continue
     # Before the slow part: looking through gigabytes.
     if occupied "$checkout"; then
         echo "kept the builds of $checkout: a process is in it"
@@ -201,13 +208,13 @@ while IFS= read -r checkout; do
         idle "$build" 2>/dev/null || continue
         size=$(size_mb "$build")
         # Measuring this build and removing the last one took a while: look
-        # again right before the move whether somebody came back.
-        [ ! -e "$gitdir/locked" ] || continue
+        # again whether somebody came back, the slow look first.
+        idle "$build" 2>/dev/null && finished "$checkout" "$gitdir" || continue
         if occupied "$checkout"; then
             echo "kept $build: a process is in the worktree"
             continue
         fi
-        idle "$build" 2>/dev/null || continue
+        [ ! -e "$gitdir/locked" ] || continue
         if [ "$DRY_RUN" -eq 1 ]; then
             echo "$build: a build of $size MB to remove"
             continue

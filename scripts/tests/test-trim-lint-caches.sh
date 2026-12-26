@@ -76,6 +76,12 @@ cat > "$fixture/bin/du" <<'STUB'
 /usr/bin/du "$@"
 case "$*" in */in-main/WatchtowerDesktop/.build) eval "${DURING:-}" ;; esac
 STUB
+cat > "$fixture/bin/mkdir" <<'STUB'
+#!/bin/bash
+# BEFORE_MOVE: what happens after the last look, before a build is moved.
+eval "${BEFORE_MOVE:-}"
+exec /bin/mkdir "$@"
+STUB
 chmod +x "$fixture"/bin/*
 trim() { PATH="$fixture/bin:$PATH" LINT_CWD="${LINT_CWD:-}" bash "$main/scripts/trim-lint-caches.sh" "$@"; }
 
@@ -291,6 +297,17 @@ reseed
 DURING="touch '$fixture/in-main/WatchtowerDesktop/.build/out/deep/file'" trim > /dev/null || note_fail "the trim beside a new build failed"
 expect "a new build" in-main=1 task=0
 
+reseed
+DURING="echo work > '$fixture/in-main/new-file'" trim > /dev/null || note_fail "the trim beside new work failed"
+expect "new uncommitted work" in-main=3 task=0
+rm "$fixture/in-main/new-file"
+reseed
+before=$(git -C "$fixture/in-main" rev-parse HEAD)
+DURING="git -C '$fixture/in-main' -c user.name=t -c user.email=t@example.com commit -q --allow-empty -m new" \
+    trim > /dev/null || note_fail "the trim beside a new commit failed"
+expect "a new commit" in-main=3 task=0
+git -C "$fixture/in-main" reset -q --hard "$before"
+
 # A folder that lost its .git file sits inside the main checkout, which is
 # clean and merged: git answers for that one.
 nested="$main/.claude/worktrees/nested"
@@ -331,7 +348,7 @@ g branch -D -q wt/in-main
 tree in-main wt/in-main
 reseed
 gitdir=$(git -C "$fixture/in-main" rev-parse --absolute-git-dir)
-DURING="git -C '$main' worktree remove --force '$fixture/in-main'" trim > "$fixture/out" 2>&1 ||
+BEFORE_MOVE="git -C '$main' worktree remove --force '$fixture/in-main'" trim > "$fixture/out" 2>&1 ||
     note_fail "a worktree that went away failed the trim: $(cat "$fixture/out")"
 expect "a removed worktree" task=0
 [ ! -e "$fixture/in-main" ] || note_fail "the fixture did not remove the worktree"
