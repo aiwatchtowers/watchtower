@@ -134,7 +134,7 @@ func TestSlack01_RemoveUnknownAccountChangesNothing(t *testing.T) {
 	err = runSlackRemove(cmd, []string{"7"})
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "getting slack account 7")
-	assert.True(t, secretstoretest.Has(t, token), "a failed remove must not delete a token file")
+	assert.True(t, secretstoretest.Has(t, token), "a failed remove must not delete a sign-in")
 }
 
 // TestSlack01_ConnectRollbackIsSoftRemove: the add-failure rollback uses the

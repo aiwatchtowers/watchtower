@@ -29,7 +29,7 @@ A headless host does less than the Mac app:
 
 ### Set up a Linux box
 
-You need a 64-bit Linux with glibc 2.35 or newer (Ubuntu 22.04+, Debian 12+, Raspberry Pi OS bookworm), `libssl3` and `git`. A workspace folder copied from a Mac needs each sign-in again; an encrypted one opens only on that Mac.
+You need a 64-bit Linux with glibc 2.35 or newer (Ubuntu 22.04+, Debian 12+, Raspberry Pi OS bookworm), `libssl3` and `git`. A folder copied from the Mac app needs each sign-in again; an encrypted one opens only on that Mac.
 
 1. Download `watchtower-<version>-linux-arm64.tar.gz` (or `-linux-amd64`) and its `.sha256` file from the release. Run `sha256sum -c watchtower-<version>-linux-arm64.tar.gz.sha256`, unpack it and put `watchtower` on your `PATH`, for example `install -m 0755 watchtower ~/.local/bin/`.
 2. Install Claude Code or Codex and sign in. Without a browser, `claude` prints a URL: finish the login on another device.
