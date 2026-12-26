@@ -337,7 +337,10 @@ func TestOpenCodeNormalizeTools(t *testing.T) {
 		{"skill", `{"id":""}`, ""},
 		{"todowrite", `{"todos":"x"}`, ""},
 		{"execute", `{}`, ""},
-		{"question", `{"questions":[]}`, ""},
+		{"question", `{"questions":[]}`, `request_user_input {"questions":[]}`},
+		{"question", `{}`, `request_user_input {}`}, // asked by name, whatever the input
+		{"question", `{"questions":"Which one?"}`, `request_user_input {"questions":"Which one?"}`},
+		{"question", `{"questions":[],"questions":[]}`, ""},
 		{"a_tool_of_tomorrow", `{}`, ""},
 		{"patch", `{"patchText":""}`, ""},
 		{"patch", `{"patchText":"*** Begin Patch\n*** End Patch"}`, ""},
@@ -404,6 +407,33 @@ func TestOpenCodeNormalizeTools(t *testing.T) {
 		assert.Empty(t, ev.ToolName)
 		assert.Equal(t, "read", ev.UnreadTool)
 	})
+}
+
+// The question tool as captured reads as the ask guard's tool, with the whole
+// input.
+func TestOpenCodeQuestionNormalize(t *testing.T) {
+	var found int
+	for _, l := range liveLines[struct {
+		Kind string         `json:"kind"`
+		Data map[string]any `json:"data"`
+	}](t, "C-hook-payloads.jsonl") {
+		if l.Kind != "tool.before" || l.Data["tool"] != "question" {
+			continue
+		}
+		found++
+		raw, err := json.Marshal(map[string]any{"event": "tool.execute.before", "cwd": "/w", "payload": l.Data})
+		require.NoError(t, err)
+		ev, err := adapter{}.Normalize(raw)
+		require.NoError(t, err)
+		assert.Equal(t, harness.LaunchRowAskTool, ev.ToolName)
+		assert.Equal(t, "question", ev.FlatTool)
+		assert.Empty(t, ev.UnreadTool)
+		input, err := json.Marshal(l.Data["input"])
+		require.NoError(t, err)
+		assert.JSONEq(t, string(input), string(ev.ToolInput))
+		assert.JSONEq(t, string(input), string(ev.WholeInput()))
+	}
+	assert.Equal(t, 1, found)
 }
 
 func TestOpenCodeMCPName(t *testing.T) {

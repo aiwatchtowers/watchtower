@@ -1958,6 +1958,11 @@ same read budget; presence names the codex row. The "folder has the core state
 hooks" condition is true for a codex row by construction (its hooks arrive and
 are trusted as one set). The never-traps rules above hold unchanged.
 
+**OpenCode (2026-12-26, board #3542):** an `opencode` session's plugin runs the
+same `--pre-tool-use` path before each tool; its `question` tool is read as
+`request_user_input`, so the modes, presence rules, reasons and never-traps
+rules of the Codex paragraph apply to it.
+
 *2026-10-15 (board #266, spec `docs/superpowers/specs/2026-10-15-workbench-configurable-methodology-design.md` §7):*
 the guard runs under the workbench's ask guard mode and finish check, resolved at run time by
 `workbenchmethod.ResolveSession` (the owner's setting in `projects.ask_guard_mode`/`finish_check`,
@@ -2032,6 +2037,7 @@ Watchtower is broken" with v4 (business D1, ask #148).
 - `cmd/workbench_escalate_test.go::TestProj13_EscalationIsCompareAndTake` (filed once; a cleared or replaced question, a state off `waiting` or stamped later than the tolerance → `gone`, nothing written; a second run → `gone`)
 - Watchman (2026-11-21, board #2144) — `cmd/workbench_askguard_test.go`: `TestProj13_ChatPassesOnlyWhenPresentAndRecorded` gains the armed cases (a session handed directly, one under an armed target, owner present: sent back, nothing recorded); supporting: `TestAskGuard_ArmedViaTarget`, `TestAskGuard_SidecarSessionLineIsArmed`, `TestAskGuard_StaleSidecarLineNotArmed`, `TestAskGuard_ArmingUnreadableKeepsPresence`, the armed case of `TestAskGuard_DeniesAskUserQuestionInALiveWorkbench` (PreToolUse: away reason), and the Codex Stop case in `TestProj13_CodexAskGuardStopUsesLastAssistantMessage`
 - Codex (2026-10-12, board #399) — in `cmd/workbench_codex_hooks_test.go`: `TestProj13_CodexAskGuardStopUsesLastAssistantMessage`, `TestProj13_CodexAskGuardEmptyMessageNoModelCall`, `TestProj13_CodexPreToolUseDeniesRequestUserInput`, `TestProj13_CodexPreToolUseForeignSessionIsAway`; supporting: `cmd/workbench_hook_row_test.go::TestCodexHook_WithoutItsRowWritesNothing` (each codex hook without its row: no output, exit 0); every existing PROJ-13 guard unchanged
+- OpenCode (2026-12-26, #3542) — in `cmd/workbench_opencode_hooks_test.go`: `TestOpenCodeAskGuard` (every mode, owner here and away; missing row, unreadable database and input: the tool runs), `TestOpenCodeQuestionOfAnArmedSession`
 - supporting (escalation): `cmd/workbench_escalate_test.go` (`TestEscalateFilesAQuickAskWithTheSameOptions`, `TestEscalationRaceFilesOneAsk`, `TestEscalateFourOptionsIsFull`, `TestEscalateZeroOptionsIsQuick`, `TestEscalateAtTheOpenCapKeepsTheQuestion`, `TestEscalateEnvelopeShape`); `internal/db/terminal_sessions_test.go::TestTakeChatQuestionIsCompareAndTake`
 - supporting: `cmd/workbench_askguard_test.go::TestAskGuard_DeniesAskUserQuestionInALiveWorkbench` (now with both reasons), `TestAskToolDenialReasonsAreTheSpecsText`, `TestAskGuardReasonsAreTheSpecsText`, `TestDecideStopTable`, `TestStopWithoutAQuestionClearsTheOlderOne`, `TestAskGuardModelOutputNormalisation`, `TestAskGuardMessageTail`, `TestAskGuardModelChildIsIsolated`, `TestStopGuardReadFailureStillClearsTheOlderQuestion`, `TestStopGuardDeletedWorkbenchPassesSilently`, `TestStopGuardCancelledDuringTheDatabasePhaseWritesNothing`, `TestStopGuardContinuedTurnWithoutASessionCallsNoModel`, `TestStopGuardUnreadableSessionVariableReadsAsAway`, `TestTierForSourceAskGuardIsLight`; `internal/devpack/workbench_ask_guard_test.go::TestAskGuardClassifier_IsTheV5Golden` (was `…IsTheV4Golden`); `internal/digest/isolated_child_test.go` (`TestIsolateChildKillsTheGroupAndDropsEnv`, `TestIsolateChildCancelAfterTheWaitKillsNothing`); `internal/db/owner_presence_test.go::TestOwnerPresentInStaleWriteIsAbsent`; `cmd/integrate_workbench_test.go::TestIntegrateWorkbenchStatusJSON_AskGuardKeys` (a prompt-only folder → `ask_guard: false`)
 - `cmd/workbench_askguard_modes_test.go::TestProj13_ModeTable` (2026-10-15: every mode × finish check against the table; strict + on is `decideStop`)
@@ -3381,6 +3387,7 @@ owner never saw.
 
 ## Changelog
 
+- 2026-12-26 (OpenCode under Watchman, board #3542): additive, no guard relaxed or renamed. **PROJ-13**: an `opencode` session's `question` tool is denied by the same ask guard, mode and reasons as Codex's `request_user_input` (`cmd/workbench_opencode_hooks_test.go::TestOpenCodeAskGuard`).
 - 2026-12-26 (OpenCode checked live, board #3621): wording only, no guard changed. The limit on who sees an OpenCode session's brief is now captured, not presumed (`internal/harness/opencode/testdata/l1live` B10).
 - 2026-12-25 (OpenCode harness, board #3394): strengthening, no guard relaxed or renamed. **PROJ-12 / PROJ-16 / PROJ-23**: a session whose plugin lost its events is held by every pre-paste and pre-Return check, like an approval prompt, until a new run starts (see "events lost" in the session states above); before, only the checks that also hold on `working` did. Hand to Session and the Workchat Stop read the state themselves before the paste and the Esc, for every agent; before, they used the last poll.
 - 2026-12-26 (OpenCode, board #3601): under PROJ-11's existing rules, OpenCode's failed turn (its plugin's `session.execution.failed`) is written as Claude Code's `StopFailure` is. The entry's text and its guards are unchanged.

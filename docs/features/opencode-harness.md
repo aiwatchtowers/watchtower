@@ -128,6 +128,18 @@ is for calls only. The owner's folder is never written
 be read gives a notice and the session starts without it, unlike a call, which
 fails. Launch notices are printed in the terminal only.
 
+**The ask guard.** OpenCode asks the owner with its `question` tool. The
+module's Normalize reads it as `harness.LaunchRowAskTool`, the name the
+launch-row ask guard denies (Codex's `request_user_input`), so the workbench's
+ask guard mode applies to it (PROJ-13): strict refuses it and names
+`ask_owner`, soft lets it through while the owner is in this session, off never
+refuses. The plugin turns the denial into the tool's error. The name is enough,
+whatever the input holds. When the hook cannot read its row or the database, the
+tool runs, as for Codex. In an armed session the owner counts as away, so strict
+and soft both refuse; with the mode off, or an unreadable database, the question
+opens there and waits for the owner, and nothing reports it (the row reads
+`working`). `TestOpenCodeAskGuard`, `TestOpenCodeQuestionOfAnArmedSession`.
+
 **Permissions.** OpenCode allows what no rule matches. With no `permissions`,
 `permission` or `tools` key in any owner file, Watchtower adds `ask` for
 `shell`, `edit` and `write`. The same questions go in front of the owner's rules
@@ -155,6 +167,7 @@ hard limits know. The payloads are the captures in `testdata/l1live/`.
 | `glob`, `grep` | `Glob`, `Grep`; no `path` is the session's folder |
 | `patch` | `Edit`, every file of its text in `Event.Files`, both names of a move; a deleted file and the old name of a move are also judged as an `rm` |
 | `webfetch`, `websearch`, `skill`, `todowrite`, `subagent`, `execute` | `WebFetch`, `WebSearch`, `Skill`, `TodoWrite`, `Task`, `execute` |
+| `question` | `request_user_input`, the ask guard's tool; no hard limit names it |
 | `<server>_<tool>` with `codemode: true` | `mcp__<server>__<tool>`, split after the first part that names a tracker (`harness.TrackerServer`), else at the first `_` |
 | `watchtower-workbench_<tool>` | our own server, with or without `codemode` |
 
@@ -171,8 +184,8 @@ and Watchman are shown all of it, with secrets cut out (the owner's card shows t
 first 4000 characters and says how many are left). For `shell` the pass is
 for the command and the folder it starts in; the owner is shown the command,
 Watchman the folder too, and `timeout` and `background` are neither shown nor
-part of the pass. `Event.FlatTool` keeps an MCP tool's own name for the
-owner's limits.
+part of the pass. `Event.FlatTool` keeps OpenCode's own name of the tool, which an
+owner's limit may name too (`question`, `webfetch`).
 
 The code of an `execute` call is not read; each call it makes is checked. A
 `fetch` in it fires no hook before a tool, only OpenCode's permission check, so

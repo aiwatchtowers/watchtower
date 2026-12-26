@@ -221,9 +221,10 @@ func unread(ev *harness.Event, payload map[string]json.RawMessage) {
 // session's guard refuses it as unreadable, never lets it through.
 func toolCall(ev *harness.Event, payload map[string]json.RawMessage) {
 	unread(ev, payload)
+	tool := ev.UnreadTool
 	readCall(ev, payload)
 	if ev.ToolName != "" {
-		ev.RawInput = payload["input"]
+		ev.RawInput, ev.FlatTool = payload["input"], tool
 	}
 }
 
@@ -242,13 +243,14 @@ func readCall(ev *harness.Event, payload map[string]json.RawMessage) {
 	codemode := string(bytes.TrimSpace(payload["codemode"])) == "true"
 	if name := mcpToolName(tool, codemode); name != "" {
 		setCall(ev, name, payload["input"])
-		ev.FlatTool = tool
 		return
 	}
 	if codemode {
 		return
 	}
 	switch tool {
+	case "question": // the ask guard refuses it by name, whatever it asks
+		setCall(ev, harness.LaunchRowAskTool, payload["input"])
 	case shellTool:
 		shellCall(ev, input)
 	case "patch":

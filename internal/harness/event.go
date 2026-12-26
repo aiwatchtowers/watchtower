@@ -33,9 +33,10 @@ type Event struct {
 	// patch): the guard judges each one as a ToolName call with that
 	// file_path. nil for a call whose ToolInput names all it touches.
 	Files []FileChange `json:"-"`
-	// FlatTool is the agent's own name of an MCP tool when that name does not
-	// say where the server's ends (OpenCode's acme_notes_post): ToolName is
-	// then a guess, and an owner's limit is matched on both.
+	// FlatTool is the agent's own name of the tool when ToolName is a
+	// translation: OpenCode's question, or an MCP name that does not say where
+	// the server's ends (acme_notes_post), whose ToolName is a guess. An
+	// owner's limit is matched on both.
 	FlatTool string `json:"-"`
 	// RawInput is the call's input as the agent sent it when ToolInput is
 	// rebuilt from it, unknown fields left out (WholeInput).

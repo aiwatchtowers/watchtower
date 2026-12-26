@@ -214,6 +214,11 @@ func TestClassify_OwnersLimitOnAFlatName(t *testing.T) {
 		{"mcp__c.d__dot.name", "mcp__c__d_dot_name", "c_d_dot_name", ClassOwner},
 		{"mcp__c.d__dot.name", "mcp__c__d_other", "c_d_other", ClassPass},
 		{"post_note", "mcp__acme__repost_notes", "acme_repost_notes", ClassPass},
+		// OpenCode's own name of a tool the limits know under another one.
+		{"question", "request_user_input", "question", ClassOwner},
+		{"request_user_input", "request_user_input", "question", ClassOwner},
+		{"webfetch", "WebFetch", "webfetch", ClassOwner},
+		{"fetch", "WebFetch", "webfetch", ClassPass},
 		// Another agent's name says where the server ends.
 		{"note", "mcp__acme__view_note", "", ClassPass},
 		{"acme__view_note", "mcp__my_acme__view_note", "", ClassPass},

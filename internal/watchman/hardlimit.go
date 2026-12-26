@@ -73,8 +73,8 @@ type PermissionAsk struct {
 	// Deletes: a file tool's call also takes the file away (a patch that
 	// deletes or moves it), which is judged as an rm of it.
 	Deletes bool
-	// FlatTool is the agent's own name of an MCP tool whose server and tool
-	// it does not tell apart (harness.Event.FlatTool); "" for the others.
+	// FlatTool is the agent's own name of a tool whose Tool is a translation
+	// (harness.Event.FlatTool); "" for the others.
 	FlatTool string
 
 	// read is the shell command once read (readOnce).
