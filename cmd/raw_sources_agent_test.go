@@ -394,7 +394,7 @@ func TestAutomationAgent_ChildReportsWhatItRead(t *testing.T) {
 		status string
 		want   any
 	}{
-		{"read", []func(*testing.T, string){file("rawread", "meetings\nmeetings\n")}, db.RunSucceeded, []any{"meetings"}},
+		{"read", []func(*testing.T, string){file("rawread", "meetings\n"+"meetings\n")}, db.RunSucceeded, []any{"meetings"}},
 		{"read and failed", []func(*testing.T, string){file("rawread", "meetings\n"), file("fail", "")}, db.RunFailed, []any{"meetings"}},
 		{"a list that cannot be read", []func(*testing.T, string){func(t *testing.T, dir string) {
 			require.NoError(t, os.Mkdir(filepath.Join(dir, "rawread"), 0o700))
