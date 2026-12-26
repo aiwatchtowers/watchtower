@@ -50,7 +50,7 @@ const ToolServer = "a tool server"
 
 func runToolServer(ready string) {
 	fifo := report()
-	unlock, err := fsutil.LockFileShared(context.Background(), ready)
+	unlock, err := fsutil.LockFileSharedNoFollow(context.Background(), ready)
 	if err != nil {
 		panic(err)
 	}
