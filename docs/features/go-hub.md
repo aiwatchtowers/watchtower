@@ -1335,12 +1335,12 @@ its `Options.Watchman`; without it every kind is `not_supported`.
   | `watchman_goal_draft` | session | none | `target_id`, `goal`, `criteria`; writes nothing |
   | `watchman_chat_start` | session; `target_id` | `chat` | `conversation_id` |
   | `watchman_feedback` | `watchman_item-<id>`; `verdict` (`ok`/`corrected`), `text` (the correction) | `permissions` | `feedback`, `feedback_text` |
-| `watchman_start` (#3675) | target or none; `workbench_id`, `brief`, `upload_ids`, `goal`, `criteria`, `revision`, optional `auto_merge`, `reviews`, `drafted_from`, `drafted_criteria` | start grants (typing included) and `permissions` | `session_id`, `target_id`, `warning` |
-| `watchman_start_draft` (#3675) | target or none; `workbench_id`, `text` without a target, optional `redraft` | the same | `goal`, `criteria`, `revision`, `stored`, `reached`, `clipped`, or `{reached: true, revision}`; writes nothing |
+  | `watchman_start` (#3675) | target or none; `workbench_id`, `brief`, `upload_ids`, `goal`, `criteria`, `revision`, optional `auto_merge`, `reviews`, `drafted_from`, `drafted_criteria` | start grants (typing included) and `permissions` | `session_id`, `target_id`, `warning` |
+  | `watchman_start_draft` (#3675) | target or none; `workbench_id`, `text` without a target, optional `redraft` | the same | `goal`, `criteria`, `revision`, `stored`, `reached`, `clipped`, or `{reached: true, revision}`; writes nothing |
 
 - **Start with Watchman (#3675).** `watchman_start` checks in order: a Watchman (`not_supported`), the grants, the
-  params, then `startPlace` with `watchmangoal.Preflight` (the refusals a hand-over would make, before any session:
-  `stale`, `watchman_working`, `goal_reached`, `merge_unset`, `reviews_unset`, `reviews_changed`), then the uploads.
+  params, then `startPlace` with `watchmangoal.Preflight` (before any session: the start's own refusals
+  `watchman_working` and `goal_reached`, and the hand-over's `stale`, `merge_unset`, `reviews_unset`, `reviews_changed`), then the uploads.
   It launches without plan-first, checks Take back again, nudges, names an untargeted session from its brief, and
   hands the session over through the hand-over's own path (the phone's origin). The phone's answer: a failed echo
   **with** `session_id` (plus `code` on a `conflict`) means the session runs without Watchman; `outcome_unknown` with
@@ -1486,7 +1486,9 @@ sentences for an older hub (pinned by `TestFallbackMessagesMatchThePhone`), and 
   second session.
 - **Early `held` with the session (`withStartedSession`, #3675).** `watchman_start` starts a session and then goes
   on, so as soon as the launch returns it stores the id in its `running_actions` row and in the begun ledger record
-  (one transaction) and answers `held` `{session_id}`; every later outcome carries the id. A process that stops
+  (one transaction) and answers `held` `{session_id}`; every later outcome carries the id. A launch slower than the
+  handler deadline is the exception: `held` has already gone without `session_id`, no second `held` follows, and the
+  phone gets the id with the late final echo (`TestWatchmanStart_LateLaunchKeepsTheSession`). A process that stops
   then answers `outcome_unknown` with the id. Without a late-echo writer or a stored row there is no early answer,
   and a passed deadline is `outcome_unknown` with the id.
 - **Kept until echoed.** From the deadline until that late echo is written the action is kept in sidecar

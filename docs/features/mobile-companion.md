@@ -589,15 +589,16 @@ Images for a session line, a session's first prompt or a new target. The phone u
 
 Every route that opened `WorkchatView` now opens `SessionScreen`, which draws the workchat or the Watchman chat from
 the session's `watchman_session` record (`WatchmanSessionCenter`, one per `HubSession`, `env.watchmanSessions`), plus
-the ⋯ entry and header shield **Hand to Watchman**, the toolbar's shield menu, the drill-ins and the hand-over sheet. A Mac with no record shows the
+the ⋯ entry and header shield **Hand to Watchman**, the Watchman chat's ⋯ menu (without a goal, the toolbar's shield menu), the drill-ins and the hand-over sheet. A Mac with no record shows the
 workchat with no Watchman entry. The Not delivered list names the Watchman kinds ("Hand X to Watchman", "Take back X",
 "Set the goal of X"). Details in [watchman.md](watchman.md) "Mac and iPhone". Tests: `WatchmanSheetTests`,
 `HandOverSheetTests`, `WatchmanSessionScreenTests`, `NotDeliveredModelTests`; shots `make mobile-shots SHOTS_ONLY=watchman-mode`.
 
 Starting with Watchman (#3675): a target's **Watchman** button or **Who runs it** on New session sends
-`watchman_start` (draft: `watchman_start_draft`), shown only when the heartbeat carries `watchman_start`
-(else "Update Watchtower on your Mac"). The Kit keeps a `held` answer's `session_id` on the pending row; a start that
-did not finish stays until it is dismissed or settled, and Not delivered never retries one the tower answered.
+`watchman_start` (draft: `watchman_start_draft`). The choice is always drawn; without the heartbeat's `watchman_start`
+it is off with the reason "Update Watchtower on your Mac". The Kit keeps a `held` answer's `session_id` on the pending
+row; a start that did not finish stays until it is dismissed, settled or replaced by a new Watchman start of the same
+target or workbench, and Not delivered never retries one the tower answered.
 Details in [watchman.md](watchman.md) "Mac and iPhone".
 
 ### Phone recorder and uploader (C6, E2E9, E2E17)
