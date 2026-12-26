@@ -1,0 +1,288 @@
+<!DOCTYPE html>
+<html lang="ru"><head><meta charset="utf-8"><title>Экраны Stream Deck</title>
+<meta name="claude:search" content="Clickable mockup of a 32-key Stream Deck for a developer app: a workbench picker, one workbench's screen, all sessions, an open question and an animated logo screensaver. Press the keys to move between screens. Amber page with a black device.">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Sofia+Sans+Condensed:wght@700&family=Sofia+Sans:wght@400;600&display=swap">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#ffa000,#1b0529);--ink:light-dark(#1b0529,#ffe9c7);--btn:light-dark(#1b0529,#ffa000);--on:light-dark(#ffe9c7,#1b0529)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:17px/1.5 "Sofia Sans",system-ui,sans-serif;overflow-x:clip}
+main{max-width:1080px;margin:auto;padding:28px 16px 56px}
+h1,h2{font-family:"Sofia Sans Condensed","Avenir Next Condensed",sans-serif;line-height:1.05;margin:0}
+h1{font-size:clamp(32px,5vw,48px)}h2{font-size:28px;margin-top:36px}
+p{max-width:68ch;margin:10px 0}
+nav{display:flex;flex-wrap:wrap;gap:8px;margin:18px 0}
+nav button{font:600 16px "Sofia Sans",system-ui,sans-serif;min-height:44px;padding:0 16px;border-radius:10px;border:2px solid var(--btn);background:none;color:var(--ink);cursor:pointer}
+nav button[aria-pressed=true]{background:var(--btn);color:var(--on)}
+button:focus-visible{outline:3px solid #4da3ff;outline-offset:2px}
+.deck{background:linear-gradient(#2b2b2e,#0e0e10);border-radius:clamp(14px,3vw,34px);padding:4.2%;box-shadow:0 14px 0 #0005}
+#keys{container-type:inline-size}
+#grid{display:grid;grid-template-columns:repeat(8,minmax(0,1fr));gap:3.33cqw}
+#grid button{padding:0;border:0;background:#000;border-radius:14%;overflow:hidden;aspect-ratio:1;cursor:pointer;display:block}
+#grid img{width:100%;height:100%;display:block}
+#mac{font-weight:600;min-height:3em;margin-top:26px}
+dl{display:grid;grid-template-columns:minmax(0,11em) minmax(0,1fr);gap:10px 20px;max-width:860px}
+dt{font-weight:600}dd{margin:0}
+@media(max-width:560px){dl{display:block}dd{margin-bottom:12px}}
+</style></head><body><main>
+<h1>Deck показывает воркбенч, который открыт на Mac</h1>
+<p>Кнопки работают, нажимай. Имена и цифры выдуманы.</p>
+<nav id="nav"></nav>
+<div class="deck"><div id="keys"><div id="grid"></div></div></div>
+<p id="mac" aria-live="polite"></p>
+<h2>Ряды</h2>
+<dl>
+<dt>Первый</dt><dd>В бенче: то, что ждёт тебя. На выборе бенча: сами бенчи, жёлтое число значит, сколько там ждёт асков.</dd>
+<dt>Второй</dt><dd>В бенче: сессии. Не влезли, тогда последняя кнопка открывает все.</dd>
+<dt>Третий</dt><dd>Автоматизации, которые можно запустить. Если рецепт просит подтверждение, нажми второй раз.</dd>
+<dt>Четвёртый</dt><dd>Всегда один: Watchtower, список бенчей, чужие аски, недельные лимиты Claude и Codex.</dd>
+</dl>
+<h2>Когда нижний ряд пропадает</h2>
+<p>Только пока открыт аск: ему, как и сейчас, нужны все четыре ряда под варианты ответа.</p>
+<h2>Скринсейвер</h2>
+<p>Появляется, когда Mac заблокирован. Скорость тут настоящая, 4 кадра в секунду, как у плагина. Если Mac уснул совсем, плагин тоже стоит. Что тогда на кнопках, ещё надо проверить на твоём Deck.</p>
+</main>
+<script>
+{
+const D=(()=>{const module={exports:{}};const require=()=>({"0": 500, "1": 500, "2": 500, "3": 500, "4": 500, "5": 500, "6": 500, "7": 500, "8": 500, "9": 500, " ": 195, "!": 314, "\"": 371, "#": 399, "$": 500, "%": 666, "&": 568, "'": 230, "(": 268, ")": 268, "*": 451, "+": 666, ",": 245, "-": 238, ".": 245, "/": 261, ":": 280, ";": 280, "<": 666, "=": 666, ">": 666, "?": 400, "@": 640, "A": 506, "B": 519, "C": 496, "D": 569, "E": 436, "F": 417, "G": 549, "H": 594, "I": 264, "J": 416, "K": 530, "L": 394, "M": 746, "N": 586, "O": 591, "P": 495, "Q": 598, "R": 513, "S": 449, "T": 380, "U": 567, "V": 507, "W": 769, "X": 501, "Y": 462, "Z": 431, "[": 268, "\\": 261, "]": 268, "^": 666, "_": 500, "`": 252, "a": 435, "b": 499, "c": 351, "d": 496, "e": 448, "f": 269, "g": 493, "h": 503, "i": 248, "j": 249, "k": 453, "l": 250, "m": 757, "n": 505, "o": 468, "p": 496, "q": 496, "r": 307, "s": 371, "t": 284, "u": 505, "v": 425, "w": 635, "x": 421, "y": 427, "z": 367, "{": 268, "|": 222, "}": 268, "~": 666, "А": 506, "Б": 497, "В": 519, "Г": 400, "Д": 632, "Е": 436, "Ж": 827, "З": 472, "И": 607, "Й": 607, "К": 530, "Л": 505, "М": 746, "Н": 594, "О": 591, "П": 583, "Р": 495, "С": 496, "Т": 380, "У": 488, "Ф": 715, "Х": 501, "Ц": 639, "Ч": 551, "Ш": 778, "Щ": 843, "Ъ": 541, "Ы": 672, "Ь": 497, "Э": 557, "Ю": 882, "Я": 501, "а": 435, "б": 462, "в": 459, "г": 348, "д": 481, "е": 439, "ж": 697, "з": 405, "и": 499, "й": 501, "к": 467, "л": 466, "м": 582, "н": 496, "о": 470, "п": 490, "р": 496, "с": 351, "т": 395, "у": 427, "ф": 579, "х": 421, "ц": 501, "ч": 471, "ш": 695, "щ": 736, "ъ": 471, "ы": 607, "ь": 409, "э": 414, "ю": 649, "я": 467, "Ё": 436, "ё": 448, "І": 264, "і": 248, "Ї": 264, "ї": 250, "Є": 504, "є": 406, "Ґ": 400, "ґ": 337, "…": 900, "–": 360, "—": 460, "«": 385, "»": 385, "№": 826});
+// Drawing: every key is a 144x144 SVG, basic shapes only (the Elgato app renders it with Qt).
+
+const W = require('./widths.json');
+const S = 144, COLS = 8, PAD = 12, ROOM = S - PAD * 2 + 4;
+// Watchtower's state colours, as a light top and a deep bottom that white text stays readable on.
+const TONE = {
+  green: { c: '#30d158', a: '#23a047', b: '#0d5526' }, orange: { c: '#ff9f0a', a: '#c06a00', b: '#6b3300' },
+  purple: { c: '#bf5af2', a: '#9340c4', b: '#4a1a6b' }, blue: { c: '#0a84ff', a: '#1f78dd', b: '#0b3a78' },
+  red: { c: '#ff453a', a: '#d63a31', b: '#701510' }, grey: { c: '#98989d', a: '#585d69', b: '#2b2e37' }
+};
+const INK = '#231300', DARK = ['#20242d', '#12141a'], AMBER = ['#ffbe4d', '#ff8f0a'], PALE = ['#ffe3ae', '#ffbe4d'];
+// Ask texts are written by others: XML's own signs are escaped, and what XML or a URI cannot carry is replaced.
+const esc = (s) => String(s).toWellFormed().replace(/[\0-\x08\x0b\x0c\x0e-\x1f\ufffe\uffff]/g, '\ufffd').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+const n = (v) => Math.round(v * 10) / 10;
+// Letters as a person sees them: a flag, a joined emoji or a letter with its accent is one, and is never cut.
+const segmenter = new Intl.Segmenter('en', { granularity: 'grapheme' });
+const letters = (s) => Array.from(segmenter.segment(s), (x) => x.segment);
+// The font has no emoji; macOS draws them one em wide.
+const EMOJI = /[\p{Extended_Pictographic}\p{Regional_Indicator}\ufe0f\u20e3]/u;
+const advance = (c) => W[c] || (EMOJI.test(c) ? 1000 : W[c[0]] || 600);
+const width = (s, size) => letters(s).reduce((sum, c) => sum + advance(c), 0) * size / 1000;
+const svg = (body, grad) => `<svg xmlns="http://www.w3.org/2000/svg" width="144" height="144" viewBox="0 0 144 144">${grad
+  ? `<defs><linearGradient id="g" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="${grad[0]}"/><stop offset="1" stop-color="${grad[1]}"/></linearGradient></defs><rect width="144" height="144" fill="url(#g)"/>`
+  : '<rect width="144" height="144" fill="#000"/>'}${body}</svg>`;
+const text = (s, x, y, size, fill = '#fff', anchor = 'start') =>
+  `<text x="${x}" y="${n(y)}" font-family="Avenir Next Condensed" font-weight="600" font-size="${size}" text-anchor="${anchor}" fill="${fill}">${esc(s)}</text>`;
+
+// Whole words into lines of the key's width. A word is cut only when it cannot fit alone.
+// One pass: every letter is measured once, and each line carries its width in font units.
+function wrap(str, size) {
+  const out = [], fits = (units) => units * size / 1000 <= ROOM;
+  let used = 0;
+  for (const word of str.split(/\s+/).filter(Boolean)) {
+    const c = letters(word), w = c.map(advance);
+    let rest = w.reduce((a, b) => a + b, 0), from = 0;
+    if (out.length && fits(used + W[' '] + rest)) { out[out.length - 1] += ' ' + word; used += W[' '] + rest; continue; }
+    while (!fits(rest)) {
+      let k = 0, line = 0;
+      while (from + k < c.length - 1 && (k === 0 || fits(line + w[from + k] + W['-']))) line += w[from + k++];
+      for (const most = Math.max(1, c.length - from - 3); k > most;) line -= w[from + --k]; // never leaves one or two letters alone
+      if (!k) break; // one letter wider than the key
+      out.push(c.slice(from, from + k).join('') + '-'); from += k; rest -= line;
+    }
+    out.push(c.slice(from).join('')); used = rest;
+  }
+  return out;
+}
+const whole = (str, size) => str.split(/\s+/).every((w) => width(w, size) <= ROOM);
+const SIZES = [[40, 2], [36, 3], [31, 4]]; // size, lines on a key
+// The largest size at which the title fits on one key; else pages of four lines.
+function pages(str) {
+  for (const [size, rows] of SIZES) { const l = wrap(str, size); if (l.length <= rows && whole(str, size)) return { size, list: [l] }; }
+  const size = whole(str, 31) ? 31 : 27, l = wrap(str, size), list = [];
+  for (let i = 0; i < l.length; i += 4) list.push(l.slice(i, i + 4));
+  return { size, list };
+}
+function block(l, size, fill) {
+  const h = size * 1.06, y0 = 72 - (l.length - 1) * h / 2 + size * 0.34;
+  return l.map((x, i) => text(x, PAD, y0 + i * h, size, fill)).join('');
+}
+function title(s, t, fill) { const p = pages(s); return block(p.list[Math.floor(t / 12) % p.list.length], p.size, fill); }
+
+// A session: the key is its state's colour. Working: a light runs along the bottom.
+// Not live any more: a dark key with a thin line of the colour.
+function session(s, t) {
+  const c = TONE[s.tone];
+  if (!s.live) return svg(`<rect width="5" height="144" fill="${c.c}" fill-opacity="0.7"/>` + title(s.title, t, '#9aa1ae'), DARK);
+  const x = (t % 14) * 16 - 40;
+  const light = s.face === 'work' ? `<rect y="139" width="144" height="5" fill="#fff" fill-opacity="0.12"/><rect x="${x}" y="139" width="44" height="5" rx="2.5" fill="#fff" fill-opacity="0.85"/>` : '';
+  return svg(title(s.title, t, '#fff') + light, [c.a, c.b]);
+}
+// Something that waits for the owner: bright amber; an approval blinks.
+const waiting = (w, t) => svg(title(w.title, t, INK), w.kind === 'hand' && Math.floor(t / 3) % 2 ? PALE : AMBER);
+const more = (count) => svg(text('+' + count, 72, 90, 54, '#ffbe4d', 'middle'), DARK);
+const button = (word, grad = DARK) => svg(text(word, 72, 84, 38, '#fff', 'middle'), grad);
+// The week's plan limit as a ring; null (no reading) is the empty ring.
+const ring = (stroke) => `<circle cx="72" cy="72" r="58" fill="none" stroke="${stroke}" stroke-width="11"/>`;
+function arc(level) {
+  const c = level >= 90 ? TONE.red.c : level >= 70 ? TONE.orange.c : TONE.green.c, a = level / 100 * 2 * Math.PI;
+  if (level >= 99.9) return ring(c); // an arc that ends where it starts draws nothing
+  const x = n(72 + 58 * Math.sin(a)), y = n(72 - 58 * Math.cos(a));
+  return `<path d="M72 14A58 58 0 ${a > Math.PI ? 1 : 0} 1 ${x} ${y}" fill="none" stroke="${c}" stroke-width="11" stroke-linecap="round"/>`;
+}
+function limit(level) {
+  const known = level !== null;
+  return svg(ring('#2a2e38') + (known ? arc(level) : '') + text(known ? level + '%' : '–', 72, 82, 42, '#fff', 'middle') + text('week', 72, 106, 24, '#9aa1ae', 'middle'));
+}
+// The question on the card, read key by key; an answer is one amber key.
+function tape(str, keys) {
+  const size = whole(str, 33) ? 33 : 28, l = wrap(str, size), out = [];
+  for (let i = 0; i < l.length; i += 3) out.push(l.slice(i, i + 3));
+  if (out.length > keys) {
+    out.length = keys;
+    const k = out[keys - 1], last = letters(k.at(-1));
+    do last.pop(); while (width(last.join('') + '…', size) > ROOM);
+    k[k.length - 1] = last.join('').trimEnd() + '…';
+  }
+  return out.map((x) => svg(block(x, size, '#fff'), DARK));
+}
+const option = (label, t) => svg(title(label, t, INK), AMBER);
+// The other options after a press.
+const dimmed = (label, t) => svg(title(label, t, '#9aa1ae'), DARK);
+// The words that stand on an option's key instead of its label, on Approve's, and on Allow's and Deny's. Amber is a key to press, as an option is.
+// `true`: one word in the middle of the key, as on a button.
+const STATE = {
+  allow: ['Allow on Mac', 'blue'], sending: ['Sending', 'grey'], sent: ['Sent', 'green'], closed: ['Already closed', 'grey'], failed: ['Not sent', 'red'],
+  approve: ['Approve', 'amber'], approved: ['Approved', 'green'], off: ['Turn on in Settings', 'blue'], open: ['Open on Mac', 'blue'],
+  allowOnce: ['Allow', 'amber', true], deny: ['Deny', 'red', true], allowed: ['Allowed', 'green', true], denied: ['Denied', 'grey', true]
+};
+function state(name) {
+  const [words, tone, middle] = STATE[name], amber = tone === 'amber', fill = amber ? INK : '#fff';
+  return svg(middle ? text(words, 72, 84, 38, fill, 'middle') : title(words, 0, fill), amber ? AMBER : [TONE[tone].a, TONE[tone].b]);
+}
+// The ripple of a new ask and the glow of a closed one.
+function wave(col, row, from, age, color) {
+  const d = Math.hypot(col - from % COLS, row - Math.floor(from / COLS)), hit = 1 - Math.abs(d - age * 1.3) / 1.5;
+  return hit > 0 ? `<rect width="144" height="144" fill="${color}" fill-opacity="${n(hit * 0.9)}"/>` : '';
+}
+// A stored text drawn exactly. The Stream Deck app draws with QtSvg, which takes U+00A0 for a space: without xml:space it
+// drops leading ones and joins a run into one.
+const exact = (s, y, size) => text(s.replaceAll(' ', '\u00a0'), PAD, y, size).replace('<text ', '<text xml:space="preserve" ');
+const mark = (x, y, fill) => `<rect x="${x}" y="${n(y - 20)}" width="4" height="24" rx="2" fill="${fill}"/>`;
+// The tool's name on one key, whole when request.js finds a size for it; else cut as any other text, and then there is no Allow.
+function tool(name) {
+  const { nameLayout } = require('./request.js'), whole = nameLayout(name);
+  if (!whole) return tape(name, 1)[0] || svg(''); // a name of only whitespace has no word to draw
+  const { size, lines } = whole, h = size * 1.06, y0 = 72 - (lines.length - 1) * h / 2 + size * 0.34;
+  return svg(lines.map((l, i) => {
+    const y = y0 + i * h;
+    return (l.text.includes(' ') ? exact(l.text, y, size) : text(l.text, PAD, y, size)) + (l.cut ? mark(138, y, AMBER[0]) : '');
+  }).join(''), DARK);
+}
+// An agent's request, letter by letter on at most 15 keys: a blue mark where a stored line starts, an amber one where a word goes on.
+function request(summary) {
+  const { layout } = require('./request.js'); // here, not at the top: request.js measures with this file
+  const { size, rows, lines } = layout(summary), h = size * 1.13, y0 = 72 - (rows - 1) * h / 2 + size * 0.34, out = [];
+  for (let i = 0; i < lines.length; i += rows) {
+    out.push(svg(lines.slice(i, i + rows).map((l, row) => {
+      const y = y0 + row * h;
+      return exact(l.text, y, size) + (l.starts ? mark(4, y, '#4da3ff') : '') + (l.cut ? mark(138, y, AMBER[0]) : '');
+    }).join(''), DARK));
+  }
+  return out;
+}
+const over = (image, layer) => image.replace('</svg>', layer + '</svg>');
+module.exports = { ROOM, letters, advance, request, tool, TONE, svg, session, waiting, more, button, limit, tape, option, dimmed, state, wave, over };
+
+// New keys of this mockup, in draw.js's own scope.
+const LOGO = 'M478 313L493 305V322L504 317V299L519 291V308L531 302V286L547 277V629H478ZM560 287L572 294V312L560 305ZM581 300L593 307V325L581 318ZM461 403L471 409V424L461 417ZM400 425L412 418V431L420 427V414L433 407V420L441 416V403L453 397V625C453 672 478 698 515 698C552 698 572 668 572 625V488L584 495V508L592 512V500L605 507V520L613 524V512L625 518V630C625 695 585 746 515 746C445 746 400 690 400 625Z';
+const NIGHT = ['#24083a', '#14021f'], GOLD = '#ffa000';
+const place = (h, cx, cy, o = 1, fill = GOLD) => { const k = h / 469; return `<path transform="translate(${n(cx - 512.5 * k)} ${n(cy - 511.5 * k)}) scale(${k.toFixed(4)})" d="${LOGO}" fill="${fill}" fill-opacity="${n(o)}"/>`; };
+const logo = (o = 1) => svg(place(112, 72, 72, o), NIGHT);
+const benches = (on) => svg([0, 1, 2, 3].map((i) => `<rect x="${44 + (i % 2) * 31}" y="${28 + (i >> 1) * 31}" width="25" height="25" rx="5" fill="${on ? GOLD : '#c9ced8'}"/>`).join('') + text('Benches', 72, 122, 28, '#fff', 'middle'), DARK);
+function others(count, t, fresh) {
+  if (!count) return svg(text('0', 72, 86, 54, '#5d6472', 'middle') + text('others', 72, 120, 28, '#5d6472', 'middle'), DARK);
+  const lit = fresh && t % 6 < 3;
+  return svg(text(count, 72, 86, 70, INK, 'middle') + text('others', 72, 122, 28, INK, 'middle'), lit ? PALE : AMBER);
+}
+const plan = (name, level) => svg(ring('#2a2e38') + arc(level) + text(level + '%', 72, 80, 40, '#fff', 'middle') + text(name, 72, 106, 24, '#9aa1ae', 'middle'));
+const run = (t) => { const x = (t % 14) * 16 - 40; return `<rect y="139" width="144" height="5" fill="#fff" fill-opacity="0.12"/><rect x="${x}" y="139" width="44" height="5" rx="2.5" fill="#fff" fill-opacity="0.85"/>`; };
+const low = (s, y0, max) => { for (const size of [34, 30, 26]) { const l = wrap(s, size); if ((l.length <= max && whole(s, size) && y0 + (l.length - 1) * size * 1.06 <= 132) || size === 26) return l.slice(0, max).map((x, i) => text(x, PAD, y0 + i * size * 1.06, size)).join(''); } };
+function bench(b, t) {
+  const c = b.asks.length, work = b.sessions.some((s) => s.face === 'work');
+  const badge = c ? `<circle cx="116" cy="29" r="20" fill="${GOLD}"/>` + text(c, 116, 40, 30, INK, 'middle') : '';
+  return svg(text(b.sessions.filter((s) => s.live).length + ' live', PAD, 38, 24, '#9aa1ae') + badge + low(b.name, 82, 2) + (work ? run(t) : ''), ['#2f3646', '#171b25']);
+}
+function auto(a, t, where) {
+  if (a.st === 'ask') return svg(title('Run? Press again', 0, INK), t % 6 < 3 ? AMBER : PALE);
+  if (a.st === 'done') return svg(title('Done', 0, '#fff'), [TONE.green.a, TONE.green.b]);
+  const top = where ? text(where, 40, 35, 22, '#9aa1ae') : '';
+  return svg(`<path d="M13 16L33 28L13 40Z" fill="#4da3ff"/>` + top + low(a.name, 74, 3) + (a.st === 'run' ? run(t) : ''), DARK);
+}
+const all = (count) => svg(text(count, 72, 82, 54, '#fff', 'middle') + text('all', 72, 116, 30, '#9aa1ae', 'middle'), DARK);
+// The locked Mac: 88 frames, a quarter of a second each.
+function saver(col, row, t) {
+  const f = t % 88, d = col + row, mid = Math.abs(col - 3.5) + Math.abs(row - 1.5), clamp = (x) => Math.max(0, Math.min(1, x));
+  let small = clamp((f - d * 1.2) / 4) * (0.75 + 0.25 * Math.sin((f - d * 2) / 3)); // light up, corner to corner
+  small *= clamp(1 - (f - 34 - (5 - mid) * 1.4) / 3); // go out, edges first
+  const big = clamp((f - 44 - mid * 1.2) / 4) * clamp(1 - (f - 80 - mid * 0.8) / 4);
+  let body = '';
+  if (small > 0.02) body += place(104, 72, 72, small);
+  if (big > 0.02) {
+    // The picture runs on from key to key as if they touched: each tower then stands on a key of its own.
+    const X = 144, h = 4 * 144;
+    const beam = -500 + (f - 50) * 60 - col * X; // a searchlight crosses the whole deck
+    body += `<path d="M${beam} -20h260l-120 190h-260Z" fill="#ffa000" fill-opacity="${n(big * 0.22)}"/>`;
+    body += place(h * 0.99, 3.5 * X - col * X, h / 2 - row * X, big);
+  }
+  return svg(body, NIGHT);
+}
+Object.assign(module.exports, { logo, benches, others, plan, bench, auto, all, saver });
+
+return module.exports})();
+const F={work:['green','work'],wait:['orange','wait'],check:['purple','check'],fin:['blue','finished'],stop:['grey','stopped']};
+const S=(title,st,live=true)=>({title,tone:F[st][0],face:F[st][1],live});
+const A=(title,s,opts)=>({title,s,opts,kind:'question'});
+const B=[
+{name:'acme-app',asks:[A('Which database for the cache?',1,[['SQLite','One file, nothing to run.'],['Redis','Faster, one more service.']]),A('Drop support for macOS 13?',4,[['Drop it','Two users are left on it.'],['Keep it','Costs a day each release.']]),A('Name of the new tab?',5,[['Library','Short and clear.'],['Knowledge','Matches the docs.'],['Sources','What it lists today.']])],
+sessions:[S('Search is slow','work'),S('Cache design','wait'),S('Release notes','fin'),S('Login screen','work'),S('macOS 13 support','wait'),S('Library tab','wait'),S('Flaky tests','work'),S('Export to PDF','check'),S('Crash on launch','work'),S('Dark theme','stop'),S('Update packages','fin',false),S('Icon set','stop',false),S('Old migration','stop',false)],
+autos:[{name:'Release',confirm:1},{name:'New GitHub issues'},{name:'New Linear issues'},{name:'Week plan'},{name:'Clean builds'}]},
+{name:'website',asks:[A('Publish the pricing page?',0,[['Publish','Copy is approved.'],['Wait','Until the release.']])],sessions:[S('Pricing page','wait'),S('Blog import','work')],autos:[{name:'Deploy site',confirm:1},{name:'Check links'}]},
+{name:'infra',asks:[A('Rotate the CI token now?',0,[['Rotate','Builds stop for a minute.'],['Tonight','Nobody is building then.']])],sessions:[S('CI token','wait')],autos:[{name:'Cost report'}]},
+{name:'mobile',asks:[],sessions:[S('Push alerts','work')],autos:[]},
+{name:'notes',asks:[],sessions:[],autos:[]}];
+let mode='bench',cur=0,ask=null,t=0,t0=0,back='bench',fresh=0;
+const $=(i)=>document.getElementById(i);
+const say=(x)=>{$('mac').textContent=x};
+const tabs=[['pick','Выбор бенча'],['bench','Внутри бенча'],['all','Все сессии'],['ask','Открытый аск'],['saver','Скринсейвер']];
+function go(m,x){mode=m;if(m==='saver')t0=t;if(m==='ask'&&!x)ask=[cur,B[cur].asks[0]||(cur=0,B[0].asks[0])];
+say({pick:'На Mac: список воркбенчей.',bench:'На Mac: воркбенч '+B[cur].name+'.',all:'На Mac ничего не меняется, Deck показывает все сессии.',ask:'На Mac открыт этот аск.',saver:'Mac заблокирован. Нажатия ничего не делают.'}[m]);draw()}
+$('nav').innerHTML=tabs.map(([m,x])=>`<button id="t-${m}" data-m="${m}">${x}</button>`).join('');
+$('nav').onclick=(e)=>{const m=e.target.dataset.m;if(m)go(m)};
+$('grid').innerHTML=Array.from({length:32},(_,i)=>`<button data-i="${i}" aria-label="Кнопка ${i+1}"><img alt=""></button>`).join('');
+const openAsk=(b,a)=>{cur=b;ask=[b,a];go('ask',1);say(`На Mac: воркбенч ${B[b].name}, сессия «${B[b].sessions[a.s].title}», аск открыт.`)};
+function press(a){if(a.st==='run')return;if(a.confirm&&a.st!=='ask'){a.st='ask';a.at=t;return say('Ждёт второго нажатия 5 секунд.')}a.st='run';a.at=t;say('Автоматизация «'+a.name+'» запущена.')}
+function keys(){const o=[];const put=(i,im,act)=>{o[i]=[im,act]};for(let i=0;i<32;i++)put(i,D.svg(''));
+if(mode==='saver'){for(let i=0;i<32;i++)put(i,D.saver(i%8,i>>3,t-t0));return o}
+if(mode==='ask'){const[b,a]=ask;D.tape(a.title,8).forEach((x,i)=>put(i,x));
+a.opts.forEach(([l,d],r)=>{put(8+r*8,D.option(l,t),()=>{B[b].asks=B[b].asks.filter(x=>x!==a);go('bench');say('Ответ «'+l+'» отправлен агенту.')});D.tape(d,6).forEach((x,i)=>put(9+r*8+i,x))});
+put(23,D.button('Back'),()=>go('bench'));put(31,D.button('On Mac',[D.TONE.blue.a,D.TONE.blue.b]),()=>say('На Mac: этот аск на переднем плане.'));return o}
+const b=B[cur],ses=(s)=>()=>say('На Mac: сессия «'+s.title+'».');
+if(mode==='pick'){B.forEach((x,i)=>put(i,D.bench(x,t),()=>{cur=i;go('bench')}));
+B.flatMap(x=>x.autos.map(a=>[a,x.name])).slice(0,8).forEach(([a,w],i)=>put(16+i,D.auto(a,t,w),()=>press(a)))}
+if(mode==='bench'){b.asks.slice(0,8).forEach((a,i)=>put(i,D.waiting(a,t),()=>openAsk(cur,a)));
+const many=b.sessions.length>8;b.sessions.slice(0,many?7:8).forEach((s,i)=>put(8+i,D.session(s,t),ses(s)));if(many)put(15,D.all(b.sessions.length),()=>go('all'));
+b.autos.slice(0,8).forEach((a,i)=>put(16+i,D.auto(a,t),()=>press(a)))}
+if(mode==='all'){b.sessions.slice(0,23).forEach((s,i)=>put(i,D.session(s,t),ses(s)));put(23,D.button('Back'),()=>go('bench'))}
+const oth=B.flatMap((x,i)=>mode!=='pick'&&i===cur?[]:x.asks.map(a=>[i,a]));
+put(24,D.logo(),()=>say('На Mac: Watchtower на переднем плане. Если закрыт, запускается.'));
+put(25,D.benches(mode==='pick'),()=>go('pick'));put(26,D.others(oth.length,t,true),()=>oth.length?openAsk(...oth[0]):say('Чужих асков нет.'));
+put(30,D.plan('Claude',22),()=>say('На Mac: лимиты подписок.'));put(31,D.plan('Codex',11),()=>say('На Mac: лимиты подписок.'));return o}
+let last=[],acts=[];
+function draw(){const k=keys();acts=k.map(x=>x[1]);const im=$('grid').querySelectorAll('img');k.forEach(([s],i)=>{if(last[i]!==s){last[i]=s;im[i].src='data:image/svg+xml;charset=utf8,'+encodeURIComponent(s)}});
+document.querySelectorAll('#nav button').forEach(b=>b.setAttribute('aria-pressed',b.dataset.m===mode))}
+$('grid').onclick=(e)=>{const b=e.target.closest('button');if(b&&acts[b.dataset.i]){acts[b.dataset.i]();draw()}};
+const step=()=>{t++;for(const b of B)for(const a of b.autos){const d=t-a.at;if(a.st==='ask'&&d>20)a.st='';else if(a.st==='run'&&d>24){a.st='done';a.at=t}else if(a.st==='done'&&d>8)a.st=''}draw()};
+const h=location.hash.slice(1).split('-');if(tabs.some(x=>x[0]===h[0])){go(h[0]);if(h[1]){t+=+h[1];draw()}}else go('bench');
+if(!(h[1])&&!matchMedia('(prefers-reduced-motion:reduce)').matches)setInterval(step,250);else if(!h[1]&&mode==='saver'){t+=60;draw()}
+}
+</script></body></html>
