@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -215,6 +216,25 @@ func TestAILocalStatus_NamesAModelThatDidNotLoad(t *testing.T) {
 	st = aiLocalStatus(t)
 	assert.Equal(t, "Ready", st.Text)
 	assert.Contains(t, st.WaitingText, "work has been waiting since ", "the briefing still waits")
+}
+
+// The setting is what the owner asked for; the line is only shown.
+func TestAILocalSet_SavesWhenTheFailedLoadCannotBeForgotten(t *testing.T) {
+	d, _ := aiLocalFixture(t, section(true, "slack"))
+	localOllama(t, "OK")
+	_, err := d.Exec(`DROP TABLE ai_local_state`)
+	require.NoError(t, err)
+	stderr := os.Stderr
+	t.Cleanup(func() { os.Stderr = stderr })
+	logged, err := os.Create(filepath.Join(t.TempDir(), "stderr"))
+	require.NoError(t, err)
+	defer logged.Close()
+	os.Stderr = logged
+	assert.True(t, aiLocalSet(t, "--model=other").Saved)
+	assert.Equal(t, "other", savedLocalOnly(t).Model)
+	text, err := os.ReadFile(logged.Name())
+	require.NoError(t, err)
+	assert.Contains(t, string(text), "clearing the model's failed load: ")
 }
 
 // What an old model or server did says nothing about the new one, and a passed
