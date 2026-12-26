@@ -175,7 +175,7 @@ The 20 s is measured: in Task 1 the slowest `hello` came 2.89 s after the launch
 
 ## 5. The Desktop's default
 
-`AgentRow.unguarded` reads a missing field as `false`, so an older CLI's answer would show the hand-over button for an agent nothing guards. It becomes `true`, as the iPhone's Kit already has it. The CLI always sends the field, so nothing changes with a current one.
+`AgentRow.unguarded` reads a missing field as `false`, so an older CLI's answer would show the hand-over button for an agent nothing guards. It becomes `true`, as the iPhone's Kit already has it. The CLI always sends the field, so nothing changes with a current one. The value is not taken from the bundled row either, or a known agent would still show the button. Accepted limit: with an answer that lacks the field, a session already handed over also shows as not held, without **Take back**. No released CLI gives such an answer.
 
 ## 6. Lifting `Unguarded`
 
