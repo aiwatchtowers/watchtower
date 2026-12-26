@@ -20,6 +20,12 @@ Sample data. The new keys use the plugin's own colours and font. Target #3588, d
 - A word that does not fit on a line is cut without a hyphen. A thin amber mark at the edge shows that the word goes on.
 - Small letters hold about 500 characters. This depends on the text.
 
+## Added with the spec
+
+![New lines and spaces](boards-2.png)
+
+The boards above do not show whether a line is new or only wrapped, and in a shell a new line starts a new command. A thin blue mark on the left now shows where a new line of the command starts. Spaces are drawn as they are.
+
 ## When there is no Allow
 
 **Open on Mac** takes the place of **Allow**. **Deny** stays.
