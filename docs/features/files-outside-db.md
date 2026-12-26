@@ -82,6 +82,15 @@
 - **Only there.** The removal goes through an `os.Root` and follows no link. A link in the folder's place, or a private folder that is, holds or lies in the owner's own Copilot home, refuses the call (`isolation_unavailable`). The owner's home, which the terminal sessions use, keeps its sessions; Watchtower removes nothing there.
 - **Not on disk is not "nowhere".** Copilot sends the prompt to its service. `--sync-session=off` keeps the session out of the owner's session history on GitHub.
 
+## Private root of Antigravity's LLM calls (2026-12-26, #3033)
+
+- **`~/.local/share/watchtower/.agy-home/`** (0700), with `gemini/` (configuration) and `data/` (conversations, tool descriptions): the root of every LLM call through `agy acp`, chat and background, for all workspaces. **The prompts and answers are there as files of agy's own.** The owner's `~/.gemini` is not used by a call. Exceptions that send no prompt: `agy models`, `agy usage` and `agy login --status` take no root flags and run on the owner's root.
+- **Nothing removes them in v1.** agy has no delete of a session, and a file can be in use by another call. `watchtower db wipe-llm` does not touch them. With no Watchtower and no `agy acp` of it running, the owner can delete the folder; the next call makes a new one, and a chat goes on from the chat store.
+- **Writers.** Watchtower only creates the folder and narrows its mode, from any number of processes at once; the content is written by the agy processes it starts. After a killed run the folder is used again as it is.
+- **A link is refused.** A link in the place of the folder or of its two subfolders, a folder of another user or a volume without modes fails the call (`isolation_unavailable`), which is never repeated on the normal root.
+- It is under the data root, so it stays out of Time Machine with it. The dot keeps it from being taken for a workspace.
+- **The call's folder in the temp folder** (`wt-agent-call-*`): the empty folder agy runs in; it goes with the call, or after a crash with the stale-temp sweep. For an image call it is `media-call-*` under the media work root.
+
 ## Launch files of Copilot terminal sessions (2026-12-25, #3084)
 
 - **`<workspace>/harness/launch/copilot-mcp-<session id>.json`**: the MCP server entry of one session: the path of the watchtower binary that launched it (with `--config`/`--workspace` when they are not the defaults), the workbench id, the session's row id, for an automation's session its run id and background origin, and, under our own name `WATCHTOWER_COPILOT_HOME`, the Copilot home the session was launched in (only when it is certain). No token and no prompt. The feed, analytics, the title and Watchman's arming read the home back from here. Written whole (temp file, then rename) before each start and resume. `workbench cleanup --apply` and the daemon's cleanup pass remove the files whose session no row names (an earlier conversation of a row counts until the row is deleted), and temp files of ours older than one hour; if the rows cannot be read, they remove nothing.

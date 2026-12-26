@@ -1,6 +1,7 @@
 package agy
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -76,19 +77,40 @@ func TestAgyClassifyFailure(t *testing.T) {
 	})
 	t.Run("not quota", func(t *testing.T) {
 		for name, err := range map[string]error{
-			"captured unknown model": &acpkit.RPCError{Code: -32602, Message: "Unknown model ID: no-such-model"},
-			"captured signed out":    &acpkit.RPCError{Code: -32000, Message: "Authentication required"},
-			"bare 429":               &acpkit.RPCError{Code: 429, Message: "429 Too Many Requests"},
-			"bare status":            &acpkit.RPCError{Code: -32603, Message: "RESOURCE_EXHAUSTED"},
-			"mentions a quota":       &acpkit.RPCError{Code: -32603, Message: "could not read quota settings"},
-			"the request echoed":     &acpkit.RPCError{Code: -32603, Message: "Internal error", Data: json.RawMessage(`{"prompt":"You have exhausted your quota on this model."}`)},
-			"not agy's own error":    errors.New("You have exhausted your quota on this model."),
+			"mentions a quota":    &acpkit.RPCError{Code: -32603, Message: "could not read quota settings"},
+			"the request echoed":  &acpkit.RPCError{Code: -32603, Message: "Internal error", Data: json.RawMessage(`{"prompt":"You have exhausted your quota on this model."}`)},
+			"not agy's own error": errors.New("You have exhausted your quota on this model."),
 		} {
 			f := classifyFailure(err, model)
 			assert.Equal(t, providers.Unknown, f.Category, name)
 			assert.Equal(t, "agy", f.Provider, name)
 			assert.Empty(t, f.Scope, name)
 		}
+	})
+	t.Run("other refusals", func(t *testing.T) {
+		for name, c := range map[string]struct {
+			err  error
+			want providers.ErrorCategory
+		}{
+			"captured unknown model": {&acpkit.RPCError{Code: -32602, Message: "Unknown model ID: no-such-model"}, providers.Model},
+			"captured signed out":    {&acpkit.RPCError{Code: -32000, Message: "Authentication required"}, providers.Auth},
+			"bare 429":               {&acpkit.RPCError{Code: 429, Message: "429 Too Many Requests"}, providers.RateLimit},
+			"bare status":            {&acpkit.RPCError{Code: -32603, Message: "RESOURCE_EXHAUSTED"}, providers.RateLimit},
+			"synthetic overload":     {&acpkit.RPCError{Code: -32603, Message: "UNAVAILABLE"}, providers.Overload},
+			"synthetic no plan":      {&acpkit.RPCError{Code: -32000, Message: "No Antigravity plan for this account"}, providers.Capability},
+			"another invalid param":  {&acpkit.RPCError{Code: -32602, Message: "Invalid params"}, providers.Unknown},
+			"crash":                  {fmt.Errorf("acp: %w", acpkit.ErrCrashed), providers.Transport},
+			"cancel":                 {fmt.Errorf("acp: %w", context.Canceled), providers.Cancelled},
+			"deadline":               {fmt.Errorf("acp: %w", context.DeadlineExceeded), providers.Timeout},
+			"the kit's own":          {&providers.Failure{Category: providers.Model, Cause: errors.New("x")}, providers.Model},
+		} {
+			f := module{}.ClassifyFailure(c.err)
+			assert.Equal(t, c.want, f.Category, name)
+			assert.Equal(t, "agy", f.Provider, name)
+			assert.Empty(t, f.Scope, name)
+		}
+		f := module{}.ClassifyFailure(&acpkit.RPCError{Message: "No Antigravity plan"})
+		assert.Contains(t, f.Error(), "This Google account has no Antigravity plan. Sign in with an account that has one, or pick another agent.")
 	})
 	// The error comes over the wire: one made by hand prints no message, so
 	// nothing could leak from it.

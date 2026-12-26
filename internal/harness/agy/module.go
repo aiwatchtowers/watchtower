@@ -5,6 +5,7 @@ import (
 	"maps"
 
 	"watchtower/internal/harness"
+	"watchtower/internal/providers/caps"
 	"watchtower/internal/sessionagent"
 )
 
@@ -20,10 +21,11 @@ func init() { harness.Register(New()) }
 // New is the Antigravity harness module. internal/harness/all registers it.
 func New() harness.Harness { return module{} }
 
-// module is the Antigravity harness: Setup, and a session agent that cannot
-// be started yet (LaunchPending), and the plan-usage reader, which nothing
-// polls yet (Caps().Quota is off). It serves no LLM or feed facet, and its
-// analytics import nothing.
+// module is the Antigravity harness: Setup, the LLM transport over ACP
+// (Generator, Client), a session agent that cannot be started yet
+// (LaunchPending), and the plan-usage reader, which nothing polls yet
+// (Caps().Quota is off). It has no provider row yet, so no role can choose the
+// transport. It serves no feed facet, and its analytics import nothing.
 type module struct{}
 
 // ID implements harness.Harness.
@@ -43,9 +45,17 @@ func (module) Info() harness.Info {
 	}
 }
 
+// llmCaps are the transport's capabilities. No ChatGate: agy reads its tools'
+// descriptions unasked, so the owner cannot be asked about every call
+// (toolGuard). No Quota: agy's refusals carry no plan numbers.
+var llmCaps = caps.Capabilities{
+	Tools: caps.ToolsWatchtower, ToolEvents: true, TextStream: "token", Usage: "split", Images: true,
+	ReadFolder: caps.ReadFolderNone, TurnCap: "none", Interrupt: "in_turn", WarmSession: true, Connect: caps.ConnectNone,
+}
+
 // Caps implements harness.Harness.
 func (module) Caps() harness.Caps {
-	return harness.Caps{Session: adapter{}.Caps(), Unsupported: maps.Clone(unsupported)}
+	return harness.Caps{LLM: llmCaps, Session: adapter{}.Caps(), Unsupported: maps.Clone(unsupported)}
 }
 
 // Setup implements harness.Harness.
@@ -76,6 +86,7 @@ func (module) AnalyticsRoots(harness.Env) []string { return nil }
 func (module) AnalyticsReport() harness.AnalyticsReport { return harness.AnalyticsReport{} }
 
 var (
+	_ harness.LLM           = module{}
 	_ harness.Analytics     = module{}
 	_ harness.SessionAgent  = module{}
 	_ harness.LaunchPending = module{}

@@ -1,11 +1,41 @@
 package agy
 
-import "watchtower/internal/harness"
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+
+	"watchtower/internal/harness"
+	"watchtower/internal/harness/acpkit"
+)
 
 // ReplayPlanUsage is the buckets ReadPlanUsage returns for a recorded
 // `agy usage --json` answer (the conformance suite's plan-usage cell).
 func (module) ReplayPlanUsage(recorded []byte) ([]harness.UsageBucket, error) {
 	return parsePlanUsage(recorded)
+}
+
+// ReplayFailure is the error a call returns for agy's recorded JSON-RPC error
+// answer (conformance.FailureReplayer). Only auth is a capture
+// (testdata/l0/acp_session_new_signed_out.golden.json). The other three
+// recordings are synthetic, though the suite fixes their file names: quota has
+// a sentence of the program and its changelog, overload and rate-limit have
+// Google's status names. None of those was seen in an answer.
+func (module) ReplayFailure(recorded []byte) error {
+	var line struct {
+		Error *struct {
+			Code    int             `json:"code"`
+			Message string          `json:"message"`
+			Data    json.RawMessage `json:"data"`
+		} `json:"error"`
+	}
+	if err := json.Unmarshal(bytes.TrimSpace(recorded), &line); err != nil {
+		return err
+	}
+	if line.Error == nil {
+		return errors.New("agy: the recorded answer is no error")
+	}
+	return typeFailure(&acpkit.RPCError{Code: line.Error.Code, Message: line.Error.Message, Data: line.Error.Data}, "")
 }
 
 const noSessionRow = "the module has no session row in the transport suite until its launch, hooks and feed land"

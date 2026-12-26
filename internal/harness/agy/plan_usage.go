@@ -107,7 +107,7 @@ type cappedOutput struct {
 func (c *cappedOutput) Write(p []byte) (int, error) {
 	if len(p) > c.left {
 		c.over = true
-		return 0, errors.New("agy usage: the answer is too long")
+		return 0, errors.New("agy: the answer is too long")
 	}
 	c.left -= len(p)
 	c.data = append(c.data, p...)

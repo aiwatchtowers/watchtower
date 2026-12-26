@@ -1,0 +1,361 @@
+package agy
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/http"
+	"os"
+	"reflect"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+
+	"watchtower/internal/ai"
+	"watchtower/internal/aiconsent"
+	"watchtower/internal/config"
+	"watchtower/internal/digest"
+	"watchtower/internal/fsutil"
+	"watchtower/internal/harness"
+	"watchtower/internal/harness/acpkit"
+	"watchtower/internal/llmusage"
+	"watchtower/internal/logredact"
+	"watchtower/internal/providers"
+)
+
+// The LLM transport (spec 2026-12-13-agy-harness-design): `agy acp` on
+// Watchtower's own private root (privateRoot). A background call is one
+// process with one session and one prompt, killed with its process group when
+// the call returns; a chat can keep its own process (Client.KeepSession). So a
+// crash or a restart of this process loses only what ran, and the next call
+// starts anew.
+//
+// The sign-in is not asked first: a signed-out agy says so in session/new,
+// before any prompt and without a browser. authenticate, which opens one, is
+// never sent.
+
+// The modes a session runs in. "auto" is never one: agy then approves by
+// itself.
+const batchMode = "plan"
+
+// Tests replace them for an agent with other options or a short wait.
+var (
+	chatMode = "accept-edits"
+	// agentGrace is acpkit.Spec.Grace; 0 is the kit's default.
+	agentGrace time.Duration
+)
+
+var errNoBinary = errors.New("Antigravity CLI was not found: install it or set its path in Settings") //nolint:staticcheck // ST1005: starts with the product name
+
+// turnRequest is one call.
+type turnRequest struct {
+	env     harness.Env
+	base    []string // the environment to start from; nil = this process's
+	model   string   // as `agy models` lists it (splitModel); "" = agy's default
+	system  string
+	user    string
+	replay  string // the chat so far, ahead of user in a new session only
+	images  []string
+	mcp     []acpkit.MCPServer // ours or none
+	chat    bool
+	workDir string // where the agent's empty folder goes; "" = the temp folder
+}
+
+func (r turnRequest) baseEnv() []string {
+	if r.base == nil {
+		return os.Environ()
+	}
+	return r.base
+}
+
+// turnResult is what is known of a turn, also of a failed one.
+type turnResult struct {
+	prompted bool   // some of the prompt was sent: the turn counts
+	model    string // as the caller asked for it, else the one agy named
+	tokens   *llmusage.Tokens
+}
+
+// agent is one agy process with one session. It serves one call, or one chat
+// (Client.KeepSession), never two.
+type agent struct {
+	conn    *acpkit.Conn
+	session *acpkit.Session
+	guard   *toolGuard
+	consent []string    // the origin its process was started for
+	request turnRequest // what it was started with
+	release func()
+}
+
+// serves reports whether the process may run r in ctx. The consent mark, the
+// servers and the environment are those it was started with, so any other
+// needs a new one.
+func (a *agent) serves(ctx context.Context, r turnRequest) bool {
+	return slices.Equal(a.consent, aiconsent.ChildEnv(ctx)) &&
+		slices.Equal(a.request.base, r.base) && reflect.DeepEqual(a.request.mcp, r.mcp)
+}
+
+// usable reports whether another turn can run on the agent.
+func (a *agent) usable() bool { return a.conn.Alive() && a.guard.err() == nil }
+
+// open starts an agent for r. Every way to refuse a call before it costs
+// anything is here: the caller has sent no prompt when it fails.
+func open(ctx context.Context, r turnRequest) (_ *agent, err error) {
+	if err := ctx.Err(); err != nil {
+		return nil, typeFailure(err, r.model)
+	}
+	bin, _ := setup{}.Binary(r.env)
+	if bin == "" {
+		return nil, failure(providers.Transport, errNoBinary)
+	}
+	base := r.baseEnv()
+	root, rootArgs, err := privateRoot(base)
+	if err != nil {
+		return nil, isolationError(r.chat, err)
+	}
+	dir, remove, err := callFolder(r.workDir)
+	if err != nil {
+		return nil, typeFailure(fmt.Errorf("creating the call's folder: %w", err), r.model)
+	}
+	// The process may outlive ctx: a chat's waits for the next turn. ctx ends
+	// only the start.
+	life, kill := context.WithCancel(context.WithoutCancel(ctx))
+	a := &agent{
+		consent: aiconsent.ChildEnv(ctx), request: r, release: func() { kill(); remove() },
+		guard: newToolGuard(len(r.mcp) > 0, root, kill),
+	}
+	defer func() {
+		if err != nil {
+			a.end()
+		}
+	}()
+	started := context.AfterFunc(ctx, kill)
+	a.conn, err = acpkit.Start(life, acpkit.Spec{
+		Argv: append([]string{bin, "acp"}, rootArgs...), Env: callEnv(ctx, base), Dir: dir,
+		MCPServers: r.mcp, Gate: a.guard, Tools: allowedTools(a.guard.mounted), Grace: agentGrace,
+	})
+	started()
+	if ctx.Err() != nil {
+		return nil, typeFailure(ctx.Err(), r.model)
+	}
+	if err != nil {
+		return nil, typeFailure(err, r.model)
+	}
+	opts := map[string]string{"mode": batchMode}
+	if r.chat {
+		opts["mode"] = chatMode
+	}
+	model, level := splitModel(r.model)
+	if model != "" {
+		opts["model"] = model
+	}
+	if level != "" {
+		opts["thought_level"] = level
+	}
+	// The kit fails when agy does not offer an option or does not take it, so
+	// no prompt runs in another mode or on another model.
+	a.session, err = a.conn.NewSession(ctx, dir, nil, opts)
+	if err != nil {
+		return nil, typeFailure(err, r.model)
+	}
+	return a, nil
+}
+
+// end kills the process group and removes the agent's folder. The conversation
+// stays under the private root (isolation.go).
+func (a *agent) end() {
+	if a.conn != nil {
+		_ = a.conn.Close()
+	}
+	a.release()
+}
+
+// prompt runs one turn and sends its answer to out, which stays open.
+func (a *agent) prompt(ctx context.Context, blocks []acpkit.ContentBlock, out chan<- ai.StreamChunk) (turnResult, error) {
+	answer, err := a.session.Prompt(ctx, blocks, out)
+	res := turnResult{prompted: answer.Sent, model: a.request.model, tokens: readUsage(answer.Usage, answer.UsageUpdate)}
+	if res.model == "" {
+		res.model = a.session.Model
+	}
+	if err != nil {
+		if res.prompted && errors.Is(err, acpkit.ErrCleanExit) { // before it, a crash as any other
+			return res, failure(providers.InvalidOutput, logredact.Errorf(
+				"Antigravity CLI ended without finishing its answer: %s", logredact.Text(err.Error())))
+		}
+		return res, typeFailure(err, res.model)
+	}
+	return res, stopError(answer.StopReason)
+}
+
+// stopError is the failure of a turn that ended with a reason other than its
+// own end; the kit reports those without an error.
+func stopError(reason string) error {
+	category := providers.InvalidOutput
+	switch reason {
+	case "end_turn":
+		return nil
+	case "cancelled":
+		category = providers.Cancelled
+	case "refusal":
+		category = providers.Policy
+	case "max_turn_requests":
+		category = providers.Budget
+	}
+	return failure(category, logredact.Errorf("Antigravity CLI stopped before the end of its answer: %s", logredact.Text(reason)))
+}
+
+// promptBlocks is the prompt: the system prompt ahead of the request, since
+// ACP has no place of its own for it, then the images. The text never starts
+// with "/", which names one of agy's own commands.
+func promptBlocks(system, user string, images []string) ([]acpkit.ContentBlock, error) {
+	text := "Request:\n\n" + user
+	if system != "" {
+		text = "Instructions:\n\n" + system + "\n\n" + text
+	}
+	blocks := []acpkit.ContentBlock{{Text: text}}
+	for _, path := range images {
+		if err := digest.CheckImageFile(path); err != nil {
+			return nil, failure(providers.Capability, err)
+		}
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return nil, failure(providers.Capability, fmt.Errorf("reading the image: %w", err))
+		}
+		mime := http.DetectContentType(data)
+		if !strings.HasPrefix(mime, "image/") {
+			return nil, failure(providers.Capability, errors.New("the attached file is no image Antigravity CLI can read"))
+		}
+		blocks = append(blocks, acpkit.ContentBlock{Data: data, MIMEType: mime})
+	}
+	return blocks, nil
+}
+
+// answer collects a turn's text.
+type answer struct {
+	all   strings.Builder // everything, for the estimate
+	last  strings.Builder // since the last tool step: the final answer
+	tools bool            // a tool step was shown
+}
+
+func (a *answer) add(c ai.StreamChunk) {
+	if c.ToolBoundary {
+		a.last.Reset()
+	}
+	a.tools = a.tools || c.Tool != nil
+	a.all.WriteString(c.Text)
+	a.last.WriteString(c.Text)
+}
+
+// turn is one settled turn on a, with what the guard shows of each chunk given
+// to each, from one goroutine. What the guard refused is the turn's failure,
+// also when the answer came before the kill.
+func (a *agent) turn(ctx context.Context, r turnRequest, start time.Time, blocks []acpkit.ContentBlock, toolsAreAnAnswer bool, each func(ai.StreamChunk)) (string, turnResult, llmusage.Tokens, error) {
+	var got answer
+	chunks := make(chan ai.StreamChunk)
+	var reader sync.WaitGroup
+	reader.Go(func() {
+		for c := range chunks {
+			if c, show := a.guard.pass(c); show {
+				got.add(c)
+				each(c)
+			}
+		}
+	})
+	res, err := a.prompt(ctx, blocks, chunks)
+	close(chunks)
+	reader.Wait()
+	if refused := a.guard.err(); refused != nil {
+		err = refused
+	}
+	return settle(ctx, r, start, res, &got, toolsAreAnAnswer, err)
+}
+
+// oneShot is one whole call on an agent of its own.
+func oneShot(ctx context.Context, r turnRequest, toolsAreAnAnswer bool, each func(ai.StreamChunk)) (string, turnResult, llmusage.Tokens, error) {
+	start := time.Now()
+	r.user = r.replay + r.user
+	blocks, err := promptBlocks(r.system, r.user, r.images)
+	if err != nil {
+		return settle(ctx, r, start, turnResult{}, &answer{}, toolsAreAnAnswer, err)
+	}
+	a, err := open(ctx, r)
+	if err != nil {
+		return settle(ctx, r, start, turnResult{}, &answer{}, toolsAreAnAnswer, err)
+	}
+	defer a.end()
+	return a.turn(ctx, r, start, blocks, toolsAreAnAnswer, each)
+}
+
+// settle ends every call, also one that never reached a model: the final
+// text, the host's status, the ledger row, the error for the caller.
+// toolsAreAnAnswer: a turn that shows only tool steps is no empty one. The host
+// is told before the row is written, so a slow write past the call's deadline
+// does not make a refusal look cut.
+func settle(ctx context.Context, r turnRequest, start time.Time, res turnResult, got *answer, toolsAreAnAnswer bool, err error) (string, turnResult, llmusage.Tokens, error) {
+	text := strings.TrimSpace(got.last.String())
+	if err == nil && text == "" && (!toolsAreAnAnswer || !got.tools) {
+		err = failure(providers.InvalidOutput, errors.New("Antigravity CLI returned an empty result")) //nolint:staticcheck // ST1005: starts with the product name
+	}
+	if err == nil {
+		providers.NoteHostOutcome(string(ID), nil)
+	} else {
+		providers.NoteHostCall(ctx, string(ID), err)
+	}
+	tokens := recordTurn(ctx, start, res, r.system+r.user, got.all.String(), err == nil)
+	if err != nil {
+		return "", res, tokens, providers.ContextFailure(string(ID), ctx, err)
+	}
+	return text, res, tokens, nil
+}
+
+// Generator is agy for the background pipelines: no tools and no sessions.
+type Generator struct {
+	env           harness.Env
+	light, strong string
+}
+
+// NewGenerator is a Generator on cfg's binary. It starts nothing yet.
+func NewGenerator(light, strong string, cfg *config.Config) *Generator {
+	return &Generator{env: harness.Env{Config: cfg}, light: light, strong: strong}
+}
+
+func (g *Generator) request(ctx context.Context, system, user string) turnRequest {
+	model := g.strong
+	if digest.TierForContext(ctx) == digest.TierLight {
+		model = g.light
+	}
+	return turnRequest{env: g.env, model: model, system: system, user: user}
+}
+
+// Generate implements digest.Generator. No later call can go on in its
+// session, so the session id is empty.
+func (g *Generator) Generate(ctx context.Context, systemPrompt, userMessage, _ string) (string, *digest.Usage, string, error) {
+	text, usage, err := generate(ctx, g.request(ctx, systemPrompt, userMessage))
+	return text, usage, "", err
+}
+
+// GenerateWithImage is Generate with one image, with the call's folder under
+// the digest.WithWorkDir root.
+func (g *Generator) GenerateWithImage(ctx context.Context, systemPrompt, userMessage, imagePath, _ string) (string, *digest.Usage, error) {
+	root, ok := digest.WorkDirFromContext(ctx)
+	if !ok {
+		return "", nil, errors.New("image call without a work directory (digest.WithWorkDir)")
+	}
+	if err := fsutil.MakePrivateDir(root); err != nil {
+		return "", nil, fmt.Errorf("creating the media work root: %w", err)
+	}
+	r := g.request(ctx, systemPrompt, userMessage)
+	r.images, r.workDir = []string{imagePath}, root
+	return generate(ctx, r)
+}
+
+func generate(ctx context.Context, r turnRequest) (string, *digest.Usage, error) {
+	text, res, tokens, err := oneShot(ctx, r, false, func(ai.StreamChunk) {})
+	if err != nil {
+		return "", nil, err
+	}
+	return text, &digest.Usage{Model: res.model, Tokens: tokens}, nil
+}
+
+// InvocationProfile identifies text generation as an isolated batch call.
+func (g *Generator) InvocationProfile() providers.InvocationProfile { return providers.BatchText }

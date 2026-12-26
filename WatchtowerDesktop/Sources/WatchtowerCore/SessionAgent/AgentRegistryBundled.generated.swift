@@ -745,7 +745,7 @@ enum AgentRegistryBundled {
       "wire_agent": "agy",
       "roles": {
         "session": true,
-        "llm": false
+        "llm": true
       },
       "caps": {
         "session": {
@@ -768,6 +768,26 @@ enum AgentRegistryBundled {
           "claude_session_files": false,
           "wake": false,
           "native_route": ""
+        },
+        "llm": {
+          "tools": "watchtower",
+          "tool_events": true,
+          "text_stream": "token",
+          "usage": "split",
+          "cost_reported": false,
+          "images": true,
+          "pdfs": false,
+          "web_search": false,
+          "read_folder": "none",
+          "turn_cap": "none",
+          "interrupt": "in_turn",
+          "warm_session": true,
+          "claude_ai_tools": false,
+          "reserve_peer": "",
+          "quota": false,
+          "connect": "none",
+          "chat_gate": false,
+          "assistant_connectors": false
         },
         "launch_via_cli": false,
         "assistant_connectors": false,
