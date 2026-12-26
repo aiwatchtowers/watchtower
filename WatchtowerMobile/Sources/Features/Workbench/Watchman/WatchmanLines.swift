@@ -51,6 +51,8 @@ struct WatchmanLines: View {
         .padding(.vertical, isEmpty(shown) ? 0 : Spacing.compact)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(.bar.opacity(isEmpty(shown) ? 0 : 1))
+        // The workchat starts with a line of text; the Watchman screen's panel has its own space.
+        .padding(.bottom, isEmpty(shown) || model.screen != .workchat ? 0 : Spacing.regular)
     }
 
     private func isEmpty(_ shown: [Line]) -> Bool { shown.isEmpty && model.reachedGoal == nil }

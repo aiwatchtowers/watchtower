@@ -96,13 +96,16 @@ enum WatchmanPhoneText {
     static func stage(_ item: WatchmanProgress.Item) -> String {
         if item.blocked { return "waits" }
         switch item.stage {
-        case .review: return "review \(max(1, item.rounds.count))"
+        case .review: return reviewRound(item)
         case .code: return "coding"
         case .plan: return "planning"
         case .merged: return "merged"
         default: return item.stage.rawValue
         }
     }
+
+    /// "review 3": the review round the task is in, or came back from.
+    static func reviewRound(_ item: WatchmanProgress.Item) -> String { "review \(max(1, item.rounds.count))" }
 
     static func verdict(_ verdict: WatchmanSession.Verdict) -> String {
         switch verdict {

@@ -22,7 +22,7 @@ final class WorkbenchSessionsOrderTests: XCTestCase {
         ])])
         XCTAssertEqual(menu.sections.map(\.title), ["Waiting for you", "Working", "Ended"])
         // 11 ask, 12 approval, 18 a verdict, 14 finished with an ask open; 13 finished, 15 stopped, 16 failed.
-        XCTAssertEqual(menu.sections.map { $0.rows.map(\.id) }, [[11, 12, 18, 14], [10], [13, 15, 16]])
+        XCTAssertEqual(menu.sections.map { $0.rows.map(\.id) }, [[11, 12, 18, 14], [10, 24, 25], [13, 15, 16]])
         XCTAssertEqual(menu.sections.map(\.tone), [.waitingForYou, .secondary, .secondary])
         XCTAssertEqual(menu.older.map(\.id), [17], "ended more than a day ago folds")
         XCTAssertEqual(menu.olderLabel, "1 older")

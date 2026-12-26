@@ -15,10 +15,19 @@ struct ChatAnswerText: View {
 
     var body: some View {
         if isOwner {
-            Text(text).font(.callout).textSelection(.enabled)
+            Text(text).font(.callout).modifier(ChatTextSelection())
         } else {
             MarkdownRuns(text: text)
         }
+    }
+}
+
+/// Selectable text, unless the message's long press opens its menu (`chatTextSelectable`).
+private struct ChatTextSelection: ViewModifier {
+    @Environment(\.chatTextSelectable) private var isSelectable
+
+    func body(content: Content) -> some View {
+        if isSelectable { content.textSelection(.enabled) } else { content.textSelection(.disabled) }
     }
 }
 
@@ -136,7 +145,7 @@ private struct MarkdownBlockRun: View {
         switch block {
         case let .code(_, code):
             ScrollView(.horizontal, showsIndicators: false) {
-                Text(code).font(MarkdownRuns.codeFont).textSelection(.enabled).padding(Spacing.regular)
+                Text(code).font(MarkdownRuns.codeFont).modifier(ChatTextSelection()).padding(Spacing.regular)
             }
             .background(Fill.card, in: RoundedRectangle(cornerRadius: Radius.row, style: .continuous))
         case let .table(table):

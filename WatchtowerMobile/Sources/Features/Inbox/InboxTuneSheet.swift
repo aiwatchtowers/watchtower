@@ -165,7 +165,7 @@ struct InboxTuneSheet: View {
 /// The Tune chat's feed, notices, proposals and composer, inside the Tune sheet or under a session's Watchman status
 /// card (`header`). It marks the session visible while it is on screen.
 struct TuneChatPane<Header: View>: View {
-    private var style: any ChatUIStyle { PhoneChatStyle(sendTone: sendTone) }
+    private var style: any ChatUIStyle { PhoneChatStyle(look: look) }
 
     @Environment(AppEnvironment.self) private var env
     @Environment(\.openURL) private var openURL
@@ -173,13 +173,13 @@ struct TuneChatPane<Header: View>: View {
     let chats: ChatsCenter
     let inbox: InboxCenter
     var shot: InboxTuneShot?
-    /// What is drawn under a message: the Watchman chat's OK / Correct… on a decision line; nil draws nothing.
-    var messageAccessory: ((ChatFeed.Message) -> AnyView?)?
-    /// What is drawn over a message (the Watchman chat's shield, name and time); nil draws nothing.
-    var messageHeader: ((ChatFeed.Message) -> AnyView?)?
+    /// What a message is drawn in (the Watchman chat's shield, name and time beside its text, OK / Correct… under a
+    /// decision); nil, or nil for a message, draws the message alone.
+    var messageFrame: ((ChatFeed.Message, AnyView) -> AnyView?)?
     /// What stands in the feed's place before the first message (the Watchman chat's journal lines); nil: the empty feed.
     var intro: AnyView?
-    var sendTone: PhoneTone = .accent
+    /// `.watchman`: the Watchman chat's colours, its messages from the top, and a message's actions on a long press.
+    var look = PhoneChatStyle.Look.chat
     /// The Watchman chat's composer takes files (the + menu, paste, the pills), as the main chat's; the Inbox Tune
     /// sheet's takes none (the hub refuses files on any chat but a Watchman goal chat).
     var takesFiles = false
@@ -250,8 +250,11 @@ struct TuneChatPane<Header: View>: View {
         let conversation = session.conversation
         let tune = conversation.conversationID.flatMap(session.client.tuneFeed)
         var context = session.feedContext(openURL: { openURL($0) }, copy: { UIPasteboard.general.string = $0 })
-        context.messageAccessory = messageAccessory
-        context.messageHeader = messageHeader
+        context.messageFrame = messageFrame
+        if look == .watchman {
+            context.follow?.anchorsBottom = false
+            context.rowActions.inMenu = true
+        }
         // The hub that made the chat keeps its place, whichever hub is on screen.
         context.readingPlace = conversation.conversationID.flatMap { chats.readingPlace(ChatReadingPlaceKey.conversation($0)) }
         return VStack(spacing: 0) {
@@ -425,6 +428,6 @@ extension View {
 
 extension TuneChatPane where Header == EmptyView {
     init(session: InboxTuneSession, chats: ChatsCenter, inbox: InboxCenter, shot: InboxTuneShot?) {
-        self.init(session: session, chats: chats, inbox: inbox, shot: shot, messageAccessory: nil) { EmptyView() }
+        self.init(session: session, chats: chats, inbox: inbox, shot: shot, messageFrame: nil) { EmptyView() }
     }
 }

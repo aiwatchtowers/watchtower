@@ -51,6 +51,29 @@ final class WatchmanListBlockTests: XCTestCase {
         XCTAssertNil(bare.time)
     }
 
+    /// Only plain work goes without words: a spec review and a state this app does not know keep the Mac's.
+    func testOnlyPlainWorkHidesTheStateWords() throws {
+        for (kind, caption, words) in [
+            ("working", "Working · running tests", []), ("running", "Running", []),
+            ("spec_review", "Spec review · round 2", ["Spec review · round 2"]), ("napping", "Napping", ["Napping"])
+        ] as [(String, String, [String])] {
+            let row = WatchmanListRow(
+                record(armed: true), session: try session(["state_kind": kind, "state_caption": caption]), now: now, asOf: nil)
+            XCTAssertEqual(row.state.map(\.text), words, kind)
+            XCTAssertEqual(row.spoken.contains(caption), !words.isEmpty, kind)
+        }
+    }
+
+    /// The folder and `from #<id>` stay on the row while it works, as on an ordinary one (multi-folder workbench §6.14).
+    func testARowKeepsItsFolderAndParent() throws {
+        let row = WatchmanListRow(
+            record(armed: true), session: try session(["state_kind": "working", "folder": "site", "parent_session_id": 30]),
+            now: now, asOf: nil)
+        XCTAssertEqual(row.state, [])
+        XCTAssertEqual(row.labels.map(\.text), ["site", "from #30"])
+        XCTAssertTrue(row.spoken.contains(", site, from #30, "), row.spoken)
+    }
+
     /// Review Focus: an armed session that waits for the owner stays in the block, and its row says so.
     func testWatchmanSessionWaitingForTheOwnerShowsIt() throws {
         var snapshot = try demoSnapshot(now: now)
@@ -105,7 +128,7 @@ final class WatchmanListBlockTests: XCTestCase {
         let root = try await WorkbenchHostedDemo.root(self)
         let menu = try XCTUnwrap(WorkbenchMenuModel(
             workbenchID: DemoSeed.acmeID, snapshot: root.env.workbenchReplica.snapshot, now: Date(), asOf: nil))
-        XCTAssertEqual(menu.watchman.map(\.id), [10], "the demo's armed session")
+        XCTAssertEqual(menu.watchman.map(\.id), [24, 25], "the demo's armed sessions")
         XCTAssertNotNil(
             root.env.workbenchReplica.snapshot.watchmanSessions.first { $0.sessionID == 13 }?.goal?.reachedAt,
             "the demo's reached goal")
@@ -115,7 +138,7 @@ final class WatchmanListBlockTests: XCTestCase {
             WorkbenchView(replica: root.env.workbenchReplica, writer: root.env.boardWriter, workbenchID: DemoSeed.acmeID)
         }, env: root.env, linking: root.linking)
         defer { host.close() }
-        let header = SectionHeader.spokenLabel(WatchmanPhoneText.withWatchman, count: 1)
+        let header = SectionHeader.spokenLabel(WatchmanPhoneText.withWatchman, count: 2)
         let waiting = try XCTUnwrap(menu.sections.first)
         let next = SectionHeader.spokenLabel(waiting.title, count: waiting.rows.count)
         var labels: [String] = []
@@ -124,7 +147,7 @@ final class WatchmanListBlockTests: XCTestCase {
             return labels.contains(header) && labels.contains(next)
         }, "\(labels)")
         XCTAssertLessThan(try XCTUnwrap(labels.firstIndex(of: header)), try XCTUnwrap(labels.firstIndex(of: next)))
-        XCTAssertEqual(labels.filter { $0.hasPrefix("Session report, With Watchman") }.count, 1)
+        XCTAssertEqual(labels.filter { $0.hasPrefix("Settings export, With Watchman") }.count, 1)
     }
 
     // MARK: - The session screen
@@ -197,9 +220,36 @@ final class WatchmanListBlockTests: XCTestCase {
         XCTAssertEqual(WatchmanTasksBarModel(.init(met: 0, total: 1, merged: 0, tasks: 0)).percent, "0%")
     }
 
+    /// A task sent back from review is in code again (the tower's stage): it is its round in red, never the blue coding.
+    func testATaskSentBackIsNamedByItsRound() {
+        let round = { (sentBack: Bool) in WatchmanProgress.Round(start: self.now, end: self.now, sentBack: sentBack) }
+        let bar = WatchmanTasksBarModel(WatchmanProgress(met: 0, total: 1, merged: 0, tasks: 3, items: [
+            .init(targetID: 1, title: "Guide", stage: .code),
+            .init(targetID: 2, title: "Menu", stage: .review, rounds: [round(false)]),
+            .init(targetID: 3, title: "Apply", stage: .code, rounds: [round(true), round(true), round(true)])
+        ]))
+        XCTAssertEqual(bar.parts.map(\.text), ["1 review 3", "1 review 1", "1 coding"])
+        XCTAssertEqual(bar.parts.map(\.tone), [.red, .blue, .blue])
+    }
+
+    /// Open asks never hide the state the Mac resolved, and a session the replica does not have has no chip.
+    func testOpenAsksDoNotChangeTheChip() throws {
+        for (kind, caption, tone, chip) in [
+            ("working", "Working", "green", WatchmanStateChip(text: "Working", tone: .purple)),
+            ("failed", "Error: rate limit", "red", .init(text: "Error: rate limit", tone: .red)),
+            ("ready_to_check", "Ready to check", "blue", .init(text: "Ready to check", tone: .blue)),
+            ("waiting_on_ask", "Waiting", "orange", .init(text: "Waiting for you", tone: .waitingForYou))
+        ] {
+            let session = try session(["state_kind": kind, "state_caption": caption, "state_tone": tone, "open_asks": 2])
+            XCTAssertEqual(WatchmanStateChip(session), chip, kind)
+            XCTAssertTrue(WatchmanStatusPanel(record: record(armed: true), session: session) {}.spoken.contains(chip.text), kind)
+        }
+        XCTAssertFalse(WatchmanStatusPanel(record: record(armed: true), session: nil) {}.spoken.contains("Working"))
+    }
+
     func testThePanelsStateChip() throws {
         let snapshot = try demoSnapshot(now: now)
-        let chip = { WatchmanStateChip(snapshot.session($0)) }
+        let chip = { snapshot.session($0).map(WatchmanStateChip.init) }
         XCTAssertEqual(chip(10), .init(text: "Working", tone: .purple))
         XCTAssertEqual(chip(11), .init(text: "Waiting for you", tone: .waitingForYou))
         XCTAssertEqual(chip(12), .init(text: "Needs approval", tone: .waitingForYou))
@@ -229,11 +279,15 @@ final class WatchmanListBlockTests: XCTestCase {
             merging: .stored(.umbrella), progress: progress(items: false))
     }
 
+    private func session(_ fields: [String: Any]) throws -> TerminalSessionState {
+        try mirror(TerminalSessionState.self, DemoSeed.JSON.session(10, workbench: 1, fields))
+    }
+
     private func progress(items: Bool) -> WatchmanProgress {
         let round = { (sentBack: Bool) in WatchmanProgress.Round(start: self.now, end: self.now, sentBack: sentBack) }
         return WatchmanProgress(met: 1, total: 3, merged: 1, tasks: 4, items: items ? [
             .init(targetID: 1, title: "Format", stage: .merged),
-            .init(targetID: 2, title: "Apply", stage: .review, sessionID: 10, rounds: [round(true), round(true), round(true)]),
+            .init(targetID: 2, title: "Apply", stage: .code, sessionID: 10, rounds: [round(true), round(true), round(true)]),
             .init(targetID: 3, title: "Guide", stage: .code, sessionID: 11),
             .init(targetID: 4, title: "Menu", stage: .plan, blocked: true)
         ] : [])

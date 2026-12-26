@@ -22,6 +22,7 @@ extension ScreenshotTourTests {
         try await wakeDemoMac(demo, env: env)
         try await poll({ env.workbenchReplica.snapshot.sessions.contains { $0.id == 10 } }, "the demo session 10 arrived")
         let now = Date()
+        let working = env.workbenchReplica.snapshot.session(10)
 
         let armed = Self.model(Self.record(now: now, armed: true))
         func screen(_ model: WatchmanSessionViewModel) -> some View {
@@ -34,8 +35,8 @@ extension ScreenshotTourTests {
             "watchman-mode-a-list",
             NavigationStack { WorkbenchView(replica: env.workbenchReplica, writer: env.boardWriter, workbenchID: DemoSeed.acmeID) })
         try await host.captureThree(
-            "watchman-mode-b-messages", Self.chat(try XCTUnwrap(armed.record), now: now, messages: Self.messages(now: now)))
-        try await host.captureThree("watchman-mode-c-first-open", Self.chat(try XCTUnwrap(armed.record), now: now, messages: []))
+            "watchman-mode-b-messages", Self.chat(try XCTUnwrap(armed.record), now: now, messages: Self.messages(now: now), session: working))
+        try await host.captureThree("watchman-mode-c-first-open", Self.chat(try XCTUnwrap(armed.record), now: now, messages: [], session: working))
         try await host.captureThree("watchman-mode-d-ordinary", screen(Self.model(Self.record(now: now, armed: false))))
         let record = try XCTUnwrap(armed.record)
         let progress = try XCTUnwrap(record.progress)
@@ -94,7 +95,7 @@ extension ScreenshotTourTests {
     }
 
     /// The Watchman chat's pane over a chat served by hand: the demo's hub has none.
-    private static func chat(_ record: WatchmanSession, now: Date, messages: [ChatFeed.Message]) -> some View {
+    private static func chat(_ record: WatchmanSession, now: Date, messages: [ChatFeed.Message], session shown: TerminalSessionState?) -> some View {
         let chats = ChatsCenter(sender: ChatSender { _, _, _ in "tour" })
         var snapshot = ChatsSnapshot()
         snapshot.tuneFeeds[4] = TuneFeed(
@@ -103,6 +104,7 @@ extension ScreenshotTourTests {
         chats.apply(snapshot)
         let session = chats.watchmanChat(sessionID: 10, targetID: 430, deviceID: "phone")
         session.conversation.adopt(4)
+        if !messages.isEmpty { session.composer.draft = "Then start the menu items" }
         let inbox = InboxCenter(transport: FakeInboxHub().transport)
         let shot = InboxTuneShot(
             gate: ChatFixture.inputs(grant: ChatFixture.grant(chat: true, device: "phone")),
@@ -110,11 +112,10 @@ extension ScreenshotTourTests {
         return NavigationStack {
             WatchmanChatView.pane(
                 session, key: .init(record), chats: chats, inbox: inbox, shot: shot,
-                accessory: WatchmanJudgeRow.accessory(record: record, feedback: feedback()),
-                messageHeader: WatchmanMessageHeader.header(record: record),
+                messageFrame: WatchmanMessage.frame(record: record, feedback: feedback()),
                 intro: AnyView(WatchmanChatIntro(journal: record.progress?.timeline))
             ) {
-                WatchmanStatusPanel(record: record, session: nil) {}
+                WatchmanStatusPanel(record: record, session: shown) {}
                     .padding(.horizontal, Spacing.large)
                     .padding(.vertical, Spacing.regular)
             }
@@ -130,10 +131,12 @@ extension ScreenshotTourTests {
     private static func messages(now: Date) -> [ChatFeed.Message] {
         let at = { (minutes: Double) in now.addingTimeInterval(-minutes * 60) }
         return [
-            .init(id: 9000, role: "assistant", text: "Task 435 is back from review round 3: the importer writes before it validates.",
+            .init(id: 9000, role: "assistant",
+                  text: "Review round 3 of \u{201C}Atomic apply\u{201D}: a broken file still overwrites settings. I sent it back.",
                   createdAt: at(38)),
-            .init(id: 9001, role: "assistant", text: "Kept the v1 settings reader: older files still import.", createdAt: at(32)),
-            .init(id: 9002, role: "user", text: "Good. Do not merge the guide before I read it.", createdAt: at(12))
+            .init(id: 9001, role: "assistant", text: "Kept the old file reader: older files must still import.", createdAt: at(32)),
+            .init(id: 9002, role: "user", text: "Can the guide page go in parallel?", createdAt: at(12)),
+            .init(id: 9003, role: "assistant", text: "Yes, starting it now in #11.", createdAt: at(11))
         ]
     }
 
@@ -177,7 +180,7 @@ extension ScreenshotTourTests {
         }
         let items: [WatchmanProgress.Item] = [
             .init(targetID: 431, title: "Settings file format", stage: .merged, changedAt: at(240)),
-            .init(targetID: 435, title: "Atomic apply", stage: .review, now: "Fixing the importer: validate the whole file before writing.",
+            .init(targetID: 435, title: "Atomic apply", stage: .code, now: "Fixing the importer: validate the whole file before writing.",
                   changedAt: at(32), sessionID: 10,
                   rounds: [.init(start: at(150), end: at(140), sentBack: true), .init(start: at(100), end: at(90), sentBack: true),
                            .init(start: at(40), end: at(38), sentBack: true)],

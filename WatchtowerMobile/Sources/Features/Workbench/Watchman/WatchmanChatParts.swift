@@ -27,30 +27,35 @@ struct WatchmanScreenTitle: View {
     }
 }
 
-/// Who wrote a message of the Watchman chat: the shield, "Watchman", its time, and "decided" on a decision.
-struct WatchmanMessageHeader: View {
+/// One message of Watchman's in its chat (#3675 screen B): the shield on the left, and beside it who wrote it and when
+/// ("decided" on a decision), the text, and a decision's OK / Correct….
+struct WatchmanMessage: View {
     let at: Date
     let isDecision: Bool
+    let text: AnyView
+    let judge: AnyView?
 
-    /// Over Watchman's own messages; the owner's have their bubble.
-    static func header(record: WatchmanSession?) -> (ChatFeed.Message) -> AnyView? {
-        { message in
+    /// Around Watchman's own messages; the owner's have their bubble.
+    static func frame(record: WatchmanSession?, feedback: WatchmanFeedbackModel) -> (ChatFeed.Message, AnyView) -> AnyView? {
+        let judge = WatchmanJudgeRow.accessory(record: record, feedback: feedback)
+        return { message, text in
             guard message.role == "assistant" else { return nil }
             let isDecision = record?.goal?.decision(messageID: message.id) != nil
-            return AnyView(Self(at: message.createdAt, isDecision: isDecision))
+            return AnyView(Self(at: message.createdAt, isDecision: isDecision, text: text, judge: judge(message.id)))
         }
     }
 
     var body: some View {
-        HStack(spacing: Spacing.regular) {
+        HStack(alignment: .top, spacing: Spacing.regular) {
             WatchmanShield(size: PhoneMetrics.watchmanMessageAvatar)
-            Text(WatchmanPhoneText.watchmanAccessibility).fontWeight(.semibold).foregroundStyle(PhoneTone.purple.color)
-                + Text(WatchmanPhoneText.messageFacts(at: at, isDecision: isDecision)).foregroundStyle(.secondary)
+            VStack(alignment: .leading, spacing: Spacing.tight) {
+                (Text(WatchmanPhoneText.watchmanAccessibility).fontWeight(.semibold).foregroundStyle(PhoneTone.purple.color)
+                    + Text(WatchmanPhoneText.messageFacts(at: at, isDecision: isDecision)).foregroundStyle(.secondary))
+                    .font(TypeScale.meta)
+                text
+                judge
+            }
         }
-        .font(TypeScale.meta)
-        // The feed's gap between its items is for separate messages; this line belongs to the one under it.
-        .padding(.bottom, -Spacing.regular)
-        .accessibilityElement(children: .combine)
     }
 }
 

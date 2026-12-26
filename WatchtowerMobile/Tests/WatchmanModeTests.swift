@@ -1,3 +1,4 @@
+import ChatWire
 import QuartzCore
 import SwiftUI
 import UIKit
@@ -596,6 +597,46 @@ final class WatchmanFeedbackPhoneTests: XCTestCase {
         XCTAssertNotNil(accessory(9001))
         XCTAssertNil(accessory(9002), "another line of the chat")
         XCTAssertNil(WatchmanJudgeRow.accessory(record: nil, feedback: hub.center.feedback)(9001), "no record: nothing")
+    }
+
+    /// The mockup's screen B: OK / Correct… come right after a decision's text, with no Copy or "Ask about this" line
+    /// between (they are on a long press), and the composer keeps one button named Send.
+    func testADecisionHasOnlyItsButtonsUnderIt() async throws {
+        let root = try await WorkbenchHostedDemo.root(self)
+        let hub = try hubWithADecision()
+        let sleeper = TickSleeper()
+        defer { sleeper.cancelAll() }
+        let chats = ChatFixture.center(RecordingChatSender(), sleeper: sleeper)
+        var snapshot = ChatsSnapshot()
+        let line = "Kept the old reader."
+        snapshot.tuneFeeds[4] = TuneFeed(
+            feed: ChatFeed(conversation: .init(id: 4, title: "Watchman"), messages: [
+                .init(id: 9001, role: "assistant", text: line, createdAt: Date())
+            ]), running: false, stoppable: false, turnID: nil, startedBy: nil, proposals: [], notice: nil, more: false)
+        chats.apply(snapshot)
+        let chat = chats.watchmanChat(sessionID: WatchmanHub.sessionID, targetID: 318, deviceID: "phone")
+        chat.conversation.adopt(4)
+        let shot = InboxTuneShot(
+            gate: ChatFixture.inputs(grant: ChatFixture.grant(chat: true, device: "phone")),
+            inbox: InboxInputs(capability: "on", hubName: "Acme Mac", grants: .all, now: Date()))
+        HostedStack.setAccessibilityAutomation(true)
+        defer { HostedStack.setAccessibilityAutomation(false) }
+        let host = HostedStack(WatchmanChatView.pane(
+            chat, key: .init(sessionID: WatchmanHub.sessionID, targetID: 318), chats: chats,
+            inbox: InboxCenter(transport: FakeInboxHub().transport), shot: shot,
+            messageFrame: WatchmanMessage.frame(record: hub.model.record, feedback: hub.center.feedback)
+        ) { EmptyView() }, env: root.env, linking: root.linking)
+        defer { host.close() }
+        var labels: [String] = []
+        try await host.settle {
+            labels = HostedStack.accessibilityLabels(in: host.window)
+            return labels.contains(line) && labels.contains("Correct…") && labels.contains("Send")
+        }
+        let text = try XCTUnwrap(labels.firstIndex(of: line))
+        XCTAssertEqual(labels[(text + 1)...].prefix(2), ["OK", "Correct…"])
+        XCTAssertFalse(labels.contains("Copy"), "\(labels)")
+        XCTAssertFalse(labels.contains("Ask about this"), "\(labels)")
+        XCTAssertEqual(labels.filter { $0 == "Send" }.count, 1)
     }
 
     /// Serves lists the goal's criteria the task's ids name, in the goal's order; an id the goal lost is left out.

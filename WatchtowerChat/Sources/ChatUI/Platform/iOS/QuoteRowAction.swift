@@ -26,4 +26,19 @@ struct ChatQuoteRowAction: View {
             }
     }
 }
+
+/// "Ask about this" from a message's menu (`ChatRowActions.inMenu`): the same picker over the message.
+struct ChatQuotePicker: ViewModifier {
+    static let label: String? = PassagePickerSheet.askLabel
+
+    @Binding var isPresented: Bool
+    let text: String
+    let onQuote: ((String) -> Void)?
+
+    func body(content: Content) -> some View {
+        content.sheet(isPresented: $isPresented) {
+            if let onQuote { PassagePickerSheet(text: text, pick: onQuote) }
+        }
+    }
+}
 #endif

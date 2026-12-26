@@ -27,7 +27,7 @@ final class WorkbenchWiringTests: XCTestCase {
         XCTAssertEqual(acme.branch, "main")
         XCTAssertEqual(acme.waitingCount, 3)
         XCTAssertEqual(acme.stateCounts.map(\.text), [
-            "1 working", "1 waiting for you", "1 needs approval", "2 finished", "1 failed", "1 stopped"
+            "3 working", "1 waiting for you", "1 needs approval", "2 finished", "1 failed", "1 stopped"
         ])
         XCTAssertEqual(try XCTUnwrap(acme.progress), 1.0 / 8.0, accuracy: 0.0001)
         XCTAssertEqual(acme.doneLine, "1/8 done")
@@ -114,7 +114,7 @@ final class WorkbenchWiringTests: XCTestCase {
         let model = WorkbenchReplicaModel()
         model.start(store: store)
         try await poll { model.snapshot.workbenches.count == 3 }
-        XCTAssertEqual(model.snapshot.sessions.count, 11)
+        XCTAssertEqual(model.snapshot.sessions.count, 13)
         XCTAssertEqual(model.snapshot.asks.count, 6)
         XCTAssertEqual(model.snapshot.targets.count, 16)
         XCTAssertEqual(model.snapshot.comments.count, 3)

@@ -85,6 +85,40 @@ struct SecondaryActionStyle: ButtonStyle {
     }
 }
 
+/// A small secondary action under a line of text (Watchman's OK and Correct…): as wide as its label, on the card fill
+/// under a hairline; the touch area is taller than what is drawn.
+struct SmallActionStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        let shape = RoundedRectangle(cornerRadius: Radius.row, style: .continuous)
+        configuration.label
+            .font(TypeScale.meta.weight(.semibold))
+            .lineLimit(1)
+            .foregroundStyle(.primary)
+            .padding(.horizontal, Spacing.medium)
+            .padding(.vertical, Spacing.compact)
+            .background(Fill.card, in: shape)
+            .overlay { shape.strokeBorder(Stroke.hairlineColor, lineWidth: Stroke.hairline) }
+            .opacity(configuration.isPressed ? PhoneOpacity.pressed : 1)
+            .frame(minHeight: PhoneMetrics.minTouch)
+            .contentShape(Rectangle())
+    }
+}
+
+/// A composer's round ↑: white on the tone, grey while there is nothing to send.
+struct RoundSendLabel: View {
+    var tone = PhoneTone.accent
+    @Environment(\.isEnabled) private var isEnabled
+
+    var body: some View {
+        Image(systemName: "arrow.up.circle.fill")
+            .font(.title)
+            .symbolRenderingMode(.palette)
+            .foregroundStyle(isEnabled ? Color.white : Color.secondary, isEnabled ? tone.color : Fill.card)
+            .frame(minWidth: PhoneMetrics.minTouch, minHeight: PhoneMetrics.minTouch)
+            .contentShape(Rectangle())
+    }
+}
+
 private struct ActionLabel: View {
     let configuration: ButtonStyleConfiguration
     let isProminent: Bool

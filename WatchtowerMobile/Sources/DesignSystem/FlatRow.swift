@@ -241,12 +241,12 @@ struct SectionHeader: View {
 
     /// The `.title` count as the mockup's pill (13 pt bold) in the tone. Black digits: white on system orange is
     /// about 2.2:1 (light, #FF9500) and 2.1:1 (dark, #FF9F0A), black is 9.5:1 and 10.2:1 (WCAG relative luminance),
-    /// over the 4.5:1 a small number needs.
+    /// over the 4.5:1 a small number needs. On the darker purple they are white, as in its mockup.
     private func titleBadge(_ count: Int) -> some View {
         Text("\(count)")
             .font(TypeScale.titleBadge)
             .monospacedDigit()
-            .foregroundStyle(Self.titleBadgeInk)
+            .foregroundStyle(tone == .purple ? Color.white : Self.titleBadgeInk)
             .padding(.horizontal, Spacing.compact)
             .padding(.vertical, Spacing.tight)
             .background(tone.color, in: Capsule())

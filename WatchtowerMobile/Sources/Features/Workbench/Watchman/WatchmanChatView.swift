@@ -39,14 +39,13 @@ struct WatchmanChatView: View {
         chats: ChatsCenter,
         inbox: InboxCenter,
         shot: InboxTuneShot? = nil,
-        accessory: ((Int64) -> AnyView?)? = nil,
-        messageHeader: ((ChatFeed.Message) -> AnyView?)? = nil,
+        messageFrame: ((ChatFeed.Message, AnyView) -> AnyView?)? = nil,
         intro: AnyView? = nil,
         @ViewBuilder header: @escaping () -> Header
     ) -> some View {
         TuneChatPane(
-            session: chat, chats: chats, inbox: inbox, shot: shot, messageAccessory: accessory.map { draw in { draw($0.id) } },
-            messageHeader: messageHeader, intro: intro, sendTone: .purple, takesFiles: true, header: header
+            session: chat, chats: chats, inbox: inbox, shot: shot, messageFrame: messageFrame, intro: intro,
+            look: .watchman, takesFiles: true, header: header
         ).id(key)
     }
 
@@ -55,8 +54,7 @@ struct WatchmanChatView: View {
             if let chat, let chatKey {
                 Self.pane(
                     chat.session, key: chatKey, chats: chat.chats, inbox: chat.inbox,
-                    accessory: WatchmanJudgeRow.accessory(record: model.record, feedback: feedback),
-                    messageHeader: WatchmanMessageHeader.header(record: model.record),
+                    messageFrame: WatchmanMessage.frame(record: model.record, feedback: feedback),
                     intro: AnyView(WatchmanChatIntro(journal: model.record?.journal))
                 ) { statusPanel }
             } else {

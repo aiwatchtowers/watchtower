@@ -21,13 +21,14 @@ struct WatchmanStatusPanel: View {
         }
     }
 
-    private var chip: WatchmanStateChip { WatchmanStateChip(session) }
+    /// Nothing to say of a session the replica does not have.
+    private var chip: WatchmanStateChip? { session.map(WatchmanStateChip.init) }
 
     /// The panel in words: the goal, the state and both bars' values.
-    private var spoken: String {
+    var spoken: String {
         var parts: [String] = []
         if let goal = record.goal { parts += [goal.text, WatchmanPhoneText.criteriaValue(goal.criteria)] }
-        parts.append(chip.text)
+        if let chip { parts.append(chip.text) }
         if let progress = record.progress, progress.tasks > 0 { parts.append(WatchmanTasksBarModel(progress).spoken) }
         return parts.joined(separator: ", ")
     }
@@ -41,7 +42,7 @@ struct WatchmanStatusPanel: View {
                         Text(WatchmanPhoneText.criteriaOf(met: goal.criteria.filter { $0.verdict == .met }.count, total: goal.criteria.count))
                             .fontWeight(.semibold)
                         Spacer(minLength: 0)
-                        WatchmanStateChipView(chip: chip)
+                        if let chip { WatchmanStateChipView(chip: chip) }
                     }
                     .font(TypeScale.meta)
                     WatchmanCriteriaBar(criteria: goal.criteria, height: PhoneMetrics.segmentBar)
@@ -68,15 +69,11 @@ struct WatchmanStateChip: Equatable {
         self.tone = tone
     }
 
-    init(_ session: TerminalSessionState?) {
-        guard let session else {
-            self.init(text: WatchmanPhoneText.stateWorking, tone: .purple)
-            return
-        }
+    /// The Mac's resolved state decides, never the count of open asks: a failed or finished session can have some too.
+    init(_ session: TerminalSessionState) {
         switch session.stateKind {
         case .needsApproval: self.init(text: WatchmanPhoneText.needsApproval, tone: .waitingForYou)
         case .waitingOnAsk: self.init(text: WatchmanPhoneText.waitingForYou, tone: .waitingForYou)
-        case _ where session.openAsks > 0: self.init(text: WatchmanPhoneText.waitingForYou, tone: .waitingForYou)
         case .working, .running: self.init(text: WatchmanPhoneText.stateWorking, tone: .purple)
         default:
             let tone = PhoneTone(session.stateTone)
@@ -138,10 +135,13 @@ struct WatchmanTasksBarModel: Equatable {
         var parts: [Part] = []
         if progress.merged > 0 { parts.append(Part(text: "\(progress.merged) merged", tone: .green, count: progress.merged)) }
         let moving = progress.items.filter { !$0.blocked && [.review, .code].contains($0.stage) }
+        // A task sent back from review is coded again (the tower's stage), and is named by the round that sent it back.
+        let isSentBack = { (item: WatchmanProgress.Item) in item.rounds.last?.sentBack == true }
+        let inReview = moving.filter { $0.stage == .review || isSentBack($0) }.sorted { $0.rounds.count > $1.rounds.count }
         // Reviews first, the furthest round first; each stage and round is one part, as the legend names it.
-        let order = moving.filter { $0.stage == .review }.sorted { $0.rounds.count > $1.rounds.count } + moving.filter { $0.stage == .code }
-        for item in order {
-            let part = Part(text: WatchmanPhoneText.stage(item), tone: item.rounds.last?.sentBack == true ? .red : .blue, count: 1)
+        for item in inReview + moving.filter({ $0.stage == .code && !isSentBack($0) }) {
+            let part = Part(text: isSentBack(item) ? WatchmanPhoneText.reviewRound(item) : WatchmanPhoneText.stage(item),
+                            tone: isSentBack(item) ? .red : .blue, count: 1)
             let same = parts.firstIndex { $0.text == part.text && $0.tone == part.tone }
             if let same {
                 parts[same] = Part(text: part.text, tone: part.tone, count: parts[same].count + 1)

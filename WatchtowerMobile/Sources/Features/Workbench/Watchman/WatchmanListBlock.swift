@@ -13,6 +13,8 @@ struct WatchmanListRow: Equatable, Identifiable {
     let tasksTotal: Int
     /// The Mac's words of a state that is not plain work (waiting for the owner, failed, ended); empty while it works.
     let state: [MetaItem]
+    /// The folder it runs in and the session it came from, as on an ordinary row; shown while it works too.
+    let labels: [MetaItem]
     /// How long Watchman has had it; nil when the tower does not say.
     let time: String?
     private let toneRow: SessionRowModel
@@ -21,7 +23,7 @@ struct WatchmanListRow: Equatable, Identifiable {
     var criteriaTotal: Int { criteria.count }
 
     /// `asOf`: the Mac's data's time while it is asleep, so the time stops counting.
-    init(_ record: WatchmanSession, session: TerminalSessionState, isWorking: Bool, now: Date, asOf: Date?) {
+    init(_ record: WatchmanSession, session: TerminalSessionState, now: Date, asOf: Date?) {
         let row = SessionRowModel(session, now: now, asOf: asOf)
         id = session.id
         title = session.title
@@ -29,7 +31,10 @@ struct WatchmanListRow: Equatable, Identifiable {
         criteria = record.goal?.criteria ?? []
         tasksMerged = record.progress?.merged ?? 0
         tasksTotal = record.progress?.tasks ?? 0
+        // Only the plain work states need no words: every other one, a kind this app does not know too, says itself.
+        let isWorking = [.working, .running].contains(session.stateKind)
         state = isWorking ? [] : row.panelMetaItems.enumerated().filter { $0.offset == 0 || $0.element.role == .ask }.map(\.element)
+        labels = [row.folderLabel, row.fromParent].compactMap { $0 }.map { MetaItem(text: $0, tone: .secondary, role: .info) }
         time = record.since.map { WatchmanPhoneText.duration((asOf ?? now).timeIntervalSince($0)) }
         toneRow = row
     }
@@ -46,7 +51,7 @@ struct WatchmanListRow: Equatable, Identifiable {
     var spoken: String {
         var parts = [title, WatchmanPhoneText.withWatchman]
         if !goal.isEmpty { parts.append(goal) }
-        parts += state.map(\.text)
+        parts += (state + labels).map(\.text)
         if !criteria.isEmpty { parts.append(WatchmanPhoneText.criteriaValue(criteria)) }
         if tasksTotal > 0 { parts.append(WatchmanPhoneText.tasksValue(merged: tasksMerged, total: tasksTotal)) }
         if let time { parts.append(time) }
@@ -88,7 +93,7 @@ private struct WatchmanListRowView: View {
                 if !row.goal.isEmpty {
                     Text(row.goal).font(TypeScale.meta).foregroundStyle(.secondary).lineLimit(1)
                 }
-                if !row.state.isEmpty { MetaLine(items: row.state).font(TypeScale.meta) }
+                if !(row.state + row.labels).isEmpty { MetaLine(items: row.state + row.labels).font(TypeScale.meta) }
                 if !row.criteria.isEmpty { WatchmanCriteriaBar(criteria: row.criteria) }
                 if !row.counts.isEmpty || row.time != nil {
                     HStack(spacing: Spacing.regular) {
