@@ -52,7 +52,7 @@ func (f *Folder) search(ctx context.Context, a searchArgs) (searchResult, error)
 		if err != nil {
 			return searchResult{}, err
 		}
-		want, err := f.newFilter(a.Under, a.Match)
+		want, err := newFilter(a.Under, a.Match)
 		if err != nil {
 			return searchResult{}, err
 		}
@@ -66,7 +66,7 @@ func (f *Folder) search(ctx context.Context, a searchArgs) (searchResult, error)
 			return nil
 		})
 		if errors.Is(err, codesearch.ErrInvalidQuery) {
-			return searchResult{}, argError(err.Error())
+			return searchResult{}, argError(clip(err.Error()))
 		}
 		if err != nil {
 			return searchResult{}, err

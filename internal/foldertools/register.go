@@ -17,9 +17,11 @@ const (
 func (f *Folder) Register(s *mcpsdk.Server) {
 	addTool(s, ToolList, "List the folder's files, sorted by path, at most 500 a page. "+
 		"When next_after is there, more files follow: pass it as after. "+
-		"Files that git ignores, hidden folders, binaries and credentials are not listed.", f.list)
+		"Files that git ignores, hidden folders, binaries and credentials are not listed, "+
+		"nor are files whose names are not valid UTF-8.", f.list)
 	addTool(s, ToolSearch, "Search the text of the folder's files, line by line. "+
-		"Matches are sorted by path and line; a long line is cut to 400 characters around the match. "+
+		"Matches are sorted by path and line. A line over 400 characters is cut to 400 without a mark: "+
+		"around the match, or from the start of a context line. "+
 		"When truncated is true, these are some matches, not the first ones and not all: "+
 		"narrow the search with under, match or a longer query. "+
 		"It is also true when a file changed during the search.", f.search)

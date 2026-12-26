@@ -3,12 +3,9 @@ package foldertools
 import (
 	"cmp"
 	"context"
-	"errors"
 	"fmt"
-	"io/fs"
 	"iter"
 	"path"
-	"path/filepath"
 	"slices"
 	"strings"
 	"unicode/utf8"
@@ -38,7 +35,7 @@ type listedFile struct {
 
 func (f *Folder) list(ctx context.Context, a listArgs) (listResult, error) {
 	return inPlace(f, func() (listResult, error) {
-		want, err := f.newFilter(a.Under, a.Match)
+		want, err := newFilter(a.Under, a.Match)
 		if err != nil {
 			return listResult{}, err
 		}
@@ -72,7 +69,7 @@ func listPage(files []codewalk.File) (listResult, error) {
 }
 
 // files yields the files the tools may show, in no fixed order, that want
-// keeps.
+// asks for. It ends with an error when none lies below want.under.
 func (f *Folder) files(ctx context.Context, want filter) iter.Seq2[codewalk.File, error] {
 	return func(yield func(codewalk.File, error) bool) {
 		secrets, err := f.newSecretCheck()
@@ -80,16 +77,31 @@ func (f *Folder) files(ctx context.Context, want filter) iter.Seq2[codewalk.File
 			yield(codewalk.File{}, err)
 			return
 		}
+		below := want.under == ""
 		for file, err := range codewalk.StrictFiles(ctx, f.root) {
-			if err == nil && (!want.keeps(file.Rel) || secrets.holds(file.Rel)) {
+			if err != nil {
+				yield(codewalk.File{}, err)
+				return
+			}
+			matches := want.matches(file.Rel)
+			// Past the first file below under, only a match needs the check.
+			if !want.covers(file.Rel) || (below && !matches) || secrets.holds(file.Rel) {
 				continue
 			}
-			if !yield(file, err) {
+			below = true
+			if matches && !yield(file, nil) {
 				return
 			}
 		}
+		if !below {
+			yield(codewalk.File{}, errNoneUnder)
+		}
 	}
 }
+
+// errNoneUnder is the same for a folder that is not there and for one whose
+// files are not shown: which of the two it is must not be told.
+const errNoneUnder = argError("under names no folder with files shown here")
 
 // filter is the under and match arguments of a list or search.
 type filter struct {
@@ -99,9 +111,9 @@ type filter struct {
 	match string
 }
 
-func (f *Folder) newFilter(under, match string) (filter, error) {
+func newFilter(under, match string) (filter, error) {
 	if match != "" && !pathglob.Valid(match) {
-		return filter{}, argError(fmt.Sprintf("match is not a valid glob: %q", match))
+		return filter{}, argError(fmt.Sprintf("match is not a valid glob: %q", clip(match)))
 	}
 	dir := path.Clean(under)
 	if path.IsAbs(dir) || dir == ".." || strings.HasPrefix(dir, "../") {
@@ -110,29 +122,17 @@ func (f *Folder) newFilter(under, match string) (filter, error) {
 	if dir == "." {
 		return filter{match: match}, nil
 	}
-	// Each step, since a link on the way would silently match nothing: files
-	// are listed under their own path only.
-	for i := range len(dir) + 1 {
-		if i < len(dir) && dir[i] != '/' {
-			continue
-		}
-		info, err := f.root.Lstat(filepath.FromSlash(dir[:i]))
-		if err != nil && !errors.Is(err, fs.ErrNotExist) {
-			return filter{}, fmt.Errorf("looking at the subfolder: %w", err)
-		}
-		if err != nil || !info.IsDir() {
-			return filter{}, argError(fmt.Sprintf("under names no folder here: %q", under))
-		}
-	}
 	return filter{under: dir + "/", match: match}, nil
 }
 
-// keeps reports whether rel is asked for. A name that is not valid UTF-8 is
-// never: JSON would carry another name, which reads nothing.
-func (w filter) keeps(rel string) bool {
-	if !utf8.ValidString(rel) || !strings.HasPrefix(rel, w.under) {
-		return false
-	}
+// covers reports whether rel is below under. A name that is not valid UTF-8
+// never is: JSON would carry another name, which reads nothing.
+func (w filter) covers(rel string) bool {
+	return utf8.ValidString(rel) && strings.HasPrefix(rel, w.under)
+}
+
+// matches reports whether rel fits match.
+func (w filter) matches(rel string) bool {
 	if w.match == "" {
 		return true
 	}

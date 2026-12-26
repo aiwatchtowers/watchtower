@@ -1,8 +1,18 @@
 // Package foldertools serves one folder to a model through three read-only
 // MCP tools: folder_list, folder_search and folder_read. They show the files
-// codewalk's strict set lists, minus the account's credentials, and no other:
-// not an ignored, hidden or outside file, not through a link, and not while
-// another process swaps files or the whole folder.
+// codewalk's strict set lists, minus the account's credentials: not an
+// ignored, hidden or outside file, and not through a link. Each answer is
+// checked again after the files were read, so that another process that swaps
+// a file, or the whole folder, during a call does not change this.
+//
+// Known limits. One swap and restore of a file, or of the whole folder,
+// within one call is not seen, by any of the three tools. It takes write
+// access to the folder or its parent. For a replaced folder the text can then
+// come from an ignored file of the opened folder, never from outside it.
+// A credential linked into the folder is not recognised when the link is more
+// than one level inside a secret folder, when it spells the name in another
+// Unicode normalisation, or when the target is in a folder macOS protects
+// (~/Documents) and the opened folder is not inside that one.
 package foldertools
 
 import (
@@ -48,15 +58,24 @@ type Folder struct {
 	// root is the folder as it was opened; its Name is the path to it.
 	root *os.Root
 	// secrets lists the account's credential paths, as their links lead now.
-	secrets func() []chatsandbox.SecretPath
+	// folders are the spellings of the folder, where a link may lead.
+	secrets func(folders []string) []chatsandbox.SecretPath
 	// afterResolve, in tests, runs between a file's check and its open.
 	// folder_search calls it from several goroutines.
 	afterResolve func(rel string)
+	// afterOpen, in tests, runs between a file's open and its read, for
+	// folder_search also from several goroutines.
+	afterOpen func(rel string)
 }
 
 // Open opens the folder for the life of the server. path must be absolute
 // and an existing folder.
 func Open(path string) (*Folder, error) {
+	return openWith(path, chatsandbox.AccountHomes())
+}
+
+// openWith is Open for the credentials of the given homes.
+func openWith(path string, homes []string) (*Folder, error) {
 	if !filepath.IsAbs(path) {
 		return nil, fmt.Errorf("the folder must be an absolute path, got %q", path)
 	}
@@ -67,12 +86,15 @@ func Open(path string) (*Folder, error) {
 	if err != nil {
 		return nil, fmt.Errorf("opening the folder: %w", err)
 	}
-	homes := chatsandbox.AccountHomes()
 	secrets := chatsandbox.ExpandSecrets(homes)
 	return &Folder{
-		root:         root,
-		secrets:      func() []chatsandbox.SecretPath { return chatsandbox.WithAliases(secrets, homes, path) },
+		root: root,
+		secrets: func(folders []string) []chatsandbox.SecretPath {
+			return append(chatsandbox.WithAliases(secrets, homes, folders...),
+				chatsandbox.MemberAliases(secrets, homes, folders...)...)
+		},
 		afterResolve: func(string) {},
+		afterOpen:    func(string) {},
 	}, nil
 }
 
@@ -117,6 +139,11 @@ func publicError(err error) error {
 	if errors.As(err, &arg) {
 		return arg
 	}
+	// First: it can wrap fs.ErrNotExist, when git itself is gone.
+	if errors.Is(err, codewalk.ErrGit) {
+		log.Printf("folder tools: %v", err)
+		return codewalk.ErrGit
+	}
 	for _, known := range []struct{ is, as error }{
 		{errChanged, errChanged},
 		{errSecret, errSecret},
@@ -133,32 +160,31 @@ func publicError(err error) error {
 		}
 	}
 	log.Printf("folder tools: %v", err)
-	if errors.Is(err, codewalk.ErrGit) {
-		return codewalk.ErrGit
-	}
 	return errUnreadable
 }
 
 // secretCheck tells the account's credential files at one moment.
 type secretCheck struct {
-	// folders are the folder's spellings: as opened, and links resolved.
-	folders []string
-	list    []chatsandbox.SecretPath
+	// opened and resolved are the folder's spellings: as opened, and with
+	// its links resolved.
+	opened, resolved string
+	list             []chatsandbox.SecretPath
 }
 
 func (f *Folder) newSecretCheck() (secretCheck, error) {
-	list := f.secrets()
-	name := f.root.Name()
-	resolved, err := filepath.EvalSymlinks(name)
+	opened := f.root.Name()
+	resolved, err := filepath.EvalSymlinks(opened)
 	if err != nil {
 		return secretCheck{}, fmt.Errorf("resolving the folder: %w", err)
 	}
-	return secretCheck{folders: []string{name, resolved}, list: list}, nil
+	// The real spelling alone may tell that the folder is in ~/Documents,
+	// which links are followed into only for it.
+	return secretCheck{opened: opened, resolved: resolved, list: f.secrets([]string{opened, resolved})}, nil
 }
 
 // holds reports whether rel, a path in the folder, is a credential file.
 func (c secretCheck) holds(rel string) bool {
-	for _, folder := range c.folders {
+	for _, folder := range []string{c.opened, c.resolved} {
 		if _, secret := chatsandbox.MatchSecret(c.list, filepath.Join(folder, filepath.FromSlash(rel))); secret {
 			return true
 		}
@@ -166,10 +192,37 @@ func (c secretCheck) holds(rel string) bool {
 	return false
 }
 
+// holdsTarget is holds for the file that rel leads to through links; false
+// when that file is gone.
+func (c secretCheck) holdsTarget(rel string) bool {
+	// Not joined: that would drop a ".." after a link.
+	target, err := filepath.EvalSymlinks(c.resolved + "/" + rel)
+	if err != nil {
+		return false
+	}
+	inFolder, err := filepath.Rel(c.resolved, target)
+	return err == nil && c.holds(inFolder)
+}
+
 // isFile reports whether rel itself, not a link there, is the opened file.
 func (f *Folder) isFile(rel string, opened fs.FileInfo) bool {
 	named, err := f.root.Lstat(filepath.FromSlash(rel))
 	return err == nil && os.SameFile(named, opened)
+}
+
+// maxQuoted is the most characters of an argument an error gives back.
+const maxQuoted = 200
+
+// clip is s, or its first maxQuoted characters.
+func clip(s string) string {
+	chars := 0
+	for i := range s {
+		if chars == maxQuoted {
+			return s[:i]
+		}
+		chars++
+	}
+	return s
 }
 
 // encode is the JSON text a result is sent as; "<", ">" and "&" in it stay

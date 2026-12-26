@@ -100,6 +100,44 @@ func TestRead_FileReplacedAfterOpen(t *testing.T) {
 	wantError(t, got, err, "the file changed while it was read; try again")
 }
 
+// overwrites change src/a.txt in place, once it is open: it stays the same
+// file.
+var overwrites = map[string]string{
+	"shorter":        "x\n",
+	"longer":         "plain and more\n",
+	"of equal size":  "PLAIN\n",
+	"not text":       "\x00\x00\x00\x00\x00\x00",
+	"cut to nothing": "",
+}
+
+// overwriteFolder is swapFolder whose src/a.txt is overwritten with text
+// after its open.
+func overwriteFolder(t *testing.T, text string) *Folder {
+	t.Helper()
+	dir, f := swapFolder(t)
+	file := filepath.Join(dir, "src", "a.txt")
+	old := time.Now().Add(-time.Hour)
+	must(t, os.Chtimes(file, old, old))
+	f.afterOpen = func(rel string) {
+		if rel != "src/a.txt" {
+			return
+		}
+		if err := os.WriteFile(file, []byte(text), 0o600); err != nil {
+			t.Error(err)
+		}
+	}
+	return f
+}
+
+func TestRead_OverwrittenInPlace(t *testing.T) {
+	for name, text := range overwrites {
+		t.Run(name, func(t *testing.T) {
+			got, err := answer(overwriteFolder(t, text).read, readArgs{Path: "src/a.txt"})
+			wantError(t, got, err, "the file changed while it was read; try again")
+		})
+	}
+}
+
 // readAll follows next_line to the end and returns the lines' texts,
 // checking their numbers.
 func readAll(t *testing.T, f *Folder, path string, lines int) []string {

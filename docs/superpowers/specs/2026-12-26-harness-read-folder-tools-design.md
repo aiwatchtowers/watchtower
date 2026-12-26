@@ -77,7 +77,7 @@ The same set for all three tools: what `codewalk.Files` lists, minus the secret 
 1. The path is relative and stays inside; otherwise "outside the folder".
 2. Links are resolved. The resolved path must be inside the folder, have no hidden component (`.git`, `node_modules`, `.build` … — `codewalk`'s own list), not be ignored by git, and not match `chatsandbox.MatchSecret`. A link to an ignored or secret file is therefore refused too.
 3. The resolved path is opened through the root handle, non-blocking (a named pipe cannot hang the call). The opened file must be a regular one, at most 5 MB, with no NUL byte in its first 8 KB. Type, size and content are read from the open handle, never from the path again.
-4. Step 2 is repeated after the open and must give the same file (`os.SameFile`), else "the file changed while it was read; try again".
+4. Step 2 is repeated after the open and must give the same file (`os.SameFile`), and the open file must have the same size and modification time after the read as before it, else "the file changed while it was read; try again".
 
 **What git can answer.** Today `codewalk` falls back to a plain directory walk when git fails or lists nothing, which would show ignored files. For these tools it gets a strict mode:
 
@@ -89,7 +89,7 @@ The same set for all three tools: what `codewalk.Files` lists, minus the secret 
 | In a repository, the list is empty, the folder is not ignored | An empty list, not an error |
 | Ignored folder with some tracked files | Only the tracked files |
 
-**Known limits.** Files of a submodule or a nested repository are neither listed nor readable; the refusal says why. A tracked `.env` is readable: it is part of the repository. A hard link inside the folder to an outside file is a file of the folder. Step 4 does not stop a process that swaps a file twice within one call; such a process can already write to the folder, and the read still cannot leave it.
+**Known limits.** Files of a submodule or a nested repository are neither listed nor readable; the refusal says why. A tracked `.env` is readable: it is part of the repository. A hard link inside the folder to an outside file is a file of the folder. One swap and restore of a file, or of the whole folder, within one call is not seen, for all three tools. It takes write access to the folder or its parent. For a replaced folder the text can then come from an ignored file of the opened folder, never from outside it. A credential linked into the folder from deeper than one level inside a secret folder is not recognised, nor one whose link spells the name in another Unicode normalisation, nor one whose target is in a folder macOS protects (`~/Documents`) when the opened folder is that folder or a parent of it: links are followed there only for a folder inside it.
 
 ## Harness wiring
 

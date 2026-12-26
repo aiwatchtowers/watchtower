@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"watchtower/internal/codewalk"
 )
@@ -102,18 +103,18 @@ func TestList_Match(t *testing.T) {
 		}
 	}
 	const badGlob = `match is not a valid glob: "%s"`
-	const noFolder = `under names no folder here: "%s"`
+	const noFolder = "under names no folder with files shown here"
 	for _, tc := range []struct{ under, match, want string }{
 		{"", "[", fmt.Sprintf(badGlob, "[")},
 		{"", "/a.go", fmt.Sprintf(badGlob, "/a.go")},
 		{"..", "", "outside the folder"},
 		{"src/../../x", "", "outside the folder"},
 		{dir, "", "outside the folder"},
-		{"missing", "", fmt.Sprintf(noFolder, "missing")},
-		{"a.go", "", fmt.Sprintf(noFolder, "a.go")},
-		{"link", "", fmt.Sprintf(noFolder, "link")},
-		{"link/sub", "", fmt.Sprintf(noFolder, "link/sub")},
-		{"out", "", fmt.Sprintf(noFolder, "out")},
+		{"missing", "", noFolder},
+		{"a.go", "", noFolder},
+		{"link", "", noFolder},
+		{"link/sub", "", noFolder},
+		{"out", "", noFolder},
 	} {
 		_, err := f.list(context.Background(), listArgs{Under: tc.under, Match: tc.match})
 		wantError(t, fmt.Sprintf("list(under %q, match %q)", tc.under, tc.match), err, tc.want)
@@ -122,9 +123,51 @@ func TestList_Match(t *testing.T) {
 	}
 }
 
+// under must tell nothing of a folder that is not shown, not even that it
+// is there.
+func TestFolderTools01_UnderIsJudgedByTheList(t *testing.T) {
+	dir := plainDir(t)
+	gitInit(t, dir)
+	write(t, dir, ".gitignore", "ignored/\n")
+	for _, rel := range []string{"src/a.txt", "ignored/a.txt", "node_modules/leftpad/a.js", "creds/token"} {
+		write(t, dir, rel, "needle\n")
+	}
+	must(t, os.Mkdir(filepath.Join(dir, "empty"), 0o755))
+	f := openFolder(t, dir, filepath.Join(dir, "creds"))
+	for _, under := range []string{
+		"ignored", "node_modules/leftpad", "node_modules/nothing", ".git", ".git/hooks", "creds", "empty", "missing",
+		"SRC", "sr", "src/a.txt", "a\x00b", strings.Repeat("x", 300), strings.Repeat("y/", 40<<10),
+	} {
+		for _, match := range []string{"", "*.nothing"} {
+			_, err := f.list(context.Background(), listArgs{Under: under, Match: match})
+			wantError(t, fmt.Sprintf("list(under %.20q)", under), err, "under names no folder with files shown here")
+			_, err = f.search(context.Background(), searchArgs{Query: "needle", Under: under, Match: match})
+			wantError(t, fmt.Sprintf("search(under %.20q)", under), err, "under names no folder with files shown here")
+		}
+	}
+	got, err := f.search(context.Background(), searchArgs{Query: "needle", Under: "src", Match: "*.nothing"})
+	if err != nil || len(got.Matches) != 0 || got.Truncated {
+		t.Errorf("search with a match that fits nothing = %+v, %v; want no match", got, err)
+	}
+}
+
+// An error must not send a long argument back.
+func TestErrors_QuoteLittle(t *testing.T) {
+	f := openFolder(t, plainDir(t))
+	long := "[" + strings.Repeat("é", 40<<10)
+	_, listErr := f.list(context.Background(), listArgs{Match: long})
+	wantError(t, "list", listErr, `match is not a valid glob: "[`+strings.Repeat("é", 199)+`"`)
+	_, err := f.search(context.Background(), searchArgs{Query: "x", Match: long})
+	wantError(t, "search", err, listErr.Error())
+	_, err = f.search(context.Background(), searchArgs{Query: long, Regex: true})
+	if err == nil || !strings.HasPrefix(err.Error(), "invalid query: ") || utf8.RuneCountInString(err.Error()) != 200 {
+		t.Errorf("search for a bad expression: %.300v", err)
+	}
+}
+
 // JSON would carry such a name as another one, which reads nothing.
 func TestFilter_NameThatIsNoText(t *testing.T) {
-	if (filter{}).keeps("a\xff.txt") || !(filter{}).keeps("é.txt") {
+	if (filter{}).covers("a\xff.txt") || !(filter{}).covers("é.txt") {
 		t.Error("only the name that is not valid UTF-8 is to be left out")
 	}
 }

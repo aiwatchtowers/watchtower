@@ -41,6 +41,12 @@ func TestRegister(t *testing.T) {
 		if tool.Name == ToolSearch && !strings.Contains(tool.Description, "some matches") {
 			t.Errorf("%s does not say what truncated means: %s", tool.Name, tool.Description)
 		}
+		if tool.Name == ToolSearch && !strings.Contains(tool.Description, "without a mark") {
+			t.Errorf("%s does not say that a cut line has no mark: %s", tool.Name, tool.Description)
+		}
+		if tool.Name == ToolList && !strings.Contains(tool.Description, "UTF-8") {
+			t.Errorf("%s does not say which names are left out: %s", tool.Name, tool.Description)
+		}
 	}
 	slices.Sort(names)
 	if want := []string{"folder_list", "folder_read", "folder_search"}; !slices.Equal(names, want) {

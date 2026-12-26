@@ -106,6 +106,17 @@ func TestSearch_FileReplacedAfterOpen(t *testing.T) {
 	}
 }
 
+func TestSearch_OverwrittenInPlace(t *testing.T) {
+	for name, text := range overwrites {
+		t.Run(name, func(t *testing.T) {
+			got, err := overwriteFolder(t, text).search(context.Background(), searchArgs{Query: "plain"})
+			if err != nil || len(got.Matches) != 0 || !got.Truncated {
+				t.Errorf("search = %+v, %v; want no match and truncated", got, err)
+			}
+		})
+	}
+}
+
 func TestResultSize_Search(t *testing.T) {
 	page := func(pad string) searchResult {
 		var found []codesearch.Match

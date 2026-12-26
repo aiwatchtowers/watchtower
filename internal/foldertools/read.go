@@ -7,6 +7,7 @@ import (
 	"io"
 	"io/fs"
 	"math"
+	"path/filepath"
 	"strings"
 	"unicode/utf8"
 
@@ -82,11 +83,19 @@ func (f *Folder) resolve(ctx context.Context, asked string) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	// Before the file is looked at: whether a credential is text, or there at
+	// all, is not to be told. A path that leaves the folder is ErrOutside.
+	if filepath.IsLocal(asked) && secrets.holds(asked) {
+		return "", errSecret
+	}
 	rel, err := codewalk.StrictResolve(ctx, f.root, asked)
+	if errors.Is(err, codewalk.ErrSkipped) && secrets.holdsTarget(asked) {
+		return "", errSecret
+	}
 	if err != nil {
 		return "", err
 	}
-	if secrets.holds(asked) || secrets.holds(rel) {
+	if secrets.holds(rel) {
 		return "", errSecret
 	}
 	return rel, nil
@@ -95,6 +104,9 @@ func (f *Folder) resolve(ctx context.Context, asked string) (string, error) {
 // isRefusal reports whether err is an answer about the file, not a failure
 // to find one.
 func isRefusal(err error) bool {
+	if errors.Is(err, codewalk.ErrGit) { // can wrap fs.ErrNotExist
+		return false
+	}
 	for _, refusal := range []error{errSecret, codewalk.ErrOutside, codewalk.ErrNotListed, codewalk.ErrSkipped, fs.ErrNotExist} {
 		if errors.Is(err, refusal) {
 			return true
@@ -103,14 +115,17 @@ func isRefusal(err error) bool {
 	return false
 }
 
-// openAndRead is the text at rel and the file it is from. The path may lead
-// through a link by now: the caller judges it again before the text is used.
+// openAndRead is the text at rel and the file it is from, or errChanged when
+// the file was written meanwhile and the text may be of two versions. The path
+// may lead through a link by now: the caller judges it again before the text
+// is used.
 func (f *Folder) openAndRead(rel string) ([]byte, fs.FileInfo, error) {
 	file, info, err := codewalk.OpenText(f.root, rel)
 	if err != nil {
 		return nil, nil, fmt.Errorf("opening the file: %w", err)
 	}
 	defer file.Close()
+	f.afterOpen(rel)
 	// The file can grow after OpenText has looked at its size.
 	data, err := io.ReadAll(io.LimitReader(file, codewalk.MaxSearchBytes+1))
 	if err != nil {
@@ -118,6 +133,13 @@ func (f *Folder) openAndRead(rel string) ([]byte, fs.FileInfo, error) {
 	}
 	if len(data) > codewalk.MaxSearchBytes {
 		return nil, nil, codewalk.ErrSkipped
+	}
+	after, err := file.Stat()
+	if err != nil {
+		return nil, nil, fmt.Errorf("reading the file: %w", err)
+	}
+	if after.Size() != info.Size() || !after.ModTime().Equal(info.ModTime()) {
+		return nil, nil, errChanged
 	}
 	return data, info, nil
 }
