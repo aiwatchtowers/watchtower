@@ -443,6 +443,16 @@ CREATE TABLE IF NOT EXISTS targets (
     workbench_folder_id INTEGER REFERENCES workbench_folders(id) ON DELETE SET NULL, -- workbench targets: the folder the work is in; NULL = the home folder; a removed folder is told apart by its row's removed_at (00209)
     host                TEXT NOT NULL DEFAULT '',  -- AOH: writer host id, '' = this host's own row (aoh 00004)
     origin_id           INTEGER,                   -- AOH: the row's id on its writer host; NULL = local (aoh 00004)
+    -- workbench targets: what holds the task (00259, times UTC ISO-8601); trigger targets_clear_block empties all nine on a status change
+    blocked_who         TEXT NOT NULL DEFAULT '' CHECK (blocked_who IN ('','owner','task','outside')),  -- who can unblock it; '' = no stored block
+    blocked_on          INTEGER,                   -- 'task': the targets id it waits for, no FK
+    blocked_step        TEXT NOT NULL DEFAULT '',  -- the step that unblocks it
+    blocked_why         TEXT NOT NULL DEFAULT '',
+    blocked_until       TEXT,                      -- when to look at it again
+    blocked_at          TEXT,                      -- when the block was stored
+    blocked_asked_at    TEXT,                      -- when Watchman asked the agent about it
+    needs_owner_at      TEXT,                      -- since when the task needs the owner
+    needs_owner_text    TEXT NOT NULL DEFAULT '',  -- the text the owner's notification shows
     CHECK(status != 'in_review' OR project_id IS NOT NULL)  -- in_review exists only on a project board (00086)
 );
 CREATE INDEX IF NOT EXISTS idx_targets_level       ON targets(level);
@@ -476,6 +486,9 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_targets_action_source ON targets(source_id
 -- target's workbench and current status aborts with 'board column does not
 -- match the target'; a status or project_id change that leaves the column's
 -- category sets board_column_id = NULL (no status history row).
+-- Trigger targets_clear_block (00259): a status change empties the nine
+-- blocked_* / needs_owner_* columns (no status history row), so a writer of
+-- both sets the status first, the block in a later statement.
 
 -- Status history of project targets (00086, PROJ-06): one row per status
 -- transition and one at creation (from_status NULL), written by the triggers
@@ -4316,12 +4329,40 @@ CREATE TABLE IF NOT EXISTS watchman_items (
     owner_merge_card  TEXT,  -- merge: the owner-merge card's facts, JSON {pr, base, branch, title, has_ci, not_landed_at}; cleared with the marker
     owner_merge_ask   TEXT CHECK (owner_merge_ask IN ('check','settle')),  -- merge: the owner's gesture on the card: 'check' (I merged it) | 'settle' (Settle anyway) | NULL
     owner_merge_ask_at TEXT,  -- merge: the gesture's token, UTC time + '#' + random hex (unique per write, equality only); a pass clears the gesture only when it still is the token it read
+    guard_key     TEXT NOT NULL DEFAULT '',  -- guard: the stopped call's key, one open check per session and key (00259); '' = none
+    guard_text    TEXT NOT NULL DEFAULT '',  -- guard: the stopped call, secrets redacted, never the raw one: the plain command for the owner's stop of a Bash command, JSON (watchmanact.GuardCheckedCall) for everything else; '' once a check is answered or an owner's pass is used
+    guard_branch  TEXT NOT NULL DEFAULT '',  -- guard: the branch the call was made on
+    pass_until    TEXT,  -- guard: the one-time pass runs out then; NULL = no pass given
+    pass_used_at  TEXT,  -- guard: when the call used the pass
+    pass_by       TEXT NOT NULL DEFAULT '' CHECK (pass_by IN ('','watchman','owner')),  -- guard: who gave the pass
+    merge_pr      TEXT NOT NULL DEFAULT '',  -- guard: a stopped merge's PR, JSON
+    push_refs     TEXT NOT NULL DEFAULT '',  -- guard: the refs an allowed push may move, JSON
+    push_used_at  TEXT,  -- guard: when the pre-push hook used the pass
+    guard_task    INTEGER,  -- guard: the targets id an Allow was for
+    prompt_used_at TEXT,  -- guard: when the owner's pass also answered the agent's permission prompt for the call
     UNIQUE (ref_kind, ref_id, kind)
 );
 CREATE INDEX IF NOT EXISTS idx_watchman_items_queue ON watchman_items(state, not_before);
 CREATE INDEX IF NOT EXISTS idx_watchman_items_wb ON watchman_items(workbench_id, created_at);
 CREATE INDEX IF NOT EXISTS idx_watchman_items_created ON watchman_items(created_at);
 CREATE INDEX IF NOT EXISTS idx_watchman_items_session ON watchman_items(session_id, state);
+-- One open check per stopped call of a session (00259).
+CREATE UNIQUE INDEX IF NOT EXISTS idx_watchman_items_guard_open ON watchman_items(session_id, guard_key)
+    WHERE kind = 'guard' AND state != 'done' AND guard_key != '';
+CREATE INDEX IF NOT EXISTS idx_watchman_items_guard_key ON watchman_items(session_id, guard_key);
+
+-- Lines the owner's buttons leave for an agent (00259): the CLI writes one,
+-- the daemon types it into the session. Times UTC ISO-8601.
+CREATE TABLE IF NOT EXISTS watchman_lines (
+    id           INTEGER PRIMARY KEY AUTOINCREMENT,
+    session_id   INTEGER REFERENCES terminal_sessions(id) ON DELETE SET NULL,
+    target_id    INTEGER REFERENCES targets(id) ON DELETE CASCADE,
+    line         TEXT NOT NULL,
+    created_at   TEXT NOT NULL,
+    delivered_at TEXT,                      -- NULL = not delivered yet
+    delivery     TEXT NOT NULL DEFAULT '',  -- how it was delivered
+    item_id      INTEGER                    -- Watchman's own line about this watchman_items row, typed only while its session is handed over; NULL = the owner's button left it
+);
 
 -- The stall watch's count per handed session (00212), written only by the
 -- twin worker and pruned with the arming: pings since the last progress (a
@@ -4969,7 +5010,7 @@ CREATE TABLE IF NOT EXISTS notification_events (
 );
 CREATE INDEX IF NOT EXISTS idx_notification_events_created ON notification_events(created_at, key);
 
--- ai_local_state: work kept for the local model ("On This Mac Only", see 00255). Holds ids, codes and counts, never text of messages. reason (a localonly.Reason code) and reason_at: why the last call of a waiting row did not run and when, '' = not noted or it reached the model. kind: waiting (model unavailable; at = the earliest wait), failing (attempts so far, 0 = tried without a failure that counts; at = the last one), skipped (given up on after 3 failures, or, a recap or chapters, after one try of the local model or 3 timeouts of the cloud model: attempts 0 = too long, 1 = failed, 3 = no answer in time; at = the time of the skip). Failing and skipped rows are deleted 30 days after at, waiting rows never by age. tag = the AI call's tag, item = an id its pipeline chooses ('' = the whole tag), at = UTC '2006-01-02T15:04:05Z'.
+-- ai_local_state: work kept for the local model ("On This Mac Only", see 00260). Holds ids, codes and counts, never text of messages. reason (a localonly.Reason code) and reason_at: why the last call of a waiting row did not run and when, '' = not noted or it reached the model. kind: waiting (model unavailable; at = the earliest wait), failing (attempts so far, 0 = tried without a failure that counts; at = the last one), skipped (given up on after 3 failures, or, a recap or chapters, after one try of the local model or 3 timeouts of the cloud model: attempts 0 = too long, 1 = failed, 3 = no answer in time; at = the time of the skip). Failing and skipped rows are deleted 30 days after at, waiting rows never by age. tag = the AI call's tag, item = an id its pipeline chooses ('' = the whole tag), at = UTC '2006-01-02T15:04:05Z'.
 CREATE TABLE IF NOT EXISTS ai_local_state (
     kind     TEXT NOT NULL CHECK (kind IN ('waiting', 'failing', 'skipped')),
     tag      TEXT NOT NULL,

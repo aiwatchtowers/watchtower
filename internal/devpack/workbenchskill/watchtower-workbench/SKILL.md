@@ -1,7 +1,7 @@
 ---
 name: watchtower-workbench
 description: Use in a folder bound to a Watchtower workbench (the watchtower-workbench MCP server is connected) — to set the workbench up, whenever you start work on a target or a group, whenever you need the owner's answer, decision, check or review, and when you finish a session. Keeps the Watchtower board, asks and comments in step with the work.
-x-watchtower-pack: v32
+x-watchtower-pack: v33
 ---
 
 # Watchtower Workbench
@@ -17,7 +17,7 @@ At session start a hook prints the brief: act on answered asks and new owner com
 - `workbench_info` / `workbench_board` / `get_target` — the workbench (`folders`, counts), its target tree with ids, one target with history and images.
 - `update_workbench` / `add_workbench_source` / `remove_workbench_source` — description, sources.
 - `create_targets` — many targets, all or nothing.
-- `update_target` — status (`todo`, `in_progress`, `in_review` (the work is being reviewed), `blocked`, `done`, `dismissed`), the fields, `branch`/`pr` (`""` clears), `folder` (as in `create_targets`), images, `parent_id`, `column`.
+- `update_target` — status (`todo`, `in_progress`, `in_review` (the work is being reviewed), `blocked` (name the step, see `Tool reference`), `done`, `dismissed`), the fields, `branch`/`pr` (`""` clears), `folder` (as in `create_targets`), images, `parent_id`, `column`.
 - `list_comments` / `add_comment` / `resolve_comment` — comments and replies.
 - `ask_owner` — a review (`kind: review`, `doc_path`), a check (`kind: check`, `checklist`), a decision (`kind: question`, `questions`), or a decision that needs a document (`kind: review`, `doc_path`, `doc_type: other` and `questions`); `level` (`quick` or `full`).
 - `get_ask` / `list_asks` / `withdraw_ask` — your asks.
@@ -84,7 +84,7 @@ Anything beyond a Chat question is an `ask_owner` call — never terminal text, 
 
 - **When to ask:** a design, spec or plan before you build on it (`kind: review`, `doc_path`, `doc_type: design | spec | plan | other`, else refused; an independent reviewer reads a spec or plan first and the owner's comments come from the reviewer's findings); a decision with no sensible default (`kind: question`); a decision whose context does not fit the 2000-character summary (a `.md` file as a review with `doc_type: other` and `questions`); a manual check you cannot run (`kind: check`).
 - **Design, spec, plan** — in that order, the next only after the one before is approved; `ask_owner` refuses the wrong order.
-- **What not to ask:** what has a sensible default (a branch name, whether to run the tests, whether to commit) — state it and go on; what you can find out — run the command, read the file; what is answered; progress reports and "shall I continue?".
+- **What not to ask:** what has a sensible default (a branch name, whether to run the tests or commit) — state it and go on; what you can find out — run the command, read the file; what is answered; progress reports and "shall I continue?".
 - **Collect decisions:** up to 4 questions in one ask. Add a related decision to an open ask as its revision: `previous_ask_id` = the open ask, `questions` = its questions plus the new one (up to 4), `changes` — the open ask is withdrawn as superseded; a `hint` in the result warns of a series.
 - **Review loop:** `ask_owner` may return `spec_review: "author_loop"`: wait for the line `Spec review of ask #N, round R: K findings…`, read section `Design, spec and plan reviews`, call `get_spec_review N`, fix or disagree (never disagree to save work), file a re-round with `previous_ask_id`, `changes` and `review_replies`. Outside a loop, after every revision of a document under review, file a new round (`previous_ask_id`, `changes`): the owner sees it as it was when you asked.
 - **After filing**, keep working on what does not need the answer. If nothing can proceed, end the turn — do not wait or poll. Waiting for the owner is an open ask, not a status: never `in_review` for it, `blocked` only when nothing on the target can proceed.
@@ -114,7 +114,7 @@ A Stop hook lists branch drift after every turn: fix the board before you finish
 
 ## Your replies
 
-Your replies render as Markdown. Put the gist (outcome or next step) in **bold**: one phrase or sentence per message, never whole paragraphs, and no bold headings.
+Put the gist (outcome or next step) in **bold**: one phrase or sentence per message, never whole paragraphs, and no bold headings.
 
 ## Rules
 

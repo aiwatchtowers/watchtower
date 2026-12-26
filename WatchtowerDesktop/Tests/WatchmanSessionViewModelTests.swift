@@ -102,6 +102,46 @@ final class WatchmanSessionViewModelTests: XCTestCase {
         return try JSONDecoder().decode(WatchmanProgress.self, from: json)
     }
 
+    // MARK: - A notice's task (#1397)
+
+    /// The task may be newer than the Progress on screen: its detail opens once a fresh one has it.
+    func testANoticeOpensItsTaskOnceItIsRead() async throws {
+        let recorder = Recorder()
+        recorder.progress = [.success(try progress(target: 4))]
+        let model = model(Reads([.success(snapshot())]), recorder)
+        await model.load()
+        let opened = await model.reveal(task: 6)
+        XCTAssertTrue(opened)
+        XCTAssertEqual(model.route, .task(6))
+        model.back()
+        let gone = await model.reveal(task: 99)
+        XCTAssertFalse(gone, "a task the goal no longer has is the Board's")
+        XCTAssertEqual(model.route, .status)
+    }
+
+    /// The old Progress has the task, not what holds it: a detail with no question is no answer to the notice.
+    func testANoticeWhoseTaskCannotBeReadIsTheBoards() async throws {
+        let recorder = Recorder()
+        recorder.progress = [.success(try progress(target: 4)), .failure(.init(line: "busy"))]
+        let model = model(Reads([.success(snapshot())]), recorder)
+        await model.load()
+        await model.readProgress()
+        let opened = await model.reveal(task: 6)
+        XCTAssertFalse(opened)
+    }
+
+    /// The owner went on while it was read: his row stands.
+    func testANoticeDoesNotTakeTheOwnersRowAway() async throws {
+        let recorder = Recorder()
+        recorder.progress = [.success(try progress(target: 4))]
+        let model = model(Reads([.success(snapshot())]), recorder)
+        await model.load()
+        recorder.during = { _ = model.open(.criterion(1)) }
+        let settled = await model.reveal(task: 6)
+        XCTAssertTrue(settled, "the Board does not take his row away either")
+        XCTAssertEqual(model.route, .criterion(1))
+    }
+
     private func model(
         _ reads: Reads,
         _ recorder: Recorder,
@@ -169,7 +209,8 @@ final class WatchmanSessionViewModelTests: XCTestCase {
         let (model, _, _) = try await ready(progress: .success(progress))
         XCTAssertEqual(model.liveLine, WatchmanSessionCopy.liveLine("writing the plan"))
         XCTAssertEqual(model.tasks.map(\.targetID), [5], "the root is no task")
-        XCTAssertEqual(WatchmanSessionCopy.plan(merged: model.progress?.merged, tasks: model.progress?.tasks), "Plan · 0/1 ›")
+        let plan = WatchmanPanelPlan(tasks: model.tasks)
+        XCTAssertEqual(WatchmanSessionCopy.tasksCount(merged: plan.merged.count, total: plan.total), "0 of 1 tasks")
     }
 
     // MARK: - Read from the database
@@ -417,9 +458,10 @@ final class WatchmanSessionViewModelTests: XCTestCase {
         XCTAssertEqual(model.progress?.timeline.first?.ref, .criterion(1))
         model.closeProgress()
         XCTAssertFalse(model.showsProgress)
-        // The Plan header reads as the way in too (spec §6, "from the bar or Plan ›").
-        XCTAssertEqual(WatchmanSessionCopy.plan(merged: model.progress?.merged, tasks: model.progress?.tasks), "Plan · 1/2 ›")
-        XCTAssertEqual(WatchmanSessionCopy.plan(merged: nil, tasks: nil), "Plan ›")
+        // The task bar is a way in (spec 2026-12-25, part 2); its count is Progress's own.
+        let plan = WatchmanPanelPlan(tasks: model.tasks)
+        XCTAssertEqual(plan.merged.count, model.progress?.merged)
+        XCTAssertEqual(WatchmanSessionCopy.tasksCount(merged: plan.merged.count, total: plan.total), "1 of 2 tasks")
     }
 
     // MARK: - Failures under the view
@@ -434,6 +476,39 @@ final class WatchmanSessionViewModelTests: XCTestCase {
         await model.readProgress()
         XCTAssertNil(model.progressError, "a good read clears the error")
         XCTAssertNil(model.liveLine, "an empty Now shows nothing")
+    }
+
+    /// A read already under way may hold the state from before a press on a blocked task: another one follows it (#1397).
+    func testRereadAfterAPressIsAFreshRead() async throws {
+        let (model, _, recorder) = try await ready()
+        let before = recorder.progressReads
+        var reread: Task<String?, Never>?
+        recorder.during = {
+            reread = Task { await model.rereadProgress() }
+            await Task.yield()
+        }
+        await model.readProgress()
+        let line = try await XCTUnwrap(reread).value
+        XCTAssertNil(line)
+        XCTAssertEqual(recorder.progressReads, before + 2)
+    }
+
+    /// A held goal without tasks opens like a task, and its detail stays when it is held no more: it says how the
+    /// press ended (#1397).
+    func testHeldGoalOpensAsATask() async throws {
+        let held = try JSONDecoder().decode(WatchmanProgress.self, from: Data("""
+            {"target_id":4,"met":0,"total":3,"merged":0,"tasks":0,"running":0,"rounds_today":0,"decisions":0,
+            "corrections":0,"items":[],"timeline":[],"block":{"row":4,"needs_owner":true,"lines":["Sign in."],
+            "buttons":["done","cant"]}}
+            """.utf8))
+        let (model, _, recorder) = try await ready(progress: .success(held))
+        XCTAssertEqual(model.heldGoal?.title, "Ship the cache layer")
+        XCTAssertEqual(model.task(4)?.block?.lines, ["Sign in."])
+        model.open(.task(4))
+        recorder.progress = [try .success(progress())]
+        await model.readProgress()
+        XCTAssertNil(model.heldGoal)
+        XCTAssertEqual(model.route, .task(4))
     }
 
     func testFirstProgressReadFailsShowsTheLine() async throws {

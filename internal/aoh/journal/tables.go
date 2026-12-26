@@ -807,6 +807,15 @@ var Tables = map[string]TableSpec{
 			"workbench_folder_id", // workbench folder
 			"branch",              // workbench branch
 			"pr",                  // workbench pull request
+			"blocked_who",         // workbench block: who can unblock the task
+			"blocked_on",          // workbench block: the target it waits for
+			"blocked_step",        // workbench block: the step that unblocks it
+			"blocked_why",         // workbench block: why
+			"blocked_until",       // workbench block: when to look again
+			"blocked_at",          // workbench block: when it was stored
+			"blocked_asked_at",    // workbench block: when Watchman asked the agent
+			"needs_owner_at",      // workbench block: since when it needs the owner
+			"needs_owner_text",    // workbench block: the notification's text
 		},
 		Fill: map[string]string{
 			"project_id":          "NULL",

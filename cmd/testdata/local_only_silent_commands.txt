@@ -310,10 +310,23 @@ watch list
 watch remove
 watchman arm
 watchman backtest
+watchman block ask
+watchman block cant
+watchman block done
+watchman block go-on
+watchman block keep
+watchman block send
+watchman block show
+watchman block unblock
 watchman disarm
 watchman goal draft
 watchman goal get
 watchman goal set
+watchman guard allow
+watchman guard deny
+watchman guard push-check
+watchman guard retry
+watchman guard show
 watchman instruct
 watchman learn
 watchman limits add

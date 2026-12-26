@@ -149,6 +149,25 @@ func waitPermissionDecision(ctx context.Context, stdin io.Reader, stderr io.Writ
 		return "", err
 	}
 	summary, clipped := permissionSummary(in.ToolName, in.ToolInput)
+	// The owner said yes to this very call and the guard hook has just let it
+	// run: he is not asked again (WATCHMAN-01).
+	prompt := db.PermissionRequest{TerminalSessionID: row.ID, WorkbenchID: workbenchID, ToolName: in.ToolName, Summary: summary, SummaryClipped: clipped}
+	allowed, err := database.AnswerPromptByOwnersPass(prompt, ownersPassKeys(in.ToolName, in.Cwd, in.ToolInput), at)
+	if err != nil {
+		return "", err
+	}
+	if !allowed {
+		// So is a call Watchman has just allowed: nobody judges it twice.
+		allowed, err = database.AnswerPromptByWatchmansPass(prompt, guardKey(in.ToolName, in.Cwd, in.ToolInput),
+			func() (bool, error) { return stillWatchmans(database, row.ID, in) }, at)
+		if err != nil {
+			fmt.Fprintf(stderr, "watchtower: Watchman's yes does not answer this prompt: %s\n", hookErrorText(err))
+			allowed = false
+		}
+	}
+	if allowed {
+		return permissionAllowOutput, nil
+	}
 	id, err := database.OpenPermissionRequest(row.ID, workbenchID, in.SessionID, in.ToolName,
 		summary, clipped, at, db.AgentOrder{})
 	if err != nil {

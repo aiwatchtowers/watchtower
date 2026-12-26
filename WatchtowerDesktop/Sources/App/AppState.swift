@@ -214,8 +214,7 @@ final class AppState {
     /// Same pattern for "generate chapters" runs (Recap tab).
     let transcriptChaptersCenter = TranscriptChaptersCenter()
 
-    /// Same pattern for "Retry recap" runs.
-    let transcriptRecapCenter = TranscriptRecapCenter()
+    let transcriptRecapCenter = TranscriptRecapCenter() // same pattern for "Retry recap" runs
 
     /// Same pattern for a recording's Private toggle and Export runs.
     let recordingActionsCenter = RecordingActionsCenter()
@@ -1854,6 +1853,7 @@ final class AppState {
         reports.agentState = { [weak agentStates] id in agentStates?.displayStatuses[id]?.state }
         vm.sessionReports = reports
         vm.watchman = watchmanCenter
+        vm.onWorkStarted = { [weak watchmanCenter] in watchmanCenter?.blocks.started(task: $0) }
         vm.sessionCleanup = SessionCleanupCenter.forWorkbenches(runner: cliRunner, terminals: terminalCenter)
         workbenchesViewModel?.stop()
         workbenchesViewModel = vm

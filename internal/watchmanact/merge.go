@@ -319,9 +319,9 @@ func (t *Twin) handleMerge(parent context.Context, it db.WatchmanItem) {
 
 // unfinishedBesidesMine counts the umbrella target's leaves not done or
 // dismissed, other than the ones this item's merge closes itself (the
-// session's in-progress and in-review leaves): any other leaf — another
-// lane's in review, a blocked one, one waiting on an ask — keeps the
-// umbrella out of main.
+// session's leaves mergeCloses names): any other leaf — another lane's in
+// review, a blocked or held one, one waiting on an ask — keeps the umbrella
+// out of main.
 func (j *job) unfinishedBesidesMine(ctx context.Context, p mergePlace) (int, error) {
 	leaves, err := j.t.d.DB.WatchmanUnfinishedLeaves(p.umbrellaTarget)
 	if err != nil {
@@ -334,7 +334,7 @@ func (j *job) unfinishedBesidesMine(ctx context.Context, p mergePlace) (int, err
 			return 0, err
 		}
 		for _, l := range own {
-			if l.Status == "in_progress" || l.Status == "in_review" {
+			if mergeCloses(l) {
 				mine[l.ID] = true
 			}
 		}
@@ -1815,7 +1815,7 @@ func (t *Twin) landingColumn(workbenchID int64, into string) (string, error) {
 }
 
 // sessionLeafMoves are the moves of the leaves the session of item it worked on
-// branch that are still in progress or in review (none without a session).
+// branch that its merge closes (mergeCloses; none without a session).
 func (t *Twin) sessionLeafMoves(ctx context.Context, it db.WatchmanItem, branch, into string) ([]leafMove, error) {
 	if it.SessionID == 0 {
 		return nil, nil
@@ -1830,11 +1830,18 @@ func (t *Twin) sessionLeafMoves(ctx context.Context, it db.WatchmanItem, branch,
 	}
 	var moves []leafMove
 	for _, l := range leaves {
-		if l.Status == "in_progress" || l.Status == "in_review" {
+		if mergeCloses(l) {
 			moves = append(moves, leafMove{id: int64(l.ID), from: l.Status, column: column})
 		}
 	}
 	return moves, nil
+}
+
+// mergeCloses reports whether the merge of a session's work closes its leaf l:
+// one in progress or in review that nothing holds (a blocked task's step is
+// still to be taken).
+func mergeCloses(l db.Target) bool {
+	return !l.Held && (l.Status == "in_progress" || l.Status == "in_review")
 }
 
 // doneColumn is name when it resolves to a done column of the board, else ""

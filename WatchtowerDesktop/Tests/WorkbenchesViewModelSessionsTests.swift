@@ -698,6 +698,7 @@ final class WorkbenchesViewModelSessionsTests: XCTestCase {
         let p = try await workbenchWithFolder()
         let target = try await pool.write { try TestDatabase.insertWorkbenchTarget($0, projectID: p) }
         let vm = makeVM()
+        vm.onWorkStarted = { _ in XCTFail("nobody works on it") }
         await vm.reload()
 
         try await pool.write { db in
@@ -706,21 +707,23 @@ final class WorkbenchesViewModelSessionsTests: XCTestCase {
                 BEGIN SELECT RAISE(ABORT, 'insert refused'); END
                 """)
         }
-        await vm.workOn(targetID: target, targetText: "Feature", projectID: p)
+        let notCreated = await vm.tryWorkOn(targetID: target, targetText: "Feature", projectID: p)
         try await pool.write { try $0.execute(sql: "DROP TRIGGER temp.refuse_session_insert") }
         let error = try XCTUnwrap(vm.sessionErrors[p])
         XCTAssertTrue(error.hasPrefix("Could not create a terminal session"), error)
+        XCTAssertEqual(notCreated, error, "Watchman's notice says it too")
         let afterFailedCreate = try await status(target)
         XCTAssertEqual(afterFailedCreate, "todo", "a failed create")
         XCTAssertTrue(launches.isEmpty)
 
         try FileManager.default.removeItem(atPath: acme)
-        await vm.workOn(targetID: target, targetText: "Feature", projectID: p)
+        let refused = await vm.tryWorkOn(targetID: target, targetText: "Feature", projectID: p)
         let stored = try await rows(p)
         let row = try XCTUnwrap(stored.first { $0.targetID == target })
         guard case .unavailable? = center.states[row.id] else {
             return XCTFail("got \(String(describing: center.states[row.id]))")
         }
+        XCTAssertNotNil(refused)
         let afterRefusedLaunch = try await status(target)
         XCTAssertEqual(afterRefusedLaunch, "todo", "a refused launch")
         XCTAssertNil(vm.boardReloads[p])

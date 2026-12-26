@@ -425,6 +425,9 @@ final class WorkbenchesViewModel {
     /// A target the Board of that workbench opens once it is on screen
     /// (`showTargetOnBoard`); the Board takes it (`takeBoardFocus`).
     var boardFocus: [Int64: Int64] = [:]
+    /// By session: the task its Watchman panel opens once it is on screen
+    /// (`revealTask`); the view takes it (`takeWatchmanTask`).
+    var watchmanTasks: [Int64: Int64] = [:]
     /// Bumped per workbench after a board write made here outside the Board's
     /// own view model (Work on It's status, board #499): the Board reloads at
     /// once instead of at its next poll.
@@ -645,6 +648,10 @@ final class WorkbenchesViewModel {
     /// The owner changed something in a project (a comment, a status): the
     /// notification policy must not report it back (Task 18).
     var onOwnerWrite: ((Int64, WorkbenchSubject) -> Void)?
+    /// A session of the target runs now, however it was started
+    /// (`TerminalCenter.onRowRunning`): Watchman's notice that nobody works
+    /// on it goes.
+    @ObservationIgnored var onWorkStarted: ((_ target: Int64) -> Void)?
     /// Where Work on It's status write goes (`targets.work_on`), set by
     /// AppState; nil: the write fails with the daemon's sentence.
     @ObservationIgnored var tower: (any TowerSending)?
@@ -921,6 +928,9 @@ final class WorkbenchesViewModel {
             asks.folderCLI = cli
         }
         codeFiles.onAutomationRecipesChanged = { [weak self] in self?.automationRecipesChanged(workbenchID: $0) }
+        terminalCenter?.onRowRunning = { [weak self] row in
+            if let target = row.targetID { self?.onWorkStarted?(target) }
+        }
         terminalCenter?.onSessionExit = { [weak self] id, code, closedByApp in
             self?.sessionExited(id, code: code, closedByApp: closedByApp)
         }
@@ -1176,7 +1186,8 @@ final class WorkbenchesViewModel {
     }
 
     /// The board, Watchman and Changes branches switch at once (each takes
-    /// its own, later ticket); a terminal one reads first and uses `ticket`.
+    /// its own, later ticket); a terminal or task one reads first and uses
+    /// `ticket`.
     private func showPane(of route: WorkbenchRoute, ticket: Int) -> Task<Void, Never>? {
         switch route.pane {
         case .board:
@@ -1188,6 +1199,10 @@ final class WorkbenchesViewModel {
             // lands on the Board with Project setup over it, at Watchman.
             layout.show(.board)
             openProjectSetup(projectID: route.projectID, section: .watchman)
+        case .task:
+            let projectID = route.projectID
+            guard let taskID = route.subjectID else { return showPane(of: .init(projectID: projectID, pane: .board), ticket: ticket) }
+            return Task { await revealTask(taskID, projectID: projectID, ticket: ticket) }
         case .terminal:
             let projectID = route.projectID
             let sessionID = route.subjectID
@@ -1223,6 +1238,34 @@ final class WorkbenchesViewModel {
         terminalCenter?.focus(sessionID)
         terminalCenter?.requestKeyboardFocus(sessionID)
     }
+
+    /// A task that needs the owner (#1397), where he settles it: its detail
+    /// in the Watchman panel of the session Watchman has over it now, else
+    /// the Board with it open. Starts no agent (`revealTerminal`).
+    private func revealTask(_ taskID: Int64, projectID: Int64, ticket: Int) async {
+        var session: Int64?
+        do {
+            session = try await dbPool.read { try WatchmanArmingQueries.session($0, showing: taskID) }
+        } catch {
+            // The Board shows the task all the same.
+            NSLog("WorkbenchesViewModel: finding the session of task %lld: %@", taskID, error.localizedDescription)
+        }
+        guard isLatestSwitch(ticket, projectID: projectID) else { return }
+        closePageScreen(projectID: projectID)
+        guard let session else {
+            showTargetOnBoard(taskID, projectID: projectID)
+            return
+        }
+        watchmanTasks[session] = taskID
+        await revealTerminal(projectID: projectID, sessionID: session, ticket: ticket)
+        guard !layout(projectID: projectID).visiblePanes.contains(.sessionWatchman(session)) else { return }
+        // Its panel did not open (the sessions were not read, a later press won): a later visit must not jump there.
+        if watchmanTasks[session] == taskID { watchmanTasks[session] = nil }
+        if isLatestSwitch(ticket, projectID: projectID) { showTargetOnBoard(taskID, projectID: projectID) }
+    }
+
+    /// The Watchman view of `sessionID` takes the task it should open, once.
+    func takeWatchmanTask(sessionID: Int64) -> Int64? { watchmanTasks.removeValue(forKey: sessionID) }
 
     /// `sessionID` (a session notice's click, board #312) puts that session
     /// of the workbench on screen: a live one the way a panel row click does,

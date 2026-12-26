@@ -140,7 +140,7 @@ func TestUpdateTarget_HiddenStatusRefused(t *testing.T) {
 	seedColumns(t, fx.d, fx.a, "in_review", "blocked")
 	want := map[string]string{
 		"in_review": "in_review is turned off on this board — go straight to done once the review passes",
-		"blocked":   "blocked is turned off on this board — leave it in_progress; the open ask already shows the owner what waits",
+		"blocked":   "blocked is turned off on this board — leave it in_progress and send the `blocked` field with it: who can unblock it, the step and why; the owner's panel shows the step",
 	}
 	for status, label := range map[string]string{"in_review": "In Review", "blocked": "Blocked"} {
 		msg := columnRefusal(t, reg, fx.a, fmt.Sprintf(`{"target_id":%d,"status":%q,"reason":"r"}`, fx.aTarget, status))

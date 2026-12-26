@@ -9,11 +9,12 @@ final class WorkbenchNotificationPolicyTests: XCTestCase {
         questions: [Policy.Question] = [],
         targets: [Int64: Policy.TargetState] = [:],
         asks: [Int64: Policy.OpenAsk] = [:],
+        needs: [Int64: Policy.OwnerNeed] = [:],
         ownerTouched: Set<WorkbenchSubject> = []
     ) -> Policy.Snapshot {
         Policy.Snapshot(
             projectID: 1, projectName: "acme", lastAgentCommentID: last, questions: questions,
-            targets: targets, ownerTouched: ownerTouched, openAsks: asks
+            targets: targets, ownerTouched: ownerTouched, openAsks: asks, needsOwner: needs
         )
     }
 
@@ -30,11 +31,12 @@ final class WorkbenchNotificationPolicyTests: XCTestCase {
             targets: [Int64: Policy.TargetState] = [:],
             asks: [Int64: Policy.OpenAsk] = [:],
             lastActionID: Int64 = 0,
-            actions: [Policy.PendingAction] = []
+            actions: [Policy.PendingAction] = [],
+            needs: [Int64: Policy.OwnerNeed] = [:]
         ) -> Policy.Snapshot {
             Policy.Snapshot(projectID: 1, projectName: "acme", lastAgentCommentID: last, questions: questions,
                             targets: targets, ownerTouched: [], openAsks: asks, lastActionID: lastActionID,
-                            pendingActions: actions)
+                            pendingActions: actions, needsOwner: needs)
         }
         let question = Policy.Question(id: 5, targetID: 10, targetTitle: "Ship the acme importer",
                                        body: "Which queue should retry?")
@@ -48,7 +50,11 @@ final class WorkbenchNotificationPolicyTests: XCTestCase {
              snap(asks: [3: .init(title: "Pick a launch date", kind: .question),
                          4: .init(title: "Review the acme diff", sessionID: 9, kind: .review)])),
             (snap(lastActionID: 2),
-             snap(lastActionID: 3, actions: [.init(id: 3, tool: "send_slack_message", summary: "Post the acme recap")]))
+             snap(lastActionID: 3, actions: [.init(id: 3, tool: "send_slack_message", summary: "Post the acme recap")])),
+            (snap(targets: [1: .init(title: "Ship the acme importer", status: "blocked")],
+                  needs: [1: .init(since: "2026-12-25T10:00:00Z", question: "Which queue?")]),
+             snap(targets: [1: .init(title: "Ship the acme importer", status: "blocked")],
+                  needs: [1: .init(since: "2026-12-25T11:00:00Z", question: "Which queue?")]))
         ]
     }()
 
@@ -197,6 +203,69 @@ final class WorkbenchNotificationPolicyTests: XCTestCase {
         XCTAssertEqual(notices.first?.title, "3 proposals await your approval")
         XCTAssertEqual(notices.first?.kind, .actionAwaitsApproval)
         XCTAssertEqual(notices.first?.route.pane, .board)
+    }
+
+    // MARK: a task that needs the owner (#1397)
+
+    private func needing(_ needs: [Int64: Policy.OwnerNeed]) -> Policy.Snapshot {
+        snapshot(targets: needs.keys.reduce(into: [:]) { $0[$1] = .init(title: "Task \($1)", status: "blocked") }, needs: needs)
+    }
+
+    func testATaskThatNeedsTheOwnerNotifies() throws {
+        let need = Policy.OwnerNeed(since: "2026-12-25T10:00:00Z", question: "Delete trial-export?")
+        let notices = Policy.decide(previous: snapshot(), current: needing([7: need]))
+        XCTAssertEqual(notices.map(\.kind), [.taskNeedsYou])
+        let notice = try XCTUnwrap(notices.first)
+        XCTAssertEqual("\(notice.title) \(notice.body)", "Task 7 needs you: Delete trial-export?")
+        XCTAssertEqual(notice.route, WorkbenchRoute(projectID: 1, pane: .task, subjectID: 7))
+        XCTAssertTrue(Policy.decide(previous: needing([7: need]), current: needing([7: need])).isEmpty)
+
+        let again = Policy.OwnerNeed(since: "2026-12-25T11:00:00Z", question: "Delete trial-export?")
+        let second = try XCTUnwrap(Policy.decide(previous: needing([7: need]), current: needing([7: again])).first)
+        XCTAssertNotEqual(second.identifier, notice.identifier, "the phone drops a repeated key")
+    }
+
+    /// The daemon stamps every block it finds after the update: none of those is news.
+    func testABlockFromBeforeTheUpdateIsSeenWithoutANotice() {
+        let old = Policy.OwnerNeed(since: "2026-12-25T10:00:00Z", question: "The agent did not say what it needs.", isOld: true)
+        XCTAssertTrue(Policy.decide(previous: snapshot(), current: needing([1: old, 2: old, 3: old])).isEmpty)
+        let new = Policy.OwnerNeed(since: "2026-12-25T11:00:00Z", question: "Sign in.")
+        XCTAssertEqual(Policy.decide(previous: needing([1: old]), current: needing([1: new])).count, 1)
+    }
+
+    func testThreeTasksThatNeedTheOwnerCoalesce() {
+        let need = Policy.OwnerNeed(since: "2026-12-25T10:00:00Z", question: "Sign in.")
+        XCTAssertEqual(Policy.decide(previous: snapshot(), current: needing([1: need, 2: need])).count, 2)
+        let three = Policy.decide(previous: snapshot(), current: needing([1: need, 2: need, 3: need]))
+        XCTAssertEqual(three.map(\.title), ["3 tasks need you"])
+        XCTAssertEqual(three.first?.route, WorkbenchRoute(projectID: 1, pane: .board))
+    }
+
+    /// The agent's text can neither hide characters nor turn the notice around, and is cut as an agent's question is.
+    func testTheQuestionShowsItsHiddenCharactersAndIsCut() {
+        let need = Policy.OwnerNeed(since: "2026-12-25T10:00:00Z", question: "Delete a\u{202E}b? " + String(repeating: "x", count: 300))
+        let current = snapshot(targets: [1: .init(title: "Trial\u{200B} run", status: "blocked")], needs: [1: need])
+        let notice = Policy.decide(previous: snapshot(), current: current).first
+        XCTAssertEqual(notice?.title, #"Trial\u{200B} run needs you:"#)
+        XCTAssertEqual(notice?.body.hasPrefix(#"Delete a\u{202E}b? xxx"#), true)
+        XCTAssertEqual(notice?.body.count, 200)
+    }
+
+    /// A long name does not push the sentence out of the banner.
+    func testALongTaskNameIsCutBeforeTheWords() {
+        let current = snapshot(targets: [1: .init(title: String(repeating: "Export ", count: 28), status: "blocked")],
+                               needs: [1: .init(since: "2026-12-25T10:00:00Z", question: "Sign in.")])
+        let title = Policy.decide(previous: snapshot(), current: current).first?.title
+        XCTAssertEqual(title?.count, 60 + "… needs you:".count)
+        XCTAssertEqual(title?.hasSuffix("… needs you:"), true)
+    }
+
+    /// A snapshot saved before this kind existed: a new block that already waits is still told.
+    func testASnapshotFromBeforeTheKindDecodes() throws {
+        var json = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(snapshot(last: 3))) as? [String: Any])
+        json.removeValue(forKey: "needsOwner")
+        let old = try JSONDecoder().decode(Policy.Snapshot.self, from: JSONSerialization.data(withJSONObject: json))
+        XCTAssertEqual(Policy.decide(previous: old, current: needing([1: .init(since: "2026-12-25T10:00:00Z", question: "Sign in.")])).count, 1)
     }
 
     // MARK: owner asks (spec 2026-10-03 Part 8)

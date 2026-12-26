@@ -14,7 +14,7 @@ With the default methodology (the `watchtower-flow` preset), a written plan beco
 
 Statuses are To Do, In Progress, In Review, Blocked, Done and Dismissed. The agent files targets itself. With the default methodology it files a new one in the group of targets on the same topic, creating the group if needed.
 
-You can also talk to the agent in a target's comment thread. Agents use comments for a blocker or a done summary; what they need from you arrives as an [ask](asks.md).
+You can talk to the agent in a target's comments. What an agent needs from you arrives as an [ask](asks.md); a Blocked target shows [what it waits for](../watchman-blocked.md).
 
 **Archive.** A done or dismissed target leaves the board once it has been closed longer than the workbench's setting, 14 days by default. A feature leaves only when everything under it is closed and the last of it closed that long ago. Nothing is deleted, and a feature's task counter keeps counting archived tasks.
 
