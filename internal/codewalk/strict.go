@@ -13,8 +13,6 @@ import (
 	"strings"
 	"syscall"
 
-	"golang.org/x/text/unicode/norm"
-
 	"watchtower/internal/gitbin"
 )
 
@@ -39,7 +37,9 @@ const maxLinks = 40
 
 // StrictFiles is Files with no fallback: ErrGit or ErrFolderIgnored ends
 // it. It lists no path through a link, no hidden name (in any letter case)
-// and nothing in a nested repository. Checks go through root.
+// and nothing in a nested repository. Checks go through root. Names come from
+// the folder at root's path: the caller compares it with root (os.SameFile)
+// before and after the call and drops the result if they differ.
 func StrictFiles(ctx context.Context, root *os.Root) iter.Seq2[File, error] {
 	return strictFiles(ctx, root, gitbin.Locate)
 }
@@ -78,9 +78,11 @@ func strictFiles(ctx context.Context, root *os.Root, locateGit func() (string, b
 
 // StrictResolve is the listed file that rel names, links resolved: its real
 // path relative to root, with "/". Errors: ErrOutside, ErrNotListed, ErrGit,
-// ErrFolderIgnored, fs.ErrNotExist, and OpenText's ErrSkipped for what is
-// not a text file (a directory, a pipe, a binary or too large file); any
-// other error is a failed read. Another spelling of a listed path (letter case) is not listed.
+// ErrFolderIgnored, fs.ErrNotExist, and ErrSkipped for a path that is not
+// ignored but is no text file (a folder of listed files, a binary or too
+// large file); any other error is a failed read. Another spelling of a
+// listed path (letter case, Unicode normalisation) is not listed. The caller
+// compares the folder at root's path with root as for StrictFiles.
 func StrictResolve(ctx context.Context, root *os.Root, rel string) (string, error) {
 	return strictResolve(ctx, root, rel, gitbin.Locate)
 }
@@ -90,10 +92,15 @@ func strictResolve(ctx context.Context, root *os.Root, rel string, locateGit fun
 	if err != nil {
 		return "", err
 	}
-	if _, err := newStrictSet(root).check(realRel); err != nil {
+	s := newStrictSet(root)
+	if err := s.checkWay(realRel); err != nil {
 		return "", err
 	}
+	// Before the content: an ignored file must not answer that it is binary.
 	if err := checkMember(ctx, root, realRel, locateGit); err != nil {
+		return "", err
+	}
+	if _, err := s.check(realRel); err != nil {
 		return "", err
 	}
 	return realRel, nil
@@ -151,10 +158,7 @@ func newStrictSet(root *os.Root) *strictSet {
 // check is the text file at rel, reached through no link, no hidden name
 // and no nested repository.
 func (s *strictSet) check(rel string) (File, error) {
-	if hasHiddenName(rel) {
-		return File{}, ErrNotListed
-	}
-	if err := s.checkDir(path.Dir(rel)); err != nil {
+	if err := s.checkWay(rel); err != nil {
 		return File{}, err
 	}
 	f, opened, err := OpenText(s.root, rel)
@@ -170,6 +174,14 @@ func (s *strictSet) check(rel string) (File, error) {
 		return File{}, ErrNotListed // rel is a link
 	}
 	return File{Rel: rel, Size: opened.Size()}, nil
+}
+
+// checkWay refuses rel for its names or a folder on its way.
+func (s *strictSet) checkWay(rel string) error {
+	if hasHiddenName(rel) {
+		return ErrNotListed
+	}
+	return s.checkDir(path.Dir(rel))
 }
 
 // checkDir refuses a folder below root that is, or is under, a link or
@@ -268,15 +280,24 @@ func strictGitNames(ctx context.Context, bin, dir string) ([]string, error) {
 	if len(names) > 0 {
 		return names, nil
 	}
-	folder, _ := checkIgnoreInput(nil)
-	ignored, err := gitCheckIgnore(ctx, bin, dir, folder)
+	ignored, err := folderIgnored(ctx, bin, dir)
 	if err != nil {
-		return nil, strictGitError(ctx, err)
+		return nil, err
 	}
-	if len(ignored) > 0 {
+	if ignored {
 		return nil, ErrFolderIgnored
 	}
 	return nil, nil
+}
+
+// folderIgnored reports whether the repository ignores the folder itself.
+func folderIgnored(ctx context.Context, bin, dir string) (bool, error) {
+	folder, _ := checkIgnoreInput(nil)
+	ignored, err := gitCheckIgnore(ctx, bin, dir, folder)
+	if err != nil {
+		return false, strictGitError(ctx, err)
+	}
+	return len(ignored) > 0, nil
 }
 
 // strictGitError is ErrGit with its cause, or ctx's error when that is what
@@ -295,59 +316,76 @@ func checkMember(ctx context.Context, root *os.Root, rel string, locateGit func(
 	if err != nil {
 		return err
 	}
-	if bin == "" {
-		return checkSpelling(root, rel, func(name, onDisk string) bool { return name == onDisk })
+	onDisk, err := spelledAsOnDisk(root, rel)
+	if err != nil {
+		return err
 	}
-	pathspec := ":(literal)" + rel
-	names, err := gitListFiles(ctx, bin, w.realRoot, pathspec)
+	if bin == "" {
+		if !onDisk {
+			return ErrNotListed
+		}
+		return nil
+	}
+	// Asked for one path, git repeats an untracked file's folders as the
+	// question spells them, and in another spelling may miss the rule that
+	// ignores them. Such a path must be in the whole list, which git builds
+	// from the disk's names; a tracked name may differ from the disk's.
+	if !onDisk {
+		names, err := strictGitNames(ctx, bin, w.realRoot)
+		if err != nil {
+			return err
+		}
+		return checkNamed(names, rel)
+	}
+	names, err := gitListFiles(ctx, bin, w.realRoot, ":(literal)"+rel)
 	if err != nil {
 		return strictGitError(ctx, err)
 	}
-	if !slices.Contains(names, rel) {
-		// The list itself may be refused, with a better reason.
+	refused := checkNamed(names, rel)
+	if !errors.Is(refused, ErrNotListed) {
+		return refused
+	}
+	// The whole folder may be refused, which is the better reason.
+	ignored, err := folderIgnored(ctx, bin, w.realRoot)
+	if err != nil {
+		return err
+	}
+	if ignored {
 		if _, err := strictGitNames(ctx, bin, w.realRoot); err != nil {
 			return err
 		}
-		return ErrNotListed
 	}
-	// For an untracked file git repeats the folders as the pathspec spells
-	// them, and may then miss the ignore rule of a folder in another letter
-	// case. The disk's spelling decides; only a tracked name may differ.
-	misspelled := checkSpelling(root, rel, sameComposed)
-	if misspelled == nil {
-		return nil
-	}
-	tracked, err := gitLsFiles(ctx, bin, w.realRoot, "--cached", "--", pathspec)
-	if err != nil {
-		return strictGitError(ctx, err)
-	}
-	if slices.Contains(tracked, rel) {
-		return nil
-	}
-	return misspelled
+	return refused
 }
 
-// sameComposed compares names in one Unicode normalisation: git on macOS
-// prints a decomposed name of the disk composed.
-func sameComposed(name, onDisk string) bool {
-	return norm.NFC.String(name) == norm.NFC.String(onDisk)
+// checkNamed is nil when names holds rel, ErrSkipped when it only holds
+// files under rel, and ErrNotListed otherwise.
+func checkNamed(names []string, rel string) error {
+	if slices.Contains(names, rel) {
+		return nil
+	}
+	if slices.ContainsFunc(names, func(name string) bool { return strings.HasPrefix(name, rel+"/") }) {
+		return ErrSkipped
+	}
+	return ErrNotListed
 }
 
-// checkSpelling refuses rel unless each folder on its way holds a name that
-// is the same as the next component.
-func checkSpelling(root *os.Root, rel string, same func(name, onDisk string) bool) error {
+// spelledAsOnDisk reports whether each folder on rel's way holds the next
+// component byte for byte: a disk may find a name in another letter case or
+// Unicode normalisation too.
+func spelledAsOnDisk(root *os.Root, rel string) (bool, error) {
 	dir := "."
 	for name := range strings.SplitSeq(rel, "/") {
 		names, err := readNames(root, dir)
 		if err != nil {
-			return err
+			return false, err
 		}
-		if !slices.ContainsFunc(names, func(onDisk string) bool { return same(name, onDisk) }) {
-			return ErrNotListed
+		if !slices.Contains(names, name) {
+			return false, nil
 		}
 		dir = path.Join(dir, name)
 	}
-	return nil
+	return true, nil
 }
 
 func readNames(root *os.Root, dir string) ([]string, error) {

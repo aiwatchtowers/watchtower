@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -428,6 +429,20 @@ func TestStrictAgree(t *testing.T) {
 		}
 		agree(t, repo, both, append([]string{"debug.log", "dist/new.js", ".git/config"}, never...))
 	})
+	t.Run("repository that does not compose names", func(t *testing.T) {
+		repo := t.TempDir()
+		git := gitInit(t, repo)
+		git("config", "core.precomposeunicode", "false")
+		const hidden = "se\u0301cret"
+		fill(t, repo)
+		write(t, repo, ".gitignore", []byte("*.log\ndist/\n"+hidden+"/\n"))
+		write(t, repo, hidden+"/key.txt", []byte("key\n"))
+		git("add", "-f", "dist/kept.js")
+		agree(t, repo, append([]string{decomposed}, both...), append([]string{hidden + "/key.txt"}, never...))
+		if got, err := StrictResolve(context.Background(), openRoot(t, repo), "s\u00e9cret/key.txt"); err == nil {
+			t.Errorf("the other spelling of an ignored file: StrictResolve = %q", got)
+		}
+	})
 	t.Run("no repository", func(t *testing.T) {
 		plain := plainDir(t)
 		fill(t, plain)
@@ -435,31 +450,71 @@ func TestStrictAgree(t *testing.T) {
 	})
 }
 
+// hangingGit is a git stub that hangs in a process group of its own, running
+// body; it answers the filter listing (exit 1: no filter driver configured).
+// started yields its pid, also its group's id, and gone is closed when no
+// process of the group is left. The cleanup kills the group and waits for it.
+func hangingGit(t *testing.T, body string) (stub func() (string, bool), started <-chan int, gone <-chan struct{}) {
+	t.Helper()
+	fifo := filepath.Join(t.TempDir(), "alive")
+	mkfifo(t, fifo)
+	// Every process of the group holds the pipe's write end as fd 9.
+	stub = gitStub(t, `case "$*" in *--get-regexp*) exit 1;; esac
+if [ -z "$STUB_GROUP" ]; then STUB_GROUP=1 exec perl -e 'setpgrp(0, 0); exec @ARGV' "$0" "$@"; fi
+exec 9> '`+fifo+`'
+echo $$ >&9
+`+body+"\n")
+	pids, ended := make(chan int, 1), make(chan struct{})
+	var group atomic.Int64
+	go func() {
+		defer close(ended)
+		f, err := os.Open(fifo) // waits for the stub, or for the cleanup
+		if err != nil {
+			return
+		}
+		defer f.Close()
+		var pid int
+		if _, err := fmt.Fscanln(f, &pid); err != nil {
+			return
+		}
+		group.Store(int64(pid))
+		pids <- pid
+		_, _ = io.Copy(io.Discard, f)
+	}()
+	t.Cleanup(func() {
+		if w, err := os.OpenFile(fifo, os.O_RDWR, 0); err == nil {
+			w.Close() // releases a reader the stub never reached
+		}
+		if pid := int(group.Load()); pid > 0 {
+			_ = syscall.Kill(-pid, syscall.SIGKILL)
+		}
+		select {
+		case <-ended:
+		case <-time.After(5 * time.Second):
+			t.Error("a process of the git stub is still there")
+		}
+	})
+	return stub, pids, ended
+}
+
 // A cancelled call returns at once and leaves no git behind, also when
 // something git started still holds its output.
 func TestStrictFiles_CancelStopsGit(t *testing.T) {
-	for name, hang := range map[string]string{
-		"git hangs":          "echo $$ > '%s'; exec sleep 60\n",
-		"its output is held": "sleep 60 & echo $! > '%s'; wait\n",
+	for _, tc := range []struct {
+		name, body string
+		leftover   bool
+	}{
+		{"git hangs", "exec sleep 60", false},
+		{"its output is held", "sleep 60 & wait", true},
 	} {
-		t.Run(name, func(t *testing.T) {
+		t.Run(tc.name, func(t *testing.T) {
 			repo := t.TempDir()
 			write(t, repo, ".git/HEAD", []byte("ref: refs/heads/main\n"))
 			write(t, repo, "a.txt", []byte("a\n"))
-			fifo := filepath.Join(t.TempDir(), "pid")
-			mkfifo(t, fifo)
-			// Exit 1 for the filter listing: no filter driver configured.
-			stub := gitStub(t, `case "$*" in *--get-regexp*) exit 1;; esac`+"\n"+fmt.Sprintf(hang, fifo))
+			stub, started, gone := hangingGit(t, tc.body)
 			root := openRoot(t, repo)
-			// O_RDWR: neither end waits for the other to open.
-			pids, err := os.OpenFile(fifo, os.O_RDWR, 0)
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer pids.Close()
-
 			ctx, cancel := context.WithCancel(context.Background())
-			defer cancel()
+			t.Cleanup(cancel)
 			done := make(chan error, 1)
 			go func() {
 				var last error
@@ -468,22 +523,13 @@ func TestStrictFiles_CancelStopsGit(t *testing.T) {
 				}
 				done <- last
 			}()
-			started := make(chan int, 1)
-			go func() {
-				var pid int
-				if _, err := fmt.Fscanln(pids, &pid); err == nil {
-					started <- pid
-				}
-			}()
-			var pid int
 			select {
-			case pid = <-started:
+			case <-started:
 			case err := <-done:
 				t.Fatalf("ended before the stub hung: %v", err)
 			case <-time.After(20 * time.Second):
 				t.Fatal("the stub did not start")
 			}
-			t.Cleanup(func() { _ = syscall.Kill(pid, syscall.SIGKILL) })
 
 			cancel()
 			select {
@@ -494,12 +540,129 @@ func TestStrictFiles_CancelStopsGit(t *testing.T) {
 			case <-time.After(2 * time.Second):
 				t.Fatal("still running 2 s after the cancel")
 			}
-			if strings.HasPrefix(hang, "echo $$") {
-				if err := syscall.Kill(pid, 0); !errors.Is(err, syscall.ESRCH) {
-					t.Errorf("git is still there: kill(pid, 0) = %v", err)
-				}
+			if tc.leftover {
+				return // git's own child: the cleanup ends it
+			}
+			select {
+			case <-gone:
+			case <-time.After(2 * time.Second):
+				t.Error("git is still there after the call returned")
 			}
 		})
+	}
+}
+
+// One file may be asked for in either Unicode normalisation: the answer is
+// the list's, whatever core.precomposeunicode makes git print.
+func TestStrictResolve_OtherNormalisation(t *testing.T) {
+	const composed, decomposed = "s\u00e9cret", "se\u0301cret"
+	for _, precompose := range []string{"true", "false", "unset"} {
+		for _, onDisk := range []string{composed, decomposed} {
+			t.Run(fmt.Sprintf("%s, disk %+q", precompose, onDisk), func(t *testing.T) {
+				repo := t.TempDir()
+				git := gitInit(t, repo)
+				git("config", "core.precomposeunicode", "true")
+				if precompose == "unset" {
+					git("config", "--unset", "core.precomposeunicode")
+				} else {
+					git("config", "core.precomposeunicode", precompose)
+				}
+				write(t, repo, ".gitignore", []byte(onDisk+"/\n"))
+				write(t, repo, onDisk+"/key.txt", []byte("key\n"))
+				write(t, repo, onDisk+"-open/a.txt", []byte("a\n"))
+				root := openRoot(t, repo)
+				listed, err := strictList(root, gitbin.Locate)
+				if err != nil {
+					t.Fatal(err)
+				}
+				// git told to compose names may miss a decomposed rule: then
+				// the file is not ignored, for the list and for one path.
+				if (precompose != "true" || onDisk == composed) && slices.ContainsFunc(listed, func(p string) bool { return strings.HasSuffix(p, "/key.txt") }) {
+					t.Errorf("StrictFiles lists the ignored file: %+q", listed)
+				}
+				if len(listed) < 2 {
+					t.Errorf("StrictFiles = %+q, want .gitignore and the open folder's file", listed)
+				}
+				for _, dir := range []string{composed, decomposed} {
+					for _, rel := range []string{dir + "/key.txt", dir + "-open/a.txt"} {
+						got, err := StrictResolve(context.Background(), root, rel)
+						if slices.Contains(listed, rel) {
+							if got != rel || err != nil {
+								t.Errorf("listed %+q, but StrictResolve = %+q, %v", rel, got, err)
+							}
+						} else if err == nil {
+							t.Errorf("%+q is not listed, but StrictResolve = %+q", rel, got)
+						}
+					}
+				}
+			})
+		}
+	}
+}
+
+// The caller's pathspec settings do not reach git.
+func TestStrictResolve_InheritedPathspecSettings(t *testing.T) {
+	repo := t.TempDir()
+	gitInit(t, repo)
+	write(t, repo, "src/a.txt", []byte("a\n"))
+	root := openRoot(t, repo)
+	for _, name := range []string{"GIT_LITERAL_PATHSPECS", "GIT_GLOB_PATHSPECS", "GIT_NOGLOB_PATHSPECS", "GIT_ICASE_PATHSPECS"} {
+		t.Run(name, func(t *testing.T) {
+			t.Setenv(name, "1")
+			if got, err := StrictResolve(context.Background(), root, "src/a.txt"); got != "src/a.txt" || err != nil {
+				t.Errorf("StrictResolve(src/a.txt) = %q, %v", got, err)
+			}
+		})
+	}
+}
+
+// An ignored file is refused as ignored, not for its content.
+func TestStrictResolve_IgnoredBeforeContent(t *testing.T) {
+	repo := t.TempDir()
+	gitInit(t, repo)
+	write(t, repo, ".gitignore", []byte("*.log\n"))
+	write(t, repo, "bin.log", []byte{0})
+	write(t, repo, "big.log", bytes.Repeat([]byte("a"), MaxSearchBytes+1))
+	write(t, repo, "dir.log/a.txt", []byte("a\n"))
+	write(t, repo, "blob.bin", []byte{0})
+	root := openRoot(t, repo)
+	for rel, want := range map[string]error{"bin.log": ErrNotListed, "dir.log": ErrNotListed, "big.log": ErrNotListed, "blob.bin": ErrSkipped} {
+		if got, err := StrictResolve(context.Background(), root, rel); got != "" || !errors.Is(err, want) {
+			t.Errorf("StrictResolve(%q) = %q, %v; want %v", rel, got, err, want)
+		}
+	}
+}
+
+// A refused path does not cost a listing of the whole folder.
+func TestStrictResolve_RefusalListsOnePath(t *testing.T) {
+	bin, ok := gitbin.Locate()
+	if !ok {
+		t.Skip("no git")
+	}
+	repo := t.TempDir()
+	gitInit(t, repo)
+	write(t, repo, ".gitignore", []byte("*.log\n"))
+	write(t, repo, "a.log", []byte("a\n"))
+	calls := filepath.Join(t.TempDir(), "calls")
+	stub := gitStub(t, fmt.Sprintf("echo \"$*\" >> '%s'\nexec '%s' \"$@\"\n", calls, bin))
+	if _, err := strictResolve(context.Background(), openRoot(t, repo), "a.log", stub); !errors.Is(err, ErrNotListed) {
+		t.Fatalf("err = %v, want ErrNotListed", err)
+	}
+	log, err := os.ReadFile(calls)
+	if err != nil {
+		t.Fatal(err)
+	}
+	listings := 0
+	for line := range strings.Lines(string(log)) {
+		if strings.Contains(line, "ls-files") {
+			listings++
+			if !strings.Contains(line, ":(literal)a.log") {
+				t.Errorf("the whole folder was listed: git %s", line)
+			}
+		}
+	}
+	if listings != 1 {
+		t.Errorf("%d listings, want 1:\n%s", listings, log)
 	}
 }
 

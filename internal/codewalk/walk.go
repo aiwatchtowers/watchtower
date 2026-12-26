@@ -63,8 +63,9 @@ type File struct {
 }
 
 // ErrSkipped is the answer of Lookup and OpenText for a path that exists
-// but is not one the walk lists: a directory, a symlink leaving the folder, a binary file, a
-// file larger than MaxSearchBytes, or a path outside the folder.
+// but is not one the walk lists: a directory, a symlink leaving the folder,
+// a binary file, a file larger than MaxSearchBytes, or a path outside the
+// folder.
 var ErrSkipped = errors.New("not a listed file")
 
 // Files yields the folder's files. A yielded error ends the sequence: the
@@ -387,15 +388,16 @@ func skipUnreadable(d fs.DirEntry) error {
 }
 
 // repositoryEnv are the variables that would point git at a repository
-// other than the folder's; an inherited one is dropped (as in
-// internal/workbenchgit).
+// other than the folder's (as in internal/workbenchgit), and those that
+// change how it reads a pathspec; an inherited one is dropped.
 var repositoryEnv = []string{
 	"GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY",
 	"GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_NAMESPACE", "GIT_PREFIX",
+	"GIT_LITERAL_PATHSPECS", "GIT_GLOB_PATHSPECS", "GIT_NOGLOB_PATHSPECS", "GIT_ICASE_PATHSPECS",
 }
 
 // gitEnv is the environment git runs with: no inherited repository
-// variables, no optional locks, no prompts, C locale.
+// or pathspec variables, no optional locks, no prompts, C locale.
 func gitEnv() []string {
 	env := slices.DeleteFunc(os.Environ(), func(kv string) bool {
 		key, _, _ := strings.Cut(kv, "=")
