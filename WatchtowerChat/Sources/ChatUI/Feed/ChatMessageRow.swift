@@ -133,6 +133,8 @@ public struct ChatMessageRow: View {
     private func pieceView(_ piece: ChatReplyPiece) -> AnyView {
         let view = ChatPartRegistry.view(for: piece.part, context: context)
         return switch piece.kind {
+        case .bubble where style.stepsFirst:
+            AnyView(style.replyBubble(view).bottomUpBubble(row: ChatFeedLayout.rowID(message.id), piece: piece.id))
         case .bubble: style.replyBubble(view)
         case .page: view
         }
