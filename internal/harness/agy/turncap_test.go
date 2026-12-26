@@ -235,6 +235,10 @@ func TestAgyMaxTurns_CancelIsNoBudget(t *testing.T) {
 			f := newFakeAgy(t)
 			ctx := &ended{ctxFor(t), make(chan struct{}), tc.why}
 			end := sync.OnceFunc(func() { close(ctx.done) })
+			defer context.AfterFunc(ctx.Context, func() {
+				t.Error("the call did not end in time")
+				end()
+			})()
 			c := NewClient("", "x.db", f.cfg)
 			c.SetMaxTurns(1)
 			failed := make(chan error, 1)

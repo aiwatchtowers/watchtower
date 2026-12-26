@@ -330,9 +330,9 @@ func (o *opening) failed() bool {
 // the cancel reached it. The last response's text may have been shown by then:
 // its marker comes behind it. A refusal of the guard stays the failure, also
 // one behind the limit. A step that the kit refuses without the guard (a tool
-// without a name) ends the agent there too, but the failure is the limit: the
-// kit's error is then that of our cancel. The agent gets no other turn, so
-// nothing that the stopped one still sends can reach one.
+// without a name) ends the agent there too, but the failure is mostly the
+// limit: once we cancelled, the kit's error is that of our cancel. The agent
+// gets no other turn, so nothing that the stopped one still sends can reach one.
 func (a *agent) turn(ctx context.Context, r turnRequest, start time.Time, blocks []acpkit.ContentBlock, toolsAreAnAnswer bool, each func(ai.StreamChunk)) (string, turnResult, llmusage.Tokens, error) {
 	var got answer
 	limit, over := acpkit.TurnLimit{Max: r.maxTurns, Marker: turnMarker}, false
