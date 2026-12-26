@@ -41,11 +41,7 @@ public struct ChatRoutingAccessory: View {
                 .padding(.horizontal, ComposerMetrics.routingInset)
                 .padding(.bottom, ComposerMetrics.routingBottom)
             }
-            .task(id: model.composer.conversation.conversationID) { await model.conversationChanged() }
-            .onChange(of: isBusy) { _, busy in
-                if !busy { Task { await model.turnEnded() } }
-            }
-            .onAppActivation { Task { await model.activated() } }
+            .routingRefresh(model, isBusy: isBusy)
         }
     }
 
@@ -56,14 +52,22 @@ public struct ChatRoutingAccessory: View {
             if let missing = presentation.missingCapabilities { style.routingCaption(missing, warning: false) }
             if let line = presentation.builtinsNeedClaudeLine { style.routingCaption(line, warning: false) }
             if let preview = presentation.preview {
-                VStack(alignment: .leading, spacing: Spacing.small) {
-                    if let notice = presentation.nativeToolsNotice { style.routingCaption(notice, warning: true) }
-                    style.routingStatusCard(preview.copy, actionEnabled: !isBusy && reachable,
-                                            onAction: preview.state == .recovered ? { Task { await model.usePreferred() } } : nil)
-                }
+                Self.fallbackCard(preview, notice: presentation.nativeToolsNotice, model: model, style: style,
+                                  enabled: !isBusy && reachable)
             }
             if let error = model.catalog?.statusError { style.routingCaption(error, warning: true) }
             if let notice = model.notice { style.routingCaption(notice, warning: true) }
+        }
+    }
+
+    /// The fallback card under its claude.ai-tools notice, with **Use preferred** once the preferred provider is back.
+    static func fallbackCard(
+        _ preview: ProviderFallbackPreview, notice: String?, model: ChatRoutingModel, style: any ChatUIStyle, enabled: Bool
+    ) -> some View {
+        VStack(alignment: .leading, spacing: Spacing.small) {
+            if let notice { style.routingCaption(notice, warning: true) }
+            style.routingStatusCard(preview.copy, actionEnabled: enabled,
+                                    onAction: preview.state == .recovered ? { Task { await model.usePreferred() } } : nil)
         }
     }
 

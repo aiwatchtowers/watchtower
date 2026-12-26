@@ -188,6 +188,30 @@ public final class ChatRoutingModel {
         )
     }
 
+    /// The provider the saved chat's own routing asks for (automatic: the preferred one). A pick for the next turn is
+    /// not read: it says nothing about the last reply.
+    var askedProvider: String {
+        guard let saved = savedConversation else { return preferredProvider }
+        return resolved(Pick(saved.routing)).provider
+    }
+
+    /// The lines over the field where the model is picked in the title (the phone, #3691): only what is off, in the
+    /// accessory's order. Empty: nothing shows. A pinned choice alone is not off, and the fallback card names the
+    /// provider that answers, so neither adds a line.
+    var phoneLines: [ChatRoutingLine] {
+        guard let catalog, let presentation else { return [] }
+        let state = presentation.preview?.state
+        var lines: [ChatRoutingLine] = []
+        if let actual = presentation.actual, presentation.actualProvider != askedProvider,
+           state != .fallback, state != .recovered { lines.append(.actual(actual)) }
+        if let missing = presentation.missingCapabilities { lines.append(.missing(missing)) }
+        if let line = presentation.builtinsNeedClaudeLine { lines.append(.needsClaude(line)) }
+        if let state, state != .pinned { lines.append(.fallback) }
+        if let error = catalog.statusError { lines.append(.statusError(error)) }
+        if let notice { lines.append(.notice(notice)) }
+        return lines
+    }
+
     // MARK: - Picks
 
     public func pick(_ item: ChatRoutingMenuItem) {

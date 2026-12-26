@@ -1,5 +1,9 @@
-import ChatUI
+@testable import ChatUI
 import ChatWire
+import Observation
+import QuartzCore
+import SwiftUI
+import UIKit
 import WatchtowerKit
 import WatchtowerSync
 import XCTest
@@ -105,5 +109,102 @@ final class ChatRoutingPhoneTests: XCTestCase {
         try await poll({ (try? self.recorder.params(ChatManageParams.self).count) == 1 }, "chat_manage sent")
         XCTAssertEqual(try recorder.params(ChatManageParams.self).first?.op, .usePreferred)
         XCTAssertEqual(composer.routing, ChatRouting(mode: "auto"))
+    }
+
+    // MARK: - The composer's strip (#3691)
+
+    @Observable
+    final class Box {
+        var composer: ChatComposerModel
+        var routing: ChatRoutingModel?
+        var phase = ScenePhase.inactive
+
+        init(_ composer: ChatComposerModel) { self.composer = composer }
+    }
+
+    /// The composer as the conversation screen shows it, in the phone's style.
+    private struct Host: View {
+        let box: Box
+
+        var body: some View {
+            ChatComposerView(model: box.composer, field: ChatComposerFieldConfig(placeholder: "Message"), routing: box.routing)
+                .environment(\.chatUIStyle, PhoneChatStyle())
+                .environment(\.scenePhase, box.phase)
+        }
+    }
+
+    /// Chat `id` whose last reply came from `actual`; `running`: its turn runs.
+    private func feed(_ id: Int64, actual: String = "claude", running: Bool = false) -> ChatFeed {
+        ChatFeed(
+            conversation: ChatFeed.Conversation(id: id, title: "Plan", actualProvider: actual, actualModel: "sample-model",
+                                                lease: running ? ChatFeed.Lease(owner: "hub", turnID: "T") : nil),
+            messages: [ChatFixture.message(1, "user", "Hi")]
+        )
+    }
+
+    private func height(_ center: ChatsCenter, actual: String, routed: Bool) -> CGFloat {
+        let (conversation, composer) = center.conversation(ChatRoute(id: 7))
+        conversation.store.apply(.snapshot(feed(7, actual: actual)))
+        let box = Box(composer)
+        if routed { box.routing = center.routing(composer) }
+        return UIHostingController(rootView: Host(box: box)).sizeThatFits(in: CGSize(width: 390, height: 800)).height
+    }
+
+    func testStripTakesNoHeight() throws {
+        let center = ChatFixture.center(recorder, sleeper: sleeper)
+        center.setGate(ChatsGateModel(ChatFixture.inputs()))
+        center.apply(ChatsSnapshot(list: ChatList(conversations: [], models: models, routing: try routing())))
+        let plain = height(center, actual: "claude", routed: false)
+        XCTAssertGreaterThan(plain, 0)
+        XCTAssertEqual(height(center, actual: "claude", routed: true), plain, "no line, no strip and no gap")
+        XCTAssertGreaterThan(height(center, actual: "codex", routed: true), plain, "a line has its room")
+    }
+
+    /// The three refresh hooks run on the phone though no line shows: each calls the model once.
+    func testHooksRunWithoutLines() throws {
+        let center = ChatFixture.center(recorder, sleeper: sleeper)
+        center.setGate(ChatsGateModel(ChatFixture.inputs()))
+        center.apply(ChatsSnapshot(list: ChatList(conversations: [], models: models, routing: try routing())))
+        let (first, composer) = center.conversation(ChatRoute(id: 7))
+        first.store.apply(.snapshot(feed(7)))
+        let (second, otherComposer) = center.conversation(ChatRoute(id: 8))
+        second.store.apply(.snapshot(feed(8)))
+        let box = Box(composer)
+        var refreshes = 0
+        let model = ChatRoutingModel(client: first.client, composer: { box.composer }, onRefresh: { refreshes += 1 })
+        model.catalog = center.routing(composer).catalog
+        box.routing = model
+        XCTAssertEqual(model.phoneLines, [])
+
+        let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
+        let window = scene.map { UIWindow(windowScene: $0) } ?? UIWindow(frame: UIScreen.main.bounds)
+        window.rootViewController = UIHostingController(rootView: Host(box: box))
+        window.makeKeyAndVisible()
+        defer {
+            window.isHidden = true
+            window.rootViewController = nil
+        }
+        XCTAssertEqual(turns { refreshes }, 1, "the chat came on screen")
+
+        box.composer = otherComposer
+        XCTAssertEqual(turns { refreshes }, 2, "another chat")
+        second.store.apply(.snapshot(feed(8, running: true)))
+        XCTAssertEqual(turns { refreshes }, 2, "a turn's start does not refresh")
+        XCTAssertTrue(second.isTurnRunning)
+        second.store.apply(.snapshot(feed(8)))
+        XCTAssertEqual(turns { refreshes }, 3, "the turn's end")
+        box.phase = .active
+        XCTAssertEqual(turns { refreshes }, 4, "the app became active")
+        box.phase = .inactive
+        XCTAssertEqual(turns { refreshes }, 4, "leaving does not refresh")
+    }
+
+    /// `value` after the main run loop took a fixed number of turns, none of which waits: a second call would be seen.
+    private func turns(_ value: () -> Int) -> Int {
+        for _ in 0..<20 {
+            CATransaction.flush()
+            RunLoop.main.run(mode: .default, before: .distantPast)
+        }
+        return value()
     }
 }

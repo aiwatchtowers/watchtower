@@ -36,7 +36,8 @@ public struct ChatComposerView: View {
     /// The shell's attach button left of the field (the phone's + menu); nil: none.
     var attachButton: AnyView?
     /// The routing pill and its lines (`ChatRoutingAccessory`): under the field on the Mac, over it on the phone, with
-    /// the phone's project menu beside the pill. Nil: no routing accessory.
+    /// the phone's project menu beside the pill. With `ChatUIStyle.routingInTitle` only the lines, when something is
+    /// off. Nil: no routing accessory.
     var routing: ChatRoutingModel?
     /// Files from the paperclip's open panel, a drop or a pasted Finder file (the Mac); nil: no paperclip, no drop.
     var onAttachFiles: (([URL]) -> Void)?
@@ -97,7 +98,12 @@ public struct ChatComposerView: View {
                 }
             }
             // The phone's routing pill and project menu come first, as its chips did before the shared composer.
-            if ComposerMetrics.accessoryAboveField { accessorySlot }
+            if style.routingInTitle {
+                // In the stack only with a line: an empty child would still take its spacing.
+                if let routing, case let lines = routing.phoneLines, !lines.isEmpty { ChatRoutingLines(model: routing, lines: lines) }
+            } else if ComposerMetrics.accessoryAboveField {
+                accessorySlot
+            }
             if !model.quotes.isEmpty {
                 QuoteBatchView(
                     quotes: model.quotes,
@@ -118,13 +124,17 @@ public struct ChatComposerView: View {
                                    onRemove: { model.removeQueued($0) })
             }
             ChatComposerBar(status: status, input: input) {
-                if !ComposerMetrics.accessoryAboveField { accessorySlot }
+                if !ComposerMetrics.accessoryAboveField, !style.routingInTitle { accessorySlot }
             }
             if !ComposerMetrics.noticeAsStatus, let line = model.line {
                 Text(line).font(.caption).foregroundStyle(.secondary)
             }
         }
         .padding(ComposerMetrics.padding)
+        .background {
+            // The refresh runs with no line on screen too.
+            if style.routingInTitle, let routing { Color.clear.routingRefresh(routing, isBusy: routing.isBusy) }
+        }
         .accessibilityIdentifier("chat.composer")
     }
 

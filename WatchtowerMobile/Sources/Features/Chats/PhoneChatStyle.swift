@@ -55,6 +55,26 @@ struct PhoneChatStyle: ChatUIStyle {
     }
 }
 
+// MARK: - The composer
+
+extension PhoneChatStyle {
+    /// Model and project are in the chat's title.
+    var routingInTitle: Bool { true }
+
+    /// One round button: an arrow to send, a square to stop.
+    func sendStopButton(isStreaming: Bool, active: Bool, action: @escaping () -> Void) -> AnyView {
+        AnyView(
+            Button(action: action) {
+                Image(systemName: isStreaming ? "stop.fill" : "arrow.up")
+            }
+            .buttonStyle(ChatRoundButtonStyle())
+            .disabled(!active)
+            .accessibilityLabel(isStreaming ? ChatComposerModel.stopLabel : ChatComposerModel.sendLabel)
+            .accessibilityIdentifier(isStreaming ? "chat.composer.stop" : "chat.composer.send")
+        )
+    }
+}
+
 extension PhoneChatStyle {
     /// The approval card's header on every phone surface (the chat and the Inbox, mobile Inbox spec §12.5): the
     /// status beside the title while both fit on one line, under it otherwise, so a long title is never cut. In the chat
@@ -135,6 +155,28 @@ private struct ChatCardButtonLabel: View {
             .padding(.horizontal, Spacing.medium)
             .frame(minHeight: PhoneMetrics.minTouch - Spacing.regular)
             .background(isEnabled ? fill : Fill.card, in: RoundedRectangle(cornerRadius: Radius.row, style: .continuous))
+            .opacity(configuration.isPressed ? PhoneOpacity.pressed : 1)
+    }
+}
+
+/// The composer's round button: a symbol in an accent circle of the touch size, on the card fill when off.
+private struct ChatRoundButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        ChatRoundButtonLabel(configuration: configuration)
+    }
+}
+
+private struct ChatRoundButtonLabel: View {
+    let configuration: ButtonStyleConfiguration
+    @Environment(\.isEnabled) private var isEnabled
+
+    var body: some View {
+        configuration.label
+            .font(TypeScale.rowEmphasis)
+            .foregroundStyle(isEnabled ? Color.white : Color.secondary)
+            .frame(width: PhoneMetrics.minTouch, height: PhoneMetrics.minTouch)
+            .background(isEnabled ? PhoneTone.accent.color : Fill.card, in: Circle())
+            .contentShape(Circle())
             .opacity(configuration.isPressed ? PhoneOpacity.pressed : 1)
     }
 }
