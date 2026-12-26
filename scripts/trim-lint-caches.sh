@@ -5,17 +5,25 @@
 # up to gigabytes, and go itself drops only what was unused for five days.
 #
 # It removes cache entries (`<hash>-a` and `<hash>-d` in the two-hex-digit
-# folders; a `-d` is a directory for a cached executable) unused for over a day, by their own time, which go
-# refreshes when it uses them; everything else stays. A checkout with a
-# golangci-lint running in it is skipped until the next run. An interrupted run
-# leaves a valid cache: the next one goes on where it stopped.
+# folders; a `-d` is a directory for a cached executable) unused for over a
+# day, by their own time, which go refreshes when it uses them; everything else
+# stays. A checkout with a golangci-lint running in it is skipped until the next
+# run. An interrupted run leaves a valid cache: the next one goes on where it
+# stopped.
+#
+# It also removes the Swift builds (Watchtower*/.build and the phone's
+# DerivedData, gigabytes each, #3701) of worktrees nobody needs them in: the
+# work is merged, nothing is uncommitted, the worktree is not locked, no process
+# is in it, and the build itself was not touched for a day. The main checkout's
+# builds stay, and so does every build/ folder: it may hold a release.
 #
 # Usage: scripts/trim-lint-caches.sh [--dry-run]
-# macOS only: it finds the running lints with pgrep and lsof.
+# macOS only: it finds the running lints with pgrep and lsof. gh is optional:
+# without it a squash-merged worktree counts as not merged.
 set -euo pipefail
 
-# An automation's PATH may lack lsof's folder.
-PATH="$PATH:/usr/bin:/usr/sbin"
+# An automation's PATH may lack the folders of lsof and gh.
+PATH="$PATH:/usr/bin:/usr/sbin:/opt/homebrew/bin:/usr/local/bin"
 ROOT="$(cd "$(dirname "$0")/.." && pwd -P)"
 DRY_RUN=0
 case "${1:-}" in
@@ -112,6 +120,95 @@ while IFS= read -r checkout; do
     echo "trimmed $checkout: $before MB -> $after MB"
 done <<<"$checkouts"
 
-[ "$DRY_RUN" -eq 1 ] || echo "freed $freed MB"
-[ "$rc" -eq 0 ] || echo "trim-lint-caches: some entries could not be removed" >&2
+# --- Swift builds of merged worktrees ---
+
+worktrees=$(git -C "$ROOT" worktree list --porcelain)
+main_checkout=$(sed -n '1s/^worktree //p' <<<"$worktrees")
+locked=$(awk '/^worktree /{w = substr($0, 10)} /^locked/{print w}' <<<"$worktrees")
+
+# merged_prs: the last commit of each recently merged pull request; a squash
+# merge leaves no other trace of it. Asked once, and only when needed.
+prs_asked=0
+prs=""
+merged_prs() {
+    [ "$prs_asked" -eq 0 ] || return 0
+    prs_asked=1
+    prs=$(cd "$ROOT" && gh pr list --state merged --limit 300 --json headRefOid --jq '.[].headRefOid' 2>/dev/null) || {
+        prs=""
+        echo "GitHub did not answer: worktrees merged by a squash keep their builds this time"
+    }
+}
+
+# merged <worktree>: its commit is in main, in another feature/* branch (an
+# umbrella takes its tasks by a local merge), or is what a merged PR ended with.
+merged() {
+    local head own refs
+    head=$(git -C "$1" rev-parse HEAD) || return 1
+    own=$(git -C "$1" symbolic-ref -q HEAD || true)
+    refs=$(git -C "$1" for-each-ref --contains "$head" --format='%(refname)' \
+        refs/remotes/origin/main refs/heads/main refs/heads/feature/) || return 1
+    refs=$(grep -vxF -- "${own:-none}" <<<"$refs" || true)
+    [ -z "$refs" ] || return 0
+    merged_prs
+    grep -qxF -- "$head" <<<"$prs"
+}
+
+# occupied <worktree>: a process of this user works in it or names a path in it.
+# True as well when the processes cannot be listed.
+occupied() {
+    local cwds commands
+    cwds=$(LC_ALL=en_US.UTF-8 lsof -a -u "$(id -u)" -d cwd -Fn 2>/dev/null | sed -n 's/^n//p') || true
+    commands=$(ps -xww -o command=) || return 0
+    [ -n "$cwds" ] && [ -n "$commands" ] || return 0
+    awk -v w="$1" '$0 == w || index($0, w "/") == 1 {f = 1} END {exit !f}' <<<"$cwds" && return 0
+    awk -v w="$1" 'index($0, w "/") || index($0 " ", w " ") {f = 1} END {exit !f}' <<<"$commands"
+}
+
+# idle <build>: nothing in its two upper levels, where every build leaves a
+# trace, is younger than a day.
+idle() {
+    local fresh
+    fresh=$(find "$1" -maxdepth 2 -newer "$cutoff" -print -quit) && [ -z "$fresh" ]
+}
+
+while IFS= read -r checkout; do
+    [ "$checkout" != "$main_checkout" ] && [ -d "$checkout" ] || continue
+    gitdir=$(git -C "$checkout" rev-parse --absolute-git-dir 2>/dev/null) || continue
+    # A build is first moved here, out of the checkout, then removed: a run that
+    # stops half way never leaves half a build for the next one to trip over.
+    trash="$gitdir/trimmed-builds"
+    if [ "$DRY_RUN" -eq 0 ] && [ -d "$trash" ]; then rm -rf -- "$trash" || rc=1; fi
+
+    builds=()
+    for build in "$checkout"/Watchtower*/.build "$checkout"/WatchtowerMobile/DerivedData; do
+        [ -d "$build" ] && [ ! -L "$build" ] && [ ! -L "$(dirname "$build")" ] || continue
+        if idle "$build"; then builds+=("$build"); fi
+    done
+    [ "${#builds[@]}" -gt 0 ] || continue
+    ! grep -qxF -- "$checkout" <<<"$locked" || continue
+    changes=$(GIT_OPTIONAL_LOCKS=0 git -C "$checkout" status --porcelain 2>/dev/null) || continue
+    [ -z "$changes" ] && merged "$checkout" || continue
+    if occupied "$checkout"; then
+        echo "kept the builds of $checkout: a process is in it"
+        continue
+    fi
+    for build in "${builds[@]}"; do
+        size=$(size_mb "$build")
+        if [ "$DRY_RUN" -eq 1 ]; then
+            echo "$build: a build of $size MB to remove"
+            continue
+        fi
+        if mkdir -p "$trash" && mv -- "$build" "$trash/$(basename "$(dirname "$build")")-$(basename "$build")" &&
+            rm -rf -- "$trash"; then
+            freed=$((freed + size))
+            echo "removed $build: $size MB"
+        else
+            rc=1
+        fi
+    done
+done <<<"$checkouts"
+
+# du counts blocks shared with another build's copy in full.
+[ "$DRY_RUN" -eq 1 ] || echo "freed up to $freed MB"
+[ "$rc" -eq 0 ] || echo "trim-lint-caches: something could not be removed" >&2
 exit "$rc"

@@ -1,6 +1,7 @@
 #!/bin/bash
 # scripts/trim-lint-caches.sh removes the lint cache entries unused for over a
-# day in every checkout of the repository, except where a lint is running.
+# day in every checkout of the repository, except where a lint is running, and
+# the Swift builds of merged worktrees nobody uses.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
@@ -27,7 +28,10 @@ mkdir -p "$main/scripts" "$fixture/bin"
 cp "$ROOT/scripts/trim-lint-caches.sh" "$main/scripts/"
 g() { git -C "$main" -c user.name=t -c user.email=t@example.com -c maintenance.auto=false -c gc.auto=0 "$@"; }
 g init -q
-g commit -q --allow-empty -m init
+printf '.build/\nDerivedData/\nbuild/\n/.claude/\n' > "$main/.gitignore"
+g add -A
+g commit -q -m init
+g branch -M main
 g worktree add -q --detach "$inner"
 g worktree add -q --detach "$outer"
 
@@ -43,10 +47,28 @@ echo 4242
 STUB
 cat > "$fixture/bin/lsof" <<'STUB'
 #!/bin/bash
+case " $* " in
+*" -p "*) ;;
+*) # every process's folder, for the builds
+    [ "${PROC_CWD:-}" != broken ] || exit 1
+    printf 'p1\nfcwd\nn/\np2\nfcwd\nn%s\n' "${PROC_CWD:-/}"
+    exit 0
+    ;;
+esac
 [ "$LINT_CWD" != unknown ] || exit 1
 printf 'p4242\nfcwd\nn%s\n' "$LINT_CWD"
 STUB
-chmod +x "$fixture/bin/pgrep" "$fixture/bin/lsof"
+cat > "$fixture/bin/ps" <<'STUB'
+#!/bin/bash
+echo "/sbin/launchd"
+echo "${PROC_COMMAND:-}"
+STUB
+cat > "$fixture/bin/gh" <<'STUB'
+#!/bin/bash
+[ "${GH_HEADS:-}" != broken ] || exit 1
+echo "${GH_HEADS:-}"
+STUB
+chmod +x "$fixture"/bin/*
 trim() { PATH="$fixture/bin:$PATH" LINT_CWD="${LINT_CWD:-}" bash "$main/scripts/trim-lint-caches.sh" "$@"; }
 
 old() { touch -t 202001010000 "$@"; }
@@ -135,6 +157,132 @@ mv "$outer/.build/go-lint" "$fixture/elsewhere"
 ln -s "$fixture/elsewhere" "$outer/.build/go-lint"
 trim > /dev/null || note_fail "the trim beside a linked cache failed"
 [ -e "$fixture/elsewhere/0a/old-a" ] || note_fail "the trim followed a link"
+
+# --- Swift builds of merged worktrees ---
+
+# Worktrees named by what they are: in main, taken into an umbrella, merged by a
+# squash (only GitHub knows), not merged.
+tree() { g worktree add -q -b "$2" "$fixture/$1" main; }
+work() { git -C "$fixture/$1" -c user.name=t -c user.email=t@example.com commit -q --allow-empty -m "$1"; }
+tree in-main wt/in-main
+tree task wt/task
+work task
+g worktree add -q -b feature/umbrella "$fixture/umbrella" wt/task
+work umbrella
+tree squashed wt/squashed
+work squashed
+tree open feature/open
+work open
+squashed=$(git -C "$fixture/squashed" rev-parse HEAD)
+trees="in-main umbrella task squashed open"
+
+age() { find "$1" -exec touch -h -t 202001010000 {} +; }
+build_in() { # a day-old build of each kind, and a build/ folder
+    local d
+    for d in WatchtowerDesktop/.build WatchtowerKit/.build WatchtowerMobile/DerivedData build; do
+        mkdir -p "$1/$d/out/deep"
+        echo x > "$1/$d/out/deep/file"
+        age "$1/$d"
+    done
+}
+builds() { # how many builds a checkout still has
+    local n=0 d
+    for d in WatchtowerDesktop/.build WatchtowerKit/.build WatchtowerMobile/DerivedData; do
+        [ ! -e "$1/$d/out/deep/file" ] || n=$((n + 1))
+    done
+    echo "$n"
+}
+reseed() {
+    local t
+    for t in $trees; do build_in "$fixture/$t"; done
+    build_in "$main"
+}
+expect() { # expect <what> <tree=builds>...
+    local what=$1 pair
+    shift
+    for pair in "$@"; do
+        [ "$(builds "$fixture/${pair%=*}")" -eq "${pair#*=}" ] ||
+            note_fail "$what: ${pair%=*} has $(builds "$fixture/${pair%=*}") builds, not ${pair#*=}"
+    done
+}
+
+reseed
+GH_HEADS=$squashed trim --dry-run > "$fixture/out" || note_fail "the dry run over builds failed"
+expect "dry run" in-main=3 umbrella=3 task=3 squashed=3 open=3 main=3
+grep -qF "$fixture/task/WatchtowerKit/.build: a build of" "$fixture/out" || note_fail "the dry run does not name a build to remove"
+
+GH_HEADS=$squashed trim > /dev/null || note_fail "removing builds failed"
+expect "merged" in-main=0 umbrella=3 task=0 squashed=0 open=3 main=3
+for t in $trees; do
+    [ -e "$fixture/$t/build/out/deep/file" ] || note_fail "the build/ folder of $t was removed"
+    [ -z "$(git -C "$fixture/$t" status --porcelain)" ] || note_fail "$t is no longer clean"
+done
+[ -z "$(find "$main/.git/worktrees" -name trimmed-builds)" ] || note_fail "removed builds stayed in the git folder"
+
+# Without GitHub the squash-merged one waits, the others do not.
+reseed
+GH_HEADS=broken trim > /dev/null || note_fail "a silent GitHub failed the trim"
+expect "no GitHub" in-main=0 task=0 squashed=3 open=3
+
+# A build touched within the day stays, alone: also a new worktree's, which is
+# in main because it has no commit yet.
+reseed
+touch "$fixture/in-main/WatchtowerDesktop/.build/out"
+trim > /dev/null || note_fail "the trim beside a fresh build failed"
+expect "fresh build" in-main=1 task=0
+
+# Uncommitted work, a lock, a process inside or one that names the worktree.
+reseed
+echo x > "$fixture/in-main/new-file"
+trim > /dev/null || note_fail "the trim beside uncommitted work failed"
+expect "uncommitted work" in-main=3 task=0
+rm "$fixture/in-main/new-file"
+reseed
+g worktree lock "$fixture/in-main"
+trim > /dev/null || note_fail "the trim beside a lock failed"
+expect "locked" in-main=3 task=0
+g worktree unlock "$fixture/in-main"
+for cwd in "$fixture/in-main" "$fixture/in-main/WatchtowerKit"; do
+    reseed
+    PROC_CWD=$cwd trim > /dev/null || note_fail "the trim beside a process failed"
+    expect "process in $cwd" in-main=3 task=0
+done
+for command in "swift build --package-path $fixture/in-main/WatchtowerKit" "tool $fixture/in-main"; do
+    reseed
+    PROC_COMMAND=$command trim > /dev/null || note_fail "the trim beside a command failed"
+    expect "command $command" in-main=3 task=0
+done
+# A longer name that starts the same is another folder.
+reseed
+PROC_CWD="$fixture/in-main-2" trim > /dev/null || note_fail "the trim beside a similar name failed"
+expect "similar name" in-main=0
+# Processes that cannot be listed: nothing goes.
+reseed
+PROC_CWD=broken trim > /dev/null || note_fail "the trim without a process list failed"
+expect "no process list" in-main=3 task=3
+
+# A build that cannot be moved is reported, whole, and stops no other.
+reseed
+chmod 500 "$fixture/in-main/WatchtowerKit"
+status=0
+trim > /dev/null 2>&1 || status=$?
+chmod 700 "$fixture/in-main/WatchtowerKit"
+[ "$status" -eq 1 ] || note_fail "a build that stayed returned $status"
+expect "stuck build" in-main=1 task=0
+
+# What an interrupted run had already moved goes with the next one, whatever
+# became of the worktree since.
+left="$(git -C "$fixture/open" rev-parse --absolute-git-dir)/trimmed-builds"
+mkdir -p "$left/WatchtowerKit-.build/out"
+trim > /dev/null || note_fail "the trim after an interrupted one failed"
+[ ! -e "$left" ] || note_fail "an interrupted removal was not finished"
+
+# Links are never followed.
+reseed
+mv "$fixture/in-main/WatchtowerKit/.build" "$fixture/linked-build"
+ln -s "$fixture/linked-build" "$fixture/in-main/WatchtowerKit/.build"
+trim > /dev/null || note_fail "the trim beside a linked build failed"
+[ -e "$fixture/linked-build/out/deep/file" ] || note_fail "the trim followed a linked build"
 
 if [ "$FAILURES" -ne 0 ]; then
     echo "$FAILURES failure(s)"
