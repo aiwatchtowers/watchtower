@@ -1,5 +1,6 @@
 import XCTest
 import GRDB
+import SQLCipher
 import WatchtowerTestSupport
 @testable import WatchtowerCore
 
@@ -83,6 +84,36 @@ final class WorkbenchOwnerNoticePolicyTests: XCTestCase {
         }
     }
 
+    /// The snapshot runs every 30 s per workbench. Finding a rollup's cause
+    /// must stop at the nearest earlier row, not read the whole history for
+    /// each done target: the work grows with the board, not with its square.
+    /// Counted in SQLite VM steps, so the machine's load does not matter.
+    func testReadingTheActorsGrowsWithTheBoardNotItsSquare() throws {
+        func steps(targets count: Int) throws -> Int {
+            let queue = try TestDatabase.create()
+            return try queue.write { d in
+                let p = try TestDatabase.insertWorkbench(d)
+                for i in 0..<count {
+                    let id = try TestDatabase.insertWorkbenchTarget(d, projectID: p, text: "Task \(i)")
+                    try d.execute(sql: "UPDATE targets SET status = 'in_progress' WHERE id = ?", arguments: [id])
+                    try d.execute(sql: "UPDATE targets SET status = 'done', status_actor = 'system' WHERE id = ?", arguments: [id])
+                }
+                let counter = StepCounter()
+                sqlite3_progress_handler(d.sqliteConnection, 100, { context in
+                    if let context { Unmanaged<StepCounter>.fromOpaque(context).takeUnretainedValue().hundreds += 1 }
+                    return 0
+                }, Unmanaged.passUnretained(counter).toOpaque())
+                defer { sqlite3_progress_handler(d.sqliteConnection, 0, nil, nil) }
+                XCTAssertEqual(try WorkbenchQueries.newestStatusActors(d, projectID: p).count, count)
+                return counter.hundreds
+            }
+        }
+        let small = try steps(targets: 100)
+        let large = try steps(targets: 400)
+        XCTAssertGreaterThan(small, 0)
+        XCTAssertLessThan(large, small * 8, "4x the targets: linear is about 4x the steps, quadratic about 16x")
+    }
+
     func testOnlyTheNewestRowDecides() {
         XCTAssertFalse(WorkbenchOwnerNoticePolicy.shouldAnnounce(newestActor: "owner"))
         XCTAssertTrue(WorkbenchOwnerNoticePolicy.shouldAnnounce(newestActor: "agent"))
@@ -106,4 +137,8 @@ final class WorkbenchOwnerNoticePolicyTests: XCTestCase {
         let actors = try JSONDecoder().decode([String: String].self, from: Data(contentsOf: url))
         XCTAssertEqual(actors["owner"], WorkbenchOwnerNoticePolicy.ownerActor)
     }
+}
+
+private final class StepCounter {
+    var hundreds = 0
 }

@@ -109,7 +109,10 @@ extension WorkbenchQueries {
     /// with no row is absent. Relies on `targets_status_history_au` writing
     /// the child's row before the rollup trigger's (trigger creation order,
     /// migration 00143); the rollup tests in WorkbenchOwnerNoticePolicyTests
-    /// pin it.
+    /// pin it. The nearest row is read by walking the ids down and stopping
+    /// at the first match (`CROSS JOIN` keeps the history the outer table):
+    /// a `MAX` over the join read the whole earlier history per target, for
+    /// seconds on a big board, on every 30 s poll.
     package static func newestStatusActors(_ db: Database, projectID: Int64) throws -> [Int64: String] {
         var actors: [Int64: String] = [:]
         for row in try Row.fetchAll(db, sql: """
@@ -121,9 +124,10 @@ extension WorkbenchQueries {
               ON h.id = (SELECT MAX(h2.id) FROM target_status_history h2 WHERE h2.target_id = t.id)
             LEFT JOIN target_status_history o
               ON h.actor = 'system'
-             AND o.id = (SELECT MAX(o2.id) FROM target_status_history o2
-                         JOIN targets t2 ON t2.id = o2.target_id
-                         WHERE o2.id < h.id AND o2.actor != 'system' AND t2.project_id = t.project_id)
+             AND o.id = (SELECT o2.id FROM target_status_history o2
+                         CROSS JOIN targets t2 ON t2.id = o2.target_id
+                         WHERE o2.id < h.id AND o2.actor != 'system' AND t2.project_id = t.project_id
+                         ORDER BY o2.id DESC LIMIT 1)
             WHERE t.project_id = ? AND t.status = 'done'
             """, arguments: [projectID]) {
             actors[row["id"]] = row["actor"]
