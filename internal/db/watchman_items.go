@@ -218,7 +218,7 @@ func WatchmanPermissionText(tool, summary string) string {
 // QueueWatchmanWaitPoint queues it when its session is armed — for an ask,
 // one neither an automation run filed nor a session an automation started
 // (the scan's filter) — unless the wait point already has an item of any
-// kind; id is that item's then, inserted false. id 0 and nothing written
+// kind but a stall; id is that item's then, inserted false. id 0 and nothing written
 // when the wait point is not the twin's. The arming read and the insert are
 // two statements: a disarm between them leaves a queued item the twin does
 // not act on (WATCHMAN-04).
