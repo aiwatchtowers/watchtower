@@ -85,14 +85,18 @@ func SignalLabel(id, arg string) string {
 }
 
 // SignalCounts are a window's signal counts (owner_wait and spec_findings
-// are the coach's own metrics, not counts). Sessions is the denominator of
-// the rates (Per): the sessions with an event in the window the counters
-// read; FactsSessions those of them with the v2 facts, the only ones whose
-// denials and interrupts are measured. DeniedByVerb counts the denied shell
+// are the coach's own metrics, not counts). The first four are the
+// denominators of the rates (Per). Sessions: the sessions with an event in the
+// window the counters read; FactsSessions those of them with the v2 facts, the
+// only ones whose denials and interrupts are measured. An agent whose import
+// stores no compaction or no blocked call has none of its sessions in that
+// rate, for a missing event says nothing there: CompactionSessions are the
+// Sessions, DenialSessions the FactsSessions, of the agents that do
+// (harness.AnalyticsReport). DeniedByVerb counts the denied shell
 // calls by their verb's first word, DeniedByTool every denied call by its
 // tool: the two never mix, so a shell verb never reads as a tool.
 type SignalCounts struct {
-	Sessions, FactsSessions                                                                int
+	Sessions, FactsSessions, CompactionSessions, DenialSessions                            int
 	RepeatRuns, FailStreaks, SerialSubagents, Compactions, RepeatReads, Denied, Interrupts int
 	DeniedByVerb, DeniedByTool                                                             map[string]int
 }
@@ -101,6 +105,8 @@ type SignalCounts struct {
 func (c *SignalCounts) Add(o SignalCounts) {
 	c.Sessions += o.Sessions
 	c.FactsSessions += o.FactsSessions
+	c.CompactionSessions += o.CompactionSessions
+	c.DenialSessions += o.DenialSessions
 	c.RepeatRuns += o.RepeatRuns
 	c.FailStreaks += o.FailStreaks
 	c.SerialSubagents += o.SerialSubagents
@@ -122,11 +128,15 @@ func addCounts(dst, src map[string]int) map[string]int {
 	return dst
 }
 
-// Per is the number of sessions a signal's count is a rate over: the
-// sessions with the v2 facts for denied and interrupts, else every counted
-// session.
+// Per is the number of sessions a signal's count is a rate over, those that
+// measure it (SignalCounts): 0 means not measured, never a rate of 0.
 func (c SignalCounts) Per(id string) int {
-	if id == SignalDenied || id == SignalInterrupts {
+	switch id {
+	case SignalCompactions:
+		return c.CompactionSessions
+	case SignalDenied:
+		return c.DenialSessions
+	case SignalInterrupts:
 		return c.FactsSessions
 	}
 	return c.Sessions
@@ -177,6 +187,10 @@ func CountSignals(in HintInput, sessions []string) SignalCounts {
 			continue
 		}
 		c.Sessions++
+		compactions := reportRow(in.agentOf(sid)).CountsCompactions
+		if compactions {
+			c.CompactionSessions++
+		}
 		evs := in.Events[sid]
 		failed, _ := failStreaks(evs, inWindow)
 		for n := range maps.Values(failed) {
@@ -192,7 +206,7 @@ func CountSignals(in HintInput, sessions []string) SignalCounts {
 			ok := inWindow(at)
 			switch e.Kind {
 			case "compaction":
-				if ok {
+				if ok && compactions {
 					c.Compactions++
 				}
 			case "tool":
@@ -210,11 +224,25 @@ func CountSignals(in HintInput, sessions []string) SignalCounts {
 	}
 	c.FactsSessions = len(measured)
 	tr := Trouble(measured, cut, nil, in.Now)
+	for _, s := range measured {
+		if reportRow(s.Agent).CountsDenials {
+			c.DenialSessions++
+		}
+	}
 	for _, d := range tr.denials {
-		c.Denied += d.Count
-		c.DeniedByTool[d.Tool] += d.Count
+		n := 0
+		for _, s := range d.sessions {
+			if reportRow(s.agent).CountsDenials {
+				n += s.count
+			}
+		}
+		if n == 0 {
+			continue
+		}
+		c.Denied += n
+		c.DeniedByTool[d.Tool] += n
 		if f := strings.Fields(d.Target); d.Tool == "Bash" && len(f) > 0 {
-			c.DeniedByVerb[f[0]] += d.Count
+			c.DeniedByVerb[f[0]] += n
 		}
 	}
 	c.Interrupts = tr.Interrupts + tr.Rejections

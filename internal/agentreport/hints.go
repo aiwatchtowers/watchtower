@@ -12,7 +12,6 @@ import (
 	"watchtower/internal/agentlog"
 	"watchtower/internal/agentlogdb"
 	"watchtower/internal/db"
-	"watchtower/internal/harness"
 )
 
 // Hint thresholds (spec "Hints (rule-based)"); tune them here, not in the rules.
@@ -87,6 +86,10 @@ type Hint struct {
 	// empty on a hint no signal counts and when its signal counted nothing.
 	Signal string  `json:"signal,omitempty"`
 	Value  float64 `json:"value,omitempty"`
+	// Agents are the agents whose sessions the hint rests on (harness ids,
+	// never empty in Hints' result); the coach reads them, the JSON does not
+	// carry them.
+	Agents []string `json:"-"`
 	// rankUSD, when ranked, is the money the hint ranks by in place of
 	// EstimateUSD: the part in the period's window [Since, Now] (H6, H7
 	// count whole sessions) or over the period rather than a week (C4, C5).
@@ -110,7 +113,8 @@ type SessionView struct {
 // measured, which give the hints their Value (else Hints counts them).
 // Targets (with their status history) and Now give H1 the targets' windows,
 // as in Tasks. Context feeds C1–C3, Skills S1, Trouble T1–T3, Spend (the
-// spend walk keyed by session uuid, SpendBySession) C4–C5. Lang is the
+// spend walk keyed by session uuid, SpendBySession) C4–C5. Agents is the
+// agent of each session (one not in it ran the default agent). Lang is the
 // language of the sentences.
 type HintInput struct {
 	Lang     Lang
@@ -118,6 +122,7 @@ type HintInput struct {
 	Skills   SkillsReport
 	Trouble  TroubleReport
 	Sessions map[string]SessionView
+	Agents   map[string]string
 	Tasks    []TaskRow
 	Targets  []db.AgentReportTarget
 	Events   map[string][]agentlogdb.AgentReportEvent
@@ -138,9 +143,10 @@ type HintInput struct {
 // they rank by their part in the window.
 func Hints(in HintInput) []Hint {
 	sessions := hintSessions(in)
+	period := in.agentsOf(sessions)
 	var all []Hint
 	all = append(all, repeatedHeavy(in, sessions)...)
-	all = append(all, slowCheap(in)...)
+	all = append(all, slowCheap(in, sessions, period)...)
 	all = append(all, serialSubagents(in, sessions)...)
 	all = append(all, ownerShare(in, sessions)...)
 	all = append(all, failingLoops(in, sessions)...)
@@ -153,12 +159,15 @@ func Hints(in HintInput) []Hint {
 	all = append(all, cacheRewrites(in)...)
 	all = append(all, unusedSkills(in)...)
 	all = append(all, failedClasses(in)...)
-	all = append(all, deniedCalls(in)...)
+	all = append(all, deniedCalls(in, period)...)
 	all = append(all, interrupted(in)...)
 
 	out := slices.DeleteFunc(all, func(h Hint) bool { return h.EstimateMS <= 0 && h.EstimateUSD <= 0 && h.EstimateTokens <= 0 })
 	setValues(in, sessions, out)
 	for i := range out {
+		if out[i].Agents == nil {
+			out[i].Agents = in.hintAgents(out[i], period)
+		}
 		if n := len(out[i].Evidence); n > evidenceMax {
 			out[i].Evidence, out[i].MoreEvidence = out[i].Evidence[:evidenceMax], n-evidenceMax
 		}
@@ -402,13 +411,28 @@ func isCheap(e agentlogdb.AgentReportEvent) bool {
 }
 
 // H2: the timed read & search and git status/log/diff calls of the period
-// have a median above SlowCheapMedian.
-func slowCheap(in HintInput) []Hint {
+// have a median above SlowCheapMedian. One hint per agent, judged on its own
+// calls: each keeps its permissions in a place of its own.
+func slowCheap(in HintInput, sessions, period []string) []Hint {
+	byAgent := map[string][]string{}
+	for _, sid := range sessions {
+		byAgent[in.agentOf(sid)] = append(byAgent[in.agentOf(sid)], sid)
+	}
+	var out []Hint
+	for _, agent := range period {
+		out = append(out, slowCheapOf(in, agent, byAgent[agent], agentPrefix(period, agent))...)
+	}
+	return out
+}
+
+// slowCheapOf is H2 over one agent's sessions. The rules to copy are lines of
+// the default agent's settings, so only its hint has them.
+func slowCheapOf(in HintInput, agent string, sessions []string, prefix string) []Hint {
 	var durs []int64
 	count := map[string]int{}
 	total := map[string]int64{}
-	for _, evs := range in.Events {
-		for _, e := range evs {
+	for _, sid := range sessions {
+		for _, e := range in.Events[sid] {
 			if e.Kind != "tool" || e.DurationMS == nil || !isCheap(e) {
 				continue
 			}
@@ -434,18 +458,22 @@ func slowCheap(in HintInput) []Hint {
 	verbs := slices.SortedFunc(maps.Keys(count), func(a, b string) int {
 		return cmp.Or(cmp.Compare(count[b], count[a]), cmp.Compare(a, b))
 	})
-	l := in.Lang
-	h := Hint{ID: "H2", EstimateMS: (median - cheapBaseline.Milliseconds()) * int64(n), Action: l.f("h2.action"),
-		Fix: &Fix{Kind: FixCopyAllowRules}}
+	l, agents := in.Lang, []string{agent}
+	h := Hint{ID: "H2", EstimateMS: (median - cheapBaseline.Milliseconds()) * int64(n), Action: l.forAgents(agents, "h2.action"),
+		Agents: agents}
+	var rules []string
 	for _, v := range verbs {
 		h.Evidence = append(h.Evidence, Evidence{Kind: "command", Ref: v, Label: l.f("h2.label", l.count(count[v], "call"), l.dur(total[v]))})
-		h.Fix.Rules = append(h.Fix.Rules, allowRule(v))
+		rules = append(rules, allowRule(v))
 	}
-	h.Finding = l.f("h2.finding", l.count(n, "call"), l.sec(median))
+	if agent == defaultAgent {
+		h.Fix = &Fix{Kind: FixCopyAllowRules, Rules: rules}
+	}
+	h.Finding = prefix + l.forAgents(agents, "h2.finding", l.count(n, "call"), l.sec(median))
 	return []Hint{h}
 }
 
-// allowRule is the permissions.allow line for a verb: a tool (Read,
+// allowRule is the default agent's permissions.allow line for a verb: a tool (Read,
 // mcp__…) is its own name, a shell verb "Bash(<verb>:*)".
 func allowRule(v string) string {
 	if strings.HasPrefix(v, "mcp__") || (v != "" && v[0] >= 'A' && v[0] <= 'Z') {
@@ -631,7 +659,11 @@ func expensiveContext(in HintInput, sessions []string) []Hint {
 	// The costliest first: the list is cut to evidenceMax.
 	slices.SortStableFunc(all, func(a, b costly) int { return cmp.Compare(b.usd, a.usd) })
 	w := all[0]
-	h := Hint{ID: "H6", Action: l.f("h6.action"), Fix: &Fix{Kind: FixOpenSession, Ref: w.sid}}
+	sids := make([]string, len(all))
+	for i, c := range all {
+		sids[i] = c.sid
+	}
+	h := Hint{ID: "H6", Action: l.forAgents(in.agentsOf(sids), "h6.action"), Fix: &Fix{Kind: FixOpenSession, Ref: w.sid}}
 	h.ranked = true
 	for _, c := range all {
 		h.EstimateUSD += c.usd
@@ -702,7 +734,8 @@ func topModelOnSubagents(in HintInput, sessions []string) []Hint {
 		return nil
 	}
 	l := in.Lang
-	h := Hint{ID: "H7", EstimateUSD: subCost - repriced, rankUSD: inWindow, ranked: true, Action: l.f("h7.action"),
+	h := Hint{ID: "H7", EstimateUSD: subCost - repriced, rankUSD: inWindow, ranked: true,
+		Action: l.forAgents(in.agentsOf(slices.Collect(maps.Keys(bySession))), "h7.action"),
 		Finding: l.f("h7.finding", strings.Join(slices.Sorted(maps.Keys(models)), ", "), fmtUSD(subCost), int(subCost*100/spend),
 			fmtUSD(spend), next, fmtUSD(subCost-repriced))}
 	// The costliest sessions first: the list is cut to evidenceMax.
@@ -943,49 +976,36 @@ func moneyHint(in HintInput, id, variant string, of func(*DaySpend) (amount, sav
 // C4: code read through Bash (bash_read: cat, grep, sed and the like) cost
 // BashReadUSDMin+ a week; Read, Grep and Glob would save BashReadSaveShare of it.
 // The advice is the harness's of the larger share: each one's own way of
-// reading code (harness.AnalyticsReport.ShellReadText). When several read
-// through the shell, the finding is neutral (no one harness's tool as the
-// saver) and splits the saving between them, the larger first; the estimate
-// stays the total.
+// reading code (textVariant), the neutral wording for one no module registers.
+// When several read through the shell, the finding is neutral (no one harness's
+// tool as the saver) and splits the saving between them, the larger first; the
+// estimate stays the total.
 func bashReads(in HintInput) []Hint {
-	by := map[harness.ID]float64{}
+	by := map[string]float64{}
 	var total float64
 	for _, sid := range slices.Sorted(maps.Keys(in.Spend)) {
 		d := in.Spend[sid]
 		if d.period.bashRead > 0 {
-			by[harness.ID(cmp.Or(d.period.agent, string(harness.DefaultID)))] += d.period.bashRead
+			by[in.agentOf(sid)] += d.period.bashRead
 			total += d.period.bashRead
 		}
 	}
-	agents := slices.SortedFunc(maps.Keys(by), func(a, b harness.ID) int {
+	agents := slices.SortedFunc(maps.Keys(by), func(a, b string) int {
 		return cmp.Or(cmp.Compare(by[b], by[a]), cmp.Compare(a, b))
 	})
-	variant := ""
-	if len(agents) > 0 {
-		variant = reportRow(string(agents[0])).ShellReadText
-	}
-	hs := moneyHint(in, "C4", variant, func(d *DaySpend) (float64, float64) {
+	hs := moneyHint(in, "C4", textVariant("c4.action", agents[:min(len(agents), 1)]), func(d *DaySpend) (float64, float64) {
 		return d.period.bashRead, d.period.bashRead * BashReadSaveShare
 	}, BashReadUSDMin)
 	if len(hs) == 1 && len(agents) > 1 { // several harnesses: a neutral finding with each one's part
 		scale := weekScale(in)
 		parts := make([]string, len(agents))
 		for i, id := range agents {
-			parts[i] = harnessTag(id) + " " + fmtUSD(by[id]*BashReadSaveShare*scale)
+			parts[i] = AgentTag(id) + " " + fmtUSD(by[id]*BashReadSaveShare*scale)
 		}
 		hs[0].Finding = in.Lang.f("c4.finding.mixed", fmtUSD(total), fmtUSD(total*scale), fmtUSD(hs[0].EstimateUSD),
 			strings.Join(parts, ", "))
 	}
 	return hs
-}
-
-// harnessTag is the harness's short name; the id itself for one no module
-// registers.
-func harnessTag(id harness.ID) string {
-	if h, err := harness.Lookup(id); err == nil {
-		return h.Info().Tag
-	}
-	return string(id)
 }
 
 // C5: the cache written again after a pause (pause_5m, pause_1h) or a
@@ -1005,7 +1025,11 @@ func cacheRewrites(in HintInput) []Hint {
 	case !compaction:
 		variant = ".pause"
 	}
-	return moneyHint(in, "C5", variant, (*DaySpend).rewrites, RewriteUSDMin)
+	hs := moneyHint(in, "C5", variant, (*DaySpend).rewrites, RewriteUSDMin)
+	if len(hs) == 1 {
+		hs[0].Action = in.Lang.forAgents(in.hintAgents(hs[0], nil), "c5.action"+variant)
+	}
+	return hs
 }
 
 // S1: skills listed in the period's measured sessions and never used, once

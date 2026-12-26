@@ -23,9 +23,10 @@ import (
 func (module) AnalyticsRoots(harness.Env) []string { return nil }
 
 // AnalyticsReport: OpenCode talks to many vendors, and none of their cache
-// rules is known here.
+// rules is known here. The export import stores no compaction and no blocked
+// call.
 func (module) AnalyticsReport() harness.AnalyticsReport {
-	return harness.AnalyticsReport{ShellReadText: ".opencode", PauseKeepsCache: true, ListPriceModel: listPriceModel}
+	return harness.AnalyticsReport{TextVariant: ".opencode", PauseKeepsCache: true, ListPriceModel: listPriceModel}
 }
 
 // listedVendors are the providers that are the vendor itself, with how its

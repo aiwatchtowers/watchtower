@@ -203,10 +203,18 @@ type Analytics interface {
 
 // AnalyticsReport is an agent's row of the analytics report's rules.
 type AnalyticsReport struct {
-	// ShellReadText is the suffix of the report's "code read through the
-	// shell" texts (c4.action, c4.finding) that name the agent's own way of
-	// reading code.
-	ShellReadText string
+	// TextVariant is the suffix of the report's texts that name the agent's
+	// own files, commands and tools (h2.action, c4.action, ...). A text with
+	// no wording under it is given in its neutral one, never in another
+	// agent's; "" is the default agent's own wording.
+	TextVariant string
+	// CountsCompactions: the import stores the agent's context compactions,
+	// so none stored means none happened. Off, the agent's sessions are in
+	// no compaction rate: a missing event is unknown, not zero.
+	CountsCompactions bool
+	// CountsDenials: the same for calls that auto mode or a permission rule
+	// blocked (outcome denied).
+	CountsDenials bool
 	// PauseKeepsCache: the vendor keeps its prompt cache on rules of its
 	// own, so a write after a pause is no rewrite.
 	PauseKeepsCache bool
