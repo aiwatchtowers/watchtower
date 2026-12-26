@@ -53,14 +53,14 @@ An OpenCode session cannot be handed to Watchman today (`Caps.Unguarded`). Two t
 | `skill {id}` | `Skill` | |
 | `todowrite {todos}` | `TodoWrite` | off by default in OpenCode |
 | `patch {patchText}` | one `Edit` per file it names | see below; GPT models get it in place of `edit` and `write` |
-| `<server>_<tool>`, `codemode: true` | `mcp__<server>__<tool>` | see below; OpenCode's own `opencode_*`, `automation_*`, `browser*`, `generate_image`, `generate_video` and `classify` also come this way and are refused |
+| `<server>_<tool>`, `codemode: true` | `mcp__<server>__<tool>` | see below; OpenCode's own `opencode_*`, `automation_*`, `browser`, `browser_*`, `generate_image`, `generate_video` and `classify` also come this way and are refused |
 | `watchtower-workbench_<tool>`, `codemode: false` | `mcp__watchtower-workbench__<tool>` | our own server also works when the owner turned `execute` off. Another server the owner set to `codemode: false` looks like an unknown tool and is refused (P4) |
 | `execute {code}` | its own name, passes | see below |
 | anything else | unread, refused while armed | P4 |
 
-A relative `path` is resolved against the event's folder, never the hook process's, and a leading `~/` against the user's home, as OpenCode does. A missing, empty or non-string field, and a duplicate key, leave the call unread.
+A relative `path` is resolved against the event's folder, never the hook process's, and a leading `~/` against the user's home, as OpenCode does. A missing, empty or non-string field, a duplicate key, and a path or `workdir` in another place of the `machines` flag (`local:/x`, `gpu:~/x`), leave the call unread.
 
-**`patch`.** One call can add, update, move and delete several files, and their names are only in the text (`*** Add File:`, `*** Update File:`, `*** Move to:`, `*** Delete File:`). The module returns every file, both names of a move included. The guard judges each as an `Edit`, and one refusal refuses the call. A text with no file, or with a `***` line the reader does not know, leaves the call unread. Codex's `apply_patch` has the same gap today; it stays as it is (a separate target).
+**`patch`.** One call can add, update, move and delete several files, and their names are only in the text (`*** Add File:`, `*** Update File:`, `*** Move to:`, `*** Delete File:`). The module returns every file, both names of a move included. The guard judges each as an `Edit`, and a deleted file or the old name of a move also as an `rm` of it (`delete_outside`); one refusal refuses the call. A text with no file, or with a `***` line the reader does not know, leaves the call unread. Codex's `apply_patch` has the same gap today; it stays as it is (a separate target).
 
 **Server and tool name.** OpenCode joins them with `_`, and both may contain `_`. The split is after the first part that names a tracker server (the list the limits already have), else at the first `_`. So `my_linear_save_issue` is a tracker write, as `mcp__my_linear__save_issue` is for Claude Code. Rows that match a tool by its ending (Slack, Jira, mail) do not depend on the split.
 
@@ -127,7 +127,7 @@ The plugin's sign of life moves from `agent_cwd_at` to its own column, `terminal
 | `ClearTerminalAgentState` | a new conversation on the row | null |
 | the host's watch | each tick while this run's `guard-lost` file is there | null |
 
-`tool_guard` says that OpenCode took the plugin's hook before a tool. A plugin that loaded without it is alive but checks nothing, so it sets no mark, as today, and the watch treats it as silent.
+`tool_guard` says that OpenCode took the plugin's hook before a tool and its permission check, which alone sees a `fetch(…)`. A plugin that loaded without one of them is alive but checks nothing, so it sets no mark, as today, and the watch treats it as silent.
 
 Nobody else writes it. The writers of `agent_cwd_at` (`markAgentRunOn`, `SetTerminalAgentCwd`, state writes, clear) no longer touch the mark.
 

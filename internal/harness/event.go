@@ -32,7 +32,14 @@ type Event struct {
 	// Files are the files of one call that changes several (OpenCode's
 	// patch): the guard judges each one as a ToolName call with that
 	// file_path. nil for a call whose ToolInput names all it touches.
-	Files []string `json:"-"`
+	Files []FileChange `json:"-"`
+	// FlatTool is the agent's own name of an MCP tool when that name does not
+	// say where the server's ends (OpenCode's acme_notes_post): ToolName is
+	// then a guess, and an owner's limit is matched on both.
+	FlatTool string `json:"-"`
+	// RawInput is the call's input as the agent sent it when ToolInput is
+	// rebuilt from it, unknown fields left out (WholeInput).
+	RawInput json.RawMessage `json:"-"`
 	// ToolGuard: a HookPlugin agent's plugin says its pre-tool guard is
 	// registered in this run. Only such a hook is the plugin's heartbeat
 	// (db.RecordHookPluginHeartbeat); false for every other agent.
@@ -165,4 +172,21 @@ func DecodeEvent(raw []byte) (Event, error) {
 		return Event{}, err
 	}
 	return ev, nil
+}
+
+// FileChange is one file of a call that changes several.
+type FileChange struct {
+	Path string
+	// Delete: the file is gone after the call, deleted or moved away. The
+	// guard judges that as an rm of the path, beside the change itself.
+	Delete bool
+}
+
+// WholeInput is all the agent sent for the call: what a one-time pass is for
+// and what the owner is shown.
+func (e Event) WholeInput() json.RawMessage {
+	if e.RawInput != nil {
+		return e.RawInput
+	}
+	return e.ToolInput
 }

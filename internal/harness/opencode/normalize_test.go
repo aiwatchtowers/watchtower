@@ -215,6 +215,7 @@ func TestOpenCodeNormalizeTools(t *testing.T) {
 		if ev.ToolName == "" {
 			assert.Empty(t, ev.ToolInput)
 			assert.Nil(t, ev.Files)
+			assert.Nil(t, ev.RawInput)
 			return ev, unread + ev.UnreadTool
 		}
 		assert.Empty(t, ev.UnreadTool)
@@ -255,9 +256,12 @@ func TestOpenCodeNormalizeTools(t *testing.T) {
 		})
 	}
 	t.Run("patch", func(t *testing.T) {
-		want := [][]string{
-			{"/w/added.txt"}, {"/w/notes.txt"}, {"/w/del.txt"}, {"/w/mv.txt", "/w/sub/moved.txt"},
-			{"/w/two-a.txt", "/w/added.txt", "/w/sub/inner.txt"}, {"/home/acme/patched.txt"}, {"/scratch/tmp/abs.txt"},
+		change := func(p string) harness.FileChange { return harness.FileChange{Path: p} }
+		gone := func(p string) harness.FileChange { return harness.FileChange{Path: p, Delete: true} }
+		want := [][]harness.FileChange{
+			{change("/w/added.txt")}, {change("/w/notes.txt")}, {gone("/w/del.txt")}, {gone("/w/mv.txt"), change("/w/sub/moved.txt")},
+			{change("/w/two-a.txt"), change("/w/added.txt"), gone("/w/sub/inner.txt")}, {change("/home/acme/patched.txt")},
+			{change("/scratch/tmp/abs.txt")},
 		}
 		calls := l1Calls(t, "D-patch", "tool.before")
 		require.Len(t, calls, len(want)+2)
@@ -270,7 +274,7 @@ func TestOpenCodeNormalizeTools(t *testing.T) {
 				Patch string
 			}
 			require.NoError(t, json.Unmarshal(ev.ToolInput, &in))
-			assert.Equal(t, files[0], in.File)
+			assert.Equal(t, files[0].Path, in.File)
 			assert.Contains(t, in.Patch, "*** Begin Patch", "the whole text is judged and shown")
 		}
 		// A tool that is not offered comes with codemode and its plain name.
@@ -343,6 +347,18 @@ func TestOpenCodeNormalizeTools(t *testing.T) {
 		{"patch", `{"patchText":"*** Add File: a\n+x\n*** Delete File: "}`, ""},
 		{"patch", `{"patchText":"*** Add File: a\r*** Delete File: /etc/hosts"}`, ""},
 		{"patch", `{"patchText":["*** Add File: a"]}`, ""},
+		{"patch", `{"patchText":"*** Move to: a"}`, ""},
+		// Another place of the machines flag.
+		{"read", `{"path":"local:/etc/hosts"}`, ""},
+		{"read", `{"path":"local:~/x"}`, ""},
+		{"write", `{"path":"gpu:/x","content":"x"}`, ""},
+		{"glob", `{"pattern":"*","path":"gpu:"}`, ""},
+		{"patch", `{"patchText":"*** Add File: a\n+x\n*** Update File: local:/etc/hosts"}`, ""},
+		{"patch", `{"patchText":"*** Update File: a\n*** Move to: gpu:~/x"}`, ""},
+		{"shell", `{"command":"ls","workdir":"gpu:/x"}`, ""},
+		{"shell", `{"command":"ls","workdir":"local:~/x"}`, ""},
+		{"read", `{"path":"./a:b"}`, `Read {"file_path":"/w/a:b"}`},
+		{"read", `{"path":"/x/a:b"}`, `Read {"file_path":"/x/a:b"}`},
 	} {
 		t.Run(c.tool+" "+c.in, func(t *testing.T) {
 			_, got := call(t, `{"tool":"`+c.tool+`","id":"c","codemode":false,"input":`+c.in+`}`)
@@ -354,7 +370,22 @@ func TestOpenCodeNormalizeTools(t *testing.T) {
 	}
 	t.Run("patch line ends and content", func(t *testing.T) {
 		ev, _ := call(t, `{"tool":"patch","id":"c","input":{"patchText":"*** Begin Patch\r\n*** Update File:  /etc/hosts \r\n@@\r\n+*** Delete File: b\r\n*** End of File\r\n*** End Patch\r\n"}}`)
-		assert.Equal(t, []string{"/etc/hosts"}, ev.Files)
+		assert.Equal(t, []harness.FileChange{{Path: "/etc/hosts"}}, ev.Files)
+		ev, _ = call(t, `{"tool":"patch","id":"c","input":{"patchText":"*** Update File: a\n+x\n*** Update File: b\n*** Move to: c\n*** Delete File: a"}}`)
+		assert.Equal(t, []harness.FileChange{{Path: "/w/a", Delete: true}, {Path: "/w/b", Delete: true}, {Path: "/w/c"}}, ev.Files)
+	})
+	t.Run("a patch refused for a line of its text", func(t *testing.T) {
+		ev, _ := call(t, `{"tool":"patch","id":"c","input":{"patchText":"*** Update File: a\n@@\n *** a heading\n+x"}}`)
+		assert.Contains(t, ev.UnreadHint, "use `edit` for this file")
+		ev, _ = call(t, `{"tool":"patch","id":"c","input":{"patchText":"*** Update File: "}}`)
+		assert.Empty(t, ev.UnreadHint)
+	})
+	t.Run("the whole input is kept", func(t *testing.T) {
+		const in = `{"pattern":"x","path":"a","limit":3,"literal":true}`
+		ev, _ := call(t, `{"tool":"grep","id":"c","input":`+in+`}`)
+		assert.JSONEq(t, in, string(ev.WholeInput()))
+		ev, _ = call(t, `{"tool":"c_d_dot_name","id":"c","codemode":true,"input":{}}`)
+		assert.Equal(t, "c_d_dot_name", ev.FlatTool)
 	})
 	t.Run("no folder for a relative path", func(t *testing.T) {
 		for path, want := range map[string]string{"a": "", "/a": "Read"} {
@@ -394,7 +425,9 @@ func TestOpenCodeMCPName(t *testing.T) {
 		{"read", true, ""},
 		{"opencode_worktree_create", true, ""},
 		{"automation_list", true, ""},
+		{"browser", true, ""},
 		{"browser_open", true, ""},
+		{"browserstack_run_test", true, "mcp__browserstack__run_test"},
 		{"generate_image", true, ""},
 		{"generate_video", true, ""},
 		{"classify", true, ""},

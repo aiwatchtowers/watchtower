@@ -1,9 +1,14 @@
 package watchman
 
 import (
-	"github.com/stretchr/testify/assert"
+	"cmp"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
@@ -16,21 +21,25 @@ func TestStandingGrant_OpenCode(t *testing.T) {
 	t.Setenv("HOME", "/home/acme")
 	t.Setenv("XDG_CONFIG_HOME", "/xdg")
 	for p, want := range map[string]HardLimit{
-		"/w/a/opencode.json":                      LimitStandingGrant,
-		"/w/a/sub/opencode.jsonc":                 LimitStandingGrant,
-		"/w/a/OpenCode.json":                      LimitStandingGrant,
-		"opencode.json":                           LimitStandingGrant,
-		"/w/a/.opencode/plugins/x.ts":             LimitStandingGrant,
-		"/w/a/.opencode/agent/deep/x.md":          LimitStandingGrant,
-		"/w/a/x/../.opencode/x":                   LimitStandingGrant,
-		"/home/acme/.config/opencode/AGENTS.md":   LimitStandingGrant,
-		"~/.config/opencode/plugins/x.ts":         LimitStandingGrant,
-		"/xdg/opencode/commands/x.md":             LimitStandingGrant,
-		"/w/a/internal/harness/opencode/x.go":     "",
-		"/w/a/internal/opencode/plugins/index.ts": "",
-		"/w/a/docs/my-opencode.json":              "",
-		"/w/a/opencode.json.md":                   "",
-		"/w/a/.opencoder/x":                       "",
+		"/w/a/opencode.json":                                          LimitStandingGrant,
+		"/w/a/sub/opencode.jsonc":                                     LimitStandingGrant,
+		"/w/a/OpenCode.json":                                          LimitStandingGrant,
+		"opencode.json":                                               LimitStandingGrant,
+		"/w/a/.opencode/plugins/x.ts":                                 LimitStandingGrant,
+		"/w/a/.opencode/agent/deep/x.md":                              LimitStandingGrant,
+		"/w/a/x/../.opencode/x":                                       LimitStandingGrant,
+		"/home/acme/.config/opencode/AGENTS.md":                       LimitStandingGrant,
+		"~/.config/opencode/plugins/x.ts":                             LimitStandingGrant,
+		"/xdg/opencode/commands/x.md":                                 LimitStandingGrant,
+		"/w/a/internal/harness/opencode/x.go":                         "",
+		"/w/a/internal/opencode/plugins/index.ts":                     "",
+		"/w/a/docs/my-opencode.json":                                  "",
+		"/w/a/opencode.json.md":                                       "",
+		"/w/a/.opencoder/x":                                           "",
+		"/data/acme/sessions/12/opencode/plugins/watchtower/index.ts": LimitStandingGrant,
+		"/data/acme/sessions/12/opencode/x.json":                      LimitStandingGrant,
+		"/w/a/sessions/list/opencode/x.go":                            "",
+		"/w/a/sessions/12/opencoder/x":                                "",
 	} {
 		for tool := range writeTools {
 			summary := p
@@ -46,6 +55,55 @@ func TestStandingGrant_OpenCode(t *testing.T) {
 		}
 		read, _ := ParkedBy(PermissionAsk{Tool: "Read", Summary: `{"file_path":"` + p + `"}`, WorkbenchFolder: "/w"})
 		assert.NotEqual(t, LimitStandingGrant, read, "reading %s", p)
+	}
+}
+
+// A settings file is the owner's under another name too.
+func TestStandingGrant_ThroughLinks(t *testing.T) {
+	work := t.TempDir()
+	for _, link := range []struct{ name, to string }{{"cfg", ".opencode"}, {"c", ".claude"}, {"plain", "src"}} {
+		require.NoError(t, os.MkdirAll(filepath.Join(work, link.to), 0o700))
+		require.NoError(t, os.Symlink(link.to, filepath.Join(work, link.name)))
+	}
+	for file, want := range map[string]Class{
+		"cfg/plugins/x.ts": ClassOwner, "c/settings.json": ClassOwner, "plain/x.ts": ClassPass, "c/notes.md": ClassPass,
+	} {
+		r := PermissionAsk{Tool: "Write", Summary: filepath.Join(work, file), WorkbenchFolder: work, Worktrees: []string{work}}
+		v := Classify(r, nil)
+		assert.Equal(t, want, v.Class, file)
+		if want == ClassOwner {
+			assert.Equal(t, LimitStandingGrant, v.Limit, file)
+		}
+	}
+}
+
+// A file that a patch deletes is judged as an rm of it.
+func TestClassify_DeletesOfAFileTool(t *testing.T) {
+	scratch := fmt.Sprintf("/private/tmp/claude-%d/s/1/scratchpad/x", os.Getuid())
+	for p, want := range map[string]Verdict{
+		"/w/a/x":        {},
+		"/w/a/$id.tsx":  {},
+		scratch:         {},
+		"/w/x":          {Class: ClassOwner, Limit: LimitDeleteOutside},
+		"/elsewhere/x":  {Class: ClassOwner, Limit: LimitDeleteOutside},
+		"/tmp/acme/x":   {Class: ClassRewrite, Limit: LimitDeleteOutside, Why: WhyRmTemp},
+		"/w/a/../../wx": {Class: ClassOwner, Limit: LimitDeleteOutside},
+	} {
+		r := hookAsk("")
+		r.Tool, r.Summary, r.UID = "Edit", p, os.Getuid()
+		r.WorkbenchFolder, r.Worktrees = "/w", []string{"/w/a"}
+		assert.NotEqual(t, LimitDeleteOutside, Classify(r, nil).Limit, "only a change of %s", p)
+		r.Deletes = true
+		got := Classify(r, nil)
+		if strings.Contains(p, "$") { // an edit there is Watchman's to check, a delete is no more
+			assert.NotEqual(t, LimitDeleteOutside, got.Limit, p)
+			continue
+		}
+		assert.Equal(t, []any{cmp.Or(want.Class, ClassPass), want.Limit, want.Why}, []any{cmp.Or(got.Class, ClassPass), got.Limit, got.Why}, p)
+		rm := r
+		rm.Tool, rm.Summary, rm.Deletes = "Bash", "rm "+p, false
+		same := Classify(rm, nil)
+		assert.Equal(t, []any{same.Class, same.Limit, same.Why}, []any{got.Class, got.Limit, got.Why}, "as rm %s", p)
 	}
 }
 

@@ -70,6 +70,12 @@ type PermissionAsk struct {
 	// (Write's path); nil when not known (stored rows). Only what the owner
 	// can be shown is judged by it, never a limit.
 	Input json.RawMessage
+	// Deletes: a file tool's call also takes the file away (a patch that
+	// deletes or moves it), which is judged as an rm of it.
+	Deletes bool
+	// FlatTool is the agent's own name of an MCP tool whose server and tool
+	// it does not tell apart (harness.Event.FlatTool); "" for the others.
+	FlatTool string
 
 	// read is the shell command once read (readOnce).
 	read *callReading
@@ -104,7 +110,7 @@ var hardLimits = []struct {
 	{LimitTestFlight, nil, testFlightRow},
 	{LimitForcePush, nil, forcePushRow},
 	{LimitResetShared, nil, resetSharedRow},
-	{LimitDeleteOutside, nil, deleteOutsideRow},
+	{LimitDeleteOutside, deleteOutsideTool, deleteOutsideRow},
 	{LimitOutward, outwardTool, outwardRow},
 	{LimitStandingGrant, matchStandingGrant, nil},
 	{LimitKeyFiles, keyFileTool, keyFileRow},
@@ -1653,17 +1659,41 @@ func rmReader(r PermissionAsk) func(shellCmd) rmPlaces {
 			case r.inside(a, false):
 			case strings.ContainsAny(raw, "$`") || braceRange.MatchString(raw) || relative && base == "":
 				at.hidden = true
-			case scratchOperand(r, raw):
-				at.moved = at.moved || !linksUnchanged()
-			case namedInTemp(r, path.Clean(raw)):
-				at.temp = true
 			default:
-				at.outside = true
+				at.place(r, raw, linksUnchanged)
 			}
 		}
 		return at
 	}
 }
+
+// place sorts p, a deleted path that is not in a worktree.
+func (at *rmPlaces) place(r PermissionAsk, p string, linksUnchanged func() bool) {
+	switch {
+	case scratchOperand(r, p):
+		at.moved = at.moved || !linksUnchanged()
+	case namedInTemp(r, path.Clean(p)):
+		at.temp = true
+	default:
+		at.outside = true
+	}
+}
+
+// deletedFile places the file that a file tool's call takes away. Its path is
+// no shell word: a $ in it is a letter of the name.
+func deletedFile(r PermissionAsk) (at rmPlaces) {
+	if !r.Deletes {
+		return at
+	}
+	p, _, placed := filePath(r)
+	if !placed || !r.inside(strings.ReplaceAll(p, "$", "_"), false) {
+		at.place(r, p, func() bool { return true }) // nothing runs before it
+	}
+	return at
+}
+
+// deleteOutsideTool is deleteOutsideRow for a file tool.
+func deleteOutsideTool(r PermissionAsk) bool { return deletedFile(r) != rmPlaces{} }
 
 // namedInTemp reports a clean path that is, or by its name lies below, a
 // shared temporary folder.
@@ -1939,7 +1969,8 @@ var writeTools = map[string]bool{"Write": true, "Edit": true, "MultiEdit": true,
 
 // matchStandingGrant: a file write to an agent's own settings, Claude's
 // .claude/settings*.json, Codex's .codex/config.toml or OpenCode's
-// (pluginAgentSettings), in a session of any agent. A read is not one.
+// (pluginAgentSettings), by its name or by where its links lead, in a session
+// of any agent. A read is not one.
 func matchStandingGrant(r PermissionAsk) bool {
 	if !writeTools[r.Tool] {
 		return false
@@ -1949,21 +1980,30 @@ func matchStandingGrant(r PermissionAsk) bool {
 		return false
 	}
 	p = path.Clean(homeWord(p))
+	return agentSettings(p) || path.IsAbs(p) && agentSettings(linkTarget(p))
+}
+
+// agentSettings reports a clean path that is an agent's settings file.
+func agentSettings(p string) bool {
 	dir, base := path.Base(path.Dir(p)), path.Base(p)
 	settings, _ := path.Match("settings*.json", base)
 	return (dir == ".claude" && settings) || (dir == ".codex" && base == "config.toml") || pluginAgentSettings(p)
 }
 
+// sessionAgentConfig is <workspace>/sessions/<row>/opencode/.
+var sessionAgentConfig = regexp.MustCompile(`/sessions/[0-9]+/opencode/`)
+
 // pluginAgentSettings reports a file OpenCode takes its settings, plugins,
 // agents or commands from: opencode.json or opencode.jsonc in any folder,
-// everything in a .opencode folder and in the opencode folder below the
-// user's config folder. In any case: the Mac's file system finds them so.
+// everything in a .opencode folder, in the opencode folder below the user's
+// config folder and in the one we make for a session, which holds our plugin
+// (harness/opencode, PrepareSession). In any case: the Mac's file system finds them so.
 func pluginAgentSettings(p string) bool {
 	p = strings.ToLower(p)
 	if base := path.Base(p); base == "opencode.json" || base == "opencode.jsonc" {
 		return true
 	}
-	if strings.Contains("/"+p+"/", "/.opencode/") || strings.Contains(p+"/", "/.config/opencode/") {
+	if strings.Contains("/"+p+"/", "/.opencode/") || strings.Contains(p+"/", "/.config/opencode/") || sessionAgentConfig.MatchString(p+"/") {
 		return true
 	}
 	config := os.Getenv("XDG_CONFIG_HOME")

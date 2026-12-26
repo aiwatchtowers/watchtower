@@ -153,17 +153,21 @@ hard limits know. The payloads are the captures in `testdata/l1live/`.
 | `shell` | `Bash` |
 | `read`, `write`, `edit` | `Read`, `Write`, `Edit` with an absolute `file_path` |
 | `glob`, `grep` | `Glob`, `Grep`; no `path` is the session's folder |
-| `patch` | `Edit`, every file of its text in `Event.Files`, both names of a move |
+| `patch` | `Edit`, every file of its text in `Event.Files`, both names of a move; a deleted file and the old name of a move are also judged as an `rm` |
 | `webfetch`, `websearch`, `skill`, `todowrite`, `subagent`, `execute` | `WebFetch`, `WebSearch`, `Skill`, `TodoWrite`, `Task`, `execute` |
 | `<server>_<tool>` with `codemode: true` | `mcp__<server>__<tool>`, split after the first part that names a tracker (`harness.TrackerServer`), else at the first `_` |
 | `watchtower-workbench_<tool>` | our own server, with or without `codemode` |
 
 Everything else is unread, and an armed session has it refused: another tool,
-OpenCode's own tools inside `execute` (`opencode_*`, `automation_*`), a missing,
+OpenCode's own tools inside `execute` (`opencode_*`, `automation_*`, `browser_*`), a missing,
 repeated or non-string field, a path with a control character or outer spaces,
+a path in another place of the `machines` flag (`local:/x`, `gpu:~/x`),
 a `***` line of a patch that is not known, and an MCP call from a plugin of an
 older build, which sends no `codemode`. A relative path is joined to the event's
-folder and `~/` to the user's home.
+folder and `~/` to the user's home. The input as OpenCode sent it stays in
+`Event.RawInput`: a one-time pass is for all of it, and it is what the owner and
+Watchman are shown. `Event.FlatTool` keeps an MCP tool's own name for the
+owner's limits.
 
 The code of an `execute` call is not read; each call it makes is checked. A
 `fetch` in it fires no hook before a tool, only OpenCode's permission check, so

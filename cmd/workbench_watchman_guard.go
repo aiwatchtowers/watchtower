@@ -361,7 +361,8 @@ func (r watchmanGuardRead) ask(in hookEvent) (ask watchman.PermissionAsk, dir st
 // one.
 func describeCall(ask *watchman.PermissionAsk, in hookEvent, dir string, branchIn func(dir string) string) string {
 	ask.Tool, ask.Summary = in.ToolName, watchmanGuardSummary(in)
-	ask.Input = in.ToolInput // the owner is shown all of it
+	ask.FlatTool = in.FlatTool
+	ask.Input = in.WholeInput() // the owner is shown all of it
 	command, isCommand := bashCommand(in.ToolName, in.ToolInput)
 	if isCommand { // without the description, which nothing runs
 		ask.Summary = command
@@ -380,7 +381,7 @@ type guardedCall struct {
 	ask     watchman.PermissionAsk
 	command string // a Bash call's command; "" for anything else
 	verdict watchman.Verdict
-	refused []string // the files that did not pass, of a call that names several
+	refused []string // the files that verdict's limit stops, of a call that names several
 }
 
 // guardClasses are the classes a call can get, the strictest last.
@@ -390,27 +391,28 @@ var guardClasses = []watchman.Class{watchman.ClassPass, watchman.ClassReview, wa
 // changes several files is judged once for each of them, and the strictest
 // answer is the whole call's.
 func judgeCall(ask watchman.PermissionAsk, in hookEvent, dir string, branchIn func(dir string) string, extra []db.WatchmanExtraLimit) guardedCall {
+	call := guardedCall{ask: ask}
+	call.command = describeCall(&call.ask, in, dir, branchIn) // the owner is shown the whole call
 	if len(in.Files) == 0 {
-		c := guardedCall{ask: ask}
-		c.command = describeCall(&c.ask, in, dir, branchIn)
-		c.verdict = watchmanGuardDecision(in, true, c.ask, extra)
-		return c
+		call.verdict = watchmanGuardDecision(in, true, call.ask, extra)
+		return call
 	}
 	var worst guardedCall
-	var refused []string
+	verdicts := make([]watchman.Verdict, len(in.Files))
 	for i, file := range in.Files {
-		c := guardedCall{ask: ask}
-		describeCall(&c.ask, in, dir, branchIn) // the owner is shown the whole call
-		c.ask.Summary = file
+		c := call
+		c.ask.Summary, c.ask.Deletes = file.Path, file.Delete
 		c.verdict = watchmanGuardDecision(in, true, c.ask, extra)
-		if c.verdict.Class != watchman.ClassPass {
-			refused = append(refused, file)
-		}
+		verdicts[i] = c.verdict
 		if i == 0 || slices.Index(guardClasses, c.verdict.Class) > slices.Index(guardClasses, worst.verdict.Class) {
 			worst = c
 		}
 	}
-	worst.refused = refused
+	for i, v := range verdicts {
+		if v.Class != watchman.ClassPass && (v.Limit == worst.verdict.Limit || slices.Contains(v.Limits, worst.verdict.Limit)) {
+			worst.refused = append(worst.refused, in.Files[i].Path)
+		}
+	}
 	return worst
 }
 
@@ -482,7 +484,7 @@ func (s guardStop) answer() {
 			s.run.warn("the owner's pass was not read: %v", err)
 			s.run.deny(guardPassUnread)
 		}
-		keys := ownersPassKeys(s.in.ToolName, s.in.Cwd, s.in.ToolInput)
+		keys := ownersPassKeys(s.in.ToolName, s.in.Cwd, s.in.WholeInput())
 		state, err := s.read.store.TakeGuardPass(s.session, keys, db.GuardByOwner, s.deps.now())
 		if err != nil {
 			unread(err)
@@ -621,14 +623,14 @@ func (s guardStop) review() (reason string, queued bool) {
 
 // checked is the whole call, not redacted yet.
 func (s guardStop) checked() watchmanact.GuardCheckedCall {
-	c := watchmanact.GuardCheckedCall{Tool: s.ask.Tool, Cwd: s.in.Cwd, Word: s.verdict.Word, Call: string(s.in.ToolInput)}
+	c := watchmanact.GuardCheckedCall{Tool: s.ask.Tool, Cwd: s.in.Cwd, Word: s.verdict.Word, Call: string(s.in.WholeInput())}
 	if s.command != "" {
 		c.Call, c.Description = s.command, toolDescription(s.in.ToolInput)
 	}
 	return c
 }
 
-func (s guardStop) key() string { return guardKey(s.in.ToolName, s.in.Cwd, s.in.ToolInput) }
+func (s guardStop) key() string { return guardKey(s.in.ToolName, s.in.Cwd, s.in.WholeInput()) }
 
 // item is the stopped call for the journal, without its text.
 func (s guardStop) item() db.GuardCall {

@@ -348,8 +348,14 @@ test("the host refuses the hook before a tool: hello and the states go on, and s
   assert.match(w.lines("plugin.log")[0], /refused the execute.before hook: not here/)
 })
 
-test("the host refuses another hook: the guard before a tool stands", async () => {
+test("the host refuses the permission hook: fetch would go unseen, so there is no guard", async () => {
   w.refusedHook = "evaluate"
+  await w.start()
+  assert.equal((await w.bell.nth("session-state")).input.tool_guard, false)
+})
+
+test("the host refuses the hook after a tool: the guard stands", async () => {
+  w.refusedHook = "execute.after"
   await w.start()
   assert.equal((await w.bell.nth("session-state")).input.tool_guard, true)
 })
