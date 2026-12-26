@@ -74,6 +74,7 @@ func (g guard) generateLocal(ctx context.Context, ai config.AIConfig, system, us
 		return "", nil, "", err
 	}
 	defer unlock()
+	c.waited = waited
 	limited, cancel := context.WithTimeout(run, callLimit)
 	defer cancel()
 	// The wait has no limit, so what was found out before it may no longer hold:
@@ -226,6 +227,7 @@ type localCall struct {
 	promptLimit  int64  // the tokens a prompt may have, set by load
 	loaded       bool   // the model was there and loaded, once in this call
 	sent         bool   // the model was given the prompt
+	waited       bool   // the lock was not free: others had a part of the caller's time
 }
 
 // load checks that the server and the model are on this Mac, loads the model
@@ -304,6 +306,9 @@ func (c *localCall) generate(ctx context.Context) (string, *digest.Usage, error)
 	}
 	if c.sent {
 		markSent(err)
+		if !c.waited && errors.Is(err, context.Canceled) && errors.Is(context.Cause(c.run), context.DeadlineExceeded) {
+			err = cutOff{}
+		}
 	}
 	return text, usage, err
 }
@@ -447,7 +452,7 @@ func WithStop(ctx context.Context) context.Context {
 
 // untilCancelled is ctx without its deadline: it ends when the caller cancels.
 func untilCancelled(ctx context.Context) (context.Context, context.CancelFunc) {
-	run, cancel := context.WithCancel(context.WithoutCancel(ctx))
+	run, cancel := context.WithCancelCause(context.WithoutCancel(ctx))
 	unwatch := onCancel(ctx, cancel)
 	unwatchStop := func() bool { return true }
 	if stop, ok := ctx.Value(stopKey{}).(context.Context); ok {
@@ -456,14 +461,38 @@ func untilCancelled(ctx context.Context) (context.Context, context.CancelFunc) {
 	return run, func() {
 		unwatch()
 		unwatchStop()
-		cancel()
+		cancel(nil)
 	}
 }
 
-func onCancel(ctx context.Context, cancel context.CancelFunc) (unwatch func() bool) {
+func onCancel(ctx context.Context, cancel context.CancelCauseFunc) (unwatch func() bool) {
 	return context.AfterFunc(ctx, func() {
 		if errors.Is(ctx.Err(), context.Canceled) {
-			cancel()
+			cancel(context.Cause(ctx))
 		}
 	})
+}
+
+// cutOff is the cancel of a call whose caller ran out of its own time while the
+// model had the prompt. To everyone it is context.Canceled; only a caller that
+// asks (CutAsTimeout) takes it for more.
+type cutOff struct{}
+
+func (cutOff) Error() string { return context.Canceled.Error() }
+
+// Unwrap implements errors.Unwrap.
+func (cutOff) Unwrap() error { return context.Canceled }
+
+// CutAsTimeout is err, or, when the caller's own time ran out while the local
+// model worked at the prompt, the TimedOut failure of that item. It is for a
+// caller whose time is shorter than a local call may take and holds one item
+// only: without it such an item would be tried again for ever. The caller says
+// that its time ran out by the cause context.DeadlineExceeded of its cancel. A
+// stop, and a call that had to wait for the lock first, stay as they are.
+func CutAsTimeout(err error) error {
+	var cut cutOff
+	if !errors.As(err, &cut) {
+		return err
+	}
+	return &ItemError{Kind: TimedOut, Cause: err, Sent: true}
 }

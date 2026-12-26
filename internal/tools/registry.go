@@ -152,6 +152,12 @@ type Binding struct {
 	// readTool; the run's later cloud calls are refused); never from a flag.
 	// Not persisted.
 	LocalModel bool
+	// OnRawRead, when set, learns right before a read tool runs which sources'
+	// raw text this call can return: Tool.RawSourcesOf without the ones hidden
+	// from it, whatever is kept on this Mac now, since a source may be ticked
+	// later. An error fails the call. Set only for an automation's agent(),
+	// whose answer the script may keep. Not persisted.
+	OnRawRead func(sources []string) error
 	// AutomationRunID is the automation run a call is made for. Set only by
 	// the automations executor (with Surface AutomationSurface), never with
 	// DirectApply (admitProposal refuses the pair). A proposal records it as

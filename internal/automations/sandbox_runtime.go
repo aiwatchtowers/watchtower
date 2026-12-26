@@ -41,7 +41,7 @@ type Sandbox struct {
 	jsonParse  goja.Callable
 	returnJSON goja.Callable
 	freeze     goja.Callable
-	cancel     context.CancelFunc
+	cancel     context.CancelCauseFunc
 	parentDone <-chan struct{}
 	stopped    chan struct{} // closed by the first Interrupt or abort
 	stopOnce   sync.Once
@@ -72,10 +72,10 @@ func NewSandbox(env *Env, modules []Module) (*Sandbox, error) {
 	}
 	s.prog = prog
 	env.Journal.adoptClock(env.Meter.clock)
-	ctx, cancel := context.WithCancel(env.Ctx)
+	ctx, cancel := context.WithCancelCause(env.Ctx)
 	env.Ctx, s.cancel = ctx, cancel // s.cancel is called by Run and Interrupt when the run ends
 	if err := s.setup(modules); err != nil {
-		cancel()
+		cancel(nil)
 		return nil, err
 	}
 	return s, nil
@@ -452,15 +452,21 @@ func (s *Sandbox) isFinished() bool {
 }
 
 // Interrupt stops the script at its next instruction; JS catch cannot
-// intercept it. The first reason wins. It also cancels Env.Ctx.
+// intercept it. The first reason wins. It also cancels Env.Ctx, with the cause
+// context.DeadlineExceeded when the run's time is up: a call under it can then
+// tell that from a stop (localonly.CutAsTimeout).
 func (s *Sandbox) Interrupt(reason InterruptReason) {
 	s.mu.Lock()
 	if s.reason == "" {
 		s.reason = reason
 	}
+	var cause error
+	if s.reason == InterruptTimeout {
+		cause = context.DeadlineExceeded
+	}
 	s.mu.Unlock()
 	s.rt.Interrupt(reason)
-	s.stop()
+	s.stop(cause)
 }
 
 func (s *Sandbox) abort(err error) {
@@ -470,11 +476,11 @@ func (s *Sandbox) abort(err error) {
 	}
 	s.mu.Unlock()
 	s.rt.Interrupt(err)
-	s.stop()
+	s.stop(nil)
 }
 
-func (s *Sandbox) stop() {
-	s.cancel()
+func (s *Sandbox) stop(cause error) {
+	s.cancel(cause)
 	s.stopOnce.Do(func() { close(s.stopped) })
 }
 

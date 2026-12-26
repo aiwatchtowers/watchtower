@@ -196,11 +196,25 @@ func HideActionText(a *db.AgentAction) bool {
 
 // executeRead runs a read tool's Execute with the hidden sources of this
 // call, and refuses a RawRefuse tool while one of its sources is among them.
+// Binding.OnRawRead gets the sources left, from the same look at the setting.
 func (r *Registry) executeRead(ctx context.Context, t *Tool, args json.RawMessage, b Binding) (any, error) {
 	hidden := r.HiddenFor(b)
 	if t.RawText == RawRefuse {
 		if err := refuseKept(t.RawSources, hidden, t.RawHint); err != nil {
 			return nil, err
+		}
+	}
+	if b.OnRawRead != nil {
+		var given []string
+		for _, s := range t.RawSourcesOf(args) {
+			if !slices.Contains(hidden, s) {
+				given = append(given, s)
+			}
+		}
+		if len(given) > 0 {
+			if err := b.OnRawRead(given); err != nil {
+				return nil, err
+			}
 		}
 	}
 	return t.Execute(ctx, r.db, Call{Args: args, Binding: b, hidden: hidden, recipeSources: r.recipeSources})

@@ -109,9 +109,10 @@ type AgentResult struct {
 	// connector (policy, the owner's switches, no passing check, it did not
 	// connect); the agent step's summary carries it. "" = it had Live.
 	SlackLiveUnavailable string
-	// RawRead are the sources whose raw text the agent itself read, as a model
-	// on this Mac (a cloud one gets none): the reply, or the error, may quote
-	// it. Set on a failed call too; the agent step's summary carries it.
+	// RawRead are the sources whose raw text the agent itself read, on any
+	// model and whatever is ticked (tools.Binding.OnRawRead): the reply, or the
+	// error, may quote it, and the script may keep that until a source is
+	// ticked. Set on a failed call too; the agent step's summary carries it.
 	RawRead []string
 }
 

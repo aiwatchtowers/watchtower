@@ -134,7 +134,7 @@ var PrimitiveRawSources = map[string][]string{
 
 // rawReads lists the sources whose raw text the run's script may hold, each with
 // the first step that read it: what a primitive (PrimitiveRawSources) or a
-// tool() read of its own can return, what an agent() on this Mac read before it
+// tool() read of its own can return, what an agent() was given before it
 // answered, and what an earlier run had read when it kept a value state.get() or
 // state.all() gave (raw_state.go). The script runs on this Mac, so it reads a source kept here; from
 // then on, llm() aside, the run sends nothing to a cloud model while the owner

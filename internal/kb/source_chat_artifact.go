@@ -42,12 +42,14 @@ const keptJoin = `FROM chat_knowledge_artifacts k
 // notLocalArtifact is the SQL condition (over kb_documents aliased alias) that
 // an artifact's indexed text was not written by the local model, whose answer
 // may quote raw text of a source kept on this Mac. The kept version says who
-// wrote it; the index may still hold the version kept before, so its time must
-// be the current keep's.
+// wrote it; the index may still hold the version kept before, so its time and
+// version must be the current keep's. Two keeps can share a second; a document
+// indexed before the anchor had the version goes by the time alone.
 func notLocalArtifact(alias string) string {
 	return `EXISTS (SELECT 1 ` + keptJoin + ` JOIN chat_messages m ON m.id = a.message_id
 		WHERE 'chat_artifact:' || k.conversation_id || ':' || k.artifact_key = ` + alias + `.id
-		AND unixepoch(k.kept_at) = ` + alias + `.doc_time_unix AND ` + db.NotLocalChatReply + `)`
+		AND unixepoch(k.kept_at) = ` + alias + `.doc_time_unix
+		AND COALESCE(json_extract(` + alias + `.anchor_json, '$.version'), k.version) = CAST(k.version AS TEXT) AND ` + db.NotLocalChatReply + `)`
 }
 
 func (chatArtifactSource) Changed(ctx context.Context, q Queryer, cursor string, _ time.Time) ([]string, string, bool, error) {
@@ -71,10 +73,10 @@ func (chatArtifactSource) Build(ctx context.Context, q Queryer, key string) (*Do
 	if !ok || convErr != nil {
 		return nil, nil //nolint:nilerr // a malformed ref is a missing doc, not an error
 	}
-	var kind, title, content, convTitle, keptAt string
-	err := q.QueryRowContext(ctx, `SELECT a.kind, a.title, a.content, c.title, k.kept_at `+keptJoin+`
+	var kind, title, content, convTitle, keptAt, version string
+	err := q.QueryRowContext(ctx, `SELECT a.kind, a.title, a.content, c.title, k.kept_at, k.version `+keptJoin+`
 		WHERE k.conversation_id = ? AND k.artifact_key = ?`, conv, artKey).
-		Scan(&kind, &title, &content, &convTitle, &keptAt)
+		Scan(&kind, &title, &content, &convTitle, &keptAt, &version)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
@@ -90,7 +92,7 @@ func (chatArtifactSource) Build(ctx context.Context, q Queryer, key string) (*Do
 		Title:  title,
 		Meta:   strings.TrimSpace(convTitle + " " + kind),
 		Time:   parseTime(keptAt),
-		Anchor: map[string]string{"conversation_id": convStr, "artifact_key": artKey},
+		Anchor: map[string]string{"conversation_id": convStr, "artifact_key": artKey, "version": version},
 	}
 	for _, line := range strings.Split(content, "\n") {
 		if strings.TrimSpace(line) != "" {
