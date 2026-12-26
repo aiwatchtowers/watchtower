@@ -105,7 +105,7 @@ struct StreamDeckSection: View {
 /// The section's rows as drawn: the toggle, its caption and, under it, what
 /// went wrong with the key.
 struct StreamDeckContent: View {
-    static let title = "Answer asks from the Stream Deck"
+    static let title = "Answer asks and approve reviews from the Stream Deck"
     static let caption = "macOS asks once after each start of the Stream Deck software. "
         + "Press Allow, not Always Allow. If you pressed Always Allow, turn this off and on again."
 

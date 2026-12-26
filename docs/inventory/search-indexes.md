@@ -10,14 +10,14 @@
 > proposed change that would break a guard test or remove a contract must be
 > raised as a question before touching code.
 
-**Module:** `internal/db/migrations/00147_fts_rowid.sql`, `internal/db/migrations/00255_transcripts_prefix_fts.sql`, `internal/db/fts_rebuild.go`, `internal/db/messages.go`, `internal/db/search.go`
+**Module:** `internal/db/migrations/00147_fts_rowid.sql`, `internal/db/migrations/00260_transcripts_prefix_fts.sql`, `internal/db/fts_rebuild.go`, `internal/db/messages.go`, `internal/db/search.go`
 **Last full audit:** 2026-10-20
 
 ## SEARCHIDX-01 — Search index rows are keyed by their source row's rowid
 
 **Status:** Enforced
 
-**Observable:** `messages_fts` and `transcripts_fts` rows are keyed by their source row's rowid (`messages.rowid`, `meeting_transcripts.id`), and the triggers find a row to replace or remove by that rowid. A migration that rebuilds `messages` copies `rowid` explicitly (`INSERT INTO new(rowid, …) SELECT rowid, …`). No code path writes `messages` with `INSERT OR REPLACE`/`REPLACE INTO`; upserts use `ON CONFLICT … DO UPDATE`, which keeps the rowid. `transcripts_prefix_fts` (migration 00255, unstemmed words for the Meetings tab's search) follows the same rule: its rowid is `meeting_transcripts.id`, and its own three triggers replace or remove a row by it. It is contentless: a wrong row cannot be told from its text.
+**Observable:** `messages_fts` and `transcripts_fts` rows are keyed by their source row's rowid (`messages.rowid`, `meeting_transcripts.id`), and the triggers find a row to replace or remove by that rowid. A migration that rebuilds `messages` copies `rowid` explicitly (`INSERT INTO new(rowid, …) SELECT rowid, …`). No code path writes `messages` with `INSERT OR REPLACE`/`REPLACE INTO`; upserts use `ON CONFLICT … DO UPDATE`, which keeps the rowid. `transcripts_prefix_fts` (migration 00260, unstemmed words for the Meetings tab's search) follows the same rule: its rowid is `meeting_transcripts.id`, and its own three triggers replace or remove a row by it. It is contentless: a wrong row cannot be told from its text.
 
 **Test guards:**
 - Guard: `internal/db/search_indexes_contract_test.go::TestSearchIdx01_MigrationsKeepMessagesRowid`, `TestSearchIdx01_NoReplaceIntoMessages`

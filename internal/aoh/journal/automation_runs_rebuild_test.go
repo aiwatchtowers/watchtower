@@ -24,9 +24,27 @@ func TestAOHTriggersSurviveAutomationRunsRebuild(t *testing.T) {
 			require.NoError(t, err)
 			// Back to a file before 00250 and 00251, so also before the
 			// notifications migrations above them (00252, 00253),
-			// owner_asks.line_unknown (00254) and the transcripts' prefix
-			// index (00255): goose refuses to apply versions below the
-			// file's current one.
+			// owner_asks.line_unknown (00254), Watchman's guard passes and
+			// blocks (00259) and the transcripts' prefix index (00260):
+			// goose refuses to apply versions below the file's current one.
+			for _, stmt := range []string{
+				`DROP TABLE watchman_lines`, `DROP TRIGGER targets_clear_block`,
+				`DROP INDEX idx_watchman_items_guard_open`, `DROP INDEX idx_watchman_items_guard_key`,
+			} {
+				_, err = d.Exec(stmt)
+				require.NoError(t, err, stmt)
+			}
+			for tbl, cols := range map[string][]string{
+				"watchman_items": {"guard_key", "guard_text", "guard_branch", "pass_until", "pass_used_at", "pass_by",
+					"merge_pr", "push_refs", "push_used_at", "guard_task", "prompt_used_at"},
+				"targets": {"blocked_who", "blocked_on", "blocked_step", "blocked_why", "blocked_until", "blocked_at",
+					"blocked_asked_at", "needs_owner_at", "needs_owner_text"},
+			} {
+				for _, col := range cols {
+					_, err = d.Exec(`ALTER TABLE ` + tbl + ` DROP COLUMN ` + col)
+					require.NoError(t, err, col)
+				}
+			}
 			_, err = d.Exec(`ALTER TABLE automations DROP COLUMN inputs_json`)
 			require.NoError(t, err)
 			_, err = d.Exec(`ALTER TABLE owner_asks DROP COLUMN line_unknown`)

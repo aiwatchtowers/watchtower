@@ -459,6 +459,10 @@ type Target struct {
 	// WorkbenchFolderID is the workbench folder the work is in (00209);
 	// NULL = the home folder. A removed folder still names its row.
 	WorkbenchFolderID sql.NullInt64 `json:"WorkbenchFolderID"`
+	// Held is TargetHeldSQL: the task is blocked, by its status or by a
+	// stored step. Derived on every read (targetSelectCols) and never
+	// written; false on a Target built in memory.
+	Held bool `json:"-"`
 }
 
 // TargetNote represents a single note entry in a target's notes JSON array.

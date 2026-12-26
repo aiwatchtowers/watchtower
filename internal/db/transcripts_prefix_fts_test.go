@@ -143,7 +143,7 @@ func TestTranscriptsPrefixFTS_RolledBackWriteLeavesNoRow(t *testing.T) {
 
 func TestMigrationTranscriptsPrefix_Backfills(t *testing.T) {
 	t.Parallel()
-	d := rawFileDBAt(t, 254)
+	d := rawFileDBAt(t, 259)
 	first := insertTranscriptText(t, d, "meeting ёлка")
 	insertTranscriptText(t, d, "")
 	third := insertTranscriptText(t, d, "meeting pricing")
@@ -158,7 +158,7 @@ func TestMigrationTranscriptsPrefix_Backfills(t *testing.T) {
 	}
 	check("up")
 
-	require.NoError(t, gooseDownTo(d.DB, "migrations", 254))
+	require.NoError(t, gooseDownTo(d.DB, "migrations", 259))
 	assert.Zero(t, prefixSchemaObjects(t, d), "Down removes the table and the triggers")
 	setTranscriptText(t, d, first, "meeting ёлка again")
 	require.NoError(t, d.migrate())
@@ -174,7 +174,7 @@ func prefixSchemaObjects(t *testing.T, d *DB) int {
 
 func TestMigrationTranscriptsPrefix_FailureLeavesNothing(t *testing.T) {
 	t.Parallel()
-	d := rawFileDBAt(t, 254)
+	d := rawFileDBAt(t, 259)
 	id := insertTranscriptText(t, d, "meeting")
 	// The migration makes this trigger last, so it fails with the rest done.
 	_, err := d.Exec(`CREATE TRIGGER meeting_transcripts_prefix_au AFTER UPDATE ON meeting_transcripts BEGIN SELECT 1; END`)

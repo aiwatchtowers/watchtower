@@ -52,6 +52,17 @@ final class StreamDeckSectionTests: XCTestCase {
         XCTAssertTrue(makeSwitch().isShown)
     }
 
+    /// One switch covers answers and approvals, and the label says both.
+    func testTheLabelNamesApprovals() {
+        XCTAssertEqual(StreamDeckContent.title, "Answer asks and approve reviews from the Stream Deck")
+    }
+
+    /// The stored setting did not change with the label.
+    func testAStoredKeyKeepsTheSwitchOn() throws {
+        try makeKeys().turnOn()
+        XCTAssertTrue(makeSwitch().isOn)
+    }
+
     func testRefreshSeesThePluginComeAndGo() {
         installed = false
         let model = makeSwitch()

@@ -100,12 +100,12 @@ function tape(str, keys) {
 const option = (label, t) => svg(title(label, t, INK), AMBER);
 // The other options after a press.
 const dimmed = (label, t) => svg(title(label, t, '#9aa1ae'), DARK);
-// The words that stand on an option's key instead of its label.
+// The words that stand on an option's key instead of its label, and on Approve's. Amber is a key to press, as an option is.
 const STATE = {
   allow: ['Allow on Mac', 'blue'], sending: ['Sending', 'grey'], sent: ['Sent', 'green'], closed: ['Already closed', 'grey'], failed: ['Not sent', 'red'],
-  off: ['Turn on in Settings', 'blue'], open: ['Open on Mac', 'blue']
+  approve: ['Approve', 'amber'], approved: ['Approved', 'green'], off: ['Turn on in Settings', 'blue'], open: ['Open on Mac', 'blue']
 };
-const state = (name) => { const [words, tone] = STATE[name]; return svg(title(words, 0, '#fff'), [TONE[tone].a, TONE[tone].b]); };
+const state = (name) => { const [words, tone] = STATE[name]; return tone === 'amber' ? option(words, 0) : svg(title(words, 0, '#fff'), [TONE[tone].a, TONE[tone].b]); };
 // The ripple of a new ask and the glow of a closed one.
 function wave(col, row, from, age, color) {
   const d = Math.hypot(col - from % COLS, row - Math.floor(from / COLS)), hit = 1 - Math.abs(d - age * 1.3) / 1.5;

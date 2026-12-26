@@ -399,6 +399,7 @@ final class NotificationServiceGateTests: XCTestCase {
         XCTAssertEqual(NotificationKind.automationDisabled.deeplink, "tab:automations")
         XCTAssertEqual(NotificationKind.briefingReady.deeplink, "tab:inbox")
         XCTAssertEqual(NotificationKind.agentTargetDone.deeplink, "tab:inbox")
+        XCTAssertEqual(NotificationKind.agentTaskNeedsYou.deeplink, "tab:inbox")
         XCTAssertEqual(NotificationKind.agentActionApproval.deeplink, "tab:inbox")
         XCTAssertEqual(NotificationKind.accountPlanLimit.deeplink, "tab:inbox")
         XCTAssertEqual(NotificationKind.accountPurge.deeplink, "tab:inbox")
@@ -409,6 +410,7 @@ final class NotificationServiceGateTests: XCTestCase {
         XCTAssertEqual(WorkbenchNoticeKind.agentAsks.notificationKind, .agentAsk)
         XCTAssertEqual(WorkbenchNoticeKind.askOpened.notificationKind, .agentAsk)
         XCTAssertEqual(WorkbenchNoticeKind.targetDone.notificationKind, .agentTargetDone)
+        XCTAssertEqual(WorkbenchNoticeKind.taskNeedsYou.notificationKind, .agentTaskNeedsYou)
         XCTAssertEqual(WorkbenchNoticeKind.actionAwaitsApproval.notificationKind, .agentActionApproval)
     }
 

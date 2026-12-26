@@ -12,13 +12,16 @@ import WatchtowerInterface
 /// already given feedback, writes nothing. Each returns whether it wrote.
 package enum WatchmanFeedbackQueries {
     /// A finished twin decision the owner has not judged yet: what OK and
-    /// Correct… may write on. A parked, handed or owner-first item and a
-    /// check are not the twin's decisions.
+    /// Correct… may write on. A parked, handed or owner-first item, a check,
+    /// a guard item (a command) and a prompt sent back to be rewritten are not the twin's decisions.
     private static let undecidedTwinDecision = "id = ? AND feedback = '' AND \(judgeableSQL)"
 
     /// `WatchmanItem.isJudgeable` in SQL, alias-free; `WatchmanTwinDecision.isDecision` is the same rule in Swift
     /// (shared with the phone) for what the screens offer.
-    package static let judgeableSQL = "state = 'done' AND kind != 'check' AND outcome IN ('answered', 'approved', 'changes')"
+    package static let judgeableSQL = """
+        state = 'done' AND kind NOT IN ('check', 'guard') AND NOT (kind = 'permission' AND choice = 'rewrite')
+        AND outcome IN ('answered', 'approved', 'changes')
+        """
 
     /// OK: the twin's decision stands and becomes a precedent.
     @discardableResult

@@ -166,3 +166,16 @@ func driftKinds(t *testing.T) []string {
 	}
 	return kinds
 }
+
+// Pack v33 (#1397): a blocked target names its step; the body points at the
+// tool's reference, which gives the shape and says what a step is.
+func TestWorkbenchSkill_BlockedNamesTheStep(t *testing.T) {
+	_, body := WorkbenchSkill()
+	assert.Contains(t, string(body), "`blocked` (name the step, see `Tool reference`)")
+	ref := ToolReference(t)
+	for _, want := range []string{`"who": "owner"`, "`task` (with `target_id`", "`outside` (with an optional `until`",
+		"an action the reader can take (\"Sign in to the test account\"), not a state (\"the commit is stopped\")",
+		"no git words unless the task is about git", "On a board where `blocked` is turned off", "`blocked: null`"} {
+		assert.Contains(t, ref, want)
+	}
+}

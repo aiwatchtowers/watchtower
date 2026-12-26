@@ -52,7 +52,7 @@ Changing the tokenizer of `transcripts_fts` itself is ruled out: Go's `SearchTra
 
 ### 1. The prefix index
 
-Next free migration number (00255 today), plain SQL, one transaction:
+Next free migration number (00260 today), plain SQL, one transaction:
 
 ```sql
 CREATE VIRTUAL TABLE transcripts_prefix_fts USING fts5(

@@ -506,3 +506,199 @@ func TestHooks_PushToCheckoutUnbornHead(t *testing.T) {
 	require.NoError(t, err, "the pushed commit was not checked out into the unborn worktree")
 	assert.Equal(t, "first\n", string(raw))
 }
+
+// fakeHookCLI makes the pre-push hook ask an executable with this body, and
+// returns the file its arguments and input go to.
+func fakeHookCLI(t *testing.T, body string) (asked string) {
+	t.Helper()
+	dir := filepath.Join(t.TempDir(), "it's here")
+	asked = filepath.Join(dir, "asked")
+	writeHook(t, dir, "watchtower", `{ printf '%s\n' "$@"; cat; } >> "$(dirname "$0")/asked"`+"\n"+body)
+	setHookCLI(t, filepath.Join(dir, "watchtower"))
+	return asked
+}
+
+func setHookCLI(t *testing.T, path string) {
+	t.Helper()
+	prev := HookCLI
+	HookCLI = func() string { return path }
+	t.Cleanup(func() { HookCLI = prev })
+}
+
+// The hook asks the CLI only about a push it would refuse, and lets it
+// through on nothing but the CLI's one word.
+func TestPrePush_AsksTheCLI(t *testing.T) {
+	r := newHookRepo(t)
+	asked := fakeHookCLI(t, "echo allowed\n")
+	require.NoError(t, EnsureHooks(context.Background(), r.work, r.ws))
+	r.arm(t, r.work)
+	gitT(t, r.work, "checkout", "-q", "-b", "feature/x")
+	gitT(t, r.work, "commit", "-q", "--allow-empty", "-m", "one")
+	gitT(t, r.work, "push", "-q", "origin", "feature/x")
+	assert.NoFileExists(t, asked, "an ordinary push asks nobody")
+
+	before, head := r.remoteRef(t, "refs/heads/main"), gitT(t, r.work, "rev-parse", "HEAD")
+	gitT(t, r.work, "push", "-q", "origin", "HEAD:main", "HEAD:refs/heads/y")
+	assert.Equal(t, head, r.remoteRef(t, "refs/heads/main"))
+	gitDir, err := absGitDir(context.Background(), r.work)
+	require.NoError(t, err)
+	zero := strings.Repeat("0", len(head))
+	assert.Equal(t, strings.Join([]string{"watchman", "guard", "push-check", "--db=" + filepath.Join(r.ws, "watchtower.db"), "--git-dir=" + gitDir,
+		"--remote=origin", "--url=" + r.remote, "HEAD " + head + " refs/heads/main " + before, "HEAD " + head + " refs/heads/y " + zero}, "\n"),
+		strings.Join(splitLines(t, asked), "\n"), "asked once, about the whole push")
+
+	gitT(t, r.work, "commit", "-q", "--allow-empty", "-m", "two")
+	for name, body := range map[string]string{"says no": "echo refused\n", "fails": "echo allowed\nexit 1\n", "is too old and prints its help": "echo Usage: allowed\n",
+		"says nothing": "", "is missing": "-"} {
+		fakeHookCLI(t, body)
+		if body == "-" {
+			setHookCLI(t, filepath.Join(r.root, "gone"))
+		}
+		require.NoError(t, EnsureHooks(context.Background(), r.work, r.ws))
+		out, err := gitOut(r.work, "push", "origin", "HEAD:main")
+		require.Error(t, err, "a CLI that %s: %s", name, out)
+		assert.Contains(t, out, "Parked for the owner: a push to main. This session is handed to Watchman; continue with other work.", name)
+		assert.Equal(t, head, r.remoteRef(t, "refs/heads/main"), name)
+	}
+}
+
+func TestPrePush_PlainPushSaysWhatToDo(t *testing.T) {
+	r := newHookRepo(t)
+	require.NoError(t, EnsureHooks(context.Background(), r.work, r.ws))
+	r.arm(t, r.work)
+	gitT(t, r.work, "branch", "-q", "--set-upstream-to=origin/main")
+	gitT(t, r.work, "commit", "-q", "--allow-empty", "-m", "one")
+	out, err := gitOut(r.work, "push")
+	require.Error(t, err, out)
+	assert.Contains(t, out, "Parked for the owner: a push to main. This session is handed to Watchman; continue with other work.\n")
+	assert.Contains(t, out, "Watchman: this push needs the owner's yes. Run it again as git push origin main.\n")
+
+	// A branch that pushes to main by its settings names both.
+	gitT(t, r.work, "checkout", "-q", "-b", "feature/x")
+	gitT(t, r.work, "branch", "-q", "--set-upstream-to=origin/main")
+	gitT(t, r.work, "config", "push.default", "upstream")
+	out, err = gitOut(r.work, "push")
+	require.Error(t, err, out)
+	assert.Contains(t, out, "Run it again as git push origin feature/x:main.\n")
+
+	gitT(t, r.work, "tag", "v1")
+	for _, args := range [][]string{{"push", "origin", "v1"}, {"push", "origin", ":main"}, {"push", r.remote, "main"}} {
+		out, err = gitOut(r.work, args...)
+		require.Error(t, err, out)
+		assert.Contains(t, out, "Parked for the owner", args)
+		assert.NotContains(t, out, "Run it again", args)
+	}
+}
+
+// Every refusal that has a form the guard asks the owner about names it.
+func TestPrePush_NamesTheFormToRun(t *testing.T) {
+	r := newHookRepo(t)
+	require.NoError(t, EnsureHooks(context.Background(), r.work, r.ws))
+	gitT(t, r.work, "checkout", "-q", "-b", "feature/x")
+	gitT(t, r.work, "commit", "-q", "--allow-empty", "-m", "one")
+	gitT(t, r.work, "tag", "old")
+	gitT(t, r.work, "push", "-q", "origin", "feature/x", "old")
+	gitT(t, r.work, "commit", "-q", "--amend", "--allow-empty", "-m", "two")
+	gitT(t, r.work, "tag", "v1")
+	gitT(t, r.work, "tag", "-f", "old")
+	gitT(t, r.work, "tag", "a$b")
+	r.arm(t, r.work)
+	for hint, args := range map[string][]string{
+		"origin tag v1": {"origin", "v1"},
+		"origin refs/heads/feature/x:refs/tags/v3": {"origin", "feature/x:refs/tags/v3"},
+		"--force origin tag old":                   {"--force", "origin", "old"},
+		"origin :refs/tags/old":                    {"origin", ":old"},
+		"origin :refs/heads/feature/x":             {"origin", "--delete", "feature/x"},
+		"origin :refs/heads/main":                  {"origin", ":main"},
+		"--force origin feature/x":                 {"--force", "origin", "feature/x"},
+		"--force origin feature/x:main":            {"--force", "origin", "feature/x:main"},
+		"":                                         {"origin", "a$b"},
+	} {
+		if hint == "--force origin feature/x:main" {
+			gitT(t, r.work, "push", "-q", "--no-verify", "--force", "origin", "old:main")
+			gitT(t, r.work, "commit", "-q", "--amend", "--allow-empty", "-m", "three")
+		}
+		out, err := gitOut(r.work, append([]string{"push"}, args...)...)
+		require.Error(t, err, "%v: %s", args, out)
+		if hint == "" {
+			assert.NotContains(t, out, "Watchman: ", args)
+			continue
+		}
+		assert.Contains(t, out, "continue with other work.\nWatchman: run this push on its own as git push "+hint+".\n", args)
+		assert.NotContains(t, out, "needs the owner's yes", args)
+	}
+}
+
+// A server that has commits this repository or this branch lacks: the agent is
+// told to take them in, never to replace them.
+func TestPrePush_NewerCommitsOnTheServer(t *testing.T) {
+	const newer = "continue with other work.\nWatchman: the server has newer commits. Run git fetch, bring them into your branch, then push again.\n"
+	r := newHookRepo(t)
+	require.NoError(t, EnsureHooks(context.Background(), r.work, r.ws))
+	gitT(t, r.work, "checkout", "-q", "-b", "feature/x")
+	gitT(t, r.work, "push", "-q", "origin", "feature/x")
+	colleague := filepath.Join(r.root, "colleague")
+	gitT(t, r.root, "clone", "-q", r.remote, colleague)
+	gitT(t, colleague, "commit", "-q", "--allow-empty", "-m", "theirs")
+	gitT(t, colleague, "push", "-q", "origin", "HEAD:main", "HEAD:feature/x")
+	theirs := r.remoteRef(t, "refs/heads/main")
+	gitT(t, r.work, "commit", "-q", "--allow-empty", "-m", "mine")
+	r.arm(t, r.work)
+	for _, fetched := range []bool{false, true} {
+		if fetched {
+			gitT(t, r.work, "fetch", "-q", "origin")
+		}
+		for _, ref := range []string{"HEAD:main", "feature/x"} {
+			out, err := gitOut(r.work, "push", "origin", ref)
+			require.Error(t, err, out)
+			assert.NotContains(t, out, "--force", ref)
+			if !fetched { // fetched, git itself rejects the push and asks no hook
+				assert.Contains(t, out, newer, ref)
+				assert.NotContains(t, out, "needs the owner's yes", ref)
+			}
+			out, err = gitOut(r.work, "push", "--force", "origin", ref)
+			require.Error(t, err, out)
+			if fetched {
+				assert.Contains(t, out, "as git push --force origin "+ref, ref)
+			} else {
+				assert.Contains(t, out, newer, "forced: %s", ref)
+				assert.NotContains(t, out, "--force", ref)
+			}
+		}
+	}
+	assert.Equal(t, theirs, r.remoteRef(t, "refs/heads/main"))
+	assert.Equal(t, theirs, r.remoteRef(t, "refs/heads/feature/x"))
+
+	// A tag the server has, pushed plainly: no word of a force either.
+	gitT(t, r.work, "tag", "v1")
+	gitT(t, r.work, "push", "-q", "--no-verify", "origin", "v1")
+	gitT(t, r.work, "commit", "-q", "--allow-empty", "-m", "more")
+	gitT(t, r.work, "tag", "-f", "v1")
+	out, err := gitOut(r.work, "push", "origin", "v1")
+	require.Error(t, err, out)
+	assert.NotContains(t, out, "--force")
+	assert.Contains(t, out, "\nWatchman: the server already has the tag v1. Give yours another name.\n")
+}
+
+// A CLI that hangs does not hold the push: it is refused.
+func TestPrePush_HangingCLIRefuses(t *testing.T) {
+	r := newHookRepo(t)
+	pid := filepath.Join(r.root, "pid")
+	fakeHookCLI(t, "echo $$ > '"+pid+"'\nexec sleep 60\n")
+	require.NoError(t, EnsureHooks(context.Background(), r.work, r.ws))
+	r.arm(t, r.work)
+	gitT(t, r.work, "commit", "-q", "--allow-empty", "-m", "one")
+	start := time.Now()
+	t.Cleanup(func() {
+		if raw, err := os.ReadFile(pid); err == nil {
+			_ = exec.Command("kill", "-9", strings.TrimSpace(string(raw))).Run()
+		}
+	})
+	out, err := gitOut(r.work, "push", "origin", "main")
+	require.Error(t, err, out)
+	assert.Contains(t, out, "Parked for the owner: a push to main.")
+	assert.Less(t, time.Since(start), 40*time.Second)
+	raw, err := os.ReadFile(pid)
+	require.NoError(t, err)
+	assert.Error(t, exec.Command("kill", "-0", strings.TrimSpace(string(raw))).Run(), "nothing is left running")
+}

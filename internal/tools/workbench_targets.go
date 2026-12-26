@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log"
 	"strings"
+	"time"
 	"unicode"
 
 	"watchtower/internal/db"
@@ -315,11 +316,15 @@ type updateTargetArgs struct {
 	TargetID int64  `json:"target_id" jsonschema:"the workbench target to change"`
 	Status   string `json:"status,omitempty" jsonschema:"todo | in_progress | in_review (being reviewed) | blocked | done | dismissed"`
 	// Column moves the card to a board column (PROJ-19): nil leaves it.
-	Column   *string  `json:"column,omitempty" jsonschema:"a board column (title from the brief or workbench_info, or id); sets the status to its category; \"\" = first column of its status"`
-	Progress *float64 `json:"progress,omitempty" jsonschema:"0.0 to 1.0; set after status (a status change resets a leaf's progress)"`
-	Text     string   `json:"text,omitempty" jsonschema:"new title, at most 200 characters"`
-	Intent   string   `json:"intent,omitempty" jsonschema:"new intent"`
-	Priority string   `json:"priority,omitempty" jsonschema:"high | medium | low"`
+	Column *string `json:"column,omitempty" jsonschema:"a board column (title from the brief or workbench_info, or id); sets the status to its category; \"\" = first column of its status"`
+	// Blocked names the step that unblocks the target (PROJ-19, parseBlock);
+	// clearBlocked is a null that empties it (clearsBlock).
+	Blocked      *blockedArg `json:"blocked,omitempty" jsonschema:"who can unblock the target and by which step; required with status blocked; null, alone or beside status, empties it"`
+	clearBlocked bool
+	Progress     *float64 `json:"progress,omitempty" jsonschema:"0.0 to 1.0; set after status (a status change resets a leaf's progress)"`
+	Text         string   `json:"text,omitempty" jsonschema:"new title, at most 200 characters"`
+	Intent       string   `json:"intent,omitempty" jsonschema:"new intent"`
+	Priority     string   `json:"priority,omitempty" jsonschema:"high | medium | low"`
 	// ParentID moves the target (board #186): nil leaves it, 0 = top level.
 	ParentID *int64 `json:"parent_id,omitempty" jsonschema:"move under this target of the workbench; 0 moves it to the top level"`
 	// AddImages / RemoveImageIDs attach and detach images (board target #117).
@@ -341,8 +346,11 @@ func NewUpdateTarget(store workbenchfiles.Store, sessionEnv func() string) *Tool
 		Description: "Change a target on this workbench's board: status, progress, title, intent, priority, images " +
 			"(add_images, remove_image_ids), branch, pr and bench folder (folder; a branch or pr set without it takes this session's folder); " +
 			"move it under another target (parent_id; 0 = top level — never under itself or one of its sub-targets) or " +
-			"to a board column the owner defined (column; it sets the status too). Applied immediately.",
-		InputSchema: mustSchema[updateTargetArgs]("update_target"),
+			"to a board column the owner defined (column; it sets the status too). Status or column blocked needs blocked: " +
+			"who can unblock it and the step. A step is an action the reader can take (\"Sign in to the test account\"), " +
+			"not a state (\"the commit is stopped\"), with no git words unless the task is about git. On a board where blocked " +
+			"is turned off, send blocked with the status the task has, and blocked: null (alone or with the status) when you go on. Applied immediately.",
+		InputSchema: updateTargetSchema(),
 		Access:      AccessWrite,
 		Surfaces:    workbenchSurfaces,
 		Validate: func(_ context.Context, _ *db.DB, raw json.RawMessage) error {
@@ -350,6 +358,7 @@ func NewUpdateTarget(store workbenchfiles.Store, sessionEnv func() string) *Tool
 			if err := decodeStrict(raw, &a); err != nil {
 				return err
 			}
+			a.clearBlocked = clearsBlock(raw, a)
 			return validateTargetUpdate(a)
 		},
 		Scope: func(ctx context.Context, d *db.DB, raw json.RawMessage, b Binding) error {
@@ -357,6 +366,7 @@ func NewUpdateTarget(store workbenchfiles.Store, sessionEnv func() string) *Tool
 			if err := json.Unmarshal(raw, &a); err != nil {
 				return &ValidationError{Msg: "invalid arguments"}
 			}
+			a.clearBlocked = clearsBlock(raw, a)
 			if _, err := workbenchOf(ctx, d, b); err != nil {
 				return err
 			}
@@ -364,7 +374,11 @@ func NewUpdateTarget(store workbenchfiles.Store, sessionEnv func() string) *Tool
 			if err != nil {
 				return err
 			}
-			if _, err := resolveTargetColumn(d, t, a); err != nil {
+			move, err := resolveTargetColumn(d, t, a)
+			if err != nil {
+				return err
+			}
+			if err := scopeTargetBlock(ctx, d, t, a, move); err != nil {
 				return err
 			}
 			if err := scopeTargetMove(d, b.WorkbenchID, a); err != nil {
@@ -380,6 +394,7 @@ func NewUpdateTarget(store workbenchfiles.Store, sessionEnv func() string) *Tool
 			if err := json.Unmarshal(call.Args, &a); err != nil {
 				return nil, fmt.Errorf("decoding update_target args: %w", err)
 			}
+			a.clearBlocked = clearsBlock(call.Args, a)
 			folder, setFolder, err := targetFolder(ctx, d, call.Binding.WorkbenchID, callSessionEnv(call.Binding, sessionEnv), a.Folder,
 				strings.TrimSpace(deref(a.Branch)) != "" || strings.TrimSpace(deref(a.PR)) != "")
 			if err != nil {
@@ -424,7 +439,7 @@ func addTargetProcedure(d *db.DB, workbenchID int64, a updateTargetArgs, out map
 
 func validateTargetUpdate(a updateTargetArgs) error {
 	if nothingToUpdate(a) {
-		return &ValidationError{Msg: "give at least one of status, column, progress, text, intent, priority, parent_id, add_images, remove_image_ids, branch, pr, folder"}
+		return &ValidationError{Msg: "give at least one of status, column, blocked, progress, text, intent, priority, parent_id, add_images, remove_image_ids, branch, pr, folder"}
 	}
 	if a.ParentID != nil && *a.ParentID < 0 {
 		return &ValidationError{Msg: "parent_id must be a target id, or 0 for the top level"}
@@ -451,13 +466,14 @@ func validateTargetUpdate(a updateTargetArgs) error {
 }
 
 func nothingToUpdate(a updateTargetArgs) bool {
-	return a.Status == "" && a.Column == nil && a.Progress == nil && a.Priority == "" && a.ParentID == nil && len(a.AddImages) == 0 && len(a.RemoveImageIDs) == 0 &&
+	return a.Status == "" && a.Column == nil && a.Blocked == nil && !a.clearBlocked && a.Progress == nil && a.Priority == "" && a.ParentID == nil && len(a.AddImages) == 0 && len(a.RemoveImageIDs) == 0 &&
 		a.Branch == nil && a.PR == nil && strings.TrimSpace(a.Text) == "" && strings.TrimSpace(a.Intent) == "" && strings.TrimSpace(a.Folder) == ""
 }
 
 // applyTargetUpdate copies add_images in, then moves the target, writes
-// title/intent and priority, then status, then progress — status first because a status
-// change re-derives a leaf's progress — and the image rows in one
+// title/intent and priority, then status, then progress and the blocked step —
+// status first because a status change re-derives a leaf's progress and
+// empties the step — and the image rows in one
 // transaction, so a failure part-way leaves the target untouched. A detached
 // image's copy is removed once no row names it. folder, when not nil, is the
 // target's new folder (targetFolder).
@@ -470,6 +486,9 @@ func applyTargetUpdate(d *db.DB, store workbenchfiles.Store, workbenchID int64, 
 	// target's stored column.
 	move, err := resolveTargetColumn(d, t, a)
 	if err != nil {
+		return nil, false, err
+	}
+	if err := checkBlockedStatus(d, t, a, move); err != nil {
 		return nil, false, err
 	}
 	images, err := ingestImages(d, store, workbenchID, a.AddImages)
@@ -512,6 +531,16 @@ func applyTargetUpdate(d *db.DB, store workbenchfiles.Store, workbenchID int64, 
 // written in place of the plain status write. statusWritten reports a changed
 // status (the session link's stamp, PROJ-14).
 func applyTargetFields(d *db.DB, tx *sql.Tx, t *db.Target, a updateTargetArgs, move *columnMove) (statusWritten bool, err error) {
+	if a.Blocked != nil { // before the status write below
+		if err := checkStepTarget(tx, t); err != nil {
+			return false, err
+		}
+	}
+	if a.Blocked == nil && (a.clearBlocked || move != nil && move.status != t.Status || a.Status != "" && a.Status != t.Status) {
+		if err := d.NoteStepGoneTx(tx, int64(t.ID), time.Now()); err != nil {
+			return false, err
+		}
+	}
 	if err := applyTargetMove(d, tx, t, a.ParentID); err != nil {
 		return false, err
 	}
@@ -542,6 +571,9 @@ func applyTargetFields(d *db.DB, tx *sql.Tx, t *db.Target, a updateTargetArgs, m
 		if err := d.SetTargetProgressTx(tx, t.ID, *a.Progress); err != nil {
 			return false, fmt.Errorf("updating progress: %w", err)
 		}
+	}
+	if err := applyTargetBlock(d, tx, t, a); err != nil {
+		return false, err
 	}
 	return statusWritten, nil
 }

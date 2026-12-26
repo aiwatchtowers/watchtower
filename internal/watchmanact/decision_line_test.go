@@ -154,6 +154,11 @@ func TestDecisionLine_OnlyDecisions(t *testing.T) {
 	assert.NotEmpty(t, decisionLine(db.WatchmanItem{Outcome: OutcomeMerged, Question: "q", Choice: "PR #7 into main", Rationale: "merge commit abc"}))
 	assert.Empty(t, decisionLine(db.WatchmanItem{Outcome: OutcomeParked, Question: "q"}))
 	assert.NotEmpty(t, decisionLine(db.WatchmanItem{Outcome: OutcomeParked, Question: "q", Choice: "c"}))
+	for _, choice := range []string{"allow", "deny", "rewrite"} {
+		assert.Empty(t, decisionLine(db.WatchmanItem{Kind: "guard", Outcome: OutcomeAnswered, Question: "release — Bash: make deploy", Choice: choice}), choice)
+	}
+	assert.Empty(t, decisionLine(db.WatchmanItem{Kind: "permission", Outcome: OutcomeAnswered, Question: "Bash: rm -rf /tmp/x", Choice: "rewrite"}), "a prompt sent back")
+	assert.NotEmpty(t, decisionLine(db.WatchmanItem{Kind: "permission", Outcome: OutcomeAnswered, Question: "Bash: go test", Choice: "deny"}), "the model's own deny")
 }
 
 // --- triggers ---------------------------------------------------------------

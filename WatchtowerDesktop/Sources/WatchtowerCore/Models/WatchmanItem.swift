@@ -68,6 +68,13 @@ package struct WatchmanItem: Identifiable, Equatable, Sendable, FetchableRecord 
     package var fixRequests: Int
     /// Merge items: when the latest fix was requested (the 6 h wait counts from it).
     package var fixRequestedAt: Date?
+    /// Guard items (00259): the call can be answered by its key, its redacted text, and a stopped merge's pull request
+    /// as JSON; "" = none.
+    package var hasGuardKey: Bool
+    package var guardText: String
+    package var mergePR: String
+    /// The item's session finished or is gone: a pass, which belongs to one session, would never be used.
+    package var sessionEnded: Bool
     /// Undo may reopen this relevance close's task (`WatchmanFeedbackQueries.undoEligibleSQL`), as read.
     package var undoable: Bool
 
@@ -108,7 +115,11 @@ package struct WatchmanItem: Identifiable, Equatable, Sendable, FetchableRecord 
         fixHead: String = "",
         fixRequests: Int = 0,
         fixRequestedAt: Date? = nil,
-        undoable: Bool = false
+        undoable: Bool = false,
+        hasGuardKey: Bool = false,
+        guardText: String = "",
+        mergePR: String = "",
+        sessionEnded: Bool = false
     ) {
         self.id = id
         self.workbenchID = workbenchID
@@ -147,6 +158,10 @@ package struct WatchmanItem: Identifiable, Equatable, Sendable, FetchableRecord 
         self.fixRequests = fixRequests
         self.fixRequestedAt = fixRequestedAt
         self.undoable = undoable
+        self.hasGuardKey = hasGuardKey
+        self.guardText = guardText
+        self.mergePR = mergePR
+        self.sessionEnded = sessionEnded
     }
 
     package init(row: Row) throws {
@@ -191,6 +206,10 @@ package struct WatchmanItem: Identifiable, Equatable, Sendable, FetchableRecord 
         fixHead = row["fix_head"] ?? ""
         fixRequests = row["fix_requests"] ?? 0
         fixRequestedAt = AutomationDates.parse(row["fix_requested_at"])
+        hasGuardKey = (row["has_guard_key"] as Int64? ?? 0) != 0
+        guardText = row["guard_text"] ?? ""
+        mergePR = row["merge_pr"] ?? ""
+        sessionEnded = (row["session_ended"] as Int64? ?? 0) != 0
         undoable = (row["undo_ok"] as Int64? ?? 0) != 0
     }
 
@@ -218,7 +237,8 @@ package struct WatchmanItem: Identifiable, Equatable, Sendable, FetchableRecord 
     package static let startOwedErrors = ["next session not started yet", "next session starting"]
 
     /// Parked or handed back, or a handover whose next session did not
-    /// start: the owner has to act.
+    /// start: the owner has to act. A guard item (`isGuard`) waits only when
+    /// parked: a check, open or answered, and a rewrite never do.
     package var waitsForOwner: Bool {
         if hasFailedStep { return ownerDoneAt == nil }
         return isWaitingKind && feedback.isEmpty && ownerDoneAt == nil
@@ -239,7 +259,33 @@ package struct WatchmanItem: Identifiable, Equatable, Sendable, FetchableRecord 
     /// A finished decision of the twin's that OK and Correct… may be written
     /// on (`WatchmanFeedbackQueries.judgeableSQL`).
     package var isJudgeable: Bool {
-        WatchmanTwinDecision.isDecision(state: state, kind: kind, outcome: outcome)
+        WatchmanTwinDecision.isDecision(state: state, kind: kind, outcome: outcome, choice: choice)
+    }
+
+    /// A call the guard hook stopped. Parked, it is the owner's; answered, it
+    /// is a command allowed, refused or sent back, never a decision to judge.
+    package var isGuard: Bool { kind == "guard" }
+
+    /// A command that was handled, never a decision to judge or count: a guard
+    /// item, or a permission prompt sent back to be rewritten (Go's
+    /// `watchmanSentBackSQL`).
+    package var isCommand: Bool { isGuard || WatchmanTwinDecision.isSentBack(kind: kind, choice: choice) }
+
+    /// The item moves the journal to its night (Go's
+    /// `watchmanStartsNightClause`): any but a command Watchman checks or
+    /// sends back.
+    package var startsNight: Bool { !isCommand || outcome == "parked" }
+
+    /// What became of a stopped command, or of a prompt sent back, once
+    /// answered (Go's `db.WatchmanShownChoiceSQL`); nil while open, when it waits for the
+    /// owner, and for any other kind.
+    package var guardTitle: String? {
+        guard isCommand, state == "done", outcome == "answered" else { return nil }
+        return switch choice {
+        case "allow": "Command allowed once"
+        case "rewrite": "Command sent back to rewrite"
+        default: errorText.isEmpty ? "Command refused" : "Command not checked"
+        }
     }
 
     /// The SQL twin of `hasFailedStep` (alias-free columns), built from
@@ -300,6 +346,8 @@ package struct WatchmanNight: Identifiable, Equatable, Sendable {
     package var ownerFirst: [WatchmanItem]
     /// The other finished items: the twin's decisions.
     package var decided: [WatchmanItem]
+    /// Stopped commands Watchman or the guard answered (`guardTitle`): listed, never counted as decisions.
+    package var commands: [WatchmanItem]
     /// Items still queued or being decided.
     package var pending: [WatchmanItem]
     /// The spans the Mac slept through during the night.
@@ -315,6 +363,7 @@ package struct WatchmanNight: Identifiable, Equatable, Sendable {
         checks: [WatchmanItem] = [],
         ownerFirst: [WatchmanItem] = [],
         decided: [WatchmanItem] = [],
+        commands: [WatchmanItem] = [],
         pending: [WatchmanItem] = [],
         gaps: [ClosedRange<Date>] = [],
         costUSD: Double = 0
@@ -324,6 +373,7 @@ package struct WatchmanNight: Identifiable, Equatable, Sendable {
         self.checks = checks
         self.ownerFirst = ownerFirst
         self.decided = decided
+        self.commands = commands
         self.pending = pending
         self.gaps = gaps
         self.costUSD = costUSD
@@ -331,8 +381,11 @@ package struct WatchmanNight: Identifiable, Equatable, Sendable {
 
     /// Every item of the night, in creation order.
     package var items: [WatchmanItem] {
-        (waiting + checks + ownerFirst + decided + pending).sorted { ($0.createdAt, $0.id) < ($1.createdAt, $1.id) }
+        (waiting + checks + ownerFirst + decided + commands + pending).sorted { ($0.createdAt, $0.id) < ($1.createdAt, $1.id) }
     }
+
+    /// Commands Watchman checks or sent back are all it has: it is listed, but the journal does not open on it.
+    package var hasOnlyCommands: Bool { !items.contains(where: \.startsNight) }
 
     /// The night with only `workbench`'s items (nil = all); the gaps and
     /// the cost follow the items kept.
@@ -344,6 +397,7 @@ package struct WatchmanNight: Identifiable, Equatable, Sendable {
         night.checks = keep(checks)
         night.ownerFirst = keep(ownerFirst)
         night.decided = keep(decided)
+        night.commands = keep(commands)
         night.pending = keep(pending)
         night.costUSD = night.items.reduce(0) { $0 + $1.costUSD }
         return night
