@@ -305,9 +305,9 @@ func recordSubagentToolRun(database *db.DB, rowID, workbenchID int64, in hookEve
 // check serve. For Codex that is UserPromptSubmit, PermissionRequest,
 // PostToolUse, SubagentStart, SubagentStop and Interrupt (the owner's Esc,
 // ending the turn as a Stop does, with no drift check), and Copilot adds
-// Notification; Codex has no Notification or StopFailure, so a payload naming one records nothing (a
-// hook never sets a codex row's agent_failed_at: `workbench session-probe`
-// reads a failed turn from the rollout, board #959).
+// Notification, OpenCode StopFailure; Codex has neither, so a payload naming
+// one records nothing (a hook never sets a codex row's agent_failed_at:
+// `workbench session-probe` reads a failed turn from the rollout, board #959).
 func launchStateEvent(h harness.Harness, event string) bool {
 	return event != "SessionStart" && event != "Stop" && slices.Contains(h.Caps().Session.StateEvents, event)
 }

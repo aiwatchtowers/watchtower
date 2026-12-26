@@ -1,0 +1,8 @@
+{"run": "title agent on", "authorization": "Bearer test-key-env", "model": "script-1", "tools": 0, "last_message": "Here is the first message of the conversation:\n\n<message>\nTell acme about SCRIPT=plain\n</message>\n\nReply with only the title."}
+{"run": "title agent on", "authorization": "Bearer test-key-env", "model": "script-1", "tools": 0, "last_message": "Tell acme about SCRIPT=plain"}
+{"when": "after the turn, before session/delete", "copies_of_the_prompt_marker": {"opencode.db": 0, "opencode.db-shm": 0, "opencode.db-wal": 7}}
+{"when": "after session/delete, opencode still running", "copies_of_the_prompt_marker": {"opencode.db": 0, "opencode.db-shm": 0, "opencode.db-wal": 7}}
+{"run": "title agent disabled", "authorization": "Bearer test-key-env", "model": "script-1", "tools": 0, "last_message": "Tell acme QUOKKA-PROMPT-88 SCRIPT=plain"}
+{"when": "after session/delete and the end of opencode", "copies_of_the_prompt_marker": {"opencode.db": 0, "opencode.db-shm": 0, "opencode.db-wal": 7}}
+{"run": "providers in opencode.json, {file:} key", "authorization": "Bearer test-key-file", "model": "script-2", "tools": 0, "last_message": "Tell acme SCRIPT=plain"}
+{"run": "providers in opencode.jsonc, {env:} key", "authorization": "Bearer test-key-env", "model": "script-3", "tools": 0, "last_message": "Tell acme SCRIPT=plain"}

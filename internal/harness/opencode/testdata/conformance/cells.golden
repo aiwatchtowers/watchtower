@@ -34,7 +34,7 @@ opencode/chat usage-cache pass
 opencode/chat web-search unsupported
 opencode/session session-analytics pass
 opencode/session session-compressed-transcript unsupported
-opencode/session session-failure unsupported
+opencode/session session-failure pass
 opencode/session session-foreign-id pass
 opencode/session session-idle-notice unsupported
 opencode/session session-interrupt unsupported
@@ -90,7 +90,7 @@ feed/unknown-record pass
 llm/batch/fail-auth pass
 llm/batch/fail-model pass
 llm/batch/fail-overload pass
-llm/batch/fail-quota unsupported: how a spent limit reaches ACP was not captured, nor any plan numbers or reset time with it (#3621), so none is declared; the cell checks the typed failure alone (no quota capability)
+llm/batch/fail-quota unsupported: a spent limit reaches ACP as a type, a text and at most the time until it ends, without plan numbers (l1live A7), so none is declared; the cell checks the typed failure alone (no quota capability)
 llm/batch/fail-rate-limit pass
 llm/batch/no-completion pass
 llm/batch/oversized-line pass
@@ -100,7 +100,7 @@ llm/batch/usage-cache pass
 llm/chat/fail-auth pass
 llm/chat/fail-model pass
 llm/chat/fail-overload pass
-llm/chat/fail-quota unsupported: how a spent limit reaches ACP was not captured, nor any plan numbers or reset time with it (#3621), so none is declared; the cell checks the typed failure alone (no quota capability)
+llm/chat/fail-quota unsupported: a spent limit reaches ACP as a type, a text and at most the time until it ends, without plan numbers (l1live A7), so none is declared; the cell checks the typed failure alone (no quota capability)
 llm/chat/fail-rate-limit pass
 llm/chat/image pass
 llm/chat/interrupt-text pass
@@ -120,7 +120,7 @@ llm/chat/web-search unsupported: no capture shows how a web search is offered or
 llm/stream/fail-auth pass
 llm/stream/fail-model pass
 llm/stream/fail-overload pass
-llm/stream/fail-quota unsupported: how a spent limit reaches ACP was not captured, nor any plan numbers or reset time with it (#3621), so none is declared; the cell checks the typed failure alone (no quota capability)
+llm/stream/fail-quota unsupported: a spent limit reaches ACP as a type, a text and at most the time until it ends, without plan numbers (l1live A7), so none is declared; the cell checks the typed failure alone (no quota capability)
 llm/stream/fail-rate-limit pass
 llm/stream/no-completion pass
 llm/stream/oversized-line pass
@@ -138,10 +138,10 @@ llm/stream/usage-cache pass
 planusage/buckets unsupported: OpenCode has no plan limits of its own: each provider it is signed in to enforces its own, and OpenCode reports none
 session/session-analytics pass
 session/session-compressed-transcript unsupported: OpenCode's event log is never compressed (no compressed_transcript capability)
-session/session-failure unsupported: a failed turn runs the Stop guard and ends as any other turn, with no agent_failed_at (no failure_signal capability)
+session/session-failure pass
 session/session-foreign-id pass
 session/session-idle-notice unsupported: no OpenCode event reports an idle prompt (no idle_signal capability)
-session/session-interrupt unsupported: interrupt_signal is none: the plugin reports session.execution.interrupted as idle, read from OpenCode's event schema, and no live capture shows the event
+session/session-interrupt unsupported: interrupt_signal is none: the plugin reports session.execution.interrupted as idle, so an interrupted turn ends as any other (the event: l1live B11)
 session/session-midturn-line unsupported: Watchtower's own lines wait until idle: no capture shows that every form OpenCode opens mid-turn reaches the plugin (no elicitation capability)
 session/session-not-watched unsupported: no transcript watch (no transcript_watch capability); a lost event stream is reported by the plugin instead (plugin_test.ts: stream lost while idle; its effect on the row: TestOpenCodeLostStreamHoldsEveryLine)
 session/session-older-event pass

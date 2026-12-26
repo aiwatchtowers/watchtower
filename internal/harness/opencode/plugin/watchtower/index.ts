@@ -469,8 +469,8 @@ export default {
         case "permission.replied":
           if (waits.delete(data.requestID)) settle(type, data)
           break
-        // interrupted and deleted are not in the L0 captures: read from the
-        // 2.5.1 event schemas ({reason}, {}).
+        // interrupted has {reason} (l1live B11). deleted is in no capture: read
+        // from the 2.5.1 event schema ({}).
         case "session.execution.succeeded":
         case "session.execution.failed":
         case "session.execution.interrupted":

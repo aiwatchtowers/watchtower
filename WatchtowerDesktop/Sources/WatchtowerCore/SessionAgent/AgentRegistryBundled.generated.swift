@@ -132,9 +132,10 @@ enum AgentRegistryBundled {
         "PostToolUse",
         "PermissionRequest",
         "Interrupt",
-        "Stop"
+        "Stop",
+        "StopFailure"
       ],
-      "failure_signal": "none",
+      "failure_signal": "hook",
       "interrupt_signal": "none",
       "idle_signal": false,
       "permission_wait": false,
@@ -580,9 +581,10 @@ enum AgentRegistryBundled {
             "PostToolUse",
             "PermissionRequest",
             "Interrupt",
-            "Stop"
+            "Stop",
+            "StopFailure"
           ],
-          "failure_signal": "none",
+          "failure_signal": "hook",
           "interrupt_signal": "none",
           "idle_signal": false,
           "permission_wait": false,

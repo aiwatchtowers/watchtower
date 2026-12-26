@@ -44,9 +44,10 @@ func (module) AnalyticsRoots(e harness.Env) []string {
 }
 
 // AnalyticsReport: Codex's own advice (rg and capped output in AGENTS.md),
-// and a provider that keeps its cache on rules of its own.
+// and a provider that keeps its cache on rules of its own. The rollout import
+// stores no compaction and no blocked call.
 func (module) AnalyticsReport() harness.AnalyticsReport {
-	return harness.AnalyticsReport{ShellReadText: ".codex", PauseKeepsCache: true}
+	return harness.AnalyticsReport{TextVariant: ".codex", PauseKeepsCache: true}
 }
 
 // InstructionFiles is the instruction file Codex reads in a folder.

@@ -39,7 +39,12 @@ func TestOpenCodeNormalizeEvents(t *testing.T) {
 		{"an interrupted turn", "session.execution.interrupted", "idle", own, "Interrupt"},
 		{"a stop hook that recorded nothing", "session.execution.succeeded", "idle", own, "Interrupt"},
 		{"the turn ends", "session.execution.succeeded", "", own, "Stop"},
-		{"the turn fails", "session.execution.failed", "", own, "Stop"},
+		{"the turn fails", "session.execution.failed", "", own, "StopFailure"},
+		{"a failed turn whose stop hook recorded nothing", "session.execution.failed", "idle", own, "StopFailure"},
+		{"a turn fails with a subagent running", "session.execution.failed", "working", own, "PostToolUse"},
+		{"a subagent fails", "session.execution.failed", "working", child, "PostToolUse"},
+		{"a subagent's failure is never the session's", "session.execution.failed", "", child, "Stop"},
+		{"nor as idle", "session.execution.failed", "idle", child, "Interrupt"},
 		{"the plugin loaded", "hello", "", `{}`, ""},
 		{"an unknown event", "session.renamed", "", own, ""},
 		{"the event stream is lost", "event.stream.lost", "lost", `{}`, ""},
@@ -69,6 +74,52 @@ func TestOpenCodeNormalizeEvents(t *testing.T) {
 		require.Error(t, err, bad)
 		assert.NotErrorIs(t, err, io.EOF, bad)
 	}
+}
+
+// The reason of a failed turn is the error's type name alone, in the form of
+// Claude Code's ("rate_limit"): the message and the response body are the
+// provider's text and may hold anything.
+func TestOpenCodeNormalizeFailureReason(t *testing.T) {
+	raw, err := os.ReadFile("testdata/l0/L0-1-free-limit-events.jsonl")
+	require.NoError(t, err)
+	var captured string
+	for _, line := range strings.Split(string(raw), "\n") {
+		var rec struct {
+			Data struct {
+				Type string
+				Data struct{ Error json.RawMessage }
+			}
+		}
+		if json.Unmarshal([]byte(line), &rec) == nil && rec.Data.Type == eventFailed {
+			captured = string(rec.Data.Data.Error)
+		}
+	}
+	require.Contains(t, captured, "message", "the capture has the provider's text")
+
+	for name, c := range map[string][2]string{
+		"captured":           {captured, "free_limit"},
+		"auth":               {`{"type":"provider.auth","message":"key sk-secret"}`, "auth"},
+		"another family":     {`{"type":"context.too-long"}`, "context.too_long"},
+		"a type of prose":    {`{"type":"Invalid key sk-secret"}`, ""},
+		"a key as the type":  {`{"type":"sk-ab12"}`, ""},
+		"a type with a line": {"{\"type\":\"provider.auth\\nkey\"}", ""},
+		"an endless type":    {`{"type":"` + strings.Repeat("a", 61) + `"}`, ""},
+		"a message alone":    {`{"message":"key sk-secret"}`, ""},
+		"a type of number":   {`{"type":429}`, ""},
+		"an error of text":   {`"key sk-secret"`, ""},
+		"null":               {`null`, ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			for _, state := range []string{"", `"state":"idle"`} {
+				got, ok := input(t, "session.execution.failed", state, `{"sessionID":"`+testSession+`","error":`+c[0]+`}`).FailureText()
+				assert.True(t, ok)
+				assert.Equal(t, c[1], got)
+			}
+		})
+	}
+	got, ok := input(t, "session.execution.failed", "", `{"sessionID":"`+testSession+`"}`).FailureText()
+	assert.True(t, ok)
+	assert.Empty(t, got, "no error on the event")
 }
 
 // Only a literal true says the pre-tool guard is registered; anything else is

@@ -1,0 +1,8 @@
+{"run": "subagent, all allowed", "last_turn": "end_turn", "ended_by": "stdin closed", "exit_code": 0, "stderr_bytes": 0}
+{"run": "permission rejected", "last_turn": "cancelled", "ended_by": "stdin closed", "exit_code": 0, "stderr_bytes": 0}
+{"run": "turn, then session/delete", "last_turn": "end_turn", "ended_by": "stdin closed", "exit_code": 0, "stderr_bytes": 0}
+{"run": "plain turn", "last_turn": "end_turn", "ended_by": "stdin closed", "exit_code": 0, "stderr_bytes": 0}
+{"run": "provider answered 401", "last_turn": "error -32000", "ended_by": "stdin closed", "exit_code": 0, "stderr_bytes": 0}
+{"run": "provider answered 429 insufficient_quota", "last_turn": "error -32603", "ended_by": "stdin closed", "exit_code": 0, "stderr_bytes": 0}
+{"run": "session/cancel", "last_turn": "cancelled", "ended_by": "stdin closed", "exit_code": 0, "stderr_bytes": 0}
+{"run": "model refused, no turn", "last_turn": "model refused", "ended_by": "stdin closed", "exit_code": 0, "stderr_bytes": 0}

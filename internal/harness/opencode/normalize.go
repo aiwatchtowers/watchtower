@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"path/filepath"
+	"regexp"
 	"strings"
 
 	"watchtower/internal/harness"
@@ -44,6 +45,8 @@ var hookSpecs = []sessionagent.HookSpec{
 	{Event: "PermissionRequest", Subcommand: hookCommand(harness.HookPermissionEvaluate), TimeoutSec: 5},
 	{Event: "PermissionRequest", Subcommand: hookCommand(harness.HookSessionState), TimeoutSec: 5},
 	{Event: "Stop", Subcommand: hookCommand(harness.HookAskGuardStop), TimeoutSec: 30},
+	{Event: "StopFailure", Subcommand: hookCommand(harness.HookAskGuardStop), TimeoutSec: 30},
+	{Event: "StopFailure", Subcommand: hookCommand(harness.HookSessionState), TimeoutSec: 5},
 }
 
 func hookCommand(hook string) string { return "workbench hook --agent " + string(ID) + " " + hook }
@@ -94,6 +97,11 @@ func normalize(raw []byte) (harness.Event, error) {
 		ev.StateLost = true
 	case state == stateApproval:
 		ev.Event = "PermissionRequest"
+	case event == eventFailed && (state == "" || state == stateIdle) && ownPayload(payload, ev.SessionID):
+		// Both ends of a failed turn: the stop hook, and the plugin's own idle
+		// when that hook recorded nothing or its re-prompt failed.
+		ev.Event = "StopFailure"
+		ev.Error = failureReason(payload)
 	case state == stateIdle:
 		// A turn that ended with no Stop: interrupted, or a stop hook that
 		// recorded nothing.
@@ -137,6 +145,25 @@ func text(m map[string]json.RawMessage, key string) (string, bool) {
 func ownPayload(payload map[string]json.RawMessage, session string) bool {
 	id, ok := text(payload, "sessionID")
 	return !ok || id == session
+}
+
+// plainType is a plain type name; anything else could be the provider's text.
+var plainType = regexp.MustCompile(`^[a-z]+([._-][a-z]+)*$`)
+
+// failureReason is a failed turn's error type in the form of Claude Code's
+// StopFailure ("provider.free-limit" is "free_limit"), nil when the event
+// names none. The message and the response body are never read.
+func failureReason(payload map[string]json.RawMessage) json.RawMessage {
+	failure, err := exactObject(payload["error"])
+	if err != nil {
+		return nil
+	}
+	name, _ := text(failure, "type")
+	if len(name) > 60 || !plainType.MatchString(name) {
+		return nil
+	}
+	name = strings.ReplaceAll(strings.TrimPrefix(name, "provider."), "-", "_")
+	return json.RawMessage(`"` + name + `"`)
 }
 
 // toolCall fills a tool call's fields. A tool whose input the captures do not

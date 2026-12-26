@@ -729,6 +729,11 @@ func typedByOthers(text string) bool {
 	return false
 }
 
+// TypedByOthers is typedByOthers of an owner entry's text with its bracketed
+// pastes unwrapped, for a reader that must not take such a record for the
+// owner's words (an AI title). False refusals are the accepted cost.
+func TypedByOthers(text string) bool { return typedByOthers(unwrapPasted(text)) }
+
 // maxEventTitleRunes caps an event title.
 const maxEventTitleRunes = 200
 

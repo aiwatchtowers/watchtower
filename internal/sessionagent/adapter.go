@@ -114,6 +114,13 @@ type Row struct {
 	TranscriptPath string
 	// Home is the agent's home directory (Adapter.Home).
 	Home string
+	// Dir is Watchtower's own folder of the row (harness.SessionDir), where an
+	// agent that writes its chat there keeps it; "" when the caller has none.
+	Dir string
+	// Briefed: another session or an automation started the row, so the
+	// first prompt of its conversation is not taken for the owner's, even
+	// when no brief was sent. Only OpenCode's title reader looks at it.
+	Briefed bool
 }
 
 // Transcript is one session's transcript.

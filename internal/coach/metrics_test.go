@@ -309,7 +309,7 @@ func TestMeasure_AgentFilter(t *testing.T) {
 func TestOfSignal(t *testing.T) {
 	m := Metrics{
 		Sessions: 9, // every session, old-format ones too: not the signals' denominator
-		Signals: agentreport.SignalCounts{Sessions: 4, FactsSessions: 4, RepeatRuns: 6, Denied: 5,
+		Signals: agentreport.SignalCounts{Sessions: 4, FactsSessions: 4, DenialSessions: 4, RepeatRuns: 6, Denied: 5,
 			DeniedByVerb: map[string]int{"git": 2, "clash": 1},
 			DeniedByTool: map[string]int{"WebFetch": 1, "Bash": 2, "clash": 3}},
 		OwnerLoop:    Value{V: 0.4, N: 4, Known: true},
@@ -383,4 +383,34 @@ func TestMeasure_DeniedAndInterruptsPerFactsSession(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, 2, m.Signals.Sessions)
 	assert.Equal(t, Value{V: 2, N: 1, Known: true}, m.OfSignal("interrupts", ""), "2 interrupts over the one session with the facts")
+}
+
+// A rate no session of the window can measure is not known: a proposal judged
+// by it is not enough data, never an effect of 0.
+func TestMetrics_UnmeasuredSignalNotKnown(t *testing.T) {
+	d := openDBs(t)
+	wb, _ := d.workbench(t, "acme", 0)
+	d.sessionOf(t, "codex", wb, "x1", nil, 1, 1)
+	d.sessionOf(t, "someone-new", wb, "n1", nil, 1, 1)
+	from, to := t0.Add(-time.Hour), t0.Add(time.Hour)
+	m, err := Measure(d.DB, d.al, wb, from, to, agentreport.AgentAll)
+	require.NoError(t, err)
+	for _, sig := range []string{agentreport.SignalCompactions, agentreport.SignalDenied} {
+		v := m.OfSignal(sig, "")
+		assert.False(t, v.Known, sig)
+		assert.Zero(t, v.N, sig)
+	}
+	v := m.OfSignal(agentreport.SignalInterrupts, "")
+	assert.True(t, v.Known)
+	assert.Equal(t, 2, v.N)
+
+	// Claude Code's session joins: the rate is over it alone.
+	d.sessionOf(t, "claude", wb, "c1", nil, 0, 1)
+	m, err = Measure(d.DB, d.al, wb, from, to, agentreport.AgentAll)
+	require.NoError(t, err)
+	v = m.OfSignal(agentreport.SignalCompactions, "")
+	assert.True(t, v.Known)
+	assert.Zero(t, v.V)
+	assert.Equal(t, 1, v.N)
+	assert.Equal(t, 3, m.OfSignal(agentreport.SignalInterrupts, "").N)
 }
