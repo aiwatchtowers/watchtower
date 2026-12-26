@@ -140,11 +140,14 @@ ours". A background subagent keeps the session working while it runs
 **A failed turn.** The session's own `session.execution.failed` is Claude
 Code's `StopFailure`: the row waits, marked failed, with the error's type name
 as the reason (`provider.free-limit` is stored as `free_limit`); the provider's
-message and response are never stored. The stop guard runs first, as on any end,
+message and response reach neither the row nor a hook's log (the session's own
+`events.jsonl`, mode 0600, holds the whole event, as it holds every other). The stop guard runs first, as on any end,
 and sends a turn back at most once, so a hard failure is written when the turn
 after the re-prompt fails too (`TestOpenCodeFailedTurnIsSentBackOnce`). A
 subagent's failure and an interrupted turn mark nothing
-(`TestOpenCodeFailedTurnIsAFailure`).
+(`TestOpenCodeFailedTurnIsAFailure`). The next started turn clears the failure.
+When that start is lost, the turn's end keeps the old failure, as for Claude
+Code (a plain `waiting` never clears one), until the next start arrives.
 
 **Events lost.** When the event stream is gone for good the plugin reports
 `lost`: the row reads **Working · not watched**, and every line, Return and Esc
