@@ -52,13 +52,9 @@ const (
 	daemonEncryptNextStart   = "The next start of the background sync tries again."
 	daemonEncryptNextVersion = "The next Watchtower version tries again. To try now, stop the background sync (`watchtower sync stop`, or the service), then run `watchtower db encrypt --force`."
 	daemonEncryptNextInUse   = "Close the other Watchtower processes (agent sessions, `watchtower` commands), then restart the background sync."
-	daemonEncryptNextLostKey = "Put the old key file back in the workspace folder, or sign in to an account again, or stop the background sync and run `watchtower db encrypt`."
-	// daemonEncryptNextOldKey: no key is made while a file is encrypted. Only
-	// with no key file at all: one put over another could lose it (lostKeyAdvice).
-	daemonEncryptNextOldKey = "Put the old key file back in the workspace folder."
-	// daemonEncryptOtherKey: the key that loads is watchtower.db's or its
+	// daemonEncryptNextOtherKey: the key that loads is watchtower.db's or its
 	// sign-ins', and only agentlog.db does not open with it.
-	daemonEncryptOtherKey = "agentlog.db is encrypted with another key, or is damaged. Keep every file whose name starts with dbkey as it is. " +
+	daemonEncryptNextOtherKey = "Keep every file whose name starts with dbkey as it is. " +
 		"To go on, stop the background sync, move agentlog.db, agentlog.db-wal, agentlog.db-shm and agentlog.db.encrypting (those that are there) out of the folder, and start it again. " +
 		"agentlog.db holds only agent analytics, and a new one is made."
 )
@@ -213,17 +209,8 @@ func (s *daemonEncryption) logFailure(res dbencrypt.Result, err error) {
 		return
 	}
 	reason, next := s.explain(res, err)
-	if lost := lostKeyReason(err); lost != "" {
-		loads, unopened := s.tryKey()
-		if loads && slices.Equal(unopened, dbencrypt.Files[1:]) {
-			line := daemonEncryptFailed + daemonEncryptOtherKey
-			if s.mainState() == dbfile.Plaintext {
-				line += " Until then, " + dbencrypt.Files[0] + " stays unencrypted."
-			}
-			s.logger.Println(line)
-			return
-		}
-		reason, next = s.explainLostKey(lost, loads)
+	if isLostKey(err) {
+		reason, next = s.keyState().explain()
 	}
 	line := daemonEncryptFailed + reason
 	switch names := s.unencrypted(); {
@@ -254,93 +241,183 @@ func (s *daemonEncryption) unencrypted() []string {
 	return names
 }
 
-// tryKey reports whether the workspace's key loads, and which encrypted files
-// it does not open. It changes no file.
-func (s *daemonEncryption) tryKey() (loads bool, unopened []string) {
-	key, err := s.store.LoadPending(s.dir)
-	if err != nil {
-		return false, nil
+// isLostKey: err says that the workspace's key is gone or opens nothing. The
+// line then comes from the files (keyState), because an error of this kind
+// does not tell which file is bad.
+func isLostKey(err error) bool {
+	return errors.Is(err, dbkey.ErrKeyMissing) || errors.Is(err, dbkey.ErrOtherPlatform) ||
+		errors.Is(err, dbkey.ErrSidecarCorrupt) || errors.Is(err, db.ErrWrongKey)
+}
+
+// lostKeyState is what a workspace with a lost key holds.
+type lostKeyState struct {
+	main, agentlog lostKeyDatabase
+	// sidecar and dev are what is wrong with dbkey.json and dbkey.dev, "" for
+	// nothing known. pending: there is a dbkey.json.pending, which on Linux
+	// holds no key bytes.
+	sidecar, dev string
+	pending      bool
+	// loads: a key loads now, so the files changed since the failure or only
+	// agentlog.db has another key.
+	loads bool
+}
+
+// lostKeyDatabase is one database file. A file that cannot be read counts as
+// encrypted.
+type lostKeyDatabase struct {
+	state dbfile.State
+	// opened is why the key that loads was not seen to open an encrypted file:
+	// db.ErrWrongKey, or an error that proves nothing, such as a busy file.
+	opened error
+}
+
+// The values of lostKeyState.sidecar and dev.
+const (
+	keyFileMissing = "missing"
+	keyFileDamaged = "damaged"
+	keyFileFromMac = "from a Mac"
+)
+
+// keyState reads the workspace's lostKeyState. It changes no database and no
+// key file; db.VerifyKey can create an empty -wal or -shm.
+func (s *daemonEncryption) keyState() lostKeyState {
+	var k lostKeyState
+	sc, err := dbkey.ReadSidecar(s.dir)
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		k.sidecar = keyFileMissing
+	case errors.Is(err, dbkey.ErrSidecarCorrupt):
+		k.sidecar = keyFileDamaged
+	case err == nil && sc.Kind == dbkey.KindMac:
+		k.sidecar = keyFileFromMac
 	}
+	info, err := os.Lstat(filepath.Join(s.dir, dbkey.DevKeyFile))
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		k.dev = keyFileMissing
+	case err == nil && info.Mode().IsRegular() && info.Size() != dbkey.KeyLen:
+		k.dev = keyFileDamaged
+	}
+	_, err = os.Lstat(filepath.Join(s.dir, dbkey.PendingFile))
+	k.pending = err == nil
+
+	key, err := s.store.LoadPending(s.dir)
 	defer clear(key)
-	for _, name := range dbencrypt.Files {
+	k.loads = err == nil
+	database := func(name string) lostKeyDatabase {
 		path := filepath.Join(s.dir, name)
 		state, err := dbfile.Classify(path)
-		if err == nil && state == dbfile.Encrypted && errors.Is(db.VerifyKey(path, key), db.ErrWrongKey) {
-			unopened = append(unopened, name)
+		if err != nil {
+			return lostKeyDatabase{state: dbfile.Encrypted, opened: err}
 		}
+		if state == dbfile.Encrypted && k.loads {
+			err = db.VerifyKey(path, key)
+		}
+		return lostKeyDatabase{state: state, opened: err}
 	}
-	return true, unopened
+	k.main, k.agentlog = database(dbencrypt.Files[0]), database(dbencrypt.Files[1])
+	return k
 }
 
-// explainLostKey is explain for a lost key (lostKeyReason): loads says that a
-// key loads now. No advice may put a file over such a key.
-func (s *daemonEncryption) explainLostKey(lost string, loads bool) (reason, next string) {
-	agentlog, err := dbfile.Classify(filepath.Join(s.dir, dbencrypt.Files[1]))
-	switch {
-	case s.mainState() == dbfile.Encrypted:
-		// The open that follows says what to do.
-		return "the key is missing or does not open " + dbencrypt.Files[0] + ".", ""
-	case loads:
-		return lost, daemonEncryptNextStart
-	case err != nil || agentlog == dbfile.Encrypted:
-		return lost, s.lostKeyAdvice(false)
+// explain is the reason, a sentence, and what to do next, "" when the open
+// that follows says it. No advice puts a file over a key that loads or over a
+// good key file.
+func (k lostKeyState) explain() (reason, next string) {
+	if k.loads {
+		return k.explainLoadedKey()
 	}
-	return lost, s.lostKeyAdvice(true)
+	reason = k.keyFilesReason()
+	if k.main.state == dbfile.Plaintext {
+		reason += ", and sign-ins may need the old key"
+	}
+	reason += "."
+	switch {
+	case k.main.state == dbfile.Encrypted:
+		return reason, ""
+	case k.agentlog.state == dbfile.Encrypted:
+		// No key is made while a file is encrypted.
+		return reason, k.putBack("")
+	case k.main.state == dbfile.Absent:
+		// The open that follows makes a new watchtower.db and its key.
+		return reason, daemonEncryptNextStart
+	}
+	// The two ways that make a new key rename dbkey.json and dbkey.dev aside.
+	return reason, k.putBack(", or sign in to an account again, or stop the background sync and run `watchtower db encrypt`")
 }
 
-// lostKeyAdvice is what to do when no key loads. A key file that is there may
-// be the only good half of the key, so the line names the bad one, or none when
-// that is not known. newKey also offers the ways that make a new key: they
-// rename dbkey.json and dbkey.dev aside, but delete a dbkey.json.pending, so
-// not beside one.
-func (s *daemonEncryption) lostKeyAdvice(newKey bool) string {
-	missing := func(name string) bool {
-		_, err := os.Lstat(filepath.Join(s.dir, name))
-		return errors.Is(err, fs.ErrNotExist)
+// explainLoadedKey is explain for a key that loads. Only a proof calls it
+// wrong, and agentlog.db is given up only for a key that is watchtower.db's.
+func (k lostKeyState) explainLoadedKey() (reason, next string) {
+	main, agentlog := dbencrypt.Files[0], dbencrypt.Files[1]
+	unchecked := func(name string) (string, string) {
+		return "Watchtower could not check whether the key opens " + name + ".", daemonEncryptNextStart
 	}
-	noDev, noPending := missing(dbkey.DevKeyFile), missing(dbkey.PendingFile)
-	if noDev && noPending && missing(dbkey.SidecarFile) {
-		if newKey {
-			return daemonEncryptNextLostKey
-		}
-		return daemonEncryptNextOldKey
-	}
-
-	var bad []string
-	_, sidecarErr := dbkey.ReadSidecar(s.dir)
-	key, err := s.store.LoadPending(s.dir)
-	clear(key)
-	sidecarBad := errors.Is(sidecarErr, dbkey.ErrSidecarCorrupt)
 	switch {
-	case sidecarBad:
-		bad = append(bad, dbkey.SidecarFile+" is damaged")
-	case errors.Is(err, dbkey.ErrKeyFileMissing):
-		// noDev adds it.
-	case errors.Is(err, dbkey.ErrSidecarCorrupt) && !errors.Is(err, dbkey.ErrKeyMissing):
-		bad = append(bad, dbkey.DevKeyFile+" is damaged")
-	case errors.Is(sidecarErr, fs.ErrNotExist) && errors.Is(err, dbkey.ErrKeyMissing):
-		sidecarBad = true
-		bad = append(bad, dbkey.SidecarFile+" is missing")
+	case errors.Is(k.main.opened, db.ErrWrongKey):
+		return "the key does not open " + main + ".", ""
+	case k.main.opened != nil:
+		return unchecked(main)
+	case errors.Is(k.agentlog.opened, db.ErrWrongKey):
+		return agentlog + " is encrypted with another key, or is damaged.", daemonEncryptNextOtherKey
+	case k.agentlog.opened != nil:
+		return unchecked(agentlog)
 	}
-	if noDev && (sidecarBad || errors.Is(err, dbkey.ErrKeyFileMissing)) {
-		bad = append(bad, dbkey.DevKeyFile+" is missing")
-	}
+	return "the key failed at first, but it works now.", daemonEncryptNextStart
+}
 
-	line := "Put the old key files back in the workspace folder"
-	switch len(bad) {
-	case 1:
-		line = bad[0] + ": put the old file back in the workspace folder"
-	case 2:
-		line = joinNames(bad) + ": put the old files back in the workspace folder"
+// keyFilesReason says what is wrong with the key files, without a full stop.
+func (k lostKeyState) keyFilesReason() string {
+	switch {
+	case k.pending && k.sidecar == keyFileMissing && k.dev != "":
+		// A kill while a first key was made leaves this too.
+		return dbkey.PendingFile + " is there without a usable " + dbkey.DevKeyFile + ": a key was not finished, or its file is lost"
+	case k.sidecar == "" && k.dev == "":
+		return "the key does not load"
+	case k.sidecar == k.dev:
+		return dbkey.SidecarFile + " and " + dbkey.DevKeyFile + " are " + k.dev
+	case k.dev == "":
+		return dbkey.SidecarFile + " is " + k.sidecar
+	case k.sidecar == "":
+		return dbkey.DevKeyFile + " is " + k.dev
 	}
-	if newKey && noPending {
-		line += ", or sign in to an account again, or stop the background sync and run `watchtower db encrypt`"
+	return dbkey.SidecarFile + " is " + k.sidecar + " and " + dbkey.DevKeyFile + " is " + k.dev
+}
+
+// putBack asks for the old key files, or for the one that is bad, and names
+// the other ways. A file that is there may be the only good half of the key.
+func (k lostKeyState) putBack(otherWays string) string {
+	files := "key files"
+	switch {
+	case k.sidecar != "" && k.dev == "":
+		files = dbkey.SidecarFile
+	case k.sidecar == "" && k.dev != "":
+		files = dbkey.DevKeyFile
 	}
-	return line + ". Do not overwrite or delete a dbkey file that is there: move it out of the folder first and keep it."
+	line := "Put the old " + files + " back in the workspace folder" + otherWays + "."
+
+	var bad []string // there, and not good
+	if k.sidecar != "" && k.sidecar != keyFileMissing {
+		bad = append(bad, dbkey.SidecarFile)
+	}
+	if k.dev != "" && k.dev != keyFileMissing {
+		bad = append(bad, dbkey.DevKeyFile)
+	}
+	const leave = " Leave any other dbkey file as it is."
+	switch {
+	case k.sidecar == "" && k.dev == "":
+		return line + " First move the dbkey files that are there out of the folder and keep them."
+	case len(bad) == 2:
+		return line + " First move the " + joinNames(bad) + " that are there out of the folder and keep them." + leave
+	case len(bad) == 1:
+		return line + " First move the " + bad[0] + " that is there out of the folder and keep it." + leave
+	case k.sidecar == keyFileMissing && k.dev == keyFileMissing && !k.pending:
+		return line + " If a dbkey file was made since then, do not overwrite it."
+	}
+	return line + leave
 }
 
 // explain is err's reason, a sentence, and what happens next, for any error
-// but a lost key (explainLostKey).
+// but a lost key (lostKeyState.explain).
 func (s *daemonEncryption) explain(res dbencrypt.Result, err error) (reason, next string) {
 	next = daemonEncryptNextStart
 	switch {
@@ -363,23 +440,4 @@ func (s *daemonEncryption) explain(res dbencrypt.Result, err error) (reason, nex
 	}
 	// The files' names are enough: no local path in the line.
 	return strings.TrimSuffix(strings.ReplaceAll(err.Error(), s.dir+string(filepath.Separator), ""), ".") + ".", next
-}
-
-// lostKeyReason names a key that is gone, "" for any other error. The key
-// failures' own sentences do not fit here: they offer a fresh start, and this
-// database is plaintext and opens.
-func lostKeyReason(err error) string {
-	switch {
-	case errors.Is(err, dbkey.ErrKeyFileMissing):
-		return "the key file dbkey.dev is missing, and sign-ins may need it."
-	case errors.Is(err, dbkey.ErrOtherPlatform):
-		return "the key file dbkey.json belongs to another computer."
-	case errors.Is(err, dbkey.ErrKeyMissing):
-		return "a key file (dbkey.json or dbkey.dev) is missing, and sign-ins may need it."
-	case errors.Is(err, dbkey.ErrSidecarCorrupt):
-		return "a key file (dbkey.json or dbkey.dev) is damaged."
-	case errors.Is(err, db.ErrWrongKey):
-		return "the key does not open its file."
-	}
-	return ""
 }
