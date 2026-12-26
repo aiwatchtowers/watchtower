@@ -34,8 +34,16 @@
 //	argv-has <text>      exit 97 unless the space-joined argv contains <text>
 //	argv-lacks <text>    exit 97 if the space-joined argv contains <text>
 //	stdin-has <text>     read stdin lines until one contains <text>; exit 98 at EOF
+//	no-ready-file        from here on, do not make the ready file of a
+//	                     watchtower server that session/new names
+//	stop-tool-server     let go of the lock on the ready file, as a server
+//	                     that ended; the file stays
 //	rollout <line>       append <line> to the run's codex rollout under
 //	                     $CODEX_HOME/sessions (a codex run in its own home)
+//
+// A session/new that names a watchtower server with --ready-file makes that
+// file and holds a shared lock on it to the end of the process, as the server
+// does.
 //
 // Reaching the end of the section exits 0.
 package main
@@ -235,6 +243,14 @@ func run(lines []string, argv []string) {
 			if strings.Contains(joined, arg) {
 				fail(exitArgv, "fakecli: argv has %q", arg)
 			}
+		case "no-ready-file":
+			noReadyFile = true
+		case "stop-tool-server":
+			if toolServer == nil {
+				fail(exitFixture, "fakecli: stop-tool-server: none runs")
+			}
+			_ = toolServer.Close()
+			toolServer = nil
 		case "rollout":
 			appendRollout(arg)
 		case "stdin-has":
@@ -283,10 +299,7 @@ func waitStdin(r *bufio.Reader, want string) {
 	for {
 		line, err := r.ReadString('\n')
 		if m := readyFileRE.FindStringSubmatch(line); m != nil {
-			// The watchtower server of this ACP session came up.
-			if err := os.WriteFile(m[1], nil, 0o600); err != nil {
-				fail(exitFixture, "fakecli: ready file: %v", err)
-			}
+			startToolServer(m[1])
 		}
 		if strings.Contains(line, want) {
 			return
@@ -295,6 +308,29 @@ func waitStdin(r *bufio.Reader, want string) {
 			fail(exitStdin, "fakecli: stdin ended without %q", want)
 		}
 	}
+}
+
+var (
+	// toolServer is the locked ready file of the watchtower server the fake
+	// stands in for; nil = none.
+	toolServer  *os.File
+	noReadyFile bool // the directive no-ready-file
+)
+
+// startToolServer makes the ready file and locks it, as `watchtower mcp` does
+// when its client is there. The kernel drops the lock with the process.
+func startToolServer(path string) {
+	if noReadyFile {
+		return
+	}
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		fail(exitFixture, "fakecli: ready file: %v", err)
+	}
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_SH|syscall.LOCK_NB); err != nil {
+		fail(exitFixture, "fakecli: locking the ready file: %v", err)
+	}
+	toolServer = f // a file that is not kept would be closed by its finalizer
 }
 
 func spawnGrandchild() {

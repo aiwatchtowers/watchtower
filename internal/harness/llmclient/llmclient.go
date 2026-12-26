@@ -25,8 +25,10 @@ type Options struct {
 	// DBPath is the database the watchtower MCP server child reads; "" =
 	// no server.
 	DBPath string
-	// NoMCP runs the query with no MCP server at all: not Watchtower's,
-	// whatever DBPath says, and not the owner's own of the provider's config.
+	// NoMCP runs the query with no MCP server but the folder tools of
+	// ReadFolder, on a provider that reads a folder through them: not
+	// Watchtower's, whatever DBPath says, and not the owner's own of the
+	// provider's config.
 	NoMCP bool
 	// Model overrides the resolved model: a querier's model, both tiers of
 	// a generator. "" = resolved (a querier gets the strong tier).
@@ -54,7 +56,9 @@ type Options struct {
 	// ExternalMCP are the owner's Quick Connections mounted beside the
 	// watchtower server; nil = none.
 	ExternalMCP []ai.ExternalMCPServer
-	// ReadFolder makes the run a read-only look at that folder.
+	// ReadFolder makes the run a read-only look at that folder, with the
+	// provider's own file tools or, for caps.ReadFolderFolderTools, with
+	// those of `watchtower mcp --read-folder`.
 	ReadFolder string
 	// ToolEvents switches Query onto the protocol-v2 chat events.
 	ToolEvents bool

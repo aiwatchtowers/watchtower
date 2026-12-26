@@ -2,6 +2,7 @@ package acpkittest
 
 import (
 	"bufio"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -14,6 +15,8 @@ import (
 	"strconv"
 	"strings"
 	"syscall"
+
+	"watchtower/internal/fsutil"
 )
 
 // Main plays scenario and exits; it returns only when there is none, that is
@@ -22,7 +25,7 @@ import (
 // One of turns answers every prompt with that turn. Any other scenario is a "+"
 // list of oddities (the words given to has; "ok" is none), and a prompt is
 // the script of its own turn (see play). "replay" answers from the capture
-// EnvReplay.
+// EnvReplay, and ToolServer is no agent.
 func Main(scenario string) {
 	switch scenario {
 	case "":
@@ -31,10 +34,30 @@ func Main(scenario string) {
 		runGrandchild()
 	case "replay":
 		runReplay()
+	case ToolServer:
+		runToolServer(os.Args[1])
 	default:
 		runAgent(scenario)
 	}
 	os.Exit(0)
+}
+
+// ToolServer is the scenario of a stand-in for the `watchtower mcp` server of
+// a folder call. Its one argument, behind those of Command or Argv, is the
+// ready file: it makes the file, locks it as the server does, writes "up" to
+// stdout, and lives until its stdin ends or it is killed.
+const ToolServer = "a tool server"
+
+func runToolServer(ready string) {
+	fifo := report()
+	unlock, err := fsutil.LockFileShared(context.Background(), ready)
+	if err != nil {
+		panic(err)
+	}
+	fmt.Println("up")
+	_, _ = io.Copy(io.Discard, os.Stdin)
+	unlock()
+	runtime.KeepAlive(fifo)
 }
 
 // Tether ends this process with the test that it belongs to: it exits, and

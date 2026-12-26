@@ -289,7 +289,7 @@ opencode/stream no-completion pass
 opencode/stream oversized-line pass
 opencode/stream plain-answer pass
 opencode/stream quick-connection-tool unsupported
-opencode/stream read-folder unsupported
+opencode/stream read-folder pass
 opencode/stream timeout-kill pass
 opencode/stream tool-failed pass
 opencode/stream tool-ok pass

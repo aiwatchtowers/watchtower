@@ -28,7 +28,6 @@ import (
 	"watchtower/internal/harness/codex"
 	"watchtower/internal/harness/copilot"
 	"watchtower/internal/harness/ollama"
-	"watchtower/internal/harness/opencode"
 	"watchtower/internal/llmusage"
 	"watchtower/internal/providers"
 	"watchtower/internal/tools"
@@ -94,7 +93,7 @@ type Caps struct {
 	Images       bool
 	PDFs         bool
 	WebSearch    bool
-	ReadFolder   string // none / tools / shell_sandbox
+	ReadFolder   string // none / tools / shell_sandbox / folder_tools
 	TurnCap      string // native / counted / none
 	Interrupt    string // in_turn / kill_turn
 	WarmSession  bool
@@ -404,8 +403,6 @@ func readFolderRefusal(r *run, q chat.Querier) chat.Querier {
 	switch q.(type) {
 	case *copilot.Client:
 		name = "copilot"
-	case *opencode.Client:
-		name = "opencode"
 	}
 	return refusingQuerier{providers.CapabilityError(name, providers.ReviewReadonly,
 		fmt.Errorf("--read-folder: the %s provider has no file tools, so it cannot read the folder", name))}

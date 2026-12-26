@@ -1,12 +1,17 @@
 package transporttest
 
 import (
+	"errors"
 	"path/filepath"
+	"strings"
+	"testing"
 
 	"watchtower/internal/chat"
 	"watchtower/internal/config"
 	"watchtower/internal/digest"
 	"watchtower/internal/harness/opencode"
+	"watchtower/internal/logredact"
+	"watchtower/internal/providers"
 )
 
 // opencodeAdapter drives the fake CLI as `opencode acp`. A chat keeps one
@@ -18,7 +23,7 @@ var opencodeAdapter = &Adapter{
 	// reset time (harness/opencode/failure.go).
 	QuotaWithoutPlan: true,
 	Caps: Caps{Tools: "watchtower", ToolEvents: true, TextStream: "token", Usage: "split", CostReported: true,
-		Images: true, ReadFolder: "none", TurnCap: "counted", Interrupt: "in_turn", WarmSession: true, ChildProcess: true,
+		Images: true, ReadFolder: "folder_tools", TurnCap: "counted", Interrupt: "in_turn", WarmSession: true, ChildProcess: true,
 		OwnerText: true, FailureSignal: "hook", InterruptSignal: "none", SubagentFeed: true, PhoneInput: true, Analytics: true},
 	Batch: func(r *run) digest.Generator {
 		return opencode.NewGenerator(fakeModel, fakeModel, opencodeConfig())
@@ -29,12 +34,39 @@ var opencodeAdapter = &Adapter{
 			c.SetMaxTurns(r.maxTurns)
 			r.capApplied = true
 		}
-		return readFolderRefusal(r, c)
+		c.SetReadFolder(r.readFolder)
+		return c
 	},
 	Chat: func(r *run) chat.Backend {
 		return chat.NewTurnBackend(opencodeClient(r), r.chatDB(), r.conv, chat.WithSystemPrompt(sysPrompt))
 	},
 	Session: opencodeSession,
+}
+
+// TestOpencode_FolderToolsGone: a folder call whose tool server was not there
+// to the end is no good answer, though OpenCode gave one.
+func TestOpencode_FolderToolsGone(t *testing.T) {
+	for file, want := range map[string]string{
+		"read_folder_not_started": "Watchtower's tools did not start in OpenCode",
+		"read_folder_stopped":     "Watchtower's tools stopped during the answer",
+	} {
+		t.Run(file, func(t *testing.T) {
+			o := runCell(t, opencodeAdapter, &Scenario{Fixture: Fixture{File: file, ReadFolder: true}}, LevelStream)
+			for _, e := range o.FakeErrors {
+				t.Error(e)
+			}
+			var f *providers.Failure
+			if !errors.As(o.Err, &f) || f.Category != providers.Transport {
+				t.Fatalf("got %v, want a transport failure", o.Err)
+			}
+			if full := logredact.Full(o.Err); !strings.Contains(full, want) {
+				t.Errorf("got %q, want %q", full, want)
+			}
+			if !strings.Contains(o.text(), "It says hello.") {
+				t.Errorf("the answer is missing: %q", o.text())
+			}
+		})
+	}
 }
 
 // opencodeConfig names the fake binary: an opencode installed on the machine
