@@ -164,6 +164,11 @@ final class OwnerAsksViewModel {
     /// (`reportUnsavedComment`). Not observed: read when an answer comes from
     /// outside the drawer, never drawn.
     @ObservationIgnored private var unsavedComments: [UUID: Int64] = [:]
+    /// The review marks being written, and the comments no write has stored.
+    let markWrites = SpecReviewMarkWrites()
+    /// The text in the comment composer of each ask's document, by ask: it stays with its ask while the drawer shows
+    /// another one, and goes when the owner closes the drawer (`closeDrawer`) or with the ask's answer.
+    private var composerTexts: [Int64: (projectID: Int64, text: String)] = [:]
     /// The review screens whose discussions had unsent text (`trackDiscussionDrafts`).
     @ObservationIgnored private let discussionModels = NSHashTable<SpecReviewModel>.weakObjects()
     /// Review snapshots rendered for the drawer.
@@ -404,6 +409,14 @@ final class OwnerAsksViewModel {
         self.lineDelivery = lineDelivery
         self.defaults = defaults
         drawerWidth = Self.clampDrawerWidth(defaults.object(forKey: Self.drawerWidthKey) as? Double ?? Self.defaultDrawerWidth)
+        // Each sentence goes with its own cause. A comment being saved again counts: it may fail again.
+        markWrites.onSettled = { [weak self] askID in
+            guard let self, let error = answerErrors[askID] else { return }
+            if (error == Self.commentNotSavedMessage && !markWrites.holdsComment(askID: askID))
+                || (error == Self.markNotSavedMessage && !markWrites.holdsFailure(askID: askID)) {
+                answerErrors[askID] = nil
+            }
+        }
     }
 
     func stack(projectID: Int64) -> OwnerAskStack {
@@ -746,12 +759,23 @@ final class OwnerAsksViewModel {
         drawerAskIDs[ask.projectID] = ask.id
     }
 
-    /// "Later", the drawer's close and a delivered answer: the drafts stay.
-    /// The drawer's session's open asks count as seen — none of them opens
-    /// the drawer by itself again (board #364).
+    /// "Later" and the drawer's close: the drafts stay, the text in the
+    /// comment composers of the workbench's asks goes.
     func closeDrawer(projectID: Int64) {
+        putDrawerAway(projectID: projectID)
+        dropComposerTexts(projectID: projectID)
+    }
+
+    /// The owner's close and a delivered answer. The drawer's session's open
+    /// asks count as seen — none of them opens the drawer by itself again
+    /// (board #364).
+    private func putDrawerAway(projectID: Int64) {
         dismissShownOpenAsk(projectID: projectID)
         hideDrawer(projectID: projectID)
+    }
+
+    private func dropComposerTexts(projectID: Int64) {
+        composerTexts = composerTexts.filter { $0.value.projectID != projectID }
     }
 
     /// The owner moved off the drawer's open ask (closed it, or put a
@@ -1064,11 +1088,28 @@ final class OwnerAsksViewModel {
         discussionModels.add(model)
     }
 
+    func composerText(askID: Int64) -> String { composerTexts[askID]?.text ?? "" }
+
+    func setComposerText(_ ask: OwnerAsk, _ text: String) {
+        guard composerText(askID: ask.id) != text else { return }
+        composerTexts[ask.id] = text.isEmpty ? nil : (ask.projectID, text)
+    }
+
     /// The ask's review screen holds text the owner typed and did not save
-    /// or send: in a comment field, or in a discussion, hidden or on
-    /// another page too. Closing the drawer loses it.
+    /// or send: in a comment field, in a comment whose write runs or failed,
+    /// or in a discussion, hidden or on another page too.
     func hasUnsavedComment(askID: Int64) -> Bool {
-        unsavedComments.values.contains(askID) || unsentDiscussion(askID: askID) != nil
+        holdsCommentText(askID: askID) || unsentDiscussion(askID: askID) != nil
+    }
+
+    private func holdsCommentText(askID: Int64) -> Bool {
+        unsavedComments.values.contains(askID) || markWrites.holdsComment(askID: askID)
+            || holdsComposerText(askID: askID)
+    }
+
+    /// The composer of the ask's document holds words, in view or not: the review screen has no such field.
+    func holdsComposerText(askID: Int64) -> Bool {
+        !composerText(askID: askID).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
     /// The title of the discussion that holds such text (of several, the one
@@ -1076,7 +1117,7 @@ final class OwnerAsksViewModel {
     /// while a comment field holds text too: a discussion is then not the
     /// one place to look.
     func unsentDiscussionTitle(askID: Int64) -> String? {
-        guard !unsavedComments.values.contains(askID), let found = unsentDiscussion(askID: askID) else { return nil }
+        guard !holdsCommentText(askID: askID), let found = unsentDiscussion(askID: askID) else { return nil }
         return found.model.threadTitle(found.key)
     }
 
@@ -1181,7 +1222,8 @@ final class OwnerAsksViewModel {
     /// into the session the row names at the write (not the card's).
     /// Nothing is written while an answer to it is running (`busy`), for an
     /// answer Go's reader would refuse (`invalid`, the reason in
-    /// `answerErrors`), for an ask no longer open (`notOpen`: the
+    /// `answerErrors`), for a review with a comment that could not be stored
+    /// (`invalid` too), for an ask no longer open (`notOpen`: the
     /// `withdrawn` notice, the list reloaded) or when the write fails
     /// (`failed`). A success discards the ask's draft; otherwise it is kept.
     /// An automation's ask (spec §13.3) is never delivered to a session —
@@ -1195,9 +1237,18 @@ final class OwnerAsksViewModel {
         let (askID, projectID) = (ask.id, ask.projectID)
         answering.insert(askID)
         defer { answering.remove(askID) }
-        let answer: OwnerAskAnswer
+        let began = markWrites.activity(askID: askID)
+        var answer: OwnerAskAnswer
+        var read: Int
         do {
-            answer = try await specReviewAnswer(ask, given).normalized(for: ask)
+            repeat {
+                if let problem = await unstoredMarks(ask, given, since: began) {
+                    answerErrors[askID] = problem
+                    return .invalid(problem)
+                }
+                read = markWrites.activity(askID: askID)
+                answer = try await specReviewAnswer(ask, given).normalized(for: ask)
+            } while sendsMarks(ask, given) && markWrites.activity(askID: askID) != read // One began after the wait.
         } catch {
             let reason = "Could not read the spec review's comments: \(error.localizedDescription)"
             answerErrors[askID] = reason
@@ -1211,7 +1262,7 @@ final class OwnerAsksViewModel {
         // restart may have carried the ask to its replacement meanwhile.
         let sessionAtWrite: Int64?
         do {
-            sessionAtWrite = try await dbPool.write { db in
+            sessionAtWrite = try await dbPool.write { [answer] db in
                 try OwnerAskQueries.answer(db, askID: askID, projectID: projectID, with: answer)
             }
         } catch AskAnswerError.notOpen {
@@ -1225,6 +1276,8 @@ final class OwnerAsksViewModel {
         }
         answerErrors[askID] = nil
         drafts.discard(askID)
+        markWrites.discard(askID: askID)
+        composerTexts[askID] = nil
         let line = OwnerAskPrompt.line(id: askID, kind: ask.kind, answer: answer)
         var delivery = Delivery.noSession
         // Never typed, held or queued for an automation's ask, whatever
@@ -1239,13 +1292,34 @@ final class OwnerAsksViewModel {
         answeredSessions[askID] = sessionAtWrite
         if delivery != .noSession, let sessionID = sessionAtWrite {
             showHint(delivery, askID: askID, sessionID: sessionID)
-            if drawerAskIDs[projectID] == askID { closeDrawer(projectID: projectID) }
+            if drawerAskIDs[projectID] == askID { putDrawerAway(projectID: projectID) }
             onDelivered?(projectID, sessionID, delivery)
         }
         await load(projectID: projectID)
         await onAnswered?()
         if ask.automationRunID != nil { await wakeAutomationRun(askID: askID) }
         return .delivered(delivery)
+    }
+
+    /// Why an answer stops at a comment whose write failed.
+    static let commentNotSavedMessage = "A comment could not be saved, so nothing was sent. Save it again or cancel it."
+    /// The same for a mark without the owner's words, which nothing keeps.
+    static let markNotSavedMessage = "A mark could not be saved, so nothing was sent. Check your marks and try again."
+
+    static func isNotSavedMessage(_ message: String) -> Bool { [commentNotSavedMessage, markNotSavedMessage].contains(message) }
+
+    /// The answer carries the ask's review marks (`specReviewAnswer`).
+    private func sendsMarks(_ ask: OwnerAsk, _ answer: OwnerAskAnswer) -> Bool {
+        ask.kind == .review && !answer.dismissed
+    }
+
+    /// Waits for the ask's mark writes under way. Why the answer cannot go: one of them failed since the answer
+    /// `began`, or a comment is kept from a failed one. Nil: every mark is stored.
+    private func unstoredMarks(_ ask: OwnerAsk, _ answer: OwnerAskAnswer, since began: Int) async -> String? {
+        guard sendsMarks(ask, answer) else { return nil }
+        let stored = await markWrites.finishWriting(askID: ask.id, since: began)
+        if !markWrites.failedKeys(askID: ask.id).isEmpty { return Self.commentNotSavedMessage }
+        return stored ? nil : Self.markNotSavedMessage
     }
 
     /// `answer` with the comments of the ask's spec review marks
@@ -1258,7 +1332,7 @@ final class OwnerAsksViewModel {
     /// (the loop screen's Approve is `approved`). Any other
     /// ask, a dismissal, or an ask without comment marks is unchanged.
     private func specReviewAnswer(_ ask: OwnerAsk, _ answer: OwnerAskAnswer) async throws -> OwnerAskAnswer {
-        guard ask.kind == .review, !answer.dismissed else { return answer }
+        guard sendsMarks(ask, answer) else { return answer }
         let askID = ask.id
         let (row, marks, threadFindings) = try await dbPool.read { db in
             (try SpecReviewQueries.row(db, askID: askID), try SpecReviewQueries.marks(db, askID: askID),
@@ -1683,6 +1757,7 @@ extension OwnerAsksViewModel {
     /// A deleted workbench: its lists, their state and its drawer go.
     func forgetClosedLists(projectID: Int64) {
         hideDrawer(projectID: projectID)
+        dropComposerTexts(projectID: projectID)
         // Every key any list state holds, a first read still running included.
         var keys = Set(closedLists.keys)
         keys.formUnion(closedErrors.keys)

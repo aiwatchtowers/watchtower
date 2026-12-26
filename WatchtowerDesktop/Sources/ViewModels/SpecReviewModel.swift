@@ -86,6 +86,8 @@ final class SpecReviewModel {
     var questionsOpen = true
     var chapterKey: String?
     var lastError: String?
+    /// The write of a mark `lastError` is about.
+    @ObservationIgnored private var markError: (key: String, reason: String)?
     /// The footer's Approve asked to confirm (unmarked findings, or an
     /// unanswered dispute after an early end).
     var confirmingApprove = false
@@ -146,6 +148,8 @@ final class SpecReviewModel {
     @ObservationIgnored private let pollInterval: Duration
     @ObservationIgnored private let sleep: (Duration) async throws -> Void
     @ObservationIgnored private let now: () -> Date
+    /// `SpecReviewMarkWrites.activity` just before the last load read the marks.
+    @ObservationIgnored private var marksAsOf = 0
     /// How long **Fix** waits for the thread's conclusion.
     @ObservationIgnored let conclusionTimeout: Duration
     @ObservationIgnored nonisolated(unsafe) private var pollTask: Task<Void, Never>?
@@ -186,6 +190,7 @@ final class SpecReviewModel {
 
     func load() async {
         let askID = ask.id
+        marksAsOf = asks.markWrites.activity(askID: askID)
         do {
             let (row, marks, found, root) = try await dbPool.read { db in
                 (try SpecReviewQueries.row(db, askID: askID), try SpecReviewQueries.marks(db, askID: askID),
@@ -286,46 +291,113 @@ final class SpecReviewModel {
 
     /// A comment keeps its finding's text (`about`), so it still says what
     /// it was about once a re-run drops the finding.
-    func mark(_ key: String, _ state: SpecReviewMarkState, body: String = "") async {
+    @discardableResult
+    func mark(_ key: String, _ state: SpecReviewMarkState, body: String = "") async -> Bool {
+        let about = state == .comment ? findingText(key) : ""
+        return await asks.markWrites.start(askID: ask.id, key: key) {
+            await self.writeMark(key, state, body: body, about: about)
+        }.value
+    }
+
+    /// What a comment on the item is about; once a re-run dropped the finding, what the comment kept of it.
+    func findingText(_ key: String) -> String {
+        let finding = row?.result?.findings.first { $0.key == key }?.text
+            ?? row?.ledger.first { $0.item.key == key }?.item.text
+            ?? threadFindings.first { $0.key == key }.map(\.headline)
+        return finding ?? keptComment(key)?.about ?? marks[key]?.about ?? ""
+    }
+
+    private struct AskClosed: LocalizedError {
+        var errorDescription: String? { "This ask is closed." }
+    }
+
+    /// Why the mark was not stored; nil once it is. A comment on a closed ask is refused: no answer would carry it.
+    private func writeMark(_ key: String, _ state: SpecReviewMarkState, body: String, about: String) async -> String? {
         let askID = ask.id
-        var about = ""
-        if state == .comment {
-            let finding = row?.result?.findings.first { $0.key == key }?.text
-                ?? row?.ledger.first { $0.item.key == key }?.item.text
-                ?? threadFindings.first { $0.key == key }.map(\.headline)
-            about = finding ?? marks[key]?.about ?? ""
-        }
         let mark = SpecReviewMark(key: key, state: state, body: body, about: about)
         let stamp = now()
         do {
             try await dbPool.write { db in
+                if state == .comment {
+                    let status = try String.fetchOne(db, sql: "SELECT status FROM owner_asks WHERE id = ?", arguments: [askID])
+                    guard status == OwnerAskStatus.open.rawValue else { throw AskClosed() }
+                }
                 try SpecReviewQueries.setMark(db, askID: askID, mark: mark, now: stamp)
             }
             marks[key] = mark
+            clearMarkError(key)
+            return nil
         } catch {
-            lastError = "Could not save the mark: \(error.localizedDescription)"
+            let reason = "Could not save the mark: \(error.localizedDescription)"
+            markError = (key, reason)
+            lastError = reason
+            return reason
         }
     }
 
-    /// **Save** of an editor that closes at once: the comment mark, written on its own.
-    func saveComment(_ key: String, body: String) {
-        keepReported(body) { await self.mark(key, .comment, body: body) }
+    /// The error of `key`'s failed write leaves the header: a later write of it was stored, or its comment dropped.
+    private func clearMarkError(_ key: String) {
+        guard let markError, markError.key == key else { return }
+        if lastError == markError.reason { lastError = nil }
+        self.markError = nil
     }
 
-    /// Runs `write`, the save of a comment field's `text`. The words are reported as unsaved from here until it
-    /// returns, stored or not: a field that closed or went away reports them no more, and an answer reads the marks
-    /// without waiting for this write.
-    func keepReported(_ text: String, during write: @escaping @MainActor () async -> Void) {
-        let (asks, askID, field) = (asks, ask.id, UUID())
-        let holdsText = !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        asks.reportUnsavedComment(askID: askID, field: field, holdsText: holdsText)
-        Task {
-            await write()
-            asks.reportUnsavedComment(askID: askID, field: field, holdsText: false)
+    /// **Save** of a comment editor: the comment mark, written on its own. The words are kept until they are stored
+    /// (`SpecReviewMarkWrites`), so the editor may close at once; a failed write lists them (`failedCommentKeys`).
+    @discardableResult
+    func saveComment(_ key: String, body: String) -> Task<Bool, Never> {
+        let about = findingText(key)
+        return asks.markWrites.start(askID: ask.id, key: key, comment: body, about: about) {
+            await self.writeMark(key, .comment, body: body, about: about)
         }
     }
 
+    /// The item's comment while it is in no stored mark: its write runs, or failed.
+    func keptComment(_ key: String) -> SpecReviewMarkWrites.Kept? { asks.markWrites.comment(askID: ask.id, key: key) }
+
+    /// What an editor of the item's comment opens with: the words of a write under way (or failed), else the stored ones.
+    func commentToEdit(_ key: String) -> String {
+        keptComment(key)?.text ?? (marks[key]?.state == .comment ? marks[key]?.body ?? "" : "")
+    }
+
+    func failedComment(_ key: String) -> SpecReviewMarkWrites.Kept? {
+        keptComment(key).flatMap { $0.error == nil ? nil : $0 }
+    }
+
+    /// The dispute card's field once a write of its item failed: empty when the drawer's list has these words now;
+    /// others, typed since, stay.
+    func cardText(_ key: String, typed: String) -> String {
+        failedComment(key)?.text == typed.trimmingCharacters(in: .whitespacesAndNewlines) ? "" : typed
+    }
+
+    /// The items whose comment could not be stored (`SpecReviewFailedComments`).
+    var failedCommentKeys: [String] { asks.markWrites.failedKeys(askID: ask.id) }
+
+    func editFailedComment(_ key: String, text: String) { asks.markWrites.edit(askID: ask.id, key: key, text: text) }
+
+    /// **Cancel** on a failed comment.
+    func discardFailedComment(_ key: String) {
+        asks.markWrites.discard(askID: ask.id, key: key)
+        clearMarkError(key)
+    }
+
+    /// A screen opened while a mark of its ask was being written may have read the marks without it: reads them again
+    /// after the write, also when that one ended before this call.
+    func followMarkWrites() async {
+        while !Task.isCancelled {
+            await asks.markWrites.finishWriting(askID: ask.id)
+            guard !Task.isCancelled, asks.markWrites.activity(askID: ask.id) != marksAsOf else { return }
+            await load()
+        }
+    }
+
+    /// Undo and **Remove**: a comment still being written goes too; one that failed stays listed.
     func unmark(_ key: String) async {
+        if failedComment(key) == nil { asks.markWrites.discard(askID: ask.id, key: key) }
+        await asks.markWrites.start(askID: ask.id, key: key) { await self.writeUnmark(key) }.value
+    }
+
+    private func writeUnmark(_ key: String) async -> String? {
         let askID = ask.id
         do {
             try await dbPool.write { db in
@@ -333,8 +405,13 @@ final class SpecReviewModel {
             }
             marks[key] = nil
             setFixDraft(key, nil)
+            clearMarkError(key)
+            return nil
         } catch {
-            lastError = "Could not clear the mark: \(error.localizedDescription)"
+            let reason = "Could not clear the mark: \(error.localizedDescription)"
+            markError = (key, reason)
+            lastError = reason
+            return reason
         }
     }
 
@@ -367,25 +444,24 @@ final class SpecReviewModel {
 
     /// **Reviewer is right** (a `comment` mark, the owner's words optional)
     /// or **Author is right** (`ok`).
-    func pick(_ key: String, reviewerRight: Bool, body: String = "") async {
-        if reviewerRight {
-            await mark(key, .comment, body: body.trimmingCharacters(in: .whitespacesAndNewlines))
-        } else {
-            await mark(key, .ok)
+    @discardableResult
+    func pick(_ key: String, reviewerRight: Bool, body: String = "") -> Task<Bool, Never> {
+        guard reviewerRight else {
+            return asks.markWrites.start(askID: ask.id, key: key) { await self.writeMark(key, .ok, body: "", about: "") }
         }
+        return saveComment(key, body: body.trimmingCharacters(in: .whitespacesAndNewlines))
     }
 
     /// **Reopen** a fix: a `comment` mark that needs the owner's words.
-    /// Returns false, saving nothing, for a blank body.
+    /// False when nothing was stored: a blank body, or a failed write.
     @discardableResult
-    func reopen(_ key: String, body: String) async -> Bool {
+    func reopen(_ key: String, body: String) -> Task<Bool, Never> {
         let body = body.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !body.isEmpty else {
             lastError = "Say what is wrong with the fix to reopen it."
-            return false
+            return Task { false }
         }
-        await mark(key, .comment, body: body)
-        return true
+        return saveComment(key, body: body)
     }
 
     // MARK: - Derived screen state
