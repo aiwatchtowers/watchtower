@@ -285,6 +285,28 @@ func TestSpend_Codex(t *testing.T) {
 	assert.InDelta(t, e.CostUSD, catSum(d.Categories), 1e-12)
 }
 
+// One report over a Claude Code and an OpenCode session: each agent's stored
+// model name is read by its own rule, so a provider's name in front of the id
+// is a price for OpenCode only.
+func TestSpend_ModelNamesPerAgent(t *testing.T) {
+	call := func(model string, usd float64) agentlogdb.AgentReportEvent {
+		return agentlogdb.AgentReportEvent{Kind: "api_call", Name: model, Model: model, OutputTokens: 100, CostUSD: usd}
+	}
+	s := evset{}
+	s.add("c", 0, call(spendModel, 1))
+	s.add("c", sec, call("anthropic/"+spendModel, 2))
+	s.add("o", 0, call("anthropic/"+spendModel, 4))
+	s.add("o", sec, call(spendModel, 8))
+	s.add("o", 2*sec, call("ollama/"+spendModel, 16))
+	sessions := []agentlogdb.AgentReportSession{{SessionUUID: "c", Agent: agentlog.AgentClaude, Facts: true},
+		{SessionUUID: "o", Agent: "opencode", Facts: true}}
+
+	d := spendOf(s, sessions, nil, nil)
+	assert.InDelta(t, 1+4, d.Categories.Output, 1e-9)
+	assert.InDelta(t, 2+8+16, d.Categories.NotMeasured, 1e-9)
+	assert.InDelta(t, costOf(s), catSum(d.Categories), 1e-9)
+}
+
 func TestSpend_ZeroCostCall(t *testing.T) {
 	r := spendRates(t)
 	s := evset{}

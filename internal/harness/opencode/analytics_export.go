@@ -287,12 +287,24 @@ var modelRe = regexp.MustCompile(`^[A-Za-z0-9._:/@+-]{1,200}$`)
 
 func (d *exportDoc) answer(m *docMessage, e analyticsMessage) {
 	m.done, m.cost, m.tokens = e.Time.Completed > 0, e.Cost, e.Tokens
+	// A cost or a count below zero is no answer's usage. Kept, it would lower
+	// the total and make a part of the split negative, so it reads as missing.
+	if m.cost != nil && *m.cost < 0 {
+		m.cost = nil
+	}
+	if t := m.tokens; t != nil && min(t.Input, t.Output, t.Reasoning, t.Cache.Read, t.Cache.Write) < 0 {
+		m.tokens = nil
+	}
 	for _, ms := range []int64{e.Time.Streamed, e.Time.Completed, e.Time.Created} {
 		if m.answered = at(ms); !m.answered.IsZero() {
 			break
 		}
 	}
-	if m.model = strings.TrimPrefix(e.Model.ProviderID+"/"+e.Model.ID, "/"); !modelRe.MatchString(m.model) {
+	m.model = e.Model.ProviderID + "/" + e.Model.ID
+	if !strings.Contains(e.Model.ID, "/") {
+		m.model = strings.TrimPrefix(m.model, "/")
+	} // else the id's own first part would read as the missing provider
+	if !modelRe.MatchString(m.model) {
 		m.model = "unknown"
 	}
 	for _, raw := range e.Content {
