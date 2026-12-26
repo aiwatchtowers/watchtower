@@ -424,8 +424,9 @@ extension ActionOutbox {
     /// current epoch), then the old row's Dismiss. Only a failed row (settled, Not delivered, or a legacy failed
     /// row) can be retried. A locked keychain throws before anything changes. nil: a Retry of this row is already
     /// running (pressed on another screen), so this one does nothing. A `watchman_start` whose session may run is refused
-    /// (#3675): a Retry would start a second one. It is checked again as the new row goes in, for an answer that landed
-    /// while it was sealed; then nothing goes in and the old row stays.
+    /// (#3675): a Retry would start a second one. On the ordered path it is checked again as the new row goes in, for an
+    /// answer that landed while it was sealed; then nothing goes in and the old row stays. The legacy path has sent the
+    /// action by then, so its row always goes in.
     public func retry(id: String) async throws -> String? {
         guard retrying.insert(id).inserted else { return nil }
         defer { retrying.remove(id) }
@@ -435,7 +436,7 @@ extension ActionOutbox {
         }
         guard !Self.mayHaveStartedWatchman(old) else { throw ActionOutboxError.notRetryable }
         var recheck: (@Sendable (Database) throws -> Void)?
-        if old.action.kind == .watchmanStart {
+        if try old.action.kind == .watchmanStart && orderedPath() {
             recheck = { [store] db in
                 // Gone: applied meanwhile, or dismissed on another screen.
                 guard let row = try store.pendingActions(from: db).first(where: { $0.id == id }),
@@ -718,23 +719,16 @@ extension ActionOutbox {
     func withdrawUnanswered(before cutoff: Date, reason: UndeliveredReason = .noAnswer) async throws -> [String] {
         var listed: [String] = []
         for row in try store.outboxRows([.queued, .sent]) where (row.sentAt ?? row.createdAt) < cutoff {
-            var isListed = try reason == .noAnswer && isAnsweredWatchmanStart(row.actionID)
+            var isListed = try reason == .noAnswer && store.isAnsweredStart(id: row.actionID)
             if !isListed {
                 let withdrawn = try await withdraw(row)
-                isListed = try withdrawn || (reason == .noAnswer && isAnsweredWatchmanStart(row.actionID))
+                isListed = try withdrawn || (reason == .noAnswer && store.isAnsweredStart(id: row.actionID))
             }
             guard isListed else { continue }
             try store.markUndelivered(actionIDs: [row.actionID], reason: reason, message: Self.message(for: reason))
             listed.append(row.actionID)
         }
         return listed
-    }
-
-    /// The row as it is now: a start still without a final echo that the hub has.
-    private func isAnsweredWatchmanStart(_ id: String) throws -> Bool {
-        try store.pendingActions().contains {
-            $0.id == id && $0.action.kind == .watchmanStart && $0.state == .pending && $0.hubAnswered
-        }
     }
 
     /// Relay client Phase 5: the relay refused this phone (a lapse with no other route, its Mac gone from its

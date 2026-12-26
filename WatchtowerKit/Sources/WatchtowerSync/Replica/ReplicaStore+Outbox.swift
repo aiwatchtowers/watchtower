@@ -226,6 +226,22 @@ extension ReplicaStore {
         }
     }
 
+    /// Whether the row, as it is now, is a `watchman_start` the hub has (`PendingAction.hubAnswered`) without a final echo
+    /// (#3675). Reads plaintext columns only: the 24 h sweep asks it, and must run under a locked keychain.
+    func isAnsweredStart(id: String) throws -> Bool {
+        try writer.read { db in
+            try Bool.fetchOne(
+                db,
+                sql: """
+                    SELECT EXISTS (
+                        SELECT 1 FROM pending_actions
+                        WHERE action_id = ? AND kind = ? AND state = 'pending'
+                            AND (echo_status IS NOT NULL OR answered_at IS NOT NULL))
+                    """,
+                arguments: [id, ActionKind.watchmanStart.rawValue]) ?? false
+        }
+    }
+
     /// The flush rewrote a held echo with the action (Task 6): the version of that write. A `queued` or `sent` row
     /// moves to `sent`; a row an echo settled or listed meanwhile is left as it is.
     func markRewritten(actionID: String, recordSeq: UInt64, at date: Date) throws {

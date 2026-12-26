@@ -451,6 +451,39 @@ final class WatchmanStartTests: XCTestCase {
         XCTAssertNil(sent.draftedCriteria)
     }
 
+    /// The sheet of a session that runs has its goal from the record: a kept one never replaces it unseen.
+    @MainActor
+    func testKeptParamsOnASessionsFormShowItsStoredGoal() {
+        typealias Phone = WatchmanSessionTestPhone
+        let stored = Phone.record(revision: 3, goal: "Stored", criteria: ["A"])
+        let form = WatchmanGoalForm(record: stored, purpose: .handOver, targetText: "")
+        form.refill(from: params)
+        XCTAssertEqual(form.goal, params.goal)
+        XCTAssertEqual(form.savedElsewhere?.goal, "Stored")
+        XCTAssertEqual(form.savedElsewhere?.criteria, ["A"])
+
+        let same = WatchmanGoalForm(
+            record: Phone.record(revision: 3, goal: params.goal, criteria: params.criteria), purpose: .handOver, targetText: "")
+        same.refill(from: params)
+        XCTAssertNil(same.savedElsewhere)
+
+        let none = WatchmanGoalForm(record: Phone.record(), purpose: .handOver, targetText: "Export the settings")
+        none.refill(from: params)
+        XCTAssertNil(none.savedElsewhere)
+
+        let moved = WatchmanGoalForm(record: Phone.record(), purpose: .handOver, targetText: "")
+        moved.follow(stored)
+        XCTAssertEqual(moved.goal, "Stored")
+        moved.refill(from: params)
+        XCTAssertEqual(moved.savedElsewhere?.goal, "Stored")
+
+        // The record lost its goal: nothing is stored any more.
+        let gone = WatchmanGoalForm(record: stored, purpose: .handOver, targetText: "")
+        gone.follow(Phone.record())
+        gone.refill(from: params)
+        XCTAssertNil(gone.savedElsewhere)
+    }
+
     @MainActor
     func testAReachedGoalLeavesTheFormEmpty() throws {
         let form = form(text: "Export the settings", target: 34)

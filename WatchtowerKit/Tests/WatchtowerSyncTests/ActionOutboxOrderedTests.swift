@@ -1274,6 +1274,23 @@ final class ActionOutboxOrderedTests: XCTestCase {
         XCTAssertNotNil(kept, "the hub's echo stays")
     }
 
+    /// The phone may be locked when the sweep runs: it opens no row, whatever its kind.
+    func testTheSweepListsUnderALockedKeychain() async throws {
+        let phone = try await makePhone()
+        let start = try await insert(phone, kind: .watchmanStart)
+        _ = try await phone.outbox.flush()
+        try await phone.outbox.applyEcho(echo(start.id, seq: 1, status: .received))
+        let neverWritten = try await insert(phone)
+        phone.advance(by: day + 1)
+        phone.keys.isLocked = true
+
+        let swept = try await phone.outbox.sweepSilentPending()
+
+        XCTAssertEqual(swept, [start.id, neverWritten.id])
+        phone.keys.isLocked = false
+        XCTAssertEqual(try pending(phone, neverWritten.id)?.undeliveredReason, .noAnswer)
+    }
+
     /// A start nobody answered whose delete is refused may still be read by the hub: it waits for the next sweep.
     func testAnUnansweredWatchmanStartIsNotListedOnARefusedDelete() async throws {
         let phone = try await makePhone()
@@ -1376,6 +1393,23 @@ final class ActionOutboxOrderedTests: XCTestCase {
             XCTAssertEqual(try store.pendingActions().map(\.id), index == 0 ? [one.id] : [])
             XCTAssertEqual(try store.nextActionSeq(), 2, "the seq was not drawn")
         }
+    }
+
+    /// The legacy path sends before it inserts: whatever lands during the save, a start that went out has its row.
+    func testALegacyRetryOfAWatchmanStartKeepsTheRowOfWhatItSent() async throws {
+        let phone = try await makePhone(ordered: false)
+        let id = try await phone.outbox.enqueue(kind: .watchmanStart, entityRecordName: "target-42")
+        phone.advance(by: day + 1)
+        let swept = try await phone.outbox.sweepSilentPending()
+        XCTAssertEqual(swept, [id])
+        var late = echo(id, seq: 1, status: .applied)
+        late.actionSeq = nil
+        let (outbox, applied) = (phone.outbox, late)
+        await phone.recorder.beforePlainSave { try await outbox.applyEcho(applied) }
+
+        let retried = try await phone.outbox.retry(id: id)
+
+        XCTAssertEqual(try phone.store.pendingActions().map(\.id), [try XCTUnwrap(retried)])
     }
 
     func testRetryOfAWatchmanStartNobodyAnsweredQueuesItAgain() async throws {
@@ -1888,6 +1922,7 @@ actor RecordingConditionalTransport: ConditionalTransport {
     private(set) var calls: [Call] = []
     private(set) var events: [String] = []
     private var hooks: [Int: @Sendable () async throws -> Void] = [:]
+    private var plainSaveHook: (@Sendable () async throws -> Void)?
     private var saveCount = 0
 
     init(inner: InMemoryCloudTransport) {
@@ -1913,8 +1948,17 @@ actor RecordingConditionalTransport: ConditionalTransport {
         hooks[index] = hook
     }
 
+    /// Runs `hook` once, just before the next plain (legacy) save reaches the in-memory transport.
+    func beforePlainSave(_ hook: @escaping @Sendable () async throws -> Void) {
+        plainSaveHook = hook
+    }
+
     func save(_ records: [CloudRecord]) async throws {
         calls.append(.plainSave(records.map(\.recordName)))
+        if let hook = plainSaveHook {
+            plainSaveHook = nil
+            try await hook()
+        }
         try await inner.save(records)
     }
 
