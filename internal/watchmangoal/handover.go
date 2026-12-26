@@ -327,7 +327,7 @@ func HandOver(ctx context.Context, deps Deps, r HandOverRequest) (HandOverResult
 		}
 		if !covered && !r.OnlyArmed {
 			// Who merges first: the hand-over sheet asks it first.
-			if err := mergeChosen(tx, s.workbench); err != nil {
+			if err := mergeChosen(tx, s.workbench, nil); err != nil {
 				return err
 			}
 			if err := db.StoreWatchmanReviews(tx, s.workbench, reviews, now); err != nil {
@@ -550,27 +550,33 @@ func newHandOversWhere(ctx context.Context, q db.Querier, rows []db.WatchmanArmi
 }
 
 func setAutoMerge(tx *sql.Tx, workbench int64, value string, now time.Time) error {
-	settings, err := db.WatchmanEffectiveSettings(tx, workbench)
-	if err != nil {
+	stored, err := mergeStored(tx, workbench)
+	if err != nil || stored {
 		return err
-	}
-	if settings.Values["auto_merge"].Source == "project" {
-		return nil
 	}
 	_, err = db.SetWatchmanProjectSetting(tx, workbench, "auto_merge", value, now)
 	return err
 }
 
+// mergeStored reports whether workbench has an auto_merge row of its own.
+func mergeStored(q db.Querier, workbench int64) (bool, error) {
+	settings, err := db.WatchmanEffectiveSettings(q, workbench)
+	if err != nil {
+		return false, err
+	}
+	return settings.Values["auto_merge"].Source == "project", nil
+}
+
 // mergeChosen is ErrAutoMergeUnset when workbench has no auto_merge row of its
-// own, read in tx after the request's AutoMerge was written: a new hand-over
-// never arms on the default. A row removed after the caller read it counts as
-// missing.
-func mergeChosen(tx *sql.Tx, workbench int64) error {
-	settings, err := db.WatchmanEffectiveSettings(tx, workbench)
+// own and given is nil: a new hand-over never arms on the default. HandOver
+// reads it in its transaction after the request's AutoMerge was written, so it
+// gives none; a row removed after the caller read it counts as missing.
+func mergeChosen(q db.Querier, workbench int64, given *string) error {
+	stored, err := mergeStored(q, workbench)
 	if err != nil {
 		return err
 	}
-	if settings.Values["auto_merge"].Source != "project" {
+	if !stored && given == nil {
 		return ErrAutoMergeUnset
 	}
 	return nil

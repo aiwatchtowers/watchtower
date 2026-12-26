@@ -295,25 +295,34 @@ func (r SetRequest) openedEvidence(text string) string {
 	return draftedFromEvidence(r.TargetID)
 }
 
-// setGoal is the compare-and-set of the goal row on r.Revision.
-func setGoal(tx *sql.Tx, r SetRequest, goal string, now time.Time) error {
-	var revision int
-	err := tx.QueryRow(`SELECT COALESCE(g.revision, 0) FROM targets t LEFT JOIN watchman_goals g ON g.target_id = t.id WHERE t.id = ?`,
-		r.TargetID).Scan(&revision)
-	if errors.Is(err, sql.ErrNoRows) {
-		return fmt.Errorf("target %d does not exist: %w", r.TargetID, err)
-	}
-	if err == nil && revision != r.Revision {
+// atRevision is ErrStale unless targetID's goal is at revision (0 = it has
+// none).
+func atRevision(q Querier, targetID int64, revision int) error {
+	var stored int
+	err := q.QueryRow(`SELECT COALESCE(g.revision, 0) FROM targets t LEFT JOIN watchman_goals g ON g.target_id = t.id WHERE t.id = ?`,
+		targetID).Scan(&stored)
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		return fmt.Errorf("target %d does not exist: %w", targetID, err)
+	case err != nil:
+		return fmt.Errorf("reading the goal of target %d: %w", targetID, err)
+	case stored != revision:
 		return ErrStale
 	}
-	if err == nil {
-		// A new row carries on above a cleared goal's revision (ClearTx).
-		_, err = tx.Exec(`INSERT INTO watchman_goals (target_id, goal, updated_at, updated_by, revision) VALUES (?1, ?2, ?3, ?4,
-				1 + COALESCE((SELECT revision FROM watchman_cleared_goals WHERE target_id = ?1), 0))
-			ON CONFLICT(target_id) DO UPDATE SET goal = excluded.goal, updated_at = excluded.updated_at,
-				updated_by = excluded.updated_by, revision = revision + 1, reached_at = NULL`,
-			r.TargetID, goal, stamp(now), r.By)
+	return nil
+}
+
+// setGoal is the compare-and-set of the goal row on r.Revision.
+func setGoal(tx *sql.Tx, r SetRequest, goal string, now time.Time) error {
+	if err := atRevision(tx, r.TargetID, r.Revision); err != nil {
+		return err
 	}
+	// A new row carries on above a cleared goal's revision (ClearTx).
+	_, err := tx.Exec(`INSERT INTO watchman_goals (target_id, goal, updated_at, updated_by, revision) VALUES (?1, ?2, ?3, ?4,
+			1 + COALESCE((SELECT revision FROM watchman_cleared_goals WHERE target_id = ?1), 0))
+		ON CONFLICT(target_id) DO UPDATE SET goal = excluded.goal, updated_at = excluded.updated_at,
+			updated_by = excluded.updated_by, revision = revision + 1, reached_at = NULL`,
+		r.TargetID, goal, stamp(now), r.By)
 	if err != nil {
 		return fmt.Errorf("setting the goal of target %d: %w", r.TargetID, err)
 	}
