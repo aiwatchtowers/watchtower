@@ -319,25 +319,18 @@ extension WorkbenchesViewModel {
     /// A plain terminal of the workbench (spec 2026-11-27 workbench shell
     /// session): a `shell` row with the workbench's id, never an agent, so
     /// no policy check, no placement, no prompt. `folder` nil (the top entry,
-    /// ⇧⌘T): where the context session works (`contextSession`), else the
-    /// root of ⌘T's context folder; an `in <folder>` entry: that folder's
-    /// root (`NewShellPlace`). The row records the bench folder it starts in.
+    /// ⇧⌘T): the root of ⌘T's context folder, never the context session's
+    /// worktree; an `in <folder>` entry: that folder's root (`NewShellPlace`).
+    /// The row records the bench folder it starts in.
     /// The start notice becomes this start's: a folder that left the bench
     /// says so, anything else clears the notice shown when it began — unless
     /// a later start of the workbench began meanwhile (`setStartNotice`).
     func newShell(projectID: Int64, placement: Placement = .show, folder: NewSessionFolder.Context? = nil) async {
         let ticket = beginSwitch(projectID: projectID)
         guard let project = await project(id: projectID) else { return }
-        let context: NewShellPlace.Context = if let folder {
-            .folder(folder)
-        } else if let session = contextSession(projectID: projectID) {
-            .session(folderPath: session.folderPath, workbenchFolderID: session.workbenchFolderID)
-        } else {
-            .folder(shortcutFolder(projectID: projectID))
-        }
         let place = NewShellPlace.resolve(
-            context: context, workbenchPath: project.folderPath, bench: benchFolders[projectID],
-            fileExists: FileManager.default.fileExists(atPath:)
+            context: folder ?? shortcutFolder(projectID: projectID), workbenchPath: project.folderPath,
+            bench: benchFolders[projectID]
         )
         let row = await createAndStart(
             .init(projectID: projectID, kind: .shell,
@@ -349,8 +342,7 @@ extension WorkbenchesViewModel {
         )
         // A failed insert leaves no notice beside its error.
         setStartNotice(row == nil ? nil : place.notice, projectID: projectID, start: ticket)
-        // Its start folder is its place (an agent's worktree included, board
-        // #1189): read it now, for code navigation and ⌘-click.
+        // Its start folder is its place (board #1189): read it now, for code navigation and ⌘-click.
         if row != nil { sessionPlaces.cwdsMayHaveChanged() }
     }
 
@@ -418,6 +410,8 @@ extension WorkbenchesViewModel {
     /// to the session. `projectID` is the target's own project, which keys a
     /// read error (the selection may change during the read).
     ///
+    /// `targetText` nil = the target's stored text.
+    ///
     /// Once the session started, a task still `todo` moves to `in_progress`
     /// as the owner's write (board #499, `markInProgressOnWorkOn`): the
     /// brainstorm and the spec are work on it too.
@@ -428,20 +422,39 @@ extension WorkbenchesViewModel {
     /// reopened, else one of it starts.
     func workOn(
         targetID: Int64,
-        targetText: String,
+        targetText: String?,
         projectID: Int64? = nil,
         placement: Placement = .keeping(.board),
         agent: AgentKind? = nil,
         worktree: WorktreeChoice = .auto
     ) async {
-        // A failure is on the page already (or logged, if superseded); a
-        // second press while this target's start runs (`inProgress`) is
-        // dropped silently, as a double click.
-        guard let row = try? await startTarget(
-            targetID, title: targetText, prompt: nil, mode: .openExisting, placement: placement,
-            askedIn: projectID ?? selectedWorkbenchID, agent: agent, worktree: worktree
-        ) else { return }
+        _ = await tryWorkOn(targetID: targetID, targetText: targetText, projectID: projectID, placement: placement,
+                            agent: agent, worktree: worktree)
+    }
+
+    /// `workOn` for a caller that says itself why no agent runs; nil: one does.
+    /// Another start of the target under way is a reason too: it may fail
+    /// yet, and once it runs, `onWorkStarted` says so.
+    func tryWorkOn(
+        targetID: Int64,
+        targetText: String?,
+        projectID: Int64? = nil,
+        placement: Placement = .keeping(.board),
+        agent: AgentKind? = nil,
+        worktree: WorktreeChoice = .auto
+    ) async -> String? {
+        let row: TerminalSession
+        do {
+            row = try await startTarget(
+                targetID, title: targetText, prompt: nil, mode: .openExisting, placement: placement,
+                askedIn: projectID ?? selectedWorkbenchID, checkLaunch: true, agent: agent, worktree: worktree
+            )
+        } catch {
+            return error.localizedDescription // on the page already (or logged, if superseded)
+        }
+        guard terminalCenter?.states[row.id] == .running else { return "Session #\(row.id) is not running." }
         await markInProgressOnWorkOn(targetID, session: row)
+        return nil
     }
 
     /// Work on It's status write (board #499), made only after the session
@@ -1704,7 +1717,8 @@ extension WorkbenchesViewModel {
     /// never the latest switch: it only starts its session and refreshes the
     /// list. `setup`: the worktree setup command, for a placed row's first
     /// launch only. Returns why nothing was launched when the session host
-    /// could not say whether the row still runs (#1086), else nil.
+    /// could not say whether the row still runs (#1086) or the agent's saved
+    /// session could not be checked or reset (`rowToLaunch`), else nil.
     @discardableResult
     private func activate(
         _ row: TerminalSession, fresh: Bool, prompt: String?, placement: Placement, ticket: Int?, setup: String? = nil
@@ -1717,9 +1731,10 @@ extension WorkbenchesViewModel {
         if ticket != nil { notYetTitledStreak[row.id] = nil } // the owner is back in it: ask again
         let gate: TerminalCenter.LiveHostRun = fresh ? .none : await liveHostRunGate(row, ticket: ticket)
         let launches = gate == .none
+        var notPrepared: String?
         let restorable = (!launches || refusedAsUnsupported(row)) ? false : (fresh ? true : await restoreWorktree(row))
         if restorable, let center = terminalCenter,
-           let plan = await rowToLaunch(row, fresh: fresh, center: center, ticket: ticket) {
+           let plan = await rowToLaunch(row, fresh: fresh, center: center, ticket: ticket, refusal: &notPrepared) {
             let row = plan.row
             await ensureInstallBeforeLaunch(row)
             let mode = await center.launch(
@@ -1748,7 +1763,7 @@ extension WorkbenchesViewModel {
         if isLatest, let previous, previous != row.id { await refreshTitle(sessionID: previous) }
         switch gate {
         case let .unknown(message), let .elsewhere(message): return message
-        case .none, .shown: return nil
+        case .none, .shown: return notPrepared
         }
     }
 
@@ -1932,9 +1947,9 @@ extension WorkbenchesViewModel {
     /// 2026-10-12 §5, §7), so the new session's SessionStart stores its own
     /// id. nil — nothing launches, the failure reported — when the agent's
     /// transcript folder could not be listed (the id stays) or the reset did
-    /// not go in.
+    /// not go in; `refusal` is the line reported.
     private func rowToLaunch(
-        _ row: TerminalSession, fresh: Bool, center: TerminalCenter, ticket: Int?
+        _ row: TerminalSession, fresh: Bool, center: TerminalCenter, ticket: Int?, refusal: inout String?
     ) async -> (row: TerminalSession, resume: Bool?)? { // swiftlint:disable:this discouraged_optional_boolean
         guard let agent = row.kind.agent, !agent.session.caps.appSessionID else { return (row, nil) }
         guard !fresh, row.agentSessionID != nil || row.transcriptPath != nil else { return (row, false) }
@@ -1948,7 +1963,7 @@ extension WorkbenchesViewModel {
             agentHome = home
             if try center.resumesStoredID(row, home: home) { return (row, true) }
         } catch {
-            await failed(row, "Could not check \(agent.displayName)'s saved sessions", error, ticket: ticket, background: ticket == nil)
+            refusal = await failed(row, "Could not check \(agent.displayName)'s saved sessions", error, ticket: ticket, background: ticket == nil)
             return nil
         }
         NSLog("WorkbenchesViewModel: %@ session %lld starts anew: no transcript for id %@ (stored path %@) under %@",
@@ -1960,7 +1975,7 @@ extension WorkbenchesViewModel {
             }
             return (reset, false)
         } catch {
-            await failed(row, "Could not reset the \(agent.displayName) session", error, ticket: ticket, background: ticket == nil)
+            refusal = await failed(row, "Could not reset the \(agent.displayName) session", error, ticket: ticket, background: ticket == nil)
             return nil
         }
     }
@@ -2044,23 +2059,6 @@ private struct CodexHomeUnresolved: LocalizedError {
     var errorDescription: String? {
         "your login shell did not answer (it timed out or failed), so Codex's CODEX_HOME is unknown and "
             + "the saved session was kept; try again, or use Start fresh"
-    }
-}
-
-/// The reason an automation's `session()` reports as `launch_failed`
-/// (`AutomationSessionCenter`).
-extension WorkbenchesViewModel.TargetStartError: LocalizedError {
-    var errorDescription: String? {
-        switch self {
-        case .notOnBoard: "The target is not on any workbench board."
-        case .inProgress: "A start for this target is still running."
-        case let .failed(message): message
-        case let .agentNotFound(agent): AgentChoicePresentation.notInstalledHint(agent)
-        case let .unsupportedAgent(raw): TerminalSession.Kind.unsupportedMessage(raw)
-        case .cleaningUp: "The session is being cleaned up."
-        case .closingElsewhere: "This session is being closed from your iPhone."
-        case .closedElsewhere: "This session was closed."
-        }
     }
 }
 

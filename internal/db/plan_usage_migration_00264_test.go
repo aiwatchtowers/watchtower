@@ -10,12 +10,12 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// planUsagePrev is the goose version before 00257_plan_usage_by_provider.
-const planUsagePrev = 256
+// planUsagePrev is the goose version before 00264_plan_usage_by_provider.
+const planUsagePrev = 263
 
 var planUsageScope = strings.Repeat("a", 64)
 
-func seedPlanUsageV256(t *testing.T, raw *sql.DB) {
+func seedPlanUsageV263(t *testing.T, raw *sql.DB) {
 	t.Helper()
 	tcExec(t, raw, `INSERT INTO plan_usage_status (id, state, reason, plan, limits_json, updated_at, plot_json, publication_proof)
 		VALUES (1, 'ok', '', 'max', '[{"key":"five_hour"}]', '2026-12-01T08:00:00Z', '{"p":1}', 'proof-c')`)
@@ -53,14 +53,14 @@ func dumpPlanUsageNew(t *testing.T, raw *sql.DB) planUsageDump {
 		dumpSQLRows(t, raw, claudeSamplNew), dumpSQLRows(t, raw, codexSamplNew)}
 }
 
-// 00257 moves both providers' rows into the provider-keyed pair unchanged
+// 00264 moves both providers' rows into the provider-keyed pair unchanged
 // (the Claude sample over 100 % included), takes a third provider, still
 // refuses an empty one and a second row per provider, and Down rebuilds the
 // four old tables from the claude and codex rows only.
-func TestMigration00257_PlanUsageByProvider(t *testing.T) {
+func TestMigration00264_PlanUsageByProvider(t *testing.T) {
 	t.Parallel()
 	raw := openRawDBAtVersion(t, planUsagePrev)
-	seedPlanUsageV256(t, raw)
+	seedPlanUsageV263(t, raw)
 	before := dumpPlanUsageOld(t, raw)
 
 	applyNextMigration(t, raw)
@@ -103,15 +103,15 @@ func TestMigration00257_PlanUsageByProvider(t *testing.T) {
 // The rename fails after the copy and the drops ran (a planted view still
 // names a dropped table, so SQLite refuses the rename): Open returns the
 // error and no handle, the four old tables and their rows are back, and once
-// the plant is gone the next Open — the restart — runs 00257 to the end.
-func TestMigration00257_FailsWhole(t *testing.T) {
+// the plant is gone the next Open — the restart — runs 00264 to the end.
+func TestMigration00264_FailsWhole(t *testing.T) {
 	t.Parallel()
 	path := filepath.Join(t.TempDir(), "w.db")
 	raw, err := sql.Open("sqlite3", path)
 	require.NoError(t, err)
 	raw.SetMaxOpenConns(1)
 	require.NoError(t, gooseUpTo(raw, "migrations", planUsagePrev))
-	seedPlanUsageV256(t, raw)
+	seedPlanUsageV263(t, raw)
 	before := dumpPlanUsageOld(t, raw)
 	tcExec(t, raw, `CREATE VIEW planted AS SELECT scope FROM codex_plan_usage_samples`)
 	require.NoError(t, raw.Close())

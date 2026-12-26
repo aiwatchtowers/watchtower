@@ -87,6 +87,18 @@
       "hub_native": false
     },
     {
+      "id": "agent.task_needs_you",
+      "category": "agents",
+      "title": "Task needs you",
+      "caption": "",
+      "mac_capable": true,
+      "phone_capable": true,
+      "default_mac": true,
+      "default_phone": false,
+      "locked_mac": false,
+      "hub_native": false
+    },
+    {
       "id": "agent.action_approval",
       "category": "agents",
       "title": "Action awaits approval",

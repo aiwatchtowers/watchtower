@@ -49,7 +49,7 @@ var errAppSessionIDMissing = errors.New("the harness's session id is chosen by t
 func init() {
 	harness.Order(shownFirst...)
 	db.RegisterKindValidator(validKind)
-	// coach_proposals stores a destination as a neutral pair (00258); every
+	// coach_proposals stores a destination as a neutral pair (00265); every
 	// reader of the rows — the coach, the orchestrator feed, the hub — names
 	// it through this codec.
 	db.RegisterCoachDestinationCodec(coach.DestinationCodec())

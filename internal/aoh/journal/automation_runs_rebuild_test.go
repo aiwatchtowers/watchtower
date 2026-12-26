@@ -15,12 +15,12 @@ import (
 	"watchtower/internal/db"
 )
 
-// downHarnessRebuilds takes the file from the current version to 254 with the
-// Down of migrations 00255-00258.
+// downHarnessRebuilds takes the file from the current version to 261 with the
+// Down of migrations 00262-00265.
 func downHarnessRebuilds(t *testing.T, d *sql.DB) {
 	t.Helper()
 	dir := filepath.Join("..", "..", "db", "migrations")
-	files, err := filepath.Glob(filepath.Join(dir, "0025[5-8]_*.sql"))
+	files, err := filepath.Glob(filepath.Join(dir, "0026[2-5]_*.sql"))
 	require.NoError(t, err)
 	require.Len(t, files, 4)
 	only := fstest.MapFS{}
@@ -31,7 +31,7 @@ func downHarnessRebuilds(t *testing.T, d *sql.DB) {
 	}
 	p, err := goose.NewProvider(goose.DialectSQLite3, d, only, goose.WithDisableGlobalRegistry(true))
 	require.NoError(t, err)
-	_, err = p.DownTo(context.Background(), 254)
+	_, err = p.DownTo(context.Background(), 261)
 	require.NoError(t, err)
 }
 
@@ -47,12 +47,31 @@ func TestAOHTriggersSurviveAutomationRunsRebuild(t *testing.T) {
 			d, err := db.Open(path)
 			require.NoError(t, err)
 			// Back to a file before 00250 and 00251, so also before the
-			// notifications migrations above them (00252, 00253) and
-			// owner_asks.line_unknown (00254): goose refuses to apply
-			// versions below the file's current one. The harness rebuilds
-			// (00255-00258) go back by their own Down, so the reopen runs
-			// them over the installed triggers too.
+			// notifications migrations above them (00252, 00253),
+			// owner_asks.line_unknown (00254) and Watchman's guard passes
+			// and blocks (00259): goose refuses to apply versions below
+			// the file's current one. The harness rebuilds (00262-00265) go
+			// back by their own Down first, so the reopen runs them over the
+			// installed triggers too.
 			downHarnessRebuilds(t, d.DB)
+			for _, stmt := range []string{
+				`DROP TABLE watchman_lines`, `DROP TRIGGER targets_clear_block`,
+				`DROP INDEX idx_watchman_items_guard_open`, `DROP INDEX idx_watchman_items_guard_key`,
+			} {
+				_, err = d.Exec(stmt)
+				require.NoError(t, err, stmt)
+			}
+			for tbl, cols := range map[string][]string{
+				"watchman_items": {"guard_key", "guard_text", "guard_branch", "pass_until", "pass_used_at", "pass_by",
+					"merge_pr", "push_refs", "push_used_at", "guard_task", "prompt_used_at"},
+				"targets": {"blocked_who", "blocked_on", "blocked_step", "blocked_why", "blocked_until", "blocked_at",
+					"blocked_asked_at", "needs_owner_at", "needs_owner_text"},
+			} {
+				for _, col := range cols {
+					_, err = d.Exec(`ALTER TABLE ` + tbl + ` DROP COLUMN ` + col)
+					require.NoError(t, err, col)
+				}
+			}
 			_, err = d.Exec(`ALTER TABLE automations DROP COLUMN inputs_json`)
 			require.NoError(t, err)
 			_, err = d.Exec(`ALTER TABLE owner_asks DROP COLUMN line_unknown`)

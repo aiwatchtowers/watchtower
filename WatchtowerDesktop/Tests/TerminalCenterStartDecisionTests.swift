@@ -237,6 +237,23 @@ final class TerminalCenterStartDecisionTests: XCTestCase {
         XCTAssertTrue(error.contains("the saved session was kept"), error)
     }
 
+    /// Work on It for Watchman (#1397) says so: nobody started.
+    func testAnUncheckedCodexSessionIsNoStart() async throws {
+        let p = try await workbench()
+        let row = try await codexRow(p, id: storedID, transcript: "/Users/example/gone/rollout-x-\(storedID).jsonl")
+        let target = try await pool.write { db in
+            let target = try TestDatabase.insertWorkbenchTarget(db, projectID: p, text: "Ship it")
+            try TestDatabase.setSessionTarget(db, session: row.id, target: target)
+            return target
+        }
+        center.codexRolloutExists = { _, _, _ in false }
+        let vm = makeVM()
+        vm.resolveAgentHome = { _ in nil }
+        vm.onWorkStarted = { _ in XCTFail("nobody works on it") }
+        let reason = await vm.tryWorkOn(targetID: target, targetText: nil, projectID: p)
+        XCTAssertTrue(reason?.hasPrefix("Could not check Codex's saved sessions") == true, reason ?? "nil")
+    }
+
     /// A stored rollout file that is still there resumes without the home:
     /// an unresolved login shell does not block it (#399 F1).
     func testCodexStoredRolloutResumesWithoutTheHome() async throws {

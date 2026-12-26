@@ -7,26 +7,36 @@ import (
 
 const secretMark = "[secret]"
 
-// wholeSecrets match a secret in full; the whole match is replaced.
+// startsWord is a word boundary, or the two characters \n, \t or \r of an
+// escape left in the text (JSON or code pasted as text), whose letter would
+// hide the boundary. It is a group: the escape stays.
+const startsWord = `(\\[ntr]|\b)`
+
+// wholeSecrets match a secret in full; the whole match but a startsWord is
+// replaced.
 var wholeSecrets = []*regexp.Regexp{
 	regexp.MustCompile(`-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)`),
 	regexp.MustCompile(`xox[abprs]-[A-Za-z0-9-]{8,}`),
 	regexp.MustCompile(`gh[pousr]_[A-Za-z0-9]{20,}`),
 	regexp.MustCompile(`github_pat_[A-Za-z0-9_]{20,}`),
-	regexp.MustCompile(`\bsk-[A-Za-z0-9_-]{16,}`),
-	regexp.MustCompile(`\bAKIA[0-9A-Z]{16}\b`),
-	regexp.MustCompile(`\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+`),
+	regexp.MustCompile(startsWord + `sk-[A-Za-z0-9_-]{16,}`),
+	regexp.MustCompile(startsWord + `AKIA[0-9A-Z]{16}\b`),
+	regexp.MustCompile(startsWord + `eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+`),
 }
+
+// secretValue is a value written out. It ends where a shell substitution
+// starts, "$(" or a backtick: that part runs, so it is shown.
+const secretValue = `(?:[^\s&"'<>$` + "`" + `]|\$+(?:[^\s&"'<>$(` + "`" + `]|$))+`
 
 // prefixedSecrets keep their label (group 1) and replace only the value.
 var prefixedSecrets = []*regexp.Regexp{
-	regexp.MustCompile(`(?i)(\b[A-Za-z0-9_.-]*(?:key|token|secret|password|passwd)=)[^\s&"'<>]+`),
+	regexp.MustCompile(`(?i)(\b[A-Za-z0-9_.-]*(?:key|token|secret|password|passwd)=)` + secretValue),
 }
 
 // bearer matches "Bearer <token>"; the token is redacted only when it looks
 // like one (16+ chars with a digit or mixed case), so prose such as
 // "Bearer authentication" stays.
-var bearer = regexp.MustCompile(`(\bBearer\s+)([A-Za-z0-9._~+/=-]{16,})`)
+var bearer = regexp.MustCompile(`((?:\\[ntr]|\b)Bearer\s+)([A-Za-z0-9._~+/=-]{16,})`)
 
 var (
 	hasDigit = regexp.MustCompile(`[0-9]`)
@@ -39,10 +49,11 @@ func looksLikeToken(t string) bool {
 }
 
 // Redact replaces every secret in s with "[secret]". Bearer tokens and
-// key|token|secret|password=<value> pairs keep their label and lose the value.
+// key|token|secret|password=<value> pairs keep their label and lose the value,
+// but for what a shell would run in it (secretValue).
 func Redact(s string) string {
 	for _, re := range wholeSecrets {
-		s = re.ReplaceAllString(s, secretMark)
+		s = re.ReplaceAllString(s, "${1}"+secretMark) // no group: ${1} is empty
 	}
 	for _, re := range prefixedSecrets {
 		s = re.ReplaceAllString(s, "${1}"+secretMark)

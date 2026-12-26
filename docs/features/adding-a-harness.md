@@ -136,7 +136,9 @@ change beyond its capability row.
    agent whose transcript path comes with Stop, not SessionStart, says so
    (`harness.StopTranscriptReporter`): the stored path is what keeps a
    session whose home was lost on resume. An agent that signs commits states its
-   trailer's address (`harness.CommitCoAuthor`), and its command name
+   trailer's address (`harness.CommitCoAuthor`), one that keeps notes of its
+   own in the owner's home says which files they are (`harness.OwnNotes`:
+   Watchman's limits then do not take them for system files), and its command name
    (`Setup.LoginArgv` or the launch recipe) keeps cleanup from ending its
    processes. Until the launch is built the
    module implements `harness.LaunchPending` and every start refuses it.
@@ -264,7 +266,7 @@ change beyond its capability row.
    `TestOpenCodeLostStreamHoldsEveryLine`,
    `TestOpenCodeLostStreamHoldsThePhoneLine`,
    `TestStartHookPluginRunMarksItsOwnRowOnly`.
-6. **Schema**: nothing. Since migration 00255 `terminal_sessions.kind`
+6. **Schema**: nothing. Since migration 00262 `terminal_sessions.kind`
    names no agent; the kind validator that `internal/harness/all` installs
    (`db.ValidateKind`) admits every registered module with a session and
    refuses the rest, so no migration is written for a new harness.

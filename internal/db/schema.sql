@@ -443,6 +443,16 @@ CREATE TABLE IF NOT EXISTS targets (
     workbench_folder_id INTEGER REFERENCES workbench_folders(id) ON DELETE SET NULL, -- workbench targets: the folder the work is in; NULL = the home folder; a removed folder is told apart by its row's removed_at (00209)
     host                TEXT NOT NULL DEFAULT '',  -- AOH: writer host id, '' = this host's own row (aoh 00004)
     origin_id           INTEGER,                   -- AOH: the row's id on its writer host; NULL = local (aoh 00004)
+    -- workbench targets: what holds the task (00259, times UTC ISO-8601); trigger targets_clear_block empties all nine on a status change
+    blocked_who         TEXT NOT NULL DEFAULT '' CHECK (blocked_who IN ('','owner','task','outside')),  -- who can unblock it; '' = no stored block
+    blocked_on          INTEGER,                   -- 'task': the targets id it waits for, no FK
+    blocked_step        TEXT NOT NULL DEFAULT '',  -- the step that unblocks it
+    blocked_why         TEXT NOT NULL DEFAULT '',
+    blocked_until       TEXT,                      -- when to look at it again
+    blocked_at          TEXT,                      -- when the block was stored
+    blocked_asked_at    TEXT,                      -- when Watchman asked the agent about it
+    needs_owner_at      TEXT,                      -- since when the task needs the owner
+    needs_owner_text    TEXT NOT NULL DEFAULT '',  -- the text the owner's notification shows
     CHECK(status != 'in_review' OR project_id IS NOT NULL)  -- in_review exists only on a project board (00086)
 );
 CREATE INDEX IF NOT EXISTS idx_targets_level       ON targets(level);
@@ -476,6 +486,9 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_targets_action_source ON targets(source_id
 -- target's workbench and current status aborts with 'board column does not
 -- match the target'; a status or project_id change that leaves the column's
 -- category sets board_column_id = NULL (no status history row).
+-- Trigger targets_clear_block (00259): a status change empties the nine
+-- blocked_* / needs_owner_* columns (no status history row), so a writer of
+-- both sets the status first, the block in a later statement.
 
 -- Status history of project targets (00086, PROJ-06): one row per status
 -- transition and one at creation (from_status NULL), written by the triggers
@@ -2888,7 +2901,7 @@ CREATE INDEX IF NOT EXISTS idx_project_comments_parent   ON project_comments(par
 -- Embedded terminal sessions; project_id NULL = a standalone terminal.
 -- kind 'shell' is a plain terminal; any other kind is the id of a harness
 -- module (internal/harness) running an agent session. Go validates the kind on
--- insert (db.RegisterKindValidator); the table names no agent (00255).
+-- insert (db.RegisterKindValidator); the table names no agent (00262).
 CREATE TABLE IF NOT EXISTS terminal_sessions (
     id                INTEGER PRIMARY KEY AUTOINCREMENT,
     project_id        INTEGER REFERENCES projects(id) ON DELETE CASCADE,
@@ -2897,7 +2910,7 @@ CREATE TABLE IF NOT EXISTS terminal_sessions (
     title_source      TEXT NOT NULL DEFAULT 'auto' CHECK(title_source IN ('auto','ai','user')),
     target_id         INTEGER REFERENCES targets(id) ON DELETE SET NULL,
     folder_path       TEXT NOT NULL,
-    agent_session_id  TEXT, -- the agent's own session id (00255, was claude_session_id); NULL on a shell row, and on an agent row until the agent reports one
+    agent_session_id  TEXT, -- the agent's own session id (00262, was claude_session_id); NULL on a shell row, and on an agent row until the agent reports one
     created_at        TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now')),
     last_active_at    TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now')),
     closed_at         TEXT, -- legacy, unused since 2026-10-01 (no Close action): not a "session open" flag
@@ -2931,7 +2944,7 @@ CREATE TABLE IF NOT EXISTS terminal_sessions (
     workbench_folder_id INTEGER REFERENCES workbench_folders(id) ON DELETE SET NULL, -- the workbench folder the session was started for (its cwd is that folder or a worktree of it); NULL = a standalone terminal, or a row the Desktop wrote without the CLI (read as the home folder) (00209)
     parent_session_id INTEGER REFERENCES terminal_sessions(id) ON DELETE SET NULL, -- the session that started this one as a sub-session; NULL = none (00209)
     launch_gen        INTEGER NOT NULL DEFAULT 0, -- bumped by every launch of the row, in the statement or transaction that reads the conversation id it launches (Desktop open, Start fresh, Go reopen); Start fresh's undo writes only while it still holds the value Start fresh got (00237)
-    claude_session_id TEXT GENERATED ALWAYS AS (agent_session_id) VIRTUAL, -- read-only alias of agent_session_id for binaries built before 00255 (an adopted session host's watch); never read or written by current code (00255)
+    claude_session_id TEXT GENERATED ALWAYS AS (agent_session_id) VIRTUAL, -- read-only alias of agent_session_id for binaries built before 00262 (an adopted session host's watch); never read or written by current code (00262)
     CHECK (title != '' AND folder_path != '')
 );
 CREATE INDEX IF NOT EXISTS idx_terminal_sessions_project ON terminal_sessions(project_id, last_active_at);
@@ -3090,7 +3103,7 @@ CREATE TABLE IF NOT EXISTS spec_review_thread_findings (
 -- repository (repo_*) destinations, and origin/skill/conversation_id/
 -- written_branch/measure_from. 00218 (coach v2): signal/signal_arg,
 -- context_baseline/context_value and the not_measured verdict.
--- 00258 (harness modules): destination is neutral, harness names the
+-- 00265 (harness modules): destination is neutral, harness names the
 -- harness of an instructions/skill/allow destination (e.g. instructions_user
 -- + claude is the owner's ~/.claude/CLAUDE.md).
 CREATE TABLE IF NOT EXISTS coach_proposals (
@@ -3128,7 +3141,7 @@ CREATE TABLE IF NOT EXISTS coach_proposals (
     signal_arg       TEXT NOT NULL DEFAULT '', -- 00218: the signal's argument (denied: a shell verb or tool name)
     context_baseline REAL,                     -- 00218: the workbench-wide metric at Accept (NULL = before v2)
     context_value    REAL,                     -- 00218: the workbench-wide metric at the verdict
-    harness          TEXT CHECK (harness IS NULL OR harness <> ''), -- 00258: the harness (id) of a harness-specific destination, NULL otherwise
+    harness          TEXT CHECK (harness IS NULL OR harness <> ''), -- 00265: the harness (id) of a harness-specific destination, NULL otherwise
     CHECK ((harness IS NULL) = (destination IN ('session','procedure','chat','prompt_addition','pack_overlay','repo_workflow')))
 );
 CREATE INDEX IF NOT EXISTS coach_proposals_conversation ON coach_proposals(conversation_id);
@@ -3488,7 +3501,7 @@ SELECT o.id AS output_id,
 FROM automation_outputs o LEFT JOIN inbox_folder_routes r ON r.automation_id = o.automation_id
 WHERE o.kind = 'inbox';
 
--- Plan usage samples, every provider (harness id; 00257): one row per poll per
+-- Plan usage samples, every provider (harness id; 00264): one row per poll per
 -- limit; scope is the 64-character identity scope, '' for a provider without
 -- one (Codex's is always set); a scoped or Codex sample's percent is 0..100.
 -- Pruned after 8 days by each provider's writer.
@@ -3504,7 +3517,7 @@ CREATE TABLE IF NOT EXISTS plan_usage_samples (
     CHECK (provider <> 'codex' OR (length(scope) = 64 AND percent >= 0 AND percent <= 100))
 );
 
--- Plan usage status, one row per provider (harness id; 00257) its poller
+-- Plan usage status, one row per provider (harness id; 00264) its poller
 -- writes; limits_json carries the projection.
 CREATE TABLE IF NOT EXISTS plan_usage_status (
     provider               TEXT NOT NULL PRIMARY KEY CHECK (provider <> ''),
@@ -4116,7 +4129,7 @@ BEGIN
 END;
 
 -- Slack Live probe verdict per workspace and provider (00188). team_id '' = workspace not identified.
--- provider is the id of the harness whose Slack Live check wrote the row (00256).
+-- provider is the id of the harness whose Slack Live check wrote the row (00263).
 CREATE TABLE IF NOT EXISTS slack_live_status (
     team_id      TEXT NOT NULL,
     provider     TEXT NOT NULL CHECK (provider <> ''),
@@ -4307,12 +4320,40 @@ CREATE TABLE IF NOT EXISTS watchman_items (
     owner_merge_card  TEXT,  -- merge: the owner-merge card's facts, JSON {pr, base, branch, title, has_ci, not_landed_at}; cleared with the marker
     owner_merge_ask   TEXT CHECK (owner_merge_ask IN ('check','settle')),  -- merge: the owner's gesture on the card: 'check' (I merged it) | 'settle' (Settle anyway) | NULL
     owner_merge_ask_at TEXT,  -- merge: the gesture's token, UTC time + '#' + random hex (unique per write, equality only); a pass clears the gesture only when it still is the token it read
+    guard_key     TEXT NOT NULL DEFAULT '',  -- guard: the stopped call's key, one open check per session and key (00259); '' = none
+    guard_text    TEXT NOT NULL DEFAULT '',  -- guard: the stopped call, secrets redacted, never the raw one: the plain command for the owner's stop of a Bash command, JSON (watchmanact.GuardCheckedCall) for everything else; '' once a check is answered or an owner's pass is used
+    guard_branch  TEXT NOT NULL DEFAULT '',  -- guard: the branch the call was made on
+    pass_until    TEXT,  -- guard: the one-time pass runs out then; NULL = no pass given
+    pass_used_at  TEXT,  -- guard: when the call used the pass
+    pass_by       TEXT NOT NULL DEFAULT '' CHECK (pass_by IN ('','watchman','owner')),  -- guard: who gave the pass
+    merge_pr      TEXT NOT NULL DEFAULT '',  -- guard: a stopped merge's PR, JSON
+    push_refs     TEXT NOT NULL DEFAULT '',  -- guard: the refs an allowed push may move, JSON
+    push_used_at  TEXT,  -- guard: when the pre-push hook used the pass
+    guard_task    INTEGER,  -- guard: the targets id an Allow was for
+    prompt_used_at TEXT,  -- guard: when the owner's pass also answered the agent's permission prompt for the call
     UNIQUE (ref_kind, ref_id, kind)
 );
 CREATE INDEX IF NOT EXISTS idx_watchman_items_queue ON watchman_items(state, not_before);
 CREATE INDEX IF NOT EXISTS idx_watchman_items_wb ON watchman_items(workbench_id, created_at);
 CREATE INDEX IF NOT EXISTS idx_watchman_items_created ON watchman_items(created_at);
 CREATE INDEX IF NOT EXISTS idx_watchman_items_session ON watchman_items(session_id, state);
+-- One open check per stopped call of a session (00259).
+CREATE UNIQUE INDEX IF NOT EXISTS idx_watchman_items_guard_open ON watchman_items(session_id, guard_key)
+    WHERE kind = 'guard' AND state != 'done' AND guard_key != '';
+CREATE INDEX IF NOT EXISTS idx_watchman_items_guard_key ON watchman_items(session_id, guard_key);
+
+-- Lines the owner's buttons leave for an agent (00259): the CLI writes one,
+-- the daemon types it into the session. Times UTC ISO-8601.
+CREATE TABLE IF NOT EXISTS watchman_lines (
+    id           INTEGER PRIMARY KEY AUTOINCREMENT,
+    session_id   INTEGER REFERENCES terminal_sessions(id) ON DELETE SET NULL,
+    target_id    INTEGER REFERENCES targets(id) ON DELETE CASCADE,
+    line         TEXT NOT NULL,
+    created_at   TEXT NOT NULL,
+    delivered_at TEXT,                      -- NULL = not delivered yet
+    delivery     TEXT NOT NULL DEFAULT '',  -- how it was delivered
+    item_id      INTEGER                    -- Watchman's own line about this watchman_items row, typed only while its session is handed over; NULL = the owner's button left it
+);
 
 -- The stall watch's count per handed session (00212), written only by the
 -- twin worker and pruned with the arming: pings since the last progress (a

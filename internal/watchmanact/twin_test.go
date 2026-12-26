@@ -273,7 +273,7 @@ func TestTwin_AnswersAskUnsure(t *testing.T) {
 	if status != "answered" || len(ans.Answers) != 1 || len(ans.Answers[0].Labels) != 1 || ans.Answers[0].Labels[0] != "SQLite" {
 		t.Fatalf("ask = %s %+v, want the option SQLite", status, ans)
 	}
-	if got := e.decided[0]; got.Category != "" || len(got.Options) != 2 || got.WorkbenchID != e.wb || !strings.Contains(got.Situation, "Which store?") {
+	if got := e.decided[0]; got.Category != "" || strings.Join(got.Options, "|") != "SQLite|Files|run it yourself" || got.WorkbenchID != e.wb || !strings.Contains(got.Situation, "Which store?") {
 		t.Fatalf("Decide item = %+v", got)
 	}
 }
@@ -2084,7 +2084,7 @@ func TestTwin_AskContractFactAndOwnerChoice(t *testing.T) {
 		_, itemID := e.question("Which store?")
 		e.run()
 		wantOutcome(t, e.item(itemID), OutcomeAnswered)
-		if got := e.decided[0]; strings.Join(got.Options, "|") != "SQLite|Files" || strings.Contains(got.ModelSituation(), contractFactHead) {
+		if got := e.decided[0]; strings.Join(got.Options, "|") != "SQLite|Files|run it yourself" || strings.Contains(got.ModelSituation(), contractFactHead) {
 			t.Fatalf("Decide item = %+v, want the ask's own options and no fact line", got)
 		}
 	})
@@ -2119,7 +2119,7 @@ func TestTwin_AskContractFactAndOwnerChoice(t *testing.T) {
 		e.decideFn = owner
 		e.run()
 		e.wantParked(askID, itemID, reasonGoalLeavesToOwner)
-		if got := e.decided[0].Options; strings.Join(got, "|") != "owner|agent" {
+		if got := e.decided[0].Options; strings.Join(got, "|") != "owner|agent|run it yourself" {
 			t.Fatalf("options = %q, want owner offered once", got)
 		}
 		if _, ans := e.askAnswer(askID); len(ans.Answers[0].Labels) != 0 {
@@ -2155,7 +2155,7 @@ func TestTwin_AskContractFactAndOwnerChoice(t *testing.T) {
 		e.decideFn = func(context.Context, watchman.Item) (watchman.Decision, error) { return decision("Fix the code"), nil }
 		e.run()
 		wantOutcome(t, e.item(itemID), OutcomeAnswered)
-		if got := e.decided[0]; strings.Join(got.Options, "|") != "Relax the guard tests|Fix the code|owner" || !strings.HasPrefix(got.ModelSituation(), contractFactHead) {
+		if got := e.decided[0]; strings.Join(got.Options, "|") != "Relax the guard tests|Fix the code|run it yourself|owner" || !strings.HasPrefix(got.ModelSituation(), contractFactHead) {
 			t.Fatalf("Decide item = %+v, want the fact from the option", got)
 		}
 
@@ -2241,7 +2241,7 @@ func TestTwin_AskContractFactAndOwnerChoice(t *testing.T) {
 		e.run()
 		wantOutcome(t, e.item(itemID), OutcomeAnswered)
 		if got := e.decided[0]; strings.Contains(got.ModelSituation(), contractFactHead) || strings.Contains(got.ModelSituation(), inventoryUnreadableFact) ||
-			strings.Join(got.Options, "|") != "SQLite|Files" {
+			strings.Join(got.Options, "|") != "SQLite|Files|run it yourself" {
 			t.Fatalf("Decide item = %+v, want no fact and no owner", got)
 		}
 		// A Swift guard name still gives the fact line, never the unreadable one.
@@ -2249,7 +2249,7 @@ func TestTwin_AskContractFactAndOwnerChoice(t *testing.T) {
 		_, itemID = e2.question("Can I relax testProj11_X?")
 		e2.run()
 		wantOutcome(t, e2.item(itemID), OutcomeAnswered)
-		if got := e2.decided[0]; !strings.HasPrefix(got.ModelSituation(), contractFactHead) || strings.Join(got.Options, "|") != "SQLite|Files|owner" {
+		if got := e2.decided[0]; !strings.HasPrefix(got.ModelSituation(), contractFactHead) || strings.Join(got.Options, "|") != "SQLite|Files|run it yourself|owner" {
 			t.Fatalf("Decide item = %+v, want the guard-name fact and owner", got)
 		}
 	})

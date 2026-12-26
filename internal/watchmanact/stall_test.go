@@ -33,6 +33,7 @@ type stallPort struct {
 	lines      []string
 	holds      []bool // each request's HoldIfPromptText
 	run        uint64 // the live runs' id (0 = 1)
+	onLive     func() // runs at each read of a live session
 }
 
 func (p *stallPort) Live(_ context.Context, id int64) (askanswer.LiveRun, bool, error) {
@@ -43,6 +44,9 @@ func (p *stallPort) Live(_ context.Context, id int64) (askanswer.LiveRun, bool, 
 	}
 	if !p.live[id] {
 		return askanswer.LiveRun{}, false, nil
+	}
+	if p.onLive != nil {
+		p.onLive()
 	}
 	return askanswer.LiveRun{SessionID: id, Run: max(p.run, 1), Agent: "claude", StartedAt: p.startedAt}, true, nil
 }

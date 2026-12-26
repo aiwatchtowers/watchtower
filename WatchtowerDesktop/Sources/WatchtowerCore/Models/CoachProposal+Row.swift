@@ -23,7 +23,7 @@ extension CoachProposal {
             contextBaseline: row["context_baseline"], contextValue: row["context_value"])
     }
 
-    /// The name a `coach_proposals` row's neutral pair (migration 00258:
+    /// The name a `coach_proposals` row's neutral pair (migration 00265:
     /// destination + harness id) had before, the one the CLI's JSON and every
     /// label here use — `instructions_user` + `claude` is `claude_md_user`.
     /// Mirrors the Go harness modules' Coach facets (`coach.LegacyName`); a

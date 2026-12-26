@@ -54,6 +54,7 @@ var HandoverOptions = []string{HandoverContinue, HandoverPark, HandoverAccept}
 const (
 	reasonUnreadableAsk  = "the ask could not be read"
 	reasonUnmappable     = "the twin's answer did not fit the ask's questions"
+	reasonRunIsOwners    = "the twin told the agent to run it, and the ask names a merge or a command that is only yours"
 	reasonLabelFailed    = "the hard-limit check did not answer"
 	reasonNoTarget       = "the session has no target to continue on"
 	reasonParkForMorning = "the twin left this handover for the morning"
@@ -78,7 +79,7 @@ const (
 )
 
 // limitReasons are the park reasons of the hard limits: the ask-text table's
-// and the permission table's (CheckLimits).
+// and the permission table's (watchman.Classify).
 var limitReasons = map[watchman.HardLimit]string{
 	watchman.LimitMainRef:       "a merge, push or rebase onto main",
 	watchman.LimitRelease:       "a release",
@@ -91,6 +92,8 @@ var limitReasons = map[watchman.HardLimit]string{
 	watchman.LimitResetShared:   "a forced move of a shared branch",
 	watchman.LimitDeleteOutside: "a delete outside the session's worktrees",
 	watchman.LimitStandingGrant: "an edit of the agent's own permissions",
+	watchman.LimitKeyFiles:      "a file with keys or passwords",
+	watchman.LimitSystemFiles:   "a change to a system or settings file",
 	watchman.LimitOutsideFolder: "a file outside the workbench folder and its worktrees",
 	watchman.LimitOwner:         "a limit the owner added",
 }
@@ -120,6 +123,10 @@ func (t *Twin) handle(ctx context.Context, it db.WatchmanItem) {
 	defer cancel()
 	if it.Kind == "permission" {
 		j.permission(ctx)
+		return
+	}
+	if it.Kind == "guard" {
+		j.guardCheck(ctx)
 		return
 	}
 	ask, err := t.d.DB.GetOwnerAskByID(it.RefID)
@@ -311,7 +318,9 @@ func (j *job) factText(p asks.Payload) string {
 // decideQuestion is a question ask: parked by the Go table or the label
 // before the model, decided, parked by either after it, then answered. An
 // ask naming a behavior contract or a guard test carries the contract fact
-// line and the owner choice.
+// line and the owner choice. Its questions may be answered "run it yourself"
+// (watchman.ChoiceRunYourself) unless the ask names a merge or an owner's
+// command (watchman.RunYourselfFits); then that answer parks the item.
 func (j *job) decideQuestion(ctx context.Context, p asks.Payload) {
 	dir, err := j.t.sessionInventoryDir(ctx, j.it)
 	unresolved := errors.Is(err, errDocFolderUnresolved)
@@ -322,7 +331,19 @@ func (j *job) decideQuestion(ctx context.Context, p asks.Payload) {
 		return
 	}
 	fact := askFact(dir, !unresolved, j.factText(p))
-	if !j.decide(ctx, p, watchman.Item{Options: withOwner(questionOptions(p), fact)}, fact) {
+	options := questionOptions(p)
+	mayRun, err := watchman.RunYourselfFits(ctx, j.t.d.DB, *j.ask, p)
+	if err != nil {
+		log.Printf("watchman twin: item %d: %q is not offered: %v", j.it.ID, watchman.ChoiceRunYourself, err)
+	}
+	if mayRun {
+		options = watchman.WithRunYourself(options)
+	}
+	if !j.decide(ctx, p, watchman.Item{Options: withOwner(options, fact)}, fact) {
+		return
+	}
+	if !mayRun && saysRunYourself(j.dec.Choice) {
+		j.park(ctx, reasonRunIsOwners)
 		return
 	}
 	ans, err := answerFromDecision(p, *j.dec)
@@ -487,7 +508,7 @@ func (j *job) park(ctx context.Context, reason string) {
 	o.ParkReason = reason
 	j.parked = &o
 	if j.perm != nil {
-		j.closePermission(ctx, false, o)
+		j.closePermission(ctx, false, o, "")
 		return
 	}
 	if j.ask == nil || j.it.Kind == "review_doc" {

@@ -169,6 +169,29 @@ type Twin struct {
 	// fixDropped maps a merge item to the time of its fix request whose line was
 	// dropped untyped (fixStillOurs): the next pass takes that request back.
 	fixDropped sync.Map
+	// guardLines holds the checks (item ids) whose answer's line this process
+	// is typing or holds: the stall ping leaves those out (lostGuardAnswers).
+	guardLines sync.Map
+	// ownLines holds the stored lines (watchman_lines ids) this process is
+	// typing or holds in memory: DeliverLines leaves those out (tellDenied).
+	ownLines sync.Map
+	// readingPRs runs one read of the stopped merges' pull requests at a time
+	// (ReadGuardPRs).
+	readingPRs sync.Mutex
+	// basesRead holds, guarded by readingPRs, when each open merge pass's
+	// pull request was read last (checkMergePass).
+	basesRead map[int64]time.Time
+	// typingLines runs one DeliverLines at a time; linesRead, guarded by it,
+	// says this process has looked for lines a dead one left marked.
+	typingLines sync.Mutex
+	linesRead   bool
+	// noPaste holds, by session, the run that could not take a pasted line:
+	// DeliverLines leaves it alone for a while (guarded by typingLines).
+	noPaste map[int64]noPasteRun
+	// blocksAfter, stopsAfter and remindAfter are the task, the unused pass and
+	// the pass to remind of that CheckBlocks stopped at: the next pass goes on
+	// behind them. Only the daemon's one twin loop calls that.
+	blocksAfter, stopsAfter, remindAfter int64
 	// rel is the relevance pass's queue and backoff (relevance.go).
 	rel relevanceState
 }
@@ -204,22 +227,24 @@ func NewTwin(d TwinDeps) *Twin {
 // twinKinds are the item kinds this worker leases, each with the ref kind
 // its wait point has: question asks, checks, handovers and document reviews
 // of an ask, permission prompts, diff reviews (of a session or a round: ""
-// here, checked apart) and merges (of an approved round or an umbrella's
-// target: checked apart). Guard denials are journal-only and never leased.
-var twinKinds = map[string]string{"ask": "ask", "check": "ask", "handover": "ask", "review_doc": "ask", "review_code": "", "permission": "permission", "merge": ""}
+// here, checked apart), merges (of an approved round or an umbrella's
+// target: checked apart) and the guard hook's checks of a call.
+var twinKinds = map[string]string{"ask": "ask", "check": "ask", "handover": "ask", "review_doc": "ask", "review_code": "", "permission": "permission", "merge": "", "guard": "guard"}
 
 // RunOnce first starts the next sessions of handovers answered "Continue"
 // whose start is still owed (a crash between the answer and the start), then
 // leases items while fewer than MaxDeciding are deciding — only items of a
 // session that is armed now (Mode Sleep, D47; an arming read that fails
 // leases nothing, and the lease re-checks the arming, WATCHMAN-04) and, on a
-// workbench Watchman is still learning, only permission prompts and items
+// workbench Watchman is still learning, only permission prompts, checks of a
+// command (refused with no model call) and items
 // whose ask the owner closed himself (the rest wait queued, spec 2026-11-21
 // D5), and document reviews the project leaves to the owner (parked with no
 // model call, WATCHMAN-09) — and decides each in its own goroutine. A merge
 // item makes no model call: it takes no MaxDeciding slot and is leased even
 // while the slots are full. It returns how many it started; Wait waits for
-// them.
+// them. Checks of commands hold one of the MaxDeciding slots at most
+// (LeaseArmedWatchmanItem), so nothing else waits behind them.
 func (t *Twin) RunOnce(ctx context.Context) int {
 	if ctx.Err() != nil {
 		return 0
@@ -283,11 +308,12 @@ func (t *Twin) RunOnce(ctx context.Context) int {
 			return false
 		}
 		// A permission prompt is leased while learning and parks (the agent
-		// blocks on it); every other kind waits queued for the learning to
-		// end (D5) unless the owner already closed its ask himself, or it is a
-		// document review the project leaves to the owner (read only here,
-		// while learning: it needs no learning to be parked).
-		if it.Kind == "permission" || !learning(it.WorkbenchID) {
+		// blocks on it), and a check of a command is refused; every other kind
+		// waits queued for the learning to end (D5) unless the owner already
+		// closed its ask himself, or it is a document review the project leaves
+		// to the owner (read only here, while learning: it needs no learning to
+		// be parked).
+		if it.Kind == "permission" || it.Kind == "guard" || !learning(it.WorkbenchID) {
 			return true
 		}
 		if it.RefKind != "ask" {
@@ -384,6 +410,10 @@ var errLeaseLost = errors.New("the item's lease was lost")
 // (finish_session made the ask its handover): the answer's transaction rolls
 // back and the item is released to be decided again as its new kind.
 var errKindChanged = errors.New("the item's kind changed")
+
+// errCheckEnd stops any end of a check but answerGuard's: another one would
+// leave it waiting for the owner, its call still stored.
+var errCheckEnd = errors.New("a check of a command ends only by its own answer")
 
 // job is one leased item being decided.
 type job struct {
@@ -482,6 +512,9 @@ func (j *job) answer(ctx context.Context, ans *askanswer.AnswerRequest, o db.Wat
 // re-reading its kind there (a write transaction: finish_session cannot
 // change it between the read and the finish).
 func (j *job) finishTx(tx *sql.Tx, o db.WatchmanOutcome) error {
+	if j.it.Kind == "guard" {
+		return errCheckEnd
+	}
 	kind, err := j.t.d.DB.WatchmanItemKindTx(tx, j.it.ID)
 	if err != nil {
 		return err
@@ -717,10 +750,11 @@ func (j *job) release() {
 	j.t.wakeAt(notBefore)
 }
 
-// requeue hands the item back to the queue, not before notBefore.
+// requeue hands the item back to the queue, not before notBefore. The
+// attempt's calls stay on the item's cost.
 func (j *job) requeue(notBefore time.Time, errText string) {
 	log.Printf("watchman twin: item %d: attempt %d did not decide, queued again", j.it.ID, j.it.Attempts)
-	if _, err := j.t.d.DB.RequeueWatchmanItem(j.it.ID, j.lease, notBefore, errText, j.it.OwnerMergeAsk, j.now()); err != nil {
+	if _, err := j.t.d.DB.RequeueWatchmanItem(j.it.ID, j.lease, notBefore, errText, j.outcome("").CostUSD, j.it.OwnerMergeAsk, j.now()); err != nil {
 		log.Printf("watchman twin: %v", err)
 		return
 	}

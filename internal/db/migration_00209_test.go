@@ -330,7 +330,7 @@ func TestMigration00209_UnmigratedReadersStillReadAsksAndSessions(t *testing.T) 
 	got, err := old.GetOwnerAsk(wb, ask)
 	require.NoError(t, err)
 	assert.Equal(t, "Which?", got.Title)
-	// The session row is past this file's reach since 00255 renamed its id
+	// The session row is past this file's reach since 00262 renamed its id
 	// column: a reader on an older schema fails that query (OpenExisting's
 	// contract), and `workbench asks` / the ask guard check the column first.
 	_, err = old.GetTerminalSession(sid)

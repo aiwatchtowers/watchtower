@@ -4,8 +4,10 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
@@ -30,6 +32,27 @@ const (
 	watchmanGuardReadBudget = 500 * time.Millisecond
 	watchmanGuardBusy       = 500 * time.Millisecond
 	watchmanGuardGitWait    = 500 * time.Millisecond
+	// watchmanGuardRefsWait bounds the read of what an owner's stopped push
+	// or merge would do; past it a push goes back to the agent.
+	watchmanGuardRefsWait = time.Second
+	// watchmanGuardLineRunes caps one denial's line in the journal, so a
+	// few fit the item's question.
+	watchmanGuardLineRunes = 400
+	// watchmanGuardCheckBytes caps a call Watchman checks. A call that
+	// passes has no such limit.
+	watchmanGuardCheckBytes = 64 << 10
+)
+
+// What the agent reads instead of a call of class review (spec
+// 2026-12-25-watchman-fewer-handoffs "What the agent reads", "When something
+// fails"; the rewrite texts are watchman.RewriteText).
+const (
+	guardChecking      = "Watchman is checking this call (#%d). Continue with other work; the answer comes as a line. Do not ask the owner to run it."
+	guardRefused       = "Watchman: do not run this. %s"
+	guardCannotCheck   = "Watchman cannot check this now. Try again in a minute, or do it another way."
+	guardPassUnread    = "Watchman could not read whether the owner allowed this. Run the same command again in a moment."
+	guardTooLarge      = "This call is too large to check. Split it."
+	guardTooManyChecks = "Too many checks are waiting. Do it another way."
 )
 
 var (
@@ -45,7 +68,9 @@ var workbenchWatchmanGuardCmd = &cobra.Command{
 		"handed to Watchman, a tool call that hits a hard limit (a push to main, a force push, a release, a\n" +
 		"tag, a message others see, a delete outside the worktree, ... or a limit the owner added with\n" +
 		"`watchman limits add`) is denied: the agent is told it is parked for the owner and to continue with\n" +
-		"other work, and the denial waits for the owner in Watchman's journal. A session not handed to\n" +
+		"other work, and the denial waits for the owner in Watchman's journal. A command that may hide such an\n" +
+		"action is sent back to the agent to split; any other call the guard cannot judge is queued for\n" +
+		"Watchman, whose yes lets the identical call run once within 30 minutes. A session not handed to\n" +
 		"Watchman costs one row read. When the database cannot be read in time, the arm sidecar decides.",
 	PersistentPreRunE:  func(*cobra.Command, []string) error { return nil },
 	Args:               cobra.ArbitraryArgs,
@@ -68,6 +93,11 @@ type watchmanGuardStore interface {
 	WatchmanArmedSession(sessionID int64) (db.ArmedSession, bool, error)
 	SessionWorktrees(ctx context.Context, sessionID int64) ([]db.SessionWorktree, error)
 	WatchmanExtraLimits() ([]db.WatchmanExtraLimit, error)
+	TakeGuardPass(sessionID int64, keys []string, by string, now time.Time) (db.GuardState, error)
+	RetakePushPass(sessionID int64, keys []string, push string, now time.Time) (bool, error)
+	QueueGuardCheck(c db.GuardCall, now time.Time) (id int64, inserted bool, err error)
+	RecordGuardRewrite(c db.GuardCall, now time.Time) error
+	GuardPassJustUsed(sessionID int64, now time.Time) (bool, error)
 	ParkWatchmanGuard(it db.WatchmanItem, at time.Time) error
 	Close() error
 }
@@ -80,6 +110,15 @@ type watchmanGuardDeps struct {
 	branch func(ctx context.Context, dir string) string
 	after  func(time.Duration) <-chan time.Time
 	now    func() time.Time
+	// push and merge read what the owner's stopped call would do, from its
+	// text and the local repository of the folder it starts in.
+	push func(ctx context.Context, dir string, r watchman.PermissionAsk) (*db.GuardPush, error)
+	// plainPush is push for a call whose text shows no owner's action.
+	plainPush func(ctx context.Context, dir string, r watchman.PermissionAsk) (*db.GuardPush, error)
+	merge     func(ctx context.Context, dir string, r watchman.PermissionAsk) (*db.GuardPR, error)
+	// wake tells the daemon about a new check, wakeMerge about a stopped
+	// merge whose pull request it has to read.
+	wake, wakeMerge func()
 }
 
 func defaultWatchmanGuardDeps() watchmanGuardDeps {
@@ -101,7 +140,26 @@ func defaultWatchmanGuardDeps() watchmanGuardDeps {
 		branch: gitCurrentBranch,
 		after:  time.After,
 		now:    time.Now,
+		push: func(ctx context.Context, dir string, r watchman.PermissionAsk) (*db.GuardPush, error) {
+			return watchmanact.ReadGuardPush(ctx, watchmanact.GitRead, dir, r)
+		},
+		plainPush: func(ctx context.Context, dir string, r watchman.PermissionAsk) (*db.GuardPush, error) {
+			return watchmanact.ReadPlainPush(ctx, watchmanact.GitRead, dir, r)
+		},
+		merge: func(ctx context.Context, dir string, r watchman.PermissionAsk) (*db.GuardPR, error) {
+			return watchmanact.StoppedMerge(ctx, watchmanact.GitRead, dir, r)
+		},
+		wake: wakeWatchmanFromGuard, wakeMerge: wakeWatchmanFromGuard,
 	}
+}
+
+func wakeWatchmanFromGuard() {
+	cfg, err := loadWorkbenchCLIConfig()
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "watchtower: watchman guard: the daemon was not woken: %v\n", err)
+		return
+	}
+	permissionWatchmanWake(cfg)
 }
 
 // gitCurrentBranch is `git rev-parse --abbrev-ref HEAD` in dir, "" on any
@@ -145,6 +203,11 @@ func readWatchmanGuard(deps watchmanGuardDeps, rowID int64) (r watchmanGuardRead
 	if err != nil {
 		return watchmanGuardRead{err: err}
 	}
+	return readGuardStore(store, rowID)
+}
+
+// readGuardStore is readWatchmanGuard on an open store.
+func readGuardStore(store watchmanGuardStore, rowID int64) (r watchmanGuardRead) {
 	r.store = store
 	if r.session, r.armed, r.err = store.WatchmanArmedSession(rowID); r.err != nil || !r.armed {
 		return r
@@ -163,40 +226,45 @@ func readWatchmanGuard(deps watchmanGuardDeps, rowID int64) (r watchmanGuardRead
 // watchmanGuardRun is one run's output state: whether the session is known
 // armed and whether the denial was printed, for the panic path.
 type watchmanGuardRun struct {
-	stdout        io.Writer
-	h             harness.Harness
-	armed, denied bool
+	stdout, stderr io.Writer
+	h              harness.Harness
+	armed, denied  bool
 }
 
-func (g *watchmanGuardRun) deny(limit watchman.HardLimit) {
+func (g *watchmanGuardRun) deny(reason string) {
 	if !g.denied {
 		g.denied = true
-		writeToolDenial(g.stdout, g.h, watchmanGuardReason(limit))
+		writeToolDenial(g.stdout, g.h, reason)
 	}
+}
+
+func (g *watchmanGuardRun) warn(format string, args ...any) {
+	fmt.Fprintf(g.stderr, "watchtower: watchman guard: "+format+"\n", args...)
 }
 
 // runWatchmanGuard is the PreToolUse hook. Its stdout is the agent's
 // decision: nothing lets the tool run, the denial JSON stops it. No Desktop
 // session (no terminal row) or a session not armed prints nothing, after one
-// row read. Armed, a tool call the hard-limit table or the owner's limits
-// cover (watchman.CheckLimits) is denied and journalled for Waiting for you;
-// a journal failure still denies. Armed, it fails closed with `unreadable`:
+// row read. Armed, the call's class (watchman.Classify) decides first, and a
+// call that passes costs nothing more; a stopped one goes to guardStop.
+// Armed, it fails closed with `unreadable`, for the owner:
 // a hook input it cannot read, owner's limits it cannot read (from the
 // database, or a sidecar marked limits-unavailable), a sidecar that exists
 // but cannot be read, a panic. The database not read within
 // watchmanGuardReadBudget → the arm sidecar decides (with the owner's
-// limits it carries), and nothing is journalled. There an armed target or an
-// unreadable sidecar means armed, except for a kind Watchman takes no session
-// of (agentkind.Kind.Unguarded): that one is armed only when it is listed.
+// limits it carries), nothing is journalled and no pass is looked up. There an
+// armed target or an unreadable sidecar means armed, except for a kind Watchman
+// takes no session of (agentkind.Kind.Unguarded): that one is armed only when
+// it is listed.
 func runWatchmanGuard(stdin io.Reader, stdout, stderr io.Writer, h harness.Harness, deps watchmanGuardDeps) {
 	rowID, ok, err := terminalSessionRowID()
 	if !ok || err != nil {
 		return
 	}
-	g := &watchmanGuardRun{stdout: stdout, h: h}
+	g := &watchmanGuardRun{stdout: stdout, stderr: stderr, h: h}
 	defer func() {
 		if p := recover(); p != nil && g.armed {
-			g.deny(watchman.LimitUnreadable)
+			g.deny(watchmanGuardReason(watchman.LimitUnreadable))
 		}
 	}()
 	ctx, cancel := context.WithTimeout(context.Background(), askGuardInputWait)
@@ -221,27 +289,26 @@ func runWatchmanGuard(stdin io.Reader, stdout, stderr io.Writer, h harness.Harne
 		defer func() { _ = read.store.Close() }()
 	}
 	for _, w := range read.warn {
-		fmt.Fprintf(stderr, "watchtower: watchman guard: %s\n", w)
+		g.warn("%s", w)
 	}
 
 	// The guard sees every tool call of an armed session: a shape the table
 	// cannot see into denies only with a hard-limit word in sight.
-	ask := watchman.PermissionAsk{Lenient: true}
+	ask, dir := read.ask(in)
 	extra, unreadable := read.extra, read.extraErr != nil
 	if read.extraErr != nil {
-		fmt.Fprintf(stderr, "watchtower: watchman guard: the owner's limits: %v\n", read.extraErr)
+		g.warn("the owner's limits: %v", read.extraErr)
 	}
-	dir := in.Cwd
 	if read.err != nil {
-		fmt.Fprintf(stderr, "watchtower: watchman guard: %s; the arm sidecar decides\n", hookErrorText(read.err))
+		g.warn("%s; the arm sidecar decides", hookErrorText(read.err))
 		// Watchman takes no session of an unguarded kind, so only a session the
 		// sidecar names (another agent's, this one run inside it) is armed.
 		neverArmed := agentkind.Kind(h.ID()).Unguarded()
 		sc, err := deps.sidecar()
 		if err != nil && neverArmed {
-			fmt.Fprintf(stderr, "watchtower: watchman guard: %s\n", hookErrorText(err))
+			g.warn("%s", hookErrorText(err))
 		} else if err != nil { // a sidecar that is there but cannot be read: armed, unreadable
-			fmt.Fprintf(stderr, "watchtower: watchman guard: %s\n", hookErrorText(err))
+			g.warn("%s", hookErrorText(err))
 			g.armed, unreadable = true, true
 		} else {
 			g.armed = slices.Contains(sc.Sessions, rowID) || (sc.TargetsArmed && !neverArmed)
@@ -250,52 +317,327 @@ func runWatchmanGuard(stdin io.Reader, stdout, stderr io.Writer, h harness.Harne
 		ask.Worktrees, extra = sidecarWorktreesOf(sc, in.Cwd), sc.Limits
 	} else {
 		g.armed = read.armed
-		ask.WorkbenchFolder = read.session.WorkbenchFolder
-		ask.Worktrees = append([]string{read.session.Folder}, read.worktrees...)
-		if dir == "" {
-			dir = read.session.Folder
-		}
 	}
 	if !g.armed {
 		return
 	}
-	var deny bool
-	var limit watchman.HardLimit
+	stop := guardStop{run: g, deps: deps, read: read, in: in, session: rowID, dir: dir}
 	if !inputOK || unreadable {
 		if inErr != nil {
-			fmt.Fprintf(stderr, "watchtower: watchman guard: the hook input: %v\n", inErr)
+			g.warn("the hook input: %v", inErr)
 		}
-		deny, limit = true, watchman.LimitUnreadable
-		ask.Tool, ask.Summary = cmp.Or(in.ToolName, in.UnreadTool, "(unknown tool)"), "the hook input or the owner's limits could not be read"
-	} else {
-		ask.Tool, ask.Summary = in.ToolName, watchmanGuardSummary(in)
-		if filepath.IsAbs(in.Cwd) {
-			ask.Cwd = filepath.Clean(in.Cwd)
-		}
-		if ask.Tool == "Bash" { // only shell commands read the branch
-			gctx, gcancel := context.WithTimeout(context.Background(), watchmanGuardGitWait)
-			ask.Branch = &watchman.BranchInfo{Current: deps.branch(gctx, dir)}
-			gcancel()
-		}
-		deny, limit = watchmanGuardDecision(in, true, ask, extra)
-	}
-	if !deny {
+		g.deny(watchmanGuardReason(watchman.LimitUnreadable))
+		stop.park(db.WatchmanItem{ParkReason: string(watchman.LimitUnreadable), Question: watchmanGuardLine(watchman.LimitUnreadable,
+			cmp.Or(in.ToolName, in.UnreadTool, "(unknown tool)"), "the hook input or the owner's limits could not be read")})
 		return
 	}
-	g.deny(limit)
-	if read.err != nil {
-		return
+	command := describeCall(&ask, in, dir, deps.branchIn)
+	stop.ask, stop.command = ask, command
+	stop.verdict = watchmanGuardDecision(in, true, ask, extra)
+	if stop.verdict.Class == watchman.ClassPass {
+		stop.readPlainPush()
 	}
-	item := watchmanact.GuardItem(read.session, limit, ask.Tool, ask.Summary)
-	if err := read.store.ParkWatchmanGuard(item, deps.now()); err != nil {
-		fmt.Fprintf(stderr, "watchtower: watchman guard: the denial was not journalled: %v\n", err)
+	if stop.verdict.Class != watchman.ClassPass {
+		stop.answer()
 	}
 }
 
-// watchmanGuardSummary is the tool call as the hard-limit table reads it:
-// a file tool's relative path is made absolute against the call's working
-// directory cwd. A shell command keeps its text; its start directory goes
-// to the table as PermissionAsk.Cwd.
+// ask is a call of in as the guard reads it, with the session's places but not
+// what the call does yet (describeCall); dir is where it starts.
+func (r watchmanGuardRead) ask(in hookEvent) (ask watchman.PermissionAsk, dir string) {
+	ask.Lenient = true
+	ask.UID, ask.TempDir = watchman.UserPlaces()
+	if r.err != nil {
+		return ask, in.Cwd
+	}
+	ask.WorkbenchFolder = r.session.WorkbenchFolder
+	ask.Worktrees = append([]string{r.session.Folder}, r.worktrees...)
+	return ask, cmp.Or(in.Cwd, r.session.Folder)
+}
+
+// describeCall fills in what the call does and returns the command of a Bash
+// one.
+func describeCall(ask *watchman.PermissionAsk, in hookEvent, dir string, branchIn func(dir string) string) string {
+	ask.Tool, ask.Summary = in.ToolName, watchmanGuardSummary(in)
+	ask.Input = in.ToolInput // the owner is shown all of it
+	command, isCommand := bashCommand(in.ToolName, in.ToolInput)
+	if isCommand { // without the description, which nothing runs
+		ask.Summary = command
+	}
+	if filepath.IsAbs(in.Cwd) {
+		ask.Cwd = filepath.Clean(in.Cwd)
+	}
+	if ask.Tool == "Bash" { // only shell commands read the branch
+		ask.Branch = &watchman.BranchInfo{Current: branchIn(dir)}
+	}
+	return command
+}
+
+// stillWatchmans reports whether the call in of session rowID is Watchman's to
+// judge now, as the guard hook reads it.
+func stillWatchmans(store watchmanGuardStore, rowID int64, in hookEvent) (bool, error) {
+	read := readGuardStore(store, rowID)
+	if err := errors.Join(read.err, read.extraErr); err != nil || !read.armed {
+		return false, err
+	}
+	ask, dir := read.ask(in)
+	describeCall(&ask, in, dir, defaultWatchmanGuardDeps().branchIn)
+	return watchmanGuardDecision(in, true, ask, read.extra).Class == watchman.ClassReview, nil
+}
+
+// readPlainPush makes a passing call the owner's when its push sends a tag by a
+// bare name or deletes a branch or a tag, which only git can tell. When git
+// cannot say in time the call goes on: the pre-push hook refuses such a push
+// and names the form to run.
+func (s *guardStop) readPlainPush() {
+	if s.read.err != nil || !strings.Contains(s.command, "push") {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), watchmanGuardRefsWait)
+	defer cancel()
+	push, err := s.deps.plainPush(ctx, s.dir, s.ask)
+	if err != nil || push == nil {
+		return
+	}
+	if limit := watchmanact.OwnersPushLimit(push); limit != "" {
+		s.verdict, s.plain = watchman.OwnersCall(s.ask, limit), push
+	}
+}
+
+// branchIn is the branch checked out in dir, read within its budget.
+func (d watchmanGuardDeps) branchIn(dir string) string {
+	ctx, cancel := context.WithTimeout(context.Background(), watchmanGuardGitWait)
+	defer cancel()
+	return d.branch(ctx, dir)
+}
+
+// guardStop is a stopped call and what the run knows about it.
+type guardStop struct {
+	run     *watchmanGuardRun
+	deps    watchmanGuardDeps
+	read    watchmanGuardRead
+	in      hookEvent
+	session int64
+	dir     string // where the call starts
+	ask     watchman.PermissionAsk
+	command string // a Bash call's command; "" for anything else
+	verdict watchman.Verdict
+	plain   *db.GuardPush // set by readPlainPush
+}
+
+// answer denies the call by its class, unless a pass of that class lets it
+// run. The class came first: Watchman's pass is looked up only for a call
+// that is review now, the owner's only for one that is his, and a rewrite
+// never has one. The owner's stop and a rewrite are denied before their item
+// is written, so a slow or failed write changes nothing for the agent; a
+// check is queued first, its number is in the text.
+func (s guardStop) answer() {
+	switch s.verdict.Class {
+	case watchman.ClassOwner:
+		if s.read.err != nil {
+			s.run.deny(watchmanGuardReason(s.verdict.Limit))
+			return
+		}
+		// He may have said yes: a pass nobody can read is no new question.
+		unread := func(err error) {
+			s.run.warn("the owner's pass was not read: %v", err)
+			s.run.deny(guardPassUnread)
+		}
+		keys := ownersPassKeys(s.in.ToolName, s.in.Cwd, s.in.ToolInput)
+		state, err := s.read.store.TakeGuardPass(s.session, keys, db.GuardByOwner, s.deps.now())
+		if err != nil {
+			unread(err)
+			return
+		} else if state.Passed {
+			return
+		}
+		push, merge, why, slow := s.ownerDetails()
+		if slow {
+			s.run.deny(guardCannotCheck)
+			return
+		}
+		if why != "" { // the owner cannot be asked about what is not known
+			s.verdict = watchman.Verdict{Class: watchman.ClassRewrite, Limit: s.verdict.Limit, Why: why}
+			s.sendBack()
+			return
+		}
+		if push != "" && watchmanact.PushStandsAlone(s.ask, s.read.extra) {
+			if again, err := s.read.store.RetakePushPass(s.session, keys, push, s.deps.now()); err != nil {
+				unread(err)
+				return
+			} else if again {
+				return
+			}
+		}
+		s.run.deny(watchmanGuardReason(s.verdict.Limit))
+		c := s.item()
+		text := watchman.Redact(s.command)
+		if s.command == "" {
+			if text, err = s.checked().StoredText(); err != nil {
+				s.run.warn("the call is not in the journal: %v", err)
+			}
+		}
+		s.park(db.WatchmanItem{Question: c.Question, ParkReason: c.Limit, GuardKey: c.Key, GuardBranch: c.Branch, GuardText: text,
+			PushRefs: push, MergePR: merge})
+		if merge != nil {
+			s.deps.wakeMerge()
+		}
+	case watchman.ClassRewrite:
+		if len(s.command) > watchmanGuardCheckBytes { // sent back unread, as a check of that size is
+			s.run.deny(guardTooLarge)
+			return
+		}
+		s.sendBack()
+	default:
+		reason, queued := s.review()
+		if reason == "" {
+			return
+		}
+		s.run.deny(reason)
+		if queued {
+			s.deps.wake()
+		}
+	}
+}
+
+// sendBack denies a call of class rewrite.
+func (s guardStop) sendBack() {
+	s.run.deny(watchman.RewriteText(s.verdict))
+	if s.read.err != nil {
+		return
+	}
+	if err := s.read.store.RecordGuardRewrite(s.item(), s.deps.now()); err != nil {
+		s.run.warn("the denial was not journalled: %v", err)
+	}
+}
+
+// ownerDetails is what the item of an owner's stop says about its push (as
+// push_refs) or its merge, read from the call and the local repository only:
+// the daemon asks GitHub about the pull request. why is set for a push whose
+// refs or commits cannot be told, slow when git did not answer in time.
+func (s guardStop) ownerDetails() (push string, merge *db.GuardPR, why watchman.RewriteWhy, slow bool) {
+	ctx, cancel := context.WithTimeout(context.Background(), watchmanGuardRefsWait)
+	defer cancel()
+	refs, err := s.plain, error(nil)
+	if refs == nil {
+		refs, err = s.deps.push(ctx, s.dir, s.ask)
+	}
+	if err == nil && refs != nil {
+		push, err = refs.Encode()
+	}
+	switch {
+	case errors.Is(err, watchmanact.ErrPushNotAlone):
+		return "", nil, watchman.WhyHidden, false
+	case errors.Is(err, watchmanact.ErrPushUnnamed):
+		return "", nil, watchman.WhyPushRefs, false
+	case err != nil:
+		s.run.warn("the push was not read: %v", err)
+		return "", nil, watchman.WhyPushForm, errors.Is(err, context.DeadlineExceeded) || ctx.Err() != nil
+	}
+	if merge, err = s.deps.merge(ctx, s.dir, s.ask); err != nil {
+		s.run.warn("the pull request was not looked up: %v", err)
+		return "", nil, "", true
+	}
+	return push, merge, "", false
+}
+
+// review is the answer to a call Watchman checks: "" when its pass was taken,
+// else the text of the denial. queued is a new check the daemon should hear
+// about.
+func (s guardStop) review() (reason string, queued bool) {
+	checked := s.checked()
+	if len(checked.Call)+len(checked.Description) > watchmanGuardCheckBytes {
+		return guardTooLarge, false
+	}
+	if s.read.err != nil {
+		return guardCannotCheck, false
+	}
+	state, err := s.read.store.TakeGuardPass(s.session, []string{s.key()}, db.GuardByWatchman, s.deps.now())
+	switch {
+	case err != nil:
+		s.run.warn("the check was not read: %v", err)
+		return guardCannotCheck, false
+	case state.Passed:
+		return "", false
+	case state.Open != 0:
+		return fmt.Sprintf(guardChecking, state.Open), false
+	case state.Refused != "":
+		return fmt.Sprintf(guardRefused, state.Refused), false
+	}
+	item := s.item()
+	if item.Text, err = checked.StoredText(); err != nil {
+		s.run.warn("the check was not queued: %v", err)
+		return guardCannotCheck, false
+	}
+	id, inserted, err := s.read.store.QueueGuardCheck(item, s.deps.now())
+	switch {
+	case errors.Is(err, db.ErrTooManyChecks):
+		return guardTooManyChecks, false
+	case err != nil:
+		s.run.warn("the check was not queued: %v", err)
+		return guardCannotCheck, false
+	}
+	return fmt.Sprintf(guardChecking, id), inserted
+}
+
+// checked is the whole call, not redacted yet.
+func (s guardStop) checked() watchmanact.GuardCheckedCall {
+	c := watchmanact.GuardCheckedCall{Tool: s.ask.Tool, Cwd: s.in.Cwd, Word: s.verdict.Word, Call: string(s.in.ToolInput)}
+	if s.command != "" {
+		c.Call, c.Description = s.command, toolDescription(s.in.ToolInput)
+	}
+	return c
+}
+
+func (s guardStop) key() string { return guardKey(s.in.ToolName, s.in.Cwd, s.in.ToolInput) }
+
+// item is the stopped call for the journal, without its text.
+func (s guardStop) item() db.GuardCall {
+	folder := guardCallFolder(s.dir, s.command)
+	branch := ""
+	switch {
+	case s.ask.Branch != nil && folder == s.dir:
+		branch = s.ask.Branch.Current
+	case folder != "":
+		branch = s.deps.branchIn(folder)
+	}
+	return db.GuardCall{WorkbenchID: s.read.session.WorkbenchID, SessionID: s.session, TargetID: s.read.session.TargetID,
+		Key: s.key(), Branch: branch, Limit: string(s.verdict.Limit),
+		Question: watchmanGuardLine(s.verdict.Limit, s.ask.Tool, watchmanGuardSummary(s.in))}
+}
+
+// park journals an owner's stop; without the database there is no journal.
+func (s guardStop) park(it db.WatchmanItem) {
+	if s.read.err != nil {
+		return
+	}
+	it.WorkbenchID, it.SessionID, it.TargetID = s.read.session.WorkbenchID, s.session, s.read.session.TargetID
+	if err := s.read.store.ParkWatchmanGuard(it, s.deps.now()); err != nil {
+		s.run.warn("the denial was not journalled: %v", err)
+	}
+}
+
+// watchmanGuardLine is an item's question, "<limit> — <tool>: <call>" on one
+// line, the call redacted before it is cut.
+func watchmanGuardLine(limit watchman.HardLimit, tool, call string) string {
+	redacted, _ := watchman.RedactInput(json.RawMessage(call))
+	return watchman.Clip(fmt.Sprintf("%s — %s: %s", limit, tool, strings.Join(strings.Fields(string(redacted)), " ")), watchmanGuardLineRunes)
+}
+
+// toolDescription is a Bash call's description, "" when it has none.
+func toolDescription(input json.RawMessage) string {
+	var in struct {
+		Description string `json:"description"`
+	}
+	_ = json.Unmarshal(input, &in) // the description is only shown
+	return in.Description
+}
+
+// watchmanGuardSummary is the tool call as its item shows it, and, but for a
+// shell command, as the hard-limit table reads it: a file tool's relative
+// path is made absolute against the call's working directory cwd. A shell
+// command keeps its text, its description behind it as a comment; its start
+// directory goes to the table as PermissionAsk.Cwd.
 func watchmanGuardSummary(in hookEvent) string {
 	if in.ToolName == "Bash" || in.Cwd == "" || !filepath.IsAbs(in.Cwd) {
 		return permissionSummaryText(in.ToolName, in.ToolInput)
@@ -338,17 +680,17 @@ func pathWithin(p, root string) bool {
 	return p == root || strings.HasPrefix(p, strings.TrimSuffix(root, "/")+"/")
 }
 
-// watchmanGuardDecision is the guard's verdict on one tool call: deny while
-// armed when the hard-limit table or the owner's limits cover it.
-func watchmanGuardDecision(in hookEvent, armed bool, r watchman.PermissionAsk, extra []db.WatchmanExtraLimit) (deny bool, limit watchman.HardLimit) {
+// watchmanGuardDecision is the guard's verdict on one tool call: the class
+// the hard-limit table and the owner's limits give it, a pass while the
+// session is not armed.
+func watchmanGuardDecision(in hookEvent, armed bool, r watchman.PermissionAsk, extra []db.WatchmanExtraLimit) watchman.Verdict {
 	if !armed || in.ToolName == "" {
-		return false, ""
+		return watchman.Verdict{}
 	}
-	limit, deny = watchman.CheckLimits(r, extra)
-	return deny, limit
+	return watchman.Classify(r, extra)
 }
 
-// watchmanGuardReason is what the agent is told instead of its tool call.
+// watchmanGuardReason is what the agent is told instead of an owner's action.
 func watchmanGuardReason(limit watchman.HardLimit) string {
 	return "Parked for the owner: " + string(limit) + " — continue with other work"
 }

@@ -7,7 +7,7 @@ import (
 )
 
 // TestCoachDestinationLegacyValues: every destination name the coach used
-// before migration 00258 maps to the pair the migration wrote for it, and
+// before migration 00265 maps to the pair the migration wrote for it, and
 // the pair maps back to the same name (spec Database §5, plan Task 8).
 func TestCoachDestinationLegacyValues(t *testing.T) {
 	cases := []struct{ name, dest, harness string }{

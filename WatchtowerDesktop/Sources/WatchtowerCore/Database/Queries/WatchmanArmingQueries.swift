@@ -72,6 +72,24 @@ package enum WatchmanArmingQueries {
         return states
     }
 
+    /// The session whose Watchman view lists `target`: of those Watchman has with a goal, the one on the target or on
+    /// the nearest one above it, the newest first. nil: Watchman has none over it.
+    package static func session(_ db: Database, showing target: Int64) throws -> Int64? {
+        let held = try armedSessions(db).filter { $0.value.goal != nil }
+        guard !held.isEmpty else { return nil }
+        let nearestFirst = try Int64.fetchAll(db, sql: """
+            WITH RECURSIVE up(id, depth) AS (
+              SELECT ?, 0
+              UNION ALL
+              SELECT t.parent_id, up.depth + 1 FROM targets t JOIN up ON t.id = up.id
+              WHERE t.parent_id IS NOT NULL AND up.depth < 64
+            )
+            SELECT ts.id FROM up JOIN terminal_sessions ts ON ts.target_id = up.id AND ts.delete_requested_at IS NULL
+            ORDER BY up.depth, ts.id DESC
+            """, arguments: [target])
+        return nearestFirst.first { held[$0] != nil }
+    }
+
     /// The armed targets over each finished session of `sessions`, the
     /// oldest arming first, whether or not the session has its own row; one
     /// with none, or not finished, is left out.

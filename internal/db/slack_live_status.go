@@ -10,7 +10,7 @@ import (
 // verdict for a workspace and provider.
 type SlackLiveStatus struct {
 	TeamID      string // '' = workspace not identified
-	Provider    string // a harness id with the SlackLive facet (00256: any non-empty id)
+	Provider    string // a harness id with the SlackLive facet (00263: any non-empty id)
 	Status      string // ok | not_connected | needs_admin | no_plan | unavailable
 	ErrorClass  string
 	ConnectorID string // the Codex Slack app id the probe saw; '' for Claude

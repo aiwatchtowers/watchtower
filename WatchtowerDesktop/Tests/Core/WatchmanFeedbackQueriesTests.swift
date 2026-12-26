@@ -93,7 +93,7 @@ final class WatchmanFeedbackQueriesTests: XCTestCase {
         for one in cases {
             let id = try queue.write { try item($0, kind: one.kind, outcome: one.outcome, state: one.state) }
             let wrote = try queue.write { try WatchmanFeedbackQueries.ok($0, itemID: id) }
-            XCTAssertEqual(WatchmanTwinDecision.isDecision(state: one.state, kind: one.kind, outcome: one.outcome),
+            XCTAssertEqual(WatchmanTwinDecision.isDecision(state: one.state, kind: one.kind, outcome: one.outcome, choice: ""),
                            wrote, "\(one)")
         }
     }

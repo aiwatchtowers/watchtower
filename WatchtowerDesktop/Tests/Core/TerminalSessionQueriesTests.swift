@@ -57,7 +57,7 @@ final class TerminalSessionQueriesTests: XCTestCase {
         }
     }
 
-    /// 00255 dropped the schema's kind CHECK: the Desktop writer refuses a
+    /// 00262 dropped the schema's kind CHECK: the Desktop writer refuses a
     /// kind this build does not know itself, and writes nothing.
     func testInsertUnsupportedKindIsRejected() throws {
         let queue = try TestDatabase.create()

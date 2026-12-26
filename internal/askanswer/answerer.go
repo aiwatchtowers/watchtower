@@ -145,7 +145,7 @@ type Deps struct {
 
 // Hooks are the hub's additions to every delivery: Submitted hears each line
 // submitted into a session (the phone lines' busy window, PROJ-16);
-// NoPasteMode answers a line the host could not paste (the hub's clipboard
+// NoPasteMode answers an answer's line the host could not paste (the hub's clipboard
 // fallback on a desktop host). Nil fields: nobody hears, cannot_type.
 type Hooks struct {
 	Submitted   func(sessionID int64, at time.Time)
@@ -360,9 +360,18 @@ func (a *Answerer) DeliverRoundLine(ctx context.Context, sessionID, roundID int6
 // (DeliverReturnLost). A caller that must never type a line twice treats
 // such a line as delivered. still (nil = always) is asked right before the
 // line is typed, now or by a later DeliverHeld: false drops the line for good
-// (DeliveryDropped).
+// (DeliveryDropped). As every line nobody waits for on the screen, it never
+// goes to the clipboard: DeliveryCannotType instead.
 func (a *Answerer) DeliverLineUnsure(ctx context.Context, sessionID int64, line string, still func() bool) (delivery string, unsure bool) {
-	return a.deliverUnsure(ctx, heldLine{sessionID: sessionID, line: line, notAfter: a.d.Clock(), still: still})
+	return a.deliverUnsure(ctx, heldLine{sessionID: sessionID, line: line, notAfter: a.d.Clock(), still: still, noCopy: true})
+}
+
+// DeliverLineTracked is DeliverLineUnsure that tells done how a line it held
+// ended, once, from the retry that settled it. A line that ends on this call
+// is reported by the return value alone; one lost with the process is never
+// reported.
+func (a *Answerer) DeliverLineTracked(ctx context.Context, sessionID int64, line string, still func() bool, done func(delivery string)) (delivery string, unsure bool) {
+	return a.deliverUnsure(ctx, heldLine{sessionID: sessionID, line: line, notAfter: a.d.Clock(), still: still, done: done, noCopy: true})
 }
 
 // DeliverLineOnce is DeliverLine that never keeps the line for later: with
@@ -371,7 +380,14 @@ func (a *Answerer) DeliverLineUnsure(ctx context.Context, sessionID int64, line 
 // held line is dropped, never retried by DeliverHeld — a line whose news may
 // be stale by then (Watchman's park line; the stall watch is its backstop).
 func (a *Answerer) DeliverLineOnce(ctx context.Context, sessionID int64, line string) string {
-	return a.deliver(ctx, heldLine{sessionID: sessionID, line: line, notAfter: a.d.Clock(), once: true})
+	return a.deliver(ctx, heldLine{sessionID: sessionID, line: line, notAfter: a.d.Clock(), once: true, noCopy: true})
+}
+
+// DeliverLineOnceUnsure is DeliverLineUnsure that, as DeliverLineOnce, never
+// keeps the line for later: the caller keeps it itself, over a restart too
+// (the lines of the owner's buttons), and tries again after a DeliveryHeld.
+func (a *Answerer) DeliverLineOnceUnsure(ctx context.Context, sessionID int64, line string, still func() bool) (delivery string, unsure bool) {
+	return a.deliverUnsure(ctx, heldLine{sessionID: sessionID, line: line, notAfter: a.d.Clock(), still: still, once: true, noCopy: true})
 }
 
 // deliver is SessionLineDelivery.deliver for an answer (PROJ-12): no live
@@ -436,7 +452,7 @@ func (a *Answerer) deliverUnsure(ctx context.Context, line heldLine) (string, bo
 		a.hold(line)
 		return DeliveryHeld, false
 	case DeliverNoPasteMode:
-		if hooks.NoPasteMode != nil {
+		if hooks.NoPasteMode != nil && !line.noCopy {
 			return hooks.NoPasteMode(line.line), false
 		}
 		return DeliveryCannotType, false

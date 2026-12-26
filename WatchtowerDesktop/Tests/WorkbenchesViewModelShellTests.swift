@@ -8,8 +8,8 @@ import WatchtowerTestSupport
 
 /// Spec 2026-11-27 (workbench shell session) through the view model: a plain
 /// terminal started from a workbench is a `kind = shell` row of that
-/// workbench, opened where the context session works (or a bench folder's
-/// root), recording the bench folder it starts in. Agent starts go through
+/// workbench, opened in a bench folder's root, never an agent's worktree
+/// (#3653), recording the bench folder it starts in. Agent starts go through
 /// Go's scripted runner (as NewSessionFolderStartTests); a shell is inserted
 /// and launched by the app on a fake process.
 @MainActor
@@ -142,7 +142,9 @@ final class WorkbenchesViewModelShellTests: XCTestCase {
     }
 
     // 2
-    func testAContextSessionInItsOwnWorktreeOpensTheShellThere() async throws {
+    /// #3653: an agent's worktree is removed after its session, so a shell
+    /// never starts in one: it would hold the worktree against the cleanup.
+    func testAContextSessionInItsOwnWorktreeOpensTheShellInItsBenchFolderRoot() async throws {
         let worktree = root.appendingPathComponent("site/.claude/worktrees/export", isDirectory: true)
         try FileManager.default.createDirectory(at: worktree, withIntermediateDirectories: true)
         _ = try await contextSession(folderPath: worktree.path, folderID: site)
@@ -150,10 +152,10 @@ final class WorkbenchesViewModelShellTests: XCTestCase {
         await vm.newShell(projectID: projectID)
 
         let shell = try await firstShell()
-        XCTAssertEqual(shell.folderPath, worktree.path)
+        XCTAssertEqual(shell.folderPath, sitePath, "the bench folder's root, not the agent's worktree")
         XCTAssertEqual(shell.workbenchFolderID, site, "the context session's folder")
-        XCTAssertEqual(shell.title, "zsh — export")
-        XCTAssertEqual(processes.flatMap(\.launches).map(\.currentDirectory), [worktree.path])
+        XCTAssertEqual(shell.title, "zsh — site")
+        XCTAssertEqual(processes.flatMap(\.launches).map(\.currentDirectory), [sitePath])
     }
 
     // 3
@@ -325,7 +327,7 @@ final class WorkbenchesViewModelShellTests: XCTestCase {
     }
 
     /// [agent's Workchat | shell]: the shell clicked, then the Workchat —
-    /// ⇧⌘T and ⌘T start where the agent works, not in the shell's folder.
+    /// ⇧⌘T and ⌘T start in the agent's bench folder, not in the shell's.
     func testAWorkchatFocusedAfterAShellIsTheContext() async throws {
         let (agent, shell) = try await agentBesideSiteShell()
         var layout = WorkspaceLayout.default
@@ -405,17 +407,23 @@ final class WorkbenchesViewModelShellTests: XCTestCase {
         await vm.sessionPlaces.followWorkbench(projectID, folder: acme).value
     }
 
-    func testAShellInTheContextAgentsWorktreeIsPlacedThereForCodeNavigation() async throws {
+    /// A shell row whose start folder is a worktree (one opened there before
+    /// #3653) still reads that worktree as its place.
+    func testAShellRowInAWorktreeIsPlacedThereForCodeNavigation() async throws {
         let worktree = root.appendingPathComponent("acme/.claude/worktrees/export", isDirectory: true)
         try FileManager.default.createDirectory(at: worktree, withIntermediateDirectories: true)
-        _ = try await contextSession(folderPath: worktree.path, folderID: nil)
         await followPlaces()
+        let projectID = projectID
+        let shell = try await pool.write { db in
+            try TerminalSessionQueries.create(db, .init(
+                projectID: projectID, kind: .shell, title: "zsh — export", folderPath: worktree.path, agentSessionID: nil
+            ))
+        }
+        await vm.loadSessions(projectID: projectID)
 
-        await vm.newShell(projectID: projectID)
+        vm.sessionPlaces.cwdsMayHaveChanged()
         await vm.sessionPlaces.readsSettled()
 
-        let shell = try await firstShell()
-        XCTAssertEqual(shell.folderPath, worktree.path)
         guard case let .worktree(name, placeRoot, _) = vm.sessionPlaces.currentPlace(sessionID: shell.id) else {
             return XCTFail("the shell has the worktree's place, got \(vm.sessionPlaces.currentPlace(sessionID: shell.id))")
         }
@@ -457,6 +465,21 @@ final class WorkbenchesViewModelShellTests: XCTestCase {
         XCTAssertFalse(vm.sessionPlaces.isPlaceStale(sessionID: shell.id))
         XCTAssertEqual(vm.terminalLinkFolder(workbenchID: projectID, sessionID: shell.id), acme)
         XCTAssertEqual(folderStatus.folderReads, [])
+    }
+
+    /// ⇧⌘T beside a session whose folder left the bench: home, with the
+    /// notice ⌘T gives.
+    func testAContextSessionWhoseFolderLeftTheBenchOpensInHomeAndSaysSo() async throws {
+        _ = try await contextSession(folderPath: sitePath, folderID: site)
+        try await removeSite()
+
+        await vm.newShell(projectID: projectID)
+
+        let shell = try await firstShell()
+        XCTAssertEqual(shell.folderPath, acme)
+        XCTAssertEqual(shell.workbenchFolderID, home)
+        XCTAssertEqual(vm.startNotice[projectID],
+                       SessionStartPlacementPresentation.folderLeftTheBench(home: "acme", folder: "site"))
     }
 
     // MARK: - Start notices

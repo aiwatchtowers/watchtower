@@ -87,7 +87,7 @@ package enum TerminalSessionQueries {
     /// Throws `missingSessionID` for a row of an agent whose id the app
     /// chooses (`AgentSessionCaps.appSessionID`: Claude Code) without one,
     /// NULL or empty, and `unsupportedKind` for a kind this build does not
-    /// know. Since 00255 the schema names no agent, so these two checks are
+    /// know. Since 00262 the schema names no agent, so these two checks are
     /// the Desktop writer's (Go's is `db.RegisterKindValidator`).
     /// A workbench row records its folder (00209): the given one, else the
     /// home folder; a standalone terminal none.

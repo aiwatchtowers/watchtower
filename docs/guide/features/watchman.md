@@ -57,7 +57,7 @@ changed: Rules and limits moved from Settings to the workbench's own **Project s
 
 In **Project setup**, under **Learned rules**, **Edit** opens a category's rules (one per line, at most 20); **Save** pins them against the weekly rebuild until **Unpin**. **Limits, all projects** lists the limits you added, with **Remove**; built-in ones stay.
 
-From a terminal, with `--workbench N` (the project's workbench id): `watchtower watchman learn` estimates (`--start` begins), `profile` shows what it learned (`profile set` sets the sleep window), `backtest` runs once learning is done (`--force` earlier) and prints each category, the verdict and the cost, and `limits list|add|remove` manages your limits (`limits add --kind command --pattern "terraform apply"`, or `--kind tool`; a match is parked). From an AI agent's session, `learn --start`, `backtest`, `profile set|unpin`, `limits add|remove`, `settings set`, `instruct`, `merged`, `arm` (not `arm --check`) and `disarm` are refused.
+From a terminal, with `--workbench N` (the project's workbench id): `watchtower watchman learn` estimates (`--start` begins), `profile` shows what it learned (`profile set` sets the sleep window), `backtest` runs once learning is done (`--force` earlier) and prints each category, the verdict and the cost, and `limits list|add|remove` manages your limits (`limits add --kind command --pattern "terraform apply"`, or `--kind tool`; a match waits for you). From an AI agent's session, `learn --start`, `backtest`, `profile set|unpin`, `limits add|remove`, `settings set`, `instruct`, `merged`, `guard allow|deny|retry`, `block`, `arm` (not `arm --check`) and `disarm` are refused.
 
 ### Hand a session to Watchman
 <!-- learn
@@ -80,7 +80,7 @@ A stopped agent is nudged after 3 minutes, at most three times, then waits for y
 
 **Take back** (**Undo** for 8 seconds) stops new decisions; one under way finishes. If its target is handed over too, only the direct one ends.
 
-The first hand-over on a workbench starts its learning (the sheet shows the estimate). Until it finishes, questions wait for it (the journal counts them) or for you; permission prompts come to you. It warns when main is unprotected, the git guard cannot enter a repository, or a session's folder lacks Watchman's guard (Repair the workbench, restart the session). Pushing to main, tags, releases, TestFlight, force pushes, edits outside the folder, messages to people and your own limits stay yours: Watchman parks them and a guard blocks the agent. Not caught: deletes or messages from a script, code the agent writes that runs later (hooks, tests), what an agent started from its shell does, and commands hidden from the guard.
+The first hand-over on a workbench starts its learning (the sheet shows the estimate). Until it finishes, questions wait for it (the journal counts them) or for you; permission prompts come to you. It warns when main is unprotected, the git guard cannot enter a repository, or a session's folder lacks Watchman's guard (Repair the workbench, restart the session). Pushing to main, releases, messages to people and your own limits stay yours: a guard stops the agent and you press **Allow** or **Don't allow…**. The full list: [Stopped commands and blocked tasks](watchman-blocked.md).
 
 ### Who approves
 <!-- learn
@@ -121,7 +121,7 @@ replaces: [watchman-tab-journal]
 changed: The journal is back in the Inbox's **Watchman** entry.
 -->
 
-**Inbox → Watchman** lists each night. **WAITING FOR YOU** comes first, merge cards on top, one per open merge on any workbench; below sit parked items, with **Open session**, and failures. **Decided** lists what Watchman chose, why and how sure. The scope menu narrows it to one workbench. Home's **Journal ›** opens it; a session's **Journal** opens it filtered to that session. Home's Watchman row also says "N merges wait for you".
+**Inbox → Watchman** lists each night. **WAITING FOR YOU** comes first, merge cards on top, one per open merge on any workbench; below sit stopped commands, parked items, with **Open session**, and failures. **Decided** lists what Watchman chose, why and how sure, then the commands it checked. The scope menu narrows it to one workbench. Home's **Journal ›** opens it; a session's **Journal** opens it filtered to that session. Home's Watchman row also says "N merges wait for you".
 
 ### OK and Correct…
 <!-- learn
@@ -145,6 +145,7 @@ changed: The buttons are back in the Inbox's **Watchman** entry.
 
 ## Related
 
+- [Stopped commands and blocked tasks](watchman-blocked.md)
 - [Agent analytics](agent-analytics.md)
 - [Agent coach](agent-coach.md)
 

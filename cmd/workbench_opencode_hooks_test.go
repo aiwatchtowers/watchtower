@@ -375,10 +375,10 @@ func TestOpenCodeWatchmanGuardHook(t *testing.T) {
 		return guardDenial(t, out)
 	}
 	other := `{"tool":"a_tool","sessionID":"` + openCodeSession + `","id":"c","input":{}}`
-	assert.Empty(t, guard(shellCall("git push origin main")))
+	assert.Empty(t, guard(shellCall("gh release create v1")))
 	assert.Empty(t, guard(other))
 	armOpenCode(t, database, row)
-	assert.Equal(t, "Parked for the owner: main_ref — continue with other work", guard(shellCall("git push origin main")))
+	assert.Equal(t, "Parked for the owner: release — continue with other work", guard(shellCall("gh release create v1")))
 	assert.Empty(t, guard(shellCall("go test ./internal/db")))
 	assert.Equal(t, "Parked for the owner: unreadable — continue with other work", guard(other))
 	items := guardItems(t)
@@ -480,23 +480,52 @@ func TestOpenCodePermissionEvaluateArmed(t *testing.T) {
 	assert.Empty(t, guardItems(t))
 	for command, limit := range map[string]string{
 		"git push origin main": "main_ref", "gh release create v1": "release", "terraform apply": "owner",
-		`echo "open`: "unreadable", "rm -rf /etc/acme": "delete_outside",
+		"rm -rf /etc/acme": "delete_outside",
 	} {
 		b, msg := evaluateOpenCode(t, shellAsk(command))
 		assert.Equal(t, "deny", b, command)
 		assert.Equal(t, "Parked for the owner: "+limit+" — continue with other work", msg, command)
 	}
-	assert.Len(t, guardItems(t), 5, "each denial is journalled")
+	assert.Len(t, guardItems(t), 4, "each denial is journalled")
+	// A command to rewrite: denied with what to do, nothing for the owner.
+	b, msg = evaluateOpenCode(t, shellAsk("rm -rf $X/y"))
+	assert.Equal(t, "deny", b)
+	assert.Contains(t, msg, "Do not ask the owner to run it.")
+	var first, last int64
+	var choice, outcome string
+	require.NoError(t, database.QueryRow(`SELECT MIN(id), MAX(id) FROM watchman_items`).Scan(&first, &last))
+	require.NoError(t, database.QueryRow(`SELECT choice, outcome FROM watchman_items WHERE id = ?`, last).Scan(&choice, &outcome))
+	assert.Equal(t, []string{db.GuardRewrite, "answered"}, []string{choice, outcome})
+	// A yes the guard has just used may be for the call asked about: the
+	// denial is held back until the yes is old, an allow is not.
+	usedAt := func(at time.Time) {
+		_, err := database.Exec(`UPDATE watchman_items SET pass_used_at = ? WHERE id = ?`, at.UTC().Format(time.RFC3339Nano), first)
+		require.NoError(t, err)
+	}
+	for _, command := range []string{"git push origin main", "rm -rf $X/y"} {
+		usedAt(time.Now())
+		b, _ = evaluateOpenCode(t, shellAsk(command))
+		assert.Empty(t, b, "a yes just used: %s", command)
+	}
+	b, _ = evaluateOpenCode(t, shellAsk("go test ./internal/db"))
+	assert.Equal(t, "allow", b)
+	assert.Len(t, guardItems(t), 5)
+	usedAt(time.Now().Add(-2 * db.PromptPassFor))
+	b, _ = evaluateOpenCode(t, shellAsk("git push origin main"))
+	assert.Equal(t, "deny", b, "an old yes")
+	_, err = database.Exec(`DELETE FROM watchman_items WHERE id > ?`, last)
+	require.NoError(t, err)
 
 	// No opinion: the owner answers.
 	for name, payload := range map[string]string{
-		"another action":     `{"sessionID":"` + openCodeSession + `","action":"edit","resources":["a.go"]}`,
-		"an unknown action":  `{"action":"tomorrow","resources":["ls"]}`,
-		"two commands":       shellAsk("ls", "pwd"),
-		"no command":         shellAsk(),
-		"resources of text":  `{"action":"shell","resources":"ls"}`,
-		"a payload of text":  `"ls"`,
-		"depends on the cwd": shellAsk("rm -rf build"),
+		"Watchman's to check": shellAsk("$TOOL build"),
+		"another action":      `{"sessionID":"` + openCodeSession + `","action":"edit","resources":["a.go"]}`,
+		"an unknown action":   `{"action":"tomorrow","resources":["ls"]}`,
+		"two commands":        shellAsk("ls", "pwd"),
+		"no command":          shellAsk(),
+		"resources of text":   `{"action":"shell","resources":"ls"}`,
+		"a payload of text":   `"ls"`,
+		"depends on the cwd":  shellAsk("rm -rf build"),
 		"denied from this folder, not from one below": shellAsk("rm -rf ../build"),
 		"the same, further up":                        shellAsk("rm -rf a/../../../../build"),
 		"depends on the branch of the folder":         shellAsk("git reset --hard HEAD~1"),

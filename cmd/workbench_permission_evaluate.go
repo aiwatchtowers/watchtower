@@ -7,6 +7,7 @@ import (
 	"io"
 
 	"watchtower/internal/harness"
+	"watchtower/internal/watchman"
 	"watchtower/internal/watchmanact"
 )
 
@@ -30,9 +31,10 @@ func newPermissionOpinion(behavior, message string) *permissionOpinion {
 
 // runPermissionEvaluate is the permission-evaluate hook (harness.Caps.
 // HookPlugin): the agent is about to ask the owner, and in a session handed
-// to Watchman the hard limits answer instead: a command they cover is denied
-// and parked, one they clear is allowed. No output is no opinion, and the
-// owner is asked: a session not armed, one of another conversation, an
+// to Watchman the hard limits answer instead: the owner's action is denied and
+// parked, a command to rewrite is denied with what to do, one that passes is
+// allowed. No output is no opinion, and the owner is asked: a call Watchman
+// checks, a session not armed, one of another conversation, an
 // arming, a limit or an input that does not read, an action other than one
 // shell command, a panic. The arm sidecar is not asked: it could only say
 // "armed", never enough to allow.
@@ -69,7 +71,7 @@ func evaluatePermission(h harness.Harness, stdin io.Reader, stderr io.Writer, de
 	defer func() { _ = store.Close() }()
 	ctx, cancel := context.WithTimeout(context.Background(), watchmanGuardGitWait)
 	defer cancel()
-	choice, limit, err := watchmanact.EvaluatePermission(ctx, store, row.ID,
+	choice, verdict, err := watchmanact.EvaluatePermission(ctx, store, row.ID,
 		watchmanact.PermissionQuestion{Tool: in.ToolName, Summary: watchmanGuardSummary(in), Cwd: in.Cwd}, deps.branch, deps.now())
 	if err != nil {
 		fmt.Fprintf(stderr, "watchtower: %s: %v\n", what, err)
@@ -78,7 +80,10 @@ func evaluatePermission(h harness.Harness, stdin io.Reader, stderr io.Writer, de
 	case watchmanact.PermissionAllow:
 		return newPermissionOpinion("allow", "")
 	case watchmanact.PermissionDeny:
-		return newPermissionOpinion("deny", watchmanGuardReason(limit))
+		if verdict.Class == watchman.ClassRewrite {
+			return newPermissionOpinion("deny", watchman.RewriteText(verdict))
+		}
+		return newPermissionOpinion("deny", watchmanGuardReason(verdict.Limit))
 	}
 	return nil
 }

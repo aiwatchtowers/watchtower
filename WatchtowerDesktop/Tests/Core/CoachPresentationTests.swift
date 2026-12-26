@@ -42,7 +42,7 @@ final class CoachPresentationTests: XCTestCase {
         return try! JSONDecoder().decode(CoachProposal.self, from: data)  // swiftlint:disable:this force_try
     }
 
-    /// A `coach_proposals` row stores a neutral pair since migration 00258;
+    /// A `coach_proposals` row stores a neutral pair since migration 00265;
     /// the table readers (Home, the Watchman feed) name it as the CLI does,
     /// so every label below keeps its text.
     func testStoredPairReadsAsTheOldName() {

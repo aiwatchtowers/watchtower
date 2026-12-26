@@ -81,7 +81,7 @@ func openTestDB(t *testing.T) *DB {
 }
 
 // testLegacyCoachPairs stands in for the coach package's codec (built from
-// the harness modules' Coach facets): today's names and their 00258 pairs.
+// the harness modules' Coach facets): today's names and their 00265 pairs.
 var testLegacyCoachPairs = map[string][2]string{
 	"claude_settings_allow": {"settings_allow", "claude"},
 	"claude_md_user":        {"instructions_user", "claude"},

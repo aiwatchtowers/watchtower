@@ -27,6 +27,8 @@ package struct WatchmanProgress: Equatable, Sendable, Decodable {
         /// nil: a stage this build does not know.
         package let stage: Stage?
         package let blocked: Bool
+        /// What holds a blocked task; nil when the tower did not say, or it does not read.
+        package let block: WatchmanBlock?
         package let snoozedUntil: Date?
         /// What the agent does at the moment; empty when nobody knows.
         package let now: String
@@ -43,7 +45,7 @@ package struct WatchmanProgress: Equatable, Sendable, Decodable {
         package var id: Int64 { targetID }
 
         private enum CodingKeys: String, CodingKey {
-            case targetID = "target_id", title, stage, blocked, snoozedUntil = "snoozed_until", now
+            case targetID = "target_id", title, stage, blocked, block, snoozedUntil = "snoozed_until", now
             case sinceChange = "since_change_ns", sessionID = "session_id", rounds, serves, changes
         }
 
@@ -53,6 +55,7 @@ package struct WatchmanProgress: Equatable, Sendable, Decodable {
             title = try box.decode(String.self, forKey: .title)
             stage = Stage(rawValue: try box.decode(String.self, forKey: .stage))
             blocked = try box.decodeIfPresent(Bool.self, forKey: .blocked) ?? false
+            block = WatchmanBlock.read(box, .block)
             snoozedUntil = try box.decodeIfPresent(String.self, forKey: .snoozedUntil).flatMap(AutomationDates.parse)
             now = try box.decodeIfPresent(String.self, forKey: .now) ?? ""
             sinceChange = try Double(box.decodeIfPresent(Int64.self, forKey: .sinceChange) ?? 0) / 1_000_000_000
@@ -60,6 +63,22 @@ package struct WatchmanProgress: Equatable, Sendable, Decodable {
             rounds = try box.decodeIfPresent([Round].self, forKey: .rounds) ?? []
             serves = try box.decodeIfPresent([Int64].self, forKey: .serves) ?? []
             changes = try box.decodeIfPresent(Changes.self, forKey: .changes) ?? Changes()
+        }
+
+        /// The goal's own target as a row: it is held, and has no tasks.
+        package init(goal targetID: Int64, title: String, block: WatchmanBlock) {
+            self.targetID = targetID
+            self.title = title
+            self.block = block
+            stage = nil
+            blocked = true
+            snoozedUntil = nil
+            now = ""
+            sinceChange = 0
+            sessionID = 0
+            rounds = []
+            serves = []
+            changes = Changes()
         }
     }
 
@@ -150,10 +169,12 @@ package struct WatchmanProgress: Equatable, Sendable, Decodable {
     /// in no total, but its agent's `rootNow` is a live line.
     package let rootSessionID: Int64
     package let rootNow: String
+    /// What holds the goal's target itself, when it is blocked and has no tasks.
+    package let block: WatchmanBlock?
 
     private enum CodingKeys: String, CodingKey {
         case targetID = "target_id", met, total, merged, tasks, running, roundsToday = "rounds_today"
-        case decisions, corrections, items, timeline, rootSessionID = "root_session_id", rootNow = "root_now"
+        case decisions, corrections, block, items, timeline, rootSessionID = "root_session_id", rootNow = "root_now"
     }
 
     package init(from decoder: Decoder) throws {
@@ -173,6 +194,7 @@ package struct WatchmanProgress: Equatable, Sendable, Decodable {
         // Absent from an older CLI's reply.
         rootSessionID = try box.decodeIfPresent(Int64.self, forKey: .rootSessionID) ?? 0
         rootNow = try box.decodeIfPresent(String.self, forKey: .rootNow) ?? ""
+        block = WatchmanBlock.read(box, .block)
     }
 }
 

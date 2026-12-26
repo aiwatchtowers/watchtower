@@ -233,6 +233,15 @@ type CommitCoAuthor interface {
 	CommitCoAuthorEmail() string
 }
 
+// OwnNotes is an agent that keeps notes of its own, by project, in its folder
+// of the owner's home. Such a file is no system file to Watchman's limits,
+// as the rest of that folder is.
+type OwnNotes interface {
+	// IsOwnNote reports that rel, a clean path relative to the owner's home
+	// with forward slashes, is one of them.
+	IsOwnNote(rel string) bool
+}
+
 // Coach is where the agent coach may write instructions for the agent.
 type Coach interface {
 	// InstructionFiles are the instruction-file names the agent reads in a

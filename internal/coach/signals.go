@@ -41,7 +41,7 @@ const (
 
 // Text destinations of CurrentText: the names the coach's tools, prompt and
 // CLI use. coach_proposals stores each as its neutral pair (destination.go,
-// migration 00258).
+// migration 00265).
 const (
 	DestSession       = "session"
 	DestProcedure     = "procedure"

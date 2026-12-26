@@ -79,7 +79,7 @@ func suiteSession(k string) *Adapter {
 // agent kind has every piece docs/features/adding-a-harness.md lists, and
 // every suite session row, fixture row and session harness module is a
 // registered kind. terminal_sessions.kind has no CHECK since migration
-// 00255: the kind validator internal/harness/all installs (db.ValidateKind)
+// 00262: the kind validator internal/harness/all installs (db.ValidateKind)
 // stands in for it, so every registered kind must pass it and a name no
 // module owns must not (owner decision, ask #2577).
 // BEHAVIOR LLMTRANSPORT-01 — see docs/inventory/llm-transport.md

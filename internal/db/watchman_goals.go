@@ -128,7 +128,7 @@ type WatchmanGoalFacts struct {
 	Revision, Met, Total int
 	JudgeFailures        int
 	Reached              bool
-	Blocked              bool    // the target or one under it is blocked
+	Blocked              bool    // the target or one under it is held (TargetHeldSQL)
 	Learning             bool    // Watchman is still learning the workbench (as WatchmanStillLearning)
 	Sessions             []int64 // the armed sessions on the target or one under it, by id
 }
@@ -146,7 +146,7 @@ func (db *DB) WatchmanGoalBoard(ctx context.Context, workbenchID int64) ([]Watch
 			(SELECT COUNT(*) FROM watchman_criteria c WHERE c.target_id = g.target_id AND c.verdict = 'met'),
 			(SELECT COUNT(*) FROM watchman_criteria c WHERE c.target_id = g.target_id),
 			g.judge_failures, g.reached_at IS NOT NULL,
-			EXISTS (SELECT 1 FROM tree JOIN targets t ON t.id = tree.id WHERE tree.root = g.target_id AND t.status = 'blocked'),
+			EXISTS (SELECT 1 FROM tree JOIN targets t ON t.id = tree.id WHERE tree.root = g.target_id AND `+TargetHeldSQL("t")+`),
 			NOT EXISTS (SELECT 1 FROM watchman_workbenches w WHERE w.workbench_id = ?1 AND NOT `+WatchmanLearningSQL("w")+`),
 			(SELECT json_group_array(id) FROM (SELECT armed.id AS id FROM armed JOIN tree ON tree.id = armed.target_id
 				WHERE tree.root = g.target_id ORDER BY armed.id))

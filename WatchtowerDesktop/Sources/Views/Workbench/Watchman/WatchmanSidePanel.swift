@@ -11,6 +11,16 @@ struct WatchmanSessionActions {
     var openProject: () -> Void = {}
     var openSession: (Int64) -> Void = { _ in }
     var openChanges: (Int64) -> Void = { _ in }
+    /// The presses on a blocked task; nil: its card is not drawn.
+    var blocks: WatchmanBlockDesk?
+    var openAsk: (Int64) -> Void = { _ in }
+    /// Opens the journal at one item.
+    var openItem: (Int64) -> Void = { _ in }
+    /// The board's Work on It: a blocked task whose session ended.
+    /// Why nobody started, nil once somebody works on it.
+    var startAgain: (_ task: Int64, _ title: String) async -> String? = { _, _ in nil }
+    /// The journal lists the same stopped commands.
+    var rereadJournal: () async -> Void = {}
     var finish: () -> Void = {}
     /// Opens the arm sheet; nil when the session cannot be handed over (no button then).
     var newGoal: (() -> Void)?
@@ -22,8 +32,9 @@ struct WatchmanSessionActions {
     var retrySend: (WatchmanItem) -> Void = { _ in }
 }
 
-/// The side panel of the Watchman view (spec 2026-12-09-watchman-mode §4): a dense status list — goal, criteria,
-/// decisions, plan, merging — one line per row; a row opens its detail in the panel, ‹ Status comes back.
+/// The side panel of the Watchman view (spec 2026-12-09-watchman-mode §4): a dense status list — the goal with
+/// its progress, criteria, the plan (in work, next, merged), decisions, merging (spec 2026-12-25-watchman-fewer-handoffs,
+/// part 2); a row opens its detail in the panel, ‹ Status comes back.
 struct WatchmanSidePanel: View {
     let model: WatchmanSessionViewModel
     let actions: WatchmanSessionActions
@@ -32,6 +43,11 @@ struct WatchmanSidePanel: View {
 
     /// The decisions the panel lists; the journal has the rest.
     static let decisionRows = 8
+    /// The planned tasks listed before "15 more ›".
+    static let nextRows = 3
+
+    /// Kept here, not in the lists, so a drill-in and back leaves them as they were; the shots pass theirs.
+    @State var folds = WatchmanPanelFolds()
 
     var body: some View {
         ScrollView {
@@ -45,46 +61,36 @@ struct WatchmanSidePanel: View {
             }
             .padding(Spacing.regular)
         }
+        .onChange(of: model.panel?.targetID) { folds = WatchmanPanelFolds() }
     }
 
     @ViewBuilder private var status: some View {
         if let panel = model.panel {
-            goal(panel)
+            let plan = model.progress == nil ? nil : WatchmanPanelPlan(tasks: model.tasks, goal: model.heldGoal)
+            goal(panel, plan: plan)
             criteria(panel)
+            inWork(plan)
+            if let plan {
+                next(plan, goal: panel.targetID)
+                merged(plan, goal: panel.targetID)
+            }
             decisions
-            plan
             WatchmanPanelHeader(title: WatchmanSessionCopy.merging, link: WatchmanSessionCopy.project,
                                 action: actions.openProject)
             WatchmanPanelRow(mark: "⤳", text: WatchmanSessionCopy.merging(panel.autoMerge))
         }
     }
 
-    @ViewBuilder private func goal(_ panel: WatchmanGoalPanel) -> some View {
-        WatchmanPanelHeader(title: WatchmanSessionCopy.goal, link: WatchmanSessionCopy.goalLink(panel.targetID),
-                            action: { actions.showTarget(panel.targetID) }, open: nil)
+    @ViewBuilder private func goal(_ panel: WatchmanGoalPanel, plan: WatchmanPanelPlan?) -> some View {
+        WatchmanPanelHeader(title: WatchmanSessionCopy.goal, link: WatchmanSessionCopy.goalLink(panel.targetID)) {
+            actions.showTarget(panel.targetID)
+        }
         Text(panel.goal)
             .font(.callout.weight(.medium))
             .lineLimit(4)
             .padding(.horizontal, Spacing.regular)
-        Button(action: model.openProgress) {
-            HStack(spacing: Spacing.compact) {
-                if model.isReached {
-                    Chip(text: WatchmanSessionCopy.reached, color: Tone.success)
-                } else {
-                    Chip(text: WatchmanSessionCopy.working, color: Tone.status("purple"))
-                }
-                ProgressView(value: Double(panel.met), total: Double(max(panel.criteria.count, 1)))
-                    .progressViewStyle(.linear)
-                    .frame(maxWidth: ListLayout.markColumn * 2)
-                Text(WatchmanSessionCopy.counts(met: panel.met, total: panel.criteria.count,
-                                                merged: model.progress?.merged, tasks: model.progress?.tasks))
-                    .font(.caption.monospacedDigit())
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-            }
-            .kitRow(isSelected: false)
-        }
-        .buttonStyle(.plain)
+        WatchmanProgressBars(criteria: panel.criteria, isReached: model.isReached, plan: plan,
+                             error: model.progressError, openProgress: model.openProgress)
         if let help = WatchmanSessionCopy.handedThroughHelp(state) {
             WatchmanPanelHeader(title: WatchmanSessionCopy.handedThrough)
             Text(help)
@@ -98,8 +104,8 @@ struct WatchmanSidePanel: View {
     }
 
     @ViewBuilder private func criteria(_ panel: WatchmanGoalPanel) -> some View {
-        WatchmanPanelHeader(title: WatchmanSessionCopy.doneWhen(met: panel.met, total: panel.criteria.count),
-                            link: WatchmanSessionCopy.edit, action: actions.editGoal)
+        WatchmanPanelHeader(title: WatchmanArmingCopy.criteriaLabel, link: WatchmanSessionCopy.edit,
+                            action: actions.editGoal)
         ForEach(panel.criteria) { criterion in
             WatchmanPanelRow(mark: WatchmanMarks.verdict(criterion.verdict), tone: WatchmanMarks.tone(criterion.verdict),
                              text: criterion.text, meta: WatchmanSessionCopy.criterionMeta(criterion) + " ›") {
@@ -125,40 +131,62 @@ struct WatchmanSidePanel: View {
         }
     }
 
-    @ViewBuilder private var plan: some View {
-        WatchmanPanelHeader(title: WatchmanSessionCopy.plan(merged: model.progress?.merged, tasks: model.progress?.tasks),
-                            link: WatchmanSessionCopy.report, action: actions.openReport, open: model.openProgress)
-        if model.progress == nil {
-            WatchmanPanelRow(mark: "○", text: model.progressError ?? WatchmanSessionCopy.progressLoading)
-        } else if model.tasks.isEmpty {
-            WatchmanPanelRow(mark: "○", text: WatchmanSessionCopy.noTasks)
+    /// What moves now. Report stays reachable while Progress is read; the count comes with it.
+    @ViewBuilder private func inWork(_ plan: WatchmanPanelPlan?) -> some View {
+        WatchmanPanelHeader(title: WatchmanSessionCopy.inWork(plan?.inWork.count), link: WatchmanSessionCopy.report,
+                            action: actions.openReport)
+        if let plan {
+            if plan.inWork.isEmpty {
+                WatchmanPanelRow(mark: "○", text: WatchmanSessionCopy.nothingInWork)
+            }
+            ForEach(plan.inWork) { task($0, chip: true) }
         }
-        ForEach(Array(model.tasks.enumerated()), id: \.element.id) { index, item in
-            let mark = WatchmanMarks.task(item)
-            WatchmanPanelRow(mark: mark.0, tone: mark.1, text: "\(index + 1) · \(item.title)",
-                             meta: WatchmanSessionCopy.taskMeta(item) + " ›") {
-                model.open(.task(item.targetID))
+    }
+
+    @ViewBuilder private func next(_ plan: WatchmanPanelPlan, goal: Int64) -> some View {
+        if !plan.next.isEmpty {
+            let isOpen = folds.isOpen(.next, goal: goal)
+            WatchmanPanelHeader(title: WatchmanSessionCopy.next(plan.next.count))
+            ForEach(isOpen ? plan.next : Array(plan.next.prefix(Self.nextRows))) { task($0) }
+            if plan.next.count > Self.nextRows {
+                WatchmanPanelRow(mark: "", text: isOpen ? WatchmanSessionCopy.showLess
+                                    : WatchmanSessionCopy.more(plan.next.count - Self.nextRows), style: .link) {
+                    folds.toggle(.next, goal: goal)
+                }
             }
         }
     }
+
+    @ViewBuilder private func merged(_ plan: WatchmanPanelPlan, goal: Int64) -> some View {
+        if !plan.merged.isEmpty {
+            let isOpen = folds.isOpen(.merged, goal: goal)
+            let mark = WatchmanMarks.stage(.merged)
+            WatchmanPanelRow(mark: mark.0, tone: mark.1, text: WatchmanSessionCopy.mergedCount(plan.merged.count),
+                             style: .strong, meta: isOpen ? WatchmanSessionCopy.hide : WatchmanSessionCopy.show) {
+                folds.toggle(.merged, goal: goal)
+            }
+            .padding(.top, Spacing.compact)
+            if isOpen { ForEach(plan.merged) { task($0) } }
+        }
+    }
+
+    private func task(_ row: WatchmanPanelPlan.Row, chip: Bool = false) -> some View {
+        WatchmanPanelRow(row, chip: chip) { model.open(.task(row.id)) }
+    }
 }
 
-/// A section title of the panel with its link at the trailing edge ("Done when · 2/5" … "Edit").
+/// A section title of the panel with its link at the trailing edge ("Done when" … "Edit").
 struct WatchmanPanelHeader: View {
     let title: String
     var link: String?
     var action: (() -> Void)?
-    /// The title itself opens something (Plan › opens Progress). A call site with a link names `action:` and
-    /// `open:` both, so a closure never lands on the wrong one.
-    var open: (() -> Void)?
 
     var body: some View {
         HStack(spacing: Spacing.compact) {
-            if let open {
-                Button(action: open) { titleText }.buttonStyle(.plain)
-            } else {
-                titleText
-            }
+            Text(title)
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
             Spacer(minLength: Spacing.small)
             if let link, let action {
                 Button(link, action: action)
@@ -171,21 +199,21 @@ struct WatchmanPanelHeader: View {
         .padding(.bottom, Spacing.tight)
         .accessibilityAddTraits(.isHeader)
     }
-
-    private var titleText: some View {
-        Text(title)
-            .font(.caption.weight(.semibold))
-            .foregroundStyle(.secondary)
-            .lineLimit(1)
-    }
 }
 
-/// One line of the panel: a mark, the text cut with …, a trailing meta; with an action the whole row opens it.
+/// One row of the panel: a mark, the text cut with …, a trailing meta or stage chip, and a second line when there is a
+/// note; with an action the whole row opens it.
 struct WatchmanPanelRow: View {
+    enum Style { case plain, strong, link }
+
     let mark: String
     var tone: Color = .secondary
     let text: String
+    var style: Style = .plain
     var meta: String = ""
+    /// A task's stage, as a chip in place of the meta.
+    var chip: WatchmanPanelStage?
+    var note: String?
     var action: (() -> Void)?
 
     var body: some View {
@@ -198,25 +226,86 @@ struct WatchmanPanelRow: View {
     }
 
     private var line: some View {
-        HStack(spacing: Spacing.compact) {
-            Text(mark)
-                .font(.caption)
-                .foregroundStyle(tone)
-                .frame(width: IconSize.header)
-            Text(text)
-                .font(.callout)
-                .lineLimit(1)
-                .truncationMode(.tail)
-                .frame(maxWidth: .infinity, alignment: .leading)
-            if !meta.isEmpty {
-                Text(meta)
-                    .font(.caption.monospacedDigit())
+        VStack(alignment: .leading, spacing: Spacing.tight) {
+            WatchmanRowLayout(spacing: Spacing.compact) {
+                Text(mark)
+                    .font(.caption)
+                    .foregroundStyle(tone)
+                    .frame(width: IconSize.header)
+                Text(text)
+                    .font(style == .strong ? .callout.weight(.semibold) : .callout)
+                    .foregroundStyle(style == .link ? AnyShapeStyle(.link) : AnyShapeStyle(.primary))
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                if let chip {
+                    Chip(text: WatchmanSessionCopy.stageLabel(chip), color: WatchmanMarks.stage(chip).1)
+                        .lineLimit(1)
+                } else if !meta.isEmpty {
+                    Text(meta)
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                }
+            }
+            if let note {
+                Text(note)
+                    .font(.caption)
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
-                    .fixedSize()
+                    .truncationMode(.tail)
+                    .padding(.leading, IconSize.header + Spacing.compact)
             }
         }
         .kitRow(isSelected: false)
+    }
+}
+
+/// A row's mark, title and, when there is one, its trailing note. The note takes at most `trailingShare` of the row and
+/// is cut there; the title keeps the rest. The row is exactly as wide as it is offered, so no text widens the panel.
+struct WatchmanRowLayout: Layout {
+    let spacing: CGFloat
+
+    static let trailingShare: CGFloat = 0.4
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache _: inout ()) -> CGSize {
+        let widths = widths(in: proposal.width, subviews)
+        let heights = zip(subviews, widths).map { $0.sizeThatFits(.init(width: $1, height: nil)).height }
+        let used = widths.reduce(0, +) + spacing * CGFloat(max(subviews.count - 1, 0))
+        let offered = proposal.width.flatMap { $0.isFinite ? $0 : nil }
+        return CGSize(width: offered ?? used, height: heights.max() ?? 0)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal _: ProposedViewSize, subviews: Subviews, cache _: inout ()) {
+        var left = bounds.minX
+        for (subview, width) in zip(subviews, widths(in: bounds.width, subviews)) {
+            subview.place(at: CGPoint(x: left, y: bounds.midY), anchor: .leading,
+                          proposal: .init(width: width, height: nil))
+            left += width + spacing
+        }
+    }
+
+    private func widths(in row: CGFloat?, _ subviews: Subviews) -> [CGFloat] {
+        Self.widths(ideal: subviews.map { $0.sizeThatFits(.unspecified).width }, row: row, spacing: spacing)
+    }
+
+    /// Mark, title, note; each at its own width while the row's is not known.
+    static func widths(ideal: [CGFloat], row: CGFloat?, spacing: CGFloat) -> [CGFloat] {
+        var widths = ideal
+        guard let row, row.isFinite, widths.count > 1 else { return widths }
+        if widths.count > 2 { widths[2] = min(widths[2], row * trailingShare) }
+        let others = widths.reduce(0, +) - widths[1]
+        widths[1] = max(0, row - others - spacing * CGFloat(widths.count - 1))
+        return widths
+    }
+}
+
+extension WatchmanPanelRow {
+    /// A task of the plan under its plan number.
+    init(_ row: WatchmanPanelPlan.Row, chip: Bool, action: (() -> Void)? = nil) {
+        let mark = WatchmanMarks.stage(row.stage)
+        self.init(mark: mark.0, tone: mark.1, text: row.number.map { "\($0) · \(row.item.title)" } ?? row.item.title,
+                  chip: chip ? row.stage : nil, note: row.note.map(HiddenCharacters.visible), action: action)
     }
 }
 
@@ -253,10 +342,20 @@ enum WatchmanMarks {
         return round.sentBack ? ("✗", Tone.error) : ("✓", Tone.success)
     }
 
-    static func task(_ item: WatchmanProgress.Item) -> (String, Color) {
-        if item.stage == .merged { return ("✓", Tone.success) }
-        if item.blocked { return ("✗", Tone.error) }
-        if item.sessionID > 0 { return ("●", Tone.status("purple")) }
-        return ("○", .secondary)
+    /// A task's mark by its stage: the row, its chip and the legend share the tone.
+    static func stage(_ stage: WatchmanPanelStage) -> (String, Color) {
+        switch stage {
+        case .merged: ("✓", Tone.success)
+        case .review: ("◐", Tone.status("blue"))
+        case .coding: ("●", Tone.status("purple"))
+        case .needsYou: ("!", Tone.error)
+        case .waiting: ("◌", Tone.warning)
+        case .planned: ("○", Tone.status("gray"))
+        }
     }
+
+    /// What is still ahead is a light grey in a bar, so the coloured parts stand out.
+    static let restFill = Tone.status("gray").opacity(ChipTint.strokeOpacity)
+    static func barFill(_ stage: WatchmanPanelStage) -> Color { stage == .planned ? restFill : self.stage(stage).1 }
+    static func barFill(_ verdict: WatchmanGoalPanel.Verdict) -> Color { verdict == .open ? restFill : tone(verdict) }
 }

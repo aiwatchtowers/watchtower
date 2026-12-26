@@ -11,15 +11,15 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// The harness migrations (00255 terminal_sessions_agent_neutral … 00258
+// The harness migrations (00262 terminal_sessions_agent_neutral … 00265
 // coach_destination_neutral) rebuild tables other work kept changing while
 // they were unreleased. These tests hold them against the schema they really
-// run on: 00254, with every column of every rebuilt table filled, so a column,
+// run on: 00261, with every column of every rebuilt table filled, so a column,
 // index, trigger or foreign key a rebuild forgets fails here.
 
 const (
-	harnessRebuildsPrev = 254
-	harnessRebuildsLast = 258
+	harnessRebuildsPrev = 261
+	harnessRebuildsLast = 265
 )
 
 // fillRow inserts one row into table with a value in every column it has at
@@ -51,11 +51,11 @@ func fillRow(t *testing.T, raw *sql.DB, table string, n int, vals map[string]any
 	require.NoError(t, err, table)
 }
 
-// seedHarnessRebuilds fills the tables 00255-00258 rebuild and, at a version
+// seedHarnessRebuilds fills the tables 00262-00265 rebuild and, at a version
 // that has them, a row in every table that references terminal_sessions.
 func seedHarnessRebuilds(t *testing.T, raw *sql.DB) {
 	t.Helper()
-	seedSessionsV254(t, raw)
+	seedSessionsV261(t, raw)
 	tcExec(t, raw, `INSERT INTO automations (id, slug, scope, path) VALUES (60, 'a', 'personal', '/tmp/a.md')`)
 	tcExec(t, raw, `INSERT INTO automation_runs (id, automation_id, trigger) VALUES (61, 60, 'manual')`)
 	tcExec(t, raw, `INSERT INTO chat_conversations (id, title, created_at, updated_at) VALUES (63, 'tuning', 1, 1)`)
@@ -75,8 +75,16 @@ func seedHarnessRebuilds(t *testing.T, raw *sql.DB) {
 		fillRow(t, raw, "session_claims", 72, map[string]any{"workbench_id": 1, "session_id": 14})
 		fillRow(t, raw, "session_wakes", 73, map[string]any{"workbench_id": 1, "session_id": 14, "state": "waking"})
 	}
-	seedSlackLiveV255(t, raw)
-	seedPlanUsageV256(t, raw)
+	// Their keys clear or delete the row when the session's table goes: a
+	// rebuild that left foreign keys on would lose them.
+	if tcObjectExists(t, raw, "table", "watchman_lines") {
+		fillRow(t, raw, "watchman_lines", 74, map[string]any{"session_id": 14, "target_id": 20})
+	}
+	if tcObjectExists(t, raw, "table", "watchman_stalls") {
+		tcExec(t, raw, `INSERT INTO watchman_stalls (session_id, stopped_at) VALUES (14, '2026-12-01T10:00:00Z')`)
+	}
+	seedSlackLiveV262(t, raw)
+	seedPlanUsageV263(t, raw)
 	fillRow(t, raw, "coach_proposals", 1, coachFull(map[string]any{"destination": "claude_skill_user", "reverts_id": nil}))
 	fillRow(t, raw, "coach_proposals", 2, coachFull(map[string]any{"destination": "session", "reverts_id": 1}))
 	assertNoFKViolations(t, raw)
@@ -90,7 +98,7 @@ func coachFull(vals map[string]any) map[string]any {
 	return vals
 }
 
-// neutralName is a pre-00255 name or statement on the neutral table.
+// neutralName is a pre-00262 name or statement on the neutral table.
 func neutralName(s string) string {
 	return strings.ReplaceAll(s, "claude_session_id", "agent_session_id")
 }
@@ -123,7 +131,7 @@ func plainTables(t *testing.T, raw *sql.DB) []string {
 func isPlanUsage(table string) bool { return strings.Contains(table, "plan_usage_") }
 
 // schemaShape is every table's columns and foreign keys and every index and
-// trigger, in the neutral spelling. The plan usage tables (00257 folds four
+// trigger, in the neutral spelling. The plan usage tables (00264 folds four
 // into two) are left out; dumpPlanUsage* compares their rows.
 func schemaShape(t *testing.T, raw *sql.DB) []string {
 	t.Helper()
@@ -148,8 +156,8 @@ func schemaShape(t *testing.T, raw *sql.DB) []string {
 	return out
 }
 
-// TestHarnessRebuildsKeepTheSchemaTheyRunOn: from 00254, with every column of
-// the rebuilt tables filled, 00255-00258 keep every row of every table, every
+// TestHarnessRebuildsKeepTheSchemaTheyRunOn: from 00261, with every column of
+// the rebuilt tables filled, 00262-00265 keep every row of every table, every
 // column with its type and default, every index, trigger, view and foreign key.
 // What they change is listed here and nowhere else.
 func TestHarnessRebuildsKeepTheSchemaTheyRunOn(t *testing.T) {
@@ -176,7 +184,7 @@ func TestHarnessRebuildsKeepTheSchemaTheyRunOn(t *testing.T) {
 		}
 		cols[table] = tableColumnNames(t, raw, table)
 		if table == "coach_proposals" {
-			cols[table] = without(cols[table], "destination") // 00258 splits it: compared below
+			cols[table] = without(cols[table], "destination") // 00265 splits it: compared below
 		}
 		rows[table] = dumpTable(t, raw, table, cols[table])
 	}

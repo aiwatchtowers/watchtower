@@ -266,6 +266,10 @@ func ArmWatchmanSetTx(tx *sql.Tx, rows []WatchmanArming, text *string) (inserted
 	return true, nil
 }
 
+// WatchmanArmedSessionIDsTx is the set of sessions the twin acts for now,
+// read inside tx.
+func WatchmanArmedSessionIDsTx(tx *sql.Tx) (map[int64]bool, error) { return armedSessionIDs(tx) }
+
 // armedSessionIDs is the set of sessions the twin acts for now (the arming
 // rule of armedSessionsFrom), read inside tx.
 func armedSessionIDs(tx *sql.Tx) (map[int64]bool, error) {

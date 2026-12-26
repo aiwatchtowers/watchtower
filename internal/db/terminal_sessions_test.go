@@ -2251,7 +2251,7 @@ func TestCreateTerminalSessionMatchesDesktopColumns(t *testing.T) {
 	if err := d.QueryRow(`SELECT COUNT(*) FROM terminal_sessions`).Scan(&before); err != nil {
 		t.Fatal(err)
 	}
-	// The kind is the registered validator's to refuse (00255 dropped the
+	// The kind is the registered validator's to refuse (00262 dropped the
 	// CHECKs naming the agents); a claude row's id is its caller's to supply
 	// (sessionstart and the Desktop's create, by Caps.AppSessionID).
 	if _, err := d.CreateTerminalSession(t.Context(), NewTerminalSession{WorkbenchID: wb, Kind: "gemini", Title: "x", FolderPath: "/repo"}); err == nil {

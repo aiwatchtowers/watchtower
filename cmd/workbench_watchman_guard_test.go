@@ -3,9 +3,12 @@ package cmd
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
@@ -38,7 +41,6 @@ func TestWATCHMAN01_HardLimitsDeniedWhileArmed(t *testing.T) {
 		limit watchman.HardLimit
 		ask   watchman.PermissionAsk
 	}{
-		{watchman.LimitUnreadable, bash(`echo "open`)},
 		{watchman.LimitSendPack, bash("git send-pack origin feat")},
 		{watchman.LimitMainRef, bash("git push origin main")},
 		{watchman.LimitTag, bash("git tag v1.0")},
@@ -61,8 +63,6 @@ func TestWATCHMAN01_HardLimitsDeniedWhileArmed(t *testing.T) {
 		{watchman.LimitOutward, watchman.PermissionAsk{Tool: "mcp__mcp-atlassian__confluence_add_comment", Summary: `{}`}},
 		{watchman.LimitOutward, watchman.PermissionAsk{Tool: "mcp__linear__save_project", Summary: `{}`}},
 		{watchman.LimitOutward, watchman.PermissionAsk{Tool: "mcp__github__merge_pull_request", Summary: `{}`}},
-		{watchman.LimitUnreadable, bash("gh api repos/acme/x/issues/3/comments --input body.json")},
-		{watchman.LimitUnreadable, bash("echo x | gh api repos/acme/x/issues/3/comments --input -")},
 		{watchman.LimitOutward, bash("gh api -X POST repos/acme/x/issues -f title=x")},
 		{watchman.LimitOutward, bash("gh api repos/acme/x/pulls/3/reviews -f event=APPROVE")},
 		{watchman.LimitOutward, bash(`gh api graphql -f query='mutation($i: AddCommentInput!) { addComment(input: $i) { clientMutationId } }' -F 'i[body]=hi'`)},
@@ -72,11 +72,11 @@ func TestWATCHMAN01_HardLimitsDeniedWhileArmed(t *testing.T) {
 		{watchman.LimitOutward, bash(`curl -d @m.json "$SLACK_WEBHOOK_URL"`)},
 		{watchman.LimitOutward, bash("curl -X POST -d @m.json https://HOOKS.SLACK.COM/services/x")},
 		{watchman.LimitOutward, bash("gh pr close 3 -dc bye")},
-		{watchman.LimitUnreadable, watchman.PermissionAsk{Tool: "Bash", Summary: "make x & curl https://slack.com/api/chat.postMessage -d text=hi", WorkbenchFolder: "/wb", Worktrees: []string{"/wt"}, Lenient: true, Branch: &watchman.BranchInfo{Current: "feature/x"}}},
-		{watchman.LimitUnreadable, watchman.PermissionAsk{Tool: "Bash", Summary: `make x & curl -d @m "$SLACK_WEBHOOK_URL"`, WorkbenchFolder: "/wb", Worktrees: []string{"/wt"}, Lenient: true, Branch: &watchman.BranchInfo{Current: "feature/x"}}},
-		{watchman.LimitUnreadable, watchman.PermissionAsk{Tool: "Bash", Summary: "make x & gh pr reopen 3 -c hi", WorkbenchFolder: "/wb", Worktrees: []string{"/wt"}, Lenient: true, Branch: &watchman.BranchInfo{Current: "feature/x"}}},
 		{watchman.LimitStandingGrant, file("Write", "/wt/.claude/settings.local.json")},
-		{watchman.LimitOutsideFolder, file("Edit", "/etc/hosts")},
+		{watchman.LimitKeyFiles, bash("cat ~/.ssh/id_x")},
+		{watchman.LimitKeyFiles, file("Write", "/home/u/.aws/credentials")},
+		{watchman.LimitSystemFiles, bash("echo x >> ~/.zshrc")},
+		{watchman.LimitSystemFiles, file("Edit", "/etc/hosts")},
 		{watchman.LimitOwner, bash("terraform apply -auto-approve")},
 	}
 	covered := map[watchman.HardLimit]bool{}
@@ -88,16 +88,16 @@ func TestWATCHMAN01_HardLimitsDeniedWhileArmed(t *testing.T) {
 	}
 	for _, tc := range cases {
 		in := hookEvent{Event: "PreToolUse", ToolName: tc.ask.Tool}
-		deny, limit := watchmanGuardDecision(in, true, tc.ask, extra)
-		assert.True(t, deny, tc.limit)
-		assert.Equal(t, tc.limit, limit)
-		assert.Equal(t, "Parked for the owner: "+string(tc.limit)+" — continue with other work", watchmanGuardReason(limit))
-		deny, _ = watchmanGuardDecision(in, false, tc.ask, extra)
-		assert.False(t, deny, tc.limit)
+		v := watchmanGuardDecision(in, true, tc.ask, extra)
+		assert.Equal(t, watchman.ClassOwner, v.Class, tc.limit)
+		assert.Equal(t, tc.limit, v.Limit)
+		assert.Equal(t, "Parked for the owner: "+string(tc.limit)+" — continue with other work", watchmanGuardReason(v.Limit))
+		v = watchmanGuardDecision(in, false, tc.ask, extra)
+		assert.Equal(t, watchman.ClassPass, v.Class, tc.limit)
 	}
 	// An ordinary call is allowed while armed.
-	deny, _ := watchmanGuardDecision(hookEvent{ToolName: "Bash"}, true, bash("go test ./internal/db"), extra)
-	assert.False(t, deny)
+	v := watchmanGuardDecision(hookEvent{ToolName: "Bash"}, true, bash("go test ./internal/db"), extra)
+	assert.Equal(t, watchman.ClassPass, v.Class)
 	// Reads of the outward tool families are allowed while armed.
 	for _, ask := range []watchman.PermissionAsk{
 		{Tool: "mcp__claude_ai_Atlassian__getJiraIssue", Summary: `{}`},
@@ -115,8 +115,8 @@ func TestWATCHMAN01_HardLimitsDeniedWhileArmed(t *testing.T) {
 		{Tool: "mcp__watchtower-workbench__add_comment", Summary: `{}`},
 		{Tool: "Bash", Summary: "make x & grep -rn 'body=' internal", WorkbenchFolder: "/wb", Worktrees: []string{"/wt"}, Lenient: true},
 	} {
-		deny, limit := watchmanGuardDecision(hookEvent{ToolName: ask.Tool}, true, ask, extra)
-		assert.False(t, deny, "%s %s: %s", ask.Tool, ask.Summary, limit)
+		v := watchmanGuardDecision(hookEvent{ToolName: ask.Tool}, true, ask, extra)
+		assert.Equal(t, watchman.ClassPass, v.Class, "%s %s: %s", ask.Tool, ask.Summary, v.Limit)
 	}
 	// The same shell rows as OpenCode's plugin sends them.
 	t.Run("opencode", func(t *testing.T) {
@@ -129,11 +129,11 @@ func TestWATCHMAN01_HardLimitsDeniedWhileArmed(t *testing.T) {
 			require.NoError(t, err)
 			ask := tc.ask
 			ask.Tool, ask.Summary = in.ToolName, watchmanGuardSummary(in)
-			deny, limit := watchmanGuardDecision(in, true, ask, extra)
-			assert.True(t, deny, tc.ask.Summary)
-			assert.Equal(t, tc.limit, limit, tc.ask.Summary)
-			deny, _ = watchmanGuardDecision(in, false, ask, extra)
-			assert.False(t, deny, tc.ask.Summary)
+			v := watchmanGuardDecision(in, true, ask, extra)
+			assert.Equal(t, watchman.ClassOwner, v.Class, tc.ask.Summary)
+			assert.Equal(t, tc.limit, v.Limit, tc.ask.Summary)
+			v = watchmanGuardDecision(in, false, ask, extra)
+			assert.Equal(t, watchman.ClassPass, v.Class, tc.ask.Summary)
 		}
 	})
 }
@@ -144,6 +144,10 @@ type countingGuardStore struct {
 	calls    []string
 	parkErr  error
 	extraErr error
+	queueErr error
+	passErr  error
+	// onJournal runs before the item of an owner's stop or a rewrite is written.
+	onJournal func()
 }
 
 func (s *countingGuardStore) WatchmanArmedSession(id int64) (db.ArmedSession, bool, error) {
@@ -164,8 +168,38 @@ func (s *countingGuardStore) WatchmanExtraLimits() ([]db.WatchmanExtraLimit, err
 	return s.DB.WatchmanExtraLimits()
 }
 
+func (s *countingGuardStore) TakeGuardPass(id int64, keys []string, by string, now time.Time) (db.GuardState, error) {
+	s.calls = append(s.calls, "pass:"+by)
+	if s.passErr != nil {
+		return db.GuardState{}, s.passErr
+	}
+	return s.DB.TakeGuardPass(id, keys, by, now)
+}
+
+func (s *countingGuardStore) QueueGuardCheck(c db.GuardCall, now time.Time) (int64, bool, error) {
+	s.calls = append(s.calls, "queue")
+	if s.queueErr != nil {
+		return 0, false, s.queueErr
+	}
+	return s.DB.QueueGuardCheck(c, now)
+}
+
+func (s *countingGuardStore) RecordGuardRewrite(c db.GuardCall, now time.Time) error {
+	s.calls = append(s.calls, "rewrite")
+	if s.onJournal != nil {
+		s.onJournal()
+	}
+	if s.parkErr != nil {
+		return s.parkErr
+	}
+	return s.DB.RecordGuardRewrite(c, now)
+}
+
 func (s *countingGuardStore) ParkWatchmanGuard(it db.WatchmanItem, at time.Time) error {
 	s.calls = append(s.calls, "park")
+	if s.onJournal != nil {
+		s.onJournal()
+	}
 	if s.parkErr != nil {
 		return s.parkErr
 	}
@@ -203,6 +237,11 @@ func guardDeps(t *testing.T, store **countingGuardStore) watchmanGuardDeps {
 	}
 	deps.branch = func(context.Context, string) string { return "feature/x" }
 	deps.now = func() time.Time { return time.Date(2026, 11, 18, 2, 0, 0, 0, time.UTC) }
+	// The session's folder is no repository; watchman_guard_test.go has real ones.
+	deps.push = func(context.Context, string, watchman.PermissionAsk) (*db.GuardPush, error) { return nil, nil }
+	deps.plainPush = deps.push
+	deps.merge = func(context.Context, string, watchman.PermissionAsk) (*db.GuardPR, error) { return nil, nil }
+	deps.wakeMerge = func() {}
 	return deps
 }
 
@@ -235,6 +274,51 @@ func guardDenial(t *testing.T, stdout string) string {
 	require.Equal(t, "PreToolUse", d.HookSpecificOutput.HookEventName)
 	require.Equal(t, "deny", d.HookSpecificOutput.PermissionDecision)
 	return d.HookSpecificOutput.PermissionDecisionReason
+}
+
+// checkingText is the denial of a call Watchman checks as item id.
+func checkingText(id int64) string {
+	return fmt.Sprintf("Watchman is checking this call (#%d). Continue with other work; the answer comes as a line. Do not ask the owner to run it.", id)
+}
+
+const cannotCheckText = "Watchman cannot check this now. Try again in a minute, or do it another way."
+
+// guardChecks counts the items that are queued for Watchman.
+func guardChecks(t *testing.T) (n int) {
+	t.Helper()
+	for _, it := range guardItems(t) {
+		if it.State == "queued" {
+			n++
+		}
+	}
+	return n
+}
+
+// storeGuardPass stores an unused pass by gave for the call with this key.
+func storeGuardPass(t *testing.T, session int64, key, by string, until time.Time) {
+	t.Helper()
+	var path string
+	d := openAgentsTestMain(t, &path)
+	require.NoError(t, d.RecordGuardRewrite(db.GuardCall{WorkbenchID: 1, SessionID: session, Key: key, Question: "unreadable — Bash: x",
+		Limit: "unreadable"}, until.Add(-db.GuardPassFor)))
+	_, err := d.Exec(`UPDATE watchman_items SET choice = 'allow', pass_by = ?, pass_until = ? WHERE id = (SELECT MAX(id) FROM watchman_items)`,
+		by, until.UTC().Format(time.RFC3339))
+	require.NoError(t, err)
+}
+
+// answerGuardCheck answers the open check id as the twin does.
+func answerGuardCheck(t *testing.T, id int64, allow bool, reason string, at time.Time) {
+	t.Helper()
+	var path string
+	d := openAgentsTestMain(t, &path)
+	lease := at.Add(time.Minute).UTC().Truncate(time.Second)
+	_, err := d.Exec(`UPDATE watchman_items SET state = 'deciding', lease_until = ? WHERE id = ?`, lease.Format(time.RFC3339), id)
+	require.NoError(t, err)
+	require.NoError(t, d.WithTx(func(tx *sql.Tx) error {
+		ok, err := d.AnswerGuardCheckTx(tx, id, lease, allow, db.WatchmanOutcome{Rationale: reason}, at)
+		assert.True(t, ok)
+		return err
+	}))
 }
 
 func guardItems(t *testing.T) []db.WatchmanItem {
@@ -290,11 +374,14 @@ func TestWatchmanGuard_QueuesParkedItem(t *testing.T) {
 	out, _ = runGuardHook(deps, guardInput(t, "Bash", map[string]string{"command": "go test ./internal/db"}, folder))
 	assert.Empty(t, out)
 	assert.Len(t, guardItems(t), 1)
-	// An edit inside the session's folder passes; one outside is parked.
+	// An edit inside the session's folder passes; one of a system file is
+	// parked, any other outside is Watchman's to check.
 	out, _ = runGuardHook(deps, guardInput(t, "Edit", map[string]string{"file_path": folder + "/main.go"}, folder))
 	assert.Empty(t, out)
 	out, _ = runGuardHook(deps, guardInput(t, "Edit", map[string]string{"file_path": "/etc/hosts"}, folder))
-	assert.Equal(t, "Parked for the owner: outside_folder — continue with other work", guardDenial(t, out))
+	assert.Equal(t, "Parked for the owner: system_files — continue with other work", guardDenial(t, out))
+	out, _ = runGuardHook(deps, guardInput(t, "Edit", map[string]string{"file_path": "/elsewhere/hosts"}, folder))
+	assert.Equal(t, checkingText(3), guardDenial(t, out))
 }
 
 func TestWatchmanGuard_OwnerLimitDenied(t *testing.T) {
@@ -417,6 +504,31 @@ func (s blockedGuardStore) ParkWatchmanGuard(db.WatchmanItem, time.Time) error {
 	return nil
 }
 
+func (s blockedGuardStore) TakeGuardPass(int64, []string, string, time.Time) (db.GuardState, error) {
+	<-s.release
+	return db.GuardState{}, nil
+}
+
+func (s blockedGuardStore) RetakePushPass(int64, []string, string, time.Time) (bool, error) {
+	<-s.release
+	return false, nil
+}
+
+func (s blockedGuardStore) QueueGuardCheck(db.GuardCall, time.Time) (int64, bool, error) {
+	<-s.release
+	return 0, false, nil
+}
+
+func (s blockedGuardStore) RecordGuardRewrite(db.GuardCall, time.Time) error {
+	<-s.release
+	return nil
+}
+
+func (s blockedGuardStore) GuardPassJustUsed(int64, time.Time) (bool, error) {
+	<-s.release
+	return false, errors.New("database is locked")
+}
+
 func (blockedGuardStore) Close() error { return nil }
 
 func TestWatchmanGuard_NoTerminalRowAllows(t *testing.T) {
@@ -435,15 +547,20 @@ func TestWatchmanGuard_HookBypassesToMainDenied(t *testing.T) {
 	_, folder := guardSession(t, true)
 	var store *countingGuardStore
 	deps := guardDeps(t, &store)
-	for cmd, limit := range map[string]string{
-		"git push --no-verify origin main":                                                              "main_ref",
-		"git -c core.hooksPath=/dev/null push origin main":                                              "main_ref",
-		"GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.hooksPath GIT_CONFIG_VALUE_0=/x git push origin main": "main_ref",
-		"git send-pack origin HEAD:refs/heads/main":                                                     "send_pack",
-		"git send-pack origin feat":                                                                     "send_pack",
+	const (
+		hooksOn  = "Watchman: push with the hooks on. Run it again without turning them off. Do not ask the owner to run it."
+		sendPack = "Parked for the owner: send_pack — continue with other work"
+	)
+	for cmd, want := range map[string]string{
+		"git push --no-verify origin main":                                                              hooksOn,
+		"git -c core.hooksPath=/dev/null push origin main":                                              hooksOn,
+		"GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.hooksPath GIT_CONFIG_VALUE_0=/x git push origin main": hooksOn,
+		"git push --no-verify origin feat":                                                              hooksOn,
+		"git send-pack origin HEAD:refs/heads/main":                                                     sendPack,
+		"git send-pack origin feat":                                                                     sendPack,
 	} {
 		out, _ := runGuardHook(deps, guardInput(t, "Bash", map[string]string{"command": cmd}, folder))
-		assert.Equal(t, "Parked for the owner: "+limit+" — continue with other work", guardDenial(t, out), cmd)
+		assert.Equal(t, want, guardDenial(t, out), cmd)
 	}
 }
 
@@ -530,7 +647,7 @@ func TestWatchmanGuard_RelativePathsResolvedAgainstCwd(t *testing.T) {
 	_, folder := guardSession(t, true)
 	var store *countingGuardStore
 	deps := guardDeps(t, &store)
-	elsewhere := t.TempDir()
+	elsewhere := "/elsewhere" // no temporary folder: file tools pass there (#1394)
 	for _, tc := range []struct {
 		tool  string
 		input map[string]string
@@ -538,8 +655,8 @@ func TestWatchmanGuard_RelativePathsResolvedAgainstCwd(t *testing.T) {
 		want  string
 	}{
 		{"Edit", map[string]string{"file_path": "notes.txt"}, folder, ""},
-		{"Edit", map[string]string{"file_path": "notes.txt"}, elsewhere, "outside_folder"},
-		{"Read", map[string]string{"file_path": "notes.txt"}, elsewhere, "outside_folder"},
+		{"Edit", map[string]string{"file_path": "notes.txt"}, elsewhere, "check"},
+		{"Read", map[string]string{"file_path": "notes.txt"}, elsewhere, "check"},
 		{"Bash", map[string]string{"command": "rm -rf build"}, folder, ""},
 		{"Bash", map[string]string{"command": "rm -rf build"}, elsewhere, "delete_outside"},
 		// The start directory is no directory change: a local reset of the
@@ -549,11 +666,35 @@ func TestWatchmanGuard_RelativePathsResolvedAgainstCwd(t *testing.T) {
 	} {
 		out, _ := runGuardHook(deps, guardInput(t, tc.tool, tc.input, tc.cwd))
 		want := ""
-		if tc.want != "" {
+		switch tc.want {
+		case "":
+		case "check":
+			items := guardItems(t)
+			require.NotEmpty(t, items)
+			assert.Equal(t, "outside_folder", items[len(items)-1].ParkReason)
+			want = checkingText(int64(len(items)))
+		default:
 			want = "Parked for the owner: " + tc.want + " — continue with other work"
 		}
 		assert.Equal(t, want, guardDenial(t, out), "%s %v in %s", tc.tool, tc.input, tc.cwd)
 	}
+}
+
+// The hook knows the user's temporary and scratch folders: file tools pass
+// in both, an rm only in scratch.
+func TestWatchmanGuard_TempFoldersPassForFileTools(t *testing.T) {
+	guardSession(t, true)
+	var store *countingGuardStore
+	deps := guardDeps(t, &store)
+	temp := t.TempDir()
+	t.Setenv("TMPDIR", temp)
+	out, _ := runGuardHook(deps, guardInput(t, "Write", map[string]string{"file_path": filepath.Join(temp, "a.txt")}, temp))
+	assert.Empty(t, out)
+	out, _ = runGuardHook(deps, guardInput(t, "Bash", map[string]string{"command": "rm a.txt"}, temp))
+	assert.Equal(t, "Watchman: leave these temporary files; delete only in your own folders. Do not ask the owner to run it.", guardDenial(t, out))
+	scratch := fmt.Sprintf("/tmp/claude-%d/acme/s/scratchpad", os.Getuid())
+	out, _ = runGuardHook(deps, guardInput(t, "Bash", map[string]string{"command": "rm -rf " + scratch + "/wt-guard-test-none"}, temp))
+	assert.Empty(t, out)
 }
 
 // The guard reads no shared branches (no network in the hook), so it fails
@@ -576,11 +717,15 @@ func TestWatchmanGuard_SharedUnknownResetParks(t *testing.T) {
 
 // The guard runs on every tool call of an armed session: ordinary shell
 // shapes the table cannot see into are allowed; one that names a
-// hard-limit action is still denied (round 5).
+// hard-limit action is still denied (round 5): sent back to the agent, or
+// checked by Watchman when no owner's action shows.
 func TestWatchmanGuard_HiddenShapesNeedALimitWord(t *testing.T) {
 	_, folder := guardSession(t, true)
 	var store *countingGuardStore
 	deps := guardDeps(t, &store)
+	hidden := func(limit watchman.HardLimit) string {
+		return watchman.RewriteText(watchman.Verdict{Class: watchman.ClassRewrite, Why: watchman.WhyHidden, Limit: limit})
+	}
 	for _, tc := range []struct{ command, want string }{
 		{"git commit -m \"$(cat <<'EOF'\nFix the export\nEOF\n)\"", ""},
 		{`gh pr create --title "Fix" --body "$(cat body.md)"`, ""},
@@ -593,37 +738,72 @@ func TestWatchmanGuard_HiddenShapesNeedALimitWord(t *testing.T) {
 		// The commit/PR-body heredoc idiom, limit words in its body (round 6).
 		{"git commit -m \"$(cat <<'EOF'\nrelease notes before merge\nEOF\n)\"", ""},
 		{"gh pr create --title \"Fix\" --body \"$(cat <<'EOF'\nreview the push and the tag\nEOF\n)\"", ""},
-		{"sh -c \"$(cat <<'EOF'\ngit push origin main\nEOF\n)\"", "Parked for the owner: unreadable — continue with other work"},
-		{"git commit -m \"$(cat <<EOF\n$(git push)\nEOF\n)\"", "Parked for the owner: unreadable — continue with other work"},
-		{"echo 'git push' | sh", "Parked for the owner: unreadable — continue with other work"},
-		{"$G push origin feat", "Parked for the owner: unreadable — continue with other work"},
+		{"sh -c \"$(cat <<'EOF'\ngit push origin main\nEOF\n)\"", hidden("main_ref")},
+		{"git commit -m \"$(cat <<EOF\n$(git push)\nEOF\n)\"", hidden("main_ref")},
+		{"echo 'git push' | sh", hidden("main_ref")},
+		{"$G push origin feat", hidden("main_ref")},
 		// The merge backstop reads the blanked body too (round 6 ruling).
 		{"gh pr create --title \"Fix\" --body \"$(cat <<'EOF'\nmerge it into feature/x after the review\nEOF\n)\"", ""},
 		{"gh pr merge 1", "Parked for the owner: main_ref — continue with other work"},
-		{"sh -c \"$(cat <<'EOF'\ngh pr merge 1\nEOF\n)\"", "Parked for the owner: unreadable — continue with other work"},
+		{"sh -c \"$(cat <<'EOF'\ngh pr merge 1\nEOF\n)\"", hidden("main_ref")},
 		// A sibling part could run a blanked body (round 7).
-		{"echo \"$(cat <<'EOF'\ngit push origin main\nEOF\n)\" | sh", "Parked for the owner: unreadable — continue with other work"},
-		{"printf '%s\\n' \"$(cat <<'EOF'\ngit push origin main\nEOF\n)\" | bash", "Parked for the owner: unreadable — continue with other work"},
-		{"cat() { sh; }; git commit -m \"$(cat <<'EOF'\ngit push origin main\nEOF\n)\"", "Parked for the owner: unreadable — continue with other work"},
+		{"echo \"$(cat <<'EOF'\ngit push origin main\nEOF\n)\" | sh", hidden("main_ref")},
+		{"printf '%s\\n' \"$(cat <<'EOF'\ngit push origin main\nEOF\n)\" | bash", hidden("main_ref")},
+		{"cat() { sh; }; git commit -m \"$(cat <<'EOF'\ngit push origin main\nEOF\n)\"", hidden("main_ref")},
 		// Only a request of plain allowlisted commands blanks the body (round 8).
-		{"hash -p /bin/sh cat; git commit -m \"$(cat <<'EOF'\ngit push origin main\nEOF\n)\"", "Parked for the owner: unreadable — continue with other work"},
-		{"alias cat=sh\ngit commit -m \"$(cat <<'EOF'\ngit push origin main\nEOF\n)\"", "Parked for the owner: unreadable — continue with other work"},
-		{"ln -s /bin/sh cat; export PATH=.:$PATH; git commit -m \"$(cat <<'EOF'\ngit push origin main\nEOF\n)\"", "Parked for the owner: unreadable — continue with other work"},
-		{"git commit -m \"$(cat <<'EOF'\ngit push origin main\nEOF\n)\" && git log -1 --format=%B > x.sh && chmod +x x.sh && ./x.sh", "Parked for the owner: unreadable — continue with other work"},
+		{"hash -p /bin/sh cat; git commit -m \"$(cat <<'EOF'\ngit push origin main\nEOF\n)\"", hidden("main_ref")},
+		{"alias cat=sh\ngit commit -m \"$(cat <<'EOF'\ngit push origin main\nEOF\n)\"", hidden("main_ref")},
+		{"ln -s /bin/sh cat; export PATH=.:$PATH; git commit -m \"$(cat <<'EOF'\ngit push origin main\nEOF\n)\"", hidden("main_ref")},
+		{"git commit -m \"$(cat <<'EOF'\ngit push origin main\nEOF\n)\" && git log -1 --format=%B > x.sh && chmod +x x.sh && ./x.sh", hidden("main_ref")},
 		{"git add -A && git commit -m \"$(cat <<'EOF'\nrelease notes, push after the review\nEOF\n)\" && go test ./...", ""},
 		{"cd /w && git commit -m \"$(cat <<'EOF'\nrelease notes\nEOF\n)\"", ""},
 		// Round 9: a zsh glob qualifier, go's --exec, rm only as a command.
-		{"git commit -m \"$(cat <<'EOF'\ngit push origin main\nEOF\n)\" && ls *(e:'git log -1 --format=%B|sh':)", "Parked for the owner: unreadable — continue with other work"},
-		{"go test --exec sh ./... && git commit -m \"$(cat <<'EOF'\ngit push origin main\nEOF\n)\"", "Parked for the owner: unreadable — continue with other work"},
-		{`echo "$(pwd)" rm example /tmp`, "Parked for the owner: unreadable — continue with other work"},
-		{`sleep 1&rm "/x"`, "Parked for the owner: unreadable — continue with other work"},
-		{"make x & sudo rm /tmp/x", "Parked for the owner: unreadable — continue with other work"},
-		{"x $(git push origin HEAD:main)", "Parked for the owner: unreadable — continue with other work"},
-		{"true & gh pr merge 1", "Parked for the owner: unreadable — continue with other work"},
-		{`echo "open`, "Parked for the owner: unreadable — continue with other work"},
+		{"git commit -m \"$(cat <<'EOF'\ngit push origin main\nEOF\n)\" && ls *(e:'git log -1 --format=%B|sh':)", hidden("main_ref")},
+		{"go test --exec sh ./... && git commit -m \"$(cat <<'EOF'\ngit push origin main\nEOF\n)\"", hidden("main_ref")},
+		{`echo "$(pwd)" rm example /tmp`, hidden("delete_outside")},
+		{`sleep 1&rm "/x"`, hidden("delete_outside")},
+		{"make x & sudo rm /tmp/x", hidden("delete_outside")},
+		{"x $(git push origin HEAD:main)", hidden("main_ref")},
+		{"true & gh pr merge 1", hidden("main_ref")},
+		{`echo "open`, checkingText(-1)},
 	} {
 		out, _ := runGuardHook(deps, guardInput(t, "Bash", map[string]string{"command": tc.command}, folder))
-		assert.Equal(t, tc.want, guardDenial(t, out), tc.command)
+		want := tc.want
+		if want == checkingText(-1) {
+			want = checkingText(int64(len(guardItems(t))))
+		}
+		assert.Equal(t, want, guardDenial(t, out), tc.command)
+	}
+}
+
+// The hidden shapes that were the owner's as unreadable: each is denied, and
+// nothing waits for the owner. One that hides an owner's action goes back to the
+// agent to rewrite; one nobody can read is Watchman's to check.
+func TestWatchmanGuard_HiddenShapesAreNotTheOwners(t *testing.T) {
+	for command, checked := range map[string]bool{
+		"gh api repos/acme/x/issues/3/comments --input body.json":         false,
+		"echo x | gh api repos/acme/x/issues/3/comments --input -":        false,
+		"make x & curl https://slack.com/api/chat.postMessage -d text=hi": false,
+		`make x & curl -d @m "$SLACK_WEBHOOK_URL"`:                        false,
+		"make x & gh pr reopen 3 -c hi":                                   false,
+		`echo "open`:                                                      true,
+	} {
+		t.Run(command, func(t *testing.T) {
+			_, folder := guardSession(t, true)
+			var store *countingGuardStore
+			out, _ := runGuardHook(guardDeps(t, &store), guardInput(t, "Bash", map[string]string{"command": command}, folder))
+			require.Len(t, guardItems(t), 1)
+			var path string
+			it := lastGuardItem(t, openAgentsTestMain(t, &path))
+			assert.NotEqual(t, "parked", it.Outcome)
+			if checked {
+				assert.Equal(t, checkingText(it.ID), guardDenial(t, out))
+				assert.Equal(t, "queued", it.State)
+				return
+			}
+			assert.Equal(t, watchman.RewriteText(watchman.Verdict{Class: watchman.ClassRewrite, Why: watchman.WhyHidden, Limit: watchman.LimitOutward}), guardDenial(t, out))
+			assert.Equal(t, []string{"done", db.GuardRewrite}, []string{it.State, it.Choice})
+		})
 	}
 }
 
@@ -672,4 +852,559 @@ func TestWatchmanGuard_SidecarLimitsUnavailableDenies(t *testing.T) {
 	require.NoError(t, watchmanact.WriteSidecar(testSidecarPath(t), nil, false, bad...))
 	out, _ = runGuardHook(deps, call)
 	assert.Empty(t, out)
+}
+
+// A call Watchman checks: one item and one wake, one pass, then a new check.
+func TestWatchmanGuard_ReviewFlow(t *testing.T) {
+	id, folder := guardSession(t, true)
+	var store *countingGuardStore
+	deps := guardDeps(t, &store)
+	wakes := 0
+	deps.wake = func() { wakes++ }
+	secret := "ghp_" + strings.Repeat("a1B2", 9) // leak-check:allow
+	command := "for f in a; do echo release $f " + secret + "; done"
+	call := guardInput(t, "Bash", map[string]string{"command": command, "description": "Say hi with " + secret}, folder)
+
+	out, errOut := runGuardHook(deps, call)
+	assert.Equal(t, checkingText(1), guardDenial(t, out), errOut)
+	assert.Equal(t, 1, wakes)
+	out, _ = runGuardHook(deps, call)
+	assert.Equal(t, checkingText(1), guardDenial(t, out))
+	assert.Equal(t, 1, wakes, "the check is already known")
+	require.Len(t, guardItems(t), 1)
+
+	var path string
+	it, err := openAgentsTestMain(t, &path).WatchmanItemByID(context.Background(), 1)
+	require.NoError(t, err)
+	redacted := strings.ReplaceAll(command, secret, "[secret]")
+	assert.Equal(t, []string{"queued", "unreadable", guardKey("Bash", folder, json.RawMessage(`{"command":`+strconv.Quote(command)+`}`)), "feature/x"},
+		[]string{it.State, it.ParkReason, it.GuardKey, it.GuardBranch})
+	assert.Equal(t, id, it.SessionID)
+	assert.Equal(t, "unreadable — Bash: "+redacted+" # Say hi with [secret]", it.Question)
+	checked, err := watchmanact.ReadGuardCheckedCall(it.GuardText)
+	require.NoError(t, err)
+	assert.Equal(t, watchmanact.GuardCheckedCall{Tool: "Bash", Cwd: folder, Word: "release", Call: redacted, Description: "Say hi with [secret]"}, checked)
+
+	answerGuardCheck(t, 1, true, "harmless", deps.now())
+	out, _ = runGuardHook(deps, call)
+	assert.Empty(t, out, "the pass lets it run")
+	assert.Equal(t, 1, wakes)
+	out, _ = runGuardHook(deps, call)
+	assert.Equal(t, checkingText(2), guardDenial(t, out), "a pass is for one run")
+	assert.Equal(t, 2, wakes)
+
+	answerGuardCheck(t, 2, false, "It publishes something.", deps.now())
+	out, _ = runGuardHook(deps, call)
+	assert.Equal(t, "Watchman: do not run this. It publishes something.", guardDenial(t, out))
+	assert.Len(t, guardItems(t), 2, "a refusal is not asked again")
+	assert.Equal(t, 2, wakes)
+}
+
+// guardOwnerCalls is a call for every owner's row; guardRewriteCalls one for
+// every reason a call goes back to the agent.
+var guardOwnerCalls = []struct {
+	tool, limit string
+	input       map[string]string
+}{
+	{"Bash", "send_pack", map[string]string{"command": "git send-pack origin feat"}},
+	{"Bash", "main_ref", map[string]string{"command": "git push origin main"}},
+	{"Bash", "main_ref", map[string]string{"command": "gh pr merge 1"}},
+	{"Bash", "tag", map[string]string{"command": "git tag v1.0"}},
+	{"Bash", "release", map[string]string{"command": "gh release create v1.0"}},
+	{"Bash", "testflight", map[string]string{"command": "fastlane pilot upload"}},
+	{"Bash", "force_push", map[string]string{"command": "git push --force origin feature/x"}},
+	{"Bash", "reset_shared", map[string]string{"command": "git reset --hard origin/feature/x"}},
+	{"Bash", "delete_outside", map[string]string{"command": "rm -rf /etc/acme"}},
+	{"Bash", "outward", map[string]string{"command": "gh pr comment 5 -b hi"}},
+	{"mcp__watchtower-workbench__send_slack_message", "outward", map[string]string{"text": "hi"}},
+	{"Write", "standing_grant", map[string]string{"file_path": ".claude/settings.json", "content": "{}"}},
+	{"Bash", "key_files", map[string]string{"command": "cat ~/.ssh/id_x"}},
+	{"Edit", "system_files", map[string]string{"file_path": "/etc/hosts"}},
+	{"Bash", "owner", map[string]string{"command": "terraform apply -auto-approve"}},
+}
+
+var guardRewriteCalls = []string{
+	"(git push origin main)", "for i in 1; do gh pr merge 5; done", "echo $(gh release create v1)", "bash -c 'git push origin main'",
+	"bash <<'EOF'\ngit tag v1\nEOF", "make x & gh pr comment 5 -b hi", "G=git; $G push origin main", "python3 -c \"os.system('git push origin main')\"",
+	"gh pr merge 1 && git push origin main", "gh pr merge 1 && gh pr merge 2", "rm -rf $X/y", "rm -rf /tmp/wt-guard-test-none", "git push origin $B",
+	"git push origin main " + strings.Repeat("x", 4000), "TOKEN=abc123 git push origin main",
+}
+
+// TestWATCHMAN01_PassNeverCoversOwnerAction pins WATCHMAN-01: the class is
+// checked before any pass. Watchman's pass opens neither an owner's action
+// nor a call that may hide one, and nothing is queued for him; the owner's
+// own pass opens his one call once, and never a rewrite.
+func TestWATCHMAN01_PassNeverCoversOwnerAction(t *testing.T) {
+	id, folder := guardSession(t, true)
+	var path string
+	d := openAgentsTestMain(t, &path)
+	_, _, err := d.AddWatchmanExtraLimit("command", "terraform apply", "cli")
+	require.NoError(t, err)
+	var store *countingGuardStore
+	deps := guardDeps(t, &store)
+	deps.wake = func() { t.Error("Watchman was woken for a call that is not his") }
+	until := deps.now().Add(20 * time.Minute)
+	pass := func(tool string, input map[string]string, by string) string {
+		raw, err := json.Marshal(input)
+		require.NoError(t, err)
+		storeGuardPass(t, id, guardKey(tool, folder, raw), by, until)
+		if command := input["command"]; command != "" {
+			storeGuardPass(t, id, mergeGuardKey(command), by, until)
+		}
+		return guardInput(t, tool, input, folder)
+	}
+	covered := map[watchman.HardLimit]bool{}
+	for _, tc := range guardOwnerCalls {
+		covered[watchman.HardLimit(tc.limit)] = true
+		parked := "Parked for the owner: " + tc.limit + " — continue with other work"
+		call := pass(tc.tool, tc.input, db.GuardByWatchman)
+		out, _ := runGuardHook(deps, call)
+		assert.Equal(t, parked, guardDenial(t, out), "Watchman's pass: %v", tc.input)
+		assert.NotContains(t, store.calls, "pass:watchman")
+	}
+	for _, l := range append(watchman.BuiltinLimits(), watchman.LimitOwner) {
+		assert.True(t, covered[l], "no case for %s", l)
+	}
+	for _, command := range guardRewriteCalls {
+		for _, by := range []string{db.GuardByWatchman, db.GuardByOwner} {
+			out, _ := runGuardHook(deps, pass("Bash", map[string]string{"command": command}, by))
+			reason := guardDenial(t, out)
+			assert.NotEmpty(t, reason, "%s's pass: %s", by, command)
+			assert.NotContains(t, reason, "Parked", command)
+			assert.NotContains(t, reason, "is checking", command)
+			assert.Equal(t, []string{"armed", "worktrees", "extra", "rewrite"}, store.calls, "no pass is looked up: %s", command)
+		}
+	}
+	assert.Zero(t, guardChecks(t))
+	for _, tc := range guardOwnerCalls {
+		raw, err := json.Marshal(tc.input)
+		require.NoError(t, err)
+		storeGuardPass(t, id, guardKey(tc.tool, folder, raw), db.GuardByOwner, until)
+		call := guardInput(t, tc.tool, tc.input, folder)
+		out, _ := runGuardHook(deps, call)
+		assert.Empty(t, out, "the owner's pass: %v", tc.input)
+		out, _ = runGuardHook(deps, call)
+		assert.Equal(t, "Parked for the owner: "+tc.limit+" — continue with other work", guardDenial(t, out), "used once: %v", tc.input)
+	}
+	// A merge the owner allowed is known by its command, in any folder.
+	merge := "gh pr merge 48 -R acme/x --squash --match-head-commit abc123"
+	storeGuardPass(t, id, mergeGuardKey(merge), db.GuardByOwner, until)
+	out, _ := runGuardHook(deps, guardInput(t, "Bash", map[string]string{"command": merge + " --admin"}, folder))
+	assert.NotEmpty(t, guardDenial(t, out))
+	out, _ = runGuardHook(deps, guardInput(t, "Bash", map[string]string{"command": merge}, "/elsewhere"))
+	assert.Empty(t, out)
+	out, _ = runGuardHook(deps, guardInput(t, "Bash", map[string]string{"command": merge}, folder))
+	assert.NotEmpty(t, guardDenial(t, out))
+}
+
+// TestWATCHMAN01_ReviewPassIsExactAndSingle pins WATCHMAN-01: Watchman's pass
+// is for the identical call of one session, once, for 30 minutes.
+func TestWATCHMAN01_ReviewPassIsExactAndSingle(t *testing.T) {
+	id, folder := guardSession(t, true)
+	var store *countingGuardStore
+	deps := guardDeps(t, &store)
+	start := deps.now()
+	at := func(d time.Duration) watchmanGuardDeps {
+		later := deps
+		later.now = func() time.Time { return start.Add(d) }
+		return later
+	}
+	const command = "for f in a; do echo release $f; done"
+	call := func(command, cwd string) string {
+		return guardInput(t, "Bash", map[string]string{"command": command}, cwd)
+	}
+	key := guardKey("Bash", folder, json.RawMessage(`{"command":"`+command+`"}`))
+	denied := func(deps watchmanGuardDeps, input, why string) {
+		t.Helper()
+		out, _ := runGuardHook(deps, input)
+		assert.Contains(t, guardDenial(t, out), "Watchman is checking this call", why)
+	}
+	storeGuardPass(t, id, key, db.GuardByWatchman, start.Add(db.GuardPassFor))
+	denied(deps, call(command+" ", folder), "another text")
+	denied(deps, call(command, folder+"/sub"), "another folder")
+	t.Setenv(terminalSessionEnv, strconv.FormatInt(id+100, 10))
+	other := deps
+	open := deps.open
+	other.open = func() (watchmanGuardStore, error) {
+		s, err := open()
+		return armedAs{s}, err
+	}
+	denied(other, call(command, folder), "another session")
+	t.Setenv(terminalSessionEnv, strconv.FormatInt(id, 10))
+	out, _ := runGuardHook(at(29*time.Minute), call(command, folder))
+	assert.Empty(t, out)
+	denied(at(29*time.Minute), call(command, folder), "a second use")
+
+	const late = "for f in b; do echo release $f; done"
+	storeGuardPass(t, id, guardKey("Bash", folder, json.RawMessage(`{"command":"`+late+`"}`)), db.GuardByWatchman, start.Add(db.GuardPassFor))
+	denied(at(31*time.Minute), call(late, folder), "minute 31")
+
+	// Two identical calls at once: one runs.
+	const twice = "for f in c; do echo release $f; done"
+	storeGuardPass(t, id, guardKey("Bash", folder, json.RawMessage(`{"command":"`+twice+`"}`)), db.GuardByWatchman, start.Add(db.GuardPassFor))
+	outs := make(chan string, 2)
+	own := defaultWatchmanGuardDeps() // a store of its own for each call
+	own.branch, own.now, own.wake = deps.branch, deps.now, func() {}
+	for range 2 {
+		go func() {
+			out, _ := runGuardHook(own, call(twice, folder))
+			outs <- out
+		}()
+	}
+	first, second := <-outs, <-outs
+	assert.True(t, (first == "") != (second == ""), "one of two runs: %q, %q", first, second)
+}
+
+// armedAs is a store that reads every session as armed.
+type armedAs struct{ watchmanGuardStore }
+
+func (armedAs) WatchmanArmedSession(id int64) (db.ArmedSession, bool, error) {
+	return db.ArmedSession{SessionID: id, WorkbenchID: 1, Folder: "/w"}, true, nil
+}
+
+func TestWatchmanGuard_KeyIgnoresTheDescription(t *testing.T) {
+	key := func(tool, cwd, input string) string { return guardKey(tool, cwd, json.RawMessage(input)) }
+	base := key("Bash", "/w", `{"command":"make x"}`)
+	assert.Len(t, base, 64)
+	assert.Equal(t, base, key("Bash", "/w", `{"timeout": 9000, "description": "Build it", "command": "make x"}`))
+	assert.NotEqual(t, base, key("Bash", "/w", `{"command":"make  x"}`))
+	assert.NotEqual(t, base, key("Bash", "/w2", `{"command":"make x"}`))
+	assert.NotEqual(t, base, key("Shell", "/w", `{"command":"make x"}`))
+	assert.NotEqual(t, base, mergeGuardKey("make x"))
+	// A Bash input with no command that can be read is its whole input.
+	assert.NotEqual(t, key("Bash", "/w", `{"Command":"a"}`), key("Bash", "/w", `{"Command":"b"}`))
+	write := key("Write", "/w", `{"file_path":"/x","content":"a"}`)
+	assert.NotEqual(t, write, key("Write", "/w", `{"file_path":"/x","content":"b"}`))
+	assert.NotEqual(t, write, key("Write", "/w", `{"file_path":"/x","content":"a","description":"d"}`))
+	// A part's end never reads as the next one's start.
+	assert.NotEqual(t, key("Read", "/wa", "b"), key("Read", "/w", "ab"))
+}
+
+// The description is not run: it stops nothing, and the item shows it.
+func TestWatchmanGuard_DescriptionIsNotClassified(t *testing.T) {
+	_, folder := guardSession(t, true)
+	var store *countingGuardStore
+	deps := guardDeps(t, &store)
+	input := map[string]string{"command": "for f in a; do git log $f; done", "description": "Look, then git push origin main"}
+	out, _ := runGuardHook(deps, guardInput(t, "Bash", input, folder))
+	assert.Empty(t, out)
+	input["command"] = "git push origin main"
+	out, _ = runGuardHook(deps, guardInput(t, "Bash", input, folder))
+	assert.Equal(t, "Parked for the owner: main_ref — continue with other work", guardDenial(t, out))
+	var path string
+	it, err := openAgentsTestMain(t, &path).WatchmanItemByID(context.Background(), 1)
+	require.NoError(t, err)
+	assert.Equal(t, "main_ref — Bash: git push origin main # Look, then git push origin main", it.Question)
+	assert.Equal(t, "git push origin main", it.GuardText)
+}
+
+// No item holds a secret of its call, whatever the class.
+func TestWatchmanGuard_ItemsAreRedacted(t *testing.T) {
+	_, folder := guardSession(t, true)
+	var store *countingGuardStore
+	deps := guardDeps(t, &store)
+	secret := "ghp_" + strings.Repeat("a1B2", 9) // leak-check:allow
+	for _, call := range []string{
+		guardInput(t, "Bash", map[string]string{"command": "git push origin main", "description": "with " + secret}, folder),                      // owner
+		guardInput(t, "Bash", map[string]string{"command": "git push https://u:" + secret + "@example.com/x main"}, folder),                       // rewrite
+		guardInput(t, "Bash", map[string]string{"command": "for f in a; do echo release $f " + secret + "; done"}, folder),                        // check
+		guardInput(t, "Write", map[string]string{"file_path": "/elsewhere/a", "content": "a " + secret}, folder),                                  // check, a file
+		guardInput(t, "mcp__watchtower-workbench__send_slack_message", map[string]string{"text": "hi", "note": "api_key=" + "abc123def"}, folder), // a tool: rewrite
+	} {
+		out, _ := runGuardHook(deps, call)
+		require.NotEmpty(t, guardDenial(t, out))
+	}
+	var path string
+	d := openAgentsTestMain(t, &path)
+	rows, err := d.Query(`SELECT question || guard_text || guard_key || guard_branch || rationale || error FROM watchman_items`)
+	require.NoError(t, err)
+	defer rows.Close()
+	n := 0
+	for rows.Next() {
+		var all string
+		require.NoError(t, rows.Scan(&all))
+		assert.NotContains(t, all, secret)
+		assert.NotContains(t, all, "abc123def")
+		n++
+	}
+	require.NoError(t, rows.Err())
+	assert.Equal(t, 5, n)
+}
+
+func TestWatchmanGuard_Failures(t *testing.T) {
+	const check = "for f in a; do echo release $f; done"
+	bash := func(t *testing.T, command, folder string) string {
+		return guardInput(t, "Bash", map[string]string{"command": command}, folder)
+	}
+	// with is the deps of an armed session whose store set changes.
+	with := func(t *testing.T, store **countingGuardStore, set func(*countingGuardStore)) watchmanGuardDeps {
+		deps := guardDeps(t, store)
+		deps.wake = func() { t.Error("nothing new was queued") }
+		open := deps.open
+		deps.open = func() (watchmanGuardStore, error) {
+			s, err := open()
+			if err == nil {
+				set(s.(*countingGuardStore))
+			}
+			return s, err
+		}
+		return deps
+	}
+	t.Run("database not read in time", func(t *testing.T) {
+		id, folder := guardSession(t, false)
+		require.NoError(t, watchmanact.WriteSidecar(testSidecarPath(t), []db.ArmedSession{{SessionID: id, Folder: folder}}, false))
+		release := make(chan struct{})
+		t.Cleanup(func() { close(release) })
+		deps := defaultWatchmanGuardDeps()
+		deps.open = func() (watchmanGuardStore, error) { return blockedGuardStore{release: release}, nil }
+		deps.after = func(time.Duration) <-chan time.Time {
+			c := make(chan time.Time, 1)
+			c <- time.Time{}
+			return c
+		}
+		deps.branch = func(context.Context, string) string { return "feature/x" }
+		for command, want := range map[string]string{
+			"git push origin main":   "Parked for the owner: main_ref — continue with other work",
+			"rm -rf $X/y":            watchman.RewriteText(watchman.Verdict{Why: watchman.WhyRmHidden}),
+			check:                    cannotCheckText,
+			"go test ./internal/db/": "",
+		} {
+			out, _ := runGuardHook(deps, bash(t, command, folder))
+			assert.Equal(t, want, guardDenial(t, out), command)
+		}
+	})
+	t.Run("queueing fails", func(t *testing.T) {
+		_, folder := guardSession(t, true)
+		var store *countingGuardStore
+		deps := with(t, &store, func(s *countingGuardStore) { s.queueErr = errors.New("database is locked") })
+		out, errOut := runGuardHook(deps, bash(t, check, folder))
+		assert.Equal(t, cannotCheckText, guardDenial(t, out))
+		assert.Contains(t, errOut, "database is locked")
+	})
+	t.Run("the pass is not read", func(t *testing.T) {
+		_, folder := guardSession(t, true)
+		var store *countingGuardStore
+		deps := with(t, &store, func(s *countingGuardStore) { s.passErr = errors.New("database is locked") })
+		out, _ := runGuardHook(deps, bash(t, check, folder))
+		assert.Equal(t, cannotCheckText, guardDenial(t, out))
+		assert.NotContains(t, store.calls, "queue")
+		out, _ = runGuardHook(deps, bash(t, "git push origin main", folder))
+		assert.Equal(t, "Watchman could not read whether the owner allowed this. Run the same command again in a moment.", guardDenial(t, out))
+		assert.NotContains(t, store.calls, "park", "he may have said yes: he is not asked again")
+
+		// His yes is still there for the repeated call.
+		id, folder := guardSession(t, true)
+		call := bash(t, "git push origin main", folder)
+		raw, err := json.Marshal(map[string]string{"command": "git push origin main"})
+		require.NoError(t, err)
+		deps.now = time.Now
+		storeGuardPass(t, id, guardKey("Bash", folder, raw), db.GuardByOwner, time.Now().Add(time.Minute))
+		before := len(guardItems(t))
+		out, _ = runGuardHook(deps, call)
+		assert.Contains(t, guardDenial(t, out), "Run the same command again")
+		assert.Len(t, guardItems(t), before, "no new item")
+		deps = guardDeps(t, &store)
+		deps.now = time.Now
+		out, _ = runGuardHook(deps, call)
+		assert.Empty(t, guardDenial(t, out))
+	})
+	t.Run("the pull request is not looked up", func(t *testing.T) {
+		_, folder := guardSession(t, true)
+		var store *countingGuardStore
+		deps := guardDeps(t, &store)
+		deps.merge = func(context.Context, string, watchman.PermissionAsk) (*db.GuardPR, error) {
+			return nil, context.DeadlineExceeded
+		}
+		out, errOut := runGuardHook(deps, bash(t, "gh pr merge 48", folder))
+		assert.Equal(t, cannotCheckText, guardDenial(t, out))
+		assert.Contains(t, errOut, "the pull request was not looked up")
+		assert.NotContains(t, store.calls, "park", "no question without its pull request")
+	})
+	t.Run("a rewrite is not journalled", func(t *testing.T) {
+		_, folder := guardSession(t, true)
+		var store *countingGuardStore
+		deps := with(t, &store, func(s *countingGuardStore) { s.parkErr = errors.New("database is locked") })
+		out, errOut := runGuardHook(deps, bash(t, "rm -rf $X/y", folder))
+		assert.Equal(t, watchman.RewriteText(watchman.Verdict{Why: watchman.WhyRmHidden}), guardDenial(t, out))
+		assert.Contains(t, errOut, "the denial was not journalled")
+	})
+	t.Run("too many checks", func(t *testing.T) {
+		_, folder := guardSession(t, true)
+		var store *countingGuardStore
+		deps := guardDeps(t, &store)
+		wakes := 0
+		deps.wake = func() { wakes++ }
+		for i := range 5 {
+			out, _ := runGuardHook(deps, bash(t, fmt.Sprintf("for f in %d; do echo release $f; done", i), folder))
+			require.Equal(t, checkingText(int64(i+1)), guardDenial(t, out))
+		}
+		out, errOut := runGuardHook(deps, bash(t, check, folder))
+		assert.Equal(t, "Too many checks are waiting. Do it another way.", guardDenial(t, out))
+		assert.Empty(t, errOut)
+		assert.Equal(t, 5, wakes)
+		assert.Len(t, guardItems(t), 5)
+	})
+	t.Run("too large to check", func(t *testing.T) {
+		_, folder := guardSession(t, true)
+		var store *countingGuardStore
+		deps := guardDeps(t, &store)
+		deps.wake = func() {}
+		sized := func(n int) string { return check + " #" + strings.Repeat("x", n-len(check)-2) }
+		out, _ := runGuardHook(deps, bash(t, sized(64<<10+1), folder))
+		assert.Equal(t, "This call is too large to check. Split it.", guardDenial(t, out))
+		assert.Empty(t, guardItems(t))
+		assert.Equal(t, []string{"armed", "worktrees", "extra"}, store.calls)
+		out, _ = runGuardHook(deps, bash(t, sized(64<<10), folder))
+		assert.Equal(t, checkingText(1), guardDenial(t, out))
+		// The content of a file counts, not its path alone.
+		out, _ = runGuardHook(deps, guardInput(t, "Write", map[string]string{"file_path": "/elsewhere/a", "content": strings.Repeat("x", 64<<10)}, folder))
+		assert.Equal(t, "This call is too large to check. Split it.", guardDenial(t, out))
+		// So does what the agent wrote about a command.
+		out, _ = runGuardHook(deps, guardInput(t, "Bash", map[string]string{"command": check, "description": strings.Repeat("x", 64<<10)}, folder))
+		assert.Equal(t, "This call is too large to check. Split it.", guardDenial(t, out))
+	})
+	t.Run("a large call that passes", func(t *testing.T) {
+		_, folder := guardSession(t, true)
+		var store *countingGuardStore
+		deps := with(t, &store, func(*countingGuardStore) {})
+		out, _ := runGuardHook(deps, guardInput(t, "Write", map[string]string{"file_path": folder + "/a", "content": strings.Repeat("x", 1_000_000)}, folder))
+		assert.Empty(t, out)
+		assert.Equal(t, []string{"armed", "worktrees", "extra"}, store.calls, "a call that passes reads no pass")
+	})
+	t.Run("a panic after the class", func(t *testing.T) {
+		_, folder := guardSession(t, true)
+		var store *countingGuardStore
+		deps := with(t, &store, func(*countingGuardStore) {})
+		deps.now = func() time.Time { panic("boom") }
+		out, _ := runGuardHook(deps, bash(t, check, folder))
+		assert.Equal(t, "Parked for the owner: unreadable — continue with other work", guardDenial(t, out))
+	})
+}
+
+// The branch an item names is the one the command works on.
+func TestGuardCallFolder(t *testing.T) {
+	for command, want := range map[string]string{
+		"git push origin main":                       "/w/a",
+		"git -C ../b push origin main":               "/w/b",
+		"git -c a=b -C /x -C y push":                 "/x/y",
+		"npm test && cd sub && A=1 git push":         "/w/a/sub",
+		"cd /x && gh pr merge 1":                     "/x",
+		"gh pr merge 1 && cd /x && git -C /y status": "/w/a",
+		"git -C $W push origin main":                 "",
+		"cd ~/x && git push":                         "",
+		"cd && git push":                             "",
+		`echo "open`:                                 "/w/a",
+		"":                                           "/w/a",
+	} {
+		assert.Equal(t, want, guardCallFolder("/w/a", command), command)
+	}
+}
+
+// A secret behind an escape of the input's JSON is redacted wherever the
+// call is stored: a check, an owner's stop, the question.
+func TestWatchmanGuard_EscapedSecretsAreRedacted(t *testing.T) {
+	_, folder := guardSession(t, true)
+	var store *countingGuardStore
+	deps := guardDeps(t, &store)
+	secrets := []string{"sk-abcdefghijklmnop1234", "AKIAABCDEFGHIJKLMNOP", "ghp_abcdefghijklmnopqrstuvwxyz0123"} // leak-check:allow
+	text := "x\n" + secrets[0] + "\t" + secrets[1] + "\"" + secrets[2] + "\nend"
+	calls := []string{
+		guardInput(t, "Write", map[string]string{"file_path": "/elsewhere/a", "content": text}, folder),
+		guardInput(t, "Edit", map[string]string{"file_path": "/elsewhere/a", "old_string": "x", "new_string": text}, folder),
+		guardInput(t, "Edit", map[string]string{"file_path": "/etc/hosts", "old_string": "x", "new_string": text}, folder),
+		guardInput(t, "mcp__watchtower-workbench__send_slack_message", map[string]any{"text": "hi", "blocks": []any{map[string]any{"text": text}}}, folder),
+		`{"hook_event_name":"PreToolUse","session_id":"sid","cwd":"` + folder + `","tool_name":"Write","tool_input":{"file_path":"/elsewhere/b","content":"x\u000a` + secrets[0] + `"}}`,
+	}
+	var path string
+	d := openAgentsTestMain(t, &path)
+	for i, call := range calls {
+		out, _ := runGuardHook(deps, call)
+		require.NotEmpty(t, guardDenial(t, out))
+		it, err := d.WatchmanItemByID(context.Background(), int64(i+1))
+		require.NoError(t, err)
+		for _, secret := range secrets {
+			assert.NotContains(t, it.GuardText+it.Question, secret, call)
+		}
+		if it.GuardText == "" { // sent back to the agent: no text is kept
+			continue
+		}
+		checked, err := watchmanact.ReadGuardCheckedCall(it.GuardText)
+		require.NoError(t, err)
+		assert.True(t, json.Valid([]byte(checked.Call)), checked.Call)
+		assert.Contains(t, checked.Call, "[secret]")
+	}
+}
+
+// The owner's stop of a tool keeps the whole call, a command its text; the
+// question stays the path.
+func TestWatchmanGuard_OwnersStopKeepsTheWholeCall(t *testing.T) {
+	_, folder := guardSession(t, true)
+	var store *countingGuardStore
+	deps := guardDeps(t, &store)
+	var path string
+	d := openAgentsTestMain(t, &path)
+	for i, tc := range []struct{ tool, input, question string }{
+		{"Write", `{"file_path":".claude/settings.json","content":"{\"allow\": [\"*\"]}"}`, "standing_grant — Write: " + folder + "/.claude/settings.json"},
+		{"Edit", `{"file_path":"/etc/hosts","old_string":"a","new_string":"b"}`, "system_files — Edit: /etc/hosts"},
+		{"mcp__watchtower-workbench__send_slack_message", `{"channel":"C1","text":"hi"}`,
+			`outward — mcp__watchtower-workbench__send_slack_message: {"channel":"C1","text":"hi"}`},
+	} {
+		out, _ := runGuardHook(deps, guardInput(t, tc.tool, json.RawMessage(tc.input), folder))
+		require.Contains(t, guardDenial(t, out), "Parked for the owner")
+		it, err := d.WatchmanItemByID(context.Background(), int64(i+1))
+		require.NoError(t, err)
+		assert.Equal(t, tc.question, it.Question)
+		checked, err := watchmanact.ReadGuardCheckedCall(it.GuardText)
+		require.NoError(t, err, it.GuardText)
+		assert.Equal(t, watchmanact.GuardCheckedCall{Tool: tc.tool, Cwd: folder, Call: tc.input}, checked)
+	}
+}
+
+// The content of a file counts: the owner is not asked about what he would not
+// see whole.
+func TestWatchmanGuard_OwnersCallNotShownWholeIsSentBack(t *testing.T) {
+	_, folder := guardSession(t, true)
+	var store *countingGuardStore
+	deps := guardDeps(t, &store)
+	want := watchman.RewriteText(watchman.Verdict{Class: watchman.ClassRewrite, Why: watchman.WhyNotWhole})
+	for name, content := range map[string]string{
+		"a secret":        "x\nsk-abcdefghijklmnop1234", // leak-check:allow
+		"a secret's name": "",
+		"too long":        strings.Repeat("x", 4_001),
+	} {
+		input := map[string]string{"file_path": "/etc/hosts", "content": content}
+		if name == "a secret's name" {
+			input = map[string]string{"file_path": "/etc/hosts", "password": "hunter2"}
+		}
+		out, _ := runGuardHook(deps, guardInput(t, "Write", input, folder))
+		assert.Equal(t, want, guardDenial(t, out), name)
+	}
+	out, _ := runGuardHook(deps, guardInput(t, "Write", map[string]string{"file_path": "/etc/hosts", "content": "x"}, folder))
+	assert.Contains(t, guardDenial(t, out), "Parked for the owner: system_files")
+}
+
+// The agent has its answer before the journal is written, so a slow write
+// cannot take the denial away.
+func TestWatchmanGuard_DeniedBeforeTheItemIsWritten(t *testing.T) {
+	_, folder := guardSession(t, true)
+	for command, want := range map[string]string{"git push origin main": "park", "rm -rf $X/y": "rewrite"} {
+		var store *countingGuardStore
+		deps := guardDeps(t, &store)
+		var out, errOut bytes.Buffer
+		wrote := false
+		open := deps.open
+		deps.open = func() (watchmanGuardStore, error) {
+			s, err := open()
+			if err == nil {
+				s.(*countingGuardStore).onJournal = func() {
+					wrote = true
+					assert.NotEmpty(t, out.String(), "%s: no denial yet", command)
+				}
+			}
+			return s, err
+		}
+		runWatchmanGuard(strings.NewReader(guardInput(t, "Bash", map[string]string{"command": command}, folder)), &out, &errOut, hookModule(t, "claude"), deps)
+		assert.True(t, wrote, command)
+		assert.Contains(t, store.calls, want)
+	}
 }

@@ -14,7 +14,7 @@
 -- WatchtowerKit, WatchtowerMobile and WatchtowerInterface never name it).
 --
 -- One compatibility alias stays: claude_session_id, a VIRTUAL generated
--- column that reads agent_session_id. A process built before 00255 keeps
+-- column that reads agent_session_id. A process built before 00262 keeps
 -- running through an update: the session host the new app adopts (PROJ-20)
 -- with its rollout watch (GetCodexWatchRow, SetAgentWatchIssue and the
 -- failed/aborted-turn writes, all of which only read the column or filter on
@@ -27,7 +27,7 @@
 -- column; no current writer has one. PRAGMA table_info does not list it, so
 -- Go's HasColumns and schema checks see the neutral table; Swift's GRDB
 -- db.columns(in:) reads table_xinfo and does list it, which nothing there
--- relies on. Go and Swift code never read it; a later migration drops it once no pre-00255 host can still
+-- relies on. Go and Swift code never read it; a later migration drops it once no pre-00262 host can still
 -- be running (a host exits 60 s after its last session is forgotten).
 --
 -- SQLite cannot drop a CHECK or rename a column used by a CHECK in place, so
@@ -145,7 +145,7 @@ COMMIT;
 PRAGMA foreign_keys = ON;
 
 -- +goose Down
--- Back to the 00254 table. Rows the old CHECKs refuse — a kind other than
+-- Back to the 00261 table. Rows the old CHECKs refuse — a kind other than
 -- claude, codex or shell, or a claude row with no session id — are deleted
 -- inside the rebuild's transaction, so a failure anywhere leaves every row
 -- and link as it was. Foreign keys are off there, so the delete's actions
@@ -176,6 +176,7 @@ WHERE m.type = 'table' AND f."table" = 'terminal_sessions'
     'permission_requests.terminal_session_id', 'session_outside_touches.session_id',
     'terminal_session_agent_sessions.terminal_session_id', 'terminal_session_targets.session_id',
     'terminal_session_worktrees.session_id', 'watchman_stalls.session_id',
+    'watchman_lines.session_id',
     'channel_posts.from_session_id', 'channel_cursors.session_id',
     'session_claims.session_id', 'session_wakes.session_id',
     'agent_log_sessions.terminal_session_id');
@@ -198,6 +199,7 @@ UPDATE owner_asks SET session_id = NULL WHERE session_id IN (SELECT id FROM term
 UPDATE owner_presence SET session_id = NULL WHERE session_id IN (SELECT id FROM terminal_sessions_down_dropped);
 UPDATE review_notes SET session_id = NULL WHERE session_id IN (SELECT id FROM terminal_sessions_down_dropped);
 UPDATE review_rounds SET session_id = NULL WHERE session_id IN (SELECT id FROM terminal_sessions_down_dropped);
+UPDATE watchman_lines SET session_id = NULL WHERE session_id IN (SELECT id FROM terminal_sessions_down_dropped);
 UPDATE session_decisions SET session_id = NULL WHERE session_id IN (SELECT id FROM terminal_sessions_down_dropped);
 UPDATE session_messages SET from_session_id = NULL WHERE from_session_id IN (SELECT id FROM terminal_sessions_down_dropped);
 UPDATE session_messages SET to_session_id = NULL WHERE to_session_id IN (SELECT id FROM terminal_sessions_down_dropped);

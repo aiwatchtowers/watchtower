@@ -11,17 +11,17 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// coachNeutralPrev is the goose version before 00258_coach_destination_neutral.
-const coachNeutralPrev = 257
+// coachNeutralPrev is the goose version before 00265_coach_destination_neutral.
+const coachNeutralPrev = 264
 
 // coachLegacyNames is every destination value the old CHECK allowed.
 var coachLegacyNames = []string{"session", "procedure", "chat", "prompt_addition", "pack_overlay", "repo_workflow",
 	"claude_settings_allow", "claude_md_user", "claude_skill_user", "codex_skill_user", "codex_agents_md_user",
 	"codex_rules_allow", "repo_claude_md", "repo_agents_md", "repo_claude_skill", "repo_codex_skill"}
 
-// seedCoachV257 writes one proposal per old destination value (ids 1..16,
+// seedCoachV264 writes one proposal per old destination value (ids 1..16,
 // proposal 2 reverting proposal 1) and a prompt addition pointing at the last.
-func seedCoachV257(t *testing.T, raw *sql.DB) {
+func seedCoachV264(t *testing.T, raw *sql.DB) {
 	t.Helper()
 	for i, d := range coachLegacyNames {
 		var reverts any
@@ -72,10 +72,10 @@ func coachDumpOldRows(t *testing.T, raw *sql.DB) []string {
 	return out
 }
 
-func TestMigration00258_CoachDestinationNeutral(t *testing.T) {
+func TestMigration00265_CoachDestinationNeutral(t *testing.T) {
 	t.Parallel()
 	raw := openRawDBAtVersion(t, coachNeutralPrev)
-	seedCoachV257(t, raw)
+	seedCoachV264(t, raw)
 	before := coachDumpOldRows(t, raw)
 
 	applyNextMigration(t, raw)
@@ -111,16 +111,16 @@ func TestMigration00258_CoachDestinationNeutral(t *testing.T) {
 
 // The rename fails after the copy and the drop (a planted view names the
 // old table): Open returns the error, coach_proposals and every row are as
-// before, and once the plant is gone the restart runs 00258 to the end and
+// before, and once the plant is gone the restart runs 00265 to the end and
 // the Go readers see the old names.
-func TestMigration00258_FailsWhole(t *testing.T) {
+func TestMigration00265_FailsWhole(t *testing.T) {
 	t.Parallel()
 	path := filepath.Join(t.TempDir(), "w.db")
 	raw, err := sql.Open("sqlite3", path)
 	require.NoError(t, err)
 	raw.SetMaxOpenConns(1)
 	require.NoError(t, gooseUpTo(raw, "migrations", coachNeutralPrev))
-	seedCoachV257(t, raw)
+	seedCoachV264(t, raw)
 	before := coachDumpOldRows(t, raw)
 	tcExec(t, raw, `CREATE VIEW planted AS SELECT destination FROM coach_proposals`)
 	require.NoError(t, raw.Close())
