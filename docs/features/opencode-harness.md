@@ -145,6 +145,35 @@ order by time; see [adding-a-harness.md](adding-a-harness.md), "plugin of
 ours". A background subagent keeps the session working while it runs
 (`TestOpenCodeIdleWithRunningChildStaysWorking`).
 
+**What the guard reads.** `Normalize` gives a call the name and the fields the
+hard limits know. The payloads are the captures in `testdata/l1live/`.
+
+| OpenCode | Read as |
+|---|---|
+| `shell` | `Bash` |
+| `read`, `write`, `edit` | `Read`, `Write`, `Edit` with an absolute `file_path` |
+| `glob`, `grep` | `Glob`, `Grep`; no `path` is the session's folder |
+| `patch` | `Edit`, every file of its text in `Event.Files`, both names of a move |
+| `webfetch`, `websearch`, `skill`, `todowrite`, `subagent`, `execute` | `WebFetch`, `WebSearch`, `Skill`, `TodoWrite`, `Task`, `execute` |
+| `<server>_<tool>` with `codemode: true` | `mcp__<server>__<tool>`, split after the first part that names a tracker (`harness.TrackerServer`), else at the first `_` |
+| `watchtower-workbench_<tool>` | our own server, with or without `codemode` |
+
+Everything else is unread, and an armed session has it refused: another tool,
+OpenCode's own tools inside `execute` (`opencode_*`, `automation_*`), a missing,
+repeated or non-string field, a path with a control character or outer spaces,
+a `***` line of a patch that is not known, and an MCP call from a plugin of an
+older build, which sends no `codemode`. A relative path is joined to the event's
+folder and `~/` to the user's home.
+
+The code of an `execute` call is not read; each call it makes is checked. A
+`fetch` in it fires no hook before a tool, only OpenCode's permission check, so
+the plugin's `evaluate` sends it to the guard as `execute.fetch {url, method}`
+whatever OpenCode's own answer is. A `GET` is a `WebFetch`; any other method is
+refused while armed. The refusal is thrown and the request is not sent. When
+the guard hook fails or runs past 5 s the request goes out, as any tool call
+does. The plugin knows the `execute` call by its id; set up again in the middle
+of one (`session.move`), it knows the question by its `method`.
+
 **A failed turn.** The session's own `session.execution.failed` is Claude
 Code's `StopFailure`: the row waits, marked failed, with the error's type name
 as the reason (`provider.free-limit` is stored as `free_limit`); the provider's
