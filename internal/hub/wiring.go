@@ -352,6 +352,11 @@ func (h *hubRuntime) buildWiring(o Options, st *state.Store, mode string, d *act
 	deps.SessionClosed = func(workbenchID, sessionID int64) {
 		h.sup.notifyDesktop(ControlAnswer{Event: EventSessionClosed, OK: true, WorkbenchID: workbenchID, SessionID: sessionID})
 	}
+	deps.NudgeSlices = func(kinds []string) {
+		if h.pub != nil {
+			h.pub.PublishNow(toKinds(kinds)...)
+		}
+	}
 	w.handlers = handlers.Register(d, deps)
 
 	w.lane = newStateLane(o.DB.DB, o.Clock)

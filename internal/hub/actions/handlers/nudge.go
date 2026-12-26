@@ -85,6 +85,10 @@ var NudgeTable = map[string][]slices.Kind{
 	"watchman_feedback": {slices.KindWatchmanSession},
 	// The draft answers in the echo (EchoOnlyKinds).
 	"watchman_goal_draft": {},
+	// A start with Watchman: the start's records and the hand-over's. The
+	// handler publishes them at the launch too (Deps.NudgeSlices).
+	"watchman_start":       {slices.KindWatchmanSession, "terminal_session", "workbench", "workbench_target", "session_timeline"},
+	"watchman_start_draft": {}, // EchoOnlyKinds
 }
 
 // EchoOnlyKinds are the kinds whose whole result is the applied echo's
@@ -92,7 +96,8 @@ var NudgeTable = map[string][]slices.Kind{
 // purpose, so a keystroke republishes no slice and the phone times no
 // effect for them (ActionEffectKinds.swift mirrors it with empty lists).
 // Every other kind has a non-empty nudge.
-var EchoOnlyKinds = map[string]bool{"chat_entity_search": true, "chat_skills_list": true, "watchman_goal_draft": true}
+var EchoOnlyKinds = map[string]bool{"chat_entity_search": true, "chat_skills_list": true, "watchman_goal_draft": true,
+	"watchman_start_draft": true}
 
 // chatSlices are the records a chat write changes: the conversation's feed
 // and the chat list's row.

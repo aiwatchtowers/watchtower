@@ -497,3 +497,213 @@ func TestALateEchoOfAnEarlierLinkIsRefused(t *testing.T) {
 		rw.h.d.Running.Wait()
 	})
 }
+
+// startedWork is withStartedSession's work over the port's Start: it reports
+// the session, waits for release (nil: goes on at once) and answers applied.
+func startedWork(h *Handlers, release <-chan struct{}) func(context.Context, func(int64)) actions.Outcome {
+	return func(ctx context.Context, launched func(int64)) actions.Outcome {
+		res, err := h.d.Sessions.Start(ctx, StartRequest{Workbench: 1})
+		if err != nil {
+			return failed(reasonWriteFailed, "")
+		}
+		launched(res.SessionID)
+		if release != nil {
+			<-release
+		}
+		return applied(map[string]any{"target_id": int64(7)})
+	}
+}
+
+func (le *lineEnv) startedSession(h *Handlers, r actions.Request, release <-chan struct{}) actions.Outcome {
+	return h.withStartedSession(context.Background(), r, startedWork(h, release))
+}
+
+func (le *lineEnv) watchmanStartRequest() actions.Request {
+	return le.action("watchman_start", nil, map[string]any{"workbench_id": le.wb, "brief": "Fix it"}, le.device)
+}
+
+// wantUnknownSession: o is outcome_unknown and names the session (0: it
+// names none).
+func wantUnknownSession(t *testing.T, o actions.Outcome, session int64) {
+	t.Helper()
+	id, has := o.Result["session_id"]
+	if o.Status != wire.StatusFailed || o.Reason != reasonOutcomeUnknown || has != (session != 0) || (has && id != session) {
+		t.Fatalf("outcome %+v, want outcome_unknown with session %d", o, session)
+	}
+}
+
+// restartedEcho restarts the hub as a new process and is its one late echo
+// for r.
+func (le *lineEnv) restartedEcho(r actions.Request) actions.Outcome {
+	le.t.Helper()
+	after := le.register()
+	after.d.Running.Wait()
+	got := le.echoes.of(r)
+	if len(got) != 1 {
+		le.t.Fatalf("late echoes = %+v, want one", got)
+	}
+	if n := le.runningRows(); n != 0 {
+		le.t.Fatalf("running rows = %d after the restart's echo", n)
+	}
+	return got[0]
+}
+
+func (le *lineEnv) wantOneStart() {
+	le.t.Helper()
+	if n := len(le.lp.startCalls()); n != 1 {
+		le.t.Fatalf("%d starts, want 1", n)
+	}
+}
+
+// A process that stops between the launch and the hand-over: its answer was
+// held with the session's id, and the next one's outcome_unknown keeps it.
+func TestWatchmanStart_RestartAfterHeldCarriesTheSession(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		le := startEnv(t)
+		h, release := le.register(), make(chan struct{})
+		req := le.watchmanStartRequest()
+
+		out := le.startedSession(h, req, release)
+		wantOutcome(t, out, wire.StatusHeld, "")
+		if out.Result["session_id"] != int64(42) {
+			t.Fatalf("held without its session: %+v", out)
+		}
+
+		wantUnknownSession(t, le.restartedEcho(req), 42)
+		le.wantOneStart()
+		close(release)
+		h.d.Running.Wait()
+	})
+}
+
+// The phone may never have read held: the row is stored before launched
+// returns, so a process that stops there already leaves the id behind.
+func TestWatchmanStart_RestartAnswerNeedsNoHeld(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		le := startEnv(t)
+		h := le.register()
+		req := le.watchmanStartRequest()
+
+		var after *Handlers
+		h.withStartedSession(context.Background(), req,
+			func(ctx context.Context, launched func(int64)) actions.Outcome {
+				return startedWork(h, nil)(ctx, func(id int64) {
+					launched(id)
+					after = le.register() // the next process, before any answer
+				})
+			})
+		h.d.Running.Wait()
+		after.d.Running.Wait()
+
+		got := le.echoes.of(req)
+		if len(got) != 1 || le.runningRows() != 0 {
+			t.Fatalf("late echoes = %+v, %d rows", got, le.runningRows())
+		}
+		wantUnknownSession(t, got[0], 42)
+		le.wantOneStart()
+	})
+}
+
+// A launch past the deadline: held had no id yet, the row gets it, and both
+// a restart after the launch and the work's own end name the session.
+func TestWatchmanStart_LateLaunchKeepsTheSession(t *testing.T) {
+	for name, restart := range map[string]bool{"restart": true, "same process": false} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				le := startEnv(t)
+				le.timeout = 50 * time.Millisecond
+				h, release := le.register(), make(chan struct{})
+				launch := le.lp.blockStarts()
+				req := le.watchmanStartRequest()
+				out := le.startedSession(h, req, release)
+				wantOutcome(t, out, wire.StatusHeld, "")
+				if _, has := out.Result["session_id"]; has {
+					t.Fatalf("held names a session before the launch: %+v", out)
+				}
+				close(launch)
+				synctest.Wait() // launched wrote the id; the work waits for release
+
+				if restart {
+					wantUnknownSession(t, le.restartedEcho(req), 42)
+				}
+				close(release)
+				h.d.Running.Wait()
+				if !restart {
+					got := le.echoes.of(req)
+					if len(got) != 1 || got[0].Status != wire.StatusApplied || got[0].Result["session_id"] != int64(42) {
+						t.Fatalf("late echoes = %+v", got)
+					}
+				}
+				le.wantOneStart()
+			})
+		})
+	}
+}
+
+// A process that stops during the launch knows no session.
+func TestWatchmanStart_RestartAtTheLaunchIsOutcomeUnknown(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		le := startEnv(t)
+		le.timeout = 50 * time.Millisecond
+		h := le.register()
+		launch := le.lp.blockStarts()
+		req := le.watchmanStartRequest()
+		wantOutcome(t, le.startedSession(h, req, nil), wire.StatusHeld, "")
+
+		wantUnknownSession(t, le.restartedEcho(req), 0)
+		close(launch)
+		h.d.Running.Wait()
+		le.wantOneStart()
+	})
+}
+
+// Without a late-echo writer, or when the row cannot be stored, the start
+// goes on without the early answer: its one answer is the final one, or
+// outcome_unknown with the session's id once the deadline passes.
+func TestWatchmanStart_NoLateEchoStillHandsOver(t *testing.T) {
+	breaks := map[string]func(*lineEnv){
+		"no late echo": func(le *lineEnv) { le.deps = func(d *Deps) { d.LateEcho = nil } },
+		"row not kept": func(le *lineEnv) {
+			if err := le.store.WithTx(context.Background(), func(tx *sql.Tx) error {
+				_, err := tx.Exec(`CREATE TRIGGER no_row BEFORE INSERT ON running_actions BEGIN SELECT RAISE(ABORT, 'no row'); END`)
+				return err
+			}); err != nil {
+				le.t.Fatal(err)
+			}
+		},
+	}
+	for name, breakIt := range breaks {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				le := startEnv(t)
+				le.timeout = 50 * time.Millisecond
+				breakIt(le)
+				h := le.register()
+
+				out := le.startedSession(h, le.watchmanStartRequest(), nil)
+				wantOutcome(t, out, wire.StatusApplied, "")
+				if out.Result["session_id"] != int64(42) || out.Result["target_id"] != int64(7) {
+					t.Fatalf("outcome %+v", out)
+				}
+				le.wantOneStart()
+
+				// The deadline passes with the id known: the work goes on.
+				release, ended := make(chan struct{}), false
+				late := h.withStartedSession(context.Background(), le.watchmanStartRequest(),
+					func(ctx context.Context, launched func(int64)) actions.Outcome {
+						defer func() { ended = true }()
+						return startedWork(h, release)(ctx, launched)
+					})
+				wantUnknownSession(t, late, 42)
+				if late.Message != startTimeoutMessage {
+					t.Fatalf("message %q", late.Message)
+				}
+				close(release)
+				synctest.Wait()
+				if !ended || le.runningRows() != 0 {
+					t.Fatalf("work ended %v, %d rows", ended, le.runningRows())
+				}
+			})
+		})
+	}
+}

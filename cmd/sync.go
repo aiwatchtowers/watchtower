@@ -1805,6 +1805,12 @@ func phoneWatchmanDeps(cfg *config.Config, database *db.DB, logger *log.Logger) 
 			}
 			return watchmangoal.Draft(ctx, daemonTerminalTitleGenerator(cfg), prompts.New(database, nil), src)
 		},
+		// The owner tapped Start with Watchman: not a background call either.
+		DraftFrom: func(ctx context.Context, src watchmangoal.DraftSource) (string, []string, error) {
+			ctx, cancel := context.WithTimeout(aiconsent.WithOwnerStarted(ctx), watchmanDraftTimeout)
+			defer cancel()
+			return watchmangoal.Draft(ctx, daemonTerminalTitleGenerator(cfg), prompts.New(database, nil), src)
+		},
 		WakeLearner: func() {
 			if err := wakeWatchman(cfg); err != nil {
 				logger.Printf("hub: Watchman's learning waits for the next cycle: %v", err)
