@@ -310,6 +310,8 @@ func (c *Client) SetReadFolder(folder string)
 - Modify: `cmd/transport_wiring.go` (`specReviewReadFolder`), `cmd/workbench_spec_review.go` (comments), `cmd/ai.go` (the refusal that names the providers), `cmd/generator.go` only if a test shows a gap
 - Test: `cmd/workbench_spec_review_test.go`, `cmd/ai_read_folder_test.go`
 
+"The provider that is ready" in the tests below is OpenCode, or Copilot when OpenCode waits. Tests take it from the registry by its `folder_tools` capability where they can, so T7 and T9 only add a row.
+
 **Interfaces:**
 - Consumes: `caps.ReadFolderFolderTools`; `llmclient.Options{ReadFolder, NoMCP, Model, MaxTurns}`; the module's `NewAgentClient`.
 - Produces: `func specReviewModuleClient(cfg *config.Config, model, folder string) (ai.Provider, func(), error)`.
@@ -319,10 +321,10 @@ func (c *Client) SetReadFolder(folder string)
 | Test | Asserts |
 |---|---|
 | `TestSpecReviewModuleClient` | table over every provider whose capability is `folder_tools`: the module gets the folder, `NoMCP`, the model and `MaxTurns` = `specreview.MaxTurns` (40); the cleanup function runs, also after an error |
-| `TestSpecReview01_RunWritesOnlyItsRow`, `TestSpecReviewCLIAgent_EmptyFolderRefused` | extended with the provider that is ready (OpenCode, or Copilot when OpenCode waits); their existing assertions stay |
+| `TestSpecReview01_RunWritesOnlyItsRow`, `TestSpecReviewCLIAgent_EmptyFolderRefused` | extended with the provider that is ready; their existing assertions stay |
 | `TestSpecReview_ToolsStoppedMarksFailed` | a reviewer whose tool server died marks the run failed, never done |
-| `TestAIQuery_ReadFolderToolsChatRoutedToFolderToolsDropsTheTools` | a turn with `--tools chat` and a folder, moved to OpenCode: folder and read-only server mounted, no chat tools, the note of `toolsDroppedNote` shown once |
-| `TestAIQueryReadFolder_FolderToolsRefusesToolsChat` | direct `--tools chat` with a folder on OpenCode: usage error, no process started |
+| `TestAIQuery_ReadFolderToolsChatRoutedToFolderToolsDropsTheTools` | a turn with `--tools chat` and a folder, moved to the provider that is ready: folder and read-only server mounted, no chat tools, the note of `toolsDroppedNote` shown once |
+| `TestAIQueryReadFolder_FolderToolsRefusesToolsChat` | direct `--tools chat` with a folder, for every provider whose capability is `folder_tools`: usage error, no process started |
 | `TestAIQuery_ReadFolderWithoutFileToolsIsRefused` | only the names in the expected text change; Ollama is still refused with no model call |
 
 - [ ] **Step 2: Run, expect failures:** `go test ./cmd -run 'SpecReview|ReadFolder'`
@@ -388,7 +390,7 @@ func (c *Client) SetReadFolder(folder string)
 
 - [ ] Whole-branch review by a Claude reviewer and `codex-review` on the same range; findings handled together until both have none that block.
 - [ ] Merge `feature/harness-modules` into the branch, then run every job of `.github/workflows/*.yml` once by its own command: `make test`, `make test-swift`, `make lint-all`, the race shards, the Linux build, Guide Check, Deck Plugin, Leak Check, the code index jobs, and `make mobile-test` (`agent_capabilities.json` is a Kit resource). Independent jobs run at the same time only as far as the machine carries it. Red = no merge; a job that cannot run here is named in the report.
-- [ ] Merge the whole branch locally into `feature/harness-modules`. #3712 stays open for T9.
+- [ ] Merge the whole branch locally into `feature/harness-modules`. #3712 stays open for T9 and for a CLI that still waits.
 
 ---
 
@@ -406,7 +408,7 @@ func (c *Client) SetReadFolder(folder string)
 - [ ] **Step 2: Write the failing tests** `TestAgyFolder_OneServerEntry`, `TestAgyFolder_ToolsMustLiveToTheEnd`, `TestAgyFolder_FirstFailureWins` (as in T4), and `TestAgyFolder_GuardPassesOnlyOurTools`: the three tools pass `ownCall`, agy's own file tools and an unknown server are still refused. Run `go test ./internal/harness/agy -run Folder`, expect failures.
 - [ ] **Step 3: Implement as in T4 step 3;** switch the row only when agy's turn cap is wired (`TurnCap: "counted"`), because the reviewer needs it. Remove the gap, regenerate, add agy to the expected rows and to T5's provider tables.
 - [ ] **Step 4: Run, expect PASS:** `go test ./internal/harness/agy ./internal/harness/acpkit ./internal/transporttest ./internal/providers/...`, `go test ./cmd -run 'SpecReview|ReadFolder'`, and T4 step 5's Swift commands; `make lint-diff`.
-- [ ] **Step 5: Live run** as in T8 with `agy`, the same outcomes; add agy to the notes and guide pages of T8. Commit: `feat(agy): folder turns through Watchtower's own tools`. The branch merges with agy's own gate; then #3712 is done.
+- [ ] **Step 5: Live run** as in T8 with `agy`, the same outcomes; add agy to the notes and guide pages of T8. Commit: `feat(agy): folder turns through Watchtower's own tools`. The branch merges with agy's own gate; then #3712 is done, provided OpenCode and Copilot are both switched on in the umbrella. If one of them still waits, #3712 stays open with that harness's task until its own merge.
 
 ---
 
