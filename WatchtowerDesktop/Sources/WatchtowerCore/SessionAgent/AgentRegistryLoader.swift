@@ -15,7 +15,8 @@ import WatchtowerInterface
 /// agent changed in Settings or on the command line arrives; one load runs
 /// at a time. A CLI answer replaces the snapshot at once on the main actor
 /// (`AgentRegistry.replace`); its rows take only the keys they lack from the
-/// bundled row of the same id.
+/// bundled row of the same id (`caps.unguarded` excepted: without it the
+/// agent reads as unguarded).
 ///
 /// Every load, CLI or bundled, hands the connector-call tool names
 /// (`tool_classes` → `connector_call`) to the Inbox rows and the chat cards;
