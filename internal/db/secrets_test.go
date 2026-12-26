@@ -396,6 +396,58 @@ func TestSecretSignInAgainAfterALostKey(t *testing.T) {
 	requireSignInAgain(t, err)
 }
 
+// A Mac's folder where there is no Keychain. Its key never loads here: beside
+// a plaintext database that is "sign in again" and the next sign-in works;
+// an encrypted one does not open at all, which is not key loss.
+func TestSecretInAMacFolderWithoutAKeychain(t *testing.T) {
+	kc := dbkeytest.NewFakeKeychain("test.group")
+	for _, pendingOnly := range []bool{false, true} {
+		t.Run(fmt.Sprintf("plaintext, pending only %v", pendingOnly), func(t *testing.T) {
+			dir, _ := secretWorkspace(t)
+			mac := testSecretBackend(dbkey.NewStore(kc))
+			mustPut(t, mac, dir, secretstore.SlackToken, 1, secretSample)
+			mustPut(t, mac, dir, secretstore.JiraToken, 2, secretSample)
+			if pendingOnly {
+				if err := os.Rename(filepath.Join(dir, dbkey.SidecarFile), filepath.Join(dir, dbkey.PendingFile)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			b := testSecretBackend(dbkey.NewStore(nil))
+			_, _, err := b.Get(dir, secretstore.SlackToken, 1)
+			requireSignInAgain(t, err)
+			_, _, err = b.Get(dir, secretstore.JiraToken, 2)
+			requireSignInAgain(t, err)
+			mustPut(t, b, dir, secretstore.SlackToken, 1, secretSample2)
+			if got, _, err := b.Get(dir, secretstore.SlackToken, 1); err != nil || string(got) != secretSample2 {
+				t.Fatalf("Get after a new sign-in = %q, %v", got, err)
+			}
+			_, _, err = b.Get(dir, secretstore.JiraToken, 2)
+			requireSignInAgain(t, err)
+		})
+	}
+	t.Run("encrypted", func(t *testing.T) {
+		dir := t.TempDir()
+		key, err := dbkey.NewStore(kc).ForNew(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		encryptedFixture(t, filepath.Join(dir, mainDBFile), key)
+		b := testSecretBackend(dbkey.NewStore(nil))
+		_, _, err = b.Get(dir, secretstore.SlackToken, 1)
+		requireUnavailable(t, err)
+		_, err = b.Put(dir, secretstore.SlackToken, 1, []byte(secretSample), time.Time{})
+		requireUnavailable(t, err)
+	})
+	// An unentitled Mac build: the signed app there may still load the key.
+	t.Run("plaintext, no entitlement", func(t *testing.T) {
+		dir, _ := secretWorkspace(t)
+		mustPut(t, testSecretBackend(dbkey.NewStore(kc)), dir, secretstore.SlackToken, 1, secretSample)
+		b := testSecretBackend(dbkey.NewStore(dbkeytest.NoEntitlement()))
+		_, _, err := b.Get(dir, secretstore.SlackToken, 1)
+		requireUnavailable(t, err)
+	})
+}
+
 // The table inside an encrypted database, with the installed key source.
 func TestSecretInAnEncryptedDatabase(t *testing.T) {
 	dir := t.TempDir()

@@ -179,8 +179,8 @@ func TestCapability(t *testing.T) {
 	if k, err := newDevStore().Capability(); err != nil || k != dbkey.KindDev {
 		t.Fatalf("dev Capability = %q, %v", k, err)
 	}
-	if _, err := dbkey.NewStore(nil).Capability(); !errors.Is(err, dbkey.ErrUnsupported) {
-		t.Fatalf("nil Capability = %v, want ErrUnsupported", err)
+	if k, err := dbkey.NewStore(nil).Capability(); err != nil || k != dbkey.KindDev {
+		t.Fatalf("nil Capability = %q, %v", k, err)
 	}
 	s, f := newMacStore(t)
 	f.Fail("AccessGroup", &dbkey.OSStatusError{Op: "AccessGroup", Status: -34018})
@@ -292,15 +292,120 @@ func TestForNew_DevWithoutEntitlement(t *testing.T) {
 	}
 }
 
-func TestForNew_NoKeychainPlaintext(t *testing.T) {
+func TestForNewWithoutAKeychainMakesADevKey(t *testing.T) {
 	dir := t.TempDir()
-	key, err := dbkey.NewStore(nil).ForNew(dir)
-	if key != nil || err != nil {
-		t.Fatalf("ForNew = %x, %v; want nil, nil", key, err)
+	s := dbkey.NewStore(nil)
+	key, err := s.ForNew(dir)
+	if err != nil || len(key) != dbkey.KeyLen {
+		t.Fatalf("ForNew = %d bytes, %v; want a key", len(key), err)
 	}
-	entries, err := os.ReadDir(dir)
-	if err != nil || len(entries) != 0 {
-		t.Fatalf("dir holds %v (%v), want nothing", entries, err)
+	checkMode(t, dir, dbkey.DevKeyFile)
+	if sc, err := dbkey.ReadSidecar(dir); err != nil || sc.Kind != dbkey.KindDev {
+		t.Fatalf("sidecar = %+v, %v; want kind dev", sc, err)
+	}
+	for name, again := range map[string]*dbkey.Store{"same store": s, "new store": dbkey.NewStore(nil)} {
+		if got, err := again.ForNew(dir); err != nil || !bytes.Equal(got, key) {
+			t.Errorf("%s: a second ForNew = %v; want the same key", name, err)
+		}
+	}
+}
+
+// A folder that came from a Mac to a platform with no Keychain. Its key can
+// never load there: with no encrypted database that is a lost key; beside an
+// encrypted one it stays the unentitled build's refusal and no file changes.
+func TestForNewOnLinuxReplacesAMacSidecar(t *testing.T) {
+	macFile := string(sidecarJSON(t, testKeyID, dbkey.KindMac))
+	folders := map[string]map[string]string{
+		"sidecar": {dbkey.SidecarFile: macFile, dbkey.RecoveryFile: "recovery"},
+		// An encryption stopped on the Mac.
+		"pending only":        {dbkey.PendingFile: macFile},
+		"sidecar and pending": {dbkey.SidecarFile: macFile, dbkey.PendingFile: macFile},
+	}
+	for name, files := range folders {
+		t.Run(name+", plaintext database", func(t *testing.T) {
+			dir := t.TempDir()
+			for file, data := range files {
+				writeFile(t, dir, file, []byte(data))
+			}
+			writeFile(t, dir, "watchtower.db", plaintextPage)
+			s := dbkey.NewStore(nil)
+			s.SetNow(func() time.Time { return fixedNow })
+			before := dirFiles(t, dir)
+			if _, err := s.Existing(dir); err == nil {
+				t.Fatal("Existing gave a key")
+			}
+			if after := dirFiles(t, dir); !maps.Equal(before, after) {
+				t.Fatalf("a read changed the folder: %q -> %q", before, after)
+			}
+			key, err := s.ForNew(dir)
+			if err != nil || len(key) != dbkey.KeyLen {
+				t.Fatalf("ForNew = %d bytes, %v; want a new key", len(key), err)
+			}
+			after := dirFiles(t, dir)
+			for file, data := range files {
+				if file == dbkey.PendingFile {
+					continue
+				}
+				if got := after[file+".stale-"+fixedStamp]; got != data {
+					t.Errorf("%s set aside = %q, want %q", file, got, data)
+				}
+			}
+			if exists(t, dir, dbkey.PendingFile) {
+				t.Error("the Mac's pending key is still there")
+			}
+			if sc, err := dbkey.ReadSidecar(dir); err != nil || sc.Kind != dbkey.KindDev || sc.KeyID == testKeyID {
+				t.Fatalf("sidecar = %+v, %v; want a new dev key", sc, err)
+			}
+			if again, err := dbkey.NewStore(nil).Existing(dir); err != nil || !bytes.Equal(again, key) {
+				t.Fatalf("Existing = %v; want the new key", err)
+			}
+		})
+		for _, encrypted := range []string{"watchtower.db", "agentlog.db"} {
+			t.Run(name+", encrypted "+encrypted, func(t *testing.T) {
+				dir := t.TempDir()
+				for file, data := range files {
+					writeFile(t, dir, file, []byte(data))
+				}
+				writeFile(t, dir, "watchtower.db", plaintextPage)
+				writeFile(t, dir, encrypted, encryptedPage)
+				before := dirFiles(t, dir)
+				s := dbkey.NewStore(nil)
+				ask := map[string]func(string) ([]byte, error){"ForNew": s.ForNew}
+				if encrypted == "watchtower.db" {
+					ask["Existing"] = s.Existing
+				}
+				for what, fn := range ask {
+					_, err := fn(dir)
+					if !errors.Is(err, dbkey.ErrOtherPlatform) || !errors.Is(err, dbkey.ErrNoEntitlement) ||
+						errors.Is(err, dbkey.ErrKeyMissing) {
+						t.Errorf("%s = %v, want ErrOtherPlatform and no ErrKeyMissing", what, err)
+					}
+				}
+				if after := dirFiles(t, dir); !maps.Equal(before, after) {
+					t.Fatalf("dir changed: %q -> %q", before, after)
+				}
+			})
+		}
+	}
+}
+
+// An unentitled Mac build beside a Mac's key still reports the plain
+// ErrNoEntitlement and changes no file: the signed app there can load it.
+func TestForNewWithoutTheEntitlementKeepsAMacKey(t *testing.T) {
+	for _, file := range []string{dbkey.SidecarFile, dbkey.PendingFile} {
+		t.Run(file, func(t *testing.T) {
+			dir := t.TempDir()
+			writeFile(t, dir, file, sidecarJSON(t, testKeyID, dbkey.KindMac))
+			writeFile(t, dir, "watchtower.db", plaintextPage)
+			before := dirFiles(t, dir)
+			_, err := newDevStore().ForNew(dir)
+			if !errors.Is(err, dbkey.ErrNoEntitlement) || errors.Is(err, dbkey.ErrOtherPlatform) {
+				t.Errorf("ForNew = %v, want the plain ErrNoEntitlement", err)
+			}
+			if after := dirFiles(t, dir); !maps.Equal(before, after) {
+				t.Fatalf("dir changed: %q -> %q", before, after)
+			}
+		})
 	}
 }
 

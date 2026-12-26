@@ -313,6 +313,15 @@ func (s *Store) recoverySource(dir string) ([]byte, Sidecar, error) {
 	case sc.Kind == KindDev:
 		return nil, Sidecar{}, fmt.Errorf("%w: a development key moves with the folder", ErrRecoveryNotNeeded)
 	}
+	// A key beside a plaintext database seals the sign-ins only: the phrase
+	// would open nothing the folder does not already show.
+	state, err := dbfile.Classify(filepath.Join(dir, mainDatabaseFile))
+	if err != nil {
+		return nil, Sidecar{}, err
+	}
+	if state == dbfile.Plaintext {
+		return nil, Sidecar{}, ErrRecoveryPlaintext
+	}
 	key, err := s.keyFor(dir, sc)
 	if err != nil {
 		return nil, Sidecar{}, err

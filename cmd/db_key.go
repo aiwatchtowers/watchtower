@@ -209,8 +209,14 @@ func (r dbKeyReport) text() string {
 	return b.String()
 }
 
+// databaseLine starts from watchtower.db's own state: a key beside a
+// plaintext database seals the sign-ins only.
 func (r dbKeyReport) databaseLine() string {
 	switch {
+	case r.files["watchtower.db"] == dbfile.Plaintext.String() && r.status.Kind != "none":
+		return "not encrypted, sign-ins are sealed"
+	case r.files["watchtower.db"] == dbfile.Plaintext.String():
+		return "not encrypted"
 	case r.status.Kind == string(dbkey.KindMac):
 		return "encrypted, key bound to this Mac"
 	case r.status.Kind == string(dbkey.KindDev):
@@ -220,10 +226,8 @@ func (r dbKeyReport) databaseLine() string {
 	case r.encrypted:
 		// A sidecar that cannot be read: Status knows no kind.
 		return "encrypted, its key file (dbkey.json) can't be read"
-	case r.status.Keychain == "unsupported":
-		return "not encrypted (this platform has no keychain)"
 	}
-	return "not encrypted (created before encryption)"
+	return "not encrypted"
 }
 
 // keyLine is the key id's first four characters (it is a name, but the text

@@ -74,6 +74,43 @@ func assertNewWorkspacePlaintext(t *testing.T, ks db.KeySource) {
 	}
 }
 
+// assertNewWorkspaceDevKey opens a new workspace's two databases on a store
+// with no Keychain and checks both are encrypted with a key file.
+func assertNewWorkspaceDevKey(t *testing.T, kc dbkey.Keychain) {
+	t.Helper()
+	installKeySource(t, dbkey.NewStore(kc))
+	dir := filepath.Join(t.TempDir(), "ws")
+	mainPath := filepath.Join(dir, "watchtower.db")
+	db.LeaveTestFileUnseeded(mainPath)
+	for range 2 { // the second time as the next process: a new store
+		d, err := db.Open(mainPath)
+		if err != nil {
+			t.Fatalf("db.Open: %v", err)
+		}
+		if !d.Keyed() {
+			t.Error("Keyed() = false")
+		}
+		_ = d.Close()
+		a, err := agentlogdb.Open(agentlogdb.PathFor(mainPath))
+		if err != nil {
+			t.Fatalf("agentlogdb.Open: %v", err)
+		}
+		_ = a.Close()
+		installKeySource(t, dbkey.NewStore(kc))
+	}
+	for _, name := range []string{"watchtower.db", "agentlog.db"} {
+		if s, err := dbfile.Classify(filepath.Join(dir, name)); err != nil || s != dbfile.Encrypted {
+			t.Errorf("%s: (%v, %v), want encrypted", name, s, err)
+		}
+	}
+	if sc, err := dbkey.ReadSidecar(dir); err != nil || sc.Kind != dbkey.KindDev {
+		t.Errorf("sidecar = %+v, %v; want kind dev", sc, err)
+	}
+	if info, err := os.Stat(filepath.Join(dir, dbkey.DevKeyFile)); err != nil || info.Mode().Perm() != 0o600 {
+		t.Errorf("%s: %v, %v; want mode 0600", dbkey.DevKeyFile, info, err)
+	}
+}
+
 // databaseFile: one of the two databases, their WAL/SHM, the migration
 // lock Open has always left beside each, or the lock-metrics sink Open points
 // at the workspace (its dblock.jsonl, rotation and lock files appear only
@@ -103,13 +140,14 @@ var testDBKey = append(make([]byte, sqlcipher.KeyLen-1), 0x01)
 // ErrNoEntitlement under ks.
 func assertMacSidecarRefused(t *testing.T, ks db.KeySource) {
 	t.Helper()
-	installKeySource(t, ks)
+	installKeySource(t, nil) // the export's source is plaintext
 	plain := filepath.Join(t.TempDir(), "watchtower.db")
 	p, err := db.Open(plain)
 	if err != nil {
 		t.Fatal(err)
 	}
 	_ = p.Close()
+	installKeySource(t, ks)
 	dir := t.TempDir()
 	mainPath := filepath.Join(dir, "watchtower.db")
 	raw := sql.OpenDB(&sqlcipher.Connector{Path: plain})
@@ -138,7 +176,8 @@ func assertMacSidecarRefused(t *testing.T, ks db.KeySource) {
 	}
 }
 
-// The all-platform twin of TestOpen_NewWorkspacePlaintextOffDarwin.
+// The all-platform twin of TestOpen_NewWorkspaceEncryptedOffDarwin, and a key
+// source that gives no key.
 func TestOpen_NewWorkspacePlaintextNilKeyFromSource(t *testing.T) {
 	t.Run("nil key", func(t *testing.T) {
 		src := &nilKeySource{}
@@ -152,7 +191,7 @@ func TestOpen_NewWorkspacePlaintextNilKeyFromSource(t *testing.T) {
 	})
 	// A store with no Keychain is what SystemKeychain gives off darwin.
 	t.Run("store without a keychain", func(t *testing.T) {
-		assertNewWorkspacePlaintext(t, dbkey.NewStore(nil))
+		assertNewWorkspaceDevKey(t, nil)
 	})
 	t.Run("mac sidecar refused without a keychain", func(t *testing.T) {
 		assertMacSidecarRefused(t, dbkey.NewStore(nil))

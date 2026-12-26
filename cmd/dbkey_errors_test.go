@@ -105,6 +105,33 @@ func TestExplainKeyError_EachSentinel(t *testing.T) {
 	}
 }
 
+// TestForNewOnLinuxReplacesAMacSidecar_NoEntitlementSentence: a Mac's
+// encrypted folder where there is no Keychain. The command answers
+// no_entitlement and its sentence, which offers neither the recovery phrase
+// nor Start Fresh, as an unentitled Mac build does.
+func TestForNewOnLinuxReplacesAMacSidecar_NoEntitlementSentence(t *testing.T) {
+	for _, pendingOnly := range []bool{false, true} {
+		t.Run(fmt.Sprintf("pending only %v", pendingOnly), func(t *testing.T) {
+			w := newKeyWorkspace(t)
+			w.macWorkspace(t)
+			if pendingOnly {
+				require.NoError(t, os.Rename(filepath.Join(w.dir, dbkey.SidecarFile), filepath.Join(w.dir, dbkey.PendingFile)))
+			}
+			linux := dbkey.NewStore(nil)
+			withTestKeyStore(t, linux)
+			_, forNew := linux.ForNew(w.dir)
+			_, open := db.OpenExisting(w.dbPath, 0)
+			for what, err := range map[string]error{"ForNew": forNew, "open": open} {
+				require.Error(t, err, what)
+				ke, ok := classifyKeyError(fmt.Errorf("opening database: %w", err))
+				require.True(t, ok, what)
+				assert.Equal(t, "no_entitlement", ke.code, what)
+				assert.Equal(t, keySentenceNoEntitlement, ke.msg, what)
+			}
+		})
+	}
+}
+
 // TestPrintFinalError_KeyErrorSentence: the root's error printer shows a key
 // failure as its sentence alone, in a terminal and in the detached daemon
 // (whose stderr is daemon.log); other errors print as before.

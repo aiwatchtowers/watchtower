@@ -7,7 +7,6 @@ import (
 
 	"watchtower/internal/db"
 	"watchtower/internal/dbfile"
-	"watchtower/internal/dbkey"
 )
 
 // Check is the outcome of CheckDir, printed by `db encrypt --check --json`.
@@ -25,7 +24,8 @@ type Check struct {
 	FreeDiskBytes  int64 `json:"free_disk_bytes"`
 	NeedsDiskBytes int64 `json:"needs_disk_bytes"`
 	DiskOK         bool  `json:"disk_ok"`
-	// Skipped: "no_keychain", "gave_up" or "restored" (then Due is false).
+	// Skipped: "gave_up" or "restored" (then Due is false); older versions
+	// also answered "no_keychain".
 	Skipped  string `json:"skipped"`
 	Failures int    `json:"failures"`
 	// Swapped: some file is encrypted beside its plaintext original (a
@@ -129,11 +129,7 @@ func CheckDir(dir string, opts Options) (Check, error) {
 			if opts.Store == nil {
 				return c, errors.New("dbencrypt: no key store")
 			}
-			switch kind, err := opts.Store.Capability(); {
-			case errors.Is(err, dbkey.ErrUnsupported) || (err == nil && kind != dbkey.KindMac):
-				c.Skipped = "no_keychain"
-				return c, nil
-			case err != nil:
+			if _, err := opts.Store.Capability(); err != nil {
 				return c, err
 			}
 		}

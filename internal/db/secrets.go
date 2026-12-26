@@ -73,6 +73,11 @@ func (b *secretBackend) get(dir string, k secretstore.Kind, id int64) ([]byte, t
 		return nil, time.Time{}, err
 	}
 	key, err := b.key(dir, KeySource.Existing)
+	if errors.Is(err, dbkey.ErrOtherPlatform) {
+		// A Mac's key here seals rows only: the database itself opened without
+		// it, so it is lost and the next save replaces it.
+		err = fmt.Errorf("%w: %w", errUnsealed, err)
+	}
 	if err != nil {
 		return nil, time.Time{}, err
 	}
@@ -276,7 +281,8 @@ var (
 
 // secretError puts err in exactly one of secretstore's two classes; "there
 // is no sign-in" keeps its fs.ErrNotExist and gets none. The key is gone only
-// on dbkey's two key-loss errors.
+// on dbkey's two key-loss errors, and on a Mac's key where there is no
+// Keychain once the database opened without it (get marks that errUnsealed).
 func secretError(doing string, k secretstore.Kind, id int64, err error) error {
 	class := secretstore.ErrUnavailable
 	switch {

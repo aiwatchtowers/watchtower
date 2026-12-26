@@ -105,12 +105,12 @@ func TestCheckDir_Fields(t *testing.T) {
 		}
 	})
 	for name, kc := range map[string]dbkey.Keychain{"no entitlement": dbkeytest.NoEntitlement(), "unsupported": nil} {
-		t.Run("no_keychain/"+name, func(t *testing.T) {
+		t.Run("a key file/"+name, func(t *testing.T) {
 			w := plainWorkspace(t)
 			w.install(dbkey.NewStore(kc))
 			c := checkReadsOnly(t, w, w.opts())
-			if c.Due || c.Skipped != "no_keychain" {
-				t.Errorf("CheckDir = %+v", c)
+			if !c.Due || c.Skipped != "" {
+				t.Errorf("CheckDir = %+v; want due", c)
 			}
 		})
 	}

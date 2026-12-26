@@ -21,11 +21,16 @@ var (
 	// sentence the CLI and the daemon show (spec §5.4).
 	ErrNoEntitlement = errors.New("This database is locked to the signed Watchtower app on this Mac. " + //nolint:staticcheck // ST1005: a user-facing sentence, shown as is
 		"Use the installed app, or point this build at its own workspace.")
+	// ErrOtherPlatform: a Mac's key on a platform with no Keychain, where it can
+	// never load. It is an ErrNoEntitlement with the same text. Beside an
+	// encrypted database it is a refusal; with none it is a lost key (lostKey).
+	ErrOtherPlatform = fmt.Errorf("%w", ErrNoEntitlement)
 	// ErrSidecarCorrupt: dbkey.json (or the dev key file) cannot be trusted.
 	ErrSidecarCorrupt = errors.New("dbkey: dbkey.json is damaged")
 	// ErrKeychain: any other Keychain failure; *OSStatusError unwraps to it.
 	ErrKeychain = errors.New("dbkey: keychain error")
-	// ErrUnsupported: this platform has no Keychain.
+	// ErrUnsupported: this platform has no Keychain. Only Status reports it: a
+	// store with no Keychain makes dev keys.
 	ErrUnsupported = errors.New("dbkey: no keychain on this platform")
 	// ErrUnwrapRejected: a Keychain backend's Unwrap found the SE key, but the
 	// blob did not open under it (wrapped on another Secure Enclave, or by an
@@ -55,9 +60,13 @@ var (
 	// ErrLoadedKeyWrong: the key loads on this Mac but does not open
 	// watchtower.db, so a recovery phrase cannot help (an unlock's step 3).
 	ErrLoadedKeyWrong = errors.New("dbkey: the key on this Mac does not open the database")
-	// ErrRecoveryNotNeeded: a dev key or a plaintext database moves with the
-	// folder, so it needs no recovery phrase.
+	// ErrRecoveryNotNeeded: a dev key moves with the folder, and a plaintext
+	// database opens without a key; neither gets a recovery phrase.
 	ErrRecoveryNotNeeded = errors.New("dbkey: this database needs no recovery phrase")
+	// ErrRecoveryPlaintext is the ErrRecoveryNotNeeded of a workspace that has a
+	// Mac's key while its database is still plaintext (the key seals the
+	// sign-ins only): a phrase makes sense once the database is encrypted.
+	ErrRecoveryPlaintext = fmt.Errorf("%w: encrypt the database first", ErrRecoveryNotNeeded)
 )
 
 // OSStatusError is a Security.framework status no named error covers.

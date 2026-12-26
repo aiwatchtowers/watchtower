@@ -104,7 +104,7 @@ func TestDBKeyStatus_TextAndJSON(t *testing.T) {
 				return dbkey.NewStore(dbkeytest.NewFakeKeychain(keyTestGroup))
 			},
 			kind: "none",
-			lines: []string{"Database: not encrypted (created before encryption)",
+			lines: []string{"Database: not encrypted",
 				"Files: watchtower.db plaintext · agentlog.db absent", "Keychain: available"},
 			files:    map[string]string{"watchtower.db": "plaintext", "agentlog.db": "absent"},
 			keychain: "ok",
@@ -116,7 +116,7 @@ func TestDBKeyStatus_TextAndJSON(t *testing.T) {
 				return dbkey.NewStore(nil)
 			},
 			kind: "none",
-			lines: []string{"Database: not encrypted (this platform has no keychain)",
+			lines: []string{"Database: not encrypted",
 				"Files: watchtower.db plaintext · agentlog.db absent", "Keychain: not available on this platform"},
 			files:    map[string]string{"watchtower.db": "plaintext", "agentlog.db": "absent"},
 			keychain: "unsupported",
