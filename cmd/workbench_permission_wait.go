@@ -50,9 +50,12 @@ const (
 	permissionMacDenyOutput = `{"hookSpecificOutput":{"hookEventName":"PermissionRequest","decision":{"behavior":"deny","message":"Denied by the owner at the Mac."}}}`
 	// permissionDeniedByWatchman is the agent's text for a twin's deny (spec
 	// 2026-11-16-watchman-design, verbatim).
+	// It is for a deny that waits for the owner; permissionSentBackPrefix opens
+	// the one of a request sent back to the agent.
 	permissionDeniedByWatchman   = "Watchman (the owner's twin) denied this — the owner decides it in the morning; continue with other work"
 	permissionWatchmanDenyOutput = `{"hookSpecificOutput":{"hookEventName":"PermissionRequest","decision":{"behavior":"deny","message":"` +
 		permissionDeniedByWatchman + `"}}}`
+	permissionSentBackPrefix = "Denied. Do not wait for the owner's decision. "
 )
 
 // permissionDecidedByMac is the `decided_by` the Desktop's Workchat writes.
@@ -265,7 +268,7 @@ func checkPermissionRequest(stderr io.Writer, database *db.DB, id, workbenchID i
 		case req.DecidedBy.Valid && req.DecidedBy.String == permissionDecidedByMac:
 			return permissionMacDenyOutput, true, nil
 		case req.DecidedBy.Valid && req.DecidedBy.String == askanswer.ByWatchman:
-			return permissionWatchmanDenyOutput, true, nil
+			return watchmanDenyOutput(stderr, database, id), true, nil
 		}
 		return permissionDenyOutput, true, nil
 	case db.PermissionPending:
@@ -304,6 +307,26 @@ func checkPermissionRequest(stderr io.Writer, database *db.DB, id, workbenchID i
 		}
 	}
 	return "", true, err
+}
+
+// watchmanDenyOutput is the decision printed for request id that Watchman
+// denied (PROJ-21): of a request sent back to the agent, what to do instead;
+// else, and when that cannot be read, that the owner decides. The item's
+// outcome is written in the deny's own transaction, so it is there to read.
+func watchmanDenyOutput(stderr io.Writer, database *db.DB, id int64) string {
+	it, err := database.WatchmanItemByRef("permission", id, "permission")
+	if err != nil {
+		fmt.Fprintf(stderr, "watchtower: reading why Watchman denied permission request %d: %s\n", id, hookErrorText(err))
+		return permissionWatchmanDenyOutput
+	}
+	if it == nil || !db.WatchmanSentBack(*it) || it.Rationale == "" {
+		return permissionWatchmanDenyOutput
+	}
+	message, err := json.Marshal(permissionSentBackPrefix + it.Rationale)
+	if err != nil {
+		return permissionWatchmanDenyOutput
+	}
+	return `{"hookSpecificOutput":{"hookEventName":"PermissionRequest","decision":{"behavior":"deny","message":` + string(message) + `}}}`
 }
 
 // beforePermissionClose runs just before checkPermissionRequest closes a
