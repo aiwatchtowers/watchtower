@@ -265,3 +265,30 @@ func TestPermissionRequestNilLivenessIsUnsettled(t *testing.T) {
 		t.Fatalf("work alerts with nil liveness: %v", got)
 	}
 }
+
+// #3700: a terminal dialog is never published — no phone can answer it — and
+// expires like any request once its session is gone or it is a day old.
+func TestPermissionRequestATerminalDialogIsNotPublishedAndExpires(t *testing.T) {
+	d := openDB(t)
+	wb := seedWorkbench(t, d, "acme")
+	live := seedSession(t, d, wb, "claude")
+	gone := seedSession(t, d, wb, "claude")
+	open := insertRequest(t, d, reqSeed{session: live, workbench: wb})
+	orphan := insertRequest(t, d, reqSeed{session: gone, workbench: wb})
+	old := insertRequest(t, d, reqSeed{session: live, workbench: wb, age: PermissionMaxAge + time.Second})
+	if _, err := d.Exec(`UPDATE permission_requests SET terminal_call_id = 'toolu_' || id`); err != nil {
+		t.Fatal(err)
+	}
+	lv := livenessOf(true, live)
+	if got := readOnly(t, d, lv); len(got) != 0 {
+		t.Fatalf("published %v", got)
+	}
+	if n := expire(t, d, lv); n != 2 {
+		t.Fatalf("expired %d, want 2", n)
+	}
+	for id, want := range map[int64]string{open: "pending", orphan: "expired", old: "expired"} {
+		if got := requestStatus(t, d, id); got != want {
+			t.Errorf("request %d: %s, want %s", id, got, want)
+		}
+	}
+}

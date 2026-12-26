@@ -180,13 +180,31 @@ func (w sessionStartWrites) apply(database *db.DB, rowID, workbenchID int64, ses
 	if !w.moveID && !w.markRun && !w.clearState {
 		return nil
 	}
+	return errors.Join(closeEndedDialogs(database, rowID), w.write(database, rowID, workbenchID, sessionID))
+}
+
+// closeEndedDialogs closes the terminal dialogs (#3700) of the run or
+// conversation that ended, before the id moves: a hook of theirs that starts
+// later is foreign or older than the run mark, and opens nothing. A failure
+// never costs the id move; the read keeps the common case off the lock.
+func closeEndedDialogs(database *db.DB, rowID int64) error {
+	open, err := database.HasTerminalDialog(rowID)
+	if err != nil || !open {
+		return err
+	}
+	return hookLockWait{}.write(database, func() error { return database.CloseTerminalDialogs(rowID, hookNow()) })
+}
+
+// write is apply's writes.
+func (w sessionStartWrites) write(database *db.DB, rowID, workbenchID int64, sessionID string) error {
 	if w.moveID {
 		// The state hooks' longer wait with one retry (board #988, ask
 		// #525): a lost move leaves the row on the old conversation, and
 		// every later hook of the new one is dropped as foreign. Bounded by
 		// stateHookBudget: with the 1 s input wait, the mark's or clear's
 		// 1 s and the channel registration's 1 s (registerRouteWait), at
-		// most ~7.5 s of waiting before the brief prints, inside the hook's
+		// most ~7.5 s of waiting before the brief prints (1 s more when a
+		// terminal dialog was open, closeEndedDialogs), inside the hook's
 		// 10 s timeout. A Codex hook registers no channel (codex-run's relay
 		// does), and spends that 1 s on the route thread's wait instead.
 		move := stateHookLockWait.until(lockNow().Add(stateHookBudget))

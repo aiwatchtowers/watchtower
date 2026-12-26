@@ -1,0 +1,334 @@
+package cmd
+
+import (
+	"bytes"
+	"errors"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"watchtower/internal/db"
+)
+
+const (
+	accessTool      = "mcp__computer-use__request_access"
+	fullControlTool = "mcp__computer-use__request_full_control"
+)
+
+// dialogFixture is a claude row in a folder with the state hooks, working on
+// a prompt since second 1. The state hook's pause runs during (nil: nothing)
+// instead of waiting; pauses keeps what it was asked to wait.
+type dialogFixture struct {
+	t          *testing.T
+	database   *db.DB
+	pid, row   int64
+	base       time.Time
+	at         func(int)
+	transcript string
+	during     func()
+	pauses     []time.Duration
+}
+
+func newDialogFixture(t *testing.T) *dialogFixture {
+	t.Helper()
+	f := &dialogFixture{t: t}
+	f.database, f.pid, f.row = stopStateFixture(t, "open")
+	t.Setenv(terminalSessionEnv, strconv.FormatInt(f.row, 10))
+	f.base, f.at = hookClock(t)
+	f.transcript = writeTranscript(t, transcriptPrompt("go"))
+	orig := terminalDialogPause
+	terminalDialogPause = func(d time.Duration) {
+		f.pauses = append(f.pauses, d)
+		if run := f.during; run != nil {
+			f.during = nil
+			run()
+		}
+	}
+	t.Cleanup(func() { terminalDialogPause = orig })
+	f.hook(1, statePayload("UserPromptSubmit", briefLaunchID, ""))
+	return f
+}
+
+// hook runs the state hook on payload at second sec; it reports nothing.
+func (f *dialogFixture) hook(sec int, payload string) {
+	f.t.Helper()
+	require.Empty(f.t, f.hookErr(sec, payload))
+}
+
+func (f *dialogFixture) hookErr(sec int, payload string) string {
+	f.t.Helper()
+	f.at(sec)
+	var stderr bytes.Buffer
+	runSessionStateHook(strings.NewReader(payload), &stderr, strconv.FormatInt(f.pid, 10))
+	return stderr.String()
+}
+
+func (f *dialogFixture) stop(sec int) {
+	f.t.Helper()
+	hookStep(f.t, f.database, f.pid, f.row, f.at, sec, stopPayload(f.transcript))
+}
+
+// dialogPayload is a tool hook's input of a computer-use dialog call.
+func (f *dialogFixture) dialogPayload(event, tool, id, agentID string) string {
+	p := strings.Replace(toolEventPayload(event, id, f.transcript, agentID), `"tool_name":"Bash"`, `"tool_name":"`+tool+`"`, 1)
+	return strings.Replace(p, `{"command":"ls"}`, `{"apps":["Notes"],"reason":"to read a note"}`, 1)
+}
+
+func interruptedCall(payload string) string {
+	return strings.TrimSuffix(payload, "}") + `,"is_interrupt":true}`
+}
+
+func (f *dialogFixture) open(sec int, id string) {
+	f.t.Helper()
+	f.hook(sec, f.dialogPayload("PreToolUse", accessTool, id, ""))
+}
+
+// status is the status of call id's row, "" when it has none.
+func (f *dialogFixture) status(id string) string {
+	f.t.Helper()
+	var s string
+	require.NoError(f.t, f.database.QueryRow(`SELECT COALESCE((SELECT status FROM permission_requests
+		WHERE terminal_session_id = ? AND terminal_call_id = ?), '')`, f.row, id).Scan(&s))
+	return s
+}
+
+func (f *dialogFixture) state() string {
+	f.t.Helper()
+	return storedAgentState(f.t, f.database, f.row)
+}
+
+func (f *dialogFixture) requireOpen(ids ...string) {
+	f.t.Helper()
+	require.Equal(f.t, agentStateApproval, f.state())
+	for _, id := range ids {
+		require.Equal(f.t, db.PermissionPending, f.status(id), id)
+	}
+}
+
+// #3700: the start of either computer-use dialog call records the request at
+// once (lines are held) and Needs approval only after the delay, stamped with
+// the call's start.
+func TestTerminalDialog_ApprovalAfterTheDelay(t *testing.T) {
+	for _, tool := range []string{accessTool, fullControlTool} {
+		f := newDialogFixture(t)
+		f.during = func() {
+			assert.Equal(t, agentStateWorking, f.state(), "no flash before the delay")
+			assert.Equal(t, db.PermissionPending, f.status("toolu_D"))
+		}
+		f.hook(2, f.dialogPayload("PreToolUse", tool, "toolu_D", ""))
+
+		assert.Equal(t, []time.Duration{3 * time.Second}, f.pauses)
+		f.requireOpen("toolu_D")
+		s, err := f.database.GetTerminalSession(f.row)
+		require.NoError(t, err)
+		assert.Equal(t, f.base.Add(2*time.Second).UTC().Truncate(time.Millisecond), s.AgentStateAt.UTC())
+		var name, summary string
+		require.NoError(t, f.database.QueryRow(`SELECT tool_name, summary FROM permission_requests`).Scan(&name, &summary))
+		assert.Equal(t, tool, name)
+		assert.Contains(t, summary, "Notes")
+	}
+}
+
+func TestTerminalDialog_OtherToolsOpenNothing(t *testing.T) {
+	f := newDialogFixture(t)
+	f.hook(2, f.dialogPayload("PreToolUse", "mcp__computer-use__screenshot", "toolu_D", ""))
+	f.hook(3, toolEventPayload("PreToolUse", "toolu_B", f.transcript, ""))
+	assert.Empty(t, f.pauses)
+	assert.Zero(t, permissionRequestCount(t, f.database))
+	assert.Equal(t, agentStateWorking, f.state())
+}
+
+// A call that returns within the delay (granted before, app not found) never
+// shows Needs approval.
+func TestTerminalDialog_QuickReturnNeverShows(t *testing.T) {
+	for _, event := range []string{"PostToolUse", "PostToolUseFailure"} {
+		f := newDialogFixture(t)
+		f.during = func() { f.hook(3, f.dialogPayload(event, accessTool, "toolu_D", "")) }
+		f.open(2, "toolu_D")
+		assert.Equal(t, agentStateWorking, f.state(), event)
+		assert.Equal(t, db.PermissionAnsweredOnMac, f.status("toolu_D"), event)
+	}
+}
+
+// The hooks are async: the result's may run before the start's.
+func TestTerminalDialog_ResultBeforeItsStartOpensNothing(t *testing.T) {
+	f := newDialogFixture(t)
+	f.hook(3, f.dialogPayload("PostToolUse", accessTool, "toolu_D", ""))
+	f.open(2, "toolu_D")
+	assert.Empty(t, f.pauses)
+	assert.Equal(t, agentStateWorking, f.state())
+	assert.Equal(t, db.PermissionAnsweredOnMac, f.status("toolu_D"))
+}
+
+// Another parallel tool's result or a subagent's event leaves the open dialog;
+// its own result (granted, denied or timed out) ends it.
+func TestTerminalDialog_OnlyItsOwnResultClears(t *testing.T) {
+	for _, own := range []string{"PostToolUse", "PostToolUseFailure"} {
+		t.Run(own, func(t *testing.T) {
+			f := newDialogFixture(t)
+			f.open(2, "toolu_D")
+			f.hook(6, toolEventPayload("PostToolUse", "toolu_B", f.transcript, ""))
+			f.hook(7, toolEventPayload("PostToolUseFailure", "toolu_C", f.transcript, ""))
+			f.hook(8, toolEventPayload("PreToolUse", "toolu_E", f.transcript, ""))
+			f.hook(9, toolEventPayload("PostToolUse", "toolu_S", f.transcript, "agent-1"))
+			f.hook(10, interruptedCall(toolEventPayload("PostToolUseFailure", "toolu_S2", f.transcript, "agent-1")))
+			f.requireOpen("toolu_D")
+
+			f.hook(300, f.dialogPayload(own, accessTool, "toolu_D", ""))
+			assert.Equal(t, agentStateWorking, f.state())
+			assert.Equal(t, db.PermissionAnsweredOnMac, f.status("toolu_D"))
+		})
+	}
+}
+
+// A parallel tool that ends inside the delay does not keep the dialog from
+// showing.
+func TestTerminalDialog_ParallelResultInsideTheDelay(t *testing.T) {
+	f := newDialogFixture(t)
+	f.during = func() { f.hook(4, toolEventPayload("PostToolUse", "toolu_B", f.transcript, "")) }
+	f.open(2, "toolu_D")
+	f.requireOpen("toolu_D")
+}
+
+func TestTerminalDialog_TwoDialogsEachHold(t *testing.T) {
+	f := newDialogFixture(t)
+	f.open(2, "toolu_D")
+	f.hook(3, f.dialogPayload("PreToolUse", fullControlTool, "toolu_F", ""))
+	f.hook(8, f.dialogPayload("PostToolUse", accessTool, "toolu_D", ""))
+	f.requireOpen("toolu_F")
+	f.hook(9, f.dialogPayload("PostToolUse", fullControlTool, "toolu_F", ""))
+	assert.Equal(t, agentStateWorking, f.state())
+}
+
+// An ordinary prompt beside the dialog neither closes it nor is left pending
+// once its tool ran: the permission-wait hook would wait on it for a day.
+func TestTerminalDialog_OrdinaryPromptBesideIt(t *testing.T) {
+	f := newDialogFixture(t)
+	f.open(2, "toolu_D")
+	id, err := f.database.OpenPermissionRequest(f.row, f.pid, briefLaunchID, "Bash", "ls", false,
+		f.base.Add(6*time.Second), db.AgentOrder{})
+	require.NoError(t, err)
+	f.requireOpen("toolu_D")
+	stateAt := func() time.Time {
+		s, err := f.database.GetTerminalSession(f.row)
+		require.NoError(t, err)
+		return s.AgentStateAt.UTC()
+	}
+	assert.Equal(t, f.base.Add(6*time.Second).UTC().Truncate(time.Millisecond), stateAt(), "the card reads the new prompt")
+
+	f.hook(7, toolEventPayload("PostToolUse", "toolu_B", f.transcript, ""))
+	f.requireOpen("toolu_D")
+	assert.Equal(t, db.PermissionAnsweredOnMac, permissionStatus(t, f.database, id))
+	assert.Equal(t, f.base.Add(7*time.Second).UTC().Truncate(time.Millisecond), stateAt(), "the card reads the dialog again")
+}
+
+// Everything that ends the turn closes the dialog: no result may ever come
+// after an Esc.
+func TestTerminalDialog_TheTurnsEndClears(t *testing.T) {
+	for name, tc := range map[string]struct {
+		end   func(f *dialogFixture, sec int)
+		state string
+	}{
+		"Stop": {func(f *dialogFixture, sec int) { f.stop(sec) }, agentStateWaiting},
+		"StopFailure": {func(f *dialogFixture, sec int) {
+			f.hook(sec, statePayload("StopFailure", briefLaunchID, ""))
+		}, agentStateWaiting},
+		"prompt": {func(f *dialogFixture, sec int) {
+			f.hook(sec, statePayload("UserPromptSubmit", briefLaunchID, ""))
+		}, agentStateWorking},
+		"idle notice": {func(f *dialogFixture, sec int) {
+			f.hook(sec, statePayload("Notification", briefLaunchID, "idle_prompt"))
+		}, agentStateWaiting},
+		"interrupted parallel tool": {func(f *dialogFixture, sec int) {
+			f.hookErr(sec, interruptedCall(toolEventPayload("PostToolUseFailure", "toolu_B", f.transcript, "")))
+		}, agentStateWaiting},
+		"interrupted own call": {func(f *dialogFixture, sec int) {
+			f.hookErr(sec, interruptedCall(f.dialogPayload("PostToolUseFailure", accessTool, "toolu_D", "")))
+		}, agentStateWaiting},
+		"resume": {func(f *dialogFixture, sec int) {
+			f.at(sec)
+			runBriefHook(f.t, f.pid, `{"session_id":"`+briefLaunchID+`","source":"resume","hook_event_name":"SessionStart"}`)
+		}, ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newDialogFixture(t)
+			f.open(2, "toolu_D")
+			f.requireOpen("toolu_D")
+			tc.end(f, 60)
+			assert.Equal(t, tc.state, f.state())
+			assert.Equal(t, db.PermissionAnsweredOnMac, f.status("toolu_D"))
+		})
+		t.Run(name+" inside the delay", func(t *testing.T) {
+			f := newDialogFixture(t)
+			f.during = func() { tc.end(f, 4) }
+			f.open(2, "toolu_D")
+			assert.Equal(t, tc.state, f.state())
+			assert.Equal(t, db.PermissionAnsweredOnMac, f.status("toolu_D"))
+		})
+	}
+}
+
+// A start's hook that runs after its turn ended opens nothing.
+func TestTerminalDialog_LateStartOfAnEndedTurn(t *testing.T) {
+	f := newDialogFixture(t)
+	appendTranscript(t, f.transcript, transcriptToolUse("toolu_D"), transcriptReply("done"))
+	f.stop(5)
+	f.open(2, "toolu_D")
+	f.open(6, "toolu_D") // the hook's process itself started late
+	assert.Empty(t, f.pauses)
+	assert.Equal(t, agentStateWaiting, f.state())
+	assert.Empty(t, f.status("toolu_D"))
+}
+
+// A subagent's dialog is on the same screen: it opens and ends the same way.
+func TestTerminalDialog_InsideASubagent(t *testing.T) {
+	f := newDialogFixture(t)
+	f.hook(2, f.dialogPayload("PreToolUse", accessTool, "toolu_D", "agent-1"))
+	f.requireOpen("toolu_D")
+	f.hook(6, f.dialogPayload("PostToolUse", accessTool, "toolu_D", "agent-1"))
+	assert.Equal(t, agentStateWorking, f.state())
+
+	f.hook(7, f.dialogPayload("PreToolUse", accessTool, "toolu_E", "agent-1"))
+	f.requireOpen("toolu_E")
+	f.hook(11, interruptedCall(f.dialogPayload("PostToolUseFailure", accessTool, "toolu_E", "agent-1")))
+	assert.Equal(t, db.PermissionAnsweredOnMac, f.status("toolu_E"))
+	assert.Equal(t, agentStateWorking, f.state(), "the main agent works on")
+}
+
+// A nested claude that inherited the row's variable moves nothing.
+func TestTerminalDialog_ForeignConversation(t *testing.T) {
+	f := newDialogFixture(t)
+	other := strings.Replace(f.dialogPayload("PreToolUse", accessTool, "toolu_D", ""), briefLaunchID,
+		"99999999-0000-4000-8000-000000000001", 1)
+	f.hook(2, other)
+	assert.Empty(t, f.pauses)
+	assert.Zero(t, permissionRequestCount(t, f.database))
+	assert.Equal(t, agentStateWorking, f.state())
+}
+
+// The approval write lost midway (a busy database, a killed hook): one stderr
+// line; the request stays, so lines are still held, and the call's result ends
+// it.
+func TestTerminalDialog_LostApprovalWrite(t *testing.T) {
+	f := newDialogFixture(t)
+	orig := setTerminalAgentState
+	t.Cleanup(func() { setTerminalAgentState = orig })
+	f.during = func() {
+		setTerminalAgentState = func(*db.DB, int64, int64, string, string, time.Time, string, *db.AgentFailure, bool,
+			db.AgentOrder) (bool, error) {
+			return false, errors.New("disk I/O error")
+		}
+	}
+	errOut := f.hookErr(2, f.dialogPayload("PreToolUse", accessTool, "toolu_D", ""))
+	assert.Equal(t, 1, strings.Count(errOut, "\n"), errOut)
+	assert.Contains(t, errOut, "disk I/O error")
+	assert.Equal(t, db.PermissionPending, f.status("toolu_D"))
+	setTerminalAgentState = orig
+	f.hook(9, f.dialogPayload("PostToolUse", accessTool, "toolu_D", ""))
+	assert.Equal(t, db.PermissionAnsweredOnMac, f.status("toolu_D"))
+	assert.Equal(t, agentStateWorking, f.state())
+}

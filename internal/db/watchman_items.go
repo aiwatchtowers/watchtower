@@ -506,7 +506,7 @@ func (db *DB) watchmanMissedWaitPoints(session int64) ([]WatchmanItem, error) {
 		UNION ALL
 		SELECT 'permission', r.id, r.workbench_id, 0, '', r.tool_name, r.summary
 		FROM permission_requests r
-		WHERE r.terminal_session_id = ? AND r.status = 'pending'
+		WHERE r.terminal_session_id = ? AND r.status = 'pending' AND r.terminal_call_id = ''
 		  AND NOT EXISTS (SELECT 1 FROM watchman_items w WHERE w.ref_kind = 'permission' AND w.ref_id = r.id)
 		ORDER BY 1, 2`, session, session)
 	if err != nil {

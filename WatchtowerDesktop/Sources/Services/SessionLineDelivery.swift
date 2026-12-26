@@ -237,7 +237,7 @@ final class SessionLineDelivery {
     /// check, the fresh reads, and the held lines tried again on each of its
     /// reads and changes that no delivery made itself (the app's wiring).
     func follow(_ agentStates: SessionAgentStateCenter?) {
-        needsApproval = { [weak agentStates] id in agentStates?.statuses[id]?.state.kind == .needsApproval }
+        needsApproval = { [weak agentStates] id in agentStates?.statuses[id]?.promptUp == true }
         hasHookState = { [weak agentStates] id in agentStates?.statuses[id]?.hooksReported == true }
         // A failed read (or no states at all) vouches for nothing: no Return.
         refreshStates = { [weak agentStates] in await agentStates?.poll() ?? false }

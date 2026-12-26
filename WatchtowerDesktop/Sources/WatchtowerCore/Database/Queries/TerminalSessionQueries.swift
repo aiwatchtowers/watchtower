@@ -269,6 +269,12 @@ package enum TerminalSessionQueries {
             (SELECT COUNT(*) FROM session_messages m WHERE m.to_session_id = s.id AND m.state = 'delivered'
              AND m.reason = '\(SessionMessage.typedNotSubmitted)' AND m.prompt_cleared_at IS NULL)
             """ : "0"
+        // Migration 00255 (#3700); a call's dialog is over once its row is closed.
+        let hasDialogs = try db.columns(in: "permission_requests").contains { $0.name == "terminal_call_id" }
+        let dialog = hasDialogs ? """
+            EXISTS(SELECT 1 FROM permission_requests r WHERE r.terminal_session_id = s.id
+             AND r.status = 'pending' AND r.terminal_call_id <> '')
+            """ : "0"
         let open = OwnerAskQueries.notInSpecLoop("a")
         return try SessionAgentStateRow.fetchAll(
             db,
@@ -279,7 +285,7 @@ package enum TerminalSessionQueries {
                        s.chat_question, s.chat_question_at,
                        \(cwdAt) AS agent_cwd_at, \(watchIssue) AS agent_watch_issue,
                        \(parent) AS parent_session_id,
-                       \(inPrompt) AS prompt_messages,
+                       \(inPrompt) AS prompt_messages, \(dialog) AS terminal_dialog,
                        (SELECT COUNT(*) FROM owner_asks a WHERE a.session_id = s.id AND a.status = 'open' AND \(open)) AS open_asks,
                        (SELECT MIN(a.id) FROM owner_asks a WHERE a.session_id = s.id AND a.status = 'open' AND \(open))
                            AS oldest_open_ask_id,

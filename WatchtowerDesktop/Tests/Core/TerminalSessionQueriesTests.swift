@@ -952,4 +952,34 @@ final class TerminalSessionQueriesTests: XCTestCase {
             XCTAssertEqual(try TerminalSessionQueries.fetchAgentStates(db, liveIDs: []).first?.openReviewAsks, 1)
         }
     }
+
+    // MARK: - Terminal dialogs (#3700)
+
+    /// Only a pending request of a terminal-only call marks the row; a
+    /// database without the column reads none. The status keeps it for a
+    /// live session alone.
+    func testFetchAgentStatesReadsATerminalDialog() throws {
+        let queue = try TestDatabase.create()
+        try queue.write { db in
+            let project = try TestDatabase.insertWorkbench(db, name: "acme")
+            let id = try TerminalSessionQueries.create(db, claude(project, "Asking")).id
+            func dialog() throws -> Bool { try XCTUnwrap(TerminalSessionQueries.fetchAgentStates(db, liveIDs: []).first).terminalDialog }
+            try db.execute(sql: """
+                INSERT INTO permission_requests (terminal_session_id, workbench_id, tool_name, status, created_at)
+                VALUES (?, ?, 'Bash', 'pending', '2026-12-26T10:00:00.000Z')
+                """, arguments: [id, project])
+            XCTAssertFalse(try dialog(), "an ordinary prompt")
+            try db.execute(sql: "UPDATE permission_requests SET terminal_call_id = 'toolu_D'")
+            XCTAssertTrue(try dialog())
+            let rows = try TerminalSessionQueries.fetchAgentStates(db, liveIDs: [])
+            XCTAssertEqual(SessionAgentStatus.resolve(rows, liveIDs: [id], startedAt: [:], now: Date())[id]?.promptUp, true)
+            XCTAssertEqual(SessionAgentStatus.resolve(rows, liveIDs: [], startedAt: [:], now: Date())[id]?.promptUp, false)
+            try db.execute(sql: "UPDATE permission_requests SET status = 'expired'")
+            XCTAssertFalse(try dialog(), "closed")
+            try db.execute(sql: "UPDATE permission_requests SET status = 'pending'")
+            try db.execute(sql: "DROP INDEX idx_permission_requests_terminal_call")
+            try db.execute(sql: "ALTER TABLE permission_requests DROP COLUMN terminal_call_id")
+            XCTAssertFalse(try dialog(), "a database without the column")
+        }
+    }
 }

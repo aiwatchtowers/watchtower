@@ -738,3 +738,22 @@ func TestBothKindsAreClaimedBeforeTheirHandler(t *testing.T) {
 		}
 	}
 }
+
+// #3700: a terminal dialog's request takes no answer from a phone that sends
+// one anyway, neither Allow nor Deny.
+func TestATerminalDialogCannotBeAnswered(t *testing.T) {
+	p := newPermEnv(t)
+	sid := p.liveSession("claude")
+	rid := p.permRequest(sid, reqOpt{})
+	if _, err := p.db.Exec(`UPDATE permission_requests SET terminal_call_id = 'toolu_D' WHERE id = ?`, rid); err != nil {
+		t.Fatal(err)
+	}
+	for _, behavior := range []string{"allow", "deny"} {
+		got := p.answer(sid, rid, behavior)
+		wantOutcome(t, got, wire.StatusFailed, reasonAnswerOnMac)
+		wantMessage(t, got, terminalDialogMessage)
+	}
+	if got := p.rowStatus(rid); got != "pending" {
+		t.Fatalf("status = %q, want pending", got)
+	}
+}

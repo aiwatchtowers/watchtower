@@ -537,3 +537,19 @@ func TestTwin_PermissionHeredocBodyParks(t *testing.T) {
 		t.Fatal("Decide ran on a hidden shape")
 	}
 }
+
+// #3700: only the terminal answers a terminal dialog: an item for one is
+// dropped undecided.
+func TestTwin_PermissionTerminalDialogDropsItem(t *testing.T) {
+	e := newTwinEnv(t)
+	reqID, itemID := e.permission("mcp__computer-use__request_access", `{"apps":["Notes"]}`, false)
+	_, err := e.db.Exec(`UPDATE permission_requests SET terminal_call_id = 'toolu_D' WHERE id = ?`, reqID)
+	e.must(err)
+	e.run()
+	var n int
+	e.must(e.db.QueryRow(`SELECT COUNT(*) FROM watchman_items WHERE id = ?`, itemID).Scan(&n))
+	if n != 0 || e.decideCalls() != 0 {
+		t.Fatalf("the item stayed (%d) or was decided (%d)", n, e.decideCalls())
+	}
+	e.wantPermission(reqID, db.PermissionPending, "")
+}

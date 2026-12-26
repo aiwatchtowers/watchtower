@@ -83,6 +83,11 @@ package struct SessionAgentStateRow: Decodable, FetchableRecord, Equatable, Send
     /// its prompt (`typed_not_submitted`, `prompt_cleared_at` NULL; spec
     /// 2026-11-18 §6.6); 0 for a database without them.
     package var promptMessages: Int
+    /// A pending `permission_requests` row of a call that may be drawing a
+    /// dialog of its own in the terminal (migration 00255, #3700): lines
+    /// wait from the call's start, before the state says approval. False for
+    /// a database without the column.
+    package var terminalDialog: Bool
 
     package init(
         id: Int64,
@@ -109,8 +114,10 @@ package struct SessionAgentStateRow: Decodable, FetchableRecord, Equatable, Send
         agentWatchIssue: String? = nil,
         specReviewRound: Int = 0,
         parentSessionID: Int64? = nil,
-        promptMessages: Int = 0
+        promptMessages: Int = 0,
+        terminalDialog: Bool = false
     ) {
+        self.terminalDialog = terminalDialog
         self.parentSessionID = parentSessionID
         self.promptMessages = promptMessages
         self.id = id
@@ -170,6 +177,7 @@ package struct SessionAgentStateRow: Decodable, FetchableRecord, Equatable, Send
         case specReviewRound = "spec_review_round"
         case parentSessionID = "parent_session_id"
         case promptMessages = "prompt_messages"
+        case terminalDialog = "terminal_dialog"
     }
 }
 
@@ -200,6 +208,12 @@ package struct SessionAgentStatus: Equatable, Sendable {
     /// An agent's message may still sit typed in the session's prompt
     /// (spec 2026-11-18 §6.6): the row and the pane say so.
     package let messageInPrompt: Bool
+    /// A call of this live session may be drawing a dialog of its own in
+    /// the terminal (`SessionAgentStateRow.terminalDialog`, #3700).
+    package let terminalDialog: Bool
+    /// Nothing may be typed: a permission prompt is on screen, or a dialog
+    /// of a terminal-only call may be (Go `sessionstate.DialogUp`).
+    package var promptUp: Bool { state.kind == .needsApproval || terminalDialog }
 
     package init(
         sessionID: Int64,
@@ -211,8 +225,10 @@ package struct SessionAgentStatus: Equatable, Sendable {
         runMarked: Bool = false,
         finishSummary: String = "",
         finishedAt: String? = nil,
-        messageInPrompt: Bool = false
+        messageInPrompt: Bool = false,
+        terminalDialog: Bool = false
     ) {
+        self.terminalDialog = terminalDialog
         self.messageInPrompt = messageInPrompt
         self.sessionID = sessionID
         self.workbenchID = workbenchID
@@ -340,7 +356,7 @@ package struct SessionAgentStatus: Equatable, Sendable {
     /// running, or finished/waiting on an ask/ready to check over a turn
     /// end) — where a hand-off may press Return.
     package var isAtPrompt: Bool {
-        guard state.live, at != nil else { return false }
+        guard state.live, at != nil, !terminalDialog else { return false }
         switch state.kind {
         case .stopped, .failed, .finished, .waitingOnAsk, .readyToCheck, .background, .specReview,
              .subSessionsWorking: return true
@@ -417,7 +433,8 @@ package struct SessionAgentStatus: Equatable, Sendable {
                 runMarked: marked,
                 finishSummary: row.finishSummary,
                 finishedAt: row.finishedAt,
-                messageInPrompt: row.promptMessages > 0
+                messageInPrompt: row.promptMessages > 0,
+                terminalDialog: live && row.terminalDialog
             )
         }
         return result

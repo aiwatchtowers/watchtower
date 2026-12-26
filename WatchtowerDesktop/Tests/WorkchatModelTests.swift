@@ -193,10 +193,11 @@ final class WorkchatModelTests: XCTestCase {
         return session.id
     }
 
-    private func setState(_ sessionID: Int64, _ kind: SessionSwitcherPresentation.State.Kind) {
+    private func setState(_ sessionID: Int64, _ kind: SessionSwitcherPresentation.State.Kind, terminalDialog: Bool = false) {
         statuses[sessionID] = SessionAgentStatus(
             sessionID: sessionID, workbenchID: workbenchID, workbenchName: "acme", title: "Ship it",
-            state: .init(kind: kind, live: true), at: SessionAgentStatus.formatStamp(clock.now)
+            state: .init(kind: kind, live: true), at: SessionAgentStatus.formatStamp(clock.now),
+            terminalDialog: terminalDialog
         )
     }
 
@@ -1520,6 +1521,62 @@ final class WorkchatModelTests: XCTestCase {
 
         await model.refreshPermission()
 
+        XCTAssertNil(model.permission)
+    }
+
+    /// #3700: a line sent while a terminal dialog may be open waits, though
+    /// the state still says working, and goes once the call ended.
+    func testSendUnderATerminalDialogQueuesThenGoes() async throws {
+        let session = try await liveSession()
+        setState(session, .working, terminalDialog: true)
+        let model = try makeModel(session)
+        model.draft = "Also add the teammate fixture"
+
+        await model.send()
+
+        XCTAssertEqual(model.outgoing.first?.state, .queued)
+        XCTAssertEqual(typedText, "")
+
+        setState(session, .working)
+        await delivery.deliverHeld()
+        XCTAssertEqual(model.outgoing.first?.state, .sent)
+        XCTAssertTrue(typedText.contains("Also add the teammate fixture"))
+    }
+
+    /// The card of a terminal dialog takes no answer; it goes when the call
+    /// ends, whose read the key asks for though kind and stamp are the same.
+    func testTerminalDialogCardTakesNoAnswer() async throws {
+        let session = try await liveSession()
+        setState(session, .needsApproval, terminalDialog: true)
+        let id = try await insertRequest(session, summary: "{}")
+        let created = SessionAgentStatus.formatStamp(clock.now.addingTimeInterval(-10))
+        try await pool.write { db in
+            try db.execute(
+                sql: """
+                    UPDATE permission_requests SET terminal_call_id = 'toolu_D', created_at = ?,
+                        tool_name = 'mcp__computer-use__request_full_control' WHERE id = ?
+                    """,
+                arguments: [created, id]
+            )
+        }
+        let model = try makeModel(session)
+        await model.refreshPermission()
+        let card = try XCTUnwrap(model.permission)
+        XCTAssertTrue(card.answeredInTerminal)
+        XCTAssertFalse(WorkchatPermissionCard.showsSummary(card), "no arguments, nothing to show")
+        XCTAssertEqual(WorkchatPermissionCard.title(toolName: card.toolName), "Claude asks to take over the screen")
+
+        await model.answer(allow: true)
+        await model.answer(allow: false)
+        let stored = try await storedRequest(id)
+        XCTAssertEqual(stored.status, "pending")
+        XCTAssertEqual(model.permission, card)
+
+        let before = WorkchatModel.PermissionReadKey(statuses[session])
+        try await pool.write { db in try db.execute(sql: "UPDATE permission_requests SET status = 'answered_on_mac'") }
+        setState(session, .needsApproval)
+        XCTAssertNotEqual(before, WorkchatModel.PermissionReadKey(statuses[session]))
+        await model.refreshPermission()
         XCTAssertNil(model.permission)
     }
 

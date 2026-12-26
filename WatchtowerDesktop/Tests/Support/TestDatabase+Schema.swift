@@ -1833,7 +1833,7 @@ CREATE TABLE IF NOT EXISTS permission_requests (
   created_at          TEXT NOT NULL,
   decided_at          TEXT,
   decided_by          TEXT
-);
+, terminal_call_id TEXT NOT NULL DEFAULT '');
 CREATE TABLE IF NOT EXISTS reaction_events (
     account_id INTEGER NOT NULL,
     channel_id TEXT    NOT NULL,
@@ -3601,6 +3601,8 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_automation_runs_queued_trigger ON automati
 CREATE INDEX IF NOT EXISTS idx_automation_runs_rerun_of ON automation_runs(rerun_of);
 CREATE INDEX IF NOT EXISTS idx_automation_runs_started_at ON automation_runs(started_at);
 CREATE INDEX IF NOT EXISTS idx_notification_events_created ON notification_events(created_at, key);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_permission_requests_terminal_call
+    ON permission_requests(terminal_session_id, terminal_call_id) WHERE terminal_call_id <> '';
 CREATE INDEX IF NOT EXISTS idx_handback_log_shipped_seq ON handback_log(shipped_seq);
 CREATE INDEX IF NOT EXISTS idx_handback_log_account ON handback_log(account_source, account_id);
 CREATE INDEX IF NOT EXISTS idx_handback_log_key ON handback_log(tbl, nkey, id);

@@ -88,6 +88,26 @@ func (ev Event) InterruptedTool() bool {
 	return ev.Event == "PostToolUseFailure" && ev.IsInterrupt
 }
 
+// terminalDialogTools are the tools whose dialog Claude Code draws itself,
+// with no PermissionRequest hook (#3700): app access and "Take over the
+// screen?" of its computer-use MCP server.
+var terminalDialogTools = map[string]bool{
+	"mcp__computer-use__request_access":       true,
+	"mcp__computer-use__request_full_control": true,
+}
+
+// OpensTerminalDialog says the event is the start of a call that may draw a
+// dialog only the terminal can answer; a subagent's counts, it is on the same
+// screen. A call without an id opens nothing: nothing could close it.
+func (ev Event) OpensTerminalDialog() bool {
+	return ev.Event == "PreToolUse" && terminalDialogTools[ev.ToolName] && ev.ToolUseID != ""
+}
+
+// EndsTerminalDialog says the event is the end of such a call.
+func (ev Event) EndsTerminalDialog() bool {
+	return ev.ToolEvent() && ev.Event != "PreToolUse" && terminalDialogTools[ev.ToolName] && ev.ToolUseID != ""
+}
+
 // FailureText is a StopFailure's error type, or "" when the field is missing
 // or not a string; ok is false for every other event.
 func (ev Event) FailureText() (text string, ok bool) {

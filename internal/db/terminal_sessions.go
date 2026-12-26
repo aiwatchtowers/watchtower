@@ -594,6 +594,12 @@ type AgentOrder struct {
 	// permission dialog and says nothing about it being answered (board
 	// #988, ask #525).
 	NotOverApproval bool
+	// Dialog is the permission_requests row of the terminal dialog (#3700)
+	// this `approval` shows, 0 for every other write. The write lands only
+	// while that row is pending, whatever the stored time: it comes some
+	// seconds after the time it carries (the dialog's own), and the pending
+	// row, not the time order, says the dialog is still open.
+	Dialog int64
 	// Stop marks the sync Stop hook's write. It replaces a `working` a
 	// main-thread PostToolUse wrote whatever that write's time: no main-thread
 	// tool of a later turn runs before the Stop hook returns, so that
@@ -644,7 +650,9 @@ type AgentOrder struct {
 // newer state; order.Stop over a tool run's `working` is the one exception,
 // and keeps the later stored time), with onlyFrom set the stored state is
 // onlyFrom, with order.NotOverApproval the stored state is not `approval`,
-// and order's turn guard holds. The background agent count
+// and order's turn guard holds; a `working` that is no prompt never replaces
+// `approval` while a terminal dialog of the session is open (terminal_dialogs.go):
+// another tool's result says nothing about it. The background agent count
 // (board #411) follows the state: a `working` NULLs agent_background and
 // agent_background_at (a main turn began, or a subagent's tool result
 // outranks background); the Stop's `waiting` stores order.Background and order.Shells
@@ -745,7 +753,9 @@ func (db *DB) SetTerminalAgentState(id, workbenchID int64, sessionID, state stri
 		       OR (? = 1 AND agent_turn_end IS NOT ?)
 		       OR (? = 'approval' AND COALESCE(`+approvalTurnExpr+`, '') != ?))
 		  AND (agent_state_at IS NULL OR agent_state_at < ? OR agent_state_at NOT GLOB '`+agentStateAtGlob+`'
-		       OR (? = 1 AND agent_state = 'working' AND agent_tool_run = 1))
+		       OR (? = 1 AND agent_state = 'working' AND agent_tool_run = 1) OR ? != 0)
+		  AND (? = 0 OR `+dialogOpenSQL+` AND id = ?))
+		  AND (? != 'working' OR ? = 1 OR agent_state IS NOT 'approval' OR NOT `+dialogOpenSQL+`))
 		  AND (? = '' OR agent_state = ?)
 		  AND (? = 0 OR agent_state IS NOT 'approval')
 		  AND (? = 0 OR agent_turn_end IS ?)
@@ -758,7 +768,8 @@ func (db *DB) SetTerminalAgentState(id, workbenchID int64, sessionID, state stri
 		state, fromPrompt,
 		order.Cwd, stamp, stamp, order.Cwd, order.Cwd, stamp, stamp, stamp,
 		id, workbenchID, sessionID, state, failed, agentError,
-		state, fromPrompt, state, keepShells, background, shells, turnEnd, order.TurnEnd, state, order.ApprovalTurnID, stamp, stop, onlyFrom, onlyFrom, notOverApproval, seenTurn, order.SeenTurnEnd, expectedTurn, expectedStateAt, expectedPath, expectedTurn)
+		state, fromPrompt, state, keepShells, background, shells, turnEnd, order.TurnEnd, state, order.ApprovalTurnID, stamp, stop,
+		order.Dialog, order.Dialog, order.Dialog, state, fromPrompt, onlyFrom, onlyFrom, notOverApproval, seenTurn, order.SeenTurnEnd, expectedTurn, expectedStateAt, expectedPath, expectedTurn)
 	if err != nil {
 		return false, fmt.Errorf("setting terminal session %d agent state: %w", id, err)
 	}

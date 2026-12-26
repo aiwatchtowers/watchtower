@@ -30,7 +30,8 @@ const BusyAfterSubmit = 30 * time.Second
 // Gate is the session condition for a line right before its paste, from the
 // session's state row (RunStartedAt set for the live run) and its agent's
 // capability row: hold is "" when the line may go, HoldNeedsApproval at a
-// permission prompt, HoldAgentBusy when the agent is neither idle nor
+// permission prompt or while a terminal dialog may be up
+// (sessionstate.DialogUp), HoldAgentBusy when the agent is neither idle nor
 // working, or works and its row does not TakesLineWhileWorking (an MCP form
 // it opens mid-turn would take the line). whileBusy reports a line that goes
 // while the agent works. A line just submitted holds too (JustSubmitted).
@@ -45,7 +46,7 @@ func GateWith(row sessionstate.Row, now time.Time, caps sessionagent.Caps) (hold
 	s := sessionstate.Resolve(row, now)
 	working := sessionstate.IsWorking(s) && caps.Phone().InputWhileWorking
 	switch {
-	case sessionstate.NeedsApproval(s):
+	case sessionstate.DialogUp(row, s):
 		return HoldNeedsApproval, false
 	case !sessionstate.IsIdle(row, s) && !working:
 		return HoldAgentBusy, false
@@ -68,7 +69,7 @@ func JustSubmitted(submittedAt time.Time, row sessionstate.Row, now time.Time) b
 // run"): the Return goes only on a fresh read of a run whose hooks reported
 // and that shows no permission dialog; at a dialog the line answers it.
 func Vouch(row sessionstate.Row, s sessionstate.State, fresh bool) (fresh2, canSubmit, answersDialog bool) {
-	return fresh, fresh && sessionstate.HooksReported(row) && !sessionstate.NeedsApproval(s), sessionstate.NeedsApproval(s)
+	return fresh, fresh && sessionstate.HooksReported(row) && !sessionstate.DialogUp(row, s), sessionstate.DialogUp(row, s)
 }
 
 // Load reads the session's state row with runStarted (zero: no live run

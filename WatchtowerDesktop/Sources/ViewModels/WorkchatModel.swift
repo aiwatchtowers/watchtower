@@ -506,10 +506,14 @@ final class WorkchatModel {
     struct PermissionReadKey: Hashable {
         let kind: SessionSwitcherPresentation.State.Kind?
         let at: String?
+        /// A terminal dialog opened or ended (#3700): one that ends beside an
+        /// ordinary prompt changes neither the kind nor the stamp.
+        let terminalDialog: Bool
 
         init(_ status: SessionAgentStatus?) {
             kind = status?.state.kind
             at = status?.at
+            terminalDialog = status?.terminalDialog ?? false
         }
     }
 
@@ -537,7 +541,7 @@ final class WorkchatModel {
     /// update the phone uses. Answered elsewhere → the card leaves; an allow
     /// that may not be given here keeps the card with Deny only.
     func answer(allow: Bool) async {
-        guard let prompt = permission, !answering else { return }
+        guard let prompt = permission, !prompt.answeredInTerminal, !answering else { return }
         answering = true
         defer { answering = false }
         permissionError = nil
@@ -553,7 +557,7 @@ final class WorkchatModel {
             return
         }
         switch result {
-        case .applied, .notPending, .notFound:
+        case .applied, .notPending, .notFound, .terminalOnly:
             permission = nil
             await refreshPermission()
         case let .allowBlocked(block):

@@ -180,3 +180,23 @@ func TestLoad_StampsTheRunAndResolves(t *testing.T) {
 		t.Fatalf("Load missing = %v, want sql.ErrNoRows", err)
 	}
 }
+
+// #3700: a call that may draw a terminal dialog holds lines from its start,
+// before the state says approval, and gives them back when it ends.
+func TestGate_TerminalDialogHoldsWhileWorking(t *testing.T) {
+	r := row("claude", "working", runStart.Add(time.Minute))
+	r.TerminalDialog = true
+	if hold, _ := Gate(r, gateNow); hold != HoldNeedsApproval {
+		t.Fatalf("hold = %q", hold)
+	}
+	if _, submit, dialog := Vouch(r, sessionstate.StateWorking, true); submit || !dialog {
+		t.Fatalf("Vouch = submit %v, dialog %v", submit, dialog)
+	}
+	r.TerminalDialog = false
+	if hold, busy := Gate(r, gateNow); hold != "" || !busy {
+		t.Fatalf("released: hold = %q, busy %v", hold, busy)
+	}
+	if _, submit, _ := Vouch(r, sessionstate.StateWorking, true); !submit {
+		t.Fatal("released: no Return")
+	}
+}

@@ -71,6 +71,7 @@ var lookupByID = map[string]allowedRead{
 	"internal/db/terminal_session_worktrees.go:DB.WorkbenchSessionWorktrees":   {1, "cleanup ownership: a deleting row's worktrees are what its background cleanup removes"},
 	"internal/db/terminal_session_worktrees.go:DB.TerminalSessionActivityOf":   {1, "one row's activity by id for its own cleanup's last check: a deleting row must be seen so the quiet re-check fails closed on DeleteRequested"},
 	"internal/db/terminal_session_worktrees.go:DB.ListTerminalSessionActivity": {1, "cleanup in-use/recent-owner catches: a deleting row still protects what it holds until it goes (fail closed), except that W6 skips a deleting row whose terminal is not live (ask #1389), so it returns the flag"},
+	"internal/db/terminal_dialogs.go:insertTerminalDialog":                     {1, "one row by id in the hook's write: a deleting row's terminal may still show the dialog, and an Undo keeps the row"},
 	"internal/db/terminal_sessions.go:DB.GetTerminalSession":                   {1, "one row by id"},
 	"internal/db/terminal_sessions.go:DB.terminalBackgroundShells":             {1, "one row by id"},
 	"internal/db/terminal_sessions.go:DB.TerminalTranscriptPath":               {1, "one row by id"},

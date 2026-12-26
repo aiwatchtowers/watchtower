@@ -398,7 +398,7 @@ func (a *Answerer) deliverUnsure(ctx context.Context, line heldLine) (string, bo
 		return DeliveryNoSession, false
 	}
 	line.run, line.pinned = live.Run, true
-	if s, _, fresh := ReadState(ctx, a.d.DB, line.sessionID, live, a.d.Clock()); !fresh || sessionstate.NeedsApproval(s) {
+	if s, r, fresh := ReadState(ctx, a.d.DB, line.sessionID, live, a.d.Clock()); !fresh || sessionstate.DialogUp(r, s) {
 		a.hold(line)
 		return DeliveryHeld, false
 	}
@@ -471,8 +471,8 @@ func (a *Answerer) lineCheck(sessionID int64, live LiveRun) func(ctx context.Con
 		s, r, fresh := ReadState(ctx, a.d.DB, sessionID, live, a.d.Clock())
 		return CheckAnswer{
 			Fresh:         fresh,
-			CanSubmit:     fresh && sessionstate.HooksReported(r) && !sessionstate.NeedsApproval(s),
-			AnswersDialog: sessionstate.NeedsApproval(s),
+			CanSubmit:     fresh && sessionstate.HooksReported(r) && !sessionstate.DialogUp(r, s),
+			AnswersDialog: sessionstate.DialogUp(r, s),
 		}
 	}
 }
@@ -522,7 +522,7 @@ func (a *Answerer) SubmitLineNow(ctx context.Context, sessionID int64, stoppedSi
 		}
 		return sessionstate.Resolve(r, now), r, true
 	}
-	if s, r, fresh := read(ctx); !fresh || !sameStop(s, r) {
+	if s, r, fresh := read(ctx); !fresh || !sameStop(s, r) || sessionstate.DialogUp(r, s) {
 		return DeliveryHeld
 	}
 	// lineCheck's gates and the same stop on one read: a Return only when
@@ -531,8 +531,8 @@ func (a *Answerer) SubmitLineNow(ctx context.Context, sessionID int64, stoppedSi
 		s, r, fresh := read(ctx)
 		return CheckAnswer{
 			Fresh:         fresh,
-			CanSubmit:     fresh && sessionstate.HooksReported(r) && !sessionstate.NeedsApproval(s) && sameStop(s, r),
-			AnswersDialog: sessionstate.NeedsApproval(s),
+			CanSubmit:     fresh && sessionstate.HooksReported(r) && !sessionstate.DialogUp(r, s) && sameStop(s, r),
+			AnswersDialog: sessionstate.DialogUp(r, s),
 		}
 	}
 	res, err := a.d.Sessions.Deliver(ctx, DeliverRequest{
