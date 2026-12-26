@@ -218,20 +218,28 @@ func (p *Pipeline) consolidate(ctx context.Context, from, to time.Time, mem *wor
 			// run re-reads the same inert material forever.
 			return proposed, mentionsDeduped, p.consumeWithoutOps(in)
 		}
-		run.begin(in)
+		if !p.begin(ctx, &run, in) {
+			continue
+		}
 		created, deduped, err := p.consolidateUnits(ctx, in, &run, prompt)
 		proposed += created
 		mentionsDeduped += deduped
 		if err != nil {
 			again, err := p.afterUnitFailure(ctx, &run, in, err)
 			if err != nil {
+				p.cutShort(&run, in, err)
 				return proposed, mentionsDeduped, err
 			}
 			if again {
 				continue
 			}
+		} else {
+			run.worked = max(run.worked, in.included)
 		}
 		if run.finish(in) {
+			if mem == nil {
+				p.unitBatch = 0
+			}
 			return proposed, mentionsDeduped, nil
 		}
 	}

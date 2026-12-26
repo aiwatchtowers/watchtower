@@ -45,11 +45,38 @@ type localRun struct {
 	registryStep int
 	registrySize int  // the entries of the uncut registry at the last call
 	titlesOnly   bool // the uncut registry cannot fit even without material
+
+	halved bool // the units were split, in this run or in the one before
+	worked int  // the most units of a call that worked
 }
 
-func (r *localRun) begin(in *consolidateInput) {
-	if r.left == 0 {
-		r.left, r.more = in.included, in.cutAtFailing
+// begin takes in as the run's input. It is false when in is larger than what an
+// earlier run that was cut short left to start with (Pipeline.unitBatch): the
+// caller then gathers again, with the limit set.
+func (p *Pipeline) begin(ctx context.Context, r *localRun, in *consolidateInput) bool {
+	if r.left > 0 {
+		return true
+	}
+	r.left, r.more = in.included, in.cutAtFailing
+	if in.memFloors != nil || p.unitBatch == 0 || p.unitBatch >= in.included || !p.staysLocal(ctx, prompts.IdeasConsolidate) {
+		return true
+	}
+	r.limit, r.halved = p.unitBatch, true
+	p.unitBatch = 0
+	return false
+}
+
+// cutShort notes for the next run how many units to start with, when the run
+// was ended or has to wait after its units were split. A local call may take
+// ten of the run's fifteen minutes, so starting with all of them again could use
+// up every run and move no floor. What the units failed at says nothing here.
+func (p *Pipeline) cutShort(r *localRun, in *consolidateInput, err error) {
+	if in.memFloors != nil || !r.halved || localonly.IsItemError(err) {
+		return
+	}
+	p.unitBatch = r.worked
+	if r.worked == 0 {
+		p.unitBatch = in.included
 	}
 }
 
@@ -76,7 +103,7 @@ func (r *localRun) smaller(in *consolidateInput, err error) bool {
 	case tooLongForLocal(err) && r.registrySize > 0 && r.registryStep == 0:
 		r.registryStep = 1
 	case in.included > 1:
-		r.limit = in.included / 2
+		r.limit, r.halved = in.included/2, true
 	case tooLongForLocal(err) && canCutRegistry(r.registrySize, r.registryStep):
 		r.limit = 1
 		r.registryStep++

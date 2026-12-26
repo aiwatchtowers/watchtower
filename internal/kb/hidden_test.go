@@ -272,6 +272,37 @@ func TestHidden_ArtifactsOfTheLocalModel(t *testing.T) {
 	kept(cloud)
 }
 
+// A keep is stamped to the second, so the local model's version and a cloud one
+// can have the same time. The index says which of them it holds.
+func TestHidden_ArtifactVersionsKeptInOneSecond(t *testing.T) {
+	ctx := context.Background()
+	d := db.OpenTestDB(t)
+	exec(t, d, `INSERT INTO chat_conversations (id, title, created_at, updated_at) VALUES (5, 'Planning', 1, 1)`)
+	exec(t, d, `INSERT INTO chat_messages (id, conversation_id, role, text, provider, created_at) VALUES
+		(1, 5, 'assistant', 'x', 'ollama', 1), (2, 5, 'assistant', 'x', 'claude', 2)`)
+	exec(t, d, `INSERT INTO chat_artifacts (conversation_id, message_id, artifact_key, version, kind, title, content, created_at) VALUES
+		(5, 1, 'plan', 1, 'document', 'Plan', 'zebrafinch', 1), (5, 2, 'plan', 2, 'document', 'Plan', 'budgerigar', 1)`)
+	exec(t, d, `INSERT INTO chat_knowledge_artifacts (conversation_id, artifact_key, version, kept_at) VALUES (5, 'plan', 1, '2026-09-11T10:00:00Z')`)
+	reindex := func() {
+		_, err := Reindex(ctx, d, []string{"chat_artifact"}, testNow())
+		require.NoError(t, err)
+	}
+	find := func(word string) []string {
+		res, err := Search(ctx, d, Request{Queries: []string{word}, Limit: MaxLimit, Now: testNow(), Hidden: []string{config.LocalOnlySlack}})
+		require.NoError(t, err)
+		return hitRefs(res)
+	}
+	reindex()
+	exec(t, d, `UPDATE chat_knowledge_artifacts SET version = 2`)
+	assert.Empty(t, find("zebrafinch"), "the index still holds the local model's text")
+	reindex()
+	assert.Equal(t, []string{"chat_artifact:5:plan"}, find("budgerigar"))
+
+	// Indexed before documents named their version: the time alone decides.
+	exec(t, d, `UPDATE kb_documents SET anchor_json = json_remove(anchor_json, '$.version')`)
+	assert.Equal(t, []string{"chat_artifact:5:plan"}, find("budgerigar"))
+}
+
 // Every index source and every source an idea can quote is classified, so a new
 // one cannot be added without deciding whose raw text it holds. Until then it
 // counts as raw text of any source.

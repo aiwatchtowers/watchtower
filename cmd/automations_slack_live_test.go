@@ -135,6 +135,7 @@ func TestAgentRun_ClaudeLiveStreamJSON(t *testing.T) {
 	require.NoError(t, err)
 	assert.Contains(t, string(sandboxed), bin+"\n", "the connectors' child started inside the file sandbox (CHAT-05)")
 	assert.NotContains(t, agentStepSummary(t, f, run.ID), "slack_live_unavailable")
+	assert.Equal(t, []any{"slack"}, agentStepSummary(t, f, run.ID)["raw_sources"], "the reply may quote what the connector gave")
 
 	argv := stubArgv(t, dir)
 	joined := strings.Join(argv, " ")

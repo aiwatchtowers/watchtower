@@ -377,3 +377,36 @@ func TestHideTrackQuotes(t *testing.T) {
 	assert.Equal(t, "[]", hideTrackQuotes(`["secret"]`))
 	assert.Equal(t, "", hideTrackQuotes(""))
 }
+
+// OnRawRead gets the sources a call can give raw, whatever is ticked: those
+// hidden from it are left out, and a refused call names none.
+func TestRaw_OnRawReadNamesWhatTheCallGives(t *testing.T) {
+	const slack, email, meetings = config.LocalOnlySlack, config.LocalOnlyEmail, config.LocalOnlyMeetings
+	f := newRawFixture(t)
+	for _, tc := range []struct {
+		tool, args string
+		ticked     []string
+		local      bool
+		want       []string
+	}{
+		{tool: "get_transcript", args: `{"id":7}`, want: []string{meetings}},
+		{tool: "get_transcript", args: `{"id":7}`, ticked: []string{slack}, want: []string{meetings}},
+		{tool: "get_transcript", args: `{"id":7}`, ticked: []string{meetings}},
+		{tool: "get_transcript", args: `{"id":7}`, ticked: []string{meetings}, local: true, want: []string{meetings}},
+		{tool: "get_task_context", args: `{"key":"PROJ-1"}`, ticked: []string{slack}, want: []string{meetings}},
+		{tool: "search_knowledge", args: `{"queries":["quokka"],"sources":["gmail"]}`, want: []string{email}},
+		{tool: "search_knowledge", args: `{"queries":["quokka"],"sources":["jira"]}`},
+	} {
+		f.ticked = tc.ticked
+		var got []string
+		_, _ = f.read(tc.tool, tc.args, Binding{Surface: AutomationSurface, LocalModel: tc.local,
+			OnRawRead: func(sources []string) error { got = append(got, sources...); return nil }})
+		assert.Equal(t, tc.want, got, "%s%s, ticked %v, local %v", tc.tool, tc.args, tc.ticked, tc.local)
+	}
+
+	f.ticked = nil
+	out, err := f.read("get_transcript", `{"id":7}`, Binding{Surface: AutomationSurface,
+		OnRawRead: func([]string) error { return os.ErrPermission }})
+	require.ErrorIs(t, err, os.ErrPermission, "a read that cannot be noted is not made")
+	assert.NotContains(t, out, meetingMarker)
+}

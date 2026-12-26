@@ -68,6 +68,10 @@ type Pipeline struct {
 	// mailBatch is, per mailbox, the most threads the next local pass puts in a
 	// call, set when a halved one was cut short (mailBatches).
 	mailBatch map[mailbox]int
+	// unitBatch is the same for consolidate: the most units the first local call
+	// of the next run takes, 0 for any. A backfill, with its own floors, neither
+	// sets nor uses it.
+	unitBatch int
 }
 
 // New creates a new ideas pipeline.

@@ -473,3 +473,112 @@ func TestIdeas01_UnitTooLongByItselfIsSkipped(t *testing.T) {
 	assert.Equal(t, r.ids["b"], r.floor())
 	assert.Equal(t, []string{"b"}, r.titles())
 }
+
+// slowRun is a run whose model times out at more than most units and that is
+// ended during its call number cut, as at the built-in's 15 minutes; 0 never.
+func (r *unitRig) slowRun(most, cut int) error {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	start := len(r.gen.seen)
+	r.gen.on = func(call int) error {
+		if call-start == cut {
+			cancel()
+			return ctx.Err()
+		}
+		if len(strings.Fields(r.gen.seen[call-1])) > most {
+			return &localonly.ItemError{Kind: localonly.TimedOut, Sent: true}
+		}
+		return nil
+	}
+	_, _, err := r.p.runConsolidate(ctx)
+	return err
+}
+
+// The run ends in the middle of the half. The next one starts with a half, so
+// the floors move, and goes on to the rest of the units.
+func TestIdeas01_ConsolidateCutShortStartsSmaller(t *testing.T) {
+	r := newUnitRig(t, "a", "b", "c", "d")
+	require.ErrorIs(t, r.slowRun(2, 2), context.Canceled)
+	assert.Equal(t, []string{"a b c d", "a b"}, r.gen.took())
+	assert.Zero(t, r.floor())
+	assert.Empty(t, r.titles())
+	assert.Empty(t, r.rows(), "a cut is no failure of a unit")
+
+	require.ErrorIs(t, r.slowRun(2, 2), context.Canceled)
+	assert.Equal(t, []string{"a b", "c d"}, r.gen.took())
+	assert.Equal(t, r.ids["b"], r.floor(), "the half that was done is kept")
+
+	require.NoError(t, r.slowRun(2, 0))
+	assert.Equal(t, []string{"c d"}, r.gen.took())
+	assert.Equal(t, r.ids["d"], r.floor())
+	assert.Equal(t, []string{"a", "b", "c", "d"}, r.titles())
+
+	// A run that came to its end forgets the size.
+	for _, name := range []string{"e", "f", "g"} {
+		seedStreamDigestIdeas(t, r.d, "gmail", 1, []streamTopic{{Title: "topic", Summary: "s",
+			Ideas: []streamCandidate{{Text: "text " + name, Author: "Ann", Ref: "gmail:1:thr-" + name}}}})
+	}
+	require.NoError(t, r.slowRun(3, 0))
+	assert.Equal(t, []string{"e f g"}, r.gen.took())
+}
+
+// The size that worked is kept, not the larger one a run tries after it.
+func TestIdeas01_ConsolidateCutShortKeepsTheSizeThatWorked(t *testing.T) {
+	r := newUnitRig(t, "a", "b", "c", "d", "e", "f", "g", "h")
+	require.ErrorIs(t, r.slowRun(2, 4), context.Canceled)
+	assert.Equal(t, []string{"a b c d e f g h", "a b c d", "a b", "c d e f"}, r.gen.took())
+	require.ErrorIs(t, r.slowRun(2, 2), context.Canceled)
+	assert.Equal(t, []string{"c d", "e f g h"}, r.gen.took())
+	assert.Equal(t, r.ids["d"], r.floor())
+}
+
+// A unit that failed before still goes alone, and the size waits for the rest.
+func TestIdeas01_ConsolidateCutShortBehindAFailedUnit(t *testing.T) {
+	r := newUnitRig(t, "a", "b", "c", "d")
+	require.ErrorIs(t, r.slowRun(2, 2), context.Canceled)
+	r.gen.took()
+	_, _, err := r.d.RecordLocalFailure("ideas.consolidate", fmt.Sprintf("stream digest %d", r.ids["a"]), time.Now())
+	require.NoError(t, err)
+	require.NoError(t, r.slowRun(2, 0))
+	assert.Equal(t, []string{"a", "b c", "d"}, r.gen.took())
+}
+
+// The size is the local model's: a cloud call takes every unit.
+func TestIdeas01_ConsolidateCutShortCostsNoCloudCall(t *testing.T) {
+	r := newUnitRig(t, "a", "b", "c", "d")
+	require.ErrorIs(t, r.slowRun(2, 2), context.Canceled)
+	r.gen.took()
+	r.gen.cloud = true
+	require.NoError(t, r.slowRun(9, 0))
+	assert.Equal(t, []string{"a b c d"}, r.gen.took())
+}
+
+// A backfill has floors of its own: it neither leaves a size nor uses one.
+func TestIdeas01_ConsolidateCutShortIsNotTheBackfills(t *testing.T) {
+	r := newUnitRig(t, "a", "b", "c", "d")
+	backfill := func(cut int) error {
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		start := len(r.gen.seen)
+		r.gen.on = func(call int) error {
+			switch {
+			case cut > 0 && call-start == 1:
+				return badReply()
+			case cut > 0 && call-start == cut:
+				cancel()
+				return ctx.Err()
+			}
+			return nil
+		}
+		_, _, err := r.p.consolidate(ctx, time.Time{}, time.Time{}, &workspaceFloors{}, "")
+		return err
+	}
+	require.ErrorIs(t, backfill(2), context.Canceled)
+	r.gen.took()
+	require.ErrorIs(t, r.slowRun(2, 2), context.Canceled)
+	assert.Equal(t, []string{"a b c d", "a b"}, r.gen.took(), "the backfill left no size")
+	require.NoError(t, backfill(0))
+	assert.Equal(t, []string{"a b c d"}, r.gen.took(), "nor does it use one")
+	require.NoError(t, r.slowRun(2, 0))
+	assert.Equal(t, []string{"a b", "c d"}, r.gen.took(), "and it leaves the run's as it was")
+}

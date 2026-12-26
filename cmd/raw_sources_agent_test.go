@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
@@ -288,6 +289,8 @@ func TestAutomationAgentServer_HidesKeptSource(t *testing.T) {
 	id := strconv.FormatInt(runID, 10)
 	c := exec.Command(exe, "mcp", "--chat", "--surface", "automation", "--automation-run", id,
 		"--automation-tools", "get_transcript", "--config", flagConfig)
+	ready := filepath.Join(t.TempDir(), "ready")
+	c.Args = append(c.Args, "--automation-ready-file", ready)
 	c.Env = append(automationAgentEnv(context.Background(), runID), runCLIEnv+"=1", "GORACE=atexit_sleep_ms=0")
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
@@ -301,9 +304,112 @@ func TestAutomationAgentServer_HidesKeptSource(t *testing.T) {
 		require.NoError(t, err)
 		return string(text)
 	}
+	assert.Empty(t, agentRawRead(ready), "nothing read yet")
 	assert.Contains(t, call(), rawWords)
+	assert.Equal(t, []string{"meetings"}, agentRawRead(ready))
 	write(keepsMeetings)
 	got := call()
 	assert.NotContains(t, got, rawWords)
 	assert.Contains(t, got, "Meetings is kept on this Mac")
+	assert.Equal(t, []string{"meetings"}, agentRawRead(ready), "a read that hid the text adds nothing")
+}
+
+// An agent() reads a transcript while nothing is ticked and the recipe keeps
+// the answer. Meetings is ticked later: the run that gets the answer from state
+// sends it to no cloud model. A read that hid the text marks nothing.
+func TestAutomationAgent_ReadBeforeTheTickIsRemembered(t *testing.T) {
+	const off = "active_workspace: acme\n"
+	recipe := strings.Replace(transcriptRecipe(`const kept = state.get("answer");
+if (kept === undefined) { state.set("answer", agent("Read it").text); return "kept"; }
+return agent("Handle: " + kept, {tier: "strong"}).text;`), "  - llm:light\n", "  - llm:light\n  - llm:strong\n", 1)
+	for _, tc := range []struct {
+		name, firstRun, reader string
+		reads, refused         bool
+	}{
+		{"a model on this Mac", off, "llama", true, true},
+		{"a cloud model", off, "big", true, true},
+		{"a cloud model, the text hidden", keepsMeetings, "big", true, false},
+		{"it called no tool", off, "llama", false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			calls, checks := 0, 0
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/api/tags":
+					checks++
+					_, _ = io.WriteString(w, `{"models":[{"name":"llama:latest"},{"name":"big:latest","remote_host":"https://cloud.example.com"}]}`)
+				case "/api/show":
+					_, _ = io.WriteString(w, `{"model_info":{"general.architecture":"acme"}}`)
+				default:
+					calls++
+					if calls == 1 && tc.reads {
+						_, _ = io.WriteString(w, `{"choices":[{"message":{"role":"assistant","tool_calls":[{"id":"c1","type":"function","function":{"name":"get_transcript","arguments":"{\"id\":7}"}}]}}]}`)
+						return
+					}
+					_ = json.NewEncoder(w).Encode(textReply("the answer", 1, 1))
+				}
+			}))
+			t.Cleanup(srv.Close)
+			cfg := ollamaConfig(t, srv.URL)
+			cfg.AI.Models.Light, cfg.AI.Models.Strong = tc.reader, "big"
+			write := rawSourcesConfig(t)
+			write(tc.firstRun)
+			d := db.OpenTestDB(t)
+			seedRawTranscript(t, d)
+			a := automationstest.SeedAutomation(t, d, recipe, automationstest.SeedOptions{Slug: "raw"})
+			f := &agentFixture{d: d, a: a, exec: automations.NewExecutor(d,
+				automationBackends(cfg, d, &automationstest.FakeGenerator{}), automations.ExecutorOptions{})}
+
+			run := f.run(t, db.TriggerManual)
+			require.Equal(t, db.RunSucceeded, run.Status, run.Error)
+			if tc.firstRun == off {
+				assert.Zero(t, checks, "nothing ticked: no extra question to the server")
+			}
+			before := calls
+			write(keepsMeetings)
+			run = f.run(t, db.TriggerManual)
+
+			if !tc.refused {
+				require.Equal(t, db.RunSucceeded, run.Status, run.Error)
+				return
+			}
+			assert.Equal(t, db.RunFailed, run.Status)
+			assert.Contains(t, run.Error, "agent(): Meetings is kept on this Mac")
+			assert.Equal(t, before, calls, "no call to the cloud")
+		})
+	}
+}
+
+// What a claude or codex child read through its server marks the run, also when
+// the child failed. A list that cannot be read counts as every source.
+func TestAutomationAgent_ChildReportsWhatItRead(t *testing.T) {
+	file := func(name, text string) func(*testing.T, string) {
+		return func(t *testing.T, dir string) {
+			require.NoError(t, os.WriteFile(filepath.Join(dir, name), []byte(text), 0o600))
+		}
+	}
+	for _, tc := range []struct {
+		name   string
+		setup  []func(t *testing.T, dir string)
+		status string
+		want   any
+	}{
+		{"read", []func(*testing.T, string){file("rawread", "meetings\n"+"meetings\n")}, db.RunSucceeded, []any{"meetings"}},
+		{"read and failed", []func(*testing.T, string){file("rawread", "meetings\n"), file("fail", "")}, db.RunFailed, []any{"meetings"}},
+		{"a list that cannot be read", []func(*testing.T, string){func(t *testing.T, dir string) {
+			require.NoError(t, os.Mkdir(filepath.Join(dir, "rawread"), 0o700))
+		}}, db.RunSucceeded, []any{"email", "meetings", "slack"}},
+		{"read nothing", nil, db.RunSucceeded, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			stub := newClaudeStub(t, `{"type":"result","result":"done","usage":{"input_tokens":1,"output_tokens":1}}`)
+			for _, setup := range tc.setup {
+				setup(t, stub.dir)
+			}
+			f := newAgentFixture(t, stub.config(t), `return agent("x").text`, "")
+			run := f.run(t, db.TriggerManual)
+			assert.Equal(t, tc.status, run.Status, run.Error)
+			assert.Equal(t, tc.want, agentStepSummary(t, f, run.ID)["raw_sources"])
+		})
+	}
 }

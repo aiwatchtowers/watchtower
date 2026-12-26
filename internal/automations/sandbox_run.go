@@ -290,7 +290,7 @@ func (s *Sandbox) Run() (any, error) {
 		close(done)
 		<-watched
 		<-heapWatched
-		s.cancel()
+		s.cancel(nil)
 	}()
 	results := make(chan runResult, 1)
 	go func() { results <- s.execute() }()

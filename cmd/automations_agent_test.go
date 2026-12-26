@@ -264,6 +264,8 @@ func newClaudeStub(t *testing.T, reply string) *claudeStub {
 		"{ for a in \"$@\"; do printf '%s\\n' \"$a\"; done; cat '" + dir + "/codex-home.toml' 2>/dev/null; } > '" + dir + "/allargs'\n" +
 		"rf=$(sed -n 's/.*\"--automation-ready-file\", *\"\\([^\"]*\\)\".*/\\1/p' '" + dir + "/allargs' | head -n 1)\n" +
 		"if [ -n \"$rf\" ] && [ ! -f '" + dir + "/noserver' ]; then : > \"$rf\"; fi\n" +
+		// The raw sources the server says it gave (agentRawReadFile).
+		"if [ -e '" + dir + "/rawread' ]; then cp -R '" + dir + "/rawread' \"$rf.raw\"; fi\n" +
 		"echo $$ > '" + dir + "/pid'\n" +
 		"echo $$ >> '" + dir + "/starts'\n" +
 		"if [ -f '" + dir + "/wait' ]; then while [ ! -f '" + dir + "/release' ]; do sleep 0.01; done; fi\n" +
