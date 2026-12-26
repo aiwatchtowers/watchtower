@@ -1,0 +1,16 @@
+[
+  {
+    "ID": "agy:5h",
+    "Label": "5 hours",
+    "Used": 65,
+    "Limit": 100,
+    "ResetsAt": "2026-12-15T11:30:00Z"
+  },
+  {
+    "ID": "agy:weekly",
+    "Label": "Weekly",
+    "Used": 40,
+    "Limit": 100,
+    "ResetsAt": "2026-12-22T08:00:00Z"
+  }
+]

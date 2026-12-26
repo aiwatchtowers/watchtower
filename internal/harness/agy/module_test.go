@@ -44,7 +44,7 @@ func TestAgyModuleInfo(t *testing.T) {
 	assert.False(t, has[harness.LLM](h))
 	assert.False(t, has[harness.ProviderRow](h))
 	assert.False(t, has[harness.Feed](h))
-	assert.False(t, has[harness.PlanUsage](h))
+	assert.True(t, has[harness.PlanUsage](h))
 	a, ok := harness.As[harness.Analytics](h)
 	require.True(t, ok, "every session agent has a row in the report's rules")
 	assert.Empty(t, a.AnalyticsRoots(harness.Env{}))

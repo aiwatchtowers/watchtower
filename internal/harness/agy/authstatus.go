@@ -3,9 +3,7 @@ package agy
 import (
 	"context"
 	"errors"
-	"os"
 	"os/exec"
-	"syscall"
 	"time"
 
 	"watchtower/internal/harness"
@@ -29,26 +27,12 @@ var withProbeTimeout = func(ctx context.Context) (context.Context, context.Cance
 // is signed out; any other exit, a signal, a probe that does not start,
 // times out or is cancelled with ctx is unknown. The child's output is
 // discarded unread, because it names the owner's account: none of it reaches
-// the state, a log or an error. The probe runs in its own process group,
-// killed whole on timeout and on cancel, so no child of a hung CLI outlives
-// it.
+// the state, a log or an error.
 func probeAuth(ctx context.Context, bin string) harness.AuthState {
 	ctx, cancel := withProbeTimeout(ctx)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, bin, probeArgs...)
-	// A neutral folder: the probe reads nothing from the caller's.
-	cmd.Dir = os.TempDir()
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
-	cmd.WaitDelay = time.Second
-	err := cmd.Run()
+	err := runGroup(ctx, exec.CommandContext(ctx, bin, probeArgs...))
 	if ctx.Err() != nil {
-		if cmd.Process != nil {
-			// Best effort: a child forked as the group was killed escapes
-			// that kill; the group lives on while it does, so its id still
-			// names it. ESRCH (the group already gone) is the usual answer.
-			_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
-		}
 		return harness.AuthUnknown
 	}
 	if err == nil {

@@ -1,0 +1,5 @@
+{
+ "_comment": "SYNTHETIC: written by hand around a sentence of the agy 1.5.30 program or changelog, not a capture (L0-13 is open).",
+ "code": -32603,
+ "message": "RESOURCE_EXHAUSTED (code 429): You have exhausted your quota on this model."
+}

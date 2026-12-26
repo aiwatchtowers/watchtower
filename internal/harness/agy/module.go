@@ -21,7 +21,8 @@ func init() { harness.Register(New()) }
 func New() harness.Harness { return module{} }
 
 // module is the Antigravity harness: Setup, and a session agent that cannot
-// be started yet (LaunchPending). It serves no LLM or feed facet, and its
+// be started yet (LaunchPending), and the plan-usage reader, which nothing
+// polls yet (Caps().Quota is off). It serves no LLM or feed facet, and its
 // analytics import nothing.
 type module struct{}
 
@@ -78,5 +79,6 @@ var (
 	_ harness.Analytics     = module{}
 	_ harness.SessionAgent  = module{}
 	_ harness.LaunchPending = module{}
+	_ harness.PlanUsage     = module{}
 	_ harness.Presenter     = module{}
 )
