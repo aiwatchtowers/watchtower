@@ -592,9 +592,10 @@ func TestStrict_FolderInAnotherLetterCase(t *testing.T) {
 }
 
 // hangingGit is a git stub that hangs in a process group of its own: it runs
-// start, reports that it is ready, then runs hang; it answers the filter listing (exit 1: no filter driver configured).
-// started yields its pid, also its group's id, and gone is closed when no
-// process of the group is left. The cleanup kills the group and waits for it.
+// start, reports that it is ready, then runs hang; it answers the filter
+// listing (exit 1: no filter driver configured). started yields its pid, also
+// its group's id, and gone is closed when no process of the group is left. The
+// cleanup kills the group and waits for it.
 func hangingGit(t *testing.T, start, hang string) (stub func() (string, bool), started <-chan int, gone <-chan struct{}) {
 	t.Helper()
 	fifo := filepath.Join(t.TempDir(), "alive")

@@ -78,12 +78,12 @@ func strictFiles(ctx context.Context, root *os.Root, locateGit func() (string, b
 
 // StrictResolve is the listed file that rel names, links resolved: its real
 // path relative to root, with "/". Errors: ErrOutside, ErrNotListed, ErrGit,
-// ErrFolderIgnored, fs.ErrNotExist, and ErrSkipped for a binary or too large
-// file that is not ignored and for a folder that holds a file git names. A
-// pipe or any other folder is ErrNotListed in a repository and ErrSkipped
-// outside one; any other error is a failed read. Another spelling of a
-// listed path (letter case, Unicode normalisation) is not listed. The caller
-// compares the folder at root's path with root as for StrictFiles.
+// ErrFolderIgnored, fs.ErrNotExist, and ErrSkipped for a path git names, or a
+// folder holding one, that is no text file; otherwise ErrNotListed. Outside a
+// repository ErrSkipped is for any path without a hidden name that is no text
+// file. Any other error is a failed read. Another spelling of a listed path
+// (letter case, Unicode normalisation) is not listed. The caller compares the
+// folder at root's path with root as for StrictFiles.
 func StrictResolve(ctx context.Context, root *os.Root, rel string) (string, error) {
 	return strictResolve(ctx, root, rel, gitbin.Locate)
 }
