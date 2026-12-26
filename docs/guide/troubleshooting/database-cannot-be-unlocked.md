@@ -22,6 +22,7 @@ since: 0.35.0
 - **This database is locked to the signed Watchtower app on this Mac. Use the installed app, or point this build at its own workspace.** with **Quit** only.
 - In a terminal, a `watchtower` command stops with one of:
   - **Watchtower can't unlock its database on this Mac. Enter your recovery phrase or start fresh in Watchtower (watchtower db key recovery unlock / db start-fresh).**
+  - **Watchtower can't unlock its database: its key file (dbkey.dev) is missing. Put the file back in the workspace folder, or start fresh (watchtower db start-fresh).**
   - **Watchtower's database key on this Mac doesn't open its database, and a recovery phrase can't help. Start fresh in Watchtower, or send a report with Report a Problem (watchtower db start-fresh).**
   - **Watchtower's database key is not available until you log in once after a restart.**
   - **This Watchtower build can't open encrypted databases. Use the installed app's watchtower command.**
@@ -47,6 +48,7 @@ Watchtower's database is encrypted with a key that stays in this Mac's Keychain 
 11. On a Mac without the app, run `watchtower sync stop`, then `watchtower db encrypt --restore-plaintext`.
 12. A sentence under the buttons after Restore: **Watchtower can't read its database key right now. Unlock this Mac and try again.** or **Another process still has the database open. Quit it and try again.**: do that, then Restore again. **The unencrypted copy is damaged and can't be restored.** or **Watchtower couldn't run the database command. The details are in the log.**: use **Report a Problem…**.
 13. **This database file is damaged**: a recovery phrase can't help. Use **Report a Problem…**, or choose **Start fresh** (step 9), which sets the damaged file aside without deleting it.
+14. **Its key file (dbkey.dev) is missing** (Linux, where the key is a file): copy `dbkey.dev` back into the workspace folder from the machine or backup the folder came from. There is no recovery phrase for it. Without the file, run `watchtower db start-fresh`.
 
 ## What Start fresh keeps
 

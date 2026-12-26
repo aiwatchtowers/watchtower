@@ -19,6 +19,7 @@ import (
 const (
 	keySentenceLocked         = "Watchtower's database key is not available until you log in once after a restart."
 	keySentenceKeyMissing     = "Watchtower can't unlock its database on this Mac. Enter your recovery phrase or start fresh in Watchtower (watchtower db key recovery unlock / db start-fresh)."
+	keySentenceKeyFileMissing = "Watchtower can't unlock its database: its key file (dbkey.dev) is missing. Put the file back in the workspace folder, or start fresh (watchtower db start-fresh)."
 	keySentenceWrongKey       = "Watchtower's database key on this Mac doesn't open its database, and a recovery phrase can't help. Start fresh in Watchtower, or send a report with Report a Problem (watchtower db start-fresh)."
 	keySentenceNoEntitlement  = "This database is locked to the signed Watchtower app on this Mac. Use the installed app, or point this build at its own workspace."
 	keySentenceKeychain       = "Watchtower couldn't read its database key. (OSStatus <n>)"
@@ -33,6 +34,7 @@ const (
 var keyErrorSentences = map[string]string{
 	"ErrLocked":          keySentenceLocked,
 	"ErrKeyMissing":      keySentenceKeyMissing,
+	"ErrKeyFileMissing":  keySentenceKeyFileMissing,
 	"ErrWrongKey":        keySentenceWrongKey,
 	"ErrNoEntitlement":   keySentenceNoEntitlement,
 	"ErrKeychain":        keySentenceKeychain,
@@ -70,6 +72,8 @@ func classifyKeyError(err error) (keyError, bool) {
 		return keyError{"locked", keySentenceLocked}, true
 	case errors.Is(err, dbkey.ErrNoEntitlement):
 		return keyError{"no_entitlement", keySentenceNoEntitlement}, true
+	case errors.Is(err, dbkey.ErrKeyFileMissing):
+		return keyError{"key_missing", keySentenceKeyFileMissing}, true
 	case errors.Is(err, dbkey.ErrKeyMissing):
 		return keyError{"key_missing", keySentenceKeyMissing}, true
 	case errors.Is(err, db.ErrDatabaseDamaged):
