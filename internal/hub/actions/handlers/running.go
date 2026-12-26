@@ -177,10 +177,12 @@ func withSession(o actions.Outcome, sessionID int64) actions.Outcome {
 
 // withStartedSession is withLateOutcome for work that starts a session and
 // then goes on (watchman_start, #3675): the phone gets the session as soon as
-// it runs, not when the work ends. launched stores the id in the row and lets
-// the handler answer held {"session_id"}; it returns after the row is
-// written, so a process that stops later leaves the id for the next start's
-// outcome_unknown. Work calls it once, right after the launch. A launch past
+// it runs, not when the work ends. launched stores the id and lets the handler
+// answer held {"session_id"}. The id goes, in one transaction, into the row
+// and into the action's begun ledger record, so a process that stops later
+// leaves it for the next one's outcome_unknown: before held is committed the
+// next pass answers from the ledger and the row is dropped, after it the row
+// is echoed late. Work calls it once, right after the launch. A launch past
 // the deadline finds its row there already and writes its id into it.
 //
 // Every outcome after launched carries the session's id: a failed one with an
@@ -297,7 +299,10 @@ func (h *Handlers) runningSession(r actions.Request, sessionID int64) error {
 	return st.WithTx(context.Background(), func(tx *sql.Tx) error {
 		_, err := tx.Exec(`UPDATE running_actions SET session_id = ? WHERE record_name = ? AND linked_at = ?`,
 			sessionID, r.RecordName, r.LinkedAt.UnixMilli())
-		return err
+		if err != nil {
+			return err
+		}
+		return keepInterruptedSession(tx, r, sessionID)
 	})
 }
 
@@ -494,8 +499,17 @@ func (h *Handlers) saveRunningSession(r actions.Request, sessionID int64) error 
 			(record_name, linked_at, device_id, action_id, kind, entity_id, action_seq, created_at, session_id)
 			VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULLIF(?, 0))`,
 			r.RecordName, r.LinkedAt.UnixMilli(), r.Device.String(), a.ID, a.Kind, a.EntityID, seq, created, sessionID)
-		return err
+		if err != nil || sessionID == 0 {
+			return err
+		}
+		return keepInterruptedSession(tx, r, sessionID)
 	})
+}
+
+// keepInterruptedSession leaves the session's id in the ledger too: until
+// held is committed, the ledger and not the row answers a restart.
+func keepInterruptedSession(tx *sql.Tx, r actions.Request, sessionID int64) error {
+	return actions.KeepInterrupted(tx, r, map[string]any{"session_id": sessionID})
 }
 
 func forgetRunning(st *state.Store, k runKey) error {

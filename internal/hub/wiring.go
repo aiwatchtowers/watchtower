@@ -240,6 +240,26 @@ func (g gatedSource) Items(ctx context.Context) ([]slices.Item, error) {
 	return g.Source.Items(ctx)
 }
 
+// eventDeps gives the handlers the hub's own ways out: what the Desktop is
+// told, and the slices published at once.
+func (h *hubRuntime) eventDeps(deps *handlers.Deps) {
+	deps.RecordingQueued = func(uploadID string) {
+		h.sup.notifyDesktop(ControlAnswer{Event: EventRecordingQueued, OK: true, UploadID: uploadID})
+	}
+	// A headless host has no Desktop watching: nobody hears it.
+	deps.BringForward = func(workbenchID, sessionID int64) {
+		h.sup.notifyDesktop(ControlAnswer{Event: EventBringForward, OK: true, WorkbenchID: workbenchID, SessionID: sessionID})
+	}
+	deps.SessionClosed = func(workbenchID, sessionID int64) {
+		h.sup.notifyDesktop(ControlAnswer{Event: EventSessionClosed, OK: true, WorkbenchID: workbenchID, SessionID: sessionID})
+	}
+	deps.NudgeSlices = func(kinds []string) {
+		if h.pub != nil {
+			h.pub.PublishNow(toKinds(kinds)...)
+		}
+	}
+}
+
 // buildWiring builds the sources over o.DB in mode and registers the
 // handlers on d. publishSoon is the publisher's (set after the sources are
 // built); lateEcho the processor's. Nothing runs yet (start does that).
@@ -340,23 +360,9 @@ func (h *hubRuntime) buildWiring(o Options, st *state.Store, mode string, d *act
 		w.chatPush = newChatPushWatch(o.DB.DB, set.ChatWatches, w.notify, h.onRelay, clock, h.chatPushEnqueue)
 		h.chatPush.Store(w.chatPush)
 	}
-	deps.RecordingQueued = func(uploadID string) {
-		h.sup.notifyDesktop(ControlAnswer{Event: EventRecordingQueued, OK: true, UploadID: uploadID})
-	}
-	// A headless host has no Desktop watching: nobody hears it.
-	deps.BringForward = func(workbenchID, sessionID int64) {
-		h.sup.notifyDesktop(ControlAnswer{Event: EventBringForward, OK: true, WorkbenchID: workbenchID, SessionID: sessionID})
-	}
+	h.eventDeps(&deps)
 	deps.NameSession = w.nameSession(o.SessionTitle)
 	deps.SessionClose = closeWithRuns(o.SessionClose, port)
-	deps.SessionClosed = func(workbenchID, sessionID int64) {
-		h.sup.notifyDesktop(ControlAnswer{Event: EventSessionClosed, OK: true, WorkbenchID: workbenchID, SessionID: sessionID})
-	}
-	deps.NudgeSlices = func(kinds []string) {
-		if h.pub != nil {
-			h.pub.PublishNow(toKinds(kinds)...)
-		}
-	}
 	w.handlers = handlers.Register(d, deps)
 
 	w.lane = newStateLane(o.DB.DB, o.Clock)

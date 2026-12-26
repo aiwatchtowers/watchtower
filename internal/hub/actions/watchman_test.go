@@ -3,10 +3,22 @@ package actions
 import (
 	"context"
 	"errors"
+	"slices"
 	"testing"
 
 	"watchtower/internal/hub/wire"
 )
+
+// watchman_start gets the received echo (a launch takes a while), and its
+// draft is a session request: an old one expires instead of being answered.
+func TestWatchmanStart_KindLists(t *testing.T) {
+	if !slices.Contains(ReceivedEchoKinds, "watchman_start") {
+		t.Error("watchman_start gets no received echo")
+	}
+	if !slices.Contains(sessionRequestKinds, "watchman_start_draft") {
+		t.Error("watchman_start_draft does not expire as a session request")
+	}
+}
 
 // A Watchman action read twice gets its stored echo. When the hub stopped
 // after the handler and before the outcome was stored, a start, a hand-over, an undo,

@@ -59,8 +59,9 @@ func (h *Handlers) watchmanStart(ctx context.Context, r actions.Request) actions
 			if sessionID == 0 {
 				return o
 			}
-			// Read before the phone learns the id: a Take back can only
-			// name the session after that.
+			// Read as soon as the launch returns: the session's row exists
+			// already, so a Take back may name it from here on, before the
+			// phone's answer too.
 			deps := h.refuseTakenBack(h.watchmanDeps(r), sessionID)
 			if h.d.NudgeSlices != nil {
 				h.d.NudgeSlices(nudgeNames(r.Action.Kind))

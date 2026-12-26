@@ -7,11 +7,13 @@ import (
 	"errors"
 	"slices"
 	"strconv"
+	"sync"
 	"testing"
 	"testing/synctest"
 	"time"
 
 	"watchtower/internal/hub/actions"
+	"watchtower/internal/hub/secure"
 	"watchtower/internal/hub/state"
 	"watchtower/internal/hub/wire"
 )
@@ -576,32 +578,101 @@ func TestWatchmanStart_RestartAfterHeldCarriesTheSession(t *testing.T) {
 	})
 }
 
-// The phone may never have read held: the row is stored before launched
-// returns, so a process that stops there already leaves the id behind.
-func TestWatchmanStart_RestartAnswerNeedsNoHeld(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		le := startEnv(t)
-		h := le.register()
-		req := le.watchmanStartRequest()
-
-		var after *Handlers
-		h.withStartedSession(context.Background(), req,
-			func(ctx context.Context, launched func(int64)) actions.Outcome {
-				return startedWork(h, nil)(ctx, func(id int64) {
-					launched(id)
-					after = le.register() // the next process, before any answer
-				})
-			})
-		h.d.Running.Wait()
-		after.d.Running.Wait()
-
-		got := le.echoes.of(req)
-		if len(got) != 1 || le.runningRows() != 0 {
-			t.Fatalf("late echoes = %+v, %d rows", got, le.runningRows())
-		}
-		wantUnknownSession(t, got[0], 42)
-		le.wantOneStart()
+// restarted is the next hub process over the same sidecar and transport: its
+// owed late echoes are written and its mailbox passes go through its own
+// processor.
+func (rw *relayWorld) restarted() *Handlers {
+	rw.t.Helper()
+	disp := actions.NewDispatcher()
+	proc := actions.NewProcessor(actions.Config{
+		Store: rw.le.store, Transport: rw.fake, Sealer: secure.NewSealer(rw.keys), Opener: secure.NewOpener(rw.keys, rw.keys),
+		Keys: rw.keys, Dispatcher: disp, HubRelayID: testHubRelayID, Clock: rw.le.clock.Now,
 	})
+	h := Register(disp, Deps{
+		DB: rw.le.db, Store: rw.le.store, Sessions: rw.h.d.Sessions, Clock: rw.le.clock.Now, Sealer: rw.keys,
+		Watchman: &WatchmanDeps{Workspace: rw.t.TempDir()}, LateEcho: proc.LateEcho,
+	})
+	h.StartRunning()
+	h.d.Running.Wait()
+	rw.proc = proc
+	return h
+}
+
+// undecidable makes every done mark of the ledger fail until the returned
+// func is called: the hub stops before an answer is committed.
+func (rw *relayWorld) undecidable() (restore func()) {
+	rw.t.Helper()
+	exec := func(q string) {
+		rw.t.Helper()
+		if err := rw.le.store.WithTx(context.Background(), func(tx *sql.Tx) error { _, err := tx.Exec(q); return err }); err != nil {
+			rw.t.Fatal(err)
+		}
+	}
+	exec(`CREATE TRIGGER hub_stops BEFORE UPDATE ON relay_processed WHEN NEW.phase = 'done'
+		BEGIN SELECT RAISE(ABORT, 'the hub stops'); END`)
+	return func() { exec(`DROP TRIGGER hub_stops`) }
+}
+
+// The phone never read held: the hub stops after the launch is stored and
+// before held is committed (the ledger still says begun), or after held is
+// committed and before the phone reads it. Either way the next process gives
+// one final answer that names the session, starts nothing and leaves no row.
+func TestWatchmanStart_RestartAnswerNeedsNoHeld(t *testing.T) {
+	for name, committed := range map[string]bool{"held not committed": false, "held committed": true} {
+		t.Run(name, func(t *testing.T) {
+			rw := newRelayWorld(t)
+			port, a := rw.watchmanStart()
+			release := make(chan struct{})
+			old := rw.h
+			old.d.Watchman.prepared = func() { <-release }
+			t.Cleanup(func() { old.d.Running.Wait() })
+			var once sync.Once
+			end := func() { once.Do(func() { close(release) }) }
+			t.Cleanup(end)
+			restore := func() {}
+			if !committed {
+				restore = rw.undecidable()
+			}
+			seq := rw.send(a)
+
+			_, err := rw.proc.Pass(context.Background())
+			if (err == nil) != committed {
+				t.Fatalf("pass: %v", err)
+			}
+			restore()
+			phase, outcome := rw.ledger(seq)
+			if want := map[bool]string{true: state.PhaseDone, false: state.PhaseBegun}[committed]; phase != want {
+				t.Fatalf("ledger %s/%s, want %s", phase, outcome, want)
+			}
+			if n := rw.le.runningRows(); n != 1 {
+				t.Fatalf("%d running rows before the restart", n)
+			}
+
+			after := rw.restarted()
+			rw.settle()
+
+			wantAnswer := func(when string) {
+				t.Helper()
+				e := rw.phone.Echoes[seq]
+				if e.Status != wire.StatusFailed || e.Reason == nil || *e.Reason != reasonOutcomeUnknown ||
+					string(e.Result["session_id"]) != strconv.FormatInt(port.ids[0], 10) {
+					t.Fatalf("%s: echo %+v", when, e)
+				}
+				if phase, outcome := rw.ledger(seq); phase != state.PhaseDone || outcome != wire.StatusFailed+":"+reasonOutcomeUnknown {
+					t.Fatalf("%s: ledger %s/%s", when, phase, outcome)
+				}
+				if n, starts := rw.le.runningRows(), len(port.startCalls()); n != 0 || starts != 1 {
+					t.Fatalf("%s: %d running rows, %d starts", when, n, starts)
+				}
+			}
+			wantAnswer("after the restart")
+			end()
+			old.d.Running.Wait()
+			after.d.Running.Wait()
+			rw.settle()
+			wantAnswer("after the old work ended")
+		})
+	}
 }
 
 // A launch past the deadline: held had no id yet, the row gets it, and both

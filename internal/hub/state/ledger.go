@@ -36,6 +36,16 @@ func Begin(tx *sql.Tx, record string, at time.Time) error {
 	return nil
 }
 
+// KeepBegunEcho stores echo as the answer a begun record gets when the hub
+// stops before it is done. A record already done, or not in the ledger,
+// stays as it is.
+func KeepBegunEcho(tx *sql.Tx, record string, echo []byte) error {
+	if _, err := tx.Exec(`UPDATE relay_processed SET echo = ? WHERE record_name = ? AND phase = 'begun'`, echo, record); err != nil {
+		return fmt.Errorf("keeping a begun relay record's answer: %w", err)
+	}
+	return nil
+}
+
 // MarkDone records record as done with its outcome, the echo it was
 // answered with (nil for none) and, when the echo went out, the mailbox seq
 // it was written at. It applies with or without a begun row (idempotent
@@ -87,7 +97,8 @@ func (s *Store) PruneLedger(cutoff time.Time) (int64, error) {
 }
 
 // Phase is where record stands: "" (unknown), PhaseBegun or PhaseDone, with
-// a done record's outcome and stored echo.
+// a done record's outcome and stored echo, or a begun one's kept answer
+// (KeepBegunEcho).
 func (s *Store) Phase(record string) (phase, outcome string, echo []byte, err error) {
 	return phaseOf(s.db.QueryRow, record)
 }
