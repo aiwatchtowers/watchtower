@@ -309,7 +309,8 @@ func insertGuardItem(ex interface {
 		mergePR = string(raw)
 	}
 	q := []rune(it.Question)
-	if len(q) > watchmanQuestionMax {
+	// An unsent first prompt stays whole: the owner copies it from here.
+	if len(q) > watchmanQuestionMax && it.ParkReason != HeldPromptNotSent {
 		q = q[:watchmanQuestionMax]
 	}
 	var decided any

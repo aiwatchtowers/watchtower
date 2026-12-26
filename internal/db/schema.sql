@@ -4288,7 +4288,7 @@ CREATE TABLE IF NOT EXISTS watchman_items (
     attempts      INTEGER NOT NULL DEFAULT 0,
     lease_until   TEXT,
     not_before    TEXT,
-    question      TEXT NOT NULL DEFAULT '',  -- redacted, at most 2048 runes
+    question      TEXT NOT NULL DEFAULT '',  -- redacted, at most 2048 runes; a first prompt that was not sent is whole and as written
     choice        TEXT NOT NULL DEFAULT '',
     rationale     TEXT NOT NULL DEFAULT '',
     precedent_ids TEXT NOT NULL DEFAULT '[]',  -- JSON array of watchman_precedents ids
