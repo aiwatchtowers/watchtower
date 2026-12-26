@@ -2,6 +2,7 @@ package transporttest
 
 import (
 	"errors"
+	"slices"
 	"testing"
 	"time"
 
@@ -28,10 +29,10 @@ func limitCell(a *Adapter, level Level, category providers.ErrorCategory, reset 
 // transport. A row without it still has to answer a rate limit, a row with
 // it a quota, and neither may name a reset time.
 func TestQuotaWithoutPlan_Declared(t *testing.T) {
-	declared := 0
+	var declared []string
 	for _, a := range adapters {
 		if a.QuotaWithoutPlan {
-			declared++
+			declared = append(declared, a.Name)
 			if a.Caps.Quota {
 				t.Errorf("%s declares QuotaWithoutPlan and Caps.Quota", a.Name)
 			}
@@ -63,8 +64,9 @@ func TestQuotaWithoutPlan_Declared(t *testing.T) {
 			}
 		}
 	}
-	if declared != 1 {
-		t.Errorf("%d transports declare QuotaWithoutPlan, want 1", declared)
+	slices.Sort(declared)
+	if want := []string{"agy", "opencode"}; !slices.Equal(declared, want) {
+		t.Errorf("transports declaring QuotaWithoutPlan: %v, want %v", declared, want)
 	}
 }
 

@@ -29,9 +29,9 @@ import (
 )
 
 // bins are the binaries TestMain builds: the fake CLI under the names claude,
-// codex, copilot and opencode, and the watchtower binary the session hooks run.
+// codex, copilot, opencode and agy, and the watchtower binary the session hooks run.
 var bins struct {
-	dir, claude, codex, copilot, opencode, watchtower string
+	dir, claude, codex, copilot, opencode, agy, watchtower string
 }
 
 func TestMain(m *testing.M) {
@@ -51,6 +51,7 @@ func runMain(m *testing.M) int {
 	bins.codex = filepath.Join(bins.dir, "codex")
 	bins.copilot = filepath.Join(bins.dir, "copilot")
 	bins.opencode = filepath.Join(bins.dir, "opencode")
+	bins.agy = filepath.Join(bins.dir, "agy")
 	bins.watchtower = filepath.Join(bins.dir, "watchtower")
 	// Built before HOME moves: go build keeps its own build and module
 	// caches.
@@ -64,7 +65,7 @@ func runMain(m *testing.M) int {
 			return 1
 		}
 	}
-	for _, name := range []string{bins.codex, bins.copilot, bins.opencode} {
+	for _, name := range []string{bins.codex, bins.copilot, bins.opencode, bins.agy} {
 		if err := os.Link(bins.claude, name); err != nil {
 			fmt.Fprintln(os.Stderr, "transporttest:", err)
 			return 1

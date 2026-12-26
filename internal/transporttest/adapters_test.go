@@ -25,6 +25,7 @@ import (
 	"watchtower/internal/chat"
 	"watchtower/internal/db"
 	"watchtower/internal/digest"
+	"watchtower/internal/harness/agy"
 	"watchtower/internal/harness/codex"
 	"watchtower/internal/harness/copilot"
 	"watchtower/internal/harness/ollama"
@@ -348,6 +349,7 @@ var adapters = []*Adapter{
 		},
 	},
 	opencodeAdapter,
+	agyAdapter,
 }
 
 // codexClient is the codex chat/query client as cmd builds it
@@ -406,6 +408,8 @@ func readFolderRefusal(r *run, q chat.Querier) chat.Querier {
 		name = "copilot"
 	case *opencode.Client:
 		name = "opencode"
+	case *agy.Client:
+		name = "agy"
 	}
 	return refusingQuerier{providers.CapabilityError(name, providers.ReviewReadonly,
 		fmt.Errorf("--read-folder: the %s provider has no file tools, so it cannot read the folder", name))}

@@ -2,11 +2,107 @@
 # Regenerate with: go test ./internal/harness/conformance -update
 # The transport suite's matrix rows of this harness, byte for byte
 # (internal/transporttest/testdata/matrix.golden):
+agy/batch fail-auth pass
+agy/batch fail-model pass
+agy/batch fail-overload pass
+agy/batch fail-quota unsupported
+agy/batch fail-rate-limit pass
+agy/batch no-completion pass
+agy/batch oversized-line pass
+agy/batch plain-answer pass
+agy/batch timeout-kill pass
+agy/batch usage-cache pass
+agy/chat fail-auth pass
+agy/chat fail-model pass
+agy/chat fail-overload pass
+agy/chat fail-quota unsupported
+agy/chat fail-rate-limit pass
+agy/chat image pass
+agy/chat interrupt-text pass
+agy/chat interrupt-tool pass
+agy/chat multi-turn-replay pass
+agy/chat no-completion pass
+agy/chat oversized-line pass
+agy/chat pdf unsupported
+agy/chat plain-answer pass
+agy/chat quick-connection-tool unsupported
+agy/chat timeout-kill pass
+agy/chat tool-failed pass
+agy/chat tool-ok pass
+agy/chat two-messages pass
+agy/chat usage-cache pass
+agy/chat web-search unsupported
+agy/stream fail-auth pass
+agy/stream fail-model pass
+agy/stream fail-overload pass
+agy/stream fail-quota unsupported
+agy/stream fail-rate-limit pass
+agy/stream no-completion pass
+agy/stream oversized-line pass
+agy/stream plain-answer pass
+agy/stream quick-connection-tool unsupported
+agy/stream read-folder unsupported
+agy/stream timeout-kill pass
+agy/stream tool-failed pass
+agy/stream tool-ok pass
+agy/stream turn-cap-parallel unsupported
+agy/stream turn-cap-sequential unsupported
+agy/stream turn-cap-text unsupported
+agy/stream two-messages pass
+agy/stream usage-cache pass
 # Cells: pass, or unsupported with the module's reason.
 failure/auth pass
 failure/overload pass
 failure/quota pass
 failure/rate-limit pass
+llm/batch/fail-auth pass
+llm/batch/fail-model pass
+llm/batch/fail-overload pass
+llm/batch/fail-quota unsupported: agy's refusals carry no plan numbers (no quota capability)
+llm/batch/fail-rate-limit pass
+llm/batch/no-completion pass
+llm/batch/oversized-line pass
+llm/batch/plain-answer pass
+llm/batch/timeout-kill pass
+llm/batch/usage-cache pass
+llm/chat/fail-auth pass
+llm/chat/fail-model pass
+llm/chat/fail-overload pass
+llm/chat/fail-quota unsupported: agy's refusals carry no plan numbers (no quota capability)
+llm/chat/fail-rate-limit pass
+llm/chat/image pass
+llm/chat/interrupt-text pass
+llm/chat/interrupt-tool pass
+llm/chat/multi-turn-replay pass
+llm/chat/no-completion pass
+llm/chat/oversized-line pass
+llm/chat/pdf unsupported: the agy chat takes no PDF attachment (no pdfs capability)
+llm/chat/plain-answer pass
+llm/chat/quick-connection-tool unsupported: the tool guard allows the watchtower server alone, so quick connections are not mounted (no quick_connections capability)
+llm/chat/timeout-kill pass
+llm/chat/tool-failed pass
+llm/chat/tool-ok pass
+llm/chat/two-messages pass
+llm/chat/usage-cache pass
+llm/chat/web-search unsupported: Watchtower's transport gives agy no web search (no web_search capability)
+llm/stream/fail-auth pass
+llm/stream/fail-model pass
+llm/stream/fail-overload pass
+llm/stream/fail-quota unsupported: agy's refusals carry no plan numbers (no quota capability)
+llm/stream/fail-rate-limit pass
+llm/stream/no-completion pass
+llm/stream/oversized-line pass
+llm/stream/plain-answer pass
+llm/stream/quick-connection-tool unsupported: the tool guard allows the watchtower server alone, so quick connections are not mounted (no quick_connections capability)
+llm/stream/read-folder unsupported: a one-shot call reads no folder (no read_folder capability)
+llm/stream/timeout-kill pass
+llm/stream/tool-failed pass
+llm/stream/tool-ok pass
+llm/stream/turn-cap-parallel unsupported: the module has no turn limit yet (no turn_cap capability)
+llm/stream/turn-cap-sequential unsupported: the module has no turn limit yet (no turn_cap capability)
+llm/stream/turn-cap-text unsupported: the module has no turn limit yet (no turn_cap capability)
+llm/stream/two-messages pass
+llm/stream/usage-cache pass
 planusage/buckets pass
 session/session-analytics unsupported: the module has no session row in the transport suite until its launch, hooks and feed land
 session/session-compressed-transcript unsupported: the module has no session row in the transport suite until its launch, hooks and feed land
