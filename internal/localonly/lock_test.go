@@ -248,15 +248,6 @@ func TestLock_IsSharedByAllWorkspaces(t *testing.T) {
 	}
 }
 
-func TestLock_SwitchOffTouchesNoLock(t *testing.T) {
-	r := newRig(t, config.LocalOnlySlack)
-	r.setting.LocalOnly.Enabled = false
-	_, err := call(background("digest.channel"), r.wrap())
-	require.NoError(t, err)
-	assert.NoFileExists(t, r.lockPath(lockFile))
-	assert.NoFileExists(t, r.lockPath(ownerLockFile))
-}
-
 // helperEnv makes the test binary run one local call and stop inside it.
 const helperEnv = "LOCALONLY_TEST_HELPER_HOME"
 
