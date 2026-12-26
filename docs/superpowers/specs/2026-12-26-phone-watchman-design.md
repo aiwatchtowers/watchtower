@@ -56,10 +56,13 @@ Order inside A: **start, then hand over.** Arming first would leave something ar
 - **Watchman already has a session on this target (O):** the Watchman choice is off with "Watchman already works on this task" and **Open it**. A target has one goal, so a second session would work towards the same goal in parallel, and an edit in the form would change the goal under the first one. The tower checks it too (§4, step 3).
 - **Progress (J):** Sent to your tower → Session started → Handing to Watchman → Watchman works on it. **Open Watchman** turns on at the last step. Each step is a real answer: `received`, the `held` echo with the session's id (§4, step 5), the `applied` echo, then the armed record. When no `held` echo carries the id (a launch over 30 s, or step 5 skipped), Session started and Handing to Watchman turn on together at the `applied` echo.
 - **Tower away (K):** "Sent — waits for your Mac". A request older than the session request age (24 h) is refused, never started late.
-- **Hand-over failed (L):** the reason, **Try again** and **Open the session**.
+- **Hand-over failed (L):** the reason, **Try again** and **Open the session**. The tower answers `failed` with the session's id (§4, Result), so the phone keeps the request on disk.
 - **Tower restarted after the session started (Q):** the `outcome_unknown` answer carries the session's id (§4, step 5). **Hand to Watchman** opens today's hand-over sheet for that session, filled; **Open the session** stays. If the session's armed record is there or arrives, the hand-over had gone through, and the screen is the finished J.
 - **Tower restarted during the launch (R):** no id is known. "Session may have started", and **Show sessions** opens the session list. There is no new picker: the owner opens the session and taps its shield (D).
-- **What was typed is kept:** in Q and R the goal, criteria and choices stay with the failed request on the phone until Dismiss or a hand-over that uses them. While they are kept, the hand-over sheet of an unfinished session of the same target (or, without a target, of a session of that workbench without one) opens filled with them. Nothing is typed twice and nothing is started twice.
+- **What was typed is kept (L, Q, R):** all three are a `failed` answer, and the phone's outbox keeps a failed request with its params on disk until it is removed. So the goal, criteria and choices survive an app that was killed, before or after the answer came.
+  - It is removed only by **Dismiss**, or when the session's hand-over is confirmed (an `applied` hand-over, or its armed record). Opening the session, closing the screen, or an ordinary start on the same target does not remove it; a new Start with Watchman on that target replaces it. Today's `SessionStarter` clears a subject's failed starts in the first cases, so Watchman starts get their own rule.
+  - While it is kept, the target (or New session, without a target) shows L, Q or R again, and the hand-over sheet of that session opens filled. In R, where no id is known, this is any unfinished session of the same target, or of that workbench without a target.
+  - Nothing is typed twice and nothing is started twice.
 - **Not possible (M):** the Watchman choice is visible, off, and says why: the missing grant, or "Update Watchtower on your Mac" for an older hub. An ordinary start still works.
 
 ## 4. The action `watchman_start`
@@ -97,16 +100,21 @@ Order inside A: **start, then hand over.** Arming first would leave something ar
    - A hub that starts and finds such a row answers `outcome_unknown` with `{"session_id": …}` in the result. That echo replaces `held` in the same record, so the phone gets the id even if it was closed and never read `held`.
    - If the row cannot be kept or there is no late-echo writer, the handler goes on without this answer. A hub stop then gives `outcome_unknown` without an id (R).
 6. `HandOver` on the new session, origin `owner_phone`. The grant is read again before the write, and the take-back count is keyed on the **new session's** id, taken right after the launch.
-7. The late echo: `applied`.
+7. The late echo: `applied`, or `failed` with the session's id when the hand-over was refused.
+
+The hub refreshes the start's slices after an `applied` echo only. For this kind it also does so right after the launch, so a session whose hand-over failed appears on the phone at once.
 
 **Result:**
 
-```json
-{"session_id": 12, "target_id": 34, "watchman": {"state": "handed_over"}}
-{"session_id": 12, "watchman": {"state": "failed", "code": "stale", "message": "…"}}
-```
+| Status | Result | Means |
+|---|---|---|
+| `applied` | `{"session_id": 12, "target_id": 34}` | Watchman has the session |
+| `failed`, any reason but `outcome_unknown` | `{"session_id": 12, "code": "stale"}` | The session runs, the hand-over was refused (L) |
+| `failed`, `outcome_unknown` | `{"session_id": 12}` | The tower restarted after the launch (Q) |
+| `failed`, `outcome_unknown` | none | The tower restarted during the launch (R) |
+| `failed`, any other reason | no `session_id` | Nothing was started |
 
-The status is `applied` in both cases because the session exists. `message` is the one `watchman_hand_over` answers; `code` is its conflict code (`stale`, `taken_back`, …) or, for any other refusal, its reason (`not_permitted`, `write_failed`, …). A hand-over's `warning` is passed on. The phone reads an unknown `state` as `failed`.
+One rule for the phone: **a `failed` answer with a `session_id` means the session was started.** The reason, message and `code` are the ones `watchman_hand_over` answers (`code` only on a conflict). A hand-over's `warning` is passed on with `applied`. The status is `failed` and not `applied` with a note inside, because an `applied` answer deletes the request on the phone, and the typed goal with it (D4).
 
 **Capability:** the heartbeat carries `watchman_start: "on"` when the hub serves the kind. Without it the phone shows screen M and never sends the kind. An older phone never sends it either, so a newer hub changes nothing for it.
 
@@ -133,6 +141,7 @@ A new kind, because `watchman_goal_draft`'s entity is a session id and an older 
 | Two hand-overs on one target (this start and the Mac's) | `watchman_start`, `HandOver` from the Mac or CLI | The first commit. It moves the goal's revision, so the other is `stale`: here that is screen L, with the session kept. |
 | Project merge and review choices | Project setup (Mac, phone), `HandOver` (only what is missing) | The stored choice. A different review choice sent → `reviews_changed`; merge is never overwritten. |
 | Target of an unbound session | the agent (`set_session_target`), `HandOver` | The first commit. If the agent bound it first → `stale`, screen L. |
+| Kept failed `watchman_start` (phone outbox) | the outbox (writes the answer), `SessionStarter` (removes it) | It is removed only by Dismiss, a confirmed hand-over or a new Start with Watchman (§3.2). An armed record and a Dismiss at the same time both remove it; the second finds nothing. |
 | Phone start attempts | `SessionStarter` only | One start per target (or per workbench without a target), for both kinds together. |
 
 ## 7. Failures (per new path)
@@ -148,13 +157,16 @@ A new kind, because `watchman_goal_draft`'s entity is a session id and an older 
 | Launch over 30 s | Hub stops after the launch ended | The id was written into the row before step 6: as above | `TestWatchmanStart_LateLaunchKeepsTheSession` |
 | Between the launch and step 5 | Hub process stops | `outcome_unknown` without an id: screen R | `TestWatchmanStart_RestartAtTheLaunchIsOutcomeUnknown`; phone `testRestartWithoutASessionShowsTheList`, `testShieldSheetIsFilledFromTheKeptRequest` |
 | Step 5 | The `held` answer cannot be kept or sent | The start goes on; the phone sees only the final answer | `TestWatchmanStart_NoLateEchoStillHandsOver` |
-| Step 6 | Goal, choices or target changed meanwhile | `applied`, `failed` with the code; the hand-over wrote nothing | `TestWatchmanStart_HandOverConflictKeepsTheSession` |
+| Step 6 | Goal, choices or target changed meanwhile | `failed` with the code and the session's id (L); the hand-over wrote nothing | `TestWatchmanStart_HandOverConflictKeepsTheSession` |
 | Step 6 | Grant removed, or Take back, meanwhile | The same, `not_permitted` / `taken_back` | `TestWatchmanStart_GrantRemovedAfterLaunch`, `TestWatchmanStart_TakenBackAfterLaunch` |
-| Step 6 | Session ended or closed meanwhile | The same, `finished` / `not_found`; the phone offers a new start | `TestWatchmanStart_SessionGoneBeforeHandOver` |
+| Step 6 | Session ended or closed meanwhile | The same, `finished` / `not_found`; the phone offers a new start, filled with the kept goal | `TestWatchmanStart_SessionGoneBeforeHandOver` |
 | Step 6 | Database write fails | The same, `write_failed` | `TestWatchmanStart_HandOverWriteFails` |
 | Step 4 | Longer than 30 s | `held` without an id, then one late echo | `TestWatchmanStart_LateOutcomeEchoes` (fake clock) |
 | Phone | Try again (L) | Sends `watchman_hand_over` for the returned session, never a second start. After `stale`, `merge_unset`, `reviews_unset` or `reviews_changed` it opens the hand-over sheet filled with the typed goal. | phone `testTryAgainSendsOnlyTheHandOver`, `testStaleOpensTheFilledSheet` |
-| Phone | App killed while waiting | The echo is applied at the next launch; J or L is rebuilt from the echo's params and result | phone `testWatchmanStartRebuiltAfterRelaunch` |
+| Phone | App killed while waiting | The echo is applied at the next launch; J is rebuilt from the echo's params and result, L, Q and R from the kept request | phone `testWatchmanStartRebuiltAfterRelaunch` |
+| Phone | App killed on screen L, Q or R, after the answer was applied | The failed request is on disk: the same screen, goal, criteria and choices are back | Kit `testFailedWatchmanStartKeepsParamsAcrossReopen` (the store is closed and opened again); phone `testFailedHandOverSurvivesRelaunch` (L, Q, R) |
+| Phone | App killed after Try again was sent, before its answer | The kept request stays; the hand-over's own answer or the armed record then removes it | phone `testKeptGoalGoesOnlyAfterTheHandOver` |
+| Phone | An ordinary start, or opening the session, while a goal is kept | The kept request stays | phone `testOrdinaryStartKeepsTheTypedGoal` |
 | Phone | Handed over, but no armed record within 180 s | "Check it on the tower", as an ordinary start | phone `testWatchmanStartUnconfirmedAfterTheWait` |
 | Draft | Model fails, times out, unusable reply, AI off | "Couldn't draft — write them yourself"; the fields stay editable | `TestWatchmanStartDraft_Failures`; phone `testDraftFailureKeepsTheForm` |
 | Draft | Hub restarts, or the phone is closed | It may run again; nothing was written | `TestWatchmanStartDraft_ReplayRunsAgain` |
@@ -165,7 +177,7 @@ A new kind, because `watchman_goal_draft`'s entity is a session id and an older 
 
 **iPhone:**
 
-- `SessionStarter` keeps Watchman starts in the same attempts as ordinary ones and filters on both kinds: match, start, retry, applied echo, clear.
+- `SessionStarter` keeps Watchman starts in the same attempts as ordinary ones and filters on both kinds: match, start, retry, applied echo. Its clear of failed rows skips a Watchman start that has a `session_id` or is `outcome_unknown` (§3.2).
 - The start form gets the runner choice, goal fields, project choices and progress J. It is built from the hand-over sheet's own field views, so the two forms do not drift.
 - `NotDeliveredModel` words: "Start Watchman on …" and "Draft a goal for …".
 - One view for the shield, one for the panel. Purple goes through `PhoneTone`; "Ready to check" also uses purple, so Watchman is always marked by the shield too, never by color alone.
@@ -207,8 +219,8 @@ No guard test is relaxed or renamed.
 | # | Task | Covers | Tests | Depends on |
 |---|---|---|---|---|
 | 1 | Go `watchmangoal`: `Preflight`, draft sources from a target and from text | §4 step 3, §5 | `TestPreflight_MatchesHandOver` (each refusal and the covered exception, both paths, nothing written), `TestPreflight_WatchmanWorking`, `TestPreflight_ReachedGoal`, `TestStartDraft_ReachedGoalWaitsForTheTap`, `TestDraftSource_LongTextFillsBothFields`, `TestDraftSource_TypedTextIsData`, `TestStartDraft_StoredGoalMakesNoCall` | none |
-| 2 | Go hub: both kinds, the sidecar column, lists, nudges, fixture, capability | §4, §5, §6 | The Go tests of §7; `TestWatchmanStart_HandsOverTheNewSession` (with and without a target, with images); `TestWatchmanStart_OneStartPerTarget`; `TestWatchmanStart_HeldCarriesTheSession`; `TestWatchmanStart_NamesTheUntargetedSession`; Go guards of §10 | 1 |
-| 3 | Kit | §8 Kit | Params and results round-trip, unknown `state` reads as failed, `testHeldResultIsStored`, form from a setup record, Kit guards of §10 | 2 (fixture) |
+| 2 | Go hub: both kinds, the sidecar column, lists, nudges, fixture, capability | §4, §5, §6 | The Go tests of §7; `TestWatchmanStart_HandsOverTheNewSession` (with and without a target, with images); `TestWatchmanStart_OneStartPerTarget`; `TestWatchmanStart_HeldCarriesTheSession`; `TestWatchmanStart_FailedHandOverStillRefreshesSessions`; `TestWatchmanStart_NamesTheUntargetedSession`; Go guards of §10 | 1 |
+| 3 | Kit | §8 Kit | Params and results round-trip, `testFailedWithASessionMeansItRuns` (each row of the Result table), `testFailedWatchmanStartKeepsParamsAcrossReopen`, `testHeldResultIsStored`, form from a setup record, Kit guards of §10 | 2 (fixture) |
 | 4 | iPhone look: sign, list block, Watchman screen, journal lines, header button, goal reached | §3.1 | `testSessionIsInOneSectionOnly`, `testJournalAbsentAndEmptyDiffer`, `testHeaderShieldFollowsTheMenuItem`, `testReachedGoalLeavesTheBlock`; shots, dark and light | none |
 | 5 | iPhone start: entry points, form, draft, choices, progress, failures, screens O–R | §3.2, §7 phone rows | The phone tests of §7; `testStartOffWithoutGoalAndCriterion`, `testOnlyMissingChoicesAreAsked`, `testWatchmanOffWhileItWorksOnTheTarget`, `testReachedGoalStartsEmpty`, `testProgressStepsFollowTheEchoes`, `testClippedDraftSaysSo`, `testDraftKeepsTypedFields`, `testOneStartPerTargetForBothKinds`; shots | 3, 4 |
 | 6 | Docs: feature notes (`watchman.md`, `mobile-companion.md`, README summary), guide pages (`watchman-view.md`, `iphone-workbench.md`), inventory notes of §9 | §9 | `go test ./docs/guide` | 2–5 |
