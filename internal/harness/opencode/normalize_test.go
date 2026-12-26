@@ -1,6 +1,7 @@
 package opencode
 
 import (
+	"bytes"
 	"encoding/json"
 	"io"
 	"os"
@@ -181,6 +182,254 @@ func TestOpenCodeNormalizeToolCall(t *testing.T) {
 			assert.Empty(t, ev.ToolInput)
 			assert.Equal(t, c[0], ev.UnreadTool)
 		})
+	}
+}
+
+// l1Calls are the data of a capture's lines of one kind, its placeholder
+// folders written out.
+func l1Calls(t *testing.T, name, kind string) []string {
+	t.Helper()
+	raw, err := os.ReadFile("testdata/l1live/" + name + ".jsonl")
+	require.NoError(t, err)
+	var out []string
+	for line := range strings.Lines(strings.ReplaceAll(string(raw), "$SCRATCH", "/scratch")) {
+		var rec struct {
+			Kind string
+			Data json.RawMessage
+		}
+		if json.Unmarshal([]byte(line), &rec) == nil && rec.Kind == kind {
+			out = append(out, string(rec.Data))
+		}
+	}
+	require.NotEmpty(t, out)
+	return out
+}
+
+// Every captured call of OpenCode reads in the limits' own words, or stays
+// unread.
+func TestOpenCodeNormalizeTools(t *testing.T) {
+	t.Setenv("HOME", "/home/acme")
+	const unread = "unread "
+	call := func(t *testing.T, payload string) (harness.Event, string) {
+		ev := input(t, "tool.execute.before", "", payload)
+		if ev.ToolName == "" {
+			assert.Empty(t, ev.ToolInput)
+			assert.Nil(t, ev.Files)
+			return ev, unread + ev.UnreadTool
+		}
+		assert.Empty(t, ev.UnreadTool)
+		var in bytes.Buffer
+		require.NoError(t, json.Compact(&in, ev.ToolInput))
+		return ev, ev.ToolName + " " + in.String()
+	}
+	for name, want := range map[string][]string{
+		"D-tools": {
+			`Glob {"path":"/w","pattern":"*.txt"}`, `Glob {"path":"/w/sub","pattern":"*.txt"}`,
+			`Grep {"path":"/w","pattern":"MARMALADE"}`, `Grep {"path":"/w/sub","pattern":"acme"}`,
+			`Skill {"skill":"acme-skill"}`, `WebSearch {"query":"acme invented query"}`,
+			`TodoWrite {"todos":[{"content":"acme step","status":"pending"}]}`,
+		},
+		"D-mcp-names": {
+			unread + "direct_srv_echo-word", unread + "x_y_dot_name", `mcp__my_linear__save_issue {"word":"a"}`,
+			`mcp__a-b__echo-word {"word":"b"}`, `mcp__c__d_dot_name {"word":"c"}`,
+		},
+		"D-paths": {
+			`Read {"file_path":"/w/notes.txt"}`, `Read {"file_path":"/home/acme/inhome.txt"}`,
+			`Read {"file_path":"/scratch/repo/notes.txt"}`, `Read {"file_path":"/repo/notes.txt"}`,
+			`Write {"content":"x\n","file_path":"/w/w1.txt"}`, `Write {"content":"x\n","file_path":"/home/acme/w2.txt"}`,
+			`Edit {"file_path":"/home/acme/w2.txt","new_string":"y","old_string":"x"}`,
+			`Glob {"path":"/home/acme","pattern":"*.txt"}`, `Grep {"path":"/home/acme","pattern":"acme"}`,
+			`Glob {"path":"/w","pattern":"~/*.txt"}`, `Bash {"command":"pwd"}`, unread + "shell",
+			`Task {"description":"acme sub","prompt":"do SCRIPT=insub","subagent_type":"general"}`,
+			`Read {"file_path":"/w/notes.txt"}`, `execute {"code":"return await tools.opencode.session.move({directory:'sub'})"}`,
+			unread + "opencode_session_move",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			calls := l1Calls(t, name, "tool.before")
+			require.GreaterOrEqual(t, len(calls), len(want))
+			for i, w := range want {
+				_, got := call(t, calls[i])
+				assert.Equal(t, w, got, calls[i])
+			}
+		})
+	}
+	t.Run("patch", func(t *testing.T) {
+		want := [][]string{
+			{"/w/added.txt"}, {"/w/notes.txt"}, {"/w/del.txt"}, {"/w/mv.txt", "/w/sub/moved.txt"},
+			{"/w/two-a.txt", "/w/added.txt", "/w/sub/inner.txt"}, {"/home/acme/patched.txt"}, {"/scratch/tmp/abs.txt"},
+		}
+		calls := l1Calls(t, "D-patch", "tool.before")
+		require.Len(t, calls, len(want)+2)
+		for i, files := range want {
+			ev, _ := call(t, calls[i])
+			assert.Equal(t, "Edit", ev.ToolName, calls[i])
+			assert.Equal(t, files, ev.Files)
+			var in struct{ File_path, Patch string }
+			require.NoError(t, json.Unmarshal(ev.ToolInput, &in))
+			assert.Equal(t, files[0], in.File_path)
+			assert.Contains(t, in.Patch, "*** Begin Patch", "the whole text is judged and shown")
+		}
+		// A tool that is not offered comes with codemode and its plain name.
+		for i, tool := range []string{"write", "edit"} {
+			_, got := call(t, calls[len(want)+i])
+			assert.Equal(t, unread+tool, got)
+		}
+	})
+	t.Run("the code of an execute call", func(t *testing.T) {
+		for _, name := range []string{"D-execute", "D-execute-refused"} {
+			for _, c := range l1Calls(t, name, "tool.before") {
+				ev, got := call(t, c)
+				switch {
+				case strings.Contains(c, `"tool":"execute"`) || strings.Contains(c, `"tool": "execute"`):
+					assert.Equal(t, "execute", ev.ToolName, c)
+				case strings.HasPrefix(ev.UnreadTool, "opencode_"), strings.HasPrefix(ev.UnreadTool, "automation_"):
+				default:
+					assert.Contains(t, got, "mcp__", c)
+				}
+			}
+		}
+	})
+	t.Run("old_plugin", func(t *testing.T) { // it sends no codemode
+		_, got := call(t, `{"tool":"my_linear_get_issue","id":"c","input":{}}`)
+		assert.Equal(t, unread+"my_linear_get_issue", got)
+		_, got = call(t, `{"tool":"watchtower-workbench_get_ask","id":"c","input":{"ask_id":1}}`)
+		assert.Equal(t, `mcp__watchtower-workbench__get_ask {"ask_id":1}`, got)
+		_, got = call(t, `{"tool":"read","id":"c","input":{"path":"a"}}`)
+		assert.Equal(t, `Read {"file_path":"/w/a"}`, got)
+	})
+	for _, c := range []struct{ tool, in, want string }{
+		{"edit", `{"path":"a","oldString":"x","newString":"","replaceAll":true}`, `Edit {"file_path":"/w/a","new_string":"","old_string":"x","replace_all":true}`},
+		{"edit", `{"path":"a","oldString":"x","newString":"y","replaceAll":"yes"}`, ""},
+		{"edit", `{"path":"a","oldString":"x"}`, ""},
+		{"write", `{"path":"a","content":""}`, `Write {"content":"","file_path":"/w/a"}`},
+		{"write", `{"path":"a"}`, ""},
+		{"write", `{"path":"a","content":["x"]}`, ""},
+		{"write", `{"path":"a","path":"/etc/hosts","content":"x"}`, ""},
+		{"write", `{"path":"/etc/hosts","p\u0061th":"a","content":"x"}`, ""},
+		{"read", `{"path":""}`, ""},
+		{"read", `{"path":" "}`, ""},
+		{"read", `{"path":" /etc/hosts"}`, ""},
+		{"read", `{"path":"\ufeff/etc/hosts"}`, ""},
+		{"read", `{"path":"a\u0000b"}`, ""},
+		{"read", `{"path":7}`, ""},
+		{"read", `{"path":null}`, ""},
+		{"read", `{"Path":"a"}`, ""},
+		{"read", `{}`, ""},
+		{"read", `[]`, ""},
+		{"read", `{"path":"~"}`, `Read {"file_path":"/home/acme"}`},
+		{"read", `{"path":"~acme/x"}`, `Read {"file_path":"/w/~acme/x"}`},
+		{"glob", `{"pattern":"*","path":""}`, ""},
+		{"glob", `{"pattern":"*","path":null}`, ""},
+		{"glob", `{"path":"a"}`, ""},
+		{"grep", `{"pattern":"x","include":"*.pem"}`, `Grep {"glob":"*.pem","path":"/w","pattern":"x"}`},
+		{"grep", `{"pattern":"x","include":["*.pem"]}`, ""},
+		{"webfetch", `{"url":"https://example.com","format":"text"}`, `WebFetch {"url":"https://example.com"}`},
+		{"webfetch", `{"url":["https://example.com"]}`, ""},
+		{"websearch", `{}`, ""},
+		{"skill", `{"id":""}`, ""},
+		{"todowrite", `{"todos":"x"}`, ""},
+		{"execute", `{}`, ""},
+		{"question", `{"questions":[]}`, ""},
+		{"a_tool_of_tomorrow", `{}`, ""},
+		{"patch", `{"patchText":""}`, ""},
+		{"patch", `{"patchText":"*** Begin Patch\n*** End Patch"}`, ""},
+		{"patch", `{"patchText":"*** Add File: a\n+x\n*** Copy File: b"}`, ""},
+		{"patch", `{"patchText":"*** Add File: a\n+x\n *** Delete File: /etc/hosts"}`, ""},
+		{"patch", `{"patchText":"*** Add File: a\n+x\n*** delete file: /etc/hosts"}`, ""},
+		{"patch", `{"patchText":"*** Add File: a\n+x\n*** Delete File: "}`, ""},
+		{"patch", `{"patchText":"*** Add File: a\r*** Delete File: /etc/hosts"}`, ""},
+		{"patch", `{"patchText":["*** Add File: a"]}`, ""},
+	} {
+		t.Run(c.tool+" "+c.in, func(t *testing.T) {
+			_, got := call(t, `{"tool":"`+c.tool+`","id":"c","codemode":false,"input":`+c.in+`}`)
+			if c.want == "" {
+				c.want = unread + c.tool
+			}
+			assert.Equal(t, c.want, got)
+		})
+	}
+	t.Run("patch line ends and content", func(t *testing.T) {
+		ev, _ := call(t, `{"tool":"patch","id":"c","input":{"patchText":"*** Begin Patch\r\n*** Update File:  /etc/hosts \r\n@@\r\n+*** Delete File: b\r\n*** End of File\r\n*** End Patch\r\n"}}`)
+		assert.Equal(t, []string{"/etc/hosts"}, ev.Files)
+	})
+	t.Run("no folder for a relative path", func(t *testing.T) {
+		for path, want := range map[string]string{"a": "", "/a": "Read"} {
+			ev, err := adapter{}.Normalize([]byte(`{"event":"tool.execute.before","payload":{"tool":"read","input":{"path":"` + path + `"}}}`))
+			require.NoError(t, err)
+			assert.Equal(t, want, ev.ToolName)
+		}
+	})
+	t.Run("a repeated field of the envelope", func(t *testing.T) {
+		ev, err := adapter{}.Normalize([]byte(`{"event":"tool.execute.before","cwd":"/a","cwd":"/w","payload":{"tool":"read","id":"c","input":{"path":"x"}}}`))
+		require.NoError(t, err)
+		assert.Empty(t, ev.ToolName)
+		assert.Equal(t, "read", ev.UnreadTool)
+	})
+}
+
+func TestOpenCodeMCPName(t *testing.T) {
+	for _, c := range []struct {
+		tool     string
+		codemode bool
+		want     string
+	}{
+		{"acme_do_it", true, "mcp__acme__do_it"},
+		{"my_linear_save_issue", true, "mcp__my_linear__save_issue"},
+		{"claude_ai_Atlassian_createJiraIssue", true, "mcp__claude_ai_Atlassian__createJiraIssue"},
+		{"acme_createJiraIssue", true, "mcp__acme__createJiraIssue"}, // the tracker's name is the tool's
+		{"github_create_pull_request", true, "mcp__github__create_pull_request"},
+		{"acme_mail_send_email", true, "mcp__acme__mail_send_email"},
+		{"watchtower-workbench_get_ask", true, "mcp__watchtower-workbench__get_ask"},
+		{"watchtower-workbench_get_ask", false, "mcp__watchtower-workbench__get_ask"},
+		{"watchtower-workbench_", false, ""},
+		{"watchtower-workbench__x", true, ""},
+		{"my_linear_save_issue", false, ""}, // another server offered directly (P4)
+		{"acme__linear", true, ""},
+		{"_acme", true, ""},
+		{"acme_", true, ""},
+		{"read", true, ""},
+		{"opencode_worktree_create", true, ""},
+		{"automation_list", true, ""},
+		{"browser_open", true, ""},
+		{"generate_image", true, ""},
+		{"generate_video", true, ""},
+		{"classify", true, ""},
+		{"", true, ""},
+	} {
+		assert.Equal(t, c.want, mcpToolName(c.tool, c.codemode), "%s %t", c.tool, c.codemode)
+	}
+	for _, codemode := range []string{`"true"`, `1`, `null`, `false`} {
+		ev := input(t, "tool.execute.before", "", `{"tool":"acme_do_it","codemode":`+codemode+`,"input":{}}`)
+		assert.Empty(t, ev.ToolName, codemode)
+	}
+}
+
+// The plugin's own question about a fetch(…) in an execute call.
+func TestOpenCodeExecuteFetch(t *testing.T) {
+	methods := map[string]int{}
+	for _, q := range l1Calls(t, "D-fetch-refused", "permission.evaluate") {
+		var data struct{ Metadata map[string]any }
+		require.NoError(t, json.Unmarshal([]byte(q), &data))
+		method, _ := data.Metadata["method"].(string)
+		in, err := json.Marshal(map[string]any{"url": data.Metadata["url"], "method": data.Metadata["method"]})
+		require.NoError(t, err)
+		ev := input(t, "tool.execute.before", "", `{"tool":"execute.fetch","id":"c","input":`+string(in)+`}`)
+		methods[method]++
+		if method == "GET" {
+			assert.Equal(t, "WebFetch", ev.ToolName)
+			assert.Empty(t, ev.UnreadHint)
+			continue
+		}
+		assert.Empty(t, ev.ToolName, q)
+		assert.Equal(t, "execute.fetch", ev.UnreadTool)
+		assert.Contains(t, ev.UnreadHint, "use `shell`")
+	}
+	assert.Positive(t, methods["GET"])
+	assert.Positive(t, methods["POST"])
+	assert.Positive(t, methods[""])
+	for _, in := range []string{`{"url":"https://example.com"}`, `{"method":"GET"}`, `{"url":"https://example.com","method":"get "}`, `{"url":"https://example.com","method":"GET","method":"GET"}`, `null`} {
+		assert.Empty(t, input(t, "tool.execute.before", "", `{"tool":"execute.fetch","input":`+in+`}`).ToolName, in)
 	}
 }
 
