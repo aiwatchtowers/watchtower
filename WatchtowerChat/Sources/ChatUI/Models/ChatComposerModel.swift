@@ -171,7 +171,16 @@ public final class ChatComposerModel {
     /// The creation in flight — a `chat_new` (the first-keystroke prewarm, an attach, a send) or a send that creates
     /// its chat with its turn (conversation 0): the others await it, so they never make two chats or send into a chat
     /// other than the one adopted.
-    @ObservationIgnored private var creating: Task<Int64?, Never>?
+    @ObservationIgnored private var creating: Task<Int64?, Never>? {
+        didSet {
+            guard creating == nil, let projects = projectsWhileCreating else { return }
+            projectsWhileCreating = nil
+            // A chat that was made keeps the project it was made with.
+            if conversation.conversationID == nil { offerProjects(projects) }
+        }
+    }
+    /// The newest list's projects that came while the chat was being made.
+    @ObservationIgnored private var projectsWhileCreating: [ChatList.Project]?
     /// Why the last creation made no chat: an attach that awaited it names its file with this reason.
     @ObservationIgnored private var creationFailure: String?
     /// The messages sent while a turn ran, oldest first.
@@ -894,6 +903,19 @@ public final class ChatComposerModel {
         editing = nil
         editKeepsFiles = false
         draft = ""
+    }
+
+    /// The projects of the newest list, for a new chat. A picked one that the list no longer has is dropped, so the
+    /// first question does not go with it. While the chat is being made they wait: the request already has its project,
+    /// and only a refusal lets another be picked.
+    public func offerProjects(_ projects: [ChatList.Project]) {
+        guard creating == nil else {
+            projectsWhileCreating = projects
+            return
+        }
+        newChatChoices = ChatNewChatChoices(projects: projects)
+        guard conversation.conversationID == nil, let projectID, !projects.contains(where: { $0.id == projectID }) else { return }
+        self.projectID = nil
     }
 
     /// The conversation to send into: the open one, or a new one (the first send of a new chat). Callers that come

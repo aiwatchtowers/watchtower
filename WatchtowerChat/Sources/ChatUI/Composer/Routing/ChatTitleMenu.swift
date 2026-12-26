@@ -112,14 +112,6 @@ public struct ChatTitleMenu: ToolbarContent {
 }
 
 extension ChatComposerModel {
-    /// The projects of the newest list, for a new chat. A picked one that the list no longer has is dropped, so the
-    /// first question does not go with it.
-    public func offerProjects(_ projects: [ChatList.Project]) {
-        newChatChoices = ChatNewChatChoices(projects: projects)
-        guard conversation.conversationID == nil, let projectID, !projects.contains(where: { $0.id == projectID }) else { return }
-        self.projectID = nil
-    }
-
     /// A new chat whose first question has not gone: a send on its way took the project already.
     var canPickProject: Bool { projectChip?.editable == true && !isSending }
 

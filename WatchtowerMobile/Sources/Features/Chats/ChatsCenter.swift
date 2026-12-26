@@ -60,6 +60,12 @@ struct ChatPageEntry: Equatable, Sendable {
     let payload: Data
 }
 
+extension ChatList {
+    /// The projects a new chat may be started in; nil when the hub could not read its chats: its lists are then empty
+    /// and say nothing about the projects.
+    var readProjects: [Project]? { error == nil ? projects : nil }
+}
+
 /// What the Chats tab reads from this hub's replica in one snapshot: the `chat_list` record, the `chat_search`
 /// records by the query they answer, the watched and prefetched feeds and the pages, the chat actions the hub
 /// refused, and the newest chat action the hub refused for want of the `chat` grant.
@@ -395,7 +401,7 @@ final class ChatsCenter {
         composer.editing = draft.editing
         composer.routing = draft.routing
         composer.projectID = draft.projectID
-        if let list = snapshot.list { composer.offerProjects(list.projects) }
+        if let projects = snapshot.list?.readProjects { composer.offerProjects(projects) }
         composer.shellFileHooks = ChatShellFileHooks(
             freeze: { [weak self, weak conversation] in
                 self?.drafts.freezeStagedFiles(conversation: conversation?.conversationID ?? 0)

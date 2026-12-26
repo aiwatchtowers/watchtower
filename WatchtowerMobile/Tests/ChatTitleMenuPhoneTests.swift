@@ -171,6 +171,42 @@ final class ChatTitleMenuPhoneTests: WatchmanBranchHarness {
         XCTAssertNotNil(action("acme-docs", in: try XCTUnwrap(try menu(window))), "no list changes nothing")
     }
 
+    /// What the hub publishes when it could not read its chats: empty lists and an error, which is no list.
+    private let failedList = ChatList(conversations: [], error: "read_failed")
+
+    func testAFailedListKeepsTheProjectsAndThePick() async throws {
+        let center = ChatFixture.center(recorder, sleeper: sleeper)
+        let window = try await open(mainScreen(center, .new))
+        deliverList(center)
+        await settle()
+        try XCTUnwrap(action("acme-platform", in: try XCTUnwrap(try menu(window)))).performWithSender(nil, target: nil)
+        await settle()
+
+        deliverList(center, failedList)
+        await settle()
+        XCTAssertEqual(action("acme-platform", in: try XCTUnwrap(try menu(window)))?.state, .on)
+
+        deliverList(center, Self.list([ChatList.Project(id: 4, name: "acme-docs")]))
+        await settle()
+        let shown = try XCTUnwrap(try menu(window))
+        XCTAssertNil(action("acme-platform", in: shown), "\(lines(shown))")
+        XCTAssertEqual(action("No project", in: shown)?.state, .on, "a good list without it still drops it")
+    }
+
+    func testAKeptProjectOutlivesAFailedList() {
+        let center = ChatFixture.center(recorder, sleeper: sleeper)
+        center.drafts.update(0) { $0.projectID = 3 }
+        deliverList(center, failedList)
+        let (_, composer) = center.conversation(.new)
+        XCTAssertEqual(composer.projectID, 3)
+        XCTAssertNil(composer.newChatChoices, "a failed list offers nothing")
+
+        deliverList(center)
+        XCTAssertEqual(center.conversation(.new).1.projectID, 3)
+        deliverList(center, Self.list([ChatList.Project(id: 4, name: "acme-docs")]))
+        XCTAssertNil(center.conversation(.new).1.projectID)
+    }
+
     /// While a turn runs the models are there and cannot be pressed; a saved chat's project never can.
     func testARunningTurnTurnsTheModelsOff() async throws {
         let center = ChatFixture.center(recorder, sleeper: sleeper)

@@ -147,7 +147,7 @@ struct ChatConversationView: View {
             }
         }
         // The list came or changed after the chat was opened: its projects too. No list says nothing.
-        .onChange(of: center.snapshot.list?.projects, initial: true) { _, projects in
+        .onChange(of: center.snapshot.list?.readProjects, initial: true) { _, projects in
             if let projects { composer.offerProjects(projects) }
         }
         .onChange(of: hold, initial: true) { composer.hold = hold }

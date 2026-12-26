@@ -229,6 +229,46 @@ final class ChatTitleMenuTests: XCTestCase {
         XCTAssertEqual(saved.content(listed: row(projects[1])).project, .fixed("acme-platform"), "the feed is the newer word")
     }
 
+    /// The first question on its way holds project 8 when a list without it comes: the locked line names what was sent.
+    /// `echo` ends the send; what the request carried is returned.
+    private func sendWhileTheProjectGoes(_ echo: ChatEcho) async throws -> (Rig, FakeChatClient) {
+        let client = FakeChatClient()
+        let gate = Gate()
+        client.respond { _ in
+            await gate.wait()
+            return echo
+        }
+        let rig = rig(client: client)
+        XCTAssertTrue(rig.composer.pickProjectIfOffered(8))
+        rig.composer.draft = "New topic"
+        let send = Task { await rig.composer.send() }
+        guard case let .turn(request)? = await client.nextOp() else {
+            XCTFail("no chat_turn")
+            return (rig, client)
+        }
+        XCTAssertEqual(request.projectID, 8)
+        rig.composer.offerProjects([projects[0]])
+        XCTAssertEqual(rig.content().project, .fixed("acme-site"), "the request carries it")
+        await gate.release()
+        _ = await send.value
+        return (rig, client)
+    }
+
+    func testAListDuringTheFirstSendKeepsTheSentProject() async throws {
+        let started = ChatTurnStarted(userMessageID: 1, assistantMessageID: 2, turnID: "t1", conversationID: 12)
+        let (rig, _) = try await sendWhileTheProjectGoes(.applied(.turn(started)))
+        XCTAssertEqual(rig.content().project, .fixed("acme-site"))
+    }
+
+    func testARefusedFirstSendDropsAProjectThatIsGone() async throws {
+        let (rig, client) = try await sendWhileTheProjectGoes(.refused(code: "invalid", message: "The hub refused it."))
+        XCTAssertEqual(rig.content().project, .choose([projects[0]], current: nil))
+        let again = Task { await rig.composer.send() }
+        guard case let .turn(request)? = await client.nextOp() else { return XCTFail("no second chat_turn") }
+        XCTAssertNil(request.projectID, "a gone project is not sent a second time")
+        _ = await again.value
+    }
+
     func testARefusedFirstSendOffersTheProjectAgain() async {
         let client = FakeChatClient()
         client.respond { _ in .refused(code: "invalid", message: "The hub refused it.") }
