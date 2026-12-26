@@ -17,6 +17,8 @@ public protocol ChatUIStyle {
     func questionOtherField(text: Binding<String>, placeholder: String, onSubmit: (() -> Void)?) -> AnyView
     /// The owner's bubble around its content.
     func ownerBubble(_ content: AnyView) -> AnyView
+    /// A reply's text or error around its content (the phone's grey bubble). The default draws the content as it is.
+    func replyBubble(_ content: AnyView) -> AnyView
     /// A row's Copy.
     func copyButton(_ action: @escaping () -> Void) -> AnyView
     /// A row's actions show only while the pointer is over it (and on the last row).
@@ -35,6 +37,8 @@ public protocol ChatUIStyle {
     var actionsOnCompleteRepliesOnly: Bool { get }
     /// A reply's tool steps come before its text (the Mac's embedded chats); off, they follow it (Go's part order).
     var stepsFirst: Bool { get }
+    /// The colour of the "Worked · N steps" words (grey on the phone); nil keeps the system's.
+    var stepsHeaderColor: Color? { get }
     /// One tool step's line drawn by the app (the Mac's embedded chats name the call from its arguments); nil draws
     /// ChatUI's own line.
     func stepLine(_ step: ChatStepLine, turnRunning: Bool) -> AnyView?
@@ -149,6 +153,8 @@ extension ChatUIStyle {
         )
     }
 
+    public func replyBubble(_ content: AnyView) -> AnyView { content }
+
     public func copyButton(_ action: @escaping () -> Void) -> AnyView {
         secondaryButton(ChatMessageRow.copyLabel, action: action)
     }
@@ -166,6 +172,7 @@ extension ChatUIStyle {
     public var actionsOnCompleteRepliesOnly: Bool { false }
 
     public var stepsFirst: Bool { false }
+    public var stepsHeaderColor: Color? { nil }
     public func stepLine(_ step: ChatStepLine, turnRunning: Bool) -> AnyView? { nil }
 
     public func listRow(_ content: ChatListRowContent) -> AnyView? { nil }

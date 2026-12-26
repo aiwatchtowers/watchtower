@@ -35,7 +35,7 @@ struct StepsPartView: View {
                                              steps: payload.steps)
                     Text(header)
                         .font(.caption)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(style.stepsHeaderColor.map(AnyShapeStyle.init) ?? AnyShapeStyle(.secondary))
                         .chatPressTarget(header, id: "steps", fillsLine: true) { withAnimation { expanded = !open } }
                 }
                 .accessibilityIdentifier("chat.steps")

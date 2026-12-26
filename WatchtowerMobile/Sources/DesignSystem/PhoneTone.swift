@@ -81,9 +81,16 @@ enum PhoneTone: Equatable, Sendable {
     }
 }
 
-/// The phone's page surface: what an opaque bar or a floating bar over scrolling rows sits on.
+/// The phone's opaque surfaces.
 enum PhoneSurface {
+    /// What an opaque bar or a floating bar over scrolling rows sits on.
     static let page = Color(.systemBackground)
+    /// The chat's reply bubble (mockup `.it`): #e9e9eb in light, #262629 in dark. `Fill.rest` is too faint on black.
+    static let replyBubble = Color(uiColor: UIColor { traits in
+        traits.userInterfaceStyle == .dark
+            ? UIColor(red: 0x26 / 255, green: 0x26 / 255, blue: 0x29 / 255, alpha: 1)
+            : UIColor(red: 0xE9 / 255, green: 0xE9 / 255, blue: 0xEB / 255, alpha: 1)
+    })
 }
 
 /// What a coloured element is, decided by the screen model from the data it

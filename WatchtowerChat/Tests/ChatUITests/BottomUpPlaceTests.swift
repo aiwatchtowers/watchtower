@@ -1007,5 +1007,74 @@ final class BottomUpPlaceTests: XCTestCase {
         turn()
         XCTAssertGreaterThan(changes, 0)
     }
+
+    // MARK: - A bubble inside a row
+
+    /// The view is 480...580: a row from 300 to `top` with a bubble in it, from `distance` under the row's top on.
+    private func openInABubble(top: CGFloat, distance: CGFloat, height: CGFloat = 300) -> BottomUpPlace {
+        let (place, _) = open()
+        place.itemDisappeared(id)
+        place.itemAppeared(id2, frame: tall(to: top), name: "row")
+        place.bubblePlaced(id, row: "row", piece: "text#0", inRow: inRow(distance, height: height))
+        return place
+    }
+
+    private func tall(to top: CGFloat) -> CGRect { CGRect(x: 0, y: 300, width: 100, height: top - 300) }
+
+    private func inRow(_ distance: CGFloat, height: CGFloat = 300) -> CGRect {
+        CGRect(x: 0, y: distance, width: 100, height: height)
+    }
+
+    /// What is above the bubble in its row got 100 pt shorter, and what is under it 30 pt taller: whichever tells first.
+    func testABubbleAcrossTheTopEdgeIsHeld() {
+        for rowFirst in [true, false] {
+            let place = openInABubble(top: 900, distance: 200)
+            if rowFirst { place.itemMoved(id2, to: tall(to: 830)) }
+            place.bubblePlaced(id, row: "row", piece: "text#0", inRow: inRow(100))
+            if !rowFirst { place.itemMoved(id2, to: tall(to: 830)) }
+            XCTAssertEqual(place.offset, 510, "at once, row first: \(rowFirst)")
+            turn()
+            XCTAssertEqual(place.offset, 510, "row first: \(rowFirst)")
+        }
+    }
+
+    /// The row moves as a whole: its bubble tells nothing, and the feed does not wait for it.
+    func testARowThatOnlyMovesTakesItsBubbleAlong() {
+        let place = openInABubble(top: 900, distance: 200)
+        place.itemMoved(id2, to: tall(to: 860))
+        XCTAssertEqual(place.offset, 440)
+        turn()
+        XCTAssertEqual(place.offset, 440)
+    }
+
+    /// The bubble begins in view, ends above it, or its row begins in view.
+    func testOffTheTopEdgeTheRowIsHeld() {
+        for (top, distance, height) in [(CGFloat(900), CGFloat(350), CGFloat(200)), (900, 20, 280), (570, 30, 200)] {
+            let place = openInABubble(top: top, distance: distance, height: height)
+            place.itemMoved(id2, to: tall(to: top + 30))
+            place.bubblePlaced(id, row: "row", piece: "text#0", inRow: inRow(distance + 90, height: height))
+            turn()
+            XCTAssertEqual(place.offset, 510, "row to \(top), bubble \(distance) under its top")
+        }
+    }
+
+    /// The bubble's view is built anew: known by its row and piece. Gone for good, it leaves the hold to its row.
+    func testABubbleBuiltAnewIsHeldAndOneThatIsGoneGivesWayToItsRow() {
+        for isBack in [true, false] {
+            let place = openInABubble(top: 900, distance: 200)
+            place.itemMoved(id2, to: tall(to: 850))
+            if isBack { place.bubblePlaced(UUID(), row: "row", piece: "text#0", inRow: inRow(130)) }
+            place.bubbleDisappeared(id, row: "row", piece: "text#0")
+            turn()
+            XCTAssertEqual(place.offset, isBack ? 500 : 430, "back: \(isBack)")
+        }
+    }
+
+    /// The reading place and the search for a row know rows only.
+    func testABubbleIsNoRow() {
+        let place = openInABubble(top: 900, distance: 200)
+        XCTAssertEqual(place.topmost(among: ["row", "text#0"], newest: "row")?.name, "row")
+        XCTAssertNil(place.screensAway("text#0"))
+    }
 }
 #endif

@@ -858,6 +858,7 @@ extension BottomAnchoredScrollPhoneTests {
     private struct CostFeed: View {
         let source: CostSource
         let place: ChatReadingPlace?
+        var style: any ChatUIStyle = PlainChatUIStyle()
         var body: some View {
             var context = ChatFeedContext()
             var follow = ChatFeedFollow(conversationID: 7)
@@ -867,11 +868,17 @@ extension BottomAnchoredScrollPhoneTests {
             context.hasEarlier = source.hasEarlier
             context.loadEarlierPage = { [source] in source.loadEarlier() }
             return ChatFeedView(messages: source.messages, context: context, reader: .none)
+                .environment(\.chatUIStyle, style)
         }
     }
 
     /// Opens the feed in a window of its own and closes it once `measure` is done; returns what `measure` counted.
-    private func withFeed(_ source: CostSource, at place: ChatReadingPlace?, _ measure: (UIScrollView) throws -> UInt64) throws -> UInt64 {
+    private func withFeed(
+        _ source: CostSource,
+        at place: ChatReadingPlace?,
+        style: any ChatUIStyle = PlainChatUIStyle(),
+        _ measure: (UIScrollView) throws -> UInt64
+    ) throws -> UInt64 {
         let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
         let window = scene.map { UIWindow(windowScene: $0) } ?? UIWindow(frame: UIScreen.main.bounds)
         if let scene { window.frame = scene.screen.bounds }
@@ -879,7 +886,7 @@ extension BottomAnchoredScrollPhoneTests {
             window.isHidden = true
             window.rootViewController = nil
         }
-        window.rootViewController = UIHostingController(rootView: CostFeed(source: source, place: place))
+        window.rootViewController = UIHostingController(rootView: CostFeed(source: source, place: place, style: style))
         window.makeKeyAndVisible()
         turn()
         return try measure(try XCTUnwrap(scrollView(in: window)))
@@ -960,6 +967,30 @@ extension BottomAnchoredScrollPhoneTests {
             print("PhoneStoreCost \(name) without=\(without / 1_000_000)M with=\(with / 1_000_000)M ratio=\(with / without)")
             XCTAssertLessThanOrEqual(with, without * 1.1, name)
         }
+    }
+
+    /// A reply that streams in, in the phone's bubble and without one: the bubble measures the text once more to hug it.
+    func testAGrowingReplyInABubbleOnThePhone() throws {
+        let messages = Self.costMessages(60)
+        let longer = String(repeating: "One more line of an answer that streams in.\n\n", count: 30)
+        func growth(_ style: any ChatUIStyle) throws -> UInt64 {
+            let source = CostSource(messages, shown: 60)
+            return try withFeed(source, at: nil, style: style) { _ in
+                letTheOpeningLand()
+                let start = Self.instructions()
+                for part in 1...10 {
+                    source.messages[59] = ChatFeed.Message(
+                        id: 60, role: "assistant", text: String(longer.prefix(longer.count * part / 10)), status: "complete",
+                        errorCode: nil, createdAt: Date(timeIntervalSince1970: 0), steps: [], parts: nil
+                    )
+                    turn(6)
+                }
+                return Self.instructions() - start
+            }
+        }
+        let costs = try medians([{ try growth(PlainChatUIStyle()) }, { try growth(PhoneChatStyle()) }])
+        print("PhoneBubbleCost plain=\(costs[0] / 1_000_000)M bubble=\(costs[1] / 1_000_000)M ratio=\(costs[1] / costs[0])")
+        XCTAssertLessThanOrEqual(costs[1], costs[0] * 1.3)
     }
 
     /// The oldest of 300 messages is the place: the feed opens at the end of the newest 60, and four pages load before

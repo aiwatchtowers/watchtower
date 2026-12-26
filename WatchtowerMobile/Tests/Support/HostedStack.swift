@@ -119,8 +119,17 @@ extension HostedStack {
         }
     }
 
+    /// The screen frames of the elements labelled `label` under `root`.
+    static func accessibilityFrames(in root: UIView, labelled label: String) -> [CGRect] {
+        collect(in: root) { $0.accessibilityLabel == label ? $0.accessibilityFrame : nil }
+    }
+
     private static func accessibilityStrings(in root: UIView, _ read: (NSObject) -> String?) -> [String] {
-        var labels: [String] = []
+        collect(in: root, read).filter { !$0.isEmpty }
+    }
+
+    private static func collect<Value>(in root: UIView, _ read: (NSObject) -> Value?) -> [Value] {
+        var values: [Value] = []
         var seen = Set<ObjectIdentifier>()
         // Every visited element stays alive until the walk ends: SwiftUI makes its accessibility elements on demand
         // and frees them once the array that handed them out is gone, so a later element can reuse a freed one's
@@ -129,8 +138,8 @@ extension HostedStack {
         func walk(_ element: NSObject) {
             guard seen.insert(ObjectIdentifier(element)).inserted else { return }
             visited.append(element)
-            if let label = read(element), !label.isEmpty {
-                labels.append(label)
+            if let value = read(element) {
+                values.append(value)
             }
             if let elements = element.accessibilityElements {
                 elements.compactMap { $0 as? NSObject }.forEach(walk)
@@ -146,6 +155,6 @@ extension HostedStack {
         }
         walk(root)
         withExtendedLifetime(visited) {}
-        return labels
+        return values
     }
 }

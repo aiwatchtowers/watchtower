@@ -57,10 +57,7 @@ public struct ChatMessageRow: View {
                 ownerBubble
             } else {
                 VStack(alignment: .leading, spacing: Spacing.regular) {
-                    let reply = replyParts
-                    ForEach(Array(zip(Self.partIDs(reply), reply)), id: \.0) { _, part in
-                        ChatPartRegistry.view(for: part, context: context)
-                    }
+                    ForEach(ChatReplyPieces.split(replyParts, context: context)) { pieceView($0) }
                     ForEach(Self.editedCards(of: message).map { (Self.editedCardID($0), $0) }, id: \.0) { _, artifact in
                         EditedArtifactCard(artifact: artifact, stopped: isStopped, context: context)
                     }
@@ -131,6 +128,16 @@ public struct ChatMessageRow: View {
     private var replyParts: [ChatPart] {
         guard style.stepsFirst else { return parts }
         return parts.filter { $0.kind == ChatPartKind.steps } + parts.filter { $0.kind != ChatPartKind.steps }
+    }
+
+    private func pieceView(_ piece: ChatReplyPiece) -> AnyView {
+        let view = ChatPartRegistry.view(for: piece.part, context: context)
+        return switch piece.kind {
+        case .bubble where style.stepsFirst:
+            AnyView(style.replyBubble(view).bottomUpBubble(row: ChatFeedLayout.rowID(message.id), piece: piece.id))
+        case .bubble: style.replyBubble(view)
+        case .page: view
+        }
     }
 
     /// The owner's own words: the stored text's skill and REFERENCED lines (the engine composes them) show as chips.

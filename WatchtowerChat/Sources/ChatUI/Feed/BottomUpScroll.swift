@@ -149,6 +149,8 @@ final class BottomUpPlace {
 
     /// The content's own space: an item's frame there changes with the layout, not with scrolling.
     static let contentSpace = "bottom-up-content"
+    /// A row's own space, the right way up: a bubble's distance from its row's top.
+    static let rowSpace = "bottom-up-row"
 
     /// The offset and the items on screen before a layout, the best one to hold first: the topmost with a name (a
     /// message), then the topmost of the others (a button, a card).
@@ -159,8 +161,17 @@ final class BottomUpPlace {
             let frame: CGRect
         }
 
+        /// A bubble inside a row (`bubbles`), and where its top was in the content.
+        struct Bubble {
+            let row: String
+            let piece: String
+            let top: CGFloat
+        }
+
         let offset: CGFloat
         let onScreen: [Item]
+        /// Held before `onScreen`: the bubble across the top edge of the view.
+        var bubble: Bubble?
     }
 
     /// One layout pass: the place before it, and the offset that holds it.
@@ -182,6 +193,11 @@ final class BottomUpPlace {
     private var named: [String: UUID] = [:]
     /// Items that left with the whole feed (`isCovered`): their frames tell what grew once they are back.
     private var covered: Set<UUID> = []
+    /// The bubbles of the rows, by the row's name and the piece's id, for a look that draws a reply's steps above its
+    /// text: what folds there moves the text inside its row. Each is known by its frame in the row's own space, counted
+    /// from the row's top: an animated layout tells a row its last frame at once, but a view inside it every step, and
+    /// so a row that only moves takes its bubbles along. They are no items: only the place held looks at them.
+    private var bubbles: [String: [String: (id: UUID, inRow: CGRect)]] = [:]
     /// The items between the newest end and the rows (a footer, or a host's cards). A lazy stack takes its own off
     /// this list as it drops them.
     private var belowRows: Set<UUID> = []
@@ -499,6 +515,7 @@ final class BottomUpPlace {
             belowRows.remove(id)
         }
         named = named.filter { !covered.contains($0.value) }
+        bubbles = bubbles.filter { named[$0.key] != nil }
         covered = []
         onChange?()
     }
@@ -512,6 +529,20 @@ final class BottomUpPlace {
         belowRows.remove(id)
         if let name, named[name] == id { named[name] = nil }
         if wasThere { onChange?() }
+    }
+
+    /// A bubble came, or has another place in its row.
+    func bubblePlaced(_ id: UUID, row: String, piece: String, inRow frame: CGRect) {
+        if pass == nil, let old = bubbles[row]?[piece], old.inRow != frame { openPass() }
+        bubbles[row, default: [:]][piece] = (id, frame)
+        if let item = named[row] { follow(item) }
+    }
+
+    /// One that left with the whole feed (`isCovered`) is kept, as its row is.
+    func bubbleDisappeared(_ id: UUID, row: String, piece: String) {
+        guard !isCovered, bubbles[row]?[piece]?.id == id else { return }
+        bubbles[row]?[piece] = nil
+        if bubbles[row]?.isEmpty == true { bubbles[row] = nil }
     }
 
     /// How far the named item is from what is in view, in view heights: 0 in view, nil when it is not laid out.
@@ -563,11 +594,25 @@ final class BottomUpPlace {
         let onScreen = frames.filter { $0.value.minY < edge && $0.value.maxY > offset }
             .map { Place.Item(id: $0.key, name: names[$0.key], frame: $0.value) }
             .sorted { ($0.name != nil ? 1 : 0, $0.frame.minY) > ($1.name != nil ? 1 : 0, $1.frame.minY) }
-        return Place(offset: offset, onScreen: onScreen)
+        return Place(offset: offset, onScreen: onScreen, bubble: onScreen.first.flatMap { bubble(in: $0, across: edge) })
     }
 
-    /// The item to hold: the first one still laid out, by the view it has now, and how far it went.
+    /// The bubble across the top edge of the view: nothing of its reply above it is on screen, so no tap can start an
+    /// animated change there. Otherwise the row is held. Accepted: with the steps partly on screen as the turn ends, the
+    /// text under them moves up as they fold.
+    private func bubble(in item: Place.Item, across edge: CGFloat) -> Place.Bubble? {
+        guard let row = item.name else { return nil }
+        let top = item.frame.maxY
+        return bubbles[row]?.first { top - $0.value.inRow.minY > edge && top - $0.value.inRow.maxY < edge }
+            .map { Place.Bubble(row: row, piece: $0.key, top: top - $0.value.inRow.minY) }
+    }
+
+    /// The item to hold: the first one still laid out, by the view it has now, and how far it went. For a bubble it is
+    /// the bubble's row, and how far the bubble went.
     private func anchor(of place: Place) -> (id: UUID, moved: CGFloat)? {
+        if let held = place.bubble, let now = bubbles[held.row]?[held.piece], let id = named[held.row], let frame = frames[id] {
+            return (id, frame.maxY - now.inRow.minY - held.top)
+        }
         for item in place.onScreen {
             let id = item.name.map { named[$0] } ?? item.id
             if let id, let frame = frames[id] { return (id, frame.maxY - item.frame.maxY) }
@@ -1353,6 +1398,9 @@ private struct BottomUpItem: ViewModifier {
     func body(content: Content) -> some View {
         let id = id
         content
+            #if os(iOS)
+            .coordinateSpace(name: BottomUpPlace.rowSpace)
+            #endif
             .scaleEffect(y: -1)
             .background(GeometryReader { geo in
                 let frame = geo.frame(in: .named(BottomUpPlace.contentSpace))
@@ -1364,6 +1412,27 @@ private struct BottomUpItem: ViewModifier {
             })
     }
 }
+
+#if os(iOS)
+private struct BottomUpBubble: ViewModifier {
+    @Environment(\.bottomUpPlace) private var place
+    @State private var id = UUID()
+    let row: String
+    let piece: String
+
+    func body(content: Content) -> some View {
+        let id = id
+        content
+            .background(GeometryReader { geo in
+                let frame = geo.frame(in: .named(BottomUpPlace.rowSpace))
+                Color.clear
+                    .onAppear { place?.bubblePlaced(id, row: row, piece: piece, inRow: frame) }
+                    .onDisappear { place?.bubbleDisappeared(id, row: row, piece: piece) }
+                    .onChange(of: frame) { _, frame in place?.bubblePlaced(id, row: row, piece: piece, inRow: frame) }
+            })
+    }
+}
+#endif
 
 /// The views of `content` as items of their own, last one first: a footer of several views in a newest-first stack.
 struct BottomUpItems<Content: View, Item: View>: View {
@@ -1396,5 +1465,15 @@ extension View {
     @ViewBuilder
     public func bottomUpItem(_ flipped: Bool = true, name: String? = nil, isBelowRows: Bool) -> some View {
         if flipped { modifier(BottomUpItem(name: name, isBelowRows: isBelowRows)) } else { self }
+    }
+
+    /// A bubble inside the row named `row`: the feed holds it while it is across the view's top edge (`BottomUpPlace`).
+    /// Only on the iPhone; the Mac holds rows alone.
+    func bottomUpBubble(row: String, piece: String) -> some View {
+        #if os(iOS)
+        modifier(BottomUpBubble(row: row, piece: piece))
+        #else
+        self
+        #endif
     }
 }
