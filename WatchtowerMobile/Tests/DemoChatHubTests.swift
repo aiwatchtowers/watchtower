@@ -78,9 +78,12 @@ final class DemoChatHubTests: XCTestCase {
         let kinds = Set(parts.map(\.kind))
         XCTAssertTrue(kinds.isSuperset(of: ["steps", "question", "text", "artifact"]), "kinds: \(kinds)")
         let texts = try parts.filter { $0.kind == ChatPartKind.text }.compactMap { try $0.decodePayload(ChatTextPayload.self)?.text }
-        XCTAssertTrue(texts.contains { $0.contains("| --- |") }, "a table")
+        let table = texts.flatMap { $0.split(separator: "\n") }.first { $0.hasPrefix("|") }
+        let columns = try XCTUnwrap(table, "a table").split(separator: "|").count
+        XCTAssertGreaterThanOrEqual(columns, 6, "more columns than a phone fits")
+        XCTAssertTrue(texts.contains { $0.contains("](https://example.com") }, "a link")
         XCTAssertTrue(texts.contains { $0.contains("```") }, "a code block")
-        XCTAssertTrue(texts.contains { $0.split(separator: "\n", omittingEmptySubsequences: false).count >= 50 }, "taller than the screen")
+        XCTAssertTrue(texts.contains { $0.split(separator: "\n", omittingEmptySubsequences: false).count >= 50 }, "a reply of 50 lines or more")
 
         let last = try XCTUnwrap(chat.messages.last)
         XCTAssertTrue(ChatMessageParts.parts(for: last).contains { $0.kind == ChatPartKind.question }, "the card waits for an answer")
@@ -92,6 +95,14 @@ final class DemoChatHubTests: XCTestCase {
             ChatFeedLayout.fold(ChatMessageParts.parts(for: message), final: message.isFinal) { ChatAgentAction(payload: $0) }.settled
         }
         XCTAssertEqual(settled.map(\.action.status), ["failed"], "the failed action is inside Worked")
+        let denied = try XCTUnwrap(chat.messages.first { $0.parts?.isEmpty == false }, "the reply with the engine's parts")
+        XCTAssertEqual(denied.parts?.map(\.kind), ["text", "steps", "approval"], "the engine's part order")
+        let action = try XCTUnwrap(settled.first?.action)
+        XCTAssertFalse(AgentActionCard.slackNeedsPick(action, editsSlack: false), "a failed post asks for no workspace")
+
+        let answer = try XCTUnwrap(chat.messages.last { $0.role == "assistant" })
+        let entry = try XCTUnwrap(try DemoSeed.Chat.list(now: Date()).conversations.first { $0.id == id })
+        XCTAssertEqual(entry.lastLine, answer.text.components(separatedBy: "\n").first, "the hub's line: the last answer's first")
 
         let release = try feed(hub, DemoSeed.Chat.Feeds.release)
         XCTAssertTrue(release.actions.contains { $0.status == "pending" }, "an open approval stays")
@@ -116,8 +127,14 @@ final class DemoChatHubTests: XCTestCase {
         _ = try XCTUnwrap(hub.respond(kind: .chatBranchSelect, params: try ChatBranchSelectParams(messageID: shown.id).wireParams()))
         XCTAssertEqual(try feed(hub, id).messages, before.messages, "back to the first one shown")
 
-        let unknown = try XCTUnwrap(hub.respond(kind: .chatBranchSelect, params: try ChatBranchSelectParams(messageID: -1).wireParams()))
-        XCTAssertTrue(unknown.refused)
+        // As the real hub: a version that went is not_found, an id that names no message is bad params.
+        let select = { (messageID: Int64) in
+            try XCTUnwrap(hub.respond(kind: .chatBranchSelect, params: try ChatBranchSelectParams(messageID: messageID).wireParams()))
+        }
+        XCTAssertEqual(try select(999_999).reason, .notFound)
+        XCTAssertEqual(try select(-1).reason, .invalidParams)
+        XCTAssertEqual(try select(0).reason, .invalidParams)
+        XCTAssertEqual(try feed(hub, id).messages, before.messages, "a refusal changes nothing")
     }
 
     func testEveryListedChatHasAFeedThatDecodes() throws {

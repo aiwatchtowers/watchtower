@@ -35,7 +35,7 @@ extension DemoSeed {
                  "last_line": "Ready to post the checklist."],
                 ["id": 2, "title": "Q3 roadmap summary", "updated_at": ago(10), "state": "answering", "lease_owner": "hub"],
                 ["id": Feeds.notes, "title": "Release notes", "updated_at": ago(5 * 60), "state": "read",
-                 "last_line": "Who should sign off the notes?"],
+                 "last_line": "Two people have not confirmed yet."],
                 ["id": 3, "title": "Who owns the billing API?", "updated_at": ago(14 * 60), "state": "unread", "project": project,
                  "last_line": "Colleague B leads it since March."],
                 ["id": 4, "title": "Draft reply to the vendor", "updated_at": ago(3_600), "state": "read", "last_line": "Email draft ready"],
@@ -181,20 +181,23 @@ extension DemoSeed.Chat {
 
         static let notPosted = "The summary was not posted."
 
-        /// The reply whose Slack post failed: the settled card folds into "Worked".
+        /// The reply whose Slack post failed, as the engine builds it (`chatengine.BuildParts`: the order, the payloads
+        /// and the fallbacks). The phone's row folds the settled card into "Worked" above the text.
         static var failedPostParts: [[String: Any]] {
             let part = { (kind: String, payload: [String: Any], fallback: String) -> [String: Any] in
-                ["kind": kind, "payload": payload, "fallback": ["text": fallback]]
+                ["kind": kind, "payload": payload, "fallback": ["text": fallback, "actions": [Any]()] as [String: Any]]
             }
+            let args = ##"{"target": {"account_id": 1, "label": "#release", "workspace": "acme"}, "##
+                + ##""text": "Release 1.4 is ready for review."}"##
             return [
-                part("steps", ["steps": [["name": "send_slack_message", "ok": false, "summary": "Post to #release"]]], "Worked"),
+                part("text", ["text": notPosted, "text_cut": false], notPosted),
+                part("steps", ["steps": [["name": "send_slack_message", "ok": false, "summary": "Post to #release"]]],
+                     "Steps:\n- Post to #release (failed)"),
                 part("approval", [
-                    "id": 61, "tool": "send_slack_message", "title": "Send Slack message",
-                    "args_display": ##"{"channel": "#release", "text": "Release 1.4 is ready for review."}"##,
+                    "id": 61, "tool": "send_slack_message", "title": "Send Slack message", "args_display": args,
                     "args_sha256": "demo-61", "status": "failed", "external": true,
                     "error": "The demo posts nothing.", "turn_id": "demo", "args_complete": true
-                ], "Send Slack message"),
-                part("text", ["text": notPosted], notPosted)
+                ], "Send a Slack message — failed")
             ]
         }
 

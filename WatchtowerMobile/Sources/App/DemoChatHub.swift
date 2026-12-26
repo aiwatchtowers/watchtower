@@ -175,7 +175,7 @@ final class DemoChatHub {
         var reason: ActionReason?
         /// Params the demo cannot read or act on.
         static let refusal = Self(refused: true, reason: .invalidParams)
-        /// A chat the demo does not have: the screen says it is gone at once (`RelayChatClient`'s not_found).
+        /// A chat or a message the demo does not have: for a chat, the screen says it is gone at once (`RelayChatClient`'s not_found).
         static let gone = Self(refused: true, reason: .notFound)
     }
 
@@ -356,7 +356,8 @@ final class DemoChatHub {
                 return Reply(records: try feedRecords(id))
             }
         }
-        return .refusal
+        // As the Mac: a message that went is not_found; an id that names none is bad params.
+        return messageID > 0 ? .gone : .refusal
     }
 
     // MARK: - Records
@@ -552,7 +553,7 @@ extension DemoChatHub {
         }
         var draft = reply(603, DemoSeed.Chat.ReleaseNotes.draft, 780)
         draft.otherVersions = [reply(602, DemoSeed.Chat.ReleaseNotes.longDraft, 790)]
-        var edit = reply(605, "Added the sign-in fix under Fixes.", 710)
+        var edit = reply(605, "Added the sign-in fix under Fixes, as on [the release page](https://example.com/releases).", 710)
         edit.editedArtifacts = [["key": "release-notes", "kind": "document", "title": "Release 1.4 notes", "version": 2, "passages": 1]]
         var failed = reply(611, "", 470)
         failed.status = "error"
