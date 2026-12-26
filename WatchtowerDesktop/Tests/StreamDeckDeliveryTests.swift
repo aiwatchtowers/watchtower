@@ -21,6 +21,7 @@ final class StreamDeckDeliveryTests: XCTestCase {
     private var suite = ""
     private var folder: URL!
     private var defaults: UserDefaults!
+    private var center: TerminalCenter!
     private var vm: WorkbenchesViewModel!
     private var observer: (any NSObjectProtocol)?
     private var script: GroupProcess?
@@ -31,9 +32,14 @@ final class StreamDeckDeliveryTests: XCTestCase {
         defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         folder = FileManager.default.temporaryDirectory.appendingPathComponent(suite, isDirectory: true)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        let center = TerminalCenter(makeProcess: { FakeTerminalSession() }, signaller: ProcessGroupSignaller(
+        center = TerminalCenter(makeProcess: { FakeTerminalSession() }, signaller: ProcessGroupSignaller(
             signal: { _, _ in }, isAlive: { _ in false }, sleep: { _ in }))
-        vm = WorkbenchesViewModel(dbPool: pool, cli: WorkbenchCLI(runner: FakeCLIRunner()), defaults: defaults, terminalCenter: center)
+        center.shell = { "/bin/zsh" }
+        let delivery = SessionLineDelivery(terminalCenter: center)
+        vm = WorkbenchesViewModel(
+            dbPool: pool, cli: WorkbenchCLI(runner: FakeCLIRunner()), defaults: defaults, terminalCenter: center,
+            lineDelivery: delivery,
+            sessionControl: SessionControl(dbPool: pool, terminalCenter: center, lineDelivery: delivery) { _ in nil })
     }
 
     override func tearDown() async throws {
@@ -91,6 +97,45 @@ final class StreamDeckDeliveryTests: XCTestCase {
         XCTAssertEqual(answer.verdict, .approved)
     }
 
+    /// The same way for an agent's request: the script posts version 3, whose
+    /// tool name and summary only the MAC knows.
+    func testAPermissionFromThePluginsScriptReachesTheApp() async throws {
+        try skipOnHostedRunner()
+        let summary = "echo 'забор 5:x 🚀'\n# Paint the fence "
+        let folderPath = folder.path
+        let (session, request) = try await pool.write { d in
+            let project = try TestDatabase.insertWorkbench(d, folder: folderPath)
+            let session = try TerminalSessionQueries.create(d, .init(
+                projectID: project, kind: .claude, title: "Fence", folderPath: folderPath,
+                claudeSessionID: UUID().uuidString.lowercased()))
+            try d.execute(
+                sql: """
+                    INSERT INTO permission_requests
+                        (terminal_session_id, workbench_id, tool_name, summary, status, created_at)
+                    VALUES (?, ?, 'Bash', ?, 'pending', '2023-11-14T22:13:00.000Z')
+                    """,
+                arguments: [session.id, project, summary])
+            return (session, d.lastInsertedRowID)
+        }
+        center.start(session, fresh: true)
+
+        let ended = expectation(description: "the receiver decided or refused")
+        let decided = DatabaseRegionObservation(tracking: Table("permission_requests"))
+            .start(in: pool, onError: { XCTFail("\($0)") }, onChange: { _ in ended.fulfill() })
+        defer { decided.cancel() }
+        try await post(until: ended) { keyID, key in
+            try StreamDeckPermissionMessage(
+                v: 3, key: keyID, request: request, session: session.id, behavior: .allow,
+                nonce: UUID().uuidString.lowercased(), at: Int64(self.now.timeIntervalSince1970), mac: "")
+                .signed(key: key, toolName: "Bash", summary: summary)
+                .json()
+        }
+        let status = try await pool.read {
+            try String.fetchOne($0, sql: "SELECT status FROM permission_requests WHERE id = ?", arguments: [request])
+        }
+        XCTAssertEqual(status, "allowed")
+    }
+
     // MARK: - Helpers
 
     private let now = Date(timeIntervalSince1970: 1_700_000_000)
@@ -104,10 +149,25 @@ final class StreamDeckDeliveryTests: XCTestCase {
     /// Posts `message` (built from the switch's key id and key) with the
     /// plugin's script and returns the answer the app stored for `ask`.
     private func deliver(ask: Int64, message: (_ keyID: String, _ key: Data) throws -> String) async throws -> OwnerAskAnswer {
-        // Fulfilled once, by the stored answer or by a refusal's log line. The
-        // clock stands still, so a slow start of the script is never an old press.
         let ended = expectation(description: "the receiver answered or refused")
         vm.asks.onAnswered = { ended.fulfill() }
+        try await post(until: ended, message: message)
+        let (status, answer) = try await pool.read { d in
+            let row = try XCTUnwrap(Row.fetchOne(d, sql: "SELECT status, answer FROM owner_asks WHERE id = ?", arguments: [ask]))
+            return (row["status"] as String, row["answer"] as String)
+        }
+        // A refused write logs nothing in the receiver: the reason is the app's.
+        XCTAssertEqual(status, "answered", "answer errors: \(vm.asks.answerErrors)")
+        return try OwnerAskAnswer.decode(answer)
+    }
+
+    /// Posts `message` with the plugin's script to a receiver of its own and
+    /// waits for `ended`, fulfilled once: by the stored result (the caller's)
+    /// or by a refusal's log line. The clock stands still, so a slow start of
+    /// the script is never an old press.
+    private func post(
+        until ended: XCTestExpectation, message: (_ keyID: String, _ key: Data) throws -> String
+    ) async throws {
         var log: [String] = []
         let now = now
         let keys = StreamDeckKeyStore(defaults: defaults, keychain: FakeStreamDeckKeychain()) { _ in }
@@ -146,12 +206,5 @@ final class StreamDeckDeliveryTests: XCTestCase {
         let printed = try String(contentsOf: errors, encoding: .utf8)
         XCTAssertEqual(script.exitStatus, 0, printed)
         XCTAssertEqual(log, [])
-        let (status, answer) = try await pool.read { d in
-            let row = try XCTUnwrap(Row.fetchOne(d, sql: "SELECT status, answer FROM owner_asks WHERE id = ?", arguments: [ask]))
-            return (row["status"] as String, row["answer"] as String)
-        }
-        // A refused write logs nothing in the receiver: the reason is the app's.
-        XCTAssertEqual(status, "answered", "answer errors: \(vm.asks.answerErrors)")
-        return try OwnerAskAnswer.decode(answer)
     }
 }
