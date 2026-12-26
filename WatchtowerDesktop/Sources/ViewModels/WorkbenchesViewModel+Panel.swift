@@ -555,6 +555,12 @@ extension WorkbenchesViewModel {
         return model
     }
 
+    /// Has the session's open Workchat read its permission request again after
+    /// a press on the Stream Deck; makes no Workchat.
+    func refreshOpenPermissionCard(sessionID: Int64) async {
+        await workchatModels[sessionID]?.refreshPermission()
+    }
+
     /// The session's Workchat feed store, made once per session and kept
     /// (`feedStores`); called once per pane open, so a kept store handed to
     /// a pane starts that open's trace (a reopen when it holds entries).
