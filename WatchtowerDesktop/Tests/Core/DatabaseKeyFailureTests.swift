@@ -8,7 +8,8 @@ final class DatabaseKeyFailureTests: XCTestCase {
     func testOffersStartFresh() {
         let expected: [(DatabaseKeyFailure, Bool)] = [
             (.keyMissing, true), (.wrongKey, true), (.damaged, true),
-            (.notThisBuild, false), (.locked, false), (.keychain(status: -26276), false), (.sidecarCorrupt, false)
+            (.notThisBuild, false), (.locked, false), (.keychain(status: -26276), false), (.sidecarCorrupt, false),
+            (.keyFileExposed, false)
         ]
         for (failure, offers) in expected {
             XCTAssertEqual(failure.offersStartFresh, offers, "\(failure)")
@@ -17,7 +18,7 @@ final class DatabaseKeyFailureTests: XCTestCase {
 
     func testOffersRetry() {
         let expected: [(DatabaseKeyFailure, Bool)] = [
-            (.locked, true), (.keychain(status: -26276), true), (.sidecarCorrupt, true),
+            (.locked, true), (.keychain(status: -26276), true), (.sidecarCorrupt, true), (.keyFileExposed, true),
             (.keyMissing, false), (.wrongKey, false), (.damaged, false), (.notThisBuild, false)
         ]
         for (failure, offers) in expected {

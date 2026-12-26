@@ -52,6 +52,9 @@ type Store struct {
 	rand     io.Reader
 	now      func() time.Time
 	lockWait time.Duration
+	// readBack reads a dbkey.dev just written, as an opener will: a disk
+	// that keeps no file permissions shows there. Tests replace it.
+	readBack func(dir string) ([]byte, error)
 
 	mu    sync.Mutex
 	cache map[string]cachedKey
@@ -69,6 +72,7 @@ func NewStore(kc Keychain) *Store {
 		rand:     rand.Reader,
 		now:      time.Now,
 		lockWait: 10 * time.Second,
+		readBack: readDevKey,
 		cache:    map[string]cachedKey{},
 	}
 }
@@ -414,8 +418,9 @@ func (s *Store) currentOrNew(dir string) (key []byte, pending *Pending, err erro
 // replaceStale handles a sidecar whose key failed with cause. A lost key
 // (lostKey) sets the sidecar (a recovery file and a dev key file with it)
 // aside, then uses a pending key that loads or mints: only sign-ins sealed
-// under the lost key go with it. Any other cause, and a pending key that
-// cannot be read now, is returned with every file in place.
+// under the lost key go with it. Any other cause, a pending key that cannot
+// be read now, and a taken set-aside name (fs.ErrExist) are returned with
+// every file in place.
 func (s *Store) replaceStale(dir string, cause error) (*Pending, error) {
 	if err := lostKey(dir, cause); err != nil {
 		return nil, err
@@ -432,6 +437,14 @@ func (s *Store) replaceStale(dir string, cause error) (*Pending, error) {
 		aside = aside[:2] // dbkey.dev is the pending key's
 	}
 	stamp := s.now().UTC().Format(SetAsideStampLayout)
+	// All names before the first rename: one replacement in the same second
+	// must not overwrite another's files.
+	for _, name := range aside {
+		if err := requireAbsent(filepath.Join(dir, name+".stale-"+stamp)); err != nil {
+			pending.discard()
+			return nil, fmt.Errorf("dbkey: set aside %s: %w", name, err)
+		}
+	}
 	for _, name := range aside {
 		err := os.Rename(filepath.Join(dir, name), filepath.Join(dir, name+".stale-"+stamp))
 		if err != nil && (name == SidecarFile || !errors.Is(err, fs.ErrNotExist)) {
@@ -621,13 +634,18 @@ func (s *Store) Mint(dir string) (*Pending, error) {
 }
 
 // mintLocked writes the pending file first, then the key material: a crash
-// at any step leaves a pending file that recoverOrMint resolves.
+// at any step leaves a pending file that recoverOrMint resolves. A dbkey.dev
+// that is there with no sidecar is set aside before anything is written, and
+// stays so when a later step fails.
 func (s *Store) mintLocked(dir string) (*Pending, error) {
 	switch _, err := os.Stat(filepath.Join(dir, SidecarFile)); {
 	case err == nil:
 		return nil, fmt.Errorf("dbkey: %s: %w", SidecarFile, fs.ErrExist)
 	case !errors.Is(err, fs.ErrNotExist):
 		return nil, fmt.Errorf("dbkey: stat %s: %w", SidecarFile, err)
+	}
+	if err := requireAbsent(filepath.Join(dir, PendingFile)); err != nil {
+		return nil, err // dbkey.dev may be the pending key's
 	}
 	kind, group, err := s.capability()
 	if err != nil {
@@ -637,11 +655,17 @@ func (s *Store) mintLocked(dir string) (*Pending, error) {
 	if _, err := io.ReadFull(s.rand, id[:]); err != nil {
 		return nil, fmt.Errorf("dbkey: random key id: %w", err)
 	}
+	now := s.now().UTC()
 	sc := Sidecar{Format: SidecarFormat, KeyID: hex.EncodeToString(id[:]), Kind: kind,
-		CreatedAt: s.now().UTC().Format(time.RFC3339)}
+		CreatedAt: now.Format(time.RFC3339)}
 	data, err := json.Marshal(sc)
 	if err != nil {
 		return nil, fmt.Errorf("dbkey: encode sidecar: %w", err)
+	}
+	if kind == KindDev {
+		if err := setAsideLoneDevKey(dir, now.Format(SetAsideStampLayout)); err != nil {
+			return nil, err
+		}
 	}
 	if err := writeNewFile(filepath.Join(dir, PendingFile), data); err != nil {
 		return nil, err
@@ -660,13 +684,33 @@ func (s *Store) mintLocked(dir string) (*Pending, error) {
 	if kind == KindMac {
 		err = s.wrapAndStore(group, tag, sc.KeyID, key)
 	} else {
-		err = writeDevKey(dir, key)
+		err = s.makeDevKey(dir, key)
 	}
 	if err != nil {
 		clear(key)
 		return nil, err
 	}
 	return &Pending{store: s, dir: dir, sc: sc, key: key}, nil
+}
+
+// makeDevKey writes dbkey.dev and reads it back as an opener will. On a disk
+// that keeps no file permissions no opener would take it, so dbkey.dev and the
+// pending file, both this mint's, go again.
+func (s *Store) makeDevKey(dir string, key []byte) error {
+	if err := writeDevKey(dir, key); err != nil {
+		return err
+	}
+	back, err := s.readBack(dir)
+	clear(back)
+	if err == nil {
+		return nil
+	}
+	for _, name := range []string{DevKeyFile, PendingFile} {
+		if rmErr := os.Remove(filepath.Join(dir, name)); rmErr != nil {
+			err = errors.Join(err, fmt.Errorf("dbkey: remove %s: %w", name, rmErr))
+		}
+	}
+	return errors.Join(err, syncDir(dir))
 }
 
 func (s *Store) wrapAndStore(group, tag, keyID string, key []byte) error {

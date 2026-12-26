@@ -19,6 +19,10 @@ var (
 	// ErrKeyFileMissing: ErrKeyMissing where the key is a file (KindDev) and
 	// that file is gone. No recovery phrase brings such a key back.
 	ErrKeyFileMissing = fmt.Errorf("%w: no %s", ErrKeyMissing, DevKeyFile)
+	// ErrKeyFileExposed: dbkey.dev is there, but others can read or replace it
+	// (group or other mode bits, a symlink, not a regular file). It is not key
+	// loss: once the file is only its owner's again, the same key loads.
+	ErrKeyFileExposed = errors.New("dbkey: other users can read or replace " + DevKeyFile)
 	// ErrNoEntitlement: this build has no Keychain access group, so it never
 	// opens a database whose key is bound to the signed app. Its text is the
 	// sentence the CLI and the daemon show (spec §5.4).

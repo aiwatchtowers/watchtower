@@ -28,6 +28,11 @@ final class DatabaseKeyCopySentenceTests: XCTestCase {
         XCTAssertEqual(DatabaseKeyScreenModel(failure: .notThisBuild).title, cli)
     }
 
+    func testKeyFileExposedIsTheWholeSentence() throws {
+        let cli = try XCTUnwrap(try sentences()["ErrKeyFileExposed"])
+        XCTAssertEqual(DatabaseKeyScreenModel(failure: .keyFileExposed).title, cli)
+    }
+
     func testKeyLostTitleIsTheKeyMissingFirstSentence() throws {
         let cli = try XCTUnwrap(try sentences()["ErrKeyMissing"])
         XCTAssertEqual(DatabaseKeyScreenModel(failure: .keyMissing).title, firstSentence(cli))

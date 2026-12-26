@@ -26,6 +26,10 @@ package enum DatabaseKeyFailure: Error, Equatable {
     case notThisBuild
     /// `dbkey.json` cannot be read or trusted (Go's `ErrSidecarCorrupt`).
     case sidecarCorrupt
+    /// Others can read or replace `dbkey.dev`: group or other mode bits, a
+    /// symlink, not a regular file (Go's `ErrKeyFileExposed`). Not key loss:
+    /// once the file is only its owner's again, the same key loads.
+    case keyFileExposed
     /// Any other Keychain status (Go's `*OSStatusError`, `ErrKeychain`).
     case keychain(status: Int32)
     /// The one-time encryption did not finish (spec §6.3, §6.5, R9): an
@@ -55,14 +59,14 @@ package enum DatabaseKeyFailure: Error, Equatable {
     package var offersStartFresh: Bool {
         switch self {
         case .keyMissing, .wrongKey, .damaged: true
-        case .locked, .notThisBuild, .sidecarCorrupt, .keychain, .encryptionUnfinished: false
+        case .locked, .notThisBuild, .sidecarCorrupt, .keyFileExposed, .keychain, .encryptionUnfinished: false
         }
     }
 
     /// The key screen offers Try Again when a later attempt can succeed.
     package var offersRetry: Bool {
         switch self {
-        case .locked, .keychain, .sidecarCorrupt, .encryptionUnfinished: true
+        case .locked, .keychain, .sidecarCorrupt, .keyFileExposed, .encryptionUnfinished: true
         case .keyMissing, .wrongKey, .damaged, .notThisBuild: false
         }
     }

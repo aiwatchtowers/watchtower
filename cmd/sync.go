@@ -878,7 +878,7 @@ var errStoppedWaitingForKey = errors.New("stopped while waiting for the database
 // included — is returned at once and never retried (daemonOpenFailed).
 // A plaintext database opens without the key, but its sign-ins are sealed
 // with it and most accounts are wired once, at start: there a locked key is
-// waited for after the open.
+// waited for after the open, and a key file others can read fails it.
 func openDaemonDatabase(ctx context.Context, path string, logger *log.Logger) (*db.DB, error) {
 	w := keyWait{logger: logger}
 	if schemaUpgradeDeferred.Load() {
@@ -901,8 +901,10 @@ func openDaemonDatabase(ctx context.Context, path string, logger *log.Logger) (*
 	return database, nil
 }
 
-// whileLocked waits while dir's key is locked. Any other answer (there, not
-// made yet, lost) ends the wait; it never makes a key.
+// whileLocked waits while dir's key is locked, and returns a key file that
+// others can read (dbkey.ErrKeyFileExposed) at once: no sign-in could be read.
+// Any other answer (there, not made yet, lost) ends the wait with nil; it
+// never makes a key.
 func (w *keyWait) whileLocked(ctx context.Context, dir string) error {
 	keys := keyStore()
 	if keys == nil {
@@ -911,7 +913,7 @@ func (w *keyWait) whileLocked(ctx context.Context, dir string) error {
 	return w.retry(ctx, func() error {
 		key, err := keys.Existing(dir)
 		clear(key)
-		if errors.Is(err, dbkey.ErrLocked) {
+		if errors.Is(err, dbkey.ErrLocked) || errors.Is(err, dbkey.ErrKeyFileExposed) {
 			return err
 		}
 		return nil
@@ -939,8 +941,8 @@ func daemonKeyStopHint(goos string) string {
 // permanent one (key missing, wrong key, a damaged database, no entitlement,
 // no key source) is a clean exit with a hint, so launchd's KeepAlive
 // (SuccessfulExit false) stops relaunching a daemon that can only fail
-// again; a retryable one (a Keychain error, a damaged key file, a busy key)
-// still exits 1.
+// again; a retryable one (a Keychain error, a damaged key file, a key
+// file others can read, a busy key) still exits 1.
 func daemonOpenFailed(logger *log.Logger, err error) error {
 	ke, ok := classifyKeyError(err)
 	if !ok {

@@ -7,6 +7,7 @@ import (
 	"io"
 	"io/fs"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 
@@ -84,6 +85,9 @@ type dbKeyReport struct {
 	// osStatus is the Keychain's status when status.Keychain is "error"
 	// and one is known.
 	osStatus *int32
+	// keyFileExposed: status.Keychain is "error" because others can read
+	// dbkey.dev. The text says so; the JSON keeps "error".
+	keyFileExposed bool
 	// encrypted: watchtower.db or agentlog.db is encrypted.
 	encrypted bool
 	// noSidecar: an encrypted file with no dbkey.json beside it.
@@ -136,8 +140,8 @@ func readDBKeyReport(store *dbkey.Store, dir string) (dbKeyReport, error) {
 }
 
 // refineError reads the failure behind a Keychain state of "error" again: a
-// key file that exists but cannot be read is a damaged one (corrupt), and an
-// OSStatus is kept for the text.
+// key file that exists but cannot be read is a damaged one (corrupt); an
+// exposed key file and an OSStatus are kept for the text.
 func (r *dbKeyReport) refineError(store *dbkey.Store, dir string) {
 	var err error
 	switch _, serr := dbkey.ReadSidecar(dir); {
@@ -154,6 +158,7 @@ func (r *dbKeyReport) refineError(store *dbkey.Store, dir string) {
 		r.status.Keychain = "corrupt"
 		return
 	}
+	r.keyFileExposed = errors.Is(err, dbkey.ErrKeyFileExposed)
 	var ose *dbkey.OSStatusError
 	if errors.As(err, &ose) {
 		st := ose.Status
@@ -176,7 +181,7 @@ func (r dbKeyReport) json() dbKeyStatusJSON {
 
 func (r dbKeyReport) text() string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "Database: %s\n", r.databaseLine())
+	fmt.Fprintf(&b, "Database: %s\n", r.databaseLine(runtime.GOOS))
 	if r.status.KeyID != "" {
 		line := keyLine(r.status.KeyID, r.status.CreatedAt)
 		if at, ok := dateOf(r.status.RestoredAt); ok {
@@ -210,8 +215,9 @@ func (r dbKeyReport) text() string {
 }
 
 // databaseLine starts from watchtower.db's own state: a key beside a
-// plaintext database seals the sign-ins only.
-func (r dbKeyReport) databaseLine() string {
+// plaintext database seals the sign-ins only. A key in dbkey.dev is a
+// development build's on a Mac, and the only kind there is elsewhere.
+func (r dbKeyReport) databaseLine(goos string) string {
 	switch {
 	case r.files["watchtower.db"] == dbfile.Plaintext.String() && r.status.Kind != "none":
 		return "not encrypted, sign-ins are sealed"
@@ -219,6 +225,8 @@ func (r dbKeyReport) databaseLine() string {
 		return "not encrypted"
 	case r.status.Kind == string(dbkey.KindMac):
 		return "encrypted, key bound to this Mac"
+	case r.status.Kind == string(dbkey.KindDev) && goos != "darwin":
+		return "encrypted, key in the file dbkey.dev (keep it with every backup of the database)"
 	case r.status.Kind == string(dbkey.KindDev):
 		return "encrypted, development key (not bound to this Mac)"
 	case r.noSidecar:
@@ -289,6 +297,9 @@ func (r dbKeyReport) keychainLine() string {
 		return "not available on this platform"
 	case "corrupt":
 		return "damaged key file (dbkey.json)"
+	}
+	if r.keyFileExposed {
+		return keySentenceKeyFileExposed
 	}
 	if r.osStatus != nil {
 		return fmt.Sprintf("error (OSStatus %d)", *r.osStatus)

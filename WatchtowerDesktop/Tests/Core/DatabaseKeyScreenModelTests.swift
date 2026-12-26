@@ -7,7 +7,7 @@ final class DatabaseKeyScreenModelTests: XCTestCase {
     private typealias Action = DatabaseKeyScreenModel.Action
 
     private static let allFailures: [DatabaseKeyFailure] = [
-        .keyMissing, .wrongKey, .damaged, .notThisBuild, .locked, .keychain(status: -25293), .sidecarCorrupt,
+        .keyMissing, .wrongKey, .damaged, .notThisBuild, .locked, .keychain(status: -25293), .sidecarCorrupt, .keyFileExposed,
         .encryptionUnfinished(swapped: false), .encryptionUnfinished(swapped: true),
         .encryptionUnfinished(swapped: true, restoreOffered: true)
     ]
@@ -21,6 +21,7 @@ final class DatabaseKeyScreenModelTests: XCTestCase {
             (.locked, [.tryAgain, .quit]),
             (.keychain(status: -25293), [.tryAgain, .reportProblem, .quit]),
             (.sidecarCorrupt, [.tryAgain, .reportProblem, .quit]),
+            (.keyFileExposed, [.tryAgain, .reportProblem, .quit]),
             (.encryptionUnfinished(swapped: false), [.tryAgain, .reportProblem, .quit]),
             (.encryptionUnfinished(swapped: true), [.tryAgain, .reportProblem, .quit]),
             (.encryptionUnfinished(swapped: true, restoreOffered: true),
@@ -46,7 +47,8 @@ final class DatabaseKeyScreenModelTests: XCTestCase {
     func testDefaultButtonPerVariant() {
         let expected: [(DatabaseKeyFailure, Action)] = [
             (.keyMissing, .chooseRecoveryFile), (.wrongKey, .reportProblem), (.damaged, .reportProblem), (.notThisBuild, .quit),
-            (.locked, .tryAgain), (.keychain(status: -25293), .tryAgain), (.sidecarCorrupt, .tryAgain)
+            (.locked, .tryAgain), (.keychain(status: -25293), .tryAgain), (.sidecarCorrupt, .tryAgain),
+            (.keyFileExposed, .tryAgain)
         ]
         for (failure, action) in expected {
             let model = DatabaseKeyScreenModel(failure: failure)
@@ -90,6 +92,7 @@ final class DatabaseKeyScreenModelTests: XCTestCase {
         XCTAssertEqual(DatabaseKeyScreenModel(failure: .notThisBuild).title, DatabaseKeyCopy.notThisBuildTitle)
         XCTAssertEqual(DatabaseKeyScreenModel(failure: .locked).title, "Watchtower's database key is not available yet.")
         XCTAssertEqual(DatabaseKeyScreenModel(failure: .sidecarCorrupt).title, "Watchtower couldn't read its database key.")
+        XCTAssertEqual(DatabaseKeyScreenModel(failure: .keyFileExposed).title, DatabaseKeyCopy.keyFileExposedTitle)
         XCTAssertEqual(DatabaseKeyScreenModel(failure: .keychain(status: -1)).title, DatabaseKeyCopy.unreadableTitle)
         for failure in Self.allFailures where !failure.offersStartFresh {
             XCTAssertNil(DatabaseKeyScreenModel(failure: failure).body, "\(failure)")
@@ -182,7 +185,7 @@ final class DatabaseKeyScreenModelTests: XCTestCase {
     /// check offered it), never key loss, never Start fresh.
     func testSwappedStateAlwaysUnfinished() {
         let errors: [DatabaseKeyFailure] = [
-            .keyMissing, .locked, .keychain(status: -25293), .notThisBuild, .wrongKey, .damaged, .sidecarCorrupt
+            .keyMissing, .locked, .keychain(status: -25293), .notThisBuild, .wrongKey, .damaged, .sidecarCorrupt, .keyFileExposed
         ]
         for error in errors {
             let failure = error.duringEncryption(swapped: true)
@@ -289,7 +292,7 @@ final class DatabaseKeyScreenModelTests: XCTestCase {
     func testEveryErrorCodeKeepsItsMessage() {
         let codes = [
             "refused_under_agent", "daemon_running", "not_needed", "locked", "no_entitlement",
-            "sidecar_corrupt", "keychain", "create_busy", "failed"
+            "sidecar_corrupt", "key_file_exposed", "keychain", "create_busy", "failed"
         ]
         for code in codes {
             let line = #"{"ok":false,"error":"\#(code)","message":"m-\#(code)"}"#
