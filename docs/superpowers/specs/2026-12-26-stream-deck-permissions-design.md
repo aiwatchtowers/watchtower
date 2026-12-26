@@ -21,8 +21,8 @@ An agent that waits for a permission blinks on the deck's first row, but the dec
 |---|---|---|
 | 1 | Watchtower stored only a part of it (`summary_clipped`) | `Too long to read here.` |
 | 2 | It is an Edit, Write or NotebookEdit of an agent or shell settings file (`PermissionAllowBlock`, the rule the Mac and the phone use) | `It changes agent or shell settings.` |
-| 3 | It has a character without a measured width in the plugin's `widths.json`: a tab, an emoji, an invisible or a direction character, a letter outside ASCII and Cyrillic | `Read it on your Mac.` |
-| 4 | It does not fit on 15 keys in small letters | `Too long to read here.` |
+| 3 | It has a character without a measured width in the plugin's `widths.json`: a tab, an emoji, an invisible or a direction character, a letter outside ASCII and Cyrillic. Decided during implementation: also a space the owner could not see on the keys (for example at the end of a line), and a tool name that is empty or has a character without a measured width | `Read it on your Mac.` |
+| 4 | It does not fit on 15 keys in small letters. Decided during implementation: also when the tool's name, stepped down to smaller letters, is still not shown whole on key 0 | `Too long to read here.` |
 
 Rows 1 and 2 are in the order of the shared rule. The Mac's own card can allow a request of rows 3 and 4; the deck cannot, because the owner could not read it there.
 
@@ -107,7 +107,7 @@ A press on the waiting agent opens its session on the Mac, as today, and shows:
 
 | Keys | What |
 |---|---|
-| 0 | The tool's name |
+| 0 | The tool's name; in smaller letters when it needs them (decided during implementation, §1) |
 | 1–7 | The session's title |
 | 8–22 | The request |
 | 23 / 31 | **Back** / **On Mac** |
@@ -138,7 +138,7 @@ With the switch off, key 24 shows **Turn on in Settings** as today and key 26 is
 
 The result always shows what is stored. If a late **Allow** is written after the owner pressed **Deny**, the deck shows **Allowed**.
 
-The screen belongs to one request id. When that request is closed elsewhere, or a newer one comes, both keys are dark and key 24 shows **Already closed**, then the main screen returns. The new request then waits on the first row. While the query fails, an open screen stays as it is.
+The screen belongs to one request id. When that request is closed elsewhere, or a newer one comes, both keys are dark and key 24 shows **Already closed**, then the main screen returns (decided during implementation: after a press, the pressed key shows it instead, key 24 or key 26). The new request then waits on the first row. While the query fails, an open screen stays as it is.
 
 The states of permissions and asks are kept apart, so request 5 and ask 5 never mix. The plugin still writes nothing to the database.
 

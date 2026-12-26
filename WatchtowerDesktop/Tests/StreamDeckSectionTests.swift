@@ -52,9 +52,10 @@ final class StreamDeckSectionTests: XCTestCase {
         XCTAssertTrue(makeSwitch().isShown)
     }
 
-    /// One switch covers answers and approvals, and the label says both.
+    /// One switch covers answers, approvals and requests, and the label says all three.
     func testTheLabelNamesApprovals() {
-        XCTAssertEqual(StreamDeckContent.title, "Answer asks and approve reviews from the Stream Deck")
+        XCTAssertEqual(
+            StreamDeckContent.title, "Answer asks, approve reviews and allow agents' requests from the Stream Deck")
     }
 
     /// The stored setting did not change with the label.
