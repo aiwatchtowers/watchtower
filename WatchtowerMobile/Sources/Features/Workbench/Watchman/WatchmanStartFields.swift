@@ -206,13 +206,12 @@ struct WatchmanStartFields: View {
         }
         goal(form)
         criteria(form)
-        if model.targetID != nil, model.isReached || form.draft == .failed { draftButton(form) }
+        if model.targetID != nil, model.offersDraft { draftButton(form) }
         choices(form)
         if let text = form.problem { problem(text) }
         note(WatchmanPhoneText.startFooter)
     }
 
-    /// Without a target, for a reached goal, or after a draft that failed; else the target's draft came by itself.
     private func draftButton(_ form: WatchmanGoalForm) -> some View {
         let isOff = form.draft == .running || (model.targetID == nil && isBlank(task))
         return Button { model.draftTapped(text: task) } label: {

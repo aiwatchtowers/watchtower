@@ -163,6 +163,69 @@ final class WatchmanStartRetryTests: XCTestCase {
         XCTAssertEqual(try hub.rows().filter { $0.state == .pending }.count, 1)
     }
 
+    private enum NewStart: CaseIterable { case ordinary, retry, watchman }
+
+    /// The tower's late answer to an old start lands while the new one is being queued: that row is kept now (R), so it
+    /// stays, with its goal and its sheet. An old start nobody answered goes all the same, and so does the one Start
+    /// with Watchman replaces: it was kept when the owner tapped.
+    func testAStartKeptWhileTheNewOneIsQueuedStays() async throws {
+        for subject in subjects {
+            for new in NewStart.allCases {
+                let hub = try await Hub()
+                var late: PendingAction?
+                let answerLate = { @MainActor in
+                    guard let row = late else { return }
+                    late = nil
+                    try await hub.answer(row, .failed, reason: .outcomeUnknown, message: "The tower restarted")
+                }
+                let starter = SessionStarter(
+                    enqueue: { kind, entity, params in
+                        try await answerLate()
+                        return try await hub.outbox.enqueue(kind: kind, entityRecordName: entity, params: params)
+                    },
+                    remove: { try hub.store.dismissAction(id: $0) },
+                    allRows: { try hub.store.pendingActions() })
+                await starter.startWatchman(subject, params: Hub.params)
+                let row = try hub.row()
+                let plain = try await silent(hub, .sessionStart, subject)
+                let untouched = try await silent(hub, .sessionStart, subject)
+                let shown = try await silent(hub, .watchmanStart, subject)
+                try await hub.answer(shown, .failed, reason: .outcomeUnknown, message: "The tower restarted")
+                try hub.store.markUndelivered(actionIDs: [row.id], reason: .noAnswer, message: "No answer")
+                late = try XCTUnwrap(try hub.rows().first { $0.id == row.id })
+
+                switch (new, subject) {
+                case let (.ordinary, .target(id)): _ = try await starter.start(targetID: id, params: ordinaryParams())
+                case (.ordinary, .untargeted): _ = try await starter.startUntargeted(params: ordinaryParams())
+                case (.retry, _):
+                    try await starter.retryUndelivered(plain.id) {
+                        try await answerLate()
+                        return try await hub.outbox.retry(id: plain.id)
+                    }
+                case (.watchman, _): await starter.startWatchman(subject, params: Hub.params)
+                }
+                let left = try starts(hub)
+                let kept = try XCTUnwrap(left.first { $0.id == row.id }, "\(new) on \(subject): the kept start went")
+                XCTAssertTrue(WatchmanKept.isKept(kept))
+                XCTAssertEqual(try WatchmanStartParams(wireParams: kept.action.params).goal, Hub.params.goal)
+                XCTAssertFalse(left.contains { [plain.id, untouched.id].contains($0.id) }, "\(new): never answered")
+                XCTAssertEqual(left.contains { $0.id == shown.id }, new != .watchman, "\(new): kept when the owner tapped")
+                XCTAssertEqual(left.filter { $0.state == .pending }.count, 1)
+                if new != .watchman {
+                    XCTAssertEqual(starter.watchmanAttempts[subject]?.actionID, row.id, "its sheet still shows it")
+                }
+            }
+        }
+    }
+
+    /// A start sent behind the starter's back that nobody answered.
+    private func silent(_ hub: Hub, _ kind: ActionKind, _ subject: StartSubject) async throws -> PendingAction {
+        let params = kind == .watchmanStart ? try Hub.params.wireParams() : try ordinaryParams().wireParams()
+        let id = try await hub.outbox.enqueue(kind: kind, entityRecordName: subject.entityRecordName, params: params)
+        try hub.store.markUndelivered(actionIDs: [id], reason: .noAnswer, message: "No answer")
+        return try XCTUnwrap(try hub.rows(kind).first { $0.id == id })
+    }
+
     // MARK: - The sheet after Not delivered
 
     func testDismissInNotDeliveredBringsTheFormBack() async throws {
@@ -237,9 +300,53 @@ final class WatchmanStartRetryTests: XCTestCase {
             let model = hub.center.model(sessionID: session)
             hub.starter.openHandOver(model, filledFrom: kept, targetText: "")
             XCTAssertEqual(model.form?.goal, Hub.params.goal)
-            try await handOver(hub, target: target, session: session, goal: "The board exports as TSV")
+            try await send(hub, from: model, goal: "The board exports as TSV")
             try await poll({ (try? hub.rows().isEmpty) == true }, "the kept start settled")
         }
+    }
+
+    /// The sheet opened with what the owner typed in it before, not with the kept start: its hand-over is not that one's.
+    func testASheetWithItsOwnTextDoesNotSettleTheStart() async throws {
+        let hub = try await Hub()
+        let kept = try await unnamed(hub, Hub.target)
+        try hub.publish(armed: false, goal: nil)
+        let model = hub.center.model(sessionID: session)
+        hub.starter.openHandOver(model, filledFrom: nil, targetText: "")
+        model.form?.goal = "Typed before"
+        model.closeForm()
+        hub.starter.openHandOver(model, filledFrom: kept, targetText: "")
+        XCTAssertEqual(model.form?.goal, "Typed before")
+        model.form?.criteria = [.init(text: "Tests pass")]
+        try await send(hub, from: model, goal: "Typed before")
+        try await poll({ model.form == nil }, "the hand-over applied")
+        XCTAssertEqual(try hub.rows().map(\.id), [kept.id], "another goal's hand-over")
+    }
+
+    /// The sheet the kept start filled was cancelled: a hand-over of that session from before it, sent again from Not
+    /// delivered, is not the sheet's.
+    func testACancelledSheetLeavesNoLinkToTheStart() async throws {
+        let hub = try await Hub()
+        let kept = try await unnamed(hub, Hub.target)
+        try hub.publish(armed: false, goal: nil)
+        let model = hub.center.model(sessionID: session)
+        hub.starter.openHandOver(model, filledFrom: kept, targetText: "")
+        XCTAssertEqual(model.form?.goal, Hub.params.goal)
+        model.closeForm()
+        try await handOver(hub, target: Hub.targetID, session: session, goal: "An older goal")
+        XCTAssertEqual(try hub.rows().map(\.id), [kept.id])
+        await hub.starter.dismissWatchmanStart(actionID: kept.id)
+        XCTAssertEqual(try hub.rows(), [])
+    }
+
+    /// The owner sends `model`'s sheet with `goal`, and the tower applies it.
+    private func send(_ hub: Hub, from model: WatchmanSessionViewModel, goal: String) async throws {
+        let form = try XCTUnwrap(model.form)
+        form.goal = goal
+        XCTAssertTrue(form.canSubmit)
+        model.submit()
+        let sent = { try? hub.rows(.watchmanHandOver).last { $0.action.params["goal"] == .string(goal) } }
+        try await poll({ sent() != nil }, "the hand-over sent")
+        try await hub.answer(try XCTUnwrap(sent()), .applied)
     }
 
     /// A hand-over of `session` the tower applied.

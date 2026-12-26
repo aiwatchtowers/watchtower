@@ -186,10 +186,16 @@ public final class WatchmanSessionViewModel {
     // MARK: - The sheets
 
     /// `targetText`: the goal to start from while the target has none. `kept`: a start from the phone that did not end
-    /// in a hand-over; its goal, criteria and picks fill the sheet, and no draft is asked for.
-    public func openHandOver(targetText: String, kept: WatchmanStartParams? = nil) {
+    /// in a hand-over; its goal, criteria and picks fill the sheet, and no draft is asked for. `sent` hears the id of
+    /// each hand-over sent from the sheet `kept` filled; text of an earlier closed sheet goes before `kept`, and then
+    /// it hears nothing.
+    public func openHandOver(
+        targetText: String,
+        kept: WatchmanStartParams? = nil,
+        sent: (@MainActor (_ actionID: String) -> Void)? = nil
+    ) {
         guard canHandOver else { return }
-        open(editing: false, targetText: targetText, kept: kept)
+        open(editing: false, targetText: targetText, kept: kept, sent: sent)
     }
 
     public func openGoal(targetText: String) {
@@ -358,6 +364,7 @@ public final class WatchmanSessionViewModel {
         // The newest word on who has the session replaces the older ones, and an edit the older edits.
         let replaced = failures.filter { $0.arms == arms }
         form?.begin(writeID: id)
+        if kind == .watchmanHandOver { form?.handOverSent?(id) }
         writes.append(Write(id: id, kind: kind, step: .sending))
         sending = Task { [link] in
             do {
@@ -479,7 +486,12 @@ public final class WatchmanSessionViewModel {
 
     // MARK: - The draft
 
-    private func open(editing: Bool, targetText: String, kept: WatchmanStartParams? = nil) {
+    private func open(
+        editing: Bool,
+        targetText: String,
+        kept: WatchmanStartParams? = nil,
+        sent: (@MainActor (String) -> Void)? = nil
+    ) {
         guard let record, let purpose = WatchmanGoalForm.purpose(for: record, editing: editing) else { return }
         let form = WatchmanGoalForm(record: record, purpose: purpose, targetText: targetText)
         self.form = form
@@ -489,6 +501,7 @@ public final class WatchmanSessionViewModel {
             self.keptGoal = nil
         } else if let kept {
             form.refill(from: kept)
+            form.handOverSent = sent
         } else if record.goal == nil {
             startDraft(form)
         }

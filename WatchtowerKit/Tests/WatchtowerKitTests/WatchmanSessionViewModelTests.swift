@@ -193,6 +193,32 @@ final class WatchmanSessionViewModelTests: XCTestCase {
         XCTAssertNil(armed.model.form)
     }
 
+    /// The caller hears the id of a hand-over sent from the sheet its kept start filled, and of no other.
+    func testOnlyTheSheetAKeptStartFilledNamesItsHandOver() async throws {
+        let kept = WatchmanStartParams(
+            workbenchID: 1, brief: nil, goal: "Kept goal", criteria: ["Kept criterion"], revision: 0, autoMerge: nil)
+        let phone = Phone()
+        phone.model.receive(record: Phone.record())
+        var named: [String] = []
+        phone.model.openHandOver(targetText: "Export", kept: kept) { named.append($0) }
+        try XCTUnwrap(phone.model.form).goal = "Edited"
+        XCTAssertEqual(named, [])
+        await phone.submit()
+        XCTAssertEqual(named, [phone.last.id])
+
+        // Closed with text in it: that text fills the sheet the next time, not the kept start.
+        let typed = Phone()
+        typed.model.receive(record: Phone.record())
+        typed.model.openHandOver(targetText: "Export", kept: kept) { named.append($0) }
+        try XCTUnwrap(typed.model.form).goal = "Typed goal"
+        typed.model.closeForm()
+        typed.model.openHandOver(targetText: "Export", kept: kept) { named.append($0) }
+        XCTAssertEqual(typed.model.form?.goal, "Typed goal")
+        await typed.submit()
+        XCTAssertEqual(typed.last.kind, .watchmanHandOver)
+        XCTAssertEqual(named.count, 1)
+    }
+
     /// A drafted hand-over or goal edit refused while nobody looked, after a relaunch: the sheet opened again still
     /// tells the draft's criteria from the owner's, so a save sends the draft's mark again (#2811).
     func testRestartKeepsTheDraftsMarkOfARefusedSave() async throws {

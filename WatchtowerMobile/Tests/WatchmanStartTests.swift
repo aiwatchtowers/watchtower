@@ -173,6 +173,28 @@ final class WatchmanStartTests: XCTestCase {
         try await poll({ !model.isDrafting }, "the revision")
         XCTAssertEqual(model.form?.goal, params.goal)
         XCTAssertFalse(model.isReached, "'Write a new one.' over a goal that is written")
+        XCTAssertTrue(model.offersDraft, "the draft of a new goal is still the owner's to ask for")
+    }
+
+    /// The owner typed before the answer came, or types after it: the note goes, the button and his text stay.
+    func testReachedGoalOverTypedTextStillOffersTheDraft() async throws {
+        let hub = try await WatchmanStartHub()
+        let model = model(hub)
+        model.show()
+        let form = try XCTUnwrap(model.form)
+        XCTAssertFalse(model.offersDraft, "the target's draft comes by itself")
+        form.goal = "Mine"
+        form.criteria = [.init(text: "My criterion")]
+        try await answer(hub, try await sentDraft(hub), revision: 3, reached: true)
+        try await poll({ !model.isDrafting }, "the answer")
+        XCTAssertEqual(form.goal, "Mine")
+        XCTAssertEqual(form.criteria.map(\.text), ["My criterion"])
+        XCTAssertFalse(model.isReached)
+        XCTAssertTrue(model.offersDraft)
+
+        (form.goal, form.criteria) = ("", [])
+        XCTAssertTrue(model.isReached, "blank again: the note says why")
+        XCTAssertTrue(model.offersDraft)
     }
 
     /// While Watchman cannot be chosen nothing is asked for on its behalf; once it can, the draft is.

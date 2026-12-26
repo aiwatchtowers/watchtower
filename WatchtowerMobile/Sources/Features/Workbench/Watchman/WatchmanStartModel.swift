@@ -72,8 +72,17 @@ final class WatchmanStartModel {
     /// nil until the project's setup reached the phone: what to ask is not known before it.
     private(set) var form: WatchmanGoalForm?
     private(set) var setupUnreadable = false
-    /// The target's goal is reached: the form starts empty and drafts only on the owner's tap.
-    private(set) var isReached = false
+    /// The target's goal is reached, by the last answer: a new one is drafted only on the owner's tap.
+    private var isGoalReached = false
+    /// "Write a new one.": over blank fields only.
+    var isReached: Bool {
+        guard isGoalReached, let form else { return false }
+        return ([form.goal] + form.criteria.map(\.text)).allSatisfy { $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+    }
+
+    /// Draft goal and criteria: without a target, for every reached goal, or after a draft that failed; else the
+    /// target's draft came by itself.
+    var offersDraft: Bool { targetID == nil || isGoalReached || form?.draft == .failed }
     private(set) var isClipped = false
     /// The line under a drafted goal.
     var draftNote: String? { isClipped ? WatchmanPhoneText.clippedDraft : nil }
@@ -163,7 +172,7 @@ final class WatchmanStartModel {
         drop()
         self.targetID = targetID
         (kept, refusal, refusedRow, waitingRefusal) = (nil, nil, nil, nil)
-        (isReached, mayRedraft, isClipped, hasAsked, mustAsk) = (false, false, false, false, false)
+        (isGoalReached, mayRedraft, isClipped, hasAsked, mustAsk) = (false, false, false, false, false)
         makeForm()
     }
 
@@ -171,7 +180,7 @@ final class WatchmanStartModel {
     func fill(from params: WatchmanStartParams) {
         drop()
         kept = params
-        (isReached, mayRedraft, isClipped, hasAsked, mustAsk) = (false, false, false, false, false)
+        (isGoalReached, mayRedraft, isClipped, hasAsked, mustAsk) = (false, false, false, false, false)
         refusal = nil
         makeForm()
     }
@@ -234,9 +243,7 @@ final class WatchmanStartModel {
         limit?.cancel()
         guard let answer = WatchmanStartDraft.decode(action.result) else { return fail(request.id) }
         self.request = nil
-        // Over fields a kept start filled, "Write a new one." has nothing to say.
-        let typed = form.map { [$0.goal] + $0.criteria.map(\.text) } ?? []
-        isReached = answer.reached && typed.allSatisfy { $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+        isGoalReached = answer.reached
         mayRedraft = mayRedraft || answer.reached
         isClipped = answer.clipped
         form?.apply(answer)
