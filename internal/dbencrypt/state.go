@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 
+	"watchtower/internal/db"
 	"watchtower/internal/dbfile"
 )
 
@@ -33,10 +34,11 @@ const (
 
 // ErrOrphanTemp is returned by Inspect when a plaintext temp sits beside a
 // missing or zero-byte database: the temp is the only copy of the data. It is
-// never read as "nothing to do": a later open would create a fresh encrypted
-// database beside it, and the next Inspect would read that pair as the
-// swapped state and retire (delete) the data.
-var ErrOrphanTemp = errors.New("dbencrypt: plaintext temp beside no database")
+// never read as "nothing to do": beside a fresh database the next Inspect
+// would read the pair as the swapped state, or as a crash before the swap,
+// and the run would delete the data. internal/db's openers refuse to make
+// that fresh database with the same error.
+var ErrOrphanTemp = db.ErrOrphanTemp
 
 // Files are the databases the step encrypts, in the order it handles them.
 var Files = []string{"watchtower.db", "agentlog.db"}
@@ -173,8 +175,7 @@ func Inspect(dir string) ([]FileState, error) {
 			}
 		}
 		if s.Main == dbfile.Absent && s.Temp == dbfile.Plaintext {
-			return nil, fmt.Errorf("%w: %s is plaintext and %s is missing or empty",
-				ErrOrphanTemp, temp, filepath.Join(dir, name))
+			return nil, fmt.Errorf("dbencrypt: inspect: %w", &db.OrphanTempError{Path: filepath.Join(dir, name)})
 		}
 		states = append(states, s)
 	}

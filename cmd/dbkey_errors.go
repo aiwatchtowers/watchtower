@@ -98,10 +98,27 @@ func classifyKeyError(err error) (keyError, bool) {
 }
 
 // explainKeyError is the owner's sentence for a key failure anywhere in
-// err's chain; ok is false for any other error.
+// err's chain, or for an unencrypted original with no database beside it
+// (db.ErrOrphanTemp, no key failure and so no code of its own); ok is false
+// for any other error.
 func explainKeyError(err error) (msg string, ok bool) {
+	if errors.Is(err, db.ErrOrphanTemp) {
+		return orphanTempSentence(err), true
+	}
 	ke, ok := classifyKeyError(err)
 	return ke.msg, ok
+}
+
+// orphanTempSentence is the refusal beside an unencrypted original whose
+// database is missing or empty. It names both files when err does.
+func orphanTempSentence(err error) string {
+	var orphan *db.OrphanTempError
+	if !errors.As(err, &orphan) {
+		return encryptSentenceOrphanTemp
+	}
+	name := filepath.Base(orphan.Path)
+	return fmt.Sprintf("Watchtower found %[1]s.encrypting, an unencrypted copy of its database, but %[1]s is missing or empty, so it changed nothing. "+
+		"Put %[1]s back in the workspace folder. If you do not have it, rename %[1]s.encrypting to %[1]s.", name)
 }
 
 // hookErrorText is err as a hook's stderr line shows it: a key failure's

@@ -95,11 +95,15 @@ var errNoKeyFiles = errors.New("dbencrypt: no dbkey.json and no dbkey.json.pendi
 // all — rolls the swap back, and only once the proof holds again under F's
 // -shm lock (rollback). Any other failure, a key that does not load
 // included, changes nothing and is returned: a load failure is never read
-// as "the key is gone".
+// as "the key is gone". With KeepLostKey the proof is returned as an error too
+// (lostSwapKey).
 func (r *run) finishSwapped(name string) error {
 	key, pending, gone, err := r.proveSwapped(name, verifyKey)
 	if err != nil {
 		return err
+	}
+	if gone && r.opts.KeepLostKey {
+		return r.lostSwapKey(name)
 	}
 	if gone {
 		var done bool
@@ -127,6 +131,21 @@ func (r *run) finishSwapped(name string) error {
 	r.res.Files = append(r.res.Files, name)
 	r.did = true
 	return nil
+}
+
+// lostSwapKey is the error for a swapped file whose key is proven gone, in a
+// run that keeps it: the encrypted file may hold rows written after the swap,
+// so nothing goes back and nothing changes. No key file is ErrKeyFileMissing;
+// a key that loads and does not open the file is ErrWrongKey.
+func (r *run) lostSwapKey(name string) error {
+	sidecar, pending, err := keyFiles(r.dir)
+	switch {
+	case err != nil:
+		return err
+	case sidecar || pending:
+		return fmt.Errorf("dbencrypt: %s is encrypted with another key: %w", name, db.ErrWrongKey)
+	}
+	return fmt.Errorf("%w: %s is encrypted and there is no %s", dbkey.ErrKeyFileMissing, name, dbkey.SidecarFile)
 }
 
 // proveSwapped loads the key that names name (swappedKey) and verifies it

@@ -879,13 +879,26 @@ var errStoppedWaitingForKey = errors.New("stopped while waiting for the database
 // A plaintext database opens without the key, but its sign-ins are sealed
 // with it and most accounts are wired once, at start: there a locked key is
 // waited for after the open, and a key file others can read fails it.
+// On Linux an old plaintext database is encrypted first, once the schema is
+// current (encryptAtDaemonStart). A plaintext original (`<file>.encrypting`)
+// whose watchtower.db or agentlog.db is missing or empty fails the start
+// before anything opens (db.ErrOrphanTemp): it is the only copy of the data.
 func openDaemonDatabase(ctx context.Context, path string, logger *log.Logger) (*db.DB, error) {
+	dir := filepath.Dir(path)
+	for _, name := range dbencrypt.Files {
+		if err := db.CheckOrphanTemp(filepath.Join(dir, name)); err != nil {
+			return nil, err
+		}
+	}
 	w := keyWait{logger: logger}
 	if schemaUpgradeDeferred.Load() {
 		if err := w.retry(ctx, upgradeSchemaFormat); err != nil {
 			return nil, fmt.Errorf("schema upgrade: %w", err)
 		}
 		schemaUpgradeDeferred.Store(false)
+	}
+	if err := encryptAtDaemonStart(ctx, daemonGOOS, dir, keyStore(), logger); err != nil {
+		return nil, err
 	}
 	var database *db.DB
 	err := w.retry(ctx, func() (err error) {
@@ -895,7 +908,7 @@ func openDaemonDatabase(ctx context.Context, path string, logger *log.Logger) (*
 	if err != nil || database.Keyed() {
 		return database, err
 	}
-	if err := w.whileLocked(ctx, filepath.Dir(path)); err != nil {
+	if err := w.whileLocked(ctx, dir); err != nil {
 		return nil, errors.Join(err, database.Close())
 	}
 	return database, nil
@@ -942,8 +955,14 @@ func daemonKeyStopHint(goos string) string {
 // no key source) is a clean exit with a hint, so launchd's KeepAlive
 // (SuccessfulExit false) stops relaunching a daemon that can only fail
 // again; a retryable one (a Keychain error, a damaged key file, a key
-// file others can read, a busy key) still exits 1.
+// file others can read, a busy key) still exits 1, and so does an
+// unencrypted original with no database beside it (db.ErrOrphanTemp): the
+// next start works once the file is back.
 func daemonOpenFailed(logger *log.Logger, err error) error {
+	if errors.Is(err, db.ErrOrphanTemp) {
+		logger.Println(orphanTempSentence(err))
+		return fmt.Errorf("opening database: %w", err)
+	}
 	ke, ok := classifyKeyError(err)
 	if !ok {
 		return fmt.Errorf("opening database: %w", err)
@@ -1187,8 +1206,8 @@ func runSyncDaemon(ctx context.Context, cfg *config.Config, database *db.DB, log
 	}
 	// A CLI-only install has no Desktop launch to run db migrate (BACKUP-01).
 	applyBackupExclusion()
-	// O13 (a): the step never runs under the daemon (it holds the file); a
-	// CLI-only install learns here that it is due.
+	// O13 (a): on a Mac the daemon never encrypts; a CLI-only install learns
+	// here that it is due. On Linux openDaemonDatabase has done it already.
 	logEncryptionDue(logger, filepath.Dir(cfg.DBPath()), keyStore())
 	// Name the stored API keys (`aoh llm set-key`) the provider children
 	// get, and the refused key files, by class only.
@@ -2953,12 +2972,14 @@ func liveSessions(port *sessionstart.Port) func(context.Context) (map[int64]bool
 const encryptionDueLogLine = "The database is not encrypted yet. Stop the background sync and run `watchtower db encrypt` to encrypt it."
 
 // logEncryptionDue logs encryptionDueLogLine once when dbencrypt.CheckDir
-// says the step is due, on a Mac and with a key file (Linux, a dev build)
-// alike; nothing when not due or with no store. A capability
-// check that fails (the Keychain unreadable) logs one line instead. The check reads
-// only: it takes no lock and writes nothing beside the daemon's open file.
+// says the step is due, on a Mac, a dev build's key file included; nothing
+// when not due or with no store, and nothing on Linux, where
+// encryptAtDaemonStart ran the step and logged why it did not finish. A
+// capability check that fails (the Keychain unreadable) logs one line
+// instead. The check reads only: it takes no lock and writes nothing beside
+// the daemon's open file.
 func logEncryptionDue(logger *log.Logger, dir string, store *dbkey.Store) {
-	if store == nil {
+	if store == nil || daemonGOOS == "linux" {
 		return
 	}
 	if _, err := store.Capability(); err != nil {

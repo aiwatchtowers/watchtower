@@ -397,6 +397,55 @@ func (s *Store) ForEncryption(dir string) ([]byte, *Pending, error) {
 	return s.currentOrNew(dir)
 }
 
+// ForEncryptionKeepingKey is ForEncryption for a run nobody asked for: it
+// never replaces a key, so no key file is moved, dropped or written over. It
+// makes a new key only when dir has none of dbkey.json, dbkey.json.pending and
+// dbkey.dev and no encrypted database. A key that does not load is its load
+// error; files that leave no key to load are ErrKeyMissing. Every file is then
+// in place.
+func (s *Store) ForEncryptionKeepingKey(dir string) ([]byte, *Pending, error) {
+	unlock, err := s.lock(dir)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer unlock()
+	sc, err := ReadSidecar(dir)
+	switch {
+	case err == nil:
+		key, err := s.keyFor(dir, sc)
+		return key, nil, err
+	case !errors.Is(err, fs.ErrNotExist):
+		return nil, nil, err
+	}
+	// Lstat, not the read's error: a dev key file that is gone may carry
+	// fs.ErrNotExist too.
+	switch _, err := os.Lstat(filepath.Join(dir, PendingFile)); {
+	case err == nil:
+		sc, key, err := s.pendingKey(dir)
+		if err != nil {
+			return nil, nil, err
+		}
+		return nil, &Pending{store: s, dir: dir, sc: sc, key: key}, nil
+	case !errors.Is(err, fs.ErrNotExist):
+		return nil, nil, fmt.Errorf("dbkey: stat %s: %w", PendingFile, err)
+	}
+	switch _, err := os.Lstat(filepath.Join(dir, DevKeyFile)); {
+	case err == nil:
+		return nil, nil, fmt.Errorf("%w: %s without %s", ErrKeyMissing, DevKeyFile, SidecarFile)
+	case !errors.Is(err, fs.ErrNotExist):
+		return nil, nil, fmt.Errorf("dbkey: stat %s: %w", DevKeyFile, err)
+	}
+	encrypted, err := encryptedPresent(dir)
+	if err != nil {
+		return nil, nil, err
+	}
+	if encrypted {
+		return nil, nil, fmt.Errorf("%w: an encrypted database exists and there is no %s", ErrKeyMissing, SidecarFile)
+	}
+	pending, err := s.mintLocked(dir)
+	return nil, pending, err
+}
+
 // currentOrNew runs with the lock held: the key dbkey.json names, or, when
 // there is none or it is lost, a pending key that is not committed yet.
 func (s *Store) currentOrNew(dir string) (key []byte, pending *Pending, err error) {

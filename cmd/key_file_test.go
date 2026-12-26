@@ -49,6 +49,7 @@ func (w keyWorkspace) chmodKeyFile(t *testing.T, mode os.FileMode) {
 func TestDaemonOpenRetriesAnExposedKeyFile(t *testing.T) {
 	for name, encrypted := range map[string]bool{"encrypted": true, "plaintext": false} {
 		t.Run(name, func(t *testing.T) {
+			setDaemonGOOS(t, "darwin") // Linux encrypts the plaintext one once the file is private
 			w := keyFileWorkspace(t, encrypted)
 			setDaemonKeyRetry(t, time.Hour) // a wait would hang the test
 			w.chmodKeyFile(t, 0o644)

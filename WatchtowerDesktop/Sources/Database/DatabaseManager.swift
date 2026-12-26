@@ -16,7 +16,9 @@ final class DatabaseManager: Sendable {
     /// `keyStore` (spec §5.1): its failures throw as `DatabaseKeyFailure`,
     /// and a key that does not open the file is `.wrongKey`, or `.damaged`
     /// when the file cannot be the key's database (`keyDoesNotOpen`).
+    /// Beside an orphan original it creates nothing (`refuseOrphanOriginal`).
     init(path: String, keyStore: DatabaseKeyStore = .shared) throws {
+        try Self.refuseOrphanOriginal(besideDatabaseAt: path)
         var config = Configuration()
         config.label = "watchtower"
         // The key goes first: every later statement on a connection reads
@@ -41,6 +43,17 @@ final class DatabaseManager: Sendable {
             throw Self.keyDoesNotOpen(path: path, key: key ?? Data())
                 .duringEncryption(swapped: DatabaseKeyStore.encryptionSwapped(besideDatabaseAt: path))
         }
+    }
+
+    /// Refuses a missing or empty database beside a plaintext
+    /// `<file>.encrypting` (Go's `db.CheckOrphanTemp`): that original is then
+    /// the only copy of the data, the pool would create an empty database
+    /// beside it, and a later encryption would retire it.
+    static func refuseOrphanOriginal(besideDatabaseAt path: String) throws {
+        guard try DatabaseFileState.classify(path: path) == .absent,
+              try DatabaseFileState.classifyTransient(path: path + ".encrypting") == .plaintext
+        else { return }
+        throw WatchtowerDatabaseError.orphanOriginal(URL(fileURLWithPath: path).lastPathComponent)
     }
 
     /// The failure for a keyed file `key` does not open, Go's damaged rule
@@ -152,6 +165,7 @@ final class DatabaseManager: Sendable {
             }
             let dbPath = "\(basePath)/\(workspace)/watchtower.db"
             guard FileManager.default.fileExists(atPath: dbPath) else {
+                try refuseOrphanOriginal(besideDatabaseAt: dbPath)
                 throw WatchtowerDatabaseError.databaseNotFound
             }
             return dbPath
@@ -379,6 +393,8 @@ enum WatchtowerDatabaseError: LocalizedError {
     case ambiguousWorkspace([String])
     case schemaVersionTooOld(Int)
     case missingTable(String)
+    /// The named database is missing or empty beside its unencrypted original.
+    case orphanOriginal(String)
 
     var errorDescription: String? {
         switch self {
@@ -395,6 +411,11 @@ enum WatchtowerDatabaseError: LocalizedError {
             "Database schema version \(ver) is too old. Run 'watchtower sync' to upgrade."
         case .missingTable(let name):
             "Database is missing required table: \(name)"
+        case .orphanOriginal(let name):
+            // Go's orphanTempSentence.
+            "Watchtower found \(name).encrypting, an unencrypted copy of its database, "
+                + "but \(name) is missing or empty, so it changed nothing. Put \(name) back in the workspace folder. "
+                + "If you do not have it, rename \(name).encrypting to \(name)."
         }
     }
 }

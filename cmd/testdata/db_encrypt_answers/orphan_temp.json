@@ -1,1 +1,1 @@
-{"encrypted":false,"error":"Watchtower found an unencrypted copy of its database (a .encrypting file) with no database beside it, so it changed nothing. Send a report with Report a Problem… so we can look into it.","duration_ms":1}
+{"encrypted":false,"error":"Watchtower found an unencrypted copy of its database (a .encrypting file) with no database beside it, so it changed nothing. Put the missing database file (watchtower.db or agentlog.db) back in the workspace folder. If you do not have it, rename the .encrypting file to the database's name.","duration_ms":1}

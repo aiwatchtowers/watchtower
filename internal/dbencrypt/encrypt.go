@@ -30,6 +30,10 @@ type Options struct {
 	Version string
 	// Force runs even after the failure cap gave up under Version.
 	Force bool
+	// KeepLostKey is for a run nobody asked for (a Linux daemon's start): it
+	// neither replaces a key that does not load nor goes back from a swap
+	// whose key is gone. The key error comes back and every file stays.
+	KeepLostKey bool
 	// Phase, when set, is told "encrypt" before the first export.
 	Phase func(string)
 }
@@ -511,10 +515,18 @@ func fileSize(path string) (int64, error) {
 // key is spec §6.2 step 0, for a workspace with no swapped file: dbkey.json's
 // key; else the pending key a crashed run minted, resumed; else a new key. A
 // lost key is replaced while no database is encrypted, by the rule a new
-// sign-in follows (Store.ForEncryption). A minted or resumed key is kept
-// uncommitted in r.pending until the first swap.
+// sign-in follows (Store.ForEncryption); with KeepLostKey its error comes back
+// instead. A minted or resumed key is kept uncommitted in r.pending until the
+// first swap.
 func (r *run) key() ([]byte, error) {
-	key, pending, err := r.opts.Store.ForEncryption(r.dir)
+	load := r.opts.Store.ForEncryption
+	if r.opts.KeepLostKey {
+		if err := r.refuseLostSignIns(); err != nil {
+			return nil, err
+		}
+		load = r.opts.Store.ForEncryptionKeepingKey
+	}
+	key, pending, err := load(r.dir)
 	if err != nil {
 		return nil, err
 	}
@@ -523,6 +535,43 @@ func (r *run) key() ([]byte, error) {
 		return pending.Key(), nil
 	}
 	return key, nil
+}
+
+// refuseLostSignIns is ErrKeyMissing when dir has no key file and
+// watchtower.db holds a sign-in: it was sealed under a key that is gone, and
+// may come back, so a new key must not take its place. A sign-in saved after
+// this read makes a dbkey.json, which the key load then finds. The handle is
+// closed before any source is taken.
+func (r *run) refuseLostSignIns() error {
+	sidecar, pending, err := keyFiles(r.dir)
+	if err != nil || sidecar || pending {
+		return err
+	}
+	path := r.path(Files[0])
+	state, err := dbfile.Classify(path)
+	if err != nil || state != dbfile.Plaintext {
+		return err
+	}
+	d, err := db.OpenExistingRW(path, inUseBusy)
+	if err != nil {
+		return inUse(err)
+	}
+	defer d.Close()
+	// A database older than the table has no sign-in.
+	if ok, err := d.HasColumns("account_secrets", "kind"); err != nil || !ok {
+		return inUse(err)
+	}
+	var signedIn bool
+	if err := d.QueryRowContext(r.ctx, `SELECT EXISTS (SELECT 1 FROM account_secrets)`).Scan(&signedIn); err != nil {
+		if r.ctx.Err() != nil {
+			return ErrInterrupted
+		}
+		return inUse(fmt.Errorf("dbencrypt: reading the sign-ins: %w", err))
+	}
+	if signedIn {
+		return fmt.Errorf("%w: %s holds sign-ins and there is no key file", dbkey.ErrKeyMissing, Files[0])
+	}
+	return nil
 }
 
 // source is the plaintext database's connection while its file is
@@ -784,7 +833,9 @@ func (r *run) checkCopy(name string, src *sql.Conn, key []byte) (err error) {
 func (r *run) swapFailed(name string, src *source, srcInfo os.FileInfo, err error, first bool) error {
 	if errors.Is(err, fsutil.ErrSwapUnsupported) {
 		aerr := r.abort(name, src, fmt.Errorf("%w: %w", ErrUnsupportedFS, err))
-		if first && r.pending != nil {
+		// Dropping the pending key leaves dbkey.dev alone, which a run with
+		// KeepLostKey never replaces: it keeps the key for the next start.
+		if first && r.pending != nil && !r.opts.KeepLostKey {
 			r.dropPending(r.pending.Sidecar().KeyID)
 			r.pending = nil
 		}

@@ -70,6 +70,10 @@ var (
 	encryptRestore  = dbencrypt.RestorePlaintext
 )
 
+// encryptFailedPrefix starts the sentences whose reason the daemon's log line
+// reuses (daemonEncryption.explain).
+const encryptFailedPrefix = "Watchtower could not encrypt its database: "
+
 // The sentences of db encrypt's outcomes (spec §6.5, §6.6). The disk,
 // unsupported and gave-up ones are the Desktop notices': the disk one with
 // its sizes is encryptDiskSentence; encryptSentenceDisk is the fallback
@@ -80,15 +84,17 @@ const (
 	encryptSentenceNoKeychain  = "Nothing to encrypt: this Watchtower build has no Keychain to keep a database key in, so the database stays unencrypted."
 	encryptSentenceRestored    = "Nothing to encrypt: the unencrypted copy was restored under this version. Encryption is tried again after the next update."
 	encryptSentenceGaveUp      = "Watchtower could not encrypt its database after 3 attempts. It will try again after the next update."
-	encryptSentenceDisk        = "Watchtower could not encrypt its database: there is not enough free disk space."
+	encryptSentenceDisk        = encryptFailedPrefix + "there is not enough free disk space."
 	encryptSentenceDaemon      = "Watchtower's background sync is running. Stop it (watchtower sync stop) and try again, or pass --force."
 	encryptSentenceInterrupted = "The database encryption was interrupted. It continues at the next launch."
 	encryptSentenceInUse       = "Some Claude Code sessions started before this update keep the database open; restart them to finish encryption."
 	encryptSentenceBusy        = "Another database encryption is running. Try again when it finishes."
-	encryptSentenceUnsupported = "Watchtower could not encrypt its database: the disk it is on can't swap files safely."
+	encryptSentenceUnsupported = encryptFailedPrefix + "the disk it is on can't swap files safely."
 	// ErrOrphanTemp: a plaintext .encrypting file beside a missing or empty
 	// database is the only copy of the data; nothing touches it.
-	encryptSentenceOrphanTemp = "Watchtower found an unencrypted copy of its database (a .encrypting file) with no database beside it, so it changed nothing. Send a report with Report a Problem… so we can look into it."
+	// orphanTempSentence names the files when the error does.
+	encryptSentenceOrphanTemp = "Watchtower found an unencrypted copy of its database (a .encrypting file) with no database beside it, so it changed nothing. " +
+		"Put the missing database file (watchtower.db or agentlog.db) back in the workspace folder. If you do not have it, rename the .encrypting file to the database's name."
 	// ErrRestoreUnfinished: a restore of the unencrypted copy is under way.
 	encryptSentenceRestoreUnfinished = "A restore of the unencrypted copy did not finish. Run `watchtower db encrypt --restore-plaintext` to finish it, or open the Watchtower app."
 )
@@ -198,10 +204,7 @@ func encryptErrorSentence(err error) string {
 	if msg, ok := explainKeyError(err); ok {
 		return msg
 	}
-	switch {
-	case errors.Is(err, dbencrypt.ErrOrphanTemp):
-		return encryptSentenceOrphanTemp
-	case errors.Is(err, dbencrypt.ErrRestoreUnfinished):
+	if errors.Is(err, dbencrypt.ErrRestoreUnfinished) {
 		return encryptSentenceRestoreUnfinished
 	}
 	return err.Error()
@@ -231,6 +234,16 @@ func reportEncrypt(out io.Writer, res dbencrypt.Result, err error) error {
 	return werr
 }
 
+// plaintextCopiesSentence names the older unencrypted copies a run found.
+func plaintextCopiesSentence(copies []dbencrypt.Copy) string {
+	names := make([]string, len(copies))
+	for i, c := range copies {
+		names[i] = c.Name
+	}
+	return "Older unencrypted copies of your database are still in its folder: " + strings.Join(names, ", ") +
+		". Delete them with watchtower db plaintext-copies --delete <name>…"
+}
+
 // encryptResultSentence is the human line of a result.
 func encryptResultSentence(res dbencrypt.Result, err error) string {
 	if res.Error != "" {
@@ -243,12 +256,7 @@ func encryptResultSentence(res dbencrypt.Result, err error) string {
 		}
 		msg := "Encrypted " + joinNames(res.Files) + "."
 		if len(res.PlaintextCopies) > 0 {
-			names := make([]string, len(res.PlaintextCopies))
-			for i, c := range res.PlaintextCopies {
-				names[i] = c.Name
-			}
-			msg += "\nOlder unencrypted copies of your database are still in its folder: " + strings.Join(names, ", ") +
-				". Delete them with watchtower db plaintext-copies --delete <name>…"
+			msg += "\n" + plaintextCopiesSentence(res.PlaintextCopies)
 		}
 		return msg
 	case "not_due":
@@ -294,7 +302,7 @@ func encryptDiskSentence(err error) string {
 	if _, scanErr := fmt.Sscanf(detail, "it needs %d bytes, %d available", &need, &free); scanErr != nil {
 		return encryptSentenceDisk
 	}
-	return fmt.Sprintf("Watchtower could not encrypt its database: it needs %s free, %s available.", humanBytes(need), humanBytes(free))
+	return fmt.Sprintf(encryptFailedPrefix+"it needs %s free, %s available.", humanBytes(need), humanBytes(free))
 }
 
 // joinNames is "a", "a and b", or "a, b and c".
@@ -423,7 +431,7 @@ func classifyRestoreError(res dbencrypt.RestoreResult, err error) restoreFailure
 	case errors.Is(err, dbencrypt.ErrCopyDamaged):
 		return restoreFailure{"copy_damaged", restoreSentenceCopyDamaged, 1}
 	case errors.Is(err, dbencrypt.ErrOrphanTemp):
-		return restoreFailure{"orphan_temp", encryptSentenceOrphanTemp, 1}
+		return restoreFailure{"orphan_temp", orphanTempSentence(err), 1}
 	case errors.Is(err, dbencrypt.ErrRestoreUnfinished):
 		return restoreFailure{"restore_unfinished", encryptSentenceRestoreUnfinished, 1}
 	}

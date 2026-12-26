@@ -81,12 +81,64 @@ const mainDBFile = "watchtower.db"
 // sibling for the damaged rule.
 const agentlogDBFile = "agentlog.db"
 
+// suffixEncrypting names the file an encryption works with beside each main
+// database: the encrypted copy before its swap, the plaintext original after
+// it.
+const suffixEncrypting = ".encrypting"
+
+// ErrOrphanTemp means a plaintext <file>.encrypting beside a missing or
+// zero-byte watchtower.db or agentlog.db: the original an encryption left, and
+// the only copy of the data. No opener makes a new database there: the next
+// encryption run would take the original for a leftover and delete it. A
+// person puts the missing file back or renames the original. Openers return
+// it as an *OrphanTempError.
+var ErrOrphanTemp = errors.New("plaintext temp beside no database")
+
+// OrphanTempError is ErrOrphanTemp for the database at Path.
+type OrphanTempError struct{ Path string }
+
+func (e *OrphanTempError) Error() string {
+	return fmt.Sprintf("%v: %s is plaintext and %s is missing or empty", ErrOrphanTemp, e.Path+suffixEncrypting, e.Path)
+}
+
+// Unwrap makes errors.Is(err, ErrOrphanTemp) hold.
+func (e *OrphanTempError) Unwrap() error { return ErrOrphanTemp }
+
+// CheckOrphanTemp is the refusal every open of path makes: an
+// *OrphanTempError when path is missing or empty beside its plaintext
+// original, else nil.
+func CheckOrphanTemp(path string) error {
+	state, err := dbfile.Classify(path)
+	if err != nil || state != dbfile.Absent {
+		return err
+	}
+	return refuseOrphanTemp(path)
+}
+
+// refuseOrphanTemp is CheckOrphanTemp for a path the caller has classified as
+// Absent. Any file but the two main databases is nil. The temp is read
+// transiently: no process opens it in SQLite while its database is missing.
+func refuseOrphanTemp(path string) error {
+	if base := filepath.Base(path); base != mainDBFile && base != agentlogDBFile {
+		return nil
+	}
+	state, err := dbfile.ClassifyTransient(path + suffixEncrypting)
+	if err != nil {
+		return err
+	}
+	if state == dbfile.Plaintext {
+		return &OrphanTempError{Path: path}
+	}
+	return nil
+}
+
 // keyFor resolves how dbPath opens, by its header (dbfile.Classify): nil for
 // :memory:, a plaintext file, or a new file (create) that ForNew gives no
 // key; otherwise the connector's Key func, which asks the source's Existing
 // on every new connection. Only an absent file with create asks ForNew; an
 // absent file without create opens unkeyed, as before (the OpenExisting*
-// openers then fail on it).
+// openers then fail on it). An absent file beside its plaintext original is
+// refused before any of that (ErrOrphanTemp).
 func keyFor(dbPath string, create bool) (func() ([]byte, error), error) {
 	return keyForFrom(currentKeySource, dbPath, create)
 }
@@ -112,6 +164,9 @@ func keyForFrom(source func() KeySource, dbPath string, create bool) (func() ([]
 		}
 		return existing, nil
 	case dbfile.Absent:
+		if err := refuseOrphanTemp(dbPath); err != nil {
+			return nil, err
+		}
 		if !create || ks == nil {
 			return nil, nil
 		}
@@ -137,6 +192,9 @@ func sidecarKeyFor(path string) (func() ([]byte, error), error) {
 		return nil, err
 	}
 	if state == dbfile.Absent {
+		if err := refuseOrphanTemp(path); err != nil {
+			return nil, err
+		}
 		main, err := dbfile.Classify(filepath.Join(filepath.Dir(path), mainDBFile))
 		if err != nil {
 			return nil, err
@@ -176,7 +234,8 @@ func reportKeyed(ctx context.Context) {
 // key (ErrNoKeySource without one), through keyedConnector. An unkeyed open
 // that fails with SQLITE_NOTADB classifies once more and, when the file is
 // Encrypted now (swapped between the read and the open), retries keyed once;
-// otherwise the original error stands.
+// otherwise the original error stands. A file that is Absent beside its
+// plaintext original is refused (ErrOrphanTemp).
 func headerConnector(c *sqlcipher.Connector, path string, create bool) driver.Connector {
 	return headerConnectorFrom(currentKeySource, c, path, create)
 }
@@ -211,6 +270,13 @@ func (h *fileHeaderConnector) Connect(ctx context.Context) (driver.Conn, error) 
 	state, err := classifyFile(h.path)
 	if err != nil {
 		return nil, err
+	}
+	if state == dbfile.Absent {
+		// The file went away under an open handle: SQLite would make an empty
+		// database beside the original.
+		if err := refuseOrphanTemp(h.path); err != nil {
+			return nil, err
+		}
 	}
 	if state == dbfile.Encrypted || (state == dbfile.Absent && h.create) {
 		return h.connectKeyed(ctx)

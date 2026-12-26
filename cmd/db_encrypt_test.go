@@ -859,6 +859,7 @@ func currentDBPath(t *testing.T) string {
 // one line when the step is due, whatever kind of key the store makes; none
 // when not due or with no store.
 func TestRunSyncDaemon_LogsWhenEncryptionDue(t *testing.T) {
+	setDaemonGOOS(t, "darwin")
 	logOnce := func(t *testing.T, dir string, store *dbkey.Store) string {
 		t.Helper()
 		var buf bytes.Buffer
@@ -888,20 +889,29 @@ func TestRunSyncDaemon_LogsWhenEncryptionDue(t *testing.T) {
 	})
 }
 
-// TestLogEncryptionDueForADevKey: a build that makes key files (Linux, a dev
-// build) logs the same line until the database is encrypted.
+// TestLogEncryptionDueForADevKey: a dev build on a Mac logs the same line
+// until the database is encrypted. On Linux the daemon's start encrypts and
+// logs its own lines, so this one, which names the app, stays out.
 func TestLogEncryptionDueForADevKey(t *testing.T) {
-	for name, store := range map[string]func() *dbkey.Store{
-		"no keychain":    func() *dbkey.Store { return dbkey.NewStore(nil) },
-		"no entitlement": devKeyStore,
+	noKeychain := func() *dbkey.Store { return dbkey.NewStore(nil) }
+	for name, tc := range map[string]struct {
+		goos  string
+		store func() *dbkey.Store
+		want  string
+	}{
+		"darwin, no keychain":    {"darwin", noKeychain, encryptionDueLogLine + "\n"},
+		"darwin, no entitlement": {"darwin", devKeyStore, encryptionDueLogLine + "\n"},
+		"linux":                  {"linux", noKeychain, ""},
 	} {
 		t.Run(name, func(t *testing.T) {
+			setDaemonGOOS(t, tc.goos)
+			store := tc.store
 			w, _ := encryptWorkspace(t)
 			withTestKeyStore(t, store())
 			var buf bytes.Buffer
 			logger := log.New(&buf, "", 0)
 			logEncryptionDue(logger, w.dir, store())
-			assert.Equal(t, encryptionDueLogLine+"\n", buf.String())
+			assert.Equal(t, tc.want, buf.String())
 
 			code, stdout, stderr := runDBEncryptCLI(t, "--json")
 			require.Equal(t, 0, code, "stdout %q, stderr %q", stdout, stderr)
