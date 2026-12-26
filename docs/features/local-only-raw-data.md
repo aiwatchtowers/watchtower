@@ -49,7 +49,7 @@ An action the owner pressed fails at once with the reason and queues nothing.
 
 | Work | What happens |
 |---|---|
-| Batches | halved, down to one item |
+| Batches | halved, down to one item; when an Idea Finder run ends in the middle, the next one starts with the smaller size (in memory only; a backfill of ideas does not share it) |
 | A channel's digests (tracks) | split by topics; a topic that cannot be split spends an attempt of its digest |
 | A channel's window (digests, memory) | cut at a whole second, the older half first; one run can write several digests for a channel |
 | A mail thread (memory) | loses its older half until it fits |
