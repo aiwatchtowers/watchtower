@@ -8,7 +8,7 @@ An agent session's terminal belongs to the agent. **New Terminal** gives you a s
 
 ## How it works
 
-A terminal opens in the root of a bench folder, never in an agent's worktree. On a bench with several folders, the top **New Terminal** entry and ⇧⌘T use the folder ⌘T would: that of the session in focus, else of the first one on screen. A worktree is removed after its session, and an open terminal in it would block that. To look inside one, `cd` there, and leave it when you are done.
+A new terminal opens in the root of a bench folder, never in an agent's worktree. On a bench with several folders, the top **New Terminal** entry and ⇧⌘T use the folder ⌘T would: that of the session in focus, else of the first one on screen; with none, the folder opened in Files, then the home folder. A worktree is removed after its session, and an open terminal in it would block that. To look inside one, `cd` there, and leave it when you are done.
 
 ⌘-click a file path the terminal prints to open the file. Paths resolve against the folder the terminal started in, not a folder you `cd` into later.
 
@@ -44,7 +44,7 @@ action: nav:projects
 
 - **The terminal opened in the bench folder's root, not the session's worktree.** It always does; `cd` to the worktree if you need it.
 - **It opened in the home folder and the panel says the folder left the bench.** The **in <folder>** entry, or the session in focus, uses a folder removed from the bench since.
-- **It does not start and its pane reads "The folder <path> no longer exists."** The bench folder itself was removed or moved, so there is nowhere to open it. Put the folder back or delete the terminal.
+- **It does not start and its pane reads "The folder <path> no longer exists."** The folder it started in was removed or moved, so there is nowhere to open it. Put the folder back or delete the terminal.
 - **A terminal's strip has no Report or Review.** A terminal has no Workchat, report or branch of its own; reports and Branch review are for agent sessions. With no agent on the bench, the title row's **Session** tab shows the terminal.
 
 ## Related

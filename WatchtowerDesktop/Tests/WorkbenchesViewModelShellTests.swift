@@ -8,8 +8,8 @@ import WatchtowerTestSupport
 
 /// Spec 2026-11-27 (workbench shell session) through the view model: a plain
 /// terminal started from a workbench is a `kind = shell` row of that
-/// workbench, opened where the context session works (or a bench folder's
-/// root), recording the bench folder it starts in. Agent starts go through
+/// workbench, opened in a bench folder's root, never an agent's worktree
+/// (#3653), recording the bench folder it starts in. Agent starts go through
 /// Go's scripted runner (as NewSessionFolderStartTests); a shell is inserted
 /// and launched by the app on a fake process.
 @MainActor
