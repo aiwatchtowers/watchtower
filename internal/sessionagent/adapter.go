@@ -117,6 +117,9 @@ type Row struct {
 	// Dir is Watchtower's own folder of the row (harness.SessionDir), where an
 	// agent that writes its chat there keeps it; "" when the caller has none.
 	Dir string
+	// Briefed: another session or an automation started the row, so the
+	// prompt it was launched with is not the owner's.
+	Briefed bool
 }
 
 // Transcript is one session's transcript.

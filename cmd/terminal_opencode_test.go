@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -67,6 +68,34 @@ func TestTerminalTitle_OpenCodeFromTheEventLog(t *testing.T) {
 	_, err = runTerminalTitleCmd(t, id)
 	require.NoError(t, err)
 	assert.Equal(t, 1, gen.calls)
+}
+
+// The first prompt of a session another session or an automation started is
+// not the owner's: no call, and the owner's own prompt names it later.
+func TestTerminalTitle_OpenCodeStartedByAnotherSession(t *testing.T) {
+	for _, column := range []string{"parent_session_id", "automation_run_id"} {
+		t.Run(column, func(t *testing.T) {
+			defer setupWatchTestEnv(t)()
+			gen := &chatTitleMockGen{reply: "Write docs page"}
+			stubTerminalTitleGenerator(t, gen)
+			d, id, log := openCodeTitleRow(t, "auto")
+			// The starter's own row does not matter here, only the link.
+			_, err := d.Exec(`PRAGMA foreign_keys = OFF; UPDATE terminal_sessions SET `+column+` = 99 WHERE id = ?`, id)
+			require.NoError(t, err)
+
+			require.NoError(t, os.WriteFile(log, []byte(openCodeOwnerLine), 0o600))
+			out, err := runTerminalTitleCmd(t, id)
+			require.NoError(t, err)
+			assert.Equal(t, false, out["written"])
+			assert.Zero(t, gen.calls)
+
+			owner := strings.NewReplacer("msg_1", "msg_2", `"seq":16`, `"seq":17`, "fix the login redirect", "write the docs page").Replace(openCodeOwnerLine)
+			require.NoError(t, os.WriteFile(log, []byte(openCodeOwnerLine+owner), 0o600))
+			_, err = runTerminalTitleCmd(t, id)
+			require.NoError(t, err)
+			assert.Equal(t, "write the docs page", gen.lastMsg)
+		})
+	}
 }
 
 // The owner's name for the session wins, whether it is there before the ask

@@ -181,11 +181,18 @@ OpenCode's database.
 **AI title.** `watchtower terminal title` reads the owner's words from the same
 log with the feed's own mapping (`eventLog.OwnerText`): only prompts typed in the
 TUI, in the row's current conversation. Texts sent through the API, Watchtower's
-own lines, subagent chats, tool output and attached files are left out. It never
-runs an export. With no log, no owner text yet, an unreadable log or one over
+own lines, subagent chats, tool output and attached files are left out. A prompt
+that holds one of Watchtower's or another agent's lines anywhere is left out
+whole (`sessionfeed.TypedByOthers`): such a line is pasted beside the owner's
+draft. A launch prompt (`-p`) is logged like a typed one, so the first prompt of
+a session that another session or an automation started is left out
+(`Row.Briefed`); once that parent session or run is deleted its row no longer
+says so, and the brief counts. The readers of the other agents do neither check.
+It never runs an export. With no log, no owner text yet, an unreadable log or one over
 80 MiB there is no title and no error shown. The Desktop asks once the plugin
 reported a turn (`TerminalCenter.mayHaveOwnerText`), as for the other agents:
-every 2 minutes until there is a title, within the same limits. A title the
+every 2 minutes, and after 5 empty answers in a row not until the owner comes
+back to the session or the app restarts. A title the
 owner set wins at any moment, and an AI title is written once.
 
 **Analytics.** A conversation is exported once it is idle, ended or replaced,
@@ -213,7 +220,7 @@ a session's.
 | Session host closes between a failed turn and its write | the failure is lost; the row keeps its last state until the run ends or a relaunch |
 | Watchtower dies during a call | the prompt stays in OpenCode's database; a finished call deletes its session on best effort |
 | Restart of Watchtower during a chat | a new OpenCode session, the chat so far sent ahead |
-| App or host closes between the first prompt and its title | the log is still there; the poll asks again after the next turn of the resumed session |
+| App or host closes between the first prompt and its title | the log is still there; once the resumed session has reported a turn, the 2-minute poll asks again (5 empty answers pause it until the owner comes back to the session) |
 | Analytics import crashes part-way | stored slices keep their cursor; the rest is read next time |
 
 **Writers of shared data.** Session folder: `PrepareSession` under its lock;

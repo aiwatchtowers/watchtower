@@ -126,10 +126,13 @@ package enum TerminalSessionQueries {
     }
 
     /// Whether the row's agent reported a state in this run: a relaunch
-    /// clears `agent_state`. Not part of `TerminalSession`: only the title
+    /// clears `agent_state`. False for a row being deleted. Not part of `TerminalSession`: only the title
     /// poll reads it with the row.
     package static func hasReportedState(_ db: Database, id: Int64) throws -> Bool {
-        try Bool.fetchOne(db, sql: "SELECT agent_state IS NOT NULL FROM terminal_sessions WHERE id = ?", arguments: [id]) ?? false
+        try Bool.fetchOne(
+            db, sql: "SELECT agent_state IS NOT NULL FROM terminal_sessions WHERE id = ? AND delete_requested_at IS NULL",
+            arguments: [id]
+        ) ?? false
     }
 
     /// Where a start Go runs (`workbench session start`, Go hub 3 Task 8)

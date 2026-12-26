@@ -4,7 +4,7 @@ import XCTest
 import WatchtowerCore
 import WatchtowerTestSupport
 
-/// The title poll of an agent the Desktop has no transcript lookup for.
+/// Which sessions the title poll asks the CLI about.
 extension WorkbenchesViewModelSessionsTests {
     /// The Desktop looks up no transcript of such an agent, so it asks the CLI
     /// once the agent has reported a turn, never before.
@@ -37,6 +37,30 @@ extension WorkbenchesViewModelSessionsTests {
         try await update(row.id, "title = 'Mine', title_source = 'user'")
         await vm.refreshTitles()
         XCTAssertEqual(asked, [row.id], "the owner's title is never asked over")
+    }
+
+    /// An agent the Desktop does look transcripts up for is asked only once
+    /// there is one: a reported state alone is not enough.
+    func testAnAgentWithATranscriptLookupIsNotAskedOnItsStateAlone() async throws {
+        var found = false
+        center.transcriptExists = { _ in found }
+        let p = try await workbenchWithFolder()
+        let vm = makeVM()
+        var asked: [Int64] = []
+        vm.titleService = { row in
+            asked.append(row.id)
+            return TerminalTitleResult(title: "", written: false)
+        }
+        await vm.newSession(projectID: p)
+        let id = try XCTUnwrap(center.liveIDs.first)
+        try await update(id, "agent_state = 'working'")
+
+        await vm.refreshTitles()
+        XCTAssertEqual(asked, [], "a state and no transcript")
+
+        found = true
+        await vm.refreshTitles()
+        XCTAssertEqual(asked, [id])
     }
 
     private func update(_ id: Int64, _ set: String) async throws {

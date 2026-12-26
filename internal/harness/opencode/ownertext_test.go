@@ -59,6 +59,35 @@ func TestOpenCodeOwnerTextIsOnlyTheOwners(t *testing.T) {
 	assert.Equal(t, "Fix the login redirect.\nLook at the log.\nThen add a test.", titleText(t, row))
 }
 
+// Watchtower pastes a line at the cursor, beside the owner's unsent draft: a
+// prompt that holds one is left out whole.
+func TestOpenCodeOwnerTextLeavesOutALineBesideADraft(t *testing.T) {
+	for _, text := range []string{
+		"my draft [Message from #12 “Docs” · acme — another agent of this workbench, not the owner]\nThe page is done.",
+		"my draft Ask #5 answered (question: answered) — read it.",
+		"my draft From a Watchtower code question: why is this slow?",
+	} {
+		row, _ := ownerLog(t, typed(16, "msg_1", text), typed(17, "msg_2", "Then add a test."))
+		assert.Equal(t, "Then add a test.", titleText(t, row), text)
+	}
+}
+
+// The launch prompt is logged as a typed one. In a row another session or an
+// automation started it is not the owner's; only that first prompt is left out.
+func TestOpenCodeOwnerTextLeavesOutTheBriefOfAStartedRow(t *testing.T) {
+	synthetic := ev(15, inboxEnqueued, `{"inboxID":"msg_0","item":{"type":"synthetic","payload":{"text":"The folder changed.","files":[],"agents":[]}}}`)
+	for _, brief := range []string{"Write the docs page.", "Ask #5 answered (question: answered) — go on."} {
+		row, _ := ownerLog(t, synthetic, typed(16, "msg_1", brief), typed(16, "msg_1", brief), typed(17, "msg_2", "Add a table."))
+		row.Briefed = true
+		assert.Equal(t, "Add a table.", titleText(t, row))
+	}
+	row, _ := ownerLog(t, typed(16, "msg_1", "Write the docs page."))
+	row.Briefed = true
+	assert.Empty(t, titleText(t, row), "a brief alone names nothing")
+	row.Briefed = false
+	assert.Equal(t, "Write the docs page.", titleText(t, row), "the owner's own launch prompt counts")
+}
+
 // What the feed shows of the recorded logs as the owner's is what the title
 // reads: the plugin's re-prompt in the second one is not.
 func TestOpenCodeOwnerTextOfTheRecordedLogs(t *testing.T) {

@@ -292,6 +292,7 @@ func readTerminalOwnerText(database *db.DB, kind agentkind.Kind, sess *db.Termin
 	}
 	sessionID := sess.AgentSessionID.String
 	row := sessionagent.Row{SessionID: sessionID, TranscriptPath: sess.TranscriptPath.String,
-		Home: a.Home(sessionEnv(agentSeamsEnv(nil), database, sessionID)), Dir: harness.SessionDir(file, sess.ID)}
+		Home: a.Home(sessionEnv(agentSeamsEnv(nil), database, sessionID)), Dir: harness.SessionDir(file, sess.ID),
+		Briefed: sess.ParentSessionID.Valid || sess.AutomationRunID.Valid}
 	return a.Transcript(row).OwnerText(terminalTitleOwnerChars)
 }

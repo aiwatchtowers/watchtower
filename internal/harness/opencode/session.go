@@ -210,7 +210,10 @@ type eventLog struct{ row sessionagent.Row }
 
 // OwnerText is what the owner typed in the row's current conversation, as
 // the feed tells it apart: never a subagent's chat, a text sent through the
-// API or one of Watchtower's own lines. A log that is not there, cannot be
+// API or one of Watchtower's own lines. Watchtower pastes a line at the
+// cursor, beside the owner's draft, so a prompt that holds one anywhere is
+// left out whole. A launch prompt (-p) is logged as a typed one: the first
+// prompt of a row the owner did not start is left out too. A log that is not there, cannot be
 // opened or is over maxLog (not the plugin's work alone) is none.
 func (t eventLog) OwnerText(capChars int) (string, error) {
 	path := logIn(t.row.Dir)
@@ -226,6 +229,8 @@ func (t eventLog) OwnerText(capChars int) (string, error) {
 		return "", terminal.ErrNoTranscript
 	}
 	m := newMapper(t.row.SessionID)
+	// launch is true while the launch prompt is still to come.
+	launch := t.row.Briefed
 	return terminal.ScanOwnerText(bufio.NewReader(f), capChars, func(line []byte) string { //nolint:wrapcheck // names the read
 		var l logLine
 		if json.Unmarshal(line, &l) != nil || l.Type != inboxEnqueued {
@@ -237,10 +242,18 @@ func (t eventLog) OwnerText(capChars int) (string, error) {
 		n := len(m.entries)
 		m.event(l)
 		// A message logged again (a plugin started anew) adds no entry.
-		if len(m.entries) == n || m.entries[n].Kind != sessionfeed.KindOwner {
+		if len(m.entries) == n || m.entries[n].Kind == sessionfeed.KindEvent {
 			return ""
 		}
-		return m.entries[n].Text
+		e := m.entries[n]
+		if launch {
+			launch = false
+			return ""
+		}
+		if e.Kind != sessionfeed.KindOwner || sessionfeed.TypedByOthers(e.Text) {
+			return ""
+		}
+		return e.Text
 	})
 }
 
