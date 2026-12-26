@@ -157,6 +157,17 @@ public final class ChatRoutingModel {
                          models: catalog?.provider(provider)?.models ?? [])
     }
 
+    /// `menu` for a chat's title (the phone). Empty with no provider to pin: a failed read of the hub's providers leaves
+    /// none, and the hub refuses a pin without one. A pinned model the list no longer has gets a line of its own, so
+    /// the present choice has a name; picking it changes nothing.
+    var titleMenu: [ChatRoutingMenuSection] {
+        guard showsPill, !provider.isEmpty else { return [] }
+        let model = model
+        guard !model.isEmpty, let last = menu.last, !last.items.contains(where: { $0.pick == .model(model) }) else { return menu }
+        let missing = ChatRoutingMenuItem(label: model, pick: .model(model))
+        return menu.dropLast() + [ChatRoutingMenuSection(title: last.title, items: last.items + [missing])]
+    }
+
     /// The capability row of the provider the chat runs (or would run) on; nil when the catalog's rows are not the
     /// transport table's.
     /// main's rule: the actual provider's row only while an automatic chat (fallback not off) runs on the preferred
@@ -230,7 +241,7 @@ public final class ChatRoutingModel {
     /// Picks `item` only while the menu offers it: the list may change, or a turn may start, under an open menu.
     /// False: nothing changed.
     func pickIfOffered(_ item: ChatRoutingMenuItem) -> Bool {
-        guard showsPill, !isBusy, menu.contains(where: { $0.items.contains(item) }) else { return false }
+        guard showsPill, !isBusy, !provider.isEmpty, menu.contains(where: { $0.items.contains(item) }) else { return false }
         pick(item)
         return true
     }

@@ -4,28 +4,18 @@ import WatchtowerDesign
 
 /// The routing accessory of the main chat's composer on the Mac and the phone (#1822 T17): the provider that answers,
 /// what it lacks, the fallback card with **Use preferred**, the claude.ai-tools notice, the routing error, and the
-/// pill (off while a turn runs). The phone also gets its project menu beside the pill (a new chat only; locked text
-/// once saved). It refreshes the routing status on a chat change, at a turn's end and on app activation.
+/// pill (off while a turn runs). It refreshes the routing status on a chat change, at a turn's end and on app
+/// activation.
 public struct ChatRoutingAccessory: View {
     let model: ChatRoutingModel
     let isBusy: Bool
     let reachable: Bool
-    let projects: ChatNewChatChoices?
-    let projectID: Binding<Int64?>?
     @Environment(\.chatUIStyle) private var style
 
-    public init(
-        model: ChatRoutingModel,
-        isBusy: Bool,
-        reachable: Bool,
-        projects: ChatNewChatChoices? = nil,
-        projectID: Binding<Int64?>? = nil
-    ) {
+    public init(model: ChatRoutingModel, isBusy: Bool, reachable: Bool) {
         self.model = model
         self.isBusy = isBusy
         self.reachable = reachable
-        self.projects = projects
-        self.projectID = projectID
     }
 
     public var body: some View {
@@ -34,12 +24,9 @@ public struct ChatRoutingAccessory: View {
                 if let presentation = model.presentation {
                     lines(presentation).padding(.horizontal, ComposerMetrics.routingInset)
                 }
-                HStack(spacing: Spacing.compact) {
-                    ChatRoutingPill(label: model.label, menu: model.menu, enabled: !isBusy) { model.pick($0) }
-                    projectChip
-                }
-                .padding(.horizontal, ComposerMetrics.routingInset)
-                .padding(.bottom, ComposerMetrics.routingBottom)
+                ChatRoutingPill(label: model.label, menu: model.menu, enabled: !isBusy) { model.pick($0) }
+                    .padding(.horizontal, ComposerMetrics.routingInset)
+                    .padding(.bottom, ComposerMetrics.routingBottom)
             }
             .routingRefresh(model, isBusy: isBusy)
         }
@@ -68,21 +55,6 @@ public struct ChatRoutingAccessory: View {
             if let notice { style.routingCaption(notice, warning: true) }
             style.routingStatusCard(preview.copy, actionEnabled: enabled,
                                     onAction: preview.state == .recovered ? { Task { await model.usePreferred() } } : nil)
-        }
-    }
-
-    /// R12: the phone's project menu on a new chat, its project as locked text once saved; nothing on the Mac.
-    @ViewBuilder private var projectChip: some View {
-        if let projects, let chip = model.composer.projectChip {
-            if chip.editable, let projectID {
-                Menu {
-                    Button(ChatComposerModel.noProject) { projectID.wrappedValue = nil }
-                    ForEach(projects.projects) { project in Button(project.name) { projectID.wrappedValue = project.id } }
-                } label: { style.chip(chip.label + " ⌄") }
-                .accessibilityIdentifier("chat.composer.project")
-            } else {
-                style.chip(chip.label)
-            }
         }
     }
 }

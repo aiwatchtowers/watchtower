@@ -16,8 +16,8 @@ final class ChatTitleMenuTests: XCTestCase {
         let routing: ChatRoutingModel
 
         @MainActor
-        func content(offersProject: Bool = true) -> ChatTitleMenuContent {
-            .make(routing: routing, composer: composer, offersProject: offersProject)
+        func content(offersProject: Bool = true, listed: ChatList.Conversation? = nil) -> ChatTitleMenuContent {
+            .make(routing: routing, composer: composer, offersProject: offersProject, listed: listed)
         }
 
         @MainActor
@@ -90,7 +90,37 @@ final class ChatTitleMenuTests: XCTestCase {
         XCTAssertEqual(rig.routing.phoneLines, [.statusError("Couldn't read provider availability")])
     }
 
+    /// The hub's read of the providers failed: a pick would pin a provider with no name, which the hub refuses.
+    func testNoProviderToPinOffersTheProjectOnly() throws {
+        let rig = rig()
+        let automatic = try rig.item(.automatic)
+        rig.routing.catalog = ChatRoutingCatalog(providers: [], status: nil, statusError: "Couldn't read provider availability")
+        XCTAssertEqual(rig.content().models, [])
+        XCTAssertEqual(rig.content().project, .choose(projects, current: nil))
+        XCTAssertFalse(rig.content().isEmpty)
+        XCTAssertTrue(rig.content(offersProject: false).isEmpty)
+        for item in rig.routing.menu.flatMap(\.items) + [automatic] {
+            XCTAssertFalse(rig.routing.pickIfOffered(item), item.label)
+        }
+        XCTAssertNil(rig.composer.routing, "no provider is pinned")
+    }
+
     // MARK: - The present choice
+
+    func testAPinnedModelNotInTheListIsNamed() throws {
+        let rig = rig(5)
+        show(rig, 5, routing: .init(mode: "pinned", provider: "claude", model: "opus-old"))
+        let models = try XCTUnwrap(rig.content().models.last)
+        XCTAssertEqual(models.title, "Model")
+        XCTAssertEqual(models.items.map(\.label), ["Auto", "opus", "haiku", "opus-old"])
+        XCTAssertEqual(models.items.filter(rig.routing.isCurrent).map(\.label), ["opus-old"])
+        XCTAssertFalse(rig.routing.pickIfOffered(try XCTUnwrap(models.items.last)))
+        XCTAssertNil(rig.composer.routing, "the chat keeps its own routing")
+        XCTAssertFalse(rig.routing.menu.flatMap(\.items).contains { $0.label == "opus-old" }, "the Mac's menu is as it was")
+
+        XCTAssertTrue(rig.routing.pickIfOffered(try rig.item(.model("opus"))))
+        XCTAssertEqual(rig.content().models, rig.routing.menu, "no line for a model that is not picked")
+    }
 
     func testExactlyThePresentChoiceIsMarked() throws {
         let rig = rig()
@@ -133,6 +163,25 @@ final class ChatTitleMenuTests: XCTestCase {
         XCTAssertNil(rig.composer.projectID)
     }
 
+    /// A new list replaces the projects; a picked project it no longer has does not go with the send.
+    func testANewListReplacesTheProjects() async throws {
+        let client = FakeChatClient()
+        let rig = rig(client: client)
+        XCTAssertTrue(rig.composer.pickProjectIfOffered(7))
+        let added = [projects[0], ChatList.Project(id: 9, name: "acme-docs")]
+        rig.composer.offerProjects(added)
+        XCTAssertEqual(rig.content().project, .choose(added, current: 7), "a pick the list still has stays")
+        XCTAssertTrue(rig.composer.pickProjectIfOffered(9))
+
+        rig.composer.offerProjects(projects)
+        XCTAssertEqual(rig.content().project, .choose(projects, current: nil))
+        rig.composer.draft = "New topic"
+        let send = Task { await rig.composer.send() }
+        guard case let .turn(request)? = await client.nextOp() else { return XCTFail("no chat_turn") }
+        XCTAssertNil(request.projectID)
+        _ = await send.value
+    }
+
     // MARK: - T14: the chat is made meanwhile
 
     func testFirstSendFixesTheProject() async throws {
@@ -163,6 +212,21 @@ final class ChatTitleMenuTests: XCTestCase {
         show(rig, 12, project: .init(id: 7, name: "acme-platform"))
         XCTAssertFalse(rig.composer.pickProjectIfOffered(nil))
         XCTAssertEqual(rig.content().project, .fixed("acme-platform"))
+    }
+
+    /// A saved chat without its feed: the project of its row in the list, and nothing where that is not known either.
+    func testASavedChatWithoutItsFeedDoesNotGuessItsProject() {
+        let saved = rig(5)
+        XCTAssertNil(saved.content().project)
+        XCTAssertFalse(saved.content().isEmpty, "the models are there")
+        func row(_ project: ChatList.Project?) -> ChatList.Conversation {
+            ChatList.Conversation(id: 5, title: "Plan", pinned: false, updatedAt: Date(timeIntervalSince1970: 0),
+                                  project: project, state: .read, lastLine: "")
+        }
+        XCTAssertEqual(saved.content(listed: row(projects[1])).project, .fixed("acme-site"))
+        XCTAssertEqual(saved.content(listed: row(nil)).project, .fixed("No project"))
+        show(saved, 5, project: projects[0])
+        XCTAssertEqual(saved.content(listed: row(projects[1])).project, .fixed("acme-platform"), "the feed is the newer word")
     }
 
     func testARefusedFirstSendOffersTheProjectAgain() async {

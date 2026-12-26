@@ -11,14 +11,18 @@ import XCTest
 /// is, the Watchman chat has one with the model only, the Inbox Tune chat has none.
 @MainActor
 final class ChatTitleMenuPhoneTests: WatchmanBranchHarness {
-    private let list = ChatList(
-        conversations: [ChatFixture.conversation(7, "Q3 roadmap summary")],
-        projects: [ChatList.Project(id: 3, name: "acme-platform")],
-        models: [
-            ChatList.Model(provider: "claude", model: "opus", displayName: "Claude", images: true, pdf: true),
-            ChatList.Model(provider: "codex", model: "gpt-5.6-sol", displayName: "Codex", images: true, pdf: false)
-        ]
-    )
+    private let list = ChatTitleMenuPhoneTests.list([ChatList.Project(id: 3, name: "acme-platform")])
+
+    private static func list(_ projects: [ChatList.Project]) -> ChatList {
+        ChatList(
+            conversations: [ChatFixture.conversation(7, "Q3 roadmap summary", project: "acme-site")],
+            projects: projects,
+            models: [
+                ChatList.Model(provider: "claude", model: "opus", displayName: "Claude", images: true, pdf: true),
+                ChatList.Model(provider: "codex", model: "gpt-5.6-sol", displayName: "Codex", images: true, pdf: false)
+            ]
+        )
+    }
 
     // MARK: - A screen in a window
 
@@ -27,7 +31,7 @@ final class ChatTitleMenuPhoneTests: WatchmanBranchHarness {
         var body: some View { NavigationStack { root } }
     }
 
-    private func open(_ view: some View) async throws -> UIWindow {
+    private func open(_ view: some View, floor: TimeInterval = 0) async throws -> UIWindow {
         let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
         let window = UIWindow(windowScene: scene)
         let animated = UIView.areAnimationsEnabled
@@ -40,7 +44,7 @@ final class ChatTitleMenuPhoneTests: WatchmanBranchHarness {
             window.rootViewController = nil
             UIView.setAnimationsEnabled(animated)
         }
-        await settle()
+        await settle(floor: floor)
         return window
     }
 
@@ -48,8 +52,9 @@ final class ChatTitleMenuPhoneTests: WatchmanBranchHarness {
         for _ in 0..<times { RunLoop.main.run(until: Date().addingTimeInterval(0.01)) }
     }
 
-    private func settle() async {
-        var rest = FeedRest(floor: 0.6)
+    /// `floor`: a long feed's landing takes a second scroll; a screen without one only has to rest.
+    private func settle(floor: TimeInterval = 0) async {
+        var rest = FeedRest(floor: floor)
         repeat {
             turn()
             await Task.yield()
@@ -93,9 +98,9 @@ final class ChatTitleMenuPhoneTests: WatchmanBranchHarness {
         return Host(root: WatchtowerMobile.ChatConversationView(route: route, center: center, shot: shot))
     }
 
-    private func deliverList(_ center: ChatsCenter) {
+    private func deliverList(_ center: ChatsCenter, _ other: ChatList? = nil) {
         var snapshot = center.snapshot
-        snapshot.list = list
+        snapshot.list = other ?? list
         center.apply(snapshot)
     }
 
@@ -107,13 +112,14 @@ final class ChatTitleMenuPhoneTests: WatchmanBranchHarness {
         let names = messages.map { "m\($0.id)" }
         let screen = mainScreen(center, ChatRoute(id: 7))
         center.apply(ChatsSnapshot(feeds: [7: ChatFixture.entry(ChatFixture.feed(messages: messages))]))
-        let window = try await open(screen)
+        let window = try await open(screen, floor: 0.6)
         XCTAssertNil(try menu(window), "no list: a plain title")
         XCTAssertEqual(try item(window).title, "Q3 roadmap summary")
 
         let field = try XCTUnwrap(all(UITextView.self, in: window).first { $0.isEditable }, "the composer's field")
+        XCTAssertTrue(field.becomeFirstResponder(), "typing in it")
         field.insertText("draft")
-        await settle()
+        await settle(floor: 0.6)
         let place = try XCTUnwrap(all(BottomUpScrollFinder.Probe.self, in: window).first?.place)
         let scroll = try XCTUnwrap(place.scroll)
         for _ in 0..<15 {
@@ -121,22 +127,75 @@ final class ChatTitleMenuPhoneTests: WatchmanBranchHarness {
             turn(3)
             await Task.yield()
         }
-        await settle()
+        await settle(floor: 0.6)
         let before = try XCTUnwrap(place.topmost(among: Set(names), newest: "m60"))
         XCTAssertGreaterThan(scroll.contentOffset.y, 300, "the reader is above the end")
 
         deliverList(center)
-        await settle()
+        await settle(floor: 0.6)
 
         let shown = lines(try XCTUnwrap(try menu(window), "the title has a menu"))
         XCTAssertTrue(shown.contains("Only Codex"), "\(shown)")
         XCTAssertEqual(try item(window).title, "Q3 roadmap summary")
         XCTAssertTrue(all(UITextView.self, in: window).contains { $0 === field }, "the same field")
         XCTAssertEqual(field.text, "draft")
+        XCTAssertTrue(field.isFirstResponder, "still typing in it")
         XCTAssertTrue(all(UIScrollView.self, in: window).contains { $0 === scroll }, "the same feed")
         let after = try XCTUnwrap(place.topmost(among: Set(names), newest: "m60"))
         XCTAssertEqual(after.name, before.name)
         XCTAssertEqual(after.hidden, before.hidden, accuracy: 2)
+    }
+
+    /// The Mac's projects change while a new chat is open: the added one is offered, and a picked one that went away is
+    /// not picked any more. A list that is not there says nothing.
+    func testANewListReplacesTheProjectsOfAnOpenChat() async throws {
+        let center = ChatFixture.center(recorder, sleeper: sleeper)
+        let window = try await open(mainScreen(center, .new))
+        deliverList(center)
+        await settle()
+        try XCTUnwrap(action("acme-platform", in: try XCTUnwrap(try menu(window)))).performWithSender(nil, target: nil)
+        await settle()
+        XCTAssertEqual(action("acme-platform", in: try XCTUnwrap(try menu(window)))?.state, .on)
+
+        deliverList(center, Self.list([ChatList.Project(id: 4, name: "acme-docs")]))
+        await settle()
+        let shown = try XCTUnwrap(try menu(window))
+        XCTAssertNil(action("acme-platform", in: shown), "\(lines(shown))")
+        XCTAssertEqual(action("acme-docs", in: shown)?.state, .off, "\(lines(shown))")
+        XCTAssertEqual(action("No project", in: shown)?.state, .on)
+
+        var gone = center.snapshot
+        gone.list = nil
+        center.apply(gone)
+        await settle()
+        XCTAssertNotNil(action("acme-docs", in: try XCTUnwrap(try menu(window))), "no list changes nothing")
+    }
+
+    /// While a turn runs the models are there and cannot be pressed; a saved chat's project never can.
+    func testARunningTurnTurnsTheModelsOff() async throws {
+        let center = ChatFixture.center(recorder, sleeper: sleeper)
+        let messages = [ChatFixture.message(1, "user", "Hi")]
+        let screen = mainScreen(center, ChatRoute(id: 7))
+        center.apply(ChatsSnapshot(list: list))
+        let window = try await open(screen)
+        XCTAssertTrue(lines(try XCTUnwrap(try menu(window))).contains("acme-site"), "before its feed: the row's project")
+
+        func show(_ lease: ChatFeed.Lease?) async {
+            var snapshot = center.snapshot
+            snapshot.feeds = [7: ChatFixture.entry(ChatFixture.feed(messages: messages, lease: lease))]
+            center.apply(snapshot)
+            await settle()
+        }
+        await show(ChatFeed.Lease(owner: "hub", turnID: "T"))
+        let running = try XCTUnwrap(try menu(window))
+        for label in ["Preferred + reserve · Auto model", "Only Codex", "opus", "No project"] {
+            let line = try XCTUnwrap(action(label, in: running), "\(label) in \(lines(running))")
+            XCTAssertTrue(line.attributes.contains(.disabled), label)
+        }
+        await show(nil)
+        let idle = try XCTUnwrap(try menu(window))
+        XCTAssertEqual(action("opus", in: idle)?.attributes.contains(.disabled), false)
+        XCTAssertEqual(action("No project", in: idle)?.attributes.contains(.disabled), true)
     }
 
     /// The projects come with the list, so a new chat opened before it gets them too.

@@ -94,7 +94,12 @@ struct ChatConversationView: View {
     private var title: String {
         if let title = conversation.feed?.conversation.title, !title.isEmpty { return title }
         guard let id = conversation.conversationID else { return Self.newChatTitle }
-        return center.snapshot.list?.conversations.first { $0.id == id }?.title ?? ""
+        return listed(id)?.title ?? ""
+    }
+
+    /// The chat's row in the list, when it has one.
+    private func listed(_ id: Int64) -> ChatList.Conversation? {
+        center.snapshot.list?.conversations.first { $0.id == id }
     }
 
     /// The tower's name for the artifact sheet's lines (the screen reads it from its gate inputs).
@@ -126,7 +131,8 @@ struct ChatConversationView: View {
             if conversation.messages.isEmpty { placeholder(inputs.host, online: gate.online) }
         }
         .toolbar {
-            ChatTitleMenu(routing: routing, composer: composer, offersProject: true)
+            ChatTitleMenu(routing: routing, composer: composer, offersProject: true,
+                          listed: conversation.conversationID.flatMap(listed))
             if let chip = ChatNavChip(mac: inputs.mac, relayUnreachable: inputs.relayUnreachable) {
                 ToolbarItem(placement: .topBarTrailing) {
                     HStack(spacing: Spacing.small) {
@@ -140,9 +146,9 @@ struct ChatConversationView: View {
                 }
             }
         }
-        // The list came after the chat was opened: its projects too.
+        // The list came or changed after the chat was opened: its projects too. No list says nothing.
         .onChange(of: center.snapshot.list?.projects, initial: true) { _, projects in
-            if composer.newChatChoices == nil, let projects { composer.newChatChoices = ChatNewChatChoices(projects: projects) }
+            if let projects { composer.offerProjects(projects) }
         }
         .onChange(of: hold, initial: true) { composer.hold = hold }
         .onChange(of: hasFiles, initial: true) { composer.hasShellAttachments = hasFiles }

@@ -390,14 +390,12 @@ final class ChatsCenter {
         conversation.focusMessageID = route.messageID
         if route.isNew { client.follow(conversation) }
         let composer = ChatComposerModel(conversation: conversation)
-        if let list = snapshot.list {
-            composer.newChatChoices = ChatNewChatChoices(projects: list.projects)
-        }
         let draft = drafts.draft(route.id)
         composer.absorb(ChatComposerDraft(text: draft.text, quotes: draft.quotes, clientKey: draft.clientKey))
         composer.editing = draft.editing
         composer.routing = draft.routing
         composer.projectID = draft.projectID
+        if let list = snapshot.list { composer.offerProjects(list.projects) }
         composer.shellFileHooks = ChatShellFileHooks(
             freeze: { [weak self, weak conversation] in
                 self?.drafts.freezeStagedFiles(conversation: conversation?.conversationID ?? 0)

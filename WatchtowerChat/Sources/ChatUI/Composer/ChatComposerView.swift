@@ -35,9 +35,8 @@ public struct ChatComposerView: View {
     let field: ChatComposerFieldConfig
     /// The shell's attach button left of the field (the phone's + menu); nil: none.
     var attachButton: AnyView?
-    /// The routing pill and its lines (`ChatRoutingAccessory`): under the field on the Mac, over it on the phone, with
-    /// the phone's project menu beside the pill. With `ChatUIStyle.routingInTitle` only the lines, when something is
-    /// off. Nil: no routing accessory.
+    /// The routing pill and its lines (`ChatRoutingAccessory`): under the field on the Mac, over it on the phone. With
+    /// `ChatUIStyle.routingInTitle` only the lines, when something is off. Nil: no routing accessory.
     var routing: ChatRoutingModel?
     /// Files from the paperclip's open panel, a drop or a pasted Finder file (the Mac); nil: no paperclip, no drop.
     var onAttachFiles: (([URL]) -> Void)?
@@ -97,7 +96,7 @@ public struct ChatComposerView: View {
                     }
                 }
             }
-            // The phone's routing pill and project menu come first, as its chips did before the shared composer.
+            // What is over the field comes first: the routing lines, or the pill where the title has no menu.
             if style.routingInTitle {
                 // In the stack only with a line: an empty child would still take its spacing.
                 if let routing, case let lines = routing.phoneLines, !lines.isEmpty { ChatRoutingLines(model: routing, lines: lines) }
@@ -200,12 +199,11 @@ public struct ChatComposerView: View {
         }
     }
 
-    /// The routing accessory slot: the shared pill and its lines, with the phone's project menu on a new chat.
+    /// The routing accessory slot: the shared pill and its lines.
     @ViewBuilder private var accessorySlot: some View {
         if let routing {
             ChatRoutingAccessory(model: routing, isBusy: conversation.isTurnRunning || model.isSending,
-                                 reachable: conversation.reachability == .connected,
-                                 projects: model.newChatChoices, projectID: $model.projectID)
+                                 reachable: conversation.reachability == .connected)
         }
     }
 }

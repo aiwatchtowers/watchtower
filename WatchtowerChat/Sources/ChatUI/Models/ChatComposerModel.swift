@@ -117,7 +117,7 @@ public final class ChatComposerModel {
         set { picker.skill = newValue }
     }
     /// The routing the next turn (or a new conversation) asks for; nil keeps the conversation's own (a new one is
-    /// automatic). Set only by the routing pill (`ChatRoutingModel`).
+    /// automatic). Set by a pick (`ChatRoutingModel`: the pill, the title's menu) and by a kept draft.
     public var routing: ChatRouting?
     /// The project of a new conversation.
     public var projectID: Int64?
@@ -127,7 +127,7 @@ public final class ChatComposerModel {
     /// `editKeepsFiles`). Set by the shell that starts the edit; an applied send or a cancel clears it.
     public var editKeepsFiles = false
     public private(set) var isSending = false
-    /// The projects a new chat may be started in; set by a shell that shows the project menu (the phone).
+    /// The projects a new chat may be started in; set by a shell that offers them (the phone).
     public var newChatChoices: ChatNewChatChoices?
     /// Why the shell holds sending (for example a send that waits for the hub after a relaunch): Send is off and the
     /// line says so. Nil lets the composer send.

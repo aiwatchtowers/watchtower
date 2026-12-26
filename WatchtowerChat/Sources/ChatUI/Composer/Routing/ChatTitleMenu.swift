@@ -1,7 +1,7 @@
 import ChatWire
 import SwiftUI
 
-/// What the menu on a chat's title offers now (#3691): the model choices of the routing pill, then the project.
+/// What the menu on a chat's title offers now (#3691): the model choices, then the project.
 struct ChatTitleMenuContent: Equatable {
     enum Project: Equatable {
         /// A new chat: its project can still be picked (nil: none).
@@ -10,7 +10,7 @@ struct ChatTitleMenuContent: Equatable {
         case fixed(String)
     }
 
-    /// The pill's sections; none without a model list.
+    /// `ChatRoutingModel.titleMenu`; none without a model list.
     var models: [ChatRoutingMenuSection]
     /// Off while a turn runs or a question is on its way.
     var modelsEnabled: Bool
@@ -23,17 +23,23 @@ struct ChatTitleMenuContent: Equatable {
         return models.isEmpty
     }
 
+    /// `listed`: the saved chat's row in the list, which names its project before the feed comes.
     @MainActor
-    static func make(routing: ChatRoutingModel?, composer: ChatComposerModel, offersProject: Bool) -> Self {
-        let offered = routing.flatMap { $0.showsPill ? $0 : nil }
-        return Self(models: offered?.menu ?? [], modelsEnabled: offered.map { !$0.isBusy } ?? false,
-                    project: offersProject ? project(of: composer) : nil)
+    static func make(
+        routing: ChatRoutingModel?, composer: ChatComposerModel, offersProject: Bool, listed: ChatList.Conversation? = nil
+    ) -> Self {
+        Self(models: routing?.titleMenu ?? [], modelsEnabled: routing.map { $0.showsPill && !$0.isBusy } ?? false,
+             project: offersProject ? project(of: composer, listed: listed) : nil)
     }
 
     @MainActor
-    private static func project(of composer: ChatComposerModel) -> Project? {
+    private static func project(of composer: ChatComposerModel, listed: ChatList.Conversation?) -> Project? {
         guard let choices = composer.newChatChoices, let chip = composer.projectChip else { return nil }
-        return composer.canPickProject ? .choose(choices.projects, current: composer.projectID) : .fixed(chip.label)
+        if composer.canPickProject { return .choose(choices.projects, current: composer.projectID) }
+        if composer.conversation.conversationID == nil || composer.conversation.feed != nil { return .fixed(chip.label) }
+        if let listed { return .fixed(listed.project?.name ?? ChatComposerModel.noProject) }
+        // A chat just made by its first question: the project picked for it. Else nobody has said yet.
+        return choices.projects.first { $0.id == composer.projectID }.map { .fixed($0.name) }
     }
 }
 
@@ -44,15 +50,20 @@ public struct ChatTitleMenu: ToolbarContent {
     private let routing: ChatRoutingModel?
     private let composer: ChatComposerModel
     private let offersProject: Bool
+    private let listed: ChatList.Conversation?
 
-    public init(routing: ChatRoutingModel?, composer: ChatComposerModel, offersProject: Bool) {
+    /// `listed`: the saved chat's row in the chat list, when there is one.
+    public init(
+        routing: ChatRoutingModel?, composer: ChatComposerModel, offersProject: Bool, listed: ChatList.Conversation? = nil
+    ) {
         self.routing = routing
         self.composer = composer
         self.offersProject = offersProject
+        self.listed = listed
     }
 
     public var body: some ToolbarContent {
-        let content = ChatTitleMenuContent.make(routing: routing, composer: composer, offersProject: offersProject)
+        let content = ChatTitleMenuContent.make(routing: routing, composer: composer, offersProject: offersProject, listed: listed)
         if !content.isEmpty {
             ToolbarTitleMenu {
                 if let routing { models(content, routing: routing) }
@@ -101,6 +112,14 @@ public struct ChatTitleMenu: ToolbarContent {
 }
 
 extension ChatComposerModel {
+    /// The projects of the newest list, for a new chat. A picked one that the list no longer has is dropped, so the
+    /// first question does not go with it.
+    public func offerProjects(_ projects: [ChatList.Project]) {
+        newChatChoices = ChatNewChatChoices(projects: projects)
+        guard conversation.conversationID == nil, let projectID, !projects.contains(where: { $0.id == projectID }) else { return }
+        self.projectID = nil
+    }
+
     /// A new chat whose first question has not gone: a send on its way took the project already.
     var canPickProject: Bool { projectChip?.editable == true && !isSending }
 

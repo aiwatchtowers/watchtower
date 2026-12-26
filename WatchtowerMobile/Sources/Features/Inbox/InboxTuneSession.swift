@@ -25,7 +25,7 @@ final class InboxTuneSession: Identifiable {
     let client: TuneChatClient
     let conversation: ChatConversationModel
     let composer: ChatComposerModel
-    /// The Watchman goal chat's model pill (#3014 D-M5): shown only while the record carries `models`.
+    /// The Watchman goal chat's models, in its title (#3014 D-M5): offered only while the record carries `models`.
     let routing: ChatRoutingModel
     private(set) var content = InboxTuneContent.chat
     /// The artifact the viewer shows (a reply's artifact button).
@@ -132,7 +132,7 @@ final class InboxTuneSession: Identifiable {
         syncRouting()
     }
 
-    /// The pill's menu from the record's `models`.
+    /// The model choices from the record's `models`.
     func syncRouting() {
         routing.catalog = conversation.conversationID.flatMap(client.routingCatalog)
     }
