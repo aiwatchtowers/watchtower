@@ -894,18 +894,20 @@ extension WorkbenchesViewModel {
         let row: TerminalSession?
         let replaced: TerminalSession?
         let replacedTurns: String?
+        let replacedMark: String?
         let launchGen: Int64?
         do {
-            (row, replaced, replacedTurns, launchGen) = try await dbPool.write { db in
+            (row, replaced, replacedTurns, replacedMark, launchGen) = try await dbPool.write { db in
                 guard let current = try TerminalSessionQueries.fetch(db, id: session.id) else {
                     throw TerminalSessionQueryError.notFound(session.id)
                 }
                 // A marked row never starts fresh (the guard above); one the
                 // phone marked since the list read it is refused here, in the
                 // write that would reset it (codex P2-5), as reopen does.
-                if try TerminalSessionQueries.deleteRequestMark(db, id: session.id).mark != nil { return (nil, nil, nil, nil) }
-                // The run mark Start fresh clears, for its undo (#2965).
+                if try TerminalSessionQueries.deleteRequestMark(db, id: session.id).mark != nil { return (nil, nil, nil, nil, nil) }
+                // The run mark and the plugin's mark Start fresh clears, for its undo (#2965).
                 let turns = try TerminalSessionQueries.agentTurns(db, id: session.id)
+                let pluginMark = try TerminalSessionQueries.hookPluginMark(db, id: session.id)
                 if let uuid {
                     try TerminalSessionQueries.replaceAgentSessionID(db, id: session.id, uuid: uuid)
                 } else {
@@ -914,7 +916,7 @@ extension WorkbenchesViewModel {
                 // A launch like any other (#2965): `last_active_at` now, and the
                 // launch generation its undo holds; any launch since bumps it.
                 let touched = try TerminalSessionQueries.touch(db, id: session.id)
-                return (try TerminalSessionQueries.fetch(db, id: session.id) ?? current, current, turns, touched)
+                return (try TerminalSessionQueries.fetch(db, id: session.id) ?? current, current, turns, pluginMark, touched)
             }
         } catch {
             await failed(session, "Could not start the session fresh", error, ticket: ticket)
@@ -930,7 +932,8 @@ extension WorkbenchesViewModel {
         // replaced conversation returns.
         if let replaced, let launchGen {
             terminalCenter?.freshStartHooks[row.id] = Self.freshStartHooks(
-                dbPool, replaced: replaced, replacedTurns: replacedTurns, fresh: uuid, launchGen: launchGen
+                dbPool, replaced: replaced, replacedTurns: replacedTurns, replacedMark: replacedMark,
+                fresh: uuid, launchGen: launchGen
             )
         }
         await activate(row, fresh: true, prompt: nil, placement: placement, ticket: ticket)
@@ -939,9 +942,9 @@ extension WorkbenchesViewModel {
 
     /// Start fresh's row hooks (#2965) for row `replaced` (as read before
     /// Start fresh wrote `fresh`, nil for Codex; `replacedTurns` is its
-    /// `agent_turns` then): `reclaim` writes `fresh` back over the replaced
+    /// `agent_turns` then, `replacedMark` its plugin mark): `reclaim` writes `fresh` back over the replaced
     /// id a winning run's hook stored, `undo` puts the replaced conversation
-    /// back over `fresh`, its run mark included, only while the row was not
+    /// back over `fresh`, both marks included, only while the row was not
     /// launched since by anyone else: `launch_gen` still the token, which is
     /// `launchGen` (Start fresh's own launch) or, once `reclaim` relaunched
     /// this rollback's own retry, the generation that relaunch returned.
@@ -984,7 +987,12 @@ extension WorkbenchesViewModel {
     /// crash ends the retry's run; the undo is then decided as for a run
     /// that never started, under the same generation guard.
     static func freshStartHooks(
-        _ dbPool: DatabasePool, replaced: TerminalSession, replacedTurns: String?, fresh: String?, launchGen: Int64
+        _ dbPool: DatabasePool,
+        replaced: TerminalSession,
+        replacedTurns: String?,
+        replacedMark: String? = nil,
+        fresh: String?,
+        launchGen: Int64
     ) -> TerminalCenter.FreshStartHooks {
         let token = FreshStartToken(launchGen)
         return .init(
@@ -1030,7 +1038,7 @@ extension WorkbenchesViewModel {
                         try TerminalSessionQueries.restoreConversation(
                             db, id: replaced.id, replaced: fresh, launchGen: gen,
                             sessionID: replaced.agentSessionID, transcriptPath: replaced.transcriptPath,
-                            agentTurns: replacedTurns
+                            agentTurns: replacedTurns, pluginMark: replacedMark
                         )
                     }
                 } catch {

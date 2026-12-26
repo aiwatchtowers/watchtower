@@ -438,7 +438,8 @@ func (db *DB) SetTerminalSessionAITitle(id int64, title string) (bool, error) {
 // (agent_turns' since) stay: the same process switched conversations, it
 // did not move or start a new run (the agent bus reads the mark as "the
 // row ran", agentbus.ReasonNotStarted). The Desktop's Start fresh drops
-// the mark too: its conversation has not run yet.
+// the mark too: its conversation has not run yet. The plugin's mark
+// (hook_plugin_at) stays here for the same reason, and goes there.
 func (db *DB) SwitchTerminalAgentSessionID(id, workbenchID int64, sessionID string) (bool, error) {
 	return switchAgentSessionIDOn(db, id, workbenchID, sessionID)
 }

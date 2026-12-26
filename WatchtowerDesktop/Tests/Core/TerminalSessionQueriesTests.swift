@@ -386,29 +386,57 @@ final class TerminalSessionQueriesTests: XCTestCase {
             let row = try TerminalSessionQueries.create(db, claude(nil))
             let old = try XCTUnwrap(row.agentSessionID)
             let turns = #"{"since":"2026-12-01T10:00:00Z","turns":3}"#
-            try db.execute(sql: "UPDATE terminal_sessions SET agent_turns = ? WHERE id = ?", arguments: [turns, row.id])
+            let mark = "2026-12-01T10:00:01.000Z"
+            try db.execute(sql: "UPDATE terminal_sessions SET agent_turns = ?, hook_plugin_at = ? WHERE id = ?",
+                           arguments: [turns, mark, row.id])
+            XCTAssertEqual(try TerminalSessionQueries.hookPluginMark(db, id: row.id), mark)
             let before = try TerminalSessionQueries.agentTurns(db, id: row.id)
             XCTAssertEqual(before, turns)
             try TerminalSessionQueries.replaceAgentSessionID(db, id: row.id, uuid: "fresh-id")
             var launchGen = try XCTUnwrap(TerminalSessionQueries.touch(db, id: row.id))
             XCTAssertNil(try TerminalSessionQueries.agentTurns(db, id: row.id), "Start fresh drops the run mark")
+            XCTAssertNil(try TerminalSessionQueries.hookPluginMark(db, id: row.id), "and the plugin's mark")
             XCTAssertTrue(try TerminalSessionQueries.restoreConversation(
                 db, id: row.id, replaced: "fresh-id", launchGen: launchGen, sessionID: old, transcriptPath: "/tmp/acme/old.jsonl",
-                agentTurns: before
+                agentTurns: before, pluginMark: mark
             ))
             let restored = try XCTUnwrap(TerminalSessionQueries.fetch(db, id: row.id))
             XCTAssertEqual(restored.agentSessionID, old)
             XCTAssertEqual(restored.transcriptPath, "/tmp/acme/old.jsonl")
             XCTAssertEqual(try TerminalSessionQueries.agentTurns(db, id: row.id), before, "the undo keeps the run mark")
+            XCTAssertEqual(try TerminalSessionQueries.hookPluginMark(db, id: row.id), mark, "a run still alive is not silent")
 
             try TerminalSessionQueries.replaceAgentSessionID(db, id: row.id, uuid: "fresh-id")
             launchGen = try XCTUnwrap(TerminalSessionQueries.touch(db, id: row.id))
             try db.execute(sql: "UPDATE terminal_sessions SET agent_session_id = 'hook-id' WHERE id = ?", arguments: [row.id])
             XCTAssertFalse(try TerminalSessionQueries.restoreConversation(
-                db, id: row.id, replaced: "fresh-id", launchGen: launchGen, sessionID: old, transcriptPath: nil, agentTurns: before
+                db, id: row.id, replaced: "fresh-id", launchGen: launchGen, sessionID: old, transcriptPath: nil,
+                agentTurns: before, pluginMark: mark
             ))
+            XCTAssertNil(try TerminalSessionQueries.hookPluginMark(db, id: row.id), "a refused undo writes no mark")
             XCTAssertEqual(try TerminalSessionQueries.fetch(db, id: row.id)?.agentSessionID, "hook-id")
             XCTAssertNil(try TerminalSessionQueries.agentTurns(db, id: row.id), "the hook's row is left as it is")
+        }
+    }
+
+    /// A database without migration 00266: Start fresh, its retry and its
+    /// undo work without the plugin's mark.
+    func testStartFreshWorksWithoutThePluginMarkColumn() throws {
+        let queue = try TestDatabase.create()
+        try queue.write { db in
+            try db.execute(sql: "ALTER TABLE terminal_sessions DROP COLUMN hook_plugin_at")
+            let row = try TerminalSessionQueries.create(db, claude(nil))
+            let old = try XCTUnwrap(row.agentSessionID)
+            XCTAssertNil(try TerminalSessionQueries.hookPluginMark(db, id: row.id))
+            try TerminalSessionQueries.replaceAgentSessionID(db, id: row.id, uuid: "fresh-id")
+            let started = try XCTUnwrap(TerminalSessionQueries.touch(db, id: row.id))
+            let retried = try XCTUnwrap(
+                TerminalSessionQueries.reclaimFreshConversation(db, id: row.id, fresh: "fresh-id", winner: old, launchGen: started)
+            )
+            XCTAssertTrue(try TerminalSessionQueries.restoreConversation(
+                db, id: row.id, replaced: "fresh-id", launchGen: retried, sessionID: old, transcriptPath: nil, agentTurns: nil
+            ))
+            XCTAssertEqual(try TerminalSessionQueries.fetch(db, id: row.id)?.agentSessionID, old)
         }
     }
 
@@ -503,7 +531,7 @@ final class TerminalSessionQueriesTests: XCTestCase {
             // The winner's hook writes the replaced id back, with its run's state.
             try db.execute(sql: """
                 UPDATE terminal_sessions SET agent_session_id = ?, agent_transcript_path = '/tmp/acme/old.jsonl',
-                agent_turns = json_object('since', 'x') WHERE id = ?
+                agent_turns = json_object('since', 'x'), hook_plugin_at = '2026-12-01T10:00:01.000Z' WHERE id = ?
                 """, arguments: [old, row.id])
             let reclaimedGen = try XCTUnwrap(
                 TerminalSessionQueries.reclaimFreshConversation(db, id: row.id, fresh: "fresh-id", winner: old, launchGen: started)
@@ -513,6 +541,7 @@ final class TerminalSessionQueriesTests: XCTestCase {
             XCTAssertEqual(reclaimed.agentSessionID, "fresh-id")
             XCTAssertNil(reclaimed.transcriptPath)
             XCTAssertNil(try String.fetchOne(db, sql: "SELECT agent_turns FROM terminal_sessions WHERE id = ?", arguments: [row.id]))
+            XCTAssertNil(try TerminalSessionQueries.hookPluginMark(db, id: row.id), "the winner's plugin mark goes too")
             let again = try TerminalSessionQueries.reclaimFreshConversation(
                 db, id: row.id, fresh: "fresh-id", winner: old, launchGen: reclaimedGen
             )
