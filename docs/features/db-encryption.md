@@ -181,7 +181,7 @@ Spec §5, §7, §8; plan `docs/superpowers/plans/2026-12-12-db-encryption-stage2
 
 ### Creating a key: the pending sidecar
 
-Only Go creates keys (`workspace init`, `db migrate`, any creating `db.Open`), under the `dbkey.lock` flock, re-reading after taking it, so two racing processes never mint two keys. `Store.ForNew` mints in this order: write `dbkey.json.pending` (key id and kind), create the SE key, wrap and add the item (or, for `dev`: set a `dbkey.dev` that has no `dbkey.json` aside as `dbkey.dev.stale-<stamp>`, since it may be the last copy of a key, write the new file and read it back), then rename the pending file to `dbkey.json` (`Pending.Commit`, directory fsynced). `Store.Mint` + `Pending.Commit` are the same steps split for Stage 3. Every crash state is read from the workspace's files, never from a Keychain search (every workspace on the Mac has its own item in the group):
+Only Go creates keys (`workspace init`, `db migrate`, any creating `db.Open`), under the `dbkey.lock` flock, re-reading after taking it, so two racing processes never mint two keys. `Store.ForNew` mints in this order: for `dev`, set a `dbkey.dev` that has no `dbkey.json` aside as `dbkey.dev.stale-<stamp>` (it may be the last copy of a key); write `dbkey.json.pending` (key id and kind); create the SE key, wrap and add the item (or, for `dev`, write the new file and read it back), then rename the pending file to `dbkey.json` (`Pending.Commit`, directory fsynced). `Store.Mint` + `Pending.Commit` are the same steps split for Stage 3. Every crash state is read from the workspace's files, never from a Keychain search (every workspace on the Mac has its own item in the group):
 
 | Found under the lock, no `dbkey.json` | `ForNew` does |
 |---|---|
@@ -395,7 +395,7 @@ Read from the files under `dbencrypt.lock` (`dbencrypt.Inspect`), per file F:
 | encrypted `watchtower.db`, only `dbkey.json.pending` whose key loads | `Pending.Commit` (every opener does the same) |
 | a plaintext `.encrypting` with no database beside it (missing or empty) | refused, `orphan_temp`: it is the only copy, nothing touched. Every open refuses too (D10, `db.CheckOrphanTemp`), so no empty database is made beside it |
 
-The rollback rows apply to the manual command and the Mac app's step, not to the Linux daemon's run (D11): when the database is swapped, its original is still there and `dbkey.json` is gone, that run changes no file and the daemon's open stops it with the missing-key error.
+The rollback rows apply to the manual command and the Mac app's step, not to the Linux daemon's run (D11): when the database is swapped, its original is still there and no usable current or pending key is there (a usable `dbkey.json.pending` is resumed), that run changes no file and the daemon's open stops it with the key error.
 
 ### Restoring the unencrypted copy (R13, spec §6.3.1)
 

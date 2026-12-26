@@ -2,19 +2,19 @@
 
 A headless host links a phone only over [Relay](iphone-relay.md).
 
-A headless host runs your workbenches on a Linux box or a Mac without the Watchtower app; you drive them from your iPhone. It suits a small screenless machine, like a Raspberry Pi.
+It runs your workbenches on a Linux box or a Mac without the Watchtower app; you drive them from your iPhone. It suits a small screenless machine, like a Raspberry Pi.
 
 ## Why use it
 <!-- learn: none -->
 
-Start a Claude Code session on the Pi from your phone before you leave. Its asks, permission prompts and chat reach the phone for you to answer.
+Start a Claude Code session on the Pi from your phone before you leave. Its asks, permission prompts and chat reach the phone.
 
 ## How it works
 <!-- learn: none -->
 
 The host runs the Watchtower daemon as a user service, which holds the workbenches and the link to your phone. Your sessions survive a daemon restart, such as an update.
 
-The host reaches your phone only through the relay: outbound connections, no listening port, end-to-end encrypted as on the Mac. There is no iCloud path, so only a phone with a Relay subscription can link it, and the host takes one of its relay slots.
+The host reaches your phone only through the relay: outbound connections, no listening port, end-to-end encrypted. There is no iCloud path, so only a phone with a Relay subscription can link it, and the host takes one of its relay slots.
 
 A headless host does less than the Mac app:
 
@@ -53,15 +53,13 @@ You need a 64-bit Linux with glibc 2.35+ (Ubuntu 22.04+, Debian 12+, Raspberry P
 
 Download `Watchtower-CLI-<version>-arm64.zip` (Apple silicon only), unzip it, link `Watchtower CLI.app/Contents/MacOS/watchtower` onto your `PATH` and follow the same steps. `service install` writes a LaunchAgent instead of a systemd unit. The daemon starts only at login, so a Mac at the login window runs no hub. If it can't unlock its database, fix the key, then run `watchtower service install`.
 
-### Before you update
-
-A Watchtower without database encryption cannot open an encrypted database. Run `watchtower sync stop` and copy `~/.local/share/watchtower/<workspace>/` first.
-
 ### Encrypt an older database
 
-On Linux the background sync does this at its next start, and the log says **Encrypted watchtower.db and agentlog.db.** Back up `watchtower.db`, `dbkey.dev` and `dbkey.json` together ([Keys on a Linux host](../troubleshooting/database-cannot-be-unlocked.md#keys-on-a-linux-host)). Use `watchtower db shell` instead of `sqlite3`.
+An older Watchtower cannot open an encrypted database. First [stop the sync](../troubleshooting/database-cannot-be-unlocked.md#keys-on-a-linux-host) (Mac: `watchtower sync stop`) and copy `~/.local/share/watchtower/<workspace>/`. After updating, run `watchtower service install`.
 
-A Mac without the app does not (the log says **The database is not encrypted yet.**). There, or by hand, run `watchtower sync stop`, `watchtower db encrypt` once, then `watchtower service install`. `db encrypt --check` says whether it is due.
+The Linux background sync encrypts an older database at its next start and logs the files (**Encrypted watchtower.db and agentlog.db.**). If it fails, the database stays unencrypted; the log says why. [Back up the whole folder](../troubleshooting/database-cannot-be-unlocked.md#keys-on-a-linux-host) with the sync stopped.
+
+A Mac without the app does not (the log says **The database is not encrypted yet.**): stop the sync, run `watchtower db encrypt`, then `watchtower service install`. A Linux host that never runs the sync needs `db encrypt` too.
 
 ### Remove it
 
