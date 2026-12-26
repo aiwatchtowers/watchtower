@@ -55,7 +55,7 @@ Watchtower's database is encrypted with a key that stays in this Mac's Keychain 
     - If it is a regular file, run `chmod 600` on it, then try again. The background sync service retries by itself.
     - If it is not, [stop every writer](#stop-every-writer), move it out of the folder and keep it.
     - If `dbkey.json` or `dbkey.dev` was made after this error first showed, or a `dbkey` file with `.stale-` in its name has appeared since, a new key is in use: change no `dbkey` file.
-    - Otherwise put the key file itself there, readable only by you, and [start the sync again](#stop-every-writer).
+    - Otherwise move any `dbkey` file of the same name out of the folder and keep it, put the key file itself there, readable only by you, and [start the sync again](#stop-every-writer).
     - If the disk keeps no file permissions, move the workspace folder to one that does.
 16. **Found watchtower.db.encrypting … watchtower.db is missing or empty**: the `.encrypting` file may be your only copy, so Watchtower makes no empty database, on Linux and Mac.
     1. [Stop every writer](#stop-every-writer).
@@ -107,7 +107,7 @@ Then it says what to do. You have these ways:
 
 - **Put the old key files back.** [Stop every writer](#stop-every-writer) first. If `dbkey.json` or `dbkey.dev` was made after this line was logged, or a `dbkey` file with `.stale-` in its name has appeared since, a new key is in use: change no `dbkey` file.
 
-  A new key can appear without a new sign-in: an old sign-in file moved at the start, or a token refreshed in the background, makes one. If there is no new key and the line says to move a damaged file out first, do that and keep it.
+  A new key can appear without a new sign-in: an old sign-in file moved at the start, or a token refreshed in the background, makes one. So never write over a file: before you put an old `dbkey` file back, move any file of the same name out of the folder and keep it, even if the line says the file is missing.
 - **Sign in to an account again, or run `watchtower db encrypt`** with [every writer stopped](#stop-every-writer). Watchtower then makes a new key, or finishes one it had started (`dbkey.json.pending`). It may rename old `dbkey` files to end in `.stale-<time>`. Sign in to your other accounts again.
 
 While `watchtower.db` or `agentlog.db` is encrypted, only the old key files help. If the line says **agentlog.db is encrypted with another key, or is damaged.**, put no key file back: keep every `dbkey` file and move the `agentlog.db` files out as the line says, with [every writer stopped](#stop-every-writer).
