@@ -12,7 +12,7 @@ Every sign-in is a plain JSON file (mode 0600) next to the database: `slack_toke
 - One mechanism on macOS and Linux, whether or not the database file itself is encrypted.
 - Existing sign-ins move over by themselves. An interrupted move loses none.
 - As little new code as possible: the stores keep their names and methods, so their ~80 callers stay as they are.
-- Linux databases can be encrypted too (#3620).
+- Linux databases are encrypted too: a new one from the start (#3620), an old one at the next daemon start (#3694).
 
 ## Non-goals
 
@@ -28,6 +28,10 @@ Every sign-in is a plain JSON file (mode 0600) next to the database: `slack_toke
 - D3. Two storage mechanisms are not supported. — ask #3055
 - D4. Encrypting the database on Linux is part of this work. — ask #3055
 - D5. Minimal code, and similar behaviour on every platform. — ask #3055
+- D6. An existing Linux database is encrypted automatically, without `watchtower db encrypt`; the key stays in `dbkey.dev`. — ask #3109
+- D7. After that step a copy of the database is useless without `dbkey.dev`, and Linux has no recovery phrase. The step still runs by itself, and the daemon's log, `db key status` and the guide say: keep `dbkey.dev` with the backup. — ask #3154
+- D8. A Mac without the app keeps the manual command. — ask #3154
+- D9. `db key status` on Linux no longer says "not bound to this Mac", and the permissions of `dbkey.dev` are checked when it is read. — conversation
 
 ### Author's choices (the owner confirms in this review)
 
@@ -38,7 +42,8 @@ Every sign-in is a plain JSON file (mode 0600) next to the database: `slack_toke
 - A5. An old file is still read until its move succeeds. This is the migration, not a second store: nothing writes a file any more.
 - A6. The inventory contracts listed under "Contracts that change" get new wording. Their promises stay; only the place of storage changes.
 - A7. **Moving to a new Mac before the database is encrypted loses the sign-ins.** Today the files travel with the folder. The app encrypts an existing database at its first launch, so this concerns only an install where that step was skipped or failed, or a Mac without the app. A recovery phrase cannot be made in that state (see "The recovery phrase"), and the guide says: let the encryption finish and make a phrase before you move. Making the phrase work for a plaintext database would need a second way to verify a key and a new screen.
-- A8. **An existing Linux database is encrypted by a command, not by itself.** This is what a Mac without the app does today: the owner runs `watchtower db encrypt` once. The step swaps the database file and must have it to itself, and on such a host no app launch gives that moment. Until then the sign-ins are sealed, but the rest of the database is readable. `watchtower db encrypt --check` says it is due, and the guide's Linux and headless pages give the command.
+- A8. **The automatic step never replaces a lost key.** A key existed here when `dbkey.json`, `dbkey.json.pending` or `dbkey.dev` is present, or `account_secrets` holds a row. If one did and it does not load now, the database stays plaintext and the log says why. A pending key of a crashed run that loads is used, as today. Without this rule the step would mint a new key, and a user who later puts the old `dbkey.dev` back would overwrite the only key of the whole database. A new sign-in makes a new key, as F10 says, and the next daemon start encrypts. The manual command still replaces a lost key: there a person asked for it.
+- A9. **A `dbkey.dev` that others can read is refused, not repaired.** The key may already be copied, so a silent `chmod` would hide it. The error names the file and the command `chmod 600`. It is never a lost key: nothing is set aside and Start fresh is not offered.
 
 ## Approaches
 
@@ -132,7 +137,21 @@ Outlook (`outlookAuthenticator` in `cmd/sync.go`) today reads, refreshes and sav
 ### 7. Linux encryption (#3620)
 
 - `dbkey.Store` without a Keychain reports kind `dev` instead of "unsupported", and `ForNew` creates a key file. A new Linux database is then encrypted from the start.
-- `dbencrypt` accepts kind `dev`, so `watchtower db encrypt` works on an existing Linux database. Nothing runs it automatically there (A8). At each start the daemon logs the line it already logs on a Mac: the database is not encrypted yet, stop the background sync and run `watchtower db encrypt`. Today `logEncryptionDue` is silent for kind `dev`.
+- `dbencrypt` accepts kind `dev`, so `watchtower db encrypt` works on an existing Linux database. It stays for a user who does not want to wait for a daemon start.
+
+**The automatic step (#3694, D6).** On Linux only, `sync --daemon` runs the step in its own process: after it has published its pid file and finished a deferred schema upgrade, and before it opens the database. At that moment the daemon itself has no handle on the file. The step is `dbencrypt.CheckDir`, then `dbencrypt.Run` without `Force`, so the disk check, the in-use check and the limit of 3 failures per version stay in force. A new option of `Run` carries rule A8, and it is checked under the key lock. It does not go through the command's "is the daemon running" check, which would see the daemon's own pid. There is no setting to turn it off.
+
+- Success: one log line says that the database is encrypted, that a backup needs `dbkey.dev` together with `watchtower.db`, and that without that file the database cannot be opened.
+- Every other result except a stop: one log line with the reason, and the daemon goes on with the database as it is. The next start tries again. A key error in the daemon's normal open that follows is handled as today.
+- A stop signal during the step ends the daemon cleanly. A stop during the swap waits until the swap is finished, as in the command.
+- The daemon's start line "not encrypted yet, stop the background sync and run `watchtower db encrypt`" stays on a Mac. On Linux it says instead that the next start of the background sync tries again. Both come from `logEncryptionDue`, which logs nothing when the step succeeded.
+- While the step runs the host is not reachable from the phone. The log has a line at the start of the step, so a long wait is explained.
+
+**Reading `dbkey.dev` (D9).** `readDevKey` opens the file without following a symlink and refuses anything that is not a regular file or that gives any permission to group or others (`mode & 077`). The new error is `dbkey.ErrKeyFileExposed`, code `key_file_exposed`, with one sentence: "Watchtower won't use its key file (dbkey.dev), because other users of this computer can read or replace it. Run chmod 600 on the file in the workspace folder, then try again." The daemon treats it as an error to retry, so systemd starts it again and it works after the `chmod`. The Mac app reads the same file in builds without Keychain access; its Swift reader makes the same check and shows the same sentence (D5).
+
+A disk that keeps no permissions (FAT, some network mounts) always fails this check. So a new key file is read back through the same check before anything uses it. If that fails, the new key files are removed and the caller gets the error: a new database or sign-in is not created, and an existing database stays plaintext and usable.
+
+**`db key status` (D7, D9).** An encrypted database with kind `dev` shows, on Linux, "encrypted, key in the file dbkey.dev (keep it with every backup of the database)". On a Mac the text stays "encrypted, development key (not bound to this Mac)".
 
 ## Who writes the data, and who wins
 
@@ -143,6 +162,7 @@ Outlook (`outlookAuthenticator` in `cmd/sync.go`) today reads, refreshes and sav
 | Always-on sign-in (`cmd/aoh_oauth_host.go`), connection import (`cmd/connections_import.go`) | link, import | as sign-in commands |
 | The move of old files | first read, daemon start | only with the account lock; the newer of file and row wins |
 | Remove, sign-out, purge | the user or the purge | under the account lock, outside any database transaction (PURGE-02 for the purge); the removal wins over a refresh in flight |
+| The automatic step on Linux (whole database file) | daemon start, before the daemon opens the database | it needs the file to itself. If another process has it open, the other process wins and the step is skipped. A process that opens the file during the step waits or gets "busy"; it never writes into the old file after the swap. A manual `db encrypt` is refused while the daemon runs; two runs at once are ordered by the encryption lock, and the second is skipped as `busy` |
 | An older Watchtower still running after an update | its own refresh | writes a file under the same lock; the next read imports it |
 
 An older process that finds its file gone treats that account as signed out until it restarts. The token itself is safe in the database.
@@ -171,6 +191,16 @@ An older process that finds its file gone treats that account as signed out unti
 | Outlook refresh overlaps a new Outlook sign-in | the lock orders them; the new sign-in stays | F17 |
 | An account is removed while its refresh is in flight (Jira, Outlook, MCP) | the lock orders them; no row and no file is left | F19 |
 | A key beside a plaintext database | `db key status` and the Mac's Settings both say "not encrypted" | F20 |
+| Linux, plaintext database, daemon starts | it is encrypted before the daemon opens it; every row and sign-in is there; the log names `dbkey.dev` | F21 |
+| The same on a Mac, with or without a key file | nothing is encrypted; today's line is logged | F22 |
+| The step is skipped (file in use, disk, file system, failure limit) or fails | one line with the reason; the daemon runs on the plaintext database; the next start tries again, except after the third failure under one version | F23 |
+| Stop signal during the step | clean exit; the database opens at the next start, plaintext or encrypted | F24 |
+| Killed or power lost during the step, at each stage | the next start repairs or repeats it; no row is lost | F25, plus the existing crash tests of `dbencrypt` |
+| A key existed here and does not load (A8) | the step does not run; no key file changes; after a new sign-in the next start encrypts | F26 |
+| `dbkey.dev` readable by group or others, a symlink or not a regular file | refused with the new sentence; nothing is set aside; after `chmod 600` it opens | F27 (Go), F28 (Swift) |
+| The disk keeps no permissions | the new key files are removed; an existing database stays plaintext and usable | F29 |
+| `dbkey.dev` lost after the step | the whole database is lost unless a backup has the file; the guide, the log and `db key status` say so before that | F21, F30 (status text), Guide Check |
+| The daemon is killed at every start during the step (for example out of memory) | the failure limit does not count a kill, so each start repeats the step; the plaintext database stays intact | documented, no test |
 | Database restored from an older copy | tokens from then come back; a rotated one no longer works, so the user signs in again | documented, no test |
 | The computer's clock went back during the move | the older of file and row may win; at worst one new sign-in | documented, no test |
 
@@ -195,7 +225,9 @@ An older process that finds its file gone treats that account as signed out unti
 | POLICY-03 | unchanged: a forbidden sign-in is kept, not deleted. `policy.md` names `google_credentials_<id>.json` and "token file" only in dated changelog entries; those are history and stay | its guards in `cmd/jira_apitoken_test.go` and the Google policy tests check that the sign-in is kept; where they look for the file, they look for the row |
 | FEAT-03 (`features.md`) | "an enabled account whose token file is missing" becomes "whose sign-in is missing"; the enable still fails and the feature stays off | the hook's guards in `internal/features` and `cmd` keep their assertions; where a fixture writes a token file, it saves through the store |
 
-Tests that pin a plaintext Linux database change with #3620: `internal/db/keying_offdarwin_test.go`, `internal/dbkey/store_test.go`, `internal/dbencrypt/check_test.go`, `internal/dbencrypt/encrypt_test.go`, `cmd/db_encrypt_test.go`. `TestAllTablesExist`, the schema golden and the generated Swift test schema gain the table.
+Tests that pin a plaintext Linux database change with #3620: `internal/db/keying_offdarwin_test.go`, `internal/dbkey/store_test.go`, `internal/dbencrypt/check_test.go`, `internal/dbencrypt/encrypt_test.go`, `cmd/db_encrypt_test.go`. For #3694 these guards change: the `TestDBKeyStatus_TextAndJSON` case and the one in `cmd/db_secrets_test.go` that pin "development key (not bound to this Mac)" take the platform as an argument and gain the Linux text; `TestLogEncryptionDueForADevKey` gains the Linux line; the golden `key_error_sentences.json` gains `ErrKeyFileExposed`, and `DatabaseKeyCopySentenceTests` reads it. `TestRunSyncDaemon_CallsLogEncryptionDue` stays as it is: `runSyncDaemon` still makes that call once and never runs the step itself. `TestEncryptExitCodes_Golden` and the tests that call `openDaemonDatabase` keep their assertions. `docs/features/db-encryption.md` says under O13 (a) that the daemon never runs the step; that becomes true for a Mac only. No inventory contract names it.
+
+`TestAllTablesExist`, the schema golden and the generated Swift test schema gain the table.
 
 Dozens of test files name a token file or use a store. A small test backend, in memory and keyed by folder, serves the packages that have no database. Tests of the move, the seal and the locks use the real one.
 
@@ -207,6 +239,7 @@ Dozens of test files name a token file or use a store. A small test backend, in 
 | T2 (#3617) | stores, the move, legacy files, `CheckWritable`, daemon step, remove (now under the lock) and purge, contracts and their guards | F1–F9, F16, F17, F19, P1, P2 | T1 |
 | T3 (#3618) | `JiraQueries.isConnected` from the database | `JiraQueriesTests`: connected, removed, none, old file alone; F20 (Settings) | none |
 | T4 (#3620) | Linux encryption, the key rule in `db encrypt`, `CreateRecovery` on a plaintext database, the `db key status` line | new Linux database is encrypted; `db encrypt` on an old one; `--check` and the daemon log say it is due; F11, F13, F14, F15, F18, F20 (CLI) | T1 |
+| T6 (#3694) | the automatic step on Linux, the permission check in Go and Swift, the status text; its guide pages (`headless-host.md`, `privacy.md`, `database-cannot-be-unlocked.md`) and feature notes; the full gate again | F21–F30, Guide Check | T1–T5 |
 | T5 (#3619) | guide (`privacy.md` with the move to a new Mac, `database-cannot-be-unlocked.md`: after Restore Unencrypted Copy, sign in to each account again, `headless-host.md`, `quick-connections.md`), privacy policy, feature notes, full gate, PR | Guide Check | T1–T4 |
 
 T2 also measures one read on a scratch database. The target is under 10 ms; if it is higher, the backend keeps one open handle per process and reopens it when the file changes.
