@@ -100,7 +100,7 @@ An action the owner pressed fails at once with the reason and queues nothing.
 
 With `when_unavailable: cloud` a call that would wait goes to Claude or Codex with its raw text, once the model has been missing for 30 minutes (`internal/localonly/{outage,send}.go`). The default waits.
 
-**Missing** is one of two answers, found before any sending: nothing listens at the loopback address, or the server says that it has no such model: a valid model list does not have the name, and `/api/show` answers `model … not found` for it. The server knows a model by more names than it lists, so the list alone proves nothing. A slow or invalid answer, battery, a small context, a busy model, the policy, unreadable settings, an image, a prompt shortened for the local model and a `CloudOnly` refusal never send.
+**Missing** is one of two answers, found before any sending: nothing listens at the loopback address, or the server says that it has no such model: a valid model list does not have the name, and `/api/show` answers `model … not found` for it. The server knows a model by more names than it lists, so the list alone proves nothing. A model that the call itself has loaded does not count as missing when it is gone a moment later: the call waits. A slow or invalid answer, battery, a small context, a busy model, the policy, unreadable settings, an image, a prompt shortened for the local model and a `CloudOnly` refusal never send.
 
 **All of these must hold** (`SendingAllowed`, `sendingOpen`):
 

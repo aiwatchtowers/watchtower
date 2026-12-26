@@ -211,26 +211,64 @@ func TestSend_OnlyWhenOpen(t *testing.T) {
 	}
 }
 
-// The model can also turn out to be missing under the lock, right before the
-// local call.
+// A model that this call loaded was there a moment ago, so when it is gone
+// under the lock the call waits. One that the load did not find is sent, with
+// the lock held.
 func TestSend_MissingUnderTheLock(t *testing.T) {
-	r := newSendRig(t)
-	r.d.CheckLocal = func(context.Context, string, string) (ollama.State, error) {
+	refused := realCheck(stoppedServer())
+	ready := func(context.Context, string, string) (ollama.State, error) {
 		return ollama.State{Reachable: true, Installed: true, OnThisMac: true, ContextTokens: 64_000}, nil
 	}
-	r.d.CheckOnThisMac = realCheck(stoppedServer())
-	r.answer = func(context.Context) (string, error) {
-		held, err := fsutil.ProbeLockFile(r.lockPath(lockFile))
-		assert.NoError(t, err)
-		assert.True(t, held, "ticked data leaves one call at a time")
-		return "cloud", nil
+	for name, tc := range map[string]struct {
+		after stateCheck
+		want  Reason
+	}{
+		"loaded, then refused": {refused, ServerDown},
+		"loaded, then no such model": {func(context.Context, string, string) (ollama.State, error) {
+			return ollama.State{Reachable: true}, nil
+		}, ModelMissing},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newSendRig(t)
+			r.d.CheckLocal, r.d.CheckOnThisMac = ready, tc.after
+			_, err := call(background("digest.channel"), r.wrap())
+			r.requireWaits(t, err, tc.want)
+			assert.Empty(t, r.local.tags())
+		})
 	}
-	text, err := call(background("digest.channel"), r.wrap())
-	require.NoError(t, err)
-	assert.Equal(t, "cloud", text)
-	require.Len(t, r.entries, 1)
-	assert.Equal(t, "server_down", r.entries[0].Reason)
-	assert.Empty(t, r.local.tags())
+	t.Run("loaded, then refused after the wait for the lock", func(t *testing.T) {
+		r := newSendRig(t)
+		unlock, err := fsutil.LockFile(context.Background(), r.lockPath(lockFile))
+		require.NoError(t, err)
+		loads := 0
+		r.d.CheckLocal = func(ctx context.Context, url, model string) (ollama.State, error) {
+			if loads++; loads > 1 {
+				return refused(ctx, url, model)
+			}
+			time.AfterFunc(200*time.Millisecond, unlock)
+			return ready(ctx, url, model)
+		}
+		r.d.CheckOnThisMac = refused
+		_, err = call(background("digest.channel"), r.wrap())
+		r.requireWaits(t, err, ServerDown)
+		assert.Empty(t, r.local.tags())
+	})
+	t.Run("not there for the load", func(t *testing.T) {
+		r := newSendRig(t)
+		r.d.CheckLocal, r.d.CheckOnThisMac = refused, refused
+		r.answer = func(context.Context) (string, error) {
+			held, err := fsutil.ProbeLockFile(r.lockPath(lockFile))
+			assert.NoError(t, err)
+			assert.True(t, held, "ticked data leaves one call at a time")
+			return "cloud", nil
+		}
+		text, err := call(background("digest.channel"), r.wrap())
+		require.NoError(t, err)
+		assert.Equal(t, "cloud", text)
+		require.Len(t, r.entries, 1)
+		assert.Equal(t, "server_down", r.entries[0].Reason)
+		assert.Empty(t, r.local.tags())
+	})
 }
 
 // What the caller gives the cloud call and gets from it.

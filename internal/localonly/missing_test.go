@@ -57,7 +57,7 @@ func TestWaiting_MissingOnlyBeforeSending(t *testing.T) {
 		missing bool
 	}{
 		"refused":                   {load(realCheck(stopped)), ServerDown, true},
-		"refused right before":      {func(r *rig) { r.d.CheckOnThisMac = realCheck(stopped) }, ServerDown, true},
+		"refused right before":      {func(r *rig) { r.d.CheckOnThisMac = realCheck(stopped) }, ServerDown, false},
 		"model not listed":          {state(ollama.State{Reachable: true}), ModelMissing, true},
 		"slow":                      {load(realCheck(silent.URL)), ServerSlow, false},
 		"no valid answer":           {load(realCheck(broken.URL)), ServerInvalid, false},
