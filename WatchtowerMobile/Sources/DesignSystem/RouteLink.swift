@@ -32,11 +32,30 @@ struct RouteLink<Route: Hashable, Label: View>: View {
                 label
             }
         case .stack:
-            if wrap == .workbench, let screen = WorkbenchScreen(route) {
-                NavigationLink(value: screen) { label }
+            if wrap == .workbench {
+                workbenchLink
             } else {
                 NavigationLink(value: route) { label }
             }
         }
+    }
+
+    /// The push on the Workbench's typed path. A route `WorkbenchScreen` does not name would push nothing there: a
+    /// programming error, caught in debug; release keeps the plain link.
+    @ViewBuilder
+    private var workbenchLink: some View {
+        if let screen = workbenchScreen {
+            NavigationLink(value: screen) { label }
+        } else {
+            NavigationLink(value: route) { label }
+        }
+    }
+
+    private var workbenchScreen: WorkbenchScreen? {
+        guard let screen = WorkbenchScreen(route) else {
+            assertionFailure("RouteLink: \(Route.self) is no WorkbenchScreen")
+            return nil
+        }
+        return screen
     }
 }

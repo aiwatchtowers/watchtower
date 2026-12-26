@@ -45,11 +45,11 @@ final class AppNavigation {
     /// The Apps tab's stack: a tile's screen (`AppsRoute`) and what it pushes.
     var appsPath = NavigationPath()
     /// The Workbench tab's stack: a tapped alert pushes its screen here.
-    /// Once its detail part is shallower than the alert's screen, that screen is gone for good: a different screen
-    /// later at the same depth must not stand in for it.
+    /// Once the alert's screen is no longer at its place in the detail part (popped, or replaced by `open`), that
+    /// screen is gone for good: a different screen later at the same depth must not stand in for it.
     var workbenchPath: [WorkbenchScreen] = [] {
         didSet {
-            if let openedAlert, workbenchDetailPath.count < openedAlert.depth { self.openedAlert = nil }
+            if let openedAlert, !alertScreenStands(openedAlert) { self.openedAlert = nil }
         }
     }
 
@@ -88,10 +88,10 @@ final class AppNavigation {
     /// tab, the backdrop and `open` remove it. Nothing persists it.
     var listOverlay: Set<AppTab> = []
 
-    /// The screen the last alert tap pushed and the depth of the Workbench's detail right after, so an alert for
-    /// the screen still on top is not shown again (`AlertDestination.foregroundOptions`). The detail's depth, not
-    /// the whole path's: "‹" back to the workbench list keeps the screen on the right.
-    private(set) var openedAlert: (destination: AlertDestination, depth: Int)?
+    /// The alert the last alert tap opened, the screen it pushed and the depth of the Workbench's detail right
+    /// after, so an alert for the screen still on top is not shown again (`AlertDestination.foregroundOptions`).
+    /// The detail's depth, not the whole path's: "‹" back to the workbench list keeps the screen on the right.
+    private(set) var openedAlert: (destination: AlertDestination, depth: Int, screen: WorkbenchScreen?)?
     /// The workchat or ask form on screen, however it was opened: the screen sets it when it appears and clears it
     /// when it goes (covered, popped or another tab).
     private(set) var visibleAlertScreen: AlertDestination?
@@ -104,6 +104,14 @@ final class AppNavigation {
         guard visibleSessionScreen == nil else { return nil }
         guard tab == .workbench, let openedAlert, workbenchDetailPath.count == openedAlert.depth else { return nil }
         return openedAlert.destination
+    }
+
+    /// Whether the alert's screen is still where the tap put it: the detail at least that deep, with that screen at
+    /// that depth (a screen pushed over it keeps it; a pop below it or another screen in its place does not).
+    private func alertScreenStands(_ alert: (destination: AlertDestination, depth: Int, screen: WorkbenchScreen?)) -> Bool {
+        let detail = workbenchDetailPath
+        guard detail.count >= alert.depth else { return false }
+        return alert.depth == 0 || detail[alert.depth - 1] == alert.screen
     }
 
     /// The session screen on top, in either mode (workchat or Watchman chat), however it was opened. Unlike
@@ -145,17 +153,19 @@ final class AppNavigation {
             return
         }
         tab = .workbench
+        listOverlay.remove(.workbench)
         switch destination {
         case let .ask(_, askID): workbenchPath = [.ask(AskRoute(id: askID))]
         case let .session(_, sessionID): workbenchPath = [.session(SessionRoute(id: sessionID))]
         case .chat, .notice: workbenchPath = []
         }
-        openedAlert = (destination, workbenchDetailPath.count)
+        openedAlert = (destination, workbenchDetailPath.count, workbenchDetailPath.last)
     }
 
     /// Opens `route` as the tab's detail, from a row in its list column (`RouteLink`, iPhone Duo spec §3): the
     /// detail is replaced, not pushed on, and the tab's list overlay closes. On the Workbench a workbench goes to
-    /// the list column and any other screen above it; a route the tab does not show changes nothing.
+    /// the list column and any other screen above it; a route the tab does not show changes nothing, and so does
+    /// the Apps tab, which has no list column.
     func open(_ route: some Hashable, in tab: AppTab) {
         listOverlay.remove(tab)
         switch tab {
@@ -172,7 +182,7 @@ final class AppNavigation {
                 workbenchDetailPath = [screen]
             }
         case .apps:
-            appsPath = NavigationPath([route])
+            break
         }
     }
 
@@ -199,6 +209,7 @@ final class AppNavigation {
     private func show(notice deeplink: String) {
         let route = NoticeTab.route(deeplink)
         tab = route.tab
+        listOverlay.remove(route.tab)
         switch route.tab {
         case .apps: appsPath = route.apps.map { NavigationPath([$0]) } ?? NavigationPath()
         case .inbox: inboxPath = NavigationPath()
@@ -211,6 +222,7 @@ final class AppNavigation {
     /// message to scroll to.
     func show(conversation id: Int64, messageID: Int64? = nil) {
         tab = .chats
+        listOverlay.remove(.chats)
         chatsPath = [ChatRoute(id: id, messageID: messageID)]
     }
 

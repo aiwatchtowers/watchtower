@@ -71,14 +71,56 @@ final class AppNavigationWorkbenchPathTests: XCTestCase {
         XCTAssertNil(WorkbenchScreen(UsageRoute()))
     }
 
-    /// An alert's screen opened over the list stays the alert after "‹" back to the list: its depth is the detail's.
+    /// An alert's screen with a workbench under it in the list column is still the alert, and stays it after "‹"
+    /// back to the list: its depth is the detail's, not the whole path's (2 here, against the alert's 1).
     func testBackToListKeepsAlert() {
         let navigation = AppNavigation()
-        navigation.workbenchPath = [w1]
-        navigation.show(.ask(hubID: "hub-a", askID: 9))
+        let alert = AlertDestination.ask(hubID: "hub-a", askID: 9)
+        navigation.show(alert)
+        XCTAssertEqual(navigation.workbenchPath, [ask])
+        navigation.workbenchPath = [w1, ask]
+        XCTAssertEqual(navigation.alertOnScreen, alert, "the workbench in the list column does not count")
         navigation.workbenchListPath = []
-        XCTAssertEqual(navigation.tab, .workbench)
-        XCTAssertEqual(navigation.alertOnScreen, .ask(hubID: "hub-a", askID: 9))
+        XCTAssertEqual(navigation.workbenchPath, [ask])
+        XCTAssertEqual(navigation.alertOnScreen, alert)
+    }
+
+    /// Another screen in the alert's place (a list row's `open`) ends it for good, so a new alert for it banners
+    /// again; a screen pushed over it hides it only until the pop back.
+    func testReplacedDetailEndsTheAlert() {
+        let navigation = AppNavigation()
+        let alert = AlertDestination.ask(hubID: "hub-a", askID: 9)
+        navigation.show(alert)
+        navigation.workbenchDetailPath = [ask, session]
+        XCTAssertNil(navigation.alertOnScreen, "covered by the session")
+        navigation.workbenchDetailPath = [ask]
+        XCTAssertEqual(navigation.alertOnScreen, alert, "back on top")
+        navigation.open(BoardTargetRoute(id: 5), in: .workbench)
+        XCTAssertEqual(navigation.workbenchPath, [target])
+        XCTAssertNil(navigation.alertOnScreen, "the target took the ask's place")
+        XCTAssertNil(navigation.openedAlert)
+        navigation.workbenchPath = [ask]
+        XCTAssertNil(navigation.alertOnScreen, "the same ask pushed again later is not the alert's")
+    }
+
+    /// A notification tap opens its item with the tab's list overlay closed, not under it.
+    func testShowClosesTheListOverlay() {
+        let navigation = AppNavigation()
+        navigation.listOverlay = [.workbench, .chats, .inbox]
+        navigation.show(.ask(hubID: "hub-a", askID: 9))
+        XCTAssertEqual(navigation.listOverlay, [.chats, .inbox])
+        navigation.show(conversation: 4)
+        XCTAssertEqual(navigation.listOverlay, [.inbox])
+        navigation.show(.notice(hubID: "hub-a", deeplink: ""))
+        XCTAssertFalse(navigation.listOverlay.contains(navigation.tab))
+    }
+
+    /// The Apps tab has no list column: `open` there changes nothing.
+    func testOpenInAppsChangesNothing() {
+        let navigation = AppNavigation()
+        navigation.listOverlay = [.apps]
+        navigation.open(AppsRoute.recordings, in: .apps)
+        XCTAssertTrue(navigation.appsPath.isEmpty)
     }
 
     /// `open` replaces the detail and closes the tab's list overlay; `isOpen` reads what it opened.

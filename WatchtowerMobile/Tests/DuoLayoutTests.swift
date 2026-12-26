@@ -66,15 +66,29 @@ final class DuoLayoutTests: XCTestCase {
         try await Self.turn(host, "chat two is pushed") { navigation.chatsPath == [ChatRoute(id: 1), ChatRoute(id: 2)] }
     }
 
-    /// At 951 × 669 a `TabColumns` draws both columns; at 402 × 874 the detail alone.
+    /// At 951 × 669 a `TabColumns` draws both columns; at 402 × 874 the detail alone, as today: no column
+    /// container around it.
     func testTabsDrawColumnsAt951() async throws {
         for (size, columns) in [(CGSize(width: 951, height: 669), true), (CGSize(width: 402, height: 874), false)] {
             let (_, host) = try await hosted(Self.columns(hasDetail: false), size: size)
+            defer { host.close() }
             try await Self.turn(host, "\(size)") {
                 let ids = HostedStack.accessibilityIdentifiers(in: host.window)
-                return ids.contains(TabColumnsID.detail) && ids.contains(TabColumnsID.list) == columns
+                return HostedStack.accessibilityLabels(in: host.window).contains("The detail")
+                    && ids.contains(TabColumnsID.detail) == columns && ids.contains(TabColumnsID.list) == columns
             }
-            host.close()
+        }
+    }
+
+    /// Landscape safe-area insets (a camera housing at each side) do not move 951 off `.columns`: the mode reads
+    /// the tab's whole width.
+    func testInsetsKeepColumnsAt951() async throws {
+        let (_, host) = try await hosted(Self.columns(hasDetail: false), size: CGSize(width: 951, height: 669))
+        defer { host.close() }
+        host.window.rootViewController?.additionalSafeAreaInsets = UIEdgeInsets(top: 0, left: 60, bottom: 0, right: 60)
+        try await Self.turn(host, "both columns inside the insets") {
+            let ids = HostedStack.accessibilityIdentifiers(in: host.window)
+            return ids.contains(TabColumnsID.detail) && ids.contains(TabColumnsID.list)
         }
     }
 
@@ -113,6 +127,10 @@ final class DuoLayoutTests: XCTestCase {
             HostedStack.accessibilityIdentifiers(in: host.window).contains(TabColumnsID.list)
         }
         XCTAssertTrue(HostedStack.accessibilityLabels(in: host.window).contains(TabColumnsID.closeList), "the backdrop")
+        try await Self.turn(host, "the covered detail is out of VoiceOver's reach") {
+            let reachable = HostedStack.reachableAccessibilityLabels(in: host.window)
+            return reachable.contains("The list") && !reachable.contains("The detail")
+        }
 
         navigation.open(ChatRoute(id: 3), in: .chats)
         XCTAssertTrue(navigation.listOverlay.isEmpty)

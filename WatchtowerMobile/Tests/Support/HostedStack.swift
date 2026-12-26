@@ -118,6 +118,11 @@ extension HostedStack {
         accessibilityStrings(in: root) { $0.accessibilityLabel }
     }
 
+    /// The labels VoiceOver can reach under `root`: no element under one hidden from accessibility.
+    static func reachableAccessibilityLabels(in root: UIView) -> [String] {
+        accessibilityStrings(in: root, skippingHidden: true) { $0.accessibilityLabel }
+    }
+
     /// Every accessibility value under `root` (a bar's percent).
     static func accessibilityValues(in root: UIView) -> [String] {
         accessibilityStrings(in: root) { $0.accessibilityValue }
@@ -144,7 +149,9 @@ extension HostedStack {
         }
     }
 
-    private static func accessibilityStrings(in root: UIView, _ read: (NSObject) -> String?) -> [String] {
+    private static func accessibilityStrings(
+        in root: UIView, skippingHidden: Bool = false, _ read: (NSObject) -> String?
+    ) -> [String] {
         var labels: [String] = []
         var seen = Set<ObjectIdentifier>()
         // Every visited element stays alive until the walk ends: SwiftUI makes its accessibility elements on demand
@@ -153,19 +160,25 @@ extension HostedStack {
         var visited: [NSObject] = []
         func walk(_ element: NSObject) {
             guard seen.insert(ObjectIdentifier(element)).inserted else { return }
+            if skippingHidden, element.accessibilityElementsHidden || (element as? UIView)?.isHidden == true { return }
             visited.append(element)
             if let label = read(element), !label.isEmpty {
                 labels.append(label)
             }
+            var listsElements = false
             if let elements = element.accessibilityElements {
+                listsElements = true
                 elements.compactMap { $0 as? NSObject }.forEach(walk)
             } else {
                 let count = element.accessibilityElementCount()
                 if count != NSNotFound, count > 0 {
+                    listsElements = true
                     (0..<count).compactMap { element.accessibilityElement(at: $0) as? NSObject }.forEach(walk)
                 }
             }
-            if let view = element as? UIView {
+            // VoiceOver reads a container's own list, not the subviews behind it: a SwiftUI host leaves an element
+            // it hides out of that list, while the platform view drawing it stays a subview.
+            if let view = element as? UIView, !(skippingHidden && (listsElements || view.isAccessibilityElement)) {
                 view.subviews.forEach(walk)
             }
         }

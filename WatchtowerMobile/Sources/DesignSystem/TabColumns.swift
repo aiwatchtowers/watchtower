@@ -45,10 +45,12 @@ extension EnvironmentValues {
 /// A tab's list and the item opened from it, laid out by the tab's width (iPhone Duo spec §1, §2). The tab's path
 /// stays the only truth: a change of width (a fold) re-lays the same views and leaves the path alone.
 ///
-/// - `.stack`: `detail` alone. The caller's detail stack has the list as its root there, so this is today's tab.
+/// - `.stack`: `detail` alone, as it is. The caller's detail stack has the list as its root there, so this is today's
+///   tab.
 /// - `.overlay`: with nothing open (`hasDetail` false) the list full width; with an item open the detail full width,
 ///   and while `AppNavigation.listOverlay` holds the tab the list over it, `listColumn` wide, above a dimmed
-///   backdrop that closes it. The Show list button is the detail screens' (`detailRoot(isFirst:)`): a toolbar
+///   backdrop that closes it, sliding in and out; the covered detail is hidden from accessibility meanwhile and the
+///   overlay is modal. The Show list button is the detail screens' (`detailRoot(isFirst:)`): a toolbar
 ///   item has to be inside the detail's stack.
 /// - `.columns`: the list column, a hairline, the detail.
 ///
@@ -71,7 +73,9 @@ struct TabColumns<List: View, Detail: View>: View {
 
     var body: some View {
         GeometryReader { proxy in
-            let mode = ColumnMode(width: proxy.size.width)
+            // The tab's whole width, its safe-area insets included: a landscape iPhone's camera inset must not move
+            // the mode off the window's width the spec measures (§1).
+            let mode = ColumnMode(width: proxy.size.width + proxy.safeAreaInsets.leading + proxy.safeAreaInsets.trailing)
             layout(mode)
                 .environment(\.columnMode, mode)
                 .environment(\.columnTab, tab)
@@ -82,13 +86,17 @@ struct TabColumns<List: View, Detail: View>: View {
     private func layout(_ mode: ColumnMode) -> some View {
         switch mode {
         case .stack:
-            detailColumn
+            // Today's tab, untouched: no frame, no accessibility container around the stack.
+            detail
         case .overlay:
             if hasDetail {
+                let shown = env.navigation.listOverlay.contains(tab)
                 ZStack(alignment: .leading) {
-                    detailColumn
-                    if env.navigation.listOverlay.contains(tab) { overlay }
+                    // Covered by the list, the detail is out of VoiceOver's reach as it is out of the finger's.
+                    detailColumn.accessibilityHidden(shown)
+                    if shown { overlay }
                 }
+                .animation(Motion.panel, value: shown)
             } else {
                 listColumn(width: nil)
             }
@@ -136,6 +144,8 @@ struct TabColumns<List: View, Detail: View>: View {
             listColumn(width: PhoneMetrics.listColumn)
                 .background(Color(.systemBackground))
         }
+        .accessibilityElement(children: .contain)
+        .accessibilityAddTraits(.isModal)
         .transition(.move(edge: .leading))
     }
 }
