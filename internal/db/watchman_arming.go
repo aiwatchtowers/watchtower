@@ -253,7 +253,6 @@ func (db *DB) WatchmanArmedSessions() ([]ArmedSession, error) {
 // by id: the rule of armedSessionsOn over that one row, as if it were armed.
 // Read in the arm's transaction it is what the arming covers when it commits.
 func WatchmanTargetSessions(ctx context.Context, q Querier, target int64) ([]ArmedSession, error) {
-	//nolint:gosec // G202: armedSessionsOn is a constant query over constant names and the agent kinds; the target is a bound arg.
 	rows, err := q.QueryContext(ctx, `WITH one_arming(scope, ref_id) AS (SELECT 'target', ?)
 		SELECT * FROM (`+armedSessionsOn("one_arming")+`) ORDER BY id`, target)
 	if err != nil {
