@@ -59,14 +59,17 @@ extension TerminalCenter {
     /// longer wants the row (`wanted`) once the host answered adopts nothing.
     func adoptLiveHostRun(_ session: TerminalSession, wanted: () -> Bool = { true }) async -> LiveHostRun {
         if states[session.id] == .running { return .shown }
-        switch await liveHostRuns(of: session.id) {
+        let patient = Self.waitsForHost(session)
+        switch await liveHostRuns(of: session.id, patient: patient) {
         case .noClient:
-            return await legacyHostRun(of: session.id)
+            return await legacyHostRun(of: session.id, patient: patient)
         case let .unreachable(reason):
             return .unknown(reason)
         case let .listed(_, runs):
             if states[session.id] == .running { return .shown }
-            guard wanted(), let newest = runs.first else { return await legacyHostRun(of: session.id) }
+            guard wanted(), let newest = runs.first else {
+                return await legacyHostRun(of: session.id, patient: patient)
+            }
             adopt(session, info: newest)
             setExtraHostRuns(Array(runs.dropFirst()), row: session.id)
             return .shown
@@ -75,8 +78,8 @@ extension TerminalCenter {
 
     /// `.elsewhere` when an earlier session host holds a live run of row
     /// `id`, `.unknown` when one that listens does not answer, else `.none`.
-    private func legacyHostRun(of id: Int64) async -> LiveHostRun {
-        switch await legacyHostRuns(rows: [id]) {
+    private func legacyHostRun(of id: Int64, patient: Bool) async -> LiveHostRun {
+        switch await legacyHostRuns(rows: [id], patient: patient) {
         case let .unreachable(reason):
             return .unknown(reason)
         case let .listed(runs):
@@ -113,8 +116,9 @@ extension TerminalCenter {
     /// it no longer lists a live run of the row.
     func stopLiveHostRuns(of id: Int64, session: TerminalSession? = nil, only: String? = nil) async -> String? {
         var earlier: [LegacyHostRun] = []
+        let patient = Self.waitsForHost(session ?? rows[id])
         if only == nil {
-            switch await legacyHostRuns(rows: [id]) {
+            switch await legacyHostRuns(rows: [id], patient: patient) {
             case let .unreachable(reason):
                 NSLog("TerminalCenter: could not stop session %lld's runs in an earlier session host: %@", id, reason)
                 return reason
@@ -124,7 +128,7 @@ extension TerminalCenter {
         }
         let host: SessionHostClient?
         let runs: [SessionHostSessionInfo]
-        switch await liveHostRuns(of: id) {
+        switch await liveHostRuns(of: id, patient: patient) {
         case .noClient:
             (host, runs) = (nil, [])
         case let .unreachable(reason):
@@ -158,7 +162,7 @@ extension TerminalCenter {
         setExtraHostRuns(runs.filter { run in
             left.contains { $0.run == run.run } || !stopping.contains { $0.run == run.run }
         }, row: id, session: session)
-        let earlierLeft = only == nil ? await earlierRunStillLive(of: id) : nil
+        let earlierLeft = only == nil ? await earlierRunStillLive(of: id, patient: patient) : nil
         if left.isEmpty, earlierLeft == nil { return nil }
         if Task.isCancelled { return Self.stopCancelledReason }
         return left.isEmpty ? earlierLeft : Self.stopSurvivedReason
@@ -169,9 +173,9 @@ extension TerminalCenter {
     /// again even when nothing stopped there: a stop that did not take, or
     /// a run an older client started there meanwhile, keeps the bar and says
     /// so (no listening earlier host: only a file check).
-    private func earlierRunStillLive(of id: Int64) async -> String? {
+    private func earlierRunStillLive(of id: Int64, patient: Bool) async -> String? {
         var left: String?
-        switch await legacyHostRuns(rows: [id]) {
+        switch await legacyHostRuns(rows: [id], patient: patient) {
         case let .unreachable(reason): left = reason
         case let .listed(runs) where !runs.isEmpty: left = "its run in the earlier session host is still running"
         case .listed: break
@@ -226,13 +230,18 @@ extension TerminalCenter {
     /// host — so is one that stops listening while asked (it went away).
     /// One that listens but does not connect, list or answer within the
     /// client's bounds is `.unreachable`: a caller then starts nothing.
-    func legacyHostRuns(rows: Set<Int64>? = nil) async -> LegacyHostRuns {
+    /// `patient`: for a launch that waits for the host (`waitsForHost`).
+    func legacyHostRuns(rows: Set<Int64>? = nil, patient: Bool = false) async -> LegacyHostRuns {
         var found: [LegacyHostRun] = []
         for host in legacySessionHosts where legacyHostListens(host.socketPath) {
             let listed: [SessionHostSessionInfo]
             do {
-                guard await host.ensureRunning() else { throw SessionHostError.disconnected }
-                listed = try await host.list()
+                if patient {
+                    listed = try await host.answerForLaunch(listing: true).sessions
+                } else {
+                    guard await host.ensureRunning() else { throw SessionHostError.disconnected }
+                    listed = try await host.list()
+                }
             } catch {
                 if !legacyHostListens(host.socketPath) { continue }
                 NSLog("TerminalCenter: the earlier session host at %@ does not answer: %@",
@@ -255,12 +264,21 @@ extension TerminalCenter {
         case listed(SessionHostClient, [SessionHostSessionInfo])
     }
 
-    private func liveHostRuns(of id: Int64) async -> HostRuns {
-        guard hasSessionHostClient else { return .noClient }
-        guard let host = await connectedSessionHost() else { return .unreachable(HostedTerminalSession.hostNotRunningReason) }
+    private func liveHostRuns(of id: Int64, patient: Bool = false) async -> HostRuns {
+        guard let client = sessionHost ?? sessionHostClient else { return .noClient }
+        let host: SessionHostClient
         let listed: [SessionHostSessionInfo]
         do {
-            listed = try await host.list()
+            if patient {
+                listed = try await hostAnswerForLaunch(listing: true).sessions
+                host = client
+            } else {
+                guard let connected = await connectedSessionHost() else {
+                    return .unreachable(HostedTerminalSession.hostNotRunningReason)
+                }
+                host = connected
+                listed = try await host.list()
+            }
         } catch {
             NSLog("TerminalCenter: could not list the session host's runs for session %lld: %@",
                   id, String(describing: error))

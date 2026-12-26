@@ -308,7 +308,7 @@ final class TerminalCenter {
     /// each launch asks it to connect (or respawn the host) once more, and
     /// a launch it cannot make ends with the reason in the pane
     /// (`HostedTerminalSession`).
-    @ObservationIgnored private var sessionHostClient: SessionHostClient?
+    @ObservationIgnored private(set) var sessionHostClient: SessionHostClient?
     /// The session hosts at the sockets of earlier builds (#3134, owner ask
     /// #2687): `/tmp`'s and the app's TMPDIR's
     /// (`SessionHostPaths.legacySocketPaths`). A run one still holds blocks
@@ -350,19 +350,10 @@ final class TerminalCenter {
     /// before the process starts, as Go's start does. A failure is logged and
     /// the launch goes on: the next launch writes the sentence again.
     @ObservationIgnored var recordHookNotice: ((_ row: Int64, _ agent: AgentKind, _ sentence: String?) async -> Void)?
-    /// Start fresh's row hooks per row (#2965), taken by the row's next
-    /// hosted launch: refused because another run older than Start fresh
-    /// holds the row (`stillOwns`), that launch stops the run, `reclaim`s
-    /// the conversation and goes once more, and a second refusal runs the
-    /// `undo` (`HostedTerminalSession.FreshStart`).
-    /// The caller undoes an entry no launch took (`undoUnstartedFresh`).
+    /// Start fresh's row hooks per row, for its launch (`FreshStartHooks`).
     @ObservationIgnored var freshStartHooks: [Int64: FreshStartHooks] = [:]
-    struct FreshStartHooks {
-        let stillOwns: @MainActor () async throws -> Bool
-        let reclaim: @MainActor () async throws -> Bool
-        let undo: @MainActor () async throws -> Void
-        var launchGen: Int64 = 0 // tells one Start fresh of a row from the next
-    }
+    /// The Start fresh of each row not yet settled (`FreshStartClaim`).
+    @ObservationIgnored var unsettledFreshStarts: [Int64: FreshStartClaim] = [:]
     /// `launch_via_cli` launches waiting for their `launch-args`, by row; a close
     /// meanwhile drops the entry, and the launch then starts nothing.
     @ObservationIgnored private var pendingLaunches: [Int64: Int] = [:]
@@ -855,16 +846,16 @@ final class TerminalCenter {
             return start(session, fresh: fresh, prompt: prompt, setup: setup)
         }
         let id = session.id
-        guard states[id] != .running, pendingLaunches[id] == nil,
+        guard states[id] != .running, pendingLaunches[id] == nil, mayStart(id, fresh: fresh),
               let (workbenchID, agentLaunchArgs) = launchArgsSource(session, agent: agent) else { return nil }
         let perSession = agent.row?.perSessionLaunch == true
         lastRun += 1
         let token = lastRun
         pendingLaunches[id] = token
         let prompt = Self.firstPrompt(fresh ? prompt : nil)
-        let mark = await lookBeforeLaunch(session, agent: agent, fresh: fresh, prompt: prompt) { self.pendingLaunches[id] == token }
+        let look = await lookBeforeLaunch(session, agent: agent, fresh: fresh, prompt: prompt) { self.pendingLaunches[id] == token }
         guard pendingLaunches[id] == token else { return nil }
-        guard let mark else {
+        guard let look else {
             pendingLaunches[id] = nil
             return nil
         }
@@ -891,7 +882,7 @@ final class TerminalCenter {
             return nil
         }
         guard pendingLaunches[id] == token else { return nil }
-        let hold = await holdBeforeStart(session, agent: agent, args: args, prompt: prompt, mark: mark)
+        let hold = await holdBeforeStart(session, agent: agent, args: args, prompt: prompt, look: look)
         // Closed meanwhile: a stored prompt stays on the row for its next start.
         guard pendingLaunches[id] == token else { return nil }
         pendingLaunches[id] = nil
@@ -985,7 +976,7 @@ final class TerminalCenter {
         setup: String? = nil
     ) -> TerminalLaunch.Mode? {
         let id = session.id
-        if states[id] == .running { return nil }
+        if states[id] == .running || !mayStart(id, fresh: fresh) { return nil }
         // Recorded before the guards, so an unavailable session is still
         // found — and cleaned up — by its project.
         rows[id] = session
@@ -1060,8 +1051,7 @@ final class TerminalCenter {
         setup: String?
     ) {
         wire(process, session: session, startedAt: now())
-        if let hooks = freshStartHooks.removeValue(forKey: session.id), let hosted = process as? HostedTerminalSession {
-            let id = session.id
+        if let hooks = freshStartHooks.removeValue(forKey: session.id) {
             var prepare: (@MainActor () async throws -> TerminalLaunch)?
             // Another agent's arguments do not depend on the row's conversation.
             if launchArgs != nil, session.kind.agent?.row?.caps.preparesSession == true {
@@ -1071,10 +1061,7 @@ final class TerminalCenter {
                     return self.terminalLaunch(session, mode: mode, launchArgs: again, setup: setup)
                 }
             }
-            hosted.freshStart = .init(stillOwns: hooks.stillOwns, stopLive: { [weak self] run in
-                guard let self else { return Self.stopCancelledReason }
-                return await stopLiveHostRuns(of: id, only: run)
-            }, reclaim: hooks.reclaim, prepare: prepare, undo: hooks.undo)
+            hand(hooks, to: process, of: session.id, prepare: prepare)
         }
         let held = heldLaunches.removeValue(forKey: session.id)
         (process as? HostedTerminalSession)?.takeBackPrompt = held.map { held in
@@ -1123,6 +1110,7 @@ final class TerminalCenter {
         }
         process.onOwnerInput = { [weak self] bytes in self?.ownerInput(id, bytes) }
         hostLinks[id] = nil
+        (process as? HostedTerminalSession)?.waitsForHost = Self.waitsForHost(session)
         let marks = session.kind.agent?.row?.caps.preparesSession == true
         (process as? HostedTerminalSession)?.runMark = marks ? runMark.map { read in { try read(id) } } : nil
         (process as? HostedTerminalSession)?.onHostLinkChange = { [weak self, weak process] link in
@@ -1403,6 +1391,7 @@ final class TerminalCenter {
     func close(sessionID: Int64) async {
         // A disconnected run's stop may not reach it: the host is asked again below (#1086).
         let wasDisconnected = hostLinks[sessionID] != nil
+        giveBackFreshStart(sessionID)
         guard let process = processes.removeValue(forKey: sessionID) else {
             if extraHostRuns[sessionID] != nil { await stopOtherRuns(of: sessionID) }
             forget(sessionID)
@@ -1438,13 +1427,17 @@ final class TerminalCenter {
 
     /// Closes every matching session at once, so the wait is one grace, not
     /// N — the quit path (all) and project delete (that project's ids).
+    /// Returns once their pending Start freshes are settled, or after
+    /// `freshStartQuitWait`.
     func closeAll(where predicate: (Int64) -> Bool = { _ in true }) async {
-        let ids = Set(processes.keys).union(states.keys).union(pendingLaunches.keys).union(extraHostRuns.keys).filter(predicate)
+        var ids = Set(processes.keys).union(states.keys).union(pendingLaunches.keys).union(extraHostRuns.keys)
+        ids = ids.union(unsettledFreshStarts.keys).filter(predicate)
         await withTaskGroup(of: Void.self) { group in
             for id in ids {
                 group.addTask { @MainActor in await self.close(sessionID: id) }
             }
         }
+        _ = await freshStartsSettled(ids, within: Self.freshStartQuitWait)
     }
 
     /// Lets go of every session for a quit that keeps them (an update, a

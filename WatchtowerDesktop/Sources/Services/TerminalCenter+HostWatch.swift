@@ -51,13 +51,15 @@ extension TerminalCenter {
     }
 
     /// `HeldPromptLaunch.prepare` for `session`, over this app's store and
-    /// the session host its launch goes to.
+    /// the session host its launch goes to. `hostRefusal`: why that host is
+    /// already known not to take the launch, said once the prompt is stored.
     func holdPrompt(
         _ session: TerminalSession,
         agent: AgentKind,
         args: AgentLaunchArgs,
         prompt: String?,
-        mark: Result<String, any Error>
+        mark: Result<String, any Error>,
+        hostRefusal: String? = nil
     ) async throws -> HeldPromptLaunch.Held? {
         let row = session.id
         return try await HeldPromptLaunch.prepare(
@@ -65,11 +67,36 @@ extension TerminalCenter {
             mark: mark.get,
             hold: heldPrompts.map { store in { try await store.hold(row, $0, $1) } }
         ) {
-            guard let host = await self.connectedSessionHost(), let features = host.connectedFeatures else {
+            if let hostRefusal { throw HeldPromptError.noHost(hostRefusal) }
+            guard let answer = try? await self.hostAnswerForLaunch(listing: false) else {
                 throw HeldPromptError.noHost(Self.noSessionHostReason)
             }
-            return features.contains(SessionHostHello.pluginWatchFeature)
+            return answer.features.contains(SessionHostHello.pluginWatchFeature)
         }
+    }
+
+    /// Whether `session`'s launch may not go without the host's answer (a
+    /// hook-plugin agent's), so it waits `SessionHostClient.launchAnswerTimeout`
+    /// for it instead of a request's time. No other launch waits longer.
+    static func waitsForHost(_ session: TerminalSession?) -> Bool {
+        session?.kind.agent?.row?.caps.hookPlugin == true
+    }
+
+    /// `SessionHostClient.answerForLaunch` of this app's session host.
+    func hostAnswerForLaunch(listing: Bool) async throws -> SessionHostClient.Answer {
+        guard let client = sessionHost ?? sessionHostClient else { throw SessionHostError.disconnected }
+        let answer = try await client.answerForLaunch(listing: listing)
+        sessionHost = client
+        return answer
+    }
+
+    /// What a launch knows before anything is written for it.
+    struct BeforeLaunch {
+        /// The row's run mark.
+        var mark: Result<String, any Error> = .success("")
+        /// Why nothing may start: the look failed. Only for a row no run ever
+        /// began on, whose first prompt is stored before the refusal.
+        var refusal: String?
     }
 
     /// A launch's first prompt; a blank one is none (Go `openingText`).
@@ -86,6 +113,12 @@ extension TerminalCenter {
     /// row says why the host could not tell. `wanted`: the pane is still
     /// open; a closed one attaches nothing.
     ///
+    /// Unlike Go, a look that failed goes on to the store when the mark is
+    /// empty, and refuses after it: Go's caller still has the text, this
+    /// one's does not. A run that begins meanwhile marks the row, and `hold`
+    /// refuses. With a mark there is a run the prompt may not belong to, so
+    /// nothing is stored.
+    ///
     /// Any other launch asks nothing: a relaunch was looked up by its caller
     /// (`WorkbenchesViewModel.liveHostRunGate`) and stores no prompt, and a
     /// Start fresh with no prompt has just stopped the row's runs, so one
@@ -93,17 +126,21 @@ extension TerminalCenter {
     /// goes once more (#2965).
     func lookBeforeLaunch(
         _ session: TerminalSession, agent: AgentKind, fresh: Bool, prompt: String?, wanted: () -> Bool
-    ) async -> Result<String, any Error>? {
+    ) async -> BeforeLaunch? {
         let id = session.id
-        guard fresh, agent.row?.caps.hookPlugin == true, prompt != nil || freshStartHooks[id] == nil else { return .success("") }
+        guard fresh, agent.row?.caps.hookPlugin == true, prompt != nil || freshStartHooks[id] == nil else {
+            return BeforeLaunch()
+        }
         let mark: Result<String, any Error> = prompt == nil ? .success("") : Result { try runMark?(id) ?? "" }
         switch await adoptLiveHostRun(session, wanted: wanted) {
         case .none:
-            return mark
+            return BeforeLaunch(mark: mark)
         case .shown:
             return nil
         case let .unknown(reason):
-            if wanted() { refuseLaunch(session, reason: Self.unknownRunRefusal(reason)) }
+            let refusal = Self.unknownRunRefusal(reason)
+            if prompt != nil, case .success("") = mark { return BeforeLaunch(mark: mark, refusal: refusal) }
+            if wanted() { refuseLaunch(session, reason: refusal) }
             return nil
         case let .elsewhere(socket):
             if wanted() { refuseLaunch(session, reason: WorkbenchesViewModel.earlierHostRefusal(socket: socket)) }
@@ -127,10 +164,14 @@ extension TerminalCenter {
         agent: AgentKind,
         args: AgentLaunchArgs,
         prompt: String?,
-        mark: Result<String, any Error>
+        look: BeforeLaunch
     ) async -> HoldBeforeStart {
         do {
-            return .start(try await holdPrompt(session, agent: agent, args: args, prompt: prompt, mark: mark))
+            let held = try await holdPrompt(
+                session, agent: agent, args: args, prompt: prompt, mark: look.mark, hostRefusal: look.refusal
+            )
+            if let refusal = look.refusal { return .refused(refusal) }
+            return .start(held)
         } catch {
             return .refused(Self.holdRefusal(error))
         }
