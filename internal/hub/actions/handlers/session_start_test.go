@@ -338,7 +338,7 @@ func TestAMissingAgentFailsWithTheAgentsReason(t *testing.T) {
 		// A value that is no agent kind of this version is refused as
 		// such, never read as another agent's (A7a).
 		{"gemini", "not_supported",
-			`agent kind "gemini" is not supported by this version (` + agentkind.Choices("or") + `)`},
+			`agent kind "gemini" is not supported by this version (` + agentkind.LaunchChoices("or") + `)`},
 	}
 	for _, c := range cases {
 		le.lp.startErr = &AgentNotFoundError{Agent: c.agent}

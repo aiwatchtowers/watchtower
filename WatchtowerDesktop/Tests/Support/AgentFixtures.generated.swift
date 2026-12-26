@@ -9,6 +9,7 @@ extension AgentKind {
     package static let claude = AgentKind(registryID: "claude")
     package static let codex = AgentKind(registryID: "codex")
     package static let opencode = AgentKind(registryID: "opencode")
+    package static let agy = AgentKind(registryID: "agy")
     package static let copilot = AgentKind(registryID: "copilot")
 }
 
@@ -16,6 +17,7 @@ extension TerminalSession.Kind {
     package static let claude = TerminalSession.Kind.agent(.claude)
     package static let codex = TerminalSession.Kind.agent(.codex)
     package static let opencode = TerminalSession.Kind.agent(.opencode)
+    package static let agy = TerminalSession.Kind.agent(.agy)
     package static let copilot = TerminalSession.Kind.agent(.copilot)
 }
 
@@ -39,7 +41,7 @@ package enum AgentFixtures {
     package static let primaryAgent = "claude"
     package static let primaryProvider = "claude"
     /// The session rows' ids, in the registry's order.
-    package static let sessionKinds: [String] = ["claude", "codex", "opencode", "copilot"]
+    package static let sessionKinds: [String] = ["claude", "codex", "opencode", "agy", "copilot"]
     /// The LLM rows' ids (the chat's providers), in the registry's order.
     package static let llmProviders: [String] = ["claude", "codex", "ollama", "opencode", "copilot"]
     /// The rows with plan usage, in the registry's order.
@@ -213,6 +215,49 @@ package enum AgentFixtures {
             legacyPathKey: "",
             nativeRoots: [".opencode/bin/"],
             updateKinds: ["brew_formula", "native", "npm"],
+            hasPlanUsage: false,
+            planTitle: "",
+            planLayout: "",
+            planStorage: "",
+            planDefaultBucket: nil,
+            planSurfaceBreakdown: false,
+            planNotify: false
+        ),
+        AgentFixtureRow(
+            id: "agy",
+            label: "agy",
+            displayName: "Antigravity",
+            productName: "Antigravity CLI",
+            tag: "Antigravity",
+            tint: "gray",
+            icon: "arrow.up.circle",
+            docsURL: "https://antigravity.google/docs/cli/reference",
+            wireAgent: "agy",
+            session: true,
+            llm: false,
+            launchViaCLI: false,
+            assistantConnectors: false,
+            unguarded: false,
+            sessionCaps: ["analytics": false, "analytics_context": false, "app_session_id": false, "background_tasks": false, "claude_session_files": false, "compressed_transcript": false, "elicitation": false, "idle_signal": false, "launch_hooks": false, "midturn_input": false, "permission_wait": false, "phone_input": false, "registry_probe": false, "subagent_feed": false, "wake": false],
+            failureSignal: "none",
+            transcriptLookup: "none",
+            submit: [0x0D],
+            newline: nil,
+            pasteSettleMS: 150,
+            submitSettleMS: 500,
+            exactDraft: false,
+            launchBinary: nil,
+            notFoundMessage: "Antigravity CLI is not installed. Install it with `curl -fsSL https://antigravity.google/cli/install.sh | bash`, then run `agy login`.",
+            notFoundReason: "agent_not_found",
+            permissionPrompt: "Antigravity is waiting for your answer in its terminal.",
+            installNative: "curl -fsSL https://antigravity.google/cli/install.sh | bash",
+            loginArgv: ["agy", "login"],
+            loginHelpArgv: ["agy", "login", "--help"],
+            loginNote: "",
+            pathKey: "agents.agy.path",
+            legacyPathKey: "",
+            nativeRoots: [".local/bin/"],
+            updateKinds: ["native"],
             hasPlanUsage: false,
             planTitle: "",
             planLayout: "",

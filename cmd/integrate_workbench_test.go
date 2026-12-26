@@ -21,6 +21,7 @@ import (
 	"watchtower/internal/db"
 	"watchtower/internal/devpack"
 	"watchtower/internal/harness"
+	"watchtower/internal/harness/agy"
 	"watchtower/internal/harness/codex"
 	"watchtower/internal/harness/harnesstest"
 	"watchtower/internal/harness/opencode"
@@ -768,10 +769,10 @@ func TestIntegrateStatusCompat(t *testing.T) {
 	}
 	// An agent set up by its launch flags follows them: ready with its CLI,
 	// with nothing to repair in the folder (its row has no old field).
-	if len(parts) != 4 {
+	if len(parts) != 5 {
 		t.Fatalf("agents[] = %+v", parts)
 	}
-	for i, id := range []string{"opencode", "copilot"} {
+	for i, id := range []string{"opencode", "agy", "copilot"} {
 		flagged := parts[2+i]
 		if flagged.ID != id || !flagged.Found || flagged.State != harness.PartReady || !flagged.Skill || flagged.MCP != nil ||
 			flagged.GroupPrompt != old.GroupPrompt || flagged.Summary == "" || flagged.RepairArgv == nil || len(flagged.RepairArgv) != 0 {
@@ -816,16 +817,17 @@ func TestIntegrateStatusCompat(t *testing.T) {
 }
 
 // useCopilotBinary makes bin the Copilot CLI this test finds, "" for none;
-// the other agent set up at launch, OpenCode, is found or missing with it.
+// the other agents set up at launch, OpenCode and Antigravity, are found or
+// missing with it.
 // Copilot's home is an empty folder of the test's, returned.
 func useCopilotBinary(t *testing.T, bin string) string {
 	t.Helper()
 	home := t.TempDir()
 	orig := launchArgsOverrides
 	t.Cleanup(func() { launchArgsOverrides = orig })
-	other := ""
+	other, agyBin := "", ""
 	if bin != "" {
-		other = "/opt/acme/bin/opencode"
+		other, agyBin = "/opt/acme/bin/opencode", "/opt/acme/bin/agy"
 	}
 	launchArgsOverrides = map[harness.ID]harness.Override{
 		"copilot": {
@@ -833,6 +835,7 @@ func useCopilotBinary(t *testing.T, bin string) string {
 			Home:   func() string { return home },
 		},
 		opencode.ID: {Binary: func() (string, error) { return other, nil }},
+		agy.ID:      {Binary: func() (string, error) { return agyBin, nil }},
 	}
 	return home
 }

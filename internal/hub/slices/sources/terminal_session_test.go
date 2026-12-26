@@ -544,6 +544,7 @@ func TestSessionPublishesItsPhoneCaps(t *testing.T) {
 		"opencode": insertSession(t, r.d, project, sessionSeed{kind: "opencode"}),
 		// register_test.go registers copilot; its fixture row takes input only.
 		"copilot": insertSession(t, r.d, project, sessionSeed{kind: "copilot"}),
+		"agy":     insertSession(t, r.d, project, sessionSeed{kind: "agy"}),
 	}
 	all := payloads(t, r.source(nil, time.Time{}, nil))
 	rows := kitFixture(t, "workbench/phone_caps.json")["agents"].(map[string]any)

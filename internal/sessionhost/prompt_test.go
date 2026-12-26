@@ -93,7 +93,7 @@ func TestIsSubmitPerProfile(t *testing.T) {
 		{"Ctrl+C", []byte{0x03}},
 		{"empty", nil},
 	}
-	for _, agent := range []string{"claude", "codex", "opencode", "copilot"} {
+	for _, agent := range []string{"claude", "codex", "opencode", "agy", "copilot"} {
 		p := ProfileFor(agent)
 		for _, d := range drafts {
 			if IsSubmit(d.b, false, p) {

@@ -152,7 +152,7 @@ func TestPhoneStartRefusesAnUnknownDefaultAgent(t *testing.T) {
 // agents there are, read from the registry.
 func TestStartRefusesAnUnknownNamedAgent(t *testing.T) {
 	_, err := startAgent(Deps{}, "sample-agent")
-	assert.EqualError(t, err, `agent must be `+agentkind.Choices("or")+`, got "sample-agent"`)
+	assert.EqualError(t, err, `agent must be `+agentkind.LaunchChoices("or")+`, got "sample-agent"`)
 }
 
 // An unknown configured default only refuses a new session: open_existing

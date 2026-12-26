@@ -213,7 +213,7 @@ func TestAgentFlags_UsageNamesEveryAgent(t *testing.T) {
 			f = c.InheritedFlags().Lookup("agent")
 		}
 		require.NotNil(t, f, path)
-		assert.Contains(t, f.Usage, "all, claude, codex, opencode or copilot", path)
+		assert.Contains(t, f.Usage, "all, claude, codex, opencode, agy or copilot", path)
 	}
 	c, _, err := rootCmd.Find([]string{"workbench", "session", "start"})
 	require.NoError(t, err)

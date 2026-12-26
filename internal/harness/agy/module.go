@@ -1,0 +1,82 @@
+// Package agy is the Antigravity CLI harness module (Google's agy).
+package agy
+
+import (
+	"maps"
+
+	"watchtower/internal/harness"
+	"watchtower/internal/sessionagent"
+)
+
+// ID is the Antigravity CLI harness's id: the agent kind and the config
+// key agents.agy.
+const ID harness.ID = "agy"
+
+// bare is the command name the binary lookup falls back to.
+const bare = "agy"
+
+func init() { harness.Register(New()) }
+
+// New is the Antigravity harness module. internal/harness/all registers it.
+func New() harness.Harness { return module{} }
+
+// module is the Antigravity harness: Setup, and a session agent that cannot
+// be started yet (LaunchPending). It serves no LLM or feed facet, and its
+// analytics import nothing.
+type module struct{}
+
+// ID implements harness.Harness.
+func (module) ID() harness.ID { return ID }
+
+// Info implements harness.Harness.
+func (module) Info() harness.Info {
+	return harness.Info{
+		Label:       "agy",
+		DisplayName: "Antigravity",
+		ProductName: "Antigravity CLI",
+		DocsURL:     "https://antigravity.google/docs/cli/reference",
+		Tag:         "Antigravity",
+		Icon:        "arrow.up.circle",
+		Tint:        "gray",
+		WireAgent:   adapter{}.WireAgent(),
+	}
+}
+
+// Caps implements harness.Harness.
+func (module) Caps() harness.Caps {
+	return harness.Caps{Session: adapter{}.Caps(), Unsupported: maps.Clone(unsupported)}
+}
+
+// Setup implements harness.Harness.
+func (module) Setup() harness.Setup { return setup{} }
+
+// SessionAdapter implements harness.SessionAgent.
+func (module) SessionAdapter() sessionagent.Adapter { return adapter{} }
+
+// Normalize and the rest of harness.SessionAgent are the adapter's own.
+func (module) Normalize(raw []byte) (harness.Event, error) { return adapter{}.Normalize(raw) }
+func (module) ComposerNewline() []byte                     { return adapter{}.ComposerNewline() }
+func (module) ComposerExactBackspace() bool                { return adapter{}.ComposerExactBackspace() }
+func (module) NotFoundReason() string                      { return adapter{}.NotFoundReason() }
+func (module) NotFoundMessage() string                     { return adapter{}.NotFoundMessage() }
+func (module) StoresTranscriptPath() bool                  { return adapter{}.StoresTranscriptPath() }
+func (module) LegacyHookCommands() []harness.LegacyHook    { return nil }
+
+// LaunchPending implements harness.LaunchPending: no agy session can be
+// started until the module has its launch recipe.
+func (module) LaunchPending() string { return "its terminal launch is not built yet" }
+
+// AnalyticsRoots implements harness.Analytics: no folder is scanned
+// (Caps().Session.Analytics is off) until the module reads its transcripts.
+func (module) AnalyticsRoots(harness.Env) []string { return nil }
+
+// AnalyticsReport implements harness.Analytics: nothing is imported, so no
+// event counts in a rate and the report's texts keep their neutral wording.
+func (module) AnalyticsReport() harness.AnalyticsReport { return harness.AnalyticsReport{} }
+
+var (
+	_ harness.Analytics     = module{}
+	_ harness.SessionAgent  = module{}
+	_ harness.LaunchPending = module{}
+	_ harness.Presenter     = module{}
+)

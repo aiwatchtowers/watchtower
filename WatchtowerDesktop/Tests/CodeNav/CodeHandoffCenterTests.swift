@@ -936,7 +936,7 @@ final class CodeHandoffCenterTests: XCTestCase {
             handoff.workbenches = vm
             await vm.refreshInstallStatus(projectID: project.id)
             let status = try XCTUnwrap(vm.installStatus[project.id])
-            XCTAssertEqual(status.agents.map(\.id), ["claude", "codex", "opencode", "copilot"])
+            XCTAssertEqual(status.agents.map(\.id), ["claude", "codex", "opencode", "agy", "copilot"])
             XCTAssertFalse(status.needsRepair, "a missing Copilot asks for no Repair")
 
             let expected: [AgentKind: Bool] = [.claude: true, .codex: true, .opencode: true, .copilot: found]

@@ -522,7 +522,7 @@ func TestReadTools_AgentSchemaNamesTheAgents(t *testing.T) {
 			continue
 		}
 		seen++
-		assert.Equal(t, "claude, codex, opencode or copilot; omit for every agent", tl.InputSchema.Properties["agent"].Description, tl.Name)
+		assert.Equal(t, "claude, codex, opencode, agy or copilot; omit for every agent", tl.InputSchema.Properties["agent"].Description, tl.Name)
 	}
 	assert.Equal(t, 2, seen)
 }

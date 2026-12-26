@@ -755,7 +755,7 @@
           },
           "agent": {
             "type": "string",
-            "description": "claude, codex, opencode or copilot; omit for every agent"
+            "description": "claude, codex, opencode, agy or copilot; omit for every agent"
           },
           "sections": {
             "type": [
@@ -794,7 +794,7 @@
           },
           "agent": {
             "type": "string",
-            "description": "claude, codex, opencode or copilot; omit for every agent"
+            "description": "claude, codex, opencode, agy or copilot; omit for every agent"
           },
           "limit": {
             "type": "integer",

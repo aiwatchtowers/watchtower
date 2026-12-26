@@ -5,6 +5,7 @@ package sessionagent_test
 import (
 	"watchtower/internal/harness"
 
+	_ "watchtower/internal/harness/agy"
 	_ "watchtower/internal/harness/claude"
 	_ "watchtower/internal/harness/codex"
 	_ "watchtower/internal/harness/copilot"
@@ -13,4 +14,4 @@ import (
 
 // The display order of internal/harness/all, which this package cannot
 // import (a cycle): the modules' init functions run in import-path order.
-func init() { harness.Order("claude", "codex", "ollama", "opencode", "copilot") }
+func init() { harness.Order("claude", "codex", "ollama", "opencode", "agy", "copilot") }

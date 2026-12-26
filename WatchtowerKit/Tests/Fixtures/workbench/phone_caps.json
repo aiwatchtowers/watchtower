@@ -19,6 +19,12 @@
       "permission_answer": false,
       "interrupt": false
     },
+    "agy": {
+      "input": false,
+      "input_while_working": false,
+      "permission_answer": false,
+      "interrupt": false
+    },
     "copilot": {
       "input": true,
       "input_while_working": false,

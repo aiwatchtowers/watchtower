@@ -92,7 +92,7 @@ final class AgentSessionCapsTests: XCTestCase {
     /// Analytics' caption names the agents whose transcripts record no
     /// context breakdown, from the capability rows; nil when every one does.
     func testContextNotMeasuredCaption() {
-        XCTAssertEqual(AgentSessionCaps.contextNotMeasuredCaption(), "Not measured for Codex, OpenCode and Copilot sessions.")
+        XCTAssertEqual(AgentSessionCaps.contextNotMeasuredCaption(), "Not measured for Codex, OpenCode, Antigravity and Copilot sessions.")
         let all = AgentSessionCaps(midturnInput: false, phoneInput: false, permissionWait: false, idleSignal: false,
                                    elicitation: false, analyticsContext: true)
         XCTAssertNil(AgentSessionCaps.contextNotMeasuredCaption { _ in all })
@@ -144,7 +144,7 @@ final class AgentSessionCapsTests: XCTestCase {
             XCTAssertEqual(usage.tint, row.tint, kind.rawValue)
             XCTAssertEqual(usage.icon, row.icon, kind.rawValue)
         }
-        XCTAssertEqual(withoutPlan, ["opencode", "copilot"], "Claude and Codex keep the checks above")
+        XCTAssertEqual(withoutPlan, ["opencode", "agy", "copilot"], "Claude and Codex keep the checks above")
     }
 
 }
