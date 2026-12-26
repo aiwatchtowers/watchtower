@@ -31,7 +31,9 @@ const (
 )
 
 // allowedTools is acpkit.Spec.Tools: any other tool ends the run. A call
-// without our server has none.
+// without our server has none. The kit gives it the name alone. The toolGuard
+// checks the input, but gets no step that comes between two turns: such a step
+// of one of these tools, for another server or file, does not end the run.
 func allowedTools(mounted bool) func(string) bool {
 	return func(name string) bool {
 		return mounted && (name == mcpTool || name == readTool || name == listTool)

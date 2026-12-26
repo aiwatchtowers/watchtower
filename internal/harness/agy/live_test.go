@@ -1,14 +1,18 @@
 package agy
 
 import (
+	"fmt"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"watchtower/internal/ai"
 	"watchtower/internal/harness/acpkit"
+	"watchtower/internal/llmusage"
 	"watchtower/internal/logredact"
 	"watchtower/internal/providers"
 )
@@ -143,17 +147,31 @@ func TestAgyExecutorFailureIsNoAnswer(t *testing.T) {
 		assert.NotContains(t, err.Error(), "executor")
 		assert.Contains(t, logredact.Full(err), "failed to construct executor", "the owner sees why")
 	}
+	calls := ledger(t)
+	// One row more than before: a failed call of agy's, with no tokens.
+	checkRow := func(t *testing.T, before int) {
+		t.Helper()
+		require.Len(t, calls(), before+1)
+		row := calls()[before]
+		assert.Equal(t, string(ID), row.Provider)
+		assert.False(t, row.OK)
+		assert.Equal(t, llmusage.Tokens{}, row.Tokens)
+	}
 	for name, turn := range turns {
 		t.Run("captured "+name, func(t *testing.T) {
+			before := len(calls())
 			text, err := turn(t, newFakeAgy(t), liveTurn(t, "acp_executor_failure"))
 			check(t, text, err)
+			checkRow(t, before)
 		})
 		t.Run("an unknown tool in the agent file "+name, func(t *testing.T) {
 			f := newFakeAgy(t)
 			tools := map[string]string{"batch": "tools: []", "chat": "tools: [read_file]"}
 			changeAgent(t, tools[name], "tools: [call_mcp_tool]")
+			before := len(calls())
 			text, err := turn(t, f, "hi")
 			check(t, text, err)
+			checkRow(t, before)
 		})
 	}
 	t.Run("in pieces", func(t *testing.T) {
@@ -196,6 +214,19 @@ func TestAgyAnswerThatLooksLikeAnExecutorFailure(t *testing.T) {
 			})
 		}
 	}
+	long := []string{says(phrase)}
+	want := phrase
+	for i := range 60 {
+		part := fmt.Sprintf(" %02d%s", i, strings.Repeat("y", 97))
+		long, want = append(long, says(part)), want+part
+	}
+	for name, turn := range turns {
+		t.Run("a long text without a usage "+name, func(t *testing.T) {
+			text, err := turn(t, newFakeAgy(t), play(append(slices.Clone(long), endsWith("end_turn"))...))
+			require.NoError(t, err, logredact.Full(err))
+			assert.Equal(t, want, text)
+		})
+	}
 	t.Run("ahead of a tool", func(t *testing.T) {
 		a := ask(t, chat(t, newFakeAgy(t)), play(says("⚠ failed"), toolCall("tool_call", "completed", "t", mcpTool, ownInput), says("Two."), endsWith("end_turn")), "")
 		require.NoError(t, a.err, logredact.Full(a.err))
@@ -203,4 +234,31 @@ func TestAgyAnswerThatLooksLikeAnExecutorFailure(t *testing.T) {
 		assert.Contains(t, a.text, "Two.")
 		assert.Len(t, a.tools, 2)
 	})
+}
+
+// The start of a turn is held back up to a bound: past it, all that was held is
+// shown in its order, before the turn ends.
+func TestAgyOpeningIsBounded(t *testing.T) {
+	for what, piece := range map[string]string{"text": strings.Repeat("y", 100), "empty chunks": ""} {
+		t.Run(what, func(t *testing.T) {
+			var o opening
+			var shown, sent []ai.StreamChunk
+			show := func(c ai.StreamChunk) { shown = append(shown, c) }
+			send := func(text string) {
+				c := ai.StreamChunk{Text: text}
+				sent = append(sent, c)
+				o.pass(c, show)
+			}
+			send(executorFailure)
+			assert.Empty(t, shown)
+			assert.True(t, o.failed())
+			for n := 0; len(shown) == 0; n++ {
+				require.LessOrEqual(t, n, maxOpening, "nothing is shown")
+				send(piece)
+			}
+			assert.False(t, o.failed())
+			send("last")
+			assert.Equal(t, sent, shown)
+		})
+	}
 }

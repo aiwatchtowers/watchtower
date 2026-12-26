@@ -46,8 +46,8 @@ func (module) Info() harness.Info {
 	}
 }
 
-// llmCaps are the transport's capabilities. No ChatGate: agy reads its tools'
-// descriptions unasked, so the owner cannot be asked about every call
+// llmCaps are the transport's capabilities. No ChatGate: agy runs
+// list_resources unasked, so the owner cannot be asked about every call
 // (toolGuard). No Quota: no quota refusal has been captured, so no plan numbers
 // are known.
 var llmCaps = caps.Capabilities{

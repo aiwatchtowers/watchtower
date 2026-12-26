@@ -368,9 +368,9 @@ func (f *fakeAgy) agents(t *testing.T) []string {
 	return texts
 }
 
-// Every agy finds the rules in the data folder it uses, and its agent: a call
-// with our server is asked about a read, any other has none, and neither has a
-// tool beside.
+// Every agy finds the rules in the data folder it uses, and its agent. With our
+// server the rules ask about a read and the agent names read_file; any other
+// call has reads denied and an agent that names no tool.
 func TestAgyReadRules(t *testing.T) {
 	const ask, deny = askSettings, denySettings
 	agentFor := map[string]string{ask: serverAgent, deny: noToolAgent}

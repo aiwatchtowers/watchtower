@@ -45,7 +45,8 @@ func readUsage(answer, update json.RawMessage) *llmusage.Tokens {
 // recordTurn writes the one llm_calls row of a turn (LLMUSAGE-01), also of a
 // failed, cancelled or crashed one. This is the only writer of an agy row. A
 // call that ended before its prompt was sent called no model and has none. A
-// turn without reported tokens is estimated.
+// turn without reported tokens is estimated; an executorFailure has a count of
+// zero (agent.turn).
 func recordTurn(ctx context.Context, start time.Time, r turnResult, prompt, output string, ok bool) llmusage.Tokens {
 	if !r.prompted {
 		return llmusage.Tokens{}

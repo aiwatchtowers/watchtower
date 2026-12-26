@@ -71,10 +71,12 @@ const settingsFile = "settings.json"
 //
 // Live runs of agy 1.5.30 (2026-12-26): under the ask rule it asked for reads,
 // and under the deny one it refused them, each inside the call's folder and
-// outside it. With writes and commands denied it did neither. No run tried read_url or execute_url, and none had the
-// ask and the denies in one file. No rule covers search_web: it ran with
-// all of these denied (capture acp_deny_rules_search_web). The agent file is
-// what takes that tool away.
+// outside it. With writes and commands denied it did neither. Each of these
+// texts also ran whole, with its agent file (agentText): a denied read returned
+// nothing. read_url and execute_url were never seen to stop a call, because the
+// agent had no such tool. No rule covers search_web: it ran with all of these
+// denied (capture acp_deny_rules_search_web). The agent file is what takes that
+// tool away.
 const (
 	mountedRules = `{"permissions":{"ask":["read_file(*)"],"deny":["write_file(*)","command(*)","read_url(*)","execute_url(*)"]}}`
 	noToolRules  = `{"permissions":{"deny":["read_file(*)","write_file(*)","command(*)","read_url(*)","execute_url(*)"]}}`
