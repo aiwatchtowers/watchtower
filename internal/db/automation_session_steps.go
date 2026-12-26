@@ -120,9 +120,9 @@ type AutomationSessionStep struct {
 	AgentError    string
 	// WatchIssue is agent_watch_issue while the session reads working: the
 	// Mac cannot watch it (migration 00175, N6); "" = watched or not working.
-	// WatchIssueLost, whatever the state, once its plugin lost its events;
-	// WatchIssueSilent also without a state, for a plugin that never loaded
-	// writes none.
+	// Whatever the state: WatchIssueLost once its plugin lost its events, and
+	// WatchIssueSilent once the host stopped a run nothing checked. Such a run
+	// wrote no state, or the last one before its guard was lost.
 	WatchIssue string
 }
 
@@ -135,8 +135,7 @@ const sessionEndColumns = `ts.finished_at IS NOT NULL, COALESCE(ts.finish_summar
 // sessionWatchIssue is AutomationSessionStep.WatchIssue of a session.
 func sessionWatchIssue(kind, state, issue string) string {
 	code := WatchIssueCode(kind, issue)
-	neverReported := state == "" && code == WatchIssueSilent
-	if state != "working" && !neverReported && !EventsLost(kind, issue) {
+	if state != "working" && code != WatchIssueSilent && !EventsLost(kind, issue) {
 		return ""
 	}
 	return code
