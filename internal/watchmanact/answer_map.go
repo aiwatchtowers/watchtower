@@ -3,6 +3,7 @@ package watchmanact
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	"watchtower/internal/asks"
@@ -13,6 +14,9 @@ import (
 // errUnmappable reports a twin reply that cannot be stored as an answer to
 // the ask's questions.
 var errUnmappable = errors.New("the twin's reply does not fit the ask's questions")
+
+// RunYourselfAnswer is what the agent reads for watchman.ChoiceRunYourself.
+const RunYourselfAnswer = "Run it yourself in this session. If it is stopped, do what the message says."
 
 // questionOptions are the options Decide chooses among: those of an ask
 // with exactly one single-choice question with options. Several questions,
@@ -53,6 +57,9 @@ func answerFromDecision(p asks.Payload, dec watchman.Decision) (asks.Answer, err
 		if foldAmbiguous(p.Questions[0], choice) {
 			return asks.Answer{}, fmt.Errorf("%w: %q folds equal to several options", errUnmappable, choice)
 		}
+		if joinsRunYourself(p.Questions[0], choice) {
+			return asks.Answer{}, fmt.Errorf("%w: %q beside another answer", errUnmappable, watchman.ChoiceRunYourself)
+		}
 		ans.Answers = append(ans.Answers, questionAnswer(p.Questions[0], choice))
 	default:
 		byQuestion, err := splitPerQuestion(p.Questions, choice)
@@ -64,6 +71,9 @@ func answerFromDecision(p asks.Payload, dec watchman.Decision) (asks.Answer, err
 				return asks.Answer{}, fmt.Errorf("%w: %q folds equal to several options of %q",
 					errUnmappable, byQuestion[q.ID], q.Question)
 			}
+			if joinsRunYourself(q, byQuestion[q.ID]) {
+				return asks.Answer{}, fmt.Errorf("%w: %q beside another answer to %q", errUnmappable, watchman.ChoiceRunYourself, q.Question)
+			}
 			ans.Answers = append(ans.Answers, questionAnswer(q, byQuestion[q.ID]))
 		}
 	}
@@ -73,8 +83,28 @@ func answerFromDecision(p asks.Payload, dec watchman.Decision) (asks.Answer, err
 	return ans, nil
 }
 
+// joinsRunYourself reports an answer to a multi-choice question that puts
+// watchman.ChoiceRunYourself, no option of q's own, beside another one.
+func joinsRunYourself(q asks.Question, text string) bool {
+	if _, whole := optionLabel(q, text); whole || !q.Multi {
+		return false
+	}
+	parts := strings.Split(text, ",")
+	return len(parts) > 1 && slices.ContainsFunc(parts, func(part string) bool {
+		_, own := optionLabel(q, part)
+		return !own && watchman.IsRunYourself(part)
+	})
+}
+
+// saysRunYourself reports a choice with watchman.ChoiceRunYourself anywhere in
+// it: the answer to one question of several, or an option of the ask's own.
+func saysRunYourself(choice string) bool {
+	return strings.Contains(strings.ToLower(choice), watchman.ChoiceRunYourself)
+}
+
 // questionAnswer is the option of q that text names (several, comma
-// separated, on a multi-choice question), else text as the free answer.
+// separated, on a multi-choice question), else text as the free answer:
+// RunYourselfAnswer for watchman.ChoiceRunYourself.
 func questionAnswer(q asks.Question, text string) asks.QuestionAnswer {
 	if l, ok := optionLabel(q, text); ok {
 		return asks.QuestionAnswer{ID: q.ID, Labels: []string{l}}
@@ -92,6 +122,9 @@ func questionAnswer(q asks.Question, text string) asks.QuestionAnswer {
 		if len(labels) > 0 {
 			return asks.QuestionAnswer{ID: q.ID, Labels: labels}
 		}
+	}
+	if watchman.IsRunYourself(text) {
+		text = RunYourselfAnswer
 	}
 	return asks.QuestionAnswer{ID: q.ID, Labels: []string{}, Other: text}
 }

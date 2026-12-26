@@ -103,6 +103,7 @@ Every page of the guide is listed below, once, grouped by what it helps with.
 - [Watchman](features/watchman.md) — learns how you decide in a workbench and tests, on your own past decisions, how often a stand-in would choose as you did, then answers for the sessions you hand it
 - [Watchman finishes the target](features/watchman-finish.md) — in a session or target you handed over, Watchman merges approved work (or leaves merging to you), closes tasks that main already covers, starts the next task and tells you when the target is finished
 - [The session's Watchman view](features/watchman-view.md) — in place of the terminal of a session handed over with a goal: a chat with Watchman, the goal's side panel with criteria, decisions and tasks, Progress, and the report when the goal is reached
+- [Stopped commands and blocked tasks](features/watchman-blocked.md) — what Watchman decides alone in a session you handed to it, which commands wait for your **Allow**, what each blocked task waits for and which button moves it on
 
 ## Automations & AI
 

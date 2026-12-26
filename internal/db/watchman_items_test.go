@@ -129,7 +129,7 @@ func TestRequeueWatchmanItem_AndSetKind(t *testing.T) {
 	ok, err = d.setWatchmanItemKind("ask", 5, "check", "ask")
 	require.NoError(t, err)
 	require.False(t, ok, "only while queued")
-	ok, err = d.RequeueWatchmanItem(id, *it.LeaseUntil, now.Add(time.Hour), "refused", none, now)
+	ok, err = d.RequeueWatchmanItem(id, *it.LeaseUntil, now.Add(time.Hour), "refused", 0.5, none, now)
 	require.NoError(t, err)
 	require.True(t, ok)
 	none, err := d.leaseAnyWatchmanItem(now.Add(time.Minute*5), time.Minute, wmAll)

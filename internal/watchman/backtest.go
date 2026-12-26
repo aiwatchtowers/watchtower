@@ -177,7 +177,7 @@ func (bt backtestRun) run() error {
 		}
 		rows = append(rows, row)
 	}
-	return bt.d.FinishWatchmanBacktest(bt.id, "done", Verdict(rows), "", cost, backtestClock())
+	return bt.d.FinishWatchmanBacktest(bt.id, "done", BacktestVerdict(rows), "", cost, backtestClock())
 }
 
 // lockBacktest takes LockPath next to the database file. An in-memory
@@ -246,7 +246,7 @@ func (bt backtestRun) category(c string, k int) (db.WatchmanBacktestRow, error) 
 	opts := make([][]string, len(hidden))
 	asked := make([]askedQuestions, len(hidden))
 	for i, p := range hidden {
-		if opts[i], err = backtestOptions(bt.d, p); err != nil {
+		if opts[i], err = backtestOptions(bt.ctx, bt.d, p); err != nil {
 			return row, err
 		}
 		if asked[i], err = backtestQuestions(bt.d, p); err != nil {
@@ -409,21 +409,22 @@ func (bt backtestRun) item(c string, p db.WatchmanPrecedent, opts, questions []s
 // backtestOptions returns the options the owner chose among, when the
 // precedent's source had fixed ones: a permission (allow/deny), a review
 // lesson (accepted/dismissed), a review ask's verdict, or an ask with one
-// single-choice question with options.
+// single-choice question with options (and ChoiceRunYourself, when the live
+// twin would have it: RunYourselfFits).
 // nil means a free answer (the judge scores it). The option texts go through
 // the same clean as the stored choice, so an exact match is meaningful.
 //
 // When the owner's choice is none of the options (an ask answered with
 // "Other"), it is nil too: an exact match could never agree.
-func backtestOptions(d *db.DB, p db.WatchmanPrecedent) ([]string, error) {
-	opts, err := fixedOptions(d, p)
-	if err != nil || slices.Contains(opts, p.Choice) {
-		return opts, err
+func backtestOptions(ctx context.Context, d *db.DB, p db.WatchmanPrecedent) ([]string, error) {
+	opts, err := fixedOptions(ctx, d, p)
+	if err != nil || !slices.Contains(opts, p.Choice) {
+		return nil, err
 	}
-	return nil, nil
+	return opts, nil
 }
 
-func fixedOptions(d *db.DB, p db.WatchmanPrecedent) ([]string, error) {
+func fixedOptions(ctx context.Context, d *db.DB, p db.WatchmanPrecedent) ([]string, error) {
 	switch p.Source {
 	case SourcePermission:
 		return []string{"allow", "deny"}, nil
@@ -434,12 +435,12 @@ func fixedOptions(d *db.DB, p db.WatchmanPrecedent) ([]string, error) {
 		}
 		return nil, nil
 	case SourceAsk:
-		return askOptions(d, p)
+		return askOptions(ctx, d, p)
 	}
 	return nil, nil
 }
 
-func askOptions(d *db.DB, p db.WatchmanPrecedent) ([]string, error) {
+func askOptions(ctx context.Context, d *db.DB, p db.WatchmanPrecedent) ([]string, error) {
 	id, err := strconv.ParseInt(p.SourceKey, 10, 64)
 	if err != nil {
 		return nil, nil //nolint:nilerr // not an ask id: score it as a free answer
@@ -471,6 +472,13 @@ func askOptions(d *db.DB, p db.WatchmanPrecedent) ([]string, error) {
 	out := make([]string, 0, len(q.Options))
 	for _, o := range q.Options {
 		out = append(out, clean(o.Label))
+	}
+	fits, err := RunYourselfFits(ctx, d, *a, payload)
+	if err != nil {
+		return nil, err
+	}
+	if fits {
+		out = WithRunYourself(out)
 	}
 	return out, nil
 }
@@ -600,10 +608,10 @@ func rowStatus(r db.WatchmanBacktestRow) string {
 	return BacktestWeak
 }
 
-// Verdict is the phase-1 exit (spec §9, ask #1422): go when at least 3
+// BacktestVerdict is the phase-1 exit (spec §9, ask #1422): go when at least 3
 // categories are strong and permission, design or scope is one of them,
 // else stop.
-func Verdict(rows []db.WatchmanBacktestRow) string {
+func BacktestVerdict(rows []db.WatchmanBacktestRow) string {
 	strong, key := 0, false
 	for _, r := range rows {
 		if r.Status != BacktestStrong {

@@ -1901,7 +1901,7 @@ CREATE TABLE IF NOT EXISTS "targets" (
     next_step_attempted_at TEXT NOT NULL DEFAULT '',
     project_id          INTEGER REFERENCES projects(id) ON DELETE CASCADE,
     status_actor        TEXT DEFAULT NULL
-                        CHECK(status_actor IS NULL OR status_actor IN ('agent','owner','system')), branch TEXT NOT NULL DEFAULT '', pr TEXT NOT NULL DEFAULT '', board_column_id INTEGER NULL REFERENCES workbench_board_columns(id) ON DELETE SET NULL, workbench_folder_id INTEGER REFERENCES workbench_folders(id) ON DELETE SET NULL, host TEXT NOT NULL DEFAULT '', origin_id INTEGER,
+                        CHECK(status_actor IS NULL OR status_actor IN ('agent','owner','system')), branch TEXT NOT NULL DEFAULT '', pr TEXT NOT NULL DEFAULT '', board_column_id INTEGER NULL REFERENCES workbench_board_columns(id) ON DELETE SET NULL, workbench_folder_id INTEGER REFERENCES workbench_folders(id) ON DELETE SET NULL, blocked_who TEXT NOT NULL DEFAULT '' CHECK (blocked_who IN ('','owner','task','outside')), blocked_on INTEGER, blocked_step TEXT NOT NULL DEFAULT '', blocked_why TEXT NOT NULL DEFAULT '', blocked_until TEXT, blocked_at TEXT, blocked_asked_at TEXT, needs_owner_at TEXT, needs_owner_text TEXT NOT NULL DEFAULT '', host TEXT NOT NULL DEFAULT '', origin_id INTEGER,
     CHECK(status != 'in_review' OR project_id IS NOT NULL)
 );
 CREATE TABLE IF NOT EXISTS "day_plan_items" (
@@ -2641,7 +2641,7 @@ CREATE TABLE IF NOT EXISTS "watchman_items" (
     fix_head      TEXT NOT NULL DEFAULT '',
     fix_requests  INTEGER NOT NULL DEFAULT 0,
     fix_requested_at TEXT,
-    workbench_folder_id INTEGER, owner_merge_since TEXT, owner_merge_card TEXT, owner_merge_ask TEXT CHECK (owner_merge_ask IN ('check', 'settle')), owner_merge_ask_at TEXT, feedback_device TEXT NOT NULL DEFAULT '', correction_problem TEXT NOT NULL DEFAULT '',  -- merge: the item's repository, read once at queue time (NULL = the home folder)
+    workbench_folder_id INTEGER, owner_merge_since TEXT, owner_merge_card TEXT, owner_merge_ask TEXT CHECK (owner_merge_ask IN ('check', 'settle')), owner_merge_ask_at TEXT, feedback_device TEXT NOT NULL DEFAULT '', correction_problem TEXT NOT NULL DEFAULT '', guard_key TEXT NOT NULL DEFAULT '', guard_text TEXT NOT NULL DEFAULT '', guard_branch TEXT NOT NULL DEFAULT '', pass_until TEXT, pass_used_at TEXT, pass_by TEXT NOT NULL DEFAULT '' CHECK (pass_by IN ('','watchman','owner')), merge_pr TEXT NOT NULL DEFAULT '', push_refs TEXT NOT NULL DEFAULT '', push_used_at TEXT, guard_task INTEGER, prompt_used_at TEXT,  -- merge: the item's repository, read once at queue time (NULL = the home folder)
     UNIQUE (ref_kind, ref_id, kind)
 );
 CREATE TABLE IF NOT EXISTS watchman_relevance (
@@ -3006,6 +3006,16 @@ CREATE TABLE IF NOT EXISTS notification_events (
   body       TEXT NOT NULL,
   deeplink   TEXT NOT NULL DEFAULT '',
   created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS watchman_lines (
+    id           INTEGER PRIMARY KEY AUTOINCREMENT,
+    session_id   INTEGER REFERENCES terminal_sessions(id) ON DELETE SET NULL,
+    target_id    INTEGER REFERENCES targets(id) ON DELETE CASCADE,
+    line         TEXT NOT NULL,
+    created_at   TEXT NOT NULL,
+    delivered_at TEXT,
+    delivery     TEXT NOT NULL DEFAULT '',
+    item_id      INTEGER
 );
 CREATE TABLE IF NOT EXISTS handback_log (
     id             INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -3601,6 +3611,9 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_automation_runs_queued_trigger ON automati
 CREATE INDEX IF NOT EXISTS idx_automation_runs_rerun_of ON automation_runs(rerun_of);
 CREATE INDEX IF NOT EXISTS idx_automation_runs_started_at ON automation_runs(started_at);
 CREATE INDEX IF NOT EXISTS idx_notification_events_created ON notification_events(created_at, key);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_watchman_items_guard_open ON watchman_items(session_id, guard_key)
+    WHERE kind = 'guard' AND state != 'done' AND guard_key != '';
+CREATE INDEX IF NOT EXISTS idx_watchman_items_guard_key ON watchman_items(session_id, guard_key);
 CREATE INDEX IF NOT EXISTS idx_handback_log_shipped_seq ON handback_log(shipped_seq);
 CREATE INDEX IF NOT EXISTS idx_handback_log_account ON handback_log(account_source, account_id);
 CREATE INDEX IF NOT EXISTS idx_handback_log_key ON handback_log(tbl, nkey, id);
@@ -4062,6 +4075,17 @@ WHEN NEW.status NOT IN ('queued','running','waiting')
 BEGIN
     DELETE FROM automation_run_replay WHERE run_id = NEW.id;
     UPDATE automation_runs SET resume_pending = 0 WHERE id = NEW.id AND resume_pending = 1;
+END;
+CREATE TRIGGER IF NOT EXISTS targets_clear_block AFTER UPDATE OF status ON targets
+WHEN OLD.status IS NOT NEW.status
+BEGIN
+    UPDATE targets SET blocked_who = '', blocked_on = NULL, blocked_step = '', blocked_why = '',
+        blocked_until = NULL, blocked_at = NULL, blocked_asked_at = NULL,
+        needs_owner_at = NULL, needs_owner_text = ''
+    WHERE id = NEW.id
+      AND (blocked_who != '' OR blocked_on IS NOT NULL OR blocked_step != '' OR blocked_why != ''
+           OR blocked_until IS NOT NULL OR blocked_at IS NOT NULL OR blocked_asked_at IS NOT NULL
+           OR needs_owner_at IS NOT NULL OR needs_owner_text != '');
 END;
 """#
 }
