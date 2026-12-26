@@ -25,6 +25,8 @@ type promptState struct {
 	// ownerReturnInPause: the owner's own submitting Return came during
 	// pendingReturn's pause; it sent the line, so no Return of ours follows.
 	ownerReturnInPause bool
+	// ownerSubmits counts the owner's submitting Returns of this run.
+	ownerSubmits int
 }
 
 // ownerInput feeds one chunk of the owner's typing (an attached client's
@@ -38,6 +40,7 @@ type promptState struct {
 func (p *promptState) ownerInput(b []byte, prof Profile) {
 	switch p.draft.feed(b, prof, p.dialog) {
 	case keySubmit:
+		p.ownerSubmits++
 		p.leftTyped = false
 		if p.pendingReturn {
 			p.ownerReturnInPause = true

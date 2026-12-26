@@ -15,7 +15,9 @@ import (
 // The first prompt a covered session starts with (terminal_sessions.held_prompt,
 // spec 2026-12-26-opencode-watchman-design §3): it is no launch argument, the
 // session host types it once the plugin has marked the run. Its writers:
-//   - the launch sets it (HoldPrompt); a Start fresh clears or replaces it;
+//   - the launch sets it (HoldPrompt), and takes it back when the host refuses
+//     it because the session already runs (TakeBackHeldPrompt); a Start fresh
+//     clears or replaces it;
 //   - the hook that reports the user's first prompt clears it (ReportHeldPrompt);
 //   - the host clears it only when it typed it without a mark into a session
 //     that is not covered (ClearTypedHeldPrompt).
@@ -38,6 +40,7 @@ type PluginRun struct {
 	Mark       string // hook_plugin_at; "" = the plugin has not reported
 	HeldPrompt string // "" = none
 	Covered    bool   // by an arming, the session's own or its target's
+	EventsLost bool   // the plugin lost OpenCode's events (EventsLost)
 }
 
 // MarkedSince reports whether the plugin reported in a run that began at from
@@ -57,34 +60,67 @@ func pluginRunOf(ctx context.Context, q interface {
 	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
 }, id int64) (PluginRun, error) {
 	var r PluginRun
+	var kind, issue string
 	err := q.QueryRowContext(ctx, `SELECT COALESCE(`+runStartExpr+`, ''), COALESCE(hook_plugin_at, ''), COALESCE(held_prompt, ''),
-			EXISTS (SELECT 1 FROM (`+armedSessionsFrom()+` AND ts.id = ?1))
+			kind, COALESCE(agent_watch_issue, ''), EXISTS (SELECT 1 FROM (`+armedSessionsFrom()+` AND ts.id = ?1))
 		FROM terminal_sessions WHERE id = ?1 AND `+NotDeletingSQL+` AND kind IN `+agentkind.SQLHookPlugins(), id).
-		Scan(&r.Start, &r.Mark, &r.HeldPrompt, &r.Covered)
+		Scan(&r.Start, &r.Mark, &r.HeldPrompt, &kind, &issue, &r.Covered)
 	if errors.Is(err, sql.ErrNoRows) {
 		return r, ErrTerminalSessionNotFound
 	}
 	if err != nil {
 		return r, fmt.Errorf("reading the plugin's run of terminal session %d: %w", id, err)
 	}
+	r.EventsLost = EventsLost(kind, issue)
 	return r, nil
 }
 
-// HoldPrompt stores text as the first prompt of session id. An error when no
-// row took it: the launch must then not go on without the prompt.
-func (db *DB) HoldPrompt(ctx context.Context, id int64, text string) error {
+// HoldPrompt stores text as the first prompt of session id and returns what the
+// row held before, "" for nothing: a launch refused because the session already
+// runs gives that back (TakeBackHeldPrompt). An error when no row took it: the
+// launch must then not go on without the prompt.
+func (db *DB) HoldPrompt(ctx context.Context, id int64, text string) (before string, err error) {
 	if text == "" {
-		return errors.New("an empty first prompt cannot be held")
+		return "", errors.New("an empty first prompt cannot be held")
 	}
-	res, err := db.ExecContext(ctx, `UPDATE terminal_sessions SET held_prompt = ?
-		WHERE id = ? AND `+NotDeletingSQL+` AND kind IN `+agentkind.SQLHookPlugins(), text, id)
+	err = db.WithTx(func(tx *sql.Tx) error {
+		r, err := pluginRunOf(ctx, tx, id)
+		if err != nil {
+			return err
+		}
+		before = r.HeldPrompt
+		_, err = tx.ExecContext(ctx, `UPDATE terminal_sessions SET held_prompt = ? WHERE id = ?`, text, id)
+		return err
+	})
 	if err != nil {
-		return fmt.Errorf("storing the first prompt of terminal session %d: %w", id, err)
+		return "", fmt.Errorf("storing the first prompt of terminal session %d: %w", id, err)
 	}
-	if n, err := res.RowsAffected(); err != nil || n == 0 {
-		return errors.Join(fmt.Errorf("storing the first prompt of terminal session %d: no such session", id), err)
+	return before, nil
+}
+
+// TakeBackHeldPrompt undoes HoldPrompt for a launch that did not run because the
+// session already does: while the row still holds text, it holds before again,
+// the prompt of the live run. taken false: it does not, and left is what it
+// holds instead: "" when text was sent or dropped meanwhile, else the text of
+// another launch.
+func (db *DB) TakeBackHeldPrompt(ctx context.Context, id int64, text, before string) (taken bool, left string, err error) {
+	err = db.WithTx(func(tx *sql.Tx) error {
+		r, err := pluginRunOf(ctx, tx, id)
+		if err != nil {
+			return err
+		}
+		if r.HeldPrompt != text {
+			left = r.HeldPrompt
+			return nil
+		}
+		taken = true
+		_, err = tx.ExecContext(ctx, `UPDATE terminal_sessions SET held_prompt = NULLIF(?, '') WHERE id = ?`, before, id)
+		return err
+	})
+	if err != nil {
+		return false, "", fmt.Errorf("taking the first prompt back from terminal session %d: %w", id, err)
 	}
-	return nil
+	return taken, left, nil
 }
 
 // ReportHeldPrompt is the plugin's report, at the time at, of a prompt of the
@@ -92,7 +128,7 @@ func (db *DB) HoldPrompt(ctx context.Context, id int64, text string) error {
 // own word that something was sent. It ends a held first prompt. The same
 // words: it was sent, and an open item that says otherwise closes. Other
 // words: it is dropped, and the item keeps the whole text for the owner. One
-// that starts with "/" ends without a word: a command reports its own text.
+// that starts with "/" was sent too: a command reports its own text.
 // Nothing for a hook of an earlier run or with no prompt held.
 func (db *DB) ReportHeldPrompt(id, workbenchID int64, sessionID, text string, at time.Time) error {
 	stamp := AgentStateStamp(at)
@@ -120,11 +156,11 @@ func (db *DB) ReportHeldPrompt(id, workbenchID int64, sessionID, text string, at
 			return err
 		}
 		switch {
-		case sameWords(held, text):
+		case held == "":
+			return nil
+		case sameWords(held, text), strings.HasPrefix(strings.TrimSpace(held), "/"):
 			_, err := tx.Exec(`UPDATE watchman_items SET owner_done_at = ? WHERE `+heldItemOpenSQL, wmTime(at), id)
 			return err
-		case held == "" || strings.HasPrefix(strings.TrimSpace(held), "/"):
-			return nil
 		}
 		return parkHeldPrompt(tx, id, held, heldOtherWordsWhy, at)
 	})

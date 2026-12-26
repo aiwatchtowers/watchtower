@@ -2,6 +2,7 @@ package sessionstart
 
 import (
 	"context"
+	"database/sql"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -114,7 +115,8 @@ func TestStart_HostWithoutPluginWatch(t *testing.T) {
 		{name: "a launch under an arming", setup: func(w *world, _, tid int64) { w.armTarget(tid) }, refused: true, held: true},
 		{name: "a Watchman start", ctx: WithWatchmanStart(context.Background()), refused: true},
 		{name: "a held row outside an arming", setup: func(w *world, row, _ int64) {
-			require.NoError(w.t, w.db.HoldPrompt(context.Background(), row, "earlier words"))
+			_, err := w.db.HoldPrompt(context.Background(), row, "earlier words")
+			require.NoError(w.t, err)
 		}, refused: true, held: true},
 		{name: "any other launch"},
 	} {
@@ -150,4 +152,150 @@ func TestStart_HostWithoutPluginWatch(t *testing.T) {
 			assert.Equal(t, prompt, w.heldPrompt(res.SessionID), "the next launch sends it")
 		})
 	}
+}
+
+// The owner's lines go with the first message: they wait on the row while it
+// does, and for the next session when it went nowhere. Never both, and never
+// neither.
+func TestLaunch_HeldPromptAndOwnerLines(t *testing.T) {
+	opencodetest.Guarded(t)
+	const did, earlier = "The owner did it: Sign in.", "earlier words"
+	type start struct {
+		w      *world
+		d      Deps
+		row    int64
+		prompt string // the whole first message
+	}
+	// races starts another client's run of the row right before ours is asked.
+	races := func(s *start, then func()) {
+		s.d.beforeHost = func(row int64) {
+			_, err := s.w.client().Launch(context.Background(), sessionhost.LaunchReq{
+				Row: row, Run: "desktop-run", Executable: "/bin/sh", Args: []string{"-c", "exec cat"},
+				Cwd: s.w.folder, Cols: 80, Rows: 24, Scope: sessionhost.Scope(s.w.dbPath),
+			})
+			assert.NoError(t, err)
+			assert.NoError(t, s.w.db.StartHookPluginRun(row, s.w.row(row).claudeID, time.Now().Add(-time.Second)))
+			assert.Equal(t, s.prompt, s.w.heldPrompt(row), "stored before the host is asked")
+			if then != nil {
+				then()
+			}
+		}
+	}
+	exec := func(w *world, sql string, args ...any) {
+		_, err := w.db.Exec(sql, args...)
+		assert.NoError(t, err)
+	}
+	for _, c := range []struct {
+		name     string
+		oldHost  bool
+		setup    func(s *start)
+		is       error
+		contains string
+		held     string // on the row after; "ours" = the whole message
+		waits    bool   // the line waits for the next session
+	}{
+		{name: "it runs", held: "ours"},
+		{name: "host outdated", oldHost: true, contains: "terminal host", held: "ours"},
+		{name: "the host refuses it", setup: func(s *start) {
+			s.d.beforeHost = func(int64) { assert.NoError(t, os.RemoveAll(s.w.folder)) }
+		}, contains: "did not launch", held: "ours"},
+		{name: "the run did not record itself", setup: func(s *start) {
+			s.d.LaunchWatch = time.Hour // ends with the run
+			s.w.setRefuseMark(true)
+		}, is: ErrRunNotMarked, held: "ours"},
+		{name: "already running", setup: func(s *start) { races(s, nil) }, is: ErrAlreadyLaunched, waits: true},
+		{name: "already running with a prompt of its own", setup: func(s *start) {
+			_, err := s.w.db.HoldPrompt(context.Background(), s.row, earlier)
+			require.NoError(t, err)
+			races(s, nil)
+		}, is: ErrAlreadyLaunched, held: earlier, waits: true},
+		{name: "already running and it was sent there", setup: func(s *start) {
+			races(s, func() {
+				assert.NoError(t, s.w.db.ReportHeldPrompt(s.row, s.w.wb, s.w.row(s.row).claudeID, s.prompt, time.Now()))
+			})
+		}, is: ErrAlreadyLaunched},
+		{name: "already running, another launch stored its own", setup: func(s *start) {
+			races(s, func() { exec(s.w, `UPDATE terminal_sessions SET held_prompt = ? WHERE id = ?`, earlier, s.row) })
+		}, is: ErrAlreadyLaunched, held: earlier, waits: true},
+		{name: "already running, not taken back", setup: func(s *start) {
+			races(s, func() {
+				exec(s.w, `CREATE TRIGGER full BEFORE UPDATE OF held_prompt ON terminal_sessions BEGIN SELECT RAISE(ABORT, 'disk is full'); END`)
+			})
+		}, is: ErrAlreadyLaunched, held: "ours"},
+		{name: "never stored", setup: func(s *start) {
+			exec(s.w, `CREATE TRIGGER full BEFORE UPDATE OF held_prompt ON terminal_sessions BEGIN SELECT RAISE(ABORT, 'disk is full'); END`)
+		}, contains: "disk is full", waits: true},
+		{name: "the row deleted meanwhile", setup: func(s *start) {
+			s.d.beforeHost = func(row int64) { exec(s.w, `DELETE FROM terminal_sessions WHERE id = ?`, row) }
+		}, contains: "was deleted before it started", held: "gone", waits: true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			w := newWorld(t)
+			if c.oldHost {
+				w = newWorldOn(t, func(w *world) sessionhost.Options { return sessionhost.Options{CodexWatch: w.codexWatch} })
+			}
+			s := &start{w: w, d: w.preparedDeps()}
+			tid := w.target("Ship it")
+			w.armTarget(tid)
+			res, err := Begin(context.Background(), s.d, handlers.StartRequest{Workbench: w.wb, Target: ptr(tid), Place: "folder"})
+			require.NoError(t, err)
+			s.row, s.prompt = res.SessionID, WorkOnPrompt(tid, false, true)+"\n\n"+did
+			require.NoError(t, w.db.WithTx(func(tx *sql.Tx) error { return w.db.AddWatchmanLineTx(tx, 0, tid, did, time.Now()) }))
+			if c.setup != nil {
+				c.setup(s)
+			}
+			err = Finish(context.Background(), s.d, s.row, "folder", "", false)
+			switch {
+			case c.is != nil:
+				require.ErrorIs(t, err, c.is)
+			case c.contains != "":
+				require.ErrorContains(t, err, c.contains)
+			default:
+				require.NoError(t, err)
+				w.launched(s.row)
+			}
+			switch c.held {
+			case "gone":
+			case "ours":
+				assert.Equal(t, s.prompt, w.heldPrompt(s.row))
+			default:
+				assert.Equal(t, c.held, w.heldPrompt(s.row))
+			}
+			var waits bool
+			var delivery string
+			require.NoError(t, w.db.QueryRow(`SELECT delivered_at IS NULL, delivery FROM watchman_lines`).Scan(&waits, &delivery))
+			assert.Equal(t, c.waits, waits)
+			if !c.waits {
+				assert.Equal(t, db.WatchmanLineOpened, delivery)
+			}
+		})
+	}
+}
+
+// A launcher that dies between storing the first message and ending its lines
+// leaves both: the lines are said again, never lost.
+func TestLaunch_DiesWithOwnerLinesStored(t *testing.T) {
+	opencodetest.Guarded(t)
+	w := newWorld(t)
+	d := w.preparedDeps()
+	tid := w.target("Ship it")
+	w.armTarget(tid)
+	const did = "The owner did it: Sign in."
+	require.NoError(t, w.db.WithTx(func(tx *sql.Tx) error { return w.db.AddWatchmanLineTx(tx, 0, tid, did, time.Now()) }))
+	res, err := Begin(context.Background(), d, handlers.StartRequest{Workbench: w.wb, Target: ptr(tid), Place: "folder"})
+	require.NoError(t, err)
+	looked := false
+	d.beforeHost = func(row int64) { // where it dies
+		looked = true
+		assert.Contains(t, w.heldPrompt(row), did)
+		later := time.Now().Add(db.WatchmanOpeningLostAfter + time.Minute)
+		lines, err := w.db.TakeTargetLines(context.Background(), tid, func(int64) bool { return false }, later)
+		assert.NoError(t, err)
+		if assert.Len(t, lines, 1) {
+			assert.Equal(t, "If you have not seen this yet: "+did, lines[0].Text())
+		}
+	}
+	require.NoError(t, Finish(context.Background(), d, res.SessionID, "folder", "", false))
+	require.True(t, looked)
+	w.launched(res.SessionID)
 }

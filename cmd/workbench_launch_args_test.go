@@ -320,6 +320,7 @@ func TestLaunchArgs_HoldPrompt(t *testing.T) {
 	_, err = database.DeleteWatchmanArming("session", row)
 	require.NoError(t, err)
 	hold(false)
-	require.NoError(t, database.HoldPrompt(t.Context(), row, "Fix the login"))
+	_, err = database.HoldPrompt(t.Context(), row, "Fix the login")
+	require.NoError(t, err)
 	hold(true)
 }
