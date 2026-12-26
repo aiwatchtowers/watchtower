@@ -187,7 +187,12 @@ whole (`sessionfeed.TypedByOthers`): such a line is pasted beside the owner's
 draft. A launch prompt (`-p`) is logged like a typed one, so the first prompt of
 a session that another session or an automation started is left out
 (`Row.Briefed`); once that parent session or run is deleted its row no longer
-says so, and the brief counts. The readers of the other agents do neither check.
+says so, and the brief counts. The rule goes by the row, not by what was sent:
+when such a session's current conversation got no brief (after Start fresh, a
+start without one, a brief that never arrived), the owner's own first prompt is
+left out instead, and the title waits for the second. That is the safe side, as
+in SDEC-01: an agent's words never name a session as the owner's. The readers of
+the other agents do neither check.
 It never runs an export. With no log, no owner text yet, an unreadable log or one over
 80 MiB there is no title and no error shown. The Desktop asks once the plugin
 reported a turn (`TerminalCenter.mayHaveOwnerText`), as for the other agents:

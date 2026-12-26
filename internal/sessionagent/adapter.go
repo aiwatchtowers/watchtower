@@ -118,7 +118,8 @@ type Row struct {
 	// agent that writes its chat there keeps it; "" when the caller has none.
 	Dir string
 	// Briefed: another session or an automation started the row, so the
-	// prompt it was launched with is not the owner's.
+	// first prompt of its conversation is not taken for the owner's, even
+	// when no brief was sent. Only OpenCode's title reader looks at it.
 	Briefed bool
 }
 
