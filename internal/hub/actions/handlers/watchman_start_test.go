@@ -38,7 +38,7 @@ func (p *rowPort) Start(ctx context.Context, r StartRequest) (StartResult, error
 	if r.Target != nil {
 		target = *r.Target
 	}
-	res, err := p.db.Exec(`INSERT INTO terminal_sessions (project_id, target_id, kind, title, folder_path, claude_session_id)
+	res, err := p.db.Exec(`INSERT INTO terminal_sessions (project_id, target_id, kind, title, folder_path, agent_session_id)
 		VALUES (?, ?, 'claude', 'New session', ?, ?)`, r.Workbench, target, p.folder, "sid-started-"+strconv.Itoa(len(p.ids)))
 	if err != nil {
 		return StartResult{}, err

@@ -15,6 +15,8 @@ final class WatchmanStartHub {
     nonisolated static let untargeted = StartSubject.untargeted(workbenchID: DemoSeed.acmeID)
     /// The session the tower starts.
     nonisolated static let sessionID: Int64 = 500
+    /// The agents of the sessions the tests start: ones Watchman can take.
+    nonisolated static let agents: [Int64: TerminalSessionState.Agent] = [sessionID: .claudeCode, 501: .claudeCode]
 
     nonisolated static let params = WatchmanStartParams(
         workbenchID: DemoSeed.acmeID, brief: "Start with the header row", goal: "The board exports as CSV",
@@ -171,7 +173,7 @@ final class WatchmanStartHub {
         let pending = try store.pendingActions()
         let kinds = WatchmanSessionViewModel.kinds
         center.receive(.init(
-            records: records, rows: pending.filter { kinds.contains($0.action.kind) },
+            records: records, agents: Self.agents, rows: pending.filter { kinds.contains($0.action.kind) },
             starts: pending.filter { $0.action.kind == .watchmanStart }))
     }
 
