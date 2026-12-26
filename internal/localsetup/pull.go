@@ -359,6 +359,7 @@ func (w *pullWorker) start(ctx context.Context) {
 	s := &pullStream{cancel: cancel, lines: make(chan ollama.PullProgress), ended: make(chan error, 1)}
 	pull, tag := w.Pull, w.st.Model
 	go func() {
+		defer cancel()
 		s.ended <- pull(ctx, tag, func(line ollama.PullProgress) {
 			select {
 			case s.lines <- line:
