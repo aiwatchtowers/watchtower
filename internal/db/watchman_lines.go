@@ -305,30 +305,28 @@ var watchmanLineCols = `id, COALESCE(session_id, 0), COALESCE(target_id, 0), lin
 
 func scanWatchmanLines(rows *sql.Rows) (lines []WatchmanLine, err error) {
 	defer rows.Close()
-	fail := func(err error) ([]WatchmanLine, error) {
-		return nil, fmt.Errorf("reading the lines for the agents: %w", err)
-	}
+	fail := func(err error) error { return fmt.Errorf("reading the lines for the agents: %w", err) }
 	for rows.Next() {
 		var l WatchmanLine
 		var created string
 		var marked sql.NullString
 		if err := rows.Scan(&l.ID, &l.SessionID, &l.TargetID, &l.Line, &created, &marked, &l.mark, &l.Over, &l.ItemID); err != nil {
-			return fail(err)
+			return nil, fail(err)
 		}
 		if l.CreatedAt, err = time.Parse(time.RFC3339, created); err != nil {
-			return fail(err)
+			return nil, fail(err)
 		}
 		if marked.Valid {
 			at, err := time.Parse(time.RFC3339, marked.String)
 			if err != nil {
-				return fail(err)
+				return nil, fail(err)
 			}
 			l.MarkedAt = &at
 		}
 		lines = append(lines, l)
 	}
 	if err := rows.Err(); err != nil {
-		return fail(err)
+		return nil, fail(err)
 	}
 	return lines, nil
 }
