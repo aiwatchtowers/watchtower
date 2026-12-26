@@ -21,8 +21,9 @@ struct PhoneChatStyle: ChatUIStyle {
         AnyView(
             Text(title)
                 .font(TypeScale.pill)
-                .foregroundStyle(.secondary)
                 .lineLimit(1)
+                // After the line limit, on the view: `Text`'s own `.secondary` would dim the owner bubble's white.
+                .foregroundStyle(.secondary)
                 .padding(.horizontal, Spacing.regular)
                 .padding(.vertical, Spacing.small)
                 .background(Fill.card, in: Capsule())
@@ -52,6 +53,72 @@ struct PhoneChatStyle: ChatUIStyle {
             .padding(.vertical, Spacing.small)
             .background(Fill.card, in: Capsule())
         )
+    }
+}
+
+/// The rows of a messenger: the owner's words in an accent bubble on the right, the tower's in a grey one on the left.
+extension PhoneChatStyle {
+    /// Three white levels: the bubble's chips and files ask for `.secondary`, which stays white on the accent.
+    func ownerBubble(_ content: AnyView) -> AnyView {
+        AnyView(
+            Self.bubble(content.foregroundStyle(.white, .white, .white).tint(.white), fill: ChatBubble.fill(.owner) ?? .accentColor)
+                .padding(.leading, Spacing.hero)
+        )
+    }
+
+    func replyBubble(_ content: AnyView) -> AnyView {
+        AnyView(Self.bubble(HuggingWidth { content }, fill: Fill.rest).padding(.trailing, Spacing.hero))
+    }
+
+    private static func bubble(_ content: some View, fill: Color) -> some View {
+        content
+            .padding(.horizontal, Spacing.medium)
+            .padding(.vertical, Spacing.regular)
+            .background(fill, in: RoundedRectangle(cornerRadius: Radius.bubble, style: .continuous))
+    }
+
+    /// What the tower did is a quiet line over its answer.
+    var stepsFirst: Bool { true }
+
+    /// The error's words and buttons without a card of their own: the reply's bubble is around them.
+    func errorCard(_ content: ChatErrorCardContent) -> AnyView? {
+        AnyView(VStack(alignment: .leading, spacing: Spacing.small) {
+            Label(content.message, systemImage: "exclamationmark.triangle")
+                .font(.callout)
+                .foregroundStyle(PhoneTone.red.color)
+            if let detail = content.detail {
+                Text(detail).font(.caption).foregroundStyle(PhoneTone.secondary.color).textSelection(.enabled)
+            }
+            HStack(spacing: Spacing.regular) {
+                if let retry = content.retry {
+                    secondaryButton("Retry", action: retry).accessibilityIdentifier("chat.error.retry")
+                }
+                if let continueStopped = content.continueStopped {
+                    secondaryButton("Continue", action: continueStopped)
+                }
+                if let reviewActions = content.reviewActions {
+                    secondaryButton("Review actions", action: reviewActions)
+                }
+            }
+        })
+    }
+}
+
+/// Its content at the width it needs, at most the offered one: an answer's text fills any width it is given
+/// (`MarkdownRuns`), a bubble hugs a short one. A wide table or code line gets the offered width and scrolls in it.
+private struct HuggingWidth: Layout {
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        guard let content = subviews.first else { return .zero }
+        return content.sizeThatFits(ProposedViewSize(width: width(of: content, in: proposal.width), height: nil))
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        subviews.first?.place(at: bounds.origin, proposal: ProposedViewSize(width: bounds.width, height: nil))
+    }
+
+    private func width(of content: LayoutSubview, in offered: CGFloat?) -> CGFloat {
+        let needed = content.sizeThatFits(.unspecified).width
+        return offered.map { min(needed, $0) } ?? needed
     }
 }
 

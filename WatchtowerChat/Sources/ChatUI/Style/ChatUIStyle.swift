@@ -17,6 +17,8 @@ public protocol ChatUIStyle {
     func questionOtherField(text: Binding<String>, placeholder: String, onSubmit: (() -> Void)?) -> AnyView
     /// The owner's bubble around its content.
     func ownerBubble(_ content: AnyView) -> AnyView
+    /// A reply's text or error around its content (the phone's grey bubble). The default draws the content as it is.
+    func replyBubble(_ content: AnyView) -> AnyView
     /// A row's Copy.
     func copyButton(_ action: @escaping () -> Void) -> AnyView
     /// A row's actions show only while the pointer is over it (and on the last row).
@@ -148,6 +150,8 @@ extension ChatUIStyle {
                 .background(Fill.selected, in: RoundedRectangle(cornerRadius: Radius.bubble))
         )
     }
+
+    public func replyBubble(_ content: AnyView) -> AnyView { content }
 
     public func copyButton(_ action: @escaping () -> Void) -> AnyView {
         secondaryButton(ChatMessageRow.copyLabel, action: action)
