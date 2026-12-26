@@ -385,13 +385,14 @@ func TestCheckLocal_ServerGoneIsNoFailedLoad(t *testing.T) {
 			require.False(t, st.Reachable)
 		})
 	}
-	for _, code := range []int{http.StatusNotFound, http.StatusServiceUnavailable} {
+	for _, code := range []int{http.StatusFound, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound,
+		http.StatusTooManyRequests, http.StatusServiceUnavailable} {
 		t.Run(http.StatusText(code), func(t *testing.T) {
 			f := newFakeOllama()
 			f.status["/api/generate"] = code
 			st, err := CheckLocal(context.Background(), f.start(t), "acme")
 			require.Error(t, err)
-			require.False(t, st.Reachable, "the server is overloaded, or the model was removed")
+			require.False(t, st.Reachable, "the server did not try, or the model was removed")
 		})
 	}
 }

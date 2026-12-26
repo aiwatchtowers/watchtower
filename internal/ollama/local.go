@@ -200,11 +200,20 @@ func (a nativeAPI) checkLocal(ctx context.Context, model string) (State, error) 
 }
 
 // refusedLoad reports whether err is the server's own word that it cannot load
-// the model. One that is gone, has too many requests (503) or lost the model
-// meanwhile (404) says nothing about that.
+// the model. One that is gone, sends the caller elsewhere (3xx), does not let it
+// in (401, 403), has too many requests (429, 503) or lost the model meanwhile
+// (404) says nothing about that.
 func refusedLoad(err error) bool {
 	var answer *statusError
-	return errors.As(err, &answer) && answer.code != http.StatusServiceUnavailable && answer.code != http.StatusNotFound
+	if !errors.As(err, &answer) {
+		return false
+	}
+	switch answer.code {
+	case http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound,
+		http.StatusTooManyRequests, http.StatusServiceUnavailable:
+		return false
+	}
+	return answer.code >= http.StatusBadRequest
 }
 
 // statusError is an answer with a status other than 200.
