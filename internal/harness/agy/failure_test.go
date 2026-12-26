@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -13,6 +14,7 @@ import (
 	"watchtower/internal/ai"
 	"watchtower/internal/harness/acpkit"
 	"watchtower/internal/harness/acpkit/acpkittest"
+	"watchtower/internal/logredact"
 	"watchtower/internal/providers"
 )
 
@@ -127,5 +129,68 @@ func TestAgyClassifyFailure(t *testing.T) {
 		assert.Equal(t, providers.Failure{}, classifyFailure(nil, model))
 		typed := &providers.Failure{Provider: "agy", Category: providers.Auth}
 		assert.Equal(t, *typed, classifyFailure(fmt.Errorf("chat: %w", typed), model))
+	})
+}
+
+// The words of an error's data reach the owner behind the message.
+func TestAgyOwnerTextKeepsErrorData(t *testing.T) {
+	owner := func(t *testing.T, err error) string {
+		t.Helper()
+		f := classifyFailure(err, "")
+		full := logredact.Full(&f)
+		require.Contains(t, full, "Antigravity CLI said: ")
+		assert.NotContains(t, f.Error(), "owner words", "a log has the fingerprint only")
+		_, said, _ := strings.Cut(full, "Antigravity CLI said: ")
+		return said
+	}
+	internal := func(data string) error {
+		return &acpkit.RPCError{Code: -32603, Message: "Internal error", Data: json.RawMessage(data)}
+	}
+	plain := owner(t, internal(""))
+
+	t.Run("string and object", func(t *testing.T) {
+		assert.Equal(t, plain+": owner words", owner(t, internal(`"owner words"`)))
+		assert.Equal(t, plain+": owner words", owner(t, internal(`{"message":"owner words"}`)))
+	})
+	t.Run("not repeated", func(t *testing.T) {
+		assert.Equal(t, plain, owner(t, internal(`"Internal error"`)))
+		assert.Equal(t, plain, owner(t, internal(`{"message":" Internal error "}`)))
+	})
+	t.Run("no words", func(t *testing.T) {
+		for _, data := range []string{"null", `""`, "7", `{"request":"owner words"}`} {
+			assert.Equal(t, plain, owner(t, internal(data)), data)
+		}
+	})
+	t.Run("long data is cut", func(t *testing.T) {
+		said := owner(t, internal(`"`+strings.Repeat("я", 2*maxDataText)+`"`))
+		assert.Equal(t, plain+": "+strings.Repeat("я", maxDataText)+"…", said)
+	})
+	t.Run("secret shapes", func(t *testing.T) {
+		for _, secret := range []string{
+			"AIzaSyMadeUpKey0123456789", "ya29.a0MadeUpAccessToken", "1//0gMadeUpRefreshToken",
+			"eyJhbGciOiJub25lIn0.eyJ4IjoxfQ.sig",
+		} {
+			said := owner(t, internal(`"owner words `+secret+` end"`))
+			assert.NotContains(t, said, secret)
+			assert.Contains(t, said, "[redacted] end")
+		}
+		said := owner(t, internal(`"api_key=madeup123 Authorization: Bearer madeup456"`))
+		assert.NotContains(t, said, "madeup")
+	})
+	t.Run("a secret the agent was given", func(t *testing.T) {
+		const secret = "made-up-given-secret"
+		conn, err := acpkit.Start(t.Context(), acpkit.Spec{
+			Argv: acpkittest.Command(t, "ok"), Dir: t.TempDir(), Secrets: []string{secret},
+		})
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = conn.Close() })
+		session, err := conn.NewSession(t.Context(), "/", nil, nil)
+		require.NoError(t, err)
+		_, err = session.Prompt(t.Context(), []acpkit.ContentBlock{{Text: `error {"code":-32603,"message":"Internal error","data":"owner words ` +
+			secret + `"}`}}, make(chan ai.StreamChunk, 16))
+		require.Error(t, err)
+		said := owner(t, err)
+		assert.NotContains(t, said, secret)
+		assert.Contains(t, said, "owner words")
 	})
 }

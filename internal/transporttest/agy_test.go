@@ -16,12 +16,13 @@ import (
 //
 // Its unsupported cells: no PDF, web search or read folder (agy's llm_caps),
 // no Quick Connections (the tool guard allows the watchtower server alone), no
-// turn cap yet (TurnCap "none"), and no plan numbers, so no Caps.Quota.
+// turn cap yet (TurnCap "none"), and no Caps.Quota: no quota refusal has been
+// captured.
 var agyAdapter = &Adapter{
 	Name:     "agy",
 	Provider: "agy",
-	// A spent limit is typed as a quota, with no plan numbers to read a
-	// reset time from (harness/agy/failure.go).
+	// A spent limit is typed as a quota (harness/agy/failure.go). No quota
+	// refusal has been captured, so no plan numbers or reset time are known.
 	QuotaWithoutPlan: true,
 	Caps: Caps{Tools: "watchtower", ToolEvents: true, TextStream: "token", Usage: "split",
 		Images: true, ReadFolder: "none", TurnCap: "none", Interrupt: "in_turn", WarmSession: true, ChildProcess: true},

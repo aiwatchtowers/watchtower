@@ -48,7 +48,8 @@ func (module) Info() harness.Info {
 
 // llmCaps are the transport's capabilities. No ChatGate: agy reads its tools'
 // descriptions unasked, so the owner cannot be asked about every call
-// (toolGuard). No Quota: agy's refusals carry no plan numbers.
+// (toolGuard). No Quota: no quota refusal has been captured, so no plan numbers
+// are known.
 var llmCaps = caps.Capabilities{
 	Tools: caps.ToolsWatchtower, ToolEvents: true, TextStream: "token", Usage: "split", Images: true,
 	ReadFolder: caps.ReadFolderNone, TurnCap: "none", Interrupt: "in_turn", WarmSession: true, Connect: caps.ConnectNone,

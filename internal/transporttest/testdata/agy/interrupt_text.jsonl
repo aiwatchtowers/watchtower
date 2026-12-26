@@ -1,6 +1,7 @@
 # synthetic: the message shapes are those of the 1.5.30 captures (internal/harness/agy/testdata/l0), the texts and the model are made up
 # beyond the captures: the model option of session/new also lists the suite's model, and the set_config_option answers are made up (every option again, with the value set)
 # beyond the captures: no capture has a session/cancel; its answer, stopReason cancelled, is made up
+# the fake stays until the backend closes it: the chat keeps the process warm after a cancel
 #! argv-has acp --gemini-dir .local/share/watchtower/.agy-home/
 #! argv-has --app-data-dir data
 #! stdin-has "initialize"
@@ -17,3 +18,4 @@
 {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"00000000-0000-4000-8000-000000000001","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"First message."},"messageId":"step-1"}}}
 #! stdin-has session/cancel
 {"jsonrpc":"2.0","result":{"stopReason":"cancelled","usage":{"inputTokens":7,"outputTokens":20,"cachedReadTokens":1000,"cachedWriteTokens":0,"thoughtTokens":5,"totalTokens":1027}},"id":5}
+#! hang

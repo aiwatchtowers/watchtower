@@ -42,14 +42,14 @@ const noSessionRow = "the module has no session row in the transport suite until
 
 // unsupported are the conformance cells agy cannot pass, with why.
 var unsupported = map[string]string{
-	"llm/batch/fail-quota":                  "agy's refusals carry no plan numbers (no quota capability)",
-	"llm/chat/fail-quota":                   "agy's refusals carry no plan numbers (no quota capability)",
+	"llm/batch/fail-quota":                  "no quota refusal of agy has been captured, so no plan numbers are known (no quota capability)",
+	"llm/chat/fail-quota":                   "no quota refusal of agy has been captured, so no plan numbers are known (no quota capability)",
 	"llm/chat/pdf":                          "the agy chat takes no PDF attachment (no pdfs capability)",
 	"llm/chat/quick-connection-tool":        "the tool guard allows the watchtower server alone, so quick connections are not mounted (no quick_connections capability)",
 	"llm/chat/web-search":                   "Watchtower's transport gives agy no web search (no web_search capability)",
-	"llm/stream/fail-quota":                 "agy's refusals carry no plan numbers (no quota capability)",
+	"llm/stream/fail-quota":                 "no quota refusal of agy has been captured, so no plan numbers are known (no quota capability)",
 	"llm/stream/quick-connection-tool":      "the tool guard allows the watchtower server alone, so quick connections are not mounted (no quick_connections capability)",
-	"llm/stream/read-folder":                "a one-shot call reads no folder (no read_folder capability)",
+	"llm/stream/read-folder":                "the read-folder client is not built, as reads cannot yet be bounded to a folder (plan L2 step 1b), so a run that needs it is refused before the start (no read_folder capability)",
 	"llm/stream/turn-cap-parallel":          "the module has no turn limit yet (no turn_cap capability)",
 	"llm/stream/turn-cap-sequential":        "the module has no turn limit yet (no turn_cap capability)",
 	"llm/stream/turn-cap-text":              "the module has no turn limit yet (no turn_cap capability)",

@@ -1,5 +1,6 @@
 # synthetic: the message shapes are those of the 1.5.30 captures (internal/harness/agy/testdata/l0), the texts and the model are made up
 # beyond the captures: the model option of session/new also lists the suite's model, and the set_config_option answers are made up (every option again, with the value set)
+# beyond the captures: no capture has two answers without a tool between them
 #! argv-has acp --gemini-dir .local/share/watchtower/.agy-home/
 #! argv-has --app-data-dir data
 #! stdin-has "initialize"
@@ -14,7 +15,7 @@
 {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"00000000-0000-4000-8000-000000000001","update":{"sessionUpdate":"usage_update","used":0,"size":1048576}}}
 {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"00000000-0000-4000-8000-000000000001","update":{"sessionUpdate":"session_info_update","title":"A title"}}}
 {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"00000000-0000-4000-8000-000000000001","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"First message."},"messageId":"step-1"}}}
-{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"00000000-0000-4000-8000-000000000001","update":{"sessionUpdate":"usage_update","used":1027,"size":1048576,"_meta":{"antigravity":{"turnUsage":{"inputTokens":5,"outputTokens":8,"cachedReadTokens":400,"cachedWriteTokens":0,"thoughtTokens":2,"totalTokens":413}}}}}}
+{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"00000000-0000-4000-8000-000000000001","update":{"sessionUpdate":"usage_update","used":413,"size":1048576,"_meta":{"antigravity":{"turnUsage":{"inputTokens":5,"outputTokens":8,"cachedReadTokens":400,"cachedWriteTokens":0,"thoughtTokens":2,"totalTokens":413}}}}}}
 {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"00000000-0000-4000-8000-000000000001","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Second message."},"messageId":"step-3"}}}
-{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"00000000-0000-4000-8000-000000000001","update":{"sessionUpdate":"usage_update","used":1027,"size":1048576,"_meta":{"antigravity":{"turnUsage":{"inputTokens":7,"outputTokens":20,"cachedReadTokens":1000,"cachedWriteTokens":0,"thoughtTokens":5,"totalTokens":1027}}}}}}
+{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"00000000-0000-4000-8000-000000000001","update":{"sessionUpdate":"usage_update","used":614,"size":1048576,"_meta":{"antigravity":{"turnUsage":{"inputTokens":7,"outputTokens":20,"cachedReadTokens":1000,"cachedWriteTokens":0,"thoughtTokens":5,"totalTokens":1027}}}}}}
 {"jsonrpc":"2.0","result":{"stopReason":"end_turn","usage":{"inputTokens":7,"outputTokens":20,"cachedReadTokens":1000,"cachedWriteTokens":0,"thoughtTokens":5,"totalTokens":1027}},"id":5}

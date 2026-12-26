@@ -58,7 +58,7 @@ failure/rate-limit pass
 llm/batch/fail-auth pass
 llm/batch/fail-model pass
 llm/batch/fail-overload pass
-llm/batch/fail-quota unsupported: agy's refusals carry no plan numbers (no quota capability)
+llm/batch/fail-quota unsupported: no quota refusal of agy has been captured, so no plan numbers are known (no quota capability)
 llm/batch/fail-rate-limit pass
 llm/batch/no-completion pass
 llm/batch/oversized-line pass
@@ -68,7 +68,7 @@ llm/batch/usage-cache pass
 llm/chat/fail-auth pass
 llm/chat/fail-model pass
 llm/chat/fail-overload pass
-llm/chat/fail-quota unsupported: agy's refusals carry no plan numbers (no quota capability)
+llm/chat/fail-quota unsupported: no quota refusal of agy has been captured, so no plan numbers are known (no quota capability)
 llm/chat/fail-rate-limit pass
 llm/chat/image pass
 llm/chat/interrupt-text pass
@@ -88,13 +88,13 @@ llm/chat/web-search unsupported: Watchtower's transport gives agy no web search 
 llm/stream/fail-auth pass
 llm/stream/fail-model pass
 llm/stream/fail-overload pass
-llm/stream/fail-quota unsupported: agy's refusals carry no plan numbers (no quota capability)
+llm/stream/fail-quota unsupported: no quota refusal of agy has been captured, so no plan numbers are known (no quota capability)
 llm/stream/fail-rate-limit pass
 llm/stream/no-completion pass
 llm/stream/oversized-line pass
 llm/stream/plain-answer pass
 llm/stream/quick-connection-tool unsupported: the tool guard allows the watchtower server alone, so quick connections are not mounted (no quick_connections capability)
-llm/stream/read-folder unsupported: a one-shot call reads no folder (no read_folder capability)
+llm/stream/read-folder unsupported: the read-folder client is not built, as reads cannot yet be bounded to a folder (plan L2 step 1b), so a run that needs it is refused before the start (no read_folder capability)
 llm/stream/timeout-kill pass
 llm/stream/tool-failed pass
 llm/stream/tool-ok pass
