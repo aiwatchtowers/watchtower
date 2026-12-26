@@ -44,7 +44,11 @@ extension DemoSeed {
             return [
                 try CloudRecordFactory.record(for: heartbeat, modifiedAt: now),
                 try keyboxRecord(for: grant, modifiedAt: now),
-                try record(kind: .orchestratorSetup, id: acmeID, json: setup(chosen: chosen), modifiedAt: now)
+                try record(kind: .orchestratorSetup, id: acmeID, json: setup(chosen: chosen), modifiedAt: now),
+                // The started session as the tower publishes it: it runs without Watchman.
+                try record(
+                    kind: .watchmanSession, id: sessionID,
+                    json: ["session_id": sessionID, "target_id": targetID, "armed": false], modifiedAt: now)
             ]
         }
 

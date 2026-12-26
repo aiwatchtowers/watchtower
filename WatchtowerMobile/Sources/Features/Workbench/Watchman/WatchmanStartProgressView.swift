@@ -276,6 +276,14 @@ struct WatchmanStartProgress: Equatable {
         return ordinary.failure != nil || ordinary.isEnded || ordinary.openSessionID != nil
     }
 
+    /// The tower restarted before it told how the start ended: the detail is the bad news itself (Q, R).
+    var tellsOfARestart: Bool {
+        switch phase {
+        case .notConfirmed, .mayHaveStarted: true
+        default: false
+        }
+    }
+
     /// The line under the steps.
     var detail: String? {
         switch phase {
@@ -345,7 +353,10 @@ struct WatchmanStartSteps: View {
             }
             .card()
             if let detail = progress.detail {
-                Text(detail).font(TypeScale.meta).foregroundStyle(.secondary).padding(.horizontal, Spacing.small)
+                Text(detail)
+                    .font(TypeScale.meta)
+                    .foregroundStyle(progress.tellsOfARestart ? PhoneTone.red.color : PhoneTone.secondary.color)
+                    .padding(.horizontal, Spacing.small)
             }
             if progress.needsOwner { saved }
         }

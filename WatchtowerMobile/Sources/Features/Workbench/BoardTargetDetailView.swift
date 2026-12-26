@@ -128,7 +128,7 @@ struct BoardTargetDetailView: View {
     }
 
     @ViewBuilder private var startButtons: some View {
-        Button("Work on it in a session") { starting = StartingRunner(runner: .me) }.buttonStyle(ProminentActionStyle())
+        Button("Work on it in a session") { starting = StartingRunner(runner: .me) }.buttonStyle(SecondaryActionStyle())
         WatchmanActionButton(title: WatchmanPhoneText.watchmanAccessibility) { starting = StartingRunner(runner: .watchman) }
     }
 

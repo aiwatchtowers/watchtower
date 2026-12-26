@@ -85,6 +85,34 @@ struct WatchmanMergeChoice: View {
     }
 }
 
+/// The same question outside a `Form` (mockup I): every answer in its own row, none ticked until the owner picks.
+struct WatchmanMergeRows: View {
+    let form: WatchmanGoalForm
+
+    var body: some View {
+        VStack(spacing: 0) {
+            ForEach(WatchmanAutoMerge.allCases, id: \.self) { choice in
+                let isPicked = form.mergePick == choice
+                if choice != WatchmanAutoMerge.allCases.first { Divider() }
+                Button { form.mergePick = choice } label: {
+                    HStack(spacing: Spacing.regular) {
+                        Text(WatchmanText.mergingChoice(choice))
+                            .foregroundStyle(.primary)
+                            .multilineTextAlignment(.leading)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        if isPicked { Image(systemName: "checkmark").foregroundStyle(PhoneTone.purple.color) }
+                    }
+                    .frame(minHeight: PhoneMetrics.minTouch)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityAddTraits(isPicked ? .isSelected : [])
+            }
+        }
+        .disabled(form.isReadOnly)
+    }
+}
+
 // MARK: - The start sheet
 
 /// "Who runs it" (mockup F): the owner or Watchman, with its shield. Watchman is off while something blocks it.
@@ -172,11 +200,14 @@ struct WatchmanStartFields: View {
         if let refusal = model.refusal { problem(refusal) }
         if model.isReached { note(WatchmanPhoneText.reachedGoal) }
         if offersDraft(form) {
+            let isOff = form.draft == .running || (model.targetID == nil && isBlank(task))
             Button { model.draftTapped(text: task) } label: {
-                Label(WatchmanPhoneText.draftGoal, systemImage: "sparkles").frame(maxWidth: .infinity)
+                Label(WatchmanPhoneText.draftGoal, systemImage: WatchmanShield.symbol)
+                    .foregroundStyle(isOff ? PhoneTone.secondary.color : PhoneTone.purple.color)
+                    .frame(maxWidth: .infinity)
             }
             .buttonStyle(SecondaryActionStyle())
-            .disabled(form.draft == .running || (model.targetID == nil && isBlank(task)))
+            .disabled(isOff)
             .accessibilityIdentifier("start.draft")
         }
         if let saved = form.savedElsewhere {
@@ -234,7 +265,7 @@ struct WatchmanStartFields: View {
     private func choices(_ form: WatchmanGoalForm) -> some View {
         if form.asksMerging {
             SheetField(label: WatchmanText.mergingQuestion) {
-                WatchmanMergeChoice(form: form).pickerStyle(.menu).frame(maxWidth: .infinity, alignment: .leading)
+                WatchmanMergeRows(form: form)
             }
         } else if let line = form.mergingLine {
             note(line)

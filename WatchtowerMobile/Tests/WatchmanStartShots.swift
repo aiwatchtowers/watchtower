@@ -52,12 +52,14 @@ extension ScreenshotTourTests {
         let dir = URL(fileURLWithPath: path, isDirectory: true)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
 
-        func shoot(_ name: String, _ root: AppRoot, target: Int64? = Seed.targetID, _ runner: SessionRunner = .watchman) async throws {
+        func shoot(
+            _ name: String, _ root: AppRoot, target: Int64? = Seed.targetID, _ runner: SessionRunner = .watchman, atEnd: Bool = false
+        ) async throws {
             let target = root.env.workbenchReplica.snapshot.targets.first { $0.id == target }
             try await ScreenshotHost(directory: dir, env: root.env, linking: root.linking).capture(
                 name, Color(.systemGroupedBackground).ignoresSafeArea().sheet(isPresented: .constant(true)) {
                     StartSessionSheet(workbenchID: DemoSeed.acmeID, target: target, fixed: target != nil, runner: runner) { _ in }
-                }, settle: .milliseconds(1_800))
+                }, settle: .milliseconds(1_800), startsAtEnd: atEnd)
         }
         func load(_ root: AppRoot, _ stage: Seed.Stage, target: Int64? = Seed.targetID) async throws {
             let env = root.env
@@ -82,7 +84,7 @@ extension ScreenshotTourTests {
         tower.cancel()
         let unset = try await startEnv(chosen: false)
         tower = answeringDrafts(unset.env, reached: false)
-        try await shoot("watchman-start-I-choices", unset)
+        try await shoot("watchman-start-I-choices", unset, atEnd: true)
         tower.cancel()
         try await shoot("watchman-start-M-grant", try await startEnv(permissions: false))
         try await shoot("watchman-start-M-old-tower", try await startEnv(capable: false))
