@@ -1,4 +1,4 @@
-# Watchman on the iPhone: design (target #3675), v1
+# Watchman on the iPhone: design (target #3675), v2
 
 **View:** https://claude.ai/artifact/5d94qfwuGMNoDUyQ5muhAL (add `#light` or `#dark` to fix the theme), or open
 `index.html` here. Renders: `phone-watchman-dark.png`, `phone-watchman-light.png`. All data is made up.
@@ -31,6 +31,10 @@
 | Mac asleep or closed (K) | "Sent — waits for your Mac". It starts on wake; a request that is too old is refused, not started late. |
 | Session started, hand-over failed (L) | The session and the typed goal are kept. Try again repeats only the hand-over. |
 | Phone has no right to hand over (M) | The Watchman choice is off and says why. An ordinary start still works. |
+| Watchman already works on this target (O) | The Watchman choice is off, with **Open it**. An ordinary start still works. |
+| The target's goal is already reached (P) | The goal is empty: write a new one, or tap for a draft. |
+| Tower restarted after the session started (Q) | The goal is kept. **Hand to Watchman** opens the filled hand-over sheet. |
+| Tower restarted during the launch (R) | The goal is kept. **Show sessions**; the shield of the session opens the filled sheet. |
 | Draft failed | Today's line: "Couldn't draft — write them yourself". |
 
 ## What this needs outside the phone
@@ -40,6 +44,11 @@
   existing session.
 
 The spec will settle both, with the races, the restart cases and the tests.
+
+## Versions
+
+- v1, screens A–N: approved.
+- v2 adds O–R, the states the spec review found. A–N are unchanged.
 
 ## Not in this design
 
