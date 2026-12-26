@@ -14,18 +14,19 @@ import SwiftUI
 /// `stop()` reaches all of it with one `killpg`.
 ///
 /// One session runs one command: a second `start` is ignored. SwiftTerm's
-/// `LocalProcess` cannot be restarted safely — the previous run's PTY reader
-/// delivers its end-of-file on SwiftTerm's read queue after the next run has
-/// started and marks that run stopped (`running = false`, `childfd = -1`).
-/// The Goals step makes a fresh session for every run.
+/// `LocalProcess` refuses a start while the previous run winds down, so the
+/// Goals step makes a fresh session for every run.
 @MainActor
 final class OnboardingSignInSession {
     private let environment: [String: String]
     private let onExit: (Int32) -> Void
     private let shell: String
     private let terminal: PalettedTerminalView
-    /// The delegate SwiftTerm holds weakly.
-    private var delegateBox: ProcessDelegate?
+    /// The process's delegate, held weakly by it.
+    private let delegateBox: ProcessDelegate
+    /// The shell in its PTY; its output and exit arrive on the main queue.
+    let process: LocalProcess
+    private(set) var isRunning = false
     /// The running shell's pid (= its process group id), 0 when none.
     /// `nonisolated(unsafe)`: touched on the main actor and by deinit,
     /// which runs when nothing else holds the session.
@@ -42,18 +43,31 @@ final class OnboardingSignInSession {
         self.onExit = onExit
         self.shell = shell
         terminal = PalettedTerminalView(frame: NSRect(x: 0, y: 0, width: 640, height: 200))
-        let box = ProcessDelegate(session: self)
-        delegateBox = box
-        terminal.processDelegate = box
+        delegateBox = ProcessDelegate()
+        process = LocalProcess(delegate: delegateBox, dispatchQueue: .main)
+        delegateBox.session = self
+        terminal.hostInput = { [process] bytes, _ in process.send(data: bytes[...]) }
+        terminal.hostResize = { [weak self] _, _ in
+            guard let self else { return }
+            var size = windowSize
+            _ = process.updateWindowSize(&size)
+        }
     }
 
     deinit {
         Self.killGroup(pid)
     }
 
-    var view: LocalProcessTerminalView { terminal }
+    var view: TerminalView { terminal }
 
-    var isRunning: Bool { pid != 0 }
+    fileprivate var windowSize: winsize {
+        let grid = terminal.terminalDimensions
+        return winsize(ws_row: UInt16(grid.rows), ws_col: UInt16(grid.cols), ws_xpixel: 0, ws_ypixel: 0)
+    }
+
+    fileprivate func feed(_ bytes: ArraySlice<UInt8>) {
+        terminal.feedOutput(bytes)
+    }
 
     /// Runs `<shell> -lc <command>` in the terminal, once per session: a
     /// second call (running or finished) does nothing. A start that cannot
@@ -64,44 +78,36 @@ final class OnboardingSignInSession {
         let run = generation
         var env = environment
         if env["TERM"] == nil { env["TERM"] = "xterm-256color" }
-        terminal.startProcess(
+        let launch = process.startProcessChecked(
             executable: shell,
             args: ["-lc", command],
             environment: env.map { "\($0.key)=\($0.value)" }
         )
-        // `shellPid` is written on this thread by `startProcess`, and only
-        // when the fork succeeded (the session's process is fresh, so 0
-        // before). SwiftTerm's `running` is not read: its reader clears it
-        // on its own queue at the PTY's end-of-file, so a child that exits
-        // at once would look like a failed start and lose its real exit.
-        let forked = terminal.process.shellPid
-        guard forked > 0 else {
+        guard case .success = launch else {
             Task { @MainActor [weak self] in self?.finish(run: run, code: 127) }
             return
         }
-        pid = forked
+        isRunning = true
+        // Already 0 when the shell is gone by now: its exit is on the way.
+        pid = process.shellPid
     }
 
     /// SIGTERM to the whole group, SIGKILL to what is left a second later;
-    /// the shell is reaped off the main actor. `onExit` is not called.
+    /// SwiftTerm reaps the shell. `onExit` is not called.
     func stop() {
         guard isRunning else { return }
         generation += 1
+        isRunning = false
         let group = pid
         pid = 0
-        // Cancels SwiftTerm's exit monitor and closes the PTY; its own
-        // SIGTERM reaches the shell only, ours reaches the group.
-        terminal.terminate()
+        // SwiftTerm's SIGTERM reaches the shell only, ours the group.
+        process.terminate()
         Self.killGroup(group)
     }
 
     nonisolated private static func killGroup(_ group: pid_t) {
         guard group > 0 else { return }
         _ = killpg(group, SIGTERM)
-        DispatchQueue.global().async {
-            var status: Int32 = 0
-            _ = waitpid(group, &status, 0)
-        }
         // A group id is not reused while the group has members, and pids do
         // not wrap within a second: this reaches stragglers or no one.
         DispatchQueue.global().asyncAfter(deadline: .now() + 1) {
@@ -109,29 +115,13 @@ final class OnboardingSignInSession {
         }
     }
 
-    /// SwiftTerm's exit event. Its own `waitpid(WNOHANG)` can run before the
-    /// child is reapable and then hands over a 0; a second look tells.
-    fileprivate func processTerminated(rawStatus: Int32?) {
+    /// SwiftTerm reaped the shell. `nil` = a signal killed it, or its status
+    /// was lost; SwiftTerm does not say which, so it is a plain failure.
+    fileprivate func processTerminated(exitCode: Int32?) {
         guard isRunning else { return }
-        let run = generation
-        let shellPid = pid
+        isRunning = false
         pid = 0
-        var status: Int32 = 0
-        switch waitpid(shellPid, &status, WNOHANG) {
-        case shellPid:
-            finish(run: run, code: Self.exitCode(status))
-        case 0:
-            DispatchQueue.global().async {
-                var late: Int32 = 0
-                let reaped = waitpid(shellPid, &late, 0) == shellPid
-                Task { @MainActor [weak self] in
-                    self?.finish(run: run, code: reaped ? Self.exitCode(late) : 1)
-                }
-            }
-        default:
-            // SwiftTerm reaped it; nil = an I/O error, not an exit.
-            finish(run: run, code: rawStatus.map(Self.exitCode) ?? 1)
-        }
+        finish(run: generation, code: exitCode ?? 1)
     }
 
     private func finish(run: Int, code: Int32) {
@@ -139,30 +129,22 @@ final class OnboardingSignInSession {
         generation += 1
         onExit(code)
     }
-
-    /// A wait status as the shell reports it: the exit code, or 128 + the
-    /// signal for a killed process.
-    nonisolated static func exitCode(_ status: Int32) -> Int32 {
-        let signal = status & 0x7F
-        return signal == 0 ? (status >> 8) & 0xFF : 128 + signal
-    }
 }
 
-/// SwiftTerm's process delegate (held weakly by the view).
-private final class ProcessDelegate: LocalProcessTerminalViewDelegate {
-    private weak var session: OnboardingSignInSession?
+/// SwiftTerm's process delegate; every call comes on the main queue.
+private final class ProcessDelegate: LocalProcessDelegate {
+    weak var session: OnboardingSignInSession?
 
-    init(session: OnboardingSignInSession) {
-        self.session = session
+    func processTerminated(_ source: LocalProcess, exitCode: Int32?) {
+        MainActor.assumeIsolated { session?.processTerminated(exitCode: exitCode) }
     }
 
-    func sizeChanged(source: LocalProcessTerminalView, newCols: Int, newRows: Int) {}
-    func setTerminalTitle(source: LocalProcessTerminalView, title: String) {}
-    func hostCurrentDirectoryUpdate(source: TerminalView, directory: String?) {}
+    func dataReceived(slice: ArraySlice<UInt8>) {
+        MainActor.assumeIsolated { session?.feed(slice) }
+    }
 
-    // SwiftTerm's local process reports on the main queue.
-    func processTerminated(source: TerminalView, exitCode: Int32?) {
-        MainActor.assumeIsolated { session?.processTerminated(rawStatus: exitCode) }
+    func getWindowSize() -> winsize {
+        MainActor.assumeIsolated { session?.windowSize ?? winsize(ws_row: 25, ws_col: 80, ws_xpixel: 0, ws_ypixel: 0) }
     }
 }
 
@@ -170,9 +152,9 @@ private final class ProcessDelegate: LocalProcessTerminalViewDelegate {
 struct OnboardingSignInTerminal: NSViewRepresentable {
     let session: OnboardingSignInSession
 
-    func makeNSView(context: Context) -> LocalProcessTerminalView {
+    func makeNSView(context: Context) -> TerminalView {
         session.view
     }
 
-    func updateNSView(_ nsView: LocalProcessTerminalView, context: Context) {}
+    func updateNSView(_ nsView: TerminalView, context: Context) {}
 }

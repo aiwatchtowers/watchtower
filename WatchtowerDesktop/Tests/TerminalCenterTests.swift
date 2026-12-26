@@ -286,8 +286,8 @@ final class TerminalCenterTests: XCTestCase {
         XCTAssertEqual(center.states[s.id], .exited(nil))
         XCTAssertEqual(exits, [nil])
         XCTAssertEqual(ownExits, 0, "a run that never started is no natural exit: no worktree cleanup follows")
-        let terminal = try XCTUnwrap(hosted.view as? PalettedTerminalView).getTerminal()
-        let text = (0..<terminal.rows).compactMap { terminal.getLine(row: $0)?.translateToString(trimRight: true) }.joined()
+        let terminal = try XCTUnwrap(hosted.view as? PalettedTerminalView)
+        let text = terminal.rowTexts.joined()
         XCTAssertTrue(text.contains("[Watchtower] the session host is not running"), text)
 
         hostUp = true

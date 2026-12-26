@@ -35,7 +35,7 @@ final class OnboardingSignInTerminalTests: XCTestCase {
             exited?.fulfill()
         }, shell: shell)
         addTeardownBlock { @MainActor in
-            let group = session.isRunning ? session.view.process.shellPid : 0
+            let group = session.isRunning ? session.process.shellPid : 0
             session.stop()
             if group > 0 {
                 _ = killpg(group, SIGKILL)
@@ -68,7 +68,7 @@ final class OnboardingSignInTerminalTests: XCTestCase {
         exited.isInverted = true
         let (session, log) = makeSession(exited: exited)
         session.start(command: "sleep 60 & sleep 60; wait")
-        let group = session.view.process.shellPid
+        let group = session.process.shellPid
         XCTAssertGreaterThan(group, 0)
         // forkpty returns before the child's login_tty → setsid: until then
         // the child is still in the test runner's group.
@@ -100,11 +100,11 @@ final class OnboardingSignInTerminalTests: XCTestCase {
         exited.isInverted = true
         let (session, log) = makeSession(exited: exited)
         session.start(command: "sleep 60")
-        let first = session.view.process.shellPid
+        let first = session.process.shellPid
         XCTAssertGreaterThan(first, 0)
         session.start(command: "exit 4")
         XCTAssertTrue(session.isRunning)
-        XCTAssertEqual(session.view.process.shellPid, first)
+        XCTAssertEqual(session.process.shellPid, first)
         await fulfillment(of: [exited], timeout: 1)
         XCTAssertEqual(log.codes, [])
     }
@@ -113,18 +113,42 @@ final class OnboardingSignInTerminalTests: XCTestCase {
         let exited = expectation(description: "exit")
         let (session, log) = makeSession(exited: exited)
         session.start(command: "exit 3")
-        let first = session.view.process.shellPid
         await fulfillment(of: [exited], timeout: 10)
         session.start(command: "exit 5")
         XCTAssertFalse(session.isRunning)
-        XCTAssertEqual(session.view.process.shellPid, first)
+        XCTAssertEqual(session.process.shellPid, 0, "no second process")
         try? await Task.sleep(for: .milliseconds(500))
         XCTAssertEqual(log.codes, [3], "no second run, no second exit")
     }
 
-    func testExitCodeDecoding() {
-        XCTAssertEqual(OnboardingSignInSession.exitCode(3 << 8), 3)
-        XCTAssertEqual(OnboardingSignInSession.exitCode(SIGTERM), 128 + SIGTERM)
+    /// A shell a signal killed is a failure, never a success.
+    func testAKilledShellIsAFailure() async {
+        let exited = expectation(description: "exit")
+        let (session, log) = makeSession(exited: exited)
+        session.start(command: "kill -KILL $$")
+        await fulfillment(of: [exited], timeout: 10)
+        XCTAssertEqual(log.codes, [1])
+        XCTAssertFalse(session.isRunning)
+    }
+
+    /// The process's output reaches the terminal and the owner's keys reach
+    /// the process.
+    func testKeysReachTheCommandAndItsOutputTheTerminal() async {
+        let exited = expectation(description: "exit")
+        let (session, log) = makeSession(exited: exited)
+        session.start(command: "read answer; print -- got-$answer; exit 4")
+        session.view.send(txt: "yes\r")
+        await fulfillment(of: [exited], timeout: 10)
+        XCTAssertEqual(log.codes, [4])
+        XCTAssertTrue(session.view.rowTexts.contains("got-yes"), "\(session.view.rowTexts)")
+    }
+
+    func testMouseReportingFollowsTheProcessOutput() async {
+        let exited = expectation(description: "exit")
+        let (session, _) = makeSession(exited: exited)
+        session.start(command: "printf '\\033[?1002h'")
+        await fulfillment(of: [exited], timeout: 10)
+        XCTAssertTrue(session.view.allowMouseReporting)
     }
 
     // MARK: Helpers

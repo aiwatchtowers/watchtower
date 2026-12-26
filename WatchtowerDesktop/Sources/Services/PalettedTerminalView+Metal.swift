@@ -24,9 +24,10 @@ extension PalettedTerminalView {
     /// Core Graphics.
     func updateMetalForWindow() {
         guard window != nil else { return }
-        if !isUsingMetalRenderer, !Self.metalUnavailable, metalRendererStatus.state != .fellBackToCoreGraphics {
+        if !isUsingMetalRenderer, !Self.metalUnavailable, !metalStarted {
             do {
                 try Self.startMetal(self)
+                metalStarted = isUsingMetalRenderer
             } catch {
                 Self.metalUnavailable = true
                 Self.log.warning("terminal Metal renderer unavailable, using Core Graphics: \(String(describing: error), privacy: .public)")
@@ -36,16 +37,36 @@ extension PalettedTerminalView {
         keepLayerBackgroundUnderMetal()
     }
 
-    /// SwiftTerm's MTKView paints the cells. Let AppKit focus and send the
+    /// SwiftTerm's Metal surface among this view's subviews: a view backed by
+    /// a `CAMetalLayer` since 1.99 (its class is internal), an `MTKView` when
+    /// `usesMetalLayerSurface` is off.
+    static func isMetalSurface(_ view: NSView) -> Bool {
+        view is MTKView || view.layer is CAMetalLayer
+    }
+
+    /// SwiftTerm's Metal surface paints the cells. Let AppKit focus and send the
     /// click to the terminal when it hits that surface. Its controls (such
     /// as the scroller and Find field) still receive their own clicks.
     override func hitTest(_ point: NSPoint) -> NSView? {
         let hit = super.hitTest(point)
-        return hit is MTKView && hit?.superview === self ? self : hit
+        guard let hit, hit.superview === self, Self.isMetalSurface(hit) else { return hit }
+        return self
     }
 
-    /// Redraws one Metal view; a seam for tests.
-    static var redrawMetal: (MTKView) -> Void = { $0.setNeedsDisplay($0.bounds) }
+    /// Redraws one Metal surface; a seam for tests.
+    static var redrawMetal: (NSView) -> Void = redrawMetalSurface
+
+    /// An `MTKView` draws on `setNeedsDisplay`; a `CAMetalLayer` surface
+    /// ignores it and is drawn by the terminal. Not while its window is
+    /// hidden: the layer may have no drawable then and the wait for one would
+    /// be the main thread's; SwiftTerm draws when the window shows again.
+    static func redrawMetalSurface(_ surface: NSView) {
+        if surface is MTKView {
+            surface.setNeedsDisplay(surface.bounds)
+        } else if surface.window?.occlusionState.contains(.visible) == true {
+            (surface.superview as? TerminalView)?.drawMetalFrameNow()
+        }
+    }
 
     /// Under Metal SwiftTerm 1.20 draws the cursor inside the frame, from
     /// `hasFocus` as it is when the frame draws — no longer a layer of its
@@ -116,8 +137,8 @@ extension PalettedTerminalView {
 
     private func redrawMetalViews() {
         guard isUsingMetalRenderer else { return }
-        for case let metal as MTKView in subviews {
-            Self.redrawMetal(metal)
+        for surface in subviews where Self.isMetalSurface(surface) {
+            Self.redrawMetal(surface)
         }
     }
 
@@ -186,13 +207,13 @@ extension PalettedTerminalView {
     /// position only after `didAddSubview`, so a Metal view added later
     /// (GPU recovery) has the overlays lifted on the next main-queue turn.
     func liftOverlaysIfMetalView(_ added: NSView) {
-        guard added is MTKView else { return }
+        guard Self.isMetalSurface(added) else { return }
         DispatchQueue.main.async { [weak self] in self?.liftOverlaysAboveMetal() }
     }
 
     /// Every subview but the Metal view goes back on top, in its order.
     private func liftOverlaysAboveMetal() {
-        for overlay in subviews where !(overlay is MTKView) {
+        for overlay in subviews where !Self.isMetalSurface(overlay) {
             addSubview(overlay, positioned: .above, relativeTo: nil)
         }
     }

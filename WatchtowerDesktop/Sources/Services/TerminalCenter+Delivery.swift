@@ -499,14 +499,10 @@ extension TerminalCenter {
 
 extension PalettedTerminalView {
     /// The text of the cursor's screen row; nil while the view is scrolled back
-    /// (`getLine` reads the rows shown, the cursor's row is the live screen's).
+    /// (the snapshot holds the rows shown, the cursor's row is the live screen's).
     func cursorRowText() -> String? {
         guard !canScroll || scrollPosition >= 1 else { return nil }
-        let terminal = getTerminal()
-        guard let line = terminal.getLine(row: terminal.getCursorLocation().y) else { return nil }
-        return (0..<line.count).reduce(into: "") { text, col in
-            let cell = line[col]
-            if cell.getCharacter() != "\u{0}" { text.append(terminal.getCharacter(for: cell)) }
-        }
+        let screen = terminalStateSnapshot()
+        return screen.visibleRows.first { $0.row == screen.cursor.row }?.text
     }
 }

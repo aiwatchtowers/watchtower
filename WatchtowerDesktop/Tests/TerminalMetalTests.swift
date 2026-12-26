@@ -1,5 +1,4 @@
 import AppKit
-import MetalKit
 import SwiftTerm
 import XCTest
 @testable import WatchtowerDesktop
@@ -20,7 +19,7 @@ final class TerminalMetalTests: XCTestCase {
     override func tearDown() async throws {
         PalettedTerminalView.metalUnavailable = false
         PalettedTerminalView.startMetal = { try $0.setUseMetal(true) }
-        PalettedTerminalView.redrawMetal = { $0.setNeedsDisplay($0.bounds) }
+        PalettedTerminalView.redrawMetal = PalettedTerminalView.redrawMetalSurface
         PalettedTerminalView.isInLiveResize = { $0.inLiveResize }
     }
 
@@ -79,16 +78,16 @@ final class TerminalMetalTests: XCTestCase {
         let host = window()
         host.contentView?.addSubview(view)
         try XCTSkipUnless(view.isUsingMetalRenderer, "Metal does not start on this machine")
-        let metal = try XCTUnwrap(view.subviews.first { $0 is MTKView })
+        let metal = try XCTUnwrap(view.subviews.first(where: PalettedTerminalView.isMetalSurface))
         view.removeFromSuperview()
         XCTAssertTrue(view.isUsingMetalRenderer)
 
         view.feedOutput(Array("moved".utf8)[...])
         host.contentView?.addSubview(view)
         XCTAssertTrue(view.isUsingMetalRenderer)
-        XCTAssertEqual(view.subviews.filter { $0 is MTKView }.count, 1)
-        XCTAssertTrue(view.subviews.first { $0 is MTKView } === metal, "the same renderer, not a rebuilt one")
-        XCTAssertEqual(view.getTerminal().getLine(row: 0)?.translateToString(trimRight: true), "moved")
+        XCTAssertEqual(view.subviews.filter(PalettedTerminalView.isMetalSurface).count, 1)
+        XCTAssertTrue(view.subviews.first(where: PalettedTerminalView.isMetalSurface) === metal, "the same renderer, not a rebuilt one")
+        XCTAssertEqual(view.rowText(0), "moved")
     }
 
     /// The Metal view sits under every other subview (SwiftTerm's progress
@@ -98,8 +97,8 @@ final class TerminalMetalTests: XCTestCase {
         view.appearance = try light
         window().contentView?.addSubview(view)
         try XCTSkipUnless(view.isUsingMetalRenderer, "Metal does not start on this machine")
-        XCTAssertTrue(view.subviews.first is MTKView, "\(view.subviews.map { type(of: $0) })")
-        XCTAssertEqual(view.subviews.filter { $0 is MTKView }.count, 1)
+        XCTAssertTrue(view.subviews.first.map(PalettedTerminalView.isMetalSurface) == true, "\(view.subviews.map { type(of: $0) })")
+        XCTAssertEqual(view.subviews.filter(PalettedTerminalView.isMetalSurface).count, 1)
     }
 
     func testClickOnMetalCellsAfterSelectingTextFocusesTerminal() throws {
@@ -109,7 +108,7 @@ final class TerminalMetalTests: XCTestCase {
         content.addSubview(view)
         // Exercise the same hit target on runners without a GPU.
         if !view.isUsingMetalRenderer {
-            view.addSubview(MTKView(frame: view.bounds, device: nil))
+            view.addSubview(FakeMetalSurface(frame: view.bounds))
         }
         let text = NSTextView(frame: NSRect(x: 300, y: 0, width: 100, height: 100))
         text.isEditable = false
@@ -137,10 +136,10 @@ final class TerminalMetalTests: XCTestCase {
         let view = terminal()
         let overlay = NSView()
         view.addSubview(overlay)
-        let metal = MTKView(frame: view.bounds, device: nil)
+        let metal = FakeMetalSurface(frame: view.bounds)
         view.addSubview(metal, positioned: .above, relativeTo: overlay)
         drainMainQueue()
-        XCTAssertTrue(view.subviews.first is MTKView, "\(view.subviews.map { type(of: $0) })")
+        XCTAssertTrue(view.subviews.first.map(PalettedTerminalView.isMetalSurface) == true, "\(view.subviews.map { type(of: $0) })")
         XCTAssertGreaterThan(view.subviews.firstIndex(of: overlay) ?? -1, view.subviews.firstIndex(of: metal) ?? Int.max)
     }
 
@@ -198,7 +197,7 @@ final class TerminalMetalTests: XCTestCase {
         let view = terminal()
         host.contentView?.addSubview(view)
         try XCTSkipUnless(view.isUsingMetalRenderer, "Metal does not start on this machine")
-        let metal = try XCTUnwrap(view.subviews.first { $0 is MTKView })
+        let metal = try XCTUnwrap(view.subviews.first(where: PalettedTerminalView.isMetalSurface))
         var redrawn: [NSView] = []
         PalettedTerminalView.redrawMetal = { redrawn.append($0) }
         let center = NotificationCenter.default
@@ -277,7 +276,7 @@ final class TerminalMetalTests: XCTestCase {
         host.contentView?.addSubview(container)
         TerminalHostAttachment.attach(view, to: container)
         try XCTSkipUnless(view.isUsingMetalRenderer, "Metal does not start on this machine")
-        let metal = try XCTUnwrap(view.subviews.first { $0 is MTKView })
+        let metal = try XCTUnwrap(view.subviews.first(where: PalettedTerminalView.isMetalSurface))
         drainMainQueue()
         let before = metal.bounds
         let redraws = recordRedraws(of: view)
@@ -289,7 +288,7 @@ final class TerminalMetalTests: XCTestCase {
         XCTAssertEqual(metal.bounds.size, inset.size, "the Metal view follows the laid-out terminal")
         XCTAssertNotEqual(metal.bounds, before, "laid out at a new size")
         XCTAssertTrue(redraws().contains(metal.bounds), "a frame at the laid-out size: \(redraws())")
-        XCTAssertEqual(view.getTerminal().getLine(row: 0)?.translateToString(trimRight: true), "replayed")
+        XCTAssertEqual(view.rowText(0), "replayed")
     }
 
     /// The same replay where the terminal already has exactly the size its
@@ -305,7 +304,7 @@ final class TerminalMetalTests: XCTestCase {
         window().contentView?.addSubview(container)
         TerminalHostAttachment.attach(view, to: container)
         try XCTSkipUnless(view.isUsingMetalRenderer, "Metal does not start on this machine")
-        let metal = try XCTUnwrap(view.subviews.first { $0 is MTKView })
+        let metal = try XCTUnwrap(view.subviews.first(where: PalettedTerminalView.isMetalSurface))
         drainMainQueue()
         XCTAssertFalse(view.metalFrameOwed, "the attach-time frame was paid")
         let redraws = recordRedraws(of: view)
@@ -378,7 +377,7 @@ final class TerminalMetalTests: XCTestCase {
         XCTAssertTrue(redraws().isEmpty, "\(redraws())")
         PalettedTerminalView.isInLiveResize = { _ in false }
         view.viewDidEndLiveResize()
-        let metal = try XCTUnwrap(view.subviews.first { $0 is MTKView })
+        let metal = try XCTUnwrap(view.subviews.first(where: PalettedTerminalView.isMetalSurface))
         XCTAssertEqual(metal.bounds.size, NSSize(width: 450, height: 300))
         XCTAssertEqual(redraws(), [metal.bounds], "one frame now, at the final size")
     }

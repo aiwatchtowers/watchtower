@@ -186,7 +186,7 @@ final class HostedTerminalSessionTests: XCTestCase {
         XCTAssertTrue(request.env.contains("TERM=xterm-256color"))
         XCTAssertTrue(request.env.contains("SHELL=/bin/zsh"))
         XCTAssertTrue(request.env.contains("WATCHTOWER_TERMINAL_SESSION_ID=7"))
-        let terminal = try terminalView(session).getTerminal()
+        let terminal = try terminalView(session).terminalDimensions
         XCTAssertEqual(request.cols, terminal.cols)
         XCTAssertEqual(request.rows, terminal.rows)
         XCTAssertGreaterThan(request.cols, 0)
@@ -213,7 +213,7 @@ final class HostedTerminalSessionTests: XCTestCase {
 
         transport.push(SessionHostFrame(type: .output, payload: Array("x".utf8)))
         let view = try terminalView(session)
-        XCTAssertEqual(view.getTerminal().getLine(row: 0)?.translateToString(trimRight: true), "x")
+        XCTAssertEqual(view.rowText(0), "x")
 
         session.sendInput([0x61])
         XCTAssertEqual(transport.sent(.input).last?.payload, [0x61])
@@ -259,7 +259,7 @@ final class HostedTerminalSessionTests: XCTestCase {
         let view = try terminalView(session)
         view.setFrameSize(NSSize(width: 400, height: 200))
         let resize = try XCTUnwrap(transport.sent(.resize).last).decoded(SessionHostResize.self)
-        XCTAssertEqual(resize, SessionHostResize(cols: view.getTerminal().cols, rows: view.getTerminal().rows))
+        XCTAssertEqual(resize, SessionHostResize(cols: view.terminalDimensions.cols, rows: view.terminalDimensions.rows))
         let count = transport.sent(.resize).count
         view.setFrameSize(NSSize(width: 400, height: 200))
         XCTAssertEqual(transport.sent(.resize).count, count, "an unchanged grid sends nothing")
@@ -276,7 +276,7 @@ final class HostedTerminalSessionTests: XCTestCase {
         XCTAssertTrue(transport.closed)
         // Output after Exit is ignored.
         transport.push(SessionHostFrame(type: .output, payload: Array("late".utf8)))
-        XCTAssertEqual(try terminalView(session).getTerminal().getLine(row: 0)?.translateToString(trimRight: true), "")
+        XCTAssertEqual(try terminalView(session).rowText(0), "")
 
         let control = transports[0]
         await waitUntil { !control.sent(.forget).isEmpty }
@@ -338,7 +338,7 @@ final class HostedTerminalSessionTests: XCTestCase {
         XCTAssertEqual(try fresh.sent[1].decoded(SessionHostAttachRequest.self), key)
         fresh.push(.json(.attached, info))
         fresh.push(SessionHostFrame(type: .output, payload: Array("y".utf8)))
-        XCTAssertEqual(try terminalView(session).getTerminal().getLine(row: 0)?.translateToString(trimRight: true), "y")
+        XCTAssertEqual(try terminalView(session).rowText(0), "y")
 
         XCTAssertEqual(session.hostLink, .connected)
         XCTAssertTrue(clock.pauses.isEmpty, "the first look-up of an outage goes at once")
@@ -372,8 +372,8 @@ final class HostedTerminalSessionTests: XCTestCase {
         XCTAssertTrue(transports[0].sent(.list).isEmpty)
         XCTAssertTrue(transports[0].sent(.forget).isEmpty)
         XCTAssertEqual(session.pid, 0)
-        let terminal = try terminalView(session).getTerminal()
-        let text = (0..<terminal.rows).compactMap { terminal.getLine(row: $0)?.translateToString(trimRight: true) }.joined(separator: "\n")
+        let terminal = try terminalView(session)
+        let text = terminal.rowTexts.joined(separator: "\n")
         XCTAssertTrue(text.contains("[Watchtower] Another Watchtower window took this session over."), text)
         session.sendInput([0x61])
         XCTAssertTrue(transport.sent(.input).isEmpty)
@@ -699,6 +699,7 @@ final class HostedTerminalSessionTests: XCTestCase {
         let transport = try XCTUnwrap(transports.last)
         transport.push(.json(.attached, info))
         transport.push(SessionHostFrame(type: .output, payload: Array("\u{1b}[c".utf8)))
+        await drainMainQueueTurn()
         XCTAssertTrue(transport.sent(.input).isEmpty, "a replayed query is not answered")
         session.sendInput([0x61])
         XCTAssertEqual(transport.sent(.input).map(\.payload), [[0x61]], "the app's own input still goes")
@@ -708,6 +709,7 @@ final class HostedTerminalSessionTests: XCTestCase {
         let view = try terminalView(session)
         await waitUntil { !view.dropsTerminalReplies }
         transport.push(SessionHostFrame(type: .output, payload: Array("\u{1b}[c".utf8)))
+        await drainMainQueueTurn()
         XCTAssertEqual(transport.sent(.input).count, 2, "a live query is answered")
     }
 
@@ -745,8 +747,8 @@ final class HostedTerminalSessionTests: XCTestCase {
         )))
         XCTAssertEqual(session.pid, 4242)
         XCTAssertEqual(session.hostLink, .connected)
-        let terminal = try terminalView(session).getTerminal()
-        let text = (0..<terminal.rows).compactMap { terminal.getLine(row: $0)?.translateToString(trimRight: true) }.joined()
+        let terminal = try terminalView(session)
+        let text = terminal.rowTexts.joined()
         XCTAssertFalse(text.contains("[Watchtower]"), text)
         session.detachFromHost()
     }
@@ -772,8 +774,8 @@ final class HostedTerminalSessionTests: XCTestCase {
         session.start(TerminalLaunch(executable: "/bin/zsh", args: ["-l"], currentDirectory: "/tmp", rowID: 1))
         await session.connecting?.value
         XCTAssertEqual(exits, [nil])
-        let terminal = try terminalView(session).getTerminal()
-        let text = (0..<terminal.rows).compactMap { terminal.getLine(row: $0)?.translateToString(trimRight: true) }.joined()
+        let terminal = try terminalView(session)
+        let text = terminal.rowTexts.joined()
         XCTAssertTrue(text.contains("[Watchtower] could not reach the session host"), text)
     }
 
@@ -792,7 +794,7 @@ final class HostedTerminalSessionTests: XCTestCase {
         transport.push(.json(.attached, info))
         // One column narrower at once; the real size only after the
         // replay's quiet period, so the child sees a real change.
-        let terminal = try terminalView(session).getTerminal()
+        let terminal = try terminalView(session).terminalDimensions
         let resizes = { try transport.sent(.resize).map { try $0.decoded(SessionHostResize.self) } }
         XCTAssertEqual(try resizes(), [SessionHostResize(cols: terminal.cols - 1, rows: terminal.rows)])
         transport.push(SessionHostFrame(type: .output, payload: Array("\u{1b}[?2004h".utf8)))
@@ -929,8 +931,8 @@ final class HostedTerminalSessionTests: XCTestCase {
     }
 
     private func paneText(_ session: HostedTerminalSession) throws -> String {
-        let terminal = try terminalView(session).getTerminal()
-        return (0..<terminal.rows).compactMap { terminal.getLine(row: $0)?.translateToString(trimRight: true) }.joined()
+        let terminal = try terminalView(session)
+        return terminal.rowTexts.joined()
     }
 
     /// Start fresh refused because a wake won the row (#2965): the old

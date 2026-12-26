@@ -1,6 +1,7 @@
 import AppKit
 import Darwin
 import Observation
+import os
 import SwiftTerm
 import SwiftUI
 import WatchtowerCore
@@ -1452,65 +1453,124 @@ enum TerminalPalette {
 /// vim or tmux keeps working. SwiftTerm's `clipboardRead` is public, not
 /// open, so it cannot be overridden in the subclass.
 ///
-/// Forwards all eleven `TerminalViewDelegate` requirements of SwiftTerm
-/// 1.20 (`TerminalClipboardReadGuardTests` pins each one). A requirement a
+/// The kitty clipboard protocol (OSC 5522, SwiftTerm 1.99) is a second way to
+/// the same pasteboard: it is refused whole, reads and writes.
+///
+/// Forwards every other `TerminalViewDelegate` requirement of SwiftTerm
+/// 1.99.6 (`TerminalClipboardReadGuardTests` pins each one). A requirement a
 /// later SwiftTerm adds with a default implementation compiles without a
 /// forward here — add it on a SwiftTerm bump.
 @MainActor
 final class TerminalClipboardReadGuard: TerminalViewDelegate {
     /// The view itself in the app; a spy in tests.
     private unowned let view: any TerminalViewDelegate
+    /// Called after `sizeChanged` went to the view, whose own method is not
+    /// open to override: during a live window resize SwiftTerm resizes the
+    /// grid after `setFrameSize` returned.
+    private let onSizeChanged: (() -> Void)?
 
-    init(view: any TerminalViewDelegate) {
+    init(view: any TerminalViewDelegate, onSizeChanged: (() -> Void)? = nil) {
         self.view = view
+        self.onSizeChanged = onSizeChanged
     }
 
-    nonisolated func clipboardRead(source: TerminalView) -> Data? { nil }
+    func clipboardRead(source: TerminalView) -> Data? { nil }
 
-    // SwiftTerm calls its delegate on the main thread (it is fed there).
-    nonisolated func clipboardCopy(source: TerminalView, content: Data) {
-        MainActor.assumeIsolated { view.clipboardCopy(source: source, content: content) }
+    func clipboardCopy(source: TerminalView, content: Data) {
+        view.clipboardCopy(source: source, content: content)
     }
 
-    nonisolated func sizeChanged(source: TerminalView, newCols: Int, newRows: Int) {
-        MainActor.assumeIsolated { view.sizeChanged(source: source, newCols: newCols, newRows: newRows) }
+    func kittyClipboardCapabilities(source: TerminalView) -> KittyClipboardCapabilities { [] }
+
+    func kittyClipboardAvailableMimeTypes(source: TerminalView, location: KittyClipboardLocation) -> [String]? { nil }
+
+    func kittyClipboardRead(
+        source: TerminalView, location: KittyClipboardLocation, mimeType: String
+    ) -> KittyClipboardReadResult? { nil }
+
+    func kittyClipboardWrite(
+        source: TerminalView, location: KittyClipboardLocation, content: KittyClipboardWriteContent
+    ) -> KittyClipboardWriteResult { .unsupported }
+
+    func kittyClipboardRequestPermission(
+        source: TerminalView, request: KittyClipboardPermissionRequest
+    ) -> KittyClipboardPermissionResult { .deny }
+
+    func sizeChanged(source: TerminalView, newCols: Int, newRows: Int) {
+        view.sizeChanged(source: source, newCols: newCols, newRows: newRows)
+        onSizeChanged?()
     }
 
-    nonisolated func setTerminalTitle(source: TerminalView, title: String) {
-        MainActor.assumeIsolated { view.setTerminalTitle(source: source, title: title) }
+    func setTerminalTitle(source: TerminalView, title: String) {
+        view.setTerminalTitle(source: source, title: title)
     }
 
-    nonisolated func hostCurrentDirectoryUpdate(source: TerminalView, directory: String?) {
-        MainActor.assumeIsolated { view.hostCurrentDirectoryUpdate(source: source, directory: directory) }
+    func hostCurrentDirectoryUpdate(source: TerminalView, directory: String?) {
+        view.hostCurrentDirectoryUpdate(source: source, directory: directory)
     }
 
-    nonisolated func send(source: TerminalView, data: ArraySlice<UInt8>) {
-        MainActor.assumeIsolated { view.send(source: source, data: data) }
+    func send(source: TerminalView, data: ArraySlice<UInt8>) {
+        view.send(source: source, data: data)
     }
 
-    nonisolated func scrolled(source: TerminalView, position: Double) {
-        MainActor.assumeIsolated { view.scrolled(source: source, position: position) }
+    func scrolled(source: TerminalView, position: Double) {
+        view.scrolled(source: source, position: position)
     }
 
-    nonisolated func requestOpenLink(source: TerminalView, link: String, params: [String: String]) {
-        MainActor.assumeIsolated { view.requestOpenLink(source: source, link: link, params: params) }
+    func requestOpenLink(source: TerminalView, request: TerminalLinkRequest) {
+        view.requestOpenLink(source: source, request: request)
     }
 
-    nonisolated func bell(source: TerminalView) {
-        MainActor.assumeIsolated { view.bell(source: source) }
+    func bell(source: TerminalView) {
+        view.bell(source: source)
     }
 
-    nonisolated func iTermContent(source: TerminalView, content: ArraySlice<UInt8>) {
-        MainActor.assumeIsolated { view.iTermContent(source: source, content: content) }
+    func bell(source: TerminalView, style: BellStyle) {
+        view.bell(source: source, style: style)
     }
 
-    nonisolated func rangeChanged(source: TerminalView, startY: Int, endY: Int) {
-        MainActor.assumeIsolated { view.rangeChanged(source: source, startY: startY, endY: endY) }
+    func iTermContent(source: TerminalView, content: ArraySlice<UInt8>) {
+        view.iTermContent(source: source, content: content)
+    }
+
+    func rangeChanged(source: TerminalView, startY: Int, endY: Int) {
+        view.rangeChanged(source: source, startY: startY, endY: endY)
+    }
+
+    func programStatusChanged(source: TerminalView, records: [TerminalProgramStatus]) {
+        view.programStatusChanged(source: source, records: records)
+    }
+
+    func selectionFinished(source: TerminalView) {
+        view.selectionFinished(source: source)
+    }
+
+    func progressReport(source: TerminalView, report: Terminal.ProgressReport) {
+        view.progressReport(source: source, report: report)
+    }
+
+    func notification(source: TerminalView, title: String, body: String) {
+        view.notification(source: source, title: title, body: body)
     }
 }
 
+/// Whether the terminal's own replies are dropped, read on whatever thread
+/// parses the output. `epoch` changes each time dropping starts: a reply
+/// decided before that and still on its way to the main thread belongs to the
+/// run's earlier attachment and is dropped too.
+struct TerminalReplyGate {
+    var drops = false {
+        didSet { if drops, !oldValue { epoch += 1 } }
+    }
+    private(set) var epoch = 0
+}
+
 /// A terminal view in `TerminalPalette`'s colours.
-final class PalettedTerminalView: LocalProcessTerminalView {
+///
+/// Not a `LocalProcessTerminalView`: that class (SwiftTerm 1.99) writes the
+/// owner's keys straight to its own process, past `send(source:data:)`. The
+/// process here is the session host's, or the sign-in session's.
+final class PalettedTerminalView: TerminalView, TerminalViewDelegate {
     /// The view's `terminalDelegate` (held here: that property is weak).
     private var clipboardGuard: TerminalClipboardReadGuard?
 
@@ -1518,7 +1578,7 @@ final class PalettedTerminalView: LocalProcessTerminalView {
         super.init(frame: frame)
         // OSC 52 read off (board #564): printed output must not read the
         // clipboard back into the pty. OSC 52 write stays on.
-        let delegateGuard = TerminalClipboardReadGuard(view: self)
+        let delegateGuard = TerminalClipboardReadGuard(view: self) { [weak self] in self?.reportHostSizeIfChanged() }
         clipboardGuard = delegateGuard
         terminalDelegate = delegateGuard
         installColors(TerminalPalette.ansi)
@@ -1548,6 +1608,9 @@ final class PalettedTerminalView: LocalProcessTerminalView {
     /// A Metal frame was asked for while the view could not draw one (no
     /// window, empty bounds); paid by `requestMetalFrame` when it can (#2554).
     var metalFrameOwed = false
+    /// Metal started once for this view; off again later means SwiftTerm
+    /// itself fell back to Core Graphics.
+    var metalStarted = false
 
     // MARK: Selection under streaming output
 
@@ -1562,17 +1625,13 @@ final class PalettedTerminalView: LocalProcessTerminalView {
     /// with the new. While a program tracks the mouse, a shift-drag
     /// selection is still cleared by its output — SwiftTerm's own rule.
     func syncMouseReporting() {
-        allowMouseReporting = getTerminal().mouseMode != .off
+        allowMouseReporting = currentMouseMode != .off
     }
 
     /// The process's output, as the session host sends it.
     func feedOutput(_ bytes: ArraySlice<UInt8>) {
         feed(byteArray: bytes)
         syncMouseReporting()
-    }
-
-    override func dataReceived(slice: ArraySlice<UInt8>) {
-        feedOutput(slice)
     }
 
     // MARK: Owner input (board #364)
@@ -1596,24 +1655,48 @@ final class PalettedTerminalView: LocalProcessTerminalView {
     /// `send(source:data:)`: focus reports, device attributes and mouse
     /// reports — so an owner's click in a mouse-reporting program is
     /// deliberately not counted as input; only keystrokes and pastes are.
-    override func send(source: Terminal, data: ArraySlice<UInt8>) {
-        if dropsTerminalReplies { return }
+    ///
+    /// SwiftTerm calls this on the thread that parses, with the terminal
+    /// locked, and delivers on a later main-queue turn. So whether the reply
+    /// is dropped is decided here, not at delivery: a replay's reply would
+    /// otherwise arrive after `dropsTerminalReplies` went off, and any reply
+    /// would be taken for the owner's input.
+    override nonisolated func send(source: Terminal, data: ArraySlice<UInt8>) {
+        let gate = replyGate.withLock { $0 }
+        guard !gate.drops else { return }
+        let bytes = Array(data)
+        DispatchQueue.main.async { [weak self] in self?.deliverReply(bytes, epoch: gate.epoch) }
+    }
+
+    private func deliverReply(_ bytes: [UInt8], epoch: Int) {
+        guard replyGate.withLock({ $0.epoch }) == epoch else { return }
         forwardingAppInput = true
         defer { forwardingAppInput = false }
-        super.send(source: source, data: data)
+        terminalDelegate?.send(source: self, data: bytes[...])
     }
 
     /// Every byte for the process: keystrokes and pastes are the owner's.
     /// A hosted session's bytes go to the session host instead, marked
     /// whether they are the owner's (the host counts only those as a draft).
-    override func send(source: TerminalView, data: ArraySlice<UInt8>) {
+    func send(source: TerminalView, data: ArraySlice<UInt8>) {
         let owner = !forwardingAppInput
         if owner { onOwnerInput?(Array(data)) }
-        if let hostInput {
-            hostInput(Array(data), owner)
-            return
-        }
-        super.send(source: source, data: data)
+        hostInput?(Array(data), owner)
+    }
+
+    // MARK: The other `TerminalViewDelegate` requirements
+
+    func sizeChanged(source: TerminalView, newCols: Int, newRows: Int) {}
+    func setTerminalTitle(source: TerminalView, title: String) {}
+    func hostCurrentDirectoryUpdate(source: TerminalView, directory: String?) {}
+    func scrolled(source: TerminalView, position: Double) {}
+    func rangeChanged(source: TerminalView, startY: Int, endY: Int) {}
+
+    /// OSC 52 write.
+    func clipboardCopy(source: TerminalView, content: Data) {
+        guard let text = String(bytes: content, encoding: .utf8) else { return }
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(text, forType: .string)
     }
 
     // MARK: Session host (board #496)
@@ -1626,28 +1709,36 @@ final class PalettedTerminalView: LocalProcessTerminalView {
     var hostResize: ((_ cols: Int, _ rows: Int) -> Void)?
     /// While set, the terminal's own replies (`send(source: Terminal, …)`)
     /// are dropped: a hosted session's replay re-runs old queries.
-    var dropsTerminalReplies = false
+    var dropsTerminalReplies: Bool {
+        get { replyGate.withLock { $0.drops } }
+        set { replyGate.withLock { $0.drops = newValue } }
+    }
+    nonisolated private let replyGate = OSAllocatedUnfairLock(initialState: TerminalReplyGate())
     /// The size last reported through `hostResize`.
     private var hostSize: (cols: Int, rows: Int)?
 
-    /// SwiftTerm's `sizeChanged(source:newCols:newRows:)` is public, not
-    /// open: the grid's new size is read here, after SwiftTerm resized it.
+    /// The grid's new size is read here, after SwiftTerm resized it. In a
+    /// live window resize it resizes later: the delegate guard reports then.
     override func setFrameSize(_ newSize: NSSize) {
         let oldSize = bounds.size
         super.setFrameSize(newSize)
         requestMetalFrameAfterResize(from: oldSize)
+        reportHostSizeIfChanged()
+    }
+
+    private func reportHostSizeIfChanged() {
         guard hostResize != nil else { return }
-        let terminal = getTerminal()
-        if let hostSize, hostSize.cols == terminal.cols, hostSize.rows == terminal.rows { return }
+        let size = terminalDimensions
+        if let hostSize, hostSize.cols == size.cols, hostSize.rows == size.rows { return }
         reportHostSize()
     }
 
     /// Reports the current size through `hostResize`, changed or not (an
     /// attach: the host nudges the child to redraw).
     func reportHostSize() {
-        let terminal = getTerminal()
-        hostSize = (terminal.cols, terminal.rows)
-        hostResize?(terminal.cols, terminal.rows)
+        let size = terminalDimensions
+        hostSize = (size.cols, size.rows)
+        hostResize?(size.cols, size.rows)
     }
 
     // MARK: path:line links (spec 2026-10-02 §9.5)
@@ -1681,14 +1772,27 @@ final class PalettedTerminalView: LocalProcessTerminalView {
     /// SwiftTerm's ⌘-click on a link it detected: a file of the folder
     /// opens in Files, a web URL keeps SwiftTerm's handler, anything else
     /// (a path or `file://` outside the folder, a missing file) is no link.
-    override func requestOpenLink(source: TerminalView, link: String, params: [String: String]) {
+    func requestOpenLink(source: TerminalView, request: TerminalLinkRequest) {
         openedLinkThisClick = true
-        let folder = pathLinkFolder()
-        switch Self.linkAction(for: link, folder: folder?.folder, folderRealPath: folder?.realPath) {
+        switch linkAction(for: request.link) {
         case let .open(location): openPathLink?(location)
-        case .systemHandler: super.requestOpenLink(source: source, link: link, params: params)
+        case .systemHandler: request.openDefault()
         case .none: break
         }
+    }
+
+    /// The hand and the ⌘-hover preview show for what a ⌘-click opens.
+    override func pointerShowsHand(overLink link: String, isExplicit: Bool) -> Bool {
+        switch linkAction(for: link) {
+        case .open: true
+        case .systemHandler: super.pointerShowsHand(overLink: link, isExplicit: isExplicit)
+        case .none: false
+        }
+    }
+
+    private func linkAction(for link: String) -> TerminalPathLinks.LinkAction {
+        let folder = pathLinkFolder()
+        return Self.linkAction(for: link, folder: folder?.folder, folderRealPath: folder?.realPath)
     }
 
     /// What a ⌘-clicked link does: in a workbench session a file of the
@@ -1764,10 +1868,9 @@ final class PalettedTerminalView: LocalProcessTerminalView {
     }
 
     private func clickedAskLink(_ askID: Int64, event: NSEvent) {
-        let terminal = getTerminal()
         let click = OwnerAskTerminalLinks.click(
             clickCount: event.clickCount, command: event.modifierFlags.contains(.command), selectionActive: selectionActive,
-            mouseReporting: allowMouseReporting && terminal.mouseMode != .off
+            mouseReporting: allowMouseReporting && currentMouseMode != .off
         )
         switch click {
         case .openNow:
@@ -1864,42 +1967,50 @@ final class PalettedTerminalView: LocalProcessTerminalView {
     /// cell a wide character spills into `TerminalPathLinks.wideSpill`),
     /// with their soft-wrap marks.
     private func screenRows() -> [TerminalPathLinks.Row] {
-        let terminal = getTerminal()
-        return (0..<terminal.rows).map { row in
-            guard let line = terminal.getLine(row: row) else { return TerminalPathLinks.Row(text: "", continuesAbove: false) }
-            var text = ""
-            for col in 0..<line.count {
-                let cell = line[col]
-                if cell.getCharacter() != "\u{0}" {
-                    text.append(terminal.getCharacter(for: cell))
-                } else {
-                    text.append(col > 0 && line[col - 1].width == 2 ? TerminalPathLinks.wideSpill : " ")
-                }
-            }
-            return TerminalPathLinks.Row(text: text, continuesAbove: line.isWrapped)
+        let screen = terminalStateSnapshot()
+        return screen.visibleRows.map { row in
+            TerminalPathLinks.Row(
+                text: Self.cellText(row.text, cellWidths: row.cellWidths, cols: screen.dimensions.cols),
+                continuesAbove: row.isWrapped
+            )
         }
+    }
+
+    /// A snapshot row's text with one character per cell: SwiftTerm leaves
+    /// out the cell a wide character spills into and the row's empty end.
+    static func cellText(_ text: String, cellWidths: [Int], cols: Int) -> String {
+        var characters = text.makeIterator()
+        var cells = ""
+        for col in 0..<cols {
+            if col > 0, cellWidths.indices.contains(col), cellWidths[col] == 0, cellWidths[col - 1] == 2 {
+                cells.append(TerminalPathLinks.wideSpill)
+            } else {
+                cells.append(characters.next() ?? " ")
+            }
+        }
+        return cells
     }
 
     /// The visible row and column under the pointer, by SwiftTerm's own
     /// cell size (the font's "W" advance on the pixel grid; the optimal
     /// frame's height over the rows).
     private func cell(at event: NSEvent) -> (row: Int, col: Int)? {
-        let terminal = getTerminal()
-        guard terminal.cols > 0, let size = cellSize() else { return nil }
+        let grid = terminalDimensions
+        guard grid.cols > 0, let size = cellSize() else { return nil }
         let point = convert(event.locationInWindow, from: nil)
         let row = Int((frame.height - point.y) / size.height)
         let col = Int(point.x / size.width)
-        guard (0..<terminal.rows).contains(row), (0..<terminal.cols).contains(col) else { return nil }
+        guard (0..<grid.rows).contains(row), (0..<grid.cols).contains(col) else { return nil }
         return (row, col)
     }
 
     /// One cell's size; nil before the terminal has rows.
     private func cellSize() -> NSSize? {
-        let terminal = getTerminal()
-        guard terminal.rows > 0 else { return nil }
+        let rows = terminalDimensions.rows
+        guard rows > 0 else { return nil }
         let scale = window?.backingScaleFactor ?? 2
         let advance = font.advancement(forGlyph: font.glyph(withName: "W")).width
-        let cellHeight = getOptimalFrameSize().height / CGFloat(terminal.rows)
+        let cellHeight = getOptimalFrameSize().height / CGFloat(rows)
         guard cellHeight > 0 else { return nil }
         return NSSize(width: max(1, (advance * scale).rounded() / scale), height: cellHeight)
     }

@@ -17,7 +17,7 @@ let package = Package(
         .package(url: "https://github.com/swiftlang/swift-markdown.git", from: "0.5.0"),
         // Embedded terminal for the Workbench tab (Claude Code in the project
         // folder). MIT. App target only — WatchtowerCore stays AppKit-free.
-        .package(url: "https://github.com/migueldeicaza/SwiftTerm", from: "1.20.0"),
+        .package(url: "https://github.com/migueldeicaza/SwiftTerm", exact: "1.99.6"),
         .package(url: "https://github.com/jpsim/Yams", from: "5.0.0"),
         .package(url: "https://github.com/nalexn/ViewInspector", from: "0.10.0"),
         // The shared mobile Kit (mobile POC). Only the app target takes its

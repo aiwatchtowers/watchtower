@@ -26,10 +26,21 @@ final class TerminalClipboardReadGuardTests: XCTestCase {
             sent.append(contentsOf: data)
         }
         func scrolled(source: TerminalView, position: Double) { calls.append("scrolled") }
-        func requestOpenLink(source: TerminalView, link: String, params: [String: String]) {
-            calls.append("requestOpenLink")
-        }
+        func requestOpenLink(source: TerminalView, request: TerminalLinkRequest) { calls.append("requestOpenLink") }
         func bell(source: TerminalView) { calls.append("bell") }
+        func bell(source: TerminalView, style: BellStyle) { calls.append("bell style") }
+        func programStatusChanged(source: TerminalView, records: [TerminalProgramStatus]) { calls.append("programStatusChanged") }
+        func selectionFinished(source: TerminalView) { calls.append("selectionFinished") }
+        func progressReport(source: TerminalView, report: Terminal.ProgressReport) { calls.append("progressReport") }
+        func notification(source: TerminalView, title: String, body: String) { calls.append("notification") }
+        func kittyClipboardCapabilities(source: TerminalView) -> KittyClipboardCapabilities {
+            calls.append("kittyClipboardCapabilities")
+            return [.standardRead, .standardWrite]
+        }
+        func kittyClipboardAvailableMimeTypes(source: TerminalView, location: KittyClipboardLocation) -> [String]? {
+            calls.append("kittyClipboardAvailableMimeTypes")
+            return ["text/plain"]
+        }
         func clipboardCopy(source: TerminalView, content: Data) {
             calls.append("clipboardCopy")
             copied.append(content)
@@ -52,8 +63,9 @@ final class TerminalClipboardReadGuardTests: XCTestCase {
         XCTAssertTrue(try XCTUnwrap(terminal.terminalDelegate) is TerminalClipboardReadGuard)
     }
 
-    /// Each of SwiftTerm 1.20's eleven requirements: ten reach the view,
-    /// `clipboardRead` never does and answers nil.
+    /// SwiftTerm 1.99.6's requirements: all reach the view but the clipboard
+    /// reads — `clipboardRead` answers nil, and the kitty clipboard protocol
+    /// (OSC 5522) is off, its reads included.
     func testForwardsEveryRequirementExceptClipboardRead() {
         let terminal = makeTerminal()
         let spy = SpyDelegate()
@@ -63,43 +75,57 @@ final class TerminalClipboardReadGuardTests: XCTestCase {
         guardDelegate.hostCurrentDirectoryUpdate(source: terminal, directory: "/tmp")
         guardDelegate.send(source: terminal, data: [0x61][...])
         guardDelegate.scrolled(source: terminal, position: 0.5)
-        guardDelegate.requestOpenLink(source: terminal, link: "https://example.com", params: [:])
+        guardDelegate.requestOpenLink(source: terminal, request: TerminalLinkRequest(
+            link: "https://example.com", params: [:], isExplicit: true
+        ))
         guardDelegate.bell(source: terminal)
         guardDelegate.clipboardCopy(source: terminal, content: Data("x".utf8))
         guardDelegate.iTermContent(source: terminal, content: [][...])
         guardDelegate.rangeChanged(source: terminal, startY: 0, endY: 1)
+        guardDelegate.programStatusChanged(source: terminal, records: [])
+        guardDelegate.selectionFinished(source: terminal)
+        guardDelegate.notification(source: terminal, title: "t", body: "b")
         XCTAssertNil(guardDelegate.clipboardRead(source: terminal))
+        XCTAssertTrue(guardDelegate.kittyClipboardCapabilities(source: terminal).isEmpty)
+        for location in [KittyClipboardLocation.standard, .primary] {
+            XCTAssertNil(guardDelegate.kittyClipboardAvailableMimeTypes(source: terminal, location: location))
+            XCTAssertNil(guardDelegate.kittyClipboardRead(source: terminal, location: location, mimeType: "text/plain"))
+        }
         XCTAssertEqual(spy.calls, [
             "sizeChanged", "setTerminalTitle", "hostCurrentDirectoryUpdate", "send", "scrolled",
-            "requestOpenLink", "bell", "clipboardCopy", "iTermContent", "rangeChanged"
+            "requestOpenLink", "bell", "clipboardCopy", "iTermContent", "rangeChanged",
+            "programStatusChanged", "selectionFinished", "notification"
         ])
     }
 
     /// Through a real terminal: an OSC 52 query (`ESC ] 52 ; c ; ? BEL`) gets
     /// no reply although the clipboard behind the guard holds text, and an
     /// OSC 52 write still reaches `clipboardCopy`.
-    func testOSC52QueryIsNotAnsweredAndWriteStillCopies() {
+    func testOSC52QueryIsNotAnsweredAndWriteStillCopies() async {
         let terminal = makeTerminal()
         let spy = SpyDelegate()
         let guardDelegate = TerminalClipboardReadGuard(view: spy)
         terminal.terminalDelegate = guardDelegate
 
         terminal.feed(byteArray: Array("\u{1B}]52;c;?\u{07}".utf8)[...])
+        await drainMainQueueTurn()
         XCTAssertFalse(spy.calls.contains("clipboardRead"))
         XCTAssertTrue(spy.sent.isEmpty, "no OSC 52 reply reaches the pty")
 
         let payload = Data("copied text".utf8).base64EncodedString()
         terminal.feed(byteArray: Array("\u{1B}]52;c;\(payload)\u{07}".utf8)[...])
+        await drainMainQueueTurn()
         XCTAssertEqual(spy.copied, [Data("copied text".utf8)])
     }
 
     /// Other terminal replies still reach the process: a device-attributes
     /// query (`ESC [ c`) is answered through the guard.
-    func testOtherRepliesStillReachTheProcess() {
+    func testOtherRepliesStillReachTheProcess() async {
         let terminal = makeTerminal()
         var sent: [UInt8] = []
         terminal.hostInput = { bytes, _ in sent.append(contentsOf: bytes) }
         terminal.feed(byteArray: Array("\u{1B}[c".utf8)[...])
+        await drainMainQueueTurn()
         XCTAssertTrue((String(bytes: sent, encoding: .utf8) ?? "").hasPrefix("\u{1B}[?"), "DA reply forwarded")
     }
 }
