@@ -65,9 +65,15 @@ Spec: `docs/superpowers/specs/2026-12-26-opencode-watchman-design.md`. Line numb
 | 6 time to `hello` | See the table below. | `D-timing.jsonl` |
 | 6 the plugin fails to load | **The session goes on and runs tools with no hook,** for a syntax error and for a throw at the top level. The screen shows `Plugin failed: …`, OpenCode's log has `failed to load plugin`. No hook reached the stand-in, not even `hello`. Another plugin in the same config still loaded (seen in a run that is not in the capture). | `D-plugin-fails.jsonl` |
 | 7 first prompt from the plugin | **Refuted for a new session.** Without a prompt argument the session does not exist until the owner types: `ctx.session.prompt` fails with `Session.NotFoundError`, also 6 s later. After `ctx.session.create({id, location})` the prompt runs a full turn with hooks, **but the screen stays on the empty home page** and shows neither the prompt nor the answer. When the session exists before the launch, the prompt runs and is shown. | `D-first-prompt.jsonl` |
-| 7 events | No event has a field for the origin. With `-p`, `session.created` has `agent` and `model`, and `session.inbox.enqueued` has `files: []` and `agents: []`. A prompt from the plugin has none of these. A prompt typed by hand looks like `-p` (that run is not in the capture). | `D-first-prompt.jsonl` |
+| 7 events | No event has a field for the origin. With `-p`, `session.created` has `agent` and `model`, and `session.inbox.enqueued` has `files: []` and `agents: []`. A prompt from the plugin has none of these. A typed prompt looks like `-p` (row 9). | `D-first-prompt.jsonl` |
 | 7 environment variable | **Proved:** the plugin reads it and deletes it from `process.env`; then the `shell` tool, the hook program and the MCP server do not see it. `workbench run-started`, which runs before `opencode`, does. **Not settled:** whether another process can still read the launch environment through `ps`. | `D-first-prompt.jsonl`, last two lines |
 | 8 the hook program disappears | **The tools run.** After the program was renamed, `write`, `shell` and `read` ran unchecked. `plugin.log` has one line, `hook watchman-guard could not start: ENOENT …`, and nothing for the later calls: it writes each kind of failure once. | `D-hook-lost.jsonl` |
+| 9 first prompt typed by the terminal host | **Proved, with the right moment.** New session, no prompt argument: one bracketed paste, 150 ms, one Return made the session under exactly the id Watchtower chose and ran a full turn with hooks. The screen showed the prompt and the answer. | `D-typed-prompt.jsonl` |
+| 9 a paste right after `hello` | **Refuted as safe.** With a terminal that does not answer OpenCode's start-up queries, the prompt was lost in 12 of 12 runs (6 cold, 6 warm): nothing was sent and the input box stayed empty. See "When to type" below. | `D-typed-prompt.jsonl` |
+| 9 long prompt | **Not cut.** 80 lines, and 96 lines with 6 KB, with tabs, emoji and Cyrillic, reached the model and the event whole. **But the end changes:** a paste of 3 lines or more, or a long single line (253 characters tried), shows as `[Pasted ~80 lines]` in the input box; when it is sent, spaces and line breaks at both ends are removed and one space is added at the end. The placeholder is only on the screen, never in the event or in the request. The prompt flag changes nothing. | `D-typed-prompt.jsonl` |
+| 9 prompts with `/`, `!`, `@` | **Mostly plain text; two cases are not.** See "Special prompts" below. | `D-typed-prompt.jsonl` |
+| 9 event of a typed prompt | **Same shape as `-p`:** `session.created` with `agent` and `model`, then `session.inbox.enqueued` with `text`, `files: []`, `agents: []`, `delivery: steer`. | `D-typed-prompt.jsonl`, first lines |
+| 10 a refusal of `fetch` in `permission.evaluate` | **Proved: the request is not sent.** Both a throw and `effect = "deny"` stopped a GET, `const f = fetch`, a POST, and the `webfetch` tool; our listener got nothing, and got all five in the control run. The script gets `Error: <our text>` after a throw and `Permission denied: webfetch` after a deny, and can catch it. | `D-fetch-refused.jsonl` |
 
 **Timing**, seconds from the start of the shell that runs the launch command. The prompt was given at launch in every run. `hello` and the first tool are the moments when the stand-in started for them.
 
@@ -83,14 +89,38 @@ Spec: `docs/superpowers/specs/2026-12-26-opencode-watchman-design.md`. Line numb
 - Limits of these numbers: a fast Mac with 16 cores, already busy with other work (load 27 to 44). "Cold" is an empty home, not a restart of the Mac. The stand-in starts faster than the real `watchtower`, which also opens the database, so the mark is set later than `hello` here.
 - **Not settled:** in the two warm runs under overload (load about 250) the turn started, but no request reached the model in 90 s. It did not happen in six runs just after, at a load of 150 to 180. The cause was not found.
 
+**When to type the first prompt.** Seconds from launch, lowest and highest. "Input box ready" is the first `ESC[?25h` (cursor shown) after `ESC[?1049h` (alternate screen).
+
+| Terminal | Start | `ESC[?2004h` | `hello` | input box ready | pasted after `hello` | pasted after `hello` and ready |
+|---|---|---|---|---|---|---|
+| does not answer the queries | cold | 0.57–0.69 | 0.70–0.84 | 1.63–1.77 | 0 of 6 arrived | 6 of 6 |
+| does not answer the queries | warm | 0.26–0.29 | 0.38–0.44 | 1.35–1.38 | 0 of 6 | 6 of 6 |
+| answers at once | cold | 0.56–0.60 | 0.72–0.75 | 0.62–0.65 | 2 of 2 | 2 of 2 |
+| answers at once | warm | 0.27–0.28 | 0.42–0.44 | 0.34–0.35 | 3 of 3 | 3 of 3 |
+| answers 0.2 s or 0.6 s late | warm | 0.29–0.32 | 0.43–0.49 | 0.66–1.11 | 0 of 2 | 2 of 2 |
+
+- At start OpenCode asks the terminal for its colours, version, cursor place and size, and draws the input box only after the answers, or after about 1 s without them. So the order of `hello` and the input box depends on who is attached. A paste before the box is dropped without a sign.
+- `ESC[?2004h` comes before `hello` and before the box in every run. It is not a safe sign.
+- **Safe sign: `hello` was received, the alternate screen is on, and the cursor is shown.** OpenCode hides the cursor before it turns the alternate screen on, so the three are first true together when the box is there. It held in all 19 runs of the table and in the later runs, where every paste reached the box.
+- **Not settled:** the answers were made by our script, not by the app's terminal. A start-up dialog over the input box was not met.
+
+**Special prompts.** The paste and the prompt flag gave the same result wherever both were tried.
+
+- Plain text, sent as written: a first word `/acme` or `/new start …`, `/docs/notes.txt is …`, `!echo …` (no shell mode), `# …`, and `@file` in the middle or at the start. `@file` stays text: `files` is empty.
+- **Return is taken by a popup** when a prompt that is not collapsed ends in an `@word` or is only a `/word`: `say hello @notes.txt`, `say hello @no-such-thing-zzz`, `/help`, `/zzz-no-such`. Nothing is sent, and no session is made. The prompt flag has the same fault, so today's launch can also stop there.
+- **One space at the end cures it:** all of these pastes were then sent as plain text, with the space. With the flag it was tried for `say hello @notes.txt` and `/help`, and worked.
+- **A real command runs.** `/goal finish …` and `/review …` ran as commands, and the event has the command's own long text, not what was typed. `/cd …` and `/btw …` sent nothing and made no session. A space in front makes a short prompt plain text, but not a collapsed one, because the space is removed; a word in front (`Task: /goal …`) works for both.
+
 **Where this differs from the spec.**
 
 - Lines 34 to 51 (the table): `patch` has no row, so an armed session with a GPT model could not change a file with OpenCode's own tools. It needs a reading of its own, because one call names several files. `todowrite` has no row either.
+- Line 105: "The first prompt is submitted at launch" no longer holds if the host types it. The host must wait for the safe sign above, not for `hello` alone; add one space at the end of the text; and compare the text in the event without spaces and line breaks at both ends. A prompt that starts with a real command needs a rule of its own, because its event text is different.
+- If no `session.inbox.enqueued` comes after the Return, the prompt was not sent. A second Return sent it in the one popup case tried.
 - Line 48: `codemode: true` also comes with a tool that is not offered, such as `write`. The name must have a server part.
 - Line 48 and 49: a server with `codemode: false` is offered directly, so a `<server>_<tool>` with `codemode: false` is not always our own server.
 - Line 53: `~/…` arrives unexpanded and must be expanded, not joined to the folder.
 - Line 55: `.` is replaced by `_`, so the servers `c.d` and `c_d` cannot be told apart.
-- Line 57: OpenCode's own tools do fire an inner `tool.before`, so that call refuses them. A check for computed names is not needed to see a call, and it would also send back `tools["watchtower-workbench"][…]`, the usual way to write that name. `fetch` is the one call found with no inner `tool.before`; `permission.evaluate` sees it even under another name. **Not settled:** whether a refusal from the plugin in `permission.evaluate` stops the `fetch`; it was not tried.
+- Line 57: OpenCode's own tools do fire an inner `tool.before`, so that call refuses them. A check for computed names is not needed to see a call, and it would also send back `tools["watchtower-workbench"][…]`, the usual way to write that name. `fetch` is the one call found with no inner `tool.before`; `permission.evaluate` sees it even under another name. A refusal there stops the request (row 10).
 - `tools` in `execute` also has `browser`, `generate_image`, `generate_video` and `classify`, which the spec does not name. They were not called.
 
 ## Still open
