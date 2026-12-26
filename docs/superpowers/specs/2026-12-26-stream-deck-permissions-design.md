@@ -20,11 +20,13 @@ An agent that waits for a permission blinks on the deck's first row, but the dec
 | # | The request | Text on the deck |
 |---|---|---|
 | 1 | Watchtower stored only a part of it (`summary_clipped`) | `Too long to read here.` |
-| 2 | It changes agent or shell settings (`PermissionAllowBlock`, the rule the Mac and the phone use) | `It changes agent or shell settings.` |
+| 2 | It is an Edit, Write or NotebookEdit of an agent or shell settings file (`PermissionAllowBlock`, the rule the Mac and the phone use) | `It changes agent or shell settings.` |
 | 3 | It has a character without a measured width in the plugin's `widths.json`: a tab, an emoji, an invisible or a direction character, a letter outside ASCII and Cyrillic | `Read it on your Mac.` |
 | 4 | It does not fit on 15 keys in small letters | `Too long to read here.` |
 
 Rows 1 and 2 are in the order of the shared rule. The Mac's own card can allow a request of rows 3 and 4; the deck cannot, because the owner could not read it there.
+
+Row 2 looks only at those three tools. A Bash command that writes to such a file, for example `echo … >> ~/.zshrc`, gets **Allow**, as on the Mac and the phone. The owner reads the whole command before the press.
 
 The deck shows what Watchtower stores: the whole command and its description for Bash, the path for Edit and Write (not the change itself), the address for WebFetch, the input as JSON for other tools. The Mac's card shows the same.
 
@@ -178,13 +180,13 @@ If the owner answers in the terminal, the row stays `pending` until the hook's n
 
 ## 9. Security and contracts
 
-The protection and its limits are those of the answers spec §10. The new risk is larger: an allowed command runs on the Mac. A program that runs as the owner and has the key could allow an agent's request. The switch is off by default for that reason, and settings files can never be allowed from the deck.
+The protection and its limits are those of the answers spec §10. The new risk is larger: an allowed command runs on the Mac. A program that runs as the owner and has the key could allow an agent's request. The switch is off by default for that reason. An Edit, Write or NotebookEdit of a settings file cannot be allowed from the deck; a Bash command that changes one can (§1).
 
 The rule that the request is readable (§1, rows 3 and 4) is the plugin's. The app cannot know what the deck drew. It enforces rows 1 and 2 itself.
 
 **Proposed amendment to AGENT-07** (`docs/inventory/agent-actions.md`), approved with this spec. The last part of "The Stream Deck (off by default)" now reads "It never requests changes, and never approves an action, a permission request, a check or a review with open points." It becomes:
 
-> It allows or denies one pending permission request of a running session, as the owner's click on the Mac's Workchat card: for that request only, never as a rule. **Allow** is not offered for a request that is shortened, changes agent or shell settings, or cannot be shown whole on the deck, and the app refuses the first two itself. It never requests changes, and never approves an action, a check or a review with open points.
+> It allows or denies one pending permission request of a running session, as the owner's click on the Mac's Workchat card: for that request only, never as a rule. **Allow** is not offered for a request that is shortened, that edits an agent or shell settings file with Edit, Write or NotebookEdit, or that cannot be shown whole on the deck, and the app refuses the first two itself. A Bash command is not checked for such files, as on the Mac. It never requests changes, and never approves an action, a check or a review with open points.
 
 New guard tests: `testAgent07_PermissionBadMACWritesNothing`, `testAgent07_PermissionSwitchOffLockedOldOrRepeatedWritesNothing`, `testAgent07_PermissionAllowOfShortenedOrSettingsWritesNothing`.
 
@@ -216,7 +218,7 @@ No guard test is relaxed or renamed.
 | # | Task | Depends on | Tests |
 |---|---|---|---|
 | 1 | Message version 3 in Swift and Node, with shared signed examples (§3) | none | Each example verifies on both sides, with a text of several lines and with Cyrillic; any changed field fails, the tool name and the summary included; a MAC of one kind fails for the others; a wrong `behavior`, a missing field and an oversized message are refused; versions 1 and 2 still parse |
-| 2 | The receiver (§4, §7, §8) | 1 | One test per refusal, each checking that the row is unchanged; allow and deny store the same row as the card; a shortened request, a settings path and a symlink to one: allow refused, deny stored; a newer request, a request of another session, one decided meanwhile; the switch, age and lock changed during the reads; a failed read and a failed write; the session stopped; the app has no `SessionControl`; an open Workchat card leaves after the press, and none is made; the log has no text of the request |
+| 2 | The receiver (§4, §7, §8) | 1 | One test per refusal, each checking that the row is unchanged; allow and deny store the same row as the card; a shortened request, a settings path and a symlink to one: allow refused, deny stored; a Bash command that names a settings file: allow stored, as from the card; a newer request, a request of another session, one decided meanwhile; the switch, age and lock changed during the reads; a failed read and a failed write; the session stopped; the app has no `SessionControl`; an open Workchat card leaves after the press, and none is made; the log has no text of the request |
 | 3 | The plugin (§1, §5) | 1 | Each row of the four tables in §1 and §5; `allow_block_cases.json`; the drawn lines joined back give the request exactly, for new lines, runs of spaces, spaces at the start, cut words and blank lines; both marks; the largest request that fits and one character more; each kind of character of row 3; the query fails for a new and for an open screen; the query does not run when nobody waits; a new request while the old one is on the screen; request 5 beside ask 5; a late write, and a late allow after a press on **Deny**; app not running; plugin restart; switch off; the log has no text; snapshots against the mockup |
 | 4 | The label and the documents (§6, §9) | 2, 3 | `StreamDeckSectionTests` for the label, and that a stored key id keeps the switch on; `go test ./docs/guide`; leak check; the release check of §6. Documents: AGENT-07, PROJ-21, `docs/features/stream-deck.md` and its summary, the guide pages `features/stream-deck.md` and `reference/settings.md`, and the guide's contents |
 
@@ -234,7 +236,9 @@ A press on a real deck needs an installed build with the receiver. The owner cho
 - No build from main and no release for this; wait for the release — ask #3080.
 - My calls, open to correction:
   - The blue new-line mark and the kept spaces. The boards approved in ask #3108 did not have them; `boards-2.png` shows them.
-  - An answered agent leaves the first row while its command still runs (§5).
+  - An answered agent leaves the first row while its command still runs. A second prompt without a stored request in that time shows only on the orange session key (§5).
+  - For Edit and Write the deck offers **Allow** while it shows only the file's path, not the change, as the Mac's card does (§1).
+  - The settings rule stays as it is on the Mac and the phone: it does not check Bash commands (§1).
   - A tab, an emoji or a letter outside ASCII and Cyrillic means no **Allow** on the deck.
   - The result on the key is what is stored, also when somebody else decided it.
   - The amendments to AGENT-07 and PROJ-21 (§9).
