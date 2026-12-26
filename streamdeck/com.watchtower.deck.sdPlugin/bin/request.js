@@ -60,12 +60,20 @@ function allowBlock(tool, summary, clipped) {
 // By code point, not by letter: an accent on its own letter counts too.
 const readable = (summary) => summary.trim() !== '' && Array.from(summary).every((c) => c === '\n' || Object.hasOwn(W, c));
 
+// A space at the end of a drawn line looks like none, and to a shell `\` and `\ ` are not the same. An empty line that is
+// not a whole stored line hides one too: a wrap left out the space before or after it. The ellipsis is not the request's.
+function hidesSpace({ fits, lines }) {
+  const own = fits ? lines : lines.slice(0, -1);
+  return own.some(({ text, starts }, i) => text.endsWith(' ') || (text === '' && ((i > 0 && !starts) || own[i + 1]?.starts === false)));
+}
+
 // Why there is no Allow, in the words the deck shows; null when there is one. The first reason wins.
 function noAllow({ tool, summary, clipped }) {
   const block = allowBlock(tool, summary, clipped);
   if (block === 'clipped') return 'Too long to read here.';
   if (block === 'settingsPath') return 'It changes agent or shell settings.';
-  if (!readable(summary)) return 'Read it on your Mac.';
-  return layout(summary).fits ? null : 'Too long to read here.';
+  const drawn = layout(summary);
+  if (!readable(summary) || hidesSpace(drawn)) return 'Read it on your Mac.';
+  return drawn.fits ? null : 'Too long to read here.';
 }
 module.exports = { layout, allowBlock, noAllow };

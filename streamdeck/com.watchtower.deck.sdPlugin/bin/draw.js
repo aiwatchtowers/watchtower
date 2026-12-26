@@ -115,11 +115,13 @@ function wave(col, row, from, age, color) {
 function request(summary) {
   const { layout } = require('./request.js'); // here, not at the top: request.js measures with this file
   const { size, rows, lines } = layout(summary), h = size * 1.13, y0 = 72 - (rows - 1) * h / 2 + size * 0.34, out = [];
+  // The Stream Deck app draws with QtSvg, which takes U+00A0 for a space: without xml:space it drops leading ones and joins a run into one.
+  const exact = (s, y) => text(s.replaceAll(' ', '\u00a0'), PAD, y, size).replace('<text ', '<text xml:space="preserve" ');
   const mark = (x, y, fill) => `<rect x="${x}" y="${n(y - 20)}" width="4" height="24" rx="2" fill="${fill}"/>`;
   for (let i = 0; i < lines.length; i += rows) {
     out.push(svg(lines.slice(i, i + rows).map((l, row) => {
       const y = y0 + row * h;
-      return text(l.text.replaceAll(' ', '\u00a0'), PAD, y, size) + (l.starts ? mark(4, y, '#4da3ff') : '') + (l.cut ? mark(138, y, AMBER[0]) : '');
+      return exact(l.text, y) + (l.starts ? mark(4, y, '#4da3ff') : '') + (l.cut ? mark(138, y, AMBER[0]) : '');
     }).join(''), DARK));
   }
   return out;

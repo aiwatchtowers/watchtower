@@ -97,12 +97,28 @@ test('characters without a width', () => {
   }
   assert.equal(why('ls\r\nx'), ON_MAC);
   assert.equal(why('ls\nx'), null);
-  for (const c of Object.keys(W)) assert.equal(why('x' + c), null, JSON.stringify(c));
+  for (const c of Object.keys(W)) assert.equal(why('x' + c + 'x'), null, JSON.stringify(c));
 });
 
 test('an empty request has no Allow', () => {
   for (const summary of ['', ' ', '     ', '\n', '\n\n', ' \n  \n']) assert.equal(why(summary), ON_MAC, JSON.stringify(summary));
   assert.equal(D.request('').length, 1);
+});
+
+test('a space that cannot be seen has no Allow', () => {
+  const line = 'a'.repeat(Math.floor(ROOM / wide('a', 34))); // no room for a space after it
+  const hidden = {
+    'before a new line': 'a \\ \nb', 'at the end': 'ls ', 'a line of spaces': 'a\n  \nb', 'two at a wrap': 'aaa  ' + line,
+    'at the end of a full line': line + ' ', 'after a full line, before a new line': line + ' \nb', 'two after a full line': line + '  ' + line,
+    'one before a word that fills a line': ' ' + line, 'the same on a later line': 'b\n ' + line, 'one before a cut word': ' ' + WORD
+  };
+  for (const [name, summary] of Object.entries(hidden)) assert.equal(why(summary), ON_MAC, name);
+  const seen = {
+    'a sign at the end': 'a \\', 'a new line after it': 'a \\\nb', 'two inside a line': 'a  b', 'two at the start of a line': 'a\n  b',
+    'one at each wrap': [line, line, line].join(' '), 'a long command': CURL, 'indented lines': NPM,
+    'blank stored lines': '\na\n\n\nb\n', 'a blank line before a full one': '\n' + line
+  };
+  for (const [name, summary] of Object.entries(seen)) assert.equal(why(summary), null, name);
 });
 
 test('the first reason wins', () => {
@@ -113,6 +129,9 @@ test('the first reason wins', () => {
   assert.equal(why(file + '/' + rocket, { tool: 'Write' }), SETTINGS);
   assert.equal(why(file), null);
   assert.equal(why(SMALL + rocket), ON_MAC);
+  assert.equal(why(file + ' ', { tool: 'Edit' }), SETTINGS);
+  assert.equal(why('ls \n' + SMALL), ON_MAC);
+  assert.equal(why('a' + '\n'.repeat(80)), LONG); // the blank line above the ellipsis hides nothing
 });
 
 test('the keys draw every line and mark, and no more than 15 keys', () => {
@@ -123,11 +142,12 @@ test('the keys draw every line and mark, and no more than 15 keys', () => {
     const first = 72 - (rows - 1) * size * 1.13 / 2 + size * 0.34;
     for (const image of images) {
       const bars = [...image.matchAll(/<rect x="(\d+)" y="([\d.]+)" width="4" height="24" rx="2" fill="(#\w+)"\/>/g)].map(([, x, y, fill]) => ({ x: +x, y: +y, fill }));
-      const texts = [...image.matchAll(/<text x="12" y="([\d.]+)"[^>]*font-size="(\d+)"[^>]*>([^<]*)<\/text>/g)];
-      texts.forEach(([, y, drawnSize, words], i) => {
+      const texts = [...image.matchAll(/<text[^>]* x="12" y="([\d.]+)"[^>]*font-size="(\d+)"[^>]*>([^<]*)<\/text>/g)];
+      texts.forEach(([tag, y, drawnSize, words], i) => {
         assert.equal(+drawnSize, size, name);
         assert.ok(Math.abs(+y - (first + i * size * 1.13)) <= 0.051, `${name}: line ${i} at ${y}`);
         assert.ok(!words.includes(' '), 'a plain space would be collapsed');
+        assert.match(tag, / xml:space="preserve"/, 'the Stream Deck app would collapse the spaces');
         const beside = bars.filter((b) => Math.abs(b.y - (+y - 20)) <= 0.11);
         drawn.push({ text: words.replace(/&\w+;|\u00a0/g, (s) => plain[s]), starts: beside.some((b) => b.x === 4 && b.fill === '#4da3ff'), cut: beside.some((b) => b.x === 138 && b.fill === '#ffbe4d') });
       });
