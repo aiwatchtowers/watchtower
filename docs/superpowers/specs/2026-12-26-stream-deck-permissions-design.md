@@ -1,6 +1,6 @@
 # Allowing or denying an agent's request from the Stream Deck
 
-**Status:** in review
+**Status:** approved (ask #3126)
 **Targets:** #3583 (Stream Deck), #3588 (this spec)
 **Mockup:** `docs/design/mockups/stream-deck-permissions/` (`boards.png` approved in ask #3108; `boards-2.png` adds the new-line mark)
 **Builds on:** `2026-12-25-stream-deck-answers-design.md` ("the answers spec") and `2026-12-25-stream-deck-reviews-design.md` ("the reviews spec"), both in main
