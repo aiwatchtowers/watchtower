@@ -37,6 +37,9 @@ public protocol ChatUIStyle {
     var actionsOnCompleteRepliesOnly: Bool { get }
     /// A reply's tool steps come before its text (the Mac's embedded chats); off, they follow it (Go's part order).
     var stepsFirst: Bool { get }
+    /// A message's actions open in a menu on a long press (the phone) and its row shows no buttons. It needs a
+    /// `chatMessageMenuHost` around the feed; without one the row keeps its buttons.
+    var actionsInMenu: Bool { get }
     /// The colour of the "Worked · N steps" words (grey on the phone); nil keeps the system's.
     var stepsHeaderColor: Color? { get }
     /// One tool step's line drawn by the app (the Mac's embedded chats name the call from its arguments); nil draws
@@ -172,6 +175,7 @@ extension ChatUIStyle {
     public var actionsOnCompleteRepliesOnly: Bool { false }
 
     public var stepsFirst: Bool { false }
+    public var actionsInMenu: Bool { false }
     public var stepsHeaderColor: Color? { nil }
     public func stepLine(_ step: ChatStepLine, turnRunning: Bool) -> AnyView? { nil }
 

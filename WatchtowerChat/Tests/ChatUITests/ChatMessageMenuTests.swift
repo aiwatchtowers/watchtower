@@ -188,8 +188,10 @@ final class ChatMessageMenuTests: XCTestCase {
             return ChatMessageMenu.copyText(message(text: text, parts: [bare]))
         }
         XCTAssertEqual(copy("Yesterday it failed", fallback: "Yes"), "Yesterday it failed\n\nYes", "a piece of a word")
-        XCTAssertEqual(copy("One\n\nTwo\n\nThree", fallback: "Two\n \n Three\n"), "One\n\nTwo\n\nThree")
+        XCTAssertEqual(copy("One\n\nTwo\n\nThree", fallback: "Two \n \nThree \n"), "One\n\nTwo\n\nThree")
         XCTAssertEqual(copy("One\n\nTwo\n\nThree", fallback: "One\n\nThree"), "One\n\nTwo\n\nThree\n\nOne\n\nThree")
+        XCTAssertEqual(copy("One\r\n\r\nTwo\r\n\r\nThree", fallback: "Two\n\nThree"), "One\r\n\r\nTwo\r\n\r\nThree", "other line breaks")
+        XCTAssertEqual(copy("One\n\n    code", fallback: "code"), "One\n\n    code\n\ncode", "an indent is part of the text")
         let card = "Pick one.\n```watchtower-question\n"
             + #"{"questions":[{"id":"q1","question":"Which day?","options":[{"label":"Monday"},{"label":"Friday"}]}]}"#
             + "\n```"

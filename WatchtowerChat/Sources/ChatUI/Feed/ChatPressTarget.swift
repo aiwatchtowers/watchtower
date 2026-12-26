@@ -10,11 +10,12 @@ struct ChatPressAction {
     let perform: (ChatMessageMenuItem) -> Void
 }
 
-/// A press target as it is drawn now: what a press on it reports.
-struct ChatPressPlace: Equatable {
+/// A press target as it is drawn now: what a press on it reports, and to what.
+struct ChatPressPlace {
     let id: String
     let title: String?
     let frame: CGRect
+    let action: ChatPressAction
 }
 
 private struct ChatPressActionKey: EnvironmentKey {
@@ -118,9 +119,10 @@ private struct ChatPressTargetModifier: ViewModifier {
     @ViewBuilder
     private func target(_ content: Content, _ action: ChatPressAction) -> some View {
         let shaped = content
+            .chatOffUnderMenu()
             .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { frame in
                 place.frame = frame
-                placed?(ChatPressPlace(id: id, title: title, frame: frame))
+                placed?(ChatPressPlace(id: id, title: title, frame: frame, action: action))
             }
             .frame(maxWidth: fillsLine ? .infinity : nil, alignment: .leading)
             // The empty middle of a header takes a press too. A line that is a button is one small text: it takes one

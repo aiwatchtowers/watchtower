@@ -1,3 +1,4 @@
+import Observation
 import SwiftUI
 
 /// A chat's scroll view, laid out from its newest end (#3251): the scroll view is flipped upside down and each item is
@@ -205,6 +206,9 @@ final class BottomUpPlace {
     private var isMoving = false
     private var isJumping = false
     private var jumps = 0
+    #if os(iOS)
+    fileprivate let frameAsks = BottomUpFrameAsks()
+    #endif
     /// Where the jump under way began, and whether the offset ever left it.
     private var jumpStart: CGFloat?
     private var jumpMoved = false
@@ -587,6 +591,13 @@ final class BottomUpPlace {
         follow(id)
         onChange?()
     }
+
+    #if os(iOS)
+    /// The answer to `frameAsks`: moves the feed only when the last frame told was a wrong one.
+    func itemFrameAsked(_ id: UUID, is frame: CGRect) {
+        if frames[id] != frame { itemMoved(id, to: frame) }
+    }
+    #endif
 
     private func placeNow(at offset: CGFloat) -> Place {
         let edge = offset + viewHeight
@@ -975,6 +986,9 @@ final class BottomUpPlace {
         if !Self.firstTurnNotReady { landOnWanted() }
         #else
         landOnWanted()
+        #endif
+        #if os(iOS)
+        frameAsks.count += 1
         #endif
         after(Self.landsAgain(landing)) { [weak self] in self?.landAgain(jump, settlesBring: true) }
     }
@@ -1388,6 +1402,16 @@ extension EnvironmentValues {
     }
 }
 
+#if os(iOS)
+/// The place asks its items for their frames once more. The layouts of a landing move a row to a guess and back inside
+/// one update, and SwiftUI then leaves out the last `onChange` of the frame: the place would land on the guess.
+@Observable
+@MainActor
+final class BottomUpFrameAsks {
+    fileprivate(set) var count = 0
+}
+#endif
+
 private struct BottomUpItem: ViewModifier {
     @Environment(\.bottomUpPlace) private var place
     /// Not an object's address: a later item could get the same one while the place still looks for this.
@@ -1408,6 +1432,9 @@ private struct BottomUpItem: ViewModifier {
                     .onAppear { place?.itemAppeared(id, frame: frame, name: name, isBelowRows: isBelowRows) }
                     .onDisappear { place?.itemDisappeared(id, name: name) }
                     .onChange(of: frame) { _, frame in place?.itemMoved(id, to: frame) }
+                    #if os(iOS)
+                    .onChange(of: place?.frameAsks.count) { place?.itemFrameAsked(id, is: frame) }
+                    #endif
                     .onChange(of: name) { old, new in place?.itemRenamed(id, from: old, to: new) }
             })
     }

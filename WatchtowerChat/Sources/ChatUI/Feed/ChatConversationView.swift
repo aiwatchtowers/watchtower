@@ -59,8 +59,9 @@ public struct ChatConversationView: View {
     static let chipsKey = "phone.chats"
 
     public var body: some View {
+        let context = feedContext
         VStack(spacing: 0) {
-            ChatFeedView(messages: conversation.messages, context: feedContext,
+            ChatFeedView(messages: conversation.messages, context: context,
                          reader: conversation.readerSignals(of: composer))
             ChatComposerView(model: composer,
                              field: ChatComposerFieldConfig(placeholder: composer.placeholder, chipsKey: Self.chipsKey),
@@ -77,6 +78,8 @@ public struct ChatConversationView: View {
         .task(id: conversation.focusKey) { await conversation.followFocus() }
         .onDisappear { conversation.stop() }
         .task(id: conversation.readKey) { await conversation.markRead() }
+        // Outside the read task: between it and the feed, a reply would be marked read before the feed holds the read.
+        .chatMessageMenuHost(messages: conversation.messages, context: context)
     }
 
     private var feedContext: ChatFeedContext {

@@ -2,8 +2,8 @@ import ChatWire
 import Foundation
 import Observation
 
-/// Which piece of which message is lifted under the open menu. It keeps no text and no items: those are read from the
-/// feed's current messages on each draw. Kept in memory only, so a new screen opens without a menu.
+/// Which piece of which message is lifted under the open menu. The menu's text and items are not kept: they are read from
+/// the feed's current messages on each draw. Kept in memory only, so a new screen opens without a menu.
 @MainActor
 @Observable
 final class ChatMessageMenuModel {
@@ -16,6 +16,9 @@ final class ChatMessageMenuModel {
     }
 
     private(set) var lifted: Lifted?
+    /// The reply that "Ask about this" quotes from, while its sheet is open: the text of then, so the sheet outlives the
+    /// menu and the message.
+    var passage: String?
     @ObservationIgnored private var size: CGSize?
 
     /// Opens the menu; ignored while one is open.

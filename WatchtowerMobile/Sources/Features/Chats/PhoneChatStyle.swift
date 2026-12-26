@@ -79,6 +79,7 @@ extension PhoneChatStyle {
 
     /// What the tower did is a quiet line over its answer.
     var stepsFirst: Bool { true }
+    var actionsInMenu: Bool { true }
     var stepsHeaderColor: Color? { PhoneTone.secondary.color }
 
     /// The error's words and buttons without a card of their own: the reply's bubble is around them.
@@ -87,8 +88,13 @@ extension PhoneChatStyle {
             Label(content.message, systemImage: "exclamationmark.triangle")
                 .font(.callout)
                 .foregroundStyle(PhoneTone.red.color)
+                .chatVoiceOverActions()
             if let detail = content.detail {
-                Text(detail).font(.caption).foregroundStyle(PhoneTone.secondary.color).textSelection(.enabled)
+                Text(detail)
+                    .font(.caption)
+                    .foregroundStyle(PhoneTone.secondary.color)
+                    .chatSelectableText()
+                    .chatVoiceOverActions()
             }
             // Under each other where the text is too large for one line.
             ViewThatFits(in: .horizontal) {

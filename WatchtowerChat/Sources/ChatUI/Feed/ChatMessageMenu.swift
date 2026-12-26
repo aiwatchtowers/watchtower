@@ -87,11 +87,16 @@ enum ChatMessageMenu {
         return paragraphs(words).contains(paragraphs(text)) ? nil : text
     }
 
-    /// The text's paragraphs, trimmed: a piece of a word or of a line is not a repeat.
+    /// The text's paragraphs, whatever its line breaks, without the space at their ends: a piece of a word or of a line
+    /// is not a repeat, and neither is a line at another indent.
     private static func paragraphs(_ text: String) -> [String] {
-        text.split(separator: "\n", omittingEmptySubsequences: false)
+        text.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline)
             .split { $0.allSatisfy(\.isWhitespace) }
-            .map { $0.joined(separator: "\n").trimmingCharacters(in: .whitespaces) }
+            .map { lines in
+                var paragraph = lines.joined(separator: "\n")[...]
+                while paragraph.last?.isWhitespace == true { paragraph.removeLast() }
+                return String(paragraph)
+            }
     }
 
     /// Does what `item` says to the message as it is now, not as it was when the menu opened.
