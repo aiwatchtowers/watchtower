@@ -262,6 +262,9 @@ type spendWalk struct {
 	amounts  []float64 // charge's scratch: one amount per segment kind
 	visits   int       // segment kinds priced, for the scaling test
 	from, to time.Time // the window DaySpend.period counts (zero = open)
+	// listed is harness.AnalyticsReport.ListPriceModel of the agent whose
+	// session is walked.
+	listed func(model string) string
 }
 
 // Spend splits the sessions' stored cost by category and cache-write reason,
@@ -272,7 +275,9 @@ type spendWalk struct {
 // charged to the first segments, its cache writes to the next, the rest at
 // the input rate, its output to Output; the amounts are scaled to the call's
 // cost_usd, so the categories always sum to the stored cost. A model with no
-// rates puts the call's whole cost in Not measured.
+// rates puts the call's whole cost in Not measured; an agent that stores its
+// models under other names than the price tables says which is which
+// (harness.AnalyticsReport.ListPriceModel).
 func Spend(sessions []agentlogdb.AgentReportSession, events map[string][]agentlogdb.AgentReportEvent,
 	parts []agentlogdb.AgentContextPart, skills []agentlogdb.AgentSkillListed, bucket func(ts string) string) map[string]*DaySpend {
 	return spendWalkOf(sessions, events, parts, skills, func(_, ts string) string { return bucket(ts) }, time.Time{}, time.Time{})
@@ -329,6 +334,7 @@ func spendWalkOf(sessions []agentlogdb.AgentReportSession, events map[string][]a
 	from, to time.Time) map[string]*DaySpend {
 	w := &spendWalk{partsFor: groupParts(parts), wtShare: wtShares(skills), key: key, out: map[string]*DaySpend{}, from: from, to: to}
 	for _, s := range sessions {
+		w.listed = reportRow(s.Agent).ListPriceModel
 		w.session(s.SessionUUID, pauseExpires(s.Agent), events[s.SessionUUID])
 	}
 	for _, d := range w.out {
@@ -653,8 +659,14 @@ func (w *spendWalk) charge(d *DaySpend, e agentlogdb.AgentReportEvent, c *compos
 	if cost == 0 {
 		return
 	}
-	r, known := pricing.Rates(cmp.Or(e.Model, e.Name))
-	if !known {
+	model := cmp.Or(e.Model, e.Name)
+	if w.listed != nil {
+		model = w.listed(model)
+	}
+	r, known := pricing.Rates(model)
+	// A count or a cost below zero is no answer's usage: split by it, a part
+	// would be negative and the others above the call's cost.
+	if !known || min(cost, float64(min(e.InputTokens, e.OutputTokens, e.CacheReadTokens, e.CacheWrite5mTokens, e.CacheWrite1hTokens))) < 0 {
 		d.Categories.NotMeasured += cost
 		return
 	}

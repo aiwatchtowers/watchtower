@@ -5,6 +5,7 @@ import (
 	"errors"
 	"path/filepath"
 	"sort"
+	"strings"
 	"time"
 
 	"watchtower/internal/agentlog"
@@ -24,7 +25,24 @@ func (module) AnalyticsRoots(harness.Env) []string { return nil }
 // AnalyticsReport: OpenCode talks to many vendors, and none of their cache
 // rules is known here.
 func (module) AnalyticsReport() harness.AnalyticsReport {
-	return harness.AnalyticsReport{ShellReadText: ".opencode", PauseKeepsCache: true}
+	return harness.AnalyticsReport{ShellReadText: ".opencode", PauseKeepsCache: true, ListPriceModel: listPriceModel}
+}
+
+// listedVendors are the providers that are the vendor itself, with how its
+// model ids begin. A cloud, a gateway or a subscription (amazon-bedrock,
+// google-vertex, azure, openrouter, github-copilot, opencode) sells the same
+// models on terms of its own, so none of them is here.
+var listedVendors = map[string]string{"anthropic": "claude-", "openai": "gpt-"}
+
+// listPriceModel is a stored "provider/model" as the price table's id, "" for
+// one that is not a listed vendor's own. The table takes exact ids only, so
+// what follows the provider is left as it is.
+func listPriceModel(stored string) string {
+	provider, id, _ := strings.Cut(stored, "/")
+	if prefix := listedVendors[provider]; prefix != "" && strings.HasPrefix(id, prefix) {
+		return id
+	}
+	return ""
 }
 
 // childRetryEvery is how long a conversation that waits only for a sub-agent

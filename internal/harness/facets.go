@@ -210,6 +210,11 @@ type AnalyticsReport struct {
 	// PauseKeepsCache: the vendor keeps its prompt cache on rules of its
 	// own, so a write after a pause is no rewrite.
 	PauseKeepsCache bool
+	// ListPriceModel is the id under which package pricing lists the model of
+	// a stored call, "" when the price is not known to be the listed one. It
+	// only weighs the parts a call's stored cost is split into, never the cost.
+	// nil: calls are stored under the listed id.
+	ListPriceModel func(model string) string
 }
 
 // CommitCoAuthor is an agent that signs the commits it makes with a
