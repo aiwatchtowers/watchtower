@@ -226,7 +226,7 @@ extension View {
 ```swift
 enum ChatRoutingLine: Equatable { case actual(String), missing(String), needsClaude(String), fallback, statusError(String), notice(String) }
 extension ChatRoutingModel {
-    var askedProvider: String { get }          // the saved chat's own routing; automatic: preferredProvider
+    var askedProvider: String? { get }         // the saved chat's own routing; automatic: the preference, nil when it is not known (then no .actual line)
     var phoneLines: [ChatRoutingLine] { get }  // [] = no strip
 }
 ```
