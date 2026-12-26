@@ -2,6 +2,7 @@ import AppKit
 import ChatUI
 import GRDB
 import SwiftUI
+import ViewInspector
 import WatchtowerCore
 import WatchtowerTestSupport
 import XCTest
@@ -75,7 +76,7 @@ final class UnsavedCommentReportTests: XCTestCase {
         var saves: String?
         /// A mark the item needs before the field is offered.
         var mark: String?
-        /// Its text outlives the view (the screen's model keeps it).
+        /// Its text outlives the view (the screen's model or the drawer keeps it).
         var outlivesView = false
     }
 
@@ -88,7 +89,7 @@ final class UnsavedCommentReportTests: XCTestCase {
     private static let fields: [Field] = [
         Field(name: "document margin", view: { test, model in
             AnyView(OwnerAskReviewBody(asks: test.asks, ask: model.ask, editable: true))
-        }, opens: .passage(unfolds: false), saves: "Comment"),
+        }, opens: .passage(unfolds: false), saves: "Comment", outlivesView: true),
         Field(name: "chapter margin", view: { test, model in
             AnyView(ChapterHost(asks: test.asks, model: model))
         }, opens: .passage(unfolds: true), saves: "Comment"),
@@ -115,6 +116,8 @@ final class UnsavedCommentReportTests: XCTestCase {
             // Saved, or cleared where nothing is saved.
             var (screen, editor) = try await open(field)
             try await assertTyping(in: editor, field.name)
+            // The drawer's composer counts at once: its button is drawn a turn later.
+            await turns(screen)
             if let saves = field.saves {
                 try press(saves, in: try XCTUnwrap(editor.window))
             } else {
@@ -132,8 +135,10 @@ final class UnsavedCommentReportTests: XCTestCase {
             screen.show(EmptyView())
             if field.outlivesView {
                 let gone = await settles(turns: 200) { !asks.hasUnsavedComment(askID: askID) }
-                XCTAssertFalse(gone, "\(field.name): the text is still in the screen's model")
+                XCTAssertFalse(gone, "\(field.name): the text is still kept")
                 screen.model?.setThreadDraft(SpecReviewThreadKey.documentKey, "")
+                asks.closeDrawer(projectID: projectID)
+                XCTAssertFalse(asks.hasUnsavedComment(askID: askID), field.name)
             } else {
                 let gone = await settles { !asks.hasUnsavedComment(askID: askID) }
                 XCTAssertTrue(gone, "\(field.name): the view is gone")
@@ -186,6 +191,7 @@ final class UnsavedCommentReportTests: XCTestCase {
             type(words, into: editor)
             let typed = await settles { asks.hasUnsavedComment(askID: askID) }
             XCTAssertTrue(typed, field.name)
+            await turns(screen)
             PopoverWindows.clickOutside()
             await turns(screen)
             XCTAssertNil(PopoverWindows.last, "\(field.name): closed")
@@ -195,6 +201,49 @@ final class UnsavedCommentReportTests: XCTestCase {
             let restored = await settles { again.string == words }
             XCTAssertTrue(restored, "\(field.name): the words are back")
             XCTAssertTrue(asks.hasUnsavedComment(askID: askID), field.name)
+            screen.close()
+            asks.closeDrawer(projectID: projectID)
+        }
+    }
+
+    /// Paging the drawer to another ask (through its first load, which shows nothing) leaves the words with the ask
+    /// they were written on.
+    func testAMarginCommentStaysWithItsAsk() async throws {
+        let margin = try XCTUnwrap(Self.fields.first { $0.name == "document margin" })
+        let other = try XCTUnwrap(asks.openAsks[projectID]?.first { $0.id == otherAskID })
+        for throughLoading in [false, true] {
+            asks.openDrawer(askID: askID, projectID: projectID)
+            let (screen, editor) = try await open(margin)
+            let ask = try XCTUnwrap(screen.model?.ask)
+            type(words, into: editor)
+            let typed = await settles { asks.hasUnsavedComment(askID: askID) }
+            XCTAssertTrue(typed)
+            PopoverWindows.clickOutside()
+            await turns(screen)
+
+            if throughLoading { screen.show(Color.clear) }
+            screen.show(OwnerAskReviewBody(asks: asks, ask: other, editable: true))
+            let rendered = await settles { asks.reviewDocuments.rendered[otherAskID] != nil }
+            XCTAssertTrue(rendered)
+            await turns(screen)
+            XCTAssertFalse(asks.hasUnsavedComment(askID: otherAskID), "the other ask has no words")
+            XCTAssertTrue(asks.hasUnsavedComment(askID: askID), "hidden, and still unsaved")
+            let otherEditor = try await openComposer(on: "Intro text", in: screen, "the other ask")
+            XCTAssertEqual(otherEditor.string, "")
+            type("Other words", into: otherEditor)
+            let both = await settles { asks.hasUnsavedComment(askID: otherAskID) }
+            XCTAssertTrue(both)
+            PopoverWindows.clickOutside()
+
+            screen.show(OwnerAskReviewBody(asks: asks, ask: ask, editable: true))
+            await turns(screen)
+            let again = try await openComposer(on: "Muting", in: screen, "back")
+            let restored = await settles { again.string == words }
+            XCTAssertTrue(restored)
+
+            asks.closeDrawer(projectID: projectID)
+            XCTAssertFalse(asks.hasUnsavedComment(askID: askID), "the drawer closed")
+            XCTAssertFalse(asks.hasUnsavedComment(askID: otherAskID), "the drawer closed")
             screen.close()
         }
     }
@@ -224,7 +273,7 @@ final class UnsavedCommentReportTests: XCTestCase {
 
     /// The screen goes away while the write waits: the comment still counts until the write returns, and no longer.
     func testAScreenClosedDuringTheWriteCountsUntilItEnds() async throws {
-        for field in markFields + Self.fields.filter({ $0.name == "dispute" || $0.name == "confirmed fix" }) {
+        for field in savedFields {
             let (screen, editor) = try await open(field)
             type(words, into: editor)
             let writer = HeldWriter(pool)
@@ -242,32 +291,188 @@ final class UnsavedCommentReportTests: XCTestCase {
         }
     }
 
-    func testAFailedMarkWriteEndsTheReport() async throws {
-        for field in markFields {
+    /// The item's editor opened again while its write runs has the words being written, not the stored mark, and keeps
+    /// them however the write ends.
+    func testAnEditorOpenedAgainDuringTheWriteHasTheWords() async throws {
+        for (field, fails) in savedFields.flatMap({ [($0, false), ($0, true)] }) {
+            let name = "\(field.name), \(fails ? "fails" : "stored")"
             let (screen, editor) = try await open(field)
             type(words, into: editor)
-            try await pool.write { d in
-                for event in ["INSERT", "UPDATE"] {
-                    try d.execute(sql: """
-                        CREATE TRIGGER refuse_mark_\(event) BEFORE \(event) ON spec_review_marks
-                        BEGIN SELECT RAISE(ABORT, 'refused'); END
-                        """)
-                }
-            }
+            if fails { try await refuseMarks() }
             let writer = HeldWriter(pool)
             defer { writer.release() }
             try await saveWhileHeld(field, editor, in: screen)
+            screen.show(EmptyView())
+            await turns(screen)
+            screen.show(try field.view(self, try XCTUnwrap(screen.model)))
+            if case .buttons(let titles) = field.opens, let last = titles.last {
+                await turns(screen)
+                try press(last, in: screen.window)
+            }
+            // The dispute card's own field shows them and waits, disabled.
+            let again: NSTextView? = await find(in: screen.window) { !$0.isFieldEditor && $0.string == self.words }
+            XCTAssertNotNil(again, name)
 
             writer.release()
-            let ended = await settles { !asks.hasUnsavedComment(askID: askID) }
-            XCTAssertTrue(ended, field.name)
-            XCTAssertEqual(screen.model?.lastError?.hasPrefix("Could not save the mark"), true, field.name)
-            try await pool.write { d in
-                for event in ["INSERT", "UPDATE"] { try d.execute(sql: "DROP TRIGGER refuse_mark_\(event)") }
+            let ended = await settles { !asks.markWrites.isWriting(askID: askID) }
+            XCTAssertTrue(ended, name)
+            await turns(screen)
+            XCTAssertEqual(asks.hasUnsavedComment(askID: askID), fails, name)
+            if fails {
+                try await allowMarks()
+                screen.model?.discardFailedComment(try key(of: field))
             }
+            let stored = try await storedBody(key(of: field))
+            XCTAssertEqual(stored, fails ? field.mark.map { _ in "" } : words, name)
             screen.close()
         }
     }
+
+    /// The drawer itself lists a failed comment above its buttons, also where no card of the item could show it: a
+    /// finding from a discussion once the result is gone, a dispute marked **Author is right**.
+    func testTheDrawerListsAFailedCommentInEveryState() async throws {
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: "UnsavedCommentReportTests-drawer-\(UUID().uuidString)"))
+        let bench = WorkbenchesViewModel(dbPool: pool, cli: WorkbenchCLI(runner: FakeCLIRunner()), defaults: defaults)
+        defer { bench.asks.stop() }
+        asks = bench.asks
+        let id = askID
+        try await pool.write { d in
+            try d.execute(sql: "UPDATE owner_asks SET doc_type = 'spec' WHERE id = ?", arguments: [id])
+            try d.execute(sql: """
+                INSERT INTO spec_review_thread_findings (ask_id, item_key, thread, finding, created_at)
+                VALUES (?, 'th:1', 'ch:0', '{"key":"th:1","headline":"Name the zone","chapter":"ch:0"}', '2026-12-25T10:00:00Z')
+                """, arguments: [id])
+        }
+        await asks.load(projectID: projectID)
+        let states: [(String, String, String?)] = [
+            ("th:1", "failed", "UPDATE spec_reviews SET status = 'failed', loop = '', result = '', ledger = '' WHERE ask_id = ?"),
+            ("bs:2", "marked", nil)
+        ]
+        for (key, name, change) in states.reversed() {
+            let model = try await makeModel()
+            if key == "bs:2" { _ = await model.pick(key, reviewerRight: false).value }
+            try await refuseMarks()
+            _ = await model.saveComment(key, body: words).value
+            try await allowMarks()
+            if let change { try await pool.write { d in try d.execute(sql: change, arguments: [id]) } }
+            let screen = host(OwnerAskDrawer(vm: bench, ask: model.ask), model: model)
+            let field: NSTextView? = await find(in: screen.window) { $0.isEditable && $0.string == self.words }
+            XCTAssertNotNil(field, name)
+            model.discardFailedComment(key)
+            screen.close()
+        }
+    }
+
+    /// The ask closed (withdrawn, or answered from the phone) under the drawer, or the owner opened it again closed: the
+    /// words are still there to copy, nothing offers to save them, and one button takes them off the list.
+    func testAClosedAskListsTheWordsWithoutSave() async throws {
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: "UnsavedCommentReportTests-closed-\(UUID().uuidString)"))
+        let bench = WorkbenchesViewModel(dbPool: pool, cli: WorkbenchCLI(runner: FakeCLIRunner()), defaults: defaults)
+        defer { bench.asks.stop() }
+        asks = bench.asks
+        let (id, project) = (askID, projectID)
+        try await pool.write { d in
+            try d.execute(sql: "UPDATE owner_asks SET doc_type = 'spec' WHERE id = ?", arguments: [id])
+        }
+        await asks.load(projectID: projectID)
+        let model = try await makeModel()
+        try await refuseMarks()
+        _ = await model.saveComment("da:1", body: words).value
+        guard case .invalid = await model.approve() else { return XCTFail("sent") }
+        let under = host(OwnerAskDrawer(vm: bench, ask: model.ask), model: model)
+        let field: NSTextView? = await find(in: under.window) { $0.isEditable && $0.string == self.words }
+        XCTAssertNotNil(field, "open")
+
+        let closed = try await pool.write { d in
+            try d.execute(sql: "UPDATE owner_asks SET status = 'withdrawn' WHERE id = ?", arguments: [id])
+            return try OwnerAskQueries.ask(d, id: id, projectID: project)
+        }
+        let drawer = OwnerAskDrawer(vm: bench, ask: try XCTUnwrap(closed))
+        under.show(drawer)
+        for (screen, name) in [(under, "under the drawer"), (host(drawer, model: model), "opened again")] {
+            await turns(screen)
+            let editable = first(in: screen.hosting) { (view: NSTextView) in view.isEditable && view.string == words }
+            XCTAssertNil(editable, name)
+            let shown = labels(in: screen.window)
+            XCTAssertTrue(shown.contains(words), "\(name): \(shown)")
+            XCTAssertFalse(shown.contains("Save"), name)
+        }
+        let list = try SpecReviewUnsentComments(writes: asks.markWrites, askID: askID).inspect()
+        for text in ["Local db", words, "This ask is closed, so these comments were not sent. Copy them if you need them."] {
+            XCTAssertNoThrow(try list.find(text: text), text)
+        }
+        // The buttons' bar says "Save it again" only where something can be saved.
+        func bar(_ ask: OwnerAsk) throws -> InspectableView<ViewType.ClassifiedView> {
+            try OwnerAskAnswerBar(asks: asks, ask: ask, showsVerdicts: true, statusLine: "").inspect()
+        }
+        XCTAssertNoThrow(try bar(model.ask).find(text: OwnerAsksViewModel.commentNotSavedMessage))
+        XCTAssertThrowsError(try bar(drawer.ask).find(text: OwnerAsksViewModel.commentNotSavedMessage))
+        try press("Remove", in: under.window)
+        XCTAssertFalse(asks.hasUnsavedComment(askID: askID))
+        await turns(under)
+        XCTAssertFalse(labels(in: under.window).contains(words))
+    }
+
+    /// The write fails while the owner is on another page: the words are in the drawer's list, and the item's card
+    /// shows the stored mark. **Cancel** in the list drops them; a save that works stores them.
+    func testAFailedWriteListsTheWords() async throws {
+        for (field, stores) in savedFields.flatMap({ [($0, false), ($0, true)] }) {
+            let name = "\(field.name), \(stores ? "saved again" : "cancelled")"
+            let (screen, editor) = try await open(field)
+            let model = try XCTUnwrap(screen.model)
+            type(words, into: editor)
+            try await refuseMarks()
+            let writer = HeldWriter(pool)
+            defer { writer.release() }
+            try await saveWhileHeld(field, editor, in: screen)
+            screen.show(EmptyView())
+            await turns()
+            XCTAssertTrue(asks.hasUnsavedComment(askID: askID), "\(name): another page")
+
+            writer.release()
+            let failed = await settles { model.lastError?.hasPrefix("Could not save the mark") == true }
+            XCTAssertTrue(failed, name)
+            await turns()
+            XCTAssertTrue(asks.hasUnsavedComment(askID: askID), "\(name): not stored")
+            try await allowMarks()
+            screen.show(try field.view(self, model))
+            await turns(screen)
+            let onCard = first(in: screen.hosting) { (view: NSTextView) in view.isEditable && view.string == words }
+            XCTAssertNil(onCard, "\(name): the card shows the stored mark")
+            screen.show(SpecReviewFailedComments(model: model))
+            let again = try await textField(in: screen.window)
+            XCTAssertEqual(again.string, words, name)
+            try press(stores ? "Save" : "Cancel", in: screen.window)
+            let ended = await settles { !asks.hasUnsavedComment(askID: askID) }
+            XCTAssertTrue(ended, name)
+            XCTAssertNil(model.lastError, name)
+            let stored = try await storedBody(key(of: field))
+            XCTAssertEqual(stored, stores ? words : field.mark.map { _ in "" }, name)
+            let first = first(in: screen.hosting) { (view: NSTextView) in view.isEditable }
+            XCTAssertNil(first, "\(name): the list is gone")
+            screen.close()
+        }
+    }
+
+    private func refuseMarks() async throws {
+        try await pool.write { d in
+            for event in ["INSERT", "UPDATE"] {
+                try d.execute(sql: """
+                    CREATE TRIGGER refuse_mark_\(event) BEFORE \(event) ON spec_review_marks
+                    BEGIN SELECT RAISE(ABORT, 'refused'); END
+                    """)
+            }
+        }
+    }
+
+    private func allowMarks() async throws {
+        try await pool.write { d in
+            for event in ["INSERT", "UPDATE"] { try d.execute(sql: "DROP TRIGGER refuse_mark_\(event)") }
+        }
+    }
+
+    /// The four fields whose **Save** writes a mark.
+    private var savedFields: [Field] { Self.fields.filter { ["picked side", "finding", "dispute", "confirmed fix"].contains($0.name) } }
 
     /// The two editors that close before their mark is written.
     private var markFields: [Field] { Self.fields.filter { $0.name == "picked side" || $0.name == "finding" } }
@@ -667,13 +872,27 @@ final class UnsavedCommentReportTests: XCTestCase {
         return nil
     }
 
+    /// Every label and text of the window, through accessibility.
+    private func labels(in window: NSWindow) -> [String] {
+        func collect(_ element: AnyObject) -> [String] {
+            let value: Any? = (element as? any NSAccessibilityProtocol)?.accessibilityValue()
+            return [element.accessibilityLabel?(), value as? String].compactMap(\.self)
+                + (element.accessibilityChildren?() ?? []).flatMap { collect($0 as AnyObject) }
+        }
+        window.contentView?.layoutSubtreeIfNeeded()
+        assistiveClient(true)
+        defer { assistiveClient(false) }
+        return window.contentView.map(collect) ?? []
+    }
+
+    private func assistiveClient(_ isOn: Bool) {
+        (NSApplication.shared as AnyObject).accessibilitySetValue?(
+            isOn, forAttribute: NSAccessibility.Attribute(rawValue: "AXEnhancedUserInterface"))
+    }
+
     /// Presses the hosted button itself, through accessibility (as `ComposedTextSubmitTests`); the first of that
     /// title.
     private func press(_ label: String, in window: NSWindow) throws {
-        func assistiveClient(_ isOn: Bool) {
-            (NSApplication.shared as AnyObject).accessibilitySetValue?(
-                isOn, forAttribute: NSAccessibility.Attribute(rawValue: "AXEnhancedUserInterface"))
-        }
         func find(_ element: AnyObject) -> AnyObject? {
             if element.accessibilityRole?() == .button, element.accessibilityLabel?() == label { return element }
             return (element.accessibilityChildren?() ?? []).lazy.compactMap { find($0 as AnyObject) }.first
