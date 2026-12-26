@@ -13,7 +13,7 @@ func treeSession(t *testing.T, d *DB, wb, target, parent int64, kind string) int
 	t.Helper()
 	n := NewTerminalSession{WorkbenchID: wb, Kind: kind, Title: "s", TargetID: target, FolderPath: "/work", ParentSessionID: parent}
 	if kind == "claude" {
-		n.ClaudeSessionID = "c-" + t.Name() + "-" + uniqueSuffix()
+		n.AgentSessionID = "c-" + t.Name() + "-" + uniqueSuffix()
 	}
 	id, err := d.CreateTerminalSession(context.Background(), n)
 	require.NoError(t, err)

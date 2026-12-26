@@ -14,16 +14,6 @@ import (
 	"watchtower/internal/fsutil"
 )
 
-// apiKeyEnvs maps a provider id to the child environment variable its CLI
-// reads an API key from (always-on hub spec §5.1, `aoh llm set-key`). The
-// claude CLI prefers ANTHROPIC_API_KEY over the owner's login
-// (claude.LoginOverride); codex exec reads CODEX_API_KEY. A provider absent
-// here takes no API key.
-var apiKeyEnvs = map[string]string{
-	"claude": "ANTHROPIC_API_KEY",
-	"codex":  "CODEX_API_KEY",
-}
-
 // maxAPIKeyBytes bounds a key file: a provider key is well under 1 KiB, so a
 // bigger file is not a key.
 const maxAPIKeyBytes = 4096
@@ -52,10 +42,10 @@ type KeyProblem struct {
 func (p KeyProblem) String() string { return p.Provider + ": " + p.Class }
 
 // APIKeyEnv names the child environment variable the provider's API key goes
-// into; ok is false for a provider that takes no key.
+// into (its module's Account); ok is false for a provider that takes no key.
 func APIKeyEnv(provider string) (env string, ok bool) {
-	env, ok = apiKeyEnvs[provider]
-	return env, ok
+	a, ok := AccountOf(provider)
+	return a.KeyEnv, ok && a.KeyEnv != ""
 }
 
 // APIKeyDir is the folder of the stored key files, <data root>/.aoh/llm.
@@ -76,7 +66,7 @@ func APIKeyDir() (string, error) {
 // restart, and only provider children get it: the key never goes into the
 // process environment other children inherit.
 func ChildAPIKeyEnv(provider string) []string {
-	name, ok := apiKeyEnvs[provider]
+	name, ok := APIKeyEnv(provider)
 	if !ok {
 		return nil
 	}
@@ -123,18 +113,19 @@ func WriteAPIKey(dir, provider string, key []byte) error {
 // chmod 600), or not a well-formed key is skipped and named in problems by
 // class only.
 func LoadAPIKeys(dir string) (env []string, problems []KeyProblem) {
-	providers := make([]string, 0, len(apiKeyEnvs))
-	for p := range apiKeyEnvs {
-		providers = append(providers, p)
-	}
-	slices.Sort(providers)
-	for _, p := range providers {
+	ids := slices.Clone(accountIDs())
+	slices.Sort(ids)
+	for _, p := range ids {
+		name, ok := APIKeyEnv(p)
+		if !ok {
+			continue
+		}
 		key, class := readKeyFile(APIKeyPath(dir, p))
 		switch {
 		case class != "":
 			problems = append(problems, KeyProblem{Provider: p, Class: class})
 		case key != nil:
-			env = append(env, apiKeyEnvs[p]+"="+string(key))
+			env = append(env, name+"="+string(key))
 		}
 	}
 	return env, problems
@@ -144,7 +135,7 @@ func LoadAPIKeys(dir string) (env []string, problems []KeyProblem) {
 // LoadAPIKeys would load; class names why a present file would be skipped
 // ("" otherwise). It reads only that provider's file and keeps no key.
 func HasAPIKey(dir, provider string) (has bool, class string) {
-	if _, ok := apiKeyEnvs[provider]; !ok || dir == "" {
+	if _, ok := APIKeyEnv(provider); !ok || dir == "" {
 		return false, ""
 	}
 	key, class := readKeyFile(APIKeyPath(dir, provider))

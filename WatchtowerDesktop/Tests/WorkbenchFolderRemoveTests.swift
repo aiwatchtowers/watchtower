@@ -46,7 +46,7 @@ final class WorkbenchFolderRemoveTests: XCTestCase {
         try pool.write { [bench] db in
             try TerminalSessionQueries.create(db, .init(
                 projectID: bench, kind: kind, title: "Fix", folderPath: "/tmp/acme-hub",
-                claudeSessionID: kind == .shell ? nil : UUID().uuidString, workbenchFolderID: folderID
+                agentSessionID: kind == .shell ? nil : UUID().uuidString, workbenchFolderID: folderID
             )).id
         }
     }

@@ -62,7 +62,7 @@ final class HubDesktopEventsTests: XCTestCase {
             let project = try TestDatabase.insertWorkbench(db, name: "acme", folder: "/tmp/acme")
             try db.execute(
                 sql: """
-                    INSERT INTO terminal_sessions (project_id, kind, title, folder_path, claude_session_id)
+                    INSERT INTO terminal_sessions (project_id, kind, title, folder_path, agent_session_id)
                     VALUES (?, 'claude', 'From the phone', '/tmp/acme', '00000000-0000-4000-8000-000000000001')
                     """,
                 arguments: [project]

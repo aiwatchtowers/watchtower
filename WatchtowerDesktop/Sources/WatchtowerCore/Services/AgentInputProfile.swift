@@ -24,32 +24,19 @@ package struct AgentInputProfile: Sendable, Equatable {
     /// permission prompt whose async hook landed a little late.
     package let submitSettle: Duration
     /// Whether the owner's Backspace is known to erase one typed character,
-    /// so an erased draft frees the prompt (`DraftModel`): Claude Code's
-    /// only; otherwise any key leaves the draft inexact until a submit. Twin
+    /// so an erased draft frees the prompt (`DraftModel`): the
+    /// agent's own fact; otherwise any key leaves the draft inexact until a submit. Twin
     /// of Go `sessionhost.Profile.ExactDraft`.
     package let exactDraft: Bool
 
-    /// Claude Code: CR submits; the pauses of boards #379/#380.
-    package static let claude = Self(
-        submit: [0x0D], newline: nil, pasteSettle: .milliseconds(150), submitSettle: .milliseconds(500),
-        exactDraft: true
-    )
-
-    /// A shell or an agent the app does not know: typed into as Claude
-    /// Code's, but its draft is never trusted to be erased (`exactDraft`).
+    /// A shell or an agent the app does not know: CR submits, the default
+    /// pauses (boards #379/#380), but its draft is never trusted to be erased (`exactDraft`).
     package static let unidentified = Self(
         submit: [0x0D], newline: nil, pasteSettle: .milliseconds(150), submitSettle: .milliseconds(500),
         exactDraft: false
     )
 
-    /// Codex: CR submits a bracketed paste, multi-line too, as one prompt;
-    /// Ctrl+J (LF) inserts a line break (Task 0 capture, composer keys). The
-    /// pauses are Claude Code's.
-    package static let codex = Self(
-        submit: [0x0D], newline: [0x0A], pasteSettle: .milliseconds(150), submitSettle: .milliseconds(500),
-        exactDraft: false
-    )
-
-    /// The profile of `kind`'s session adapter.
+    /// The profile of `kind`'s session adapter: its registry row's
+    /// `session.input`, `.unidentified` for an unknown agent.
     package static func `for`(_ kind: AgentKind) -> Self { kind.session.inputProfile }
 }

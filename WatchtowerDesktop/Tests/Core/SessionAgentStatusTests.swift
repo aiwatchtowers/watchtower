@@ -594,6 +594,18 @@ final class SessionAgentStatusTests: XCTestCase {
             "Watchtower can't read this session's log. Watching starts again with the next prompt.",
             "a code the table does not know reads as unreadable"
         )
+        var lost = watched
+        lost.agentWatchIssue = "unreadable"
+        XCTAssertFalse(lost.eventsLost, "a log that cannot be read")
+        lost.kind = "opencode"
+        XCTAssertTrue(lost.eventsLost)
+        let lostState = SessionAgentStatus.effective(row: lost, live: true, startedAt: started, now: readAt)
+        XCTAssertEqual(lostState.watchIssue, "lost")
+        XCTAssertEqual(SessionStatePresentation.caption(for: lostState), "Working · not watched")
+        XCTAssertEqual(
+            SessionStatePresentation.watchIssueHelp(for: lostState),
+            "Watchtower lost this agent's events, so it can't tell what the agent is doing. Start the session again."
+        )
 
         var asks = watched
         asks.openAsks = 1

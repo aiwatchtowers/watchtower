@@ -60,7 +60,7 @@ package struct ChatToolEnd: Equatable, Sendable {
 
 /// `tool_wait` (spec 2026-10-16-chat-claude-ai-tools-design §3.1): the
 /// permission gate holds step `id` until the owner answers the
-/// `agent_actions` row `actionID` (`claude_ai_connector_call`). Live only —
+/// `agent_actions` row `actionID` (an assistant connector call). Live only —
 /// the row is the durable state; the step's `tool_end` ends the wait.
 package struct ChatToolWait: Equatable, Sendable {
     package let turnID: String

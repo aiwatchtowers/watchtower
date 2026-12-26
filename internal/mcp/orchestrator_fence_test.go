@@ -63,7 +63,7 @@ func TestResultsFenced_Watchman(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := database.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, claude_session_id, target_id)
+	if _, err := database.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, agent_session_id, target_id)
 		VALUES (?, 'claude', 'billing', ?, 's-1', ?)`, wb, folder, goal); err != nil {
 		t.Fatal(err)
 	}

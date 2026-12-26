@@ -15,7 +15,7 @@ final class PlanUsagePresentationTests: XCTestCase {
     func status(_ limits: [PlanUsageLimit], state: String = "ok", fetchedAgo: TimeInterval = 60) -> PlanUsageStatus {
         PlanUsageStatus(
             state: state, reason: "", plan: "max", fetchedAt: now.addingTimeInterval(-fetchedAgo),
-            lastError: "", limits: limits, breakdown: []
+            lastError: "", limits: limits, breakdown: [], provider: .claude
         )
     }
 
@@ -74,7 +74,7 @@ final class PlanUsagePresentationTests: XCTestCase {
         XCTAssertEqual(PlanUsagePresentation.banner(status([], state: "disabled"), now: now),
                        "Claude plan limits are turned off in Features.")
         let err = PlanUsageStatus(state: "error", reason: "", plan: "max", fetchedAt: nil,
-                                  lastError: "HTTP 500", limits: [], breakdown: [])
+                                  lastError: "HTTP 500", limits: [], breakdown: [], provider: .claude)
         XCTAssertEqual(PlanUsagePresentation.banner(err, now: now), "Couldn't update: HTTP 500.")
         XCTAssertTrue(PlanUsagePresentation.banner(status([], state: "error"), now: now)?
             .contains("Showing numbers from") == true)
@@ -93,7 +93,7 @@ final class PlanUsagePresentationTests: XCTestCase {
 
     func testBannerTrimsTrailingDot() {
         let err = PlanUsageStatus(state: "error", reason: "", plan: "max", fetchedAt: nil,
-                                  lastError: "HTTP 500.", limits: [], breakdown: [])
+                                  lastError: "HTTP 500.", limits: [], breakdown: [], provider: .claude)
         XCTAssertEqual(PlanUsagePresentation.banner(err, now: now), "Couldn't update: HTTP 500.")
     }
 }

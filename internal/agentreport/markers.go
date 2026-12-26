@@ -83,8 +83,8 @@ func buildMarkers(ctx context.Context, main *db.DB, al *agentlogdb.DB, workbench
 				continue
 			}
 			at := db.LocalDayStart(day.Year(), day.Month(), day.Day(), loc)
-			if cur.ClaudeMDLines != prev.ClaudeMDLines || cur.ClaudeMDBytes != prev.ClaudeMDBytes {
-				delta := cur.ClaudeMDLines - prev.ClaudeMDLines
+			if cur.InstructionsLines != prev.InstructionsLines || cur.InstructionsBytes != prev.InstructionsBytes {
+				delta := cur.InstructionsLines - prev.InstructionsLines
 				add(at, "claude_md", fmt.Sprintf("CLAUDE.md +%d / −%d lines", max(delta, 0), max(-delta, 0)))
 			}
 			if cur.RulesBytes != prev.RulesBytes {

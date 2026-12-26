@@ -419,6 +419,9 @@ public struct ChatFeed: Decodable, Hashable, Sendable {
         /// When the owner dismissed a session call whose outcome is unknown; "" while not dismissed or from an
         /// engine one version behind (mobile Inbox spec §12.9).
         public let dismissedAt: String
+        /// The tool's neutral class from the harness registry ("connector_call"); nil when the engine sent none (a
+        /// tool with no class, or an engine one version behind).
+        public let toolClass: String?
         /// The chat surface that proposed the row; "" from an engine one version behind.
         public let surface: String
         /// An artifact edit still applying 10 minutes after its decision: its writer is gone. False from an engine
@@ -439,6 +442,7 @@ public struct ChatFeed: Decodable, Hashable, Sendable {
             turnID: String = "",
             argsComplete: Bool = false,
             dismissedAt: String = "",
+            toolClass: String? = nil,
             surface: String = "",
             interrupted: Bool = false
         ) {
@@ -455,6 +459,7 @@ public struct ChatFeed: Decodable, Hashable, Sendable {
             self.turnID = turnID
             self.argsComplete = argsComplete
             self.dismissedAt = dismissedAt
+            self.toolClass = toolClass
             self.surface = surface
             self.interrupted = interrupted
         }
@@ -474,6 +479,7 @@ public struct ChatFeed: Decodable, Hashable, Sendable {
             turnID = try c.decodeIfPresent(String.self, forKey: .turnID) ?? ""
             argsComplete = try c.decodeIfPresent(Bool.self, forKey: .argsComplete) ?? false
             dismissedAt = try c.decodeIfPresent(String.self, forKey: .dismissedAt) ?? ""
+            toolClass = try c.decodeIfPresent(String.self, forKey: .toolClass)
             surface = try c.decodeIfPresent(String.self, forKey: .surface) ?? ""
             interrupted = try c.decodeIfPresent(Bool.self, forKey: .interrupted) ?? false
         }
@@ -482,7 +488,7 @@ public struct ChatFeed: Decodable, Hashable, Sendable {
         enum CodingKeys: String, CodingKey {
             case id, tool, title, argsDisplay
             case argsSHA256 = "argsSha256"
-            case status, reason, external, error, result, argsComplete, dismissedAt, surface, interrupted
+            case status, reason, external, error, result, argsComplete, dismissedAt, toolClass, surface, interrupted
             case turnID = "turnId"
         }
     }

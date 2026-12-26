@@ -63,7 +63,7 @@ func TestMigration00106_DownDropsAndReUpRestoresTheColumns(t *testing.T) {
 		t.Fatalf("the row did not survive Down: %v", err)
 	}
 	if state != "waiting" || claudeID != agentStateUUID {
-		t.Fatalf("Down changed the row's other columns: state=%q claude_session_id=%q", state, claudeID)
+		t.Fatalf("Down changed the row's other columns: state=%q agent_session_id=%q", state, claudeID)
 	}
 
 	if err := gooseUp(d.DB, "migrations"); err != nil {

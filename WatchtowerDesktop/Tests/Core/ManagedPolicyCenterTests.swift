@@ -2,6 +2,7 @@ import Foundation
 import Observation
 import Testing
 @testable import WatchtowerCore
+import WatchtowerTestSupport
 
 @MainActor
 @Suite("ManagedPolicyCenter")
@@ -53,5 +54,25 @@ struct ManagedPolicyCenterTests {
         center.stop()
         notifications.post(name: activation, object: nil)
         #expect(reads == 2)
+    }
+
+    /// A policy naming an LLM agent only the CLI's registry has drops it while
+    /// the bundled registry is current; the registry's replace normalizes the
+    /// policy again at once, with no activation or timer tick (#2850).
+    @Test("a registry replace normalizes the policy again")
+    func registryReplaceRenormalizes() {
+        let registry = AgentRegistry()
+        let raw: [String: Any] = ["AllowedAIProviders": ["claude", "sample-agent"]]
+        let center = ManagedPolicyCenter(registry: registry) { raw }
+        center.start(activation: Notification.Name("test.activation"), center: NotificationCenter(), queue: nil, interval: 3600)
+        defer { center.stop() }
+        #expect(center.policy.allowedAIProviders == ["claude"])
+        #expect(!center.policy.providerAllowed("sample-agent", registry: registry))
+        registry.replace(.bundled(adding: "sample-agent", displayName: "Sample"))
+        #expect(center.policy.allowedAIProviders == ["claude", "sample-agent"])
+        #expect(center.policy.providerAllowed("sample-agent", registry: registry))
+        center.stop()
+        registry.replace(AgentRegistry.bundled)
+        #expect(center.policy.allowedAIProviders == ["claude", "sample-agent"], "a stopped center reads nothing")
     }
 }

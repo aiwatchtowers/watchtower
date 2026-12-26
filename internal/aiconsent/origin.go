@@ -200,13 +200,17 @@ const TerminalSessionEnv = "WATCHTOWER_TERMINAL_SESSION_ID"
 
 // AgentEnvMarkers are the variables an AI coding agent's shell carries:
 // Claude Code sets CLAUDECODE=1; Codex sets CODEX_THREAD_ID on every command
-// it runs and CODEX_SANDBOX when it runs one sandboxed; a workbench terminal
-// hands its agent TerminalSessionEnv; a child an automation run starts
+// it runs and CODEX_SANDBOX when it runs one sandboxed; Copilot CLI sets
+// COPILOT_CLI=1 in every process it starts; OpenCode's shell tool sets
+// OPENCODE_SESSION_ID on its commands (captured in a live 2.5.1 session,
+// internal/harness/opencode/testdata/l1live B9); a workbench terminal hands
+// its agent TerminalSessionEnv; a child an automation run starts
 // carries RunMarkerEnv. The CLI refuses an owner's decision while any is set
 // (cmd's refuseUnderAgent, AGENT-07), so a spawn serving the owner drops
 // them (WithoutAgentMarkers). The Desktop keeps the same list
 // (Constants.agentEnvMarkers).
-var AgentEnvMarkers = []string{"CLAUDECODE", "CODEX_THREAD_ID", "CODEX_SANDBOX", TerminalSessionEnv, RunMarkerEnv}
+var AgentEnvMarkers = []string{"CLAUDECODE", "CODEX_THREAD_ID", "CODEX_SANDBOX", "COPILOT_CLI", "OPENCODE_SESSION_ID",
+	TerminalSessionEnv, RunMarkerEnv}
 
 // WithoutAgentMarkers returns env without AgentEnvMarkers, for a spawn that
 // serves the owner's own turn even when the host was started from an agent's

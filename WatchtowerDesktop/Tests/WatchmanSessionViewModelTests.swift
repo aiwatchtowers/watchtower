@@ -3,6 +3,7 @@ import ChatWire
 import DesignKit
 import Foundation
 import GRDB
+import ViewInspector
 @testable import WatchtowerDesktop
 import WatchtowerCore
 import WatchtowerTestSupport
@@ -185,6 +186,19 @@ final class WatchmanSessionViewModelTests: XCTestCase {
 
     // MARK: - The panel
 
+    /// "New goal…" opens the arm sheet, which a session Watchman takes none of cannot have: no button for it.
+    func testTheReachedCardShowsNewGoalOnlyWhenItCanBeOpened() async throws {
+        let (model, _, _) = try await ready(snapshot(panel(reachedAt: now)))
+        let report = WatchmanReachedReport(note: "", handedAt: nil, reachedAt: now, state: .unarmed)
+        for newGoal in [nil, {}] as [(() -> Void)?] {
+            let card = WatchmanReachedCard(model: model, actions: WatchmanSessionActions(newGoal: newGoal), at: now, report: report)
+            let inspected = try card.inspect()
+            XCTAssertEqual((try? inspected.find(button: WatchmanSessionCopy.newGoal)) != nil, newGoal != nil)
+            XCTAssertNoThrow(try inspected.find(button: WatchmanSessionCopy.finish))
+            XCTAssertNoThrow(try inspected.find(button: WatchmanSessionCopy.progress))
+        }
+    }
+
     func testPanelRowsFromGoal() async throws {
         let (model, _, recorder) = try await ready()
         XCTAssertEqual(model.panel?.goal, "Ship the cache layer")
@@ -259,7 +273,7 @@ final class WatchmanSessionViewModelTests: XCTestCase {
             try TestDatabase.armWatchman(db, "target", group)
             let session = try TerminalSessionQueries.create(db, .init(
                 projectID: project, kind: .claude, title: "one", folderPath: "/tmp/acme",
-                claudeSessionID: UUID().uuidString.lowercased())).id
+                agentSessionID: UUID().uuidString.lowercased())).id
             try TestDatabase.setSessionTarget(db, session: session, target: task)
             return (group, task, session)
         }
@@ -289,7 +303,7 @@ final class WatchmanSessionViewModelTests: XCTestCase {
             try TestDatabase.armWatchman(db, "target", target)
             let session = try TerminalSessionQueries.create(db, .init(
                 projectID: project, kind: .claude, title: "one", folderPath: "/tmp/acme",
-                claudeSessionID: UUID().uuidString.lowercased())).id
+                agentSessionID: UUID().uuidString.lowercased())).id
             try TestDatabase.setSessionTarget(db, session: session, target: target)
             return (target, session)
         }
@@ -321,7 +335,7 @@ final class WatchmanSessionViewModelTests: XCTestCase {
             try TestDatabase.insertWatchmanGoal(db, target: goal, verdicts: ["open"])
             let session = try TerminalSessionQueries.create(db, .init(
                 projectID: project, kind: .claude, title: "one", folderPath: "/tmp/acme",
-                claudeSessionID: UUID().uuidString.lowercased())).id
+                agentSessionID: UUID().uuidString.lowercased())).id
             try TestDatabase.setSessionTarget(db, session: session, target: goal)
             var ids: [Int64] = []
             for minute in 0...WatchmanJournalQueries.panelDecisions {
@@ -363,7 +377,7 @@ final class WatchmanSessionViewModelTests: XCTestCase {
             try TestDatabase.insertWatchmanGoal(db, target: goal, verdicts: ["open"])
             let session = try TerminalSessionQueries.create(db, .init(
                 projectID: project, kind: .claude, title: "one", folderPath: "/tmp/acme",
-                claudeSessionID: UUID().uuidString.lowercased())).id
+                agentSessionID: UUID().uuidString.lowercased())).id
             try TestDatabase.setSessionTarget(db, session: session, target: goal)
             var ids: [Int64] = []
             for minute in 0...(WatchmanJournalQueries.panelDecisions + 1) {

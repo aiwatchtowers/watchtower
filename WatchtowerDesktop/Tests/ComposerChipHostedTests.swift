@@ -164,7 +164,7 @@ final class ComposerChipHostedTests: XCTestCase {
     func testMainChatSwitchToAnEmptyDraftLeavesNothingToUndo() throws {
         let (pool, path) = try TestDatabase.createPool()
         defer { TestDatabase.cleanup(path: path) }
-        let chatVM = ChatViewModel(client: RecordingChatClient(), dbPool: pool)
+        let chatVM = ChatViewModel(client: RecordingChatClient(), dbPool: pool, provider: .claude)
         defer { chatVM.conversation.stop() }
         addTeardownBlock {
             for draft in ["4", "5"] { ComposerChipsCache.shared.remove("chat.workspace.\(draft)") }
@@ -201,7 +201,7 @@ final class ComposerChipHostedTests: XCTestCase {
     func testMainChatSwitchClosesThePopoverAndRefusesItsActions() throws {
         let (pool, path) = try TestDatabase.createPool()
         defer { TestDatabase.cleanup(path: path) }
-        let chatVM = ChatViewModel(client: RecordingChatClient(), dbPool: pool)
+        let chatVM = ChatViewModel(client: RecordingChatClient(), dbPool: pool, provider: .claude)
         defer { chatVM.conversation.stop() }
         addTeardownBlock {
             for draft in ["4", "5"] { ComposerChipsCache.shared.remove("chat.workspace.\(draft)") }

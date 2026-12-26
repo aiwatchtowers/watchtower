@@ -17,7 +17,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"watchtower/internal/claude"
+	"watchtower/internal/harness/claude"
 )
 
 // approvedLegacyBuiltins pins, per chat run with the chat built-ins off

@@ -175,6 +175,10 @@ package struct ChatRunOptions: Equatable, Sendable {
     /// was taken from (the branch-review reviewer, owner ask #611); never
     /// with `readFolder` or `readFolderAskID`.
     package var readFolderRoundID: Int64?
+    /// Set: the turn is refused with this sentence before anything runs or
+    /// is written (a code question pinned to a provider no LLM row has —
+    /// never run on another one, spec P1).
+    package var refusal: String?
 
     package init(
         provider: String? = nil,
@@ -182,7 +186,8 @@ package struct ChatRunOptions: Equatable, Sendable {
         readFolder: String? = nil,
         purpose: String? = nil,
         readFolderAskID: Int64? = nil,
-        readFolderRoundID: Int64? = nil
+        readFolderRoundID: Int64? = nil,
+        refusal: String? = nil
     ) {
         self.provider = provider
         self.model = model
@@ -190,6 +195,7 @@ package struct ChatRunOptions: Equatable, Sendable {
         self.purpose = purpose
         self.readFolderAskID = readFolderAskID
         self.readFolderRoundID = readFolderRoundID
+        self.refusal = refusal
     }
 
     /// The turn reads a folder: `--read-folder`, `--read-folder-ask` or

@@ -1,0 +1,62 @@
+{
+  "harness": [
+    {
+      "destination": "instructions_repo",
+      "harness": "claude",
+      "name": "repo_claude_md"
+    },
+    {
+      "destination": "instructions_user",
+      "harness": "claude",
+      "name": "claude_md_user"
+    },
+    {
+      "destination": "settings_allow",
+      "harness": "claude",
+      "name": "claude_settings_allow"
+    },
+    {
+      "destination": "skill_repo",
+      "harness": "claude",
+      "name": "repo_claude_skill"
+    },
+    {
+      "destination": "skill_user",
+      "harness": "claude",
+      "name": "claude_skill_user"
+    },
+    {
+      "destination": "instructions_repo",
+      "harness": "codex",
+      "name": "repo_agents_md"
+    },
+    {
+      "destination": "instructions_user",
+      "harness": "codex",
+      "name": "codex_agents_md_user"
+    },
+    {
+      "destination": "rules_allow",
+      "harness": "codex",
+      "name": "codex_rules_allow"
+    },
+    {
+      "destination": "skill_repo",
+      "harness": "codex",
+      "name": "repo_codex_skill"
+    },
+    {
+      "destination": "skill_user",
+      "harness": "codex",
+      "name": "codex_skill_user"
+    }
+  ],
+  "neutral": [
+    "session",
+    "procedure",
+    "chat",
+    "prompt_addition",
+    "pack_overlay",
+    "repo_workflow"
+  ]
+}

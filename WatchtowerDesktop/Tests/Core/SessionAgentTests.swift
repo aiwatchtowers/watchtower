@@ -1,9 +1,11 @@
+import WatchtowerTestSupport
 import XCTest
 @testable import WatchtowerCore
 
-/// The Desktop's session adapters (`SessionAgent`, the twin of Go's
-/// `internal/sessionagent`): each kind's adapter, its wire name, input
-/// profile, start command and transcript lookup.
+/// The Desktop's session adapter (`DataSessionAgent` over the agent
+/// registry, the twin of Go's `internal/sessionagent`): each kind's wire
+/// name, input profile, start command and transcript lookup, pinned to Go's
+/// generated fixture.
 final class SessionAgentTests: XCTestCase {
     private let id = "0e5c5d2a-1b3c-4d5e-8f90-a1b2c3d4e5f6"
 
@@ -11,6 +13,35 @@ final class SessionAgentTests: XCTestCase {
         for kind in AgentKind.allCases {
             XCTAssertEqual(kind.session.kind, kind)
             XCTAssertEqual(kind.session.caps, AgentSessionCaps.of(kind))
+        }
+    }
+
+    /// Every session row's adapter equals the generated fixture's facts.
+    func testDecodedRegistryEqualsTheGeneratedFixture() throws {
+        XCTAssertEqual(AgentKind.allCases.map(\.rawValue), AgentFixtures.sessionKinds)
+        for kind in AgentKind.allCases {
+            let row = try XCTUnwrap(AgentFixtures.row(kind.rawValue), kind.rawValue)
+            let agent = kind.session
+            XCTAssertEqual(kind.displayName, row.displayName, kind.rawValue)
+            XCTAssertEqual(agent.wireAgent, row.wireAgent, kind.rawValue)
+            XCTAssertEqual(agent.notFoundMessage, row.notFoundMessage, kind.rawValue)
+            XCTAssertEqual(agent.notFoundReason, row.notFoundReason, kind.rawValue)
+            XCTAssertEqual(agent.inputProfile.newline, row.newline, kind.rawValue)
+            XCTAssertEqual(agent.setup.productName, row.productName, kind.rawValue)
+            XCTAssertEqual(agent.setup.pathKey, row.pathKey, kind.rawValue)
+            if let native = row.installNative {
+                XCTAssertEqual(agent.setup.installCommand, native, kind.rawValue)
+            } else {
+                // No native installer: the Homebrew command the row's own message names.
+                XCTAssertTrue(agent.setup.installCommand.hasPrefix("brew install "), kind.rawValue)
+                XCTAssertTrue(row.notFoundMessage.contains("`\(agent.setup.installCommand)`"), kind.rawValue)
+            }
+            XCTAssertEqual(agent.setup.signInArguments, Array(row.loginArgv.dropFirst()), kind.rawValue)
+            XCTAssertEqual(agent.setup.loginHelpArguments, Array(row.loginHelpArgv.dropFirst()), kind.rawValue)
+            XCTAssertEqual(agent.setup.signInNote, row.loginNote, kind.rawValue)
+            XCTAssertEqual(agent.setup.installDocsURL, row.docsURL, kind.rawValue)
+            XCTAssertEqual(agent.setup.nativeRoots, row.nativeRoots, kind.rawValue)
+            XCTAssertEqual(agent.setup.updates.count, row.updateKinds.count, kind.rawValue)
         }
     }
 
@@ -42,7 +73,7 @@ final class SessionAgentTests: XCTestCase {
         let codex = AgentKind.codex.session
         XCTAssertEqual(codex.launchCommand(AgentStart(sessionID: nil, prompt: prompt, resume: false, launchArgs: nil)),
                        AgentLaunchCommand(command: "exit 127", prompt: prompt, runs: false))
-        let args = CodexLaunchArgs(binary: "/opt/codex", pathPrepend: "/opt/node", args: ["-c", "a='b'"])
+        let args = AgentLaunchArgs(binary: "/opt/codex", pathPrepend: "/opt/node", args: ["-c", "a='b'"])
         XCTAssertEqual(
             codex.launchCommand(AgentStart(sessionID: nil, prompt: prompt, resume: false, launchArgs: args)),
             AgentLaunchCommand(
@@ -52,7 +83,7 @@ final class SessionAgentTests: XCTestCase {
                 prompt: prompt, runs: true
             )
         )
-        let bare = CodexLaunchArgs(binary: "codex", pathPrepend: "", args: [])
+        let bare = AgentLaunchArgs(binary: "codex", pathPrepend: "", args: [])
         XCTAssertEqual(
             codex.launchCommand(AgentStart(sessionID: id, prompt: nil, resume: true, launchArgs: bare)),
             AgentLaunchCommand(
@@ -64,17 +95,50 @@ final class SessionAgentTests: XCTestCase {
         )
     }
 
+    /// The id goes into a shell command: exactly the row's format, else a
+    /// lowercase canonical UUID.
+    func testSessionIDFormat() {
+        let own = AgentKind.opencode.session
+        let sample = "ses_0123456789abcdefABCDEFxyzZ"
+        XCTAssertTrue(own.isValidSessionID(sample))
+        let short = String(sample.dropLast())
+        let upper: String = "SES_" + String(sample.dropFirst(4))
+        let combining: String = String(sample.dropLast(2)) + "a\u{0301}"
+        let refused: [String] = [id, "", "ses_", short, sample + "0", upper, sample + "\n", short + "'", short + "é", combining]
+        for bad in refused {
+            XCTAssertFalse(own.isValidSessionID(bad), bad)
+        }
+        let minted = Set((0..<50).map { _ in own.newSessionID() })
+        XCTAssertEqual(minted.count, 50)
+        XCTAssertTrue(minted.allSatisfy(own.isValidSessionID))
+        for agent in [AgentKind.claude, .codex, AgentKind(registryID: "newagent")] {
+            XCTAssertTrue(agent.session.isValidSessionID(id))
+            XCTAssertTrue(TerminalLaunch.isValidSessionID(agent.session.newSessionID()))
+            XCTAssertFalse(agent.session.isValidSessionID(sample))
+        }
+    }
+
     /// An adapter calls only its own lookup, with what its agent reads.
     func testTranscriptLookupIsTheAdaptersOwn() throws {
         var calls: [String] = []
         let home = URL(fileURLWithPath: "/Users/example/.codex")
         let lookups = AgentTranscriptLookups(
-            claude: { calls.append("claude \($0)"); return true },
-            codex: { calls.append("codex \($0) \($1 ?? "-") \($2?.path ?? "-")"); return false }
+            sessionFile: { calls.append("claude \($0)"); return true },
+            rollout: { calls.append("codex \($0) \($1 ?? "-") \($2?.path ?? "-")"); return false },
+            sessionState: { calls.append("copilot \($0) \($1 ?? "-") \($2?.path ?? "-")"); return true }
         )
+        let copilot = AgentKind(registryID: "copilot").session
         XCTAssertTrue(try AgentKind.claude.session.transcriptExists(id: id, storedPath: "/x", home: home, in: lookups))
         XCTAssertFalse(try AgentKind.codex.session.transcriptExists(id: id, storedPath: "/r.jsonl", home: home, in: lookups))
-        XCTAssertEqual(calls, ["claude \(id)", "codex \(id) /r.jsonl /Users/example/.codex"])
+        // No lookup: nothing is asked, and its false says "not known".
+        XCTAssertFalse(try AgentKind.opencode.session.transcriptExists(id: id, storedPath: "/r", home: home, in: lookups))
+        XCTAssertTrue(AgentKind.claude.session.looksUpTranscripts)
+        XCTAssertTrue(AgentKind.codex.session.looksUpTranscripts)
+        XCTAssertTrue(copilot.looksUpTranscripts)
+        XCTAssertFalse(AgentKind.opencode.session.looksUpTranscripts)
+        XCTAssertFalse(AgentKind(registryID: "newagent").session.looksUpTranscripts)
+        XCTAssertTrue(try copilot.transcriptExists(id: id, storedPath: nil, home: home, in: lookups))
+        XCTAssertEqual(calls, ["claude \(id)", "codex \(id) /r.jsonl /Users/example/.codex", "copilot \(id) - /Users/example/.codex"])
     }
 
     /// The phone's reason for a start whose binary is missing (the Kit's
@@ -82,10 +146,15 @@ final class SessionAgentTests: XCTestCase {
     func testNotFoundReason() {
         XCTAssertEqual(AgentKind.claude.session.notFoundReason, "claude_not_found")
         XCTAssertEqual(AgentKind.codex.session.notFoundReason, "codex_not_found")
+        XCTAssertEqual(AgentKind(registryID: "copilot").session.notFoundReason, "copilot_not_found")
     }
 
     func testTranscriptHome() {
         XCTAssertNil(AgentKind.claude.session.transcriptHome(environment: ["CODEX_HOME": "/x"]))
         XCTAssertEqual(AgentKind.codex.session.transcriptHome(environment: ["CODEX_HOME": "/x/codex"])?.path, "/x/codex")
+        let copilot = AgentKind(registryID: "copilot").session
+        XCTAssertEqual(copilot.transcriptHome(environment: ["COPILOT_HOME": "/x/cp", "CODEX_HOME": "/x/codex"])?.path, "/x/cp")
+        XCTAssertEqual(copilot.transcriptHome(environment: ["COPILOT_HOME": "rel"])?.lastPathComponent, ".copilot",
+                       "a relative home is ignored")
     }
 }

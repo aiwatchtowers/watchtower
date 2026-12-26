@@ -41,7 +41,7 @@ func UnregisterBrowserMCP(ctx context.Context, o WorkbenchInstallOptions) (place
 		err = mcpRemove(ctx, o, BrowserMCPServerName)
 		removed = err == nil
 	}
-	if errors.Is(err, ErrClaudeNotFound) { // a failed remove names its own command
+	if errors.Is(err, ErrCLINotFound) { // a failed remove names its own command
 		err = fmt.Errorf("%w — run it yourself: %s", err, mcpRemoveCommand(o, BrowserMCPServerName))
 	}
 	return o.Folder, removed, err

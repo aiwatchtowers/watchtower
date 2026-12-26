@@ -74,7 +74,7 @@ final class WorkbenchSessionReportViewTests: XCTestCase {
             let p = try TestDatabase.insertWorkbench(d, folder: "/tmp/acme")
             let claude = { (title: String) in
                 try TerminalSessionQueries.create(d, .init(projectID: p, kind: .claude, title: title, folderPath: "/tmp/acme",
-                                                           claudeSessionID: UUID().uuidString))
+                                                           agentSessionID: UUID().uuidString))
             }
             let first = try claude("one")
             let second = try claude("two")

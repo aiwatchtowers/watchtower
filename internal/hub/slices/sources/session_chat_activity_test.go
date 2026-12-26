@@ -15,6 +15,8 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"watchtower/internal/agentkind"
+	"watchtower/internal/harness"
 	"watchtower/internal/sessionfeed"
 )
 
@@ -317,13 +319,13 @@ func TestSessionChatActivityStableBytes(t *testing.T) {
 }
 
 // With Live nil the source reads the session's transcript in-process
-// (sessionagent.ReadSessionLive under Dirs).
+// (sessionagent.ReadSessionLive under Env).
 func TestSessionChatActivityInProcessReader(t *testing.T) {
 	fx := newFeedFixture(t)
 	r := newChatRig(t)
 	r.live[fx.session] = time.Unix(1_800_000_000, 0)
 	s := SessionChat(r.watches, fx.d, SessionChatOptions{
-		Dirs: fx.dirs, Now: r.clock.Now,
+		Env: fx.env, Now: r.clock.Now,
 		Liveness: func() Liveness { return Liveness{Runs: r.live} },
 	})
 	r.watch(fx.session, "", "")
@@ -525,7 +527,7 @@ func TestSessionChatActivityDroppedWithNoEntries(t *testing.T) {
 // action as latest (LiveOf's Latest is nil then).
 func TestSessionChatActivityEndedTurnKeepsLatest(t *testing.T) {
 	fx := newFeedFixture(t)
-	paths, err := filepath.Glob(filepath.Join(fx.dirs.ClaudeProjects, "*", "*.jsonl"))
+	paths, err := filepath.Glob(filepath.Join(fx.env.Overrides[harness.ID(agentkind.Claude)].Home(), "projects", "*", "*.jsonl"))
 	if err != nil || len(paths) != 1 {
 		t.Fatalf("transcripts %v: %v", paths, err)
 	}
@@ -546,7 +548,7 @@ func TestSessionChatActivityEndedTurnKeepsLatest(t *testing.T) {
 	r := newChatRig(t)
 	r.live[fx.session] = time.Unix(1_800_000_000, 0)
 	s := SessionChat(r.watches, fx.d, SessionChatOptions{
-		Dirs: fx.dirs, Now: r.clock.Now,
+		Env: fx.env, Now: r.clock.Now,
 		Liveness: func() Liveness { return Liveness{Runs: r.live} },
 	})
 	r.watch(fx.session, "", "")

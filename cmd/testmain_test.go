@@ -21,14 +21,15 @@ import (
 	"watchtower/internal/browserwire/wiretest"
 	"watchtower/internal/calendar"
 	"watchtower/internal/chat/listenstub"
-	"watchtower/internal/codex"
-	"watchtower/internal/codexrun"
 	"watchtower/internal/db"
 	"watchtower/internal/dbkey"
 	"watchtower/internal/devpack"
 	"watchtower/internal/externalmcp"
 	"watchtower/internal/extract"
 	"watchtower/internal/gittest"
+	_ "watchtower/internal/harness/all"
+	"watchtower/internal/harness/codex"
+	"watchtower/internal/harness/codex/codexrun"
 	"watchtower/internal/ownerconfirm"
 	"watchtower/internal/policy"
 	"watchtower/internal/sessioncleanup"
@@ -100,7 +101,11 @@ func TestMain(m *testing.M) {
 	if os.Getenv(runCLIEnv) == "1" {
 		// The codex-run test's socket folder (test binary only).
 		if dir := os.Getenv(testCodexSocketDirEnv); dir != "" {
-			codexSocketDir = func() (string, error) { return dir, nil }
+			relaySocketDir = func() (string, error) { return dir, nil }
+		}
+		// The joined run-started test's busy bound (test binary only).
+		if busy, err := time.ParseDuration(os.Getenv(testRunStartedBusyEnv)); err == nil {
+			runStartedBusy = busy
 		}
 		// The consent end-to-end test's CLI reads ai.background_runs from
 		// its config.yaml, as the shipped binary does (test binary only).
@@ -212,6 +217,12 @@ func TestMain(m *testing.M) {
 	listServerTools = func(context.Context, externalmcp.ServerSpec) ([]db.ExternalTool, error) {
 		return nil, errors.New("tools/list is stubbed out in cmd tests")
 	}
+	// No cmd test may touch the developer's own Copilot home, nor ask a
+	// login shell for it: the variable is set, and names no folder.
+	if err := os.Setenv("COPILOT_HOME", "/nonexistent/copilot-home"); err != nil {
+		fmt.Fprintf(os.Stderr, "testmain: %v\n", err)
+		os.Exit(1)
+	}
 	// No cmd test may run a real codex (its app-server writes
 	// ~/.codex/config.toml): codex is not found unless a test says otherwise.
 	codexFindBinary = func() (string, error) { return "", devpack.ErrCodexNotFound }
@@ -297,7 +308,7 @@ func TestMain(m *testing.M) {
 	}
 	// A suite run inside a workbench session holds that run's channel: no
 	// hook under test may register at the owner's session host.
-	for _, name := range []string{sessionhost.RunTokenEnv, sessionhost.RunHostSocketEnv, claudeSocketEnv, claudeTokenEnv, codexrun.SocketEnv} {
+	for _, name := range []string{sessionhost.RunTokenEnv, sessionhost.RunHostSocketEnv, messagingSocketEnv, messagingTokenEnv, codexrun.SocketEnv} {
 		if err := os.Unsetenv(name); err != nil {
 			fmt.Fprintf(os.Stderr, "testmain: %v\n", err)
 			os.Exit(1)

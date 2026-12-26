@@ -56,7 +56,7 @@ Options:
 - `--scope project` installs the skills into `./.claude/skills` instead. A narrowed scope or `--path DIR` does not touch the global MCP registration. `--mcp-only` reaches it, but then skips the skills.
 - `--skills-only` or `--mcp-only` does just one half.
 
-`watchtower integrate status` shows each skill as installed, drifted or missing, plus the binary path. `watchtower integrate remove` deletes only skills carrying Watchtower's marker and unregisters both servers.
+`watchtower integrate status` shows each skill as installed, drifted or missing, plus the binary path. `watchtower integrate remove` deletes only skills carrying Watchtower's marker, unregisters both servers, and removes the hook file Watchtower keeps in GitHub Copilot's own folder (the next Copilot session writes it again).
 
 ### Let your agent organise your targets
 <!-- learn

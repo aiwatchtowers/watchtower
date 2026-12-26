@@ -9,10 +9,10 @@ import (
 
 	"watchtower/internal/automations"
 	"watchtower/internal/automations/automationstest"
-	"watchtower/internal/codex"
 	"watchtower/internal/config"
 	"watchtower/internal/db"
 	"watchtower/internal/digest"
+	"watchtower/internal/harness/codex"
 	"watchtower/internal/llmusage"
 	"watchtower/internal/providerrouting"
 )

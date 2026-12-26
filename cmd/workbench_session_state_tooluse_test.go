@@ -12,6 +12,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"watchtower/internal/agentkind"
 	"watchtower/internal/db"
 	"watchtower/internal/sqlcipher"
 )
@@ -341,19 +342,19 @@ func TestSessionState_BusyStateWriteIsRetried(t *testing.T) {
 // hooks are not dropped as a nested session's.
 func TestApplySessionStart_BusyIDMoveIsRetried(t *testing.T) {
 	database, pid, row := briefSessionFixture(t)
-	orig := setTerminalClaudeSessionID
-	t.Cleanup(func() { setTerminalClaudeSessionID = orig })
+	orig := switchTerminalAgentSessionID
+	t.Cleanup(func() { switchTerminalAgentSessionID = orig })
 	calls := 0
-	setTerminalClaudeSessionID = func(d *db.DB, id, workbenchID int64, sessionID string) (bool, error) {
+	switchTerminalAgentSessionID = func(d *db.DB, id, workbenchID int64, sessionID string) (bool, error) {
 		calls++
 		if calls == 1 {
 			return false, busyError
 		}
 		return orig(d, id, workbenchID, sessionID)
 	}
-	require.NoError(t, applySessionStart(database, row, pid, briefClearedID, "", true, false))
+	require.NoError(t, applySessionStart(database, row, pid, agentkind.Claude, briefClearedID, "", true, false))
 	assert.Equal(t, 2, calls)
-	assert.Equal(t, briefClearedID, storedClaudeSessionID(t, database, row))
+	assert.Equal(t, briefClearedID, storedAgentSessionID(t, database, row))
 }
 
 // lockClock pins lockNow to the times returned by next, one per read.

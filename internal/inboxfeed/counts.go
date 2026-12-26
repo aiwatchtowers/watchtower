@@ -133,7 +133,7 @@ func legacyCounts(ctx context.Context, tx *sql.Tx, t tree, now time.Time, today 
 		args []any
 		root bool
 	}{
-		{"actions", `SELECT COUNT(*) FROM agent_actions WHERE ` + db.AwaitingOwnerClause, nil, false},
+		{"actions", `SELECT COUNT(*) FROM agent_actions WHERE ` + db.AwaitingOwnerClause(), nil, false},
 		{"reminders", `SELECT COUNT(*) FROM reminders WHERE status = 'pending' AND remind_at <= ?`, []any{nowUTC}, false},
 		{"ideas", `SELECT COUNT(*) FROM ideas WHERE (status = 'proposed' OR needs_review = 1)
 			AND (kind != 'decision' OR chat_born = 1)`, nil, true},

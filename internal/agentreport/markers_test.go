@@ -45,7 +45,7 @@ func acceptCoach(t *testing.T, d testDBs, wb int64, title string, at time.Time) 
 func TestHistoryMarkers_ClaudeMD(t *testing.T) {
 	d, wb := buildDB(t)
 	snap := func(day string, lines int, rules int64) {
-		require.NoError(t, d.al.SnapshotDisk(wb, day, agentlogdb.DiskSnapshot{ClaudeMDBytes: int64(lines) * 10, ClaudeMDLines: lines, RulesBytes: rules}))
+		require.NoError(t, d.al.SnapshotDisk(wb, day, agentlogdb.DiskSnapshot{InstructionsBytes: int64(lines) * 10, InstructionsLines: lines, RulesBytes: rules}))
 	}
 	snap("2026-11-01", 100, 10) // before the range: the baseline of the first marker only
 	snap("2026-12-01", 140, 10)

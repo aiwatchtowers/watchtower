@@ -13,13 +13,13 @@ import (
 
 	"watchtower/internal/ai"
 	"watchtower/internal/aiconsent"
-	"watchtower/internal/codex"
 	"watchtower/internal/config"
 	"watchtower/internal/connectplay"
 	"watchtower/internal/connectwire"
 	"watchtower/internal/db"
 	"watchtower/internal/digest"
 	"watchtower/internal/externalmcp"
+	"watchtower/internal/harness/codex"
 	"watchtower/internal/logredact"
 	"watchtower/internal/mcpoauth"
 	"watchtower/internal/netsec"
@@ -198,6 +198,11 @@ func newQueryClientWith(cfg *config.Config, dbPath string, opts transport.Option
 	if err := aiconsent.Check(context.Background()); err != nil {
 		return nil, func() {}, err // BGAI-01, as newAIClientWithModel
 	}
+	if transport.Unwired(cfg.AI.Provider) {
+		// Every branch below reads the provider through providers.ByID,
+		// which would take such an id for Claude.
+		return nil, func() {}, transport.UnwiredError(cfg.AI.Provider)
+	}
 	narrow := toolSet != toolsConnect && tools.NarrowSurface(queryChatSurface())
 	if narrow && opts.ReadFolder != "" {
 		// A folder brings the provider's own file tools.
@@ -256,10 +261,10 @@ func newQueryClientWith(cfg *config.Config, dbPath string, opts transport.Option
 		if aiFlagSurface == tools.SurfaceInboxTuning {
 			// The Desktop keeps the Inbox's Tune chat draft-only on such a
 			// provider (AGENT-04).
-			return nil, noop, errors.New("the Inbox's Tune chat needs Claude or Codex — pick one in Settings → System → AI")
+			return nil, noop, fmt.Errorf("the Inbox's Tune chat needs %s — pick one in Settings → System → AI", providers.ChildNames())
 		}
 		if narrow {
-			return nil, noop, fmt.Errorf("the %s chat's tools need Claude or Codex — pick one in Settings → System → AI", aiFlagSurface)
+			return nil, noop, fmt.Errorf("the %s chat's tools need %s — pick one in Settings → System → AI", aiFlagSurface, providers.ChildNames())
 		}
 		database, err := db.Open(dbPath)
 		if err != nil {
@@ -825,9 +830,24 @@ func markConnectionOK(database *db.DB, c db.ExternalConnection) {
 	}
 }
 
-// applyProviderOverride applies the --provider CLI flag to the config.
-func applyProviderOverride(cfg *config.Config) {
-	if flagProvider != "" {
-		cfg.AI.Provider = flagProvider
+// applyProviderOverride applies the --provider CLI flag to the config. A
+// non-empty id no provider of this build knows is refused: providers.ByID
+// would run it on the default provider.
+func applyProviderOverride(cfg *config.Config) error {
+	if flagProvider == "" {
+		return nil
 	}
+	if !config.KnownAIProvider(flagProvider) {
+		return fmt.Errorf("--provider %q: unknown AI provider", flagProvider)
+	}
+	cfg.AI.Provider = flagProvider
+	return nil
+}
+
+// applyFlagOverrides applies the root --workspace and --provider flags to cfg.
+func applyFlagOverrides(cfg *config.Config) error {
+	if flagWorkspace != "" {
+		cfg.ActiveWorkspace = flagWorkspace
+	}
+	return applyProviderOverride(cfg)
 }

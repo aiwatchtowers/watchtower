@@ -4,7 +4,7 @@ import XCTest
 /// identity. The Swift twin of the Go guard in `internal/transporttest`:
 /// it scans `WatchtowerDesktop/Sources`, `WatchtowerKit/Sources`, `WatchtowerChatText/Sources` and
 /// `WatchtowerChat/Sources` for
-/// `== "claude"`-style literals, `.claude`/`.codex`/`.ollama` comparisons
+/// `== "claude"`-style literals, `.claude`/`.codex`/`.ollama`/`.opencode`/`.copilot` comparisons
 /// or cases (the Kit's `.claudeCode`/`.codexCLI` too) and array-literal
 /// `.contains` membership tests. Every hit today is listed in
 /// `Fixtures/llmtransport_allow_swift.txt`, keyed by file and enclosing
@@ -76,6 +76,12 @@ final class LLMTransportGuardTests: XCTestCase {
         var isCodex: Bool {
             kind == .codexCLI
         }
+        func open(provider: String, kind: AgentKind) -> Bool {
+            provider == "opencode" || kind == .opencode
+        }
+        func pilot(provider: String, kind: AgentKind) -> Bool {
+            provider == "copilot" || kind == .copilot
+        }
         """
         let got = Self.hits(in: source, file: "X.swift")
         let want: [String: Int] = [
@@ -85,15 +91,19 @@ final class LLMTransportGuardTests: XCTestCase {
             "X.swift | pick | .claude": 2,
             "X.swift | pick | .codex": 4,
             "X.swift | pick | .ollama": 2,
-            "X.swift | var isCodex | .codexCLI": 1
+            "X.swift | var isCodex | .codexCLI": 1,
+            #"X.swift | open | "opencode""#: 1,
+            "X.swift | open | .opencode": 1,
+            #"X.swift | pilot | "copilot""#: 1,
+            "X.swift | pilot | .copilot": 1
         ]
         XCTAssertEqual(got, want)
     }
 
     // MARK: - Checker
 
-    private static let literals = "claude|codex|ollama"
-    private static let cases = "claude|codex|ollama|claudeCode|codexCLI"
+    private static let literals = "claude|codex|ollama|opencode|copilot"
+    private static let cases = "claude|codex|ollama|opencode|copilot|claudeCode|codexCLI"
     private static let enumCase = #"(?:\b[A-Z]\w*(?:\.[A-Z]\w*)*)?\.(\#(cases))\b"#
 
     // A comparison against a literal or an enum case, either side.
@@ -120,7 +130,7 @@ final class LLMTransportGuardTests: XCTestCase {
     )
 
     /// Returns "<file> | <func> | <what>" → count for one source file.
-    private static func hits(in source: String, file: String) -> [String: Int] {
+    static func hits(in source: String, file: String) -> [String: Int] {
         var out: [String: Int] = [:]
         var lexer = Lexer()
         var scopes = ScopeStack()
@@ -319,20 +329,20 @@ final class LLMTransportGuardTests: XCTestCase {
             .deletingLastPathComponent() // repository root
     }
 
-    /// The session adapters (`SessionAgent`, the twin of Go's
+    /// The session adapter (`SessionAgent`, the twin of Go's
     /// `internal/sessionagent` in the Go guard's `adapterDirs`): the only
     /// place outside the decoders where an agent kind maps to its start
-    /// command, transcript lookup and capability row.
+    /// command, transcript lookup and capability row. The per-agent adapters
+    /// are gone (#2850): `DataSessionAgent` reads the registry row and
+    /// names no agent.
     private static let capabilityFiles: Set<String> = [
-        "WatchtowerDesktop/Sources/WatchtowerCore/SessionAgent/SessionAgent.swift",
-        "WatchtowerDesktop/Sources/WatchtowerCore/SessionAgent/ClaudeSessionAgent.swift",
-        "WatchtowerDesktop/Sources/WatchtowerCore/SessionAgent/CodexSessionAgent.swift"
+        "WatchtowerDesktop/Sources/WatchtowerCore/SessionAgent/SessionAgent.swift"
     ]
 
     nonisolated(unsafe) private static var cachedHits: [String: Int]?
 
     /// Scans both source trees once per test run.
-    private static func repoHits() throws -> [String: Int] {
+    static func repoHits() throws -> [String: Int] {
         if let cachedHits { return cachedHits }
         for file in capabilityFiles {
             XCTAssertTrue(

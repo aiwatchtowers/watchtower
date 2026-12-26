@@ -97,7 +97,7 @@ final class ChatViewModelShellTests: XCTestCase {
             default: nil
             }
         }
-        vm = ChatViewModel(client: client, dbPool: pool)
+        vm = ChatViewModel(client: client, dbPool: pool, provider: .claude)
     }
 
     override func tearDown() {
@@ -536,6 +536,31 @@ final class ChatViewModelShellTests: XCTestCase {
         XCTAssertFalse(vm.isOnLanding)
     }
 
+    /// The catalog lists a provider the registry has no LLM row for yet; a
+    /// later registry answer that adds it puts it in the menu, with no new
+    /// catalog read (#2850).
+    func testTheMenuFollowsARegistryReplace() throws {
+        let savedRegistry = AgentRegistry.shared.snapshot
+        let savedProviders = AIModelCatalog.shared.providers
+        defer {
+            AgentRegistry.shared.replace(savedRegistry)
+            AIModelCatalog.shared.replaceProviders(savedProviders)
+        }
+        let json = Data(#"""
+            {"id": "sample-agent", "display_name": "Sample", "kind": "cli", "default_light": "s",
+             "default_strong": "s", "live_models": false, "resolved_light": "s", "resolved_strong": "s"}
+            """#.utf8)
+        let sample = try JSONDecoder().decode(AIModelCatalog.Provider.self, from: json)
+        AIModelCatalog.shared.replaceProviders(ProviderCatalogFixture.providers() + [sample])
+        AgentRegistry.shared.replace(AgentRegistry.bundled)
+        let menu = ChatViewModel(client: client, dbPool: pool, provider: .claude)
+        defer { menu.conversation.stop() }
+        XCTAssertFalse(menu.routing.catalog?.providers.map(\.id).contains("sample-agent") ?? true)
+
+        AgentRegistry.shared.replace(.bundled(adding: "sample-agent", displayName: "Sample"))
+        XCTAssertEqual(menu.routing.catalog?.providers.last?.id, "sample-agent")
+    }
+
     /// The feed answers with the hit it was built for: one chosen since then stays.
     func testANewerHitOutlastsAnOlderOnesCallbacks() throws {
         let bench = try ChatPlaceBench(pool: pool)
@@ -678,7 +703,7 @@ final class ChatViewModelKeptBehaviourTests: XCTestCase {
             }
         }
         suite = "ChatViewModelKeptBehaviourTests.\(UUID().uuidString)"
-        vm = ChatViewModel(client: client, dbPool: pool, defaults: try XCTUnwrap(UserDefaults(suiteName: suite)))
+        vm = ChatViewModel(client: client, dbPool: pool, provider: .claude, defaults: try XCTUnwrap(UserDefaults(suiteName: suite)))
     }
 
     override func tearDown() {
@@ -792,7 +817,7 @@ final class ChatViewModelKeptBehaviourTests: XCTestCase {
         vm.showLanding()
         await vm.draftStarted()
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
-        let next = ChatViewModel(client: client, dbPool: pool, defaults: defaults)
+        let next = ChatViewModel(client: client, dbPool: pool, provider: .claude, defaults: defaults)
         next.start()
         await next.engineCallsSettled()
         XCTAssertEqual(discards(), [9])
@@ -830,7 +855,7 @@ final class ChatViewModelKeptBehaviourTests: XCTestCase {
         XCTAssertEqual(vm.landingDraftID, 9, "stored: the app now crashes")
 
         client.disconnected = true
-        let next = ChatViewModel(client: client, dbPool: pool, defaults: defaults)
+        let next = ChatViewModel(client: client, dbPool: pool, provider: .claude, defaults: defaults)
         next.start()
         await next.engineCallsSettled()
         XCTAssertEqual(next.draftsToDiscard, [9], "not connected yet: kept")

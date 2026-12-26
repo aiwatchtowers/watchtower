@@ -52,7 +52,7 @@ func TestSpecReviewRun_UsesSessionModelAndRecordsDiscoveryFailure(t *testing.T) 
 			if !broken {
 				require.NoError(t, os.WriteFile(path, []byte(`{"type":"turn_context","payload":{"model":"gpt-5.4-exact"}}`+"\n"), 0600))
 			}
-			result, err := database.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, claude_session_id, agent_transcript_path) VALUES (?, 'codex', 'acme', ?, 'current-thread', ?)`, ask.WorkbenchID, repo, path)
+			result, err := database.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, agent_session_id, agent_transcript_path) VALUES (?, 'codex', 'acme', ?, 'current-thread', ?)`, ask.WorkbenchID, repo, path)
 			require.NoError(t, err)
 			sid, err := result.LastInsertId()
 			require.NoError(t, err)
@@ -140,7 +140,7 @@ func TestSpecReviewSessionModel_ReachesProductionCodexFactory(t *testing.T) {
 	require.NoError(t, err)
 	transcript := filepath.Join(t.TempDir(), "main.jsonl")
 	require.NoError(t, os.WriteFile(transcript, []byte(`{"type":"turn_context","payload":{"model":"gpt-6.1-sol"}}`+"\n"), 0o600))
-	row, err := database.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, claude_session_id, agent_transcript_path)
+	row, err := database.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, agent_session_id, agent_transcript_path)
 		VALUES (?, 'codex', 'fixture session', ?, 'fixture-thread', ?)`, ask.WorkbenchID, repo, transcript)
 	require.NoError(t, err)
 	sessionID, err := row.LastInsertId()

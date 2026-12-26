@@ -165,7 +165,7 @@ public struct ChatList: Decodable, Hashable, Sendable {
             public let images: Bool
             public let pdfs: Bool
             public let readFolder: Bool
-            public let claudeAITools: Bool
+            public let assistantConnectors: Bool
             public let chatGate: Bool? // swiftlint:disable:this discouraged_optional_boolean
 
             public init(
@@ -175,7 +175,7 @@ public struct ChatList: Decodable, Hashable, Sendable {
                 images: Bool = false,
                 pdfs: Bool = false,
                 readFolder: Bool = false,
-                claudeAITools: Bool = false,
+                assistantConnectors: Bool = false,
                 chatGate: Bool? = nil // swiftlint:disable:this discouraged_optional_boolean
             ) {
                 self.id = id
@@ -184,7 +184,7 @@ public struct ChatList: Decodable, Hashable, Sendable {
                 self.images = images
                 self.pdfs = pdfs
                 self.readFolder = readFolder
-                self.claudeAITools = claudeAITools
+                self.assistantConnectors = assistantConnectors
                 self.chatGate = chatGate
             }
 
@@ -196,14 +196,18 @@ public struct ChatList: Decodable, Hashable, Sendable {
                 images = try c.decodeIfPresent(Bool.self, forKey: .images) ?? false
                 pdfs = try c.decodeIfPresent(Bool.self, forKey: .pdfs) ?? false
                 readFolder = try c.decodeIfPresent(Bool.self, forKey: .readFolder) ?? false
-                claudeAITools = try c.decodeIfPresent(Bool.self, forKey: .claudeAITools) ?? false
+                // The neutral key; a tower older than it sends only the legacy one.
+                assistantConnectors = try c.decodeIfPresent(Bool.self, forKey: .assistantConnectors)
+                    ?? c.decodeIfPresent(Bool.self, forKey: .legacyAssistantConnectors) ?? false
                 chatGate = try c.decodeIfPresent(Bool.self, forKey: .chatGate)
             }
 
             enum CodingKeys: String, CodingKey {
                 case id, displayName, reservePeer, images, pdfs, readFolder, chatGate
-                // `claude_ai_tools`, as the wire decoder's snake_case conversion spells it.
-                case claudeAITools = "claudeAiTools"
+                // `assistant_connectors`, and the legacy key Go writes beside it,
+                // as the wire decoder's snake_case conversion spells them.
+                case assistantConnectors
+                case legacyAssistantConnectors = "claudeAiTools"
             }
         }
 

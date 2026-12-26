@@ -60,6 +60,14 @@ func WithFailure(provider string, category ErrorCategory, cause error) error {
 	return &Failure{Provider: provider, Category: category, Cause: cause}
 }
 
+// IsQuota reports a spent AI limit, which says nothing about the request. A
+// provider without Caps.Quota has no stored wait (providerrouting.Deferred),
+// so its callers meet the failure itself on every try.
+func IsQuota(err error) bool {
+	var f *Failure
+	return errors.As(err, &f) && f.Category == Quota
+}
+
 // FailureDetail is accepted only inside a trusted CLI terminal failure event,
 // never from assistant text, tool results, stderr or successful result content.
 type FailureDetail struct {
@@ -132,7 +140,7 @@ func TerminalFailure(provider string, detail FailureDetail, status int, cause er
 	e.route = category == Policy && code != "content_filter"
 	if category == Quota {
 		e.Scope = "installation"
-		e.ResetAt = resetTime(detail.ResetsAt)
+		e.ResetAt = ResetTime(detail.ResetsAt)
 	}
 	return e
 }
@@ -231,4 +239,13 @@ func ProcessFailure(provider string, cause error) error {
 func diagnosticStatus(message, status string) bool {
 	prefix := "api error: " + status
 	return message == prefix || strings.HasPrefix(message, prefix+" ") || strings.HasPrefix(message, prefix+":")
+}
+
+// ResetTime is a Unix reset time from a provider envelope; zero when the
+// value is absent or out of range.
+func ResetTime(seconds int64) time.Time {
+	if seconds <= 0 || seconds > 253402300799 {
+		return time.Time{}
+	}
+	return time.Unix(seconds, 0).UTC()
 }

@@ -225,7 +225,7 @@ func TestResolveComment_FailedResolveLeavesNoReply(t *testing.T) {
 // SessionStart.
 func seedAgentSession(t *testing.T, d *db.DB, workbenchID int64, kind string) int64 {
 	t.Helper()
-	res, err := d.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, claude_session_id)
+	res, err := d.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, agent_session_id)
 		VALUES (?, ?, 'Session', '/tmp/acme', CASE WHEN ? = 'claude' THEN 'uuid' END)`, workbenchID, kind, kind)
 	require.NoError(t, err)
 	id, err := res.LastInsertId()

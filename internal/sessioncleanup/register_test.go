@@ -1,0 +1,7 @@
+package sessioncleanup_test
+
+// The sessioncleanup tests reach the session adapters through the harness
+// registry; these imports register the modules for the whole test binary.
+import (
+	_ "watchtower/internal/harness/all"
+)

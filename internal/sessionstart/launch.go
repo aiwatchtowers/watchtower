@@ -14,6 +14,7 @@ import (
 	"strings"
 
 	"watchtower/internal/devpack"
+	"watchtower/internal/harness"
 	"watchtower/internal/sessionagent"
 )
 
@@ -55,7 +56,8 @@ type Mode struct {
 	Agent string
 	// SessionID: a new Claude session's id the app chose (required); a
 	// new Codex session has none (Codex mints its own); a resume's stored
-	// id (required). Always a lowercase canonical UUID.
+	// id (required). A lowercase canonical UUID, unless the agent's module
+	// names a format of its own (harness.SessionIDFormat).
 	SessionID string
 	// Prompt is a new agent's first prompt; nil for none.
 	Prompt *string
@@ -142,8 +144,14 @@ func (m Mode) validate() (sessionagent.Adapter, error) {
 		return nil, fmt.Errorf("unknown agent kind %q", m.Agent)
 	}
 	needsID := m.Resume || agent.Caps().AppSessionID
-	if (needsID || m.SessionID != "") && !IsValidSessionID(m.SessionID) {
-		return nil, errors.New("the session id is not a lowercase canonical UUID")
+	if needsID || m.SessionID != "" {
+		if f := harness.SessionIDFormatOf(harness.ID(m.Agent)); f != nil {
+			if !f.Valid(m.SessionID) {
+				return nil, fmt.Errorf("the session id is not one of %s's", m.Agent)
+			}
+		} else if !IsValidSessionID(m.SessionID) {
+			return nil, errors.New("the session id is not a lowercase canonical UUID")
+		}
 	}
 	if m.Resume && m.Prompt != nil {
 		return nil, errors.New("a resume takes no first prompt")
@@ -152,7 +160,8 @@ func (m Mode) validate() (sessionagent.Adapter, error) {
 }
 
 // IsValidSessionID accepts a lowercase canonical UUID only, any version (Claude
-// Code's v4, Codex's v7) — the id is interpolated into a shell command.
+// Code's v4, Codex's v7): the format of every agent whose module names none.
+// The id is interpolated into a shell command.
 func IsValidSessionID(id string) bool {
 	if len(id) != 36 {
 		return false

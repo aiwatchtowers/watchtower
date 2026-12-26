@@ -107,7 +107,7 @@ func TestReadCheckinDigest_SessionsAndDecisions(t *testing.T) {
 	d, wb := board(t)
 	goal := newTarget(t, d, wb, 0)
 	forgetCreation(t, d)
-	exec(t, d, `INSERT INTO terminal_sessions (project_id, kind, title, target_id, folder_path, claude_session_id, last_active_at, finish_summary)
+	exec(t, d, `INSERT INTO terminal_sessions (project_id, kind, title, target_id, folder_path, agent_session_id, last_active_at, finish_summary)
 		VALUES (?, 'claude', 'Fix it', ?, '/tmp/x', 'abc', ?, 'done the fix')`, wb, goal, at8601(digestSince.Add(time.Hour)))
 	exec(t, d, `INSERT INTO session_decisions (workbench_id, target_id, decided_by, decision, created_at) VALUES (?, ?, 'owner', 'use sqlite', ?)`,
 		wb, goal, at8601(digestSince.Add(time.Hour)))
