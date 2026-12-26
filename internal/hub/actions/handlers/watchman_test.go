@@ -486,6 +486,7 @@ func TestWatchmanActGrant(t *testing.T) {
 		"watchman_hand_over": "permissions", "watchman_undo_take_back": "permissions", "watchman_goal_set": "typing",
 		"watchman_goal_edit": "permissions", "watchman_instruction_edit": "permissions",
 		"watchman_take_back": "", "watchman_goal_draft": "", "watchman_feedback": "permissions", "watchman_unknown": "never",
+		"watchman_start": "permissions", "watchman_start_draft": "permissions",
 	} {
 		for _, c := range []struct{ typing, permissions bool }{{false, false}, {true, false}, {false, true}, {true, true}} {
 			e.grant(c.typing, c.permissions)
@@ -496,7 +497,7 @@ func TestWatchmanActGrant(t *testing.T) {
 			}
 		}
 	}
-	if len(watchmanKindGrants) != 8 {
+	if len(watchmanKindGrants) != 10 {
 		t.Errorf("%d kinds in watchmanKindGrants", len(watchmanKindGrants))
 	}
 	e.grant(false, false)

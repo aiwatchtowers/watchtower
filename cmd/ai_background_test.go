@@ -382,7 +382,7 @@ var modelHelperFiles = map[string]string{
 	"actions_registry.go":        "connect_jira_board's board analyzer in the tool registry (no command of its own; the long-lived checkedAIClient asks consent per call)",
 	"automations_registry.go":    "the authoring generator of automations preview and the MCP tool registry (no command of its own)",
 	"root.go":                    "the interactive REPL: the bare root command, a terminal only",
-	"sync.go":                    "the daemon's post-sync pipelines: sync --daemon is background by role; sync's other forms (--now, stop, --users-only) call no model",
+	"sync.go":                    "the daemon's post-sync pipelines: sync --daemon is background by role; sync's other forms (--now, stop, --users-only) call no model; the phone's watchman_goal_draft and watchman_start_draft are the owner's taps (aiconsent.WithOwnerStarted)",
 }
 
 func loadModelCommands(t *testing.T) [][]string {

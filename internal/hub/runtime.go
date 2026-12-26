@@ -591,6 +591,7 @@ func (h *hubRuntime) heartbeat(st *state.Store, name string) slices.HeartbeatFac
 	f := slices.HeartbeatFacts{
 		HubID: h.kr.HubIDText(), MacName: name, AppVersion: guide.Version, Flavor: wire.FlavorOf(BuildFlavor),
 		HubKind: hubKindOf(h.sup.o.Desktop), Clock: h.sup.o.Clock, FirstLoad: true,
+		WatchmanStart: h.sup.o.Watchman != nil,
 		LastPublishAt: func() (time.Time, bool) {
 			if h.pub == nil {
 				return time.Time{}, false

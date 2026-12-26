@@ -2692,6 +2692,20 @@
       "slice_kinds": [
         "watchman_session"
       ]
+    },
+    {
+      "action_kind": "watchman_start",
+      "slice_kinds": [
+        "watchman_session",
+        "terminal_session",
+        "workbench",
+        "workbench_target",
+        "session_timeline"
+      ]
+    },
+    {
+      "action_kind": "watchman_start_draft",
+      "slice_kinds": []
     }
   ],
   "epoch_ack": [

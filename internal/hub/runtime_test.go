@@ -19,12 +19,14 @@ import (
 	"watchtower/internal/hub/hubtest"
 	"watchtower/internal/hub/identity"
 	"watchtower/internal/hub/link"
+	"watchtower/internal/hub/secure"
 	hubslices "watchtower/internal/hub/slices"
 	"watchtower/internal/hub/slices/sources"
 	"watchtower/internal/hub/state"
 	"watchtower/internal/hub/transport"
 	"watchtower/internal/hub/transport/memfake"
 	"watchtower/internal/hub/wire"
+	"watchtower/internal/policy"
 	"watchtower/internal/policy/policytest"
 )
 
@@ -798,6 +800,50 @@ func TestHandlerDepsCarryWatchman(t *testing.T) {
 	w := &handlers.WatchmanDeps{Workspace: "ws"}
 	if d := handlerDeps(Options{Watchman: w}, nil, &sources.Set{}, nil, nil, nil, nil); d.Watchman != w {
 		t.Fatalf("Watchman deps %+v", d.Watchman)
+	}
+}
+
+// TestWatchmanStartCapabilityFollowsTheDeps: the phone offers Start with
+// Watchman only to a hub that has Watchman.
+func TestWatchmanStartCapabilityFollowsTheDeps(t *testing.T) {
+	for name, w := range map[string]*handlers.WatchmanDeps{"on": {Workspace: "ws"}, "off": nil} {
+		t.Run(name, func(t *testing.T) {
+			r := newChatRigWith(t, policy.MobileAllowed, transport.KindRelay, func(o *Options) { o.Watchman = w })
+			if got := r.h.heartbeat(r.st, "Hub").WatchmanStart; got != (w != nil) {
+				t.Fatalf("WatchmanStart = %v", got)
+			}
+		})
+	}
+}
+
+// nudgeRecorder is a source that records how its kind was nudged.
+type nudgeRecorder struct {
+	hubslices.Source
+	kind hubslices.Kind
+	hard []bool
+}
+
+func (n *nudgeRecorder) Kind() hubslices.Kind { return n.kind }
+func (n *nudgeRecorder) Nudged(hard bool)     { n.hard = append(n.hard, hard) }
+
+// TestEventDeps_NudgeSlicesPublishesNow: a handler's NudgeSlices publishes its
+// kinds through the hub's publisher at once; before it exists, nothing.
+func TestEventDeps_NudgeSlicesPublishesNow(t *testing.T) {
+	r := newChatRig(t, policy.MobileAllowed, transport.KindRelay)
+	var deps handlers.Deps
+	r.h.eventDeps(&deps)
+	if deps.NudgeSlices == nil {
+		t.Fatal("no NudgeSlices")
+	}
+	deps.NudgeSlices([]string{"workbench"})
+	named, other := &nudgeRecorder{kind: "workbench"}, &nudgeRecorder{kind: hubslices.KindTuneFeed}
+	r.h.pub = hubslices.NewPublisher(hubslices.Config{
+		Store: r.st, Transport: r.h.tr, Sealer: secure.NewSealer(r.h.kr),
+		DataZone: "data/hubtest-acme", Sources: []hubslices.Source{named, other},
+	})
+	deps.NudgeSlices([]string{"workbench"})
+	if !slices.Equal(named.hard, []bool{true}) || len(other.hard) != 0 {
+		t.Fatalf("nudged %v, the other kind %v", named.hard, other.hard)
 	}
 }
 

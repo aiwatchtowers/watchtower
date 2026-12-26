@@ -3,17 +3,29 @@ package actions
 import (
 	"context"
 	"errors"
+	"slices"
 	"testing"
 
 	"watchtower/internal/hub/wire"
 )
 
+// watchman_start gets the received echo (a launch takes a while), and its
+// draft is a session request: an old one expires instead of being answered.
+func TestWatchmanStart_KindLists(t *testing.T) {
+	if !slices.Contains(ReceivedEchoKinds, "watchman_start") {
+		t.Error("watchman_start gets no received echo")
+	}
+	if !slices.Contains(sessionRequestKinds, "watchman_start_draft") {
+		t.Error("watchman_start_draft does not expire as a session request")
+	}
+}
+
 // A Watchman action read twice gets its stored echo. When the hub stopped
-// after the handler and before the outcome was stored, a hand-over, an undo,
+// after the handler and before the outcome was stored, a start, a hand-over, an undo,
 // a goal and the phone's goal and instruction edits answer outcome_unknown
 // and never run again (a replayed edit would land over a newer one from the
 // Mac or the terminal); a Take back runs
-// again (its handler ends in the same state), and so do a draft, which writes
+// again (its handler ends in the same state), and so do the drafts, which write
 // nothing, a chat's start, which finds the chat, and the owner's judgement,
 // which the same verdict and text apply again.
 func TestWatchmanActions_Replay(t *testing.T) {
@@ -21,6 +33,7 @@ func TestWatchmanActions_Replay(t *testing.T) {
 		"watchman_hand_over": false, "watchman_undo_take_back": false, "watchman_goal_set": false, "watchman_take_back": true,
 		"watchman_goal_edit": false, "watchman_instruction_edit": false,
 		"watchman_goal_draft": true, "watchman_chat_start": true, "watchman_feedback": true,
+		"watchman_start": false, "watchman_start_draft": true,
 	} {
 		t.Run(kind, func(t *testing.T) {
 			eachKind(t, func(t *testing.T, w *world) {

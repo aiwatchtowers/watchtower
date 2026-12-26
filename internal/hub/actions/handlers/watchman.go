@@ -37,6 +37,9 @@ type WatchmanDeps struct {
 	// Draft asks the model for a goal and criteria for targetID, or for the
 	// session itself when it is 0; it writes nothing (nil = not supported).
 	Draft func(ctx context.Context, targetID, sessionID int64) (goal string, criteria []string, err error)
+	// DraftFrom asks the model for a goal and criteria from src: the draft
+	// before a session exists; it writes nothing (nil = not supported).
+	DraftFrom watchmangoal.DraftFunc
 	// prepared (tests) runs when a change that needs a grant is prepared,
 	// right before its grant is read again and it is written.
 	prepared func()
@@ -110,13 +113,16 @@ var watchmanKindGrants = map[string]string{
 	// The owner's OK or correction teaches the twin (WATCHMAN-03), as much
 	// as a hand-over trusts it.
 	"watchman_feedback": "permissions",
+	// Both need the start grants too (mayStartWithWatchman).
+	"watchman_start":       "permissions",
+	"watchman_start_draft": "permissions",
 }
 
-// watchmanKinds: a hand-over, an undo and a goal (set or edited) are claimed before they run
+// watchmanKinds: a start, a hand-over, an undo and a goal (set or edited) are claimed before they run
 // (actions.NonIdempotentKinds), so a hub that stopped half-way never applies
 // one twice. A Take back is not: run again it ends in the same state, and an
-// unknown outcome must not leave the twin working. Nor are a draft, which
-// writes nothing, and a chat's start, which finds the chat it made.
+// unknown outcome must not leave the twin working. Nor are the drafts, which
+// write nothing, and a chat's start, which finds the chat it made.
 func (h *Handlers) watchmanKinds() map[string]actions.Handler {
 	return map[string]actions.Handler{
 		"watchman_hand_over":        h.watchmanAction(watchmanTimeoutMsg, h.watchmanHandOver),
@@ -128,6 +134,8 @@ func (h *Handlers) watchmanKinds() map[string]actions.Handler {
 		"watchman_goal_draft":       h.watchmanAction(watchmanDraftTimeoutMsg, h.watchmanGoalDraft),
 		"watchman_feedback":         h.watchmanAction(watchmanFeedbackTimeoutMsg, h.watchmanFeedback),
 		"watchman_chat_start":       h.watchmanChatStart,
+		"watchman_start":            h.watchmanStart,
+		"watchman_start_draft":      h.watchmanStartDraft,
 	}
 }
 
@@ -206,14 +214,25 @@ func (h *Handlers) watchmanDeps(r actions.Request) watchmangoal.Deps {
 		}
 		return nil
 	}
-	if sessionID, ok := entityID(r); ok && r.Action.Kind != "watchman_goal_set" && r.Action.Kind != "watchman_feedback" {
-		accepted := h.d.Running.takeBacks.of(sessionID)
-		deps.InWrite = func() error {
-			if h.d.Running.takeBacks.of(sessionID) != accepted {
-				return watchmangoal.ErrTakenBack
-			}
-			return nil
+	switch r.Action.Kind {
+	case "watchman_goal_set", "watchman_feedback", "watchman_start", "watchman_start_draft":
+		// Their entity is no session.
+	default:
+		if sessionID, ok := entityID(r); ok {
+			return h.refuseTakenBack(deps, sessionID)
 		}
+	}
+	return deps
+}
+
+// refuseTakenBack makes the write refuse a session taken back from now on.
+func (h *Handlers) refuseTakenBack(deps watchmangoal.Deps, sessionID int64) watchmangoal.Deps {
+	accepted := h.d.Running.takeBacks.of(sessionID)
+	deps.InWrite = func() error {
+		if h.d.Running.takeBacks.of(sessionID) != accepted {
+			return watchmangoal.ErrTakenBack
+		}
+		return nil
 	}
 	return deps
 }
@@ -245,15 +264,22 @@ func (h *Handlers) watchmanHandOver(ctx context.Context, r actions.Request, deps
 	if err := req.Validate(); err != nil {
 		return failed(reasonInvalidParams, sentence(err))
 	}
+	return h.handOverSession(ctx, r, deps, req)
+}
+
+// handOverSession writes a checked hand-over and answers it; r is the action
+// it is part of. deps carries the Take back count, which the caller reads: a
+// hand-over's as it is accepted, a start's as its session is launched.
+func (h *Handlers) handOverSession(ctx context.Context, r actions.Request, deps watchmangoal.Deps, req watchmangoal.HandOverRequest) actions.Outcome {
 	res, err := watchmangoal.HandOver(ctx, deps, req)
 	if err != nil {
-		return watchmanFailure("watchman_hand_over", err, sessionGoneMessage, "Your tower could not hand this session to Watchman — try again")
+		return watchmanFailure(r.Action.Kind, err, sessionGoneMessage, "Your tower could not hand this session to Watchman — try again")
 	}
 	if res.TurnedOn.Watchman && h.d.Watchman.WakeLearner != nil {
 		h.d.Watchman.WakeLearner()
 	}
 	return applied(withWarning(map[string]any{"target_id": res.TargetID, "target_created": res.TargetCreated, "revision": res.Goal.Revision},
-		armedWarning(res.Sync, sessionID)))
+		armedWarning(res.Sync, req.SessionID)))
 }
 
 // draftedFromParam reads the optional drafted_from: absent or null = 0, a
@@ -597,6 +623,8 @@ func watchmanFailure(step string, err error, gone, msg string) actions.Outcome {
 		{watchmangoal.ErrAutoMergeUnset, "merge_unset"},
 		{watchmangoal.ErrReviewsUnset, "reviews_unset"},
 		{watchmangoal.ErrReviewsChanged, "reviews_changed"},
+		{watchmangoal.ErrWatchmanWorking, "watchman_working"},
+		{watchmangoal.ErrGoalReached, "goal_reached"},
 	} {
 		if errors.Is(err, c.err) {
 			return conflict(c.code, c.err.Error())
