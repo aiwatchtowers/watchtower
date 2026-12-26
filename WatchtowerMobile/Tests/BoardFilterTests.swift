@@ -34,7 +34,7 @@ final class BoardFilterTests: XCTestCase {
     func testTheChipCounts() throws {
         let board = try board()
         XCTAssertEqual(board.count(.waiting), 3, "415 and 431 have asks, 421's session needs approval")
-        XCTAssertEqual(board.count(.sessions), 3, "421 and the two with Watchman, 440 and 445")
+        XCTAssertEqual(board.count(.sessions), 3, "430 and the two with Watchman, 440 and 445")
         XCTAssertEqual(board.count(.high), 3)
         XCTAssertEqual(board.count(.blocked), 1)
         XCTAssertEqual(board.count(.all), 12)

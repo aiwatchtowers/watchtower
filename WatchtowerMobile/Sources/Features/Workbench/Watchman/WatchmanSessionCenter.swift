@@ -12,6 +12,8 @@ final class WatchmanSessionCenter {
     private static let logger = Logger(subsystem: "com.watchtower.mobile", category: "watchman-session")
 
     var hubName: @MainActor () -> String = { "" }
+    /// Every change of the records or of the starts' rows.
+    var onRecords: @MainActor ([WatchmanSession]) -> Void = { _ in }
 
     private let store: ReplicaStore
     private let outbox: ActionOutbox
@@ -26,6 +28,8 @@ final class WatchmanSessionCenter {
     struct State: Equatable {
         var records: [Int64: WatchmanSession] = [:]
         var rows: [PendingAction] = []
+        /// The starts from the phone: a kept one is settled by its session's record, whichever of the two comes last.
+        var starts: [PendingAction] = []
     }
 
     /// `now` is the outbox's clock: it stamps the rows the models time.
@@ -121,7 +125,9 @@ final class WatchmanSessionCenter {
             state.records[record.sessionID] = record
         }
         let kinds = WatchmanSessionViewModel.kinds.union(WatchmanFeedbackModel.kinds)
-        state.rows = try store.pendingActions(from: db).filter { kinds.contains($0.action.kind) }
+        let pending = try store.pendingActions(from: db)
+        state.rows = pending.filter { kinds.contains($0.action.kind) }
+        state.starts = pending.filter { $0.action.kind == .watchmanStart }
         return state
     }
 
@@ -141,6 +147,7 @@ final class WatchmanSessionCenter {
             models.values.forEach { $0.receive(rows: next.rows) }
             feedback.receive(rows: next.rows)
         }
+        if old.records != next.records || old.starts != next.starts { onRecords(Array(next.records.values)) }
         if old.records != next.records { feedback.receive(records: Array(next.records.values)) }
     }
 }

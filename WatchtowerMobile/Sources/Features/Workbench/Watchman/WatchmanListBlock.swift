@@ -41,10 +41,22 @@ struct WatchmanListRow: Equatable, Identifiable {
     /// watched · 2 asks open"); a working session's first part is left out when it is the plain word, and nothing else.
     private static func stateItems(_ session: TerminalSessionState, row: SessionRowModel) -> [MetaItem] {
         let items = row.panelMetaItems.enumerated().filter { $0.offset == 0 || $0.element.role == .ask }.map(\.element)
+        guard let caption = items.first, let beside = besidePlainWork(session) else { return items }
+        return beside.map { MetaItem(text: $0, tone: caption.tone, role: caption.role) } + items.dropFirst()
+    }
+
+    /// What a working session's caption says beside the plain "Working" or "Running"; nil when it does not start so.
+    private static func besidePlainWork(_ session: TerminalSessionState) -> [String]? {
         let words = session.stateCaption.components(separatedBy: " · ")
-        guard let caption = items.first, [.working, .running].contains(session.stateKind),
-              ["Working", "Running"].contains(words[0]) else { return items }
-        return words.dropFirst().map { MetaItem(text: $0, tone: caption.tone, role: caption.role) } + items.dropFirst()
+        guard [.working, .running].contains(session.stateKind), ["Working", "Running"].contains(words[0]) else { return nil }
+        return Array(words.dropFirst())
+    }
+
+    /// A working session's words for the panel's chip, by the row's own rule: "Working", then what the row shows.
+    static func workingWords(_ session: TerminalSessionState) -> [String] {
+        // The words do not depend on the time.
+        let shown = stateItems(session, row: SessionRowModel(session, now: .distantPast)).map(\.text)
+        return (besidePlainWork(session) == nil ? [] : [WatchmanPhoneText.stateWorking]) + shown
     }
 
     /// "2 of 5 criteria · 1 of 4 tasks", whichever of them there are.
@@ -101,7 +113,9 @@ private struct WatchmanListRowView: View {
                 if !row.goal.isEmpty {
                     Text(row.goal).font(TypeScale.meta).foregroundStyle(.secondary).lineLimit(1)
                 }
-                if !(row.state + row.labels).isEmpty { MetaLine(items: row.state + row.labels).font(TypeScale.meta) }
+                if !(row.state + row.labels).isEmpty {
+                    WatchmanStateWordsLine(words: WatchmanStateWords(state: row.state, labels: row.labels))
+                }
                 if !row.criteria.isEmpty { WatchmanCriteriaBar(criteria: row.criteria) }
                 if !row.counts.isEmpty || row.time != nil {
                     HStack(spacing: Spacing.regular) {
@@ -119,6 +133,41 @@ private struct WatchmanListRowView: View {
         .contentShape(Rectangle())
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(row.spoken)
+    }
+}
+
+/// A row's state words as the purple panel draws them. The Mac's green is about 1.8:1 there: a wait for the owner is a
+/// pill on the waiting tone, every other word is plain text.
+struct WatchmanStateWords: Equatable {
+    static let ink = PhoneTone.primary.color
+
+    let waiting: String?
+    let items: [MetaItem]
+
+    init(state: [MetaItem], labels: [MetaItem]) {
+        let waits = state.filter { $0.tone == .waitingForYou }.map(\.text)
+        waiting = waits.isEmpty ? nil : waits.joined(separator: " · ")
+        items = state.filter { $0.tone != .waitingForYou }.map { MetaItem(text: $0.text, tone: .primary, role: $0.role) } + labels
+    }
+}
+
+private struct WatchmanStateWordsLine: View {
+    let words: WatchmanStateWords
+
+    var body: some View {
+        HStack(spacing: Spacing.compact) {
+            if let waiting = words.waiting {
+                Text(waiting)
+                    .fontWeight(.semibold)
+                    .lineLimit(1)
+                    .foregroundStyle(SectionHeader.titleBadgeInk(on: .waitingForYou))
+                    .padding(.horizontal, Spacing.compact)
+                    .padding(.vertical, Spacing.tight)
+                    .background(SectionHeader.titleBadgeFill(.waitingForYou), in: Capsule())
+            }
+            if !words.items.isEmpty { MetaLine(items: words.items) }
+        }
+        .font(TypeScale.meta)
     }
 }
 

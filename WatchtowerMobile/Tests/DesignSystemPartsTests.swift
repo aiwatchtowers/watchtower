@@ -231,35 +231,44 @@ extension DesignSystemTests {
         XCTAssertEqual(SectionHeader.spokenLabel("In progress", count: 2), "In progress, 2")
     }
 
-    /// The `.title` header's count pill: its digits reach WCAG's 4.5:1 on the waiting tone's fill, light and dark.
-    func testTheTitleCountIsReadableOnTheWaitingTone() {
-        func luminance(_ color: UIColor) -> CGFloat {
-            var rgba: (CGFloat, CGFloat, CGFloat, CGFloat) = (0, 0, 0, 0)
-            color.getRed(&rgba.0, green: &rgba.1, blue: &rgba.2, alpha: &rgba.3)
-            func linear(_ c: CGFloat) -> CGFloat { c <= 0.039_28 ? c / 12.92 : pow((c + 0.055) / 1.055, 2.4) }
-            return 0.2126 * linear(rgba.0) + 0.7152 * linear(rgba.1) + 0.0722 * linear(rgba.2)
-        }
-        for style in [UIUserInterfaceStyle.light, .dark] {
-            let traits = UITraitCollection(userInterfaceStyle: style)
-            let fill = luminance(UIColor(PhoneTone.waitingForYou.color).resolvedColor(with: traits))
-            let ink = luminance(UIColor(SectionHeader.titleBadgeInk).resolvedColor(with: traits))
-            let ratio = (max(fill, ink) + 0.05) / (min(fill, ink) + 0.05)
-            XCTAssertGreaterThanOrEqual(ratio, 4.5, "\(style == .light ? "light" : "dark"): \(ratio)")
+    /// The `.title` header's count pill: its digits reach WCAG's 4.5:1 on the pill as it is drawn, on the waiting tone
+    /// and on the With Watchman purple, light and dark.
+    func testTheTitleCountIsReadable() {
+        for tone in [PhoneTone.waitingForYou, .purple] {
+            for (style, ratio) in contrasts(SectionHeader.titleBadgeInk(on: tone), on: SectionHeader.titleBadgeFill(tone)) {
+                XCTAssertGreaterThanOrEqual(ratio, 4.5, "\(tone), \(style)")
+            }
         }
     }
 
-    /// The With Watchman header's white digits reach 4.5:1 on its shaded purple pill, light and dark.
-    func testTheTitleCountIsReadableOnPurple() {
-        for style in [UIUserInterfaceStyle.light, .dark] {
-            let fill = UIColor(PhoneTone.purple.color).resolvedColor(with: UITraitCollection(userInterfaceStyle: style))
-            var rgb: (CGFloat, CGFloat, CGFloat) = (0, 0, 0)
-            fill.getRed(&rgb.0, green: &rgb.1, blue: &rgb.2, alpha: nil)
-            func linear(_ c: CGFloat) -> CGFloat {
-                let shaded = c * (1 - SectionHeader.titleBadgeShade)
-                return shaded <= 0.039_28 ? shaded / 12.92 : pow((shaded + 0.055) / 1.055, 2.4)
-            }
-            let ratio = 1.05 / (0.2126 * linear(rgb.0) + 0.7152 * linear(rgb.1) + 0.0722 * linear(rgb.2) + 0.05)
-            XCTAssertGreaterThanOrEqual(ratio, 4.5, "\(style == .light ? "light" : "dark"): \(ratio)")
+    /// The state words on the With Watchman panel, over its tint on the page, light and dark: the plain ones and the
+    /// waiting pill, whatever tone the Mac gave them.
+    func testTheStateWordsAreReadableOnTheWatchmanPanel() {
+        for (style, ratio) in contrasts(WatchmanStateWords.ink, on: PhoneTone.purple.color, opacity: ChipTint.fillOpacity) {
+            XCTAssertGreaterThanOrEqual(ratio, 4.5, "words, \(style)")
+        }
+        for (style, ratio) in contrasts(SectionHeader.titleBadgeInk(on: .waitingForYou), on: SectionHeader.titleBadgeFill(.waitingForYou)) {
+            XCTAssertGreaterThanOrEqual(ratio, 4.5, "waiting, \(style)")
+        }
+    }
+
+    /// WCAG contrast of `ink` on `fill`, which covers the page by `opacity`, in light and in dark.
+    private func contrasts(_ ink: Color, on fill: Color, opacity: Double = 1) -> [(style: String, ratio: CGFloat)] {
+        func rgb(_ color: Color, _ traits: UITraitCollection) -> [CGFloat] {
+            var (red, green, blue, alpha): (CGFloat, CGFloat, CGFloat, CGFloat) = (0, 0, 0, 0)
+            UIColor(color).resolvedColor(with: traits).getRed(&red, green: &green, blue: &blue, alpha: &alpha)
+            return [red, green, blue]
+        }
+        func luminance(_ rgb: [CGFloat]) -> CGFloat {
+            let linear = rgb.map { $0 <= 0.039_28 ? $0 / 12.92 : pow(($0 + 0.055) / 1.055, 2.4) }
+            return 0.2126 * linear[0] + 0.7152 * linear[1] + 0.0722 * linear[2]
+        }
+        return [(UIUserInterfaceStyle.light, "light"), (.dark, "dark")].map { style, name in
+            let traits = UITraitCollection(userInterfaceStyle: style)
+            let page = rgb(PhoneSurface.page, traits)
+            let under = luminance(zip(rgb(fill, traits), page).map { $0 * opacity + $1 * (1 - opacity) })
+            let over = luminance(rgb(ink, traits))
+            return (name, (max(under, over) + 0.05) / (min(under, over) + 0.05))
         }
     }
 

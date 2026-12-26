@@ -70,6 +70,8 @@ public final class WatchmanSessionViewModel {
         let text: Text
         /// The action that carries it; nil when it was never sent or came back.
         let writeID: String?
+        /// The sheet's `handOverSent`: text a kept start filled keeps its link while the sheet is closed.
+        var handOverSent: (@MainActor (String) -> Void)?
     }
 
     private struct Failure {
@@ -102,7 +104,7 @@ public final class WatchmanSessionViewModel {
     /// How long an applied change waits for a record that shows it.
     static let appliedWait: TimeInterval = 60
     /// How long a draft may take: the tower gives the model 90 s.
-    static let draftWait: TimeInterval = 120
+    public static let draftWait: TimeInterval = 120
 
     public let sessionID: Int64
     /// Nil until the tower publishes one; an older tower never does.
@@ -185,10 +187,17 @@ public final class WatchmanSessionViewModel {
 
     // MARK: - The sheets
 
-    /// `targetText`: the goal to start from while the target has none.
-    public func openHandOver(targetText: String) {
+    /// `targetText`: the goal to start from while the target has none. `kept`: a start from the phone that did not end
+    /// in a hand-over; its goal, criteria and picks fill the sheet, and no draft is asked for. `sent` hears the id of
+    /// each hand-over sent from the sheet `kept` filled, also once that sheet was closed and opened again. Text of an
+    /// earlier closed sheet goes before `kept`: then `sent` hears nothing, and the `sent` that text came with does.
+    public func openHandOver(
+        targetText: String,
+        kept: WatchmanStartParams? = nil,
+        sent: (@MainActor (_ actionID: String) -> Void)? = nil
+    ) {
         guard canHandOver else { return }
-        open(editing: false, targetText: targetText)
+        open(editing: false, targetText: targetText, kept: kept, sent: sent)
     }
 
     public func openGoal(targetText: String) {
@@ -211,7 +220,7 @@ public final class WatchmanSessionViewModel {
         if form.purpose == .instruction {
             keptInstruction = form.typedInstruction.map { Kept(text: $0, writeID: form.writeID) }
         } else {
-            keptGoal = form.typed.map { Kept(text: $0, writeID: form.writeID) }
+            keptGoal = form.typed.map { Kept(text: $0, writeID: form.writeID, handOverSent: form.handOverSent) }
         }
         self.form = nil
         if let seen = failures.first(where: { $0.id == form.refusedID }) { forget(seen) }
@@ -357,6 +366,7 @@ public final class WatchmanSessionViewModel {
         // The newest word on who has the session replaces the older ones, and an edit the older edits.
         let replaced = failures.filter { $0.arms == arms }
         form?.begin(writeID: id)
+        if kind == .watchmanHandOver { form?.handOverSent?(id) }
         writes.append(Write(id: id, kind: kind, step: .sending))
         sending = Task { [link] in
             do {
@@ -472,20 +482,29 @@ public final class WatchmanSessionViewModel {
             let asked = (try? WatchmanHandOverParams(wireParams: params))?.reviews?.byDoc.keys
             kept.reviewsCheck = .init(
                 id: action.id, text: text, asked: WatchmanReviewDoc.allCases.filter { asked?.contains($0) == true })
-            keptGoal = Kept(text: kept, writeID: nil)
+            keptGoal = Kept(text: kept, writeID: nil, handOverSent: keptGoal?.handOverSent)
         }
     }
 
     // MARK: - The draft
 
-    private func open(editing: Bool, targetText: String) {
+    private func open(
+        editing: Bool,
+        targetText: String,
+        kept: WatchmanStartParams? = nil,
+        sent: (@MainActor (String) -> Void)? = nil
+    ) {
         guard let record, let purpose = WatchmanGoalForm.purpose(for: record, editing: editing) else { return }
         let form = WatchmanGoalForm(record: record, purpose: purpose, targetText: targetText)
         self.form = form
         if let keptGoal {
             // Taken into the sheet: from now on the sheet keeps it, and a later save carries it.
             form.restore(keptGoal.text)
+            form.handOverSent = keptGoal.handOverSent
             self.keptGoal = nil
+        } else if let kept {
+            form.refill(from: kept)
+            form.handOverSent = sent
         } else if record.goal == nil {
             startDraft(form)
         }

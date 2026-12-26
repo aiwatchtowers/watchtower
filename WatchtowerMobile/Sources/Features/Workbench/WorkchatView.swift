@@ -3,7 +3,7 @@ import SwiftUI
 import WatchtowerKit
 import WatchtowerSync
 
-struct SessionRoute: Hashable {
+struct SessionRoute: Hashable, Identifiable {
     let id: Int64
 }
 
