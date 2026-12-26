@@ -282,13 +282,10 @@ struct QuickCaptureContent: View {
             )
                 .disabled(viewModel.state == .saving)
                 .overlay(alignment: .topLeading) {
-                    if viewModel.text.isEmpty {
-                        Text(Self.placeholder)
-                            .foregroundStyle(.tertiary)
-                            .padding(.leading, QuickCaptureEditor.linePadding)
-                            .allowsHitTesting(false)
-                            .accessibilityHidden(true)
-                    }
+                    EditorPlaceholder(Self.placeholder, isEmpty: viewModel.text.isEmpty)
+                        .foregroundStyle(.tertiary)
+                        .padding(.leading, QuickCaptureEditor.linePadding)
+                        .accessibilityHidden(true)
                 }
                 .padding(Spacing.compact)
                 .frame(height: Self.editorHeight)

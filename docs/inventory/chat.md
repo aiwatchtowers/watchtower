@@ -296,7 +296,7 @@ its turn opens with "Commands and file access are off: the file sandbox is unava
 
 **Amendment (2026-12-06, board #1203, owner decisions ask #1093; the limits and the phone's private WebKit selectors, ask #1100):** an `http`/`https` link inside an html
 artifact (or a previewed html file) that the owner clicks opens in the default browser (`NSWorkspace`); the
-page itself never leaves the view. WebKit's link preconnect is off in both sandboxed views (`WebKitLinkPreconnect`;
+page itself never leaves the view. WebKit's link preconnect is off in the Mac's sandboxed views (`WebKitLinkPreconnect`; the phone: the 2026-12-21 amendment below;
 before #1203 a cancelled link navigation still connected to the link's host around the content rules, so a
 page's own `a.click()` could carry text out in a host name). A cancelled link navigation opens the browser only
 when its URL equals the link of the owner's own trusted single click in that frame, recorded in an isolated
@@ -306,8 +306,22 @@ may put a link of its choosing under the pointer, so a click may open text the p
 Guards: `testChat05_NoScriptLinkClickReachesTheNetwork` and `testChat05_TheOwnersClickOpensAWebLinkOnce`
 (`WatchtowerDesktop/Tests/SandboxedHTMLViewTests.swift`), `testChat05_OnlyAWebLinkOpensInTheBrowser`
 and `testChat05_LinkPreconnectSwitch`
-(`WatchtowerDesktop/Tests/Core/HTMLPreviewPolicyTests.swift`), `testLinkPreconnectIsOff`
+(`WatchtowerDesktop/Tests/Core/HTMLPreviewPolicyTests.swift`), `testNoPageScriptLinkClickReachesTheNetwork`
 (`WatchtowerMobile/Tests/ChatArtifactWebRTCTests.swift`).
+
+**Amendment (2026-12-21, board #3347, owner decision ask #2819):** the phone's html artifact view runs no page
+JavaScript: the private `WKPreferences` switch `WebKitLinkPreconnect` uses is refused by App Store review (2.5.1)
+and no public setting stops the preconnect (CSP, Lockdown Mode and a dead proxy were tried on iOS 26.4), so
+`WebKitLinkPreconnect` is compiled for macOS only. The Mac is unchanged. A click on a link in the page's own markup
+preconnects too, with no script, so the phone's view also stops every click on a link out of the page before WebKit
+activates it (`SandboxedArtifactWebView.deadLinks`, in the app's content world) and
+leaves declarative shadow roots as inert templates (a closed one would hide its link). Such links opened nothing on the
+phone before either; in-page `#` links work. Guard: `testNoLinkInTheMarkupReachesTheNetwork`. The phone's guard
+`testLinkPreconnectIsOff` (it read the private switch) became `testNoPageScriptLinkClickReachesTheNetwork`: a page
+script's link click reaches no listener, against a control web view whose same click does connect;
+`testNoPeerConnectionInThePageOrAScriptMadeIframe` checks the page's script does not run and still that WebRTC is
+removed in the page and in an iframe (the iframe now made by the test's own script). `PhoneArtifactChat05ScanTests.testNoPhoneSourceLooksUpASelectorByName`
+keeps selectors looked up by name out of the sources the phone compiles.
 
 **Guard:** `testChat05ArtifactActionsOnlyOpenOrCopy`
 (`WatchtowerDesktop/Tests/Core/ArtifactActionsTests.swift`);
@@ -442,6 +456,7 @@ reason, and `testReaderList` over the Swift sources, which is file-level: a Swif
 - 2026-12-12 (database encryption Stage 2, board #1278, Task 3): extension only — **no guard relaxed or renamed, no assertion weakened**. **LIVE-01**: `TestLIVE01_ReaderList`'s `displayOnlyReadersAt` lists `db/export.go:verifyCountTables`: `db.VerifyCopy` (the encrypted copy's check) compares `count(*)` of `chat_messages` in a copy and its source and reads no text.
 - 2026-12-10 (no-link-fetch, board #1251, spec `docs/superpowers/specs/2026-12-10-no-link-fetch-design.md`, **owner approved in ask #1168**): note only — **no CHAT contract or guard changed**. The reader line in the main system prompt's tools block (`blocks.ToolsList`) keeps only its image half: sections labelled "Image (AI description of an attached image)" are machine descriptions of third-party images; the "Link (AI summary of a fetched public page)" half is gone, since Watchtower never opens links (KB-04 in `knowledge-search.md`). `TestPromptBlocks_MediaSectionsAreData` still ties the copy to `kb.MediaReaderLine`; `testdata/system_prompt_main.golden` regenerated.
 - 2026-12-12 (chat gate: compound Bash lines, board #2874, **owner decisions asks #2421, #2423, #2425, #2442**; spec `docs/superpowers/specs/2026-12-12-chat-gate-compound-bash-design.md`): **CHAT-05** strengthened, no guard relaxed; `TestBashRule_CompoundNeverMatches` renamed to `TestBashRule_UnreadableNeverMatches` (not a `Test<Module>NN_` guard). The built-in gate reads `&&`, `;`, `|` lines part by part (one Allow always rule per distinct pattern still missing, saved in one transaction; a leading `cd` gets none), places a leading `cd`, lets reading programs reach folders an owner Read rule already covers and rules curl/wget per host; `rm rmdir mv cp chmod ln tar zip unzip` never get Allow always, and a line mixing a part that can change files (any program neither read-only nor one of `echo pwd which date df`, so `make` and `git commit` count) with a part that has any argument (a `head`/`tail` line count excepted, so `go test ./... 2>&1 | tail -5` keeps its rules) gets a card without it (D8). Migration `00232` deletes the stale whole-program rules. See `docs/features/chat-workbench-parity.md`.
+- 2026-12-21 (board #3347, **owner decision ask #2819**): **CHAT-05 strengthened on the phone, no assertion weakened**: html artifacts on the iPhone run no page JavaScript and activate no link out of the page, so neither a script's nor the owner's link click preconnects; `WebKitLinkPreconnect` (private selectors) is macOS only. Phone guard `testLinkPreconnectIsOff` replaced by the behavioural `testNoPageScriptLinkClickReachesTheNetwork`; new `testNoLinkInTheMarkupReachesTheNetwork` and `testNoPhoneSourceLooksUpASelectorByName` (see the amendment above).
 - 2026-12-12 (Watchman orchestrator, board #2731): extension only — **no guard relaxed or renamed, no assertion weakened**. **LIVE-01**: `LiveSlack01GuardTests.testReaderList` lists `OrchestratorFeedQueries.swift` as display only (file removed 2026-12-15, #3058; see the entry above): the Watchman console feed reads its own `orchestrator` conversation's messages, statuses and turn ids to draw them in the feed and keeps, sends or indexes none of it.
 - 2026-12-06 (board #1203, **owner decisions asks #1093, #1100**): **CHAT-05 amended**: an http(s) link in an html artifact the owner clicks opens in the default browser; script navigation, forms and a script's link clicks open nothing, and WebKit's link preconnect is off in the Mac's and the phone's sandboxed views, so a script's link click no longer connects to the link's host (see the amendment). No guard relaxed or renamed; `testChat05ArtifactSurfacesNeverWrite` still scans `SandboxedHTMLView.swift` and `HTMLPreviewPolicy.swift` unchanged. New guards named in the amendment.
 - 2026-12-04 (chats with workbench parity, board #2595, Task 8 fix round 4; **owner approval asks #2068, #2069, #2078**): **CHAT-05 strengthened, no guard relaxed or renamed**. Each chat-work level is opened relative to its parent's descriptor as a folder, never through a link and never blocking, and checked on the opened descriptor; an open that fails for another reason keeps its cause. The codex chat session and `ai query` hand the MCP server an absolute database file (the session's open handle; the query's path made absolute), and the warm Claude session mounts the Quick Connections of its open handle. The guard `TestChatChild_RelativeDBPathReachesMCPAbsolute` gains a codex-session half, and its warm half now runs on the path `openAISessionConversation` returns.

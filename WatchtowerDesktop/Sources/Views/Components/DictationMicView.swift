@@ -3,7 +3,7 @@ import ChatUI
 import DesignKit
 import SwiftUI
 
-/// The mic that starts macOS dictation in the focused field: a filled circle
+/// The mic that starts and stops macOS dictation in the focused field: a filled circle
 /// that turns accent under the pointer. It never takes the keyboard.
 final class DictationMicView: NSButton {
     private let onClick: () -> Void
@@ -41,7 +41,14 @@ final class DictationMicView: NSButton {
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
     @objc private func clicked() {
+        guard !Self.isSecondOfDoubleClick(NSApplication.shared.currentEvent) else { return }
         onClick()
+    }
+
+    /// A double click is one press: its second half would undo the first.
+    static func isSecondOfDoubleClick(_ event: NSEvent?) -> Bool {
+        guard let event, event.type == .leftMouseUp else { return false }
+        return event.clickCount > 1
     }
 
     @objc private func openSettings() {

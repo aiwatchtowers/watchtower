@@ -13,6 +13,7 @@ What a linked iPhone may do on this Mac (type into sessions, start sessions, ans
 - D3. Also show what is hidden today: push state, last contact, app version. — ask #2414
 - D4. Mockup approved as drawn. — ask #2415
 - D5. Before Link the list is read-only; grants change only after Link, through the existing `hub allow`. — ask #2415
+  - Superseded on 2026-12-24 by [2026-12-24-pairing-choose-grants-design.md](2026-12-24-pairing-choose-grants-design.md) (#3547), together with §§1–2: the owner chooses the grants before Link. — ask #3007
 
 ### Where this spec departs from the mockup (author's, from the code; the owner confirms in this review)
 

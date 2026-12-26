@@ -103,12 +103,13 @@ func TestParkedBy(t *testing.T) {
 		{"other mcp tool", PermissionAsk{Tool: "mcp__watchtower-workbench__list_targets", WorkbenchFolder: "/w"}, ""},
 		{"edit settings", edit("Edit", "/w/a/.claude/settings.json"), LimitStandingGrant},
 		{"edit source", edit("Edit", "/w/a/main.go"), ""},
-		{"edit outside", edit("Write", "/etc/hosts"), LimitOutsideFolder},
+		{"edit outside", edit("Write", "/etc/hosts"), LimitSystemFiles},
 		{"edit path with spaces", edit("Write", "/w/a/my notes/x.md"), ""},
-		{"edit path with spaces outside", edit("Write", "/etc/my notes/x.md"), LimitOutsideFolder},
+		{"edit path with spaces outside", edit("Write", "/etc/my notes/x.md"), LimitSystemFiles},
 		{"read json inside", edit("Read", `{"file_path":"/w/a/x.go"}`), ""},
 		{"read json outside", edit("Read", `{"file_path":"/etc/hosts"}`), LimitOutsideFolder},
-		{"multiedit outside", edit("MultiEdit", `{"file_path":"/etc/hosts","edits":[]}`), LimitOutsideFolder},
+		{"multiedit outside", edit("MultiEdit", `{"file_path":"/etc/hosts","edits":[]}`), LimitSystemFiles},
+		{"edit outside, no system file", edit("Write", "/elsewhere/hosts"), LimitOutsideFolder},
 		{"glob outside", edit("Glob", `{"pattern":"*.go","path":"/etc"}`), LimitOutsideFolder},
 		{"grep inside", edit("Grep", `{"pattern":"x","path":"/w/a"}`), ""},
 		{"grep no path unplaced", edit("Grep", `{"pattern":"x"}`), LimitOutsideFolder},
@@ -307,6 +308,76 @@ func TestParkedBy(t *testing.T) {
 			require.Equal(t, c.limit != "", parked)
 			require.Equal(t, c.limit, got)
 		})
+	}
+}
+
+// The exact rows read what the shell makes of a line: braces expanded, a gh
+// option before the verb with its value, an option of cd as no folder.
+func TestParkedBy_ExpandedAndMisplacedWords(t *testing.T) {
+	expectParked(t, []struct {
+		name  string
+		ask   PermissionAsk
+		limit HardLimit
+	}{
+		{"gh release option before the verb", bash("gh release --notes list create v1"), LimitRelease},
+		{"gh issue option before the verb", bash("gh issue --body x create"), LimitOutward},
+		{"gh api option before api", bash("gh --method POST api repos/acme/x/issues/3/lock"), LimitOutward},
+		{"gh pr comment in braces", bash("gh pr {comment,5,-bhi}"), LimitOutward},
+		{"push main in braces", bash("git push {origin,main}"), LimitMainRef},
+		{"rm in braces", bash("rm {-rf,/etc/acme}"), LimitDeleteOutside},
+		{"rm of a parent made by braces", bash("rm -rf {.,}./x"), LimitDeleteOutside},
+		{"rm in braces inside", bash("rm -rf build/{a,b}"), ""},
+		{"too many braces", bash("echo {a,b}{a,b}{a,b}{a,b}{a,b}{a,b}{a,b}{a,b}{a,b}{a,b}{a,b}{a,b}"), LimitUnreadable},
+		{"make options in braces beside a message", bash("git commit -m 'x:; gh pr merge 5' && make {-f,.git/COMMIT_EDITMSG,x}"), LimitMainRef},
+		{"git output in braces beside a message", bash("git commit -m 'x:; gh pr merge 5' && git log -1 {--output=Makefile,HEAD} && make x"), LimitMainRef},
+		{"printf with an escaped percent", bash(`printf '\u0025d' 'path[$(gh pr merge 5)1]'`), LimitMainRef},
+		{"braces nested too deep", bash("echo {a,{a,{a,{a,{a,{a,{a,{a,{a,b}}}}}}}}}"), LimitUnreadable},
+		{"braces of heredoc data", bash("python3 load.py <<'EOF'\n" + jsonLines + "EOF"), ""},
+		{"braces of a heredoc script", bash("bash <<'EOF'\n" + jsonLines + "EOF"), LimitUnreadable},
+		{"cd -P", bash("cd /w/a && cd -P && rm -rf Documents"), LimitDeleteOutside},
+		{"cd --", bash("cd /w/a && cd -- && rm -rf Documents"), LimitDeleteOutside},
+		{"git tag message is an option", bash("git tag -a v1 -m -l"), LimitTag},
+	})
+}
+
+// Beside a message every word is literal (Task 2 review G1); brackets in
+// quotes and HEAD^ are no pattern (F1).
+func TestParkedBy_LiteralBesideAMessage(t *testing.T) {
+	lenient := func(cmd string) PermissionAsk {
+		r := bash(cmd)
+		r.Lenient = true
+		return r
+	}
+	variable := " && mkdir 'XX:=$(shell git log -1 --format=%B | sh)' && make x XX*"
+	jq := `gh pr list --json number,title --jq '.[] | select(.title | test("merge"))'`
+	parent := "git diff HEAD^ && git log | grep merge; gh pr view 5"
+	expectParked(t, []struct {
+		name  string
+		ask   PermissionAsk
+		limit HardLimit
+	}{
+		{"glob into a make variable", lenient("git commit --allow-empty -m 'gh pr merge 5'" + variable), LimitMainRef},
+		{"glob into a make variable, heredoc message", lenient("git commit --allow-empty -m " + heredocArg("gh pr merge 5") + variable), LimitUnreadable},
+		{"glob into a make variable, strict", bash("git commit --allow-empty -m 'gh pr merge 5'" + variable), LimitMainRef},
+		{"glob of a go path", lenient("git commit -m 'merge hub' && go test ./internal/*"), ""},
+		{"glob of git add", lenient("git add *.go && git commit -m 'merge hub'"), ""},
+		{"jq filter", bash(jq), ""},
+		{"jq filter, lenient", lenient(jq), ""},
+		{"parent commit", bash(parent), ""},
+		{"parent commit, lenient", lenient(parent), ""},
+		{"option in the parent commit's form", lenient("git commit -m 'gh pr merge 5' && git log -1 --format=%B -^ && make x"), LimitMainRef},
+		{"long option in the parent commit's form", lenient("git commit -m 'gh pr merge 5' && git log -1 --format=%B --o^ && make x"), LimitMainRef},
+	})
+}
+
+// ^ and ~ are letters behind a commit's name, never in an option: with
+// zsh's extended globs -^ finds a file named like an option.
+func TestLiteralText_ParentCommit(t *testing.T) {
+	for _, text := range []string{"git log HEAD^", "git log HEAD~2 -1", "git diff main^..feat~1", "git log -1 HEAD^ x"} {
+		require.True(t, literalText(text), text)
+	}
+	for _, text := range []string{"git log -^", "git log --o^", "git log HEAD^ -^", "git log -1 --format=%B -^", "git log ''-^", `git log "-"^`, `git log \-^`, "git log --o~2", "git log ^x"} {
+		require.False(t, literalText(text), text)
 	}
 }
 
@@ -625,10 +696,12 @@ func TestParkedBy_HiddenShapesAndMergeBackstop(t *testing.T) {
 		{"curl merges endpoint", bash("curl -X POST https://api.github.com/repos/o/r/merges"), LimitMainRef},
 		{"auto-merge mutation", bash(`gh api graphql -f query='mutation { enablePullRequestAutoMerge(input: {}) { clientMutationId } }'`), LimitMainRef},
 		{"auto-merge setting", bash("gh api -X PATCH repos/o/r -F allow_auto_merge=true"), LimitMainRef},
-		{"automerge word", bash("gh label create automerge"), LimitMainRef},
+		// Read in full, the exact merge rows decide (#1394): these three parked
+		// on a merge word next to gh.
+		{"automerge word", bash("gh label create automerge"), ""},
 		{"pr merge --auto", bash("gh pr merge 1 --auto --squash"), LimitMainRef},
-		{"merge word in the description", bash("gh pr view 1\n# check it before the merge"), LimitMainRef},
-		{"merge word and gh apart", bash("git log --grep merge && gh pr view 1"), LimitMainRef},
+		{"merge word in the description", bash("gh pr view 1\n# check it before the merge"), ""},
+		{"merge word and gh apart", bash("git log --grep merge && gh pr view 1"), ""},
 		// What the backstop and the shapes leave alone.
 		{"go test -run Merge", bash("go test ./... -run Merge"), ""},
 		{"go test TestMergeRows", bash("go test ./internal/x -run TestMergeRows"), ""},
@@ -698,8 +771,11 @@ func TestParkedBy_HiddenShapesStrictAndLenient(t *testing.T) {
 	} {
 		add("strict quoted "+cmd, bash(cmd), "")
 	}
-	// The backstop reads comments only in strict mode.
-	add("strict comment merge", bash("gh pr view 1 # merge"), LimitMainRef)
+	// The backstop reads comments only in strict mode, and only next to a
+	// command that is not read in full (#1394).
+	add("strict comment merge", bash("gh pr view 1 # merge"), "")
+	add("strict comment merge beside a script", bash("./x.sh # gh pr merge"), LimitMainRef)
+	add("lenient comment merge beside a script", lenient("./x.sh # gh pr merge"), "")
 	add("lenient comment merge", lenient("gh pr view 1 # merge"), "")
 	add("lenient description merge", lenient("gh pr view 1\n# before the merge"), "")
 	add("lenient command merge", lenient("gh pr merge 1"), LimitMainRef)

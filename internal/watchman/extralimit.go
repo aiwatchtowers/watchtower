@@ -21,52 +21,55 @@ const (
 	ExtraLimitTool    = "tool"    // a tool by name, or an MCP tool by its name after the last "__"
 )
 
-// BuiltinLimits lists the built-in table's rows in their order; none can be
-// removed.
+// BuiltinLimits lists the built-in rows that are the owner's, in the table's
+// order; none can be removed. CheckedLimits are the others.
 func BuiltinLimits() []HardLimit {
 	out := make([]HardLimit, 0, len(hardLimits))
 	for _, row := range hardLimits {
-		out = append(out, row.limit)
+		if !slices.Contains(CheckedLimits(), row.limit) {
+			out = append(out, row.limit)
+		}
 	}
 	return out
 }
 
-// CheckLimits is the built-in table (ParkedBy) and then the owner's rows: a
-// command row parks a Bash request with a command (wrappers stripped, the
-// program by its base name) whose words start with the pattern's words; a
-// tool row parks a tool whose name equals the pattern or ends with
-// "__<pattern>".
+// CheckLimits is Classify for a caller that only stops or lets through: the
+// limit of any verdict that does not pass. The owner's rows count beside the
+// built-in ones: a command row stops a Bash request with a command (wrappers
+// stripped, the program by its base name) whose words start with the
+// pattern's words; a tool row stops a tool whose name equals the pattern or
+// ends with "__<pattern>".
 func CheckLimits(r PermissionAsk, extra []db.WatchmanExtraLimit) (HardLimit, bool) {
-	if l, ok := ParkedBy(r); ok {
-		return l, true
-	}
-	for _, e := range extra {
-		switch e.Kind {
-		case ExtraLimitCommand:
-			if matchOwnerCommand(r, e.Pattern) {
-				return LimitOwner, true
-			}
-		case ExtraLimitTool:
-			if e.Pattern != "" && (r.Tool == e.Pattern || strings.HasSuffix(r.Tool, "__"+e.Pattern)) {
-				return LimitOwner, true
-			}
-		}
-	}
-	return "", false
+	v := Classify(r, extra)
+	return v.Limit, v.Class != ClassPass
 }
 
-// matchOwnerCommand reports a command of a Bash request that starts with
-// pattern's words. A pattern that cannot be split matches nothing (the CLI
-// refuses one, ValidateLimitPattern).
-func matchOwnerCommand(r PermissionAsk, pattern string) bool {
-	want, ok := shellread.SplitWords(pattern)
-	if !ok || len(want) == 0 {
-		return false
+// ownerTool reports a tool one of the owner's limits names.
+func ownerTool(tool string, extra []db.WatchmanExtraLimit) bool {
+	return slices.ContainsFunc(extra, func(e db.WatchmanExtraLimit) bool {
+		return e.Kind == ExtraLimitTool && e.Pattern != "" && (tool == e.Pattern || strings.HasSuffix(tool, "__"+e.Pattern))
+	})
+}
+
+// limitPatternWords are the words of an owner's command limit; nil for another kind
+// and for a pattern that cannot be split (the CLI refuses one,
+// ValidateLimitPattern).
+func limitPatternWords(e db.WatchmanExtraLimit) []string {
+	want, ok := shellread.SplitWords(e.Pattern)
+	if e.Kind != ExtraLimitCommand || !ok || len(want) == 0 {
+		return nil
 	}
 	want[0] = path.Base(want[0])
-	return anyCmd(r, func(c shellCmd) bool {
+	return want
+}
+
+// ownerCommand checks a command against an owner's limit: it starts with the
+// pattern's words. ok is false for a limit that names no command.
+func ownerCommand(e db.WatchmanExtraLimit) (hits func(shellCmd) bool, ok bool) {
+	want := limitPatternWords(e)
+	return func(c shellCmd) bool {
 		return len(c.w) >= len(want) && slices.Equal(c.w[:len(want)], want)
-	})
+	}, want != nil
 }
 
 // ValidateLimitPattern checks an owner's limit before it is stored: one

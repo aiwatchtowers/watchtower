@@ -79,8 +79,8 @@ extension NotificationKind {
             "tab:calendar"
         case .automationRun, .automationDisabled:
             "tab:automations"
-        case .briefingReady, .briefingDecision, .agentTargetDone, .agentActionApproval, .accountPlanLimit,
-             .accountPurge:
+        case .briefingReady, .briefingDecision, .agentTargetDone, .agentTaskNeedsYou, .agentActionApproval,
+             .accountPlanLimit, .accountPurge:
             "tab:inbox"
         case .agentAsk, .agentPermission, .agentSessionStopped, .agentSessionFailed, .agentChatAnswer,
              .targetsExtract, .accountUpdate, .accountPhoneTyping, .accountBoardConfig:
@@ -95,6 +95,7 @@ extension WorkbenchNoticeKind {
         switch self {
         case .agentAsks, .askOpened: .agentAsk
         case .targetDone: .agentTargetDone
+        case .taskNeedsYou: .agentTaskNeedsYou
         case .actionAwaitsApproval: .agentActionApproval
         }
     }

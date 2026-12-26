@@ -186,6 +186,22 @@ final class RelayCardModelTests: XCTestCase {
         }
     }
 
+    /// #3548: the towers row opens the slots at any count, so a dead tower goes with 1 of 3 taken; not with none taken,
+    /// nor while a deletion runs, waits or finishes (the slots go with the account).
+    func testTheTowersRowOpensTheSlotsAtAnyCount() throws {
+        for macs in [["a"], ["a", "b"], ["a", "b", "c"]] {
+            let model = try card(.paying(grace: false, macs: macs))
+            XCTAssertEqual(model.rows.map(\.action), [nil, .manageTowers])
+            XCTAssertNil(model.cardAction, "only that row is pressed, never the card")
+        }
+        XCTAssertEqual(try card(.paying(grace: false, macs: [])).rows.map(\.action), [nil, nil])
+        let paying = RelayAccountCenter.Phase.paying(grace: false, macs: ["a"])
+        for deletion in [RelayAccountDeletion.State.deleting, .waiting, .finishing(reset: false)] {
+            XCTAssertEqual(try deletionCard(paying, deletion).rows.map(\.action), [nil, nil], "\(deletion)")
+        }
+        XCTAssertEqual(try deletionCard(paying, .notStarted).rows.last?.action, .manageTowers)
+    }
+
     /// D3: the row reads Deleting… with a spinner and cannot be pressed; the rows stay the phase's.
     func testDeletingDisablesTheRow() throws {
         let model = try deletionCard(.paying(grace: false, macs: ["a"]), .deleting)

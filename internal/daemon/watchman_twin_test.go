@@ -20,6 +20,7 @@ import (
 // fakeTwin counts the worker's passes.
 type fakeTwin struct {
 	runs, held, stalls, starts, drives atomic.Int32
+	prs, lines, blocks                 atomic.Int32
 	waited                             atomic.Bool
 	gen                                atomic.Value // the routing generation the last pass saw
 }
@@ -39,7 +40,38 @@ func (f *fakeTwin) CheckStalls(context.Context) { f.stalls.Add(1) }
 func (f *fakeTwin) RelevancePass(context.Context) {
 	f.starts.Add(1)
 }
-func (f *fakeTwin) Drive(context.Context) { f.drives.Add(1) }
+func (f *fakeTwin) Drive(context.Context)        { f.drives.Add(1) }
+func (f *fakeTwin) ReadGuardPRs(context.Context) { f.prs.Add(1) }
+func (f *fakeTwin) DeliverLines(context.Context) { f.lines.Add(1) }
+func (f *fakeTwin) CheckBlocks(context.Context)  { f.blocks.Add(1) }
+
+// The pull requests of the owner's stopped merges are read, the lines his
+// buttons left typed and the blocked tasks checked, on every pass and on the
+// tick, background AI paused or not: no model is asked.
+func TestWatchmanTwinPhase_ReadsStoppedMergesWhilePaused(t *testing.T) {
+	d, _, _ := newBackfillDaemon(t)
+	twin := &fakeTwin{}
+	d.watchmanTwin = twin
+	d.SetConsent(newFakeConsent(consentPausedByOwner).read)
+	d.phaseWatchmanTwin(context.Background())
+	require.Equal(t, int32(1), twin.prs.Load())
+	require.Equal(t, int32(1), twin.lines.Load())
+	require.Equal(t, int32(1), twin.blocks.Load())
+
+	ctx, cancel := context.WithCancel(context.Background())
+	tick, done := make(chan time.Time), make(chan struct{})
+	go func() {
+		defer close(done)
+		d.awaitWatchmanTwinPass(ctx, tick)
+	}()
+	tick <- time.Now()
+	tick <- time.Now() // taken: the first one is done
+	cancel()
+	<-done
+	require.GreaterOrEqual(t, twin.prs.Load(), int32(2))
+	require.GreaterOrEqual(t, twin.lines.Load(), int32(2))
+	require.GreaterOrEqual(t, twin.blocks.Load(), int32(2))
+}
 
 // A wait point's wake runs a pass at once — the scan queues what no writer
 // queued, then the lease — with no sync cycle; stopping waits for the items.

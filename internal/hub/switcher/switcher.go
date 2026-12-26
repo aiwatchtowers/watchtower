@@ -138,6 +138,11 @@ type Config struct {
 	// runtime drops the queued alert pushes on a switch to CloudKit and
 	// signals those alerts there, before the publisher resumes).
 	OnSwitched func(target transport.Kind)
+	// OnKept (nil = none) runs each time the processor of the transport a
+	// switch was to leave runs again there, the epoch not rotated: what it
+	// wrote nothing of while it was held (the heartbeat's copy) is asked for
+	// again. It must not block.
+	OnKept func()
 }
 
 // AccountPhone is one phone of the relay account's list: its relay device id

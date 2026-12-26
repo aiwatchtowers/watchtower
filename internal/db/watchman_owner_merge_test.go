@@ -691,7 +691,7 @@ func TestWatchmanItemWriters_OwnerMergeGesture(t *testing.T) {
 			return d.ReleaseWatchmanItem(it.ID, *it.LeaseUntil, 0, later, served, now)
 		}},
 		{"requeue", false, func(d *DB, it *WatchmanItem, served OwnerMergeAsk, now time.Time) (bool, error) {
-			return d.RequeueWatchmanItem(it.ID, *it.LeaseUntil, later, "gh failed", served, now)
+			return d.RequeueWatchmanItem(it.ID, *it.LeaseUntil, later, "gh failed", 0, served, now)
 		}},
 	}
 	for _, w := range writers {

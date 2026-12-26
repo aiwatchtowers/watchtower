@@ -318,12 +318,14 @@ enum TestPhone {
             payload: try RelayCoder.makeEncoder().encode(Keybox(grant: grant, keys: keys)))
     }
 
-    /// The test hub's epoch keys as its keybox carries them (base64url of 32 bytes each).
-    static func keyboxKeys(epoch: UInt32 = 1) -> KeyboxKeys {
+    /// The test hub's epoch keys as its keybox carries them (base64url of 32 bytes each), with those of `previous`.
+    static func keyboxKeys(epoch: UInt32 = 1, previous: UInt32? = nil) -> KeyboxKeys {
         func text(_ key: SymmetricKey) -> String { WireBytes.base64URL(key.withUnsafeBytes { Data($0) }) }
         return KeyboxKeys(
             epoch: epoch, dataKey: text(TestE2E.dataKey(epoch: epoch)), alertKey: text(TestE2E.alertKey(epoch: epoch)),
-            metaKey: text(TestE2E.metaKey))
+            metaKey: text(TestE2E.metaKey), previousEpoch: previous,
+            previousDataKey: previous.map { text(TestE2E.dataKey(epoch: $0)) },
+            previousAlertKey: previous.map { text(TestE2E.alertKey(epoch: $0)) })
     }
 
     /// The confirm nonce the test hub draws for a hello (SAS v2), as raw bytes and as the keybox carries it.

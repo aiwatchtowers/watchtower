@@ -239,4 +239,56 @@ final class WatchmanJournalCopyTests: XCTestCase {
         XCTAssertEqual(Copy.correctionLine(item, text: " Keep it.\n\n Ship. "),
                        "Watchman decided \"Rename it?\" while I was away. My correction: Keep it. Ship.")
     }
+
+    // MARK: - Stopped commands
+
+    private func stopped(_ limit: String, _ question: String, outcome: String = "parked") -> WatchmanItem {
+        WatchmanItem(id: 1, kind: "guard", outcome: outcome, question: question, parkReason: limit, createdAt: .distantPast)
+    }
+
+    /// No stored limit name reaches the owner (#1397).
+    func testStoppedCommandHasNoLimitName() {
+        let known = stopped("delete_outside", "delete_outside — Bash: rm -r /srv/old")
+        XCTAssertEqual(Copy.question(known), "Bash: rm -r /srv/old")
+        XCTAssertEqual(Copy.waitingReason(known), "Parked: a delete outside the project")
+        let input = stopped("unreadable", "unreadable — Bash: \(Copy.unreadInput)")
+        XCTAssertEqual(Copy.question(input), "Watchman could not read a command or your limits")
+        XCTAssertEqual(Copy.waitingReason(input), "Parked: a command that could not be read")
+        XCTAssertEqual(Copy.waitingReason(stopped("new_limit", "new_limit — Bash: x")), "Stopped by the guard")
+        XCTAssertEqual(Copy.question(stopped("new_limit", "new_limit — Bash: x")), "Bash: x")
+        let failing = stopped("Watchman cannot check commands", "Watchman cannot check commands: no model")
+        XCTAssertEqual(Copy.question(failing), "Watchman cannot check commands: no model")
+        XCTAssertEqual(Copy.waitingReason(failing), "Stopped by the guard", "the title says it already")
+        // Only the guard's reasons are limits.
+        XCTAssertEqual(Copy.waitingReason(WatchmanItem(id: 1, outcome: "parked", parkReason: "tag", createdAt: .distantPast)),
+                       "Parked: tag")
+    }
+
+    /// The words are Go's (`limitWords`), and every limit Go can store has some.
+    func testLimitWordsMatchGo() throws {
+        let root = (0..<4).reduce(URL(fileURLWithPath: #filePath)) { url, _ in url.deletingLastPathComponent() }
+        func source(_ path: String) throws -> String {
+            try String(contentsOf: root.appendingPathComponent(path), encoding: .utf8)
+        }
+        let declarations = try source("internal/watchman/hardlimit.go") + source("internal/watchman/extralimit.go")
+        var names: [String: String] = [:]
+        for match in declarations.matches(of: #/(Limit[A-Za-z]+) +HardLimit = "([a-z_]+)"/#) {
+            names[String(match.output.1)] = String(match.output.2)
+        }
+        XCTAssertEqual(Set(names.values), Set(Copy.limitWords.keys))
+
+        let block = try source("internal/watchmanblock/block.go")
+        let after = try XCTUnwrap(block.components(separatedBy: "func limitWords(").dropFirst().first)
+        let body = try XCTUnwrap(after.components(separatedBy: "\n}\n").first)
+        var words: [String: String] = [:]
+        for arm in body.matches(of: #/case ([^:]+):\s+return "([^"]+)"/#) {
+            for constant in arm.output.1.matches(of: #/Limit[A-Za-z]+/#) {
+                words[try XCTUnwrap(names[String(constant.output)])] = String(arm.output.2)
+            }
+        }
+        // Go has no words for the two Watchman checks himself.
+        let own: Set = ["unreadable", "outside_folder"]
+        XCTAssertEqual(words, Copy.limitWords.filter { !own.contains($0.key) })
+        XCTAssertTrue(try source("cmd/workbench_watchman_guard.go").contains("\"\(Copy.unreadInput)\""))
+    }
 }

@@ -77,7 +77,7 @@ On the phone, open **Apps → Settings → Notifications**.
 - **For all devices** holds **Pause all**, **Quiet hours** and **Send to iPhone**, shared with the Mac: a change here applies there.
 - **By kind** shows how many kinds of each category are on, for example "5 of 7". Tap one to switch each kind's iPhone delivery. Mac delivery is set on the Mac.
 
-Changing the shared settings from the phone needs **Permission prompts** allowed for it: turn on **Answer permission prompts from this phone** on the phone, then **Allow…** on its row in the Mac's **Settings → Mobile**. Tap a notice on the phone to open Calendar, Inbox or Workbench, wherever it belongs.
+Changing the shared settings from the phone needs **Permission prompts** allowed for it: turn on **Answer permission prompts from this phone** on the phone, and allow it on the Mac, when linking or in **Settings → Mobile**. Tap a notice on the phone to open Calendar, Inbox or Workbench, wherever it belongs.
 
 ## When it's empty or wrong
 <!-- learn: none -->
@@ -89,7 +89,7 @@ Changing the shared settings from the phone needs **Permission prompts** allowed
 - **No "iPhones linked" line under Send to iPhone.** Your Mac couldn't count the linked iPhones just now. It tries again within a minute.
 - **"Your organization limits iPhone notifications to agent alerts."** Your company's policy lets the iPhone get only agent alerts, so the other iPhone switches are off and locked. See [Managed by your organization](../concepts/managed-by-your-organization.md).
 - **On the iPhone, "Connect to your Mac to change these."** The phone is not in touch with your Mac, so the shared rows show their last values and are locked. **Notifications on this iPhone** still works.
-- **On the iPhone, "This iPhone can view these settings but not change them."** Turn on **Answer permission prompts from this phone**, then **Allow…** its **Permission prompts** in the Mac's **Settings → Mobile**.
+- **On the iPhone, "This iPhone can view these settings but not change them."** Turn on **Answer permission prompts from this phone**, and allow **Permission prompts** for this phone in the Mac's **Settings → Mobile**.
 - **A notice reached the Mac but not the iPhone.** Check its **iPhone** chip, quiet hours, **Send to iPhone**, and that the Mac app was open when the notice came. The iPhone gets nothing older than 5 minutes.
 - **Quiet hours look shifted on the iPhone.** They follow the Mac's time zone, and both screens say "In this Mac's time." An always-on host follows the Mac's zone too: the Mac tells it the zone when it starts, when you change the zone and when you save quiet hours.
 

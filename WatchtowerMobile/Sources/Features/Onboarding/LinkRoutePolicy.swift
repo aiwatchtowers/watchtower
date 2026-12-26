@@ -153,9 +153,10 @@ enum LinkRoutePolicy {
 /// The phone's registration on the relay, run once before its first account read, failed with `refusal`
 /// (`.updateRequired` when App Attest or the relay asks for an update, `.attestationBackoff` with its end, `.unreachable`
 /// when the relay did not answer, nil for anything else). Routing unwraps it (`LinkRoutePolicy.account`); every other
-/// reader of the account maps `refusal`.
+/// reader of the account maps `refusal`, else `cause`: the error itself, when registering threw one.
 struct RelayRegistrationFailed: Error {
     let refusal: HostedRelayPairing.Refusal?
+    var cause: (any Error)?
 }
 
 /// StoreKit's word on this device's Relay subscription (#3349): held, definitely none, or no answer (a read that timed

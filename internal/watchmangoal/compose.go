@@ -364,7 +364,8 @@ func latestItems(ctx context.Context, tx *sql.Tx, sessions []int64) ([]itemData,
 	if err != nil {
 		return nil, err
 	}
-	rows, err := tx.QueryContext(ctx, `SELECT session_id, kind, state, outcome, question, choice, rationale, park_reason, created_at
+	// #nosec G202 -- db.WatchmanShownChoiceSQL is a constant expression; every value is a bound parameter.
+	rows, err := tx.QueryContext(ctx, `SELECT session_id, kind, state, outcome, question, `+db.WatchmanShownChoiceSQL+`, rationale, park_reason, created_at
 		FROM watchman_items WHERE session_id IN (SELECT value FROM json_each(?)) ORDER BY id DESC LIMIT ?`, string(ids), maxChatItems)
 	if err != nil {
 		return nil, err
@@ -377,7 +378,8 @@ func latestItems(ctx context.Context, tx *sql.Tx, sessions []int64) ([]itemData,
 			return nil, err
 		}
 		if it.Kind == "guard" {
-			it.Question = guardText(it.Question)
+			// The model's reason may quote the command.
+			it.Question, it.Rationale = GuardText(it.Question), ""
 		}
 		out = append(out, it)
 	}

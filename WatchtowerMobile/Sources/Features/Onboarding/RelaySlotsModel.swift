@@ -3,7 +3,8 @@ import WatchtowerHostedRelay
 
 /// The three-slots screen (relay spec §8, mockup sections 6 and 7.3): the relay account already holds
 /// `HostedRelayLimits.maxMacSlots` Macs, so a new Mac links over Relay only after one is removed. No iCloud option:
-/// the Mac being added runs over Relay. Every line of copy is here.
+/// the Mac being added runs over Relay. The same list opens from the Relay card at any count (`managing`, #3548), where
+/// it only frees slots. Every line of copy is here.
 struct RelaySlotsModel: Equatable {
     /// What Remove does for a Mac in a slot.
     enum Kind: Equatable {
@@ -48,9 +49,11 @@ struct RelaySlotsModel: Equatable {
         let kind: Kind
     }
 
-    /// The confirmation before a Remove (none for a Mac not on this iPhone).
+    /// The confirmation before a Remove (for a Mac not on this iPhone only from the Relay card).
     struct Ask: Identifiable, Equatable {
         let mac: String
+        /// The row's kind it was asked for.
+        let kind: Kind
         let title: String
         let message: String?
         let confirm: String
@@ -60,7 +63,11 @@ struct RelaySlotsModel: Equatable {
     }
 
     static let navigationTitle = "Add tower"
+    static let managingNavigationTitle = "Towers on Relay"
     static let cancelTitle = "Cancel"
+    static let doneTitle = "Done"
+    static let managingTitle = "These towers use your Relay subscription. Remove one you no longer use."
+    static let emptyTitle = "No towers use your Relay subscription."
     static let footnote = "Up to \(replacementsPer30Days) replacements in 30 days."
     static let failedTitle = "Couldn't remove the tower. Try again."
     static let unknownMacName = "A tower not on this iPhone"
@@ -71,16 +78,21 @@ struct RelaySlotsModel: Equatable {
     let title: String
     let rows: [Row]
     let isLoading: Bool
+    let navigationTitle: String
+    let closeTitle: String
+    /// Reads the account again; nil unless the read failed.
+    let retryTitle: String?
 
     var footnote: String { Self.footnote }
 
-    /// `state` from the link flow; each Mac named from the registry (its `relayMacDeviceID`), else from a confirmed
+    /// `state` from the link flow; each Mac named from the registry (`LinkRecord.names(relayMac:)`), else from a confirmed
     /// link still finishing, else "A Mac not on this iPhone".
     init(state: RelaySlotsState, links: [HubRow], promoted: [PromotedLink]) {
-        title = state.failed == nil
-            ? "Your subscription already has \(HostedRelayLimits.maxMacSlots) towers. Remove one to add this tower over Relay."
-            : Self.failedTitle
+        title = Self.title(state)
         isLoading = state.loading
+        navigationTitle = state.managing ? Self.managingNavigationTitle : Self.navigationTitle
+        closeTitle = state.managing ? Self.doneTitle : Self.cancelTitle
+        retryTitle = state.noAnswer != nil ? Action.tryAgain.title : nil
         rows = state.macs.map { mac in
             let kind: Kind
             let name: String
@@ -89,7 +101,7 @@ struct RelaySlotsModel: Equatable {
                 kind = pinned.kind
                 name = pinned.name
                 sub = pinned.sub
-            } else if let row = links.first(where: { $0.link.relayMacDeviceID == mac }) {
+            } else if let row = links.first(where: { $0.link.names(relayMac: mac) }) {
                 kind = .linkedHere(hubID: row.hubID)
                 name = row.link.macName
             } else if let link = promoted.first(where: { $0.macDeviceID == mac }) {
@@ -108,6 +120,22 @@ struct RelaySlotsModel: Equatable {
         }
     }
 
+    /// What Remove does now for the Mac `mac`.
+    static func kind(of mac: String, links: [HubRow], promoted: [PromotedLink]) -> Kind {
+        if let row = links.first(where: { $0.link.names(relayMac: mac) }) { return .linkedHere(hubID: row.hubID) }
+        if let link = promoted.first(where: { $0.macDeviceID == mac }) { return .finishing(hubID: link.hubID) }
+        return .unknown
+    }
+
+    private static func title(_ state: RelaySlotsState) -> String {
+        if let noAnswer = state.noAnswer { return noAnswer.line }
+        if state.failed != nil { return failedTitle }
+        guard state.managing else {
+            return "Your subscription already has \(HostedRelayLimits.maxMacSlots) towers. Remove one to add this tower over Relay."
+        }
+        return state.macs.isEmpty && !state.loading ? emptyTitle : managingTitle
+    }
+
     /// The screen's colours (spec §14: never orange): the Mac icons and the actions.
     var toneUses: [ToneUse] {
         rows.flatMap { row in
@@ -119,22 +147,49 @@ struct RelaySlotsModel: Equatable {
     }
 
     /// The confirmation `row`'s Remove asks first; nil asks nothing (and a Try Again, whose removal was confirmed).
-    static func ask(for row: Row) -> Ask? {
+    /// `managing`: from the Relay card a Mac not on this iPhone asks too, since it may be one still in use.
+    static func ask(for row: Row, managing: Bool = false) -> Ask? {
         guard row.action == .remove else { return nil }
         switch row.kind {
         case .linkedHere:
             return Ask(
-                mac: row.id, title: "Unlink \(row.name)?",
+                mac: row.id, kind: row.kind, title: "Unlink \(row.name)?",
                 message: "This phone forgets the tower's data. Changes still waiting for the tower are not sent.",
                 confirm: "Unlink", keep: "Cancel"
             )
         case .finishing:
             return Ask(
-                mac: row.id, title: MacsModel.cancelQuestion(row.name), message: nil,
+                mac: row.id, kind: row.kind, title: MacsModel.cancelQuestion(row.name), message: nil,
                 confirm: MacsModel.cancelLink, keep: MacsModel.keepTrying
             )
         case .unknown:
-            return nil
+            guard managing else { return nil }
+            return Ask(
+                mac: row.id, kind: row.kind, title: "Remove this tower from Relay?",
+                message: "It isn't linked on this iPhone. If you still use it, you can link it again with a new code.",
+                confirm: Action.remove.title, keep: cancelTitle
+            )
         }
     }
+}
+
+/// The slots screen's state (`LinkingViewModel.relaySlots`): the Macs in slots, which one is being removed, and
+/// which removal failed. `finishing` names the confirmed link the screen was opened for from Settings → Macs
+/// (Manage Macs); nil while it shows on the link screen, before the owner confirmed.
+struct RelaySlotsState: Equatable {
+    var macs: [String] = []
+    var removing: String?
+    var failed: String?
+    /// The removed Mac's row as it read when Remove was pressed: an unlink ends its registry row before
+    /// `remove_slot` answers, and the row keeps its name and kind while removing and after a failure.
+    var pinned: [String: RelaySlotsModel.Pinned] = [:]
+    var finishing: String?
+    /// The account state is being read (Manage Macs, the Relay card).
+    var loading = false
+    /// Opened from the Relay card at any count (#3548): a removal only frees the slot, no link goes on after it.
+    var managing = false
+    /// Why the account state could not be read; nil while it was, or is being read.
+    var noAnswer: RelayNoAnswer?
+    /// The read that fills this screen: one that answers after the screen closed or opened again changes nothing.
+    var read: UUID?
 }

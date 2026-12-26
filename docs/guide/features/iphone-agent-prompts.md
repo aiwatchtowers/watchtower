@@ -8,7 +8,7 @@ An agent stops at a permission prompt while you are away from your desk. The pho
 
 ## How it works
 
-Both need a grant on the Mac. **Answer permission prompts from this phone** is its own switch with its own **Allow…** on the Mac's phone row; **Interrupt** rides on **Type into sessions from this phone**. See [Let the phone do more](iphone.md#let-the-phone-do-more).
+Both need a grant on the Mac, given when linking or later with **Allow…**. **Answer permission prompts from this phone** is its own switch with its own grant; **Interrupt** rides on **Type into sessions from this phone**. See [Let the phone do more](iphone.md#let-the-phone-do-more).
 
 The same **Answer permission prompts** grant covers the phone's Inbox gestures that act for you: **Approve**, **Retry** and **Dismiss** on an approval, **Make a Task**, and a card's buttons. **Reply** needs typing instead. **Done**, **Snooze**, **Hide** and plan items need no grant.
 
@@ -57,7 +57,7 @@ since: 0.24.0
 - **Answered on your tower.** Someone answered on the Mac first; the first answer wins.
 - **"Too late — answer on your tower"** after Allow once or Deny: the prompt waited too long or its session stopped.
 - **"Allow answering permission prompts on the Mac: Watchtower → Settings → Mobile → Allow…"** on a prompt card. Click **Allow…** on the phone's permission-prompts line on the Mac.
-- **No Interrupt in the menu.** Turn on **Type into sessions from this phone** and get the Mac's **Allow…**; it shows only while a Claude Code session is **Working** with no prompt open.
+- **No Interrupt in the menu.** Turn on **Type into sessions from this phone** and allow typing for this phone on the Mac; it shows only while a Claude Code session is **Working** with no prompt open.
 
 Phone not syncing? See [The iPhone is not syncing](../troubleshooting/iphone-not-syncing.md).
 

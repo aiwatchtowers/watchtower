@@ -66,6 +66,7 @@ final class ScriptedHubCLI: CLIRunnerProtocol, @unchecked Sendable {
             return answers[args]
         }
         if let onRun { await onRun(args) }
+        try Task.checkCancellation() // as the real runner: a cancelled caller gets no answer
         return try (answer ?? .success(Data("{}".utf8))).get()
     }
 }
@@ -122,6 +123,25 @@ enum MobileHubFixture {
     }
 
     static func list(_ phones: String...) -> String { "[" + phones.joined(separator: ",") + "]" }
+}
+
+/// The `sas` line of `hub pair --json --stream`, as the hub of this release writes it.
+enum PairLineFixture {
+    /// The hub's starting grants of a phone it does not know: chat on, the rest off.
+    static let newPhoneGrants = #"{"chat":true,"typing":false,"start_sessions":false,"permissions":false}"#
+
+    /// `extra` is raw JSON put after the code, starting with its comma.
+    static func sas(
+        _ extra: String = "",
+        code: String = "4827",
+        name: String = "Phone A",
+        id: String = "AAAA0001",
+        grants: String = newPhoneGrants,
+        linkedBefore: Bool = false
+    ) -> String {
+        #"{"event":"sas","device_id":"\#(id)","name":"\#(name)","code":"\#(code)"\#(extra),"#
+            + #""grants":\#(grants),"linked_before":\#(linkedBefore)}"#
+    }
 }
 
 /// The pairing stream as scripted lines: each session started is kept, its

@@ -38,6 +38,9 @@ struct WorkbenchTargetPanel: View {
     var hiddenSessions: Set<Int64> = []
     /// Those whose delete write succeeded (`committedDeletes`).
     var deletedSessions: Set<Int64> = []
+    /// What holds the target (#1397), read while the panel is open.
+    @State var hold = WorkbenchTargetHold()
+    @Environment(AppState.self) private var appState
 
     private enum Mode {
         case task
@@ -67,8 +70,13 @@ struct WorkbenchTargetPanel: View {
                 WorkbenchPanelComposer(vm: vm, showsField: !discussing)
             }
         }
+        .task(id: HoldRead(target)) { await hold.watch(Int64(target.id), holdDeps) }
         .onAppear { titleDraft = target.text }
-        .onChange(of: target.id) { titleDraft = target.text }
+        .onDisappear { watchman?.blocks.dismissNotice(task: Int64(target.id)) }
+        .onChange(of: target.id) { old, _ in
+            titleDraft = target.text
+            watchman?.blocks.dismissNotice(task: Int64(old))
+        }
         .onChange(of: target.text) { titleDraft = target.text }
     }
 
@@ -103,18 +111,66 @@ struct WorkbenchTargetPanel: View {
                     .help(finding.detail)
                 }
             }
-            if mode == .group {
-                WorkbenchGroupProgress(summary: WorkbenchGroupSummary(node, showArchived: vm.showArchived))
-            } else if target.progress > 0 {
-                progress
-            }
-            if let watchman {
-                WatchmanArmControl(center: watchman, scope: .target(Int64(target.id)), workbench: workbenchName, style: .panel,
-                                   title: WorkbenchBoardCard.title(target.text))
-            }
-            gitLinks
+            // The question comes right under the title and status, and may be long: the rest scrolls with it.
+            if !showsHold { facts }
         }
         .padding(16)
+    }
+
+    @ViewBuilder private var facts: some View {
+        if mode == .group {
+            WorkbenchGroupProgress(summary: WorkbenchGroupSummary(node, showArchived: vm.showArchived))
+        } else if target.progress > 0 {
+            progress
+        }
+        if let watchman {
+            WatchmanArmControl(center: watchman, scope: .target(Int64(target.id)), workbench: workbenchName, style: .panel,
+                               title: WorkbenchBoardCard.title(target.text))
+        }
+        gitLinks
+    }
+
+    // MARK: - What holds it
+
+    private struct HoldRead: Hashable {
+        let id: Int
+        let status: String
+        let updatedAt: String
+
+        init(_ target: Target) { (id, status, updatedAt) = (target.id, target.status, target.updatedAt) }
+    }
+
+    private var shownHold: WorkbenchTargetHold.Shown { hold.shown(Int64(target.id)) }
+    private var showsHold: Bool {
+        guard let watchman else { return false }
+        return shownHold != .nothing || watchman.blocks.notice(task: Int64(target.id)) != nil
+    }
+
+    private var holdDeps: WorkbenchTargetHold.Deps {
+        .init(mayBeBlocked: { [pool = vm.dbPool] id in
+            do {
+                return try await pool.read { try WorkbenchQueries.mayBeBlocked($0, target: id) }
+            } catch {
+                NSLog("WorkbenchTargetPanel: reading whether target %lld is blocked: %@", id, error.localizedDescription)
+                return true // Go says
+            }
+        }, read: { [weak watchman] in await watchman?.taskBlock($0) ?? .success(nil) })
+    }
+
+    private func holdLinks(_ watchman: WatchmanCenter) -> WatchmanBlockLinks {
+        let (vm, target, hold, deps) = (vm, target, hold, holdDeps)
+        return WatchmanBlockLinks(
+            answer: { decisionActions.openAsk?($0) },
+            decide: { watchman.openJournalItem?($0) },
+            startAgain: { [vm = appState.workbenchesViewModel] in
+                guard let vm else { return WatchmanJournalViewModel.workbenchesNotLoaded }
+                return await vm.tryWorkOn(targetID: Int64(target.id), targetText: target.text, projectID: target.workbenchID)
+            },
+            reread: {
+                await watchman.journal?()?.load()
+                vm.load()
+                return await hold.refresh(Int64(target.id), deps)
+            })
     }
 
     private var topBar: some View {
@@ -136,7 +192,7 @@ struct WorkbenchTargetPanel: View {
                 Chip(text: "GROUP", color: .secondary)
             }
             Spacer(minLength: 0)
-            WorkOnTargetButton(target: target, compact: false, isVisible: true)
+            WorkOnTargetButton(target: target, compact: false, isVisible: true, isMain: !shownHold.hasMainButton)
                 .fixedSize()
             if mode == .group {
                 // Icon only: with the labelled Work on It beside it, a label
@@ -360,6 +416,11 @@ struct WorkbenchTargetPanel: View {
 
     private func content(_ decisions: SessionDecisionsViewModel) -> some View {
         VStack(alignment: .leading, spacing: Spacing.page) {
+            if showsHold, let watchman {
+                WorkbenchTargetHoldView(shown: shownHold, target: Int64(target.id), desk: watchman.blocks,
+                                        links: holdLinks(watchman))
+                VStack(alignment: .leading, spacing: Spacing.regular) { facts }
+            }
             WorkbenchPanelDescription(vm: vm, targetID: target.id, intent: target.intent)
             if mode == .group {
                 WorkbenchGroupSubtasks(group: node, showArchived: vm.showArchived) { vm.push($0) }

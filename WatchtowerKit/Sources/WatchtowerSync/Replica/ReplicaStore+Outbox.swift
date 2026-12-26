@@ -683,15 +683,15 @@ extension ReplicaStore {
         try meta(db, key).flatMap(TimeInterval.init).map(Date.init(timeIntervalSince1970:))
     }
 
-    private static func deleteMeta(_ db: Database, _ key: String) throws {
+    static func deleteMeta(_ db: Database, _ key: String) throws {
         try db.execute(sql: "DELETE FROM replica_meta WHERE key = ?", arguments: [key])
     }
 
-    private static func meta(_ db: Database, _ key: String) throws -> String? {
+    static func meta(_ db: Database, _ key: String) throws -> String? {
         try String.fetchOne(db, sql: "SELECT value FROM replica_meta WHERE key = ?", arguments: [key])
     }
 
-    private static func setMeta(_ db: Database, _ key: String, _ value: String) throws {
+    static func setMeta(_ db: Database, _ key: String, _ value: String) throws {
         try db.execute(
             sql: """
                 INSERT INTO replica_meta (key, value) VALUES (?, ?)

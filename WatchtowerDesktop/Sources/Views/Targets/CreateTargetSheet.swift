@@ -121,12 +121,11 @@ struct CreateTargetSheet: View {
 
     private var composerEditor: some View {
         ZStack(alignment: .topLeading) {
-            if text.isEmpty {
+            EditorPlaceholder(isEmpty: text.isEmpty) {
                 Text("Brief the assistant: what needs to happen, links, context — it will name the task, break it down, and gather data.")
                     .foregroundStyle(.tertiary)
                     .padding(.horizontal, 9)
                     .padding(.vertical, 8)
-                    .allowsHitTesting(false)
             }
             ComposerTextInput(
                 text: $text,

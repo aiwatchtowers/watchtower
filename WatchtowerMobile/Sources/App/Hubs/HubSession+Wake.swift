@@ -103,6 +103,7 @@ extension HubSession {
             // The app may have left or the session stopped during the hydrate: the screens are not touched then.
             guard isActive, !stopped else { return }
             readHeartbeat()
+            refreshFirstLoad()
         } while pageApplyOwed
     }
 }

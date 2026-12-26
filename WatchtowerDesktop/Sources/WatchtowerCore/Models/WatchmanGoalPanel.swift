@@ -74,16 +74,7 @@ package struct WatchmanGoalPanel: Equatable, Sendable {
         }
     }
 
-    /// What keeps the verdicts from moving.
-    package enum JudgeTrouble: Equatable, Sendable {
-        /// The day's runs are used up.
-        case paused
-        /// Three runs in a row failed.
-        case failing
-    }
-
-    /// Go's `watchmangoal.MaxJudgeRuns`.
-    package static let maxJudgeRuns = 12
+    /// Failed runs in a row before the panel says so.
     package static let failuresShown = 3
 
     package let session: Int64
@@ -95,10 +86,7 @@ package struct WatchmanGoalPanel: Equatable, Sendable {
     package let criteria: [Criterion]
     /// Set when the goal is reached, until the owner writes the goal again.
     package let reachedAt: Date?
-    package let judgeDue: Bool
     package let judgeFailures: Int
-    package let judgeRunsDay: String
-    package let judgeRuns: Int
     /// Every live agent session on the goal's target and below it, this one included.
     package let sessions: [Session]
     /// The project's stored `auto_merge`; nil when it has none of its own.
@@ -124,10 +112,7 @@ package struct WatchmanGoalPanel: Equatable, Sendable {
         revision: Int = 1,
         criteria: [Criterion],
         reachedAt: Date? = nil,
-        judgeDue: Bool = false,
         judgeFailures: Int = 0,
-        judgeRunsDay: String = "",
-        judgeRuns: Int = 0,
         sessions: [Session] = [],
         autoMerge: String? = nil
     ) {
@@ -138,27 +123,15 @@ package struct WatchmanGoalPanel: Equatable, Sendable {
         self.revision = revision
         self.criteria = criteria
         self.reachedAt = reachedAt
-        self.judgeDue = judgeDue
         self.judgeFailures = judgeFailures
-        self.judgeRunsDay = judgeRunsDay
-        self.judgeRuns = judgeRuns
         self.sessions = sessions
         self.autoMerge = autoMerge
     }
 
     package var met: Int { criteria.count { $0.verdict == .met } }
 
-    /// Go's `Goal.JudgePausedAt`, the pause first: no run fails while there is none.
-    package func judgeTrouble(now: Date, calendar: Calendar) -> JudgeTrouble? {
-        guard reachedAt == nil else { return nil }
-        if judgeDue, judgeRuns >= Self.maxJudgeRuns, judgeRunsDay == Self.day(now, calendar: calendar) { return .paused }
-        return judgeFailures >= Self.failuresShown ? .failing : nil
-    }
-
-    private static func day(_ date: Date, calendar: Calendar) -> String {
-        let parts = calendar.dateComponents([.year, .month, .day], from: date)
-        return String(format: "%04d-%02d-%02d", parts.year ?? 0, parts.month ?? 0, parts.day ?? 0)
-    }
+    /// The last runs failed, so the verdicts do not move.
+    package var judgeFailing: Bool { reachedAt == nil && judgeFailures >= Self.failuresShown }
 }
 
 /// The decisions the side panel lists, newest first, with the counts over all of them.

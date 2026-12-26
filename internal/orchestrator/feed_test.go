@@ -254,3 +254,21 @@ func TestOrchestratorFeed_SharedCases(t *testing.T) {
 		})
 	}
 }
+
+// A stopped command reaches the phone as its limit, its tool and what became
+// of it: never the command, nor a reason that quotes it.
+func TestOrchestratorFeed_GuardHidesTheCommand(t *testing.T) {
+	d := db.OpenTestDB(t)
+	wb := newWorkbench(t, d)
+	s := newSession(t, d, wb, "Build billing", 0)
+	id := exec(t, d, `INSERT INTO watchman_items (workbench_id, session_id, kind, ref_kind, ref_id, state, outcome, question, choice, rationale, created_at)
+		VALUES (?, ?, 'guard', 'guard', 1, 'done', 'answered', 'release — Bash: deploy -p hunter2', 'deny', 'deploy -p hunter2 publishes', ?)`,
+		wb, s, stamp(at(0, 10, 0, 0)))
+	entries, err := Feed(context.Background(), d, wb, time.Time{})
+	require.NoError(t, err)
+	require.Len(t, entries, 1)
+	require.Len(t, entries[0].Watchman.Items, 1)
+	it := entries[0].Watchman.Items[0]
+	assert.Equal(t, id, it.ID)
+	assert.Equal(t, []string{"release — Bash", "Command refused", ""}, []string{it.Question, it.Choice, it.Rationale})
+}

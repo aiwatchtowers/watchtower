@@ -137,12 +137,9 @@ struct ReportProblemSheet: View {
                     .accessibilityLabel(Copy.fieldLabel)
                     .scrollContentBackground(.hidden)
                     .frame(height: Self.fieldHeight)
-                if model.text.isEmpty {
-                    Text(Copy.fieldPlaceholder)
-                        .foregroundStyle(.tertiary)
-                        .padding(.leading, Spacing.small)
-                        .allowsHitTesting(false)
-                }
+                EditorPlaceholder(Copy.fieldPlaceholder, isEmpty: model.text.isEmpty)
+                    .foregroundStyle(.tertiary)
+                    .padding(.leading, Spacing.small)
             }
             .padding(Spacing.regular)
             .card()
@@ -207,12 +204,12 @@ struct ReportProblemSheet: View {
                 if model.offersCopyReport || model.offersCopyLink {
                     HStack(spacing: Spacing.regular) {
                         if model.offersCopyReport {
-                            Button(Copy.copyReport) { ComposedText.commit { model.copyReport() } }
+                            Button(Copy.copyReport) { ComposedText.commit(keepsDictation: true) { model.copyReport() } }
                                 .buttonStyle(.kitSecondary)
                                 .disabled(!model.canCopyReport)
                         }
                         if model.offersCopyLink {
-                            Button(Copy.copyLink) { ComposedText.commit { model.copyLink() } }
+                            Button(Copy.copyLink) { ComposedText.commit(keepsDictation: true) { model.copyLink() } }
                                 .buttonStyle(.kitSecondary)
                                 .disabled(!model.canCopyLink)
                         }

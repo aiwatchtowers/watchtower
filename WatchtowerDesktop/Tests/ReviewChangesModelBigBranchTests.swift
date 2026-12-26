@@ -719,6 +719,8 @@ final class ReviewChangesModelBigBranchTests: XCTestCase {
         run.finish(status: 137)
         await h.settle()
         XCTAssertEqual(h.model.overview, .failed(ReviewChangesModel.streamEndedMessage))
+        XCTAssertEqual(ReviewChangesModel.streamEndedMessage, "The overview ended without an answer.",
+                       "the owner reads no counts (#3572)")
         XCTAssertEqual(h.model.chapterStates, ["dir:cmd": .ok, "dir:pkg": .notStarted], "a finished chapter stays")
     }
 

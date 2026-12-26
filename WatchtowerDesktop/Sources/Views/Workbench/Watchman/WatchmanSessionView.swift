@@ -55,12 +55,26 @@ struct WatchmanSessionView: View {
         }
         .task { await model.watch() }
         .task(id: model.panel?.targetID) { await openChat(target: model.panel?.targetID) }
+        .onChange(of: vm.watchmanTasks[sessionID], initial: true) { _, _ in takeTask() }
+        .onChange(of: model.phase) { _, _ in takeTask() }
         .onDisappear { closeChat() }
         .modifier(WatchmanCorrectHost(journal: center.journal?(), sessionID: sessionID))
     }
 
     private var ready: some View {
         WatchmanReadyPane(model: model, chat: chat, chatFailed: chatFailed, actions: actions, state: state)
+    }
+
+    /// The task of a pressed notice, once the goal is read; without one the Board has it.
+    private func takeTask() {
+        switch model.phase {
+        case .loading, .failed: return
+        case .legacy:
+            if let task = vm.takeWatchmanTask(sessionID: sessionID) { vm.showTargetOnBoard(task, projectID: projectID) }
+        case .ready:
+            guard let task = vm.takeWatchmanTask(sessionID: sessionID) else { return }
+            Task { if await !model.reveal(task: task) { vm.showTargetOnBoard(task, projectID: projectID) } }
+        }
     }
 
     // MARK: - The chat
@@ -105,6 +119,11 @@ struct WatchmanSessionView: View {
             openProject: { center.openProjectSettings?(projectID) },
             openSession: { id in Task { await vm.showSession(id: id) } },
             openChanges: { vm.showChanges(sessionID: $0, projectID: projectID) },
+            blocks: center.blocks,
+            openAsk: { id in Task { await vm.showAsk(id, projectID: projectID) } },
+            openItem: { center.openJournalItem?($0) },
+            startAgain: { await vm.tryWorkOn(targetID: $0, targetText: $1, projectID: projectID) },
+            rereadJournal: { await center.journal?()?.load() },
             finish: { vm.openCleanupScreen(projectID: projectID, sessionID: sessionID) },
             newGoal: {
                 let name = vm.summaries.first { $0.id == projectID }?.project.name
@@ -185,8 +204,8 @@ struct WatchmanReadyPane: View {
             WriteErrorBanner(message: WatchmanSessionCopy.stale, onClose: nil)
                 .padding(.horizontal, Spacing.regular)
         }
-        if let trouble = model.judgeTrouble {
-            WatchmanJudgeBanner(trouble: trouble)
+        if model.judgeFailing {
+            WatchmanJudgeBanner()
         }
     }
 }
@@ -205,20 +224,14 @@ private struct WatchmanCorrectHost: ViewModifier {
     }
 }
 
-/// Judging paused for the day, or the last checks failed: the goal stays as it was, the daemon tries again itself.
+/// The last checks failed: the goal stays as it was, the daemon tries again itself.
 struct WatchmanJudgeBanner: View {
-    let trouble: WatchmanGoalPanel.JudgeTrouble
-
     var body: some View {
-        let (title, note) = switch trouble {
-        case .paused: (WatchmanSessionCopy.judgingPaused, WatchmanSessionCopy.judgingPausedNote)
-        case .failing: (WatchmanSessionCopy.couldntJudge, WatchmanSessionCopy.couldntJudgeNote)
-        }
         HStack(alignment: .firstTextBaseline, spacing: Spacing.regular) {
             Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(Tone.warning)
             VStack(alignment: .leading, spacing: Spacing.tight) {
-                Text(title).font(.callout.weight(.medium))
-                Text(note).font(.caption).foregroundStyle(.secondary)
+                Text(WatchmanSessionCopy.couldntJudge).font(.callout.weight(.medium))
+                Text(WatchmanSessionCopy.couldntJudgeNote).font(.caption).foregroundStyle(.secondary)
             }
         }
         .kitRow(isSelected: false, tint: Tone.warning)

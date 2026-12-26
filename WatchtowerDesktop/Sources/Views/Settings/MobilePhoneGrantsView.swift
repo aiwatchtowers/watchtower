@@ -2,9 +2,9 @@ import SwiftUI
 
 /// A phone's grants as controls: Allow… (which asks first) or Revoke for
 /// typing, starting sessions and permission prompts, and the Chat switch.
-/// Shared by the phone's row in Settings → Mobile and the pairing sheet's
-/// linked step (spec 2026-12-12 §2); a write's failure is the settings
-/// model's `notice` (`couldNotChange`). Disabled while that phone's write runs.
+/// The phone's row in Settings → Mobile shows it; a write's failure is the
+/// settings model's `notice` (`couldNotChange`). Disabled while that phone's
+/// write runs.
 struct MobilePhoneGrantsView: View {
     typealias Copy = MobileSettingsModel
     let model: MobileSettingsModel

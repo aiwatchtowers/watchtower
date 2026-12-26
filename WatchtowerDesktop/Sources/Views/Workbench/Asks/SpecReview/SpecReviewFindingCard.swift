@@ -308,6 +308,7 @@ struct SpecReviewMarkComment: View {
                     maxHeight: CommentTextEditor.formMaxHeight,
                     onSubmit: save
                 ) { editing = false }
+                .reportsUnsavedComment(text, saved: body, askID: model.ask.id, to: model.asks)
                 HStack(spacing: Spacing.regular) {
                     Spacer()
                     Button("Cancel") { editing = false }.buttonStyle(.kitQuiet)
@@ -320,25 +321,30 @@ struct SpecReviewMarkComment: View {
         } else if body.isEmpty {
             HStack {
                 Spacer()
-                Button("Add Comment") { text = ""; editing = true }.buttonStyle(.kitQuiet)
+                Button("Add Comment", action: startEditing).buttonStyle(.kitQuiet)
             }
         } else {
             VStack(alignment: .leading, spacing: Spacing.tight) {
                 Text(body).font(.callout).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
                 HStack {
                     Spacer()
-                    Button("Edit") { text = body; editing = true }.buttonStyle(.kitQuiet)
+                    Button("Edit", action: startEditing).buttonStyle(.kitQuiet)
                 }
             }
         }
+    }
+
+    private func startEditing() {
+        text = model.commentToEdit(key)
+        editing = true
     }
 
     private func save() {
         ComposedText.commit()
         let body = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !body.isEmpty else { return }
+        model.saveComment(key, body: body)
         editing = false
-        Task { await model.mark(key, .comment, body: body) }
     }
 }
 
@@ -479,6 +485,7 @@ struct SpecReviewMarkControls: View {
                 onSubmit: save,
                 onCancel: cancelEditing
             )
+            .reportsUnsavedComment(text, saved: savedComment, askID: model.ask.id, to: model.asks)
             HStack(spacing: Spacing.regular) {
                 Spacer()
                 Button("Cancel") { editing = false }.buttonStyle(.kitQuiet)
@@ -494,8 +501,13 @@ struct SpecReviewMarkControls: View {
         editing = false
     }
 
+    /// The comment mark's words; empty under any other mark.
+    private var savedComment: String {
+        model.marks[key]?.state == .comment ? model.marks[key]?.body ?? "" : ""
+    }
+
     private func startEditing() {
-        text = model.marks[key]?.state == .comment ? model.marks[key]?.body ?? "" : ""
+        text = model.commentToEdit(key)
         editing = true
     }
 
@@ -503,8 +515,8 @@ struct SpecReviewMarkControls: View {
         ComposedText.commit()
         let body = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !body.isEmpty else { return }
+        model.saveComment(key, body: body)
         editing = false
-        Task { await model.mark(key, .comment, body: body) }
     }
 }
 

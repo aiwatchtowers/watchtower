@@ -18,6 +18,8 @@ final class DictationMicPanelTests: XCTestCase {
     private var settingsOpen = true
     private var settingsOpened = 0
     private var popovers: [FakePopover] = []
+    private var listens = false
+    private var stops = 0
     private var controller: DictationMicController?
     private var presenter: DictationMicPresenter?
     private var windows: [NSWindow] = []
@@ -47,6 +49,11 @@ final class DictationMicPanelTests: XCTestCase {
             openSettings: { [weak self] in
                 self?.settingsOpened += 1
                 return self?.settingsOpen ?? false
+            },
+            isListening: { [weak self] in self?.listens ?? false },
+            stop: { [weak self] in
+                self?.stops += 1
+                self?.listens = false
             }
         )
         let schedule: (@escaping @MainActor () -> Void) -> Void = { [weak self] in self?.turns.append($0) }
@@ -103,6 +110,31 @@ final class DictationMicPanelTests: XCTestCase {
         try click(mic())
         try click(mic())
         XCTAssertEqual(sends, 2)
+    }
+
+    /// A start over a running dictation would end it some seconds later (#3571).
+    func testAClickWhileMacOSListensStopsItAndTheNextOneStarts() throws {
+        let (window, _) = try focusedField()
+        let editor = window.firstResponder
+        try click(mic())
+        listens = true
+        try click(mic())
+        XCTAssertEqual([sends, stops], [1, 1])
+        XCTAssertTrue(popovers.isEmpty, "dictation worked, so nothing offers to turn it on")
+        XCTAssertTrue(window.firstResponder === editor)
+        try click(mic())
+        XCTAssertEqual([sends, stops], [2, 1])
+        XCTAssertTrue(popovers.isEmpty, "the count of clicks starts anew after a stop")
+    }
+
+    func testTheSecondHalfOfADoubleClickDoesNothing() throws {
+        func click(_ count: Int) throws -> NSEvent {
+            try XCTUnwrap(NSEvent.mouseEvent(with: .leftMouseUp, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: 0,
+                                             context: nil, eventNumber: 0, clickCount: count, pressure: 0))
+        }
+        XCTAssertFalse(DictationMicView.isSecondOfDoubleClick(nil), "VoiceOver presses it without an event")
+        XCTAssertFalse(DictationMicView.isSecondOfDoubleClick(try click(1)))
+        XCTAssertTrue(DictationMicView.isSecondOfDoubleClick(try click(2)))
     }
 
     func testOnePanelIsReusedBetweenFields() throws {

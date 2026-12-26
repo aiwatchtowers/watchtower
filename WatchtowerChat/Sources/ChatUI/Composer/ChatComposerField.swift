@@ -447,6 +447,9 @@ public struct ChatComposerField: View {
     /// Enter: sends only what Send would.
     private func submit() {
         guard canSend else { return }
+        #if os(macOS)
+        DictationSession.shared.stop()
+        #endif
         onSend()
     }
 

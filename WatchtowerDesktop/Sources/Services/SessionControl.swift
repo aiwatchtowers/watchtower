@@ -201,7 +201,7 @@ final class SessionControl {
         }
     }
 
-    /// `terminal_call_id` (migration 00255), or `''` on a database without it.
+    /// `terminal_call_id` (migration 00267), or `''` on a database without it.
     nonisolated private static func terminalCallColumn(_ db: Database) throws -> String {
         try db.columns(in: "permission_requests").contains { $0.name == "terminal_call_id" } ? "terminal_call_id" : "''"
     }

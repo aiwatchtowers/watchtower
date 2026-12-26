@@ -248,6 +248,43 @@ final class WatchmanJournalViewModelTests: XCTestCase {
                        "a superseded line has its own symbol")
     }
 
+    /// Stopped commands are lines under Decided with what became of them, never counted.
+    func testCommandLines() async throws {
+        var allowed = item(5, question: "unreadable — Bash: make deploy")
+        allowed.kind = "guard"
+        allowed.choice = "allow"
+        let night = WatchmanNight(date: date("2026-11-16T12:00:00Z"), decided: [item(1)], commands: [allowed])
+        let vm = model(Replies([.success(.init(nights: [night], deciding: []))]))
+        await vm.load()
+        let page = try XCTUnwrap(vm.page)
+        XCTAssertEqual(page.decidedCount, 1)
+        XCTAssertEqual(page.decided.map(\.id), [1])
+        XCTAssertEqual(page.commands.map(\.title), ["unreadable — Bash: make deploy"])
+        XCTAssertEqual(page.commands.map(\.note), ["Command allowed once"])
+    }
+
+    /// A night with commands alone is listed by their number and never opens by itself: the last night that
+    /// counts stays on screen. With no other night it is the one shown.
+    func testCommandsAloneDoNotOpenANewNight() async {
+        var refused = item(5, question: "unreadable — Bash: make deploy")
+        refused.kind = "guard"
+        refused.choice = "deny"
+        var open = item(6, question: "unreadable — Bash: make clean", state: "queued")
+        open.kind = "guard"
+        let commands = WatchmanNight(date: date("2026-11-17T12:00:00Z"), commands: [refused], pending: [open])
+        let vm = model(Replies([.success(.init(nights: [commands, night(decided: [item(1)])], deciding: [])),
+                                .success(.init(nights: [commands], deciding: []))]), now: "2026-11-17T15:00:00Z")
+        await vm.load()
+        XCTAssertEqual(vm.nightRows.map(\.line), ["2 commands", "1 decided · 1 unsure"])
+        XCTAssertEqual(vm.nightRows.map(\.selected), [false, true])
+        XCTAssertEqual(vm.page?.decidedCount, 1)
+        vm.selectedNight = commands.date
+        XCTAssertEqual(vm.page?.commands.map(\.id), [5], "the owner can still open it")
+        vm.selectedNight = nil
+        await vm.load()
+        XCTAssertEqual(vm.page?.commands.map(\.id), [5])
+    }
+
     /// While on screen the journal rereads on every tick (the daemon writes
     /// from another process); once the pane's task ends, it stops.
     func testWatchRereadsOnTickUntilCancelled() async {

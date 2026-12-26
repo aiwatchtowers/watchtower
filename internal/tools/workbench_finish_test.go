@@ -267,7 +267,7 @@ func TestSessionLinks_AFailedLinkKeepsTheWriteAndWarns(t *testing.T) {
 	require.NoError(t, err)
 	reg := askRegistry(t, fx.d, strconv.FormatInt(session, 10))
 
-	out := mustApply(t, reg, fx.a, "update_target", fmt.Sprintf(`{"target_id":%d,"status":"blocked","reason":"r"}`, fx.aTarget))
+	out := mustApply(t, reg, fx.a, "update_target", fmt.Sprintf(`{"target_id":%d,"status":"blocked","blocked":%s,"reason":"r"}`, fx.aTarget, ownerBlock))
 	assert.Contains(t, out["session_link_warning"], "link store is broken")
 	target, err := fx.d.GetTargetByID(int(fx.aTarget))
 	require.NoError(t, err)

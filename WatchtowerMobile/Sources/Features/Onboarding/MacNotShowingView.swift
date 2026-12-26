@@ -21,8 +21,7 @@ struct MacNotShowingView: View {
             ForEach(Array(items.enumerated()), id: \.offset) { index, item in
                 if index > 0 { CardRowDivider() }
                 HStack(spacing: Spacing.medium) {
-                    Image(systemName: "\(index + 1).circle")
-                        .foregroundStyle(.secondary)
+                    MacChecklistNumber(number: index + 1)
                         .frame(width: PhoneMetrics.stepColumn)
                     Text(item).font(TypeScale.rowTitle)
                     Spacer(minLength: 0)
@@ -31,5 +30,16 @@ struct MacNotShowingView: View {
                 .accessibilityElement(children: .combine)
             }
         }
+    }
+}
+
+/// A checklist item's number. Its column has a fixed width, so it stops growing before the accessibility text sizes.
+struct MacChecklistNumber: View {
+    let number: Int
+
+    var body: some View {
+        Image(systemName: "\(number).circle")
+            .foregroundStyle(.secondary)
+            .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
     }
 }

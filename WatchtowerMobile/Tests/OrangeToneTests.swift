@@ -179,7 +179,8 @@ final class OrangeToneTests: XCTestCase {
         }
         let macs = [DemoSeed.Relay.workMac, DemoSeed.Relay.unknownMac, DemoSeed.Relay.finishingMac]
         for state in [
-            RelaySlotsState(macs: macs), RelaySlotsState(macs: macs, removing: macs[0]), RelaySlotsState(macs: macs, failed: macs[1])
+            RelaySlotsState(macs: macs), RelaySlotsState(macs: macs, removing: macs[0]), RelaySlotsState(macs: macs, failed: macs[1]),
+            RelaySlotsState(macs: macs, managing: true)
         ] {
             uses += RelaySlotsModel(state: state, links: [], promoted: [DemoSeed.Relay.finishingLink(.confirmed, now: now)]).toneUses
         }

@@ -532,7 +532,7 @@ const (
 	fixPRClosed      = "the pull request was closed without a merge: reopen or replace it (update_target pr), or move the target to blocked/dismissed"
 	fixFolderRemoved = "its folder was removed from the bench: if the work moved to another folder of the bench, " +
 		"set it (update_target folder); if the work is gone, clear its branch/pr (update_target branch \"\", pr \"\")"
-	fixStale = "if it is finished, move it on (in_review / done); if it waits on someone, set it blocked and say why in add_comment"
+	fixStale = "if it is finished, move it on (in_review / done); if it waits on someone, set it blocked with update_target and name who and which step (blocked)"
 )
 
 // branchFinding applies the git rules. An unknown answer (a failed git call)

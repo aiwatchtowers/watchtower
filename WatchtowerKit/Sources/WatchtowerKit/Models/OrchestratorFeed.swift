@@ -165,7 +165,7 @@ public struct OrchestratorWatchmanGroup: Decodable, Equatable, Sendable {
 
         /// A twin item it settled (`WatchmanTwinDecision`, the Mac's rule too), or a decision it logged.
         public var isDecided: Bool {
-            source == "decision" || WatchmanTwinDecision.isDecision(state: state, kind: kind, outcome: outcome)
+            source == "decision" || WatchmanTwinDecision.isDecision(state: state, kind: kind, outcome: outcome, choice: choice)
         }
         /// An unsure decision: OK / Correct… are the owner's, on the Mac only (D21). Every item is journalled
         /// unsure (D43), so only a decision counts.

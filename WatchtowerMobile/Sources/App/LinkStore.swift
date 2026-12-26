@@ -202,6 +202,10 @@ struct LinkRecord: Codable, Equatable, Sendable {
 
     private static let relayWithoutMac = "a relay link without its Mac's relay device id"
 
+    /// Whether the relay's slot for the Mac `mac` is this link's: its route's Mac, one it left for iCloud, or the one
+    /// an upgrade adds a slot for before the link takes its id (#3550).
+    func names(relayMac mac: String) -> Bool { relayMacDeviceID == mac || relayUpgrade?.macDeviceID == mac }
+
     private var lacksRelayMac: Bool { transport == .relay && relayMacDeviceID == nil }
 
     /// Moves the link to the relay Mac `mac`.

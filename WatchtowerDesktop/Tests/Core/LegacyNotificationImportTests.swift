@@ -29,6 +29,7 @@ final class LegacyNotificationImportTests: XCTestCase {
         "agent.session_stopped": (.ok, .ok),
         "agent.session_failed": (.ok, .ok),
         "agent.target_done": (.ok, .routeOff),
+        "agent.task_needs_you": (.ok, .routeOff),
         "agent.action_approval": (.ok, .routeOff),
         "agent.chat_answer": (.notCapable, .ok),
         "meeting.reminder": (.ok, .routeOff),
@@ -54,7 +55,7 @@ final class LegacyNotificationImportTests: XCTestCase {
         ("notifyDailySummary", ["briefing.ready"]),
         ("projects.notifications", [
             "agent.ask", "agent.permission", "agent.session_stopped", "agent.session_failed",
-            "agent.target_done", "agent.action_approval"
+            "agent.target_done", "agent.task_needs_you", "agent.action_approval"
         ]),
         ("planUsage.notifications", ["account.plan_limit"]),
         ("notifyMeetingReminders", ["meeting.reminder"]),
@@ -118,7 +119,7 @@ final class LegacyNotificationImportTests: XCTestCase {
         XCTAssertEqual(LegacyNotificationImport.plan(defaults), LegacyNotificationImport.Plan(
             pausedMac: true, reminderMinutes: 15,
             macOff: [.agentAsk, .agentPermission, .agentSessionStopped, .agentSessionFailed,
-                     .agentTargetDone, .agentActionApproval, .meetingReminder, .meetingVoicesToLabel,
+                     .agentTargetDone, .agentTaskNeedsYou, .agentActionApproval, .meetingReminder, .meetingVoicesToLabel,
                      .briefingReady, .briefingDecision, .accountPlanLimit]
         ))
     }

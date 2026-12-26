@@ -210,6 +210,8 @@ struct WatchmanProjectSettingsContent: View {
                 }
             }
             small(Copy.builtinLimits)
+            Text(Shared.checkedTitle).font(.body)
+            small(Shared.checkedLimits)
             switch model.limitNote {
             case let .error(text): WatchmanErrorLine(text: text)
             case let .warning(text): warning(text)

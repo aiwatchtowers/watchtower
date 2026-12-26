@@ -75,4 +75,14 @@ final class HeartbeatPayloadTests: XCTestCase {
         XCTAssertNil(older.capabilities?.pressIDs)
         XCTAssertFalse(older.capabilities?.pressIDsOn == true)
     }
+
+    /// #3549: "first_load":"on" from a hub that sends the first-load hint; nil from an older hub.
+    func testFirstLoadCapability() throws {
+        let newer = try decode(#""capabilities":{"first_load":"on"},"#)
+        XCTAssertEqual(newer.capabilities?.firstLoad, "on")
+        XCTAssertTrue(newer.capabilities?.firstLoadOn == true)
+        let older = try decode(#""capabilities":{"inbox":"on"},"#)
+        XCTAssertNil(older.capabilities?.firstLoad)
+        XCTAssertFalse(older.capabilities?.firstLoadOn == true)
+    }
 }

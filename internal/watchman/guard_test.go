@@ -191,6 +191,38 @@ func TestWATCHMAN03_SourcesAreOwnerOnly(t *testing.T) {
 	_, err = d.Exec(`UPDATE watchman_items SET feedback = 'ok', feedback_at = '2026-11-18T02:00:00.000Z' WHERE id = ?`, named) // the owner's OK from the chat
 	require.NoError(t, err)
 	require.Equal(t, []string{SourceJournal + ":" + strconv.FormatInt(lineItem, 10)}, fromEverySource())
+
+	requireGuardItemsAreNoSource(t, d)
+	require.Equal(t, []string{SourceJournal + ":" + strconv.FormatInt(lineItem, 10)}, fromEverySource(), "a guard item is never a precedent")
+}
+
+// A guard item (a command Watchman allowed or refused, or sent back) is never
+// a precedent: no feedback can be stored on it, and one forced onto the row
+// is still not read. Part of WATCHMAN-03's guard.
+func requireGuardItemsAreNoSource(t *testing.T, d *db.DB) {
+	t.Helper()
+	for i, choice := range []string{"allow", "deny", "rewrite"} {
+		res, err := d.Exec(`INSERT INTO watchman_items (workbench_id, session_id, kind, ref_kind, ref_id, state, outcome, category, question, choice, created_at)
+			VALUES (1, 1, 'guard', 'guard', ?, 'done', 'answered', 'other', 'unreadable — Bash: make deploy', ?, '2026-11-18T01:00:00.000Z')`, i+1, choice)
+		require.NoError(t, err)
+		id, err := res.LastInsertId()
+		require.NoError(t, err)
+		for _, verdict := range []string{"ok", "corrected"} {
+			got, err := d.WatchmanItemFeedback(context.Background(), id, verdict, "never", "", srcT0)
+			require.NoError(t, err)
+			require.False(t, got.Wrote, "%s on a guard item", verdict)
+			require.False(t, got.Judgeable)
+		}
+		_, err = d.Exec(`UPDATE watchman_items SET feedback = 'ok', feedback_at = '2026-11-18T02:00:00.000Z' WHERE id = ?`, id)
+		require.NoError(t, err)
+	}
+	for _, src := range DBSources() {
+		ps, _, _, err := src.Next(context.Background(), d, 1, "", 200)
+		require.NoError(t, err)
+		for _, p := range ps {
+			require.NotContains(t, p.Situation, "make deploy", src.Name())
+		}
+	}
 }
 
 // TestWATCHMAN06_NoActingImports pins WATCHMAN-06 ("learning and the backtest

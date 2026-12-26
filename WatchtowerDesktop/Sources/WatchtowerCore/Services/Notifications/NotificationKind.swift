@@ -84,6 +84,7 @@ package enum NotificationKind: String, CaseIterable, Sendable {
     case agentSessionStopped = "agent.session_stopped"
     case agentSessionFailed = "agent.session_failed"
     case agentTargetDone = "agent.target_done"
+    case agentTaskNeedsYou = "agent.task_needs_you"
     case agentActionApproval = "agent.action_approval"
     case agentChatAnswer = "agent.chat_answer"
     case meetingReminder = "meeting.reminder"
@@ -105,7 +106,7 @@ package enum NotificationKind: String, CaseIterable, Sendable {
     package var info: NotificationKindInfo {
         switch self {
         case .agentAsk, .agentPermission, .agentSessionStopped, .agentSessionFailed: .hub
-        case .agentTargetDone, .agentActionApproval: .both(.agents)
+        case .agentTargetDone, .agentTaskNeedsYou, .agentActionApproval: .both(.agents)
         case .agentChatAnswer:
             NotificationKindInfo(category: .agents, macCapable: false, phoneCapable: true,
                                  defaultMac: false, defaultPhone: true, lockedMac: false, hubNative: true)

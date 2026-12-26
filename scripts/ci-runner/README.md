@@ -413,7 +413,12 @@ then runs `scripts/ci-rerun-unacquired.sh`, which reruns the run's failed jobs:
 
 Jobs that already passed are not repeated, the Dedupe gate among them, so a
 rerun keeps its choice of runners: a job lost in the cloud waits in the cloud
-again even if the Mac has come online since. The run "Rerun unacquired jobs"
+again even if the Mac has come online since. One exception: from attempt 2,
+Swift Lint + Kit Test asks for `macos-26-intel` instead of `macos-26`, a
+separate pool that is usually free when the arm64 one is not; it runs ~25 min
+there against ~14 on arm64. Mobile App stays on arm64 (its simulator suite is
+~25x slower on Intel), and so do Swift Test and Swift UI Tests (mlx-swift has
+no x86_64 macOS build). The run "Rerun unacquired jobs"
 in the Actions tab says why it did or did not rerun; it does not fail on its own
 account (its Linux job can still miss a runner), and a broken checkout or a
 failing script only leaves a warning. A GET that fails is tried up to 3 times; the rerun request is sent once. An annotation

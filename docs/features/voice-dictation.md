@@ -7,9 +7,19 @@ Watchtower has no dictation of its own. One mic button follows the focused text 
 `Services/MacDictation/MacDictation.swift` is the only door to macOS, built of injected closures (tests never send the real action, read the real preference or open System Settings).
 
 - `start()` sends `startDictation:` through `NSApp.sendAction`, after asking `NSApp.responds(to:)`. When the action is unavailable there is no mic at all.
-- A click only starts. Nothing in Watchtower stops dictation.
+- A click while macOS listens stops dictation; any other click starts it. A start over a running dictation is refused by macOS and followed by an error about ten seconds later, so it is never sent once `isListening` is true. The second half of a double click is dropped.
 - `preference` reads `Dictation Enabled` in the domain `com.apple.assistant.support` at each use: 1 is on, 0 or missing means "not known to be on". It is undocumented, so it only decides what the app expects macOS to do (listen, or show its own window), never whether the mic shows.
 - `openSettings()` opens the Keyboard settings pane.
+
+## Stopping dictation
+
+`DictationSession` (`ChatUI`, one shared object, created at launch) knows whether macOS listens and stops it.
+
+- State: AppKit's undeclared notifications `_NSTextInputContextDictationDidStartNotification` and `…DidEndNotification`. They come whoever started dictation (the mic, the person's shortcut) and also when macOS ends it by itself. Our own stop counts once its command is sent, so a missed end never blocks the next start.
+- `stop()` does nothing unless macOS listens. It turns the phrase in the field so far into text, then sends the private `_stopDictation:` to the focused text's `NSTextInputContext`. The public `stopDictation:` runs the same code as `startDictation:` and stops nothing. The focus stays in the field.
+- Callers: `ComposedText.commit()` and `commit(then:)` (the buttons and shortcuts that send or save dictated text; a new one calls it too), Return in the chat composer, ⌘↩ in `CommentTextEditor`, Return in any one-line field (`NSControl.textDidEndEditingNotification` with a Return movement), and the mic. A button that only copies passes `keepsDictation: true`.
+- When a macOS drops the command or the notifications, dictation runs on until macOS ends it, as before; nothing crashes.
+- Limits: settings and connection forms, whose Save does not empty the field, do not all call `commit`. What macOS does with words spoken in the instant of the stop is not checked. A send or a second click on the mic in the moment between a start and macOS's "did start" does not stop it. Return while a phrase is still composing belongs to the input method and sends nothing. In a web editor the phrase being spoken at the stop is left to macOS.
 
 ## The mic and the target rule
 
@@ -36,7 +46,8 @@ The automation start form and Open Quickly close when another window or app take
 Dictation and input methods leave the last phrase as marked text, which is in the field and not yet in its binding.
 
 - `ComposedText.commit()` before a submit turns it into text, and our `NSTextView` wrappers write their binding at once.
-- It does not reach a SwiftUI `TextEditor` from inside a button's or shortcut's action: SwiftUI writes nothing to the binding and puts the old text back, and a `didChangeText()` or a posted `NSText.didChangeNotification` does not help. `ComposedText.commit(then:)` runs the commit on the next main-loop turn, which works. Every submit that reads a plain `TextEditor` goes through it, button and shortcut alike, and so do **Done** and the tab picker over the **Notes** tab; a new one must too, with its checks and its read of the text inside the closure. A second press before that turn is dropped.
+- `commit()` also ends dictation (see above).
+- `commit()` does not reach a SwiftUI `TextEditor` from inside a button's or shortcut's action: SwiftUI writes nothing to the binding and puts the old text back, and a `didChangeText()` or a posted `NSText.didChangeNotification` does not help. `ComposedText.commit(then:)` runs the commit on the next main-loop turn, which works. Every submit that reads a plain `TextEditor` goes through it, button and shortcut alike, and so do **Done** and the tab picker over the **Notes** tab; a new one must too, with its checks and its read of the text inside the closure. A second press before that turn is dropped.
 - Still lost there: a phrase composing when the view closes some other way (another recording or project is selected, the window closes). The autosave on leaving runs too late for it.
 - An editor that serves more than one draft passes the draft's key (`BoundTextSync.replaces(_:with:draft:)`), so a phrase never moves to another draft with the same text.
 

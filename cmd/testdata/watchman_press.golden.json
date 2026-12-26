@@ -1,0 +1,73 @@
+{
+  "about": "What the Mac sends for each button of a blocked task and what the CLI answers. Go: TestWatchmanPress_ContractWithTheMac; the Mac's tests read the same file. The tests put their own item, target and key in place of these.",
+  "item": 41,
+  "target": 31,
+  "seen": "0123456789abcdef",
+  "note": "Take the next one",
+  "presses": [
+    {
+      "name": "allow",
+      "argv": ["watchman", "guard", "allow", "41", "--seen", "0123456789abcdef", "--json"],
+      "reply": {"ok": true, "settled": false, "moved": false, "told": true, "error": ""}
+    },
+    {
+      "name": "deny",
+      "argv": ["watchman", "guard", "deny", "41", "--seen", "0123456789abcdef", "--json"],
+      "reply": {"ok": true, "settled": false, "moved": false, "told": true, "error": ""}
+    },
+    {
+      "name": "deny with a note",
+      "argv": ["watchman", "guard", "deny", "41", "--note", "Take the next one", "--seen", "0123456789abcdef", "--json"],
+      "reply": {"ok": true, "settled": false, "moved": false, "told": true, "error": ""}
+    },
+    {
+      "name": "retry",
+      "argv": ["watchman", "guard", "retry", "41", "--json"],
+      "reply": {"ok": true, "settled": false, "moved": false, "told": true, "error": ""}
+    },
+    {
+      "name": "done",
+      "argv": ["watchman", "block", "done", "31", "--seen", "0123456789abcdef", "--json"],
+      "reply": {"ok": true, "settled": false, "moved": false, "told": true, "error": ""}
+    },
+    {
+      "name": "done with a note",
+      "argv": ["watchman", "block", "done", "31", "--note", "Take the next one", "--seen", "0123456789abcdef", "--json"],
+      "reply": {"ok": true, "settled": false, "moved": false, "told": true, "error": ""}
+    },
+    {
+      "name": "cant",
+      "argv": ["watchman", "block", "cant", "31", "--note", "Take the next one", "--seen", "0123456789abcdef", "--json"],
+      "reply": {"ok": true, "settled": false, "moved": false, "told": true, "error": ""}
+    },
+    {
+      "name": "unblock",
+      "argv": ["watchman", "block", "unblock", "31", "--seen", "0123456789abcdef", "--json"],
+      "reply": {"ok": true, "settled": false, "moved": false, "told": true, "error": ""}
+    },
+    {
+      "name": "go_on",
+      "argv": ["watchman", "block", "go-on", "31", "--seen", "0123456789abcdef", "--json"],
+      "reply": {"ok": true, "settled": false, "moved": false, "told": true, "error": ""}
+    },
+    {
+      "name": "keep",
+      "argv": ["watchman", "block", "keep", "31", "--seen", "0123456789abcdef", "--json"],
+      "reply": {"ok": true, "settled": false, "moved": false, "told": true, "error": ""}
+    },
+    {
+      "name": "ask",
+      "argv": ["watchman", "block", "ask", "31", "--seen", "0123456789abcdef", "--json"],
+      "reply": {"ok": true, "settled": false, "moved": false, "told": true, "error": ""}
+    },
+    {
+      "name": "send",
+      "argv": ["watchman", "block", "send", "31", "--note", "Take the next one", "--seen", "0123456789abcdef", "--json"],
+      "reply": {"ok": true, "settled": false, "moved": false, "told": true, "error": ""}
+    }
+  ],
+  "replies": {
+    "settled": {"ok": true, "settled": true, "moved": false, "told": false, "error": ""},
+    "moved": {"ok": false, "settled": false, "moved": true, "told": false, "error": ""}
+  }
+}

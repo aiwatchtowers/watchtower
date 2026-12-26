@@ -7,7 +7,9 @@ import WatchtowerCore
 /// The automation key launcher (spec 2026-12-08 §3.2, #2683 T6) as built,
 /// against `docs/design/mockups/automation-start-form/index.html`: the
 /// launcher with `d` typed and with no bindings, the card's Keys row and
-/// the Settings leader row in each state. Sample data only (`acme`).
+/// the Settings leader row in each state, and the Stream Deck section below it
+/// (`docs/design/mockups/stream-deck-answers/settings.png`). Sample data only
+/// (`acme`).
 @MainActor
 enum KeyLauncherShotFixtures {
     static var shots: [DesignShot] {
@@ -27,6 +29,9 @@ enum KeyLauncherShotFixtures {
             },
             DesignShot(name: "automation-leader-setting", size: NSSize(width: 620, height: 400)) {
                 AnyView(leaderRows().detailBackground())
+            },
+            DesignShot(name: "stream-deck-setting", size: NSSize(width: 566, height: 470)) {
+                AnyView(streamDeckRows().detailBackground())
             }
         ]
     }
@@ -87,6 +92,23 @@ enum KeyLauncherShotFixtures {
                 Section("Automations") {
                     AutomationLeaderKeyContent(status: status, recording: false, error: nil,
                                                onRecord: {}, onTurnOff: {})
+                }
+            }
+        }
+        .formStyle(.grouped)
+    }
+
+    /// The Stream Deck section: on, a failed Keychain write and a failed read.
+    private static func streamDeckRows() -> some View {
+        let states: [(isOn: Bool, error: String?)] = [
+            (true, nil),
+            (false, "Could not save the key in the Keychain: User interaction is not allowed."),
+            (true, "Could not read the key from the Keychain. Turn this off and on again.")
+        ]
+        return Form {
+            ForEach(Array(states.enumerated()), id: \.offset) { _, state in
+                Section("Stream Deck") {
+                    StreamDeckContent(isOn: state.isOn, error: state.error) { _ in }
                 }
             }
         }

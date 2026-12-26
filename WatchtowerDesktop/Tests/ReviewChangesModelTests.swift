@@ -104,7 +104,7 @@ final class ReviewScriptedRunner: CLIRunnerProtocol, CLIStreamingRunner, @unchec
             for line in lines { c.yield(Data((line + "\n").utf8)) }
             c.finish()
         }
-        return CLIStreamedRun(output: output, exit: { 0 }, stop: {})
+        return CLIStreamedRun(output: output, exit: { .init(status: 0) }, stop: {})
     }
 
     private func serve(_ args: [String]) async throws -> String {

@@ -276,6 +276,7 @@ Workbench
 - Watchman (features/watchman.md)
 - Watchman finishes the target (features/watchman-finish.md)
 - The session's Watchman view (features/watchman-view.md)
+- Stopped commands and blocked tasks (features/watchman-blocked.md)
 
 Automations & AI
 - Chats (features/ai-chat.md)
@@ -307,6 +308,7 @@ Meetings & calendar
 Apps & integration
 - Slack Full through your workspace's app (features/slack-full.md)
 - iPhone (features/iphone.md)
+- iPhone: first sync (features/iphone-first-sync.md)
 - iPhone: permission prompts and interrupts (features/iphone-agent-prompts.md)
 - iPhone: AI chat (features/iphone-chat.md)
 - iPhone: the workchat (features/iphone-workbench.md)
@@ -318,6 +320,7 @@ Apps & integration
 - iPhone: delete your Relay account (features/iphone-relay-delete.md)
 - Headless host (features/headless-host.md)
 - Menu bar and updates (features/menu-bar-and-updates.md)
+- Stream Deck (features/stream-deck.md)
 - Notifications (features/notifications.md)
 - Claude Code integration (features/claude-code-integration.md)
 

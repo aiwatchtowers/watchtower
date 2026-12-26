@@ -3232,6 +3232,30 @@
           "array"
         ]
       },
+      "blocked": {
+        "additionalProperties": false,
+        "properties": {
+          "step": {
+            "type": "string"
+          },
+          "target_id": {
+            "type": "integer"
+          },
+          "until": {
+            "type": "string"
+          },
+          "who": {
+            "type": "string"
+          },
+          "why": {
+            "type": "string"
+          }
+        },
+        "type": [
+          "null",
+          "object"
+        ]
+      },
       "branch": {
         "type": [
           "null",

@@ -37,13 +37,10 @@ struct ChatComposerTextInput: View {
 
     var body: some View {
         ZStack(alignment: .topLeading) {
-            if text.isEmpty {
-                Text(placeholder)
-                    .foregroundStyle(.placeholder)
-                    .padding(.leading, Self.placeholderLeading)
-                    .padding(.top, Spacing.small)
-                    .allowsHitTesting(false)
-            }
+            EditorPlaceholder(placeholder, isEmpty: text.isEmpty)
+                .foregroundStyle(.placeholder)
+                .padding(.leading, Self.placeholderLeading)
+                .padding(.top, Spacing.small)
             ExpandingTextInput(
                 text: $text,
                 height: $height,

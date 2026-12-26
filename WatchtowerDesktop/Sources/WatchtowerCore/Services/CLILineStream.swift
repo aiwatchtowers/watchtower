@@ -323,9 +323,10 @@ struct SpawnedChild {
         var actions: posix_spawn_file_actions_t?
         posix_spawn_file_actions_init(&actions)
         defer { posix_spawn_file_actions_destroy(&actions) }
-        posix_spawn_file_actions_adddup2(&actions, input.read, 0)
-        posix_spawn_file_actions_adddup2(&actions, output.write, 1)
-        posix_spawn_file_actions_adddup2(&actions, errors.write, 2)
+        for (fd, target) in [(input.read, STDIN_FILENO), (output.write, STDOUT_FILENO), (errors.write, STDERR_FILENO)] {
+            let rc = SpawnStandardStream.add(fd, as: target, to: &actions)
+            guard rc == 0 else { throw SpawnError(code: rc) }
+        }
         posix_spawn_file_actions_addchdir_np(&actions, Constants.processWorkingDirectory().path)
 
         var attr: posix_spawnattr_t?

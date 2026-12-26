@@ -1,3 +1,4 @@
+import ChatUI
 import SwiftUI
 import WatchtowerCore
 
@@ -230,7 +231,7 @@ struct CustomTrackControlsSection: View {
                 Spacer()
                 Button("Cancel") { state.editingInstruction = false }
                     .buttonStyle(.kitQuiet)
-                Button("Save") { Task { await save() } }
+                Button("Save") { ComposedText.commit { Task { await save() } } }
                     .buttonStyle(.kitSecondary)
                     .keyboardShortcut(.defaultAction)
                     .disabled(draft.isEmpty)
@@ -379,7 +380,7 @@ struct WatchTrackSection: View {
                 Spacer()
                 Button("Cancel") { state.editingInstruction = false }
                     .buttonStyle(.kitQuiet)
-                Button("Save") { Task { await save() } }
+                Button("Save") { ComposedText.commit { Task { await save() } } }
                     .buttonStyle(.kitSecondary)
                     .keyboardShortcut(.defaultAction)
                     .disabled(watch.isWorking)

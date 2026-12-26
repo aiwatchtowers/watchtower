@@ -1,5 +1,5 @@
 {
-  "target_id": 4, "met": 1, "total": 2, "merged": 0, "tasks": 1, "running": 1, "rounds_today": 1,
+  "target_id": 4, "met": 1, "total": 2, "merged": 0, "tasks": 9, "running": 1, "rounds_today": 1,
   "decisions": 2, "corrections": 0,
   "items": [
     {
@@ -9,6 +9,71 @@
       "serves": [11, 13],
       "changes": {"pr": 42, "pr_state": "open", "branch": "feature/cache", "additions": 212, "deletions": 38,
                   "commits": ["a41c2f0", "9b0e1d3"]}
+    },
+    {
+      "target_id": 20, "title": "On hold", "stage": "code", "blocked": true, "now": "", "since_change_ns": 3600000000000,
+      "session_id": 0, "rounds": [], "changes": {},
+      "block": {"key": "key-20", "row": 0, "needs_owner": false, "lines": ["You put this task on hold."], "buttons": ["go_on"], "since": "2026-12-10T08:00:00Z"}
+    },
+    {
+      "target_id": 21, "title": "Stopped", "stage": "code", "blocked": true, "now": "", "since_change_ns": 3600000000000,
+      "session_id": 0, "rounds": [], "changes": {},
+      "block": {"key": "key-21", "row": 1, "needs_owner": true, "lines": ["Run this command?"], "buttons": ["allow", "deny"], "note": "The agent did not use it in time.", "item_id": 31, "command": "git send-pack origin trial", "show_command": true, "reason": "Stopped at 08:00: a push that skips the checks", "since": "2026-12-10T08:00:00Z"}
+    },
+    {
+      "target_id": 22, "title": "Which pull request", "stage": "code", "blocked": true, "now": "", "since_change_ns": 3600000000000,
+      "session_id": 0, "rounds": [], "changes": {},
+      "block": {"key": "key-22", "row": 1, "needs_owner": true, "lines": ["The agent did not say which pull request."], "buttons": ["deny"], "prefill": "Name the pull request.", "item_id": 32, "command": "gh pr merge", "reason": "Stopped at 08:00: a change of the main branch or a merge", "since": "2026-12-10T08:00:00Z"}
+    },
+    {
+      "target_id": 23, "title": "Asked", "stage": "code", "blocked": true, "now": "", "since_change_ns": 3600000000000,
+      "session_id": 0, "rounds": [], "changes": {},
+      "block": {"key": "key-23", "row": 2, "needs_owner": true, "lines": ["Which folder should the trial run use?"], "buttons": ["answer"], "ask_id": 41, "since": "2026-12-10T08:00:00Z"}
+    },
+    {
+      "target_id": 24, "title": "Item", "stage": "code", "blocked": true, "now": "", "since_change_ns": 3600000000000,
+      "session_id": 0, "rounds": [], "changes": {},
+      "block": {"key": "key-24", "row": 3, "needs_owner": true, "lines": ["Start the trial run tonight?"], "buttons": ["decide"], "item_id": 33, "since": "2026-12-10T08:00:00Z"}
+    },
+    {
+      "target_id": 25, "title": "Step", "stage": "code", "blocked": true, "now": "", "since_change_ns": 3600000000000,
+      "session_id": 0, "rounds": [], "changes": {},
+      "block": {"key": "key-25", "row": 4, "needs_owner": true, "lines": ["Connect the test share on this Mac."], "buttons": ["done", "cant"], "agent_words": "The share needs your password.", "since": "2026-12-10T08:00:00Z"}
+    },
+    {
+      "target_id": 26, "title": "Waits", "stage": "code", "blocked": true, "now": "", "since_change_ns": 3600000000000,
+      "session_id": 0, "rounds": [], "changes": {},
+      "block": {"key": "key-26", "row": 5, "needs_owner": false, "lines": ["Waits for #25, Step."], "buttons": [], "note": "Goes on by itself.", "on_target": 25, "since": "2026-12-10T08:00:00Z"}
+    },
+    {
+      "target_id": 27, "title": "Nobody said", "stage": "code", "blocked": true, "now": "", "since_change_ns": 3600000000000,
+      "session_id": 0, "rounds": [], "changes": {},
+      "block": {"key": "key-27", "row": 6, "needs_owner": true, "lines": ["The agent did not say what it needs."], "buttons": ["ask", "unblock"], "since": "2026-12-10T08:00:00Z"}
+    },
+    {
+      "target_id": 28, "title": "Wait is over", "stage": "code", "blocked": true, "now": "", "since_change_ns": 3600000000000,
+      "session_id": 0, "rounds": [], "changes": {},
+      "block": {"key": "key-28", "row": 5, "needs_owner": true, "lines": ["Is this still waiting? The vendor answers"], "buttons": ["go_on", "keep"], "since": "2026-12-10T08:00:00Z"}
+    },
+    {
+      "target_id": 29, "title": "Nobody at work", "stage": "code", "blocked": true, "now": "", "since_change_ns": 3600000000000,
+      "session_id": 0, "rounds": [], "changes": {},
+      "block": {"key": "key-29", "row": 0, "needs_owner": false, "lines": ["You put this task on hold."], "buttons": ["start_again"], "start_verb": "go-on", "since": "2026-12-10T08:00:00Z"}
+    },
+    {
+      "target_id": 30, "title": "Not read", "stage": "code", "blocked": true, "now": "", "since_change_ns": 3600000000000,
+      "session_id": 0, "rounds": [], "changes": {},
+      "block": {"key": "key-30", "row": 1, "needs_owner": true, "lines": ["Merge pull request #48?"], "note": "Pull request #48 is not read yet. Watchtower's background service may be off.", "buttons": ["retry", "deny"], "item_id": 34, "command": "gh pr merge 48", "reason": "Stopped at 08:00: a change of the main branch or a merge", "since": "2026-12-10T08:00:00Z"}
+    },
+    {
+      "target_id": 31, "title": "Cannot say", "stage": "code", "blocked": true, "now": "", "since_change_ns": 3600000000000,
+      "session_id": 0, "rounds": [], "changes": {},
+      "block": {"key": "key-31", "row": 6, "needs_owner": true, "lines": ["The agent cannot say what it needs. What should it do?"], "buttons": ["send"], "since": "2026-12-10T08:00:00Z"}
+    },
+    {
+      "target_id": 32, "title": "Answered", "stage": "code", "blocked": true, "now": "", "since_change_ns": 3600000000000,
+      "session_id": 0, "rounds": [], "changes": {},
+      "block": {"key": "key-32", "row": 4, "needs_owner": false, "lines": ["You answered. The agent goes on."], "buttons": [], "since": "2026-12-10T08:00:00Z"}
     }
   ],
   "timeline": [{"at": "2026-12-10T08:00:00Z", "kind": "status", "text": "Cache: Code → Review", "ref": "target:6"}],

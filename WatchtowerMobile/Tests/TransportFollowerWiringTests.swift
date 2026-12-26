@@ -910,11 +910,11 @@ final class Bed {
     }
 
     /// The Mac's heartbeat stamped `updatedAt` in its relay data zone.
-    func publishRelayHeartbeat(updatedAt: Date) async throws {
+    func publishRelayHeartbeat(updatedAt: Date, firstLoad: String? = nil) async throws {
         let beat = HeartbeatPayload(
             updatedAt: updatedAt, appVersion: "1", hubID: hubID, macName: "Acme Mac", flavor: .default,
             lastPublishAt: updatedAt, lastRelayAt: updatedAt, relayBacklog: 0, accounts: [], enabledAt: updatedAt,
-            ownerUser: "", sharing: .none)
+            ownerUser: "", sharing: .none, capabilities: firstLoad.map { HeartbeatCapabilities(firstLoad: $0) })
         try await macSave(try CloudRecordFactory.record(for: beat, modifiedAt: updatedAt), zone: "data/\(mac.deviceID)")
     }
 

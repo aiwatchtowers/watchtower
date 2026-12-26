@@ -32,6 +32,14 @@ type WatchmanTwin interface {
 	// the next session of an armed target, its umbrella's final merge and
 	// "Target #N finished".
 	Drive(ctx context.Context)
+	// ReadGuardPRs reads the pull requests of the owner's stopped merges
+	// that are due, in the background (Wait waits for it).
+	ReadGuardPRs(ctx context.Context)
+	// DeliverLines types the lines the owner's buttons left for the agents.
+	DeliverLines(ctx context.Context)
+	// CheckBlocks ends the blocks of tasks whose reason is gone, asks the
+	// agents about the others and stamps those that need the owner.
+	CheckBlocks(ctx context.Context)
 }
 
 // watchmanStallTick is how often the twin worker checks the armed sessions
@@ -226,11 +234,12 @@ func (d *Daemon) wakeWatchmanRelevance() {
 }
 
 // awaitWatchmanTwinPass waits for the next pass's reason — a Watchman wake
-// or a cycle's nudge — and on each tick meanwhile tries the held lines again
-// and runs the stall watch. A paused sync runs no cycle and an agent that
-// left its prompt wakes nothing, so the tick is all a held line has then.
-// Neither calls the model, so background AI does not gate them. False once
-// ctx ends.
+// or a cycle's nudge — and on each tick meanwhile tries the held lines again,
+// types the lines of the owner's buttons, checks the blocked tasks, runs the
+// stall watch and reads the stopped merges that are due. A paused sync runs no
+// cycle and an agent that left its prompt wakes nothing, so the tick is all a
+// held line has then. None calls the model, so background AI does not gate
+// them. False once ctx ends.
 func (d *Daemon) awaitWatchmanTwinPass(ctx context.Context, tick <-chan time.Time) bool {
 	for {
 		select {
@@ -242,7 +251,10 @@ func (d *Daemon) awaitWatchmanTwinPass(ctx context.Context, tick <-chan time.Tim
 			return true
 		case <-tick:
 			d.watchmanTwin.RetryHeld(ctx)
+			d.watchmanTwin.DeliverLines(ctx)
+			d.watchmanTwin.CheckBlocks(ctx)
 			d.watchmanTwin.CheckStalls(ctx)
+			d.watchmanTwin.ReadGuardPRs(ctx)
 		}
 	}
 }
@@ -274,6 +286,10 @@ func (d *Daemon) phaseWatchmanTwin(ctx context.Context) {
 		d.logger.Printf("watchman twin: queued %d missed wait points", n)
 	}
 	d.watchmanTwin.RetryHeld(ctx)
+	// None calls the model, so background AI does not gate them.
+	d.watchmanTwin.DeliverLines(ctx)
+	d.watchmanTwin.CheckBlocks(ctx)
+	d.watchmanTwin.ReadGuardPRs(ctx)
 	// Deciding is background AI (BGAI-01): while it is paused the items stay
 	// queued, as in Off or Away, and the next allowed pass takes them. The
 	// reader is called directly (not consentNow, whose log state belongs to

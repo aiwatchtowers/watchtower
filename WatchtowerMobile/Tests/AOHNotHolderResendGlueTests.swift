@@ -31,6 +31,16 @@ final class AOHNotHolderResendGlueTests: XCTestCase {
         ((try? session.store.pendingActions()) ?? []).filter { $0.action.kind == .inboxAct }.count
     }
 
+    /// Refuses the queued press `not_holder` and dismisses its row, each step once the Inbox's observation has shown
+    /// the one before: a snapshot with the row still pending, delivered late, would read busy and swallow a Retry.
+    private func refuseNotHolder(_ queued: PendingAction, on session: HubSession, press: Task<Void, Never>) async throws {
+        try await pollBounded({ session.inbox.actions.contains { $0.id == queued.id } }, "the Inbox shows the queued row")
+        session.inbox.transport.settle(actionID: queued.id, notHolder)
+        await press.value
+        _ = try session.store.dismissAction(id: queued.id)
+        try await pollBounded({ !session.inbox.actions.contains { $0.id == queued.id } }, "the Inbox shows the row gone")
+    }
+
     func testARefusalOnTheTowerIsSentToTheHostHoldingTheLease() async throws {
         let fixture = try await workspace()
         fixture.lease(holder: AOHWorkspaceFixture.piHost, lastWriter: AOHWorkspaceFixture.piHost)
@@ -452,12 +462,12 @@ final class AOHNotHolderResendGlueTests: XCTestCase {
         XCTAssertEqual(fixture.env.pressIDsGate(), .skew)
         let tower = fixture.tower
         let request = request
-        let press = Task { await tower.inbox.press { ActRequest(requestID: $0, target: request.target, verb: request.verb, params: request.params) } }
+        let press = Task {
+            _ = await tower.inbox.press { ActRequest(requestID: $0, target: request.target, verb: request.verb, params: request.params) }
+        }
         try await pollBounded({ self.queuedInboxActs(tower) == 1 }, "queued on the tower")
         let queued = try XCTUnwrap(try tower.store.pendingActions().first { $0.action.kind == .inboxAct })
-        tower.inbox.transport.settle(actionID: queued.id, notHolder)
-        _ = await press.value
-        _ = try tower.store.dismissAction(id: queued.id)
+        try await refuseNotHolder(queued, on: tower, press: press)
         try await pollBounded({ self.retry(tower, InboxPress.row(of: request)) != nil }, "the refusal stays with its Retry")
         return (fixture, try XCTUnwrap(InboxPress.request(of: queued)?.pressID))
     }
@@ -777,15 +787,13 @@ final class AOHNotHolderResendGlueTests: XCTestCase {
             session.inbox.resendNotHolder = { _, _ in false }
             let request = request
             let press = Task {
-                await session.inbox.press {
+                _ = await session.inbox.press {
                     ActRequest(requestID: $0, pressID: pressID, target: request.target, verb: request.verb, params: request.params)
                 }
             }
             try await pollBounded({ self.queuedInboxActs(session) == 1 }, "queued on \(session.hubID)")
             let queued = try XCTUnwrap(try session.store.pendingActions().first { $0.action.kind == .inboxAct })
-            session.inbox.transport.settle(actionID: queued.id, notHolder)
-            _ = await press.value
-            _ = try session.store.dismissAction(id: queued.id)
+            try await refuseNotHolder(queued, on: session, press: press)
             try await pollBounded({ self.retry(session, row) != nil }, "\(session.hubID) keeps its refusal with Retry")
         }
 

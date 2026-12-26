@@ -162,12 +162,11 @@ struct PromoteSubItemSheet: View {
     /// floating "Refine with AI" button at the bottom-right.
     private var textFieldWithAI: some View {
         ZStack(alignment: .topLeading) {
-            if text.isEmpty {
+            EditorPlaceholder(isEmpty: text.isEmpty) {
                 Text("Sub-target text — paste a goal or write your own…")
                     .foregroundStyle(.tertiary)
                     .padding(.horizontal, 10)
                     .padding(.vertical, 10)
-                    .allowsHitTesting(false)
             }
             TextEditor(text: $text)
                 .font(.body)
@@ -205,12 +204,11 @@ struct PromoteSubItemSheet: View {
     private var intentSection: some View {
         DisclosureGroup(isExpanded: $showIntent) {
             ZStack(alignment: .topLeading) {
-                if intent.isEmpty {
+                EditorPlaceholder(isEmpty: intent.isEmpty) {
                     Text("Why does this matter?")
                         .foregroundStyle(.tertiary)
                         .padding(.horizontal, 10)
                         .padding(.vertical, 10)
-                        .allowsHitTesting(false)
                 }
                 TextEditor(text: $intent)
                     .font(.body)

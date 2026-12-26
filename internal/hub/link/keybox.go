@@ -25,7 +25,7 @@ import (
 // refusal and no keys. ErrNoRequest when nothing waits (it was refused,
 // unlinked or swept first).
 func (c *Center) Confirm(device, code string, ok bool) error {
-	_, err := c.ConfirmRequest(device, code, "", ok)
+	_, err := c.ConfirmRequest(device, code, "", ok, nil)
 	return err
 }
 
@@ -33,7 +33,7 @@ func (c *Center) Confirm(device, code string, ok bool) error {
 // phone (a refusal, an expired or used code and a repeat of a confirm that
 // already linked it report false).
 func (c *Center) ConfirmLinked(device, code string, ok bool) (linked bool, err error) {
-	return c.ConfirmRequest(device, code, "", ok)
+	return c.ConfirmRequest(device, code, "", ok, nil)
 }
 
 // ConfirmRequest is Confirm bound to the request the owner was shown:
@@ -43,7 +43,17 @@ func (c *Center) ConfirmLinked(device, code string, ok bool) (linked bool, err e
 // in the same transaction that links or refuses. Without it a no refuses
 // whichever request waits, as Confirm does. linked reports whether this
 // answer linked the phone (ConfirmLinked).
-func (c *Center) ConfirmRequest(device, code, requestID string, ok bool) (linked bool, err error) {
+//
+// grants, when set, is what the owner chose for the phone before Link
+// (#3547), saved in the transaction that links it: a failed write links
+// nothing, and an answer that links nothing saves nothing. A choice that
+// lets the phone start sessions but not type is ErrStartNeedsTyping, and
+// the request waits. nil keeps the grants a re-linked phone has. A later
+// Allow, or the phone's own withdrawal of a request, wins over the choice.
+func (c *Center) ConfirmRequest(device, code, requestID string, ok bool, grants *PhoneGrants) (linked bool, err error) {
+	if ok && grants != nil && grants.StartSessions && !grants.Typing {
+		return false, ErrStartNeedsTyping
+	}
 	c.mu.Lock()
 	defer c.unlock()
 	now := c.now()
@@ -52,6 +62,8 @@ func (c *Center) ConfirmRequest(device, code, requestID string, ok bool) (linked
 		reason  string
 		others  []pendingDevice
 		asks    bool
+		// typingTaken: the owner's choice ended a grant to type.
+		typingTaken bool
 	)
 	err = c.st.WithTx(context.Background(), func(tx *sql.Tx) error {
 		p, found, err := pendingTx(tx, device)
@@ -104,7 +116,12 @@ func (c *Center) ConfirmRequest(device, code, requestID string, ok bool) (linked
 			return err
 		}
 		linked = true
-		if err := tx.QueryRow(`SELECT typing_requested AND NOT typing_allowed FROM devices WHERE device_id = ? COLLATE NOCASE`,
+		if grants != nil {
+			// The owner has decided on typing: a request asks nothing.
+			if typingTaken, err = saveGrantsTx(tx, p.deviceID, *grants, now); err != nil {
+				return err
+			}
+		} else if err := tx.QueryRow(`SELECT typing_requested AND NOT typing_allowed FROM devices WHERE device_id = ? COLLATE NOCASE`,
 			p.deviceID).Scan(&asks); err != nil {
 			return err
 		}
@@ -136,6 +153,9 @@ func (c *Center) ConfirmRequest(device, code, requestID string, ok bool) (linked
 		c.emit(PairEvent{Kind: EventLinked, DeviceID: request.deviceID, Name: request.name, Nonce: request.linkNonce})
 		if asks {
 			c.typingAsks = append(c.typingAsks, TypingAsk{DeviceID: strings.ToUpper(request.deviceID), Name: displayName(request.name)})
+		}
+		if typingTaken {
+			c.revoked = append(c.revoked, strings.ToUpper(request.deviceID))
 		}
 		for _, o := range others {
 			c.emit(PairEvent{Kind: EventRefused, DeviceID: o.deviceID, Name: o.name, Reason: wire.RefusedUsedCode,

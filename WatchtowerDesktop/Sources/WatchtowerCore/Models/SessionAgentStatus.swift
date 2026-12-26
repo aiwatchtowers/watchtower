@@ -84,7 +84,7 @@ package struct SessionAgentStateRow: Decodable, FetchableRecord, Equatable, Send
     /// 2026-11-18 §6.6); 0 for a database without them.
     package var promptMessages: Int
     /// A pending `permission_requests` row of a call that may be drawing a
-    /// dialog of its own in the terminal (migration 00255, #3700): lines
+    /// dialog of its own in the terminal (migration 00267, #3700): lines
     /// wait from the call's start, before the state says approval. False for
     /// a database without the column.
     package var terminalDialog: Bool

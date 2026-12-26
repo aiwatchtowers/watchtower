@@ -93,7 +93,7 @@ func (h *hubRuntime) newSwitcher(ac actions.Config) error {
 func (h *hubRuntime) switcherConfig(ac actions.Config) switcher.Config {
 	c := switcher.Config{
 		Store: h.st, Keys: h.kr, CloudKit: h.ck, Relay: h.rel, Actions: ac, KeyboxesAll: h.center.KeyboxesAll,
-		Clock: h.sup.o.Clock, OnSwitched: h.switchedTo,
+		Clock: h.sup.o.Clock, OnSwitched: h.switchedTo, OnKept: h.refreshCopy,
 	}
 	if h.acct != nil {
 		c.Paying = h.payingByDevice

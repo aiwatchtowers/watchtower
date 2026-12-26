@@ -59,7 +59,7 @@ LINEAR_ID   ?= $(WATCHTOWER_LINEAR_CLIENT_ID)
 JIRA_SECRET ?= $(WATCHTOWER_JIRA_CLIENT_SECRET)
 LDFLAGS     := -ldflags "-X watchtower/cmd.Version=$(VERSION) -X watchtower/cmd.Commit=$(COMMIT) -X watchtower/cmd.BuildDate=$(BUILD_DATE) -X watchtower/cmd.BuildFlavor=$(BUILD_FLAVOR) -X watchtower/internal/auth.DefaultClientID=$(OAUTH_ID) -X watchtower/internal/auth.DefaultClientSecret=$(OAUTH_SECRET) -X watchtower/internal/auth.RetiredSharedClientID=$(RETIRED_SLACK_CLIENT_ID) -X watchtower/internal/calendar.DefaultGoogleClientID=$(GOOGLE_ID) -X watchtower/internal/calendar.DefaultGoogleClientSecret=$(GOOGLE_SECRET) -X watchtower/internal/jira.DefaultJiraClientID=$(JIRA_ID) -X watchtower/internal/jira.DefaultJiraClientSecret=$(JIRA_SECRET) -X watchtower/internal/linear.DefaultLinearClientID=$(LINEAR_ID) -X watchtower/internal/hub/identity.KeychainBuildFlag=false"
 
-.PHONY: golangci-version-check build bridge-build test test-verbose test-cover cover-packages test-race race-packages test-codeindex-full lint lint-diff lint-swift lint-all install clean app app-dev dmg app-swap app-install test-swift test-swift-strict-pool kit-test chattext-test chat-test interface-test gen-interface gen-interface-check e2e-vectors test-scripts hooks leak-check periphery periphery-check periphery-baseline release-check editor-bridge-check mobile-gen mobile-dd-check mobile-build mobile-test mobile-run mobile-shots desktop-shots design-gallery mobile-archive mobile-appstore asc-key-check mobile-testflight mobile-testflight-upload testflight cloudkit-check cloudkit-subscriptions-deployed relay-go relay-proto relay-interop relay-interop-kit relay-interop-kit-hub hub-smoke hub-staging
+.PHONY: golangci-version-check build bridge-build test test-verbose test-cover cover-packages test-race race-packages test-codeindex-full lint lint-diff lint-swift lint-all install clean app app-dev dmg app-swap app-install test-swift test-swift-strict-pool kit-test chattext-test chat-test interface-test gen-interface gen-interface-check e2e-vectors test-scripts hooks leak-check periphery periphery-check periphery-baseline release-check editor-bridge-check mobile-gen mobile-dd-check mobile-build mobile-test mobile-run mobile-shots desktop-shots design-gallery mobile-archive mobile-appstore asc-key-check mobile-testflight mobile-testflight-upload testflight cloudkit-check cloudkit-subscriptions-deployed relay-go relay-proto relay-interop relay-interop-kit relay-interop-kit-hub hub-smoke hub-staging deck-plugin deck-test
 
 build:
 	go build $(LDFLAGS) -o $(BINARY_NAME) .
@@ -304,6 +304,7 @@ SHOTS_DIR ?= build/mobile-shots
 # SHOTS_ONLY=session-close only the phone session close frames (session-close-*, #2831).
 # SHOTS_ONLY=aoh-phase1 only the always-on host Phase 1 mockups (aoh-phone-*, board #2903).
 # SHOTS_ONLY=notifications only Settings → Notifications in its four states (notifications-*, the notifications mockup's iPhone frames).
+# SHOTS_ONLY=first-sync only the first sync's screen and the Inbox strip (first-sync-*, #3549).
 SHOTS_ONLY ?=
 mobile-shots: mobile-dd-check
 	xcrun simctl boot "$(SIM)" 2>/dev/null || true
@@ -311,7 +312,7 @@ mobile-shots: mobile-dd-check
 	mkdir -p "$(SHOTS_DIR)"
 	TEST_RUNNER_WATCHTOWER_SHOTS_ONLY="$(SHOTS_ONLY)" TEST_RUNNER_WATCHTOWER_SHOTS_DIR="$(abspath $(SHOTS_DIR))" $(LOW_PRIO) xcodebuild test -project $(MOBILE_PROJ) \
 		-scheme WatchtowerMobile -destination '$(MOBILE_DEST)' CODE_SIGNING_ALLOWED=NO $(MOBILE_XCB) \
-		-only-testing:WatchtowerMobileTests/ScreenshotTourTests$(if $(filter relay-phase5,$(SHOTS_ONLY)),/testTheRelayPhase5Shots,$(if $(filter chat,$(SHOTS_ONLY)),/testTheChatShots,$(if $(filter inbox,$(SHOTS_ONLY)),/testTheInboxShots,$(if $(filter inbox-approval,$(SHOTS_ONLY)),/testTheInboxApprovalMockShots,$(if $(filter spec-review,$(SHOTS_ONLY)),/testTheSpecReviewShots,$(if $(filter workchat-agents,$(SHOTS_ONLY)),/testTheWorkchatAgentsShots,$(if $(filter watchman,$(SHOTS_ONLY)),/testTheWatchmanShots,$(if $(filter watchman-mode,$(SHOTS_ONLY)),/testTheWatchmanModeShots,$(if $(filter review-questions,$(SHOTS_ONLY)),/testTheReviewQuestionsShots,$(if $(filter usage,$(SHOTS_ONLY)),/testTheUsageShots,$(if $(filter session-close,$(SHOTS_ONLY)),/testTheSessionCloseShots,$(if $(filter aoh-phase1,$(SHOTS_ONLY)),/testTheAOHPhase1MockShots,$(if $(filter notifications,$(SHOTS_ONLY)),/testTheNotificationsShots,$(if $(filter start-form,$(SHOTS_ONLY)),/testTheStartFormShots,$(if $(SHOTS_ONLY),/testTheRelayPhase4Shots)))))))))))))))
+		-only-testing:WatchtowerMobileTests/ScreenshotTourTests$(if $(filter relay-phase5,$(SHOTS_ONLY)),/testTheRelayPhase5Shots,$(if $(filter chat,$(SHOTS_ONLY)),/testTheChatShots,$(if $(filter inbox,$(SHOTS_ONLY)),/testTheInboxShots,$(if $(filter inbox-approval,$(SHOTS_ONLY)),/testTheInboxApprovalMockShots,$(if $(filter spec-review,$(SHOTS_ONLY)),/testTheSpecReviewShots,$(if $(filter workchat-agents,$(SHOTS_ONLY)),/testTheWorkchatAgentsShots,$(if $(filter watchman,$(SHOTS_ONLY)),/testTheWatchmanShots,$(if $(filter watchman-mode,$(SHOTS_ONLY)),/testTheWatchmanModeShots,$(if $(filter review-questions,$(SHOTS_ONLY)),/testTheReviewQuestionsShots,$(if $(filter usage,$(SHOTS_ONLY)),/testTheUsageShots,$(if $(filter session-close,$(SHOTS_ONLY)),/testTheSessionCloseShots,$(if $(filter aoh-phase1,$(SHOTS_ONLY)),/testTheAOHPhase1MockShots,$(if $(filter notifications,$(SHOTS_ONLY)),/testTheNotificationsShots,$(if $(filter start-form,$(SHOTS_ONLY)),/testTheStartFormShots,$(if $(filter first-sync,$(SHOTS_ONLY)),/testTheFirstSyncShots,$(if $(SHOTS_ONLY),/testTheRelayPhase4Shots))))))))))))))))
 
 # The Desktop style guide's shots (WatchtowerDesktop/Tests/DesignShots, #719):
 # every DesignShotCatalog entry in light and dark mode as PNGs, written to
@@ -524,6 +525,14 @@ test-scripts:
 	echo "==> bash -n scripts/ci-runner/trim-ci-caches.sh"; \
 	bash -n scripts/ci-runner/trim-ci-caches.sh || rc=1; \
 	exit $$rc
+
+# The Stream Deck plugin (streamdeck/): its Node tests, and the installable
+# build/Watchtower.streamDeckPlugin (opening it installs it).
+deck-test:
+	$(LOW_PRIO) node --test streamdeck/test/*.test.js
+
+deck-plugin:
+	python3 streamdeck/build.py
 
 # Copies the hosted relay's Go client + proto into internal/hub/transport/relay,
 # pinned to REF (default: the commit in that dir's VERSION). Refuses a dirty or

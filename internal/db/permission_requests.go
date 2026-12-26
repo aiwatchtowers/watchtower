@@ -16,6 +16,11 @@ const (
 	PermissionExpired       = "expired"
 )
 
+// PermissionByOwnersPass is decided_by of a prompt the owner's yes to the guard
+// hook's stop answered (AnswerPromptByOwnersPass): no answer given at a prompt,
+// so nothing learns from it.
+const PermissionByOwnersPass = "owner_pass"
+
 // ErrPermissionRequestNotFound is GetPermissionRequest's answer for an unknown id.
 var ErrPermissionRequestNotFound = errors.New("permission request not found")
 
@@ -37,7 +42,7 @@ type PermissionRequest struct {
 	// TerminalCallID is the tool_use_id of a call whose dialog only the
 	// terminal can answer (terminal_dialogs.go); "" = an ordinary prompt.
 	TerminalCallID string
-	DecidedBy      sql.NullString // the phone's name, "Mac" for the Desktop's Workchat card, "watchman" for the twin; NULL otherwise
+	DecidedBy      sql.NullString // the phone's name, "Mac" for the Desktop's Workchat card, "watchman" for the twin, PermissionByOwnersPass; NULL otherwise
 }
 
 // OpenPermissionRequest records the session's agent state `approval` at time at
@@ -59,12 +64,7 @@ func (db *DB) OpenPermissionRequest(sessionRowID, workbenchID int64, sessionID s
 		return 0, fmt.Errorf("opening permission request: %w", err)
 	}
 	defer func() { _ = tx.Rollback() }()
-	if _, err := tx.Exec(`UPDATE permission_requests SET status = ?, decided_at = ?
-		WHERE terminal_session_id = ? AND status = ? AND terminal_call_id = ''`,
-		PermissionAnsweredOnMac, stamp, sessionRowID, PermissionPending); err != nil {
-		return 0, fmt.Errorf("closing older permission requests of session %d: %w", sessionRowID, err)
-	}
-	if err := bumpApprovalOverDialog(tx, sessionRowID, stamp); err != nil {
+	if err := closeOlderPrompts(tx, sessionRowID, stamp); err != nil {
 		return 0, err
 	}
 	res, err := tx.Exec(`INSERT INTO permission_requests
@@ -82,6 +82,19 @@ func (db *DB) OpenPermissionRequest(sessionRowID, workbenchID int64, sessionID s
 		return 0, fmt.Errorf("committing permission request: %w", err)
 	}
 	return id, nil
+}
+
+// closeOlderPrompts closes the session's pending ordinary prompts for a newer
+// one, waiting or answered at once by a pass. An open terminal dialog stays,
+// and the approval's stamp then moves to stamp: the state does not change, but
+// the prompt the Workchat shows does.
+func closeOlderPrompts(tx *sql.Tx, sessionRowID int64, stamp string) error {
+	if _, err := tx.Exec(`UPDATE permission_requests SET status = ?, decided_at = ?
+		WHERE terminal_session_id = ? AND status = ? AND terminal_call_id = ''`,
+		PermissionAnsweredOnMac, stamp, sessionRowID, PermissionPending); err != nil {
+		return fmt.Errorf("closing older permission requests of session %d: %w", sessionRowID, err)
+	}
+	return bumpApprovalOverDialog(tx, sessionRowID, stamp)
 }
 
 // GetPermissionRequest reads one request; read-only. A created_at that is

@@ -18,7 +18,7 @@ struct NotificationsSettingsView: View {
         let screen = NotificationsSettingsScreen(
             model: center.model, workAlerts: env.deviceSettings.workAlerts, anyShared: env.anyHubShared,
             lastEdited: center.lastEdited,
-            hubDataArrived: snapshot.heartbeat != nil,
+            olderHub: snapshot.heartbeat != nil && snapshot.heartbeat?.capabilities?.firstLoadOn != true,
             host: TowerHost(snapshot.heartbeat, device: snapshot.grant(for: env.linkedDevice?.deviceID)?.deviceID))
         ScrollView {
             VStack(alignment: .leading, spacing: 0) {
@@ -110,7 +110,7 @@ struct NotificationsSettingsScreen: Equatable {
     /// The "By kind" card has rows to draw: hidden while there is no record (an older hub publishes none).
     var showsKinds: Bool { !categories.isEmpty }
 
-    /// `hubDataArrived` is whether this hub's data has reached the replica (its heartbeat is there): only then does a
+    /// `olderHub` is a hub whose heartbeat is in the replica without the `first_load` capability: only then does a
     /// missing record mean an older hub. `host` words that update line; `locale` the quiet hours' times.
     @MainActor
     init(
@@ -118,7 +118,7 @@ struct NotificationsSettingsScreen: Equatable {
         workAlerts: Bool,
         anyShared: Bool,
         lastEdited: String?,
-        hubDataArrived: Bool = false,
+        olderHub: Bool = false,
         host: TowerHost = .mac,
         locale: Locale = .current
     ) {
@@ -141,8 +141,9 @@ struct NotificationsSettingsScreen: Equatable {
             value: model.shown == nil ? nil : model.phoneModeTitle, enabled: editable,
             error: error(NotificationsSettingsRowID.sendTo))
         // A hub that predates the module publishes no record: nothing here changes until the Mac is updated. An empty
-        // replica (a fresh pairing, a wipe) has no record either, but no heartbeat yet: it keeps the usual footer.
-        sharedFooter = model.recordMissing && hubDataArrived ? ChatText.updateTitle(host) : model.sharedFooter
+        // replica (a fresh pairing, a wipe) has no record either, but no heartbeat yet, and a new hub's first load may
+        // not have brought it yet: both keep the usual footer.
+        sharedFooter = model.recordMissing && olderHub ? ChatText.updateTitle(host) : model.sharedFooter
         // A category with no kind the iPhone can get has nothing to switch here.
         let phoneCategories = Set(model.shown?.kinds.filter(\.phoneCapable).map(\.category) ?? [])
         categories = model.categoryRows.filter { phoneCategories.contains($0.id) }.map {

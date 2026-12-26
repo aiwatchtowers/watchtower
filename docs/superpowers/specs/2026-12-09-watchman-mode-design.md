@@ -63,7 +63,7 @@ CREATE TABLE watchman_goals (
   judge_due_at   TEXT,                       -- set by a trigger (§5); NULL = nothing to judge
   judge_failures INTEGER NOT NULL DEFAULT 0, -- reset to 0 by a successful run
   judge_runs_day TEXT,                       -- local date of the counter below
-  judge_runs     INTEGER NOT NULL DEFAULT 0, -- runs on judge_runs_day; cap 12 a day per goal
+  judge_runs     INTEGER NOT NULL DEFAULT 0, -- runs on judge_runs_day; a count only, no cap
   judged_at      TEXT,
   reached_at     TEXT                        -- set by goal reached (§5), cleared by any owner write of the goal
 );
@@ -260,10 +260,9 @@ has an armed session; a run clears `judge_due_at` in the same transaction as its
 verdicts. The due time is in the database, so a restart loses nothing; no new
 `watchman_items` kind (no CHECK rebuild).
 
-**Judge.** One LLM call (the twin's tier and provider routing) per run, at most
-12 runs per goal per day (`judge_runs`): over the cap the run waits for the next
-day and the panel says "Judging paused until tomorrow"; a criteria edit by the
-owner still runs once over the cap. Cost goes to the LLM ledger (below), so the
+**Judge.** One LLM call (the twin's tier and provider routing) per run, with
+no daily limit (the owner removed the cap of 12 on 2026-12-25; `judge_runs` only
+counts). Cost goes to the LLM ledger (below), so the
 owner sees it next to the twin's own. One run with
 the goal, the criteria, the merged commits and diffs stat, test results from
 the gate logs, review verdicts and the session report. Output per criterion:
@@ -385,7 +384,7 @@ New inventory entries (docs/inventory/watchman.md), each with its guard test:
 | Evidence refs are checked | `TestJudge_MissingEvidenceStaysOpen` |
 | `arm` without a goal is refused; a legacy goal-less session keeps the phase 2 look, no decision lines, no judge; Goal and criteria… gives it a goal | `TestWatchmanArm_RefusedWithoutGoal`, `TestDecisionLine_SkippedWithoutGoal`, `TestHandOver_GoalForArmedGoallessSession`, `WorkbenchSessionStripTests.testLegacyGoallessKeepsPhase2Pane` |
 | `reached_at` set by goal reached, cleared by an owner write | `TestGoalReached_SetsReachedAt`, `TestGoalSet_ClearsReachedAt` |
-| Judge cap 12 a day; a success resets failures | `TestJudge_DailyCap`, `TestJudge_SuccessResetsFailures` |
+| No daily cap on judging; a success resets failures | `TestJudge_NoDailyCap`, `TestJudge_SuccessResetsFailures` |
 | Judge failure writes nothing, third shows the banner | `TestJudge_FailureWritesNothing`, `TestJudge_ThirdFailureFlags` |
 | Restart recovery re-queues judging | `TestJudge_DaemonStartRequeuesStaleGoals` |
 | Goal reached per `auto_merge` (off with open converged PR, umbrella, all); dismissed tasks count, blocked keep it open | `TestGoalReached_AutoMergeOff`, `TestGoalReached_Umbrella`, `TestGoalReached_All`, `TestGoalReached_DismissedCountsBlockedHolds` |

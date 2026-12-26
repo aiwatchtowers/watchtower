@@ -56,16 +56,10 @@ type Goal struct {
 	JudgedAt      *time.Time  `json:"judged_at"`
 	ReachedAt     *time.Time  `json:"reached_at"`
 	JudgeFailures int         `json:"judge_failures"`
-	JudgeRuns     int         `json:"judge_runs"`
-	// JudgePaused: a run is due and today's runs are used up ("Judging paused
-	// until tomorrow").
-	JudgePaused bool `json:"judge_paused"`
+	JudgeRuns     int         `json:"judge_runs"` // a count only: nothing limits the runs
 
 	judgeRunsDay string // the local date JudgeRuns counts
 }
-
-// MaxJudgeRuns is how many judge runs a goal gets on one local day.
-const MaxJudgeRuns = 12
 
 // JudgeDay is now's local date, as judge_runs_day keeps it.
 func JudgeDay(now time.Time) string { return now.Local().Format(time.DateOnly) }
@@ -76,11 +70,6 @@ func (g Goal) JudgeRunsOn(now time.Time) int {
 		return 0
 	}
 	return g.JudgeRuns
-}
-
-// JudgePausedAt is JudgePaused at now.
-func (g Goal) JudgePausedAt(now time.Time) bool {
-	return g.JudgeDueAt != nil && g.ReachedAt == nil && g.JudgeRunsOn(now) >= MaxJudgeRuns
 }
 
 // SetRequest replaces a target's goal and its whole criteria list. Revision
@@ -181,7 +170,6 @@ func readGoal(ctx context.Context, tx *sql.Tx, targetID int64) (Goal, error) {
 		}
 	}
 	g.judgeRunsDay = day.String
-	g.JudgePaused = g.JudgePausedAt(time.Now())
 	rows, err := tx.QueryContext(ctx, `SELECT id, pos, text, verdict, why, evidence, judged_at
 		FROM watchman_criteria WHERE target_id = ? ORDER BY pos`, targetID)
 	if err != nil {
@@ -323,9 +311,8 @@ func setGoal(tx *sql.Tx, r SetRequest, goal string, now time.Time) error {
 		_, err = tx.Exec(`INSERT INTO watchman_goals (target_id, goal, updated_at, updated_by, revision) VALUES (?1, ?2, ?3, ?4,
 				1 + COALESCE((SELECT revision FROM watchman_cleared_goals WHERE target_id = ?1), 0))
 			ON CONFLICT(target_id) DO UPDATE SET goal = excluded.goal, updated_at = excluded.updated_at,
-				updated_by = excluded.updated_by, revision = revision + 1, reached_at = NULL,
-				judge_runs = CASE WHEN ?5 THEN MIN(judge_runs, ?6) ELSE judge_runs END`,
-			r.TargetID, goal, stamp(now), r.By, strings.HasPrefix(r.By, "owner_"), MaxJudgeRuns-1)
+				updated_by = excluded.updated_by, revision = revision + 1, reached_at = NULL`,
+			r.TargetID, goal, stamp(now), r.By)
 	}
 	if err != nil {
 		return fmt.Errorf("setting the goal of target %d: %w", r.TargetID, err)

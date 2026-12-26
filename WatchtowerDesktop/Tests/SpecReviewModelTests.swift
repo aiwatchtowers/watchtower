@@ -526,7 +526,7 @@ final class SpecReviewModelTests: XCTestCase {
         XCTAssertEqual(model.disputes.map(\.item.key), ["bs:2"])
         XCTAssertEqual(model.unanswered.map(\.item.key), ["ck:1"])
         XCTAssertEqual(model.fixes.map(\.item.key), ["ag:1"])
-        await model.pick("bs:2", reviewerRight: true, body: " please add it ")
+        _ = await model.pick("bs:2", reviewerRight: true, body: " please add it ").value
         XCTAssertEqual(model.marks["bs:2"]?.state, .comment)
         XCTAssertEqual(model.marks["bs:2"]?.about, "No undo")
         let sent = await model.send()
@@ -570,7 +570,7 @@ final class SpecReviewModelTests: XCTestCase {
         await model.load()
         XCTAssertTrue(model.disputes.isEmpty)
         XCTAssertEqual(model.unpickedDisputeCount, 1)
-        await model.pick("bs:9", reviewerRight: true)
+        _ = await model.pick("bs:9", reviewerRight: true).value
         let sent = await model.send()
         guard case .delivered = sent else { return XCTFail("sent: \(sent)") }
         let answer = try OwnerAskAnswer.decode(try await storedAnswer())
@@ -581,7 +581,7 @@ final class SpecReviewModelTests: XCTestCase {
         try setLoopRow(end: "settled")
         let model = try await makeModel()
         await model.load()
-        await model.pick("bs:2", reviewerRight: false)
+        _ = await model.pick("bs:2", reviewerRight: false).value
         XCTAssertEqual(model.marks["bs:2"]?.state, .ok)
         _ = await model.approve()
         let answer = try OwnerAskAnswer.decode(try await storedAnswer())
@@ -593,11 +593,11 @@ final class SpecReviewModelTests: XCTestCase {
         try setLoopRow(end: "settled")
         let model = try await makeModel()
         await model.load()
-        let blank = await model.reopen("ag:1", body: "  \n")
+        let blank = await model.reopen("ag:1", body: "  \n").value
         XCTAssertFalse(blank)
         XCTAssertNil(model.marks["ag:1"])
         XCTAssertNotNil(model.lastError)
-        let saved = await model.reopen("ag:1", body: "still says a week")
+        let saved = await model.reopen("ag:1", body: "still says a week").value
         XCTAssertTrue(saved)
         XCTAssertEqual(model.marks["ag:1"]?.state, .comment)
         _ = await model.send()
@@ -618,9 +618,9 @@ final class SpecReviewModelTests: XCTestCase {
         await early.load()
         XCTAssertTrue(early.needsApproveConfirm)
         XCTAssertEqual(early.approveConfirmMessage, "2 disputed findings were never answered — approve anyway?")
-        await early.pick("bs:2", reviewerRight: false)
+        _ = await early.pick("bs:2", reviewerRight: false).value
         XCTAssertEqual(early.approveConfirmMessage, "1 disputed finding was never answered — approve anyway?")
-        await early.pick("ck:1", reviewerRight: true)
+        _ = await early.pick("ck:1", reviewerRight: true).value
         XCTAssertFalse(early.needsApproveConfirm)
     }
 

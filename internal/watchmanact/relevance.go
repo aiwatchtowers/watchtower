@@ -871,8 +871,8 @@ func (t *Twin) checkStart(ctx context.Context, ps *pass, s db.LeafStart, carried
 		log.Printf("watchman relevance: %v", err)
 		return startAgain
 	}
-	if leaf.Status != "in_progress" || hist != s.HistoryID {
-		return t.settledStart(s) // moved on since: nothing to check
+	if leaf.Status != "in_progress" || leaf.Held || hist != s.HistoryID {
+		return t.settledStart(s) // moved on since, or blocked: nothing to check
 	}
 	rel, err := t.d.DB.WatchmanRelevanceFor(s.LeafID)
 	if err != nil {
@@ -1053,7 +1053,10 @@ func (t *Twin) tellSession(ctx context.Context, leaf *db.Target, armed int64, li
 	tg := leaf
 	for depth := 0; tg != nil && depth < maxUmbrellaDepth; depth++ {
 		for _, s := range sessions {
-			if s.TargetID == int64(tg.ID) && t.d.Answerer.DeliverLine(ctx, s.SessionID, line) != askanswer.DeliveryNoSession {
+			if s.TargetID != int64(tg.ID) {
+				continue
+			}
+			if res, _ := t.d.Answerer.DeliverLineUnsure(ctx, s.SessionID, line, nil); res != askanswer.DeliveryNoSession {
 				return
 			}
 		}

@@ -202,6 +202,22 @@ final class RelayAvailabilityTests: XCTestCase {
         XCTAssertNotNil(bed.item("relay.deletePending"))
     }
 
+    /// A key with no account id registers first: the relay's `ACCOUNT_DELETED` to that is still its word on the account.
+    @MainActor
+    func testARegistrationOfADeletedAccountKeepsItsCause() async {
+        let bed = AccountBed()
+        bed.fake.failNext("register", with: .accountDeleted)
+
+        do {
+            _ = try await HostedRelayLinkOps(relay: bed.relay).accountState()
+            XCTFail("expected a refusal")
+        } catch {
+            XCTAssertNotNil(error as? RelayRegistrationFailed, "\(error)")
+            XCTAssertTrue(RelayAccountDeletion.meansDeleted(error), "\(error)")
+        }
+        XCTAssertTrue(bed.ops.contains("register"), "\(bed.ops)")
+    }
+
     /// With a marker and a key, the session is built over that key (the deletion call logs in with it), but no client
     /// registers: not a new session's (a transport's start), nor a retired one's.
     @MainActor

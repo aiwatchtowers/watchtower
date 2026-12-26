@@ -402,7 +402,7 @@ final class MobileSettingsModelTests: XCTestCase {
         await model.load()
         model.linkPhone()
         let sheet = model.pairing
-        sheet?.receive(#"{"event":"sas","device_id":"AAAA0001","name":"Phone A","code":"4827","moves_to_relay":true}"#)
+        sheet?.receive(PairLineFixture.sas(#","moves_to_relay":true"#))
         XCTAssertEqual(sheet?.relayMoveWarning, MobilePairingModel.relayMoveWarning("Work Mac"))
     }
 
@@ -1542,7 +1542,10 @@ final class MobileSettingsModelTests: XCTestCase {
     // MARK: - Source guards
 
     func testEveryUIStringLivesInTheModel() throws {
-        for file in ["Sources/Views/Settings/MobileSettingsView.swift", "Sources/Views/Settings/MobileLinkSheet.swift"] {
+        for file in [
+            "Sources/Views/Settings/MobileSettingsView.swift", "Sources/Views/Settings/MobileLinkSheet.swift",
+            "Sources/Views/Settings/MobilePairingGrantsChoice.swift", "Sources/Views/Settings/MobilePairingResult.swift"
+        ] {
             XCTAssertEqual(try swiftStringLiterals(in: file), [], "\(file) holds a string literal")
         }
     }
@@ -1555,6 +1558,8 @@ final class MobileSettingsModelTests: XCTestCase {
             "Sources/ViewModels/MobileSettingsModel+Indicators.swift",
             "Sources/ViewModels/MobileHubCLI.swift", "Sources/ViewModels/MobilePairingModel.swift",
             "Sources/Views/Settings/MobileSettingsView.swift", "Sources/Views/Settings/MobileLinkSheet.swift",
+            "Sources/ViewModels/PairingGrants.swift", "Sources/Views/Settings/MobilePairingGrantsChoice.swift",
+            "Sources/Views/Settings/MobilePairingResult.swift",
             "Sources/App/AppState+MobileSettings.swift"
         ] {
             for literal in try swiftStringLiterals(in: file, keepSymbols: true) {

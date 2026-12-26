@@ -72,14 +72,17 @@ struct InboxRootScreen: View {
                 ForEach(sections, id: \.self) { section in
                     switch section {
                     case .header:
-                        // The Relay banner below says when Relay does not answer.
-                        TabHeaderRow(now: now, showsFreshness: true, showsOffline: false) {
-                            HStack(spacing: Spacing.regular) {
-                                InboxTuneInlineButton(folderID: InboxTune.buttonFolderID(feed: center.feed, filter: shown))
-                                if let menu, state.showsList {
-                                    InboxFilterPicker(menu: menu, filter: Binding { shown } set: { filter = $0 })
+                        VStack(alignment: .leading, spacing: 0) {
+                            // The Relay banner below says when Relay does not answer.
+                            TabHeaderRow(now: now, showsFreshness: true, showsOffline: false) {
+                                HStack(spacing: Spacing.regular) {
+                                    InboxTuneInlineButton(folderID: InboxTune.buttonFolderID(feed: center.feed, filter: shown))
+                                    if let menu, state.showsList {
+                                        InboxFilterPicker(menu: menu, filter: Binding { shown } set: { filter = $0 })
+                                    }
                                 }
                             }
+                            firstLoadStrip
                         }
                         .padding(.horizontal, Spacing.large)
                     case .nowTop:
@@ -111,6 +114,15 @@ struct InboxRootScreen: View {
                 }
             }
             .padding(.bottom, Spacing.large)
+        }
+    }
+
+    /// The first load behind the tabs (#3549). Not while linking or the first-load screen is up: it says it there.
+    @ViewBuilder
+    private var firstLoadStrip: some View {
+        let session = env.activeSession
+        if linking.phase == .idle, let progress = session.firstLoad {
+            FirstLoadStrip(progress: progress) { linking.showFirstLoad(hubID: session.hubID, macName: inputs.hubName) }
         }
     }
 

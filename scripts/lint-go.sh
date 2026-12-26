@@ -8,7 +8,8 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 # builds without -trimpath, so its archives name this checkout and must not
 # reach the shared cache (#2737), but an empty one recompiles everything,
 # SQLCipher included, on every run (#3432; kept, a lint costs a fifth of the
-# CPU). ~2 GB; go itself trims entries unused for five days, and the directory
+# CPU). Go itself trims only entries unused for five days, so it grows by gigabytes a
+# day (scripts/trim-lint-caches.sh takes those unused for one), and the directory
 # goes with the worktree: session cleanup takes a .build for a cache, any other
 # ignored name for unsaved work that keeps the worktree. Concurrent or interrupted lints are safe in it: go
 # writes an entry under its content hash and checks it when it reads it.

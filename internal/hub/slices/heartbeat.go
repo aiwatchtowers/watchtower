@@ -55,6 +55,9 @@ type HeartbeatFacts struct {
 	// restamps the heartbeat at once, so the phone learns of a stuck kind
 	// with the next full diff, not the next 15 min stamp (#1873).
 	StuckSince func() (time.Time, bool)
+	// FirstLoad: the hub sends the first-load hint with the heartbeat's copy
+	// (#3549); false carries no capability.
+	FirstLoad  bool
 	Recordings func() bool
 	// Chat says whether the AI chat is on and, when off, why (wire.ChatOff*);
 	// nil carries no chat capability.
@@ -167,6 +170,9 @@ func (h *heartbeatSource) Items(ctx context.Context) ([]Item, error) {
 		} else {
 			caps.Inbox, caps.InboxReason = wire.InboxPolicyOff, wire.InboxOffPolicy
 		}
+	}
+	if h.f.FirstLoad {
+		caps.FirstLoad = wire.FirstLoadOn
 	}
 	var stuck time.Time
 	if h.f.StuckSince != nil {

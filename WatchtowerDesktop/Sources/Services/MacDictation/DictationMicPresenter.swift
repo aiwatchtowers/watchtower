@@ -75,9 +75,14 @@ final class DictationMicPresenter: NSObject {
         controller.start()
     }
 
-    /// Every click on the mic comes here. The start goes to the key window,
-    /// so the popover gives the keyboard back first.
+    /// Every click on the mic comes here. While macOS listens it stops that: a
+    /// second start would be refused and later end the running dictation. The
+    /// start goes to the key window, so the popover gives the keyboard back first.
     private func micClicked() {
+        guard !controller.dictation.isListening() else {
+            repeats.reset()
+            return controller.dictation.stop()
+        }
         closeOffPopover()
         controller.startInTarget()
         guard let target = controller.target,

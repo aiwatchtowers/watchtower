@@ -1,4 +1,5 @@
 import AppKit
+@testable import ChatUI
 import SwiftUI
 import XCTest
 @testable import WatchtowerDesktop
@@ -54,6 +55,30 @@ final class CommentTextEditorHostedTests: XCTestCase {
                                        timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
                                        context: nil, characters: character, charactersIgnoringModifiers: character,
                                        isARepeat: false, keyCode: 0))
+    }
+
+    /// ⌘↩ takes the text, so macOS stops listening first; the microphone is never on here.
+    func testCommandReturnEndsDictation() throws {
+        let session = DictationSession.shared
+        let saved = session.sendStop
+        var stops = 0
+        session.sendStop = {
+            stops += 1
+            return true
+        }
+        defer {
+            NotificationCenter.default.post(name: DictationSession.didEnd, object: nil)
+            session.sendStop = saved
+        }
+        var stopsAtSubmit: Int?
+        let (window, hosting) = host(AnyView(CommentTextEditor(text: .constant("Hello")) { stopsAtSubmit = stops }))
+        defer { window.close() }
+        let text = try XCTUnwrap(textView(in: hosting))
+        window.makeFirstResponder(text)
+        NotificationCenter.default.post(name: DictationSession.didStart, object: nil)
+        XCTAssertTrue(text.performKeyEquivalent(with: try commandReturn(window)))
+        XCTAssertEqual(stopsAtSubmit, 1)
+        XCTAssertFalse(session.isListening)
     }
 
     /// The strip on the right, kept for the dictation mic, looks like part

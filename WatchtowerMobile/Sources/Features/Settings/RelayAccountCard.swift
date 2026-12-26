@@ -5,6 +5,7 @@ import SwiftUI
 /// (`showsSubscription`) and says when the owner left it (`RelayAccountDeletion.cardScreenLeft`).
 struct RelayAccountCard: View {
     @Environment(AppEnvironment.self) private var env
+    @Environment(LinkingViewModel.self) private var linking
     @Environment(\.openURL) private var openURL
     /// Welcome's card: shown only while the phone holds a relay key or a deletion is not idle (`WelcomeView.relayCard`).
     let onboarding: Bool
@@ -21,6 +22,8 @@ struct RelayAccountCard: View {
     @State private var subscription = StoreKitSubscription.unknown
     /// The card is on screen: a Deleted state that arrives meanwhile is seen.
     @State private var visible = false
+    /// The towers row was pressed: the slots screen (#3548).
+    @State private var showsTowers = false
 
     private var card: RelayCardModel? {
         if let override { return override }
@@ -42,7 +45,15 @@ struct RelayAccountCard: View {
 
     var body: some View {
         if let card {
-            RelayCardView(card: card, act: act)
+            RelayCardView(
+                card: card,
+                managesTowers: (override != nil || MacsView.offersRemoval(backend: env.backend)) && !linking.isBusy,
+                act: act
+            )
+                .sheet(isPresented: $showsTowers, onDismiss: towersClosed) {
+                    RelaySlotsView(onRemoved: refreshAccount) { showsTowers = false }
+                        .task { await linking.manageAccountSlots() }
+                }
                 .confirmationDialog(
                     RelayAccountDeletionCopy.title,
                     isPresented: Binding(get: { confirmingDeletion != nil }, set: { if !$0 { confirmingDeletion = nil } }),
@@ -92,8 +103,23 @@ struct RelayAccountCard: View {
                 guard let deletion = env.relayDeletion else { return }
                 Task { confirmingDeletion = await RelaySubscriptionPress.confirmation(deletion) }
             },
-            manage: manageSubscription
+            manage: manageSubscription,
+            manageTowers: openTowers
         )
+    }
+
+    private func openTowers() {
+        showsTowers = true
+    }
+
+    private func towersClosed() {
+        linking.closeSlots()
+        Task { await refreshAccount() }
+    }
+
+    /// The card's count follows the slots.
+    private func refreshAccount() async {
+        await env.relayAccount?.refresh()
     }
 
     /// Apple's subscriptions sheet; Apple's page when it cannot show.

@@ -378,6 +378,8 @@ struct WatchtowerApp: App {
                 )
             }
         }
+        // Likewise the survivor alone answers a press on the owner's Stream Deck.
+        StreamDeckAnswerReceiver.observe(.live())
     }
 
     private var rootContent: some View {

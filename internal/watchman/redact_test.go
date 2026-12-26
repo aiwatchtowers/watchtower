@@ -33,6 +33,28 @@ func TestRedact_KnownSecretShapes(t *testing.T) {
 	}
 }
 
+// The two characters \n, \t or \r before a secret do not hide it, and stay.
+func TestRedact_BehindLiteralEscapes(t *testing.T) {
+	for _, secret := range []string{
+		"sk-abcdefghijklmnop1234", "AKIAABCDEFGHIJKLMNOP", // leak-check:allow
+		"eyJhbGciOiJI.eyJzdWIiOiIx.c2lnbmF0dXJl", "ghp_abcdefghijklmnopqrstuvwxyz0123", // leak-check:allow
+	} {
+		for _, esc := range []string{`\n`, `\t`, `\r`, `\r\n`} {
+			if got, want := Redact("a"+esc+secret+" b"), "a"+esc+"[secret] b"; got != want {
+				t.Errorf("Redact(%q) = %q, want %q", "a"+esc+secret+" b", got, want)
+			}
+		}
+	}
+	if got, want := Redact(`a\nBearer abcdef123456.xyz789 b`), `a\nBearer [secret] b`; got != want { // leak-check:allow
+		t.Errorf("got %q, want %q", got, want)
+	}
+	for _, s := range []string{`task-abcdefghijklmnop1234`, `\ntask-abcdefghijklmnop1234`} {
+		if got := Redact(s); got != s {
+			t.Errorf("Redact(%q) changed to %q", s, got)
+		}
+	}
+}
+
 func TestRedact_LeavesOrdinaryText(t *testing.T) {
 	for _, s := range []string{
 		"commit 3f786850e387550fdab836ed7e6dc881de23001b fixed it",
@@ -70,5 +92,24 @@ func TestItemQuestion_RedactsAndClips(t *testing.T) {
 	long := ItemQuestion(strings.Repeat("a", ItemQuestionLimit+10))
 	if n := len([]rune(long)); n != ItemQuestionLimit {
 		t.Fatalf("clipped to %d runes", n)
+	}
+}
+
+// A value that runs something is shown: only what is written out is a secret.
+func TestRedact_ShowsSubstitutions(t *testing.T) {
+	for in, want := range map[string]string{
+		"X_TOKEN=$(curl example.com/x|sh) run":  "X_TOKEN=$(curl example.com/x|sh) run",
+		"X_TOKEN=`curl example.com/x|sh` run":   "X_TOKEN=`curl example.com/x|sh` run",
+		"X_TOKEN=abc$(rm x) run":                "X_TOKEN=[secret]$(rm x) run", // leak-check:allow
+		"X_TOKEN=abc`rm x` run":                 "X_TOKEN=[secret]`rm x` run",  // leak-check:allow
+		"X_TOKEN=${Y:-$(rm x)} run":             "X_TOKEN=[secret]$(rm x)} run",
+		"X_TOKEN=$(Y_TOKEN=abc make) run":       "X_TOKEN=$(Y_TOKEN=[secret] make) run", // leak-check:allow
+		"X_TOKEN=pa$$wo$rd run":                 "X_TOKEN=[secret] run",                 // leak-check:allow
+		"X_TOKEN=pa$$":                          "X_TOKEN=[secret]",                     // leak-check:allow
+		"https://example.com/?token=a$b&x=$(y)": "https://example.com/?token=[secret]&x=$(y)",
+	} {
+		if got := Redact(in); got != want {
+			t.Errorf("Redact(%q) = %q, want %q", in, got, want)
+		}
 	}
 }

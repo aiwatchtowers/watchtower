@@ -85,6 +85,8 @@ final class WatchmanJournalViewModel {
         /// Its Undo is under way (the press and the reread after it): the
         /// button is off, so a second click sends nothing.
         var undoing = false
+        /// A stopped command the owner can answer here; nil on every other card.
+        var stop: WatchmanBlockDesk.Card?
     }
 
     /// A one-line decision (sure) or a check nobody ran.
@@ -158,6 +160,8 @@ final class WatchmanJournalViewModel {
                                  _ onHeld: @escaping (SessionLineDelivery.HeldEvent) -> Void) async -> SessionLineDelivery.Delivery
         var startSession: @MainActor (_ item: WatchmanItem, _ line: String) async throws -> Int64
         var open: @MainActor (WorkbenchRoute) -> Void
+        /// Start the agent again on a stop whose session ended: the board's Work on It for its task.
+        var startAgain: @MainActor (_ item: WatchmanItem) async -> String? = { _ in nil }
         /// The courier's (#2732 H1–H3): the launch's reattach of the session host's runs is done
         /// (`SessionLineDelivery.hostRunsSettled`); the phones that may type into sessions now (PROJ-16's grant, by
         /// hub device id); and its line into a live session — never the clipboard, never a new session, and a held
@@ -217,6 +221,8 @@ final class WatchmanJournalViewModel {
         let sureLines: [Line]
         /// Items the owner answered before the twin: lines, never counted.
         let ownerFirst: [Line]
+        /// Stopped commands and what became of them: lines, never counted.
+        let commands: [Line]
         let decidedCount: Int
         let decidedSummary: String
         let checks: [Line]
@@ -230,7 +236,7 @@ final class WatchmanJournalViewModel {
 
     private(set) var phase: Phase = .loading
     private(set) var snapshot = Snapshot(nights: [], deciding: [])
-    /// The night the pane shows; nil = the newest.
+    /// The night the pane shows; nil = the newest with more than commands.
     var selectedNight: Date?
     /// The workbench the journal is narrowed to; nil = all.
     var scope: Int64?
@@ -269,13 +275,30 @@ final class WatchmanJournalViewModel {
     @ObservationIgnored private var undoReads: [Int64: Int] = [:]
     /// Items whose Undo is off: pressed, and no snapshot read since the write applied.
     private(set) var undoing: Set<Int64> = []
+    /// Decisions OK'd here: judged from the press on, before the reread shows it. A refused or failed save takes
+    /// the id out; a stored OK is never taken back, so it stays.
+    private var okPressed: Set<Int64> = []
+    /// Items whose Mark done is under way: the button is off meanwhile. A reread overtaken by a newer one can give
+    /// it back a moment before the item leaves; a press then writes nothing.
+    private(set) var markingDone: Set<Int64> = []
     @ObservationIgnored private let actions: Actions
+    /// Allow and Don't allow… on a stopped command (`WatchmanCenter.blocks`); nil: its row has no buttons.
+    var blocks: WatchmanBlockDesk?
+    /// Go's question for each of these stops (`WatchmanCenter.stopQuestions`); nil = not read.
+    @ObservationIgnored var readStopQuestions: (_ items: [Int64]) async -> [Int64: WatchmanBlock]? = { _ in nil }
+    /// Go's question for a stop, and the row it was read for: it says nothing about a row that changed since.
+    private var stopQuestions: [Int64: (row: StopRow, block: WatchmanBlock)] = [:]
+    /// The last read of Go's questions failed: the journal's next read tries it again.
+    @ObservationIgnored private var stopQuestionsFailed = false
+    private var stopReadTries = 0
 
     /// Reads the nights of one session, or of all.
     @ObservationIgnored private let read: @Sendable (_ session: Int64?) async throws -> Snapshot
     /// Decisions a session's Watchman view shows, which the nights read here
     /// may lack (older than `nightLimit`, or outside the filter).
     @ObservationIgnored private var known: [Int64: WatchmanItem] = [:]
+    /// The items whose agent did not start: their rows may leave the list.
+    @ObservationIgnored private var starting: [Int64: WatchmanItem] = [:]
     @ObservationIgnored private let now: () -> Date
     @ObservationIgnored private let calendar: Calendar
     @ObservationIgnored private let pool: DatabasePool?
@@ -283,6 +306,9 @@ final class WatchmanJournalViewModel {
     /// Bumped by every read, and by a new session filter: an older reply
     /// never overwrites a newer one. Readable for tests only.
     @ObservationIgnored private(set) var readToken = 0
+    /// Reads that are out, and who waits for one to end (`reread`).
+    @ObservationIgnored private(set) var loads = 0
+    @ObservationIgnored private var loadWaiters: [CheckedContinuation<Void, Never>] = []
     /// The read behind the snapshot on screen, nil while none has applied:
     /// its token (`readToken`'s numbering; a merge press trusts the snapshot
     /// only once a read started after it did) and its session filter (nil =
@@ -379,6 +405,13 @@ final class WatchmanJournalViewModel {
     // MARK: - Reads
 
     func load() async {
+        loads += 1
+        defer {
+            loads -= 1
+            let waiters = loadWaiters
+            loadWaiters = []
+            waiters.forEach { $0.resume() }
+        }
         readToken += 1
         let token = readToken
         let readSession = session?.id
@@ -392,12 +425,89 @@ final class WatchmanJournalViewModel {
         if case .failure(let error) = result, error is CancellationError { return }
         if case .success = result {
             applied = (token, readSession)
+            if stopQuestionsFailed {
+                stopQuestionsFailed = false
+                stopReadTries += 1
+            }
         }
         apply(result)
         if case .success = result, !undoReads.isEmpty {
             undoReads = undoReads.filter { token < $0.value }
             undoing = Set(undoReads.keys)
         }
+    }
+
+    /// Reads after a press on a stopped command; the line of a failed read, nil once a read that began after the
+    /// press is on screen.
+    func reread() async -> String? {
+        let wanted = readToken + 1
+        await load()
+        // A newer read may have overtaken this one, which says nothing by itself: that one began after the press too.
+        while (applied?.token ?? 0) < wanted, loads > 0 { await withCheckedContinuation { loadWaiters.append($0) } }
+        return (applied?.token ?? 0) >= wanted ? nil : WatchmanJournalCopy.readFailed
+    }
+
+    /// What a stop's question depends on; a renamed session or a new place is no other question.
+    private struct StopRow: Equatable, Hashable {
+        let id: Int64
+        let target: Int64
+        let text: String
+        let pull: String
+        let ended: Bool
+
+        init(_ item: WatchmanItem) {
+            (id, target, text) = (item.id, item.targetID, item.guardText)
+            (pull, ended) = (item.mergePR, item.sessionEnded)
+        }
+    }
+
+    /// Changes when Go's questions are to be read: a stop on screen changed, or the last read of them failed and the
+    /// journal was read again since.
+    var stopsToRead: AnyHashable { [AnyHashable(stopReadTries), AnyHashable(openStops.map(StopRow.init))] }
+
+    /// The stopped commands on screen the owner can answer.
+    var openStops: [WatchmanItem] {
+        blocks == nil ? [] : (shownNight?.waiting ?? []).filter { WatchmanBlock(stopped: $0) != nil }
+    }
+
+    /// Reads Go's questions for the stops on screen, so a row asks what the panel asks.
+    func loadStopQuestions() async {
+        let stops = openStops
+        guard !stops.isEmpty else { return }
+        let read = await readStopQuestions(stops.map(\.id))
+        guard !Task.isCancelled else { return }
+        guard let read else {
+            stopQuestionsFailed = true
+            return
+        }
+        stopQuestions = Dictionary(stops.compactMap { item in read[item.id].map { (item.id, (StopRow(item), $0)) } }) { $1 }
+    }
+
+    /// What a stopped command's row asks: Go's question once read for the row as it is, else the general one.
+    private func stop(_ item: WatchmanItem) -> WatchmanBlockDesk.Card? {
+        guard blocks != nil, let general = WatchmanBlock(stopped: item) else { return nil }
+        let read = stopQuestions[item.id].flatMap { $0.row == StopRow(item) ? $0.block : nil }
+        let block = read ?? general
+        return .init(block: item.targetID > 0 ? block : block.withoutStartAgain(), target: item.targetID, inJournal: true)
+    }
+
+    /// Decide could not read its item, so the journal opened whole; nil: it opened at the item.
+    func opened(failure: String?) {
+        actionError = failure
+        mergeErrorItem = nil
+    }
+
+    /// Puts `item`'s night on screen.
+    func show(night item: WatchmanItem) { selectedNight = WatchmanNight.start(of: item.createdAt, calendar: calendar) }
+
+    /// Start the agent again on a stopped command's row, or from the notice of one that is gone by now; why nobody
+    /// started.
+    func startAgain(_ itemID: Int64) async -> String? {
+        guard let item = item(itemID) ?? starting[itemID] else { return Self.workbenchesNotLoaded }
+        starting[itemID] = item
+        let line = await actions.startAgain(item)
+        if line == nil { starting[itemID] = nil }
+        return line
     }
 
     /// Takes one read's outcome. A failure while a night is on screen
@@ -614,6 +724,7 @@ final class WatchmanJournalViewModel {
             decided: unsure.map(decidedCard),
             sureLines: sure.map(sureLine),
             ownerFirst: night.ownerFirst.map(ownerFirstLine),
+            commands: night.commands.map(commandLine),
             decidedCount: night.decided.count,
             decidedSummary: WatchmanJournalCopy.decidedSummary(unsure: night.decided.filter(\.unsure).count,
                                                                sure: night.decided.filter { !$0.unsure }.count),
@@ -626,16 +737,25 @@ final class WatchmanJournalViewModel {
     /// OK: the twin's decision stands and becomes a precedent (WATCHMAN-03).
     /// Returns this press's failure (nil = saved), for a caller that shows
     /// it under the item: `actionError` is the last press's, whichever item.
+    /// An OK refused because the decision was judged elsewhere is a failure
+    /// too. A press on one already OK'd is ignored (nil).
     @discardableResult
     func ok(_ itemID: Int64) async -> String? {
-        await save(.ok(itemID))
+        guard okPressed.insert(itemID).inserted else { return nil }
+        let write = actions.write
+        let error = await save(notWritten: WatchmanJournalCopy.judgedElsewhere) { try await write(.ok(itemID)) }.error
+        if error != nil { okPressed.remove(itemID) }
+        return error
     }
 
     /// Mark done on a check nobody ran (it was run), or on a waiting item
     /// (the owner dealt with it): either leaves its list.
-    /// Returns the failed write's line; nil when it saved.
+    /// Returns the failed write's line; nil when it saved, or when the press
+    /// was ignored because one is under way.
     @discardableResult
     func markDone(_ itemID: Int64) async -> String? {
+        guard markingDone.insert(itemID).inserted else { return nil }
+        defer { markingDone.remove(itemID) }
         // Every Waiting for you item (parked, handed, a failed handover start)
         // is cleared with owner_done_at; only a check takes check_done_at.
         let waiting = item(itemID).map { $0.isWaitingKind || $0.hasFailedStep } == true
@@ -1156,7 +1276,7 @@ final class WatchmanJournalViewModel {
 
     private var shownNight: WatchmanNight? {
         let nights = nights
-        return nights.first { $0.date == selectedNight } ?? nights.first
+        return nights.first { $0.date == selectedNight } ?? nights.first { !$0.hasOnlyCommands } ?? nights.first
     }
 
     /// "Waiting for learning (42%): 3 questions" over the workbenches in
@@ -1198,6 +1318,11 @@ final class WatchmanJournalViewModel {
              icon: item.outcome == "superseded" ? Self.supersededIcon : nil)
     }
 
+    private func commandLine(_ item: WatchmanItem) -> Line {
+        Line(id: item.id, title: WatchmanJournalCopy.question(item), note: WatchmanJournalCopy.commandNote(item),
+             meta: WatchmanJournalCopy.place(item, calendar: calendar))
+    }
+
     private func checkLine(_ item: WatchmanItem) -> Line {
         Line(id: item.id, title: WatchmanJournalCopy.question(item), note: WatchmanJournalCopy.checkLine,
              meta: WatchmanJournalCopy.place(item, calendar: calendar), canMarkDone: true)
@@ -1205,11 +1330,12 @@ final class WatchmanJournalViewModel {
 
     private func waitingCard(_ item: WatchmanItem) -> Card {
         if item.isStall { return stallCard(item) }
+        let stop = stop(item)
         return Card(id: item.id, place: WatchmanJournalCopy.place(item, calendar: calendar),
                     question: WatchmanJournalCopy.question(item), badge: nil,
                     reason: WatchmanJournalCopy.waitingReason(item), choice: nil, rationale: nil, precedents: [],
                     meta: WatchmanJournalCopy.meta(item), outcome: nil, handed: item.outcome == "handed",
-                    canOpen: item.sessionID > 0 && item.sessionExists, canMarkDone: true)
+                    canOpen: item.sessionID > 0 && item.sessionExists, canMarkDone: stop == nil, stop: stop)
     }
 
     /// A stalled session: titled by the session, the stored reason, Open
@@ -1232,7 +1358,8 @@ final class WatchmanJournalViewModel {
              rationale: item.rationale.isEmpty ? nil : item.rationale,
              precedents: item.precedentIDs.compactMap { snapshot.precedents[$0] },
              meta: WatchmanJournalCopy.meta(item), outcome: WatchmanJournalCopy.outcome(item), handed: false,
-             canJudge: item.feedback.isEmpty && !item.isAutofinish, feedbackLine: feedbackLine(item), sendLine: sendLine(item),
+             canJudge: item.feedback.isEmpty && !item.isAutofinish && !okPressed.contains(item.id),
+             feedbackLine: feedbackLine(item), sendLine: sendLine(item),
              sendFailed: sendState(item).map { if case .failed = $0 { true } else { false } } ?? false,
              canOpen: startedSessions[item.id] != nil || (item.sessionID > 0 && item.sessionExists),
              canUndo: item.canUndo, undoing: undoing.contains(item.id))
@@ -1243,7 +1370,7 @@ final class WatchmanJournalViewModel {
         switch item.feedback {
         case "ok": return WatchmanJournalCopy.okGiven
         case "corrected": return WatchmanJournalCopy.corrected(item.feedbackText)
-        default: return nil
+        default: return okPressed.contains(item.id) ? WatchmanJournalCopy.okGiven : nil
         }
     }
 

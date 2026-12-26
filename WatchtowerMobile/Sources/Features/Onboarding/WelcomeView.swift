@@ -1,7 +1,7 @@
 import SwiftUI
 
 /// The link flow's screens by phase (spec §2.3): Welcome, the camera, the
-/// checks and the grant wait, a failure, Linked.
+/// checks and the grant wait, a failure, the first sync.
 struct OnboardingView: View {
     @Environment(LinkingViewModel.self) private var linking
 
@@ -23,7 +23,7 @@ struct OnboardingView: View {
         case let .failed(failure):
             LinkFailureView(failure: failure)
         case let .linked(macName):
-            LinkedView(macName: macName)
+            FirstLoadView(macName: macName, hubID: linking.linkedHubID).id(linking.linkedHubID)
         case .slotsFull:
             RelaySlotsView { linking.closeSlots() }
         }

@@ -868,6 +868,7 @@ final class AppState {
         // A recording captured before a crash/relaunch is surfaced once the
         // pool opens (`wireMeetingRecorderLoaders`): its pending row lives in
         // the database.
+        _ = DictationSession.shared // follows macOS dictation from launch, whoever starts it
         dictationMic.start()
         wireTranscriptionModelDownloads()
         installLifecycleHooks()
@@ -1846,6 +1847,7 @@ final class AppState {
         reports.agentState = { [weak agentStates] id in agentStates?.displayStatuses[id]?.state }
         vm.sessionReports = reports
         vm.watchman = watchmanCenter
+        vm.onWorkStarted = { [weak watchmanCenter] in watchmanCenter?.blocks.started(task: $0) }
         vm.sessionCleanup = SessionCleanupCenter.forWorkbenches(runner: cliRunner, terminals: terminalCenter)
         workbenchesViewModel?.stop()
         workbenchesViewModel = vm

@@ -15,6 +15,9 @@ WatchtowerInterface/.build/
 WatchtowerChat/.build/
 WatchtowerDesktop/*.app
 
+# Stream Deck plugin: the profile streamdeck/build.py writes
+streamdeck/com.watchtower.deck.sdPlugin/profiles/
+
 # macOS
 .DS_Store
 

@@ -114,6 +114,10 @@ final class MobileSettingsModel {
     nonisolated static let startingRefreshInterval: Duration = .seconds(5)
 
     private(set) var state: State = .loading
+    /// The number (in `readsStarted`) of the last read whose phones were shown.
+    private(set) var shownRead = 0
+    /// Hub reads started so far; the pairing sheet notes it when a phone links.
+    @ObservationIgnored private(set) var readsStarted = 0
     private(set) var recordingsOn = false
     /// False once the hub refused `on` for want of a transcriber: the switch is off-only.
     private(set) var recordingsAvailable = true
@@ -146,10 +150,6 @@ final class MobileSettingsModel {
     var busy: Set<Busy> = []
     /// The outcome of the last write that needs saying (a Remove, a refusal).
     private(set) var notice: String?
-    /// The phones of the last read that succeeded: a failed read keeps them
-    /// for the pairing sheet, so a re-linked phone's code step still shows its
-    /// stored grants (#2865). Empty when the hub is off.
-    @ObservationIgnored private var lastReadRows: [PhoneRow] = []
     private(set) var keepAwake: Bool
 
     var pendingAllow: PhoneRow?
@@ -214,7 +214,9 @@ final class MobileSettingsModel {
     // MARK: - Reading
 
     /// Reads the hub (status, phones, failed recordings); one read at a time,
-    /// one more queued. Only the first read shows `.loading`; a failed read
+    /// one more queued. The queued one belongs to another caller, so it runs
+    /// in its own task: a poll cancelled by a covered window does not lose the
+    /// read after a link. Only the first read shows `.loading`; a failed read
     /// shows the error with Retry.
     func load() async {
         guard !loading else {
@@ -223,13 +225,15 @@ final class MobileSettingsModel {
         }
         loading = true
         defer { loading = false }
-        repeat {
+        await readOnce()
+        while loadAgain {
             loadAgain = false
-            await readOnce()
-        } while loadAgain
+            await Task { await readOnce() }.value
+        }
     }
 
     private func readOnce() async {
+        readsStarted += 1
         if let adopting = adoption?.adoptionState, adopting.isShown {
             state = .adoption(adopting)
             canLink = false
@@ -248,6 +252,7 @@ final class MobileSettingsModel {
             // failed recordings and changes nothing else.
             let jobs = try? await cli.recordingJobs()
             present(status: status, phones: phones, jobs: jobs)
+            shownRead = readsStarted // reads run one at a time, so this is its own number
             await alwaysOnHost?.load(hubOn: true, iCloud: status.transport == "cloudkit")
         } catch is CancellationError {
             // The tab went away mid-read: what it shows stays.
@@ -264,11 +269,9 @@ final class MobileSettingsModel {
         guard status.state != "off" else {
             state = .off(reason: status.reason ?? "")
             failedRecordings = []
-            lastReadRows = []
             return
         }
         let rows = rowsFor(phones, status: status)
-        lastReadRows = rows
         state = rows.isEmpty ? .noPhones : .phones(rows)
         failedRecordings = Self.failedRecordings(jobs)
     }
@@ -485,13 +488,10 @@ final class MobileSettingsModel {
         return rows.first { $0.id.caseInsensitiveCompare(id) == .orderedSame }
     }
 
-    /// The pairing sheet's phone: the shown row, or after a failed read the
-    /// row of the last read that succeeded.
-    func pairingPhoneRow(id: String) -> PhoneRow? {
-        if case .error = state {
-            return lastReadRows.first { $0.id.caseInsensitiveCompare(id) == .orderedSame }
-        }
-        return phoneRow(id: id)
+    /// The phone's row once a read started after `mark` (a `readsStarted`) has
+    /// succeeded: an earlier read may have fetched the phones before the link.
+    func phoneRow(id: String, readAfter mark: Int) -> PhoneRow? {
+        shownRead > mark ? phoneRow(id: id) : nil
     }
 
     // MARK: - Confirmations (today's flow: Allow… asks first, Revoke at once)
@@ -534,13 +534,13 @@ final class MobileSettingsModel {
 
     func linkPhone() {
         guard canLink, pairing == nil else { return }
-        // The sheet shows the notices of its own writes, not an older one.
+        // An older write's notice does not wait under the sheet.
         notice = nil
         pairing = MobilePairingModel(
             streamer: pairStreamer, macName: macName,
             relayOnlyWarning: { [weak self] in self?.relayOnlyCodeWarning },
-            phoneLookup: { [weak self] in self?.phoneRow(id: $0) },
-            previewLookup: { [weak self] in self?.pairingPhoneRow(id: $0) },
+            readMark: { [weak self] in self?.readsStarted ?? 0 },
+            phoneLookup: { [weak self] in self?.phoneRow(id: $0, readAfter: $1) },
             onLinked: { [weak self] in await self?.load() },
             now: now, sleep: sleep
         )

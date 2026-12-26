@@ -841,6 +841,56 @@ final class TerminalCenterReattachTests: XCTestCase {
         XCTAssertEqual(center.states[row.id], .exited(0))
     }
 
+    /// Watchman's Start the agent again on an ended session (#1397): a host
+    /// that cannot say whether it runs started nobody, and the reason comes
+    /// back. The owner's own click on the row, once it runs, is a start too.
+    func testAReopenTheHostRefusedIsNoStart() async throws {
+        let row = try await endedRow()
+        let target = try await pool.write { db in
+            let target = try TestDatabase.insertWorkbenchTarget(db, projectID: try XCTUnwrap(row.projectID), text: "Ship it")
+            try TestDatabase.setSessionTarget(db, session: row.id, target: target)
+            return target
+        }
+        let stored = try await pool.read { try TerminalSessionQueries.fetch($0, id: row.id) }
+        let session = try XCTUnwrap(stored)
+        var working: [Int64] = []
+        vm.onWorkStarted = { working.append($0) }
+        control.failedLists = 1
+
+        let reason = await vm.tryWorkOn(targetID: target, targetText: nil, projectID: row.projectID)
+        XCTAssertTrue(reason?.contains("so nothing was started") == true, reason ?? "nil")
+        useEarlierHost { $0.listed = [Self.earlierRun(row.id)] }
+        let earlier = await vm.tryWorkOn(targetID: target, targetText: nil, projectID: row.projectID)
+        XCTAssertTrue(earlier?.contains("still runs in an earlier session host") == true, earlier ?? "nil")
+        useEarlierHost { $0.listed = [] }
+        XCTAssertEqual(working, [])
+
+        await vm.open(session, placement: .inPlace)
+        XCTAssertEqual(center.states[row.id], .running)
+        XCTAssertEqual(working, [target])
+        try XCTUnwrap(center.process(for: row.id) as? FakeTerminalSession).exit(0)
+        await vm.startFresh(session, placement: .inPlace)
+        XCTAssertEqual(working, [target, target], "Start fresh")
+    }
+
+    /// A run the host still holds is adopted, not launched: its agent works; an ended one only shows its output.
+    func testAnAdoptedRunIsAStartOnlyWhileItLives() async throws {
+        let row = try await sessionRow()
+        let host = try XCTUnwrap(center.sessionHost)
+        var running: [Int64] = []
+        for (exited, seen) in [(true, []), (false, [row.id])] {
+            control.listed = [SessionHostSessionInfo(row: row.id, run: "run", pid: 7300, startedAtMs: 1, exited: exited, code: nil)]
+            let center = TerminalCenter { FakeTerminalSession() }
+            center.onRowRunning = { running.append($0.id) }
+            await center.connectSessionHost { host }
+            center.adopt(row, info: control.listed[0])
+            XCTAssertEqual(running, seen)
+            let hosted = try XCTUnwrap(center.process(for: row.id) as? HostedTerminalSession)
+            await hosted.connecting?.value
+            hosted.detachFromHost()
+        }
+    }
+
     /// The adoption's focus goes only to the latest switch: a switch begun
     /// while the host was asked keeps the focus.
     func testARestartAdoptionFocusesOnlyTheLatestSwitch() async throws {

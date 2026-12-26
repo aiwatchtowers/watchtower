@@ -126,6 +126,11 @@ final class AppRoot {
         await UNUserNotificationCenter.current().notificationSettings().authorizationStatus
     }
 
+    /// iOS's own prompt; tests replace it, so none stays on their simulator.
+    @ObservationIgnored var promptForNotifications: @MainActor () async throws -> Void = {
+        _ = try await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge])
+    }
+
     /// The running permission read (a test awaits it).
     @ObservationIgnored private(set) var notificationNote: Task<Void, Never>?
 
@@ -367,6 +372,7 @@ final class AppRoot {
     /// `launch(pendingHubID:)` keeping every hub `keeping` names: the pending link's and the confirmed Relay links'.
     @discardableResult
     func launch(keeping: @escaping @MainActor () -> Set<String>) -> Task<Void, Never> {
+        showPendingFirstLoad()
         let pass = Task { [linking, registry, paths, factory, startWork] in
             await linking.dropUnencryptedLinks()
             let end = startWork?("hub-orphans")
@@ -384,6 +390,14 @@ final class AppRoot {
         }
         launched = whole
         return whole
+    }
+
+    /// The app closed during the first sync: its screen comes back before the tabs show, unless the owner had opened
+    /// them (#3549). A link that finishes after that takes the screen over.
+    private func showPendingFirstLoad() {
+        guard let hubID = env.activeHubID, env.session(hubID)?.firstLoad?.openedEarly == false,
+              let row = linkedHubs().first(where: { $0.hubID == hubID && $0.state == .linked }) else { return }
+        linking.showFirstLoad(hubID: hubID, macName: row.link.macName)
     }
 
     /// At launch: links saved before encryption are dropped (scan again),
@@ -1122,6 +1136,13 @@ extension AppRoot: LinkHost {
         let settings = session.deviceSettings
         settings.adoptUnlinkedChoices()
         settings.linkResetTheHubsCopy()
+        // Before the device: from here on whatever arrives belongs to this link's first load.
+        do {
+            try session.beginFirstLoad(link: record.nonce)
+        } catch {
+            // The link goes on; the owner only sees no first-load screen.
+            Self.logger.error("first load not marked: \(error.localizedDescription, privacy: .public)")
+        }
         // The held recordings of this hub are in its replica before the
         // device goes on: the upload of the waiting ones starts at once.
         _ = await session.adoption?.value
@@ -1310,7 +1331,7 @@ extension AppRoot: LinkHost {
 
     func requestNotificationPermission() async {
         do {
-            _ = try await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge])
+            try await promptForNotifications()
         } catch {
             Self.logger.warning("notification permission request failed: \(error.localizedDescription, privacy: .public)")
         }
@@ -1321,11 +1342,16 @@ extension AppRoot: LinkHost {
     }
 
     /// A tapped work alert: the alert's hub on screen (a switch resets every stack), then its screen on the
-    /// Workbench tab. A hub this phone no longer has opens nothing.
+    /// Workbench tab. A hub this phone no longer has opens nothing. The first sync's screen gives way as for Open now,
+    /// without the Inbox (#3549); any other link screen stays.
     func open(_ destination: AlertDestination) {
         guard env.session(destination.hubID) != nil else {
             Self.logger.notice("alert tap for a hub with no session here")
             return
+        }
+        if case .linked = linking.phase {
+            linking.linkedHubID.flatMap { env.session($0) }?.openFirstLoadEarly()
+            linking.dismiss()
         }
         if env.activeHubID != destination.hubID {
             env.activate(destination.hubID)

@@ -99,6 +99,10 @@ package enum WatchmanSettingsCopy {
     package static func removeConfirmTitle(_ limit: WatchmanProjectLimit) -> String {
         "Remove the \(limit.kind) limit “\(limit.pattern)”?"
     }
+    /// The second heading: stops that are not the owner's by themselves
+    /// (`checked` of `watchman limits list --json`).
+    package static let checkedTitle = "Checked by Watchman"
+    package static let checkedLimits = "Commands it cannot read, files outside the project."
     package static let removeConfirmMessage = "Watchman may then take this action for you while it holds a session."
 
     // MARK: Backtest

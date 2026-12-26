@@ -269,7 +269,7 @@ package enum TerminalSessionQueries {
             (SELECT COUNT(*) FROM session_messages m WHERE m.to_session_id = s.id AND m.state = 'delivered'
              AND m.reason = '\(SessionMessage.typedNotSubmitted)' AND m.prompt_cleared_at IS NULL)
             """ : "0"
-        // Migration 00255 (#3700); a call's dialog is over once its row is closed.
+        // Migration 00267 (#3700); a call's dialog is over once its row is closed.
         let hasDialogs = try db.columns(in: "permission_requests").contains { $0.name == "terminal_call_id" }
         let dialog = hasDialogs ? """
             EXISTS(SELECT 1 FROM permission_requests r WHERE r.terminal_session_id = s.id

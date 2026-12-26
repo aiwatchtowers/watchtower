@@ -29,7 +29,7 @@ enum WatchmanSessionShotFixtures {
             DesignShot(name: "watchman-view-files", prepare: { try await view(.files) }, size: size),
             DesignShot(name: "watchman-progress", prepare: { try await view(.progress) }, size: size),
             DesignShot(name: "watchman-goal-reached", prepare: { try await view(.reached) }, size: size)
-        ]
+        ] + WatchmanPanelShotFixtures.shots
     }
 
     private static let size = NSSize(width: 1100, height: 720)

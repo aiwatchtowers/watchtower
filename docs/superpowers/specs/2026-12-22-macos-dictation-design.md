@@ -77,6 +77,17 @@ the plan. All are this spec's proposals:
 - C8 — Pages in the built-in browser get no mic, for the reason of P6: their content is untrusted.
 - C9 — The notes editor is unlocked again when Generate is refused before a run starts.
 
+**Dictation can be stopped (2026-12-24, targets #3570 and #3571).** P1 and the matching part of D9 no longer hold: a
+click on the mic while macOS listens stops it, and so does taking the text (Send, Save, Return). A probe on macOS 27
+found what P1 lacked:
+
+- `stopDictation:` runs the same code as `startDictation:`. The private `-[NSTextInputContext _stopDictation:]` does
+  stop it: twice of two, macOS stopped listening at once, the field kept the focus, and a start 0.3 s later worked.
+  Sent with no dictation running it did nothing.
+- AppKit posts undeclared "dictation did start" and "did end" notifications inside the app, so it can tell whether
+  dictation runs.
+- Nobody spoke during the probe, so what happens to a phrase spoken at the stop is not checked.
+
 ## What was checked
 
 A throwaway AppKit/SwiftUI app on macOS 27, with dictation on, and the system log of the same seconds:

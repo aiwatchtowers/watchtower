@@ -58,9 +58,10 @@ jobs:
   #            scripts/tests/test-ci-path-filters.sh fails when a test starts
   #            reading a path across the line that its filter misses.
   #   mobile — the iPhone app, the Kit it builds on, the Makefile or this file.
+  #   deck   — the Stream Deck plugin, the Makefile or this file.
   # A push (main included) and workflow_dispatch always run everything; the
   # nightly schedule runs only the race pass and Swift UI Tests (go, swift,
-  # mobile and guide false).
+  # mobile, guide and deck false).
   # It also picks where Swift Test runs (scripts/ci-pick-runner.sh): the
   # owner's Mac when its self-hosted runner is online (set up by
   # scripts/ci-runner/setup-mac-runner.sh), else macos-26 — always for a fork
@@ -83,6 +84,7 @@ jobs:
       swift: ${{ github.event_name != 'schedule' && (github.event_name != 'pull_request' || steps.scope.outputs.swift == 'true') }}
       mobile: ${{ github.event_name != 'schedule' && (github.event_name != 'pull_request' || steps.filter.outputs.mobile == 'true') }}
       guide: ${{ github.event_name != 'schedule' && (github.event_name != 'pull_request' || steps.filter.outputs.guide == 'true') }}
+      deck: ${{ github.event_name != 'schedule' && (github.event_name != 'pull_request' || steps.filter.outputs.deck == 'true') }}
       swifttest: ${{ steps.pick.outputs.swifttest || '"macos-26"' }}
     steps:
       # every: a file counts for a filter only when it matches all of its
@@ -106,6 +108,8 @@ jobs:
               - '{WatchtowerMobile/**,WatchtowerKit/**,WatchtowerChatText/**,WatchtowerInterface/**,WatchtowerChat/**,Makefile,.github/workflows/ci.yml}'
             guide:
               - 'docs/guide/**'
+            deck:
+              - '{streamdeck/**,Makefile,.github/workflows/ci.yml}'
 
       # The cross-read lists (outputs: go = filter.go or scope.go_input,
       # swift = scope.swift), matched with `some`, the default: a file
@@ -148,6 +152,8 @@ jobs:
               - 'WatchtowerMobile/**'
               - 'WatchtowerChat/**'
               - 'WatchtowerChatText/**'
+              # the phone's selector scan reads every source the phone compiles
+              - 'WatchtowerInterface/**'
               - 'Makefile'
               - '.github/workflows/ci.yml'
               - 'scripts/**'
@@ -160,8 +166,14 @@ jobs:
               - 'internal/tower/api/testdata/**'
               - 'internal/tower/api/envelope.go'
               - 'internal/aoh/{lease,peer}/testdata/**'
+              - 'streamdeck/testdata/**'
+              - 'streamdeck/com.watchtower.deck.sdPlugin/bin/post.jxa'
               - 'internal/db/schema.sql'
               - 'internal/chat/{artifacts_examples,questions_contract}.md'
+              # the block card's buttons and limit words (WatchmanBlock tests)
+              - 'internal/watchman/{extralimit,hardlimit}.go'
+              - 'internal/watchmanblock/block.go'
+              - 'cmd/workbench_watchman_guard.go'
               - 'internal/features/registry.go'
               - 'internal/inboxfolders/icons.json'
               - 'internal/slackmanifest/slack-app-manifest.json'
@@ -247,6 +259,22 @@ jobs:
         # import only guide.Version). scripts/tests/test-ci-path-filters.sh
         # keeps this list in step with the guide's importers.
         run: go test ./docs/guide/ ./internal/kb/ ./internal/chat/ ./internal/learn/ ./internal/connectplay/
+
+  # The Stream Deck plugin: plain Node, no dependencies to install.
+  deck-plugin:
+    name: Deck Plugin
+    needs: gate
+    if: needs.gate.outputs.run == 'true' && needs.gate.outputs.deck == 'true'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+
+      - name: Deck tests
+        run: make deck-test
 
   go-lint:
     name: Go Lint
@@ -638,8 +666,21 @@ jobs:
     name: Swift Lint + Kit Test
     needs: gate
     if: needs.gate.outputs.run == 'true' && needs.gate.outputs.swift == 'true'
-    runs-on: macos-26
-    timeout-minutes: 30
+    # A rerun goes to the Intel pool. The first attempt runs on macos-26
+    # (arm64). GitHub's arm64 macOS pool often has no runner for 15-30 min,
+    # then cancels the job ("not acquired by Runner of type hosted ...") and
+    # rerun-unacquired.yml starts it again: up to 4 attempts, about an hour
+    # per run (2026-12-18..23). A rerun (run_attempt > 1) goes to
+    # macos-26-intel, a separate pool whose image carries the same Xcode
+    # 26.4.1 (actions/runner-images, images/macos/macos-26-Readme.md). The
+    # job caches no build, so the two architectures share nothing. There it
+    # takes ~25 min (run 51485586879) against ~14 on arm64 (run 51462593378,
+    # attempt 4), hence the longer
+    # limit. Mobile App stays on arm64: its simulator suite ran ~25x slower on
+    # Intel and timed out; Swift Test and Swift UI Tests build mlx-swift,
+    # which has no x86_64 macOS build.
+    runs-on: ${{ fromJSON(github.run_attempt) > 1 && 'macos-26-intel' || 'macos-26' }}
+    timeout-minutes: ${{ fromJSON(github.run_attempt) > 1 && 45 || 30 }}
     defaults:
       run:
         working-directory: WatchtowerDesktop
