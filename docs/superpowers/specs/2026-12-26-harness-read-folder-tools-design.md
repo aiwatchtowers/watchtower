@@ -26,7 +26,7 @@ Their own file tools cannot be used safely as they are. No capture proves that t
 | P1 | The tools are our own MCP server, bounded to one folder. The harness's own file and shell tools stay off. |
 | P2 | A folder turn has the folder tools **and** the read-only Watchtower tools, as on Claude and Codex. The spec and plan reviewer has the folder tools only, as today it has no Watchtower tools on any provider. |
 | P3 | The folder tools never return a git-ignored file (a local `.env`, build output), anything under `.git`, or a path on the chat's secret list (`~/.ssh`, `~/.aws` and so on), even inside the folder. **Price:** a question about a local config or a build result gets an answer on Claude and a refusal here. The refusal says why. |
-| P4 | **A loss, the same as on Codex today:** "Not clear?" and the spec review thread on OpenCode and Copilot can now propose actions (for example, create a target) and cannot read code. After this change they read code and cannot propose actions. A folder and write tools never go together on a provider without a chat gate: text in a file could make the model use them. The alternative is to leave these two chats without the folder. |
+| P4 | **A loss, the same as on Codex today:** "Not clear?", the branch reviewer and the spec review thread on OpenCode and Copilot can now propose actions (for example, create a target) and cannot read code. After this change they read code and cannot propose actions. A folder and write tools never go together on a provider without a chat gate: text in a file could make the model use them. The alternative is to leave these three chats without the folder. |
 
 ## What changes per feature
 
@@ -35,10 +35,10 @@ On OpenCode and Copilot now, on agy later:
 | Feature | Today | After |
 |---|---|---|
 | Question in the code viewer | the selected code only; read-only Watchtower tools | + folder tools |
-| Branch reviewer | the diff only; read-only Watchtower tools | + folder tools |
+| Branch reviewer | the branch map only; Watchtower tools with proposals | folder tools and read-only Watchtower tools; **no proposals** (P4) |
 | "Discuss" on a session decision | the decision's text; read-only Watchtower tools | + folder tools |
 | "Not clear?" on an ask | the ask's text; Watchtower tools with proposals | folder tools and read-only Watchtower tools; **no proposals** (P4) |
-| Spec review thread | the documents; Watchtower tools with proposals | the same as the line above (P4) |
+| Spec review thread | the documents; Watchtower tools with proposals | the same as for "Not clear?" (P4) |
 | Spec and plan reviewer (background) | the document and conversation, no tools | folder tools only |
 
 ## The server
