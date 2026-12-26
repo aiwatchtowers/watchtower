@@ -14,7 +14,7 @@
 | The tab bar / rail and the trailing toolbar column are the system's; we do not draw our own or hide them | ask #3171 (design "Unchanged") |
 | Our own column layout over the existing `AppNavigation` paths, not `NavigationSplitView` | own choice: see "Approaches considered" |
 | The layout mode is chosen by the tab's width (< 600 stack, 600–899 overlay, ≥ 900 columns), never by size class or device model | own choice: the only signal that is the same in a hosted test on CI's iPhone 17 Pro and on the Duo |
-| A fold loses nothing typed: every sheet that takes text (new target, start session, reply, automation form, Watchman correction, review comment, tune chat) is presented from the tab's host above the layout, so it stays open with its text; sheets that only show something (agents, artifact, sources, subscription) close and lose nothing | the design's promise "folding keeps the opened item" (ask #3171) |
+| A fold loses nothing typed: every sheet that takes text (new target, start session, reply, automation form, Watchman correction, Watchman goal (`WatchmanGoalSheet`), the Inbox card's run form (`StartFormSheet`), review comment, tune chat) is presented from the tab's host above the layout, so it stays open with its text; sheets that only show something (agents, artifact, sources, subscription) close and lose nothing | the design's promise "folding keeps the opened item" (ask #3171) |
 | After a fold the list scrolls to the opened row (top when nothing is open); the exact offset is not kept | own choice: the list is rebuilt in another container on a fold; the opened row is what the owner was looking at |
 | "‹" back to the workbench list keeps the right column; picking another workbench replaces it | own choice: closing what is open on the right without a word would surprise; the shape (a detail with no workbench in the left column) is the one `show()` already produces |
 | Inner portrait (669 pt wide: the inner display is 2007 px across in portrait at @3x, read from `simctl`) has not been run on the simulator: running it needs a Device Hub rotation under full-screen control, and the approval timed out while the owner was away. It is B2's first step and a gate: B3 and B4 do not start until it is run, and this spec is corrected first if the app differs | own choice |
@@ -76,7 +76,7 @@ Programmatic pushes from a root become replacements, which in `.stack` is the sa
 
 Links not on these three tabs (`EventDetailView`, `RecordingsListView`, `AppsView`) are untouched.
 
-A link that was missed would do nothing in the list column (its stack has no destinations), without an error. Two guards: (1) `DuoLinkGuardTests` (source-reading, B2) fails when any file of the "list" rows above, or any new file under `Features/Inbox`, `Features/Now`, `Features/Usage` or `Features/Workbench` that the list column renders, contains `NavigationLink(value:`; the list of list-column files lives in the test with a comment pointing here; (2) the list column's `NavigationStack` registers a fallback `navigationDestination(for:)` for every route type that, instead of pushing, calls `navigation.open(route, in: tab)` and drops the push — so a missed link still opens on the right, and `DuoLayoutTests.testPlainLinkInListOpensOnRight` pins that.
+A link that was missed would do nothing in the list column (its stack has no destinations), without an error. The guard is `DuoLinkGuardTests` (source-reading, B2). It lists every Swift file under `Features/Inbox`, `Features/Now`, `Features/Usage`, `Features/Chats`, `Features/Asks` and `Features/Workbench` as either a list-column file or a detail-only file, and fails (1) when a list-column file contains `NavigationLink(value:`, and (2) when a file there is in neither list — so a new file must be classified before it can merge. There is no runtime fallback: a destination that redirects would have to write state while SwiftUI builds the view, and the Inbox's `NavigationPath` cannot be read to redirect it.
 
 ## 4. The Workbench path becomes typed
 
@@ -96,7 +96,7 @@ var workbenchPath: [WorkbenchScreen]   // was NavigationPath
 
 ## 5. Nothing selected, and the selected row
 
-- The right column has no Back to the hint (the design: "the right side has no back button"): the first screen of the detail stack hides its back button (`navigationBarBackButtonHidden`, which also turns off swipe back) while it is the only screen; screens pushed above it keep Back. Leaving it is done from the left column (another row, or "‹" in the Workbench).
+- The right column has no Back to the hint (the design: "the right side has no back button"): in `.columns` only, the first screen of the detail stack hides its back button (`navigationBarBackButtonHidden`, which also turns off swipe back) while it is the only screen; screens pushed above it keep Back. In `.stack` and `.overlay` Back stays on every screen (it leads to the list, which is the root there). Leaving it is done from the left column (another row, or "‹" in the Workbench).
 - The detail stack's root, shown only in `.columns`, is one centred secondary line: "Pick a card" (Inbox), "Pick a chat" (Chats), "Pick a workbench" / "Pick a session" (Workbench, without / with a workbench in the left column). Nothing opens by itself.
 - In `.columns` and `.overlay` the row whose route opened the detail is highlighted with the kit's selected fill: `navigation.isOpen(route, in: tab)` compares with `chatsPath.first`, the first detail screen of `workbenchPath`, and for the Inbox a stored `inboxOpened: AnyHashable?` that `open` sets and an empty `inboxPath` clears.
 - After a change of mode the list scrolls to that row (`ScrollViewReader.scrollTo(id, anchor: .center)` on appear; rows already carry stable ids); with nothing open it starts at the top.
@@ -124,7 +124,7 @@ What survives a change of mode, and why:
 | Typing an ask's answer | the draft is there | `AskDraftStore` per hub, the new `AskView` builds its model from it (`AskView.swift:18-28`) |
 | An ask's answer is being sent | it is sent once; the new screen shows "Sending" and its button is off | `AskAnswerer`'s `sendGuard.inFlight` (`AskAnswerer.swift:110`) outlives the view |
 | Recording a meeting | the recorder stays on screen and keeps recording | its `fullScreenCover` sits on `RootTabView` above the tabs; the controller lives in the environment |
-| A sheet with typed text is open | it stays open with its text | it is presented from the tab's host above the layout (`navigation.sheet`, one per tab, an enum of the sheets that take text with value payloads), not from the screen that moves; the sheets' callbacks go through `AppNavigation` (e.g. "Start" opens the session through the path), never through `@State` of the presenting screen |
+| A sheet with typed text is open | it stays open with its text | it is presented from the tab's host above the layout (`navigation.sheet`, one per tab, an enum of the nine sheets that take text; a case carries a value, or the screen's model object when the sheet edits one (`WatchmanGoalSheet`, `StartFormSheet`) — the enum holds that reference, so the model outlives the screen that moved), not from the screen that moves; the sheets' callbacks go through `AppNavigation` (e.g. "Start" opens the session through the path), never through `@State` of the presenting screen |
 | A sheet that only shows something is open | it closes; nothing is lost or sent | it stays where it is |
 | The app is killed right after a fold | it launches on the Inbox with nothing open, in the mode of its width | nothing navigational is persisted, as today; chat draft files stay in SQLite (`chat_draft_files`) |
 
@@ -160,7 +160,7 @@ There is no asynchronous read-modify-write: each write is one synchronous assign
 | Close queue | a close result arrives in `.columns` | the session is pushed on the right, once | `DuoLayoutTests.testCloseResultOpensOnRightOnce` |
 | Close queue | a result arrives while an ask or a target is open (any mode) | pushed on top of it; Back returns to the ask or target | `DuoLayoutTests.testCloseResultPushesOverOpenTarget` (columns and stack) |
 | Close queue | a result arrives while another session is on top | stays queued until that session goes | `DuoLayoutTests.testCloseResultWaitsForOtherSession` |
-| A link missed in the conversion | tapped in the list column | opens on the right through the fallback destination | `DuoLinkGuardTests`, `testPlainLinkInListOpensOnRight` |
+| A link missed in the conversion | the change is built | the guard fails before merge | `DuoLinkGuardTests` |
 | Fold with a typed sheet open | — | the sheet and its text stay | `testFoldKeepsNewTargetSheetText`, `testFoldKeepsStartSessionSheetText` |
 
 ## 10. Tests
@@ -178,11 +178,11 @@ New `WatchtowerMobile/Tests/DuoLayoutTests.swift`, hosted, each test sets the wi
 | Selected row highlight | B3, B4 | `testOpenedRowIsHighlighted` |
 | Chat ≤ 560 pt | B3 | `testChatColumnIsCappedAt560` (frame of the composer at 951 and at 402) |
 | Workbench pushes go through the path | B4 | `testStartSessionOpensOnRight`, `testCloseResultOpensOnRightOnce`, `testCloseResultPushesOverOpenTarget`, `testCloseResultWaitsForOtherSession` |
-| No Back to the hint; Back above the first screen | B3, B4 | `testFirstDetailScreenHasNoBack` |
+| No Back to the hint in `.columns`; Back above the first screen; Back kept in `.stack` and `.overlay` | B3, B4 | `testFirstDetailScreenHasNoBackInColumns`, `testFirstScreenKeepsBackInStack` (402 and 466 wide), `testFirstScreenKeepsBackInOverlay` |
 | "‹" keeps the right column; another workbench replaces it | B4 | `AppNavigationWorkbenchPathTests.testBackToListKeepsDetail`, `testOtherWorkbenchEmptiesDetail` |
-| A missed link still opens on the right | B2 | `DuoLinkGuardTests`, `testPlainLinkInListOpensOnRight` |
+| Every link in a list-column file is a `RouteLink`; every file is classified | B2 | `DuoLinkGuardTests` |
 | After a fold the list shows the opened row | B3, B4 | `testFoldScrollsListToOpenedRow` |
-| Typed sheets survive a fold | A3 | `testFoldKeepsNewTargetSheetText`, `testFoldKeepsStartSessionSheetText`, `testFoldKeepsReplySheetText` |
+| Typed sheets survive a fold — one test per sheet | A3 | `testFoldKeeps…SheetText` for each of the nine: NewTarget, StartSession, Reply, AutomationForm, WatchmanCorrection, WatchmanGoal, StartForm, ReviewComment, TuneChat |
 | A2 buttons capped, chip spacing | A2 | `testGateButtonsCappedAt951`, `testHeaderChipBelowSafeAreaAt466` |
 | A3 table rows | A3 | `testFoldKeepsChatDraft`, `testFoldKeepsAskDraft`, `testFoldDuringAskSendSendsOnce`, `testFoldKeepsRecorder` |
 | A4 rotation | A4 | none possible on the simulator; device-only remainder |
@@ -211,7 +211,7 @@ No guard test reads `project.yml` orientations or device family.
 
 | Task | Target | Weight | Depends on |
 |---|---|---|---|
-| B2: first step and gate — run inner portrait and a fold on the simulator (needs the owner's full-screen approval) and correct this spec if the app differs; then `ColumnMode`, `TabColumns`, `RouteLink` with the list fallback destination, `DuoLinkGuardTests`, typed `workbenchPath`, the two bindings, `HostedStack(size:)` | #3382 | hard | none |
+| B2: first step and gate — run inner portrait and a fold on the simulator (needs the owner's full-screen approval) and correct this spec if the app differs; then `ColumnMode`, `TabColumns`, `RouteLink`, `DuoLinkGuardTests`, typed `workbenchPath`, the two bindings, `HostedStack(size:)` | #3382 | hard | none |
 | B3: Inbox and Chats in columns and overlay, hint, highlight, readable chat | #3383 | hard | B2 |
 | B4: Workbench in columns and overlay, `WorkbenchView` pushes on the path, close queue (Apps stays one column) | #3384 | hard | B2 |
 | A2: button caps, chip spacing | #3377 | mechanical | none |
