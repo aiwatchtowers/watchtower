@@ -181,6 +181,25 @@ final class ChatMessageMenuTests: XCTestCase {
         XCTAssertEqual(ChatMessageMenu.copyText(message(text: "", parts: [bareText])), "Half")
     }
 
+    /// Only a fallback whose whole paragraphs the copied text has is left out.
+    func testCopyComparesAFallbackWithWhatIsCopied() {
+        func copy(_ text: String, fallback: String) -> String {
+            let bare = ChatPart(kind: ChatPartKind.text, payload: nil, fallback: ChatPartFallback(text: fallback))
+            return ChatMessageMenu.copyText(message(text: text, parts: [bare]))
+        }
+        XCTAssertEqual(copy("Yesterday it failed", fallback: "Yes"), "Yesterday it failed\n\nYes", "a piece of a word")
+        XCTAssertEqual(copy("One\n\nTwo\n\nThree", fallback: "Two\n \n Three\n"), "One\n\nTwo\n\nThree")
+        XCTAssertEqual(copy("One\n\nTwo\n\nThree", fallback: "One\n\nThree"), "One\n\nTwo\n\nThree\n\nOne\n\nThree")
+        let card = "Pick one.\n```watchtower-question\n"
+            + #"{"questions":[{"id":"q1","question":"Which day?","options":[{"label":"Monday"},{"label":"Friday"}]}]}"#
+            + "\n```"
+        let readable = "Pick one.\n\nWhich day?\n- Monday\n- Friday"
+        XCTAssertEqual(copy(card, fallback: card), readable, "the raw block is never copied")
+        XCTAssertEqual(copy(card, fallback: readable), readable, "the engine's own fallback")
+        XCTAssertEqual(copy(card, fallback: "Monday"), readable + "\n\nMonday", "words that only the raw block has")
+        XCTAssertEqual(copy("Other", fallback: card), "Other\n\n" + readable)
+    }
+
     func testCopyOfACompleteReplyIsTheRowsText() {
         XCTAssertEqual(ChatMessageMenu.copyText(message(text: "  Two\n\nlines \n")), "  Two\n\nlines \n")
         let card = "Pick one.\n```watchtower-question\n"

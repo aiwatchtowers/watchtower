@@ -41,11 +41,15 @@ final class ChatPressTargetTests: XCTestCase {
         window.isReleasedWhenClosed = false
         window.contentView = hosting
         windows.append(window)
+        settle()
+        return hosting.fittingSize
+    }
+
+    private func settle() {
         for _ in 0..<5 {
-            hosting.layoutSubtreeIfNeeded()
+            windows.last?.contentView?.layoutSubtreeIfNeeded()
             RunLoop.main.run(mode: .default, before: .distantPast)
         }
-        return hosting.fittingSize
     }
 
     private func pressable(_ view: some View, _ places: Places, items: [ChatMessageMenuItem] = [.copy]) -> some View {
@@ -94,6 +98,8 @@ final class ChatPressTargetTests: XCTestCase {
 
     // MARK: - Targets
 
+    /// The place is reported by the view that takes the gesture, so a silent title has none: SwiftUI's own gestures are
+    /// in no list a host can read (its recognizers are the same with an action).
     func testNoActionLeavesTheTitleAsItIs() {
         let views: [(String, AnyView)] = [
             ("question", AnyView(question)), ("approval", AnyView(approval(target))),
@@ -104,14 +110,67 @@ final class ChatPressTargetTests: XCTestCase {
             let silent = Places()
             let plain = host(view.environment(\.chatPressPlaced, silent.add))
             XCTAssertTrue(silent.all.isEmpty, "\(name): no action, no target")
-            let noItems = host(pressable(view, silent, items: []))
-            XCTAssertTrue(silent.all.isEmpty, "\(name): no items, no target")
+            let noItems = host(pressable(view, Places(), items: []))
             let places = Places()
             let targeted = host(pressable(view, places))
             XCTAssertFalse(places.all.isEmpty, "\(name): an action makes a target")
             XCTAssertGreaterThan(plain.height, 0, name)
             XCTAssertEqual(noItems, plain, name)
             XCTAssertEqual(targeted, plain, "\(name): a target takes no room")
+        }
+    }
+
+    @Observable
+    @MainActor
+    fileprivate final class Menu {
+        var items: [ChatMessageMenuItem]
+        @ObservationIgnored var built: [String: Int] = [:]
+        @ObservationIgnored var seen: [String: [Int]] = [:]
+        init(items: [ChatMessageMenuItem]) { self.items = items }
+    }
+
+    /// Counts how many times it is built from scratch: a rebuilt view has lost its state.
+    private struct Stateful: View {
+        let name: String
+        let menu: Menu
+        @State private var counted = false
+        @Environment(\.chatPressAction) private var action
+        var body: some View {
+            Text(name)
+                .onAppear {
+                    guard !counted else { return }
+                    counted = true
+                    menu.built[name, default: 0] += 1
+                }
+                .onChange(of: action?.items.count ?? -1, initial: true) { _, count in menu.seen[name, default: []].append(count) }
+        }
+    }
+
+    private struct Changing: View {
+        let menu: Menu
+        private func perform(_ item: ChatMessageMenuItem) {}
+        var body: some View {
+            VStack {
+                Stateful(name: "title", menu: menu).chatPressTarget("title", id: "title")
+                Stateful(name: "button's title", menu: menu).chatPressTarget("title", id: "button") {}
+                Stateful(name: "piece", menu: menu).chatPressTarget(nil, id: "piece")
+                Stateful(name: "text", menu: menu).chatVoiceOverActions()
+            }
+            .environment(\.chatPressAction, ChatPressAction(press: { _, _, _ in }, items: menu.items, perform: perform))
+        }
+    }
+
+    /// A reply has no menu until it ends: a table scrolled sideways must not jump back when it does.
+    func testTheMenusItemsComeAndGoWithoutARebuild() {
+        let menu = Menu(items: [])
+        host(Changing(menu: menu))
+        menu.items = [.copy, .ask]
+        settle()
+        menu.items = []
+        settle()
+        for name in ["title", "button's title", "piece", "text"] {
+            XCTAssertEqual(menu.seen[name], [0, 2, 0], "\(name): it saw the items come and go")
+            XCTAssertEqual(menu.built[name], 1, name)
         }
     }
 

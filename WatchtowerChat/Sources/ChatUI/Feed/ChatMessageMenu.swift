@@ -60,9 +60,10 @@ enum ChatMessageMenu {
     static func copyText(_ message: ChatFeed.Message) -> String {
         guard message.role != "user" else { return ChatOwnerText.displayParts(message.text).body }
         let parts = ChatMessageParts.parts(for: message)
-        let texts = [ChatQuestionParser.readableText(message.text)]
+        let words = ChatQuestionParser.readableText(message.text)
+        let texts = [words]
             + parts.compactMap(errorDetail)
-            + parts.compactMap { fallbackText($0, of: message) }
+            + parts.compactMap { fallbackText($0, of: message, besides: words) }
         return texts
             .filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
             .joined(separator: "\n\n")
@@ -75,14 +76,22 @@ enum ChatMessageMenu {
         return ChatErrorText.detail(payload.message)
     }
 
-    /// The text of a part drawn as its fallback card. Words the reply's text has already are not
-    /// taken again: an artifact and a question are made from it, an unreadable text part may repeat it.
-    private static func fallbackText(_ part: ChatPart, of message: ChatFeed.Message) -> String? {
+    /// The text of a part drawn as its fallback card. What the copied `words` have already is not
+    /// taken again: an artifact and a question are made from them, an unreadable text part may repeat them.
+    private static func fallbackText(_ part: ChatPart, of message: ChatFeed.Message, besides words: String) -> String? {
         guard ![ChatPartKind.artifact, ChatPartKind.question].contains(part.kind),
               ChatPartRegistry.viewType(for: part, context: ChatPartContext(message: message)) == FallbackPartView.self
         else { return nil }
-        if part.kind == ChatPartKind.text, message.text.contains(part.fallback.text) { return nil }
-        return part.fallback.text
+        guard part.kind == ChatPartKind.text else { return part.fallback.text }
+        let text = ChatQuestionParser.readableText(part.fallback.text)
+        return paragraphs(words).contains(paragraphs(text)) ? nil : text
+    }
+
+    /// The text's paragraphs, trimmed: a piece of a word or of a line is not a repeat.
+    private static func paragraphs(_ text: String) -> [String] {
+        text.split(separator: "\n", omittingEmptySubsequences: false)
+            .split { $0.allSatisfy(\.isWhitespace) }
+            .map { $0.joined(separator: "\n").trimmingCharacters(in: .whitespaces) }
     }
 
     /// Does what `item` says to the message as it is now, not as it was when the menu opened.

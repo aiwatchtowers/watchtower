@@ -27,7 +27,7 @@ final class ChatPressZonesPhoneTests: XCTestCase {
         func perform(_ item: ChatMessageMenuItem) { performed.append(item) }
     }
 
-    private static let items: [ChatMessageMenuItem] = [.copy, .ask]
+    nonisolated private static let items: [ChatMessageMenuItem] = [.copy, .ask]
     private var window: UIWindow?
 
     override func setUp() async throws {
@@ -42,10 +42,10 @@ final class ChatPressZonesPhoneTests: XCTestCase {
 
     // MARK: - Hosting
 
-    /// Hosts `view` on the screen with the menu's action; its accessibility elements, depth first.
-    private func host(_ view: some View, _ record: Record) throws -> [Element] {
+    /// Hosts `view` on the screen with the menu's action (none for nil `items`); its accessibility elements, depth first.
+    private func host(_ view: some View, _ record: Record, items: [ChatMessageMenuItem]? = items) throws -> [Element] {
         let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
-        let action = ChatPressAction(press: { _, _, _ in }, items: Self.items, perform: record.perform)
+        let action = items.map { ChatPressAction(press: { _, _, _ in }, items: $0, perform: record.perform) }
         let controller = UIHostingController(rootView: view
             .environment(\.chatUIStyle, PhoneChatStyle())
             .environment(\.chatPressAction, action)
@@ -55,11 +55,15 @@ final class ChatPressZonesPhoneTests: XCTestCase {
         window.rootViewController = controller
         window.makeKeyAndVisible()
         self.window = window
+        settle()
+        return Self.elements(in: controller.view)
+    }
+
+    private func settle() {
         for _ in 0..<HostedStack.maxTurns {
             CATransaction.flush()
             RunLoop.main.run(mode: .default, before: .distantPast)
         }
-        return Self.elements(in: controller.view)
     }
 
     private static func elements(in root: UIView) -> [Element] {
@@ -140,6 +144,7 @@ final class ChatPressZonesPhoneTests: XCTestCase {
              ["1 source, mostly #general. Show sources"]),
             ("remember mark", try part("remember_mark", #"{"rule":"I prefer short answers"}"#),
              ["Remembering for all chats: I prefer short answers"]),
+            ("knowledge mark", try part("knowledge_mark", #"{"kind":"note"}"#), ["Saved as a fact"]),
             ("published link", try part("published_link", #"{"title":"Quarterly plan","url":"https://claude.ai/artifact/PrbbeQQQQQQQQQQQQQQQQQ"}"#),
              ["Published on claude.ai: Quarterly plan"]),
             ("attachment", try part("attachment", #"{"id":5,"name":"notes.pdf","mime":"application/pdf","size":20480}"#), ["notes.pdf"]),
@@ -213,6 +218,65 @@ final class ChatPressZonesPhoneTests: XCTestCase {
         }
         let row = try XCTUnwrap(elements.first { $0.label.contains("Failed") }).frame
         XCTAssertLessThan(target.maxX, row.maxX, "the state at the row's end is no target")
+    }
+
+    /// The menu grows out of the frame a press reports, so it must be the one on screen, after a scroll too.
+    func testTheReportedFrameFollowsAScroll() throws {
+        let card = question
+        let rows = ForEach(0..<30, id: \.self) { Text("Row \($0)").frame(height: 60) }
+        let feeds: [(name: String, view: AnyView)] = [
+            ("a plain scroll", AnyView(ScrollView { VStack { rows; card; rows } })),
+            ("the bottom-up feed", AnyView(BottomUpScroll { VStack { rows; card.bottomUpItem(); rows } }))
+        ]
+        for feed in feeds {
+            let record = Record()
+            _ = try host(feed.view, record)
+            let root = try XCTUnwrap(window?.rootViewController?.view)
+            let scroll = try XCTUnwrap(Self.scrollView(in: root), feed.name)
+            let before = try XCTUnwrap(record.places["question:scope"], feed.name).frame
+            for offset in [1500.0, 1610.0] {
+                scroll.setContentOffset(CGPoint(x: 0, y: offset), animated: false)
+                settle()
+                let title = try XCTUnwrap(Self.elements(in: root).first { $0.label == "Which release?" }, feed.name).frame
+                let reported = try XCTUnwrap(record.places["question:scope"]).frame
+                XCTAssertGreaterThan(abs(reported.minY - before.minY), 1000, "\(feed.name): it moved")
+                XCTAssertTrue(root.bounds.contains(reported), "\(feed.name): on screen, \(reported)")
+                XCTAssertEqual(reported.minY, title.minY, accuracy: 1, "\(feed.name) at \(offset)")
+                XCTAssertEqual(reported.maxY, title.maxY, accuracy: 1, "\(feed.name) at \(offset)")
+                XCTAssertEqual(reported.minX, title.minX, accuracy: 1, "\(feed.name) at \(offset)")
+            }
+        }
+    }
+
+    private static func scrollView(in view: UIView) -> UIScrollView? {
+        (view as? UIScrollView) ?? view.subviews.lazy.compactMap(scrollView).first
+    }
+
+    /// The window as it is on screen, pixel for pixel.
+    private func picture() -> Data? {
+        guard let window else { return nil }
+        return UIGraphicsImageRenderer(bounds: window.bounds).pngData { _ in
+            window.drawHierarchy(in: window.bounds, afterScreenUpdates: true)
+        }
+    }
+
+    /// A wider and taller place to press must not move anything on the phone.
+    func testTheMenuMovesNothing() throws {
+        let cards: [(name: String, view: AnyView)] = [
+            ("steps", try part("steps", #"{"steps":[{"name":"Read","ok":true}]}"#, actions: [failed])),
+            ("question", AnyView(question)), ("approval", AnyView(slackApproval))
+        ]
+        _ = try host(Color.clear, Record())
+        let empty = try XCTUnwrap(picture())
+        for card in cards {
+            let drawn = try [nil, [], Self.items].map { items in
+                _ = try host(card.view, Record(), items: items)
+                return try XCTUnwrap(picture(), card.name)
+            }
+            XCTAssertNotEqual(drawn[0], empty, "\(card.name): it is drawn")
+            XCTAssertEqual(drawn[1], drawn[0], "\(card.name): no items")
+            XCTAssertEqual(drawn[2], drawn[0], "\(card.name): with the menu")
+        }
     }
 
     // MARK: - Selection
