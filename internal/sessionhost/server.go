@@ -519,7 +519,10 @@ func (s *Server) launch(c *conn, bound *session, p []byte) *session {
 		}
 		go watch.run(ctx, s.opts.codexWatchEvery, s.opts.Now)
 	}
-	go s.watch(sess)
+	go func() {
+		defer cancel() // s.watch ends the watches as soon as the run is over
+		s.watch(sess)
+	}()
 	if req.Detach {
 		return nil
 	}

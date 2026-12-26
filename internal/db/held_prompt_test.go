@@ -98,7 +98,7 @@ func TestHeldPrompt_LateHook(t *testing.T) {
 // in, and only while nothing covers or vouches for the session.
 func TestHeldPrompt_ClearTyped(t *testing.T) {
 	now := time.Now()
-	clear := func(t *testing.T, db *DB, id int64, start time.Time, sent bool) bool {
+	clearTyped := func(t *testing.T, db *DB, id int64, start time.Time, sent bool) bool {
 		t.Helper()
 		done, err := db.ClearTypedHeldPrompt(id, AgentStateStamp(start), sent, now)
 		require.NoError(t, err)
@@ -107,27 +107,27 @@ func TestHeldPrompt_ClearTyped(t *testing.T) {
 	t.Run("sent", func(t *testing.T) {
 		db, _, id := heldPromptRow(t, "Work.", now)
 		require.NoError(t, db.ParkHeldPrompt(id, now))
-		assert.True(t, clear(t, db, id, now, true))
+		assert.True(t, clearTyped(t, db, id, now, true))
 		assert.Empty(t, heldPrompt(t, db, id))
 		assert.Empty(t, waitingGuards(t, db, id))
-		assert.False(t, clear(t, db, id, now, true), "the second finds nothing")
+		assert.False(t, clearTyped(t, db, id, now, true), "the second finds nothing")
 	})
 	t.Run("left in the prompt", func(t *testing.T) {
 		db, _, id := heldPromptRow(t, "Work.", now)
-		assert.True(t, clear(t, db, id, now, false))
+		assert.True(t, clearTyped(t, db, id, now, false))
 		assert.Empty(t, heldPrompt(t, db, id))
 		assert.Equal(t, []string{"The first prompt was not sent.\n\nWork."}, waitingGuards(t, db, id))
 	})
 	t.Run("not its own", func(t *testing.T) {
 		db, wb, id := heldPromptRow(t, "Work.", now)
-		assert.False(t, clear(t, db, id, now.Add(-time.Minute), true), "another run")
+		assert.False(t, clearTyped(t, db, id, now.Add(-time.Minute), true), "another run")
 		_, err := db.ArmWatchman(WatchmanArming{Scope: "session", RefID: id, ArmedAt: now, ArmedBy: "cli"})
 		require.NoError(t, err)
-		assert.False(t, clear(t, db, id, now, true), "covered")
+		assert.False(t, clearTyped(t, db, id, now, true), "covered")
 		_, err = db.Exec(`DELETE FROM watchman_arming`)
 		require.NoError(t, err)
 		require.NoError(t, db.RecordHookPluginHeartbeat(id, wb, "ses_1", now, ""))
-		assert.False(t, clear(t, db, id, now, true), "marked")
+		assert.False(t, clearTyped(t, db, id, now, true), "marked")
 		assert.Equal(t, "Work.", heldPrompt(t, db, id))
 	})
 }
