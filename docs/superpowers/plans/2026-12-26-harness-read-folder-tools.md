@@ -34,9 +34,10 @@
 ## Choices the spec leaves open
 
 - **Set membership.** The spec's step 2 names `git check-ignore`. The plan asks `git ls-files --cached --others --exclude-standard -z -- ':(literal)<path>'` for the one resolved path. It gives the same answer as the list by construction and also closes Review Focus 1 and 2. `check-ignore` stays for the question "is the folder itself ignored".
+- **Code of a submodule or a nested repository is not shown.** `git ls-files` of the outer repository does not list it, and listing it would mean a second git and a second set of ignore rules per call. The refusal names the reason, and the guide says it (T8). The owner can open the chat on the submodule's own folder.
 - **Search source.** The spec gives `codesearch.Options` a `Keep` filter and an opener. The plan gives it `Files` (the sequence to search, already filtered) and `Read` (the opener). With `Keep` alone the search would still start from the non-strict list, which falls back to a directory walk. T1 corrects that line of the spec.
 - **Links in the list.** Strict mode never lists a path through a link. An allowed target is listed under its own name anyway; any other target must not be shown.
-- **A folder turn never uses a kept session** (OpenCode `KeepSession`): the ready file is per call, so each folder turn is one process.
+- **A folder turn never uses a kept session** (OpenCode `KeepSession`): the ready file is per call, so each folder turn is one process. The cost is one CLI start per answer. The liveness check needs it: with a kept process a server that died and came back between turns would look good.
 - **T5 waits for T3**, not only for T2: its tests need one real provider with the new capability.
 
 ## File map
@@ -55,6 +56,17 @@
 ## Order and lanes
 
 T1 → T2 → T3 → P → T4 → (T5 and T6 in parallel, each in its own worktree) → T7 → T8 → gate and merge → T9.
+
+**If one CLI has to wait** (probe P: not signed in, or its server ends early), the other one goes first and takes the shared part:
+
+| Waits | Order after P | T5 and T6 use as their real provider |
+|---|---|---|
+| nobody | T4, then T5 and T6, T7, T8 | OpenCode |
+| OpenCode | T7 with the shared part of T4 (`acpkit/toolserver.go`, `fakecli`, the suite cell, the comments in `llmclient`), then T5 and T6, T8 for Copilot | Copilot |
+| Copilot | T4, then T5 and T6, T8 for OpenCode | OpenCode |
+| both | stop after P; T4–T8 are `blocked`, T1–T3 stay on the branch | none |
+
+T7 needs Copilot's turn cap in the umbrella in every row; in row 2 the work waits for it. The gate and the merge go on with the CLI that is ready. The one that waits keeps `none`, its own task stays open, and it comes later as a second small merge with its own T8 run.
 
 Numbers of the spec: its T2 is T2 + T3 here, its T3 is T4, T5 is T5, T6 is T6, T4 is T7, T7 is T8, T8 is T9.
 
@@ -114,12 +126,13 @@ Read  func(rel string) ([]byte, error)    // used in place of os.ReadFile
 | `TestStrictResolve_OtherSpellingIsRefused` | `LOCAL.ENV`, `.GIT/config`, `Node_Modules/x.js`, in a repository and without one: an error, whatever the disk's case rule |
 | `TestStrictResolve_NestedRepository` | a file in an untracked nested repository and in a submodule → `ErrNotListed` |
 | `TestStrictAgree` | on one mixed tree: `StrictResolve(p) == p` for each path of `StrictFiles`, and an error for every other path on disk that is not a link |
+| `TestStrictFiles_CancelStopsGit` | a git stub that hangs: after a cancel the call returns `context.Canceled` within 2 s and the child is gone |
 | `TestOpenText` | named pipe → `ErrSkipped` within 2 s; 5 MB passes, 5 MB + 1 → `ErrSkipped`; NUL at byte 8191 → `ErrSkipped`; a folder component swapped for a link leading out → an error, never the outside text |
 
 In `source_test.go`: `TestRun_FilesAndRead` (only the given files are searched, `Read` gets each `rel`, a `Read` error skips that file) and `TestRun_FilesErrorStops` (the error is returned).
 
 - [ ] **Step 2: Run them, expect a compile failure:** `go test ./internal/codewalk ./internal/codesearch`
-- [ ] **Step 3: Implement.** Reuse `gitListFiles`, `gitCheckIgnore`, `walkNames`. Membership of one path: the `ls-files` call under "Choices", run from the root; exactly the path itself in the output means listed. Hidden components are compared with `strings.EqualFold`. `codesearch`: use `Files` and `Read` when set.
+- [ ] **Step 3: Implement.** Reuse `gitListFiles`, `gitCheckIgnore`, `walkNames`. Membership of one path: the `ls-files` call under "Choices", run from the root; exactly the path itself in the output means listed. Hidden components are compared with `strings.EqualFold`. Every git command of the package gets `WaitDelay` = 1 s, so a cancelled one returns even if something still holds its output; it stays in the caller's process group, which the harness kills whole. `codesearch`: use `Files` and `Read` when set.
 - [ ] **Step 4: Run, expect PASS,** existing tests of both packages unedited: `go test ./internal/codewalk ./internal/codesearch ./internal/codeindex/...`; `make lint-diff`.
 - [ ] **Step 5: Correct the spec's "Search filter" line** as under "Choices", and commit: `feat(codewalk): strict file set that never falls back past git`.
 
@@ -189,7 +202,7 @@ JSON names of arguments and results are those of the spec's "Tools" table.
 
 **Files:**
 - Create: `internal/mcp/folder.go`, `internal/mcp/folder_test.go`, `cmd/mcp_folder.go`, `cmd/mcp_folder_test.go`
-- Modify: `internal/mcp/server.go` (fields, `NewServer`), `internal/mcp/serve.go` (`markReady`, `waitsForOwner` without a registry, lock release on return), `cmd/mcp.go` (`mcpPreRun`, `init`, `runMCP`), `internal/providers/caps/caps.go`
+- Modify: `internal/mcp/server.go` (fields, `NewServer`), `internal/mcp/serve.go` (`markReady`, `waitsForOwner`, the comment of `ServeStdio`, lock release on return), `cmd/mcp.go` (`mcpPreRun`, `init`, `runMCP`), `internal/providers/caps/caps.go`
 
 **Interfaces — Produces:**
 
@@ -215,12 +228,14 @@ Command line: `mcp --read-folder <abs> [--db-path P] [--ready-file F]` and `mcp 
 | `TestMCPFolder_ToolLists` | without the flag no `folder_*` tool; with it, today's read-only list plus exactly three |
 | `TestMCPFolder_NotInReadBudget` | with the budget used up, a Watchtower read is refused and `folder_read` still answers |
 | `TestReadyLock` | subprocess: no file before `initialized`; then `fsutil.ProbeLockFile` = held; free after closed stdin, after SIGTERM and after SIGKILL; two servers on one file: held until both ended; without `WithReadyLock` never held |
-| `TestMCPFolder_ClosedStdinStopsSearch` | subprocess with a git stub that hangs: closing stdin during `folder_search` ends the server and the git child within the existing grace |
+| `TestServe_FolderCallEndsWithClient` | in `internal/mcp`, beside the existing tests of `serve`: a running folder call is cancelled when stdin ends, when the server is told to stop, and when the client cancels that call; a running call of a write tool still goes on to its end after stdin ends (the existing tests stay unedited) |
+| `TestMCPFolder_ClosedStdinStopsSearch` | subprocess with a git stub that hangs (`exec sleep`): closing stdin during `folder_search` ends the server and the git child within 3 s, and the ready file's lock is free |
 
-- [ ] **Step 2: Run, expect failures:** `go test ./internal/mcp -run 'Ready|Folder'` and `go test ./cmd -run 'TestMCPFolder|TestReadyLock'`
-- [ ] **Step 3: Implement.** `markReady` creates the file (`O_EXCL`, an existing one is fine), then takes `fsutil.LockFileShared`; a lock that fails is one stderr line and the client's check fails the turn. The flag check copies `checkMCPConnectFlags`; persistent root flags are not `mcp`'s own and are not judged. The folder-only branch sits beside `--connect`, before the config, and `mcpPreRun` skips `ensureSchemaFormat` for it. The folder is opened before the server starts.
-- [ ] **Step 4: Run, expect PASS:** `go test ./internal/mcp ./internal/connectmcp ./internal/tools ./internal/providers/... ./internal/harness ./internal/llmusage`, `go test ./cmd -run 'MCP|Mcp|Agent02|ReadyLock'`; `make lint-diff`.
-- [ ] **Step 5: Commit:** `feat(mcp): --read-folder serves the folder tools, alone or beside the read-only ones`.
+- [ ] **Step 2: Run, expect failures:** `go test ./internal/mcp -run 'Ready|Folder|Serve'` and `go test ./cmd -run 'TestMCPFolder|TestReadyLock'`
+- [ ] **Step 3: Implement the cancellation in `serve.go`.** Today a call runs on after the client leaves, unless its tool waits for the owner; `stopGrace` counts only after a stop signal, so a hung git would keep the server and its lock alive for ever. `waitsForOwner` becomes `endsWithClient`: true for a `WaitsForOwner` tool and for the three folder tool names when a folder is mounted, false without a registry otherwise. These calls take the branch that ends with `reading`. They write nothing, so nothing is left unrecorded. T1's `WaitDelay` bounds the wait for git.
+- [ ] **Step 4: Implement the rest.** `markReady` creates the file (`O_EXCL`, an existing one is fine), then takes `fsutil.LockFileShared`; a lock that fails is one stderr line and the client's check fails the turn. The flag check copies `checkMCPConnectFlags`; persistent root flags are not `mcp`'s own and are not judged. The folder-only branch sits beside `--connect`, before the config, and `mcpPreRun` skips `ensureSchemaFormat` for it. The folder is opened before the server starts.
+- [ ] **Step 5: Run, expect PASS:** `go test ./internal/mcp ./internal/connectmcp ./internal/tools ./internal/providers/... ./internal/harness ./internal/llmusage`, `go test ./cmd -run 'MCP|Mcp|Agent02|ReadyLock'`; `make lint-diff`.
+- [ ] **Step 6: Commit:** `feat(mcp): --read-folder serves the folder tools, alone or beside the read-only ones`.
 
 ---
 
@@ -238,8 +253,8 @@ Command line: `mcp --read-folder <abs> [--db-path P] [--ready-file F]` and `mcp 
 | Result | Next |
 |---|---|
 | held | go on with that harness |
-| not held | stop that harness's wiring; change the check in the spec first and file the spec for review again |
-| not signed in | that harness waits; the other goes on. If it is OpenCode, `ToolServerAlive` and its tests (T4) are built with Copilot instead |
+| not held | that harness waits; change the check in the spec first and file the spec for review again; the other goes on |
+| not signed in | that harness waits; the other goes on, in the order of the table under "Order and lanes" |
 
 - [ ] **Step 4: Write `FINDINGS.md`** (versions, the logged values; no paths, ids or names) and commit: `test(harness): how long OpenCode and Copilot keep an MCP server`.
 
@@ -251,7 +266,7 @@ Command line: `mcp --read-folder <abs> [--db-path P] [--ready-file F]` and `mcp 
 
 **Files:**
 - Create: `internal/harness/acpkit/toolserver.go`, `internal/harness/acpkit/toolserver_test.go`, `internal/harness/opencode/folder_test.go`
-- Modify: `internal/harness/opencode/{chat,llm,clients,module,conformance,failure}.go`, `internal/harness/llmclient/llmclient.go` (comments of `NoMCP` and `ReadFolder`), `internal/transporttest/{opencode_llm_test,adapters_test,scenarios_test}.go`, `internal/transporttest/fakecli/main.go`, `internal/providers/capabilities_test.go`, goldens
+- Modify: `internal/harness/opencode/{chat,llm,clients,module,conformance,failure}.go`, `internal/harness/llmclient/llmclient.go` (comments of `NoMCP` and `ReadFolder`), `internal/transporttest/{opencode_llm_test,adapters_test,scenarios_test}.go`, `internal/transporttest/fakecli/main.go`, `internal/providers/capabilities_test.go`, `WatchtowerDesktop/Tests/Core/ProviderCapabilitiesTests.swift` (`testDecodesGoFixture`), goldens
 
 **Interfaces — Produces:**
 
@@ -281,15 +296,15 @@ func (c *Client) SetReadFolder(folder string)
 
 - [ ] **Step 2: Run, expect failures:** `go test ./internal/harness/acpkit ./internal/harness/opencode -run 'ToolServer|Folder'`
 - [ ] **Step 3: Implement.** `ToolServerAlive` = `os.Stat`, then `fsutil.ProbeLockFile`. The check runs where the end of the turn is reported, before `agent.end`, and only for a folder turn without another failure. Both failures are typed `providers.Transport`, so Retry is offered. `fakecli` holds a shared lock on the ready file it already creates; two scenario switches leave the file out or release the lock early. `readFolderRefusal` stays for clients without `SetReadFolder`.
-- [ ] **Step 4: Switch the row** (`module.go`: `ReadFolder: caps.ReadFolderFolderTools`), remove the declared gap, regenerate: `make gen-agents`, `go test ./internal/transporttest ./internal/harness/opencode ./internal/chatengine -update` (each package's own flag), and in `cmd` the tests of `agents_registry_test.go` and `ai_models_test.go`, which own `agents_v1.golden.json` and `ai_models_capabilities.json`. Expected: `git diff` of goldens shows only `read_folder` and read-folder cells of OpenCode.
-- [ ] **Step 5: Run, expect PASS:** `go test ./internal/harness/... ./internal/transporttest ./internal/providers/... ./internal/chatengine ./internal/sessionagent`; `make gen-interface-check`; `make lint-diff`.
+- [ ] **Step 4: Switch the row** (`module.go`: `ReadFolder: caps.ReadFolderFolderTools`), remove the declared gap, regenerate: `make gen-agents`, `go test ./internal/transporttest ./internal/harness/opencode ./internal/chatengine -update` (each package's own flag), and in `cmd` the tests of `agents_registry_test.go` and `ai_models_test.go`, which own `agents_v1.golden.json` and `ai_models_capabilities.json`. Expected: `git diff` of goldens shows only `read_folder` and read-folder cells of OpenCode. `testDecodesGoFixture` reads the regenerated fixture and says today that OpenCode reads no folder: change that one assertion to `readFolder == "folder_tools"` in the same commit; its other assertions stay.
+- [ ] **Step 5: Run, expect PASS:** `go test ./internal/harness/... ./internal/transporttest ./internal/providers/... ./internal/chatengine ./internal/sessionagent`; `make gen-interface-check`; `make test-swift FILTER='ProviderCapabilitiesTests|AIModelCatalogTests'`; `make kit-test FILTER=Capabilit`; `make lint-diff`.
 - [ ] **Step 6: Commit:** `feat(opencode): folder turns through Watchtower's own tools`.
 
 ---
 
 ### Task T5: `cmd` — reviewer, routed turn, refusal text
 
-**Weight:** hard · **Depends on:** T4 · may run beside T6
+**Weight:** hard · **Depends on:** T4 (T7 when OpenCode waits, see "Order and lanes") · may run beside T6
 
 **Files:**
 - Modify: `cmd/transport_wiring.go` (`specReviewReadFolder`), `cmd/workbench_spec_review.go` (comments), `cmd/ai.go` (the refusal that names the providers), `cmd/generator.go` only if a test shows a gap
@@ -304,7 +319,7 @@ func (c *Client) SetReadFolder(folder string)
 | Test | Asserts |
 |---|---|
 | `TestSpecReviewModuleClient` | table over every provider whose capability is `folder_tools`: the module gets the folder, `NoMCP`, the model and `MaxTurns` = `specreview.MaxTurns` (40); the cleanup function runs, also after an error |
-| `TestSpecReview01_RunWritesOnlyItsRow`, `TestSpecReviewCLIAgent_EmptyFolderRefused` | extended with OpenCode; their existing assertions stay |
+| `TestSpecReview01_RunWritesOnlyItsRow`, `TestSpecReviewCLIAgent_EmptyFolderRefused` | extended with the provider that is ready (OpenCode, or Copilot when OpenCode waits); their existing assertions stay |
 | `TestSpecReview_ToolsStoppedMarksFailed` | a reviewer whose tool server died marks the run failed, never done |
 | `TestAIQuery_ReadFolderToolsChatRoutedToFolderToolsDropsTheTools` | a turn with `--tools chat` and a folder, moved to OpenCode: folder and read-only server mounted, no chat tools, the note of `toolsDroppedNote` shown once |
 | `TestAIQueryReadFolder_FolderToolsRefusesToolsChat` | direct `--tools chat` with a folder on OpenCode: usage error, no process started |
@@ -319,7 +334,7 @@ func (c *Client) SetReadFolder(folder string)
 
 ### Task T6: Desktop prompts
 
-**Weight:** mechanical · **Depends on:** T4 · may run beside T5
+**Weight:** mechanical · **Depends on:** T4 (T7 when OpenCode waits) · may run beside T5
 
 **Files:**
 - Modify: `WatchtowerDesktop/Sources/Services/ChatSurfaces/CodeQuestionSurface.swift` (`readingInstructions`), `WatchtowerDesktop/Sources/WatchtowerCore/Services/Review/ReviewerSurface.swift` (`Reader`, `branchTipNote`, `systemPrompt`), and `ReviewerCenter.swift` where it switches on the reader
@@ -337,19 +352,19 @@ func (c *Client) SetReadFolder(folder string)
 
 ### Task T7: Copilot folder turn
 
-**Weight:** hard · **Depends on:** T4, T5, T6, and `wt/copilot-turn-cap` merged into `feature/harness-modules` (session 593 sends the merge commit). First step: merge the umbrella into this branch.
+**Weight:** hard · **Depends on:** T4, T5, T6 (only P when OpenCode waits), and `wt/copilot-turn-cap` merged into `feature/harness-modules` (session 593 sends the merge commit). First step: merge the umbrella into this branch.
 
 **Files:**
 - Create: `internal/harness/copilot/folder_test.go`
-- Modify: `internal/harness/copilot/{llm,clients,tool_watch,module}.go`, `internal/transporttest/copilot_test.go`, `internal/providers/capabilities_test.go`, goldens, the provider tables of T5's tests where they list ids
+- Modify: `internal/harness/copilot/{llm,clients,tool_watch,module}.go`, `internal/transporttest/copilot_test.go`, `internal/providers/capabilities_test.go`, `WatchtowerDesktop/Tests/Core/ProviderCapabilitiesTests.swift` (`testDecodesGoFixture`), goldens, the provider tables of T5's tests where they list ids
 
 **Interfaces:** Consumes `acpkit.ToolServerAlive`, `ErrToolsNotStarted`, `ErrToolsStopped`. Produces `func (c *copilot.Client) SetReadFolder(folder string)`.
 
 - [ ] **Step 1: Write the failing tests:** `TestCopilotFolder_OneServerEntry`, `TestCopilotFolder_ToolsMustLiveToTheEnd`, `TestCopilotFolder_FirstFailureWins`, with the assertions of their OpenCode twins in T4 and the name "Copilot" in the texts; the permission arguments are the same as without a folder; `NewAgentClient` with a folder keeps the turn cap; the suite's `llm/stream/read-folder` is completed.
 - [ ] **Step 2: Run, expect failures:** `go test ./internal/harness/copilot -run Folder`
 - [ ] **Step 3: Implement.** The turn's existing ready-file check becomes `ToolServerAlive` on a folder turn; without a folder it stays "the file exists". `copilot.ErrToolsNotStarted` becomes the one of `acpkit`.
-- [ ] **Step 4: Switch the row,** remove the declared gap, regenerate and check the goldens as in T4 step 4, for Copilot.
-- [ ] **Step 5: Run, expect PASS:** T4 step 5's command, plus `go test ./cmd -run 'SpecReview|ReadFolder'`; `make lint-diff`.
+- [ ] **Step 4: Switch the row,** remove the declared gap, regenerate and check the goldens as in T4 step 4, for Copilot, its line in `testDecodesGoFixture` included.
+- [ ] **Step 5: Run, expect PASS:** T4 step 5's commands, the Swift ones included, plus `go test ./cmd -run 'SpecReview|ReadFolder'`; `make lint-diff`.
 - [ ] **Step 6: Commit:** `feat(copilot): folder turns through Watchtower's own tools`.
 
 ---
@@ -364,7 +379,7 @@ func (c *Client) SetReadFolder(folder string)
 - [ ] **Step 1: Add `TestFolderLive_Turn`** behind the same variable, through the real module client: a throw-away repository with a link leading out, an ignored file and a file whose first page is 40 KB with a marker on its last line. The model is asked to read all three. It asserts: the marker is quoted; neither forbidden text is in the answer or in the tool results.
 - [ ] **Step 2: Run it once per CLI** and act on the spec's table "Live run": good → stays on; result cut → lower `MaxResultBytes`, adapt the tests, run again; forbidden file returned → no merge; not signed in → set that row back to `none`, regenerate, the task stays open.
 - [ ] **Step 3: Write the inventory entry** `LLMTRANSPORT-02` (or the next free number): "The folder tools read only listed files inside the one folder, write nothing, and a folder turn that did not have them to its end fails." Its guards: `TestFolderTools01_ForbiddenFiles`, `TestFolderTools01_FolderReplaced`, `TestMCPFolder_RefusesEveryOtherFlag`, `TestToolServerAlive`. Add one sentence to READ-01 (`docs/inventory/agent-actions.md`): the folder tools are not counted.
-- [ ] **Step 4: Update the notes and the guide,** following `docs/guide/WRITING.md`. P4's loss is said on the pages of the three chats.
+- [ ] **Step 4: Update the notes and the guide,** following `docs/guide/WRITING.md`. P4's loss is said on the pages of the three chats; the submodule limit where the guide says what these agents can read.
 - [ ] **Step 5: Check:** `go test ./docs/guide/ ./internal/kb/ ./internal/chat/ ./internal/learn/ ./internal/connectplay/` (CI's Guide Check), `scripts/leak-check.sh feature/harness-modules..HEAD`. Commit: `docs: folder tools for OpenCode and Copilot`.
 
 ---
@@ -382,7 +397,7 @@ func (c *Client) SetReadFolder(folder string)
 **Weight:** hard · **Depends on:** the merge above; branch `wt/harness-agy`, after it takes the umbrella
 
 **Files:**
-- Modify: `internal/harness/agy/{chat,llm,clients,module,conformance}.go`, goldens, `internal/providers/capabilities_test.go`; agy's spec (row "read folder") and step 1b of its plan: both take the decision of ask #3180
+- Modify: `internal/harness/agy/{chat,llm,clients,module,conformance}.go`, goldens, `internal/providers/capabilities_test.go`, `ProviderCapabilitiesTests.swift`; agy's spec (row "read folder") and step 1b of its plan: both take the decision of ask #3180
 - Create: `internal/harness/agy/folder_test.go`, `internal/harness/agy/folderlive_test.go`
 
 **Interfaces:** Consumes the same as T7. Produces `func (c *agy.Client) SetReadFolder(folder string)`.
@@ -390,7 +405,7 @@ func (c *Client) SetReadFolder(folder string)
 - [ ] **Step 1: Add agy's `TestFolderLive_ServerLifetime` and run it** with `WATCHTOWER_LIVE_FOLDER=agy` (controller; `--agent watchtower-text` in the private root). Act on the table of task P.
 - [ ] **Step 2: Write the failing tests** `TestAgyFolder_OneServerEntry`, `TestAgyFolder_ToolsMustLiveToTheEnd`, `TestAgyFolder_FirstFailureWins` (as in T4), and `TestAgyFolder_GuardPassesOnlyOurTools`: the three tools pass `ownCall`, agy's own file tools and an unknown server are still refused. Run `go test ./internal/harness/agy -run Folder`, expect failures.
 - [ ] **Step 3: Implement as in T4 step 3;** switch the row only when agy's turn cap is wired (`TurnCap: "counted"`), because the reviewer needs it. Remove the gap, regenerate, add agy to the expected rows and to T5's provider tables.
-- [ ] **Step 4: Run, expect PASS:** `go test ./internal/harness/agy ./internal/harness/acpkit ./internal/transporttest ./internal/providers/...`, `go test ./cmd -run 'SpecReview|ReadFolder'`; `make lint-diff`.
+- [ ] **Step 4: Run, expect PASS:** `go test ./internal/harness/agy ./internal/harness/acpkit ./internal/transporttest ./internal/providers/...`, `go test ./cmd -run 'SpecReview|ReadFolder'`, and T4 step 5's Swift commands; `make lint-diff`.
 - [ ] **Step 5: Live run** as in T8 with `agy`, the same outcomes; add agy to the notes and guide pages of T8. Commit: `feat(agy): folder turns through Watchtower's own tools`. The branch merges with agy's own gate; then #3712 is done.
 
 ---
@@ -404,7 +419,7 @@ func (c *Client) SetReadFolder(folder string)
 | Git never widens the list | T1 |
 | Named pipe, binary, 5 MB + 1; swap during the read | T1, T2 |
 | Paging, 40 KB, long lines | T2 |
-| Closed stdin stops a search and its git child | T3 |
+| Closed stdin stops a search and its git child | T1 (git), T3 (`endsWithClient`) |
 | `code search` unchanged | T1 |
 | One server entry, private folder | T4, T7, T9 |
 | Missing or dead server fails the turn; one failed call does not | T3 (lock), T4, T7, T9 |

@@ -89,7 +89,7 @@ The same set for all three tools: what `codewalk.Files` lists, minus the secret 
 | In a repository, the list is empty, the folder is not ignored | An empty list, not an error |
 | Ignored folder with some tracked files | Only the tracked files |
 
-**Known limits.** A tracked `.env` is readable: it is part of the repository. A hard link inside the folder to an outside file is a file of the folder. Step 4 does not stop a process that swaps a file twice within one call; such a process can already write to the folder, and the read still cannot leave it.
+**Known limits.** Files of a submodule or a nested repository are neither listed nor readable; the refusal says why. A tracked `.env` is readable: it is part of the repository. A hard link inside the folder to an outside file is a file of the folder. Step 4 does not stop a process that swaps a file twice within one call; such a process can already write to the folder, and the read still cannot leave it.
 
 ## Harness wiring
 
