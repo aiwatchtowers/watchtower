@@ -15,6 +15,11 @@ package enum DatabaseKeyCopy {
     package static let lockedTitle = "Watchtower's database key is not available yet."
     /// `.keychain`, `.sidecarCorrupt`.
     package static let unreadableTitle = "Watchtower couldn't read its database key."
+    /// `.keyFileExposed`: the CLI's whole sentence (Go's
+    /// `dbkey.ErrKeyFileExposed`).
+    package static let keyFileExposedTitle = "Watchtower won't use its key file (dbkey.dev), because other users of "
+        + "this computer can read or replace it. Run chmod 600 on the file in the workspace folder, then try again. "
+        + "If that does not help, the disk keeps no file permissions: move the workspace folder to one that does."
 
     /// `.keychain`'s secondary text.
     package static func osStatusLine(_ status: Int32) -> String {

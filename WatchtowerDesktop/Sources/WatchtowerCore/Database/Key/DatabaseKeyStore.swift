@@ -317,18 +317,29 @@ package final class DatabaseKeyStore: Sendable {
 
     /// Go's `readDevKey`: a missing file is key loss, a wrong size is a
     /// damaged sidecar; an unreadable file is a damaged sidecar too (Try
-    /// Again, never Start fresh).
+    /// Again, never Start fresh). It loads only a regular file that nobody but
+    /// its owner can read or write (no symlink, FIFO or folder), and checks
+    /// the open file, so no other one can take its place in between.
     private static func readDevKey(in directory: URL) throws -> Data {
-        let url = directory.appendingPathComponent(devKeyFileName)
-        let key: Data
-        do {
-            key = try Data(contentsOf: url)
-        } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
-            throw DatabaseKeyFailure.keyMissing
-        } catch {
-            throw DatabaseKeyFailure.sidecarCorrupt
+        let path = directory.appendingPathComponent(devKeyFileName).path
+        let descriptor = open(path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
+        guard descriptor >= 0 else {
+            switch errno {
+            case ENOENT: throw DatabaseKeyFailure.keyMissing
+            case ELOOP: throw DatabaseKeyFailure.keyFileExposed
+            default: throw DatabaseKeyFailure.sidecarCorrupt
+            }
         }
-        guard key.count == keyLength else { throw DatabaseKeyFailure.sidecarCorrupt }
+        defer { close(descriptor) }
+        var info = stat()
+        guard fstat(descriptor, &info) == 0 else { throw DatabaseKeyFailure.sidecarCorrupt }
+        guard info.st_mode & S_IFMT == S_IFREG, info.st_mode & 0o077 == 0 else {
+            throw DatabaseKeyFailure.keyFileExposed
+        }
+        guard info.st_size == Int64(keyLength) else { throw DatabaseKeyFailure.sidecarCorrupt }
+        var key = Data(count: keyLength)
+        let count = key.withUnsafeMutableBytes { read(descriptor, $0.baseAddress, keyLength) }
+        guard count == keyLength else { throw DatabaseKeyFailure.sidecarCorrupt }
         return key
     }
 

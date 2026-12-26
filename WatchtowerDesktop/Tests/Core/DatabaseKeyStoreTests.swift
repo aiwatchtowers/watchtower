@@ -140,13 +140,61 @@ final class DatabaseKeyStoreTests: XCTestCase {
         XCTAssertThrowsError(try store.key(forDatabaseAt: dbPath), "no dbkey.dev") { error in
             XCTAssertEqual(error as? DatabaseKeyFailure, .keyMissing)
         }
-        try Self.randomBytes(31).write(to: devKeyURL)
-        XCTAssertThrowsError(try store.key(forDatabaseAt: dbPath), "a short dbkey.dev") { error in
-            XCTAssertEqual(error as? DatabaseKeyFailure, .sidecarCorrupt)
+        for size in [31, 33] {
+            try writeDevKey(Self.randomBytes(size))
+            XCTAssertThrowsError(try store.key(forDatabaseAt: dbPath), "a dbkey.dev of \(size) bytes") { error in
+                XCTAssertEqual(error as? DatabaseKeyFailure, .sidecarCorrupt)
+            }
         }
         let dbKey = Self.randomBytes(32)
-        try dbKey.write(to: devKeyURL)
+        try writeDevKey(dbKey, mode: 0o000)
+        XCTAssertThrowsError(try store.key(forDatabaseAt: dbPath), "an unreadable dbkey.dev") { error in
+            XCTAssertEqual(error as? DatabaseKeyFailure, .sidecarCorrupt)
+        }
+        try writeDevKey(dbKey)
         XCTAssertEqual(try store.key(forDatabaseAt: dbPath), dbKey)
+    }
+
+    /// Go's `TestReadDevKeyRefusesAnExposedFile`: `dbkey.dev` is used only
+    /// when it is a regular file nobody else can read or write. A FIFO does
+    /// not make the app wait. The same key loads once the mode is right.
+    func testExposedDevKeyFileIsRefused() throws {
+        // A store that opened the FIFO to read it would hang the suite.
+        continueAfterFailure = false
+        try writeEncryptedDatabase()
+        try writeSidecar(kind: "dev")
+        let dbKey = Self.randomBytes(32)
+        let store = DatabaseKeyStore(keychain: FakeDatabaseKeychain())
+        func assertExposed(_ what: String) {
+            XCTAssertThrowsError(try store.key(forDatabaseAt: dbPath), what) { error in
+                XCTAssertEqual(error as? DatabaseKeyFailure, .keyFileExposed, what)
+            }
+            XCTAssertEqual(store.status(forDatabaseAt: dbPath).failure, .keyFileExposed, what)
+        }
+
+        for mode in [0o640, 0o604, 0o620, 0o660] {
+            try writeDevKey(dbKey, mode: mode)
+            assertExposed(String(mode, radix: 8))
+        }
+        let files = FileManager.default
+        let real = directory.appendingPathComponent("real.dev")
+        try writeDevKey(dbKey)
+        try files.moveItem(at: devKeyURL, to: real)
+        try files.createSymbolicLink(at: devKeyURL, withDestinationURL: real)
+        assertExposed("a symlink to a 0600 file")
+        try files.removeItem(at: devKeyURL)
+        try files.createDirectory(at: devKeyURL, withIntermediateDirectories: false,
+                                  attributes: [.posixPermissions: 0o700])
+        assertExposed("a folder")
+        try files.removeItem(at: devKeyURL)
+        XCTAssertEqual(mkfifo(devKeyURL.path, 0o600), 0)
+        assertExposed("a FIFO")
+        try files.removeItem(at: devKeyURL)
+
+        for mode in [0o600, 0o400] {
+            try writeDevKey(dbKey, mode: mode)
+            XCTAssertEqual(try DatabaseKeyStore(keychain: FakeDatabaseKeychain()).key(forDatabaseAt: dbPath), dbKey)
+        }
     }
 
     /// Spec §5.4: `swift run` opens its own dev workspace. The entitlement
@@ -157,7 +205,7 @@ final class DatabaseKeyStoreTests: XCTestCase {
         try writeEncryptedDatabase()
         try writeSidecar(kind: "dev")
         let dbKey = Self.randomBytes(32)
-        try dbKey.write(to: devKeyURL)
+        try writeDevKey(dbKey)
 
         XCTAssertEqual(try DatabaseKeyStore(keychain: keychain).key(forDatabaseAt: dbPath), dbKey)
         XCTAssertEqual(keychain.calls, [])
@@ -203,7 +251,7 @@ final class DatabaseKeyStoreTests: XCTestCase {
 
         // dev.
         try writeSidecar(kind: "dev")
-        try dbKey.write(to: devKeyURL)
+        try writeDevKey(dbKey)
         XCTAssertEqual(DatabaseKeyStore(keychain: keychain).status(forDatabaseAt: dbPath),
                        DatabaseKeyStatus(kind: .dev, createdAt: "2026-12-01T09:00:00Z"))
 
@@ -293,6 +341,13 @@ final class DatabaseKeyStoreTests: XCTestCase {
     // MARK: - Files
 
     private var devKeyURL: URL { directory.appendingPathComponent("dbkey.dev") }
+
+    /// A new `dbkey.dev` with `mode`, 0600 as Go writes it.
+    private func writeDevKey(_ key: Data, mode: Int = 0o600) throws {
+        try? FileManager.default.removeItem(at: devKeyURL)
+        try key.write(to: devKeyURL)
+        try FileManager.default.setAttributes([.posixPermissions: mode], ofItemAtPath: devKeyURL.path)
+    }
 
     private func writePlaintextDatabase(at path: String? = nil) throws {
         try (Data("SQLite format 3\0".utf8) + Data(count: 4080)).write(to: URL(fileURLWithPath: path ?? dbPath))

@@ -97,7 +97,7 @@ final class DatabaseSettingsModelTests: XCTestCase {
     /// A `mac` key that does not load offers no Prepare (create needs the
     /// key); the lines and Forget still follow the file.
     func testKeyErrorHidesPrepare() {
-        let failures: [DatabaseKeyFailure] = [.keyMissing, .wrongKey, .notThisBuild, .locked, .sidecarCorrupt,
+        let failures: [DatabaseKeyFailure] = [.keyMissing, .wrongKey, .notThisBuild, .locked, .sidecarCorrupt, .keyFileExposed,
                                               .keychain(status: -25293)]
         for failure in failures {
             let status = DatabaseKeyStatus(kind: .mac, failure: failure)
@@ -131,6 +131,7 @@ final class DatabaseSettingsModelTests: XCTestCase {
                 + "Use the installed app, or point this build at its own workspace."),
             (.locked, "Watchtower's database key is not available yet."),
             (.sidecarCorrupt, "Watchtower couldn't read its database key."),
+            (.keyFileExposed, DatabaseKeyCopy.keyFileExposedTitle),
             (.keychain(status: -25293), "Watchtower couldn't read its database key.")
         ]
         for (failure, title) in titles {

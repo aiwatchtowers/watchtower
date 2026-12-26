@@ -118,7 +118,7 @@ func TestKeyStatusDatabaseLine(t *testing.T) {
 		{"encrypted, dev key", func(t *testing.T, w keyWorkspace) *dbkey.Store {
 			w.writeEncrypted(t, linux(), "watchtower.db")
 			return linux()
-		}, "encrypted, development key (not bound to this Mac)"},
+		}, devKeyLine()},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			w := newKeyWorkspace(t)

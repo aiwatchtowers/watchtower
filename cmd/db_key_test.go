@@ -93,7 +93,7 @@ func TestDBKeyStatus_TextAndJSON(t *testing.T) {
 				return devKeyStore()
 			},
 			kind: "dev", keyLine: true,
-			lines:    []string{"Database: encrypted, development key (not bound to this Mac)", filesBoth, "Keychain: available"},
+			lines:    []string{"Database: " + devKeyLine(), filesBoth, "Keychain: available"},
 			files:    both,
 			keychain: "ok",
 		},

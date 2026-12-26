@@ -7,6 +7,7 @@ import (
 	"io"
 	"io/fs"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 
@@ -176,7 +177,7 @@ func (r dbKeyReport) json() dbKeyStatusJSON {
 
 func (r dbKeyReport) text() string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "Database: %s\n", r.databaseLine())
+	fmt.Fprintf(&b, "Database: %s\n", r.databaseLine(runtime.GOOS))
 	if r.status.KeyID != "" {
 		line := keyLine(r.status.KeyID, r.status.CreatedAt)
 		if at, ok := dateOf(r.status.RestoredAt); ok {
@@ -210,8 +211,9 @@ func (r dbKeyReport) text() string {
 }
 
 // databaseLine starts from watchtower.db's own state: a key beside a
-// plaintext database seals the sign-ins only.
-func (r dbKeyReport) databaseLine() string {
+// plaintext database seals the sign-ins only. A key in dbkey.dev is a
+// development build's on a Mac, and the only kind there is elsewhere.
+func (r dbKeyReport) databaseLine(goos string) string {
 	switch {
 	case r.files["watchtower.db"] == dbfile.Plaintext.String() && r.status.Kind != "none":
 		return "not encrypted, sign-ins are sealed"
@@ -219,6 +221,8 @@ func (r dbKeyReport) databaseLine() string {
 		return "not encrypted"
 	case r.status.Kind == string(dbkey.KindMac):
 		return "encrypted, key bound to this Mac"
+	case r.status.Kind == string(dbkey.KindDev) && goos != "darwin":
+		return "encrypted, key in the file dbkey.dev (keep it with every backup of the database)"
 	case r.status.Kind == string(dbkey.KindDev):
 		return "encrypted, development key (not bound to this Mac)"
 	case r.noSidecar:

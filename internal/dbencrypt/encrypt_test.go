@@ -498,9 +498,24 @@ func TestRun_NotCountedFailures(t *testing.T) {
 			_, err := w.run()
 			return err
 		},
+		"exposed key file": func(t *testing.T, w *ws) error {
+			key, err := dbkey.NewStore(nil).ForNew(w.dir)
+			clear(key)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Chmod(w.path(dbkey.DevKeyFile), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			before := snapshot(t, w.dir)
+			_, err = w.run()
+			assertSnapshot(t, w.dir, before)
+			return err
+		},
 	}
 	want := map[string]error{"busy": ErrBusy, "in use": ErrInUse, "disk": ErrDisk,
-		"interrupted": ErrInterrupted, "unsupported": ErrUnsupportedFS, "locked": dbkey.ErrLocked}
+		"interrupted": ErrInterrupted, "unsupported": ErrUnsupportedFS, "locked": dbkey.ErrLocked,
+		"exposed key file": dbkey.ErrKeyFileExposed}
 	for name, run := range cases {
 		t.Run(name, func(t *testing.T) {
 			w := plainWorkspace(t)

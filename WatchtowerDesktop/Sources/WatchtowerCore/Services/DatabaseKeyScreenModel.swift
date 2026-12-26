@@ -142,6 +142,12 @@ package struct DatabaseKeyScreenModel: Equatable, Sendable {
             secondary = nil
             actions = [.tryAgain, .reportProblem, .quit]
             defaultAction = .tryAgain
+        case .keyFileExposed:
+            title = DatabaseKeyCopy.keyFileExposedTitle
+            body = nil
+            secondary = nil
+            actions = [.tryAgain, .reportProblem, .quit]
+            defaultAction = .tryAgain
         case .encryptionUnfinished(_, let restoreOffered):
             // R9: "couldn't read", no OSStatus line, never Start fresh; the
             // restore only when the check proved the key fails for good.

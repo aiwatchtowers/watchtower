@@ -59,6 +59,15 @@ func TestExplainKeyError_EachSentinel(t *testing.T) {
 	_, keyFileMissing := dbkey.NewStore(nil).Existing(dir)
 	require.ErrorIs(t, keyFileMissing, dbkey.ErrKeyMissing)
 
+	// One whose dbkey.dev others can read.
+	dir = t.TempDir()
+	key, err = dbkey.NewStore(nil).ForNew(dir)
+	require.NoError(t, err)
+	clear(key)
+	require.NoError(t, os.Chmod(filepath.Join(dir, dbkey.DevKeyFile), 0o644))
+	_, keyFileExposed := dbkey.NewStore(nil).Existing(dir)
+	require.Error(t, keyFileExposed)
+
 	wrap := func(err error) error {
 		return fmt.Errorf("opening database: opening database /x/watchtower.db: %w", err)
 	}
@@ -70,6 +79,7 @@ func TestExplainKeyError_EachSentinel(t *testing.T) {
 		{"locked", "ErrLocked", "locked", dbkey.ErrLocked, ""},
 		{"key missing", "ErrKeyMissing", "key_missing", dbkey.ErrKeyMissing, ""},
 		{"key file missing", "ErrKeyFileMissing", "key_missing", keyFileMissing, ""},
+		{"key file exposed", "ErrKeyFileExposed", "key_file_exposed", keyFileExposed, ""},
 		{"key missing over a damaged sidecar", "ErrKeyMissing", "key_missing",
 			fmt.Errorf("%w: %w", dbkey.ErrKeyMissing, dbkey.ErrSidecarCorrupt), ""},
 		{"unwrap rejected", "ErrKeyMissing", "key_missing",

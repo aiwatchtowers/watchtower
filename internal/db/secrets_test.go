@@ -397,6 +397,32 @@ func TestSecretSignInAgainAfterALostKey(t *testing.T) {
 	requireSignInAgain(t, err)
 }
 
+// A key file others can read is no lost key: the sign-in stays, a save
+// changes nothing, and after chmod 600 it loads.
+func TestSecretWithAnExposedKeyFile(t *testing.T) {
+	dir, _ := secretWorkspace(t)
+	backend := func() *secretBackend { return testSecretBackend(dbkey.NewStore(dbkeytest.NoEntitlement())) }
+	mustPut(t, backend(), dir, secretstore.SlackToken, 1, secretSample)
+	keyFile := filepath.Join(dir, dbkey.DevKeyFile)
+	if err := os.Chmod(keyFile, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	_, _, getErr := backend().Get(dir, secretstore.SlackToken, 1)
+	_, putErr := backend().Put(dir, secretstore.SlackToken, 1, []byte(secretSample2), time.Time{})
+	for call, err := range map[string]error{"Get": getErr, "Put": putErr} {
+		if !errors.Is(err, secretstore.ErrUnavailable) || !errors.Is(err, dbkey.ErrKeyFileExposed) ||
+			errors.Is(err, secretstore.ErrSignInAgain) {
+			t.Fatalf("%s = %v; want ErrUnavailable and ErrKeyFileExposed", call, err)
+		}
+	}
+	if err := os.Chmod(keyFile, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got, _, err := backend().Get(dir, secretstore.SlackToken, 1); err != nil || string(got) != secretSample {
+		t.Fatalf("Get after chmod 600 = %q, %v", got, err)
+	}
+}
+
 // A row with no dbkey.json beside a plaintext database: "sign in again", and
 // the text does not speak of an encrypted database.
 func TestSecretWithoutASidecarBesideAPlaintextDatabase(t *testing.T) {
