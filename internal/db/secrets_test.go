@@ -2,6 +2,8 @@ package db
 
 import (
 	"bytes"
+	"context"
+	"database/sql"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -314,6 +316,63 @@ func TestSecretPutUnlessNewer(t *testing.T) {
 	}
 }
 
+// A Put that cannot or need not write makes no key: the source is not asked
+// and no key file appears.
+func TestSecretPutChecksTheRowBeforeTheKey(t *testing.T) {
+	const k, id = secretstore.MCPSecret, 9
+	for _, tc := range []struct {
+		name    string
+		prepare string
+		check   func(t *testing.T, stored bool, err error)
+	}{
+		{"missing table", `DROP TABLE account_secrets`, func(t *testing.T, _ bool, err error) {
+			requireUnavailable(t, err)
+		}},
+		{"newer row", `INSERT INTO account_secrets (kind, account_id, sealed, updated_at)
+			VALUES ('mcp_secret', 9, x'01', '2026-12-26T10:00:00.000Z')`, func(t *testing.T, stored bool, err error) {
+			if stored || err != nil {
+				t.Fatalf("Put = %v, %v; want the newer row kept", stored, err)
+			}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir, d := secretWorkspace(t)
+			if _, err := d.Exec(tc.prepare); err != nil {
+				t.Fatal(err)
+			}
+			b := testSecretBackend(dbkey.NewStore(dbkeytest.NoEntitlement()))
+			than := time.Date(2026, 12, 26, 9, 0, 0, 0, time.UTC)
+			stored, err := b.Put(dir, k, id, []byte(secretSample), than)
+			tc.check(t, stored, err)
+			keyFiles, err := filepath.Glob(filepath.Join(dir, "dbkey*"))
+			if err != nil || len(keyFiles) != 0 {
+				t.Fatalf("key files %v, %v; want none", keyFiles, err)
+			}
+		})
+	}
+}
+
+// The commit must reach the disk itself: on macOS SQLite asks for that
+// (F_FULLFSYNC) only with fullfsync on.
+func TestSecretWriteIsFullySynced(t *testing.T) {
+	_, d := secretWorkspace(t)
+	err := writeSecret(d, func(ctx context.Context, tx *sql.Tx) error {
+		for pragma, want := range map[string]int{"synchronous": 2, "fullfsync": 1} {
+			var got int
+			if err := tx.QueryRowContext(ctx, "PRAGMA "+pragma).Scan(&got); err != nil {
+				return err
+			}
+			if got != want {
+				t.Errorf("%s = %d on the writing connection, want %d", pragma, got, want)
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
 // F10 end to end on the real key store: with the key gone beside a plaintext
 // database the old sign-in says "sign in again", and the next one works.
 func TestSecretSignInAgainAfterALostKey(t *testing.T) {
@@ -353,6 +412,36 @@ func TestSecretInAnEncryptedDatabase(t *testing.T) {
 	ks.setKey(dir, otherDBKey)
 	_, _, err := b.Get(dir, secretstore.IMAPCredentials, 1)
 	requireUnavailable(t, err)
+}
+
+// The backend's own source opens the database too, whatever the process has
+// installed.
+func TestSecretBackendUsesItsOwnKeySource(t *testing.T) {
+	dir := t.TempDir()
+	encryptedFixture(t, filepath.Join(dir, mainDBFile), testDBKey)
+	ks := newFakeKeySource(nil)
+	ks.setKey(dir, testDBKey)
+	other := newFakeKeySource(nil)
+	other.setKey(dir, otherDBKey)
+	for name, installed := range map[string]KeySource{"none installed": nil, "another installed": other} {
+		t.Run(name, func(t *testing.T) {
+			useKeySource(t, installed)
+			b := testSecretBackend(ks)
+			mustPut(t, b, dir, secretstore.JiraToken, 1, secretSample)
+			if got, _, err := b.Get(dir, secretstore.JiraToken, 1); err != nil || string(got) != secretSample {
+				t.Fatalf("Get = %q, %v", got, err)
+			}
+			if has, err := b.Has(dir, secretstore.JiraToken, 1); err != nil || !has {
+				t.Fatalf("Has = %v, %v", has, err)
+			}
+			if err := b.Delete(dir, secretstore.JiraToken, 1); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+	if forNew, existing := other.calls(); forNew+existing != 0 {
+		t.Fatalf("the installed source was asked %d times", forNew+existing)
+	}
 }
 
 // BenchmarkSecretLoad is one read on an encrypted database, its open and

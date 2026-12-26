@@ -148,6 +148,9 @@ func (i Item) Exists() (bool, error) {
 // Lock takes the account's lock across processes, waiting until it is free
 // or ctx is done: hold it over a read, a token refresh and the Save.
 func (i Item) Lock(ctx context.Context) (unlock func(), err error) {
+	if _, err := current(); err != nil {
+		return nil, err
+	}
 	if err := os.MkdirAll(i.Dir, 0o700); err != nil {
 		return nil, fmt.Errorf("%w: creating the workspace folder: %w", ErrUnavailable, err)
 	}

@@ -615,23 +615,45 @@ func TestForNew_StaleSidecarWithoutFiles(t *testing.T) {
 // A key that is gone, or a damaged sidecar, beside an encrypted database of
 // either name: refused, and nothing in the folder changes.
 func TestForNewRefusesBesideAnEncryptedDatabase(t *testing.T) {
-	sidecars := map[string][]byte{
-		"key missing": sidecarJSON(t, testKeyID, dbkey.KindMac),
-		"corrupt":     []byte(`{"format":`),
+	devKey := strings.Repeat("k", dbkey.KeyLen)
+	cases := []struct {
+		name  string
+		dev   bool
+		files map[string]string // the key files
+	}{
+		{"mac key missing", false, map[string]string{
+			dbkey.SidecarFile: string(sidecarJSON(t, testKeyID, dbkey.KindMac)),
+		}},
+		{"mac corrupt", false, map[string]string{dbkey.SidecarFile: `{"format":`}},
+		{"mac no sidecar", false, nil},
+		{"dev key missing", true, map[string]string{
+			dbkey.SidecarFile: string(sidecarJSON(t, testKeyID, dbkey.KindDev)),
+		}},
+		{"dev corrupt", true, map[string]string{
+			dbkey.SidecarFile: `{"format":`,
+			dbkey.DevKeyFile:  devKey,
+		}},
+		// The key file may be the encrypted database's last copy of its key.
+		{"dev no sidecar", true, map[string]string{dbkey.DevKeyFile: devKey}},
 	}
 	for _, name := range []string{"watchtower.db", "agentlog.db"} {
-		for cause, sidecar := range sidecars {
-			t.Run(name+" "+cause, func(t *testing.T) {
+		for _, tc := range cases {
+			t.Run(name+" "+tc.name, func(t *testing.T) {
 				dir := t.TempDir()
 				s, f := newMacStore(t)
-				writeFile(t, dir, dbkey.SidecarFile, sidecar)
+				if tc.dev {
+					s = newDevStore()
+				}
+				for file, data := range tc.files {
+					writeFile(t, dir, file, []byte(data))
+				}
 				if name == "agentlog.db" {
 					writeFile(t, dir, "watchtower.db", plaintextPage)
 				}
 				writeFile(t, dir, name, encryptedPage)
 				before := dirFiles(t, dir)
 				if _, err := s.ForNew(dir); !errors.Is(err, dbkey.ErrKeyMissing) {
-					t.Fatalf("ForNew = %v, want ErrKeyMissing", err)
+					t.Errorf("ForNew = %v, want ErrKeyMissing", err)
 				}
 				requireNoChanges(t, f, 0)
 				if after := dirFiles(t, dir); !maps.Equal(before, after) {
@@ -639,6 +661,75 @@ func TestForNewRefusesBesideAnEncryptedDatabase(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// A damaged dbkey.json beside a pending key: the pending key is looked at
+// before any file moves.
+func TestForNewResolvesThePendingKeyBeforeSettingFilesAside(t *testing.T) {
+	const damaged = `{"format":`
+	t.Run("a usable dev key is used", func(t *testing.T) {
+		dir := t.TempDir()
+		want := bytes.Repeat([]byte{3}, dbkey.KeyLen)
+		writeFile(t, dir, dbkey.SidecarFile, []byte(damaged))
+		writeFile(t, dir, dbkey.RecoveryFile, []byte("recovery"))
+		writeFile(t, dir, dbkey.PendingFile, sidecarJSON(t, testKeyID, dbkey.KindDev))
+		writeFile(t, dir, dbkey.DevKeyFile, want)
+		writeFile(t, dir, "watchtower.db", plaintextPage)
+		s := newDevStore()
+		key, err := s.ForNew(dir)
+		if err != nil || !bytes.Equal(key, want) {
+			t.Fatalf("ForNew = %v; want the pending key", err)
+		}
+		if sc, err := dbkey.ReadSidecar(dir); err != nil || sc.KeyID != testKeyID {
+			t.Fatalf("sidecar = %+v, %v; want the pending key's", sc, err)
+		}
+		if again, err := s.Existing(dir); err != nil || !bytes.Equal(again, want) {
+			t.Fatalf("Existing = %v; want the pending key", err)
+		}
+		after := dirFiles(t, dir)
+		for name, data := range map[string]string{dbkey.SidecarFile: damaged, dbkey.RecoveryFile: "recovery"} {
+			if got := after[name+".stale-"+fixedStamp]; got != data {
+				t.Errorf("%s set aside = %q, want %q", name, got, data)
+			}
+		}
+	})
+	t.Run("a damaged dev key is replaced", func(t *testing.T) {
+		dir := t.TempDir()
+		writeFile(t, dir, dbkey.SidecarFile, []byte(damaged))
+		writeFile(t, dir, dbkey.PendingFile, sidecarJSON(t, testKeyID, dbkey.KindDev))
+		writeFile(t, dir, dbkey.DevKeyFile, []byte("short"))
+		key, err := newDevStore().ForNew(dir)
+		if err != nil || len(key) != dbkey.KeyLen {
+			t.Fatalf("ForNew = %d bytes, %v; want a new key", len(key), err)
+		}
+		if got := dirFiles(t, dir)[dbkey.DevKeyFile+".stale-"+fixedStamp]; got != "short" {
+			t.Fatalf("dbkey.dev set aside = %q", got)
+		}
+	})
+	for op, cause := range map[string]error{
+		"GetWrapped": dbkey.ErrLocked,
+		"Unwrap":     &dbkey.OSStatusError{Op: "find SE key", Status: -25291},
+	} {
+		t.Run("a failing "+op+" changes nothing", func(t *testing.T) {
+			dir := t.TempDir()
+			s, f := newMacStore(t)
+			seedMacItems(t, f, testKeyID, dbkey.KeyLen)
+			writeFile(t, dir, dbkey.SidecarFile, []byte(damaged))
+			writeFile(t, dir, dbkey.RecoveryFile, []byte("recovery"))
+			writeFile(t, dir, dbkey.PendingFile, sidecarJSON(t, testKeyID, dbkey.KindMac))
+			writeFile(t, dir, "watchtower.db", plaintextPage)
+			from := len(f.Calls())
+			f.Fail(op, cause)
+			before := dirFiles(t, dir)
+			if _, err := s.ForNew(dir); !errors.Is(err, cause) || errors.Is(err, dbkey.ErrKeyMissing) {
+				t.Errorf("ForNew = %v, want %v", err, cause)
+			}
+			requireNoChanges(t, f, from)
+			if after := dirFiles(t, dir); !maps.Equal(before, after) {
+				t.Fatalf("dir changed: %q -> %q", before, after)
+			}
+		})
 	}
 }
 

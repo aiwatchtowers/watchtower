@@ -17,13 +17,20 @@ func TestItemWithoutABackendFails(t *testing.T) {
 	previous := secretstore.SetBackend(nil)
 	t.Cleanup(func() { secretstore.SetBackend(previous) })
 	dir := t.TempDir()
-	it := secretstore.Item{Dir: dir, Kind: secretstore.SlackToken, AccountID: 1}
+	it := secretstore.Item{Dir: filepath.Join(dir, "acme"), Kind: secretstore.SlackToken, AccountID: 1}
 	calls := map[string]func() error{
 		"Load":          func() error { _, err := it.Load(); return err },
 		"Save":          func() error { return it.Save([]byte("{}")) },
 		"Delete":        it.Delete,
 		"Exists":        func() error { _, err := it.Exists(); return err },
 		"CheckWritable": it.CheckWritable,
+		"Lock": func() error {
+			unlock, err := it.Lock(context.Background())
+			if err == nil {
+				unlock()
+			}
+			return err
+		},
 	}
 	for name, call := range calls {
 		err := call()
@@ -112,6 +119,7 @@ func (readOnly) Put(string, secretstore.Kind, int64, []byte, time.Time) (bool, e
 }
 
 func TestItemLock(t *testing.T) {
+	secretstoretest.Install(t)
 	it := secretstore.Item{Dir: filepath.Join(t.TempDir(), "acme"), Kind: secretstore.LinearToken, AccountID: 2}
 	unlock, err := it.Lock(context.Background())
 	if err != nil {

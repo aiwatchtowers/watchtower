@@ -41,8 +41,9 @@ type secretBackend struct {
 }
 
 // NewSecretBackend is the sign-in store on the workspace databases. keys
-// gives the workspace's database key; nil means the source SetKeySource
-// installed, looked up on every call.
+// gives the workspace's database key, both to open the database and to seal
+// a value; nil means the source SetKeySource installed, looked up on every
+// call.
 func NewSecretBackend(keys KeySource) secretstore.Backend {
 	return &secretBackend{keys: keys, busy: busyTimeoutMS * time.Millisecond}
 }
@@ -118,6 +119,11 @@ func (b *secretBackend) put(dir string, k secretstore.Kind, id int64, value []by
 		return false, err
 	}
 	defer d.Close()
+	// ForNew may create the workspace's key: ask only when the write can go
+	// ahead. The transaction checks the row again.
+	if kept, err := secretRowKept(context.Background(), d, k, id, unlessNewer); err != nil || kept {
+		return false, err
+	}
 	key, err := b.key(dir, KeySource.ForNew)
 	if err != nil {
 		return false, err
@@ -132,17 +138,8 @@ func (b *secretBackend) put(dir string, k secretstore.Kind, id int64, value []by
 		return false, err
 	}
 	err = writeSecret(d, func(ctx context.Context, tx *sql.Tx) error {
-		if !unlessNewer.IsZero() {
-			var at string
-			err := tx.QueryRowContext(ctx, `SELECT updated_at FROM account_secrets WHERE kind = ? AND account_id = ?`,
-				string(k), id).Scan(&at)
-			if err != nil && !errors.Is(err, sql.ErrNoRows) {
-				return err
-			}
-			// Compared in the precision the row keeps.
-			if err == nil && !secretTime(at).Before(unlessNewer.Truncate(time.Millisecond)) {
-				return nil
-			}
+		if kept, err := secretRowKept(ctx, tx, k, id, unlessNewer); err != nil || kept {
+			return err
 		}
 		stored = true
 		_, err := tx.ExecContext(ctx, `INSERT INTO account_secrets (kind, account_id, sealed, updated_at)
@@ -152,6 +149,25 @@ func (b *secretBackend) put(dir string, k secretstore.Kind, id int64, value []by
 		return err
 	})
 	return stored && err == nil, err
+}
+
+// secretRowKept reports whether the row is as new as unlessNewer, so put
+// leaves it; a zero unlessNewer keeps no row. A missing table is an error
+// either way.
+func secretRowKept(ctx context.Context, q interface {
+	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
+}, k secretstore.Kind, id int64, unlessNewer time.Time) (bool, error) {
+	var at string
+	err := q.QueryRowContext(ctx, `SELECT updated_at FROM account_secrets WHERE kind = ? AND account_id = ?`,
+		string(k), id).Scan(&at)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	// Compared in the precision the row keeps.
+	return !unlessNewer.IsZero() && !secretTime(at).Before(unlessNewer.Truncate(time.Millisecond)), nil
 }
 
 func (b *secretBackend) Delete(dir string, k secretstore.Kind, id int64) error {
@@ -181,16 +197,21 @@ func (b *secretBackend) open(dir string) (*DB, error) {
 	} else if err != nil {
 		return nil, err
 	}
-	return OpenExistingRW(path, b.busy)
+	return openExistingRW(b.source, path, b.busy)
+}
+
+// source is the backend's own key source, else the installed one.
+func (b *secretBackend) source() KeySource {
+	if b.keys != nil {
+		return b.keys
+	}
+	return currentKeySource()
 }
 
 // key asks the source (its Existing or its ForNew) for dir's database key.
 // The caller clears it.
 func (b *secretBackend) key(dir string, ask func(KeySource, string) ([]byte, error)) ([]byte, error) {
-	ks := b.keys
-	if ks == nil {
-		ks = currentKeySource()
-	}
+	ks := b.source()
 	if ks == nil {
 		return nil, ErrNoKeySource
 	}
@@ -206,7 +227,10 @@ func (b *secretBackend) key(dir string, ask func(KeySource, string) ([]byte, err
 
 // writeSecret runs fn in one write transaction whose commit is on disk when
 // it returns: a refresh token already spent at the provider must not be lost
-// with the last WAL frames.
+// with the last WAL frames. On macOS FULL alone is a plain fsync, which the
+// drive may still hold in its cache; fullfsync makes it F_FULLFSYNC. Both
+// settings stay on the connection, so d serves this one write: the callers
+// close it right after.
 func writeSecret(d *DB, fn func(ctx context.Context, tx *sql.Tx) error) error {
 	ctx := context.Background()
 	conn, err := d.Conn(ctx)
@@ -214,8 +238,10 @@ func writeSecret(d *DB, fn func(ctx context.Context, tx *sql.Tx) error) error {
 		return err
 	}
 	defer func() { _ = conn.Close() }()
-	if _, err := conn.ExecContext(ctx, `PRAGMA synchronous = FULL`); err != nil {
-		return err
+	for _, pragma := range []string{`PRAGMA synchronous = FULL`, `PRAGMA fullfsync = ON`} {
+		if _, err := conn.ExecContext(ctx, pragma); err != nil {
+			return err
+		}
 	}
 	tx, err := conn.BeginTx(ctx, nil)
 	if err != nil {

@@ -402,7 +402,7 @@ func (db *DB) setupSidecarSchema(path string, migrations fs.FS) error {
 // (when no other connection has them open) and checkpoint on close; neither
 // changes the database's content.
 func OpenExisting(dbPath string, busy time.Duration) (*DB, error) {
-	return openExistingDSN(context.Background(), dbPath, existingDSN(dbPath, busy, "_query_only=1"))
+	return openExistingDSN(context.Background(), currentKeySource, dbPath, existingDSN(dbPath, busy, "_query_only=1"))
 }
 
 // OpenExistingContext opens the database at dbPath like OpenExisting (the
@@ -420,7 +420,7 @@ func OpenExistingContext(ctx context.Context, dbPath string, busy time.Duration)
 	dsn := existingDSN(dbPath, busy, "_query_only=1")
 	c := engineConnector(dsn)
 	c.NoCheckpointOnClose = true
-	d, err := openExistingWith(ctx, dbPath, c, dsn)
+	d, err := openExistingWith(ctx, currentKeySource, dbPath, c, dsn)
 	if err != nil {
 		return nil, err
 	}
@@ -453,12 +453,12 @@ func OpenReadOnly(dbPath string, busy time.Duration) (*DB, error) {
 	dsn := uriDSN(dbPath, "ro", busy, "_query_only=1")
 	c := engineConnector(dsn)
 	c.NoCheckpointOnClose = true
-	return openExistingWith(context.Background(), dbPath, c, dsn)
+	return openExistingWith(context.Background(), currentKeySource, dbPath, c, dsn)
 }
 
 // openExistingDSN opens dsn on one connection and checks the file is there.
-func openExistingDSN(ctx context.Context, dbPath, dsn string) (*DB, error) {
-	d, err := openExistingWith(ctx, dbPath, engineConnector(dsn), dsn)
+func openExistingDSN(ctx context.Context, source func() KeySource, dbPath, dsn string) (*DB, error) {
+	d, err := openExistingWith(ctx, source, dbPath, engineConnector(dsn), dsn)
 	if err != nil {
 		return nil, err
 	}
@@ -470,12 +470,12 @@ func openExistingDSN(ctx context.Context, dbPath, dsn string) (*DB, error) {
 // openExistingWith keys c for dbPath (never asking for a new key), wraps it
 // in the lock metrics for dsn, opens it as a one-connection pool and pings
 // it under ctx.
-func openExistingWith(ctx context.Context, dbPath string, c *sqlcipher.Connector, dsn string) (*DB, error) {
-	key, err := keyFor(dbPath, false)
+func openExistingWith(ctx context.Context, source func() KeySource, dbPath string, c *sqlcipher.Connector, dsn string) (*DB, error) {
+	key, err := keyForFrom(source, dbPath, false)
 	if err != nil {
 		return nil, fmt.Errorf("opening database %s: %w", dbPath, err)
 	}
-	d := openPoolWith(lockmetrics.Wrap(headerConnector(c, dbPath, key != nil), dsn))
+	d := openPoolWith(lockmetrics.Wrap(headerConnectorFrom(source, c, dbPath, key != nil), dsn))
 	d.connector.path = dbPath
 	d.connector.keyed.Store(key != nil)
 	d.SetConnMaxIdleTime(idleCloseAfter)
@@ -497,8 +497,13 @@ func openExistingWith(ctx context.Context, dbPath string, c *sqlcipher.Connector
 // caller needs is found with HasColumns, never by the goose version (a
 // crossed migration line is possible).
 func OpenExistingRW(dbPath string, busy time.Duration) (*DB, error) {
+	return openExistingRW(currentKeySource, dbPath, busy)
+}
+
+// openExistingRW is OpenExistingRW with the key source given.
+func openExistingRW(source func() KeySource, dbPath string, busy time.Duration) (*DB, error) {
 	params := append([]string{strings.TrimPrefix(immediateTxDSN, "?")}, connPragmaParams()...)
-	d, err := openExistingDSN(context.Background(), dbPath, existingDSN(dbPath, busy, params...))
+	d, err := openExistingDSN(context.Background(), source, dbPath, existingDSN(dbPath, busy, params...))
 	if err != nil {
 		return nil, err
 	}

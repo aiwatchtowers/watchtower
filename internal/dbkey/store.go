@@ -410,9 +410,10 @@ func (s *Store) ForNew(dir string) ([]byte, error) {
 
 // replaceStale handles a sidecar whose key failed with cause. Key loss or a
 // damaged sidecar with no encrypted database in dir sets the sidecar (a
-// recovery file and a dev key file with it) aside and mints afresh: only
-// sign-ins sealed under the lost key go with it. With an encrypted database
-// it is ErrKeyMissing; any other cause is returned as is.
+// recovery file and a dev key file with it) aside, then uses a pending key
+// that loads or mints: only sign-ins sealed under the lost key go with it.
+// With an encrypted database it is ErrKeyMissing; any other cause, and a
+// pending key that cannot be read now, is returned with every file in place.
 func (s *Store) replaceStale(dir string, cause error) ([]byte, error) {
 	if !errors.Is(cause, ErrKeyMissing) && !errors.Is(cause, ErrSidecarCorrupt) {
 		return nil, cause
@@ -427,70 +428,96 @@ func (s *Store) replaceStale(dir string, cause error) ([]byte, error) {
 		}
 		return nil, fmt.Errorf("%w: %w", ErrKeyMissing, cause)
 	}
-	stamp := s.now().UTC().Format(SetAsideStampLayout)
-	if err := os.Rename(filepath.Join(dir, SidecarFile), filepath.Join(dir, SidecarFile+".stale-"+stamp)); err != nil {
-		return nil, fmt.Errorf("dbkey: set aside %s: %w", SidecarFile, err)
+	// Before any rename: a dev pending key is read from dbkey.dev.
+	pending, err := s.takePending(dir)
+	if err != nil {
+		return nil, err
 	}
-	// The recovery file and a dev key file go with it: a set-aside sidecar
-	// may come back, and the re-mint would overwrite dbkey.dev.
-	for _, name := range []string{RecoveryFile, DevKeyFile} {
+	// The recovery file and a dev key file go with the sidecar: a set-aside
+	// sidecar may come back, and the re-mint would overwrite dbkey.dev.
+	aside := []string{SidecarFile, RecoveryFile, DevKeyFile}
+	if pending != nil && pending.sc.Kind == KindDev {
+		aside = aside[:2] // dbkey.dev is the pending key's
+	}
+	stamp := s.now().UTC().Format(SetAsideStampLayout)
+	for _, name := range aside {
 		err := os.Rename(filepath.Join(dir, name), filepath.Join(dir, name+".stale-"+stamp))
-		if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		if err != nil && (name == SidecarFile || !errors.Is(err, fs.ErrNotExist)) {
+			pending.discard()
 			return nil, fmt.Errorf("dbkey: set aside %s: %w", name, err)
 		}
 	}
 	if err := syncDir(dir); err != nil {
+		pending.discard()
 		return nil, err
 	}
-	return s.recoverOrMint(dir)
+	return s.commitOrMint(dir, pending)
 }
 
 // recoverOrMint runs with the lock held and no sidecar: it promotes a pending
-// key that loads, clears a pending key that is gone when no encrypted file
-// needs it, and otherwise mints.
+// key that loads and otherwise mints, unless an encrypted database is there:
+// its key is lost, and a new key would never open it.
 func (s *Store) recoverOrMint(dir string) ([]byte, error) {
-	pendingPath := filepath.Join(dir, PendingFile)
-	p, err := readSidecarFile(pendingPath)
-	switch {
-	case errors.Is(err, fs.ErrNotExist):
-		// No sidecar and no pending key beside an encrypted watchtower.db:
-		// its key is lost, and a new key would never open it.
-		state, cerr := dbfile.Classify(filepath.Join(dir, mainDatabaseFile))
-		if cerr != nil {
-			return nil, cerr
-		}
-		if state == dbfile.Encrypted {
-			return nil, fmt.Errorf("%w: %s is encrypted and %s has no key for it",
-				ErrKeyMissing, mainDatabaseFile, SidecarFile)
-		}
-		return s.mintAndCommit(dir)
-	case errors.Is(err, ErrSidecarCorrupt):
-		// A torn pending file: written before any Keychain item, so
-		// nothing stands behind it.
-		if err := s.dropPending(dir, nil); err != nil {
+	pending, err := s.takePending(dir)
+	if err != nil {
+		return nil, err
+	}
+	if pending == nil {
+		encrypted, err := encryptedPresent(dir)
+		if err != nil {
 			return nil, err
 		}
-		return s.mintAndCommit(dir)
+		if encrypted {
+			return nil, fmt.Errorf("%w: an encrypted database exists and %s has no key for it",
+				ErrKeyMissing, SidecarFile)
+		}
+	}
+	return s.commitOrMint(dir, pending)
+}
+
+// takePending is dir's pending key with its key loaded, not committed yet;
+// nil when there is none. A pending key that is gone (a torn file, a key that
+// is missing or damaged) is dropped when no encrypted database needs it; one
+// that fails for any other reason is the error, and nothing changes.
+func (s *Store) takePending(dir string) (*Pending, error) {
+	sc, err := readSidecarFile(filepath.Join(dir, PendingFile))
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return nil, nil
+	case errors.Is(err, ErrSidecarCorrupt):
+		// A torn pending file: written before any Keychain item, so nothing
+		// stands behind it.
+		return nil, s.dropPending(dir, nil)
 	case err != nil:
 		return nil, err
 	}
-
-	key, err := s.load(dir, p)
+	key, err := s.load(dir, sc)
 	switch {
 	case err == nil:
-		pending := &Pending{store: s, dir: dir, sc: p, key: key}
-		if err := pending.Commit(); err != nil {
-			clear(key)
-			return nil, err
-		}
-		return key, nil
-	case errors.Is(err, ErrKeyMissing):
-		if err := s.dropPending(dir, &p); err != nil {
-			return nil, err
-		}
-		return s.mintAndCommit(dir)
+		return &Pending{store: s, dir: dir, sc: sc, key: key}, nil
+	case errors.Is(err, ErrKeyMissing), errors.Is(err, ErrSidecarCorrupt):
+		return nil, s.dropPending(dir, &sc)
 	}
 	return nil, err
+}
+
+// commitOrMint makes pending dir's key, or a new key when pending is nil.
+func (s *Store) commitOrMint(dir string, pending *Pending) ([]byte, error) {
+	if pending == nil {
+		return s.mintAndCommit(dir)
+	}
+	if err := pending.Commit(); err != nil {
+		pending.discard()
+		return nil, err
+	}
+	return pending.key, nil
+}
+
+// discard zeroes the key of a pending that is not used; nil is fine.
+func (p *Pending) discard() {
+	if p != nil {
+		clear(p.key)
+	}
 }
 
 // dropPending deletes what a pending key that never finished left behind
