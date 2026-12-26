@@ -371,6 +371,8 @@ func TestLoadUnderOwnLock(t *testing.T) {
 	f.wantRow(t, secretSample)
 }
 
+// What an older Watchtower saves during the move is the newer sign-in: this
+// Load returns it already, and the next one moves it.
 func TestMoveKeepsAFileChangedMeanwhile(t *testing.T) {
 	f := newMoveFixture(t)
 	writeOldFile(t, f.item, secretSample, hourAgo())
@@ -378,7 +380,7 @@ func TestMoveKeepsAFileChangedMeanwhile(t *testing.T) {
 		writeOldFile(t, f.item, secretSample2, time.Now().Add(time.Hour))
 		return f.hook.Backend.Get(dir, k, id)
 	}
-	wantLoad(t, f.item, secretSample)
+	wantLoad(t, f.item, secretSample2)
 	wantOldFile(t, f.item, secretSample2)
 
 	f.hook.get = nil

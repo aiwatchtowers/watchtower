@@ -202,7 +202,7 @@ A `dbkey.json` whose key is missing or damaged, or a `mac` one on a platform wit
 
 ### Who sees which failure
 
-Each key failure has one sentence, the same for every command (`cmd/dbkey_errors.go`; `cmd/testdata/dbkey/key_error_sentences.json` pins them by sentinel name, and the Desktop's `DatabaseKeyCopySentenceTests` read that file). Only `ErrKeyMissing`, `ErrWrongKey` and (Stage 3, O15) `db.ErrDatabaseDamaged` offer **Start fresh**; every other error leaves the database alone. Stage 3's unfinished encryption never does, whatever the key error ([below](#the-desktop-splash-notices-the-done-notice-and-the-key-screen)).
+Each key failure has one sentence, the same for every command (`cmd/dbkey_errors.go`; `cmd/testdata/dbkey/key_error_sentences.json` pins them by sentinel name, and the Desktop's `DatabaseKeyCopySentenceTests` read that file). A key that is a file has its own sentence when `dbkey.dev` is gone (`dbkey.ErrKeyFileMissing`, an `ErrKeyMissing` with the same `key_missing` code): it has no recovery phrase to offer. Only `ErrKeyMissing`, `ErrWrongKey` and (Stage 3, O15) `db.ErrDatabaseDamaged` offer **Start fresh**; every other error leaves the database alone. Stage 3's unfinished encryption never does, whatever the key error ([below](#the-desktop-splash-notices-the-done-notice-and-the-key-screen)).
 
 | Caller | Locked | Key missing / wrong key / damaged database | No entitlement, Keychain error, damaged sidecar, busy, no key source |
 |---|---|---|---|

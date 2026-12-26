@@ -16,6 +16,9 @@ var (
 	// key, a blob from another Secure Enclave, or no sidecar beside an
 	// encrypted file).
 	ErrKeyMissing = errors.New("dbkey: the database key is missing")
+	// ErrKeyFileMissing: ErrKeyMissing where the key is a file (KindDev) and
+	// that file is gone. No recovery phrase brings such a key back.
+	ErrKeyFileMissing = fmt.Errorf("%w: no %s", ErrKeyMissing, DevKeyFile)
 	// ErrNoEntitlement: this build has no Keychain access group, so it never
 	// opens a database whose key is bound to the signed app. Its text is the
 	// sentence the CLI and the daemon show (spec §5.4).

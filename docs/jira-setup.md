@@ -78,9 +78,13 @@ tokens and the site identity (`cloud_id`, `site_url`) are both inside
   open elsewhere. Move the whole Mac with a recovery phrase (see
   [Move Watchtower to a new Mac](guide/concepts/privacy.md#move-watchtower-to-a-new-mac)).
 
-An account whose token is missing or damaged is reported as needing a re-login
-and skipped by sync, without affecting the other sites. A token that only cannot
-be read right now (a locked Keychain, say) marks nothing.
+An account whose token is missing, or whose API token is damaged, is reported as
+needing a re-login and skipped by sync, without affecting the other sites. A
+damaged OAuth token does not mark the account: each sync reports "the saved
+sign-in cannot be read, sign in again", in `watchtower.log` and in the output of
+`watchtower jira sync`. Sign in again with `watchtower jira login --account <id>`
+(ids from `watchtower jira accounts`). A token that only cannot be read right now
+(a locked Keychain, say) marks nothing and needs no new sign-in.
 
 ### 1. Config (if not already set up)
 

@@ -81,8 +81,9 @@ func aohSettings(cfg *config.Config, database *db.DB, configPath, hubDir string,
 // client and credentials go before its row is marked removed (Slack, Jira,
 // Linear) or deleted (Google, mail, calendar), and a failed delete of one
 // stops the removal, as does a grant to revoke that cannot be read now (the
-// strict removals). So a crash part-way never leaves a removed row with a usable credential beside it, and the next apply, which
-// still finds the account live, finishes it (every step is idempotent).
+// strict removals). So a crash part-way never leaves a removed row with a
+// usable credential beside it, and the next apply, which still finds the
+// account live, finishes it (every step is idempotent).
 func aohRemoveAccount(ctx context.Context, cfg *config.Config, database *db.DB, source string, id int64, w io.Writer) error {
 	ws := cfg.WorkspaceDir()
 	switch source {

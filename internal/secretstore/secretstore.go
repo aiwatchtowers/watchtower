@@ -131,21 +131,20 @@ func (i Item) Save(value []byte) error {
 	return nil
 }
 
-// Delete removes the saved value and the old file; nil when there is none. An
-// error leaves the rest in place, for another try. As Save, never inside a
-// database write transaction.
+// Delete removes the old file, a half-written one, and then the saved value;
+// nil when there is none. An error leaves the rest in place, for another try.
+// The row goes last: a file that outlived it would become the sign-in again.
+// As Save, never inside a database write transaction. The caller holds the
+// lock.
 func (i Item) Delete() error {
 	b, err := current()
 	if err != nil {
 		return err
 	}
-	if err := b.Delete(i.Dir, i.Kind, i.AccountID); err != nil {
-		return err
-	}
-	if err := removeSynced(i.oldPath()); err != nil {
+	if err := errors.Join(i.removeStaging(), removeSynced(i.oldPath())); err != nil {
 		return fmt.Errorf("deleting the old file of the %s sign-in of account %d: %w", i.Kind, i.AccountID, err)
 	}
-	return nil
+	return b.Delete(i.Dir, i.Kind, i.AccountID)
 }
 
 // Exists says whether a value is saved, in the store or in the old file. It

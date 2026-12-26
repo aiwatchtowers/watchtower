@@ -50,6 +50,15 @@ func TestExplainKeyError_EachSentinel(t *testing.T) {
 	require.NotErrorIs(t, unreadable, dbkey.ErrSidecarCorrupt, "the store's raw I/O error, which cmd must classify")
 	require.NotErrorIs(t, unreadable, dbkey.ErrKeyMissing)
 
+	// A key-file workspace without its dbkey.dev, as the real store returns it.
+	dir = t.TempDir()
+	key, err := dbkey.NewStore(nil).ForNew(dir)
+	require.NoError(t, err)
+	clear(key)
+	require.NoError(t, os.Remove(filepath.Join(dir, dbkey.DevKeyFile)))
+	_, keyFileMissing := dbkey.NewStore(nil).Existing(dir)
+	require.ErrorIs(t, keyFileMissing, dbkey.ErrKeyMissing)
+
 	wrap := func(err error) error {
 		return fmt.Errorf("opening database: opening database /x/watchtower.db: %w", err)
 	}
@@ -60,6 +69,7 @@ func TestExplainKeyError_EachSentinel(t *testing.T) {
 	}{
 		{"locked", "ErrLocked", "locked", dbkey.ErrLocked, ""},
 		{"key missing", "ErrKeyMissing", "key_missing", dbkey.ErrKeyMissing, ""},
+		{"key file missing", "ErrKeyFileMissing", "key_missing", keyFileMissing, ""},
 		{"key missing over a damaged sidecar", "ErrKeyMissing", "key_missing",
 			fmt.Errorf("%w: %w", dbkey.ErrKeyMissing, dbkey.ErrSidecarCorrupt), ""},
 		{"unwrap rejected", "ErrKeyMissing", "key_missing",

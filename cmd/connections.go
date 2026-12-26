@@ -21,6 +21,7 @@ import (
 	"watchtower/internal/netsec"
 	"watchtower/internal/oauthpage"
 	"watchtower/internal/policy"
+	"watchtower/internal/secretstore"
 )
 
 // connectionNamePattern constrains --name to characters that are safe to
@@ -594,8 +595,14 @@ func readOAuthClientSecret(cmd *cobra.Command) (string, error) {
 // loadOrInitSecret returns the connection's existing secret, or an empty one
 // when the connection has none yet. Loading rather than starting fresh is what
 // keeps a manually-entered header or env var alive across an OAuth sign-in.
+// Only for a new sign-in: a secret that never opens again (its key is lost, its
+// row is damaged) reads as none, and the sign-in replaces it. One that cannot
+// be read now is an error.
 func loadOrInitSecret(store *externalmcp.SecretStore) (*externalmcp.Secret, error) {
 	secret, err := store.Load()
+	if errors.Is(err, secretstore.ErrSignInAgain) {
+		return &externalmcp.Secret{}, nil
+	}
 	if err != nil {
 		return nil, fmt.Errorf("loading existing secret: %w", err)
 	}

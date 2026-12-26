@@ -25,6 +25,8 @@ var (
 	errReadBack = fmt.Errorf("%w: it reads back differently", ErrUnavailable)
 	// errNotRemoved: the value is saved, only its old file is still there.
 	errNotRemoved = errors.New("it is saved, but the file could not be deleted")
+	// errChanged: the file is not the one that was read any more.
+	errChanged = errors.New("it changed meanwhile")
 )
 
 // oldFile is what one of those files held when it was read.
@@ -34,11 +36,15 @@ type oldFile struct {
 	info  os.FileInfo
 }
 
-// readOldFile reads path; fs.ErrNotExist when there is none.
+// readOldFile reads path; fs.ErrNotExist when there is none. Anything but a
+// regular file is an error: reading a named pipe would wait for a writer.
 func readOldFile(path string) (oldFile, error) {
 	info, err := os.Stat(path)
 	if err != nil {
 		return oldFile{}, err
+	}
+	if !info.Mode().IsRegular() {
+		return oldFile{}, errors.New("it is not a regular file")
 	}
 	value, err := os.ReadFile(path)
 	if err != nil {
@@ -60,7 +66,7 @@ func (f oldFile) remove() error {
 		return err
 	}
 	if !os.SameFile(now, f.info) || now.Size() != f.info.Size() || !now.ModTime().Equal(f.info.ModTime()) {
-		return errors.New("it changed meanwhile")
+		return errChanged
 	}
 	return removeSynced(f.path)
 }
@@ -122,6 +128,13 @@ func (i Item) load(b Backend) ([]byte, error) {
 	case errors.Is(err, errReadBack):
 		log.Printf("sign-ins: the %s file of account %d stays: %v", i.Kind, i.AccountID, err)
 		return f.value, nil
+	case errors.Is(err, errChanged):
+		// An older Watchtower saved during the move: f is a sign-in that was
+		// replaced, and using it can sign the account out.
+		if f, err = readOldFile(i.oldPath()); err != nil {
+			value, _, err := i.loadRow(b, err)
+			return value, err
+		}
 	}
 	return i.choose(b, f)
 }
@@ -283,9 +296,39 @@ func parseOldFileName(name string) (k Kind, id int64, ok bool) {
 	return "", 0, false
 }
 
+// An older Watchtower's save wrote <file name>.tmp or .tmp-<digits> first and
+// renamed it. One that stopped in between left it, with a sign-in anyone can
+// read. It is deleted, never taken for a sign-in: that save did not finish.
+var stagingFileName = regexp.MustCompile(`^(.+\.json)\.tmp(-\d+)?$`)
+
+// parseStagingFileName is parseOldFileName for a staging file.
+func parseStagingFileName(name string) (k Kind, id int64, ok bool) {
+	m := stagingFileName.FindStringSubmatch(name)
+	if m == nil {
+		return "", 0, false
+	}
+	return parseOldFileName(m[1])
+}
+
+// removeStaging deletes i's staging files. The caller holds the lock.
+func (i Item) removeStaging() error {
+	entries, err := os.ReadDir(i.Dir)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	var errs []error
+	for _, e := range entries {
+		if k, id, ok := parseStagingFileName(e.Name()); ok && k == i.Kind && id == i.AccountID {
+			errs = append(errs, removeSynced(filepath.Join(i.Dir, e.Name())))
+		}
+	}
+	return errors.Join(errs...)
+}
+
 // MoveAll moves every old file in dir, an account's or an orphan's, so that
-// none waits for its first Load. It returns how many are gone; logf gets one
-// line for each that stays, never a value.
+// none waits for its first Load, and deletes the staging files. It returns how
+// many old files are gone; logf gets one line for each file that stays, never
+// a value.
 func MoveAll(dir string, logf func(format string, args ...any)) (moved int) {
 	entries, err := os.ReadDir(dir)
 	if errors.Is(err, fs.ErrNotExist) {
@@ -296,6 +339,13 @@ func MoveAll(dir string, logf func(format string, args ...any)) (moved int) {
 		return 0
 	}
 	for _, e := range entries {
+		if k, id, ok := parseStagingFileName(e.Name()); ok {
+			i := Item{Dir: dir, Kind: k, AccountID: id}
+			if err := i.dropStaging(e.Name()); err != nil {
+				logf("sign-ins: a half-written %s file of account %d stays: %v", k, id, err)
+			}
+			continue
+		}
 		k, id, ok := parseOldFileName(e.Name())
 		if !ok {
 			continue
@@ -316,12 +366,9 @@ func (i Item) moveNow() error {
 	if err != nil {
 		return err
 	}
-	unlock, ok, err := fsutil.TryLockFile(i.lockPath())
+	unlock, err := i.tryLock()
 	if err != nil {
 		return err
-	}
-	if !ok {
-		return errors.New("it is in use now")
 	}
 	defer unlock()
 	f, err := readOldFile(i.oldPath())
@@ -333,4 +380,29 @@ func (i Item) moveNow() error {
 	}
 	_, err = i.move(b, f)
 	return err
+}
+
+// dropStaging deletes i's staging file name; an error when it stays.
+func (i Item) dropStaging(name string) error {
+	if _, err := current(); err != nil {
+		return err
+	}
+	unlock, err := i.tryLock()
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	return removeSynced(filepath.Join(i.Dir, name))
+}
+
+// tryLock takes the account's lock, or is an error at once.
+func (i Item) tryLock() (unlock func(), err error) {
+	unlock, ok, err := fsutil.TryLockFile(i.lockPath())
+	if err != nil {
+		return nil, err
+	}
+	if !ok {
+		return nil, errors.New("it is in use now")
+	}
+	return unlock, nil
 }

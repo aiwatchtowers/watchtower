@@ -164,8 +164,8 @@ func wireAIConsent() {
 
 // keyStore is the process's one database key store, on the system Keychain
 // (dbkey.SystemKeychain is nil off darwin: the store then makes dev keys, a
-// file beside the database). A var so tests swap it (withTestKeyStore); nil means no key
-// source.
+// file beside the database). A var so tests swap it (withTestKeyStore); nil
+// means no key source.
 var keyStore = sync.OnceValue(func() *dbkey.Store { return dbkey.NewStore(dbkey.SystemKeychain()) })
 
 // secretBackend builds the store of the accounts' sign-ins, which takes its
