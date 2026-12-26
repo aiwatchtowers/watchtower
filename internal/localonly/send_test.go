@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"slices"
 	"strings"
 	"sync"
@@ -250,6 +251,7 @@ func TestSend_CallIsPassedWhole(t *testing.T) {
 // With the choice made and the outage long enough, everything else still waits
 // or fails as it does today.
 func TestSend_NeverFor(t *testing.T) {
+	stopped := stoppedServer()
 	ready := ollama.State{Reachable: true, Installed: true, OnThisMac: true, ContextTokens: 64_000}
 	broken := func(err error) stateCheck {
 		return func(context.Context, string, string) (ollama.State, error) { return ollama.State{}, err }
@@ -285,6 +287,15 @@ func TestSend_NeverFor(t *testing.T) {
 			r.d.CheckLocal = func(context.Context, string, string) (ollama.State, error) {
 				return ollama.State{Reachable: true, Installed: true, OnThisMac: true}, errors.New("loading the model")
 			}
+		}},
+		"refused during the load": {set: func(_ *testing.T, r *sendRig) {
+			r.d.CheckLocal = func(ctx context.Context, url, model string) (ollama.State, error) {
+				_, err := realCheck(stopped)(ctx, url, model)
+				return ollama.State{Installed: true, OnThisMac: true}, err
+			}
+		}},
+		"a lock that does not open": {set: func(t *testing.T, r *sendRig) {
+			require.NoError(t, os.Symlink(lockFile, r.lockPath(lockFile))) // a loop
 		}},
 		"too long": {set: func(_ *testing.T, r *sendRig) {
 			r.state = ready
