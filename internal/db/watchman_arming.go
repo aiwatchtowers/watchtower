@@ -249,10 +249,10 @@ func (db *DB) WatchmanArmedSessions() ([]ArmedSession, error) {
 	return scanArmedSessions(rows)
 }
 
-// WatchmanTargetSessions lists the sessions arming target alone would cover,
+// WatchmanSessionsTargetWouldCover lists the sessions arming target alone would cover,
 // by id: the rule of armedSessionsOn over that one row, as if it were armed.
 // Read in the arm's transaction it is what the arming covers when it commits.
-func WatchmanTargetSessions(ctx context.Context, q Querier, target int64) ([]ArmedSession, error) {
+func WatchmanSessionsTargetWouldCover(ctx context.Context, q Querier, target int64) ([]ArmedSession, error) {
 	rows, err := q.QueryContext(ctx, `WITH one_arming(scope, ref_id) AS (SELECT 'target', ?)
 		SELECT * FROM (`+armedSessionsOn("one_arming")+`) ORDER BY id`, target)
 	if err != nil {

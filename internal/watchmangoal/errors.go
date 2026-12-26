@@ -67,9 +67,9 @@ func Enforced(ctx context.Context, q db.Querier, sessionID int64) error {
 }
 
 // TargetEnforced is Enforced for every session arming target would cover
-// (db.WatchmanTargetSessions); the refusal names the first one it finds.
+// (db.WatchmanSessionsTargetWouldCover); the refusal names the first one it finds.
 func TargetEnforced(ctx context.Context, q db.Querier, target int64) error {
-	covered, err := db.WatchmanTargetSessions(ctx, q, target)
+	covered, err := db.WatchmanSessionsTargetWouldCover(ctx, q, target)
 	if err != nil {
 		return err //nolint:wrapcheck // wrapped in db
 	}

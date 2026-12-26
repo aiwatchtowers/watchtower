@@ -231,7 +231,7 @@ func TestWatchmanSessionsUnderArmedTargets(t *testing.T) {
 
 // What arming a target would cover is what the armed target covers, whatever
 // is armed already.
-func TestWatchmanTargetSessions_SameAsTheArmedTarget(t *testing.T) {
+func TestWatchmanSessionsTargetWouldCover_SameAsTheArmedTarget(t *testing.T) {
 	t.Cleanup(agentkind.KeepView())
 	agentkind.SetView(func() []agentkind.Descriptor {
 		return []agentkind.Descriptor{{Kind: "newagent", Label: "new-cli", DisplayName: "New", Unguarded: true}}
@@ -263,7 +263,7 @@ func TestWatchmanTargetSessions_SameAsTheArmedTarget(t *testing.T) {
 	for target, want := range map[int64][]int64{1: {10, 11, 12}, 2: {11, 12}, 4: {13}, 99: nil} {
 		// Another arming changes nothing in the answer.
 		require.NoError(t, d.UpsertWatchmanArming(WatchmanArming{Scope: "session", RefID: 14, ArmedAt: time.Now(), ArmedBy: "cli"}))
-		would, err := WatchmanTargetSessions(context.Background(), d, target)
+		would, err := WatchmanSessionsTargetWouldCover(context.Background(), d, target)
 		require.NoError(t, err)
 		require.Equal(t, want, ids(would), target)
 
