@@ -47,6 +47,10 @@ var errorTypes = map[string]providers.ErrorCategory{
 // inside a sentence can be the name of a config field.
 var errorType = regexp.MustCompile(`^(?:Internal error: )?(provider\.[a-z][a-z-]*)(?:[:\s]|$)`)
 
+// loggedType is a type name anywhere in a line of stderr: an error line there
+// may name others before it (stderrCategory).
+var loggedType = regexp.MustCompile(`\bprovider\.[a-z][a-z-]*[a-z]`)
+
 func typeInWords(texts ...string) string {
 	for _, text := range texts {
 		if m := errorType.FindStringSubmatch(text); m != nil {
@@ -208,7 +212,7 @@ func stderrCategory(err error) providers.ErrorCategory {
 	said = strings.TrimSpace(said)
 	said = strings.TrimSpace(said[strings.LastIndexByte(said, '\n')+1:])
 	isError := saysError.MatchString(said)
-	for _, at := range errorType.FindAllStringIndex(said, -1) {
+	for _, at := range loggedType.FindAllStringIndex(said, -1) {
 		if category, ok := errorTypes[said[at[0]:at[1]]]; ok && (isError || at[0] == 0) {
 			return category
 		}
