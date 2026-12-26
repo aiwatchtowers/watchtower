@@ -43,7 +43,7 @@ extension EnvironmentValues {
     /// Wins over the system's Reduce Motion for the pulsing symbols inside:
     /// `true` keeps them still where a layer is not drawn (a drag preview),
     /// `false` lets a test see them pulse on any Mac.
-    @Entry public var pulseReduceMotion: Bool? // swiftlint:disable:this discouraged_optional_boolean
+    @Entry package var pulseReduceMotion: Bool? // swiftlint:disable:this discouraged_optional_boolean
 }
 
 /// The one drawing of the symbol, still or on the pulsing layer. Its font and
