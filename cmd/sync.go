@@ -2015,11 +2015,11 @@ func openAgentLog(ctx context.Context, cfg *config.Config, database *db.DB, logg
 	return al
 }
 
-// remeasureCoachBaselines runs coach.RemeasureMixedBaselines once per
-// install, under coach.lock so no `coach run` judges a row while its baseline
-// changes. A failed agentlog.db open (al nil) or a busy lock skips it: every
+// remeasureCoachBaselines runs coach.RemeasureMixedBaselines and
+// coach.RemeasureMeasuredRates once per install each, under coach.lock so no
+// `coach run` judges a row while its baseline changes. A failed agentlog.db open (al nil) or a busy lock skips it: every
 // Judge (under the same lock) tries it again first, where the coach's own nil
-// case would mark it done. Counts only in the log.
+// case would mark the first done. Counts only in the log.
 func remeasureCoachBaselines(cfg *config.Config, database *db.DB, al *agentlogdb.DB, logger *log.Logger) {
 	if al == nil {
 		return
@@ -2040,6 +2040,12 @@ func remeasureCoachBaselines(cfg *config.Config, database *db.DB, al *agentlogdb
 	}
 	if n > 0 {
 		logger.Printf("coach: %d baselines re-measured on their destination's agent", n)
+	}
+	if n, err = coach.RemeasureMeasuredRates(database, al); err != nil {
+		logger.Printf("coach: re-measuring signal baselines: %v; retried before the next judging", err)
+	}
+	if n > 0 {
+		logger.Printf("coach: %d signal baselines re-measured on the agents that store the event", n)
 	}
 }
 

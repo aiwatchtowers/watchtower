@@ -5,6 +5,7 @@ import (
 	"fmt"
 
 	"watchtower/internal/agentlogdb"
+	"watchtower/internal/agentreport"
 	"watchtower/internal/db"
 )
 
@@ -83,6 +84,77 @@ func remeasure(main *db.DB, al *agentlogdb.DB, beforeCAS func(db.CoachProposal))
 		return rewritten, err
 	}
 	return rewritten, main.MarkCoachBaselinesPerAgentDone()
+}
+
+// RemeasureMeasuredRates re-takes, once per install, the baselines that board
+// #3605 made incomparable: denied and compactions were counted per session of
+// every agent and are now counted per session of the agents whose log stores
+// them (agentreport.SignalCounts.Per), so an old baseline of a proposal
+// measured on all agents (AgentFor) is too low beside the new value. Rows are
+// those of RemeasureMixedBaselines with such a signal; released versions store
+// them from v0.30.0. The window is the Accept's own. A row is left alone when
+// its value cannot have changed: no baseline, or every session of the window
+// is of an agent that stores the event (a workbench with one agent). When the
+// window holds fewer sessions now than the baseline counted, its events are
+// gone and the row gets a nil baseline: too_little_data at the verdict, never
+// a verdict on a wrong number.
+//
+// Everything is measured first and written in one transaction with the key
+// (ApplyCoachBaselinesMeasured), so a crash or an error leaves the old
+// baselines and the next call (daemon start, before each Judge) starts from
+// them again. A final verdict or a rollback written meanwhile wins; a
+// proposal accepted meanwhile already has the new kind of baseline. With no
+// agent log (al nil) or one still waiting for its move, nothing is done and
+// the key stays unwritten. The count is the baselines that changed.
+func RemeasureMeasuredRates(main *db.DB, al *agentlogdb.DB) (int, error) {
+	return remeasureRates(main, al, nil)
+}
+
+// remeasureRates is RemeasureMeasuredRates with a hook run between the
+// measurement and the writes; its error stands for a crash there (tests only:
+// nil in production).
+func remeasureRates(main *db.DB, al *agentlogdb.DB, beforeWrite func() error) (int, error) {
+	done, err := main.CoachBaselinesMeasuredDone()
+	if err != nil || done || al == nil {
+		return 0, err
+	}
+	if moved, err := al.Moved(); err != nil || !moved {
+		return 0, err
+	}
+	accepted, err := main.ListAcceptedUnjudgedCoachProposals()
+	if err != nil {
+		return 0, err
+	}
+	var changes []db.CoachBaselineChange
+	for _, p := range accepted {
+		if p.DecidedAt.IsZero() || p.Baseline == nil || AgentFor(p.Destination) != agentreport.AgentAll ||
+			p.Signal != agentreport.SignalCompactions && p.Signal != agentreport.SignalDenied {
+			continue
+		}
+		m, err := Measure(main, al, p.WorkbenchID, p.DecidedAt.Add(-baselineWindow), p.DecidedAt, agentreport.AgentAll)
+		if err != nil {
+			return 0, fmt.Errorf("re-measuring coach proposal %d: %w", p.ID, err)
+		}
+		all := m.Signals.Sessions // the old divisor
+		if p.Signal == agentreport.SignalDenied {
+			all = m.Signals.FactsSessions
+		}
+		c := db.CoachBaselineChange{ID: p.ID, Old: p.Baseline}
+		if all >= p.BaselineN {
+			if m.Signals.Per(p.Signal) == all {
+				continue
+			}
+			v := m.OfSignal(p.Signal, p.SignalArg)
+			c.Value, c.N = v.ptr(), v.n()
+		}
+		changes = append(changes, c)
+	}
+	if beforeWrite != nil {
+		if err := beforeWrite(); err != nil {
+			return 0, err
+		}
+	}
+	return main.ApplyCoachBaselinesMeasured(changes)
 }
 
 func sameBaseline(a, b *float64) bool {
