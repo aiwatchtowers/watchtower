@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -95,11 +96,15 @@ func (s *openCodeStub) assertGone(t *testing.T) {
 	pid, err := strconv.Atoi(strings.TrimSpace(string(raw)))
 	require.NoError(t, err)
 	err = syscall.Kill(-pid, 0)
-	// macOS answers EPERM while the group holds only zombies: its last process
-	// is dead and launchd has not reaped it yet, which takes a while on a loaded
-	// machine. A live process answers nil and fails at once.
+	// A killed child of the reaped leader stays a zombie until init reaps it,
+	// which takes a while on a loaded machine. macOS answers EPERM for a group of
+	// zombies, so there a live process (nil) fails at once; Linux answers nil for
+	// both, so there only a group that stays fails.
+	zombies := func() bool {
+		return errors.Is(err, syscall.EPERM) || err == nil && runtime.GOOS == "linux"
+	}
 	for range 1000 {
-		if !errors.Is(err, syscall.EPERM) {
+		if !zombies() {
 			break
 		}
 		time.Sleep(10 * time.Millisecond)

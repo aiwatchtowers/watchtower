@@ -8,10 +8,13 @@ final class SessionFeedStoreTests: XCTestCase {
         private let lock = NSLock()
         private var queue: [Result<String, Error>]
         private(set) var calls: [[String]] = []
+        /// Runs while a read is in flight, before its answer.
+        var during: (@MainActor ([String]) async -> Void)?
 
         init(_ queue: [Result<String, Error>]) { self.queue = queue }
 
         func run(args: [String]) async throws -> Data {
+            await during?(args)
             let next: Result<String, Error> = lock.withLock {
                 calls.append(args)
                 return queue.isEmpty ? .success("{}") : queue.removeFirst()
@@ -330,9 +333,15 @@ final class SessionFeedStoreTests: XCTestCase {
             ])
             let store = SessionFeedStore(sessionID: 7, runner: runner)
             await store.refresh()
-            async let poll: Void = store.refresh()
-            async let page = store.loadEarlierPage()
-            _ = await (poll, page)
+            // The page is asked for while the poll's read is in flight; two `async let`s start in any order.
+            var page: Task<Int, Never>?
+            runner.during = { args in
+                guard args.contains("--after"), page == nil else { return }
+                page = Task { @MainActor in await store.loadEarlierPage() }
+                while !store.loadingEarlierPage { await Task.yield() }
+            }
+            await store.refresh()
+            _ = await page?.value
             XCTAssertEqual(runner.calls.filter { $0.contains("--before") }.map(\.last), ["gone", "e90"])
             XCTAssertEqual(ids(store), (30..<100).map { "e\($0)" })
             XCTAssertTrue(store.hasEarlierPage)
