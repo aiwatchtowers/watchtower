@@ -98,10 +98,13 @@ public final class ChatRoutingModel {
     // MARK: - State
 
     /// The provider automatic routing heads: the status's, else the configured one, else the catalog's first.
-    public var preferredProvider: String {
+    public var preferredProvider: String { knownPreferred ?? catalog?.providers.first?.id ?? "" }
+
+    /// The preferred provider the status or the configuration names; nil: only a guess is left.
+    private var knownPreferred: String? {
         if let named = catalog?.status?.preferredProvider, !named.isEmpty { return named }
         if let configuredPreferred, !configuredPreferred.isEmpty { return configuredPreferred }
-        return catalog?.providers.first?.id ?? ""
+        return nil
     }
 
     private var savedConversation: ChatFeed.Conversation? {
@@ -188,11 +191,11 @@ public final class ChatRoutingModel {
         )
     }
 
-    /// The provider the saved chat's own routing asks for (automatic: the preferred one). A pick for the next turn is
-    /// not read: it says nothing about the last reply.
-    var askedProvider: String {
-        guard let saved = savedConversation else { return preferredProvider }
-        return resolved(Pick(saved.routing)).provider
+    /// The provider the saved chat's own routing asks for (automatic: the preferred one); nil: not known, so nothing
+    /// may be said about the reply. A pick for the next turn is not read: it says nothing about the last reply.
+    var askedProvider: String? {
+        guard let saved = savedConversation, saved.routing.mode == "pinned" else { return knownPreferred }
+        return saved.routing.provider.flatMap { $0.isEmpty ? nil : $0 }
     }
 
     /// The lines over the field where the model is picked in the title (the phone, #3691): only what is off, in the
@@ -202,7 +205,7 @@ public final class ChatRoutingModel {
         guard let catalog, let presentation else { return [] }
         let state = presentation.preview?.state
         var lines: [ChatRoutingLine] = []
-        if let actual = presentation.actual, presentation.actualProvider != askedProvider,
+        if let actual = presentation.actual, let asked = askedProvider, presentation.actualProvider != asked,
            state != .fallback, state != .recovered { lines.append(.actual(actual)) }
         if let missing = presentation.missingCapabilities { lines.append(.missing(missing)) }
         if let line = presentation.builtinsNeedClaudeLine { lines.append(.needsClaude(line)) }
