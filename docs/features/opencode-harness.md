@@ -111,7 +111,10 @@ a provider key (`TestOpenCodeAgentClient_Environment`).
 `workbench launch-args` gives the binary, `--standalone` and the names of the
 session and prompt flags; `sessionstart` or the app makes of them a login shell
 command that execs `opencode --standalone -s <id>`, with `-p <prompt>` on a new
-session only. The
+session only. In a session Watchman covers the prompt is no argument: the
+session host types it once the plugin has marked itself
+([adding-a-harness.md](adding-a-harness.md), "The session host watches such a
+run"). The
 app chooses the id (`ses_` and 26 characters); `-s` continues it or creates it,
 so there is no start/resume split. No model is passed: the TUI has no flag and
 keeps the session's last one. `--standalone` keeps the session's environment
@@ -258,6 +261,8 @@ a session's.
 | Run cannot mark itself (no database, busy too long) | exit 119, no agent; the launcher writes `agent_error` |
 | Two launches of one row | the host refuses the second; `prepare.lock` orders the file writes; the plugin file holds no session id |
 | Plugin loses the event stream or cannot report it | **Working · not watched**, lines held; the report is retried until stored |
+| Covered session, plugin silent for 20 s or its guard lost | the session host stops the agent, then stores `agent_watch_issue = missing` and a journal item (`TestPluginWatch_StopsSilentArmed`, `TestPluginWatch_GuardLost`) |
+| Host or app closes with the first prompt held | it stays on the row and the next start sends it (`TestLaunch_HeldPromptAfterRestart`) |
 | A turn fails and the stop hook records nothing, or its re-prompt fails | the plugin's own `idle` carries the failure (`TestOpenCodeLateFailureLoses`) |
 | Session host closes between a failed turn and its write | the failure is lost; the row keeps its last state until the run ends or a relaunch |
 | Watchtower dies during a call | the prompt stays in OpenCode's database |
