@@ -393,37 +393,27 @@ func (k lostKeyState) keyFilesReason() string {
 
 // putBack asks for the old key files, or for the one that is bad, and names
 // the other ways. It first says how to see that a new key was made since the
-// line: that key must not be written over. A file that is there may be the
-// only good half of the key, so it moves out of the folder before the old one
-// comes back.
+// line: that key must not be written over. A new key can also be as old as the
+// line, and a bad file may be the only good half of a key. So whatever has the
+// name by then moves out of the folder before the old file comes back, also
+// when that file is missing now.
 func (k lostKeyState) putBack(otherWays string) string {
-	files := "key files"
-	switch {
-	case k.sidecar != "" && k.dev == "":
-		files = dbkey.SidecarFile
-	case k.sidecar == "" && k.dev != "":
-		files = dbkey.DevKeyFile
-	}
-
-	var bad []string // there, and not good
-	if k.sidecar != "" && k.sidecar != keyFileMissing {
-		bad = append(bad, dbkey.SidecarFile)
-	}
-	if k.dev != "" && k.dev != keyFileMissing {
-		bad = append(bad, dbkey.DevKeyFile)
-	}
-	move, leave := "", " Leave any other dbkey file as it is."
+	files, leave := "key files", " Leave any other dbkey file as it is."
+	var move string
 	switch {
 	case k.sidecar == "" && k.dev == "":
-		move, leave = "move the dbkey files that are there out of the folder and keep them, then ", ""
-	case len(bad) == 2:
-		move = "move the " + joinNames(bad) + " that are there out of the folder and keep them, then "
-	case len(bad) == 1:
-		move = "move the " + bad[0] + " that is there out of the folder and keep it, then "
-	case k.sidecar == keyFileMissing && k.dev == keyFileMissing && !k.pending:
-		leave = "" // there is no other one
+		move, leave = "the dbkey files that are there out of the folder and keep them", ""
+	case k.dev == "":
+		files = dbkey.SidecarFile
+		move = "any " + files + " that is there out of the folder and keep it"
+	case k.sidecar == "":
+		files = dbkey.DevKeyFile
+		move = "any " + files + " that is there out of the folder and keep it"
+	default:
+		move = "any " + dbkey.SidecarFile + " and " + dbkey.DevKeyFile + " that are there out of the folder and keep them"
 	}
-	return daemonEncryptNewKeyFirst + " Otherwise, " + move + "put the old " + files + " back in the workspace folder" + otherWays + "." + leave
+	return daemonEncryptNewKeyFirst + " Otherwise, move " + move +
+		", then put the old " + files + " back in the workspace folder" + otherWays + "." + leave
 }
 
 // explain is err's reason, a sentence, and what happens next, for any error

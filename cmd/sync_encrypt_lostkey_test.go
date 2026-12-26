@@ -75,19 +75,19 @@ func TestDaemonLineForEveryLostKeyState(t *testing.T) {
 		put string
 	}{
 		{"none", nil, "dbkey.json and dbkey.dev are missing",
-			"put the old key files back in the workspace folder%s."},
+			"move any dbkey.json and dbkey.dev that are there out of the folder and keep them, then put the old key files back in the workspace folder%s. Leave any other dbkey file as it is."},
 		{"dev only", map[string][]byte{dbkey.DevKeyFile: dev}, "dbkey.json is missing",
-			"put the old dbkey.json back in the workspace folder%s. Leave any other dbkey file as it is."},
+			"move any dbkey.json that is there out of the folder and keep it, then put the old dbkey.json back in the workspace folder%s. Leave any other dbkey file as it is."},
 		{"json only", map[string][]byte{dbkey.SidecarFile: sidecar}, "dbkey.dev is missing",
-			"put the old dbkey.dev back in the workspace folder%s. Leave any other dbkey file as it is."},
+			"move any dbkey.dev that is there out of the folder and keep it, then put the old dbkey.dev back in the workspace folder%s. Leave any other dbkey file as it is."},
 		{"damaged json", map[string][]byte{dbkey.SidecarFile: torn, dbkey.DevKeyFile: dev}, "dbkey.json is damaged",
-			"move the dbkey.json that is there out of the folder and keep it, then put the old dbkey.json back in the workspace folder%s. Leave any other dbkey file as it is."},
+			"move any dbkey.json that is there out of the folder and keep it, then put the old dbkey.json back in the workspace folder%s. Leave any other dbkey file as it is."},
 		{"damaged dev", map[string][]byte{dbkey.SidecarFile: sidecar, dbkey.DevKeyFile: []byte("short")}, "dbkey.dev is damaged",
-			"move the dbkey.dev that is there out of the folder and keep it, then put the old dbkey.dev back in the workspace folder%s. Leave any other dbkey file as it is."},
+			"move any dbkey.dev that is there out of the folder and keep it, then put the old dbkey.dev back in the workspace folder%s. Leave any other dbkey file as it is."},
 		{"pending without dev", map[string][]byte{dbkey.PendingFile: sidecar}, pendingAlone,
-			"put the old key files back in the workspace folder%s. Leave any other dbkey file as it is."},
+			"move any dbkey.json and dbkey.dev that are there out of the folder and keep them, then put the old key files back in the workspace folder%s. Leave any other dbkey file as it is."},
 		{"torn pending", map[string][]byte{dbkey.PendingFile: torn}, pendingAlone,
-			"put the old key files back in the workspace folder%s. Leave any other dbkey file as it is."},
+			"move any dbkey.json and dbkey.dev that are there out of the folder and keep them, then put the old key files back in the workspace folder%s. Leave any other dbkey file as it is."},
 	}
 	for _, main := range []string{"plaintext", "encrypted", "missing"} {
 		for _, agent := range []string{"plaintext", "encrypted", beside, "missing"} {
@@ -166,19 +166,22 @@ func TestDaemonLineForEveryLostKeyState(t *testing.T) {
 }
 
 // assertChecksFirst: before line moves or puts any dbkey file, it stops the
-// sync and says how to see that a new key is in use.
+// sync and says how to see that a new key is in use. Then the files that are
+// there move out before the old ones come back: a key made in the same second
+// as the line looks older than it.
 func assertChecksFirst(t *testing.T, line string) {
 	t.Helper()
-	before, _, ok := strings.Cut(line, "Otherwise, ")
+	before, after, ok := strings.Cut(line, "Otherwise, ")
 	require.True(t, ok, "%q", line)
 	_, rule, ok := strings.Cut(before, "Stop the background sync first. ")
 	require.True(t, ok, "%q", line)
 	for _, part := range []string{"made after this line was logged", ".stale-", "a new key is in use: change no dbkey file."} {
 		assert.Contains(t, rule, part)
 	}
-	for _, act := range []string{"move the dbkey", "put the old "} {
+	for _, act := range []string{"move the dbkey", "move any dbkey", "put the old "} {
 		assert.NotContains(t, before, act)
 	}
+	assert.Regexp(t, `^move (any|the) dbkey.* out of the folder and keep (it|them), then put the old `, after)
 	assert.Equal(t, 1, strings.Count(strings.ToLower(line), "stop the background sync"))
 }
 
@@ -227,15 +230,22 @@ func TestMovedSignInReplacesALostKey(t *testing.T) {
 			for _, file := range lost {
 				w.moveAway(t, file)
 			}
+			left := keyFilesIn(t, w)
 			item := secretstore.Item{Dir: w.dir, Kind: secretstore.GoogleToken, AccountID: 2}
 			signIn := w.path(item.Kind.FileName(item.AccountID))
 			require.NoError(t, os.WriteFile(signIn, []byte(keySecretValue2), 0o600))
 			assert.Contains(t, w.openDaemon(t, 1, false), daemonEncryptFailed+strings.Join(lost, " and ")+map[int]string{1: " is", 2: " are"}[len(lost)]+" missing")
 			w.assertStates(t, dbfile.Plaintext, dbfile.Plaintext)
+			assert.Equal(t, left, keyFilesIn(t, w), "the start changes no key file")
 			restartKeys(t)
 
 			assert.Equal(t, 1, secretstore.MoveAll(w.dir, t.Logf))
 
+			made := keyFilesIn(t, w)
+			for _, file := range []string{dbkey.SidecarFile, dbkey.DevKeyFile} {
+				require.Contains(t, made, file)
+				assert.NotEqual(t, left[file], made[file], "a new %s", file)
+			}
 			assert.NoFileExists(t, signIn)
 			stale, err := filepath.Glob(w.path(dbkey.DevKeyFile + ".stale-*"))
 			require.NoError(t, err)
@@ -248,6 +258,7 @@ func TestMovedSignInReplacesALostKey(t *testing.T) {
 				assert.True(t, bytes.Equal(old, kept), "the old key is kept")
 			}
 			w.openDaemon(t, 1, true)
+			assert.Equal(t, made, keyFilesIn(t, w), "the next start uses the new key")
 			w.assertStates(t, dbfile.Encrypted, dbfile.Encrypted)
 			got, err := item.Load()
 			require.NoError(t, err)
@@ -295,9 +306,9 @@ func TestLostKeyLineForRareKeyFiles(t *testing.T) {
 
 		still    = mayNeedOldKey + stillBothPlain
 		back     = " back in the workspace folder" + orNewKey + "."
-		moveJSON = "move the dbkey.json that is there out of the folder and keep it, then "
-		moveDev  = "move the dbkey.dev that is there out of the folder and keep it, then "
-		moveBoth = "move the dbkey.json and dbkey.dev that are there out of the folder and keep them, then "
+		moveJSON = "move any dbkey.json that is there out of the folder and keep it, then "
+		moveDev  = "move any dbkey.dev that is there out of the folder and keep it, then "
+		moveBoth = "move any dbkey.json and dbkey.dev that are there out of the folder and keep them, then "
 		moveAll  = "move the dbkey files that are there out of the folder and keep them, then "
 	)
 	for _, tc := range []struct {
@@ -308,23 +319,23 @@ func TestLostKeyLineForRareKeyFiles(t *testing.T) {
 		want    string
 	}{
 		{name: "damaged dbkey.json, no dbkey.dev", files: map[string]string{dbkey.SidecarFile: broken},
-			want: "dbkey.json is damaged and dbkey.dev is missing" + still + checkFirst + moveJSON + "put the old key files" + back + leaveOthers},
+			want: "dbkey.json is damaged and dbkey.dev is missing" + still + checkFirst + moveBoth + "put the old key files" + back + leaveOthers},
 		{name: "both damaged", files: map[string]string{dbkey.SidecarFile: broken, dbkey.DevKeyFile: "short"},
 			want: "dbkey.json and dbkey.dev are damaged" + still + checkFirst + moveBoth + "put the old key files" + back + leaveOthers},
 		{name: "damaged dbkey.dev alone", files: map[string]string{dbkey.DevKeyFile: "short"},
-			want: "dbkey.json is missing and dbkey.dev is damaged" + still + checkFirst + moveDev + "put the old key files" + back + leaveOthers},
+			want: "dbkey.json is missing and dbkey.dev is damaged" + still + checkFirst + moveBoth + "put the old key files" + back + leaveOthers},
 		{name: "a Mac's dbkey.json", files: map[string]string{dbkey.SidecarFile: macJSON},
-			want: "dbkey.json is from a Mac and dbkey.dev is missing" + still + checkFirst + moveJSON + "put the old key files" + back + leaveOthers},
+			want: "dbkey.json is from a Mac and dbkey.dev is missing" + still + checkFirst + moveBoth + "put the old key files" + back + leaveOthers},
 		{name: "a Mac's dbkey.json beside a dbkey.dev", files: map[string]string{dbkey.SidecarFile: macJSON, dbkey.DevKeyFile: goodKey},
 			want: "dbkey.json is from a Mac" + still + checkFirst + moveJSON + "put the old dbkey.json" + back + leaveOthers},
 		{name: "a Mac's pending file", files: map[string]string{dbkey.PendingFile: macJSON},
-			want: pendingAlone + still + checkFirst + "put the old key files" + back + leaveOthers},
+			want: pendingAlone + still + checkFirst + moveBoth + "put the old key files" + back + leaveOthers},
 		{name: "a Mac's pending file beside a dbkey.dev", files: map[string]string{dbkey.PendingFile: macJSON, dbkey.DevKeyFile: goodKey},
-			want: "dbkey.json is missing" + still + checkFirst + "put the old dbkey.json" + back + leaveOthers},
+			want: "dbkey.json is missing" + still + checkFirst + moveJSON + "put the old dbkey.json" + back + leaveOthers},
 		{name: "a torn pending file with a damaged dbkey.dev", files: map[string]string{dbkey.PendingFile: broken, dbkey.DevKeyFile: "short"},
-			want: pendingAlone + still + checkFirst + moveDev + "put the old key files" + back + leaveOthers},
+			want: pendingAlone + still + checkFirst + moveBoth + "put the old key files" + back + leaveOthers},
 		{name: "a torn pending file beside a dbkey.dev", files: map[string]string{dbkey.PendingFile: broken, dbkey.DevKeyFile: goodKey},
-			want: "dbkey.json is missing" + still + checkFirst + "put the old dbkey.json" + back + leaveOthers},
+			want: "dbkey.json is missing" + still + checkFirst + moveJSON + "put the old dbkey.json" + back + leaveOthers},
 		{name: "a good pending file beside a damaged dbkey.json", files: map[string]string{dbkey.SidecarFile: broken, dbkey.PendingFile: devJSON, dbkey.DevKeyFile: goodKey},
 			want: "dbkey.json is damaged" + still + checkFirst + moveJSON + "put the old dbkey.json" + back + leaveOthers},
 		// Only a change during the start gets here: the step is silent about
