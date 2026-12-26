@@ -329,8 +329,10 @@ func (o *opening) failed() bool {
 // A turn past r.maxTurns is cancelled and fails, also when agy was done before
 // the cancel reached it. The last response's text may have been shown by then:
 // its marker comes behind it. A refusal of the guard stays the failure, also
-// one behind the limit. The agent gets no other turn, so nothing that the
-// stopped one still sends can reach one.
+// one behind the limit. A step that the kit refuses without the guard (a tool
+// without a name) ends the agent there too, but the failure is the limit: the
+// kit's error is then that of our cancel. The agent gets no other turn, so
+// nothing that the stopped one still sends can reach one.
 func (a *agent) turn(ctx context.Context, r turnRequest, start time.Time, blocks []acpkit.ContentBlock, toolsAreAnAnswer bool, each func(ai.StreamChunk)) (string, turnResult, llmusage.Tokens, error) {
 	var got answer
 	limit, over := acpkit.TurnLimit{Max: r.maxTurns, Marker: turnMarker}, false
@@ -346,10 +348,13 @@ func (a *agent) turn(ctx context.Context, r turnRequest, start time.Time, blocks
 	var first opening
 	// Steps and chunks go to one goroutine in the order they came.
 	chunks, steps := make(chan ai.StreamChunk), make(chan acpkit.Step)
-	a.session.Watch = func(s acpkit.Step) {
-		select {
-		case steps <- s:
-		case <-limited.Done(): // nothing is counted any more
+	a.session.Watch = nil // a kept session has that of the call before
+	if r.maxTurns > 0 {
+		a.session.Watch = func(s acpkit.Step) {
+			select {
+			case steps <- s:
+			case <-limited.Done(): // nothing is counted any more
+			}
 		}
 	}
 	var reader sync.WaitGroup
@@ -385,7 +390,9 @@ func (a *agent) turn(ctx context.Context, r turnRequest, start time.Time, blocks
 	}
 	if over {
 		a.broken = true
-		err = failure(providers.Budget, fmt.Errorf("stopped after %d model turns", r.maxTurns))
+		if !errors.Is(err, acpkit.ErrToolRefused) {
+			err = failure(providers.Budget, fmt.Errorf("stopped after %d model turns", r.maxTurns))
+		}
 	}
 	if refused := a.guard.err(); refused != nil {
 		err = refused

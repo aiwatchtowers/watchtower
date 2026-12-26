@@ -89,7 +89,9 @@ func (g *toolGuard) Decide(_ context.Context, r acpkit.PermissionRequest) (bool,
 // these tools, for another server or file, does not end the run.
 //
 // The kit kills the agent for a no, but its error does not say why when the
-// turn was cancelled already, so the guard keeps the reason.
+// turn was cancelled already, so the guard keeps the reason. That holds for
+// every call, with a turn limit or not: a foreign tool behind a finished answer
+// fails the turn too, when it is seen before the turn has ended.
 func (g *toolGuard) allows(name string) bool {
 	if g.mounted && (name == mcpTool || name == readTool || name == listTool) {
 		return true

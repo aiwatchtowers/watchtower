@@ -4,8 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -61,7 +65,8 @@ func seq(parts ...any) string {
 
 // AUTO-08's cap on this transport: the call stops at the model response after
 // the last one allowed, whether agy goes on, is done or is gone by then, and
-// nothing is left of it.
+// nothing is left of it. No capture has a session/cancel: every answer to it
+// here ("cancelled" behind an "await") is made up.
 func TestAgyMaxTurns(t *testing.T) {
 	done, answer := endsWith("end_turn"), message("last", "Hello")
 	var texts, noise, parallel, oneByOne []string
@@ -166,10 +171,12 @@ func TestAgyTurnMarker(t *testing.T) {
 // limit.
 func TestAgyMaxTurns_RefusalIsNoBudget(t *testing.T) {
 	foreign := toolCall("tool_call", "completed", "f", "run_command", `{"CommandLine":"ls"}`)
+	nameless := toolCall("tool_call", "completed", "f", "", ownInput) // the kit refuses it without the guard
 	otherServer := toolCall("tool_call", "completed", "f", mcpTool, strings.Replace(ownInput, "watchtower", "elsewhere", 1))
 	for name, steps := range map[string][]string{
 		"a foreign tool ahead of the limit": {used(1, 1), foreign, used(2, 2), `{"do":"hang"}`},
 		"a foreign tool past the limit":     {used(1, 1), used(2, 2), foreign, `{"do":"hang"}`},
+		"a nameless tool below the limit":   {used(1, 1), nameless, `{"do":"hang"}`},
 		"another server ahead of the limit": {used(1, 1), otherServer, used(2, 2), `{"do":"hang"}`},
 		"another server past the limit":     {used(1, 1), used(2, 2), otherServer, `{"do":"hang"}`},
 	} {
@@ -186,26 +193,92 @@ func TestAgyMaxTurns_RefusalIsNoBudget(t *testing.T) {
 	}
 }
 
-// The caller's cancel stays a cancel, also when it comes with the limit.
+// ended is a context the test ends itself, with the reason it wants: a real
+// deadline cannot be timed to the cap.
+type ended struct {
+	context.Context
+	done chan struct{}
+	why  error
+}
+
+func (c *ended) Done() <-chan struct{} { return c.done }
+
+func (c *ended) Err() error {
+	select {
+	case <-c.done:
+		return c.why
+	default:
+		return c.Context.Err()
+	}
+}
+
+// The caller's reason stays, also when its context ends while the turn that the
+// cap has cancelled is still ending.
 func TestAgyMaxTurns_CancelIsNoBudget(t *testing.T) {
-	shortGrace(t)
-	for name, steps := range map[string][]string{
-		"below the limit":        {message("1", "Hello"), used(1, 1), `{"do":"hang"}`},
-		"together with the last": {used(1, 1), message("2", "Hello"), used(2, 2), `{"do":"hang"}`},
+	was := agentGrace
+	agentGrace = 3 * time.Second // the call is still ending when its context ends
+	t.Cleanup(func() { agentGrace = was })
+	below := []string{message("1", "Hello"), used(1, 1), `{"do":"hang"}`}
+	past := []string{used(1, 1), message("2", "Hello"), used(2, 2), `{"do":"hang"}`}
+	for name, tc := range map[string]struct {
+		steps []string
+		why   error
+		want  providers.ErrorCategory
+		cap   bool // the context ends once agy has the cap's cancel
+	}{
+		"a cancel below the limit":  {below, context.Canceled, providers.Cancelled, false},
+		"a cancel past the limit":   {past, context.Canceled, providers.Cancelled, true},
+		"a deadline past the limit": {past, context.DeadlineExceeded, providers.Timeout, true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			calls := ledger(t)
 			f := newFakeAgy(t)
-			ctx, cancel := context.WithCancel(ctxFor(t))
-			defer cancel()
+			ctx := &ended{ctxFor(t), make(chan struct{}), tc.why}
+			end := sync.OnceFunc(func() { close(ctx.done) })
 			c := NewClient("", "x.db", f.cfg)
 			c.SetMaxTurns(1)
-			_, _, _, err := oneShot(ctx, c.request("", play(steps...)), false, func(ai.StreamChunk) { cancel() })
-			assert.Equal(t, providers.Cancelled, failureOf(t, err).Category, logredact.Full(err))
+			failed := make(chan error, 1)
+			go func() {
+				_, _, _, err := oneShot(ctx, c.request("", play(tc.steps...)), false, func(ai.StreamChunk) {
+					if !tc.cap {
+						end()
+					}
+				})
+				failed <- err
+			}()
+			if tc.cap {
+				// Nothing but the cap cancels here before end.
+				assert.Eventually(t, func() bool {
+					got, _ := os.ReadFile(filepath.Join(f.dir, "got"))
+					return strings.Contains(string(got), "session/cancel")
+				}, 25*time.Second, 5*time.Millisecond)
+				end()
+			}
+			err := <-failed
+			assert.Equal(t, tc.want, failureOf(t, err).Category, logredact.Full(err))
 			assert.Len(t, calls(), 1)
 			f.assertGone(t)
 		})
 	}
+}
+
+// Without a cap too, a foreign tool that agy names behind its finished answer
+// fails the turn, when it is seen before the turn has ended.
+func TestAgyForeignToolBehindTheAnswer(t *testing.T) {
+	f := newFakeAgy(t)
+	c := NewClient("", "x.db", f.cfg)
+	r := c.request("", play(says("Hello"), endsWith("end_turn"), toolCall("tool_call", "completed", "f", "run_command", `{"CommandLine":"ls"}`)))
+	blocks, err := promptBlocks(r.system, r.user, r.images)
+	require.NoError(t, err)
+	a, err := open(ctxFor(t), r)
+	require.NoError(t, err, logredact.Full(err))
+	defer a.end()
+	// The turn waits for its reader, so it is open until the tool was refused.
+	text, _, _, err := a.turn(ctxFor(t), r, time.Now(), blocks, false, func(ai.StreamChunk) {
+		assert.Eventually(t, func() bool { return a.guard.err() != nil }, 25*time.Second, time.Millisecond)
+	})
+	a.end()
+	assertRefused(t, f, text, err)
 }
 
 // Each call of a kept session is counted anew. One stopped at the limit ends
