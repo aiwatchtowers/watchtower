@@ -86,6 +86,9 @@ type Hint struct {
 	// empty on a hint no signal counts and when its signal counted nothing.
 	Signal string  `json:"signal,omitempty"`
 	Value  float64 `json:"value,omitempty"`
+	// Agent is the agent of a hint given per agent (PerAgent), empty for the
+	// default one: the part a ref of the hint ends with (coach hintRef).
+	Agent string `json:"agent,omitempty"`
 	// Agents are the agents whose sessions the hint rests on (harness ids,
 	// never empty in Hints' result); the coach reads them, the JSON does not
 	// carry them.
@@ -169,6 +172,9 @@ func Hints(in HintInput) []Hint {
 	for i := range out {
 		if out[i].Agents == nil {
 			out[i].Agents = in.hintAgents(out[i], period)
+		}
+		if h := &out[i]; h.PerAgent && len(h.Agents) == 1 && h.Agents[0] != defaultAgent {
+			h.Agent = h.Agents[0]
 		}
 	}
 	setValues(in, sessions, period, out)

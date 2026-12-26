@@ -88,7 +88,7 @@ type proposeArgs struct {
 	Metric      string   `json:"metric" jsonschema:"the workbench-wide context metric: corrections, task_cost, owner_loop or review_findings"`
 	Signal      string   `json:"signal" jsonschema:"the counter the edit should lower (a hint's Signal); none only when no counter can move"`
 	SignalArg   string   `json:"signal_arg,omitempty" jsonschema:"signal denied only: the shell verb or tool name whose denials it should lower (e.g. git)"`
-	Refs        []string `json:"refs,omitempty" jsonschema:"evidence: s<id>, ask:<id>, round:<id>, hint:<id>@wb<id>; this terminal session is cited already"`
+	Refs        []string `json:"refs,omitempty" jsonschema:"evidence: s<id>, ask:<id>, round:<id>, hint:<id>@wb<id> (hint:<id>@wb<id>:<agent> for a hint with an agent field); this terminal session is cited already"`
 }
 
 // decodePropose reads the arguments and refuses the pair the coach cannot

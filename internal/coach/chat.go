@@ -12,6 +12,7 @@ import (
 	"watchtower/internal/agentreport"
 	"watchtower/internal/db"
 	"watchtower/internal/devpack"
+	"watchtower/internal/harness"
 	"watchtower/internal/prompts"
 )
 
@@ -132,7 +133,7 @@ func ValidateChatProposal(ctx context.Context, d *db.DB, e ChatEdit, env Env) (d
 		// measures forbids none (the weekly pass reads the period's own).
 		switch ref, id, sig := noneConflict(e.Evidence, chatHintSignal); {
 		case ref != "" && id == "":
-			return db.CoachProposal{}, refuse("%q names no hint: cite a hint as hint:<id>@wb<workbench>, or cite no hint for none", ref)
+			return db.CoachProposal{}, refuse("%q names no hint: cite a hint as hint:<id>@wb<workbench>[:<agent>], or cite no hint for none", ref)
 		case ref != "":
 			return db.CoachProposal{}, refuse("hint %s is measured by %s: pick it, or cite no hint for none", id, sig)
 		}
@@ -284,11 +285,15 @@ func applyChatEdit(cur CurrentText, find, replace string) (string, error) {
 }
 
 // chatHintSignal is the signal that measures a cited hint in a chat, by its
-// hintID: the one of its id, unless the ref names an agent whose log does not
-// store the event.
+// hintID: the one of its id, unless the ref names a registered agent whose log
+// does not store the event.
 func chatHintSignal(key, id string) string {
 	sig := agentreport.HintSignal[id]
-	if _, agent, ok := strings.Cut(key, ":"); ok && !agentreport.SignalMeasured(sig, agent) {
+	_, agent, ok := strings.Cut(key, ":")
+	if !ok {
+		return sig
+	}
+	if _, err := harness.Lookup(harness.ID(agent)); err == nil && !agentreport.SignalMeasured(sig, agent) {
 		return ""
 	}
 	return sig

@@ -306,6 +306,7 @@ func TestHintT2_EachAgentsRate(t *testing.T) {
 	for _, h := range hintsOf(Hints(in), "T2") {
 		assert.Equal(t, SignalDenied, h.Signal)
 		assert.True(t, h.PerAgent)
+		assert.Equal(t, map[string]string{copilot: copilot}[h.Agents[0]], h.Agent, "the default agent is not named")
 		rate[h.Agents[0]] = h.Value
 	}
 	assert.Equal(t, map[string]float64{agentlog.AgentClaude: 4.5, copilot: 3}, rate)

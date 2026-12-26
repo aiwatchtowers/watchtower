@@ -1231,7 +1231,8 @@ func runSyncDaemon(ctx context.Context, cfg *config.Config, database *db.DB, log
 	// of watchtower.db once, before the daemon can scan.
 	al := openAgentLog(ctx, cfg, database, logger)
 	// Board #1517 (ask #1152): coach baselines taken on every agent's rows
-	// are re-taken once on their destination's agent, before the judge runs.
+	// are re-taken once on their destination's agent, before the judge runs;
+	// board #3605: then signal rates once on the agents that store the event.
 	remeasureCoachBaselines(cfg, database, al, logger)
 
 	d := daemon.New(cfg)
@@ -2017,9 +2018,10 @@ func openAgentLog(ctx context.Context, cfg *config.Config, database *db.DB, logg
 
 // remeasureCoachBaselines runs coach.RemeasureMixedBaselines and
 // coach.RemeasureMeasuredRates once per install each, under coach.lock so no
-// `coach run` judges a row while its baseline changes. A failed agentlog.db open (al nil) or a busy lock skips it: every
-// Judge (under the same lock) tries it again first, where the coach's own nil
-// case would mark the first done. Counts only in the log.
+// `coach run` judges a row while its baseline changes. A failed agentlog.db
+// open (al nil) or a busy lock skips it: every Judge (under the same lock)
+// tries it again first, where the coach's own nil case would mark the first
+// done. Counts only in the log.
 func remeasureCoachBaselines(cfg *config.Config, database *db.DB, al *agentlogdb.DB, logger *log.Logger) {
 	if al == nil {
 		return

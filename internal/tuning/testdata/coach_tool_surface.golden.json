@@ -1046,7 +1046,7 @@
             "items": {
               "type": "string"
             },
-            "description": "evidence: s\u003cid\u003e, ask:\u003cid\u003e, round:\u003cid\u003e, hint:\u003cid\u003e@wb\u003cid\u003e; this terminal session is cited already"
+            "description": "evidence: s\u003cid\u003e, ask:\u003cid\u003e, round:\u003cid\u003e, hint:\u003cid\u003e@wb\u003cid\u003e (hint:\u003cid\u003e@wb\u003cid\u003e:\u003cagent\u003e for a hint with an agent field); this terminal session is cited already"
           }
         },
         "required": [

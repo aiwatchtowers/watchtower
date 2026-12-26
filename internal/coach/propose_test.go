@@ -716,7 +716,8 @@ func TestValidate_NoneJudgedPerAgent(t *testing.T) {
 
 func TestChatHintSignal(t *testing.T) {
 	for key, want := range map[string]string{"T2": "denied", "T2@wb1": "denied", "T2@wb1:copilot": "denied",
-		"T2@wb1:codex": "", "H6@wb1": "compactions", "H6@wb1:codex": "", "H6@wb1:copilot": "", "H1@wb1:codex": "repeat_runs", "S1@wb1": ""} {
+		"T2@wb1:codex": "", "H6@wb1": "compactions", "H6@wb1:codex": "", "H6@wb1:copilot": "", "H1@wb1:codex": "repeat_runs", "S1@wb1": "",
+		"T2@wb1:nosuch": "denied", "H6@wb1:": "compactions"} {
 		id, _, _ := strings.Cut(key, "@")
 		assert.Equal(t, want, chatHintSignal(key, id), key)
 	}

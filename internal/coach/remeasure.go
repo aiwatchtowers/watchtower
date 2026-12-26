@@ -97,13 +97,16 @@ func remeasure(main *db.DB, al *agentlogdb.DB, beforeCAS func(db.CoachProposal))
 // is of an agent that stores the event (a workbench with one agent). When the
 // window holds fewer sessions now than the baseline counted, its events are
 // gone and the row gets a nil baseline: too_little_data at the verdict, never
-// a verdict on a wrong number.
+// a verdict on a wrong number. That holds for a window of one agent too: the
+// agents of the missing sessions are not known, so a right baseline can be lost
+// there (analytics turned off on a workbench since, agentlog.db rebuilt).
 //
 // Everything is measured first and written in one transaction with the key
 // (ApplyCoachBaselinesMeasured), so a crash or an error leaves the old
 // baselines and the next call (daemon start, before each Judge) starts from
 // them again. A final verdict or a rollback written meanwhile wins; a
-// proposal accepted meanwhile already has the new kind of baseline. With no
+// proposal accepted meanwhile by this version has the new kind of baseline (one
+// accepted by an older binary after the key keeps the old kind). With no
 // agent log (al nil) or one still waiting for its move, nothing is done and
 // the key stays unwritten. The count is the baselines that changed.
 func RemeasureMeasuredRates(main *db.DB, al *agentlogdb.DB) (int, error) {

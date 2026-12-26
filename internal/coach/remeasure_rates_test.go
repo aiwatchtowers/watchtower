@@ -118,6 +118,18 @@ func TestRemeasureMeasuredRates_EventsGone(t *testing.T) {
 	assert.Equal(t, 1, n)
 	requireBaseline(t, d, part, nil, 0)
 
+	// Claude Code's sessions only are left: the missing ones may be another
+	// agent's, so the old divisor is not trusted here either.
+	one := openDBs(t)
+	oneWB, _ := one.workbench(t, "a", 0)
+	for i := range 6 {
+		one.toolRunsWith(t, "claude", oneWB, fmt.Sprintf("cl%d", i), t0, 0, 4, "git push")
+	}
+	fewer := acceptedRate(t, one, oneWB, DestSession, agentreport.SignalDenied, "", "a", fl(0.5), 7)
+	_, err = RemeasureMeasuredRates(one.DB, one.al)
+	require.NoError(t, err)
+	requireBaseline(t, one, fewer, nil, 0)
+
 	all, wb2 := ratesFixture(t, applyNow.Add(time.Hour)) // nothing before the Accept
 	gone := acceptedRate(t, all, wb2, DestSession, agentreport.SignalDenied, "", "a", fl(0.5), 12)
 	_, err = RemeasureMeasuredRates(all.DB, all.al)

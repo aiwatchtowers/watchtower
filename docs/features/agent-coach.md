@@ -32,10 +32,10 @@ Sessions starting at or after `until` are left out. With workbench 0 the agent m
 
 **Rates measured before board #3605.** Signal rows are stored since v0.30.0, and up to #3605 `compactions` and `denied` were divided by every agent's sessions. `RemeasureMeasuredRates` re-takes, once per install (key `coach_baselines_measured_agents`), such a baseline of every accepted, unjudged proposal measured on all agents, over the Accept's own window. It runs where `RemeasureMixedBaselines` does, after it, and a verdict waits for it too.
 
-- A row whose sessions all belong to agents that store the event (a Claude-only workbench) keeps its baseline.
+- A row whose sessions all belong to agents that store the event (a Claude-only workbench) keeps its baseline, as long as the window still has the sessions it was taken over (last point).
 - It measures first, then writes every row and the key in one transaction (`db.ApplyCoachBaselinesMeasured`): a crash leaves nothing written and the next run starts over; a second run does nothing.
-- Each write is a compare-and-set on an unjudged row with the baseline that was read, so a verdict, a rollback or another run written meanwhile wins. A proposal accepted later is already measured the new way.
-- When fewer sessions are left in the window than the baseline was taken over (events purged, `agentlog.db` rebuilt), the baseline is cleared: the verdict is `too_little_data`, not a wrong one.
+- Each write is a compare-and-set on an unjudged row with the baseline that was read, so a verdict, a rollback or another run written meanwhile wins. A proposal accepted later by this version is measured the new way; one that an older binary accepts after the key is written keeps the old divisor.
+- When fewer sessions are left in the window than the baseline was taken over (events purged, `agentlog.db` rebuilt), the baseline is cleared, on a one-agent workbench too, because the agents of the missing sessions are not known: the verdict is `too_little_data`, not a wrong one. For a proposal of all workbenches, turning analytics off on one of them has the same effect. Turning one off and another on between the Accept and the re-measure can hide the loss and keep an old divisor (known limit).
 - With no `agentlog.db`, or before its move out of `watchtower.db`, it changes nothing and does not write the key.
 
 ## Signals, gates, proposals
