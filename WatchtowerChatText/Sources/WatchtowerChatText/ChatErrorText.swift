@@ -43,11 +43,27 @@ public enum ChatErrorText {
             && code != "tools_unverified"
     }
 
-    private static func signInHint(provider: String?) -> String {
-        switch provider {
-        case nil, "claude": "Open Terminal and run: claude login"
-        case "codex": "Open Terminal and run: codex login"
-        default: "Check its settings in Settings → AI."
+    /// The commands `make gen-agents` wrote from the Go registry (`SignInCommandsData`).
+    private struct SignIn: Decodable {
+        let primary: String
+        let commands: [String: String]
+    }
+
+    /// The table is a build-time constant: one that does not decode is a broken generator, so debug builds stop.
+    private static let signIn: SignIn? = {
+        do {
+            return try JSONDecoder().decode(SignIn.self, from: Data(SignInCommandsData.json.utf8))
+        } catch {
+            assertionFailure("SignInCommandsData does not decode: \(error)")
+            return nil
         }
+    }()
+
+    /// nil is the primary provider; one with no sign-in, or one the registry does not know, has only its settings.
+    private static func signInHint(provider: String?) -> String {
+        guard let signIn, let command = signIn.commands[provider ?? signIn.primary] else {
+            return "Check its settings in Settings → AI."
+        }
+        return "Open Terminal and run: " + command
     }
 }

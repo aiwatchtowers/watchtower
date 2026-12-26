@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -259,6 +260,13 @@ func TestSessionClose_LiveSessionStoppedThenClosed(t *testing.T) {
 	}
 	if ev := ce.closedEvents(); len(ev) != 1 || ev[0] != [2]int64{ce.wb, sid} {
 		t.Fatalf("session_closed events %v", ev)
+	}
+	// The session's own folder goes once the delete committed.
+	ce.lp.mu.Lock()
+	removed, there := slices.Clone(ce.lp.removed), slices.Clone(ce.lp.rowThere)
+	ce.lp.mu.Unlock()
+	if len(removed) != 1 || removed[0] != sid || there[0] {
+		t.Fatalf("folder removals %v (row there %v), want %d after its delete", removed, there, sid)
 	}
 }
 

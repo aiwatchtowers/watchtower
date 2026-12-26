@@ -15,7 +15,9 @@ package struct ManagedPolicy: Equatable, Sendable {
         case allowedQuickConnections = "AllowedQuickConnections"
         case allowAutomationShell = "AllowAutomationShell"
         case allowedAIProviders = "AllowedAIProviders"
-        case allowClaudeAITools = "AllowClaudeAITools"
+        /// The assistant-connectors switch; the profile key keeps Go's name
+        /// (`policy.KeyAllowClaudeAITools`), which admins' profiles carry.
+        case allowAssistantConnectors = "AllowClaudeAITools"
         case purgeRevokedData = "PurgeRevokedData"
         case purgeGraceHours = "PurgeGraceHours"
         case allowBackgroundAI = "AllowBackgroundAI"
@@ -49,7 +51,16 @@ package struct ManagedPolicy: Equatable, Sendable {
     }
 
     package static let knownSources = ["slack", "google", "imap", "caldav", "jira", "linear"]
-    package static let knownProviders = ["claude", "codex", "ollama"]
+    /// The provider ids a policy may name: the registry's rows with the LLM
+    /// role, exactly Go's `caps.Known` (the registered LLM modules plus the
+    /// legacy capability table, whose ids are all LLM rows), never a fixed
+    /// list (#2850). A session-only agent is no provider: a policy naming it
+    /// drops it as an unknown value, and a restricting policy refuses it.
+    package static func knownProviders(in registry: AgentRegistry) -> [String] {
+        registry.rows.filter(\.roles.llm).map(\.id)
+    }
+
+    package static var knownProviders: [String] { knownProviders(in: .shared) }
     package static let mobileModes = ["allowed", "workbench_only", "off"]
     package static let maxPurgeGraceHours = 720
 
@@ -61,7 +72,7 @@ package struct ManagedPolicy: Equatable, Sendable {
     package var allowedQuickConnections: [String]?
     package var allowAutomationShell: Bool? // swiftlint:disable:this discouraged_optional_boolean
     package var allowedAIProviders: [String]?
-    package var allowClaudeAITools: Bool? // swiftlint:disable:this discouraged_optional_boolean
+    package var allowAssistantConnectors: Bool? // swiftlint:disable:this discouraged_optional_boolean
     package var purgeRevokedData: Bool? // swiftlint:disable:this discouraged_optional_boolean
     /// The notice before a purge, in hours; kept only as an integer in
     /// 0…`maxPurgeGraceHours`, else absent (the standard 72 h).
@@ -86,7 +97,7 @@ package struct ManagedPolicy: Equatable, Sendable {
 
     /// Normalizes the forced values (only forced keys, as the reader delivers
     /// them), as Go's `policy.Normalize` does.
-    package static func normalize(_ raw: [String: Any]) -> Self {
+    package static func normalize(_ raw: [String: Any], registry: AgentRegistry = .shared) -> Self {
         var p = Self()
         p.managed = Key.allCases.contains { raw[$0.rawValue] != nil }
         if let v = raw[Key.allowedSources.rawValue] {
@@ -112,7 +123,8 @@ package struct ManagedPolicy: Equatable, Sendable {
             p.allowAutomationShell = p.boolean(.allowAutomationShell, v, restrictive: false)
         }
         if let v = raw[Key.allowedAIProviders.rawValue] {
-            p.allowedAIProviders = p.list(.allowedAIProviders, v) { byteIn($0, knownProviders) ? nil : "unknown_value" }
+            let known = knownProviders(in: registry)
+            p.allowedAIProviders = p.list(.allowedAIProviders, v) { byteIn($0, known) ? nil : "unknown_value" }
         }
         p.normalizeTrailingKeys(raw)
         if let v = raw[Key.slackApps.rawValue] {
@@ -203,8 +215,8 @@ package struct ManagedPolicy: Equatable, Sendable {
     /// The keys after AllowedAIProviders (booleans and PurgeGraceHours), in Go's
     /// validation order.
     private mutating func normalizeTrailingKeys(_ raw: [String: Any]) {
-        if let v = raw[Key.allowClaudeAITools.rawValue] {
-            allowClaudeAITools = boolean(.allowClaudeAITools, v, restrictive: false)
+        if let v = raw[Key.allowAssistantConnectors.rawValue] {
+            allowAssistantConnectors = boolean(.allowAssistantConnectors, v, restrictive: false)
         }
         if let v = raw[Key.purgeRevokedData.rawValue] {
             purgeRevokedData = boolean(.purgeRevokedData, v, restrictive: true)
@@ -303,13 +315,19 @@ package struct ManagedPolicy: Equatable, Sendable {
 
     package var shellAllowed: Bool { allowAutomationShell ?? true }
 
-    /// "" and an unknown id read as claude, as Go's `providers.Allowed`.
-    package func providerAllowed(_ id: String) -> Bool {
-        let resolved = Self.byteIn(id, Self.knownProviders) ? id : "claude"
-        return allowedAIProviders.map { Self.byteIn(resolved, $0) } ?? true
+    /// "" reads as claude, as Go's `providers.Allowed`. Fails closed: an id
+    /// no registry row has is never read as Claude, and a policy that
+    /// restricts providers refuses it, as Go refuses an unknown provider
+    /// (POLICY-03, #2850); a row the registry has is allowed when listed.
+    package func providerAllowed(_ id: String) -> Bool { providerAllowed(id, registry: .shared) }
+
+    package func providerAllowed(_ id: String, registry: AgentRegistry) -> Bool {
+        guard let allowedAIProviders else { return true }
+        let resolved = id.isEmpty ? "claude" : id
+        return Self.byteIn(resolved, Self.knownProviders(in: registry)) && Self.byteIn(resolved, allowedAIProviders)
     }
 
-    package var claudeAIToolsAllowed: Bool { allowClaudeAITools ?? true }
+    package var assistantConnectorsAllowed: Bool { allowAssistantConnectors ?? true }
 
     package var atlassianAPITokenAllowed: Bool { allowAtlassianAPIToken ?? true }
 
@@ -323,7 +341,7 @@ package struct ManagedPolicy: Equatable, Sendable {
         case .allowedQuickConnections: allowedQuickConnections != nil
         case .allowAutomationShell: allowAutomationShell != nil
         case .allowedAIProviders: allowedAIProviders != nil
-        case .allowClaudeAITools: allowClaudeAITools != nil
+        case .allowAssistantConnectors: allowAssistantConnectors != nil
         case .purgeRevokedData: purgeRevokedData != nil
         case .purgeGraceHours: purgeGraceHours != nil
         case .allowBackgroundAI: allowBackgroundAI != nil

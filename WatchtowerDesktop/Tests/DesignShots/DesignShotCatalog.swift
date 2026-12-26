@@ -86,6 +86,10 @@ enum DesignShotCatalog {
             DesignShot(name: "session-rows-title-narrow", size: NSSize(width: 214, height: 0)) {
                 DesignShotFixtures.sessionRowsTitle(width: 190)
             },
+            // #2850 Task 10 (spec P1): a kind no registry row has, as "unknown agent gemini".
+            DesignShot(name: "session-row-unknown-agent", size: NSSize(width: 300, height: 0)) {
+                UnknownAgentShotFixtures.sessionRows(width: 276)
+            },
             // Board #1945: Spec review beside Working, Ready for review, Idle.
             DesignShot(name: "session-state-spec-review", size: NSSize(width: 300, height: 0)) {
                 SpecReviewStateShotFixtures.rows(width: 276)
@@ -684,6 +688,12 @@ enum DesignShotCatalog {
             DesignShot(name: "analytics-codex-sessions-narrow", size: NSSize(width: 480, height: 260)) {
                 CodexAnalyticsShotFixtures.sessions()
             },
+            DesignShot(name: "analytics-copilot-sessions", size: NSSize(width: 900, height: 200)) {
+                CodexAnalyticsShotFixtures.unmeteredSessions()
+            },
+            DesignShot(name: "analytics-copilot-sessions-narrow", size: NSSize(width: 480, height: 240)) {
+                CodexAnalyticsShotFixtures.unmeteredSessions()
+            },
             DesignShot(name: "analytics-coach-edit-sheet", size: NSSize(width: 520, height: 320)) {
                 CoachShotFixtures.screen(.editSheet)
             },
@@ -863,6 +873,7 @@ enum DesignShotCatalog {
             + StartFormShotFixtures.shots // The automation start form panel (#2683 T5), against its mockup.
             + WelcomeTourShotFixtures.shots // The welcome tour screen: toolbar, Explore, fallback (spec 2026-12-10).
             + NotificationsShotFixtures.shots // The Notifications rail item (notifications plan Task 11).
+            + HarnessSettingsShotFixtures.shots // GitHub Copilot in the agent lists, against docs/design/mockups/harness-copilot.
             + TargetMoveSheetShotFixtures.shots // The Targets tab's Move to… sheet (spec 2026-12-20).
             + MeetingsShotFixtures.shots // The Meetings tab and its search in recordings (spec 2026-12-25).
     }

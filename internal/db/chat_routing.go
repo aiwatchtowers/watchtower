@@ -3,6 +3,8 @@ package db
 import (
 	"fmt"
 	"strings"
+
+	"watchtower/internal/providers/caps"
 )
 
 // SetChatRouting is an explicit owner selection. Auto clears the previous
@@ -11,7 +13,7 @@ func (db *DB) SetChatRouting(id int64, mode, provider, model string) error {
 	if mode != "pinned" && mode != "preferred_reserve" {
 		return fmt.Errorf("invalid chat routing mode %q", mode)
 	}
-	if mode == "pinned" && provider != "claude" && provider != "codex" && provider != "ollama" {
+	if mode == "pinned" && !caps.Known(provider) {
 		return fmt.Errorf("invalid chat provider %q", provider)
 	}
 	if mode == "preferred_reserve" {

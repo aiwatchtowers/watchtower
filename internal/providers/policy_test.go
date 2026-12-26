@@ -22,3 +22,15 @@ func TestProviderPolicy_Allowed(t *testing.T) {
 	assert.Equal(t, "policy: AI provider codex is not allowed by your organization (allowed: claude)", err.Error())
 	require.ErrorIs(t, Allowed("ollama"), policy.ErrNotAllowed)
 }
+
+// GitHub Copilot is a known provider like the others: usable without a
+// policy, refused by one that does not name it, allowed by one that does.
+func TestProviderPolicy_CopilotFollowsThePolicy(t *testing.T) {
+	policytest.Set(t, nil)
+	require.NoError(t, Allowed("copilot"))
+	policytest.Set(t, map[string]any{"AllowedAIProviders": []any{"claude", "codex"}})
+	require.ErrorIs(t, Allowed("copilot"), policy.ErrNotAllowed)
+	policytest.Set(t, map[string]any{"AllowedAIProviders": []any{"copilot"}})
+	require.NoError(t, Allowed("copilot"))
+	require.ErrorIs(t, Allowed("claude"), policy.ErrNotAllowed)
+}

@@ -121,6 +121,7 @@
       "ref_facts": [],
       "approval": {
         "tool": "create_target",
+        "tool_class": "",
         "title": "Create the target",
         "summary": "Follow up with colleague A",
         "args_sha256": "9b1c",

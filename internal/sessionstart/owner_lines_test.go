@@ -60,7 +60,7 @@ func TestWorkOnIt_CarriesPendingLines(t *testing.T) {
 	assert.Equal(t, 3, waiting())
 	assert.Equal(t, WorkOnPrompt(tid, false, true), argv(handlers.StartRequest{Target: ptr(tid)}), "once")
 	// The line of a session that worked on this target, about a target under it.
-	res, err := w.db.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, claude_session_id, target_id, finished_at) VALUES (?, 'claude', 'Lead', '/tmp/x', 'uuid-lead', ?, '2026-12-01T10:00:00Z')`, w.wb, tid)
+	res, err := w.db.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, agent_session_id, target_id, finished_at) VALUES (?, 'claude', 'Lead', '/tmp/x', 'uuid-lead', ?, '2026-12-01T10:00:00Z')`, w.wb, tid)
 	require.NoError(t, err)
 	lead, err := res.LastInsertId()
 	require.NoError(t, err)
@@ -96,7 +96,7 @@ func TestWorkOnIt_CarriesAPressedAnswer(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			w := newWorld(t)
 			tid := w.target("Ship the thing")
-			_, err := w.db.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, claude_session_id, target_id, finished_at)
+			_, err := w.db.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, agent_session_id, target_id, finished_at)
 				VALUES (?, 'claude', 'Ended', '/tmp/x', 'uuid-ended', ?, '2026-12-01T10:00:00Z')`, w.wb, tid)
 			require.NoError(t, err)
 			_, err = w.db.Exec(`UPDATE targets SET status_actor = ?, status = 'blocked' WHERE id = ?`, c.actor, tid)

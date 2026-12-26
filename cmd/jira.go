@@ -1915,7 +1915,9 @@ func runJiraBoardsAnalyze(cmd *cobra.Command, args []string) error {
 		return err
 	}
 
-	applyProviderOverride(cfg)
+	if err := applyProviderOverride(cfg); err != nil {
+		return err
+	}
 	aiProvider := newAIClient(cfg, cfg.DBPath())
 	defer cancelAIChildOnSignal(cmd)()
 
@@ -2228,7 +2230,9 @@ func runJiraFieldsDiscover(cmd *cobra.Command, _ []string) error {
 		return err
 	}
 
-	applyProviderOverride(cfg)
+	if err := applyProviderOverride(cfg); err != nil {
+		return err
+	}
 	aiProvider := newAIClient(cfg, cfg.DBPath())
 	defer cancelAIChildOnSignal(cmd)()
 
@@ -2298,7 +2302,9 @@ func runJiraFieldsMap(cmd *cobra.Command, args []string) error {
 		return err
 	}
 
-	applyProviderOverride(cfg)
+	if err := applyProviderOverride(cfg); err != nil {
+		return err
+	}
 	aiProvider := newAIClient(cfg, cfg.DBPath())
 	defer cancelAIChildOnSignal(cmd)()
 

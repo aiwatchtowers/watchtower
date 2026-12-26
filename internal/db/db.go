@@ -217,6 +217,10 @@ var openDSN = fmt.Sprintf("%s&_busy_timeout=%d&%s",
 // raises it for owner-click paths) and RunSchemaUpgrade's.
 const busyTimeoutMS = 5000
 
+// DefaultBusyTimeout is Open's busy timeout, for a caller that shortened it
+// for one write (SetBusyTimeout) and puts it back.
+const DefaultBusyTimeout = busyTimeoutMS * time.Millisecond
+
 // sqliteDSN appends the driver query params (params, starting with "?") to
 // dbPath. The driver splits a DSN at its FIRST '?', so a plain path holding
 // one would open the file named by the part before it and drop every param

@@ -184,11 +184,11 @@ VALUES (?, 'custom', 'project', '2026-09-29', '2026-09-29', 'todo', 'medium', 'm
 	c.comment = id(`INSERT INTO project_comments (project_id, target_id, author, body, status) VALUES (?, ?, 'agent', ?, 'open')`,
 		c.project, c.target, mComment)
 	conv := "00000000-0000-4000-8000-00000000c0a1"
-	c.session = id(`INSERT INTO terminal_sessions (project_id, kind, title, target_id, folder_path, claude_session_id, last_active_at,
+	c.session = id(`INSERT INTO terminal_sessions (project_id, kind, title, target_id, folder_path, agent_session_id, last_active_at,
     agent_state, agent_state_at, agent_error, agent_failed_at)
 VALUES (?, 'claude', ?, ?, ?, ?, ?, 'waiting', ?, ?, ?)`, c.project, mSessionTitle, c.target, folder, conv, db.AgentStateStamp(now),
 		db.AgentStateStamp(now), mSessionError, db.AgentStateStamp(now)) // stopped on an error in its live run
-	c.started = id(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, claude_session_id, finished_at, finish_summary)
+	c.started = id(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, agent_session_id, finished_at, finish_summary)
 VALUES (?, 'claude', 'Second', ?, '00000000-0000-4000-8000-00000000c0a2', ?, ?)`, c.project, folder, stamp(now), mFinishSummary)
 	const questions = `{"questions":[{"id":"a","question":"%s","options":[{"label":"Yes"},{"label":"No"}]}]}`
 	c.ask = id(`INSERT INTO owner_asks (project_id, session_id, kind, title, payload, status)

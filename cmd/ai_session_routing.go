@@ -17,6 +17,7 @@ import (
 	"watchtower/internal/providerhealth"
 	"watchtower/internal/providerrouting"
 	"watchtower/internal/providers"
+	"watchtower/internal/providers/transport"
 )
 
 func routedSessionBackend(cmd *cobra.Command, cfg *config.Config, database *db.DB, dbPath string, conv *db.ChatConversation, turnFile string, project *db.ChatProjectContext, projectID int64, mcpArgs []string, cancel context.CancelFunc) (chat.Backend, error) {
@@ -26,7 +27,18 @@ func routedSessionBackend(cmd *cobra.Command, cfg *config.Config, database *db.D
 		mode = "pinned"
 	}
 	pinProvider, pinModel := conv.Provider, conv.Model
-	if flagProvider != "" || cmd.Flags().Changed("model") || cmd.Flags().Changed("provider") {
+	// An unwired provider is refused before any pin or actual is written
+	// (the conversation keeps its routing); the one judged is the provider
+	// this conversation uses: a CLI override, else its pin, else the setting.
+	flagPinned := flagProvider != "" || cmd.Flags().Changed("model") || cmd.Flags().Changed("provider")
+	uses := cfg.AI.Provider
+	if !flagPinned && mode == "pinned" && pinProvider != "" {
+		uses = pinProvider
+	}
+	if transport.Unwired(uses) {
+		return nil, transport.UnwiredError(uses)
+	}
+	if flagPinned {
 		mode = "pinned"
 		pinProvider, pinModel = cfg.AI.Provider, aiSessionFlagModel
 		if err := providers.Allowed(pinProvider); err != nil {
@@ -39,7 +51,8 @@ func routedSessionBackend(cmd *cobra.Command, cfg *config.Config, database *db.D
 	if pinProvider == "" {
 		pinProvider = cfg.AI.Provider
 	}
-	if mode == "pinned" || !cfg.AI.Fallback.Enabled {
+	// A pair a custom ai.fallback.peers list breaks is fallback off.
+	if mode == "pinned" || !cfg.AI.FallbackOn() {
 		provider := cfg.AI.Provider
 		model := ""
 		reason := "fallback_disabled"
@@ -84,15 +97,15 @@ func routedSessionBackend(cmd *cobra.Command, cfg *config.Config, database *db.D
 					return providerrouting.Request{}, "policy_denied", err
 				}
 			}
-			req := providerrouting.Request{Preferred: cfg.AI.Provider, Reserve: cfg.AI.Fallback.Provider, Mode: providerrouting.Pinned, Tier: digest.TierStrong, Profile: providers.ToolPreflight, Retry: providerrouting.BeforeChild, Revision: providers.RoutingRevision(cfg)}
+			req := providerrouting.Request{Preferred: cfg.AI.Provider, Reserve: cfg.AI.Fallback.Provider, Peers: cfg.AI.Fallback.PeerList(), Mode: providerrouting.Pinned, Tier: digest.TierStrong, Profile: providers.ToolPreflight, Retry: providerrouting.BeforeChild, Revision: providers.RoutingRevision(cfg)}
 			reason := "fallback_disabled"
 			if mode == "pinned" {
 				req.Preferred = pinProvider
 				reason = "explicit_pin"
-			} else if cfg.AI.Fallback.Enabled {
+			} else if cfg.AI.FallbackOn() {
 				req.Mode = providerrouting.PreferredReserve
 				reason = ""
-				if sticky == cfg.AI.Fallback.Provider {
+				if sticky != "" && sticky == cfg.AI.Fallback.Provider {
 					req.Preferred, req.Reserve = sticky, cfg.AI.Provider
 					// A different historical actual may predate a preference change;
 					// retaining it does not establish that quota caused the route.
@@ -126,6 +139,9 @@ func routedSessionBackend(cmd *cobra.Command, cfg *config.Config, database *db.D
 			return req, reason, nil
 		},
 		Selected: func(p, m, reason string) error {
+			if transport.Unwired(p) {
+				return transport.UnwiredError(p) // before the sticky actual is written
+			}
 			if err := database.SetChatActual(conv.ID, p, m, reason); err != nil {
 				return err
 			}
@@ -155,6 +171,11 @@ func (b *sessionMetadataBackend) RoutingEvent() chat.Event { return b.ready }
 func buildSessionActual(ctx context.Context, cmd *cobra.Command, cfg *config.Config, database *db.DB, dbPath string, conv *db.ChatConversation, turnFile string, project *db.ChatProjectContext, projectID int64, mcpArgs []string, cancel context.CancelFunc, p, m string) (chat.Backend, error) {
 	if ctx == nil {
 		ctx = context.Background()
+	}
+	if transport.Unwired(p) {
+		// Before the claude.ai resolution and its connector write, which
+		// read such an id as Claude (providers.ByID).
+		return nil, transport.UnwiredError(p)
 	}
 	actual := *cfg
 	actual.AI = cfg.AI

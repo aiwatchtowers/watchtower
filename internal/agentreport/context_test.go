@@ -233,7 +233,7 @@ func TestContext_DiskSizes(t *testing.T) {
 	require.NoError(t, os.WriteFile(filepath.Join(dir, ".claude", "rules", "sub", "y.md"), []byte("01234"), 0o644))
 
 	r := Context(nil, nil, nil, dir)
-	assert.Equal(t, DiskSizes{ClaudeMDBytes: 6, ClaudeMDLines: 3, RulesBytes: 15}, r.Disk)
+	assert.Equal(t, DiskSizes{InstructionsBytes: 6, InstructionsLines: 3, RulesBytes: 15}, r.Disk)
 
 	assert.Equal(t, DiskSizes{}, Context(nil, nil, nil, filepath.Join(dir, "missing")).Disk)
 	assert.Equal(t, DiskSizes{}, Context(nil, nil, nil, "").Disk)
@@ -245,7 +245,7 @@ func TestContext_DiskSizesRegularFileOnly(t *testing.T) {
 	dir := t.TempDir()
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "AGENTS.md"), []byte("a\nb"), 0o644))
 	require.NoError(t, os.Symlink("AGENTS.md", filepath.Join(dir, "CLAUDE.md")))
-	assert.Equal(t, DiskSizes{ClaudeMDBytes: 3, ClaudeMDLines: 2}, Context(nil, nil, nil, dir).Disk)
+	assert.Equal(t, DiskSizes{InstructionsBytes: 3, InstructionsLines: 2}, Context(nil, nil, nil, dir).Disk)
 
 	fifo := t.TempDir()
 	require.NoError(t, syscall.Mkfifo(filepath.Join(fifo, "CLAUDE.md"), 0o644))
@@ -258,12 +258,12 @@ func TestContext_DiskSizesRegularFileOnly(t *testing.T) {
 	big := t.TempDir()
 	body := strings.Repeat("x\n", claudeMDReadCap) // 2 × the cap
 	require.NoError(t, os.WriteFile(filepath.Join(big, "CLAUDE.md"), []byte(body), 0o644))
-	assert.Equal(t, DiskSizes{ClaudeMDBytes: int64(len(body)), ClaudeMDLines: claudeMDReadCap / 2}, Context(nil, nil, nil, big).Disk)
+	assert.Equal(t, DiskSizes{InstructionsBytes: int64(len(body)), InstructionsLines: claudeMDReadCap / 2}, Context(nil, nil, nil, big).Disk)
 }
 
 func TestHintC1_InstructionsHeavy(t *testing.T) {
 	in := HintInput{Events: evset{"s1": nil, "s2": nil}}
-	in.Context.Disk.ClaudeMDBytes = 100
+	in.Context.Disk.InstructionsBytes = 100
 	in.Context.Baseline = BaselineSplit{Tokens: 10000, lanes: 4, sessions: []string{"s2", "s1"},
 		Parts: []PartShare{{Part: "tools", Tokens: 7000, Share: 0.7}, {Part: "instructions", Tokens: 3000, Share: 0.3}}}
 	hs := hintsOf(Hints(in), "C1")
@@ -279,7 +279,7 @@ func TestHintC1_InstructionsHeavy(t *testing.T) {
 	require.Len(t, hs, 1)
 	assert.Contains(t, hs[0].Finding, "60% of a subagent's")
 
-	in.Context.Disk.ClaudeMDBytes = 0 // no CLAUDE.md in the folder: nothing to open
+	in.Context.Disk.InstructionsBytes = 0 // no CLAUDE.md in the folder: nothing to open
 	hs = hintsOf(Hints(in), "C1")
 	require.Len(t, hs, 1)
 	assert.Nil(t, hs[0].Fix)

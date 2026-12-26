@@ -58,7 +58,7 @@ final class WorkbenchSwitcherTests: XCTestCase {
             let dir = try XCTUnwrap(WorkbenchQueries.fetch(db, id: projectID)).folderPath
             let row = try TerminalSessionQueries.create(db, .init(
                 projectID: projectID, kind: .claude, title: title, folderPath: dir,
-                claudeSessionID: UUID().uuidString.lowercased()
+                agentSessionID: UUID().uuidString.lowercased()
             ))
             try db.execute(sql: "UPDATE terminal_sessions SET last_active_at = ? WHERE id = ?",
                            arguments: [lastActiveAt, row.id])
@@ -85,7 +85,7 @@ final class WorkbenchSwitcherTests: XCTestCase {
         XCTAssertEqual(vm.drilledWorkbenchID, b)
         XCTAssertEqual(vm.panelSelection, .session(newer.id))
         XCTAssertEqual(center.liveIDs, [newer.id])
-        XCTAssertEqual(launches.last?.args.last, "exec claude --resume \(try XCTUnwrap(newer.claudeSessionID))")
+        XCTAssertEqual(launches.last?.args.last, "exec claude --resume \(try XCTUnwrap(newer.agentSessionID))")
     }
 
     /// The live session the owner focused last wins over a newer one not running.

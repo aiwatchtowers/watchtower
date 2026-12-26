@@ -18,6 +18,7 @@ import (
 	"watchtower/internal/agentbus"
 	"watchtower/internal/agentkind"
 	"watchtower/internal/fsutil"
+	"watchtower/internal/harness"
 	"watchtower/internal/hub/actions/handlers"
 	"watchtower/internal/sessionhost"
 )
@@ -43,6 +44,10 @@ func TestDesktopContractFixture(t *testing.T) {
 			Code  int    `json:"code"`
 			Error string `json:"error"`
 		} `json:"agent_not_found_exit"`
+		RunNotMarked struct {
+			Code  int    `json:"code"`
+			Error string `json:"error"`
+		} `json:"run_not_marked"`
 	}
 	require.NoError(t, json.Unmarshal(b, &f))
 	require.NotEmpty(t, f.Lock)
@@ -58,6 +63,8 @@ func TestDesktopContractFixture(t *testing.T) {
 	assert.Equal(t, f.SetupNotRunPrefix, SetupNotRunPrefix)
 	assert.Equal(t, f.Exit.Code, AgentNotFoundExit)
 	assert.Equal(t, f.Exit.Error, AgentNotFoundClass)
+	assert.Equal(t, f.RunNotMarked.Code, harness.RunNotMarkedExit)
+	assert.Equal(t, f.RunNotMarked.Error, RunNotMarkedReason)
 }
 
 func (w *world) notice(id int64) string {

@@ -34,7 +34,7 @@ func repoBoard(t *testing.T) (d *db.DB, id int64, dir, path string) {
 		(101, 'm', '2026-09-28', '2026-10-05', 100, 'in_progress', ?, 'wt/m'),
 		(102, 'open', '2026-09-28', '2026-10-05', 100, 'todo', ?, 'wt/open'),
 		(103, 'fresh', '2026-09-28', '2026-10-05', 100, 'in_review', ?, 'wt/fresh')`, id, id, id, id)
-	runSQL(t, d, `INSERT INTO terminal_sessions (id, project_id, kind, title, target_id, folder_path, claude_session_id)
+	runSQL(t, d, `INSERT INTO terminal_sessions (id, project_id, kind, title, target_id, folder_path, agent_session_id)
 		VALUES (1, ?, 'claude', 'S1', 100, ?, 'u1')`, id, dir)
 	return d, id, dir, path
 }
@@ -236,7 +236,7 @@ func TestRefreshedSummaries_EachSessionInItsOwnFolder(t *testing.T) {
 	gitRun(t, hubDir, "checkout", "-q", "main")
 	runSQL(t, d, `INSERT INTO workbench_folders (id, workbench_id, folder_path, position, added_by, name)
 		VALUES (99, ?, ?, 1, 'owner', 'hub')`, id, hubDir)
-	runSQL(t, d, `INSERT INTO terminal_sessions (id, project_id, kind, title, target_id, folder_path, claude_session_id,
+	runSQL(t, d, `INSERT INTO terminal_sessions (id, project_id, kind, title, target_id, folder_path, agent_session_id,
 		workbench_folder_id, parent_session_id) VALUES (2, ?, 'claude', 'Hub', 100, ?, 'u2', 99, 1)`, id, hubDir)
 	runSQL(t, d, `UPDATE targets SET workbench_folder_id = 99 WHERE id IN (101, 102)`)
 

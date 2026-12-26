@@ -200,3 +200,15 @@ func TestPolicy_ErrorUsesItsSnapshot(t *testing.T) {
 	t.Cleanup(inner)
 	assert.Contains(t, p.SourceError("jira").Error(), "(allowed: slack)")
 }
+
+// knownProvider reads the capability table (and the registered harness
+// modules), not a hand-written list: every table provider passes, anything
+// else is an unknown value.
+func TestKnownProvider(t *testing.T) {
+	for _, id := range []string{"claude", "codex", "ollama"} {
+		assert.Empty(t, knownProvider(id), id)
+	}
+	for _, id := range []string{"", "gemini", "Claude"} {
+		assert.Equal(t, ProblemUnknownValue, knownProvider(id), id)
+	}
+}

@@ -42,6 +42,9 @@ var (
 	// ErrInProgress: another Accept, Decline or Roll Back of the same
 	// proposal is running in another process (cmd's per-proposal lock).
 	ErrInProgress = errors.New("another decision on this proposal is running")
+	// ErrParentMissing: the default branch lacks the folder of a file a
+	// ParentMustExist request would create.
+	ErrParentMissing = errors.New("its folder does not exist on the default branch")
 
 	// errPRNotWired is an Applier built without the pull-request seams
 	// meeting a pull-request route or row: never written or undone locally.
@@ -97,7 +100,9 @@ type RepoRoute struct{ PR bool }
 // the base branch and its commit. MayCreate: the file may be missing from
 // the base when Before is "" (an Accept of CLAUDE.md or AGENTS.md);
 // otherwise a missing file is ErrBaseDiffers. Delete removes the file
-// instead (After is ""): the revert of an Accept that created it. Reverts names the pull request a revert undoes ("" for an
+// instead (After is ""): the revert of an Accept that created it.
+// ParentMustExist: a created file goes only into a folder the base has
+// (a harness module's instruction file), else ErrParentMissing. Reverts names the pull request a revert undoes ("" for an
 // Accept): its repository must still be the folder's origin
 // (ErrOriginMoved).
 type RepoPublishReq struct {
@@ -107,8 +112,10 @@ type RepoPublishReq struct {
 	Branch        string
 	Title, Body   string
 	MayCreate     bool
-	Delete        bool
-	Reverts       string
+	// ParentMustExist is documented above.
+	ParentMustExist bool
+	Delete          bool
+	Reverts         string
 }
 
 // prRefusal is a seam failure in the owner's words: the sentence, then the
@@ -193,7 +200,7 @@ func repoRel(p db.CoachProposal) (string, error) {
 	if ok {
 		return rel, nil
 	}
-	if skillDestinations[p.Destination] {
+	if isSkillDest(p.Destination) {
 		return "", errBadSkillName
 	}
 	return "", errNotSupported
@@ -230,11 +237,17 @@ func (a *Applier) acceptPR(p db.CoachProposal, folder, edited string, baseline d
 	}
 	prURL, branch, err := a.RepoPublish(folder, RepoPublishReq{
 		ID: id, Rel: rel, Before: p.BeforeText, After: after,
-		Branch:    fmt.Sprintf("coach/proposal-%d", id),
-		MayCreate: creatableRepoDestinations[p.Destination],
-		Title:     p.Title,
-		Body:      p.Why + fmt.Sprintf("\n\n_Opened by the Watchtower coach on your Accept (proposal %d)._", id),
+		Branch:          fmt.Sprintf("coach/proposal-%d", id),
+		MayCreate:       isCreatableRepoDest(p.Destination),
+		ParentMustExist: isModuleDest(p.Destination),
+		Title:           p.Title,
+		Body:            p.Why + fmt.Sprintf("\n\n_Opened by the Watchtower coach on your Accept (proposal %d)._", id),
 	})
+	if errors.Is(err, ErrParentMissing) {
+		// The coach never creates the folder, on the default branch either.
+		// The sentinel alone: the seam's detail repeats the same sentence.
+		return fail(fmt.Errorf("%s not found: %w", rel, ErrParentMissing))
+	}
 	if err != nil {
 		return fail(prError(err, rel))
 	}
@@ -283,7 +296,7 @@ func (a *Applier) rollbackPR(p db.CoachProposal) (revertURL, diff string, err er
 			Branch:  fmt.Sprintf("coach/revert-%d", id),
 			Title:   "Revert: " + p.Title,
 			Body:    fmt.Sprintf("Reverts %s — rolled back in Watchtower (coach proposal %d).", p.PRURL, id),
-			Delete:  p.BeforeText == "" && creatableRepoDestinations[p.Destination],
+			Delete:  p.BeforeText == "" && isCreatableRepoDest(p.Destination),
 			Reverts: p.PRURL,
 		})
 		var bd *BaseDiffersError

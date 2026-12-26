@@ -318,6 +318,17 @@ final class AgentReportDecodingTests: XCTestCase {
         XCTAssertEqual(d.hints.map(\.id), ["H6", "H4", "H1"])
     }
 
+    func testSessionDetailNoData() throws {
+        let empty = try JSONDecoder().decode(AgentSessionDetail.self, from: fixture("agent-report-session-nodata"))
+        XCTAssertTrue(empty.noData)
+        XCTAssertEqual(empty.session.agent, "opencode")
+        XCTAssertTrue(empty.lanes.isEmpty)
+        for name in ["agent-report-session", "agent-report-session-opencode"] {
+            let detail = try JSONDecoder().decode(AgentSessionDetail.self, from: fixture(name))
+            XCTAssertFalse(detail.noData, name)
+        }
+    }
+
     func testUnknownCategoryDoesNotFailTheDecode() throws {
         let json = #"{"start":"a","end":"b","category":"future","tool_class":"","verb":""}"#
         let seg = try JSONDecoder().decode(AgentSegment.self, from: Data(json.utf8))

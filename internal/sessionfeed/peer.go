@@ -57,23 +57,23 @@ func toolBase(name string) string {
 // maxPeerErrorRunes caps the reason a refused call shows.
 const maxPeerErrorRunes = 200
 
-// peerTracker turns the send_to_session / start_session calls of one pass
+// PeerTracker turns the send_to_session / start_session calls of one pass
 // into outgoing peer entries, and their results into the entry's outcome. A
 // call is emitted at once under its tool-use id; its result updates the same
 // entry in place, or — when the result is read in a later pass than the call —
 // is emitted as an entry with that same id, which the store upserts.
-type peerTracker struct {
+type PeerTracker struct {
 	res   *Result
 	conv  string
 	calls map[string]int // tool-use id -> index in res.Entries
 }
 
-func newPeerTracker(res *Result, conv string) peerTracker {
-	return peerTracker{res: res, conv: conv, calls: map[string]int{}}
+func NewPeerTracker(res *Result, conv string) PeerTracker {
+	return PeerTracker{res: res, conv: conv, calls: map[string]int{}}
 }
 
 // call adds the outgoing bubble of a peer tool call (once per id).
-func (t *peerTracker) call(id, name string, input json.RawMessage, at time.Time) {
+func (t *PeerTracker) call(id, name string, input json.RawMessage, at time.Time) {
 	if _, seen := t.calls[id]; seen || id == "" {
 		return
 	}
@@ -110,7 +110,7 @@ func (t *peerTracker) call(id, name string, input json.RawMessage, at time.Time)
 // folder and worktree. A start answer whose call was read in an earlier pass
 // becomes its own entry under the call's id (title unknown: the reader that
 // has the database names it).
-func (t *peerTracker) result(id, text string, isError bool, at time.Time) {
+func (t *PeerTracker) result(id, text string, isError bool, at time.Time) {
 	i, known := t.calls[id]
 	if !known {
 		var out startResult
@@ -176,9 +176,9 @@ func peerReason(text string) string {
 	return text
 }
 
-// codexLine feeds a Codex rollout response_item payload (a function call or
+// CodexLine feeds a Codex rollout response_item payload (a function call or
 // its output) to the tracker.
-func (t *peerTracker) codexLine(raw json.RawMessage, at time.Time) {
+func (t *PeerTracker) CodexLine(raw json.RawMessage, at time.Time) {
 	var p struct {
 		Type      string          `json:"type"`
 		Name      string          `json:"name"`

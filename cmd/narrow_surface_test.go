@@ -17,9 +17,9 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"watchtower/internal/ai"
-	"watchtower/internal/codex"
 	"watchtower/internal/config"
 	"watchtower/internal/db"
+	"watchtower/internal/harness/codex"
 	"watchtower/internal/orchestrator"
 	"watchtower/internal/providers/transport"
 	"watchtower/internal/tools"
@@ -355,7 +355,7 @@ func TestNarrowSurface_RuntimeBRefused(t *testing.T) {
 	cfg, dbPath := narrowRun(t, "ollama", tools.SurfaceWatchman)
 	aiFlagModel = "llama"
 	client, _, err := newQueryClient(cfg, dbPath, transport.Options{})
-	require.ErrorContains(t, err, "the watchman chat's tools need Claude or Codex")
+	require.ErrorContains(t, err, "the watchman chat's tools need Claude, Codex, OpenCode or GitHub Copilot — pick one")
 	assert.Nil(t, client)
 }
 

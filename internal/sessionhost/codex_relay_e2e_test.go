@@ -17,7 +17,7 @@ import (
 
 	"github.com/coder/websocket"
 
-	"watchtower/internal/codexrun"
+	"watchtower/internal/harness/codex/codexrun"
 	"watchtower/internal/sessionagent"
 )
 
@@ -253,12 +253,12 @@ func TestCodexLineFollowsTheScreensThread(t *testing.T) {
 		clock:  &fakeClock{now: time.Date(2026, 1, 1, 9, 0, 0, 0, time.UTC)},
 		timers: &timerLog{asked: make(chan fakeTimer, 64)},
 	}
-	// The real codexRoute, dialling the app-server's socket.
+	// Codex's real line route, dialling the app-server's socket.
 	h.stubSession = newStub(t, Options{Now: h.clock.Now, after: h.timers.after}, "codex", nativeScript)
 	h.started()
 	hub, regHub := h.hub(), h.hub()
 
-	// codex-run's relay, registering as cmd's codexRunRegister does, through
+	// codex-run's relay, registering as cmd's relayRegister does, through
 	// its own link to its gate.
 	native, gatePath := filepath.Join(filepath.Dir(server.path), "n"), filepath.Join(filepath.Dir(server.path), "g")
 	gate, err := net.Listen("unix", gatePath)
@@ -274,7 +274,7 @@ func TestCodexLineFollowsTheScreensThread(t *testing.T) {
 			return errors.New("the host is down")
 		}
 		return regHub.RegisterRoute(ctx, RegisterRouteMsg{
-			RunToken: h.token, Kind: sessionagent.RouteCodexAppServer, Socket: native, Conversation: thread,
+			RunToken: h.token, Kind: sessionagent.RouteAppServer, Socket: native, Conversation: thread,
 			Revision: rev,
 		})
 	}

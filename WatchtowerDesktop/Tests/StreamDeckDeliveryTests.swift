@@ -107,7 +107,7 @@ final class StreamDeckDeliveryTests: XCTestCase {
             let project = try TestDatabase.insertWorkbench(d, folder: folderPath)
             let session = try TerminalSessionQueries.create(d, .init(
                 projectID: project, kind: .claude, title: "Fence", folderPath: folderPath,
-                claudeSessionID: UUID().uuidString.lowercased()))
+                agentSessionID: UUID().uuidString.lowercased()))
             try d.execute(
                 sql: """
                     INSERT INTO permission_requests

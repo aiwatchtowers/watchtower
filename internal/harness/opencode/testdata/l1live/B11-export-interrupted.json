@@ -1,0 +1,324 @@
+{
+ "info": {
+  "id": "ses_00000000000000000000000000",
+  "projectID": "$PROJECT",
+  "model": {
+   "id": "script-1",
+   "providerID": "stub-v1",
+   "variant": "default"
+  },
+  "cost": 0.48000000000000004,
+  "tokens": {
+   "input": 360,
+   "output": 120,
+   "reasoning": 0,
+   "cache": {
+    "read": 240,
+    "write": 0
+   }
+  },
+  "outcome": "interrupted",
+  "time": {
+   "created": 1798246093837,
+   "updated": 1798246174096,
+   "busy": 1798246142519,
+   "idle": 1798246174101,
+   "viewed": 1798246174101
+  },
+  "title": "plain answer",
+  "location": {
+   "directory": "$SCRATCH/work/repo"
+  }
+ },
+ "messages": [
+  {
+   "id": "msg_2afd1f0a8001eXuyIQd336X70M",
+   "time": {
+    "created": 1798246101183
+   },
+   "text": "Work for acme SCRIPT=tui",
+   "files": [],
+   "agents": [],
+   "type": "user"
+  },
+  {
+   "id": "msg_2afd1f0cf001fwH3iuSkQ6uK09",
+   "time": {
+    "created": 1798246101208,
+    "firstToken": 1798246101380,
+    "streamed": 1798246101383,
+    "completed": 1798246103199
+   },
+   "type": "assistant",
+   "agent": "build",
+   "model": {
+    "id": "script-1",
+    "providerID": "stub-v1",
+    "variant": "default"
+   },
+   "content": [
+    {
+     "type": "tool",
+     "id": "call_tui_0_0",
+     "name": "shell",
+     "executed": false,
+     "state": {
+      "status": "completed",
+      "input": {
+       "command": "env | grep -E '^(OPENCODE|WATCHTOWER_)' | cut -c1-60",
+       "description": "Show env"
+      },
+      "content": [
+       {
+        "type": "text",
+        "text": "OPENCODE=1\nOPENCODE_CONFIG_DIR=$SCRATCH\nOPENCODE_DISABLE_AUTOUPDATE=1\nOPENCODE_SESSION_ID=ses_00000000000000000000000000\nOPENCODE_TERMINAL=1\nWATCHTOWER_SESSION_ID=ses_00000000000000000000000000\n"
+       }
+      ],
+      "metadata": {
+       "status": "completed",
+       "truncated": false,
+       "exit": 0
+      }
+     },
+     "time": {
+      "created": 1798246101380,
+      "ran": 1798246101383,
+      "completed": 1798246103150
+     }
+    }
+   ],
+   "snapshot": {
+    "start": "$TREE",
+    "end": "$TREE",
+    "files": []
+   },
+   "finish": "tool-calls",
+   "rawFinish": "tool_calls",
+   "cost": 0.08,
+   "tokens": {
+    "input": 60,
+    "output": 20,
+    "reasoning": 0,
+    "cache": {
+     "read": 40,
+     "write": 0
+    }
+   }
+  },
+  {
+   "id": "msg_2afd1f8a8001xpOlxPsKtKDSad",
+   "time": {
+    "created": 1798246103211,
+    "firstToken": 1798246103257,
+    "streamed": 1798246103261,
+    "completed": 1798246103451
+   },
+   "type": "assistant",
+   "agent": "build",
+   "model": {
+    "id": "script-1",
+    "providerID": "stub-v1",
+    "variant": "default"
+   },
+   "content": [
+    {
+     "type": "tool",
+     "id": "call_tui_1_0",
+     "name": "read",
+     "executed": false,
+     "state": {
+      "status": "completed",
+      "input": {
+       "path": "notes.txt"
+      },
+      "content": [
+       {
+        "type": "text",
+        "text": "Read file notes.txt, lines 1-1\n1: acme secret word: MARMALADE"
+       }
+      ],
+      "metadata": {
+       "truncated": false
+      }
+     },
+     "time": {
+      "created": 1798246103258,
+      "ran": 1798246103260,
+      "completed": 1798246103397
+     }
+    }
+   ],
+   "snapshot": {
+    "start": "$TREE",
+    "end": "$TREE",
+    "files": []
+   },
+   "finish": "tool-calls",
+   "rawFinish": "tool_calls",
+   "cost": 0.08,
+   "tokens": {
+    "input": 60,
+    "output": 20,
+    "reasoning": 0,
+    "cache": {
+     "read": 40,
+     "write": 0
+    }
+   }
+  },
+  {
+   "id": "msg_2afd1f9a10011vtJq3xG7PH538",
+   "time": {
+    "created": 1798246103459,
+    "firstToken": 1798246103515,
+    "streamed": 1798246103517,
+    "completed": 1798246133536
+   },
+   "type": "assistant",
+   "agent": "build",
+   "model": {
+    "id": "script-1",
+    "providerID": "stub-v1",
+    "variant": "default"
+   },
+   "content": [
+    {
+     "type": "tool",
+     "id": "call_tui_2_0",
+     "name": "write",
+     "executed": false,
+     "state": {
+      "status": "error",
+      "input": {
+       "path": "new.txt",
+       "content": "acme\n"
+      },
+      "error": {
+       "type": "aborted",
+       "message": "The user declined this tool call"
+      }
+     },
+     "time": {
+      "created": 1798246103515,
+      "ran": 1798246103517,
+      "completed": 1798246133484
+     }
+    }
+   ],
+   "snapshot": {
+    "start": "$TREE",
+    "end": "$TREE",
+    "files": []
+   },
+   "finish": "error",
+   "rawFinish": "tool_calls",
+   "cost": 0.08,
+   "tokens": {
+    "input": 60,
+    "output": 20,
+    "reasoning": 0,
+    "cache": {
+     "read": 40,
+     "write": 0
+    }
+   },
+   "error": {
+    "type": "aborted",
+    "message": "Step interrupted"
+   }
+  },
+  {
+   "id": "msg_2afd26f230017oIZbj7VOnG2jj",
+   "time": {
+    "created": 1798246133539
+   },
+   "type": "idle",
+   "outcome": "interrupted"
+  },
+  {
+   "id": "msg_2afd29230001WnUad7ynrmYDzg",
+   "time": {
+    "created": 1798246142522
+   },
+   "text": "Sleep one SCRIPT=sleepy",
+   "files": [],
+   "agents": [],
+   "type": "user"
+  },
+  {
+   "id": "msg_2afd2923d001MqV02t2yb0tMto",
+   "time": {
+    "created": 1798246142528,
+    "firstToken": 1798246142549,
+    "streamed": 1798246142553,
+    "completed": 1798246174096
+   },
+   "type": "assistant",
+   "agent": "build",
+   "model": {
+    "id": "script-1",
+    "providerID": "stub-v1",
+    "variant": "default"
+   },
+   "content": [
+    {
+     "type": "tool",
+     "id": "call_sleepy_0_0",
+     "name": "shell",
+     "executed": false,
+     "state": {
+      "status": "error",
+      "input": {
+       "command": "sleep 60",
+       "description": "Wait"
+      },
+      "error": {
+       "type": "tool.execution",
+       "message": "[no output; output file: $SCRATCH/data/opencode/shell/$PROJECT/sh_2afd29615001XqG9ZBz50xWr3h.out]\n\nCommand interrupted by the user (shell ID: sh_2afd29615001XqG9ZBz50xWr3h)."
+      },
+      "metadata": {
+       "shellID": "sh_2afd29615001XqG9ZBz50xWr3h",
+       "interrupted": true,
+       "truncated": false,
+       "notice": "[no output; output file: $SCRATCH/data/opencode/shell/$PROJECT/sh_2afd29615001XqG9ZBz50xWr3h.out]\n\nCommand interrupted by the user (shell ID: sh_2afd29615001XqG9ZBz50xWr3h)."
+      }
+     },
+     "time": {
+      "created": 1798246142550,
+      "ran": 1798246142552,
+      "completed": 1798246174072
+     }
+    }
+   ],
+   "snapshot": {
+    "start": "$TREE",
+    "end": "$TREE",
+    "files": []
+   },
+   "finish": "error",
+   "rawFinish": "tool_calls",
+   "cost": 0.08,
+   "tokens": {
+    "input": 60,
+    "output": 20,
+    "reasoning": 0,
+    "cache": {
+     "read": 40,
+     "write": 0
+    }
+   },
+   "error": {
+    "type": "aborted",
+    "message": "Step interrupted"
+   }
+  },
+  {
+   "id": "msg_2afd30d95001VkRBKS6sMtVxRc",
+   "time": {
+    "created": 1798246174101
+   },
+   "type": "idle",
+   "outcome": "interrupted"
+  }
+ ]
+}

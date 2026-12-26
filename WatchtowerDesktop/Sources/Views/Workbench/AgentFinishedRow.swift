@@ -147,17 +147,17 @@ struct AgentFinishedRow: View {
     /// Open output: a file that resolves inside the session's Claude Code temp dir (`TaskOutputFile`) opens read-only
     /// in the chat's artifact viewer (its first 256 KB, as code); one spelled inside Claude Code's dirs that resolves
     /// elsewhere is revealed in Finder; a path spelled anywhere else is never touched or revealed (final review F6),
-    /// and it, like a file that is gone or unreadable, beeps. `claudeSessionID` is the row's own conversation, not the pane's latest; `projectDir` the
+    /// and it, like a file that is gone or unreadable, beeps. `agentSessionID` is the row's own conversation, not the pane's latest; `projectDir` the
     /// directory of the session's transcript (where its agents' transcripts are).
     static func openOutput(
         _ path: String,
-        claudeSessionID: String?,
+        agentSessionID: String?,
         projectDir: String?,
         openArtifact: @escaping (ChatArtifactContent) -> Void
     ) {
         Task {
             let outcome = await Task.detached(priority: .userInitiated) {
-                TaskOutputFile.read(path, claudeSessionID: claudeSessionID, projectDir: projectDir)
+                TaskOutputFile.read(path, agentSessionID: agentSessionID, projectDir: projectDir)
             }.value
             switch outcome {
             case let .text(text, cut):

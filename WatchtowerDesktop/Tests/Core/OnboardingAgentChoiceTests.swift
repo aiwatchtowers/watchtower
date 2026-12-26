@@ -1,11 +1,18 @@
 import XCTest
+import WatchtowerTestSupport
 @testable import WatchtowerCore
 
 final class OnboardingAgentChoiceTests: XCTestCase {
     private typealias Choice = OnboardingAgentChoice
 
-    private func choice(_ claude: Choice.Status, _ codex: Choice.Status, configured: String? = nil) -> Choice {
-        var choice = Choice(statuses: [.claude: claude, .codex: codex])
+    private func choice(
+        _ claude: Choice.Status,
+        _ codex: Choice.Status,
+        _ copilot: Choice.Status = .notInstalled,
+        opencode: Choice.Status = .notInstalled,
+        configured: String? = nil
+    ) -> Choice {
+        var choice = Choice(statuses: [.claude: claude, .codex: codex, .opencode: opencode, .copilot: copilot])
         choice.applyDefault(configured: configured)
         return choice
     }
@@ -70,7 +77,10 @@ final class OnboardingAgentChoiceTests: XCTestCase {
     }
 
     func testOtherProviderContinuesWithoutTiles() {
-        let other = Choice(statuses: [.claude: .notInstalled, .codex: .notInstalled], otherProvider: "Ollama")
+        let other = Choice(
+            statuses: [.claude: .notInstalled, .codex: .notInstalled, .opencode: .notInstalled, .copilot: .notInstalled],
+            otherProvider: "Ollama"
+        )
         XCTAssertTrue(other.canContinue)
         XCTAssertNil(other.setup)
         XCTAssertNil(other.providerToSave(configured: "ollama"))
@@ -115,7 +125,8 @@ final class OnboardingAgentChoiceTests: XCTestCase {
         )
         XCTAssertEqual(
             choice(.notInstalled, .notInstalled).caption,
-            "Watchtower needs Claude Code or Codex CLI on this Mac. Pick one, install it and sign in — it takes a couple of minutes."
+            "Watchtower needs Claude Code, Codex CLI, OpenCode or GitHub Copilot CLI on this Mac. "
+                + "Pick one, install it and sign in — it takes a couple of minutes."
         )
         // One forbidden, the other missing: still the "needs" caption.
         XCTAssertTrue(choice(.forbidden, .notInstalled).noneInstalled)
@@ -339,7 +350,7 @@ final class OnboardingAgentChoiceTests: XCTestCase {
 
     func testOtherProviderFailureBringsTilesBack() {
         var failed = Choice(
-            statuses: [.claude: .ready, .codex: .notInstalled],
+            statuses: [.claude: .ready, .codex: .notInstalled, .opencode: .notInstalled, .copilot: .notInstalled],
             otherProvider: "Ollama",
             otherProviderFailure: "Couldn’t reach the server."
         )
@@ -351,17 +362,201 @@ final class OnboardingAgentChoiceTests: XCTestCase {
         XCTAssertEqual(
             failed.caption,
             "Ollama, set in Settings → AI, didn’t answer: Couldn’t reach the server. "
-                + "Pick Claude Code or Codex CLI instead, or fix it in Settings and check again."
+                + "Pick Claude Code, Codex CLI, OpenCode or GitHub Copilot CLI instead, or fix it in Settings and check again."
         )
         XCTAssertEqual(Choice.Setup.docsLink, "Other ways to install")
     }
 
+    // MARK: GitHub Copilot
+
+    func testCopilotIsNeverPreselectedOverAReadyAgent() {
+        XCTAssertEqual(choice(.ready, .ready, .ready).selected, .claude)
+        XCTAssertEqual(choice(.notInstalled, .ready, .ready).selected, .codex)
+        XCTAssertEqual(choice(.notInstalled, .notInstalled, .ready).selected, .copilot)
+        XCTAssertEqual(choice(.ready, .ready, .signedOut, configured: "copilot").selected, .copilot)
+    }
+
+    func testCopilotReadyIsPickedAndSaved() {
+        var picked = choice(.ready, .notInstalled, .ready)
+        picked.pick(.copilot)
+        XCTAssertTrue(picked.canContinue)
+        XCTAssertNil(picked.setup)
+        XCTAssertEqual(picked.tile(.copilot).title, "GitHub Copilot CLI")
+        XCTAssertEqual(picked.tile(.copilot).status, "Ready · signed in")
+        XCTAssertEqual(picked.providerToSave(configured: "claude"), "copilot")
+    }
+
+    /// A tile that is not ready says what to do next, with the commands.
+    func testCopilotNotInstalledAndSignedOutNameTheNextStep() throws {
+        var missing = choice(.ready, .ready, .notInstalled)
+        missing.pick(.copilot)
+        let install = try XCTUnwrap(missing.setup)
+        XCTAssertEqual(install.title, "Install GitHub Copilot CLI")
+        XCTAssertEqual(install.steps.map(\.command), ["brew install copilot-cli", "copilot login"])
+        XCTAssertTrue(install.showsManualPath)
+        XCTAssertNotNil(install.docsURL)
+        XCTAssertFalse(missing.canContinue)
+
+        var signedOut = choice(.ready, .ready, .signedOut)
+        signedOut.pick(.copilot)
+        XCTAssertEqual(signedOut.signInToOpen, .copilot)
+        XCTAssertEqual(signedOut.terminalCommand, "copilot login")
+        let signIn = try XCTUnwrap(signedOut.setup)
+        XCTAssertEqual(signIn.title, "Sign in to GitHub Copilot CLI")
+        XCTAssertTrue(signIn.runsSignIn)
+        XCTAssertEqual(signedOut.continueHint, "Continue unlocks once GitHub Copilot CLI is ready")
+    }
+
+    func testCopilotFailureAndPolicy() throws {
+        var failed = choice(.ready, .ready, .failed("timed out"))
+        failed.pick(.copilot)
+        XCTAssertEqual(try XCTUnwrap(failed.setup).title, "Couldn’t check GitHub Copilot CLI")
+        XCTAssertEqual(failed.setup?.detail, "timed out")
+
+        var forbidden = choice(.notInstalled, .notInstalled, .forbidden, configured: "copilot")
+        forbidden.pick(.copilot)
+        XCTAssertEqual(forbidden.selected, .claude)
+        XCTAssertEqual(forbidden.tile(.copilot).status, "Turned off by your organization")
+        XCTAssertTrue(forbidden.caption.contains("needs Claude Code, Codex CLI or OpenCode on this Mac"), forbidden.caption)
+    }
+
     func testPolicyForbidsBoth() {
-        let both = choice(.forbidden, .forbidden)
+        let both = choice(.forbidden, .forbidden, .forbidden, opencode: .forbidden)
         XCTAssertNil(both.selected)
         XCTAssertFalse(both.canContinue)
         XCTAssertFalse(both.noneInstalled)
         XCTAssertEqual(both.continueHint, "Continue unlocks once an AI agent is ready")
+    }
+
+    // MARK: OpenCode
+
+    func testOnlyOpenCodeReadyIsPreselectedAndSaved() {
+        let only = choice(.notInstalled, .notInstalled, opencode: .ready)
+        XCTAssertEqual(only.selected, .opencode)
+        XCTAssertTrue(only.canContinue)
+        XCTAssertNil(only.setup)
+        XCTAssertEqual(only.tile(.opencode).title, "OpenCode")
+        XCTAssertEqual(only.tile(.opencode).status, "Ready · signed in")
+        XCTAssertEqual(only.providerToSave(configured: nil), "opencode")
+    }
+
+    func testClaudeReadyBeatsOpenCodeReady() {
+        let all = choice(.ready, .ready, opencode: .ready)
+        XCTAssertEqual(all.selected, .claude)
+        XCTAssertEqual(all.providerToSave(configured: nil), "claude")
+    }
+
+    /// P15: installed and signed out is not ready. A ready agent wins over
+    /// it. As the only installed agent it is still selected, by the shared
+    /// "first installed" rule of `applyDefault` (the same for every agent),
+    /// which shows its sign-in; Continue stays locked.
+    func testOpenCodeSignedOutIsNotReady() throws {
+        XCTAssertEqual(choice(.notInstalled, .ready, opencode: .signedOut).selected, .codex)
+
+        let only = choice(.notInstalled, .notInstalled, opencode: .signedOut)
+        XCTAssertEqual(only.tile(.opencode).status, "Installed · not signed in")
+        XCTAssertEqual(only.tile(.opencode).tone, .warning)
+        XCTAssertEqual(only.selected, .opencode)
+        XCTAssertFalse(only.canContinue)
+        XCTAssertNil(only.providerToSave(configured: nil))
+        XCTAssertEqual(only.continueHint, "Continue unlocks once OpenCode is ready")
+        XCTAssertEqual(
+            choice(.signedOut, .notInstalled).continueHint, "Continue unlocks once Claude Code is ready",
+            "the same hint as a signed-out Claude"
+        )
+        XCTAssertEqual(only.signInToOpen, .opencode)
+        XCTAssertEqual(only.terminalCommand, "opencode auth login")
+        let panel = try XCTUnwrap(only.setup)
+        XCTAssertEqual(panel.title, "Sign in to OpenCode")
+        XCTAssertTrue(panel.runsSignIn)
+        // Its sign-in asks for a provider in the terminal before any browser.
+        let line = "Pick a provider in the terminal below and sign in to it. "
+            + "When it’s done, this closes and Watchtower checks again."
+        XCTAssertEqual(panel.signInNote, line)
+        var running = only
+        running.signInStarted()
+        XCTAssertEqual(running.setup?.signInNote, line)
+        XCTAssertEqual(running.setup?.signInNoteWarns, false)
+    }
+
+    /// With no `login_note` in either source, the CLI's row and the bundled
+    /// one, the row decodes and its sign-in reads the browser line.
+    @MainActor
+    func testARowWithoutALoginNoteShowsTheBrowserLine() throws {
+        let saved = AgentRegistry.shared.snapshot
+        addTeardownBlock { @MainActor in AgentRegistry.shared.replace(saved) }
+        var json = try XCTUnwrap(JSONSerialization.jsonObject(with: AgentRegistry.bundledData) as? [String: Any])
+        json["harnesses"] = try XCTUnwrap(json["harnesses"] as? [[String: Any]]).map { row in
+            var row = row
+            var setup = row["setup"] as? [String: Any]
+            setup?["login_note"] = nil
+            row["setup"] = setup
+            return row
+        }
+        let data = try JSONSerialization.data(withJSONObject: json)
+        AgentRegistry.shared.replace(try AgentRegistry.decode(data, over: nil))
+        XCTAssertNotNil(AgentRegistry.shared.row("opencode"))
+
+        let only = choice(.notInstalled, .notInstalled, opencode: .signedOut)
+        XCTAssertEqual(
+            only.setup?.signInNote,
+            "Your browser opens to sign in. When it’s done, this closes and Watchtower checks again."
+        )
+    }
+
+    /// An older CLI's OpenCode row knows no `login_note`: the app reads it over
+    /// the bundled registry, so the bundled line stays.
+    func testAnOlderCLIsRowKeepsTheBundledLoginNote() throws {
+        var json = try XCTUnwrap(JSONSerialization.jsonObject(with: AgentRegistry.bundledData) as? [String: Any])
+        var older = try XCTUnwrap((json["harnesses"] as? [[String: Any]])?.first { $0["id"] as? String == "opencode" })
+        var setup = try XCTUnwrap(older["setup"] as? [String: Any])
+        XCTAssertNotNil(setup.removeValue(forKey: "login_note"))
+        older["setup"] = setup
+        json["harnesses"] = try XCTUnwrap(json["harnesses"] as? [[String: Any]]).map { row in
+            row["id"] as? String == "opencode" ? older : row
+        }
+        let merged = try AgentRegistry.decode(try JSONSerialization.data(withJSONObject: json))
+        let note = merged.rows.first { $0.id == "opencode" }?.setup.loginNote
+        XCTAssertEqual(
+            note,
+            "Pick a provider in the terminal below and sign in to it. When it’s done, this closes and Watchtower checks again."
+        )
+    }
+
+    func testOpenCodeNotInstalledNamesInstallAndSignIn() throws {
+        var missing = choice(.notInstalled, .notInstalled)
+        missing.pick(.opencode)
+        let panel = try XCTUnwrap(missing.setup)
+        XCTAssertEqual(panel.title, "Install OpenCode")
+        XCTAssertEqual(panel.steps.map(\.command), ["curl -fsSL https://opencode.ai/v2/install | bash", "opencode auth login"])
+        XCTAssertTrue(panel.showsManualPath)
+        XCTAssertEqual(panel.docsURL, "https://opencode.ai/docs/")
+        XCTAssertFalse(missing.canContinue)
+    }
+
+    func testOpenCodeTurnedOffByPolicy() {
+        var forbidden = choice(.ready, .notInstalled, opencode: .forbidden)
+        forbidden.pick(.opencode)
+        XCTAssertEqual(forbidden.selected, .claude)
+        XCTAssertFalse(forbidden.tile(.opencode).enabled)
+        XCTAssertEqual(forbidden.tile(.opencode).status, "Turned off by your organization")
+    }
+
+    /// A connection test that failed for another reason than the sign-in is
+    /// Check failed with a panel (its Check again button is
+    /// `Setup.checkAgain`), never signed out.
+    func testOpenCodeFailedTestIsCheckFailed() throws {
+        let line = Choice.failureMessage(.opencode, code: "capability", error: nil)
+        var failed = choice(.notInstalled, .notInstalled, opencode: .failed(line))
+        XCTAssertEqual(failed.tile(.opencode).status, "Check failed")
+        XCTAssertFalse(failed.canContinue)
+        XCTAssertNil(failed.signInToOpen)
+        let panel = try XCTUnwrap(failed.setup)
+        XCTAssertEqual(panel.title, "Couldn’t check OpenCode")
+        XCTAssertEqual(panel.detail, line)
+        XCTAssertFalse(panel.busy)
+        failed.checkStarted()
+        XCTAssertEqual(failed.setup?.busy, true)
     }
 
     // MARK: Outdated CLI (asks #1161, #1163)

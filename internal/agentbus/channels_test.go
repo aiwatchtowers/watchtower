@@ -36,7 +36,7 @@ func (b *bench) session(t *testing.T, wb int64, title string, target int64) int6
 	if target != 0 {
 		tgt = target
 	}
-	res, err := b.d.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, claude_session_id, target_id)
+	res, err := b.d.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, agent_session_id, target_id)
 		VALUES (?, 'claude', ?, '/tmp/acme', 'c-'||abs(random()), ?)`, project, title, tgt)
 	require.NoError(t, err)
 	id, err := res.LastInsertId()

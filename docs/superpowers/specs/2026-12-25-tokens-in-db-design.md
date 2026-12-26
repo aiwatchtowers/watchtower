@@ -59,7 +59,7 @@ Every sign-in is a plain JSON file (mode 0600) next to the database: `slack_toke
 
 ### 1. The table
 
-Next free migration number (00261 today), plain SQL:
+Next free migration number (00267 today), plain SQL:
 
 ```sql
 CREATE TABLE account_secrets (

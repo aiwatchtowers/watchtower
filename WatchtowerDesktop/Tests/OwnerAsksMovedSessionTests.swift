@@ -36,7 +36,7 @@ final class OwnerAsksMovedSessionTests: XCTestCase {
             let project = try TestDatabase.insertWorkbench(d, folder: acme)
             let old = try TerminalSessionQueries.create(d, .init(
                 projectID: project, kind: .claude, title: "old", folderPath: acme,
-                claudeSessionID: UUID().uuidString.lowercased()))
+                agentSessionID: UUID().uuidString.lowercased()))
             let replacement = try TerminalSessionQueries.create(d, .init(
                 projectID: project, kind: .codex, title: "new", folderPath: acme))
             let ask = try TestDatabase.insertOwnerAsk(d, projectID: project, sessionID: old.id, payload: Self.questions)
@@ -53,7 +53,7 @@ final class OwnerAsksMovedSessionTests: XCTestCase {
         center.shell = { "/bin/zsh" }
         center.copyToClipboard = { _ in }
         center.start(old, fresh: true)
-        center.start(replacement, fresh: true, codex: CodexLaunchArgs(binary: "/Users/example/bin/codex", pathPrepend: "", args: []))
+        center.start(replacement, fresh: true, launchArgs: AgentLaunchArgs(binary: "/Users/example/bin/codex", pathPrepend: "", args: []))
         XCTAssertEqual(center.states[replacement.id], .running)
         let vm = WorkbenchesViewModel(dbPool: pool, cli: WorkbenchCLI(runner: FakeCLIRunner()), defaults: defaults,
                                       terminalCenter: center)

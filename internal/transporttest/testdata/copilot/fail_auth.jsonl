@@ -1,0 +1,7 @@
+# synthetic: the error text is not from a real refusal
+#! stdin-has "initialize"
+{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1,"agentCapabilities":{"promptCapabilities":{"image":true,"embeddedContext":true},"mcpCapabilities":{"http":true}},"agentInfo":{"name":"Copilot","version":"1.0.125"}}}
+#! stdin-has session/new
+{"jsonrpc":"2.0","id":2,"result":{"sessionId":"00000000-0000-4000-8000-000000000001","configOptions":[{"type":"select","id":"allow_all","name":"Permissions","category":"permissions","currentValue":"off","options":[{"value":"off","name":"Manual"},{"value":"on","name":"Allow All"}]}]}}
+#! stdin-has session/prompt
+{"jsonrpc":"2.0","id":3,"error":{"code":-32000,"message":"OWNER-VISIBLE: Authentication required"}}

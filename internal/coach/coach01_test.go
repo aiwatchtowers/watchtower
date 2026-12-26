@@ -9,6 +9,7 @@ import (
 	"go/token"
 	"io/fs"
 	"log"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -21,6 +22,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"watchtower/internal/db"
+	"watchtower/internal/harness"
 	"watchtower/internal/prompts"
 )
 
@@ -57,6 +59,16 @@ func TestCOACH01_NothingAppliedWithoutAccept(t *testing.T) {
 	require.NoError(t, d.SetOwnerInstruction(db.InstructionSession, "Run tests. Run lint.\nKeep commits small."))
 	_, err := d.AddPromptAddition(prompts.SpecReview, "Do not flag naming choices.", 0, t0)
 	require.NoError(t, err)
+	// A Copilot user skill with a chat proposal stored for it (C4): a module
+	// destination is as inert as a built-in one until its own Accept.
+	copilotSkill := filepath.Join(home, ".copilot", "skills", "a", "SKILL.md")
+	writeFile(t, copilotSkill, "Read the plan.\n")
+	edit := chatEdit()
+	edit.Destination = "skill_user:copilot"
+	cp, err := ValidateChatProposal(context.Background(), d.DB, edit, Env{Home: home})
+	require.NoError(t, err)
+	copilotID, err := d.InsertChatCoachProposal(cp, nil, t0)
+	require.NoError(t, err)
 
 	before := coach01State(t, d, home)
 
@@ -68,9 +80,10 @@ func TestCOACH01_NothingAppliedWithoutAccept(t *testing.T) {
 	require.Equal(t, 3, n, "the proposals are stored")
 	open, err := d.ListCoachProposals("open")
 	require.NoError(t, err)
-	require.Len(t, open, 3)
+	require.Len(t, open, 4, "the three weekly ones and the Copilot chat proposal")
 
 	assert.Equal(t, before, coach01State(t, d, home), "a stored proposal changes no destination")
+	assert.Equal(t, "Read the plan.\n", readFile(t, copilotSkill), "a stored proposal changes no destination")
 
 	// Only Accept writes, and only its own destination.
 	var chat db.CoachProposal
@@ -86,6 +99,12 @@ func TestCOACH01_NothingAppliedWithoutAccept(t *testing.T) {
 	for _, k := range []string{"session", "procedure", "additions", "settings.json", "CLAUDE.md"} {
 		assert.Equal(t, before[k], after[k], "accepting one proposal leaves %s alone", k)
 	}
+	assert.Equal(t, "Read the plan.\n", readFile(t, copilotSkill), "accepting one proposal leaves the Copilot skill alone")
+
+	// The Copilot proposal's own Accept writes its skill, and only it.
+	require.NoError(t, (&Applier{DB: d.DB, AgentLog: d.al, Home: home, Now: func() time.Time { return applyNow }}).acceptErr(copilotID, ""))
+	assert.Equal(t, cp.AfterText, readFile(t, copilotSkill))
+	assert.Equal(t, after, coach01State(t, d, home), "accepting the Copilot proposal leaves the rest alone")
 }
 
 // COACH-01: the destination set is the owner's own setup; a destination that
@@ -190,6 +209,36 @@ func TestCOACH01_HomeDestinationsStayUnderHome(t *testing.T) {
 		_, err := userFileOf(Env{Home: hdir}, dest, "../../x")
 		require.ErrorIs(t, err, errBadSkillName)
 	}
+
+	// A module's user skills (Copilot's, C4; OpenCode's folder is pinned in
+	// TestCOACH01_HarnessDestinationsArePinned) are global chat destinations
+	// too, never weekly or repository ones, resolving under the module's
+	// home: ~/.copilot, or an absolute $COPILOT_HOME.
+	var moduleHome []string
+	for name, class := range moduleDestinations() {
+		if class == moduleSkillUser {
+			moduleHome = append(moduleHome, name)
+		}
+	}
+	slices.Sort(moduleHome)
+	assert.Equal(t, []string{"skill_user:copilot", "skill_user:opencode"}, moduleHome)
+	for _, dest := range moduleHome {
+		assert.True(t, isChatDest(dest), dest)
+		assert.True(t, isGlobalDest(dest), dest)
+		assert.False(t, isRepoDest(dest), dest)
+		assert.False(t, textDestinations[dest], "%s is not a weekly destination", dest)
+		_, err := userFileOf(Env{Home: hdir}, dest, "../../x")
+		require.ErrorIs(t, err, errBadSkillName)
+	}
+	own := t.TempDir()
+	for env, root := range map[string]string{"": filepath.Join(hdir, ".copilot"), own: own} {
+		p := filepath.Join(root, "skills", "x", "SKILL.md")
+		writeFile(t, p, "x")
+		u, err := userFileOf(Env{Home: hdir, Getenv: envOf("COPILOT_HOME", env)}, "skill_user:copilot", "x")
+		require.NoError(t, err)
+		assert.True(t, under(u.path, root), u.path)
+		require.NoError(t, os.Remove(p))
+	}
 }
 
 // COACH-01 (amended, owner ask #1165): a repository file is a destination only
@@ -202,6 +251,12 @@ func TestCOACH01_RepoFilesOnlyInTheWorkbenchFolder(t *testing.T) {
 		DestRepoClaudeSkill: ".claude/skills/a/SKILL.md",
 		DestRepoCodexSkill:  ".agents/skills/a/SKILL.md",
 		DestRepoWorkflow:    ".watchtower/workflow.md",
+		// A module's workbench files (Copilot's, C4), from its Coach facet.
+		"skill_repo:copilot":        ".github/skills/a/SKILL.md",
+		"instructions_repo:copilot": ".github/copilot-instructions.md",
+		// OpenCode's: its instruction file is the workbench's AGENTS.md.
+		"skill_repo:opencode":        ".opencode/skills/a/SKILL.md",
+		"instructions_repo:opencode": "AGENTS.md",
 	}
 	got := map[string]bool{}
 	for dest := range repoDestinations {
@@ -210,13 +265,23 @@ func TestCOACH01_RepoFilesOnlyInTheWorkbenchFolder(t *testing.T) {
 		assert.False(t, globalDestinations[dest], "%s is per workbench", dest)
 		assert.False(t, chatDestinations[dest], "%s is not a home destination", dest)
 	}
+	for dest, class := range moduleDestinations() {
+		if class == moduleSkillUser || class == moduleInstructionsUser {
+			continue
+		}
+		got[dest] = true
+		assert.True(t, isRepoDest(dest), dest)
+		assert.False(t, textDestinations[dest], "%s is never a weekly destination", dest)
+		assert.False(t, isGlobalDest(dest), "%s is per workbench", dest)
+		assert.False(t, isChatDest(dest), "%s is not a home destination", dest)
+	}
 	require.Len(t, got, len(want), "adding a repository destination is an owner decision: update COACH-01")
 
 	d := openDBs(t)
 	a := newApplier(t, d)
 	for dest, rel := range want {
 		skill := ""
-		if skillDestinations[dest] {
+		if isSkillDest(dest) {
 			skill = "a"
 		}
 		r, ok := RepoRelPath(dest, skill)
@@ -295,6 +360,95 @@ func TestCOACH01_RepoFilesOnlyInTheWorkbenchFolder(t *testing.T) {
 		require.NoError(t, err)
 		assert.Empty(t, got, dest)
 	}
+}
+
+// COACH-01: the destinations a harness module brings through CoachFolders are
+// pinned here one by one, with the file each one is; the coach's own maps
+// stay as the guards above pin them. A tuning session may name them, the
+// weekly pass never does; the owner's two have no workbench text, the
+// repository's two need a workbench.
+func TestCOACH01_HarnessDestinationsArePinned(t *testing.T) {
+	for _, h := range harness.With[harness.Coach]() {
+		c, _ := harness.As[harness.Coach](h)
+		for _, name := range c.CoachDestinations() {
+			assert.True(t, isChatDest(name) || isRepoDest(name), name)
+		}
+	}
+	var got []string
+	for _, h := range harness.With[harness.CoachFolders]() {
+		c, ok := harness.As[harness.Coach](h)
+		require.True(t, ok, "%s has coach folders and no destinations", h.ID())
+		got = slices.AppendSeq(got, maps.Values(c.CoachDestinations()))
+	}
+	want := []string{"instructions_user:opencode", "instructions_repo:opencode", "skill_user:opencode", "skill_repo:opencode"}
+	assert.ElementsMatch(t, want, got, "adding a destination is an owner decision: update COACH-01")
+
+	home, folder := t.TempDir(), t.TempDir()
+	config := filepath.Join(home, ".config", "opencode")
+	for dest, path := range map[string]string{
+		"instructions_user:opencode": filepath.Join(config, "AGENTS.md"),
+		"skill_user:opencode":        filepath.Join(config, "skills", "a", "SKILL.md"),
+	} {
+		u, err := userFileOf(Env{Home: home}, dest, map[bool]string{true: "a"}[isSkillDest(dest)])
+		require.NoError(t, err, dest)
+		assert.Equal(t, path, u.path)
+		assert.Equal(t, !isSkillDest(dest), u.create, "only AGENTS.md may be created")
+		assert.True(t, isGlobalDest(dest), dest)
+		assert.False(t, isRepoDest(dest), dest)
+		_, err = repoFileOf(folder, dest, "a")
+		require.ErrorIs(t, err, map[bool]error{true: errBadSkillName, false: errNotSupported}[isSkillDest(dest)], dest)
+	}
+	for dest, rel := range map[string]string{
+		"instructions_repo:opencode": "AGENTS.md",
+		"skill_repo:opencode":        ".opencode/skills/a/SKILL.md",
+	} {
+		u, err := repoFileOf(folder, dest, map[bool]string{true: "a"}[isSkillDest(dest)])
+		require.NoError(t, err, dest)
+		assert.Equal(t, filepath.Join(folder, filepath.FromSlash(rel)), u.path)
+		assert.Equal(t, folder, u.root)
+		assert.Equal(t, !isSkillDest(dest), u.create, "only AGENTS.md may be created")
+		assert.True(t, IsRepoDestination(dest), dest)
+		assert.False(t, isGlobalDest(dest), dest)
+		_, err = userFileOf(Env{Home: home}, dest, "a")
+		require.ErrorIs(t, err, errNotSupported, dest)
+	}
+
+	for _, dest := range want {
+		assert.False(t, textDestinations[dest], "%s is not a weekly destination", dest)
+		out, err := Validate(`{"proposals":[{"title":"t","why":"w","kind":"add","destination":"`+dest+
+			`","workbench_id":0,"prompt_id":"","find":"","replace":"x","metric":"corrections","signal":"none",`+
+			`"evidence":["s1","s2","s3"]}]}`, proposeInputs())
+		require.NoError(t, err)
+		assert.Empty(t, out, dest)
+	}
+	// A skill name never leaves its skills folder.
+	for _, bad := range []string{"../../x", "", "a/b", ".hidden"} {
+		_, err := userFileOf(Env{Home: home}, "skill_user:opencode", bad)
+		require.ErrorIs(t, err, errBadSkillName, bad)
+		_, err = repoFileOf(folder, "skill_repo:opencode", bad)
+		require.ErrorIs(t, err, errBadSkillName, bad)
+	}
+
+	// Below its root no link is followed: neither the file nor a folder.
+	outside := t.TempDir()
+	writeFile(t, filepath.Join(outside, "skills", "a", "SKILL.md"), "X")
+	require.NoError(t, os.Symlink(outside, filepath.Join(folder, ".opencode")))
+	require.NoError(t, os.MkdirAll(config, 0o700))
+	require.NoError(t, os.Symlink(filepath.Join(outside, "skills"), filepath.Join(config, "skills")))
+	require.NoError(t, os.Symlink(filepath.Join(outside, "skills", "a", "SKILL.md"), filepath.Join(config, "AGENTS.md")))
+	require.NoError(t, os.Symlink(filepath.Join(outside, "skills", "a", "SKILL.md"), filepath.Join(folder, "AGENTS.md")))
+	for _, dest := range want {
+		skill := map[bool]string{true: "a"}[isSkillDest(dest)]
+		u, err := userFileOf(Env{Home: home}, dest, skill)
+		if isRepoDest(dest) {
+			u, err = repoFileOf(folder, dest, skill)
+		}
+		require.NoError(t, err, dest)
+		_, err = u.readText()
+		require.ErrorIs(t, err, errUnsafeFile, dest)
+		require.ErrorIs(t, u.replaceText("X", "Y"), errUnsafeFile, dest)
+	}
+	assert.Equal(t, "X", readFile(t, filepath.Join(outside, "skills", "a", "SKILL.md")))
 }
 
 // folderFiles is every regular file below folder (relative, slash-separated)
@@ -480,7 +634,7 @@ var prHelpers = map[string]bool{
 	"workbenchgit.PublishRequest": true, "workbenchgit.PublishResult": true,
 	"workbenchgit.ErrNoGH": true, "workbenchgit.ErrBaseDiffers": true, "workbenchgit.ErrPushFailed": true,
 	"workbenchgit.ErrPRFailed": true, "workbenchgit.ErrTimeout": true, "workbenchgit.BaseDiffersError": true,
-	"workbenchgit.ErrUnreachable": true,
+	"workbenchgit.ErrUnreachable": true, "workbenchgit.ErrParentMissing": true,
 }
 
 // prHelperProblems is COACH-01 (b)'s pull-request rule over files of any

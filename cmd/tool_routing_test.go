@@ -3,6 +3,7 @@ package cmd
 import (
 	"context"
 	"errors"
+	"path/filepath"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -16,6 +17,7 @@ import (
 	"watchtower/internal/providerhealth"
 	"watchtower/internal/providerrouting"
 	"watchtower/internal/providers"
+	"watchtower/internal/providers/transport"
 	"watchtower/internal/tools"
 )
 
@@ -268,4 +270,33 @@ func TestQueryReserveCapable_FolderTurnWithoutChatGateLoadsNoConnection(t *testi
 	assert.True(t, ok)
 	_, err = queryReserveCapable(cfg, missing, "chat", "main", "")("codex")
 	require.Error(t, err, "without a folder the reserve still needs the connections")
+}
+
+// An enabled fallback whose pair a custom ai.fallback.peers list does not
+// hold is fallback off before the query wrapper is chosen: an Ollama query
+// gets its own client, not the router whose child check refuses Ollama.
+// The default list chooses exactly as before.
+func TestToolRoutingOffForBrokenCustomPair(t *testing.T) {
+	policytest.Set(t, nil)
+	oldTools, oldModel, oldProvider := aiFlagTools, aiFlagModel, flagProvider
+	t.Cleanup(func() { aiFlagTools, aiFlagModel, flagProvider = oldTools, oldModel, oldProvider })
+	aiFlagTools, aiFlagModel, flagProvider = "", "", ""
+
+	cfg := &config.Config{AI: config.AIConfig{Provider: "ollama"}}
+	cfg.AI.Fallback = config.AIFallbackConfig{Enabled: true, Provider: "codex", Peers: []string{"codex"}}
+	require.False(t, toolRoutingEnabled(cfg, ""))
+	client, cleanup, err := newQueryClient(cfg, filepath.Join(t.TempDir(), "wt.db"), transport.Options{})
+	require.NoError(t, err)
+	t.Cleanup(cleanup)
+	_, routed := client.(*toolRouteProvider)
+	assert.False(t, routed, "ollama runs alone, got %T", client)
+
+	cfg.AI.Provider, cfg.AI.Fallback.Peers = "claude", []string{"claude", "codex", "ollama"}
+	assert.True(t, toolRoutingEnabled(cfg, ""), "a custom list that holds the pair routes")
+
+	def := &config.Config{AI: config.AIConfig{Provider: "claude"}}
+	def.AI.Fallback = config.AIFallbackConfig{Enabled: true, Provider: "codex"}
+	assert.True(t, toolRoutingEnabled(def, ""), "default list")
+	def.AI.Fallback.Provider = ""
+	assert.True(t, toolRoutingEnabled(def, ""), "default list: a bad pair is still Validate's and the router's to refuse")
 }

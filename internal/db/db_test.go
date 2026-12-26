@@ -209,7 +209,7 @@ func TestAllTablesExist(t *testing.T) {
 		"terminal_session_worktrees", "terminal_session_agent_sessions", "agent_session_tombstones",
 		"notification_routes", "notification_settings", "notification_events",
 		"automations", "automation_runs", "automation_run_steps", "automation_run_replay", "automation_state", "automation_outputs",
-		"plan_usage_samples", "plan_usage_status", "codex_plan_usage_samples", "codex_plan_usage_status",
+		"plan_usage_samples", "plan_usage_status",
 		"linear_accounts", "linear_teams", "linear_sync_state", "linear_issues", "linear_comments",
 		"linear_issue_history", "linear_cycles", "linear_projects", "linear_relations", "linear_user_map",
 		"plan_usage_samples", "plan_usage_status", "history_backfill",
@@ -1370,4 +1370,14 @@ func TestKBFTSTriggersSync(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, d.QueryRow(`SELECT count(*) FROM kb_fts WHERE kb_fts MATCH '"договор"*'`).Scan(&n))
 	assert.Equal(t, 0, n)
+}
+
+// Path names the opened file; a database in memory has none.
+func TestDBPath(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "w.db")
+	d, err := Open(path)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = d.Close() })
+	assert.Equal(t, path, d.Path())
+	assert.Empty(t, OpenTestDB(t).Path())
 }

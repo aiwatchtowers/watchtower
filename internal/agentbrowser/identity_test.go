@@ -32,7 +32,7 @@ func newSession(t *testing.T, d *db.DB, folder string) (wb, session int64) {
 	t.Helper()
 	wb, err := d.CreateWorkbench("acme", folder)
 	require.NoError(t, err)
-	res, err := d.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, claude_session_id) VALUES (?, 'claude', 't', '/tmp/acme', 'uuid')`, wb)
+	res, err := d.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, agent_session_id) VALUES (?, 'claude', 't', '/tmp/acme', 'uuid')`, wb)
 	require.NoError(t, err)
 	session, err = res.LastInsertId()
 	require.NoError(t, err)
@@ -104,7 +104,7 @@ func TestBrowserSessionDerivesTheWorkbench(t *testing.T) {
 	assert.Equal(t, session, gotSession)
 	assert.Equal(t, wb, gotWB)
 
-	res, err := database.Exec(`INSERT INTO terminal_sessions (kind, title, folder_path, claude_session_id) VALUES ('claude', 't', '/tmp/acme', 'uuid2')`)
+	res, err := database.Exec(`INSERT INTO terminal_sessions (kind, title, folder_path, agent_session_id) VALUES ('claude', 't', '/tmp/acme', 'uuid2')`)
 	require.NoError(t, err)
 	loose, err := res.LastInsertId()
 	require.NoError(t, err)

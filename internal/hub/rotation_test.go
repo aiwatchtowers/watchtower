@@ -668,7 +668,7 @@ func newProj21World(t *testing.T) *proj21World {
 		t.Fatal(err)
 	}
 	w.wb = wb
-	res, err := w.db.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, claude_session_id)
+	res, err := w.db.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, agent_session_id)
 		VALUES (?, 'claude', 'Ship it', '/tmp/acme', lower(hex(randomblob(16))))`, wb)
 	if err != nil {
 		t.Fatal(err)

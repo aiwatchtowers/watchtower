@@ -95,7 +95,7 @@ enum WorkbenchShellShotFixtures {
             let folderID = inSite ? siteID : homeID
             let session = try TerminalSessionQueries.create(db, .init(
                 projectID: id, kind: kind, title: title, folderPath: inSite ? "/tmp/site" : "/tmp/acme",
-                claudeSessionID: kind.isAgent ? "00000000-0000-4000-8000-000000002527" : nil,
+                agentSessionID: kind.isAgent ? "00000000-0000-4000-8000-000000002527" : nil,
                 workbenchFolderID: folderID))
             let project = try XCTUnwrap(try Workbench.fetchOne(db, sql: "SELECT * FROM projects WHERE id = ?", arguments: [id]))
             let bench = BenchFolders(folders: [
@@ -273,7 +273,7 @@ private struct ShellPanelRows: View {
         let now = ISO8601DateFormatter().string(from: Date())
         return TerminalSession(
             id: id, projectID: 1, kind: kind, title: title, titleSource: .auto, targetID: nil, folderPath: "/tmp/acme",
-            claudeSessionID: kind.isAgent ? "uuid" : nil, createdAt: now, lastActiveAt: now
+            agentSessionID: kind.isAgent ? "uuid" : nil, createdAt: now, lastActiveAt: now
         )
     }
 }

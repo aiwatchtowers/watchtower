@@ -907,7 +907,7 @@ final class ChatReadingPlacePhoneTests: WatchmanBranchHarness {
             transport: chat.demo.hub, store: chat.demo.store, deviceID: DemoSeed.device.deviceID),
                                              now: { Date() }, sleep: { _ in await untilCancelled() })
         let record = WatchmanSession(sessionID: 10, targetID: 430, armed: false, since: nil, goal: nil, merging: .stored(.umbrella))
-        sessions.receive(.init(records: [10: record], rows: []))
+        sessions.receive(.init(records: [10: record], agents: [10: .claudeCode], rows: []))
         let model = sessions.model(sessionID: 10)
         let screen = SessionScreenContent(model: model, replica: env.workbenchReplica, store: chat.demo.store, requester: env.chatRequests)
         let (window, _) = try await openScreen(screen, env: env, rows: Self.entryNames)

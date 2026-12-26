@@ -70,7 +70,7 @@ final class WorkbenchesViewModelPlacedCleanupTests: XCTestCase {
             let p = try TestDatabase.insertWorkbench(db, name: "acme", folder: main)
             let row = try TerminalSessionQueries.create(db, .init(
                 projectID: p, kind: .claude, title: "placed", folderPath: folder,
-                claudeSessionID: UUID().uuidString.lowercased(), worktreeBranch: branch, worktreeBase: branch.map { _ in "abc" }
+                agentSessionID: UUID().uuidString.lowercased(), worktreeBranch: branch, worktreeBase: branch.map { _ in "abc" }
             ))
             if finished {
                 try db.execute(sql: "UPDATE terminal_sessions SET finished_at = '2026-10-14T12:00:00.000Z' WHERE id = ?",
