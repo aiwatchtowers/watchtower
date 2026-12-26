@@ -16,6 +16,7 @@ import (
 	"watchtower/internal/agentkind"
 	"watchtower/internal/aiconsent"
 	"watchtower/internal/chat"
+	"watchtower/internal/chatdir"
 	"watchtower/internal/config"
 	"watchtower/internal/db"
 	"watchtower/internal/digest"
@@ -98,7 +99,7 @@ var terminalCmd = &cobra.Command{
 var terminalTitleCmd = &cobra.Command{
 	Use:   "title <session-id>",
 	Short: "Name an embedded coding-agent session from the owner's first messages",
-	Long: `Generates a short name for a Claude Code or Codex terminal session from the
+	Long: `Generates a short name for a coding agent's terminal session from the
 owner's first messages in its transcript and stores it with title_source='ai'.
 A shell session, an owner-chosen title or an earlier AI title is left alone,
 and a session with no owner message yet (or a transcript in a format this
@@ -141,7 +142,7 @@ func runTerminalTitle(cmd *cobra.Command, args []string) error {
 		return enc.Encode(terminalTitleResult{Title: sess.Title, Written: false})
 	}
 
-	owner, err := terminalOwnerText(cmd, database, kind, sess.AgentSessionID.String, sess.TranscriptPath.String)
+	owner, err := terminalOwnerText(cmd, database, kind, sess)
 	if err != nil {
 		return err
 	}
@@ -268,8 +269,8 @@ const terminalTitleMaxWords = 8
 // transcript. A transcript the agent has not written yet, or one in a format
 // the reader does not parse (a compressed Codex rollout), reads as empty: no
 // title change.
-func terminalOwnerText(cmd *cobra.Command, database *db.DB, kind agentkind.Kind, sessionID, storedPath string) (string, error) {
-	owner, err := readTerminalOwnerText(database, kind, sessionID, storedPath)
+func terminalOwnerText(cmd *cobra.Command, database *db.DB, kind agentkind.Kind, sess *db.TerminalSession) (string, error) {
+	owner, err := readTerminalOwnerText(database, kind, sess)
 	switch {
 	case errors.Is(err, terminal.ErrNoTranscript):
 		return "", nil
@@ -280,11 +281,18 @@ func terminalOwnerText(cmd *cobra.Command, database *db.DB, kind agentkind.Kind,
 	return owner, err
 }
 
-func readTerminalOwnerText(database *db.DB, kind agentkind.Kind, sessionID, storedPath string) (string, error) {
+func readTerminalOwnerText(database *db.DB, kind agentkind.Kind, sess *db.TerminalSession) (string, error) {
 	a, ok := sessionagent.For(kind)
 	if !ok {
 		return "", fmt.Errorf("not an agent kind: %q", kind)
 	}
-	row := sessionagent.Row{SessionID: sessionID, TranscriptPath: storedPath, Home: a.Home(sessionEnv(agentSeamsEnv(nil), database, sessionID))}
+	file, err := chatdir.DatabaseFile(database)
+	if err != nil {
+		return "", err
+	}
+	sessionID := sess.AgentSessionID.String
+	row := sessionagent.Row{SessionID: sessionID, TranscriptPath: sess.TranscriptPath.String,
+		Home: a.Home(sessionEnv(agentSeamsEnv(nil), database, sessionID)), Dir: harness.SessionDir(file, sess.ID),
+		Briefed: sess.ParentSessionID.Valid || sess.AutomationRunID.Valid}
 	return a.Transcript(row).OwnerText(terminalTitleOwnerChars)
 }

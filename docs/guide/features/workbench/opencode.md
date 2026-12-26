@@ -19,9 +19,10 @@ Differences from Claude Code you may notice:
 - **Permissions.** If your settings say nothing about permissions, Watchtower makes OpenCode ask before it runs a command or changes a file. Rules of yours that OpenCode can read are never changed; if some cannot be read, Watchtower says so in the terminal and adds the questions. Answer in the terminal; there is no card in Workchat or on the iPhone.
 - **Model.** The session uses the model OpenCode picks or the one you last used in it. Change it inside OpenCode.
 - **Your session instructions and the board summary** are read each time a session is started or resumed. The summary leaves out recent Slack, Jira and Confluence activity; the agent can search for it.
+- **Session titles** are written by AI from your own first messages. A name you give a session yourself stays.
 - **Lines and answers** wait while OpenCode works, and go in when its turn ends.
 - **iPhone.** You can write to a session; you cannot answer its permission or stop its turn.
-- **A failed turn** ends like any other turn. Look at the terminal for the error.
+- **A failed turn** shows a red **Error: …** state with the kind of error when OpenCode names it. The full text is in the terminal. The next turn clears it.
 - **Messages from other sessions** never wake a stopped OpenCode session.
 - **Idle notices** are not available.
 - **Watchman** does not take OpenCode sessions.

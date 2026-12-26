@@ -13,7 +13,7 @@ Everything here was captured on OpenCode 2.5.1 with no provider signed in
 |---|---|
 | Watchtower's own AI calls | text and images, tools over MCP, token usage and reported cost |
 | Not in calls | PDF, web search, folder reading, Quick Connections, an approval gate for OpenCode's own tools (Watchtower's write proposals still wait for approval), reserve provider, plan limits |
-| Workbench sessions | the workbench brief as a file, state, board, asks, comments, resume, Workchat, analytics, coach and tuning |
+| Workbench sessions | the workbench brief as a file, state, board, asks, comments, resume, Workchat, AI title, analytics, coach and tuning |
 | Not in sessions | permission answers and Interrupt from the phone, idle notices, Watchman |
 
 ## Key files
@@ -137,6 +137,18 @@ order by time; see [adding-a-harness.md](adding-a-harness.md), "plugin of
 ours". A background subagent keeps the session working while it runs
 (`TestOpenCodeIdleWithRunningChildStaysWorking`).
 
+**A failed turn.** The session's own `session.execution.failed` is Claude
+Code's `StopFailure`: the row waits, marked failed, with the error's type name
+as the reason (`provider.free-limit` is stored as `free_limit`); the provider's
+message and response reach neither the row nor a hook's log (the session's own
+`events.jsonl`, mode 0600, holds the whole event, as it holds every other). The stop guard runs first, as on any end,
+and sends a turn back at most once, so a hard failure is written when the turn
+after the re-prompt fails too (`TestOpenCodeFailedTurnIsSentBackOnce`). A
+subagent's failure and an interrupted turn mark nothing
+(`TestOpenCodeFailedTurnIsAFailure`). The next started turn clears the failure.
+When that start is lost, the turn's end keeps the old failure, as for Claude
+Code (a plain `waiting` never clears one), until the next start arrives.
+
 **Events lost.** When the event stream is gone for good the plugin reports
 `lost`: the row reads **Working · not watched**, and every line, Return and Esc
 of Watchtower's is held until a new run (`TestOpenCodeLostStreamHoldsEveryLine`,
@@ -166,6 +178,28 @@ neither log nor export and keeps its cache in memory. A failure shows
 **Couldn't read OpenCode's transcript** and is retried. Watchtower never opens
 OpenCode's database.
 
+**AI title.** `watchtower terminal title` reads the owner's words from the same
+log with the feed's own mapping (`eventLog.OwnerText`): only prompts typed in the
+TUI, in the row's current conversation. Texts sent through the API, Watchtower's
+own lines, subagent chats, tool output and attached files are left out. A prompt
+that holds one of Watchtower's or another agent's lines anywhere is left out
+whole (`sessionfeed.TypedByOthers`): such a line is pasted beside the owner's
+draft. A launch prompt (`-p`) is logged like a typed one, so the first prompt of
+a session that another session or an automation started is left out
+(`Row.Briefed`); once that parent session or run is deleted its row no longer
+says so, and the brief counts. The rule goes by the row, not by what was sent:
+when such a session's current conversation got no brief (after Start fresh, a
+start without one, a brief that never arrived), the owner's own first prompt is
+left out instead, and the title waits for the second. That is the safe side, as
+in SDEC-01: an agent's words never name a session as the owner's. The readers of
+the other agents do neither check.
+It never runs an export. With no log, no owner text yet, an unreadable log or one over
+80 MiB there is no title and no error shown. The Desktop asks once the plugin
+reported a turn (`TerminalCenter.mayHaveOwnerText`), as for the other agents:
+every 2 minutes, and after 5 empty answers in a row not until the owner comes
+back to the session or the app restarts. A title the
+owner set wins at any moment, and an AI title is written once.
+
 **Analytics.** A conversation is exported once it is idle, ended or replaced,
 never inside a transaction, and stored without content (AGENTLOG-09). Cost is
 the one OpenCode reports. The daemon and `agents scan` can both import: the row
@@ -187,15 +221,20 @@ a session's.
 | Run cannot mark itself (no database, busy too long) | exit 119, no agent; the launcher writes `agent_error` |
 | Two launches of one row | the host refuses the second; `prepare.lock` orders the file writes; the plugin file holds no session id |
 | Plugin loses the event stream or cannot report it | **Working · not watched**, lines held; the report is retried until stored |
+| A turn fails and the stop hook records nothing, or its re-prompt fails | the plugin's own `idle` carries the failure (`TestOpenCodeLateFailureLoses`) |
+| Session host closes between a failed turn and its write | the failure is lost; the row keeps its last state until the run ends or a relaunch |
 | Watchtower dies during a call | the prompt stays in OpenCode's database; a finished call deletes its session on best effort |
 | Restart of Watchtower during a chat | a new OpenCode session, the chat so far sent ahead |
+| App or host closes between the first prompt and its title | the log is still there; once the resumed session has reported a turn, the 2-minute poll asks again (5 empty answers pause it until the owner comes back to the session) |
 | Analytics import crashes part-way | stored slices keep their cursor; the rest is read next time |
 
 **Writers of shared data.** Session folder: `PrepareSession` under its lock;
 `events.jsonl` and `plugin.log`: the plugin only (prepare never touches them).
 Call folders: any process, temp and rename, content fixed by the hash. Session
 state: the plugin's hooks and the launcher, by time; a lost mark is cleared only
-by a new run. `llm_calls`: `recordTurn`. Analytics rows: daemon or
+by a new run. A failure (`agent_failed_at`) is written by the same hooks: the one
+that started later wins, the next turn and a relaunch clear it, and a hook of an
+old run is refused. `llm_calls`: `recordTurn`. Analytics rows: daemon or
 `agents scan`, by revision.
 
 ## Guards
@@ -219,15 +258,15 @@ The declared cells are in `conformance.go`.
   calls of one turn can stop a call early.
 - **Watchman** takes no OpenCode session (`Caps.Unguarded`): only the `shell`
   tool is mapped for its guard (#3542).
-- **State:** a failed turn ends like any turn; no idle notice; no state call
-  after a tool; subagents have no hooks.
+- **State:** no idle notice; no state call after a tool; subagents have no hooks.
 - **Phone:** no permission answer and no Interrupt.
 - **The brief** is not refreshed while a session runs, and `instructions` apply to
   the whole OpenCode process: subagents and other conversations opened in the
   same TUI may see it (not proven). A conversation switched inside the TUI is
   not followed. Work in repositories outside the workbench is not reported.
 - **Undo** in the TUI has no handling in the feed.
-- **No transcript file** is stored for a session; the feed reads the event log.
+- **No transcript file** is stored for a session; the feed and the AI title read
+  the event log.
 
 ## Not proven against a live OpenCode (#3621)
 

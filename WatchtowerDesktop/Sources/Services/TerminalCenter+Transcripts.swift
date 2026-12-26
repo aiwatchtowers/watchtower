@@ -25,6 +25,16 @@ extension TerminalCenter {
             ?? false
     }
 
+    /// Whether the title poll may ask the CLI for the row's title: its agent
+    /// has a transcript here, or has no lookup and reported a turn in this
+    /// run (`reportedState`), so the CLI, which reads the agent's own record,
+    /// may find the owner's words.
+    func mayHaveOwnerText(_ session: TerminalSession, reportedState: Bool) -> Bool {
+        guard let id = session.agentSessionID, let agent = session.kind.agent?.session else { return false }
+        guard !agent.looksUpTranscripts else { return hasTranscript(session) }
+        return agent.isValidSessionID(id) && reportedState
+    }
+
     /// Whether the row of an agent whose id the app chooses
     /// (`AgentSessionCaps.appSessionID`) has a conversation to go back to. An
     /// agent with a transcript lookup answers with it, and a lookup that

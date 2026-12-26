@@ -3381,6 +3381,7 @@ owner never saw.
 ## Changelog
 
 - 2026-12-25 (OpenCode harness, board #3394): strengthening, no guard relaxed or renamed. **PROJ-12 / PROJ-16 / PROJ-23**: a session whose plugin lost its events is held by every pre-paste and pre-Return check, like an approval prompt, until a new run starts (see "events lost" in the session states above); before, only the checks that also hold on `working` did. Hand to Session and the Workchat Stop read the state themselves before the paste and the Esc, for every agent; before, they used the last poll.
+- 2026-12-26 (OpenCode, board #3601): under PROJ-11's existing rules, OpenCode's failed turn (its plugin's `session.execution.failed`) is written as Claude Code's `StopFailure` is. The entry's text and its guards are unchanged.
 - 2026-12-25 (Copilot, board #3035, **owner approved in ask #3052**): PROJ-11 covers Copilot's interrupt, read from its event log; PROJ-16 holds a phone line for an agent without `midturn_input` until a turn has ended. No guard relaxed or renamed.
 - 2026-12-25 (Copilot documentation, #3084): PROJ-27 (Copilot's hook file) and PROJ-28 (start or resume of a Copilot session) added; their guards exist since the Copilot session work. No other entry changed.
 - 2026-12-25 (OpenCode harness, board #3646, **owner approved in ask #3094**): **PROJ-22 and PROJ-26 amended, no guard relaxed or renamed** — OpenCode has no SessionStart hook, so its session gets the same brief, the owner's instructions and the channel hint line included, through `workbench-brief.md` in its own session folder.

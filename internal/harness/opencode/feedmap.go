@@ -22,6 +22,10 @@ var feedID = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_]{0,63}$`)
 // stepStarted names an answer before anything of it.
 const stepStarted = "session.step.started"
 
+// inboxEnqueued is a message put into the conversation: the owner's prompt, a
+// text sent through the API or OpenCode's own.
+const inboxEnqueued = "session.inbox.enqueued"
+
 // subagentTool starts a child session.
 const subagentTool = "subagent"
 
@@ -35,7 +39,7 @@ const (
 // durable.version it can read; plainEvents carry nothing the chat shows.
 var (
 	eventVersions = map[string]int{
-		"session.inbox.enqueued": 1, "session.text.ended": 1, "session.tool.input.started": 1, "session.tool.called": 1,
+		inboxEnqueued: 1, "session.text.ended": 1, "session.tool.input.started": 1, "session.tool.called": 1,
 		"session.tool.success": 2, "session.tool.failed": 2,
 		"session.execution.started": 1, "session.execution.succeeded": 1, "session.execution.failed": 1, "session.execution.interrupted": 1,
 	}
@@ -275,7 +279,7 @@ func (m *mapper) event(l logLine) {
 	}
 	ok := true
 	switch l.Type {
-	case "session.inbox.enqueued":
+	case inboxEnqueued:
 		var d struct {
 			InboxID string `json:"inboxID"`
 			Item    struct {

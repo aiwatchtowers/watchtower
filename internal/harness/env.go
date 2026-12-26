@@ -3,6 +3,7 @@ package harness
 import (
 	"context"
 	"path/filepath"
+	"strconv"
 
 	"watchtower/internal/config"
 )
@@ -58,6 +59,15 @@ func LaunchFilesDir(dbPath string) string {
 		return ""
 	}
 	return filepath.Join(filepath.Dir(dbPath), "harness", "launch")
+}
+
+// SessionDir is Watchtower's own folder of session row, beside the database
+// at dbPath, "" for a database with no file or for no row.
+func SessionDir(dbPath string, row int64) string {
+	if dbPath == "" || row <= 0 {
+		return ""
+	}
+	return filepath.Join(filepath.Dir(dbPath), "sessions", strconv.FormatInt(row, 10))
 }
 
 // Override replaces a harness's binary lookup or home directory; a nil

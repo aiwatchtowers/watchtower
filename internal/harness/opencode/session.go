@@ -1,11 +1,12 @@
 package opencode
 
 import (
+	"bufio"
 	"context"
+	"encoding/json"
 	"io"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"time"
 
@@ -20,8 +21,8 @@ import (
 
 // adapter is OpenCode as a workbench session agent. Its hooks
 // are the session plugin's (normalize.go), its conversations the event log
-// the plugin writes (feed.go). There is no transcript file to import or take
-// a title from, and no pull signal.
+// the plugin writes (feed.go), which is also where the AI title's owner text
+// comes from. There is no transcript file to import, and no pull signal.
 type adapter struct{}
 
 func (adapter) Kind() sessionagent.Kind { return agentkind.Kind(ID) }
@@ -48,7 +49,7 @@ func (adapter) Home(e harness.Env) string {
 	return filepath.Join(home, ".local", "share", "opencode")
 }
 
-func (adapter) Transcript(sessionagent.Row) sessionagent.Transcript { return noTranscript{} }
+func (adapter) Transcript(row sessionagent.Row) sessionagent.Transcript { return eventLog{row} }
 
 // Conversations are the row's OpenCode sessions, all in the one event log
 // its config folder holds. The folder is enough: a log that is not there yet
@@ -84,11 +85,20 @@ func logPath(d *db.DB, rowID int64) (string, error) {
 	if err != nil || file == "" {
 		return "", err //nolint:wrapcheck // names the read
 	}
-	dir := filepath.Join(filepath.Dir(file), "sessions", strconv.FormatInt(rowID, 10), bareName)
-	if st, err := os.Lstat(dir); err != nil || !st.IsDir() {
-		return "", nil //nolint:nilerr // no folder: no chat yet
+	return logIn(harness.SessionDir(file, rowID)), nil
+}
+
+// logIn is the plugin's log in a row's folder, "" when that has no OpenCode
+// folder.
+func logIn(rowDir string) string {
+	if rowDir == "" {
+		return ""
 	}
-	return filepath.Join(dir, logName), nil
+	dir := filepath.Join(rowDir, bareName)
+	if st, err := os.Lstat(dir); err != nil || !st.IsDir() {
+		return "" // no folder: no chat yet
+	}
+	return filepath.Join(dir, logName)
 }
 
 // SessionModel is the model of the current conversation's last step, as
@@ -121,8 +131,8 @@ func (adapter) NewProgramStatus() sessionagent.ProgramStatus { return nil }
 func (adapter) Caps() sessionagent.Caps {
 	return sessionagent.Caps{
 		LaunchHooks:   true,
-		StateEvents:   []string{"UserPromptSubmit", "PostToolUse", "PermissionRequest", "Interrupt", "Stop"},
-		FailureSignal: sessionagent.SignalNone, InterruptSignal: sessionagent.SignalNone,
+		StateEvents:   []string{"UserPromptSubmit", "PostToolUse", "PermissionRequest", "Interrupt", "Stop", "StopFailure"},
+		FailureSignal: sessionagent.SignalHook, InterruptSignal: sessionagent.SignalNone,
 		MidturnInput: true, PhoneInput: true, SubagentFeed: true,
 		AppSessionID: true, Analytics: true,
 	}
@@ -194,15 +204,63 @@ func (adapter) StoresTranscriptPath() bool { return false }
 
 func (adapter) Binary(e harness.Env) (string, string) { return setup{}.Binary(e) }
 
-// noTranscript is a session without a transcript file.
-type noTranscript struct{}
+// eventLog is the row's log of events, no transcript file: analytics
+// imports from the export.
+type eventLog struct{ row sessionagent.Row }
 
-func (noTranscript) OwnerText(int) (string, error) { return "", terminal.ErrNoTranscript }
+// OwnerText is what the owner typed in the row's current conversation, as
+// the feed tells it apart: never a subagent's chat, a text sent through the
+// API or one of Watchtower's own lines. Watchtower pastes a line at the
+// cursor, beside the owner's draft, so a prompt that holds one anywhere is
+// left out whole. A launch prompt (-p) is logged as a typed one: the first
+// prompt of a row the owner did not start is left out too. A log that is not there, cannot be
+// opened or is over maxLog (not the plugin's work alone) is none.
+func (t eventLog) OwnerText(capChars int) (string, error) {
+	path := logIn(t.row.Dir)
+	if path == "" {
+		return "", terminal.ErrNoTranscript
+	}
+	f := openLog(path)
+	if f == nil {
+		return "", terminal.ErrNoTranscript
+	}
+	defer f.Close()
+	if st, err := f.Stat(); err != nil || st.Size() > maxLog {
+		return "", terminal.ErrNoTranscript
+	}
+	m := newMapper(t.row.SessionID)
+	// launch is true while the launch prompt is still to come.
+	launch := t.row.Briefed
+	return terminal.ScanOwnerText(bufio.NewReader(f), capChars, func(line []byte) string { //nolint:wrapcheck // names the read
+		var l logLine
+		if json.Unmarshal(line, &l) != nil || l.Type != inboxEnqueued {
+			return ""
+		}
+		if _, ok := l.of(m.conv); !ok {
+			return ""
+		}
+		n := len(m.entries)
+		m.event(l)
+		// A message logged again (a plugin started anew) adds no entry.
+		if len(m.entries) == n || m.entries[n].Kind == sessionfeed.KindEvent {
+			return ""
+		}
+		e := m.entries[n]
+		if launch {
+			launch = false
+			return ""
+		}
+		if e.Kind != sessionfeed.KindOwner || sessionfeed.TypedByOthers(e.Text) {
+			return ""
+		}
+		return e.Text
+	})
+}
 
-func (noTranscript) ImportFile() (string, bool) { return "", false }
+func (eventLog) ImportFile() (string, bool) { return "", false }
 
-func (noTranscript) Open(string) (io.ReadCloser, bool, error) {
+func (eventLog) Open(string) (io.ReadCloser, bool, error) {
 	return nil, false, terminal.ErrNoTranscript
 }
 
-func (noTranscript) ChildImportFile(string, []string) (string, bool, error) { return "", false, nil }
+func (eventLog) ChildImportFile(string, []string) (string, bool, error) { return "", false, nil }

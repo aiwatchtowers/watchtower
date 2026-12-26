@@ -208,6 +208,131 @@ func TestOpenCodeStopHookExitCode(t *testing.T) {
 	})
 }
 
+// failedEvent is the session's own failed turn; the message is the
+// provider's text.
+const failedEvent = `{"sessionID":"` + openCodeSession + `","error":{"type":"provider.free-limit","message":"key sk-secret","response":{"body":"sk-secret"}}}`
+
+// openCodeFailure is the row's failure, nil when none is stored.
+func openCodeFailure(t *testing.T, database *db.DB, row int64) *db.AgentFailure {
+	t.Helper()
+	s, err := database.GetTerminalSession(row)
+	require.NoError(t, err)
+	return s.AgentFailure
+}
+
+// openCodeFailedStop is the stop hook of a failed turn.
+func openCodeFailedStop(t *testing.T, extra ...string) (stdout string, err error) {
+	t.Helper()
+	stdout, _, err = runOpenCodeHook(t, "ask-guard-stop", envelope(t, "session.execution.failed", "", failedEvent, extra...))
+	return stdout, err
+}
+
+// A failed turn is stored as Claude Code's StopFailure is: `waiting` with the
+// failure of the same time and its type, never the provider's text. The next
+// turn clears it; an interrupted turn and a subagent's failure set none.
+func TestOpenCodeFailedTurnIsAFailure(t *testing.T) {
+	database, _, row := openCodeRow(t)
+	stepClock(t)
+	for name, end := range map[string]func(){
+		"the stop hook": func() {
+			out, err := openCodeFailedStop(t)
+			require.NoError(t, err)
+			assert.Empty(t, out)
+		},
+		"the plugin's own end": func() { openCodeState(t, "session.execution.failed", "idle", failedEvent) },
+	} {
+		openCodeState(t, "session.execution.started", "working", ownEvent)
+		assert.Nil(t, openCodeFailure(t, database, row), name)
+		end()
+		assert.Equal(t, "waiting", storedAgentState(t, database, row), name)
+		f := openCodeFailure(t, database, row)
+		require.NotNil(t, f, name)
+		assert.Equal(t, "free_limit", f.Error, name)
+		s, err := database.GetTerminalSession(row)
+		require.NoError(t, err)
+		assert.Equal(t, db.AgentStateStamp(s.AgentStateAt), f.At, name)
+	}
+	at := openCodeFailure(t, database, row).At
+	openCodeState(t, "session.execution.failed", "idle", failedEvent)
+	assert.Equal(t, at, openCodeFailure(t, database, row).At, "a repeat keeps the time")
+
+	openCodeState(t, "session.execution.started", "working", ownEvent)
+	openCodeState(t, "session.execution.failed", "working", childEvent)
+	assert.Equal(t, "working", storedAgentState(t, database, row), "the parent goes on")
+	assert.Nil(t, openCodeFailure(t, database, row))
+	openCodeState(t, "session.execution.interrupted", "idle", ownEvent)
+	assert.Equal(t, "waiting", storedAgentState(t, database, row))
+	assert.Nil(t, openCodeFailure(t, database, row))
+}
+
+// The guard holds for a failed turn. While its re-prompt is on the way the
+// row is not failed; the turn after it is never sent back, so it ends failed.
+func TestOpenCodeFailedTurnIsSentBackOnce(t *testing.T) {
+	database, _, row := openCodeRow(t)
+	stepClock(t)
+	useAskGuardGen(t, &stubAskGuardGen{reply: e1Verdict})
+	openCodeState(t, "session.execution.started", "working", ownEvent)
+	out, err := openCodeFailedStop(t, "last_assistant_message", e1Message)
+	require.NoError(t, err)
+	assert.Contains(t, out, `"decision":"block"`)
+	assert.Equal(t, "working", storedAgentState(t, database, row))
+	assert.Nil(t, openCodeFailure(t, database, row))
+
+	in := strings.Replace(envelope(t, "session.execution.failed", "", failedEvent, "last_assistant_message", e1Message),
+		`"event":`, `"stop_hook_active":true,"event":`, 1)
+	out, errOut, err := runOpenCodeHook(t, "ask-guard-stop", in)
+	require.NoError(t, err, errOut)
+	assert.Empty(t, out)
+	require.NotNil(t, openCodeFailure(t, database, row))
+}
+
+// The writers of the failure race by the time their hook started: a late
+// failure loses to the next turn and to a relaunch, and a write that failed
+// is made up for by the plugin's own end.
+func TestOpenCodeLateFailureLoses(t *testing.T) {
+	t.Run("to the next turn", func(t *testing.T) {
+		database, _, row := openCodeRow(t)
+		_, at := hookClock(t)
+		at(5)
+		openCodeState(t, "session.execution.started", "working", ownEvent)
+		at(1)
+		_, err := openCodeFailedStop(t)
+		require.NoError(t, err)
+		openCodeState(t, "session.execution.failed", "idle", failedEvent)
+		assert.Equal(t, "working", storedAgentState(t, database, row))
+		assert.Nil(t, openCodeFailure(t, database, row))
+	})
+	t.Run("to a relaunch, which clears the last run's", func(t *testing.T) {
+		database, _, row := openCodeRow(t)
+		base, at := hookClock(t)
+		at(1)
+		_, err := openCodeFailedStop(t)
+		require.NoError(t, err)
+		require.NotNil(t, openCodeFailure(t, database, row))
+		require.NoError(t, database.StartHookPluginRun(row, openCodeSession, base.Add(10*time.Second)))
+		assert.Nil(t, openCodeFailure(t, database, row))
+		at(2)
+		_, err = openCodeFailedStop(t)
+		require.NoError(t, err)
+		assert.Empty(t, storedAgentState(t, database, row))
+		assert.Nil(t, openCodeFailure(t, database, row))
+	})
+	t.Run("a write that failed is sent again", func(t *testing.T) {
+		database, _, row := openCodeRow(t)
+		stepClock(t)
+		_, err := database.Exec(`CREATE TRIGGER refuse BEFORE UPDATE ON terminal_sessions BEGIN SELECT RAISE(ABORT, 'refused'); END`)
+		require.NoError(t, err)
+		_, err = openCodeFailedStop(t)
+		var ec *exitCodeError
+		require.ErrorAs(t, err, &ec)
+		assert.Equal(t, 1, ec.code, "the plugin then ends the turn itself")
+		_, err = database.Exec(`DROP TRIGGER refuse`)
+		require.NoError(t, err)
+		openCodeState(t, "session.execution.failed", "idle", failedEvent)
+		require.NotNil(t, openCodeFailure(t, database, row))
+	})
+}
+
 // A block that did not reach the agent ends nothing.
 func TestOpenCodeStopHookUnprintedBlockIsNoEnd(t *testing.T) {
 	openCodeRow(t)
