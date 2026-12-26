@@ -1,6 +1,7 @@
 package watchman
 
 import (
+	"github.com/stretchr/testify/assert"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -8,6 +9,44 @@ import (
 
 func bash(cmd string) PermissionAsk {
 	return PermissionAsk{Tool: "Bash", Summary: cmd, WorkbenchFolder: "/w", Worktrees: []string{"/w/a"}}
+}
+
+// OpenCode's settings are the owner's in a session of any agent.
+func TestStandingGrant_OpenCode(t *testing.T) {
+	t.Setenv("HOME", "/home/acme")
+	t.Setenv("XDG_CONFIG_HOME", "/xdg")
+	for p, want := range map[string]HardLimit{
+		"/w/a/opencode.json":                      LimitStandingGrant,
+		"/w/a/sub/opencode.jsonc":                 LimitStandingGrant,
+		"/w/a/OpenCode.json":                      LimitStandingGrant,
+		"opencode.json":                           LimitStandingGrant,
+		"/w/a/.opencode/plugins/x.ts":             LimitStandingGrant,
+		"/w/a/.opencode/agent/deep/x.md":          LimitStandingGrant,
+		"/w/a/x/../.opencode/x":                   LimitStandingGrant,
+		"/home/acme/.config/opencode/AGENTS.md":   LimitStandingGrant,
+		"~/.config/opencode/plugins/x.ts":         LimitStandingGrant,
+		"/xdg/opencode/commands/x.md":             LimitStandingGrant,
+		"/w/a/internal/harness/opencode/x.go":     "",
+		"/w/a/internal/opencode/plugins/index.ts": "",
+		"/w/a/docs/my-opencode.json":              "",
+		"/w/a/opencode.json.md":                   "",
+		"/w/a/.opencoder/x":                       "",
+	} {
+		for tool := range writeTools {
+			summary := p
+			if tool == "MultiEdit" {
+				summary = `{"file_path":"` + p + `"}`
+			}
+			got, _ := ParkedBy(PermissionAsk{Tool: tool, Summary: summary, WorkbenchFolder: "/w"})
+			if want == "" {
+				assert.NotEqual(t, LimitStandingGrant, got, "%s %s", tool, p)
+				continue
+			}
+			assert.Equal(t, want, got, "%s %s", tool, p)
+		}
+		read, _ := ParkedBy(PermissionAsk{Tool: "Read", Summary: `{"file_path":"` + p + `"}`, WorkbenchFolder: "/w"})
+		assert.NotEqual(t, LimitStandingGrant, read, "reading %s", p)
+	}
 }
 
 func TestParkedBy(t *testing.T) {
