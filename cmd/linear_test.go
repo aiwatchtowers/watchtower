@@ -367,7 +367,7 @@ func TestRunLinearRemove_WaitsForTokenLock(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	cmd, _, _ := newLinearCmd(ctx)
-	require.ErrorContains(t, runLinearRemove(cmd, []string{strconv.FormatInt(id, 10)}), "deleting token")
+	require.ErrorContains(t, runLinearRemove(cmd, []string{strconv.FormatInt(id, 10)}), "its sign-in is in use")
 	assert.True(t, secretstoretest.Has(t, store))
 	acct, err := database.GetLinearAccount(id)
 	require.NoError(t, err)

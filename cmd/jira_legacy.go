@@ -79,12 +79,13 @@ func ensureLegacyJiraAccount(cfg *config.Config, database *db.DB, logger *log.Lo
 		return acctID, fmt.Errorf("moving legacy jira token: %w", err)
 	}
 	if has {
-		if deleted, err := legacyFile(legacyPath).DeleteIfMoved(store.Item); err != nil {
+		legacy := legacyFile(legacyPath)
+		if err := legacy.DeleteIfMoved(store.Item); err != nil {
 			logger.Printf("jira: account %d: comparing legacy jira_token.json: %v", acctID, err)
-		} else if deleted {
-			return acctID, nil
 		}
-		logger.Printf("jira: account %d already has a token; leaving legacy jira_token.json in place", acctID)
+		if left, err := legacy.Exists(); err != nil || left {
+			logger.Printf("jira: account %d already has a token; leaving legacy jira_token.json in place", acctID)
+		}
 		return acctID, nil
 	}
 	if err := moveLegacyJiraToken(database, store, acctID, legacyPath, logger); err != nil {

@@ -445,26 +445,36 @@ func runConnectionsRemove(cmd *cobra.Command, args []string) error {
 	}
 	defer database.Close()
 
-	store := externalmcp.NewSecretStore(cfg.WorkspaceDir(), id)
-	// Best-effort revocation, before the secret (and the refresh token it
-	// carries) is deleted: a failure here must never block the removal —
-	// the connection is going away either way.
-	if secret, loadErr := store.Load(); loadErr == nil && secret != nil &&
-		secret.OAuth != nil && secret.OAuth.RevocationEndpoint != "" {
-		if err := mcpoauth.Revoke(cmd.Context(), secret.OAuth.RevocationEndpoint,
-			secret.OAuth.ClientID, secret.OAuth.ClientSecret, secret.OAuth.RefreshToken); err != nil {
-			fmt.Fprintf(cmd.ErrOrStderr(), "warning: token revocation failed: %v\n", err)
-		}
+	if err := removeConnection(cmd.Context(), cfg.WorkspaceDir(), database, id, cmd.ErrOrStderr()); err != nil {
+		return err
 	}
+	fmt.Fprintf(cmd.OutOrStdout(), "Removed connection %d.\n", id)
+	return nil
+}
 
-	if err := database.RemoveExternalConnection(id); err != nil {
+// removeConnection revokes connection id's grant (best effort: a failure is a
+// warning and never blocks the removal), deletes its secret, then its row, all
+// under the secret's lock.
+func removeConnection(ctx context.Context, workspaceDir string, database *db.DB, id int64, warnOut io.Writer) error {
+	store := externalmcp.NewSecretStore(workspaceDir, id)
+	err := removeSignIn(ctx, store.Lock, func() error {
+		secret, loadErr := store.Load()
+		if loadErr != nil {
+			fmt.Fprintf(warnOut, "warning: token revocation failed: %v\n", loadErr)
+		} else if secret != nil && secret.OAuth != nil && secret.OAuth.RevocationEndpoint != "" {
+			if err := mcpoauth.Revoke(ctx, secret.OAuth.RevocationEndpoint,
+				secret.OAuth.ClientID, secret.OAuth.ClientSecret, secret.OAuth.RefreshToken); err != nil {
+				fmt.Fprintf(warnOut, "warning: token revocation failed: %v\n", err)
+			}
+		}
+		if err := store.Delete(); err != nil {
+			return fmt.Errorf("deleting its sign-in: %w", err)
+		}
+		return database.RemoveExternalConnection(id)
+	})
+	if err != nil {
 		return fmt.Errorf("removing connection: %w", err)
 	}
-	if err := store.Delete(); err != nil {
-		fmt.Fprintf(cmd.ErrOrStderr(), "warning: failed to delete secret file for connection %d: %v\n", id, err)
-	}
-
-	fmt.Fprintf(cmd.OutOrStdout(), "Removed connection %d.\n", id)
 	return nil
 }
 
@@ -506,9 +516,9 @@ func runConnectionsOAuth(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("connection %d: %w — remove it and add it again under another name", id, errReservedName)
 	}
 
-	store := externalmcp.NewSecretStore(cfg.WorkspaceDir(), id)
-	secret, err := loadOrInitSecret(store)
-	if err != nil {
+	// Before the consent: with a secret that cannot be read, the grant could
+	// not be saved.
+	if _, err := loadOrInitSecret(externalmcp.NewSecretStore(cfg.WorkspaceDir(), id)); err != nil {
 		return err
 	}
 
@@ -526,19 +536,8 @@ func runConnectionsOAuth(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("oauth sign-in: %w", err)
 	}
 
-	// Under the secret's lock, so a chat launch mid-refresh of the old grant
-	// cannot write it back over this new one (see applyOAuthCredentials).
-	lockCtx, cancel := context.WithTimeout(cmd.Context(), oauthLockWait)
-	defer cancel()
-	unlock, err := store.Lock(lockCtx)
-	if err != nil {
-		return fmt.Errorf("saving the new sign-in (run it again): %w", err)
-	}
-	secret.OAuth = grant
-	err = store.Save(secret)
-	unlock()
-	if err != nil {
-		return fmt.Errorf("saving secret: %w", err)
+	if err := saveConnectionGrant(cmd.Context(), database, cfg.WorkspaceDir(), id, grant); err != nil {
+		return err
 	}
 	if err := database.SetExternalConnectionEnabled(id, true); err != nil {
 		return fmt.Errorf("enabling connection: %w", err)

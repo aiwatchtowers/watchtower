@@ -330,17 +330,11 @@ func loadSlackToken(ctx context.Context, cfg *config.Config, database *db.DB, id
 	return slackauth.LoadFresh(ctx, cfg.WorkspaceDir(), database, id, slackTokenRefresher(), time.Now)
 }
 
-// slackTokenLockWait bounds the wait for an account's token lock held by
-// another process (a refresh), as the Linear and Jira helpers do.
-const slackTokenLockWait = time.Minute
-
 // withSlackTokenLock runs fn under the account's cross-process token lock
 // (TokenStore.Lock): every write or delete of an account's saved token does, so
 // it never interleaves with a refresh (slackauth.LoadFresh).
 func withSlackTokenLock(ctx context.Context, store *watchtowerslack.TokenStore, fn func() error) error {
-	lockCtx, cancel := context.WithTimeout(ctx, slackTokenLockWait)
-	defer cancel()
-	unlock, err := store.Lock(lockCtx)
+	unlock, err := lockSignIn(ctx, store.Lock)
 	if err != nil {
 		return err
 	}
@@ -847,15 +841,15 @@ func slackRemovedDataDeletion() string {
 	return fmt.Sprintf("With account data deletion on, it is deleted %d hours after Watchtower's next pass.", hours)
 }
 
-// removeSlackAccount disconnects account id: cancels the account's
-// scheduled purge rows when it was not removed yet (a lease row scheduled
-// while it was live would keep its old due date and cut the notice; the
-// next pass schedules a fresh one; a retry keeps the removed account's row),
-// then, under the account's token lock, revokes its OAuth token at Slack
-// (auth.revoke; a failure prints slackRevokeWarning to warnOut, logs the
-// cause to logOut and never stops the remove, A25) and deletes its
-// saved OAuth token, and marks the row
-// removed/disabled so it stops syncing. Deliberately non-destructive — the
+// removeSlackAccount disconnects account id, all under its token lock: revokes
+// its OAuth token at Slack (auth.revoke; a failure prints slackRevokeWarning
+// to warnOut, logs the cause to logOut and never stops the remove, A25),
+// deletes the saved token, cancels the account's scheduled purge rows when it
+// was not removed yet (a lease row scheduled while it was live would keep its
+// old due date and cut the notice; the next pass schedules a fresh one; a
+// retry keeps the removed account's row), and marks the row removed/disabled
+// so it stops syncing. A token that cannot be deleted, or a lock that is not
+// free in time, is an error and the account stays. Deliberately non-destructive — the
 // account's synced messages/channels/digests/tracks/situations/memory are
 // kept (SetSlackAccountRemoved, NOT a cascade delete), per the plan's v1
 // decision.
@@ -866,14 +860,6 @@ func removeSlackAccount(ctx context.Context, cfg *config.Config, database *db.DB
 	}
 	if ctx == nil {
 		ctx = context.Background()
-	}
-	// Only the live → removed transition cancels: a retry on a removed
-	// account keeps its zero-lease row and due date, or repeated removes
-	// would postpone the deletion forever.
-	if acct.Status != "removed" {
-		if _, err := database.CancelScheduledAccountPurges("slack", id); err != nil {
-			return err
-		}
 	}
 	// The load, the revoke and the delete are one section under the
 	// account's token lock: a refresh in another process can neither rotate
@@ -903,17 +889,34 @@ func removeSlackAccount(ctx context.Context, cfg *config.Config, database *db.DB
 				fmt.Fprintln(warnOut, slackRevokeWarning)
 			}
 		}
-		blankMovedSlackConfigToken(cfg, store, logger)
-		if err := store.Delete(); err != nil {
-			return fmt.Errorf("deleting token file: %w", err)
+		// The token from before there were accounts would become this
+		// account's again (ensureLegacySlackAccount seeds the first row).
+		accounts, err := database.ListSlackAccounts()
+		if err != nil {
+			return err
 		}
-		return nil
+		if len(accounts) > 0 && accounts[0].ID == id {
+			if err := clearSlackConfigToken(cfg, ""); err != nil {
+				return fmt.Errorf("clearing the old token in config.yaml: %w", err)
+			}
+		}
+		if err := store.Delete(); err != nil {
+			return fmt.Errorf("deleting the sign-in: %w", err)
+		}
+		// Only the live → removed transition cancels: a retry on a removed
+		// account keeps its zero-lease row and due date, or repeated removes
+		// would postpone the deletion forever.
+		if acct.Status != "removed" {
+			if _, err := database.CancelScheduledAccountPurges("slack", id); err != nil {
+				return err
+			}
+		}
+		return database.SetSlackAccountRemoved(id)
 	})
 	if err != nil {
-		// The lock wait (another process's refresh) or the delete above.
 		return fmt.Errorf("removing the token of slack account %d: %w", id, err)
 	}
-	return database.SetSlackAccountRemoved(id)
+	return nil
 }
 
 // resolveSlackAccountOneForLogin resolves the legacy "account #1" — the single

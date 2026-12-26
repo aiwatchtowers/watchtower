@@ -94,17 +94,32 @@ func ensureLegacyGoogleAccount(ctx context.Context, cfg *config.Config, database
 				return id, err
 			}
 		} else {
-			// The rest of a move that was stopped after the save.
-			for _, f := range []legacyFile{calFile, gmFile} {
-				if _, err := f.DeleteIfMoved(accountStore.Item); err != nil {
-					logger.Printf("google: account %d: comparing its legacy token file: %v", id, err)
-				}
+			if err := finishLegacyGoogleMove(accountStore, calFile, gmFile); err != nil {
+				logger.Printf("google: account %d: its old sign-in was not cleaned up: %v", id, err)
 			}
 		}
 	}
 
 	fillLegacyAccountEmail(ctx, cfg, database, id, logger)
 	return id, nil
+}
+
+// finishLegacyGoogleMove deletes what a move that was stopped after its save
+// left. The calendar's file goes last: while it holds the account's grant, the
+// next start knows the move is unfinished and deletes Gmail's too, whatever
+// grant that one holds, as an uninterrupted move does.
+func finishLegacyGoogleMove(accountStore *calendar.TokenStore, calFile, gmFile legacyFile) error {
+	cal, err := calFile.moved(accountStore.Item)
+	if err != nil {
+		return err
+	}
+	if cal == nil {
+		return gmFile.DeleteIfMoved(accountStore.Item)
+	}
+	if err := gmFile.Delete(); err != nil {
+		return err
+	}
+	return cal.delete()
 }
 
 // googleAccountEmailFetcher resolves accountID's email via the Gmail profile

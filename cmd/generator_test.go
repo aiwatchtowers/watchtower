@@ -272,7 +272,9 @@ func TestLoadExternalMCPServers_OAuth_SaveFailureSkipsConnection(t *testing.T) {
 	id, _ := setupOAuthConnection(t, database, cfg, server.URL, now.Add(30*time.Second))
 	require.NoError(t, database.SetExternalConnectionStatus(id, "revoked", "stale"))
 
-	secretstoretest.InstallFailing(t).PutErr = errors.New("the disk is full")
+	// The check ahead of the refresh passes; the save after it, and its retry, fail.
+	full := errors.New("the disk is full")
+	secretstoretest.InstallFailing(t).Saves = []error{full, full}
 
 	originalNow := externalMCPNow
 	externalMCPNow = func() time.Time { return now }
@@ -519,7 +521,9 @@ func TestLoadExternalMCPServers_OAuth_SaveFailureFromOKRecordsRevoked(t *testing
 	server, _ := newFakeTokenServer(t, false)
 	now := time.Now()
 	id, _ := setupOAuthConnection(t, database, cfg, server.URL, now.Add(30*time.Second))
-	secretstoretest.InstallFailing(t).PutErr = errors.New("the disk is full")
+	// The check ahead of the refresh passes; the save after it, and its retry, fail.
+	full := errors.New("the disk is full")
+	secretstoretest.InstallFailing(t).Saves = []error{full, full}
 
 	originalNow := externalMCPNow
 	externalMCPNow = func() time.Time { return now }

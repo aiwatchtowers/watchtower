@@ -311,7 +311,7 @@ func interruptedMoves() map[string]func(t *testing.T) interruptedMove {
 					_, err := ensureLegacyJiraAccount(cfg, database, quietTestLogger())
 					return err
 				},
-				remove: func() error { return removeJiraAccount(cfg, database, id) },
+				remove: func() error { return removeJiraAccount(ctx, cfg, database, id) },
 				path:   path, item: store.Item, other: otherGrant,
 			}
 		},

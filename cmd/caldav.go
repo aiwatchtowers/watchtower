@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"strconv"
@@ -212,6 +213,17 @@ func runCalDAVAddICS(cmd *cobra.Command, _ []string) error {
 	return nil
 }
 
+// removeCalendarAccount deletes calendar account id: its sign-in, then its row.
+func removeCalendarAccount(ctx context.Context, workspaceDir string, database *db.DB, id int64) error {
+	store := caldav.NewCredentialStore(workspaceDir, id)
+	return removeSignIn(ctx, store.Lock, func() error {
+		if err := store.Delete(); err != nil {
+			return fmt.Errorf("deleting the account's calendar sign-in: %w", err)
+		}
+		return database.DeleteCalendarAccount(id)
+	})
+}
+
 func runCalDAVRemove(cmd *cobra.Command, args []string) error {
 	cfg, err := config.Load(flagConfig)
 	if err != nil {
@@ -235,11 +247,8 @@ func runCalDAVRemove(cmd *cobra.Command, args []string) error {
 	}
 	defer database.Close()
 
-	if err := database.DeleteCalendarAccount(id); err != nil {
+	if err := removeCalendarAccount(cmd.Context(), cfg.WorkspaceDir(), database, id); err != nil {
 		return fmt.Errorf("removing account: %w", err)
-	}
-	if err := caldav.NewCredentialStore(cfg.WorkspaceDir(), id).Delete(); err != nil {
-		fmt.Fprintf(cmd.ErrOrStderr(), "warning: failed to remove credentials file: %v\n", err)
 	}
 
 	fmt.Fprintf(cmd.OutOrStdout(), "Removed account %d.\n", id)

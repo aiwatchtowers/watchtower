@@ -347,7 +347,7 @@ func lockedLogin(ctx context.Context, lock func(context.Context) (func(), error)
 	err = recordLoginOK(database, source, accountID, checkedAt)
 	if errors.Is(err, errLoginDuringPurge) {
 		if dropErr := drop(); dropErr != nil {
-			err = errors.Join(err, fmt.Errorf("removing the sign-in files of %s account %d: %w", source, accountID, dropErr))
+			err = errors.Join(err, fmt.Errorf("removing the new sign-in of %s account %d: %w", source, accountID, dropErr))
 		}
 	}
 	if err == nil && afterOK != nil {

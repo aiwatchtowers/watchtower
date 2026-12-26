@@ -328,13 +328,25 @@ func (c *Client) getAccessToken(ctx context.Context) (string, error) {
 	if !token.IsExpired() {
 		return token.AccessToken, nil
 	}
-	newToken, err := c.refresh(ctx, token.RefreshToken)
+	return c.refreshAndSave(ctx, token)
+}
+
+// refreshAndSave spends old's one-use refresh token and saves what came for
+// it; the caller holds the lock. A store that cannot save is found first, so
+// the refresh token is not spent for nothing; a failed save is tried once more.
+func (c *Client) refreshAndSave(ctx context.Context, old *OAuthToken) (access string, err error) {
+	if err := c.tokenStore.CheckWritable(); err != nil {
+		return "", fmt.Errorf("the token is not refreshed, the new one could not be saved: %w", err)
+	}
+	newToken, err := c.refresh(ctx, old.RefreshToken)
 	if err != nil {
 		return "", err
 	}
-	carryOverUnreturnedFields(newToken, token)
+	carryOverUnreturnedFields(newToken, old)
 	if err := c.tokenStore.Save(newToken); err != nil {
-		return "", fmt.Errorf("saving refreshed token: %w", err)
+		if retryErr := c.tokenStore.Save(newToken); retryErr != nil {
+			return "", fmt.Errorf("saving refreshed token: %w", retryErr)
+		}
 	}
 	return newToken.AccessToken, nil
 }
@@ -370,15 +382,8 @@ func (c *Client) refreshIfCurrent(ctx context.Context, usedToken string) error {
 		return nil
 	}
 
-	newToken, err := c.refresh(ctx, token.RefreshToken)
-	if err != nil {
-		return err
-	}
-	carryOverUnreturnedFields(newToken, token)
-	if err := c.tokenStore.Save(newToken); err != nil {
-		return fmt.Errorf("saving refreshed token: %w", err)
-	}
-	return nil
+	_, err = c.refreshAndSave(ctx, token)
+	return err
 }
 
 // lockTokenStore takes the token store's cross-process lock.

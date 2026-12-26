@@ -1072,27 +1072,35 @@ func runJiraLogin(cmd *cobra.Command, _ []string) error {
 
 // removeJiraAccount soft-removes an account: saved token deleted, row marked
 // removed. Synced data is deliberately kept (non-destructive, the Slack
-// precedent — NOT Google's cascade).
-func removeJiraAccount(cfg *config.Config, database *db.DB, accountID int64) error {
+// precedent — NOT Google's cascade). All of it is under the account's lock,
+// and what cannot be deleted is an error: the account stays.
+func removeJiraAccount(ctx context.Context, cfg *config.Config, database *db.DB, accountID int64) error {
 	if _, err := database.GetJiraAccount(accountID); err != nil {
 		return err
 	}
 	store := jira.NewTokenStore(cfg.WorkspaceDir(), accountID)
-	// Before the token goes: a leftover legacy file of the same grant would
-	// sign the account in again. One that cannot be compared now stays, and
-	// never keeps the account connected.
-	if _, err := legacyFile(filepath.Join(cfg.WorkspaceDir(), "jira_token.json")).DeleteIfMoved(store.Item); err != nil {
-		log.Printf("jira: account %d: the legacy jira_token.json was not checked: %v", accountID, err)
-	}
-	if err := store.Delete(); err != nil {
-		return fmt.Errorf("deleting token: %w", err)
-	}
-	// The company client's secret goes with the token; a re-login of a tied
-	// account writes it again.
-	if err := oauthclient.NewStore(cfg.WorkspaceDir(), jiraClientVendor, accountID).Delete(); err != nil {
-		return fmt.Errorf("deleting the account's Atlassian client: %w", err)
-	}
-	return database.SetJiraAccountRemoved(accountID)
+	return removeSignIn(ctx, store.Lock, func() error {
+		// The sign-in from before there were accounts would become this
+		// account's again (ensureLegacyJiraAccount seeds the first row).
+		accounts, err := database.ListJiraAccounts()
+		if err != nil {
+			return err
+		}
+		if len(accounts) > 0 && accounts[0].ID == accountID {
+			if err := legacyFile(filepath.Join(cfg.WorkspaceDir(), "jira_token.json")).Delete(); err != nil {
+				return fmt.Errorf("deleting the old Jira sign-in: %w", err)
+			}
+		}
+		if err := store.Delete(); err != nil {
+			return fmt.Errorf("deleting token: %w", err)
+		}
+		// The company client's secret goes with the token; a re-login of a
+		// tied account writes it again.
+		if err := oauthclient.NewStore(cfg.WorkspaceDir(), jiraClientVendor, accountID).Delete(); err != nil {
+			return fmt.Errorf("deleting the account's Atlassian client: %w", err)
+		}
+		return database.SetJiraAccountRemoved(accountID)
+	})
 }
 
 func runJiraLogout(cmd *cobra.Command, _ []string) error {
@@ -1113,7 +1121,7 @@ func runJiraLogout(cmd *cobra.Command, _ []string) error {
 		fmt.Fprintln(cmd.OutOrStdout(), "No Jira site connected.")
 		return nil
 	}
-	if err := removeJiraAccount(cfg, database, accounts[0].ID); err != nil {
+	if err := removeJiraAccount(cmd.Context(), cfg, database, accounts[0].ID); err != nil {
 		return err
 	}
 	fmt.Fprintln(cmd.OutOrStdout(), "Jira Cloud disconnected. Token removed; synced data kept.")
@@ -1204,7 +1212,7 @@ func runJiraRemove(cmd *cobra.Command, args []string) error {
 		return err
 	}
 	defer database.Close()
-	if err := removeJiraAccount(cfg, database, id); err != nil {
+	if err := removeJiraAccount(cmd.Context(), cfg, database, id); err != nil {
 		return err
 	}
 	fmt.Fprintf(cmd.OutOrStdout(), "Jira account %d removed. Token deleted; synced data kept.\n", id)

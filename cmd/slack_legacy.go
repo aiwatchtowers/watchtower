@@ -2,8 +2,11 @@ package cmd
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"io/fs"
 	"log"
+	"os"
 
 	"watchtower/internal/config"
 	"watchtower/internal/db"
@@ -78,10 +81,14 @@ func ensureLegacySlackAccount(ctx context.Context, cfg *config.Config, database 
 	identity, resolveErr := resolveSlackIdentity(ctx, legacyToken)
 
 	// Under the account's token lock (review #1426); another process that
-	// migrated the token meanwhile wins, and this one leaves it alone.
+	// migrated the token meanwhile wins, and this one leaves it alone. So
+	// does a removal: the token it cleared does not come back.
 	migrated := false
 	err = withSlackTokenLock(ctx, store, func() error {
 		if has, err := store.Exists(); err != nil || has {
+			return err
+		}
+		if gone, err := slackConfigTokenGone(cfg, legacyToken); err != nil || gone {
 			return err
 		}
 		migrated = true
@@ -112,7 +119,7 @@ func ensureLegacySlackAccount(ctx context.Context, cfg *config.Config, database 
 		logger.Printf("slack: account %d: failed to resolve team info (will retry): %v", id, resolveErr)
 	}
 
-	blankLegacySlackConfigToken(cfg, logger)
+	blankSlackConfigToken(cfg, legacyToken, logger)
 	return id, nil
 }
 
@@ -128,7 +135,8 @@ func legacySlackConfigToken(cfg *config.Config) string {
 
 // blankMovedSlackConfigToken clears the config token when store already holds
 // it: a move that was stopped after the save left it, and it would sign the
-// account in again after a removal. Any other token stays.
+// account in again after a removal. Any other token stays, one written since
+// cfg was read too.
 func blankMovedSlackConfigToken(cfg *config.Config, store *watchtowerslack.TokenStore, logger *log.Logger) {
 	legacy := legacySlackConfigToken(cfg)
 	if legacy == "" {
@@ -140,45 +148,70 @@ func blankMovedSlackConfigToken(cfg *config.Config, store *watchtowerslack.Token
 		return
 	}
 	if token != nil && token.AccessToken == legacy {
-		blankLegacySlackConfigToken(cfg, logger)
+		blankSlackConfigToken(cfg, legacy, logger)
 	}
 }
 
-// blankLegacySlackConfigToken clears the now-migrated config token so the
-// token lives only in the sign-in store going forward. Best-effort: old
-// configs may be read-only, so a failure is logged, never fatal.
+// blankLegacySlackConfigToken clears the config token, whatever it is.
+// Best-effort: old configs may be read-only, so a failure is logged, never
+// fatal.
 func blankLegacySlackConfigToken(cfg *config.Config, logger *log.Logger) {
+	blankSlackConfigToken(cfg, "", logger)
+}
+
+func blankSlackConfigToken(cfg *config.Config, onlyIf string, logger *log.Logger) {
+	if err := clearSlackConfigToken(cfg, onlyIf); err != nil {
+		logger.Printf("slack: failed to blank legacy config token: %v", err)
+	}
+}
+
+// readSlackConfigToken returns the active workspace's Slack token as the
+// config file has it now, with the config it was read into and the token's
+// key. Without a file the config is nil.
+func readSlackConfigToken(cfg *config.Config) (token string, v *viper.Viper, key string, err error) {
 	if flagConfig == "" {
-		return
+		return "", nil, "", nil
 	}
-	key := "workspaces." + cfg.ActiveWorkspace + ".slack_token"
+	if _, err := os.Stat(flagConfig); errors.Is(err, fs.ErrNotExist) {
+		return "", nil, "", nil
+	}
+	v = viper.New()
+	v.SetConfigFile(flagConfig)
+	v.SetConfigType("yaml")
+	if err := v.ReadInConfig(); err != nil {
+		return "", nil, "", fmt.Errorf("reading config: %w", err)
+	}
+	key = "workspaces." + cfg.ActiveWorkspace + ".slack_token"
+	return v.GetString(key), v, key, nil
+}
+
+// clearSlackConfigToken clears the token in the config file: any token, or
+// only onlyIf when that is not empty.
+func clearSlackConfigToken(cfg *config.Config, onlyIf string) error {
+	keep := func(token string) bool { return token == "" || (onlyIf != "" && token != onlyIf) }
 	// Checked once without the lock, so a config with nothing to blank (the
-	// usual case, a read-only config dir included) takes no lock and logs
-	// nothing; checked again inside it before the write.
-	pre := viper.New()
-	pre.SetConfigFile(flagConfig)
-	pre.SetConfigType("yaml")
-	if err := pre.ReadInConfig(); err != nil {
-		logger.Printf("slack: failed to read config to blank legacy token: %v", err)
-		return
+	// usual case, a read-only config dir included) takes no lock; checked
+	// again inside it before the write.
+	if token, _, _, err := readSlackConfigToken(cfg); err != nil || keep(token) {
+		return err
 	}
-	if pre.GetString(key) == "" {
-		return
-	}
-	err := config.WithWriteLock(flagConfig, func(lk *config.WriteLock) error {
-		v := viper.New()
-		v.SetConfigFile(flagConfig)
-		v.SetConfigType("yaml")
-		if err := v.ReadInConfig(); err != nil {
-			return fmt.Errorf("re-reading config: %w", err)
-		}
-		if v.GetString(key) == "" {
-			return nil
+	return config.WithWriteLock(flagConfig, func(lk *config.WriteLock) error {
+		token, v, key, err := readSlackConfigToken(cfg)
+		if err != nil || keep(token) {
+			return err
 		}
 		v.Set(key, "")
 		return writeConfigAtomic(lk, v, flagConfig)
 	})
-	if err != nil {
-		logger.Printf("slack: failed to blank legacy config token: %v", err)
+}
+
+// slackConfigTokenGone reports whether the config file no longer has token: a
+// removal cleared it after cfg was read. Without a file nothing was cleared, and
+// a token from the environment never was in it.
+func slackConfigTokenGone(cfg *config.Config, token string) (bool, error) {
+	if token == os.Getenv("WATCHTOWER_SLACK_TOKEN") {
+		return false, nil
 	}
+	now, v, _, err := readSlackConfigToken(cfg)
+	return v != nil && now != token, err
 }

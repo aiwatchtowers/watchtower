@@ -53,7 +53,7 @@ func TestRemoveGoogleAccount_RevokesGrantWhenTokenPresent(t *testing.T) {
 
 	assert.Equal(t, 1, callCount, "revoke endpoint must be called exactly once")
 	assert.Equal(t, "rt-123", gotToken)
-	assert.Contains(t, removed, "token file")
+	assert.Contains(t, removed, "sign-in")
 
 	_, getErr := database.GetGoogleAccount(id)
 	assert.Error(t, getErr, "account row must be gone")
@@ -109,7 +109,7 @@ func TestRemoveGoogleAccount_RevokeFailureStillRemovesAccount(t *testing.T) {
 	var warnOut bytes.Buffer
 	removed, err := removeGoogleAccount(context.Background(), cfg, database, id, &warnOut)
 	require.NoError(t, err, "a revoke failure must not fail the removal")
-	assert.Contains(t, removed, "token file")
+	assert.Contains(t, removed, "sign-in")
 	assert.Contains(t, warnOut.String(), "could not revoke")
 
 	_, getErr := database.GetGoogleAccount(id)

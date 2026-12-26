@@ -23,7 +23,6 @@ import (
 	"watchtower/internal/externalmcp"
 	"watchtower/internal/hub"
 	"watchtower/internal/hub/transport"
-	"watchtower/internal/mcpoauth"
 )
 
 // `watchtower aoh unlink` (AOH Task 35, spec §6.5): the command records the
@@ -465,23 +464,13 @@ func aohAccountIDs(ctx context.Context, d *sql.DB) (map[string]int64, error) {
 	return ids, rows.Err()
 }
 
-// aohRemoveConnection revokes and removes an http MCP connection: the
-// revocation is best-effort (logged), the secret goes before the row.
+// aohRemoveConnection revokes and removes an http MCP connection
+// (removeConnection), or changes nothing while its secret cannot be read.
 func aohRemoveConnection(ctx context.Context, cfg *config.Config, database *db.DB, id int64, w io.Writer) error {
-	store := externalmcp.NewSecretStore(cfg.WorkspaceDir(), id)
-	if secret, err := store.Load(); err == nil && secret != nil && secret.OAuth != nil && secret.OAuth.RevocationEndpoint != "" {
-		if err := mcpoauth.Revoke(ctx, secret.OAuth.RevocationEndpoint,
-			secret.OAuth.ClientID, secret.OAuth.ClientSecret, secret.OAuth.RefreshToken); err != nil {
-			_, _ = fmt.Fprintf(w, "warning: revoking an MCP connection's grant failed: %v\n", err)
-		}
+	if err := signInReadable(externalmcp.NewSecretStore(cfg.WorkspaceDir(), id).Item); err != nil {
+		return err
 	}
-	if err := store.Delete(); err != nil {
-		return fmt.Errorf("deleting an MCP connection's secret: %w", err)
-	}
-	if err := database.RemoveExternalConnection(id); err != nil {
-		return fmt.Errorf("removing an MCP connection: %w", err)
-	}
-	return nil
+	return removeConnection(ctx, cfg.WorkspaceDir(), database, id, w)
 }
 
 // sweepRemoved finishes removed links about once a minute until ctx ends
