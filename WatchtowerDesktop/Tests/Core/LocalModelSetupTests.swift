@@ -791,6 +791,7 @@ final class LocalModelSetupTests: XCTestCase {
         let cases: [(String, LocalModelSetup.Step)] = [
             ("on_battery", .testFailed(.onBattery, "text")), ("context_too_small", .testFailed(.contextTooSmall, "text")),
             ("busy", .testFailed(.busy, "text")), ("server_down", .testFailed(.other, "text")), ("", .testFailed(.other, "text")),
+            ("lock_file", .testFailed(.lockFile, "text")), ("model_not_loaded", .testFailed(.other, "text")),
             ("policy", .forbidden), ("settings_unread", .settingsUnread("text"))
         ]
         for (reason, step) in cases {

@@ -40,13 +40,14 @@ package final class LocalModelSetup {
         case ready
     }
 
-    /// Why a test failed, as far as the screens differ. `busy`: the model was
-    /// not asked, so it is not to blame.
+    /// Why a test failed, as far as the screens differ. `busy` and
+    /// `lockFile`: the model was not asked, so it is not to blame.
     package enum TestReason: String, Sendable {
         case onBattery = "on_battery"
         case contextTooSmall = "context_too_small"
         case timedOut = "timed_out"
         case busy
+        case lockFile = "lock_file"
         case other
     }
 

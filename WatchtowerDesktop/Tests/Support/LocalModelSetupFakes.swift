@@ -101,7 +101,7 @@ package final class LocalModelSetupStage {
         case notFound, notRunning, didNotStart, otherComputer, otherProgram, serverSlow, serverInvalid, forbidden
         case choose, oneFits, tooLittleMemory, littleDisk, installed, updateOllama
         case downloading, stopped, offline, failed, testing, timedOut, onBattery, contextTooSmall, testFailed, saveFailed, ready
-        case first, settingsUnread, busy, cancelFailed
+        case first, settingsUnread, busy, lockFile, cancelFailed
         case opening, failedOwnWords, longMessage, sizeUnknown, checkingAgain, cancelling, serverNotSaved
         case lastMinute, saving, saveFailedNoReason, scrollingMessage
     }
@@ -209,7 +209,8 @@ package final class LocalModelSetupStage {
         case .downloading, .sizeUnknown, .lastMinute, .cancelling, .cancelFailed, .stopped, .offline, .failed, .failedOwnWords, .longMessage,
              .scrollingMessage:
             await reachDownload(state)
-        case .testing, .timedOut, .onBattery, .contextTooSmall, .busy, .testFailed, .saving, .saveFailed, .saveFailedNoReason, .ready:
+        case .testing, .timedOut, .onBattery, .contextTooSmall, .busy, .lockFile, .testFailed, .saving, .saveFailed, .saveFailedNoReason,
+             .ready:
             await reachTest(state)
         }
     }
@@ -294,6 +295,7 @@ package final class LocalModelSetupStage {
         case .onBattery: refuse("on_battery", "Waiting for power")
         case .contextTooSmall: refuse("context_too_small", "Local model's context is too small")
         case .busy: refuse("busy", "Local model is busy")
+        case .lockFile: refuse("lock_file", "Watchtower can't open the local model's lock file")
         case .testFailed: refuse("server_down", "Local server isn't running")
         case .saveFailed: cli.fail("set", stderr: "Error: \(Self.changed)")
         case .saveFailedNoReason: cli.fail("set", stderr: "Error: Couldn't save this setting.")
