@@ -11,7 +11,8 @@ import (
 )
 
 // What Watchtower asks of a client reaches agy's; what agy cannot do (an
-// external server, a read folder, a turn cap) is in no client.
+// external server, a read folder) is in no client. Only an agent() call has a
+// turn cap.
 func TestAgyClients(t *testing.T) {
 	cfg := &config.Config{}
 	cfg.AI.Provider = "agy"
@@ -25,6 +26,7 @@ func TestAgyClients(t *testing.T) {
 	assert.True(t, c.toolEvents)
 	assert.True(t, c.noServers)
 	assert.Equal(t, "x.db", c.dbPath)
+	assert.Zero(t, c.maxTurns)
 	assert.False(t, c.keep, "only the chat's turn backend keeps a process")
 }
 
@@ -34,11 +36,12 @@ func TestAgyAgentClient(t *testing.T) {
 	cfg := &config.Config{}
 	cfg.AI.Provider = "agy"
 	cfg.AI.Models.Strong = "strong-one"
-	p, cleanup, err := module{}.NewAgentClient(llmclient.Options{Config: cfg, DBPath: "x.db"})
+	p, cleanup, err := module{}.NewAgentClient(llmclient.Options{Config: cfg, DBPath: "x.db", MaxTurns: 12})
 	require.NoError(t, err)
 	c, ok := p.(*Client)
 	require.True(t, ok)
 	assert.Empty(t, c.model)
+	assert.Equal(t, 12, c.maxTurns)
 	cleanup()
 	assert.True(t, c.shut)
 }

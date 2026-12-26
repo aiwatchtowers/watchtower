@@ -45,9 +45,9 @@ agy/stream read-folder unsupported
 agy/stream timeout-kill pass
 agy/stream tool-failed pass
 agy/stream tool-ok pass
-agy/stream turn-cap-parallel unsupported
-agy/stream turn-cap-sequential unsupported
-agy/stream turn-cap-text unsupported
+agy/stream turn-cap-parallel pass
+agy/stream turn-cap-sequential pass
+agy/stream turn-cap-text pass
 agy/stream two-messages pass
 agy/stream usage-cache pass
 claude/batch fail-auth pass

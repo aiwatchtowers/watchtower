@@ -30,6 +30,7 @@ type Client struct {
 	noServers  bool
 	toolEvents bool
 	keep       bool
+	maxTurns   int
 
 	mu     sync.Mutex
 	images []string
@@ -70,6 +71,10 @@ func (c *Client) SetChildEnv(env []string) { c.childEnv = slices.Clone(env) }
 
 // EmitToolEvents switches Query to the protocol-v2 chat events.
 func (c *Client) EmitToolEvents() { c.toolEvents = true }
+
+// SetMaxTurns stops a call that needs more model turns, with a budget failure;
+// 0 = no limit. Each call is counted from its start.
+func (c *Client) SetMaxTurns(n int) { c.maxTurns = n }
 
 // KeepSession keeps one process and one session between the turns: a Query
 // with the session id of the last one goes on in it. Any other id, a lost
@@ -145,7 +150,7 @@ func (c *Client) request(system, user string) turnRequest {
 	images, replay := c.takeNext()
 	r := turnRequest{
 		env: c.env, base: c.childEnv, model: c.model, system: system, user: user,
-		replay: replay, images: images, chat: true,
+		replay: replay, images: images, chat: true, maxTurns: c.maxTurns,
 	}
 	if c.dbPath != "" && !c.noServers {
 		r.mcp = []acpkit.MCPServer{c.watchtowerServer()}

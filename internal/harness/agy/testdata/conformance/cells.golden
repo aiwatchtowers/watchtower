@@ -45,9 +45,9 @@ agy/stream read-folder unsupported
 agy/stream timeout-kill pass
 agy/stream tool-failed pass
 agy/stream tool-ok pass
-agy/stream turn-cap-parallel unsupported
-agy/stream turn-cap-sequential unsupported
-agy/stream turn-cap-text unsupported
+agy/stream turn-cap-parallel pass
+agy/stream turn-cap-sequential pass
+agy/stream turn-cap-text pass
 agy/stream two-messages pass
 agy/stream usage-cache pass
 # Cells: pass, or unsupported with the module's reason.
@@ -98,9 +98,9 @@ llm/stream/read-folder unsupported: the read-folder client is not built, as read
 llm/stream/timeout-kill pass
 llm/stream/tool-failed pass
 llm/stream/tool-ok pass
-llm/stream/turn-cap-parallel unsupported: the module has no turn limit yet (no turn_cap capability)
-llm/stream/turn-cap-sequential unsupported: the module has no turn limit yet (no turn_cap capability)
-llm/stream/turn-cap-text unsupported: the module has no turn limit yet (no turn_cap capability)
+llm/stream/turn-cap-parallel pass
+llm/stream/turn-cap-sequential pass
+llm/stream/turn-cap-text pass
 llm/stream/two-messages pass
 llm/stream/usage-cache pass
 planusage/buckets pass

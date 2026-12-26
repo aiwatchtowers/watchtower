@@ -30,16 +30,6 @@ const (
 	listTool = "list_resources"
 )
 
-// allowedTools is acpkit.Spec.Tools: any other tool ends the run. A call
-// without our server has none. The kit gives it the name alone. The toolGuard
-// checks the input, but gets no step that comes between two turns: such a step
-// of one of these tools, for another server or file, does not end the run.
-func allowedTools(mounted bool) func(string) bool {
-	return func(name string) bool {
-		return mounted && (name == mcpTool || name == readTool || name == listTool)
-	}
-}
-
 // toolGuard bounds the tools of a chat: mcpTool and listTool to our own server,
 // and readTool to the descriptions of our own tools. Anything else ends the run:
 // the process group is killed and the turn fails, whatever it answered.
@@ -93,13 +83,33 @@ func (g *toolGuard) Decide(_ context.Context, r acpkit.PermissionRequest) (bool,
 	return false, nil
 }
 
+// allows is acpkit.Spec.Tools: any other tool ends the run. A call without our
+// server has none. The kit gives it the name alone. The other methods check the
+// input, but get no step that comes between two turns: such a step of one of
+// these tools, for another server or file, does not end the run.
+//
+// The kit kills the agent for a no, but its error does not say why when the
+// turn was cancelled already, so the guard keeps the reason.
+func (g *toolGuard) allows(name string) bool {
+	if g.mounted && (name == mcpTool || name == readTool || name == listTool) {
+		return true
+	}
+	g.fail("it used a tool of its own") // the kit logs the name
+	return false
+}
+
 func (g *toolGuard) refuse(why string) {
+	g.fail(why)
+	g.kill()
+}
+
+// fail keeps the first reason. It is of this file alone, no text of the agent.
+func (g *toolGuard) fail(why string) {
 	g.mu.Lock()
 	if g.failed == nil {
 		g.failed = failure(providers.Capability, logredact.Errorf("Antigravity CLI was stopped (%w): "+why, acpkit.ErrToolRefused))
 	}
 	g.mu.Unlock()
-	g.kill()
 }
 
 // err is why the turn fails whatever its answer; nil while all is well.

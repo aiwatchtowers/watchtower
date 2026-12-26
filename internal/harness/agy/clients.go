@@ -23,11 +23,11 @@ func (module) NewQuerier(o llmclient.Options) ai.Provider { return newClient(o) 
 // NewAgentClient implements llmclient.Builder: one process for the run's
 // single call, gone at the cleanup at the latest. The runner has resolved the
 // model for the step's tier, so an empty one is that tier's: agy's own
-// default, never the strong model of the config. agy has no turn cap, so
-// MaxTurns is left out; the run's time and token limits bound it (AUTO-08).
+// default, never the strong model of the config. MaxTurns is AUTO-08's cap.
 func (module) NewAgentClient(o llmclient.Options) (ai.Provider, func(), error) {
 	c := newClient(o)
 	c.model = o.Model
+	c.SetMaxTurns(o.MaxTurns)
 	return c, func() { _ = c.Close() }, nil
 }
 

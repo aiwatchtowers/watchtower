@@ -15,9 +15,8 @@ import (
 // LaunchPending.
 //
 // Its unsupported cells: no PDF, web search or read folder (agy's llm_caps),
-// no Quick Connections (the tool guard allows the watchtower server alone), no
-// turn cap yet (TurnCap "none"), and no Caps.Quota: no quota refusal has been
-// captured.
+// no Quick Connections (the tool guard allows the watchtower server alone), and
+// no Caps.Quota: no quota refusal has been captured.
 var agyAdapter = &Adapter{
 	Name:     "agy",
 	Provider: "agy",
@@ -25,11 +24,18 @@ var agyAdapter = &Adapter{
 	// refusal has been captured, so no plan numbers or reset time are known.
 	QuotaWithoutPlan: true,
 	Caps: Caps{Tools: "watchtower", ToolEvents: true, TextStream: "token", Usage: "split",
-		Images: true, ReadFolder: "none", TurnCap: "none", Interrupt: "in_turn", WarmSession: true, ChildProcess: true},
+		Images: true, ReadFolder: "none", TurnCap: "counted", Interrupt: "in_turn", WarmSession: true, ChildProcess: true},
 	Batch: func(*run) digest.Generator {
 		return agy.NewGenerator(fakeModel, fakeModel, agyConfig())
 	},
-	Stream: func(r *run) chat.Querier { return readFolderRefusal(r, agyClient(r)) },
+	Stream: func(r *run) chat.Querier {
+		c := agyClient(r)
+		if r.maxTurns > 0 {
+			c.SetMaxTurns(r.maxTurns)
+			r.capApplied = true
+		}
+		return readFolderRefusal(r, c)
+	},
 	Chat: func(r *run) chat.Backend {
 		return chat.NewTurnBackend(agyClient(r), r.chatDB(), r.conv, chat.WithSystemPrompt(sysPrompt))
 	},

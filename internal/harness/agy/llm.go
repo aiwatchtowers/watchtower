@@ -2,6 +2,7 @@ package agy
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -66,7 +67,16 @@ type turnRequest struct {
 	mcp     []acpkit.MCPServer // ours or none
 	chat    bool
 	workDir string // where the agent's empty folder goes; "" = the temp folder
+
+	maxTurns int // the model turns the call may have (turnMarker); 0 = no limit
 }
+
+// turnMarker reports whether a usage_update stands for a model response: agy
+// sends one with the turn's usage for each, behind its text and ahead of its
+// tools (capture acp_prompt_mcp_turn). The one ahead of the first response, and
+// that of a turn agy cannot run, have none. A version without turn usage is
+// counted by the stream (acpkit.TurnLimit).
+func turnMarker(update json.RawMessage) bool { return updateUsage(update) != nil }
 
 func (r turnRequest) baseEnv() []string {
 	if r.base == nil {
@@ -91,7 +101,7 @@ type agent struct {
 	guard   *toolGuard
 	consent []string    // the origin its process was started for
 	request turnRequest // what it was started with
-	broken  bool        // no turn of it can run (executorFailure)
+	broken  bool        // it gets no other turn: none can run (executorFailure), or its last one was stopped at the turn limit
 	release func()
 }
 
@@ -146,7 +156,7 @@ func open(ctx context.Context, r turnRequest) (_ *agent, err error) {
 	started := context.AfterFunc(ctx, kill)
 	a.conn, err = acpkit.Start(life, acpkit.Spec{
 		Argv: append([]string{bin, "acp"}, root.flags()...), Env: callEnv(ctx, base), Dir: dir,
-		MCPServers: r.mcp, Gate: a.guard, Tools: allowedTools(a.guard.mounted), Grace: agentGrace,
+		MCPServers: r.mcp, Gate: a.guard, Tools: a.guard.allows, Grace: agentGrace,
 	})
 	started()
 	if ctx.Err() != nil {
@@ -315,23 +325,52 @@ func (o *opening) failed() bool {
 // from each and is no answer; its row has no tokens, because agy counted none
 // and no model got the prompt as far as is known. A turn that failed in another
 // way behind the same words, a cancelled one say, is estimated as any.
+//
+// A turn past r.maxTurns is cancelled and fails, also when agy was done before
+// the cancel reached it. The last response's text may have been shown by then:
+// its marker comes behind it. A refusal of the guard stays the failure, also
+// one behind the limit. The agent gets no other turn, so nothing that the
+// stopped one still sends can reach one.
 func (a *agent) turn(ctx context.Context, r turnRequest, start time.Time, blocks []acpkit.ContentBlock, toolsAreAnAnswer bool, each func(ai.StreamChunk)) (string, turnResult, llmusage.Tokens, error) {
 	var got answer
+	limit, over := acpkit.TurnLimit{Max: r.maxTurns, Marker: turnMarker}, false
+	limited, stop := context.WithCancel(ctx)
+	defer stop()
 	show := func(c ai.StreamChunk) {
+		if over {
+			return
+		}
 		got.add(c)
 		each(c)
 	}
 	var first opening
-	chunks := make(chan ai.StreamChunk)
+	// Steps and chunks go to one goroutine in the order they came.
+	chunks, steps := make(chan ai.StreamChunk), make(chan acpkit.Step)
+	a.session.Watch = func(s acpkit.Step) {
+		select {
+		case steps <- s:
+		case <-limited.Done(): // nothing is counted any more
+		}
+	}
 	var reader sync.WaitGroup
 	reader.Go(func() {
-		for c := range chunks {
-			for _, c := range a.guard.pass(c) {
-				first.pass(c, show)
+		for {
+			select {
+			case s := <-steps:
+				if over = over || limit.Passed(s); over {
+					stop()
+				}
+			case c, ok := <-chunks:
+				if !ok {
+					return
+				}
+				for _, c := range a.guard.pass(c) { // past the limit too: it may refuse
+					first.pass(c, show)
+				}
 			}
 		}
 	})
-	res, err := a.prompt(ctx, blocks, chunks)
+	res, err := a.prompt(limited, blocks, chunks)
 	close(chunks)
 	reader.Wait()
 	if first.failed() && res.tokens == nil {
@@ -343,6 +382,10 @@ func (a *agent) turn(ctx context.Context, r turnRequest, start time.Time, blocks
 		}
 	} else {
 		first.release(show)
+	}
+	if over {
+		a.broken = true
+		err = failure(providers.Budget, fmt.Errorf("stopped after %d model turns", r.maxTurns))
 	}
 	if refused := a.guard.err(); refused != nil {
 		err = refused
