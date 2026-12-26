@@ -20,29 +20,35 @@ import (
 // serverName is the name of our MCP server in a session.
 const serverName = "watchtower"
 
-// agy's own tools that a chat with our server needs (capture
-// acp_prompt_mcp_turn): the first runs a tool of an MCP server, the second
-// reads that tool's description from a file agy wrote under its root.
+// agy's own tools that a chat with our server may use: the first runs a tool of
+// an MCP server, the second reads that tool's description from a file agy wrote
+// under its root (capture acp_agent_file_mcp_turn), and the third lists the
+// resources of a server, of which ours has none (acp_list_resources).
 const (
 	mcpTool  = "call_mcp_tool"
 	readTool = "read_file"
+	listTool = "list_resources"
 )
 
 // allowedTools is acpkit.Spec.Tools: any other tool ends the run. A call
 // without our server has none.
 func allowedTools(mounted bool) func(string) bool {
-	return func(name string) bool { return mounted && (name == mcpTool || name == readTool) }
+	return func(name string) bool {
+		return mounted && (name == mcpTool || name == readTool || name == listTool)
+	}
 }
 
-// toolGuard bounds the two tools of a chat: mcpTool to our own server, and
-// readTool to the descriptions of our own tools. Anything else ends the run:
+// toolGuard bounds the tools of a chat: mcpTool and listTool to our own server,
+// and readTool to the descriptions of our own tools. Anything else ends the run:
 // the process group is killed and the turn fails, whatever it answered.
 //
-// The kit's MustAsk cannot do this: agy reads the description unasked before
-// its first MCP call, so MustAsk would kill every chat that uses a tool. The
-// guard therefore looks at the tool steps too, and not only at the permission
-// requests. It is a second line for the reads: agy tells of one when it is
-// done.
+// The kit's MustAsk cannot do this: agy lists resources unasked, and reads
+// the description unasked when the ask rule does not hold, so MustAsk would kill
+// chats that use a tool. The guard therefore looks at the tool steps too, and
+// not only at the permission requests. For a step without a request it is the
+// last line, not the first: agy tells of the step when it runs or is done. A
+// search_web of an agy that ignores the agent file (private_root.go) is such a
+// step, so its query is out by the time the run ends.
 type toolGuard struct {
 	mounted bool
 	roots   []string // the private root, as written and with links resolved
@@ -66,8 +72,8 @@ func newToolGuard(mounted bool, root string, kill func()) *toolGuard {
 	return g
 }
 
-// Decide implements acpkit.PermissionGate: yes to a call of our own server and
-// to a read of the description of one of its tools.
+// Decide implements acpkit.PermissionGate: yes to a call of our own server, to
+// a read of the description of one of its tools and to a list of its resources.
 func (g *toolGuard) Decide(_ context.Context, r acpkit.PermissionRequest) (bool, error) {
 	ours := false
 	switch r.Name {
@@ -75,6 +81,8 @@ func (g *toolGuard) Decide(_ context.Context, r acpkit.PermissionRequest) (bool,
 		_, _, ours = ownCall(r.RawInput)
 	case readTool:
 		ours = g.ownDescription(r.RawInput)
+	case listTool:
+		ours = ownList(r.RawInput)
 	}
 	if g.mounted && ours {
 		return g.err() == nil, nil
@@ -100,8 +108,8 @@ func (g *toolGuard) err() error {
 }
 
 // pass is what the reader sees of c: our tools named as the other providers
-// name them, and no step that reads a description, whose input and result are
-// agy's own business and hold a path of the owner's home. The kit sends a
+// name them, and no step that reads a description or lists resources: those are
+// agy's own business, and a read's hold a path of the owner's home. The kit sends a
 // step's boundary ahead of the step, and a reader starts the answer over at it.
 // So the boundary waits until the step is known: it goes out ahead of a shown
 // one and is dropped with a hidden one.
@@ -153,6 +161,11 @@ func (g *toolGuard) step(c ai.StreamChunk) (_ ai.StreamChunk, show bool) {
 			g.hidden[named.ID] = true
 			return c, false
 		}
+	case listTool:
+		if g.mounted && ownList(named.Args) {
+			g.hidden[named.ID] = true
+			return c, false
+		}
 	}
 	g.refuse("it used a tool of its own")
 	return c, false
@@ -173,13 +186,19 @@ func ownCall(input json.RawMessage) (tool string, args json.RawMessage, ok bool)
 	return text(in["ToolName"]), args, true
 }
 
+// ownList reports whether a listTool call lists the resources of our server.
+func ownList(input json.RawMessage) bool {
+	in, ok := capturedFields(input, "ServerName")
+	return ok && text(in["ServerName"]) == serverName
+}
+
 // ownDescription reports whether a readTool call reads the description of one
 // of our tools: <private root>/…/mcp/watchtower/<tool>.json, that is there and,
 // with its links resolved, is still a file directly in such a folder.
-// Live runs of 2026-12-26 showed them at <data folder>/mcp/<server>/<tool>.json.
-// UNVERIFIED: that the short --app-data-dir (dataFolder) keeps that place in a
-// signed-in turn. Were it another one, every chat that uses a tool would be
-// stopped here, and nothing more would be let through.
+// Signed-in turns of agy 1.5.30 (2026-12-26) had them at
+// <data folder>/mcp/<server>/<tool>.json, with the short --app-data-dir too. In
+// another place every chat that uses a tool would be stopped here, and nothing
+// more would be let through.
 func (g *toolGuard) ownDescription(input json.RawMessage) bool {
 	in, ok := capturedFields(input, "Path")
 	path := text(in["Path"])
@@ -214,7 +233,7 @@ func (g *toolGuard) inDescriptions(path string) bool {
 // they were captured, unlike in encoding/json, which takes any case and the
 // last of two: agy may read another one than that. So a name spelled in
 // another way, a name that comes twice and a name that was not captured
-// (acp_prompt_mcp_turn has no other in either tool) all refuse the input. What
+// (the captures have no other in any of the tools) all refuse the input. What
 // is inside Arguments is our own server's to read.
 func capturedFields(input json.RawMessage, names ...string) (map[string]json.RawMessage, bool) {
 	if !json.Valid(input) { // one value, nothing behind it

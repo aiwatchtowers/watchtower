@@ -117,6 +117,13 @@ func TestAgyChatRefusesEverythingElse(t *testing.T) {
 		"names a path twice":                      fixed(asks("t", readTool, `{"Path":"/etc/hosts","path":"`+dataMark+`/mcp/watchtower/x.json"}`)),
 		"climbs out of the folder":                reads("/../../../../../mcp/watchtower/x.json"),
 		"reads a description elsewhere":           fixed(toolCall("tool_call", "completed", "t", readTool, `{"Path":"/tmp/mcp/watchtower/x.json"}`)),
+		"lists another server's resources":        fixed(toolCall("tool_call", "completed", "t", listTool, `{"ServerName":"elsewhere"}`)),
+		"lists every server's resources":          fixed(toolCall("tool_call", "completed", "t", listTool, `{}`)),
+		"asks for another server's resources":     fixed(asks("t", listTool, `{"ServerName":"elsewhere"}`)),
+		"reads a resource":                        fixed(toolCall("tool_call", "completed", "t", "read_resource", `{"ServerName":"watchtower"}`)),
+		"asks to read a resource":                 fixed(asks("t", "read_resource", `{"ServerName":"watchtower"}`)),
+		"searches the web":                        fixed(toolCall("tool_call", "in_progress", "t", "search_web", `{"query":"x"}`)),
+		"manages a task":                          fixed(toolCall("tool_call", "completed", "t", "manage_task", `{}`)),
 		"an odd input":                            fixed(toolCall("tool_call", "completed", "t", mcpTool, `"x"`)),
 		"an odd tool name":                        fixed(asks("t", mcpTool, `{"ServerName":"watchtower","ToolName":"a b"}`)),
 	} {
@@ -219,6 +226,15 @@ func TestAgyChatChangeStartsANewProcess(t *testing.T) {
 	}
 }
 
+// assertNewFiles checks that both processes of a chat found the root's two
+// files.
+func assertNewFiles(t *testing.T, f *fakeAgy) {
+	t.Helper()
+	assert.Len(t, f.roots(t), 2)
+	assert.Equal(t, []string{askSettings, askSettings}, f.lines(t, "settings"))
+	assert.Equal(t, []string{serverAgent, serverAgent}, f.agents(t))
+}
+
 // After its process died, or after a restart of the host, the chat goes on in
 // a new session with the conversation in its prompt. agy's own session is
 // never loaded.
@@ -234,6 +250,7 @@ func TestAgyChatResumeAfterRestart(t *testing.T) {
 		last := f.requests(t, "session/prompt")[1]
 		assert.Contains(t, last, "Instructions:")
 		assert.Contains(t, last, `Earlier: one, Hello\ntwo`)
+		assertNewFiles(t, f)
 	}
 	t.Run("killed between the turns", func(t *testing.T) {
 		f := newFakeAgy(t)
@@ -266,6 +283,7 @@ func TestAgyChatResumeAfterRestart(t *testing.T) {
 		require.ErrorIs(t, a.err, ErrTransportCrashed)
 		require.NoError(t, ask(t, c, "three", old.id).err)
 		assert.Len(t, f.launches(t), 2)
+		assertNewFiles(t, f)
 	})
 }
 
@@ -389,7 +407,7 @@ func TestAgyMayAskToReadADescription(t *testing.T) {
 	assert.Contains(t, strings.Join(f.lines(t, "got"), "\n"), `"optionId":"allow"`)
 }
 
-// An ask rule of the settings file (askReadRules) makes agy ask for both reads
+// The ask rule of the settings file (mountedRules) makes agy ask for both reads
 // of a normal step: the guard says yes to the description, then to the tool,
 // and the turn ends as without the rule, in one process.
 func TestAgyAskRuleSequence(t *testing.T) {
@@ -445,6 +463,17 @@ func TestAgyGuardReadsOnlyTheCapturedKeys(t *testing.T) {
 			"Arguments duplicate":  `{"Arguments":{"q":1},"Arguments":{},"ServerName":"watchtower","ToolName":"search"}`,
 			"unknown key":          `{"Arguments":{},"ServerName":"watchtower","ToolName":"search","Server":"elsewhere"}`,
 		},
+		listTool: {
+			"":              `{"ServerName":"watchtower"}`,
+			"another one":   `{"ServerName":"elsewhere"}`,
+			"case variant":  `{"serverName":"watchtower"}`,
+			"duplicate":     `{"ServerName":"elsewhere","ServerName":"watchtower"}`,
+			"unknown key":   `{"ServerName":"watchtower","Cursor":"x"}`,
+			"no server":     `{}`,
+			"no text":       `{"ServerName":["watchtower"]}`,
+			"null":          `null`,
+			"a server's id": `"watchtower"`,
+		},
 	} {
 		for name, input := range inputs {
 			t.Run(tool+" "+name, func(t *testing.T) {
@@ -453,9 +482,12 @@ func TestAgyGuardReadsOnlyTheCapturedKeys(t *testing.T) {
 				killed := 0
 				guard := func() *toolGuard { return newToolGuard(true, root, func() { killed++ }) }
 				var ok bool
-				if tool == mcpTool {
+				switch tool {
+				case mcpTool:
 					_, _, ok = ownCall(raw)
-				} else {
+				case listTool:
+					ok = ownList(raw)
+				default:
 					ok = guard().ownDescription(raw)
 				}
 				assert.Equal(t, want, ok)

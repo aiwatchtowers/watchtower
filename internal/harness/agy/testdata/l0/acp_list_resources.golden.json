@@ -1,0 +1,146 @@
+[
+ {
+  "jsonrpc": "2.0",
+  "method": "session/update",
+  "params": {
+   "sessionId": "00000000-0000-0000-0000-000000000000",
+   "update": {
+    "sessionUpdate": "usage_update",
+    "used": 1302,
+    "size": 1048576,
+    "_meta": {
+     "antigravity": {
+      "turnUsage": {
+       "inputTokens": 1158,
+       "outputTokens": 144,
+       "cachedReadTokens": 0,
+       "cachedWriteTokens": 0,
+       "thoughtTokens": 123,
+       "totalTokens": 1302
+      }
+     }
+    }
+   }
+  }
+ },
+ {
+  "jsonrpc": "2.0",
+  "method": "session/update",
+  "params": {
+   "sessionId": "00000000-0000-0000-0000-000000000000",
+   "update": {
+    "sessionUpdate": "tool_call",
+    "toolCallId": "call_101",
+    "name": "list_resources",
+    "args": {
+     "ServerName": "watchtower"
+    },
+    "status": "completed",
+    "kind": "other",
+    "title": "Run list_resources",
+    "rawInput": {
+     "ServerName": "watchtower"
+    }
+   }
+  }
+ },
+ {
+  "jsonrpc": "2.0",
+  "method": "session/update",
+  "params": {
+   "sessionId": "00000000-0000-0000-0000-000000000000",
+   "update": {
+    "sessionUpdate": "agent_message_chunk",
+    "content": {
+     "type": "text",
+     "text": "I checked the `watchtower`"
+    },
+    "messageId": "step-10"
+   }
+  }
+ },
+ {
+  "jsonrpc": "2.0",
+  "method": "session/update",
+  "params": {
+   "sessionId": "00000000-0000-0000-0000-000000000000",
+   "update": {
+    "sessionUpdate": "agent_message_chunk",
+    "content": {
+     "type": "text",
+     "text": " MCP server, and it has no resources listed. I don't have access to a list of its tools or their schemas"
+    },
+    "messageId": "step-10"
+   }
+  }
+ },
+ {
+  "jsonrpc": "2.0",
+  "method": "session/update",
+  "params": {
+   "sessionId": "00000000-0000-0000-0000-000000000000",
+   "update": {
+    "sessionUpdate": "agent_message_chunk",
+    "content": {
+     "type": "text",
+     "text": " in my context, so I'm unable to call a Watchtower tool to join `'ab'` and `'cd'`. If you can"
+    },
+    "messageId": "step-10"
+   }
+  }
+ },
+ {
+  "jsonrpc": "2.0",
+  "method": "session/update",
+  "params": {
+   "sessionId": "00000000-0000-0000-0000-000000000000",
+   "update": {
+    "sessionUpdate": "agent_message_chunk",
+    "content": {
+     "type": "text",
+     "text": " provide the exact tool name and expected argument format, I can call it for you."
+    },
+    "messageId": "step-10"
+   }
+  }
+ },
+ {
+  "jsonrpc": "2.0",
+  "method": "session/update",
+  "params": {
+   "sessionId": "00000000-0000-0000-0000-000000000000",
+   "update": {
+    "sessionUpdate": "usage_update",
+    "used": 1485,
+    "size": 1048576,
+    "_meta": {
+     "antigravity": {
+      "turnUsage": {
+       "inputTokens": 2489,
+       "outputTokens": 298,
+       "cachedReadTokens": 0,
+       "cachedWriteTokens": 0,
+       "thoughtTokens": 199,
+       "totalTokens": 2787
+      }
+     }
+    }
+   }
+  }
+ },
+ {
+  "jsonrpc": "2.0",
+  "result": {
+   "stopReason": "end_turn",
+   "usage": {
+    "inputTokens": 2489,
+    "outputTokens": 298,
+    "cachedReadTokens": 0,
+    "cachedWriteTokens": 0,
+    "thoughtTokens": 199,
+    "totalTokens": 2787
+   }
+  },
+  "id": 6
+ }
+]

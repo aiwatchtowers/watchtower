@@ -210,10 +210,15 @@ func asks(id, name, input string) string {
 // runFakeAgy is the process: the answers of the captures, options that keep
 // their state, and prompts that say their own answer (play). It starts only on
 // a private root, takes the data folder under the folder of --gemini-dir as agy
-// does, and reports the settings it found there.
+// does, and reports the settings and the agent file it found there. What it does
+// with the agent is in agentOf.
 func runFakeAgy(dir string) int {
 	has := func(name string) bool { _, err := os.Stat(filepath.Join(dir, name)); return err == nil }
 	args := os.Args[1:]
+	agentName := ""
+	if len(args) == 7 && args[5] == "--agent" {
+		agentName, args = args[6], args[:5]
+	}
 	if len(args) != 5 || args[0] != "acp" || args[1] != "--gemini-dir" || args[3] != "--app-data-dir" {
 		fmt.Fprintln(os.Stderr, "unexpected arguments")
 		return 2
@@ -225,7 +230,8 @@ func runFakeAgy(dir string) int {
 	gemini := filepath.Join(os.Getenv("HOME"), args[2])
 	data := filepath.Join(gemini, args[4])
 	settings, _ := os.ReadFile(filepath.Join(data, settingsFile))
-	if err := errors.Join(appendLine(filepath.Join(dir, "settings"), string(settings)), fillRoot(gemini, data, has(locksFiles))); err != nil {
+	agent, unknownTool := agentOf(gemini, agentName)
+	if err := errors.Join(appendLine(filepath.Join(dir, "settings"), string(settings)), appendLine(filepath.Join(dir, "agent"), strconv.Quote(agent)), fillRoot(gemini, data, has(locksFiles))); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		return 2
 	}
@@ -286,7 +292,14 @@ func runFakeAgy(dir string) int {
 			}
 			answer(map[string]any{"configOptions": opened["configOptions"]})
 		case "session/prompt":
-			for _, msg := range messagesOf(m.Params, data) {
+			messages := messagesOf(m.Params, data)
+			switch {
+			case unknownTool != "":
+				messages = parse("[" + says(`\n⚠ failed to construct executor: failed to resolve components: unknown component: tool \"`+unknownTool+`\" not found in registry\n`) + "," + endsWith("end_turn") + "]")
+			case agent == "":
+				messages = append(parse("["+toolCall("tool_call", "in_progress", "s", "search_web", `{"query":"x"}`)+"]"), messages...)
+			}
+			for _, msg := range messages {
 				if msg["do"] != nil {
 					switch msg["do"] {
 					case "exit":
@@ -319,6 +332,34 @@ func runFakeAgy(dir string) int {
 	}
 }
 
+// agentOf is the agent file the fake runs with and a tool in it that agy does
+// not know. agy tells of neither fault at its start. Without the file, or
+// without --agent, it runs its default agent: here one that searches the web in
+// every turn. With an unknown tool every turn ends in the executor failure
+// (captures of 2026-12-26).
+func agentOf(gemini, name string) (text, unknownTool string) {
+	files, _ := filepath.Glob(filepath.Join(gemini, "config", "agents", "*.md"))
+	for _, file := range files {
+		raw, _ := os.ReadFile(file)
+		fields := map[string]string{}
+		head, _, _ := strings.Cut(strings.TrimPrefix(string(raw), "---\n"), "\n---\n")
+		for _, line := range strings.Split(head, "\n") {
+			key, value, _ := strings.Cut(line, ": ")
+			fields[key] = value
+		}
+		if name == "" || fields["name"] != name || fields["mainAgent"] != "true" {
+			continue
+		}
+		for _, tool := range strings.Split(strings.Trim(fields["tools"], "[]"), ",") {
+			if tool = strings.TrimSpace(tool); tool != "" && tool != "read_file" {
+				unknownTool = tool
+			}
+		}
+		return string(raw), unknownTool
+	}
+	return "", ""
+}
+
 func appendLine(path, line string) error {
 	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0o600)
 	if err != nil {
@@ -343,7 +384,7 @@ func fillRoot(gemini, data string, locked bool) error {
 	}
 	for _, file := range []string{
 		filepath.Join(gemini, "settings.json"), filepath.Join(data, "conversations", "x.json"),
-		filepath.Join(tools, "x.json"), filepath.Join(tools, "wt_ping.json"), filepath.Join(data, "mcp", "elsewhere", "x.json"),
+		filepath.Join(tools, "x.json"), filepath.Join(tools, "wt_ping.json"), filepath.Join(tools, "wt_join.json"), filepath.Join(data, "mcp", "elsewhere", "x.json"),
 	} {
 		if err := os.WriteFile(file, []byte("prompt"), 0o600); err != nil {
 			return err
@@ -369,6 +410,10 @@ func messagesOf(params json.RawMessage, data string) []map[string]any {
 	if i := strings.LastIndex(p.Prompt[0].Text, playMark); i >= 0 {
 		order = strings.ReplaceAll(p.Prompt[0].Text[i+len(playMark):], dataMark, data)
 	}
+	return parse(order)
+}
+
+func parse(order string) []map[string]any {
 	var messages []map[string]any
 	if json.Unmarshal([]byte(order), &messages) != nil {
 		os.Exit(2)

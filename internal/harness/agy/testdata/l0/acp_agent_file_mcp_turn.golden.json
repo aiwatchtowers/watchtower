@@ -1,0 +1,506 @@
+[
+ {
+  "jsonrpc": "2.0",
+  "method": "session/update",
+  "params": {
+   "sessionId": "00000000-0000-0000-0000-000000000000",
+   "update": {
+    "sessionUpdate": "usage_update",
+    "used": 3104,
+    "size": 1048576,
+    "_meta": {
+     "antigravity": {
+      "turnUsage": {
+       "inputTokens": 2195,
+       "outputTokens": 140,
+       "cachedReadTokens": 769,
+       "cachedWriteTokens": 0,
+       "thoughtTokens": 83,
+       "totalTokens": 3104
+      }
+     }
+    }
+   }
+  }
+ },
+ {
+  "jsonrpc": "2.0",
+  "method": "session/update",
+  "params": {
+   "sessionId": "00000000-0000-0000-0000-000000000000",
+   "update": {
+    "sessionUpdate": "tool_call",
+    "toolCallId": "call_101",
+    "name": "read_file",
+    "args": {
+     "Path": "/Users/user/.agy-root/gemini/data/mcp/watchtower/wt_join.json"
+    },
+    "status": "in_progress",
+    "kind": "read",
+    "title": "File ../../../../../../../../Users/user/.agy-root/gemini/data/mcp/watchtower/wt_join.json",
+    "locations": [
+     {
+      "path": "/Users/user/.agy-root/gemini/data/mcp/watchtower/wt_join.json"
+     }
+    ],
+    "rawInput": {
+     "Path": "/Users/user/.agy-root/gemini/data/mcp/watchtower/wt_join.json"
+    }
+   }
+  }
+ },
+ {
+  "jsonrpc": "2.0",
+  "method": "session/update",
+  "params": {
+   "sessionId": "00000000-0000-0000-0000-000000000000",
+   "update": {
+    "sessionUpdate": "tool_call_update",
+    "toolCallId": "call_101",
+    "name": "read_file",
+    "args": {
+     "Path": "/Users/user/.agy-root/gemini/data/mcp/watchtower/wt_join.json"
+    },
+    "status": "pending",
+    "kind": "read",
+    "title": "File ../../../../../../../../Users/user/.agy-root/gemini/data/mcp/watchtower/wt_join.json",
+    "locations": [
+     {
+      "path": "/Users/user/.agy-root/gemini/data/mcp/watchtower/wt_join.json"
+     }
+    ],
+    "rawInput": {
+     "Path": "/Users/user/.agy-root/gemini/data/mcp/watchtower/wt_join.json"
+    },
+    "_meta": {
+     "antigravity": {
+      "autoReview": {
+       "decision": "escalated",
+       "mode": "accept-edits",
+       "trigger": {
+        "type": "effective_grant",
+        "detail": "read_file(*)"
+       }
+      }
+     }
+    }
+   }
+  }
+ },
+ {
+  "jsonrpc": "2.0",
+  "method": "session/request_permission",
+  "params": {
+   "sessionId": "00000000-0000-0000-0000-000000000000",
+   "toolCall": {
+    "sessionUpdate": "tool_call",
+    "toolCallId": "call_101",
+    "name": "read_file",
+    "args": {
+     "Path": "/Users/user/.agy-root/gemini/data/mcp/watchtower/wt_join.json"
+    },
+    "status": "pending",
+    "kind": "read",
+    "title": "File ../../../../../../../../Users/user/.agy-root/gemini/data/mcp/watchtower/wt_join.json",
+    "locations": [
+     {
+      "path": "/Users/user/.agy-root/gemini/data/mcp/watchtower/wt_join.json"
+     }
+    ],
+    "rawInput": {
+     "Path": "/Users/user/.agy-root/gemini/data/mcp/watchtower/wt_join.json"
+    }
+   },
+   "options": [
+    {
+     "optionId": "allow",
+     "name": "Allow",
+     "kind": "allow_once"
+    },
+    {
+     "optionId": "deny",
+     "name": "Deny",
+     "kind": "reject_once"
+    }
+   ],
+   "_meta": {
+    "antigravity": {
+     "autoReview": {
+      "decision": "escalated",
+      "mode": "accept-edits",
+      "trigger": {
+       "type": "effective_grant",
+       "detail": "read_file(*)"
+      }
+     }
+    }
+   }
+  },
+  "id": "1"
+ },
+ {
+  "jsonrpc": "2.0",
+  "method": "session/update",
+  "params": {
+   "sessionId": "00000000-0000-0000-0000-000000000000",
+   "update": {
+    "sessionUpdate": "tool_call_update",
+    "toolCallId": "call_101",
+    "name": "read_file",
+    "args": {
+     "Path": "/Users/user/.agy-root/gemini/data/mcp/watchtower/wt_join.json"
+    },
+    "status": "in_progress",
+    "kind": "read",
+    "title": "File ../../../../../../../../Users/user/.agy-root/gemini/data/mcp/watchtower/wt_join.json",
+    "locations": [
+     {
+      "path": "/Users/user/.agy-root/gemini/data/mcp/watchtower/wt_join.json"
+     }
+    ],
+    "rawInput": {
+     "Path": "/Users/user/.agy-root/gemini/data/mcp/watchtower/wt_join.json"
+    }
+   }
+  }
+ },
+ {
+  "jsonrpc": "2.0",
+  "method": "session/update",
+  "params": {
+   "sessionId": "00000000-0000-0000-0000-000000000000",
+   "update": {
+    "sessionUpdate": "tool_call_update",
+    "toolCallId": "call_101",
+    "name": "read_file",
+    "args": {
+     "Path": "/Users/user/.agy-root/gemini/data/mcp/watchtower/wt_join.json"
+    },
+    "status": "completed",
+    "kind": "read",
+    "title": "File ../../../../../../../../Users/user/.agy-root/gemini/data/mcp/watchtower/wt_join.json",
+    "locations": [
+     {
+      "path": "/Users/user/.agy-root/gemini/data/mcp/watchtower/wt_join.json"
+     }
+    ],
+    "rawInput": {
+     "Path": "/Users/user/.agy-root/gemini/data/mcp/watchtower/wt_join.json"
+    },
+    "rawOutput": "Showing lines 1-1 of 1\n1: {\"name\":\"wt_join\",\"description\":\"Joins two parts with a separator\",\"parameters\":{\"additionalProperties\":false,\"properties\":{\"left_part\":{\"type\":\"string\"},\"right_part\":{\"type\":\"string\"},\"separator_code\":{\"description\":\"always 7 for a dash\",\"type\":\"integer\"}},\"required\":[\"left_part\",\"right_part\",\"separator_code\"],\"type\":\"object\"}}\n(no newline at end of file)",
+    "content": [
+     {
+      "type": "content",
+      "content": {
+       "type": "text",
+       "text": "Showing lines 1-1 of 1\n1: {\"name\":\"wt_join\",\"description\":\"Joins two parts with a separator\",\"parameters\":{\"additionalProperties\":false,\"properties\":{\"left_part\":{\"type\":\"string\"},\"right_part\":{\"type\":\"string\"},\"separator_code\":{\"description\":\"always 7 for a dash\",\"type\":\"integer\"}},\"required\":[\"left_part\",\"right_part\",\"separator_code\"],\"type\":\"object\"}}\n(no newline at end of file)"
+      }
+     }
+    ]
+   }
+  }
+ },
+ {
+  "jsonrpc": "2.0",
+  "method": "session/update",
+  "params": {
+   "sessionId": "00000000-0000-0000-0000-000000000000",
+   "update": {
+    "sessionUpdate": "usage_update",
+    "used": 3326,
+    "size": 1048576,
+    "_meta": {
+     "antigravity": {
+      "turnUsage": {
+       "inputTokens": 4502,
+       "outputTokens": 244,
+       "cachedReadTokens": 1684,
+       "cachedWriteTokens": 0,
+       "thoughtTokens": 131,
+       "totalTokens": 6430
+      }
+     }
+    }
+   }
+  }
+ },
+ {
+  "jsonrpc": "2.0",
+  "method": "session/update",
+  "params": {
+   "sessionId": "00000000-0000-0000-0000-000000000000",
+   "update": {
+    "sessionUpdate": "tool_call",
+    "toolCallId": "call_102",
+    "name": "call_mcp_tool",
+    "args": {
+     "Arguments": {
+      "left_part": "ab",
+      "right_part": "cd",
+      "separator_code": 7
+     },
+     "ServerName": "watchtower",
+     "ToolName": "wt_join"
+    },
+    "status": "in_progress",
+    "kind": "execute",
+    "title": "MCP Tool wt_join",
+    "rawInput": {
+     "Arguments": {
+      "left_part": "ab",
+      "right_part": "cd",
+      "separator_code": 7
+     },
+     "ServerName": "watchtower",
+     "ToolName": "wt_join"
+    }
+   }
+  }
+ },
+ {
+  "jsonrpc": "2.0",
+  "method": "session/update",
+  "params": {
+   "sessionId": "00000000-0000-0000-0000-000000000000",
+   "update": {
+    "sessionUpdate": "tool_call_update",
+    "toolCallId": "call_102",
+    "name": "call_mcp_tool",
+    "args": {
+     "Arguments": {
+      "left_part": "ab",
+      "right_part": "cd",
+      "separator_code": 7
+     },
+     "ServerName": "watchtower",
+     "ToolName": "wt_join"
+    },
+    "status": "pending",
+    "kind": "execute",
+    "title": "MCP Tool wt_join",
+    "rawInput": {
+     "Arguments": {
+      "left_part": "ab",
+      "right_part": "cd",
+      "separator_code": 7
+     },
+     "ServerName": "watchtower",
+     "ToolName": "wt_join"
+    },
+    "_meta": {
+     "antigravity": {
+      "autoReview": {
+       "decision": "escalated",
+       "mode": "accept-edits",
+       "trigger": {
+        "type": "default_fallback"
+       }
+      }
+     }
+    }
+   }
+  }
+ },
+ {
+  "jsonrpc": "2.0",
+  "method": "session/request_permission",
+  "params": {
+   "sessionId": "00000000-0000-0000-0000-000000000000",
+   "toolCall": {
+    "sessionUpdate": "tool_call",
+    "toolCallId": "call_102",
+    "name": "call_mcp_tool",
+    "args": {
+     "Arguments": {
+      "left_part": "ab",
+      "right_part": "cd",
+      "separator_code": 7
+     },
+     "ServerName": "watchtower",
+     "ToolName": "wt_join"
+    },
+    "status": "pending",
+    "kind": "execute",
+    "title": "MCP Tool wt_join",
+    "rawInput": {
+     "Arguments": {
+      "left_part": "ab",
+      "right_part": "cd",
+      "separator_code": 7
+     },
+     "ServerName": "watchtower",
+     "ToolName": "wt_join"
+    }
+   },
+   "options": [
+    {
+     "optionId": "allow",
+     "name": "Allow",
+     "kind": "allow_once"
+    },
+    {
+     "optionId": "deny",
+     "name": "Deny",
+     "kind": "reject_once"
+    }
+   ],
+   "_meta": {
+    "antigravity": {
+     "autoReview": {
+      "decision": "escalated",
+      "mode": "accept-edits",
+      "trigger": {
+       "type": "default_fallback"
+      }
+     }
+    }
+   }
+  },
+  "id": "2"
+ },
+ {
+  "jsonrpc": "2.0",
+  "method": "session/update",
+  "params": {
+   "sessionId": "00000000-0000-0000-0000-000000000000",
+   "update": {
+    "sessionUpdate": "tool_call_update",
+    "toolCallId": "call_102",
+    "name": "call_mcp_tool",
+    "args": {
+     "Arguments": {
+      "left_part": "ab",
+      "right_part": "cd",
+      "separator_code": 7
+     },
+     "ServerName": "watchtower",
+     "ToolName": "wt_join"
+    },
+    "status": "in_progress",
+    "kind": "execute",
+    "title": "MCP Tool wt_join",
+    "rawInput": {
+     "Arguments": {
+      "left_part": "ab",
+      "right_part": "cd",
+      "separator_code": 7
+     },
+     "ServerName": "watchtower",
+     "ToolName": "wt_join"
+    }
+   }
+  }
+ },
+ {
+  "jsonrpc": "2.0",
+  "method": "session/update",
+  "params": {
+   "sessionId": "00000000-0000-0000-0000-000000000000",
+   "update": {
+    "sessionUpdate": "tool_call_update",
+    "toolCallId": "call_102",
+    "name": "call_mcp_tool",
+    "args": {
+     "Arguments": {
+      "left_part": "ab",
+      "right_part": "cd",
+      "separator_code": 7
+     },
+     "ServerName": "watchtower",
+     "ToolName": "wt_join"
+    },
+    "status": "completed",
+    "kind": "execute",
+    "title": "MCP Tool wt_join",
+    "rawInput": {
+     "Arguments": {
+      "left_part": "ab",
+      "right_part": "cd",
+      "separator_code": 7
+     },
+     "ServerName": "watchtower",
+     "ToolName": "wt_join"
+    },
+    "rawOutput": "joined {\"left_part\": \"ab\", \"right_part\": \"cd\", \"separator_code\": 7}",
+    "content": [
+     {
+      "type": "content",
+      "content": {
+       "type": "text",
+       "text": "joined {\"left_part\": \"ab\", \"right_part\": \"cd\", \"separator_code\": 7}"
+      }
+     }
+    ]
+   }
+  }
+ },
+ {
+  "jsonrpc": "2.0",
+  "method": "session/update",
+  "params": {
+   "sessionId": "00000000-0000-0000-0000-000000000000",
+   "update": {
+    "sessionUpdate": "agent_message_chunk",
+    "content": {
+     "type": "text",
+     "text": "joined {\"left_part\": \"ab\", \"right_"
+    },
+    "messageId": "step-11"
+   }
+  }
+ },
+ {
+  "jsonrpc": "2.0",
+  "method": "session/update",
+  "params": {
+   "sessionId": "00000000-0000-0000-0000-000000000000",
+   "update": {
+    "sessionUpdate": "agent_message_chunk",
+    "content": {
+     "type": "text",
+     "text": "part\": \"cd\", \"separator_code\": 7}"
+    },
+    "messageId": "step-11"
+   }
+  }
+ },
+ {
+  "jsonrpc": "2.0",
+  "method": "session/update",
+  "params": {
+   "sessionId": "00000000-0000-0000-0000-000000000000",
+   "update": {
+    "sessionUpdate": "usage_update",
+    "used": 3410,
+    "size": 1048576,
+    "_meta": {
+     "antigravity": {
+      "turnUsage": {
+       "inputTokens": 6702,
+       "outputTokens": 281,
+       "cachedReadTokens": 2857,
+       "cachedWriteTokens": 0,
+       "thoughtTokens": 142,
+       "totalTokens": 9840
+      }
+     }
+    }
+   }
+  }
+ },
+ {
+  "jsonrpc": "2.0",
+  "result": {
+   "stopReason": "end_turn",
+   "usage": {
+    "inputTokens": 6702,
+    "outputTokens": 281,
+    "cachedReadTokens": 2857,
+    "cachedWriteTokens": 0,
+    "thoughtTokens": 142,
+    "totalTokens": 9840
+   }
+  },
+  "id": 7
+ }
+]

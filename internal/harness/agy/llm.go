@@ -44,12 +44,12 @@ var (
 	chatMode = "accept-edits"
 	// agentGrace is acpkit.Spec.Grace; 0 is the kit's default.
 	agentGrace time.Duration
-	// rootMade sees a private root before its folders and the read rules go
-	// into it, foldersMade between the two.
+	// rootMade sees a private root before its folders and files go into it,
+	// foldersMade between the two.
 	rootMade    = func(*privateRoot) {}
 	foldersMade = func(*privateRoot) {}
-	// writeRules writes the read rules.
-	writeRules = (*os.File).WriteString
+	// writeFile writes one of the root's files.
+	writeFile = (*os.File).WriteString
 )
 
 var errNoBinary = errors.New("Antigravity CLI was not found: install it or set its path in Settings") //nolint:staticcheck // ST1005: starts with the product name
@@ -90,6 +90,7 @@ type agent struct {
 	guard   *toolGuard
 	consent []string    // the origin its process was started for
 	request turnRequest // what it was started with
+	broken  bool        // no turn of it can run (executorFailure)
 	release func()
 }
 
@@ -102,7 +103,7 @@ func (a *agent) serves(ctx context.Context, r turnRequest) bool {
 }
 
 // usable reports whether another turn can run on the agent.
-func (a *agent) usable() bool { return a.conn.Alive() && a.guard.err() == nil }
+func (a *agent) usable() bool { return a.conn.Alive() && a.guard.err() == nil && !a.broken }
 
 // open starts an agent for r. Every way to refuse a call before it costs
 // anything is here: the caller has sent no prompt when it fails.
@@ -120,7 +121,7 @@ func open(ctx context.Context, r turnRequest) (_ *agent, err error) {
 		return nil, isolationError(r.chat, err)
 	}
 	rootMade(root)
-	if err := root.writeReadRules(len(r.mcp) > 0); err != nil {
+	if err := root.writeConfig(len(r.mcp) > 0); err != nil {
 		root.remove()
 		return nil, isolationError(r.chat, err)
 	}
@@ -258,24 +259,81 @@ func (a *answer) add(c ai.StreamChunk) {
 	a.last.WriteString(c.Text)
 }
 
+// executorFailure is ahead of what agy 1.5.30 says when it cannot run a turn at
+// all, for one because of a tool name it does not know in the agent file. It
+// sends that as the answer, with end_turn and without a usage (capture
+// acp_executor_failure).
+const executorFailure = "\u26a0 failed to construct executor:"
+
+// opening holds back the start of a turn while it can be an executorFailure.
+// The missing usage, which tells that from an answer with the same words, is
+// known at the turn's end only.
+type opening struct {
+	held []ai.StreamChunk
+	text string // of held
+	past bool   // the turn starts in another way, or its start was released
+}
+
+func (o *opening) pass(c ai.StreamChunk, show func(ai.StreamChunk)) {
+	if !o.past && c.Tool == nil && !c.ToolBoundary {
+		o.held, o.text = append(o.held, c), o.text+c.Text
+		said := strings.TrimLeft(o.text, "\n")
+		if strings.HasPrefix(executorFailure, said) || strings.HasPrefix(said, executorFailure) {
+			return
+		}
+		o.release(show)
+		return
+	}
+	o.release(show)
+	show(c)
+}
+
+// release shows what is held; the rest of the turn is not held any more.
+func (o *opening) release(show func(ai.StreamChunk)) {
+	o.past = true
+	for _, c := range o.held {
+		show(c)
+	}
+	o.held = nil
+}
+
+// failed reports whether all of the turn's text is held and is the failure's.
+func (o *opening) failed() bool {
+	return !o.past && strings.HasPrefix(strings.TrimLeft(o.text, "\n"), executorFailure)
+}
+
 // turn is one settled turn on a, with what the guard shows of each chunk given
 // to each, from one goroutine. What the guard refused is the turn's failure,
-// also when the answer came before the kill.
+// also when the answer came before the kill. An executor failure is held back
+// from each and is no answer.
 func (a *agent) turn(ctx context.Context, r turnRequest, start time.Time, blocks []acpkit.ContentBlock, toolsAreAnAnswer bool, each func(ai.StreamChunk)) (string, turnResult, llmusage.Tokens, error) {
 	var got answer
+	show := func(c ai.StreamChunk) {
+		got.add(c)
+		each(c)
+	}
+	var first opening
 	chunks := make(chan ai.StreamChunk)
 	var reader sync.WaitGroup
 	reader.Go(func() {
 		for c := range chunks {
 			for _, c := range a.guard.pass(c) {
-				got.add(c)
-				each(c)
+				first.pass(c, show)
 			}
 		}
 	})
 	res, err := a.prompt(ctx, blocks, chunks)
 	close(chunks)
 	reader.Wait()
+	if first.failed() && res.tokens == nil {
+		a.broken = true
+		if err == nil {
+			err = failure(providers.Capability, logredact.Errorf(
+				"Antigravity CLI could not start its agent, so it did not run this call: %s", logredact.Text(first.text)))
+		}
+	} else {
+		first.release(show)
+	}
 	if refused := a.guard.err(); refused != nil {
 		err = refused
 	}

@@ -22,6 +22,11 @@ var redactionRules = []struct {
 	{"Linux home path", regexp.MustCompile(`/home/[^/\s"\\]+`), func(m string) bool { return m == "/home/user" }},
 	{"email", regexp.MustCompile(`[A-Za-z0-9._%+-]+@([A-Za-z0-9-]+\.)+[A-Za-z]{2,}`), func(m string) bool { return strings.HasSuffix(m, "@example.com") }},
 	{"UUID", regexp.MustCompile(`(?i)\b[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}\b`), func(m string) bool { return m == zeroUUID }},
+	{"temporary folder", regexp.MustCompile(`/private/|/var/folders/|/tmp/`), func(string) bool { return false }},
+	{"name of a live run's root", regexp.MustCompile(`agy-probe`), func(string) bool { return false }},
+	{"call id", regexp.MustCompile(`\bcall_\d{6,}`), func(string) bool { return false }},
+	{"account tier", regexp.MustCompile(`"tier":\s*\{`), func(string) bool { return false }},
+	{"grounding URL", regexp.MustCompile(`vertexaisearch|grounding-api-redirect`), func(string) bool { return false }},
 	{"Google token or JWT", regexp.MustCompile(`ya29\.|AIza|eyJ`), func(string) bool { return false }},
 }
 
@@ -80,6 +85,8 @@ func TestAgyGoldensRedacted(t *testing.T) {
 func TestAgyRedactionRulesCatch(t *testing.T) {
 	for _, bad := range []string{
 		"/Users/" + "someone/x", "/home/" + "someone", "a@" + "corp.test",
+		"/private" + "/x", "/var" + "/folders/x", "/tmp" + "/x", ".agy-" + "probe-0", "call_" + "1234567", `"ti` + `er": {`,
+		"vertexai" + "search.example.com", "/grounding-api-" + "redirect/x",
 		"12345678-1234-4234-8234-123456789abc", "ya" + "29.x", "AI" + "zaSy", "ey" + "J0",
 	} {
 		if len(unredacted(bad)) == 0 {

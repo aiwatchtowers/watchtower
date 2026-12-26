@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -23,7 +24,7 @@ import (
 	"watchtower/internal/providers"
 )
 
-var rootFlags = regexp.MustCompile(`^acp --gemini-dir (\.local/share/watchtower/\.agy-home/[0-9a-f]{16})/gemini --app-data-dir data$`)
+var rootFlags = regexp.MustCompile(`^acp --gemini-dir (\.local/share/watchtower/\.agy-home/[0-9a-f]{16})/gemini --app-data-dir data --agent watchtower-text$`)
 
 func mode(t *testing.T, path string) os.FileMode {
 	t.Helper()
@@ -346,16 +347,40 @@ func swap[T any](t *testing.T, seam *T, value T) {
 	t.Cleanup(func() { *seam = was })
 }
 
-// Every agy finds the read rules in the data folder it uses: a call with our
-// server may be asked about a read, any other has none. Whether the real one obeys them is not known.
+// The two files of a root, for a call with our server and for any other.
+const (
+	askSettings  = `{"permissions":{"ask":["read_file(*)"],"deny":["write_file(*)","command(*)","read_url(*)","execute_url(*)"]}}`
+	denySettings = `{"permissions":{"deny":["read_file(*)","write_file(*)","command(*)","read_url(*)","execute_url(*)"]}}`
+	agentHead    = "---\nname: watchtower-text\ndescription: Answers in text\nmainAgent: true\nsubagent: false\n"
+	serverAgent  = agentHead + "excludeDefaultComponents: false\ntools: [read_file]\n---\nYou answer the user in text.\n"
+	noToolAgent  = agentHead + "excludeDefaultComponents: true\ntools: []\n---\nYou answer the user in text.\n"
+)
+
+// agents are the agent files the starts found.
+func (f *fakeAgy) agents(t *testing.T) []string {
+	t.Helper()
+	var texts []string
+	for _, line := range f.lines(t, "agent") {
+		text, err := strconv.Unquote(line)
+		require.NoError(t, err)
+		texts = append(texts, text)
+	}
+	return texts
+}
+
+// Every agy finds the rules in the data folder it uses, and its agent: a call
+// with our server is asked about a read, any other has none, and neither has a
+// tool beside.
 func TestAgyReadRules(t *testing.T) {
-	const ask, deny = `{"permissions":{"ask":["read_file(*)"]}}`, `{"permissions":{"deny":["read_file(*)"]}}`
+	const ask, deny = askSettings, denySettings
+	agentFor := map[string]string{ask: serverAgent, deny: noToolAgent}
 	for name, want := range map[string]string{"chat": ask, "batch": deny} {
 		t.Run(name, func(t *testing.T) {
 			f := newFakeAgy(t)
 			require.NoError(t, callers[name](t, f))
 			require.NoError(t, callers[name](t, f), "a new process gets them anew")
 			assert.Equal(t, []string{want, want}, f.lines(t, "settings"))
+			assert.Equal(t, []string{agentFor[want], agentFor[want]}, f.agents(t))
 		})
 	}
 	for name, mute := range map[string]func(*Client){
@@ -369,6 +394,7 @@ func TestAgyReadRules(t *testing.T) {
 			_, _, err := c.QuerySync(ctxFor(t), "", "hi", "")
 			require.NoError(t, err)
 			assert.Equal(t, []string{deny}, f.lines(t, "settings"))
+			assert.Equal(t, []string{noToolAgent}, f.agents(t))
 		})
 	}
 	t.Run("image", func(t *testing.T) {
@@ -379,17 +405,22 @@ func TestAgyReadRules(t *testing.T) {
 		_, _, err := NewGenerator("", "", f.cfg).GenerateWithImage(ctx, "", "hi", image, "")
 		require.NoError(t, err)
 		assert.Equal(t, []string{deny}, f.lines(t, "settings"))
+		assert.Equal(t, []string{noToolAgent}, f.agents(t))
 	})
 	t.Run("private", func(t *testing.T) {
 		r, err := newPrivateRoot([]string{"HOME=" + t.TempDir()})
 		require.NoError(t, err)
 		defer r.remove()
-		require.NoError(t, r.writeReadRules(true))
+		require.NoError(t, r.writeConfig(true))
 		data := filepath.Join(r.path, geminiFolder, dataFolder)
 		assert.Equal(t, os.ModeDir|0o700, mode(t, filepath.Dir(data)))
 		assert.Equal(t, os.ModeDir|0o700, mode(t, data))
 		assert.Equal(t, os.FileMode(0o600), mode(t, filepath.Join(data, settingsFile)))
-		assert.Error(t, r.writeReadRules(true), "written once")
+		agents := filepath.Join(r.path, "gemini", "config", "agents")
+		assert.Equal(t, os.ModeDir|0o700, mode(t, filepath.Dir(agents)))
+		assert.Equal(t, os.ModeDir|0o700, mode(t, agents))
+		assert.Equal(t, os.FileMode(0o600), mode(t, filepath.Join(agents, "watchtower-text.md")))
+		assert.Error(t, r.writeConfig(true), "written once")
 	})
 }
 
@@ -450,14 +481,25 @@ func TestAgyIsolatedRootRequired(t *testing.T) {
 						require.NoError(t, os.Symlink("other.json", filepath.Join(r.path, geminiFolder, dataFolder, settingsFile)))
 					})
 				},
-				"a full disk": func(t *testing.T) {
-					swap(t, &writeRules, func(f *os.File, rules string) (int, error) {
-						n, _ := f.WriteString(rules[:5])
-						return n, &os.PathError{Op: "write", Path: filepath.Join(os.Getenv("HOME"), f.Name()), Err: syscall.ENOSPC}
+				"a full disk at the settings":   func(t *testing.T) { fullDisk(t, settingsFile) },
+				"a full disk at the agent file": func(t *testing.T) { fullDisk(t, agentFile) },
+				"a file in the agent file's place": func(t *testing.T) {
+					swap(t, &foldersMade, func(r *privateRoot) {
+						require.NoError(t, os.WriteFile(filepath.Join(r.path, geminiFolder, configFolder, agentsFolder, agentFile), []byte(noToolAgent), 0o600))
+					})
+				},
+				"a link in the agent file's place": func(t *testing.T) {
+					swap(t, &foldersMade, func(r *privateRoot) {
+						require.NoError(t, os.Symlink("other.md", filepath.Join(r.path, geminiFolder, configFolder, agentsFolder, agentFile)))
+					})
+				},
+				"the agent file's folder is gone": func(t *testing.T) {
+					swap(t, &foldersMade, func(r *privateRoot) {
+						require.NoError(t, os.Remove(filepath.Join(r.path, geminiFolder, configFolder, agentsFolder)))
 					})
 				},
 			} {
-				t.Run("the read rules cannot be written: "+what, func(t *testing.T) {
+				t.Run("the root's files cannot be written: "+what, func(t *testing.T) {
 					f := newFakeAgy(t)
 					fault(t)
 					err := call(t, f)
@@ -481,6 +523,19 @@ func TestAgyIsolatedRootRequired(t *testing.T) {
 			})
 		})
 	}
+}
+
+// fullDisk makes the write of the root's file of that name stop half-way.
+func fullDisk(t *testing.T, name string) {
+	t.Helper()
+	whole := writeFile
+	swap(t, &writeFile, func(f *os.File, text string) (int, error) {
+		if filepath.Base(f.Name()) != name {
+			return whole(f, text)
+		}
+		n, _ := f.WriteString(text[:5])
+		return n, &os.PathError{Op: "write", Path: filepath.Join(os.Getenv("HOME"), f.Name()), Err: syscall.ENOSPC}
+	})
 }
 
 // The words for a Mac where agy cannot be kept apart.

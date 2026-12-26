@@ -84,7 +84,7 @@ llm/chat/tool-failed pass
 llm/chat/tool-ok pass
 llm/chat/two-messages pass
 llm/chat/usage-cache pass
-llm/chat/web-search unsupported: Watchtower's transport gives agy no web search (no web_search capability)
+llm/chat/web-search unsupported: the agent file leaves agy no web search, and a run that searches all the same is ended (no web_search capability)
 llm/stream/fail-auth pass
 llm/stream/fail-model pass
 llm/stream/fail-overload pass

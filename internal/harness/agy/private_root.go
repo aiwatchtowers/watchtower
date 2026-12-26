@@ -27,16 +27,18 @@ import (
 // agy's sign-in works from any root, but not from another HOME. So HOME stays,
 // and the root is given by two flags that must be relative to it (L0 facts).
 //
-// Writers: Watchtower writes one file into a root, once and before its agy
-// starts: the read rules (writeReadRules). From then on the agy process started
-// with the root, with its children, writes what is in it, and may rewrite that
-// file too. Removers: the Watchtower process that made it, and the sweep
-// that every Watchtower process runs before it makes a new one. The maker holds
-// a flock on the folder itself, and the sweep removes only what it can lock:
-// so a held root always wins over a sweep, and of two removers the one with the
-// lock works while the other passes by. The kernel drops the lock when its
-// process dies, so a killed Watchtower's root goes with the next call. An agy
-// that outlives a killed Watchtower ends with its stdin; it can lose its root
+// Writers: Watchtower writes two files into a root, each once and before its agy
+// starts: the settings with the permission rules, and the agent file
+// (writeConfig). From then on the agy process started with the root, with its
+// children, writes what is in it, and may rewrite those two too.
+//
+// Removers: the Watchtower process that made it, and the sweep that every
+// Watchtower process runs before it makes a new one. The maker holds a flock
+// on the folder itself, and the sweep removes only what it can lock: so a held
+// root always wins over a sweep, and of two removers the one with the lock
+// works while the other passes by. The kernel drops the lock when its process
+// dies, so a killed Watchtower's root goes with the next call. An agy that
+// outlives a killed Watchtower ends with its stdin; it can lose its root
 // before that, which is meant. The same scheme as the Copilot module's home
 // (copilot/private_home.go), whose functions are its own.
 
@@ -51,10 +53,8 @@ var ErrIsolationUnavailable = errors.New("isolation_unavailable")
 const privateHome = ".local/share/watchtower/.agy-home"
 
 // The two folders agy gets in a private root, the second inside the first: agy
-// resolves --app-data-dir under the folder of --gemini-dir.
-//
-// UNVERIFIED: agy took the short value on the flag, but no signed-in turn has
-// run with it yet.
+// resolves --app-data-dir under the folder of --gemini-dir. Signed-in turns of
+// agy 1.5.30 ran with both (2026-12-26).
 const (
 	geminiFolder = "gemini" // --gemini-dir
 	dataFolder   = "data"   // --app-data-dir
@@ -63,17 +63,52 @@ const (
 // settingsFile is agy's settings, in the data folder.
 const settingsFile = "settings.json"
 
-// The read rules of a root. agy reads files without asking, and tells of a read
-// only when it is done (toolGuard). With our server mounted agy has to read the
-// descriptions of its tools, so the rule asks and the guard answers first. Any
-// other call has no tools, a chat's too, and its reads are denied.
+// The permission rules of a root. Without them agy reads files without asking,
+// and tells of a read only when it is done (toolGuard). With our server mounted
+// agy has to read the descriptions of its tools, so it asks for a read and the
+// guard answers first; a deny would win over the ask. Any other call has no
+// tools, a chat's too, and its reads are denied.
 //
-// UNVERIFIED: whether agy obeys them. They protect nothing until a live run
-// shows that; the guard stays the last line.
+// Live runs of agy 1.5.30 (2026-12-26): under the ask rule it asked for reads,
+// and under the deny one it refused them, each inside the call's folder and
+// outside it. With writes and commands denied it did neither. No run tried read_url or execute_url, and none had the
+// ask and the denies in one file. No rule covers search_web: it ran with
+// all of these denied (capture acp_deny_rules_search_web). The agent file is
+// what takes that tool away.
 const (
-	askReadRules  = `{"permissions":{"ask":["read_file(*)"]}}`
-	denyReadRules = `{"permissions":{"deny":["read_file(*)"]}}`
+	mountedRules = `{"permissions":{"ask":["read_file(*)"],"deny":["write_file(*)","command(*)","read_url(*)","execute_url(*)"]}}`
+	noToolRules  = `{"permissions":{"deny":["read_file(*)","write_file(*)","command(*)","read_url(*)","execute_url(*)"]}}`
 )
+
+// The agent a call runs as (--agent), from <gemini folder>/config/agents: it
+// has the tools of the call and no web search.
+//
+// Live runs of agy 1.5.30 (2026-12-26): a call with our server needs the
+// default components, or the model does not know our tools' names; left with
+// them were read_file, call_mcp_tool, list_resources, read_resource and
+// manage_task. A call without the server had manage_task alone. A name in tools
+// that agy does not know fails every turn (executorFailure).
+//
+// agy says nothing when it does not find the agent: it runs its default one
+// with every tool, search_web too. A later agy could ignore the file in the
+// same way. toolGuard is there for both.
+const (
+	agentName    = "watchtower-text"
+	configFolder = "config" // in the gemini folder
+	agentsFolder = "agents" // in the config folder
+	agentFile    = agentName + ".md"
+)
+
+// agentText is the agent file; mounted: the call has our server. Our system
+// prompt is not in it: that goes with the prompt (promptBlocks).
+func agentText(mounted bool) string {
+	exclude, tools := "true", "[]"
+	if mounted {
+		exclude, tools = "false", "["+readTool+"]"
+	}
+	return "---\nname: " + agentName + "\ndescription: Answers in text\nmainAgent: true\nsubagent: false\n" +
+		"excludeDefaultComponents: " + exclude + "\ntools: " + tools + "\n---\nYou answer the user in text.\n"
+}
 
 // privateRoot is the root of one agy process, held until remove.
 type privateRoot struct {
@@ -134,34 +169,42 @@ func newPrivateRoot(env []string) (*privateRoot, error) {
 	return nil, errors.New("the private folder could not be locked")
 }
 
-// flags puts an agy process on the root.
+// flags puts an agy process on the root and on its agent.
 func (r *privateRoot) flags() []string {
 	at := privateHome + "/" + r.name + "/"
-	return []string{"--gemini-dir", at + geminiFolder, "--app-data-dir", dataFolder}
+	return []string{"--gemini-dir", at + geminiFolder, "--app-data-dir", dataFolder, "--agent", agentName}
 }
 
-// writeReadRules puts the rules into the root's data folder; mounted: the call
-// has our server. Call it before agy starts. It makes the folders and the file
-// itself: anything already at one of the names, a link too, is an error.
-func (r *privateRoot) writeReadRules(mounted bool) error {
-	rules := denyReadRules
+// writeConfig puts the settings and the agent file into the root; mounted: the
+// call has our server. Call it before agy starts. It makes the folders and the
+// files itself: anything already at one of the names, a link too, is an error.
+func (r *privateRoot) writeConfig(mounted bool) error {
+	rules := noToolRules
 	if mounted {
-		rules = askReadRules
+		rules = mountedRules
 	}
-	dir := r.name + "/" + geminiFolder
-	if err := r.base.Mkdir(dir, 0o700); err != nil {
-		return err
-	}
-	dir += "/" + dataFolder
-	if err := r.base.Mkdir(dir, 0o700); err != nil {
-		return err
+	gemini := r.name + "/" + geminiFolder
+	data, config := gemini+"/"+dataFolder, gemini+"/"+configFolder
+	agents := config + "/" + agentsFolder
+	for _, dir := range []string{gemini, data, config, agents} {
+		if err := r.base.Mkdir(dir, 0o700); err != nil {
+			return err
+		}
 	}
 	foldersMade(r)
-	f, err := r.base.OpenFile(dir+"/"+settingsFile, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err := r.writeNew(data+"/"+settingsFile, rules); err != nil {
+		return err
+	}
+	return r.writeNew(agents+"/"+agentFile, agentText(mounted))
+}
+
+// writeNew writes a file that is not there yet.
+func (r *privateRoot) writeNew(path, text string) error {
+	f, err := r.base.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
 		return err
 	}
-	_, err = writeRules(f, rules)
+	_, err = writeFile(f, text)
 	return errors.Join(err, f.Close())
 }
 

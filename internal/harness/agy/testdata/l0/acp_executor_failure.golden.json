@@ -1,0 +1,24 @@
+[
+ {
+  "jsonrpc": "2.0",
+  "method": "session/update",
+  "params": {
+   "sessionId": "00000000-0000-0000-0000-000000000000",
+   "update": {
+    "sessionUpdate": "agent_message_chunk",
+    "content": {
+     "type": "text",
+     "text": "\n⚠ failed to construct executor: failed to resolve components: unknown component: tool \"mcp(watchtower/*)\" not found in registry\n"
+    },
+    "messageId": "step-1"
+   }
+  }
+ },
+ {
+  "jsonrpc": "2.0",
+  "result": {
+   "stopReason": "end_turn"
+  },
+  "id": 5
+ }
+]
