@@ -77,10 +77,11 @@ func (db *DB) RecordHookPluginHeartbeat(id, workbenchID int64, sessionID string,
 }
 
 // HookPluginReported says row id has its run's mark, so a hook need not try to
-// set it. False for a row that is gone.
+// set it. False for a row that is gone or being deleted, which nothing asks
+// about (SilentHookPlugin): its hooks may try again.
 func (db *DB) HookPluginReported(id int64) (bool, error) {
 	var reported bool
-	err := db.QueryRow(`SELECT hook_plugin_at IS NOT NULL FROM terminal_sessions WHERE id = ?`, id).Scan(&reported)
+	err := db.QueryRow(`SELECT hook_plugin_at IS NOT NULL FROM terminal_sessions WHERE id = ? AND `+NotDeletingSQL, id).Scan(&reported)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return false, fmt.Errorf("reading the plugin heartbeat of terminal session %d: %w", id, err)
 	}
