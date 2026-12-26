@@ -34,12 +34,13 @@
 7. **A removal deletes the sign-in first, the account row second**, in every command, as the always-on config step already does. A failed delete, or a failed check before it, is an error and the account stays, so the command can be run again. Today the Google, CalDAV, IMAP, Outlook and MCP removals delete the row first and only warn.
 
 8. **Tasks 7–9 were added after Tasks 1–6 were done** (asks #3109, #3154). They replace the sentence "an old one is encrypted by a command" of Task 5 and the `headless-host.md` line of Task 6. The spec's A8 and A9 now mean the rules for a lost key and for an exposed key file.
+   Two choices of the approved spec (ask #3159) stay as they are: an exposed key file is refused and not repaired (A9), and the daemon does not wait for a confirmation before it encrypts. The owner chose "encrypt and warn" in ask #3154.
 9. **`dbkey` enforces A8 with one method, `ForEncryptionKeepingKey`**, not a check in `cmd`: the decision needs the key lock. `dbencrypt` adds the look at `account_secrets`, because `dbkey` does not open databases.
 
 ## Review Focus
 
 - A user restores a backup of the plaintext `watchtower.db` over an install whose key files are still there: the key loads, so the step encrypts with that same key and the sign-ins open (Task 8 `TestDaemonEncryptsWithTheKeyThatIsThere`).
-- A backup script copied `dbkey.dev` back with mode 0644: the daemon says what to do and starts by itself after `chmod 600` (Task 7 `TestDaemonOpenRetriesAnExposedKeyFile`).
+- A backup script copied `dbkey.dev` back with mode 0644: the daemon says what to do and the service starts it again, so it works after `chmod 600` with every account connected, whether the database is encrypted or not (Task 7 `TestDaemonOpenRetriesAnExposedKeyFile`).
 - A save meets `db encrypt` in the middle of its file swap: the save fails or lands in the new file, never silently in the old one (Task 5 `TestSecretSaveDuringEncryptSwap`).
 - A half-finished encryption left `dbkey.json.pending` beside a plaintext database, then the user signs in: the pending key is used, and the later encryption opens the row (Task 1 `TestForNewUsesThePendingKeyBesideAPlaintextDatabase`).
 - The database is busy when a command or the daemon asks "is there a sign-in?": the account is not marked as signed out, and nothing is overwritten or rolled back (Task 2 `TestExistsErrorIsNotSignedOut`, `TestLegacyMoveStopsWhenExistsFails`).
@@ -163,7 +164,6 @@ func NewSecretBackend(keys KeySource) secretstore.Backend // nil keys: the insta
 - Create: `internal/secretstore/move.go`, `move_test.go`; `internal/db/secrets_move_test.go`
 - Modify the stores: `internal/slack/token_store.go`, `internal/calendar/auth.go`, `internal/calendar/credentials.go`, `internal/gmail/auth.go`, `internal/jira/auth.go`, `internal/linear/token_store.go`, `internal/imap/credentials.go`, `internal/caldav/credentials.go`, `internal/externalmcp/secret_store.go`, `internal/oauthclient/store.go`
 - Modify every production caller of `Exists()`: `grep -rn '\.Exists()' cmd --include='*.go'`
-- Modify: `internal/daemon/daemon.go`, `internal/daemon/history_backfill.go` (the Google retry of Step 8)
 - Modify: `cmd/google_legacy.go`, `cmd/jira_legacy.go`, `cmd/sync.go` (daemon start), `cmd/calendar.go:313`, `cmd/gmail.go:302` (drop the "Token file" line), `internal/company/discover.go`, `internal/purge/run.go` (`DeleteSignInFiles`)
 - Modify contracts: `docs/inventory/` entries SLACK-01, LINEAR-02, LINEAR-03, QC-01, QC-03, QC-04, PURGE-02, BACKUP-01, FEAT-03, wording from the spec's table, each with a changelog line naming ask #3101
 - Test: every test that calls `.Path()` or writes a token file (`grep -rn '\.Path()' cmd internal --include='*_test.go'` limited to these stores); `TestMain` of each store package installs `secretstoretest.New()`
@@ -205,7 +205,7 @@ Keep each store's answer for "nothing saved": Slack and MCP `(nil, nil)`; `oauth
   | Jira, Confluence, Linear, Gmail and Calendar commands and chat tools | return the error, not "run login" |
   | Status lines (`cmd/calendar.go`, `cmd/gmail.go`) | print `unknown`, neither connected nor disconnected |
 
-  Google needs its token at wiring, so `wireGoogleSyncers` also returns the ids it skipped for `ErrUnavailable` (from `Exists`, `Load` or the client's credentials). The daemon gets one hook that wires only those ids; it runs at the start of each sync cycle while any id is left, before the calendar phase, and adds the new syncers. An account removed or stopped by policy meanwhile is dropped from the list. The history backfill reads the same Gmail list, so both go through one mutex. `TestGoogleSkippedAtStartIsWiredNextCycle`: the first cycle has no key, the row stays `ok`; the second has it, and mail and calendar sync once each, with no second syncer in the third cycle.
+  Google needs its token at wiring, and most accounts are wired once, at the start. So the daemon waits for a locked key at the start, also beside a plaintext database (`openDaemonDatabase`, `whileLocked`); it does not wire accounts again in later cycles. An account that is skipped for another passing reason waits for the next start.
 - [ ] **Step 9: `internal/company/discover.go`** reads through `calendar.CredentialStore` and `oauthclient.Store`; its candidates stay the same in its existing tests.
 - [ ] **Step 10: Guards.** SLACK-01: every table except `account_secrets` keeps its count, and `account_secrets` loses exactly the removed account's row. QC-03: `TestSecretStore_RoundTrip` checks that the row exists and does not contain the marker; `TestConnections_AddHTTPWithoutSecretStdinCreatesNoSecretFile` checks no row and no file. LINEAR-02, POLICY-03 and FEAT-03 fixtures read and write through the store. Assertions otherwise stay. Update the inventory text.
 - [ ] **Step 11: Run.** `go test ./internal/{secretstore,db,slack,slackauth,calendar,gmail,jira,linear,imap,caldav,externalmcp,oauthclient,company,purge,features,daemon,repl,sync,chat}/...`, full `go test ./cmd -timeout 20m` once at the end (it holds most of the guards), `make lint-diff` — PASS.
@@ -315,7 +315,7 @@ Keep each store's answer for "nothing saved": Slack and MCP `(nil, nil)`; `oauth
 **Depends on:** Tasks 1–6. **Weight:** hard. **Promise:** `dbkey.dev` is used only when nobody else can read or replace it, in Go and Swift alike; a refusal loses nothing.
 
 **Files:**
-- Modify: `internal/dbkey/dev.go`, `internal/dbkey/errors.go`, `internal/dbkey/store.go` (`mint`), `cmd/dbkey_errors.go`, `cmd/testdata/dbkey/key_error_sentences.json`, `cmd/db_key.go` (`databaseLine`)
+- Modify: `internal/dbkey/dev.go`, `internal/dbkey/errors.go`, `internal/dbkey/store.go` (`mint`), `cmd/dbkey_errors.go`, `cmd/testdata/dbkey/key_error_sentences.json`, `cmd/db_key.go` (`databaseLine`), `cmd/sync.go` (`whileLocked`)
 - Modify: `WatchtowerDesktop/Sources/WatchtowerCore/Database/Key/` `DatabaseKeyStore.swift`, `DatabaseKeyFailure.swift`, `DatabaseKeyCopy.swift`, `RecoveryAnswers.swift`; `Services/DatabaseKeyScreenModel.swift`
 - Test: `internal/dbkey/store_test.go`, `cmd/dbkey_errors_test.go`, `cmd/db_key_test.go`, `cmd/db_secrets_test.go`, `cmd/sync_key_test.go`, `WatchtowerDesktop/Tests/Core/DatabaseKeyStoreTests.swift`, `DatabaseKeyCopySentenceTests`
 
@@ -327,11 +327,12 @@ Keep each store's answer for "nothing saved": Slack and MCP `(nil, nil)`; `oauth
   - `TestExposedKeyFileChangesNoFile`: `Existing`, `ForNew` and `ForEncryption` beside a plaintext and beside an encrypted database return the error; the folder's names, contents and modes are the same after it. After `chmod 0600` the same key loads.
   - F32 `TestEncryptedDatabaseOnADiskWithoutPermissions`: an exposed key file beside an encrypted database; the error's sentence has the advice to move the folder; copied to another folder with mode 0600 the database opens.
   - F29 `TestMintRefusesADiskWithoutPermissions`: a seam for the read-back reports an exposed file; `ForNew` and `ForEncryption` return `ErrKeyFileExposed`; no `dbkey.dev`, `dbkey.json` or `dbkey.json.pending` is left. The same with an old `dbkey.json` whose key is lost: its set-aside files keep their contents.
-  - `TestDaemonOpenRetriesAnExposedKeyFile`: `daemonOpenFailed` returns an error (exit 1), logs the sentence and no stop hint.
+  - F35 `TestDaemonOpenRetriesAnExposedKeyFile`, beside an encrypted and beside a plaintext database with a sealed sign-in: `openDaemonDatabase` returns `ErrKeyFileExposed` and leaves no open handle; `daemonOpenFailed` returns an error (exit 1), logs the sentence once and no stop hint. After `chmod 0600` the next call opens the database and the sign-in loads.
+  - F36 `TestMintKeepsALoneKeyFile`: `dbkey.dev` without `dbkey.json`, modes 0600 and 0644, beside a plaintext database. `ForNew` and `ForEncryption` make a new key, and the old file is `dbkey.dev.stale-<time>` with its bytes. A failure at each later step of `mintLocked` leaves the set-aside file in place. An encrypted database beside it is still refused with every file in place. Put back with its old `dbkey.json`, the key loads.
   - The sentence golden gains the entry. `classifyKeyError` gives `key_file_exposed`. `db start-fresh` does not count it as a lost key.
   - F30 `TestDBKeyStatus_TextAndJSON`: `databaseLine("linux")` for kind `dev` is `encrypted, key in the file dbkey.dev (keep it with every backup of the database)`; `databaseLine("darwin")` keeps today's text. The JSON answer does not change.
 - [ ] **Step 2: Run.** `go test ./internal/dbkey`, `go test ./cmd -run 'Key|StartFresh|DaemonOpen'` — FAIL.
-- [ ] **Step 3: Implement.** `readDevKey` opens with `O_NOFOLLOW|O_NONBLOCK`, then checks the open file (`f.Stat`: regular, `Perm()&0o077 == 0`), as `readKeyFile` in `internal/providers/apikey.go` does; `ELOOP` is the same error. `mint` reads the key back through `readDevKey` after `writeDevKey`; on failure it removes `dbkey.dev` and the pending file that it wrote itself.
+- [ ] **Step 3: Implement.** `readDevKey` opens with `O_NOFOLLOW|O_NONBLOCK`, then checks the open file (`f.Stat`: regular, `Perm()&0o077 == 0`), as `readKeyFile` in `internal/providers/apikey.go` does; `ELOOP` is the same error. `mint` reads the key back through `readDevKey` after `writeDevKey`; on failure it removes `dbkey.dev` and the pending file that it wrote itself. Before it writes anything, `mintLocked` for kind `dev` renames a `dbkey.dev` that is there to `dbkey.dev.stale-<time>`; when that name is taken it fails and changes nothing. `whileLocked` in `cmd/sync.go` returns `ErrKeyFileExposed` instead of ending the wait, and `openDaemonDatabase` closes the database and returns it.
 - [ ] **Step 4: Run** the same commands — PASS. `make lint-diff`.
 - [ ] **Step 5: Swift, test first.** F28 in `DatabaseKeyStoreTests`: the same modes and the symlink throw `.keyFileExposed`, 0600 loads. The failure offers Try Again and never Start fresh, like `.sidecarCorrupt`; its text is the golden sentence (`DatabaseKeyCopySentenceTests`). `make test-swift FILTER='DatabaseKey|StartFresh|Recovery'` and `make lint-swift` — PASS.
 - [ ] **Step 6: Commit.** `fix: refuse a database key file that others can read (#994)`
@@ -360,7 +361,7 @@ Keep each store's answer for "nothing saved": Slack and MCP `(nil, nil)`; `oauth
   - F34 `TestDaemonEncryptsTheDatabaseButNotTheAgentLog`, table: `agentlog.db` in use for all tries; in use for two tries, then free; an ordinary failure on it; the context ends after the first file; `watchtower.db` already encrypted before this start. Each case checks: the warning about `dbkey.dev` is logged once when `watchtower.db` became encrypted in this start (not in the last case); the failure line names `agentlog.db` and never says that the database is unencrypted; `watchtower.db` opens with its rows; the next call encrypts `agentlog.db` and the key id is the same. The kill between the files is a case of F25.
   - F24 `TestDaemonStopDuringEncryption`: the context ends before the export, during it and during the swap: `errStoppedWaitingForKey`, the pid file is removed, and the database opens afterwards.
   - F25 `TestDaemonStartAfterAKilledEncryption`: from each state that the existing crash tests of `dbencrypt` leave, the next daemon start gives an encrypted database with every row.
-  - F26 `TestDaemonKeepsALostKey`, table: `dbkey.json` without `dbkey.dev`; `dbkey.dev` alone; a pending file whose key is gone; no key file but a row in `account_secrets`; an exposed `dbkey.dev`. The database stays plaintext, no key file appears, moves or changes, and the log has the reason and the ways out, with no promise of a new try. Then the old files are put back: sign-ins open, and the next start encrypts with the old key. In a second run a new sign-in is made instead: the next start encrypts with the new key. A plain `dbencrypt.Run` without the option still replaces the lost key.
+  - F26 `TestDaemonKeepsALostKey`, table: `dbkey.json` without `dbkey.dev`; `dbkey.dev` alone; a pending file whose key is gone; no key file but a row in `account_secrets`. The database stays plaintext, no key file appears, moves or changes, and the log has the reason and the ways out, with no promise of a new try. Then the old files are put back: sign-ins open, and the next start encrypts with the old key. In a second run a new sign-in is made instead: the next start encrypts with the new key, and an old `dbkey.dev` is still there under its set-aside name. An exposed `dbkey.dev` is a case of its own: the step changes and logs nothing, and `openDaemonDatabase` returns `ErrKeyFileExposed`. A plain `dbencrypt.Run` without the option still replaces the lost key.
   - F31 `TestDaemonNamesUnencryptedCopies`: with a plaintext `watchtower.db.bak-1` beside the database the log names it and `watchtower db plaintext-copies --delete`; the file stays.
   - `TestLogEncryptionDueForADevKey` takes the platform; on `linux` nothing is logged. `logEncryptionDue` keeps its three arguments. `TestRunSyncDaemon_CallsLogEncryptionDue` is not touched.
 - [ ] **Step 2: Run.** `go test ./internal/dbkey ./internal/dbencrypt`, `go test ./cmd -run 'Encrypt|DaemonOpen|DaemonKey|SyncKey'` — FAIL.
@@ -380,6 +381,7 @@ Keep each store's answer for "nothing saved": Slack and MCP `(nil, nil)`; `oauth
 - [ ] **Step 4: Commit.** `docs: an old Linux database is encrypted by itself (#994)`
 - [ ] **Step 5: Full gate** once, after a Claude review and `codex-review` of the range of Tasks 7–9: every job of the CI workflows by its own command.
 - [ ] **Step 6: Push and update the text of PR #1334.** The text gets an "Upgrade note" paragraph for the release notes: on Linux the first start encrypts the database, an older version cannot open it afterwards, copy the folder first. The PR is not merged (the owner's words). If a hook parks the push, tell the owner.
+- [ ] **Step 7: Wait for green CI on GitHub** at the pushed head, in the background. The new work is for Linux and this Mac cannot run it, so the task is not done before `go-build-linux`, `go-test` and `go-test-race` have passed there (`linux-build.yml` runs only when its own files change). Read each job's conclusion, and check in the `go-test` log or by its package list that `internal/dbkey`, `internal/dbencrypt` and `cmd` ran and were not skipped. A red job is fixed at its cause and pushed again.
 
 ## Coverage
 
@@ -391,6 +393,6 @@ Keep each store's answer for "nothing saved": Slack and MCP `(nil, nil)`; `oauth
 | Desktop, F20 (Settings) | 4 |
 | Linux, recovery phrase, status line, F11, F13, F14, F15, F18, F20 (CLI) | 5 |
 | Guide, policy, notes, gate | 6 |
-| Permission check, status text, F27–F30, F32 | 7 |
+| Permission check, kept key file, status text, F27–F30, F32, F35, F36 | 7 |
 | Automatic step on Linux, A8, F21–F26, F31, F33, F34 | 8 |
 | Guide and notes of the addition, gate | 9 |
