@@ -25,14 +25,23 @@ final class TerminalSelectionTests: XCTestCase {
         XCTAssertFalse(terminal.allowMouseReporting)
     }
 
-    func testSelectionSurvivesOutputAndLineFeeds() {
+    /// A selection never shows text other than what the owner selected: it goes
+    /// when a selected row changes (SwiftTerm 1.99's own rule, ask #3135).
+    func testSelectionClearsWhenItsTextChanges() {
+        let terminal = selectedFirstRow()
+        terminal.feedOutput(bytes("\u{1b}[H\u{1b}[2Kother text\u{1b}[3;1H"))
+        XCTAssertFalse(terminal.selectionActive)
+    }
+
+    /// Select All covers the row the program is about to write on.
+    func testSelectAllClearsOnTheNextOutput() {
         let terminal = makeTerminal()
         terminal.feedOutput(bytes("first line\r\nsecond line\r\n"))
         terminal.selectAll()
         XCTAssertTrue(terminal.selectionActive)
 
         terminal.feedOutput(bytes("\r\u{1b}[2K⠋ Working… (3s)\r\nmore\r\n"))
-        XCTAssertTrue(terminal.selectionActive)
+        XCTAssertFalse(terminal.selectionActive)
     }
 
     /// Rows above the program's own status line: its redraws leave them be.
