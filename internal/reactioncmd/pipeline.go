@@ -15,6 +15,7 @@ import (
 	"watchtower/internal/config"
 	"watchtower/internal/db"
 	"watchtower/internal/digest"
+	"watchtower/internal/localonly"
 	"watchtower/internal/prompts"
 	"watchtower/internal/tools"
 )
@@ -48,6 +49,8 @@ const strandedDetail = "stranded provisional row: outcome unknown (a proposal or
 type dispatchBudget struct {
 	remaining int
 	deferred  int
+	waits     int   // commands released because the model is not available
+	lastWait  error // the latest of them
 	prefixes  prefixCache
 }
 
@@ -56,7 +59,7 @@ type dispatchBudget struct {
 // unseen and the next poll picks it up, which is exactly the semantics a
 // transient failure already relies on (FilterUnseenReactionCommands).
 func (b *dispatchBudget) take() bool {
-	if b.remaining <= 0 {
+	if b.remaining <= 0 || b.waits >= maxDispatchPerRun {
 		b.deferred++
 		return false
 	}
@@ -67,6 +70,15 @@ func (b *dispatchBudget) take() bool {
 // refund returns a slot taken for a candidate that never reached compose (its
 // ledger claim failed or was lost to a concurrent poll).
 func (b *dispatchBudget) refund() { b.remaining++ }
+
+// wait returns the slot of a command that has to wait for the model: no model
+// answered it. The waits have a cap of their own (take), so a model that is
+// away does not make one poll walk a whole backlog.
+func (b *dispatchBudget) wait(err error) {
+	b.refund()
+	b.waits++
+	b.lastWait = err
+}
 
 // ReactionLister is the slice of the Slack client the pipeline needs: list the
 // items a user reacted to. *slack.Client (internal/slack) satisfies it.
@@ -97,6 +109,7 @@ type Pipeline struct {
 	skip        func(accountID int64) bool // accounts not to poll (purged or being purged, #601); nil = none
 	dispatcher  atomic.Pointer[Dispatcher] // nil = the built-in DispatchWith (SetDispatcher)
 	paused      atomic.Bool                // SetDispatchPaused
+	lastWait    error                      // LastWait
 }
 
 // New builds a reaction-commands pipeline. accountsFn resolves the connected
@@ -123,6 +136,7 @@ func (p *Pipeline) SetPromptStore(s *prompts.Store) { p.promptStore = s }
 // precedent); the first error is returned for the daemon's run stats after
 // every account has been tried.
 func (p *Pipeline) Run(ctx context.Context, events EventSink) (int, error) {
+	p.lastWait = nil
 	// A nil sink leaves the event state alone (the manual CLI poll); a sink
 	// nobody listens on clears the seed stamps.
 	wants := events != nil && events.Wants(automations.SlackReactionAdded)
@@ -159,12 +173,20 @@ func (p *Pipeline) Run(ctx context.Context, events EventSink) (int, error) {
 			}
 		}
 	}
+	if p.lastWait = budget.lastWait; p.lastWait != nil {
+		p.logf("reaction-commands: %d command(s) wait for the model: %v", budget.waits, p.lastWait)
+	}
 	if budget.deferred > 0 {
 		p.logf("reaction-commands: dispatched %d, deferred %d to the next cycle (cap %d)",
 			total, budget.deferred, maxDispatchPerRun)
 	}
 	return total, firstErr
 }
+
+// LastWait is why the last Run released commands to wait for the model, nil
+// when it released none. The next poll tries them again, so it is no error of
+// Run.
+func (p *Pipeline) LastWait() error { return p.lastWait }
 
 // processAccount runs one account's dictionary path (when the dictionary has
 // entries) and, with a sink, its event path, over one shared reactions.list
@@ -299,6 +321,9 @@ func (p *Pipeline) dispatchOne(ctx context.Context, u db.OwnerReaction, c candid
 	out := p.runDispatcher(ctx, p.newDispatch(c, tool, &budget.prefixes))
 	switch out.Step {
 	case StepRelease:
+		if out.Wait != nil {
+			budget.wait(out.Wait)
+		}
 		p.release(id, u.Emoji)
 		return false
 	case StepStrand:
@@ -384,8 +409,8 @@ func (p *Pipeline) newDispatch(c candidate, tool *tools.Tool, prefixes *prefixCa
 // thread is the thread's lines (threadContext); the first maxThreadLines go
 // into the brief. system is the system prompt. usage is the call's (nil when
 // the generator reported none).
-func (p *Pipeline) compose(ctx context.Context, c candidate, toolName string, thread []string, system string) (args json.RawMessage, usage *digest.Usage, transient bool, err error) {
-	choices := p.issueChoices(toolName)
+func (p *Pipeline) compose(ctx context.Context, c candidate, tool *tools.Tool, thread []string, system string) (args json.RawMessage, usage *digest.Usage, transient bool, err error) {
+	choices := p.issueChoices(tool.Name)
 	threadLines := thread[:min(len(thread), maxThreadLines)]
 	// The daemon runs in the owner's TZ (the create_target due precedent), so
 	// time.Local is the owner's zone — both the date and the clock below are
@@ -393,9 +418,12 @@ func (p *Pipeline) compose(ctx context.Context, c candidate, toolName string, th
 	now := time.Now()
 	today := now.Format("2006-01-02")
 	ownerNow := now.Format("2006-01-02T15:04:05-07:00 (MST)")
-	userMsg := buildComposeUserMessage(toolName, c, argGuide(toolName), threadLines, choices, today, ownerNow, prompts.Directive(p.language()))
+	userMsg := buildComposeUserMessage(tool.Name, c, argGuide(tool.Name), threadLines, choices, today, ownerNow, prompts.Directive(p.language()))
 
+	// A local model is held to this tool's arguments, not to any tool's.
+	ctx = digest.WithReplySchema(ctx, CommandSchema(tool))
 	reply, usage, _, err := p.generator.Generate(digest.WithSource(ctx, prompts.ReactionCommand), system, userMsg, "")
+	localonly.NoteCall(ctx, p.db, p.logf, prompts.ReactionCommand, err)
 	if err != nil {
 		return nil, usage, true, err
 	}

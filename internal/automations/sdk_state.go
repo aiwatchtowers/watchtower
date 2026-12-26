@@ -4,8 +4,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
 
 	"github.com/dop251/goja"
+
+	"watchtower/internal/db"
 )
 
 // StateModule defines state.get(key), state.set(key, value) and state.all()
@@ -15,12 +19,21 @@ import (
 // buffered. In a dry run state.set returns {status:"dry_run"} and its step
 // is dry_run (the value is still buffered, so later gets see it; a dry run
 // never commits).
-func StateModule() Module {
+//
+// A value keeps the sources the run had read when it was set, and a read of it
+// marks the run with them (raw_state.go).
+func StateModule(b Backends) Module {
+	s := stateSDK{db: b.DB, reg: b.Registry}
 	return sdkModule{name: "state", fns: map[string]SDKFunc{
-		"state.get": stateGet,
-		"state.set": stateSet,
-		"state.all": stateAll,
+		"state.get": s.get,
+		"state.set": s.set,
+		"state.all": s.all,
 	}}
+}
+
+type stateSDK struct {
+	db  *db.DB
+	reg ToolRegistry
 }
 
 func stateKey(env *Env, rt *goja.Runtime, call goja.FunctionCall, fn string) (string, error) {
@@ -36,9 +49,9 @@ func stateKey(env *Env, rt *goja.Runtime, call goja.FunctionCall, fn string) (st
 	return key, nil
 }
 
-func stateGet(env *Env, call goja.FunctionCall, rt *goja.Runtime) (any, error) {
+func (s stateSDK) get(env *Env, call goja.FunctionCall, rt *goja.Runtime) (any, error) {
 	key, keyErr := stateKey(env, rt, call, "state.get")
-	return env.Call(StepKindState, "get", map[string]any{"key": key}, func(*Step) (any, error) {
+	return env.Call(StepKindState, "get", map[string]any{"key": key}, func(step *Step) (any, error) {
 		if keyErr != nil {
 			return nil, keyErr
 		}
@@ -49,11 +62,18 @@ func stateGet(env *Env, call goja.FunctionCall, rt *goja.Runtime) (any, error) {
 		case v == nil:
 			return json.RawMessage("null"), nil
 		}
-		return v, nil
+		raw, err := json.Marshal(v)
+		if err != nil {
+			return nil, err
+		}
+		if !holdsNoText(raw) {
+			finishStateRead(step, raw, s.rawSources(env, key))
+		}
+		return json.RawMessage(raw), nil
 	})
 }
 
-func stateSet(env *Env, call goja.FunctionCall, rt *goja.Runtime) (any, error) {
+func (s stateSDK) set(env *Env, call goja.FunctionCall, rt *goja.Runtime) (any, error) {
 	key, keyErr := stateKey(env, rt, call, "state.set")
 	value, valueErr := exportPlain(env.Ctx, rt, call.Argument(1))
 	args := map[string]any{"key": key}
@@ -70,7 +90,7 @@ func stateSet(env *Env, call goja.FunctionCall, rt *goja.Runtime) (any, error) {
 			return nil, tooLargeAs(valueErr, ErrNameStateTooLarge,
 				fmt.Sprintf("state.set(%q): the value is larger than the %d-byte state limit", key, MaxStateBytes))
 		}
-		if err := env.Buffer.Set(key, value); err != nil {
+		if err := env.Buffer.Set(key, value, s.stateNote(env)...); err != nil {
 			return nil, err
 		}
 		if env.DryRun {
@@ -80,8 +100,16 @@ func stateSet(env *Env, call goja.FunctionCall, rt *goja.Runtime) (any, error) {
 	})
 }
 
-func stateAll(env *Env, _ goja.FunctionCall, _ *goja.Runtime) (any, error) {
-	return env.Call(StepKindState, "all", nil, func(*Step) (any, error) {
-		return env.Buffer.All(), nil
+func (s stateSDK) all(env *Env, _ goja.FunctionCall, _ *goja.Runtime) (any, error) {
+	return env.Call(StepKindState, "all", nil, func(step *Step) (any, error) {
+		all := env.Buffer.All()
+		raw, err := json.Marshal(all)
+		if err != nil {
+			return nil, err
+		}
+		if len(all) > 0 {
+			finishStateRead(step, raw, s.rawSources(env, slices.Collect(maps.Keys(all))...))
+		}
+		return json.RawMessage(raw), nil
 	})
 }

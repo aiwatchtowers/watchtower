@@ -3,6 +3,7 @@ package automations
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"math/big"
 	"slices"
 	"sync"
@@ -16,6 +17,8 @@ import (
 type CommitBuffer struct {
 	mu      sync.Mutex
 	state   map[string]json.RawMessage
+	notes   map[string][]string // per state key, the sources of its value (stateRawKey)
+	clean   map[string]bool     // keys this run set without a note: it had read nothing
 	touched bool
 	encoded json.RawMessage // the whole state as of the last successful Set
 	outputs []db.AutomationOutput
@@ -30,7 +33,7 @@ type CommitBuffer struct {
 // object; empty means {}). A state that does not decode as an object makes
 // Set and Err fail, so a broken state is never overwritten silently.
 func NewCommitBuffer(committedState json.RawMessage) *CommitBuffer {
-	b := &CommitBuffer{state: map[string]json.RawMessage{}}
+	b := &CommitBuffer{state: map[string]json.RawMessage{}, notes: map[string][]string{}, clean: map[string]bool{}}
 	if len(committedState) == 0 {
 		return b
 	}
@@ -40,6 +43,7 @@ func NewCommitBuffer(committedState json.RawMessage) *CommitBuffer {
 	} else if b.state == nil { // the literal null
 		b.state = map[string]json.RawMessage{}
 	}
+	b.notes = takeStateNotes(b.state)
 	return b
 }
 
@@ -61,12 +65,30 @@ func (b *CommitBuffer) Get(key string) (any, bool) {
 	return v, true
 }
 
-// Set buffers key = v. A value JSON cannot represent (a function, NaN,
-// Infinity, a cycle, a BigInt) is a ValidationError; a state that would
-// serialise beyond MaxStateBytes is StateTooLarge. Neither buffers anything.
-func (b *CommitBuffer) Set(key string, v any) error {
+// RawSources returns the sources whose raw text key or its value may hold; known
+// is false for a value from before the origin was kept.
+func (b *CommitBuffer) RawSources(key string) (sources []string, known bool) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if _, ok := b.state[key]; !ok {
+		return nil, true
+	}
+	sources, known = b.notes[key]
+	return sources, known || b.clean[key]
+}
+
+// Set buffers key = v; sources are those the run had read raw text of, nil to
+// keep no note of them (stateNote). A value JSON cannot represent (a function,
+// NaN, Infinity, a cycle, a BigInt) and the engine's own key are a
+// ValidationError; a state that would serialise beyond MaxStateBytes, its notes
+// not counted, is StateTooLarge. None of them buffers anything.
+func (b *CommitBuffer) Set(key string, v any, sources ...string) error {
 	if b.loadErr != nil {
 		return b.loadErr
+	}
+	if key == stateRawKey {
+		return &SDKError{Name: ErrNameValidation,
+			Message: fmt.Sprintf("state.set(%q): Watchtower keeps this key for itself; use another name", key)}
 	}
 	raw, err := json.Marshal(v)
 	if err != nil {
@@ -93,8 +115,35 @@ func (b *CommitBuffer) Set(key string, v any) error {
 		return &SDKError{Name: ErrNameStateTooLarge,
 			Message: fmt.Sprintf("the state would be %d bytes; the limit is %d", size, MaxStateBytes)}
 	}
+	b.clean[key] = sources == nil
+	if sources == nil {
+		delete(b.notes, key)
+	} else {
+		b.notes[key] = sources
+	}
+	if len(b.notes) > 0 {
+		if all, err = b.encodeWithNotes(); err != nil {
+			return err
+		}
+	}
 	b.touched, b.encoded = true, all
 	return nil
+}
+
+// encodeWithNotes is the state as it is stored, its notes under stateRawKey. The
+// caller holds b.mu.
+func (b *CommitBuffer) encodeWithNotes() (json.RawMessage, error) {
+	notes, err := json.Marshal(b.notes)
+	if err != nil {
+		return nil, fmt.Errorf("encoding the origins of the automation state: %w", err)
+	}
+	stored := maps.Clone(b.state)
+	stored[stateRawKey] = notes
+	all, err := json.Marshal(stored)
+	if err != nil {
+		return nil, fmt.Errorf("encoding the automation state: %w", err)
+	}
+	return all, nil
 }
 
 // hasBigInt reports a *big.Int anywhere in v (json.Marshal would write it as

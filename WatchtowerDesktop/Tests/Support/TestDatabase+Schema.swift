@@ -3017,6 +3017,16 @@ CREATE TABLE IF NOT EXISTS watchman_lines (
     delivery     TEXT NOT NULL DEFAULT '',
     item_id      INTEGER
 );
+CREATE TABLE IF NOT EXISTS ai_local_state (
+    kind     TEXT NOT NULL CHECK (kind IN ('waiting', 'failing', 'skipped')),
+    tag      TEXT NOT NULL,
+    item     TEXT NOT NULL,
+    attempts INTEGER NOT NULL DEFAULT 0,
+    at       TEXT NOT NULL,
+    reason    TEXT NOT NULL DEFAULT '',
+    reason_at TEXT NOT NULL DEFAULT '',
+    PRIMARY KEY (kind, tag, item)
+);
 CREATE TABLE IF NOT EXISTS handback_log (
     id             INTEGER PRIMARY KEY AUTOINCREMENT,
     tbl            TEXT NOT NULL,

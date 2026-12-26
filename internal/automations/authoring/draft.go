@@ -146,7 +146,10 @@ func NewDraftAutomation(d Deps) *tools.Tool {
 			"status \"stopped\" (not a failure; dry-run the saved recipe from its card to see the rest).",
 		InputSchema: draftSchema(),
 		Access:      tools.AccessRead,
-		Surfaces:    tools.AllChatSurfaces(),
+		// The dry run reads for real: its journal and outputs may quote any source.
+		RawText:    tools.RawFilter,
+		RawSources: tools.AllLocalSources(),
+		Surfaces:   tools.AllChatSurfaces(),
 		Execute: func(ctx context.Context, _ *db.DB, call tools.Call) (any, error) {
 			return draft(ctx, d, call)
 		},
@@ -211,7 +214,39 @@ func draft(ctx context.Context, d Deps, call tools.Call) (*DraftResult, error) {
 	if err != nil {
 		return nil, err
 	}
+	hideDryRun(d, call, res.DryRun)
 	return res, nil
+}
+
+// hideDryRun drops from the dry run what the chat's model may not read: all the
+// text the script produced, whose source is not known. The Draft panel keeps it
+// (cacheDraft ran before): the owner reads it, not a model. A step's name and
+// permission stay only when a tool or a primitive has them.
+func hideDryRun(d Deps, call tools.Call, run *DraftDryRun) {
+	if run == nil || len(call.HiddenSources()) == 0 || run.Status == dryRunRefused {
+		return // a refused draft did not run; its error is a fixed text
+	}
+	call.HideRaw(&run.Error, "")
+	reg := d.backends().Registry
+	for i := range run.Steps {
+		s := &run.Steps[i]
+		for _, text := range []*string{&s.Args, &s.Result, &s.Error} {
+			call.HideRaw(text, "")
+		}
+		if !automations.KnownStepName(s.Name, reg) {
+			call.HideRaw(&s.Name, "")
+		}
+		if !automations.KnownStepPermission(s.Permission, reg) {
+			call.HideRaw(&s.Permission, "")
+		}
+	}
+	for i := range run.Outputs {
+		o := &run.Outputs[i]
+		for _, text := range []*string{&o.Title, &o.Body, &o.Key, &o.Folder} {
+			call.HideRaw(text, "")
+		}
+		o.Blocks, o.Actions = noBlocks, json.RawMessage("[]")
+	}
 }
 
 // evaluate validates a draft, computes its widening and dry-runs it; the dry
@@ -426,7 +461,7 @@ func dryRunOf(ctx context.Context, d *db.DB, rep *automations.DryRunReport) (*Dr
 	}
 	for _, s := range rep.Steps {
 		out.Steps = append(out.Steps, DraftStep{
-			Seq: s.Seq, Kind: s.Kind, Name: s.Name, Status: s.Status, Args: s.ArgsJSON, Result: s.ResultSummary,
+			Seq: s.Seq, Kind: s.Kind, Name: s.Name, Status: s.Status, Args: s.ArgsJSON, Result: automations.ShownStepResult(s),
 			Permission: s.Permission, Error: s.Error, Tokens: s.InputTokens + s.OutputTokens,
 		})
 	}

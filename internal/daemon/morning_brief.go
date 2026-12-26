@@ -10,6 +10,7 @@ import (
 	"watchtower/internal/automations"
 	"watchtower/internal/automations/builtin"
 	"watchtower/internal/db"
+	"watchtower/internal/localonly"
 )
 
 // morningBriefID is the Morning brief built-in's id.
@@ -228,7 +229,7 @@ func (d *Daemon) trackBrief(trigger, date string, run func() (int, error)) (int,
 			d.logNoOwnerOnce(now, "briefing")
 			err, runErr = nil, nil
 		case err != nil:
-			if sync && !errors.Is(err, aiconsent.ErrPaused) { // paused: deferred, not an attempt
+			if sync && !errors.Is(err, aiconsent.ErrPaused) && localonly.AsWait(err) == nil { // paused or waiting for the local model: not an attempt
 				d.recordBriefingAttempt(today)
 			}
 			d.logger.Printf("briefing error: %v", err)

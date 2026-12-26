@@ -78,7 +78,7 @@ func (p *Pipeline) backfillMailbox(ctx context.Context, mb mailbox, from, to tim
 		func() (string, error) { return fmt.Sprint(floor), nil },
 		func() error {
 			var perr error
-			floor, perr = p.emailDigestPass(ctx, mb, floor, to)
+			floor, perr = p.emailDigestPass(ctx, mb, floor, to, true)
 			return perr
 		},
 		mb.what())

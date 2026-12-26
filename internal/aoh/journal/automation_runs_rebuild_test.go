@@ -24,9 +24,9 @@ func TestAOHTriggersSurviveAutomationRunsRebuild(t *testing.T) {
 			require.NoError(t, err)
 			// Back to a file before 00250 and 00251, so also before the
 			// notifications migrations above them (00252, 00253),
-			// owner_asks.line_unknown (00254) and Watchman's guard passes
-			// and blocks (00259): goose refuses to apply versions below
-			// the file's current one.
+			// owner_asks.line_unknown (00254), Watchman's guard passes and
+			// blocks (00259) and ai_local_state (00260): goose refuses to
+			// apply versions below the file's current one.
 			for _, stmt := range []string{
 				`DROP TABLE watchman_lines`, `DROP TRIGGER targets_clear_block`,
 				`DROP INDEX idx_watchman_items_guard_open`, `DROP INDEX idx_watchman_items_guard_key`,
@@ -49,7 +49,7 @@ func TestAOHTriggersSurviveAutomationRunsRebuild(t *testing.T) {
 			require.NoError(t, err)
 			_, err = d.Exec(`ALTER TABLE owner_asks DROP COLUMN line_unknown`)
 			require.NoError(t, err)
-			for _, tbl := range []string{"notification_events", "notification_settings", "notification_routes"} {
+			for _, tbl := range []string{"notification_events", "notification_settings", "notification_routes", "ai_local_state"} {
 				_, err = d.Exec(`DROP TABLE ` + tbl)
 				require.NoError(t, err)
 			}

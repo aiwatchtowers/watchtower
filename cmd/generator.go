@@ -74,7 +74,7 @@ func routedGenerator(cfg *config.Config, legacy digest.Generator, pool *sessions
 	snapshot := *cfg
 	snapshot.AI.Providers = maps.Clone(cfg.AI.Providers)
 	cfg = &snapshot
-	return providerrouting.WrapGenerator(cfg, legacy, func(provider string) digest.Generator {
+	return localGuard(cfg, providerrouting.WrapGenerator(cfg, legacy, func(provider string) digest.Generator {
 		leafConfig := *cfg
 		leafConfig.AI.Provider = provider
 		leaf := checkedGenerator(&leafConfig)
@@ -87,7 +87,7 @@ func routedGenerator(cfg *config.Config, legacy digest.Generator, pool *sessions
 			return pooled
 		}
 		return leaf
-	}, providerrouting.GeneratorOptions{Pinned: flagProvider != "" || aiFlagModel != "" || (cfg.AI.ConfiguredProvider != "" && cfg.AI.Provider != cfg.AI.ConfiguredProvider), Timeout: timeout})
+	}, providerrouting.GeneratorOptions{Pinned: flagProvider != "" || aiFlagModel != "" || (cfg.AI.ConfiguredProvider != "" && cfg.AI.Provider != cfg.AI.ConfiguredProvider), Timeout: timeout}))
 }
 
 // buildGenerator is the configured provider's generator, unchecked.
@@ -171,9 +171,14 @@ func buildAIClient(cfg *config.Config, dbPath, modelOverride string) ai.Provider
 }
 
 // buildQuerier is the configured provider's client built with opts (its
-// Config set to cfg), unchecked.
+// Config set to cfg), unchecked. A run that gives the Watchtower server it
+// mounts no arguments of its own passes this process's config scope: the
+// server judges the ticked sources by that file.
 func buildQuerier(cfg *config.Config, opts transport.Options) ai.Provider {
 	opts.Config = cfg
+	if opts.DBPath != "" && opts.MCPArgs == nil {
+		opts.MCPArgs = configScopeArgs()
+	}
 	return transport.For(cfg.AI.Provider).NewQuerier(opts)
 }
 

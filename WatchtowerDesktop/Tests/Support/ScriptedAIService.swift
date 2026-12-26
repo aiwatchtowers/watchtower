@@ -28,6 +28,8 @@ package final class ScriptedAIService: AIServiceProtocol, @unchecked Sendable {
         /// A connect turn's `--tools connect` flags and its own environment.
         package var connectArgs: [String]?
         package var extraEnvironment: [String: String] = [:]
+        /// The prompt for a model that is not on this Mac (`withPrompt(elsewhere:)`).
+        package var promptElsewhere: String?
     }
 
     private let lock = NSLock()
@@ -44,6 +46,13 @@ package final class ScriptedAIService: AIServiceProtocol, @unchecked Sendable {
     /// While set, a `--persist` turn's start write waits (`releasePersistStart`):
     /// the engine stays `isStarting`.
     private var startHold: DispatchSemaphore?
+    /// The next call's `promptElsewhere`.
+    private var nextPromptElsewhere: String?
+
+    package func withPrompt(elsewhere prompt: String) -> any AIServiceProtocol {
+        lock.withLock { nextPromptElsewhere = prompt }
+        return self
+    }
 
     /// Holds every later `--persist` start until `releasePersistStart()`.
     package func holdPersistStart() {
@@ -111,6 +120,9 @@ package final class ScriptedAIService: AIServiceProtocol, @unchecked Sendable {
     private func record(_ call: Call) -> AsyncThrowingStream<StreamEvent, Error> {
         let (stream, continuation) = AsyncThrowingStream<StreamEvent, Error>.makeStream()
         let index: Int = lock.withLock {
+            var call = call
+            call.promptElsewhere = nextPromptElsewhere
+            nextPromptElsewhere = nil
             _calls.append(call)
             _continuations.append(continuation)
             _terminated.append(false)

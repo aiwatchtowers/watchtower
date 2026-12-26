@@ -159,7 +159,8 @@ func runKBSearch(cmd *cobra.Command, args []string) error {
 		Limit:   kbSearchLimit,
 		Now:     time.Now(),
 	}
-	res, err := kb.Search(cmd.Context(), database, req)
+	hidden := rawHiddenFromAgent(nil)
+	res, hiddenCount, err := searchKBForReader(cmd.Context(), database, req, hidden)
 	var reqErr *kb.RequestError
 	if errors.As(err, &reqErr) {
 		return reqErr
@@ -167,6 +168,7 @@ func runKBSearch(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return fmt.Errorf("searching knowledge: %w", err)
 	}
+	noteRawHidden(cmd, hiddenCount, hidden)
 
 	if kbSearchJSON {
 		return json.NewEncoder(out).Encode(res)

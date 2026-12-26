@@ -19,6 +19,7 @@ import (
 	"watchtower/internal/config"
 	"watchtower/internal/db"
 	"watchtower/internal/digest"
+	"watchtower/internal/ollama"
 	"watchtower/internal/providers"
 	"watchtower/internal/slacklive"
 	"watchtower/internal/specreview"
@@ -52,6 +53,9 @@ type transportWiring struct {
 	// --tools chat, or the chat built-ins off) inside the chat's file
 	// sandbox; nil = the transport has its own (codex's read-only sandbox).
 	readFolderSandbox func(q ai.Provider, folder string, warn io.Writer) (ai.Provider, error)
+	// onThisMac checks that the transport's server runs model on this Mac;
+	// what it cannot confirm is false. nil = its models never run here.
+	onThisMac func(ctx context.Context, cfg *config.Config, model string) bool
 }
 
 // queryGateWiring is what a one-shot chat run's gate is built from.
@@ -90,7 +94,7 @@ var wirings = map[string]transportWiring{
 	"claude": {newChatBackend: newClaudeChatBackend, newAgentClient: newClaudeAgentClient, slackLive: claudeSlackLiveWiring,
 		queryChatGate: newClaudeQueryChatGate, readFolderSandbox: sandboxClaudeReadFolder},
 	"codex":  {newChatBackend: newCodexChatBackend, newAgentClient: newCodexAgentClient, slackLive: codexSlackLiveWiring},
-	"ollama": {newChatBackend: newRuntimeBChatBackend},
+	"ollama": {newChatBackend: newRuntimeBChatBackend, onThisMac: ollamaOnThisMac},
 }
 
 // wiringFor is provider id's wiring. An unknown or empty id is the default
@@ -124,6 +128,18 @@ func slackLiveProviders() []string {
 	}
 	slices.Sort(ids)
 	return ids
+}
+
+func ollamaOnThisMac(ctx context.Context, cfg *config.Config, model string) bool {
+	st, err := ollama.CheckOnThisMac(ctx, cfg.AI.OllamaURL, model)
+	return err == nil && st.OnThisMac
+}
+
+// keepOnThisMac marks a turn whose prompt may go only to a model on this Mac,
+// after onThisMac found it there: its requests connect to this Mac only, and
+// the tool loop checks the model again before each one.
+func keepOnThisMac(ctx context.Context) context.Context {
+	return ollama.WithCallOptions(ctx, ollama.CallOptions{})
 }
 
 // quickConnectionEnv is the environment a provider's child carries the
@@ -335,6 +351,7 @@ func codexSessionClient(w sessionWiring) (*codex.Client, error) {
 // the session mounts them on every chat surface it serves.
 func runtimeBSessionClient(w sessionWiring) *agentloop.Client {
 	loop := agentloop.NewClient(w.model, w.cfg.AI.OllamaURL, buildToolRegistry(w.cfg, w.database), sessionToolBinding(w))
+	loop.SetHiddenSources(hiddenSourcesFor(w.cfg))
 	loop.SetExternalMCPLoader(func() []ai.ExternalMCPServer {
 		return loadExternalMCPServersFrom(w.cfg, w.database, nil)
 	})
@@ -346,6 +363,7 @@ func runtimeBSessionClient(w sessionWiring) *agentloop.Client {
 // Connections ext (nil when the surface mounts none).
 func newRuntimeBQuerier(cfg *config.Config, model string, reg *tools.Registry, binding tools.Binding, ext []ai.ExternalMCPServer, toolEvents bool) ai.Provider {
 	loop := agentloop.NewClient(model, cfg.AI.OllamaURL, reg, binding)
+	loop.SetHiddenSources(hiddenSourcesFor(cfg))
 	if ext != nil {
 		loop.SetExternalMCPServers(ext)
 	}

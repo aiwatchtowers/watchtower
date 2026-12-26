@@ -22,7 +22,7 @@ func TestCapabilities_TableMatchesSpec(t *testing.T) {
 			Images: true, WebSearch: true, ReadFolder: "shell_sandbox", TurnCap: "counted", Interrupt: "kill_turn",
 			ReservePeer: "claude", Quota: true, Connect: "words"},
 		"ollama": {Tools: "watchtower+quick_connections", ToolEvents: true, TextStream: "token", Usage: "totals",
-			ReadFolder: "none", TurnCap: "native", Interrupt: "kill_turn", Connect: "none"},
+			ReadFolder: "none", TurnCap: "native", Interrupt: "kill_turn", Connect: "none", LocalServer: true},
 	}
 	for _, p := range All() {
 		got, ok := CapsFor(p.ID)
@@ -84,6 +84,14 @@ func TestCaps_ChatGateOnlyClaude(t *testing.T) {
 	}
 	assert.Len(t, All(), len(want), "a new provider names its chat gate here")
 	assert.False(t, CapsOf("gemini").ChatGate, "an unknown id has no gate")
+}
+
+// The Desktop reads a local server from the registry row's kind
+// (AIModelCatalog.isLocalServer), Go from the capability: they agree.
+func TestCaps_LocalServerIsWhatTheDesktopReadsFromKind(t *testing.T) {
+	for _, p := range All() {
+		assert.Equal(t, p.Kind == "http", p.Caps.LocalServer, p.ID)
+	}
 }
 
 // How each provider's agent can guide a connection (agent connect, #2133):

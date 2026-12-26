@@ -60,7 +60,7 @@ func Compose(ctx context.Context, d *db.DB, conv int64, turnID, text string, own
 	head = append(head, TurnBlock(folder, withTools))
 	// A Tune chat's history is isolated (tools.boundConversation refuses
 	// the chat-history reads there): the omitted line stays bare (chat.md:468).
-	replay := chat.BuildEmbeddedReplay(rows, text, false, false)
+	replay := chat.BuildEmbeddedReplay(chat.WithoutLocalRows(conv, rows), text, false, false)
 	return system, strings.Join(head, "\n\n") + "\n\n" + replay + text, nil
 }
 
@@ -77,7 +77,7 @@ func tuneHistory(ctx context.Context, d *db.DB, conv int64, turnID string) (fold
 	if folder, err = tuneFolder(row); err != nil {
 		return "", nil, nil, err
 	}
-	q, err := tx.QueryContext(ctx, `SELECT role, status, text, created_at FROM chat_messages
+	q, err := tx.QueryContext(ctx, `SELECT role, status, text, created_at, COALESCE(provider, '') FROM chat_messages
 		WHERE conversation_id = ? AND turn_id != ? ORDER BY created_at ASC, id ASC`, conv, turnID)
 	if err != nil {
 		return "", nil, nil, fmt.Errorf("reading the Tune chat's messages: %w", err)
@@ -86,7 +86,7 @@ func tuneHistory(ctx context.Context, d *db.DB, conv int64, turnID string) (fold
 	for q.Next() {
 		var r chat.EmbeddedReplayRow
 		var createdAt float64
-		if err := q.Scan(&r.Role, &r.Status, &r.Text, &createdAt); err != nil {
+		if err := q.Scan(&r.Role, &r.Status, &r.Text, &createdAt, &r.Provider); err != nil {
 			return "", nil, nil, fmt.Errorf("reading the Tune chat's messages: %w", err)
 		}
 		rows = append(rows, r)

@@ -407,7 +407,8 @@ func runTracksShow(cmd *cobra.Command, args []string) error {
 	out := cmd.OutOrStdout()
 	printTrackHeader(out, track)
 	printTrackParticipants(out, track)
-	printTrackSourceRefs(out, database, track)
+	hidden := rawHiddenFromAgent(cfg, config.LocalOnlySlack)
+	noteRawHidden(cmd, printTrackSourceRefs(out, database, track, len(hidden) > 0), hidden)
 	printTrackSubItems(out, track)
 	printTrackDecisions(out, track)
 	printTrackChannelsAndTags(out, database, track)
@@ -458,9 +459,11 @@ func printTrackParticipants(out io.Writer, track *db.Track) {
 	}
 }
 
-func printTrackSourceRefs(out io.Writer, database *db.DB, track *db.Track) {
+// printTrackSourceRefs prints the messages the track came from. hideQuotes
+// leaves their text out; it returns how many it left out.
+func printTrackSourceRefs(out io.Writer, database *db.DB, track *db.Track, hideQuotes bool) int {
 	if track.SourceRefs == "" || track.SourceRefs == "[]" {
-		return
+		return 0
 	}
 	type sourceRef struct {
 		TS        string `json:"ts"`
@@ -472,11 +475,15 @@ func printTrackSourceRefs(out io.Writer, database *db.DB, track *db.Track) {
 	}
 	var refs []sourceRef
 	if json.Unmarshal([]byte(track.SourceRefs), &refs) != nil || len(refs) == 0 {
-		return
+		return 0
 	}
+	hidden := 0
 	fmt.Fprintf(out, "\nSource Refs:\n")
 	for _, r := range refs {
 		if r.Author != "" && r.Text != "" {
+			if hideQuotes && hideText(&r.Text) {
+				hidden++
+			}
 			chName := r.ChannelID
 			if ch, chErr := database.GetChannelByID(r.ChannelID); chErr == nil && ch != nil && ch.Name != "" {
 				chName = "#" + ch.Name
@@ -486,6 +493,7 @@ func printTrackSourceRefs(out io.Writer, database *db.DB, track *db.Track) {
 			fmt.Fprintf(out, "  digest=%d topic=%d channel=%s\n", r.DigestID, r.TopicID, r.ChannelID)
 		}
 	}
+	return hidden
 }
 
 func printTrackSubItems(out io.Writer, track *db.Track) {
@@ -784,7 +792,7 @@ func runTracksGenerate(cmd *cobra.Command, _ []string) error {
 		inTok, outTok, _, totalAPI := pipe.AccumulatedUsage()
 		p := tracksProgressJSON{Pipeline: "tracks", Finished: true, InputTokens: inTok, OutputTokens: outTok, TotalAPITokens: totalAPI}
 		if err != nil {
-			p.Error = logredact.Full(err)
+			p.Error = ownerError(err)
 		} else {
 			p.ItemsFound = created + updated
 		}
@@ -881,7 +889,7 @@ func runTracksCreate(cmd *cobra.Command, _ []string) error {
 	if err != nil {
 		return err
 	}
-	if _, err := startTrackWatch(ctx, cfg, database, int(id), confirm); err != nil {
+	if _, err := startTrackWatchWith(ctx, cfg, database, int(id), watch.StartOptions{Confirm: confirm, KnownOrigin: true}); err != nil {
 		return fmt.Errorf("track #%d was created but is not watched: %w — run `watchtower tracks start %d`", id, err, id)
 	}
 	body := map[string]any{"id": id, "title": res.Title, "instruction": res.Instruction}
@@ -897,12 +905,16 @@ func runTracksCreate(cmd *cobra.Command, _ []string) error {
 // startTrackWatch makes custom track id a watch (watch.Start through the
 // personal folder's indexer), confirming the recipe when confirm is set.
 func startTrackWatch(ctx context.Context, cfg *config.Config, database *db.DB, id int, confirm bool) (*db.Automation, error) {
+	return startTrackWatchWith(ctx, cfg, database, id, watch.StartOptions{Confirm: confirm})
+}
+
+func startTrackWatchWith(ctx context.Context, cfg *config.Config, database *db.DB, id int, opts watch.StartOptions) (*db.Automation, error) {
 	t, err := database.GetTrackByID(id)
 	if err != nil {
 		return nil, fmt.Errorf("track #%d not found: %w", id, err)
 	}
 	ix := automations.NewIndexer(database, cfg.WorkspaceDir(), automations.RealClock{})
-	return watch.Start(ctx, database, ix, cfg.WorkspaceDir(), *t, watch.StartOptions{Confirm: confirm})
+	return watch.Start(ctx, database, ix, cfg.WorkspaceDir(), *t, opts)
 }
 
 // towerStartWatch is inbox.act's StartWatch: startTrackWatch with the
@@ -1212,6 +1224,7 @@ func scanOneTrack(ctx context.Context, database *db.DB, runner *builtin.Runner, 
 // scanWatch runs watch recipe automationID now (RunWatchNow) with since as
 // its Scan from.
 func scanWatch(ctx context.Context, database *db.DB, runner *builtin.Runner, automationID int64, since string) error {
+	ctx, wait := withPrimitiveWait(ctx)
 	run, err := runner.RunWatchNow(ctx, automationID, automations.BuiltinInput{Since: since})
 	switch {
 	case errors.Is(err, builtin.ErrRunNowQueued):
@@ -1223,7 +1236,7 @@ func scanWatch(ctx context.Context, database *db.DB, runner *builtin.Runner, aut
 	case err != nil:
 		return fmt.Errorf("scan failed: %w", err)
 	case run.Status != db.RunSucceeded:
-		return fmt.Errorf("scan failed: run #%d %s: %s", run.ID, run.Status, run.Error)
+		return wait.or(fmt.Errorf("scan failed: run #%d %s: %s", run.ID, run.Status, runErrorText(run.Error)))
 	}
 	return nil
 }

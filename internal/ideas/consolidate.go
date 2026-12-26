@@ -13,6 +13,7 @@ import (
 	"watchtower/internal/db"
 	"watchtower/internal/digest"
 	"watchtower/internal/instructions"
+	"watchtower/internal/localonly"
 	"watchtower/internal/prompts"
 	"watchtower/internal/textutil"
 )
@@ -73,6 +74,10 @@ type consolidateInput struct {
 	validRefs                                                   map[string][]string // ref -> every source it was rendered under
 	block                                                       string
 	included                                                    int
+	units                                                       []string // the ids of the included units
+	// cutAtFailing: the input ends before or after a unit that has to go alone
+	// (unitPlan), not at the budget.
+	cutAtFailing bool
 	// chatTurns is who said each rendered chat ref and when (mentionRow).
 	chatTurns map[string]chatTurnMeta
 	// memFloors, when set (Backfill), holds the floors this run started from
@@ -148,6 +153,10 @@ const (
 // treats it as recap-less for real (spec §7).
 const transcriptRecapWaitWindow = 48 * time.Hour
 
+// waitingRecapWindow is the same for a recap that waits for the local model. One
+// that model times out on every day would hold the later meetings for ever.
+const waitingRecapWindow = 30 * 24 * time.Hour
+
 // transcriptRecap is the subset of meeting.recap's RecapResult the
 // consolidator cares about, parsed leniently from a transcript's resolved
 // recap JSON (TranscriptForIdeas.RecapJSON) — a malformed or absent recap
@@ -186,69 +195,112 @@ func (p *Pipeline) runConsolidate(ctx context.Context) (proposed, mentionsDedupe
 // advances instead (after a committed apply), writing no stored floor. prompt,
 // when non-empty, overrides the consolidate template for this call only (a
 // parameter, never a field: the pipeline is shared with phaseStreamDigests).
+//
+// A cloud run is one call. The local model may need several, each committing its
+// part of the input (consolidate_local_limit.go), so the counts can be above
+// zero next to an error.
 func (p *Pipeline) consolidate(ctx context.Context, from, to time.Time, mem *workspaceFloors, prompt string) (proposed, mentionsDeduped int, err error) {
 	if p.generator == nil {
 		return 0, 0, nil
 	}
 
-	in, err := p.gatherConsolidateInput(p.maxPromptChars(), from, to, mem)
-	if err != nil {
-		return 0, 0, fmt.Errorf("gathering consolidate input: %w", err)
-	}
-	if in.included == 0 {
-		// Nothing rendered — no AI call. But units may still have been
-		// CONSUMED (empty stage-1 rows, stale recap-less transcripts, a unit
-		// too big to ever fit): their floors have to land, or every future
-		// run re-reads the same inert material forever.
-		if err := persistFloorsOnly(p.db, in); err != nil {
-			return 0, 0, err
+	p.countedTopics = nil
+	var run localRun
+	for {
+		in, err := p.gatherUnits(p.maxPromptChars(), from, to, mem, p.planUnits(ctx, run.limit))
+		if err != nil {
+			return proposed, mentionsDeduped, fmt.Errorf("gathering consolidate input: %w", err)
 		}
-		in.commitMemFloors()
-		return 0, 0, nil
+		if in.included == 0 {
+			// Nothing rendered — no AI call. But units may still have been
+			// CONSUMED (empty stage-1 rows, stale recap-less transcripts, a unit
+			// too big to ever fit): their floors have to land, or every future
+			// run re-reads the same inert material forever.
+			return proposed, mentionsDeduped, p.consumeWithoutOps(in)
+		}
+		run.begin(in)
+		created, deduped, err := p.consolidateUnits(ctx, in, &run, prompt)
+		proposed += created
+		mentionsDeduped += deduped
+		if err != nil {
+			again, err := p.afterUnitFailure(ctx, &run, in, err)
+			if err != nil {
+				return proposed, mentionsDeduped, err
+			}
+			if again {
+				continue
+			}
+		}
+		if run.finish(in) {
+			return proposed, mentionsDeduped, nil
+		}
 	}
+}
 
+// consumeWithoutOps moves the floors past an input that brings no ops.
+func (p *Pipeline) consumeWithoutOps(in *consolidateInput) error {
+	if err := persistFloorsOnly(p.db, in); err != nil {
+		return err
+	}
+	in.commitMemFloors()
+	return nil
+}
+
+// consolidateUnits is one call: it asks the model about the gathered input and
+// applies its ops. run says how far the registry of a local prompt is cut, and
+// learns its size and whether it could fit uncut.
+func (p *Pipeline) consolidateUnits(ctx context.Context, in *consolidateInput, run *localRun, prompt string) (proposed, mentionsDeduped int, err error) {
 	registry, err := p.db.ListIdeasForPrompt()
 	if err != nil {
 		return 0, 0, fmt.Errorf("listing registry for prompt: %w", err)
 	}
+	local := p.staysLocal(ctx, prompts.IdeasConsolidate)
+	callCtx := digest.WithSource(ctx, prompts.IdeasConsolidate)
+	run.registrySize = len(registry)
+	fullSection := registrySection(registry)
+	section := fullSection
+	if local && run.registryStep > 0 {
+		registry = registry[:registryEntries(len(registry), run.registryStep)] // the newest: the listing starts with them
+		section = shortRegistrySection(registry)
+		callCtx = localonly.WithShortened(callCtx)
+	}
 
 	tmpl := p.getPrompt(prompts.IdeasConsolidate, prompt)
 	system := fmt.Sprintf(tmpl, prompts.Directive(p.language()))
-	userMsg := buildConsolidateUserMessage(registry, buildPreferencesBlock(p.db), in.block)
+	prefs := buildPreferencesBlock(p.db)
+	userMsg := buildConsolidateUserMessage(section, prefs, in.block)
 
-	reply, usage, _, err := p.generator.Generate(digest.WithSource(ctx, "ideas.consolidate"), system, userMsg, "")
+	reply, usage, _, err := p.generator.Generate(callCtx, system, userMsg, "")
+	localonly.NoteCall(ctx, p.db, p.logf, prompts.IdeasConsolidate, err)
 	p.accumulateUsage(usage)
 	if err != nil {
+		if localonly.OverLimit(err, system, buildConsolidateUserMessage(fullSection, prefs, "")) {
+			run.titlesOnly = true
+		}
 		return 0, 0, fmt.Errorf("consolidate AI call: %w", err)
 	}
 
-	raw, err := prompts.ExtractJSONObject(reply)
+	ops, err := parseConsolidateReply(reply)
+	if err == nil && local && in.citesOnlyInvented(ops) {
+		err = errNothingShownCited
+	}
 	if err != nil {
-		return 0, 0, fmt.Errorf("extracting consolidate JSON: %w", err)
-	}
-	var res consolidateResult
-	if err := json.Unmarshal([]byte(raw), &res); err != nil {
-		return 0, 0, fmt.Errorf("parsing consolidate JSON: %w", err)
-	}
-	if res.Ops == nil {
-		// Valid JSON that answers nothing is a model failure, not an empty
-		// verdict — treat it exactly like malformed JSON: no commit, no floor
-		// advance, so the material comes back next run.
-		return 0, 0, fmt.Errorf("consolidate reply has no \"ops\" key")
+		return 0, 0, p.localBadReply(ctx, prompts.IdeasConsolidate, local, err)
 	}
 
 	// Parsing succeeded — only now do we start mutating (compose.go:123
 	// parse-before-mutate precedent).
-	registryByID := make(map[int64]db.Idea, len(registry))
+	shownIDs := make(map[int64]bool, len(registry))
 	for _, idea := range registry {
-		registryByID[idea.ID] = idea
+		shownIDs[idea.ID] = true
 	}
 
-	proposed, refsRejected, mentionsDeduped, err := applyConsolidateOps(p.db, *res.Ops, registryByID, in)
+	proposed, refsRejected, mentionsDeduped, err := applyConsolidateOps(p.db, ops, shownIDs, in)
 	if err != nil {
 		return 0, 0, err
 	}
 	in.commitMemFloors()
+	p.clearLocalUnits(in)
 	if refsRejected > 0 {
 		p.refsRejected += refsRejected
 		p.logf("ideas: consolidate dropped %d invented ref(s)", refsRejected)
@@ -257,6 +309,24 @@ func (p *Pipeline) consolidate(ctx context.Context, from, to time.Time, mem *wor
 		p.logf("ideas: consolidate deduped %d already-mined mention(s)", mentionsDeduped)
 	}
 	return proposed, mentionsDeduped, nil
+}
+
+func parseConsolidateReply(reply string) ([]consolidateOp, error) {
+	raw, err := prompts.ExtractJSONObject(reply)
+	if err != nil {
+		return nil, fmt.Errorf("extracting consolidate JSON: %w", err)
+	}
+	var res consolidateResult
+	if err := json.Unmarshal([]byte(raw), &res); err != nil {
+		return nil, fmt.Errorf("parsing consolidate JSON: %w", err)
+	}
+	if res.Ops == nil {
+		// Valid JSON that answers nothing is a model failure, not an empty
+		// verdict — treat it exactly like malformed JSON: no commit, no floor
+		// advance, so the material comes back next run.
+		return nil, fmt.Errorf("consolidate reply has no \"ops\" key")
+	}
+	return *res.Ops, nil
 }
 
 // maxPromptChars returns the configured input-assembly budget, falling back
@@ -282,6 +352,11 @@ func (p *Pipeline) maxPromptChars() int {
 // (IDEA-01). mem, when non-nil (Backfill), replaces the stored floors as the
 // starting point and is what the run advances.
 func (p *Pipeline) gatherConsolidateInput(maxChars int, from, to time.Time, mem *workspaceFloors) (*consolidateInput, error) {
+	return p.gatherUnits(maxChars, from, to, mem, unitPlan{})
+}
+
+// gatherUnits is gatherConsolidateInput under a plan for the local model.
+func (p *Pipeline) gatherUnits(maxChars int, from, to time.Time, mem *workspaceFloors, plan unitPlan) (*consolidateInput, error) {
 	var topicFloor, streamFloor, transcriptFloor, chatFloor int64
 	if mem != nil {
 		topicFloor, streamFloor, transcriptFloor, chatFloor = mem.topic, mem.stream, mem.transcript, mem.chat
@@ -324,12 +399,14 @@ func (p *Pipeline) gatherConsolidateInput(maxChars int, from, to time.Time, mem 
 		maxTopicID: topicFloor, maxStreamID: streamFloor, maxTranscriptID: transcriptFloor, maxChatID: chatFloor,
 		validRefs: map[string][]string{}, memFloors: mem,
 	}
-	m := newMaterialAssembler(p, in, maxChars)
+	m := newMaterialAssembler(p, in, maxChars, plan)
 	if err := m.addTopics(topics); err != nil {
 		return nil, err
 	}
 	m.addStreams(streams)
-	m.addTranscripts(transcripts)
+	if err := m.addTranscripts(transcripts); err != nil {
+		return nil, err
+	}
 	m.addChatTurns(chatTurns)
 
 	in.block = m.b.String()
@@ -368,10 +445,11 @@ type materialAssembler struct {
 	maxChars int
 	budget   int
 	stopped  bool
+	plan     unitPlan
 }
 
-func newMaterialAssembler(p *Pipeline, in *consolidateInput, maxChars int) *materialAssembler {
-	return &materialAssembler{p: p, in: in, maxChars: maxChars, budget: maxChars}
+func newMaterialAssembler(p *Pipeline, in *consolidateInput, maxChars int, plan unitPlan) *materialAssembler {
+	return &materialAssembler{p: p, in: in, maxChars: maxChars, budget: maxChars, plan: plan}
 }
 
 // include appends a rendered unit if it still fits the budget. An empty
@@ -380,7 +458,8 @@ func newMaterialAssembler(p *Pipeline, in *consolidateInput, maxChars int) *mate
 // bigger than the WHOLE budget can never fit in any run, so it is skipped
 // and consumed rather than left wedging the floor forever. Once stopped is
 // set it stays set: no later, possibly-smaller unit is allowed to jump the
-// queue.
+// queue. The plan for the local model stops the input early in the same way, and
+// a unit it passes over is consumed like an oversized one.
 func (m *materialAssembler) include(id, unit string, refs map[string]string) bool {
 	if unit == "" {
 		return true
@@ -392,13 +471,23 @@ func (m *materialAssembler) include(id, unit string, refs map[string]string) boo
 		m.p.logf("ideas: consolidate skipping oversized unit %s (%d chars > %d budget)", id, len(unit), m.maxChars)
 		return true
 	}
-	if len(unit) > m.budget {
+	if m.plan.skipped != nil && m.plan.skipped(id) {
+		return true
+	}
+	if len(unit) > m.budget || (m.plan.limit > 0 && m.in.included == m.plan.limit) {
 		m.stopped = true
 		return false
+	}
+	if m.plan.failing[id] {
+		m.stopped, m.in.cutAtFailing = true, true
+		if m.in.included > 0 {
+			return false
+		}
 	}
 	m.b.WriteString(unit)
 	m.budget -= len(unit)
 	m.in.included++
+	m.in.units = append(m.in.units, id)
 	for ref, src := range refs {
 		m.in.addValidRef(ref, src)
 	}
@@ -479,22 +568,44 @@ func (m *materialAssembler) addStreams(streams []db.StreamDigest) {
 // recap-less transcript is skipped-and-counted (free) once it's no longer
 // recent enough to still be waiting on its recap (spec §7); a still-recent
 // one stops the pass entirely, giving the recap a chance to arrive next run.
-func (m *materialAssembler) addTranscripts(transcripts []db.TranscriptForIdeas) {
+// So does an older one whose recap waits for the local model (recapWaits).
+func (m *materialAssembler) addTranscripts(transcripts []db.TranscriptForIdeas) error {
 	for _, t := range transcripts {
 		recap := parseTranscriptRecap(t.RecapJSON)
 		if len(recap.Ideas) == 0 && len(recap.KeyDecisions) == 0 {
-			if transcriptIsRecent(t.CreatedAt) {
-				return
+			if createdWithin(t.CreatedAt, transcriptRecapWaitWindow) {
+				return nil
+			}
+			if waits, err := m.recapWaits(t); err != nil || waits {
+				return err
 			}
 			m.in.maxTranscriptID = t.ID
 			continue
 		}
 		unit, refs := renderTranscriptUnit(t, recap)
 		if !m.include(fmt.Sprintf("transcript %d", t.ID), unit, refs) {
-			return
+			return nil
 		}
 		m.in.maxTranscriptID = t.ID
 	}
+	return nil
+}
+
+// recapWaits reports whether the recap of a recording past
+// transcriptRecapWaitWindow is still to come: its meeting.recap row waits, and
+// the daemon makes it (phaseWaitingRecaps), through the cloud once Meetings are
+// no longer ticked. A recap given up on has no such row. A recording older than
+// waitingRecapWindow is passed all the same.
+func (m *materialAssembler) recapWaits(t db.TranscriptForIdeas) (bool, error) {
+	waits, err := m.p.db.IsTranscriptWaiting(prompts.MeetingRecap, t.ID)
+	if err != nil || !waits {
+		return false, err
+	}
+	if !createdWithin(t.CreatedAt, waitingRecapWindow) {
+		m.p.logf("ideas: recording %d: its recap still waits after %v, going on without it", t.ID, waitingRecapWindow)
+		return false, nil
+	}
+	return true, nil
 }
 
 // addChatTurns is materialAssembler's AI-chat pass. Turns arrive in id order;
@@ -692,7 +803,11 @@ func (p *Pipeline) renderTopicUnit(t db.DigestTopicForIdeas) (string, map[string
 		refs[ref] = "slack"
 		fmt.Fprintf(&b, "[#%s] decision: %q — %s ref=%s\n", label, c.Text, c.By, ref)
 	}
-	if dropped > 0 {
+	if dropped > 0 && !p.countedTopics[t.TopicID] {
+		if p.countedTopics == nil {
+			p.countedTopics = map[int64]bool{}
+		}
+		p.countedTopics[t.TopicID] = true
 		p.slackRefsDropped += dropped
 		p.logf("ideas: digest topic %d: dropped %d unverifiable slack ref(s)", t.TopicID, dropped)
 	}
@@ -774,25 +889,24 @@ func parseTranscriptRecap(raw string) transcriptRecap {
 	return r
 }
 
-// transcriptIsRecent reports whether createdAt is within
-// transcriptRecapWaitWindow of now. An unparseable timestamp is treated as
+// createdWithin reports whether createdAt is within window of now. An unparseable timestamp is treated as
 // NOT recent, so a transcript the code can't date falls through to the
 // skip-and-count path rather than blocking transcript consumption forever.
-func transcriptIsRecent(createdAt string) bool {
+func createdWithin(createdAt string, window time.Duration) bool {
 	t, err := time.Parse(time.RFC3339, createdAt)
 	if err != nil {
 		return false
 	}
-	return time.Since(t) < transcriptRecapWaitWindow
+	return time.Since(t) < window
 }
 
 // buildConsolidateUserMessage assembles the consolidator's user message —
-// the registry, the owner's preferences, and the new material — in the
-// section shape defaultIdeasConsolidate's own prose describes.
-func buildConsolidateUserMessage(registry []db.Idea, prefsBlock, materialBlock string) string {
+// the registry (registrySection), the owner's preferences, and the new
+// material — in the section shape defaultIdeasConsolidate's own prose describes.
+func buildConsolidateUserMessage(registry, prefsBlock, materialBlock string) string {
 	var b strings.Builder
 	b.WriteString("=== REGISTRY ===\n")
-	b.WriteString(registrySection(registry))
+	b.WriteString(registry)
 
 	if prefsBlock != "" {
 		b.WriteString("\n\n=== OWNER PREFERENCES ===\n")
@@ -823,8 +937,9 @@ func registrySection(registry []db.Idea) string {
 // mentions, or the floors disagreeing with each other (IDEA-01). Returns the
 // number of ideas/decisions rows created, the number of invented refs
 // dropped (IDEA-02), and the number of mentions dropped because their ref
-// was already recorded — re-mining already-mined material (IDEA-05).
-func applyConsolidateOps(database *db.DB, ops []consolidateOp, registryByID map[int64]db.Idea, in *consolidateInput) (proposed, refsRejected, mentionsDeduped int, err error) {
+// was already recorded — re-mining already-mined material (IDEA-05). shownIDs
+// are the registry items the prompt listed: an op may name only those.
+func applyConsolidateOps(database *db.DB, ops []consolidateOp, shownIDs map[int64]bool, in *consolidateInput) (proposed, refsRejected, mentionsDeduped int, err error) {
 	tx, err := database.Begin()
 	if err != nil {
 		return 0, 0, 0, fmt.Errorf("beginning consolidate apply tx: %w", err)
@@ -839,7 +954,7 @@ func applyConsolidateOps(database *db.DB, ops []consolidateOp, registryByID map[
 	for _, op := range ops {
 		switch op.Op {
 		case "new_idea", "new_decision", "new_note":
-			created, rejected, deduped, aerr := applyNewIdeaOp(tx, database, op, registryByID, in, mintedThisTx)
+			created, rejected, deduped, aerr := applyNewIdeaOp(tx, database, op, shownIDs, in, mintedThisTx)
 			refsRejected += rejected
 			mentionsDeduped += deduped
 			if aerr != nil {
@@ -850,7 +965,7 @@ func applyConsolidateOps(database *db.DB, ops []consolidateOp, registryByID map[
 			}
 
 		case "attach_mention":
-			deduped, rejected, aerr := applyAttachMentionOp(tx, database, op, registryByID, in)
+			deduped, rejected, aerr := applyAttachMentionOp(tx, database, op, shownIDs, in)
 			refsRejected += rejected
 			mentionsDeduped += deduped
 			if aerr != nil {
@@ -886,7 +1001,7 @@ func applyConsolidateOps(database *db.DB, ops []consolidateOp, registryByID map[
 // the idea/decision row plus one idea_mentions row per surviving mention.
 // Returns whether a row was created, the invented-ref count, the
 // already-mined count, and any error.
-func applyNewIdeaOp(tx *sql.Tx, database *db.DB, op consolidateOp, registryByID map[int64]db.Idea, in *consolidateInput, mintedThisTx map[string]map[string]struct{}) (created bool, refsRejected, mentionsDeduped int, err error) {
+func applyNewIdeaOp(tx *sql.Tx, database *db.DB, op consolidateOp, shownIDs map[int64]bool, in *consolidateInput, mintedThisTx map[string]map[string]struct{}) (created bool, refsRejected, mentionsDeduped int, err error) {
 	kind := "idea"
 	switch op.Op {
 	case "new_decision":
@@ -969,14 +1084,12 @@ func applyNewIdeaOp(tx *sql.Tx, database *db.DB, op consolidateOp, registryByID 
 		// happened, so there is nothing to approve.
 		idea.Status = "active"
 	}
-	if op.SimilarTo > 0 {
-		if _, ok := registryByID[op.SimilarTo]; ok {
-			idea.SimilarToID = sql.NullInt64{Int64: op.SimilarTo, Valid: true}
-		}
+	if shownIDs[op.SimilarTo] {
+		idea.SimilarToID = sql.NullInt64{Int64: op.SimilarTo, Valid: true}
 	}
 	id, cerr := database.CreateIdeaTx(tx, idea)
 	if cerr != nil {
-		return false, refsRejected, mentionsDeduped, fmt.Errorf("creating %s %q: %w", kind, op.Title, cerr)
+		return false, refsRejected, mentionsDeduped, fmt.Errorf("creating %s: %w", kind, cerr)
 	}
 	for _, m := range valid {
 		m.IdeaID = id
@@ -1003,7 +1116,8 @@ func allChat(ms []db.IdeaMention) bool {
 
 // applyAttachMentionOp applies one attach_mention op inside tx (split out of
 // applyConsolidateOps, the applyNewIdeaOp precedent): resolves the target
-// idea (following merged_into_id exactly one hop), validates the ref
+// idea (following merged_into_id exactly one hop, read from the database: the
+// prompt need not have shown the survivor, IDEA-03), validates the ref
 // against a real rendered candidate (IDEA-02), and — unless the ref is
 // already recorded on the TARGET specifically (IDEA-05, target-scoped by
 // design — GB5, [OWNER] confirmed: attach dedup stays target-scoped, via
@@ -1014,16 +1128,27 @@ func allChat(ms []db.IdeaMention) bool {
 // (IDEA-04). It never changes the target's status: in particular, evidence
 // from another source never approves a chat-born item. Returns the
 // already-mined count, the invented-ref count, and any error.
-func applyAttachMentionOp(tx *sql.Tx, database *db.DB, op consolidateOp, registryByID map[int64]db.Idea, in *consolidateInput) (mentionsDeduped, refsRejected int, err error) {
+func applyAttachMentionOp(tx *sql.Tx, database *db.DB, op consolidateOp, shownIDs map[int64]bool, in *consolidateInput) (mentionsDeduped, refsRejected int, err error) {
 	if op.Mention == nil {
 		return 0, 0, nil
 	}
-	target, ok := registryByID[op.IdeaID]
-	if !ok {
+	if !shownIDs[op.IdeaID] {
 		return 0, 0, nil // hallucinated idea id — skip (compose.go merge-op precedent)
 	}
+	target, err := database.GetIdeaTx(tx, op.IdeaID)
+	if err != nil {
+		return 0, 0, err
+	}
+	if target == nil {
+		// Deleted during the call: the whole pass rolls back and is asked again.
+		return 0, 0, fmt.Errorf("attaching mention: idea %d is gone", op.IdeaID)
+	}
 	if target.MergedIntoID.Valid {
-		if merged, ok2 := registryByID[target.MergedIntoID.Int64]; ok2 {
+		merged, err := database.GetIdeaTx(tx, target.MergedIntoID.Int64)
+		if err != nil {
+			return 0, 0, err
+		}
+		if merged != nil {
 			target = merged // follow merged_into_id exactly one hop
 		}
 	}
@@ -1032,7 +1157,7 @@ func applyAttachMentionOp(tx *sql.Tx, database *db.DB, op consolidateOp, registr
 		return 0, 1, nil
 	}
 	for _, src := range srcs {
-		deduped, aerr := attachMentionSource(tx, database, target, in.mentionRow(src, *op.Mention))
+		deduped, aerr := attachMentionSource(tx, database, *target, in.mentionRow(src, *op.Mention))
 		if aerr != nil {
 			return 0, 0, aerr
 		}

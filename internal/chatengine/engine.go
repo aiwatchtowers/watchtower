@@ -58,6 +58,9 @@ type Config struct {
 	// open (--db-path); Dir the engine's folder (<workspace>/chatengine): the
 	// sessions' process-group files live in <Dir>/sessions ("" = none).
 	Exe, DBPath, Dir string
+	// Flags go to every session besides its own: the config file and the
+	// workspace of the process the engine runs in, when not the default ones.
+	Flags []string
 	// DB is the database the engine writes; Read the one it reads feeds,
 	// lists and searches from (nil = DB).
 	DB, Read *db.DB
@@ -169,8 +172,8 @@ func New(c Config) *Engine {
 	default:
 		e.c.Start = execStart(c.Exe)
 	}
-	e.titlesCtx, e.titlesCancel = context.WithCancel(context.Background())
-	e.stopCtx, e.stopCancel = context.WithCancel(context.Background()) //nolint:gosec // G118: Close calls stopCancel and titlesCancel
+	e.titlesCtx, e.titlesCancel = untilClose()
+	e.stopCtx, e.stopCancel = untilClose()
 	opts := []chatstore.Option{chatstore.WithClock(c.Clock), chatstore.WithPreferredProvider(c.PreferredProvider), chatstore.WithWriter(c.Writer)}
 	if c.Title != nil {
 		opts = append(opts, chatstore.WithTitleHook(e.title))
@@ -178,6 +181,11 @@ func New(c Config) *Engine {
 	e.store = chatstore.New(c.DB, db.ChatLeaseHub, LeaseOwnerID, opts...)
 	e.registerOps()
 	return e
+}
+
+// untilClose is a context of the engine itself: Close calls its cancel.
+func untilClose() (context.Context, context.CancelFunc) {
+	return context.WithCancel(context.Background())
 }
 
 // Start reattaches to the sessions an earlier engine left running (their

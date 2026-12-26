@@ -110,13 +110,13 @@ func writeUnavailableConnectors(dbPath string, s claudeAISetup, warn io.Writer) 
 }
 
 // withClaudeAI turns on claude.ai mode in a Claude session's options: the
-// claude.ai built-ins, the switched-off connectors (and every connector's
-// sign-in tools) hidden, the sidecar, and the permission gate over sink —
+// claude.ai built-ins, the switched-off connectors and those of a source kept
+// on this Mac (and every connector's sign-in tools) hidden, the sidecar, and
+// the permission gate over sink, which refuses what is hidden —
 // whose Disabled map is never nil, so the gate always knows the owner's
 // switches.
 func withClaudeAI(opts chat.ClaudeOptions, w sessionWiring, ext []ai.ExternalMCPServer, sink chat.ActionSink) chat.ClaudeOptions {
 	c := w.claudeAI
-	disabled := w.cfg.AI.ClaudeAI.DisabledConnectors
 	opts.ClaudeAI = c.mode
 	opts.Tools = ai.SessionBuiltins(true).Tools
 	opts.ConnectorsFile = connectorsFilePath(w.dbPath)
@@ -125,6 +125,7 @@ func withClaudeAI(opts chat.ClaudeOptions, w sessionWiring, ext []ai.ExternalMCP
 		// Hiding is a convenience; the gate's rules are the enforcement.
 		fmt.Fprintf(w.warn, "claude.ai connectors: %v\n", err)
 	}
+	disabled := effectiveDisabledConnectors(w.cfg, last.Servers...)
 	hidden := ai.SessionBuiltins(true).Disallowed
 	if extra := chat.DisabledToolTokens(disabled, last); len(extra) > 0 {
 		hidden += "," + strings.Join(extra, ",")
@@ -132,7 +133,10 @@ func withClaudeAI(opts chat.ClaudeOptions, w sessionWiring, ext []ai.ExternalMCP
 	opts.DisallowedTools = ai.WithExternalDisallowed(hidden, ext)
 	opts.Gate = &chat.GateOptions{
 		Sink: sink, Publish: c.publish,
-		Policy:          connectorpolicy.Policy{Disabled: chat.DisabledConnectorTokens(disabled)},
+		Policy: connectorpolicy.Policy{
+			Disabled: chat.DisabledConnectorTokens(disabled),
+			Refuse:   keptConnectorRefusal(w.cfg.AI.LocalOnly),
+		},
 		ApprovalTimeout: aiSessionApprovalTimeout, PollInterval: aiSessionGatePoll, Now: aiSessionGateNow,
 	}
 	return opts

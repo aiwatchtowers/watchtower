@@ -450,6 +450,30 @@ func TestEnablePhase_MissingConfigStartsEmpty(t *testing.T) {
 	}
 }
 
+// A Viper-based write would fold the two spellings into one and could persist
+// the switch as off.
+func TestSetConfigKey_RefusesAmbiguousLocalOnly(t *testing.T) {
+	const on = "ai:\n  local_only:\n    enabled: true\n    model: local-model\n"
+	for name, body := range map[string]string{
+		"key":     on + "    Enabled: false\n",
+		"section": on + "  Local_Only:\n    enabled: false\n",
+
+		"dotted root key": on + "ai.local_only.enabled: false\n",
+		"dotted ai key":   on + "  local_only.enabled: false\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "config.yaml")
+			require.NoError(t, os.WriteFile(path, []byte(body), 0o600))
+			err := setConfigKey(path, "digest.enabled", true)
+			var invalid *config.InvalidValueError
+			require.ErrorAs(t, err, &invalid)
+			got, rerr := os.ReadFile(path)
+			require.NoError(t, rerr)
+			assert.Equal(t, body, string(got), "the file is left as it was")
+		})
+	}
+}
+
 // #1886 (fail closed): a Viper-based write of a config.yaml that holds the
 // ai section twice in different case is refused, never written folded.
 func TestSetConfigKey_RefusesAmbiguousBackgroundAnswer(t *testing.T) {

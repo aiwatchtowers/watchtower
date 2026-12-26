@@ -4,8 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	"watchtower/internal/digest"
+	"watchtower/internal/localonly"
 	"watchtower/internal/prompts"
 	"watchtower/internal/tools"
 )
@@ -49,13 +51,15 @@ const (
 // dispatched) and Detail the ledger's error text; the other steps ignore them.
 // Usage is the compose call's token usage (zero when no call ran or the
 // generator reported none), whatever the step: the Reactions built-in reports
-// it as its run's usage.
+// it as its run's usage. Wait is set on the StepRelease of a command whose
+// model is not available: it takes no slot of the run's budget.
 type Outcome struct {
 	Status   string
 	ActionID int64
 	Detail   string
 	Step     Step
 	Usage    digest.Usage
+	Wait     error
 }
 
 // Dispatcher runs one claimed command. The pipeline keeps the budget, the
@@ -126,8 +130,9 @@ func normaliseOutcome(out Outcome) Outcome {
 // prompt as the system prompt ("" = the prompt store's reaction-command
 // prompt) and proposes the action on the reaction surface. With StepFinalize
 // the Outcome carries the terminal status (dispatched/failed); StepRelease
-// marks a TRANSIENT failure that produced no action (the pipeline releases the
-// row so the next poll retries), StepStrand one whose outcome is unknown.
+// marks a TRANSIENT failure (with Wait when the model is not available) that
+// produced no action (the pipeline releases the row so the next poll retries),
+// StepStrand one whose outcome is unknown.
 func (p *Pipeline) DispatchWith(ctx context.Context, d Dispatch, prompt string) (out Outcome) {
 	if d.tool == nil {
 		return Outcome{Status: "failed", Detail: "dispatch: no resolved tool", Step: StepFinalize}
@@ -136,16 +141,25 @@ func (p *Pipeline) DispatchWith(ctx context.Context, d Dispatch, prompt string) 
 	if prompt == "" {
 		prompt, _ = p.getPrompt(prompts.ReactionCommand)
 	}
-	args, usage, transient, err := p.compose(ctx, c, tool.Name, d.thread, prompt)
+	args, usage, transient, err := p.compose(ctx, c, tool, d.thread, prompt)
 	if usage != nil {
 		defer func() { out.Usage = *usage }()
 	}
 	if err != nil {
+		if digest.ProviderDeferred(err) {
+			return Outcome{Step: StepRelease, Wait: err} // Run logs it once
+		}
+		if localonly.IsItemError(err) {
+			return p.countLocalFailure(c, err)
+		}
 		if transient {
 			p.logf("reaction-commands: transient compose failure for :%s: (%s), will retry: %v", c.Emoji, tool.Name, err)
 			return Outcome{Step: StepRelease}
 		}
 		return Outcome{Status: "failed", Detail: "compose: " + err.Error(), Step: StepFinalize}
+	}
+	if err := p.db.ClearLocalState(prompts.ReactionCommand, localItem(c)); err != nil {
+		p.logf("reaction-commands: :%s: %v", c.Emoji, err)
 	}
 	// Surface "reaction" keeps these proposals out of any chat conversation;
 	// the External-never-auto-execute rule (AGENT-03) and trust per tool and
@@ -176,6 +190,28 @@ func (p *Pipeline) DispatchWith(ctx context.Context, d Dispatch, prompt string) 
 		return p.afterProposeError(c, tool.Name, binding.ContextID, floor, err)
 	}
 	return Outcome{Status: "dispatched", ActionID: receipt.ActionID, Step: StepFinalize}
+}
+
+// localItem is the command in ai_local_state. It starts with the namespaced
+// channel id, by which an account purge finds it.
+func localItem(c candidate) string { return c.ChannelID + "@" + c.MessageTS + ":" + c.Emoji }
+
+// countLocalFailure counts a failure of the local model at this command. It is
+// released for the next poll, and after the last attempt finalized failed: the
+// model works, so another try would end the same way (REACT-03).
+func (p *Pipeline) countLocalFailure(c candidate, cause error) Outcome {
+	attempts, skipped, err := p.db.RecordLocalFailure(prompts.ReactionCommand, localItem(c), time.Now())
+	if err != nil {
+		p.logf("reaction-commands: :%s:, will retry: %v", c.Emoji, errors.Join(cause, err))
+		return Outcome{Step: StepRelease}
+	}
+	if !skipped {
+		p.logf("reaction-commands: the local model failed at :%s: (attempt %d), will retry: %v", c.Emoji, attempts, cause)
+		return Outcome{Step: StepRelease}
+	}
+	p.logf("reaction-commands: the local model failed at :%s: (attempt %d), giving up: %v", c.Emoji, attempts, cause)
+	return Outcome{Status: "failed", Step: StepFinalize,
+		Detail: fmt.Sprintf("compose: the local model failed %d times: %v", attempts, cause)}
 }
 
 // afterProposeError classifies a non-validation Propose error. Propose can fail

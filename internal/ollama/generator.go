@@ -11,9 +11,53 @@ import (
 	"strings"
 	"time"
 
+	"github.com/google/jsonschema-go/jsonschema"
+
 	"watchtower/internal/digest"
 	"watchtower/internal/providers"
 )
+
+// CallOptions shapes one Generator call.
+type CallOptions struct {
+	Schema    *jsonschema.Schema // the JSON the reply must be; nil for free text
+	Reasoning string             // reasoning_effort, "none" or "medium"; "" leaves it to the server
+}
+
+// ErrCutReply is a reply the server stopped at its token limit.
+var ErrCutReply = errors.New("the reply was cut at the token limit")
+
+type callOptionsKey struct{}
+
+// WithCallOptions sets o for the Generator calls made with ctx. Options, even
+// empty ones, also mark the call as one that must stay on its server and come
+// back whole: a redirect elsewhere is refused, and a cut reply fails with
+// ErrCutReply. Without options the redirect is followed and the cut text is
+// returned.
+func WithCallOptions(ctx context.Context, o CallOptions) context.Context {
+	return context.WithValue(ctx, callOptionsKey{}, o)
+}
+
+// HasCallOptions reports whether ctx is marked by WithCallOptions.
+func HasCallOptions(ctx context.Context) bool {
+	_, ok := callOptionsFrom(ctx)
+	return ok
+}
+
+func callOptionsFrom(ctx context.Context) (CallOptions, bool) {
+	o, ok := ctx.Value(callOptionsKey{}).(CallOptions)
+	return o, ok
+}
+
+// apply adds the options to a request.
+func (o CallOptions) apply(r *chatRequest) {
+	r.ReasoningEffort = o.Reasoning
+	if o.Schema != nil {
+		r.ResponseFormat = &responseFormat{
+			Type:       "json_schema",
+			JSONSchema: replySchema{Name: "reply", Strict: true, Schema: o.Schema},
+		}
+	}
+}
 
 // Generator implements digest.Generator using the Ollama OpenAI-compatible API.
 type Generator struct {
@@ -46,11 +90,14 @@ func (g *Generator) Generate(ctx context.Context, systemPrompt, userMessage, _ s
 		model = g.modelLight
 	}
 
-	body, err := json.Marshal(chatRequest{
+	chat := chatRequest{
 		Model:    model,
 		Messages: buildMessages(systemPrompt, userMessage),
 		Stream:   false,
-	})
+	}
+	options, hasOptions := callOptionsFrom(ctx)
+	options.apply(&chat)
+	body, err := json.Marshal(chat)
 	if err != nil {
 		return "", nil, "", providers.WithFailure("ollama", providers.Unknown, fmt.Errorf("marshaling request: %w", err))
 	}
@@ -71,7 +118,7 @@ func (g *Generator) Generate(ctx context.Context, systemPrompt, userMessage, _ s
 		recordOllamaCall(ctx, model, start, result.Usage, systemPrompt+userMessage, text, ok)
 	}()
 
-	resp, err := g.http.Do(req)
+	resp, err := Do(g.http, req)
 	if err != nil {
 		return "", nil, "", providers.OllamaRequestFailure(fmt.Errorf("ollama request failed: %w", err))
 	}
@@ -99,6 +146,10 @@ func (g *Generator) Generate(ctx context.Context, systemPrompt, userMessage, _ s
 	}
 
 	text = strings.TrimSpace(result.Choices[0].Message.Content)
+	// Before the empty check: reasoning can use up the limit and leave no text.
+	if hasOptions && result.Choices[0].FinishReason == "length" {
+		return "", nil, "", providers.WithFailure("ollama", providers.InvalidOutput, ErrCutReply)
+	}
 	if text == "" {
 		return "", nil, "", providers.WithFailure("ollama", providers.InvalidOutput, errors.New("ollama returned empty result"))
 	}

@@ -73,9 +73,6 @@ func runRootCmd(t *testing.T, cmds []*cobra.Command, args ...string) (stdout, st
 // live config and database). flagConfig keeps whatever the run left in it;
 // runWorkbench and runRootCmd put back the value they found, other callers
 // restore it themselves when they parse --config.
-//
-// A slice flag is restored through Replace: Set appends, and its "[]"
-// default text would parse as one "[]" element.
 func resetSetFlags(cmds ...*cobra.Command) {
 	configFlag := rootCmd.PersistentFlags().Lookup("config")
 	reset := func(f *pflag.Flag) {
@@ -86,22 +83,28 @@ func resetSetFlags(cmds ...*cobra.Command) {
 			f.Changed = false
 			return
 		}
-		if sv, ok := f.Value.(pflag.SliceValue); ok {
-			var def []string
-			if inner := strings.Trim(f.DefValue, "[]"); inner != "" {
-				def = strings.Split(inner, ",")
-			}
-			_ = sv.Replace(def)
-		} else {
-			_ = f.Value.Set(f.DefValue)
-		}
-		f.Changed = false
+		_ = resetFlag(f)
 	}
 	for _, c := range cmds {
 		c.Flags().VisitAll(reset)
 		c.PersistentFlags().VisitAll(reset)
 		c.InheritedFlags().VisitAll(reset)
 	}
+}
+
+// resetFlag puts f back to its default value and clears its Changed mark. A
+// slice flag is restored through Replace: Set appends, and its "[]" default
+// text would parse as one "[]" element.
+func resetFlag(f *pflag.Flag) error {
+	f.Changed = false
+	if sv, ok := f.Value.(pflag.SliceValue); ok {
+		var def []string
+		if inner := strings.Trim(f.DefValue, "[]"); inner != "" {
+			def = strings.Split(inner, ",")
+		}
+		return sv.Replace(def)
+	}
+	return f.Value.Set(f.DefValue)
 }
 
 // The run helpers never move flagConfig (#2089): a run that parses --config

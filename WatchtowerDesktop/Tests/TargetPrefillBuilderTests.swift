@@ -166,6 +166,45 @@ final class TargetPrefillBuilderTests: XCTestCase {
         ])
     }
 
+    /// A message kept on this Mac is not quoted; who wrote it, where, why it
+    /// matters and the link stay.
+    func testFromInbox_ASourceKeptOnThisMacIsNotQuoted() async throws {
+        let mgr = try Self.makeManagerSeededWith { db in
+            try TestDatabase.insertUser(db, id: "U010", name: "ann", displayName: "Ann")
+            try TestDatabase.insertChannel(db, id: "C300", name: "team")
+            try TestDatabase.insertInboxItem(db, channelID: "C300", messageTS: "1714567890.123456", senderUserID: "U010",
+                                             snippet: "the words themselves", aiReason: "Direct ask")
+        }
+        let item = try await mgr.dbPool.read { db in
+            try XCTUnwrap(try InboxItem.fetchOne(db, sql: "SELECT * FROM inbox_items LIMIT 1"))
+        }
+        let config = FileManager.default.temporaryDirectory.appendingPathComponent("prefill-\(UUID().uuidString).yaml").path
+        defer { try? FileManager.default.removeItem(atPath: config) }
+
+        try LocalOnlyConfigFile.write(LocalOnlyConfigFile.on("slack"), to: config)
+        let kept = try await LocalOnlySettings.$testConfigPath.withValue(config) {
+            try await TargetPrefillBuilder.fromInbox(item, db: mgr)
+        }
+        XCTAssertEqual(kept.text, "Inbox message #\(item.id)")
+        XCTAssertEqual(kept.intent, """
+            From @Ann in #team (mention):
+            \(LocalOnlySettings.notice([.slack]))
+            Why it matters: Direct ask
+            """)
+        XCTAssertEqual(kept.secondaryLinks, [
+            TargetPrefillLink(externalRef: "slack:C300:1714567890.123456", relation: "related")
+        ])
+
+        let other = FileManager.default.temporaryDirectory.appendingPathComponent("prefill-\(UUID().uuidString).yaml").path
+        defer { try? FileManager.default.removeItem(atPath: other) }
+        try LocalOnlyConfigFile.write(LocalOnlyConfigFile.on("email"), to: other)
+        let quoted = try await LocalOnlySettings.$testConfigPath.withValue(other) {
+            try await TargetPrefillBuilder.fromInbox(item, db: mgr)
+        }
+        XCTAssertEqual(quoted.text, "the words themselves")
+        XCTAssertTrue(quoted.intent.contains("\"the words themselves\""))
+    }
+
     func testFromInbox_NoMessageTS_FallsBackToChannelOnlyRef() async throws {
         let mgr = try Self.makeManagerSeededWith { db in
             try TestDatabase.insertUser(db, id: "U011", name: "jane", displayName: "")

@@ -79,6 +79,8 @@ var (
 	aiFlagPersist bool
 	// aiQueryOwnerText is --prompt-stdin's owner_text (--persist only).
 	aiQueryOwnerText *string
+	// aiQueryLocalPrompt is --prompt-stdin's local_prompt; "" for none.
+	aiQueryLocalPrompt string
 	// aiQueryRetryWithoutText: --prompt-stdin's query is a Retry with an
 	// empty prompt, the rerun of a Watchman message of files only; the
 	// rerun owner message must have files (chatstore.WithRetryWithoutText).
@@ -304,12 +306,16 @@ type stdinQuery struct {
 	SystemPrompt string `json:"system_prompt"`
 	// OwnerText is the owner's message as the chat stores it (--persist).
 	OwnerText *string `json:"owner_text,omitempty"`
+	// LocalPrompt is Prompt with the earlier answers of a local model, which
+	// Prompt leaves out: for a model that decideQueryPrompt finds on this Mac.
+	LocalPrompt string `json:"local_prompt,omitempty"`
 }
 
 // queryInput returns the prompt and system prompt: with --prompt-stdin both
 // from the JSON object on stdin (no positional prompt allowed), otherwise
 // the positional prompt and querySystemPrompt.
 func queryInput(args []string, stdin io.Reader) (prompt, systemPrompt string, err error) {
+	aiQueryLocalPrompt = ""
 	if !aiFlagPromptStdin {
 		if len(args) != 1 {
 			return "", "", errors.New("a prompt is required: pass it as the argument or use --prompt-stdin")
@@ -361,7 +367,7 @@ func queryInput(args []string, stdin io.Reader) (prompt, systemPrompt string, er
 	if aiFlagRegenerate != 0 && q.OwnerText != nil {
 		return "", "", errors.New("--prompt-stdin: --regenerate takes no owner_text")
 	}
-	aiQueryOwnerText = q.OwnerText
+	aiQueryOwnerText, aiQueryLocalPrompt = q.OwnerText, q.LocalPrompt
 	aiQueryRetryWithoutText = q.Prompt == "" && q.OwnerText == nil
 	return q.Prompt, q.SystemPrompt, nil
 }
@@ -489,6 +495,7 @@ func runAIQuery(cmd *cobra.Command, args []string) error {
 		cfg.ActiveWorkspace = flagWorkspace
 	}
 	applyProviderOverride(cfg)
+	cfg = withCurrentLocalOnly(cfg) // a file that lost the setting is not off
 	if err := cfg.ValidateWorkspace(); err != nil {
 		emitError(enc, fmt.Sprintf("invalid config: %v", err))
 		return nil
@@ -625,7 +632,7 @@ func runAIQuery(cmd *cobra.Command, args []string) error {
 	// blocks; codex: --image temp files; text files inline). The precheck
 	// above refused a new message's file the provider cannot take; a Retry's
 	// files, or a routed attempt's leaf, can still fail the written turn.
-	textCh, errCh, sidCh, releaseFiles := turnStream(ctx, aiClient, systemPrompt, prompt, aiFlagSessionID, persisted.files())
+	textCh, errCh, sidCh, releaseFiles := sendQueryTurn(ctx, cfg, dbPath, aiClient, systemPrompt, prompt, persisted.files())
 	defer releaseFiles()
 
 	if aiFlagEvents == "v2" {
@@ -1137,27 +1144,56 @@ func chatMCPArgs() []string {
 }
 
 // configScopeArgs hands this process's --config and --workspace to a child
-// `watchtower` (the chat's MCP server), so it reads the same workspace's
-// database and host; an absolute default is left out. The child starts in
-// another folder, so a relative config path — a relative
-// WATCHTOWER_CONFIG_PATH default included — is joined to this process's
-// working folder; an absolute one goes as given (never cleaned: through a
-// symlink, "a/link/.." is not "a"). --workspace is a name, not a path.
+// `watchtower` (an agent's MCP server, a chat session), so it reads the same
+// workspace's database and judges by the same On This Mac Only setting; a file
+// the child finds by itself is left out. One named by WATCHTOWER_CONFIG_PATH goes
+// too: codex starts MCP servers with a filtered environment. --workspace is a
+// name, not a path.
 func configScopeArgs() []string {
 	var args []string
-	if flagConfig != "" && (flagConfig != defaultConfigPath() || !filepath.IsAbs(flagConfig)) {
-		path := flagConfig
-		if !filepath.IsAbs(path) {
-			if cwd, err := os.Getwd(); err == nil {
-				path = filepath.Join(cwd, path)
-			}
-		}
+	if path := otherConfigPath(); path != "" {
 		args = append(args, "--config", path)
 	}
 	if flagWorkspace != "" {
 		args = append(args, "--workspace", flagWorkspace)
 	}
 	return args
+}
+
+// configScopeEnv hands the config file on in the environment, for a child
+// whose command line is not ours: a workbench session, whose stored hooks and
+// MCP registration name no config, and a recipe's shell command. nil = the child
+// finds the file by itself.
+func configScopeEnv() []string {
+	if path := otherConfigPath(); path != "" {
+		return []string{configPathEnv + "=" + path}
+	}
+	return nil
+}
+
+// otherConfigPath is this process's config file, "" when a child comes to the
+// same one by itself: the built-in default, and no WATCHTOWER_CONFIG_PATH in
+// the environment it inherits that names another. The child may start in
+// another folder, so a relative path is joined to this process's working
+// folder; an absolute one goes as given (never cleaned: through a symlink,
+// "a/link/.." is not "a").
+func otherConfigPath() string {
+	if flagConfig == "" || flagConfig == builtinConfigPath() && flagConfig == defaultConfigPath() {
+		return ""
+	}
+	return ownConfigPath()
+}
+
+// ownConfigPath is this process's config file, absolute (localOnlyPath: an
+// empty --config counts as not given).
+func ownConfigPath() string {
+	path := localOnlyPath()
+	if path != "" && !filepath.IsAbs(path) {
+		if cwd, err := os.Getwd(); err == nil {
+			return filepath.Join(cwd, path)
+		}
+	}
+	return path
 }
 
 // isExecutableFile reports whether p is a regular file with an execute bit.

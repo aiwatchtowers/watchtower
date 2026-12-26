@@ -127,7 +127,7 @@ func UpsertMemoryNodeTx(tx *sql.Tx, row MemoryNodeRow, body string, aliases []st
 	}
 	for _, alias := range aliases {
 		if _, err := tx.Exec(`INSERT INTO memory_aliases (alias, node_id) VALUES (?, ?)`, alias, row.ID); err != nil {
-			return fmt.Errorf("inserting alias %q for %s: %w", alias, row.ID, err)
+			return fmt.Errorf("inserting an alias of %s: %w", row.ID, err)
 		}
 	}
 
@@ -282,7 +282,7 @@ func (db *DB) LookupMemoryAlias(ref string) (string, error) {
 		return "", err
 	}
 	if err != nil {
-		return "", fmt.Errorf("looking up memory alias %q: %w", ref, err)
+		return "", fmt.Errorf("looking up memory alias: %w", err) // not the alias: a model may take it from a message
 	}
 	return nodeID, nil
 }
@@ -924,12 +924,17 @@ func (db *DB) ListOwnerChatTurns(floor int64, contextTypes []string) ([]OwnerCha
 		return nil, nil
 	}
 	placeholders, args := inClause(contextTypes)
-	args = append(args, floor)
-	rows, err := db.Query(activeBranchCTE+`SELECT m.id, m.conversation_id, c.context_type, COALESCE(c.context_id, ''),
+	tx, local, err := db.beginCloudChatRead()
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback() }() // read only
+	args = append(args, floor, local)
+	rows, err := tx.Query(activeBranchCTE+`SELECT m.id, m.conversation_id, c.context_type, COALESCE(c.context_id, ''),
 			CAST(m.created_at AS INTEGER), m.text
 		FROM chat_messages m
 		JOIN chat_conversations c ON c.id = m.conversation_id
-		WHERE m.role = 'user' AND c.context_type IN (`+placeholders+`) AND m.id > ? AND `+ChatNotLiveSlack+` AND `+onActiveBranch+`
+		WHERE m.role = 'user' AND c.context_type IN (`+placeholders+`) AND m.id > ? AND `+ChatNotLiveSlack+` AND `+onActiveBranch+` AND `+notLocalTurn+`
 		ORDER BY m.id`, args...)
 	if err != nil {
 		return nil, fmt.Errorf("listing owner chat turns: %w", err)
@@ -1175,7 +1180,7 @@ func (db *DB) RecordEntityHints(hints []EntityHint) error {
 		if _, err := tx.Exec(`INSERT OR IGNORE INTO memory_entity_hints
 			(hint, episode_id, first_seen) VALUES (?, ?, ?)`,
 			h.Hint, h.EpisodeID, now); err != nil {
-			return fmt.Errorf("recording entity hint %q/%s: %w", h.Hint, h.EpisodeID, err)
+			return fmt.Errorf("recording an entity hint of %s: %w", h.EpisodeID, err)
 		}
 	}
 	if err := tx.Commit(); err != nil {
@@ -1225,7 +1230,7 @@ func (db *DB) ListPromotableHints(minEpisodes int) ([]PromotableHint, error) {
 func (db *DB) MarkHintPromoted(hint, nodeID string) error {
 	if _, err := db.Exec(`UPDATE memory_entity_hints SET promoted_to = ?
 		WHERE hint = ? AND promoted_to = ''`, nodeID, hint); err != nil {
-		return fmt.Errorf("marking hint %q promoted to %s: %w", hint, nodeID, err)
+		return fmt.Errorf("marking a hint promoted to %s: %w", nodeID, err)
 	}
 	return nil
 }

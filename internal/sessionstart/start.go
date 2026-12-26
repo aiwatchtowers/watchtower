@@ -83,6 +83,14 @@ type Deps struct {
 	// set = none.
 	LegacySockets []string
 
+	// Env are the NAME=value entries every launch gets besides its own: a
+	// config file other than the default one, which the owner's own shell
+	// sees too, unless the profile names another.
+	Env []string
+	// ConfigPath is the config file of the process that starts a session,
+	// the default one included: an agent's hooks and MCP server judge by it,
+	// whatever the owner's profile exports (Spec.WithConfigFile).
+	ConfigPath string
 	// Shell is the owner's login shell ("" = $SHELL, else FallbackShell).
 	Shell string
 	// DefaultAgent is `workbench.default_agent` for a start that names no
@@ -1332,10 +1340,11 @@ func launch(ctx context.Context, d Deps, c *sessionhost.Client, row int64, dir s
 		failed("the launch could not be built")
 		return "", err
 	}
+	spec = spec.WithConfigFile(d.ConfigPath)
 	run = NewSessionID()
 	_, err = c.Launch(ctx, sessionhost.LaunchReq{
 		Row: row, Run: run, Executable: spec.Executable, Args: spec.Args,
-		Env: append(baseEnv(spec.Executable), spec.Env...), Cwd: spec.Dir, Cols: launchCols, Rows: launchRows,
+		Env: slices.Concat(baseEnv(spec.Executable), d.Env, spec.Env), Cwd: spec.Dir, Cols: launchCols, Rows: launchRows,
 		Scope: d.scope(), Agent: m.Agent, Watch: watchSpec(d, m.Agent),
 	})
 	if errors.Is(err, sessionhost.ErrRowRunning) {

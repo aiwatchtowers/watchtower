@@ -202,7 +202,10 @@ final class MeetingRecorderCenter {
     /// transcript id the save returned. Same keying as `onJobPhase`.
     var onJobFinished: ((_ audioURL: URL, _ transcriptID: Int64) -> Void)?
 
-    /// Observers of the same two events (`addJobObserver`).
+    /// Gets the CLI's answer to every save, for `TranscriptRecapCenter`.
+    @ObservationIgnored var onSaved: ((TranscriptSaveResult) -> Void)?
+
+    /// Observers of the job phase and finish events (`addJobObserver`).
     @ObservationIgnored var jobObservers: [UUID: JobObserver] = [:]
     private func jobPhaseChanged(_ audioURL: URL, _ phase: ProcessingJob.Phase) {
         onJobPhase?(audioURL, phase)
@@ -1799,6 +1802,7 @@ final class MeetingRecorderCenter {
             // duplicate transcript of it.
             jobs.removeAll { $0.id == jobID || ($0.phase.isFailed && $0.audioURL == job.audioURL) }
             recoverable.removeAll { $0.audioURL == job.audioURL }
+            onSaved?(result) // before the tick, which reloads the screens
             savedTick += 1
             if !result.segmentsOK {
                 // The CLI dropped the segments file (render mismatch = Go↔Swift
@@ -1815,10 +1819,18 @@ final class MeetingRecorderCenter {
                 // A roles failure still shows: it is not about privacy.
                 let roles = rolesError != nil ? ", without speaker labels" : ""
                 readyTitle = "\(title) — saved as private, no recap\(roles)"
+            } else if result.recapWaiting {
+                // The daemon makes it later: nothing for the owner to retry.
+                readyTitle = "\(title) — transcript saved, recap is waiting for the local model"
+            } else if result.recapTooLong || (result.recapOK && result.chaptersTooLong) {
+                // A retry would end the same way.
+                readyTitle = "\(title) — transcript saved, the meeting is too long for the local model"
             } else if !result.recapOK {
                 readyTitle = result.recapSkipped
                     ? "\(title) — transcript saved (too short for recap)"
                     : "\(title) — transcript saved, recap needs retry"
+            } else if result.chaptersWaiting {
+                readyTitle = "\(title) — transcript saved, chapters are waiting for the local model"
             } else if result.chapters == .failed {
                 // Auto-chapters failed after save (envelope-only signal, like
                 // the recap sibling) — retry via the in-UI "Generate

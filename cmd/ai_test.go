@@ -22,12 +22,13 @@ import (
 	"watchtower/internal/tools"
 )
 
-// pinConfigDefault gives the config flag an absolute default (an exported
-// relative WATCHTOWER_CONFIG_PATH would otherwise add a --config) and
+// pinConfigDefault gives the config flag the built-in default of a home folder
+// of the test's own (an exported WATCHTOWER_CONFIG_PATH adds a --config) and
 // restores flagConfig and flagWorkspace after the test.
 func pinConfigDefault(t *testing.T) {
 	t.Helper()
-	t.Setenv("WATCHTOWER_CONFIG_PATH", filepath.Join(t.TempDir(), "config.yaml"))
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv(configPathEnv, "")
 	oldConfig, oldWorkspace := flagConfig, flagWorkspace
 	t.Cleanup(func() { flagConfig, flagWorkspace = oldConfig, oldWorkspace })
 	flagConfig, flagWorkspace = defaultConfigPath(), ""
@@ -411,6 +412,7 @@ func editorChatToolNames(t *testing.T, args []string) map[string]bool {
 	resetMCPChatBindingFlags(t)
 	// Parse sets only the flags it sees: start from the defaults.
 	mcpFlagSurface, mcpFlagConversation, mcpFlagTurn, mcpFlagContextType, mcpFlagContextID = "main", 0, "", "", ""
+	t.Cleanup(func() { resetSetFlags(mcpCmd) }) // or a later `mcp` run finds them set
 	require.NoError(t, mcpCmd.Flags().Parse(args))
 	require.True(t, mcpFlagChat)
 	database := openMCPTestDB(t)

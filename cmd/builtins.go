@@ -209,6 +209,9 @@ func cliBuiltinBackends(cfg *config.Config, database *db.DB, gen digest.Generato
 	}
 	add(builtin.WaitingPrimitives(database, time.Now))
 	add(builtin.ApprovalsPrimitives(database, time.Now))
+	for name, fn := range b.Primitives {
+		b.Primitives[name] = notePrimitiveWaits(fn)
+	}
 	b.DefaultPrompt = builtin.DefaultPromptFunc
 	return b
 }
@@ -310,20 +313,21 @@ func inlineRunContext(ctx context.Context) (context.Context, context.CancelFunc)
 }
 
 // runBuiltinNow runs built-in id now through runner r (RunNow); a refusal is C2's text (builtinNowError), and a run
-// that did not succeed is an error. SIGINT/SIGTERM end the run here. A CLI
-// killed outright (SIGKILL) leaves its run running; the built-ins' runner
-// ends such a run once it is past its deadline (db.MarkStaleBuiltinRuns),
-// before the next slot or Run Now.
+// that did not succeed is an error, the reason alone when it waits for the
+// local model. SIGINT/SIGTERM end the run here. A CLI killed outright (SIGKILL)
+// leaves its run running; the built-ins' runner ends such a run once it is past
+// its deadline (db.MarkStaleBuiltinRuns), before the next slot or Run Now.
 func runBuiltinNow(ctx context.Context, r *builtin.Runner, id string, in automations.BuiltinInput) error {
 	ctx, stop := inlineRunContext(ctx)
 	defer stop()
 	name := builtinName(id)
+	ctx, wait := withPrimitiveWait(ctx)
 	run, err := r.RunNow(ctx, id, in)
 	if err != nil {
 		return builtinNowError(name, err)
 	}
 	if run.Status != db.RunSucceeded {
-		return fmt.Errorf("%s run #%d %s: %s", name, run.ID, run.Status, run.Error)
+		return wait.or(fmt.Errorf("%s run #%d %s: %s", name, run.ID, run.Status, runErrorText(run.Error)))
 	}
 	return nil
 }

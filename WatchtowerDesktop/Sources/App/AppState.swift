@@ -52,6 +52,8 @@ final class AppState {
     let managedPolicy: ManagedPolicyCenter
     @ObservationIgnored private(set) lazy var backgroundAIRefresher = makeBackgroundAIRefresher() // #1886, started with the policy
     var backgroundAIConsentSheet = BackgroundAIConsentSheet() // #1886, AppState+BackgroundAI
+    @ObservationIgnored private(set) lazy var localOnlySettings = makeLocalOnlySettings() // a write or a test outlives the Settings window
+    var localOnly = LocalOnlySettings.off // for what a screen draws, `reloadLocalOnly()`; a press reads the file itself
     var isDBAvailable: Bool { databaseManager != nil }
 
     /// Live per-feature readiness behind the tabs' empty states, here so a
@@ -211,6 +213,8 @@ final class AppState {
 
     /// Same pattern for "generate chapters" runs (Recap tab).
     let transcriptChaptersCenter = TranscriptChaptersCenter()
+
+    let transcriptRecapCenter = TranscriptRecapCenter() // same pattern for "Retry recap" runs
 
     /// Same pattern for a recording's Private toggle and Export runs.
     let recordingActionsCenter = RecordingActionsCenter()
@@ -861,6 +865,8 @@ final class AppState {
         Constants.prewarmResolvedEnvironment()
         // Before anything a key decides starts (the mobile hub, the pickers).
         startPolicyAndConsentRefresh()
+        // The setting at launch counts as read: the file may be bad at the first chat.
+        reloadLocalOnly()
         // Text older versions handed the CLI through temp files (now stdin).
         Task.detached(priority: .utility) {
             StaleTempSweep.run(in: FileManager.default.temporaryDirectory)

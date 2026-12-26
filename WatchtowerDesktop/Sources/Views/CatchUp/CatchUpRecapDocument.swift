@@ -327,8 +327,10 @@ struct CatchUpTopicCard: View {
 
     private func submit(rating: Int) {
         ComposedText.commit()
-        vm.submitFeedback(topicIndex: index, rating: rating, comment: comment)
-        comment = ""
+        let sent = comment
+        vm.submitFeedback(topicIndex: index, rating: rating, comment: sent) {
+            if comment == sent { comment = "" }
+        }
     }
 
     private var priorityChip: some View {

@@ -193,6 +193,8 @@ package final class EmbeddedChatEngine {
     /// switch it in Settings while a cached engine lives on); a turn's own
     /// `--provider` (`ChatRunOptions.provider`) wins over it.
     @ObservationIgnored private let currentProvider: @MainActor () -> String?
+    /// What stays on this Mac, read when each turn starts.
+    @ObservationIgnored private let localOnly: @MainActor () -> LocalOnlySettings
     @ObservationIgnored private let inactivityTimeout: TimeInterval
     @ObservationIgnored private let clock: () -> Date
     /// The history could not be read: sending would replay a wrong one, so
@@ -325,6 +327,7 @@ package final class EmbeddedChatEngine {
         provider: String? = nil,
         // Overrides `provider`: the configured provider as of each turn.
         currentProvider: (@MainActor () -> String?)? = nil,
+        localOnly: @escaping @MainActor () -> LocalOnlySettings = { .current() },
         // A turn that streams nothing this long ends as an error, so a hung
         // `ai query` cannot hold one of the app-wide slots for good.
         inactivityTimeout: TimeInterval = 600,
@@ -336,6 +339,7 @@ package final class EmbeddedChatEngine {
         self.gate = gate
         self.draftMirror = draftMirror
         self.currentProvider = currentProvider ?? { provider }
+        self.localOnly = localOnly
         self.inactivityTimeout = inactivityTimeout
         self.clock = clock
         loadHistory()
@@ -963,6 +967,7 @@ package final class EmbeddedChatEngine {
     /// and the turn begins at its `started`.
     private func writeRowsAndStart(_ request: TurnRequest, turnID: String, options: ChatRunOptions) async {
         let store = self.store
+        await readCatalogForLocalTurns()
         let provider = options.provider ?? currentProvider()
         let ids: (ownerID: Int64?, assistantID: Int64)
         var cursor: StreamCursor?
@@ -979,8 +984,10 @@ package final class EmbeddedChatEngine {
                 ids = try await opened.started()
                 cursor = opened
             } else {
+                let notice = try localTurnsNotice(provider)
                 ids = try await writes.runThrowing {
-                    try await store.beginTurn(ownerText: request.ownerText, turnID: turnID, provider: provider)
+                    if let notice { try await store.append(role: "system", text: notice) }
+                    return try await store.beginTurn(ownerText: request.ownerText, turnID: turnID, provider: provider)
                 }
             }
         } catch {
@@ -1042,12 +1049,9 @@ package final class EmbeddedChatEngine {
     private func makeStream(
         _ request: TurnRequest, turnID: String, options: ChatRunOptions, persist: ChatQueryPersist?
     ) -> StreamCursor {
-        let input = ChatTurnInput(text: request.promptText,
-                                  previousOwnerMessageAt: request.previousOwnerMessageAt, turnID: turnID,
-                                  alreadyApplied: request.alreadyApplied)
+        let provider = options.provider ?? currentProvider()
         if let connectArgs = spec.toolAccess.connectArgs {
-            let replay = spec.historyInPrompt ? replayBlock(before: turnID, prompt: request.promptText, toolMode: nil) : nil
-            let prompt = (replay ?? "") + spec.turnPrompt(input)
+            let (prompt, aiService) = turnPrompt(request, turnID: turnID, provider: provider, toolMode: nil)
             // A connect run is a memory chat: it never persists, and its
             // socket and token go in the child's environment only.
             return StreamCursor(aiService.stream(prompt: prompt, systemPrompt: spec.systemPrompt(), dbPath: store.dbPath,
@@ -1057,9 +1061,8 @@ package final class EmbeddedChatEngine {
         // The turn's provider, as `ai query` resolves it: the run's pick,
         // else the configured one now ("" when neither is known: no chat gate).
         let toolMode = spec.turnToolMode(turnID: turnID, options: options,
-                                         provider: options.provider ?? currentProvider() ?? "")
-        let replay = spec.historyInPrompt ? replayBlock(before: turnID, prompt: request.promptText, toolMode: toolMode) : nil
-        let prompt = (replay ?? "") + spec.turnPrompt(input)
+                                         provider: provider ?? "")
+        let (prompt, aiService) = turnPrompt(request, turnID: turnID, provider: provider, toolMode: toolMode)
         let systemPrompt = Self.systemPrompt(spec.systemPrompt(hasToolMode: toolMode != nil), toolMode: toolMode)
         if let persist {
             return StreamCursor(aiService.stream(
@@ -1083,6 +1086,27 @@ package final class EmbeddedChatEngine {
             readFolderAskID: options.readFolderAskID,
             readFolderRoundID: options.readFolderRoundID
         ), hadToolMode: toolMode != nil)
+    }
+
+    /// The turn's prompt and the service that sends it. While a source is kept
+    /// on this Mac, a turn on a local server gets the whole prompt and, for the
+    /// CLI to send unless it finds the model on this Mac, one without the local
+    /// model's turns: the server can serve a cloud model.
+    private func turnPrompt(
+        _ request: TurnRequest, turnID: String, provider: String?, toolMode: ChatToolMode?
+    ) -> (prompt: String, service: any AIServiceProtocol) {
+        func prompt(leavingOut: Bool) -> String {
+            let replay = spec.historyInPrompt
+                ? replayBlock(before: turnID, prompt: request.promptText, leavingOut: leavingOut, toolMode: toolMode) : nil
+            return (replay ?? "") + spec.turnPrompt(ChatTurnInput(
+                text: request.promptText, previousOwnerMessageAt: request.previousOwnerMessageAt, turnID: turnID,
+                alreadyApplied: request.alreadyApplied, leavesOutLocalText: leavingOut))
+        }
+        guard !localOnly().ticked.isEmpty else { return (prompt(leavingOut: false), aiService) }
+        let elsewhere = prompt(leavingOut: true)
+        guard catalog.isLocalServer(provider ?? "") else { return (elsewhere, aiService) }
+        let whole = prompt(leavingOut: false)
+        return (whole, whole == elsewhere ? aiService : aiService.withPrompt(elsewhere: elsewhere))
     }
 
     /// The reply of a turn whose tool calls recorded `actions` and that
@@ -1349,12 +1373,37 @@ package final class EmbeddedChatEngine {
         }
     }
 
+    private var catalog: AIModelCatalog { spec.catalog ?? .shared }
+
+    /// While a source is ticked and the catalog has no rows yet, every earlier
+    /// answer counts as a local one: a read in flight (the launch read) is
+    /// waited for, so a cloud chat keeps its history. Starts no read.
+    private func readCatalogForLocalTurns() async {
+        guard !catalog.isLoaded, !localOnly().ticked.isEmpty else { return }
+        await catalog.readInFlight()
+    }
+
+    /// The line a turn on `provider` owes the owner about turns left out. Only
+    /// for a chat the Mac keeps itself: `ai query --persist` writes its own.
+    /// So does a turn on a local server, once the CLI has checked its model. An
+    /// unknown provider, and any while the catalog is not read, is a cloud one.
+    private func localTurnsNotice(_ provider: String?) throws -> String? {
+        guard spec.historyInPrompt, !localOnly().ticked.isEmpty, !catalog.isLocalServer(provider ?? ""),
+              EmbeddedChatReplay.owesLocalTurnsNotice(try store.loadMessages(), isLocal: catalog.mayBeLocalAnswer) else { return nil }
+        return EmbeddedChatReplay.localTurnsNotice
+    }
+
     /// The earlier turns of this chat as a replay block; nil on the first
-    /// turn. A failed read sends the turn without them, logged.
-    private func replayBlock(before turnID: String, prompt: String, toolMode: ChatToolMode?) -> String? {
+    /// turn. A failed read sends the turn without them, logged. `leavingOut`:
+    /// without the turns the local model answered, which may quote a source
+    /// kept on this Mac.
+    private func replayBlock(before turnID: String, prompt: String, leavingOut: Bool, toolMode: ChatToolMode?) -> String? {
         do {
+            let messages = try store.loadMessages()
             return EmbeddedChatReplay.block(
-                messages: try store.loadMessages(), before: turnID, prompt: prompt,
+                messages: leavingOut
+                    ? EmbeddedChatReplay.withoutLocalTurns(messages, isLocal: catalog.mayBeLocalAnswer) : messages,
+                before: turnID, prompt: prompt,
                 historyTools: Self.namesHistoryReads(spec, toolMode: toolMode)
             )
         } catch {

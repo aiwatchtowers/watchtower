@@ -449,6 +449,9 @@ func runPeopleGenerate(cmd *cobra.Command, args []string) error {
 			}
 		}
 		n, err := pipe.Run(cmd.Context())
+		if wait := pipe.LocalWait(); wait != nil {
+			err = wait // the cards that were made stay
+		}
 		inTok, outTok, cost, totalAPI := pipe.AccumulatedUsage()
 		final := pj{Pipeline: "people", Finished: true, ItemsFound: n, InputTokens: inTok, OutputTokens: outTok, TotalAPITokens: totalAPI}
 		if pipe.LastStepMessageCount > 0 {
@@ -457,7 +460,7 @@ func runPeopleGenerate(cmd *cobra.Command, args []string) error {
 			final.PeriodTo = pipe.LastStepPeriodTo.Format(time.RFC3339)
 		}
 		if err != nil {
-			final.Error = logredact.Full(err)
+			final.Error = ownerError(err)
 		}
 		emit(final)
 
@@ -502,26 +505,31 @@ func runPeopleGenerate(cmd *cobra.Command, args []string) error {
 	runID, _ := database.CreatePipelineRun("people", "cli", "auto")
 
 	n, err := pipe.Run(cmd.Context())
+	if wait := pipe.LocalWait(); wait != nil {
+		err = wait // the cards that were made stay
+	}
 	fmt.Fprintln(out)
-	if err != nil {
-		if runID > 0 {
-			_ = database.CompletePipelineRun(runID, 0, 0, 0, 0, 0, nil, nil, logredact.Full(err))
-		}
-		return fmt.Errorf("people card pipeline: %w", err)
-	}
-
 	if runID > 0 {
+		errMsg := ""
+		if err != nil {
+			errMsg = logredact.Full(err)
+		}
 		inTok, outTok, cost, totalAPI := pipe.AccumulatedUsage()
-		_ = database.CompletePipelineRun(runID, n, inTok, outTok, cost, totalAPI, nil, nil, "")
+		_ = database.CompletePipelineRun(runID, n, inTok, outTok, cost, totalAPI, nil, nil, errMsg)
 	}
 
-	if n == 0 {
-		fmt.Fprintln(out, "No users with enough messages to analyze.")
-	} else {
+	switch {
+	case err != nil && pipe.LocalWait() == nil:
+		// The error says it.
+	case n > 0:
 		fmt.Fprintf(out, "Generated %d people card(s).\n", n)
 		fmt.Fprintln(out, "Run 'watchtower people' to view results.")
+	case err == nil:
+		fmt.Fprintln(out, "No users with enough messages to analyze.")
 	}
-
+	if err != nil {
+		return fmt.Errorf("people card pipeline: %w", err)
+	}
 	return nil
 }
 

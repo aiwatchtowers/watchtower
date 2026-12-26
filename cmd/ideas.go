@@ -3,6 +3,7 @@ package cmd
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -21,6 +22,7 @@ import (
 	"watchtower/internal/db"
 	"watchtower/internal/digest"
 	"watchtower/internal/ideas"
+	"watchtower/internal/localonly"
 	"watchtower/internal/prompts"
 
 	"github.com/spf13/cobra"
@@ -278,6 +280,9 @@ func ideaFinderPrompt(ctx context.Context, cfg *config.Config, database *db.DB, 
 	name := builtinName(ideaFinderID)
 	captured, err := builtin.CapturePrompts(ctx, cliBuiltinBackends(cfg, database, gen, logger, cliBuiltinPipes{}), a)
 	if err != nil {
+		if !errors.Is(err, automations.ErrNotRunnable) && len(rawHiddenFromAgent(cfg)) > 0 {
+			return "", fmt.Errorf("%s: %s", name, runErrorText(err.Error())) // the dry run's error is in it
+		}
 		return "", builtinNowError(name, err)
 	}
 	prompt, ok := captured["ideas.consolidate"]
@@ -347,8 +352,10 @@ func runIdeasMineIncremental(ctx context.Context, cfg *config.Config, pipe *idea
 // runIdeasMineWith is runIdeasMineIncremental with its stage-2
 // consolidation given: pipe.Run, or the Idea finder's run (runIdeaFinderNow).
 func runIdeasMineWith(ctx context.Context, cfg *config.Config, pipe *ideas.Pipeline, out io.Writer, logger *log.Logger, consolidate func() (int, error)) error {
+	var digestWait *localonly.Waiting
 	if cfg.Streams.Enabled {
 		if err := pipe.RunStreamDigests(ctx); err != nil {
+			errors.As(err, &digestWait) // also beside another pass's own failure, which is logged
 			logger.Printf("stream-digests error: %v", err)
 		}
 	}
@@ -363,6 +370,9 @@ func runIdeasMineWith(ctx context.Context, cfg *config.Config, pipe *ideas.Pipel
 		proposed, slackDropped, refsRejected, inTok, outTok, totalAPI)
 	if !cfg.Ideas.Enabled {
 		fmt.Fprintln(out, "ideas registry disabled (ideas.enabled = false); consolidation skipped, ran stream digests only")
+	}
+	if digestWait != nil {
+		return digestWait // the ideas proposed from the rest stay
 	}
 	return nil
 }

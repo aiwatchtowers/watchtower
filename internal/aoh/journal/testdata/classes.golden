@@ -5,6 +5,7 @@ agent_log_events	Never
 agent_log_files	Never
 agent_log_sessions	Never
 agent_session_tombstones	Never
+ai_local_state	HostLocal
 aoh_goose_db_version	HostLocal
 automation_draft_cache	HostLocal
 automation_outputs	JournalOwner

@@ -89,6 +89,12 @@ func runDBShell(cmd *cobra.Command, _ []string) error {
 			return err
 		}
 	}
+	// A query reads any table, so any ticked source closes the shell; --file
+	// may name a copy of the workspace's own database.
+	hidden := rawHiddenFromAgent(nil)
+	if err := rawRefusal(hidden); err != nil {
+		return err
+	}
 	path, err := dbShellPath()
 	if err != nil {
 		return err

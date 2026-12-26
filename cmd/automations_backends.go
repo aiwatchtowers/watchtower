@@ -112,10 +112,22 @@ func automationBackends(cfg *config.Config, database *db.DB, gen digest.Generato
 		Registry:   buildAutomationRegistry(cfg, database),
 		Clock:      automations.RealClock{},
 		Workbench:  automationWorkbenchResolver(cfg, database),
-		Shell:      automations.NewProcessShellRunner(),
+		Shell:      scopedShell{next: automations.NewProcessShellRunner(), env: configScopeEnv()},
 		MCP:        newAutomationMCPCaller(cfg, database),
 		Agent:      newAutomationAgentRunner(cfg, flagConfig, cfg.DBPath(), database),
 	}
+}
+
+// scopedShell runs a recipe's shell() with env added to its environment: a
+// `watchtower` command in it then reads the config file of this process.
+type scopedShell struct {
+	next automations.ShellRunner
+	env  []string
+}
+
+func (s scopedShell) Run(ctx context.Context, c automations.ShellCommand) (automations.ShellResult, error) {
+	c.Env = slices.Concat(c.Env, s.env)
+	return s.next.Run(ctx, c) //nolint:wrapcheck // the runner's own errors are matched
 }
 
 // automationWorkbenchResolver is the workbench lookup of the executors and
@@ -238,6 +250,11 @@ func (r *cliAgentRunner) routingRequest(tier string) providerrouting.Request {
 func (r *cliAgentRunner) Run(ctx context.Context, req automations.AgentRequest) (res automations.AgentResult, err error) {
 	if err := aiconsent.Check(ctx); err != nil {
 		return automations.AgentResult{}, automations.PolicyError(err) // BGAI-01: nothing spawned, nothing metered
+	}
+	if len(req.RawSources) > 0 { // the child's model is a cloud one
+		if err := tools.RefuseKept(req.RawSources, hiddenSourcesFor(r.cfg)()); err != nil {
+			return automations.AgentResult{}, err
+		}
 	}
 	if !r.prepared {
 		selected, err := r.Prepare(ctx, req.Tier)
@@ -532,6 +549,7 @@ func (r *runtimeBAgentRunner) Run(ctx context.Context, req automations.AgentRequ
 	if allowed == nil {
 		allowed = []string{} // nil would offer every surface tool
 	}
+	var rawRead []string
 	c := agentloop.NewClientWithOptions(tierModel(r.cfg, r.cfg.AI.Provider, req.Tier), r.cfg.AI.OllamaURL, r.reg, req.Binding,
 		agentloop.Options{
 			Tools: allowed,
@@ -542,10 +560,15 @@ func (r *runtimeBAgentRunner) Run(ctx context.Context, req automations.AgentRequ
 			MaxIterations:   automationAgentMaxTurns,
 			BeforeModelCall: req.BeforeModelCall,
 			AfterModelCall:  req.AfterModelCall,
+			RawInput:        req.RawSources,
+			OnRawRead:       func(sources []string) { rawRead = append(rawRead, sources...) },
 		})
+	c.SetHiddenSources(hiddenSourcesFor(r.cfg))
 	text, usage, err := c.QuerySync(ctx, automationAgentSystemPrompt, req.Instruction, "")
 	if err != nil {
-		return automations.AgentResult{}, err
+		return automations.AgentResult{RawRead: rawRead}, err
 	}
-	return agentResult(req.Instruction, text, usage), nil
+	res := agentResult(req.Instruction, text, usage)
+	res.RawRead = rawRead
+	return res, nil
 }

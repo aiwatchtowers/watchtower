@@ -178,6 +178,6 @@ struct InboxArtifactCard: View {
     private func pick(_ workbenchID: Int64) {
         guard let task = pickingTask else { return }
         pickingTask = nil
-        onCommand(.agent(InboxCardSubject(card), task: task, workbench: .id(workbenchID)))
+        onCommand(.agent(InboxCardSubject(card), task: task, workbench: .id(workbenchID), byAutomation: true))
     }
 }

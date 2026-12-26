@@ -367,4 +367,36 @@ struct ProcessCLIRunnerTimeoutTests {
         let data = try await runner.run(args: ["done"], timeout: 30)
         #expect(String(bytes: data, encoding: .utf8) == "done\n")
     }
+
+    @Test("work kept on this Mac fails with its reason alone, however much was logged before it")
+    func localWaitShowsTheReasonAlone() throws {
+        let log = String(repeating: "[tracks] tracks: batch done\n", count: 40)
+        let wait = CLIRunnerError.nonZeroExit(code: 1, stderr: log + "Local server isn't running\n")
+        #expect(wait.localizedDescription == "Local server isn't running")
+        #expect(CLIRunnerError.line(wait) == "Local server isn't running")
+
+        let other = CLIRunnerError.nonZeroExit(code: 1, stderr: "Local server isn't running\nboom\n")
+        #expect(other.localWaitReason == nil)
+        #expect(other.localizedDescription == "watchtower exited with error: Local server isn't running\nboom\n")
+    }
+
+    @Test("a button names a model that does not load and a lock file that does not open", arguments: [
+        "The local model couldn't be loaded", "Watchtower can't open the local model's lock file"
+    ])
+    func localWaitNamesTheLoadAndTheLockFile(reason: String) {
+        let wait = CLIRunnerError.nonZeroExit(code: 1, stderr: "[meeting] recap: started\n\(reason)\n")
+        #expect(wait.localWaitReason == reason)
+        #expect(CLIRunnerError.line(wait) == reason)
+    }
+
+    @Test("the reasons are Go's")
+    func localWaitTextsMatchGo() throws {
+        let fixture = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent() // Core
+            .deletingLastPathComponent() // Tests
+            .deletingLastPathComponent() // WatchtowerDesktop
+            .deletingLastPathComponent() // repo root
+            .appendingPathComponent("internal/localonly/testdata/reason_texts.json")
+        #expect(try JSONDecoder().decode([String].self, from: Data(contentsOf: fixture)) == CLIRunnerError.localWaitTexts)
+    }
 }

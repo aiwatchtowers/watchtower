@@ -13,6 +13,7 @@ import (
 
 	"watchtower/internal/db"
 	"watchtower/internal/digest"
+	"watchtower/internal/localonly"
 	"watchtower/internal/logredact"
 	"watchtower/internal/policy"
 )
@@ -83,7 +84,8 @@ func (r *Runner) Step(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	bctx, cancel := context.WithTimeout(ctx, r.Budget)
+	// A local AI call goes on past the Budget; a cancel of ctx still stops it.
+	bctx, cancel := context.WithTimeout(localonly.WithStop(ctx), r.Budget)
 	defer cancel()
 	err = r.runRows(ctx, bctx, rows)
 	if ctx.Err() == nil && bctx.Err() == nil {

@@ -73,6 +73,7 @@ func newWorld(t *testing.T) *world {
 		"printf '%s\\n' \"$@\" | put argv\npwd -P | put cwd\n"+
 		"printf '%s\\n%s' \"$"+aiconsent.EnvOrigin+"\" \"$"+aiconsent.EnvAdmitted+"\" | put origin\n"+
 		"printf '%s' \"$"+AutomationRunEnv+"\" | put run\n"+
+		"printf '%s' \"$WATCHTOWER_CONFIG_PATH\" | put config\n"+
 		"stty raw -echo\nprintf '\\033[?2004h'\nexec cat >> \"$out/pty.$row\"\n")
 
 	l, err := sessionhost.Listen(w.socket)
@@ -293,6 +294,20 @@ func TestSessionStartReturnsTheRowAtOnceInStarting(t *testing.T) {
 	argv := w.stubFile("argv", res.SessionID)
 	assert.Equal(t, "--session-id\n"+r.claudeID+"\n"+WorkOnPrompt(tid, false, true), argv)
 	assert.Equal(t, realPath(t, w.folder), w.stubFile("cwd", res.SessionID))
+	assert.Empty(t, w.stubFile("config", res.SessionID), "the default config file is not named")
+}
+
+// The session's stored hooks and MCP registration name no config file: they
+// read the one of the process that started the session from its environment.
+func TestSessionGetsTheConfigFileOfItsStarter(t *testing.T) {
+	w := newWorld(t)
+	d := w.deps()
+	d.Env = []string{"WATCHTOWER_CONFIG_PATH=/data/other.yaml"}
+	begun, err := Begin(context.Background(), d, handlers.StartRequest{Workbench: w.wb})
+	require.NoError(t, err)
+	require.NoError(t, Finish(context.Background(), d, begun.SessionID, "folder", "look around", false))
+	w.launched(begun.SessionID)
+	assert.Equal(t, "/data/other.yaml", w.stubFile("config", begun.SessionID))
 }
 
 // The images follow the whole first prompt, so a target's start without a

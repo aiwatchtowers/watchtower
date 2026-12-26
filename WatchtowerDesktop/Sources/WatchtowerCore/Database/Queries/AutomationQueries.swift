@@ -48,6 +48,22 @@ package enum AutomationQueries {
         try Automation.fetchOne(db, sql: "SELECT * FROM automations WHERE id = ?", arguments: [id])
     }
 
+    /// The key of Go's `InstructionOriginLine`.
+    package static let instructionOriginKey = "instruction_origin"
+
+    /// Whether the recipe has the mark now or had it in an earlier run: twin of
+    /// Go's `automations.InstructionOriginUnknown`, dry runs left out as there. True
+    /// for a row that is gone.
+    package static func instructionOriginUnknown(_ db: Database, id: Int64) throws -> Bool {
+        try Bool.fetchOne(db, sql: """
+            SELECT instr(a.recipe_text, :key) > 0 OR EXISTS (
+                SELECT 1 FROM automation_runs r
+                WHERE r.automation_id = a.id AND r.trigger != 'dry_run' AND r.recipe_hash != ''
+                    AND instr(r.recipe_snapshot, :key) > 0)
+            FROM automations a WHERE a.id = :id
+            """, arguments: ["key": instructionOriginKey, "id": id]) ?? true
+    }
+
     private static let activeStatuses = "('queued','running','waiting')"
 
     private static func newestRunPerAutomation(_ db: Database, active: Bool, dryRuns: Bool = true) throws
@@ -312,6 +328,21 @@ package enum AutomationQueries {
         let title: String
     }
 
+    /// What the run read before a waiting session step (Go's
+    /// `sessionRawReads`): every source for a summary that does not say, an
+    /// empty one (a step from before Go wrote the reads) included.
+    private static func scriptReads(_ summary: String) -> [LocalOnlySettings.ScriptRead] {
+        struct Summary: Decodable {
+            let reads: [LocalOnlySettings.ScriptRead]
+
+            enum CodingKeys: String, CodingKey { case reads = "raw_reads" }
+        }
+        guard let decoded = try? JSONDecoder().decode(Summary.self, from: Data(summary.utf8)) else {
+            return LocalOnlySettings.Source.allCases.map { .init(source: $0, by: "an earlier step") }
+        }
+        return decoded.reads
+    }
+
     /// The `session()` steps of workbench runs waiting for the app — step
     /// waiting with no session attached, run waiting with reason `app` — in
     /// step order (Go's `PendingAutomationSessionSteps`). A step whose args
@@ -321,7 +352,7 @@ package enum AutomationQueries {
     package static func fetchPendingSessionRequests(_ db: Database) throws
         -> (requests: [PendingSessionRequest], unreadable: [Int64]) {
         let rows = try Row.fetchAll(db, sql: """
-            SELECT st.id, st.run_id, a.id AS automation_id, a.project_id, st.args_json,
+            SELECT st.id, st.run_id, a.id AS automation_id, a.project_id, st.args_json, st.result_summary,
                 COALESCE(NULLIF(a.name, ''), a.slug) AS name
             FROM automation_run_steps st
             JOIN automation_runs r ON r.id = st.run_id
@@ -346,7 +377,8 @@ package enum AutomationQueries {
             requests.append(PendingSessionRequest(
                 stepID: stepID, runID: runID, automationID: row["automation_id"], projectID: row["project_id"],
                 automationName: name, prompt: args.prompt,
-                title: args.title.isEmpty ? "⚙ \(name) · run #\(runID)" : args.title, agent: agent
+                title: args.title.isEmpty ? "⚙ \(name) · run #\(runID)" : args.title, agent: agent,
+                reads: scriptReads(row["result_summary"])
             ))
         }
         return (requests, unreadable)

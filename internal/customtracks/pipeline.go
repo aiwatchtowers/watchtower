@@ -15,6 +15,7 @@ import (
 
 	"watchtower/internal/db"
 	"watchtower/internal/digest"
+	"watchtower/internal/localonly"
 	"watchtower/internal/prompts"
 )
 
@@ -111,7 +112,8 @@ const maxDailyScanAttempts = 3
 // against that track's daily budget and skipped; a track that has spent its
 // budget is not scanned again until the next UTC day. Run returns an error when
 // every track it attempted failed, so a total failure is not recorded as a
-// clean run. A shutdown mid-scan returns ctx.Err() and is never counted.
+// clean run. A shutdown mid-scan returns ctx.Err() and is never counted; a
+// scan that has to wait for the local model ends the run uncounted too.
 func (p *Pipeline) Run(ctx context.Context) (int, error) {
 	now := time.Now().UTC()
 	due, err := p.db.GetCustomTracksDueForScan(now.Format("2006-01-02"), maxDailyScanAttempts)
@@ -127,6 +129,11 @@ func (p *Pipeline) Run(ctx context.Context) (int, error) {
 		if err != nil {
 			if ctx.Err() != nil {
 				return total, ctx.Err()
+			}
+			if localonly.AsWait(err) != nil {
+				// No failure of the track, and the next ones would wait too.
+				p.logger.Printf("customtracks: track %d waits, %d track(s) left for the next run: %v", due[i].ID, len(due)-i, err)
+				return total, err
 			}
 			failed++
 			p.RecordFailure(due[i].ID, now, err)
@@ -263,6 +270,7 @@ func (p *Pipeline) runOne(ctx context.Context, t db.Track, opts runOpts) ([]db.T
 	ctx2 := digest.WithSource(ctx, "customtrack.run")
 	sys := p.promptFor(prompts.TrackRun) + "\n\n" + prompts.Directive(p.lang)
 	raw, u, _, err := p.gen.Generate(ctx2, sys, user, "")
+	localonly.NoteCall(ctx, p.db, p.logger.Printf, "customtrack.run", err)
 	p.addUsage(u)
 	if err != nil {
 		return nil, fmt.Errorf("custom-track AI call: %w", err)

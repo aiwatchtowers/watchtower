@@ -48,15 +48,25 @@ func TestBrowserVerb(t *testing.T) {
 
 // TestBrowserVerb_OtherProgramIsNotScanned: every open Bash step asks for its
 // verb on each feed read, so a line of another program ends at its name: a
-// long one costs no more than a short one.
+// long one costs no more than a short one. Reading the JSON is counted off: from
+// Go 1.27 on it allocates once more for a long string.
 func TestBrowserVerb_OtherProgramIsNotScanned(t *testing.T) {
 	allocs := func(words int) float64 {
 		input := bash("cat" + strings.Repeat(" a", words)).Input
+		reading := testing.AllocsPerRun(100, func() {
+			in, err := parseObject(input)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, ok, err := in.str("command"); err != nil || !ok {
+				t.Fatalf("no command: %v", err)
+			}
+		})
 		return testing.AllocsPerRun(100, func() {
 			if got := BrowserVerb(input); got != "" {
 				t.Fatalf("verb %q of another program", got)
 			}
-		})
+		}) - reading
 	}
 	if short, long := allocs(1), allocs(5000); long > short {
 		t.Errorf("a long line of another program is scanned: %v allocations, a short one %v", long, short)
