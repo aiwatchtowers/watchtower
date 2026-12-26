@@ -114,12 +114,12 @@ type Orchestrator struct {
 		ProcessMessageBatch(msgs []db.Message) (int, error)
 	}
 
-	// tokenTeamID is the team the account's token file names (SetTokenTeam);
+	// tokenTeamID is the team the account's saved token names (SetTokenTeam);
 	// "" when unknown. checkHomeTeam refuses it like the row's team, so a
 	// token left on another team than the row is caught on every path.
 	tokenTeamID string
 
-	// tokenScope is the grant the account's token file records
+	// tokenScope is the grant the account's saved token records
 	// (SetTokenScope; Token.Scope); "" for a legacy token saved before
 	// grants were recorded. syncEmoji decides by it.
 	tokenScope string
@@ -150,10 +150,10 @@ type Orchestrator struct {
 	teamMismatch bool
 }
 
-// SetTokenTeam records the team the account's token file names.
+// SetTokenTeam records the team the account's saved token names.
 func (o *Orchestrator) SetTokenTeam(teamID string) { o.tokenTeamID = teamID }
 
-// SetTokenScope records the grant the account's token file names
+// SetTokenScope records the grant the account's saved token names
 // (Token.Scope; "" when the token predates recorded grants).
 func (o *Orchestrator) SetTokenScope(scope string) { o.tokenScope = scope }
 

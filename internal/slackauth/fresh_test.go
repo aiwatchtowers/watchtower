@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"path/filepath"
 	"sync"
 	"sync/atomic"
@@ -19,6 +18,8 @@ import (
 
 	"watchtower/internal/db"
 	"watchtower/internal/fsutil"
+	"watchtower/internal/secretstore"
+	"watchtower/internal/secretstore/secretstoretest"
 	"watchtower/internal/slack"
 )
 
@@ -107,18 +108,18 @@ func TestSlackRefresh_NoRotationUntouched(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t, "111.222", "")
 	f.save(t, &slack.Token{AccessToken: "xoxp-plain", TeamID: "T0ACME", ClientID: "111.222"})
-	before, err := os.ReadFile(f.store().Path())
+	before, err := f.store().Item.Load()
 	require.NoError(t, err)
 
 	tok, err := LoadFresh(context.Background(), f.dir, f.db, f.id, mustNotRefresh(t), clockAt(t0))
 	require.NoError(t, err)
 	require.NotNil(t, tok)
 	assert.Equal(t, "xoxp-plain", tok.AccessToken)
-	after, err := os.ReadFile(f.store().Path())
+	after, err := f.store().Item.Load()
 	require.NoError(t, err)
 	assert.Equal(t, before, after)
 
-	// A missing file is (nil, nil), as TokenStore.Load.
+	// No saved token is (nil, nil), as TokenStore.Load.
 	g := newFixture(t, "", "")
 	tok, err = LoadFresh(context.Background(), g.dir, g.db, g.id, mustNotRefresh(t), clockAt(t0))
 	require.NoError(t, err)
@@ -350,28 +351,21 @@ func TestSlackRefresh_RefusesRedirect(t *testing.T) {
 	assert.Zero(t, hits.Load())
 }
 
-func TestSlackRefresh_CrashBeforeSaveKeepsOldFile(t *testing.T) {
-	t.Parallel()
+func TestSlackRefresh_FailedSaveKeepsOldToken(t *testing.T) {
 	f := newFixture(t, "111.222", "")
 	f.save(t, rotated(t0.Add(10*time.Minute), t0.Add(20*24*time.Hour)))
-	before, err := os.ReadFile(f.store().Path())
+	before, err := f.store().Item.Load()
 	require.NoError(t, err)
-	// The lock file exists; then the dir refuses new files, so the atomic
-	// save cannot create its temp file.
-	unlock, err := f.store().Lock(context.Background())
-	require.NoError(t, err)
-	unlock()
-	require.NoError(t, os.Chmod(f.dir, 0o500))
-	t.Cleanup(func() { _ = os.Chmod(f.dir, 0o700) })
+	secretstoretest.InstallFailing(t).PutErr = secretstore.ErrUnavailable
 
 	r := &fakeRefresher{}
 	tok, err := LoadFresh(context.Background(), f.dir, f.db, f.id, r.refresh, clockAt(t0))
 	require.Error(t, err)
 	assert.Nil(t, tok)
 	assert.Equal(t, 1, r.count())
-	after, err := os.ReadFile(f.store().Path())
+	after, err := f.store().Item.Load()
 	require.NoError(t, err)
-	assert.Equal(t, before, after, "the old file is intact")
+	assert.Equal(t, before, after, "the old token is intact")
 	assert.Empty(t, f.row(t).RefreshTokenExpiresAt, "the row is not touched")
 }
 
@@ -447,7 +441,7 @@ func TestSlackRefresh_LegacyTokenFileNeverBlanksRow(t *testing.T) {
 
 // tryLock takes the account's flock without waiting.
 func tryLock(s *slack.TokenStore) (func(), bool, error) {
-	return fsutil.TryLockFile(s.Path() + ".lock")
+	return fsutil.TryLockFile(filepath.Join(s.Dir, s.Kind.FileName(s.AccountID)+".lock"))
 }
 
 // A cancel of the caller after Slack rotated the token must not lose the

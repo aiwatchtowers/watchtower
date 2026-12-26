@@ -150,7 +150,7 @@ func nameTaken(entries []Entry, name string) bool {
 // IsOwnProject reports whether the Google account signs in through a
 // person's own Google project (#1887 §4): its company is a personal bundle,
 // or it has no company and a legacy per-account credentials file
-// (google_credentials_<id>.json from `google add --client-id` before
+// (saved client from `google add --client-id` before
 // personal bundles). A company account (a bridged corp account included) and
 // a shared-client account are not. entries is Store.LoadAll's answer; a
 // company slug not among them is not counted as own.

@@ -536,7 +536,7 @@ func (d *Daemon) SetJiraSyncers(s []*jira.Syncer) {
 }
 
 // SetLinearSyncers sets the per-account Linear syncers — one per enabled
-// linear_accounts row with a token file. An empty or nil slice disables the
+// linear_accounts row with a saved token. An empty or nil slice disables the
 // Linear sync phase.
 func (d *Daemon) SetLinearSyncers(s []*linear.Syncer) {
 	d.linearSyncers = make([]linearAccountSyncer, len(s))

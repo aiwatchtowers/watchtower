@@ -23,10 +23,11 @@
 - Guard: `internal/backupexclude/backupexclude_darwin_test.go::TestBackup01_DataRootsExcluded`, `cmd/backup_exclude_test.go::TestBackup01_WorkspaceInitApplies`, `TestBackup01_DBMigrateApplies`, `TestBackup01_DaemonStartApplies`
 - Supporting: `internal/backupexclude/backupexclude_darwin_test.go::TestApply_SecondRunWritesNothing`, `TestApply_RecreatedFolderExcludedAgain`, `TestApply_SymlinkTargetGetsAttr`, `TestApply_MissingDirSkipped`, `TestApply_OneFailureDoesNotStopOthers`, `TestApply_RewritesForeignValue`; `cmd/backup_exclude_test.go::TestBackupDirs_DataRootAndAppSupport`, `TestApplyBackupExclusion_FailureKeepsExitCode`, `TestApplyBackupExclusion_MakeDirFailureLoggedExitZero`, `TestApplyBackupExclusion_CreatesAS0700`, `TestApplyBackupExclusion_NoOpOffDarwin`
 
-**Why locked:** A Time Machine disk is often unencrypted, plugged into other Macs and kept after the person leaves the company. Without the exclusion it holds a readable copy of the synced correspondence, recordings and sign-in files. The attribute is lost when a folder is recreated, so it is re-applied at every start; dropping one of the three entry points leaves some installs (CLI-only, or a freshly recreated workspace) backed up again.
+**Why locked:** A Time Machine disk is often unencrypted, plugged into other Macs and kept after the person leaves the company. Without the exclusion it holds a readable copy of the synced correspondence, recordings and sign-ins (sealed in the database; readable where the key file lies beside it). The attribute is lost when a folder is recreated, so it is re-applied at every start; dropping one of the three entry points leaves some installs (CLI-only, or a freshly recreated workspace) backed up again.
 
 **Locked since:** 2026-10-25
 
 ## Changelog
 
+- 2026-12-26 (sign-ins in the database #994, **owner approved in ask #3101**): wording of "Why locked" only: a backup would hold sign-ins sealed in the database, readable where the key file lies beside it. Behaviour and guards unchanged.
 - 2026-10-25: file created with BACKUP-01, introduced by the Time Machine exclusion (board #605, owner approval in ask #574).

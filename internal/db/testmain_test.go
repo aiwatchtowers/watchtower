@@ -23,6 +23,9 @@ func TestMain(m *testing.M) {
 	if path := os.Getenv(lockProbeEnv); path != "" {
 		os.Exit(runLockProbe(path))
 	}
+	if path := os.Getenv(lockHolderEnv); path != "" {
+		os.Exit(runLockHolder(path))
+	}
 	if err := InitTestFileTemplate(); err != nil {
 		fmt.Fprintf(os.Stderr, "testmain: %v\n", err)
 		os.Exit(1)

@@ -21,6 +21,7 @@ import (
 	"watchtower/internal/imap"
 	"watchtower/internal/linear"
 	"watchtower/internal/oauthclient"
+	"watchtower/internal/secretstore/secretstoretest"
 )
 
 // #1887 Task 7b: Google, Linear and Microsoft resolve their OAuth client per
@@ -97,7 +98,7 @@ func TestGoogleResolver_Order(t *testing.T) {
 	check("own-secret", clientSourceAccountFile)
 
 	// A damaged credentials file is reported, never a fall to the shared app.
-	require.NoError(t, os.WriteFile(creds.Path(), []byte("{"), 0o600))
+	require.NoError(t, creds.Item.Save([]byte("{")))
 	_, _, err = resolveGoogleOAuthConfigForAccount(ws, acct)
 	assert.Error(t, err)
 	assert.False(t, needsCompanyRelogin(err))
@@ -587,11 +588,11 @@ func TestWireGoogleSyncers_ClientNeedsReloginIsMarked(t *testing.T) {
 	require.NoError(t, calendar.NewCredentialStore(ws, changed).Save(&calendar.Credentials{ClientID: "old-client"}))
 	untied := newGoogleAccount(t, database, cfg, "untied", "r2") // no client on any layer
 	damaged := newGoogleAccount(t, database, cfg, "damaged", "r3")
-	require.NoError(t, os.WriteFile(calendar.NewCredentialStore(ws, damaged).Path(), []byte("{"), 0o600))
+	require.NoError(t, calendar.NewCredentialStore(ws, damaged).Item.Save([]byte("{")))
 	good := newGoogleAccount(t, database, cfg, "good", "r4")
 	require.NoError(t, database.SetAccountCompany("google", good, "acme"))
 
-	cal, gm := wireGoogleSyncers(context.Background(), cfg, database, quietTestLogger())
+	cal, gm := wireGoogleSyncers(context.Background(), cfg, database, legacyImport{}, quietTestLogger())
 	assert.Len(t, cal, 1)
 	assert.Len(t, gm, 1)
 
@@ -604,7 +605,7 @@ func TestWireGoogleSyncers_ClientNeedsReloginIsMarked(t *testing.T) {
 	a, err := database.GetGoogleAccount(damaged)
 	require.NoError(t, err)
 	assert.Equal(t, "error", a.Status)
-	assert.Contains(t, a.Error, "google_credentials_")
+	assert.Contains(t, a.Error, "parsing credentials")
 }
 
 // A client Google refuses while the daemon wires the account is Re-login
@@ -620,7 +621,7 @@ func TestWireGoogleSyncers_ClientRejectedIsNotRevoked(t *testing.T) {
 	}
 	id := newGoogleAccount(t, database, cfg, "a", "r1")
 
-	_, gm := wireGoogleSyncers(context.Background(), cfg, database, quietTestLogger())
+	_, gm := wireGoogleSyncers(context.Background(), cfg, database, legacyImport{}, quietTestLogger())
 	assert.Empty(t, gm)
 	a, err := database.GetGoogleAccount(id)
 	require.NoError(t, err)
@@ -709,7 +710,7 @@ func TestBuildLinearSyncers_ClientProblemsAreShown(t *testing.T) {
 	damaged, err := database.CreateLinearAccount("")
 	require.NoError(t, err)
 	require.NoError(t, linear.NewTokenStore(ws, damaged).Save(token))
-	require.NoError(t, os.WriteFile(oauthclient.NewStore(ws, linearClientVendor, damaged).Path(), []byte("{"), 0o600))
+	require.NoError(t, oauthclient.NewStore(ws, linearClientVendor, damaged).Item.Save([]byte("{")))
 	good, err := database.CreateLinearAccountForCompany("", "acme")
 	require.NoError(t, err)
 	require.NoError(t, linear.NewTokenStore(ws, good).Save(token))
@@ -724,7 +725,7 @@ func TestBuildLinearSyncers_ClientProblemsAreShown(t *testing.T) {
 	a, err = database.GetLinearAccount(damaged)
 	require.NoError(t, err)
 	assert.Equal(t, "error", a.Status)
-	assert.Contains(t, a.Error, "linear_client_")
+	assert.Contains(t, a.Error, "parsing the linear_client of account")
 }
 
 // A company Gmail grant whose address cannot be read creates no row: it
@@ -779,7 +780,7 @@ func TestGoogleAdd_CompanyRetieMustCoverServices(t *testing.T) {
 	require.NoError(t, err)
 	assert.Empty(t, a.CompanySlug)
 	assert.True(t, a.CalendarEnabled)
-	assert.False(t, calendar.NewCredentialStore(ws, id).Exists())
+	assert.False(t, secretstoretest.Has(t, calendar.NewCredentialStore(ws, id)))
 }
 
 // The same Entra client id in another tenant is another app.

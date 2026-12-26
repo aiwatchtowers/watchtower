@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"path/filepath"
 	"strconv"
@@ -20,6 +21,7 @@ import (
 	"watchtower/internal/fsutil"
 	"watchtower/internal/gmail"
 	"watchtower/internal/policy/policytest"
+	"watchtower/internal/secretstore/secretstoretest"
 )
 
 // Tests of the Google token lock's writers beside the login (#2559 review
@@ -53,7 +55,7 @@ func lastResult(t *testing.T, out string) companyCheckResult {
 // would and returns its release.
 func holdGoogleTokenLock(t *testing.T, workspaceDir string, id int64) func() {
 	t.Helper()
-	unlock, ok, err := fsutil.TryLockFile(calendar.NewAccountTokenStore(workspaceDir, id).Path() + ".lock")
+	unlock, ok, err := fsutil.TryLockFile(filepath.Join(workspaceDir, fmt.Sprintf("google_token_%d.json.lock", id)))
 	require.NoError(t, err)
 	require.True(t, ok)
 	t.Cleanup(unlock)
@@ -125,7 +127,7 @@ func TestCompanyCheckGoogle_PurgeDoneDuringConsentRefused(t *testing.T) {
 
 	assert.Equal(t, checkRejected, res.Result)
 	assert.Equal(t, "purge_running", res.Code)
-	assert.False(t, calendar.NewAccountTokenStore(h.cfg.WorkspaceDir(), id).Exists(), "no token written")
+	assert.False(t, secretstoretest.Has(t, calendar.NewAccountTokenStore(h.cfg.WorkspaceDir(), id)), "no token written")
 	assert.Equal(t, "purged", rowStatus(t, h.database, "google_accounts", id))
 }
 
@@ -141,8 +143,8 @@ func TestGoogleLoginRowRemovedDuringConsent_WritesNothing(t *testing.T) {
 
 	err := connectGoogleAccount(cmd, h.cfg, h.database, id, true, true, false)
 	require.ErrorIs(t, err, errGoogleAccountGone)
-	assert.False(t, calendar.NewAccountTokenStore(h.cfg.WorkspaceDir(), id).Exists(), "no token for the removed id")
-	assert.False(t, calendar.NewCredentialStore(h.cfg.WorkspaceDir(), id).Exists(), "no credentials for the removed id")
+	assert.False(t, secretstoretest.Has(t, calendar.NewAccountTokenStore(h.cfg.WorkspaceDir(), id)), "no token for the removed id")
+	assert.False(t, secretstoretest.Has(t, calendar.NewCredentialStore(h.cfg.WorkspaceDir(), id)), "no credentials for the removed id")
 	_, err = h.database.GetGoogleAccount(id)
 	require.Error(t, err, "the row stays removed")
 }
@@ -295,7 +297,7 @@ func TestRecordGoogleCompanyGrant_NoSinceFallsBackToConsentClock(t *testing.T) {
 
 	_, err = recordGoogleCompanyGrant(cmd, h.cfg, h.database, grant, "acme", "", 0, false, "")
 	require.ErrorIs(t, err, errLoginDuringPurge)
-	assert.False(t, calendar.NewAccountTokenStore(h.cfg.WorkspaceDir(), id).Exists(), "nothing saved")
+	assert.False(t, secretstoretest.Has(t, calendar.NewAccountTokenStore(h.cfg.WorkspaceDir(), id)), "nothing saved")
 }
 
 // logoutCmd is a command for disconnectGoogleService under ctx.
@@ -323,14 +325,14 @@ func TestGoogleLogoutAndLogin_OneLockHoldEach(t *testing.T) {
 	acct, err := h.database.GetGoogleAccount(id)
 	require.NoError(t, err)
 	assert.True(t, acct.CalendarEnabled)
-	assert.True(t, store.Exists())
+	assert.True(t, secretstoretest.Has(t, store))
 
 	_, err = disconnectGoogleService(logoutCmd(t, context.Background()), h.cfg, h.database, "calendar")
 	require.NoError(t, err)
 	acct, err = h.database.GetGoogleAccount(id)
 	require.NoError(t, err)
 	assert.False(t, acct.CalendarEnabled)
-	assert.False(t, store.Exists(), "the logout took the login's token")
+	assert.False(t, secretstoretest.Has(t, store), "the logout took the login's token")
 
 	*next = "again"
 	cmd, _ = cmdWithFlags(t, googleLoginCmd, nil)
@@ -364,8 +366,8 @@ func TestGoogleRemoveAndLogout_FailClosedWhileTokenLockHeld(t *testing.T) {
 		require.Error(t, err)
 		_, err = h.database.GetGoogleAccount(id)
 		require.NoError(t, err, "the row stays")
-		assert.True(t, store.Exists())
-		assert.True(t, calendar.NewCredentialStore(h.cfg.WorkspaceDir(), id).Exists())
+		assert.True(t, secretstoretest.Has(t, store))
+		assert.True(t, secretstoretest.Has(t, calendar.NewCredentialStore(h.cfg.WorkspaceDir(), id)))
 
 		unlock()
 		_, err = removeGoogleAccount(context.Background(), h.cfg, h.database, id, io.Discard)
@@ -382,7 +384,7 @@ func TestGoogleRemoveAndLogout_FailClosedWhileTokenLockHeld(t *testing.T) {
 		acct, err := h.database.GetGoogleAccount(id)
 		require.NoError(t, err)
 		assert.True(t, acct.CalendarEnabled, "the flag stays")
-		assert.True(t, store.Exists())
+		assert.True(t, secretstoretest.Has(t, store))
 
 		unlock()
 		_, err = disconnectGoogleService(logoutCmd(t, context.Background()), h.cfg, h.database, "calendar")
@@ -390,7 +392,7 @@ func TestGoogleRemoveAndLogout_FailClosedWhileTokenLockHeld(t *testing.T) {
 		acct, err = h.database.GetGoogleAccount(id)
 		require.NoError(t, err)
 		assert.False(t, acct.CalendarEnabled)
-		assert.False(t, store.Exists())
+		assert.False(t, secretstoretest.Has(t, store))
 	})
 }
 
@@ -418,7 +420,7 @@ func TestGoogleGrantStoppedWaitingForTokenLock_IsCancelledResult(t *testing.T) {
 		res, err := signInCheckCompany(cmd, h.cfg, h.database, "google", companyCheckInput{Company: "Acme", Google: checkGoogleBlock()}, false, "")
 		require.NoError(t, err)
 		assert.Equal(t, checkCancelled, res.Result)
-		assert.False(t, calendar.NewAccountTokenStore(h.cfg.WorkspaceDir(), id).Exists())
+		assert.False(t, secretstoretest.Has(t, calendar.NewAccountTokenStore(h.cfg.WorkspaceDir(), id)))
 	})
 	t.Run("own project json", func(t *testing.T) {
 		h, id, ctx := setup(t)
@@ -429,7 +431,7 @@ func TestGoogleGrantStoppedWaitingForTokenLock_IsCancelledResult(t *testing.T) {
 		c.SetContext(ctx)
 		require.NoError(t, runGoogleAdd(c, nil), out.String())
 		assert.Equal(t, checkCancelled, lastResult(t, out.String()).Result)
-		assert.False(t, calendar.NewAccountTokenStore(h.cfg.WorkspaceDir(), id).Exists())
+		assert.False(t, secretstoretest.Has(t, calendar.NewAccountTokenStore(h.cfg.WorkspaceDir(), id)))
 	})
 }
 
@@ -444,7 +446,7 @@ func TestEnsureLegacyGoogleAccount_NotOntoAHeldAccount(t *testing.T) {
 		c.cfg.ActiveWorkspace = "test"
 		id, err := c.database.CreateGoogleAccount(db.GoogleAccount{CalendarEnabled: true})
 		require.NoError(t, err)
-		require.NoError(t, calendar.NewTokenStore(c.cfg.WorkspaceDir()).Save(&calendar.OAuthToken{AccessToken: "legacy", RefreshToken: "r"}))
+		require.NoError(t, writeLegacyToken(calendar.LegacyTokenFile(c.cfg.WorkspaceDir()), "r"))
 		return c, id
 	}
 	for name, hold := range map[string]func(t *testing.T, c *legacyEnv, id int64){
@@ -460,8 +462,8 @@ func TestEnsureLegacyGoogleAccount_NotOntoAHeldAccount(t *testing.T) {
 			got, err := ensureLegacyGoogleAccount(context.Background(), &c.cfg, c.database, quietTestLogger())
 			require.NoError(t, err)
 			assert.Equal(t, id, got)
-			assert.False(t, calendar.NewAccountTokenStore(c.cfg.WorkspaceDir(), id).Exists(), "no token on a held account")
-			assert.True(t, calendar.NewTokenStore(c.cfg.WorkspaceDir()).Exists(), "the legacy file stays")
+			assert.False(t, secretstoretest.Has(t, calendar.NewAccountTokenStore(c.cfg.WorkspaceDir(), id)), "no token on a held account")
+			assert.True(t, secretstoretest.Has(t, legacyFile(calendar.LegacyTokenFile(c.cfg.WorkspaceDir()))), "the legacy file stays")
 		})
 	}
 	t.Run("not held", func(t *testing.T) {
@@ -470,7 +472,7 @@ func TestEnsureLegacyGoogleAccount_NotOntoAHeldAccount(t *testing.T) {
 		require.NoError(t, err)
 		tok, err := calendar.NewAccountTokenStore(c.cfg.WorkspaceDir(), id).Load()
 		require.NoError(t, err)
-		assert.Equal(t, "legacy", tok.AccessToken)
+		assert.Equal(t, "r", tok.RefreshToken)
 	})
 }
 
@@ -492,19 +494,19 @@ func TestEnsureLegacyGoogleAccount_NotOntoAVerifyHeldAccount(t *testing.T) {
 	_, err = c.database.Exec(`INSERT INTO account_purges (source, account_id, reason, due_at, state, finished_at, error)
 		VALUES ('google', ?, 'lease', '2026-01-01T00:00:00Z', 'failed', '2026-01-04T00:00:00Z', 'left: calendar_events=1')`, id)
 	require.NoError(t, err)
-	legacy := calendar.NewTokenStore(c.cfg.WorkspaceDir())
-	require.NoError(t, legacy.Save(&calendar.OAuthToken{AccessToken: "legacy", RefreshToken: "r"}))
+	legacy := legacyFile(calendar.LegacyTokenFile(c.cfg.WorkspaceDir()))
+	require.NoError(t, writeLegacyToken(string(legacy), "r"))
 	account := calendar.NewAccountTokenStore(c.cfg.WorkspaceDir(), id)
 
 	_, err = ensureLegacyGoogleAccount(context.Background(), &c.cfg, c.database, quietTestLogger())
 	require.NoError(t, err)
-	assert.False(t, account.Exists(), "no token on a verify-held account, purge switch off")
-	assert.True(t, legacy.Exists(), "the legacy file stays")
+	assert.False(t, secretstoretest.Has(t, account), "no token on a verify-held account, purge switch off")
+	assert.True(t, secretstoretest.Has(t, legacy), "the legacy file stays")
 
 	require.NoError(t, c.database.MarkAccountAccessOK("google", id))
 	_, err = ensureLegacyGoogleAccount(context.Background(), &c.cfg, c.database, quietTestLogger())
 	require.NoError(t, err)
-	assert.True(t, account.Exists(), "access after the failure releases the hold")
+	assert.True(t, secretstoretest.Has(t, account), "access after the failure releases the hold")
 }
 
 // The legacy migration waits for the account's token lock: held by another
@@ -516,14 +518,14 @@ func TestEnsureLegacyGoogleAccount_HeldTokenLockMovesNothing(t *testing.T) {
 	c.cfg.ActiveWorkspace = "test"
 	id, err := c.database.CreateGoogleAccount(db.GoogleAccount{CalendarEnabled: true})
 	require.NoError(t, err)
-	legacy := calendar.NewTokenStore(c.cfg.WorkspaceDir())
-	require.NoError(t, legacy.Save(&calendar.OAuthToken{AccessToken: "legacy", RefreshToken: "r"}))
+	legacy := legacyFile(calendar.LegacyTokenFile(c.cfg.WorkspaceDir()))
+	require.NoError(t, writeLegacyToken(string(legacy), "r"))
 	holdGoogleTokenLock(t, c.cfg.WorkspaceDir(), id)
 
 	_, err = ensureLegacyGoogleAccount(doneCtx(), &c.cfg, c.database, quietTestLogger())
-	require.ErrorContains(t, err, "locking google token", "the move fails at the held lock")
-	assert.False(t, calendar.NewAccountTokenStore(c.cfg.WorkspaceDir(), id).Exists(), "nothing moved")
-	assert.True(t, legacy.Exists(), "the legacy file stays")
+	require.ErrorContains(t, err, "locking the google_token sign-in", "the move fails at the held lock")
+	assert.False(t, secretstoretest.Has(t, calendar.NewAccountTokenStore(c.cfg.WorkspaceDir(), id)), "nothing moved")
+	assert.True(t, secretstoretest.Has(t, legacy), "the legacy file stays")
 }
 
 // legacyEnv is a workspace and database for the legacy migration tests.
@@ -549,7 +551,7 @@ func TestCompanyCheckGoogle_RowRemovedBeforeLockIsAResult(t *testing.T) {
 	assert.Equal(t, checkRejected, res.Result)
 	assert.Equal(t, "account_gone", res.Code)
 	assert.Contains(t, res.Message, "removed during the sign-in")
-	assert.False(t, calendar.NewAccountTokenStore(h.cfg.WorkspaceDir(), id).Exists(), "nothing written")
+	assert.False(t, secretstoretest.Has(t, calendar.NewAccountTokenStore(h.cfg.WorkspaceDir(), id)), "nothing written")
 }
 
 // A row the grant matched by its address and that `google remove` deletes
@@ -686,8 +688,8 @@ func TestGoogleNewRowRollbackDeleteFails_ConfirmedRowKeepsFiles(t *testing.T) {
 	accounts, err := h.database.ListGoogleAccounts()
 	require.NoError(t, err)
 	require.Len(t, accounts, 1)
-	assert.True(t, calendar.NewAccountTokenStore(h.cfg.WorkspaceDir(), accounts[0].ID).Exists(), "the token stays")
-	assert.True(t, calendar.NewCredentialStore(h.cfg.WorkspaceDir(), accounts[0].ID).Exists(), "the credentials stay")
+	assert.True(t, secretstoretest.Has(t, calendar.NewAccountTokenStore(h.cfg.WorkspaceDir(), accounts[0].ID)), "the token stays")
+	assert.True(t, secretstoretest.Has(t, calendar.NewCredentialStore(h.cfg.WorkspaceDir(), accounts[0].ID)), "the credentials stay")
 }
 
 // The row's identity is decided under the token lock, right before the
@@ -754,8 +756,8 @@ func TestCompanyCheckGoogle_DuplicateAddressRows_LandsOnMatchedRow(t *testing.T)
 
 	require.Equal(t, checkOK, res.Result, res.Message)
 	assert.Equal(t, first, res.AccountID)
-	assert.True(t, calendar.NewAccountTokenStore(h.cfg.WorkspaceDir(), first).Exists(), "landed on the first row")
-	assert.False(t, calendar.NewAccountTokenStore(h.cfg.WorkspaceDir(), second).Exists())
+	assert.True(t, secretstoretest.Has(t, calendar.NewAccountTokenStore(h.cfg.WorkspaceDir(), first)), "landed on the first row")
+	assert.False(t, secretstoretest.Has(t, calendar.NewAccountTokenStore(h.cfg.WorkspaceDir(), second)))
 	accounts, err := h.database.ListGoogleAccounts()
 	require.NoError(t, err)
 	assert.Len(t, accounts, 2, "no row added")

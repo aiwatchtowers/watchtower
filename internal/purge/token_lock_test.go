@@ -9,17 +9,26 @@ import (
 
 	"watchtower/internal/db"
 	"watchtower/internal/fsutil"
+	"watchtower/internal/secretstore/secretstoretest"
 )
 
-// The Slack token file is deleted under the account's token lock, so a
+// seedSignIn saves value as the sign-in whose old file was at path, and as
+// that file too: a purge must take both.
+func seedSignIn(t *testing.T, path, value string) {
+	t.Helper()
+	secretstoretest.Save(t, path, value)
+	if err := os.WriteFile(path, []byte(value), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// The Slack token is deleted under the account's token lock, so a
 // refresh in another process cannot write it back (plan B Task 8). A context
 // that is already done makes a held lock fail at once instead of waiting.
 func TestDeleteTokens_SlackWaitsForTheTokenLock(t *testing.T) {
 	dir := t.TempDir()
 	token := filepath.Join(dir, "slack_token_1.json")
-	if err := os.WriteFile(token, []byte(`{"access_token":"xoxp-a"}`), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	seedSignIn(t, token, `{"access_token":"xoxp-a"}`)
 	unlock, ok, err := fsutil.TryLockFile(token + ".lock")
 	if err != nil || !ok {
 		t.Fatalf("taking the lock: ok=%v err=%v", ok, err)
@@ -29,29 +38,27 @@ func TestDeleteTokens_SlackWaitsForTheTokenLock(t *testing.T) {
 	if err := deleteTokens(done, dir, "slack", 1); err == nil {
 		t.Fatal("deleted while another process holds the token lock")
 	}
-	if _, err := os.Stat(token); err != nil {
-		t.Fatalf("the token file must stay while the lock is held: %v", err)
+	if !secretstoretest.Saved(t, token) {
+		t.Fatal("the token must stay while the lock is held")
 	}
 	unlock()
 	if err := deleteTokens(done, dir, "slack", 1); err != nil {
 		t.Fatalf("delete after the lock is free: %v", err)
 	}
-	if _, err := os.Stat(token); !os.IsNotExist(err) {
-		t.Fatalf("the token file is still there: %v", err)
+	if secretstoretest.Saved(t, token) {
+		t.Fatal("the token is still there")
 	}
 }
 
-// A Google account's token and credentials files are deleted under its token
+// A Google account's token and credentials are deleted under its token
 // lock too (#2559): a login holding it for its check → save → ok is never
-// cut between its save and its ok. A held lock keeps both files.
+// cut between its save and its ok. A held lock keeps both.
 func TestDeleteTokens_GoogleWaitsForTheTokenLock(t *testing.T) {
 	dir := t.TempDir()
 	token := filepath.Join(dir, "google_token_1.json")
 	creds := filepath.Join(dir, "google_credentials_1.json")
 	for _, f := range []string{token, creds} {
-		if err := os.WriteFile(f, []byte(`{}`), 0o600); err != nil {
-			t.Fatal(err)
-		}
+		seedSignIn(t, f, `{}`)
 	}
 	unlock, ok, err := fsutil.TryLockFile(token + ".lock")
 	if err != nil || !ok {
@@ -63,8 +70,8 @@ func TestDeleteTokens_GoogleWaitsForTheTokenLock(t *testing.T) {
 		t.Fatal("deleted while a login holds the token lock")
 	}
 	for _, f := range []string{token, creds} {
-		if _, err := os.Stat(f); err != nil {
-			t.Fatalf("%s must stay while the lock is held: %v", filepath.Base(f), err)
+		if !secretstoretest.Saved(t, f) {
+			t.Fatalf("%s must stay while the lock is held", filepath.Base(f))
 		}
 	}
 	unlock()
@@ -72,8 +79,8 @@ func TestDeleteTokens_GoogleWaitsForTheTokenLock(t *testing.T) {
 		t.Fatalf("delete after the lock is free: %v", err)
 	}
 	for _, f := range []string{token, creds} {
-		if _, err := os.Stat(f); !os.IsNotExist(err) {
-			t.Fatalf("%s is still there: %v", filepath.Base(f), err)
+		if secretstoretest.Saved(t, f) {
+			t.Fatalf("%s is still there", filepath.Base(f))
 		}
 	}
 }
@@ -87,9 +94,7 @@ func TestPurgeRun_StopWhileWaitingForTokenLockPauses(t *testing.T) {
 	execAll(t, d, `INSERT INTO slack_accounts (id, team_id, status) VALUES (1, 'T1', 'revoked')`)
 	dir := t.TempDir()
 	token := filepath.Join(dir, "slack_token_1.json")
-	if err := os.WriteFile(token, []byte(`{"access_token":"xoxp-a"}`), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	seedSignIn(t, token, `{"access_token":"xoxp-a"}`)
 	unlock, ok, err := fsutil.TryLockFile(token + ".lock")
 	if err != nil || !ok {
 		t.Fatalf("taking the lock: ok=%v err=%v", ok, err)
@@ -116,8 +121,8 @@ func TestPurgeRun_StopWhileWaitingForTokenLockPauses(t *testing.T) {
 	if err := d.QueryRow(`SELECT failures FROM account_purges WHERE id = ?`, open[0].ID).Scan(&failures); err != nil || failures != 0 {
 		t.Fatalf("failures = %d %v; want 0", failures, err)
 	}
-	if _, err := os.Stat(token); err != nil {
-		t.Fatalf("the token stays while the lock is held: %v", err)
+	if !secretstoretest.Saved(t, token) {
+		t.Fatal("the token stays while the lock is held")
 	}
 	unlock()
 	purgeLeft = (*db.DB).PurgeLeft
@@ -125,14 +130,14 @@ func TestPurgeRun_StopWhileWaitingForTokenLockPauses(t *testing.T) {
 	if err != nil || !done {
 		t.Fatalf("next cycle = %v, %v; want done", done, err)
 	}
-	if _, err := os.Stat(token); !os.IsNotExist(err) {
-		t.Fatalf("the token file is still there: %v", err)
+	if secretstoretest.Saved(t, token) {
+		t.Fatal("the token is still there")
 	}
 }
 
 // C7 (#2559 review): whether access returned is read once the purge holds
 // the account's token lock. A Re-login that lands while the purge waits for
-// the lock (afterTokenLock stands in for that wait) keeps the sign-in files
+// the lock (afterTokenLock stands in for that wait) keeps the sign-ins
 // and the account — for every source.
 func TestPurgeRun_AccessWhileWaitingForTokenLockKeepsFiles(t *testing.T) {
 	cases := []struct {
@@ -155,9 +160,7 @@ func TestPurgeRun_AccessWhileWaitingForTokenLockKeepsFiles(t *testing.T) {
 			execAll(t, d, c.seed)
 			dir := t.TempDir()
 			for _, name := range c.files {
-				if err := os.WriteFile(filepath.Join(dir, name), []byte(`{}`), 0o600); err != nil {
-					t.Fatal(err)
-				}
+				seedSignIn(t, filepath.Join(dir, name), `{}`)
 			}
 			p := scheduledRow(t, d, c.source, 1)
 			execAll(t, d, `UPDATE account_purges SET state = 'running', started_at = '2026-01-01T00:00:00Z'`)
@@ -174,8 +177,8 @@ func TestPurgeRun_AccessWhileWaitingForTokenLockKeepsFiles(t *testing.T) {
 				t.Fatalf("Run = %v, %v", done, err)
 			}
 			for _, name := range c.files {
-				if _, err := os.Stat(filepath.Join(dir, name)); err != nil {
-					t.Errorf("%s must stay: %v", name, err)
+				if !secretstoretest.Saved(t, filepath.Join(dir, name)) {
+					t.Errorf("%s must stay", name)
 				}
 			}
 			var status string

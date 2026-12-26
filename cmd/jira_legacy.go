@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"context"
 	"fmt"
 	"log"
 	"os"
@@ -9,11 +10,12 @@ import (
 	"watchtower/internal/config"
 	"watchtower/internal/db"
 	"watchtower/internal/jira"
+	"watchtower/internal/purge"
 )
 
 // ensureLegacyJiraAccount migrates a pre-multi-account Jira install into
-// jira_accounts row #1: it moves the legacy jira_token.json to
-// jira_token_1.json and lifts the site identity (cloud_id / site_url /
+// jira_accounts row #1: it moves the legacy jira_token.json into
+// the account's sign-in and lifts the site identity (cloud_id / site_url /
 // user_display_name) out of config.yaml onto the row. The config keys are
 // left in place but frozen — nothing reads them any more.
 //
@@ -22,7 +24,7 @@ import (
 // a token-only install has a token but no row, while a synced install has a
 // row (with empty cloud_id — SQL can't see config) and a token. Keying on the
 // file handles both and makes the step naturally retry-able: once the token
-// is renamed, the step is a no-op forever.
+// has moved, the step is a no-op forever.
 //
 // Returns (0, nil) as a clean no-op for an install that never connected Jira.
 // Idempotent — called from daemon sync wiring, `jira add` (seed-then-create),
@@ -69,15 +71,54 @@ func ensureLegacyJiraAccount(cfg *config.Config, database *db.DB, logger *log.Lo
 	// Never clobber a per-account token that already exists: a workspace dir
 	// restored from backup (or a hand-copied token) can carry both files, and
 	// the live grant must win over the legacy leftover (the google_legacy
-	// precedent guards the same way).
-	newStore := jira.NewTokenStore(cfg.WorkspaceDir(), acctID)
-	if newStore.Exists() {
+	// precedent guards the same way). A file with the account's own
+	// grant is the rest of a move that was stopped after the save: deleted.
+	store := jira.NewTokenStore(cfg.WorkspaceDir(), acctID)
+	has, err := store.Exists()
+	if err != nil {
+		return acctID, fmt.Errorf("moving legacy jira token: %w", err)
+	}
+	if has {
+		if deleted, err := legacyFile(legacyPath).DeleteIfMoved(store.Item); err != nil {
+			logger.Printf("jira: account %d: comparing legacy jira_token.json: %v", acctID, err)
+		} else if deleted {
+			return acctID, nil
+		}
 		logger.Printf("jira: account %d already has a token; leaving legacy jira_token.json in place", acctID)
 		return acctID, nil
 	}
-	if err := os.Rename(legacyPath, newStore.Path()); err != nil {
-		return 0, fmt.Errorf("moving legacy jira token: %w", err)
+	if err := moveLegacyJiraToken(database, store, acctID, legacyPath, logger); err != nil {
+		return acctID, fmt.Errorf("moving legacy jira token: %w", err)
 	}
-	logger.Printf("jira: migrated legacy single-account install to jira_accounts row %d", acctID)
 	return acctID, nil
+}
+
+// moveLegacyJiraToken moves the legacy file into store under the account's
+// token lock, re-checking there that it has no token yet. An account the
+// purge holds gets none: the file then stays, as migrateLegacyGoogleToken
+// leaves Google's.
+func moveLegacyJiraToken(database *db.DB, store *jira.TokenStore, id int64, legacyPath string, logger *log.Logger) error {
+	ctx, cancel := context.WithTimeout(context.Background(), purge.TokenLockTimeout)
+	defer cancel()
+	unlock, err := store.Lock(ctx)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	if has, err := store.Exists(); err != nil || has {
+		return err
+	}
+	held, err := purgeHoldsAccount(ctx, database, "jira", id)
+	if err != nil {
+		return err
+	}
+	if held {
+		logger.Printf("jira: legacy token left in place: the purge holds account %d", id)
+		return nil
+	}
+	if err := store.ImportFile(legacyPath); err != nil {
+		return err
+	}
+	logger.Printf("jira: migrated legacy single-account install to jira_accounts row %d", id)
+	return nil
 }

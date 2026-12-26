@@ -5,12 +5,13 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
+
+	"watchtower/internal/secretstore/secretstoretest"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -310,14 +311,13 @@ func TestLinear03_APIKey401IsAuthRevoked(t *testing.T) {
 }
 
 func TestLinear02_APIKeyTokenRoundTrip(t *testing.T) {
-	store := NewTokenStore(t.TempDir(), 7)
+	dir := t.TempDir()
+	store := NewTokenStore(dir, 7)
 	require.NoError(t, store.Save(APIKeyToken(" lin_api_x ")))
 	got, err := store.Load()
 	require.NoError(t, err)
 	assert.Equal(t, TokenTypeAPIKey, got.TokenType)
 	assert.Equal(t, "lin_api_x", got.AccessToken)
 	assert.True(t, got.IsAPIKey())
-	fi, err := os.Stat(store.Path())
-	require.NoError(t, err)
-	assert.Equal(t, os.FileMode(0o600), fi.Mode().Perm())
+	secretstoretest.NoFiles(t, dir)
 }

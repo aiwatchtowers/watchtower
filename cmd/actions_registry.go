@@ -25,7 +25,7 @@ import (
 )
 
 // jiraAccountClient builds a per-account Jira client the way the sync wiring
-// does: the account's token file + the resolved OAuth client credentials.
+// does: the account's saved token + the resolved OAuth client credentials.
 //
 // A jira source the organization's policy forbids (#608) is refused first,
 // for every Jira and Confluence tool client.
@@ -34,7 +34,9 @@ func jiraAccountClient(cfg *config.Config, account db.JiraAccount) (*jira.Client
 		return nil, err
 	}
 	store := jira.NewTokenStore(cfg.WorkspaceDir(), account.ID)
-	if !store.Exists() {
+	if has, err := store.Exists(); err != nil {
+		return nil, err
+	} else if !has {
 		return nil, fmt.Errorf("jira account #%d has no token; run 'watchtower jira login --account %d'", account.ID, account.ID)
 	}
 	if account.CloudID == "" {
@@ -82,7 +84,9 @@ func linearWriteClientFactory(cfg *config.Config, database *db.DB) tools.LinearW
 		if err := sourceRefusal("linear"); err != nil {
 			return nil, err // #608
 		}
-		if !linear.NewTokenStore(cfg.WorkspaceDir(), account.ID).Exists() {
+		if has, err := linear.NewTokenStore(cfg.WorkspaceDir(), account.ID).Exists(); err != nil {
+			return nil, err
+		} else if !has {
 			return nil, fmt.Errorf("linear account #%d has no token; run 'watchtower linear login --account %d'", account.ID, account.ID)
 		}
 		client := linearClient(cfg, database, account.ID)
@@ -166,7 +170,7 @@ func (s slackSender) RecentMessages(ctx context.Context, channelID, threadTS, ol
 // slackLandedCheckPages bounds a retry's history read (200 messages a page).
 const slackLandedCheckPages = 5
 
-// slackSenderFactory serves send_slack_message: the account's token file,
+// slackSenderFactory serves send_slack_message: the account's saved token,
 // and the scopes it records (empty for a token saved before they were).
 func slackSenderFactory(cfg *config.Config, database *db.DB) tools.SlackSenderFactory {
 	return func(account db.SlackAccount) (tools.SlackSender, string, error) {

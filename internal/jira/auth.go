@@ -9,15 +9,13 @@ import (
 	"net"
 	"net/http"
 	"net/url"
-	"os"
-	"path/filepath"
 	"strings"
 	"sync"
 	"time"
 
 	"watchtower/internal/auth"
-	"watchtower/internal/fsutil"
 	"watchtower/internal/logredact"
+	"watchtower/internal/secretstore"
 )
 
 const (
@@ -87,29 +85,23 @@ func (t *OAuthToken) IsExpired() bool {
 	return time.Now().After(exp.Add(-60 * time.Second))
 }
 
-// TokenStore persists and loads OAuth2 tokens for one Jira account.
-type TokenStore struct {
-	path string // ~/.local/share/watchtower/{workspace}/jira_token_<accountID>.json
-}
+// TokenStore keeps one Jira account's token, OAuth or API; Exists, Delete and
+// CheckWritable are the sign-in store's. Its Lock serializes this account's
+// load→refresh→save across processes: Atlassian rotates the refresh token on
+// every refresh, so two processes refreshing the same token make the loser's
+// invalid_grant read as a revoked account.
+type TokenStore struct{ secretstore.Item }
 
 // NewTokenStore creates a TokenStore for one Jira account in the given
-// workspace directory — jira_token_<accountID>.json, the google_token_<id>
-// precedent. The legacy single-account jira_token.json is renamed to
-// jira_token_1.json by ensureLegacyJiraAccount.
+// workspace directory. ensureLegacyJiraAccount moves the token of an install
+// from before the accounts (jira_token.json) into the first one's.
 func NewTokenStore(workspaceDir string, accountID int64) *TokenStore {
-	return &TokenStore{
-		path: filepath.Join(workspaceDir, fmt.Sprintf("jira_token_%d.json", accountID)),
-	}
+	return &TokenStore{secretstore.Item{Dir: workspaceDir, Kind: secretstore.JiraToken, AccountID: accountID}}
 }
 
-// Path returns the token file path.
-func (s *TokenStore) Path() string {
-	return s.path
-}
-
-// Load reads the token from disk.
+// Load returns an fs.ErrNotExist error when no token is saved.
 func (s *TokenStore) Load() (*OAuthToken, error) {
-	data, err := os.ReadFile(s.path)
+	data, err := s.Item.Load()
 	if err != nil {
 		return nil, err
 	}
@@ -120,52 +112,14 @@ func (s *TokenStore) Load() (*OAuthToken, error) {
 	return &token, nil
 }
 
-// Save writes the token to disk atomically (fsutil.WriteFileAtomic: a 0600
-// temp file in the same directory, synced and renamed over the old one).
-// Readers that do not hold the client's lock (the Confluence scopes check
-// loads the file directly) must never see a half-written token mid-refresh.
+// Save replaces the token. A reader that does not hold the lock (the
+// Confluence scopes check) sees the old one or the new one, never a mix.
 func (s *TokenStore) Save(token *OAuthToken) error {
-	if err := os.MkdirAll(filepath.Dir(s.path), 0o700); err != nil {
-		return fmt.Errorf("creating token directory: %w", err)
-	}
 	data, err := json.MarshalIndent(token, "", "  ")
 	if err != nil {
 		return fmt.Errorf("marshaling token: %w", err)
 	}
-	if err := fsutil.WriteFileAtomic(s.path, data, 0o600); err != nil {
-		return fmt.Errorf("saving token: %w", err)
-	}
-	return nil
-}
-
-// Lock takes the cross-process lock that serializes this account's
-// load→refresh→save (fsutil.LockFile on a sibling .lock file): Atlassian
-// rotates the refresh token on every refresh, so two processes refreshing
-// the same token make the loser's invalid_grant read as a revoked account.
-func (s *TokenStore) Lock(ctx context.Context) (func(), error) {
-	if err := os.MkdirAll(filepath.Dir(s.path), 0o700); err != nil {
-		return nil, fmt.Errorf("creating token directory: %w", err)
-	}
-	unlock, err := fsutil.LockFile(ctx, s.path+".lock")
-	if err != nil {
-		return nil, fmt.Errorf("locking jira token: %w", err)
-	}
-	return unlock, nil
-}
-
-// Delete removes the token file.
-func (s *TokenStore) Delete() error {
-	err := os.Remove(s.path)
-	if os.IsNotExist(err) {
-		return nil
-	}
-	return err
-}
-
-// Exists checks whether a token file is present.
-func (s *TokenStore) Exists() bool {
-	_, err := os.Stat(s.path)
-	return err == nil
+	return s.Item.Save(data)
 }
 
 // CloudResource represents an accessible Jira Cloud site.

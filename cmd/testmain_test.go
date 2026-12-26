@@ -82,9 +82,9 @@ func TestMain(m *testing.M) {
 	// Keychain: no key source unless a test installs a fake store
 	// (withTestKeyStore), so every file a test creates stays plaintext.
 	keyStore = func() *dbkey.Store { return nil }
-	// Sign-ins are sealed under a fixed test key instead, on those plaintext
+	// Sign-ins are sealed under a fixed test key instead (testSignIns), on those plaintext
 	// databases.
-	secretBackend = func() secretstore.Backend { return db.NewSecretBackend(fixedTestKey{}) }
+	secretBackend = func() secretstore.Backend { return newTestSignIns() }
 	secretstore.SetBackend(secretBackend())
 	// No cmd test runs the real claude or codex through the workbench
 	// install/removal runner: a test that needs them sets its own fake;

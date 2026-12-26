@@ -13,6 +13,7 @@ import (
 	"watchtower/internal/config"
 	"watchtower/internal/db"
 	"watchtower/internal/gmail"
+	"watchtower/internal/secretstore/secretstoretest"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -35,6 +36,15 @@ func stubGoogleAccountEmailFetcher(t *testing.T, fn func(ctx context.Context, wo
 
 func noEmailFetcher(context.Context, string, db.GoogleAccount, string) (string, error) {
 	return "", nil
+}
+
+// writeLegacyToken writes a token file from before there were accounts, as an
+// old version left it.
+func writeLegacyToken(path, refresh string) error {
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return err
+	}
+	return os.WriteFile(path, fmt.Appendf(nil, `{"access_token":"legacy","refresh_token":%q}`, refresh), 0o600)
 }
 
 func TestEnsureLegacyGoogleAccount_ExistingRowReturnsFirstID(t *testing.T) {
@@ -63,8 +73,8 @@ func TestEnsureLegacyGoogleAccount_MigratesLegacyCalendarAndGmailTokens(t *testi
 	cfg := &config.Config{ActiveWorkspace: "test"}
 	database := db.OpenTestDB(t)
 
-	require.NoError(t, calendar.NewTokenStore(cfg.WorkspaceDir()).Save(&calendar.OAuthToken{RefreshToken: "cal-refresh"}))
-	require.NoError(t, gmail.NewTokenStore(cfg.WorkspaceDir()).Save(&gmail.OAuthToken{RefreshToken: "gmail-refresh"}))
+	require.NoError(t, writeLegacyToken(calendar.LegacyTokenFile(cfg.WorkspaceDir()), "cal-refresh"))
+	require.NoError(t, writeLegacyToken(gmail.LegacyTokenFile(cfg.WorkspaceDir()), "gmail-refresh"))
 
 	id, err := ensureLegacyGoogleAccount(context.Background(), cfg, database, quietTestLogger())
 	require.NoError(t, err)
@@ -78,10 +88,10 @@ func TestEnsureLegacyGoogleAccount_MigratesLegacyCalendarAndGmailTokens(t *testi
 	assert.True(t, accounts[0].GmailEnabled)
 
 	// Legacy calendar token renamed to the shared per-account file.
-	assert.NoFileExists(t, calendar.NewTokenStore(cfg.WorkspaceDir()).Path())
-	assert.FileExists(t, calendar.NewAccountTokenStore(cfg.WorkspaceDir(), id).Path())
+	assert.NoFileExists(t, calendar.LegacyTokenFile(cfg.WorkspaceDir()))
+	assert.True(t, secretstoretest.Has(t, calendar.NewAccountTokenStore(cfg.WorkspaceDir(), id)))
 	// Legacy gmail token removed — same grant, now served by the renamed file.
-	assert.NoFileExists(t, gmail.NewTokenStore(cfg.WorkspaceDir()).Path())
+	assert.NoFileExists(t, gmail.LegacyTokenFile(cfg.WorkspaceDir()))
 
 	token, err := calendar.NewAccountTokenStore(cfg.WorkspaceDir(), id).Load()
 	require.NoError(t, err)
@@ -117,27 +127,21 @@ func TestEnsureLegacyGoogleAccount_SeededRowStillMigratesTokenFiles(t *testing.T
 	require.NoError(t, err)
 
 	// The legacy token files the migration cannot touch.
-	require.NoError(t, calendar.NewTokenStore(cfg.WorkspaceDir()).Save(&calendar.OAuthToken{RefreshToken: "cal-refresh"}))
-	require.NoError(t, gmail.NewTokenStore(cfg.WorkspaceDir()).Save(&gmail.OAuthToken{RefreshToken: "gmail-refresh"}))
+	require.NoError(t, writeLegacyToken(calendar.LegacyTokenFile(cfg.WorkspaceDir()), "cal-refresh"))
+	require.NoError(t, writeLegacyToken(gmail.LegacyTokenFile(cfg.WorkspaceDir()), "gmail-refresh"))
 
 	id, err := ensureLegacyGoogleAccount(context.Background(), cfg, database, quietTestLogger())
 	require.NoError(t, err)
 	assert.Equal(t, seededID, id)
 
-	accountTokenPath := calendar.NewAccountTokenStore(cfg.WorkspaceDir(), id).Path()
-
 	// THE CONTRACT: after the seed step the account must own a usable token,
 	// because wireGoogleSyncers skips any account whose token store is absent.
-	assert.FileExists(t, accountTokenPath,
-		"account %d has no google_token_%d.json -> wireGoogleSyncers skips it -> Calendar+Gmail sync silently stops", id, id)
-	assert.NoFileExists(t, calendar.NewTokenStore(cfg.WorkspaceDir()).Path(),
+	assert.True(t, secretstoretest.Has(t, calendar.NewAccountTokenStore(cfg.WorkspaceDir(), id)),
+		"account %d has no token -> wireGoogleSyncers skips it -> Calendar+Gmail sync silently stops", id)
+	assert.NoFileExists(t, calendar.LegacyTokenFile(cfg.WorkspaceDir()),
 		"legacy google_token.json should have been renamed away")
-	assert.NoFileExists(t, gmail.NewTokenStore(cfg.WorkspaceDir()).Path(),
+	assert.NoFileExists(t, gmail.LegacyTokenFile(cfg.WorkspaceDir()),
 		"legacy gmail_token.json should have been deleted (spec)")
-
-	// And the exact predicate wireGoogleSyncers uses.
-	assert.True(t, calendar.NewAccountTokenStore(cfg.WorkspaceDir(), id).Exists(),
-		"store.Exists() is the guard in wireGoogleSyncers; false means the syncer is never wired")
 }
 
 // TestEnsureLegacyGoogleAccount_RenameFailureRetriesOnNextCall proves the
@@ -160,16 +164,16 @@ func TestEnsureLegacyGoogleAccount_RenameFailureRetriesOnNextCall(t *testing.T) 
 	id, err := ensureLegacyGoogleAccount(context.Background(), cfg, database, quietTestLogger())
 	require.NoError(t, err)
 	assert.Equal(t, seededID, id)
-	assert.NoFileExists(t, calendar.NewAccountTokenStore(cfg.WorkspaceDir(), id).Path())
+	assert.False(t, secretstoretest.Has(t, calendar.NewAccountTokenStore(cfg.WorkspaceDir(), id)))
 
 	// The legacy token file shows up later.
-	require.NoError(t, calendar.NewTokenStore(cfg.WorkspaceDir()).Save(&calendar.OAuthToken{RefreshToken: "cal-refresh"}))
+	require.NoError(t, writeLegacyToken(calendar.LegacyTokenFile(cfg.WorkspaceDir()), "cal-refresh"))
 
 	// A later call (e.g. the next daemon cycle) must pick it up.
 	id2, err := ensureLegacyGoogleAccount(context.Background(), cfg, database, quietTestLogger())
 	require.NoError(t, err)
 	assert.Equal(t, seededID, id2)
-	assert.FileExists(t, calendar.NewAccountTokenStore(cfg.WorkspaceDir(), id2).Path())
+	assert.True(t, secretstoretest.Has(t, calendar.NewAccountTokenStore(cfg.WorkspaceDir(), id2)))
 }
 
 func TestEnsureLegacyGoogleAccount_NoLegacyTokenIsNoop(t *testing.T) {
@@ -194,7 +198,7 @@ func TestEnsureLegacyGoogleAccount_CalendarOnlyLeavesGmailDisabled(t *testing.T)
 	database := db.OpenTestDB(t)
 
 	require.NoError(t, os.MkdirAll(cfg.WorkspaceDir(), 0o700))
-	require.NoError(t, calendar.NewTokenStore(cfg.WorkspaceDir()).Save(&calendar.OAuthToken{RefreshToken: "cal-only"}))
+	require.NoError(t, writeLegacyToken(calendar.LegacyTokenFile(cfg.WorkspaceDir()), "cal-only"))
 	require.NoFileExists(t, filepath.Join(cfg.WorkspaceDir(), "gmail_token.json"))
 
 	id, err := ensureLegacyGoogleAccount(context.Background(), cfg, database, quietTestLogger())
@@ -215,7 +219,7 @@ func TestEnsureLegacyGoogleAccount_GmailOnlyMigratesAndLeavesCalendarDisabled(t 
 	database := db.OpenTestDB(t)
 
 	require.NoFileExists(t, filepath.Join(cfg.WorkspaceDir(), "google_token.json"))
-	require.NoError(t, gmail.NewTokenStore(cfg.WorkspaceDir()).Save(&gmail.OAuthToken{RefreshToken: "gmail-only"}))
+	require.NoError(t, writeLegacyToken(gmail.LegacyTokenFile(cfg.WorkspaceDir()), "gmail-only"))
 
 	id, err := ensureLegacyGoogleAccount(context.Background(), cfg, database, quietTestLogger())
 	require.NoError(t, err)
@@ -229,8 +233,8 @@ func TestEnsureLegacyGoogleAccount_GmailOnlyMigratesAndLeavesCalendarDisabled(t 
 	// Legacy gmail token renamed to the shared per-account file (no
 	// calendar file to prefer, since this workspace never connected
 	// Calendar).
-	assert.NoFileExists(t, gmail.NewTokenStore(cfg.WorkspaceDir()).Path())
-	assert.FileExists(t, calendar.NewAccountTokenStore(cfg.WorkspaceDir(), id).Path())
+	assert.NoFileExists(t, gmail.LegacyTokenFile(cfg.WorkspaceDir()))
+	assert.True(t, secretstoretest.Has(t, calendar.NewAccountTokenStore(cfg.WorkspaceDir(), id)))
 
 	token, err := gmail.NewAccountTokenStore(cfg.WorkspaceDir(), id).Load()
 	require.NoError(t, err)
@@ -250,7 +254,7 @@ func TestEnsureLegacyGoogleAccount_FillsEmailFromGmailProfileWhenMissing(t *test
 	cfg := &config.Config{ActiveWorkspace: "test"}
 	database := db.OpenTestDB(t)
 
-	require.NoError(t, gmail.NewTokenStore(cfg.WorkspaceDir()).Save(&gmail.OAuthToken{RefreshToken: "gmail-only"}))
+	require.NoError(t, writeLegacyToken(gmail.LegacyTokenFile(cfg.WorkspaceDir()), "gmail-only"))
 
 	id, err := ensureLegacyGoogleAccount(context.Background(), cfg, database, quietTestLogger())
 	require.NoError(t, err)
@@ -271,7 +275,7 @@ func TestEnsureLegacyGoogleAccount_EmailLookupFailureDoesNotFailSeed(t *testing.
 	cfg := &config.Config{ActiveWorkspace: "test"}
 	database := db.OpenTestDB(t)
 
-	require.NoError(t, gmail.NewTokenStore(cfg.WorkspaceDir()).Save(&gmail.OAuthToken{RefreshToken: "gmail-only"}))
+	require.NoError(t, writeLegacyToken(gmail.LegacyTokenFile(cfg.WorkspaceDir()), "gmail-only"))
 
 	id, err := ensureLegacyGoogleAccount(context.Background(), cfg, database, quietTestLogger())
 	require.NoError(t, err)

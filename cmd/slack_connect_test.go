@@ -10,8 +10,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"os"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -26,6 +24,7 @@ import (
 	"watchtower/internal/db"
 	"watchtower/internal/policy"
 	"watchtower/internal/policy/policytest"
+	"watchtower/internal/secretstore/secretstoretest"
 	watchtowerslack "watchtower/internal/slack"
 	"watchtower/internal/slackauth"
 	"watchtower/internal/slackconnect"
@@ -78,7 +77,7 @@ func (e connectEnv) store(id int64) *watchtowerslack.TokenStore {
 
 func (e connectEnv) tokenBytes(t *testing.T, id int64) []byte {
 	t.Helper()
-	b, err := os.ReadFile(e.store(id).Path())
+	b, err := e.store(id).Item.Load()
 	require.NoError(t, err)
 	return b
 }
@@ -228,7 +227,7 @@ func TestSlackLinkConnect_NewRowRolledBack(t *testing.T) {
 	require.Len(t, accounts, 1)
 	assert.Equal(t, "removed", accounts[0].Status)
 	assert.False(t, accounts[0].Enabled)
-	assert.False(t, env.store(accounts[0].ID).Exists(), "the rolled-back row keeps no token")
+	assert.False(t, secretstoretest.Has(t, env.store(accounts[0].ID)), "the rolled-back row keeps no token")
 }
 
 // PURGE-02: a purge that starts while the grant is being checked (after the
@@ -346,26 +345,19 @@ func TestSlackLinkConnect_RebindExchangeFails(t *testing.T) {
 	assert.Equal(t, oldRow, env.account(t, id), "the row is unchanged")
 }
 
-// A token save that fails leaves the old file and the row as they were.
+// A token save that fails leaves the old token and the row as they were.
 func TestSlackLinkConnect_RebindTokenSaveFails(t *testing.T) {
 	env := newConnectEnv(t)
 	id := env.seedAccount(t, connTeam, connRetiredID)
 	oldFile := env.tokenBytes(t, id)
 	oldRow := env.account(t, id)
 	stubSlackIdentityServer(t, connUser, connTeam, "Acme", "acme")
-	// The atomic save's temp file cannot be created in a read-only dir; the
-	// lock file is made first so the lock itself still works.
-	unlock, err := env.store(id).Lock(context.Background())
-	require.NoError(t, err)
-	unlock()
-	dir := filepath.Dir(env.store(id).Path())
-	require.NoError(t, os.Chmod(dir, 0o500))
-	t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
+	failing := secretstoretest.InstallFailing(t)
+	failing.PutErr = errors.New("the disk is full")
 
-	_, _, err = env.write(connTarget(connNewID), connGrant(connNewID))
+	_, _, err := env.write(connTarget(connNewID), connGrant(connNewID))
 	require.Error(t, err)
-	assert.Contains(t, err.Error(), "saving token")
-	require.NoError(t, os.Chmod(dir, 0o700))
+	assert.ErrorIs(t, err, failing.PutErr)
 	assert.Equal(t, oldFile, env.tokenBytes(t, id), "the old token keeps syncing")
 	assert.Equal(t, oldRow, env.account(t, id))
 }

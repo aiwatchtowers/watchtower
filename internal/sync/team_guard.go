@@ -41,7 +41,7 @@ func (e *TeamMismatchError) OwnerMessage() string {
 	return fmt.Sprintf("Signed in to a different Slack workspace (%s) — Re-login to %s", got, e.Home.DisplayName())
 }
 
-// checkHomeTeam refuses teamID, and the token file's team (SetTokenTeam),
+// checkHomeTeam refuses teamID, and the saved token's team (SetTokenTeam),
 // when acct's stored data belongs to another team (db.SlackAccountHomeTeam).
 // Every sync path calls it before its first write: ensureWorkspace (cached or
 // first-run team), syncMetadata (the full sync's team.info) and

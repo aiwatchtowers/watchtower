@@ -70,14 +70,17 @@ func (m *memory) Has(dir string, k secretstore.Kind, id int64) (bool, error) {
 	return ok, nil
 }
 
-func (m *memory) Put(dir string, k secretstore.Kind, id int64, value []byte, unlessNewer time.Time) (bool, error) {
+func (m *memory) Put(dir string, k secretstore.Kind, id int64, value []byte, at time.Time) (bool, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	key := rowKey{filepath.Clean(dir), k, id}
-	if r, ok := m.rows[key]; ok && !unlessNewer.IsZero() && !r.updatedAt.Before(unlessNewer.Truncate(time.Millisecond)) {
+	if r, ok := m.rows[key]; ok && !at.IsZero() && !r.updatedAt.Before(at.Truncate(time.Millisecond)) {
 		return false, nil
 	}
-	m.rows[key] = row{bytes.Clone(value), time.Now().UTC().Truncate(time.Millisecond)}
+	if at.IsZero() {
+		at = time.Now()
+	}
+	m.rows[key] = row{bytes.Clone(value), at.UTC().Truncate(time.Millisecond)}
 	return true, nil
 }
 
