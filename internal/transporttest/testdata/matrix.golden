@@ -263,7 +263,7 @@ opencode/chat usage-cache pass
 opencode/chat web-search unsupported
 opencode/session session-analytics pass
 opencode/session session-compressed-transcript unsupported
-opencode/session session-failure unsupported
+opencode/session session-failure pass
 opencode/session session-foreign-id pass
 opencode/session session-idle-notice unsupported
 opencode/session session-interrupt unsupported
